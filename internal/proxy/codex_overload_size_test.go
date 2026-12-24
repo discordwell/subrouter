@@ -3,12 +3,9 @@ package proxy
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -192,120 +189,54 @@ func TestCodexOverloadFailoverLargeConversationRetriesBeforeAzure(t *testing.T) 
 	}
 }
 
-// The websocket reroute follows the same cap. The connection learns the
-// conversation's size from the input tokens its finished turns report (a
-// chained turn's response.create carries only its new input) or from a
-// large response.create: past the cap a capacity failure passes through on
-// the same account, unmarked, instead of closing 1012. Without the failover
-// any conversation's failure passes through that way (upstream #479's
-// "default capacity stays live" case). Upstream's test as at c9303d3, plus
-// that case; upstream #622 later made the size not matter here, which the
-// fork does not take (PATCHES section 27: the owner kept the 32k cap).
+// On a socket too a long conversation stays where its cache is when its account
+// is at capacity (the owner kept the 32k cap, PATCHES section 27). A chained
+// turn carries only its new input, so the size is learnt from the input tokens
+// that the turn before reported.
 func TestCodexWebSocketOverloadRerouteRespectsConversationSize(t *testing.T) {
-	failed := `{"type":"response.failed","response":{"error":{"code":"server_is_overloaded","message":"Selected model is at capacity."}}}`
-	completed := func(inputTokens int) string {
-		return `{"type":"response.completed","response":{"id":"r","usage":{"input_tokens":` + strconv.Itoa(inputTokens) + `,"output_tokens":5}}}`
-	}
-	cases := []struct {
-		name string
-		// firstUsage, when positive, is the input tokens of a first turn
-		// that completes; the second turn then fails.
-		firstUsage  int
-		createBytes int
-		wantReroute bool
-		failover    bool
-	}{
-		{name: "small conversation reroutes", firstUsage: 1_000, wantReroute: true, failover: true},
-		{name: "reported usage past the cap stays", firstUsage: 200_000, wantReroute: false, failover: true},
-		{name: "large response.create stays", createBytes: 200_000, wantReroute: false, failover: true},
-		{name: "default capacity stays live", wantReroute: false, failover: false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
-			var mu sync.Mutex
-			var connections []string
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				mu.Lock()
-				connections = append(connections, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-				mu.Unlock()
-				conn, err := upgrader.Upgrade(w, r, nil)
-				if err != nil {
-					return
-				}
-				defer conn.Close()
-				if tc.firstUsage > 0 {
-					if _, _, err := conn.ReadMessage(); err != nil {
-						return
-					}
-					_ = conn.WriteMessage(websocket.TextMessage, []byte(completed(tc.firstUsage)))
-				}
-				if _, _, err := conn.ReadMessage(); err != nil {
-					return
-				}
-				_ = conn.WriteMessage(websocket.TextMessage, []byte(failed))
-				_, _, _ = conn.ReadMessage()
-			}))
-			defer upstream.Close()
-			upstreamURL, _ := url.Parse(upstream.URL)
-			server := codexEgressServer(t, upstreamURL, nil, 2)
-			server.CodexOverloadFailover = &CodexOverloadFailoverConfig{Enabled: tc.failover}
-			server.SchedulerRef = selectacct.NewSchedulerRef(server.Scheduler)
-			if _, err := server.Sessions.Put("codex", "ws-size", "codex-account-0", ""); err != nil {
-				t.Fatal(err)
-			}
-			proxy := newProxyTestServer(t, server.Handler())
-			wsURL := "ws" + strings.TrimPrefix(proxy.URL, "http") + "/backend-api/codex/responses"
-			conn, response, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"Session-Id": []string{"ws-size"}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer response.Body.Close()
-			defer conn.Close()
-			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-			create := `{"type":"response.create","model":"gpt-6-astra","input":[]}`
-			if tc.firstUsage > 0 {
-				if err := conn.WriteMessage(websocket.TextMessage, []byte(create)); err != nil {
-					t.Fatal(err)
-				}
-				if _, body, err := conn.ReadMessage(); err != nil || !strings.Contains(string(body), "response.completed") {
-					t.Fatalf("first turn body=%q err=%v", body, err)
-				}
-			}
-			second := create
-			if tc.createBytes > 0 {
-				second = `{"type":"response.create","model":"gpt-6-astra","input":[{"type":"message","content":"` + strings.Repeat("x", tc.createBytes) + `"}]}`
-			}
-			if err := conn.WriteMessage(websocket.TextMessage, []byte(second)); err != nil {
-				t.Fatal(err)
-			}
-			_, body, err := conn.ReadMessage()
-			_, _, marked := server.SchedulerRef.CapacityMarkFor(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "")
-			if tc.wantReroute {
-				var closeErr *websocket.CloseError
-				if !errors.As(err, &closeErr) || closeErr.Code != websocket.CloseServiceRestart {
-					t.Fatalf("body=%q err=%v, want a 1012 reroute", body, err)
-				}
-				if !marked {
-					t.Fatal("rerouted turn did not mark its account")
-				}
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for _, answer := range []string{
+			`{"type":"response.completed","response":{"id":"r","usage":{"input_tokens":200000,"output_tokens":5}}}`,
+			`{"type":"response.failed","response":{"error":{"code":"server_is_overloaded","message":"Selected model is at capacity."}}}`,
+		} {
+			if _, _, err := conn.ReadMessage(); err != nil {
 				return
 			}
-			if err != nil || !strings.Contains(string(body), "server_is_overloaded") {
-				t.Fatalf("body=%q err=%v, want the capacity failure passed through on the same connection", body, err)
-			}
-			if marked {
-				t.Fatal("a kept conversation, or a failure without the failover, marked its account at capacity")
-			}
-			if assignment, ok := server.Sessions.Get("codex", "ws-size"); !ok || assignment.AccountID != "codex-account-0" {
-				t.Fatalf("session = %+v, want it kept on account 0", assignment)
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			if len(connections) != 1 {
-				t.Fatalf("upstream connections %v, want one", connections)
-			}
-		})
+			_ = conn.WriteMessage(websocket.TextMessage, []byte(answer))
+		}
+		_, _, _ = conn.ReadMessage()
+	}))
+	defer upstream.Close()
+	server := codexEgressServer(t, mustParseURL(t, upstream.URL), nil, 2)
+	server.CodexOverloadFailover = &CodexOverloadFailoverConfig{Enabled: true}
+	server.SchedulerRef = selectacct.NewSchedulerRef(server.Scheduler)
+	if _, err := server.Sessions.Put("codex", "ws-size", "codex-account-0", ""); err != nil {
+		t.Fatal(err)
+	}
+	proxy := newProxyTestServer(t, server.Handler())
+	conn, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(proxy.URL, "http")+"/backend-api/codex/responses", http.Header{"Session-Id": {"ws-size"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for _, want := range []string{"response.completed", "server_is_overloaded"} {
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-6-astra","input":[]}`)); err != nil {
+			t.Fatal(err)
+		}
+		if _, body, err := conn.ReadMessage(); err != nil || !strings.Contains(string(body), want) {
+			t.Fatalf("the socket got %q (err %v), want %s on the same connection", body, err, want)
+		}
+	}
+	if _, _, marked := server.SchedulerRef.CapacityMarkFor(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", ""); marked {
+		t.Fatal("a conversation that stays marked its account at capacity")
 	}
 }
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -48,45 +47,23 @@ func freshAndSpare() map[string]*autoResetProfile {
 	}
 }
 
-// 1 and 2. An unpinned new session never lands on a listed account, even
-// where it ranks first, and a pinned one does. A session already on it
-// without its pin leaves it. With nothing else to take it, a new session is
-// refused rather than placed there. Unset, the account takes the new session.
+// 1 and 2, beside the story an-account-for-pins: a chat whose pin is dropped
+// leaves the account, and with no other account a new chat is refused rather
+// than placed there.
 func TestAPinOnlyAccountTakesNoNewSessionAndServesItsPin(t *testing.T) {
 	setAutoResetForTest(t, AutoResetOff, true)
 	d := newAutoResetClaude(t, freshAndSpare())
-	if got := d.servedBy("calibration"); got != pinOnlyID {
-		t.Fatalf("calibration: unlisted, a new session went to %s, want %s, which ranks first", got, pinOnlyID)
-	}
 	listPinOnly(d.server, pinOnlyID)
-	for i := 0; i < 3; i++ {
-		if got := d.servedBy(fmt.Sprintf("new-%d", i)); got != "spare" {
-			t.Fatalf("listed: new session %d went to %s, want spare", i, got)
-		}
-	}
-	answer := d.turn("pinned", opusModel, pinOnlyID)
-	if served := d.servedList(); answer.status != http.StatusOK || !strings.Contains(answer.body, "msg_"+pinOnlyID) || served[len(served)-1] != pinOnlyID {
-		t.Fatalf("listed: the pinned turn got %+v, served by %v; want the test account's answer", answer, served)
-	}
-	// The calibration session sits on the test account from before the list:
-	// without its pin, its next turn leaves.
-	if got := d.servedBy("calibration"); got != "spare" {
-		t.Fatalf("listed: an unpinned session already on the account was served by %s, want spare", got)
+	if answer := d.turn("pinned", opusModel, pinOnlyID); !strings.Contains(answer.body, "msg_"+pinOnlyID) {
+		t.Fatalf("the pinned turn got %+v, want the test account's answer", answer)
 	}
 	if got := d.servedBy("pinned"); got != "spare" {
-		t.Fatalf("listed: the pinned session's turn without its pin was served by %s, want spare", got)
+		t.Fatalf("the same chat without its pin was served by %s, want spare", got)
 	}
-	if answer := d.turn("pinned", opusModel, pinOnlyID); answer.status != http.StatusOK || !strings.Contains(answer.body, "msg_"+pinOnlyID) {
-		t.Fatalf("listed: the pin again got %+v, want the test account's answer", answer)
-	}
-
 	alone := newAutoResetClaude(t, map[string]*autoResetProfile{pinOnlyID: {week: 5, fable: 5}})
 	listPinOnly(alone.server, pinOnlyID)
 	if answer := alone.turn("new", opusModel, ""); answer.status == http.StatusOK || len(alone.servedList()) != 0 {
-		t.Fatalf("listed and alone: a new session got %d and the upstream saw %v, want a refusal and nothing sent", answer.status, alone.servedList())
-	}
-	if answer := alone.turn("pinned", opusModel, pinOnlyID); answer.status != http.StatusOK {
-		t.Fatalf("listed and alone: the pin got %+v, want it served", answer)
+		t.Fatalf("with no other account a new chat got %d and the upstream saw %v, want a refusal and nothing sent", answer.status, alone.servedList())
 	}
 }
 
@@ -137,63 +114,20 @@ func newSessionVerdictOf(t *testing.T, row map[string]json.RawMessage) selectacc
 	return *normalized.NewSession
 }
 
-// 4 and the views. usage-status publishes the listed account as not eligible,
-// for pin_only, with no refugee slot, and pool.json marks it. A peer that
-// reads that body places a new session on its other account instead.
+// 4 and the views: a peer reads in usage-status that the account takes nobody,
+// not even a chat that has to leave its own account, and the pool page reads
+// the mark in pool.json.
 func TestPeersSeeAPinOnlyAccountIneligible(t *testing.T) {
 	setAutoResetForTest(t, AutoResetOff, true)
 	box := newAutoResetClaude(t, freshAndSpare())
-	laptop := newAutoResetClaude(t, map[string]*autoResetProfile{"solo": {week: 99, fable: 10}})
-	body := func() []byte {
-		t.Helper()
-		rec := httptest.NewRecorder()
-		box.server.handleUsageStatus(rec, loopbackRequest(http.MethodGet, remotePoolUsagePath, ""))
-		return rec.Body.Bytes()
-	}
-	place := func() string {
-		t.Helper()
-		now := time.Now()
-		candidates, _, ok := NewRemotePool("http://peer.invalid", "", "").decisionCandidates(AdminSnapshot{Body: body(), At: now}, string(accounts.ProviderClaude), "", nil, now)
-		if !ok {
-			t.Fatal("the box's body gave no candidates")
-		}
-		placement, err := placeAcrossPools(laptop.server.selectionScheduler("", ""), laptop.server.accountList(), candidates)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if placement.Local {
-			return "local " + placement.Account.ID
-		}
-		return "peer " + placement.Peer.Account
-	}
-	if got := newSessionVerdictOf(t, usageRows(t, box.server)[pinOnlyID]); !got.Eligible || got.Reason != selectacct.VerdictEligible {
-		t.Fatalf("calibration: unlisted verdict %+v", got)
-	}
-	if got := place(); got != "peer "+pinOnlyID {
-		t.Fatalf("calibration: unlisted, the laptop places a new session on %q, want the box's %s", got, pinOnlyID)
-	}
-	if row := poolRowsOf(t, box.server)[pinOnlyID]; row.PinOnly || row.State != poolStateOK {
-		t.Fatalf("calibration: unlisted pool.json row %+v", row)
-	}
-
 	listPinOnly(box.server, pinOnlyID)
-	rows := usageRows(t, box.server)
-	got := newSessionVerdictOf(t, rows[pinOnlyID])
-	if got.Eligible || got.Reason != selectacct.VerdictPinOnly || got.Evicted || got.RefugeeCap != (selectacct.RefugeeCap{Slots: 0, Published: true}) {
-		t.Fatalf("listed: verdict %+v, want not eligible for pin_only, not evicted, no refugee", got)
+	usage, board := usageRows(t, box.server), poolRowsOf(t, box.server)
+	listed, spare := newSessionVerdictOf(t, usage[pinOnlyID]), newSessionVerdictOf(t, usage["spare"])
+	if listed.Eligible || listed.Reason != selectacct.VerdictPinOnly || listed.RefugeeCap != (selectacct.RefugeeCap{Published: true}) || !spare.Eligible {
+		t.Errorf("a peer reads %+v for the listed account and %+v for the other", listed, spare)
 	}
-	if spare := newSessionVerdictOf(t, rows["spare"]); !spare.Eligible {
-		t.Fatalf("listed: spare's verdict %+v, want eligible", spare)
-	}
-	if got := place(); got != "peer spare" {
-		t.Fatalf("listed: the laptop places a new session on %q, want the box's spare", got)
-	}
-	row := poolRowsOf(t, box.server)[pinOnlyID]
-	if !row.PinOnly || row.State != poolStateBurn || !strings.Contains(row.StateNote, "takes pinned sessions only") {
-		t.Fatalf("listed: pool.json row pin_only %v, state %q, note %q", row.PinOnly, row.State, row.StateNote)
-	}
-	if spare := poolRowsOf(t, box.server)["spare"]; spare.PinOnly {
-		t.Fatal("listed: spare is marked pin-only on pool.json")
+	if !board[pinOnlyID].PinOnly || board["spare"].PinOnly {
+		t.Errorf("pool.json marks the listed account %v and the other %v", board[pinOnlyID].PinOnly, board["spare"].PinOnly)
 	}
 }
 
@@ -211,70 +145,29 @@ func latchFiles(t *testing.T, stateDir string) []string {
 	return names
 }
 
-// 5 in real mode (SUBROUTER_AUTO_RESET=1, as on every daemon): a pinned turn
-// that meets the wall on a listed account holding a reset, a Fable reset
-// included, gets the provider's own answer, as §89 leaves a pin the provider
-// limits, and nothing is claimed, held or latched. Unlisted, the same turn
-// gets the same answer and the claim runs.
+// 5 in real mode (SUBROUTER_AUTO_RESET=1, as on every daemon), beside the story
+// what-uses-up-a-saved-reset, which has the week: pinned turns that meet the
+// Fable wall on a listed account with a saved Fable reset get the provider's own
+// refusal and nothing is claimed. Unlisted, the claim runs.
 func TestARealModePinnedTurnAtAPinOnlyWallClaimsAndHoldsNothing(t *testing.T) {
 	setAutoResetForTest(t, AutoResetReal, true)
-	for _, c := range []struct {
-		name, model string
-		profile     func() *claudeClaimProfile
-		spend       func(*claudeClaimProfile)
-	}{
-		{"a week reset at the week's wall", opusModel,
-			func() *claudeClaimProfile {
-				return &claudeClaimProfile{week: 95, fable: 20, grants: []bool{false, true}}
-			},
-			func(p *claudeClaimProfile) { p.week = 100 }},
-		{"a Fable reset at the Fable wall", "claude-fable-5-2",
-			func() *claudeClaimProfile { return &claudeClaimProfile{week: 50, fable: 95, grants: []bool{true}} },
-			func(p *claudeClaimProfile) { p.fable = 100 }},
-	} {
-		answers := map[bool]claudeAnswer{}
-		for _, listed := range []bool{false, true} {
-			what := fmt.Sprintf("%s, listed %v", c.name, listed)
-			f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{pinOnlyID: c.profile(), "spare": {week: 40, fable: 10}})
-			stateDir := t.TempDir()
-			d := f.daemon(t, stateDir)
-			if listed {
-				listPinOnly(d.server, pinOnlyID)
-			}
-			f.set(pinOnlyID, c.spend)
-			answer := d.ask("pinned", c.model, http.Header{"X-Subrouter-Account-Id": {pinOnlyID}})
-			settle(t, d.server)
-			claims, served := f.counts()
-			answers[listed] = answer
-			if answer.status != http.StatusTooManyRequests || !reflect.DeepEqual(served, []string{pinOnlyID + " 429"}) {
-				t.Fatalf("%s: the client got %d and Anthropic served %v; want the provider's 429 from the test account alone", what, answer.status, served)
-			}
-			if !listed {
-				if claims != 1 {
-					t.Fatalf("calibration %s: %d claims, want the claim to run", what, claims)
-				}
-				continue
-			}
-			decision, decided := d.server.LastAutoResetDecision(accounts.ProviderClaude, pinOnlyID)
-			if claims != 0 || decided || len(latchFiles(t, stateDir)) != 0 {
-				t.Fatalf("%s: %d claims, decision %+v (%v), latches %v; want none", what, claims, decision, decided, latchFiles(t, stateDir))
-			}
-			if d.server.autoResetRunningClaim(accounts.Account{ID: pinOnlyID, Provider: accounts.ProviderClaude}) != nil {
-				t.Fatalf("%s: a claim is held on the account", what)
-			}
-			// The next pin is not held either: it is answered at once, and it
-			// is not served.
-			start := time.Now()
-			if again := d.ask("pinned", c.model, http.Header{"X-Subrouter-Account-Id": {pinOnlyID}}); again.status == http.StatusOK || time.Since(start) > 10*time.Second {
-				t.Fatalf("%s: the next pin got %d after %v", what, again.status, time.Since(start))
-			}
-			settle(t, d.server)
-			if claims, _ := f.counts(); claims != 0 {
-				t.Fatalf("%s: the next pin made %d claims", what, claims)
-			}
+	for _, listed := range []bool{false, true} {
+		f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{
+			pinOnlyID: {week: 50, fable: 95, grants: []bool{true}}, "spare": {week: 40, fable: 10},
+		})
+		d := f.daemon(t, t.TempDir())
+		if listed {
+			listPinOnly(d.server, pinOnlyID)
 		}
-		if answers[true].body != answers[false].body {
-			t.Fatalf("%s: listed the client got %q, unlisted %q; want the provider's same answer", c.name, answers[true].body, answers[false].body)
+		f.set(pinOnlyID, func(p *claudeClaimProfile) { p.fable = 100 })
+		ask := func() int {
+			answer := d.ask("pinned", "claude-fable-5-2", http.Header{"X-Subrouter-Account-Id": {pinOnlyID}})
+			settle(t, d.server)
+			return answer.status
+		}
+		first, second := ask(), ask()
+		if claims, _ := f.counts(); first != http.StatusTooManyRequests || (second == http.StatusOK) == listed || (claims == 0) != listed {
+			t.Errorf("listed %v: the pinned turns got %d and %d, with %d claims", listed, first, second, claims)
 		}
 	}
 }
@@ -301,14 +194,6 @@ func TestAPinOnlyAccountIsNeverChosenForAReset(t *testing.T) {
 	}
 }
 
-// burn24 is a meter's 24-hour pool burn, or -1 when none.
-func burn24(m UsagePoolMeter) float64 {
-	if w, ok := m.Windows["24h"]; ok && w.Burn != nil {
-		return *w.Burn
-	}
-	return -1
-}
-
 func meterNamed(t *testing.T, meters []UsagePoolMeter, provider, meter string) UsagePoolMeter {
 	t.Helper()
 	for _, m := range meters {
@@ -320,75 +205,41 @@ func meterNamed(t *testing.T, meters []UsagePoolMeter, provider, meter string) U
 	return UsagePoolMeter{}
 }
 
-// 7. The pool figures §94 to §96 read leave a listed account out: the
-// pressure behind need, the expiry window's holders, burn.json, and a peer's
-// reading of this daemon's body. The account's own burn stays on its row.
+// 7. The pool figures §94 to §96 read leave a listed account out, each with a
+// check of its own: burn.json, a peer's reading of this daemon's body, and the
+// pool that decides whether a saved reset is used.
 func TestThePoolFiguresLeaveAPinOnlyAccountOut(t *testing.T) {
-	ends := time.Now().Add(10 * 24 * time.Hour).UTC().Format(time.RFC3339)
-	grant := func(id string) string {
-		g := autoResetWeekGrant(id, 1, false)
-		g["ends_at"] = ends
-		return cedarBlock(g)
-	}
-	type figures struct {
-		pool, burnJSON float64
-		holders        int
-		accounts       []string
-		peerRows       []string
-		ownBurn        bool
-	}
-	read := func(listed bool) (figures, float64) {
+	grant := autoResetWeekGrant("reset", 1, false)
+	grant["ends_at"] = time.Now().Add(10 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	for _, listed := range []bool{false, true} {
 		d := worthClaude(t, AutoResetShadow, map[string]float64{pinOnlyID: 3.0, "spare": 1.2}, map[string]*autoResetProfile{
-			pinOnlyID: {week: 30, fable: 10, block: grant("test_reset"), roll: 100 * time.Hour},
-			"spare":   {week: 40, fable: 10, block: grant("spare_reset"), roll: 100 * time.Hour},
+			pinOnlyID: {week: 30, fable: 10, block: cedarBlock(grant), roll: 100 * time.Hour},
+			"spare":   {week: 40, fable: 10, block: cedarBlock(grant), roll: 100 * time.Hour},
 		})
+		want := []string{"spare", pinOnlyID}
 		if listed {
 			listPinOnly(d.server, pinOnlyID)
+			want = want[:1]
 		}
-		snapshot, _ := d.server.AccountRef.UsageStatusSnapshot()
-		rows := d.server.AccountRef.withUsageBurn(d.server.withHeldResets(snapshot))
-		pool := d.server.resetPoolOf(rows, d.server.AccountRef.sharedAutoResets().clock())
-		var out figures
-		out.pool = burn24(pool.meter(string(accounts.ProviderClaude), accounts.ResetMeterWeek))
-		for _, holding := range pool.holdings {
-			out.holders += holding.holders
+		var burning, peers []string
+		for _, account := range meterNamed(t, burnReport(t, d.server).Meters, string(accounts.ProviderClaude), usageMeterWeek).Accounts {
+			burning = append(burning, account.ID)
 		}
-		report := burnReport(t, d.server)
-		week := meterNamed(t, report.Meters, string(accounts.ProviderClaude), usageMeterWeek)
-		out.burnJSON = burn24(week)
-		for _, account := range week.Accounts {
-			out.accounts = append(out.accounts, account.ID)
-		}
-		status := usageRows(t, d.server)
-		_, out.ownBurn = status[pinOnlyID]["burn"]
 		rec := httptest.NewRecorder()
 		d.server.handleUsageStatus(rec, loopbackRequest(http.MethodGet, remotePoolUsagePath, ""))
 		for _, row := range readPeerBurn("box", AdminSnapshot{Body: rec.Body.Bytes(), At: time.Now()}).rows {
-			out.peerRows = append(out.peerRows, row.id)
+			peers = append(peers, row.id)
 		}
-		slices.Sort(out.accounts)
-		slices.Sort(out.peerRows)
-		var spareRow []UsageAccountBurn
-		for _, account := range week.Accounts {
-			if account.ID == "spare" {
-				spareRow = append(spareRow, account)
-			}
+		slices.Sort(burning)
+		slices.Sort(peers)
+		snapshot, _ := d.server.AccountRef.UsageStatusSnapshot()
+		holders := 0
+		for _, holding := range d.server.resetPoolOf(d.server.withHeldResets(snapshot), d.server.AccountRef.sharedAutoResets().clock()).holdings {
+			holders += holding.holders
 		}
-		return out, burn24(UsagePoolMeter{Windows: poolBurnWindows(spareRow)})
-	}
-	unlisted, spareAlone := read(false)
-	near := func(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
-	if unlisted.pool <= spareAlone+0.1 || unlisted.burnJSON <= spareAlone+0.1 || unlisted.holders != 2 ||
-		!reflect.DeepEqual(unlisted.accounts, []string{"spare", pinOnlyID}) || !reflect.DeepEqual(unlisted.peerRows, []string{"spare", pinOnlyID}) {
-		t.Fatalf("calibration: unlisted %+v (spare alone %.3f); want both accounts counted", unlisted, spareAlone)
-	}
-	listed, _ := read(true)
-	if spareAlone <= 0 || !near(listed.pool, spareAlone) || !near(listed.burnJSON, spareAlone) || listed.holders != 1 ||
-		!reflect.DeepEqual(listed.accounts, []string{"spare"}) || !reflect.DeepEqual(listed.peerRows, []string{"spare"}) {
-		t.Fatalf("listed: %+v, want spare's figures alone (%.3f), one holder, and only spare in burn.json and a peer's read", listed, spareAlone)
-	}
-	if !listed.ownBurn || !unlisted.ownBurn {
-		t.Fatalf("the test account's own burn on its row: listed %v, unlisted %v; want it kept", listed.ownBurn, unlisted.ownBurn)
+		if !slices.Equal(burning, want) || !slices.Equal(peers, want) || holders != len(want) {
+			t.Errorf("listed %v: burn.json counts %v, a peer %v, and %d hold a reset; want %v", listed, burning, peers, holders, want)
+		}
 	}
 }
 

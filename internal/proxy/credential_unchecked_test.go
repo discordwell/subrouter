@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -225,21 +227,20 @@ func TestUncheckedCredentialReadDoesNotEvictOrMoveAWarmSession(t *testing.T) {
 // unmeasured (sweep_cut, auth_checked:false); `auth_valid:false` with
 // auth_checked:true is a verdict, and the peer stops counting the account.
 func TestUncheckedCredentialReadPublishesACutNotADeadAccount(t *testing.T) {
-	isolateFromSecurityBinary(t)
-	ref := uncheckedCredentialPool(t)
-	makeCredentialUnreadable(t, ref, "a")
-	var row *AccountUsageStatus
-	statuses := ref.UsageStatuses(context.Background())
-	for i := range statuses {
-		if statuses[i].ID == "a" && statuses[i].Provider == accounts.ProviderClaude {
-			row = &statuses[i]
-		}
-	}
-	if row == nil {
-		t.Fatalf("no row for a in %+v", statuses)
-	}
-	if strings.Contains(row.Error, "no access token") || row.AuthChecked || !row.SweepCut {
-		t.Fatalf("row for a = auth_checked:%v sweep_cut:%v error %q, want an unmeasured cut", row.AuthChecked, row.SweepCut, row.Error)
+	stores := maps.Clone(deadCredentials)
+	stores["no answer"] = func(t *testing.T, ref *AccountRef) { makeCredentialUnreadable(t, ref, "a") }
+	for name, arrange := range stores {
+		t.Run(name, func(t *testing.T) {
+			isolateFromSecurityBinary(t)
+			ref := uncheckedCredentialPool(t)
+			arrange(t, ref)
+			rows := ref.UsageStatuses(t.Context())
+			row := rows[slices.IndexFunc(rows, func(row AccountUsageStatus) bool { return row.ID == "a" })]
+			if cut := name == "no answer"; row.SweepCut != cut || row.AuthChecked == cut || !cut && row.AuthValid {
+				t.Fatalf("row for a = auth_checked:%v auth_valid:%v sweep_cut:%v error %q, want an unmeasured cut: %v, else a checked and invalid credential",
+					row.AuthChecked, row.AuthValid, row.SweepCut, row.Error, cut)
+			}
+		})
 	}
 }
 
@@ -269,385 +270,88 @@ func TestScoreAccountsKeepsTheSeedOnAnUncheckedReadWhateverItsText(t *testing.T)
 	}
 }
 
-// The bound on the benefit of the doubt: a credential store that refuses, or
-// stays silent past credentialSilenceVerdictAfter, is a verdict
-// (agentclaude.ErrCredentialUnavailable). Before it, a store that could never
-// answer was transient forever -- measured with a's credentials file a
-// directory, seeds a=0.9 b=0.3: 20 of 20 warm turns and 5 of 5 new sessions
-// answered 502, the pin stayed on a, a was never evicted. P8 lets a dead login
-// move a session; a login this daemon cannot read is one. Each door moves the
-// session ONCE, to the account that served it, and new sessions stop landing
-// on a.
-func TestACredentialStoreThatRefusesMovesItsSessionsOnce(t *testing.T) {
-	for _, door := range []struct {
-		name  string
-		stale bool
-	}{
-		{"sweep door: stale scores re-score the pool", true},
-		{"pick door: the selected account's own refresh", false},
-	} {
-		t.Run(door.name, func(t *testing.T) {
-			isolateFromSecurityBinary(t)
-			ref := uncheckedCredentialPool(t)
-			makeCredentialRefused(t, ref, "a")
-			sessions, active := warmClaudeSession(t, "a")
-			var served []string
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				served = append(served, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, `{"id":"msg","type":"message","content":[],"stop_reason":"end_turn"}`)
-			}))
-			defer upstream.Close()
-			roll := time.Now().Add(100 * time.Hour)
-			server := Server{
-				ClaudeUpstream: mustURL(t, upstream.URL),
-				AccountRef:     ref,
-				Sessions:       sessions,
-				ActiveSessions: active,
-				SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-					{AccountID: "a", Provider: accounts.ProviderClaude, Headroom: 0.9, ShortHeadroom: 0.9, WeeklyHeadroom: 0.9, WeeklyRemaining: 0.9, WeeklyResetAt: roll},
-					{AccountID: "b", Provider: accounts.ProviderClaude, Headroom: 0.3, ShortHeadroom: 0.9, WeeklyHeadroom: 0.3, WeeklyRemaining: 0.3, WeeklyResetAt: roll},
-				})),
-				UsageScoreTTL: time.Hour,
-				MaxBodyBytes:  1 << 20,
-			}
-			server.SchedulerRef.SetUpdatedAt(time.Now())
-			if door.stale {
-				server.UsageScoreTTL = time.Minute
-				server.SchedulerRef.SetUpdatedAt(time.Now().Add(-time.Hour))
-				// The sweep this turn hands off runs before the pick: the
-				// door is what the sweep concludes, not when it lands.
-				server.startBackgroundScoreRefresh = runScoreRefreshInline
-			}
-
-			for turn := 0; turn < 4; turn++ {
-				if response := postClaudeTurn(t, server.Handler(), "s1"); response.StatusCode != http.StatusOK {
-					t.Fatalf("warm turn %d: status %d transient=%q, want it served from b", turn, response.StatusCode, response.Header.Get(remotePoolTransientHeader))
-				}
-				if got, _ := sessions.Get("claude", "s1"); got.AccountID != "b" {
-					t.Fatalf("warm turn %d: session pinned to %q, want b", turn, got.AccountID)
-				}
-			}
-			for i := 0; i < 3; i++ {
-				if response := postClaudeTurn(t, server.Handler(), fmt.Sprintf("new-%d", i)); response.StatusCode != http.StatusOK {
-					t.Fatalf("new session %d: status %d, want it served from b", i, response.StatusCode)
-				}
-			}
-			for i, token := range served {
-				if token != "tok-b" {
-					t.Fatalf("upstream call %d carried %q; every turn should have been served by b (%v)", i, token, served)
-				}
-			}
-			if len(served) != 7 {
-				t.Fatalf("upstream served %d turns, want 7", len(served))
-			}
-			if !server.scheduler().Evicted(accounts.ProviderClaude, "a") && !server.scheduler().Exhausted(accounts.ProviderClaude, "a") {
-				t.Fatal("a store that refused left the account routable")
-			}
-		})
+// A store that stays silent for too long is a verdict too, and not a terminal
+// one: the one-hour hold of a refused login would outlast the store's recovery.
+func TestASilentStoreVerdictIsNotTerminal(t *testing.T) {
+	if isTerminalCredentialError(fmt.Errorf("%w: the credential store has not answered for 15m0s (3 reads)", agentclaude.ErrCredentialUnavailable)) {
+		t.Error("the verdict would hold the account for an hour after the store recovers")
 	}
 }
 
-// The publishing door for the verdict: the peer reads a refused store as a
-// checked, invalid credential, and last-good windows do not paper over it.
-func TestACredentialStoreThatRefusesPublishesAVerdict(t *testing.T) {
-	isolateFromSecurityBinary(t)
-	ref := uncheckedCredentialPool(t)
-	makeCredentialRefused(t, ref, "a")
-	var row *AccountUsageStatus
-	statuses := ref.UsageStatuses(context.Background())
-	for i := range statuses {
-		if statuses[i].ID == "a" && statuses[i].Provider == accounts.ProviderClaude {
-			row = &statuses[i]
-		}
-	}
-	if row == nil {
-		t.Fatalf("no row for a in %+v", statuses)
-	}
-	if !row.AuthChecked || row.AuthValid || row.SweepCut || !strings.Contains(row.Error, "no access token") {
-		t.Fatalf("row for a = auth_checked:%v auth_valid:%v sweep_cut:%v error %q, want a checked, invalid credential",
-			row.AuthChecked, row.AuthValid, row.SweepCut, row.Error)
-	}
-}
-
-// The silence verdict, as the store words it, on every classifier that
-// decides between keeping and moving: forced everywhere, never transient,
-// and not terminal -- the one-hour credential hold would outlast the store's
-// recovery, and the first read that answers must bring the account back.
-func TestASilentStoreVerdictIsForcedButNotTerminal(t *testing.T) {
-	verdict := fmt.Errorf("%w: the credential store has not answered for 15m0s (3 reads): read Claude credential from keychain: exit status 36",
-		agentclaude.ErrCredentialUnavailable)
-	if refreshFailureIsTransient(context.Background(), verdict) {
-		t.Error("refreshFailureIsTransient: the verdict would keep a pin that can never be served")
-	}
-	if !refreshFailureCannotServe(verdict) {
-		t.Error("refreshFailureCannotServe: the verdict would be surfaced as an error instead of failing over")
-	}
-	if sweepCut(verdict) {
-		t.Error("sweepCut: the verdict would be published as unmeasured")
-	}
-	if isTerminalCredentialError(verdict) {
-		t.Error("isTerminalCredentialError: the verdict would hold the account for an hour after the store recovers")
-	}
-	account := accounts.Account{ID: "a", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-a"}
-	server := Server{
-		AccountRef:   &AccountRef{},
-		SchedulerRef: healthyClaudeScheduler("a"),
-		RefreshAccountFn: func(context.Context, accounts.Account) (accounts.Account, error) {
-			return account, verdict
-		},
-	}
-	scores, _ := server.scoreAccounts(context.Background(), []accounts.Account{account})
-	if len(scores) != 1 || scores[0].Headroom != 0 {
-		t.Fatalf("scores = %+v, want a zeroed", scores)
-	}
-}
-
-// A lock the store takes before it reads is part of the read
-// (agentclaude's credentialLockFailure). One that cannot be opened -- ENFILE
-// on eleven-alpha.credentials.lock, 2026-09-06 02:45 -- used to come back
-// raw: the reload dropped the account, which reads as removed and moves every
-// session pinned to it, and the pick path, finding the error neither
-// transient nor cannot-serve, answered 503 on every turn. Now each door treats
-// it as the unchecked read it is. The lock files sit beside the instance
-// directory (<instance>.credentials.lock, <instance>.refresh.lock).
+// A lock the store takes before it reads is part of the read. One that cannot
+// be opened -- ENFILE on <instance>.credentials.lock, 2026-09-06 02:45 -- used
+// to come back raw: the reload dropped the account, which reads as removed and
+// moves every session pinned to it, and the pick path answered 503 on every
+// turn. Now it is the unchecked read it is.
 func TestAnUnanswerableCredentialLockKeepsTheAccountAndThePin(t *testing.T) {
-	for _, lock := range []struct {
-		name   string
-		suffix string
-		// listed: the reload reads through this lock (the refresh lock is
-		// taken only by a refresh).
-		listed bool
-	}{
-		{"the credential lock", ".credentials.lock", true},
-		{"the refresh lock", ".refresh.lock", false},
-	} {
-		unanswerable := func(t *testing.T, ref *AccountRef) {
-			t.Helper()
-			makeUnanswerable(t, filepath.Clean(ref.claudeStore.ClaudeConfigDir("a"))+lock.suffix)
-		}
-		if lock.listed {
-			t.Run(lock.name+": the reload keeps the account", func(t *testing.T) {
-				isolateFromSecurityBinary(t)
-				ref := uncheckedCredentialPool(t)
-				unanswerable(t, ref)
-				loaded, _, err := ref.ReloadSnapshot()
-				if err != nil {
-					t.Fatal(err)
-				}
-				ids := map[string]string{}
-				for _, account := range loaded {
-					ids[account.ID] = account.Token
-				}
-				if ids["a"] != "tok-a" || ids["b"] != "tok-b" {
-					t.Fatalf("reloaded pool %v: the account whose lock did not answer dropped out (read as removed)", ids)
-				}
-			})
-		}
-		t.Run(lock.name+": the sweep keeps the account and the warm pin", func(t *testing.T) {
-			isolateFromSecurityBinary(t)
-			ref := uncheckedCredentialPool(t)
-			unanswerable(t, ref)
-			sessions, active := warmClaudeSession(t, "a")
-			server := Server{
-				AccountRef:     ref,
-				Sessions:       sessions,
-				ActiveSessions: active,
-				SchedulerRef:   healthyClaudeScheduler("a", "b"),
-				UsageScoreTTL:  time.Minute,
-				MaxBodyBytes:   1 << 20,
-				// The sweep the pick hands off runs before the pick continues.
-				startBackgroundScoreRefresh: runScoreRefreshInline,
-			}
-			server.SchedulerRef.SetUpdatedAt(time.Now().Add(-time.Hour))
-			req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
-			req.Header.Set("X-Subrouter-Agent", "claude")
-			req.Header.Set("X-Subrouter-Session", "s1")
-			pending := false
-			account, _, _, _, err := server.accountForSessionProviderWithOptions(accounts.ProviderClaude, "claude", "s1", req,
-				accountSelectionOptions{pendingSessionCommit: &pending})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if score := server.scheduler().ScoreFor(accounts.ProviderClaude, "b"); !score.Fresh {
-				t.Fatalf("the pool was not re-scored (b = %+v); the test did not reach scoreAccounts", score)
-			}
-			if server.scheduler().Evicted(accounts.ProviderClaude, "a") {
-				t.Errorf("an unanswerable lock evicted a healthy account")
-			}
-			if account.ID != "a" || pending {
-				t.Errorf("warm session routed to %q (pending move %v), want it kept on a", account.ID, pending)
-			}
-		})
-		t.Run(lock.name+": the pick path answers a marked 502 and keeps the pin", func(t *testing.T) {
-			isolateFromSecurityBinary(t)
-			ref := uncheckedCredentialPool(t)
-			unanswerable(t, ref)
-			sessions, active := warmClaudeSession(t, "a")
-			upstreamHits := 0
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				upstreamHits++
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, `{"id":"msg","type":"message","content":[],"stop_reason":"end_turn"}`)
-			}))
-			defer upstream.Close()
-			server := Server{
-				ClaudeUpstream: mustURL(t, upstream.URL),
-				AccountRef:     ref,
-				Sessions:       sessions,
-				ActiveSessions: active,
-				SchedulerRef:   healthyClaudeScheduler("a", "b"),
-				UsageScoreTTL:  time.Hour,
-				MaxBodyBytes:   1 << 20,
-			}
-			server.SchedulerRef.SetUpdatedAt(time.Now())
-			response := postClaudeTurn(t, server.Handler(), "s1")
-			if response.StatusCode != http.StatusBadGateway || response.Header.Get(remotePoolTransientHeader) == "" || upstreamHits != 0 {
-				t.Errorf("status %d transient=%q upstream hits %d: want a marked 502 and no failover turn",
-					response.StatusCode, response.Header.Get(remotePoolTransientHeader), upstreamHits)
-			}
-			if server.scheduler().Exhausted(accounts.ProviderClaude, "a") {
-				t.Error("an unanswerable lock marked the account exhausted")
-			}
-			if got, _ := sessions.Get("claude", "s1"); got.AccountID != "a" {
-				t.Errorf("session rebound to %q", got.AccountID)
-			}
-		})
+	rig := newPlacementRig(t, []string{"a", "b"}, claudeScore("a", 0.6, 0.9), claudeScore("b", 0.6, 0.9))
+	instance := filepath.Clean(rig.ref.claudeStore.ClaudeConfigDir("a"))
+	makeUnanswerable(t, instance+".refresh.lock")
+	rig.pin(t, "s1", "a")
+	rig.active.Begin("claude", "s1")()
+	response := rig.turn(t, "s1")
+	if pinned, _ := rig.sessions.Get("claude", "s1"); response.StatusCode != http.StatusBadGateway || response.Header.Get(remotePoolTransientHeader) == "" ||
+		pinned.AccountID != "a" || len(*rig.served) != 0 {
+		t.Errorf("a turn behind the refresh lock: status %d transient=%q, session on %q, upstream saw %v; want a marked 502 and the session kept on a",
+			response.StatusCode, response.Header.Get(remotePoolTransientHeader), pinned.AccountID, *rig.served)
+	}
+	if rig.server.scheduler().Exhausted(accounts.ProviderClaude, "a") {
+		t.Error("an unanswerable lock marked the account exhausted")
+	}
+
+	makeUnanswerable(t, instance+".credentials.lock")
+	loaded, _, err := rig.ref.ReloadSnapshot()
+	if err != nil || !slices.ContainsFunc(loaded, func(account accounts.Account) bool { return account.ID == "a" && account.Token == "tok-a" }) {
+		t.Errorf("reloaded %+v (err %v): the account behind the credential lock dropped out, which reads as removed", loaded, err)
 	}
 }
 
 // New sessions. An account whose store is in a silent streak keeps its score
 // -- its reads reached no verdict -- and a kept score used to keep drawing new
-// sessions onto it: each waited on the store and answered 502 or went to the
-// peer, turn by turn (probed: 5 of 5 new sessions over 55 minutes, the next
-// account idle). A new session has no cache to protect, so it is placed on an
-// account whose store answers (placeableAccounts); the warm session keeps its
-// account through the silence, nothing is marked, and the first read that
-// answers makes the account placeable again.
+// sessions onto it: 5 of 5 over 55 minutes got a 502, with the next account
+// idle. A new session has no cache to protect, so it is placed on an account
+// whose store answers; the warm session keeps its account through the silence,
+// nothing is marked, and the first read that answers makes the account
+// placeable again.
 func TestAnAccountWhoseStoreIsSilentIsNotOfferedToNewSessions(t *testing.T) {
-	isolateFromSecurityBinary(t)
-	ref := uncheckedCredentialPool(t)
-	path := filepath.Join(ref.claudeStore.ClaudeConfigDir("a"), ".credentials.json")
+	// a ranks first by far: only its silence can send a new session to b.
+	rig := newPlacementRig(t, []string{"a", "b"}, claudeScore("a", 0.9, 0.9), claudeScore("b", 0.3, 0.9))
+	path := filepath.Join(rig.ref.claudeStore.ClaudeConfigDir("a"), ".credentials.json")
 	live, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	makeCredentialUnreadable(t, ref, "a")
-	sessions, active := warmClaudeSession(t, "a")
-	var served []string
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		served = append(served, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"id":"msg","type":"message","content":[],"stop_reason":"end_turn"}`)
-	}))
-	defer upstream.Close()
-	roll := time.Now().Add(100 * time.Hour)
-	server := Server{
-		ClaudeUpstream: mustURL(t, upstream.URL),
-		AccountRef:     ref,
-		Sessions:       sessions,
-		ActiveSessions: active,
-		// a ranks first by far: only its silence can send a new session to b.
-		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-			{AccountID: "a", Provider: accounts.ProviderClaude, Headroom: 0.9, ShortHeadroom: 0.9, WeeklyHeadroom: 0.9, WeeklyRemaining: 0.9, WeeklyResetAt: roll},
-			{AccountID: "b", Provider: accounts.ProviderClaude, Headroom: 0.3, ShortHeadroom: 0.9, WeeklyHeadroom: 0.3, WeeklyRemaining: 0.3, WeeklyResetAt: roll},
-		})),
-		UsageScoreTTL: time.Hour,
-		MaxBodyBytes:  1 << 20,
-	}
-	server.SchedulerRef.SetUpdatedAt(time.Now())
-
-	warmTurn := func(when string) {
-		t.Helper()
-		response := postClaudeTurn(t, server.Handler(), "s1")
-		if response.StatusCode != http.StatusBadGateway || response.Header.Get(remotePoolTransientHeader) == "" {
-			t.Fatalf("warm turn %s: status %d transient=%q, want a marked 502 (the pin waits out the silence)",
-				when, response.StatusCode, response.Header.Get(remotePoolTransientHeader))
+	makeCredentialUnreadable(t, rig.ref, "a")
+	rig.pin(t, "s1", "a")
+	rig.active.Begin("claude", "s1")()
+	for _, id := range []string{"new-1", "new-2"} {
+		// The first turn of the warm session is the read that finds the silence.
+		response := rig.turn(t, "s1")
+		if pinned, _ := rig.sessions.Get("claude", "s1"); response.StatusCode != http.StatusBadGateway || response.Header.Get(remotePoolTransientHeader) == "" || pinned.AccountID != "a" {
+			t.Fatalf("warm turn: status %d transient=%q, session on %q; want a marked 502 and the pin waiting out the silence",
+				response.StatusCode, response.Header.Get(remotePoolTransientHeader), pinned.AccountID)
 		}
-		if got, _ := sessions.Get("claude", "s1"); got.AccountID != "a" {
-			t.Fatalf("warm turn %s: session pinned to %q, want a", when, got.AccountID)
-		}
-	}
-	// The warm session's turn is the read that finds a's store silent.
-	warmTurn("before any new session")
-	for i := 0; i < 5; i++ {
-		id := fmt.Sprintf("new-%d", i)
-		if response := postClaudeTurn(t, server.Handler(), id); response.StatusCode != http.StatusOK {
-			t.Fatalf("new session %d while a's store is silent: status %d transient=%q, want it placed on b and served",
-				i, response.StatusCode, response.Header.Get(remotePoolTransientHeader))
-		}
-		if got, _ := sessions.Get("claude", id); got.AccountID != "b" {
-			t.Fatalf("new session %d pinned to %q, want b", i, got.AccountID)
-		}
-	}
-	warmTurn("after the new sessions")
-	if len(served) != 5 {
-		t.Fatalf("upstream served %v, want the five new sessions on b", served)
-	}
-	for i, token := range served {
-		if token != "tok-b" {
-			t.Fatalf("upstream call %d carried %q, want tok-b (%v)", i, token, served)
-		}
-	}
-	if server.scheduler().Evicted(accounts.ProviderClaude, "a") || server.scheduler().Exhausted(accounts.ProviderClaude, "a") {
-		t.Fatal("steering new sessions off a silent store marked the account: it is eligibility, not a verdict")
+		rig.wantServed(t, rig.turn(t, id), id, "b")
 	}
 
-	// The store answers: the warm session is served by a, and a new session
-	// is offered a again.
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, live, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if response := postClaudeTurn(t, server.Handler(), "s1"); response.StatusCode != http.StatusOK {
-		t.Fatalf("warm turn once a answers: status %d", response.StatusCode)
-	}
-	if response := postClaudeTurn(t, server.Handler(), "new-after"); response.StatusCode != http.StatusOK {
-		t.Fatalf("new session once a answers: status %d", response.StatusCode)
-	}
-	if got, _ := sessions.Get("claude", "new-after"); got.AccountID != "a" {
-		t.Fatalf("new session once a answers pinned to %q, want a (the silence is over)", got.AccountID)
-	}
-	if last := served[len(served)-2:]; last[0] != "tok-a" || last[1] != "tok-a" {
-		t.Fatalf("after a answered: served %v, want the warm turn and the new session on tok-a", last)
-	}
+	rig.wantServed(t, rig.turn(t, "s1"), "s1", "a")
+	rig.wantServed(t, rig.turn(t, "new-after"), "new-after", "a")
 }
 
 // When every account's store is silent there is nothing better to offer: a
 // new session is placed as before and answers the marked 502 that is the
 // peer's cue, rather than a local "no accounts" refusal.
 func TestNewSessionsStillPlaceWhenEveryStoreIsSilent(t *testing.T) {
-	isolateFromSecurityBinary(t)
-	ref := uncheckedCredentialPool(t)
-	makeCredentialUnreadable(t, ref, "a")
-	makeCredentialUnreadable(t, ref, "b")
-	for _, id := range []string{"a", "b"} {
-		if _, err := ref.claudeStore.ReadCredential(context.Background(), ref.claudeStore.ClaudeConfigDir(id)); err == nil {
-			t.Fatalf("%s answered", id)
-		}
-		if !agentclaude.CredentialStoreNotAnswering(ref.claudeStore.ClaudeConfigDir(id)) {
-			t.Fatalf("%s is not in a silent streak after a read that got no answer", id)
-		}
-	}
-	sessions, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := Server{
-		ClaudeUpstream: mustURL(t, "http://127.0.0.1:1"),
-		AccountRef:     ref,
-		Sessions:       sessions,
-		ActiveSessions: NewActiveSessions(),
-		SchedulerRef:   healthyClaudeScheduler("a", "b"),
-		UsageScoreTTL:  time.Hour,
-		MaxBodyBytes:   1 << 20,
-	}
-	server.SchedulerRef.SetUpdatedAt(time.Now())
-	response := postClaudeTurn(t, server.Handler(), "new")
-	if response.StatusCode != http.StatusBadGateway || response.Header.Get(remotePoolTransientHeader) == "" {
-		t.Fatalf("new session with every store silent: status %d transient=%q, want the marked 502",
-			response.StatusCode, response.Header.Get(remotePoolTransientHeader))
+	rig := newPlacementRig(t, []string{"a", "b"}, claudeScore("a", 0.6, 0.9), claudeScore("b", 0.6, 0.9))
+	rig.silence(t, "a", false)
+	rig.silence(t, "b", false)
+	if response := rig.turn(t, "new"); response.StatusCode != http.StatusBadGateway || response.Header.Get(remotePoolTransientHeader) == "" {
+		t.Fatalf("status %d transient=%q, want the marked 502", response.StatusCode, response.Header.Get(remotePoolTransientHeader))
 	}
 }

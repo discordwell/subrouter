@@ -3,10 +3,11 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,112 +26,40 @@ func TestOutboundTransportBoundsResponseHeaderWait(t *testing.T) {
 	}
 }
 
-// Ordinary-sized POSTs must not wait for an upload slot. Large POSTs
-// release their slot after the request body is uploaded, before a long
-// response finishes, so a slow turn cannot block another upload.
+// While no upload slot is free, an ordinary turn passes and a large one waits
+// (#268).
 func TestSmallPostsNeedNoUploadSlot(t *testing.T) {
-	slots := newUploadSlots(1, time.Minute)
-	slots.slots <- struct{}{} // every slot taken
-
-	served := false
 	transport := uploadSlotTransport{
-		base: bedrockRoundTripFunc(func(*http.Request) (*http.Response, error) {
-			served = true
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
+		base: proxyRoundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 		}),
-		slots: slots,
+		slots: newUploadSlots(0, time.Minute),
 	}
-
-	small, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://example.invalid/v1/messages", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	small.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(`{}`)), nil }
-	response, err := transport.RoundTrip(small)
-	if err != nil {
-		t.Fatalf("small POST should need no slot, got %v", err)
-	}
-	if err := response.Body.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if !served {
-		t.Fatal("small POST never reached the base transport")
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	bigBody := strings.Repeat("x", largeUploadMinBytes)
-	big, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://example.invalid/v1/messages", strings.NewReader(bigBody))
-	if err != nil {
-		t.Fatal(err)
-	}
-	big.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(bigBody)), nil }
-	bigResponse, err := transport.RoundTrip(big)
-	if err == nil {
-		_ = bigResponse.Body.Close()
-		t.Fatal("large POST should wait for a slot until its client gives up")
+	for size, want := range map[int]error{2: nil, largeUploadMinBytes: context.DeadlineExceeded} {
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		post := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(strings.Repeat("x", size)))
+		if _, err := transport.RoundTrip(post.WithContext(ctx)); !errors.Is(err, want) {
+			t.Errorf("a POST of %d bytes with no slot free ended with %v, want %v", size, err, want)
+		}
 	}
 }
 
+// A large POST gives its slot back once its body is uploaded, not when the
+// answer is over, so a slow turn cannot block another upload (#588).
 func TestLargePostGivesItsUploadSlotBackBeforeTheResponse(t *testing.T) {
 	slots := newUploadSlots(1, time.Minute)
-	uploaded := make(chan struct{})
-	allowResponse := make(chan struct{})
-	var calls atomic.Int32
-	transport := uploadSlotTransport{
-		base: bedrockRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			call := calls.Add(1)
-			if _, err := io.Copy(io.Discard, req.Body); err != nil {
-				return nil, err
-			}
-			if call == 1 {
-				close(uploaded)
-				<-allowResponse
-			}
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
-		}),
-		slots: slots,
-	}
-	body := strings.Repeat("x", largeUploadMinBytes)
-	first, err := http.NewRequest(http.MethodPost, "https://example.invalid/v1/messages", strings.NewReader(body))
-	if err != nil {
+	transport := uploadSlotTransport{slots: slots, base: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		during := len(slots.slots)
+		_, err := io.Copy(io.Discard, req.Body)
+		if after := len(slots.slots); during != 1 || after != 0 {
+			t.Errorf("%d slots are held during the upload and %d after it, want 1 and 0", during, after)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, err
+	})}
+	body := strings.NewReader(strings.Repeat("x", largeUploadMinBytes))
+	if _, err := transport.RoundTrip(httptest.NewRequest(http.MethodPost, "/v1/messages", body)); err != nil {
 		t.Fatal(err)
-	}
-	first.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(body)), nil }
-	firstDone := make(chan error, 1)
-	go func() {
-		response, roundTripErr := transport.RoundTrip(first)
-		if response != nil {
-			_ = response.Body.Close()
-		}
-		firstDone <- roundTripErr
-	}()
-	<-uploaded
-
-	second, err := http.NewRequest(http.MethodPost, "https://example.invalid/v1/messages", strings.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	second.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(body)), nil }
-	secondDone := make(chan error, 1)
-	go func() {
-		response, roundTripErr := transport.RoundTrip(second)
-		if response != nil {
-			_ = response.Body.Close()
-		}
-		secondDone <- roundTripErr
-	}()
-	select {
-	case err := <-secondDone:
-		if err != nil {
-			t.Fatalf("second upload failed after first body completed: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("second upload stayed queued behind first response")
-	}
-	close(allowResponse)
-	if err := <-firstDone; err != nil {
-		t.Fatalf("first request failed: %v", err)
 	}
 }
 

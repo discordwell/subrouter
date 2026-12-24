@@ -190,66 +190,40 @@ func TestRateLimitResetEndpointAllSkipsHealthy(t *testing.T) {
 	}
 }
 
-// TestRateLimitResetRedeemsWeeklyPrimaryWindow covers upstream reporting the
-// weekly limit as primary_window with no secondary window and limit_reached
-// false. The account is cooked and must be reset.
-func TestRateLimitResetRedeemsWeeklyPrimaryWindow(t *testing.T) {
+// A saved reset is spent on a spent week, also where upstream reports the week
+// as the primary window with limit_reached false (#363), and never on five full
+// hours with room in the week: those come back within hours, a reset does not.
+func TestRateLimitResetSpendsOneOnASpentWeekOnly(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	store := accounts.CodexStore{Dir: t.TempDir()}
-	stored := proxyStoredOAuthAccount("weekly-primary@example.com", "fresh", time.Now().Add(time.Hour))
-	if err := store.SaveStored(stored); err != nil {
-		t.Fatal(err)
-	}
-
-	var consume int
-	client := &http.Client{Transport: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		header := make(http.Header)
-		header.Set("Content-Type", "application/json")
-		var body []byte
-		switch req.URL.Path {
-		case "/backend-api/wham/usage":
-			used := 100
-			if consume > 0 {
-				used = 0
-			}
-			body, _ = json.Marshal(map[string]any{
-				"plan_type": "pro",
-				"rate_limit": map[string]any{
-					"allowed":       true,
-					"limit_reached": false,
-					"primary_window": map[string]any{
-						"used_percent":         used,
-						"limit_window_seconds": 604800,
-						"reset_after_seconds":  440286,
-					},
-				},
-				"additional_rate_limits": []map[string]any{{
-					"limit_name": "gpt-reserve",
-					"rate_limit": map[string]any{
-						"primary_window": map[string]any{"used_percent": 0, "limit_window_seconds": 604800, "reset_after_seconds": 604800},
-					},
-				}},
-				"rate_limit_reset_credits": map[string]any{"available_count": 3 - consume},
-			})
-		case "/backend-api/wham/rate-limit-reset-credits":
-			body = []byte(`{"credits":[{"id":"RateLimitResetCredit_test","reset_type":"codex_rate_limits","status":"available"}]}`)
-		case "/backend-api/wham/rate-limit-reset-credits/consume":
-			consume++
-			body = []byte(`{"code":"reset","credit":{"id":"RateLimitResetCredit_test","status":"redeemed"}}`)
-		default:
-			return &http.Response{StatusCode: http.StatusNotFound, Header: header, Body: io.NopCloser(nil), Request: req}, nil
+	for _, c := range []struct {
+		name, limits string
+		spent        int
+	}{
+		{"a spent week as the primary window", `{"allowed":true,"limit_reached":false,
+			"primary_window":{"used_percent":100,"limit_window_seconds":604800,"reset_after_seconds":440286}}`, 1},
+		{"five spent hours", `{"allowed":false,"limit_reached":true,
+			"primary_window":{"used_percent":100,"limit_window_seconds":18000,"reset_after_seconds":9000},
+			"secondary_window":{"used_percent":40,"limit_window_seconds":604800,"reset_after_seconds":500000}}`, 0},
+	} {
+		store := accounts.CodexStore{Dir: t.TempDir()}
+		if err := store.SaveStored(proxyStoredOAuthAccount("a@example.com", "fresh", time.Now().Add(time.Hour))); err != nil {
+			t.Fatal(err)
 		}
-		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(bytes.NewReader(body)), Request: req}, nil
-	})}
-	handler := Server{AccountRef: NewAccountRef(store, nil, client), MaxBodyBytes: 1024}.Handler()
-
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, loopbackAdminRequest(http.MethodPost, "/_subrouter/rate-limit-reset?email=weekly-primary@example.com", nil))
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
-	}
-	if consume != 1 {
-		t.Fatalf("expected 1 consume call, got %d; body = %s", consume, recorder.Body.String())
+		spent := 0
+		wham := whamResponder(t, &spent, true)
+		client := &http.Client{Transport: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if spent > 0 || req.URL.Path != "/backend-api/wham/usage" {
+				return wham(req)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Request: req,
+				Body: io.NopCloser(strings.NewReader(`{"plan_type":"pro","rate_limit":` + c.limits + `,"rate_limit_reset_credits":{"available_count":3}}`))}, nil
+		})}
+		recorder := httptest.NewRecorder()
+		Server{AccountRef: NewAccountRef(store, nil, client), MaxBodyBytes: 1024}.Handler().ServeHTTP(recorder,
+			loopbackAdminRequest(http.MethodPost, "/_subrouter/rate-limit-reset?email=a@example.com", nil))
+		if recorder.Code != http.StatusOK || spent != c.spent {
+			t.Errorf("%s: status %d, %d resets spent, want %d; body = %s", c.name, recorder.Code, spent, c.spent, recorder.Body)
+		}
 	}
 }
 
@@ -309,62 +283,6 @@ func TestRateLimitResetBestPicksLongestWeeklyWait(t *testing.T) {
 	}
 	if len(consumed) != 1 || consumed["long@example.com"] != 1 {
 		t.Fatalf("consumed = %v, want exactly one credit on long@example.com; body = %s", consumed, recorder.Body.String())
-	}
-}
-
-// TestRateLimitResetRefusesFiveHourStall covers limit_reached raised by the 5h
-// window while the weekly window still has room. That account recovers on its
-// own within hours; a reset credit is finite and never renews, so spending one
-// here is pure loss. #363 still treated limit_reached as authoritative, and
-// both the named-email path and --all redeemed.
-func TestRateLimitResetRefusesFiveHourStall(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	store := accounts.CodexStore{Dir: t.TempDir()}
-	if err := store.SaveStored(proxyStoredOAuthAccount("fivehour@example.com", "fresh", time.Now().Add(time.Hour))); err != nil {
-		t.Fatal(err)
-	}
-	var mu sync.Mutex
-	consume := 0
-	client := &http.Client{Transport: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		var body []byte
-		switch req.URL.Path {
-		case "/backend-api/wham/usage":
-			body, _ = json.Marshal(map[string]any{
-				"plan_type": "pro",
-				"rate_limit": map[string]any{
-					"allowed":          false,
-					"limit_reached":    true,
-					"primary_window":   map[string]any{"used_percent": 100, "limit_window_seconds": 18000, "reset_after_seconds": 9000},
-					"secondary_window": map[string]any{"used_percent": 40, "limit_window_seconds": 604800, "reset_after_seconds": 500000},
-				},
-				"rate_limit_reset_credits": map[string]any{"available_count": 3},
-			})
-		case "/backend-api/wham/rate-limit-reset-credits":
-			body = []byte(`{"credits":[{"id":"x","status":"available"}]}`)
-		case "/backend-api/wham/rate-limit-reset-credits/consume":
-			mu.Lock()
-			consume++
-			mu.Unlock()
-			body = []byte(`{"code":"reset","credit":{"id":"x","status":"redeemed"}}`)
-		default:
-			return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(nil)), Request: req}, nil
-		}
-		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(body)), Request: req}, nil
-	})}
-	handler := Server{AccountRef: NewAccountRef(store, nil, client), MaxBodyBytes: 1024}.Handler()
-
-	for _, target := range []string{"email=fivehour@example.com", "all=true"} {
-		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, loopbackAdminRequest(http.MethodPost, "/_subrouter/rate-limit-reset?"+target, nil))
-		if recorder.Code != http.StatusOK {
-			t.Fatalf("%s: status = %d, body = %s", target, recorder.Code, recorder.Body.String())
-		}
-		mu.Lock()
-		spent := consume
-		mu.Unlock()
-		if spent != 0 {
-			t.Fatalf("%s: spent %d reset credit(s) on a 5h stall with weekly at 40%%; body = %s", target, spent, recorder.Body.String())
-		}
 	}
 }
 

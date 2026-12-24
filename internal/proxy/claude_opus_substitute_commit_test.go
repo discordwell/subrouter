@@ -3,7 +3,6 @@ package proxy
 import (
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -60,47 +59,25 @@ func TestClaudeOpusSubstituteDeclineLeavesThePinWhereItWas(t *testing.T) {
 
 // The handler's own Opus stage (the Fable pool could not even start the
 // request) re-runs selection on the Opus pool. That selection used to write the
-// move at once; an Opus account that then refused left the session on it.
+// move at once; an Opus account that then refused left the session on it. Now
+// the session moves when the Opus account answers.
 func TestClaudeFableHandlerOpusSelectionDoesNotMoveThePinBeforeAnAnswer(t *testing.T) {
-	rejected := http.Header{}
-	rejected.Set("Anthropic-Ratelimit-Unified-Status", "rejected")
-	upstream := newOpusHandlerUpstream(t, http.StatusTooManyRequests, rejected)
-	server, store := opusMovePoolServer(t, "session-opus-select")
-	upstreamURL, err := url.Parse(upstream.server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server.ClaudeUpstream = upstreamURL
+	for status, wantPin := range map[int]string{http.StatusTooManyRequests: "one@example.com", http.StatusOK: "two@example.com"} {
+		rejected := map[int]http.Header{http.StatusTooManyRequests: {"Anthropic-Ratelimit-Unified-Status": {"rejected"}}}
+		upstream := newOpusHandlerUpstream(t, status, rejected[status])
+		server, store := opusMovePoolServer(t, "session-opus-select")
+		server.ClaudeUpstream = mustParseURL(t, upstream.server.URL)
 
-	recorder := httptest.NewRecorder()
-	server.Handler().ServeHTTP(recorder, opusHandlerRequest(t, "session-opus-select", `{"model":"claude-fable-5","max_tokens":8,"messages":[]}`))
-	if recorder.Code != http.StatusTooManyRequests {
-		t.Fatalf("status = %d, want the Opus 429 surfaced; body=%s", recorder.Code, recorder.Body.String())
-	}
-	if len(upstream.models) == 0 || upstream.models[0] != "claude-opus-5-6" {
-		t.Fatalf("upstream models = %v, want the Opus substitution sent", upstream.models)
-	}
-	if got := pinnedAccount(t, store, "session-opus-select"); got != "one@example.com" {
-		t.Fatalf("pin = %q after the Opus account refused, want one@example.com (unchanged)", got)
-	}
-}
-
-// The same stage commits once the Opus account answers 2xx.
-func TestClaudeFableHandlerOpusSelectionCommitsOnSuccess(t *testing.T) {
-	upstream := newOpusHandlerUpstream(t, http.StatusOK, nil)
-	server, store := opusMovePoolServer(t, "session-opus-select-ok")
-	upstreamURL, err := url.Parse(upstream.server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server.ClaudeUpstream = upstreamURL
-
-	recorder := httptest.NewRecorder()
-	server.Handler().ServeHTTP(recorder, opusHandlerRequest(t, "session-opus-select-ok", `{"model":"claude-fable-5","max_tokens":8,"messages":[]}`))
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 via the Opus pool; body=%s", recorder.Code, recorder.Body.String())
-	}
-	if got := pinnedAccount(t, store, "session-opus-select-ok"); got != "two@example.com" {
-		t.Fatalf("pin = %q after the Opus account answered, want two@example.com", got)
+		recorder := httptest.NewRecorder()
+		server.Handler().ServeHTTP(recorder, opusHandlerRequest(t, "session-opus-select", `{"model":"claude-fable-5","max_tokens":8,"messages":[]}`))
+		if recorder.Code != status {
+			t.Fatalf("status = %d, want the Opus account's %d; body=%s", recorder.Code, status, recorder.Body.String())
+		}
+		if len(upstream.models) == 0 || upstream.models[0] != "claude-opus-5-6" {
+			t.Fatalf("upstream models = %v, want the Opus substitution sent", upstream.models)
+		}
+		if got := pinnedAccount(t, store, "session-opus-select"); got != wantPin {
+			t.Fatalf("pin = %q after the Opus account answered %d, want %s", got, status, wantPin)
+		}
 	}
 }

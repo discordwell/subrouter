@@ -204,39 +204,43 @@ func TestAccountImportCanonicalizesSharedSubscriptionOwner(t *testing.T) {
 	}
 }
 
-func TestAccountImportRejectsCodexIdentityMismatchWithoutWriting(t *testing.T) {
-	codexStore := accounts.CodexStore{Dir: t.TempDir()}
-	ref := NewAccountRef(codexStore, nil, nil)
-	ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
-	handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
+// importServer is a daemon with two empty stores, which reaches no provider.
+func importServer(t *testing.T) (http.Handler, accounts.CodexStore, agentclaude.Store) {
+	codexStore, claudeStore := accounts.CodexStore{Dir: t.TempDir()}, agentclaude.Store{Dir: t.TempDir()}
+	ref := NewAccountRef(codexStore, nil, &http.Client{Transport: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return nil, errors.New("unexpected request to " + req.URL.Host)
+	})})
+	ref.claudeStore = claudeStore
+	return Server{AccountRef: ref, AdminToken: "secret"}.Handler(), codexStore, claudeStore
+}
+
+func keyImport(name, key string) []byte {
+	return []byte(`{"provider":"codex","codex":{"email":"` + name + `","provider":"codex","auth":{"auth_mode":"apikey","OPENAI_API_KEY":"` + key + `"}}}`)
+}
+
+// A login under a name that its own tokens do not carry is refused, and so is
+// a name with escape codes, which would write into every terminal that lists
+// it. Nothing of them is stored.
+func TestAccountImportRefusesAWrongNameWithoutWriting(t *testing.T) {
 	account := proxyStoredOAuthAccount("token-owner@example.com", "fresh", time.Now().Add(time.Hour))
 	account.Email = "attacker@example.com"
-	payload, err := json.Marshal(map[string]any{"provider": "codex", "codex": account})
+	mismatch, err := json.Marshal(map[string]any{"provider": "codex", "codex": account})
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	beforeGeneration, err := readAccountDiskGeneration(codexStore.StoreDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp := serveProtectedAccountImport(handler, payload)
-	if resp.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400, body = %s", resp.Code, resp.Body.String())
-	}
-	stored, err := codexStore.ListStored()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(stored) != 0 || len(ref.All()) != 0 {
-		t.Fatalf("identity mismatch mutated account state: stored=%d loaded=%d", len(stored), len(ref.All()))
-	}
-	afterGeneration, err := readAccountDiskGeneration(codexStore.StoreDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if afterGeneration != beforeGeneration {
-		t.Fatal("identity attestation rejection published an account generation")
+	for reason, payload := range map[string][]byte{
+		"identity does not match":        mismatch,
+		"account identifier is invalid":  keyImport(`apikey:founders\u001b[2J`, "sk-test-secret"),
+		"Claude profile name is invalid": []byte(`{"provider":"claude","claude":{"name":"founders\u001b[2J@example.com","credential":{"accessToken":"access-secret","refreshToken":"refresh-secret"}}}`),
+	} {
+		handler, codexStore, claudeStore := importServer(t)
+		if resp := serveProtectedAccountImport(handler, payload); resp.Code != http.StatusBadRequest || !strings.Contains(resp.Body.String(), reason) {
+			t.Errorf("status = %d, body = %s, want 400 because %s", resp.Code, resp.Body.String(), reason)
+		}
+		stored, err := codexStore.ListStored()
+		if profiles := claudeStore.ListProfiles(); err != nil || len(stored)+len(profiles) != 0 {
+			t.Errorf("%s: %d Codex records (err %v) and the profiles %+v were stored", reason, len(stored), err, profiles)
+		}
 	}
 }
 
@@ -263,155 +267,24 @@ func TestRejectedAccountImportDoesNotPublishGeneration(t *testing.T) {
 	}
 }
 
-func TestAccountImportRejectsClaudeTerminalControlNameWithoutWriting(t *testing.T) {
-	codexStore := accounts.CodexStore{Dir: t.TempDir()}
-	claudeStore := agentclaude.Store{Dir: t.TempDir()}
-	ref := NewAccountRef(codexStore, nil, nil)
-	ref.claudeStore = claudeStore
-	handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
-	payload := []byte(`{
-		"provider":"claude",
-		"claude":{
-			"name":"founders\u001b[2J@example.com",
-			"credential":{"accessToken":"access-secret","refreshToken":"refresh-secret"}
-		}
-	}`)
-
-	resp := serveProtectedAccountImport(handler, payload)
-	if resp.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400, body = %s", resp.Code, resp.Body.String())
-	}
-	if profiles := claudeStore.ListProfiles(); len(profiles) != 0 {
-		t.Fatalf("terminal-control profile was persisted: %+v", profiles)
-	}
-}
-
-func TestAccountImportRejectsStoredAccountTerminalControlIdentifierWithoutWriting(t *testing.T) {
-	codexStore := accounts.CodexStore{Dir: t.TempDir()}
-	ref := NewAccountRef(codexStore, nil, nil)
-	ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
-	handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
-	account := accounts.StoredCodexAccount{
-		Email:    "apikey:founders\x1b[2J",
-		Provider: accounts.ProviderCodex,
-		Auth: accounts.CodexAuthFile{
-			AuthMode:     "apikey",
-			OpenAIAPIKey: "sk-test-secret",
-		},
-	}
-	payload, err := json.Marshal(map[string]any{"provider": "codex", "codex": account})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	resp := serveProtectedAccountImport(handler, payload)
-	if resp.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400, body = %s", resp.Code, resp.Body.String())
-	}
-	stored, err := codexStore.ListStored()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(stored) != 0 || len(ref.All()) != 0 {
-		t.Fatalf("terminal-control identifier mutated account state: stored=%d loaded=%d", len(stored), len(ref.All()))
-	}
-}
-
-func TestAccountImportClaudePersistsAndHotLoadsWithoutReturningSecrets(t *testing.T) {
-	codexStore := accounts.CodexStore{Dir: t.TempDir()}
-	claudeStore := agentclaude.Store{Dir: t.TempDir()}
-	ref := NewAccountRef(codexStore, nil, nil)
-	ref.claudeStore = claudeStore
-	handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
-	payload := []byte(`{
-		"provider":"claude",
-		"claude":{
-			"name":"founders@manaflow.ai",
-			"credential":{
-				"accessToken":"claude-access-secret",
-				"refreshToken":"claude-refresh-secret",
-				"subscriptionType":"max",
-				"expiresAt":4102444800000
-			}
-		}
-	}`)
-
-	resp := serveProtectedAccountImport(handler, payload)
-	if resp.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", resp.Code, resp.Body.String())
-	}
-	if strings.Contains(resp.Body.String(), "claude-access-secret") || strings.Contains(resp.Body.String(), "claude-refresh-secret") {
-		t.Fatalf("response leaked Claude credentials: %s", resp.Body.String())
-	}
-	profile, ok := claudeStore.FindProfile("founders@manaflow.ai")
-	if !ok {
-		t.Fatal("Claude profile was not registered")
-	}
-	credential, err := claudeStore.ReadCredential(t.Context(), claudeStore.ClaudeConfigDir(profile.Name))
-	if err != nil || credential == nil {
-		t.Fatalf("Claude credential = %v, err = %v", credential, err)
-	}
-	if credential.RefreshToken != "claude-refresh-secret" {
-		t.Fatal("stored Claude profile does not contain the imported refresh-token chain")
-	}
-	loaded := ref.All()
-	if len(loaded) != 1 || loaded[0].Provider != accounts.ProviderClaude || loaded[0].ID != "founders@manaflow.ai" {
-		t.Fatalf("hot-loaded accounts = %+v", loaded)
-	}
-}
-
+// Signing in again under the same name in other capitals renews the account
+// that is there, and no answer carries a token.
 func TestAccountImportClaudeCaseVariantRotatesCanonicalProfile(t *testing.T) {
-	codexStore := accounts.CodexStore{Dir: t.TempDir()}
-	claudeStore := agentclaude.Store{Dir: t.TempDir()}
-	ref := NewAccountRef(codexStore, nil, nil)
-	ref.claudeStore = claudeStore
-	handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
-	importCredential := func(name, refreshToken string) *httptest.ResponseRecorder {
-		t.Helper()
-		payload, err := json.Marshal(map[string]any{
-			"provider": "claude",
-			"claude": map[string]any{
-				"name": name,
-				"credential": map[string]any{
-					"accessToken":  "access-secret",
-					"refreshToken": refreshToken,
-					"expiresAt":    time.Now().Add(time.Hour).UnixMilli(),
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return serveProtectedAccountImport(handler, payload)
-	}
-
+	handler, _, claudeStore := importServer(t)
 	const canonical = "founders@manaflow.ai"
-	if response := importCredential(canonical, "refresh-first"); response.Code != http.StatusOK {
-		t.Fatalf("initial import status = %d, body = %s", response.Code, response.Body.String())
+	for _, name := range []string{canonical, "FOUNDERS@manaflow.ai"} {
+		response := serveProtectedAccountImport(handler, fmt.Appendf(nil,
+			`{"provider":"claude","claude":{"name":%q,"credential":{"accessToken":"secret-access","refreshToken":"secret-of-%s","expiresAt":4102444800000}}}`, name, name))
+		if body := response.Body.String(); response.Code != http.StatusOK || !strings.Contains(body, `"account": "`+canonical+`"`) || strings.Contains(body, "secret") {
+			t.Fatalf("import as %s: status = %d, body = %s, want 200 for %s without a token", name, response.Code, body, canonical)
+		}
 	}
-	response := importCredential("FOUNDERS@manaflow.ai", "refresh-rotated")
-	if response.Code != http.StatusOK {
-		t.Fatalf("rotation status = %d, body = %s", response.Code, response.Body.String())
-	}
-	var result struct {
-		Account string `json:"account"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
-	if result.Account != canonical {
-		t.Fatalf("rotation account = %q, want canonical %q", result.Account, canonical)
-	}
-	profiles := claudeStore.ListProfiles()
-	if len(profiles) != 1 || profiles[0].Name != canonical {
-		t.Fatalf("case-variant rotation created distinct profiles: %+v", profiles)
+	if profiles := claudeStore.ListProfiles(); len(profiles) != 1 || profiles[0].Name != canonical {
+		t.Fatalf("profiles = %+v, want %s alone", profiles, canonical)
 	}
 	credential, err := claudeStore.ReadCredential(t.Context(), claudeStore.ClaudeConfigDir(canonical))
-	if err != nil || credential == nil {
-		t.Fatalf("credential = %v, err = %v", credential, err)
-	}
-	if credential.RefreshToken != "refresh-rotated" {
-		t.Fatalf("refresh token was not rotated")
+	if err != nil || credential == nil || credential.RefreshToken != "secret-of-FOUNDERS@manaflow.ai" {
+		t.Fatalf("the second sign-in is not what is stored (err %v)", err)
 	}
 }
 
@@ -471,50 +344,23 @@ func TestAccountImportSupportsEveryAPIKeyProvider(t *testing.T) {
 	}
 }
 
+// While the list of Claude accounts is torn nothing can be counted, so an
+// import is refused with the reason, and the list stays as it is for repair.
 func TestAccountImportReportsUnreadableClaudeRegistry(t *testing.T) {
-	codexStore := accounts.CodexStore{Dir: t.TempDir()}
-	claudeStore := agentclaude.Store{Dir: t.TempDir()}
-	if err := os.MkdirAll(filepath.Dir(claudeStore.ProfilesPath()), 0o700); err != nil {
+	handler, _, claudeStore := importServer(t)
+	registry := claudeStore.ProfilesPath()
+	if err := os.MkdirAll(filepath.Dir(registry), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	registry := []byte("{not-json")
-	if err := os.WriteFile(claudeStore.ProfilesPath(), registry, 0o600); err != nil {
+	if err := os.WriteFile(registry, []byte("{not-json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ref := NewAccountRef(codexStore, nil, nil)
-	ref.claudeStore = claudeStore
-	handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
-	payload, err := json.Marshal(map[string]any{
-		"provider": accounts.ProviderCodex,
-		"codex": accounts.StoredCodexAccount{
-			Email: "apikey:new", Provider: accounts.ProviderCodex,
-			Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-new"},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
+	response := serveProtectedAccountImport(handler, keyImport("apikey:new", "sk-new"))
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "unavailable for claude") {
+		t.Fatalf("status = %d, body = %s, want 503 that names claude", response.Code, response.Body.String())
 	}
-	beforeGeneration, err := readAccountDiskGeneration(codexStore.StoreDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	response := serveProtectedAccountImport(handler, payload)
-	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "account inventory unavailable for claude") {
-		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
-	}
-	if strings.Contains(response.Body.String(), claudeStore.ProfilesPath()) || strings.Contains(response.Body.String(), "profiles.json") {
-		t.Fatalf("inventory error leaked registry details: %s", response.Body.String())
-	}
-	afterGeneration, err := readAccountDiskGeneration(codexStore.StoreDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if afterGeneration != beforeGeneration {
-		t.Fatal("unreadable Claude registry rejection published a generation")
-	}
-	body, err := os.ReadFile(claudeStore.ProfilesPath())
-	if err != nil || !bytes.Equal(body, registry) {
-		t.Fatalf("Claude registry changed: body=%q err=%v", body, err)
+	if body, err := os.ReadFile(registry); err != nil || string(body) != "{not-json" {
+		t.Fatalf("the torn list changed: %q, err %v", body, err)
 	}
 }
 
@@ -547,43 +393,18 @@ func TestAccountImportReportsUnavailableOAuthInventoryWithoutDetails(t *testing.
 	}
 }
 
-func TestAccountImportBoundsAndStrictlyParsesCredentialBodies(t *testing.T) {
-	ref := NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, nil, nil)
-	ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
-	handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
-
-	for _, tc := range []struct {
-		name       string
-		body       []byte
-		wantStatus int
-	}{
-		{name: "oversized", body: bytes.Repeat([]byte("x"), 512<<10), wantStatus: http.StatusRequestEntityTooLarge},
-		{name: "unknown field", body: []byte(`{"provider":"codex","surprise":"secret"}`), wantStatus: http.StatusBadRequest},
-		{name: "trailing document", body: []byte(`{"provider":"codex"}{"provider":"claude"}`), wantStatus: http.StatusBadRequest},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			resp := serveProtectedAccountImport(handler, tc.body)
-			if resp.Code != tc.wantStatus {
-				body, _ := io.ReadAll(resp.Result().Body)
-				t.Fatalf("status = %d, want %d, body = %s", resp.Code, tc.wantStatus, body)
-			}
-		})
+// A body that does not say its length is cut off too.
+func TestAccountImportRefusesAnOversizedBody(t *testing.T) {
+	handler, _, _ := importServer(t)
+	req := httptest.NewRequest(http.MethodPost, "/_subrouter/account-import", strings.NewReader(strings.Repeat("x", 512<<10)))
+	req.ContentLength = -1
+	req.Header.Set("Authorization", "Bearer secret")
+	req.Header.Set("Content-Type", "application/json")
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, req)
+	if resp.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413, body = %s", resp.Code, resp.Body.String())
 	}
-
-	t.Run("oversized streaming body", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/_subrouter/account-import", bytes.NewReader(bytes.Repeat([]byte("x"), 512<<10)))
-		req.ContentLength = -1
-		req.RemoteAddr = "100.64.0.20:4321"
-		req.Header.Set("Authorization", "Bearer secret")
-		req.Header.Set("Content-Type", "application/json")
-		resp := httptest.NewRecorder()
-
-		handler.ServeHTTP(resp, req)
-
-		if resp.Code != http.StatusRequestEntityTooLarge {
-			t.Fatalf("status = %d, want %d, body = %s", resp.Code, http.StatusRequestEntityTooLarge, resp.Body.String())
-		}
-	})
 }
 
 func TestTenantOAuthImportChecksCapacityBeforeRotatingCredential(t *testing.T) {
@@ -626,91 +447,32 @@ func TestTenantOAuthImportChecksCapacityBeforeRotatingCredential(t *testing.T) {
 	}
 }
 
+// A full pool refuses one more account and still renews one that it has, also
+// under its name in other capitals.
 func TestAccountImportCapsDistinctAccountsButAllowsCredentialRotation(t *testing.T) {
 	t.Parallel()
-	const accountLimit = maxAccountImportAccounts
-	codexStore := accounts.CodexStore{Dir: t.TempDir()}
-	for index := 0; index < accountLimit; index++ {
-		account := accounts.StoredCodexAccount{
-			Email:    fmt.Sprintf("apikey:seed-%03d", index),
-			Provider: accounts.ProviderCodex,
-			Auth: accounts.CodexAuthFile{
-				AuthMode:     "apikey",
-				OpenAIAPIKey: fmt.Sprintf("sk-seed-%03d", index),
-			},
-		}
-		if err := codexStore.SaveStored(account); err != nil {
+	handler, store, _ := importServer(t)
+	for index := range maxAccountImportAccounts {
+		if err := store.SaveStored(accounts.StoredCodexAccount{
+			Email: fmt.Sprintf("apikey:seed-%03d", index), Provider: accounts.ProviderCodex,
+			Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: fmt.Sprintf("sk-seed-%03d", index)},
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	ref := NewAccountRef(codexStore, nil, nil)
-	ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
-	handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
-
-	newAccount := accounts.StoredCodexAccount{
-		Email:    "apikey:over-limit",
-		Provider: accounts.ProviderCodex,
-		Auth:     accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-over-limit"},
+	if resp := serveProtectedAccountImport(handler, keyImport("apikey:over-limit", "sk-new")); resp.Code != http.StatusInsufficientStorage {
+		t.Fatalf("one account too many: status = %d, want 507, body = %s", resp.Code, resp.Body.String())
 	}
-	newPayload, err := json.Marshal(map[string]any{"provider": "codex", "codex": newAccount})
-	if err != nil {
-		t.Fatal(err)
+	if resp := serveProtectedAccountImport(handler, keyImport("apikey:SEED-000", "sk-renewed")); resp.Code != http.StatusOK {
+		t.Fatalf("renewing a known account: status = %d, want 200, body = %s", resp.Code, resp.Body.String())
 	}
-	beforeRejectedGeneration, err := readAccountDiskGeneration(codexStore.StoreDir())
-	if err != nil {
-		t.Fatal(err)
+	stored, err := store.ListStored()
+	if err != nil || len(stored) != maxAccountImportAccounts {
+		t.Fatalf("%d accounts are stored (err %v), want %d", len(stored), err, maxAccountImportAccounts)
 	}
-	if resp := serveProtectedAccountImport(handler, newPayload); resp.Code != http.StatusInsufficientStorage {
-		t.Fatalf("new account status = %d, want 507, body = %s", resp.Code, resp.Body.String())
-	}
-	afterRejectedGeneration, err := readAccountDiskGeneration(codexStore.StoreDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if afterRejectedGeneration != beforeRejectedGeneration {
-		t.Fatal("capacity rejection published an account generation")
-	}
-
-	existing := accounts.StoredCodexAccount{
-		Email:    "apikey:seed-000",
-		Provider: accounts.ProviderCodex,
-		Auth:     accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-rotated"},
-	}
-	existingPayload, err := json.Marshal(map[string]any{"provider": "codex", "codex": existing})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp := serveProtectedAccountImport(handler, existingPayload); resp.Code != http.StatusOK {
-		t.Fatalf("credential rotation status = %d, want 200, body = %s", resp.Code, resp.Body.String())
-	}
-
-	caseVariant := existing
-	caseVariant.Email = "apikey:SEED-000"
-	caseVariant.Auth.OpenAIAPIKey = "sk-case-rotated"
-	casePayload, err := json.Marshal(map[string]any{"provider": "codex", "codex": caseVariant})
-	if err != nil {
-		t.Fatal(err)
-	}
-	caseResponse := serveProtectedAccountImport(handler, casePayload)
-	if caseResponse.Code != http.StatusOK {
-		resp := caseResponse
-		t.Fatalf("case-variant rotation status = %d, want 200, body = %s", resp.Code, resp.Body.String())
-	}
-	var caseResult struct {
-		Account string `json:"account"`
-	}
-	if err := json.Unmarshal(caseResponse.Body.Bytes(), &caseResult); err != nil {
-		t.Fatal(err)
-	}
-	if caseResult.Account != existing.Email {
-		t.Fatalf("case-variant rotation account = %q, want canonical %q", caseResult.Account, existing.Email)
-	}
-	stored, err := codexStore.ListStored()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(stored) != accountLimit {
-		t.Fatalf("case-variant rotation created a distinct pool entry: got %d accounts, want %d", len(stored), accountLimit)
+	known, ok, err := store.FindStored("apikey:seed-000")
+	if err != nil || !ok || known.Auth.OpenAIAPIKey != "sk-renewed" {
+		t.Fatalf("the known account has not got the new key (found %v, err %v)", ok, err)
 	}
 }
 

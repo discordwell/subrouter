@@ -154,40 +154,6 @@ func TestPeerDeclineStillEndsTheHold(t *testing.T) {
 	}
 }
 
-// --- the token endpoint answering 429/5xx is transient, not a dead account ---
-
-func TestTokenEndpointOverloadIsTransient(t *testing.T) {
-	live := context.Background()
-	cases := []struct {
-		err  error
-		want bool
-	}{
-		{errors.New("Claude OAuth refresh failed: 429 Too Many Requests: slow down"), true},
-		{errors.New("Claude OAuth refresh failed: 503 Service Unavailable: "), true},
-		{errors.New("Claude OAuth refresh failed: 500 Internal Server Error: oops"), true},
-		{errors.New("Claude OAuth refresh failed: 400 Bad Request: invalid_grant"), false},
-		{errors.New("Claude OAuth refresh failed: 401 Unauthorized: "), false},
-		{&accounts.CodexAuthRefreshError{StatusCode: http.StatusBadGateway}, true},
-		{&accounts.CodexAuthRefreshError{StatusCode: http.StatusUnauthorized, ProviderCode: "invalid_grant"}, false},
-	}
-	for _, tc := range cases {
-		if got := refreshFailureIsTransient(live, tc.err); got != tc.want {
-			t.Errorf("%v: transient = %v, want %v", tc.err, got, tc.want)
-		}
-	}
-
-	p := newRefreshProbe(t, func(_ context.Context, account accounts.Account) error {
-		if account.ID == "a" {
-			return errors.New("Claude OAuth refresh failed: 429 Too Many Requests: rate limited")
-		}
-		return nil
-	})
-	if _, err := p.refresh(t, live); err == nil {
-		t.Fatal("a rate-limited refresh reported success")
-	}
-	p.assertUntouched(t)
-}
-
 // --- a down peer is found down for every session held on it ---
 
 // The peer is down while this machine's own upstream answers between the

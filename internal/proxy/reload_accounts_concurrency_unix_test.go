@@ -15,6 +15,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -25,121 +26,60 @@ import (
 	"github.com/discordwell/subrouter/internal/tenant"
 )
 
+// heldSource holds the first reading of the accounts, when the logins have been
+// read and nothing is published yet, until letGo is closed.
+type heldSource struct {
+	*stubOAuthSource
+	reads        atomic.Int32
+	asked, letGo chan struct{}
+}
+
+func (s *heldSource) ListAccounts(context.Context) ([]accounts.Account, error) {
+	if s.reads.Add(1) == 1 {
+		close(s.asked)
+		<-s.letGo
+	}
+	return nil, nil
+}
+
+// A login that is imported while the daemon reads its accounts again is still
+// there afterwards.
 func TestAccountImportCannotBeOverwrittenByConcurrentReload(t *testing.T) {
 	t.Parallel()
-	codexStore := accounts.CodexStore{Dir: t.TempDir()}
-	seed := accounts.StoredCodexAccount{
-		Email:    "apikey:seed",
-		Provider: accounts.ProviderCodex,
-		Auth: accounts.CodexAuthFile{
-			AuthMode:     "apikey",
-			OpenAIAPIKey: "sk-seed",
-		},
-	}
-	if err := codexStore.SaveStored(seed); err != nil {
-		t.Fatal(err)
-	}
-	ref := NewAccountRef(codexStore, nil, nil)
+	source := &heldSource{stubOAuthSource: &stubOAuthSource{}, asked: make(chan struct{}), letGo: make(chan struct{})}
+	ref := NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, nil, nil)
 	ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
+	ref.oauthSources = []OAuthAccountSource{source}
 	server := Server{AccountRef: ref, AdminToken: "secret"}
-	handler := server.Handler()
-
-	fifoPath := filepath.Join(codexStore.Dir, "zz-block-reload.json")
-	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	writerReady := make(chan *os.File, 1)
-	writerError := make(chan error, 1)
-	go func() {
-		writer, err := os.OpenFile(fifoPath, os.O_WRONLY, 0)
-		if err != nil {
-			writerError <- err
-			return
-		}
-		writerReady <- writer
-	}()
-
-	reloadDone := make(chan error, 1)
+	reloaded := make(chan error, 1)
 	go func() {
 		_, _, err := server.reloadAccounts(context.Background())
-		reloadDone <- err
+		reloaded <- err
 	}()
-	var writer *os.File
-	select {
-	case writer = <-writerReady:
-	case err := <-writerError:
-		t.Fatal(err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("concurrent reload did not reach the blocking store entry")
-	}
-	if err := os.Remove(fifoPath); err != nil {
-		t.Fatal(err)
-	}
+	<-source.asked
 
-	imported := accounts.StoredCodexAccount{
-		Email:    "apikey:imported",
-		Provider: accounts.ProviderCodex,
-		Auth: accounts.CodexAuthFile{
-			AuthMode:     "apikey",
-			OpenAIAPIKey: "sk-imported",
-		},
-	}
-	payload, err := json.Marshal(map[string]any{"provider": "codex", "codex": imported})
+	payload, err := json.Marshal(map[string]any{"provider": "codex", "codex": accounts.StoredCodexAccount{Email: "apikey:imported",
+		Provider: accounts.ProviderCodex, Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-imported"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	importDone := make(chan *http.Response, 1)
-	go func() {
-		importDone <- serveProtectedAccountImport(handler, payload).Result()
-	}()
-	var importResponse *http.Response
+	imported := make(chan int, 1)
+	go func() { imported <- serveProtectedAccountImport(server.Handler(), payload).Code }()
+	status := 0
 	select {
-	case importResponse = <-importDone:
-	case <-time.After(time.Second):
+	case status = <-imported: // it did not wait for the reload
+	case <-time.After(300 * time.Millisecond):
 	}
-
-	staleSnapshotEntry, err := json.Marshal(accounts.StoredCodexAccount{
-		Email:    "apikey:fifo-snapshot",
-		Provider: accounts.ProviderCodex,
-		Auth: accounts.CodexAuthFile{
-			AuthMode:     "apikey",
-			OpenAIAPIKey: "sk-fifo-snapshot",
-		},
-	})
-	if err != nil {
+	close(source.letGo)
+	if err := <-reloaded; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writer.Write(staleSnapshotEntry); err != nil {
-		t.Fatal(err)
+	if status == 0 {
+		status = <-imported
 	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
+	if all := ref.All(); status != http.StatusOK || !slices.ContainsFunc(all, func(a accounts.Account) bool { return a.Email == "apikey:imported" }) {
+		t.Fatalf("the import answered %d, and the daemon has %+v", status, all)
 	}
-	select {
-	case err := <-reloadDone:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("concurrent reload remained blocked")
-	}
-	if importResponse == nil {
-		select {
-		case importResponse = <-importDone:
-		case <-time.After(5 * time.Second):
-			t.Fatal("account import remained blocked after reload completed")
-		}
-	}
-	if importResponse.StatusCode != http.StatusOK {
-		t.Fatalf("import status = %d, want 200", importResponse.StatusCode)
-	}
-
-	for _, account := range ref.All() {
-		if account.Email == imported.Email {
-			return
-		}
-	}
-	t.Fatalf("concurrent reload removed imported account from memory: %+v", ref.All())
 }
 
 func TestConcurrentWorkerKimiImportsShareFreshAllProviderCapacity(t *testing.T) {

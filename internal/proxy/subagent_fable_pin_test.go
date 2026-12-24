@@ -479,62 +479,28 @@ func fablePinLocalLaptop(t *testing.T, peer *RemotePool, withTwo bool) (Server, 
 	return server, served, logs
 }
 
-// (d) The session is pinned, warm, to a LOCAL account whose Fable meter is
-// spent and which still serves Opus: a subagent's Fable turn is served there
-// as Opus, whether the Fable left is on another local account or on a box
-// account. (With no local Fable left, §11's Opus stage already kept the box
-// case on one; only the log line is new there.) A cold session, and a
-// main-thread Fable turn, still move.
+// (d) The owner, 2026-11-20: "It just pins to Opus". The session is pinned,
+// warm, to a local account whose Fable meter is spent and which still serves
+// Opus: a subagent's Fable turn is served there as Opus, though another account
+// has Fable left. A cold session, and a main-thread Fable turn, still move.
 func TestASubagentFableTurnPinnedToAFableSpentLocalAccountIsServedThereAsOpus(t *testing.T) {
-	t.Run("another local account has fable left", func(t *testing.T) {
-		server, served, logs := fablePinLocalLaptop(t, nil, true)
-		status, servedBy := postFablePinTurn(t, server.Handler(), fablePinSession, "claude-fable-5", fablePinAgentID)
-		if status != http.StatusOK || servedBy != "one" || len(*served) != 1 || (*served)[0] != "one:"+claudeSubstituteOpusModel {
-			t.Fatalf("status %d served by %q (upstream saw %v); want one serving %s", status, servedBy, *served, claudeSubstituteOpusModel)
+	for _, test := range []struct {
+		name, agent string
+		cold        bool
+		served      string
+	}{
+		{"a subagent", fablePinAgentID, false, "one:" + claudeSubstituteOpusModel},
+		{"a subagent of a cold session, which has no cache to keep", fablePinAgentID, true, "two:claude-fable-5"},
+		{"the main thread", "", false, "two:claude-fable-5"},
+	} {
+		server, served, _ := fablePinLocalLaptop(t, nil, true)
+		if test.cold {
+			markIdle(server.ActiveSessions, fablePinSession, warmSessionIdleTTL+time.Minute)
 		}
-		if pinned, _ := server.Sessions.Get("claude", fablePinSession); pinned.AccountID != "one" {
-			t.Fatalf("pin moved to %q; want it kept on one", pinned.AccountID)
+		status, _ := postFablePinTurn(t, server.Handler(), fablePinSession, "claude-fable-5", test.agent)
+		pinned, _ := server.Sessions.Get("claude", fablePinSession)
+		if status != http.StatusOK || len(*served) != 1 || (*served)[0] != test.served || !strings.HasPrefix(test.served, pinned.AccountID+":") {
+			t.Errorf("%s: status %d, the provider saw %v, and the session is on %q; want %s", test.name, status, *served, pinned.AccountID, test.served)
 		}
-		requireFablePinLog(t, logs.String(), "local_pin", "", "one")
-	})
-	t.Run("a box account has fable left", func(t *testing.T) {
-		box := newFablePinBox(t, fablePinBoxAccount("acct-p", false))
-		box.pool.AdminGet(context.Background(), remotePoolUsagePath)
-		server, served, logs := fablePinLocalLaptop(t, box.pool, false)
-		status, servedBy := postFablePinTurn(t, server.Handler(), fablePinSession, "claude-fable-5", fablePinAgentID)
-		if status != http.StatusOK || servedBy != "one" || len(*served) != 1 || (*served)[0] != "one:"+claudeSubstituteOpusModel {
-			t.Fatalf("status %d served by %q (upstream saw %v, box %s); want one serving %s", status, servedBy, *served, fablePinTurnsString(box.seen()), claudeSubstituteOpusModel)
-		}
-		if turns := box.seen(); len(turns) != 0 {
-			t.Fatalf("box turns %s; the turn must not leave the pinned account", fablePinTurnsString(turns))
-		}
-		if _, held := holdAccount(box.pool, fablePinSession); held {
-			t.Fatal("the session is now held on the box")
-		}
-		if pinned, _ := server.Sessions.Get("claude", fablePinSession); pinned.AccountID != "one" {
-			t.Fatalf("pin moved to %q; want it kept on one", pinned.AccountID)
-		}
-		requireFablePinLog(t, logs.String(), "local_pin", "", "one")
-	})
-	t.Run("a cold session is re-ranked as before", func(t *testing.T) {
-		server, served, logs := fablePinLocalLaptop(t, nil, true)
-		markIdle(server.ActiveSessions, fablePinSession, warmSessionIdleTTL+time.Minute)
-		status, servedBy := postFablePinTurn(t, server.Handler(), fablePinSession, "claude-fable-5", fablePinAgentID)
-		if status != http.StatusOK || servedBy != "two" || len(*served) != 1 || (*served)[0] != "two:claude-fable-5" {
-			t.Fatalf("status %d served by %q (upstream saw %v); a cold session has no cache to keep: want two serving Fable", status, servedBy, *served)
-		}
-		if lines := fablePinLogLines(logs.String(), fablePinLogMessage); len(lines) != 0 {
-			t.Fatalf("a cold session's turn logged a substitution: %v", lines)
-		}
-	})
-	t.Run("a main-thread fable turn still moves", func(t *testing.T) {
-		server, served, logs := fablePinLocalLaptop(t, nil, true)
-		status, servedBy := postFablePinTurn(t, server.Handler(), fablePinSession, "claude-fable-5", "")
-		if status != http.StatusOK || servedBy != "two" || len(*served) != 1 || (*served)[0] != "two:claude-fable-5" {
-			t.Fatalf("status %d served by %q (upstream saw %v); want two serving Fable", status, servedBy, *served)
-		}
-		if lines := fablePinLogLines(logs.String(), fablePinLogMessage); len(lines) != 0 {
-			t.Fatalf("a main-thread turn logged a substitution: %v", lines)
-		}
-	})
+	}
 }

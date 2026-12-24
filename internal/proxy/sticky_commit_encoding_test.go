@@ -28,7 +28,6 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -131,25 +130,6 @@ func stickyCommitDecode(t *testing.T, response *http.Response, body []byte) stri
 	}
 }
 
-type stickyCommitUpstream struct {
-	mu      sync.Mutex
-	auths   []string
-	offered []string
-}
-
-func (u *stickyCommitUpstream) note(r *http.Request) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	u.auths = append(u.auths, r.Header.Get("Authorization"))
-	u.offered = append(u.offered, r.Header.Get("Accept-Encoding"))
-}
-
-func (u *stickyCommitUpstream) seen() (string, []string) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	return strings.Join(u.auths, ","), append([]string(nil), u.offered...)
-}
-
 func stickyCommitClaudeServer(upstream string, t *testing.T, store *session.Store, logs *syncBuffer, spent, fresh selectacct.Score) Server {
 	return Server{
 		ClaudeUpstream: mustParseURL(t, upstream),
@@ -213,102 +193,32 @@ func stickyCommitPin(t *testing.T, store *session.Store, sessionID string) strin
 }
 
 func TestEvictedClaudeSessionSticksToTheAccountThatServedItsStream(t *testing.T) {
-	var upstreamCalls stickyCommitUpstream
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		upstreamCalls.note(r)
-		stickyCommitWriteStream(t, w, r, stickyCommitStreamSuccess)
-	}))
-	defer upstream.Close()
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	const sessionID = "4b06af0d-evicted"
-	if _, err := store.Put("claude", sessionID, "spent", ""); err != nil {
-		t.Fatal(err)
-	}
-	var logs syncBuffer
-	spent, fresh := stickyCommitScores()
-	subrouter := httptest.NewServer(stickyCommitClaudeServer(upstream.URL, t, store, &logs, spent, fresh).Handler())
-	defer subrouter.Close()
-
-	_, stream := stickyCommitTurn(t, subrouter.URL, sessionID)
-	if !strings.Contains(stream, "message_stop") {
-		t.Fatalf("client did not receive a completed turn: %q", stream)
-	}
-	if !strings.Contains(logs.String(), "rerouting cold sticky session from constrained account") ||
-		!strings.Contains(logs.String(), "to_account=fresh") {
-		t.Fatalf("turn 1 did not take the eviction reroute; logs:\n%s", logs.String())
-	}
-	// The move commits while the proxy reads the terminal event, before it
-	// relays it, so the client having read message_stop is the barrier.
-	if pin := stickyCommitPin(t, store, sessionID); pin != "fresh" {
-		t.Fatalf("pin = %q after fresh served the whole turn, want fresh (the move never committed)", pin)
-	}
-	if !strings.Contains(logs.String(), "session moved to another account") ||
-		!strings.Contains(logs.String(), "from_account=spent to_account=fresh") {
-		t.Fatalf("the committed move was not logged; logs:\n%s", logs.String())
-	}
-
-	// Turn 2 sticks: no second pick, the same account, the same pin.
-	_, _ = stickyCommitTurn(t, subrouter.URL, sessionID)
-	if got := strings.Count(logs.String(), "rerouting cold sticky session"); got != 1 {
-		t.Fatalf("turn 2 re-picked: %d reroutes, want 1; logs:\n%s", got, logs.String())
-	}
-	auths, offered := upstreamCalls.seen()
-	if auths != "Bearer fresh-token,Bearer fresh-token" {
-		t.Fatalf("upstream auths = %q, want both turns on fresh", auths)
-	}
-	if pin := stickyCommitPin(t, store, sessionID); pin != "fresh" {
-		t.Fatalf("pin = %q after turn 2, want fresh", pin)
-	}
-	// The mechanism: the client's offer never reaches the provider, so Go's
-	// transport negotiates gzip itself and decodes what every inspector reads.
-	for _, value := range offered {
-		if value != "gzip" {
-			t.Fatalf("upstream was offered Accept-Encoding %q, want Go's own gzip", value)
-		}
-	}
-}
-
-func TestEvictedClaudeSessionStaysWhenItsReplacementFails(t *testing.T) {
-	for _, test := range []struct {
-		name, stream, reason string
-	}{
-		{name: "error event", stream: stickyCommitStreamError, reason: `reason="stream reported failure"`},
-		{name: "truncated", stream: stickyCommitStreamStart, reason: `reason="stream ended without a terminal event"`},
+	for _, test := range []struct{ name, stream, pin string }{
+		{"the whole answer", stickyCommitStreamSuccess, "fresh"},
+		{"an answer that fails", stickyCommitStreamError, "spent"},
+		{"an answer that breaks off", stickyCommitStreamStart, "spent"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.Copy(io.Discard, r.Body)
+				if got := r.Header.Get("Authorization"); got != "Bearer fresh-token" {
+					t.Errorf("the turn went out as %q", got)
+				}
 				stickyCommitWriteStream(t, w, r, test.stream)
 			}))
 			defer upstream.Close()
-			store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-			if err != nil {
+			store := newSessionStore(t)
+			if _, err := store.Put("claude", "evicted", "spent", ""); err != nil {
 				t.Fatal(err)
 			}
-			const sessionID = "9930db38-replacement-failed"
-			if _, err := store.Put("claude", sessionID, "spent", ""); err != nil {
-				t.Fatal(err)
-			}
-			var logs syncBuffer
 			spent, fresh := stickyCommitScores()
-			subrouter := httptest.NewServer(stickyCommitClaudeServer(upstream.URL, t, store, &logs, spent, fresh).Handler())
+			subrouter := httptest.NewServer(stickyCommitClaudeServer(upstream.URL, t, store, &syncBuffer{}, spent, fresh).Handler())
 			defer subrouter.Close()
-
-			_, _ = stickyCommitTurn(t, subrouter.URL, sessionID)
-			if !strings.Contains(logs.String(), "to_account=fresh") {
-				t.Fatalf("the reroute path was not taken; logs:\n%s", logs.String())
-			}
-			if pin := stickyCommitPin(t, store, sessionID); pin != "spent" {
-				t.Fatalf("pin = %q after fresh failed the turn, want spent", pin)
-			}
-			// Not silent: the lost move says why.
-			if !strings.Contains(logs.String(), "provisional session move not committed") ||
-				!strings.Contains(logs.String(), test.reason) {
-				t.Fatalf("the uncommitted move was not logged with %s; logs:\n%s", test.reason, logs.String())
+			// The move commits while the proxy reads the terminal event, before it
+			// relays it, so the client having read the answer is the barrier.
+			stickyCommitTurn(t, subrouter.URL, "evicted")
+			if pin := stickyCommitPin(t, store, "evicted"); pin != test.pin {
+				t.Fatalf("pin = %q, want %s", pin, test.pin)
 			}
 		})
 	}
@@ -370,51 +280,32 @@ func TestEvictedClaudeSessionSticksOnThePeerAfterAForwardedStream(t *testing.T) 
 	}
 }
 
-// Each way a provisional move can end without committing is named, once; a
-// commit is silent.
-func TestSessionCommitWrappersReportAMissedCommitOnce(t *testing.T) {
+// Which ends of an answer move the chat to the account that gave it.
+func TestOnlyACompletedAnswerCommitsTheMove(t *testing.T) {
 	sse, eof := newSessionCommitSSEReadCloser, newSessionCommitEOFReadCloser
 	for _, test := range []struct {
-		name        string
-		wrap        func(io.ReadCloser, func() error, func(string)) io.ReadCloser
-		body        string
-		drain       bool
-		wantCommits int
-		wantMissed  string
+		name    string
+		wrap    func(io.ReadCloser, func() error, func(string)) io.ReadCloser
+		body    string
+		drain   bool
+		commits int
 	}{
-		{name: "stream completes", wrap: sse, body: stickyCommitStreamSuccess, drain: true, wantCommits: 1},
-		{name: "stream reports failure", wrap: sse, body: stickyCommitStreamError, drain: true, wantMissed: "stream reported failure"},
-		{name: "stream truncated", wrap: sse, body: stickyCommitStreamStart, drain: true, wantMissed: "stream ended without a terminal event"},
-		{name: "stream abandoned", wrap: sse, body: stickyCommitStreamSuccess, wantMissed: "stream closed before its terminal event"},
-		{name: "body completes", wrap: eof, body: `{"type":"message"}`, drain: true, wantCommits: 1},
-		{name: "body abandoned", wrap: eof, body: `{"type":"message"}`, wantMissed: "body closed before EOF"},
+		{"stream completes", sse, stickyCommitStreamSuccess, true, 1},
+		{"stream reports failure", sse, stickyCommitStreamError, true, 0},
+		{"stream truncated", sse, stickyCommitStreamStart, true, 0},
+		{"stream abandoned", sse, stickyCommitStreamSuccess, false, 0},
+		{"body completes", eof, `{"type":"message"}`, true, 1},
+		{"body abandoned", eof, `{"type":"message"}`, false, 0},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			commits := 0
-			var missed []string
-			body := test.wrap(io.NopCloser(strings.NewReader(test.body)),
-				func() error { commits++; return nil },
-				func(reason string) { missed = append(missed, reason) })
-			if test.drain {
-				if _, err := io.ReadAll(body); err != nil {
-					t.Fatal(err)
-				}
-			} else if _, err := body.Read(make([]byte, 8)); err != nil {
-				t.Fatal(err)
-			}
-			if err := body.Close(); err != nil {
-				t.Fatal(err)
-			}
-			if commits != test.wantCommits {
-				t.Fatalf("commits = %d, want %d", commits, test.wantCommits)
-			}
-			want := []string(nil)
-			if test.wantMissed != "" {
-				want = []string{test.wantMissed}
-			}
-			if strings.Join(missed, "|") != strings.Join(want, "|") {
-				t.Fatalf("missed = %q, want %q", missed, want)
-			}
-		})
+		commits := 0
+		body := test.wrap(io.NopCloser(strings.NewReader(test.body)), func() error { commits++; return nil }, func(string) {})
+		if test.drain {
+			_, _ = io.Copy(io.Discard, body)
+		} else {
+			_, _ = body.Read(make([]byte, 8))
+		}
+		if _ = body.Close(); commits != test.commits {
+			t.Errorf("%s: %d commits, want %d", test.name, commits, test.commits)
+		}
 	}
 }

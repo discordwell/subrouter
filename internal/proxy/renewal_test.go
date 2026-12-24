@@ -41,8 +41,8 @@ func (p *slowTokens) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(string(body)))}, err
 }
 
-// A turn whose client has left does not wait for the renewal, and does not end
-// it either. A daemon that stops waits for it.
+// A daemon that stops waits for a renewal under way, though the turn that asked
+// for it has left. The story a-login-is-kept-though-its-asker-left has the rest.
 func TestARenewalOutlivesTheTurnThatAskedForIt(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	synctest.Test(t, func(t *testing.T) {
@@ -59,16 +59,12 @@ func TestARenewalOutlivesTheTurnThatAskedForIt(t *testing.T) {
 		ref.claudeStore = store
 		ctx, leave := context.WithTimeout(t.Context(), time.Second)
 		defer leave()
-		start, daemon := time.Now(), NewLifecycle()
-		if _, err := ref.refreshIn(ctx, daemon, pool[0]); err == nil || time.Since(start) != time.Second {
-			t.Errorf("the turn that left after a second: %v after %v", err, time.Since(start))
-		}
+		daemon := NewLifecycle()
+		_, _ = ref.refreshIn(ctx, daemon, pool[0])
 		daemon.BeginShutdown()
-		if !daemon.WaitBackground(t.Context()) || time.Since(start) < 20*time.Second {
-			t.Errorf("the daemon stopped after %v, and the answer comes after 20s", time.Since(start))
-		}
-		if renewed, err := ref.Refresh(t.Context(), pool[0]); err != nil || renewed.Token != "new" || len(tokens.presented) != 1 {
-			t.Errorf("afterwards: %q, %v, presented %d times", renewed.Token, err, len(tokens.presented))
+		stopped := daemon.WaitBackground(t.Context())
+		if saved, err := store.ListAccounts(t.Context()); !stopped || err != nil || len(saved) != 1 || saved[0].Token != "new" {
+			t.Errorf("the daemon stopped (%v) with %+v saved: %v", stopped, saved, err)
 		}
 	})
 }

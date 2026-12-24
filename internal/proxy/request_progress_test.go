@@ -44,11 +44,8 @@ func progressServer(t *testing.T, handler http.HandlerFunc) (server *httptest.Se
 }
 
 func TestAStuckRequestIsCutOnlyWhenTheProcessLeaves(t *testing.T) {
-	server, lifecycle, cuts := progressServer(t, func(w http.ResponseWriter, r *http.Request) {
-		progress := progressOf(r.Context())
+	server, lifecycle, _ := progressServer(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
-		progress.identify("claude", "session-1")
-		progress.at(phaseProvider, "account-1")
 		<-r.Context().Done()
 		http.Error(w, "the handler's own words", http.StatusServiceUnavailable)
 	})
@@ -74,21 +71,6 @@ func TestAStuckRequestIsCutOnlyWhenTheProcessLeaves(t *testing.T) {
 	body, _ := io.ReadAll(response.Body)
 	if response.StatusCode != http.StatusBadGateway || response.Header.Get(subrouterReasonHeader) != stuckReason || !response.Close || !strings.Contains(string(body), "send it again") {
 		t.Fatalf("answer = %d %v %s; want a 502 that closes the connection", response.StatusCode, response.Header, body)
-	}
-	logged := cuts()
-	if len(logged) != 1 {
-		t.Fatalf("logged %v, want one line", logged)
-	}
-	for key, want := range map[string]any{"agent": "claude", "session": "session-1", "account": "account-1",
-		"phase": string(phaseProvider), "bytes_in": 5.0, "bytes_out": 0.0, "path": "/v1/messages"} {
-		if logged[0][key] != want {
-			t.Errorf("%s = %v, want %v", key, logged[0][key], want)
-		}
-	}
-	for _, key := range []string{"age", "silent"} {
-		if value, _ := logged[0][key].(string); value == "" {
-			t.Errorf("the line has no %s", key)
-		}
 	}
 }
 

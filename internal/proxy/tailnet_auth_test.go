@@ -82,23 +82,13 @@ func TestConfiguredTokenStillWorksAlongsideTailnetAuth(t *testing.T) {
 	}
 }
 
+// sr reads account_import before it uploads a login: a daemon that lets its
+// tailnet in without a token takes one.
 func TestHealthReportsTailnetAuthMode(t *testing.T) {
-	server := tailnetTestServer(t, &stubTailnetAuth{allow: true})
 	resp := httptest.NewRecorder()
-	server.Handler().ServeHTTP(resp, tailnetRequest(http.MethodGet, "/_subrouter/health"))
-
-	var body struct {
-		Auth          string `json:"auth"`
-		AccountImport string `json:"account_import"`
-	}
-	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode health: %v (%s)", err, resp.Body.String())
-	}
-	if body.Auth != "tailnet" {
-		t.Fatalf("auth = %q, want tailnet", body.Auth)
-	}
-	// Import works in this mode, so health must not report it as disabled.
-	if body.AccountImport != AccountImportEnabled {
-		t.Fatalf("account_import = %q, want %q", body.AccountImport, AccountImportEnabled)
+	tailnetTestServer(t, &stubTailnetAuth{allow: true}).Handler().ServeHTTP(resp, tailnetRequest(http.MethodGet, "/_subrouter/health"))
+	var health map[string]any
+	if err := json.Unmarshal(resp.Body.Bytes(), &health); err != nil || health["auth"] != "tailnet" || health["account_import"] != AccountImportEnabled {
+		t.Fatalf("health says %s: %v", resp.Body, err)
 	}
 }

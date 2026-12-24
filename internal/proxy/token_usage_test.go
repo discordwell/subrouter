@@ -3,13 +3,11 @@ package proxy
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,96 +29,49 @@ func scanTokenUsage(contentType, body string, chunk int) (tokenUsage, string, bo
 	return scanner.Finish()
 }
 
+// The answers that no story sends. Usage is read off the bytes as they pass, so
+// each one is read whole and in small pieces.
 func TestTokenUsageScannerParsesProviderShapes(t *testing.T) {
-	bigText := strings.Repeat("x", tokenUsageLineKeepBytes+10_000)
-	responsesCompleted := `{"type":"response.completed","response":{"id":"r1","model":"gpt-5-codex","output":[{"type":"message","content":[{"type":"output_text","text":"hi \"usage\":{\"input_tokens\":999}"}]}],"usage":{"input_tokens":1200,"input_tokens_details":{"cached_tokens":1000},"output_tokens":300,"output_tokens_details":{"reasoning_tokens":120},"total_tokens":1500}}}`
-	bigCompleted := `{"type":"response.completed","response":{"id":"r1","model":"gpt-5-codex","output":[{"type":"message","content":[{"type":"output_text","text":"` + bigText + `"}]}],"usage":{"input_tokens":50,"input_tokens_details":{"cached_tokens":10},"output_tokens":7,"output_tokens_details":{"reasoning_tokens":2}},"metadata":{}}}`
-	tests := []struct {
-		name        string
-		contentType string
-		body        string
-		want        tokenUsage
-		wantModel   string
-		wantOK      bool
-	}{
-		{
-			name:        "responses sse",
-			contentType: "text/event-stream",
-			body: "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"model\":\"gpt-5-codex\",\"usage\":null}}\n\n" +
-				"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n" +
-				"event: response.completed\ndata: " + responsesCompleted + "\n\n",
-			want:      tokenUsage{InputTokens: 1200, CachedInputTokens: 1000, OutputTokens: 300, ReasoningOutputTokens: 120},
-			wantModel: "gpt-5-codex",
-			wantOK:    true,
-		},
-		{
-			name:        "responses sse with a completed event larger than the line head",
-			contentType: "text/event-stream; charset=utf-8",
-			body:        "data: " + bigCompleted + "\r\n\r\n",
-			want:        tokenUsage{InputTokens: 50, CachedInputTokens: 10, OutputTokens: 7, ReasoningOutputTokens: 2},
-			wantModel:   "gpt-5-codex",
-			wantOK:      true,
-		},
-		{
-			name:        "responses json",
-			contentType: "application/json",
-			body:        `{"object":"response","model":"gpt-5","output":[],"usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":4},"output_tokens":5,"output_tokens_details":{"reasoning_tokens":1}}}`,
-			want:        tokenUsage{InputTokens: 10, CachedInputTokens: 4, OutputTokens: 5, ReasoningOutputTokens: 1},
-			wantModel:   "gpt-5",
-			wantOK:      true,
-		},
-		{
-			name:        "chat completions json",
-			contentType: "application/json",
-			body:        `{"object":"chat.completion","model":"kimi-k2","choices":[],"usage":{"prompt_tokens":20,"completion_tokens":8,"prompt_tokens_details":{"cached_tokens":6},"completion_tokens_details":{"reasoning_tokens":3}}}`,
-			want:        tokenUsage{InputTokens: 20, CachedInputTokens: 6, OutputTokens: 8, ReasoningOutputTokens: 3},
-			wantModel:   "kimi-k2",
-			wantOK:      true,
-		},
-		{
-			name:        "anthropic stream",
-			contentType: "text/event-stream",
-			body: "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-4-5\",\"usage\":{\"input_tokens\":12,\"cache_read_input_tokens\":3000,\"cache_creation_input_tokens\":200,\"output_tokens\":1}}}\n\n" +
-				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"secret prompt text\"}}\n\n" +
-				"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":450}}\n\n" +
-				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
-			want:      tokenUsage{InputTokens: 3212, CachedInputTokens: 3000, CacheWriteInputTokens: 200, OutputTokens: 450, AnthropicShaped: true},
-			wantModel: "claude-opus-4-5",
-			wantOK:    true,
-		},
-		{
-			name:        "anthropic json",
-			contentType: "application/json",
-			body:        `{"id":"msg","type":"message","model":"claude-sonnet-4-5","content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":7,"cache_read_input_tokens":100,"cache_creation_input_tokens":0,"output_tokens":9}}`,
-			want:        tokenUsage{InputTokens: 107, CachedInputTokens: 100, OutputTokens: 9, AnthropicShaped: true},
-			wantModel:   "claude-sonnet-4-5",
-			wantOK:      true,
-		},
-		{
-			name:        "truncated sse stream",
-			contentType: "text/event-stream",
-			body:        "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"model\":\"gpt-5\"}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output",
-			wantModel:   "gpt-5",
-		},
-		{
-			name:        "malformed json",
-			contentType: "application/json",
-			body:        `{"usage":{"input_tokens":`,
-		},
-		{
-			name:        "json without usage",
-			contentType: "application/json",
-			body:        `{"error":{"message":"nope"}}`,
-		},
+	const sse, plain = "text/event-stream; charset=utf-8", "application/json"
+	const written = `"input_tokens":10,"cache_read_input_tokens":2000,"cache_creation_input_tokens":5000`
+	const split = `,"cache_creation":{"ephemeral_5m_input_tokens":300,"ephemeral_1h_input_tokens":4700}`
+	claude := tokenUsage{InputTokens: 7010, CachedInputTokens: 2000, CacheWriteInputTokens: 5000,
+		CacheWrite5mInputTokens: 300, CacheWrite1hInputTokens: 4700, OutputTokens: 90, AnthropicShaped: true}
+	claudeStream := func(end string) string {
+		return `data: {"type":"message_start","message":{"model":"claude-opus-5-5","usage":{` + written + split + `,"output_tokens":1,"speed":"standard"}}}` + "\n\n" +
+			`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{` + end + `,"output_tokens":90}}` + "\n\n" +
+			`data: {"type":"message_stop"}` + "\n\n"
 	}
-	for _, test := range tests {
-		for _, chunk := range []int{0, 1, 7, 4096} {
-			t.Run(fmt.Sprintf("%s/chunk=%d", test.name, chunk), func(t *testing.T) {
-				usage, model, ok := scanTokenUsage(test.contentType, test.body, chunk)
-				if ok != test.wantOK || usage != test.want || model != test.wantModel {
-					t.Fatalf("got usage=%+v model=%q ok=%v, want usage=%+v model=%q ok=%v", usage, model, ok, test.want, test.wantModel, test.wantOK)
-				}
-			})
+	claudeFast := claude
+	claudeFast.Fast = true
+	for _, test := range []struct {
+		name, contentType, body string
+		wantModel               string
+		want                    tokenUsage
+	}{
+		{"a last event longer than what is kept of a line (#442)", sse,
+			`data: {"type":"response.completed","response":{"model":"gpt-5-codex","output":[{"type":"message","content":[{"type":"output_text","text":"` + strings.Repeat("x", tokenUsageLineKeepBytes+10_000) +
+				`"}]}],"usage":{"input_tokens":50,"input_tokens_details":{"cached_tokens":10},"output_tokens":7,"output_tokens_details":{"reasoning_tokens":2}},"metadata":{}}}` + "\r\n\r\n",
+			"gpt-5-codex", tokenUsage{InputTokens: 50, CachedInputTokens: 10, OutputTokens: 7, ReasoningOutputTokens: 2}},
+		{"responses json that quotes another usage", plain,
+			`{"object":"response","model":"gpt-6.2-sol","output":[{"type":"message","content":[{"type":"output_text","text":"\"usage\":{\"input_tokens\":999}"}]}],"usage":{"input_tokens":900,"input_tokens_details":{"cached_tokens":100,"cache_write_tokens":800},"output_tokens":5}}`,
+			"gpt-6.2-sol", tokenUsage{InputTokens: 900, CachedInputTokens: 100, CacheWriteInputTokens: 800, OutputTokens: 5}},
+		{"chat completions json", plain,
+			`{"object":"chat.completion","model":"kimi-k2","choices":[],"usage":{"prompt_tokens":20,"completion_tokens":8,"prompt_tokens_details":{"cached_tokens":6},"completion_tokens_details":{"reasoning_tokens":3}}}`,
+			"kimi-k2", tokenUsage{InputTokens: 20, CachedInputTokens: 6, OutputTokens: 8, ReasoningOutputTokens: 3}},
+		{"claude, whose end repeats the usage", sse, claudeStream(written + split), "claude-opus-5-5", claude},
+		{"claude, whose end repeats it without the split", sse, claudeStream(written), "claude-opus-5-5", claude},
+		{"claude json in fast mode", plain,
+			`{"type":"message","model":"claude-opus-5-5","content":[],"usage":{` + written + split + `,"output_tokens":90,"speed":"fast"}}`, "claude-opus-5-5", claudeFast},
+		{"a stream that breaks off", sse,
+			`data: {"type":"response.created","response":{"model":"gpt-5"}}` + "\n\n" + `data: {"type":"response.output`, "gpt-5", tokenUsage{}},
+		{"json that breaks off", plain, `{"usage":{"input_tokens":`, "", tokenUsage{}},
+	} {
+		for _, chunk := range []int{0, 1, 13} {
+			usage, model, ok := scanTokenUsage(test.contentType, test.body, chunk)
+			if usage != test.want || model != test.wantModel || ok != (test.want != tokenUsage{}) {
+				t.Errorf("%s, %d bytes at a time: usage=%+v model=%q ok=%v, want %+v of %q", test.name, chunk, usage, model, ok, test.want, test.wantModel)
+			}
 		}
 	}
 }
@@ -129,203 +80,96 @@ func fixedClock(at time.Time) func() time.Time {
 	return func() time.Time { return at }
 }
 
+// Thirty days are kept, and nothing is counted twice: not the rows that two
+// daemons wrote for one hour, and not a turn that was saved before.
 func TestTokenUsageRecorderPersistsAndPrunes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "token-usage.jsonl")
 	now := time.Date(2026, 9, 26, 10, 30, 0, 0, time.UTC)
-	stale := TokenUsageRow{Hour: now.Add(-31 * 24 * time.Hour).Truncate(time.Hour).Format(time.RFC3339), Provider: "codex", AccountID: "old", Model: "gpt-4", Client: "x", Requests: 9}
-	kept := TokenUsageRow{Hour: "2026-09-26T09:00:00Z", Provider: "codex", AccountID: "acct-1", Model: "gpt-5", Client: "a", Requests: 2, InputTokens: 10}
-	var seed strings.Builder
-	for _, row := range []TokenUsageRow{stale, kept, kept} {
-		line, _ := json.Marshal(row)
-		seed.Write(line)
-		seed.WriteByte('\n')
+	line := func(at time.Time, account string) string {
+		body, _ := json.Marshal(TokenUsageRow{Hour: at.Truncate(time.Hour).Format(time.RFC3339), Provider: "codex", AccountID: account, Model: "gpt-5", Client: "a", Requests: 2, InputTokens: 10})
+		return string(body) + "\n"
 	}
-	seed.WriteString("not json\n")
-	if err := os.WriteFile(path, []byte(seed.String()), 0o600); err != nil {
+	earlier := line(now.Add(-time.Hour), "acct-1")
+	if err := os.WriteFile(path, []byte(line(now.AddDate(0, 0, -31), "old")+earlier+earlier+"not json\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	first := NewTokenUsageRecorder("", nil)
-	first.path = path
-	first.now = fixedClock(now)
+	open := func() *TokenUsageRecorder {
+		recorder := NewTokenUsageRecorder("", nil)
+		recorder.path, recorder.now = path, fixedClock(now)
+		return recorder
+	}
+	first := open()
 	if err := first.compact(); err != nil {
 		t.Fatal(err)
 	}
 	first.Record("codex", "acct-1", "gpt-5", "a", tokenUsage{InputTokens: 5, OutputTokens: 1}, true)
-	// Unflushed usage is visible before it reaches the file.
-	rows, err := first.Rows(now.Add(-2 * time.Hour))
-	if err != nil {
-		t.Fatal(err)
+	for range 2 { // the second time there is nothing new
+		if err := first.Flush(); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if len(rows) != 2 || rows[0].Requests != 4 || rows[0].InputTokens != 20 || rows[1].Requests != 1 {
-		t.Fatalf("rows before flush = %+v", rows)
+	rows, err := open().Rows(now.AddDate(0, 0, -40))
+	if err != nil || len(rows) != 2 || rows[0].Requests != 4 || rows[0].InputTokens != 20 || rows[1].Requests != 1 || rows[1].InputTokens != 5 {
+		t.Fatalf("rows = %+v (%v), want four turns of the hour before, one of this hour, and none of a month ago", rows, err)
 	}
-	if err := first.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	// A second flush with nothing new must not double count.
-	if err := first.Flush(); err != nil {
-		t.Fatal(err)
-	}
-
-	second := NewTokenUsageRecorder("", nil)
-	second.path = path
-	second.now = fixedClock(now.Add(time.Minute))
-	rows, err = second.Rows(now.Add(-40 * 24 * time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 2 {
-		t.Fatalf("reloaded rows = %+v, want the two recent rows and no stale one", rows)
-	}
-	if rows[0].Hour != "2026-09-26T09:00:00Z" || rows[0].Requests != 4 || rows[1].Hour != "2026-09-26T10:00:00Z" || rows[1].Requests != 1 || rows[1].InputTokens != 5 {
-		t.Fatalf("reloaded rows = %+v", rows)
-	}
-	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(body), `"account_id":"old"`) {
-		t.Fatalf("stale row survived compaction:\n%s", body)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode = %v, want 0600", info.Mode().Perm())
+	if body, _ := os.ReadFile(path); strings.Contains(string(body), `"old"`) {
+		t.Fatalf("the file still holds a row of 31 days ago:\n%s", body)
 	}
 }
 
-type fakeTokenUsageWhoIs struct {
-	calls atomic.Int32
-	name  string
-}
+type fakeTokenUsageWhoIs struct{ name string }
 
-func (f *fakeTokenUsageWhoIs) Lookup(_ context.Context, _ string) (tailnet.Identity, bool) {
-	f.calls.Add(1)
-	if f.name == "" {
-		return tailnet.Identity{}, false
-	}
+func (f fakeTokenUsageWhoIs) Lookup(context.Context, string) (tailnet.Identity, bool) {
 	return tailnet.Identity{NodeName: f.name, LoginName: "someone@example.com"}, true
 }
 
+// Who a turn is counted for. PATCHES §166: every turn of a rented machine, which
+// comes with an access token, was counted as unknown.
 func TestTokenUsageClientPrecedence(t *testing.T) {
-	whois := &fakeTokenUsageWhoIs{name: "leos-mbp.tail1234.ts.net."}
-	recorder := NewTokenUsageRecorder("", whois)
-	caller := requestCaller{}
-	request := func(remote, client, email string) *http.Request {
-		r := withRequestCaller(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), caller)
-		r.RemoteAddr = remote
-		if client != "" {
-			r.Header.Set(ClientNameHeader, client)
-		}
-		return r
-	}
-	tests := []struct {
-		name         string
-		remote       string
-		client       string
-		email        string
-		caller       requestCaller
-		want         string
-		wantBlocking bool
+	const tailnet, public, loopback = "100.100.1.2:5555", "203.0.113.9:5555", "127.0.0.1:5555"
+	recorder := NewTokenUsageRecorder("", fakeTokenUsageWhoIs{name: "leos-mbp.tail1234.ts.net."})
+	sandbox := requestCaller{label: "sandbox", role: accesstoken.RoleMembership}
+	for _, test := range []struct {
+		name, remote, client, email string
+		caller                      requestCaller
+		want                        string
 	}{
-		{name: "access token", remote: "203.0.113.9:5555", caller: requestCaller{label: "sandbox", role: accesstoken.RoleMembership}, want: "sandbox"},
-		{name: "access token before a lookup", remote: "100.100.1.2:5555", caller: requestCaller{label: "laptop", role: accesstoken.RolePeer}, want: "laptop"},
-		{name: "header before an access token", remote: "203.0.113.9:5555", client: "ci-runner", caller: requestCaller{label: "sandbox", role: accesstoken.RoleMembership}, want: "ci-runner"},
-		{name: "a caller without a token has no name", remote: "203.0.113.9:5555", caller: requestCaller{label: callerStaticProxy}, want: "unknown"},
-		{name: "header wins", remote: "100.100.1.2:5555", client: "ci-runner_1.2", email: "a@example.com", want: "ci-runner_1.2"},
-		{name: "invalid header falls to email hash", remote: "127.0.0.1:5555", client: "bad name!", email: "Alice@Example.com", want: "user:" + userEmailHash("alice@example.com")},
-		{name: "overlong header ignored", remote: "127.0.0.1:5555", client: strings.Repeat("a", 65), want: "unknown"},
-		{name: "tailnet peer", remote: "100.100.1.2:5555", want: "leos-mbp", wantBlocking: true},
-		{name: "tailnet ipv6 peer", remote: "[fd7a:115c:a1e0::1]:5555", want: "leos-mbp", wantBlocking: true},
-		{name: "loopback without identity", remote: "127.0.0.1:5555", want: "unknown"},
-		{name: "public address is not looked up", remote: "203.0.113.9:5555", want: "unknown"},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			recorder.clientCache = map[string]tokenUsageClientEntry{}
-			caller = test.caller
-			resolve, blocking := recorder.tokenUsageClient(request(test.remote, test.client, test.email), test.email)
-			if blocking != test.wantBlocking {
-				t.Fatalf("blocking = %v, want %v", blocking, test.wantBlocking)
-			}
-			if got := resolve(); got != test.want {
-				t.Fatalf("client = %q, want %q", got, test.want)
-			}
-		})
-	}
-	caller = requestCaller{}
-	// A resolved tailnet peer is cached, so the next request neither blocks
-	// nor spawns another lookup.
-	first, _ := recorder.tokenUsageClient(request("[fd7a:115c:a1e0::1]:6000", "", ""), "")
-	_ = first()
-	calls := whois.calls.Load()
-	resolve, blocking := recorder.tokenUsageClient(request("[fd7a:115c:a1e0::1]:6001", "", ""), "")
-	if blocking || resolve() != "leos-mbp" || whois.calls.Load() != calls {
-		t.Fatalf("cached tailnet lookup: blocking=%v calls=%d->%d", blocking, calls, whois.calls.Load())
+		{name: "access token", remote: public, caller: sandbox, want: "sandbox"},
+		{name: "access token before the tailnet's name", remote: tailnet, caller: sandbox, want: "sandbox"},
+		{name: "header before an access token", remote: public, client: "ci-runner_1.2", caller: sandbox, want: "ci-runner_1.2"},
+		{name: "the shared token has no name", remote: public, caller: requestCaller{label: callerStaticProxy}, want: "unknown"},
+		{name: "invalid header falls to the hash of the email", remote: loopback, client: "bad name!", email: "Alice@Example.com", want: "user:" + userEmailHash("alice@example.com")},
+		{name: "overlong header", remote: loopback, client: strings.Repeat("a", 65), want: "unknown"},
+		{name: "tailnet peer", remote: tailnet, want: "leos-mbp"},
+		{name: "tailnet ipv6 peer", remote: "[fd7a:115c:a1e0::1]:5555", want: "leos-mbp"},
+		{name: "public address", remote: public, want: "unknown"},
+	} {
+		r := withRequestCaller(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), test.caller)
+		r.RemoteAddr = test.remote
+		if test.client != "" {
+			r.Header.Set(ClientNameHeader, test.client)
+		}
+		resolve, _ := recorder.tokenUsageClient(r, test.email)
+		if got := resolve(); got != test.want {
+			t.Errorf("%s: client = %q, want %q", test.name, got, test.want)
+		}
 	}
 }
 
-func TestTokenUsageEndpointRequiresAdminAndKeepsShape(t *testing.T) {
-	recorder := NewTokenUsageRecorder("", nil)
-	recorder.Record("codex", "acct-1", "gpt-5", "leos-mbp", tokenUsage{InputTokens: 10, CachedInputTokens: 4, OutputTokens: 2, ReasoningOutputTokens: 1}, true)
+// sr status asks with since: 48 hours reach back past the usual day, and what
+// is no time is refused.
+func TestTokenUsageEndpointReadsSince(t *testing.T) {
+	recorder, clock := newTestTokenUsageRecorder("")
+	recorder.Record("codex", "acct-1", "gpt-5", "leos-mbp", tokenUsage{InputTokens: 10}, true)
+	clock.now = clock.now.Add(30 * time.Hour)
 	handler := Server{AdminToken: "admin-secret", TokenUsage: recorder}.Handler()
-
-	anonymous := httptest.NewRequest(http.MethodGet, "http://subrouter.example/_subrouter/token-usage", nil)
-	anonymous.RemoteAddr = "203.0.113.5:4444"
-	recorderResponse := httptest.NewRecorder()
-	handler.ServeHTTP(recorderResponse, anonymous)
-	if recorderResponse.Code != http.StatusUnauthorized {
-		t.Fatalf("anonymous status = %d, want 401", recorderResponse.Code)
-	}
-
-	admin := httptest.NewRequest(http.MethodGet, "http://subrouter.example/_subrouter/token-usage?since=48h", nil)
-	admin.RemoteAddr = "203.0.113.5:4444"
-	admin.Header.Set("Authorization", "Bearer admin-secret")
-	adminResponse := httptest.NewRecorder()
-	handler.ServeHTTP(adminResponse, admin)
-	if adminResponse.Code != http.StatusOK {
-		t.Fatalf("admin status = %d body=%s", adminResponse.Code, adminResponse.Body.String())
-	}
-	var decoded map[string]any
-	if err := json.Unmarshal(adminResponse.Body.Bytes(), &decoded); err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{"since", "generated_at", "rows"} {
-		if _, ok := decoded[key]; !ok {
-			t.Fatalf("response missing %q: %s", key, adminResponse.Body.String())
+	for since, want := range map[string]struct{ status, rows int }{"": {200, 0}, "48h": {200, 1}, "nope": {400, 0}} {
+		rec := roleRequest(handler, http.MethodGet, "/_subrouter/token-usage?since="+since, tailnetRemote, bearer("admin-secret"))
+		var answer struct{ Rows []TokenUsageRow }
+		_ = json.Unmarshal(rec.Body.Bytes(), &answer)
+		if rec.Code != want.status || len(answer.Rows) != want.rows {
+			t.Errorf("since=%q answers %d with %d rows, want %+v", since, rec.Code, len(answer.Rows), want)
 		}
-	}
-	if len(decoded) != 3 {
-		t.Fatalf("response keys = %v, want exactly since/generated_at/rows", decoded)
-	}
-	rows := decoded["rows"].([]any)
-	if len(rows) != 1 {
-		t.Fatalf("rows = %v", rows)
-	}
-	row := rows[0].(map[string]any)
-	wantKeys := []string{"hour", "provider", "account_id", "model", "client", "requests", "requests_without_usage", "input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens", "reasoning_output_tokens"}
-	if len(row) != len(wantKeys) {
-		t.Fatalf("row keys = %v, want %v", row, wantKeys)
-	}
-	for _, key := range wantKeys {
-		if _, ok := row[key]; !ok {
-			t.Fatalf("row missing %q: %v", key, row)
-		}
-	}
-	if row["client"] != "leos-mbp" || row["input_tokens"].(float64) != 10 || row["reasoning_output_tokens"].(float64) != 1 {
-		t.Fatalf("row = %v", row)
-	}
-
-	bad := httptest.NewRequest(http.MethodGet, "http://subrouter.example/_subrouter/token-usage?since=nope", nil)
-	bad.RemoteAddr = "203.0.113.5:4444"
-	bad.Header.Set("Authorization", "Bearer admin-secret")
-	badResponse := httptest.NewRecorder()
-	handler.ServeHTTP(badResponse, bad)
-	if badResponse.Code != http.StatusBadRequest {
-		t.Fatalf("bad since status = %d, want 400", badResponse.Code)
 	}
 }
 

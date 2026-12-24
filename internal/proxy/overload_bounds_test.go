@@ -58,32 +58,18 @@ func codexOverloadedResponse() *http.Response {
 	return recorder.Result()
 }
 
-// The Codex same-account budget is wall clock from the first attempt, so
-// slow upstream attempts count against it, not only the gaps between them.
+// The Codex same-account budget is wall clock from the first attempt, so slow
+// attempts count against it, not only the waits between them.
 func TestCodexCapacityStayBudgetIsWallClock(t *testing.T) {
-	var calls atomic.Int32
-	base := roundTripFunc(func(*http.Request) (*http.Response, error) {
-		calls.Add(1)
-		time.Sleep(30 * time.Millisecond)
-		return codexOverloadedResponse(), nil
+	clock := newFakeOverloadClock()
+	transport, _, calls := codexStayTransport(&CodexOverloadFailoverConfig{RetryBudget: time.Minute}, clock, nil)
+	ask := transport.base
+	transport.base = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		clock.now = clock.now.Add(25 * time.Second)
+		return ask.RoundTrip(r)
 	})
-	config := &CodexOverloadFailoverConfig{RetryBudget: 100 * time.Millisecond}
-	fastCapacityGaps(config, time.Millisecond)
-	transport := codexOverloadFailoverTransport{base: base, server: &Server{CodexOverloadFailover: config}, account: "codex-account-0", poolModel: "gpt-6-astra"}
-	request, _ := http.NewRequest(http.MethodPost, "https://chatgpt.example/responses", bytes.NewReader([]byte(`{}`)))
-	started := time.Now()
-	response, err := transport.RoundTrip(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response.Body.Close()
-	// ~30ms per attempt inside a 100ms budget: about four attempts, well
-	// below the count bound the 1ms gaps alone would allow.
-	if got := calls.Load(); got < 2 || got > 5 {
-		t.Fatalf("upstream attempts = %d, want 2-5 inside a 100ms wall-clock budget", got)
-	}
-	if elapsed := time.Since(started); elapsed > time.Second {
-		t.Fatalf("ladder took %v, want it bounded by the 100ms budget plus one attempt", elapsed)
+	if _, err := transport.RoundTrip(codexStayRequest(t.Context())); err != nil || *calls < 2 || *calls > 3 {
+		t.Fatalf("%d attempts of 25 seconds in a budget of one minute: %v", *calls, err)
 	}
 }
 

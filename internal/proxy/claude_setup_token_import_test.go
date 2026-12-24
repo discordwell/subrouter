@@ -13,40 +13,16 @@ import (
 
 const testSetupToken = "sk-ant-oat01-TESTTOKENTESTTOKENTESTTOKENTESTTOKENTESTTOKENTESTTOKENTESTTOKENTESTTOKENTESTTOKENTESTTOK-FAKEFAKEAA"
 
-func TestValidateClaudeAccountImportAcceptsSetupTokenWithFutureExpiry(t *testing.T) {
-	name, credential, err := validateClaudeAccountImport(claudeAccountImport{
-		Name:       "work",
-		Credential: agentclaude.SetupTokenCredential(testSetupToken, time.Now()),
-	})
-	if err != nil {
-		t.Fatalf("setup token import rejected: %v", err)
-	}
-	if name != "work" || credential.AccessToken != testSetupToken || credential.RefreshToken != "" {
-		t.Fatalf("validated import = (%q, %+v)", name, credential)
-	}
-	if len(credential.Scopes) != 1 || credential.Scopes[0] != agentclaude.SetupTokenScope {
-		t.Fatalf("scopes were not carried through: %v", credential.Scopes)
-	}
-
-	// The classic refreshable pair keeps working exactly as before.
-	if _, _, err := validateClaudeAccountImport(claudeAccountImport{
-		Name:       "classic",
-		Credential: agentclaude.CredentialInfo{AccessToken: "access", RefreshToken: "refresh"},
-	}); err != nil {
-		t.Fatalf("OAuth pair import rejected: %v", err)
-	}
-
-	for _, tc := range []struct {
-		label      string
-		credential agentclaude.CredentialInfo
-	}{
-		{"no refresh token and no expiry", agentclaude.CredentialInfo{AccessToken: "access"}},
-		{"expired setup token", agentclaude.SetupTokenCredential(testSetupToken, time.Now().Add(-agentclaude.SetupTokenLifetime-time.Hour))},
-		{"no access token", agentclaude.CredentialInfo{RefreshToken: "refresh", ExpiresAt: time.Now().Add(time.Hour).UnixMilli()}},
+// A login that is over, or only half of one, is refused. The story
+// a-setup-token-on-two-machines sends good ones.
+func TestValidateClaudeAccountImportRefusesHalfALogin(t *testing.T) {
+	for label, credential := range map[string]agentclaude.CredentialInfo{
+		"no refresh token and no expiry": {AccessToken: "access"},
+		"no access token":                {RefreshToken: "refresh", ExpiresAt: time.Now().Add(time.Hour).UnixMilli()},
+		"expired setup token":            agentclaude.SetupTokenCredential(testSetupToken, time.Now().Add(-agentclaude.SetupTokenLifetime-time.Hour)),
 	} {
-		_, _, err := validateClaudeAccountImport(claudeAccountImport{Name: "bad", Credential: tc.credential})
-		if err == nil || !strings.Contains(err.Error(), "incomplete") {
-			t.Errorf("%s: err = %v, want incomplete payload rejection", tc.label, err)
+		if _, _, err := validateClaudeAccountImport(claudeAccountImport{Name: "bad", Credential: credential}); err == nil || !strings.Contains(err.Error(), "incomplete") {
+			t.Errorf("%s: err = %v, want it refused as incomplete", label, err)
 		}
 	}
 }

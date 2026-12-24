@@ -4,7 +4,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,25 +35,11 @@ func postFableTurn(t *testing.T, handler http.Handler, sessionID string) (int, s
 	t.Helper()
 	front := httptest.NewServer(handler)
 	defer front.Close()
-	req, err := http.NewRequest(http.MethodPost, front.URL+"/v1/messages", strings.NewReader(fableTurn))
+	got, err := e2eDoBody(t.Context(), front.URL, sessionID, fableTurn, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Subrouter-Agent", "claude")
-	req.Header.Set("X-Subrouter-Session", sessionID)
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	body, _ := io.ReadAll(response.Body)
-	served := ""
-	if i := strings.Index(string(body), `"served_by":"`); i >= 0 {
-		rest := string(body)[i+len(`"served_by":"`):]
-		served = rest[:strings.Index(rest, `"`)]
-	}
-	return response.StatusCode, served
+	return got.Status, got.ServedBy
 }
 
 func TestAFableOnlyRejectionMovesTheSessionForThatModel(t *testing.T) {
