@@ -703,26 +703,13 @@ func codexCapacityReason(body []byte, fallback string) string {
 	return fallback
 }
 
-// markAccountOverloaded records a capacity mark for the account in the
-// (model, service tier) pool for a short window and returns the account's
-// consecutive failures there. It is not a quota mark: headroom and sticky
-// sessions are untouched, the account only ranks below unmarked ones for
-// this pool, and a session leaves it only once it keeps failing
-// (selectacct.CapacityStickyEvictFailures).
-//
-// Until PATCHES section 27 this wrote MarkExhaustedUntil -- a pool exhaustion
-// overlay, which made the account Evicted, so one capacity failure moved every
-// warm session on it (and, for a websocket, whose pool model is empty, marked
-// the whole account). Upstream 862a5a5 replaced exactly that with this mark.
-func (s *Server) markAccountOverloaded(accountID, model, tier string, ttl time.Duration) int {
-	return s.markAccountOverloadedReason(accountID, model, tier, "", ttl)
-}
-
-// markAccountOverloadedReason is markAccountOverloaded that labels the mark
-// with the failure's reason (codexCapacityReason or the HTTP classifier's),
-// shown in the traffic and usage-status capacity marks. The label is
-// diagnostic only: ranking and eviction read the failure count and expiry.
-// Upstream #620 (d8fd3d6).
+// markAccountOverloadedReason records for a while that the provider had no
+// capacity for this account, model and service tier, and returns how often in a
+// row. It says nothing about the account's quota: while it was written as a used-up
+// pool, one such failure moved every warm session off the account
+// (selectacct/capacity.go). The reason (codexCapacityReason or the HTTP
+// classifier's) is shown in the traffic and usage-status capacity marks, and
+// nothing ranks on it. Upstream #620 (d8fd3d6).
 func (s *Server) markAccountOverloadedReason(accountID, model, tier, reason string, ttl time.Duration) int {
 	if s == nil || s.SchedulerRef == nil || accountID == "" {
 		return 0

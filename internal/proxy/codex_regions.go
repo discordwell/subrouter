@@ -153,16 +153,6 @@ func (h *codexRegionHealth) cooling(model string, slot int) bool {
 	return h.coolingLocked(model, slot, h.now())
 }
 
-// localCooling reports whether the router's own uplink just failed model.
-func (h *codexRegionHealth) localCooling(model string) bool {
-	if h == nil {
-		return false
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.coolingLocked(model, codexRegionLocalSlot, h.now())
-}
-
 // order lists up to limit slots to try for model, healthy ones first. The
 // local slot leads the healthy group (it is the closest), then egress slots
 // walk the ring from egressStart so sessions spread across regions. skip

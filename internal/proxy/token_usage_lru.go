@@ -45,5 +45,3 @@ func (l *tokenUsageLRU[V]) put(key string, value V) {
 	hash := maphash.String(l.seed, key)
 	l.index[hash] = l.order.PushFront(&tokenUsageLRUEntry[V]{hash: hash, value: value})
 }
-
-func (l *tokenUsageLRU[V]) len() int { return l.order.Len() }

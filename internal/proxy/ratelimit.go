@@ -92,13 +92,6 @@ func newRateLimiter(mode RateLimitMode, logger *slog.Logger) *rateLimiter {
 	}
 }
 
-// principal identifies who to charge, and never returns the raw bearer: the
-// first of ratePrincipals.
-func ratePrincipal(r *http.Request) (key, kind string) {
-	principals := ratePrincipals(r)
-	return principals[0].key, principals[0].kind
-}
-
 type ratePrincipalKey struct{ key, kind string }
 
 // ratePrincipals is every principal a request is charged to: each distinct

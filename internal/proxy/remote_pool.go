@@ -96,7 +96,7 @@ const (
 	// the header latency of a streaming turn while cutting a blackholed peer from
 	// 300s to 30s (breaker opens at ~60s, then a 30s cooldown fully local).
 	//
-	// A false trip is cheap by construction: remotePoolForward returns not-ok and
+	// A false trip is cheap by construction: forwardToPeer returns not-ok and
 	// the handler re-runs local selection, so the client still gets its answer.
 	// The cost is a duplicated attempt, never a failed request.
 	remotePoolResponseHeaderTimeout = 30 * time.Second
@@ -1196,10 +1196,6 @@ func (p *RemotePool) persistHoldsEvery(generation context.Context, gone <-chan s
 
 const holdsFlushInterval = 15 * time.Second
 
-func (d *remotePoolDelegations) load(path string, now time.Time) {
-	d.loadFor(path, now, "")
-}
-
 // loadFor restores the live holds in path that belong to peer: an entry naming
 // a different peer (the file of a peer since renamed or re-pointed) is dropped
 // rather than attributed to this one. An entry with no peer name predates the
@@ -1346,8 +1342,8 @@ type remotePoolDelegation struct {
 	// has no local assignment to keep it, so the hold carries it to the next
 	// worker (PATCHES §67).
 	AnsweredAt time.Time `json:",omitzero"`
-	// claim is non-zero while the entry is only a forward's pre-claim (see
-	// claim): the peer has not served the session yet. A set or touch -- the
+	// claim is non-zero while the entry is only a forward's pre-claim
+	// (claimTarget): the peer has not served the session yet. A set or touch -- the
 	// peer serving it -- confirms the entry and zeroes this. Unexported, so
 	// never persisted.
 	claim uint64
@@ -1364,11 +1360,6 @@ type remotePoolDelegation struct {
 // PATCHES §54.
 func holdUntil(now time.Time, ttl time.Duration) time.Time {
 	return now.Add(ttl).Round(0)
-}
-
-func (d *remotePoolDelegations) active(key string, now time.Time) bool {
-	_, ok := d.lookup(key, now)
-	return ok
 }
 
 // lookup returns the live delegation for a session, so callers can report
@@ -1548,23 +1539,12 @@ func (d *remotePoolDelegations) restore(key string, hold remotePoolDelegation) {
 	d.dirty = true
 }
 
-// claim holds a session for the peer BEFORE a forward leaves, so a concurrent
-// request for the same session takes the delegated branch and follows it there
-// instead of reading the fresh pick's local pin as warm and splitting the
-// conversation across two pools.
-//
-// It only ever inserts: when a live hold already exists it changes nothing and
-// returns 0, so an existing hold keeps its own semantics. Otherwise it inserts
-// a pending entry and returns a non-zero id that only this call holds -- the
-// forward passes it to release when the peer did not serve. Check and insert
-// happen under one lock, so "created" can never mean a hold someone else made.
-func (d *remotePoolDelegations) claim(key string, now time.Time, ttl time.Duration, peer string) uint64 {
-	return d.claimTarget(key, now, ttl, peer, "")
-}
-
-// claimTarget is claim naming the peer account the forward targets, so a
-// concurrent request of the session that follows the pending claim targets the
-// SAME account rather than whichever one the peer would pick (PATCHES §31).
+// claimTarget holds a session for the peer BEFORE a forward leaves, so that a
+// concurrent request of the session follows it there, to the SAME account, instead
+// of reading the fresh pick's local pin as warm and splitting the conversation
+// across two pools (PATCHES §31). It only ever inserts: over a live hold it changes
+// nothing and returns 0. Otherwise the id it returns is for release, when the peer
+// did not serve.
 func (d *remotePoolDelegations) claimTarget(key string, now time.Time, ttl time.Duration, peer, account string) uint64 {
 	if key == "" {
 		return 0
@@ -1657,15 +1637,6 @@ func (b *delegationTouchingBody) Close() error {
 	return err
 }
 
-// DelegatedTo reports where a session is currently being served, if it has been
-// handed to the peer.
-func (p *RemotePool) DelegatedTo(key string) (remotePoolDelegation, bool) {
-	if p == nil {
-		return remotePoolDelegation{}, false
-	}
-	return p.delegations.lookup(key, time.Now())
-}
-
 // logHoldsKept is the one line an opening that keeps the holds writes
 // (PATCHES §54): the breaker is open, and every hold on the peer is kept. why
 // is the reason failure gave. held counts every live hold, pending pre-claims
@@ -1744,43 +1715,11 @@ func remotePoolInboundHop(r *http.Request) int {
 	return hop
 }
 
-// remotePoolEligible gates the single-peer entry points: forwarding allowed for
-// this request and the first peer usable for this caller. The N-peer paths ask
-// the two halves separately (peerForwardingAllowed, peerUsable), because one
-// peer being down or closed to a caller says nothing about the others.
-func (s Server) remotePoolEligible(r *http.Request) bool {
-	return s.peerForwardingAllowed(r) && s.peerUsable(s.firstPeer(), r)
-}
-
 // remotePoolDelegated reports whether this session is already being served by
 // a peer and should skip local selection entirely.
 func (s Server) remotePoolDelegated(agentType, sessionID string) bool {
 	_, _, ok := s.peerHold(session.ScopedSessionKey(agentType, sessionID))
 	return ok
-}
-
-// remotePoolForward sends one request to the peer and returns its response with
-// the body UNREAD, so callers can stream it.
-//
-// Returning an unread body is what makes streaming work for free: every
-// re-dispatch decision upstream inspects status and headers only, and
-// ReverseProxy writes nothing to the client until RoundTrip returns for good.
-// clientPath and rawQuery MUST be the path the CLIENT sent, not
-// proxyRequest.URL.Path. By the time the transport-level stage runs, the handler
-// has already rewritten the path for the chosen provider via pathForUpstream.
-// For Claude that rewrite is identity so the distinction is invisible; for Codex
-// it is not -- a client's /backend-api/wham/tasks has become /wham/tasks, and
-// forwarding that makes the peer re-resolve it to backend-api/codex/wham/tasks,
-// a different endpoint. The peer must see exactly what the client sent so it can
-// run its own upstreamForRequest/pathForUpstream against its own account.
-// hold=false forwards one turn without creating or refreshing the session's
-// hold: the session stays bound where it was (remotePoolHoldNone).
-func (s Server) remotePoolForward(r *http.Request, agentType, sessionID, clientPath, rawQuery string, body *session.Body, hold bool) (*http.Response, bool) {
-	mode := remotePoolHoldNone
-	if hold {
-		mode = remotePoolHoldSet
-	}
-	return s.remotePoolForwardMode(r, agentType, sessionID, clientPath, rawQuery, body, mode)
 }
 
 // remotePoolHoldMode is what one forward may do to the session's peer hold.
@@ -1804,13 +1743,6 @@ const (
 	// (when this machine can attribute the outage to the peer, PATCHES §54).
 	remotePoolHoldReadOnly
 )
-
-// remotePoolForwardMode is remotePoolForward with an explicit hold mode: an
-// UNTARGETED forward to the first peer, exactly as before targets existed.
-func (s Server) remotePoolForwardMode(r *http.Request, agentType, sessionID, clientPath, rawQuery string, body *session.Body, mode remotePoolHoldMode) (*http.Response, bool) {
-	out := s.forwardToPeer(s.firstPeer(), r, agentType, sessionID, clientPath, rawQuery, body, mode, "")
-	return out.Resp, out.Served
-}
 
 // peerForwardOutcome is one attempt on one peer (PATCHES §31). Served means
 // Resp is the peer's answer for the client, body unread. Otherwise Switch says
@@ -1854,6 +1786,15 @@ func (o peerForwardOutcome) clientGone() bool {
 // forwardToPeer sends one request to pool and returns its response with the
 // body UNREAD, so callers can stream it; target, when non-empty, names the ONE
 // peer account the decider ranked first (X-Subrouter-Target-Account).
+//
+// clientPath and rawQuery MUST be the path the CLIENT sent, not
+// proxyRequest.URL.Path. By the time the transport-level stage runs, the handler
+// has already rewritten the path for the chosen provider via pathForUpstream.
+// For Claude that rewrite is identity so the distinction is invisible; for Codex
+// it is not -- a client's /backend-api/wham/tasks has become /wham/tasks, and
+// forwarding that makes the peer re-resolve it to backend-api/codex/wham/tasks,
+// a different endpoint. The peer must see exactly what the client sent so it can
+// run its own upstreamForRequest/pathForUpstream against its own account.
 //
 // Every non-served answer is classified by classifyAccountSwitch and acted on
 // by Kind alone: forced ends the hold (a side request's never), transient and
@@ -2208,31 +2149,6 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 	return out
 }
 
-// serveRemotePoolFallthrough is the handler-level entry point: local selection
-// could not produce an account at all.
-//
-// This is the primary path. The retry transport is only installed once an
-// account has been selected, so a pool with nothing usable never reaches the
-// transport-level stage.
-func (s Server) serveRemotePoolFallthrough(w http.ResponseWriter, r *http.Request, agentType, sessionID string) bool {
-	return s.serveRemotePool(w, r, agentType, sessionID, remotePoolHoldSet)
-}
-
-// serveRemotePool serves this request UNTARGETED from the first peer, doing to
-// the session's hold only what mode allows (see remotePoolHoldMode). The
-// handler itself now goes through serveAcrossPeers / serveHeldTurn, which rank
-// and target; this stays as the single-peer primitive they share.
-func (s Server) serveRemotePool(w http.ResponseWriter, r *http.Request, agentType, sessionID string, mode remotePoolHoldMode) bool {
-	if !s.remotePoolEligible(r) {
-		return false
-	}
-	body, ok := replayableForwardBody(r)
-	if !ok {
-		return false
-	}
-	return s.serveOnePeerAttempt(w, r, s.firstPeer(), agentType, sessionID, body, mode, "").Served
-}
-
 // replayableForwardBody is the request body every peer attempt of a turn -- a
 // refusal, a recompute, the next peer -- sends, and leaves r.Body unread so a
 // decline leaves the request intact for whatever the handler does next. A
@@ -2365,12 +2281,6 @@ func (p *RemotePool) webSocketProxied() bool {
 	return err != nil || proxyURL != nil
 }
 
-// serveRemotePoolWebSocket forwards a websocket upgrade UNTARGETED to the first
-// peer; see serveWebSocketToPeer.
-func (s Server) serveRemotePoolWebSocket(w http.ResponseWriter, r *http.Request, agentType, sessionID string, mode remotePoolHoldMode) bool {
-	return s.serveWebSocketToPeer(w, r, s.firstPeer(), agentType, sessionID, mode, "").Served
-}
-
 // serveWebSocketToPeer forwards a websocket upgrade to pool, naming target when
 // set, and relays frames in both directions.
 //
@@ -2398,7 +2308,7 @@ func (s Server) serveWebSocketToPeer(w http.ResponseWriter, r *http.Request, poo
 
 	destination := *pool.URL
 	destination.Scheme = websocketScheme(pool.URL.Scheme)
-	// The path the CLIENT sent, for the same reason remotePoolForward uses it:
+	// The path the CLIENT sent, for the same reason forwardToPeer uses it:
 	// the peer runs its own pathForUpstream against its own account.
 	destination.Path = pool.URL.Path + r.URL.Path
 	destination.RawQuery = r.URL.RawQuery
@@ -2727,34 +2637,6 @@ func (s Server) handSocketOver(w http.ResponseWriter, r *http.Request, pool *Rem
 	}
 	writeGoTo(w, pool.Fingerprint, livesOnAnotherBox)
 	return out
-}
-
-// remotePoolStageResponse is the transport-level entry point: we had accounts,
-// and local failover burned through all of them. The single-peer form, kept
-// for its callers; the handler arms remotePoolStageAcrossPeers, which ranks
-// every peer and targets.
-//
-// Round-trips off the retry transport by construction (its own http.Client), so
-// re-entry is structurally impossible -- the same discipline
-// claudeOpusSubstituteResponse follows.
-func (s Server) remotePoolStageResponse(r *http.Request, agentType, sessionID, clientPath, rawQuery, reason string) (*http.Response, bool) {
-	if r == nil || r.GetBody == nil || !s.remotePoolEligible(r) {
-		return nil, false
-	}
-	body, ok := replayedBody(r.Context(), r.GetBody)
-	if !ok {
-		return nil, false
-	}
-	resp, ok := s.remotePoolForward(r, agentType, sessionID, clientPath, rawQuery, body, true)
-	if !ok {
-		return nil, false
-	}
-	if s.Logger != nil {
-		s.Logger.Warn("local pool exhausted; served from remote pool",
-			"remote", s.firstPeer().name(), "agent", agentType, "session", sessionID,
-			"reason", reason, "status", resp.StatusCode)
-	}
-	return resp, true
 }
 
 // onceRemotePoolStage bounds forwarding to one attempt per client request.

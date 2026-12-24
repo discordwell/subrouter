@@ -529,9 +529,6 @@ func TestRemotePoolDisabledWhenUnset(t *testing.T) {
 	if server.remotePoolDelegated("claude", "s") {
 		t.Fatal("an unconfigured pool must report no delegation")
 	}
-	if _, ok := server.remotePoolStageResponse(req, "claude", "s", "/v1/messages", "", "max_attempts"); ok {
-		t.Fatal("an unconfigured pool must decline the stage")
-	}
 	// This is what keeps every existing give-up-log test passing untouched.
 	if w := httptest.NewRecorder(); server.serveRemotePoolFallthrough(w, req, "claude", "s") {
 		t.Fatal("an unconfigured pool must decline the handler hook")

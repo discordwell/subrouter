@@ -146,14 +146,6 @@ type UsageHistory struct {
 
 type usageHistoryOption func(*UsageHistory)
 
-func withUsageHistoryClock(now func() time.Time) usageHistoryOption {
-	return func(h *UsageHistory) { h.now = now }
-}
-
-func withUsageHistoryMaxBytes(limit int64) usageHistoryOption {
-	return func(h *UsageHistory) { h.maxBytes = limit }
-}
-
 // NewUsageHistory loads the history at path, dropping what is past its 35
 // days or its size bound. A file that cannot be read or written logs a Warn
 // and the history keeps going in memory.
@@ -744,28 +736,6 @@ func (h *UsageHistory) dropBeforeLocked(cutoff int64) {
 type usageSegment struct {
 	Cause  string
 	Points []usageMeterReading
-}
-
-// segments splits one meter's points into segments.
-func (h *UsageHistory) segments(provider, account, meter string) []usageSegment {
-	if h == nil {
-		return nil
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	var points []usageMeterReading
-	if series := h.series[usageSeriesKey{provider, account, meter}]; series != nil {
-		points = append(points, series.points...)
-	}
-	var claims []int64
-	for _, list := range [][]usageClaim{h.claims, h.pending} {
-		for _, claim := range list {
-			if claim.Provider == provider && claim.Account == account && !claim.Failed {
-				claims = append(claims, claim.At)
-			}
-		}
-	}
-	return usageSegments(points, claims)
 }
 
 // usageSegments starts a segment where the roll of a started week moved by

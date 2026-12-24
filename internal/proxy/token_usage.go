@@ -696,15 +696,9 @@ func (s *tokenUsageScanner) StopReason() string {
 	return s.acc.stop
 }
 
-// tokenUsageFromWebSocketMessage reads a Codex WebSocket event. It reports
-// whether the event ends a turn, since that is when a turn is counted.
-func tokenUsageFromWebSocketMessage(body []byte) (usage tokenUsage, model string, ok bool, terminal bool) {
-	usage, model, _, ok, terminal = tokenUsageTurnFromWebSocketMessage(body)
-	return usage, model, ok, terminal
-}
-
-// tokenUsageTurnFromWebSocketMessage is tokenUsageFromWebSocketMessage plus
-// the turn's stop reason.
+// tokenUsageTurnFromWebSocketMessage reads a Codex WebSocket event, with the
+// turn's stop reason. It reports whether the event ends a turn, since that is
+// when a turn is counted.
 func tokenUsageTurnFromWebSocketMessage(body []byte) (usage tokenUsage, model, stop string, ok bool, terminal bool) {
 	if len(body) == 0 || !bytes.Contains(body, []byte(`"response.`)) {
 		return tokenUsage{}, "", "", false, false
@@ -1157,16 +1151,6 @@ type tokenUsageServedAccount struct {
 
 // TokenUsageRecorderOption configures NewTokenUsageRecorder.
 type TokenUsageRecorderOption func(*TokenUsageRecorder)
-
-// WithTokenUsageClock sets the recorder's clock, including for the
-// compaction the constructor runs.
-func WithTokenUsageClock(now func() time.Time) TokenUsageRecorderOption {
-	return func(t *TokenUsageRecorder) {
-		if now != nil {
-			t.now = now
-		}
-	}
-}
 
 // tokenUsageTurn is what one finished request adds besides its token counts.
 type tokenUsageTurn struct {
@@ -1741,7 +1725,7 @@ func clientRemoteIPFromAddr(remoteAddr string) string {
 
 // statedClient is the name that a request brings itself: its client's own
 // (ClientNameHeader), else that of its access token. A turn passed on to a peer
-// carries it (remotePoolForward), since the peer sees only this daemon's token.
+// carries it (forwardToPeer), since the peer sees only this daemon's token.
 func statedClient(r *http.Request) string {
 	if r == nil {
 		return ""

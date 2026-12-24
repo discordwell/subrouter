@@ -155,17 +155,7 @@ type admissionSession struct {
 	minutePeak int
 	account    string
 	lastSeen   time.Time
-	// overflowFrom and overflowStreak count consecutive queue-full overflows
-	// off one sticky account; an admitted attempt there resets them.
-	overflowFrom   string
-	overflowStreak int
 }
-
-// admissionOverflowMoveAfter is how many queue-full overflows in a row move a
-// session off its sticky account. One overflow keeps the session, and its
-// prompt cache, where it is; a sticky account that stays full would instead
-// make every turn re-write the cache on a random account.
-const admissionOverflowMoveAfter = 3
 
 const (
 	// admissionSessionIdle is how long an idle session's counters are kept,
@@ -422,35 +412,20 @@ func (a *admissionControl) grantSessionLocked(who admissionSessionKey, account s
 	entry.active++
 	entry.served++
 	entry.account = account
-	if account == entry.overflowFrom {
-		entry.overflowFrom, entry.overflowStreak = "", 0
-	}
 	entry.noteLoad()
 }
 
-// noteQueueFullOverflow records one queue-full overflow off from and reports
-// whether the session should now move: the streak reached
-// admissionOverflowMoveAfter, which also resets it.
-func (a *admissionControl) noteQueueFullOverflow(who admissionSessionKey, from string) bool {
+// noteQueueFullOverflow records one request of who that a full queue sent to
+// another account.
+func (a *admissionControl) noteQueueFullOverflow(who admissionSessionKey) {
 	if a == nil {
-		return false
+		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	entry := a.sessionLocked(who, time.Now())
-	if entry == nil {
-		return false
+	if entry := a.sessionLocked(who, time.Now()); entry != nil {
+		entry.spilled++
 	}
-	entry.spilled++
-	if entry.overflowFrom != from {
-		entry.overflowFrom, entry.overflowStreak = from, 0
-	}
-	entry.overflowStreak++
-	if entry.overflowStreak < admissionOverflowMoveAfter {
-		return false
-	}
-	entry.overflowFrom, entry.overflowStreak = "", 0
-	return true
 }
 
 // noteSpill records one request who moved from a full bucket to another
@@ -470,10 +445,6 @@ func (a *admissionControl) noteSpill(from, to admissionKey, who admissionSession
 	if bucket := a.buckets[to]; bucket != nil {
 		bucket.minute.spillsIn++
 	}
-}
-
-func (a *admissionControl) acquire(ctx context.Context, key admissionKey) (*admissionLease, error) {
-	return a.acquireFor(ctx, key, admissionSessionKey{})
 }
 
 // acquireFor is acquire with the attempt attributed to who.
@@ -691,10 +662,6 @@ func (a *admissionControl) wakeLocked(key admissionKey, bucket *admissionBucket,
 		a.grantLocked(key, bucket, waiter.who, waiter, now)
 		close(waiter.ready)
 	}
-}
-
-func (a *admissionControl) pause(key admissionKey, until time.Time) {
-	a.pauseWithRecovery(key, until, false)
 }
 
 func (a *admissionControl) pauseWithRecovery(key admissionKey, until time.Time, recoverSlowly bool) {

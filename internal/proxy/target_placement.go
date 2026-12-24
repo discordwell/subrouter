@@ -169,7 +169,7 @@ func newSessionVerdictForRow(scheduler selectacct.Scheduler, provider accounts.P
 // The question depends on what the session already is here:
 //
 //   - CONTINUING -- pinned to the target and warm (the same warm test
-//     reuseStickyAssignment applies), or a side request riding its pin: the
+//     reuseStickyAssignmentAcross applies), or a side request riding its pin: the
 //     warm-session rule, PATCHES §20. Refused only when the account is
 //     evicted (a spent window, the owner's holdout). A warm session below the
 //     new-session floor, or on an account at its endgame cap, keeps its
@@ -214,7 +214,7 @@ func (s Server) selectTargetedAccount(provider accounts.Provider, agentType, ses
 	pinned := hasAssignment && accountMatches(target, stored.AccountID)
 	warm := false
 	if pinned {
-		// reuseStickyAssignment's own warm test: the shared keyless Codex
+		// reuseStickyAssignmentAcross's own warm test: the shared keyless Codex
 		// bucket is not a conversation, so only a turn in flight keeps it.
 		if sharedCodexFallbackBucket(agentType, sessionID) {
 			warm = s.activeSession(agentType, sessionID)

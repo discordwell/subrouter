@@ -25,11 +25,6 @@ var (
 	errCutoverChallengeMismatch = errors.New("cutover challenge identity mismatch")
 )
 
-type sessionAdminView struct {
-	session.Assignment
-	Active bool `json:"active"`
-}
-
 type cutoverChallengeRegistration struct {
 	Schema       string `json:"schema"`
 	AgentType    string `json:"agent_type"`

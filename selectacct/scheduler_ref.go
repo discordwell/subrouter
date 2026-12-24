@@ -992,7 +992,7 @@ func (r *SchedulerRef) SetForAccountGenerationAtScoreRevision(
 //   - It does not cancel a refresh already in flight. Set marks an in-flight
 //     refresh invalidated so its older view cannot overwrite a newer
 //     measurement, but this is a republication, drawn from the same
-//     FetchUsageWindowsCached cache the refresh itself reads. Invalidating on
+//     cache of usage windows that the refresh itself reads. Invalidating on
 //     it discarded the refresh -- and with it the only debit clear -- whenever
 //     a read landed inside the sweep's few seconds, which a 10 s reader does
 //     often and a faster one does every time. The price of letting the

@@ -25,20 +25,16 @@ type codexUsageLimitDetails struct {
 	RateLimitReachedType string
 }
 
-// codexUsageLimitExpiry reads a Codex usage_limit_reached payload (HTTP body
+// codexUsageLimitHold reads a Codex usage_limit_reached payload (HTTP body
 // or in-stream event, at top level, under error, or under response.error)
 // and returns when the account should rejoin routing. ok is false when the
 // payload is not a usage limit or carries nothing beyond the bare code, in
 // which case the caller keeps its default hold-out. The result is clamped to
 // [now+1m, now+8d] like the Claude header path.
-func codexUsageLimitExpiry(body []byte, now time.Time) (time.Time, bool) {
-	until, _, ok := codexUsageLimitHold(body, now)
-	return until, ok
-}
-
-// codexUsageLimitHold is codexUsageLimitExpiry plus whether the refusal is
-// workspace-level (credits depleted, spend cap). That distinction outlives the
-// expiry calculation: see holdCodexAccountForLimit.
+//
+// workspace is whether the refusal is workspace-level (credits depleted, spend
+// cap). That distinction outlives the expiry calculation: see
+// holdCodexAccountForLimit.
 func codexUsageLimitHold(body []byte, now time.Time) (until time.Time, workspace bool, ok bool) {
 	var event map[string]any
 	if err := json.Unmarshal(body, &event); err != nil {
