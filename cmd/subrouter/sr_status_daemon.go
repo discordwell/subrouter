@@ -286,6 +286,7 @@ func localRowsFromDaemonUsage(statuses []remoteServerUsageStatus) []srUsageRow {
 // reading, and the Codex accounts that their daemon does not serve.
 func printRowNotes(out io.Writer, program string, rows []srUsageRow) {
 	var old, unserved []string
+	own := 0
 	for _, row := range rows {
 		if row.first != nil {
 			fmt.Fprintf(out, "  %s\n\n", firstWords(displayUsageAccountName(row), usageProvider(row), row.first, time.Now()))
@@ -298,14 +299,17 @@ func printRowNotes(out io.Writer, program string, rows []srUsageRow) {
 			if len(row.windows) == 0 {
 				reason += ". Its daemon does not read its usage"
 			}
-			unserved = append(unserved, codexNotServingWords(program, displayUsageAccountName(row), codexRowLoginEmail(row), reason))
+			unserved = append(unserved, codexNotServingWords(program, displayUsageAccountName(row), codexRowLoginEmail(row), reason, serverRowRepairPlace(row)))
+			if !row.fromServer {
+				own++
+			}
 		}
 	}
 	if len(old) > 0 {
 		fmt.Fprintln(out, style(colorEnabled(out), ansiDim, "  not a fresh reading (the daemon's latest read failed or its sweep was cut; "+
 			"these show its last good one, up to 15 min old): "+strings.Join(old, ", ")))
 	}
-	if len(unserved) >= 2 {
+	if own >= 2 { // it signs in this machine's accounts and no box's
 		unserved = append(unserved, "All at once: "+program+" codex migrate-isolation")
 	}
 	for _, line := range unserved {

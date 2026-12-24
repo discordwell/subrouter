@@ -177,9 +177,10 @@ func codexNotServingReason(refusal accounts.CodexServingRefusal, active bool) st
 }
 
 // codexNotServingWords says why the pool does not use a Codex account, and the
-// command that gives the pool a login of its own for it.
-func codexNotServingWords(program, name, email, reason string) string {
-	return fmt.Sprintf("%s does not serve the pool: %s. Give the pool its own login: %s", name, reason, codexAddCommand(program, email))
+// command that gives the pool a login of its own for it, run at place
+// (serverRowRepairPlace).
+func codexNotServingWords(program, name, email, reason, place string) string {
+	return fmt.Sprintf("%s does not serve the pool: %s. Give the pool its own login%s: %s", name, reason, place, codexAddCommand(program, email))
 }
 
 func codexNotServingLine(program string, account codexNotServing) string {
@@ -187,7 +188,7 @@ func codexNotServingLine(program string, account codexNotServing) string {
 	if account.refusal != accounts.CodexRefusalLegacy && accounts.IsJWTExpired(account.Auth.Tokens.AccessToken, 60*time.Second) {
 		reason += ". Its usage is not read, since the copy here has run out and only Codex renews that login"
 	}
-	return codexNotServingWords(program, account.name, account.pinEmail(), reason)
+	return codexNotServingWords(program, account.name, account.pinEmail(), reason, "")
 }
 
 // yourOwnCodexLogin reports a renewal that the Codex store refused because the

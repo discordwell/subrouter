@@ -1346,6 +1346,7 @@ func (r srRunner) serverStatusFor(ctx context.Context, server srServerConfig) er
 			fmt.Fprintln(r.out, r.noAccountsConfigured())
 		} else {
 			displayUsageRowsPerGroup(r.out, r.programOrSubrouter(), rows)
+			printRowNotes(r.out, r.programOrSubrouter(), rows)
 		}
 		printAccountCountSummary(r.out, rows)
 		printKimiCLIOnlyStatusHint(r.out, rows)
