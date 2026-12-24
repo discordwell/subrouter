@@ -593,6 +593,8 @@ func TestStatusNamesEachBoxThatTheDaemonDidNotGet(t *testing.T) {
 	missedOne.FailingSince = time.Now().Add(-20 * time.Second)
 	silent := lastGood
 	silent.FailingSince = time.Now().Add(-3 * time.Minute)
+	neverRead := unread
+	neverRead.FailingSince = time.Now().Add(-3 * time.Minute)
 	undated := lastGood
 	undated.AsOf = "not a time"
 	for _, tc := range []struct {
@@ -606,12 +608,14 @@ func TestStatusNamesEachBoxThatTheDaemonDidNotGet(t *testing.T) {
 			"Server: box (" + at + ", as of 5m ago)\n", true},
 		{"a box that missed a question", plotPeersBody(t, missedOne), "Server: box (" + at + ")\n  last answer 10m ago, trying again\n", true},
 		{"a box that stays silent", plotPeersBody(t, silent),
-			"Server: box (" + at + ", last good as of 10m ago)\n  no answer since " + clockWords(silent.FailingSince, time.Now()) + ": peer returned 502 Bad Gateway\n", true},
+			"Server: box (" + at + ", last good as of 10m ago)\n  no answer since " + silent.FailingSince.Format("15:04") + ", trying again: peer returned 502 Bad Gateway\n", true},
 		{"the same under an older daemon", plotPeersBody(t, lastGood),
-			"Server: box (" + at + ", last good as of 10m ago)\n  no answer since " + clockWords(time.Now().Add(-10*time.Minute-time.Second), time.Now()) + ": peer returned 502 Bad Gateway\n", true},
-		{"one with no date", plotPeersBody(t, undated), "Server: box (" + at + ", last good reading)\n  no answer: ", true},
+			"Server: box (" + at + ", last good as of 10m ago)\n  no answer since " + time.Now().Add(-10*time.Minute-time.Second).Format("15:04") + ", trying again: peer returned 502 Bad Gateway\n", true},
+		{"one with no date", plotPeersBody(t, undated), "Server: box (" + at + ")\n  no answer yet, trying again\n", true},
 		{"a box never read", plotPeersBody(t, unread),
-			"Server: box (" + at + ")\n  no answer: read tcp: reset on /t/[redacted]/usage\n", false},
+			"Server: box (" + at + ")\n  no answer yet, trying again\n", false},
+		{"a box never read for long", plotPeersBody(t, neverRead),
+			"no answer since " + neverRead.FailingSince.Format("15:04") + ", trying again: read tcp: reset on /t/[redacted]/usage\n", false},
 		{"a box with no accounts", plotPeersBody(t, livePeer(t, "box", []remoteServerUsageStatus{})),
 			"Server: box (" + at + ")\n  No accounts configured on server.\n", false},
 		{"a page of the boxes that failed", plotStatus(500), "The boxes are not shown: the daemon of this machine did not say how they stand (it answered 500 Internal Server Error)\n", false},

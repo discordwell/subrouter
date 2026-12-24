@@ -52,7 +52,7 @@ func (r srRunner) statusOne(ctx context.Context, selector string, asJSON bool) e
 		}
 		place := accountPlace{heading: box.heading(), pool: box.name, rows: usageRowsFromServerUsageStatuses(box.statuses, box.name)}
 		if !box.current {
-			place.warning, _ = box.silence(time.Now())
+			place.warning, _ = box.silence()
 		}
 		places = append(places, place)
 	}

@@ -3,9 +3,16 @@ package proxy
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/relay"
 )
 
 var needsNow = time.Date(2026, 12, 27, 12, 0, 0, 0, time.Local)
@@ -145,5 +152,91 @@ func TestANeedReadOffAnOldPageDoesNotMove(t *testing.T) {
 	}
 	if len(said) != 2 || said["[]"] != 120 {
 		t.Fatal(said)
+	}
+}
+
+func TestABoxThatIsGoneIsANeed(t *testing.T) {
+	const day = 24 * time.Hour
+	box := func(name string, state relay.State, rows string) PeerUsageView {
+		return PeerUsageView{Name: name, AsOf: needsAt(0), Accounts: json.RawMessage("[" + rows + "]"), State: state, Words: "no answer since 14:05"}
+	}
+	for name, c := range map[string]struct {
+		main, other relay.State
+		about       string
+	}{
+		"both answer":                        {relay.Answers, relay.Answers, ""},
+		"one is away for a moment":           {relay.Trying, relay.Answers, ""},
+		"one is down, and may come back":     {relay.Down, relay.Answers, ""},
+		"this machine reaches nothing":       {relay.Offline, relay.Offline, ""},
+		"one is gone":                        {relay.Gone, relay.Answers, "main"},
+		"both are, and a provider is not":    {relay.Gone, relay.Gone, "main and other"},
+		"the second, while the first is new": {relay.Trying, relay.Gone, "other"},
+	} {
+		about := ""
+		for _, need := range needsOf(nil, []PeerUsageView{box("main", c.main, ""), box("other", c.other, "")}, needsNow) {
+			if about += need.About; !strings.Contains(need.Line(), "14:05") {
+				t.Errorf("%s: %q does not say since when", name, need.Line())
+			}
+		}
+		if about != c.about {
+			t.Errorf("%s: the person is to look at %q, want %q", name, about, c.about)
+		}
+	}
+	// No command gets to its accounts, for all that its last page says.
+	holds := needsRow("b", "claude", .5, 2*day, needsReset("week", autoResetLastMinutes-time.Minute, "measured_no")) +
+		"," + needsRow("c", "claude", .5, 2*day, `,"login_unusable":"401 Unauthorized"`)
+	for _, need := range needsOf(nil, []PeerUsageView{box("main", relay.Gone, holds)}, needsNow) {
+		if strings.HasPrefix(need.Do, "sr ") || need.Kind == "login" {
+			t.Errorf("%q cannot be done", need.Line())
+		}
+	}
+}
+
+// The front decides how a box stands. A page that did not come says only that the
+// figures are old.
+func TestAPageThatDoesNotComeCallsNoBoxDown(t *testing.T) {
+	var slow atomic.Bool
+	peer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == remotePoolUsagePath && slow.Load() {
+			http.Error(w, "", http.StatusGatewayTimeout)
+			return
+		}
+		_, _ = io.WriteString(w, "[]")
+	}))
+	t.Cleanup(peer.Close)
+	p := NewRemotePool(peer.URL, "peer-token", "").WithFingerprint(CertificateFingerprint(peer.Certificate().Raw))
+	s := Server{RemotePeers: []*RemotePool{p}, Logger: slog.New(slog.DiscardHandler)}
+	s.Front = relay.NewFront(t.Context(), func() []*relay.Box { return []*relay.Box{p.forFront()} }, s.Logger)
+	s.Front.Patience = 15 * time.Minute
+	page := func() PeerUsageView {
+		p.admin.mu.Lock()
+		for path, entry := range p.admin.entries {
+			entry.at, entry.tried = entry.at.Add(-time.Hour), entry.tried.Add(-time.Hour)
+			p.admin.entries[path] = entry
+		}
+		p.admin.mu.Unlock()
+		view := peerUsageViewOf(p, p.usageForDecision(time.Now().Add(5*time.Second)))
+		view.State, view.Words = s.stands(p, view)
+		return view
+	}
+	go s.Front.Run()
+	for !p.forFront().Heard() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if view := page(); !view.Reachable || view.Words != "" {
+		t.Errorf("it answers: %+v", view)
+	}
+	slow.Store(true)
+	if view := page(); view.Reachable || view.State != relay.Answers || view.Words == "" {
+		t.Errorf("its page does not come: %+v", view)
+	}
+	peer.Listener.Close()
+	peer.CloseClientConnections()
+	page() // which has the front look
+	for deadline := time.Now().Add(20 * time.Second); p.forFront().Silence().Began.IsZero() && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if view := page(); view.State != relay.Trying {
+		t.Errorf("it is away: %+v", view)
 	}
 }
