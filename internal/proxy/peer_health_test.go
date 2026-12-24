@@ -1,29 +1,32 @@
 package proxy
 
 import (
+	"bufio"
 	"context"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 )
 
-// PATCHES §132: a peer without a wake command gets the quiet-peer health
-// check too. One that fails it is skipped at once and for peerSkipFor,
+// PATCHES §132: a quiet peer gets a health check first. One that fails it is skipped at once and for peerSkipFor,
 // and no turn is held for it; one that answers is used as before.
 
 // silentEdgeHeaderTimeout stands in for the forward's 30 s header timeout, so
 // a turn sent into a stopped edge shows as this long.
 const silentEdgeHeaderTimeout = 3 * time.Second
 
-// stoppedPeerWithoutWake is a peer behind an edge that takes each connection
-// and never answers, as a stopped box's URL did for 60 s and more, with no
-// wake command.
-func stoppedPeerWithoutWake(t *testing.T) *wakeBox {
+// stoppedPeer is a peer behind an edge that takes each connection
+// and never answers, as a stopped box's URL did for 60 s and more.
+func stoppedPeer(t *testing.T) *wakeBox {
 	t.Helper()
 	w := newWakeBox(t, blackholing)
 	w.pool.client.Transport.(*http.Transport).ResponseHeaderTimeout = silentEdgeHeaderTimeout
@@ -54,6 +57,161 @@ func edgeLines(w *wakeBox) (checks, posts int) {
 	return checks, posts
 }
 
+// wakeBox is a peer whose daemon is up only while its flag file exists.
+// stopped says what the peer does meanwhile.
+type wakeBox struct {
+	box     *contractBox
+	pool    *RemotePool
+	flag    string
+	dir     string
+	health  atomic.Int64 // health checks the daemon answered
+	refused atomic.Int64 // dials a refusing peer turned away
+	mu      sync.Mutex
+	silent  []string // request lines a stopped edge took and never answered
+	stopped string
+}
+
+const (
+	// refusing: nothing listens; every dial is refused.
+	refusing = "refusing"
+	// blackholing: an edge takes the connection and never answers, as a
+	// stopped box's URL did for 40 s and more.
+	blackholing = "blackholing"
+)
+
+func newWakeBox(t *testing.T, stopped string) *wakeBox {
+	t.Helper()
+	box := newContractBox(t, eligibleBoxAccount("acct-a"))
+	w := newWakeBoxServing(t, stopped, http.HandlerFunc(box.serve))
+	w.box = box
+	return w
+}
+
+// newWakeBoxServing is newWakeBox in front of another daemon: daemon answers
+// everything but the health check.
+func newWakeBoxServing(t *testing.T, stopped string, daemonHandler http.Handler) *wakeBox {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "wake")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	w := &wakeBox{flag: filepath.Join(dir, "up"), dir: dir, stopped: stopped}
+	daemon := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/_subrouter/health" {
+			w.health.Add(1)
+			_, _ = io.WriteString(rw, `{"ok":true}`)
+			return
+		}
+		daemonHandler.ServeHTTP(rw, r)
+	}))
+	t.Cleanup(daemon.Close)
+	target := daemon.URL
+	if stopped == blackholing {
+		target = "http://" + w.edge(t, daemon.Listener.Addr().String())
+	}
+	w.pool = NewRemotePool(target, wakeTestPeerToken, "").WithName("box")
+	// Test-sized: a check of the stopped edge costs this, not 3 s.
+	w.pool.health.probeTimeout = 300 * time.Millisecond
+	transport := w.pool.client.Transport.(*http.Transport)
+	transport.DisableKeepAlives = true
+	if stopped == refusing {
+		dial := transport.DialContext
+		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if !w.up() {
+				w.refused.Add(1)
+				return nil, refusedFailure()
+			}
+			return dial(ctx, network, addr)
+		}
+	}
+	return w
+}
+
+func (w *wakeBox) up() bool {
+	_, err := os.Stat(w.flag)
+	return err == nil
+}
+
+// edge is the box's URL at its provider: while the box is stopped it takes
+// each connection, reads the request line and never answers; once up it
+// passes the connection to the daemon.
+func (w *wakeBox) edge(t *testing.T, daemon string) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				if !w.up() {
+					line, _ := bufio.NewReader(conn).ReadString('\n')
+					w.mu.Lock()
+					w.silent = append(w.silent, strings.TrimSpace(line))
+					w.mu.Unlock()
+					_, _ = io.Copy(io.Discard, conn)
+					return
+				}
+				upstream, err := net.Dial("tcp", daemon)
+				if err != nil {
+					return
+				}
+				defer upstream.Close()
+				go func() { _, _ = io.Copy(upstream, conn) }()
+				_, _ = io.Copy(conn, upstream)
+			}()
+		}
+	}()
+	return listener.Addr().String()
+}
+
+// start brings the box up.
+func (w *wakeBox) start(t *testing.T) {
+	t.Helper()
+	if err := os.WriteFile(w.flag, nil, 0o600); err != nil {
+		t.Error(err)
+	}
+}
+
+func (w *wakeBox) silentLines() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]string(nil), w.silent...)
+}
+
+// wakeTurn is one Claude Code model turn of its own session.
+func wakeTurn(rig *holdRig, session string) heldTurn {
+	req, _ := http.NewRequest(http.MethodPost, rig.daemon.URL+"/v1/messages",
+		strings.NewReader(`{"model":"claude-opus-5-5","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+holdTestProxyToken)
+	req.Header.Set("X-Subrouter-Agent", "claude")
+	req.Header.Set("X-Subrouter-Session", session)
+	resp, err := (&http.Client{Transport: &http.Transport{DisableKeepAlives: true}}).Do(req)
+	if err != nil {
+		return heldTurn{status: -1, body: err.Error()}
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return heldTurn{resp.StatusCode, string(body)}
+}
+
+func wakeRig(t *testing.T, w *wakeBox, deadline time.Duration) (*holdRig, *HoldPolicy) {
+	t.Helper()
+	policy := holdTestPolicy(deadline)
+	rig := newHoldRig(t, holdRigOptions{hold: policy, upstream: noLocalUpstream(t), exhausted: true, peers: []*RemotePool{w.pool}})
+	return rig, policy
+}
+
+const wakeTestPeerToken = "peer-wake-test-s3cr3t"
+
 func timedTurn(rig *holdRig, session string) (heldTurn, time.Duration) {
 	started := time.Now()
 	got := wakeTurn(rig, session)
@@ -65,9 +223,9 @@ func timedTurn(rig *holdRig, session string) (heldTurn, time.Duration) {
 // its 503 within the check's bound instead of the header timeout, is not held,
 // and nothing is sent where it would sit unanswered. The next turns skip the
 // peer without a check until peerSkipFor has passed, and once the peer
-// answers a check it serves as before, with no wake command run.
-func TestAPeerWithoutAWakeCommandThatDoesNotAnswerIsSkippedAtOnce(t *testing.T) {
-	w := stoppedPeerWithoutWake(t)
+// answers a check it serves as before.
+func TestAPeerThatDoesNotAnswerIsSkippedAtOnce(t *testing.T) {
+	w := stoppedPeer(t)
 	rig, policy := wakeRig(t, w, 20*time.Second)
 
 	got, took := timedTurn(rig, "first")
@@ -115,15 +273,12 @@ func TestAPeerWithoutAWakeCommandThatDoesNotAnswerIsSkippedAtOnce(t *testing.T) 
 	if n := rig.countLog("proxy hold started"); n != 0 || policy.Active() != 0 {
 		t.Fatalf("%d turns were held for a peer nothing here can start; logs:\n%s", n, rig.logs.String())
 	}
-	if w.runs() != 0 || rig.countLog("peer wake") != 0 {
-		t.Fatalf("a peer with no wake command was woken; logs:\n%s", rig.logs.String())
-	}
 }
 
 // After two failed checks the breaker is open too, and a turn that skips the
 // peer for its breaker is not held for it either.
 func TestATurnIsNotHeldForAPeerDownAtItsCheckWhoseBreakerIsOpen(t *testing.T) {
-	w := stoppedPeerWithoutWake(t)
+	w := stoppedPeer(t)
 	rig, policy := wakeRig(t, w, 20*time.Second)
 	timedTurn(rig, "first")
 	rig.settle(t, 1)
@@ -142,7 +297,7 @@ func TestATurnIsNotHeldForAPeerDownAtItsCheckWhoseBreakerIsOpen(t *testing.T) {
 
 // A pin to an account the found-down peer last listed is not held for it.
 func TestAPinIsNotHeldForAPeerDownAtItsCheck(t *testing.T) {
-	w := stoppedPeerWithoutWake(t)
+	w := stoppedPeer(t)
 	w.pool.admin.store(remotePoolUsagePath, []byte(`[{"id":"acct-a","provider":"claude"}]`), nil)
 	rig, policy := wakeRig(t, w, 20*time.Second)
 	for _, session := range []string{"first", "second"} {
@@ -191,9 +346,9 @@ func TestACheckThatNeverLeftFindsNothingDown(t *testing.T) {
 	}
 }
 
-// A peer with no wake command that answers is checked once when it has been
+// A peer that answers is checked once when it has been
 // quiet, not while it is busy, and nothing runs.
-func TestAQuietPeerWithoutAWakeCommandIsCheckedOnceAndServes(t *testing.T) {
+func TestAQuietPeerIsCheckedOnceAndServes(t *testing.T) {
 	w := newWakeBox(t, refusing)
 	if err := os.WriteFile(w.flag, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -205,7 +360,7 @@ func TestAQuietPeerWithoutAWakeCommandIsCheckedOnceAndServes(t *testing.T) {
 		}
 		rig.settle(t, 1)
 	}
-	if w.health.Load() != 1 || rig.countLog("peer wake") != 0 {
+	if w.health.Load() != 1 {
 		t.Fatalf("the peer answered %d checks for two turns in a row, want one; logs:\n%s", w.health.Load(), rig.logs.String())
 	}
 }

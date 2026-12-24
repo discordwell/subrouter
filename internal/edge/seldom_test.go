@@ -5,8 +5,6 @@ package edge
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -361,35 +359,6 @@ var seldom = []Scenario{
 		s.say("nobody types for seventy minutes")
 		time.Sleep(70 * time.Minute)
 		c.SocketTurn()
-	}},
-	{"a-command-starts-a-box", virtual, func(s *Stage) {
-		// A box that stops when nobody uses it. The laptop was told a command that starts it: sr peer add --wake-command.
-		mac, box := s.macAndBox([]*Account{disliked("m1")}, []*Account{liked("b1")})
-		ran, code := 0, 0
-		mac.wakes = func() int {
-			ran++
-			time.Sleep(25 * time.Second)
-			if code == 0 {
-				box.start()
-			}
-			return code
-		}
-		must(os.WriteFile(filepath.Join(mac.home, ".subrouter/peers-wake.json"), must1(json.Marshal(map[string]any{"version": 1, "peers": []any{map[string]any{"name": "box", "command": []string{"/usr/bin/wake", "box"}}}})), 0o600))
-		time.Sleep(time.Minute)
-		c := mac.chat("s1", opus)
-		c.turn()
-		for _, works := range []bool{true, false} {
-			time.Sleep(10 * time.Minute)
-			box.stop()
-			if ran = 0; !works {
-				code = 1
-			}
-			time.Sleep(time.Minute)
-			s.say("the box has stopped by itself, and the command that starts it works: %v", works)
-			var a Answered
-			s.quietly(func() { a = c.turn() })
-			s.say("the turn: %s, within a minute: %v. The command ran %d times", a.said(), a.Took < time.Minute, min(ran, 3))
-		}
 	}},
 	{"what-other-programs-read", virtual, func(s *Stage) {
 		// A status line, claude-route, srq and the scripts of a deploy read these. A field that is gone leaves them blind.

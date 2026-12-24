@@ -242,12 +242,8 @@ type RemotePool struct {
 	// ends the holds on it (localEgressObserver, PATCHES §54).
 	egress  localEgress
 	tailnet *peerTailnet
-	// wake is the peer's wake command and its runs (PATCHES §122); nil for a
-	// peer the wake file names no command for. A reload of the wake file
-	// swaps it while turns read it (PATCHES §125).
-	wake atomic.Pointer[peerWake]
-	// health is the check a quiet peer answers before a turn goes to it,
-	// with or without a wake command (PATCHES §122, §132).
+	// health is the check a quiet peer answers before a turn goes to it
+	// (PATCHES §122, §132).
 	health peerHealth
 	// noHandoverUntil is when a peer whose build answered that it hands no
 	// session over is asked again (PATCHES §153), in Unix nanoseconds.
@@ -1307,8 +1303,8 @@ type remotePoolBreaker struct {
 	// (PATCHES §67).
 	lastAnswerAt time.Time
 	// lastSuccessAt is the peer's last answer to a forward or a websocket
-	// dial, which a usage body does not move: what says a peer that can be
-	// woken is awake (checkAwake, PATCHES §122).
+	// dial, which a usage body does not move: what says a peer that
+	// can stop is awake (checkAwake, PATCHES §122).
 	lastSuccessAt time.Time
 	// quietSince is when the silence began: the first counted strike since
 	// that answer, or the first after a gap over remotePoolQuietGapMax; zero
@@ -2327,9 +2323,8 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 	// answers. One that has been quiet must answer its health check first
 	// (PATCHES §122, §132): a turn sent into that silence waits out the header
 	// timeout and could never be sent to it again (mayRunPeers), while a check
-	// it fails has sent nothing. A peer that can be woken is woken and the
-	// turn held as for a failed dial; one that cannot is skipped, and the
-	// turn goes on without it.
+	// it fails has sent nothing: the peer is skipped, and the turn goes on
+	// without it.
 	err = pool.checkAwake(r.Context(), s.Hold.peerAnswered)
 	checkFailed := err != nil
 	var resp *http.Response
@@ -2402,8 +2397,8 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		// machine came back (whyNotThePeers, failure; PATCHES §54), or
 		// within_grace while the peer has been silent for less than the grace
 		// (PATCHES §67).
-		// A peer without a wake command that failed its check is skipped for
-		// peerSkipFor (PATCHES §132), and the line says so.
+		// A peer that failed its check is skipped for peerSkipFor (PATCHES
+		// §132), and the line says so.
 		downAtCheck := checkFailed && pool.downAtCheck()
 		if s.Logger != nil {
 			attrs := []any{"remote", pool.name(), "agent", agentType, "session", sessionID,
@@ -2420,7 +2415,6 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		if keptWhy != "" {
 			s.logHoldsKept(pool, agentType, sessionID, err, keptWhy)
 		}
-		pool.wakeOnSilence(err, s.Logger, s.Hold.peerAnswered)
 		_, neverSent, _ := transientNetworkCause(err)
 		neverSent = neverSent || checkFailed || handing || !written.Load()
 		var slow net.Error
@@ -2874,7 +2868,6 @@ func (s Server) serveWebSocketToPeer(w http.ResponseWriter, r *http.Request, poo
 			out.Switch = classifyAccountSwitch(accountSwitchEvidence{ClientCanceled: true})
 		default:
 			opened, peerDown, keptWhy = pool.breaker.failure(dialStarted, time.Now(), err, &pool.egress, s.PeerDownGrace)
-			pool.wakeOnSilence(err, s.Logger, s.Hold.peerAnswered)
 			out.Unreachable = true
 			out.Switch = classifyAccountSwitch(accountSwitchEvidence{PeerErr: err, PeerBreakerOpened: opened, PeerOutageUnattributed: opened && !peerDown})
 		}

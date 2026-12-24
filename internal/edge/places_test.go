@@ -159,38 +159,6 @@ var places = []Scenario{
 			m.leaves()
 		}
 	}},
-	{"a-sleeping-box-behind-an-edge", virtual, func(s *Stage) {
-		// The edge of a hoster takes the connection for a box that sleeps, and nothing answers. A command starts the box.
-		mac, _ := s.macAndBox([]*Account{{Name: "m1", Week: 100, WeekRolls: hours(90)}}, []*Account{liked("b1")})
-		ran, asleep := 0, false
-		mac.wakes = func() int {
-			ran++
-			time.Sleep(25 * time.Second)
-			s.lab.mu.Lock()
-			defer s.lab.mu.Unlock()
-			for i := range s.lab.troubles {
-				if t := &s.lab.troubles[i]; t.Err == errTakes && t.Ends.After(time.Now()) {
-					t.Ends, asleep = time.Now(), false
-				}
-			}
-			return 0
-		}
-		must(os.WriteFile(filepath.Join(mac.home, ".subrouter/peers-wake.json"), must1(json.Marshal(map[string]any{"version": 1, "peers": []any{map[string]any{"name": "box", "command": []string{"/usr/bin/wake", "box"}}}})), 0o600))
-		time.Sleep(time.Minute)
-		mac.chat("s0", opus).turn()
-		for _, pin := range []string{"", "b1"} {
-			time.Sleep(12 * time.Minute)
-			asleep, ran = true, 0
-			s.lab.lose(mac, "box", true)
-			s.lab.closed(Trouble{To: "box", Err: errTakes}, time.Hour)
-			time.Sleep(time.Minute)
-			c := mac.chat("s-"+pin, opus)
-			c.pin = pin
-			var a Answered
-			s.quietly(func() { a = c.turn() })
-			s.say("the box sleeps behind an edge that takes connections. A new chat, pinned to %q: %s, within two minutes: %v. The command ran %d times, and the box is asleep: %v", pin, a.said(), a.Took < 2*time.Minute, min(ran, 3), asleep)
-		}
-	}},
 }
 
 // poolList is the daemon's list of the pool: the first open account, and all of them in its order.

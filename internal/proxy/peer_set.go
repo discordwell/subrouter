@@ -18,32 +18,29 @@ import (
 
 // The peers file, re-read while serving (PATCHES §125). A daemon serving a
 // person's live sessions must never be restarted to add or remove a peer, so
-// serve keeps its peers file and the wake file beside it in a PeerSet. At most
-// once a second, a read of the peer list stats both files, and either one
-// changed (another file, size or modification time, the access-tokens.json
-// rule) is read again:
+// serve keeps its peers file in a PeerSet. At most once a second, a read of
+// the peer list stats the file, and a changed one (another file, size or
+// modification time, the access-tokens.json rule) is read again:
 //
 //   - A peer whose entry is unchanged keeps its RemotePool, and with it its
-//     breaker, holds, usage cache and wake state. Its wake command follows the
-//     wake file.
+//     breaker, holds and usage cache.
 //   - A new or changed entry is a new RemotePool. Its holds are persisted from
 //     then on, and it dials over the tailnet if SUBROUTER_PEER_TAILNET names it.
 //   - A peer no longer listed is dropped: its holds are written once more and
 //     no longer, and no turn goes to it.
 //   - A peers file that does not load keeps the last good set and logs why.
 //     At startup there is no last good set, so it arms no peer, as before.
-//     A wake file that does not load keeps every peer's current command.
 //   - A peers file that is gone leaves the static peers (SUBROUTER_REMOTE_POOL)
 //     in charge, as at a start with no file.
 //
 // One line logs each reload, naming the peers added, removed and changed.
 
-// peerSetCheckEvery is how often a read of the peer list may stat the files.
+// peerSetCheckEvery is how often a read of the peer list may stat the file.
 const peerSetCheckEvery = time.Second
 
 // PeerSetConfig is what serve gives a PeerSet.
 type PeerSetConfig struct {
-	// Path is the peers file. The wake file is PeerWakeFileFor(Path).
+	// Path is the peers file.
 	Path string
 	// Source names the peers file in a startup warning: the variable that
 	// named it, or its path.
@@ -83,8 +80,8 @@ type peerSetState struct {
 	members map[string]*peerMember // by lower-case name
 	// What was last read, good or not, and why a stat failed, so an unchanged
 	// file is not read, and an unchanged failure not logged, again.
-	peersInfo, wakeInfo fs.FileInfo
-	peersErr, wakeErr   string
+	peersInfo fs.FileInfo
+	peersErr  string
 	// holdsOwner holds HoldsPath, "" when no member does.
 	holdsOwner string
 }
@@ -124,16 +121,13 @@ func (ps *PeerSet) Peers() (peers []*RemotePool, present bool) {
 	return state.peers, state.present
 }
 
-// reload reads the files when either changed since the last read.
+// reload reads the file when it changed since the last read.
 func (ps *PeerSet) reload(startup bool) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	old := ps.state.Load()
 	peersInfo, peersErr := statFile(ps.cfg.Path)
-	wakePath := PeerWakeFileFor(ps.cfg.Path)
-	wakeInfo, wakeErr := statFile(wakePath)
-	if !startup && sameFile(old.peersInfo, peersInfo) && sameFile(old.wakeInfo, wakeInfo) &&
-		old.peersErr == errText(peersErr) && old.wakeErr == errText(wakeErr) {
+	if !startup && sameFile(old.peersInfo, peersInfo) && old.peersErr == errText(peersErr) {
 		return
 	}
 	warn := func(format string, args ...any) {
@@ -143,7 +137,7 @@ func (ps *PeerSet) reload(startup bool) {
 		}
 		ps.cfg.Logger.Warn(fmt.Sprintf(format, args...))
 	}
-	next := &peerSetState{members: map[string]*peerMember{}, peersInfo: peersInfo, wakeInfo: wakeInfo, holdsOwner: old.holdsOwner}
+	next := &peerSetState{members: map[string]*peerMember{}, peersInfo: peersInfo, holdsOwner: old.holdsOwner}
 
 	// The peers file: its entries, or why they stand as they were.
 	var entries []RemotePeerEntry
@@ -185,9 +179,6 @@ func (ps *PeerSet) reload(startup bool) {
 		}
 	}
 
-	// The wake file, for every peer now in the set.
-	wakeChanged := ps.armWake(next, fresh, wakePath, wakeInfo, wakeErr, startup, warn)
-
 	// Peers no longer in the set, or changed: their holds are written once
 	// more, and a holds file they had is free for a fresh peer.
 	var added, removed, changed []string
@@ -224,9 +215,9 @@ func (ps *PeerSet) reload(startup bool) {
 		}
 	}
 
-	next.peersErr, next.wakeErr = errText(peersErr), errText(wakeErr)
+	next.peersErr = errText(peersErr)
 	ps.state.Store(next)
-	if !startup && (len(added)+len(removed)+len(changed) > 0 || len(wakeChanged) > 0 || old.present != next.present) {
+	if !startup && (len(added)+len(removed)+len(changed) > 0 || old.present != next.present) {
 		slices.Sort(added)
 		slices.Sort(removed)
 		slices.Sort(changed)
@@ -236,7 +227,7 @@ func (ps *PeerSet) reload(startup bool) {
 		}
 		ps.cfg.Logger.Info("peers file reloaded", "path", ps.cfg.Path, "file", file, "peers", len(next.peers),
 			"added", strings.Join(added, ","), "removed", strings.Join(removed, ","),
-			"changed", strings.Join(changed, ","), "wake_changed", strings.Join(wakeChanged, ","))
+			"changed", strings.Join(changed, ","))
 	}
 }
 
@@ -245,49 +236,6 @@ func errText(err error) string {
 		return ""
 	}
 	return err.Error()
-}
-
-// armWake gives each peer of next its command from the wake file, and returns
-// the peers whose command changed. A wake file that does not load leaves every
-// kept peer its command and arms no new one.
-func (ps *PeerSet) armWake(next *peerSetState, fresh []*RemotePool, path string, info fs.FileInfo, statErr error, startup bool, warn func(string, ...any)) (changed []string) {
-	commands := map[string][]string{}
-	switch {
-	case statErr != nil:
-		warn("%s: %v; no peer has a wake command", path, statErr)
-		if !startup {
-			return nil
-		}
-	case info != nil:
-		file, err := ReadPeerWakeFile(path)
-		if err != nil {
-			warn("%s: %v; no peer has a wake command", path, err)
-			if !startup {
-				// The kept peers keep theirs; the new ones have none.
-				return nil
-			}
-			break
-		}
-		var unknown []string
-		for _, entry := range file.Peers {
-			key := strings.ToLower(entry.Name)
-			if next.members[key] == nil {
-				unknown = append(unknown, entry.Name)
-				continue
-			}
-			commands[key] = entry.Command
-		}
-		if len(unknown) > 0 && next.present {
-			warn("%s names no configured peer %s; their wake commands are ignored", path, strings.Join(unknown, ", "))
-		}
-	}
-	for key, member := range next.members {
-		if member.pool.setWake(commands[key]) && !slices.Contains(fresh, member.pool) {
-			changed = append(changed, member.pool.name())
-		}
-	}
-	slices.Sort(changed)
-	return changed
 }
 
 // dialFreshOverTailnet routes the fresh peers SUBROUTER_PEER_TAILNET names,

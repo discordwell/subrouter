@@ -24,7 +24,7 @@ Held by `a-closed-lid`, `an-outage-of-an-hour`, `the-lid-closes-on-a-box`, `the-
 
 A turn is served while any account on any reachable box can serve it, except the turn of a warm chat that waits for its silent box.
 
-Held by every turn of every scenario and world, by `a-box-has-room-again-while-the-laptop-is-quiet`, `a-box-takes-turns-and-shows-no-page`, `a-command-starts-a-box`, `a-sleeping-box-behind-an-edge`, and for a claude that somebody starts without Subrouter by `where-a-bare-claude-starts`.
+Held by every turn of every scenario and world, by `a-box-has-room-again-while-the-laptop-is-quiet`, `a-box-takes-turns-and-shows-no-page`, and for a claude that somebody starts without Subrouter by `where-a-bare-claude-starts`.
 
 ### Outage waited out
 
@@ -84,7 +84,7 @@ Held by `a-box-forgets-the-tokens-for-a-moment` for one thing: a box's refusal o
 
 A chat waits 15 minutes for a box that answers nothing. Then it moves for good, to another box first, and to this machine only when every other box is down too or has no room. A chat with which somebody goes on on another machine meanwhile starts anew there, if neither that machine nor a box that answers has had it before: nobody can know then that it is warm.
 
-Held by `a-box-is-gone-for-good`, `a-chat-goes-on-elsewhere-while-its-box-is-silent`, `a-box-is-gone-for-a-rented-machine`, `one-of-two-boxes-dies`, `a-box-that-takes-and-never-answers`, `the-laptops-network-refuses-for-twenty-minutes`, `nobody-has-room-and-a-box-is-gone`, `every-connection-to-the-box-is-dead`, `thirty-chats-of-a-box-that-is-gone`, `two-turns-of-a-chat-while-it-gets-a-new-place`, `a-chat-gives-up-on-its-box-and-comes-back`, `a-command-starts-a-box` and the worlds `a-box`, `two-boxes` and `rented`. Most sessions run behind a plain tunnel to one box, where nothing of ours holds a turn: the worlds `tunnels`.
+Held by `a-box-is-gone-for-good`, `a-chat-goes-on-elsewhere-while-its-box-is-silent`, `a-box-is-gone-for-a-rented-machine`, `one-of-two-boxes-dies`, `a-box-that-takes-and-never-answers`, `the-laptops-network-refuses-for-twenty-minutes`, `nobody-has-room-and-a-box-is-gone`, `every-connection-to-the-box-is-dead`, `thirty-chats-of-a-box-that-is-gone`, `two-turns-of-a-chat-while-it-gets-a-new-place`, `a-chat-gives-up-on-its-box-and-comes-back` and the worlds `a-box`, `two-boxes` and `rented`. Most sessions run behind a plain tunnel to one box, where nothing of ours holds a turn: the worlds `tunnels`.
 
 ### Reset once, never lapses
 
