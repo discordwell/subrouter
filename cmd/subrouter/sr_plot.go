@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/burnpace"
-	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // `sr plot` holds no rule of the read-out here: every rule, and every word of
@@ -42,17 +41,8 @@ func (r srRunner) plot(ctx context.Context, args []string) error {
 	if err := parseFlagsNoPositionals(flags, args); err != nil {
 		return askedWrongly(err)
 	}
-	var report proxy.BudgetReport
-	var available bool
-	var budgetErr error
-	told := make(chan struct{})
-	go func() {
-		defer close(told)
-		report, available, budgetErr = fetchBudget(r, ctx)
-	}()
 	if *asJSON {
-		<-told
-		return r.printPlotJSON(report, available, budgetErr)
+		return r.printPlotJSON(fetchBudget(r, ctx))
 	}
 	snapshot, err := r.readPlotSnapshot(ctx)
 	if err != nil {
@@ -65,9 +55,8 @@ func (r srRunner) plot(ctx context.Context, args []string) error {
 	if !model.Drawn() {
 		return errPlotNoNumbers
 	}
-	if <-told; len(report.Paces) > 0 {
-		printPaces(r.out, report.Paces, plotNow())
-	}
+	// The owner, 2026-12-24: "We can get rid of" the lines below the chart that said what each group of accounts
+	// spends, needs and loses. `sr plot --json` has them, and an account's page its own.
 	return nil
 }
 

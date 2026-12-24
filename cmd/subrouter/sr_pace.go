@@ -4,16 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
-// What is lost at the pace of now, and what an hour would save it: the lines at
-// the foot of `sr plot`, its --json, and one line of an account's page. The
-// figures are the daemon's (budget.PaceOf).
+// What is lost at the pace of now, and what an hour would save it: `sr plot --json`,
+// and one line of an account's page. The figures are the daemon's (budget.PaceOf).
 
 // plotPaceJSON is `sr plot --json`. Weeks are of the provider's standard plan.
 type plotPaceJSON struct {
@@ -55,41 +53,6 @@ func (r srRunner) printPlotJSON(report proxy.BudgetReport, available bool, err e
 	encoder := json.NewEncoder(r.out)
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(plotPaceOf(report))
-}
-
-// printPaces is one line for the accounts that the same agents reach, as long as
-// they have something to lose.
-func printPaces(out io.Writer, groups []proxy.GroupPace, now time.Time) {
-	var lines [][2]string
-	width := 0
-	for _, group := range groups {
-		if group.Needs == 0 && group.Loses == 0 {
-			continue // spent, with nothing behind it
-		}
-		s := "s"
-		who := bareName(group.Accounts[0])
-		if n := len(group.Accounts); n > 1 {
-			s, who = "", fmt.Sprintf("%d %s accounts", n, providerWord(string(group.Provider)))
-		}
-		if group.HereOnly {
-			who += ", reached from this machine only"
-		} else {
-			pools := strings.Join(group.Pools, ", ")
-			if at := strings.LastIndex(pools, ", "); at >= 0 {
-				pools = pools[:at] + " and " + pools[at+2:]
-			}
-			who += " on " + strings.Replace(pools, localPool, "this machine", 1)
-		}
-		pace := fmt.Sprintf("spend%s %s an hour, need%s %s", s, weekShare(group.Spends["6h"]), s, needWords(group.Needs, group.NeedsUntil, now))
-		if group.Unmeasured > 0 {
-			pace += fmt.Sprintf(" (%d not measured yet)", group.Unmeasured)
-		}
-		lines = append(lines, [2]string{who, pace + "  lose" + s + " " + lossWords(group.Loses)})
-		width = max(width, len([]rune(who)))
-	}
-	for _, line := range lines {
-		fmt.Fprintf(out, "  %s  %s\n", pad(line[0], width), line[1])
-	}
 }
 
 // paceWords is the pace of one account. Its group is spent where budget is lost
