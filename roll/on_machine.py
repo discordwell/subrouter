@@ -15,6 +15,11 @@ def box_env():
     return dict(e.split("=", 1) for e in out.split("\0") if "=" in e)
 
 
+def seconds(text):
+    """How often the daemon reads all its Codex accounts: 10m on every machine, and by default."""
+    return sum(int(n) * {"h": 3600, "m": 60, "s": 1}[u] for n, u in re.findall(r"(\d+)([hms])", text)) or 600
+
+
 class Machine:
     def __init__(self):
         if not BOX:
@@ -25,11 +30,13 @@ class Machine:
             said = lambda name, usual: args[args.index(name) + 1] if name in args else usual
             self.program, self.address, self.token = said("--worker-bin", args[0]), said("--addr", "127.0.0.1:31415"), ""
             self.state = (job.get("EnvironmentVariables") or {}).get("SUBROUTER_STATE_DIR") or home + "/.subrouter"
+            self.sweeps = seconds(said("--sr-switch-interval", ""))
             self.log_file = job.get("StandardErrorPath") or home + "/Library/Logs/subrouter.err.log"
         else:
             env = box_env()
             self.program, self.address, self.token = "/usr/local/bin/subrouter", env.get("SUBROUTER_ADDR", ""), env.get("SUBROUTER_ADMIN_TOKEN", "")
             self.state = env.get("SUBROUTER_STATE_DIR") or "/var/lib/subrouter"
+            self.sweeps = seconds(env.get("SUBROUTER_SR_SWITCH_INTERVAL", ""))
 
     def get(self, path, timeout=20):
         """An admin page of the worker that serves now, or None."""
@@ -78,6 +85,19 @@ def when(text):
         return 0
 
 
+def scores_age(m, rows):
+    """How long ago the daemon last read all its Codex accounts, None when it has none. The supervisor takes a new worker only while that
+    reading is younger than the time between two of them (gap-morning-1); one that failed is none."""
+    if not any(r.get("provider") == "codex" and r.get("auth_mode") == "oauth" and r.get("serving") is not False for r in rows if isinstance(r, dict)):
+        return None
+    try:
+        with open(m.state + "/codex-usage-scores.json") as f:
+            last = json.load(f)
+    except (OSError, ValueError):
+        return 1e6
+    return 1e6 if last.get("failed") else time.time() - when(last.get("fetched_at"))
+
+
 def account(r):
     """A row of the status page: whether its login is dead, whether it takes a new chat now, and when its meters were read."""
     figures = r.get("normalized") or {}
@@ -95,7 +115,8 @@ def facts(m, ask):
     peers = [{"name": p.get("name"), "reachable": bool(p.get("reachable")), "accounts": [account(r) for r in p.get("accounts") or []]}
              for p in (m.get("peers/usage-status") or {}).get("peers") or []] if not BOX else []
     return {"now": time.time(), "commit": (health.get("build") or {}).get("commit") or "", "ok": bool(health.get("ok")), "ready": bool(ready.get("ok")),
-            "installed": (built_from(m.program)[0] or "")[:12], "free_gb": round(shutil.disk_usage(m.state).free / 1e9, 1), "accounts": accounts, "peers": peers,
+            "installed": (built_from(m.program)[0] or "")[:12], "free_gb": round(shutil.disk_usage(m.state).free / 1e9, 1), "accounts": accounts, "peers": peers, "sweeps": m.sweeps,
+            "scores_age": scores_age(m, rows if isinstance(rows, list) else []),
             "started": when(traffic.get("started_at")), "asked": traffic.get("requests", 0), "answered": responses.get("2xx", 0), "refused_4xx": responses.get("4xx", 0),
             "refused_5xx": traffic.get("proxy_5xx", 0), "provider_5xx": traffic.get("upstream_5xx", 0), "sockets": responses.get("other", 0), "gave_up": traffic.get("client_aborts", 0)}
 

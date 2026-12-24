@@ -25,7 +25,7 @@ SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-o", "ControlPa
 utc = lambda text: calendar.timegm(time.strptime(text, "%Y-%m-%d %H:%M"))
 # When nothing may change: until the saved resets have ended (their last hours are 12-25 05:00 to 08:30), and the last hour of the Codex credits.
 CLOSED = ((utc("2026-12-23 09:00"), utc("2026-12-25 08:30"), "saved resets end at 07:59"), (utc("2026-12-26 05:00"), utc("2026-12-26 06:30"), "Codex credits end at 05:51 and 06:11"))
-TAKES = 40 * 60  # a run that begins must also be over before such a time
+TAKES = 50 * 60  # a run that begins must also be over before such a time
 LOST = """What is lost by going back:
   - the new build's own repairs and commands. `sr` on this Mac belongs to the laptop's build.
   - for 4 to 9 minutes the daemon knows of no saved reset, until each account's page was read again. A chat that needs one waits or moves.
@@ -50,16 +50,17 @@ def say(text):
 
 
 LOG = None
+WAITED = []  # what the last line says about waiting
 
 
 # ---- the clock -------------------------------------------------------------------------------------------------------------
 
-def closed(now):
+def closed(now, takes=TAKES):
     """Why nothing may be changed now, or None."""
     for start, end, why in CLOSED:
-        if start - TAKES < now < end:
+        if start - takes < now < end:
             return "nothing may change from %s to %s UTC (%s), and a run takes up to %d minutes" % (
-                time.strftime("%m-%d %H:%M", time.gmtime(start)), time.strftime("%m-%d %H:%M", time.gmtime(end)), why, TAKES // 60)
+                time.strftime("%m-%d %H:%M", time.gmtime(start)), time.strftime("%m-%d %H:%M", time.gmtime(end)), why, takes // 60)
 
 
 def the_time():
@@ -201,7 +202,7 @@ def clean_env(**more):
     return dict(keep, TERM="dumb", PATH=os.path.expanduser("~/.local/bin") + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", **more)
 
 
-def real_turn(m, provider, account, here):
+def real_turn(m, provider, account, here, meanwhile):
     """One word from the real Claude Code or Codex on this Mac, through the laptop's router, held to one account. What went wrong, or None.
     The clients get a home of their own that goes afterwards: a turn held to an account would write its organization into the owner's files,
     and `claude ACCOUNT` of claude-route refuses an account that lives on a box. Codex gets no socket for one that is not here: the laptop's
@@ -212,30 +213,39 @@ def real_turn(m, provider, account, here):
         os.makedirs(own + "/work")
         if provider == "claude":
             command = ["claude", "-p", ask, "--model", "haiku", "--session-id", session]
-            env = clean_env(CLAUDE_CONFIG_DIR=own, CLAUDE_SECURESTORAGE_CONFIG_DIR=own, ANTHROPIC_BASE_URL=router, ANTHROPIC_AUTH_TOKEN="subrouter", DISABLE_AUTOUPDATER="1",
+            env = clean_env(CLAUDE_CONFIG_DIR=own, CLAUDE_SECURESTORAGE_CONFIG_DIR=own, ANTHROPIC_BASE_URL=router, ANTHROPIC_AUTH_TOKEN="subrouter", DISABLE_AUTOUPDATER="1", CLAUDE_CODE_MAX_RETRIES="2",
                             CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", ANTHROPIC_CUSTOM_HEADERS="X-Subrouter-Agent: claude\nX-Subrouter-Account-ID: " + account)
         else:
             table = 'model_providers.subrouter={name="Subrouter",base_url="%s/v1",experimental_bearer_token="subrouter",wire_api="responses",supports_websockets=%s,http_headers={"X-Subrouter-Agent"="codex","X-Subrouter-Account-ID"="%s"}}' % (router, "true" if here else "false", account)
             command = ["codex", "exec", "--skip-git-repo-check", "-s", "read-only", "-o", own + "/said", "-c", 'model_provider="subrouter"', "-c", table, ask]
             env = clean_env(CODEX_HOME=own)
         command[0] = shutil.which(command[0], path=env["PATH"]) or command[0]
-        try:
-            r = subprocess.run(command, cwd=own + "/work", env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=240)
-        except subprocess.TimeoutExpired:
-            return "no answer in 240 s"
-        except OSError as e:
-            return str(e)
-        said = r.stdout
+        with open(own + "/out", "w+", errors="replace") as out, open(own + "/err", "w+", errors="replace") as err:
+            try:
+                p = subprocess.Popen(command, cwd=own + "/work", env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+            except OSError as e:
+                return str(e)
+            try:
+                while p.poll() is None:  # a client asks again and again, and everybody else is refused as well in that time
+                    if time.time() - began > 240:
+                        return "no answer in 240 s"
+                    time.sleep(3)
+                    meanwhile()
+            finally:
+                p.kill()
+                p.wait()
+            out.seek(0), err.seek(0)
+            said, more = out.read(), err.read()
         if provider == "codex":
-            session = (re.search(r"^session id: (\S+)", r.stderr + r.stdout, re.M) or [0, ""])[1]
+            session = (re.search(r"^session id: (\S+)", more + said, re.M) or [0, ""])[1]
             said = open(own + "/said").read() if os.path.exists(own + "/said") else ""
     if "ready" not in said.lower():
-        return "it answered: " + ((said + " " + r.stderr).strip().replace("\n", " ")[-300:] or "nothing, exit %d" % r.returncode)
+        return "it answered: " + ((said + " " + more).strip().replace("\n", " ")[-300:] or "nothing, exit %d" % p.returncode)
     if not session or not m.ask("log", since=began, session=session)["seen"]:
         return "it was answered, but the log of %s has no turn of that chat (%s): something else answered" % (m.name, session or "no session id")
 
 
-def turns(m, f):
+def turns(m, f, meanwhile):
     """A real turn of each provider that the machine has. (failed, not tried), both in words."""
     failed, untried = [], []
     for provider in ("claude", "codex"):
@@ -247,7 +257,7 @@ def turns(m, f):
             untried += [provider + " (no account with room)"] if held else []
             continue
         for a in able[:2]:  # the second one because a provider may be busy
-            wrong = real_turn(m, provider, a["id"], not m.box and a in mine)
+            wrong = real_turn(m, provider, a["id"], not m.box and a in mine, meanwhile)
             say("   a real turn of %s on %s: %s" % (provider, a["id"], wrong or "answered"))
             if not wrong:
                 break
@@ -258,21 +268,26 @@ def turns(m, f):
 
 def watch(m, commit, before, minutes=MINUTES):
     """Looks for some minutes what the clients of a machine get from this build. Raises Stop, or says what stays unproven."""
-    f = m.ask("facts")
-    same(f, commit)
-    if why := refusing(f, before):
-        raise Stop(why)
-    failed, untried = turns(m, f)
+    def well():
+        f = m.ask("facts")
+        same(f, commit)
+        if why := refusing(f, before):
+            raise Stop(why)
+        return f
+    f, until = well(), time.time() + 30
+    while f["answered"] + f["refused_4xx"] + f["refused_5xx"] < 20 and time.time() < until:  # enough to see whether all are refused
+        time.sleep(3)
+        f = well()
+    failed, untried = turns(m, f, well)
     if failed:
         raise Stop("; ".join(failed))
     start = m.ask("facts")  # from here on no turn of our own is among the counted
     said, left = 0, minutes * 60
     while True:
         time.sleep(min(20, max(0, left)))
-        f = m.ask("facts")
-        same(f, commit)
+        f = well()
         left = start["now"] + minutes * 60 - f["now"]
-        if why := refusing(f, before) or refusing(since(f, start), before):
+        if why := refusing(since(f, start), before):
             raise Stop(why)
         if time.time() - said > 120 or left <= 0:
             said = time.time()
@@ -323,6 +338,31 @@ def same(f, commit):
 
 # ---- to a machine and back -------------------------------------------------------------------------------------------------
 
+def taken(age, sweeps, forward):
+    """Whether a worker that starts now is taken by the supervisor, and for a change forward also whether the way back then stays open for the
+    ten minutes that the clients are watched. A new worker is ready only by a reading of all Codex accounts that is younger than the time
+    between two of them, and makes its own first one only that long after its start (gap-morning-1)."""
+    return age is None or age < (max(20, sweeps / 10) if forward else sweeps * 0.9)
+
+
+def after_the_sweep(m, forward):
+    """Waits until taken() holds, but not much longer than one round. Whether it holds."""
+    began, told = time.time(), False
+    while True:
+        f = m.ask("facts")
+        good = taken(f["scores_age"], f["sweeps"], forward)
+        if good or time.time() - began > f["sweeps"] * 1.2 + 60:
+            break
+        if not told:
+            say("   waiting for %s's own reading of its Codex accounts, every %d minutes: only right after it %s" % (
+                m.name, f["sweeps"] // 60, "the way back stays open" if forward else "the supervisor takes another worker"))
+        told = True
+        time.sleep(min(60, max(5, f["sweeps"] - f["scores_age"])) if f["scores_age"] < f["sweeps"] else 8)
+    if told:
+        WAITED.append("%d min %02d s for %s's own reading of its Codex accounts" % (*divmod(int(time.time() - began), 60), m.name))
+    return good
+
+
 def no_claim(m, wait=600):
     until = time.time() + wait
     while running := m.ask("claims")["running"]:
@@ -336,7 +376,7 @@ def nobody_signs_in(wait=600):
     """The laptop's program must not change under a sign-in. Only sr itself counts, not a text that mentions it."""
     until, told = time.time() + wait, False
     while True:
-        listed = subprocess.run(["ps", "-Axo", "pid=,args="], capture_output=True, text=True).stdout
+        listed = subprocess.run(["ps", "-Awwo", "pid=,args="], capture_output=True, text=True, check=True).stdout
         found = [l.strip() for l in listed.splitlines() if re.match(r"\s*\d+\s+(\S*/)?(sr|cx|subrouter)\s+(server\s+login\b|(claude|codex)\s+(addr|add|move|remove|login)\b)", l)]
         if not found:
             return
@@ -457,8 +497,15 @@ def to(name, commit):
     if not m.box:
         before["tools"] = subprocess.run(["git", "-C", tools() or "/", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     say("before the change: %.1f answers a minute, %.1f%% refused" % (before["answered_a_minute"], 100 * before["share"]))
-    no_claim(m)
-    if why := closed(the_time()):
+    for _ in range(3):  # a claim may begin while it waits for the sweep, and take longer than the sweep is new
+        if not after_the_sweep(m, True):
+            raise Stop("%s has had no good reading of its Codex accounts for longer than usual, so its supervisor would not take a new worker. Nothing was changed" % name)
+        if not m.ask("claims")["running"]:
+            break
+        no_claim(m)
+    else:
+        raise Stop("one claim after the other runs on %s. Nothing was changed" % name)
+    if why := closed(the_time(), TAKES // 2):
         raise Stop("%s. Nothing was changed" % why)
     with open("%s/before/.%s.next" % (HERE, name), "w") as f:
         json.dump(before, f, indent=1)
@@ -516,8 +563,15 @@ def back(name):
     say("%s goes from %s back to %s, kept in %s" % (name, now["commit"] or "a build that does not answer", was["commit"][:12], was["dir"]))
     scripts = Build(was["to"]).scripts
     uid = lambda: int(m.run("id -u").stdout)
-    code, last = change(m, scripts, was["dir"] + "/subrouter", was["sha256"], lambda new: m.ask("take", **{"from": was["dir"] + "/subrouter", "to": m.run("pwd").stdout.decode().strip() + "/" + new, "uid": uid()}))
-    f = m.ask("facts")
+    after_the_sweep(m, False)
+    until = time.time() + 720
+    while True:
+        code, last = change(m, scripts, was["dir"] + "/subrouter", was["sha256"], lambda new: m.ask("take", **{"from": was["dir"] + "/subrouter", "to": m.run("pwd").stdout.decode().strip() + "/" + new, "uid": uid()}))
+        f = m.ask("facts")
+        if not re.search("supervisor (did not take|kept the old worker)", last) or time.time() > until:
+            break
+        say("   the supervisor did not take the old build. A try harms nothing: again in 30 s")
+        time.sleep(30)
     if not f["ok"] or not f["commit"] or not was["commit"].startswith(f["commit"]):
         raise Stop("going back ended with %d (%s), and %s serves there" % (code, last, f["commit"] or "NOTHING"))
     if not m.box and was.get("tools"):
@@ -644,6 +698,8 @@ def main(args):
         last = "STOP: interrupted. A deploy that had begun goes on by itself: roll.py look %s" % (args[1] if len(args) > 1 else "")
     except Exception as e:  # noqa: BLE001
         last = "STOP: roll.py itself failed (%s: %s). What the machine runs: roll.py look" % (type(e).__name__, e)
+    if WAITED:
+        last += ". It waited " + " and ".join(WAITED)
     say(last)
     return 1 if last.startswith("STOP") else 0
 

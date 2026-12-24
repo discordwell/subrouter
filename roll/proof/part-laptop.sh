@@ -7,7 +7,7 @@ D
 for b in roll-kit/builds/*; do cp $b/subrouter-linux-amd64 $b/subrouter; cp stand-in.sh $b/ops/deploy/macos/deploy-laptop.sh; done'
 root "systemd-run -q --unit=own-agents python3 /world.py load http://127.0.0.1:31415 subrouter /tmp/own.json /tmp/own.stop"; sleep 20
 here() { local r; r=$(me 'curl -s -m 5 http://127.0.0.1:31415/_subrouter/health' | python3 -c 'import json,sys; print(json.load(sys.stdin)["build"]["commit"])'); [ "${1:0:12}" = "$r" ] || { echo "       the laptop runs $r"; return 1; }; }
-root "systemd-run -q --unit=sign-in -p User=ubuntu perl -e '\$0 = \"sr claude addr somebody\"; sleep 100'"; root 'ps -Axo pid=,args= | grep "[s]r claude addr"'
+root "systemd-run -q --unit=sign-in -p User=ubuntu perl -e '\$0 = \"sr claude addr somebody\"; sleep 100'"; root 'ps -Awwo pid=,args= | grep "[s]r claude addr"'
 WITH=$FAST roll "the laptop" GO to laptop $NEW
 check "it waited for the open sign-in" grep -q "waiting for: .*claude addr somebody" /tmp/roll.txt
 check "the new build serves" here $NEW

@@ -22,6 +22,7 @@ box 'set -e; mkdir -p /run/sshd; chmod 755 /usr/local/bin/subrouter /tmp/deploy-
 cp /usr/local/bin/subrouter /root/sr
 printf "%s\n" admin-token import-token proxy-token | /root/sr install-systemd --addr 203.0.113.2:31415 --start=false --admin-token-stdin --account-import-token-stdin --proxy-token-stdin --extra-args "--public-addr 0.0.0.0:31416"
 echo SUBROUTER_SELF_START_WEEK=0 >> /etc/default/subrouter
+[ '"$PART"' = good ] || sed -i "s/^SUBROUTER_SR_SWITCH_INTERVAL=.*/SUBROUTER_SR_SWITCH_INTERVAL=2m/" /etc/default/subrouter; grep SWITCH /etc/default/subrouter
 python3 /root/world.py account /var/lib/subrouter/codex/accounts; chown -R subrouter: /var/lib/subrouter; chmod -R go-rwx /var/lib/subrouter/codex
 systemctl enable -q subrouter.socket subrouter.service; systemctl start subrouter.socket subrouter.service' || exit 2
 wait_for 60 box 'curl -fs -m 2 http://203.0.113.2:31415/_subrouter/health' || { box 'journalctl -u subrouter -n 40 --no-pager'; exit 2; }

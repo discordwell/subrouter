@@ -7,8 +7,28 @@ f = lambda **k: dict(dict(asked=0, answered=0, refused_4xx=0, refused_5xx=0), **
 
 class Rolls(unittest.TestCase):
     def test_when_nothing_may_change(self):
-        for at, may in (("2026-12-24 07:00", False), ("2026-12-25 08:29", False), ("2026-12-25 08:30", True), ("2026-12-26 04:19", True), ("2026-12-26 04:21", False), ("2026-12-26 06:29", False), ("2026-12-26 06:30", True)):
+        for at, may in (("2026-12-24 07:00", False), ("2026-12-25 08:29", False), ("2026-12-25 08:30", True), ("2026-12-26 04:09", True), ("2026-12-26 04:11", False), ("2026-12-26 06:29", False), ("2026-12-26 06:30", True)):
             self.assertEqual(roll.closed(roll.utc(at)) is None, may, at)
+
+    def test_a_run_that_waited_may_still_begin(self):
+        self.assertIsNone(roll.closed(roll.utc("2026-12-25 08:45"), roll.TAKES // 2))
+        self.assertIsNone(roll.closed(roll.utc("2026-12-26 04:30"), roll.TAKES // 2))
+        self.assertTrue(roll.closed(roll.utc("2026-12-26 04:40"), roll.TAKES // 2))
+
+    def test_when_the_supervisor_takes_a_worker(self):
+        for age, forward, way_back in ((None, True, True), (40, True, True), (120, False, True), (530, False, True), (585, False, False), (1e6, False, False)):
+            self.assertEqual((roll.taken(age, 600, True), roll.taken(age, 600, False)), (forward, way_back), age)
+        self.assertEqual([on_machine.seconds(t) for t in ("10m", "2m", "1h30m", "10m0s", "")], [600, 120, 5400, 600, 600])
+
+    def test_the_last_reading_of_the_codex_accounts(self):
+        codex = [dict(provider="codex", auth_mode="oauth")]
+        with tempfile.TemporaryDirectory() as d:
+            m = types.SimpleNamespace(state=d)
+            self.assertIsNone(on_machine.scores_age(m, [dict(provider="claude", auth_mode="oauth")]))
+            self.assertGreater(on_machine.scores_age(m, codex), 1e5)
+            for failed in (False, True):
+                json.dump(dict(fetched_at=time.strftime("%Y-%m-%dT%H:%M:%S.109436Z", time.gmtime(time.time() - 40)), failed=failed), open(d + "/codex-usage-scores.json", "w"))
+                self.assertEqual(on_machine.scores_age(m, codex) < 45, not failed)
 
     def test_refused_clients(self):
         usual = {"share": 0.006, "answered_a_minute": 60}
