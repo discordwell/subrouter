@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -60,7 +61,7 @@ func writeTestFile(t *testing.T, path, body string) {
 
 // A reinstall or credential rotation that does not pass --addr must keep the
 // existing listen address, switch interval and session store instead of
-// silently rebinding the flag defaults (0.0.0.0:31415, 10m).
+// silently rebinding the flag defaults (127.0.0.1:31415, 10m).
 func TestInstallSystemdPreservesExistingAddrIntervalAndSessions(t *testing.T) {
 	useTempSystemdEtc(t)
 	writeTestFile(t, systemdDefaultPath(systemdConfig{ServiceName: defaultSystemdServiceName}), strings.Join([]string{
@@ -72,7 +73,7 @@ func TestInstallSystemdPreservesExistingAddrIntervalAndSessions(t *testing.T) {
 		"",
 	}, "\n"))
 
-	config, err := parseInstallSystemdArgs([]string{"--replace-legacy=false"}, nil)
+	config, err := parseInstallSystemdArgs([]string{"--replace-legacy=false"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +99,7 @@ func TestInstallSystemdPreservesExistingAddrIntervalAndSessions(t *testing.T) {
 		"--cx-switch-interval", "5m",
 		"--sessions", "/tmp/sessions.json",
 		"--extra-args", "",
-	}, nil)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +113,7 @@ func TestInstallSystemdPreservesExistingAddrIntervalAndSessions(t *testing.T) {
 	}
 
 	// Passing a flag's own default is still an explicit choice.
-	defaulted, err := parseInstallSystemdArgs([]string{"--replace-legacy=false", "--addr", "0.0.0.0:31415", "--sr-switch-interval", "10m"}, nil)
+	defaulted, err := parseInstallSystemdArgs([]string{"--replace-legacy=false", "--addr", "0.0.0.0:31415", "--sr-switch-interval", "10m"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,9 +142,16 @@ SUBROUTER_IDENTITY_ACCOUNT=main
 SUBROUTER_PROXY_TOKEN_FILE=/etc/subrouter/proxy-token
 `
 
+// withoutHome is an EnvironmentFile without the lines that name the home, which is another folder in each run of a test.
+func withoutHome(body string) string {
+	return regexp.MustCompile(`(?m)^SUBROUTER_STATE_DIR=.*\n`).ReplaceAllString(body, "")
+}
+
 func reinstallSystemdDefaults(t *testing.T, args ...string) (string, os.FileMode) {
 	t.Helper()
-	config, err := parseInstallSystemdArgs(append([]string{"--replace-legacy=false", "--start=false"}, args...), nil)
+	home := t.TempDir()
+	putFile(t, filepath.Join(home, "config.json"), `{"listen":"100.64.0.1:31415"}`)
+	config, err := parseInstallSystemdArgs(append([]string{"--replace-legacy=false", "--start=false", "--home", home}, args...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,8 +190,7 @@ func TestInstallSystemdKeepsHandAddedEnvironmentFileKeys(t *testing.T) {
 	for key, want := range map[string]string{
 		"SUBROUTER_RESERVED_ACCOUNTS": "alice bob",
 		"CODEX_HOME":                  "/var/lib/subrouter/.codex-pool",
-		// An empty proxy token leaves the hand-set file to supply it: dropping
-		// the file is a box that refuses to start on its tailnet bind.
+		// The places from before config.json stay for the build before.
 		"SUBROUTER_PROXY_TOKEN_FILE": "/etc/subrouter/proxy-token",
 		"SUBROUTER_ADDR":             "100.64.0.1:31415",
 		"SUBROUTER_ADMIN_TOKEN":      "admin-secret",
@@ -206,19 +213,10 @@ func TestInstallSystemdKeepsHandAddedEnvironmentFileKeys(t *testing.T) {
 
 	// A rerun is a fixed point.
 	again, _ := reinstallSystemdDefaults(t)
-	if again != body {
+	if withoutHome(again) != withoutHome(body) {
 		t.Errorf("second install changed the file:\nfirst:\n%s\nsecond:\n%s", body, again)
 	}
 
-	// A token the install writes takes its _FILE twin's place: serve refuses
-	// SUBROUTER_PROXY_TOKEN and SUBROUTER_PROXY_TOKEN_FILE together.
-	rotated, _ := reinstallSystemdDefaults(t, "--proxy-token", "new-proxy-secret")
-	if strings.Contains(rotated, "SUBROUTER_PROXY_TOKEN_FILE") {
-		t.Errorf("--proxy-token kept the old SUBROUTER_PROXY_TOKEN_FILE, so serve would refuse both:\n%s", rotated)
-	}
-	if readDefaultValue(path, "SUBROUTER_PROXY_TOKEN") != "new-proxy-secret" || readDefaultValue(path, "CODEX_HOME") == "" {
-		t.Errorf("rotation lost the new token or a kept key:\n%s", rotated)
-	}
 }
 
 // A kept *_TOKEN value makes the file private, and the file is never made
@@ -263,7 +261,7 @@ func TestInstallSystemdRefusesAnEnvironmentFileItCannotReadBeforeInstallingAnyth
 		"--replace-legacy=false", "--start=false", "--addr", "127.0.0.1:4000",
 		"--home", home, "--sessions", filepath.Join(home, "sessions.json"),
 		"--install-path", filepath.Join(home, "bin", "subrouter"),
-	}, nil)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,56 +280,11 @@ func TestInstallSystemdRefusesAnEnvironmentFileItCannotReadBeforeInstallingAnyth
 	}
 }
 
-// The box's bootstrap script always pipes three non-empty tokens (admin,
-// import, proxy), minting any it cannot find inline in the file or its own
-// state file. So on the box the rendered tokens always win: every
-// *_TOKEN_FILE twin is replaced by the inline token, as before PATCHES
-// section 37, while the rest of the hand-added keys are kept. This pins what
-// the §37 docs promise the box.
-func TestInstallSystemdBootstrapTokensReplaceTokenFileTwinsAndKeepTheRest(t *testing.T) {
-	useTempSystemdEtc(t)
-	path := systemdDefaultPath(systemdConfig{ServiceName: defaultSystemdServiceName})
-	writeTestFile(t, path, boxEnvironmentFile+"SUBROUTER_ADMIN_TOKEN_FILE=/etc/subrouter/admin-token\nSUBROUTER_ACCOUNT_IMPORT_TOKEN_FILE=/etc/subrouter/import-token\n")
-
-	config, err := parseInstallSystemdArgs([]string{
-		"--replace-legacy=false", "--start=false", "--addr", "100.64.0.1:31415",
-		"--admin-token-stdin", "--account-import-token-stdin", "--proxy-token-stdin",
-	}, strings.NewReader("minted-admin\nminted-import\nminted-proxy\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	previous, err := readSystemdEnvironmentFile(config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := applySystemdUnits(config, systemdDefaults(config), previous, "[Unit]\n", "[Socket]\n", nil, &recordingRunner{}); err != nil {
-		t.Fatal(err)
-	}
-	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(body), "_TOKEN_FILE") {
-		t.Errorf("a *_TOKEN_FILE survived next to the inline token bootstrap passed; serve refuses both:\n%s", body)
-	}
-	for key, want := range map[string]string{
-		"SUBROUTER_ADMIN_TOKEN":          "minted-admin",
-		"SUBROUTER_ACCOUNT_IMPORT_TOKEN": "minted-import",
-		"SUBROUTER_PROXY_TOKEN":          "minted-proxy",
-		"CODEX_HOME":                     "/var/lib/subrouter/.codex-pool",
-		"SUBROUTER_IDENTITY_ACCOUNT":     "main",
-	} {
-		if got := readDefaultValue(path, key); got != want {
-			t.Errorf("%s = %q, want %q", key, got, want)
-		}
-	}
-}
-
 // Rewriting the socket unit with a new ListenStream has no effect on an active
 // socket until the socket unit itself is restarted.
 func TestApplySystemdUnitsRestartsSocketWhenItChanged(t *testing.T) {
 	useTempSystemdEtc(t)
-	config := systemdConfig{ServiceName: defaultSystemdServiceName, User: "subrouter", Group: "subrouter", Addr: "127.0.0.1:4000", Start: true}
+	config := systemdConfig{ServiceName: defaultSystemdServiceName, User: "subrouter", Group: "subrouter", Home: t.TempDir(), Addr: "127.0.0.1:4000", Start: true}
 	oldSocket, err := systemdSocket(systemdConfig{ServiceName: defaultSystemdServiceName, Addr: "0.0.0.0:31415"})
 	if err != nil {
 		t.Fatal(err)

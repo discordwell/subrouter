@@ -115,7 +115,6 @@ func TestInstallDaemonCommandDoesNotWarnInsteadOfRefusing(t *testing.T) {
 func testDaemonConfig(home string) daemonConfig {
 	return daemonConfig{
 		Label:                defaultDaemonLabel,
-		Addr:                 "127.0.0.1:31415",
 		InstallPath:          filepath.Join(home, "bin", "subrouter"),
 		LogDir:               filepath.Join(home, "Library", "Logs"),
 		WorkingDirectory:     home,

@@ -3,12 +3,16 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"maps"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -21,15 +25,6 @@ import (
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/tailnet"
 )
-
-// oldForTest is what the places from before say to a serve with args.
-func (w *worker) oldForTest(t *testing.T, args ...string) (oldSettings, error) {
-	t.Helper()
-	if err := w.readFlags(args); err != nil {
-		t.Fatal(err)
-	}
-	return w.oldSettings()
-}
 
 // settingsHome is an empty machine for one row: its own home, no variable of any setting, and the key for boxes.
 func settingsHome(t *testing.T) (stateDir string) {
@@ -73,7 +68,7 @@ func ranWith(t *testing.T, args ...string) *worker {
 		w.readSettings, w.readTranscriptSettings, w.readSecrets, w.readHostedLogin, w.readUpstreams, w.setRules, w.readProxyToken,
 		w.readFallbacks, w.openStore, w.readMachineSharing, w.openAccounts, func() error { w.prepareScores(); return nil }, w.readTailnet,
 		func() error {
-			w.claudeSock = newClaudeSocket(*w.claudeSocketFlag, w.claudeSocketEnv)
+			w.claudeSock = newClaudeSocket(w.settings.ClaudeSocket, w.claudeSocketEnv)
 			w.buildServer(ctx)
 			return nil
 		},
@@ -88,54 +83,43 @@ func ranWith(t *testing.T, args ...string) *worker {
 const testPin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 func onePeer(w *worker) proxy.RemotePool {
-	peers, _ := w.server.PeerSet.Peers()
+	peers := w.server.PeerSet.Peers()
 	if len(peers) != 1 {
 		return proxy.RemotePool{Name: fmt.Sprintf("%d boxes", len(peers)), URL: &url.URL{}}
 	}
 	return proxy.RemotePool{Name: peers[0].Name, URL: peers[0].URL, Token: peers[0].Token, Fingerprint: peers[0].Fingerprint, SharesClients: peers[0].SharesClients}
 }
 
-// Every setting has a row here: how a machine without config.json says it, how the file says it, and what serve then runs with.
-// The two ways must come to the same. A field of config.Settings, config.Account or config.Box without a row fails the test.
-func TestEachSettingMeansTheSameInTheFileAndWhereItStoodBefore(t *testing.T) {
-	peers := func(more string) string {
-		return `{"peers":[{"name":"one","url":"https://203.0.113.5:31416","token":"srk_peer","fingerprint":"` + testPin + `","allow":""` + more + `}]}`
-	}
+// Every setting has a row here: how the file says it, and what serve then runs with. A field of config.Settings, config.Account or
+// config.Box without a row fails the test.
+func TestServeRunsWithEachSettingOfTheFile(t *testing.T) {
 	box := func(more string) string {
 		return `{"boxes":[{"name":"one","address":"https://203.0.113.5:31416","token":"srk_peer","pin":"` + testPin + `"` + more + `}]}`
 	}
-	type files = map[string]string
-	type env = map[string]string
 	account := func(w *worker) config.Account { return w.settings.Accounts["work@example.com"] }
 	rows := map[string]bool{}
 	firstBox := func(w *worker) config.Box { return append(w.settings.Boxes, config.Box{})[0] }
 	for _, row := range []struct {
-		key   string
-		args  []string
-		env   env
-		files files
-		file  string
-		want  any
-		runs  func(w *worker) any
-		// differs says what is meant to be another thing in the file.
-		differs string
+		key  string
+		file string
+		want any
+		runs func(w *worker) any
 	}{
-		{key: "listen", args: []string{"--addr", "127.0.0.1:4444"}, file: `{"listen":"127.0.0.1:4444"}`, want: "127.0.0.1:4444",
+		{key: "listen", file: `{"listen":"127.0.0.1:4444"}`, want: "127.0.0.1:4444",
 			runs: func(w *worker) any { return *w.addr }},
-		{key: "public_listen", args: []string{"--public-addr", "0.0.0.0:31416"}, file: `{"public_listen":"0.0.0.0:31416"}`, want: "0.0.0.0:31416",
+		{key: "public_listen", file: `{"public_listen":"0.0.0.0:31416"}`, want: "0.0.0.0:31416",
 			runs: func(w *worker) any { return *w.publicAddr }},
-		{key: "public_admin", env: env{"SUBROUTER_PUBLIC_ADMIN": "1"}, file: `{"public_admin":true}`, want: true,
+		{key: "public_admin", file: `{"public_admin":true}`, want: true,
 			runs: func(w *worker) any { return w.server.PublicAdmin }},
-		{key: "token", files: files{"cloud.json": `{"version":1,"credentialSource":"local","localProxyToken":"own-token"}`}, file: `{"token":"own-token"}`,
+		{key: "token", file: `{"token":"own-token"}`,
 			want: "own-token", runs: func(w *worker) any {
 				asked, good := w.server.MachineTokens()
 				if asked != (len(good) > 0) {
 					return fmt.Sprint(asked, good)
 				}
-				return w.server.LocalProxyToken + strings.Join(good, " and ")
-			},
-			differs: "the file's token is taken from this machine only"},
-		{key: "tailscale_access", args: []string{"--tailscale-auth", "--tailscale-auth-users", "me@example.com", "--tailscale-auth-tags", "tag:ops"},
+				return strings.Join(good, " and ")
+			}},
+		{key: "tailscale_access",
 			file: `{"tailscale_access":{"users":["me@example.com"],"tags":["tag:ops"]}}`, want: []string{"me@example.com", "tag:ops"},
 			runs: func(w *worker) any {
 				a, _ := w.server.TailnetAuth.(*tailnet.Authorizer)
@@ -144,48 +128,41 @@ func TestEachSettingMeansTheSameInTheFileAndWhereItStoodBefore(t *testing.T) {
 				}
 				return append(slices.Clone(a.Users), a.Tags...)
 			}},
-		{key: "claude_socket", env: env{"SUBROUTER_CLAUDE_SOCKET": "/tmp/x/claude.sock"}, file: `{"claude_socket":"/tmp/x/claude.sock"}`, want: "/tmp/x/claude.sock true",
+		{key: "claude_socket", file: `{"claude_socket":"/tmp/x/claude.sock"}`, want: "/tmp/x/claude.sock true",
 			runs: func(w *worker) any {
 				if w.claudeSock == nil {
 					return ""
 				}
 				return fmt.Sprint(w.claudeSock.path, " ", w.server.IdentityPinRequired)
 			}},
-		{key: "identity", env: env{"SUBROUTER_IDENTITY_ACCOUNT": "me"}, file: `{"identity":"me"}`, want: "me",
+		{key: "identity", file: `{"identity":"me"}`, want: "me",
 			runs: func(w *worker) any { return w.server.IdentityAccountID }},
-		{key: "claim_resets", env: env{"SUBROUTER_AUTO_RESET": "1"}, file: `{"claim_resets":true}`, want: "real true",
+		{key: "claim_resets", file: `{"claim_resets":true}`, want: "real true",
 			runs: func(*worker) any { mode, nearEmpty := proxy.AutoReset(); return fmt.Sprint(mode, " ", nearEmpty) }},
-		{key: "start_codex_weeks", env: env{"SUBROUTER_SELF_START_WEEK": "1"}, file: `{"start_codex_weeks":true}`, want: true,
-			runs: func(*worker) any { return proxy.SelfStartWeek() }, differs: "on by default before, off by default in the file"},
-		{key: "memory", env: env{"GOMEMLIMIT": "2500MiB"}, file: `{"memory":"2500MiB"}`, want: config.Size(2500 << 20),
-			runs: func(w *worker) any {
-				if w.fromFile { // Go itself reads the variable, before any of this
-					return config.Size(debug.SetMemoryLimit(-1))
-				}
-				return w.settings.Memory
-			}},
-		{key: "turns", files: files{"admission.json": `{"limit":12}`}, file: `{"turns":12}`, want: 12, runs: func(w *worker) any { return w.settings.Turns }},
-		{key: "claude_code_version", env: env{"SUBROUTER_CLAUDE_CODE_VERSION": "9.8.7"}, file: `{"claude_code_version":"9.8.7"}`,
+		{key: "start_codex_weeks", file: `{"start_codex_weeks":true}`, want: true,
+			runs: func(*worker) any { return proxy.SelfStartWeek() }},
+		{key: "memory", file: `{"memory":"2500MiB"}`, want: config.Size(2500 << 20),
+			runs: func(*worker) any { return config.Size(debug.SetMemoryLimit(-1)) }},
+		{key: "turns", file: `{"turns":12}`, want: 12, runs: func(w *worker) any { return w.settings.Turns }},
+		{key: "claude_code_version", file: `{"claude_code_version":"9.8.7"}`,
 			want: "claude-cli/9.8.7 (external, cli)", runs: func(*worker) any { return agentclaude.ResetClientUserAgent }},
-		{key: "log_level", env: env{"SUBROUTER_LOG_LEVEL": "debug"}, file: `{"log_level":"debug"}`, want: "debug", runs: func(w *worker) any { return w.settings.LogLevel }},
-		{key: "accounts.*.keep", env: env{"SUBROUTER_RESERVED_ACCOUNTS": "work@example.com=0.1"}, file: `{"accounts":{"work@example.com":{"keep":0.1}}}`,
+		{key: "log_level", file: `{"log_level":"debug"}`, want: "debug", runs: func(w *worker) any { return w.settings.LogLevel }},
+		{key: "accounts.*.keep", file: `{"accounts":{"work@example.com":{"keep":0.1}}}`,
 			want: map[string]float64{"work@example.com": 0.1}, runs: func(w *worker) any { return w.server.AccountReserves }},
-		{key: "accounts.*.pinned_only", env: env{"SUBROUTER_PIN_ONLY_ACCOUNTS": "work@example.com"}, file: `{"accounts":{"work@example.com":{"pinned_only":true}}}`,
+		{key: "accounts.*.pinned_only", file: `{"accounts":{"work@example.com":{"pinned_only":true}}}`,
 			want: true, runs: func(w *worker) any { return w.accountRef.PinOnlyAccount("work@example.com") }},
-		{key: "accounts.*.turns", files: files{"admission.json": `{"limit":6,"per_account":{"work@example.com":30}}`}, file: `{"accounts":{"work@example.com":{"turns":30}}}`,
+		{key: "accounts.*.turns", file: `{"accounts":{"work@example.com":{"turns":30}}}`,
 			want: 30, runs: func(w *worker) any { return account(w).Turns }},
-		{key: "boxes.*.name", files: files{"peers.json": peers("")}, file: box(""), want: "one", runs: func(w *worker) any { return onePeer(w).Name }},
-		{key: "boxes.*.address", files: files{"peers.json": peers("")}, file: box(""), want: "https://203.0.113.5:31416", runs: func(w *worker) any { return onePeer(w).URL.Redacted() }},
-		{key: "boxes.*.pin", files: files{"peers.json": peers("")}, file: box(""), want: testPin, runs: func(w *worker) any { return onePeer(w).Fingerprint }},
-		{key: "boxes.*.token", files: files{"peers.json": peers("")}, file: box(""), want: "srk_peer", runs: func(w *worker) any { return onePeer(w).Token }},
-		{key: "boxes.*.near", files: files{"peers.json": peers("")}, env: env{"SUBROUTER_PEER_TAILNET": "one=100.64.0.7"}, file: box(`,"near":"100.64.0.7"`), want: "100.64.0.7",
+		{key: "boxes.*.name", file: box(""), want: "one", runs: func(w *worker) any { return onePeer(w).Name }},
+		{key: "boxes.*.address", file: box(""), want: "https://203.0.113.5:31416", runs: func(w *worker) any { return onePeer(w).URL.Redacted() }},
+		{key: "boxes.*.pin", file: box(""), want: testPin, runs: func(w *worker) any { return onePeer(w).Fingerprint }},
+		{key: "boxes.*.token", file: box(""), want: "srk_peer", runs: func(w *worker) any { return onePeer(w).Token }},
+		{key: "boxes.*.near", file: box(`,"near":"100.64.0.7"`), want: "100.64.0.7",
 			runs: func(w *worker) any { return firstBox(w).Near }},
-		{key: "boxes.*.shares_clients", files: files{"peers.json": peers("")}, env: env{"SUBROUTER_SHARED_CLIENTS": "one"}, file: box(`,"shares_clients":true`), want: true,
-			runs: func(w *worker) any {
-				return onePeer(w).SharesClients || w.server.SharedClients != nil && slices.Contains(w.server.SharedClients.Boxes, "one")
-			}},
-		{key: "boxes.*.admin_token", files: files{"peers.json": peers(""), "codex/servers.json": `{"servers":[{"name":"one","url":"http://100.64.0.7:31415","adminToken":"srk_admin"}]}`},
-			file: box(`,"near":"100.64.0.7","admin_token":"srk_admin"`), want: config.Secret("srk_admin"), runs: func(w *worker) any { return firstBox(w).AdminToken }},
+		{key: "boxes.*.shares_clients", file: box(`,"shares_clients":true`), want: true,
+			runs: func(w *worker) any { return onePeer(w).SharesClients }},
+		{key: "boxes.*.admin_token",
+			file: box(`,"admin_token":"srk_admin"`), want: config.Secret("srk_admin"), runs: func(w *worker) any { return firstBox(w).AdminToken }},
 	} {
 		rows[row.key] = true
 		t.Run(row.key, func(t *testing.T) {
@@ -194,49 +171,18 @@ func TestEachSettingMeansTheSameInTheFileAndWhereItStoodBefore(t *testing.T) {
 			if err := os.WriteFile(cli, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			run := func(way string, args []string) *worker {
-				w := ranWith(t, append([]string{"--tailscale-cli", cli}, args...)...)
-				if got := row.runs(w); !reflect.DeepEqual(got, row.want) {
-					t.Errorf("%s: serve runs with %v, want %v", way, got, row.want)
-				}
-				if strings.HasPrefix(way, "the file") && len(w.old.disagreements(w.settings)) > 0 {
-					t.Errorf("%s says the same as before, and the daemon names %v", way, w.old.disagreements(w.settings))
-				}
-				return w
-			}
 			stateDir := settingsHome(t)
-			sessions := []string{"--sessions", filepath.Join(stateDir, "sessions.json")}
-			for name, text := range row.files {
-				putFile(t, filepath.Join(stateDir, name), text)
+			run := func(file string) any {
+				putFile(t, config.PathIn(stateDir), file)
+				return row.runs(ranWith(t, "--tailscale-cli", cli, "--sessions", filepath.Join(stateDir, "sessions.json")))
 			}
-			for name, value := range row.env {
-				t.Setenv(name, value)
-			}
-			before := append(sessions, row.args...)
 			if _, _, err := (accesstoken.Store{Path: accesstoken.PathIn(stateDir)}).Mint("laptop", accesstoken.RolePeer, time.Now().Add(time.Hour)); err != nil {
 				t.Fatal(err) // a public address is of no use without one
 			}
-			if done := run("the places from before", before).importSettings(true); done.Written == "" {
-				t.Fatalf("the import stops at %q", done.Stops)
+			if got := run(row.file); !reflect.DeepEqual(got, row.want) {
+				t.Errorf("serve runs with %v, want %v", got, row.want)
 			}
-			run("the file that the daemon wrote", before)
-
-			// The file beside the places from before, which say the same, and then the file alone.
-			putFile(t, config.PathIn(stateDir), row.file)
-			run("the file", before)
-			for name := range row.files {
-				if err := os.Remove(filepath.Join(stateDir, name)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			for name := range row.env {
-				t.Setenv(name, "")
-			}
-			run("the file alone", sessions)
-
-			// And a file that says nothing: this place counts no more.
-			putFile(t, config.PathIn(stateDir), `{}`)
-			if got := row.runs(ranWith(t, append([]string{"--tailscale-cli", cli}, sessions...)...)); reflect.DeepEqual(got, row.want) {
+			if got := run(`{}`); reflect.DeepEqual(got, row.want) {
 				t.Errorf("an empty file still runs with %v: the row proves nothing", got)
 			}
 		})
@@ -280,68 +226,325 @@ func restoreRules(t *testing.T) {
 	})
 }
 
-// A setting is read in one place: no other file asks the environment for a name that settings_old.go reads.
-func TestASettingIsReadInOnePlace(t *testing.T) {
-	source, err := os.ReadFile("settings_old.go")
+// Each place where a setting stood before. One that still says something keeps serve from its start on a machine without
+// config.json, and beside the file it does not count and is named in the log.
+func TestServeDoesNotStartWithLessThanItHad(t *testing.T) {
+	type place struct {
+		name string
+		args []string
+		put  func(t *testing.T, stateDir string)
+	}
+	places := []place{{name: "--addr", args: []string{"--addr", "127.0.0.1:4444"}}, {name: "--public-addr", args: []string{"--public-addr", "0.0.0.0:31416"}}}
+	// The names stand here again: a test that asks the program for its list does not see what is missing there.
+	for _, name := range strings.Fields("--unix-socket --tailscale-auth-users --tailscale-auth-tags --admin-token --account-import-token") {
+		places = append(places, place{name: name, args: []string{name, "x"}})
+	}
+	for _, name := range strings.Fields("--public-admin --tailscale-auth") {
+		places = append(places, place{name: name, args: []string{name}})
+	}
+	for _, name := range strings.Fields(`GOMEMLIMIT SUBROUTER_CLAUDE_SOCKET SUBROUTER_IDENTITY_ACCOUNT SUBROUTER_CLAUDE_CODE_VERSION SUBROUTER_LOG_LEVEL
+		SUBROUTER_PUBLIC_ADMIN SUBROUTER_TAILSCALE_AUTH SUBROUTER_AUTO_RESET SUBROUTER_SELF_START_WEEK SUBROUTER_RESERVED_ACCOUNTS
+		SUBROUTER_PIN_ONLY_ACCOUNTS SUBROUTER_PEER_TAILNET SUBROUTER_SHARED_CLIENTS SUBROUTER_REMOTE_POOLS_FILE SUBROUTER_REMOTE_POOL
+		SUBROUTER_PROXY_TOKEN SUBROUTER_PROXY_TOKEN_FILE SUBROUTER_ADMIN_TOKEN SUBROUTER_ADMIN_TOKEN_FILE SUBROUTER_ACCOUNT_IMPORT_TOKEN
+		SUBROUTER_ACCOUNT_IMPORT_TOKEN_FILE`) {
+		places = append(places, place{name: name, put: func(t *testing.T, _ string) { t.Setenv(name, "1") }})
+	}
+	for name, text := range map[string]string{"admission.json": `{"limit":12}`, "peers.json": `{"peers":[]}`, "codex/servers.json": `{}`,
+		"cloud.json": `{"version":1,"localProxyToken":"own-token"}`} {
+		places = append(places, place{name: name, put: func(t *testing.T, stateDir string) { putFile(t, filepath.Join(stateDir, name), text) }})
+	}
+	for _, place := range places {
+		t.Run(place.name, func(t *testing.T) {
+			restoreRules(t)
+			stateDir := settingsHome(t)
+			log := captureDefaultLog(t)
+			start := func() (*worker, error) {
+				w := &worker{}
+				if err := w.readFlags(append([]string{"--sessions", filepath.Join(stateDir, "sessions.json")}, place.args...)); err != nil {
+					t.Fatal(err)
+				}
+				return w, w.readSettings()
+			}
+			if w, err := start(); place.put != nil && err != nil {
+				t.Fatalf("an empty machine does not start: %v", err)
+			} else if place.put != nil && !reflect.DeepEqual(w.settings, config.Default()) {
+				t.Fatalf("an empty machine runs with %+v", w.settings)
+			}
+			if place.put != nil {
+				place.put(t, stateDir)
+			}
+			if _, err := start(); err == nil || !strings.Contains(err.Error(), "("+place.name+")") || !strings.Contains(err.Error(), "sr config import --write") {
+				t.Fatalf("without config.json: %v, want a refusal that names %s and the way out", err, place.name)
+			}
+			if config.Exists(stateDir) {
+				t.Fatal("the refusal wrote a config.json")
+			}
+			good := filepath.Join(stateDir, "config.last-good.json")
+			putFile(t, good, `{"identity":"me"}`) // while config.json is gone, this is it
+			if w, err := start(); err != nil || w.settings.Identity != "me" || w.settingsReport().Broken == "" {
+				t.Fatalf("beside a good copy alone serve runs with %+v (%v), and must say what is wrong", w.settings, err)
+			}
+			if err := os.Remove(good); err != nil {
+				t.Fatal(err)
+			}
+			putFile(t, config.PathIn(stateDir), `{}`)
+			w, err := start()
+			if err != nil || !reflect.DeepEqual(w.settings, config.Default()) {
+				t.Fatalf("beside an empty config.json serve runs with %+v (%v)", w.settings, err)
+			}
+			if !strings.Contains(log.String(), "not read") || !strings.Contains(log.String(), place.name) || strings.Contains(log.String(), "own-token") {
+				t.Fatalf("the log does not name %s, or says a token: %s", place.name, log)
+			}
+		})
+	}
+}
+
+// A machine whose settings stand in its service, in whatever form, gets no config.json from anybody: it would switch them off.
+func TestNobodyBeginsAFileOverWhatTheServiceSays(t *testing.T) {
+	const word = "<string>%s</string>"
+	plist := func(args, env map[string]string) string {
+		text := `<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>x</string><key>ProgramArguments</key><array><string>/x/subrouter</string><string>serve</string>`
+		for name, value := range args {
+			text += fmt.Sprintf(word+word, name, value)
+		}
+		text += `</array><key>EnvironmentVariables</key><dict><key>HOME</key><string>/x</string>`
+		for name, value := range env {
+			text += "<key>" + name + "</key>" + fmt.Sprintf(word, value)
+		}
+		return text + `</dict></dict></plist>`
+	}
+	one := func(name, value string) map[string]string { return map[string]string{name: value} }
+	for name, c := range map[string]struct {
+		plist, workerConfig, defaults string
+		says                          string // the place that each refusal names; "" where nothing would be lost
+	}{
+		"a variable of the plist":           {plist: plist(nil, one("SUBROUTER_IDENTITY_ACCOUNT", "me")), says: "SUBROUTER_IDENTITY_ACCOUNT"},
+		"an address in the plist":           {plist: plist(one("--addr", "127.0.0.1:4000"), nil), says: "--addr"},
+		"the default address in the plist":  {plist: plist(one("--addr", "127.0.0.1:31415"), nil)},
+		"a public address in the plist":     {plist: plist(one("--public-addr", "0.0.0.0:31416"), nil), says: "--public-addr"},
+		"a variable of the worker's config": {plist: plist(one("--worker-config", "WORKER"), nil), workerConfig: `{"args":[],"env":{"SUBROUTER_AUTO_RESET":"1"}}`, says: "SUBROUTER_AUTO_RESET"},
+		"a flag of the worker's config":     {plist: plist(one("--worker-config", "WORKER"), nil), workerConfig: `{"args":["serve","--tailscale-auth"]}`, says: "--tailscale-auth"},
+		"a worker's config that is torn":    {plist: plist(one("--worker-config", "WORKER"), nil), workerConfig: `{"args":`, says: "worker-config.json"},
+		"another daemon's plist":            {plist: plist(nil, map[string]string{"SUBROUTER_IDENTITY_ACCOUNT": "me", "SUBROUTER_STATE_DIR": "/x/elsewhere"})},
+		"a variable of the unit":            {defaults: "SUBROUTER_RESERVED_ACCOUNTS=me\n", says: "SUBROUTER_RESERVED_ACCOUNTS"},
+		"a public address of the unit":      {defaults: "SUBROUTER_EXTRA_ARGS=\"--fetch-usage=false --public-addr 0.0.0.0:31416\"\n", says: "--public-addr"},
+		"a unit that says nothing":          {defaults: "SUBROUTER_ADDR=127.0.0.1:31415\nSUBROUTER_EXTRA_ARGS=\"--fetch-usage=false\"\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			daemonSays(t, proxy.SettingsReport{}, true, nil)
+			etc, service := systemdEtcDir, systemdServiceHome
+			t.Cleanup(func() { systemdEtcDir, systemdServiceHome = etc, service })
+			machine := func() (home, stateDir string) {
+				home = sandboxHostConfig(t)
+				systemdEtcDir, systemdServiceHome = t.TempDir(), t.TempDir()
+				if stateDir = filepath.Join(home, ".subrouter"); c.defaults != "" {
+					stateDir = systemdServiceHome
+					putFile(t, filepath.Join(systemdEtcDir, "default", "subrouter"), c.defaults)
+				} else {
+					putFile(t, filepath.Join(home, "worker-config.json"), c.workerConfig)
+					putFile(t, launchAgentPath(home, defaultDaemonLabel), strings.ReplaceAll(c.plist, "WORKER", filepath.Join(home, "worker-config.json")))
+				}
+				t.Setenv("SUBROUTER_STATE_DIR", stateDir)
+				unlockRemoteGateForTest(t)
+				return home, stateDir
+			}
+			sr := func(args ...string) func(string, string) error {
+				return func(string, string) error {
+					return srRunner{program: "sr", in: strings.NewReader("srk_x\n"), out: io.Discard, errOut: io.Discard}.run(t.Context(), args)
+				}
+			}
+			commands := map[string]func(home, stateDir string) error{
+				"sr config set": sr("config", "set", "log_level", "debug"),
+				"sr box add":    sr("box", "add", "one", "--address", "https://203.0.113.5:31416", "--token-file", "-"),
+				"sr setup":      func(string, string) error { return beginWithToken() },
+			}
+			if c.defaults != "" {
+				commands["install-systemd"] = func(_, stateDir string) error {
+					unit, err := parseInstallSystemdArgs([]string{"--home", stateDir})
+					if err != nil {
+						return err
+					}
+					return errors.Join(systemdListen(unit, true), systemdListen(unit, false))
+				}
+			} else {
+				commands["install-daemon"] = func(home, _ string) error {
+					return installDaemonWithConfig(testDaemonConfig(home), home, commandRunner{})
+				}
+			}
+			if strings.HasPrefix(name, "another") { // install-daemon goes by that daemon's folder
+				delete(commands, "install-daemon")
+			}
+			for command, run := range commands {
+				home, stateDir := machine()
+				err := run(home, stateDir)
+				if c.says == "" && err != nil {
+					t.Errorf("%s is refused where nothing would be lost: %v", command, err)
+				}
+				if c.says != "" && (err == nil || !strings.Contains(err.Error(), c.says) || !strings.Contains(err.Error(), "sr config import --write") || config.Exists(stateDir)) {
+					t.Errorf("%s: %v, and there is a config.json: %t; want a refusal that names %s", command, err, config.Exists(stateDir), c.says)
+				}
+			}
+		})
+	}
+}
+
+// deploy-laptop.sh knows a build that refuses such a machine by these words, and asks it before it changes anything.
+func TestTheLaptopsDeployKnowsTheRefusal(t *testing.T) {
+	script, err := os.ReadFile("../../ops/deploy/macos/laptop-deploy-lib.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	read := map[string]bool{}
-	for _, name := range []string{"SUBROUTER_CLAUDE_SOCKET", "SUBROUTER_IDENTITY_ACCOUNT", "SUBROUTER_CLAUDE_CODE_VERSION", "SUBROUTER_AUTO_RESET",
-		"SUBROUTER_SELF_START_WEEK", "SUBROUTER_RESERVED_ACCOUNTS", "SUBROUTER_PIN_ONLY_ACCOUNTS"} {
-		if !strings.Contains(string(source), `"`+name+`"`) {
-			t.Errorf("settings_old.go no longer reads %s: take it out of this list", name)
-		}
-		read[`Getenv("`+name+`")`] = true
+	_, asks, _ := strings.Cut(string(script), "\nnot_moved() {")
+	asks, _, _ = strings.Cut(asks, "\n}")
+	words := regexp.MustCompile(`grep -aq '([^']+)'|\*"([^"]+)"\*`).FindAllStringSubmatch(asks, -1)
+	refusal := oldPlaces{flags: map[string]string{"public-addr": "0.0.0.0:31416"}, stateDir: t.TempDir()}.notWithLess()
+	if len(words) != 2 || refusal == nil {
+		t.Fatalf("the script looks for %q, and the refusal is %v", words, refusal)
 	}
+	for _, word := range words {
+		if !strings.Contains(refusal.Error(), word[1]+word[2]) {
+			t.Errorf("the script looks for %q in: %v", word[1]+word[2], refusal)
+		}
+	}
+}
+
+// A shared administrator's token on the command line opens nothing, and is no reason to take everybody for the administrator.
+func TestASharedTokenOfAFlagOpensNothing(t *testing.T) {
+	restoreRules(t)
+	stateDir := settingsHome(t)
+	putFile(t, config.PathIn(stateDir), `{}`)
+	flags := []string{"--sessions", filepath.Join(stateDir, "sessions.json"), "--admin-token", "s3cret-shared", "--account-import-token", "s3cret-import"}
+	w := &worker{}
+	if err := w.readFlags(flags); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.readSecrets(); err == nil || !strings.Contains(err.Error(), "--role admin") || strings.Contains(err.Error(), "s3cret") {
+		t.Fatalf("with no administrator: %v, want a refusal that says how to make one", err)
+	}
+	named, _, err := (accesstoken.Store{Path: accesstoken.PathIn(stateDir)}).Mint("me", accesstoken.RoleAdmin, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := ranWith(t, flags...).server.Handler()
+	for token, refused := range map[string]bool{"s3cret-shared": true, "s3cret-import": true, named: false} {
+		request := httptest.NewRequest(http.MethodDelete, "/_subrouter/accounts?account=nobody&confirm=nobody", nil)
+		request.RemoteAddr = "100.64.0.9:5555"
+		request.Header.Set("Authorization", "Bearer "+token)
+		answer := httptest.NewRecorder()
+		if handler.ServeHTTP(answer, request); (answer.Code == http.StatusUnauthorized) != refused {
+			t.Errorf("a token of %d letters is answered %d; refused: want %t", len(token), answer.Code, refused)
+		}
+	}
+}
+
+// What the service still says against the file is named where a person looks, when it costs something or leaves a door open.
+func TestTheDaemonNamesWhatTheServiceStillSays(t *testing.T) {
+	for name, c := range map[string]struct {
+		file, reset, public string // what config.json, SUBROUTER_AUTO_RESET and a supervisor's --public-addr say
+		names               []string
+	}{
+		"claims that somebody turned off": {file: `{"claim_resets":true}`, reset: "0", names: []string{"claim_resets", "SUBROUTER_AUTO_RESET"}},
+		"claims that somebody turned on":  {file: `{}`, reset: "1", names: []string{"claim_resets", "SUBROUTER_AUTO_RESET"}},
+		"the same twice":                  {file: `{"claim_resets":true,"public_listen":"0.0.0.0:31416"}`, reset: "1", public: "0.0.0.0:31416"},
+		"nothing":                         {file: `{"claim_resets":true}`},
+		"an address that stays open":      {file: `{}`, public: "0.0.0.0:31416", names: []string{"public_listen", "0.0.0.0:31416", "--public-addr"}},
+		"an address beside the file's":    {file: `{"public_listen":"0.0.0.0:31417"}`, public: "0.0.0.0:31416", names: []string{"public_listen", "0.0.0.0:31416"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			restoreRules(t)
+			stateDir := settingsHome(t)
+			putFile(t, config.PathIn(stateDir), c.file)
+			t.Setenv("SUBROUTER_AUTO_RESET", c.reset)
+			args := []string{"--sessions", filepath.Join(stateDir, "sessions.json")}
+			if c.public != "" {
+				t.Setenv(publicListenerFDEnv, "9")
+				args = append(args, "--public-addr", c.public)
+			}
+			w := ranWith(t, args...)
+			said := strings.Join(settingsNotes(w.settingsReport(), "sr"), "\n")
+			for _, word := range c.names {
+				if !strings.Contains(said, word) {
+					t.Errorf("sr status lacks %s: %q", word, said)
+				}
+			}
+			if len(c.names) == 0 && said != "" {
+				t.Errorf("sr status warns of nothing: %q", said)
+			}
+			if c.public != "" && *w.publicAddr == "" {
+				t.Error("the address that the supervisor hands over counts as none")
+			}
+		})
+	}
+}
+
+// An address that the service file and config.json name alike is no setting that is left out.
+func TestAnAddressThatBothNameIsNoWarning(t *testing.T) {
+	restoreRules(t)
+	stateDir := settingsHome(t)
+	putFile(t, config.PathIn(stateDir), `{"listen":"127.0.0.1:4444","public_listen":"0.0.0.0:31416"}`)
+	for public, warns := range map[string]bool{"0.0.0.0:31416": false, "0.0.0.0:31417": true} {
+		log, w := captureDefaultLog(t), &worker{}
+		if err := w.readFlags([]string{"--addr", "127.0.0.1:4444", "--public-addr", public}); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.readSettings(); err != nil {
+			t.Fatal(err)
+		}
+		if said := log.String(); strings.Contains(said, "not read") != warns || strings.Contains(said, "--addr") {
+			t.Errorf("with the public address %s in the unit the log says %q", public, said)
+		}
+	}
+}
+
+// The programs of this machine look for its daemon at the port that config.json names.
+func TestSrFindsTheDaemonAtThePortOfTheFile(t *testing.T) {
+	stateDir := settingsHome(t)
+	for listen, want := range map[string]string{
+		"127.0.0.1:4444": "http://127.0.0.1:4444/v1", "0.0.0.0:4444": "http://127.0.0.1:4444/v1", ":4444": "http://127.0.0.1:4444/v1",
+		"100.64.0.7:4444": "http://127.0.0.1:31415/v1", config.DefaultListen: "http://127.0.0.1:31415/v1",
+	} {
+		putFile(t, config.PathIn(stateDir), `{"listen":"`+listen+`"}`)
+		if got := localBaseURL(); got != want {
+			t.Errorf("listen %s: %s, want %s", listen, got, want)
+		}
+	}
+	t.Setenv("SUBROUTER_LOCAL_BASE_URL", "http://127.0.0.1:5555/v1")
+	if got := localBaseURL(); got != "http://127.0.0.1:5555/v1" {
+		t.Errorf("the environment names another, and sr goes to %s", got)
+	}
+}
+
+// No other file of this package asks the environment for a setting that config.json has.
+func TestASettingIsReadInOnePlace(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") {
+		if strings.HasSuffix(file, "_test.go") || file == "serve_secrets.go" || file == "daemon_log.go" || file == "settings_moved.go" { // a server of tenants has its tokens there, a supervisor its log level, and an old one is compared
 			continue
 		}
 		text, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, call := range slices.Sorted(maps.Keys(read)) {
-			if strings.Contains(string(text), call) {
+		for _, name := range movedVariables {
+			if call := `Getenv("SUBROUTER_` + name + `")`; strings.Contains(string(text), call) {
 				t.Errorf("%s: %s, which config.json would not reach", file, call)
 			}
 		}
 	}
 }
 
-// With the file in force the shared tokens of the environment open nothing, and the daemon names what stands elsewhere and
-// says something else. Without the file nothing is new.
-func TestTheFileWinsAndTheDaemonNamesWhatSaysSomethingElse(t *testing.T) {
+// What the daemon says of its file: what is no setting, what waits for the next worker, and what is broken.
+func TestTheDaemonSaysWhatItsFileDoes(t *testing.T) {
 	restoreRules(t)
 	stateDir := settingsHome(t)
-	t.Setenv("SUBROUTER_PROXY_TOKEN", "shared-proxy")
-	t.Setenv("SUBROUTER_ADMIN_TOKEN", "shared-admin")
-	t.Setenv("SUBROUTER_ACCOUNT_IMPORT_TOKEN", "shared-import")
-	t.Setenv("SUBROUTER_AUTO_RESET", "1")
-	t.Setenv("SUBROUTER_IDENTITY_ACCOUNT", "me")
 	sessions := []string{"--sessions", filepath.Join(stateDir, "sessions.json")}
-	before := ranWith(t, sessions...)
-	if s := before.server; s.LocalProxyToken != "shared-proxy" || s.AdminToken != "shared-admin" || s.AccountImportToken != "shared-import" {
-		t.Fatal("without the file the shared tokens do not count")
-	}
-	if report := before.settingsReport(); report.File || report.Before["claim_resets"] != "SUBROUTER_AUTO_RESET" ||
-		report.Before["shared tokens"] != "SUBROUTER_PROXY_TOKEN, SUBROUTER_ADMIN_TOKEN, SUBROUTER_ACCOUNT_IMPORT_TOKEN" || len(report.Disagree)+len(report.Problems)+len(report.Waiting) > 0 {
-		t.Fatalf("without the file the daemon says %+v", report)
-	}
-
 	putFile(t, config.PathIn(stateDir), `{"identity":"me","turns":7,"colour":"blue"}`)
 	after := ranWith(t, sessions...)
-	if s := after.server; s.LocalProxyToken+s.AdminToken+s.AccountImportToken != "" {
-		t.Fatal("beside the file a shared token of the environment still counts")
-	}
 	report := after.settingsReport()
-	if !report.File || !reflect.DeepEqual(report.Disagree, []string{"SUBROUTER_AUTO_RESET says something else than claim_resets"}) ||
-		!reflect.DeepEqual(report.Problems, []string{"colour is no setting"}) || len(report.Waiting) > 0 || report.Broken != "" {
+	if !reflect.DeepEqual(report.Problems, []string{"colour is no setting"}) || len(report.Waiting) > 0 || report.Broken != "" {
 		t.Fatalf("the daemon says %+v", report)
 	}
 
@@ -403,10 +606,17 @@ func TestTheDaemonSaysWhatAChangeOfItsTokenDoes(t *testing.T) {
 			t.Errorf("%s: the daemon says %+v", c.file, report)
 		}
 	}
+	// A first token waits for the next worker: the agents that run have none.
+	putFile(t, config.PathIn(stateDir), `{}`)
+	none := ranWith(t, "--sessions", filepath.Join(stateDir, "sessions.json"))
+	putFile(t, config.PathIn(stateDir), `{"token":"first"}`)
+	if asked, _ := none.machineTokens(); asked || !slices.Equal(none.settingsReport().Waiting, []string{"token"}) {
+		t.Errorf("a daemon that started without a token asks for the first one: %v, and waits with %q", asked, none.settingsReport().Waiting)
+	}
 }
 
-// A worker that cannot tell which address its supervisor opens says so, and names no address in its place.
-func TestAnAddressThatCannotBeToldIsNotMadeUp(t *testing.T) {
+// A worker that cannot tell which address its supervisor opens says so.
+func TestAnAddressThatCannotBeToldIsSaid(t *testing.T) {
 	restoreRules(t)
 	stateDir := settingsHome(t)
 	t.Setenv(inheritedListenerFDEnv, "3") // and the parent of this test is no supervisor
@@ -421,7 +631,7 @@ func TestAnAddressThatCannotBeToldIsNotMadeUp(t *testing.T) {
 		if err := w.readSettings(); err != nil {
 			t.Fatal(err)
 		}
-		if report := w.settingsReport(); report.Untold == "" || file == "" && report.Settings.Listen != "" || len(report.Before) > 0 {
+		if report := w.settingsReport(); report.Untold == "" {
 			t.Errorf("with the file %q the daemon says %+v", file, report)
 		}
 	}

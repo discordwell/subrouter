@@ -61,7 +61,7 @@ The move cuts any turn that is still streaming when launchd stops the old daemon
    ops/deploy/macos/activate-laptop-supervisor.sh bin/subrouter --wait-quiet 300
    ```
 
-`--wait-quiet` waits until no Codex websocket turn is in flight. The drain socket cannot tell a Claude Code HTTP stream from an idle websocket, so the script reports those and does not wait on them. To dial peers over Tailscale first, add `--peer-tailnet <peer>=<tailscale-ip>[,...]`, with each peer named as in `SUBROUTER_REMOTE_POOLS_FILE`. The value goes into the worker config as `SUBROUTER_PEER_TAILNET`, so a later change to it is a deploy, not a restart.
+`--wait-quiet` waits until no Codex websocket turn is in flight. The drain socket cannot tell a Claude Code HTTP stream from an idle websocket, so the script reports those and does not wait on them.
 
 Before the bootout, the script records how the live daemon answers the route checks that `deploy-laptop.sh` runs. It prints `ACTIVATED` when the supervisor runs the build, owns the Claude socket, and answers every route check at least as well as the live daemon did. If a check fails or launchd refuses the new plist, the script stops the job, restores the old plist and binary, starts the daemon again, and exits with 1. Once it has stopped the job, it always starts it again from the plist on disk. A file it cannot put back is named, and it exits with 2. If it cannot put the old plist back, it leaves the supervised plist and the files that plist names, and the job comes back under the supervisor. If launchd will not load the job, the script prints the `launchctl bootstrap` command that loads it. On a job that already runs supervise, it does nothing.
 
@@ -98,7 +98,7 @@ These commands refuse a supervised job unless you add `--restart-supervisor`:
 ops/deploy/macos/activate-laptop-supervisor.sh --rollback
 ```
 
-The rollback writes a plain `serve` plist from the current supervised plist and the worker config. It keeps the worker that deploys since the activation installed, the plist's environment as it is now, and the worker config's arguments and environment, `SUBROUTER_PEER_TAILNET` included. It prints each way that plist differs from the one in the newest activation backup, or in `--backup <dir>`. It puts the backup's worker config back, removes `~/bin/subrouter-supervisor` if the activation created it, and restores no binary.
+The rollback writes a plain `serve` plist from the current supervised plist and the worker config. It keeps the worker that deploys since the activation installed, the plist's environment as it is now, and the worker config's arguments and environment. It prints each way that plist differs from the one in the newest activation backup, or in `--backup <dir>`. It puts the backup's worker config back, removes `~/bin/subrouter-supervisor` if the activation created it, and restores no binary.
 
 The rollback restarts the supervisor. The script prints `ROLLED BACK` when the plain daemon answers on TCP and on the Claude socket.
 
@@ -164,10 +164,10 @@ curl -s --unix-socket ~/.subrouter/claude.sock http://x/_subrouter/health       
 curl -s --unix-socket ~/.subrouter/supervisor.sock -X POST http://supervisor/_subrouter/claude-socket/reclaim
 ```
 
-Rehearse it first on scratch jobs, from a Terminal.app window. It needs a build of this checkout, a folder holding one stand-in token file per box (named as the box), and the peers file, which it reads where it is. Keep the scratch folder short, because a socket path must stay under 104 bytes:
+Rehearse it first on scratch jobs, from a Terminal.app window. It needs a build of this checkout, a folder holding one stand-in token file per box (named as the box), and the daemon's `config.json`, from which it takes the boxes' names, addresses and pins. Keep the scratch folder short, because a socket path must stay under 104 bytes:
 
 ```bash
-bash ops/deploy/tests/rehearse-standby.sh /tmp/sbr <subrouter binary> <token-dir> <peers-file>
+bash ops/deploy/tests/rehearse-standby.sh /tmp/sbr <subrouter binary> <token-dir> ~/.subrouter/config.json
 ```
 
 It ends with `REHEARSAL PASS` when the socket went from the scratch daemon to the stand-in with no gap over 1 s, one real turn was answered by a box after the hold, the daemon had the socket back within 10 s of its job being loaded again, and a 60 s yield gave both hand-overs again. The turn costs one short haiku answer on a box.

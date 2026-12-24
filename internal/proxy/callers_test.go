@@ -353,24 +353,19 @@ func TestControlSockTakesCommandsAndNoTurns(t *testing.T) {
 	}
 	for _, name := range names {
 		server := pools[name]
-		server.ImportSettings = func(write bool) SettingsImport { return SettingsImport{} }
 		server.Boxes = func() []config.Box { t.Errorf("%s: a box was looked up", name); return nil }
 		control, private := server.ControlHandler(), server.Handler()
-		// A machine's settings are moved by whoever may use the socket, and by nobody at an address.
+		// No command is passed on from an address.
 		for _, method := range []string{http.MethodGet, http.MethodPost} {
 			public := server.PublicHandler()
-			if code := ask(control, method, SettingsImportPath); code != http.StatusOK {
-				t.Errorf("%s: %s of the import over control.sock answers %d", name, method, code)
-			}
 			for where, handler := range map[string]http.Handler{"private": private, "public": public} {
-				for _, path := range []string{SettingsImportPath, AtPath + "one/_subrouter/accounts"} { // nor are commands passed on from there
-					r := httptest.NewRequest(method, "http://127.0.0.1:31415"+path, nil)
-					r.RemoteAddr = "127.0.0.1:5555"
-					r.Header.Set("Authorization", "Bearer "+secrets["live admin"])
-					w := httptest.NewRecorder()
-					if handler.ServeHTTP(w, r); w.Code/100 == 2 {
-						t.Errorf("%s: %s of %s at the %s address answers %d", name, method, path, where, w.Code)
-					}
+				path := AtPath + "one/_subrouter/accounts"
+				r := httptest.NewRequest(method, "http://127.0.0.1:31415"+path, nil)
+				r.RemoteAddr = "127.0.0.1:5555"
+				r.Header.Set("Authorization", "Bearer "+secrets["live admin"])
+				w := httptest.NewRecorder()
+				if handler.ServeHTTP(w, r); w.Code/100 == 2 {
+					t.Errorf("%s: %s of %s at the %s address answers %d", name, method, path, where, w.Code)
 				}
 			}
 		}

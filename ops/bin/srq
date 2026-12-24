@@ -1019,7 +1019,7 @@ def _render_sections(rows, where, peer=False):
                          " paced ceiling and below the 5% floor; would choose = what real mode would choose (shadow):"
                          " nothing ranks on it")
         if any(r["new_session_reason"] == "pin_only" for r in sub):
-            extra.append("pin_only = it takes pinned sessions only (SUBROUTER_PIN_ONLY_ACCOUNTS, §98): no new session,"
+            extra.append("pin_only = it takes pinned sessions only (pinned_only, §98): no new session,"
                          " failover or refugee from the pool, here or from a peer, and no automatic reset; a pin by"
                          " name is served")
         if any(r["auto_reset_verdict"] for r in sub):
@@ -2353,7 +2353,7 @@ def cmd_selftest(_argv):
     pin_only = [summarize(claude_row(0, False, "pin_only")), summarize(claude_row(1, True, "eligible"))]
     for text, where in ((rendered(pin_only), "local"), (rendered(pin_only, peer=True), "peer")):
         check(f"{where}: the pin-only row reads NO (pin_only)", "new=NO (pin_only)" in text and "fallback (pin_only)" not in text)
-        check(f"{where}: the legend explains pin_only", "pin_only = it takes pinned sessions only (SUBROUTER_PIN_ONLY_ACCOUNTS" in text)
+        check(f"{where}: the legend explains pin_only", "pin_only = it takes pinned sessions only (pinned_only" in text)
     check("local: the header counts no fallback for it", "more only as fallback" not in rendered(pin_only))
     check("a section with no pin-only row has no pin_only legend", "pin_only =" not in rendered(refused))
 

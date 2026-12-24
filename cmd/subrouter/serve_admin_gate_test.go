@@ -4,6 +4,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/accesstoken"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 func TestBindAddrRequiresAdminToken(t *testing.T) {
@@ -72,8 +75,7 @@ func serveMustReturn(t *testing.T, args []string) error {
 // fallback in authorizeAdmin, and upstream starts a tokenless non-loopback bind.
 // This fork used to refuse one at startup (PATCHES 12); kept, that refusal
 // would leave the adopted fallback unreachable. So serve must get past the
-// point where it refused -- with or without the old opt-in, with or without an
-// admin token. The fixture points SUBROUTER_CLOUD_CONFIG at a directory so
+// point where it refused. The fixture points SUBROUTER_CLOUD_CONFIG at a directory so
 // serve fails deterministically at the cloud-config load, a step after that
 // point, without ever binding a socket.
 //
@@ -81,33 +83,24 @@ func serveMustReturn(t *testing.T, args []string) error {
 // (TestServeRefusesNonLoopbackBindWithoutProxyToken) and the public listener
 // with no proxy token (TestPublicListenerRefusesWithoutAProxyToken).
 func TestServeStartsTokenlessAdminOnAWideBind(t *testing.T) {
-	for name, extraArgs := range map[string][]string{
-		"tokenless":                   nil,
-		"admin-token":                 {"--admin-token", "gate-test-token"},
-		"allow-unauthenticated-admin": {"--allow-unauthenticated-admin"},
-	} {
-		for _, addr := range []string{"100.64.0.5:0", "0.0.0.0:0", ":0"} {
-			t.Run(name+"/"+addr, func(t *testing.T) {
-				clearControlSecretEnv(t)
-				tempDir := t.TempDir()
-				t.Setenv("SUBROUTER_STATE_DIR", tempDir)
-				t.Setenv("SUBROUTER_CLOUD_CONFIG", tempDir) // a directory: read fails past the old gate
-				// The configuration decision 8 is about: a proxy token, no admin token.
-				t.Setenv("SUBROUTER_PROXY_TOKEN", "proxy-gate-test-token")
-
-				args := append([]string{
-					"--addr", addr,
-					"--fetch-usage=false",
-					"--sr-switch-interval=0",
-				}, extraArgs...)
-				err := serveMustReturn(t, args)
-				if err == nil {
-					t.Fatal("expected the deliberate cloud-config failure")
-				}
-				if strings.Contains(err.Error(), "refusing to bind") || strings.Contains(err.Error(), "admin token") {
-					t.Fatalf("serve refused a tokenless admin surface at startup: %v", err)
-				}
-			})
-		}
+	for _, addr := range []string{"100.64.0.5:0", "0.0.0.0:0", ":0"} {
+		t.Run(addr, func(t *testing.T) {
+			clearControlSecretEnv(t)
+			tempDir := t.TempDir()
+			t.Setenv("SUBROUTER_STATE_DIR", tempDir)
+			t.Setenv("SUBROUTER_CLOUD_CONFIG", tempDir) // a directory: read fails past the old gate
+			putFile(t, config.PathIn(tempDir), `{"listen":"`+addr+`"}`)
+			// The configuration decision 8 is about: a token for turns, no administrator's.
+			if _, _, err := (accesstoken.Store{Path: accesstoken.PathIn(tempDir)}).Mint("laptop", accesstoken.RolePeer, time.Now().Add(time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			err := serveMustReturn(t, []string{"--fetch-usage=false", "--sr-switch-interval=0"})
+			if err == nil {
+				t.Fatal("expected the deliberate cloud-config failure")
+			}
+			if strings.Contains(err.Error(), "refusing to bind") || strings.Contains(err.Error(), "admin token") {
+				t.Fatalf("serve refused a tokenless admin surface at startup: %v", err)
+			}
+		})
 	}
 }

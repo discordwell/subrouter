@@ -702,10 +702,10 @@ func (m *Machine) box() *Machine {
 }
 
 // writes changes config.json, by which the newest version goes. An older one goes by the environment, the arguments and the
-// lists of boxes, which say the same. A machine that began on an older one has no file until somebody imports them.
+// lists of boxes, which say the same.
 func (m *Machine) writes(change func(set map[string]any)) {
 	path := filepath.Join(m.home, ".subrouter/config.json")
-	if m.relays || !exists(path) && (m.release != 0 || !m.since.IsZero()) {
+	if m.relays {
 		return
 	}
 	public := ""

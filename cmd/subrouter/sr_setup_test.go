@@ -9,9 +9,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // fakeController records lifecycle calls without touching launchd or systemd.
@@ -99,6 +102,13 @@ func TestCleanupPreservesCredentialsUnlessPurge(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+	putFile(t, filepath.Join(home, ".subrouter", "config.json"), `{"token":"own-token","boxes":[{"name":"one","address":"https://203.0.113.5:31416","token":"srk_turns","admin_token":"srk_admin"}]}`)
+	if err := config.KeepGood(filepath.Join(home, ".subrouter")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := (accesstoken.Store{Path: accesstoken.PathIn(filepath.Join(home, ".subrouter"))}).Mint("me", accesstoken.RoleAdmin, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	marker := filepath.Join(store.StoreDir(), "accounts.json")
 	if err := os.MkdirAll(store.StoreDir(), 0o700); err != nil {
 		t.Fatal(err)
@@ -124,6 +134,10 @@ func TestCleanupPreservesCredentialsUnlessPurge(t *testing.T) {
 	if _, err := os.Stat(legacyMarker); err != nil {
 		t.Fatalf("legacy credentials removed without --purge: %v", err)
 	}
+	if settings, _, err := config.Read(filepath.Join(home, ".subrouter")); err != nil || settings.Token == "" {
+		t.Fatalf("the settings are gone without --purge: %v", err)
+	}
+	out.Reset()
 
 	if err := runCleanupWith(&fakeController{present: true}, store, true, true, &out); err != nil {
 		t.Fatal(err)
@@ -136,6 +150,19 @@ func TestCleanupPreservesCredentialsUnlessPurge(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".codex-accounts")); !os.IsNotExist(err) {
 		t.Fatalf("--purge should have deleted legacy credentials, stat err = %v", err)
+	}
+	// No token stays on a Mac that somebody gives away, and what the boxes gave it is good there until they revoke it.
+	left, err := os.ReadDir(filepath.Join(home, ".subrouter"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range left {
+		if text, _ := os.ReadFile(filepath.Join(home, ".subrouter", file.Name())); len(text) > 0 {
+			t.Errorf("--purge leaves %s", file.Name())
+		}
+	}
+	if said := out.String(); !strings.Contains(said, "one") || !strings.Contains(said, "token revoke") || strings.Contains(said, "srk_") {
+		t.Errorf("--purge does not say that the tokens of the box stay good there:\n%s", said)
 	}
 }
 

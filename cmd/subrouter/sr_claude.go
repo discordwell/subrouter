@@ -233,7 +233,7 @@ func (r srRunner) claude(ctx context.Context, args []string) error {
 			) {
 				return fmt.Errorf("local proxy is unavailable; run '%s doctor'", programBase())
 			}
-			localProxyToken := cloudClientProxyToken(config, localBaseURL())
+			localProxyToken := clientTokenFor(localBaseURL())
 			return r.proxyClaude(ctx, args, localProxyToken)
 		}
 		if source == broker.CredentialSourceLocal {
@@ -244,7 +244,7 @@ func (r srRunner) claude(ctx context.Context, args []string) error {
 			if !ensureLocalHealthy(ctx, fallbackHTTPClient(), local, defaultDaemonStarter(), r.errOut) {
 				return fmt.Errorf("local proxy is unavailable; run '%s doctor'", programBase())
 			}
-			return r.proxyClaudeTo(ctx, args, local, cloudClientProxyToken(config, local))
+			return r.proxyClaudeTo(ctx, args, local, clientTokenFor(local))
 		}
 		ensureLocalHealthy(ctx, fallbackHTTPClient(), localBaseURL(), defaultDaemonStarter(), r.errOut)
 	}
@@ -610,7 +610,7 @@ func (r srRunner) proxyClaudeSelectedRemote(ctx context.Context, args []string, 
 		if config.EffectiveCredentialSource() == broker.CredentialSourceTeam && !config.Ready() {
 			return fmt.Errorf("team credential storage requires login and a selected team; run '%s login'", programBase())
 		}
-		proxyToken := cloudClientProxyToken(config, localBaseURL())
+		proxyToken := clientTokenFor(localBaseURL())
 		if proxyToken == "" {
 			proxyToken = "subrouter"
 		}

@@ -177,7 +177,7 @@ grep -E '^    (tailnet|healthy|confirmed: )|^== done|^bootstrap:' ~/.config/subr
 == done
 ```
 
-A line that starts with `bootstrap:` is a failure and says why. Run the installation again after you fix it. It keeps the tokens it made. No link appears when the box is on the tailnet already.
+A line that starts with `bootstrap:` is a failure and says why. Run the installation again after you fix it. A run that fails takes back the tokens that it made, and the one that ends well shows both. No link appears when the box is on the tailnet already.
 
 Note the tailnet address. Now the laptop can reach the daemon:
 
@@ -243,7 +243,7 @@ Added box in <...>/.subrouter/config.json. It counts within two seconds, without
 box has no second way in: over Tailscale it takes commands, and at its address public_admin is off there.
 ```
 
-The second line is right. Turns go to the box by both ways. Commands from the internet are off until the box says otherwise ([Give the laptop a box](../../OPERATING.md#give-the-laptop-a-box)). If `sr` says instead that the settings of this machine stand in other places, run `sr config import`, read what it says, and go on as it tells you.
+The second line is right. Turns go to the box by both ways. Commands from the internet are off until the box says otherwise ([Give the laptop a box](../../OPERATING.md#give-the-laptop-a-box)).
 
 ## 6. Give it accounts
 
@@ -287,6 +287,13 @@ Claude answers `ready`, and the box's log has a line for that session with `acco
 `~/.claude-route/bin/claude` is the shim that `claude-route install` makes, in [Get started](../../GETTING-STARTED.md#point-claude-code-and-codex-at-the-pool). Without it you cannot choose the account. `sr claude proxy -p 'Reply with one word: ready' --session-id "$sid"` then proves only that the laptop's daemon serves a turn, and `ops/bin/srq serving "$sid"` says from which account.
 
 `ops/bin/srq pool --remote` lists the box's accounts as the laptop sees them.
+
+Two things the box does only when it is told to. Ask the person, and run on the box what they want:
+
+```sh
+sudo sr config set start_codex_weeks true   # start a Codex week that has not begun, with one tiny turn
+sudo sr config set claim_resets true        # claim a saved reset when the pool is short
+```
 
 The box is done. Port 22 stays open, and takes only keys. [Close public SSH](README.md#close-public-ssh) says how to close it. For a second box, do steps 2 to 7 again with another name, such as `second`, and other accounts.
 

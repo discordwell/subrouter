@@ -13,68 +13,76 @@ import (
 	"testing"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/session"
 )
 
-// PATCHES §125: serve re-reads its peers file
-// while it serves, so a peer is added or removed without a restart.
+// PATCHES §125: serve re-reads the boxes of config.json
+// while it serves, so one is added or removed without a restart.
 
 func slogTo(w io.Writer) *slog.Logger {
 	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
+// writeBoxes has the config.json in dir name these boxes and nothing else.
+func writeBoxes(t testing.TB, dir string, boxes ...config.Box) {
+	t.Helper()
+	settings := config.Default()
+	settings.Boxes = boxes
+	if err := config.Write(dir, settings); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type peerFileFixture struct {
 	t    *testing.T
 	dir  string
-	path string
 	set  *PeerSet
 	logs *syncBuffer
 }
 
-// newPeerFileFixture starts a set on a peers file that does not exist yet,
+// newPeerFileFixture starts a set on a machine without a config.json,
 // checked on every read rather than once a second.
 func newPeerFileFixture(t *testing.T, holds bool) *peerFileFixture {
 	t.Helper()
 	f := &peerFileFixture{t: t, dir: t.TempDir(), logs: &syncBuffer{}}
-	f.path = filepath.Join(f.dir, "peers.json")
-	cfg := PeerSetConfig{Path: f.path, Source: f.path, Logger: slogTo(f.logs)}
+	cfg := PeerSetConfig{StateDir: f.dir, Logger: slogTo(f.logs)}
 	if holds {
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
 		cfg.HoldsPath, cfg.Generation = filepath.Join(f.dir, "peer-holds.json"), ctx
 	}
-	f.set = NewPeerSet(cfg)
-	f.set.every = 0
-	f.set.next.Store(0)
+	f.begin(cfg)
 	return f
 }
 
-// write replaces the peers file with these peers, name=URL each, as `sr peer`
-// does: whole, by rename, mode 0600.
-func (f *peerFileFixture) write(peers ...string) {
-	f.t.Helper()
-	rows := make([]string, 0, len(peers))
-	for _, peer := range peers {
-		name, url, _ := strings.Cut(peer, "=")
-		rows = append(rows, fmt.Sprintf(`{"name":%q,"url":%q,"token":"t"}`, name, url))
-	}
-	f.writeRaw("peers.json", `{"peers":[`+strings.Join(rows, ",")+`]}`)
+func (f *peerFileFixture) begin(cfg PeerSetConfig) {
+	f.set = NewPeerSet(cfg)
+	f.set.every = 0
+	f.set.next.Store(0)
 }
 
-func (f *peerFileFixture) writeRaw(name, body string) {
+// write has config.json name these boxes, name=address each.
+func (f *peerFileFixture) write(boxes ...string) {
 	f.t.Helper()
-	tmp := filepath.Join(f.dir, "."+name+".tmp")
-	if err := os.WriteFile(tmp, []byte(body), 0o600); err != nil {
-		f.t.Fatal(err)
+	var rows []config.Box
+	for _, box := range boxes {
+		name, address, _ := strings.Cut(box, "=")
+		rows = append(rows, config.Box{Name: name, Address: address, Token: "t"})
 	}
-	if err := os.Rename(tmp, filepath.Join(f.dir, name)); err != nil {
+	writeBoxes(f.t, f.dir, rows...)
+}
+
+func (f *peerFileFixture) writeRaw(body string) {
+	f.t.Helper()
+	if err := accesstoken.WritePrivate(config.PathIn(f.dir), []byte(body)); err != nil {
 		f.t.Fatal(err)
 	}
 }
 
 func (f *peerFileFixture) peer(name string) *RemotePool {
-	peers, _ := f.set.Peers()
+	peers := f.set.Peers()
 	for _, p := range peers {
 		if p.Name == name {
 			return p
@@ -84,12 +92,8 @@ func (f *peerFileFixture) peer(name string) *RemotePool {
 }
 
 func (f *peerFileFixture) names() string {
-	peers, present := f.set.Peers()
-	if !present {
-		return "(no file)"
-	}
-	names := make([]string, 0, len(peers))
-	for _, p := range peers {
+	var names []string
+	for _, p := range f.set.Peers() {
 		names = append(names, p.Name)
 	}
 	return strings.Join(names, ",")
@@ -117,10 +121,10 @@ func peerServing(t *testing.T, rig *holdRig, boxes map[string]*contractBox) stri
 	return "local? " + body
 }
 
-// A running daemon with no peers file: the file appears with one peer, which
+// A running daemon with no config.json: the file appears with one peer, which
 // then serves turns; a second peer is added and the first keeps its pool, its
 // hold and its breaker; the first is removed and gets no more turns; a file
-// that does not parse keeps the last good set; the file removed leaves none.
+// that does not parse or is gone keeps the last good set.
 func TestARunningDaemonPicksUpAddedAndRemovedPeers(t *testing.T) {
 	f := newPeerFileFixture(t, false)
 	boxA, boxB := newContractBox(t, eligibleBoxAccount("acct-a")), newContractBox(t, eligibleBoxAccount("acct-b"))
@@ -128,7 +132,7 @@ func TestARunningDaemonPicksUpAddedAndRemovedPeers(t *testing.T) {
 	rig := newHoldRig(t, holdRigOptions{upstream: noLocalUpstream(t), exhausted: true, peerSet: f.set})
 
 	if got := peerServing(t, rig, boxes); got != "503" {
-		t.Fatalf("with no peers file a turn was served by %s, want the spent pool's 503", got)
+		t.Fatalf("with no config.json a turn was served by %s, want the spent pool's 503", got)
 	}
 
 	f.write("a=" + boxA.srv.URL)
@@ -173,7 +177,7 @@ func TestARunningDaemonPicksUpAddedAndRemovedPeers(t *testing.T) {
 		t.Fatal("a removed peer was sent a turn")
 	}
 
-	f.writeRaw("peers.json", `{"peers":[{"name":"b","url":"`+boxB.srv.URL+`","token":"t","shell":true}]}`)
+	f.writeRaw(`{"boxes":[{"name":"b",`)
 	if got := f.names(); got != "b" {
 		t.Fatalf("a file that does not parse left the set %s, want the last good one", got)
 	}
@@ -181,20 +185,24 @@ func TestARunningDaemonPicksUpAddedAndRemovedPeers(t *testing.T) {
 		t.Fatalf("with a bad file a turn went to %s", got)
 	}
 
-	if err := os.Remove(f.path); err != nil {
+	if err := os.Remove(config.PathIn(f.dir)); err != nil {
 		t.Fatal(err)
 	}
-	if got := peerServing(t, rig, boxes); got != "503" {
+	if got := peerServing(t, rig, boxes); got != "b" {
 		t.Fatalf("with the file gone a turn went to %s", got)
+	}
+	f.write()
+	if got := peerServing(t, rig, boxes); got != "503" {
+		t.Fatalf("with no box in the file a turn went to %s", got)
 	}
 
 	logs := f.logs.String()
 	for _, line := range []string{
-		`msg="peers file reloaded" path=` + f.path + ` file=present peers=1 added=a removed="" changed=""`,
-		`msg="peers file reloaded" path=` + f.path + ` file=present peers=2 added=b removed="" changed=""`,
-		`msg="peers file reloaded" path=` + f.path + ` file=present peers=1 added="" removed=a changed=""`,
-		`the last good peers stay`,
-		`msg="peers file reloaded" path=` + f.path + ` file=absent peers=0 added="" removed=b`,
+		`msg="the boxes changed" boxes=1 added=a removed="" changed=""`,
+		`msg="the boxes changed" boxes=2 added=b removed="" changed=""`,
+		`msg="the boxes changed" boxes=1 added="" removed=a changed=""`,
+		`config.json cannot be used; the boxes stay as they were`,
+		`msg="the boxes changed" boxes=0 added="" removed=b changed=""`,
 	} {
 		if !strings.Contains(logs, line) {
 			t.Fatalf("the reload log lacks %q:\n%s", line, logs)
@@ -202,29 +210,22 @@ func TestARunningDaemonPicksUpAddedAndRemovedPeers(t *testing.T) {
 	}
 }
 
-// A peers file that does not parse at the start arms no peer, as before §125,
-// and a good one written later is read.
-func TestABadPeersFileAtTheStartArmsNoPeerUntilItIsFixed(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "peers.json")
-	if err := os.WriteFile(path, []byte(`{"peers":[{"name":"a","url":"not a url","token":"t"}]}`), 0o600); err != nil {
-		t.Fatal(err)
+// A changed record is dialed at what it says now.
+func TestAChangedBoxIsDialedAnew(t *testing.T) {
+	f := newPeerFileFixture(t, false)
+	f.write("a=https://a.example:31416")
+	before := f.peer("a")
+	f.write("a=https://new.example:31416")
+	after := f.peer("a")
+	if after == before || after.URL.Host != "new.example:31416" {
+		t.Fatalf("a is dialed at %s", after.URL)
 	}
-	var startup strings.Builder
-	set := NewPeerSet(PeerSetConfig{Path: path, Source: "SUBROUTER_REMOTE_POOLS_FILE", Startup: &startup, Logger: slogTo(&syncBuffer{})})
-	set.every = 0
-	set.next.Store(0)
-	if peers, present := set.Peers(); !present || len(peers) != 0 {
-		t.Fatalf("a bad file at the start armed %d peers (present %v), want none and the file in charge", len(peers), present)
+	if !strings.Contains(f.logs.String(), `added="" removed="" changed=a`) {
+		t.Fatalf("the log does not name the changed box:\n%s", f.logs)
 	}
-	if !strings.Contains(startup.String(), "SUBROUTER_REMOTE_POOLS_FILE: remote peers file entry 0 (a): field url") ||
-		!strings.Contains(startup.String(), "no remote peers are configured") {
-		t.Fatalf("startup said %q", startup.String())
-	}
-	f := &peerFileFixture{t: t, dir: dir, path: path, set: set}
-	f.write("a=http://a.example:31416")
-	if got := f.names(); got != "a" {
-		t.Fatalf("after the file was fixed the set is %s", got)
+	writeBoxes(t, f.dir, config.Box{Name: "a", Address: "https://new.example:31416", Near: "100.64.0.7", Token: "t"})
+	if near := f.peer("a"); near == after {
+		t.Error("a box that got a near address goes on by the old way")
 	}
 }
 
@@ -233,17 +234,15 @@ func TestABadPeersFileAtTheStartArmsNoPeerUntilItIsFixed(t *testing.T) {
 // holds are written once more as it goes. No two peers write one file.
 func TestAReloadKeepsEachPeersHoldsFileItsOwn(t *testing.T) {
 	f := newPeerFileFixture(t, true)
-	f.write("a=http://a.example:31416")
+	f.write("a=https://a.example:31416")
 	key := session.ScopedSessionKey("claude", "held")
 	f.peer("a").delegations.set(key, time.Now(), warmSessionIdleTTL, "acct-of-a", "a")
-	f.write("b=http://b.example:31416", "a=http://a.example:31416")
+	f.write("b=https://b.example:31416", "a=https://a.example:31416")
 	f.peer("b").delegations.set(key, time.Now(), warmSessionIdleTTL, "acct-of-b", "b")
-	f.write("b=http://b.example:31416")
-	if err := os.Remove(f.path); err != nil {
-		t.Fatal(err)
-	}
-	if got := f.names(); got != "(no file)" {
-		t.Fatalf("set = %s after the file was removed", got)
+	f.write("b=https://b.example:31416")
+	f.write()
+	if got := f.names(); got != "" {
+		t.Fatalf("set = %s after the last box was removed", got)
 	}
 	holds := func(name, account string) string {
 		deadline := time.Now().Add(5 * time.Second)
@@ -270,23 +269,20 @@ func TestAReloadKeepsEachPeersHoldsFileItsOwn(t *testing.T) {
 // file breaks: on 2026-12-23 the copy of the worker's start counted then, with the box in it.
 func TestABrokenConfigJSONLeavesTheBoxesAndTurnsThatRun(t *testing.T) {
 	f := &peerFileFixture{t: t, dir: t.TempDir(), logs: &syncBuffer{}}
-	f.path = config.PathIn(f.dir)
 	box := func(name string) string {
 		return fmt.Sprintf(`{"name":%q,"address":"https://%s.example.com:31416","token":"t","pin":%q}`, name, name, strings.Repeat("ab", 32))
 	}
-	f.writeRaw(config.FileName, `{"turns":12,"boxes":[`+box("one")+`,`+box("two")+`]}`)
+	f.writeRaw(`{"turns":12,"boxes":[` + box("one") + `,` + box("two") + `]}`)
 	if err := config.KeepGood(f.dir); err != nil { // serve's start
 		t.Fatal(err)
 	}
-	f.set = NewPeerSet(PeerSetConfig{Path: f.path, Source: f.path, Logger: slogTo(f.logs)})
-	f.set.every = 0
-	f.set.next.Store(0)
+	f.begin(PeerSetConfig{StateDir: f.dir, Logger: slogTo(f.logs)})
 	control := &admissionControl{limits: defaultAdmissionLimits()}
-	limits := newAdmissionLimitsFile(f.path, control, slogTo(f.logs))
+	limits := &turnsFile{stateDir: f.dir, control: control, logger: slogTo(f.logs)}
 	runs := func(when string, turns int, want ...string) {
 		t.Helper()
 		var names []string
-		peers, _ := f.set.Peers()
+		peers := f.set.Peers()
 		for _, peer := range peers {
 			names = append(names, peer.Name)
 		}
@@ -297,15 +293,31 @@ func TestABrokenConfigJSONLeavesTheBoxesAndTurnsThatRun(t *testing.T) {
 	}
 	runs("at the start", 12, "one", "two")
 	two := f.peer("two")
-	f.writeRaw(config.FileName, `{"turns":9,"boxes":[`+box("two")+`]}`)
+	f.writeRaw(`{"turns":9,"boxes":[` + box("two") + `]}`)
 	runs("without one", 9, "two")
-	f.writeRaw(config.FileName, `{"turns":9,"boxes":[`)
+	f.writeRaw(`{"turns":9,"boxes":[`)
 	runs("torn", 9, "two")
-	f.writeRaw(config.FileName, `{"turns":9,"boxes":[`+strings.Replace(box("two"), "abab", "ab-b", 1)+`]}`)
+	f.writeRaw(`{"turns":9,"boxes":[` + strings.Replace(box("two"), "abab", "ab-b", 1) + `]}`)
 	runs("with a slip in the pin", 9, "two")
 	if f.peer("two") != two {
 		t.Error("the box is another one than before: its holds and its connections are gone")
 	}
-	f.writeRaw(config.FileName, `{"boxes":[]}`)
+	f.writeRaw(`{"boxes":[]}`)
 	runs("with no box", config.DefaultTurns)
+
+	// A mode is no other file: neither its size nor its time changes.
+	f.writeRaw(`{"boxes":[` + box("one") + `]}`)
+	mode := func(mode os.FileMode) {
+		if err := os.Chmod(config.PathIn(f.dir), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mode(0o644)
+	runs("open to others", config.DefaultTurns)
+	runs("and again", config.DefaultTurns)
+	if n := strings.Count(f.logs.String(), "is mode 0644"); n != 1 {
+		t.Errorf("the log says %d times that the file is open to others:\n%s", n, f.logs)
+	}
+	mode(0o600)
+	runs("private again", config.DefaultTurns, "one")
 }

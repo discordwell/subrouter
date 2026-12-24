@@ -136,7 +136,7 @@ const (
 const (
 	// The remote.key gate is locked: this machine reaches no box.
 	standbyRemoteLocked = "remote_locked"
-	// No peers file is named, or the named one is not there.
+	// There is no config.json, which has the boxes.
 	standbyPeersFileMissing = "peers_file_missing"
 	// The supervisor has not answered, and no saved reading is fresh enough.
 	standbyNoSupervisorReading = "no_supervisor_reading"
@@ -234,11 +234,7 @@ type standbyConfig struct {
 	ControlSocket string
 	// DaemonAddr is the daemon's TCP address, asked for /_subrouter/ready.
 	DaemonAddr string
-	// PeersFile and Tailnet are the daemon's SUBROUTER_REMOTE_POOLS_FILE and
-	// SUBROUTER_PEER_TAILNET.
-	PeersFile string
-	Tailnet   string
-	Hold      time.Duration
+	Hold       time.Duration
 	// PolicyEvery is how often the daemon is asked for its policy_limits
 	// answer while it serves the socket.
 	PolicyEvery time.Duration
@@ -312,16 +308,15 @@ func unixSocketClient(socket string, timeout time.Duration) *http.Client {
 func parseStandbyConfig(args []string, getenv func(string) string) (standbyConfig, error) {
 	flags := flag.NewFlagSet("standby", flag.ContinueOnError)
 	config := standbyConfig{}
-	var workerConfig string
 	// The defaults are the laptop daemon's own, so the stand-in's launchd
 	// job names few of them.
 	flags.StringVar(&config.StateDir, "state-dir", storepath.StateDir(), "the daemon's state folder: stand-in tokens and peer holds are read there, and the stand-in's state is written there")
 	flags.StringVar(&config.Socket, "socket", "", "the daemon's Claude socket path (default: env "+claudeSocketEnv+", else <state-dir>/claude.sock)")
 	flags.StringVar(&config.ControlSocket, "control-socket", "", "the supervisor's control socket (default <state-dir>/supervisor.sock)")
 	flags.StringVar(&config.DaemonAddr, "daemon-addr", "127.0.0.1:31415", "the daemon's TCP address, asked whether the daemon is ready before the path goes back to it")
-	flags.StringVar(&workerConfig, "worker-config", "", "the daemon's worker config, read for the two settings below (default <state-dir>/worker-config.json)")
-	flags.StringVar(&config.PeersFile, "peers-file", "", "the daemon's peers file (default: "+remotePeersFileEnv+" in the worker config, else in the environment)")
-	flags.StringVar(&config.Tailnet, "tailnet", "", "name=IP pairs to dial over Tailscale first (default: "+peerTailnetEnv+" in the worker config, else in the environment)")
+	for _, name := range []string{"worker-config", "peers-file", "tailnet"} { // an installed job may still name them
+		flags.String(name, "", "no longer read: the boxes are in config.json")
+	}
 	flags.DurationVar(&config.Hold, "hold", standbyHold, "how long requests wait after the stand-in takes the path, in case the daemon comes straight back; at most "+standbyHoldMax.String())
 	flags.DurationVar(&config.PolicyEvery, "policy-every", standbyPolicyEvery, "how often the daemon is asked for its policy_limits answer while it serves the socket; at least 1m and under 24h")
 	flags.BoolVar(&config.Check, "check", false, "print whether a stand-in with these settings would arm now, and why not, then exit; it takes no lock, writes no file and dials no box")
@@ -344,10 +339,7 @@ func parseStandbyConfig(args []string, getenv func(string) string) (standbyConfi
 	if config.ControlSocket == "" {
 		config.ControlSocket = filepath.Join(config.StateDir, "supervisor.sock")
 	}
-	if workerConfig == "" {
-		workerConfig = filepath.Join(config.StateDir, "worker-config.json")
-	}
-	for name, path := range map[string]string{"socket": config.Socket, "control-socket": config.ControlSocket, "worker-config": workerConfig} {
+	for name, path := range map[string]string{"socket": config.Socket, "control-socket": config.ControlSocket} {
 		if !filepath.IsAbs(path) {
 			return standbyConfig{}, fmt.Errorf("%s must be an absolute path, got %q", name, path)
 		}
@@ -361,37 +353,7 @@ func parseStandbyConfig(args []string, getenv func(string) string) (standbyConfi
 	if config.PolicyEvery < time.Minute || config.PolicyEvery >= standbyPolicyMaxAge {
 		return standbyConfig{}, fmt.Errorf("policy-every must be at least 1m and under %s, got %s", standbyPolicyMaxAge, config.PolicyEvery)
 	}
-	// A config the supervisor would refuse costs the stand-in only the two
-	// settings.
-	daemonSetting, err := workerSettings(workerConfig, getenv)
-	if err != nil {
-		slog.Warn("standby: the worker config is not read; the environment is used alone", "error", err)
-	}
-	if config.PeersFile == "" {
-		config.PeersFile = daemonSetting(remotePeersFileEnv)
-	}
-	if config.PeersFile == "" {
-		// serve's own default when the variable is unset (PATCHES §121).
-		config.PeersFile = configfile.InPlaceOf(daemonPeersFileIn(config.StateDir), config.StateDir)
-	}
-	if config.Tailnet == "" {
-		config.Tailnet = daemonSetting(peerTailnetEnv)
-	}
 	return config, nil
-}
-
-// workerSettings reads the daemon's settings as a worker sees them: a worker
-// reads the worker config's env over the supervisor's environment
-// (workerEnvironment), here getenv. A worker config that does not load leaves
-// getenv alone, and err says why.
-func workerSettings(workerConfig string, getenv func(string) string) (func(string) string, error) {
-	_, workerEnv, err := resolveWorkerLaunch(supervisorConfig{WorkerConfig: workerConfig})
-	return func(name string) string {
-		if value, ok := workerEnv[name]; ok {
-			return strings.TrimSpace(value)
-		}
-		return strings.TrimSpace(getenv(name))
-	}, err
 }
 
 // standbyCommand is `subrouter standby`.
@@ -423,7 +385,7 @@ func runStandbyUntilSignalled(config standbyConfig) error {
 type standIn struct {
 	cfg    standbyConfig
 	logger *slog.Logger
-	// set is nil when the gate is locked or no peers file is named, and
+	// set is nil when the gate is locked, and
 	// then the stand-in stays disarmed.
 	set   *standby.Set
 	boxes http.Handler
@@ -581,11 +543,8 @@ func runStandby(ctx context.Context, config standbyConfig) error {
 	// token and dials no box.
 	if !config.RemoteUnlocked {
 		s.view.Reason = standbyRemoteLocked
-	} else if config.PeersFile != "" {
-		set, err := standby.NewSet(standby.Config{
-			PeersFile: config.PeersFile, Tailnet: config.Tailnet, StateDir: config.StateDir,
-			Logger: config.logger, ReloadEvery: config.BoxReloadEvery, TestEvery: config.BoxTestEvery,
-		})
+	} else {
+		set, err := standby.NewSet(standby.Config{StateDir: config.StateDir, Logger: config.logger, ReloadEvery: config.BoxReloadEvery, TestEvery: config.BoxTestEvery})
 		if err != nil {
 			return err
 		}
@@ -599,7 +558,7 @@ func runStandby(ctx context.Context, config standbyConfig) error {
 		s.policy.saved.Store(saved)
 	}
 	s.logger.Info("standby: started", "socket", config.Socket, "control_socket", config.ControlSocket,
-		"peers_file", config.PeersFile != "", "remote_unlocked", config.RemoteUnlocked, "hold", config.Hold)
+		"remote_unlocked", config.RemoteUnlocked, "hold", config.Hold)
 	s.publish()
 
 	var background sync.WaitGroup
@@ -741,7 +700,7 @@ func (s *standIn) armingVerdict(now time.Time) (bool, string) {
 	switch {
 	case !s.cfg.RemoteUnlocked:
 		return false, standbyRemoteLocked
-	case s.set == nil || !configfile.Exists(s.cfg.StateDir) && !fileExists(s.cfg.PeersFile):
+	case !configfile.Exists(s.cfg.StateDir):
 		return false, standbyPeersFileMissing
 	case s.last == nil || now.Sub(s.last.At) >= standbyReadingMaxAge:
 		return false, standbyNoSupervisorReading
@@ -751,11 +710,6 @@ func (s *standIn) armingVerdict(now time.Time) (bool, string) {
 		return false, standbySupervisorKeepsNoSocket
 	}
 	return true, ""
-}
-
-func fileExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
 }
 
 func (s *standIn) decideArming(now time.Time) {

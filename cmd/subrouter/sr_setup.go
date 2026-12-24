@@ -13,8 +13,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
 
@@ -238,6 +240,8 @@ func runCleanup(store accounts.CodexStore, args []string, out io.Writer) error {
 // depend on what this machine happens to have installed.
 func runCleanupWith(controller serviceController, store accounts.CodexStore, yes, purge bool, out io.Writer) error {
 	plan := []string{}
+	stateDir := storepath.StateDir()
+	tokenFiles := append(config.Files(stateDir), accesstoken.PathIn(stateDir))
 	if controller.installed() {
 		plan = append(plan, fmt.Sprintf("stop and remove %s", controller.describe()))
 	}
@@ -253,6 +257,7 @@ func runCleanupWith(controller serviceController, store accounts.CodexStore, yes
 				fmt.Sprintf("revoke and delete the cmux.com session in %s", cloudPath),
 			)
 		}
+		plan = append(plan, "delete "+strings.Join(tokenFiles, ", ")+" (the settings, with the tokens of this machine and of its boxes)")
 	}
 	if len(plan) == 0 {
 		fmt.Fprintln(out, "nothing to clean up")
@@ -323,6 +328,17 @@ func runCleanupWith(controller serviceController, store accounts.CodexStore, yes
 				return err
 			}
 			fmt.Fprintf(out, "deleted %s\n", legacyDir)
+		}
+		settings, _, _, _ := config.Load(stateDir)
+		for _, path := range tokenFiles {
+			if err := os.Remove(path); err == nil {
+				fmt.Fprintf(out, "deleted %s\n", path)
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		for _, box := range settings.Boxes {
+			fmt.Fprintf(out, "the tokens that %s gave this machine stay good there until they are revoked: subrouter token list and subrouter token revoke, there\n", box.Name)
 		}
 	}
 	return nil

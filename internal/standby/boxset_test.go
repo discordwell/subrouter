@@ -12,41 +12,30 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/standby"
 )
 
-// peerEntry is one entry of the daemon's peers file (SUBROUTER_REMOTE_POOLS_FILE).
-type peerEntry struct {
-	Name        string `json:"name"`
-	URL         string `json:"url"`
-	Token       string `json:"token"`
-	Fingerprint string `json:"fingerprint"`
-	Allow       string `json:"allow"`
-}
-
-// peerOf is a test box as the daemon's peers file lists it, with a peer token
+// peerOf is a test box as the daemon's config.json lists it, with a peer token
 // of its own that the stand-in must never send.
-func peerOf(name string, b *testBox) peerEntry {
-	return peerEntry{Name: name, URL: b.server.URL, Token: "srk_peer_" + name + "_" + b.token, Fingerprint: b.pin}
+func peerOf(name string, b *testBox) config.Box {
+	return config.Box{Name: name, Address: b.server.URL, Token: config.Secret("srk_peer_" + name + "_" + b.token), Pin: b.pin}
 }
 
-// boxSetFixture is a state folder and a peers file, as the daemon keeps them.
+// boxSetFixture is a state folder with a config.json, as the daemon keeps them.
 type boxSetFixture struct {
-	stateDir  string
-	peersFile string
+	stateDir string
 }
 
-func newBoxSetFixture(t *testing.T, peers ...peerEntry) *boxSetFixture {
+func newBoxSetFixture(t *testing.T, peers ...config.Box) *boxSetFixture {
 	t.Helper()
-	dir := t.TempDir()
-	f := &boxSetFixture{stateDir: filepath.Join(dir, "state"), peersFile: filepath.Join(dir, "remote-pools.json")}
+	f := &boxSetFixture{stateDir: filepath.Join(t.TempDir(), "state")}
 	if err := os.MkdirAll(filepath.Join(f.stateDir, "standby-tokens"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -54,15 +43,14 @@ func newBoxSetFixture(t *testing.T, peers ...peerEntry) *boxSetFixture {
 	return f
 }
 
-// writePeers replaces the peers file the way a rewrite does: a new file
-// renamed over the old one.
-func (f *boxSetFixture) writePeers(t *testing.T, peers ...peerEntry) {
+// writePeers has config.json name these boxes and nothing else.
+func (f *boxSetFixture) writePeers(t *testing.T, peers ...config.Box) {
 	t.Helper()
-	body, err := json.Marshal(map[string]any{"peers": peers})
-	if err != nil {
+	settings := config.Default()
+	settings.Boxes = peers
+	if err := config.Write(f.stateDir, settings); err != nil {
 		t.Fatal(err)
 	}
-	replaceFile(t, f.peersFile, body, 0o600)
 }
 
 func (f *boxSetFixture) tokenPath(name string) string {
@@ -101,9 +89,9 @@ func replaceFile(t *testing.T, path string, body []byte, mode os.FileMode) {
 
 // startSet builds the box set over the fixture and runs it until the test
 // ends. Reloads run every 20 ms so a test sees a change within a few ticks.
-func startSet(t *testing.T, f *boxSetFixture, tailnet string, testEvery time.Duration, logs *lockedBuffer) *standby.Set {
+func startSet(t *testing.T, f *boxSetFixture, testEvery time.Duration, logs *lockedBuffer) *standby.Set {
 	t.Helper()
-	set := newSet(t, f, tailnet, testEvery, logs)
+	set := newSet(t, f, testEvery, logs)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -117,11 +105,9 @@ func startSet(t *testing.T, f *boxSetFixture, tailnet string, testEvery time.Dur
 	return set
 }
 
-func newSet(t *testing.T, f *boxSetFixture, tailnet string, testEvery time.Duration, logs *lockedBuffer) *standby.Set {
+func newSet(t *testing.T, f *boxSetFixture, testEvery time.Duration, logs *lockedBuffer) *standby.Set {
 	t.Helper()
 	set, err := standby.NewSet(standby.Config{
-		PeersFile:   f.peersFile,
-		Tailnet:     tailnet,
 		StateDir:    f.stateDir,
 		Logger:      slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		ReloadEvery: 20 * time.Millisecond,
@@ -226,7 +212,7 @@ func TestANewTokenFileIsUsedWithoutARestart(t *testing.T) {
 	box := startBox(t, okBox)
 	f := newBoxSetFixture(t, peerOf("a", box))
 	logs := &lockedBuffer{}
-	set := startSet(t, f, "", 10*time.Minute, logs)
+	set := startSet(t, f, 10*time.Minute, logs)
 	front := standInOver(t, set, logs)
 
 	if got := boxState(set, "a").Token; got != standby.StateFileMissing {
@@ -268,11 +254,11 @@ func TestABoxThatRefusesItsTokenShowsRefusedAndIsSkipped(t *testing.T) {
 	f := newBoxSetFixture(t, peerOf("a", refusing), peerOf("b", good))
 	f.writeToken(t, "a", refusing.token, 0o600)
 	f.writeToken(t, "b", good.token, 0o600)
-	onA := sessionsFirstOn(t, newSet(t, f, "", time.Hour, &lockedBuffer{}), "a", 3)
+	onA := sessionsFirstOn(t, newSet(t, f, time.Hour, &lockedBuffer{}), "a", 3)
 
 	logs := &lockedBuffer{}
 	before := time.Now()
-	set := startSet(t, f, "", 10*time.Minute, logs)
+	set := startSet(t, f, 10*time.Minute, logs)
 	eventually(t, "a shows refused", func() bool { return boxState(set, "a").Token == standby.StateRefused })
 	if at := boxState(set, "a").At; at.Before(before) || at.After(time.Now()) {
 		t.Fatalf("a refused at %v, want the time of its test (after %v)", at, before)
@@ -306,7 +292,7 @@ func TestASessionTheMacHoldsOnABoxGoesToItsHolder(t *testing.T) {
 	f := newBoxSetFixture(t, peerOf("a", a), peerOf("b", b))
 	f.writeToken(t, "a", a.token, 0o600)
 	f.writeToken(t, "b", b.token, 0o600)
-	plain := newSet(t, f, "", time.Hour, &lockedBuffer{})
+	plain := newSet(t, f, time.Hour, &lockedBuffer{})
 	onA := sessionsFirstOn(t, plain, "a", 3)
 	onB := sessionsFirstOn(t, plain, "b", 3)
 
@@ -328,7 +314,7 @@ func TestASessionTheMacHoldsOnABoxGoesToItsHolder(t *testing.T) {
 	})
 
 	logs := &lockedBuffer{}
-	set := startSet(t, f, "", 10*time.Minute, logs)
+	set := startSet(t, f, 10*time.Minute, logs)
 	want := map[string]string{onA[0]: "b", onA[1]: "b", onA[2]: "a", onB[0]: "a", onB[1]: "b", onB[2]: "a"}
 	for id, holder := range want {
 		if got := first(set.Candidates(id)); got != holder {
@@ -357,13 +343,13 @@ func TestADownBoxIsSkipped(t *testing.T) {
 	f := newBoxSetFixture(t, peerOf("a", down), peerOf("b", up))
 	f.writeToken(t, "a", down.token, 0o600)
 	f.writeToken(t, "b", up.token, 0o600)
-	plain := newSet(t, f, "", time.Hour, &lockedBuffer{})
+	plain := newSet(t, f, time.Hour, &lockedBuffer{})
 	onA := sessionsFirstOn(t, plain, "a", 3)
 	onB := sessionsFirstOn(t, plain, "b", 3)
 	down.server.Close()
 
 	logs := &lockedBuffer{}
-	set := startSet(t, f, "", 10*time.Minute, logs)
+	set := startSet(t, f, 10*time.Minute, logs)
 	eventually(t, "a shows unreachable", func() bool { return boxState(set, "a").Token == standby.StateUnreachable })
 	for _, id := range append(onA, onB...) {
 		if got := names(set.Candidates(id)); len(got) != 2 || got[0] != "b" || got[1] != "a" {
@@ -384,7 +370,7 @@ func TestATokenFileReadableByOthersIsRefused(t *testing.T) {
 	f.writeToken(t, "a", box.token, 0o644)
 
 	logs := &lockedBuffer{}
-	set := startSet(t, f, "", 10*time.Minute, logs)
+	set := startSet(t, f, 10*time.Minute, logs)
 	front := standInOver(t, set, logs)
 	if got := boxState(set, "a").Token; got != standby.StateFileMode {
 		t.Fatalf("a = %q, want %q", got, standby.StateFileMode)
@@ -410,7 +396,7 @@ func TestATokenFileReadableByOthersIsRefused(t *testing.T) {
 // The peers file's own token is the daemon's peer link credential. The box
 // sees the stand-in token on every request, the token tests included, and
 // never the peer token; neither appears in the log.
-func TestThePeerTokenOfThePeersFileIsNeverSent(t *testing.T) {
+func TestTheTokensOfConfigJSONAreNeverSent(t *testing.T) {
 	box := startBox(t, okBox)
 	peer := peerOf("a", box)
 	f := newBoxSetFixture(t, peer)
@@ -418,7 +404,7 @@ func TestThePeerTokenOfThePeersFileIsNeverSent(t *testing.T) {
 	f.writeToken(t, "a", standInToken, 0o600)
 
 	logs := &lockedBuffer{}
-	set := startSet(t, f, "", 10*time.Minute, logs)
+	set := startSet(t, f, 10*time.Minute, logs)
 	front := standInOver(t, set, logs)
 	eventually(t, "the token test ran", func() bool { return boxState(set, "a").Token == standby.StateOK })
 	if resp := messageFor(t, front, testSessionID); resp.StatusCode != http.StatusOK {
@@ -438,13 +424,13 @@ func TestThePeerTokenOfThePeersFileIsNeverSent(t *testing.T) {
 		}
 		for name, values := range request.Header {
 			for _, value := range values {
-				if strings.Contains(value, peer.Token) {
+				if strings.Contains(value, string(peer.Token)) {
 					t.Errorf("%s %s carried the peer token in %s", request.Method, request.Path, name)
 				}
 			}
 		}
 	}
-	for _, secret := range []string{peer.Token, standInToken} {
+	for _, secret := range []string{string(peer.Token), standInToken} {
 		if strings.Contains(logs.String(), secret) {
 			t.Fatalf("the log holds a token:\n%s", logs.String())
 		}
@@ -467,9 +453,9 @@ func TestABoxThatRefusesARequestIsTestedAtOnceAndThenSkipped(t *testing.T) {
 	f := newBoxSetFixture(t, peerOf("a", a), peerOf("b", b))
 	f.writeToken(t, "a", a.token, 0o600)
 	f.writeToken(t, "b", b.token, 0o600)
-	onA := sessionsFirstOn(t, newSet(t, f, "", time.Hour, &lockedBuffer{}), "a", 1)[0]
+	onA := sessionsFirstOn(t, newSet(t, f, time.Hour, &lockedBuffer{}), "a", 1)[0]
 	logs := &lockedBuffer{}
-	set := startSet(t, f, "", time.Hour, logs)
+	set := startSet(t, f, time.Hour, logs)
 	eventually(t, "a passed its first token test", func() bool { return boxState(set, "a").Token == standby.StateOK })
 	front := standInOver(t, set, logs)
 
@@ -511,11 +497,11 @@ func TestAnUpstream401ABoxRelaysDoesNotTakeTheBoxOut(t *testing.T) {
 	f := newBoxSetFixture(t, peerOf("a", a), peerOf("b", b))
 	f.writeToken(t, "a", a.token, 0o600)
 	f.writeToken(t, "b", b.token, 0o600)
-	plain := newSet(t, f, "", time.Hour, &lockedBuffer{})
+	plain := newSet(t, f, time.Hour, &lockedBuffer{})
 	onA := sessionsFirstOn(t, plain, "a", 1)[0]
 	onB := sessionsFirstOn(t, plain, "b", 1)[0]
 	logs := &lockedBuffer{}
-	set := startSet(t, f, "", time.Hour, logs)
+	set := startSet(t, f, time.Hour, logs)
 	eventually(t, "both boxes passed their first token test", func() bool {
 		return boxState(set, "a").Token == standby.StateOK && boxState(set, "b").Token == standby.StateOK
 	})
@@ -554,7 +540,7 @@ func TestABoxThatCouldNotBeReachedIsTriedLastByTheNextRequest(t *testing.T) {
 	f.writeToken(t, "a", a.token, 0o600)
 	f.writeToken(t, "b", b.token, 0o600)
 	logs := &lockedBuffer{}
-	set := newSet(t, f, "", time.Hour, logs)
+	set := newSet(t, f, time.Hour, logs)
 	onA := sessionsFirstOn(t, set, "a", 1)[0]
 	a.server.Close()
 
@@ -570,7 +556,7 @@ func TestABoxThatCouldNotBeReachedIsTriedLastByTheNextRequest(t *testing.T) {
 	}
 }
 
-// The tailnet address is tried first and the peers file's URL second, both
+// The tailnet address is tried first and the box's own second, both
 // against the pin. The test container has no route to a tailnet address, so
 // the request is answered over the URL. A box whose URL still works is never
 // shown unreachable for its tailnet address, and its URL goes first for a
@@ -587,12 +573,14 @@ func TestTheTailnetAddressIsTriedFirstThenTheURL(t *testing.T) {
 	// Registered after the box, so it runs before the box closes.
 	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
 	other := startBox(t, okBox)
-	f := newBoxSetFixture(t, peerOf("a", box), peerOf("b", other))
+	a, b := peerOf("a", box), peerOf("b", other)
+	a.Near, b.Near = "100.64.0.7", "fd7a:115c:a1e0::10:7"
+	f := newBoxSetFixture(t, a, b)
 	f.writeToken(t, "a", box.token, 0o600)
 	f.writeToken(t, "b", other.token, 0o600)
 
 	logs := &lockedBuffer{}
-	set := newSet(t, f, "a=100.64.0.7, b=fd7a:115c:a1e0::10:7", time.Hour, logs)
+	set := newSet(t, f, time.Hour, logs)
 	onA := sessionsFirstOn(t, set, "a/tailnet", 1)[0]
 	if got := names(set.Candidates(onA)); strings.Join(got, " ") != "a/tailnet a b/tailnet b" {
 		t.Fatalf("Candidates = %v, want each box's tailnet address before its URL", got)
@@ -631,21 +619,12 @@ func TestTheTailnetAddressIsTriedFirstThenTheURL(t *testing.T) {
 	if got := boxState(set, "a").Token; got != standby.StateOK {
 		t.Fatalf("a = %q, want ok: its URL answered", got)
 	}
-
-	// A value the daemon would ignore is ignored here too: every box dials
-	// its URL.
-	for _, bad := range []string{"a=192.168.1.7", "c=100.64.0.7", "a=100.64.0.7,a=100.64.0.8", "a=100.64.0.7,b"} {
-		set := newSet(t, f, bad, time.Hour, &lockedBuffer{})
-		if got := names(set.Candidates(onA)); strings.Join(got, " ") != "a b" {
-			t.Errorf("SUBROUTER_PEER_TAILNET %q: Candidates = %v, want [a b]", bad, got)
-		}
-	}
 }
 
-// A peers file rewritten while the stand-in runs is picked up: a box added is
+// A config.json rewritten while the stand-in runs is picked up: a box added is
 // used, a box removed is not, and a box whose entry did not change keeps its
 // test result.
-func TestAReplacedPeersFileIsPickedUpWithoutARestart(t *testing.T) {
+func TestAReplacedConfigJSONIsPickedUpWithoutARestart(t *testing.T) {
 	a := startBox(t, okBox)
 	b := startBox(t, okBox)
 	f := newBoxSetFixture(t, peerOf("a", a))
@@ -653,7 +632,7 @@ func TestAReplacedPeersFileIsPickedUpWithoutARestart(t *testing.T) {
 	f.writeToken(t, "b", b.token, 0o600)
 
 	logs := &lockedBuffer{}
-	set := startSet(t, f, "", time.Hour, logs)
+	set := startSet(t, f, time.Hour, logs)
 	eventually(t, "a passed its token test", func() bool { return boxState(set, "a").Token == standby.StateOK })
 	tested := boxState(set, "a").At
 
@@ -672,8 +651,8 @@ func TestAReplacedPeersFileIsPickedUpWithoutARestart(t *testing.T) {
 	eventually(t, "a has left the set", func() bool { return boxState(set, "a").Token == "absent" })
 
 	// A file that does not load keeps the boxes the set had, and says why.
-	replaceFile(t, f.peersFile, []byte(`{"peers": [`), 0o600)
-	eventually(t, "the status names the peers file's error", func() bool { return set.Status().PeersFile != "ok" })
+	replaceFile(t, config.PathIn(f.stateDir), []byte(`{"boxes": [`), 0o600)
+	eventually(t, "the status names the file's error", func() bool { return set.Status().PeersFile != "ok" })
 	if got := names(set.Candidates(onB)); len(got) != 1 || got[0] != "b" {
 		t.Fatalf("Candidates = %v, want [b] from the last good file", got)
 	}
@@ -687,8 +666,8 @@ func TestASessionLandsOnTheSameBoxEveryTime(t *testing.T) {
 	f := newBoxSetFixture(t, peerOf("a", a), peerOf("b", b))
 	f.writeToken(t, "a", a.token, 0o600)
 	f.writeToken(t, "b", b.token, 0o600)
-	one := newSet(t, f, "", time.Hour, &lockedBuffer{})
-	two := newSet(t, f, "", time.Hour, &lockedBuffer{})
+	one := newSet(t, f, time.Hour, &lockedBuffer{})
+	two := newSet(t, f, time.Hour, &lockedBuffer{})
 
 	count := map[string]int{}
 	for i := 0; i < 64; i++ {
@@ -713,7 +692,7 @@ func TestTheTokenTestRepeatsOnlyWhileTheBoxIsIdle(t *testing.T) {
 	tests := func() int { return tokenTests(box) }
 
 	logs := &lockedBuffer{}
-	set := startSet(t, f, "", 3*time.Second, logs)
+	set := startSet(t, f, 3*time.Second, logs)
 	eventually(t, "three token tests while idle", func() bool { return tests() >= 3 })
 
 	front := standInOver(t, set, logs)
@@ -737,7 +716,7 @@ func TestTheTokenIsTestedEveryTenMinutesByDefault(t *testing.T) {
 	box := startBox(t, okBox)
 	f := newBoxSetFixture(t, peerOf("a", box))
 	f.writeToken(t, "a", box.token, 0o600)
-	set := startSet(t, f, "", 0, &lockedBuffer{})
+	set := startSet(t, f, 0, &lockedBuffer{})
 	eventually(t, "the first token test", func() bool {
 		return tokenTests(box) == 1 && boxState(set, "a").Token == standby.StateOK
 	})
@@ -754,17 +733,17 @@ func TestTheTokenIsTestedEveryTenMinutesByDefault(t *testing.T) {
 // A peers file that does not load shows a fixed word in the status, and the
 // log has the loader's own message. The set keeps the boxes of the last file
 // that loaded.
-func TestAPeersFileThatDoesNotLoadShowsAFixedWord(t *testing.T) {
+func TestAConfigJSONThatDoesNotLoadShowsAFixedWord(t *testing.T) {
 	box := startBox(t, okBox)
 	peer := peerOf("a", box)
 	f := newBoxSetFixture(t, peer)
 	f.writeToken(t, "a", box.token, 0o600)
-	good, err := os.ReadFile(f.peersFile)
+	good, err := os.ReadFile(config.PathIn(f.stateDir))
 	if err != nil {
 		t.Fatal(err)
 	}
 	logs := &lockedBuffer{}
-	set := startSet(t, f, "", time.Hour, logs)
+	set := startSet(t, f, time.Hour, logs)
 	word := func() string { return string(set.Status().PeersFile) }
 	if got := word(); got != string(standby.StateOK) {
 		t.Fatalf("peers_file = %q, want ok", got)
@@ -775,10 +754,10 @@ func TestAPeersFileThatDoesNotLoadShowsAFixedWord(t *testing.T) {
 		write func()
 		want  standby.State
 	}{
-		{"a file that is not JSON", func() { replaceFile(t, f.peersFile, []byte(`{"peers": [`), 0o600) }, standby.StateFileMalformed},
-		{"a file others can read", func() { replaceFile(t, f.peersFile, good, 0o644) }, standby.StateFileMode},
+		{"a file that is not JSON", func() { replaceFile(t, config.PathIn(f.stateDir), []byte(`{"boxes": [`), 0o600) }, standby.StateFileMalformed},
+		{"a file others can read", func() { replaceFile(t, config.PathIn(f.stateDir), good, 0o644) }, standby.StateFileMode},
 		{"a removed file", func() {
-			if err := os.Remove(f.peersFile); err != nil {
+			if err := os.Remove(config.PathIn(f.stateDir)); err != nil {
 				t.Fatal(err)
 			}
 		}, standby.StateFileMissing},
@@ -788,14 +767,29 @@ func TestAPeersFileThatDoesNotLoadShowsAFixedWord(t *testing.T) {
 		if got := names(set.Candidates(testSessionID)); len(got) != 1 || got[0] != "a" {
 			t.Fatalf("with %s, Candidates = %v, want [a] from the last good file", c.name, got)
 		}
-		replaceFile(t, f.peersFile, good, 0o600)
+		replaceFile(t, config.PathIn(f.stateDir), good, 0o600)
 		eventually(t, "the good file shows ok again", func() bool { return word() == string(standby.StateOK) })
 	}
-	if !strings.Contains(logs.String(), "not valid JSON") {
+	if !strings.Contains(logs.String(), "no JSON") {
 		t.Fatalf("the log does not hold the loader's message:\n%s", logs.String())
 	}
-	if strings.Contains(logs.String(), peer.Token) {
+	if strings.Contains(logs.String(), string(peer.Token)) {
 		t.Fatalf("the log holds the peer token:\n%s", logs.String())
+	}
+}
+
+// A stand-in that starts while config.json cannot be used goes by the last good copy, as the daemon would.
+func TestAStandInThatStartsBesideABrokenFileHasTheBoxes(t *testing.T) {
+	box := startBox(t, okBox)
+	f := newBoxSetFixture(t, peerOf("a", box))
+	f.writeToken(t, "a", box.token, 0o600)
+	if err := config.KeepGood(f.stateDir); err != nil {
+		t.Fatal(err)
+	}
+	replaceFile(t, config.PathIn(f.stateDir), []byte(`{"boxes": [`), 0o600)
+	set := startSet(t, f, time.Hour, &lockedBuffer{})
+	if got := names(set.Candidates(testSessionID)); len(got) != 1 || got[0] != "a" || set.Status().PeersFile != standby.StateFileMalformed {
+		t.Errorf("Candidates = %v and peers_file = %q, want [a] and the reason", got, set.Status().PeersFile)
 	}
 }
 
@@ -815,7 +809,7 @@ func TestOneRequest401AsksForOneTokenTest(t *testing.T) {
 	f := newBoxSetFixture(t, peerOf("a", box))
 	f.writeToken(t, "a", box.token, 0o600)
 	logs := &lockedBuffer{}
-	set := startSet(t, f, "", time.Hour, logs)
+	set := startSet(t, f, time.Hour, logs)
 	eventually(t, "the first token test", func() bool {
 		return tokenTests(box) == 1 && boxState(set, "a").Token == standby.StateOK
 	})
@@ -836,12 +830,12 @@ func TestOneRequest401AsksForOneTokenTest(t *testing.T) {
 	}
 }
 
-// Each way a box's token file or its peers-file entry cannot be used shows its
+// Each way a box's token file or its record cannot be used shows its
 // own word, and the box is sent nothing, not even a token test.
-func TestEachUnusableTokenFileOrPeersEntryShowsItsWord(t *testing.T) {
+func TestEachUnusableTokenFileOrRecordShowsItsWord(t *testing.T) {
 	for _, c := range []struct {
 		name  string
-		entry func(peerEntry) peerEntry
+		entry func(config.Box) config.Box
 		token func(t *testing.T, f *boxSetFixture, box *testBox)
 		want  standby.State
 	}{
@@ -859,12 +853,12 @@ func TestEachUnusableTokenFileOrPeersEntryShowsItsWord(t *testing.T) {
 		{name: "a token file over 4 KiB", token: func(t *testing.T, f *boxSetFixture, _ *testBox) {
 			f.writeToken(t, "a", strings.Repeat("k", 4<<10+1), 0o600)
 		}, want: standby.StateFileMalformed},
-		{name: "a peers-file entry with an http URL", entry: func(p peerEntry) peerEntry {
-			p.URL = "http://" + strings.TrimPrefix(p.URL, "https://")
+		{name: "a box with an http address", entry: func(p config.Box) config.Box {
+			p.Address, p.Pin = "http://"+strings.TrimPrefix(p.Address, "https://"), ""
 			return p
 		}, want: standby.StateBoxInvalid},
-		{name: "a peers-file entry with no pin", entry: func(p peerEntry) peerEntry {
-			p.Fingerprint = ""
+		{name: "a box with no pin", entry: func(p config.Box) config.Box {
+			p.Pin = ""
 			return p
 		}, want: standby.StateBoxInvalid},
 	} {
@@ -881,7 +875,7 @@ func TestEachUnusableTokenFileOrPeersEntryShowsItsWord(t *testing.T) {
 				f.writeToken(t, "a", box.token, 0o600)
 			}
 			logs := &lockedBuffer{}
-			set := startSet(t, f, "", time.Hour, logs)
+			set := startSet(t, f, time.Hour, logs)
 			if got := boxState(set, "a").Token; got != c.want {
 				t.Fatalf("a = %q, want %q", got, c.want)
 			}
@@ -895,20 +889,20 @@ func TestEachUnusableTokenFileOrPeersEntryShowsItsWord(t *testing.T) {
 			if got := boxState(set, "a").Token; got != c.want {
 				t.Fatalf("a = %q after 10 reloads, want %q", got, c.want)
 			}
-			if strings.Contains(logs.String(), box.token) || strings.Contains(logs.String(), peer.Token) {
+			if strings.Contains(logs.String(), box.token) || strings.Contains(logs.String(), string(peer.Token)) {
 				t.Fatalf("the log holds a token:\n%s", logs.String())
 			}
 		})
 	}
-	t.Run("a folder where the peers file goes", func(t *testing.T) {
+	t.Run("a folder where config.json goes", func(t *testing.T) {
 		f := newBoxSetFixture(t, peerOf("a", startBox(t, okBox)))
-		if err := os.Remove(f.peersFile); err != nil {
+		if err := os.Remove(config.PathIn(f.stateDir)); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Mkdir(f.peersFile, 0o700); err != nil {
+		if err := os.Mkdir(config.PathIn(f.stateDir), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		set := startSet(t, f, "", time.Hour, &lockedBuffer{})
+		set := startSet(t, f, time.Hour, &lockedBuffer{})
 		if got := set.Status().PeersFile; got != standby.StateFileUnreadable {
 			t.Fatalf("peers_file = %q, want %q", got, standby.StateFileUnreadable)
 		}
@@ -953,7 +947,7 @@ func TestTheBoxSetWritesNothingInTheStateFolder(t *testing.T) {
 	before := snapshotTree(t, f.stateDir)
 
 	logs := &lockedBuffer{}
-	set := startSet(t, f, "", time.Hour, logs)
+	set := startSet(t, f, time.Hour, logs)
 	front := standInOver(t, set, logs)
 	eventually(t, "both token tests ran", func() bool {
 		return boxState(set, "a").Token == standby.StateOK && boxState(set, "b").Token == standby.StateRefused
@@ -974,33 +968,11 @@ func TestTheBoxSetWritesNothingInTheStateFolder(t *testing.T) {
 	}
 }
 
-// A machine that gets config.json while the stand-in runs: its boxes count from the next reading on, and what a box is near at
-// comes from there too. A torn file leaves them.
-func TestTheBoxesOfConfigJSONCountWithoutARestart(t *testing.T) {
-	f := newBoxSetFixture(t, peerEntry{Name: "old", URL: "https://203.0.113.9:31416"})
-	set := startSet(t, f, "", time.Hour, &lockedBuffer{})
-	names := func() (all []string) {
-		for _, box := range set.Status().Boxes {
-			all = append(all, box.Name)
-		}
-		return all
-	}
-	eventually(t, "the peers file", func() bool { return slices.Equal(names(), []string{"old"}) })
-	path := filepath.Join(f.stateDir, "config.json")
-	put := func(text string) {
-		if err := os.WriteFile(path+".new", []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(path+".new", path); err != nil {
-			t.Fatal(err)
-		}
-	}
-	put(`{"boxes":[{"name":"one","address":"https://203.0.113.5:31416","near":"100.64.0.7","token":"srk_one"},{"name":"two","address":"https://203.0.113.6:31416","token":"srk_two"},` +
-		`{"name":"for-commands-alone","address":"https://203.0.113.7:31416","admin_token":"srk_three"}]}`)
-	eventually(t, "config.json", func() bool { return slices.Equal(names(), []string{"one", "two"}) })
-	put(`{"boxes":`)
-	time.Sleep(100 * time.Millisecond)
-	if got := names(); !slices.Equal(got, []string{"one", "two"}) {
-		t.Fatalf("a torn file left %v", got)
+// A box that takes commands alone is none for the stand-in, which sends turns.
+func TestABoxForCommandsAloneGetsNoTurn(t *testing.T) {
+	f := newBoxSetFixture(t, config.Box{Name: "one", Address: "https://203.0.113.5:31416", Token: "srk_one"},
+		config.Box{Name: "for-commands-alone", Address: "https://203.0.113.7:31416", AdminToken: "srk_three"})
+	if boxes := newSet(t, f, time.Hour, &lockedBuffer{}).Status().Boxes; len(boxes) != 1 || boxes[0].Name != "one" {
+		t.Fatalf("the stand-in has %+v", boxes)
 	}
 }

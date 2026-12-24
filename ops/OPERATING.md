@@ -174,7 +174,7 @@ To see it:
 
 A peer's send changes no ranking here. Until the peer's reading turns, this daemon can still send that account one new session of its own.
 
-`SUBROUTER_SELF_START_WEEK=0` turns the daemon's own turn off. Either way the daemon still reads and publishes the fact, and a peer ranks on it by its own switch.
+Without `start_codex_weeks` in its `config.json` the daemon sends no such turn. Either way it still reads and publishes the fact, and a peer ranks on it by its own switch.
 
 ### An account that would waste its week drains early
 
@@ -276,7 +276,7 @@ Claude week
 
 What the figures cannot say. Each account weighs the same, because plan sizes are not known. A pool figure is only as good as each daemon's history: a daemon that was down has a gap, and the rise across it is spread evenly. A meter that reads in whole percents makes the 1-hour figure move in steps of about 1.7.
 
-The history is `usage-history.jsonl`, beside `token-usage.jsonl` and `sessions.json` in the folder of the daemon's `--sessions` file (`~/.subrouter` by default; `SUBROUTER_STATE_DIR` does not move it), kept for 35 days. It loads at start, so a restart or a deploy keeps the figures. Each `usage-status` row carries its account's figures as `burn`, outside `normalized`, and `GET /_subrouter/burn.json` gives the pool figure with each account's figures. Nothing ranks or routes on any of it.
+The history is `usage-history.jsonl`, beside `token-usage.jsonl` and `sessions.json` in the folder of the daemon's `--sessions` file (by default the state folder: `~/.subrouter`, or what `SUBROUTER_STATE_DIR` names), kept for 35 days. It loads at start, so a restart or a deploy keeps the figures. Each `usage-status` row carries its account's figures as `burn`, outside `normalized`, and `GET /_subrouter/burn.json` gives the pool figure with each account's figures. Nothing ranks or routes on any of it.
 
 ### Read an account's tokenomics
 
@@ -402,7 +402,7 @@ An `ERROR` line with a `do` waits for you, and `do` says what to do. One without
 grep -h ' ERROR .* do=' ~/Library/Logs/subrouter.err.log* | tail
 ```
 
-Each `proxy request` line names the `agent`, `session`, `account`, `path`, and `upstream`. A `remote pool decision` line says why a turn went to a peer, with `target_peer`, `target_account`, and `session_state`. A `weekly window not started; this new session starts its clock` line names each account a new session was sent to so that its week starts (§86), and a `weekly window not started; the daemon sent one request to start its clock` line each account the daemon sent its own turn to (§90). A `claude subagent placed on its own` line names where a subagent on another model than its session's went (§115); the lines about its turns name its own key, `<session id>:agent-<agent id>`, as `session`. A turn kept on its account logs that line at Debug. To see those, set `SUBROUTER_LOG_LEVEL=debug` in the daemon's environment.
+Each `proxy request` line names the `agent`, `session`, `account`, `path`, and `upstream`. A `remote pool decision` line says why a turn went to a peer, with `target_peer`, `target_account`, and `session_state`. A `weekly window not started; this new session starts its clock` line names each account a new session was sent to so that its week starts (§86), and a `weekly window not started; the daemon sent one request to start its clock` line each account the daemon sent its own turn to (§90). A `claude subagent placed on its own` line names where a subagent on another model than its session's went (§115); the lines about its turns name its own key, `<session id>:agent-<agent id>`, as `session`. A turn kept on its account logs that line at Debug. To see those, run `sr config set log_level debug`.
 
 ## Point clients at the pool
 
@@ -426,7 +426,7 @@ Each `proxy request` line names the `agent`, `session`, `account`, `path`, and `
 Route words are one-launch exceptions, typed first:
 
 - `claude local ...` launches on your own login, with subrouter dropped.
-- `claude <account> ...` launches through subrouter, pinned to that account. A pin never falls back to your login. On this build, a pin to a Claude account on this Mac must name `SUBROUTER_IDENTITY_ACCOUNT`. A word the shim cannot honor launches nothing and exits 2, or 75 when the daemon is down.
+- `claude <account> ...` launches through subrouter, pinned to that account. A pin never falls back to your login. On this build, a pin to a Claude account on this Mac must name the account that `identity` in `config.json` names. A word the shim cannot honor launches nothing and exits 2, or 75 when the daemon is down.
 - `codex local` and `codex <account>` do the same for Codex.
 - `CLAUDE_ROUTE=off claude` and `CLAUDE_ROUTE=pool claude` override the mode for one launch. `CLAUDE_ROUTE=pool-only` and `CODEX_ROUTE=pool-only` are `pool` without the fallback to your own login: they exit 75 when there is no pool to use (§144).
 
@@ -438,7 +438,7 @@ A pool launch's token names no plan, so the shim names the one every pooled acco
 
 Your own login sends Claude Code's advisor tool with each request. The plan brings a pool session the same tool as a standby: it is in each request, but asked to call it, the model found no such tool. While the advisor is off, pool and pool-tcp launches therefore also set `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`, and their requests carry no advisor tool. To add it, run `claude-route advisor on`. New pool and pool-tcp launches then leave out `CLAUDE_CODE_DISABLE_ADVISOR_TOOL`, set `CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL=1` and pass `--settings '{"advisorModel":"opus"}'`. The `--settings` is needed: without it, a pool session gets at most the standby, which its model cannot call. Each request is then about 1,360 tokens larger, and each `advisor()` call has a second model read the conversation on the pool account. In one measured call, Opus read about 38,000 uncached tokens. A launch with its own `--settings` keeps that file, so it gets no advisor model unless its settings name one. `claude-route advisor off` turns it off. `claude-route status` shows the state on its `advisor:` line (§97, §100).
 
-A pool session never fetches Claude Code's feature flags. It reads the copy saved in its config's `.claude.json`, which any other Claude Code process may have written. Some of those flags gate models: with a copy that was not your own login's answer, Claude Code said "Fable requires usage credits" and switched pool sessions to Opus. So before a pool or pool-tcp launch, the shim asks the daemon for the flags Anthropic serves the daemon's identity, `SUBROUTER_IDENTITY_ACCOUNT`, the login that already answers a pool session's account calls. It then writes their values into that config (`$CLAUDE_CONFIG_DIR/.claude.json`, else `~/.claude.json`). It changes only the two saved flag maps and their two stamps, under Claude Code's own config lock, and leaves every other byte of the file as it was. It never makes up a value. If anything fails, it changes nothing, and the launch goes on. Each launch's line in `~/.claude-route/launch.log` says `flags=refreshed N flags`, `flags=fresh` (the shim saved the copy within the hour, so it did not ask), `flags=pending` (the answer was slow, and is saved for the next launch) or `flags=skipped (<why>)`, and `CLAUDE_ROUTE_DRYRUN=1 claude` shows what a launch would do. A launch waits 3 seconds at most for the answer (`CLAUDE_ROUTE_FLAGS_WAIT`), usually under one, and not at all on a fresh copy. `claude-route flags off` stops the refresh. `claude-route status` shows the switch on its `flags:` line. Its `flags now:` line says whether a launch would be served at this moment, and when the copy that pool sessions read was saved. A session that is already running is not refreshed, so restart it (§134, §147).
+A pool session never fetches Claude Code's feature flags. It reads the copy saved in its config's `.claude.json`, which any other Claude Code process may have written. Some of those flags gate models: with a copy that was not your own login's answer, Claude Code said "Fable requires usage credits" and switched pool sessions to Opus. So before a pool or pool-tcp launch, the shim asks the daemon for the flags Anthropic serves the daemon's `identity`, the login that already answers a pool session's account calls. It then writes their values into that config (`$CLAUDE_CONFIG_DIR/.claude.json`, else `~/.claude.json`). It changes only the two saved flag maps and their two stamps, under Claude Code's own config lock, and leaves every other byte of the file as it was. It never makes up a value. If anything fails, it changes nothing, and the launch goes on. Each launch's line in `~/.claude-route/launch.log` says `flags=refreshed N flags`, `flags=fresh` (the shim saved the copy within the hour, so it did not ask), `flags=pending` (the answer was slow, and is saved for the next launch) or `flags=skipped (<why>)`, and `CLAUDE_ROUTE_DRYRUN=1 claude` shows what a launch would do. A launch waits 3 seconds at most for the answer (`CLAUDE_ROUTE_FLAGS_WAIT`), usually under one, and not at all on a fresh copy. `claude-route flags off` stops the refresh. `claude-route status` shows the switch on its `flags:` line. Its `flags now:` line says whether a launch would be served at this moment, and when the copy that pool sessions read was saved. A session that is already running is not refreshed, so restart it (§134, §147).
 
 ### Let one agent start another
 
@@ -446,31 +446,31 @@ A pool session never fetches Claude Code's feature flags. It reads the copy save
 
 ### Keep an account for pinned sessions only
 
-`SUBROUTER_PIN_ONLY_ACCOUNTS` lists account IDs, separated by commas, that the daemon holding them serves only for a session pinned to them by name (`claude <account>`, which sends `X-Subrouter-Account-ID`). Use it for an account that the pool must leave alone, such as one you measure. The owner set it up on 2026-11-23 for a meter test (§98).
+An account with `pinned_only` is served by the daemon that holds it only for a session pinned to them by name (`claude <account>`, which sends `X-Subrouter-Account-ID`). Use it for an account that the pool must leave alone, such as one you measure. The owner set it up on 2026-11-23 for a meter test (§98).
 
-For a listed account, the daemon does these things:
+For such an account, the daemon does these things:
 
 - It places no new session there, by its ranking or by any fallback. It moves no session there when another account is spent, evicted or refused, and it spills, overflows and places no refugee there.
 - It moves a session that is already there without its pin, at that session's next turn.
 - It publishes the verdict `new=NO (pin_only)` (`eligible: false`, `reason: pin_only`), so no peer places a session there either.
 - It claims none of the account's resets automatically (§93), never chooses the account for a reset (§95), and leaves the account out of the pool figures that need and the expiry windows read (§94, §96). The account's own `burn` stays on its row, and the usage history still records it. `sr claude reset` and `sr codex reset` still work.
 - It sends the account no paid Messages probe and no tiny turn to start a Codex week (§90).
-- Its sr auto-switch never makes the account the active Claude profile, which a bare `sr claude` launch would run on with no pin. It still reads the account's usage. `sr claude pick`, which you run by hand, does not read the verdict, so do not run it while the account is listed.
+- Its sr auto-switch never makes the account the active Claude profile, which a bare `sr claude` launch would run on with no pin. It still reads the account's usage. `sr claude pick`, which you run by hand, does not read the verdict, so do not run it for such an account.
 - It serves a pinned session as before. When the account is spent or refused, the pin gets the provider's answer, or §89's, and never moves to another account.
 
 `srq pool` prints the account as `new=NO (pin_only)` with a legend line. Its `pool.json` row carries `"pin_only": true`, with a state note that says the account takes pinned sessions only.
 
-To set it, see [Change the daemon's environment](#change-the-daemons-environment). On the supervised laptop job, add the variable to `env` in `~/.subrouter/worker-config.json`, such as `"SUBROUTER_PIN_ONLY_ACCOUNTS": "test-account"`, then deploy. Set it before you add the account, so that no new session reaches the account in between. An ID that the daemon does not hold yet is harmless. To undo it, remove the variable and deploy.
+To set it, run `sr config set accounts.<account>.pinned_only true`, and it counts with the next worker. Set it before you add the account, so that no new session reaches the account in between. An account that the daemon does not hold yet is harmless. To undo it, `sr config unset accounts.<account>.pinned_only`.
 
-`claude-route` still applies its own checks to a pin. It reads `pin_only` as a refused verdict. So it refuses the launch when the account can bill past its plan, or reports no extra-usage state, unless `CLAUDE_ROUTE_ALLOW_PAID=1` is set. Otherwise it launches with a note. On this build it also refuses a pin to a Claude account on this Mac other than `SUBROUTER_IDENTITY_ACCOUNT` (see [Use claude-route](#use-claude-route)).
+`claude-route` still applies its own checks to a pin. It reads `pin_only` as a refused verdict. So it refuses the launch when the account can bill past its plan, or reports no extra-usage state, unless `CLAUDE_ROUTE_ALLOW_PAID=1` is set. Otherwise it launches with a note. On this build it also refuses a pin to a Claude account on this Mac other than `identity` (see [Use claude-route](#use-claude-route)).
 
 ### Fix 401s after `sr setup`
 
-`sr setup` mints a proxy token in `~/.config/subrouter/cloud.json`, and the daemon then refuses any request without it. The `claude-route` launches send a placeholder, so each one gets `401 unauthorized`. Setup can also write the daemon's address into each client's config file, which takes the route away from `claude-route`. To give it back, quit every Claude Code and Codex session, then:
+On a machine without a `config.json`, `sr setup` begins one with a `token`, and the daemon then refuses any request without it. The `claude-route` launches send a placeholder, so each one gets `401 unauthorized`. Setup can also write the daemon's address into each client's config file, which takes the route away from `claude-route`. To give it back, quit every Claude Code and Codex session, then:
 
 1. Run `claude-route status`. If its `settings:` line reads `route keys in` and names `~/.claude/settings.json`, setup wrote the daemon's TCP address and the token into that file's `env`. Claude Code applies that `env` over the environment `claude-route` sets. Every launch then follows the file, and a route word such as `claude local` refuses with `can't be honoured` and exits 2. Remove `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, and `ANTHROPIC_CUSTOM_HEADERS` from that `env`. Remove all three, because `claude-route` counts each one as a route.
 2. If `~/.codex/config.toml` sets `openai_base_url` or `chatgpt_base_url`, setup pointed Codex at the daemon, and `codex local` still goes there. Remove those two keys and the two `experimental_realtime_*_base_url` keys.
-3. Move `~/.config/subrouter/cloud.json` aside and run `sr daemon restart`. The daemon then has no proxy token, and callers on this Mac need none. A daemon that others reach needs its token in `SUBROUTER_PROXY_TOKEN`, and then every client on this Mac has to send it.
+3. Run `sr config unset token`. From then on callers on this Mac need none.
 
 ### Run Claude Code on a profile the daemon serves
 
@@ -500,19 +500,19 @@ Each run that changes the job continues in a detached process and logs to `~/.su
 
 ### Change the daemon's environment
 
-The daemon reads its settings from its environment. How you change it depends on whether the job runs under the supervisor. To tell which, run `launchctl print gui/$(id -u)/ai.manaflow.subrouter`. A supervised job's arguments start with `subrouter-supervisor supervise`.
+The [settings of a machine](#settings) are in `config.json`. What is left in the environment is where things are, such as `SUBROUTER_STATE_DIR`, and how the log is kept, such as `SUBROUTER_LOG_MAX_MB`. How you change it depends on whether the job runs under the supervisor. To tell which, run `launchctl print gui/$(id -u)/ai.manaflow.subrouter`. A supervised job's arguments start with `subrouter-supervisor supervise`.
 
 - On a plain job, set or remove one variable per deploy:
 
   ```bash
-  PLIST_SET_ENV=SUBROUTER_LOG_LEVEL=debug ops/deploy/macos/deploy-laptop.sh bin/subrouter
-  PLIST_DELETE_ENV=SUBROUTER_LOG_LEVEL ops/deploy/macos/deploy-laptop.sh bin/subrouter
+  PLIST_SET_ENV=SUBROUTER_LOG_MAX_MB=128 ops/deploy/macos/deploy-laptop.sh bin/subrouter
+  PLIST_DELETE_ENV=SUBROUTER_LOG_MAX_MB ops/deploy/macos/deploy-laptop.sh bin/subrouter
   ```
 
 - On a supervised job, add the variable to `env` in `~/.subrouter/worker-config.json`, then deploy. The new worker starts with it, and nothing restarts:
 
   ```json
-  {"args": ["serve", "..."], "env": {"SUBROUTER_LOG_LEVEL": "debug"}}
+  {"args": ["serve", "..."], "env": {"SUBROUTER_LOG_MAX_MB": "128"}}
   ```
 
   Keep `args` as the file has it. A change to the plist itself needs `--restart-supervisor`, which closes the port until the new supervisor's first worker is ready.
@@ -580,7 +580,7 @@ The token is shown once.
 |---|---|
 | `peer` | Spend the pool and read `usage-status` on the public listener. It is for a daemon's peer link. |
 | `membership` | Spend the pool, and nothing else. |
-| `admin` | Admin routes. On the public listener over the tailnet always, and from the internet only with `public_admin` (`SUBROUTER_PUBLIC_ADMIN=1` on a box without `config.json`). |
+| `admin` | Admin routes. On the public listener over the tailnet always, and from the internet only with `public_admin`. |
 
 `subrouter token list` marks a token `RENEW` within 14 days of its expiry.
 
@@ -595,7 +595,7 @@ A box has one record on the laptop, in `config.json`. Turns go there and `sr` co
    ```
 
 2. On the box, mint a `peer` token for turns and an `admin` token for commands, as above. Put each into a file on the laptop. A token never goes on the command line (§121).
-3. On the laptop, add the box. A laptop whose settings stand in the places from before `config.json` runs [`sr config import`](#settings) first:
+3. On the laptop, add the box:
 
    ```bash
    sr box add box --address https://203.0.113.10:31416 --pin <pin> --near 100.64.x.x --token-file ~/box.token --admin-token-file ~/box.admin
@@ -612,14 +612,7 @@ Any peer that has been quiet for 10 seconds must answer `/_subrouter/health` bef
 
 A client pinned to an account (`X-Subrouter-Account`) that this daemon does not have is sent to the peers, each in turn, until one holds it. A pin to a local account never leaves the laptop. When the peer that holds it refuses the connection, the pinned turn is held until it is back (§124).
 
-On a machine without `config.json`, the daemon knows its boxes from these:
-
-- The peers file, for turns: `SUBROUTER_REMOTE_POOLS_FILE`, or, with that unset, `peers.json` in the daemon's state folder. Each entry has `name`, `url`, and `token`, plus `fingerprint` for an `https` URL and an optional `allow` string. `allow` is a comma-separated list of the CIDRs or IPs of the local callers that may spend the peer's accounts. With no `allow`, or with `*`, every caller can spend them. A file that does not parse, is readable by others, or holds an invalid entry arms no peer at all. The daemon reads it again whenever it changes.
-- `servers.json` in the account store, for commands. The daemon reads it when it starts.
-- `SUBROUTER_REMOTE_POOL`, `SUBROUTER_REMOTE_POOL_TOKEN`, `SUBROUTER_REMOTE_POOL_FINGERPRINT`, and `SUBROUTER_REMOTE_POOL_ALLOW` configure a single peer. They are ignored while there is a peers file.
-- `SUBROUTER_PEER_TAILNET` takes `name=IP` pairs for `near`. Without one, the `url` of the box in `servers.json` is it, when that is a Tailscale address. A malformed value logs one warning and leaves every peer on its URL. The activation script's `--peer-tailnet` writes it into the worker config.
-
-`sr config import` puts them all into `config.json`. None of them, and no box of the file, arms without `remote.key`.
+No box of the file arms without `remote.key`.
 
 ### Give a client machine both boxes
 
@@ -643,7 +636,7 @@ A machine with no accounts of its own runs `subrouter relay` and nothing else of
 
 `curl -s 127.0.0.1:31415/_subrouter/health` shows which boxes the relay reaches. To withdraw the token, run `subrouter token revoke build-7` at either box. The other one refuses it within 15 seconds. The machine's agents then get a 503 that names the boxes and says how to give the relay a new token. A box that refuses the token for less than a minute, as while it reads its list again, keeps its chats.
 
-For this each box must have the other as a box over `https` with a pin and `--shares-clients` (`SUBROUTER_SHARED_CLIENTS` on a machine without `config.json`). A client that has no relay, or that reaches only one box, is served as before: that box passes its turns on.
+For this each box must have the other as a box over `https` with a pin and `--shares-clients`. A client that has no relay, or that reaches only one box, is served as before: that box passes its turns on.
 
 ### Move accounts to the box
 
@@ -667,7 +660,7 @@ A Claude login ends some weeks after its browser sign-in, however much it is use
 
 To sign a box's account in again, for example when its status says `re-auth with: sr claude addr <name>`, run that on the laptop. When exactly one box holds a Claude account of that name, the new login moves there as `sr claude move <name> <server>` would, and the laptop keeps no copy. A dead copy on the server counts. With two or more holders it sends nothing and prints the move to each. A server that does not answer within 15 seconds is named and not checked (§109). A login under a new name one character from an existing Claude account, the laptop's or a server's, asks `Did you mean "<existing>"? [Y/n]` before the browser opens, and refuses without a terminal; `--new` says the name is new (§136). A name that differs from a server's account only in letter case asks too, its first line `"<name>" differs only in letter case from "<existing>", a Claude account on server <server>.` A browser login with `--new` (`sr claude addr`, `sr claude login`, `sr claude add --oauth`) under a name a server holds exactly is refused before the browser opens: `--new: server <server> already has a Claude account named "<name>"; nothing was created. The same command without --new signs that account in again there.` With two or more such servers the line names them all and ends at `nothing was created.`
 
-Keep the profile that `SUBROUTER_IDENTITY_ACCOUNT` names on the laptop. `sr claude move` does not check for it, and neither does `sr claude addr`: a login under that name moves to the one server that holds the name. With the socket on, moving it leaves `control_plane_identity` `missing` in `/_subrouter/health`. Every socket session's `/api/*` call then gets 503, and Claude Code withholds WebFetch. `claude-route status` shows which profile that is.
+Keep the profile that `identity` in `config.json` names on the laptop. `sr claude move` does not check for it, and neither does `sr claude addr`: a login under that name moves to the one server that holds the name. With the socket on, moving it leaves `control_plane_identity` `missing` in `/_subrouter/health`. Every socket session's `/api/*` call then gets 503, and Claude Code withholds WebFetch. `claude-route status` shows which profile that is.
 
 `SUBROUTER_CODEX_SERVER=box sr codex add <email>` signs a Codex account in directly on the box. It prints `✓ Added Codex account <email> (<plan>) to server box.`, or `✓ Signed in again as <email> (<plan>): server box has the new login.` for an account the box already holds, and that the new refresh token is stored on the box. The email pins who must sign in.
 
@@ -781,11 +774,10 @@ Each daemon records every claim it makes, by hand or by the Codex failover and b
 
 The daemon that holds an account can claim the account's next saved reset by itself at the moment the account runs out, without moving the work that runs on it (§93), when the claim is worth making (§94.2). It also claims a reset that is about to expire, however much of the account is left (§142, below). Only that daemon decides for the account, never a peer. When an account runs out, it considers a claim at two moments: a real request meets the provider's usage-limit refusal on a meter a saved reset gives back (the week, or for Claude the Fable meter), or a reading says such a meter is at least 99.5% used while the next reset can be claimed now. With no warm session on the account, the pool has to ask for the reset (§157, below). It always takes the provider's next reset, and never one of a kind it does not know. There is no cap on claims and no list of excluded accounts.
 
-`SUBROUTER_AUTO_RESET` sets the mode:
+`claim_resets` in `config.json` sets the mode:
 
-- `shadow`, the default when it is unset: the daemon decides and logs what it would claim, and claims nothing. Nothing waits, and every turn gets exactly what it gets with the mode off.
-- `1` (real): the daemon claims the reset itself, through the same code `sr claude reset` and `sr codex reset` use, and the account's turns wait for it on the same account.
-- `0`: off. Nothing is decided, logged or claimed.
+- `false`, the default (shadow): the daemon decides and logs what it would claim, and claims nothing. Nothing waits, and every turn gets exactly what it would get without the rule.
+- `true` (real): the daemon claims the reset itself, through the same code `sr claude reset` and `sr codex reset` use, and the account's turns wait for it on the same account.
 
 The owner's condition stays on until the owner turns it off. While it is on, an automatic claim happens only when the account has under 1% left on the meter the next reset gives back: the week for a week reset or a Codex credit, the Fable meter for a Fable reset. That is known from the refusal on that meter, or from a reading at most 5 minutes old; an unread or older meter fails it. So a spent Fable meter with a week reset next is claimed only when the week is under 1% too. It has no switch: the daemon is changed when the owner says so.
 
@@ -832,7 +824,7 @@ See it without the log:
 
 What a client sees in real mode. A turn that waits gets nothing at all while the claim runs: no headers and no bytes. To Claude Code it is a slow answer, since it waits up to 600 s for an answer's headers (§58). A turn waits at most 3 minutes from the claim's start for Claude and 1 minute for Codex. When the provider says it used the reset, the turn is answered from the same account as an ordinary answer, and the session stays where it was, unless the usage read right after the claim still shows the meter spent. A usage read that cannot be taken, such as one the usage endpoint refuses with 429, does not stop it (§99); if the turn sent again meets the limit again, it is moved as below, and no second claim is made. When the claim fails, may have landed, or takes longer, or the read after it still shows the meter spent, the turn gets the answer it would get without §93: it is moved to another account, or gets the provider's refusal or the pool's 503. A turn a peer forwarded waits 10 seconds at most, since the peer soon takes a silent box for a dead one (§171.5). A Codex websocket turn, a pinned turn and a turn that has sent output never wait; the claim still runs, and they get today's answer.
 
-To switch to real mode, which is the owner's call: set `SUBROUTER_AUTO_RESET=1` in the daemon's environment and restart it. Only automatic resets spend Codex credits. To go back, unset it (shadow) or set it to `0`, and restart. A claim already sent stays spent. If a claim says `may_have_landed`, check the `1x reset` column in `sr status` before any claim by hand.
+To switch to real mode, which is the owner's call: run `sr config set claim_resets true`, and start a new worker with the command that it prints. Only automatic resets spend Codex credits. To go back, `sr config unset claim_resets`, and a new worker again. A claim already sent stays spent. If a claim says `may_have_landed`, check the `1x reset` column in `sr status` before any claim by hand.
 
 Before a claim at a reading moment, the daemon reads the account live: a Claude week or Codex week that rolled since the reading, so that it no longer reads at least 99.5% used, is not claimed on. At the wall the provider's refusal is the evidence, and nothing more is read. At either moment, just before it sends, the claim judges §103's gate again on the read it goes by and the time then: a roll that came under 24 hours since the decision sends nothing. A week that fell low does not hold a Fable claim (§105). Its reason reads `nothing was sent: §103 holds it on the reading before the claim: ...`, and its verdict `failed`.
 
@@ -844,7 +836,7 @@ A saved reset is worth something only on an account that reaches its limit. So t
 
 An account is chosen when all of these hold:
 
-1. It is this daemon's own, its credential is alive, and it has no owner's reserve (`SUBROUTER_RESERVED_ACCOUNTS`). Its last automatic claim, if any, is settled: an account whose claim was sent, or still runs, and that no reading since shows back is not chosen, since no other claim can follow on it until one does (§96). For Codex the next account is chosen in its place.
+1. It is this daemon's own, its credential is alive, and it has no owner's reserve (`keep`). Its last automatic claim, if any, is settled: an account whose claim was sent, or still runs, and that no reading since shows back is not chosen, since no other claim can follow on it until one does (§96). For Codex the next account is chosen in its place.
 2. Its next reset, the one a claim at its limit spends, is of a kind the daemon knows, and its clock is known. For a Claude account that is the grant Anthropic names next. For a Codex account it is the credit that expires soonest. The meter is the one that reset gives back: the week for a week reset or a Codex credit, the Fable meter for a Fable reset.
 3. The pool needs its saved resets on that meter (`resets needed  yes` in `srq burn`), or the reset is inside its expiry window.
 4. §94's rule would claim at the wall the account is heading for. That wall is when the account would reach its limit if the pool's whole present demand on the meter went to it: what it has left, divided by the pool's pressure times the accounts counted, in weeks. A claim there must add at least a quarter of a week before the roll, or the reset must be in its last chance or its expiry window.
@@ -861,11 +853,10 @@ A short gap in the pool's need (§96). A chosen account that stops qualifying on
 
 The expiry burndown. In the owner's words, "when resets are running out of time, be aggressive". It starts when a reset kind's expiry window opens (see Saved resets above). The window opens before the expiry by 1.5 times the time the pool needs, at its present demand on that meter, to spend what the holders of that kind and date still have left, and never less than 24 hours before. So a pool that spends slowly, or holds many such resets, starts earlier. From then every holder of that kind and date is chosen, whatever the pool's need, the soonest expiry first, then by what a claim adds. For Codex that lifts "one at a time" to as many accounts as the window holds, and for Fable it lifts the cap of one and the week rule of item 6 the same way. A holder that would reach its limit only after its reset expires, even with the pool's whole demand on it, is still chosen, last, and its reason says that it is not likely to reach its limit in time, so only a claim just before the expiry uses its reset (§142).
 
-The modes follow `SUBROUTER_AUTO_RESET`:
+The modes follow `claim_resets`:
 
-- `0` (off): nothing is chosen.
-- `shadow`: the daemon chooses and logs, and publishes `would_choose` on the account's `usage-status` row, beside `normalized`. `normalized` is what it would be without the choice, and nothing ranks on it.
-- `1` (real): the daemon publishes the choice inside `normalized`, as `reset_choice`, where every daemon that ranks the account reads it. A daemon from before §95 ignores it.
+- `false` (shadow): the daemon chooses and logs, and publishes `would_choose` on the account's `usage-status` row, beside `normalized`. `normalized` is what it would be without the choice, and nothing ranks on it.
+- `true` (real): the daemon publishes the choice inside `normalized`, as `reset_choice`, where every daemon that ranks the account reads it. A daemon from before §95 ignores it.
 
 Both carry `{"meter": "week", "order": 1, "why": "..."}`.
 
@@ -899,12 +890,9 @@ grep -h 'reset loading:' ~/Library/Logs/subrouter.err.log* | tail
 - `reset loading: an account is no longer chosen` (Info), or `reset loading: would no longer choose an account` in shadow mode, is logged once when it stops, with the meter and order it had and the `reason` it stopped, such as `it holds no saved reset` after its reset was claimed. A reason that ends `it keeps its place until <time>, should the need return` is a gap in the pool's need, and one that starts `its automatic claim started at <time> is not settled` is a claim that was sent and that no reading has shown back yet.
 - Nothing is logged while a choice stays, even when its order changes.
 
-The pool these choices and §94's decisions read. Each daemon reads its peers' usage when a routing decision, `burn.json` or the board needs it. The background pass, every 10 seconds, also reads a peer again when its last usage body is more than 5 minutes old, through the same read. So a daemon that routes nothing still counts every peer that answers, where before it judged need, value and the expiry windows on its own accounts alone once no peer had been read for 15 minutes. A turn at the wall and a read of `usage-status` never read a peer, so two daemons cannot set off each other's reads. With automatic resets off, no pass reads anything.
+The pool these choices and §94's decisions read. Each daemon reads its peers' usage when a routing decision, `burn.json` or the board needs it. The background pass, every 10 seconds, also reads a peer again when its last usage body is more than 5 minutes old, through the same read. So a daemon that routes nothing still counts every peer that answers, where before it judged need, value and the expiry windows on its own accounts alone once no peer had been read for 15 minutes. A turn at the wall and a read of `usage-status` never read a peer, so two daemons cannot set off each other's reads.
 
-To go back, restart the daemon with one of these:
-
-- `SUBROUTER_AUTO_RESET=shadow`, or unset (the default): this daemon's own choices rank nowhere, and it still honours a peer's real-mode choice.
-- `SUBROUTER_AUTO_RESET=0`: automatic resets are off, so this daemon claims and chooses nothing and no pass reads a peer. It still honours a peer's real-mode choice.
+To go back, `sr config unset claim_resets` and a new worker: this daemon's own choices then rank nowhere, and it still honours a peer's real-mode choice.
 
 A session that went to a chosen account stays there, as every warm session does.
 
@@ -923,7 +911,7 @@ A session that went to a chosen account stays there, as every warm session does.
 
 **After `sr setup`, launches get `401 unauthorized`, or `claude local` refuses with `can't be honoured`.** See [Fix 401s after `sr setup`](#fix-401s-after-sr-setup).
 
-**A socket session lacks WebFetch, or `/api/*` calls get 503.** In socket mode, Claude Code's account calls need `SUBROUTER_IDENTITY_ACCOUNT`. Check `control_plane_identity` in `/_subrouter/health`. Its `state` must be `pinned`.
+**A socket session lacks WebFetch, or `/api/*` calls get 503.** In socket mode, Claude Code's account calls need `identity`. Check `control_plane_identity` in `/_subrouter/health`. Its `state` must be `pinned`.
 
 **A pinned launch, `claude <account>`, is refused before it starts.** On this build, a pin to a Claude account on this Mac must name the identity account. `claude-route status` shows which account that is.
 
@@ -1008,11 +996,11 @@ All are on `127.0.0.1:31415`, where they answer loopback with no token, and on `
 
 ### Settings
 
-A machine has its settings in one file, `config.json` in the state folder (mode 0600), or in the places from before: the environment and flags of the service, `worker-config.json`, `cloud.json`, `admission.json`, the peers file and `servers.json`. The file wins as a whole. Once it is there, nothing in the other places counts, and the daemon names each of them that says something else, in its log and under `sr status`.
+A machine has its settings in one file, `config.json` in the state folder (mode 0600). A machine without one runs with the default of each.
 
-A machine from before gets its file from `sr config import`. That shows each setting, the place that it comes from, what changes with it, and what is in the way, and writes nothing. `sr config import --write` has the running daemon write the file from what it runs with. It leaves the old places as they are, and the file counts with the next worker. To go back, run the build from before: it does not know the file and finds everything where it was, without what was changed in the file since then. On this build, move `config.json` and its good copy `config.last-good.json` away, both, and start a new worker.
+Until December 2026 the settings stood in the environment and flags of the service, `worker-config.json`, `cloud.json`, `admission.json`, a peers file and `servers.json`. Nothing there is read any more. The daemon names in its log what still says something, and on a machine without `config.json` it does not start then, nor does `sr` begin the file: `sr config import --write` of the build before this one moves the settings. It leaves the old places as they are, so going back needs nothing but that build.
 
-`sr config` shows every setting, its value, and where it comes from. `sr config set <key> <value>` and `sr config unset <key>` change the file, and `sr box` its boxes. On a machine whose settings stand in the places from before, `sr config set` writes nothing: a first file with one key in it would switch off all the others. Run `sr config import` there.
+`sr config` shows every setting, its value, and where it comes from. `sr config set <key> <value>` and `sr config unset <key>` change the file, and `sr box` its boxes. A setting whose key has an account in it is written `accounts.<name>.keep`.
 
 | Key | Default | Effect |
 |---|---|---|
@@ -1033,30 +1021,12 @@ Boxes and turns count within two seconds, the rest with the next worker: a deplo
 
 A new `token` is taken at once. Each one before it stays good on this machine until the next worker starts, and then the agents that run with it are refused. So to end a token that leaked, ask for a new worker with the command that `sr config set token` prints. Without a `token` in the file, a misspelt key included, every program on this machine gets turns at once with none.
 
-To cut a box off, take its entry out of the file (`sr box remove <name>`) or blank its `token`. Nothing goes there from then on. A slip in its entry, such as a wrong pin, cuts nothing until the daemon starts again.
+To cut a box off, take its entry out of the file (`sr box remove <name>`) or blank its `token`. Nothing goes there from then on, and with a blank `token` `sr config set` and `sr box` write nothing until it has one again. A slip in its entry, such as a wrong pin, cuts nothing until the daemon starts again.
 
 An unknown key or a bad value is named, and its default counts. `sr config set` and `sr box` then write nothing until it is corrected, since they would drop it. Behind another program that writes the file they wait ten seconds and say so. While the file cannot be read at all, or is gone, the running daemon goes on with what it read last, and a new worker starts on the last good copy (`config.last-good.json`). A change while it is gone begins with that copy, so to begin anew remove both. `sr status`, `sr doctor` and `settings` in the health body say so. Without a copy, a file that cannot be read stops the start. Until the supervisor reads the file itself, an address that the service opens is served beside the file's, and it opens the Claude socket that its own environment names.
 
-The shared tokens of the environment (`SUBROUTER_PROXY_TOKEN`, `SUBROUTER_ADMIN_TOKEN`, `SUBROUTER_ACCOUNT_IMPORT_TOKEN`) open nothing beside the file. Each caller has a named token of its own (`subrouter token mint`).
+Each caller from another machine has a named token of its own (`subrouter token mint`). There is no shared one.
 
-On a machine without the file, the daemon reads these from its environment when it starts.
-
-| Variable | Default | Effect |
-|---|---|---|
-| `SUBROUTER_CLAUDE_SOCKET` | unset | Serves Claude Code on this Unix socket (§30). |
-| `SUBROUTER_IDENTITY_ACCOUNT` | unset | The Claude account that answers Claude Code's account calls. Required in socket mode. |
-| `SUBROUTER_LOG_LEVEL` | info | `debug` adds the lines for turns kept on their account. |
-| `SUBROUTER_RESERVED_ACCOUNTS` | unset | Comma-separated account IDs, each optionally `id=fraction`. The router holds back that share of each one's week (default 0.05), so you keep a way in, and releases it in the last 24 hours before the roll (§60). |
-| `SUBROUTER_PIN_ONLY_ACCOUNTS` | unset | Comma-separated IDs of this daemon's accounts that take pinned sessions only: no new session, failover or refugee from the pool, here or from a peer (verdict `pin_only`), no automatic reset, and no part of the pool's figures ([Keep an account for pinned sessions only](#keep-an-account-for-pinned-sessions-only), §98). On the supervised laptop job it goes in `env` in `~/.subrouter/worker-config.json`. Unset or empty lists none. |
-| `SUBROUTER_REMOTE_POOLS_FILE` | unset | The peers file. Unset, `peers.json` in the state folder when it exists (§121). |
-| `SUBROUTER_REMOTE_POOL` and its `_TOKEN`, `_FINGERPRINT`, `_ALLOW` | unset | A single peer. |
-| `SUBROUTER_PEER_TAILNET` | unset | `name=IP` pairs to dial over Tailscale first (§68). |
-| `SUBROUTER_SHARED_CLIENTS` | unset | Peers, by name and separated by commas, whose client machines' tokens (`membership`) are good here too. Set it on both boxes (§153). |
-| `GOMEMLIMIT` | none | Go's own limit for the process, such as `1200MiB`. Turns that wait for an answer may keep a third of it in request bodies, or 1 GiB without it. Past that a turn gets a 503 with `X-Subrouter-Reason: request_memory_full` and `Retry-After: 5`. `request_bodies` in the health body says how much is kept. |
-| `SUBROUTER_SELF_START_WEEK` | on | `0` stops the daemon from sending one tiny turn itself on its own account whose weekly window has not started (§90). A value it does not recognize stops the daemon. |
-| `SUBROUTER_AUTO_RESET` | `shadow` | Automatic resets (§93, [Automatic resets](#automatic-resets)): `shadow` logs what the daemon would claim and claims nothing, `0` is off, `1` claims in place (§93.2). Only `shadow`, `0` or `1`; any other value stops the daemon. |
-| `SUBROUTER_PUBLIC_ADMIN` | off | On a box, `1` serves admin routes on the public listener to named admin tokens. |
-
-Most of these log an unreadable value and start with the default. `SUBROUTER_SELF_START_WEEK` accepts only `1` or `0`, or `true` or `false`, `yes` or `no`, `on` or `off`, and `SUBROUTER_AUTO_RESET` only `shadow`, `0` or `1`: any other value stops the daemon from starting. A setting that this version no longer reads is named in the log at the start, and changes nothing.
+Turns that wait for an answer may keep a third of `memory` in request bodies, or 1 GiB without it. Past that a turn gets a 503 with `X-Subrouter-Reason: request_memory_full` and `Retry-After: 5`. `request_bodies` in the health body says how much is kept.
 
 The deploy scripts read `SUBROUTER_LABEL`, `SUBROUTER_PLIST`, `SUBROUTER_ADDR` (as `host:port`), and `SUBROUTER_CONTROL_SOCKET` to find the job, and default to the LaunchAgent above.

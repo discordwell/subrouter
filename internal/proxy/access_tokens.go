@@ -29,12 +29,12 @@ import (
 //	static admin        yes             yes             no             no
 //	named membership    yes             no              yes            no (403)
 //	named peer          yes             no              yes            usage-status only
-//	named admin         yes             yes             no             no (yes with --public-admin)
+//	named admin         yes             yes             no             no (yes with public_admin)
 //
 // A named admin token is the static admin token with a name: admin on the
 // private listener and no credential at all on the public one, where the more
 // powerful secret must never travel (publicSurfaceServer, the box deploy) --
-// unless serve runs with --public-admin, where it is the ONLY admin credential
+// unless serve runs with public_admin, where it is the ONLY admin credential
 // the public listener takes, and still never a spend credential there. The
 // peer role (§43.1) is what the laptop's peer link needs: spend, and read the
 // usage-status it ranks the box on (§31) on the public listener. Both are in
@@ -114,7 +114,7 @@ func (s Server) namedToken(presented string) accesstoken.Result {
 
 // namedAdminToken is an active admin-role named token, where one is taken
 // (takesNamedAdmin): on the private listener, and on the public one over the
-// tailnet, or from the internet only with --public-admin (PATCHES §43.1).
+// tailnet, or from the internet only with public_admin (PATCHES §43.1).
 func (s Server) namedAdminToken(r *http.Request) (accesstoken.Token, bool) {
 	if s.AccessTokens == nil || !s.takesNamedAdmin(r) {
 		return accesstoken.Token{}, false
@@ -170,7 +170,7 @@ func (s Server) logAdminCredentialUse(r *http.Request) {
 	if token, ok := s.namedAdminToken(r); ok {
 		attrs := []any{"caller", token.Name, "method", r.Method, "path", r.URL.Path, "remote_addr", clientRemoteIP(r)}
 		if s.publicSurface {
-			// Only --public-admin gets a named admin token this far on the
+			// Only public_admin gets a named admin token this far on the
 			// public listener (PATCHES §43.1). Every such call is logged, and
 			// says where it came in.
 			attrs = append(attrs, "listener", "public")
@@ -226,7 +226,7 @@ func (s Server) proxyCaller(r *http.Request) (requestCaller, bool) {
 		// An admin-role token is refused on the public listener as the static
 		// admin token is (publicSurfaceServer blanks that one): the secret
 		// that is admin privately never becomes usable across the public wire.
-		// --public-admin does not change that here (PATCHES §43.1): it opens
+		// public_admin does not change that here (PATCHES §43.1): it opens
 		// the ADMIN routes to a named admin token, through publicAdminGranted
 		// with its browser checks and its per-call log. This gate also admits
 		// the public roster handlers, and spend is what a peer or membership

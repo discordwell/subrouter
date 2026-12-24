@@ -15,7 +15,9 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
+	"github.com/discordwell/subrouter/internal/storepath"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -105,8 +107,8 @@ func TestServeStartsAnUnstartedCodexWeekByItself(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 
+	putFile(t, config.PathIn(storepath.StateDir()), `{"listen":"127.0.0.1:0","start_codex_weeks":true}`)
 	args, err := json.Marshal([]string{
-		"--addr", "127.0.0.1:0",
 		"--codex-upstream", upstream.URL + "/backend-api/codex",
 		// The startup snapshot stands for an hour; no sweep runs in that time.
 		"--sr-switch-interval", "1h",

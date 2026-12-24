@@ -57,11 +57,7 @@ func (w *worker) startPublicListener() error {
 	if err != nil {
 		return fmt.Errorf("public listener: %w", err)
 	}
-	publicListenAddr := strings.TrimSpace(*w.publicAddr)
-	if publicListenAddr == "" && inherited != nil {
-		publicListenAddr = w.openedBefore.public
-	}
-	if publicListenAddr != "" {
+	if publicListenAddr := *w.publicAddr; publicListenAddr != "" {
 		// The public listener needs its OWN refusal: the guards of the private one key on
 		// --addr and never see this second listener at all.
 		if err := publicListenerRefusal(publicListenAddr, w.anyToken()); err != nil {
@@ -95,7 +91,7 @@ func (w *worker) startPublicListener() error {
 		if inherited != nil {
 			go sayWhyItStopped(serve, inherited, "public", publicListenAddr)
 		}
-		if inherited == nil || publicListenAddr != w.openedBefore.public {
+		if inherited == nil || publicListenAddr != w.opened.public {
 			own, err := openShared(publicListenAddr)
 			switch {
 			case err == nil:
@@ -148,8 +144,8 @@ func openShared(address string) (net.Listener, error) {
 // that was served before.
 func (w *worker) startNewAddress(server *http.Server, guard listenerGuard) {
 	inherited := w.supervised || strings.TrimSpace(os.Getenv("LISTEN_FDS")) != ""
-	before, listen := w.openedBefore.listen, w.settings.Listen
-	if !w.fromFile || !inherited || listen == before {
+	before, listen := w.opened.listen, w.settings.Listen
+	if !inherited || listen == before {
 		return
 	}
 	cannot := func(why error) {

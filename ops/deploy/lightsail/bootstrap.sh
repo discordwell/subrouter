@@ -19,10 +19,10 @@
 # script, then runs it:
 #   push-box.sh bootstrap <linux-binary> --host <ssh-target>
 #
-# Idempotent: re-running upgrades the binary and re-renders the unit. Existing
-# admin / account-import / proxy tokens are preserved (install-systemd keeps them
-# when the flags are omitted), so a re-run does NOT invalidate configured
-# clients. That preservation is the whole reason a re-run is safe -- see step 3.
+# Idempotent: re-running upgrades the binary and re-renders the unit. Tokens that
+# were minted stay as they are, so a re-run does NOT invalidate configured
+# clients. A box whose settings stand where they stood until December 2026 is
+# refused before anything changes: `sr config import --write` moves them first.
 # One exception: it refuses to upgrade an installed pre-isolation build to a
 # post-isolation one (see the guard below); use deploy-box.sh ATTEST_FIRST=1.
 #
@@ -43,14 +43,13 @@ PORT="${SUBROUTER_PORT:-31415}"
 PUBLIC_PORT="${SUBROUTER_PUBLIC_PORT:-}"
 BOX_NAME="${SUBROUTER_BOX_NAME:-box}"
 # Test hook: prefixes the fixed paths this script touches. Empty in real use.
-# install-systemd writes $DEFAULTS itself, and the harness's fake binary honours
+# install-systemd writes its own files, and the harness's fake binary honours
 # the same prefix.
 R="${BOOTSTRAP_TEST_ROOT:-}"
 INSTALLED="$R/usr/local/bin/subrouter"
 SR="$R/usr/local/bin/sr"
-STATE_TOKENS="$R/etc/subrouter-bootstrap-tokens"
-DEFAULTS="$R/etc/default/subrouter"
-SESSIONS="$R/var/lib/subrouter/sessions.json"
+STATE_DIR="$R/var/lib/subrouter"
+SESSIONS="$STATE_DIR/sessions.json"
 LOCK="$R/run/lock/subrouter-deploy.lock"
 
 die() { printf 'bootstrap: %s\n' "$*" >&2; exit 1; }
@@ -58,12 +57,16 @@ say() { printf '\n== %s\n' "$*"; }
 
 [ "$(id -u)" -eq 0 ] || die "must run as root (install-systemd requires it); use sudo"
 [ -f "$BINARY" ]     || die "binary not found at $BINARY"
-# A Tailscale host name, a peers-file name and a SUBROUTER_PEER_TAILNET key at
-# once, so it is held to the narrowest of the three.
+# A Tailscale host name and the name of a box in config.json at once, so it is
+# held to the narrower of the two.
 case "$BOX_NAME" in
   ""|-*|*-|*[!a-z0-9-]*) die "SUBROUTER_BOX_NAME must be lower-case letters, digits and hyphens, and must not start or end with a hyphen; got '$BOX_NAME'. Nothing was changed." ;;
 esac
 [ "${#BOX_NAME}" -le 63 ] || die "SUBROUTER_BOX_NAME is longer than 63 characters. Nothing was changed."
+case "$PUBLIC_PORT" in
+  off|none|0) PUBLIC_PORT=off ;;
+  *[!0-9]*) die "SUBROUTER_PUBLIC_PORT must be a port number, or 'off'; got '$PUBLIC_PORT'. Nothing was changed." ;;
+esac
 
 # Refuse to carry an existing box across the Codex credential-isolation
 # boundary. A post-isolation build refuses every stored Codex record that a
@@ -132,126 +135,69 @@ if ! LC_ALL=C grep -aq "refusing to bind" "$STAGE"; then
        upstream. Build it from this fork (GOOS=linux go build ./cmd/subrouter)
        and retry. Nothing was installed."
 fi
+# It refuses a box whose settings it would not read, before it takes the place
+# of the build that reads them.
+if ! REFUSED="$("$STAGE" install-systemd --dry-run 2>&1 >/dev/null)"; then
+  rm -f "$STAGE"
+  die "$REFUSED
+       Nothing was installed."
+fi
 mv -f "$STAGE" "$INSTALLED"
 # argv[0] selects the CLI surface (main.go: filepath.Base(os.Args[0])), so the
 # `sr` name is not cosmetic -- install-systemd is only reachable through it.
 ln -sf "$INSTALLED" "$SR"
 
-say "3/7 tokens"
-# THREE tokens, and the proxy token is deliberately NOT equal to the admin one.
-#
-# It used to be, with the reasoning that a client sends one bearer for both
-# surfaces so the two had to match. That stopped being true when the admin token
-# became a strict superset (localProxyAuthorized accepts it), and it is now
-# actively wrong: the proxy token is the credential presented on the PUBLIC
-# listener, so making them equal publishes the admin secret to anyone entitled
-# to read stats. Admin is private-only and never valid on the public surface.
-#
-# A single-bearer client configured with the ADMIN token still works for both,
-# which is what makes splitting them safe to do on an existing box.
-if [ -f "$STATE_TOKENS" ]; then
-  printf '    reusing existing tokens from %s\n' "$STATE_TOKENS"
-  # shellcheck disable=SC1090
-  . "$STATE_TOKENS"
-fi
+say "3/7 the service's user, its folder and the tokens"
+# Tokens before the address: the daemon refuses an address that other machines
+# reach while no token is good on it (2026-08-13: a tailnet bind without one
+# served every pooled subscription to any host the ACLs admit).
+"$SR" install-systemd --start=false
 
-# The env file is the SECOND source, ahead of minting a fresh secret.
-#
-# Whatever is live there is what configured clients are actually holding, and
-# this state file is not the only way a box gets configured -- one set up by
-# hand, or whose state file was lost, has no record here at all. Minting in that
-# case does not fail loudly: it rotates a working credential, install-systemd
-# writes the new value, and every laptop and peer is locked out at once. The
-# symptom is "the box stopped accepting me", which points at the client.
-adopt_live() { # variable name, env-file key
-  local current="${!1:-}"
-  [ -n "$current" ] && return 0
-  [ -f "$DEFAULTS" ] || return 0
-  local live
-  live="$(sed -n "s/^$2=\"\{0,1\}\([^\"]*\)\"\{0,1\}$/\1/p" "$DEFAULTS" | head -1)"
-  [ -n "$live" ] || return 0
-  printf -v "$1" '%s' "$live"
-  printf '    adopted the live %s from %s\n' "$2" "$DEFAULTS"
+on_box() { SUBROUTER_STATE_DIR="$STATE_DIR" "$@"; }
+# The laptop gets two tokens of its own, which can be revoked without touching
+# anybody else's. A token is shown once, so a re-run shows none.
+mint() { # name role
+  local token
+  token="$(on_box "$INSTALLED" token mint "$1" --role "$2" --sessions "$SESSIONS" 2>/dev/null | grep -o 'srk_[^ ]*' | sed -n 1p)" || token=""
+  printf '%s' "${token:-shown when it was minted. For a new one: subrouter token revoke $1 --sessions $SESSIONS, then token mint $1 --role $2 with the same --sessions}"
 }
-adopt_live ADMIN_TOKEN  SUBROUTER_ADMIN_TOKEN
-adopt_live IMPORT_TOKEN SUBROUTER_ACCOUNT_IMPORT_TOKEN
-ADMIN_TOKEN="${ADMIN_TOKEN:-$(openssl rand -hex 32)}"
-IMPORT_TOKEN="${IMPORT_TOKEN:-$(openssl rand -hex 32)}"
+# A run that ends before it has shown them takes back those that it made, so
+# that the next one makes new ones and shows them.
+UNSHOWN=""
+take_back() {
+  local name
+  for name in $UNSHOWN; do on_box "$INSTALLED" token revoke "$name" --sessions "$SESSIONS" >/dev/null 2>&1 || true; done
+}
+trap take_back EXIT
+TURNS_TOKEN="$(mint laptop peer)"
+case "$TURNS_TOKEN" in srk_*) UNSHOWN=laptop ;; esac
+COMMANDS_TOKEN="$(mint laptop-commands admin)"
+case "$COMMANDS_TOKEN" in srk_*) UNSHOWN="$UNSHOWN laptop-commands" ;; esac
 
-# The proxy token adopts the same way, with one extra condition: a live value
-# EQUAL to the admin token is the legacy state this script used to create, and
-# adopting it would carry that mistake forward. Mint a separate one instead.
-if [ -z "${PROXY_TOKEN:-}" ] && [ -f "$DEFAULTS" ]; then
-  LIVE_PROXY="$(sed -n 's/^SUBROUTER_PROXY_TOKEN="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$DEFAULTS" | head -1)"
-  if [ -n "$LIVE_PROXY" ] && [ "$LIVE_PROXY" != "$ADMIN_TOKEN" ]; then
-    PROXY_TOKEN="$LIVE_PROXY"
-    printf '    adopted the live SUBROUTER_PROXY_TOKEN from %s\n' "$DEFAULTS"
-  fi
-fi
-PROXY_TOKEN="${PROXY_TOKEN:-$(openssl rand -hex 32)}"
-
-if [ "$PROXY_TOKEN" = "$ADMIN_TOKEN" ]; then
-  die "the proxy and admin tokens are identical. The proxy token is presented on
-       the PUBLIC listener; making it equal to admin hands full control of the box
-       to anyone who can read stats. Delete SUBROUTER_PROXY_TOKEN from $DEFAULTS
-       and re-run to mint a separate one."
-fi
-
-umask 077
-cat >"$STATE_TOKENS" <<EOF
-ADMIN_TOKEN=$ADMIN_TOKEN
-IMPORT_TOKEN=$IMPORT_TOKEN
-PROXY_TOKEN=$PROXY_TOKEN
-EOF
-chmod 0600 "$STATE_TOKENS"
-printf '    admin=%s… import=%s… proxy=%s…  (%s, mode 0600)\n' \
-  "${ADMIN_TOKEN:0:8}" "${IMPORT_TOKEN:0:8}" "${PROXY_TOKEN:0:8}" "$STATE_TOKENS"
-
-say "4/7 install systemd unit bound to $TSIP:$PORT"
+say "4/7 config.json, and the systemd unit bound to $TSIP:$PORT"
 # The public listener, if one is wanted. Bound to 0.0.0.0 because that is the
 # entire point -- it is reached from off-tailnet. The PRIVATE address stays
-# $TSIP and step 7 asserts it.
+# $TSIP and step 6 asserts it. An unset SUBROUTER_PUBLIC_PORT leaves whatever is
+# configured alone.
 #
-# Passed through --extra-args, which install-systemd otherwise PRESERVES when
-# omitted; so leaving SUBROUTER_PUBLIC_PORT unset keeps whatever is configured
-# rather than silently tearing it down on an unrelated binary upgrade.
-EXTRA_ARGS_FLAG=()
+# On a box from before config.json the unit's arguments name the address too, and
+# its supervisor opens what stands there, whatever the file says.
+public_port() { sed -n 's/.*"public_listen": *"[^"]*:\([0-9]\{1,\}\)".*/\1/p' "$STATE_DIR/config.json" | head -1; }
+EXTRA="$(sed -n 's/^SUBROUTER_EXTRA_ARGS=//p' "$R/etc/default/subrouter" 2>/dev/null | head -1)" || EXTRA=""
+EXTRA="${EXTRA#\"}"; EXTRA="${EXTRA%\"}"
+BEFORE="$(public_port) $(printf '%s\n' "$EXTRA" | sed -nE 's/.*--?public-addr[= ][^ ]*:([0-9]+).*/\1/p')"
+UNIT=(--addr "$TSIP:$PORT")
 case "$PUBLIC_PORT" in
-  "")        printf '    public listener: leaving existing configuration untouched\n' ;;
-  off|none|0) EXTRA_ARGS_FLAG=(--extra-args "")
-             printf '    public listener: REMOVING (SUBROUTER_PUBLIC_PORT=%s)\n' "$PUBLIC_PORT" ;;
-  *[!0-9]*)  die "SUBROUTER_PUBLIC_PORT must be a port number, or 'off'; got '$PUBLIC_PORT'" ;;
-  *)         EXTRA_ARGS_FLAG=(--extra-args "--public-addr 0.0.0.0:$PUBLIC_PORT")
-             printf '    public listener: 0.0.0.0:%s (API only; admin stays on %s unless SUBROUTER_PUBLIC_ADMIN=1)\n' "$PUBLIC_PORT" "$TSIP" ;;
+  "")  printf '    public listener: leaving existing configuration untouched\n' ;;
+  off) on_box "$SR" config unset public_listen >/dev/null
+       UNIT+=(--extra-args "$(printf '%s\n' "$EXTRA" | sed -E 's/(^| )--?public-addr[= ][^ ]+//')")
+       printf '    public listener: REMOVING\n' ;;
+  *)   on_box "$SR" config set public_listen "0.0.0.0:$PUBLIC_PORT" >/dev/null
+       UNIT+=(--extra-args "$(printf '%s\n' "$EXTRA" | sed -E "s/(--?public-addr[= ])[^ ]+/\\10.0.0.0:$PUBLIC_PORT/")")
+       printf '    public listener: 0.0.0.0:%s (API only; admin stays on %s until `sr config set public_admin true`)\n' "$PUBLIC_PORT" "$TSIP" ;;
 esac
-
-# Tokens go over stdin so they never appear in ps output. Order is fixed by
-# install-systemd: admin, import, proxy.
-#
-# The proxy token matters more than it looks. Without it the daemon REFUSES TO
-# START on a non-loopback bind -- the guard added 2026-08-13, after a tokenless
-# tailnet bind served /v1/messages, and every pooled subscription behind it, to
-# any host the ACLs admit. That failure surfaces at step 6 as "health never came
-# up", which reads like a broken build rather than a missing setting; this script
-# hit exactly that.
-printf '%s\n%s\n%s\n' "$ADMIN_TOKEN" "$IMPORT_TOKEN" "$PROXY_TOKEN" \
-  | "$SR" install-systemd \
-      --addr "$TSIP:$PORT" \
-      --admin-token-stdin \
-      --account-import-token-stdin \
-      --proxy-token-stdin \
-      "${EXTRA_ARGS_FLAG[@]}"
-
-# Older binaries have no --proxy-token-stdin and drop the key on every render,
-# so verify rather than assume. Checked with grep -c on a file this script owns:
-# a silent 0 here is the difference between a running daemon and one that
-# refuses to bind.
-PROXY_LINES="$(grep -c '^SUBROUTER_PROXY_TOKEN=' "$DEFAULTS" || true)"
-if [ "$PROXY_LINES" != "1" ]; then
-  die "expected exactly 1 SUBROUTER_PROXY_TOKEN line in $DEFAULTS, found $PROXY_LINES.
-       An older subrouter binary without --proxy-token-stdin will drop it; rebuild
-       from a commit that carries the flag."
-fi
+# Writes listen to config.json too, and starts the service.
+"$SR" install-systemd "${UNIT[@]}"
 
 # Ubuntu's own updates run needrestart, which restarts each service that still
 # runs a file that was replaced, as the supervisor does after a deploy (PATCHES
@@ -314,25 +260,32 @@ printf '    confirmed: admin port %s is bound to %s only\n' "$PORT" "$TSIP"
 
 # What IS allowed to be wildcard-bound is the public API port, and only that one.
 #
-# The effective port is read back from the rendered env file rather than from
+# The effective port is read back from config.json rather than from
 # $PUBLIC_PORT, because the three input cases (set / off / unset-and-preserved)
 # do not all name it: a re-run that preserves an existing listener still has to
 # print its pin, and inferring "no listener" from an unset variable would skip
 # exactly that case.
 PUBLIC_URL=""
 FINGERPRINT=""
+listens_on() { ss -ltn 2>/dev/null | awk '{print $4}' | grep ":$1\$" >/dev/null; }
 # [^ ]* rather than [^:]*, so the port is the digits after the LAST colon: an
-# IPv6 bind such as `--public-addr [::]:31416` has colons inside the address, and
+# IPv6 bind such as `[::]:31416` has colons inside the address, and
 # a pattern that stops at the first one yields NOTHING -- which this script would
 # then read as "no public listener" while one is running, skipping both the bind
 # check and the pin.
-EFFECTIVE_PUBLIC_PORT="$(sed -n 's/.*--public-addr[ =][^ ]*:\([0-9]\{1,\}\).*/\1/p' "$DEFAULTS" | head -1)"
+EFFECTIVE_PUBLIC_PORT="$(public_port)"
+# The port says whether it is closed, and not the file or the unit.
+for old in ${PUBLIC_PORT:+$BEFORE}; do
+  if [ "$old" != "$EFFECTIVE_PUBLIC_PORT" ] && listens_on "$old"; then
+    die "port $old was the public listener's and is still open. Close it in the firewall, then look who holds it: ss -ltnp"
+  fi
+done
 if [ -n "$EFFECTIVE_PUBLIC_PORT" ]; then
   # Same field-suffix match, for the same reason: any address is acceptable here,
   # so this only asks whether SOMETHING is listening on the port.
   # grep reads to EOF: under pipefail, `| grep -q` can report a match as a
   # failure when awk is still writing (SIGPIPE).
-  if ! ss -ltn 2>/dev/null | awk '{print $4}' | grep ":$EFFECTIVE_PUBLIC_PORT\$" >/dev/null; then
+  if ! listens_on "$EFFECTIVE_PUBLIC_PORT"; then
     die "public listener is configured on $EFFECTIVE_PUBLIC_PORT but nothing is bound there;
          check: journalctl -u subrouter -n 50"
   fi
@@ -360,20 +313,14 @@ cat <<EOF
 
 == done
 
-Server:  http://$TSIP:$PORT
+Server:          http://$TSIP:$PORT
+Turns token:     $TURNS_TOKEN
+Commands token:  $COMMANDS_TOKEN
 EOF
+UNSHOWN=""
 
 if [ -n "$FINGERPRINT" ]; then
-# The laptop gets two tokens of its own, which can be revoked without touching
-# anybody else's. A token is shown once, so a re-run shows none.
-mint() { # name role
-  local token
-  token="$("$INSTALLED" token mint "$1" --role "$2" --sessions "$SESSIONS" 2>/dev/null | grep -o 'srk_[^ ]*' | sed -n 1p)" || token=""
-  printf '%s' "${token:-shown when it was minted. For a new one: subrouter token revoke $1 --sessions $SESSIONS, then token mint $1 --role $2 with the same --sessions}"
-}
 cat <<EOF
-Turns token:     $(mint laptop peer)
-Commands token:  $(mint laptop-commands admin)
 
 == the laptop
 
@@ -418,6 +365,10 @@ EOF
 fi
 
 cat <<EOF
+
+Two things a new box does only when it is told to, each on the box:
+  sr config set start_codex_weeks true   start a Codex week that has not begun
+  sr config set claim_resets true        claim a saved reset when the pool is short
 
 A new box's pool is empty. Read ops/deploy/lightsail/README.md before moving
 an account to it: a move is a cutover, not a copy, and doing it wrong costs an

@@ -106,19 +106,20 @@ func TestTheLastGoodCopyCountsWhileTheFileCannotBeUsed(t *testing.T) {
 	if err := KeepGood(dir); err != nil {
 		t.Fatal(err)
 	}
-	for name, spoil := range map[string]func() error{
+	spoils := map[string]func() error{
 		"torn": func() error { return os.WriteFile(PathIn(dir), []byte(`{"turns":`), 0o600) },
 		"open to others": func() error {
 			return errorsOf(os.WriteFile(PathIn(dir), []byte(`{"turns":3}`), 0o600), os.Chmod(PathIn(dir), 0o644))
 		},
-		"gone":              func() error { return os.RemoveAll(PathIn(dir)) },
-		"a folder":          func() error { return errorsOf(os.RemoveAll(PathIn(dir)), os.Mkdir(PathIn(dir), 0o700)) },
-		"a link to nowhere": func() error { return errorsOf(os.RemoveAll(PathIn(dir)), os.Symlink("nowhere", PathIn(dir))) },
+		"gone":              func() error { return nil },
+		"a folder":          func() error { return os.Mkdir(PathIn(dir), 0o700) },
+		"a link to nowhere": func() error { return os.Symlink("nowhere", PathIn(dir)) },
 		"with a token of 17": func() error {
-			return errorsOf(os.RemoveAll(PathIn(dir)), os.WriteFile(PathIn(dir), []byte(`{"token":17}`), 0o600))
+			return os.WriteFile(PathIn(dir), []byte(`{"token":17}`), 0o600)
 		},
-	} {
-		if err := spoil(); err != nil {
+	}
+	for name, spoil := range spoils {
+		if err := errorsOf(os.RemoveAll(PathIn(dir)), spoil()); err != nil {
 			t.Fatal(err)
 		}
 		settings, _, broken, err := Load(dir)
@@ -135,8 +136,14 @@ func TestTheLastGoodCopyCountsWhileTheFileCannotBeUsed(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, lastGoodName)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := Load(dir); err == nil {
-		t.Error("with neither a file nor a copy the daemon starts")
+	delete(spoils, "gone") // with no copy either, nobody has set anything there
+	for name, spoil := range spoils {
+		if err := errorsOf(os.RemoveAll(PathIn(dir)), spoil()); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := Load(dir); err == nil {
+			t.Errorf("%s, and no copy: the daemon starts on the defaults", name)
+		}
 	}
 }
 
@@ -282,12 +289,9 @@ func TestAChangeLosesNothing(t *testing.T) {
 	if err := Change(dir, "turns", func(s *Settings) error { s.Turns = 8; return nil }); err == nil {
 		t.Error("a file that somebody has yet to correct was written over with its good copy")
 	}
-	// While the file is gone its good copy is changed, and a first file is begun only when both are.
+	// While the file is gone its good copy is changed, and it is not begun anew.
 	if err := os.Remove(PathIn(dir)); err != nil {
 		t.Fatal(err)
-	}
-	if err := Begin(dir, Default()); err == nil {
-		t.Error("a first file was begun beside a good copy")
 	}
 	if err := Change(dir, "", func(s *Settings) error { s.LogLevel = "error"; return nil }); err != nil {
 		t.Fatal(err)
@@ -356,47 +360,6 @@ func TestWhatIsWrittenReadsBack(t *testing.T) {
 	}
 	if after, _ := os.ReadFile(PathIn(dir)); string(after) != string(text) {
 		t.Error("a refused write changed the file")
-	}
-}
-
-// The first file has its name only once it stands whole and says what was given, and takes nobody else's place.
-func TestTheFirstFileIsReadBackBeforeItCounts(t *testing.T) {
-	dir := t.TempDir()
-	left := func(want ...string) {
-		t.Helper()
-		var names []string
-		entries, _ := os.ReadDir(dir)
-		for _, entry := range entries {
-			names = append(names, entry.Name())
-		}
-		if !slices.Equal(names, want) {
-			t.Errorf("the folder holds %v, want %v", names, want)
-		}
-	}
-	was := Default()
-	was.Turns, was.Boxes = 12, []Box{{Name: "one", Address: "https://203.0.113.5:31416", Pin: "abc"}}
-	if err := Begin(dir, was); err == nil || !strings.Contains(err.Error(), "boxes.one.pin") {
-		t.Errorf("a box that would not count: %v", err)
-	}
-	left(FileName + ".lock")
-	was.Boxes[0].Pin, was.Accounts = pin, map[string]Account{}
-	if err := Begin(dir, was); err != nil {
-		t.Fatal(err)
-	}
-	left(FileName, FileName+".lock", lastGoodName)
-	if got, problems, err := Read(dir); err != nil || len(problems) > 0 || len(Differ(got, was)) > 0 {
-		t.Errorf("the file says %+v (%v, %v)", got, problems, err)
-	}
-	if err := Begin(dir, Default()); err == nil || !strings.Contains(err.Error(), "already") {
-		t.Errorf("a second first file: %v", err)
-	}
-	if got, _, _ := Read(dir); got.Turns != 12 {
-		t.Error("a second first file took the place of the first")
-	}
-	other := was
-	other.Turns, other.Boxes, other.ClaimsOff = 13, nil, true
-	if keys := Differ(was, other); !slices.Equal(keys, []string{"turns", "boxes"}) {
-		t.Errorf("they differ in %v", keys)
 	}
 }
 

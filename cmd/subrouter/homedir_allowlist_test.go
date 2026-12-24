@@ -58,7 +58,6 @@ var homeDirCallers = map[string]bool{
 	"internal/agents/kimi/store.go":   true,
 	"internal/broker/config.go":       true,
 	"internal/storepath/storepath.go": true,
-	"session/store.go":                true,
 }
 
 // TestHomeDirResolutionStaysInsideTheAllowlist walks every non-test Go file

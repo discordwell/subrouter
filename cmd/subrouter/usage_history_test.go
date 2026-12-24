@@ -2,13 +2,14 @@ package main
 
 import (
 	"encoding/json"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
@@ -16,8 +17,7 @@ import (
 // test binary, as §90's test runs it, on a loopback port and reaching nothing
 // else; its burn route answers with the pool figure.
 func TestServeAttachesTheUsageHistory(t *testing.T) {
-	sandboxHostConfig(t)
-	clearControlSecretEnv(t)
+	settingsHome(t)
 	child := startServeChild(t, nil, "--fetch-usage=false", "--sr-switch-interval=0")
 	resp, err := http.Get(child.base + proxy.UsageBurnPath)
 	if err != nil {
@@ -48,15 +48,17 @@ func startServeChild(t *testing.T, env []string, args ...string) *serveChild {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
+	addr := reserveSupervisorAddress(t)
+	stateDir := ""
+	for _, entry := range append(os.Environ(), env...) {
+		if folder, is := strings.CutPrefix(entry, "SUBROUTER_STATE_DIR="); is {
+			stateDir = folder
+		}
+	}
+	if err := config.Change(stateDir, "", func(settings *config.Settings) error { settings.Listen = addr; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	addr := listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
-	argv, err := json.Marshal(append([]string{"--addr", addr}, args...))
+	argv, err := json.Marshal(args)
 	if err != nil {
 		t.Fatal(err)
 	}

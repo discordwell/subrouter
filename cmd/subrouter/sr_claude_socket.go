@@ -96,10 +96,6 @@ func (r srRunner) claudeViaUnixSocket(ctx context.Context, args []string, socket
 	if !ensureLocalHealthy(ctx, fallbackHTTPClient(), local, defaultDaemonStarter(), r.errOut) {
 		return fmt.Errorf("local proxy is unavailable; run '%s doctor'", programBase())
 	}
-	config, err := cloudModeConfig()
-	if err != nil {
-		return fmt.Errorf("load cmux.com login: %w", err)
-	}
 	configDir, launchArgs, err := proxyClaudeInvocation(claude.DefaultStore(), args)
 	if err != nil {
 		return err
@@ -109,7 +105,7 @@ func (r srRunner) claudeViaUnixSocket(ctx context.Context, args []string, socket
 	if err := validateClaudeCLISettings(launchArgs); err != nil {
 		return err
 	}
-	return r.launchLocalClaudeMaybeSocket(ctx, launchArgs, socket, local, cloudClientProxyToken(config, local), configDir)
+	return r.launchLocalClaudeMaybeSocket(ctx, launchArgs, socket, local, clientTokenFor(local), configDir)
 }
 
 // launchLocalClaudeMaybeSocket launches over the socket when claudeSocketUsable

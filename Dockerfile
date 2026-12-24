@@ -15,7 +15,9 @@ ARG SUBROUTER_BUILD_DATE=unknown
 ARG SUBROUTER_BUILD_MAINLINE=local-build
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -trimpath -ldflags="-s -w -X github.com/discordwell/subrouter/internal/buildversion.version=${SUBROUTER_BUILD_VERSION} -X github.com/discordwell/subrouter/internal/buildversion.commit=${SUBROUTER_BUILD_COMMIT} -X github.com/discordwell/subrouter/internal/buildversion.buildDate=${SUBROUTER_BUILD_DATE} -X github.com/discordwell/subrouter/internal/buildversion.mainline=${SUBROUTER_BUILD_MAINLINE}" -o /out/subrouter ./cmd/subrouter && \
-    mkdir -p /out/state
+    mkdir -p /out/state && \
+    printf '{"listen":"0.0.0.0:31415","memory":"192MiB"}\n' > /out/state/config.json && \
+    chmod 600 /out/state/config.json
 
 # Test harness stage: `deploy/docker/test.sh` (or `make docker-test`) runs the
 # suite in here with the repository bind-mounted read-only at /src, so agents
@@ -62,10 +64,6 @@ COPY --from=build --chown=65532:65532 /out/state /var/lib/subrouter
 
 ENV HOME=/var/lib/subrouter \
     SUBROUTER_STATE_DIR=/var/lib/subrouter \
-    SUBROUTER_PROXY_TOKEN_FILE=/run/secrets/proxy_token \
-    SUBROUTER_ADMIN_TOKEN_FILE=/run/secrets/admin_token \
-    SUBROUTER_ACCOUNT_IMPORT_TOKEN_FILE=/run/secrets/account_import_token \
-    GOMEMLIMIT=192MiB \
     GOMAXPROCS=2
 
 USER 65532:65532
@@ -74,4 +72,4 @@ VOLUME ["/var/lib/subrouter"]
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
     CMD ["/usr/local/bin/subrouter", "probe", "--url", "http://127.0.0.1:31415"]
 ENTRYPOINT ["/usr/local/bin/subrouter"]
-CMD ["serve", "--addr", "0.0.0.0:31415", "--sessions", "/var/lib/subrouter/sessions.json"]
+CMD ["serve", "--sessions", "/var/lib/subrouter/sessions.json"]

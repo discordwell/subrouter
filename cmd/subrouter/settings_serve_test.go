@@ -99,15 +99,10 @@ func (s supervisedChild) workerSocket(t *testing.T, name string) string {
 }
 
 // With the address in the file that the supervisor opens, or none and the default, the daemon comes up, again after a restart of
-// the supervisor too, and names no disagreement. Until 2026-12-23 the worker took the address first and the supervisor ended with
+// the supervisor too. Until 2026-12-23 the worker took the address first and the supervisor ended with
 // "address already in use", each time.
 func TestAConfigJSONLeavesTheSupervisorItsAddress(t *testing.T) {
 	provider, program, home := friendlyProvider(t), serveProgram(t), startFilesHome(t)
-	for _, name := range []string{"cloud.json", "state/peers.json"} { // they would say something else than the file
-		if err := os.Remove(filepath.Join(home, name)); err != nil {
-			t.Fatal(err)
-		}
-	}
 	address := reserveSupervisorAddress(t)
 	report := func(s supervisedChild) (report proxy.SettingsReport, health string) {
 		t.Helper()
@@ -124,26 +119,17 @@ func TestAConfigJSONLeavesTheSupervisorItsAddress(t *testing.T) {
 		}
 		return report, health
 	}
-	child, stopped := superviseIn(t, program, home, provider.URL, address, nil)
-	if stopped {
-		t.Fatalf("without a config.json it does not come up:\n%s", child.output.String())
-	}
-	if got, _ := report(child); got.Settings.Listen != address || got.Before["listen"] != "--addr" {
-		t.Errorf("without the file the daemon says that it listens on %q (from %q), want the supervisor's %s", got.Settings.Listen, got.Before["listen"], address)
-	}
-	child.stop(t, syscall.SIGTERM, time.Minute)
-
 	putFile(t, config.PathIn(filepath.Join(home, "state")), fmt.Sprintf(`{"listen":%q,"claim_resets":true}`, address))
 	for _, start := range []string{"the first start", "a restart"} {
-		child, stopped = superviseIn(t, program, home, provider.URL, address, nil)
+		child, stopped := superviseIn(t, program, home, provider.URL, address, nil)
 		if stopped {
 			t.Fatalf("%s with a config.json:\n%s", start, child.output.String())
 		}
 		upgradeSupervisor(t, child.control)
-		if got, health := report(child); !got.File || len(got.Disagree) > 0 || health != "" || got.Settings.Listen != address || filepath.Base(got.Supervisor) != "sup.sock" {
-			t.Errorf("%s: the daemon says %+v, and health %q; want no disagreement", start, got, health)
+		if got, health := report(child); health != "" || got.Settings.Listen != address || filepath.Base(got.Supervisor) != "sup.sock" {
+			t.Errorf("%s: the daemon says %+v, and health %q; want its address and nothing wrong", start, got, health)
 		}
-		if said := child.output.String(); strings.Contains(said, "is not opened") || strings.Contains(said, "says something else") {
+		if said := child.output.String(); strings.Contains(said, "is not opened") {
 			t.Errorf("%s: a false alarm in the log:\n%s", start, said)
 		}
 		child.stop(t, syscall.SIGTERM, time.Minute)
@@ -155,8 +141,8 @@ func TestAConfigJSONLeavesTheSupervisorItsAddress(t *testing.T) {
 func TestANewAddressWaitsForTheSupervisors(t *testing.T) {
 	before, listen := reserveSupervisorAddress(t), reserveSupervisorAddress(t)
 	start := func(before string) *worker {
-		w := &worker{serveSettings: serveSettings{fromFile: true, supervised: true, settings: config.Settings{Listen: listen}}}
-		w.openedBefore.listen = before
+		w := &worker{serveSettings: serveSettings{supervised: true, settings: config.Settings{Listen: listen}}}
+		w.opened.listen = before
 		w.server.Lifecycle = proxy.NewLifecycle()
 		server := &http.Server{Handler: http.NotFoundHandler()}
 		t.Cleanup(func() { _ = server.Close() })
@@ -316,7 +302,8 @@ func TestServeOnConfigJSONUnderASupervisorFromBeforeIt(t *testing.T) {
 	if code, body := ask("old private", "100.64.0.9", "", http.MethodGet, proxy.SettingsPath); code == http.StatusOK && strings.Contains(body, "s3cret") {
 		t.Errorf("the page of the settings holds a token: %s", body)
 	}
-	if got := report(); !got.File || got.Settings.Turns != 12 || got.Settings.Token == "" || len(got.Problems)+len(got.Waiting) > 0 || got.Broken != "" {
+	// The public address that the supervisor opens beside the file's is all that there is to say.
+	if got := report(); got.Settings.Turns != 12 || got.Settings.Token == "" || len(got.Problems) != 1 || !strings.Contains(got.Problems[0], "--public-addr") || len(got.Waiting) > 0 || got.Broken != "" {
 		t.Fatalf("the daemon says %+v", got)
 	}
 

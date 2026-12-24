@@ -60,11 +60,7 @@ func (w *worker) setRules() error {
 		slog.Info("the daemon starts no Codex week by itself; an account whose weekly window has not started waits for a session to start it")
 	}
 	mode := proxy.AutoResetShadow
-	switch {
-	case w.settings.ClaimsOff:
-		mode = proxy.AutoResetOff
-		slog.Info("automatic resets are off; nothing decides or logs a claim")
-	case w.settings.ClaimResets:
+	if w.settings.ClaimResets {
 		mode = proxy.AutoResetReal
 		slog.Warn("this daemon claims its accounts' saved resets by itself, when an account runs out or a reset is about to expire")
 	}

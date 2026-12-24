@@ -146,7 +146,7 @@ func (r srRunner) addBox(ctx context.Context, args []string, usage error) error 
 		return errors.New("a box takes commands from a named administrator's token alone (srk_...): subrouter token mint <this machine> --role admin, there")
 	}
 	added := false
-	if err := r.changeFile(ctx, "", func(settings *config.Settings) error {
+	if err := changeSettings("", func(settings *config.Settings) error {
 		i := slices.IndexFunc(settings.Boxes, func(b config.Box) bool { return strings.EqualFold(b.Name, name) })
 		if added = i < 0; added {
 			i, settings.Boxes = len(settings.Boxes), append(settings.Boxes, config.Box{Name: name})
@@ -194,7 +194,7 @@ func waysOf(report proxy.SettingsReport, name string) map[string]proxy.BoxWays {
 }
 
 func (r srRunner) removeBox(ctx context.Context, name string) error {
-	if err := r.changeFile(ctx, "boxes."+name, func(settings *config.Settings) error {
+	if err := changeSettings("boxes."+name, func(settings *config.Settings) error {
 		before := len(settings.Boxes)
 		settings.Boxes = slices.DeleteFunc(settings.Boxes, func(b config.Box) bool { return strings.EqualFold(b.Name, name) })
 		if len(settings.Boxes) == before && !config.HasSlip(daemonFolder(), name) {
@@ -213,13 +213,10 @@ func (r srRunner) removeBox(ctx context.Context, name string) error {
 // sayWhenBoxesCount ends the answer to a change of the boxes, which the daemon that runs on config.json takes at once.
 func (r srRunner) sayWhenBoxesCount(ctx context.Context, what string) proxy.SettingsReport {
 	report, _, err := fetchSettings(r, ctx, true)
-	switch {
-	case err != nil:
+	if err != nil {
 		fmt.Fprintf(r.out, "%s once the daemon runs.\n", what)
-	case report.File:
+	} else {
 		fmt.Fprintf(r.out, "%s within two seconds, without a restart.\n", what)
-	default:
-		fmt.Fprintln(r.out, nextWorker(report, r.programOrSubrouter()))
 	}
 	return report
 }

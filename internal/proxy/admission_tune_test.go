@@ -47,7 +47,7 @@ func throttle(control *admissionControl, key admissionKey, at time.Time) {
 
 func tunedControl(t *testing.T, content string) (*admissionControl, *syncBuffer) {
 	t.Helper()
-	f := newLimitsFileFixture(t)
+	f := newLimitsFixture(t)
 	f.apply(content)
 	logs := &syncBuffer{}
 	f.control.setLogger(slog.New(slog.NewTextHandler(logs, nil)))
@@ -203,10 +203,10 @@ func TestAdmissionTuneAStartAboveMaxIsItsBucketsCeiling(t *testing.T) {
 }
 
 func TestAdmissionLimitsChangeRestartsTuningOnlyWhereTheStartChanged(t *testing.T) {
-	f := newLimitsFileFixture(t)
+	f := newLimitsFixture(t)
 	f.apply(`{}`)
 	opus := admissionKeyFor(accounts.ProviderClaude, "owner", "claude-opus")
-	sonnet := admissionKeyFor(accounts.ProviderClaude, "owner", "claude-sonnet")
+	sonnet := admissionKeyFor(accounts.ProviderClaude, "other", "claude-sonnet")
 	now := time.Now()
 	for _, key := range []admissionKey{opus, sonnet} {
 		fill(t, f.control, key, 6)
@@ -220,40 +220,21 @@ func TestAdmissionLimitsChangeRestartsTuningOnlyWhereTheStartChanged(t *testing.
 		t.Fatalf("setup: tuned to %d and %d, want 8 and 8", bucketLimit(f.control, opus), bucketLimit(f.control, sonnet))
 	}
 
-	f.apply(`{"per_model": {"opus": 10}}`)
+	f.apply(`{"per_account": {"owner": 10}}`)
 	if got := bucketLimit(f.control, opus); got != 10 {
-		t.Fatalf("a new opus start left its bucket at %d, want 10", got)
+		t.Fatalf("a new start for the account left its bucket at %d, want 10", got)
 	}
 	if got := bucketLimit(f.control, sonnet); got != 8 {
 		t.Fatalf("an unrelated change reset sonnet's tuned limit to %d, want 8 kept", got)
 	}
 
-	f.apply(`{"per_model": {"opus": 10}, "tune": {"max": 7}}`)
+	f.apply(`{"per_account": {"owner": 10}, "tune": {"max": 7}}`)
 	if got := bucketLimit(f.control, sonnet); got != 7 {
 		t.Fatalf("a lower max left sonnet at %d, want 7", got)
 	}
-	f.apply(`{"per_model": {"opus": 10}, "tune": {"on": false}}`)
+	f.apply(`{"per_account": {"owner": 10}, "tune": {"on": false}}`)
 	if got := bucketLimit(f.control, sonnet); got != 6 {
 		t.Fatalf("tuning off left sonnet at %d, want its configured 6", got)
-	}
-}
-
-func TestAdmissionLimitsParseTune(t *testing.T) {
-	limits, err := parseAdmissionLimits([]byte(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if limits.Tune != (admissionTune{On: true, Min: 4, Max: 64}) {
-		t.Fatalf("default tuning = %+v, want on, 4 to 64", limits.Tune)
-	}
-	limits, err = parseAdmissionLimits([]byte(`{"tune": {"min": 2}}`))
-	if err != nil || limits.Tune != (admissionTune{On: true, Min: 2, Max: 64}) {
-		t.Fatalf(`{"tune": {"min": 2}} = %+v, %v`, limits.Tune, err)
-	}
-	for _, bad := range []string{`{"tune": {"min": 0}}`, `{"tune": {"min": 9, "max": 8}}`, `{"tune": {"step": 3}}`, `{"tune": 1}`} {
-		if got, err := parseAdmissionLimits([]byte(bad)); err == nil {
-			t.Errorf("%s parsed to %s, want an error", bad, got)
-		}
 	}
 }
 

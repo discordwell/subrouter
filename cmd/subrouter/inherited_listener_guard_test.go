@@ -80,7 +80,7 @@ func TestPublicListenerRefusesWithoutAProxyToken(t *testing.T) {
 		t.Fatal("a public listener with no proxy token was accepted; it would spend the pool " +
 			"for anyone who reaches it")
 	}
-	if !strings.Contains(err.Error(), "proxy token") {
+	if !strings.Contains(err.Error(), "no token is good here") {
 		t.Fatalf("refused for the wrong reason: %v", err)
 	}
 

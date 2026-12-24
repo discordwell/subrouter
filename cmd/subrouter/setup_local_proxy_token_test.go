@@ -2,12 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // readClaudeEnv returns the env block setup wrote, so a test can assert on the
@@ -29,75 +32,16 @@ func readClaudeEnv(t *testing.T, settingsPath string) map[string]any {
 	return env
 }
 
-// The daemon's localProxyAuthorized compares the client's bearer token against
-// cloud.json's localProxyToken by constant-time equality, so writing the dummy
-// while the daemon enforces a token 401s every request. Claude Code has no
-// fallback once the proxy env overrides its login, so this is the difference
-// between a working install and a machine whose every session is dead.
-func TestLocalClaudeEnvCarriesTheTokenTheDaemonEnforces(t *testing.T) {
-	const token = "0123456789abcdef0123456789abcdef0123456789a"
-
-	config := broker.Config{
-		Version:          1,
-		BaseURL:          broker.DefaultBaseURL,
-		LocalProxyToken:  token,
-		CredentialSource: broker.CredentialSourceLocal,
-	}
-
-	client := cloudClientProxyToken(config, localBaseURL())
-	server := cloudServerProxyToken(config)
-
-	if client != token {
-		t.Fatalf("client token = %q, want the enforced token %q", client, token)
-	}
-	// The pair has to agree: a client token the server does not require is
-	// harmless, but a server token the client does not send is the 401.
-	if server != client {
-		t.Fatalf("server enforces %q but client sends %q", server, client)
-	}
-
-	dir := t.TempDir()
-	if err := writeClaudeProxyEnv(dir, codexProxyRootURL(localBaseURL()), client); err != nil {
-		t.Fatalf("writeClaudeProxyEnv: %v", err)
-	}
-	env := readClaudeEnv(t, filepath.Join(dir, "settings.json"))
-
-	if got := env["ANTHROPIC_AUTH_TOKEN"]; got != token {
-		t.Errorf("ANTHROPIC_AUTH_TOKEN = %v, want the enforced token", got)
-	}
-	if got, _ := env["ANTHROPIC_AUTH_TOKEN"].(string); got == "subrouter" {
-		t.Error("wrote the dummy token while the daemon enforces a real one; every request 401s")
-	}
-}
-
 // The regression guard for the brick. writeClaudeProxyEnvForLocal is the code
 // that chooses what token to hand Claude Code, and it used to hardcode the
 // empty tenant key, so it wrote the dummy no matter what the daemon enforced.
-// Asserting on writeClaudeProxyEnv with a token passed in cannot catch that;
-// the choice has to be exercised, which means driving the real function against
-// an isolated HOME and cloud.json.
+// Claude Code has no fallback once the proxy env overrides its login.
 func TestSetupWritesTheEnforcedTokenForLocalClaude(t *testing.T) {
 	const token = "0123456789abcdef0123456789abcdef0123456789a"
 
-	home := sandboxHostConfig(t)
-
-	configPath := filepath.Join(home, ".config", "subrouter", "cloud.json")
-	if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
-		t.Fatalf("mkdir cloud config: %v", err)
-	}
-	body, err := json.Marshal(broker.Config{
-		Version:          1,
-		BaseURL:          broker.DefaultBaseURL,
-		LocalProxyToken:  token,
-		CredentialSource: broker.CredentialSourceLocal,
-	})
-	if err != nil {
-		t.Fatalf("marshal cloud config: %v", err)
-	}
-	if err := os.WriteFile(configPath, body, 0o600); err != nil {
-		t.Fatalf("write cloud config: %v", err)
-	}
-	t.Setenv("SUBROUTER_CLOUD_CONFIG", configPath)
+	stateDir := settingsHome(t)
+	home := os.Getenv("HOME")
+	putFile(t, config.PathIn(stateDir), `{"token":"`+token+`"}`)
 
 	written, err := writeClaudeProxyEnvForLocal()
 	if err != nil {
@@ -136,28 +80,70 @@ func TestLocalClaudeBaseURLOmitsTheVersionSegment(t *testing.T) {
 	}
 }
 
-// When the daemon enforces nothing, the dummy is correct: Claude Code requires
-// the variable to be set, and an unenforced token is ignored. This is the case
-// the old code assumed was the only one.
+// When the daemon asks for no token, the dummy is correct: Claude Code requires
+// the variable to be set.
 func TestUnenforcedDaemonStillGetsTheDummyToken(t *testing.T) {
-	config := broker.Config{
-		Version:          1,
-		BaseURL:          broker.DefaultBaseURL,
-		CredentialSource: broker.CredentialSourceLocal,
+	settingsHome(t)
+	written, err := writeClaudeProxyEnvForLocal()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := cloudServerProxyToken(config); got != "" {
-		t.Fatalf("server token = %q, want empty for this fixture", got)
-	}
-
-	dir := t.TempDir()
-	client := cloudClientProxyToken(config, localBaseURL())
-	if err := writeClaudeProxyEnv(dir, codexProxyRootURL(localBaseURL()), client); err != nil {
-		t.Fatalf("writeClaudeProxyEnv: %v", err)
-	}
-	env := readClaudeEnv(t, filepath.Join(dir, "settings.json"))
-
-	if got := env["ANTHROPIC_AUTH_TOKEN"]; got != "subrouter" {
+	if got := readClaudeEnv(t, written)["ANTHROPIC_AUTH_TOKEN"]; got != "subrouter" {
 		t.Errorf("ANTHROPIC_AUTH_TOKEN = %v, want the dummy when nothing is enforced", got)
+	}
+}
+
+// Setup gives a new machine a token of its own, once. A machine that has a config.json without one keeps it so, and one whose
+// settings stand in the places from before gets none, since the file would switch them off.
+func TestSetupGivesANewMachineAToken(t *testing.T) {
+	stateDir := settingsHome(t)
+	if err := beginWithToken(); err != nil {
+		t.Fatal(err)
+	}
+	first := clientToken()
+	if err := beginWithToken(); err != nil || len(first) < 20 || clientToken() != first {
+		t.Fatalf("the token is %d letters long, and other the second time: %v (%v)", len(first), clientToken() != first, err)
+	}
+	putFile(t, config.PathIn(stateDir), `{"turns":7}`)
+	if err := beginWithToken(); err != nil || clientToken() != "" {
+		t.Fatalf("a machine without a token got one (%v)", err)
+	}
+	for _, path := range config.Files(stateDir) {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	putFile(t, filepath.Join(stateDir, "cloud.json"), `{"version":1,"localProxyToken":"own-token"}`)
+	if err := beginWithToken(); err == nil || !strings.Contains(err.Error(), "cloud.json") || config.Exists(stateDir) {
+		t.Fatalf("over the settings from before: %v", err)
+	}
+}
+
+// A cloud.json that says only what a machine without one does closes the way back: the builds from before config.json do not start
+// on one without a token in it. So none is begun, and one that is there keeps its token.
+func TestNoCloudConfigIsBegunToSayNothing(t *testing.T) {
+	commands := map[string][]string{"setup": {"setup", "--storage", "local", "--yes", "--no-config", "--no-background"}}
+	for name, args := range commands {
+		t.Run(name, func(t *testing.T) {
+			settingsHome(t)
+			if err := os.Remove(remoteKeyPath()); err != nil { // with a key, credentials that nobody chose a place for go to a box
+				t.Fatal(err)
+			}
+			resetRemoteGateCache()
+			path := os.Getenv("SUBROUTER_CLOUD_CONFIG")
+			run := func() { // setup ends with an error, since no daemon is installed here
+				_ = srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}.run(t.Context(), args)
+			}
+			run()
+			if text, err := os.ReadFile(path); err == nil {
+				t.Errorf("a cloud.json is begun: %s", text)
+			}
+			putFile(t, path, `{"version":1,"localProxyToken":"own-token"}`)
+			run()
+			if stored, err := broker.LoadConfigRaw(path); err != nil || stored.LocalProxyToken != "own-token" || stored.CredentialSource != broker.CredentialSourceLocal {
+				t.Errorf("one that was there says %q and has its token: %t (%v)", stored.CredentialSource, stored.LocalProxyToken == "own-token", err)
+			}
+		})
 	}
 }
 

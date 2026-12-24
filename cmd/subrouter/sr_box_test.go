@@ -36,10 +36,6 @@ func newBoxMachine(t *testing.T) *boxMachine {
 	t.Helper()
 	isolateGate(t)
 	writeRemoteKey(t)
-	t.Setenv(remotePeersFileEnv, "")
-	for _, name := range singlePeerEnv {
-		t.Setenv(name, "")
-	}
 	return &boxMachine{t: t, stateDir: t.TempDir(), scratch: t.TempDir()}
 }
 
@@ -87,7 +83,7 @@ func boxesHere(t *testing.T, boxes ...config.Box) {
 	}
 	settings := config.Default()
 	settings.Boxes = boxes
-	daemon := proxy.Server{Boxes: func() []config.Box { return boxes }, Settings: func() proxy.SettingsReport { return proxy.SettingsReport{File: true, Settings: settings.Masked()} }}
+	daemon := proxy.Server{Boxes: func() []config.Box { return boxes }, Settings: func() proxy.SettingsReport { return proxy.SettingsReport{Settings: settings.Masked()} }}
 	boxesOutOfReach.Store(0)
 	handler := daemon.ControlHandler()
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -121,8 +117,8 @@ func boxesHere(t *testing.T, boxes ...config.Box) {
 // by the change without a restart.
 func TestSrBoxKeepsOneRecordForABox(t *testing.T) {
 	m := configMachine(t, `{"turns":12,"boxes":[{"name":"one","address":"https://203.0.113.5:31416","pin":"`+testPin+`","near":"100.64.0.7","token":"srk_old","admin_token":"srk_admin","shares_clients":true}]}`)
-	daemonSays(t, proxy.SettingsReport{File: true}, true, nil)
-	peers := remotePeerSet(io.Discard, config.PathIn(m.stateDir), m.stateDir, context.Background(), "", nil)
+	daemonSays(t, proxy.SettingsReport{}, true, nil)
+	peers := boxesForTurns(m.stateDir, t.Context(), "")
 	read := func() config.Settings {
 		t.Helper()
 		settings, problems, err := config.Read(m.stateDir)
@@ -136,8 +132,7 @@ func TestSrBoxKeepsOneRecordForABox(t *testing.T) {
 		var names string
 		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 			names = ""
-			now, _ := peers.Peers()
-			for _, peer := range now {
+			for _, peer := range peers.Peers() {
 				names += peer.Name + " "
 			}
 			if strings.TrimSpace(names) == want {
@@ -202,7 +197,7 @@ func TestSrBoxKeepsOneRecordForABox(t *testing.T) {
 
 func TestSrBoxAddRefusesWhatWouldNotCount(t *testing.T) {
 	m := configMachine(t, `{"turns":12}`)
-	daemonSays(t, proxy.SettingsReport{File: true}, true, nil)
+	daemonSays(t, proxy.SettingsReport{}, true, nil)
 	good := m.file("token", boxTestToken+"\n", 0o600)
 	where := []string{"--address", "https://203.0.113.5:31416"}
 	for name, c := range map[string]struct {
@@ -234,8 +229,8 @@ func TestSrBoxAddRefusesWhatWouldNotCount(t *testing.T) {
 
 	// Where the settings stand in the places from before, a first file would switch them off.
 	before := configMachine(t, "")
-	daemonSays(t, proxy.SettingsReport{Before: map[string]string{"boxes": "peers.json"}}, true, nil)
-	if _, err := before.run("", "box", "add", "one", "--address", "https://203.0.113.5:31416", "--token-file", before.file("token", boxTestToken, 0o600)); err == nil || !strings.Contains(err.Error(), "sr config import") {
+	putFile(t, filepath.Join(before.stateDir, "peers.json"), `{"peers":[]}`)
+	if _, err := before.run("", "box", "add", "one", "--address", "https://203.0.113.5:31416", "--token-file", before.file("token", boxTestToken, 0o600)); err == nil || !strings.Contains(err.Error(), "sr config import") || config.Exists(before.stateDir) {
 		t.Errorf("on a machine from before the file: %v", err)
 	}
 }
@@ -330,7 +325,7 @@ func TestSrBoxShowsTheWaysIn(t *testing.T) {
 		{"off the tailnet", map[string]proxy.BoxWays{"one": {Near: proxy.NotOnTailnet}}, "yes one way in", ""},
 		{"no Tailscale address", map[string]proxy.BoxWays{"three": {Near: proxy.NoNear}}, "three https://203.0.113.7:31416 - no token one way in", ""},
 	} {
-		daemonSays(t, proxy.SettingsReport{File: true, Settings: settings, Ways: c.ways}, true, nil)
+		daemonSays(t, proxy.SettingsReport{Settings: settings, Ways: c.ways}, true, nil)
 		said := m.mustRun("", "box")
 		if flat := strings.Join(strings.Fields(said), " "); !strings.Contains(flat, c.row) || !strings.Contains(flat, c.note) || !strings.Contains(flat, "two https://203.0.113.6:31416 - yes no token") {
 			t.Errorf("%s:\n%s", c.name, said)
@@ -340,7 +335,7 @@ func TestSrBoxShowsTheWaysIn(t *testing.T) {
 			t.Errorf("%s, sr status:\n%s", c.name, status)
 		}
 	}
-	daemonSays(t, proxy.SettingsReport{File: true, Settings: config.Default()}, true, nil)
+	daemonSays(t, proxy.SettingsReport{Settings: config.Default()}, true, nil)
 	if said := m.mustRun("", "box"); !strings.Contains(said, "knows no other box") || !strings.Contains(said, "sr box add") {
 		t.Errorf("a machine without a box says %q", said)
 	}

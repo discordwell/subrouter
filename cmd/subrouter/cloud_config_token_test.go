@@ -14,10 +14,8 @@ import (
 	"github.com/discordwell/subrouter/internal/broker"
 )
 
-// knownProxyToken is a stand-in for the secret the daemon enforces. Its only
-// requirement is that it survives byte-for-byte: localProxyAuthorized compares
-// the client's bearer token to this value with constant-time equality, so a
-// changed token is indistinguishable from no token at all.
+// knownProxyToken is a stand-in for the machine's token as cloud.json held it
+// until December 2026. No command loses it: the build before finds it there.
 const knownProxyToken = "0123456789abcdef0123456789abcdef0123456789a"
 
 // writeParseableInvalidConfig writes a config that is valid JSON but that

@@ -67,7 +67,7 @@ var (
 	// runForProgram's own verbs. serve and supervise are daemons; the rest act
 	// on launchd, the box or a credential.
 	endedSessionMainRefused = [][]string{
-		{"serve"}, {"supervise"}, {"install-daemon"}, {"install-launchd"},
+		{"serve"}, {"supervise"}, {"install-daemon"},
 		{"install-systemd"}, {"naked"}, {"direct"}, {"accounts"}, {"codex"}, {"codex", "login"}, {"codex", "exec", "hi"},
 		{"token"}, {"drain"}, {"resume"}, {"drain-status"}, {"cx", "switch", "x@example.com"}, {"cx", "claude", "move", "w"},
 		{"cx", "codex"}, {"cx", "codex", "write", "tests"}, {"cx", "codex", "login"},

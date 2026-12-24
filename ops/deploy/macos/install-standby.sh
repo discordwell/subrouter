@@ -3,7 +3,7 @@
 # launchd job ai.manaflow.subrouter-standby (§79.5), so Claude Code sessions
 # are sent to a box while the laptop's daemon does not hold its Claude socket.
 #
-#   install-standby.sh install <subrouter binary> [--peers-file PATH] [--no-watchdog] [--force] [--dry-run]
+#   install-standby.sh install <subrouter binary> [--no-watchdog] [--force] [--dry-run]
 #   install-standby.sh uninstall [--purge-tokens] [--no-watchdog] [--dry-run]
 #   install-standby.sh status
 #   install-standby.sh token <box name> [--expires YYYY-MM-DD] < file-holding-the-token
@@ -29,13 +29,12 @@
 # 0700 folder. --expires records the day the token ends, for status. Nothing of
 # the token is printed.
 #
-# The job's settings are the daemon's: SUBROUTER_STATE_DIR,
-# SUBROUTER_CLAUDE_SOCKET, SUBROUTER_REMOTE_POOLS_FILE and
-# SUBROUTER_PEER_TAILNET from the daemon plist's environment, and its
-# --control-socket, --addr and --worker-config. The daemon plist
+# The job's settings are the daemon's: SUBROUTER_STATE_DIR and
+# SUBROUTER_CLAUDE_SOCKET from the daemon plist's environment, and its
+# --control-socket and --addr. The daemon plist
 # (~/Library/LaunchAgents/ai.manaflow.subrouter.plist) is only read.
-# --state-dir, --socket, --control-socket, --daemon-addr and --peers-file
-# name a setting outright.
+# --state-dir, --socket, --control-socket and --daemon-addr name a setting
+# outright. The boxes are those of config.json in the state dir.
 #
 # A rehearsal uses a label that starts with test.subrouter. and names
 #   --label LABEL --dir DIR [--launch-agents DIR] [--log FILE] [--daemon-plist PATH]
@@ -69,7 +68,7 @@ plain() { case "$1" in *[\&\<\>\"\']*) die "refusing '$1': the plist writer does
 VERB="${1:-}"
 [ $# -eq 0 ] || shift
 LABEL=$REAL_LABEL DIR="" AGENTS="" LOG="" DAEMON_PLIST="" DRY=0 FORCE=0 NO_WATCHDOG=0 PURGE=0 EXPIRES="" HAVE_EXPIRES=0
-OPT_STATE="" OPT_SOCKET="" OPT_CONTROL="" OPT_ADDR="" OPT_PEERS="" POSITIONAL=()
+OPT_STATE="" OPT_SOCKET="" OPT_CONTROL="" OPT_ADDR="" POSITIONAL=()
 case "$VERB" in
     install|uninstall|status) ;;
     token)
@@ -100,7 +99,6 @@ if [ "$VERB" != token ]; then
             --socket) OPT_SOCKET="${2:-}"; shift 2 || die "--socket takes a path" ;;
             --control-socket) OPT_CONTROL="${2:-}"; shift 2 || die "--control-socket takes a path" ;;
             --daemon-addr) OPT_ADDR="${2:-}"; shift 2 || die "--daemon-addr takes HOST:PORT" ;;
-            --peers-file) OPT_PEERS="${2:-}"; shift 2 || die "--peers-file takes a file" ;;
             --no-watchdog) NO_WATCHDOG=1; shift ;;
             --purge-tokens) PURGE=1; shift ;;
             --force) FORCE=1; shift ;;
@@ -169,14 +167,12 @@ flag_value() { awk -v f="$1" 'want { print; exit } $0 == "--" { exit } $0 == f {
 # --- the job's settings ----------------------------------------------------------
 # A setting named on the command line goes into the job as a flag. One read
 # from the daemon plist's environment goes into the job's environment under
-# its own name, so the stand-in reads it as the daemon's worker does (the
-# worker config before the environment). One read from the daemon's arguments
-# goes in as a flag.
+# its own name. One read from the daemon's arguments goes in as a flag.
 
 ENVV=() FLAGS=()
 D_STATE="" D_SOCKET=""
 if [ -n "$DAEMON_PLIST" ] && [ -f "$DAEMON_PLIST" ]; then
-    for name in SUBROUTER_STATE_DIR SUBROUTER_CLAUDE_SOCKET SUBROUTER_REMOTE_POOLS_FILE SUBROUTER_PEER_TAILNET; do
+    for name in SUBROUTER_STATE_DIR SUBROUTER_CLAUDE_SOCKET; do
         value=$(plist_env "$DAEMON_PLIST" "$name")
         [ -n "$value" ] || continue
         plain "$value"
@@ -184,7 +180,7 @@ if [ -n "$DAEMON_PLIST" ] && [ -f "$DAEMON_PLIST" ]; then
         case "$name" in SUBROUTER_STATE_DIR) D_STATE=$value ;; SUBROUTER_CLAUDE_SOCKET) D_SOCKET=$value ;; esac
     done
     D_ARGS=$(plist_args "$DAEMON_PLIST")
-    for pair in --control-socket=--control-socket --addr=--daemon-addr --worker-config=--worker-config; do
+    for pair in --control-socket=--control-socket --addr=--daemon-addr; do
         value=$(printf '%s\n' "$D_ARGS" | flag_value "${pair%%=*}")
         [ -n "$value" ] || continue
         plain "$value"
@@ -194,7 +190,7 @@ elif [ -n "$DAEMON_PLIST" ] && [ "$VERB" = install ]; then
     echo "note: the daemon's plist $DAEMON_PLIST is not there; the stand-in gets the default settings"
 fi
 STATE_DIR="${OPT_STATE:-${D_STATE:-$HOME/.subrouter}}"
-for pair in "--state-dir=$OPT_STATE" "--socket=$OPT_SOCKET" "--control-socket=$OPT_CONTROL" "--daemon-addr=$OPT_ADDR" "--peers-file=$OPT_PEERS"; do
+for pair in "--state-dir=$OPT_STATE" "--socket=$OPT_SOCKET" "--control-socket=$OPT_CONTROL" "--daemon-addr=$OPT_ADDR"; do
     value=${pair#*=}
     [ -n "$value" ] || continue
     plain "$value"
@@ -297,7 +293,7 @@ field() { awk -F "$TAB" -v k="$1" '$1 == k { print $2; exit }'; }
 refusal() {
     case "$1" in
         remote_locked) echo "refusing: this machine's remote.key gate is locked for the state dir $5 (its codex/remote.key is missing, or refused as said above), so the stand-in would reach no box" ;;
-        peers_file_missing) echo "refusing: the stand-in has no peers file ($2); set SUBROUTER_REMOTE_POOLS_FILE in the daemon's plist or name one with --peers-file" ;;
+        peers_file_missing) echo "refusing: there is no config.json with the boxes ($2); \`sr box add\` writes one" ;;
         no_supervisor_reading) echo "refusing: no supervisor answered on $3; the stand-in works only beside a daemon run by \`subrouter supervise\`, so start or activate that first" ;;
         supervisor_without_marker) echo "refusing: the supervisor's status lacks claude_socket_waits_for_lock, so it would never take the socket back from a stand-in; restart the supervisor on a build that has it first (PATCHES §77.1)" ;;
         supervisor_keeps_no_socket) echo "refusing: the supervisor keeps no Claude socket now (claude_socket: $4), so the stand-in would never arm; serve the socket first" ;;
@@ -326,11 +322,11 @@ check_would_arm() {
         "disarmed "*)
             [ ! -s "$err" ] || sed 's/^/    /' "$err" >&2
             rm -f "$err"
-            die "$(refusal "${verdict#disarmed }" "${peers:-none is named}" "$control" "$word" "$state")" ;;
+            die "$(refusal "${verdict#disarmed }" "$peers" "$control" "$word" "$state")" ;;
         *) rm -f "$err"; die "refusing: \`standby --check\` answered '$verdict'" ;;
     esac
     rm -f "$err"
-    case "$peers" in "ok "*) ;; *) echo "warning: the peers file is ${peers%% *} (${peers#* }); the stand-in sends nothing to a box until it loads" ;; esac
+    case "$peers" in "ok "*) ;; *) echo "warning: config.json is ${peers%% *} (${peers#* }); the stand-in sends nothing to a box until it loads" ;; esac
     printf '%s\n' "$out" | sed -n 's/^box //p' | while read -r name token; do
         case "$token" in
             untested|ok) ;;
@@ -389,13 +385,13 @@ cmd_token() {
     local box token f
     [ ${#POSITIONAL[@]} -eq 1 ] || die "token takes one box name; the token itself goes on standard input"
     box=${POSITIONAL[0]}
-    # A box name is a peers-file name, [A-Za-z0-9._-]{1,64}. A stand-in token
+    # A box name in config.json is [A-Za-z0-9._-]{1,64}. A stand-in token
     # starts with srk_, and a static one is a long run of hex digits.
     case "$box" in
         ""|.|..|*[!A-Za-z0-9._-]*|[Ss][Rr][Kk]_*|*[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]*)
-            die "refusing the box name: it is not a box name of the peers file, or it looks like a token; it is not printed. The token goes on standard input" ;;
+            die "refusing the box name: it is no name of a box in config.json, or it looks like a token; it is not printed. The token goes on standard input" ;;
     esac
-    [ ${#box} -le 64 ] || die "refusing the box name: longer than 64 characters, so not a box name of the peers file; it is not printed"
+    [ ${#box} -le 64 ] || die "refusing the box name: longer than 64 characters, so no name of a box in config.json; it is not printed"
     if [ "$HAVE_EXPIRES" = 1 ]; then
         date_day "$EXPIRES" > /dev/null || die "--expires takes the token's last day as YYYY-MM-DD; the value given is not printed"
     fi
@@ -540,7 +536,7 @@ cmd_status() {
         else
             echo "supervisor: no reading yet"
         fi
-        echo "peers file: $(printf '%s\n' "$fields" | field peers_file)"
+        echo "config.json: $(printf '%s\n' "$fields" | field peers_file)"
         boxes=$(printf '%s\n' "$fields" | awk -F "$TAB" '$1 == "name" { if (n) print n "\t" t "\t" a; n = $2; t = ""; a = "" } $1 == "token" { t = $2 } $1 == "at" { a = $2 } END { if (n) print n "\t" t "\t" a }')
         saved=$(printf '%s\n' "$fields" | field saved_at)
         if [ "$(printf '%s\n' "$fields" | field held)" = true ] && [ -n "$saved" ]; then

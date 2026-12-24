@@ -71,14 +71,7 @@ func codex(args []string) error {
 			return fmt.Errorf("secure local Codex relay transport: %w", err)
 		}
 	}
-	cloudConfig, err := cloudModeConfig()
-	if err != nil {
-		return err
-	}
-	localProxyToken := ""
-	if localTarget {
-		localProxyToken = cloudClientProxyToken(cloudConfig, baseURL)
-	}
+	localProxyToken := clientTokenFor(baseURL)
 	userEmailRaw := os.Getenv("SUBROUTER_CODEX_USER_EMAIL")
 	accountID := session.NormalizeAccountID(os.Getenv("SUBROUTER_CODEX_ACCOUNT_ID"))
 	if accountOptions.requested() {

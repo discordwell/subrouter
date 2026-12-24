@@ -117,16 +117,16 @@ Transcript recording is off by default. Enable it explicitly with `subrouter ins
 
 The 10 minute `sr` auto-switch interval is the default. Override it with `subrouter install-daemon --sr-switch-interval 5m`, or disable it with `--sr-switch-interval 0`.
 
-To serve other machines from this Mac instead, pass a tailnet address and an admin token — `install-daemon` refuses a non-loopback bind without one. See [docs/tailscale.md](docs/tailscale.md).
+To serve other machines from this Mac too, give it a tailnet address and each caller a token. See [docs/tailscale.md](docs/tailscale.md).
 
 ### Linux systemd service
 
-On a Linux server, `sr install-systemd` installs the binary and service. [`ops/deploy/lightsail/README.md`](ops/deploy/lightsail/README.md) builds this fork for the server and runs it through `bootstrap.sh`, with the tokens a non-loopback bind needs.
+On a Linux server, `sr install-systemd` installs the binary and service. [`ops/deploy/lightsail/README.md`](ops/deploy/lightsail/README.md) builds this fork for the server and runs it through `bootstrap.sh`, with an address on the tailnet and the tokens that it needs.
 
 `install-systemd` creates a `subrouter` system user, stores state under `/var/lib/subrouter`, writes `/etc/systemd/system/subrouter.service`, installs `subrouter`, `sr`, and `cx` in `/usr/local/bin`, and starts:
 
 ```bash
-/usr/local/bin/subrouter serve --addr 0.0.0.0:31415 --sessions /var/lib/subrouter/sessions.json --sr-switch-interval 10m
+/usr/local/bin/subrouter serve --addr 127.0.0.1:31415 --sessions /var/lib/subrouter/sessions.json --sr-switch-interval 10m
 ```
 
 Transcript recording is off by default. Enable it explicitly with `sudo sr install-systemd --transcripts /var/lib/subrouter/transcripts`.
@@ -152,22 +152,23 @@ GET /_subrouter/dashboard
 GET /_subrouter/transcripts
 ```
 
-`/_subrouter/health` is liveness. `/_subrouter/ready` returns 503 while the process is draining. `/_subrouter/drain` tells the process to reject new proxy sessions while allowing active sessions to continue; it takes a loopback caller or, in this fork, a configured admin credential: the admin token, or a tailnet identity `--tailscale-auth` admits (`ops/PATCHES.md` §38). `/_subrouter/resume` undoes it; once SIGTERM has begun the shutdown's drain, every resume answers 409. On the daemon's own machine, `subrouter drain`, `subrouter resume` and `subrouter drain-status` do the same with no token. They use the daemon's drain socket, `<state dir>/drain.sock`, a mode-0600 Unix socket that serves only those three and what `subrouter status` reads, and never TCP (`ops/PATCHES.md` §38.1); `SUBROUTER_DRAIN_SOCKET=<path>|off` moves it or turns it off. `GET /_subrouter/account-status` validates only expired OAuth tokens; `POST /_subrouter/account-status` force-refreshes token chains and should be reserved for explicit diagnostics. `GET /_subrouter/usage-status` returns the account usage data rendered by `sr box status <name>`, from the daemon's shared sweep cache. `?refresh=1` asks for a live provider sweep (the CLI does not send it in this fork: each sweep refreshes every account's token, `ops/PATCHES.md` §44), and `?snapshot=1` returns a read-only historical controller snapshot without another provider usage sweep.
+`/_subrouter/health` is liveness. `/_subrouter/ready` returns 503 while the process is draining. `/_subrouter/drain` tells the process to reject new proxy sessions while allowing active sessions to continue; it takes a loopback caller or, in this fork, a configured admin credential: the admin token, or a tailnet identity that `tailscale_access` names (`ops/PATCHES.md` §38). `/_subrouter/resume` undoes it; once SIGTERM has begun the shutdown's drain, every resume answers 409. On the daemon's own machine, `subrouter drain`, `subrouter resume` and `subrouter drain-status` do the same with no token. They use the daemon's drain socket, `<state dir>/drain.sock`, a mode-0600 Unix socket that serves only those three and what `subrouter status` reads, and never TCP (`ops/PATCHES.md` §38.1); `SUBROUTER_DRAIN_SOCKET=<path>|off` moves it or turns it off. `GET /_subrouter/account-status` validates only expired OAuth tokens; `POST /_subrouter/account-status` force-refreshes token chains and should be reserved for explicit diagnostics. `GET /_subrouter/usage-status` returns the account usage data rendered by `sr box status <name>`, from the daemon's shared sweep cache. `?refresh=1` asks for a live provider sweep (the CLI does not send it in this fork: each sweep refreshes every account's token, `ops/PATCHES.md` §44), and `?snapshot=1` returns a read-only historical controller snapshot without another provider usage sweep.
 
-For servers that listen on a non-loopback address, set an admin token before exposing account, session, dashboard, or transcript endpoints:
+A server that other machines reach needs an administrator's token before it gets their address, or each of them would be its administrator:
 
 ```bash
-TOKEN="$(openssl rand -hex 32)"
-sudo sr install-systemd --addr 0.0.0.0:31415 --admin-token "$TOKEN"
+sudo sr install-systemd
+sudo subrouter token mint me --role admin --sessions /var/lib/subrouter/sessions.json
+sudo sr install-systemd --addr <tailnet-ip>:31415
 ```
 
 [OPERATING.md](ops/OPERATING.md#give-the-laptop-a-box) has the steps that give another machine this server as a box.
 
-The macOS equivalent is `install-daemon --addr <tailnet-ip>:31415 --admin-token-file <path>`; [docs/tailscale.md](docs/tailscale.md) covers that topology, including why tailnet membership is not itself authorization.
+On a Mac, `sr config set listen <tailnet-ip>:31415` does it; [docs/tailscale.md](docs/tailscale.md) covers that topology, including why tailnet membership is not itself authorization.
 
-When `SUBROUTER_ADMIN_TOKEN` or `--admin-token` is set, non-loopback requests to sensitive `/_subrouter/*` endpoints must send `Authorization: Bearer <token>` or `X-Subrouter-Admin-Token: <token>`. Loopback stays trusted for ordinary admin endpoints. Account onboarding uses a distinct `SUBROUTER_ACCOUNT_IMPORT_TOKEN`; that token authorizes only `GET` and `POST /_subrouter/account-import` and cannot access admin APIs or proxy traffic.
+Requests from another machine to sensitive `/_subrouter/*` endpoints must send a token of role `admin`, as `Authorization: Bearer <token>` or `X-Subrouter-Admin-Token: <token>`. Loopback stays trusted for ordinary admin endpoints. Adding an account takes an `admin` token too, over loopback as well, or none on the server itself over `control.sock`, which `sr` uses.
 
-A server with neither credential configured rejects every account import, including `sr add`. That state is reported as `"account_import": "disabled"` by `/_subrouter/health` and logged as a warning at startup, and `sr doctor` runs the same preflight `sr add` runs.
+A server without an administrator's token rejects every account import from elsewhere, including `sr add`. That state is reported as `"account_import": "disabled"` by `/_subrouter/health` and logged as a warning at startup, and `sr doctor` runs the same preflight `sr add` runs.
 
 Serving processes accept and refresh only Codex OAuth credentials created by an isolated Subrouter login. This keeps proxy refresh-token chains independent from interactive `~/.codex/auth.json`. After upgrading a local store that contains older accounts without provenance metadata, run `sr codex migrate-isolation` (or add `--device-auth`) once; it enumerates the affected accounts, requires each login to match the expected identity, and leaves the active Codex login unchanged. For an account on a box use `SUBROUTER_CODEX_SERVER=<box> sr codex add <email>`, or repair an individual hosted credential with `sr account repair <account-id>`. Complete this migration before starting the upgraded serving process: upgraded serving rejects affected credentials immediately rather than continuing to use them until their access tokens expire. `sr status`, `sr doctor` and `sr codex isolation-check` name each local record that still needs it, by its login email (with `(workspace <id>)` added where two records share one), with its reason and the `sr codex add <email>` that fixes it, and print no credential material.
 
@@ -194,17 +195,15 @@ has the commands.
 
 ### Tailnet authentication for self-hosted servers
 
-A server whose port is already restricted to a tailnet by ACL does not need a second credential system on top of it. Start it with `--tailscale-auth` (or `SUBROUTER_TAILSCALE_AUTH=1`) and non-loopback callers are authenticated by their tailnet identity instead:
+A server whose port is already restricted to a tailnet by ACL can take a caller's tailnet identity for an administrator's credential. Name who may in its `config.json`:
 
-```bash
-subrouter serve --addr 0.0.0.0:31415 --tailscale-auth
+```json
+{"tailscale_access": {"users": ["lawrence@example.com"], "tags": ["tag:dev-workstation"]}}
 ```
 
-Identity comes from this machine's own tailscaled through `tailscale whois`, so it is an assertion about a WireGuard-authenticated peer rather than a claim carried in the request, and account imports are logged with the tailnet user or tags that made them. Narrow it further with `--tailscale-auth-users lawrence@example.com` or `--tailscale-auth-tags tag:dev-workstation`; with neither, every tailnet peer is accepted, which is the point of the mode.
+Identity comes from this machine's own tailscaled through `tailscale whois`, so it is an assertion about a WireGuard-authenticated peer rather than a claim carried in the request, and account imports are logged with the tailnet user or tags that made them.
 
 Enabling it closes the unsecured legacy default: a caller the tailnet does not recognize gets only the token path, never open access. Configured tokens keep working alongside it. It is refused together with `--multi-tenant`, because a shared cloud deployment authenticates tenants rather than network peers, and `/_subrouter/health` reports the active mode as `"auth": "tailnet" | "token" | "tenant" | "open"`.
-
-`sudo sr install-launchd` provisions credentials into an existing LaunchDaemon rather than creating the service: it writes the tokens to 0600 files owned by the service user, points `SUBROUTER_ADMIN_TOKEN_FILE` and `SUBROUTER_ACCOUNT_IMPORT_TOKEN_FILE` at them, and reloads the job. Every other key in the plist is left alone, so a host keeps its supervisor layout, service user, and per-host flags across a credential rotation. The LaunchDaemon itself must exist first.
 
 ## Server deployment
 
@@ -854,17 +853,15 @@ account with a closed queue takes none. Each refugee that stops counting on its
 account is logged once as `refugee went dark`, with the points its account lost
 while it stayed.
 
-Once any model's admission queue on an account holds `closed_queue` waiting
-requests (`admission.json`, default 16), the account takes no new session and
+Once any model's admission queue on an account holds 16 waiting
+requests, the account takes no new session and
 no refugee until the queue drains below it.
 It publishes `new_session.reason` `queue_closed` with a refugee cap of 0, a
 peer's targeted new session gets 409 `queue_closed`, and a local new session
 goes to another account, or gets the 503 `pool_exhausted` when none is left.
 Sessions already on the account stay and wait in its queue. A turn may still
 spill onto a closed account when its session keeps its pin, but a spill that
-would move the session there does not. `closed_queue`
-0 in `admission.json` turns the closing off, and the daemon applies the file within
-seconds, with no restart (`ops/PATCHES.md` §70).
+would move the session there does not. (`ops/PATCHES.md` §70).
 
 For manual client configuration, authenticate to the Subrouter proxy rather
 than exposing an upstream Claude OAuth token. A trusted local or legacy
@@ -1293,7 +1290,7 @@ Counts follow OpenAI's convention: `input_tokens` is every prompt token, and `ca
 The client is, in order: the `X-Subrouter-Client` header (1-64 characters from `A-Za-z0-9._-`, otherwise ignored); `user:<hash>` from the user email header, the same short hash the request log uses; the tailnet node name behind the connection when the peer is on a tailnet; otherwise `unknown`. `sr codex`, `sr claude`, and the native provider relay send `X-Subrouter-Client` with this machine's short host name; set `SUBROUTER_CLIENT_NAME` to choose another. The header is stripped before the request leaves for the provider.
 
 ```sh
-curl -s -H "Authorization: Bearer $SUBROUTER_ADMIN_TOKEN" \
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
   "https://subrouter.example/_subrouter/token-usage?since=24h"
 ```
 

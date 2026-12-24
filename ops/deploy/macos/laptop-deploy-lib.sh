@@ -49,6 +49,17 @@ is_post_isolation() { LC_ALL=C grep -aq attest-legacy "$1" 2>/dev/null; }
 
 knows_supervised_socket() { LC_ALL=C grep -aq owned_by_supervisor "$1" 2>/dev/null; }
 
+# not_moved <build>: prints why the build would not start on this machine, and
+# returns 0 then: there is no config.json, and the plist, worker-config.json or
+# a file says something that the build does not read. The build says it itself,
+# and one from before config.json is not asked.
+not_moved() {
+    local said
+    LC_ALL=C grep -aq 'with the build before this one' "$1" 2>/dev/null || return 1
+    said=$("$1" install-daemon --dry-run --label "${LABEL##*/}" 2>&1 >/dev/null)
+    case "$said" in *"sr config import --write"*) printf '%s' "$said" ;; *) return 1 ;; esac
+}
+
 # The code-directory hash the kernel reports for a process running <binary>;
 # supervisor-status gives it as active_worker.executable_identity.
 cdhash() { codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p' | head -1; }

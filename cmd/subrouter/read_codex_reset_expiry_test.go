@@ -13,7 +13,9 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
+	"github.com/discordwell/subrouter/internal/storepath"
 )
 
 // The daemon as serve starts it reads a Codex account's credit list by itself
@@ -61,8 +63,8 @@ func TestServeReadsACodexCreditListByItself(t *testing.T) {
 		t.Fatalf("calibration: the sweep's rows %+v, want the one account holding one credit", rows)
 	}
 
+	putFile(t, config.PathIn(storepath.StateDir()), `{"listen":"127.0.0.1:0"}`)
 	args, err := json.Marshal([]string{
-		"--addr", "127.0.0.1:0",
 		// No sweep and no score fetch: the persisted reading is the only one.
 		"--fetch-usage=false",
 		"--sr-switch-interval=0",

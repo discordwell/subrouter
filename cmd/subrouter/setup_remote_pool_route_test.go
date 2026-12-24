@@ -10,6 +10,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
@@ -20,17 +21,14 @@ import (
 // Anthropic auth with no credentials.
 //
 // These run setup's planner against a real daemon handler whose peer set is
-// built the way `serve` builds it (serve_server.go: RemotePool from remotePoolFromEnv,
-// RemotePeers from remotePeersFromEnv), from this test's environment. The
-// planner is a separate process in production and never sees that
-// environment; here it shares the process, so each test says what the
-// daemon armed rather than letting the planner read it by accident.
+// built the way `serve` builds it. The planner is a separate process in
+// production, and asks the daemon.
 
 // remotePoolMachine is a scratch machine with no account of either kind and a
 // running daemon, given a peer when withPeer is set: the remote-only box's
 // shape. withKey decides whether remote.key is on it before the daemon reads
-// its environment, which is the whole difference between a configured peer
-// and an armed one.
+// its file, which is the whole difference between a configured peer and an
+// armed one.
 func remotePoolMachine(t *testing.T, withKey, withPeer bool) {
 	t.Helper()
 	sandboxHostConfig(t)
@@ -45,20 +43,11 @@ func remotePoolMachine(t *testing.T, withKey, withPeer bool) {
 		_, _ = io.WriteString(w, "[]")
 	}))
 	t.Cleanup(peer.Close)
-	peerURL := ""
+	stateDir := t.TempDir()
 	if withPeer {
-		peerURL = peer.URL
+		putFile(t, config.PathIn(stateDir), `{"boxes":[{"name":"one","address":"`+peer.URL+`","token":"srk_peer"}]}`)
 	}
-	t.Setenv("SUBROUTER_REMOTE_POOL", peerURL)
-	t.Setenv("SUBROUTER_REMOTE_POOL_TOKEN", "peer-token")
-	t.Setenv("SUBROUTER_REMOTE_POOL_ALLOW", "")
-	t.Setenv("SUBROUTER_REMOTE_POOL_FINGERPRINT", "")
-	t.Setenv(remotePeersFileEnv, "")
-
-	daemon := httptest.NewServer(proxy.Server{
-		RemotePool:  remotePoolFromEnv(t.TempDir()),
-		RemotePeers: remotePeersFromEnv(io.Discard, t.TempDir()),
-	}.Handler())
+	daemon := httptest.NewServer(proxy.Server{PeerSet: boxesForTurns(stateDir, t.Context(), "")}.Handler())
 	t.Cleanup(daemon.Close)
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", daemon.URL+"/v1")
 	useLocalPeerView(t)
@@ -96,7 +85,7 @@ func TestSetupRoutesClaudeThroughAnArmedRemotePool(t *testing.T) {
 	}
 }
 
-// A peer in the environment without remote.key is not armed: the daemon
+// A box in the file without remote.key is not armed: the daemon
 // leaves it off (§17), so setup must still refuse, and must not name the
 // remote on a keyless machine.
 func TestSetupRefusesAPeerConfiguredWithoutTheRemoteKey(t *testing.T) {
@@ -109,7 +98,7 @@ func TestSetupRefusesAPeerConfiguredWithoutTheRemoteKey(t *testing.T) {
 	if !strings.Contains(item.Blocked, "waiting for a Claude account; run 'sr add', then re-run setup") {
 		t.Errorf("blocked reason = %q, want the account refusal", item.Blocked)
 	}
-	for _, word := range []string{"remote", "SUBROUTER_REMOTE_POOL", "peer"} {
+	for _, word := range []string{"remote", "box", "peer"} {
 		if strings.Contains(item.Blocked, word) {
 			t.Errorf("a keyless machine's refusal names %q: %q", word, item.Blocked)
 		}
@@ -124,7 +113,7 @@ func TestSetupRefusalNamesBothWaysOutOnAKeyedMachine(t *testing.T) {
 	if plan.selected(actionConfigClaude) {
 		t.Fatal("Claude Code was routed with neither a local account nor an armed peer")
 	}
-	for _, want := range []string{"sr add", "SUBROUTER_REMOTE_POOL", remotePeersFileEnv, "re-run setup"} {
+	for _, want := range []string{"sr add", "sr box add", "re-run setup"} {
 		if !strings.Contains(item.Blocked, want) {
 			t.Errorf("blocked reason %q does not name %q", item.Blocked, want)
 		}

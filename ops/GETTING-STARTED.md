@@ -51,7 +51,7 @@ curl -fsS http://127.0.0.1:31415/_subrouter/health
 
 The JSON answer includes `"ok": true`.
 
-We use `install-daemon` and not `sr setup`. `sr setup` also mints a proxy token, which the `claude-route` launches we set up below do not carry, so their requests get `401 unauthorized`. It can also write the daemon's address into the clients' own config files, which override `claude-route`. [OPERATING.md](OPERATING.md) has the fix if you already ran it.
+We use `install-daemon` and not `sr setup`. `sr setup` also gives the daemon a token, which the `claude-route` launches we set up below do not carry, so their requests get `401 unauthorized`. It can also write the daemon's address into the clients' own config files, which override `claude-route`. [OPERATING.md](OPERATING.md) has the fix if you already ran it.
 
 ## Put the tools on your PATH
 
@@ -155,11 +155,11 @@ curl -fsS -X POST http://127.0.0.1:31415/_subrouter/reload-accounts
 With the socket on, Claude Code's account calls (profile, organization, policy limits) need one fixed Claude account to answer them. Without one, they fail and Claude Code withholds WebFetch. Name one of your Claude profiles, then turn the socket on:
 
 ```bash
-PLIST_SET_ENV=SUBROUTER_IDENTITY_ACCOUNT=<name> ops/deploy/macos/deploy-laptop.sh bin/subrouter
+sr config set identity <name>
 claude-route socket-on
 ```
 
-Both commands run `ops/deploy/macos/deploy-laptop.sh`. It edits the LaunchAgent's environment under a lock, restarts the job, checks the daemon's routes, and puts the old plist and binary back if a check fails. The first command ends with `DEPLOY OK`, and the second with `socket: serving` and the socket path.
+The first writes the daemon's `config.json` ([Settings](OPERATING.md#settings)). The second writes the socket there too, and runs `ops/deploy/macos/deploy-laptop.sh`. It edits the LaunchAgent's environment under a lock, restarts the job, checks the daemon's routes, and puts the old plist and binary back if a check fails. It ends with `DEPLOY OK`, and then `socket: serving` and the socket path.
 
 Check both settings:
 
@@ -281,7 +281,7 @@ A box is a cheap Linux machine on your tailnet that runs a second daemon. The la
 
 1. Create the box and install subrouter on it with [ops/deploy/lightsail/GUIDE.md](deploy/lightsail/GUIDE.md). You can give that guide to your coding agent. It also covers steps 2 and 3.
 2. Give the laptop the box with `sr box add`, as "Give the laptop a box" in [OPERATING.md](OPERATING.md#give-the-laptop-a-box) shows. Turns and `sr` commands go there by that one record.
-3. Move Claude accounts to the box one at a time with `sr claude move <name> box`. Keep the profile that `SUBROUTER_IDENTITY_ACCOUNT` names on the laptop. If it moves, socket sessions' account calls get 503, and Claude Code withholds WebFetch. Add Codex accounts to the box with `SUBROUTER_CODEX_SERVER=box sr codex add <email>`. Each one prints `✓ Added Codex account <email> (<plan>) to server box.`
+3. Move Claude accounts to the box one at a time with `sr claude move <name> box`. Keep the profile that `identity` in `config.json` names on the laptop. If it moves, socket sessions' account calls get 503, and Claude Code withholds WebFetch. Add Codex accounts to the box with `SUBROUTER_CODEX_SERVER=box sr codex add <email>`. Each one prints `✓ Added Codex account <email> (<plan>) to server box.`
 4. Run `srq pool` again. It now prints a section for the box's accounts as well.
 
 Never keep one account on both daemons. Each login refresh rotates the refresh token, and the daemon that did not refresh holds a dead copy for good. `sr claude move` uploads the login, checks that the box can use it, and only then removes the local copy.

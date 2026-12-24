@@ -3,7 +3,7 @@ package proxy
 import "strings"
 
 // publicAdminPatterns are the routeTable patterns marked publicAdmin: what
-// --public-admin (PATCHES §43.1) mounts on the public listener for a named
+// public_admin (PATCHES §43.1) mounts on the public listener for a named
 // admin-role token. routeTable stays the definition; this copy exists for a
 // client that has to know, before it sends anything, whether a box could
 // answer a route on its public listener at all (`sr`'s public admin path,
@@ -26,7 +26,7 @@ var publicAdminPatterns = []string{
 	"/_subrouter/azure-codex-cost",
 }
 
-// PublicAdminPath reports whether a box running with --public-admin serves
+// PublicAdminPath reports whether a box running with public_admin serves
 // path (a request path; a query is ignored) on its public listener. Anything
 // else -- tenant CRUD, transcripts, the pool board,
 // the loopback-only controls -- is private: reachable only at the box's

@@ -102,7 +102,7 @@ type ratePrincipalKey struct{ key, kind string }
 // X-Subrouter-Admin-Token FIRST (presentedCredential), so keyed on the bearer
 // alone, a request carrying a real admin token in that header and a fresh junk
 // bearer every time would get a fresh bucket every time (PATCHES §43.1, where
-// --public-admin mounts admin routes here). Charged to both, the junk buckets
+// public_admin mounts admin routes here). Charged to both, the junk buckets
 // stay full and the real token's bucket empties. The same token in both places
 // is one principal.
 //

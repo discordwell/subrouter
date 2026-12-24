@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -175,15 +176,16 @@ func tokenSessionsDefault() string {
 	return session.DefaultStorePath()
 }
 
-// requireServeStateDir refuses a --sessions serve has never run with. serve's
-// session store creates <sessions>.lock the moment it opens, so a state dir
-// holding neither that nor the store itself is one no daemon reads: on the
+// requireServeStateDir refuses a --sessions that no daemon runs with. serve's
+// session store creates <sessions>.lock the moment it opens, and an installer
+// begins config.json before the first start, so a state dir that holds neither
+// is one no daemon reads: on the
 // box, forgetting --sessions lands in the operator's ~/.subrouter, where a mint
 // would hand out a token that 401s, a list would report "no tokens" while live
 // ones exist, and a revoke would report success while the leaked token still
 // works.
 func requireServeStateDir(sessionPath string) error {
-	if serveRanWith(sessionPath) {
+	if serveRanWith(sessionPath) || config.Exists(filepath.Dir(sessionPath)) {
 		return nil
 	}
 	return fmt.Errorf("no session store at %s: serve has never run with that --sessions, so no daemon reads "+

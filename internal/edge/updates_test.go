@@ -26,9 +26,6 @@ func (m *Machine) goes(version int) *Machine {
 	return m
 }
 
-// imports, in place of a version, is a machine whose settings go from the places of the older one into config.json.
-const imports = -1
-
 // versionNames are what a tape calls the versions of EDGE_OLD, so that no commit stands in it: net.yml alone names them.
 var versionNames = []string{"this version", "the build that runs now", "a third build"}
 
@@ -69,6 +66,9 @@ func (s *Stage) lived(m *Machine) (still func() string) {
 	when := func(ago time.Duration) string { return at(time.Now().Add(-ago)) }
 	m.quietly(func() {
 		put("admission.json", `{"limit":6,"per_account":{"spent-`+m.name+`":4}}`)
+		m.writes(func(set map[string]any) {
+			set["accounts"].(map[string]any)["spent-"+m.name] = map[string]any{"turns": 4}
+		})
 		put("machine-bindings.json", `{"spent-`+m.name+`":[{"machineId":"0f0e0d0c-0b0a-4908-8706-050403020100","firstSeen":"`+when(30*day)+`","lastSeen":"`+when(day)+`"}]}`)
 		put("codex/.legacy-codex-migrated", "imported from ~/.codex-accounts\n")
 		put("codex/.store-authority-key", strings.Repeat("k", 32))
@@ -405,22 +405,11 @@ var updating = []Scenario{
 			on   int
 			what string
 		}{{one, 0, "box one is updated"}, {two, 0, "box two is updated"}, {mac, 0, "the laptop is updated"},
-			{one, imports, "box one imports its settings"}, {mac, imports, "the laptop imports its settings"},
 			{mac, 1, "the laptop goes back"}, {one, 1, "box one goes back"}, {mac, 0, "the laptop is updated again"}, {one, 0, "box one is updated again"}} {
 			time.Sleep(25 * time.Minute)
 			copied := func() bool { return exists(filepath.Join(step.who.home, ".subrouter/codex/claude.json.last")) }
 			before := copied()
-			if step.on == imports {
-				if step.who == one { // its shared token is a gate for programs on the box too, and has to become the box's own
-					said, err := one.tries("config", "import", "--write")
-					s.say("box one stops: %v\n%s", err, said[max(0, strings.Index(said, "In the way:")):])
-					must(os.MkdirAll(filepath.Join(one.home, ".config/subrouter"), 0o700))
-					must(os.WriteFile(filepath.Join(one.home, ".config/subrouter/cloud.json"), []byte(`{"version":1,"credentialSource":"local","localProxyToken":"`+one.env["SUBROUTER_PROXY_TOKEN"]+`"}`), 0o600))
-				}
-				s.say("%s", step.who.says("config", "import", "--write"))
-			} else {
-				step.who.goes(step.on)
-			}
+			step.who.goes(step.on)
 			step.who.deploy()
 			s.say("%s. The copy of the list of profiles, which only the newer version writes, was there: %v, is there: %v", step.what, before, copied())
 			everyone()

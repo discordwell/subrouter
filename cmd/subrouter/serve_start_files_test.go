@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,6 +21,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // startFile is a file that serve reads at its start, or leaves for the next
@@ -36,8 +36,8 @@ type startFile struct {
 }
 
 var startFiles = []startFile{
-	{path: "cloud.json", whole: `{"version":1,"credentialSource":"local","localProxyToken":"the-proxy-token"}`, kept: true,
-		stops: "it holds the proxy token, and without one serve answers anybody"},
+	{path: "cloud.json", whole: `{"version":1,"credentialSource":"local"}`, kept: true,
+		stops: "it says whose accounts are served: this machine's, or a team's at cmux.com"},
 	{path: "state/codex/accounts", kept: true, stops: "it holds every Codex login, and all their chats would move"},
 	{path: "state/public-tls-*.pem", kept: true, stops: "with a new certificate no machine that pinned this one gets in"},
 
@@ -52,8 +52,8 @@ var startFiles = []startFile{
 	{path: "state/qwen-console/x.delete-journal.json", brief: `{"version":2}`, kept: true},
 	{path: "state/sessions.json", kept: true},
 	{path: "state/access-tokens.json", kept: true},
-	{path: "state/peers.json", whole: `{"peers":[{"name":"box","url":"http://127.0.0.1:1","token":"the-token-of-the-box"}]}`, kept: true},
-	{path: "state/admission.json", whole: `{}`, kept: true},
+	{path: "state/config.json", whole: `{"token":"the-proxy-token","public_listen":"127.0.0.1:0","boxes":[{"name":"box","address":"http://127.0.0.1:1","token":"the-token-of-the-box"}]}`, kept: true},
+	{path: "state/config.last-good.json"},
 	{path: "state/tenants.json", whole: `{"tenants":[]}`},
 	{path: "state/grok/oauth.json", whole: `{"access_token":"a","refresh_token":"b"}`, kept: true},
 	{path: "state/codex/remote.key", whole: "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"},
@@ -140,6 +140,7 @@ func TestServeStartsWhateverOneOfItsFilesLooksLike(t *testing.T) {
 func testDamagedStart(t *testing.T, program, whole, provider, name string, file startFile, damage string) {
 	home := openTempDir(t)
 	runCommand(t, "cp", "-a", whole+"/.", home)
+	listenSomewhere(t, home)
 	path := filepath.Join(home, name)
 	if file.brief != "" {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -253,9 +254,7 @@ func TestADamagedListOfClaudeAccountsStopsNobody(t *testing.T) {
 		t.Run("with its copy/"+when, func(t *testing.T) {
 			t.Parallel()
 			home, list, serve := start(t)
-			if err := os.Remove(filepath.Join(home, "state/peers.json")); err != nil { // a turn waits for a box that may take it
-				t.Fatal(err)
-			}
+			withoutBoxes(t, home) // a turn waits for a box that may take it
 			spoil := func() {
 				for _, path := range []string{list, list + ".last"} {
 					if err := os.WriteFile(path, []byte(`{"profiles": {"har`), 0o644); err != nil {
@@ -292,9 +291,7 @@ func TestAFolderOfClaudeLoginsThatCannotBeListed(t *testing.T) {
 			t.Run(damage+"/"+when, func(t *testing.T) {
 				t.Parallel()
 				home := startFilesHome(t)
-				if err := os.Remove(filepath.Join(home, "state/peers.json")); err != nil {
-					t.Fatal(err)
-				}
+				withoutBoxes(t, home)
 				folder := filepath.Join(home, "state/codex/claude")
 				if when == "before serve starts" {
 					damageFile(t, folder, damage)
@@ -413,19 +410,37 @@ func startFilesHome(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
+	listenSomewhere(t, home)
 	return home
+}
+
+func withoutBoxes(t *testing.T, home string) {
+	t.Helper()
+	if err := config.Change(filepath.Join(home, "state"), "", func(settings *config.Settings) error { settings.Boxes = nil; return nil }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// listenSomewhere has home's daemon listen on a port that is free now.
+func listenSomewhere(t *testing.T, home string) {
+	t.Helper()
+	if err := config.Change(filepath.Join(home, "state"), "", func(settings *config.Settings) error {
+		settings.Listen = reserveSupervisorAddress(t)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // serveIn runs serve in home until it answers or leaves. Root may read every
 // file, so a serve that root starts runs as nobody.
 func serveIn(t *testing.T, program, home, provider string, change ...func(*serveChild)) (child *serveChild, stopped bool) {
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	settings, _, _, err := config.Load(filepath.Join(home, "state"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := listener.Addr().String()
-	_ = listener.Close()
-	argv, _ := json.Marshal([]string{"--addr", addr, "--sessions", filepath.Join(home, "state", "sessions.json"), "--public-addr", "127.0.0.1:0",
+	addr := settings.Listen
+	argv, _ := json.Marshal([]string{"--sessions", filepath.Join(home, "state", "sessions.json"),
 		"--claude-upstream", provider, "--codex-upstream", provider + "/backend-api/codex", "--shutdown-timeout", "5s"})
 	child = &serveChild{base: "http://" + addr, output: &lockedBuffer{}, exited: make(chan struct{}), cmd: exec.Command(program, "-test.run=^$")}
 	child.cmd.Env = append(append(os.Environ(), serveChildSandbox(home)...), "SUBROUTER_TEST_SERVE_CHILD="+string(argv),
@@ -495,7 +510,7 @@ func (c *serveChild) turn(t *testing.T, path, chat string) (status int, text, ac
 		t.Fatal(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer the-proxy-token") // cloud.json's
+	req.Header.Set("Authorization", "Bearer the-proxy-token") // config.json's
 	req.Header.Set(header, chat)
 	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
 	if err != nil {

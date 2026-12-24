@@ -123,7 +123,7 @@ func mainVerbAllowedInEndedSession(program string, args []string) bool {
 	case "cx":
 		return runnerVerbAllowedInEndedSession(args[1:])
 	case "naked", "direct", "serve", "supervise", "codex", "install-daemon",
-		"install-systemd", "install-launchd", "drain", "resume", "drain-status", "token":
+		"install-systemd", "drain", "resume", "drain-status", "token":
 		return false
 	}
 	if isDirectSRCommand(args[0]) || strings.Contains(args[0], "@") {

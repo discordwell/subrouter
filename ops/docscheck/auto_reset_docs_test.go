@@ -13,7 +13,7 @@ import (
 // that it stays on until the owner turns it off, the log line to read, the
 // views, and how to switch to real mode and back.
 var autoResetDocNames = []string{
-	"SUBROUTER_AUTO_RESET",
+	"claim_resets",
 	"until the owner turns it off",
 	"auto reset: would claim the next saved reset",
 	"auto reset: claim finished",
@@ -21,9 +21,9 @@ var autoResetDocNames = []string{
 	"auto_reset",
 	"auto=",
 	"/_subrouter/health",
-	"SUBROUTER_AUTO_RESET=1",
+	"sr config set claim_resets true",
 	"no headers",
-	"restart",
+	"new worker",
 	"about to expire",
 }
 

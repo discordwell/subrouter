@@ -97,8 +97,8 @@ type Server struct {
 	// §31, D0); when set it supersedes RemotePool. Read both only through
 	// s.peers() (remote_pool_peers.go).
 	RemotePeers []*RemotePool
-	// PeerSet is the peers file, re-read while serving (PATCHES §125); while
-	// the file exists its set supersedes both fields above.
+	// PeerSet is the boxes of config.json, re-read while serving (PATCHES
+	// §125). It supersedes both fields above, which are for tests.
 	PeerSet *PeerSet
 	// Front takes the turns of this daemon's clients to the boxes of their chats
 	// and does the waiting (front.go). FrontPin is this daemon's own certificate,
@@ -204,9 +204,6 @@ type Server struct {
 	// Boxes are the other machines that this one knows, for commands (AtPath).
 	Boxes func() []config.Box
 	ways  *boxWays
-	// ImportSettings writes config.json from what the daemon runs with, or
-	// without write says what it would say.
-	ImportSettings func(write bool) SettingsImport
 	// AccessTokens is the store of NAMED access tokens (PATCHES §43): one
 	// secret per caller, each membership or admin, with an expiry and a
 	// revoked flag, re-read when the file changes. Nil, or no file, means
@@ -220,7 +217,7 @@ type Server struct {
 	// named admin-role access tokens and nothing else (PATCHES §43.1): never
 	// the static admin token, never the import token, never loopback, a
 	// control.sock or a tailnet identity. serve sets it from
-	// --public-admin / SUBROUTER_PUBLIC_ADMIN=1, off by default. Off, the
+	// public_admin in config.json, off by default. Off, the
 	// public listener is exactly what it was: no admin route mounted, admin
 	// to nobody. It changes nothing on the private listener. See
 	// public_admin.go.
@@ -345,7 +342,7 @@ type Server struct {
 	// grants admin to any caller when no AccountImportToken is set either -- so
 	// the blanking that protects the secret would, on its own, open the admin
 	// gate to the internet. The admin routes are also not mounted there unless
-	// serve runs with --public-admin (PATCHES §43.1), and then only for named
+	// serve runs with public_admin (PATCHES §43.1), and then only for named
 	// admin-role tokens (publicAdminGranted); this makes "no admin on the
 	// public listener" a property of the gate as well, so a route later
 	// promoted to public cannot inherit an open door.

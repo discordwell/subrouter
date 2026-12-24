@@ -1,16 +1,10 @@
 package proxy
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
+	"net"
 	"net/http"
-	"os"
-	"path/filepath"
-	"regexp"
-	"slices"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -24,19 +18,13 @@ import (
 // breaker, admin cache and hold table, so one slow or dead peer costs
 // only its own candidates.
 //
-// The single-peer environment configuration (SUBROUTER_REMOTE_POOL, _TOKEN,
-// _ALLOW, _FINGERPRINT) is unchanged and still yields exactly one peer named by
-// its URL host; SUBROUTER_REMOTE_POOLS_FILE lists several.
 
-// peers is every configured peer in configuration order. The ONE reader of
-// Server.RemotePool outside tests: the peers file's set while the file exists
-// (PeerSet, re-read while serving, PATCHES §125), else RemotePeers when set,
-// else the single-peer RemotePool, else none.
+// peers is every configured peer in configuration order: the boxes of
+// config.json (PeerSet, re-read while serving, PATCHES §125). RemotePeers and
+// RemotePool are for tests.
 func (s Server) peers() []*RemotePool {
 	if s.PeerSet != nil {
-		if peers, present := s.PeerSet.Peers(); present {
-			return peers
-		}
+		return s.PeerSet.Peers()
 	}
 	if len(s.RemotePeers) > 0 {
 		out := make([]*RemotePool, 0, len(s.RemotePeers))
@@ -302,202 +290,24 @@ func (p *RemotePool) refusedFor(provider, account string, bodyAt time.Time) bool
 	return true
 }
 
-// --- SUBROUTER_REMOTE_POOLS_FILE -------------------------------------------
+// --- the boxes of config.json ---------------------------------------------
 
-// remotePeersFileMaxBytes bounds the peers file; remotePeersMax bounds its
-// entries. Both are far above any real configuration.
-const (
-	remotePeersFileMaxBytes = 64 << 10
-	remotePeersMax          = 16
-)
-
-var remotePeerNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-
-// RemotePeerNameValid reports whether name may name a peer in the peers file.
-func RemotePeerNameValid(name string) bool {
-	return remotePeerNamePattern.MatchString(name)
-}
-
-// RemotePeersFile is the peers file: SUBROUTER_REMOTE_POOLS_FILE, or the
-// state folder's peers.json that `subrouter peer` writes (PATCHES §121).
-// A new field here makes every build already deployed refuse the whole file
-// and arm no peer.
-type RemotePeersFile struct {
-	Peers []RemotePeerEntry `json:"peers"`
-	// Problems is what in config.json does not count.
-	Problems   []string `json:"-"`
-	fromConfig bool
-}
-
-type RemotePeerEntry struct {
-	Name        string `json:"name"`
-	URL         string `json:"url"`
-	Token       string `json:"token"`
-	Fingerprint string `json:"fingerprint,omitempty"`
-	Allow       string `json:"allow,omitempty"`
-	// Near and SharesClients stand in config.json alone. For a peers file they are SUBROUTER_PEER_TAILNET and
-	// SUBROUTER_SHARED_CLIENTS.
-	Near          string `json:"-"`
-	SharesClients bool   `json:"-"`
-}
-
-// configPeers is the boxes of config.json, for the daemon and for the stand-in alike.
-func configPeers(path string) (RemotePeersFile, error) {
-	settings, problems, broken, err := config.Now(filepath.Dir(path))
-	if err != nil {
-		return RemotePeersFile{}, err
-	}
-	if broken != nil {
-		problems = append(slices.Clone(problems), broken.Error()+"; what it said before counts")
-	}
-	file := RemotePeersFile{fromConfig: true, Problems: problems}
+// BoxesForTurns is the boxes that a turn may go to. One without a token for turns takes commands alone.
+func BoxesForTurns(settings config.Settings) (boxes []config.Box) {
 	for _, box := range settings.Boxes {
-		if box.Token == "" {
-			continue // a box for commands alone
+		if box.Token != "" {
+			boxes = append(boxes, box)
 		}
-		file.Peers = append(file.Peers, RemotePeerEntry{Name: box.Name, URL: box.Address, Token: string(box.Token), Fingerprint: box.Pin,
-			Near: box.Near, SharesClients: box.SharesClients})
 	}
-	return file, nil
+	return boxes
 }
 
-// tailnet is the boxes' Tailscale addresses as SUBROUTER_PEER_TAILNET would name them, or what that setting says.
-func (file RemotePeersFile) TailnetOr(setting string) string {
-	if !file.fromConfig {
-		return setting
+// poolOf is the link to a box for turns: near first while this machine is on the tailnet, then its address.
+func poolOf(box config.Box) *RemotePool {
+	p := NewRemotePool(box.Address, string(box.Token), "").WithFingerprint(box.Pin).WithName(box.Name)
+	p.SharesClients = box.SharesClients
+	if near, err := netip.ParseAddrPort(net.JoinHostPort(box.Near, peerPort(p.URL))); err == nil {
+		p.dialTailnetFirst(near, thisHost.onTailnet)
 	}
-	var all []string
-	for _, entry := range file.Peers {
-		if entry.Near != "" {
-			all = append(all, entry.Name+"="+entry.Near)
-		}
-	}
-	return strings.Join(all, ",")
-}
-
-// LoadRemotePeersFile reads the peers file and builds its peers
-// (ReadRemotePeersFile, then RemotePeersFile.Pools).
-func LoadRemotePeersFile(path string) ([]*RemotePool, error) {
-	file, err := ReadRemotePeersFile(path)
-	if err != nil {
-		return nil, err
-	}
-	return file.Pools()
-}
-
-// ReadRemotePeersFile reads the peers file: a regular file, mode 0600 or
-// tighter (the remote.key rule), at most 64 KiB of strict JSON
-// {"peers":[{name,url,token,fingerprint,allow}]}. Errors never quote the
-// file's contents.
-//
-// In place of a peers file it takes config.json, whose boxes are the same record.
-func ReadRemotePeersFile(path string) (RemotePeersFile, error) {
-	if filepath.Base(path) == config.FileName {
-		return configPeers(path)
-	}
-	body, err := readPrivateFile(path, "remote peers file", remotePeersFileMaxBytes)
-	if err != nil {
-		return RemotePeersFile{}, err
-	}
-	var file RemotePeersFile
-	if err := decodeStrictJSON(body, &file, "remote peers file", "peers[].name, url, token, fingerprint, allow"); err != nil {
-		return RemotePeersFile{}, err
-	}
-	return file, nil
-}
-
-// readPrivateFile reads a file that holds a secret or a command: a regular
-// file, readable by its owner alone, at most maxBytes. what names it in
-// errors.
-func readPrivateFile(path, what string, maxBytes int64) ([]byte, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", what, errors.Unwrap(err))
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", what)
-	}
-	if perm := info.Mode().Perm(); perm&0o077 != 0 {
-		return nil, fmt.Errorf("%s is mode %04o; chmod 600 it", what, perm)
-	}
-	if info.Size() > maxBytes {
-		return nil, fmt.Errorf("%s is larger than %d bytes", what, maxBytes)
-	}
-	body, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("%s could not be read", what)
-	}
-	return body, nil
-}
-
-// decodeStrictJSON decodes one JSON object into v, refusing unknown fields
-// and trailing data. The decoder's message can quote the offending token,
-// which may be a secret, so an error says only where it went wrong.
-func decodeStrictJSON(body []byte, v any, what, allowed string) error {
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(v); err != nil {
-		var syntax *json.SyntaxError
-		var field *json.UnmarshalTypeError
-		switch {
-		case errors.As(err, &syntax):
-			return fmt.Errorf("%s is not valid JSON (offset %d)", what, syntax.Offset)
-		case errors.As(err, &field):
-			return fmt.Errorf("%s field %q has the wrong type", what, field.Field)
-		case strings.HasPrefix(err.Error(), "json: unknown field"):
-			return fmt.Errorf("%s has an unknown field (allowed: %s)", what, allowed)
-		default:
-			return fmt.Errorf("%s is not valid JSON", what)
-		}
-	}
-	if decoder.More() {
-		return fmt.Errorf("%s has trailing data after the JSON object", what)
-	}
-	return nil
-}
-
-// Pools builds the file's peers. Names are required, unique
-// case-insensitively and match remotePeerNamePattern; URLs parse like
-// SUBROUTER_REMOTE_POOL and are unique; at most 16 peers.
-//
-// FAILS CLOSED: any invalid entry returns no peers at all, with an error that
-// names the index, the name and the field -- never a token, a fingerprint or a
-// URL's credentials. A half-applied peer list would route to a subset the
-// operator did not write down.
-func (file RemotePeersFile) Pools() ([]*RemotePool, error) {
-	if len(file.Peers) == 0 {
-		if file.fromConfig {
-			return nil, nil
-		}
-		return nil, errors.New("remote peers file lists no peers")
-	}
-	if len(file.Peers) > remotePeersMax {
-		return nil, fmt.Errorf("remote peers file lists %d peers; at most %d", len(file.Peers), remotePeersMax)
-	}
-	names := map[string]bool{}
-	urls := map[string]bool{}
-	peers := make([]*RemotePool, 0, len(file.Peers))
-	for i, entry := range file.Peers {
-		name := strings.TrimSpace(entry.Name)
-		if !remotePeerNamePattern.MatchString(name) {
-			return nil, fmt.Errorf("remote peers file entry %d: field name is missing or not [A-Za-z0-9._-]{1,64}", i)
-		}
-		if names[strings.ToLower(name)] {
-			return nil, fmt.Errorf("remote peers file entry %d (%s): field name duplicates an earlier peer", i, name)
-		}
-		names[strings.ToLower(name)] = true
-		p := NewRemotePool(entry.URL, entry.Token, entry.Allow)
-		if p == nil {
-			return nil, fmt.Errorf("remote peers file entry %d (%s): field url is not an absolute scheme://host URL", i, name)
-		}
-		identity := strings.ToLower(p.URL.Scheme + "://" + p.URL.Host + p.URL.Path)
-		if urls[identity] {
-			return nil, fmt.Errorf("remote peers file entry %d (%s): field url duplicates an earlier peer", i, name)
-		}
-		urls[identity] = true
-		p = p.WithFingerprint(entry.Fingerprint).WithName(name)
-		p.SharesClients = entry.SharesClients
-		peers = append(peers, p)
-	}
-	return peers, nil
+	return p
 }

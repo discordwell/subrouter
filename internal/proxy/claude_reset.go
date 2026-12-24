@@ -41,7 +41,7 @@ import (
 )
 
 // ClaudeResetPath is the claim route. Admin-gated; on the public listener only
-// with --public-admin and a named admin-role token (PATCHES §46.9).
+// with public_admin and a named admin-role token (PATCHES §46.9).
 const ClaudeResetPath = "/_subrouter/claude-reset"
 
 const (

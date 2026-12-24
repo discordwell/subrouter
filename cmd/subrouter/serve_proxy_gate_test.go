@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // The admin gate's twin, for the surface that costs money.
@@ -16,11 +17,6 @@ import (
 // could reach the port (proxy.TestWithoutAProxyTokenOnlyThisMachineIsServed).
 // The gate is closed to them now, and a daemon that no other machine can use
 // still does not start on an address of theirs.
-//
-// It still supplies an admin token. serve no longer has an admin-token gate
-// (owner decision 8), but if one ever came back it would fire first and this
-// test would pass for the wrong reason, proving nothing about the proxy gate.
-// That is the trap in testing a second guard behind an existing one.
 //
 // Port 0 and serveMustReturn: this gate sits after the cloud-config load, so
 // nothing stops a regressed run from starting a daemon. On 0.0.0.0:31415 it
@@ -34,10 +30,9 @@ func TestServeRefusesNonLoopbackBindWithoutProxyToken(t *testing.T) {
 			t.Setenv("SUBROUTER_STATE_DIR", tempDir)
 			t.Setenv("SUBROUTER_CLOUD_CONFIG", filepath.Join(tempDir, "cloud.json"))
 
+			putFile(t, config.PathIn(tempDir), `{"listen":"`+addr+`"}`)
+
 			err := serveMustReturn(t, []string{
-				"--addr", addr,
-				// Past the admin gate on purpose: this is about the proxy.
-				"--admin-token", "gate-test-token",
 				"--fetch-usage=false",
 				"--sr-switch-interval=0",
 			})
@@ -45,13 +40,9 @@ func TestServeRefusesNonLoopbackBindWithoutProxyToken(t *testing.T) {
 				t.Fatal("serve accepted a non-loopback bind with no proxy token")
 			}
 			if !strings.Contains(err.Error(), "refusing to bind") ||
-				!strings.Contains(err.Error(), "SUBROUTER_PROXY_TOKEN") ||
+				!strings.Contains(err.Error(), "subrouter token mint") ||
 				!strings.Contains(err.Error(), "--allow-unauthenticated-proxy") {
 				t.Fatalf("gate error %q does not name the fix", err)
-			}
-			// It must be the PROXY gate talking, not the admin one.
-			if strings.Contains(err.Error(), "--admin-token") {
-				t.Fatalf("admin gate fired instead of the proxy gate: %v", err)
 			}
 		})
 	}
@@ -67,8 +58,9 @@ func TestServeAllowsLoopbackBindWithoutProxyToken(t *testing.T) {
 			t.Setenv("SUBROUTER_STATE_DIR", tempDir)
 			t.Setenv("SUBROUTER_CLOUD_CONFIG", tempDir) // directory: deliberate failure past both gates
 
+			putFile(t, config.PathIn(tempDir), `{"listen":"`+addr+`"}`)
+
 			err := serve([]string{
-				"--addr", addr,
 				"--fetch-usage=false",
 				"--sr-switch-interval=0",
 			})
@@ -82,16 +74,12 @@ func TestServeAllowsLoopbackBindWithoutProxyToken(t *testing.T) {
 // Every sanctioned way past the proxy gate must work.
 func TestServeProxyGateHonorsTokenAndExplicitOptIn(t *testing.T) {
 	for name, setup := range map[string]func(*testing.T) []string{
-		"proxy-token": func(t *testing.T) []string {
-			t.Setenv("SUBROUTER_PROXY_TOKEN", "proxy-gate-test-token")
-			return nil
-		},
 		"a named token": func(t *testing.T) []string {
 			store := accesstoken.Store{Path: accesstoken.PathIn(os.Getenv("SUBROUTER_STATE_DIR"))}
 			if _, _, err := store.Mint("laptop", accesstoken.RolePeer, time.Now().Add(time.Hour)); err != nil {
 				t.Fatal(err)
 			}
-			return []string{"--public-addr", "127.0.0.1:0"}
+			return nil
 		},
 		"allow-unauthenticated-proxy": func(t *testing.T) []string {
 			return []string{"--allow-unauthenticated-proxy"}
@@ -106,9 +94,9 @@ func TestServeProxyGateHonorsTokenAndExplicitOptIn(t *testing.T) {
 			// a step AFTER both gates, proving the gates let this through.
 			t.Setenv("SUBROUTER_CLOUD_CONFIG", tempDir)
 
+			putFile(t, config.PathIn(tempDir), `{"listen":"100.64.0.5:31415","public_listen":"127.0.0.1:0"}`)
+
 			args := append([]string{
-				"--addr", "100.64.0.5:31415",
-				"--admin-token", "gate-test-token",
 				"--fetch-usage=false",
 				"--sr-switch-interval=0",
 			}, extra...)

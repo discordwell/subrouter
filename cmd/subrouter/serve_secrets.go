@@ -2,10 +2,14 @@ package main
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
+
+	"github.com/discordwell/subrouter/internal/accesstoken"
 )
 
 const maxSecretFileBytes = 64 << 10
@@ -83,10 +87,19 @@ func shadowHealthKeyFromEnvironment() ([]byte, error) {
 	return key, nil
 }
 
-// readSecrets reads the tokens of the admin routes and the key of the shadow rehearsal.
+// readSecrets reads the key of the shadow rehearsal, and the two shared tokens of a server of tenants. On every other daemon each
+// administrator has a token of their own (access-tokens.json).
 func (w *worker) readSecrets() (err error) {
-	if w.shadowHealthKey, err = shadowHealthKeyFromEnvironment(); err != nil || w.fromFile {
-		return err // beside config.json each administrator has a token of their own
+	if w.shadowHealthKey, err = shadowHealthKeyFromEnvironment(); err != nil {
+		return err
+	}
+	if !*w.multiTenant {
+		if *w.adminToken+*w.accountImportToken != "" && !accesstoken.NewChecker(accesstoken.PathIn(filepath.Dir(*w.sessionPath)), nil).EverHadAdmin() {
+			// Without a word it would take each caller of its private address as its administrator (administrationIsOpen).
+			return errors.New("--admin-token and --account-import-token open nothing any more, and no administrator has a token here. First: subrouter token mint <name> --role admin")
+		}
+		*w.adminToken, *w.accountImportToken = "", ""
+		return nil
 	}
 	*w.adminToken, err = secretValue(*w.adminToken, "SUBROUTER_ADMIN_TOKEN", "SUBROUTER_ADMIN_TOKEN_FILE")
 	if err != nil {

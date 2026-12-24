@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -18,40 +17,34 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
 
-type limitsFileFixture struct {
+type limitsFixture struct {
 	t       *testing.T
-	path    string
-	logs    *syncBuffer
 	control *admissionControl
-	file    *admissionLimitsFile
 }
 
-func newLimitsFileFixture(t *testing.T) *limitsFileFixture {
+func newLimitsFixture(t *testing.T) *limitsFixture {
 	t.Helper()
-	logs := &syncBuffer{}
-	control := newAdmissionControl()
-	control.setLimits(defaultAdmissionLimits()) // as StartAdmission does
-	path := filepath.Join(t.TempDir(), "admission.json")
-	logger := slog.New(slog.NewTextHandler(logs, nil))
-	return &limitsFileFixture{t: t, path: path, logs: logs, control: control,
-		file: newAdmissionLimitsFile(path, control, logger)}
+	f := &limitsFixture{t: t, control: newAdmissionControl()}
+	f.apply(`{}`)
+	return f
 }
 
-func (f *limitsFileFixture) write(content string) {
+// apply puts limits in force, each that content does not name at its default.
+func (f *limitsFixture) apply(content string) {
 	f.t.Helper()
-	if err := os.WriteFile(f.path, []byte(content), 0o600); err != nil {
+	next := defaultAdmissionLimits()
+	if err := json.Unmarshal([]byte(content), &next); err != nil {
 		f.t.Fatal(err)
 	}
-}
-
-func (f *limitsFileFixture) apply(content string) {
-	f.t.Helper()
-	f.write(content)
-	f.file.poll()
+	if !strings.Contains(content, "closed_queue") {
+		next.ClosedQueue = next.Queue / 4
+	}
+	f.control.setLimits(next)
 }
 
 // admitted counts how many requests key runs at once, then gives them back.
@@ -156,97 +149,20 @@ func expectNoGrant(t *testing.T, results <-chan queuedAttempt) {
 	}
 }
 
-func TestAdmissionLimitsParse(t *testing.T) {
-	valid := []struct {
-		name string
-		json string
-		want admissionLimits
-	}{
-		{"empty object keeps every default", `{}`,
-			admissionLimits{Limit: 6, Queue: 64, SpillQueue: 8, ClosedQueue: 16}},
-		{"limit alone", `{"limit": 12}`,
-			admissionLimits{Limit: 12, Queue: 64, SpillQueue: 8, ClosedQueue: 16}},
-		{"closed queue follows the queue to a quarter", `{"queue": 40}`,
-			admissionLimits{Limit: 6, Queue: 40, SpillQueue: 8, ClosedQueue: 10}},
-		{"zero spill and closed queues turn them off", `{"spill_queue": 0, "closed_queue": 0}`,
-			admissionLimits{Limit: 6, Queue: 64}},
-		{"a model family alias names its pool", `{"per_model": {"opus": 10, "Sonnet": 8, "gpt-5.5": 4}}`,
-			admissionLimits{Limit: 6, Queue: 64, SpillQueue: 8, ClosedQueue: 16,
-				PerModel: map[string]int{"claude-opus": 10, "claude-sonnet": 8, "gpt-5.5": 4}}},
-		{"an account id is trimmed", `{"per_account": {" claw-1 ": 30}}`,
-			admissionLimits{Limit: 6, Queue: 64, SpillQueue: 8, ClosedQueue: 16,
-				PerAccount: map[string]int{"claw-1": 30}}},
-	}
-	for _, tc := range valid {
-		got, err := parseAdmissionLimits([]byte(tc.json))
-		if err != nil {
-			t.Errorf("%s: %s: %v", tc.name, tc.json, err)
-			continue
+func TestAnAccountsOwnTurnsCountBeforeThoseOfAll(t *testing.T) {
+	f := newLimitsFixture(t)
+	f.apply(`{"limit": 3, "per_account": {"claw-1": 9}}`)
+	for account, want := range map[string]int{"claw-1": 9, "owner": 3} {
+		for _, model := range []string{"claude-opus", "claude-sonnet"} {
+			if got := admitted(t, f.control, admissionKeyFor(accounts.ProviderClaude, account, model)); got != want {
+				t.Errorf("%s admits %d %s turns at once, want %d", account, got, model, want)
+			}
 		}
-		tc.want.Tune = defaultAdmissionLimits().Tune
-		if got.String() != tc.want.String() {
-			t.Errorf("%s: %s parsed to %s, want %s", tc.name, tc.json, got, tc.want)
-		}
-	}
-	for _, bad := range []string{
-		``,
-		`{`,
-		`[]`,
-		`{"limit": 0}`,
-		`{"limit": -1}`,
-		`{"limit": 6.5}`,
-		`{"queue": -1}`,
-		`{"spill_queue": -1}`,
-		`{"closed_queue": -1}`,
-		`{"limt": 6}`,
-		`{"per_model": {"opus": 0}}`,
-		`{"per_model": {" ": 3}}`,
-		`{"per_model": {"opus": 3, "claude-opus": 4}}`,
-		`{"per_account": {"a": 0}}`,
-		`{"per_account": {"": 3}}`,
-		`{"limit": 6} {"limit": 7}`,
-		`{"limit": 6}}`,
-		`{"limit": 6}]`,
-	} {
-		if got, err := parseAdmissionLimits([]byte(bad)); err == nil {
-			t.Errorf("%q parsed to %s, want an error", bad, got)
-		}
-	}
-}
-
-func TestAdmissionLimitsPerAccountBeatsPerModelBeatsLimit(t *testing.T) {
-	f := newLimitsFileFixture(t)
-	f.apply(`{"limit": 3, "per_model": {"opus": 5}, "per_account": {"claw-1": 9}}`)
-	for _, tc := range []struct {
-		key  admissionKey
-		want int
-	}{
-		{admissionKeyFor(accounts.ProviderClaude, "claw-1", "claude-opus"), 9},
-		{admissionKeyFor(accounts.ProviderClaude, "claw-1", "claude-sonnet"), 9},
-		{admissionKeyFor(accounts.ProviderClaude, "owner", "claude-opus"), 5},
-		{admissionKeyFor(accounts.ProviderClaude, "owner", "claude-sonnet"), 3},
-		{admissionKeyFor(accounts.ProviderCodex, "owner", "gpt-5.5"), 3},
-	} {
-		if got := admitted(t, f.control, tc.key); got != tc.want {
-			t.Errorf("%+v admits %d at once, want %d", tc.key, got, tc.want)
-		}
-	}
-}
-
-func TestAdmissionLimitsFileMissingKeepsTodaysDefaults(t *testing.T) {
-	f := newLimitsFileFixture(t)
-	f.file.poll()
-	limits := f.control.snapshot()
-	if limits.Limit != 6 || limits.Queue != 64 || limits.SpillQueue != 8 || limits.ClosedQueue != 16 {
-		t.Fatalf("limits with no file = %+v, want 6/64/8/16", limits)
-	}
-	if logs := f.logs.String(); logs != "" {
-		t.Fatalf("a missing file logged %q; it is the normal case", logs)
 	}
 }
 
 func TestAdmissionLimitsRaiseWakesQueuedRequestsInOrder(t *testing.T) {
-	f := newLimitsFileFixture(t)
+	f := newLimitsFixture(t)
 	f.apply(`{"limit": 2}`)
 	key := admissionKeyFor(accounts.ProviderClaude, "owner", "claude-opus")
 	for range 2 {
@@ -266,14 +182,10 @@ func TestAdmissionLimitsRaiseWakesQueuedRequestsInOrder(t *testing.T) {
 	if got := queuedOn(f.control, key); got != 1 {
 		t.Fatalf("%d still queued after raising 2 to 4 with 3 waiting, want 1", got)
 	}
-	if logs := f.logs.String(); !strings.Contains(logs, "admission limits changed") ||
-		!strings.Contains(logs, `old="{\"limit\":2,`) || !strings.Contains(logs, `new="{\"limit\":4,`) {
-		t.Fatalf("the change was not logged with its old and new values: %s", logs)
-	}
 }
 
 func TestAdmissionLimitsLowerStopsNewGrantsAndDropsNothing(t *testing.T) {
-	f := newLimitsFileFixture(t)
+	f := newLimitsFixture(t)
 	f.apply(`{"limit": 4}`)
 	key := admissionKeyFor(accounts.ProviderClaude, "owner", "claude-opus")
 	var active []*admissionLease
@@ -308,47 +220,8 @@ func TestAdmissionLimitsLowerStopsNewGrantsAndDropsNothing(t *testing.T) {
 	second.release()
 }
 
-func TestAdmissionLimitsInvalidFileKeepsLastGoodAndLogsOncePerContent(t *testing.T) {
-	f := newLimitsFileFixture(t)
-	f.apply(`{"limit": 9}`)
-	if got := f.control.snapshot().Limit; got != 9 {
-		t.Fatalf("limit = %d, want 9", got)
-	}
-
-	f.apply(`{"limit": 0}`)
-	f.file.poll()
-	f.file.poll()
-	if got := f.control.snapshot().Limit; got != 9 {
-		t.Fatalf("an invalid file moved the limit to %d, want the last good 9", got)
-	}
-	if got := strings.Count(f.logs.String(), "level=ERROR"); got != 1 {
-		t.Fatalf("one invalid file logged %d errors over three polls, want 1:\n%s", got, f.logs)
-	}
-	if !strings.Contains(f.logs.String(), f.path) {
-		t.Fatalf("the error does not name the file: %s", f.logs)
-	}
-
-	f.apply(`{"limt": 7}`)
-	if got := strings.Count(f.logs.String(), "level=ERROR"); got != 2 {
-		t.Fatalf("a second, different invalid file logged %d errors in all, want 2", got)
-	}
-
-	f.apply(`{"limit": 7}`)
-	if got := f.control.snapshot().Limit; got != 7 {
-		t.Fatalf("a valid file after an invalid one left the limit at %d, want 7", got)
-	}
-
-	if err := os.Remove(f.path); err != nil {
-		t.Fatal(err)
-	}
-	f.file.poll()
-	if got := f.control.snapshot().Limit; got != 6 {
-		t.Fatalf("removing the file left the limit at %d, want the default 6", got)
-	}
-}
-
 func TestAdmissionClosedOnceAQuarterOfTheQueueWaits(t *testing.T) {
-	f := newLimitsFileFixture(t)
+	f := newLimitsFixture(t)
 	f.apply(`{"limit": 1, "queue": 8}`)
 	key := admissionKeyFor(accounts.ProviderClaude, "owner", "claude-opus")
 	lease, ok := f.control.tryAcquire(key, admissionSessionKey{})
@@ -381,8 +254,8 @@ func TestAdmissionClosedOnceAQuarterOfTheQueueWaits(t *testing.T) {
 }
 
 func TestTrafficShowsTheLimitsInForce(t *testing.T) {
-	f := newLimitsFileFixture(t)
-	f.apply(`{"limit": 7, "queue": 20, "spill_queue": 3, "per_model": {"opus": 11}, "per_account": {"claw-1": 30}}`)
+	f := newLimitsFixture(t)
+	f.apply(`{"limit": 7, "queue": 20, "spill_queue": 3, "per_account": {"claw-1": 30}}`)
 	if lease, ok := f.control.tryAcquire(admissionKeyFor(accounts.ProviderClaude, "owner", "claude-opus"), admissionSessionKey{}); ok {
 		defer lease.release()
 	}
@@ -395,7 +268,6 @@ func TestTrafficShowsTheLimitsInForce(t *testing.T) {
 		Queue       int            `json:"queue"`
 		SpillQueue  int            `json:"spill_queue"`
 		ClosedQueue int            `json:"closed_queue"`
-		PerModel    map[string]int `json:"per_model"`
 		PerAccount  map[string]int `json:"per_account"`
 		Accounts    []struct {
 			Model string `json:"model"`
@@ -405,24 +277,23 @@ func TestTrafficShowsTheLimitsInForce(t *testing.T) {
 	if err := json.Unmarshal(raw, &traffic); err != nil {
 		t.Fatal(err)
 	}
-	if traffic.Limit != 7 || traffic.Queue != 20 || traffic.SpillQueue != 3 || traffic.ClosedQueue != 5 ||
-		traffic.PerModel["claude-opus"] != 11 {
+	if traffic.Limit != 7 || traffic.Queue != 20 || traffic.SpillQueue != 3 || traffic.ClosedQueue != 5 {
 		t.Fatalf("traffic limits = %s", raw)
 	}
 	// The endpoint is unauthenticated: accounts appear only as hashes.
 	if strings.Contains(string(raw), "claw-1") || traffic.PerAccount[admissionAccountHash("claw-1")] != 30 {
 		t.Fatalf("per_account must be keyed by account hash: %s", raw)
 	}
-	if len(traffic.Accounts) != 1 || traffic.Accounts[0].Limit != 11 {
-		t.Fatalf("the opus bucket reports %s, want its limit 11", raw)
+	if len(traffic.Accounts) != 1 || traffic.Accounts[0].Limit != 7 {
+		t.Fatalf("the opus bucket reports %s, want its limit 7", raw)
 	}
 }
 
-// TestAdmissionLimitsFileChangesUnderLiveLoadDropNothing rewrites the file
+// TestAdmissionLimitsChangesUnderLiveLoadDropNothing changes the limits
 // over and over while requests stream through one bucket: every request must
 // still be served, whatever the limit was when it queued.
-func TestAdmissionLimitsFileChangesUnderLiveLoadDropNothing(t *testing.T) {
-	f := newLimitsFileFixture(t)
+func TestAdmissionLimitsChangesUnderLiveLoadDropNothing(t *testing.T) {
+	f := newLimitsFixture(t)
 	f.apply(`{"limit": 3}`)
 	key := admissionKeyFor(accounts.ProviderClaude, "owner", "claude-opus")
 	const workers, rounds = 40, 25
@@ -453,8 +324,8 @@ func TestAdmissionLimitsFileChangesUnderLiveLoadDropNothing(t *testing.T) {
 			}
 		})
 	}
-	writes := []string{`{"limit": 1}`, `{"limit": 8}`, `{"limit": 2}`, `{"limit": 12}`, `{"limit": 0}`,
-		`{"limit": 3, "spill_queue": 0}`, ``, `{"limit": 5}`}
+	writes := []string{`{"limit": 1}`, `{"limit": 8}`, `{"limit": 2}`, `{"limit": 12}`,
+		`{"limit": 3, "spill_queue": 0}`, `{}`, `{"limit": 5}`}
 	done := make(chan struct{})
 	go func() { wg.Wait(); close(done) }()
 	inForce := map[int]bool{}
@@ -465,13 +336,13 @@ func TestAdmissionLimitsFileChangesUnderLiveLoadDropNothing(t *testing.T) {
 		select {
 		case <-done:
 			if len(inForce) < 3 {
-				t.Fatalf("limits in force during the load = %v, want the file's changes to land", inForce)
+				t.Fatalf("limits in force during the load = %v, want the changes to land", inForce)
 			}
 			if failed.Load() != 0 || served.Load() != workers*rounds {
 				t.Fatalf("served %d of %d requests, %d failed", served.Load(), workers*rounds, failed.Load())
 			}
 			if peak.Load() > 12 {
-				t.Fatalf("%d ran at once, above the highest limit the file ever set (12)", peak.Load())
+				t.Fatalf("%d ran at once, above the highest limit that was ever set (12)", peak.Load())
 			}
 			snapshot := f.control.snapshot().Accounts[0]
 			if snapshot.Active != 0 || snapshot.Queued != 0 {
@@ -480,19 +351,14 @@ func TestAdmissionLimitsFileChangesUnderLiveLoadDropNothing(t *testing.T) {
 			return
 		case <-time.After(3 * time.Millisecond):
 		}
-		if content := writes[i%len(writes)]; content == "" {
-			_ = os.Remove(f.path)
-		} else {
-			f.write(content)
-		}
-		f.file.poll()
+		f.apply(writes[i%len(writes)])
 	}
 }
 
-// TestAdmissionLimitsFileReachesTheServingGate drives real turns through the
+// TestTheTurnsOfConfigJSONReachTheServingGate drives real turns through the
 // handler: raising the limit in the file lets the turns already queued behind
 // it reach upstream, and traffic shows the new limit, with no restart.
-func TestAdmissionLimitsFileReachesTheServingGate(t *testing.T) {
+func TestTheTurnsOfConfigJSONReachTheServingGate(t *testing.T) {
 	now := time.Now()
 	const id = "a@example.com"
 	release := make(chan struct{})
@@ -509,13 +375,16 @@ func TestAdmissionLimitsFileReachesTheServingGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	ref := &AccountRef{}
-	path := filepath.Join(t.TempDir(), "admission.json")
-	if err := os.WriteFile(path, []byte(`{"limit": 1}`), 0o600); err != nil {
-		t.Fatal(err)
+	stateDir := t.TempDir()
+	turns := func(n int) {
+		if err := config.Change(stateDir, "", func(s *config.Settings) error { s.Turns = n; return nil }); err != nil {
+			t.Fatal(err)
+		}
 	}
+	turns(1)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ref.StartAdmission(ctx, path, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ref.StartAdmission(ctx, stateDir, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	handler := Server{
 		Sessions:       store,
 		ClaudeUpstream: mustParseURL(t, upstream.URL),
@@ -566,9 +435,7 @@ func TestAdmissionLimitsFileReachesTheServingGate(t *testing.T) {
 		t.Fatalf("%d turns reached upstream at limit 1", got)
 	}
 
-	if err := os.WriteFile(path, []byte(`{"limit": 3}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	turns(3)
 	waitFor(t, "the queued turns to start under the new limit", func() bool {
 		accounts := traffic().Accounts
 		return len(accounts) == 1 && accounts[0].Active == 3 && accounts[0].Queued == 0
@@ -590,7 +457,7 @@ func TestAdmissionLimitsFileReachesTheServingGate(t *testing.T) {
 // the ramp reached the old limit: its waiters armed no timer, so before the
 // fix they stayed put until a running request finished.
 func TestAdmissionLimitsRaiseDuringARecoveryRampKeepsRamping(t *testing.T) {
-	f := newLimitsFileFixture(t)
+	f := newLimitsFixture(t)
 	f.apply(`{"limit": 2}`)
 	key := admissionKeyFor(accounts.ProviderClaude, "owner", "claude-opus")
 	pauseEnds := time.Now().Add(100 * time.Millisecond)

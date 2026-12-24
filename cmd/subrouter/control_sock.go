@@ -50,7 +50,7 @@ func (w *worker) openControlSock() *controlSock {
 		return nil
 	}
 	commands := w.server.Lifecycle.TrackRequests(w.server.ControlHandler())
-	if w.supervised && w.openedBefore.listen != "" {
+	if w.supervised && w.opened.listen != "" {
 		commands = w.holding(commands)
 	}
 	return keepControlSock(filepath.Join(canonicalDir(storepath.StateDir()), controlSockName), w.server.ReadyCheck, commands, w.server.Lifecycle.Leaving(), slog.Default())
@@ -85,7 +85,7 @@ func (w *worker) hold(ctx context.Context) (release func()) {
 	}}
 	why := errors.New("another worker is the active one")
 	for range 10 { // a worker that is ready is not the active one at once
-		request, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+w.openedBefore.listen+heldPath+heldName(), nil)
+		request, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+w.opened.listen+heldPath+heldName(), nil)
 		response, err := client.Do(request)
 		if err != nil {
 			why = errors.Unwrap(err) // without the path

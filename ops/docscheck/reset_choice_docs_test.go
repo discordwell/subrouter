@@ -112,7 +112,7 @@ var resetChoiceViewDocNames = []string{
 	"OPEN since",
 	"expiry burndown",
 	"1.5 times",
-	"SUBROUTER_AUTO_RESET=shadow",
+	"sr config unset claim_resets",
 }
 
 func TestDocsSayHowToSeeTheChoicesAndGoBack(t *testing.T) {

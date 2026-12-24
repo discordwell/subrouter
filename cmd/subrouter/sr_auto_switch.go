@@ -54,7 +54,7 @@ type srAutoSwitchConfig struct {
 	// workers. Nil leaves one-shot and test callers unchanged.
 	ScoreSnapshots *srUsageScoreStore
 	// PinOnly reports whether an account takes pinned sessions only
-	// (SUBROUTER_PIN_ONLY_ACCOUNTS, PATCHES §98; AccountRef.PinOnlyAccount).
+	// (pinned_only, PATCHES §98; AccountRef.PinOnlyAccount).
 	// Such an account is scored like any other but is never the pick for
 	// either provider: as the active Claude profile, a bare `sr claude` launch
 	// would spend it with no pin. Nil lists none.

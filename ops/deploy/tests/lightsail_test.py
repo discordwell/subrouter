@@ -219,12 +219,10 @@ class Kit(unittest.TestCase):
         self.a_box()
         self.a_box("second")
         state = self.world().root("second") + "/var/lib/subrouter/"
-        spew(state + "peers.json", '{"peers": [{"name": "box", "url": "https://172.26.0.11:31416"}]}', 0o600)
         spew(state + "config.json", '{"boxes": [{"name": "box", "address": "https://172.26.0.11:31416"}]}', 0o600)
         self.box("resize", "box", "--plan", "medium_3_0")
-        for name in ("peers.json", "config.json"):
-            self.assertIn("https://172.26.0.13:31416", slurp(state + name))
-            self.assertEqual(os.stat(state + name).st_mode & 0o777, 0o600)
+        self.assertIn("https://172.26.0.13:31416", slurp(state + "config.json"))
+        self.assertEqual(os.stat(state + "config.json").st_mode & 0o777, 0o600)
 
     def test_resize_a_box_whose_public_ssh_is_closed(self):
         self.a_box()

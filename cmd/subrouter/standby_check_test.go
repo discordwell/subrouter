@@ -131,15 +131,13 @@ func TestStandbyCheckSaysWhetherItWouldArm(t *testing.T) {
 		}
 	})
 
-	t.Run("without the peers file", func(t *testing.T) {
+	t.Run("without config.json", func(t *testing.T) {
 		f := newStandbyFixture(t, startStandbyBox(t, "box-one"))
 		startFakeSupervisor(t, f, supervisorSays("serving"))
 		if err := os.Remove(f.peersFile); err != nil {
 			t.Fatal(err)
 		}
 		requireLines(t, check(t, f, nil), "peers_file file_missing "+f.peersFile, "verdict disarmed peers_file_missing")
-		requireLines(t, check(t, f, func(config *standbyConfig) { config.PeersFile = "" }),
-			"peers_file not_named", "verdict disarmed peers_file_missing")
 	})
 
 	t.Run("without a token file", func(t *testing.T) {
@@ -167,7 +165,7 @@ func TestStandbyCommandWithCheckPrintsAndReturns(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := []string{"--check", "--state-dir", f.stateDir, "--socket", f.socket, "--control-socket", f.control,
-		"--daemon-addr", f.daemonAddr, "--peers-file", f.peersFile}
+		"--daemon-addr", f.daemonAddr}
 	run := func() []string {
 		t.Helper()
 		type result struct {

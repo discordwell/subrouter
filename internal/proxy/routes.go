@@ -23,7 +23,7 @@ type serverRoute struct {
 	// merely gated on the public listener, it is NOT MOUNTED there, because
 	// authorizeAdmin short-circuits on loopback before any token check and
 	// gating that correctly is a far weaker guarantee than not serving it. The
-	// one exception is the owner's opt-in, --public-admin (PATCHES §43.1):
+	// one exception is the owner's opt-in, public_admin (PATCHES §43.1):
 	// then the routes marked publicAdmin below are mounted too, and only a
 	// named admin-role token opens them.
 	public bool
@@ -44,7 +44,7 @@ type serverRoute struct {
 	// auth "open" with account import "disabled".
 	describesDaemon bool
 	// publicAdmin marks a PRIVATE admin route that the public listener also
-	// mounts when serve runs with --public-admin (PATCHES §43.1), served by
+	// mounts when serve runs with public_admin (PATCHES §43.1), served by
 	// the public copy's handler, so only a named admin-role token opens it.
 	// An allowlist: a route added to the table is NOT publicly administrable
 	// until someone marks it. Never set on a route whose gate grants on
@@ -69,7 +69,7 @@ func (s Server) routeTable() []serverRoute {
 	fn := func(pattern string, h http.HandlerFunc, public bool) serverRoute {
 		return serverRoute{pattern: pattern, handler: h, public: public}
 	}
-	// admin is a PRIVATE admin route that --public-admin also mounts on the
+	// admin is a PRIVATE admin route that public_admin also mounts on the
 	// public listener (serverRoute.publicAdmin). Everything else private stays
 	// off that listener whatever the flag says.
 	admin := func(pattern string, h http.HandlerFunc) serverRoute {
@@ -110,7 +110,7 @@ func (s Server) routeTable() []serverRoute {
 		// its daemon ranks this pool on, here on the public listener, and
 		// never /_subrouter/accounts. Privately it is not admin, so both stay
 		// closed to it there, as they are to the static proxy token. With
-		// --public-admin, a named admin token on the public listener is served
+		// public_admin, a named admin token on the public listener is served
 		// by the admin handler (publicAdmin).
 		{
 			pattern:       "/_subrouter/accounts",
@@ -139,7 +139,7 @@ func (s Server) routeTable() []serverRoute {
 		// Spends a Claude account's one saved usage-limit reset (PATCHES §46).
 		// Admin-gated as rate-limit-reset is. Marked publicAdmin since §46.9
 		// (owner decision 2026-09-30, "make them work over public admin"):
-		// with --public-admin on, a NAMED admin-role token claims through the
+		// with public_admin on, a NAMED admin-role token claims through the
 		// public listener too, behind the same gate, rate limiter and by-name
 		// log as every other public admin route; static admin/import tokens,
 		// loopback and tailnet identity are refused there. With the flag off
@@ -174,7 +174,7 @@ func (s Server) routeTable() []serverRoute {
 		fn(PeerAccountNamesPath, s.requireAdmin(s.requireLoopback(s.handlePeerAccountNames)), false),
 		// Transcripts are every session's request and response bodies: admin
 		// on the private listener only, and NOT marked publicAdmin, so
-		// --public-admin never mounts them on :31416 (the owner's package
+		// public_admin never mounts them on :31416 (the owner's package
 		// when he turned the opt-in on, PATCHES §43.2). A named admin token
 		// that leaks off the tailnet reads no conversation.
 		fn("/_subrouter/transcripts", s.requireAdmin(s.handleTranscriptList), false),
@@ -322,7 +322,7 @@ func (s Server) publicSurfaceServer() Server {
 	// publicSurface is what stops that (see its field comment).
 	s.AdminToken = ""
 	// The import token likewise (PATCHES §43.1). It opens account import and
-	// the account DELETE, which --public-admin mounts here; on this listener
+	// the account DELETE, which public_admin mounts here; on this listener
 	// those take a named admin-role token alone (requireAccountImportAuth),
 	// and a copy that does not hold the static secret cannot match it however
 	// a gate is later rewritten. The health handler, which reports whether
@@ -352,7 +352,6 @@ func (s Server) ControlHandler() http.Handler {
 		}
 	}
 	mux.HandleFunc(AtPath, s.requireAdmin(s.handleAtBox))
-	mux.HandleFunc(SettingsImportPath, s.requireAdmin(s.handleSettingsImport))
 	return mux
 }
 

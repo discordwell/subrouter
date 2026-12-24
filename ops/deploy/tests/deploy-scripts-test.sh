@@ -248,7 +248,7 @@ case " $* " in
     if [ -n "${FAKE_PUBLIC_ADMIN:-}" ] && [ "$(cat "$FAKE_RUNNING" 2>/dev/null)" = "${FAKE_NEW_ID:-new}" ]; then
       case " ${FAKE_BAD:-} " in
         *" public-admin-silent "*) ;;
-        *) echo "time=2026-09-29T00:00:00Z level=WARN msg=\"PUBLIC ADMIN IS ON (--public-admin / SUBROUTER_PUBLIC_ADMIN): named admin-role access tokens are ADMIN on the public listener\"" ;;
+        *) echo "time=2026-09-29T00:00:00Z level=WARN msg=\"PUBLIC ADMIN IS ON (public_admin in config.json): named admin-role access tokens are ADMIN on the public listener\"" ;;
       esac
     fi
     # A daemon that has logged on since, as a real one has by step 8: more
@@ -268,7 +268,7 @@ printf "State Recv-Q Send-Q Local Address:Port Peer Address:Port\n"
 [ -n "${FAKE_SS_TAIL:-}" ] && awk "BEGIN { for (i = 0; i < 50000; i++) printf \"LISTEN 0 4096 127.0.0.1:%d *:*\\n\", 100000 + i }"
 exit 0'
   # A build named by FAKE_RESTART_DRAINS drains on SIGTERM (PATCHES §38): its
-  # main PID stays alive until kill -9 reaches it, which leaves $FAKE_SYSTEMD/killed,
+  # main PID stays alive until systemctl kill reaches it, which leaves $FAKE_SYSTEMD/killed,
   # or until its drain ends by itself (FAKE_DRAIN_SECS). Every build answers as
   # pid 4242, so the pid a script read is alive only while no process has
   # started since the read (box_setup's systemctl counts starts in gen): a
@@ -281,8 +281,6 @@ case "$1" in
       [ "$(cat "$FAKE_SYSTEMD/gen" 2>/dev/null)" = "$(cat "$FAKE_SYSTEMD/mainpid-gen" 2>/dev/null)" ] &&
       [ ! -e "$FAKE_SYSTEMD/killed" ] && exit 0
     exit 1 ;;
-  -9) echo "killed at=$(date +%s)" >> "$FAKE_LOG"
-      [ -n "${FAKE_RESTART_DRAINS:-}" ] && : > "$FAKE_SYSTEMD/killed" ;;
 esac
 exit 0'
   stub timeout 'shift; exec "$@"'
@@ -799,6 +797,8 @@ run_sandboxed() { # env-assignments... -- command...
 }
 
 # --- the box ------------------------------------------------------------------
+# box_config [more JSON]: the box's config.json, with its public address.
+box_config() { printf '{\n  "public_listen": "0.0.0.0:31416"%s\n}\n' "${1:-}" > "$R/var/lib/subrouter/config.json"; }
 box_setup() { # old-era new-era
   R="$C/root"; H="$C/home"
   mkdir -p "$R/etc/default" "$R/tmp" "$R/run/lock" "$R/usr/local/bin" "$R/var/lib/subrouter/.codex" "$C/systemd"
@@ -813,6 +813,7 @@ SUBROUTER_ACCOUNT_IMPORT_TOKEN=import-tok
 SUBROUTER_EXTRA_ARGS="--public-addr 0.0.0.0:31416"
 SUBROUTER_STATE_DIR=$R/var/lib/subrouter
 EOF
+  box_config
   echo active > "$C/systemd/subrouter.service"
   echo active > "$C/systemd/subrouter.socket"
   echo old > "$C/systemd/running"
@@ -855,6 +856,9 @@ case "$1" in
     shift; rc=0
     for u in "$@"; do s=$(cat "$S/$u" 2>/dev/null || echo inactive); echo "$s"; [ "$s" = active ] || rc=3; done
     exit $rc ;;
+  kill)
+    echo "killed at=$(date +%s)" >> "$FAKE_LOG"
+    [ -n "${FAKE_RESTART_DRAINS:-}" ] && : > "$S/killed" ;;
   restart)
     kill_fg restart
     echo "restart began at=$(date +%s)" >> "$FAKE_LOG"
@@ -863,7 +867,7 @@ case "$1" in
     running=$(cat "$S/running" 2>/dev/null)
     : > "$S/sigterm-$running"
     # A build named by FAKE_RESTART_DRAINS drains its turns on SIGTERM, and the
-    # stop -- so the restart -- waits until kill -9 reaches it, or until its
+    # stop -- so the restart -- waits until a kill reaches it, or until its
     # drain ends by itself after FAKE_DRAIN_SECS. The 120 s cap only keeps a
     # script that never forces it from hanging the harness; every case that
     # drains sets a grace far below it.
@@ -1175,12 +1179,11 @@ if begin box-rollback-revokes-the-check-token; then
   finish
 fi
 
-# --public-admin (PATCHES §43.1). Whether it is on is what the NEW daemon
+# public_admin (PATCHES §43.1). Whether it is on is what the NEW daemon
 # logged (PUBLIC ADMIN IS ON), wherever it was set. Off, the private-only
 # routes must be 404 on the public listener exactly as before: a daemon that
 # mounts them without saying so rolls back. On, the four it mounts must refuse
-# the static admin and import tokens, and the rest must still be 404. The flag
-# form in SUBROUTER_EXTRA_ARGS is refused before anything changes.
+# the static admin and import tokens, and the rest must still be 404.
 if begin box-public-admin-off-still-demands-404; then
   box_setup pre post; run_box FAKE_PUBLIC_ADMIN=1 FAKE_BAD=public-admin-silent
   expect_rc 1; expect_out "ROLLING BACK"
@@ -1190,7 +1193,7 @@ if begin box-public-admin-off-still-demands-404; then
 fi
 
 if begin box-public-admin-env-ok; then
-  box_setup pre post; echo "SUBROUTER_PUBLIC_ADMIN=1" >> "$R/etc/default/subrouter"
+  box_setup pre post; box_config ', "public_admin": true'
   run_box FAKE_PUBLIC_ADMIN=1
   expect_rc 0; expect_out "DEPLOY OK"; expect_out "public admin: ON (pid 4242 logged PUBLIC ADMIN IS ON)"
   expect_out "/_subrouter/sessions -> 401"; expect_out "/internal/v1/session-leases -> 404"
@@ -1220,7 +1223,7 @@ fi
 # Read through `grep -q` under pipefail, journalctl died of SIGPIPE and step 8
 # called public admin off (2026-10-01, a live box deploy).
 if begin box-public-admin-long-journal; then
-  box_setup pre post; echo "SUBROUTER_PUBLIC_ADMIN=1" >> "$R/etc/default/subrouter"
+  box_setup pre post; box_config ', "public_admin": true'
   run_box FAKE_PUBLIC_ADMIN=1 FAKE_JOURNAL_TAIL=1
   expect_rc 0; expect_out "DEPLOY OK"; expect_out "public admin: ON (pid 4242 logged PUBLIC ADMIN IS ON)"
   expect_no_out "WARNING"
@@ -1237,7 +1240,7 @@ if begin box-public-listener-among-many; then
   finish
 fi
 
-# The public port is the one the env file tells the daemon to bind. A variable
+# The public port is the one that config.json tells the daemon to bind. A variable
 # from the deploying shell, such as bootstrap.sh's SUBROUTER_PUBLIC_PORT=off,
 # never moves or skips step 8.
 if begin box-public-port-variable-ignored; then
@@ -1251,35 +1254,25 @@ fi
 
 if begin box-configured-public-listener-down-rolls-back; then
   box_setup pre post; run_box FAKE_BAD=public-unbound
-  expect_rc 1; expect_out "!! ROLLING BACK: nothing listens on :31416, where SUBROUTER_EXTRA_ARGS in"
+  expect_rc 1; expect_out "!! ROLLING BACK: nothing listens on :31416, where public_listen in"
   expect_no_out "skipping"; expect_build "$DEST" old
   finish
 fi
 
-# With no --public-addr in the env file and nothing on :31416, the box has no
+# With no public_listen in config.json and nothing on :31416, the box has no
 # public listener, and step 8 has nothing to check.
 if begin box-private-only-skips-the-public-checks; then
-  box_setup pre post; sed -i.orig '/^SUBROUTER_EXTRA_ARGS=/d' "$R/etc/default/subrouter"
+  box_setup pre post; echo '{}' > "$R/var/lib/subrouter/config.json"
   run_box FAKE_NO_PUBLIC=1
   expect_rc 0; expect_out "no public listener configured; skipping (private-only deployment)"
   expect_out "DEPLOY OK"; expect_no_log "curl https://"; expect_build "$DEST" new
   finish
 fi
 
-# Set in a systemd drop-in, not the env file: the daemon says it is on, and
-# that is what step 8 believes.
-if begin box-public-admin-dropin-ok; then
-  box_setup pre post
-  run_box FAKE_PUBLIC_ADMIN=1 FAKE_UNIT_ENV=SUBROUTER_PUBLIC_ADMIN=1
-  expect_rc 0; expect_out "DEPLOY OK"; expect_out "public admin: ON"; expect_no_out "ROLLING BACK"
-  expect_build "$DEST" new
-  finish
-fi
-
 # On, from a build before PATCHES §46.9: the Claude reset claim is still
 # private there. A warning, not a rollback (PATCHES §46.9).
 if begin box-public-admin-reset-unmounted-warns; then
-  box_setup pre post; echo "SUBROUTER_PUBLIC_ADMIN=1" >> "$R/etc/default/subrouter"
+  box_setup pre post; box_config ', "public_admin": true'
   run_box FAKE_PUBLIC_ADMIN=1 FAKE_BAD=public-reset-unmounted
   expect_rc 0; expect_out "DEPLOY OK"; expect_no_out "ROLLING BACK"
   expect_out "WARNING: /_subrouter/claude-reset is not mounted on the public listener"
@@ -1290,7 +1283,7 @@ fi
 # Asked for, but the daemon never said so (a build without it): every marked
 # route 404s, which is right for that build, and the run says it was not on.
 if begin box-public-admin-asked-not-confirmed-warns; then
-  box_setup pre post; echo "SUBROUTER_PUBLIC_ADMIN=1" >> "$R/etc/default/subrouter"
+  box_setup pre post; box_config ', "public_admin": true'
   run_box
   expect_rc 0; expect_out "DEPLOY OK"; expect_no_out "public admin: ON"
   expect_out "did not log PUBLIC ADMIN IS ON"; expect_out "/_subrouter/sessions -> 404"
@@ -1299,34 +1292,30 @@ fi
 
 # On by the daemon's own word, yet nothing mounted: a warning, not a rollback.
 if begin box-public-admin-on-but-unmounted-warns; then
-  box_setup pre post; echo "SUBROUTER_PUBLIC_ADMIN=1" >> "$R/etc/default/subrouter"
+  box_setup pre post; box_config ', "public_admin": true'
   run_box FAKE_PUBLIC_ADMIN=1 FAKE_BAD=public-admin-unmounted
   expect_rc 0; expect_out "DEPLOY OK"; expect_out "public admin: ON"
   expect_out "WARNING: /_subrouter/sessions is not mounted on the public listener"
   finish
 fi
 
-if begin box-public-admin-flag-refused; then
-  box_setup pre post
-  sed -i.orig 's|^SUBROUTER_EXTRA_ARGS=.*|SUBROUTER_EXTRA_ARGS="--public-addr 0.0.0.0:31416 --public-admin"|' "$R/etc/default/subrouter"
-  run_box FAKE_PUBLIC_ADMIN=1
-  expect_rc 1; expect_out "DEPLOY FAILED"; expect_out "carries --public-admin"
-  expect_out "set SUBROUTER_PUBLIC_ADMIN=1"; expect_out "Nothing was changed"
+# No build from here on reads the places where the settings stood before.
+if begin box-without-config-json-refused; then
+  box_setup pre post; rm "$R/var/lib/subrouter/config.json"; run_box
+  expect_rc 1; expect_out "DEPLOY FAILED"; expect_out "sr config import --write"; expect_out "Nothing was changed"
   expect_no_log "systemctl (restart|stop|start)"; expect_build "$DEST" old
   finish
 fi
 
-if begin box-public-admin-flag-false-refused; then
-  box_setup pre post
-  sed -i.orig 's|^SUBROUTER_EXTRA_ARGS=.*|SUBROUTER_EXTRA_ARGS="--public-addr 0.0.0.0:31416 --public-admin=false"|' "$R/etc/default/subrouter"
-  run_box
-  expect_rc 1; expect_out "carries --public-admin"
-  expect_no_log "systemctl (restart|stop|start)"; expect_build "$DEST" old
+# While the file is gone its last good copy is the file, here as in the daemon.
+if begin box-goes-by-the-good-copy; then
+  box_setup pre post; mv "$R/var/lib/subrouter/config.json" "$R/var/lib/subrouter/config.last-good.json"; run_box
+  expect_rc 0; expect_out "DEPLOY OK"; expect_build "$DEST" new
   finish
 fi
 
 if begin box-public-admin-static-token-rolls-back; then
-  box_setup pre post; echo "SUBROUTER_PUBLIC_ADMIN=1" >> "$R/etc/default/subrouter"
+  box_setup pre post; box_config ', "public_admin": true'
   run_box FAKE_PUBLIC_ADMIN=1 FAKE_BAD=public-admin-static
   expect_rc 1; expect_out "ROLLING BACK"
   expect_out "answered 200 to the STATIC admin token on the public listener"
@@ -1335,7 +1324,7 @@ if begin box-public-admin-static-token-rolls-back; then
 fi
 
 if begin box-public-admin-peer-token-rolls-back; then
-  box_setup pre post; echo "SUBROUTER_PUBLIC_ADMIN=1" >> "$R/etc/default/subrouter"
+  box_setup pre post; box_config ', "public_admin": true'
   run_box FAKE_PUBLIC_ADMIN=1 FAKE_BAD=public-admin-peer
   expect_rc 1; expect_out "ROLLING BACK"
   expect_out "answered 200 to a peer token on the public listener"
@@ -1344,7 +1333,7 @@ if begin box-public-admin-peer-token-rolls-back; then
 fi
 
 if begin box-public-admin-import-token-rolls-back; then
-  box_setup pre post; echo "SUBROUTER_PUBLIC_ADMIN=1" >> "$R/etc/default/subrouter"
+  box_setup pre post; box_config ', "public_admin": true'
   run_box FAKE_PUBLIC_ADMIN=1 FAKE_BAD=public-import-static
   expect_rc 1; expect_out "ROLLING BACK"
   expect_out "/_subrouter/account-import answered 405 to the static IMPORT token"
@@ -1355,7 +1344,7 @@ fi
 # Transcripts stay private with public admin on (PATCHES §43.2): a build
 # that still mounts them on the public listener rolls back.
 if begin box-public-admin-transcripts-mounted-rolls-back; then
-  box_setup pre post; echo "SUBROUTER_PUBLIC_ADMIN=1" >> "$R/etc/default/subrouter"
+  box_setup pre post; box_config ', "public_admin": true'
   run_box FAKE_PUBLIC_ADMIN=1 FAKE_BAD=public-transcripts
   expect_rc 1; expect_out "ROLLING BACK"
   expect_out "/_subrouter/transcripts is reachable on the public listener (got 401)"
@@ -1364,7 +1353,7 @@ if begin box-public-admin-transcripts-mounted-rolls-back; then
 fi
 
 if begin box-public-admin-unmarked-route-rolls-back; then
-  box_setup pre post; echo "SUBROUTER_PUBLIC_ADMIN=1" >> "$R/etc/default/subrouter"
+  box_setup pre post; box_config ', "public_admin": true'
   run_box FAKE_PUBLIC_ADMIN=1 FAKE_BAD=public-leases
   expect_rc 1; expect_out "ROLLING BACK"
   expect_out "/internal/v1/session-leases is reachable on the public listener (got 401)"
@@ -1432,7 +1421,7 @@ if begin box-unit-env-honored; then
   # THAT CODEX_HOME -- here the state dir comes from the env file and CODEX_HOME
   # from the unit, while this shell exports different ones.
   box_setup pre post
-  mkdir -p "$R/alt-state"; echo 2 > "$R/alt-state/fake-codex-needing-migration"
+  mkdir -p "$R/alt-state"; cp "$R/var/lib/subrouter/config.json" "$R/alt-state/"; echo 2 > "$R/alt-state/fake-codex-needing-migration"
   sed -i.orig "s|^SUBROUTER_STATE_DIR=.*|SUBROUTER_STATE_DIR=$R/alt-state|" "$R/etc/default/subrouter"
   run_box FAKE_UNIT_ENV="CODEX_HOME=$R/unit-codex SUBROUTER_STATE_DIR=$R/var/lib/subrouter"
   expect_rc 3; expect_out "2 Codex account(s) fail the credential-isolation gate"
@@ -1514,7 +1503,7 @@ if begin box-rollback-refused-unit-state-dir; then
   # The store is the service's state dir from its env file, not HOME: the
   # migrated record lives only there.
   box_setup pre post
-  mkdir -p "$R/alt-state"; echo 0 > "$R/alt-state/fake-codex-needing-migration"
+  mkdir -p "$R/alt-state"; cp "$R/var/lib/subrouter/config.json" "$R/alt-state/"; echo 0 > "$R/alt-state/fake-codex-needing-migration"
   sed -i.orig "s|^SUBROUTER_STATE_DIR=.*|SUBROUTER_STATE_DIR=$R/alt-state|" "$R/etc/default/subrouter"
   seed_record "$R/alt-state" a@x isolated-server-login
   run_box FAKE_BAD=few-accounts
@@ -1535,7 +1524,7 @@ if begin box-restart-bounded; then
   box_setup post post; run_box FAKE_RESTART_DRAINS=old DRAIN_GRACE_SECONDS=1
   expect_rc 0; expect_out "DEPLOY OK"; expect_build "$DEST" new
   expect_out "old pid 4242 still draining after 1s (DRAIN_GRACE_SECONDS) -- forcing it"
-  expect_log "kill -9 4242"; expect_no_log "waited out the whole drain"
+  expect_log "systemctl kill -s KILL subrouter.service"; expect_no_log "waited out the whole drain"
   finish
 fi
 
@@ -1547,12 +1536,12 @@ if begin box-rollback-restart-bounded; then
   box_setup post post; run_box FAKE_BAD=few-accounts FAKE_RESTART_DRAINS=new DRAIN_GRACE_SECONDS=1
   expect_rc 1; expect_out "!! ROLLING BACK: only 3 accounts visible"; expect_build "$DEST" old
   expect_out "old pid 4242 still draining after 1s (ROLLBACK_DRAIN_GRACE_SECONDS) -- forcing it"
-  expect_log "kill -9 4242"; expect_no_log "waited out the whole drain"
+  expect_log "systemctl kill -s KILL subrouter.service"; expect_no_log "waited out the whole drain"
   expect_out "service=active"
   finish
 fi
 
-# The seconds between the restart and the kill -9, from the stubs' timestamps.
+# The seconds between the restart and the kill, from the stubs' timestamps.
 restart_to_kill() {
   local began killed
   began=$(sed -n 's/^restart began at=//p' "$C/log" | head -1)
@@ -1568,7 +1557,7 @@ if begin box-drain-grace-is-wall-clock; then
   # drain, which they cut.
   box_setup post post; run_box FAKE_RESTART_DRAINS=old FAKE_DRAIN_SECS=10 DRAIN_GRACE_SECONDS=20
   expect_rc 0; expect_out "DEPLOY OK"; expect_build "$DEST" new
-  expect_log "the drain finished by itself"; expect_no_log "kill -9"; expect_no_out "forcing it"
+  expect_log "the drain finished by itself"; expect_no_log "systemctl kill"; expect_no_out "forcing it"
   expect_out "the old process may drain for 20s before it is forced (DRAIN_GRACE_SECONDS=20)"
   finish
 fi
@@ -1576,7 +1565,7 @@ fi
 if begin box-drain-grace-forces-at-the-deadline; then
   # A drain that outlasts the grace is forced -- and not before the grace is up.
   box_setup post post; run_box FAKE_RESTART_DRAINS=old DRAIN_GRACE_SECONDS=3
-  expect_rc 0; expect_out "DEPLOY OK"; expect_log "kill -9 4242"
+  expect_rc 0; expect_out "DEPLOY OK"; expect_log "systemctl kill -s KILL subrouter.service"
   expect_out "still draining after 3s (DRAIN_GRACE_SECONDS) -- forcing it"
   waited=$(restart_to_kill)
   [ -n "$waited" ] && [ "$waited" -ge 2 ] && [ "$waited" -le 6 ] && ok ||
@@ -1740,7 +1729,7 @@ if begin box-drain-report-seconds-leading-zero; then
   expect_rc 0; expect_out "DEPLOY OK"; expect_no_out "value too great"
   expect_log "systemctl restart subrouter.service"; expect_build "$DEST" new
   [ "$(cat "$C/systemd/running")" = new ] && ok || bad "running: $(cat "$C/systemd/running"), want new: the drained old process was left serving"
-  expect_log "kill -9 4242"
+  expect_log "systemctl kill -s KILL subrouter.service"
   finish
 fi
 
@@ -1764,10 +1753,10 @@ fi
 if begin box-drain-report-hung-socket-does-not-delay-the-force; then
   # The old process's drain socket accepts but stalls. A report's curl waits at
   # most the time left before the deadline, and the force line's at most 1 s,
-  # so the kill -9 lands on time. With -m 5 on each it came about 8 s late.
+  # so the kill lands on time. With -m 5 on each it came about 8 s late.
   box_setup post post
   run_box FAKE_DRAIN_SOCKET="old new" FAKE_RESTART_DRAINS=old FAKE_STATUS_HANGS=30 DRAIN_GRACE_SECONDS=3 DRAIN_REPORT_SECONDS=1
-  expect_rc 0; expect_out "DEPLOY OK"; expect_log "kill -9 4242"
+  expect_rc 0; expect_out "DEPLOY OK"; expect_log "systemctl kill -s KILL subrouter.service"
   expect_log "drain-status hung for 1s \\(curl -m 1\\)"
   waited=$(restart_to_kill)
   [ -n "$waited" ] && [ "$waited" -ge 2 ] && [ "$waited" -le 6 ] && ok ||
@@ -1832,7 +1821,7 @@ if begin box-rollback-grace-forces-the-abandoned-build; then
   run_box FAKE_BAD=few-accounts FAKE_RESTART_DRAINS=new FAKE_DRAIN_SECS=12 DRAIN_GRACE_SECONDS=30 ROLLBACK_DRAIN_GRACE_SECONDS=2
   expect_rc 1; expect_build "$DEST" old; expect_out "service=active"
   expect_out "old pid 4242 still draining after 2s (ROLLBACK_DRAIN_GRACE_SECONDS) -- forcing it"
-  expect_log "kill -9 4242"; expect_no_log "the drain finished by itself"
+  expect_log "systemctl kill -s KILL subrouter.service"; expect_no_log "the drain finished by itself"
   finish
 fi
 
@@ -2147,36 +2136,43 @@ run_boot() {
 }
 
 # A box bootstrap.sh runs to the end on. Tailscale joins on `up` and then has
-# 100.64.0.10, and the daemon answers health once restarted. The upload carries
-# the guard (unless "unguarded"); its install-systemd writes the env file from
-# the three tokens on stdin, keeping SUBROUTER_EXTRA_ARGS when not passed, its
-# fingerprint prints BOOT_PIN for the service's own store and fails for any
-# other, and it mints no second token under a name, as the real ones do.
+# 100.64.0.10, and the daemon answers health once install-systemd started it.
+# The upload carries the guard (unless "unguarded"); as the real one does, its
+# install-systemd refuses an address that others reach before an
+# administrator's token was minted and settings that stand in the env file
+# alone, `sr config set` keeps the one key that is set here, its fingerprint
+# prints BOOT_PIN for the service's own store and fails for any other, and it
+# mints no second token under a name.
 BOOT_PIN=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
 make_boot_build() { # path id guard|unguarded
   local guard="; refusing to bind"; [ "$3" = unguarded ] && guard=""
   { printf '#!/bin/bash\n# fake subrouter build %s (post-isolation: attest-legacy%s)\n' "$2" "$guard"
     cat <<'EOF'
 echo "exec $(basename "$0") $*" >> "$FAKE_LOG"
+state="$BOOTSTRAP_TEST_ROOT/var/lib/subrouter"; config="$state/config.json"
 case "${1:-}" in
   install-systemd)
-    shift; addr=""; extra=""; keep=1
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        --addr) addr=$2; shift 2 ;;
-        --extra-args) extra=$2; keep=0; shift 2 ;;
-        *) shift ;;
-      esac
-    done
-    f="$BOOTSTRAP_TEST_ROOT/etc/default/subrouter"
-    [ "$keep" = 0 ] || extra=$(sed -n 's/^SUBROUTER_EXTRA_ARGS="\(.*\)"$/\1/p' "$f" 2>/dev/null)
-    read -r admin; read -r import; read -r proxy
-    printf 'SUBROUTER_ADDR=%s\nSUBROUTER_ADMIN_TOKEN=%s\nSUBROUTER_ACCOUNT_IMPORT_TOKEN=%s\nSUBROUTER_PROXY_TOKEN=%s\nSUBROUTER_EXTRA_ARGS="%s"\n' \
-      "$addr" "$admin" "$import" "$proxy" "$extra" > "$f" ;;
+    if [ ! -e "$config" ] && grep -q "^SUBROUTER_ADMIN_TOKEN=." "$BOOTSTRAP_TEST_ROOT/etc/default/subrouter" 2>/dev/null; then
+      echo "subrouter: its settings stand in places that this build does not read" >&2; exit 1
+    fi
+    case "$*" in
+      *--dry-run*) exit 0 ;;
+      *"--addr 100."*) [ -e "$FAKE_LOG.token-laptop-commands" ] || { echo "subrouter: no administrator's token" >&2; exit 1; } ;;
+    esac
+    mkdir -p "$state"; [ -e "$config" ] || echo '{}' > "$config"
+    case "$*" in *--start=false*) ;; *) echo up > "$FAKE_RUNNING" ;; esac ;;
+  config)
+    [ "$SUBROUTER_STATE_DIR" = "$state" ] || { echo "sr: another folder" >&2; exit 1; }
+    case "$2 $3" in
+      "set public_listen") printf '{\n  "public_listen": "%s"\n}\n' "$4" > "$config" ;;
+      "unset public_listen") echo '{}' > "$config" ;;
+    esac ;;
   fingerprint)
-    if [ "$*" = "fingerprint --sessions $BOOTSTRAP_TEST_ROOT/var/lib/subrouter/sessions.json" ]; then echo "$FAKE_PIN"
+    if [ "$*" = "fingerprint --sessions $state/sessions.json" ]; then echo "$FAKE_PIN"
     else echo "subrouter: no TLS identity in $(dirname "${3:-.}")" >&2; exit 1; fi ;;
   token)
+    [ -e "$config" ] || { echo "subrouter: no daemon reads $state" >&2; exit 1; }
+    if [ "$2" = revoke ]; then rm -f "$FAKE_LOG.token-$3"; exit 0; fi
     if [ -e "$FAKE_LOG.token-$3" ]; then echo "subrouter: an active token named \"$3\" already exists" >&2; exit 1; fi
     : > "$FAKE_LOG.token-$3"; echo "srk_$3" ;;
 esac
@@ -2198,7 +2194,7 @@ esac'
   stub curl 'for url; do :; done
 echo "curl $url" >> "$FAKE_LOG"
 case "$url" in
-  http://100.64.0.10:31415/_subrouter/health) [ -s "$FAKE_RUNNING" ] && echo "{\"ok\": true}" ;;
+  http://100.64.0.10:31415/_subrouter/health) [ -s "$FAKE_RUNNING" ] && [ -z "${FAKE_NO_HEALTH:-}" ] && echo "{\"ok\": true}" ;;
   https://checkip.amazonaws.com) [ -z "${FAKE_NO_CHECKIP:-}" ] && echo 203.0.113.10 ;;
   *) false ;;
 esac || exit 7'
@@ -2273,8 +2269,7 @@ if begin boot-prints-the-laptop-configuration; then
   expect_rc 0; expect_out "== done"; expect_build "$R/usr/local/bin/subrouter" new
   expect_out "The laptop needs a remote.key"
   expect_box_add box-2 https://203.0.113.10:31416
-  # The shared tokens stay on the box: the laptop has its own.
-  if grep -Fq "$(sed -n 's/^SUBROUTER_ADMIN_TOKEN=//p' "$R/etc/default/subrouter")" "$C/out"; then bad "the shared admin token is printed"; else ok; fi
+  expect_order "token mint laptop-commands" "install-systemd --addr 100.64.0.10:31415"
   finish
 fi
 
@@ -2282,7 +2277,8 @@ fi
 if begin boot-without-a-public-port-says-how-to-get-one; then
   boot_full_setup; run_boot SUBROUTER_BOX_NAME=box-2
   expect_rc 0; expect_out "== done"; expect_out "SUBROUTER_PUBLIC_PORT=31416 push-box.sh bootstrap"
-  if grep -q "sr box add\|token mint" "$C/out" "$C/log"; then bad "a command for the laptop, or a token, without a door"; else ok; fi
+  expect_line "Commands token:  srk_laptop-commands"
+  if grep -q "sr box add" "$C/out"; then bad "a command for the laptop without a door"; else ok; fi
   finish
 fi
 
@@ -2297,13 +2293,55 @@ fi
 if begin boot-rerun-keeps-the-tokens; then
   boot_full_setup; run_boot SUBROUTER_PUBLIC_PORT=31416
   expect_line "Turns token:     srk_laptop"
-  grep TOKEN "$R/etc/default/subrouter" > "$C/first-tokens"
   run_boot
-  expect_rc 0
-  grep TOKEN "$R/etc/default/subrouter" | cmp -s - "$C/first-tokens" && ok || bad "the re-run changed a token"
+  expect_rc 0; expect_out "confirmed: public API port 31416 is listening"
   [ "$(grep -c '^tailscale up' "$C/log")" = 1 ] && ok || bad "the re-run ran tailscale up again"
   expect_out "Turns token:     shown when it was minted."
   expect_out "Commands token:  shown when it was minted."
+  finish
+fi
+
+# The fake ss has 31416 open for as long as the unit was not told to let go of it.
+if begin boot-off-removes-the-public-address; then
+  boot_full_setup; run_boot SUBROUTER_PUBLIC_PORT=31416
+  echo 'SUBROUTER_EXTRA_ARGS="--public-rate-limit observe --public-addr 0.0.0.0:31416 --fetch-usage=false"' > "$R/etc/default/subrouter"
+  run_boot SUBROUTER_PUBLIC_PORT=off
+  expect_rc 1; expect_out "port 31416 was the public listener's and is still open"
+  expect_log "install-systemd --addr 100.64.0.10:31415 --extra-args --public-rate-limit observe --fetch-usage=false$"
+  stub ss 'printf "State Recv-Q Send-Q Local Address:Port Peer Address:Port\nLISTEN 0 4096 100.64.0.10:31415 0.0.0.0:*\n"'
+  run_boot SUBROUTER_PUBLIC_PORT=off
+  expect_rc 0; expect_out "skipped, no public listener"
+  finish
+fi
+
+if begin boot-another-public-port-goes-into-the-unit; then
+  boot_full_setup; echo 'SUBROUTER_EXTRA_ARGS="--public-addr 0.0.0.0:31417 --fetch-usage=false"' > "$R/etc/default/subrouter"
+  run_boot SUBROUTER_PUBLIC_PORT=31416
+  expect_rc 0; expect_log "install-systemd --addr 100.64.0.10:31415 --extra-args --public-addr 0.0.0.0:31416 --fetch-usage=false$"
+  finish
+fi
+
+if begin boot-bad-public-port-refused; then
+  boot_full_setup; run_boot SUBROUTER_PUBLIC_PORT=31416x
+  expect_rc 1; expect_out "Nothing was changed"; expect_no_log "tailscale"; expect_no_log "token mint"
+  finish
+fi
+
+# A run that stops before its last print has shown nobody the tokens that it
+# made. The next one makes and shows new ones.
+if begin boot-that-stops-half-way-keeps-no-token; then
+  boot_full_setup; run_boot SUBROUTER_PUBLIC_PORT=31416 FAKE_NO_HEALTH=1
+  expect_rc 1; expect_out "health never came up"; expect_no_out "srk_"
+  run_boot SUBROUTER_PUBLIC_PORT=31416
+  expect_rc 0; expect_line "Turns token:     srk_laptop"; expect_line "Commands token:  srk_laptop-commands"
+  finish
+fi
+
+# A box whose settings no build from here on reads keeps the build that does.
+if begin boot-over-settings-that-were-not-moved-refused; then
+  boot_full_setup; echo "SUBROUTER_ADMIN_TOKEN=shared" > "$R/etc/default/subrouter"; run_boot
+  expect_rc 1; expect_out "stand in places that this build does not read"; expect_out "Nothing was installed"
+  expect_build "$R/usr/local/bin/subrouter" old; expect_no_stage
   finish
 fi
 
@@ -2896,6 +2934,29 @@ if begin laptop-downgrade-no-migrated-records; then
   expect_rc 0; expect_out "DEPLOY OK"; expect_no_out "refusing to replace"
   expect_out "replacing a post-isolation build with a pre-isolation one: allowed, no Codex record in"
   expect_build "$CUR" new
+  finish
+fi
+
+# A build of today does not start where the settings were not moved into
+# config.json. A plain job would be down until the rollback, so the script asks
+# the build first.
+unmoved() { # path: the fake build answers as the real one does
+  { head -3 "$1"; cat <<'EOF'
+if [ "${1:-}" = install-daemon ] && [ ! -e "$HOME/.subrouter/config.json" ]; then
+  echo 'subrouter: its settings stand in SUBROUTER_AUTO_RESET: run `sr config import --write` with the build before this one, and then this one' >&2; exit 1
+fi
+EOF
+    tail -n +4 "$1"; } > "$1.asked"
+  chmod 755 "$1.asked"; mv "$1.asked" "$1"
+}
+if begin laptop-that-was-not-moved-refused; then
+  laptop_setup post post; unmoved "$NEWBIN"; run_laptop
+  expect_rc 1; expect_out "sr config import --write"; expect_out "Nothing was changed"
+  expect_build "$CUR" old; expect_no_log "launchctl (kickstart|bootout|bootstrap)"
+  run_laptop -- "$NEWBIN" --check
+  expect_rc 3; expect_out "sr config import --write"; expect_no_out "CHECK OK"
+  echo '{}' > "$H/.subrouter/config.json"; run_laptop
+  expect_rc 0; expect_out "DEPLOY OK"; expect_build "$CUR" new
   finish
 fi
 
@@ -4329,9 +4390,9 @@ expect_untouched() {
   any_exists "$H/.subrouter/supervisor-activation-"* && bad "a backup was taken" || ok
 }
 check_supervised() {
-  "$PY3" - "$APLIST" "$C/plist.orig" "$H/.subrouter/worker-config.json" "$H" "$1" <<'PY'
+  "$PY3" - "$APLIST" "$C/plist.orig" "$H/.subrouter/worker-config.json" "$H" <<'PY'
 import json, os, plistlib, sys
-new_p, orig_p, config_p, home, tailnet = sys.argv[1:6]
+new_p, orig_p, config_p, home = sys.argv[1:5]
 new, orig = plistlib.load(open(new_p, "rb")), plistlib.load(open(orig_p, "rb"))
 serve = ["--cloud-config", home + "/.config/subrouter/cloud.json", "--transcripts", home + "/.subrouter/transcripts"]
 want_args = [home + "/bin/subrouter-supervisor", "supervise", "--addr", os.environ["TEST_ADDR"],
@@ -4350,20 +4411,20 @@ for key, want in (("ExitTimeOut", 120), ("ThrottleInterval", 10), ("KeepAlive", 
 if any("local-data-socket" in a for a in new["ProgramArguments"]):
     problems.append("--local-data-socket")
 config = json.load(open(config_p))
-want_config = {"args": serve, "env": {"SUBROUTER_PEER_TAILNET": tailnet} if tailnet else {}}
+want_config = {"args": serve, "env": {}}
 if config != want_config:
     problems.append("worker config %r" % config)
 print("; ".join(problems))
 PY
 }
-expect_supervised() { local got; got=$(check_supervised "$1"); [ -z "$got" ] && ok || bad "supervised plist: $got"; }
+expect_supervised() { local got; got=$(check_supervised); [ -z "$got" ] && ok || bad "supervised plist: $got"; }
 
 echo "== activate-laptop-supervisor.sh (under $LAPTOP_BASH)"
 
 if begin act-dry-run-touches-nothing; then
-  act_setup post post; run_act -- "$NEWBIN" --peer-tailnet box=192.0.2.10 --dry-run
+  act_setup post post; run_act -- "$NEWBIN" --dry-run
   expect_rc 0; expect_out "DRY RUN: nothing was changed"
-  expect_out "<string>supervise</string>"; expect_out "\"SUBROUTER_PEER_TAILNET\": \"box=192.0.2.10\""
+  expect_out "<string>supervise</string>"
   expect_out "+		<string>--worker-config</string>"; expect_out "-		<string>serve</string>"
   expect_out "drain-status: active_websocket_turns=0 active_proxy_requests=4"
   expect_out "launchd kills it 5 s after the bootout"
@@ -4371,11 +4432,17 @@ if begin act-dry-run-touches-nothing; then
   finish
 fi
 
+if begin act-of-a-machine-that-was-not-moved-refused; then
+  act_setup post post; unmoved "$NEWBIN"; run_act
+  expect_rc 1; expect_out "sr config import --write"; expect_out "Nothing was changed"; expect_untouched
+  finish
+fi
+
 if begin act-ok; then
-  act_setup post post; run_act -- "$NEWBIN" --peer-tailnet box=192.0.2.10
+  act_setup post post; run_act -- "$NEWBIN"
   expect_rc 0; expect_out "ACTIVATED"
   expect_build "$CUR" new; expect_build "$H/bin/subrouter-supervisor" new
-  expect_supervised box=192.0.2.10
+  expect_supervised
   expect_out "active worker              -> new"; expect_out "claude socket owner        -> supervisor: serving"
   expect_out "owned_by_supervisor"; expect_out "health: ok"; expect_out "accounts loaded            -> 12"
   expect_out "control-plane identity     -> stable (pool@example.com)"
@@ -4390,15 +4457,9 @@ fi
 if begin act-worker-is-where-the-job-runs-not-subrouter-bin; then
   act_setup post post; mkdir -p "$H/other"; make_build "$H/other/subrouter" post elsewhere
   run_act SUBROUTER_BIN="$H/other/subrouter"
-  expect_rc 0; expect_out "ACTIVATED"; expect_supervised ""
+  expect_rc 0; expect_out "ACTIVATED"; expect_supervised
   expect_build "$CUR" new; expect_build "$H/other/subrouter" elsewhere
   [ -e "$H/other/subrouter-supervisor" ] && bad "a supervisor beside SUBROUTER_BIN" || ok
-  finish
-fi
-
-if begin act-without-peer-tailnet; then
-  act_setup post post; run_act
-  expect_rc 0; expect_out "ACTIVATED"; expect_supervised ""
   finish
 fi
 
@@ -4502,12 +4563,13 @@ if begin act-wait-quiet-gives-up; then
 fi
 
 if begin act-rollback-on-request; then
-  act_setup post post; run_act -- "$NEWBIN" --peer-tailnet box=192.0.2.10
+  act_setup post post; run_act -- "$NEWBIN"
   expect_rc 0
+  sed -i.orig 's/"env": {}/"env": {"SUBROUTER_PROBE": "1"}/' "$H/.subrouter/worker-config.json"
   run_act -- --rollback
   expect_rc 0; expect_out "ROLLED BACK"; expect_out "tcp health      -> ok"; expect_out "claude socket   -> serving"
-  expect_out "+ EnvironmentVariables.SUBROUTER_PEER_TAILNET, set in the worker config since the activation"
-  expect_plist_orig_plus SUBROUTER_PEER_TAILNET=box=192.0.2.10
+  expect_out "+ EnvironmentVariables.SUBROUTER_PROBE, set in the worker config since the activation"
+  expect_plist_orig_plus SUBROUTER_PROBE=1
   expect_build "$CUR" new; expect_out "it runs the current worker, $CUR (new)"
   [ -e "$H/bin/subrouter-supervisor" ] && bad "subrouter-supervisor was left behind" || ok
   [ -e "$H/.subrouter/worker-config.json" ] && bad "worker-config.json was left behind" || ok
@@ -4521,7 +4583,7 @@ if begin act-survives-a-killed-foreground; then
   act_setup post post; run_killable run_act
   expect_killed_and_finished "ACTIVATED"
   grep -Fq "health: ok" "$TRANSITION_LOG" && ok || bad "the detached run verified no health"
-  expect_loaded supervised; expect_supervised ""
+  expect_loaded supervised; expect_supervised
   [ "$(cat "$C/launchd/running")" = new ] && ok || bad "the new build is not the active worker"
   finish
 fi
@@ -4548,7 +4610,7 @@ if begin act-activates-a-serve-plist-nothing-loaded; then
   act_setup post post; unload_job
   run_act
   expect_rc 0; expect_out "launchd has not loaded gui/"; expect_out "ACTIVATED"
-  expect_loaded supervised; expect_supervised ""
+  expect_loaded supervised; expect_supervised
   finish
 fi
 
@@ -4809,7 +4871,7 @@ if begin act-rollback-that-cannot-restore-the-plist-loads-the-supervised-job; th
   chmod 755 "$H/Library/LaunchAgents"
   expect_rc 2; expect_out "could not restore $APLIST from"
   expect_out "NOT ROLLED BACK: launchd runs the supervised plist again, healthy"; expect_no_out "NOT HEALTHY"
-  expect_loaded supervised; expect_supervised ""; expect_build "$H/bin/subrouter-supervisor" new; expect_build "$CUR" new
+  expect_loaded supervised; expect_supervised; expect_build "$H/bin/subrouter-supervisor" new; expect_build "$CUR" new
   finish
 fi
 
@@ -4819,7 +4881,7 @@ if begin act-rollback-on-request-that-cannot-write-the-plist-loads-the-supervise
   chmod 755 "$H/Library/LaunchAgents"
   expect_rc 2; expect_out "could not write $APLIST"
   expect_out "NOT ROLLED BACK: launchd runs the supervised plist again, healthy"; expect_no_out "NOT HEALTHY"
-  expect_loaded supervised; expect_supervised ""; expect_build "$H/bin/subrouter-supervisor" new
+  expect_loaded supervised; expect_supervised; expect_build "$H/bin/subrouter-supervisor" new
   finish
 fi
 
@@ -4944,6 +5006,8 @@ fi
 if begin route-socket-off-supervised-forced; then
   route_setup SUBROUTER_CLAUDE_SOCKET="$C/home/.subrouter/claude.sock"; run_route_as "$ROUTE_SH" -- socket-off --restart-supervisor
   expect_rc 0; expect_out "restarting the supervisor"; expect_out "DEPLOY OK"; expect_out "socket: off"
+  # The daemon goes by its config.json, and the supervisor by its environment.
+  expect_log "args=config unset claude_socket .*STATE=$H/.subrouter "
   [ -z "$(plist_env SUBROUTER_CLAUDE_SOCKET)" ] && ok || bad "SUBROUTER_CLAUDE_SOCKET is still in the plist"
   [ "$(plist_env HOME)" = "$H" ] && ok || bad "the rest of the environment did not survive the edit"
   expect_loaded supervised; grep -q SUBROUTER_CLAUDE_SOCKET "$C/launchd/loaded" && bad "launchd still loads the socket" || ok
@@ -4955,6 +5019,7 @@ if begin route-socket-on-supervised-forced-restores; then
   route_setup; run_route_as "$ROUTE_SH" FAKE_CLAUDE_SOCKET=/nonexistent/claude.sock -- socket-on --restart-supervisor
   expect_rc 1; expect_out "!! ROLLING BACK"; expect_out "rolled back, healthy"; expect_out "!! socket-on failed"
   expect_no_out "on the restored plist"; expect_plist_unchanged
+  expect_order "args=config set claude_socket $H/.subrouter/claude.sock" "args=config unset claude_socket"
   expect_loaded supervised; cmp -s "$C/plist.orig" "$C/launchd/loaded" && ok || bad "launchd does not run the original plist again"
   finish
 fi

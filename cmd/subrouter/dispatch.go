@@ -101,8 +101,6 @@ func runForProgram(program string, args []string) error {
 		return installDaemon(args[1:])
 	case "install-systemd":
 		return installSystemd(args[1:])
-	case "install-launchd":
-		return installLaunchd(args[1:])
 	case "fingerprint":
 		return fingerprintCommand(args[1:])
 	case "drain", "resume", "drain-status":

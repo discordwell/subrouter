@@ -3,13 +3,13 @@ package main
 import (
 	"context"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/proxy"
+	"github.com/discordwell/subrouter/internal/storepath"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -29,16 +29,10 @@ func (w *worker) openStore() (err error) {
 
 // buildServer puts together what every lane has read and opened.
 func (w *worker) buildServer(activeGenerationCtx context.Context) {
-	// The peer holds' file; the static single peer keeps it when there is one.
 	peerHoldsPath := filepath.Join(filepath.Dir(*w.sessionPath), "peer-holds.json")
 	if frontCarries {
 		peerHoldsPath = "" // the front writes it (startFront)
 	}
-	var singlePeer *proxy.RemotePool
-	if !w.fromFile {
-		singlePeer = remotePoolFromEnv(filepath.Dir(*w.sessionPath))
-	}
-	singlePeer = singlePeer.PersistHolds(activeGenerationCtx, nil, peerHoldsPath)
 	w.server = proxy.Server{
 		StreamDrops:              &proxy.StreamDropStats{},
 		TokenUsage:               w.tokenUsage,
@@ -87,24 +81,11 @@ func (w *worker) buildServer(activeGenerationCtx context.Context) {
 		TailnetAuth:              w.tailnetAuthorizer,
 		RequireSessionLease:      *w.requireSessionLeases || envTrue("SUBROUTER_REQUIRE_SESSION_LEASES"),
 		ForwardSessionHeaders:    envTrue("SUBROUTER_FORWARD_SESSION_HEADERS"),
-		// SUBROUTER_REMOTE_POOL_FINGERPRINT pins the peer's self-signed
-		// certificate. Required for an https:// peer -- without it the dialers
-		// fall back to CA validation, which refuses a self-signed box. Ignored
-		// for a plain-http tailnet peer, which is what exists today.
-		// Gated: without the key the peer pool cannot be armed by environment
-		// alone. This is the daemon half of the gate -- hiding the CLI would be
-		// theatre if an env var still forwarded traffic to another machine.
-		RemotePool: singlePeer,
-		// SUBROUTER_REMOTE_POOLS_FILE lists several peers (PATCHES §31, D0), and
-		// unset, peers.json in the state dir (§121); while the file exists the
-		// single-peer variables above are ignored. serve re-reads it while
-		// it serves (§125). The first peer keeps
-		// peer-holds.json, every other one peer-holds-<name>.json.
-		PeerSet:                   remotePeerSet(os.Stderr, w.settingsFile(""), filepath.Dir(*w.sessionPath), activeGenerationCtx, peerHoldsPath, singlePeer),
+		// The first box keeps peer-holds.json, every other one peer-holds-<name>.json.
+		PeerSet:                   boxesForTurns(storepath.StateDir(), activeGenerationCtx, peerHoldsPath),
 		LocalProxyToken:           w.localProxyToken,
 		MachineTokens:             w.machineTokens,
 		Settings:                  w.settingsReport,
-		ImportSettings:            w.importSettings,
 		Boxes:                     w.boxes,
 		AllowUnauthenticatedProxy: *w.allowUnauthenticatedProxy,
 		PublicRateLimit:           proxy.RateLimitMode(strings.TrimSpace(*w.publicRateLimit)),

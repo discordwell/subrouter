@@ -27,6 +27,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
@@ -273,7 +274,7 @@ func newPairBox(t *testing.T, name, provider string, claude map[string]string, c
 	store := accesstoken.Store{Path: accesstoken.PathIn(box.dir)}
 	server.AccessTokens = accesstoken.NewChecker(store.Path, nil)
 	server.SharedClients = &SharedClients{Store: store, Boxes: []string{"a", "b"}}
-	set := NewPeerSet(PeerSetConfig{Path: filepath.Join(box.dir, "peers.json"), Source: "peers.json", Logger: server.Logger})
+	set := NewPeerSet(PeerSetConfig{StateDir: box.dir, Logger: server.Logger})
 	set.every = 0
 	set.next.Store(0)
 	server.PeerSet = set
@@ -319,23 +320,20 @@ func (b *pairBox) mint(t testing.TB, name string, role accesstoken.Role) string 
 	return secret
 }
 
+// asBox is what the box of that name says of b in its config.json.
+func (b *pairBox) asBox(t testing.TB, there string) config.Box {
+	return config.Box{Name: b.name, Address: b.back.URL, Token: config.Secret(b.mint(t, "box-"+there, accesstoken.RolePeer)), Pin: b.pin}
+}
+
 func (b *pairBox) peerWith(t testing.TB, other *pairBox) {
 	t.Helper()
-	body := fmt.Sprintf(`{"peers":[{"name":%q,"url":%q,"token":%q,"fingerprint":%q}]}`,
-		other.name, other.back.URL, other.mint(t, "box-"+b.name, accesstoken.RolePeer), other.pin)
-	tmp := filepath.Join(b.dir, ".peers.json")
-	if err := os.WriteFile(tmp, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(tmp, filepath.Join(b.dir, "peers.json")); err != nil {
-		t.Fatal(err)
-	}
-	peers, _ := b.server.PeerSet.Peers()
+	writeBoxes(t, b.dir, other.asBox(t, b.name))
+	peers := b.server.PeerSet.Peers()
 	peers[0].wsDialer.Proxy = nil
 }
 
 func (b *pairBox) peer() *RemotePool {
-	peers, _ := b.server.PeerSet.Peers()
+	peers := b.server.PeerSet.Peers()
 	return peers[0]
 }
 
@@ -1007,11 +1005,7 @@ func TestWhatATurnCostsEachBox(t *testing.T) {
 		boxes[name] = &pairBox{name: name, dir: info.Dir, pin: info.Pin, front: &httptest.Server{URL: info.Front}, back: &httptest.Server{URL: info.Back}}
 	}
 	for name, other := range map[string]string{"a": "b", "b": "a"} {
-		b, o := boxes[name], boxes[other]
-		body := fmt.Sprintf(`{"peers":[{"name":%q,"url":%q,"token":%q,"fingerprint":%q}]}`, other, o.back.URL, o.mint(t, "box-"+name, accesstoken.RolePeer), o.pin)
-		if err := os.WriteFile(filepath.Join(b.dir, "peers.json"), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeBoxes(t, boxes[name].dir, boxes[other].asBox(t, name))
 	}
 	ask := func(name, path string) (heap, link int64) {
 		response, err := http.Get(infos[name].Control + path)
@@ -1188,9 +1182,9 @@ func (s *supervisedBox) start(t *testing.T) *worker {
 	next.SchedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
 	ref := s.server.AccountRef
 	next.AccountRef = &AccountRef{store: ref.store, claudeStore: ref.claudeStore, client: ref.client}
-	next.PeerSet = NewPeerSet(PeerSetConfig{Path: filepath.Join(s.dir, "peers.json"), Source: "peers.json", Logger: next.Logger,
+	next.PeerSet = NewPeerSet(PeerSetConfig{StateDir: s.dir, Logger: next.Logger,
 		HoldsPath: filepath.Join(s.dir, "peer-holds.json"), Generation: generation})
-	if peers, _ := next.PeerSet.Peers(); len(peers) > 0 {
+	if peers := next.PeerSet.Peers(); len(peers) > 0 {
 		peers[0].wsDialer.Proxy = nil
 	}
 	w.server = next.normalized()

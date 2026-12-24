@@ -112,6 +112,10 @@ def healthy():
     return '"ok"' in sh("curl", "-fsS", "-m", "3", "http://%s/_subrouter/health" % setting("SUBROUTER_ADDR"), check=False)
 
 
+def public_port():
+    return int((re.search(r'"public_listen": *"[^"]*:(\d+)"', read(STATE + "/config.json")) or [0, 0])[1])
+
+
 def memory():
     kb = {k: int(v) for k, v in re.findall(r"^(\w+): +(\d+)", read("/proc/meminfo"), re.M)}
     return {"total_mb": kb.get("MemTotal", 0) // 1024, "available_mb": kb.get("MemAvailable", 0) // 1024,
@@ -129,7 +133,7 @@ def look():
     ours = {"sshd", "tailscaled", "subrouter", "systemd-resolve", "systemd", "systemd-network", "chronyd"}
     listeners = set(re.findall(r'\(\("([^"]+)"', sh("ss", "-Hltnp", check=False)))
     return {"lock": lock_state(), "machine_id": machine_id(), "running": bool(daemons()), "healthy": healthy(),
-            "listens": setting("SUBROUTER_ADDR"), "public_port": int((re.search(r"--public-addr[ =]\S*:(\d+)", setting("SUBROUTER_EXTRA_ARGS")) or [0, 0])[1]), "memory": memory(),
+            "listens": setting("SUBROUTER_ADDR"), "public_port": public_port(), "memory": memory(),
             "disk_used_gb": disk_used_gb(), "others": sorted(listeners - ours),
             "host_keys": [" ".join(open(p).read().split()[:2]) for p in sorted(glob.glob(ROOT + "/etc/ssh/ssh_host_*_key.pub"))]}
 
@@ -284,9 +288,8 @@ def start():
 def readdress(old, new):
     """Put a machine's new private address where files here name its old one: the settings, and nginx."""
     changed = []
-    named = [STATE + "/config.json", setting("SUBROUTER_REMOTE_POOLS_FILE"), STATE + "/remote-pools.json", STATE + "/peers.json"]
     nginx = [p[len(ROOT):] for p in glob.glob(ROOT + "/etc/nginx/**", recursive=True) if os.path.isfile(p) and not os.path.islink(p)]
-    for path in dict.fromkeys([p for p in named if p] + nginx):
+    for path in [STATE + "/config.json"] + nginx:
         text = read(path)
         fixed = re.sub(r"(?<![\d.])%s(?!\.?\d)" % re.escape(old), new, text)
         if fixed != text:

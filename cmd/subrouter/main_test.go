@@ -298,43 +298,6 @@ func TestServeDoesNotMigrateLegacyCodexOAuthOnStartup(t *testing.T) {
 	}
 }
 
-// POLICY decision 3: tailnet auth is off by default and never runs with an
-// empty allowlist, which upstream reads as "every tailnet peer is admin".
-func TestTailnetAllowlistRefusal(t *testing.T) {
-	if err := tailnetAllowlistRefusal(nil, nil); err == nil || !strings.Contains(err.Error(), "empty allowlist") {
-		t.Fatalf("empty allowlist accepted: %v", err)
-	}
-	if err := tailnetAllowlistRefusal([]string{"alice@example.com"}, nil); err != nil {
-		t.Fatalf("users-only allowlist refused: %v", err)
-	}
-	if err := tailnetAllowlistRefusal(nil, []string{"tag:subrouter"}); err != nil {
-		t.Fatalf("tags-only allowlist refused: %v", err)
-	}
-}
-
-// The refusal has to be wired into serve, not only exist. The tailscale CLI
-// path cannot resolve, so if the refusal regresses serve still fails at the
-// resolver -- this test can go red, but can never start a daemon.
-func TestServeRefusesTailscaleAuthWithoutAllowlist(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("HOME", filepath.Join(root, "home"))
-	t.Setenv("SUBROUTER_STATE_DIR", filepath.Join(root, "state"))
-	t.Setenv("SUBROUTER_TAILSCALE_AUTH", "")
-
-	err := serve([]string{
-		"--tailscale-auth",
-		"--tailscale-auth-users", " , ",
-		"--tailscale-cli", filepath.Join(root, "no-such-tailscale"),
-		"--cloud-config", filepath.Join(root, "cloud.json"),
-		"--sessions", filepath.Join(root, "state", "sessions.json"),
-		"--fetch-usage=false",
-		"--sr-switch-interval=0",
-	})
-	if err == nil || !strings.Contains(err.Error(), "empty allowlist") {
-		t.Fatalf("serve error = %v, want the empty-allowlist refusal", err)
-	}
-}
-
 func TestSystemdListenFDsParsesCurrentProcess(t *testing.T) {
 	env := map[string]string{
 		"LISTEN_PID": "123",
@@ -393,7 +356,6 @@ func TestTeamModeRejectsBedrockCredentialFallback(t *testing.T) {
 	}
 	err := serve([]string{
 		"--cloud-config", configPath,
-		"--addr", "invalid:::",
 		"--bedrock",
 	})
 	if err == nil || !strings.Contains(err.Error(), "team credential storage") {
@@ -416,7 +378,6 @@ func TestTeamModeRejectsPersonalFableKeyFallback(t *testing.T) {
 	t.Setenv("SUBROUTER_CLAUDE_FABLE_API_KEY", "sk-ant-private")
 	err := serve([]string{
 		"--cloud-config", configPath,
-		"--addr", "invalid:::",
 	})
 	if err == nil || !strings.Contains(err.Error(), "team credential storage") {
 		t.Fatal("team mode did not reject personal Fable credential fallback")
@@ -443,7 +404,6 @@ func TestServeCloudOverridesUpgradeCopiedLegacyConfigForTeamContainer(t *testing
 		"--cloud-config", configPath,
 		"--cloud-base-url", "https://cmux.com",
 		"--cloud-credential-source", "team",
-		"--addr", "invalid:::",
 		"--bedrock",
 	})
 	if err == nil || !strings.Contains(err.Error(), "team credential storage") {

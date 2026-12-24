@@ -11,17 +11,11 @@ const SettingsPath = "/_subrouter/config"
 
 // SettingsReport is what a daemon runs with. It names keys and places, and never a token.
 type SettingsReport struct {
-	// File: config.json is in force.
-	File     bool            `json:"file"`
 	Settings config.Settings `json:"settings"`
-	// Before has the place of each setting that a machine without the file takes from somewhere.
-	Before map[string]string `json:"before,omitempty"`
 	// Broken is why the file cannot be used now. Its last good copy counts.
 	Broken string `json:"broken,omitempty"`
 	// Problems are keys that do not count.
 	Problems []string `json:"problems,omitempty"`
-	// Disagree are places from before that say something else than the file. The file wins.
-	Disagree []string `json:"disagree,omitempty"`
 	// Waiting are keys that were changed since this worker started. They count with the next one.
 	Waiting []string `json:"waiting,omitempty"`
 	// TokenGone: the token went from the file since this worker started, and every caller on this machine is served without one.
@@ -36,28 +30,6 @@ type SettingsReport struct {
 	Supervisor string `json:"supervisor,omitempty"`
 }
 
-// SettingsImportPath writes the first config.json of a machine (POST), or says what it would write (GET). Only control.sock has it.
-const SettingsImportPath = SettingsPath + "/import"
-
-// SettingsImport is what a first config.json would say, or says since it was written.
-type SettingsImport struct {
-	SettingsReport
-	// Stops is why nothing can be written yet.
-	Stops []string `json:"stops,omitempty"`
-	// Lost is what counts today and has no place in the file.
-	Lost []string `json:"lost,omitempty"`
-	// Written is the file's path, once it stands.
-	Written string `json:"written,omitempty"`
-}
-
-func (s Server) handleSettingsImport(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodPost || s.ImportSettings == nil {
-		http.NotFound(w, r)
-		return
-	}
-	writeJSON(w, s.ImportSettings(r.Method == http.MethodPost))
-}
-
 // word is the report for the health body, which the public address serves too: that something is wrong, and not what.
 func (r SettingsReport) word() string {
 	switch {
@@ -65,8 +37,6 @@ func (r SettingsReport) word() string {
 		return "broken, the last good copy counts"
 	case len(r.Problems) > 0:
 		return "in part not usable"
-	case len(r.Disagree) > 0:
-		return "a place from before says something else"
 	}
 	return ""
 }

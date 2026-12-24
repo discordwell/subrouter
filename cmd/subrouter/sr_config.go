@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"maps"
@@ -22,15 +23,13 @@ import (
 //	sr config set <key> <value>
 //	sr config set token --from <file|->
 //	sr config unset <key>
-//	sr config import [--write]
 //
 // A key is a line of what `sr config` shows, such as listen or accounts.work.keep. A box is not set here.
 
 const configUsage = "usage: sr config\n" +
 	"       sr config set <key> <value>\n" +
 	"       sr config set token --from <file|->\n" +
-	"       sr config unset <key>\n" +
-	"       sr config import [--write]"
+	"       sr config unset <key>"
 
 func (r srRunner) config(ctx context.Context, args []string) error {
 	switch {
@@ -51,8 +50,6 @@ func (r srRunner) config(ctx context.Context, args []string) error {
 		return r.changeConfig(ctx, args[1], &args[2])
 	case len(args) == 2 && args[0] == "unset":
 		return r.changeConfig(ctx, args[1], nil)
-	case args[0] == "import" && (len(args) == 1 || len(args) == 2 && args[1] == "--write"):
-		return r.importConfig(ctx, len(args) == 2)
 	}
 	return errors.New(configUsage)
 }
@@ -77,17 +74,11 @@ func (r srRunner) showConfig(ctx context.Context) error {
 	stateDir := daemonFolder()
 	report, available, err := fetchSettings(r, ctx, true)
 	if err != nil || !available {
-		if !config.Exists(stateDir) {
-			if err == nil {
-				err = errors.New("it is of a build from before config.json")
-			}
-			return fmt.Errorf("this machine has no config.json, and its daemon does not say what it runs with: %w", err)
-		}
 		settings, problems, broken, loadErr := config.Load(stateDir)
 		if loadErr != nil {
 			return loadErr
 		}
-		report = proxy.SettingsReport{File: true, Settings: settings.Masked(), Problems: problems}
+		report = proxy.SettingsReport{Settings: settings.Masked(), Problems: problems}
 		if broken != nil {
 			report.Broken = broken.Error()
 		}
@@ -102,7 +93,7 @@ func (r srRunner) showConfig(ctx context.Context) error {
 	return nil
 }
 
-// printSettings is the table of the settings: each with its value and the place that it comes from.
+// printSettings is the table of the settings, each with its value and whether config.json says it.
 func (r srRunner) printSettings(report proxy.SettingsReport) error {
 	table := tabwriter.NewWriter(r.out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(table, "SETTING\tVALUE\tFROM")
@@ -111,15 +102,10 @@ func (r srRunner) printSettings(report proxy.SettingsReport) error {
 		defaults[line[0]] = line[1]
 	}
 	for _, line := range configLines(report.Settings) {
-		key, _, _ := strings.Cut(line[0], ".")
 		from := "default"
 		switch {
-		case !report.File && report.Before[key] != "":
-			from = report.Before[key]
-		case report.File && line[1] != defaults[line[0]]:
+		case line[1] != defaults[line[0]]:
 			from = config.FileName
-		case key == "listen" && line[1] == "":
-			line[1], from = "cannot be told", "the supervisor"
 		case line[1] == "":
 			line[1] = "-"
 		}
@@ -190,11 +176,8 @@ func settingsNotes(report proxy.SettingsReport, program string) (lines []string)
 	for _, problem := range report.Problems {
 		lines = append(lines, "config.json: "+problem)
 	}
-	for _, disagreement := range report.Disagree {
-		lines = append(lines, "The file counts: "+disagreement)
-	}
 	if report.Untold != "" {
-		lines = append(lines, "The address that the supervisor opens cannot be told, so no other is opened beside it, and no config.json is begun here: "+report.Untold)
+		lines = append(lines, "The address that the supervisor opens cannot be told, so no other is opened beside it: "+report.Untold)
 	}
 	if report.TokenGone {
 		lines = append(lines, tokenGone)
@@ -224,28 +207,30 @@ func nextWorker(report proxy.SettingsReport, program string) string {
 	return fmt.Sprintf("It counts with the next deploy, or at once and without a cut after `curl -sS -X POST --unix-socket %s http://supervisor/_subrouter/upgrade`.", report.Supervisor)
 }
 
-// changeFile has change work on config.json, and begins one where nothing stands elsewhere. mends is what config.Change takes.
-func (r srRunner) changeFile(ctx context.Context, mends string, change func(*config.Settings) error) error {
+// changeSettings has change work on config.json, and begins one on a new machine. mends is what config.Change takes.
+func changeSettings(mends string, change func(*config.Settings) error) error {
 	stateDir := daemonFolder()
-	startsWeeks := false
-	if !config.Exists(stateDir) {
-		runs, err := r.mayBegin(ctx)
-		if err != nil {
-			return err
-		}
-		startsWeeks = runs.StartCodexWeeks
+	if err := placesIn(stateDir).notWithLess(); err != nil {
+		return err
 	}
-	return config.Change(stateDir, mends, func(settings *config.Settings) error {
-		// On by default before the file and off by default in it: what this daemon does it goes on doing.
-		settings.StartCodexWeeks = settings.StartCodexWeeks || startsWeeks
-		return change(settings)
+	return config.Change(stateDir, mends, change)
+}
+
+// beginWithToken gives a new machine a token, which its daemon asks this machine's own programs for and sr gives them.
+func beginWithToken() error {
+	if config.Exists(daemonFolder()) {
+		return nil
+	}
+	return changeSettings("", func(settings *config.Settings) error {
+		settings.Token = config.Secret(rand.Text())
+		return nil
 	})
 }
 
 // changeConfig sets key, or with no value puts it back to its default.
 func (r srRunner) changeConfig(ctx context.Context, key string, value *string) error {
-	stateDir := daemonFolder()
-	if err := r.changeFile(ctx, key, func(settings *config.Settings) error {
+	stateDir, agentsGoTo := daemonFolder(), localBaseURL()
+	if err := changeSettings(key, func(settings *config.Settings) error {
 		before := *settings
 		if err := config.Set(settings, key, value); err != nil {
 			return err
@@ -259,6 +244,8 @@ func (r srRunner) changeConfig(ctx context.Context, key string, value *string) e
 	switch {
 	case key == "turns" || strings.HasSuffix(key, ".turns"):
 		when = "The running daemon takes it within two seconds."
+	case key == "listen" && localBaseURL() != agentsGoTo:
+		when += " Until then no new agent starts here, since sr goes to the address of the file."
 	case key == "token" && report.TokenGone:
 		when = tokenGone
 	case key == "token" && report.OldTokenGood:
@@ -267,31 +254,12 @@ func (r srRunner) changeConfig(ctx context.Context, key string, value *string) e
 		when += " Then an agent that runs already is refused (401), until it is started again: it still sends what it was given."
 	}
 	fmt.Fprintf(r.out, "%s is set in %s. %s\n", key, config.PathIn(stateDir), when)
+	for _, problem := range report.Problems {
+		if strings.HasPrefix(problem, key+" ") {
+			fmt.Fprintln(r.out, problem)
+		}
+	}
 	return nil
-}
-
-// mayBegin keeps a first config.json from switching off the settings from before: with the file, those count no more. It gives
-// what the daemon runs with.
-func (r srRunner) mayBegin(ctx context.Context) (config.Settings, error) {
-	report, available, err := fetchSettings(r, ctx, false)
-	switch {
-	case err != nil:
-		return report.Settings, fmt.Errorf("this machine has no config.json yet, and its daemon does not say what it runs with, which the file would replace: %w", err)
-	case !available:
-		return report.Settings, errors.New("this machine has no config.json yet, and its daemon is of a build that cannot say what the file would replace")
-	case report.File:
-		return report.Settings, nil
-	case report.Untold != "":
-		return report.Settings, fmt.Errorf("this machine has no config.json yet, and the address that its supervisor opens cannot be told, which the file would have to name: %s. Nothing was written", report.Untold)
-	}
-	if report.Settings.Listen == config.DefaultListen {
-		delete(report.Before, "listen") // what the service file opens is served in any case, and the file would say the same
-	}
-	if len(report.Before) == 0 {
-		return report.Settings, nil
-	}
-	return report.Settings, fmt.Errorf("this machine has no config.json yet, and its settings stand in other places (%s), which count no more once there is one. Nothing was written. First: %s config import",
-		strings.Join(slices.Sorted(maps.Values(report.Before)), ", "), r.programOrSubrouter())
 }
 
 // reachable refuses an address that others reach on a machine where they could not be told apart (2026-08-13, 2026-09-24): a

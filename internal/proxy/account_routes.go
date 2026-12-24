@@ -100,7 +100,7 @@ func (s Server) handleAccountsPublic(w http.ResponseWriter, r *http.Request) {
 // (handlePoolPin). Loopback-only would mean a shell ON the box,
 // which is the exact cost this route exists to remove. It is admin-gated, the
 // admin surface is not mounted on the public mux unless serve runs with
-// --public-admin (PATCHES §43.1) -- and then only a named admin-role token
+// public_admin (PATCHES §43.1) -- and then only a named admin-role token
 // reaches it there -- and `confirm` must repeat the account id so a stray
 // request cannot delete anything.
 func (s Server) handleAccountDelete(w http.ResponseWriter, r *http.Request) {

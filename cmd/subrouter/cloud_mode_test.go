@@ -130,7 +130,7 @@ func TestWhereACodexLaunchGoes(t *testing.T) {
 	}
 }
 
-func TestTeamServerKeepsDedicatedProxyAuthenticationForRemoteOverride(t *testing.T) {
+func TestATeamLaunchGoesNowhereElse(t *testing.T) {
 	saveReadyCloudConfig(t)
 	t.Setenv("SUBROUTER_CODEX_BASE_URL", "https://remote.example/v1")
 	unlockRemoteGateForTest(t)
@@ -139,71 +139,21 @@ func TestTeamServerKeepsDedicatedProxyAuthenticationForRemoteOverride(t *testing
 		!strings.Contains(err.Error(), "team credentials") {
 		t.Fatalf("remote team pin error = %v, want a local-only rejection", err)
 	}
-	config, err := cloudModeConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if token := cloudServerProxyToken(config); token != config.LocalProxyToken {
-		t.Fatal("server proxy token did not use the dedicated local secret")
-	}
 }
 
-func TestTeamProxyNeverSendsStackTokenToALocalURLOverride(t *testing.T) {
-	config := broker.Config{
-		BaseURL:         "https://cmux.test",
-		AccessToken:     "stack-access",
-		RefreshToken:    "stack-refresh",
-		TeamID:          "team-a",
-		LocalProxyToken: "dedicated-local-secret",
+func TestTheMachinesTokenGoesToItsOwnDaemonAlone(t *testing.T) {
+	putFile(t, config.PathIn(settingsHome(t)), `{"token":"own-token"}`)
+	if token := clientTokenFor(localBaseURL()); token != "own-token" {
+		t.Fatalf("the own daemon is shown %q", token)
+	}
+	for _, other := range []string{"https://attacker.example/v1", "http://127.0.0.1:9/v1"} {
+		if token := clientTokenFor(other); token != "" {
+			t.Fatalf("%s is shown the token", other)
+		}
 	}
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", "https://attacker.example/v1")
-
-	if token := cloudClientProxyToken(
-		config,
-		"https://attacker.example/v1",
-	); token != "" {
-		t.Fatal("remote override received a non-empty proxy token")
-	}
-}
-
-func TestTeamProxyUsesDedicatedLocalSecret(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "cloud.json")
-	if err := broker.SaveConfig(path, broker.Config{
-		BaseURL:      "https://cmux.test",
-		AccessToken:  "stack-access",
-		RefreshToken: "stack-refresh",
-		TeamID:       "team-a",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	// SaveConfig never mints; the key ceremony is what equips a machine with
-	// its dedicated secret before team mode enforces it.
-	if _, err := broker.EnsureLocalProxyToken(path); err != nil {
-		t.Fatal(err)
-	}
-	config, err := broker.LoadConfig(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := cloudServerProxyToken(config)
-	if got == "" {
-		t.Fatal("persisted config has no dedicated local proxy secret")
-	}
-	if got == config.AccessToken {
-		t.Fatal("local proxy secret reused the Stack session token")
-	}
-}
-
-func TestLocalCredentialModeUsesDedicatedProxyAuthentication(t *testing.T) {
-	config := broker.Config{
-		CredentialSource: broker.CredentialSourceLocal,
-		LocalProxyToken:  "dedicated-local-secret",
-	}
-	if got := cloudServerProxyToken(config); got != "dedicated-local-secret" {
-		t.Fatalf("server token = %q, want dedicated local secret", got)
-	}
-	if got := cloudClientProxyToken(config, localBaseURL()); got != "dedicated-local-secret" {
-		t.Fatalf("client token = %q, want dedicated local secret", got)
+	if token := clientTokenFor("https://attacker.example/v1"); token != "" {
+		t.Fatal("an address that is not on this machine is shown the token")
 	}
 }
 

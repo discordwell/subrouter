@@ -4,13 +4,11 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -114,66 +112,6 @@ func peerPort(u *url.URL) string {
 		return "443"
 	}
 	return "80"
-}
-
-func DialPeersOverTailnet(peers []*RemotePool, raw string) error {
-	addrs, err := parsePeerTailnet(peers, raw)
-	if err != nil {
-		return err
-	}
-	for _, p := range peers {
-		if addr, ok := addrs[p]; ok {
-			p.dialTailnetFirst(addr, thisHost.onTailnet)
-		}
-	}
-	return nil
-}
-
-func parsePeerTailnet(peers []*RemotePool, raw string) (map[*RemotePool]netip.AddrPort, error) {
-	byName := map[string]*RemotePool{}
-	var names []string
-	for _, p := range peers {
-		if p != nil {
-			byName[strings.ToLower(p.name())] = p
-			names = append(names, p.name())
-		}
-	}
-	addrs := map[*RemotePool]netip.AddrPort{}
-	owners := map[netip.AddrPort]string{}
-	for i, entry := range strings.Split(raw, ",") {
-		if strings.TrimSpace(entry) == "" {
-			continue
-		}
-		n := i + 1
-		name, ip, ok := strings.Cut(entry, "=")
-		if !ok {
-			return nil, fmt.Errorf("entry %d is not name=IP", n)
-		}
-		p := byName[strings.ToLower(strings.TrimSpace(name))]
-		if p == nil {
-			return nil, fmt.Errorf("entry %d names no configured peer; the peers are %q", n, names)
-		}
-		if _, dup := addrs[p]; dup {
-			return nil, fmt.Errorf("entry %d (%s) names a peer an earlier entry named", n, p.name())
-		}
-		if _, ok := p.client.Transport.(*http.Transport); !ok {
-			return nil, fmt.Errorf("entry %d (%s): the peer's HTTP client cannot be rerouted", n, p.name())
-		}
-		addr, err := netip.ParseAddr(strings.TrimSpace(ip))
-		if err != nil || !(tailscaleIPv4.Contains(addr) || tailscaleIPv6.Contains(addr)) {
-			return nil, fmt.Errorf("entry %d (%s) is not a Tailscale IP (100.64.0.0/10 or fd7a:115c:a1e0::/48)", n, p.name())
-		}
-		dial, err := netip.ParseAddrPort(net.JoinHostPort(addr.String(), peerPort(p.URL)))
-		if err != nil {
-			return nil, fmt.Errorf("entry %d (%s): the peer's URL has no port to dial", n, p.name())
-		}
-		if owner, dup := owners[dial]; dup {
-			return nil, fmt.Errorf("entry %d (%s) gives the IP and port already given to %s", n, p.name(), owner)
-		}
-		owners[dial] = p.name()
-		addrs[p] = dial
-	}
-	return addrs, nil
 }
 
 func (p *RemotePool) dialTailnetFirst(addr netip.AddrPort, onTailnet func() bool) {

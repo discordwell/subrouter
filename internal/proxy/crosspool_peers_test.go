@@ -17,6 +17,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -294,12 +295,9 @@ func TestPeerHoldsPersistPerPeer(t *testing.T) {
 	second.delegations.set(key, now, warmSessionIdleTTL, "b1", "box2")
 	second.delegations.flush(filepath.Join(dir, "peer-holds-box2.json"), now)
 
-	peersFile := filepath.Join(dir, "peers.json")
-	if err := os.WriteFile(peersFile, []byte(`{"peers":[{"name":"box","url":"http://box.example:31416","token":"t"},`+
-		`{"name":"box2","url":"http://box2.example:31416","token":"t"}]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	loaded, _ := NewPeerSet(PeerSetConfig{Path: peersFile, HoldsPath: path, Generation: context.Background()}).Peers()
+	writeBoxes(t, dir, config.Box{Name: "box", Address: "https://box.example:31416", Token: "t"},
+		config.Box{Name: "box2", Address: "https://box2.example:31416", Token: "t"})
+	loaded := NewPeerSet(PeerSetConfig{StateDir: dir, HoldsPath: path, Generation: context.Background()}).Peers()
 	if hold, ok := loaded[0].delegations.lookup(key, now); !ok || hold.Account != "a1" {
 		t.Fatalf("first peer loaded %+v %v; want a1 from peer-holds.json", hold, ok)
 	}
@@ -309,76 +307,6 @@ func TestPeerHoldsPersistPerPeer(t *testing.T) {
 	if hold, ok := loaded[1].delegations.lookup(key, now); !ok || hold.Account != "b1" {
 		t.Fatalf("second peer loaded %+v %v; want b1 from peer-holds-box2.json", hold, ok)
 	}
-}
-
-// --- SUBROUTER_REMOTE_POOLS_FILE ---------------------------------------------
-
-func writePeersFile(t *testing.T, body string, mode os.FileMode) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "peers.json")
-	if err := os.WriteFile(path, []byte(body), mode); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(path, mode); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
-func TestRemotePeersFileParsing(t *testing.T) {
-	const secret = "tok-s3cr3t-do-not-log"
-	valid := `{"peers":[
-		{"name":"box","url":"http://100.64.10.1:31416","token":"` + secret + `","allow":"100.64.0.0/10"},
-		{"name":"box2","url":"https://203.0.113.7:31416","token":"t2","fingerprint":"ab12"}]}`
-	t.Run("two peers, named, in order", func(t *testing.T) {
-		peers, err := LoadRemotePeersFile(writePeersFile(t, valid, 0o600))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(peers) != 2 || peers[0].name() != "box" || peers[1].name() != "box2" ||
-			peers[0].Token != secret || peers[1].Fingerprint == "" || len(peers[0].AllowFrom) != 1 {
-			t.Fatalf("parsed %+v", peers)
-		}
-	})
-	for _, tc := range []struct {
-		name string
-		body string
-		mode os.FileMode
-		want string
-	}{
-		{"readable by others", valid, 0o644, "chmod 600"},
-		{"unknown field", `{"peers":[{"name":"box","url":"http://a:1","token":"` + secret + `","tokne":"x"}]}`, 0o600, "unknown field"},
-		{"duplicate name, any case", `{"peers":[{"name":"box","url":"http://a:1"},{"name":"BOX","url":"http://b:1"}]}`, 0o600, "duplicates an earlier peer"},
-		{"duplicate url", `{"peers":[{"name":"a","url":"http://a:1"},{"name":"b","url":"http://a:1"}]}`, 0o600, "field url duplicates"},
-		{"bad name", `{"peers":[{"name":"../etc","url":"http://a:1"}]}`, 0o600, "field name"},
-		{"no url", `{"peers":[{"name":"a","url":""}]}`, 0o600, "field url"},
-		{"no peers", `{"peers":[]}`, 0o600, "lists no peers"},
-		{"trailing data", valid + `{}`, 0o600, "trailing data"},
-		{"not JSON, quoting a secret", `{"peers":[{"name":"a","token":` + secret + `}]}`, 0o600, "not valid JSON"},
-		{"one bad entry among good ones fails closed", `{"peers":[{"name":"good","url":"http://a:1","token":"` + secret + `"},{"name":"bad","url":"nope"}]}`, 0o600, "entry 1 (bad)"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			peers, err := LoadRemotePeersFile(writePeersFile(t, tc.body, tc.mode))
-			if err == nil || peers != nil {
-				t.Fatalf("got %d peers, err %v; want no peers and an error", len(peers), err)
-			}
-			if !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("error %q does not say %q", err, tc.want)
-			}
-			if strings.Contains(err.Error(), secret) {
-				t.Fatalf("the error leaked a token: %q", err)
-			}
-		})
-	}
-	t.Run("seventeen peers", func(t *testing.T) {
-		var entries []string
-		for i := 0; i < remotePeersMax+1; i++ {
-			entries = append(entries, fmt.Sprintf(`{"name":"p%d","url":"http://p%d:1"}`, i, i))
-		}
-		if peers, err := LoadRemotePeersFile(writePeersFile(t, `{"peers":[`+strings.Join(entries, ",")+`]}`, 0o600)); err == nil || peers != nil {
-			t.Fatalf("accepted %d peers", len(peers))
-		}
-	})
 }
 
 // --- the one reader of Server.RemotePool --------------------------------------

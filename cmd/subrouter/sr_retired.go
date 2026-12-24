@@ -47,6 +47,7 @@ var goneWords = map[string]string{
 	"server": "sr box, and sr daemon for this machine's own", "servers": "sr box",
 	"remote": "sr box", "remotes": "sr box",
 	"peer": "sr box", "peers": "sr box",
+	"install-launchd": "subrouter token mint <name> --role admin",
 }
 
 type goneWordError string

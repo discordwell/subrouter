@@ -2,10 +2,10 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -14,33 +14,25 @@ import (
 	"text/template"
 	"time"
 
+	configfile "github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
 
 const defaultSystemdServiceName = "subrouter"
 
 type systemdConfig struct {
-	ServiceName        string
-	User               string
-	Group              string
-	Home               string
-	Addr               string
-	InstallPath        string
-	SessionsPath       string
-	TranscriptsDir     string
-	SRSwitchInterval   string
-	AdminToken         string
-	AccountImportToken string
-	// ProxyToken gates /v1/* -- the credential that actually spends the pooled
-	// subscriptions. It became a field because this installer used to REWRITE
-	// that file wholesale, deleting every key it did not know about: re-running
-	// install-systemd dropped SUBROUTER_PROXY_TOKEN, and the daemon then refused
-	// to start on a non-loopback bind -- correct, but presenting as "the upgrade
-	// broke it". Since PATCHES section 37 unknown keys are carried over
-	// (keepSystemdEnvironment), but a key the render writes is always this
-	// field's value, and a non-empty one replaces SUBROUTER_PROXY_TOKEN_FILE.
-	ProxyToken string
-	ExtraArgs  string
+	ServiceName string
+	User        string
+	Group       string
+	Home        string
+	Addr        string
+	// AddrGiven: --addr was on the command line, so it is also what config.json shall say.
+	AddrGiven        bool
+	InstallPath      string
+	SessionsPath     string
+	TranscriptsDir   string
+	SRSwitchInterval string
+	ExtraArgs        string
 	// ExtraArgsExplicit distinguishes `--extra-args ""` from omitting the flag.
 	// Without it the two are identical and the preservation path restores the
 	// previous value, so there is NO WAY to clear extra args: an operator removing
@@ -56,11 +48,7 @@ type systemdConfig struct {
 }
 
 func installSystemd(args []string) error {
-	return installSystemdWithInput(args, os.Stdin)
-}
-
-func installSystemdWithInput(args []string, input io.Reader) error {
-	config, err := parseInstallSystemdArgs(args, input)
+	config, err := parseInstallSystemdArgs(args)
 	if err != nil {
 		return err
 	}
@@ -72,27 +60,21 @@ func installSystemdWithInput(args []string, input io.Reader) error {
 
 // parseInstallSystemdArgs parses install-systemd flags and backfills every value
 // the operator did not pass from the existing EnvironmentFile. It is split from
-// installSystemdWithInput so a test can prove what a reinstall would write
+// installSystemd so a test can prove what a reinstall would write
 // without being root or touching the host's /etc.
-func parseInstallSystemdArgs(args []string, input io.Reader) (systemdConfig, error) {
+func parseInstallSystemdArgs(args []string) (systemdConfig, error) {
 	config := systemdConfig{}
 	flags := flag.NewFlagSet("install-systemd", flag.ContinueOnError)
 	flags.StringVar(&config.ServiceName, "service", defaultSystemdServiceName, "systemd service name")
 	flags.StringVar(&config.User, "user", "subrouter", "system user")
 	flags.StringVar(&config.Group, "group", "subrouter", "system group")
 	flags.StringVar(&config.Home, "home", "/var/lib/subrouter", "service home directory")
-	flags.StringVar(&config.Addr, "addr", "0.0.0.0:31415", "service listen address")
+	flags.StringVar(&config.Addr, "addr", configfile.DefaultListen, "the address that systemd opens, written to config.json as listen; one that other machines reach needs an administrator's token first (subrouter token mint)")
 	flags.StringVar(&config.InstallPath, "install-path", "/usr/local/bin/subrouter", "subrouter binary install path")
 	flags.StringVar(&config.SessionsPath, "sessions", "/var/lib/subrouter/sessions.json", "session assignment store")
 	flags.StringVar(&config.TranscriptsDir, "transcripts", "", "transcript directory; empty preserves the existing SUBROUTER_TRANSCRIPTS, then disables transcript recording if unset")
 	flags.StringVar(&config.SRSwitchInterval, "sr-switch-interval", "10m", "sr auto-switch interval; 0 disables")
 	flags.StringVar(&config.SRSwitchInterval, "cx-switch-interval", "10m", "compatibility alias for --sr-switch-interval")
-	flags.StringVar(&config.AdminToken, "admin-token", "", "admin token required for non-loopback _subrouter endpoints; preserves existing SUBROUTER_ADMIN_TOKEN by default")
-	adminTokenStdin := flags.Bool("admin-token-stdin", false, "read the admin token from standard input without exposing it in process arguments")
-	flags.StringVar(&config.AccountImportToken, "account-import-token", "", "token limited to protected account import; preserves existing SUBROUTER_ACCOUNT_IMPORT_TOKEN by default")
-	accountImportTokenStdin := flags.Bool("account-import-token-stdin", false, "read the account import token from standard input without exposing it in process arguments")
-	flags.StringVar(&config.ProxyToken, "proxy-token", "", "token required to spend the pool via /v1/*; preserves existing SUBROUTER_PROXY_TOKEN by default")
-	proxyTokenStdin := flags.Bool("proxy-token-stdin", false, "read the proxy token from standard input without exposing it in process arguments")
 	flags.StringVar(&config.ExtraArgs, "extra-args", "", "extra arguments appended to subrouter serve")
 	flags.BoolVar(&config.Start, "start", true, "enable and restart the systemd service")
 	flags.BoolVar(&config.DryRun, "dry-run", false, "print the systemd unit without writing files")
@@ -102,94 +84,22 @@ func parseInstallSystemdArgs(args []string, input io.Reader) (systemdConfig, err
 	if err := flags.Parse(args); err != nil {
 		return config, err
 	}
-	if *adminTokenStdin && strings.TrimSpace(config.AdminToken) != "" {
-		return config, errors.New("--admin-token and --admin-token-stdin cannot be used together")
-	}
-	if *accountImportTokenStdin && strings.TrimSpace(config.AccountImportToken) != "" {
-		return config, errors.New("--account-import-token and --account-import-token-stdin cannot be used together")
-	}
-	if *proxyTokenStdin && strings.TrimSpace(config.ProxyToken) != "" {
-		return config, errors.New("--proxy-token and --proxy-token-stdin cannot be used together")
-	}
-	requestedTokens := 0
-	if *adminTokenStdin {
-		requestedTokens++
-	}
-	if *accountImportTokenStdin {
-		requestedTokens++
-	}
-	if *proxyTokenStdin {
-		requestedTokens++
-	}
-	if requestedTokens > 0 {
-		tokens, err := readSystemdTokens(input, requestedTokens)
-		if err != nil {
-			return config, err
-		}
-		index := 0
-		if *adminTokenStdin {
-			config.AdminToken = tokens[index]
-			index++
-		}
-		if *accountImportTokenStdin {
-			config.AccountImportToken = tokens[index]
-			index++
-		}
-		// Appended LAST so a caller piping the existing two lines keeps working
-		// unchanged; inserting it earlier would silently reassign their tokens to
-		// the wrong fields.
-		if *proxyTokenStdin {
-			config.ProxyToken = tokens[index]
-		}
-	}
 	// flag.Visit reports only flags actually present on the command line, which
 	// is the sole way to tell an explicit value -- including an explicit empty
 	// one, or one equal to the flag's default -- from an absent one.
 	explicit := map[string]bool{}
 	flags.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
-	config.ExtraArgsExplicit = explicit["extra-args"]
+	config.ExtraArgsExplicit, config.AddrGiven = explicit["extra-args"], explicit["addr"]
 	applyExistingSystemdDefaults(&config, systemdDefaultPath(config))
 	applyExistingSystemdServeDefaults(&config, systemdDefaultPath(config), explicit)
 	return config, nil
 }
 
-func readSystemdTokens(input io.Reader, count int) ([]string, error) {
-	if input == nil {
-		return nil, errors.New("token input is unavailable")
-	}
-	limit := int64(count*4097 + 1)
-	body, err := io.ReadAll(io.LimitReader(input, limit))
-	if err != nil {
-		return nil, fmt.Errorf("read service token: %w", err)
-	}
-	if int64(len(body)) >= limit {
-		return nil, errors.New("service token input is too large")
-	}
-	text := strings.ReplaceAll(string(body), "\r\n", "\n")
-	text = strings.TrimSuffix(text, "\n")
-	lines := strings.Split(text, "\n")
-	if len(lines) != count {
-		return nil, fmt.Errorf("expected %d service token line(s)", count)
-	}
-	tokens := make([]string, count)
-	for index, line := range lines {
-		token := strings.TrimSpace(line)
-		if token == "" {
-			return nil, errors.New("service token is required on standard input")
-		}
-		if len(token) > 4096 {
-			return nil, errors.New("service token is too large")
-		}
-		if strings.ContainsAny(token, "\r\n\x00") {
-			return nil, errors.New("service token contains invalid characters")
-		}
-		tokens[index] = token
-	}
-	return tokens, nil
-}
-
 func installSystemdWithConfig(config systemdConfig, runner commandRunner) error {
 	if err := validateSystemdConfig(config); err != nil {
+		return err
+	}
+	if err := systemdListen(config, true); err != nil {
 		return err
 	}
 	unit, err := systemdUnit(config)
@@ -309,7 +219,7 @@ func readSystemdEnvironmentFile(config systemdConfig) (string, error) {
 func applySystemdUnits(config systemdConfig, defaults, previousDefaults, unit, socketUnit string, chownPaths []string, runner taskRunner) error {
 	defaultPath := systemdDefaultPath(config)
 	defaults, kept := keepSystemdEnvironment(defaults, previousDefaults)
-	defaultMode := systemdDefaultsMode(config)
+	defaultMode := os.FileMode(0o644)
 	for _, line := range kept {
 		if strings.HasSuffix(systemdEnvironmentKey(line), "_TOKEN") {
 			defaultMode = 0o600
@@ -336,6 +246,9 @@ func applySystemdUnits(config systemdConfig, defaults, previousDefaults, unit, s
 		return err
 	}
 	if err := runner.Run("chown", append([]string{config.User + ":" + config.Group}, chownPaths...)...); err != nil {
+		return err
+	}
+	if err := systemdListen(config, false); err != nil {
 		return err
 	}
 	if err := runner.Run("systemctl", "daemon-reload"); err != nil {
@@ -395,16 +308,41 @@ func writeFileAtomic(path string, body []byte, mode os.FileMode) error {
 	return nil
 }
 
-func systemdDefaultsMode(config systemdConfig) os.FileMode {
-	// The proxy token counts. It is the credential that SPENDS the pooled
-	// subscriptions, so a file carrying it must not be world-readable -- and
-	// before it was listed here, that only held because bootstrap happens to set
-	// an admin token too. Secrecy resting on an unrelated field being populated
-	// is secrecy that lapses the first time someone configures one without it.
-	if config.AdminToken != "" || config.AccountImportToken != "" || config.ProxyToken != "" {
-		return 0o600
+// systemdListen has config.json say the address that systemd opens, or with check only looks whether it can: a first one is not
+// begun where settings stand elsewhere, and others do not reach a daemon that has no administrator's token.
+func systemdListen(config systemdConfig, check bool) error {
+	if err := systemdPlaces(config).notWithLess(); err != nil {
+		return err
 	}
-	return 0o644
+	settings, _, _, err := configfile.Load(config.Home)
+	if err != nil {
+		return err
+	}
+	if configfile.Exists(config.Home) && (!config.AddrGiven || settings.Listen == config.Addr) {
+		return nil
+	}
+	before := settings
+	settings.Listen = config.Addr
+	if err := reachable(config.Home, before, settings); err != nil || check {
+		return err
+	}
+	return configfile.Change(config.Home, "listen", func(settings *configfile.Settings) error {
+		settings.Listen = config.Addr
+		return nil
+	})
+}
+
+// systemdPlaces are those of the daemon that systemd starts. It has its flags in the environment file too.
+func systemdPlaces(service systemdConfig) oldPlaces {
+	unit := oldPlaces{env: map[string]string{}, stateDir: service.Home, cloudConfig: filepath.Join(service.Home, ".config", "subrouter", "cloud.json")}
+	body, _ := os.ReadFile(systemdDefaultPath(service))
+	for line := range strings.Lines(string(body)) {
+		if key := systemdEnvironmentKey(line); key != "" {
+			unit.env[key] = readDefaultValue(systemdDefaultPath(service), key)
+		}
+	}
+	unit.flags = flagsIn(strings.Fields(cmp.Or(service.ExtraArgs, unit.env["SUBROUTER_EXTRA_ARGS"])))
+	return unit
 }
 
 func validateSystemdConfig(config systemdConfig) error {
@@ -439,15 +377,12 @@ func validateSystemdConfig(config systemdConfig) error {
 		return fmt.Errorf("sr-switch-interval must be a Go duration such as 10m: %w", err)
 	}
 	for name, value := range map[string]string{
-		"addr":                 config.Addr,
-		"home":                 config.Home,
-		"sessions":             config.SessionsPath,
-		"transcripts":          config.TranscriptsDir,
-		"sr-switch-interval":   config.SRSwitchInterval,
-		"admin-token":          config.AdminToken,
-		"account-import-token": config.AccountImportToken,
-		"proxy-token":          config.ProxyToken,
-		"extra-args":           config.ExtraArgs,
+		"addr":               config.Addr,
+		"home":               config.Home,
+		"sessions":           config.SessionsPath,
+		"transcripts":        config.TranscriptsDir,
+		"sr-switch-interval": config.SRSwitchInterval,
+		"extra-args":         config.ExtraArgs,
 	} {
 		if strings.ContainsAny(value, "\r\n\x00") {
 			return fmt.Errorf("%s contains a newline or NUL byte", name)
@@ -484,15 +419,6 @@ func applyExistingSystemdDefaults(config *systemdConfig, defaultPath string) {
 	if config.TranscriptsDir == "" {
 		config.TranscriptsDir = readDefaultValue(defaultPath, "SUBROUTER_TRANSCRIPTS")
 	}
-	if config.AdminToken == "" {
-		config.AdminToken = readDefaultValue(defaultPath, "SUBROUTER_ADMIN_TOKEN")
-	}
-	if config.AccountImportToken == "" {
-		config.AccountImportToken = readDefaultValue(defaultPath, "SUBROUTER_ACCOUNT_IMPORT_TOKEN")
-	}
-	if config.ProxyToken == "" {
-		config.ProxyToken = readDefaultValue(defaultPath, "SUBROUTER_PROXY_TOKEN")
-	}
 }
 
 // applyExistingSystemdServeDefaults backfills the listen address, sr switch
@@ -512,6 +438,9 @@ func applyExistingSystemdServeDefaults(config *systemdConfig, defaultPath string
 	if !explicit["addr"] {
 		if value := readDefaultValue(defaultPath, "SUBROUTER_ADDR"); value != "" {
 			config.Addr = value
+		}
+		if settings, _, _, err := configfile.Load(config.Home); err == nil && configfile.Exists(config.Home) {
+			config.Addr = settings.Listen
 		}
 	}
 	if !explicit["sr-switch-interval"] && !explicit["cx-switch-interval"] {
@@ -562,26 +491,18 @@ func readDefaultValue(path, keyName string) string {
 //
 // install-systemd rewrites the file wholesale, and until this it deleted every
 // key it has no flag for: a hand-set CODEX_HOME, SUBROUTER_RESERVED_ACCOUNTS,
-// SUBROUTER_IDENTITY_ACCOUNT, a *_TOKEN_FILE. The flags it does have are
+// identity in config.json, a *_TOKEN_FILE. The flags it does have are
 // already backfilled from the file (applyExistingSystemdDefaults); this is the
 // rest. PATCHES section 37.
 //
 // Kept lines go in as the file spelled them, comments included, after the
-// rendered keys; blank lines are dropped. A token the render writes non-empty
-// also claims its _FILE twin, because serve refuses the two together: a new
-// --proxy-token replaces a hand-set SUBROUTER_PROXY_TOKEN_FILE, as the
-// wholesale rewrite always did, while an empty one leaves the file to supply it.
+// rendered keys; blank lines are dropped.
 func keepSystemdEnvironment(rendered, previous string) (string, []string) {
 	owned := map[string]bool{}
 	for _, line := range strings.Split(rendered, "\n") {
 		key := systemdEnvironmentKey(line)
-		if key == "" {
-			continue
-		}
-		owned[key] = true
-		if _, value, _ := strings.Cut(line, "="); strings.HasSuffix(key, "_TOKEN") &&
-			strings.TrimSpace(parseSystemdEnvironmentValue(strings.TrimSpace(value))) != "" {
-			owned[key+"_FILE"] = true
+		if key != "" {
+			owned[key] = true
 		}
 	}
 	var kept []string
@@ -699,15 +620,9 @@ SUBROUTER_SESSIONS=%s
 SUBROUTER_TRANSCRIPTS=%s
 SUBROUTER_TRANSCRIPT_ARGS=%s
 SUBROUTER_SR_SWITCH_INTERVAL=%s
-SUBROUTER_ADMIN_TOKEN=%s
-SUBROUTER_ACCOUNT_IMPORT_TOKEN=%s
-SUBROUTER_PROXY_TOKEN=%s
 SUBROUTER_EXTRA_ARGS=%s
 `, config.Addr, config.Home, config.SessionsPath, config.TranscriptsDir,
 		quoteSystemdEnvironmentValue(transcriptArgs), config.SRSwitchInterval,
-		quoteSystemdEnvironmentValue(config.AdminToken),
-		quoteSystemdEnvironmentValue(config.AccountImportToken),
-		quoteSystemdEnvironmentValue(config.ProxyToken),
 		quoteSystemdEnvironmentValue(config.ExtraArgs))
 }
 

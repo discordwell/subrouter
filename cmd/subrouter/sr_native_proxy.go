@@ -636,11 +636,7 @@ func nativeProxyServerToken(server srServerConfig, remote bool) (string, error) 
 	if !sameLocalProxyEndpoint(root, localBaseURL()) {
 		return "subrouter", nil
 	}
-	config, err := cloudModeConfig()
-	if err != nil {
-		return "", fmt.Errorf("load local Subrouter client credential: %w", err)
-	}
-	if token := cloudClientProxyToken(config, localBaseURL()); token != "" {
+	if token := clientTokenFor(localBaseURL()); token != "" {
 		return token, nil
 	}
 	return "subrouter", nil
