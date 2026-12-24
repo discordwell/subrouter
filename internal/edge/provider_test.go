@@ -33,6 +33,7 @@ type World struct {
 	// fault says how the try-th sending of a turn fails, if it does.
 	fault func(turn string, try int) Answer
 	burn  float64 // percent of a week that a turn costs
+	plans bool    // a turn costs that of the week of the usual plan, so a small plan more of its own. And answers on a socket come slowly too
 	table bool    // a story has the providers answer as a table says, whatever their books hold. Its tape is the judge of who can serve
 	five  float64 // how much of a week five hours can take, 0.22 as measured for Claude
 	down  bool    // every connection is closed at once
@@ -50,6 +51,9 @@ type World struct {
 	// claiming, when set, hears of each reading of an account and of each claim that has just been carried out or refused, and says
 	// how long the provider's answer takes.
 	claiming func(what string) time.Duration
+	// judgesChoice, when set, says why a chat should not have gone to an account that it was not on before. w.mu is held.
+	judgesChoice func(c *Chat, got *Account, able []string, at time.Time) (promise, what string)
+	startedAt    func(machine int32) time.Time // when the program of a machine started last
 	// lost is whether an answer to a machine may have got lost since then, because its way to the providers was cut. w.mu is held.
 	lost   func(machine int32, since time.Time) bool
 	turns  map[string]int           // of each chat
@@ -165,7 +169,7 @@ func (a *Account) tells(now time.Time, resets bool) {
 		}
 		slices.Sort(said.resets)
 	}
-	for len(a.heard) > 1 && now.Sub(a.heard[1].at) > 10*time.Minute {
+	for len(a.heard) > 1 && now.Sub(a.heard[1].at) > 20*time.Minute {
 		a.heard = a.heard[1:]
 	}
 	a.heard = append(a.heard, said)
@@ -1040,11 +1044,15 @@ func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 			w.calls = append(w.calls, call)
 			return answer
 		}
-		a.Week += w.burn
+		cost := w.burn
+		if w.plans {
+			cost /= a.size()
+		}
+		a.Week += cost
 		a.lasts(now)
-		a.Five += w.burn / w.five
+		a.Five += cost / w.five
 		if strings.Contains(model, "fable") {
-			a.Fable += w.burn / 0.5
+			a.Fable += cost / 0.5
 		}
 	}
 	w.calls = append(w.calls, call)
@@ -1169,7 +1177,11 @@ func (w *World) turn(rw http.ResponseWriter, r *http.Request, a *Account, id str
 		defer z.Close()
 		out, flush = z, func() { z.Flush(); rw.(http.Flusher).Flush() }
 	}
-	for i, e := range events(a, ask.Model, answer) {
+	all := events(a, ask.Model, answer)
+	if w.plans {
+		answer.Drips = 5 * answer.Drips / time.Duration(max(1, len(all)-1)) // Codex says less, and takes as long
+	}
+	for i, e := range all {
 		if answer.Cut && i == 3 {
 			drop(rw)
 			return
@@ -1303,6 +1315,9 @@ func (w *World) socket(rw http.ResponseWriter, r *http.Request) {
 			}
 			if answer.Late && answer.Inside == "" && i == 2 {
 				e = full
+			}
+			if w.plans && i > 0 {
+				time.Sleep(5 * answer.Drips / time.Duration(len(said)-1))
 			}
 			if c.WriteMessage(websocket.TextMessage, []byte(e)) != nil {
 				return

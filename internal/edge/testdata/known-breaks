@@ -104,3 +104,9 @@ step 19 | served-while-anyone-can | codex | usage_limit_reached
 step 16 | shown-as-told | hearsay | the page shows no limit at all
 step 16 | shown-as-told | hearsay | of its week are used by the page
 step 19 | shown-as-told | hearsay | says that the chat lives on
+step 5 | week-spent-to-the-end | crowds | and its usage page has refused since
+step 10 | silent-box | reboots | Its relay has started anew since, and remembers no chat
+step 5 | shown-as-told | crowds | , and its owner keeps a share of it
+step 5 | shown-as-told | crowds | and its usage page has refused since
+step 5 | fable-last | crowds | and none of them surely has room for one more chat
+step 19 | served-while-anyone-can | crowds | usage_limit_reached

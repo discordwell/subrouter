@@ -2,7 +2,7 @@
 
 Each promise holds in any situation that a test makes up. The inside of the program may change, and these may not.
 
-`go test ./internal/edge` runs the whole program against made-up providers, and a turn that breaks a promise fails it with the anchor of the heading here. A scenario is a fixed story in `internal/edge/scenarios_test.go`. A world is made up from a number, in `internal/edge/worlds_test.go`. What today's program still breaks is listed in `internal/edge/testdata/known-breaks`, each with the step of the rebuild that ends it.
+`go test ./internal/edge` runs the whole program against made-up providers, and a turn that breaks a promise fails it with the anchor of the heading here. A scenario is a fixed story in `internal/edge/scenarios_test.go`. A world is made up from a number, in `internal/edge/worlds_test.go` and in `choice_test.go` and `reboots_test.go` beside it. What today's program still breaks is listed in `internal/edge/testdata/known-breaks`, each with the step of the rebuild that ends it.
 
 The promises hold across an update too, forth and back, and while the machines run different versions. `EDGE_OLD=<commit>,<commit>` puts one or two older versions beside this one, for the stories in `internal/edge/updates_test.go` and for worlds with `-old`, in which each replaced machine changes its version. A file that one version writes and the other misreads shows only there.
 
@@ -12,7 +12,7 @@ The net is still wide-meshed, so a quiet run does not show that a change is safe
 
 A chat answered within the hour keeps its account through a restart, a deploy, a closed lid, a network drop, a silent Keychain and a limit for which a reset is claimed, as long as the account can serve it, its owner's share is not reached and the chat stays on its main model.
 
-Held by `place-and-stay`, `a-failing-provider-is-asked-again`, `a-restart-keeps-the-chats`, `a-deploy-under-a-turn`, `a-chat-is-placed-during-a-deploy`, `a-closed-lid`, `the-lid-closes-on-a-box`, `esc-on-a-box`, `a-keychain-that-says-nothing`, `no-reading-after-a-claim`, `a-chat-that-only-the-box-can-serve`, `codex-is-throttled-for-a-moment`, `codex-is-throttled-for-a-moment-on-its-socket`, `a-new-chat-is-put-off`, `a-chat-changes-its-main-model`, `a-chats-account-has-room-again-while-the-laptop-is-quiet` and every world.
+Held by `place-and-stay`, `a-failing-provider-is-asked-again`, `a-restart-keeps-the-chats`, `a-deploy-under-a-turn`, `a-chat-is-placed-during-a-deploy`, `a-closed-lid`, `the-lid-closes-on-a-box`, `esc-on-a-box`, `a-keychain-that-says-nothing`, `no-reading-after-a-claim`, `a-chat-that-only-the-box-can-serve`, `codex-is-throttled-for-a-moment`, `codex-is-throttled-for-a-moment-on-its-socket`, `a-new-chat-is-put-off`, `a-chat-changes-its-main-model`, `a-chats-account-has-room-again-while-the-laptop-is-quiet` and every world. In the worlds `reboots` a chat has long moved to another account when two or three machines start anew together, and what each of them wrote down last is older than what the others know.
 
 ### Own outage moves nothing
 
@@ -106,9 +106,9 @@ Held by `haiku-goes-on` and `haiku-when-every-week-is-spent`.
 
 ### Week spent to the end
 
-An account is used to the last percent of its week, and one that would lose a week is used first, however far off its roll is.
+An account is used to the last percent of its week, and one that would lose a week is used first, however far off its roll is. One that somebody has put first goes before all others, for as long as he said.
 
-Held by every turn of every scenario and world that begins a chat or moves one: it never passes over an account that nobody has used for an hour, whose week is lost sooner and of which more is left. By `nobody-may-look-at-the-limits-for-an-hour`, for a box whose limits only its answers tell.
+Held by every turn of every scenario and world that begins a chat or moves one: it never passes over an account that nobody has used for an hour, whose week is lost sooner and of which more is left. By `nobody-may-look-at-the-limits-for-an-hour`, for a box whose limits only its answers tell. By `somebody-puts-an-account-first` and the worlds `crowds`: many chats begin at once, on accounts of plans of every size, of which some are kept in part, while five hours are nearly used up and refill soon, while a usage page is silent, and while somebody has put an account first. There the account that is lost first has to get them for as long as it surely has room, chats on it or not.
 
 ### Pin served or refused
 
@@ -126,13 +126,13 @@ Held by `an-account-for-pins`, and `the-profile-of-a-bare-claude` for the profil
 
 A burst puts no more chats on an account than it takes while another account has room.
 
-Held by `forty-chats-at-once`, `twenty-chats-while-a-login-is-renewed`, `chats-that-come-together`, `thirty-chats-of-a-box-that-is-gone`, `a-big-plan-takes-more-chats` for plans of other sizes and, for chats that leave a spent account together, `the-chats-of-a-spent-account-go-on-where-there-is-room`.
+Held by `forty-chats-at-once`, `twenty-chats-while-a-login-is-renewed`, `chats-that-come-together`, `thirty-chats-of-a-box-that-is-gone`, `a-big-plan-takes-more-chats` and the worlds `crowds` for plans of other sizes and, for chats that leave a spent account together, `the-chats-of-a-spent-account-go-on-where-there-is-room`.
 
 ### Holdout kept
 
 What you keep back on an account stays back, from chats that run there too, until the last 24 hours of its week.
 
-Held by `a-share-that-is-kept` and `a-share-is-kept-and-fable-runs-low`: the share is one of the week, whatever is left of its Fable.
+Held by `a-share-that-is-kept` and `a-share-is-kept-and-fable-runs-low`: the share is one of the week, whatever is left of its Fable. It is one of that account's own week, whatever its plan, and what is not kept goes to everybody: the worlds `crowds`.
 
 ### No token, no service
 
@@ -152,7 +152,7 @@ Held by every refusal with a time in it, and by `both-windows-are-spent`: an acc
 
 What a daemon says of an account is what its provider said last, by the usage page or with an answer: each limit, when it rolls, and each saved reset with its end. It says so at the second look at the latest, and what it heard earlier never replaces what it heard later. It also says which account answered each chat last, and whether an account takes a new chat, as its books have it.
 
-Held by `what-the-page-says`, `what-the-daemon-says-of-its-chats`, `what-each-account-has-used`, `the-pool-list-names-who-comes-next`, `another-login-under-the-same-name`, `accounts-that-openai-counts-otherwise`, `a-week-that-waits-for-its-first-turn`, `what-lies-on-another-day-than-the-week`, `a-login-is-barred-and-can-be-renewed`, `what-a-daemon-knows-when-it-starts`, `a-new-login-while-the-usage-page-holds-off-the-old-one`, `a-seat-that-costs-money-and-nobody-can-read-it`, `haiku-meets-the-five-hours-on-a-spent-week`, and by each story and world in which somebody reads the page every minute, `saved-resets`, `shared-resets` and `hearsay` among them. What a refusal is worth until the limit rolls, over a restart, an update and on a box, is on the tapes of `what-a-refusal-teaches` and `what-a-refusal-on-a-box-teaches`, and what is left when a file of the daemon is torn on that of `what-the-daemon-wrote-down-is-torn`. What a status line, a launcher and the scripts of a deploy read is on that of `what-other-programs-read`.
+Held by `what-the-page-says`, `what-the-daemon-says-of-its-chats`, `what-each-account-has-used`, `the-pool-list-names-who-comes-next`, `another-login-under-the-same-name`, `accounts-that-openai-counts-otherwise`, `a-week-that-waits-for-its-first-turn`, `what-lies-on-another-day-than-the-week`, `a-login-is-barred-and-can-be-renewed`, `what-a-daemon-knows-when-it-starts`, `a-new-login-while-the-usage-page-holds-off-the-old-one`, `a-seat-that-costs-money-and-nobody-can-read-it`, `haiku-meets-the-five-hours-on-a-spent-week`, and by each story and world in which somebody reads the page every minute, `saved-resets`, `shared-resets` and `hearsay` among them. The list of the pool, which `sr status --why`, `sr plot` and `sr claude first` read, by the worlds `crowds`: whether an account takes chats, how many are on it, who has put it first, and what it spends in an hour. What a refusal is worth until the limit rolls, over a restart, an update and on a box, is on the tapes of `what-a-refusal-teaches` and `what-a-refusal-on-a-box-teaches`, and what is left when a file of the daemon is torn on that of `what-the-daemon-wrote-down-is-torn`. What a status line, a launcher and the scripts of a deploy read is on that of `what-other-programs-read`.
 
 ### Update without a gap
 
