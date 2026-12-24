@@ -491,6 +491,22 @@ func (w *World) machineOf(account string) int32 {
 	return 0
 }
 
+// paused is for how much of this time each account that could serve the chat put off every turn, the one that did included.
+func (w *World) paused(c *Chat, by string, began, now time.Time) time.Duration {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	first := now
+	for _, a := range w.accounts {
+		free := *a
+		free.Pauses = time.Time{}
+		could := a.Name == by || c.pin == "" && a.Codex == strings.HasPrefix(c.model, "gpt") && free.can(c.model, now)
+		if could && a.Pauses.Before(first) {
+			first = a.Pauses
+		}
+	}
+	return max(0, first.Sub(began))
+}
+
 // judged holds one turn against the promises. Everything it uses is what the agent got or what the providers wrote down.
 // It may only watch: see Judge.
 func (w *World) judged(c *Chat, id string, a *Answered, before []string, began time.Time) {
@@ -661,6 +677,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	if c.sockets && c.from != nil {
 		lasted += c.from.lab.stalled(c.from.id, began, now) // a socket can't be sent again, and nobody can ask for its turn
 	}
+	lasted += w.paused(c, a.By, began, now)
 	if still := a.Took - lasted; still > 20*time.Second && !away && failed == 0 && a.Code == 200 && !c.reopened && (c.from == nil || c.from.busyKeychain == 0) {
 		broke(servedWhileAnyoneCan, "it stood still for %v though nothing was wrong", still.Round(time.Second))
 	}

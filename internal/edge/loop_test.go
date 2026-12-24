@@ -3,6 +3,7 @@
 package edge
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -324,62 +325,164 @@ var loop = []Scenario{
 			time.Sleep(2 * time.Second)
 		}
 	}},
+	{"who-waits-for-a-pause-and-who-does-not", virtual, func(s *Stage) {
+		pauses := func(name string, seconds int) {
+			s.set(name, func(a *Account) { a.Pauses = time.Now().Add(time.Duration(seconds) * time.Second) })
+		}
+		took := func(what string, within int, does func()) {
+			began := time.Now()
+			does()
+			s.say("%s. That took less than %d seconds: %v", what, within, time.Since(began) < time.Duration(within)*time.Second)
+		}
+		m := s.lab.machine("m")
+		m.up()
+		m.hold(&Account{Name: "a", Codex: true, Week: 30, WeekRolls: hours(60)}, &Account{Name: "spent", Codex: true, Week: 60, WeekRolls: hours(90)})
+		c := m.chat("c", gpt)
+		c.turn()
+		pauses("a", 20)
+		s.set("spent", func(a *Account) { a.Next = []Answer{{Wall: "7d", Slow: 24 * time.Second}} })
+		took("the pause ends while a slow line still asks the spent account", 35, func() { c.turn() })
+		time.Sleep(time.Minute)
+		waits := func(c *Chat, paused ...string) (served func()) {
+			for _, a := range paused {
+				pauses(a, 55)
+			}
+			done := make(chan bool)
+			go func() { c.persists(); close(done) }()
+			time.Sleep(5 * time.Second)
+			return func() { <-done }
+		}
+		served := waits(c, "a")
+		m.lid(5 * time.Minute)
+		took("a lid was closed for longer than the pause, and is open", 20, served)
+		m.leaves()
+
+		m = s.lab.machine("k", "SUBROUTER_PIN_ONLY_ACCOUNTS=kept")
+		m.up()
+		m.hold(&Account{Name: "kept", Week: 30, WeekRolls: hours(60), PinnedOnly: true}, &Account{Name: "b", Week: 30, WeekRolls: hours(90)})
+		pinned, other := m.chat("pinned", opus), m.chat("other", opus)
+		pinned.pin = "kept"
+		pinned.turn()
+		other.turn()
+		served = waits(other, "b")
+		took("a count of tokens is not held", 5, func() {
+			code, _ := m.call("POST", "/v1/messages/count_tokens", map[string]any{"model": opus, "messages": []any{map[string]any{"role": "user", "content": "hello"}}})
+			s.say("the count: %d", code)
+		})
+		served()
+		served = waits(pinned, "kept")
+		s.set("b", func(a *Account) { a.Week = 100 })
+		took("nor is a chat while only an account pauses that it may not use", 5, func() { other.turn() })
+		served()
+		m.leaves()
+
+		mac, _ := s.macAndBox([]*Account{{Name: "near", Week: 90, WeekRolls: hours(90)}}, []*Account{{Name: "far", Week: 10, WeekRolls: hours(60)}})
+		c = mac.chat("lives-on-the-box", opus)
+		c.turn()
+		pauses("near", 55)
+		pauses("far", 12)
+		took("the box's account pauses for a shorter time than the laptop's", 25, func() { c.turn() })
+		time.Sleep(2 * time.Minute)
+		served = waits(c, "near", "far")
+		took("the laptop's daemon stops and starts while the turn waits", 5, mac.restart)
+		served()
+	}},
 	{"ten-long-chats-and-one-account-that-pauses", virtual, func(s *Stage) {
 		// Seen live on 2026-12-22: OpenAI paused the one open account for 20 to 45 seconds again and again, each turn was refused after
-		// its whole body had been read, and the agents came back at once: 1,069 of 1,703 requests in half an hour. Step 19 is to wait
-		// such a pause out itself, so that nobody sends twice.
-		for n, codex := range []bool{true, false} {
-			m := s.lab.machine(fmt.Sprintf("m%d", n))
+		// its whole body had been read, and the agents came back at once: 1,069 of 1,703 requests in half an hour.
+		for n, p := range []struct {
+			words  string
+			codex  bool
+			pauses []int  // of each account, in seconds
+			where  string // "spent": one account more, with nothing left. "tunnel": the agents come in at a box's public address. "box": the chats live on a box, and their own machine has nothing left. "room": a box has some
+			sends  int    // of the ten turns, at most
+			within int    // seconds, to the last answer
+		}{
+			{"Claude, one account", false, []int{30}, "", 10, 65},
+			{"Claude, two accounts", false, []int{55, 20}, "", 10, 50},
+			{"Claude, and another account is spent for days", false, []int{40}, "spent", 10, 65},
+			{"Claude, through a tunnel", false, []int{30}, "tunnel", 20, 65},
+			{"Claude, and a box has room", false, []int{30}, "room", 10, 15},
+			{"Codex over HTTPS, one account", true, []int{45}, "", 10, 65},
+			{"Codex over HTTPS, and another account is spent for days", true, []int{40}, "spent", 10, 65},
+			{"Codex over HTTPS, on a box", true, []int{45}, "box", 10, 65},
+			{"Codex over HTTPS, and a box has room", true, []int{45}, "room", 10, 15},
+		} {
+			m := s.lab.machine(fmt.Sprintf("m%d", n)).box()
 			m.up()
-			a := &Account{Name: fmt.Sprintf("a%d", n), Codex: codex, Week: 30, WeekRolls: hours(60)}
-			m.hold(a)
-			var chats []*Chat
-			sent, gaveUp := 0, 0
+			machines := []*Machine{m}
+			var all []*Account
+			for i := range p.pauses {
+				all = append(all, &Account{Name: fmt.Sprintf("a%d-%d", n, i), Codex: p.codex, Week: 30, WeekRolls: hours(60)})
+			}
+			if p.where == "spent" {
+				all = append(all, &Account{Name: fmt.Sprintf("a%d-spent", n), Codex: p.codex, Week: 30, WeekRolls: hours(90)})
+			}
+			m.hold(all...)
+			from := m
+			switch p.where {
+			case "tunnel":
+				from = s.lab.tunnelled(fmt.Sprintf("t%d", n), m)
+				time.Sleep(time.Minute) // until the box knows its token
+			case "room":
+				box := s.lab.machine(fmt.Sprintf("b%d", n)).box()
+				box.up()
+				box.hold(&Account{Name: fmt.Sprintf("b%d-0", n), Codex: p.codex, Week: 80, WeekRolls: hours(160)})
+				m.knows(box)
+				machines = append(machines, box)
+			case "box":
+				from = s.lab.machine(fmt.Sprintf("l%d", n))
+				from.up()
+				from.hold(&Account{Name: fmt.Sprintf("l%d-spent", n), Codex: p.codex, Week: 100, WeekRolls: hours(90)})
+				from.knows(m)
+			}
 			var slowest time.Duration
+			sent, served, bodies := 0, 0, 0
 			s.quietly(func() {
+				var turns []func() Answered
 				for i := range 10 {
-					c := m.chat(fmt.Sprintf("m%d-s%d", n, i), map[bool]string{false: opus, true: gpt}[codex])
+					c := from.chat(fmt.Sprintf("m%d-s%d", n, i), map[bool]string{false: opus, true: gpt}[p.codex])
 					c.turn()
 					c.long = 1 << 20
-					chats = append(chats, c)
+					turns = append(turns, func() Answered {
+						a, _ := c.persists()
+						sent += s.turns[c.name] - 1
+						return a
+					})
 				}
-				s.set(a.Name, func(a *Account) { a.Pauses = time.Now().Add(30 * time.Second) })
-				s.mu.Lock()
-				before := 0
-				for _, c := range chats {
-					before += s.turns[c.name]
+				for i, a := range all {
+					s.set(a.Name, func(a *Account) {
+						if i == len(p.pauses) {
+							a.Week = 100
+							return
+						}
+						a.Pauses = time.Now().Add(time.Duration(p.pauses[i]) * time.Second)
+					})
 				}
-				s.mu.Unlock()
+				heard, _ := os.ReadFile(m.log.Name())
 				began := time.Now()
 				var busy sync.WaitGroup
-				for i, c := range chats {
+				for i, turn := range turns {
 					busy.Go(func() {
 						time.Sleep(time.Duration(i) * 50 * time.Millisecond)
-						_, gave := c.persists()
-						if slowest = max(slowest, time.Since(began)); gave {
-							gaveUp++
+						if turn().Code == 200 {
+							served++
 						}
+						slowest = max(slowest, time.Since(began))
 					})
 				}
 				busy.Wait()
-				s.mu.Lock()
-				for _, c := range chats {
-					sent += s.turns[c.name]
-				}
-				s.mu.Unlock()
-				sent -= before
+				log, _ := os.ReadFile(m.log.Name())
+				bodies = bytes.Count(log[len(heard):], []byte("msg=\"proxy request\""))
 			})
-			if sent > 2*len(chats) || gaveUp > 0 {
-				s.judge.broke(outageWaitedOut, "Codex: %v. An account pauses for 30 seconds, and nobody waits that out for the agents: ten turns were sent %d times, and %d agents gave up", codex, sent, gaveUp)
+			good := served == 10 && slowest < time.Duration(p.within)*time.Second && sent <= p.sends && (p.where != "box" || bodies <= 20)
+			if !good {
+				s.judge.broke(outageWaitedOut, "%s: %d of ten turns are served, the last after %v. The agents sent them %d times, and their account's machine got %d", p.words, served, slowest.Round(time.Second), sent, bodies)
 			}
-			over := 0 // broadly, since the exact number changes with every change of the program
-			for _, n := range []int{20, 60, 600} {
-				if sent > n {
-					over = n
-				}
+			s.say("%s. It pauses for %v seconds. Ten chats of a megabyte have one turn each. All are served within %d seconds and sent %d times at most: %v", p.words, p.pauses, p.within, p.sends, good)
+			for _, m := range machines {
+				m.leaves()
 			}
-			s.say("Codex: %v. The only account pauses for 30 seconds. Ten chats of a megabyte have one turn each, and their agents send over %d. The last answer comes within a minute: %v. Agents that give up: %d", codex, over, slowest < time.Minute, gaveUp)
-			m.leaves()
 		}
 	}},
 	{"a-hundred-chats-and-one-account", virtual, func(s *Stage) {

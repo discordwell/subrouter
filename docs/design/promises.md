@@ -28,9 +28,9 @@ Held by every turn of every scenario and world, by `a-box-has-room-again-while-t
 
 ### Outage waited out
 
-A turn waits out an outage of up to 8 minutes. Then the client gets a status that it tries again: never a 401 of a provider or of another machine, and never a wait of over 60 seconds.
+A turn waits out an outage of up to 8 minutes, and a pause of its account of up to a minute that no other account can bridge. Then the client gets a status that it tries again: never a 401 of a provider or of another machine, and never a wait of over 60 seconds.
 
-Held by `an-outage-of-five-minutes`, `packets-vanish-for-five-minutes`, `an-outage-of-an-hour`, `the-provider-is-gone-for-the-laptop-alone`, `forty-chats-begin-while-only-the-box-has-a-way-out`, `more-chats-wait-than-a-daemon-keeps`, `ten-long-chats-and-one-account-that-pauses`, `a-hundred-chats-and-one-account`, `no-login-is-left` and the worlds with faults.
+Held by `an-outage-of-five-minutes`, `packets-vanish-for-five-minutes`, `an-outage-of-an-hour`, `the-provider-is-gone-for-the-laptop-alone`, `forty-chats-begin-while-only-the-box-has-a-way-out`, `more-chats-wait-than-a-daemon-keeps`, `ten-long-chats-and-one-account-that-pauses`, `who-waits-for-a-pause-and-who-does-not`, `a-hundred-chats-and-one-account`, `no-login-is-left` and the worlds with faults.
 
 ### Answer whole
 

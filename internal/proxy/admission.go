@@ -157,6 +157,18 @@ func (s Server) pauseEnds(provider accounts.Provider, model, only string, since 
 	return first
 }
 
+// notePause marks a turn as one to run again when the pause ends, and returns
+// what a client is told that is not held. The wait that a client may be told, a
+// minute at most (PATCHES §78), is the wait we do for it. Only a turn waits: a
+// few hundred counts of tokens would take every place of the hold.
+func (s Server) notePause(r *http.Request, provider accounts.Provider, mark holdMark, until time.Time) (seconds int64) {
+	if poolModelTurnRequest(provider, r) && time.Until(until) <= DefaultClientRetryAfterMax {
+		mark.reason, mark.until = admissionReasonPaused, until
+		noteHoldable(r.Context(), mark)
+	}
+	return s.clientRetryAfter(r, ceilSeconds(time.Until(until)))
+}
+
 type admissionKey struct {
 	provider accounts.Provider
 	account  string

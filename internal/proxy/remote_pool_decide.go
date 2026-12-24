@@ -208,6 +208,9 @@ func (t *remotePoolTurn) recordFailure(peer, account string, out peerForwardOutc
 	}
 	key := remotePoolTargetKey{peer, account}
 	t.failed[key] = reason
+	if out.Pauses { // without an account named it would say the same, or stand at one gate after the other
+		t.failed[remotePoolTargetKey{Peer: peer}] = reason
+	}
 	if out.Unreachable || out.Switch.Reason == "peer_declined" || account == "" {
 		// Unreachable, or its whole pool declined: nothing on it is worth
 		// another attempt this turn.
@@ -1315,7 +1318,7 @@ func (s Server) serveLastResort(w http.ResponseWriter, r *http.Request, agentTyp
 // turn has not found down.
 func (s Server) firstUsablePeer(r *http.Request, turn *remotePoolTurn) *RemotePool {
 	for _, p := range s.peers() {
-		if !turn.peerDown(p.name()) && turn.peerUsable(s, p, r) {
+		if !turn.peerDown(p.name()) && !turn.excluded(p.name(), "") && turn.peerUsable(s, p, r) {
 			return p
 		}
 	}
@@ -1636,6 +1639,9 @@ func (s Server) serveHeldTurn(w http.ResponseWriter, r *http.Request, provider a
 				why = tokenRefusedReason
 			}
 			return s.strandedOnPeer(w, r, provider, poolModel, p, hold, mode, agentType, sessionID, why, turn, true)
+		}
+		if out.Pauses {
+			turn.recordFailure(p.name(), hold.Account, out)
 		}
 		turn.mu.Lock()
 		turn.stayLocal = true

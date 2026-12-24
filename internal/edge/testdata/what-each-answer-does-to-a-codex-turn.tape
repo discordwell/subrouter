@@ -129,7 +129,7 @@ socket, 429, too many requests. Once: 200 hello from b, at once. Asked: a 1, b 1
 HTTP, 429, wait for thirty seconds. Once: 200 hello from b, at once. Asked: a 1, b 1. Then a a
   provider renews a-HTTP-all8
   provider renews b-HTTP-all8
-    From everybody for two minutes: 429 rate_limit_exceeded: Please try again in Ns., at once. Asked: a 1, b 1. Then a a
+    From everybody for two minutes: 200 hello from a or b, after more than 1m. Asked: a over 3, b over 3. Then it stays there
   provider renews a-socket-one8
   provider renews b-socket-one8
 socket, 429, wait for thirty seconds. Once: 200 hello from b, at once. Asked: a 1, b 1. Then b b

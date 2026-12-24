@@ -84,17 +84,17 @@ func (p *OutageSpillPolicy) take() bool {
 	return p.bucket.allow("outage-spill")
 }
 
-// spillUnreachableTurn serves a turn whose local upstream could not be reached
-// from a peer, for this turn only. r is the handler's request; its body went
-// to the failed attempt with proxyRequest, so the peer is sent the client's
-// bytes from proxyRequest.GetBody. It reports whether the client was answered;
-// otherwise nothing was written, and the caller answers as before.
-func (s Server) spillUnreachableTurn(w http.ResponseWriter, r, proxyRequest *http.Request, provider accounts.Provider, poolModel, agentType, sessionID string, mode remotePoolHoldMode, turn *remotePoolTurn, accountID, cause string) bool {
+// spillUnreachableTurn serves a turn whose local upstream could not be reached,
+// or whose account pauses, from a peer, for this turn only. r is the handler's
+// request; its body went to the failed attempt with proxyRequest, so the peer
+// is sent the client's bytes from proxyRequest.GetBody. It reports whether the
+// client was answered; otherwise nothing was written, and the caller answers as
+// before.
+func (s Server) spillUnreachableTurn(w http.ResponseWriter, r, proxyRequest *http.Request, provider accounts.Provider, poolModel, agentType, sessionID string, mode remotePoolHoldMode, turn *remotePoolTurn, accountID, reason string) bool {
 	policy := s.OutageSpill
 	if !policy.enabled() || relayTurnOf(r.Context()) != nil || turnStaysLocal(turn) || !s.peerForwardingAllowed(r) || !restoreSpillBody(r, proxyRequest) {
 		return false
 	}
-	reason := "upstream_unreachable:" + cause
 	fields := []any{"reason", reason, "agent", agentType, "session", sessionID, "account", accountID,
 		"method", r.Method, "path", r.URL.Path, "remote_addr", clientRemoteIP(r)}
 	if !policy.take() {

@@ -1778,6 +1778,9 @@ type peerForwardOutcome struct {
 	// PinNotHeld: the turn carried a client's pin (peerPin), and the peer
 	// answered that it does not hold that account (PATCHES §124).
 	PinNotHeld bool
+	// Pauses: the account rests, or a turn waited too long at its gate
+	// (forwardedGateWait), and the box said for how long, a minute at most.
+	Pauses bool
 }
 
 // clientGone reports an attempt that ended because the client cancelled.
@@ -2091,8 +2094,14 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 				"remote", pool.name(), "agent", agentType, "session", sessionID,
 				"target_account", target, "status", resp.StatusCode, "reason", verdict.Reason)
 		}
+		until := retryAfterExpiry(resp.Header, time.Now())
+		pauses := verdict.Reason == "rate_limited" && !until.IsZero() && time.Until(until) <= DefaultClientRetryAfterMax
+		if pauses {
+			// If nobody else serves the turn, it waits for the box's account.
+			s.notePause(r, providerForRequest(agentType, clientPath), holdMark{agent: agentType, session: sessionID, account: target}, until)
+		}
 		resp.Body.Close()
-		return notServed(peerForwardOutcome{Switch: verdict, Status: resp.StatusCode})
+		return notServed(peerForwardOutcome{Switch: verdict, Status: resp.StatusCode, Pauses: pauses})
 	}
 
 	// The peer names the account it used; keep it so this session can be
