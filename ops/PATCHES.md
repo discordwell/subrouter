@@ -673,7 +673,8 @@ deadline at most. A pipelined second `response.create` would make the 1012 cut t
 SSH operator on the box must drain, resume and read drain-status with no token; the box's deploy script
 forces a draining old process after a wall-clock grace, not 25 health probes, and drains first.
 `serve` serves `<state dir>/drain.sock` (0600; box `/var/lib/subrouter/drain.sock`) with only
-drain, resume and drain-status, and 404 for the rest. On the box run `sudo subrouter drain`. It is
+drain, resume, drain-status and what `subrouter status` reads, and 404 for the rest. On the box run
+`sudo subrouter drain` or `sudo subrouter status`. It is
 least privilege: only root and the service user can open it, and both can already stop or signal
 the daemon and read the admin token. `DrainSocketHandler` is its own mux and never on TCP. Peer
 credentials (`SO_PEERCRED`, `LOCAL_PEERCRED`) are checked, and a uid other than 0 or the daemon's

@@ -11,10 +11,10 @@ import (
 	"time"
 )
 
-// PATCHES §38.1. The drain socket's handler serves drain, resume and
-// drain-status with no credential -- the socket's file mode is the credential
-// -- and 404s everything else, whatever the caller presents: the admin
-// surface, the proxy, and quiesce.
+// PATCHES §38.1. The drain socket's handler serves drain, resume, drain-status
+// and what `subrouter status` reads with no credential -- the socket's file
+// mode is the credential -- and 404s everything else, whatever the caller
+// presents: the rest of the admin surface, the proxy, and quiesce.
 func TestDrainSocketHandlerServesOnlyDrainResumeAndStatus(t *testing.T) {
 	lifecycle := NewLifecycle()
 	var logs bytes.Buffer
@@ -67,13 +67,13 @@ func TestDrainSocketHandlerServesOnlyDrainResumeAndStatus(t *testing.T) {
 	}
 
 	for _, path := range []string{
-		"/_subrouter/quiesce", "/_subrouter/accounts", "/_subrouter/usage-status", "/_subrouter/sessions",
+		"/_subrouter/quiesce", "/_subrouter/accounts", "/_subrouter/sessions", ClaudeResetPath, FirstPath,
 		"/_subrouter/health", "/_subrouter/pool.json", "/_subrouter/account-import", "/_subrouter/reload-accounts",
 		"/_subrouter/drain/", "/v1/messages", "/v1/responses", "/backend-api/codex/responses", "/",
 	} {
 		for _, method := range []string{http.MethodGet, http.MethodPost} {
 			if resp := do(method, path); resp.Code != http.StatusNotFound {
-				t.Fatalf("%s %s over the drain socket = %d, want 404: it serves drain, resume and drain-status only", method, path, resp.Code)
+				t.Fatalf("%s %s over the drain socket = %d, want 404", method, path, resp.Code)
 			}
 		}
 	}

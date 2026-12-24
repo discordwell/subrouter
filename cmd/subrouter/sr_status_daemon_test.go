@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -20,12 +21,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/selectacct"
+	"github.com/discordwell/subrouter/session"
 )
 
 // No test of this package reads the machine's real daemon at 127.0.0.1:31415:
@@ -41,6 +44,9 @@ func init() {
 		return proxy.BudgetReport{Routing: true, Judged: true}, true, nil
 	}
 }
+
+// realFetchBudget and realFetchChat are what init replaced.
+var realFetchBudget, realFetchChat = fetchBudget, fetchChat
 
 func noLocalDaemonUsage(srRunner, context.Context) ([]remoteServerUsageStatus, bool, error) {
 	return []remoteServerUsageStatus{}, true, nil
@@ -359,6 +365,51 @@ func TestStatusWithoutTheDaemonsPageSaysWhatToDo(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A box's daemon listens on its tailnet address alone (bootstrap.sh). Whoever
+// asks on the box itself is shown what it knows all the same, and reads that no
+// daemon runs only when none does.
+func TestStatusOnABoxShowsWhatItsDaemonKnows(t *testing.T) {
+	const chat = "0b1c2d3e-0000-4000-8000-000000000001"
+	runner, out := statusMachine(t)
+	useRealDaemonReads(t)
+	previousEtc, previousHome, previousBudget, previousChat := systemdEtcDir, systemdServiceHome, fetchBudget, fetchChat
+	t.Cleanup(func() {
+		systemdEtcDir, systemdServiceHome, fetchBudget, fetchChat = previousEtc, previousHome, previousBudget, previousChat
+	})
+	systemdEtcDir, systemdServiceHome, fetchBudget, fetchChat = t.TempDir(), claudeSocketTestDir(t), realFetchBudget, realFetchChat
+	t.Setenv("SUBROUTER_STATE_DIR", "")
+	t.Setenv("SUBROUTER_LOCAL_BASE_URL", "")
+	runner.client = &http.Client{Transport: &http.Transport{DialContext: func(_ context.Context, network, _ string) (net.Conn, error) {
+		return nil, &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}
+	}}}
+	sessions, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sessions.Put("claude", chat, "work", ""); err != nil {
+		t.Fatal(err)
+	}
+	daemon := proxy.Server{Lifecycle: proxy.NewLifecycle(), Sessions: sessions,
+		Accounts: []accounts.Account{{ID: "work", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}}}
+	socket := serveDrainSocket(filepath.Join(systemdServiceHome, drainSocketName), daemon.DrainSocketHandler(nil), slog.New(slog.DiscardHandler))
+	if socket == nil {
+		t.Fatal("the box's daemon serves no socket")
+	}
+	for _, question := range []struct {
+		args  []string
+		names string
+	}{{[]string{"status"}, "work"}, {[]string{"status", "--json"}, `"work"`}, {[]string{"status", "work"}, "work"}, {[]string{"status", chat}, "on work"}, {[]string{"status", "--why"}, ""}} {
+		out.Reset()
+		if err := runner.run(t.Context(), question.args); err != nil || !strings.Contains(out.String(), question.names) {
+			t.Errorf("sr %s on a box: %v\n%s", strings.Join(question.args, " "), err, out)
+		}
+	}
+	socket.close()
+	if err := runner.run(t.Context(), []string{"status"}); err == nil || !strings.Contains(err.Error(), "no daemon is running") {
+		t.Errorf("sr status on a box whose daemon is down: %v", err)
 	}
 }
 
