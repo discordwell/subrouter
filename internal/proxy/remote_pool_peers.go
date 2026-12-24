@@ -353,8 +353,7 @@ func RemotePeerNameValid(name string) bool {
 // RemotePeersFile is the peers file: SUBROUTER_REMOTE_POOLS_FILE, or the
 // state folder's peers.json that `subrouter peer` writes (PATCHES §121).
 // A new field here makes every build already deployed refuse the whole file
-// and arm no peer, so per-peer settings an older build can do without live
-// in a file of their own beside it (PeerWakeFile).
+// and arm no peer.
 type RemotePeersFile struct {
 	Peers []RemotePeerEntry `json:"peers"`
 }

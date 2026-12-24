@@ -1952,9 +1952,9 @@ func serve(args []string) error {
 		RemotePool: singlePeer,
 		// SUBROUTER_REMOTE_POOLS_FILE lists several peers (PATCHES §31, D0), and
 		// unset, peers.json in the state dir (§121); while the file exists the
-		// single-peer variables above are ignored. serve re-reads it, and the
-		// wake file beside it, while it serves (§125). The first peer keeps
-		// peer-holds.json, every other one peer-holds-<name>.json.
+		// single-peer variables above are ignored. serve re-reads it while it
+		// serves (§125). The first peer keeps peer-holds.json, every other one
+		// peer-holds-<name>.json.
 		PeerSet:                        remotePeerSet(os.Stderr, filepath.Dir(*sessionPath), activeGenerationCtx, peerHoldsPath, singlePeer),
 		LocalProxyToken:                localProxyToken,
 		PublicRateLimit:                proxy.RateLimitMode(strings.TrimSpace(*publicRateLimit)),
@@ -3272,7 +3272,7 @@ Usage:
   %[1]s server login <name> [--device-auth]
   %[1]s server sync <name> [--device-auth] [--yes]
 
-  %[1]s peer add <name> --url <url> --token-file <path|-> [--fingerprint <sha256>] [--wake-command <cmd>]
+  %[1]s peer add <name> --url <url> --token-file <path|-> [--fingerprint <sha256>]
                            Spend another daemon's pool from this one; the running daemon picks it up
   %[1]s peer remove <name>
   %[1]s peer list

@@ -586,12 +586,12 @@ The laptop finds its peers in its peers file. A peer link reads the box's `usage
    ```
 
    This writes `~/.subrouter/peers.json`, mode 0600. If the daemon's environment names `SUBROUTER_REMOTE_POOLS_FILE`, it writes that file instead. `sr peer list` shows the peers without their tokens, and `sr peer remove box` takes one out.
-3. Nothing to restart: the running daemon reads the peers file and the wake file again within a second of a change, keeps the peers it already had, and logs `peers file reloaded` with the peers added and removed (§125). To dial the box over Tailscale first, add `SUBROUTER_PEER_TAILNET=box=100.64.x.x` to the daemon's environment (§68), which does need a restart. See [Change the daemon's environment](#change-the-daemons-environment).
+3. Nothing to restart: the running daemon reads the peers file again within a second of a change, keeps the peers it already had, and logs `peers file reloaded` with the peers added and removed (§125). To dial the box over Tailscale first, add `SUBROUTER_PEER_TAILNET=box=100.64.x.x` to the daemon's environment (§68), which does need a restart. See [Change the daemon's environment](#change-the-daemons-environment).
 4. Check the link. `srq pool --remote` prints the box's accounts, and `GET /_subrouter/peers/usage-status` shows `reachable` and `as_of` for each peer.
 
-A box that stops itself when idle can be given a wake command: `--wake-command '<absolute path> <args>'` on `sr peer add`. When the box does not answer, the daemon runs the command, with no shell, at most once at a time and not again within a minute of the last run's end, for up to 5 minutes. Turns that found the box stopped are held, and retried as soon as the command exits 0 or the box answers a health check (§126). Any peer that has been quiet for 10 seconds must answer `/_subrouter/health` before a turn goes to it. A peer without a wake command that takes the check and does not answer it is skipped for 30 seconds, and no turn is held for it (§132). The command lives in `peers-wake.json` beside the peers file, which older builds do not read. The log shows `peer wake started` and `peer wake ended` with the exit and the duration (§122).
+Any peer that has been quiet for 10 seconds must answer `/_subrouter/health` before a turn goes to it. One that takes the check and does not answer it, as a box that stops itself when idle, is skipped for 30 seconds, and no turn is held for it (§132).
 
-A client pinned to an account (`X-Subrouter-Account`) that this daemon does not have is sent to the peers, each in turn, until one holds it. A pin to a local account never leaves the laptop. When the peer that holds it is stopped, the pinned turn is held and woken like any other (§124).
+A client pinned to an account (`X-Subrouter-Account`) that this daemon does not have is sent to the peers, each in turn, until one holds it. A pin to a local account never leaves the laptop. When the peer that holds it refuses the connection, the pinned turn is held until it is back (§124).
 
 The settings:
 

@@ -149,8 +149,8 @@ type HoldPolicy struct {
 	// restart starts it over.
 	waiting map[string]session.Waiting
 
-	// peerBack is closed, and replaced, when a peer answers again: its wake
-	// command exited 0, or it answered a health check (PATCHES §126).
+	// peerBack is closed, and replaced, when a peer answers a health check
+	// again (PATCHES §126).
 	// peerAnswers counts each peer's answers, so a hold waiting for some peers
 	// retries then rather than at its next backoff, and a hold waiting for
 	// others does not (PATCHES §133).

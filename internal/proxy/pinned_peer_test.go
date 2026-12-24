@@ -231,15 +231,14 @@ func TestAPinReadsAnOlderPeerAndTakesAnyOtherAnswerAsTheAnswer(t *testing.T) {
 	})
 }
 
-// The live proof's shape: the peer that holds the pinned account is stopped
-// behind an edge that never answers. The pinned turn is held, the wake
-// command runs once, and the turn is served on that account once the peer
-// answers, sent to it once.
-func TestAPinnedTurnWaitsForAStoppedPeerAndIsServedOnceItIsWoken(t *testing.T) {
+// The peer that holds the pinned account refuses connections. The pinned turn
+// is held, and it is served on that account once the peer answers, sent to it
+// once.
+func TestAPinnedTurnWaitsForAStoppedPeerAndIsServedOnceItIsBack(t *testing.T) {
 	peerB := newPinPeer(t, "acct-b")
-	w := newWakeBoxServing(t, blackholing, peerB.recording(peerB.proxy(t)))
+	w := newWakeBoxServing(t, refusing, peerB.recording(peerB.proxy(t)))
 	w.pool.Token = holdTestProxyToken
-	w.arm(t, w.script(t, "sleep 1\ntouch "+w.flag))
+	time.AfterFunc(time.Second, func() { w.start(t); bringBack(&atomic.Bool{}, []*RemotePool{w.pool}) })
 	var local atomic.Int64
 	rig := newHoldRig(t, holdRigOptions{hold: holdTestPolicy(20 * time.Second), upstream: localAnswering(&local),
 		accounts: []accounts.Account{{ID: "local-1", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-local-1"}},
@@ -259,17 +258,9 @@ func TestAPinnedTurnWaitsForAStoppedPeerAndIsServedOnceItIsWoken(t *testing.T) {
 	if rig.countLog("proxy hold started") != 1 || !strings.Contains(logs, "reason=peers_unreachable:account_not_found") {
 		t.Fatalf("want one hold naming the pinned account's peers; logs:\n%s", logs)
 	}
-	if w.runs() != 1 || !strings.Contains(logs, `msg="peer wake ended" remote=box exit=0`) {
-		t.Fatalf("the wake command ran %d times, want once with exit 0; logs:\n%s", w.runs(), logs)
-	}
 	turns := peerB.turns()
 	if len(turns) != 1 || turns[0].Get("X-Subrouter-Account") != "acct-b" || peerB.upstream.Load() != 1 {
 		t.Fatalf("the peer saw %d turns and served %d; want the pinned turn once", len(turns), peerB.upstream.Load())
-	}
-	for _, line := range w.silentLines() {
-		if strings.HasPrefix(line, http.MethodPost) {
-			t.Fatalf("the pinned turn was sent to the stopped edge: %q", line)
-		}
 	}
 	if local.Load() != 0 {
 		t.Fatal("the pinned turn reached this daemon's upstream")
@@ -303,16 +294,16 @@ func TestAPinThatMayNotTravelIsNotForwarded(t *testing.T) {
 }
 
 // PATCHES §127: two stopped peers, each listing its own account at its last
-// usage read. A pin to the second one's account wakes it alone and is served
-// there; the first, which never listed it, is sent nothing and not woken.
-func TestAPinWakesOnlyThePeerThatListedTheAccount(t *testing.T) {
+// usage read. A pin to the second one's account waits for it alone and is served
+// there; the first, which never listed it, is never dialed.
+func TestAPinAsksOnlyThePeerThatListedTheAccount(t *testing.T) {
 	peerA, peerB := newPinPeer(t, "acct-a"), newPinPeer(t, "acct-b")
-	boxA := newWakeBoxServing(t, blackholing, peerA.recording(peerA.proxy(t)))
-	boxB := newWakeBoxServing(t, blackholing, peerB.recording(peerB.proxy(t)))
+	boxA := newWakeBoxServing(t, refusing, peerA.recording(peerA.proxy(t)))
+	boxB := newWakeBoxServing(t, refusing, peerB.recording(peerB.proxy(t)))
 	for _, w := range []*wakeBox{boxA, boxB} {
 		w.pool.Token = holdTestProxyToken
-		w.arm(t, w.script(t, "sleep 1\ntouch "+w.flag))
 	}
+	time.AfterFunc(time.Second, func() { boxB.start(t); bringBack(&atomic.Bool{}, []*RemotePool{boxB.pool}) })
 	boxA.pool.WithName("router")
 	boxB.pool.WithName("mirror")
 	boxA.pool.admin.store(remotePoolUsagePath, []byte(`[{"id":"acct-a","provider":"claude"}]`), nil)
@@ -330,12 +321,9 @@ func TestAPinWakesOnlyThePeerThatListedTheAccount(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "msg_acct-b") || resp.Header.Get(subrouterPeerHeader) != "mirror" {
 		t.Fatalf("got %d %q from %q; logs:\n%s", resp.StatusCode, body, resp.Header.Get(subrouterPeerHeader), rig.logs.String())
 	}
-	if boxB.runs() != 1 {
-		t.Fatalf("mirror's wake command ran %d times, want once", boxB.runs())
-	}
-	if boxA.runs() != 0 || len(boxA.silentLines()) != 0 || boxA.health.Load() != 0 || len(peerA.turns()) != 0 {
-		t.Fatalf("router, which never listed acct-b, was woken %d times, sent %v, checked %d times and asked %d times; want nothing",
-			boxA.runs(), boxA.silentLines(), boxA.health.Load(), len(peerA.turns()))
+	if boxA.refused.Load() != 0 || len(peerA.turns()) != 0 {
+		t.Fatalf("router, which never listed acct-b, was dialed %d times and asked %d times; want nothing",
+			boxA.refused.Load(), len(peerA.turns()))
 	}
 }
 

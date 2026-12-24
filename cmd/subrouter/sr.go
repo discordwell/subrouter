@@ -200,7 +200,7 @@ Running agents:
   sr server login <name> [--device-auth]
   sr server sync <name> [--device-auth] [--yes]
 
-  sr peer add <name> --url <url> --token-file <path|-> [--fingerprint <sha256>] [--wake-command <cmd>]
+  sr peer add <name> --url <url> --token-file <path|-> [--fingerprint <sha256>]
                         Spend another daemon's pool from this one; the running daemon picks it up
   sr peer remove <name>
   sr peer list

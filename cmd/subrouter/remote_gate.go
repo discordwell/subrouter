@@ -263,9 +263,8 @@ func daemonPeersFileIn(stateDir string) string {
 // remotePeerSet is the peer set serve keeps from its peers file (PATCHES §31,
 // D0), re-read while it serves (PATCHES §125): SUBROUTER_REMOTE_POOLS_FILE
 // when set, else peers.json in stateDir, watched even before it exists so the
-// first `sr peer add` arms a peer on the running daemon. Each peer named in
-// the wake file beside it gets its wake command (PATCHES §122). nil when this
-// machine holds no key.
+// first `sr peer add` arms a peer on the running daemon. nil when this machine
+// holds no key.
 //
 // Behind the same remote.key gate as the single peer: a file on disk must not
 // arm what an environment variable cannot. While the file exists it IS the

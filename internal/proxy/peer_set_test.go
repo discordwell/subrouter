@@ -15,7 +15,7 @@ import (
 	"github.com/discordwell/subrouter/session"
 )
 
-// PATCHES §125: serve re-reads its peers file and the wake file beside it
+// PATCHES §125: serve re-reads its peers file
 // while it serves, so a peer is added or removed without a restart.
 
 func slogTo(w io.Writer) *slog.Logger {
@@ -188,7 +188,7 @@ func TestARunningDaemonPicksUpAddedAndRemovedPeers(t *testing.T) {
 
 	logs := f.logs.String()
 	for _, line := range []string{
-		`msg="peers file reloaded" path=` + f.path + ` file=present peers=1 added=a removed="" changed="" wake_changed=""`,
+		`msg="peers file reloaded" path=` + f.path + ` file=present peers=1 added=a removed="" changed=""`,
 		`msg="peers file reloaded" path=` + f.path + ` file=present peers=2 added=b removed="" changed=""`,
 		`msg="peers file reloaded" path=` + f.path + ` file=present peers=1 added="" removed=a changed=""`,
 		`the last good peers stay`,
@@ -223,46 +223,6 @@ func TestABadPeersFileAtTheStartArmsNoPeerUntilItIsFixed(t *testing.T) {
 	f.write("a=http://a.example:31416")
 	if got := f.names(); got != "a" {
 		t.Fatalf("after the file was fixed the set is %s", got)
-	}
-}
-
-// The wake file reloads with the peers file: an unchanged command keeps its
-// runs' state, a changed one replaces it, and one taken out leaves the peer
-// with none. A wake file that does not parse keeps the commands there were.
-func TestTheWakeFileReloadsAndAnUnchangedCommandKeepsItsState(t *testing.T) {
-	f := newPeerFileFixture(t, false)
-	wake := func(argv string) {
-		f.writeRaw("peers-wake.json", `{"version":1,"peers":[{"name":"a","command":[`+argv+`]}]}`)
-	}
-	f.write("a=http://a.example:31416")
-	wake(`"/bin/echo","up"`)
-	if f.peer("a").wake.Load() == nil {
-		t.Fatal("the wake file armed no command")
-	}
-	first := f.peer("a").wake.Load()
-	first.mu.Lock()
-	first.endedAt = time.Now()
-	first.mu.Unlock()
-
-	f.write("a=http://a.example:31416", "b=http://b.example:31416")
-	if got := f.peer("a").wake.Load(); got != first {
-		t.Fatal("re-reading the peers file replaced an unchanged wake command and its state")
-	}
-	wake(`"/bin/echo","up","now"`)
-	if got := f.peer("a").wake.Load(); got == first || got == nil || got.argv[2] != "now" {
-		t.Fatalf("a changed wake command was not armed: %+v", got)
-	}
-	f.writeRaw("peers-wake.json", `{"version":1,"peers":[{"name":"a","command":["relative"]}]}`)
-	if got := f.peer("a").wake.Load(); got == nil || got.argv[2] != "now" {
-		t.Fatal("a wake file that does not parse took away the command there was")
-	}
-	f.writeRaw("peers-wake.json", `{"version":1,"peers":[]}`)
-	if got := f.peer("a").wake.Load(); got != nil {
-		t.Fatal("a command taken out of the wake file is still armed")
-	}
-	logs := f.logs.String()
-	if !strings.Contains(logs, `wake_changed=a`) || !strings.Contains(logs, "no peer has a wake command") {
-		t.Fatalf("the reloads did not say the wake command changed, or why one did not load:\n%s", logs)
 	}
 }
 
