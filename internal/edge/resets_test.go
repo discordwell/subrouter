@@ -411,6 +411,23 @@ var resets = []Scenario{
 			{words: "Codex, and half the week is left", commands: "a; a --yes", hold: &Account{Week: 50, Codex: true}},
 		})
 	}},
+	{"he-uses-a-reset-while-only-the-answers-tell-his-limits", virtual, func(s *Stage) {
+		// Nobody may read the usage page any more, and a chat goes on. Its answers say that more of Fable is used than the page did.
+		s.World.byHand = true
+		m := s.lab.machine("m", "SUBROUTER_AUTO_RESET=")
+		m.up()
+		a := &Account{Name: "a", Week: 60, Fable: 40, WeekRolls: hours(100), Resets: []*Reset{reset("week_reset", 60)}}
+		m.hold(a)
+		s.set("a", func(a *Account) { a.NoUsage, a.Fable = true, 90 })
+		m.chat("s", fable).turn()
+		time.Sleep(40 * time.Second)
+		m.page() // a look gets the figures that the one before it asked for
+		time.Sleep(20 * time.Second)
+		said, err := m.tries("claude", "reset", "a", "--yes")
+		if s.say("$ sr claude reset a --yes\n    %s\nused %s", strings.ReplaceAll(said, "\n", "\n    "), a.used()); a.used() != "1" {
+			s.judge.broke(resetOnceNeverLapses, "he asked for a reset by the figures that the program showed him, and got none: %s, %v", said, err)
+		}
+	}},
 	{"a-chat-from-elsewhere-meets-the-limit-of-an-account-with-a-reset", virtual, func(s *Stage) {
 		// The account lives on a box, and its chat comes from a laptop, from a rented machine or through a tunnel.
 		for n, from := range []string{"the box itself", "a laptop", "a rented machine", "a tunnel"} {
