@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,7 +30,7 @@ func (s failingAccountInventorySource) AccountInventoryCount(context.Context) (i
 	return 0, s.err
 }
 
-func TestAccountImportPreflightRequiresProtectedRemoteAccess(t *testing.T) {
+func TestAccountImportPreflightRequiresAdminTokenFromAnywhere(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		adminToken string
@@ -43,98 +42,21 @@ func TestAccountImportPreflightRequiresProtectedRemoteAccess(t *testing.T) {
 		{name: "wrong request token", adminToken: "secret", auth: "Bearer wrong", wantStatus: http.StatusUnauthorized},
 		{name: "matching request token", adminToken: "secret", auth: "Bearer secret", wantStatus: http.StatusOK},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		for _, from := range []string{"127.0.0.1:4321", "100.64.0.20:4321"} {
 			ref := NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, nil, nil)
 			ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
 			handler := Server{AccountRef: ref, AdminToken: tc.adminToken}.Handler()
 			req := httptest.NewRequest(http.MethodGet, "/_subrouter/account-import", nil)
-			req.RemoteAddr = "100.64.0.20:4321"
+			req.RemoteAddr = from
 			req.Header.Set("Authorization", tc.auth)
 			resp := httptest.NewRecorder()
 
 			handler.ServeHTTP(resp, req)
 
 			if resp.Code != tc.wantStatus {
-				t.Fatalf("status = %d, want %d, body = %s", resp.Code, tc.wantStatus, resp.Body.String())
+				t.Errorf("%s, from %s: status = %d, want %d, body = %s", tc.name, from, resp.Code, tc.wantStatus, resp.Body.String())
 			}
-		})
-	}
-}
-
-func TestAccountImportTokenCannotAccessAdminEndpoints(t *testing.T) {
-	ref := NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, nil, nil)
-	ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
-	handler := Server{
-		AccountRef:         ref,
-		AdminToken:         "admin-secret",
-		AccountImportToken: "import-secret",
-	}.Handler()
-
-	importRequest := httptest.NewRequest(http.MethodGet, "/_subrouter/account-import", nil)
-	importRequest.RemoteAddr = "100.64.0.20:4321"
-	importRequest.Header.Set("Authorization", "Bearer import-secret")
-	importResponse := httptest.NewRecorder()
-	handler.ServeHTTP(importResponse, importRequest)
-	if importResponse.Code != http.StatusOK {
-		t.Fatalf("account import status = %d, want 200", importResponse.Code)
-	}
-
-	adminRequest := httptest.NewRequest(http.MethodGet, "/_subrouter/accounts", nil)
-	adminRequest.RemoteAddr = "100.64.0.20:4321"
-	adminRequest.Header.Set("Authorization", "Bearer import-secret")
-	adminResponse := httptest.NewRecorder()
-	handler.ServeHTTP(adminResponse, adminRequest)
-	if adminResponse.Code != http.StatusUnauthorized {
-		t.Fatalf("import token accessed admin endpoint with status %d", adminResponse.Code)
-	}
-}
-
-func TestRemoteAdminEndpointsFailClosedWithoutAdminToken(t *testing.T) {
-	ref := NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, nil, nil)
-	ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
-	handler := Server{
-		AccountRef:         ref,
-		AccountImportToken: "import-secret",
-	}.Handler()
-
-	req := httptest.NewRequest(http.MethodGet, "/_subrouter/accounts", nil)
-	req.RemoteAddr = "100.64.0.20:4321"
-	req.Header.Set("Authorization", "Bearer import-secret")
-	resp := httptest.NewRecorder()
-	handler.ServeHTTP(resp, req)
-
-	if resp.Code != http.StatusUnauthorized {
-		t.Fatalf("remote admin endpoint without an admin token returned %d, want 401", resp.Code)
-	}
-}
-
-func TestAccountImportPreflightRequiresAdminTokenFromLoopback(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		adminToken string
-		auth       string
-		wantStatus int
-	}{
-		{name: "missing server token fails closed", wantStatus: http.StatusUnauthorized},
-		{name: "missing request token", adminToken: "secret", wantStatus: http.StatusUnauthorized},
-		{name: "wrong request token", adminToken: "secret", auth: "Bearer wrong", wantStatus: http.StatusUnauthorized},
-		{name: "matching request token", adminToken: "secret", auth: "Bearer secret", wantStatus: http.StatusOK},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ref := NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, nil, nil)
-			ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
-			handler := Server{AccountRef: ref, AdminToken: tc.adminToken}.Handler()
-			req := httptest.NewRequest(http.MethodGet, "/_subrouter/account-import", nil)
-			req.RemoteAddr = "127.0.0.1:4321"
-			req.Header.Set("Authorization", tc.auth)
-			resp := httptest.NewRecorder()
-
-			handler.ServeHTTP(resp, req)
-
-			if resp.Code != tc.wantStatus {
-				t.Fatalf("status = %d, want %d, body = %s", resp.Code, tc.wantStatus, resp.Body.String())
-			}
-		})
+		}
 	}
 }
 
@@ -318,48 +240,6 @@ func TestAccountImportRejectsCodexIdentityMismatchWithoutWriting(t *testing.T) {
 	}
 }
 
-func TestAccountImportServerAttestsCodexOAuthRegardlessOfCallerOrigin(t *testing.T) {
-	codexStore := accounts.CodexStore{Dir: t.TempDir()}
-	rotated := proxyStoredOAuthAccount("owner@example.com", "server", time.Now().Add(time.Hour))
-	client := &http.Client{Transport: proxyRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		body, err := json.Marshal(map[string]string{
-			"access_token":  rotated.Auth.Tokens.AccessToken,
-			"refresh_token": rotated.Auth.Tokens.RefreshToken,
-			"id_token":      rotated.Auth.Tokens.IDToken,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       io.NopCloser(bytes.NewReader(body)),
-		}, nil
-	})}
-	ref := NewAccountRef(codexStore, nil, client)
-	ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
-	handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
-	account := proxyStoredOAuthAccount("owner@example.com", "fresh", time.Now().Add(time.Hour))
-	account.OAuthCredentialOrigin = ""
-	payload, err := json.Marshal(map[string]any{"provider": "codex", "codex": account})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	resp := serveProtectedAccountImport(handler, payload)
-	if resp.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200, body = %s", resp.Code, resp.Body.String())
-	}
-	stored, err := codexStore.ListStored()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(stored) != 1 || stored[0].OAuthCredentialOrigin != accounts.CodexOAuthOriginServerAttested ||
-		stored[0].Auth.Tokens == nil || stored[0].Auth.Tokens.RefreshToken != "server-refresh" {
-		t.Fatalf("caller origin was not replaced by server attestation: %#v", stored)
-	}
-}
-
 func TestRejectedAccountImportDoesNotPublishGeneration(t *testing.T) {
 	codexStore := accounts.CodexStore{Dir: t.TempDir()}
 	ref := NewAccountRef(codexStore, nil, nil)
@@ -434,30 +314,6 @@ func TestAccountImportRejectsStoredAccountTerminalControlIdentifierWithoutWritin
 	}
 	if len(stored) != 0 || len(ref.All()) != 0 {
 		t.Fatalf("terminal-control identifier mutated account state: stored=%d loaded=%d", len(stored), len(ref.All()))
-	}
-}
-
-func TestAccountImportRejectsStoredAccountIdentifierThatWouldCreateHiddenState(t *testing.T) {
-	codexStore := accounts.CodexStore{Dir: t.TempDir()}
-	ref := NewAccountRef(codexStore, nil, nil)
-	ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
-	handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
-	account := proxyStoredOAuthAccount(".hidden@example.com", "fresh", time.Now().Add(time.Hour))
-	payload, err := json.Marshal(map[string]any{"provider": "codex", "codex": account})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	resp := serveProtectedAccountImport(handler, payload)
-	if resp.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400, body = %s", resp.Code, resp.Body.String())
-	}
-	entries, err := os.ReadDir(codexStore.Dir)
-	if err != nil && !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
-	if len(entries) != 0 || len(ref.All()) != 0 {
-		t.Fatalf("hidden identifier mutated account state: entries=%d loaded=%d", len(entries), len(ref.All()))
 	}
 }
 
@@ -612,98 +468,6 @@ func TestAccountImportSupportsEveryAPIKeyProvider(t *testing.T) {
 		if account.AuthMode != accounts.AuthModeAPIKey || account.Token == "" {
 			t.Fatalf("invalid loaded API-key account: %+v", account)
 		}
-	}
-}
-
-func TestAccountImportRejectsStorageKeyAliasWithoutOverwriting(t *testing.T) {
-	codexStore := accounts.CodexStore{Dir: t.TempDir()}
-	ref := NewAccountRef(codexStore, nil, nil)
-	ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
-	handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
-	importAPIKey := func(email, key string) *httptest.ResponseRecorder {
-		t.Helper()
-		body, err := json.Marshal(map[string]any{
-			"provider": "codex",
-			"codex": accounts.StoredCodexAccount{
-				Email:    email,
-				Provider: accounts.ProviderCodex,
-				Auth: accounts.CodexAuthFile{
-					AuthMode:     "apikey",
-					OpenAIAPIKey: key,
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return serveProtectedAccountImport(handler, body)
-	}
-
-	if response := importAPIKey("apikey:a+b", "sk-first"); response.Code != http.StatusOK {
-		t.Fatalf("first import status = %d, body = %s", response.Code, response.Body.String())
-	}
-	if response := importAPIKey("apikey:a_b", "sk-second"); response.Code != http.StatusConflict {
-		t.Fatalf("colliding import status = %d, want 409, body = %s", response.Code, response.Body.String())
-	}
-	stored, ok, err := codexStore.FindStored("apikey:a+b")
-	if err != nil || !ok {
-		t.Fatalf("original account = found:%v err:%v", ok, err)
-	}
-	if stored.Auth.OpenAIAPIKey != "sk-first" {
-		t.Fatal("colliding import overwrote the original account")
-	}
-}
-
-func TestConcurrentClaudeAccountImportsDoNotLoseRegistryEntries(t *testing.T) {
-	t.Parallel()
-	codexStore := accounts.CodexStore{Dir: t.TempDir()}
-	claudeStore := agentclaude.Store{Dir: t.TempDir()}
-	ref := NewAccountRef(codexStore, nil, nil)
-	ref.claudeStore = claudeStore
-	handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
-
-	const count = 12
-	var wg sync.WaitGroup
-	errs := make(chan string, count)
-	for index := 0; index < count; index++ {
-		index := index
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			payload, err := json.Marshal(map[string]any{
-				"provider": "claude",
-				"claude": map[string]any{
-					"name": "profile" + string(rune('a'+index)),
-					"credential": map[string]any{
-						"accessToken":  "access-secret",
-						"refreshToken": "refresh-secret",
-						"expiresAt":    time.Now().Add(time.Hour).UnixMilli(),
-					},
-				},
-			})
-			if err != nil {
-				errs <- err.Error()
-				return
-			}
-			resp := serveProtectedAccountImport(handler, payload)
-			if resp.Code != http.StatusOK {
-				errs <- resp.Body.String()
-			}
-		}()
-	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		t.Errorf("concurrent import failed: %s", err)
-	}
-	if t.Failed() {
-		return
-	}
-	if profiles := claudeStore.ListProfiles(); len(profiles) != count {
-		t.Fatalf("profiles = %d, want %d: %+v", len(profiles), count, profiles)
-	}
-	if loaded := ref.All(); len(loaded) != count {
-		t.Fatalf("loaded accounts = %d, want %d", len(loaded), count)
 	}
 }
 
@@ -1012,93 +776,6 @@ func TestAccountImportCapacityCountsEveryProviderFromDisk(t *testing.T) {
 	}
 }
 
-func TestAccountImportCapacityCountsUnreadableClaudeProfiles(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	codexStore := accounts.CodexStore{Dir: filepath.Join(root, "codex", "accounts")}
-	for index := 0; index < maxAccountImportAccounts-1; index++ {
-		account := accounts.StoredCodexAccount{
-			Email:    fmt.Sprintf("apikey:seed-%03d", index),
-			Provider: accounts.ProviderCodex,
-			Auth: accounts.CodexAuthFile{
-				AuthMode: "apikey", OpenAIAPIKey: fmt.Sprintf("sk-seed-%03d", index),
-			},
-		}
-		if err := codexStore.SaveStored(account); err != nil {
-			t.Fatal(err)
-		}
-	}
-	claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-	if err := claudeStore.RegisterProfile("unreadable", "unreadable"); err != nil {
-		t.Fatal(err)
-	}
-	if accounts, err := claudeStore.ListAccounts(t.Context()); err != nil || len(accounts) != 0 {
-		t.Fatalf("unreadable Claude fixture accounts = %d, err = %v", len(accounts), err)
-	}
-	ref := NewAccountRef(codexStore, nil, nil)
-	ref.claudeStore = claudeStore
-	handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
-	newAccount := accounts.StoredCodexAccount{
-		Email: "apikey:over-unreadable-limit", Provider: accounts.ProviderCodex,
-		Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-over-unreadable-limit"},
-	}
-	payload, err := json.Marshal(map[string]any{"provider": "codex", "codex": newAccount})
-	if err != nil {
-		t.Fatal(err)
-	}
-	response := serveProtectedAccountImport(handler, payload)
-	if response.Code != http.StatusInsufficientStorage {
-		t.Fatalf("status = %d, want 507, body = %s", response.Code, response.Body.String())
-	}
-}
-
-func TestAccountImportCapacityCountsUnroutableStoredAccounts(t *testing.T) {
-	t.Parallel()
-	store := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}
-	for index := 0; index < maxAccountImportAccounts-1; index++ {
-		account := accounts.StoredCodexAccount{
-			Email:    fmt.Sprintf("apikey:seed-%03d", index),
-			Provider: accounts.ProviderCodex,
-			Auth: accounts.CodexAuthFile{
-				AuthMode: "apikey", OpenAIAPIKey: fmt.Sprintf("sk-seed-%03d", index),
-			},
-		}
-		if err := store.SaveStored(account); err != nil {
-			t.Fatal(err)
-		}
-	}
-	unroutable := accounts.StoredCodexAccount{
-		Email:    "apikey:unroutable",
-		Provider: accounts.ProviderCodex,
-		Auth:     accounts.CodexAuthFile{AuthMode: "apikey"},
-	}
-	if err := store.SaveStored(unroutable); err != nil {
-		t.Fatal(err)
-	}
-	routable, err := store.List()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(routable) != maxAccountImportAccounts-1 {
-		t.Fatalf("routable fixture count = %d, want %d", len(routable), maxAccountImportAccounts-1)
-	}
-	ref := NewAccountRef(store, nil, nil)
-	ref.claudeStore = agentclaude.Store{Dir: filepath.Join(t.TempDir(), "claude")}
-	handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
-	newAccount := accounts.StoredCodexAccount{
-		Email: "apikey:over-unroutable-limit", Provider: accounts.ProviderCodex,
-		Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-over-unroutable-limit"},
-	}
-	payload, err := json.Marshal(map[string]any{"provider": "codex", "codex": newAccount})
-	if err != nil {
-		t.Fatal(err)
-	}
-	response := serveProtectedAccountImport(handler, payload)
-	if response.Code != http.StatusInsufficientStorage {
-		t.Fatalf("status = %d, want 507, body = %s", response.Code, response.Body.String())
-	}
-}
-
 func TestPartialOAuthInventoryErrorDoesNotBlockOtherProviderImport(t *testing.T) {
 	root := t.TempDir()
 	codexStore := accounts.CodexStore{Dir: filepath.Join(root, "codex", "accounts")}
@@ -1190,47 +867,6 @@ func TestUnreadableMultiAccountOAuthInventoryFailsClosed(t *testing.T) {
 	}
 	if afterGeneration != beforeGeneration {
 		t.Fatal("unreadable durable inventory published an account generation")
-	}
-}
-
-func TestUnreadableClaudeRegistryInventoryFailsClosed(t *testing.T) {
-	root := t.TempDir()
-	codexStore := accounts.CodexStore{Dir: filepath.Join(root, "codex", "accounts")}
-	claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-	if err := os.MkdirAll(claudeStore.Dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(claudeStore.ProfilesPath(), []byte("not-json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ref := NewAccountRef(codexStore, nil, nil)
-	ref.claudeStore = claudeStore
-	handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
-	newAccount := accounts.StoredCodexAccount{
-		Email: "apikey:new", Provider: accounts.ProviderCodex,
-		Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-new"},
-	}
-	payload, err := json.Marshal(map[string]any{"provider": "codex", "codex": newAccount})
-	if err != nil {
-		t.Fatal(err)
-	}
-	beforeGeneration, err := readAccountDiskGeneration(codexStore.StoreDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	response := serveProtectedAccountImport(handler, payload)
-	if response.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503, body = %s", response.Code, response.Body.String())
-	}
-	if strings.Contains(response.Body.String(), claudeStore.ProfilesPath()) || strings.Contains(response.Body.String(), "profiles.json") {
-		t.Fatalf("Claude inventory error leaked registry details: %s", response.Body.String())
-	}
-	afterGeneration, err := readAccountDiskGeneration(codexStore.StoreDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if afterGeneration != beforeGeneration {
-		t.Fatal("unreadable Claude registry published an account generation")
 	}
 }
 

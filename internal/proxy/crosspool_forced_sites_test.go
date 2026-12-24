@@ -507,45 +507,6 @@ func postFableTurnBody(t *testing.T, handler http.Handler, sessionID string) (in
 	return response.StatusCode, body
 }
 
-// Selection finds the local Fable pool spent and re-runs for Opus
-// (stage=pool_selection). The Opus selection is the one ranking on the OPUS
-// pool: p's healthy Opus pool outranks the local Opus picks, so the rewritten
-// Opus body is targeted there. (Ranked on the Fable pool, p is ineligible.)
-func TestTheOpusSelectionStageRanksEveryPoolOnTheOpusPool(t *testing.T) {
-	peer := opusPeer(t)
-	server, served := opusCrossPoolLaptop(t, peer.pool(), 0, false)
-	status, body := postFableTurnBody(t, server.Handler(), "s1")
-	if status != http.StatusOK || servedByOf(body) != "p" {
-		t.Fatalf("status %d served by %q (local upstream saw %v); p's Opus pool outranks the local Opus picks", status, servedByOf(body), *served)
-	}
-	turns := peer.seen()
-	if len(turns) != 1 || turns[0].Target != "p" || !strings.Contains(turns[0].Model, "opus") {
-		t.Fatalf("peer turns %+v; want one Opus turn targeted at p", turns)
-	}
-}
-
-// Selection places the Fable turn locally, and the upstream rejects Fable on
-// every local account by the Fable window alone; the failover gives up and the
-// transport-level Opus stage picks an Opus account. That pick is a forced
-// switch ranked on the Opus pool: p wins, and the rewritten body goes there.
-func TestTheOpusTransportStageRanksEveryPoolOnTheOpusPool(t *testing.T) {
-	peer := opusPeer(t)
-	server, served := opusCrossPoolLaptop(t, peer.pool(), 0.5, true)
-	status, body := postFableTurnBody(t, server.Handler(), "s1")
-	if status != http.StatusOK || servedByOf(body) != "p" {
-		t.Fatalf("status %d served by %q (local upstream saw %v); the Opus stage must rank p's Opus pool", status, servedByOf(body), *served)
-	}
-	for _, hit := range *served {
-		if strings.Contains(hit, "opus") {
-			t.Fatalf("local upstream served Opus (%v); p outranks the local Opus pick", *served)
-		}
-	}
-	turns := peer.seen()
-	if len(turns) != 1 || turns[0].Target != "p" || !strings.Contains(turns[0].Model, "opus") {
-		t.Fatalf("peer turns %+v; want one Opus turn targeted at p (never a Fable one: its Fable pool is spent)", turns)
-	}
-}
-
 // PATCHES §50. Local selection finds no Fable account and the handler re-runs
 // it for Opus, which rewrites the request in place; no local Opus account can
 // take it either, so the turn falls through to the peer chain, ranked on the

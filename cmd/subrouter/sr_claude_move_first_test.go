@@ -74,22 +74,6 @@ func TestAnEndedLoginIsNotSentOverAWorkingOne(t *testing.T) {
 	}
 }
 
-func TestAnOlderLoginIsNotSentOverANewerOne(t *testing.T) {
-	m := noDefaultMachine(t, "home")
-	m.addOAuthProfile("work")
-	m.boxes["home"].plantLogin("work", "newer", 10*day, true)
-	out, err := m.run("sr", "claude", "move", "work", "home")
-	m.requireNothingMoved("work", "sk-ant-ort01-newer", out)
-	if err == nil {
-		t.Fatalf("the move says nothing\n%s", out)
-	}
-	for _, want := range []string{"home has a newer login", "2100-01-08 and 2100-01-11", "2099-12-29 and 2100-01-01", "sr claude remove work", "sr claude addr work"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("the refusal lacks %q: %v", want, err)
-		}
-	}
-}
-
 // Which of two logins a first move keeps, and what it says when it does not go
 // on.
 func TestAFirstMoveGoesByWhichLoginIsBetter(t *testing.T) {

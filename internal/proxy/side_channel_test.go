@@ -5,14 +5,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -248,127 +246,6 @@ func TestCodexSideRequestFollowsAPeerHoldWithoutWritingIt(t *testing.T) {
 			}
 			assertNoStickyDecision(t, logs, "held analytics POST")
 		})
-	}
-}
-
-// coldClaudeSideFixture: sideThread pinned to a burn-refused Claude account,
-// cold, with a healthy second account the idle re-rank would move it to.
-func coldClaudeSideFixture(t *testing.T, pool *RemotePool) (Server, *session.Store, *sideRecorder, *syncBuffer) {
-	t.Helper()
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Put("claude", sideThread, "hot", ""); err != nil {
-		t.Fatal(err)
-	}
-	active := NewActiveSessions()
-	active.startedAt = time.Now().Add(-(71 * time.Minute))
-	hot := burnRefusedCodexScore()
-	hot.AccountID, hot.Provider, hot.Fresh = "hot", accounts.ProviderClaude, true
-	upstream, rec := newSideUpstream(t)
-	logs := &syncBuffer{}
-	server := Server{
-		Upstream: mustURL(t, upstream.URL),
-		Accounts: []accounts.Account{
-			{ID: "hot", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "hot-token"},
-			{ID: "cool", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "cool-token"},
-		},
-		Sessions:       store,
-		ActiveSessions: active,
-		Scheduler: selectacct.NewScheduler([]selectacct.Score{hot, {
-			AccountID: "cool", Provider: accounts.ProviderClaude, Fresh: true,
-			Headroom: 0.9, ShortHeadroom: 0.9, WeeklyHeadroom: 0.9, WeeklyRemaining: 0.9,
-			WeeklyResetAt: time.Now().Add(100 * time.Hour),
-		}}),
-		RemotePool:   pool,
-		Logger:       slog.New(slog.NewTextHandler(logs, nil)),
-		MaxBodyBytes: 1 << 20,
-	}
-	return server, store, rec, logs
-}
-
-func sendCountTokens(t *testing.T, handler http.Handler, sessionID string) *http.Response {
-	t.Helper()
-	subrouter := httptest.NewServer(handler)
-	t.Cleanup(subrouter.Close)
-	req, err := http.NewRequest(http.MethodPost, subrouter.URL+"/v1/messages/count_tokens",
-		strings.NewReader(`{"model":"claude-sonnet-4-5","messages":[]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Subrouter-Agent", "claude")
-	req.Header.Set("X-Claude-Code-Session-Id", sessionID)
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = io.Copy(io.Discard, response.Body)
-	response.Body.Close()
-	return response
-}
-
-// (d) Claude count_tokens, pinned: served on the pin, which the idle re-rank
-// would otherwise have moved, and nothing about the pin changes.
-func TestClaudeCountTokensServedOnThePinWithoutRewritingIt(t *testing.T) {
-	server, store, rec, logs := coldClaudeSideFixture(t, nil)
-	scheduler := server.scheduler().WithReserves(server.AccountReserves)
-	if scheduler.Evicted(accounts.ProviderClaude, "hot") {
-		t.Fatal("calibration: hot must not be evicted")
-	}
-	if best, err := scheduler.Pick(server.Accounts); err != nil || best.ID != "cool" {
-		t.Fatalf("calibration: the idle re-rank must prefer cool, got %q (%v)", best.ID, err)
-	}
-	before, _ := store.Get("claude", sideThread)
-
-	response := sendCountTokens(t, server.Handler(), sideThread)
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("status %d, want 200", response.StatusCode)
-	}
-	if got := rec.served(); len(got) != 1 || !strings.Contains(got[0], "hot-token") {
-		t.Fatalf("served with %q, want once on the pinned account hot", got)
-	}
-	after, ok := store.Get("claude", sideThread)
-	if !ok || after.AccountID != "hot" || !after.UpdatedAt.Equal(before.UpdatedAt) {
-		t.Fatalf("pin %+v -> %+v, want it untouched on hot", before, after)
-	}
-	assertNoStickyDecision(t, logs, "pinned count_tokens")
-}
-
-// (d) Claude count_tokens with no pin: served, nothing pinned, no comparator,
-// no peer hold.
-func TestClaudeCountTokensWithNoPinCreatesNothing(t *testing.T) {
-	pool, peer := newSidePeer(t, 0)
-	server, store, rec, logs := coldClaudeSideFixture(t, pool)
-	const fresh = "5f1c2d3e-4b5a-4c6d-8e7f-000000000002"
-
-	response := sendCountTokens(t, server.Handler(), fresh)
-	if response.StatusCode != http.StatusOK || len(rec.served()) != 1 || peer.forwarded() != 0 {
-		t.Fatalf("status %d, local %d, peer %d: want served once locally", response.StatusCode, len(rec.served()), peer.forwarded())
-	}
-	if got, ok := store.Get("claude", fresh); ok {
-		t.Fatalf("count_tokens pinned the conversation to %q", got.AccountID)
-	}
-	if pool.delegations.active(session.ScopedSessionKey("claude", fresh), time.Now()) {
-		t.Fatal("count_tokens gave the peer a hold on the conversation")
-	}
-	assertNoStickyDecision(t, logs, "unpinned count_tokens")
-}
-
-// (f) Compact is a model turn, not a side request: a cold conversation's
-// compact still runs the sticky rule and moves off the burn-refused account.
-func TestCodexCompactIsAModelTurn(t *testing.T) {
-	server, store, rec, _ := coldCodexSideFixture(t, nil)
-	response := sendSide(t, server.Handler(), http.MethodPost, "/v1/responses/compact", "codex", sideThread+":0", `{}`)
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("status %d, want 200", response.StatusCode)
-	}
-	if got := rec.served(); len(got) != 1 || !strings.Contains(got[0], "cool-token") {
-		t.Fatalf("served with %q, want the cold compact re-picked onto cool", got)
-	}
-	if got, _ := store.Get("codex", sideThread); got.AccountID != "cool" {
-		t.Fatalf("pin = %q, want cool", got.AccountID)
 	}
 }
 

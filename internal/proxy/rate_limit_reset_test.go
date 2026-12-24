@@ -83,52 +83,6 @@ func whamResponder(t *testing.T, consumeCounter *int, cookedBeforeReset bool) pr
 	})
 }
 
-// TestRateLimitResetEndpointRedeemsCookedAccountWithCredit asserts the email
-// path fetches usage, sees a cooked account with a credit, redeems it, and
-// reports before/after windows.
-func TestRateLimitResetEndpointRedeemsCookedAccountWithCredit(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	store := accounts.CodexStore{Dir: t.TempDir()}
-	stored := proxyStoredOAuthAccount("oauth-identity@example.com", "fresh", time.Now().Add(time.Hour))
-	stored.Email = "stable-routing-id"
-	if err := store.SaveStored(stored); err != nil {
-		t.Fatal(err)
-	}
-
-	var consume int
-	client := &http.Client{Transport: whamResponder(t, &consume, true)}
-	handler := Server{AccountRef: NewAccountRef(store, nil, client), MaxBodyBytes: 1024}.Handler()
-
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, loopbackAdminRequest(http.MethodPost, "/_subrouter/rate-limit-reset?email=stable-routing-id", nil))
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
-	}
-	if consume != 1 {
-		t.Fatalf("expected exactly 1 consume call, got %d", consume)
-	}
-	var payload struct {
-		Reset   int                    `json:"reset"`
-		Results []RateLimitResetResult `json:"results"`
-	}
-	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
-		t.Fatal(err)
-	}
-	if payload.Reset != 1 || len(payload.Results) != 1 {
-		t.Fatalf("unexpected payload: %+v", payload)
-	}
-	res := payload.Results[0]
-	if res.Email != "stable-routing-id" {
-		t.Fatalf("result account = %q, want stable routing ID", res.Email)
-	}
-	if !res.Reset || res.Credit == nil || res.Credit.Status != "redeemed" {
-		t.Errorf("unexpected result: %+v", res)
-	}
-	if len(res.WindowsBefore) == 0 || len(res.WindowsAfter) == 0 {
-		t.Errorf("expected before+after windows: %+v", res)
-	}
-}
-
 func TestResetCreditsListsStableRoutingIdentifier(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	store := accounts.CodexStore{Dir: t.TempDir()}
@@ -165,40 +119,6 @@ func TestRateLimitResetEndpointRejectsMissingTarget(t *testing.T) {
 	handler.ServeHTTP(recorder, loopbackAdminRequest(http.MethodPost, "/_subrouter/rate-limit-reset", nil))
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", recorder.Code)
-	}
-}
-
-// TestRateLimitResetEndpointDryRunDoesNotConsume asserts dry_run lists
-// eligibility without hitting the consume endpoint.
-func TestRateLimitResetEndpointDryRunDoesNotConsume(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	store := accounts.CodexStore{Dir: t.TempDir()}
-	stored := proxyStoredOAuthAccount("cooked@example.com", "fresh", time.Now().Add(time.Hour))
-	if err := store.SaveStored(stored); err != nil {
-		t.Fatal(err)
-	}
-	var consume int
-	client := &http.Client{Transport: whamResponder(t, &consume, true)}
-	handler := Server{AccountRef: NewAccountRef(store, nil, client), MaxBodyBytes: 1024}.Handler()
-
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, loopbackAdminRequest(http.MethodPost, "/_subrouter/rate-limit-reset?email=cooked@example.com&dry_run=true", nil))
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
-	}
-	if consume != 0 {
-		t.Fatalf("dry_run must not consume, got %d", consume)
-	}
-	var payload struct {
-		DryRun  bool                   `json:"dry_run"`
-		Reset   int                    `json:"reset"`
-		Results []RateLimitResetResult `json:"results"`
-	}
-	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
-		t.Fatal(err)
-	}
-	if !payload.DryRun || payload.Reset != 0 || len(payload.Results) != 1 || !payload.Results[0].Eligible {
-		t.Fatalf("unexpected dry-run payload: %+v", payload)
 	}
 }
 

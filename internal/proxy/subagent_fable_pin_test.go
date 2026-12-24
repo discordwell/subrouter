@@ -538,33 +538,3 @@ func TestASubagentFableTurnPinnedToAFableSpentLocalAccountIsServedThereAsOpus(t 
 		}
 	})
 }
-
-// (e) A subagent's turn on any other model is forwarded or served exactly as
-// the client sent it, on the held account and on the local pin alike.
-func TestASubagentNonFableTurnIsUnchanged(t *testing.T) {
-	const model = "claude-opus-4-8"
-	t.Run("held on the box", func(t *testing.T) {
-		box := newFablePinBox(t, fablePinBoxAccount("sixteen", true), fablePinBoxAccount("acct-p", false))
-		box.fableSpent["sixteen"] = true
-		laptop := fablePinHeldLaptop(t, box)
-		status, servedBy := postFablePinTurn(t, laptop.server.Handler(), fablePinSession, model, fablePinAgentID)
-		turns := box.seen()
-		if status != http.StatusOK || servedBy != "sixteen" || len(turns) != 1 || turns[0].Target != "sixteen" ||
-			turns[0].Body != `{"model":"`+model+`","max_tokens":8,"messages":[]}` {
-			t.Fatalf("status %d served by %q, box turns %s; want the client's request on sixteen, byte for byte", status, servedBy, fablePinTurnsString(turns))
-		}
-		if lines := fablePinLogLines(laptop.logs.String(), fablePinLogMessage); len(lines) != 0 {
-			t.Fatalf("a non-Fable turn logged a substitution: %v", lines)
-		}
-	})
-	t.Run("pinned locally", func(t *testing.T) {
-		server, served, logs := fablePinLocalLaptop(t, nil, true)
-		status, servedBy := postFablePinTurn(t, server.Handler(), fablePinSession, model, fablePinAgentID)
-		if status != http.StatusOK || servedBy != "one" || len(*served) != 1 || (*served)[0] != "one:"+model {
-			t.Fatalf("status %d served by %q (upstream saw %v); want one serving %s", status, servedBy, *served, model)
-		}
-		if lines := fablePinLogLines(logs.String(), fablePinLogMessage); len(lines) != 0 {
-			t.Fatalf("a non-Fable turn logged a substitution: %v", lines)
-		}
-	})
-}

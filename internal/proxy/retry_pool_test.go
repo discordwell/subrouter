@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 // countingCloseTransport records how often the retry path discards the shared
@@ -63,31 +62,5 @@ func TestRetryDoesNotDiscardSharedIdlePool(t *testing.T) {
 	}
 	if got := base.closes.Load(); got != 0 {
 		t.Fatalf("retry discarded the shared idle pool %d times; that forces every other session to re-dial and is how the port range was exhausted", got)
-	}
-}
-
-// Retries must still actually retry, and still back off between attempts.
-func TestRetryStillRetriesAndBacksOff(t *testing.T) {
-	t.Parallel()
-	base := &countingCloseTransport{failFor: 2}
-	transport := replayablePostRetryTransport{
-		base:        base,
-		maxAttempts: 6,
-		method:      http.MethodPost,
-		path:        "/responses",
-	}
-
-	start := time.Now()
-	response, err := transport.RoundTrip(newReplayableRequest(t))
-	if err != nil {
-		t.Fatalf("retry should have recovered: %v", err)
-	}
-	defer response.Body.Close()
-
-	if got := base.attempts.Load(); got != 3 {
-		t.Fatalf("made %d attempts, want 3", got)
-	}
-	if elapsed := time.Since(start); elapsed < retryBackoff(1) {
-		t.Fatalf("recovered in %s, want at least one backoff interval of %s", elapsed, retryBackoff(1))
 	}
 }

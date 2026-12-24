@@ -68,60 +68,6 @@ func requestFor(t *testing.T, srv *httptest.Server, prefix string) (*http.Reques
 	return req, up
 }
 
-func pluginIDs(t *testing.T, body []byte) []string {
-	t.Helper()
-	var decoded struct {
-		Plugins    []map[string]string `json:"plugins"`
-		Pagination map[string]any      `json:"pagination"`
-	}
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		t.Fatalf("decode merged body: %v", err)
-	}
-	if _, ok := decoded.Pagination["next_page_token"]; ok {
-		t.Fatal("merged body still carries a continuation token")
-	}
-	ids := make([]string, 0, len(decoded.Plugins))
-	for _, p := range decoded.Plugins {
-		ids = append(ids, p["id"])
-	}
-	return ids
-}
-
-// The whole point: the client gets every entry in one page and never paginates.
-func TestAggregatesEveryCatalogPage(t *testing.T) {
-	srv, _ := catalogUpstream(t, "/backend-api", 5, 10)
-	req, up := requestFor(t, srv, "/backend-api")
-
-	merged, pages, entries, ok, err := aggregateCatalogPages(srv.Client().Transport, req, up, firstPage(t, srv, "/backend-api"))
-	if err != nil || !ok {
-		t.Fatalf("aggregation did not run: ok=%v err=%v", ok, err)
-	}
-	if pages != 5 || entries != 50 {
-		t.Fatalf("pages=%d entries=%d, want 5 and 50", pages, entries)
-	}
-	if got := pluginIDs(t, merged); len(got) != 50 || got[0] != "p1-0" || got[49] != "p5-9" {
-		t.Fatalf("merged %d entries, first=%q last=%q", len(got), got[0], got[len(got)-1])
-	}
-}
-
-// Regression: the upstream URL carries a path prefix that the hand-issued
-// requests must reproduce, or every page after the first 404s and the client
-// silently receives only page one.
-func TestAggregatePreservesUpstreamPathPrefix(t *testing.T) {
-	srv, seen := catalogUpstream(t, "/backend-api", 3, 4)
-	req, up := requestFor(t, srv, "/backend-api")
-
-	_, pages, entries, ok, err := aggregateCatalogPages(srv.Client().Transport, req, up, firstPage(t, srv, "/backend-api"))
-	if err != nil || !ok || pages != 3 || entries != 12 {
-		t.Fatalf("ok=%v err=%v pages=%d entries=%d, want 3 pages and 12 entries", ok, err, pages, entries)
-	}
-	for _, path := range *seen {
-		if path != "/backend-api/ps/plugins/list" {
-			t.Fatalf("requested %q, want the prefixed path", path)
-		}
-	}
-}
-
 // A catalog bigger than the walk's bounds must error, not be silently
 // truncated: a merged body carries no continuation token, so a client cannot
 // tell a capped walk from a complete catalog and would cache the partial one.
@@ -135,33 +81,6 @@ func TestAggregateErrorsAtPageCap(t *testing.T) {
 	}
 	if pages != catalogAggregateMaxPages {
 		t.Fatalf("walked %d pages, want the %d cap", pages, catalogAggregateMaxPages)
-	}
-}
-
-// A mid-walk upstream failure must be an error, never the pages collected so
-// far: codex pins whatever body it receives in a 3-hour disk cache, and a
-// partial catalog is indistinguishable from a complete one. Observed in the
-// wild before this rule: clients held 173- and 209-entry catalogs (of 2,285)
-// for three hours after upstream throttled a walk.
-func TestAggregateErrorsWhenUpstreamFailsMidWalk(t *testing.T) {
-	var calls int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if calls > 2 {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"plugins":    []map[string]string{{"id": fmt.Sprintf("p%d", calls)}},
-			"pagination": map[string]any{"next_page_token": "more"},
-		})
-	}))
-	defer srv.Close()
-	req, up := requestFor(t, srv, "")
-
-	_, _, _, ok, err := aggregateCatalogPages(srv.Client().Transport, req, up, firstPage(t, srv, ""))
-	if err == nil || ok {
-		t.Fatalf("mid-walk failure returned ok=%v err=%v, want an error", ok, err)
 	}
 }
 

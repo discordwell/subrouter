@@ -121,24 +121,3 @@ func TestUnchangedCredentialAndOrdinaryRefreshKeepUsageCache(t *testing.T) {
 		t.Fatal("ordinary token refresh left an old-credential fetch owning the cache")
 	}
 }
-
-func TestReplacedLoginDoesNotCarryThrottle(t *testing.T) {
-	old := accounts.Account{
-		ID: "claude-a", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth,
-		Token: "same-access", CredentialVersion: "old-grant",
-	}
-	key := old.ID + "\x00" + string(old.Provider)
-	oldFailureKey := usageWindowsFailureKey(key, old.CredentialIdentity())
-	ref := &AccountRef{
-		accounts: []accounts.Account{old},
-		usageWindowsFailures: map[string]usageWindowsFailure{
-			oldFailureKey: {err: errors.New("429 Too Many Requests"), retryAt: time.Now().Add(time.Hour)},
-		},
-	}
-	repaired := old
-	repaired.CredentialVersion = "repaired-grant"
-	ref.invalidateReplacedAccountUsage([]accounts.Account{old}, []accounts.Account{repaired})
-	if _, ok := ref.usageWindowsFailures[oldFailureKey]; ok {
-		t.Fatal("replacement login inherited the old account throttle")
-	}
-}

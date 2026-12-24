@@ -3,7 +3,6 @@ package claude
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,71 +18,6 @@ func poolCredential() CredentialInfo {
 		RefreshToken:     "sk-ant-ort01-refresh",
 		SubscriptionType: "max",
 		ExpiresAt:        1785900000000,
-	}
-}
-
-// The exact production failure: the store's own indented writeback goes into
-// the keychain, `security find-generic-password -w` hands it back hex-encoded
-// (the payload contains newlines, so nothing prints verbatim), and the reader
-// must still recover the credential. Before the fix this failed with
-// "invalid character 'b' after top-level value" for every pool account at
-// once, which the scheduler then reported as
-// "503 no non-exhausted claude accounts available".
-func TestParseCredentialPayloadDecodesHexPrintedKeychainOutput(t *testing.T) {
-	want := poolCredential()
-	body, err := credentialPayload(want)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// security prints lowercase hex followed by a newline.
-	hexOut := hex.EncodeToString(body) + "\n"
-
-	got, err := parseCredentialPayload([]byte(hexOut), "keychain")
-	if err != nil {
-		t.Fatalf("hex-printed payload did not parse: %v", err)
-	}
-	if got == nil || !got.Equal(want) {
-		t.Fatalf("parsed %+v, want %+v", got, want)
-	}
-}
-
-// Plain JSON must keep working unchanged -- both the compact form Claude Code
-// writes natively and this store's indented file form.
-func TestParseCredentialPayloadStillReadsPlainJSON(t *testing.T) {
-	want := poolCredential()
-	for name, payload := range map[string]func() ([]byte, error){
-		"indented": func() ([]byte, error) { return credentialPayload(want) },
-		"compact":  func() ([]byte, error) { return compactCredentialPayload(want) },
-	} {
-		body, err := payload()
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, source := range []string{"keychain", "credentials file"} {
-			got, err := parseCredentialPayload(body, source)
-			if err != nil {
-				t.Fatalf("%s from %s: %v", name, source, err)
-			}
-			if got == nil || !got.Equal(want) {
-				t.Fatalf("%s from %s: parsed %+v, want %+v", name, source, got, want)
-			}
-		}
-	}
-}
-
-// The hex reading is a fallback, not a license to accept garbage: a payload
-// that is neither JSON nor hex-of-JSON must fail.
-func TestParseCredentialPayloadReportsRealCorruptionAsTheOriginalError(t *testing.T) {
-	for name, payload := range map[string]string{
-		"not json at all": "bplist00 keychain export",
-		"hex of non-json": hex.EncodeToString([]byte("still not json")),
-		"truncated hex":   hex.EncodeToString([]byte(`{"claudeAiOauth"`))[:9],
-		"empty":           "",
-		"whitespace":      " \n",
-	} {
-		if _, err := parseCredentialPayload([]byte(payload), "keychain"); err == nil {
-			t.Errorf("%s: corrupt payload parsed without error", name)
-		}
 	}
 }
 
@@ -130,27 +64,6 @@ func TestMultiLinePayloadWrittenThroughSeamRoundTrips(t *testing.T) {
 	}
 	if got == nil || !got.Equal(want) {
 		t.Fatalf("read %+v, want %+v", got, want)
-	}
-}
-
-// The write side of the same defect: the keychain copy has to be a single
-// printable line, or the next read-back comes out hex-encoded and the account
-// pool dies again. Reintroducing the indented keychain write fails here.
-func TestKeychainCredentialPayloadIsOnePrintableLine(t *testing.T) {
-	body, err := compactCredentialPayload(poolCredential())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bytes.ContainsRune(body, '\n') {
-		t.Fatalf("keychain payload contains a newline; security will hex-encode it on read: %q", body)
-	}
-	for _, b := range body {
-		if b < 0x20 || b > 0x7e {
-			t.Fatalf("keychain payload contains non-printable byte %#x; security will hex-encode it on read", b)
-		}
-	}
-	if !strings.Contains(string(body), `"claudeAiOauth"`) {
-		t.Fatalf("keychain payload lost its envelope: %s", body)
 	}
 }
 

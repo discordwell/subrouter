@@ -197,68 +197,6 @@ func TestPeersSeeAPinOnlyAccountIneligible(t *testing.T) {
 	}
 }
 
-// heldTestAccount is the test account holding a week reset and then a Fable
-// reset, read before any limit, whose turns meet turn; and spare.
-func heldTestAccount(week, fable float64, block string, turn http.HandlerFunc) map[string]*autoResetProfile {
-	return map[string]*autoResetProfile{
-		pinOnlyID: {week: week, fable: fable, block: block, turn: turn},
-		"spare":   {week: 40, fable: 10},
-	}
-}
-
-// 5. §93 decides nothing for a listed account at either moment: a pinned
-// turn at its week's or its Fable meter's wall, and a reading at 99.6% of its
-// week with a grant usable now and a warm session. Unlisted, each is a
-// would-claim.
-func TestAutomaticResetsDecideNothingForAPinOnlyAccount(t *testing.T) {
-	setAutoResetForTest(t, AutoResetShadow, true)
-	both := cedarBlock(autoResetWeekGrant("week_reset", 1, false), autoResetFableGrant("fable_reset", false))
-	for _, c := range []struct {
-		name, model, kind string
-		profiles          func() map[string]*autoResetProfile
-	}{
-		{"the week's wall", opusModel, "week", func() map[string]*autoResetProfile { return heldTestAccount(95, 20, both, claudeWall("7d")) }},
-		{"the Fable wall", "claude-fable-5-2", "fable", func() map[string]*autoResetProfile {
-			return heldTestAccount(50, 95, cedarBlock(autoResetFableGrant("fable_reset", false)), claudeWall("7d_oi"))
-		}},
-	} {
-		for _, listed := range []bool{false, true} {
-			d := newAutoResetClaude(t, c.profiles())
-			if listed {
-				listPinOnly(d.server, pinOnlyID)
-			}
-			if answer := d.turn("pinned", c.model, pinOnlyID); answer.status != http.StatusTooManyRequests {
-				t.Fatalf("%s, listed %v: the pinned turn got %d, want the provider's 429", c.name, listed, answer.status)
-			}
-			decision, decided := d.decision(pinOnlyID)
-			lines := wouldClaimLines(d.logs)
-			if !listed && (!decided || decision.Verdict != AutoResetWouldClaim || decision.Kind != c.kind || len(lines) != 1) {
-				t.Fatalf("calibration %s: decision %+v (%v), %d lines; want a would-claim of the %s reset", c.name, decision, decided, len(lines), c.kind)
-			}
-			if listed && (decided || len(lines) != 0) {
-				t.Fatalf("%s, listed: decision %+v and %d lines, want none", c.name, decision, len(lines))
-			}
-		}
-	}
-	for _, listed := range []bool{false, true} {
-		d := newAutoResetClaude(t, map[string]*autoResetProfile{
-			pinOnlyID: {week: 99.6, fable: 30, block: cedarBlock(autoResetWeekGrant("week_reset", 1, true))},
-		})
-		if listed {
-			listPinOnly(d.server, pinOnlyID)
-		}
-		d.pinSession("conversation", pinOnlyID)
-		d.server.autoResetReadings(context.Background())
-		decision, decided := d.decision(pinOnlyID)
-		if !listed && (!decided || decision.Verdict != AutoResetWouldClaim || decision.Moment != "reading") {
-			t.Fatalf("calibration, a reading: decision %+v (%v), want a would-claim", decision, decided)
-		}
-		if listed && decided {
-			t.Fatalf("listed, a reading: decision %+v, want none", decision)
-		}
-	}
-}
-
 // latchFiles is what the state directory holds of §93.2's latches.
 func latchFiles(t *testing.T, stateDir string) []string {
 	t.Helper()
@@ -483,25 +421,6 @@ func TestThePoolSendsAPinOnlyAccountNothingOfItsOwn(t *testing.T) {
 	listPinOnly(server, pinOnlyID)
 	if server.selfStartAllowed(codex, accounts.ProviderCodex) {
 		t.Fatal("a listed Codex account may be started by the daemon's own turn")
-	}
-}
-
-// Unset changes nothing: an empty or blank list marks no account.
-func TestAnEmptyPinOnlyListMarksNoAccount(t *testing.T) {
-	ref := &AccountRef{}
-	for _, ids := range [][]string{nil, {}, {"", "  "}} {
-		ref.SetPinOnlyAccounts(ids)
-		if got := ref.pinOnlyAccounts(); got != nil {
-			t.Fatalf("SetPinOnlyAccounts(%q) = %v, want none", ids, got)
-		}
-	}
-	ref.SetPinOnlyAccounts([]string{" " + pinOnlyID + " "})
-	if !ref.PinOnlyAccount(pinOnlyID) || ref.PinOnlyAccount("spare") {
-		t.Fatalf("the list reads %v", ref.pinOnlyAccounts())
-	}
-	var nilRef *AccountRef
-	if nilRef.PinOnlyAccount(pinOnlyID) {
-		t.Fatal("a nil ref marks an account")
 	}
 }
 

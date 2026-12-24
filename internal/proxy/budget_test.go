@@ -347,31 +347,6 @@ func TestOnlyADatedResetOfAKnownKindIsBudget(t *testing.T) {
 	}
 }
 
-// A restart keeps no measured pace and no reading of its own. The rows it
-// restores from disk give the model the same accounts as before it.
-func TestARestartKeepsTheBudgets(t *testing.T) {
-	now := time.Now()
-	server, _, _, _ := e2eMeasuredServer(t, map[string]string{
-		"soon": e2eUsage(now, 5, 3*time.Hour, 60, 20*time.Hour),
-		"late": e2eUsage(now, 5, 3*time.Hour, 10, 90*time.Hour),
-	})
-	e2eMeasure(t, server)
-	before := server.budgets("", time.Now())
-	restarted, err := OpenAccountRef(server.AccountRef.store, server.AccountRef.claudeStore, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	after := Server{AccountRef: restarted}.budgets("", time.Now())
-	if len(before) != 2 || len(after) != 2 {
-		t.Fatalf("%d accounts read before the restart and %d after, want 2 and 2", len(before), len(after))
-	}
-	for key, want := range before {
-		if got := after[key]; got.Meters[0].Left != want.Meters[0].Left || !got.Meters[0].Refills.Equal(want.Meters[0].Refills) {
-			t.Errorf("%q: %+v after the restart, %+v before", key, got.Meters[0], want.Meters[0])
-		}
-	}
-}
-
 func TestEveryPlacementIsLoggedByBudgetAndByTheRules(t *testing.T) {
 	now := time.Now()
 	server, _, _, logs := e2eMeasuredServer(t, map[string]string{

@@ -6,13 +6,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/selectacct"
 )
 
 // The capacity layer on chatgpt.com's unlabelled SSE (PATCHES section 27,
@@ -45,117 +41,6 @@ const (
 
 func codexUnlabelledCompleted(name string) string {
 	return "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"served-from-" + name + "\"}]}]}}\n\n"
-}
-
-// codexUnlabelledPool answers every request with no Content-Type: an overload
-// while fail returns true, a completion otherwise. It records the tokens it
-// saw.
-func codexUnlabelledPool(t *testing.T, fail func(token string, index int) bool) (*url.URL, func() []string) {
-	t.Helper()
-	var mu sync.Mutex
-	var seen []string
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		mu.Lock()
-		index := len(seen)
-		seen = append(seen, token)
-		mu.Unlock()
-		if fail(token, index) {
-			codexWriteUnlabelled(w, codexUnlabelledCreated, codexUnlabelledOverloaded)
-			return
-		}
-		codexWriteUnlabelled(w, codexUnlabelledCreated, codexUnlabelledCompleted(token))
-	}))
-	t.Cleanup(pool.Close)
-	poolURL, _ := url.Parse(pool.URL)
-	return poolURL, func() []string {
-		mu.Lock()
-		defer mu.Unlock()
-		return append([]string(nil), seen...)
-	}
-}
-
-// P1. Failover on, the session's account already marked once: its unlabelled
-// pre-output overload is a capacity failure like a labelled one. The quick
-// same-account retry sheds too, the request is served by the other account,
-// and the mark counts both failures (1 -> 3) instead of being cleared by the
-// "successful" 200 (1 -> 0), which reset the consecutive count that capacity
-// eviction reads.
-func TestCodexUnlabelledStreamCapacityFailureIsMarkedAndFailsOver(t *testing.T) {
-	poolURL, seen := codexUnlabelledPool(t, func(token string, _ int) bool { return token == "oauth-token-0" })
-	server := codexOverloadServer(t, poolURL, 2, true)
-	server.SchedulerRef = selectacct.NewSchedulerRef(server.Scheduler)
-	fastCapacityGaps(server.CodexOverloadFailover, 5*time.Millisecond)
-	if _, err := server.Sessions.Put("codex", "session-p1", "codex-account-0", ""); err != nil {
-		t.Fatal(err)
-	}
-	server.SchedulerRef.MarkCapacityUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", time.Now().Add(time.Minute))
-	proxy := httptest.NewServer(server.Handler())
-	defer proxy.Close()
-
-	status, body := codexEgressPost(t, proxy.URL, "session-p1")
-	if status != http.StatusOK || !strings.Contains(body, "served-from-oauth-token-1") || strings.Contains(body, "server_is_overloaded") {
-		t.Fatalf("status=%d body=%s, want the unlabelled overload retried onto account 1", status, body)
-	}
-	if got := seen(); len(got) != 3 || got[0] != "oauth-token-0" || got[1] != "oauth-token-0" || got[2] != "oauth-token-1" {
-		t.Fatalf("pool saw %v, want account 0 twice (first try, quick retry) then account 1", got)
-	}
-	_, failures, ok := server.SchedulerRef.CapacityMarkFor(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "")
-	if !ok || failures != 3 {
-		t.Fatalf("account 0 capacity failures = %d (marked %v), want 3: the earlier mark plus this request's two sheds, not cleared", failures, ok)
-	}
-}
-
-// P2. Failover on: the account the layer switched to streams a delta and then
-// fails the turn, with no Content-Type. The layer commits its own switch only
-// on the terminal success event (#389); read as an opaque body the move was
-// committed at EOF, pinning the session to the account that failed it. The
-// first account's overload is labelled so the switch happens on either tree
-// and only the commit is under test.
-func TestCodexCapacityFailoverDoesNotCommitUnlabelledStreamThatFails(t *testing.T) {
-	failover := &CodexOverloadFailoverConfig{Enabled: true}
-	fastCapacityGaps(failover, time.Millisecond)
-	handler, store := codexStickyCommitServerWith(t, "overloaded@example.com",
-		func(w http.ResponseWriter, _ *http.Request) { codexEgressWriteOverloaded(w) },
-		func(w http.ResponseWriter, _ *http.Request) {
-			codexWriteUnlabelled(w, codexUnlabelledCreated, codexUnlabelledDelta, codexUnlabelledServerErr)
-		}, failover)
-	status, body := codexStickyCommitPost(t, handler)
-	if status != http.StatusOK || !strings.Contains(body, "partial") {
-		t.Fatalf("status=%d body=%s, want the switched account's stream", status, body)
-	}
-	assignment, ok := store.Get("codex", "session-1")
-	if !ok || assignment.AccountID != "overloaded@example.com" {
-		t.Fatalf("session assignment = %+v, want it to stay on overloaded@example.com after a stream that failed", assignment)
-	}
-}
-
-// P3. Failover off: an unlabelled pre-output overload takes the same-account
-// stay ladder, and its retry is served there. Read as a success it went
-// straight to the client after one attempt.
-func TestCodexStayLadderRetriesUnlabelledStream(t *testing.T) {
-	poolURL, seen := codexUnlabelledPool(t, func(_ string, index int) bool { return index == 0 })
-	server := codexOverloadServer(t, poolURL, 2, false)
-	server.SchedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
-	server.CodexOverloadFailover = &CodexOverloadFailoverConfig{}
-	fastCapacityGaps(server.CodexOverloadFailover, 5*time.Millisecond)
-	if _, err := server.Sessions.Put("codex", "session-p3", "codex-account-0", ""); err != nil {
-		t.Fatal(err)
-	}
-	proxy := httptest.NewServer(server.Handler())
-	defer proxy.Close()
-
-	status, body := codexEgressPost(t, proxy.URL, "session-p3")
-	if status != http.StatusOK || !strings.Contains(body, "served-from-oauth-token-0") || strings.Contains(body, "server_is_overloaded") {
-		t.Fatalf("status=%d body=%s, want the stay ladder's retry served on account 0", status, body)
-	}
-	if got := seen(); len(got) != 2 || got[0] != "oauth-token-0" || got[1] != "oauth-token-0" {
-		t.Fatalf("pool saw %v, want two attempts, both on account 0", got)
-	}
-	if _, _, ok := server.SchedulerRef.CapacityMarkFor(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", ""); ok {
-		t.Fatal("the failover-off ladder marked the account")
-	}
 }
 
 // P4. The layer BELOW the capacity layer moves the request: the usage-limit

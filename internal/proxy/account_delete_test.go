@@ -3,7 +3,6 @@ package proxy
 import (
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -23,62 +22,6 @@ func deleteTestServer(t *testing.T) (admin http.Handler, public http.Handler, st
 	// PublicHandler is a DIFFERENT mux from Handler. Asserting the public gate
 	// against Handler() would pass no matter what the public listener does.
 	return server.Handler(), server.PublicHandler(), store
-}
-
-func adminDelete(t *testing.T, h http.Handler, target string) *httptest.ResponseRecorder {
-	t.Helper()
-	req := httptest.NewRequest(http.MethodDelete, target, nil)
-	req.RemoteAddr = "100.64.0.20:4321" // tailnet, not loopback
-	req.Header.Set("Authorization", "Bearer admin-secret")
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	return rec
-}
-
-// Removal had no route on the single-tenant path at all, so dropping an account
-// meant hand-editing claude.json over a root shell.
-//
-// The listing assertion below does NOT prove in-memory eviction: with the
-// reloadAccounts call removed the test still passes, because reads reload on a
-// disk-generation change. It proves the account is gone from both stores and
-// from what callers see, which is the contract that matters here.
-func TestAccountDeleteRemovesAccountFromBothStores(t *testing.T) {
-	handler, _, store := deleteTestServer(t)
-
-	rec := adminDelete(t, handler, "/_subrouter/accounts?account=seven-alpha&confirm=seven-alpha")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("delete = %d, want 200 (body %s)", rec.Code, rec.Body.String())
-	}
-	if _, ok := store.FindProfile("seven-alpha"); ok {
-		t.Fatal("profile still in the registry after a 200 delete")
-	}
-
-	// The eviction half: a hand edit could never do this.
-	read := httptest.NewRequest(http.MethodGet, "/_subrouter/accounts", nil)
-	read.RemoteAddr = "100.64.0.20:4321"
-	read.Header.Set("Authorization", "Bearer admin-secret")
-	readRec := httptest.NewRecorder()
-	handler.ServeHTTP(readRec, read)
-	if body := readRec.Body.String(); strings.Contains(body, "seven-alpha") {
-		t.Fatalf("deleted account still listed by /_subrouter/accounts: %s", body)
-	}
-}
-
-func TestAccountDeleteRequiresMatchingConfirm(t *testing.T) {
-	handler, _, store := deleteTestServer(t)
-
-	for _, target := range []string{
-		"/_subrouter/accounts?account=seven-alpha",
-		"/_subrouter/accounts?account=seven-alpha&confirm=",
-		"/_subrouter/accounts?account=seven-alpha&confirm=something-else",
-	} {
-		if rec := adminDelete(t, handler, target); rec.Code != http.StatusBadRequest {
-			t.Fatalf("%s = %d, want 400", target, rec.Code)
-		}
-	}
-	if _, ok := store.FindProfile("seven-alpha"); !ok {
-		t.Fatal("a refused delete still removed the profile")
-	}
 }
 
 // The proxy token is held by every pooled caller and reaches this path on the

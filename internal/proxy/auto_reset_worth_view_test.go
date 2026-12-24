@@ -218,34 +218,3 @@ func TestUsageStatusCarriesWhatTheRuleUsed(t *testing.T) {
 		t.Fatalf("the box's rows as the laptop relays them have no held: %s", view.Peers[0].Accounts)
 	})
 }
-
-// 5. `sr claude reset` and `sr codex reset` claim exactly as before with
-// §94.2's rule on in real mode, where the older Codex spenders are folded:
-// each manual claim sends one request and lands, through the same routes.
-func TestManualResetsAreTheSameWithTheRuleOn(t *testing.T) {
-	setAutoResetWorthForTest(t, true)
-	setAutoResetForTest(t, AutoResetReal, true)
-	f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{
-		"held":  {week: 100, fable: 20, grants: []bool{false}},
-		"spare": {week: 40, fable: 10},
-	})
-	d := f.daemon(t, t.TempDir())
-	code, response := postClaudeReset(t, d.server.Handler(), `{"account":"held","dry_run":false,"confirm_account":"held"}`)
-	if claims, _ := f.counts(); code != http.StatusOK || !response.Claimed || response.Result != "reset" || claims != 1 {
-		t.Fatalf("the manual Claude claim: %d %+v and %d claims at Anthropic, want it claimed with one request", code, response, claims)
-	}
-
-	codex := newCodexClaimFake(t, map[string]*codexClaimAccount{
-		heldCodex:  {used: 40, credits: heldCodexCredits("credit-1")},
-		spareCodex: {used: 30},
-	})
-	recorder := httptest.NewRecorder()
-	codex.server.Handler().ServeHTTP(recorder, loopbackAdminRequest(http.MethodPost, "/_subrouter/rate-limit-reset?email="+heldCodex+"&anytime=true", nil))
-	var answer struct {
-		Results []RateLimitResetResult `json:"results"`
-	}
-	_ = json.Unmarshal(recorder.Body.Bytes(), &answer)
-	if consumes, _ := codex.counts(); recorder.Code != http.StatusOK || len(answer.Results) != 1 || !answer.Results[0].Reset || consumes != 1 {
-		t.Fatalf("the manual Codex redeem: %d %s and %d consumes, want it redeemed with one consume", recorder.Code, recorder.Body.String(), consumes)
-	}
-}

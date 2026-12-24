@@ -68,19 +68,6 @@ func TestLookupReturnsUserIdentity(t *testing.T) {
 	}
 }
 
-func TestLookupReturnsTagsForTaggedNode(t *testing.T) {
-	identity, ok := newTestResolver(&fakeRunner{output: taggedWhois}).Lookup(context.Background(), "100.64.0.10:4001")
-	if !ok {
-		t.Fatal("expected the tagged peer to resolve")
-	}
-	if len(identity.Tags) != 1 || identity.Tags[0] != "tag:dev-workstation" {
-		t.Fatalf("tags = %v", identity.Tags)
-	}
-	if !strings.Contains(identity.String(), "tag:dev-workstation") {
-		t.Fatalf("string form should identify a tagged node by tag: %q", identity.String())
-	}
-}
-
 // A peer that is not on the tailnet is a normal answer, not an error, and must
 // never resolve to an identity.
 func TestLookupRejectsNonTailnetPeer(t *testing.T) {

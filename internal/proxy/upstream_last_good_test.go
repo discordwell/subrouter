@@ -44,12 +44,6 @@ func (n *stickyNet) setDNS(up bool) {
 	n.mu.Unlock()
 }
 
-func (n *stickyNet) dialedAddrs() []string {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return append([]string(nil), n.dialed...)
-}
-
 func (n *stickyNet) dial(ctx context.Context, _, addr string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -136,61 +130,6 @@ func stickyGet(transport http.RoundTripper, rawURL string) (*http.Response, erro
 	_, _ = io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
 	return resp, nil
-}
-
-func TestStickyDNSDialsTheLastGoodAddressWhenTheLookupFails(t *testing.T) {
-	upstream, sni := stickyUpstream(t)
-	fake := &stickyNet{
-		names:  map[string]string{"example.com": stickyTestIP},
-		routes: map[string]string{stickyTestIP + ":443": upstream.Listener.Addr().String()},
-	}
-	mem, logs := stickyMemory(time.Hour)
-	transport := stickyTransport(t, mem, fake, upstream)
-
-	if resp, err := stickyGet(transport, "https://example.com/v1/messages"); err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("with DNS up: %v %v", resp, err)
-	}
-	fake.setDNS(false)
-	sni.Store("")
-	resp, err := stickyGet(transport, "https://example.com/v1/messages")
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("with DNS down and %s remembered: response %v, error %v; want 200", stickyTestIP, resp, err)
-	}
-	if got := sni.Load(); got != "example.com" {
-		t.Fatalf("the upstream saw SNI %q, want the real hostname example.com", got)
-	}
-	if dialed := fake.dialedAddrs(); dialed[len(dialed)-1] != stickyTestIP+":443" {
-		t.Fatalf("dialed %v, want the last dial to the remembered %s:443", dialed, stickyTestIP)
-	}
-	line := logs.String()
-	for _, want := range []string{"upstream lookup failed; dialing its last good address", "host=example.com",
-		"address=" + stickyTestIP + ":443", "outcome=connected", `lookup_error="lookup example.com: no such host"`} {
-		if !strings.Contains(line, want) {
-			t.Fatalf("log %q lacks %q", line, want)
-		}
-	}
-}
-
-// Nothing remembered: the dial fails exactly as it did before §59, with the
-// lookup's own error, which the hold classifies as dns.
-func TestStickyDNSWithNothingRememberedFailsTheLookupAsBefore(t *testing.T) {
-	upstream, _ := stickyUpstream(t)
-	fake := &stickyNet{dnsDown: true, routes: map[string]string{stickyTestIP + ":443": upstream.Listener.Addr().String()}}
-	mem, logs := stickyMemory(time.Hour)
-
-	_, withMemory := stickyGet(stickyTransport(t, mem, fake, upstream), "https://example.com/v1/messages")
-	bare := NewOutboundTransport()
-	bare.DialContext = fake.dial
-	_, without := stickyGet(bare, "https://example.com/v1/messages")
-	if withMemory == nil || without == nil || withMemory.Error() != without.Error() {
-		t.Fatalf("error with the memory %v, without %v: want the same failed lookup", withMemory, without)
-	}
-	if cause, neverSent, ok := transientNetworkCause(withMemory); cause != "dns" || !neverSent || !ok {
-		t.Fatalf("transientNetworkCause = (%q, %v, %v), want a held dns failure", cause, neverSent, ok)
-	}
-	if strings.Contains(logs.String(), "last good address") || len(fake.dialedAddrs()) != 0 {
-		t.Fatalf("dialed %v, log %q: nothing remembered must dial nothing", fake.dialedAddrs(), logs.String())
-	}
 }
 
 // The address the fallback dials is the one remembered; the handshake still

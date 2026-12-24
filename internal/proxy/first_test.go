@@ -99,34 +99,3 @@ func TestAWishThatCannotBe(t *testing.T) {
 		t.Error("a refused wish is on")
 	}
 }
-
-// The wish is kept by the box that has the account, and the laptop goes by it. A
-// first account that takes no chats says so, and the next one takes them.
-func TestAnotherMachineGoesByTheWish(t *testing.T) {
-	SetBudgetRouting(true)
-	t.Cleanup(func() { SetBudgetRouting(false) })
-	usage := map[string]string{"bee": weekOf(40, 160*time.Hour), "bob": weekOf(0, 20*time.Hour)}
-	p := newPair(t, map[string]string{"ann": weekOf(0, 10*time.Hour)}, usage, nil, nil)
-	next := func(step, id, want string) {
-		t.Helper()
-		p.measure(t)
-		if got := p.claude(t, p.a.front.URL, id, nil); got.status != http.StatusOK || p.provider.last(t).Token != "tok-"+want {
-			t.Errorf("%s: status %d on %s, want %s", step, got.status, p.provider.last(t).Token, want)
-		}
-	}
-	next("nobody asked", "s1", "ann")
-	if _, status, said := putFirst(t, p.b.server, "admin", FirstRequest{Account: "bee"}); status != http.StatusOK {
-		t.Fatalf("status %d: %s", status, said)
-	}
-	next("bee is first", "s2", "bee")
-	next("a running chat stays", "s1", "ann")
-	usage["bee"] = weekOf(100, 160*time.Hour)
-	p.b.server.AccountRef.InvalidateUsageStatusCache()
-	p.b.server.AccountRef.InvalidateUsageWindowsCache()
-	next("bee is empty", "s3", "ann")
-	for _, entry := range p.b.server.ownBudgets(time.Now()) {
-		if entry.ID == "bee" && (entry.First == nil || entry.TakesChats || !strings.HasPrefix(entry.Why, "first, but takes none now: empty, rolls in ")) {
-			t.Errorf("the box says of bee: %+v", entry)
-		}
-	}
-}

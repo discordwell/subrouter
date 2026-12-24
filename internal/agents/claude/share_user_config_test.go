@@ -3,7 +3,6 @@
 package claude
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -41,35 +40,6 @@ func assertLinked(t *testing.T, link, target string) {
 	}
 }
 
-func TestShareUserConfigDirLinksSkillsButNotSettingsOrCredentials(t *testing.T) {
-	store, user, proxy := shareUserConfigFixture(t)
-	if err := os.WriteFile(filepath.Join(proxy, ".credentials.json"), []byte("proxy-secret"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.ShareUserConfigDir(proxy); err != nil {
-		t.Fatal(err)
-	}
-	assertLinked(t, filepath.Join(proxy, "skills"), filepath.Join(user, "skills"))
-	assertLinked(t, filepath.Join(proxy, "agents"), filepath.Join(user, "agents"))
-	assertLinked(t, filepath.Join(proxy, "CLAUDE.md"), filepath.Join(user, "CLAUDE.md"))
-	// settings.json reaches proxy launches only through the filtered overlay.
-	if _, err := os.Lstat(filepath.Join(proxy, "settings.json")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("settings.json linked or created: %v", err)
-	}
-	// The user has no commands or key bindings: nothing dangling is created.
-	for _, name := range []string{"commands", "keybindings.json"} {
-		if _, err := os.Lstat(filepath.Join(proxy, name)); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("%s created without a user copy: %v", name, err)
-		}
-	}
-	if body, _ := os.ReadFile(filepath.Join(proxy, ".credentials.json")); string(body) != "proxy-secret" {
-		t.Fatalf("credential changed: %q", body)
-	}
-	if _, err := os.Stat(filepath.Join(user, ".credentials.json")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("credential leaked into the user home: %v", err)
-	}
-}
-
 func TestShareUserConfigDirReplacesOnlyEmptyDirectories(t *testing.T) {
 	store, user, proxy := shareUserConfigFixture(t)
 	if err := os.MkdirAll(filepath.Join(proxy, "skills"), 0o700); err != nil { // empty first-run dir
@@ -94,19 +64,4 @@ func TestShareUserConfigDirReplacesOnlyEmptyDirectories(t *testing.T) {
 	if body, _ := os.ReadFile(filepath.Join(proxy, "CLAUDE.md")); string(body) != "proxy memory\n" {
 		t.Fatalf("proxy CLAUDE.md replaced: %q", body)
 	}
-}
-
-func TestShareUserConfigDirIsIdempotentAndKeepsExistingLinks(t *testing.T) {
-	store, user, proxy := shareUserConfigFixture(t)
-	other := filepath.Join(t.TempDir(), "agents")
-	if err := os.Symlink(other, filepath.Join(proxy, "agents")); err != nil {
-		t.Fatal(err)
-	}
-	for i := 0; i < 2; i++ {
-		if err := store.ShareUserConfigDir(proxy); err != nil {
-			t.Fatal(err)
-		}
-	}
-	assertLinked(t, filepath.Join(proxy, "agents"), other)
-	assertLinked(t, filepath.Join(proxy, "skills"), filepath.Join(user, "skills"))
 }

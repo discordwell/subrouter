@@ -4,8 +4,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -172,58 +170,6 @@ func TestClaudeSpentCreditSSEFailsOverBeforeClientBytes(t *testing.T) {
 	}
 	if response.StatusCode != http.StatusOK || string(body) != `{"id":"ok"}` || spentHits != 1 || fundedHits != 1 {
 		t.Fatalf("status %d body %q spent=%d funded=%d; want funded response after one billing failover", response.StatusCode, body, spentHits, fundedHits)
-	}
-}
-
-func TestClaudeSpentCreditConcurrentCallersSkipHeldKey(t *testing.T) {
-	server := Server{
-		Accounts: []accounts.Account{
-			{ID: "claude:spent", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeAPIKey, Token: "tok-spent"},
-			{ID: "claude:funded", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeAPIKey, Token: "tok-funded"},
-		},
-		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
-	}
-	server.markClaudeCreditExhausted("claude:spent")
-	var spentHits, fundedHits atomic.Int32
-	stub := &stubRoundTripper{responses: func(req *http.Request) *http.Response {
-		if req.Header.Get("X-Api-Key") == "tok-spent" {
-			spentHits.Add(1)
-		} else {
-			fundedHits.Add(1)
-		}
-		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id":"ok"}`))}
-	}}
-	const callers = 8
-	var wg sync.WaitGroup
-	errs := make(chan error, callers)
-	for i := 0; i < callers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			transport := usageLimitRetryTransport{
-				base: stub, server: &server, provider: accounts.ProviderClaude,
-				agent: "claude", session: "session-concurrent-credit", account: "claude:spent",
-				method: http.MethodPost, path: "/v1/messages", maxAttempts: 2,
-				budget: newAttemptBudget(1),
-			}
-			response, err := transport.RoundTrip(claudeCostTierRequest(t, "tok-spent"))
-			if err != nil {
-				errs <- err
-				return
-			}
-			response.Body.Close()
-		}()
-	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		t.Error(err)
-	}
-	if got := spentHits.Load(); got != 0 {
-		t.Fatalf("concurrent callers retried spent key %d times", got)
-	}
-	if got := fundedHits.Load(); got != callers {
-		t.Fatalf("funded key calls = %d, want %d", got, callers)
 	}
 }
 

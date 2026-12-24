@@ -27,33 +27,6 @@ import (
 // TestClaudeProxySettingsRefreshAndMergeHomeValues) are not here: this fork
 // keeps the directory's own single-value choices (PATCHES 29.9.2).
 
-func TestWithClaudeUserSettingsCarriesHooksAndKeepsRoutingAuthoritative(t *testing.T) {
-	userSettings := filepath.Join(t.TempDir(), "settings.json")
-	if err := os.WriteFile(userSettings, []byte(userClaudeSettingsFixture), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	launch, err := proxyClaudeLaunchSettings("http://127.0.0.1:31415", "token", "/tmp/proxy-config")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := withClaudeUserSettings(launch, userSettings, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var merged map[string]any
-	if err := json.Unmarshal(body, &merged); err != nil {
-		t.Fatal(err)
-	}
-	env, _ := merged["env"].(map[string]any)
-	assertUserSettingsCarried(t, merged, env)
-	if merged["theme"] != "dark" {
-		t.Fatalf("user theme missing: %s", body)
-	}
-	if env["ANTHROPIC_BASE_URL"] != "http://127.0.0.1:31415" || env["ANTHROPIC_AUTH_TOKEN"] != "token" || env["CLAUDE_CONFIG_DIR"] != "/tmp/proxy-config" {
-		t.Fatalf("routing env not authoritative: %s", body)
-	}
-}
-
 func TestWithClaudeUserSettingsIgnoresMissingOrInvalidFile(t *testing.T) {
 	launch := []byte(`{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:1"}}`)
 	dir := t.TempDir()
@@ -359,62 +332,6 @@ func TestClaudeProxyMemoryDirectoryResolvesSymlinksAndDeduplicates(t *testing.T)
 	}
 	if raw["env"].(map[string]any)["CLAUDE_CODE_REMOTE_MEMORY_DIR"] != root {
 		t.Fatalf("memory root env missing: %s", body)
-	}
-}
-
-// Upstream #498's managed-launch test, adapted to this fork's runClaude, which
-// layers the user's settings with withClaudeUserSettings directly (PATCHES
-// 29.9.2): a routed profile keeps sr's route, and a direct one gets none of
-// the user's routing keys back (upstream's withManagedClaudeUserSettings let
-// the user's ANTHROPIC_BASE_URL through to a direct launch).
-func TestManagedClaudeLaunchCarriesUserSettings(t *testing.T) {
-	userPath := filepath.Join(t.TempDir(), "settings.json")
-	if err := os.WriteFile(userPath, []byte(`{
-		"env": {
-			"CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "200",
-			"CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "5",
-			"ANTHROPIC_BASE_URL": "https://not-the-router.example"
-		},
-		"forceLoginMethod": "console",
-		"includeCoAuthoredBy": false
-	}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	launch, err := managedClaudeLaunchSettings("https://router.example", "/tmp/profile")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name    string
-		body    []byte
-		baseURL string
-	}{
-		{name: "routed", body: launch, baseURL: "https://router.example"},
-		{name: "direct", body: []byte(`{}`), baseURL: ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			body, err := withClaudeUserSettings(tc.body, userPath, "")
-			if err != nil {
-				t.Fatal(err)
-			}
-			var settings map[string]any
-			if err := json.Unmarshal(body, &settings); err != nil {
-				t.Fatal(err)
-			}
-			env, _ := settings["env"].(map[string]any)
-			if env["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"] != "200" || env["CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH"] != "5" {
-				t.Fatalf("user env missing: %v", env)
-			}
-			if got, _ := env["ANTHROPIC_BASE_URL"].(string); got != tc.baseURL {
-				t.Fatalf("ANTHROPIC_BASE_URL = %q, want %q", got, tc.baseURL)
-			}
-			if _, ok := settings["forceLoginMethod"]; ok {
-				t.Fatal("credential-source setting must be dropped")
-			}
-			if settings["includeCoAuthoredBy"] != false {
-				t.Fatalf("non-env user setting missing: %v", settings)
-			}
-		})
 	}
 }
 

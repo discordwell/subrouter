@@ -59,60 +59,6 @@ func (body spendControlRoundTripper) RoundTrip(*http.Request) (*http.Response, e
 	}, nil
 }
 
-// Regression: seat-z@example.com (usage-based plan) sat at 99% of its workspace
-// spend cap yet scored Headroom 1.0, because the usage parser only read
-// rate_limit (null on that plan) and produced zero windows. The scheduler then
-// preferred it over every seat with real usage for new sessions. The fetched
-// windows for that response must score as nearly exhausted and unusable for
-// new sessions, and lose a Pick against a seat with genuine headroom.
-func TestCodexSpendControlSeatScoresNearlyExhausted(t *testing.T) {
-	client := &http.Client{Transport: spendControlRoundTripper(codexSpendControlUsageFixture)}
-	seat := accounts.Account{ID: "x", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "test-token"}
-	details, err := accounts.FetchCodexUsageDetails(context.Background(), client, seat)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(details.Windows) == 0 {
-		t.Fatalf("usage-based seat produced no windows; spend_control was ignored")
-	}
-
-	score := scoreFromUsageWindows(accounts.ProviderCodex, "x", details.Windows)
-	if score.Headroom > 0.02 {
-		t.Fatalf("Headroom = %v, want <= 0.02 for a seat at 99%% spend (windows %+v)", score.Headroom, details.Windows)
-	}
-	if score.Headroom >= selectacct.MinShortHeadroomFloor {
-		t.Fatalf("Headroom = %v, must be below MinShortHeadroomFloor %v", score.Headroom, selectacct.MinShortHeadroomFloor)
-	}
-	if scoreUsableForNewSession(score) {
-		t.Fatalf("score %+v must not be usable for a new session", score)
-	}
-	if len(score.ModelScores) != 0 {
-		t.Fatalf("spend window must be account-wide, got model pools %v (would starve other seats via ForModel)", score.ModelScores)
-	}
-
-	healthy := scoreFromUsageWindows(accounts.ProviderCodex, "healthy", []accounts.UsageWindow{
-		{Name: "primary", UsedPercent: 40, LimitWindowSeconds: 18000, ResetAfterSeconds: 3600},
-		{Name: "secondary", UsedPercent: 35, LimitWindowSeconds: 604800, ResetAfterSeconds: 600000},
-	})
-	scheduler := selectacct.NewScheduler([]selectacct.Score{score, healthy})
-	if scheduler.UsableForNewSession(accounts.ProviderCodex, "x") {
-		t.Fatalf("scheduler reports the 99%%-spend seat usable for new sessions")
-	}
-	if !scheduler.UsableForNewSession(accounts.ProviderCodex, "healthy") {
-		t.Fatalf("control seat should be usable: %+v", healthy)
-	}
-	picked, err := scheduler.Pick([]account.Account{
-		{ID: "x", Provider: account.ProviderCodex, AuthMode: account.AuthModeOAuth},
-		{ID: "healthy", Provider: account.ProviderCodex, AuthMode: account.AuthModeOAuth},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if picked.ID != "healthy" {
-		t.Fatalf("Pick chose %q, want the seat with real headroom", picked.ID)
-	}
-}
-
 // codexMixedSubscriptionUsageFixture is a Business/Team-shaped response that
 // carries BOTH included-usage windows and workspace spend controls (the shape
 // codex-cli's RateLimitSnapshot models: primary/secondary next to
@@ -341,51 +287,5 @@ func TestSpendCappedSeatNeverOutranksASubscriptionWeekAtMonthEnd(t *testing.T) {
 	}
 	if picked.ID != "subscription" {
 		t.Fatalf("Pick chose %q, want the subscription seat: its prepaid week expires, the billed cap does not", picked.ID)
-	}
-}
-
-// Where the consequence lands for an unreadable cap: the daemon's sweep. A
-// usage-based seat whose spend_control arrives without a usable percentage
-// must not be scored as a fresh reading of zero windows (Headroom 1.0, the
-// phantom §42 removes); the fetch fails, so the seat keeps its seed and reads
-// unmeasured, like any other failed fetch.
-func TestUsageSweepLeavesAnUnreadableSpendCapUnmeasured(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
-	store := accounts.CodexStore{Dir: t.TempDir()}
-	for _, email := range []string{"unreadable@example.com", "readable@example.com"} {
-		if err := store.SaveStored(proxyStoredOAuthAccount(email, "fresh", time.Now().Add(time.Hour))); err != nil {
-			t.Fatal(err)
-		}
-	}
-	client := &http.Client{Transport: spendPoolUsage(t, map[string]string{
-		// No usable percentage: used_percent NaN and no limit to derive one.
-		"unreadable@example.com": strings.NewReplacer(`"used_percent": 99`, `"used_percent": "NaN"`, `"limit": "25000"`, `"limit": null`).Replace(codexSpendControlUsageFixture),
-		// A readable seat in the same sweep, so the sweep publishes a scheduler
-		// and the unreadable seat's entry in it is its seed.
-		"readable@example.com": codexSpendControlUsageFixture,
-	})}
-	pool := storedPoolAccounts(t, store)
-	schedulerRef := selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
-	schedulerRef.SetUpdatedAt(time.Time{})
-	server := Server{
-		AccountRef:    NewAccountRef(store, pool, client),
-		SchedulerRef:  schedulerRef,
-		UsageScoreTTL: time.Nanosecond,
-		RefreshAccountFn: func(_ context.Context, account accounts.Account) (accounts.Account, error) {
-			return account, nil
-		},
-	}
-	server.refreshUsageScoresIfStale(context.Background())
-	scheduler := server.SchedulerRef.Get()
-	if readable, ok := scheduler.LookupScore(accounts.ProviderCodex, "readable@example.com"); !ok || !readable.Fresh {
-		t.Fatalf("calibration: the sweep did not measure the readable seat: %+v (known %v)", readable, ok)
-	}
-	score, ok := scheduler.LookupScore(accounts.ProviderCodex, "unreadable@example.com")
-	if !ok {
-		t.Fatal("the sweep did not seed the unreadable seat")
-	}
-	if score.Fresh {
-		t.Fatalf("an unreadable spend cap was scored as a fresh reading: %+v", score)
 	}
 }

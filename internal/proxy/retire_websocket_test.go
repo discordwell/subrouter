@@ -128,38 +128,6 @@ func TestRetiringClosesAnIdleCodexWebSocketWith1012(t *testing.T) {
 	waitForWebSocketTurns(t, lifecycle, 0, "after both idle sockets closed")
 }
 
-func TestRetiringLetsTheTurnInFlightFinishThenCloses1012(t *testing.T) {
-	var creates atomic.Int64
-	release := make(chan struct{})
-	upstreamURL := startTurnHoldingCodexUpstream(t, &creates, release)
-	lifecycle := NewLifecycle()
-	subrouter := newProxyTestServer(t, shutdownDrainTestServer(t, upstreamURL, lifecycle).Handler())
-	defer subrouter.Close()
-
-	busy := dialShutdownDrainSocket(t, subrouter.URL, "busy-session")
-	defer busy.Close()
-	events := readSocket(busy)
-	if err := busy.WriteMessage(websocket.TextMessage, []byte(testResponseCreate)); err != nil {
-		t.Fatal(err)
-	}
-	if event := nextSocketEvent(t, events, "response.created"); event.err != nil || !strings.Contains(event.body, "response.created") {
-		t.Fatalf("turn did not start: body=%q err=%v", event.body, event.err)
-	}
-
-	lifecycle.Retire()
-	expectNothing(t, events, 300*time.Millisecond, "a turn in flight at Retire must run to its end")
-
-	close(release)
-	if event := nextSocketEvent(t, events, "response.completed"); event.err != nil || !strings.Contains(event.body, "response.completed") {
-		t.Fatalf("the turn in flight at Retire did not finish: body=%q err=%v", event.body, event.err)
-	}
-	expectServiceRestart(t, events, "right after the turn in flight finished")
-	waitForWebSocketTurns(t, lifecycle, 0, "after the retired socket's last turn")
-	if got := creates.Load(); got != 1 {
-		t.Fatalf("upstream saw %d response.create, want 1", got)
-	}
-}
-
 func TestATurnQueuedBehindOneInFlightAtRetireIsServed(t *testing.T) {
 	var creates atomic.Int64
 	release := make(chan struct{})

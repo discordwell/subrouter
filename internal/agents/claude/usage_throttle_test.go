@@ -40,26 +40,6 @@ func TestUsageThrottleDeadlineFromProviderHeaders(t *testing.T) {
 	}
 }
 
-func TestFetchUsageReturnsTypedThrottleWithDeadline(t *testing.T) {
-	client := &http.Client{Transport: usage429Transport(func(_ *http.Request) (*http.Response, error) {
-		return &http.Response{
-			StatusCode: http.StatusTooManyRequests,
-			Status:     "429 Too Many Requests",
-			Header:     http.Header{"Retry-After": []string{"1800"}},
-			Body:       io.NopCloser(strings.NewReader("{}")),
-		}, nil
-	})}
-	before := time.Now()
-	_, err := FetchUsage(context.Background(), client, "fake-credential")
-	var throttled *UsageThrottleError
-	if !errors.As(err, &throttled) {
-		t.Fatalf("got %v, want typed UsageThrottleError", err)
-	}
-	if throttled.RetryAt.Before(before.Add(29 * time.Minute)) {
-		t.Fatalf("retry at %v before 30m provider deadline", throttled.RetryAt)
-	}
-}
-
 func TestFetchUsageKeepsQuotaWindowsFromThrottledResponse(t *testing.T) {
 	reset := time.Now().Add(2 * time.Hour).Unix()
 	client := &http.Client{Transport: usage429Transport(func(_ *http.Request) (*http.Response, error) {

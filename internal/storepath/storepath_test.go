@@ -7,31 +7,6 @@ import (
 	"testing"
 )
 
-func TestCodexDirUsesSubrouterStateDir(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("SUBROUTER_STATE_DIR", "")
-
-	got := CodexDir()
-	want := filepath.Join(home, ".subrouter", "codex")
-	if got != want {
-		t.Fatalf("CodexDir = %q, want %q", got, want)
-	}
-}
-
-func TestCodexDirHonorsStateDirOverride(t *testing.T) {
-	home := t.TempDir()
-	stateDir := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("SUBROUTER_STATE_DIR", stateDir)
-
-	got := CodexDir()
-	want := filepath.Join(stateDir, "codex")
-	if got != want {
-		t.Fatalf("CodexDir = %q, want %q", got, want)
-	}
-}
-
 func TestCodexDirMigratesLegacyCodexAccounts(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

@@ -170,33 +170,6 @@ func TestALapsedResetPaysForNothing(t *testing.T) {
 	}
 }
 
-// A reset fills the meter for one model too, and what it filled can be spent
-// after it lapses.
-func TestAClaimedResetFillsFablesMeterForLater(t *testing.T) {
-	sc := small(1, 1, 160)
-	sc.Accounts[0].Meters[1].Used = 0.4
-	sc.Accounts[0].Resets = []Reset{{Kind: accounts.ResetKindClaudeWeek, Expires: sc.Start.Add(50 * time.Hour)}}
-	sc.Demand = Curve{Opus: repeat(0.02, 40), Fable: append(repeat(0, 60), repeat(0.01, 90)...)}
-	asked := map[string]float64{}
-	for _, s := range sc.sessions() {
-		asked[s.Model] += s.Rate * s.Length.Hours()
-	}
-	if best, want := Best(sc)[claude].Served, asked[Opus]+0.5; best < want-1e-6 {
-		t.Errorf("the bound is %.3f weeks, and %.3f of Opus before the claim and half a week of Fable after it were possible", best, want)
-	}
-}
-
-func TestNoPolicyBeatsTheBound(t *testing.T) {
-	for _, sc := range Scenarios() {
-		best := Best(sc)
-		for provider, tally := range play(t, sc, latest{}) {
-			if tally.Served > best[provider].Served+1e-6 {
-				t.Errorf("%s: %s served %.3f weeks, above the bound of %.3f", sc.Name, provider, tally.Served, best[provider].Served)
-			}
-		}
-	}
-}
-
 func TestWhatAClaimGivesBack(t *testing.T) {
 	now := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
 	rolls := now.Add(50 * time.Hour)

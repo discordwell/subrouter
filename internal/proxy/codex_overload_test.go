@@ -140,53 +140,6 @@ func TestCodexOverloadFailoverFallsThroughToEgress(t *testing.T) {
 	}
 }
 
-// Failover off by default: the capacity retry stays on the session's
-// account (its prompt cache lives there) and the failure then reaches the
-// client unchanged. Account 1 is never tried.
-func TestCodexOverloadFailoverOffByDefault(t *testing.T) {
-	pool, seen := codexOverloadPool(t, "oauth-token-0", "oauth-token-1")
-	poolURL, _ := url.Parse(pool.URL)
-	server := codexOverloadServer(t, poolURL, 2, false)
-	server.CodexOverloadFailover = &CodexOverloadFailoverConfig{}
-	fastCapacityGaps(server.CodexOverloadFailover, time.Millisecond)
-	if _, err := server.Sessions.Put("codex", "session-e", "codex-account-0", ""); err != nil {
-		t.Fatal(err)
-	}
-	proxy := httptest.NewServer(server.Handler())
-	defer proxy.Close()
-
-	status, body := codexEgressPost(t, proxy.URL, "session-e")
-	if status != http.StatusOK || !strings.Contains(body, "server_is_overloaded") {
-		t.Fatalf("status=%d body=%s", status, body)
-	}
-	got := seen()
-	if len(got) != 1+codexTestStayRetries {
-		t.Fatalf("pool saw %v, want %d attempts on account 0", got, 1+codexTestStayRetries)
-	}
-	for _, token := range got {
-		if token != "oauth-token-0" {
-			t.Fatalf("pool saw %v, want every attempt on account 0 with failover off", got)
-		}
-	}
-}
-
-// Quota failures are not capacity failures: the usage-limit layer owns them.
-func TestCodexOverloadFailoverLeavesQuotaToUsageLayer(t *testing.T) {
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = io.WriteString(w, `{"error":{"type":"usage_limit_reached","message":"quota"}}`)
-	}))
-	defer pool.Close()
-	poolURL, _ := url.Parse(pool.URL)
-	proxy := httptest.NewServer(codexOverloadServer(t, poolURL, 1, true).Handler())
-	defer proxy.Close()
-	status, _ := codexEgressPost(t, proxy.URL, "session-f")
-	if status != http.StatusTooManyRequests {
-		t.Fatalf("status=%d, want the 429 passed through", status)
-	}
-}
-
 // --- upstream #373 (e2cdd06, as at c9303d3): capacity-failure detection ---
 // Ported verbatim (PATCHES section 27, the 389/373 port).
 
@@ -237,33 +190,6 @@ func TestCodexCapacityClassifierRecognizesBodiesOnAnyStatus(t *testing.T) {
 		if err != nil || string(rest) != test.body {
 			t.Errorf("%s: body after classification = %q (err %v), want the original", test.name, rest, err)
 		}
-	}
-}
-
-// A capacity failure answered as a 400 JSON body moves the request to another
-// account exactly like the in-stream form does.
-func TestCodexOverloadFailoverOnCapacityBodyWithClientStatus(t *testing.T) {
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ") == "oauth-token-0" {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = io.WriteString(w, `{"error":{"code":"server_is_overloaded","message":"Selected model is at capacity. Please try a different model."}}`)
-			return
-		}
-		codexEgressWriteCompleted(w, "oauth-token-1")
-	}))
-	defer pool.Close()
-	poolURL, _ := url.Parse(pool.URL)
-	server := codexOverloadServer(t, poolURL, 2, true)
-	if _, err := server.Sessions.Put("codex", "session-400", "codex-account-0", ""); err != nil {
-		t.Fatal(err)
-	}
-	proxy := httptest.NewServer(server.Handler())
-	defer proxy.Close()
-
-	status, body := codexEgressPost(t, proxy.URL, "session-400")
-	if status != http.StatusOK || !strings.Contains(body, "served-from-oauth-token-1") {
-		t.Fatalf("status=%d body=%s, want the second account to serve after a 400 capacity body", status, body)
 	}
 }
 

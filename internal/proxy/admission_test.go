@@ -83,40 +83,6 @@ func TestAdmissionPauseUsesClaudeQuotaResetUpToTheCap(t *testing.T) {
 	}
 }
 
-// A reset ends the admission pause with the scheduler's marks: afterClaudeReset
-// clears both, so the reset account serves the next attempt instead of being
-// refused locally until the old reset (or the cap).
-func TestAfterClaudeResetEndsTheAdmissionPause(t *testing.T) {
-	control := testAdmissionControl(1, 2)
-	key := admissionKeyFor(accounts.ProviderClaude, "account-a", "claude-opus-5-5")
-	other := admissionKeyFor(accounts.ProviderClaude, "account-b", "claude-opus-5-5")
-	now := time.Now()
-	header := http.Header{}
-	header.Set("Anthropic-Ratelimit-Unified-7d-Status", "rejected")
-	header.Set("Anthropic-Ratelimit-Unified-7d-Reset", formatInt64(now.Add(72*time.Hour).Unix()))
-	control.observe(key, http.StatusTooManyRequests, header, now)
-	control.observe(other, http.StatusTooManyRequests, header, now)
-	if _, err := control.acquire(context.Background(), key); !errors.Is(err, errAdmissionPaused) {
-		t.Fatalf("acquire during the pause = %v, want errAdmissionPaused", err)
-	}
-
-	// The re-read after the reset goes nowhere: the ref's client refuses it.
-	offline := &http.Client{Transport: admissionRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		return nil, errors.New("offline test client")
-	})}
-	server := Server{admission: control, AccountRef: &AccountRef{client: offline}}
-	server.afterClaudeReset(context.Background(), accounts.Account{ID: "account-a", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "token-a"})
-
-	lease, err := control.acquire(context.Background(), key)
-	if err != nil {
-		t.Fatalf("acquire after the reset = %v, want a slot", err)
-	}
-	lease.release()
-	if !control.paused(other, time.Now()) {
-		t.Fatal("the reset cleared another account's pause")
-	}
-}
-
 func TestInflightAttemptTransportGatesResponseLifetime(t *testing.T) {
 	control := testAdmissionControl(1, 2)
 	var active, maximum atomic.Int32

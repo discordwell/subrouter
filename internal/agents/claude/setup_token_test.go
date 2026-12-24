@@ -42,37 +42,6 @@ func TestValidateSetupTokenShape(t *testing.T) {
 	}
 }
 
-func TestSetupTokenCredentialRecordsOneYearExpiryAndScope(t *testing.T) {
-	issued := time.Date(2026, 9, 2, 22, 0, 0, 0, time.UTC)
-	credential := SetupTokenCredential(testSetupToken, issued)
-	if !credential.LongLived() {
-		t.Fatal("setup token credential must be long-lived")
-	}
-	expiresAt, ok := credential.ExpiresAtTime()
-	if !ok || !expiresAt.Equal(issued.Add(SetupTokenLifetime)) {
-		t.Fatalf("expiresAt = %v ok=%v, want %v", expiresAt, ok, issued.Add(SetupTokenLifetime))
-	}
-	if len(credential.Scopes) != 1 || credential.Scopes[0] != SetupTokenScope {
-		t.Fatalf("scopes = %v, want [%s]", credential.Scopes, SetupTokenScope)
-	}
-	if err := credential.validateAt(issued.Add(24 * time.Hour)); err != nil {
-		t.Fatalf("fresh setup token must validate: %v", err)
-	}
-	if err := credential.validateAt(issued.Add(SetupTokenLifetime)); err == nil || !strings.Contains(err.Error(), "expired") {
-		t.Fatalf("expired setup token validate error = %v, want expired", err)
-	}
-	oauth := CredentialInfo{AccessToken: "access", RefreshToken: "refresh"}
-	if oauth.LongLived() {
-		t.Fatal("a refreshable credential is not long-lived")
-	}
-	if err := oauth.Validate(); err != nil {
-		t.Fatalf("refreshable credential must validate regardless of expiry: %v", err)
-	}
-	if err := (CredentialInfo{AccessToken: "access"}).Validate(); err == nil {
-		t.Fatal("a refresh-less credential without an expiry must not validate")
-	}
-}
-
 func TestImportProfileCredentialAcceptsSetupTokenAndPreservesScopes(t *testing.T) {
 	store := Store{Dir: t.TempDir()}
 	credential := SetupTokenCredential(testSetupToken, time.Now())

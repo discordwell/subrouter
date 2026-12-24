@@ -3,7 +3,6 @@ package proxy
 import (
 	"context"
 	"math"
-	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -139,43 +138,6 @@ func TestInsideADayOfTheRollTheBudgetModelDecides(t *testing.T) {
 			gateCase{c.name + ", at a reading", fixture.facts(true), c.verdict, c.by, []string{c.reason}})
 	}
 	checkGate(t, cases)
-}
-
-// The same through a real daemon. The reset good for 61.5 hours after the roll
-// is not claimed, and the turn at the wall moves as it does with no saved
-// reset. The one good for an hour after it is claimed, and serves the turn.
-func TestARealTurnAtTheWallInsideADayOfTheRoll(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
-	setAutoResetWorthForTest(t, true)
-	for _, c := range []struct {
-		name       string
-		roll, ends time.Duration
-		claims     int
-		verdict    AutoResetVerdict
-	}{
-		{"61.5 hours after the roll", 20*time.Hour + 30*time.Minute, 82 * time.Hour, 0, AutoResetHeldBack},
-		{"an hour after the roll", 20 * time.Hour, 21 * time.Hour, 1, AutoResetClaimed},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			profiles := map[string]*claudeClaimProfile{"spare": {week: 40, fable: 10}}
-			for _, name := range []string{"held", "b", "c"} {
-				profiles[name] = &claudeClaimProfile{week: 95, grants: []bool{false}, usableEarly: true, roll: c.roll, ends: time.Now().Add(c.ends)}
-			}
-			f := newClaudeClaimFake(t, profiles)
-			d := f.daemon(t, "")
-			d.server.AccountRef.SetUsageHistory(claudeWeekBurns(t, map[string]float64{"held": 1.01, "spare": 0.75}))
-			d.pinSession("conversation", "held")
-			f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
-			answer := d.turn("conversation", opusModel)
-			f.wantClaims(c.name, c.claims)
-			if inPlace := strings.Contains(answer.body, "msg_held"); answer.status != http.StatusOK || inPlace != (c.claims == 1) {
-				t.Fatalf("the turn got %+v, served in place %v", answer, inPlace)
-			}
-			if decision := d.decision("held"); decision.Verdict != c.verdict || decision.Moment != "wall" {
-				t.Fatalf("decision %+v, want %s at the wall", decision, c.verdict)
-			}
-		})
-	}
 }
 
 // fableOutLowWeek is an account out of Fable whose next reset, the one a

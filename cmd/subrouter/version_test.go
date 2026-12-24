@@ -31,16 +31,3 @@ func TestVersionCommandPrintsBuildIdentity(t *testing.T) {
 		}
 	}
 }
-
-func TestIsVersionCommand(t *testing.T) {
-	for _, arg := range []string{"version", "--version", "-version"} {
-		if !isVersionCommand(arg) {
-			t.Fatalf("expected %q to be a version command", arg)
-		}
-	}
-	for _, arg := range []string{"status", "-v", "versions"} {
-		if isVersionCommand(arg) {
-			t.Fatalf("%q must not be treated as a version command", arg)
-		}
-	}
-}

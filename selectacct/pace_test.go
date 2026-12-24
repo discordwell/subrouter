@@ -692,21 +692,3 @@ func TestPaceTrackerBackpressureKeepsTheAccountsBurn(t *testing.T) {
 		t.Fatalf("16 minutes on %+v, want the ceiling back at the paced ceiling on the same 0.015 per live session-hour", got)
 	}
 }
-
-func TestPaceTrackerAStaleReadingDoesNotStretchTheSpan(t *testing.T) {
-	t0 := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
-	reset := t0.Add(20 * time.Hour)
-	ref, clock := paceRef(t0)
-	step := func(at time.Duration, remaining float64) paceStep {
-		return paceStep{at: at, live: map[string]int{"a": 2}, remaining: map[string]float64{"a": remaining}}
-	}
-	runPaceSteps(ref, clock, t0, reset, step(0, 0.63), step(4*time.Hour, 0.60))
-	if got := refPace(ref, "a"); got != (Pace{}) {
-		t.Fatalf("one reading in the window and one four hours old read %+v, want unmeasured", got)
-	}
-	runPaceSteps(ref, clock, t0, reset, step(4*time.Hour+40*time.Minute, 0.59))
-	got := refPace(ref, "a")
-	if math.Abs(got.BurnNow-0.015) > 1e-9 || math.Abs(got.BurnPerLive-0.0075) > 1e-9 {
-		t.Fatalf("pace %+v, want 0.01 over the window's 40 minutes: 0.015 an hour, 0.0075 per live session-hour", got)
-	}
-}

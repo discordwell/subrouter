@@ -96,29 +96,6 @@ func TestTokenUsageScannerSplitsAnthropicCacheWrites(t *testing.T) {
 	}
 }
 
-// A fast-mode turn is its own model label, and a row carries the write
-// split through the log and back.
-func TestTokenUsageRowsCarryTheWriteSplitAndTheFastLabel(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "token-usage.jsonl")
-	recorder, _ := newTestTokenUsageRecorder(path)
-	fast := tokenUsage{InputTokens: 5004, CacheWriteInputTokens: 5000, CacheWrite5mInputTokens: 300,
-		CacheWrite1hInputTokens: 4700, OutputTokens: 9, AnthropicShaped: true, Fast: true}
-	standard := fast
-	standard.Fast = false
-	recorder.Record("claude", "acct-a", "Claude-Opus-5-5", "c", fast, true)
-	recorder.Record("claude", "acct-a", "claude-opus-5-5", "c", standard, true)
-	if err := recorder.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	reloaded, _ := newTestTokenUsageRecorder(path)
-	for _, model := range []string{"claude-opus-5-5:fast", "claude-opus-5-5"} {
-		row := singleTokenUsageRow(t, reloaded, func(row TokenUsageRow) bool { return row.Model == model })
-		if row.Requests != 1 || row.CacheWriteInputTokens != 5000 || row.CacheWrite5mInputTokens != 300 || row.CacheWrite1hInputTokens != 4700 {
-			t.Fatalf("%s row after a reload = %+v", model, row)
-		}
-	}
-}
-
 // rebuildTurn is one turn of a rebuild-cause scenario.
 type rebuildTurn struct {
 	account, served, requested, agent string

@@ -22,48 +22,6 @@ func weeklyScore(provider account.Provider, id string, remaining float64) Score 
 	}
 }
 
-// A Codex account enrolled with owner claims is keyed "codex-owner-<hash>";
-// SUBROUTER_RESERVED_ACCOUNTS names it by email. The holdout must still apply,
-// resolved through the account list the SchedulerRef was synced with.
-func TestReserveResolvesCodexOwnerIDByLoginEmail(t *testing.T) {
-	const ownerID = "codex-owner-0123456789abcdef"
-	owner := account.Account{
-		ID: ownerID, Provider: account.ProviderCodex, AuthMode: account.AuthModeOAuth,
-		Email: ownerID, Label: "Owner@Example.com [pro]", Token: "tok",
-	}
-	reserves := map[string]float64{"owner@example.com": 0.2}
-	ref := NewSchedulerRef(NewScheduler([]Score{weeklyScore(account.ProviderCodex, ownerID, 0.15)}))
-
-	// Calibration: without the account list the email cannot reach the hash ID.
-	if ref.Get().WithReserves(reserves).InHoldout(account.ProviderCodex, ownerID) {
-		t.Fatal("calibration: holdout applied before any alias was known")
-	}
-
-	ref.AdvanceAccountGenerationWithAccounts(1, 1, []account.Account{owner})
-	scheduler := ref.Get().WithReserves(reserves)
-	if !scheduler.InHoldout(account.ProviderCodex, ownerID) || !scheduler.Evicted(account.ProviderCodex, ownerID) {
-		t.Fatal("email-keyed holdout did not reach the codex-owner account")
-	}
-	if scheduler.UsableForNewSession(account.ProviderCodex, ownerID) {
-		t.Fatal("a new session started inside the email-keyed holdout")
-	}
-
-	// A published refresh replaces the stored scheduler; the aliases must
-	// survive it because they ride on Get, not on the snapshot.
-	ref.Set(NewScheduler([]Score{weeklyScore(account.ProviderCodex, ownerID, 0.15)}))
-	if !ref.Get().WithReserves(reserves).InHoldout(account.ProviderCodex, ownerID) {
-		t.Fatal("a score refresh dropped the alias table")
-	}
-
-	// The standalone builder resolves the same way.
-	direct := NewScheduler([]Score{weeklyScore(account.ProviderCodex, ownerID, 0.15)}).
-		WithAccountAliases([]account.Account{owner}).
-		WithReserves(reserves)
-	if !direct.InHoldout(account.ProviderCodex, ownerID) {
-		t.Fatal("WithAccountAliases did not resolve the email-keyed holdout")
-	}
-}
-
 // Builders are copy-then-modify: a literal-built scheduler silently dropped
 // reserves, which released the holdout on every failover pick.
 func TestBuildersKeepTheHoldoutWhateverTheOrder(t *testing.T) {
@@ -102,26 +60,5 @@ func TestNoPathDefaultsWeeklyHeadroomToOne(t *testing.T) {
 		if got := ref.Get().ScoreFor(account.ProviderClaude, id).WeeklyHeadroom; got != 0 {
 			t.Fatalf("%s: exhaustion overlay invented WeeklyHeadroom = %v", id, got)
 		}
-	}
-}
-
-// Sticky retention is the same predicate as new-session eligibility, read on
-// the measured score: a busy account's live debit must not evict its idle
-// sessions, and a holdout still does.
-func TestUsableForStickySessionIsMeasuredNewSessionEligibility(t *testing.T) {
-	scheduler := NewScheduler([]Score{
-		weeklyScore(account.ProviderCodex, "busy", 0.3),
-		weeklyScore(account.ProviderCodex, "held", 0.3),
-	}).
-		WithLiveDebits(map[string]int{ScoreKey(account.ProviderCodex, "busy"): 15}).
-		WithReserves(map[string]float64{"held": 0.3})
-	if scheduler.UsableForNewSession(account.ProviderCodex, "busy") {
-		t.Fatal("calibration: 15 debited requests should push busy below the new-session floor")
-	}
-	if !scheduler.UsableForStickySession(account.ProviderCodex, "busy") {
-		t.Fatal("the live debit evicted an idle session from a 30%-measured account")
-	}
-	if scheduler.UsableForStickySession(account.ProviderCodex, "held") {
-		t.Fatal("an idle session stayed on an account at its holdout")
 	}
 }

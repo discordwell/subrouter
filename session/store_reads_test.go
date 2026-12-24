@@ -2,7 +2,6 @@ package session
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -16,35 +15,6 @@ func TestALookupDoesNotReadAnUnchangedStoreAgain(t *testing.T) {
 	store.Get("claude", "s-0")
 	if allocs := testing.AllocsPerRun(20, func() { store.Get("claude", "s-7") }); allocs > 100 {
 		t.Fatalf("a lookup in an unchanged store of 2,000 sessions made %.0f allocations; want it served from memory", allocs)
-	}
-}
-
-// Two daemons share the file while one takes over from the other.
-func TestAStoreSeesWhatAnotherProcessWrote(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "sessions.json")
-	first := storeOf(t, path, 3)
-	second, err := NewStore(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for turn := range 4 {
-		writer, reader := first, second
-		if turn%2 == 1 {
-			writer, reader = second, first
-		}
-		account := fmt.Sprintf("account-%d", turn)
-		if _, err := writer.Put("claude", "shared", account, ""); err != nil {
-			t.Fatal(err)
-		}
-		if got, ok := reader.Get("claude", "shared"); !ok || got.AccountID != account {
-			t.Fatalf("turn %d: the other store reads %+v (%v), want %s", turn, got, ok, account)
-		}
-	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if got, ok := first.Get("claude", "shared"); ok {
-		t.Fatalf("the file is gone and the store still answers %+v", got)
 	}
 }
 

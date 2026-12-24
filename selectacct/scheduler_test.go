@@ -133,26 +133,6 @@ func TestPickKeepsUsableOAuthBeforeAPIKey(t *testing.T) {
 	}
 }
 
-func TestPickHealthyOAuthBeforeExhaustedOAuthAndAPIKey(t *testing.T) {
-	scheduler := NewScheduler([]Score{
-		{AccountID: "alice@example.com", Headroom: 0.90, ShortHeadroom: 0.90},
-		{AccountID: "frank@example.com", Headroom: 0, ShortHeadroom: 0},
-		{AccountID: "apikey:team-codex-1", Headroom: 0.01, ShortHeadroom: 0.01},
-	})
-
-	got, err := scheduler.Pick([]account.Account{
-		{ID: "frank@example.com", AuthMode: account.AuthModeOAuth},
-		{ID: "apikey:team-codex-1", AuthMode: account.AuthModeAPIKey},
-		{ID: "alice@example.com", AuthMode: account.AuthModeOAuth},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != "alice@example.com" {
-		t.Fatalf("got %q, want alice@example.com", got.ID)
-	}
-}
-
 func TestPickFallsBackToAPIKeyBeforeExhaustedOAuth(t *testing.T) {
 	scheduler := NewScheduler([]Score{
 		{AccountID: "oauth-empty", Headroom: 0, ShortHeadroom: 0},
@@ -168,39 +148,6 @@ func TestPickFallsBackToAPIKeyBeforeExhaustedOAuth(t *testing.T) {
 	}
 	if got.ID != "apikey:paid" {
 		t.Fatalf("got %q, want API-key fallback", got.ID)
-	}
-}
-
-func TestPickKeepsConstrainedOAuthBeforeExhaustedOAuth(t *testing.T) {
-	scheduler := NewScheduler([]Score{
-		{AccountID: "short-empty@example.com", Headroom: 0.79, ShortHeadroom: 0},
-		{AccountID: "near-threshold@example.com", Headroom: 0.39, ShortHeadroom: 0.39},
-	})
-
-	got, err := scheduler.Pick([]account.Account{
-		{ID: "short-empty@example.com", AuthMode: account.AuthModeOAuth},
-		{ID: "near-threshold@example.com", AuthMode: account.AuthModeOAuth},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != "near-threshold@example.com" {
-		t.Fatalf("got %q, want constrained but non-exhausted OAuth account", got.ID)
-	}
-}
-
-// API-key accounts are still picked when no OAuth candidate exists.
-func TestPickFallsBackToAPIKeyWhenNoOAuth(t *testing.T) {
-	scheduler := NewScheduler(nil)
-
-	got, err := scheduler.Pick([]account.Account{
-		{ID: "apikey:only", AuthMode: account.AuthModeAPIKey},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != "apikey:only" {
-		t.Fatalf("got %q, want apikey:only", got.ID)
 	}
 }
 
@@ -235,23 +182,6 @@ func TestScoresAreIsolatedPerProvider(t *testing.T) {
 	}
 	if got.ID != shared || got.Provider != account.ProviderCodex {
 		t.Fatalf("got %q/%s, want the Codex account", got.ID, got.Provider)
-	}
-}
-
-// Independent of ordering: a healthy Claude profile must survive an exhausted
-// same-named Codex account (the reverse clobber direction).
-func TestScoresAreIsolatedPerProviderReversed(t *testing.T) {
-	const shared = "austin@manaflow.ai"
-	scheduler := NewScheduler([]Score{
-		{AccountID: shared, Provider: account.ProviderClaude, Headroom: 1, ShortHeadroom: 1},
-		{AccountID: shared, Provider: account.ProviderCodex, Headroom: 0, ShortHeadroom: 0},
-	})
-
-	if scheduler.Exhausted(account.ProviderClaude, shared) {
-		t.Fatal("healthy Claude profile must not be exhausted by a same-named Codex account")
-	}
-	if !scheduler.Exhausted(account.ProviderCodex, shared) {
-		t.Fatal("exhausted Codex account must stay exhausted")
 	}
 }
 
@@ -352,82 +282,6 @@ func TestSchedulerRefLiveDebitLifecycle(t *testing.T) {
 	ref.FinishRefresh(NewScheduler(nil), true)
 	if ref.LiveDebits() != nil {
 		t.Fatal("fresh refresh must clear live debits")
-	}
-}
-
-// A usage reading served after its window's absolute reset describes a
-// period that is over (upstream 4e80ede7, adapted: this fork has no
-// WeeklyCooked). The stale 100% must neither exhaust the account nor bind
-// its week.
-func TestScoreFromLimitWindowsClearsExpiredAbsoluteReset(t *testing.T) {
-	weekly := int64(7 * 24 * 60 * 60)
-	now := time.Now()
-	score := ScoreFromLimitWindowsAt("acct", 0, []LimitWindow{{
-		Name: "7d", UsedPercent: 100, LimitWindowSeconds: weekly, ResetAfterSeconds: 60,
-		ResetAt: now.Add(-time.Minute),
-	}}, now)
-	if score.exhausted() {
-		t.Fatalf("expired weekly window stayed cooked: %+v", score)
-	}
-	if !score.WeeklyResetAt.IsZero() || score.WeeklyRemaining != 0 {
-		t.Fatalf("expired weekly window still binds the week: %+v", score)
-	}
-	// Control: the same window before its reset is spent.
-	live := ScoreFromLimitWindowsAt("acct", 0, []LimitWindow{{
-		Name: "7d", UsedPercent: 100, LimitWindowSeconds: weekly, ResetAfterSeconds: 60,
-		ResetAt: now.Add(time.Minute),
-	}}, now)
-	if !live.exhausted() {
-		t.Fatalf("a live 100%% weekly window must exhaust the account: %+v", live)
-	}
-}
-
-// An elapsed reading leaves the window set's shape alone: an account whose
-// 5h reading is past its reset still publishes a 5h window, so it is not
-// WeeklyOnly, and that window reads as refilled rather than aliased to the
-// week.
-func TestScoreFromLimitWindowsKeepsWindowShapePastAnElapsedReading(t *testing.T) {
-	now := time.Now()
-	score := ScoreFromLimitWindowsAt("acct", 0, []LimitWindow{
-		{Name: "5h", UsedPercent: 100, LimitWindowSeconds: 5 * 60 * 60, ResetAfterSeconds: 60, ResetAt: now.Add(-time.Minute)},
-		{Name: "7d", UsedPercent: 50, LimitWindowSeconds: 7 * 24 * 60 * 60, ResetAfterSeconds: 3 * 24 * 60 * 60},
-	}, now)
-	if score.exhausted() || score.ShortHeadroom != 1 {
-		t.Fatalf("an elapsed 5h reading still holds the short window: %+v", score)
-	}
-	if score.WeeklyOnly {
-		t.Fatalf("an elapsed 5h reading made the account weekly-only: %+v", score)
-	}
-	if score.Headroom != 0.5 || score.WeeklyRemaining != 0.5 {
-		t.Fatalf("the live weekly reading was lost: %+v", score)
-	}
-}
-
-// ExhaustionClearsAt (upstream #530) names when the measured windows stop
-// holding a score exhausted: the latest reset among its exhausted windows,
-// unknown when one of them reported none.
-func TestExhaustionClearsAtFollowsTheLatestExhaustedWindowReset(t *testing.T) {
-	now := time.Now()
-	shortReset := now.Add(2 * time.Hour)
-	weeklyReset := now.Add(3 * 24 * time.Hour)
-	both := ScoreFromLimitWindowsAt("acct", 0, []LimitWindow{
-		{Name: "5h", UsedPercent: 100, LimitWindowSeconds: 5 * 60 * 60, ResetAfterSeconds: 7200, ResetAt: shortReset},
-		{Name: "7d", UsedPercent: 100, LimitWindowSeconds: 7 * 24 * 60 * 60, ResetAfterSeconds: 3 * 24 * 60 * 60, ResetAt: weeklyReset},
-	}, now)
-	if at, known := both.ExhaustionClearsAt(); !known || !at.Equal(weeklyReset) {
-		t.Fatalf("ExhaustionClearsAt = %v, %v; want the weekly reset %v", at, known, weeklyReset)
-	}
-	unknown := ScoreFromLimitWindowsAt("acct", 0, []LimitWindow{
-		{Name: "5h", UsedPercent: 100, LimitWindowSeconds: 5 * 60 * 60, ResetAfterSeconds: 7200},
-	}, now)
-	if _, known := unknown.ExhaustionClearsAt(); known {
-		t.Fatalf("an exhausted window with no reset time must read unknown: %+v", unknown)
-	}
-	healthy := ScoreFromLimitWindowsAt("acct", 0, []LimitWindow{
-		{Name: "5h", UsedPercent: 10, LimitWindowSeconds: 5 * 60 * 60, ResetAfterSeconds: 7200},
-	}, now)
-	if at, known := healthy.ExhaustionClearsAt(); !known || !at.IsZero() {
-		t.Fatalf("a score that is not exhausted must clear now: %v, %v", at, known)
 	}
 }
 

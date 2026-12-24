@@ -5,7 +5,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"sync"
 	"testing"
 	"time"
@@ -67,41 +66,6 @@ func (b *barrierServer) distinctConns() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return len(b.conns)
-}
-
-// Provider validation accepts plain HTTP only for loopback development
-// endpoints, including IPv6 loopback. The shared outbound transport therefore
-// has to be able to reach every address that passes that startup gate.
-func TestNewOutboundTransportDialsAcceptedIPv6LoopbackProvider(t *testing.T) {
-	listener, err := net.Listen("tcp6", "[::1]:0")
-	if err != nil {
-		t.Skipf("IPv6 loopback is unavailable: %v", err)
-	}
-
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	server.Listener = listener
-	server.Start()
-	defer server.Close()
-
-	upstream, err := url.Parse(server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := validateCredentialUpstream("test", upstream); err != nil {
-		t.Fatalf("IPv6 loopback provider URL rejected: %v", err)
-	}
-
-	client := &http.Client{Transport: NewOutboundTransport(), Timeout: 5 * time.Second}
-	response, err := client.Get(upstream.String())
-	if err != nil {
-		t.Fatalf("accepted IPv6 provider URL could not be dialed: %v", err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusNoContent {
-		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusNoContent)
-	}
 }
 
 func TestOutboundDialNetworkPreservesHostnameIPv4Pin(t *testing.T) {

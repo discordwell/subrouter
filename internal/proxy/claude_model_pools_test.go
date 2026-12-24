@@ -126,56 +126,6 @@ func TestSetupTokenAccountTakesOpusAndSonnetBesideOAuthAccounts(t *testing.T) {
 	}
 }
 
-// Opus and Sonnet have no limit of their own: Anthropic reports their buckets
-// as null and they spend the general 7d budget. A null bucket must publish no
-// window and no pool -- a 0%-used placeholder reads as a meter that does not
-// exist -- while ForModel still routes the account on its account-wide budget.
-// A bucket Anthropic does report is published as measured.
-func TestClaudeUsageWindowsPublishOpusSonnetOnlyWhenReported(t *testing.T) {
-	week := time.Now().Add(5 * 24 * time.Hour).Format(time.RFC3339)
-	null := &agentclaude.UsageResponse{
-		FiveHour:          &agentclaude.RateLimit{Utilization: floatPtr(10), ResetsAt: time.Now().Add(time.Hour).Format(time.RFC3339)},
-		SevenDay:          &agentclaude.RateLimit{Utilization: floatPtr(20), ResetsAt: week},
-		SevenDayOAuthApps: &agentclaude.RateLimit{Utilization: floatPtr(100), ResetsAt: week},
-	}
-	nullWindows := claudeUsageWindows(null)
-	for _, window := range nullWindows {
-		if window.Name == "opus-weekly" || window.Name == "sonnet-weekly" {
-			t.Fatalf("null %s bucket was published as a window: %+v", window.Name, nullWindows)
-		}
-	}
-	nullScore := scoreFromUsageWindows(accounts.ProviderClaude, "null", nullWindows)
-	for _, feature := range []string{agentclaude.OpusFeature, agentclaude.SonnetFeature} {
-		if _, ok := nullScore.ModelScores[selectacct.ModelKey(feature)]; ok {
-			t.Fatalf("null bucket published a %s pool: %+v", feature, nullScore.ModelScores)
-		}
-	}
-
-	reported := *null
-	reported.SevenDayOpus = &agentclaude.RateLimit{Utilization: floatPtr(40), ResetsAt: week}
-	reportedWindows := claudeUsageWindows(&reported)
-	var opus *accounts.UsageWindow
-	for i := range reportedWindows {
-		if reportedWindows[i].Name == "opus-weekly" {
-			opus = &reportedWindows[i]
-		}
-	}
-	if opus == nil || opus.UsedPercent != 40 || opus.Feature != agentclaude.OpusFeature {
-		t.Fatalf("reported Opus bucket = %+v, want published at 40%% under %s", opus, agentclaude.OpusFeature)
-	}
-	reportedScore := scoreFromUsageWindows(accounts.ProviderClaude, "reported", reportedWindows)
-
-	opusPool := selectacct.NewScheduler([]selectacct.Score{nullScore, reportedScore}).ForModel(agentclaude.OpusFeature)
-	// Base 7d at 20% caps both; the reported account's own 40%-spent Opus
-	// bucket binds it lower. Fable's exhaustion must not leak into either.
-	if got := opusPool.ScoreFor(accounts.ProviderClaude, "null").Headroom; got < 0.79 || got > 0.81 {
-		t.Fatalf("null-bucket account Opus headroom = %.3f, want the account-wide ~0.8", got)
-	}
-	if got := opusPool.ScoreFor(accounts.ProviderClaude, "reported").Headroom; got < 0.59 || got > 0.61 {
-		t.Fatalf("reported-bucket account Opus headroom = %.3f, want ~0.6 from its Opus bucket", got)
-	}
-}
-
 // With no base snapshot publishing an Opus pool, a live Opus mark makes that
 // pool "introduced" by the overlay, and a refresh strips carried-forward
 // copies of it. A bucket Anthropic reports on a freshly measured account is

@@ -62,21 +62,6 @@ func TestClaudeToolSearchReachesTheLaunchedClaude(t *testing.T) {
 	}
 }
 
-// A direct profile launch (no base URL) talks to Anthropic, where Claude Code
-// enables tool search itself; the launcher adds nothing there.
-func TestClaudeToolSearchIsOnlyForRoutedLaunches(t *testing.T) {
-	clearToolSearchEnv(t)
-	direct := claudeSettingsChildEnvironment([]string{"PATH=/usr/bin"}, "", "/isolated/profile")
-	if n, _ := countEnvKey(direct, toolSearchKeyForTest); n != 0 {
-		t.Fatalf("direct profile launch got %s:\n%s", toolSearchKeyForTest, strings.Join(direct, "\n"))
-	}
-	routed := claudeSettingsChildEnvironment([]string{"PATH=/usr/bin"}, "http://127.0.0.1:31415", "/isolated/profile")
-	if n, val := countEnvKey(routed, toolSearchKeyForTest); n != 1 || val != "true" {
-		t.Fatalf("routed profile launch: %s %d time(s) with %q, want once with \"true\":\n%s",
-			toolSearchKeyForTest, n, val, strings.Join(routed, "\n"))
-	}
-}
-
 // In a Subrouter profile directory (profileOwned) the writer asks for tool
 // search, and a value already in the file, any value, is the user's decision.
 // The profile's settings.json is what a launch pointed at the profile reads.

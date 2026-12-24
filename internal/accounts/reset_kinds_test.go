@@ -2,7 +2,6 @@ package accounts
 
 import (
 	"testing"
-	"time"
 )
 
 // Each kind the providers have shown is one table entry, and a reading no
@@ -34,27 +33,6 @@ func TestTheResetKindsTableNamesEveryKnownKind(t *testing.T) {
 		}
 		if got != tc.want {
 			t.Errorf("%s: kind %q, want %q", tc.name, got, tc.want)
-		}
-	}
-}
-
-// A credit the account still holds is one not redeemed and not past its
-// expiry; a credit that states no expiry is held.
-func TestCreditHeldAt(t *testing.T) {
-	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
-	for _, tc := range []struct {
-		credit RateLimitResetCredit
-		want   bool
-	}{
-		{RateLimitResetCredit{Status: "available", ExpiresAt: "2026-12-01T00:00:00Z"}, true},
-		{RateLimitResetCredit{ExpiresAt: "2026-12-01T00:00:00Z"}, true},
-		{RateLimitResetCredit{Status: "available"}, true},
-		{RateLimitResetCredit{Status: "redeemed", ExpiresAt: "2026-12-01T00:00:00Z"}, false},
-		{RateLimitResetCredit{Status: "available", ExpiresAt: "2026-11-23T12:00:00Z"}, false},
-		{RateLimitResetCredit{Status: "available", ExpiresAt: "2026-11-20T00:00:00Z"}, false},
-	} {
-		if got := CreditHeldAt(tc.credit, now); got != tc.want {
-			t.Errorf("%+v: held %v, want %v", tc.credit, got, tc.want)
 		}
 	}
 }

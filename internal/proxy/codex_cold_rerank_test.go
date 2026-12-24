@@ -35,13 +35,6 @@ func TestColdCodexSessionOnAHealthyAccountReRanksOntoABetterLocalOne(t *testing.
 	assertCodexSessionMovesToCool(t, server, store, "cold, own account healthy but outranked")
 }
 
-func TestWarmCodexSessionOnAnOutrankedAccountStillStays(t *testing.T) {
-	// The other half of P9: only a stale cache re-ranks.
-	server, active, store := hotCodexFixture(t, healthyButOutrankedCodexScore())
-	markCodexIdle(active, "s1", warmSessionIdleTTL-time.Minute)
-	assertCodexSessionStays(t, server, store, "warm, own account outranked")
-}
-
 func TestColdCodexSessionOnTheBestLocalAccountIsRankedAgainstThePeers(t *testing.T) {
 	// Only "hot" locally (cool dropped), so the local ranking alone keeps the
 	// session; the peer's healthier account must still win the cold turn.

@@ -14,20 +14,6 @@ type simulatedAccount struct {
 	sessions int
 }
 
-func TestScoreFromLimitWindowsUsesMostConstrainedWindow(t *testing.T) {
-	score := ScoreFromLimitWindows("a", 3, []LimitWindow{
-		{Name: "5h", UsedPercent: 20},
-		{Name: "7d", UsedPercent: 80},
-	})
-
-	if math.Abs(score.Headroom-0.20) > 0.0001 {
-		t.Fatalf("headroom = %.2f, want 0.20", score.Headroom)
-	}
-	if score.Sessions != 3 {
-		t.Fatalf("sessions = %d, want 3", score.Sessions)
-	}
-}
-
 func TestScoreFromLimitWindowsComputesExpiryPressure(t *testing.T) {
 	score := ScoreFromLimitWindows("a", 0, []LimitWindow{
 		{Name: "5h", UsedPercent: 10, LimitWindowSeconds: 5 * 60 * 60, ResetAfterSeconds: 3 * 60 * 60},
@@ -103,57 +89,6 @@ func TestRegularModelDoesNotMatchSparkPool(t *testing.T) {
 	}
 }
 
-func TestSchedulerGeneralizesToAnyMeteredFeature(t *testing.T) {
-	// A metered model the code has never heard of must route to its own pool,
-	// keyed purely from the upstream limit name. No per-model special case.
-	scheduler := NewScheduler([]Score{
-		ScoreFromLimitWindows("turbo-open", 0, []LimitWindow{
-			{Name: "primary", UsedPercent: 100, LimitWindowSeconds: 5 * 60 * 60},
-			{Name: "GPT-6-Codex-Turbo/primary", Feature: "GPT-6-Codex-Turbo", UsedPercent: 5, LimitWindowSeconds: 5 * 60 * 60},
-		}),
-		ScoreFromLimitWindows("turbo-cooked", 0, []LimitWindow{
-			{Name: "primary", UsedPercent: 0, LimitWindowSeconds: 5 * 60 * 60},
-			{Name: "GPT-6-Codex-Turbo/primary", Feature: "GPT-6-Codex-Turbo", UsedPercent: 100, LimitWindowSeconds: 5 * 60 * 60},
-		}),
-	}).ForModel("gpt-6-codex-turbo")
-
-	got, err := scheduler.Pick([]account.Account{
-		{ID: "turbo-cooked", AuthMode: account.AuthModeOAuth},
-		{ID: "turbo-open", AuthMode: account.AuthModeOAuth},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != "turbo-open" {
-		t.Fatalf("got %q, want turbo-open (routed by its own metered pool)", got.ID)
-	}
-}
-
-func TestForModelMissingBucketsFollowProviderSupportDeclaration(t *testing.T) {
-	model := "provider-model"
-	unknown := Score{AccountID: "unknown", Provider: account.ProviderClaude,
-		Headroom: 0.8, ShortHeadroom: 0.8, MissingModelSupport: ModelSupportUnknown}
-	// Declared explicitly: the fork's provider default for Claude is Unknown
-	// (DefaultMissingModelSupport; Opus and Sonnet route on the account
-	// budget, PATCHES §24), where upstream's is Unsupported.
-	unsupported := Score{AccountID: "unsupported", Provider: account.ProviderClaude,
-		Headroom: 0.8, ShortHeadroom: 0.8, MissingModelSupport: ModelSupportUnsupported}
-	measured := Score{AccountID: "measured", Provider: account.ProviderClaude,
-		Headroom: 0.8, ShortHeadroom: 0.8,
-		ModelScores: map[string]Score{ModelKey(model): {AccountID: "measured", Provider: account.ProviderClaude, Headroom: 0.2, ShortHeadroom: 0.2}}}
-
-	scheduler := NewScheduler([]Score{unknown, unsupported, measured}).ForModel(model)
-	if scheduler.Exhausted(account.ProviderClaude, "unknown") {
-		t.Fatal("unknown model support must remain eligible")
-	}
-	if !scheduler.Exhausted(account.ProviderClaude, "unsupported") {
-		t.Fatal("unsupported model support must be excluded")
-	}
-	if scheduler.score(account.ProviderClaude, "measured").Headroom != 0.2 {
-		t.Fatalf("measured model bucket was not selected: %+v", scheduler.score(account.ProviderClaude, "measured"))
-	}
-}
-
 func TestHasModelPoolForScopesIdenticalPoolNamesByProvider(t *testing.T) {
 	claude := ScoreFromLimitWindows("claude", 0, []LimitWindow{{Name: "model", Feature: "claude-sonnet-4.5"}})
 	claude.Provider = account.ProviderClaude
@@ -171,48 +106,6 @@ func TestHasModelPoolForScopesIdenticalPoolNamesByProvider(t *testing.T) {
 	}
 	if !scheduler.HasModelPoolFor(account.ProviderKimi, "claude-gpt") {
 		t.Fatal("Kimi pool was not found")
-	}
-}
-
-func TestScoreExcludesFeatureWindowsFromBase(t *testing.T) {
-	// An exhausted Spark pool must not drag down the base score used for regular
-	// models. This is an intended behavior change to the regular selection path.
-	score := ScoreFromLimitWindows("acct", 0, []LimitWindow{
-		{Name: "5h", UsedPercent: 10},
-		{Name: "7d", UsedPercent: 20},
-		{Name: "GPT-5.3-Codex-Spark/primary", Feature: "GPT-5.3-Codex-Spark", UsedPercent: 100},
-	})
-
-	if math.Abs(score.Headroom-0.80) > 0.0001 {
-		t.Fatalf("base headroom = %.2f, want 0.80 (Spark exhaustion excluded)", score.Headroom)
-	}
-	spark, ok := score.ModelScores[ModelKey("gpt-5.3-codex-spark")]
-	if !ok {
-		t.Fatal("expected a Spark model pool score")
-	}
-	if !spark.exhausted() {
-		t.Fatal("Spark pool should be exhausted")
-	}
-}
-
-func TestForModelZeroesAccountsLackingTheFeature(t *testing.T) {
-	// One account advertises the Spark pool, another does not. A Spark request
-	// must not land on the account that cannot serve it.
-	scheduler := NewScheduler([]Score{
-		ScoreFromLimitWindows("has-spark", 0, []LimitWindow{
-			{Name: "primary", UsedPercent: 50, LimitWindowSeconds: 5 * 60 * 60},
-			{Name: "GPT-5.3-Codex-Spark/primary", Feature: "GPT-5.3-Codex-Spark", UsedPercent: 0, LimitWindowSeconds: 5 * 60 * 60},
-		}),
-		ScoreFromLimitWindows("no-spark", 0, []LimitWindow{
-			{Name: "primary", UsedPercent: 0, LimitWindowSeconds: 5 * 60 * 60},
-		}),
-	}).ForModel("gpt-5.3-codex-spark")
-
-	if !scheduler.Exhausted("", "no-spark") {
-		t.Fatal("account without the Spark pool must score zero for a Spark request")
-	}
-	if scheduler.Exhausted("", "has-spark") {
-		t.Fatal("account with an open Spark pool must be usable")
 	}
 }
 

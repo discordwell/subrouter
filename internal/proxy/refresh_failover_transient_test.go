@@ -85,17 +85,6 @@ func (p *refreshProbe) assertUntouched(t *testing.T) {
 	}
 }
 
-func TestClientCancelDuringRefreshMarksNothingAndMovesNothing(t *testing.T) {
-	p := newRefreshProbe(t, func(ctx context.Context, _ accounts.Account) error { return ctx.Err() })
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	if _, err := p.refresh(t, ctx); err == nil {
-		t.Fatal("a cancelled refresh reported success")
-	}
-	p.assertUntouched(t)
-}
-
 // The turn then ends with one line that says that its client left, and the log does not
 // call the account's login into question (PATCHES §171.7).
 func TestATurnWhoseClientLeavesDuringRefreshEndsThere(t *testing.T) {

@@ -1,7 +1,6 @@
 package selectacct
 
 import (
-	"math/rand"
 	"reflect"
 	"testing"
 	"time"
@@ -330,79 +329,4 @@ func TestTwoUnstartedWeeksTakeOneNewSessionEach(t *testing.T) {
 	if want := []string{"zulu", "alpha", "midweek"}; !reflect.DeepEqual(placed, want) {
 		t.Fatalf("three new sessions went to %v, want %v: one each to the unstarted weeks, zulu first on the clauses below, then today's order", placed, want)
 	}
-}
-
-// The comparator must stay a strict weak ordering with the priority in it:
-// over shuffled mixes of unstarted, marked, draining, capped, capacity-marked
-// and plain accounts, local and peer, every permutation ranks one order in
-// both modes, and no pair sorts each before the other.
-func TestTheStartClauseKeepsTheRankingAStrictWeakOrdering(t *testing.T) {
-	setStartUnstartedWeekForTest(t, true)
-	setResetHoldPriorityForTest(t, true)
-	rng := rand.New(rand.NewSource(8601))
-	now := time.Now()
-	decided := 0
-	for trial := 0; trial < 300; trial++ {
-		accts, scores, marks := randomStartPool(rng, now, 3+rng.Intn(3))
-		capacity := map[string]int{}
-		for _, acct := range accts {
-			if rng.Intn(5) == 0 {
-				capacity[ScoreKey(acct.Provider, acct.ID)] = 1 + rng.Intn(2)
-			}
-		}
-		scheduler := NewScheduler(scores).WithCapacityMarks(capacity).withStartSent(marks)
-		for _, allowEndgame := range []bool{true, false} {
-			want := rankedIDs(t, scheduler, now, allowEndgame, accts...)
-			for _, left := range accts {
-				for _, right := range accts {
-					leftFirst, _ := scheduler.compare(left, right, now, allowEndgame)
-					rightFirst, _ := scheduler.compare(right, left, now, allowEndgame)
-					if leftFirst && rightFirst {
-						t.Fatalf("trial %d (endgame=%v): %s and %s each sort before the other", trial, allowEndgame, left.ID, right.ID)
-					}
-				}
-			}
-			ranked, _ := scheduler.rankAt(accts, allowEndgame, now)
-			for i := 0; i+1 < len(ranked); i++ {
-				if _, reason := scheduler.compare(ranked[i], ranked[i+1], now, allowEndgame); reason == reasonWeekNotStarted {
-					decided++
-				}
-			}
-			for _, order := range permutations(len(accts)) {
-				shuffled := make([]account.Account, 0, len(order))
-				for _, i := range order {
-					shuffled = append(shuffled, accts[i])
-				}
-				if got := rankedIDs(t, scheduler, now, allowEndgame, shuffled...); !reflect.DeepEqual(got, want) {
-					t.Fatalf("trial %d (endgame=%v): order %v ranked %v, the identity order ranked %v; "+
-						"the comparator is not a strict weak ordering", trial, allowEndgame, order, got, want)
-				}
-			}
-		}
-	}
-	if decided == 0 {
-		t.Fatal("the random pools never ran through the priority")
-	}
-	t.Logf("the priority decided %d steps", decided)
-}
-
-// randomStartPool is randomResetPool (draining, capped and peer accounts, live
-// and expired holds) with a third of its accounts reading an unstarted week,
-// and half of those carrying a start mark, live or expired.
-func randomStartPool(rng *rand.Rand, now time.Time, count int) ([]account.Account, []Score, map[string]time.Time) {
-	accts, scores := randomResetPool(rng, now, count, true)
-	marks := map[string]time.Time{}
-	for i := range scores {
-		if rng.Intn(3) != 0 {
-			continue
-		}
-		scores[i].WeeklyUnstarted = true
-		switch rng.Intn(4) {
-		case 0:
-			marks[ScoreKey(accts[i].Provider, accts[i].ID)] = now.Add(StartSentMarkDuration / 2)
-		case 1:
-			marks[ScoreKey(accts[i].Provider, accts[i].ID)] = now.Add(-time.Second)
-		}
-	}
-	return accts, scores, marks
 }

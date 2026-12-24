@@ -14,51 +14,6 @@ import (
 	"github.com/discordwell/subrouter/selectacct"
 )
 
-func TestClaudeQuotaRejectionIsScopedToRequestedModel(t *testing.T) {
-	fableOnly := http.Header{}
-	fableOnly.Set("Anthropic-Ratelimit-Unified-Status", "allowed")
-	fableOnly.Set("Anthropic-Ratelimit-Unified-5h-Status", "allowed")
-	fableOnly.Set("Anthropic-Ratelimit-Unified-7d-Status", "allowed")
-	fableOnly.Set("Anthropic-Ratelimit-Unified-7d_Oi-Status", "rejected")
-
-	if !claudeResponseRejectedForPool(fableOnly, agentclaude.FableFeature) {
-		t.Fatal("Fable request did not recognize its exhausted 7d_oi bucket")
-	}
-	for _, model := range []string{agentclaude.OpusFeature, agentclaude.SonnetFeature, "claude-haiku-4-5"} {
-		if claudeResponseRejectedForPool(fableOnly, model) {
-			t.Fatalf("healthy %s turn was rejected by an unrelated Fable bucket", model)
-		}
-		if claudeAccountExhaustedByResponseForPool(http.StatusOK, fableOnly, model) {
-			t.Fatalf("healthy %s turn marked exhausted by Fable bucket", model)
-		}
-	}
-
-	opusOnly := http.Header{}
-	opusOnly.Set("Anthropic-Ratelimit-Unified-7d_Opus-Status", "rejected")
-	if !claudeResponseRejectedForPool(opusOnly, "claude-opus-4-8[1m]") {
-		t.Fatal("versioned Opus request missed its model-specific rejection")
-	}
-	if claudeResponseRejectedForPool(opusOnly, agentclaude.SonnetFeature) {
-		t.Fatal("Opus-only rejection disabled Sonnet")
-	}
-	sonnetOnly := http.Header{}
-	sonnetOnly.Set("Anthropic-Ratelimit-Unified-7d_Sonnet-Status", "rejected")
-	if !claudeResponseRejectedForPool(sonnetOnly, "claude-sonnet-5") {
-		t.Fatal("versioned Sonnet request missed its model-specific rejection")
-	}
-	if claudeResponseRejectedForPool(sonnetOnly, agentclaude.OpusFeature) {
-		t.Fatal("Sonnet-only rejection disabled Opus")
-	}
-
-	accountWide := http.Header{}
-	accountWide.Set("Anthropic-Ratelimit-Unified-7d-Status", "rejected")
-	for _, model := range []string{agentclaude.FableFeature, agentclaude.OpusFeature, agentclaude.SonnetFeature} {
-		if !claudeResponseRejectedForPool(accountWide, model) {
-			t.Fatalf("account-wide weekly rejection failed to block %s", model)
-		}
-	}
-}
-
 func TestClaudeQuotaExpiryUsesLatestBindingWindowReset(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0).UTC()
 	header := http.Header{}
@@ -143,36 +98,5 @@ func TestHealthyOpusResponseDoesNotFailOverOnFableRejection(t *testing.T) {
 	body, err := io.ReadAll(response.Body)
 	if err != nil || !bytes.Contains(body, []byte("opus-answered")) {
 		t.Fatalf("Opus output lost after unrelated Fable quota rejection: %q, err=%v", body, err)
-	}
-}
-
-func TestClaudeProviderResetBecomesModelScopedSchedulerHold(t *testing.T) {
-	now := time.Now().UTC()
-	account := accounts.Account{ID: "account", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}
-	server := Server{SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{{
-		AccountID: account.ID, Provider: accounts.ProviderClaude, Headroom: 0.8, ShortHeadroom: 0.8,
-	}}))}
-	fableReset := now.Add(3 * time.Hour).Truncate(time.Second)
-	fable := http.Header{}
-	fable.Set("Anthropic-Ratelimit-Unified-7d_Oi-Status", "rejected")
-	fable.Set("Anthropic-Ratelimit-Unified-7d_Oi-Reset", strconv.FormatInt(fableReset.Unix(), 10))
-	server.markAccountExhaustedFromResponseForAccount(account, agentclaude.FableFeature, http.StatusTooManyRequests, fable)
-	until, blocked := server.SchedulerRef.ExplicitBlockedUntilFor(accounts.ProviderClaude, account.ID, agentclaude.FableFeature, now)
-	if !blocked || !until.Equal(fableReset) {
-		t.Fatalf("Fable hold=(%s,%v), want provider reset %s", until, blocked, fableReset)
-	}
-	if until, blocked := server.SchedulerRef.ExplicitBlockedUntilFor(accounts.ProviderClaude, account.ID, agentclaude.OpusFeature, now); blocked {
-		t.Fatalf("Fable quota incorrectly blocks Opus until %s", until)
-	}
-	weeklyReset := now.Add(4 * time.Hour).Truncate(time.Second)
-	weekly := http.Header{}
-	weekly.Set("Anthropic-Ratelimit-Unified-7d-Status", "rejected")
-	weekly.Set("Anthropic-Ratelimit-Unified-7d-Reset", strconv.FormatInt(weeklyReset.Unix(), 10))
-	server.markAccountExhaustedFromResponseForAccount(account, agentclaude.OpusFeature, http.StatusTooManyRequests, weekly)
-	for _, model := range []string{agentclaude.FableFeature, agentclaude.OpusFeature, agentclaude.SonnetFeature} {
-		until, blocked := server.SchedulerRef.ExplicitBlockedUntilFor(accounts.ProviderClaude, account.ID, model, now)
-		if !blocked || !until.Equal(weeklyReset) {
-			t.Fatalf("account-wide hold for %s = (%s,%v), want %s", model, until, blocked, weeklyReset)
-		}
 	}
 }

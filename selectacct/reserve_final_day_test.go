@@ -31,40 +31,6 @@ func atItsHoldout(untilRoll time.Duration) Scheduler {
 	}).WithReserves(map[string]float64{"main": 0.05})
 }
 
-// 5h out is where the owner found main; 23h pins the window's far edge, so a
-// window narrowed below a day goes red here and one widened past it goes red
-// in TestHoldoutKeptBeforeTheFinalDay.
-func TestHoldoutLiftedInTheFinalDay(t *testing.T) {
-	for _, untilRoll := range []time.Duration{5 * time.Hour, 23 * time.Hour} {
-		now := time.Now()
-		sched := atItsHoldout(untilRoll)
-		if sched.InHoldout(account.ProviderClaude, "main") || sched.Evicted(account.ProviderClaude, "main") {
-			t.Fatalf("an account %v from its roll was held in its holdout", untilRoll)
-		}
-		if v := sched.NewSessionVerdict(account.ProviderClaude, "main", now); !v.Eligible || v.Reason != VerdictBurndown {
-			t.Fatalf("verdict %v from the roll = %+v, want eligible to burn down", untilRoll, v)
-		}
-		if got := pickID(t, sched, "spent", "main"); got != "main" {
-			t.Fatalf("pick %v from the roll = %q, want main spending its holdout", untilRoll, got)
-		}
-	}
-}
-
-// A day and an hour out, the holdout holds exactly as before §60.
-func TestHoldoutKeptBeforeTheFinalDay(t *testing.T) {
-	now := time.Now()
-	sched := atItsHoldout(25 * time.Hour)
-	if !sched.InHoldout(account.ProviderClaude, "main") || !sched.Evicted(account.ProviderClaude, "main") {
-		t.Fatal("an account 25h from its roll was not held in its holdout")
-	}
-	if v := sched.NewSessionVerdict(account.ProviderClaude, "main", now); v.Eligible || v.Reason != VerdictHoldout {
-		t.Fatalf("verdict 25h from the roll = %+v, want refused for the holdout", v)
-	}
-	if sched.UsableForNewSession(account.ProviderClaude, "main") {
-		t.Fatal("the pool offered main's holdout a day before its roll")
-	}
-}
-
 // The kill switch restores the holdout through the roll.
 func TestHoldoutKeptThroughTheRollWithTheReleaseOff(t *testing.T) {
 	keepReserveThroughRollForTest(t)

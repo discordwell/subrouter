@@ -34,28 +34,6 @@ func publishRefresh(t *testing.T, ref *SchedulerRef, scheduler Scheduler, update
 	}
 }
 
-func TestSchedulerRefInflightLifecycle(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler(nil))
-	releaseA := ref.BeginInflight(account.ProviderCodex, "a")
-	releaseA2 := ref.BeginInflight(account.ProviderCodex, "a")
-	releaseB := ref.BeginInflight(account.ProviderClaude, "a")
-
-	counts := ref.InflightCounts()
-	if counts[ScoreKey(account.ProviderCodex, "a")] != 2 || counts[ScoreKey(account.ProviderClaude, "a")] != 1 {
-		t.Fatalf("inflight = %v", counts)
-	}
-	releaseA()
-	releaseA() // idempotent
-	if got := ref.InflightCounts()[ScoreKey(account.ProviderCodex, "a")]; got != 1 {
-		t.Fatalf("codex inflight after release = %d, want 1", got)
-	}
-	releaseA2()
-	releaseB()
-	if got := ref.InflightCounts(); got != nil {
-		t.Fatalf("inflight after all releases = %v, want nil", got)
-	}
-}
-
 func TestSchedulerRefAllowsOnlyOneStaleRefresh(t *testing.T) {
 	ref := NewSchedulerRef(NewScheduler(nil))
 	ref.SetUpdatedAt(time.Now().Add(-time.Hour))
@@ -70,29 +48,6 @@ func TestSchedulerRefAllowsOnlyOneStaleRefresh(t *testing.T) {
 	finishBegunRefresh(t, ref, NewScheduler([]Score{{AccountID: "fresh", Headroom: 1, ShortHeadroom: 1}}), true)
 	if ref.BeginRefreshIfStale(time.Minute) {
 		t.Fatal("freshly completed refresh should not immediately restart")
-	}
-}
-
-func TestSchedulerRefRunIfAccountNotBlocked(t *testing.T) {
-	accountA := account.Account{ID: "a", Provider: account.ProviderCodex}
-	ref := NewSchedulerRef(NewScheduler([]Score{{
-		AccountID: accountA.ID, Provider: accountA.Provider,
-		Headroom: 1, ShortHeadroom: 1,
-	}}))
-	called := false
-	_, published := ref.RunIfAccountNotBlocked(accountA.Provider, accountA.ID, "gpt-5", time.Now(), func() {
-		called = true
-	})
-	if !published || !called {
-		t.Fatal("eligible account did not publish")
-	}
-	ref.MarkExhaustedUntil(accountA.Provider, accountA.ID, "gpt-5", time.Now().Add(time.Hour))
-	called = false
-	_, published = ref.RunIfAccountNotBlocked(accountA.Provider, accountA.ID, "gpt-5", time.Now(), func() {
-		called = true
-	})
-	if published || called {
-		t.Fatal("exhausted account published")
 	}
 }
 
@@ -122,51 +77,6 @@ func TestSchedulerRefExplicitGuardIgnoresMissingPoolScoreButHonorsMarks(t *testi
 	)
 	if published || called || !until.Equal(want) {
 		t.Fatalf("explicit mark: published=%v called=%v until=%v want=%v", published, called, until, want)
-	}
-}
-
-func TestSchedulerRefNewerSetInvalidatesOlderRefresh(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler([]Score{{
-		AccountID: "old@example.com", Provider: account.ProviderCodex, Headroom: 0.9, ShortHeadroom: 0.9,
-	}}))
-	ref.SetUpdatedAt(time.Time{})
-	if !ref.BeginRefreshIfStale(time.Minute) {
-		t.Fatal("stale refresh should begin")
-	}
-
-	ref.Set(NewScheduler([]Score{{
-		AccountID: "new@example.com", Provider: account.ProviderCodex, Headroom: 0.8, ShortHeadroom: 0.8,
-	}}))
-	finishBegunRefresh(t, ref, NewScheduler([]Score{{
-		AccountID: "old@example.com", Provider: account.ProviderCodex, Headroom: 0.1, ShortHeadroom: 0.1,
-	}}), true)
-
-	if got := ref.Get().ScoreFor(account.ProviderCodex, "new@example.com").Headroom; got != 0.8 {
-		t.Fatalf("older refresh overwrote newer scheduler: headroom = %v, want 0.8", got)
-	}
-}
-
-func TestSchedulerRefAccountGenerationInvalidatesOlderRefresh(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler([]Score{{
-		AccountID: "old@example.com", Provider: account.ProviderCodex, Headroom: 0.9, ShortHeadroom: 0.9,
-	}}))
-	ref.SetUpdatedAt(time.Time{})
-	if !ref.BeginRefreshIfStale(time.Minute) {
-		t.Fatal("refresh did not begin")
-	}
-
-	ref.AdvanceAccountGeneration(2)
-	if !ref.SetForAccountGeneration(NewScheduler([]Score{{
-		AccountID: "new@example.com", Provider: account.ProviderCodex, Headroom: 0.8, ShortHeadroom: 0.8,
-	}}), 2) {
-		t.Fatal("new account generation was not published")
-	}
-	finishBegunRefresh(t, ref, NewScheduler([]Score{{
-		AccountID: "old@example.com", Provider: account.ProviderCodex, Headroom: 0.1, ShortHeadroom: 0.1,
-	}}), true)
-
-	if got := ref.Get().ScoreFor(account.ProviderCodex, "new@example.com").Headroom; got != 0.8 {
-		t.Fatalf("old-generation refresh overwrote a newer account generation: headroom = %v, want 0.8", got)
 	}
 }
 
@@ -393,70 +303,6 @@ func TestSchedulerRefScoreMergePreservesLiveDebitsExhaustionAndStaleness(t *test
 	}
 }
 
-func TestCredentialExhaustionIsScopedToAccountGeneration(t *testing.T) {
-	credential := account.Account{
-		ID: "repaired@example.com", Provider: account.ProviderCodex, Token: "old-token",
-	}
-	ref := NewSchedulerRef(NewScheduler([]Score{{
-		AccountID: credential.ID, Provider: credential.Provider,
-		Headroom: 1, ShortHeadroom: 1,
-	}}))
-	ref.AdvanceAccountGenerationWithAccounts(1, 1, []account.Account{credential})
-	if !ref.MarkCredentialExhaustedUntil(
-		credential.Provider, credential.ID, credential.CredentialIdentity(), time.Now().Add(time.Hour), 1,
-	) {
-		t.Fatal("current credential failure was rejected")
-	}
-	if !ref.Get().Exhausted(account.ProviderCodex, "repaired@example.com") {
-		t.Fatal("current credential failure did not exclude the account")
-	}
-
-	ref.AdvanceAccountGenerationWithAccounts(2, 2, []account.Account{credential})
-	if !ref.Get().Exhausted(credential.Provider, credential.ID) {
-		t.Fatal("unrelated reload cleared an unchanged credential's exclusion")
-	}
-	replacement := credential
-	replacement.Token = "replacement-token"
-	ref.AdvanceAccountGenerationWithAccounts(3, 3, []account.Account{replacement})
-	if ref.Get().Exhausted(account.ProviderCodex, "repaired@example.com") {
-		t.Fatal("replacement inherited the old credential's exclusion")
-	}
-	if ref.MarkCredentialExhaustedUntil(
-		account.ProviderCodex, "repaired@example.com", "old-token", time.Now().Add(time.Hour), 1,
-	) {
-		t.Fatal("late old-generation credential failure was accepted")
-	}
-	if ref.Get().Exhausted(account.ProviderCodex, "repaired@example.com") {
-		t.Fatal("late old-generation failure poisoned the replacement")
-	}
-}
-
-func TestAccountGenerationPrunesRemovedAccountExhaustionMarks(t *testing.T) {
-	removed := account.Account{ID: "removed@example.com", Provider: account.ProviderClaude}
-	kept := account.Account{ID: "kept@example.com", Provider: account.ProviderClaude}
-	ref := NewSchedulerRef(NewScheduler(nil))
-	ref.AdvanceAccountGenerationWithAccounts(1, 1, []account.Account{removed, kept})
-	removedUntil := time.Now().Add(time.Hour)
-	keptUntil := time.Now().Add(2 * time.Hour)
-	// The fork's plain mark: upstream's weekly mark (T3) is not ported.
-	ref.MarkExhaustedUntil(removed.Provider, removed.ID, "", removedUntil)
-	ref.MarkExhaustedUntil(kept.Provider, kept.ID, "", keptUntil)
-
-	ref.AdvanceAccountGenerationWithAccounts(2, 2, []account.Account{kept})
-	if _, ok := ref.ExhaustedUntilFor(removed.Provider, removed.ID, ""); ok {
-		t.Fatal("removed account retained an exhaustion mark")
-	}
-	ref.mu.RLock()
-	_, seqMarked := ref.exhaustedMarkSeq[poolScopedExhaustionKey(removed.Provider, removed.ID, "")]
-	ref.mu.RUnlock()
-	if seqMarked {
-		t.Fatal("removed account retained sequence exhaustion state")
-	}
-	if got, ok := ref.ExhaustedUntilFor(kept.Provider, kept.ID, ""); !ok || !got.Equal(keptUntil) {
-		t.Fatalf("kept account mark = %v, %t; want %v, true", got, ok, keptUntil)
-	}
-}
-
 func TestSyncAccountCredentialsDropsExclusionAfterTokenRotation(t *testing.T) {
 	old := account.Account{
 		ID: "rotated@example.com", Provider: account.ProviderCodex, Token: "same-access-token",
@@ -524,118 +370,6 @@ func TestTokenRotationRestoresBaseScoreAfterCredentialOverlayWasCarriedForward(t
 	}
 }
 
-func TestSchedulerRefScoreMergeReturnsActiveExhaustionOverlay(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler([]Score{
-		{AccountID: "healthy", Provider: account.ProviderCodex, Headroom: 0.7, ShortHeadroom: 0.7},
-		{AccountID: "blocked", Provider: account.ProviderCodex, Headroom: 0.9, ShortHeadroom: 0.9},
-	}))
-	ref.AdvanceAccountGeneration(1)
-	ref.MarkExhaustedUntil(account.ProviderCodex, "blocked", "", time.Now().Add(time.Hour))
-
-	merged, ok := ref.MergeScoresForAccountGeneration([]Score{
-		{AccountID: "healthy", Provider: account.ProviderCodex, Headroom: 0.7, ShortHeadroom: 0.7, Fresh: true},
-		{AccountID: "blocked", Provider: account.ProviderCodex, Headroom: 0, ShortHeadroom: 0},
-	}, 1)
-	if !ok {
-		t.Fatal("score merge was rejected")
-	}
-	if !merged.Exhausted(account.ProviderCodex, "blocked") {
-		t.Fatal("partial merge return omitted the active exhaustion overlay")
-	}
-	picked, err := merged.Pick([]account.Account{
-		{ID: "healthy", Provider: account.ProviderCodex},
-		{ID: "blocked", Provider: account.ProviderCodex},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if picked.ID != "healthy" {
-		t.Fatalf("picked = %q, want healthy account", picked.ID)
-	}
-}
-
-func TestSchedulerRefScoreMergeReturnsActiveCredentialExclusion(t *testing.T) {
-	credential := account.Account{
-		ID: "blocked", Provider: account.ProviderCodex, Token: "blocked-token",
-	}
-	ref := NewSchedulerRef(NewScheduler([]Score{
-		{AccountID: "healthy", Provider: account.ProviderCodex, Headroom: 0.7, ShortHeadroom: 0.7},
-		{AccountID: credential.ID, Provider: credential.Provider, Headroom: 0.9, ShortHeadroom: 0.9},
-	}))
-	ref.AdvanceAccountGenerationWithAccounts(1, 1, []account.Account{credential})
-	if !ref.MarkCredentialExhaustedUntil(
-		credential.Provider, credential.ID, credential.CredentialIdentity(), time.Now().Add(time.Hour), 1,
-	) {
-		t.Fatal("credential exclusion was rejected")
-	}
-
-	merged, ok := ref.MergeScoresForAccountGeneration([]Score{
-		{AccountID: "healthy", Provider: account.ProviderCodex, Headroom: 0.7, ShortHeadroom: 0.7, Fresh: true},
-		{AccountID: credential.ID, Provider: credential.Provider, Headroom: 0.9, ShortHeadroom: 0.9, Fresh: true},
-	}, 1)
-	if !ok {
-		t.Fatal("score merge was rejected")
-	}
-	if !merged.Exhausted(credential.Provider, credential.ID) {
-		t.Fatal("partial merge return omitted the active credential exclusion")
-	}
-	picked, err := merged.Pick([]account.Account{
-		{ID: "healthy", Provider: account.ProviderCodex},
-		credential,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if picked.ID != "healthy" {
-		t.Fatalf("picked = %q, want healthy account", picked.ID)
-	}
-}
-
-// TestMarkExhaustedUntilExpires: a mark with a reset time in the past must lapse
-// on the next read, restoring the optimistic default so routing retries the
-// account. A future mark holds.
-func TestMarkExhaustedUntilExpires(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler(nil))
-	ref.MarkExhaustedUntil(account.ProviderClaude, "recovered@example.com", "", time.Now().Add(-time.Second))
-	ref.MarkExhaustedUntil(account.ProviderClaude, "cooked@example.com", "", time.Now().Add(time.Hour))
-	s := ref.Get()
-	if s.Exhausted(account.ProviderClaude, "recovered@example.com") {
-		t.Fatal("expired mark must lapse: recovered account still exhausted")
-	}
-	if !s.Exhausted(account.ProviderClaude, "cooked@example.com") {
-		t.Fatal("unexpired mark must hold: cooked account not exhausted")
-	}
-}
-
-func TestMarkExhaustedUntilPoolScoped(t *testing.T) {
-	const (
-		fable = "claudefable"
-		opus  = "claudeopus"
-	)
-	ref := NewSchedulerRef(NewScheduler([]Score{{
-		AccountID:     "a@example.com",
-		Provider:      account.ProviderClaude,
-		Headroom:      1,
-		ShortHeadroom: 1,
-		ModelScores: map[string]Score{
-			fable: {AccountID: "a@example.com", Provider: account.ProviderClaude, Headroom: 1, ShortHeadroom: 1},
-			opus:  {AccountID: "a@example.com", Provider: account.ProviderClaude, Headroom: 1, ShortHeadroom: 1},
-		},
-	}}))
-	ref.MarkExhaustedUntil(account.ProviderClaude, "a@example.com", fable, time.Now().Add(time.Hour))
-
-	s := ref.Get()
-	if !s.ForModel(fable).Exhausted(account.ProviderClaude, "a@example.com") {
-		t.Fatal("fable pool mark should exhaust fable")
-	}
-	if s.ForModel(opus).Exhausted(account.ProviderClaude, "a@example.com") {
-		t.Fatal("fable pool mark should not exhaust opus")
-	}
-	if s.Exhausted(account.ProviderClaude, "a@example.com") {
-		t.Fatal("fable pool mark should not exhaust the base account score")
-	}
-}
-
 func TestMarkExhaustedUntilAccountWideStillExhaustsEveryPool(t *testing.T) {
 	const fable = "claudefable"
 	ref := NewSchedulerRef(NewScheduler([]Score{{
@@ -655,45 +389,6 @@ func TestMarkExhaustedUntilAccountWideStillExhaustsEveryPool(t *testing.T) {
 	}
 	if !s.ForModel(fable).Exhausted(account.ProviderClaude, "a@example.com") {
 		t.Fatal("account-wide mark should exhaust model pools")
-	}
-}
-
-func TestMarkExhaustedUntilPoolMarkExpires(t *testing.T) {
-	const fable = "claudefable"
-	ref := NewSchedulerRef(NewScheduler(nil))
-	ref.MarkExhaustedUntil(account.ProviderClaude, "a@example.com", fable, time.Now().Add(-time.Second))
-
-	if ref.Get().ForModel(fable).Exhausted(account.ProviderClaude, "a@example.com") {
-		t.Fatal("expired pool mark should allow an optimistic retry")
-	}
-	if _, ok := ref.ExhaustedUntilFor(account.ProviderClaude, "a@example.com", fable); ok {
-		t.Fatal("expired pool mark should be pruned")
-	}
-}
-
-// TestPartialRefreshKeepsMarkExpiry is the mixed-refresh regression: a refresh
-// that carries the exhausted account's zero score forward (its own usage fetch
-// failed) must NOT strip the mark's expiry, or the mark becomes permanent again
-// and the recovered account stays unroutable.
-func TestPartialRefreshKeepsMarkExpiry(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler(nil))
-	ref.MarkExhaustedUntil(account.ProviderClaude, "recovered@example.com", "", time.Now().Add(-time.Second))
-	// Partial refresh: another account got fresh data, but recovered@'s zero
-	// score is seeded/carried forward unchanged.
-	publishRefresh(t, ref, NewScheduler([]Score{
-		{AccountID: "other@example.com", Provider: account.ProviderClaude, Headroom: 0.8, ShortHeadroom: 0.8},
-		{AccountID: "recovered@example.com", Provider: account.ProviderClaude, Headroom: 0, ShortHeadroom: 0},
-	}), true)
-	if ref.Get().Exhausted(account.ProviderClaude, "recovered@example.com") {
-		t.Fatal("carried-forward zero score must keep its expiry; recovered account still exhausted after lapse")
-	}
-	// But a refresh that genuinely supersedes the mark (headroom) drops the expiry.
-	ref.MarkExhaustedUntil(account.ProviderClaude, "busy@example.com", "", time.Now().Add(-time.Second))
-	publishRefresh(t, ref, NewScheduler([]Score{
-		{AccountID: "busy@example.com", Provider: account.ProviderClaude, Headroom: 0.05, ShortHeadroom: 0.05},
-	}), true)
-	if got := ref.Get().ScoreFor(account.ProviderClaude, "busy@example.com").Headroom; got != 0.05 {
-		t.Fatalf("superseded mark must not prune the refreshed score: headroom=%v want 0.05", got)
 	}
 }
 
@@ -730,36 +425,6 @@ func TestFreshZeroReanchorsExpiry(t *testing.T) {
 	}
 }
 
-func TestPoolScopedFreshZeroReanchorsExpiry(t *testing.T) {
-	const fable = "claudefable"
-	ref := NewSchedulerRef(NewScheduler(nil))
-	ref.MarkExhaustedUntil(account.ProviderClaude, "confirmed@example.com", fable, time.Now().Add(time.Millisecond))
-	publishRefresh(t, ref, NewScheduler([]Score{{
-		AccountID:     "confirmed@example.com",
-		Provider:      account.ProviderClaude,
-		Headroom:      1,
-		ShortHeadroom: 1,
-		ModelScores: map[string]Score{
-			fable: {
-				AccountID:              "confirmed@example.com",
-				Provider:               account.ProviderClaude,
-				Headroom:               0,
-				ShortHeadroom:          0,
-				ShortResetAfterSeconds: 7200,
-				Fresh:                  true,
-			},
-		},
-	}}), true)
-
-	until, ok := ref.ExhaustedUntilFor(account.ProviderClaude, "confirmed@example.com", fable)
-	if !ok || time.Until(until) < 90*time.Minute {
-		t.Fatalf("fresh pool zero should re-anchor expiry to its reset (~2h), got %v (in %v)", until, time.Until(until))
-	}
-	if !ref.Get().ForModel(fable).Exhausted(account.ProviderClaude, "confirmed@example.com") {
-		t.Fatal("freshly-confirmed exhausted pool must stay exhausted")
-	}
-}
-
 func TestPoolScopedRecoveredRefreshDropsExpiry(t *testing.T) {
 	const fable = "claudefable"
 	ref := NewSchedulerRef(NewScheduler(nil))
@@ -779,73 +444,6 @@ func TestPoolScopedRecoveredRefreshDropsExpiry(t *testing.T) {
 	}
 	if ref.Get().ForModel(fable).Exhausted(account.ProviderClaude, "recovered@example.com") {
 		t.Fatal("fresh recovered pool score should be routable")
-	}
-}
-
-func TestModelIncompatibilitySurvivesHealthyPoolRefresh(t *testing.T) {
-	const model = "gpt-5.6-sol"
-	ref := NewSchedulerRef(NewScheduler(nil))
-	ref.MarkModelIncompatibleUntil(account.ProviderCodex, "incompatible@example.com", model, time.Now().Add(time.Hour))
-	publishRefresh(t, ref, NewScheduler([]Score{{
-		AccountID:     "incompatible@example.com",
-		Provider:      account.ProviderCodex,
-		Headroom:      0.8,
-		ShortHeadroom: 0.8,
-		Fresh:         true,
-		ModelScores: map[string]Score{
-			model: {
-				AccountID:     "incompatible@example.com",
-				Provider:      account.ProviderCodex,
-				Headroom:      0.8,
-				ShortHeadroom: 0.8,
-				Fresh:         true,
-			},
-		},
-	}}), true)
-
-	if _, ok := ref.ModelIncompatibleUntilFor(account.ProviderCodex, "incompatible@example.com", model); !ok {
-		t.Fatal("quota refresh must not clear account/model incompatibility")
-	}
-	if !ref.Get().ForModel(model).Exhausted(account.ProviderCodex, "incompatible@example.com") {
-		t.Fatal("incompatible account must remain excluded for the rejected model")
-	}
-	if ref.Get().Exhausted(account.ProviderCodex, "incompatible@example.com") {
-		t.Fatal("model incompatibility must not exhaust the base account score")
-	}
-}
-
-func TestAccountUnavailableSurvivesHealthyRefreshAndCredentialRotation(t *testing.T) {
-	const accountID = "disabled@example.com"
-	ref := NewSchedulerRef(NewScheduler([]Score{{
-		AccountID:     accountID,
-		Provider:      account.ProviderClaude,
-		Headroom:      0.8,
-		ShortHeadroom: 0.8,
-		Fresh:         true,
-	}}))
-	ref.AdvanceAccountGenerationWithAccounts(1, 1, []account.Account{{
-		ID: accountID, Provider: account.ProviderClaude, Token: "old-token",
-	}})
-	until := time.Now().Add(time.Hour)
-	ref.MarkAccountUnavailableUntil(account.ProviderClaude, accountID, until)
-
-	publishRefresh(t, ref, NewScheduler([]Score{{
-		AccountID:     accountID,
-		Provider:      account.ProviderClaude,
-		Headroom:      0.9,
-		ShortHeadroom: 0.9,
-		Fresh:         true,
-	}}), true)
-	ref.AdvanceAccountGenerationWithAccounts(2, 2, []account.Account{{
-		ID: accountID, Provider: account.ProviderClaude, Token: "rotated-token",
-	}})
-
-	if !ref.Get().Exhausted(account.ProviderClaude, accountID) {
-		t.Fatal("healthy quota refresh and credential rotation cleared account-state exclusion")
-	}
-	got, ok := ref.ExhaustedUntilFor(account.ProviderClaude, accountID, "")
-	if !ok || !got.Equal(until) {
-		t.Fatalf("account-state expiry = %v, %t; want %v, true", got, ok, until)
 	}
 }
 

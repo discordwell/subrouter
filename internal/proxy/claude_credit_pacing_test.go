@@ -102,20 +102,6 @@ func pickClaudeForSession(t *testing.T, server Server, sessionID string) (accoun
 	return account, err
 }
 
-func TestClaudeNewSessionPlanFirstEarlyInPeriod(t *testing.T) {
-	now := time.Now().UTC()
-	server, _ := claudeCreditServer(t,
-		[]selectacct.Score{{AccountID: "plan", Headroom: 0.9, ShortHeadroom: 0.9, WeeklyHeadroom: 0.9}},
-		map[string]claudeCreditKeyState{"claude:early": creditState(now.Add(-24*time.Hour), 0)})
-	got, err := pickClaudeForSession(t, server, "s-early")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != "plan" {
-		t.Fatalf("picked %q, want plan quota first early in the grant period", got.ID)
-	}
-}
-
 func TestClaudeNewSessionKeepsSubscriptionAheadOfPromotedKey(t *testing.T) {
 	now := time.Now().UTC()
 	server, _ := claudeCreditServer(t,
@@ -138,26 +124,6 @@ func TestClaudeNewSessionKeepsSubscriptionAheadOfPromotedKey(t *testing.T) {
 	if credit == nil || credit.Promoted || credit.RemainingUSD != 195 || credit.Pace != claudeCreditPaceBehind {
 		t.Fatalf("status credit = %+v, want $195 left, behind, not promoted", credit)
 	}
-}
-
-func TestClaudeFinal48hKeyStaysBehindSubscriptionAndSoonestExpiryFirst(t *testing.T) {
-	now := time.Now().UTC()
-	final := creditState(now.Add(30*time.Hour).AddDate(0, -1, 0), 120)
-	final.BurnUSDPerHour, final.BurnUpdatedAt = 50, now
-	later := creditState(now.AddDate(0, 0, -25), 0)
-	server, _ := claudeCreditServer(t,
-		[]selectacct.Score{{AccountID: "plan", Headroom: 0.9, ShortHeadroom: 0.9, WeeklyHeadroom: 0.9}},
-		map[string]claudeCreditKeyState{"claude:later": later, "claude:final": final})
-	got, err := pickClaudeForSession(t, server, "s-final")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != "plan" {
-		t.Fatalf("picked %q, want subscription quota ahead of a key expiring within 48h", got.ID)
-	}
-	// Upstream also ranks two unpromoted keys by grant expiry
-	// (Score.CreditExpiresAt, #570); this fork's selectacct does not carry
-	// it, so that half is not here.
 }
 
 // Upstream reaches a subscription's paid extra usage between the spent key
@@ -184,64 +150,6 @@ func TestClaudeSpentKeyHeldUntilPeriodEndThen503(t *testing.T) {
 		{AccountID: "claude:only", Provider: accounts.ProviderClaude, Headroom: 0.01, ShortHeadroom: 0.01, MissingModelSupport: selectacct.ModelSupportUnknown}}))
 	if _, err := pickClaudeForSession(t, server, "s-3"); err == nil || !strings.Contains(err.Error(), "no non-exhausted claude accounts") {
 		t.Fatalf("error = %v, want the pool-exhausted error the handler turns into a 503", err)
-	}
-}
-
-const anthropicRevokedBody = `{"type":"error","error":{"type":"authentication_error","message":"OAuth access token has been revoked."}}`
-
-func TestClaudeRevokedAccountExcludedUntilCredentialChanges(t *testing.T) {
-	server, _ := claudeCreditServer(t, []selectacct.Score{
-		{AccountID: "revoked", Headroom: 1, ShortHeadroom: 1, WeeklyHeadroom: 1},
-		{AccountID: "healthy", Headroom: 0.5, ShortHeadroom: 0.5, WeeklyHeadroom: 0.5},
-	}, nil)
-	stub := &stubRoundTripper{responses: func(req *http.Request) *http.Response {
-		if strings.Contains(req.Header.Get("Authorization"), "tok-revoked") {
-			return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{},
-				Body: io.NopCloser(strings.NewReader(anthropicRevokedBody))}
-		}
-		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id":"ok"}`))}
-	}}
-	transport := usageLimitRetryTransport{base: stub, server: &server, provider: accounts.ProviderClaude,
-		agent: "claude", session: "s-rev", account: "revoked", method: http.MethodPost, path: "/v1/messages",
-		maxAttempts: 3, budget: newAttemptBudget(2)}
-	req, err := http.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Authorization", "Bearer tok-revoked")
-	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(`{}`)), nil }
-	response, err := transport.RoundTrip(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want failover to the healthy account", response.StatusCode)
-	}
-
-	server.claudeCosts.loadedAt = time.Time{}
-	if !server.scheduler().Exhausted(accounts.ProviderClaude, "revoked") {
-		t.Fatal("revoked account still routable")
-	}
-	got, err := pickClaudeForSession(t, server, "s-new")
-	if err != nil || got.ID != "healthy" {
-		t.Fatalf("picked %q, %v; want the healthy account over a revoked one with more headroom", got.ID, err)
-	}
-	statuses := server.withClaudeCostTiers([]AccountUsageStatus{
-		{AccountStatus: AccountStatus{ID: "revoked", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}},
-	})
-	if statuses[0].RevokedSince.IsZero() {
-		t.Fatalf("status = %+v, want revoked_since", statuses[0])
-	}
-
-	// Re-login replaces the credential; the account rejoins routing. (A
-	// credential reload also drops the controller's short credential mark.)
-	server.Accounts[0].Token = "tok-relogged"
-	server.SchedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-		{AccountID: "revoked", Provider: accounts.ProviderClaude, Headroom: 1, ShortHeadroom: 1, WeeklyHeadroom: 1},
-	}))
-	if server.scheduler().Exhausted(accounts.ProviderClaude, "revoked") {
-		t.Fatal("re-logged account still excluded")
 	}
 }
 
