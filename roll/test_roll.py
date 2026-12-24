@@ -2,7 +2,7 @@
 import json, os, tempfile, time, types, unittest
 import on_machine, roll
 
-f = lambda **k: dict(dict(answered=0, refused_4xx=0, refused_5xx=0), **k)
+f = lambda **k: dict(dict(asked=0, answered=0, refused_4xx=0, refused_5xx=0), **k)
 
 
 class Rolls(unittest.TestCase):
@@ -16,6 +16,16 @@ class Rolls(unittest.TestCase):
                                      ("a usual share", f(answered=1000, refused_5xx=6), True, False), ("one in ten", f(answered=900, refused_4xx=100), True, True), ("one in ten, early", f(answered=90, refused_4xx=10), False, False)):
             self.assertEqual(bool(roll.refusing(now, usual, over)), bad, name)
         self.assertIsNone(roll.refusing(f(answered=700, refused_4xx=300), {"share": 0.3}, True))  # as before the change
+
+    def test_old_numbers_hide_nothing(self):
+        start = f(asked=90000, answered=89500, refused_4xx=500)
+        now = f(asked=90040, answered=89500, refused_4xx=540)
+        self.assertIsNone(roll.refusing(now, {"share": 0.006}, True))
+        self.assertTrue(roll.refusing(roll.since(now, start), {"share": 0.006}))
+
+    def test_one_address_with_both_providers(self):
+        rows = [dict(provider=p, id="a@example.com", dead=d) for p, d in (("claude", True), ("codex", False))]
+        self.assertEqual(roll.logins({"accounts": rows}), {"claude a@example.com": False, "codex a@example.com": True})
 
     def test_no_traffic_is_not_good(self):
         self.assertIn("nothing shows", roll.quiet(0, 0, 10, {}))

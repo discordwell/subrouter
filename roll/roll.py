@@ -175,10 +175,14 @@ def refusing(now, before, over=False):
     """Why the clients are refused, or None. These counters see every answer of the worker, a 401 or 503 without a line in the log too.
     Some refusals are usual, so they are held against the time before."""
     refused = now["refused_4xx"] + now["refused_5xx"]
-    told = "since the change %d requests were answered and %d refused (%d with 4xx, %d with the router's own 5xx); before it %.1f%% were refused" % (
+    told = "in the watched time %d requests were answered and %d refused (%d with 4xx, %d with the router's own 5xx); before the change %.1f%% were refused" % (
         now["answered"], refused, now["refused_4xx"], now["refused_5xx"], 100 * before.get("share", 0))
     if refused >= 10 and refused > now["answered"] or over and refused >= 5 and share(now) > 2 * before.get("share", 0) + 0.05:
         return told
+
+
+def since(f, start):
+    return {k: f[k] - start[k] for k in ("asked", "answered", "refused_4xx", "refused_5xx")}
 
 
 def quiet(asked, answered, minutes, before):
@@ -268,7 +272,7 @@ def watch(m, commit, before, minutes=MINUTES):
         f = m.ask("facts")
         same(f, commit)
         left = start["now"] + minutes * 60 - f["now"]
-        if why := refusing(f, before):
+        if why := refusing(f, before) or refusing(since(f, start), before):
             raise Stop(why)
         if time.time() - said > 120 or left <= 0:
             said = time.time()
@@ -277,23 +281,24 @@ def watch(m, commit, before, minutes=MINUTES):
             break
     l = m.ask("log", since=f["started"])
     say("   the log since then: turns %s; no account to give: %s; complaints: %s" % (l["turns"] or "none", l["refusals"] or "never", "; ".join("%s (%d)" % (w, n) for w, n in l["complaints"]) or "none"))
-    if why := refusing(f, before, over=True) or quiet(f["asked"] - start["asked"], f["answered"] - start["answered"], minutes, before):
+    new = since(f, start)
+    if why := refusing(f, before, over=True) or refusing(new, before, over=True) or quiet(new["asked"], new["answered"], minutes, before):
         raise Stop(why)
     if not f["ready"]:
         raise Stop("the machine does not say that it is ready")
-    known = before.get("accounts") or [{"id": a["id"], "dead": a["dead"]} for a in f["accounts"]]
+    known = before.get("accounts") or logins(f)
     for i in range(31):  # after a start the pages are read one after the other, for up to nine minutes
-        have = {a["id"]: a for a in f["accounts"]}
-        old = [a["id"] for a in f["accounts"] if a["read"] < f["started"] and not a["dead"]]
+        have = logins(f)
+        old = ["%s %s" % (a["provider"], a["id"]) for a in f["accounts"] if a["read"] < f["started"] and not a["dead"]]
         if not old or i == 30:
             break
         if i % 5 == 0:
             say("   waiting for new figures of %d account(s)" % len(old))
         time.sleep(20)
         f = m.ask("facts")
-    if gone := [a["id"] for a in known if a["id"] not in have]:
+    if gone := [a for a in known if a not in have]:
         raise Stop("accounts that it had before are gone: " + ", ".join(gone))
-    if dead := [a["id"] for a in known if not a["dead"] and have[a["id"]]["dead"]]:
+    if dead := [a for a in known if known[a] and not have[a]]:
         raise Stop("logins that worked before do not work now: " + ", ".join(dead))
     if old:
         raise Stop("no new figures since the change for: " + ", ".join(old))
@@ -302,6 +307,11 @@ def watch(m, commit, before, minutes=MINUTES):
         raise Stop("the laptop does not reach " + ", ".join(away))
     say("   %d accounts, all with new figures, no login lost; the laptop reaches %s" % (len(have), " and ".join(p["name"] for p in laptop["peers"])))
     return untried
+
+
+def logins(f):
+    """Each account by provider and name, which may be one address with both, and whether its login works."""
+    return {"%s %s" % (a["provider"], a["id"]): not a["dead"] for a in f["accounts"]}
 
 
 def same(f, commit):
@@ -443,7 +453,7 @@ def to(name, commit):
         second = m.ask("facts")
     minutes = (second["now"] - first["now"]) / 60
     before = dict(kept, to=b.commit, at=time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), share=share(second), answered_a_minute=(second["answered"] - first["answered"]) / minutes,
-                  accounts=[{"id": a["id"], "dead": a["dead"]} for a in second["accounts"]])
+                  accounts=logins(second))
     if not m.box:
         before["tools"] = subprocess.run(["git", "-C", tools() or "/", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     say("before the change: %.1f answers a minute, %.1f%% refused" % (before["answered_a_minute"], 100 * before["share"]))
@@ -459,12 +469,7 @@ def to(name, commit):
         raise Stop("the deploy ended with %d (%s). %s" % (code, last, "The old build %s serves as before" % now if now and kept["commit"].startswith(now) else "Now %s serves there" % (now or "NOTHING")))
     if code:
         raise Stop("the new build serves, but the deploy ended with %d: %s" % (code, last))
-    untried = watch(m, b.commit, before)
-    if m.box:
-        m.run("rm -rf roll/%s" % b.commit[:12])
-    else:
-        move_tools(b.commit)
-    return "GO: %s runs %s and its clients are served%s. The way back: roll.py back %s" % (name, b.commit[:12], ". NOT PROVEN: " + ", ".join(untried) if untried else "", name)
+    return look(name)
 
 
 def look(name):
@@ -479,7 +484,11 @@ def look(name):
         before = {}
         say("%s runs %s, of which no time before is known: only its own refusals and the traffic are judged" % (name, commit))
     untried = watch(m, commit, before)
-    return "GO: %s runs %s and its clients are served%s" % (name, commit, ". NOT PROVEN: " + ", ".join(untried) if untried else "")
+    if before and m.box:
+        m.run("rm -rf roll/%s" % commit)
+    elif before:
+        move_tools(before["to"])
+    return "GO: %s runs %s and its clients are served%s%s" % (name, commit, ". NOT PROVEN: " + ", ".join(untried) if untried else "", ". The way back: roll.py back " + name if before else "")
 
 
 def last_words(m):
