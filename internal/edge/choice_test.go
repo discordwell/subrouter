@@ -391,10 +391,7 @@ func (c *crowd) reads(machines []*Machine) {
 				continue
 			}
 			own, known := all[i].row, ""
-			switch {
-			case a.pageRefused(now):
-				known = ", and its usage page has refused since"
-			case a.Keeps > 0 && own.Takes == row.Takes:
+			if a.Keeps > 0 && own.Takes == row.Takes {
 				known = ", and its owner keeps a share of it"
 			}
 			differ := (own.First == nil) != (row.First == nil)

@@ -46,12 +46,12 @@ m1        40%   100%  100%  5d19h  active
 
 Server: box (https://198.51.100.2:8443)
 
-Claude                          
-Account  Resets  Status         
-───────  ──────  ───────────────
-b1       ?       usage throttled
+Claude · Max 20x ($200) · % left          
+Account  Week  Fable    5h  Rolls   Resets
+───────  ────  ─────  ────  ──────  ──────
+b1        70%   100%  100%  19h24m  ?     
 
-  b1 [claude]: Claude OAuth refresh failed: 429 Too Many Requests: {"error":{"message":"Overloaded","type":"overloaded_error"}} (re-auth on that server with: sr claude addr b1)
+  not a fresh reading (the daemon's latest read failed or its sweep was cut; these show its last good one, up to 15 min old): b1
 
 Total: 2 Claude profiles (2 accounts)
   provider renews b1
