@@ -34,6 +34,8 @@ The repository is public. Never commit a real account name or email, tailnet or 
 - Do not log access tokens, refresh tokens, API keys, request bodies, or complete Authorization headers.
 - Prefer standard-library networking primitives unless a dependency removes meaningful complexity.
 
+Write a test only for a real bug (a person reported it, or it was a significant one), a ruling of the owner or a promise. Name that with its date above the test, and look first whether a story in `internal/edge` or another test already shows it. Go in where a user, an agent or another machine does (a request, a command, a file on disk) and check what comes out there, never which helper ran, how often, or what a private field holds. Write no figure of a rule that we tune, such as chats, minutes or shares: ask for more, fewer or the same, or read the program's own constant. Do not repeat a sentence, a list of names or a table of the program in a test, unless a script, a client or another build reads it. Plant the fault and see the test go red before you commit it, with the program and not the test's stand-in doing the work, in as few cases as show it, and without waiting in real time.
+
 ## Never run this project's own commands against your host
 
 `sr setup`, `sr storage`, `sr server add|use`, `sr login`, `sr logout`, and
