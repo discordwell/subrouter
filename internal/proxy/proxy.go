@@ -1264,6 +1264,10 @@ func (s Server) proxyHandler() http.Handler {
 			}
 		}
 		rp.Transport = transport
+		pinnedID := ""
+		if forcedAccountSelection {
+			pinnedID = account.ID
+		}
 		rp.ModifyResponse = func(response *http.Response) error {
 			if requestProvider == accounts.ProviderCodex && r.Method == http.MethodPost && r.URL.Path == "/backend-api/codex/realtime/calls" && response.StatusCode >= 200 && response.StatusCode < 300 {
 				callID := realtimeCallID(response.Header.Get("Location"))
@@ -1427,7 +1431,11 @@ func (s Server) proxyHandler() http.Handler {
 					noteHoldable(r.Context(), holdMark{status: http.StatusServiceUnavailable, reason: admissionReasonQueueFull,
 						agent: sessionAgentType, session: sessionID, account: rejected.ID})
 				}
-				writeAdmissionRejected(w, err)
+				seconds := int64(admissionRetryAfterSeconds(err))
+				if errors.Is(err, errAdmissionPaused) {
+					seconds = s.clientRetryAfter(r, ceilSeconds(time.Until(s.pauseEnds(requestProvider, retryPoolModel, pinnedID, requestStarted))))
+				}
+				writeAdmissionRejected(w, err, seconds)
 				return
 			}
 			if s.Logger != nil {
