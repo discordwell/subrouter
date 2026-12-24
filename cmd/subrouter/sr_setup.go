@@ -397,6 +397,11 @@ func runDoctorWith(ctx context.Context, controller serviceController, controller
 	} else {
 		checks = append(checks, doctorCheck{"warn", "local daemon", fmt.Sprintf("%s is not answering; run '%s daemon start'", local, programBase())})
 	}
+	if report, available, err := fetchSettings(srRunner{store: store, client: client}, ctx); err == nil && available {
+		for _, note := range settingsNotes(report, programBase()) {
+			checks = append(checks, doctorCheck{"warn", "settings", note})
+		}
+	}
 	// Upstream's doctorVersionChecks (sr_doctor_version.go) are not wired:
 	// every remedy they print ('sr update', subrouter-deploy.sh
 	// install-release) is one this fork does not carry (PATCHES §23), and an

@@ -483,6 +483,12 @@ func cloudServerProxyToken(config broker.Config) string {
 }
 
 func cloudClientProxyToken(config broker.Config, targetBaseURL string) string {
+	if token, fromFile := clientToken(); fromFile {
+		if !loopbackEndpoint(targetBaseURL) || !sameEndpoint(targetBaseURL, localBaseURL()) {
+			return ""
+		}
+		return token
+	}
 	source := config.EffectiveCredentialSource()
 	if (source != broker.CredentialSourceLocal && !config.TeamModeReady()) ||
 		!loopbackEndpoint(targetBaseURL) ||

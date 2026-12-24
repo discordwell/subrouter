@@ -58,6 +58,7 @@ type requestCaller struct {
 const (
 	callerStaticProxy = "static:proxy"
 	callerStaticAdmin = "static:admin"
+	callerThisMachine = "static:machine"
 	callerOpen        = "open"
 )
 
@@ -70,7 +71,7 @@ func withRequestCaller(r *http.Request, caller requestCaller) *http.Request {
 }
 
 // requestCallerLabel is the logged caller: a token name, or static:proxy,
-// static:admin or open. Empty for a request the gate never saw.
+// static:admin, static:machine or open. Empty for a request the gate never saw.
 func requestCallerLabel(r *http.Request) string {
 	if r == nil {
 		return ""
@@ -196,6 +197,9 @@ func (s Server) proxyCaller(r *http.Request) (requestCaller, bool) {
 	if got := bearerToken(r.Header.Get("Authorization")); got != "" {
 		if bearerMatches(got, strings.TrimSpace(s.LocalProxyToken)) {
 			return requestCaller{label: callerStaticProxy}, true
+		}
+		if s.showsMachineToken(r, got) {
+			return requestCaller{label: callerThisMachine}, true
 		}
 		// The admin token also opens the proxy, because admin is strictly the
 		// greater privilege: a credential that can drain the pool and

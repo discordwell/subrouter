@@ -28,7 +28,8 @@ const (
 type SharedClients struct {
 	// Store is this box's token file.
 	Store accesstoken.Store
-	// Boxes are the peers, by name, whose clients are this box's too.
+	// Boxes are the peers, by name, whose clients are this box's too, beside
+	// those that config.json marks (RemotePool.SharesClients).
 	Boxes []string
 
 	// asking is held while the others are asked about a token, so that every
@@ -37,15 +38,19 @@ type SharedClients struct {
 	asked  time.Time
 }
 
-func (c *SharedClients) shares(peer string) bool {
-	return c != nil && slices.ContainsFunc(c.Boxes, func(name string) bool { return strings.EqualFold(name, peer) })
+func (c *SharedClients) shares(p *RemotePool) bool {
+	return c != nil && (p.SharesClients || slices.ContainsFunc(c.Boxes, func(name string) bool { return strings.EqualFold(name, p.name()) }))
+}
+
+func (s Server) sharesClients() bool {
+	return s.SharedClients != nil && (len(s.SharedClients.Boxes) > 0 || slices.ContainsFunc(s.peers(), s.SharedClients.shares))
 }
 
 // handleClientTokens tells a box this one shares with its clients: names,
 // expiries and hashes of tokens, and no token.
 func (s Server) handleClientTokens(w http.ResponseWriter, r *http.Request) {
 	presented := s.namedToken(bearerToken(r.Header.Get("Authorization")))
-	if s.SharedClients == nil || r.Method != http.MethodGet ||
+	if !s.sharesClients() || r.Method != http.MethodGet ||
 		presented.Verdict != accesstoken.VerdictValid || presented.Token.Role != accesstoken.RolePeer {
 		http.NotFound(w, r)
 		return
@@ -79,7 +84,7 @@ func (s Server) RunSharedClients(ctx context.Context) {
 func (s Server) adoptClients(ctx context.Context) {
 	var asking sync.WaitGroup
 	for _, p := range s.peers() {
-		if s.SharedClients.shares(p.name()) && p.carriesCredentials() {
+		if s.SharedClients.shares(p) && p.carriesCredentials() {
 			asking.Go(func() { s.adoptClientsOf(ctx, p) })
 		}
 	}

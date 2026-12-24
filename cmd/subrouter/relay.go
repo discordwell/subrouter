@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -123,14 +124,18 @@ func readRelayToken(path string) (string, error) {
 const sharedClientsEnv = "SUBROUTER_SHARED_CLIENTS"
 
 func serveSharedClients(stateDir, names string) *proxy.SharedClients {
-	var boxes []string
-	for name := range strings.SplitSeq(names, ",") {
-		if name = strings.TrimSpace(name); name != "" {
-			boxes = append(boxes, name)
-		}
-	}
+	boxes := splitAndTrim(names)
 	if len(boxes) == 0 {
 		return nil
 	}
 	return &proxy.SharedClients{Store: accesstoken.Store{Path: accesstoken.PathIn(stateDir)}, Boxes: boxes}
+}
+
+// sharedClients goes by the variable, or by what config.json says of each box while the daemon runs.
+func (w *worker) sharedClients() *proxy.SharedClients {
+	stateDir := filepath.Dir(*w.sessionPath)
+	if w.fromFile {
+		return &proxy.SharedClients{Store: accesstoken.Store{Path: accesstoken.PathIn(stateDir)}}
+	}
+	return serveSharedClients(stateDir, os.Getenv(sharedClientsEnv))
 }

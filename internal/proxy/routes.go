@@ -102,6 +102,7 @@ func (s Server) routeTable() []serverRoute {
 		fn("/_subrouter/stream-stats", s.handleStreamStats, false),
 		admin("/_subrouter/drain", s.requireAdmin(s.handleDrain)),
 		admin("/_subrouter/drain-status", s.requireAdmin(s.handleDrainStatus)),
+		fn(SettingsPath, s.requireAdmin(s.handleSettings), false),
 		admin("/_subrouter/resume", s.requireAdmin(s.handleResume)),
 		// STATS. Readable publicly with the SPEND credential, because a peer has
 		// to see capacity to be rankable at all -- the cross-pool ranking reads usage-status,

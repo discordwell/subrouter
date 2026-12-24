@@ -283,6 +283,58 @@ func TestOnlyARealLeaseIsAToken(t *testing.T) {
 	}
 }
 
+// The token of config.json is asked of callers on this machine and taken from them alone: at any other place it is no
+// credential, and administration never takes it.
+func TestTheMachinesOwnTokenCountsOnThisMachineAlone(t *testing.T) {
+	onTailnetForTest(t, true)
+	server, _ := namedTokenServer(t)
+	const token = "the-machines-token"
+	server.LocalProxyToken = ""
+	server.MachineTokens = func() (bool, []string) { return true, []string{token} }
+	for _, c := range []struct {
+		name, from string
+		server     Server
+		token      string
+		want       bool
+	}{
+		{"here with it", "127.0.0.1:5555", server, "the-machines-token", true},
+		{"here on a socket", "@", server, "the-machines-token", true},
+		{"here without it", "127.0.0.1:5555", server, "", false},
+		{"here with another", "127.0.0.1:5555", server, "the-machines-toke", false},
+		{"the tailnet", "100.64.0.9:5555", server, "the-machines-token", false},
+		{"the local network", "192.168.1.9:5555", server, "the-machines-token", false},
+		{"the public address", "198.51.100.7:5555", server.publicSurfaceServer(), "the-machines-token", false},
+		{"the public address, from this machine", "127.0.0.1:5555", server.publicSurfaceServer(), "the-machines-token", false},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:31415/v1/messages", nil)
+		r.RemoteAddr = c.from
+		r.Header.Set("Authorization", "Bearer "+c.token)
+		if got := c.server.localProxyAuthorized(r); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+		if c.server.matchesConfiguredAdminToken(r) {
+			t.Errorf("%s: administration takes it", c.name)
+		}
+	}
+	// The file changed since the daemon started. Each token that it named meanwhile is taken here until the next worker, and while
+	// none is asked every caller here is served. A caller elsewhere gets in with none of them.
+	for _, asked := range []bool{true, false} {
+		server.MachineTokens = func() (bool, []string) { return asked, []string{"first", "second", "third"} }
+		for token, want := range map[string]bool{"first": true, "second": true, "third": true, "fourth": !asked, "": !asked} {
+			r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:31415/v1/messages", nil)
+			r.Header.Set("Authorization", "Bearer "+token)
+			r.RemoteAddr = "127.0.0.1:5555"
+			if got := server.localProxyAuthorized(r); got != want {
+				t.Errorf("a token is asked: %v; here with %q: %v, want %v", asked, token, got, want)
+			}
+			r.RemoteAddr = "100.64.0.9:5555"
+			if server.localProxyAuthorized(r) {
+				t.Errorf("a token is asked: %v; over the tailnet %q gets in", asked, token)
+			}
+		}
+	}
+}
+
 // Once an administrator's token was made, administration needs one for good: revoked, run out, gone from the file or
 // unreadable, it never falls back to "anybody" while the daemon runs.
 func TestAdministrationStaysClosedOnceThereWasAnAdministrator(t *testing.T) {

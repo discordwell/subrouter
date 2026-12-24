@@ -146,6 +146,7 @@ var directSRCommands = map[string]struct{}{
 	"claude-aws":       {},
 	"claude-direct":    {},
 	"cleanup":          {},
+	"config":           {},
 	"cost":             {},
 	"daemon":           {},
 	"doctor":           {},

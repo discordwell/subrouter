@@ -418,7 +418,7 @@ func startFilesHome(t *testing.T) string {
 
 // serveIn runs serve in home until it answers or leaves. Root may read every
 // file, so a serve that root starts runs as nobody.
-func serveIn(t *testing.T, program, home, provider string) (child *serveChild, stopped bool) {
+func serveIn(t *testing.T, program, home, provider string, change ...func(*serveChild)) (child *serveChild, stopped bool) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -431,6 +431,9 @@ func serveIn(t *testing.T, program, home, provider string) (child *serveChild, s
 	child.cmd.Env = append(append(os.Environ(), serveChildSandbox(home)...), "SUBROUTER_TEST_SERVE_CHILD="+string(argv),
 		"HTTPS_PROXY=http://127.0.0.1:1", "HTTP_PROXY=http://127.0.0.1:1", "NO_PROXY=")
 	child.cmd.Stdout, child.cmd.Stderr = child.output, child.output
+	for _, change := range change {
+		change(child)
+	}
 	if os.Geteuid() == 0 {
 		runCommand(t, "chown", "-R", "65534:65534", home)
 		child.cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
@@ -451,7 +454,7 @@ func serveIn(t *testing.T, program, home, provider string) (child *serveChild, s
 		select {
 		case <-child.exited:
 			if strings.Contains(child.output.String(), "address already in use") {
-				return serveIn(t, program, home, provider)
+				return serveIn(t, program, home, provider, change...)
 			}
 			return child, true
 		default:

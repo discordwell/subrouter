@@ -11,9 +11,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
@@ -62,16 +64,11 @@ func (r srRunner) peer(args []string) error {
 		if err != nil {
 			return err
 		}
-		path, err := resolvePeersFile()
+		path, err := changePeers(func(peers *proxy.RemotePeersFile) error {
+			peers.Peers = upsertPeer(peers.Peers, entry)
+			return nil
+		})
 		if err != nil {
-			return err
-		}
-		peers, err := loadPeers(path)
-		if err != nil {
-			return err
-		}
-		peers.Peers = upsertPeer(peers.Peers, entry)
-		if err := savePeers(path, peers); err != nil {
 			return err
 		}
 		fmt.Fprintf(r.out, "saved peer %s (%s) in %s\n", entry.Name, redactedURL(entry.URL), path)
@@ -82,23 +79,18 @@ func (r srRunner) peer(args []string) error {
 		if err != nil {
 			return err
 		}
-		path, err := resolvePeersFile()
+		path, err := changePeers(func(peers *proxy.RemotePeersFile) error {
+			var removed bool
+			if peers.Peers, removed = removePeer(peers.Peers, name); !removed {
+				return fmt.Errorf("no peer named %q", name)
+			}
+			return nil
+		})
 		if err != nil {
-			return err
-		}
-		peers, err := loadPeers(path)
-		if err != nil {
-			return err
-		}
-		var removed bool
-		if peers.Peers, removed = removePeer(peers.Peers, name); !removed {
-			return fmt.Errorf("no peer named %q in %s", name, path)
-		}
-		if err := savePeers(path, peers); err != nil {
 			return err
 		}
 		fmt.Fprintf(r.out, "removed peer %s from %s\n", name, path)
-		r.printPickedUp()
+		fmt.Fprintln(r.out, "Within a second no turn goes there any more, also of the chats that it has.")
 		return nil
 	case "list", "ls":
 		if err := parseFlagsNoPositionals(flags, rest); err != nil {
@@ -195,6 +187,9 @@ func (r srRunner) readPeerToken(source string) (string, error) {
 // serve's default, as `subrouter token` finds it), which must be one serve has
 // run with: a peers file beside any other is one no daemon reads.
 func resolvePeersFile() (string, error) {
+	if stateDir := storepath.StateDir(); config.Exists(stateDir) {
+		return config.PathIn(stateDir), nil
+	}
 	setting, _ := workerSettings(filepath.Join(storepath.StateDir(), "worker-config.json"), os.Getenv)
 	path := setting(remotePeersFileEnv)
 	if path == "" {
@@ -210,6 +205,24 @@ func resolvePeersFile() (string, error) {
 		return "", fmt.Errorf("%s=%s is not an absolute path", remotePeersFileEnv, path)
 	}
 	return path, nil
+}
+
+// changePeers changes the peers where this machine's daemon reads them, and says where that is.
+func changePeers(change func(*proxy.RemotePeersFile) error) (path string, err error) {
+	if path, err = resolvePeersFile(); err != nil {
+		return "", err
+	}
+	if filepath.Base(path) == config.FileName {
+		return path, changeBoxes(filepath.Dir(path), change)
+	}
+	peers, err := loadPeers(path)
+	if err == nil {
+		err = change(&peers)
+	}
+	if err == nil {
+		err = savePeers(path, peers)
+	}
+	return path, err
 }
 
 // loadPeers reads the peers file; one that does not exist is empty. One that
@@ -242,6 +255,31 @@ func savePeers(path string, peers proxy.RemotePeersFile) error {
 		return err
 	}
 	return fsutil.WriteFileAtomic(path, append(body, '\n'), 0o600)
+}
+
+// changeBoxes has change work on the boxes of config.json as on a peers file. What the command does not know of a box it leaves
+// as it was.
+func changeBoxes(stateDir string, change func(*proxy.RemotePeersFile) error) error {
+	return config.Change(stateDir, "", func(settings *config.Settings) error {
+		var file proxy.RemotePeersFile
+		for _, box := range settings.Boxes {
+			file.Peers = append(file.Peers, proxy.RemotePeerEntry{Name: box.Name, URL: box.Address, Token: string(box.Token), Fingerprint: box.Pin})
+		}
+		if err := change(&file); err != nil {
+			return err
+		}
+		before := settings.Boxes
+		settings.Boxes = nil
+		for _, peer := range file.Peers {
+			box := config.Box{Name: peer.Name}
+			if i := slices.IndexFunc(before, func(b config.Box) bool { return strings.EqualFold(b.Name, peer.Name) }); i >= 0 {
+				box = before[i]
+			}
+			box.Address, box.Pin, box.Token = peer.URL, peer.Fingerprint, config.Secret(peer.Token)
+			settings.Boxes = append(settings.Boxes, box)
+		}
+		return nil
+	})
 }
 
 func upsertPeer(peers []proxy.RemotePeerEntry, entry proxy.RemotePeerEntry) []proxy.RemotePeerEntry {

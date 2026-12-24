@@ -84,7 +84,7 @@ func srVerbAllowedInEndedSession(args []string) bool {
 		sub = args[1]
 	}
 	switch args[0] {
-	case "help", "-h", "--help", "status", "plot", "list", "ls", "trace", "breadcrumbs", "why", "doctor":
+	case "help", "-h", "--help", "status", "plot", "list", "ls", "trace", "breadcrumbs", "why", "doctor", "config":
 		return true
 	case "remote", "remotes":
 		return oneOf(sub, "", "-v", "list", "ls", "current", "default", "help", "-h", "--help")

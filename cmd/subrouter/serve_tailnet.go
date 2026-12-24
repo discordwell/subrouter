@@ -16,14 +16,9 @@ func (w *worker) readTailnet() error {
 	// multi-tenant mode: a shared cloud deployment authenticates tenants, not
 	// network peers, and must never fall back to trusting a network boundary.
 	// Off by default, and never with an empty allowlist (tailnetAllowlistRefusal).
-	if *w.tailscaleAuth || envTrue("SUBROUTER_TAILSCALE_AUTH") {
+	if access := w.settings.TailscaleAccess; len(access.Users)+len(access.Tags) > 0 {
 		if *w.multiTenant {
-			return errors.New("--tailscale-auth cannot be combined with --multi-tenant")
-		}
-		allowedUsers := splitAndTrim(*w.tailscaleAuthUsers)
-		allowedTags := splitAndTrim(*w.tailscaleAuthTags)
-		if err := tailnetAllowlistRefusal(allowedUsers, allowedTags); err != nil {
-			return err
+			return errors.New("access by Tailscale identity cannot be combined with --multi-tenant")
 		}
 		resolver, err := tailnet.NewResolver(*w.tailscaleCLI)
 		if err != nil {
@@ -31,8 +26,8 @@ func (w *worker) readTailnet() error {
 		}
 		authorizer := &tailnet.Authorizer{
 			Resolver: resolver,
-			Users:    allowedUsers,
-			Tags:     allowedTags,
+			Users:    access.Users,
+			Tags:     access.Tags,
 		}
 		w.tailnetAuthorizer = authorizer
 		w.tokenUsageWhoIs = resolver

@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -353,18 +354,11 @@ func (s Store) Revoke(name string) ([]Token, error) {
 // already runs from; a missing one means the path is wrong, and making it
 // would mint a token no daemon reads.
 func (s Store) mutate(change func([]Token) ([]Token, error)) error {
-	dir := filepath.Dir(s.Path)
-	lock, err := lockFile(s.Path + ".lock")
+	lock, err := Lock(s.Path)
 	if err != nil {
-		return fmt.Errorf("lock %s: %w", s.Path, err)
+		return err
 	}
 	defer lock.Close()
-	// The lock file gets the state dir's owner too, for writePrivate's reason:
-	// left root's and 0600 after one root run, it refuses the daemon's user
-	// every later mint and revoke, the offboarding path included.
-	if err := matchDirOwner(lock.file, dir); err != nil {
-		return fmt.Errorf("lock %s: %w", s.Path, err)
-	}
 	tokens, err := s.read()
 	if err != nil {
 		return err
@@ -377,16 +371,43 @@ func (s Store) mutate(change func([]Token) ([]Token, error)) error {
 	if err != nil {
 		return err
 	}
-	return writePrivate(s.Path, append(body, '\n'))
+	return WritePrivate(s.Path, append(body, '\n'))
 }
 
-// writePrivate replaces path atomically, mode 0600, owned by whoever owns the
+// LockPatience is how long Lock waits. A writer needs milliseconds, so one that has the lock for longer hangs. A variable for tests.
+var LockPatience = 10 * time.Second
+
+var errLocked = errors.New("another program has it")
+
+// Lock takes the exclusive lock of the file at path, which is a file beside it.
+func Lock(path string) (io.Closer, error) {
+	lock, err := lockFile(path + ".lock")
+	for start := time.Now(); errors.Is(err, errLocked); lock, err = lockFile(path + ".lock") {
+		if time.Since(start) > LockPatience {
+			return nil, fmt.Errorf("another program has been writing %s for %v and holds %s.lock. Nothing was written", path, LockPatience, filepath.Base(path))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("lock %s: %w", path, err)
+	}
+	// The lock file gets the state dir's owner too, for WritePrivate's reason:
+	// left root's and 0600 after one root run, it refuses the daemon's user
+	// every later mint and revoke, the offboarding path included.
+	if err := matchDirOwner(lock.file, filepath.Dir(path)); err != nil {
+		_ = lock.Close()
+		return nil, fmt.Errorf("lock %s: %w", path, err)
+	}
+	return lock, nil
+}
+
+// WritePrivate replaces path atomically, mode 0600, owned by whoever owns the
 // state dir. The ownership matters on the box: the daemon runs as its own
 // user, an operator often runs this as root, and a root-owned 0600 file is one
 // the daemon cannot read -- which it treats as "no named token is valid". The
 // owner is set on the temp file BEFORE the rename, because the reader caches
 // on inode, size and mtime, and a chown afterwards changes none of them.
-func writePrivate(path string, body []byte) error {
+func WritePrivate(path string, body []byte) error {
 	dir := filepath.Dir(path)
 	file, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
 	if err != nil {

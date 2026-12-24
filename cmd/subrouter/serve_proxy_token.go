@@ -54,21 +54,23 @@ func (w *worker) readProxyToken() (err error) {
 	// key ceremony, and serving unauthenticated (or minting here, behind the
 	// clients' backs) is how machines got bricked. A machine with no config
 	// file at all still serves unenforced, exactly as before.
-	if w.cloudConfig.EffectiveCredentialSource() == broker.CredentialSourceLocal &&
+	if !w.fromFile && w.cloudConfig.EffectiveCredentialSource() == broker.CredentialSourceLocal &&
 		cloudConfigExists &&
 		strings.TrimSpace(w.cloudConfig.LocalProxyToken) == "" {
 		return errors.New("local credential storage has no local proxy secret; run 'sr setup' to repair it")
 	}
-	w.localProxyToken = cloudServerProxyToken(w.cloudConfig)
-	configuredProxyToken, err := secretFromEnvironment("SUBROUTER_PROXY_TOKEN", "SUBROUTER_PROXY_TOKEN_FILE")
-	if err != nil {
-		return err
-	}
-	if configuredProxyToken != "" {
-		if w.localProxyToken != "" && w.localProxyToken != configuredProxyToken {
-			return errors.New("configured proxy secret does not match the cloud config proxy secret")
+	if !w.fromFile {
+		w.localProxyToken = cloudServerProxyToken(w.cloudConfig)
+		configuredProxyToken, err := secretFromEnvironment("SUBROUTER_PROXY_TOKEN", "SUBROUTER_PROXY_TOKEN_FILE")
+		if err != nil {
+			return err
 		}
-		w.localProxyToken = configuredProxyToken
+		if configuredProxyToken != "" {
+			if w.localProxyToken != "" && w.localProxyToken != configuredProxyToken {
+				return errors.New("configured proxy secret does not match the cloud config proxy secret")
+			}
+			w.localProxyToken = configuredProxyToken
+		}
 	}
 	// The same argument as for the admin token (readSecrets), applied to the surface that
 	// spends money instead of the one that leaks information -- and it has to

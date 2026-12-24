@@ -202,10 +202,8 @@ func (w *worker) warnWithoutImportToken() {
 	// to onboard an account.
 	if !*w.multiTenant && w.server.AccountImportState() == proxy.AccountImportDisabled {
 		slog.Warn(
-			"account import is disabled: no admin or account-import credential is configured, so this server rejects every sr add",
-			// Not `sr server install`: it rewrites the unit or plist that this
-			// fork's deploy scripts write, and those scripts set the token files.
-			"fix", "set SUBROUTER_ACCOUNT_IMPORT_TOKEN_FILE and SUBROUTER_ADMIN_TOKEN_FILE",
+			"account import is disabled: this server has no administrator's token, so it rejects every sr add",
+			"fix", "subrouter token mint <name> --role admin",
 		)
 	}
 }

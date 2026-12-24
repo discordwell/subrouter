@@ -56,11 +56,8 @@ func newRelayFront(boxes []*relay.Box, token string, logger *slog.Logger) (front
 	askInOrder(front)
 	front.NewToken = "\"subrouter token mint <name> --role membership\" there makes a new one. Put it in the relay's --token-file and restart the relay."
 	// A rented machine can be small, and its work comes first.
-	if raw, err := os.ReadFile("/proc/meminfo"); err == nil {
-		var total int64 // in kB, on the first line
-		if _, err := fmt.Sscanf(string(raw), "MemTotal: %d", &total); err == nil {
-			front.Room.Bytes = min(front.Room.Bytes, total<<10/8)
-		}
+	if total := machineMemory(); total > 0 {
+		front.Room.Bytes = min(front.Room.Bytes, total/8)
 	}
 	state := storepath.StateDir()
 	if err := os.MkdirAll(state, 0o700); err != nil {

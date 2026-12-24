@@ -44,6 +44,9 @@ func init() {
 	fetchBudget = func(srRunner, context.Context) (proxy.BudgetReport, bool, error) {
 		return proxy.BudgetReport{Routing: true, Judged: true}, true, nil
 	}
+	fetchSettings = func(srRunner, context.Context) (proxy.SettingsReport, bool, error) {
+		return proxy.SettingsReport{}, false, nil
+	}
 }
 
 // realFetchBudget and realFetchChat are what init replaced.

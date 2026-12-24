@@ -18,6 +18,7 @@ import (
 // worker is one run of serve: what each lane has read, opened and started. serve fills it from top to bottom.
 type worker struct {
 	serveFlags
+	serveSettings
 	serveUpstreams
 	serveAccounts
 	serveScores
@@ -25,7 +26,6 @@ type worker struct {
 	serveTranscripts
 	serveRecords
 
-	publicAdmin        bool
 	shadowHealthKey    []byte
 	cloudConfig        broker.Config
 	localProxyToken    string
@@ -59,8 +59,10 @@ func serve(args []string) error {
 	warnRetiredSettings(w.retiredFlags, os.Getenv, slog.Default())
 	// Said first, before anything else can fail: a daemon that exposes admin on
 	// its internet-facing listener says so at the top of every start.
-	w.publicAdmin = publicAdminRequested(*w.publicAdminFlag, w.publicAdminFlagSet, os.Getenv)
-	if w.publicAdmin {
+	if err := w.readSettings(); err != nil {
+		return err
+	}
+	if w.settings.PublicAdmin {
 		warnPublicAdmin(slog.Default(), *w.publicAddr)
 	}
 	for _, read := range []func() error{
@@ -100,7 +102,7 @@ func serve(args []string) error {
 	// The opt-in Claude Code socket (PATCHES section 29). Read before the proxy
 	// server exists so its health can report it; opened just before serving,
 	// once the private http.Server it shares exists.
-	w.claudeSock = newClaudeSocket(*w.claudeSocketFlag, os.Getenv)
+	w.claudeSock = newClaudeSocket(*w.claudeSocketFlag, w.claudeSocketEnv)
 	w.buildServer(activeGenerationCtx)
 	defer saveSessionsBehind(w.store, w.server.Lifecycle.Leaving(), slog.Default())()
 	if frontCarries {
@@ -116,10 +118,9 @@ func serve(args []string) error {
 	if w.credentialBroker == nil {
 		w.server.WarnControlPlaneIdentity(context.Background())
 	}
-	// The admission gate's limits, from the same state dir as the session
-	// store, re-read while this worker serves (PATCHES §70). No file means
-	// 6/64/8 with self-tuning on.
-	w.accountRef.StartAdmission(activeGenerationCtx, filepath.Join(filepath.Dir(*w.sessionPath), "admission.json"), slog.Default())
+	// The admission gate's limits, re-read while this worker serves (PATCHES
+	// §70). No file means 6/64/8 with self-tuning on.
+	w.accountRef.StartAdmission(activeGenerationCtx, w.settingsFile(filepath.Join(filepath.Dir(*w.sessionPath), "admission.json")), slog.Default())
 	if err := w.startTranscriptSync(); err != nil {
 		return err
 	}
@@ -162,6 +163,7 @@ func serve(args []string) error {
 	}
 	w.logListening()
 	guard := w.inheritedListenerGuard()
+	w.startNewAddress(httpServer, guard)
 	// Soft by design: a socket that cannot open is logged and reported in
 	// health, and TCP serves regardless (claude_socket.go).
 	w.claudeSock.startGuarded(httpServer, *w.localDataSocket, slog.Default())

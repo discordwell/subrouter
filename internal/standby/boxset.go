@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/session"
 )
@@ -103,9 +104,10 @@ type Set struct {
 	logger   *slog.Logger
 	sweeping atomic.Bool
 
-	// reloading serializes reloads; peers and logged belong to it.
+	// reloading serializes reloads; peers, tailnet and logged belong to it.
 	reloading sync.Mutex
 	peers     []peer
+	tailnet   string
 	logged    map[string]string
 
 	mu        sync.Mutex
@@ -414,16 +416,23 @@ func (s *Set) reload() {
 	s.reloading.Lock()
 	defer s.reloading.Unlock()
 	peersFile, peersErr := StateOK, ""
-	if pools, err := proxy.LoadRemotePeersFile(s.cfg.PeersFile); err != nil {
-		peersFile, peersErr = peersFileState(s.cfg.PeersFile), err.Error()
+	path := config.InPlaceOf(s.cfg.PeersFile, s.cfg.StateDir)
+	file, err := proxy.ReadRemotePeersFile(path)
+	var pools []*proxy.RemotePool
+	if err == nil {
+		pools, err = file.Pools()
+	}
+	if err != nil {
+		peersFile, peersErr = peersFileState(path), err.Error()
 	} else {
+		s.tailnet = file.TailnetOr(s.cfg.Tailnet)
 		// Only the name, URL and pin are kept: the peer tokens go no further.
 		s.peers = make([]peer, 0, len(pools))
 		for _, pool := range pools {
 			s.peers = append(s.peers, peer{name: pool.Name, url: pool.URL.String(), pin: pool.Fingerprint})
 		}
 	}
-	tailnet, err := parseTailnet(s.cfg.Tailnet, s.peers)
+	tailnet, err := parseTailnet(s.tailnet, s.peers)
 	tailnetErr := ""
 	if err != nil {
 		tailnet, tailnetErr = nil, err.Error()+"; every box dials its URL"

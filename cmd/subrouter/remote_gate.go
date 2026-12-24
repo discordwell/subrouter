@@ -35,6 +35,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
@@ -269,17 +270,20 @@ func daemonPeersFileIn(stateDir string) string {
 // indexes, peer names and fields; never a URL's credentials, a token or a
 // fingerprint. holdsPath is peer-holds.json ("" persists nothing), and
 // singlePeer is the static peer serve built from the single-peer variables,
-// which keeps that file.
-func remotePeerSet(warn io.Writer, stateDir string, generation context.Context, holdsPath string, singlePeer *proxy.RemotePool) *proxy.PeerSet {
+// which keeps that file. file is config.json where that is in force: its boxes
+// are the peers, and nothing else is.
+func remotePeerSet(warn io.Writer, file, stateDir string, generation context.Context, holdsPath string, singlePeer *proxy.RemotePool) *proxy.PeerSet {
 	if !remoteUnlocked() {
 		return nil
 	}
 	path, source, present := remotePeersFilePath(), remotePeersFileEnv, "is set"
-	if path == "" {
+	if file != "" {
+		path, source = file, config.FileName
+	} else if path == "" {
 		path = filepath.Join(stateDir, peersFileDefaultName)
 		source, present = path, "exists"
 	}
-	if daemonPeersFile(stateDir) != "" {
+	if file == "" && daemonPeersFile(stateDir) != "" {
 		var ignored []string
 		for _, name := range singlePeerEnv {
 			if strings.TrimSpace(os.Getenv(name)) != "" {
