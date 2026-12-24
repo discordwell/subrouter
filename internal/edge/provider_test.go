@@ -663,7 +663,9 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		a.FailedLists--
 		reply(500, map[string]any{"error": map[string]string{"message": "Internal server error"}})
 	case path == "chatgpt.com/backend-api/wham/rate-limit-reset-credits":
-		reply(200, map[string]any{"credits": a.credits(now)})
+		seen := a.credits(now)
+		w.lingers("a list")
+		reply(200, map[string]any{"credits": seen})
 	case path == "api.anthropic.com/api/claude_code/policy_limits":
 		w.tape.call("policy_limits", a.Name, r, nil)
 		reply(200, map[string]any{"restrictions": map[string]any{}})

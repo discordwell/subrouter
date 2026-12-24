@@ -262,11 +262,16 @@ func (l autoResetLatch) usedNothing() bool {
 }
 
 // rests reports a claim that started, or was tried again, under autoResetClaimFloor
-// ago. A try that sent nothing, before the last minutes of the reset that expires
-// at expiresAt, does not hold off the first one inside them (§169): it insisted on
-// a fresh reading. A claim by hand that used nothing holds off none.
+// ago. One that was not answered counts from its last request, since a reading sooner
+// after that can't prove its reset unused (fate). A try that sent nothing, before the
+// last minutes of the reset that expires at expiresAt, does not hold off the first one
+// inside them (§169): it insisted on a fresh reading. A claim by hand that used
+// nothing holds off none.
 func (l autoResetLatch) rests(moment autoResetMoment, expiresAt string, now time.Time) bool {
 	last, nothingSent := l.StartedAt, l.Finished && !l.Sent
+	if l.unanswered() {
+		last = l.sentAt()
+	}
 	if l.TriedAt.After(last) {
 		last, nothingSent = l.TriedAt, true
 	}
@@ -279,9 +284,9 @@ func (l autoResetLatch) rests(moment autoResetMoment, expiresAt string, now time
 // blocks says why l forbids an automatic claim of next at now, or "". Before a
 // reset expires a refused claim holds only autoResetClaimFloor (§160.2), and so
 // does one that is still open, for its own reset or, on Claude, for any: it asks a
-// reading before it sends anything (§170.4). At the wall and on a reading both hold until a reading
-// settles them. One that nobody knows to have landed holds back no other reset once
-// its own has ended.
+// reading before it sends anything (§170.4). At the wall and on a reading both hold
+// until a reading settles them. One that nobody knows to have landed holds back no
+// other reset once its own has ended.
 func (l autoResetLatch) blocks(moment autoResetMoment, next autoResetNext, now time.Time) string {
 	switch {
 	case l.StartedAt.IsZero():
