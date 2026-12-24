@@ -123,7 +123,6 @@ type selfStartRun struct {
 	lastSendAt time.Time
 	lastStatus string
 	sending    bool
-	warned     bool
 }
 
 func newSelfStarts() *selfStarts {
@@ -228,13 +227,10 @@ func (s Server) selfStartWeeks(ctx context.Context, starts *selfStarts, now time
 			}
 			continue
 		}
-		if run != nil && run.sends >= selfStartWarnAfter && !run.warned {
-			run.warned = true
-			if s.Logger != nil {
-				s.Logger.Warn(selfStartStuckMessage, "account", account.ID, "provider", string(provider),
-					"sends", run.sends, "last_status", run.lastStatus,
-					"next_send_after", run.lastSendAt.Add(selfStartWait(run.sends)).UTC().Format(time.RFC3339))
-			}
+		if run != nil && run.sends >= selfStartWarnAfter && s.Logger != nil {
+			s.Logger.Warn(selfStartStuckMessage, "account", account.ID, "provider", string(provider),
+				"sends", run.sends, "last_status", run.lastStatus,
+				"next_send_after", run.lastSendAt.Add(selfStartWait(run.sends)))
 		}
 		if run != nil && now.Before(run.lastSendAt.Add(selfStartWait(run.sends))) {
 			continue

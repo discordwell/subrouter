@@ -7,7 +7,6 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
-	"log/slog"
 	"maps"
 	"math/rand/v2"
 	"net"
@@ -1053,7 +1052,7 @@ func (s Server) holdOnTransientFailure(next http.Handler) http.Handler {
 				} else {
 					heldSince, first = time.Now(), last
 					if s.Logger != nil {
-						s.Logger.Warn("proxy hold started",
+						s.Logger.Info("proxy hold started",
 							holdLogAttrs(r, first, "status", hw.status,
 								"deadline", deadline.Sub(policy.clock()).Round(time.Second).String(),
 								"active_holds", active)...)
@@ -1127,11 +1126,7 @@ func (s Server) logHoldEnded(r *http.Request, first, last holdMark, outcome stri
 	if s.Logger == nil {
 		return
 	}
-	level := slog.LevelInfo
-	if outcome != "answered" {
-		level = slog.LevelWarn
-	}
-	s.Logger.Log(context.Background(), level, "proxy hold ended",
+	s.Logger.Info("proxy hold ended",
 		holdLogAttrs(r, first, "outcome", outcome, "status", status, "attempts", attempts,
 			"held", time.Since(heldSince).Round(time.Millisecond).String(),
 			"last_reason", last.reason)...)

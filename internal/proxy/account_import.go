@@ -101,7 +101,7 @@ func (s Server) handleAccountImport(w http.ResponseWriter, r *http.Request) {
 		var inventoryErr *accountImportInventoryUnavailableError
 		if errors.As(err, &inventoryErr) {
 			if s.Logger != nil {
-				s.Logger.Error("account import inventory unavailable", "source", inventoryErr.source, "error", inventoryErr.err)
+				s.Logger.Warn("account import inventory unavailable", "source", inventoryErr.source, "error", inventoryErr.err)
 			}
 			http.Error(w, inventoryErr.Error(), http.StatusServiceUnavailable)
 			return
@@ -112,7 +112,7 @@ func (s Server) handleAccountImport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if s.Logger != nil {
-			s.Logger.Error("account import failed", "provider", input.Provider, "error", err)
+			s.Logger.Warn("account import failed", "provider", input.Provider, "error", err)
 		}
 		http.Error(w, "account import failed", http.StatusInternalServerError)
 		return

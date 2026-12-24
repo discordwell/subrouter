@@ -439,7 +439,7 @@ func (s *Server) withCodexFault(r *http.Request) *http.Request {
 	if !s.CodexFaultInjection || !isLoopbackRemote(r.RemoteAddr) || fault == nil {
 		if s.Logger != nil {
 			s.Logger.Warn("codex test fault ignored", "enabled", s.CodexFaultInjection,
-				"remote_addr", r.RemoteAddr, "parsed", fault != nil, "path", r.URL.Path)
+				"remote_addr", clientRemoteIP(r), "parsed", fault != nil)
 		}
 		return r
 	}

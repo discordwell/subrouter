@@ -403,9 +403,10 @@ func TestSRAutoSwitchUsesBestNonExhaustedOAuthBelowProtectedHeadroom(t *testing.
 	}
 }
 
+// A spent account comes back by itself, so it is no failure and no warning.
 func TestSRAutoSwitchSkipsWhenOAuthAccountsExhausted(t *testing.T) {
 	ran := false
-	_, err := srAutoSwitchOnce(context.Background(), srAutoSwitchConfig{
+	picked, err := srAutoSwitchOnce(context.Background(), srAutoSwitchConfig{
 		Accounts: []accounts.Account{
 			{ID: "a@example.com", AuthMode: accounts.AuthModeOAuth},
 			{ID: "b@example.com", AuthMode: accounts.AuthModeOAuth},
@@ -421,8 +422,8 @@ func TestSRAutoSwitchSkipsWhenOAuthAccountsExhausted(t *testing.T) {
 			return nil
 		},
 	})
-	if err == nil {
-		t.Fatal("expected error")
+	if err != nil || picked != "" {
+		t.Fatalf("picked=%q, error %v; want neither", picked, err)
 	}
 	if ran {
 		t.Fatal("sr switch ran despite exhausted OAuth accounts")

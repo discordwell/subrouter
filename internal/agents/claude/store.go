@@ -1906,9 +1906,9 @@ func (s Store) ListAccountsKeeping(ctx context.Context, previous func(id string)
 		account, ok := profileAccount(profile, configDir, credential)
 		if !ok {
 			if loginClearedByClaudeCode(credential) {
-				slog.Warn(clearedLoginLog, "profile", profile.Name)
+				slog.Error(clearedLoginLog, "profile", profile.Name, "do", "sr claude addr "+profile.Name)
 			} else {
-				slog.Warn("Claude profile has no login that can be read, skipping; sign in to it again", "profile", profile.Name, "instance", configDir)
+				slog.Error("Claude profile has no login that can be read, skipping", "profile", profile.Name, "do", "sr claude addr "+profile.Name, "instance", configDir)
 			}
 			continue
 		}
@@ -5803,7 +5803,7 @@ func noAccessTokenError(name string, credential *CredentialInfo) error {
 	if !loginClearedByClaudeCode(credential) {
 		return fmt.Errorf("Claude profile %q has no access token", name)
 	}
-	slog.Warn(clearedLoginLog, "profile", name)
+	slog.Error(clearedLoginLog, "profile", name, "do", "sr claude addr "+name)
 	return fmt.Errorf("Claude profile %q has no access token: its login was cleared, as Claude Code does when the provider refuses the refresh token, and it needs a new login", name)
 }
 

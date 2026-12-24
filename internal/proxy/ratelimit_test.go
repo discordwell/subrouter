@@ -1,6 +1,8 @@
 package proxy
 
 import (
+	"bytes"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -136,6 +138,8 @@ func TestUnknownModeFallsBackToObserve(t *testing.T) {
 // Enforcement, end to end through the middleware.
 func TestEnforceModeReturns429(t *testing.T) {
 	limiter, _ := limiterFor(t, RateLimitEnforce)
+	var logs bytes.Buffer
+	limiter.logger = slog.New(slog.NewTextHandler(&logs, nil))
 	handler := limiter.middleware(http.HandlerFunc(
 		func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 
@@ -149,6 +153,10 @@ func TestEnforceModeReturns429(t *testing.T) {
 	}
 	if last != http.StatusTooManyRequests {
 		t.Fatalf("last response = %d, want 429 once the burst is spent", last)
+	}
+	// Nobody has asked him for a token yet, so what he sends is not written down.
+	if said := logs.String(); !strings.Contains(said, "203.0.113.9") || strings.Contains(said, "/v1/messages") {
+		t.Fatalf("the log says of him:\n%s", said)
 	}
 }
 

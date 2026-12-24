@@ -440,23 +440,22 @@ func TestConcurrentMintsKeepEveryEntry(t *testing.T) {
 	}
 }
 
-// A refusal is logged at most once a minute per name, so a revoked peer that
-// retries on every request does not bury the log.
-func TestDenialLoggingIsRateLimitedPerName(t *testing.T) {
+// A line that is sampled is logged once an interval for each caller.
+func TestSampledLoggingIsRateLimitedPerName(t *testing.T) {
 	_, checker := testStore(t)
 	clock := testNow
 	checker.now = func() time.Time { return clock }
-	if !checker.ShouldLogDenial("alice") {
+	if !checker.ShouldLog("alice", time.Minute) {
 		t.Fatal("first denial not logged")
 	}
-	if checker.ShouldLogDenial("alice") {
+	if checker.ShouldLog("alice", time.Minute) {
 		t.Fatal("second denial within the minute logged")
 	}
-	if !checker.ShouldLogDenial("bob") {
+	if !checker.ShouldLog("bob", time.Minute) {
 		t.Fatal("a different name shares alice's limit")
 	}
 	clock = clock.Add(time.Minute)
-	if !checker.ShouldLogDenial("alice") {
+	if !checker.ShouldLog("alice", time.Minute) {
 		t.Fatal("denial a minute later not logged")
 	}
 }

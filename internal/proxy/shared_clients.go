@@ -35,9 +35,6 @@ type SharedClients struct {
 	// caller who presents it waits for the answer.
 	asking sync.Mutex
 	asked  time.Time
-
-	mu     sync.Mutex
-	warned map[string]bool
 }
 
 func (c *SharedClients) shares(peer string) bool {
@@ -118,16 +115,8 @@ func (s Server) adoptClientsOf(ctx context.Context, p *RemotePool) {
 	case len(added)+len(revoked) > 0:
 		s.Logger.Info("another box's client tokens kept", "remote", p.name(), "added", strings.Join(added, ","), "revoked", strings.Join(revoked, ","))
 	}
-	s.SharedClients.mu.Lock()
-	defer s.SharedClients.mu.Unlock()
 	for _, name := range clashing {
-		if !s.SharedClients.warned[name] {
-			if s.SharedClients.warned == nil {
-				s.SharedClients.warned = map[string]bool{}
-			}
-			s.SharedClients.warned[name] = true
-			s.Logger.Warn("a client token of another box has the name of a different one here, and is not good here", "remote", p.name(), "name", name)
-		}
+		s.Logger.Warn("a client token of another box has the name of a different one here, and is not good here", "remote", p.name(), "name", name)
 	}
 }
 

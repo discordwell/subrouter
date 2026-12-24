@@ -189,7 +189,7 @@ func serve(args []string) error {
 	// Transcript events are buffered; write them out once the server has
 	// drained so a graceful stop loses nothing.
 	if err := errors.Join(w.server.Transcripts.Close(), w.multiTenantHandler.CloseTranscripts()); err != nil {
-		slog.Error("transcript flush on shutdown failed", "error", err)
+		slog.Warn("transcript flush on shutdown failed", "error", err)
 	}
 	return serveErr
 }

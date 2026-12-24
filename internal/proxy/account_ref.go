@@ -355,14 +355,14 @@ func OpenAccountRefWithSources(ctx context.Context, store accounts.CodexStore, c
 		// loading any routable account snapshot.
 		if err := claudeStore.ReconcileProfileInstanceStagesContext(ctx); err != nil && claudeStore.ProfileListError() == nil {
 			// It is about one account, and the others are served.
-			slog.Error("a Claude account's removal was cut short and stays unfinished", "error", err)
+			slog.Warn("a Claude account's removal was cut short and stays unfinished", "removal", err)
 		}
 		qwenRoot := agentqwen.ConsoleRootForStore(store)
 		if err := agentqwen.ReconcileConsoleCredentialRemovalsIn(qwenRoot, func(accountID string) (bool, error) {
 			_, found, err := store.FindStored(accountID)
 			return found, err
 		}); err != nil {
-			logOnce("the removal of a Qwen console login was cut short and stays unfinished", err)
+			slog.Warn("the removal of a Qwen console login was cut short and stays unfinished", "removal", err)
 		}
 	}
 	rollbackActive := rollbackErr != nil
@@ -421,7 +421,7 @@ func loadAccountRefAccountsKeeping(store accounts.CodexStore, claudeStore agentc
 		return nil, err
 	}
 	for _, record := range store.Unreadable() {
-		logOnce("a login cannot be read, so its account is out and the others are served; add the account again, and the old file is kept beside the new one", record, "path", record.Path)
+		slog.Error("a login cannot be read, so its account is out and the others are served", "do", "add the account again; the old file is kept beside the new one", "path", record.Path, "error", record)
 	}
 	keep := func(id string) (accounts.Account, bool) {
 		for _, account := range previous {

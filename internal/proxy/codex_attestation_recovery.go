@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -176,14 +177,14 @@ func recoverPendingCodexAttestations(store accounts.CodexStore) {
 	dir := pendingCodexAttestationDir(store.StoreDir())
 	entries, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		logOnce("transfers of Codex logins that were cut short cannot be looked for", err)
+		slog.Warn("transfers of Codex logins that were cut short cannot be looked for", "error", err)
 	}
 	for _, entry := range entries {
 		if !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
 		if err := recoverPendingCodexAttestation(store, filepath.Join(dir, entry.Name())); err != nil {
-			logOnce("the transfer of a Codex login was cut short and cannot be finished; send that login again", err, "path", filepath.Join(dir, entry.Name()))
+			slog.Error("the transfer of a Codex login was cut short and cannot be finished", "do", "send that login again", "error", err, "path", filepath.Join(dir, entry.Name()))
 		}
 	}
 }

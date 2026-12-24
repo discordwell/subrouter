@@ -330,7 +330,6 @@ func (t codexOverloadFailoverTransport) RoundTrip(req *http.Request) (*http.Resp
 		}
 	}
 	stayDeadline := started.Add(stayBudget)
-	var stayLog overloadRetryLog
 	// releaseHeld ends this request's count in the held-in-overload gauge;
 	// set on its first same-account retry.
 	var releaseHeld func()
@@ -558,14 +557,11 @@ func (t codexOverloadFailoverTransport) RoundTrip(req *http.Request) (*http.Resp
 			}
 			addressed = moved
 		}
-		// The same-account wait can run for minutes: log its first retry,
-		// then about once a minute. Account switches log every time.
-		now := t.clock()
-		if t.server.Logger != nil && (plan.phase != "same_account" || failover || stayLog.due(now)) {
+		if t.server.Logger != nil {
 			t.server.Logger.Warn("retrying codex request after capacity failure",
 				"agent", t.agent, "session", t.session, "reason", reason, "phase", plan.phase,
 				"previous_account", previous, "account", accountID, "attempt", attempt+1,
-				"gap", plan.gap.String(), "elapsed", now.Sub(started).Round(time.Millisecond).String(),
+				"gap", plan.gap.String(), "elapsed", t.clock().Sub(started).Round(time.Millisecond).String(),
 				"kept_for_size", sizeKept, "targeted", t.targeted)
 		}
 	}

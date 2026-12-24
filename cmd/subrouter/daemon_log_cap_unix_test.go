@@ -433,6 +433,9 @@ func TestDaemonLogUnderALaunchdStyleStderr(t *testing.T) {
 	if strings.Contains(after, "child debug line") || !strings.Contains(after, "INFO child info line") {
 		t.Fatalf("at the default level the Debug line must not be written:\n%s", after)
 	}
+	if strings.Count(after, "WARN child warning") != 2 || !strings.Contains(after, "times=2") {
+		t.Fatalf("a warning came three times before the daemon left, and the log says:\n%s", after)
+	}
 
 	runChild("verbose")
 	after = strings.TrimPrefix(readFile(t, path), fresh)
@@ -465,5 +468,8 @@ func TestDaemonLogNotCappedIsWrittenAtEveryLevel(t *testing.T) {
 	}
 	if got := readFile(t, path); !containsAll(got, "ERROR daemon log is not capped", "O_APPEND") || strings.Contains(got, "child info line") {
 		t.Fatalf("stderr at SUBROUTER_LOG_LEVEL=error:\n%s", got)
+	}
+	if got := readFile(t, path); !strings.Contains(got, "child panic") {
+		t.Fatalf("a handler panicked, and no line says so:\n%s", got)
 	}
 }

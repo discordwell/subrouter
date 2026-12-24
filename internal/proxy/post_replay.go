@@ -139,8 +139,8 @@ func (t replayablePostRetryTransport) RoundTrip(req *http.Request) (*http.Respon
 		if (!retryStatus && !retryTransportErr) || !a.replayable() || req.Context().Err() != nil || attempt == maxAttempts || !a.consume() {
 			// The last attempt's failure is what the client sees as a 502, so
 			// record how the transport got there before giving up.
-			if err != nil && t.logger != nil {
-				t.logger.Log(context.Background(), requestFailureLevel(req.Context(), err), "replayable upstream request exhausted",
+			if err != nil && t.logger != nil && !endedByClient(req.Context(), err) {
+				t.logger.Warn("replayable upstream request exhausted",
 					append([]any{"agent", t.agent, "session", t.session, "account", t.account,
 						"method", t.method, "path", t.path, "upstream", t.upstream,
 						"attempts", attempt, "max_attempts", maxAttempts, "error", err},

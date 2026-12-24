@@ -104,7 +104,7 @@ func (w *worker) startScores(activeGenerationCtx context.Context) {
 					Store:            w.sharedScoreStore,
 					RetryFailedSweep: true,
 				}); err != nil && activeGenerationCtx.Err() == nil {
-					slog.Error("startup Codex usage scores unavailable", "error", err)
+					slog.Warn("startup Codex usage scores unavailable", "error", err)
 					return
 				}
 				if activeGenerationCtx.Err() == nil {

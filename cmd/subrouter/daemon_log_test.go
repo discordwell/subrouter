@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -69,11 +71,11 @@ func TestIsDaemonLogCommand(t *testing.T) {
 // runDaemonLogChild is the test binary standing in for `subrouter serve` under
 // launchd (TestMain, SUBROUTER_TEST_DAEMON_LOG_CHILD): main's
 // configureDaemonLog on the stderr its parent opened, then one line at each
-// level. It waits until the file is under the cap and not empty: a file that
+// level, a warning that comes three times and a handler that panics. It waits until the file is under the cap and not empty: a file that
 // started over the cap has then been truncated AND carries the cap's own
 // "daemon log rotated" line, so this process cannot exit before writing it.
 func runDaemonLogChild() {
-	configureDaemonLog([]string{"serve"})
+	leave := configureDaemonLog([]string{"serve"})
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		info, err := os.Stderr.Stat()
@@ -88,6 +90,13 @@ func runDaemonLogChild() {
 	}
 	slog.Debug("child debug line")
 	slog.Info("child info line")
+	for range 3 {
+		slog.Warn("child warning")
+	}
+	panics := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("child panic") }))
+	_, _ = http.Get(panics.URL)
+	panics.Close()
+	leave()
 	os.Exit(0)
 }
 
