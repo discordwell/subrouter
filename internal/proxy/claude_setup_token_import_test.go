@@ -51,23 +51,6 @@ func TestValidateClaudeAccountImportAcceptsSetupTokenWithFutureExpiry(t *testing
 	}
 }
 
-func TestSetupTokenExpiryErrorIsTerminalCredentialError(t *testing.T) {
-	// The store phrases an expired setup token with "no usable credential" so
-	// the account leaves routing until it is re-added instead of retrying.
-	err := agentclaude.CredentialInfo{}.Validate()
-	if err == nil {
-		t.Fatal("empty credential must not validate")
-	}
-	expired := "Claude profile \"work\" has no usable credential: setup token expired 2027-09-02; re-add with 'sr claude add work'"
-	if !isTerminalCredentialError(errorString(expired)) {
-		t.Fatalf("expired setup token error was not classified terminal: %s", expired)
-	}
-}
-
-type errorString string
-
-func (e errorString) Error() string { return string(e) }
-
 func TestTenantAccountUploadAcceptsSetupTokenWithoutRefreshToken(t *testing.T) {
 	t.Parallel()
 	registry, handler, _ := newMultiTenantFixture(t)

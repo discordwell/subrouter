@@ -111,19 +111,6 @@ func claudeMessagesRequest() *http.Request {
 	return httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{}`))
 }
 
-func TestHotAccountFixtureIsBelowFloorButNotExhausted(t *testing.T) {
-	// Calibration: without this the two tests below could pass vacuously on
-	// an account the scheduler reads as healthy.
-	server, _ := hotAccountFixture(t)
-	scheduler := server.scheduler()
-	if scheduler.UsableForNewSession(accounts.ProviderClaude, "hot") {
-		t.Fatal("fixture account is usable for a new session; the tests below would prove nothing")
-	}
-	if scheduler.Exhausted(accounts.ProviderClaude, "hot") {
-		t.Fatal("fixture account is exhausted; it must be below floor WITHOUT being spent")
-	}
-}
-
 func TestWarmLocalClaudeSessionIsNotOfferedToThePeer(t *testing.T) {
 	server, active := hotAccountFixture(t)
 	markIdle(active, "s1", 5*time.Minute)

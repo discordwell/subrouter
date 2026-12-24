@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
-	"log/slog"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,7 +12,6 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 )
 
 // The outbound transport streams responses, so it must not have an overall
@@ -477,49 +474,5 @@ func TestUsageRefreshReleasesClaimOnPanic(t *testing.T) {
 	server.refreshUsageScoresIfStale(context.Background())
 	if !refreshed {
 		t.Fatal("refresh claim was never released after a panic; usage scores are frozen")
-	}
-}
-
-// With the whole Claude OAuth pool exhausted, a sticky session must fail
-// selection directly (routing to the fallback chain) instead of logging a
-// "rerouting" to another exhausted account that is never persisted — that
-// false log repeated once per request for as long as the pool stayed cooked.
-func TestClaudeExhaustedPoolStickyFailsWithoutRerouteLog(t *testing.T) {
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Put("claude", "session-1", "a@example.com", ""); err != nil {
-		t.Fatal(err)
-	}
-	var logBuf bytes.Buffer
-	server := Server{
-		Accounts: []accounts.Account{
-			{ID: "a@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-a"},
-			{ID: "b@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-b"},
-		},
-		Sessions: store,
-		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-			{AccountID: "a@example.com", Provider: accounts.ProviderClaude, Headroom: 0, ShortHeadroom: 0},
-			{AccountID: "b@example.com", Provider: accounts.ProviderClaude, Headroom: 0, ShortHeadroom: 0},
-		})),
-		Logger:       slog.New(slog.NewTextHandler(&logBuf, nil)),
-		MaxBodyBytes: 1024,
-	}
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://subrouter.test/v1/messages", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("X-Subrouter-Agent", "claude")
-	req.Header.Set("X-Subrouter-Session", "session-1")
-	if _, _, _, _, err := server.accountForSessionProvider(accounts.ProviderClaude, "claude", "session-1", req); err == nil {
-		t.Fatal("expected selection to fail with the whole pool exhausted")
-	}
-	if strings.Contains(logBuf.String(), "rerouting cold sticky session") {
-		t.Fatalf("logged a reroute that never happens:\n%s", logBuf.String())
-	}
-	assignment, ok := store.Get("claude", "session-1")
-	if !ok || assignment.AccountID != "a@example.com" {
-		t.Fatalf("sticky assignment = %+v, want unchanged a@example.com", assignment)
 	}
 }

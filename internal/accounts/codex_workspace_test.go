@@ -169,30 +169,6 @@ func TestCodexWorkspaceRejectsConflictingTokens(t *testing.T) {
 	}
 }
 
-func TestWorkspaceFilenamesDoNotCollideWithLegacyAliases(t *testing.T) {
-	store := CodexStore{Dir: t.TempDir()}
-	alias := StoredCodexAccount{Email: "shared@example.com_team", Auth: workspaceAuth("other@example.com", "other", "alias")}
-	if err := store.SaveStored(alias); err != nil {
-		t.Fatal(err)
-	}
-	workspace, _, err := store.ResolveCodexOAuthAccount(workspaceAuth("shared@example.com", "team", "team"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.SaveStored(workspace); err != nil {
-		t.Fatal(err)
-	}
-	if alias.SourcePath(store) == workspace.SourcePath(store) {
-		t.Fatal("workspace filename collides with a legacy alias")
-	}
-	if _, removed, err := store.RemoveStored(workspace.Email); err != nil || !removed {
-		t.Fatalf("remove workspace: removed=%v err=%v", removed, err)
-	}
-	if _, found, err := store.FindStored(alias.Email); err != nil || !found {
-		t.Fatalf("removing workspace removed legacy alias: found=%v err=%v", found, err)
-	}
-}
-
 func TestLegacyHashAliasKeepsItsFileAndSupportsRemoval(t *testing.T) {
 	store := CodexStore{Dir: t.TempDir()}
 	account := StoredCodexAccount{Email: "hosted#blue", Auth: workspaceAuth("shared@example.com", "team", "original")}

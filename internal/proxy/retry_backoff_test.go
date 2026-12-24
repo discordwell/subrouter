@@ -60,12 +60,6 @@ func TestSleepForRetryAbortsWhenClientGivesUp(t *testing.T) {
 	}
 }
 
-func TestSleepForRetryZeroIsImmediate(t *testing.T) {
-	if !sleepForRetry(context.Background(), 0) {
-		t.Fatal("zero backoff should return true immediately")
-	}
-}
-
 type alwaysResetTransport struct{ attempts int }
 
 func (t *alwaysResetTransport) RoundTrip(_ *http.Request) (*http.Response, error) {

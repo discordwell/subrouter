@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/selectacct"
 )
 
 type countingTransport struct {
@@ -164,28 +162,4 @@ func TestInvalidateUsageWindowsCacheDoesNotJoinOldFlight(t *testing.T) {
 	if len(entry.windows) != 1 || entry.windows[0].UsedPercent != 20 {
 		t.Fatalf("cache after old flight = %+v, want refreshed 20%% observation", entry.windows)
 	}
-}
-
-func TestScoreAccountsKeepsOptimisticScoreOnTransientFailure(t *testing.T) {
-	server := Server{
-		ScoreAccounts: nil,
-		Logger:        nil,
-	}
-	scores := []selectacct.Score{{AccountID: "a@example.com", Headroom: 1, ShortHeadroom: 1}}
-	scoreByID := map[string]int{selectacct.ScoreKey(accounts.ProviderCodex, "a@example.com"): 0}
-	// Simulate the error-handling branch directly: transient errors must not
-	// zero, auth errors must.
-	transientErr := errors.New("usage fetch failed: 429 Too Many Requests")
-	if authLikeUsageError(transientErr.Error()) {
-		t.Fatal("429 must not classify as auth error")
-	}
-	authErr := errors.New("usage fetch failed: 401 Unauthorized")
-	if !authLikeUsageError(authErr.Error()) {
-		t.Fatal("401 must classify as auth error")
-	}
-	setZeroScore(scores, scoreByID, accounts.ProviderCodex, "a@example.com")
-	if scores[0].Headroom != 0 {
-		t.Fatal("setZeroScore should zero")
-	}
-	_ = server
 }

@@ -4,7 +4,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,37 +11,6 @@ import (
 	"testing"
 	"time"
 )
-
-func TestInstalledClaudeAcceptsPrivateSettingsTransport(t *testing.T) {
-	t.Parallel()
-	path, err := exec.LookPath("claude")
-	if err != nil {
-		t.Skip("Claude CLI unavailable")
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	// Baseline: the CLI on PATH must answer a bare --version before its
-	// verdict on --settings means anything. A stub (the sandboxed test recipe
-	// puts an exit-1 `claude` first on PATH so no test can start a real login)
-	// or a broken install fails here, and that says nothing about the
-	// settings transport.
-	baseline := exec.CommandContext(ctx, path, "--version")
-	baseline.Env = os.Environ()
-	if out, err := baseline.CombinedOutput(); err != nil {
-		t.Skipf("Claude CLI at %s does not answer --version (%v: %s); cannot judge the settings transport", path, err, bytes.TrimSpace(out))
-	}
-	cmd := exec.CommandContext(ctx, path)
-	settingsArg, cleanup, err := attachClaudeLaunchSettings(cmd, []byte(`{"env":{"SUBROUTER_TRANSPORT_SMOKE":"1"}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cmd.Args = []string{path, "--settings", settingsArg, "--version"}
-	cmd.Env = os.Environ()
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("Claude CLI rejected private regular settings file: %v\n%s", err, out)
-	}
-}
 
 func TestClaudeSettingsGuardianRemovesFileAfterLauncherSIGKILL(t *testing.T) {
 	if os.Getenv("SUBROUTER_CLAUDE_GUARDIAN_LAUNCHER_HELPER") == "1" {

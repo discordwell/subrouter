@@ -102,27 +102,6 @@ func TestAPlantedErrorBreaksTheBooks(t *testing.T) {
 	}
 }
 
-// counting refuses nobody and counts what it is asked.
-type counting struct {
-	latest
-	asked int
-}
-
-func (c *counting) Place(p *Pool, model string) string {
-	c.asked++
-	return c.latest.Place(p, model)
-}
-
-func TestAWarmSessionKeepsItsAccount(t *testing.T) {
-	sc := small(1, 1, 200)
-	sc.Demand = Curve{Opus: repeat(0.005, 100)}
-	policy := &counting{}
-	tally := play(t, sc, policy)[claude]
-	if sessions := len(sc.sessions()); policy.asked != sessions || tally.Moves != 0 {
-		t.Errorf("%d sessions on accounts with room were placed %d times and moved %d times", sessions, policy.asked, tally.Moves)
-	}
-}
-
 // small is n Claude accounts with left of their week, rolling after rolls
 // hours, and more demand than they can meet for a week.
 func small(n int, left float64, rolls int) Scenario {

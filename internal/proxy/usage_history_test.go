@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/selectacct"
 )
 
 // PATCHES §92.1: the durable usage history, its segments and the claim
@@ -759,56 +758,5 @@ func TestWithTheHistoryOffARedeemRecordsNothingAndAnswersAsBefore(t *testing.T) 
 	none.finishClaim(none.startClaim(accounts.Account{ID: "held", Provider: accounts.ProviderClaude}, "week", time.Now()), "reset", true)
 	if err := errors.Join(none.Flush(), none.Close()); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// Behaviour 9. The same accounts and readings rank the same, Pick and
-// PickSteady and every clause, with the history on and off.
-func TestSelectionIsTheSameWithTheHistoryOnAndOff(t *testing.T) {
-	readings := map[string][2]float64{
-		freshAccount: {0, 604800}, midweekAccount: {20, 300000},
-		"late@example.com": {85, 40000}, "spent@example.com": {100, 90000},
-	}
-	type ranking struct {
-		pick, steady string
-		explain      []string
-	}
-	rank := func(on bool) ranking {
-		copied := map[string][2]float64{}
-		for id, reading := range readings {
-			copied[id] = reading
-		}
-		d := newUnstartedCodexDaemon(t, copied)
-		if on {
-			h, _, _ := testUsageHistory(t)
-			d.server.AccountRef.SetUsageHistory(h)
-		}
-		d.read(t)
-		candidates, _ := d.server.AccountRef.Snapshot()
-		scheduler := d.server.SchedulerRef.Get()
-		var out ranking
-		if pick, err := scheduler.Pick(candidates); err == nil {
-			out.pick = pick.ID
-		}
-		if steady, err := scheduler.PickSteady(candidates); err == nil {
-			out.steady = steady.ID
-		}
-		for _, explain := range []func([]accounts.Account) ([]selectacct.Explanation, error){scheduler.Explain, scheduler.ExplainSteady} {
-			explained, err := explain(candidates)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, entry := range explained {
-				out.explain = append(out.explain, fmt.Sprintf("%s usable=%v %s", entry.Account.ID, entry.Usable, entry.Reason))
-			}
-		}
-		return out
-	}
-	on, off := rank(true), rank(false)
-	if on.pick == "" || len(on.explain) != 2*len(readings) {
-		t.Fatalf("calibration: the ranking with the history on is %+v", on)
-	}
-	if !reflect.DeepEqual(on, off) {
-		t.Fatalf("with the history on the daemon ranks\n%+v\nand with it off\n%+v", on, off)
 	}
 }

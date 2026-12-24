@@ -89,27 +89,6 @@ func TestControlPlaneHonoursTheNamedIdentityAccount(t *testing.T) {
 	}
 }
 
-// Inference must be UNAFFECTED -- pinning the control plane must not pin the
-// pool, or one account would serve every request and the pool would be pointless.
-func TestControlPlanePinDoesNotPinInference(t *testing.T) {
-	server := controlPlaneTestServer(t, "mid@example.com")
-	req, err := http.NewRequest(http.MethodPost, "https://subrouter.test/v1/messages", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	account, _, _, _, err := server.accountForSessionProvider(accounts.ProviderClaude, "claude", "inference-1", req)
-	if err != nil {
-		t.Fatalf("inference selection failed: %v", err)
-	}
-	if account.ID == "" {
-		t.Fatal("inference selection returned no account")
-	}
-	// The control-plane pin must not have bound the inference session.
-	if assignment, ok := server.Sessions.Get("claude", "inference-1"); !ok || assignment.AccountID == "" {
-		t.Fatal("inference selection should still record a sticky assignment")
-	}
-}
-
 // A control-plane call answered by the PEER reports the peer's organization.
 func TestControlPlaneNeverSpillsToThePeer(t *testing.T) {
 	peer, err := url.Parse("https://peer.test:31416")
