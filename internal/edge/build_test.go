@@ -224,7 +224,10 @@ func build() (int, error) {
 	}
 	work, err := filepath.EvalSymlinks(os.TempDir())
 	if err == nil {
-		work, err = os.MkdirTemp(work, "e-") // short, since the path of a Unix socket must fit in 104 bytes
+		folder := work
+		for work = "429"; err == nil && strings.Contains(filepath.Base(work), "429"); { // sr calls each error "throttled" in which that stands
+			work, err = os.MkdirTemp(folder, "e-") // short, since the path of a Unix socket must fit in 104 bytes
+		}
 	}
 	if err != nil {
 		return 0, err

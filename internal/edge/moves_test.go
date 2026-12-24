@@ -161,6 +161,20 @@ func (l *Lab) passesOn(from, to *Machine, answers chan struct{}) {
 	}()
 }
 
+// roughly is a wait on a tape, in steps that no spacing of tries crosses by chance. To the second it changed with every change of the
+// program, and turned the branches of others red for nothing (2026-12-23). The judges go by the exact time.
+func roughly(d time.Duration) string {
+	switch {
+	case d < 10*time.Second:
+		return "at once"
+	case d < 3*time.Minute:
+		return "within three minutes"
+	case d < 12*time.Minute:
+		return "within twelve minutes"
+	}
+	return "after more than twelve minutes"
+}
+
 func (s *Stage) moved(how move) {
 	mac, one, two := s.lab.machine("mac"), s.lab.machine("one").box(), s.lab.machine("two").box()
 	const oldPrivate = "198.51.100.201"
@@ -262,8 +276,8 @@ func (s *Stage) moved(how move) {
 				a, gaveUp := c.persists()
 				mu.Lock()
 				defer mu.Unlock()
-				if left[c.name] = fmt.Sprintf("answered after %d seconds", int(time.Since(began).Seconds())); gaveUp {
-					left[c.name] = fmt.Sprintf("ITS AGENT GAVE UP after %d seconds, and the last that it got was %s", int(time.Since(began).Seconds()), a.said())
+				if left[c.name] = "answered " + roughly(time.Since(began)); gaveUp {
+					left[c.name] = fmt.Sprintf("ITS AGENT GAVE UP %s, and the last that it got was %s", roughly(time.Since(began)), a.said())
 				}
 				return
 			}
@@ -273,11 +287,11 @@ func (s *Stage) moved(how move) {
 				if a.Code == 200 {
 					break
 				}
-				got = append(got, fmt.Sprintf("%s after %d seconds", a.said(), int(a.Took.Seconds())))
+				got = append(got, a.said()+" "+roughly(a.Took))
 				time.Sleep(5 * time.Second)
 			}
 			mu.Lock()
-			left[c.name] = fmt.Sprintf("answered after %d seconds %s", int(time.Since(began).Seconds()), strings.Join(got, ", "))
+			left[c.name] = strings.TrimSpace("answered " + roughly(time.Since(began)) + " " + strings.Join(got, ", "))
 			mu.Unlock()
 		})
 	}
@@ -372,7 +386,7 @@ func (s *Stage) moved(how move) {
 			for _, c := range []*Chat{full, tunnel.chat("new", opus)} {
 				began := time.Now()
 				a := c.until(5*time.Second, 200)
-				left[c.name] = fmt.Sprintf("answered by %s after %d seconds, with %d resets used", a.By, int(time.Since(began).Seconds()), used())
+				left[c.name] = fmt.Sprintf("answered by %s %s, with %d resets used", a.By, roughly(time.Since(began)), used())
 			}
 		})
 		s.say("the chat that lives there: %s", left["full"])

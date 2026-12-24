@@ -77,6 +77,12 @@ func (s *Stage) comesOf(n int, how string, codex, socket, anew bool, a said, tim
 				took = "after more than " + strings.TrimSuffix(d.String(), "0s")
 			}
 		}
+		if times > 1 && asked["a"] > 3 && asked["b"] > 3 { // both were asked until they were well again, and chance decides who was first
+			if then == strings.Repeat(" "+got.By[:min(1, len(got.By))], 2) {
+				then = " it stays there"
+			}
+			got.Body = strings.ReplaceAll(got.Body, got.By, "a or b")
+		}
 		out = fmt.Sprintf("%s, %s. Asked: a %s, b %s. Then%s", strings.ReplaceAll(strings.ReplaceAll(got.said(), first.Name, "a"), second.Name, "b"), took, tries(asked["a"]), tries(asked["b"]), then)
 	})
 	m.leaves()
@@ -350,7 +356,13 @@ var loop = []Scenario{
 			if sent > 2*len(chats) || gaveUp > 0 {
 				s.judge.broke(outageWaitedOut, "Codex: %v. An account pauses for 30 seconds, and nobody waits that out for the agents: ten turns were sent %d times, and %d agents gave up", codex, sent, gaveUp)
 			}
-			s.say("Codex: %v. The only account pauses for 30 seconds. Ten chats of a megabyte have one turn each, and their agents send %d. The last answer comes within a minute: %v. Agents that give up: %d", codex, sent, slowest < time.Minute, gaveUp)
+			over := 0 // broadly, since the exact number changes with every change of the program
+			for _, n := range []int{20, 60, 600} {
+				if sent > n {
+					over = n
+				}
+			}
+			s.say("Codex: %v. The only account pauses for 30 seconds. Ten chats of a megabyte have one turn each, and their agents send over %d. The last answer comes within a minute: %v. Agents that give up: %d", codex, over, slowest < time.Minute, gaveUp)
 			m.leaves()
 		}
 	}},
