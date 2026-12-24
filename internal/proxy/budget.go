@@ -210,7 +210,7 @@ func (s Server) ownRows() []AccountUsageStatus {
 }
 
 // withSessionFigures is this daemon's rows, copied, with the most sessions each
-// Claude account was found to take (session_cap.go), what a running one spends
+// Claude account takes now (session_cap.go), what a running one spends
 // there and how long it still goes on (session_burn.go), and whether the next reset is used once the week is
 // spent, which is so only where the daemon claims by itself.
 func (s Server) withSessionFigures(rows []AccountUsageStatus, now time.Time) []AccountUsageStatus {

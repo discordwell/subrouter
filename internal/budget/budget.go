@@ -39,8 +39,9 @@ type Account struct {
 	// Hours is how long one that runs on it is still expected to go on, zero when
 	// nobody has measured it.
 	Hours float64
-	// Cap is the most sessions the provider was found to serve on it, zero when
-	// it has refused none lately.
+	// Cap is the most sessions that can be served on it at once now, by what the
+	// provider refused lately and by whether turns wait for it at its daemon, zero
+	// for no such limit.
 	Cap int
 	// Billed is an account that is paid for by use. Its one meter is what may
 	// still be spent.
@@ -88,11 +89,11 @@ const (
 	// sessionHours is how long a running session is still expected to run. Of the
 	// subagents running at any moment on 2026-12-23, 59% ended within it.
 	sessionHours = 2
-	// A standard account takes usualSessions however far off its deadline is,
+	// A standard account takes UsualSessions however far off its deadline is,
 	// and up to MostSessions as it burns down. Both go by plan size, and this is
 	// the one place to change them. The owner, 2026-12-21: "How about instead of 4 it could be 10
 	// or 16 and then let's just do 16 and 64 because why not?"
-	usualSessions = 16
+	UsualSessions = 16
 	MostSessions  = 64
 	// nearlySpent is the share under which a meter counts as spent. A claim at
 	// the limit needs it (the owner, 2026-11-23).
@@ -185,7 +186,7 @@ func (a *Account) Most(model string, now time.Time) int {
 			target += w.Size / (a.burn() * lost.At.Sub(now).Hours())
 		}
 	}
-	most, hours := usualSessions*w.Size, usualSessions*w.Size*sessionHours
+	most, hours := UsualSessions*w.Size, UsualSessions*w.Size*sessionHours
 	if a.First {
 		most, hours = MostSessions*w.Size, float64(a.Sessions)
 	}
@@ -376,7 +377,7 @@ func spent(byDate []*Account, agents float64, now, until time.Time) (weeks float
 // 2026-12-22, of a five-hour window: it "limits how fast you can spend it down",
 // which "changes the 12 hour rule to a 25 hour one".
 func (a *Account) hours(agents float64) float64 {
-	most := usualSessions * a.week().Size
+	most := UsualSessions * a.week().Size
 	if a.Cap > 0 {
 		most = min(most, float64(a.Cap))
 	}
@@ -612,7 +613,7 @@ func (l Loss) Words(now time.Time) string {
 // which of the limits in Most it has met.
 func (a *Account) Full(model string, now time.Time) string {
 	if a.Cap > 0 && a.Sessions >= a.Cap {
-		return fmt.Sprintf("the provider lately refused it more than %d chats at once", a.Cap)
+		return fmt.Sprintf("no more than %d chats can be served on it at once now", a.Cap)
 	}
 	chats := "its chat is"
 	if a.Sessions != 1 {
