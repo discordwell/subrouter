@@ -161,6 +161,32 @@ func TestHowManySessionsAnAccountTakes(t *testing.T) {
 	}
 }
 
+// The owner, 2026-12-23, of the laptop's account on its last day, with 87% left and
+// 13.5 hours to go: it took 17 chats, "just enough", spent 4% an hour where 6.4% was
+// needed, and sent others away. "Can I put on more load so I need less later?" What
+// goes on for long gets the number that it always got.
+func TestAnAccountOnItsLastDayTakesWhatEndsByItself(t *testing.T) {
+	for _, c := range []struct{ left, toGo, burn, hours, want float64 }{
+		{0.87, 13.5, 0.0075, 0, 16},   // nobody measures
+		{0.87, 13.5, 0.0075, 12, 16},  // long chats
+		{0.87, 13.5, 0.0075, 7.4, 16}, // half of them
+		{0.87, 13.5, 0.0075, 3.6, 33}, // one in ten
+		{0.87, 13.5, 0.0075, 2.7, 43}, // subagents alone
+		{0.87, 13.5, 0.0039, 2.7, 64}, // light ones
+		{0.40, 6, 0.0075, 2.7, 20},
+		{0.10, 6, 0.0075, 2.7, 5},
+		{0.10, 6, 0.0075, 12, 3}, // just as many as spend it by then
+		{0.02, 1, 0.0075, 2.7, 3},
+		{0.87, 25, 0.0075, 2.7, 16}, // the day before
+	} {
+		a := account("a", c.left, c.toGo)
+		a.Burn, a.Hours = c.burn, c.hours
+		if got := a.Most("opus", now); got != int(c.want) {
+			t.Errorf("%.0f%% left, %v hours to go, sessions that go on for %v at %v an hour: it takes %d, want %v", 100*c.left, c.toGo, c.hours, c.burn, got, c.want)
+		}
+	}
+}
+
 func TestAMeterForOneModelBindsThatModelAlone(t *testing.T) {
 	a, b := account("a", 1, 9), account("b", 1, 90)
 	a.Meters = append(a.Meters, Meter{Model: "fable", Size: 0.5, Window: week, Refills: in(9)})

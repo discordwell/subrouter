@@ -157,6 +157,9 @@ func (b *Budget) burn(p *Pool, a *Reading) float64 {
 // account words a reading.
 func (b *Budget) account(p *Pool, a *Reading) *budget.Account {
 	out := &budget.Account{ID: a.ID, Sessions: a.Live, Burn: b.burn(p, a)}
+	if a.Provider == claude { // nobody measures Codex
+		out.Hours = a.Hours
+	}
 	if a.keepsBack(p.Now) {
 		out.Kept = a.Reserve * a.Week().Size
 	}

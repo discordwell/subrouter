@@ -279,6 +279,8 @@ type paceTracker struct {
 	// poolBurn is what a session last spent on the pool, at poolBurnAt.
 	poolBurn   float64
 	poolBurnAt time.Time
+	// ages is the hours subagents ran, each counted by how old they were (NoteAges).
+	ages budget.Burned
 	// agents is the average of the last notes counts of NoteAgents.
 	agents map[account.Provider]float64
 	notes  int
@@ -501,6 +503,23 @@ func (r *SchedulerRef) PoolBurn() (burn float64, at time.Time) {
 	r.pace.mu.Lock()
 	defer r.pace.mu.Unlock()
 	return r.pace.poolBurn, r.pace.poolBurnAt
+}
+
+// NoteAges takes in how many subagents run on this daemon now and how old they are
+// together, 120 times an hour. SubagentHours is how old one is on average while it
+// runs, over their last 200 hours or so, which is as long as one still goes on, and
+// what that was on 2026-12-23 until enough of them have run.
+func (r *SchedulerRef) NoteAges(running float64, ages time.Duration) {
+	r.pace.mu.Lock()
+	defer r.pace.mu.Unlock()
+	was, keep := r.pace.ages, max(0, 1-running/120/200)
+	r.pace.ages = budget.Burned{Spent: was.Spent*keep + ages.Hours()/120, Hours: was.Hours*keep + running/120}
+}
+
+func (r *SchedulerRef) SubagentHours() float64 {
+	r.pace.mu.Lock()
+	defer r.pace.mu.Unlock()
+	return r.pace.ages.PerSession(2.5)
 }
 
 // NoteAgents takes in how many sessions of provider run on this machine now, on

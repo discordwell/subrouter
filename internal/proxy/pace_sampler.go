@@ -67,6 +67,8 @@ func (s Server) samplePace(now time.Time, state *paceSamplerState) {
 	ref.ObserveLiveSessions(s.admission.admittedSessionCounts(), now)
 	if s.ActiveSessions != nil {
 		ref.NoteAgents(s.ActiveSessions.agents())
+		_, subagents, ages := s.runningOn(now)
+		ref.NoteAges(subagents, ages)
 	}
 	s.admission.logRisenCaps(now)
 	if err := s.keepSessionBurn(s.AccountRef.lastReadings(), now); err != nil && s.Logger != nil {

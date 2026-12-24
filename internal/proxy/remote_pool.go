@@ -690,6 +690,7 @@ type remotePoolAccountUsage struct {
 	ComplimentaryReset optional[*accounts.ComplimentaryResetInfo] `json:"complimentary_reset"`
 	UsageFetchedAt     optional[time.Time]                        `json:"usage_fetched_at"`
 	SessionBurn        optional[float64]                          `json:"session_burn"`
+	SessionHours       optional[float64]                          `json:"session_hours"`
 	SessionCap         optional[int]                              `json:"session_cap"`
 	ResetNext          optional[bool]                             `json:"reset_next"`
 	First              optional[*First]                           `json:"first"`
@@ -712,7 +713,7 @@ func (o *optional[T]) UnmarshalJSON(data []byte) error {
 // its rows read them with the body.
 func (u remotePoolAccountUsage) budgetRow(bodyAt time.Time) AccountUsageStatus {
 	row := AccountUsageStatus{PlanType: u.PlanType.value, Windows: u.Windows.value, Resets: u.Resets.value,
-		ComplimentaryReset: u.ComplimentaryReset.value, UsageFetchedAt: u.UsageFetchedAt.value, SessionBurn: u.SessionBurn.value,
+		ComplimentaryReset: u.ComplimentaryReset.value, UsageFetchedAt: u.UsageFetchedAt.value, SessionBurn: u.SessionBurn.value, SessionHours: u.SessionHours.value,
 		SessionCap: u.SessionCap.value, ResetNext: u.ResetNext.value, First: u.First.value, Burn: u.Burn.value}
 	row.ID, row.Label, row.AuthMode = u.ID, u.Label.value, accounts.AuthMode(u.AuthMode)
 	row.Provider = accountProviderFor(accounts.Provider(u.Provider))

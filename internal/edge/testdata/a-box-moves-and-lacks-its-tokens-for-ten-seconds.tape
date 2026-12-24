@@ -33,8 +33,8 @@ tunnel-3: answered after 127 seconds
 tunnel-4: answered after 105 seconds
 tunnel-5: answered after 35 seconds
 tunnel-6: answered after 31 seconds
-two-cla: answered after 104 seconds 
-two-gpt: answered after 74 seconds 
+two-cla: answered after 113 seconds 
+two-gpt: answered after 83 seconds 
   provider messages as b1 (model claude-opus-5-6)
 turn mac-cla claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
   provider responses as bx (model gpt-5.6-codex)
