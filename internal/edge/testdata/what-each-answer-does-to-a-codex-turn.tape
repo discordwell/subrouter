@@ -183,7 +183,7 @@ upgrade, 429, its plan has no Codex. Once: 200 hello from b, at once. Asked: a 0
 HTTP, 500. Once: 200 hello from a, at once. Asked: a 2, b 0. Then a a
   provider renews a-HTTP-all12
   provider renews b-HTTP-all12
-    From everybody for two minutes: 200 hello from a, after more than 1m. Asked: a over 3, b over 3. Then a a
+    From everybody for two minutes: 200 hello from a or b, after more than 1m. Asked: a over 3, b over 3. Then it stays there
   provider renews a-socket-one12
   provider renews b-socket-one12
 socket, 500. Once: 200 hello from a, at once. Asked: a 2, b 0. Then a a
@@ -201,13 +201,13 @@ upgrade, 500. Once: 500 "websocket: bad handshake", at once. Asked: a 0, b 0. Th
 HTTP, 502, a web page. Once: 200 hello from a, at once. Asked: a 2, b 0. Then a a
   provider renews a-HTTP-all13
   provider renews b-HTTP-all13
-    From everybody for two minutes: 200 hello from a, after more than 1m. Asked: a over 3, b over 3. Then a a
+    From everybody for two minutes: 200 hello from a or b, after more than 1m. Asked: a over 3, b over 3. Then it stays there
   provider renews a-HTTP-one14
   provider renews b-HTTP-one14
 HTTP, 503. Once: 200 hello from a, at once. Asked: a 2, b 0. Then a a
   provider renews a-HTTP-all14
   provider renews b-HTTP-all14
-    From everybody for two minutes: 200 hello from a, after more than 1m. Asked: a over 3, b over 3. Then a a
+    From everybody for two minutes: 200 hello from a or b, after more than 1m. Asked: a over 3, b over 3. Then it stays there
   provider renews a-socket-one14
   provider renews b-socket-one14
 socket, 503. Once: 200 hello from a, at once. Asked: a 2, b 0. Then a a

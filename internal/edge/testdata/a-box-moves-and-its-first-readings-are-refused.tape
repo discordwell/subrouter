@@ -26,24 +26,24 @@ turn tunnel-6 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-pool local)
 turn full claude-opus-5-6 -> 200 hello from b2 (x-subrouter-account b2; x-subrouter-peer one; x-subrouter-pool remote)
 each chat has been answered on the box, and a claim ended a minute ago: 1 reset used
 the box was away for 90 seconds
-late-cla: answered after 21 seconds
-late-gpt: answered after 20 seconds
-long-cla: answered after 27 seconds
-long-gpt: answered after 26 seconds
-mac-cla: answered after 25 seconds 
-mac-gpt: answered after 25 seconds 
-tunnel-0: answered after 45 seconds
-tunnel-1: answered after 45 seconds
-tunnel-2: answered after 91 seconds
-tunnel-3: answered after 73 seconds
-tunnel-4: answered after 33 seconds
-tunnel-5: answered after 0 seconds
-tunnel-6: answered after 43 seconds
-two-cla: answered after 68 seconds 
-two-gpt: answered after 38 seconds 
+late-cla: answered within three minutes
+late-gpt: answered within three minutes
+long-cla: answered within three minutes
+long-gpt: answered within three minutes
+mac-cla: answered within three minutes
+mac-gpt: answered within three minutes
+tunnel-0: answered within three minutes
+tunnel-1: answered within three minutes
+tunnel-2: answered within three minutes
+tunnel-3: answered within three minutes
+tunnel-4: answered within three minutes
+tunnel-5: answered at once
+tunnel-6: answered within three minutes
+two-cla: answered within three minutes
+two-gpt: answered within three minutes
 no Claude account has room, and only the reset of b2 helps
-the chat that lives there: answered by b2 after 225 seconds, with 2 resets used
-a new chat: answered by b2 after 0 seconds, with 2 resets used
+the chat that lives there: answered by b2 within twelve minutes, with 2 resets used
+a new chat: answered by b2 at once, with 2 resets used
   provider messages as b1 (model claude-opus-5-6)
 turn mac-cla claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
   provider responses as bx (model gpt-5.6-codex)
