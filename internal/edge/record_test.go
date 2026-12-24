@@ -480,6 +480,67 @@ var record = []Scenario{
 			time.Sleep(5 * time.Minute)
 		}
 	}},
+	{"a-chat-asks-another-model-in-between", virtual, func(s *Stage) {
+		// Claude Code sends one turn of an Opus chat to Sonnet now and then. On 2026-12-24 a chat came back from that to another
+		// account 95 times in a day, and was written anew there. Each model has a Chat of its own here, so the judge holds both.
+		for n, where := range []string{"both accounts are the laptop's", "both are a box's", "the second is a box's", "the first is a box's", "each is another box's, and the chat a rented machine's"} {
+			first, second := liked(fmt.Sprintf("a%d", n)), disliked(fmt.Sprintf("b%d", n))
+			var door *Machine
+			var all []*Machine
+			if n == 4 {
+				one, two := s.lab.boxes([]*Account{first}, []*Account{second})
+				door, all = s.lab.rented("rented", one, two), []*Machine{one, two}
+			} else {
+				mac, box := s.lab.machine(fmt.Sprintf("mac%d", n)), s.lab.machine(fmt.Sprintf("box%d", n)).box()
+				door, all = mac, []*Machine{mac, box}
+				holds := map[*Machine][]*Account{}
+				for i, a := range []*Account{first, second} {
+					at := mac
+					if n == 1 || n == 2 && i == 1 || n == 3 && i == 0 {
+						at = box
+					}
+					holds[at] = append(holds[at], a)
+				}
+				for _, m := range all {
+					m.up()
+					m.hold(holds[m]...)
+				}
+				mac.knows(box)
+			}
+			s.say("%s", where)
+			name := fmt.Sprintf("s%d", n)
+			chat, other := door.chat(name, opus), door.chat(name, sonnet)
+			fork := door.chat(name, opus, "X-Claude-Code-Agent-Id", "agent-1", "X-Claude-Code-Agent-Type", "fork")
+			chat.turn()
+			fork.turn()
+			s.set(first.Name, func(a *Account) { a.Week, a.WeekRolls = 80, hours(150) })
+			s.set(second.Name, func(a *Account) { a.Week, a.WeekRolls = 30, hours(20) })
+			time.Sleep(12 * time.Minute)
+			s.say("a new chat would go to %s now", second.Name)
+			for _, again := range []bool{false, true} {
+				other.turn()
+				fork.turn()
+				if again {
+					s.say("every daemon is restarted")
+					for _, m := range all {
+						m.restart()
+					}
+				}
+				time.Sleep(time.Minute)
+				chat.turn()
+				fork.turn()
+				time.Sleep(5 * time.Minute)
+			}
+			s.say("a model that it has not used frees it from its account")
+			third := door.chat(name, fable)
+			for range 8 {
+				third.turn()
+				time.Sleep(9 * time.Minute)
+			}
+			s.say("and so does one that it has not used for an hour")
+			chat.turn()
+		}
+	}},
 	{"another-login-under-the-same-name", virtual, func(s *Stage) {
 		// What the daemon knew of the account before is nothing to the new one: neither its week, nor its reset, nor a refusal.
 		m := s.lab.machine("mac")
