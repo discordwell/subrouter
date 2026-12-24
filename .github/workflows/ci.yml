@@ -44,7 +44,7 @@ jobs:
   test:
     name: Build, vet, test
     runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
-    needs: [changes, unit, cross-compile, public-check]
+    needs: [changes, unit, ops, cross-compile, public-check]
     # Run when a gated job fails (so the required check fails too), but not
     # when the whole run is cancelled because a newer push superseded it:
     # that run's result is moot and would only post a red check on the old
@@ -116,15 +116,37 @@ jobs:
         # internal/edge has a workflow of its own, on every push (net.yml).
         run: CGO_ENABLED=0 go test $(go list ./... | grep -v '/internal/edge$')
 
-      - name: Test the ops tools
-        # ops/ is its own module, so the step above never runs it. Neither
-        # suite depends on the other, so a red one does not skip this.
-        if: ${{ !cancelled() }}
-        run: cd ops && go test -count=1 ./...
-
       - name: Test srq
         if: ${{ !cancelled() }}
         run: python3 ops/bin/srq selftest
+
+  # ops/ is its own module, so the unit job never runs its tests. Each of the
+  # two suites takes minutes, so they run side by side.
+  ops:
+    name: Ops tools
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      # Without a cache: it would have the unit job's key, and hold only the
+      # little that ops/ builds.
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26.13.1
+          package-manager-cache: false
+
+      - name: Test the ops tools
+        run: cd ops && go test -count=1 ./...
 
   # Every pull request and push runs the board page's node tests and srq's
   # selftest, which need no Go build. Nothing waits on this job: it is not
