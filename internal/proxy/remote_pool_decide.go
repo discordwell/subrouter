@@ -896,7 +896,7 @@ func (p *RemotePool) decisionCandidates(snapshot AdminSnapshot, provider, poolMo
 		// sent the account since that body are debited here exactly as a
 		// local account's routed requests are (ApplyLiveDebit).
 		score = selectacct.ApplyLiveDebit(score, p.routed.since(provider, row.ID, snapshot.At))
-		score.Budget = held
+		score.Budget, score.Reserve = held, row.Keeps.value
 		out = append(out, crossPoolCandidate{
 			Peer: p, Account: row.ID, Provider: accountProviderFor(accounts.Provider(provider)), Score: score, Reason: verdict.Reason, BodyAt: snapshot.At,
 			Placed: placed,

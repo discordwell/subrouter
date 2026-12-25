@@ -338,7 +338,7 @@ func peerBudgets(name string, usage AdminSnapshot, now time.Time) (entries []Bud
 			}
 		}
 		if row.AuthMode == string(accounts.AuthModeOAuth) {
-			entries = append(entries, budgetedEntry(name, row.budgetRow(usage.At), row.Normalized.NewSession, sessions, 0, now))
+			entries = append(entries, budgetedEntry(name, row.budgetRow(usage.At), row.Normalized.NewSession, sessions, row.Keeps.value, now))
 		}
 	}
 	return entries, ""

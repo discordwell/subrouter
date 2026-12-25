@@ -127,6 +127,9 @@ type AccountUsageStatus struct {
 	// counts by it how many sessions the account can pay for, and by
 	// budget.DefaultBurn where it is absent.
 	SessionBurn float64 `json:"session_burn,omitempty"`
+	// Keeps is the share of the week that the account's owner holds back now, which a
+	// peer takes off what the account has.
+	Keeps float64 `json:"keeps,omitempty"`
 	// SessionHours is how long one that runs there now is expected to go on. A peer
 	// counts by it too.
 	SessionHours float64 `json:"session_hours,omitempty"`
