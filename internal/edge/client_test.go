@@ -40,15 +40,20 @@ func (t Trouble) stops(from int32, to string, now time.Time) bool {
 		(t.To == "" || t.To == to || t.To == "provider" && slices.Contains(providers, to))
 }
 
-// atOnce is how many turns an account runs side by side. One more is lent to another account.
-const atOnce = 6
+// atOnce is how many turns an account runs side by side. One more waits, for inLine at the most. An account of another machine
+// lends it sooner.
+const (
+	atOnce = 6
+	inLine = 2 * time.Minute
+)
 
 // look sees whether the chat's account can take one more turn now.
 func (c *Chat) look() {
 	c.w.mu.Lock()
 	defer c.w.mu.Unlock()
 	home := c.w.account(c.was)
-	if c.crowded = home != nil && home.running >= atOnce; home != nil {
+	c.inLine = home != nil && home.running >= atOnce
+	if c.crowded = c.inLine && c.from != nil && home.machine != c.from.id; home != nil {
 		home.turned = time.Now()
 	}
 }
@@ -72,7 +77,8 @@ type Chat struct {
 	socket     *websocket.Conn // Codex keeps one for a chat
 	sockets    bool
 	turnedAway bool           // refused since its last answer, while its account could not serve it
-	crowded    bool           // its account ran as many turns as it may when the last one began, and lends the next to another
+	inLine     bool           // its account ran as many turns as it may when the last one began
+	crowded    bool           // the same on another machine, which lends the next to another account
 	reopened   bool           // the last turn found its socket dead
 	long       int            // bytes of history in its next turn
 	compacts   bool           // its next turns are Codex\'s compaction, which sends the whole chat
@@ -678,7 +684,11 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 		lasted += c.from.lab.stalled(c.from.id, began, now) // a socket can't be sent again, and nobody can ask for its turn
 	}
 	lasted += w.paused(c, a.By, began, now)
-	if still := a.Took - lasted; still > 20*time.Second && !away && failed == 0 && a.Code == 200 && !c.reopened && (c.from == nil || c.from.busyKeychain == 0) {
+	most := 20 * time.Second
+	if c.inLine {
+		most = inLine
+	}
+	if still := a.Took - lasted; still > most && !away && failed == 0 && a.Code == 200 && !c.reopened && (c.from == nil || c.from.busyKeychain == 0) {
 		broke(servedWhileAnyoneCan, "it stood still for %v though nothing was wrong", still.Round(time.Second))
 	}
 	if a.Took > holds+150*time.Second { // two of them for a connection on which nothing comes back

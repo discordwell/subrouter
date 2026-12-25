@@ -164,24 +164,27 @@ func (a *admissionControl) runningOn(claudeAccount string) int {
 	return a.admittedSessionCounts()[selectacct.ScoreKey(accounts.ProviderClaude, claudeAccount)]
 }
 
-// sessionCapsAt is the most sessions that a Claude account takes now, by ID, where
-// that is less than its budget has room for: what the provider was found to serve,
-// and the usual number while a turn waits at the account's gate. With more sessions
-// the gate would send turns to other accounts, where they run cold. It starts low,
-// climbs while turns wait (admission_tune.go), and then lets more on.
-func (a *admissionControl) sessionCapsAt(now time.Time) map[string]int {
+// mostSessions is the most sessions that each Claude account takes now, by ID, however
+// much its budget has room for: what the provider was found to serve, and the usual number
+// or, where the gate lets more turns run at once, that many. One more has it go on
+// climbing (admission_tune.go). This is known before the first of a burst has come to the gate.
+func (a *admissionControl) mostSessions(now time.Time) func(account string) int {
 	if a == nil {
-		return nil
+		return func(string) int { return 0 }
 	}
-	caps := a.caps.at(now)
+	found := a.caps.at(now)
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	limits, atOnce := a.limits, map[string]int{}
 	for key, bucket := range a.buckets {
-		if waits := len(bucket.waiters) > 0 || bucket.bound && a.limits.tunes(key); waits && key.provider == accounts.ProviderClaude {
-			caps[key.account] = min(cmp.Or(caps[key.account], budget.UsualSessions), budget.UsualSessions)
+		if key.provider == accounts.ProviderClaude {
+			atOnce[key.account] = max(atOnce[key.account], bucket.limit)
 		}
 	}
-	return caps
+	return func(account string) int {
+		most := max(budget.UsualSessions, 1+cmp.Or(atOnce[account], limits.limitFor(admissionKey{account: account})))
+		return min(most, cmp.Or(found[account], most))
+	}
 }
 
 // logRisenCaps logs each step a found cap took back up.

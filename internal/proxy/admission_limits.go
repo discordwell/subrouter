@@ -19,9 +19,8 @@ type admissionLimits struct {
 	// Queue is how many more may wait in a bucket before new ones are
 	// refused (admission_queue_full).
 	Queue int `json:"queue"`
-	// SpillQueue is how many may wait before a new request spills to an
-	// account with a free slot; 0 never spills. A short queue keeps a
-	// session's prompt cache; a long one only adds latency.
+	// SpillQueue is how many may wait before a request of a chat that is not
+	// cached here spills to an account with a free slot; 0 never spills any.
 	SpillQueue int `json:"spill_queue"`
 	// ClosedQueue is how many waiting requests close a bucket (closed), for
 	// placement to refuse its account new sessions; 0 never closes one.

@@ -159,6 +159,75 @@ var places = []Scenario{
 			m.leaves()
 		}
 	}},
+	{"many-subagents-begin-at-once", virtual, func(s *Stage) {
+		// The owner, 2026-12-25: "honestly worth fixing this now". A daemon has just started, so few turns run side by side on an
+		// account, and dozens of subagents begin on one that is on its last day. Some of their turns went to other accounts and the
+		// next ones back, and wrote the whole cache each time.
+		m := s.lab.machine("mac")
+		m.writes(func(set map[string]any) { set["turns"] = 12 })
+		m.up()
+		accounts := []*Account{{Name: "lastday", Week: 13, WeekRolls: hours(13)}, {Name: "a2", Week: 20, WeekRolls: hours(100)}, {Name: "a3", Week: 30, WeekRolls: hours(140)}, {Name: "a4", Week: 40, WeekRolls: hours(160)}}
+		m.hold(accounts...)
+		s.mu.Lock()
+		s.fault = func(turn string, _ int) Answer {
+			return Answer{Slow: time.Duration(3+12*drawn("lasts", turn)) * time.Second}
+		}
+		s.mu.Unlock()
+		var busy sync.WaitGroup
+		var mu sync.Mutex
+		begin := func(kind string, n int, headers ...string) map[string][]Answered {
+			turns := map[string][]Answered{}
+			for i := range n {
+				c := m.chat(fmt.Sprintf("%s-%d-", kind, i), opus, append(headers, "X-Claude-Code-Agent-Id", fmt.Sprintf("agent-%s-%d", kind, i))...)
+				c.session = "s1"
+				busy.Go(func() {
+					time.Sleep(time.Duration(i) * 10 * time.Millisecond)
+					for turn := 1; turn <= 6; turn++ {
+						a := c.turn()
+						for ; a.Code != 200; a = c.turn() {
+							time.Sleep(time.Second) // the daemon starts anew
+						}
+						mu.Lock()
+						turns[c.name] = append(turns[c.name], a)
+						mu.Unlock()
+						time.Sleep(time.Duration(1+4*drawn("tools", c.name, turn)) * time.Second)
+					}
+				})
+			}
+			return turns
+		}
+		tell := func(words string, turns map[string][]Answered) {
+			on, left := map[string]bool{}, 0
+			for _, all := range turns {
+				on[all[0].By] = true
+				for _, a := range all {
+					if a.By != all[0].By {
+						left++
+					}
+				}
+			}
+			s.say("%s begin on %d accounts, and %d of their turns are answered by another account than the first", words, len(on), left)
+		}
+		var work, first, second, forks map[string][]Answered
+		s.quietly(func() {
+			m.chat("s1", opus).turn()
+			work = begin("work", 30)
+			time.Sleep(20 * time.Second)
+			m.restart()
+			time.Sleep(2 * time.Second)
+			first = begin("first", 46)
+			time.Sleep(25 * time.Second)
+			second = begin("second", 46)
+			busy.Wait()
+			time.Sleep(10 * time.Minute)
+			forks = begin("fork", 46, "X-Claude-Code-Agent-Type", "fork")
+			busy.Wait()
+		})
+		tell("thirty subagents, and a restart under them,", work)
+		tell("forty-six right after it", first)
+		tell("forty-six more soon after", second)
+		tell("forty-six forks of one chat", forks)
+	}},
 }
 
 // poolList is the daemon's list of the pool: the first open account, and all of them in its order.

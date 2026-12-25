@@ -93,7 +93,7 @@ func TestTheGateFindsACapAndPublishesIt(t *testing.T) {
 	control := box.server.AccountRef.sharedAdmission()
 	box.server.admission = control
 	control.setLogger(box.server.Logger)
-	control.setLimits(admissionLimits{Limit: 60, Tune: admissionTune{On: true, Min: 4, Max: 60}})
+	control.setLimits(admissionLimits{Limit: budget.MostSessions, Tune: admissionTune{On: true, Min: 4, Max: budget.MostSessions}})
 	key := admissionKeyFor(accounts.ProviderClaude, "roomy", "claude-opus")
 	var leases []*admissionLease
 	for i := range 40 {
@@ -113,7 +113,7 @@ func TestTheGateFindsACapAndPublishesIt(t *testing.T) {
 	for i := range 4 {
 		leases[i].observe(http.StatusTooManyRequests, spent, now.Add(time.Duration(i-10)*20*time.Second))
 	}
-	if got := published(); got != 0 {
+	if got := published(); got <= budget.MostSessions {
 		t.Fatalf("a spent week set a cap of %d", got)
 	}
 	for i := range 5 {
@@ -124,14 +124,14 @@ func TestTheGateFindsACapAndPublishesIt(t *testing.T) {
 		curl.observe(http.StatusTooManyRequests, http.Header{}, now.Add(time.Duration(i-10)*20*time.Second))
 		curl.release()
 	}
-	if cap, limit := published(), bucketLimit(control, key); cap != 0 || limit != 60 {
+	if cap, limit := published(), bucketLimit(control, key); cap <= budget.MostSessions || limit != budget.MostSessions {
 		t.Fatalf("requests that name no session set a cap of %d and the gate's limit to %d", cap, limit)
 	}
 	for i := range 3 {
 		leases[i].observe(http.StatusTooManyRequests, http.Header{}, now.Add(time.Duration(i-2)*20*time.Second))
 	}
-	if got := published(); got != 30 {
-		t.Errorf("three throttles with 40 sessions running publish a cap of %d, want 30", got)
+	if got := published(); got < budget.UsualSessions || got > 30 {
+		t.Errorf("three throttles with 40 sessions running publish a cap of %d, want 30 at the most", got)
 	}
 	for range 2 {
 		control.logRisenCaps(now.Add(capQuiet))
