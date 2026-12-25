@@ -566,12 +566,12 @@ func (c *crossPoolRanking) peerCandidates() (out []crossPoolCandidate, excluded 
 		return nil, 0, false
 	}
 	c.fetch()
-	now := time.Now()
+	now, scarce := time.Now(), c.server.scarcity()
 	for _, entry := range c.snapshots {
 		if c.turn.peerDown(entry.peer.name()) {
 			continue
 		}
-		candidates, skipped, ok := entry.peer.decisionCandidates(entry.snapshot, string(c.provider), c.poolModel, c.turn, now)
+		candidates, skipped, ok := entry.peer.decisionCandidates(entry.snapshot, string(c.provider), c.poolModel, scarce, c.turn, now)
 		out = append(out, candidates...)
 		excluded += skipped
 		measured = measured || ok
@@ -828,7 +828,7 @@ func (d *decodedUsage) rows(body []byte) ([]remotePoolAccountUsage, error) {
 // body. Measured is a fresh row, or one whose last reading the peer itself still
 // goes by. The score is the row's pool entry for this request's quota pool when
 // the peer publishes one, else its top level.
-func (p *RemotePool) decisionCandidates(snapshot AdminSnapshot, provider, poolModel string, turn *remotePoolTurn, now time.Time) ([]crossPoolCandidate, int, bool) {
+func (p *RemotePool) decisionCandidates(snapshot AdminSnapshot, provider, poolModel string, scarce map[string]float64, turn *remotePoolTurn, now time.Time) ([]crossPoolCandidate, int, bool) {
 	if p == nil || len(snapshot.Body) == 0 {
 		return nil, 0, false
 	}
@@ -871,7 +871,7 @@ func (p *RemotePool) decisionCandidates(snapshot AdminSnapshot, provider, poolMo
 			excluded++
 			continue
 		}
-		held := budgetAccount(row.budgetRow(bodyAt), poolKey, now)
+		held := budgetAccount(row.budgetRow(bodyAt, scarce), poolKey, now)
 		if held != nil && !row.UsageFetchedAt.value.IsZero() {
 			// Its usage page may refuse just now. The peer then goes by the
 			// last reading until that is too old (budgetAccount), and so does

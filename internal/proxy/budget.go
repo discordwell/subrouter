@@ -57,6 +57,11 @@ func budgetAccount(row AccountUsageStatus, pool string, now time.Time) *budget.A
 		// What a claim gave back stands until it is read (§171.2).
 		row.Windows = slices.DeleteFunc(slices.Clone(row.Windows), func(window accounts.UsageWindow) bool { return !window.FromClaim })
 	}
+	if pool == selectacct.ModelKey(agentclaude.OtherFeature) {
+		// A chat often begins with a small Haiku turn, which would keep it where its
+		// main model is spent (§65).
+		row.scarce = nil
+	}
 	windows, ownPool := budgetWindows(row, pool)
 	size := planSize(row.Provider, row.PlanType)
 	var week *budget.Meter
@@ -136,7 +141,7 @@ func budgetMeter(row AccountUsageStatus, window accounts.UsageWindow, size float
 	if meter.Window <= 0 {
 		meter.Window = 7 * 24 * time.Hour
 	}
-	meter.Left = meter.Size * min(max(1-window.UsedPercent/100, 0), 1)
+	meter.Left, meter.Scarce = meter.Size*min(max(1-window.UsedPercent/100, 0), 1), row.scarce[meter.Model]
 	resets := window.ResetTime(row.UsageFetchedAt)
 	started := window.LimitWindowSeconds <= 0 || window.ResetAfterSeconds < window.LimitWindowSeconds
 	switch {
@@ -201,7 +206,10 @@ func (s Server) ownRows() []AccountUsageStatus {
 // there and how long it still goes on (session_burn.go), and whether the next reset is used once the week is
 // spent, which is so only where the daemon claims by itself.
 func (s Server) withSessionFigures(rows []AccountUsageStatus, now time.Time) []AccountUsageStatus {
-	out := slices.Clone(rows)
+	out, scarce := slices.Clone(rows), s.scarcity()
+	for i := range out {
+		out[i].scarce = scarce
+	}
 	if s.withFirsts(out, now); s.SchedulerRef == nil {
 		return out
 	}

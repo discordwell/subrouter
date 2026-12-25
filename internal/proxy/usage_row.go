@@ -119,8 +119,8 @@ type AccountUsageStatus struct {
 	// shows yet (PATCHES §102.1).
 	NotReadSinceClaim []string `json:"not_read_since_claim,omitempty"`
 	// Burn is how fast this daemon's own account spends each meter, from its
-	// usage history (PATCHES §92.2). Outside normalized: a peer shows it and
-	// ranks on nothing in it. Absent with the history off or no series.
+	// usage history (PATCHES §92.2). A peer shows it, and knows by it how short
+	// Fable runs in the pool. Absent with the history off or no series.
 	Burn UsageBurn `json:"burn,omitempty"`
 	// SessionBurn is what a running session spends an hour on this daemon's own
 	// account, in weeks of the provider's standard plan (PATCHES §156). A peer
@@ -130,6 +130,9 @@ type AccountUsageStatus struct {
 	// Keeps is the share of the week that the account's owner holds back now, which a
 	// peer takes off what the account has.
 	Keeps float64 `json:"keeps,omitempty"`
+	// scarce is how far each model runs short in the pool of the daemon that reads the
+	// row (Scarcity).
+	scarce map[string]float64
 	// SessionHours is how long one that runs there now is expected to go on. A peer
 	// counts by it too.
 	SessionHours float64 `json:"session_hours,omitempty"`
@@ -200,10 +203,6 @@ type NormalizedUsage struct {
 	// weekly meter (Score.FableSpent). Absent is 0: untouched or unknown. Top level
 	// only: the meter is the account's.
 	FableWeekSpent float64 `json:"fable_week_spent,omitempty"`
-	// FableWeekHold is the share of the account's week its unspent Fable meter
-	// still needs (Score.FableWeekHold). Published for display: nothing ranks on it.
-	// Absent is none: no Fable meter, or an unread or spent one. Top level only.
-	FableWeekHold float64 `json:"fable_week_hold,omitempty"`
 	// WeeklyUnstarted is Score.WeeklyUnstarted: the binding weekly window's
 	// reading gives its whole length as left, so the next new session goes
 	// here first to start its clock. Absent is false. A pool entry carries its own
@@ -255,7 +254,6 @@ func normalizedFromScore(score selectacct.Score, now time.Time) NormalizedUsage 
 		WeeklyHeadroom:      score.WeeklyHeadroom,
 		Fresh:               score.Fresh,
 		FableWeekSpent:      score.FableSpent,
-		FableWeekHold:       score.FableWeekHold,
 		WeeklyUnstarted:     score.WeeklyUnstarted,
 	}
 	if !score.WeeklyResetAt.IsZero() {

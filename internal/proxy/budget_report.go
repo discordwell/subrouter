@@ -50,6 +50,8 @@ type BudgetReport struct {
 	Accounts []BudgetedEntry `json:"accounts"`
 	// Paces is one for the accounts of a provider that the same agents reach.
 	Paces []GroupPace `json:"paces,omitempty"`
+	// Scarce is how far each model with meters of its own runs short, 0 to 1.
+	Scarce map[string]float64 `json:"scarce,omitempty"`
 	// UnreadPeers says, by name, why a peer's accounts are not listed.
 	UnreadPeers map[string]string `json:"unread_peers,omitempty"`
 }
@@ -275,7 +277,7 @@ func (s Server) handleBudget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	report := BudgetReport{GeneratedAt: now.UTC(), Routing: true, Judged: true, Accounts: []BudgetedEntry{}, UnreadPeers: map[string]string{}}
+	report := BudgetReport{GeneratedAt: now.UTC(), Routing: true, Judged: true, Scarce: s.scarcity(), Accounts: []BudgetedEntry{}, UnreadPeers: map[string]string{}}
 	report.Accounts = append(report.Accounts, s.ownBudgets(now)...)
 	peers := s.peers()
 	bodies := make([]AdminSnapshot, len(peers))
@@ -286,7 +288,7 @@ func (s Server) handleBudget(w http.ResponseWriter, r *http.Request) {
 	}
 	wg.Wait()
 	for i, p := range peers {
-		entries, unread := peerBudgets(p.name(), bodies[i], now)
+		entries, unread := peerBudgets(p.name(), bodies[i], report.Scarce, now)
 		report.Accounts = append(report.Accounts, entries...)
 		if unread != "" {
 			report.UnreadPeers[p.name()] = unread
@@ -321,7 +323,7 @@ func takesLast(entry BudgetedEntry) int {
 
 // peerBudgets is a peer's pooled accounts from its usage body, or why they
 // cannot be read.
-func peerBudgets(name string, usage AdminSnapshot, now time.Time) (entries []BudgetedEntry, unread string) {
+func peerBudgets(name string, usage AdminSnapshot, scarce map[string]float64, now time.Time) (entries []BudgetedEntry, unread string) {
 	if len(usage.Body) == 0 {
 		return nil, cmp.Or(peerViewError(usage.Err), "no usage reading from it yet")
 	}
@@ -338,7 +340,7 @@ func peerBudgets(name string, usage AdminSnapshot, now time.Time) (entries []Bud
 			}
 		}
 		if row.AuthMode == string(accounts.AuthModeOAuth) {
-			entries = append(entries, budgetedEntry(name, row.budgetRow(usage.At), row.Normalized.NewSession, sessions, row.Keeps.value, now))
+			entries = append(entries, budgetedEntry(name, row.budgetRow(usage.At, scarce), row.Normalized.NewSession, sessions, row.Keeps.value, now))
 		}
 	}
 	return entries, ""

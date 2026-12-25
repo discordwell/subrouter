@@ -2,7 +2,7 @@ Fable is used up and rolls after 47 minutes, days before the week: new chats go 
 the same, and nobody may read the usage page: new chats go claude-fable-5-2 to bbbbbbbbbaaaaaaaaa, claude-opus-5-6 to aaaaaaaaaaaaaaaaaa, and the first refuses 0 more
 the same, and the daemon is restarted after ten minutes: new chats go claude-fable-5-2 to bbbbbbbbbaaaaaaaaa, claude-opus-5-6 to aaaaaaaaaaaaaaaaaa, and the first refuses 0 more
 the same, on a box: new chats go claude-fable-5-2 to bbbbbbbbbaaaaaaaaa, claude-opus-5-6 to aaaaaaaaaaaaaaaaaa, and the first refuses 0 more
-the week rolls after 47 minutes, and Fable is used up for days after that: new chats go claude-fable-5-2 to bbbbbbbbbbbbbbbbbb, claude-opus-5-6 to aaaaaaaaabbbbbbbbb, and the first refuses 0 more
+the week rolls after 47 minutes, and Fable is used up for days after that: new chats go claude-fable-5-2 to bbbbbbbbbbbbbbbbbb, claude-opus-5-6 to aaaaaaaaaaaabbbbbb, and the first refuses 0 more
 the week is used up, and the five hours roll after 22 minutes: new chats go claude-opus-5-6 to -------------aaaaa, and the first refuses 0 more
   provider renews a6
   provider renews b6

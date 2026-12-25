@@ -114,7 +114,7 @@ func TestAPeersResetsListChangesNoRanking(t *testing.T) {
 	}
 	peer := NewRemotePool("http://peer.invalid", "", "")
 	ranked := func(body []byte) []crossPoolCandidate {
-		candidates, _, ok := peer.decisionCandidates(AdminSnapshot{Body: body, At: base}, string(accounts.ProviderCodex), "", nil, base)
+		candidates, _, ok := peer.decisionCandidates(AdminSnapshot{Body: body, At: base}, string(accounts.ProviderCodex), "", nil, nil, base)
 		if !ok || len(candidates) != 2 {
 			t.Fatalf("calibration: %d peer candidates (ok %v)", len(candidates), ok)
 		}

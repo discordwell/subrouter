@@ -56,7 +56,7 @@ func (w *World) passedOver(c *Chat, got *Account, able []string, at time.Time) s
 	}
 	for _, name := range able {
 		a := w.account(name)
-		if a == got || a.Codex != got.Codex || a.Plan != got.Plan || a.Meters != got.Meters || a.waiting || a.Keeps > 0 || got.Keeps > 0 || a.machine != got.machine && (c.from == nil || a.machine != c.from.id) {
+		if a == got || w.leftToFable(c, a, at) || a.Codex != got.Codex || a.Plan != got.Plan || a.Meters != got.Meters || a.waiting || a.Keeps > 0 || got.Keeps > 0 || a.machine != got.machine && (c.from == nil || a.machine != c.from.id) {
 			continue // the laptop's own account counts more for a chat of the laptop, and never less
 		}
 		if slices.ContainsFunc(w.calls, func(s Call) bool { return s.Account == name && at.Sub(s.At) < time.Hour }) {

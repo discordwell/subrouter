@@ -51,7 +51,7 @@ func TestSavedUsageBodiesGiveTheModelsOrder(t *testing.T) {
 	saved := loadUsageBodies(t)
 	var all []BudgetedEntry
 	for pool, body := range map[string]json.RawMessage{"laptop": saved.Own, "box-1": saved.Peers["box-1"], "box-2": saved.Peers["box-2"]} {
-		entries, unread := peerBudgets(pool, AdminSnapshot{Body: body, At: saved.At}, saved.At)
+		entries, unread := peerBudgets(pool, AdminSnapshot{Body: body, At: saved.At}, nil, saved.At)
 		if unread != "" {
 			t.Fatalf("%s: %s", pool, unread)
 		}
@@ -218,7 +218,7 @@ func throughAPeer(t *testing.T, row AccountUsageStatus) AccountUsageStatus {
 	if err := json.Unmarshal(raw, &read); err != nil {
 		t.Fatal(err)
 	}
-	return read.budgetRow(budgetNow)
+	return read.budgetRow(budgetNow, nil)
 }
 
 // A daemon and its peer count an account's sessions by the burn that its holder measured.

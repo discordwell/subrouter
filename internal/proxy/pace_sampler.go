@@ -55,6 +55,9 @@ func (s Server) samplePace(now time.Time, state *paceSamplerState) {
 		ref.NoteAges(subagents, ages)
 	}
 	s.admission.logRisenCaps(now)
+	if s.AccountRef != nil {
+		s.noteScarcity(now)
+	}
 	if err := s.keepSessionBurn(s.AccountRef.lastReadings(), now); err != nil && s.Logger != nil {
 		s.Logger.Warn("what sessions spend was not saved; a restart measures it anew", "path", s.SessionBurnFile, "error", err)
 	}

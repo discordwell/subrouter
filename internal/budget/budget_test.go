@@ -487,3 +487,72 @@ func TestAnAccountThatSomebodyPutFirst(t *testing.T) {
 		t.Errorf("why: %q", why)
 	}
 }
+
+// What the owner said of Fable on 2026-11-12, 11-24 and 11-29 (PATCHES §65, §118),
+// as far as it runs short. half has half of its week and all of its Fable, spent has
+// the same week for longer and no Fable.
+func TestWhereAnotherModelGoesWhenOneRunsShort(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		scarce        float64
+		week, fable   float64 // left of the week and of the Fable on half
+		hours, longer float64
+		change        func(half, spent *Account)
+		opus          string // where a session of Opus goes
+		of            Standing
+	}{
+		{"Fable is hardly used", 0, 0.5, 0.5, 60, 100, nil, "half", Open},
+		{"it runs short, and the week of half is all Fable's", 1, 0.5, 0.5, 60, 100, nil, "spent", Open},
+		{"there is week above it, and spent counts twice", 1, 0.9, 0.5, 60, 100, nil, "spent", Open},
+		{"but not when it loses its week more than twice as late", 1, 0.9, 0.5, 40, 100, nil, "half", Open},
+		{"a little short: the week above the share is first", 0.2, 0.9, 0.5, 60, 100, nil, "half", Open},
+		{"no other account can take it", 1, 0.5, 0.5, 60, 100, func(_, spent *Account) { spent.Meters[0].Left = 0 }, "half", Rationed},
+		{"the other has its number of sessions", 1, 0.5, 0.5, 60, 100, func(_, spent *Account) { spent.Sessions = 16 }, "half", Rationed},
+		{"the last day", 1, 0.5, 0.5, 20, 100, nil, "half", Open},
+		{"a week reset is in hand", 1, 0.5, 0.5, 40, 100, func(half, _ *Account) { half.with(Reset{Expires: in(300)}) }, "half", Open},
+	} {
+		half, spent := account("half", c.week, c.hours), account("spent", 0.5, c.longer)
+		half.Meters = append(half.Meters, Meter{Model: "fable", Size: 0.5, Left: c.fable, Window: week, Refills: in(c.hours), Scarce: c.scarce})
+		spent.Meters = append(spent.Meters, Meter{Model: "fable", Size: 0.5, Window: week, Refills: in(c.longer), Scarce: c.scarce})
+		if c.change != nil {
+			c.change(half, spent)
+		}
+		if got := place(t, "opus", half, spent); got.ID != c.opus || got.Standing != c.of {
+			t.Errorf("%s: Opus goes to %s, which is %s; want %s, %s", c.name, got.ID, got.Standing, c.opus, c.of)
+		}
+		if got := place(t, "fable", half, spent); got.ID != "half" || got.Standing != Open {
+			t.Errorf("%s: Fable goes to %s, which is %s", c.name, got.ID, got.Standing)
+		}
+	}
+}
+
+func TestScarcity(t *testing.T) {
+	fable := func(left, hours float64) *Account {
+		a := account("a", 1, hours)
+		a.Meters = append(a.Meters, Meter{Model: "fable", Size: 0.5, Left: left, Window: week, Refills: in(hours)})
+		return a
+	}
+	for _, c := range []struct {
+		name   string
+		pool   []*Account
+		spends float64 // weeks an hour
+		want   float64
+	}{
+		{"nobody uses it", []*Account{fable(0.5, 100), fable(0.5, 50)}, 0, 0},
+		{"half of it would be lost", []*Account{fable(0.5, 100)}, 0.0025, 0},
+		{"a quarter would be lost", []*Account{fable(0.5, 100)}, 0.00375, 0.5},
+		{"none would be", []*Account{fable(0.5, 100)}, 0.005, 1},
+		{"however much more is asked for", []*Account{fable(0.5, 100)}, 1, 1},
+		{"what the week cannot pay for is not there", []*Account{{ID: "a", Meters: []Meter{{Size: 1, Left: 0.25, Window: week, Refills: in(100)}, {Model: "fable", Size: 0.5, Left: 0.5, Window: week, Refills: in(100)}}}}, 0.0025, 1},
+		{"a reset for it counts, and the refill before that", []*Account{fable(0.5, 100).with(Reset{Expires: in(200), Model: "fable"})}, 0.005, 0.79},
+		{"all of it is spent", []*Account{fable(0, 100)}, 0, 0},
+	} {
+		var dues []Due
+		for _, a := range c.pool {
+			dues = append(dues, a.ModelDues(a.Meters[1], now)...)
+		}
+		if got := Scarcity(c.spends, dues, now); math.Abs(got-c.want) > 0.01 {
+			t.Errorf("%s: %.2f, want %.2f", c.name, got, c.want)
+		}
+	}
+}

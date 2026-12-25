@@ -77,8 +77,8 @@ type NewSessionVerdict struct {
 	LiveSessions int `json:"live_sessions"`
 	// AllowedSessions is how many sessions the account takes in all.
 	AllowedSessions int `json:"allowed_sessions"`
-	// FableHeld: an Opus turn here would spend the week that the account's unspent
-	// Fable needs. Nothing sets it since 2026-12-22 (fable_week_hold.go).
+	// FableHeld is always false. A daemon from before 2026-12-25 reads it, and moves a
+	// warm Opus chat off an account of ours that says true.
 	FableHeld bool `json:"fable_held"`
 	// RefugeeCap is how many warm refugees the account takes (PATCHES §72),
 	// computed by its owner. A peer places refugees on it up to this cap.

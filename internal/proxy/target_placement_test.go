@@ -1024,7 +1024,7 @@ func TestLegacyPeerReaderIgnoresNewSessionVerdict(t *testing.T) {
 
 	// Calibration: read with its verdict, b is at its cap and only a competes.
 	peer := NewRemotePool("http://peer.invalid", "", "")
-	candidates, _, _ := peer.decisionCandidates(AdminSnapshot{Body: withVerdicts, At: now}, string(accounts.ProviderClaude), "", nil, now)
+	candidates, _, _ := peer.decisionCandidates(AdminSnapshot{Body: withVerdicts, At: now}, string(accounts.ProviderClaude), "", nil, nil, now)
 	if len(candidates) != 1 || candidates[0].Account != "a" {
 		t.Fatalf("calibration: verdict-aware candidates %+v, want only a (b is at its cap)", candidates)
 	}

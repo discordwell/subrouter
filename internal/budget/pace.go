@@ -82,3 +82,42 @@ func PaceOf(spends float64, dues []Due, now time.Time) (p Pace) {
 	}
 	return p
 }
+
+// ModelDues is Dues for the model that a meter of the account counts: of what is left
+// for it, and of the resets that give it back.
+func (a *Account) ModelDues(m Meter, now time.Time) []Due {
+	if m.Refills.IsZero() {
+		m.Refills = now.Add(m.Window) // its clock starts with the next chat
+	}
+	m.Left = min(m.Left, max(0, a.week().Left-a.Kept))
+	alone := Account{ID: a.ID, Meters: []Meter{m}}
+	for _, r := range a.Resets {
+		if r.Model == "" || r.Model == m.Model {
+			r.Model = ""
+			alone.Resets = append(alone.Resets, r)
+		}
+	}
+	return alone.Dues()
+}
+
+// Scarcity is how far a model with meters of its own runs short, 0 to 1. Dues are
+// what is left for it on all accounts that a chat can reach, and spends is how many
+// weeks an hour its chats spent there in the last hours. It is nothing as long as
+// most of what is left would be lost at that pace, so that other work has the whole
+// week while the model is hardly used, and 1 once none would be. In between it
+// rises evenly, so there is no edge at which the choice would flicker.
+func Scarcity(spends float64, dues []Due, now time.Time) float64 {
+	left, lost := 0.0, 0.0
+	for _, due := range dues {
+		if due.At.After(now) {
+			left += due.Weeks
+		}
+	}
+	if left <= 0 {
+		return 0
+	}
+	for _, loss := range PaceOf(spends, dues, now).Losses {
+		lost += loss.Weeks
+	}
+	return max(0, 1-2*lost/left)
+}

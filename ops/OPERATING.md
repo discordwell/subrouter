@@ -202,6 +202,20 @@ In the owner's words, "yeah I would really like to have subagents placed separat
 
 To see it, read `/_subrouter/sessions`: a subagent placed on its own has its own row, whose `session_id` is its key, with `parent_session_id` and `agent_id`. `srq serving` still names the main thread's account. Each placement logs `claude subagent placed on its own` once, with `session`, `agent_id`, `agent_type`, `main_model`, `model`, `subagent_session`, `account` and, for a peer, `remote`.
 
+### Other work leaves the week that Fable needs, as soon as Fable runs short
+
+A Fable turn spends an account's Fable meter and its week. An Opus or Sonnet turn spends the week alone, and with it the Fable that then has no week left. While Fable is hardly used, that costs nothing, and such a turn sees the whole week. The daemon measures when that changes. In the owner's words, 2026-12-25: "Ideally subrouter will Just Work because it's looking at Fable quotas and once that starts being a rate-limiting factor all the fable preservation code kicks in!" No setting turns it on or off, and it goes by the provider's meter, not by the name of a Fable model.
+
+Every 30 seconds each daemon compares what Fable spent in the last hour, or in the last six when that is more, with the Fable that is left on all accounts that its chats can reach, until each account's roll and with the saved resets. When half of what is left would be lost at that pace or more, Fable is not short (0%). When nothing would be lost, it is short in full (100%), and in between the share rises evenly. For a new Opus or Sonnet chat, as far as Fable is short:
+
+- An account's room is what is left of its week less its unspent Fable, which is half a week when the meter is full (§118; the owner, asked whether Opus should stay off that share "whenever another account can take the turn": "1) yes"). An account with only that share left comes after every other one that can take the chat, and it still takes it when none can. No turn is refused for Fable.
+- An account counts up to twice as early the more of its Fable is spent, so Opus goes first where no Fable is lost (§65). What is lost within a day still goes first.
+- Nothing is kept in the last 24 hours before the roll, nor on an account that holds a week reset, which gives the Fable back.
+
+A chat in use stays where it is. A Haiku turn sees the whole week, because a chat often begins with one. A Fable turn goes where Fable is lost first, as before.
+
+`srq pool --why` says by how much Fable is short, in `scarce` of `/_subrouter/budget.json`.
+
 ### A Fable turn goes where Fable is left before it becomes Opus
 
 When none of this Mac's accounts has Fable left, a Fable turn is ranked on the Fable pool across every box's accounts before it is rewritten to Opus (§116). A box account with Fable left serves it as Fable, and the session is held there. So does one that has its number of sessions, when no account is open: the box is then asked without naming an account, and places the turn there. Only when no account on this Mac or a box has Fable left is the turn rewritten to Opus and ranked on the Opus pool. A session placed that way on a box stays there: its next Fable turns are sent to that account as Opus while no account has Fable left. §116 lists the whole order of stages, Bedrock and the API key included.

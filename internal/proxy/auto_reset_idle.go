@@ -75,7 +75,7 @@ func (s Server) goesBefore(account accounts.Account, meter autoResetMeter, now t
 			if accountProviderFor(accounts.Provider(row.Provider)) != provider || verdict == nil || !verdict.Eligible {
 				continue
 			}
-			if status := row.budgetRow(usage.At); whole(status, meter) {
+			if status := row.budgetRow(usage.At, nil); whole(status, meter) {
 				return unusedWords(meter, autoResetLabel(&status, row.ID))
 			}
 		}
