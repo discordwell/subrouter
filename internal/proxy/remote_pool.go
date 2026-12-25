@@ -622,12 +622,12 @@ func (o *optional[T]) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// budgetRow is the row as budgetAccount takes one. A daemon that does not date
-// its rows read them with the body.
-func (u remotePoolAccountUsage) budgetRow(bodyAt time.Time) AccountUsageStatus {
+// budgetRow is the row as budgetAccount takes one, with how far each model runs short
+// here. A daemon that does not date its rows read them with the body.
+func (u remotePoolAccountUsage) budgetRow(bodyAt time.Time, scarce map[string]float64) AccountUsageStatus {
 	row := AccountUsageStatus{PlanType: u.PlanType.value, Windows: u.Windows.value, Resets: u.Resets.value,
 		ComplimentaryReset: u.ComplimentaryReset.value, UsageFetchedAt: u.UsageFetchedAt.value, SessionBurn: u.SessionBurn.value, SessionHours: u.SessionHours.value,
-		SessionCap: u.SessionCap.value, ResetNext: u.ResetNext.value, First: u.First.value, Keeps: u.Keeps.value, Burn: u.Burn.value}
+		SessionCap: u.SessionCap.value, ResetNext: u.ResetNext.value, First: u.First.value, Keeps: u.Keeps.value, Burn: u.Burn.value, scarce: scarce}
 	row.ID, row.Label, row.AuthMode = u.ID, u.Label.value, accounts.AuthMode(u.AuthMode)
 	row.Provider = accountProviderFor(accounts.Provider(u.Provider))
 	if row.UsageFetchedAt.IsZero() {

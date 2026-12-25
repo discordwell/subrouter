@@ -416,14 +416,12 @@ Fixed by [PATCHES.md §117](PATCHES.md). It affects every build before it, on a 
 
 Fixed by [PATCHES.md §118](PATCHES.md). It affects every build before it. An Opus or Sonnet turn ranks an account with Fable left on its pace, with §65's factor only reordering, and a warm session stays on its account until the week is spent. On 2026-11-30 six accounts had their week spent with 21% to 69% of their Fable meter left, about three accounts' worth of Fable no turn could spend before the roll, and one account nine hours after its roll had a quarter of its week spent by one Opus session.
 
-## Residual gaps §118 leaves open
+## Residual gaps of keeping week for Fable
 
-- **A pool short of week still loses Fable.** The line never refuses a turn, so Opus demand beyond the share of the week Fable does not need overflows onto held accounts once the others are spent. Simulated at the measured pressures, the hold cut the Fable lost at the rolls by 31% to 43%, and by nothing in a pool short of week by half (§118.4).
-- **A warm session moved off a held account pays one cold-cache turn.** At most once per session per account per week; 22 to 25 sessions a week across 24 accounts in the sim.
-- **k is a constant, 0.5.** If Anthropic changes the Fable limit's share of the week, the line is off until the constant changes. Read the ratio of the week's burn to the Fable meter's on accounts that serve mostly Fable in `srq burn` (0.48 to 0.57 on 2026-11-30). With k above the true cost a held account climbs back above its line and its warm Opus sessions can move again.
-- **A deciding daemon before §118 ignores `fable_held`.** It places Opus on a box's held accounts as before, and the box serves them. Deploy both daemons.
-- **An early burndown on the account's pace keeps the line.** A held account that Fable does not spend drains on Opus only from its last 24 hours.
-- **A ranking of the peers alone logs no kept-off line.** The decision line's `kept_off_for_fable` names the account instead.
+- **A pool short of week still loses Fable.** Nothing refuses an Opus turn for Fable, so where all accounts run out of week the rule changes little.
+- **The share is a constant, half a week.** If Anthropic changes what a full Fable meter costs of the week, `fableWeekShare` in `internal/proxy/budget.go` has to follow. Read the ratio of the week's burn to the Fable meter's on accounts that serve mostly Fable in `srq burn` (0.48 to 0.57 on 2026-11-30).
+- **A daemon that has just started measures nothing for half an hour**, unless its history covers the last hour, and keeps nothing back for Fable until then.
+- **A model family of another name than Fable is not known.** A new Fable model needs no change. A new family with a weekly limit of its own is served from the week alone until `claudePoolModel` and `FableLimitRow` know its name.
 
 ## Residual gaps §119 leaves open
 

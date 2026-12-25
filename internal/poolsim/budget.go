@@ -7,6 +7,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/budget"
+	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -31,11 +32,16 @@ type Budget struct {
 	// next is the accounts whose reset is used once their week is spent, as
 	// chosen at the last sweep.
 	next map[string]bool
+	// history is every reading, as the daemon keeps it, and scarce how far each model
+	// with meters of its own ran short at the last sweep.
+	history *proxy.UsageHistory
+	scarce  map[string]float64
 }
 
 // NewBudget returns the model with nothing learned.
 func NewBudget() *Budget {
-	b := &Budget{claimed: map[string]Account{}, restarts: map[accounts.ResetKind]bool{}, agents: map[accounts.Provider]float64{}}
+	b := &Budget{claimed: map[string]Account{}, restarts: map[accounts.ResetKind]bool{}, agents: map[accounts.Provider]float64{},
+		history: proxy.NewUsageHistory("", nil)}
 	b.Forget()
 	return b
 }
@@ -58,7 +64,9 @@ func (b *Budget) Observe(p *Pool) {
 	var scores []selectacct.Score
 	for _, a := range p.Accounts {
 		scores = append(scores, score(p, a))
+		b.history.Record(a.Provider, a.ID, windows(a), a.At)
 	}
+	b.scarce = b.scarcity(p)
 	b.meter.Observe(selectacct.NewScheduler(scores), live(p), p.Now)
 	defer b.choose(p)
 	for _, a := range p.Accounts {
@@ -75,6 +83,25 @@ func (b *Budget) Observe(p *Pool) {
 			b.restarts[was.Resets[0].Kind] = a.Week().Rolls.Sub(before) > whole/2
 		}
 	}
+}
+
+// scarcity is proxy.Scarcity on the pool's readings.
+func (b *Budget) scarcity(p *Pool) map[string]float64 {
+	var pool []proxy.MeteredAccount
+	for _, a := range p.Accounts {
+		if a.Down || a.Provider != claude { // Codex has no meter of one model here
+			continue
+		}
+		holds := b.account(p, a)
+		for i := range holds.Meters {
+			holds.Meters[i].Model = selectacct.ModelKey(holds.Meters[i].Model)
+		}
+		for i := range holds.Resets {
+			holds.Resets[i].Model = selectacct.ModelKey(holds.Resets[i].Model)
+		}
+		pool = append(pool, proxy.MeteredAccount{Holds: holds, Burn: b.history.Burn(a.Provider, a.ID, p.Now)})
+	}
+	return proxy.Scarcity(pool, p.Now)
 }
 
 func (b *Budget) choose(p *Pool) {
@@ -164,7 +191,7 @@ func (b *Budget) account(p *Pool, a *Reading) *budget.Account {
 		out.Kept = a.Reserve * a.Week().Size
 	}
 	for _, m := range a.Meters {
-		out.Meters = append(out.Meters, budget.Meter{Model: m.Model, Size: m.Size, Left: m.Left(), Window: m.Window, Refills: m.Rolls})
+		out.Meters = append(out.Meters, budget.Meter{Model: m.Model, Size: m.Size, Left: m.Left(), Window: m.Window, Refills: m.Rolls, Scarce: b.scarce[selectacct.ModelKey(m.Model)]})
 	}
 	if was, asked := b.claimed[a.ID]; asked && len(a.Resets) == len(was.Resets) {
 		return out // the claim did not go through: not again before the next sweep

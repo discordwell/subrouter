@@ -1002,6 +1002,8 @@ def budget_lines(report):
     found for it when the provider has refused some (§156.1)."""
     lines, rows = [], report.get("accounts") or []
     lines.append("new sessions go to the first open account")
+    lines += [f"{model.removeprefix('claude').title()} runs short by {100 * share:.0f}%: as far as that, other models leave it the week that it needs"
+              for model, share in sorted((report.get("scarce") or {}).items()) if share]
     lines.append("")
     for provider in sorted({r["provider"] for r in rows}):
         lines.append(f"{provider}, soonest lost first")
@@ -3118,6 +3120,9 @@ def cmd_selftest(_argv):
         "  open  codex-01  box  0/10  loses 60% of a week in 90h, when its week rolls",
         "",
         f"{REMOTE_UNREADABLE}  peer box-2: no usage reading from it yet; its accounts are MISSING"])
+    check("a model that runs short is named, and one that does not is not",
+          "Fable runs short by 40%: as far as that, other models leave it the week that it needs" in budget_lines({"accounts": [], "scarce": {"claudefable": 0.4}})
+          and len(budget_lines({"accounts": [], "scarce": {"claudefable": 0}})) == 2)
     check("a found cap stands beside the count", "  open  a  box  12/27 cap 27  it" in budget_lines(
         {"accounts": [{**entry("box", "a", "open", "it", 12, 27), "cap": 27}]}))
 

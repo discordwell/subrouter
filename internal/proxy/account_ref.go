@@ -131,6 +131,9 @@ type AccountRef struct {
 	// resetNeedMemory is §96's memory of each meter's need
 	// (sharedResetNeeds): burn.json and §94's decision read one.
 	resetNeedMemory atomic.Pointer[resetNeeds]
+	// scarce is how far each model with meters of its own ran short, by the last
+	// look at the pool (noteScarcity).
+	scarce atomic.Pointer[map[string]float64]
 	// claimedResetMemory is §102.1's memory of each account's last landed
 	// claim (sharedClaimedResets) until readings replace what it told.
 	claimedResetMemory atomic.Pointer[claimedResets]

@@ -62,6 +62,9 @@ type Meter struct {
 	// Refills is when it fills up for free, zero for a window that opens at its
 	// first use.
 	Refills time.Time
+	// Scarce is how far the pool's chats are expected to use up what is left of
+	// this meter of one model, 0 to 1 (Scarcity).
+	Scarce float64
 }
 
 // Reset is a saved usage-limit reset. It is lost when it expires.
@@ -147,8 +150,48 @@ func (a *Account) use(m Meter, now time.Time) float64 {
 func (a *Account) burn() float64 { return cmp.Or(a.Burn, DefaultBurn) }
 
 // Room is what a session of model can still spend on the account now.
-func (a *Account) Room(model string) float64 {
-	room := a.week().Left - a.Kept
+func (a *Account) Room(model string) float64 { return a.room(model, 0) }
+
+// spared is budget of the week that a session of model leaves alone, as long as
+// another account can take it (Rationed): what is left of another model's meter,
+// which is lost with the week that it needs, as far as that model runs short. The
+// owner, 2026-11-29, asked whether Opus would "stay off the share of an account's
+// week that its unspent Fable needs, whenever another account can take the turn":
+// "1) yes". And on 2026-12-25: "Ideally subrouter will Just Work because it's
+// looking at Fable quotas and once that starts being a rate-limiting factor all the
+// fable preservation code kicks in!"
+//
+// It is nothing on the week's last day, on which the whole week is spent, nor with a
+// reset behind the week, which gives the other meter back too once the week is spent.
+func (a *Account) spared(model string, now time.Time) (weeks float64) {
+	if a.week().Refills.Sub(now) <= lastDay || len(a.Resets) > 0 && a.Resets[0].Model == "" {
+		return 0
+	}
+	for _, m := range a.Meters {
+		if !m.counts(model) && !m.Refills.IsZero() {
+			weeks += m.Scarce * m.Left
+		}
+	}
+	return weeks
+}
+
+// spentElsewhere is how much sooner a session of model takes the account because
+// another model that runs short has used up its meter there: once for one that is
+// untouched, and twice for a spent one. The owner, 2026-11-12 and 2026-11-24: Opus
+// and other work that is not Fable goes first to accounts that are out of Fable and
+// still have week left, so that Fable elsewhere is kept for Fable.
+func (a *Account) spentElsewhere(model string) float64 {
+	times := 1.0
+	for _, m := range a.Meters {
+		if !m.counts(model) && m.Size > 0 {
+			times += m.Scarce * (1 - m.Left/m.Size)
+		}
+	}
+	return times
+}
+
+func (a *Account) room(model string, spared float64) float64 {
+	room := a.week().Left - a.Kept - spared
 	for _, m := range a.Meters {
 		if m.counts(model) {
 			room = min(room, m.Left)
@@ -175,12 +218,14 @@ func (a *Account) Room(model string) float64 {
 // would stay on the fresh week, and leave what the other holders lose at the same
 // expiry. In every state each other meter has to last its sessions to their end,
 // or to its refill, and the provider to serve them.
-func (a *Account) Most(model string, now time.Time) int {
-	if a.Room(model) == 0 {
+func (a *Account) Most(model string, now time.Time) int { return a.most(model, 0, now) }
+
+func (a *Account) most(model string, spared float64, now time.Time) int {
+	if a.room(model, spared) == 0 {
 		return 0
 	}
 	w, target := a.week(), 0.0
-	left, lost := w.Left-a.Kept, a.Loss(model, now)
+	left, lost := w.Left-a.Kept-spared, a.Loss(model, now)
 	if lost.At.After(now) {
 		target = left / (a.burn() * lost.At.Sub(now).Hours())
 		if lost.Share > 1 { // the week behind its reset as well
@@ -414,6 +459,8 @@ const (
 	// Unread has no current reading. It may have a full week or nothing, so it
 	// comes after every account known to have room.
 	Unread
+	// Rationed has budget that the sessions of another model need, which runs short.
+	Rationed
 	// Crowded has budget, but its running sessions are expected to use it.
 	Crowded
 	// Billed costs money from its first turn, so it comes after every plan.
@@ -423,7 +470,7 @@ const (
 )
 
 func (s Standing) String() string {
-	return [...]string{"open", "unread", "crowded", "billed", "spent"}[s]
+	return [...]string{"open", "unread", "rationed", "crowded", "billed", "spent"}[s]
 }
 
 // An Offer is an account as a place for one more session of a model. It is a
@@ -439,9 +486,10 @@ type Offer struct {
 	// Room is what the session could spend, Sessions who shares it.
 	Room     float64
 	Sessions int
-	// double is whether the agent prefers the account (SeenHere), and first
-	// whether somebody put it first (Account.First).
-	double, first bool
+	// times is how often the account counts, once when it is zero, and first whether
+	// somebody put it first (Account.First).
+	times float64
+	first bool
 }
 
 // SeenHere is the offer to an agent on the machine that chooses. An account of
@@ -451,7 +499,9 @@ type Offer struct {
 // it is. The owner, 2026-10-15: "whether they're remote or on-laptop they're 2x
 // the on-laptop".
 func (o Offer) SeenHere(own bool) Offer {
-	o.double = own || o.Loss.Expiry
+	if own || o.Loss.Expiry {
+		o.times = 2 * cmp.Or(o.times, 1)
+	}
 	return o
 }
 
@@ -475,12 +525,15 @@ func (a *Account) Offer(model string, now time.Time) Offer {
 // Unclaimed is what the account holds for a session of model now with no
 // claim, for a caller that cannot make one.
 func (a *Account) Unclaimed(model string, now time.Time) Offer {
-	o := Offer{ID: a.ID, Standing: Spent, Loss: a.Loss(model, now), Room: a.Room(model), Sessions: a.Sessions}
+	o := Offer{ID: a.ID, Standing: Spent, Loss: a.Loss(model, now), Room: a.Room(model), Sessions: a.Sessions, times: a.spentElsewhere(model)}
+	spared := a.spared(model, now)
 	switch {
 	case a.Billed && o.Room > 0:
 		o.Standing = Billed
-	case a.Sessions < a.Most(model, now):
-		o.Standing, o.first = Open, a.First
+	case a.Sessions < a.most(model, spared, now):
+		o.Standing, o.first, o.Room = Open, a.First, a.room(model, spared)
+	case spared > 0 && a.Sessions < a.Most(model, now):
+		o.Standing = Rationed
 	case o.Room > 0:
 		o.Standing = Crowded
 	}
@@ -500,30 +553,27 @@ func Compare(x, y Offer, now time.Time) int {
 		return cmp.Compare(x.Sessions, y.Sessions)
 	case x.Standing == Crowded:
 		each := func(o Offer) float64 {
-			if o.double {
-				o.Room *= 2
-			}
-			return o.Room / float64(o.Sessions+1)
+			return o.Room * cmp.Or(o.times, 1) / float64(o.Sessions+1)
 		}
 		return -cmp.Compare(each(x), each(y))
 	}
 	hour := func(o Offer) time.Duration { return o.Loss.StartBy.Round(time.Hour).Sub(now) }
-	// To count double is to lose the budget in half the time. What is lost
+	// To count twice is to lose the budget in half the time. What is lost
 	// within a day, which is what a week takes to spend, goes first wherever it
 	// is (the owner, 2026-09-28).
 	counted := func(o Offer) time.Duration {
 		in := hour(o)
-		if o.double && in > lastDay {
-			in = max(in/2, lastDay)
+		if o.times > 1 && in > lastDay {
+			in = max(time.Duration(float64(in)/o.times), lastDay)
 		}
 		return in
 	}
 	// What somebody put first goes before all that (the owner, 2026-12-23: "I want
 	// a particular account to be prioritized"). Of two that lose budget in the same
-	// hour, the one that counts double goes first. Then what is there goes before
+	// hour, the one that counts more goes first. Then what is there goes before
 	// what has to be claimed, and the one with less left goes first, so that it
 	// reaches its limit and the other keeps its room.
-	return cmp.Or(last(y.first)-last(x.first), cmp.Compare(counted(x), counted(y)), last(y.double)-last(x.double),
+	return cmp.Or(last(y.first)-last(x.first), cmp.Compare(counted(x), counted(y)), cmp.Compare(cmp.Or(y.times, 1), cmp.Or(x.times, 1)),
 		cmp.Compare(hour(x), hour(y)), last(x.Claim)-last(y.Claim), cmp.Compare(x.Room, y.Room))
 }
 
@@ -594,6 +644,8 @@ func (o Offer) Why(now time.Time) string {
 		return "it is billed by use, and no plan can take the session"
 	case o.Standing == Crowded:
 		return fmt.Sprintf("its %d sessions are expected to use the %s it has", o.Sessions, weeks(o.Room))
+	case o.Standing == Rationed:
+		return "no other plan can take the session, though chats of a model that runs short need what this one has left"
 	case o.Claim:
 		return fmt.Sprintf("its saved reset adds %s, and nothing else is lost sooner", weeks(o.Loss.Share))
 	case o.first:

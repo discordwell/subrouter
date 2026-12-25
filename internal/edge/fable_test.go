@@ -4,6 +4,7 @@ package edge
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
 
@@ -27,5 +28,31 @@ var fables = []Scenario{
 		c.turn()
 		<-first
 		c.turn()
+	}},
+	{"a-new-fable-runs-short-and-is-forgotten-again", virtual, func(s *Stage) {
+		// The owner, 2026-12-25: "I'm sure that Anthropic will release a new Fable model again ... Ideally subrouter will Just Work because
+		// it's looking at Fable quotas and once that starts being a rate-limiting factor all the fable preservation code kicks in!"
+		s.burn = 0.05
+		mac, _ := s.macAndBox([]*Account{{Name: "m1", Week: 80, Fable: 100, WeekRolls: hours(164)}},
+			[]*Account{{Name: "has", Week: 40, WeekRolls: hours(60)}, {Name: "out", Week: 40, Fable: 100, WeekRolls: hours(80)}})
+		opusGoes := func(id, when string) {
+			s.say("%s. A new chat of Opus:", when)
+			mac.chat(id, opus).turn()
+		}
+		time.Sleep(time.Hour)
+		opusGoes("o1", "nobody uses Fable, and the account that has all of its own loses its week first")
+		s.quietly(func() {
+			for range 2 * 12 {
+				for i := range 4 {
+					mac.chat(fmt.Sprintf("f%d", i), "claude-fable-6").turn()
+				}
+				time.Sleep(5 * time.Minute)
+			}
+		})
+		opusGoes("o2", "four chats have worked for two hours with a Fable that came out today, and at that pace none of it would be left")
+		s.say("a new chat of that Fable:")
+		mac.chat("f9", "claude-fable-6").turn()
+		time.Sleep(8 * time.Hour)
+		opusGoes("o3", "nobody has used Fable for eight hours")
 	}},
 }

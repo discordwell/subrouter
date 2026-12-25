@@ -266,6 +266,30 @@ func (c *crowd) first(account string, at time.Time) (surely, perhaps bool) {
 	return surely, perhaps
 }
 
+// leftToFable is whether a chat of another model may have gone past an account because Fable runs short and that one has some
+// left (the owner, 2026-12-25: "once that starts being a rate-limiting factor all the fable preservation code kicks in"): at the
+// pace of the last hour or of the last six, more than a quarter of what all accounts have left would be used before they roll.
+// The program begins at half. w.mu is held.
+func (w *World) leftToFable(c *Chat, a *Account, at time.Time) bool {
+	if a.Codex || a.Fable >= 100 || strings.Contains(c.model, "fable") {
+		return false
+	}
+	hour, six, left, longest := 0.0, 0.0, 0.0, 0.0
+	for _, call := range w.calls {
+		if ago := at.Sub(call.At); call.Kind == "begun" && strings.Contains(call.Model, "fable") && ago < 6*time.Hour+knownBy {
+			if six += w.burn / 100; ago < time.Hour+knownBy {
+				hour += w.burn / 100
+			}
+		}
+	}
+	for _, x := range w.accounts {
+		if !x.Codex {
+			left, longest = left+x.size()*(100-x.Fable)/200, max(longest, x.WeekRolls.Sub(at).Hours())
+		}
+	}
+	return max(hour, six/6)*longest > left/4
+}
+
 // placed judges where a chat went that had no place, or had to leave the one that it had.
 func (c *crowd) placed(chat *Chat, got *Account, able []string, at time.Time) (promise, what string) {
 	w := c.w
@@ -292,7 +316,7 @@ func (c *crowd) placed(chat *Chat, got *Account, able []string, at time.Time) (p
 		case wished, len(got.held(at)) > 0: // a reset that ends sooner may bring it to the front
 		case surely:
 			return weekSpentToTheEnd, fmt.Sprintf("though somebody has put %s first%s. %s", name, refusing(chat, a, at), room)
-		case !perhaps && w.sooner(a, got, chat, at):
+		case !perhaps && w.sooner(a, got, chat, at) && !w.leftToFable(chat, a, at):
 			t := got.lately(at)
 			return weekSpentToTheEnd, fmt.Sprintf("whose week rolls at %s, and %s is lost sooner%s. %s", t[len(t)-1].weekRolls.UTC().Format("Mon 15:04"), name, refusing(chat, a, at), room)
 		}

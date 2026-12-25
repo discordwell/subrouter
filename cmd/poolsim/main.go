@@ -173,6 +173,8 @@ var columns = []column{
 	{"served", "%.1f", func(t *poolsim.Tally, _ poolsim.Bound) float64 { return t.Served }},
 	{"refused", "%.1f", func(t *poolsim.Tally, _ poolsim.Bound) float64 { return t.Refused }},
 	{"of best", "%.1f%%", func(t *poolsim.Tally, best poolsim.Bound) float64 { return 100 * t.Served / best.Served }},
+	{"Fable asked", "%.1f", func(t *poolsim.Tally, _ poolsim.Bound) float64 { return t.FableAsked }},
+	{"served", "%.1f", func(t *poolsim.Tally, _ poolsim.Bound) float64 { return t.Fable }},
 	{"moves", "%.0f", func(t *poolsim.Tally, _ poolsim.Bound) float64 { return float64(t.Moves) }},
 	{"rebuilt", "%.2f", func(t *poolsim.Tally, _ poolsim.Bound) float64 { return t.Rebuilt }},
 	{"claimed", "%.0f", func(t *poolsim.Tally, _ poolsim.Bound) float64 { return float64(t.Claims) }},

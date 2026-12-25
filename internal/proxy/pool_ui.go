@@ -272,10 +272,6 @@ type poolRow struct {
 	// through its verdict, which the board does not read.
 	PinOnly bool `json:"pin_only,omitempty"`
 
-	// FableWeekHold is the share of the account's week its unspent Fable
-	// meter still needs. Shown, never ranked on. Omitted with none.
-	FableWeekHold float64 `json:"fable_week_hold,omitempty"`
-
 	// Live is CURRENT concurrency and is local-only. LiveKnown false means the
 	// number is unavailable, which must render as "-" and never as 0.
 	Live      int  `json:"live"`
@@ -904,10 +900,6 @@ func applyPoolReadings(row *poolRow, status AccountUsageStatus, scheduler select
 		roll := int64(seconds)
 		row.WeeklyRollS = &roll
 	}
-	row.FableWeekHold = score.FableWeekHold
-	if status.Normalized != nil && status.Normalized.FableWeekHold > 0 {
-		row.FableWeekHold = status.Normalized.FableWeekHold
-	}
 	row.State, row.StateNote = classifyPoolState(status.Provider, status.ID, score, scheduler)
 }
 
@@ -1198,7 +1190,7 @@ func (s Server) poolSpills(ctx context.Context, localAccounts []accounts.Account
 		var peerCandidates []crossPoolCandidate
 		measured := false
 		for i, p := range peers {
-			found, _, ok := p.decisionCandidates(snapshots[i], string(provider), "", nil, now)
+			found, _, ok := p.decisionCandidates(snapshots[i], string(provider), "", s.scarcity(), nil, now)
 			peerCandidates = append(peerCandidates, found...)
 			measured = measured || ok
 		}

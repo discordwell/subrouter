@@ -21,7 +21,6 @@ func TestATurnDoesNotDecodeAPeersUsageAgain(t *testing.T) {
 	claude := string(accounts.ProviderClaude)
 	look := func() {
 		pool.cachedHoldVerdict(snapshot, claude, "p1")
-		pool.cachedFableHeld(snapshot, "claude-opus", "p1")
 		pool.cachedFableSpentOpusServes(snapshot, "p1")
 	}
 	look()

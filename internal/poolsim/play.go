@@ -24,6 +24,9 @@ const downGrace = 15 * time.Minute
 type Tally struct {
 	// Asked is the demand; it was Served or Refused.
 	Asked, Served, Refused float64
+	// FableAsked and Fable are the part of Asked and of Served that is Fable's. What
+	// Fable did not get, the router serves as Opus.
+	FableAsked, Fable float64
 	// Moves counts warm sessions that changed account, and Rebuilt is what
 	// their caches cost.
 	Moves   int
@@ -267,6 +270,9 @@ func (r *run) work(j *job) error {
 	book := r.books[ProviderOf(j.Model)]
 	want := j.Rate * step.Hours()
 	book.Asked += want
+	if j.Model == Fable {
+		book.FableAsked += want
+	}
 	tried := map[int]bool{}
 	for want > dust {
 		if j.on == nowhere {
@@ -301,6 +307,9 @@ func (r *run) work(j *job) error {
 			want -= spent - rebuilt
 			book.Rebuilt += rebuilt
 			book.Served += spent - rebuilt
+			if j.Model == Fable {
+				book.Fable += spent - rebuilt
+			}
 			if want <= dust {
 				break
 			}

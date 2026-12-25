@@ -125,13 +125,8 @@ type Score struct {
 	// FableSpent is the used fraction, 0..1, of the account's own Fable weekly
 	// meter: the oauth-apps-weekly window, not the general week the Fable pool
 	// also reads. Zero is untouched OR unknown. Set on the account score; its
-	// model pools inherit it (inheritAccountFacts). Published, and ranked on by
-	// nothing (fable_week_hold.go).
+	// model pools inherit it (inheritAccountFacts). Published.
 	FableSpent float64
-	// FableWeekHold is the share of the account's week, 0..0.5, that its unspent
-	// Fable meter still needs (claudeFableWeekHold). Zero is no Fable meter, an
-	// unread or elapsed one, or a spent one. Published, and ranked on by nothing.
-	FableWeekHold float64
 	// Budget is what the account holds by its last reading (PATCHES §146): a
 	// local account's from the table WithBudgets attached, a peer's from its
 	// row. Nil is no current reading, which is neither empty nor full.
@@ -664,7 +659,6 @@ func inheritAccountFacts(modelScore, accountScore Score) Score {
 	// The Fable meter is the account's, and so is the share of the week that it
 	// needs.
 	modelScore.FableSpent = accountScore.FableSpent
-	modelScore.FableWeekHold = accountScore.FableWeekHold
 	// The proxy stamps the provider on the account score only.
 	modelScore.Provider = accountScore.Provider
 	// So it does the expiry of the saved reset.

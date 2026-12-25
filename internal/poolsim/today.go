@@ -23,7 +23,6 @@ const home = "laptop"
 // score a peer publishes of an account it holds.
 type Today struct {
 	now     time.Time
-	history *proxy.UsageHistory
 	order   []string // the daemons, by name
 	daemons map[string]*daemon
 	scored  map[string]scored
@@ -58,7 +57,7 @@ func scoredOf(a *Reading) scored {
 
 // NewToday returns the router as it runs, with no history.
 func NewToday() *Today {
-	return &Today{history: proxy.NewUsageHistory("", nil), daemons: map[string]*daemon{}, scored: map[string]scored{}, budget: NewBudget()}
+	return &Today{daemons: map[string]*daemon{}, scored: map[string]scored{}, budget: NewBudget()}
 }
 
 // Forget implements Forgetter: a restart clears the measured burn of live
@@ -76,7 +75,6 @@ func (t *Today) Observe(p *Pool) {
 			t.order = append(t.order, a.Daemon)
 			slices.Sort(t.order)
 		}
-		t.history.Record(a.Provider, a.ID, windows(a), a.At)
 	}
 	for name, d := range t.daemons {
 		d.measured = t.scores(p, name)
@@ -248,7 +246,7 @@ func (t *Today) deskAccounts(p *Pool) []proxy.DeskAccount {
 	out := make([]proxy.DeskAccount, len(p.Accounts))
 	for i, a := range p.Accounts {
 		out[i] = proxy.DeskAccount{Provider: a.Provider, ID: a.ID, Windows: windows(a), ReadAt: a.At, Reserve: a.Reserve,
-			Burn: t.history.Burn(a.Provider, a.ID, p.Now), ResetNext: t.budget.next[a.ID]}
+			Burn: t.budget.history.Burn(a.Provider, a.ID, p.Now), ResetNext: t.budget.next[a.ID]}
 		for _, r := range a.Resets {
 			spec, known := accounts.ResetKindNamed(a.Provider, r.Kind)
 			held := accounts.HeldReset{Kind: r.Kind, Count: 1, ExpiresAt: r.Expires.UTC().Format(time.RFC3339Nano), RestartsClock: spec.RestartsClock}

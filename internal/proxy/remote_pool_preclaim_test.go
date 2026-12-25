@@ -260,7 +260,7 @@ func spillFixture(t *testing.T, gate bool) (Server, *atomic.Int32, *spillPeer) {
 	if account.ID != "loc" {
 		t.Fatalf("calibration: fresh pick = %q; want loc", account.ID)
 	}
-	peers, _, _ := pool.decisionCandidates(pool.AdminGet(context.Background(), remotePoolUsagePath), string(accounts.ProviderCodex), "", nil, time.Now())
+	peers, _, _ := pool.decisionCandidates(pool.AdminGet(context.Background(), remotePoolUsagePath), string(accounts.ProviderCodex), "", nil, nil, time.Now())
 	if placement, err := placeAcrossPools(server.NewSessionScheduler(), []accounts.Account{account}, peers); err != nil || placement.Peer == nil {
 		t.Fatalf("calibration: the ranking kept a new session local (%v): %+v", err, placement)
 	}

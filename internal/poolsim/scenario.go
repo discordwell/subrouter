@@ -282,7 +282,44 @@ func Scenarios() []Scenario {
 			}
 		}
 	}
-	return append(table, now.heldOut()...)
+	return append(append(table, fables()...), now.heldOut()...)
+}
+
+// fables are ten accounts that nothing refills within the four days played, for work in
+// Fable and in Opus that asks for most of what they hold.
+func fables() (out []Scenario) {
+	for _, c := range []struct {
+		name, about  string
+		left         [2]float64 // of the week, on every other account
+		used         [2]float64 // of its Fable
+		fable        float64    // asked for in all, in even hours
+		from, to     int
+		opus, opus24 float64 // asked for in all, and in the first day
+	}{
+		{"fable half spent", "five of ten accounts are out of Fable, and both models ask for all that is left", [2]float64{0.5, 0.5}, [2]float64{1, 0}, 2.5, 0, 96, 2.5, 0.625},
+		{"fable from nothing", "a new Fable after a day in which nobody used any, on accounts with a whole week and with a third", [2]float64{0.3, 1}, [2]float64{0, 0}, 3.8, 24, 96, 2.3, 0.575},
+		{"fable fades", "Fable runs short for a day, and then nobody uses it and Opus asks for all that is left", [2]float64{0.5, 0.5}, [2]float64{1, 0}, 1.2, 0, 24, 3.7, 0.5},
+	} {
+		sc := Scenario{Name: c.name, About: c.about, Start: time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC), Length: 96 * time.Hour, Demand: Curve{}}
+		for i := range 10 {
+			rolls := sc.Start.Add(time.Duration(97+7*i) * time.Hour)
+			sc.Accounts = append(sc.Accounts, Account{ID: fmt.Sprintf("account-%02d", i+1), Provider: claude, Daemon: home, Meters: []Meter{
+				{Name: WeekMeter, Size: 1, Used: 1 - c.left[i%2], Window: week, Rolls: rolls},
+				{Name: FableMeter, Model: Fable, Size: fableShare, Used: c.used[i%2] * fableShare, Window: week, Rolls: rolls}}})
+		}
+		for h := range 96 {
+			fable, opus := 0.0, c.opus24/24
+			if h >= c.from && h < c.to {
+				fable = c.fable / float64(c.to-c.from)
+			}
+			if h >= 24 {
+				opus = (c.opus - c.opus24) / 72
+			}
+			sc.Demand[Fable], sc.Demand[Opus] = append(sc.Demand[Fable], fable), append(sc.Demand[Opus], opus)
+		}
+		out = append(out, sc)
+	}
+	return out
 }
 
 // What a session spent an hour on average in the two hours of 2026-12-22 and of

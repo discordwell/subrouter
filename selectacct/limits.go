@@ -54,7 +54,6 @@ func ScoreFromLimitWindowsAt(accountID string, sessions int, windows []LimitWind
 	}
 	base.ModelScores = modelScores
 	base.FableSpent = claudeFableMeterSpent(windows, now)
-	base.FableWeekHold = claudeFableWeekHold(windows, now)
 	return base
 }
 

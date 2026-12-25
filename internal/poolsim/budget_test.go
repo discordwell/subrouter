@@ -2,8 +2,10 @@ package poolsim
 
 import (
 	"testing"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/selectacct"
 )
 
 // withoutClaims is the model that lets every reset lapse.
@@ -73,6 +75,72 @@ func TestTheRealSchedulerKeepsTheModelsResult(t *testing.T) {
 	for provider, by := range apart {
 		if by > 0.1 {
 			t.Errorf("%s: the model in the router ends %.2f weeks short of the model", provider, by)
+		}
+	}
+}
+
+// withoutShares is the model that looks at the week alone for an Opus session.
+type withoutShares struct{ *Budget }
+
+func (w withoutShares) Observe(p *Pool) {
+	w.Budget.Observe(p)
+	w.scarce = nil
+}
+
+// The owner, 2026-12-25: "Ideally subrouter will Just Work because it's looking at
+// Fable quotas and once that starts being a rate-limiting factor all the fable
+// preservation code kicks in!" So more of Fable's work is served as Fable where it
+// runs short, for no work of Opus and no budget, and nothing changes where it does not.
+func TestFableIsSparedWhereItRunsShort(t *testing.T) {
+	const draws = 4
+	for name, more := range map[string]float64{"fable half spent": 0.15, "fable from nothing": 0.2, "fable fades": 0} {
+		sc, with, without := named(t, name), Tally{}, Tally{}
+		for seed := range uint64(draws) {
+			sc.Seed = seed
+			for tally, policy := range map[*Tally]Policy{&with: NewBudget(), &without: withoutShares{NewBudget()}} {
+				played := play(t, sc, policy)[claude]
+				tally.Fable += played.Fable / draws
+				tally.Served += played.Served / draws
+				tally.AtEnd += played.AtEnd / draws
+			}
+		}
+		t.Logf("%s: %.2f weeks of Fable instead of %.2f, and %.2f of Opus instead of %.2f", name, with.Fable, without.Fable, with.Served-with.Fable, without.Served-without.Fable)
+		if with.Fable < without.Fable+more-0.01 {
+			t.Errorf("%s: %.2f weeks of work were served in Fable, and %.2f without the rule; want %.2f more", name, with.Fable, without.Fable, more)
+		}
+		if opus, before := with.Served-with.Fable, without.Served-without.Fable; opus < before-0.03 || with.Served+with.AtEnd < without.Served+without.AtEnd-0.03 {
+			t.Errorf("%s: %.2f weeks were served in Opus and %.2f are left; without the rule %.2f and %.2f", name, opus, with.AtEnd, before, without.AtEnd)
+		}
+	}
+	sc := named(t, "live 1x")
+	for h, fable := range sc.Demand[Fable] { // a tenth of the work of Claude
+		all := fable + sc.Demand[Opus][h]
+		sc.Demand[Fable][h], sc.Demand[Opus][h] = all/10, 9*all/10
+	}
+	if with, without := play(t, sc, NewBudget())[claude], play(t, sc, withoutShares{NewBudget()})[claude]; *with != *without {
+		t.Errorf("Fable is hardly used, and yet the rule changes the week: %+v instead of %+v", *with, *without)
+	}
+}
+
+// It begins within an hour or two of the first Fable, and ends within seven of the last.
+func TestTheShareOfFableComesAndGoes(t *testing.T) {
+	short := func(name string, hour int) float64 {
+		sc, policy := named(t, name), NewBudget()
+		r := newRun(sc, policy)
+		for tick := range int(time.Duration(hour) * time.Hour / step) {
+			if err := r.tick(tick); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return policy.scarce[selectacct.ModelKey(Fable)]
+	}
+	for _, c := range []struct {
+		name string
+		hour int
+		runs bool
+	}{{"fable from nothing", 24, false}, {"fable from nothing", 27, true}, {"fable fades", 20, true}, {"fable fades", 35, false}} {
+		if got := short(c.name, c.hour); (got > 0.5) != c.runs || !c.runs && got > 0 {
+			t.Errorf("%s, hour %d: Fable runs short by %.2f; want it %v", c.name, c.hour, got, c.runs)
 		}
 	}
 }
