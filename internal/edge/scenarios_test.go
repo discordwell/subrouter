@@ -710,7 +710,7 @@ var oneMachine = []Scenario{
 	{"the-profile-of-a-bare-claude", virtual, func(s *Stage) {
 		mac := s.lab.machine("mac")
 		mac.up()
-		mac.hold(&Account{Name: "a1", Week: 5, WeekRolls: hours(140)}, &Account{Name: "a2", Week: 60, WeekRolls: hours(90)})
+		mac.hold(&Account{Name: "a1", Week: 5, WeekRolls: hours(90)}, &Account{Name: "a2", Week: 60, WeekRolls: hours(140)})
 		time.Sleep(25 * time.Minute)
 		s.say("at first: %s", mac.active())
 		s.set("a1", func(a *Account) { a.Next = []Answer{{Wall: "7d"}, {Wall: "7d"}} })

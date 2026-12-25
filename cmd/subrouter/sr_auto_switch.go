@@ -10,9 +10,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agents/claude"
-	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 )
 
 const defaultSRSwitchInterval = 10 * time.Minute
@@ -26,10 +24,13 @@ type srAutoSwitchConfig struct {
 	// AccountsSnapshotFunc couples dynamic accounts to the generation used for
 	// scheduler publication. It supersedes AccountsFunc when configured.
 	AccountsSnapshotFunc func() ([]accounts.Account, uint64)
-	Sessions             *session.Store
 	SchedulerRef         *selectacct.SchedulerRef
-	Logger               *slog.Logger
-	FetchScores          func(context.Context, []accounts.Account) ([]selectacct.Score, int)
+	// Ranking is the scheduler that places a new session now
+	// (Server.NewSessionScheduler), read once the sweep has published its scores.
+	// Nil ranks on the scores alone.
+	Ranking     func() selectacct.Scheduler
+	Logger      *slog.Logger
+	FetchScores func(context.Context, []accounts.Account) ([]selectacct.Score, int)
 	// SwitchActive is an explicit account-manager hook used by callers and
 	// tests that intentionally synchronize interactive Codex auth. Nil keeps
 	// the Codex half of the sweep read-only: it still scores, publishes and
@@ -232,21 +233,12 @@ func srAutoSwitchOnce(ctx context.Context, cfg srAutoSwitchConfig) (string, erro
 			logSRAutoSwitch(cfg.Logger, slog.LevelWarn, "sr auto-switch could not publish shared usage score snapshot", "error", err)
 		}
 	}
-	if cfg.SchedulerRef != nil {
-		// Rank what the ROUTER sees, not the raw snapshot just published.
-		// Request-time exhaustion -- an upstream 429 carrying
-		// usage_limit_reached -- is held as an overlay inside SchedulerRef and
-		// applied only by Get(). Ranking the bare NewScheduler(scores) made
-		// every such mark invisible to the rotation, so an account the request
-		// path had just been refused by was still made the interactive
-		// default, once per interval, for as long as its usage snapshot kept
-		// reading healthy.
+	switch {
+	case cfg.Ranking != nil:
+		scheduler = cfg.Ranking()
+	case cfg.SchedulerRef != nil:
+		// With what a provider has refused since: those marks are on Get alone.
 		scheduler = cfg.SchedulerRef.Get()
-	}
-	if cfg.Sessions != nil {
-		// Provider-scoped keys: a Codex account and a Claude profile may share
-		// an email, and bare-ID counts would let one damp the other's pick.
-		scheduler = scheduler.WithSessionCounts(proxy.SchedulerSessionCounts(cfg.Sessions))
 	}
 
 	// Scoring covers both providers, and each provider picks its own active
@@ -260,8 +252,8 @@ func srAutoSwitchOnce(ctx context.Context, cfg srAutoSwitchConfig) (string, erro
 	// account out of serving when it does.
 	//
 	// Claude rotates the store's active profile -- the same move `sr claude
-	// pick` performs by hand -- so direct `sr claude` use always defaults to
-	// the account with the most headroom.
+	// pick` performs by hand -- so direct `sr claude` use defaults to the
+	// account that a new session would go to.
 	switchClaude := cfg.SwitchActiveClaude
 	if switchClaude == nil {
 		switchClaude = func(_ context.Context, accountID string) error {
@@ -277,12 +269,7 @@ func srAutoSwitchOnce(ctx context.Context, cfg srAutoSwitchConfig) (string, erro
 	}
 
 	rotate := func(providerCandidates []accounts.Account, switchFn func(context.Context, string) error) (string, error) {
-		// PickSteady, not Pick: rotation chooses the long-lived interactive
-		// default (active Claude profile; the reported Codex pick), and the
-		// endgame drain widening is for disposable request routing — parking
-		// the user's next `sr claude launch` on an account being deliberately
-		// run into the ground would be the opposite of a good default.
-		picked, err := scheduler.PickSteady(providerCandidates)
+		picked, err := scheduler.Pick(providerCandidates)
 		if err != nil {
 			return "", err
 		}

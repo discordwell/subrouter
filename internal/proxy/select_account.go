@@ -812,6 +812,10 @@ func (s Server) selectionSchedulerFrom(base selectacct.Scheduler, poolModel, mac
 		WithResetChoices(s.rankedResetChoices())
 }
 
+// NewSessionScheduler is the scheduler that places a new session of no
+// particular model now. The sweep that picks the active Claude profile asks it.
+func (s Server) NewSessionScheduler() selectacct.Scheduler { return s.selectionScheduler("", "") }
+
 // selectionScheduler is selectionSchedulerFrom against the current base.
 func (s Server) selectionScheduler(poolModel, machineID string) selectacct.Scheduler {
 	return s.selectionSchedulerFrom(s.scheduler(), poolModel, machineID)
