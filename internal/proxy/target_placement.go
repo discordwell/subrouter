@@ -124,6 +124,9 @@ func (s Server) withNewSessionVerdicts(statuses []AccountUsageStatus) []AccountU
 		provider := schedulerAccountProvider(row.Provider)
 		normalized := *row.Normalized
 		normalized.NewSession = newSessionVerdictForRow(schedulerFor(""), provider, row, now)
+		if score, known := schedulerFor("").KnownScore(provider, row.ID); known {
+			out[i].Keeps = score.Reserve
+		}
 		if len(row.Normalized.Pools) > 0 {
 			normalized.Pools = make(map[string]*NormalizedUsage, len(row.Normalized.Pools))
 			for key, pool := range row.Normalized.Pools {

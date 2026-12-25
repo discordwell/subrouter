@@ -606,6 +606,7 @@ type remotePoolAccountUsage struct {
 	SessionCap         optional[int]                              `json:"session_cap"`
 	ResetNext          optional[bool]                             `json:"reset_next"`
 	First              optional[*First]                           `json:"first"`
+	Keeps              optional[float64]                          `json:"keeps"`
 	Burn               optional[UsageBurn]                        `json:"burn"`
 }
 
@@ -626,7 +627,7 @@ func (o *optional[T]) UnmarshalJSON(data []byte) error {
 func (u remotePoolAccountUsage) budgetRow(bodyAt time.Time) AccountUsageStatus {
 	row := AccountUsageStatus{PlanType: u.PlanType.value, Windows: u.Windows.value, Resets: u.Resets.value,
 		ComplimentaryReset: u.ComplimentaryReset.value, UsageFetchedAt: u.UsageFetchedAt.value, SessionBurn: u.SessionBurn.value, SessionHours: u.SessionHours.value,
-		SessionCap: u.SessionCap.value, ResetNext: u.ResetNext.value, First: u.First.value, Burn: u.Burn.value}
+		SessionCap: u.SessionCap.value, ResetNext: u.ResetNext.value, First: u.First.value, Keeps: u.Keeps.value, Burn: u.Burn.value}
 	row.ID, row.Label, row.AuthMode = u.ID, u.Label.value, accounts.AuthMode(u.AuthMode)
 	row.Provider = accountProviderFor(accounts.Provider(u.Provider))
 	if row.UsageFetchedAt.IsZero() {

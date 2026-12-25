@@ -394,6 +394,7 @@ type remoteServerUsageStatus struct {
 	// type takes every field the daemon publishes (the §47 wire test).
 	SessionBurn  float64 `json:"session_burn,omitempty"`
 	SessionHours float64 `json:"session_hours,omitempty"`
+	Keeps        float64 `json:"keeps,omitempty"`
 	SessionCap   int     `json:"session_cap,omitempty"`
 	ResetNext    bool    `json:"reset_next,omitempty"`
 	// First is the wish of somebody who put the account first.
