@@ -474,6 +474,10 @@ type crossPoolRanking struct {
 	// can serve the turn: a forced switch inside local failover (next serves
 	// it) and a cold session whose own account is still the best LOCAL one (P9).
 	targetedOnly bool
+	// crowdedToo has a peer asked untargeted after all, when no account is open and one
+	// of its accounts has something left with its number of sessions on it: the peer
+	// places a session on such an account, and refuses one that is sent there by name.
+	crowdedToo bool
 
 	// localStart is selection's pick while a peer's account is tried first:
 	// it is noted if the turn comes back to it (noteDeferredLocalSession).
@@ -597,6 +601,51 @@ func (c *crossPoolRanking) unreadPeers() (out []crossPoolCandidate) {
 	return out
 }
 
+// pooled is what a row of the peer's body read at bodyAt says for one quota pool, with
+// the new sessions that this daemon has placed on the account since: they are live
+// there, and its owner's number of them stands (PATCHES §117), so an account that they
+// bring to it is at its cap. It also says how many those are.
+func (p *RemotePool) pooled(row remotePoolAccountUsage, poolKey string, turn *remotePoolTurn, bodyAt time.Time) (remotePoolNormalized, int) {
+	normalized := row.Normalized
+	if pool, ok := row.Normalized.Pools[poolKey]; ok && poolKey != "" {
+		normalized = inheritPeerAccountFacts(pool, row.Normalized)
+	}
+	placed := turn.placedSince(p.name(), row.Provider, row.ID, bodyAt)
+	if verdict := normalized.NewSession; verdict != nil && placed > 0 {
+		counted := verdict.Placed(placed)
+		normalized.NewSession = &counted
+	}
+	return normalized, placed
+}
+
+// crowdedPeers is each peer with an account at its number of sessions, as one place
+// for the turn.
+func (c *crossPoolRanking) crowdedPeers() (out []crossPoolCandidate) {
+	for _, entry := range c.snapshots {
+		if entry.peer.crowdedAccount(entry.snapshot, c, "") && !c.turn.excluded(entry.peer.name(), "") {
+			out = append(out, crossPoolCandidate{Peer: entry.peer, Provider: accountProviderFor(c.provider), Reason: selectacct.VerdictAtCap,
+				Score: selectacct.Score{Headroom: 1, ShortHeadroom: 1}})
+		}
+	}
+	return out
+}
+
+// crowdedAccount is whether the peer, by its last body, has an account other than but
+// that has its number of sessions, and something left for the ranking's model.
+func (p *RemotePool) crowdedAccount(snapshot AdminSnapshot, c *crossPoolRanking, but string) bool {
+	rows, err := p.decoded.rows(snapshot.Body)
+	if err != nil || !verdictsCurrent(snapshot.At, time.Now()) {
+		return false
+	}
+	return slices.ContainsFunc(rows, func(row remotePoolAccountUsage) bool {
+		if row.Provider != string(c.provider) || row.ID == but || row.unmeasured() || row.knownInvalid() || c.turn.excluded(p.name(), row.ID) || p.refusedFor(row.Provider, row.ID, snapshot.At) {
+			return false
+		}
+		normalized, _ := p.pooled(row, selectacct.ModelKey(c.poolModel), c.turn, snapshot.At)
+		return normalized.NewSession != nil && normalized.NewSession.Reason == selectacct.VerdictAtCap
+	})
+}
+
 // rank runs the ONE ranking over local and every peer candidate, and records it
 // as this turn's placement: the ranking and the placement it records are one
 // choice (PATCHES §117), the peers' candidates read inside it, after their
@@ -613,6 +662,9 @@ func (c *crossPoolRanking) rank(scheduler selectacct.Scheduler, local []accounts
 	err := c.turn.turnPlacement().choose(func(live map[string]int) (placedAccount, error) {
 		peers, excluded, measured = c.peerCandidates()
 		peers = append(peers, c.unreadPeers()...)
+		if c.crowdedToo && len(peers)+len(local) == 0 {
+			peers = c.crowdedPeers()
+		}
 		var err error
 		placement, err = placeAcrossPools(withLiveCounts(scheduler, live), local, peers)
 		return c.placedOn(placement), err
@@ -809,19 +861,8 @@ func (p *RemotePool) decisionCandidates(snapshot AdminSnapshot, provider, poolMo
 			excluded++
 			continue
 		}
-		normalized := row.Normalized
-		if pool, ok := row.Normalized.Pools[poolKey]; ok && poolKey != "" {
-			normalized = inheritPeerAccountFacts(pool, row.Normalized)
-		}
+		normalized, placed := p.pooled(row, poolKey, turn, snapshot.At)
 		verdict := normalized.NewSession
-		// The new sessions this daemon has placed on the account since the
-		// body are live there, and its owner's number of them stands (PATCHES
-		// §117): an account they bring to it is at its cap.
-		placed := turn.placedSince(p.name(), provider, row.ID, snapshot.At)
-		if verdict != nil && placed > 0 {
-			counted := verdict.Placed(placed)
-			verdict, normalized.NewSession = &counted, &counted
-		}
 		if verdict == nil || !verdict.Eligible {
 			excluded++
 			continue
@@ -1154,10 +1195,12 @@ func (s Server) serveAcrossPeers(w http.ResponseWriter, r *http.Request, provide
 // serveFableAcrossPeers ranks the peers' accounts alone on the Fable pool for
 // a Fable turn no local account can take as Fable, before §11 rewrites it to
 // Opus (PATCHES §116): a peer account with Fable left serves the client's
-// Fable request, targeted. Only peers that publish verdicts are asked, since
-// nothing else can say whether an account has Fable left, so a turn nothing
-// takes falls through to the Opus stage rather than to the untargeted last
-// resort, which comes after it as before (§50).
+// Fable request, targeted. So does one that has Fable left and its number of
+// sessions, which its peer is asked for untargeted (crowdedToo): Fable becomes
+// Opus only when none is left. Only peers that publish verdicts are asked,
+// since nothing else can say whether an account has Fable left, so a turn
+// nothing takes falls through to the Opus stage rather than to the untargeted
+// last resort, which comes after it as before (§50).
 func (s Server) serveFableAcrossPeers(w http.ResponseWriter, r *http.Request, agentType, sessionID string, mode remotePoolHoldMode, turn *remotePoolTurn, local crossPoolLocal) bool {
 	return s.servePeersAlone(w, r, s.fableRankingOfPeers(r, turn), agentType, sessionID, mode, local,
 		"local cannot serve on the Fable pool; best eligible peer account, before Opus")
@@ -1168,6 +1211,7 @@ func (s Server) serveFableAcrossPeers(w http.ResponseWriter, r *http.Request, ag
 func (s Server) fableRankingOfPeers(r *http.Request, turn *remotePoolTurn) *crossPoolRanking {
 	ranking := s.newCrossPoolRanking(r, accounts.ProviderClaude, agentclaude.FableFeature, turn)
 	ranking.targetedPeersOnly()
+	ranking.crowdedToo = true
 	return ranking
 }
 

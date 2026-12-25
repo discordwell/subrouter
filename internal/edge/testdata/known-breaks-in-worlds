@@ -10,7 +10,6 @@ codex | served-while-anyone-can | rate_limit_exceeded | 4
 codex | served-while-anyone-can | usage_limit_reached | 4
 codex | warm-chat-stays | gpt-5.6-codex | 10
 codex | warm-chat-stays | which had put it off before | 7
-crowds | fable-last | and none of them surely has room for one more chat | 5
 crowds | served-while-anyone-can | usage_limit_reached | 4
 crowds | shown-as-told | , and its owner keeps a share of it | 12
 hearsay | served-while-anyone-can | claude refused the login of account | 5

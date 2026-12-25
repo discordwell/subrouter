@@ -188,16 +188,6 @@ func (w *World) hasRoom(a *Account, model string, at time.Time, but string) stri
 	return fmt.Sprintf("%s has %d chats and %d%% of its week left until %s, of which %.0f%% are kept, and %d%% of its five hours until %s", a.Name, on, 100-t.week, t.weekRolls.UTC().Format("Mon 15:04"), a.Keeps, 100-t.five, t.fiveRolls.UTC().Format("Mon 15:04"))
 }
 
-// allCrowded says so when none of these accounts surely has room for a chat, in a world that knows what a chat spends.
-func (w *World) allCrowded(names []string, c *Chat, at time.Time) string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if !w.plans || slices.ContainsFunc(names, func(name string) bool { return w.hasRoom(w.account(name), c.model, at, c.name) != "" }) {
-		return ""
-	}
-	return ", and none of them surely has room for one more chat"
-}
-
 // overrun is whether an account surely has far more chats than it can pay for, in words, or "". One that somebody has put first
 // takes four times as many as a rule. comes is the chat that has just got there.
 func (w *World) overrun(a *Account, at time.Time, comes string, wished bool) string {
