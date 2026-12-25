@@ -77,9 +77,6 @@ type contractBox struct {
 	srv    *httptest.Server
 	// provider is the box's accounts' provider; empty is Claude.
 	provider accounts.Provider
-	// withholdUnstarted: a box from before PATCHES §86, which publishes no
-	// weekly_unstarted.
-	withholdUnstarted bool
 }
 
 func (b *contractBox) accountProvider() accounts.Provider {
@@ -108,7 +105,7 @@ func (b *contractBox) scheduler() selectacct.Scheduler {
 		scores = append(scores, score)
 		live[selectacct.ScoreKey(score.Provider, score.AccountID)] = a.Live
 	}
-	return selectacct.NewScheduler(scores).WithLiveSessionCounts(live)
+	return selectacct.NewScheduler(scores).WithBudgets(budgetsOf(scores, time.Now())).WithLiveSessionCounts(live)
 }
 
 func (b *contractBox) known(id string) bool {
@@ -136,21 +133,14 @@ func (b *contractBox) usageBody() []byte {
 			normalized["short_window_seconds"] = s.ShortWindowSeconds
 			normalized["seconds_to_short_reset"] = s.ShortResetAfterSeconds
 		}
-		normalized["new_session"] = scheduler.NewSessionVerdict(b.accountProvider(), s.AccountID, now)
-		if s.WeeklyUnstarted && !b.withholdUnstarted {
+		if s.WeeklyUnstarted {
 			normalized["weekly_unstarted"] = true
 		}
-		// As the owner publishes them: the Fable meter at the top level when
-		// it is used (PATCHES §65), a choice inside normalized (§95.2).
-		if s.FableSpent > 0 {
-			normalized["fable_week_spent"] = s.FableSpent
-		}
-		if s.ResetChoice.Known() {
-			normalized["reset_choice"] = s.ResetChoice
-		}
+		normalized["new_session"] = scheduler.NewSessionVerdict(b.accountProvider(), s.AccountID, now)
 		rows = append(rows, map[string]any{
 			"id": s.AccountID, "provider": string(b.accountProvider()), "auth_mode": "oauth",
 			"auth_checked": true, "auth_valid": true, "normalized": normalized,
+			"windows": windowsOf(s, now), "usage_fetched_at": now,
 		})
 	}
 	body, _ := json.Marshal(rows)
@@ -292,7 +282,7 @@ func newCrossPoolLaptop(t *testing.T, local []selectacct.Score, peer *RemotePool
 	// is COLD, not possibly-warm; tests that want a warm one mark it.
 	active.startedAt = time.Now().Add(-3 * time.Hour)
 	logs := &syncBuffer{}
-	return &crossPoolLaptop{
+	laptop := &crossPoolLaptop{
 		server: Server{
 			ClaudeUpstream: mustURL(t, upstream.URL),
 			Accounts:       list,
@@ -312,6 +302,8 @@ func newCrossPoolLaptop(t *testing.T, local []selectacct.Score, peer *RemotePool
 		upstream: up,
 		logs:     logs,
 	}
+	readAs(t, &laptop.server, scores)
+	return laptop
 }
 
 // turn posts one Claude turn and returns the status and who served it.
@@ -400,8 +392,8 @@ func incidentBox(t *testing.T, chip5Live int) *contractBox {
 	if chip5Live >= 1 && (chip5Verdict.Eligible || !chip5Verdict.AtCap) {
 		t.Fatalf("calibration: chip-5 with %d live must be at its taper cap: %+v", chip5Live, chip5Verdict)
 	}
-	if chip5Live == 0 && (!chip5Verdict.Eligible || !chip5Verdict.Burndown) {
-		t.Fatalf("calibration: idle chip-5 must be burndown-eligible: %+v", chip5Verdict)
+	if chip5Live == 0 && !chip5Verdict.Eligible {
+		t.Fatalf("calibration: idle chip-5 must be eligible: %+v", chip5Verdict)
 	}
 	return box
 }
@@ -415,7 +407,7 @@ func incidentLocal() []selectacct.Score {
 }
 
 // P1/P3: the laptop sent ~23 sessions to the box because chip-5 re-derived as
-// burndown-eligible from its published numbers, with none of the box's live
+// open from its published numbers, with none of the box's live
 // sessions in them; the box then spread them onto accounts whose 5h windows
 // were spent. Read from the box's own verdicts, nothing on the box is eligible
 // and every new session stays on the roomy local pool.
@@ -486,7 +478,7 @@ func TestCrossPoolLocalPreferenceIsTwoXOnPace(t *testing.T) {
 }
 
 // P3: only ELIGIBLE box accounts compete, by the box's own verdict. The box's
-// best-looking account is at its taper cap on sessions only the box can count;
+// best-looking account has its number of sessions, which only the box can count;
 // the laptop targets the next one instead of the one it would re-derive.
 func TestCrossPoolOnlyEligiblePeerAccountsCompete(t *testing.T) {
 	capped := crossPoolClaudeScore("best", 0.2, 20*time.Hour)
@@ -495,10 +487,8 @@ func TestCrossPoolOnlyEligiblePeerAccountsCompete(t *testing.T) {
 	floor.Headroom, floor.ShortHeadroom = 0.03, 0.03
 	second := crossPoolClaudeScore("second", 1, 30*time.Hour)
 	second.ShortHeadroom = 1
-	// Fill it to ITS OWN allowance: the taper step sizes that allowance
-	// (PATCHES §41), so a literal count silently stops meaning "at cap" the
-	// moment the step is retuned -- as 1 did here.
-	allowed := selectacct.NewScheduler([]selectacct.Score{capped}).
+	// Filled to its own allowance, whatever the model makes of it.
+	allowed := selectacct.NewScheduler([]selectacct.Score{capped}).WithBudgets(budgetsOf([]selectacct.Score{capped}, time.Now())).
 		NewSessionVerdict(accounts.ProviderClaude, "best", time.Now()).AllowedSessions
 	box := newContractBox(t, boxAccount{Score: capped, Live: allowed}, boxAccount{Score: floor}, boxAccount{Score: second})
 	laptop := newCrossPoolLaptop(t, []selectacct.Score{crossPoolClaudeScore("loc", 0.3, 150*time.Hour)}, box.pool)
@@ -509,93 +499,17 @@ func TestCrossPoolOnlyEligiblePeerAccountsCompete(t *testing.T) {
 	}
 }
 
-// Owner follow-up F2: LOCAL candidates are ranked on exactly the score local
-// selection ranks them on -- live debits for requests already routed, and the
-// owner's per-account weekly reserve -- not on the raw measured headroom. Before
-// the one ranking, the local half of the comparison was built from the
-// undebited base score with no Reserve, so an account the local scheduler
-// would not start a session on (or ranks below the peer) still beat the peer
-// on its raw numbers. In every case here the raw numbers alone make local win
-// (calibrated), and the scheduler's own view makes the peer account win.
-func TestCrossPoolRanksLocalOnItsDebitedReserveAwareScore(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		local func() selectacct.Score
-		// reserve is the owner's weekly holdout for loc; debits are requests
-		// already routed to loc since the last usage refresh.
-		reserve float64
-		debits  int
-		// usable is what the local scheduler's own verdict must say about loc,
-		// so each case exercises the clause it names.
-		usable bool
-	}{
-		{
-			// Weekly headroom (after the Fable reservation) inside the reserve:
-			// the soft new-session gate, not the holdout (WeeklyRemaining is
-			// well above it), so nothing evicts and selection still returns loc.
-			name: "reserve makes local ineligible for a new session",
-			local: func() selectacct.Score {
-				s := crossPoolClaudeScore("loc", 0.9, 100*time.Hour)
-				s.WeeklyHeadroom = 0.4
-				return s
-			},
-			reserve: 0.5,
-		},
-		{
-			// Six routed requests take the 5h window from 0.15 to 0.03, under
-			// MinShortHeadroomFloor.
-			name: "live debits put local under the short floor",
-			local: func() selectacct.Score {
-				s := crossPoolClaudeScore("loc", 0.9, 100*time.Hour)
-				s.ShortHeadroom, s.ShortWindowSeconds, s.ShortResetAfterSeconds = 0.15, 5*60*60, 30*60
-				return s
-			},
-			debits: 6,
-		},
-		{
-			// Still eligible, but the debits take weekly pace from 0.3 to 0.18
-			// per 100h: 0.36 with the 2x, under the peer's 0.5.
-			name: "live debits rank local below the peer",
-			local: func() selectacct.Score {
-				return crossPoolClaudeScore("loc", 0.3, 100*time.Hour)
-			},
-			debits: 6,
-			usable: true,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			peer := crossPoolClaudeScore("p1", 0.5, 100*time.Hour)
-			peer.ShortHeadroom = 1
-			box := newContractBox(t, boxAccount{Score: peer})
-			local := tc.local()
-			laptop := newCrossPoolLaptop(t, []selectacct.Score{local}, box.pool)
-			if tc.reserve > 0 {
-				laptop.server.AccountReserves = map[string]float64{"loc": tc.reserve}
-			}
-			for i := 0; i < tc.debits; i++ {
-				laptop.server.SchedulerRef.NoteRouted(accounts.ProviderClaude, "loc")
-			}
-			// Calibration: on the RAW score local wins (what the pre-§31
-			// comparison saw), and the scheduler's own view is as the case says.
-			raw := local
-			raw.Provider = ""
-			rawPeer := peer
-			rawPeer.AccountID, rawPeer.Provider, rawPeer.Remote = "peer", "", true
-			if winner, err := selectacct.NewScheduler([]selectacct.Score{raw, rawPeer}).Pick([]accounts.Account{
-				{ID: "loc", AuthMode: accounts.AuthModeOAuth}, {ID: "peer", AuthMode: accounts.AuthModeOAuth},
-			}); err != nil || winner.ID != "loc" {
-				t.Fatalf("calibration: on raw numbers local must win, got %q (%v)", winner.ID, err)
-			}
-			if got := laptop.server.selectionScheduler("", "").UsableForNewSession(accounts.ProviderClaude, "loc"); got != tc.usable {
-				t.Fatalf("calibration: local scheduler says loc usable=%v, want %v", got, tc.usable)
-			}
-
-			status, servedBy := laptop.turn(t, "s1")
-			turns := box.seen()
-			if status != http.StatusOK || servedBy != "p1" || len(turns) != 1 || turns[0].Target != "p1" {
-				t.Fatalf("status %d served by %q, box turns %+v; want p1, targeted: local must not win on its raw headroom", status, servedBy, turns)
-			}
-		})
+// Owner follow-up F2: the laptop's own account is ranked on what the laptop would
+// start a session on, less what its owner keeps of the week (AccountReserves), and
+// not on what the meter says is left. Without the reserve loc comes before p1.
+func TestCrossPoolRanksLocalLessWhatItsOwnerKeeps(t *testing.T) {
+	for reserve, want := range map[float64]string{0: "loc", 0.6: "p1"} {
+		box := newContractBox(t, boxAccount{Score: crossPoolClaudeScore("p1", 0.5, 100*time.Hour)})
+		laptop := newCrossPoolLaptop(t, []selectacct.Score{crossPoolClaudeScore("loc", 0.5, 100*time.Hour)}, box.pool)
+		laptop.server.AccountReserves = map[string]float64{"loc": reserve}
+		if status, servedBy := laptop.turn(t, "s1"); status != http.StatusOK || servedBy != want {
+			t.Errorf("with %v of loc's week kept: status %d served by %q, want %s", reserve, status, servedBy, want)
+		}
 	}
 }
 
@@ -694,7 +608,7 @@ func TestHeldTurnTargetsTheHoldAccount(t *testing.T) {
 // and this request); the laptop recomputes and targets the next account with
 // the same bytes, and the client sees one answer.
 func TestTargetRefusalRecomputesToTheNextAccount(t *testing.T) {
-	first := crossPoolClaudeScore("acct-a", 1, 30*time.Hour)
+	first := crossPoolClaudeScore("acct-a", 1, 26*time.Hour)
 	first.ShortHeadroom = 1
 	second := crossPoolClaudeScore("acct-b", 0.8, 30*time.Hour)
 	second.ShortHeadroom = 1
@@ -886,7 +800,7 @@ func TestTransientPeerBlipKeepsTheHoldAndServesOneTurnLocally(t *testing.T) {
 // A peer that serves a target on another account. The turn is served (it
 // already was); the session is not held on an account nobody ranked.
 func TestPeerSubstitutedTargetIsKeptButNotHeld(t *testing.T) {
-	a := crossPoolClaudeScore("acct-a", 1, 30*time.Hour)
+	a := crossPoolClaudeScore("acct-a", 1, 26*time.Hour)
 	a.ShortHeadroom = 1
 	other := crossPoolClaudeScore("other", 0.5, 30*time.Hour)
 	box := newContractBox(t, boxAccount{Score: a}, boxAccount{Score: other})
@@ -1068,7 +982,7 @@ func TestDelegatedSessionIdlePastTheTimerIsReranked(t *testing.T) {
 	key := session.ScopedSessionKey("claude", heldSession)
 	box.pool.delegations.set(key, time.Now().Add(-(warmSessionIdleTTL + 10*time.Minute)), remotePoolDelegationTTLFor("claude"), "chip-1", box.pool.name())
 	box.pins[heldSession] = "chip-1"
-	if _, err := laptop.store.Put("claude", heldSession, "fourteen", ""); err != nil {
+	if _, err := laptop.store.Put("claude", heldSession, "fifteen", ""); err != nil {
 		t.Fatal(err)
 	}
 	markIdle(laptop.active, heldSession, 2*time.Hour)
@@ -1076,7 +990,7 @@ func TestDelegatedSessionIdlePastTheTimerIsReranked(t *testing.T) {
 		t.Fatal("calibration: the hold must have lapsed")
 	}
 	status, servedBy := laptop.turn(t, heldSession)
-	if status != http.StatusOK || servedBy != "fifteen" {
+	if status != http.StatusOK || servedBy != "fourteen" {
 		t.Fatalf("status %d served by %q; want the lapsed session re-ranked onto the better local account", status, servedBy)
 	}
 	if turns := box.seen(); len(turns) != 0 {

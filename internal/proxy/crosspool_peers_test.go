@@ -166,7 +166,7 @@ func peerScore(id string, weekly float64, roll time.Duration) boxAccount {
 // P7: one ranking over local and EVERY peer; a refusal on one peer excludes
 // only that account and recomputes over the rest.
 func TestTwoPeersOneRefusesRecomputesOverLocalAndTheOther(t *testing.T) {
-	a := newContractBox(t, peerScore("a1", 1, 30*time.Hour))
+	a := newContractBox(t, peerScore("a1", 1, 26*time.Hour))
 	a.refuse["a1"] = "at_cap"
 	b := newContractBox(t, peerScore("b1", 0.8, 30*time.Hour))
 	laptop := twoPeerLaptop(t, []selectacct.Score{crossPoolClaudeScore("loc", 0.2, 150*time.Hour)}, a, b)
@@ -190,7 +190,7 @@ func TestTwoPeersOneRefusesRecomputesOverLocalAndTheOther(t *testing.T) {
 // An unreachable peer is excluded for the turn (it counts toward the bound,
 // Deviation X5) and the ranking falls to the next peer; its breaker is its own.
 func TestTwoPeersOneUnreachableRecomputesOverTheRest(t *testing.T) {
-	a := newContractBox(t, peerScore("a1", 1, 30*time.Hour))
+	a := newContractBox(t, peerScore("a1", 1, 26*time.Hour))
 	b := newContractBox(t, peerScore("b1", 0.8, 30*time.Hour))
 	laptop := twoPeerLaptop(t, []selectacct.Score{crossPoolClaudeScore("loc", 0.2, 150*time.Hour)}, a, b)
 	a.pool.AdminGet(context.Background(), remotePoolUsagePath) // A was measured, then went away
@@ -219,7 +219,7 @@ func TestTwoPeersOneUnreachableRecomputesOverTheRest(t *testing.T) {
 // decision against the others (D0: fetches off the hot path).
 func TestSlowPeerDoesNotDelayDecisionsAgainstTheOthers(t *testing.T) {
 	a := newContractBox(t, peerScore("a1", 0.6, 30*time.Hour))
-	b := newContractBox(t, peerScore("b1", 1, 30*time.Hour))
+	b := newContractBox(t, peerScore("b1", 1, 26*time.Hour))
 	laptop := twoPeerLaptop(t, []selectacct.Score{crossPoolClaudeScore("loc", 0.2, 150*time.Hour)}, a, b)
 	if _, servedBy := laptop.turn(t, "warmup"); servedBy != "b1" {
 		t.Fatalf("calibration: served by %q, want b1", servedBy)
@@ -243,7 +243,7 @@ func TestSlowPeerDoesNotDelayDecisionsAgainstTheOthers(t *testing.T) {
 
 // A session is held in one place: a claim on one peer clears it on the others.
 func TestAPeerHoldHasOneOwner(t *testing.T) {
-	a := newContractBox(t, peerScore("a1", 1, 30*time.Hour))
+	a := newContractBox(t, peerScore("a1", 1, 26*time.Hour))
 	b := newContractBox(t, peerScore("b1", 1, 30*time.Hour))
 	server := Server{RemotePeers: []*RemotePool{a.pool.WithName("boxa"), b.pool.WithName("boxb")}}
 	key := session.ScopedSessionKey("claude", "s1")

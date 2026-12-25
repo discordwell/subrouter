@@ -1,6 +1,6 @@
 Anthropic refuses the readings of the first box for the second five minutes: false
-before: new chats go to map[holds-0:20]. The reset is known in 20 of 20 looks and its account chosen in 20
-meanwhile: new chats go to map[holds-0:20]. The reset is known in 20 of 20 looks and its account chosen in 20
+before: new chats go to map[holds-0:20]. The reset is known in 20 of 20 looks
+meanwhile: new chats go to map[holds-0:20]. The reset is known in 20 of 20 looks
 Local (this machine)
 
 Claude · Max 20x ($200) · % left                     
@@ -18,10 +18,10 @@ Account  Week  Fable    5h  Rolls  Status
 other-0   50%   100%  100%  3d18h  active
 
 Total: 4 Claude profiles (4 accounts)
-after: new chats go to map[holds-0:20]. The reset is known in 20 of 20 looks and its account chosen in 20
+after: new chats go to map[holds-0:20]. The reset is known in 20 of 20 looks
 Anthropic refuses the readings of the first box for the second five minutes: true
-before: new chats go to map[holds-1:20]. The reset is known in 20 of 20 looks and its account chosen in 20
-meanwhile: new chats go to map[holds-1:20]. The reset is known in 20 of 20 looks and its account chosen in 19
+before: new chats go to map[holds-1:20]. The reset is known in 20 of 20 looks
+meanwhile: new chats go to map[holds-1:20]. The reset is known in 20 of 20 looks
 Local (this machine)
 
 Claude · Max 20x ($200) · % left                     
@@ -41,5 +41,5 @@ Account  Week  Fable    5h  Rolls  Status
 other-1   50%   100%  100%  3d18h  active
 
 Total: 4 Claude profiles (4 accounts)
-after: new chats go to map[holds-1:20]. The reset is known in 20 of 20 looks and its account chosen in 20
+after: new chats go to map[holds-1:20]. The reset is known in 20 of 20 looks
 read usage: early-0 early-1 holds-0 holds-1 late-0 late-1 other-0 other-1

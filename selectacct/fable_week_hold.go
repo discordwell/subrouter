@@ -1,114 +1,93 @@
 package selectacct
 
-import (
-	"time"
+import "time"
 
-	"github.com/discordwell/subrouter/account"
-)
-
-// The Fable week hold (PATCHES §118). A Fable turn spends an account's Fable
-// meter and its week; an Opus or Sonnet turn spends the week alone. An Opus
-// session placed on an account with Fable left spends the week that Fable
-// needs, and that Fable is lost at the weekly roll. So an account holds back
-// the share of its week its unspent Fable meter still needs (FableWeekHold),
-// and an Opus or Sonnet turn has room only above that line.
+// What kept Opus and Fable apart until 2026-12-22 (PATCHES §65, §103, §104,
+// §118). Nothing asks this file since: the budget model places every chat, and it
+// looks at the week alone for an Opus turn. The owner is asked whether Fable will
+// be used a lot again. Until he answers, his rulings and the rules made of them
+// stand here and in internal/proxy/fable_week_hold.go, and nowhere else.
+//
+// 2026-10-15 owner, on holding back week for Fable by a fixed share (§57, off
+// since then, and gone): "Fable allocation isn't important anymore! Eventually
+// anthropic will release a new fable and the fable weekly limit will matter again
+// but for now it's all about the opus".
+//
+// 2026-11-12 and 2026-11-24 owner: route Opus and other non-Fable sessions onto
+// accounts that are out of Fable but still have week left, so Fable headroom
+// elsewhere is kept for Fable sessions.
 //
 // 2026-11-29 owner, asked "Hold back week for Fable? Opus would stay off the
 // share of an account's week that its unspent Fable needs, whenever another
 // account can take the turn": "1) yes".
 //
-// The line is a ranking demotion within the accounts that can take the turn,
-// never a refusal: an account at or under it ranks below every routable
-// account that is not, and above every account that cannot take a new
-// session. When every account that can take the turn is held, a held one
-// takes it.
+// How it would stand inside the budget model, as budget that an Opus turn does
+// not see:
+//
+//   - budget.Account knows the Fable meter, its size and what is left of it, so
+//     nothing new has to be read or published, and a box's row says it too.
+//   - Room(model) takes off, for a model that the Fable meter does not count, what
+//     that meter still has: week.Left - Kept - fable.Left. Most and Loss go by the
+//     same number, so an account at its Fable share is spent for Opus and open for
+//     Fable. That is §118.
+//   - "Whenever another account can take the turn": what is taken off must not refuse
+//     a turn. So it is a Standing of its own, after Crowded and before Billed.
+//   - An account without Fable takes nothing off. Its Room is larger and its budget
+//     is lost no later, which is most of §65, §103 and §104. The rest is a tie: of
+//     two that lose budget in the same hour, the one with less Fable left first.
+//   - Nothing is taken off in the last day before the refill, nor with a reset
+//     behind the week that is used next (ResetNext): both give the Fable back.
+//   - A chat that runs stays where it is (the owner, 2026-12-23), so the leaving in
+//     internal/proxy/fable_week_hold.go would not come back.
 
-// fableHeld reports whether the account is at or under its Fable line at now:
-// its MEASURED week left is at most the owner's reserve plus FableWeekHold.
-// Measured, not WeeklyHeadroom: the live debit is a 5h-window unit (each
-// routed request takes LiveDebitPerRequest, 2% of the week, off it), so a
-// debited line would hold a busy account after a few requests and free it at
-// the next reading. Zero WeeklyRemaining is unmeasured and holds nothing.
-//
-// The line is lifted where the router spends the week on purpose: in the 24h
-// before the roll (inEndgameWindow), where whatever is left is lost; in a
-// week-reset holder's early burndown (inResetBurndown), whose claim refills
-// the week and the Fable meter alike; and on an account chosen to run its
-// week to its limit for its next saved reset (§95.2). An early burndown on
-// the account's pace (§110) does not lift it: that projection measures a burn
-// the hold itself lowers, so it would lift and restore the line as Opus
-// sessions came and went, and the 24h roll window lifts it in time for the
-// drain.
-//
-// A peer's account is its owner's answer, read from its verdict.
-func (s Score) fableHeld(now time.Time) bool {
+const (
+	// claudeFableSliceOfWeekly is the share of the week a full Fable meter costs.
+	// Measured: a Fable claim took a week from 100% to 42% used and the meter from
+	// 116% to 0 (§64), and on 2026-11-30 the week rose 0.48 to 0.57 of what the
+	// Fable meter rose on accounts that served almost only Fable.
+	claudeFableSliceOfWeekly = 0.5
+	// FableSpentPreferenceRatio is how much sooner an Opus turn took an account
+	// whose Fable is spent (§65).
+	FableSpentPreferenceRatio = 2.0
+)
+
+// FableSpentFactor is 1 for an account whose Fable is untouched or not known, and
+// rises to FableSpentPreferenceRatio as it is spent.
+func (s Score) FableSpentFactor() float64 {
+	return 1 + (FableSpentPreferenceRatio-1)*s.FableSpent
+}
+
+// FableHeld reports whether the account has no more of its measured week than its
+// owner keeps and its unspent Fable needs. A week that nobody measured holds
+// nothing, nor does one in its last day, or one with a reset behind it that is
+// used next. A peer's account is its holder's answer.
+func (s Score) FableHeld(now time.Time) bool {
 	if verdict, ok := s.peerVerdict(); ok {
 		return verdict.FableHeld
 	}
-	if !FableWeekHoldOn() || s.FableWeekHold <= 0 || s.WeeklyRemaining <= 0 {
-		return false
-	}
-	if s.inEndgameWindow(now) || s.inResetBurndown(now) || (s.loading && s.ResetChoice.Meter == ResetChoiceWeek) {
+	rolls := s.WeeklyResetAt.Sub(now)
+	if s.FableWeekHold <= 0 || s.WeeklyRemaining <= 0 || rolls > 0 && rolls <= claudeFinalDay || s.Budget != nil && s.Budget.ResetNext {
 		return false
 	}
 	return s.WeeklyRemaining <= s.Reserve+s.FableWeekHold
 }
 
-// FableHeld is fableHeld, exported so a reporter marks exactly the accounts
-// routing holds for Fable instead of re-deriving the line.
-func (s Score) FableHeld(now time.Time) bool {
-	return s.fableHeld(now)
-}
-
-// heldForFable is fableHeld where it binds: on a scheduler that ranks an Opus
-// or Sonnet turn with the switch on.
-func (s Score) heldForFable(now time.Time) bool {
-	return s.fableHoldBinds && s.fableHeld(now)
-}
-
-// HoldsForFable reports whether this scheduler ranks a turn the Fable line
-// binds: an Opus or Sonnet turn (nonFableClaudeTurn; Haiku, Fable and every
-// unscoped view are left alone) with §118's switch on. A scheduler that ranks
-// on budget holds nothing back (PATCHES §146).
-func (s Scheduler) HoldsForFable() bool {
-	return s.nonFableClaudeTurn && !s.fableHoldIgnored && !s.onBudget && FableWeekHoldOn()
-}
-
-// FableHeld reports whether the account is held for Fable for the turn this
-// scheduler ranks (PATCHES §118): an Opus or Sonnet turn, and the account at
-// or under its Fable line. Selection releases a warm session from such an
-// account, and moves it only to an account that can take the turn and is not
-// held.
-func (s Scheduler) FableHeld(provider account.Provider, accountID string) bool {
-	return s.score(provider, accountID).heldForFable(s.clock())
-}
-
-// FableHoldKeptOff reports the account the ranking would have chosen if no
-// account were held for Fable, when the hold kept the turn off it: ranked
-// without the hold it leads, and ranked with it another account does. ok is
-// false when the hold changed nothing, and on every scheduler it does not
-// bind on.
-func (s Scheduler) FableHoldKeptOff(candidates []account.Account) (keptOff account.Account, ok bool) {
-	if !s.HoldsForFable() {
-		return account.Account{}, false
+// claudeFableWeekHold is Score.FableWeekHold: (1 - used) x claudeFableSliceOfWeekly,
+// read off the window that claudeFableMeterSpent reads. Only a meter that was read
+// holds anything. The placeholder that the proxy adds when nothing gave a Fable
+// figure has no reset time, and a real reading always has one.
+func claudeFableWeekHold(windows []LimitWindow, now time.Time) float64 {
+	read, used := false, 0.0
+	for _, window := range windows {
+		if limitWindowModelKey(window) != claudeFablePoolKey || !isWeeklyWindow(window) || !liveWindow(window, now) ||
+			copiesAccountWindow(window, windows) || (window.ResetAfterSeconds <= 0 && window.ResetAt.IsZero()) {
+			continue
+		}
+		read = true
+		used = max(used, clampPercent(window.UsedPercent)/100)
 	}
-	now := s.clock()
-	without := s
-	without.fableHoldIgnored = true
-	rankedWithout, err := without.rankAt(candidates, true, now)
-	if err != nil {
-		return account.Account{}, false
+	if !read {
+		return 0
 	}
-	rankedWith, err := s.rankAt(candidates, true, now)
-	if err != nil || accountKey(rankedWith[0]) == accountKey(rankedWithout[0]) {
-		return account.Account{}, false
-	}
-	return rankedWithout[0], true
+	return (1 - used) * claudeFableSliceOfWeekly
 }
-
-func accountKey(acct account.Account) string {
-	return ScoreKey(acct.Provider, acct.ID)
-}
-
-// reasonFableHeld is the comparator's reason when the hold separated a pair.
-const reasonFableHeld = "the other is held for Fable: an Opus or Sonnet turn there spends the week its unspent Fable meter needs"

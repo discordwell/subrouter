@@ -22,7 +22,6 @@ func budgetPool(r *rand.Rand, now time.Time, n int) (Scheduler, []account.Accoun
 	hours := func(h float64) time.Time { return now.Add(time.Duration(h * float64(time.Hour))) }
 	budgets, live := map[string]*budget.Account{}, map[string]int{}
 	closed, pins, reserves := map[string]bool{}, map[string]bool{}, map[string]float64{}
-	paces := map[string]Pace{}
 	var scores []Score
 	var accts []account.Account
 	for i := range n {
@@ -56,7 +55,7 @@ func budgetPool(r *rand.Rand, now time.Time, n int) (Scheduler, []account.Accoun
 		mode := account.AuthModeOAuth
 		switch r.Intn(12) {
 		case 0, 1, 2:
-			own := NewScheduler([]Score{score}).WithBudgets(map[string]*budget.Account{key: holds}).RankOnBudget(true).WithLiveSessionCounts(live)
+			own := NewScheduler([]Score{score}).WithBudgets(map[string]*budget.Account{key: holds}).WithLiveSessionCounts(live)
 			verdict := own.NewSessionVerdict(account.ProviderClaude, id, now)
 			score.Remote, score.Budget, score.PeerVerdict, score.LiveSessions = true, holds, &verdict, live[key]
 		case 3:
@@ -66,8 +65,6 @@ func budgetPool(r *rand.Rand, now time.Time, n int) (Scheduler, []account.Accoun
 		case 5:
 			reserves[key] = 0.05
 		case 6:
-			paces[key] = Pace{Backpressure: now.Add(-time.Minute)}
-		case 7:
 			mode = account.AuthModeAPIKey
 		}
 		if holds != nil {
@@ -76,8 +73,8 @@ func budgetPool(r *rand.Rand, now time.Time, n int) (Scheduler, []account.Accoun
 		scores = append(scores, score)
 		accts = append(accts, account.Account{ID: id, Provider: account.ProviderClaude, AuthMode: mode})
 	}
-	return NewScheduler(scores).WithClock(func() time.Time { return now }).WithBudgets(budgets).RankOnBudget(true).
-		WithLiveSessionCounts(live).WithClosedAccounts(closed).WithPinOnlyAccounts(pins).WithReserves(reserves).withPaces(paces), accts
+	return NewScheduler(scores).WithClock(func() time.Time { return now }).WithBudgets(budgets).
+		WithLiveSessionCounts(live).WithClosedAccounts(closed).WithPinOnlyAccounts(pins).WithReserves(reserves), accts
 }
 
 func TestRankingOnBudgetIsAStrictWeakOrdering(t *testing.T) {
@@ -86,7 +83,7 @@ func TestRankingOnBudgetIsAStrictWeakOrdering(t *testing.T) {
 	for round := range 400 {
 		s, accts := budgetPool(r, now, 9)
 		s = s.ForModel([]string{"", "claude-opus", "claude-fable"}[round%3])
-		less := func(a, b account.Account) bool { first, _ := s.compare(a, b, now, true); return first }
+		less := func(a, b account.Account) bool { first, _ := s.compare(a, b, now); return first }
 		for _, a := range accts {
 			if less(a, a) {
 				t.Fatalf("round %d: %s sorts before itself", round, a.ID)
@@ -172,8 +169,8 @@ func TestEveryGateHoldsAgainstTheAccountThatLosesFirst(t *testing.T) {
 			capped.Cap = 9
 			return s.WithBudgets(map[string]*budget.Account{first: capped, other: holds(0.6, 150)}).WithLiveSessionCounts(map[string]int{first: 9})
 		}},
-		{"a minute after a burst 429, with more than four sessions", VerdictEligible, nil, func(s Scheduler) Scheduler {
-			return s.withPaces(map[string]Pace{first: {Backpressure: now.Add(-time.Minute)}}).WithLiveSessionCounts(map[string]int{first: 9})
+		{"more sessions than the four that a burst 429 once held an account to", VerdictEligible, nil, func(s Scheduler) Scheduler {
+			return s.WithLiveSessionCounts(map[string]int{first: 9})
 		}},
 	} {
 		score := func(id string) Score {
@@ -183,7 +180,7 @@ func TestEveryGateHoldsAgainstTheAccountThatLosesFirst(t *testing.T) {
 		if c.score != nil {
 			c.score(&one)
 		}
-		s := NewScheduler([]Score{one, score("other")}).WithBudgets(map[string]*budget.Account{first: holds(0.6, 100), other: holds(0.6, 150)}).RankOnBudget(true)
+		s := NewScheduler([]Score{one, score("other")}).WithBudgets(map[string]*budget.Account{first: holds(0.6, 100), other: holds(0.6, 150)})
 		if c.attach != nil {
 			s = c.attach(s)
 		}
@@ -202,7 +199,7 @@ func TestTheLiveDebitClosesNothingOnBudget(t *testing.T) {
 	key := ScoreKey(account.ProviderClaude, "a")
 	score := Score{AccountID: "a", Provider: account.ProviderClaude, Headroom: 0.5, ShortHeadroom: 0.9, ShortWindowSeconds: 18000, ShortResetAfterSeconds: 3600,
 		WeeklyHeadroom: 0.5, WeeklyRemaining: 0.5, WeeklyResetAt: now.Add(100 * time.Hour), Fresh: true}
-	s := NewScheduler([]Score{score}).WithLiveDebits(map[string]int{key: 60}).RankOnBudget(true).WithBudgets(map[string]*budget.Account{
+	s := NewScheduler([]Score{score}).WithLiveDebits(map[string]int{key: 60}).WithBudgets(map[string]*budget.Account{
 		key: {Meters: []budget.Meter{{Size: 1, Left: 0.5, Window: budgetWeek, Refills: now.Add(100 * time.Hour)}}}})
 	if v := s.NewSessionVerdict(account.ProviderClaude, "a", now); !v.Eligible || v.AllowedSessions != 16 || v.RefugeeCap.Slots != 16 {
 		t.Errorf("after 60 turns the verdict is %+v", v)
@@ -228,7 +225,7 @@ func TestAChatStaysForAResetUntilItIsRefused(t *testing.T) {
 		if c.refused {
 			score.ShortHeadroom = 0
 		}
-		s := NewScheduler([]Score{score}).WithBudgets(map[string]*budget.Account{ScoreKey(account.ProviderClaude, "a"): holds}).RankOnBudget(true)
+		s := NewScheduler([]Score{score}).WithBudgets(map[string]*budget.Account{ScoreKey(account.ProviderClaude, "a"): holds})
 		if got := s.Evicted(account.ProviderClaude, "a"); got != c.leaves {
 			t.Errorf("%s: its chats leave %v, want %v", c.name, got, c.leaves)
 		}

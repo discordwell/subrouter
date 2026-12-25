@@ -10,7 +10,6 @@ import (
 // sent there, does not stand until the laptop gives the box up and holds it for minutes: it is served elsewhere, and the
 // chat goes on where it was.
 func TestATurnThatWaitsLongAtABoxsGateIsServedElsewhere(t *testing.T) {
-	rankOnBudget(t)
 	was := forwardedGateWait
 	forwardedGateWait = 200 * time.Millisecond
 	t.Cleanup(func() { forwardedGateWait = was })

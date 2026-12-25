@@ -588,13 +588,6 @@ type autoResets struct {
 	// (§93.2, auto_reset_claim.go).
 	running map[string]*autoResetClaim
 	latches map[string]autoResetLatch
-	// choices is the accounts chosen to load at the last pass, by ScoreKey,
-	// replaced whole at each pass (PATCHES §95.1, reset_choice.go); codexHold
-	// is the Codex account loaded one at a time, and since when; resetGaps is
-	// each choice keeping its place through a gap in the pool's need (§96).
-	choices   map[string]resetChosen
-	codexHold resetCodexHold
-	resetGaps map[string]resetGap
 }
 
 type autoResetCreditList struct {
@@ -840,8 +833,8 @@ func (s Server) autoResetDecideAtTheWall(ctx context.Context, wall autoResetWall
 
 // RunAutoReset runs a background pass every interval (autoResetPass): each
 // new usage reading of this daemon's own accounts is looked at for the
-// reading moment, and the accounts to load are chosen (§95.1). It reads the
-// rows the usage reads already published, so it adds no usage fetch.
+// reading moment. It reads the rows the usage reads already published, so it
+// adds no usage fetch.
 func (s Server) RunAutoReset(ctx context.Context, every time.Duration) {
 	if s.AccountRef == nil || every <= 0 {
 		return
@@ -855,6 +848,55 @@ func (s Server) RunAutoReset(ctx context.Context, every time.Duration) {
 			return
 		case <-ticker.C:
 		}
+	}
+}
+
+// resetPeerRefreshAge is how old a peer's last usage body may be before the
+// background pass reads it again (part I): the pool that §94's decision reads
+// must not be one daemon's accounts alone.
+const resetPeerRefreshAge = 5 * time.Minute
+
+// autoResetPass is one background pass of automatic resets: it reads again
+// each peer whose body is stale, then looks at each new reading for the
+// reading moment (§93.1), then for a reset about to expire (§142), and last
+// notes what the pool needs. With the mode off it does nothing.
+func (s Server) autoResetPass(ctx context.Context) {
+	if mode, _ := AutoReset(); mode == AutoResetOff || s.AccountRef == nil || s.CredentialBroker != nil || ctx.Err() != nil {
+		return
+	}
+	s.refreshStaleResetPeers()
+	s.autoResetReadings(ctx)
+	s.autoResetExpiring(ctx)
+	s.noteResetNeeds()
+}
+
+// refreshStaleResetPeers reads again each peer whose last usage body is older
+// than resetPeerRefreshAge, or that has none, through the read every routing
+// decision and the board share (one fetch in flight per peer, a failed one
+// not retried inside remotePoolAdminTTL). Only the background pass calls it:
+// never a turn at the wall, and never the usage-status handler, so two peers
+// cannot set off each other's reads.
+func (s Server) refreshStaleResetPeers() {
+	deadline := time.Now().Add(peerViewReadWait)
+	var wg sync.WaitGroup
+	for _, p := range s.peers() {
+		if usage := p.cachedUsage(); len(usage.Body) > 0 && time.Since(usage.At) < resetPeerRefreshAge {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p.usageForDecision(deadline)
+		}()
+	}
+	wg.Wait()
+}
+
+// noteResetNeeds reads the pool, so that its need of its saved resets is remembered
+// from one pass to the next (resetNeeds) whether or not anybody asks for a page.
+func (s Server) noteResetNeeds() {
+	if rows, ok := s.AccountRef.UsageStatusSnapshot(); ok {
+		s.resetPoolOf(s.AccountRef.withUsageBurn(s.withHeldResets(rows)), s.AccountRef.sharedAutoResets().clock())
 	}
 }
 
@@ -1259,3 +1301,5 @@ func autoResetNextCredit(credit accounts.RateLimitResetCredit) autoResetNext {
 // codexRateLimitsResetType is the reset_type of the Codex credits the code
 // knows: they reset the account's rate limits.
 const codexRateLimitsResetType = "codex_rate_limits"
+
+func rfc3339(t time.Time) string { return t.UTC().Format(time.RFC3339) }

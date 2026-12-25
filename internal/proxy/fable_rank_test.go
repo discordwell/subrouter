@@ -15,8 +15,8 @@ import (
 // Fable pool across its own accounts and every peer before §11 rewrites it to
 // Opus. The laptop here is the owner's of 2026-11-29: its one account, own,
 // has its Fable meter spent and a third of its week left. On the box, b-spent
-// has its Fable meter spent and most of its week left, so §65 puts it first
-// in an Opus ranking; b-fable has Fable left.
+// has its Fable meter spent and loses its week first, so it leads for Opus;
+// b-fable has Fable left.
 
 const fableRankSubstitution = "substituting claude opus for exhausted fable pool"
 
@@ -28,22 +28,27 @@ type fableRankRig struct {
 }
 
 // newFableRankRig builds the laptop with own and a box with the accounts
-// given (name -> week used, Fable used, both in percent).
-func newFableRankRig(t *testing.T, box map[string][2]float64) fableRankRig {
+// given (name -> week used, Fable used, both in percent, and hours to the roll).
+func newFableRankRig(t *testing.T, box map[string][3]float64) fableRankRig {
 	t.Helper()
 	now := time.Now()
 	usage := map[string]string{}
 	for name, used := range box {
-		usage[name] = subagentUsage(now, used[0], used[1])
+		usage[name] = fableRankUsage(now, used)
 	}
 	b := newE2EBox(t, usage)
-	laptop := newE2ELaptop(t, map[string]string{"own": subagentUsage(now, 66, 100)}, b.newPool().WithName("box"))
+	laptop := newE2ELaptop(t, map[string]string{"own": fableRankUsage(now, [3]float64{66, 100, 160})}, b.newPool().WithName("box"))
 	e2ePrime(t, laptop.server.RemotePool)
 	return fableRankRig{laptop: laptop, box: b, pool: laptop.server.RemotePool, front: newProxyTestServer(t, laptop.server.Handler()).URL}
 }
 
-func fableRankDefaultBox() map[string][2]float64 {
-	return map[string][2]float64{"b-spent": {10, 100}, "b-fable": {50, 20}}
+func fableRankUsage(now time.Time, used [3]float64) string {
+	rolls := time.Duration(used[2]) * time.Hour
+	return claudeUsageJSON(now, 5, 3*time.Hour, used[0], rolls, claudeFableBucket(now, used[1], rolls))
+}
+
+func fableRankDefaultBox() map[string][3]float64 {
+	return map[string][3]float64{"b-spent": {10, 100, 50}, "b-fable": {50, 20, 70}}
 }
 
 // requireOpusLeadsOnTheBox is the rig's calibration: a new Opus session goes
@@ -144,12 +149,10 @@ func TestAFableSubagentPlacedOnItsOwnIsRankedOnFableBeforeOpus(t *testing.T) {
 // A session held on a box account that then refuses its Fable turn as spent
 // (a forced switch, P8) goes to the account with Fable left, as Fable. Before
 // §116 the re-rank rewrote it to Opus and own, which the Opus ranking put
-// above b-fable, served it there for the rest of the session. b-held leads
-// both rankings at the start: the Fable one on its Fable meter, the Opus one
-// on its untouched week (own's pace is doubled twice, as local and as
-// Fable-spent, and b-held's half).
+// above b-fable, served it there for the rest of the session. b-held loses its
+// week first, so it leads both rankings at the start.
 func TestAForcedSwitchOffASpentFableAccountGoesWhereFableIsLeft(t *testing.T) {
-	r := newFableRankRig(t, map[string][2]float64{"b-held": {0, 50}, "b-fable": {50, 80}})
+	r := newFableRankRig(t, map[string][3]float64{"b-held": {0, 50, 50}, "b-fable": {50, 80, 70}})
 	const sessionID = "forced"
 	if got := subagentE2ETurn(t, r.front, sessionID, subagentFableTurn, "", nil); got.ServedBy != "b-held" {
 		t.Fatalf("calibration: the first Fable turn %+v; want b-held", got)
@@ -182,12 +185,12 @@ func TestAForcedSwitchOffASpentFableAccountGoesWhereFableIsLeft(t *testing.T) {
 // transport stage then sends it to the box account with Fable left, as Fable,
 // before its Opus substitution. Before §116 that substitution ranked own
 // against b-spent on the Opus pool and served the turn on b-spent as Opus.
-// own's numbers put it first on the Fable pool, by the local 2x, and behind
-// b-spent on the Opus pool.
+// own, which counts double as the laptop's, comes before b-fable on the Fable pool and
+// after b-spent on the Opus pool.
 func TestAFableTurnALocalAccountRefusesGoesToAPeerWithFableBeforeOpus(t *testing.T) {
 	now := time.Now()
-	box := newE2EBox(t, map[string]string{"b-spent": subagentUsage(now, 10, 100), "b-fable": subagentUsage(now, 50, 20)})
-	laptop := newE2ELaptop(t, map[string]string{"own": subagentUsage(now, 50, 50)}, box.newPool().WithName("box"))
+	box := newE2EBox(t, map[string]string{"b-spent": fableRankUsage(now, [3]float64{10, 100, 50}), "b-fable": fableRankUsage(now, [3]float64{50, 20, 100})})
+	laptop := newE2ELaptop(t, map[string]string{"own": fableRankUsage(now, [3]float64{50, 50, 150})}, box.newPool().WithName("box"))
 	e2ePrime(t, laptop.server.RemotePool)
 	r := fableRankRig{laptop: laptop, box: box, pool: laptop.server.RemotePool, front: newProxyTestServer(t, laptop.server.Handler()).URL}
 	r.requireOpusLeadsOnTheBox(t, "calibration")
@@ -223,8 +226,8 @@ func TestAFableTurnALocalAccountRefusesGoesToAPeerWithFableBeforeOpus(t *testing
 // §116, so b-spent serves the turn as Opus.
 func TestWithNoFableAnywhereAFableTurnALocalAccountRefusesIsServedAsOpus(t *testing.T) {
 	now := time.Now()
-	box := newE2EBox(t, map[string]string{"b-spent": subagentUsage(now, 10, 100), "b-spent-2": subagentUsage(now, 50, 100)})
-	laptop := newE2ELaptop(t, map[string]string{"own": subagentUsage(now, 50, 50)}, box.newPool().WithName("box"))
+	box := newE2EBox(t, map[string]string{"b-spent": fableRankUsage(now, [3]float64{10, 100, 50}), "b-spent-2": fableRankUsage(now, [3]float64{50, 100, 60})})
+	laptop := newE2ELaptop(t, map[string]string{"own": fableRankUsage(now, [3]float64{50, 50, 150})}, box.newPool().WithName("box"))
 	e2ePrime(t, laptop.server.RemotePool)
 	r := fableRankRig{laptop: laptop, box: box, pool: laptop.server.RemotePool, front: newProxyTestServer(t, laptop.server.Handler()).URL}
 	laptop.upstream.setAnswer(func(account string, w http.ResponseWriter) bool {
@@ -250,7 +253,7 @@ func TestWithNoFableAnywhereAFableTurnALocalAccountRefusesIsServedAsOpus(t *test
 // the turn as Opus, since an account has Fable left.
 func TestARefusedFableTurnWithFableLeftLocallyIsNotSentAsOpus(t *testing.T) {
 	now := time.Now()
-	box := newE2EBox(t, map[string]string{"b-held": subagentUsage(now, 0, 50)})
+	box := newE2EBox(t, map[string]string{"b-held": fableRankUsage(now, [3]float64{0, 50, 40})})
 	laptop := newE2ELaptop(t, map[string]string{"own": subagentUsage(now, 66, 100), "loc-fable": subagentUsage(now, 50, 80)},
 		box.newPool().WithName("box"))
 	e2ePrime(t, laptop.server.RemotePool)
@@ -282,7 +285,7 @@ func TestARefusedFableTurnWithFableLeftLocallyIsNotSentAsOpus(t *testing.T) {
 // which the client still sends as Fable, go to b-spent as Opus: the box is
 // never sent a Fable turn it would refuse, and the session does not move.
 func TestWithNoFableAnywhereAFableSessionIsServedAsOpusAndStays(t *testing.T) {
-	r := newFableRankRig(t, map[string][2]float64{"b-spent": {10, 100}, "b-spent-2": {50, 100}})
+	r := newFableRankRig(t, map[string][3]float64{"b-spent": {10, 100, 50}, "b-spent-2": {50, 100, 60}})
 	const sessionID = "no-fable"
 	for turn := 1; turn <= 3; turn++ {
 		if got := subagentE2ETurn(t, r.front, sessionID, subagentFableTurn, "", nil); got.ServedBy != "b-spent" || got.Peer != "box" {

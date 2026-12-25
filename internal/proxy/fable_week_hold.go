@@ -5,75 +5,40 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
-// The Fable week hold at selection (PATCHES §118; the rule is
-// selectacct/fable_week_hold.go). An Opus or Sonnet turn ranks an account at
-// or under its Fable line below every account that can take the turn and is
-// not, so a new session is kept off it. A warm session there is released, as
-// capacity eviction releases one, and moves once: to an account that can take
-// the turn and is not held, local or on a peer, and nowhere when there is
-// none. A session held on a peer's account moves the same way, on the peer's
-// cached verdict (leavesHeldPeerAccount).
+// The other half of what kept Opus and Fable apart until 2026-12-22 (PATCHES §118).
+// The rule, the owner's words and how it would stand in the budget model are in
+// selectacct/fable_week_hold.go. A new Opus chat was kept off an account at its
+// Fable line, and a warm one left it, once: to an account that could take the turn
+// and was not at its line, here or on a peer, and nowhere when there was none.
+//
+// Nothing calls this file since. The owner said on 2026-12-23 that a chat in use
+// stays on its account, so if Fable is kept apart again a warm chat would not leave
+// for it, and this file goes.
 
-// sessionStateFableHeld is the decision line's session_state for a session
-// released from an account held for Fable.
-const sessionStateFableHeld = "fable_held"
-
-const (
-	fableHeldLeaveMessage   = "claude session leaving an account held for fable"
-	fableHeldStayMessage    = "claude session stays on an account held for fable; every account that can take the turn is held"
-	fableHoldKeptOffMessage = "claude new session kept off an account held for fable"
-)
-
-// logFableHeldLeave records where the ranking sends a session released from
-// an account held for Fable: Info when it moves, Debug when it stays because
-// every account that can take the turn is held too.
-func (s Server) logFableHeldLeave(agentType, sessionID, model string, from accounts.Account, placement crossPoolPlacement) {
-	if s.Logger == nil {
-		return
-	}
-	fields := []any{"agent", agentType, "session", sessionID, "model", model, "account", from.ID}
-	switch {
-	case !placement.Local && placement.Peer != nil:
-		s.Logger.Info(fableHeldLeaveMessage, append(fields, "to_peer", placement.Peer.Peer.name(), "to_account", placement.Peer.Account)...)
-	case placement.Account.ID != from.ID:
-		s.Logger.Info(fableHeldLeaveMessage, append(fields, "to_account", placement.Account.ID)...)
-	default:
-		s.Logger.Debug(fableHeldStayMessage, fields...)
-	}
-}
-
-// logFableHoldKeptOff records a new session the hold kept off the account the
-// ranking would otherwise have chosen.
-func (s Server) logFableHoldKeptOff(agentType, sessionID, model string, placement crossPoolPlacement) {
-	if s.Logger == nil || placement.KeptOff == "" {
-		return
-	}
-	fields := []any{"agent", agentType, "session", sessionID, "model", model, "kept_off", placement.KeptOff}
-	if !placement.Local && placement.Peer != nil {
-		fields = append(fields, "to_peer", placement.Peer.Peer.name(), "to_account", placement.Peer.Account)
-	} else {
-		fields = append(fields, "to_account", placement.Account.ID)
-	}
-	s.Logger.Info(fableHoldKeptOffMessage, fields...)
-}
-
-// leavesHeldPeerAccount is serveHeldTurn's §118 step for a session held on a
-// peer's account: an Opus or Sonnet turn leaves it when the peer's cached
-// verdict says the account is held for Fable and another account can take
-// the turn without the hold. Otherwise the hold stays, and the turn goes to
-// the held account.
-func (s Server) leavesHeldPeerAccount(r *http.Request, provider accounts.Provider, poolModel string, p *RemotePool, snapshot AdminSnapshot, target string, turn *remotePoolTurn) bool {
-	if provider != accounts.ProviderClaude {
-		return false
-	}
+// leavesHeldAccount reports whether a warm Opus or Sonnet turn on account, one of
+// this daemon's own, left it.
+func (s Server) leavesHeldAccount(r *http.Request, poolModel string, account accounts.Account, turn *remotePoolTurn) bool {
 	scheduler := s.selectionScheduler(poolModel, "")
-	if !scheduler.HoldsForFable() || !p.cachedFableHeld(snapshot, poolModel, target) {
-		return false
-	}
-	return s.anotherAccountTakesWithoutHold(r, scheduler, poolModel, turn, p, target)
+	score, _ := scheduler.KnownScore(accounts.ProviderClaude, account.ID)
+	return heldForFable(poolModel) && score.FableHeld(time.Now()) && s.anotherAccountTakesWithoutHold(r, scheduler, poolModel, turn, nil, account.ID)
+}
+
+// heldForFable reports a turn that the line bound: Opus and Sonnet, and not Haiku,
+// which is often the first request of a chat that will run Fable.
+func heldForFable(poolModel string) bool {
+	key := selectacct.ModelKey(poolModel)
+	return key == selectacct.ModelKey(agentclaude.OpusFeature) || key == selectacct.ModelKey(agentclaude.SonnetFeature)
+}
+
+// leavesHeldPeerAccount is the same for a session held on a peer's account, on the
+// peer's cached verdict.
+func (s Server) leavesHeldPeerAccount(r *http.Request, provider accounts.Provider, poolModel string, p *RemotePool, snapshot AdminSnapshot, target string, turn *remotePoolTurn) bool {
+	return provider == accounts.ProviderClaude && heldForFable(poolModel) && p.cachedFableHeld(snapshot, poolModel, target) &&
+		s.anotherAccountTakesWithoutHold(r, s.selectionScheduler(poolModel, ""), poolModel, turn, p, target)
 }
 
 // cachedFableHeld reads a held account's fable_held off the peer's cached
@@ -105,8 +70,8 @@ func (p *RemotePool) cachedFableHeld(snapshot AdminSnapshot, poolModel, account 
 // anotherAccountTakesWithoutHold reports whether an account other than the
 // held one can take this turn and is not held for Fable: a local account the
 // turn's scheduler finds routable for a new session, or a peer account whose
-// own verdict is eligible and not fable_held. A peer without verdicts says
-// nothing about its accounts' lines and is not counted.
+// own verdict is eligible and not fable_held. held is nil for an account of this
+// daemon's own.
 func (s Server) anotherAccountTakesWithoutHold(r *http.Request, scheduler selectacct.Scheduler, poolModel string, turn *remotePoolTurn, held *RemotePool, heldAccount string) bool {
 	var local []accounts.Account
 	for _, account := range filterAccountsForProvider(s.accountListContext(r.Context()), accounts.ProviderClaude) {
@@ -116,7 +81,7 @@ func (s Server) anotherAccountTakesWithoutHold(r *http.Request, scheduler select
 	}
 	if explained, err := scheduler.Explain(SchedulerAccounts(local)); err == nil {
 		for _, entry := range explained {
-			if entry.Usable && !scheduler.FableHeld(entry.Account.Provider, entry.Account.ID) {
+			if entry.Usable && !entry.Score.FableHeld(time.Now()) && (held != nil || entry.Account.ID != heldAccount) {
 				return true
 			}
 		}

@@ -543,11 +543,8 @@ func (p *RemotePool) adminFetch(ctx context.Context, path string) ([]byte, error
 	return io.ReadAll(io.LimitReader(resp.Body, remotePoolAdminMaxBody))
 }
 
-// routingCapacity describes the LOCAL pool at the moment of selection: not
-// merely whether the pick cleared the floor, but how much was actually left.
-// The number is the point -- a bare below-floor bool cannot answer "is the peer
-// meaningfully better than this?", which is the question that decides whether
-// local gets drained to nothing while a healthy peer sits idle.
+// routingCapacity is what the decision line says of the local account that
+// selection chose.
 type routingCapacity struct {
 	// BelowFloor is selection's own verdict: this pick is draining the pool
 	// rather than spending it.
@@ -559,34 +556,6 @@ type routingCapacity struct {
 	// than a live measurement. Presence of a score is NOT enough: a restarted
 	// daemon holds entries reading 1.0 until its first fetch lands.
 	Known bool
-	// Pace is the selected account's weekly spend rate -- remaining weekly
-	// budget per second until the roll -- and is the PRIMARY signal. Headroom
-	// answers "how much is left", pace answers "how much is left that must be
-	// spent soon", and only the second one says where a request belongs.
-	Pace float64
-	// PaceOK is false for pools with no weekly window to price: Codex scores
-	// and carried seeds. The comparison falls back to Headroom there.
-	PaceOK bool
-	// Endgame marks the selected account as inside its burndown window: the
-	// 24h weekly roll, where the budget expires whether or not it is spent, a
-	// reset holder's early burndown (PATCHES §56), or an early burndown on its
-	// pace (§110). The decision line's local_endgame.
-	Endgame bool
-	// Score is the selected account's full score, carried so the local/remote
-	// decision can run the SAME comparator selection runs rather than a second
-	// approximation of it built out of pool-level aggregates.
-	Score selectacct.Score
-	// WeeklyOnly marks a provider whose accounts publish a weekly meter and no
-	// short window -- Codex since 2026-07-12. Such a pool is ordered on time to
-	// refresh rather than on pace: every account holds the same kind of budget
-	// under the same kind of deadline, so the ratio of headroom to time left
-	// degenerates into "whose window opened longer ago" and the deadline itself
-	// is the real signal.
-	WeeklyOnly bool
-	// SecondsToRefresh is how long until the selected account's weekly window
-	// rolls, and with it whatever budget is left.
-	SecondsToRefresh float64
-	RefreshOK        bool
 }
 
 // remotePoolUsagePath is the peer's account snapshot. It is admin-gated, so a
@@ -677,54 +646,10 @@ type remotePoolNormalized struct {
 	// until its first fetch lands; believing that would send traffic to
 	// a pool whose capacity is unknown, not known-good.
 	Fresh *bool `json:"fresh"`
-	// The weekly pair, which is what the pace rule is priced on.
-	// seconds_to_weekly_reset is the same deadline the local scheduler
-	// holds as WeeklyResetAt.
+	// The weekly pair. seconds_to_weekly_reset is the same deadline the local
+	// scheduler holds as WeeklyResetAt.
 	WeeklyHeadroom      *float64 `json:"weekly_headroom"`
 	SecondsToWeeklyRoll *float64 `json:"seconds_to_weekly_reset"`
-	// SecondsToHeldWeekResetExpiry is the peer's own statement that the
-	// account holds an unclaimed saved reset that clears the general week
-	// until then (PATCHES §56, §64), which ranks it at
-	// selectacct.ResetHoldPreferenceRatio here. A peer since §64 publishes
-	// SecondsToHeldResetExpiry beside it with the same value, and neither key
-	// for a grant that clears only the Fable limit. A body with the legacy
-	// key alone is from a peer before §64, which holds an account on any
-	// grant, and ranks as it did before (heldWeekResetSeconds). The peer
-	// publishes the hold at the top level only; a pool entry takes its
-	// account's.
-	SecondsToHeldWeekResetExpiry *float64 `json:"seconds_to_held_week_reset_expiry"`
-	SecondsToHeldResetExpiry     *float64 `json:"seconds_to_held_reset_expiry"`
-	// The short pair. ShortWindowSeconds is absent on a peer running an
-	// older binary -- the live box does not publish it today -- which
-	// means the burn gate cannot be evaluated for that account from here.
-	// That is tolerable only because forwards are UNPINNED: the peer
-	// applies its own eligibility to its own accounts.
-	SecondsToShortReset *float64 `json:"seconds_to_short_reset"`
-	ShortWindowSeconds  *float64 `json:"short_window_seconds"`
-	// FableWeekSpent is the peer's measured Fable meter, 0..1 (PATCHES §65),
-	// which an Opus or Sonnet turn here ranks the account on. Absent -- an
-	// untouched meter, or a peer too old to publish one -- is 0 and ranks at
-	// 1x. The peer publishes it at the top level only; a pool entry takes its
-	// account's.
-	FableWeekSpent float64 `json:"fable_week_spent"`
-	// FableWeekHold is the share of the account's week its unspent Fable
-	// meter needs, as its owner published it (PATCHES §118). Display only:
-	// whether the account is held is its owner's verdict (fable_held).
-	// Absent is none. Top level only; a pool entry takes its account's.
-	FableWeekHold float64 `json:"fable_week_hold"`
-	// ResetChoice is the peer's choice to run this account to its limit for
-	// its next saved reset (PATCHES §95), published in real mode only, which
-	// this daemon ranks on as it ranks a choice of its own unless
-	// ResetLoading off. Absent -- not chosen, or a peer before §95 --
-	// is none. The peer publishes it at the top level only; a pool entry
-	// takes its account's.
-	ResetChoice *selectacct.ResetChoice `json:"reset_choice"`
-	// WeeklyUnstarted is the peer's reading that the account's weekly window
-	// has not started (PATCHES §86): this daemon's clause then gives the
-	// account the next new session, unless this daemon marked it for one it
-	// sent there. Absent -- a running week, or a peer before §86 -- is false.
-	// A pool entry's is its own pool's week, never its account's.
-	WeeklyUnstarted bool `json:"weekly_unstarted"`
 	// NewSession is the peer's OWN verdict on a new session placed on this
 	// account now (PATCHES §31): computed by its selection scheduler, with
 	// the live session counts and reserves this daemon cannot see. A
@@ -776,11 +701,9 @@ func isContextErrorMessage(message string) bool {
 // top level or one of its pool entries -- so a pool entry is priced exactly
 // like the account it belongs to.
 //
-// The published verdict rides along (PATCHES §31): with it, routability,
-// burndown and the endgame cap are the peer's own answer (Score.PeerVerdict),
-// and LiveSessions is the peer's live count, so the session spread discounts a
-// busy peer account exactly as the peer itself does. Without it (an older
-// peer) nothing changes from before.
+// The published verdict rides along (PATCHES §31): with it, whether the account
+// takes a new session is the peer's own answer (Score.PeerVerdict), and
+// LiveSessions is the peer's live count.
 func (n remotePoolNormalized) score(id string, now time.Time) (selectacct.Score, bool) {
 	if n.Headroom == nil || n.ShortHeadroom == nil {
 		return selectacct.Score{}, false
@@ -795,32 +718,14 @@ func (n remotePoolNormalized) score(id string, now time.Time) (selectacct.Score,
 		ShortHeadroom: *n.ShortHeadroom,
 		Fresh:         true,
 	}
-	if n.SecondsToShortReset != nil {
-		score.ShortResetAfterSeconds = int64(*n.SecondsToShortReset)
-	}
-	if n.ShortWindowSeconds != nil {
-		score.ShortWindowSeconds = int64(*n.ShortWindowSeconds)
-	}
 	if n.WeeklyHeadroom != nil && n.SecondsToWeeklyRoll != nil && *n.SecondsToWeeklyRoll > 0 {
 		score.WeeklyHeadroom = *n.WeeklyHeadroom
 		score.WeeklyResetAt = now.Add(time.Duration(*n.SecondsToWeeklyRoll) * time.Second)
-	}
-	// Anchored where the weekly roll is, so a body's hold ends when the
-	// peer's does. It feeds the 2x only: early burndown is the owner's call,
-	// carried in its verdict.
-	if seconds := heldWeekResetSeconds(n.SecondsToHeldWeekResetExpiry, n.SecondsToHeldResetExpiry); seconds != nil && *seconds > 0 {
-		score.ResetHeldUntil = now.Add(time.Duration(*seconds * float64(time.Second)))
 	}
 	if n.NewSession != nil {
 		verdict := *n.NewSession
 		score.PeerVerdict = &verdict
 		score.LiveSessions = verdict.LiveSessions
-	}
-	score.FableSpent = min(max(n.FableWeekSpent, 0), 1)
-	score.FableWeekHold = min(max(n.FableWeekHold, 0), 1)
-	score.WeeklyUnstarted = n.WeeklyUnstarted
-	if n.ResetChoice != nil && n.ResetChoice.Known() && ResetLoading() {
-		score.ResetChoice = *n.ResetChoice
 	}
 	return score, true
 }
@@ -2118,7 +2023,6 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 	}
 	pool.routed.note(string(providerForRequest(agentType, clientPath)), target, time.Now())
 	// A new session placed on the target starts its week (PATCHES §86.2).
-	notePeerTargetServed(r.Context(), pool, target, out)
 	if target != "" && served != "" && !strings.EqualFold(served, target) {
 		// The peer failed over on its own, onto an account this daemon never
 		// ranked. The answer stands -- it is already served -- but the session
@@ -2495,7 +2399,6 @@ func (s Server) serveWebSocketToPeer(w http.ResponseWriter, r *http.Request, poo
 	}
 	// A new session placed on the target starts its week (PATCHES §86.2):
 	// marked now, not when the socket closes.
-	notePeerTargetServed(r.Context(), pool, target, out)
 	defer clientConn.Close()
 	clientConn.SetReadLimit(maxWebSocketMessageBytes)
 	peerConn.SetReadLimit(maxWebSocketMessageBytes)
@@ -2634,7 +2537,6 @@ func (s Server) handSocketOver(w http.ResponseWriter, r *http.Request, pool *Rem
 	out := peerForwardOutcome{Served: true, Status: response.StatusCode, ServedAccount: account}
 	pool.breaker.success(time.Now())
 	pool.routed.note(string(providerForRequest("", r.URL.Path)), target, time.Now())
-	notePeerTargetServed(r.Context(), pool, target, out)
 	if mode == remotePoolHoldSet {
 		pool.delegations.set(key, time.Now(), ttl, account, pool.name())
 		agentType, sessionID, _ := strings.Cut(key, ":")

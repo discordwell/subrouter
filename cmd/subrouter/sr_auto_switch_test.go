@@ -521,41 +521,6 @@ func TestAutoSwitchRotatesClaudeInAClaudeOnlyPool(t *testing.T) {
 	}
 }
 
-// Rotation picks the account a human should START a long session on, so the
-// endgame-drain widening (which routes disposable requests onto accounts
-// being deliberately run into the ground) must not apply: with a usable
-// steady account available, rotation takes it over a sub-threshold draining
-// one.
-func TestAutoSwitchRotationAvoidsEndgameDrainAccounts(t *testing.T) {
-	var claudeSwitched []string
-	picked, err := srAutoSwitchOnce(context.Background(), srAutoSwitchConfig{
-		Accounts: []accounts.Account{
-			{ID: "draining", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
-			{ID: "steady", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
-		},
-		FetchScores: func(_ context.Context, candidates []accounts.Account) ([]selectacct.Score, int) {
-			return []selectacct.Score{
-				// Below the usable threshold but 20h from its weekly roll:
-				// request routing would drain-boost it; rotation must not.
-				{AccountID: "draining", Provider: accounts.ProviderClaude, Headroom: 0.2, ShortHeadroom: 0.9,
-					WeeklyHeadroom: 0.2, WeeklyResetAt: time.Now().Add(20 * time.Hour), Fresh: true},
-				{AccountID: "steady", Provider: accounts.ProviderClaude, Headroom: 0.8, ShortHeadroom: 0.9,
-					WeeklyHeadroom: 0.8, WeeklyResetAt: time.Now().Add(5 * 24 * time.Hour), Fresh: true},
-			}, 2
-		},
-		SwitchActiveClaude: func(_ context.Context, accountID string) error {
-			claudeSwitched = append(claudeSwitched, accountID)
-			return nil
-		},
-	})
-	if err != nil {
-		t.Fatalf("srAutoSwitchOnce: %v", err)
-	}
-	if picked != "steady" || len(claudeSwitched) != 1 || claudeSwitched[0] != "steady" {
-		t.Fatalf("picked=%q switched=%v, want the steady account as the interactive default", picked, claudeSwitched)
-	}
-}
-
 // One provider's failed switch must not cost the other its rotation: a
 // broken claude registry still lets codex rotate, and the error names the
 // provider that failed.
@@ -815,7 +780,7 @@ func TestTheActiveClaudeProfileIsWhereANewSessionWouldGo(t *testing.T) {
 			Accounts:    list,
 			FetchScores: func(context.Context, []accounts.Account) ([]selectacct.Score, int) { return scores, len(scores) },
 			Ranking: func() selectacct.Scheduler {
-				return selectacct.NewScheduler(scores).WithBudgets(budgets).RankOnBudget(true)
+				return selectacct.NewScheduler(scores).WithBudgets(budgets)
 			},
 			SwitchActiveClaude: func(_ context.Context, id string) error { got = id; return nil },
 			PinOnly:            func(id string) bool { return id == c.pins },

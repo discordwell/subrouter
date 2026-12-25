@@ -31,7 +31,7 @@ func (r Router) Place(p *Pool, model string) string {
 		}
 	}
 	ranking := selectacct.NewScheduler(scores).WithClock(func() time.Time { return p.Now }).WithReserves(reserves).
-		WithLiveSessionCounts(live(p)).WithBudgets(budgets).RankOnBudget(true).ForModel(model)
+		WithLiveSessionCounts(live(p)).WithBudgets(budgets).ForModel(model)
 	picked, err := ranking.Pick(candidatesOf(p, provider, ""))
 	if err != nil || ranking.Evicted(provider, picked.ID) {
 		return ""

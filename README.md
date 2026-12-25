@@ -796,58 +796,28 @@ different rule: such a turn may move to another Codex account
 (`ops/PATCHES.md` §27); see
 [docs/codex.md](docs/codex.md#selected-model-is-at-capacity).
 
-A Claude account's week is spent on pace (`ops/PATCHES.md` §72).
-The daemon measures each local account's weekly burn per live session over
-the last two hours. A session is live while one of its requests is admitted
-and in flight. A request waiting in the admission queue burns nothing, so it
-does not count. In
-its burndown window (within a day of its weekly roll; for an account
-holding a saved weekly reset, once under a quarter of its week is left; or
-early, on its pace, below) an
-account normally takes at most 4 live sessions, fewer as its budget runs out.
-When the budget left over the hours left needs more live sessions than that,
-it takes them, up to 20. An account with no measured burn is sized on 1.5
-points of the week an hour per live session (`burn_source=default` in the
-log): 17% left 1.5 hours from the roll takes 8, not 3. That default needs a
-current usage reading with a 5h window, because the 5h brake is what stops a
-wrong guess. A stale reading, or an account with no 5h meter, keeps the taper
-until its burn is measured.
-The 20 counts one account's live sessions across all its models, not per model.
-A
-non-quota 429 holds the account at no more than 4 for 15 minutes. A request
-waiting at the account's admission gate does not: the gate tunes its own
-limit, and the closed queue below stops a backlog. Lowering the allowance
-only stops new sessions; a session already on the account stays. Each change
-is logged as `paced allowance` with its inputs. A projected waste of more than
-5 points of the week at the roll is `danger=true` in the log line, and starts
-the early burndown below.
-
-An account whose own measured burn would leave more than that unspent at its
-roll drains early, from 72 hours before the roll (`ops/PATCHES.md` §110). It
-joins the burndown window behind every account that rolls sooner, and ahead
-of the accounts chosen for a saved reset and every steady account. When the
-sessions it takes burn fast enough to spend its week by the roll, it leaves
-the window, and its sessions stay. It needs a current reading and 30 minutes
-of its own readings, so an unmeasured account stays out. A peer's account
-drains early only on the peer's own verdict. An account chosen for its week
-reset never does. One chosen for its Fable reset does on every pool but the
-Fable pool, while its Fable meter is not behind its week (`ops/PATCHES.md`
-§111). `srq pool` shows it as `burndown·pace n/m`.
+A new session goes to the account whose budget is lost first: when its week
+rolls, or when its saved reset expires (`ops/PATCHES.md` §146). A Claude or
+Codex account takes 16 live sessions as a rule, fewer on a smaller plan, and as
+many as finish its week by the roll once 16 would not, up to 64 (§156). A
+session is live while one of its requests is admitted and in flight; a request
+that waits in the admission queue does not count. An idle account with
+a full week is not kept for its last day: two days from its roll it takes its
+number already (§110). A session on an account stays when its number falls.
+`srq pool --why` prints the order and the reason for each account.
 
 A new session counts as live on the account it is placed on from the moment
 the daemon chooses that account, not only once its request is under way
 (`ops/PATCHES.md` §117). The daemon makes one choice at a time, each on the
 counts with every placement already made, so twenty new sessions started at
-once fill a burndown account to its allowance and the rest go to the next
-accounts in drain order. A daemon counts its own placements on a peer's
+once fill the first account to its number and the rest go to the next
+accounts in order. A daemon counts its own placements on a peer's
 account on top of the peer's last usage body, and the peer judges each turn
 it is sent the same way on its own counts.
 
 Each account's owner also publishes how many warm refugees the account takes,
-so a refugee goes dark before it drains the account it moved to: one per 10
-points of the week left above the owner's reserve, as the usage meter last read
-it (30% takes 3, 9% takes none), and in its burndown window at least one per
-5 points scaled to the hours left (20% with 12 hours left takes 8). An account
+so a refugee goes dark before it empties the account it moved to: the sessions
+the account still takes above those that run on it. An account
 whose week is unknown, or of a daemon too old to publish the cap, takes 4. An
 account with a closed queue takes none. Each refugee that stops counting on its
 account is logged once as `refugee went dark`, with the points its account lost

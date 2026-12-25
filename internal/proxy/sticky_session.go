@@ -21,7 +21,6 @@ const (
 	accountMoveModel      accountMoveReason = "model_incompatible"
 	accountMoveOverload   accountMoveReason = "overload"
 	accountMoveMainModel  accountMoveReason = "main_model_changed"
-	accountMoveFableHeld  accountMoveReason = "fable_held"
 )
 
 // logAccountMove records why a session left the account holding its upstream
@@ -201,13 +200,6 @@ func (s Server) reuseStickyAssignmentAcross(agentType, sessionID string, account
 	if scheduler.CapacityEvicting(schedulerAccountProvider(account.Provider), account.ID) {
 		return false
 	}
-	// The Fable week hold (PATCHES §118) releases a warm Opus or Sonnet
-	// session from an account at or under its Fable line, as capacity
-	// eviction does: the ranking then moves it once, to an account that can
-	// take the turn and is not held, and keeps it here when there is none.
-	if scheduler.FableHeld(schedulerAccountProvider(account.Provider), account.ID) {
-		return false
-	}
 	// Warm keeps its account, for both providers. Codex used to skip this and
 	// re-pick on the 5h burn projection between turns: measured 2026-09-17..24,
 	// 3,700 moves in 39,404 calls for one user, a median 15 s after the
@@ -264,18 +256,11 @@ func (s Server) reuseStickyAssignmentAcross(agentType, sessionID string, account
 // inside its weekly roll window -- on the theory that moving between two steady
 // accounts was churn worth avoiding. Both halves of that were wrong. The cache
 // is already gone by this point, so a move costs nothing to be wrong about; and
-// the two rules stranded sessions in the states the ranking most wants to
-// unwind. Requiring the DESTINATION to be draining pinned idle sessions onto an
-// account already at its endgame concurrency cap, since the comparator demotes a
-// capped account below every routable one and the better destination is a steady
-// account by definition -- the taper could shed load onto new sessions but never
-// off the sessions already sitting there. Refusing to leave a draining SOURCE
-// blocked the move from an account rolling in a day to one rolling in an hour,
-// which is the ordering the comparator states outright.
+// the two rules stranded sessions on an account that had its number of them, or
+// that rolled in a day while another rolled in an hour.
 //
 // Oscillation is bounded by construction rather than by the direction rule: a
-// session re-ranks only after another full idle TTL, and rankBucket quantizes
-// near-ties so two comparable accounts do not trade sessions on noise.
+// session re-ranks only after another full idle TTL.
 //
 // It is the ONE cross-pool ranking (PATCHES §31 D7, owner rule P9): with the
 // turn's ranking it weighs every eligible peer account alongside the local
@@ -295,7 +280,7 @@ func (s Server) migrateIdleSessionAcross(agentType, sessionID string, account ac
 		// The session's own account is still the best LOCAL one, so locally it
 		// stays -- the turn origin/main never compared with the peer at all
 		// (the P9 gap). A peer account with a verdict may take it now; a peer
-		// nobody has read, free to place it past a burndown cap, may not
+		// nobody has read, free to place it on a full account, may not
 		// (targetedOnly). The best local account does not depend on the peers,
 		// so this is decided before the answer is used.
 		ranking.targetedPeersOnly()

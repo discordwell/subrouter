@@ -44,8 +44,6 @@ func (b *pairBox) theChat(t *testing.T) *ChatView {
 // Whichever machine is asked, it says where the chat is, since when, why, and
 // where it was before.
 func TestEveryDaemonSaysWhereAChatIsAndWhy(t *testing.T) {
-	SetBudgetRouting(true)
-	t.Cleanup(func() { SetBudgetRouting(false) })
 	p := newPair(t, map[string]string{"ann": usageRolling(0, 150*time.Hour)}, map[string]string{"bee": usageRolling(0, 20*time.Hour)}, nil, nil)
 	began := time.Now().Add(-time.Second)
 	p.claude(t, p.address, askedChat, nil)

@@ -330,12 +330,12 @@ def new_session_verdict(norm):
 
     normalized.new_session (PATCHES §31) answers "may a PEER place a new session
     here": the selection scheduler's tier-0 predicate, with live sessions,
-    reserves, the endgame taper and a dead credential in it. A peer acts on it
+    reserves, the account's number of sessions and a dead credential in it. A peer acts on it
     verbatim. The publishing daemon itself only PREFERS the yes rows: a no that
     is not evicted (at_cap, short_floor, below_reserve, burn_projection) is
     demoted, not refused, and still takes a local session when nothing better is
     left (see _render_sections). normalized.usable is the older, narrower
-    answer (bare UsableForNewSession: no reserve, no live count, no burndown),
+    answer (bare UsableForNewSession: no reserve, no live count),
     read only when new_session is absent -- an API-key row, or a daemon from
     before §31. A daemon older than both publishes neither, and that is None:
     no verdict, which is neither yes nor no.
@@ -371,10 +371,9 @@ def _session_counts(norm):
     """new_session.live_sessions and .allowed_sessions as published, else None.
 
     live_sessions is the account's sessions with a request in flight on the
-    publishing daemon; allowed_sessions is its endgame taper allowance, 0
-    outside the burndown window (the 24h roll, or since PATCHES §56 a reset
-    holder's early burndown). A verdict without them (an older daemon) gives
-    None for both, never a 0 that would read as a count.
+    publishing daemon; allowed_sessions is the most it takes. A verdict without
+    them (an older daemon) gives None for both, never a 0 that would read as a
+    count.
     """
     verdict = norm.get("new_session") if isinstance(norm, dict) else None
     verdict = verdict if isinstance(verdict, dict) else {}
@@ -387,52 +386,12 @@ def _session_counts(norm):
     return count("live_sessions"), count("allowed_sessions")
 
 
-def _burndown_cause(norm):
-    """new_session.burndown_cause as published: "roll", "reset", "pace", or None.
-
-    Why the account is in the burndown window: its 24h roll, a reset holder's
-    early burndown under 25% of its week (PATCHES §56), or an early burndown on
-    its pace, its own burn leaving budget unspent at the roll (§110). Read,
-    never inferred from a burndown whose roll is days away: srq does not
-    reconstruct verdicts (new_session_verdict). A daemon from before §56
-    publishes none, and every burndown it publishes is the roll; one from
-    before §110 never publishes "pace".
-    """
-    verdict = norm.get("new_session") if isinstance(norm, dict) else None
-    cause = verdict.get("burndown_cause") if isinstance(verdict, dict) else None
-    return cause if isinstance(cause, str) and cause else None
-
-
-def _held_reset_hours(norm):
-    """Hours until the account's unclaimed week reset expires, else None.
-
-    normalized.seconds_to_held_week_reset_expiry (PATCHES §56, §64) is
-    published only while the owner ranks the account on that hold, at twice
-    its weekly pace: a reset that clears the week unclaimed, the grant
-    unexpired, its switch on. A reset that clears only the Fable limit holds
-    nothing. A daemon from before §64 publishes only
-    seconds_to_held_reset_expiry, for a Fable reset too, and is read as the
-    daemons read it: the legacy key only when the week key is absent. Absent
-    is no hold, and all a daemon from before §56 can say.
-    """
-    if not isinstance(norm, dict):
-        return None
-    secs = norm.get("seconds_to_held_week_reset_expiry")
-    if secs is None:
-        secs = norm.get("seconds_to_held_reset_expiry")
-    # bool is an int in Python; a true here is not a duration.
-    if type(secs) not in (int, float) or secs <= 0:
-        return None
-    return round(secs / 3600, 1)
-
-
 def _fable_resets(row):
     """How many unclaimed resets that clear only the Fable limit the row holds, else 0.
 
     complimentary_reset.remaining_by_kind (PATCHES §64) splits the account's
-    saved resets by what a claim gives back. A Fable reset holds nothing: no
-    2x, no early burndown. Absent (none, not read, or a daemon from before
-    §64) is 0.
+    saved resets by what a claim gives back. Absent (none, not read, or a
+    daemon from before §64) is 0.
     """
     reset = row.get("complimentary_reset")
     if not isinstance(reset, dict) or reset.get("source") != "cedar_ember" or reset.get("available") is not True:
@@ -554,35 +513,11 @@ def _auto_reset_rule(rule):
     return out
 
 
-RESET_CHOICE_METERS = {"week": "week", "fable": "Fable", "codex_week": "week"}
-
-
-def _reset_choice(row):
-    """The account's holder's choice to run it to its limit for its next saved
-    reset (PATCHES §95), flattened for summarize(). Real mode publishes it
-    inside normalized as reset_choice, and every daemon that ranks the account
-    honours it; shadow mode publishes it beside normalized as would_choose,
-    and nothing ranks on it. reset_choice_mode is "real" or "shadow". All None
-    for no choice, a daemon before §95, or a choice srq cannot read: a meter
-    it does not know or an order under 1, which the daemons ignore too.
-    """
-    norm = row.get("normalized")
-    for mode, choice in (("real", norm.get("reset_choice") if isinstance(norm, dict) else None),
-                         ("shadow", row.get("would_choose"))):
-        if (isinstance(choice, dict) and choice.get("meter") in RESET_CHOICE_METERS
-                and type(choice.get("order")) is int and choice["order"] >= 1):
-            why = choice.get("why")
-            return {"reset_choice_mode": mode, "reset_choice_meter": choice["meter"],
-                    "reset_choice_order": choice["order"], "reset_choice_why": why if isinstance(why, str) else None}
-    return {"reset_choice_mode": None, "reset_choice_meter": None, "reset_choice_order": None, "reset_choice_why": None}
 
 
 def _fable_week_spent_percent(norm):
     """The account's Fable meter, percent used, as its daemon publishes it, else None.
 
-    normalized.fable_week_spent (PATCHES §65) is the fraction an Opus or Sonnet
-    turn ranks the account on, up to twice its weekly pace when the meter is
-    full, on a daemon running §65 with SUBROUTER_FABLE_SPENT_PREFERENCE on.
     Absent is untouched or unknown, and all a daemon from before §65 can say.
     Shown as published, never recomputed from the windows.
     """
@@ -593,26 +528,8 @@ def _fable_week_spent_percent(norm):
     return round(spent * 100)
 
 
-def _fable_hold(norm):
-    """The Fable week hold (PATCHES §118) as the account's daemon publishes it.
-
-    normalized.fable_week_hold is the share of the week the account's unspent
-    Fable meter still needs, and new_session.fable_held says the account is
-    down to the line that share draws, so an Opus or Sonnet turn goes there
-    only when every account that can take it is held. The held flag is the
-    owner's call: it alone knows its reserve and the reset choices that lift
-    the line. Absent is not held, and all a daemon from before §118 can say.
-    Returns (held, percent of the week held back or None).
-    """
-    hold = norm.get("fable_week_hold") if isinstance(norm, dict) else None
-    percent = round(hold * 100) if type(hold) in (int, float) and hold > 0 else None
-    verdict = norm.get("new_session") if isinstance(norm, dict) else None
-    held = isinstance(verdict, dict) and verdict.get("fable_held") is True
-    return held, percent
-
-
 def _verdicts(norm):
-    """Account-wide and Fable-pool verdicts and the reset hold, flattened for summarize()."""
+    """Account-wide and Fable-pool verdicts, flattened for summarize()."""
     eligible, reason = new_session_verdict(norm)
     live, allowed = _session_counts(norm)
     pools = norm.get("pools") if isinstance(norm, dict) else None
@@ -620,23 +537,17 @@ def _verdicts(norm):
     fable_eligible, fable_reason = new_session_verdict(fable)
     fable_live, fable_allowed = _session_counts(fable)
     self_start_sent_at, self_start_sends = _self_start(norm)
-    fable_held, fable_week_hold = _fable_hold(norm)
     return {
         "fable_week_spent_percent": _fable_week_spent_percent(norm),
-        "fable_held": fable_held,
-        "fable_week_hold_percent": fable_week_hold,
         "new_session": eligible,
         "new_session_reason": reason,
         "new_session_evicted": _evicted(norm),
         "new_session_live_sessions": live,
         "new_session_allowed_sessions": allowed,
-        "new_session_burndown_cause": _burndown_cause(norm),
         "fable_new_session": fable_eligible,
         "fable_new_session_reason": fable_reason,
         "fable_new_session_live_sessions": fable_live,
         "fable_new_session_allowed_sessions": fable_allowed,
-        "fable_new_session_burndown_cause": _burndown_cause(fable),
-        "held_reset_expires_in_hours": _held_reset_hours(norm),
         "weekly_unstarted": _weekly_unstarted(norm),
         "self_start_sent_at": self_start_sent_at,
         "self_start_sends": self_start_sends,
@@ -687,7 +598,6 @@ def summarize(row):
             "fable_resets": _fable_resets(row),
             **_held_resets(row),
             **_auto_reset(row),
-            **_reset_choice(row),
         }
 
     w = quota_window(row, long=True)  # None is UNKNOWN: never 0%, never exhausted
@@ -712,7 +622,6 @@ def summarize(row):
         "fable_resets": _fable_resets(row),
         **_held_resets(row),
         **_auto_reset(row),
-        **_reset_choice(row),
     }
 
 
@@ -772,59 +681,28 @@ def local_fallback(r):
             and r.get("new_session_reason") != "pin_only")
 
 
-SLOT_REASONS = ("burndown", "at_cap", "chosen")
-
-# The early burndowns a verdict's reason is marked with, and what each mark
-# means, in the order the legend lists them. The roll needs no mark: the row's
-# own roll column explains it.
-EARLY_BURNDOWN_LEGENDS = {
-    "reset": "·reset = early burndown: holds an unclaimed week reset and under 25% of its week is left",
-    "pace": "·pace = early burndown: at its present burn its week would roll with budget unspent",
-}
-
-
 def _slots(r, field="new_session"):
-    """The "live/allowed" of a draining (burndown), full (at_cap) or loaded
-    (chosen, PATCHES §95.2) verdict, else None.
+    """The "live/allowed" of an account at its number (at_cap), else None.
 
-    Only those reasons are about an allowance; on any other row the counts
-    are left out, so it renders as before. None too when the daemon
-    published no counts, or an allowance of 0 (its "outside the burndown
-    window"). An account whose found cap is below the most (PATCHES §156.1)
-    shows it beside the counts, whatever the reason: "12/27 cap 27".
+    On any other row the counts are left out. None too when the daemon
+    published none. An account whose found cap is below the most (PATCHES
+    §156.1) shows it beside the counts, whatever the reason: "12/27 cap 27".
     """
     live = r.get(f"{field}_live_sessions")
     allowed = r.get(f"{field}_allowed_sessions")
     cap = r.get("session_cap")
-    if live is None or not allowed or not cap and r.get(f"{field}_reason") not in SLOT_REASONS:
+    if live is None or not allowed or not cap and r.get(f"{field}_reason") != "at_cap":
         return None
     return f"{live}/{allowed}" + (f" cap {cap}" if cap else "")
-
-
-def _reason_label(r, field="new_session"):
-    """The verdict's reason, marked with its early burndown's cause.
-
-    A burndown or at_cap whose cause is "reset" (PATCHES §56) or "pace" (§110)
-    is draining days before its roll, so the row's own roll column cannot
-    explain it: `burndown·reset`, `at_cap·pace`. The roll cause, a cause this
-    srq does not know, and a daemon that publishes no cause keep the bare
-    reason.
-    """
-    reason = r.get(f"{field}_reason")
-    cause = r.get(f"{field}_burndown_cause")
-    if reason in SLOT_REASONS and cause in EARLY_BURNDOWN_LEGENDS:
-        return f"{reason}·{cause}"
-    return reason
 
 
 def _verdict_col(eligible, reason, fallback=False, slots=None):
     if eligible is None:
         return "?"
     if reason and slots:
-        # burndown 1/2, at_cap 2/2: sessions in flight / the drain allowance.
+        # at_cap 2/2: sessions in flight / the most it takes.
         reason = f"{reason} {slots}"
     if eligible:
-        # burndown says why a nearly spent account is taking sessions first.
         return f"yes ({reason})" if reason and reason != "eligible" else "yes"
     word = "fallback" if fallback else "NO"
     return f"{word} ({reason})" if reason else word
@@ -867,19 +745,15 @@ def _render_sections(rows, where, peer=False):
                 head += f"; !! Fable 0/{fable_judged}: no account takes a new Fable session"
             elif fable_judged:
                 head += f"; Fable {fable_ready}/{fable_judged}"
-        # A column only in a section with a holder, so every section from a
-        # daemon before §56 (and every pool past the grant's expiry) reads as
-        # before.
-        show_hold = any(r["held_reset_expires_in_hours"] is not None for r in sub)
-        # Likewise a column only where an account holds a saved reset: each
-        # kind with its count and soonest expiry (§91.2). It holds §64's Fn.
+        # A column only where an account holds a saved reset: each kind with
+        # its count and soonest expiry (§91.2). It holds §64's Fn.
         reset_marks = {id(r): _reset_marks(r["resets"], r["resets_partial"], r["resets_from_claim"]) for r in sub}
         reset_width = max(map(len, reset_marks.values()), default=0)
         # Likewise a column only where an account's week has not started (§86),
         # and beside it one only where its daemon sent a request to start it (§90).
         show_unstarted = any(r["weekly_unstarted"] for r in sub)
         start_width = max((len(_start_sent(r)) for r in sub), default=0)
-        lines, any_slots, marked = [], False, set()
+        lines, any_slots = [], False
         # A column only where the daemon published a spent Fable meter (§65),
         # so a section from an older daemon, or with no Fable spent, reads as
         # before.
@@ -895,8 +769,6 @@ def _render_sections(rows, where, peer=False):
             spent = r["fable_week_spent_percent"]
             fable += (f"  fspent={col(spent)}%" if spent is not None else " " * 14) if show_spent else ""
             roll = "    -" if r["weekly_reset_hours"] is None else f"{r['weekly_reset_hours']:>5.0f}h"
-            if show_hold:
-                roll += "  2x" if r["held_reset_expires_in_hours"] is not None else "    "
             if reset_width:
                 roll += f"  {reset_marks[id(r)]:<{reset_width}}"
             if show_unstarted:
@@ -906,32 +778,20 @@ def _render_sections(rows, where, peer=False):
             fallback = not peer and local_fallback(r)
             slots = _slots(r)
             any_slots = any_slots or bool(slots)
-            reason = _reason_label(r)
-            if reason != r["new_session_reason"]:
-                marked.add(r["new_session_burndown_cause"])
-            flags = f"  new={_verdict_col(r['new_session'], reason, fallback, slots)}"
+            flags = f"  new={_verdict_col(r['new_session'], r['new_session_reason'], fallback, slots)}"
             # The case the header used to hide: open for a new session on the
             # account's own meters, refused for Fable on its own.
             if r["new_session"] and r["fable_new_session"] is False:
-                fable_label = _reason_label(r, "fable_new_session")
-                if fable_label != r["fable_new_session_reason"]:
-                    marked.add(r["fable_new_session_burndown_cause"])
-                fable_reason = fable_label or "not usable"
+                fable_reason = r["fable_new_session_reason"] or "not usable"
                 fable_slots = _slots(r, "fable_new_session")
                 if fable_slots:
                     fable_reason, any_slots = f"{fable_reason} {fable_slots}", True
                 flags += f"  FABLE-REFUSED ({fable_reason})"
-            if r["fable_held"]:
-                hold = r["fable_week_hold_percent"]
-                flags += f"  FABLE-HELD ({hold}% of week)" if hold is not None else "  FABLE-HELD"
             if r["limit_reached"]:
                 flags += "  LIMIT-REACHED"
             flags += _auth_flag(r)
             if not r["known"]:
                 flags += "  (no weekly window for this provider -- UNKNOWN, not empty)"
-            choice = _reset_choice_label(r)
-            if choice:
-                flags += f"  {choice}"
             auto = _auto_reset_label(r)
             if auto:
                 flags += f"  {auto}"
@@ -942,62 +802,29 @@ def _render_sections(rows, where, peer=False):
         print(f"=== {provider} @ {where} ({len(sub)} accounts): {head}")
         print("      (5h = short window, refills within hours; 7d = the WEEK, what actually runs out)")
         fable_legend = "fable = the Fable/oauth-apps week, its own meter; " if show_fable else ""
-        # Only a section that prints an n/m, a ·reset, a ·pace or a 2x explains
-        # it, so a section with none of them (and every row from an older
-        # daemon) reads as before.
+        # Only a section that prints an n/m or a mark explains it.
         extra = []
         if any_slots:
-            loaded = any(_slots(r) and (r["new_session_reason"] == "chosen" or r["reset_choice_mode"] == "real") for r in sub)
-            extra.append("n/m = sessions in flight / sessions it will take while draining"
-                         + (" or chosen for a saved reset" if loaded else ""))
+            extra.append("n/m = sessions in flight / the most it takes")
         if any(r.get("session_cap") for r in sub):
             extra.append("cap = the most sessions it takes since the provider answered 429 to several of them; it rises"
                          " again by itself (§156.1)")
         if show_spent:
-            # Published whatever the owner's switch says; a peer's is ranked
-            # on only by a daemon running §65 with its own switch on.
-            extra.append("fspent = the Fable meter the peer publishes; an Opus or Sonnet turn ranks the account at up to 2x"
-                         " here as it fills, only on §65 with its switch on"
-                         if peer else
-                         "fspent = the Fable meter this daemon publishes: an Opus or Sonnet turn ranks the account at up to"
-                         " 2x its weekly pace as it fills, while SUBROUTER_FABLE_SPENT_PREFERENCE is on")
-        if any(r["fable_held"] for r in sub):
-            # The held flag is the owner's verdict; a daemon ranks on it only
-            # with §118's switch on, and only for Opus and Sonnet turns.
-            extra.append("FABLE-HELD (n% of week) = the peer says the account is down to the share of its week its"
-                         " unspent Fable meter needs; an Opus or Sonnet turn goes there only when every account that can"
-                         " take it is held, here only on §118 with its switch on"
-                         if peer else
-                         "FABLE-HELD (n% of week) = down to the share of its week its unspent Fable meter needs: an Opus"
-                         " or Sonnet turn goes there only when every account that can take it is held, while"
-                         " SUBROUTER_FABLE_WEEK_HOLD is on")
-        extra.extend(legend for cause, legend in EARLY_BURNDOWN_LEGENDS.items() if cause in marked)
-        if show_hold:
-            # A peer's 2x is the peer's word that it holds the reset. This
-            # daemon ranks it at 2x only when it runs §56 with its switch on:
-            # while the box is deployed first, or with the switch off here, a
-            # box holder reads 2x and ranks at 1x.
-            extra.append("2x = the peer says it holds an unclaimed week reset; ranked 2x here only on §56 with its switch on"
-                         if peer else
-                         "2x = holds an unclaimed week reset: ranked at twice a local non-holder until claimed or expired")
+            extra.append("fspent = the Fable meter: as far as Fable runs short in the pool, an Opus or Sonnet turn goes"
+                         " first where it is spent")
         if reset_width:
             extra.append("W, F, R, U = a week reset, Fable resets, Codex reset credits, a kind the daemon does not know"
                          " (never claimed automatically)")
             extra.append("each with its count and soonest expiry in this machine's time; a Fable claim gives back the"
-                         " Fable limit, not the week, so Fn brings no 2x and no early burndown")
+                         " Fable limit, not the week")
             if any(mark in text for text in reset_marks.values() for mark in ("?", "*", "~")):
                 extra.append("? = its expiry not read yet; * = from the last good read of the credit list;"
                              " ~ = its daemon publishes no full list (before §91): what complimentary_reset says")
             if any(r["resets_from_claim"] for r in sub):
                 extra.append(RESETS_FROM_CLAIM_LEGEND)
         if show_unstarted:
-            # The fact is published whatever the owner's switch says; the
-            # daemon that places the session ranks on it with its own switch.
-            extra.append("unstarted = the peer reads its weekly window as not started; a new session from here goes"
-                         " there first only on §86 with its switch on"
-                         if peer else
-                         "unstarted = its weekly window has not started: it takes the next new session first, to start"
-                         " its clock, while SUBROUTER_START_UNSTARTED_WEEK is on")
+            extra.append("unstarted = its weekly window has not started: it takes the next new session first, to start"
+                         " its clock")
         if start_width:
             # The send is the account's own daemon's; the daemon that places a
             # session ranks on the reading alone, so a peer's send ranks nothing.
@@ -1006,18 +833,6 @@ def _render_sections(rows, where, peer=False):
                          if peer else
                          "start sent = this daemon sent one tiny request itself at that time to start the week's clock"
                          " (§90); xN = N sent in a row, the week still unstarted")
-        if any(r["reset_choice_mode"] for r in sub):
-            # The choice is the account's own daemon's (§95.1). A peer's,
-            # published in its real mode, ranks here too unless this daemon's
-            # SUBROUTER_RESET_LOADING is 0, which srq cannot read.
-            extra.append("chosen week #1 = the peer chose it to run to its limit for its next saved reset (§95, its real"
-                         " mode): a new session from here goes there first, #1 first, unless SUBROUTER_RESET_LOADING=0"
-                         " here; would choose = the peer is in shadow mode, and nothing ranks on it"
-                         if peer else
-                         "chosen week #1 = this daemon runs it to its limit for its next saved reset (§95, real mode):"
-                         " new sessions go there first, #1 first per meter (week, Fable or a Codex week), up to the"
-                         " paced ceiling and below the 5% floor; would choose = what real mode would choose (shadow):"
-                         " nothing ranks on it")
         if any(r["new_session_reason"] == "pin_only" for r in sub):
             extra.append("pin_only = it takes pinned sessions only (pinned_only, §98): no new session,"
                          " failover or refugee from the pool, here or from a peer, and no automatic reset; a pin by"
@@ -1108,16 +923,6 @@ def _auto_reset_label(r):
     return "auto=" + " ".join(w for w in words if w)
 
 
-def _reset_choice_label(r):
-    """`chosen week #1`, or in shadow mode `would choose week #1`: the meter
-    the account is run to its limit on and its place in its holder's order
-    for that meter (PATCHES §95), else ""."""
-    if r["reset_choice_mode"] is None:
-        return ""
-    words = "chosen" if r["reset_choice_mode"] == "real" else "would choose"
-    return f"{words} {RESET_CHOICE_METERS[r['reset_choice_meter']]} #{r['reset_choice_order']}"
-
-
 def _held_back_why(r):
     """Why §94.2's rule held a claim back, in a few words: the pool does not
     need the reset, with its pressure; a claim adds too little before the
@@ -1196,8 +1001,7 @@ def budget_lines(report):
     figures are the sessions on the account and the most it takes, with the cap
     found for it when the provider has refused some (§156.1)."""
     lines, rows = [], report.get("accounts") or []
-    lines.append("new sessions go to the first open account" if report.get("routing") is True
-                 else "the rules before PATCHES §146.3 place new sessions, not this order")
+    lines.append("new sessions go to the first open account")
     lines.append("")
     for provider in sorted({r["provider"] for r in rows}):
         lines.append(f"{provider}, soonest lost first")
@@ -1345,8 +1149,7 @@ def _held_resets(row):
 def _expiry_window(window):
     """A reset's expiry window as the daemon that holds the account publishes
     it (PATCHES §94.1): `opens_at`, `lead_seconds` and `why`. From the moment
-    it opens, every holder of that kind and date is chosen and loaded, the
-    expiry burndown (§95.1). None where none is published: a kind the daemon
+    it opens, a claim of that kind needs only demand at the limit. None where none is published: a kind the daemon
     does not know, no date, a date gone by, a daemon before §94, or a
     malformed one."""
     if not isinstance(window, dict) or _instant(window.get("opens_at")) is None:
@@ -1555,8 +1358,8 @@ def _render_resets(items, notes, now):
     for line in notes:
         print(line)
     if windows:
-        print("(window = when the expiry burndown of that kind and date opens (§94.1, §95): from then every holder is"
-              " chosen and loaded in real mode, and a claim needs only demand at the limit; - = none published)")
+        print("(window = the last stretch before that date (§94.1), in which a claim needs only demand at the limit;"
+              " - = none published)")
     if any(item.get("from_claim") for item in items):
         print(f"({RESETS_FROM_CLAIM_LEGEND})")
     if rows:
@@ -2312,8 +2115,6 @@ def cmd_selftest(_argv):
     check("60% headroom, refused by the daemon -> 0 ready, not 3", pool_counts(refused) == (0, 3, "verdict"))
     check("the header prints the verdict count",
           "0/3 preferred for a new session" in rendered(refused) and "with headroom" not in rendered(refused))
-    check("burndown reads as yes, with the reason",
-          _verdict_col(*new_session_verdict({"new_session": {"eligible": True, "reason": "burndown"}})) == "yes (burndown)")
 
     shadowed = summarize(claude_row(0, False, "exhausted", usable=True))
     check("new_session wins over the older usable", shadowed["new_session"] is False)
@@ -2377,32 +2178,27 @@ def cmd_selftest(_argv):
     check("codex has no Fable meter (not-applicable, not unmeasured)",
           cx["has_fable_window"] is False and "fable=" not in rendered([cx]))
 
-    print("burndown and at_cap show sessions in flight / the drain allowance (PATCHES §53)")
-    # new=yes (burndown) said nothing about how many more sessions a draining
-    # account takes. The daemon publishes the count and the allowance with
-    # every verdict; a daemon from before §31 had no verdict to carry them.
+    print("at_cap shows sessions in flight / the most the account takes (PATCHES §53)")
 
     def endgame_row(i, eligible, reason, **counts):
         row = claude_row(i, eligible, reason)
         row["normalized"]["new_session"].update(counts)
         return row
 
-    slotted = [endgame_row(0, True, "burndown", live_sessions=1, allowed_sessions=2),
+    slotted = [endgame_row(0, True, "eligible", live_sessions=1, allowed_sessions=2),
                endgame_row(1, False, "at_cap", live_sessions=2, allowed_sessions=2)]
-    legend = "       n/m = sessions in flight / sessions it will take while draining)\n"
+    legend = "       n/m = sessions in flight / the most it takes)\n"
     local = rendered([summarize(r) for r in slotted])
-    check("local: burndown reads live/allowed", "new=yes (burndown 1/2)\n" in local)
     check("local: at_cap reads live/allowed, still a fallback", "new=fallback (at_cap 2/2)\n" in local)
     check("local: the legend explains n/m", "NO = evicted;\n" + legend in local)
     remote = rendered([summarize(r) for r in slotted],
                       peer=True)
     check("peer: the same counts on a peer's rows",
-          "new=yes (burndown 1/2)\n" in remote and "new=NO (at_cap 2/2)\n" in remote)
+          "new=yes\n" in remote and "new=NO (at_cap 2/2)\n" in remote)
     check("peer: the legend explains n/m", "placed from here;\n" + legend in remote)
-    old = rendered([summarize(endgame_row(0, True, "burndown")),
-                    summarize(endgame_row(1, False, "at_cap"))])
+    old = rendered([summarize(endgame_row(1, False, "at_cap"))])
     check("a verdict without the counts (older daemon) renders as before",
-          "new=yes (burndown)\n" in old and "new=fallback (at_cap)\n" in old
+          "new=fallback (at_cap)\n" in old
           and "NO = evicted)\n" in old and "n/m" not in old)
     others = [("eligible", True), ("short_floor", False), ("burn_projection", False), ("holdout", False)]
     check("every other reason renders the same with the counts published",
@@ -2412,9 +2208,6 @@ def cmd_selftest(_argv):
     capped = rendered([summarize({**endgame_row(0, True, "eligible", live_sessions=12, allowed_sessions=27), "session_cap": 27})])
     check("a found cap shows beside the counts of any row, and is explained",
           "new=yes (eligible 12/27 cap 27)\n" in capped and "cap = the most sessions" in capped)
-    check("an allowance of 0 (outside the window) adds nothing",
-          "new=yes (burndown)\n" in rendered([summarize(endgame_row(0, True, "burndown",
-                                                                   live_sessions=0, allowed_sessions=0))]))
     fable_full = claude_row(0, True, "eligible", fable_eligible=False)
     fable_full["normalized"]["pools"][FABLE_POOL]["new_session"] = {
         "eligible": False, "reason": "at_cap", "evicted": False, "live_sessions": 2, "allowed_sessions": 2}
@@ -2422,144 +2215,52 @@ def cmd_selftest(_argv):
     check("a Fable pool at its cap shows its own counts",
           "new=yes  FABLE-REFUSED (at_cap 2/2)" in text and legend in text)
 
-    print("a saved reset's early burndown and 2x are marked; an older daemon reads as before (PATCHES §56)")
-    # An account draining at 100h from its roll read exactly like one rolling
-    # tonight, and nothing showed which accounts rank at twice their pace.
-
-    def holder_row(i, eligible, reason, cause=None, hold_secs=None, roll_secs=360000, **counts):
+    def holder_row(i, eligible, reason, roll_secs=360000, **counts):
         row = endgame_row(i, eligible, reason, **counts)
-        if cause:
-            row["normalized"]["new_session"]["burndown_cause"] = cause
-        if hold_secs is not None:
-            row["normalized"]["seconds_to_held_reset_expiry"] = hold_secs
         row["normalized"]["seconds_to_weekly_reset"] = roll_secs
         row["windows"][1]["ResetAfterSeconds"] = roll_secs
         return row
 
-    early = [holder_row(0, True, "burndown", "reset", live_sessions=1, allowed_sessions=2),
-             holder_row(1, False, "at_cap", "reset", live_sessions=2, allowed_sessions=2)]
-    reset_legend = "·reset = early burndown: holds an unclaimed week reset and under 25% of its week is left"
-    local = rendered([summarize(r) for r in early])
-    check("local: an early burndown 100h from its roll reads burndown·reset n/m",
-          "rolls   100h  new=yes (burndown·reset 1/2)\n" in local)
-    check("local: at its cap it reads at_cap·reset n/m, still a fallback",
-          "new=fallback (at_cap·reset 2/2)\n" in local)
-    check("local: the legend explains ·reset after n/m", legend.replace(")", ";") + f"       {reset_legend})\n" in local)
-    remote = rendered([summarize(r) for r in early],
-                      peer=True)
-    check("peer: the box's cause on its rows",
-          "new=yes (burndown·reset 1/2)\n" in remote and "new=NO (at_cap·reset 2/2)\n" in remote)
-    rolling = [holder_row(0, True, "burndown", "roll", roll_secs=72000, live_sessions=1, allowed_sessions=2)]
-    check("the roll cause reads as plain burndown, as a daemon with no cause does",
-          rendered([summarize(r) for r in rolling])
-          == rendered([summarize(holder_row(0, True, "burndown", roll_secs=72000,
-                                            live_sessions=1, allowed_sessions=2))]))
-    fable_early = holder_row(0, True, "eligible")
-    fable_early["normalized"]["pools"] = {FABLE_POOL: {"headroom": 0.1, "new_session": {
-        "eligible": False, "reason": "at_cap", "evicted": False, "live_sessions": 1,
-        "allowed_sessions": 1, "burndown_cause": "reset"}}}
-    check("a Fable pool at its early-burndown cap is marked too",
-          "FABLE-REFUSED (at_cap·reset 1/1)" in rendered([summarize(fable_early)]))
-
-    boosted = [holder_row(0, True, "eligible", hold_secs=580000),
-               holder_row(1, True, "eligible", roll_secs=370000)]
-    text = rendered([summarize(r) for r in boosted])
-    lines = [ln for ln in text.splitlines() if ln.startswith("  acct")]
-    check("a holder's row carries 2x next to its roll", "rolls   100h  2x  new=yes\n" in text)
-    check("a non-holder in the same section keeps the columns aligned",
-          len(lines) == 2 and "2x" not in lines[1] and lines[0].index("new=") == lines[1].index("new="))
-    check("the legend explains 2x",
-          "NO = evicted;\n       2x = holds an unclaimed week reset: ranked at twice a local non-holder"
-          " until claimed or expired)\n" in text)
-    remote = rendered([summarize(r) for r in boosted], peer=True)
-    check("peer: 2x is the peer's word, ranked 2x here only on §56 with its switch on",
-          "rolls   100h  2x  new=yes\n" in remote
-          and "\n       2x = the peer says it holds an unclaimed week reset; ranked 2x here only on §56"
-              " with its switch on)\n" in remote
-          and "ranked at twice" not in remote)
-    check("--json carries the hold in hours, and its absence as null",
-          summarize(boosted[0])["held_reset_expires_in_hours"] == 161.1
-          and summarize(boosted[1])["held_reset_expires_in_hours"] is None)
-
-    # Literal, captured from the srq before §56: a section with no cause and no
-    # hold must not move a column or gain a legend line.
-    before = [holder_row(0, True, "burndown", roll_secs=72000, live_sessions=1, allowed_sessions=2),
-              holder_row(1, False, "at_cap", roll_secs=79200, live_sessions=2, allowed_sessions=2),
+    # Literal, captured from the srq before §56: a section with nothing to mark must
+    # not move a column or gain a legend line.
+    before = [holder_row(1, False, "at_cap", roll_secs=79200, live_sessions=2, allowed_sessions=2),
               holder_row(2, True, "eligible", live_sessions=0, allowed_sessions=0)]
-    check("an older daemon's section (no cause, no hold) renders byte for byte as before",
+    check("a section with nothing to mark renders byte for byte as before",
           rendered([summarize(r) for r in before]) == (
-              "=== claude @ local (3 accounts): 2/3 preferred for a new session (the daemon's verdict),"
+              "=== claude @ local (2 accounts): 1/2 preferred for a new session (the daemon's verdict),"
               " 1 more only as fallback\n"
               "      (5h = short window, refills within hours; 7d = the WEEK, what actually runs out)\n"
               "      (fable = the Fable/oauth-apps week, its own meter; new = the verdict this daemon"
               " publishes for a peer: yes is preferred;\n"
               "       fallback = still takes a new session here when nothing preferred is left; NO = evicted;\n"
-              "       n/m = sessions in flight / sessions it will take while draining)\n"
-              "  acct0                              5h=  20%  7d=  40%  fable= 104%  rolls    20h"
-              "  new=yes (burndown 1/2)\n"
+              "       n/m = sessions in flight / the most it takes)\n"
               "  acct1                              5h=  20%  7d=  40%  fable= 104%  rolls    22h"
               "  new=fallback (at_cap 2/2)\n"
               "  acct2                              5h=  20%  7d=  40%  fable= 104%  rolls   100h  new=yes\n"
               "\n"))
 
-    print("an early burndown on the account's pace reads ·pace beside ·reset (PATCHES §110)")
-    # An idle account 50 hours from its roll, drained because its week would
-    # expire unspent, read like one rolling tonight.
-    paced = [holder_row(0, True, "burndown", "pace", roll_secs=180000, live_sessions=0, allowed_sessions=4),
-             holder_row(1, False, "at_cap", "pace", roll_secs=200000, live_sessions=4, allowed_sessions=4)]
-    pace_legend = "·pace = early burndown: at its present burn its week would roll with budget unspent"
-    local = rendered([summarize(r) for r in paced])
-    check("local: an early burndown on its pace 50h from its roll reads burndown·pace n/m",
-          "rolls    50h  new=yes (burndown·pace 0/4)\n" in local)
-    check("local: at its cap it reads at_cap·pace n/m", "new=fallback (at_cap·pace 4/4)\n" in local)
-    check("local: the legend explains ·pace, and not ·reset",
-          legend.replace(")", ";") + f"       {pace_legend})\n" in local and "·reset =" not in local)
-    both = rendered([summarize(r) for r in paced[:1] + early[:1]])
-    check("both causes in one section: each marked, ·reset's legend before ·pace's",
-          "(burndown·pace 0/4)" in both and "(burndown·reset 1/2)" in both
-          and f"       {reset_legend};\n       {pace_legend})\n" in both)
-    remote = rendered([summarize(r) for r in paced],
-                      peer=True)
-    check("peer: the box's pace cause on its rows",
-          "new=yes (burndown·pace 0/4)\n" in remote and "new=NO (at_cap·pace 4/4)\n" in remote)
-    unknown = [holder_row(0, True, "burndown", "dusk", roll_secs=180000, live_sessions=0, allowed_sessions=4)]
-    check("a cause this srq does not know reads as plain burndown",
-          rendered([summarize(r) for r in unknown])
-          == rendered([summarize(holder_row(0, True, "burndown", roll_secs=180000,
-                                            live_sessions=0, allowed_sessions=4))]))
-    check("--json carries the cause verbatim", summarize(paced[0])["new_session_burndown_cause"] == "pace")
+    print("a week reset reads Wn, a Fable reset reads Fn (PATCHES §64)")
 
-    print("only a week reset reads 2x; a Fable reset reads Fn; an older daemon's key reads as before (PATCHES §64)")
-    # Every account held a Fable reset from 2026-11-09, and a daemon before
-    # §64 held each on it, so a 2x on every row singled out nobody.
-
-    def fable_reset_row(i, fable, week=0, **keys):
+    def fable_reset_row(i, fable, week=0):
         row = holder_row(i, True, "eligible")
-        row["normalized"].update(keys)
         kinds = {k: v for k, v in (("week", week), ("fable", fable)) if v}
         row["complimentary_reset"] = {"known": True, "source": "cedar_ember", "available": bool(kinds),
                                       "remaining": week + fable, "remaining_by_kind": kinds}
         return row
 
-    week_hold = {"seconds_to_held_week_reset_expiry": 580000, "seconds_to_held_reset_expiry": 580000}
-    check("a §64 daemon's week hold reads 2x", summarize(fable_reset_row(0, 0, 1, **week_hold))["held_reset_expires_in_hours"] == 161.1)
-    check("the week key alone reads 2x",
-          summarize(fable_reset_row(0, 0, 1, seconds_to_held_week_reset_expiry=580000))["held_reset_expires_in_hours"] == 161.1)
-    check("an older daemon's legacy key alone reads 2x, as before",
-          summarize(fable_reset_row(0, 2, seconds_to_held_reset_expiry=580000))["held_reset_expires_in_hours"] == 161.1)
-    mixed = [fable_reset_row(0, 1, 1, **week_hold), fable_reset_row(1, 2), holder_row(2, True, "eligible")]
+    mixed = [fable_reset_row(0, 1, 1), fable_reset_row(1, 2), holder_row(2, True, "eligible")]
     text = rendered([summarize(r) for r in mixed])
     lines = [ln for ln in text.splitlines() if ln.startswith("  acct")]
     # These rows are a §64 daemon's, with no resets list (§91.2): the column
     # holds what complimentary_reset says, marked ~.
-    check("a week holder with a Fable reset reads 2x, W1 and F1", "rolls   100h  2x  W1 F1~  new=yes\n" in text)
-    check("a Fable-only holder reads F2 and no 2x", len(lines) == 3 and "      F2~     new=yes" in lines[1] and "2x" not in lines[1])
+    check("a week holder with a Fable reset reads W1 and F1", "rolls   100h  W1 F1~  new=yes\n" in text)
+    check("a Fable-only holder reads F2", len(lines) == 3 and "  F2~     new=yes" in lines[1])
     check("a row with neither keeps the columns aligned",
-          "2x" not in lines[2] and "F" not in lines[2].split("rolls")[1]
+          "F" not in lines[2].split("rolls")[1]
           and lines[0].index("new=") == lines[1].index("new=") == lines[2].index("new="))
     check("the legend explains Fn",
           "a Fable claim gives back the\n" not in text and
-          "; a Fable claim gives back the Fable limit, not the week, so Fn brings no 2x and no early burndown;\n" in text)
+          "; a Fable claim gives back the Fable limit, not the week;\n" in text)
     check("--json carries the Fable resets, and their absence as 0",
           summarize(mixed[1])["fable_resets"] == 2 and summarize(mixed[2])["fable_resets"] == 0)
     check("an unavailable reading or a boolean count is no Fable reset",
@@ -2569,10 +2270,8 @@ def cmd_selftest(_argv):
                                                                          "remaining_by_kind": {"fable": True}}))["fable_resets"] == 0)
 
     print("a published spent Fable meter is shown; an older daemon reads as before (PATCHES §65)")
-    # An Opus or Sonnet turn ranks an account at up to 2x its pace as its Fable
-    # meter fills, and nothing showed which accounts that moved. srq shows the
-    # daemon's published fraction, never one recomputed from the windows; the
-    # §56 literal above is the section with no such field, byte for byte.
+    # srq shows the daemon's published fraction, never one recomputed from the
+    # windows; the literal above is the section with no such field.
     spent_rows = [claude_row(0, True, "eligible", fable_week_spent=0.58), claude_row(1, True, "eligible")]
     spent_rows[1]["windows"][1]["ResetAfterSeconds"] = 90000
     text = rendered([summarize(r) for r in spent_rows])
@@ -2581,48 +2280,14 @@ def cmd_selftest(_argv):
     check("an account without it keeps the columns aligned",
           len(lines) == 2 and "fspent" not in lines[1] and lines[0].index("rolls") == lines[1].index("rolls"))
     check("the legend explains fspent",
-          "\n       fspent = the Fable meter this daemon publishes: an Opus or Sonnet turn ranks the account at up to"
-          " 2x its weekly pace as it fills, while SUBROUTER_FABLE_SPENT_PREFERENCE is on)\n" in text)
-    remote = rendered([summarize(r) for r in spent_rows], peer=True)
-    check("peer: fspent is the peer's word, ranked here only on §65 with its switch on",
-          "fspent=  58%" in remote
-          and "\n       fspent = the Fable meter the peer publishes; an Opus or Sonnet turn ranks the account at up to 2x"
-              " here as it fills, only on §65 with its switch on)\n" in remote)
+          "\n       fspent = the Fable meter: as far as Fable runs short in the pool, an Opus or Sonnet turn goes"
+          " first where it is spent)\n" in text)
     check("--json carries the published percent, and its absence as null",
           summarize(spent_rows[0])["fable_week_spent_percent"] == 58
           and summarize(spent_rows[1])["fable_week_spent_percent"] is None)
     check("zero, a string or a boolean is not a spent meter",
           all(summarize(claude_row(0, True, "eligible", fable_week_spent=v))["fable_week_spent_percent"] is None
               for v in (0, "0.5", True)))
-
-    print("an account held for Fable says so and by how much; an older daemon reads as before (PATCHES §118)")
-    held_row = claude_row(0, True, "eligible", fable_week_hold=0.45)
-    held_row["normalized"]["new_session"]["fable_held"] = True
-    hold_rows = [held_row, claude_row(1, True, "eligible", fable_week_hold=0.15), claude_row(2, True, "eligible")]
-    text = rendered([summarize(r) for r in hold_rows])
-    lines = [ln for ln in text.splitlines() if ln.startswith("  acct")]
-    check("the held account is flagged with its share of the week",
-          len(lines) == 3 and "new=yes  FABLE-HELD (45% of week)" in lines[0])
-    check("an account with a hold above its line, or none, is not flagged",
-          "FABLE-HELD" not in lines[1] and "FABLE-HELD" not in lines[2])
-    check("the legend explains FABLE-HELD",
-          "FABLE-HELD (n% of week) = down to the share of its week its unspent Fable meter needs: an Opus" in text
-          and "SUBROUTER_FABLE_WEEK_HOLD is on" in text)
-    remote = rendered([summarize(r) for r in hold_rows], peer=True)
-    check("peer: the flag is the peer's word, ranked on here only on §118 with its switch on",
-          "FABLE-HELD (45% of week)" in remote and "the peer says the account is down to the share" in remote
-          and "here only on §118 with its switch on" in remote)
-    check("--json carries the flag and the share, and their absence",
-          summarize(hold_rows[0])["fable_held"] is True and summarize(hold_rows[0])["fable_week_hold_percent"] == 45
-          and summarize(hold_rows[2])["fable_held"] is False and summarize(hold_rows[2])["fable_week_hold_percent"] is None)
-    check("a section with no held account prints no legend line",
-          "FABLE-HELD" not in rendered([summarize(claude_row(0, True, "eligible"))]))
-    check("a string or a boolean is no share, and only true is held",
-          all(summarize(claude_row(0, True, "eligible", fable_week_hold=v))["fable_week_hold_percent"] is None
-              for v in (0, "0.5", True))
-          and summarize(dict(held_row, normalized=dict(held_row["normalized"],
-                                                        new_session={"eligible": True, "reason": "eligible",
-                                                                     "fable_held": "yes"})))["fable_held"] is False)
 
     print("regression: codex is weekly-only -- no fake 5h column")
     s = summarize({
@@ -2834,12 +2499,7 @@ def cmd_selftest(_argv):
           len(lines) == 2 and "unstarted" not in lines[0] and lines[0].index("new=") == lines[1].index("new="))
     check("the legend explains unstarted",
           "\n       unstarted = its weekly window has not started: it takes the next new session first, to start"
-          " its clock, while SUBROUTER_START_UNSTARTED_WEEK is on)\n" in text)
-    remote = rendered([summarize(r) for r in unstarted], peer=True)
-    check("peer: unstarted is the peer's reading, first here only on §86 with its switch on",
-          "rolls   168h  unstarted  new=yes\n" in remote
-          and "\n       unstarted = the peer reads its weekly window as not started; a new session from here goes"
-              " there first only on §86 with its switch on)\n" in remote)
+          " its clock)\n" in text)
     check("--json carries the published fact",
           summarize(unstarted[0])["weekly_unstarted"] is True and summarize(unstarted[1])["weekly_unstarted"] is False)
     check("false, a string or a number is not unstarted",
@@ -3071,13 +2731,13 @@ def cmd_selftest(_argv):
     def listing(row, resets, **fields):
         return dict(row, resets=resets, **fields)
 
-    pool_rows = [listing(holder_row(0, True, "eligible", hold_secs=580000), [held("week", 1, week_ends), held("fable", 2, fable_ends)]),
+    pool_rows = [listing(holder_row(0, True, "eligible"), [held("week", 1, week_ends), held("fable", 2, fable_ends)]),
                  listing(holder_row(1, True, "eligible"), []),
                  listing(holder_row(2, True, "eligible"), [held("unknown", 1, raw_type="promo_reset", expiry="none_given")])]
     text = rendered([summarize(r) for r in pool_rows])
     lines = [ln for ln in text.splitlines() if ln.startswith("  acct")]
-    check("srq pool: a week holder reads 2x, then each kind with its count and soonest expiry",
-          f"rolls   100h  2x  W1 {md[week_ends]} F2 {md[fable_ends]}  new=yes\n" in text)
+    check("srq pool: a holder reads each kind with its count and soonest expiry",
+          f"rolls   100h  W1 {md[week_ends]} F2 {md[fable_ends]}  new=yes\n" in text)
     check("srq pool: a kind the daemon does not know reads U, and a row with none keeps the columns aligned",
           len(lines) == 3 and "  U1 " in lines[2] and "U" not in lines[1].split("rolls")[1]
           and len({ln.index("new=") for ln in lines}) == 1)
@@ -3231,64 +2891,7 @@ def cmd_selftest(_argv):
           and _in_how_long(_instant("2026-11-23T19:30:00Z"), _instant("2026-11-23T18:00:00Z")) == "in 1h 30m"
           and _in_how_long(_instant("2026-11-23T17:00:00Z"), _instant("2026-11-23T18:00:00Z")) == "ended 1h 0m ago")
 
-    print("an account chosen for a reset is marked with its meter and order; srq resets shows each expiry window (PATCHES §95.3)")
-    # Nothing showed which accounts a daemon runs to their limit for their next
-    # saved reset, nor when a kind's expiry burndown starts.
-    choice_why = "the pool needs its saved resets on the Claude week (...); a claim there adds 0.51 of a week (...)"
-
-    def chosen_row(row, meter="week", order=1, mode="real", label=None):
-        row = json.loads(json.dumps(row))
-        choice = {"meter": meter, "order": order, "why": choice_why}
-        if mode == "real":
-            row["normalized"]["reset_choice"] = choice
-        else:
-            row["would_choose"] = choice
-        return dict(row, label=label) if label else row
-
-    loaded = [chosen_row(holder_row(0, True, "chosen", live_sessions=3, allowed_sessions=20), label="alpha@example.com"),
-              chosen_row(holder_row(1, False, "at_cap", live_sessions=20, allowed_sessions=20), order=2),
-              chosen_row(holder_row(2, True, "eligible"), meter="fable"),
-              holder_row(3, True, "eligible")]
-    text = rendered([summarize(r) for r in loaded])
-    lines = [ln for ln in text.splitlines() if ln.startswith("  ")]
-    check("srq pool: a chosen account reads its meter and order, by its label",
-          any(ln.startswith("  alpha@example.com ") and ln.endswith("  new=yes (chosen 3/20)  chosen week #1") for ln in lines)
-          and "acct0" not in text)
-    check("srq pool: the next in the order, at its allowance, and one chosen for its Fable meter",
-          any(ln.startswith("  acct1 ") and ln.endswith("  new=fallback (at_cap 20/20)  chosen week #2") for ln in lines)
-          and any(ln.startswith("  acct2 ") and ln.endswith("  new=yes  chosen Fable #1") for ln in lines))
-    check("srq pool: an account no daemon chose is not marked",
-          any(ln.startswith("  acct3 ") and ln.endswith("  new=yes") for ln in lines))
-    check("srq pool: the legend explains the mark and n/m for a chosen account",
-          "chosen week #1 = this daemon runs it to its limit for its next saved reset (§95, real mode): new sessions go"
-          " there first, #1 first per meter" in text
-          and "n/m = sessions in flight / sessions it will take while draining or chosen for a saved reset;" in text)
-    shadow_rows = [chosen_row(holder_row(0, True, "eligible"), mode="shadow"),
-                   chosen_row(codex_row(1, 40, 300000), meter="codex_week", order=1, mode="shadow")]
-    text = rendered([summarize(r) for r in shadow_rows])
-    check("srq pool: in shadow mode a would-be choice reads in other words",
-          [ln.split("new=")[1] for ln in text.splitlines() if ln.startswith(("  acct", "  cx"))]
-          == ["yes  would choose week #1", "yes  would choose week #1"])
-    check("srq pool: the legend says nothing ranks on a would-be choice",
-          "would choose = what real mode would choose (shadow): nothing ranks on it" in text)
-    remote = rendered([summarize(r) for r in loaded], peer=True)
-    check("peer: the peer's choice, honoured from here unless this daemon's switch is 0",
-          "  chosen week #1\n" in remote
-          and "chosen week #1 = the peer chose it to run to its limit for its next saved reset (§95, its real mode):"
-              " a new session from here goes there first, #1 first, unless SUBROUTER_RESET_LOADING=0 here" in remote)
-    none = rendered([summarize(holder_row(0, True, "eligible")), summarize(codex_row(1, 40, 300000))])
-    check("srq pool: a pool with no choice has no mark and no legend line",
-          "chosen" not in none and "would choose" not in none)
-    s, w = summarize(loaded[0]), summarize(shadow_rows[1])
-    check("srq pool --json carries the choice",
-          (s["reset_choice_mode"], s["reset_choice_meter"], s["reset_choice_order"], s["reset_choice_why"]) == ("real", "week", 1, choice_why)
-          and (w["reset_choice_mode"], w["reset_choice_meter"], w["reset_choice_order"]) == ("shadow", "codex_week", 1)
-          and summarize(loaded[3])["reset_choice_mode"] is None)
-    check("a malformed choice, or one this srq cannot read, reads as none",
-          not any(summarize(chosen_row(holder_row(0, True, "eligible"), **bad))["reset_choice_mode"]
-                  for bad in ({"meter": "month"}, {"order": 0}, {"order": True}, {"order": "1"}))
-          and summarize(dict(holder_row(0, True, "eligible"), would_choose="week"))["reset_choice_mode"] is None)
-
+    print("srq resets shows each expiry window (PATCHES §94.1)")
     import datetime
     now = datetime.datetime.now(datetime.timezone.utc)
     soon, later = now + datetime.timedelta(hours=20), now + datetime.timedelta(days=17)
@@ -3312,8 +2915,7 @@ def cmd_selftest(_argv):
           any(ln.startswith("  expiry not read") and "  -  " in ln.split("Codex")[0] for ln in rows))
     check("srq resets: the window column has its head and a line that says what it is",
           any(ln.startswith("  expires") and "  window  " in ln for ln in lines)
-          and "(window = when the expiry burndown of that kind and date opens (§94.1, §95): from then every holder is"
-              " chosen and loaded in real mode" in text)
+          and "(window = the last stretch before that date (§94.1)" in text)
     check("srq resets --json carries each window",
           [i["expiry_window"]["opens_at"] if i["expiry_window"] else None
            for i in json.loads(resets_output(windowed, {"peers": []}, ["--json"]))["resets"]] == [iso(opened), iso(opens), None])
@@ -3518,7 +3120,6 @@ def cmd_selftest(_argv):
         f"{REMOTE_UNREADABLE}  peer box-2: no usage reading from it yet; its accounts are MISSING"])
     check("a found cap stands beside the count", "  open  a  box  12/27 cap 27  it" in budget_lines(
         {"accounts": [{**entry("box", "a", "open", "it", 12, 27), "cap": 27}]}))
-    check("a daemon that only logs the model says so", budget_lines({"accounts": []})[0].startswith("the rules before"))
 
     print("srq tokens: each account's tokens by kind, their API price and what they bought on its meters (PATCHES §119)")
     # The owner could not see per account how many tokens of each kind it

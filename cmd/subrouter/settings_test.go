@@ -209,12 +209,10 @@ func settingKeys(of reflect.Type, at string) (keys []string) {
 
 // restoreRules puts back what serve sets for the whole process.
 func restoreRules(t *testing.T) {
-	budget, loading, worth, start := proxy.BudgetRouting(), proxy.ResetLoading(), proxy.AutoResetWorth(), proxy.SelfStartWeek()
+	worth, start := proxy.AutoResetWorth(), proxy.SelfStartWeek()
 	mode, nearEmpty := proxy.AutoReset()
 	agent, limit := agentclaude.ResetClientUserAgent, debug.SetMemoryLimit(-1)
 	t.Cleanup(func() {
-		proxy.SetBudgetRouting(budget)
-		proxy.SetResetLoading(loading)
 		proxy.SetAutoResetWorth(worth)
 		proxy.SetSelfStartWeek(start)
 		proxy.SetAutoReset(mode, nearEmpty)

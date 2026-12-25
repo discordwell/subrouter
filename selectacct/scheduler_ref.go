@@ -107,11 +107,10 @@ type SchedulerRef struct {
 	// see capacity.go. Living beside the snapshot, they survive Set() and
 	// usage refreshes, and they are never persisted across restarts.
 	capacityUntil map[capacityMarkKey]capacityMark
-	// startSentUntil holds start marks per account (ScoreKey): a new session
-	// was given to an account whose week had not started, so the priority of
-	// PATCHES §86 is off it until the mark expires (unstarted_week.go); the
-	// daemon's own start request sets the same mark (ClaimStartMark, §90).
-	// Never cleared early and never persisted.
+	// startSentUntil holds start marks per account (ScoreKey): a session was
+	// given to an account whose week had not started, or the daemon sent a turn
+	// of its own to start it (start_marks.go). Never cleared early and never
+	// persisted.
 	startSentUntil map[string]time.Time
 	// placementReservations counts picks that have been made but have not yet
 	// crossed the caller's upstream-success boundary (PickAndReserve, upstream
@@ -128,7 +127,7 @@ type SchedulerRef struct {
 	// routedSinceRefresh it survives refreshes, so it answers "is anyone
 	// asking right now?".
 	lastDemand map[account.Provider]time.Time
-	pace       paceTracker
+	burn       burnTracker
 }
 
 func NewSchedulerRef(scheduler Scheduler) *SchedulerRef {
@@ -155,14 +154,6 @@ func (r *SchedulerRef) Get() Scheduler {
 	// drop the table that lets an email-keyed holdout find a codex-owner id.
 	if r.accountAliases != nil {
 		scheduler = scheduler.withAccountAliasMap(r.accountAliases)
-	}
-	if paces := r.pace.snapshot.Load(); paces != nil {
-		scheduler = scheduler.withPaces(*paces)
-	}
-	// Like the aliases, the start marks ride on every read: they live beside
-	// the snapshot, so a refresh cannot drop them.
-	if marks := r.startSentLocked(now); marks != nil {
-		scheduler = scheduler.withStartSent(marks)
 	}
 	return scheduler
 }
@@ -252,8 +243,7 @@ func (p *PlacementReservation) Release() {
 //
 // Upstream also attaches its in-flight counts here (WithInflightCounts, #449),
 // a headroom penalty per open attempt. This fork does not: live concurrency
-// enters ranking as Score.LiveSessions through the session-spread discount,
-// and an open attempt has spent nothing (Score.spreadAdjusted, PATCHES §10).
+// enters ranking as Score.LiveSessions.
 //
 // The caller must Commit or Release the returned reservation. A committed
 // reservation replaces the later NoteRouted call for that request.
@@ -744,7 +734,7 @@ func (r *SchedulerRef) setLockedForScoreKeys(scheduler Scheduler, scoreKeys map[
 	}
 	r.scored = true
 	r.bumpScoreRevisionLocked()
-	r.pace.observeScores(r.scheduler)
+	r.burn.observeScores(r.scheduler)
 }
 
 // markUntil is how long a mark holds an account that a fresh reading shows
@@ -1906,7 +1896,7 @@ func (r *SchedulerRef) finishRefreshLocked(scheduler Scheduler, update bool) {
 		// is still the old one, so its debits still apply.
 		r.routedSinceRefresh = nil
 		r.bumpScoreRevisionLocked()
-		r.pace.observeScores(r.scheduler)
+		r.burn.observeScores(r.scheduler)
 	}
 	r.updatedAt = time.Now()
 	r.scored = true

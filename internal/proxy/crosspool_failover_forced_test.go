@@ -48,7 +48,7 @@ func TestCrossPoolForcedFailoverRefusalRecomputesOverLocalToo(t *testing.T) {
 	// The laptop's cached body now says a-burn is burndown-eligible...
 	endBusy()
 	e2eRefetch(t, pool)
-	box.calibrate(t, map[string]string{"a-burn": selectacct.VerdictBurndown, "chip-3": selectacct.VerdictBurnProjection})
+	box.calibrate(t, map[string]string{"a-burn": selectacct.VerdictEligible, "chip-3": selectacct.VerdictBurnProjection})
 	// ...but a box session starts there before the laptop's turn arrives.
 	defer box.live(t, "a-burn")()
 	box.calibrate(t, map[string]string{"a-burn": selectacct.VerdictAtCap})
@@ -112,7 +112,7 @@ func TestCrossPoolForcedFailoverRefusalDoesNotPreferALowerPeerOverLocal(t *testi
 	}
 	endBusy()
 	e2eRefetch(t, pool)
-	box.calibrate(t, map[string]string{"a-burn": selectacct.VerdictBurndown, "b7d": selectacct.VerdictEligible})
+	box.calibrate(t, map[string]string{"a-burn": selectacct.VerdictEligible, "b7d": selectacct.VerdictEligible})
 	defer box.live(t, "a-burn")()
 
 	// Calibration, on the one ranking: with a-burn out, fifteen outranks b7d.
@@ -311,7 +311,7 @@ func TestCrossPoolForcedSwitchBackToLocalLeavesTheGiveUpStageArmed(t *testing.T)
 	}
 	endBusy()
 	e2eRefetch(t, pool)
-	box.calibrate(t, map[string]string{"a-burn": selectacct.VerdictBurndown, "b7d": selectacct.VerdictEligible})
+	box.calibrate(t, map[string]string{"a-burn": selectacct.VerdictEligible, "b7d": selectacct.VerdictEligible})
 	defer box.live(t, "a-burn")()
 
 	// Both local accounts are spent: fourteen forces the switch, a-burn wins

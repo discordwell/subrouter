@@ -2424,7 +2424,7 @@ func rankUsageRows(rows []srUsageRow) {
 
 // usageRowRankLess is the order that `sr pick` and `rec` go by, on the daemon's
 // word alone: a row that works, one that it gives a new session, a plan before
-// an API key, one that it drains before its roll, and the most left.
+// an API key, and the most left.
 func usageRowRankLess(a, b srUsageRow) bool {
 	if at, bt := usageRowStatusTier(a), usageRowStatusTier(b); at != bt {
 		return at < bt
@@ -2434,9 +2434,6 @@ func usageRowRankLess(a, b srUsageRow) bool {
 	}
 	if ak, bk := a.authMode == accounts.AuthModeAPIKey, b.authMode == accounts.AuthModeAPIKey; ak != bk {
 		return bk
-	}
-	if ad, bd := a.verdict != nil && a.verdict.Burndown, b.verdict != nil && b.verdict.Burndown; ad != bd {
-		return ad
 	}
 	if a.headroom != b.headroom {
 		return a.headroom > b.headroom

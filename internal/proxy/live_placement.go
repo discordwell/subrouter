@@ -17,11 +17,8 @@ import (
 //
 // A session used to count as live only once its request was under way
 // (ActiveSessions.Begin, after selection), so new sessions placed in the same
-// instant all read a draining account under its allowance. Twenty at once all
-// went to an account allowed 4, on a daemon's own accounts and through a box:
-// the decider ranked the box's accounts on the live counts the box last
-// published, and the box judged each targeted turn on a count that no
-// placement had joined yet.
+// instant all read an account under the number that it takes, and twenty at once
+// all went to one that took four, on a daemon's own accounts and through a box.
 //
 // Now a turn that ranks holds one placement, on the account its last ranking
 // chose, from that choice until the turn ends. A choice reads the live counts
@@ -32,11 +29,11 @@ import (
 //     for the turn's whole life, and its session is not counted a second time
 //     through its request under way (liveSessionCounts).
 //   - A box judges a targeted turn and records its placement in the same step
-//     (selectTargetedAccount), so it holds its accounts to their allowance
+//     (selectTargetedAccount), so it holds its accounts to their number
 //     whatever its deciders believe.
 //   - On a peer's account, a decider counts its own placements chosen after
-//     the peer's usage body on top of the body's live count, and reads the
-//     peer's taper on the sum (decisionCandidates, NewSessionVerdict.Placed).
+//     the peer's usage body on top of the body's live count
+//     (decisionCandidates, NewSessionVerdict.Placed).
 //     A placement chosen before the body was read is the body's to count.
 //
 // A warm session's turn ranks nothing and holds no placement. It counts once

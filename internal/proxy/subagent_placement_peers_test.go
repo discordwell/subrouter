@@ -413,25 +413,25 @@ func TestASubagentWhoseHoldLapsedIsUnlistedAndPlacedAgain(t *testing.T) {
 }
 
 // A fan-out of twenty Opus subagents of one Fable session, all in flight at
-// once on the box: each is a new session there, so the box's taper decides.
-// The account in its burndown window takes its published allowed_sessions;
+// once on the box: each is a new session there, so the box's numbers decide.
+// The account that loses its week first takes its published allowed_sessions;
 // the rest go to the steady accounts in drain order, and every turn is
 // served. Each subagent starts once the one before it is live on the box.
 // The laptop counts its own placements on top of the box's body (PATCHES
 // §117), so it stops targeting burn at its allowance and the box refuses
 // nothing; twenty started in the same instant are live_placement_test.go's.
-func TestAFanOutOfSubagentsIsPlacedWithinTheBoxsTaper(t *testing.T) {
+func TestAFanOutOfSubagentsIsPlacedWithinTheBoxsNumbers(t *testing.T) {
 	now := time.Now()
 	accountsByDrain := []string{"burn", "s1", "s2", "s3"}
 	box := newE2EBox(t, map[string]string{
-		"burn": e2eUsage(now, 5, 3*time.Hour, 70, 12*time.Hour),
+		"burn": e2eUsage(now, 5, 3*time.Hour, 78, 8*time.Hour),
 		"s1":   e2eUsage(now, 5, 3*time.Hour, 20, 100*time.Hour),
 		"s2":   e2eUsage(now, 5, 3*time.Hour, 30, 140*time.Hour),
 		"s3":   e2eUsage(now, 5, 3*time.Hour, 40, 160*time.Hour),
 	})
 	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
 	e2ePrime(t, laptop.server.RemotePool)
-	box.calibrate(t, map[string]string{"burn": selectacct.VerdictBurndown, "s1": selectacct.VerdictEligible,
+	box.calibrate(t, map[string]string{"burn": selectacct.VerdictEligible, "s1": selectacct.VerdictEligible,
 		"s2": selectacct.VerdictEligible, "s3": selectacct.VerdictEligible})
 	allowed := box.verdict("burn").AllowedSessions
 	if allowed != 4 {
@@ -483,12 +483,11 @@ func TestAFanOutOfSubagentsIsPlacedWithinTheBoxsTaper(t *testing.T) {
 		}
 	}
 	inFlight := live()
-	burn := box.verdict("burn")
 	open()
 	wg.Wait()
 
-	if inFlight["burn"] != allowed || !burn.AtCap || !inRankOrder(inFlight) {
-		t.Fatalf("in flight on the box: %v, burn %+v; want burn at its %d and the other %d on s1, s2 and s3 in drain order", inFlight, burn, allowed, fanOut-allowed)
+	if inFlight["burn"] != allowed || !inRankOrder(inFlight) {
+		t.Fatalf("in flight on the box: %v; want burn at its %d and the other %d on s1, s2 and s3 in order", inFlight, allowed, fanOut-allowed)
 	}
 	served := map[string]int{}
 	for i, got := range results {

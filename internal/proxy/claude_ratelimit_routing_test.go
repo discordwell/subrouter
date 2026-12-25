@@ -682,14 +682,11 @@ func TestClaude429FailoverUsesPoolSizedQuotaBudget(t *testing.T) {
 		}
 		accountsList = append(accountsList, accounts.Account{ID: id, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-" + id})
 		headroom := 0.90 - float64(i)*0.01
-		// Distinct ExpiryPressure values (descending with i) make each
-		// account its own pressure band, so the failover walk order is
+		// A little less left on each, so the failover walk order is
 		// deterministic: cooked-0 .. cooked-6, then fresh-7.
-		reset := int64((i + 1) * 3600)
 		scores = append(scores, selectacct.Score{
 			AccountID: id, Provider: accounts.ProviderClaude,
 			Headroom: headroom, ShortHeadroom: headroom,
-			ShortResetAfterSeconds: reset, ExpiryPressure: headroom / float64(reset),
 		})
 	}
 
@@ -784,14 +781,8 @@ func TestClaudeUsageWindowsClassifyFiveHourAsShort(t *testing.T) {
 	if score.ShortResetAfterSeconds <= 0 {
 		t.Fatalf("ShortResetAfterSeconds = %d, want > 0 (5h reset)", score.ShortResetAfterSeconds)
 	}
-	// Claude ordering runs on weekly pace, not short-window pressure: the
-	// score must carry the weekly deadline and keep ExpiryPressure zero so
-	// the 5h window gates usability without driving ranking.
 	if score.WeeklyResetAt.IsZero() {
-		t.Fatal("WeeklyResetAt should be set for a Claude account (weekly pace ordering)")
-	}
-	if score.ExpiryPressure != 0 {
-		t.Fatalf("ExpiryPressure = %v, want 0 for Claude scores (pace ordering owns ranking)", score.ExpiryPressure)
+		t.Fatal("WeeklyResetAt should be set for a Claude account")
 	}
 }
 
@@ -985,11 +976,9 @@ func TestClaudeFableProbeAddsHiddenOAuthAppsWindow(t *testing.T) {
 // headers) once the request looked like Claude Code. It must NOT synthesize a
 // COOKED fable pool. With the usage endpoint itself reporting the fable
 // bucket as null (= unused), the account gets the null-means-unused fallback
-// instead: an UNSPENT fable window, so it stays Claude-family (the Fable
-// reservation, no 5h expiry pressure) and in fable routing. The reservation is
-// off by default since PATCHES §57, so this turns it on to see it taken out.
+// instead: an UNSPENT fable window, so it stays Claude-family and in fable
+// routing.
 func TestClaudeFableProbeIgnoresHeaderless429(t *testing.T) {
-	setFableReservationForTest(t, true)
 	usageBody := `{"five_hour":{"utilization":10.0,"resets_at":"2030-01-01T00:00:00+00:00"},"seven_day":{"utilization":60.0,"resets_at":"2030-01-02T00:00:00+00:00"}}`
 	client := &http.Client{Transport: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		switch req.URL.Path {
@@ -1024,16 +1013,6 @@ func TestClaudeFableProbeIgnoresHeaderless429(t *testing.T) {
 	}
 	if fablePool.Headroom > 0.4+1e-9 {
 		t.Fatalf("fable pool Headroom = %.3f, want capped by the 60%%-used general weekly", fablePool.Headroom)
-	}
-	// That fallback is also what marks the account Claude-family: no Opus or
-	// Sonnet window is published for a null bucket. A family account reserves
-	// the unspent Fable slice out of its non-Fable weekly headroom (with §57's
-	// switch on) and is not ranked on 5h expiry pressure.
-	if score.ExpiryPressure != 0 {
-		t.Fatalf("ExpiryPressure = %v, want 0 for a Claude-family score", score.ExpiryPressure)
-	}
-	if score.WeeklyRemaining <= 0 || score.WeeklyHeadroom >= score.WeeklyRemaining {
-		t.Fatalf("WeeklyHeadroom = %.3f, WeeklyRemaining = %.3f, want the Fable reservation taken out", score.WeeklyHeadroom, score.WeeklyRemaining)
 	}
 }
 
@@ -1621,20 +1600,16 @@ func TestClaudeFailoverSkipsDeadTokenAccount(t *testing.T) {
 			{ID: "fresh@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-fresh"},
 		},
 		Sessions: store,
-		// Seed the ref with the same pressure-ordered scores as the stub:
-		// UsageScoreTTL is 0 here, so the retry path never refreshes and
-		// picks straight from this snapshot. Distinct pressures make the
-		// failover order deterministic (dead before fresh) despite placement
-		// spreading within equal-pressure bands.
+		// Seed the ref with the same scores as the stub: UsageScoreTTL is 0
+		// here, so the retry path never refreshes and picks straight from this
+		// snapshot, the account with more left first (dead before fresh).
 		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
 			{AccountID: "cooked@example.com", Provider: accounts.ProviderClaude, Headroom: 0, ShortHeadroom: 0},
-			{AccountID: "dead@example.com", Provider: accounts.ProviderClaude, Headroom: 1.0, ShortHeadroom: 1.0, ShortResetAfterSeconds: 3600, ExpiryPressure: 1.0 / 3600},
-			{AccountID: "fresh@example.com", Provider: accounts.ProviderClaude, Headroom: 0.9, ShortHeadroom: 0.9, ShortResetAfterSeconds: 4 * 3600, ExpiryPressure: 0.9 / (4 * 3600)},
+			{AccountID: "dead@example.com", Provider: accounts.ProviderClaude, Headroom: 1.0, ShortHeadroom: 1.0, ShortResetAfterSeconds: 3600},
+			{AccountID: "fresh@example.com", Provider: accounts.ProviderClaude, Headroom: 0.9, ShortHeadroom: 0.9, ShortResetAfterSeconds: 4 * 3600},
 		})),
-		// Pick order among untried candidates: dead strictly before fresh
-		// (distinct ExpiryPressure values form singleton bands, so the order
-		// is deterministic despite placement spreading), so failover tries
-		// the dead-token account first and must skip it.
+		// Pick order among untried candidates: dead strictly before fresh, so
+		// failover tries the dead-token account first and must skip it.
 		ScoreAccounts: func(ctx context.Context, available []accounts.Account) ([]selectacct.Score, int) {
 			h := map[string]float64{"cooked@example.com": 0, "dead@example.com": 1.0, "fresh@example.com": 0.9}
 			reset := map[string]int64{"dead@example.com": 3600, "fresh@example.com": 4 * 3600}
@@ -1643,7 +1618,6 @@ func TestClaudeFailoverSkipsDeadTokenAccount(t *testing.T) {
 				score := selectacct.Score{AccountID: a.ID, Provider: a.Provider, Headroom: h[a.ID], ShortHeadroom: h[a.ID]}
 				if seconds := reset[a.ID]; seconds > 0 {
 					score.ShortResetAfterSeconds = seconds
-					score.ExpiryPressure = h[a.ID] / float64(seconds)
 				}
 				scores = append(scores, score)
 			}

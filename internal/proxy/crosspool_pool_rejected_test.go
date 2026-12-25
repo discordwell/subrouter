@@ -44,7 +44,7 @@ func postFableTurn(t *testing.T, handler http.Handler, sessionID string) (int, s
 
 func TestAFableOnlyRejectionMovesTheSessionForThatModel(t *testing.T) {
 	laptop := newCrossPoolLaptop(t, []selectacct.Score{
-		crossPoolClaudeScore("a", 0.9, 150*time.Hour),
+		crossPoolClaudeScore("a", 0.9, 120*time.Hour),
 		crossPoolClaudeScore("b", 0.6, 150*time.Hour),
 	}, nil)
 	if status, served := postFableTurn(t, laptop.server.Handler(), "s1"); status != http.StatusOK || served != "a" {

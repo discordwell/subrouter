@@ -587,7 +587,7 @@ func TestE2EBurndownPeerWinsUnderItsCapAndTheNextStaysLocal(t *testing.T) {
 	box := e2eIncidentBox(t)
 	laptop := newE2ELaptop(t, e2eIncidentLocal(), box.newPool())
 	e2ePrime(t, laptop.server.RemotePool)
-	box.calibrate(t, map[string]string{"chip-5": selectacct.VerdictBurndown})
+	box.calibrate(t, map[string]string{"chip-5": selectacct.VerdictEligible})
 
 	release := make(chan struct{})
 	var releaseOnce sync.Once
@@ -678,7 +678,7 @@ func TestE2ELocalPreferenceIsTwoXAgainstARealBox(t *testing.T) {
 			laptop := newE2ELaptop(t, e2eFiveDays(), box.newPool())
 			e2ePrime(t, laptop.server.RemotePool)
 			if _, ok := tc.usage["bburn"]; ok {
-				box.calibrate(t, map[string]string{"bburn": selectacct.VerdictBurndown, "b2d": selectacct.VerdictEligible})
+				box.calibrate(t, map[string]string{"bburn": selectacct.VerdictEligible, "b2d": selectacct.VerdictEligible})
 			}
 			got := laptop.turn(t, "s1")
 			turns := box.seen()
@@ -714,7 +714,7 @@ func TestE2ETargetRefusalRecomputesToTheNextBestAccount(t *testing.T) {
 			box := newE2EBox(t, tc.usage)
 			laptop := newE2ELaptop(t, e2eFiveDays(), box.newPool())
 			e2ePrime(t, laptop.server.RemotePool) // chip-5 published idle: burndown-eligible
-			box.calibrate(t, map[string]string{"chip-5": selectacct.VerdictBurndown})
+			box.calibrate(t, map[string]string{"chip-5": selectacct.VerdictEligible})
 			defer box.live(t, "chip-5")()
 			box.calibrate(t, map[string]string{"chip-5": selectacct.VerdictAtCap})
 
@@ -1086,7 +1086,7 @@ func TestE2EColdSessionIsRerankedAcrossEveryPoolAndAWarmOneIsNot(t *testing.T) {
 		if _, err := box.store.Put("claude", "s1", "chip-5", ""); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := laptop.store.Put("claude", "s1", "fourteen", ""); err != nil {
+		if _, err := laptop.store.Put("claude", "s1", "fifteen", ""); err != nil {
 			t.Fatal(err)
 		}
 		markIdle(laptop.active, "s1", warmSessionIdleTTL+10*time.Minute)
@@ -1096,8 +1096,8 @@ func TestE2EColdSessionIsRerankedAcrossEveryPoolAndAWarmOneIsNot(t *testing.T) {
 			t.Fatal("calibration: the hold must have lapsed")
 		}
 		got := laptop.turn(t, "s1")
-		if got.Status != http.StatusOK || got.ServedBy != "fifteen" {
-			t.Fatalf("status %d served by %q; want the re-rank's winner, fifteen (chip-5 is at its cap)", got.Status, got.ServedBy)
+		if got.Status != http.StatusOK || got.ServedBy != "fourteen" {
+			t.Fatalf("status %d served by %q; want the re-rank's winner, fourteen (chip-5 is at its cap)", got.Status, got.ServedBy)
 		}
 		if turns := box.seen(); len(turns) != 0 {
 			t.Fatalf("box turns %+v; nothing on the box is eligible", turns)
@@ -1191,7 +1191,7 @@ func TestE2EPeerThatSubstitutesTheTargetIsReRankedNextTurn(t *testing.T) {
 	end := box.live(t, "chip-5") // published at its cap
 	e2ePrime(t, laptop.server.RemotePool)
 	end() // and free again when the turn arrives: the box's own pick is chip-5
-	box.calibrate(t, map[string]string{"chip-5": selectacct.VerdictBurndown})
+	box.calibrate(t, map[string]string{"chip-5": selectacct.VerdictEligible})
 
 	got := laptop.turn(t, "s1")
 	if got.Status != http.StatusOK || got.ServedBy != "chip-5" {

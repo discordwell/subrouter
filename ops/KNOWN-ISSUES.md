@@ -313,20 +313,6 @@ Fixed by [PATCHES.md §50](PATCHES.md). It affects every build before it with a 
 - **Bystanders of a real `peer_down` rode their local placeholders.** A box-held session that did not trip the opening lost its hold with no line, and its next turn stayed on its local placeholder pin under the warm rule. A fix was deferred. Closed by PATCHES §67 (67.5): each such session's next turn re-ranks as forced, and each ended hold logs its own line.
 - **The observer's blind spots.** Only `Server.transport()` and the local Codex websocket dial count as evidence, not usage sweeps, token refreshes, the Fable chain and Bedrock, the Azure Codex fallback or the Codex regional egress. A machine whose only local traffic goes those ways reads a dead box as itself offline: its first opening keeps holds (`why=no_answer`) and counts as a local failure. Holds then live until this machine comes back (a local answer with no local failure after it) and two peer requests sent since then fail, or the 70-minute bound lapses. The second request need only follow the first's seen failure, not a cooldown, because a held turn is admitted by the breaker before the X6 wait for a usage body (up to 250 ms) and dated after it. Each cooldown until then, held turns pay the dial or header bound again. A drop nothing observed, after a local answer in the outage, reads as the box down, as does the first cold link after a reboot or wake whose one failed held turn timed out offline with its fallback unobserved, in a daemon with no local failure since start.
 
-## Residual gaps §56 leaves open
-
-- **A box from before §56 publishes no hold.** Until it deploys, a §56 laptop ranks the box's holders at 1x and the box's verdict drains them only on their 24h roll. Nothing is misrouted; they get no priority.
-- **An older laptop honours a §56 box's early burndown without the 2x.** The verdict's `burndown: true` is drained first by any laptop since §31. The 2x needs `seconds_to_held_reset_expiry`, which an older laptop ignores.
-- **A reserved holder may never burn down early.** The reserve gate reads `WeeklyHeadroom` (less the live debit), so a reserve above the holder's spendable week keeps it out.
-- **`sr status` does not show why an account drains early.** Since §113 its `Status` cell reads `draining 1/2` on a draining account, from the router's verdict, but not whether the cause is the roll, a held reset or the account's pace. Read `srq pool` (`burndown·reset n/m`, `burndown·pace n/m` since §110, `2x`) or the pool board.
-- **In shadow mode, the default, nothing claims the reset.** An early-burndown holder stays at its wall until the owner runs `sr claude reset <name>` or the week rolls, and the daemon logs what it would claim (§93). With `SUBROUTER_AUTO_RESET=1` the daemon that holds the account claims the reset there itself, behind the owner's under-1% condition, and the account's turns wait for it on the account (§93.2). It claims only when the claim is worth making (§94.2): a holder in a pool that does not need its reset, or whose roll is too near for a claim to add a quarter of a week, is held back and stays at its wall until a later reading or wall finds the claim worth it, or until the reset's last hour (§142).
-
-## Residual gaps §57 leaves open
-
-- **Opus and Sonnet can spend an account's whole week while its Fable meter is unspent.** With the Fable reservation off (the default since 2026-10-15), nothing keeps budget back for Fable, so Fable capacity can be stranded, which §10's reservation prevented. Accepted while no Fable model's weekly limit binds. When a new Fable ships whose limit does, the reservation has to be turned on in the code.
-- **Mixed switches or versions skew the cross-pool ranking.** Each daemon publishes its own `weekly_headroom` and the laptop ranks box accounts on the box's number. A box with the reservation (pre-§57, or switch on) publishes about half its measured week for a Fable-unspent account, so the laptop ranks it at about half pace until both run the same setting. Nothing goes to a spent account; only the balance between pools is off.
-- **The pool board's box rows follow this daemon's switch, not the box's**, because `schedulerFromStatuses` rescores box rows from the box's raw windows here.
-
 ## Before §58: a network blip fails every turn in flight at once
 
 A pre-§58 daemon answers a turn whose upstream it cannot reach with an immediate 5xx: `502 upstream request failed` for a DNS failure or a refused or timed-out dial, `502 refresh selected account: account token refresh did not complete: …` when the token refresh hit the same network, or the upstream's own 500/502/503/504. Claude Code retries a few times within a minute and then gives up the turn, and a workflow agent that gives up is gone. On 2026-10-20 the laptop logged 2,410 such `/v1/messages` failures in four hours across two outages (DNS `no such host`, then `connection refused` to the gateway). Check the daemon's build before blaming the network alone: a §58 daemon logs `proxy hold is on` at start and `proxy hold started` while absorbing an outage.
@@ -358,18 +344,10 @@ A pre-§59 daemon (with §58) holds a turn whose lookup fails and retries the sa
 - **Codex websocket turns** get sticky DNS but are neither spilled nor held (§58).
 - **Tool calls** (`ssh`, `gh`) use the system resolver and still fail during a DNS outage.
 
-## Residual gaps §95 leaves open
-
-- **`sr status` does not show a reset choice** (§139). Read `srq pool` (`chosen week #1`, or `would choose week #1` in shadow mode) or the pool board.
-- **A daemon from before §95 ignores a peer's choice.** It places new sessions on its own ranking, so only the holder's own routing loads its chosen accounts. Deploy every daemon before a holder goes to real mode.
-- **The board marks the first peer's choices only**, since it has a panel for the first peer alone (§31's D0). `srq pool` reads every configured peer.
-- **The `paced allowance` log line reports only accounts in their burndown window**, not a chosen account's allowance (§95.2). `srq pool` shows it as `chosen n/m`.
-
 ## Residual gaps §96 leaves open
 
 - **Two daemons can still read need differently near the bar.** Each daemon holds its own answer, so a daemon that read 1.02 holds `yes` at 0.98 while one that has read nothing above 0.98 since it started says `no`. The hold steadies each daemon's answer over time, not the pool's at one moment, and each daemon decides only for its own accounts.
-- **A Claude choice keeps its old order only until 30 minutes after its gap began.** After that its order follows the value of a claim at its wall again, as every standing choice's does.
-- **Need's memory is lost at a restart and at a worker swap.** The new process answers from the figures alone. An unsettled claim is not lost: its record is on disk (§93.2), and the choice reads it.
+- **Need's memory is lost at a restart and at a worker swap.** The new process answers from the figures alone. An unsettled claim is not lost: its record is on disk (§93.2).
 
 ## Residual gaps §102 leaves open
 
@@ -382,40 +360,10 @@ A pre-§59 daemon (with §58) holds a turn whose lookup fails and retries the sa
 ## Residual gaps §103 leaves open
 
 - **A hold at the claim's last check reads as a failed claim.** When §103's gate holds a real claim just before it sends (the roll came under 24 hours), nothing is sent, but the decision's verdict is `failed` and `srq pool` shows `CLAIM FAILED`, as for the other last checks of §93.2. The reason says `nothing was sent: §103 holds it on the reading before the claim`.
-- The three gaps of §103's Fable week room are resolved by §105, which removed it: a Fable reset in its last chance is claimed whatever the account's week, §95 no longer reads the week (§112 reads it again for a Fable choice, against the Fable meter), and a Fable wall no longer needs a fresh week reading.
-
-## Residual gaps §104 leaves open
-
-- **A Fable turn ranked across the peers alone does not load a peer's Fable choice.** §95.2 loads an account chosen for its Fable meter on the Fable pool, and a daemon honours a peer's choice. The ranking of the peers alone (the laptop's usual path, its own pool unable to serve) is still not scoped for a Fable turn, so there a Fable choice ranks as a steady account. Scoping it is one line in `peersOnlyScheduler`, but it moves the laptop's Fable sessions onto the chosen accounts at once, so it waits for the owner. An Opus or Sonnet turn is scoped since §104.
-- **A Haiku turn never ranks on the Fable meter.** §65 leaves Haiku out so that a session that opens with a Haiku call is not pinned where Fable is spent. In the 72 hours §104 measured, every placement made on a Haiku turn was a session that ran Haiku throughout, and that work spends the week as Opus does. Claude Code's own side calls are not in the transcripts, so how often a session opens with one was not measured.
 
 ## Residual gaps §105 leaves open
 
-- **An account loaded for its Fable reset can meet its week wall first.** Resolved by §112 outside the expiry window: §95 chooses an account for its Fable reset only with as much of its week left as of its Fable meter. Inside the window it remains (Residual gaps §112 leaves open).
 - **A Fable reset behind a week reset is not claimed for Fable.** Only the grant Anthropic names next is ever claimed, so an account out of Fable whose next grant is a week reset waits until that week reset is used, as before §103.
-
-## Residual gaps §110 leaves open
-
-- **The drain is still soonest roll first.** An account in early burndown on its pace joins behind every earlier roll. A live session discounts a draining account, so under load it can take the next session ahead of an account in its last 24 hours that carries sessions (§41).
-- **Some budget still expires when demand is under capacity.** §110 changes which: an idle account near its roll spends ahead of accounts with more time left.
-- **The burn lags by up to 2 hours.** The burn is read over 2 hours, so an account can take a few sessions more than it needs before its burn shows them, and reach its limit before its roll.
-- **Not covered: Codex accounts, and accounts held by a peer from before §110.** The tracker measures local Claude accounts only, and an older peer publishes no `pace` cause, so its idle accounts drain only in their last 24 hours.
-- **An unmeasured account stays out.** For 30 minutes after a restart no account is in early burndown on its pace.
-
-## Residual gaps §111 leaves open
-
-- **The week can run ahead of the Fable meter by what admitted sessions spend.** A session admitted while an account chosen for Fable had its meters level stays after the week passes the Fable meter. Leaving the early burndown changes only where the next new session goes.
-- **Steady ranking still sends Opus work to a Fable-chosen account whose week is ahead.** Out of the drain, it ranks on its pace like any steady account.
-- **An unknown Fable meter reads as untouched.** An account chosen for Fable with no Fable reading joins the early burndown only while its week is untouched.
-
-## Residual gaps §112 leaves open
-
-- **An account one point behind is dropped at once.** It is chosen for its Fable reset again only when its Fable meter catches up with its week.
-- **Inside an expiry window an account that cannot run its Fable meter out is still loaded.** The window loads every holder whatever its week so such an account can still meet its week wall with Fable left, and its sessions then move at once.
-- **A Fable holder left out by the cap takes Fable work only by ordinary ranking.** By default one account per daemon is loaded for its Fable meter, and the others spend theirs as the pace ranks them.
-- **A restart forgets the account chosen for Fable.** The first pass after it chooses the claim that adds the most, which may be another account.
-- **The cap is per daemon.** Each daemon chooses among its own accounts, so a pool of three daemons can hold three Fable choices.
-- **An account left out by the cap carries no mark.** `srq pool` and the board mark only the chosen accounts, and the cap's reason shows only in a stop line.
 
 ## Residual gaps §113 leaves open
 

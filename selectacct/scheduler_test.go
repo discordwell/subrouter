@@ -22,36 +22,6 @@ func TestPickPrefersHeadroom(t *testing.T) {
 	}
 }
 
-func TestPickPrefersSoonExpiringHealthyHeadroom(t *testing.T) {
-	scheduler := NewScheduler([]Score{
-		{AccountID: "later-full", Headroom: 1.00, ShortHeadroom: 1.00, ShortResetAfterSeconds: 5 * 60 * 60, ExpiryPressure: 1.00 / float64(5*60*60)},
-		{AccountID: "soon-healthy", Headroom: 0.93, ShortHeadroom: 0.93, ShortResetAfterSeconds: 3 * 60 * 60, ExpiryPressure: 0.93 / float64(3*60*60)},
-	})
-
-	got, err := scheduler.Pick([]account.Account{{ID: "later-full"}, {ID: "soon-healthy"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != "soon-healthy" {
-		t.Fatalf("got %q, want soon-healthy", got.ID)
-	}
-}
-
-func TestPickProtectsLowShortWindowHeadroom(t *testing.T) {
-	scheduler := NewScheduler([]Score{
-		{AccountID: "soon-low", Headroom: 0.27, ShortHeadroom: 0.27, ShortResetAfterSeconds: 157 * 60, ExpiryPressure: 0.27 / float64(157*60)},
-		{AccountID: "soon-full", Headroom: 1.00, ShortHeadroom: 1.00, ShortResetAfterSeconds: 164 * 60, ExpiryPressure: 1.00 / float64(164*60)},
-	})
-
-	got, err := scheduler.Pick([]account.Account{{ID: "soon-low"}, {ID: "soon-full"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != "soon-full" {
-		t.Fatalf("got %q, want soon-full", got.ID)
-	}
-}
-
 func TestPickBreaksTiesByFewestSessions(t *testing.T) {
 	scheduler := NewScheduler([]Score{
 		{AccountID: "a", Headroom: 0.75, Sessions: 4},
@@ -234,31 +204,6 @@ func TestLiveDebitsSurviveForModelAndSessionCounts(t *testing.T) {
 	}
 }
 
-func TestFablePickPrefersSoonerWeeklyReset(t *testing.T) {
-	const fable = "claudefable"
-	soon := ScoreFromLimitWindows("soon@example.com", 0, []LimitWindow{
-		{Name: "5h", Feature: fable, UsedPercent: 10, LimitWindowSeconds: 5 * 60 * 60, ResetAfterSeconds: 5 * 60 * 60},
-		{Name: "oauth-apps-weekly", Feature: fable, UsedPercent: 10, LimitWindowSeconds: 7 * 24 * 60 * 60, ResetAfterSeconds: 2 * 60 * 60},
-	})
-	soon.Provider = account.ProviderClaude
-	later := ScoreFromLimitWindows("later@example.com", 0, []LimitWindow{
-		{Name: "5h", Feature: fable, UsedPercent: 10, LimitWindowSeconds: 5 * 60 * 60, ResetAfterSeconds: 5 * 60 * 60},
-		{Name: "oauth-apps-weekly", Feature: fable, UsedPercent: 10, LimitWindowSeconds: 7 * 24 * 60 * 60, ResetAfterSeconds: 5 * 24 * 60 * 60},
-	})
-	later.Provider = account.ProviderClaude
-	scheduler := NewScheduler([]Score{later, soon}).ForModel(fable)
-	picked, err := scheduler.Pick([]account.Account{
-		{ID: "later@example.com", Provider: account.ProviderClaude, AuthMode: account.AuthModeOAuth, Token: "x"},
-		{ID: "soon@example.com", Provider: account.ProviderClaude, AuthMode: account.AuthModeOAuth, Token: "x"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if picked.ID != "soon@example.com" {
-		t.Fatalf("picked %q, want sooner-resetting fable account", picked.ID)
-	}
-}
-
 // Opus routing's weekly behavior is pinned in claude_pace_test.go
 // (TestOpusTrafficPrefersFableConsumedAccount and friends): opus now follows
 // weekly pace (with a fable reservation while PATCHES §57's switch is on)
@@ -288,8 +233,7 @@ func TestSchedulerRefLiveDebitLifecycle(t *testing.T) {
 // A long window is at least six days (upstream #379, adapted), the rule
 // internal/accounts and sr status share. A mid-length cap (OpenRouter
 // "daily", Kimi "1d") still blocks routing when it is spent, but it is not
-// the week: read as one it would earn weekly pace and, rolling within a day,
-// a permanent seat in the endgame drain.
+// the week.
 func TestWeeklyWindowUsesSixDayLongWindowThreshold(t *testing.T) {
 	day := int64(24 * 60 * 60)
 	session := int64(5 * 60 * 60)
@@ -310,8 +254,8 @@ func TestWeeklyWindowUsesSixDayLongWindowThreshold(t *testing.T) {
 	dailyOnly := ScoreFromLimitWindowsAt("acct", 0, []LimitWindow{
 		{Name: "daily", UsedPercent: 40, LimitWindowSeconds: day, ResetAfterSeconds: 3600},
 	}, now)
-	if !dailyOnly.WeeklyResetAt.IsZero() || dailyOnly.InEndgameWindow(now) {
-		t.Fatalf("a daily-only account was paced as a week rolling within the day: %+v", dailyOnly)
+	if !dailyOnly.WeeklyResetAt.IsZero() {
+		t.Fatalf("a daily-only account reads as a week that rolls within the day: %+v", dailyOnly)
 	}
 
 	for _, tc := range []struct {

@@ -535,28 +535,21 @@ func TestATurnGoesStraightToTheBoxOfItsAccount(t *testing.T) {
 // Whichever box is asked, the same account is chosen: a box's own accounts are
 // no better to it than the other's. For an agent on the box itself they are.
 func TestEitherBoxChoosesTheSameAccount(t *testing.T) {
-	for _, budget := range []bool{false, true} {
-		t.Run(fmt.Sprintf("budget routing %v", budget), func(t *testing.T) {
-			SetBudgetRouting(budget)
-			t.Cleanup(func() { SetBudgetRouting(false) })
-			for name, usage := range map[string]struct{ a, b, want string }{
-				// 1.5 times the pace: more than equal, less than twice.
-				"b rolls sooner":  {usageRolling(0, 150*time.Hour), usageRolling(0, 100*time.Hour), "bee"},
-				"a rolls sooner":  {usageRolling(0, 100*time.Hour), usageRolling(0, 150*time.Hour), "ann"},
-				"they are equal":  {usageRolling(10, 120*time.Hour), usageRolling(10, 120*time.Hour), "ann"},
-				"untouched weeks": {usageRolling(0, 168*time.Hour), usageRolling(0, 168*time.Hour), "ann"},
-			} {
-				p := newPair(t, map[string]string{"ann": usage.a}, map[string]string{"bee": usage.b}, nil, nil)
-				for _, box := range []*pairBox{p.a, p.b} {
-					if got := p.claude(t, box.front.URL, "from-"+box.name, nil); got.status != http.StatusOK {
-						t.Fatalf("%s, asked %s: status %d\n%s", name, box.name, got.status, p.logged())
-					}
-					if got := p.provider.last(t).Token; got != "tok-"+usage.want {
-						t.Errorf("%s: box %s chose %s, want %s", name, box.name, got, usage.want)
-					}
-				}
+	for name, usage := range map[string]struct{ a, b, want string }{
+		"b rolls sooner":  {usageRolling(0, 150*time.Hour), usageRolling(0, 100*time.Hour), "bee"},
+		"a rolls sooner":  {usageRolling(0, 100*time.Hour), usageRolling(0, 150*time.Hour), "ann"},
+		"they are equal":  {usageRolling(10, 120*time.Hour), usageRolling(10, 120*time.Hour), "ann"},
+		"untouched weeks": {usageRolling(0, 168*time.Hour), usageRolling(0, 168*time.Hour), "ann"},
+	} {
+		p := newPair(t, map[string]string{"ann": usage.a}, map[string]string{"bee": usage.b}, nil, nil)
+		for _, box := range []*pairBox{p.a, p.b} {
+			if got := p.claude(t, box.front.URL, "from-"+box.name, nil); got.status != http.StatusOK {
+				t.Fatalf("%s, asked %s: status %d\n%s", name, box.name, got.status, p.logged())
 			}
-		})
+			if got := p.provider.last(t).Token; got != "tok-"+usage.want {
+				t.Errorf("%s: box %s chose %s, want %s", name, box.name, got, usage.want)
+			}
+		}
 	}
 	here := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
 	here.RemoteAddr = "127.0.0.1:5000"
@@ -573,9 +566,9 @@ func TestEitherBoxChoosesTheSameAccount(t *testing.T) {
 // more than it allows, whoever decides. BURST_FILL=100 fills every place, where
 // a turn that two accounts refused may still go one over (PATCHES §31).
 func TestABurstKeepsToEachAccountsAllowance(t *testing.T) {
-	// Each account rolls within a day with half its week left, and says how
-	// many sessions it takes.
-	soon := e2eUsage(time.Now(), 5, 4*time.Hour, 50, 20*time.Hour)
+	// Each account has 22% of its week for six hours and takes five sessions, fewer
+	// than its gate lets run side by side.
+	soon := e2eUsage(time.Now(), 5, 4*time.Hour, 78, 6*time.Hour)
 	p := newPair(t, map[string]string{"ann": soon, "abe": soon}, map[string]string{"bee": soon, "bob": soon}, nil, nil)
 	allowed := map[string]int{}
 	for _, box := range []*pairBox{p.a, p.b} {
@@ -1412,8 +1405,6 @@ func TestAStartedBoxClaimsNoSessionThatWentOnElsewhere(t *testing.T) {
 // before any of their turns has come, and one over it is refused. The box that
 // decides counts them too, with no new reading of the other.
 func TestASessionPlacedByTheOtherBoxCountsAtOnce(t *testing.T) {
-	SetBudgetRouting(true)
-	t.Cleanup(func() { SetBudgetRouting(false) })
 	// Both burn down, bee first: what is left of a last day takes a handful of
 	// sessions.
 	last := func(rollsIn time.Duration) string { return e2eUsage(time.Now(), 5, 4*time.Hour, 70, rollsIn) }

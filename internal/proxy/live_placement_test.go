@@ -22,11 +22,11 @@ import (
 
 var burstAccounts = []string{"burn", "s1", "s2", "s3"}
 
-// burstUsage: burn has 30% of its week left and rolls in 12 hours, so it
-// drains with allowed_sessions 4; the steady accounts follow it.
+// burstUsage: burn has 22% of its week left for 8 hours, so it takes 4 sessions; the
+// steady accounts, which take 14 each, follow it.
 func burstUsage(now time.Time) map[string]string {
 	return map[string]string{
-		"burn": e2eUsage(now, 5, 3*time.Hour, 70, 12*time.Hour),
+		"burn": e2eUsage(now, 5, 3*time.Hour, 78, 8*time.Hour),
 		"s1":   e2eUsage(now, 5, 3*time.Hour, 20, 100*time.Hour),
 		"s2":   e2eUsage(now, 5, 3*time.Hour, 30, 140*time.Hour),
 		"s3":   e2eUsage(now, 5, 3*time.Hour, 40, 160*time.Hour),
@@ -37,7 +37,7 @@ func burstUsage(now time.Time) map[string]string {
 // the others take new sessions.
 func burstCalibrate(t *testing.T, server Server) {
 	t.Helper()
-	want := map[string]string{"burn": selectacct.VerdictBurndown, "s1": selectacct.VerdictEligible,
+	want := map[string]string{"burn": selectacct.VerdictEligible, "s1": selectacct.VerdictEligible,
 		"s2": selectacct.VerdictEligible, "s3": selectacct.VerdictEligible}
 	for account, reason := range want {
 		if got := server.selectionScheduler("", "").NewSessionVerdict("claude", account, time.Now()); got.Reason != reason ||
@@ -541,7 +541,7 @@ func TestAPlacementServedHereAfterThePeersRefuseCountsHere(t *testing.T) {
 	laptop := newE2ELaptop(t, map[string]string{"own": e2eUsage(now, 5, 3*time.Hour, 20, 100*time.Hour)}, box.newPool().WithName("box"))
 	e2ePrime(t, laptop.server.RemotePool)
 	for _, account := range []string{"p1", "p2", "p3"} {
-		if got := box.verdict(account); got.Reason != selectacct.VerdictBurndown || got.AllowedSessions != 1 {
+		if got := box.verdict(account); got.Reason != selectacct.VerdictEligible || got.AllowedSessions != 1 {
 			t.Fatalf("calibration: %s verdict %+v; want burndown allowing 1", account, got)
 		}
 		t.Cleanup(box.live(t, account))
@@ -672,7 +672,7 @@ func TestTwentyFableSessionsAtOnceSubstitutedToOpusTakeOnlyTheAllowance(t *testi
 		return claudeUsageJSON(now, 5, 3*time.Hour, weeklyUsed, weeklyReset, claudeFableBucket(now, 100, weeklyReset))
 	}
 	server, _, upstream, _ := e2eMeasuredServer(t, map[string]string{
-		"burn": fableSpent(70, 12*time.Hour),
+		"burn": fableSpent(78, 8*time.Hour),
 		"s1":   fableSpent(20, 100*time.Hour),
 		"s2":   fableSpent(30, 140*time.Hour),
 		"s3":   fableSpent(40, 160*time.Hour),

@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"io"
 	"maps"
-	"math"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -24,15 +22,6 @@ import (
 // drains early below a quarter of its week. selectacct decides both from
 // Score.ResetHeldUntil; these tests pin how this daemon sets it, publishes it,
 // reads a peer's, and shows it.
-
-// setResetHoldPriorityForTest flips the process switch for one test. Only for
-// tests that are not t.Parallel.
-func setResetHoldPriorityForTest(t *testing.T, on bool) {
-	t.Helper()
-	prev := selectacct.ResetHoldPriority()
-	selectacct.SetResetHoldPriority(on)
-	t.Cleanup(func() { selectacct.SetResetHoldPriority(prev) })
-}
 
 // The carry rule. A Known cedar_ember reading decides; a reading that knows
 // nothing carries the seed's hold; another program's reset holds nothing.
@@ -177,13 +166,6 @@ func TestBothScoreBuildSitesHoldAnAccountOnItsSavedReset(t *testing.T) {
 				t.Errorf("%s: %s held until %v, want %v", site, id, score.ResetHeldUntil, wantHold)
 			}
 		}
-		fable, _ := held("fable")
-		if fable.WeeklyRemaining <= 0 || fable.WeeklyRemaining >= selectacct.ResetBurndownWeeklyRemaining {
-			t.Fatalf("calibration: %s read fable's week as %v remaining, want under a quarter", site, fable.WeeklyRemaining)
-		}
-		if cause := fable.BurndownCause(time.Now()); cause != "" {
-			t.Errorf("%s: fable, holding only Fable grants, is in burndown (%q)", site, cause)
-		}
 	}
 
 	t.Run("usage-status republish", func(t *testing.T) {
@@ -325,96 +307,6 @@ func TestTheScheduledRefreshNeverStartsAFallbackRead(t *testing.T) {
 	})
 }
 
-// The owner publishes the week hold at the top level only, under the week
-// key and the legacy key alike, and decides early burndown itself: a holder
-// with a fifth of its week left, three days from its roll, goes out with its
-// hold and a burndown verdict naming the reset, and an identical account
-// without the reset goes out with neither. So does an identical account
-// holding only Fable grants: today's block, which clears no week. Off, the
-// box publishes no hold and no early burndown.
-func TestABoxPublishesItsHoldAtTheTopLevelAndItsEarlyBurndownInTheVerdict(t *testing.T) {
-	now := time.Now()
-	ends := now.Add(5 * 24 * time.Hour)
-	box, _, _ := claudeUsageBox(t, map[string]string{
-		"holder": resetHoldUsage(now, 80, resetBlock(true, false, false, false, 1, ends)),
-		"plain":  resetHoldUsage(now, 80, ""),
-		"fable":  resetHoldUsage(now, 80, cedarEmberBlock(fableGrant(2, fableGrantEnds(now)))),
-	}, nil)
-	// The wire as peers read it, keys spelled out.
-	type entry struct {
-		Week       *float64                      `json:"seconds_to_held_week_reset_expiry"`
-		Legacy     *float64                      `json:"seconds_to_held_reset_expiry"`
-		NewSession *selectacct.NewSessionVerdict `json:"new_session"`
-	}
-	type row struct {
-		ID                 string                           `json:"id"`
-		ComplimentaryReset *accounts.ComplimentaryResetInfo `json:"complimentary_reset"`
-		Normalized         struct {
-			entry
-			Pools map[string]entry `json:"pools"`
-		} `json:"normalized"`
-	}
-	byID := func() map[string]row {
-		req := httptest.NewRequest(http.MethodGet, remotePoolUsagePath, nil)
-		req.Header.Set("Authorization", "Bearer admin")
-		recorder := httptest.NewRecorder()
-		box.Handler().ServeHTTP(recorder, req)
-		var rows []row
-		if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &rows) != nil {
-			t.Fatalf("usage-status = %d: %s", recorder.Code, recorder.Body.String())
-		}
-		out := map[string]row{}
-		for _, r := range rows {
-			if r.Normalized.NewSession == nil || len(r.Normalized.Pools) == 0 {
-				t.Fatalf("calibration: %s published no verdict or pools: %+v", r.ID, r.Normalized)
-			}
-			out[r.ID] = r
-		}
-		return out
-	}
-	noHold := func(t *testing.T, r row) {
-		t.Helper()
-		scopes := map[string]entry{"account": r.Normalized.entry}
-		for key, pool := range r.Normalized.Pools {
-			scopes[key] = pool
-		}
-		for scope, e := range scopes {
-			if e.Week != nil || e.Legacy != nil {
-				t.Errorf("%s %s published a hold (week key set %v, legacy key set %v)", r.ID, scope, e.Week != nil, e.Legacy != nil)
-			}
-			if e.NewSession != nil && (e.NewSession.Burndown || e.NewSession.BurndownCause != "") {
-				t.Errorf("%s %s verdict %+v, want no burndown", r.ID, scope, e.NewSession)
-			}
-		}
-	}
-
-	rows := byID()
-	holder := rows["holder"]
-	week, legacy := holder.Normalized.Week, holder.Normalized.Legacy
-	if week == nil || math.Abs(*week-ends.Sub(now).Seconds()) > 60 {
-		t.Fatalf("holder published seconds_to_held_week_reset_expiry %v, want about %.0f", week, ends.Sub(now).Seconds())
-	}
-	if legacy == nil || *legacy != *week {
-		t.Fatalf("holder published seconds_to_held_reset_expiry %v, want the week hold's %v for older peers", legacy, *week)
-	}
-	for key, pool := range holder.Normalized.Pools {
-		if pool.Week != nil || pool.Legacy != nil {
-			t.Errorf("pool %q published its own hold; the hold is published at the top level only", key)
-		}
-	}
-	if verdict := holder.Normalized.NewSession; !verdict.Burndown || verdict.BurndownCause != selectacct.BurndownCauseReset || verdict.AllowedSessions < 1 {
-		t.Fatalf("holder verdict %+v, want burndown on the reset with an allowance", verdict)
-	}
-	noHold(t, rows["plain"])
-	if reset := rows["fable"].ComplimentaryReset; reset == nil || !reset.Available || len(reset.Clears) != 1 {
-		t.Fatalf("calibration: fable's row reads its Fable grants as %+v", reset)
-	}
-	noHold(t, rows["fable"])
-
-	setResetHoldPriorityForTest(t, false)
-	noHold(t, byID()["holder"])
-}
-
 // The keys a peer publishes its hold under: the week key, and the legacy key
 // that a peer since §64 publishes beside it and an older peer publishes for a
 // Fable-only grant too.
@@ -422,232 +314,6 @@ const (
 	weekHoldKey   = "seconds_to_held_week_reset_expiry"
 	legacyHoldKey = "seconds_to_held_reset_expiry"
 )
-
-// peerHoldBody is a peer's usage-status: two accounts with identical published
-// numbers, each with a Fable pool entry. holds gives an account a top-level
-// hold under key, poolHolds a hold under key on its Fable entry only (no owner
-// publishes that).
-func peerHoldBody(t *testing.T, key string, holds, poolHolds map[string]float64) []byte {
-	t.Helper()
-	eligible := map[string]any{"eligible": true, "reason": selectacct.VerdictEligible}
-	row := func(id string) map[string]any {
-		pool := map[string]any{"headroom": 0.5, "short_headroom": 0.9, "fresh": true, "new_session": eligible}
-		if seconds, ok := poolHolds[id]; ok {
-			pool[key] = seconds
-		}
-		normalized := map[string]any{
-			"headroom": 0.5, "short_headroom": 0.9, "fresh": true,
-			"weekly_headroom": 0.3, "seconds_to_weekly_reset": 72 * 3600,
-			"new_session": eligible,
-			"pools":       map[string]any{selectacct.ModelKey(agentclaude.FableFeature): pool},
-		}
-		if seconds, ok := holds[id]; ok {
-			normalized[key] = seconds
-		}
-		return map[string]any{"id": id, "provider": "claude", "auth_mode": "oauth", "auth_checked": true, "auth_valid": true,
-			"normalized": normalized}
-	}
-	// "a-plain" sorts first, so the terminal id tie-break favours the
-	// account WITHOUT a hold: only the 2x can put b-holder first.
-	body, err := json.Marshal([]map[string]any{row("a-plain"), row("b-holder")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return body
-}
-
-// The laptop reads a peer's published week hold into Score.ResetHeldUntil,
-// counted from when the body was measured, and ranks that account at 2x: at
-// equal published pace the holder beats the peer's other account. A pool
-// entry takes its account's hold, always. A body with only the legacy key is
-// an older peer's, and ranks as it did before §64: at 2x.
-func TestALaptopRanksAPeerHolderAtTwiceItsPublishedPace(t *testing.T) {
-	now := time.Now()
-	bodyAt := now.Add(-time.Minute)
-	const hold = 5 * 24 * 3600.0
-	peer := NewRemotePool("http://peer.invalid", "", "")
-	place := func(t *testing.T, body []byte, poolModel string) (crossPoolPlacement, map[string]selectacct.Score) {
-		t.Helper()
-		candidates, _, ok := peer.decisionCandidates(AdminSnapshot{Body: body, At: bodyAt}, string(accounts.ProviderClaude), poolModel, nil, now)
-		if !ok || len(candidates) != 2 {
-			t.Fatalf("calibration: %d candidates (ok %v), want both accounts", len(candidates), ok)
-		}
-		scores := map[string]selectacct.Score{}
-		for _, candidate := range candidates {
-			scores[candidate.Account] = candidate.Score
-		}
-		placement, err := placeAcrossPools(selectacct.NewScheduler(nil), nil, candidates)
-		if err != nil || placement.Peer == nil {
-			t.Fatalf("placement %+v err %v", placement, err)
-		}
-		return placement, scores
-	}
-	const tied, boosted = "tied; ordered by account id", "higher weekly pace after the reset-hold 2x and the live-session discount"
-	expect := func(t *testing.T, placement crossPoolPlacement, winner, clause string) {
-		t.Helper()
-		if placement.Peer.Account != winner || placement.Clause != clause {
-			t.Fatalf("placed on %q (%q), want %q (%q)", placement.Peer.Account, placement.Clause, winner, clause)
-		}
-	}
-
-	// Calibration: without a hold the two tie, and the id decides.
-	placement, _ := place(t, peerHoldBody(t, weekHoldKey, nil, nil), "")
-	expect(t, placement, "a-plain", tied)
-
-	holds := map[string]float64{"b-holder": hold}
-	for _, poolModel := range []string{"", agentclaude.FableFeature} {
-		name := "account-wide"
-		if poolModel != "" {
-			name = selectacct.ModelKey(poolModel) + " pool"
-		}
-		t.Run(name, func(t *testing.T) {
-			placement, scores := place(t, peerHoldBody(t, weekHoldKey, holds, nil), poolModel)
-			if want := bodyAt.Add(time.Duration(hold) * time.Second); !scores["b-holder"].ResetHeldUntil.Equal(want) {
-				t.Fatalf("b-holder held until %v, want %v (the body's time plus the published seconds)", scores["b-holder"].ResetHeldUntil, want)
-			}
-			if !scores["a-plain"].ResetHeldUntil.IsZero() {
-				t.Fatalf("a-plain held until %v, want no hold", scores["a-plain"].ResetHeldUntil)
-			}
-			expect(t, placement, "b-holder", boosted)
-		})
-	}
-
-	// A hold on a pool entry alone is not the account's: no owner publishes
-	// one, and if it were read b-holder would win the Fable pool.
-	t.Run("a pool entry's own hold is not read", func(t *testing.T) {
-		placement, scores := place(t, peerHoldBody(t, weekHoldKey, nil, map[string]float64{"b-holder": hold}), agentclaude.FableFeature)
-		if !scores["b-holder"].ResetHeldUntil.IsZero() {
-			t.Fatalf("b-holder held until %v off its pool entry alone", scores["b-holder"].ResetHeldUntil)
-		}
-		expect(t, placement, "a-plain", tied)
-	})
-
-	// An older peer cannot tell a Fable grant from a week grant; its body
-	// ranks as it did before §64 until it is deployed.
-	t.Run("an older peer's legacy key alone", func(t *testing.T) {
-		for _, poolModel := range []string{"", agentclaude.FableFeature} {
-			placement, scores := place(t, peerHoldBody(t, legacyHoldKey, holds, nil), poolModel)
-			if want := bodyAt.Add(time.Duration(hold) * time.Second); !scores["b-holder"].ResetHeldUntil.Equal(want) {
-				t.Fatalf("b-holder held until %v off the legacy key, want %v", scores["b-holder"].ResetHeldUntil, want)
-			}
-			expect(t, placement, "b-holder", boosted)
-		}
-	})
-
-	// Off here, a peer's published hold is ignored like a local one.
-	t.Run("switch off", func(t *testing.T) {
-		setResetHoldPriorityForTest(t, false)
-		placement, _ := place(t, peerHoldBody(t, weekHoldKey, holds, nil), "")
-		expect(t, placement, "a-plain", tied)
-	})
-}
-
-// The pool board names both burndown causes and the 2x, for local rows and
-// for box rows rebuilt from the box's published windows and hold.
-func TestPoolBoardShowsResetBurndownAndTheHold(t *testing.T) {
-	now := time.Now()
-	ends := now.Add(5 * 24 * time.Hour)
-	date := ends.UTC().Format("Jan 2")
-	windows := func(weekUsed float64) []accounts.UsageWindow {
-		return []accounts.UsageWindow{
-			shortWindow(10, 9000),
-			claudeWeekly(weekUsed, 72*3600),
-			{Name: agentclaude.FableWindowName, Feature: agentclaude.FableFeature, LimitWindowSeconds: 604800},
-		}
-	}
-	local := func(t *testing.T, weekUsed float64, held time.Time) poolRow {
-		t.Helper()
-		status := AccountUsageStatus{
-			AccountStatus: AccountStatus{ID: "acct", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, AuthValid: true},
-			Windows:       windows(weekUsed),
-		}
-		score := scoreFromUsageWindows(accounts.ProviderClaude, "acct", status.Windows)
-		score.Fresh, score.ResetHeldUntil = true, held
-		row := poolRow{Provider: "claude", ID: "acct", Pools: []string{poolNameLocal}}
-		applyPoolReadings(&row, status, selectacct.NewScheduler([]selectacct.Score{score}), true, now)
-		return row
-	}
-	expect := func(t *testing.T, row poolRow, state, note string, hold bool) {
-		t.Helper()
-		if row.State != state || !strings.Contains(row.StateNote, note) || row.ResetHold != hold {
-			t.Fatalf("%s: state %q note %q reset_hold %v; want %q, a note naming %q, reset_hold %v",
-				row.ID, row.State, row.StateNote, row.ResetHold, state, note, hold)
-		}
-	}
-
-	t.Run("local", func(t *testing.T) {
-		// Calibration: a fifth of the week left three days out, no hold.
-		expect(t, local(t, 80, time.Time{}), poolStateOK, "eligible for new sessions", false)
-		row := local(t, 80, ends)
-		expect(t, row, poolStateDrain, "early burndown", true)
-		if !strings.Contains(row.StateNote, date) {
-			t.Fatalf("early burndown note %q does not name the expiry (%s)", row.StateNote, date)
-		}
-		row = local(t, 50, ends)
-		expect(t, row, poolStateOK, "2x", true)
-		if !strings.Contains(row.StateNote, date) {
-			t.Fatalf("holder note %q does not name the expiry (%s)", row.StateNote, date)
-		}
-	})
-
-	t.Run("box", func(t *testing.T) {
-		status := func(id string, week, legacy *float64) AccountUsageStatus {
-			return AccountUsageStatus{
-				AccountStatus: AccountStatus{ID: id, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, AuthValid: true},
-				Windows:       windows(80),
-				Normalized: &NormalizedUsage{Headroom: 0.2, ShortHeadroom: 0.9, Fresh: true,
-					SecondsToHeldWeekResetExpiry: week, SecondsToHeldResetExpiry: legacy},
-			}
-		}
-		seconds := ends.Sub(now).Seconds()
-		// box-old is an older box's holder, which may hold a Fable grant
-		// only: the legacy key alone, read as it was before §64. box-week
-		// carries the week key alone, so only a reader of that key holds it.
-		payload, err := json.Marshal([]AccountUsageStatus{status("box-holder", &seconds, &seconds), status("box-plain", nil, nil),
-			status("box-old", nil, &seconds), status("box-week", &seconds, nil)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == poolPeerUsagePath {
-				_, _ = w.Write(payload)
-				return
-			}
-			_, _ = w.Write([]byte(`{"draining":false,"active_proxy_requests":0}`))
-		}))
-		defer peer.Close()
-		server := poolTestServer(t, nil)
-		server.RemotePool = NewRemotePool(peer.URL, "token", "")
-		rows := map[string]poolRow{}
-		for _, row := range server.poolBoard(t.Context(), "", "").Rows {
-			rows[row.ID] = row
-		}
-		expect(t, rows["box-plain"], poolStateOK, "eligible for new sessions", false)
-		expect(t, rows["box-holder"], poolStateDrain, "early burndown", true)
-		expect(t, rows["box-old"], poolStateDrain, "early burndown", true)
-		expect(t, rows["box-week"], poolStateDrain, "early burndown", true)
-	})
-}
-
-// The decision line's local_endgame is the burndown window, so a local win in
-// early burndown does not log as a steady pick.
-func TestRoutingCapacityEndgameCoversEarlyBurndown(t *testing.T) {
-	now := time.Now()
-	account := accounts.Account{ID: "acct", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}
-	capacity := func(held time.Time) routingCapacity {
-		score := selectacct.Score{AccountID: "acct", Provider: accounts.ProviderClaude, Fresh: true,
-			Headroom: 0.2, ShortHeadroom: 0.9, WeeklyHeadroom: 0.1, WeeklyRemaining: 0.2,
-			WeeklyResetAt: now.Add(72 * time.Hour), ResetHeldUntil: held}
-		scheduler := selectacct.NewScheduler([]selectacct.Score{score})
-		return Server{}.routingCapacityFor(scheduler, scheduler, account)
-	}
-	if capacity(time.Time{}).Endgame {
-		t.Fatal("calibration: a non-holder three days from its roll logged local_endgame")
-	}
-	if !capacity(now.Add(5 * 24 * time.Hour)).Endgame {
-		t.Fatal("a holder in early burndown logged local_endgame=false")
-	}
-}
 
 // decemberWeekGrant is the week reset the pool read on 2026-11-22, one per
 // account: it clears the general week and the Fable limit.
@@ -698,10 +364,6 @@ func explainClaude(t *testing.T, scheduler selectacct.Scheduler, pool string, id
 type resetRow struct {
 	ID                 string                           `json:"id"`
 	ComplimentaryReset *accounts.ComplimentaryResetInfo `json:"complimentary_reset"`
-	Normalized         struct {
-		Week   *float64 `json:"seconds_to_held_week_reset_expiry"`
-		Legacy *float64 `json:"seconds_to_held_reset_expiry"`
-	} `json:"normalized"`
 }
 
 func resetRows(t *testing.T, box Server) ([]byte, map[string]resetRow) {
@@ -719,80 +381,6 @@ func resetRows(t *testing.T, box Server) ([]byte, map[string]resetRow) {
 		out[row.ID] = row
 	}
 	return recorder.Body.Bytes(), out
-}
-
-// PATCHES §64: an account whose only saved resets clear the Fable limit
-// ranks exactly as an account with none, account-wide and on the Fable pool,
-// with a fifth of its week left three days from its roll: no 2x, no early
-// burndown. Its row still shows the resets, as Fable resets.
-func TestAFableOnlyResetRanksAsNoReset(t *testing.T) {
-	now := time.Now()
-	fableEnds := fableGrantEnds(now)
-	box, scheduler := republished(t, map[string]string{
-		"a-plain": resetHoldUsage(now, 80, ""),
-		"b-fable": resetHoldUsage(now, 80, cedarEmberBlock(fableGrant(2, fableEnds))),
-	})
-	for _, pool := range []string{"", agentclaude.FableFeature} {
-		explained := explainClaude(t, scheduler, pool, "a-plain", "b-fable")
-		if explained[0].Account.ID != "a-plain" || explained[0].Reason != "tied; ordered by account id" {
-			t.Errorf("pool %q ranked %s first (%q); want the two tied, the id breaking it", pool, explained[0].Account.ID, explained[0].Reason)
-		}
-	}
-	fable, _ := scheduler.LookupScore(accounts.ProviderClaude, "b-fable")
-	if fable.WeeklyRemaining <= 0 || fable.WeeklyRemaining >= selectacct.ResetBurndownWeeklyRemaining {
-		t.Fatalf("calibration: b-fable's week read as %v remaining, want under a quarter", fable.WeeklyRemaining)
-	}
-	if fable.HoldsReset(now) || fable.BurndownCause(now) != "" {
-		t.Fatalf("b-fable holds %v, burndown %q; a Fable reset holds nothing", fable.ResetHeldUntil, fable.BurndownCause(now))
-	}
-
-	_, rows := resetRows(t, box)
-	reset := rows["b-fable"].ComplimentaryReset
-	if reset == nil || !reset.Known || !reset.Available || reset.Remaining == nil || *reset.Remaining != 2 ||
-		reset.ExpiresAt != fableEnds.Format(time.RFC3339) || !slices.Equal(reset.Clears, []string{"seven_day_overage_included"}) {
-		t.Fatalf("b-fable's row shows its resets as %+v; want both Fable resets, Available, ending %s", reset, fableEnds)
-	}
-	if reset.WeekHeldUntil != "" || !maps.Equal(reset.RemainingByKind, map[string]int{"fable": 2}) {
-		t.Fatalf("b-fable's row reads week_held_until %q, remaining_by_kind %v; want none held and 2 Fable",
-			reset.WeekHeldUntil, reset.RemainingByKind)
-	}
-}
-
-// PATCHES §64 keeps §56 for a reset that gives back the week: in December's
-// shape (seven_day and the Fable limit) its holder ranks at 2x above an
-// equal account with half its week left, and below a quarter left it drains
-// early, until the grant's end and not after it. The grant ends 36 hours
-// out, before the week's roll three days out and outside its 24 hours.
-func TestAWeekResetHoldsTheAccountUntilItsEnd(t *testing.T) {
-	now := time.Now()
-	ends := now.Add(36 * time.Hour).UTC().Truncate(time.Second)
-	_, scheduler := republished(t, map[string]string{
-		"a-plain":  resetHoldUsage(now, 50, ""),
-		"b-holder": resetHoldUsage(now, 50, cedarEmberBlock(decemberWeekGrant(1, ends))),
-		"c-plain":  resetHoldUsage(now, 80, ""),
-		"d-holder": resetHoldUsage(now, 80, cedarEmberBlock(decemberWeekGrant(1, ends))),
-	})
-	for _, pool := range []string{"", agentclaude.FableFeature} {
-		explained := explainClaude(t, scheduler, pool, "a-plain", "b-holder")
-		if explained[0].Account.ID != "b-holder" || explained[0].Reason != "higher weekly pace after the reset-hold 2x and the live-session discount" {
-			t.Errorf("pool %q ranked %s first (%q); want b-holder on the 2x", pool, explained[0].Account.ID, explained[0].Reason)
-		}
-		explained = explainClaude(t, scheduler, pool, "c-plain", "d-holder")
-		if explained[0].Account.ID != "d-holder" || !strings.HasPrefix(explained[0].Reason, "early burndown") {
-			t.Errorf("pool %q ranked %s first (%q); want d-holder in early burndown", pool, explained[0].Account.ID, explained[0].Reason)
-		}
-	}
-	holder, _ := scheduler.LookupScore(accounts.ProviderClaude, "d-holder")
-	if !holder.ResetHeldUntil.Equal(ends) {
-		t.Fatalf("d-holder held until %v, want the grant's end %v", holder.ResetHeldUntil, ends)
-	}
-	if !holder.HoldsReset(ends.Add(-time.Minute)) || holder.BurndownCause(ends.Add(-time.Minute)) != selectacct.BurndownCauseReset {
-		t.Fatalf("a minute before the grant's end: holds %v, burndown %q; want the hold and early burndown",
-			holder.HoldsReset(ends.Add(-time.Minute)), holder.BurndownCause(ends.Add(-time.Minute)))
-	}
-	if holder.HoldsReset(ends) || holder.BurndownCause(ends.Add(time.Minute)) != "" {
-		t.Fatalf("at the grant's end: holds %v, a minute on burndown %q; want neither", holder.HoldsReset(ends), holder.BurndownCause(ends.Add(time.Minute)))
-	}
 }
 
 // PATCHES §64: an account with a week reset and Fable resets is a week holder
@@ -818,11 +406,8 @@ func TestTheWeekHoldEndsWithTheSoonerWeekReset(t *testing.T) {
 	}
 }
 
-// PATCHES §64: the week hold travels apart from any Fable reset, in
-// usage-status (week_held_until, the hold keys), in pool.json (reset_hold_s,
-// fable_resets) and on the peer path, so a deciding daemon that reads this
-// box ranks each account by the same rule: the Fable-only account at 1x, the
-// week holders at 2x until their week reset's end.
+// PATCHES §64: a week reset travels apart from any Fable reset, in usage-status
+// (week_held_until, remaining_by_kind) and in pool.json (fable_resets).
 func TestTheWeekHoldTravelsApartFromFableResets(t *testing.T) {
 	now := time.Now()
 	weekEnds := now.Add(5 * 24 * time.Hour).UTC().Truncate(time.Second)
@@ -832,10 +417,8 @@ func TestTheWeekHoldTravelsApartFromFableResets(t *testing.T) {
 		"b-fable": resetHoldUsage(now, 50, cedarEmberBlock(fableGrant(2, fableEnds))),
 		"c-both":  resetHoldUsage(now, 50, cedarEmberBlock(decemberWeekGrant(1, weekEnds), fableGrant(1, fableEnds))),
 	})
-	toWeekEnd := weekEnds.Sub(now).Seconds()
-	near := func(got *float64, want float64) bool { return got != nil && math.Abs(*got-want) < 60 }
 
-	body, rows := resetRows(t, box)
+	_, rows := resetRows(t, box)
 	for id, want := range map[string]struct {
 		held   string
 		byKind map[string]int
@@ -850,10 +433,6 @@ func TestTheWeekHoldTravelsApartFromFableResets(t *testing.T) {
 			t.Errorf("usage-status %s: complimentary_reset %+v; want week_held_until %q, remaining_by_kind %v",
 				id, row.ComplimentaryReset, want.held, want.byKind)
 		}
-		if held := want.held != ""; held != near(row.Normalized.Week, toWeekEnd) || held != near(row.Normalized.Legacy, toWeekEnd) {
-			t.Errorf("usage-status %s: week key %v, legacy key %v; want both %v about %.0f s out",
-				id, row.Normalized.Week, row.Normalized.Legacy, held, toWeekEnd)
-		}
 	}
 
 	statuses := box.AccountRef.UsageStatuses(context.Background())
@@ -865,29 +444,12 @@ func TestTheWeekHoldTravelsApartFromFableResets(t *testing.T) {
 			t.Fatal(err)
 		}
 		var wire struct {
-			ResetHold   bool   `json:"reset_hold"`
-			ResetHoldS  *int64 `json:"reset_hold_s"`
-			FableResets int    `json:"fable_resets"`
+			FableResets int `json:"fable_resets"`
 		}
 		_ = json.Unmarshal(raw, &wire)
-		wantHold, wantFable := status.ID != "b-fable", map[string]int{"a-week": 0, "b-fable": 2, "c-both": 1}[status.ID]
-		heldNear := wire.ResetHoldS != nil && math.Abs(float64(*wire.ResetHoldS)-toWeekEnd) < 60
-		if wire.ResetHold != wantHold || heldNear != wantHold || wire.FableResets != wantFable {
-			t.Errorf("pool.json %s: %s; want reset_hold %v (about %.0f s), fable_resets %d", status.ID, raw, wantHold, toWeekEnd, wantFable)
+		if want := map[string]int{"a-week": 0, "b-fable": 2, "c-both": 1}[status.ID]; wire.FableResets != want {
+			t.Errorf("pool.json %s: %s; want fable_resets %d", status.ID, raw, want)
 		}
 	}
 
-	peer := NewRemotePool("http://peer.invalid", "", "")
-	for _, pool := range []string{"", agentclaude.FableFeature} {
-		candidates, _, ok := peer.decisionCandidates(AdminSnapshot{Body: body, At: now}, string(accounts.ProviderClaude), pool, nil, now)
-		if !ok || len(candidates) != 3 {
-			t.Fatalf("calibration: %d peer candidates (ok %v) on %q", len(candidates), ok, pool)
-		}
-		for _, candidate := range candidates {
-			held := candidate.Score.ResetHeldUntil
-			if wantHold := candidate.Account != "b-fable"; wantHold != (math.Abs(held.Sub(weekEnds).Seconds()) < 60) || held.IsZero() == wantHold {
-				t.Errorf("peer path %q: %s held until %v; want held %v, to about %v", pool, candidate.Account, held, wantHold, weekEnds)
-			}
-		}
-	}
 }

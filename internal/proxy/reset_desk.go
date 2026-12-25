@@ -4,20 +4,13 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/selectacct"
 )
 
 // ResetDesk is one daemon's rules for saved resets, run on readings and a
-// clock the caller hands it: which of its accounts it loads
-// (chooseResetAccounts) and whether it claims at a limit (considerAutoReset).
+// clock the caller hands it: whether it claims at a limit (considerAutoReset).
 // It sends nothing. internal/poolsim plays days through it; the daemon calls
 // the same rules on its own rows.
-type ResetDesk struct {
-	needs   resetNeeds
-	choices map[string]resetChosen
-	gaps    map[string]resetGap
-	codex   resetCodexHold
-}
+type ResetDesk struct{ needs resetNeeds }
 
 // DeskAccount is one account of the pool as its last reading gave it.
 type DeskAccount struct {
@@ -30,8 +23,6 @@ type DeskAccount struct {
 	Burn   UsageBurn
 	// Reserve is the owner's holdout, as a share of the week.
 	Reserve float64
-	// Own marks an account of the desk's daemon: only those are chosen.
-	Own bool
 	// ResetNext is budget.Choose's answer for it.
 	ResetNext bool
 }
@@ -44,20 +35,6 @@ func (a DeskAccount) nextReset() (accounts.HeldReset, bool) {
 		return soonestReset(a.Resets), true
 	}
 	return a.Resets[0], true
-}
-
-func (a DeskAccount) candidate() resetCandidate {
-	c := resetCandidate{key: selectacct.ScoreKey(a.Provider, a.ID), provider: string(a.Provider), id: a.ID, label: a.ID,
-		readings: autoResetReadingsIn(a.Provider, a.Windows, a.ReadAt), burn: a.Burn, resetNext: a.ResetNext}
-	next, held := a.nextReset()
-	switch {
-	case a.Reserve > 0:
-		c.out = "it has an owner's reserve"
-	case !held:
-		c.out = "it holds no saved reset"
-	}
-	c.next = next
-	return c
 }
 
 func (d *ResetDesk) pool(all []DeskAccount, now time.Time) resetPool {
@@ -74,24 +51,8 @@ func (d *ResetDesk) pool(all []DeskAccount, now time.Time) resetPool {
 	return newResetPool(rows, holders, &d.needs, now)
 }
 
-// Choose is one background pass: the accounts the daemon loads for a saved
-// reset now, by ScoreKey.
-func (d *ResetDesk) Choose(all []DeskAccount, now time.Time) map[string]selectacct.ResetChoice {
-	pool := d.pool(all, now)
-	var weighed []resetWeighing
-	for _, a := range all {
-		if a.Own {
-			weighed = append(weighed, pool.weigh(a.candidate()))
-		}
-	}
-	choosing, gaps := chooseAcrossGaps(weighed, d.choices, d.gaps, d.codex, now)
-	d.choices = make(map[string]resetChosen, len(choosing.choices))
-	for key, choice := range choosing.choices {
-		d.choices[key] = resetChosen{choice: choice}
-	}
-	d.gaps, d.codex = gaps, choosing.codex
-	return choosing.choices
-}
+// Observe is one background pass, which notes what the pool needs (noteResetNeeds).
+func (d *ResetDesk) Observe(all []DeskAccount, now time.Time) { d.pool(all, now) }
 
 // Decide is the daemon's decision about a's next reset now, with a session
 // waiting or warm on the account when demand is set. It decides as real mode

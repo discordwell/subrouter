@@ -76,7 +76,8 @@ type Reset struct {
 
 const (
 	// DefaultBurn is what a running session is taken to spend an hour where
-	// nobody measures it, as on Codex (PATCHES §72).
+	// nobody measures it, as on Codex: the middle of what the boxes read of Claude's
+	// on 2026-11-19 (PATCHES §72).
 	DefaultBurn = 0.015
 	// ClaudeBurn is what a Claude session is taken to spend an hour at a first
 	// start. The accounts of two daemons had 0.006 to 0.012 in each of the six
@@ -487,7 +488,10 @@ func (a *Account) Unclaimed(model string, now time.Time) Offer {
 }
 
 // Compare orders two offers, the better place first, and is 0 for two that are
-// as good.
+// as good. What is lost first goes first however far off that is, so an idle account
+// with a full week takes work two days before its roll too. The owner, 2026-11-27, asked
+// whether an account that would waste budget should join when that shows, "not at 24
+// hours": "Yeah that's a good fix. Go ahead and do it."
 func Compare(x, y Offer, now time.Time) int {
 	switch {
 	case x.Standing != y.Standing:

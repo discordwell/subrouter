@@ -573,63 +573,6 @@ func placeLocalAgainstOnePeer(t *testing.T, local, peer selectacct.Score, peerOK
 	return placement
 }
 
-// The spill rule, now the one cross-pool ranking. The primary comparison is
-// weekly PACE at a 2x ratio -- local is the pool that still works when the
-// tailnet does not, so it is held in reserve unless the peer is decisively the
-// better place to spend.
-func TestPeerDecisionRunsTheSharedComparator(t *testing.T) {
-	now := time.Now()
-	weekly := func(headroom float64, secondsToRoll int64) selectacct.Score {
-		return selectacct.Score{
-			Headroom: headroom, ShortHeadroom: headroom, Fresh: true,
-			WeeklyHeadroom: headroom,
-			WeeklyResetAt:  now.Add(time.Duration(secondsToRoll) * time.Second),
-		}
-	}
-	// pace = weeklyHeadroom / secondsToRoll. Local is multiplied by
-	// LocalPreferenceRatio for ranking, so the peer must beat that outright.
-	localPace := func(s selectacct.Score) float64 {
-		p, _ := s.WeeklyPace(now)
-		return p * selectacct.LocalPreferenceRatio
-	}
-
-	for _, tc := range []struct {
-		name       string
-		local      selectacct.Score
-		peer       selectacct.Score
-		peerOK     bool
-		wantPrefer bool
-	}{
-		// Equal pace: local's 2x advantage keeps it home.
-		{"equal pace", weekly(0.50, 100000), weekly(0.50, 100000), true, false},
-		// Peer twice as good on pace exactly ties local's advantage -- local
-		// wins ties, which is what "preference" means.
-		{"peer at exactly 2x", weekly(0.25, 100000), weekly(0.50, 100000), true, false},
-		// Decisively better: crosses the preference and takes the traffic.
-		{"peer at 4x", weekly(0.20, 100000), weekly(0.80, 100000), true, true},
-		// A spent local pool has ~zero pace, so any live peer wins without a
-		// separate below-floor rule.
-		{"local spent", weekly(0.0, 100000), weekly(0.60, 100000), true, true},
-		// Both dead: do not hand a dead peer the request.
-		{"both spent", weekly(0.0, 100000), weekly(0.0, 100000), true, false},
-		// An unmeasured peer is unknown, not empty. Never route on it.
-		{"peer unmeasured", weekly(0.05, 100000), selectacct.Score{}, false, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			local := tc.local
-			local.AccountID = "local-acct"
-			got := placeLocalAgainstOnePeer(t, local, tc.peer, tc.peerOK)
-			if (got.Peer != nil) != tc.wantPrefer {
-				t.Fatalf("peer won=%v want %v (clause %q; local adj pace %.3e, peer pace %.3e)",
-					got.Peer != nil, tc.wantPrefer, got.Clause, localPace(tc.local), func() float64 {
-						p, _ := tc.peer.WeeklyPace(now)
-						return p
-					}())
-			}
-		})
-	}
-}
-
 // The observability bug this fixes, stated as a test: a delegated session's
 // local assignment names the account selection picked BEFORE the request left,
 // which is not the account that answered it. Reporting that placeholder as fact

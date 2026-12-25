@@ -75,8 +75,7 @@ func assertUsageTable(t *testing.T, where, got, want string) {
 // publishes them, through `sr status`: each meter's percent once, the roll
 // once, Fable's own time only where it rolls apart from the week (delta), a
 // 5h column because one row read its 5h, no Tier or Extra usage column
-// because every row is on its plan with paid usage off, no "used" in Resets,
-// and the router's draining verdict in Status.
+// because every row is on its plan with paid usage off, and no "used" in Resets.
 func TestStatusTableClaudeGroupSaysEachFactOnce(t *testing.T) {
 	for _, tc := range []struct{ width, want string }{
 		{"120", `Claude · Max 20x ($200) · % left
@@ -87,7 +86,7 @@ bravo                 48%     0%              5d13h               Fable out
 charlie@example.com  100%   100%              4d15h               active
 delta                  1%     0% (2h25m)  0%  3d2h   1 Fable 3/9  5h out, back 2h25m
 echo                   0%    58%              3d     1 Fable 3/9  week out
-foxtrot                7%    80%              1d1h   1 Fable 3/9  draining 0/2
+foxtrot                7%    80%              1d1h   1 Fable 3/9
 `},
 		// 80 columns: the saved resets lose their date.
 		{"80", `Claude · Max 20x ($200) · % left
@@ -98,7 +97,7 @@ bravo                 48%     0%              5d13h           Fable out
 charlie@example.com  100%   100%              4d15h           active
 delta                  1%     0% (2h25m)  0%  3d2h   1 Fable  5h out, back 2h25m
 echo                   0%    58%              3d     1 Fable  week out
-foxtrot                7%    80%              1d1h   1 Fable  draining 0/2
+foxtrot                7%    80%              1d1h   1 Fable
 `},
 	} {
 		t.Run(tc.width, func(t *testing.T) {
@@ -172,7 +171,7 @@ bravo     70%    80%  65%  2d3h   ?
 }
 
 // Status is the first thing that matters now: a dead or unread login, a
-// spent meter, the router draining it, its holder's reset choice, active,
+// spent meter, active,
 // then the router's refusal in its own words. A row with no verdict says
 // nothing.
 func TestStatusTableStatusSaysWhatMattersNow(t *testing.T) {
@@ -186,15 +185,9 @@ func TestStatusTableStatusSaysWhatMattersNow(t *testing.T) {
 		row("revoked", func(r *srUsageRow) { r.revokedSince = time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC) }),
 		row("failed", func(r *srUsageRow) { r.err = errors.New("Claude OAuth refresh failed: invalid_grant") }),
 		row("throttled", func(r *srUsageRow) { r.usageThrottled, r.windows = true, nil }),
-		row("drained", func(r *srUsageRow) {
-			r.verdict = &selectacct.NewSessionVerdict{Eligible: true, Reason: selectacct.VerdictBurndown, Burndown: true, LiveSessions: 1, AllowedSessions: 3}
-		}),
-		row("loaded", func(r *srUsageRow) {
-			r.verdict = &selectacct.NewSessionVerdict{Eligible: true, Reason: selectacct.VerdictChosen, AllowedSessions: 20}
-		}),
 		row("active", func(r *srUsageRow) { r.active = true }),
 		row("reserved", func(r *srUsageRow) {
-			r.verdict = &selectacct.NewSessionVerdict{Reason: selectacct.VerdictBelowReserve}
+			r.verdict = &selectacct.NewSessionVerdict{Reason: selectacct.VerdictHoldout}
 		}),
 		row("full", func(r *srUsageRow) {
 			r.verdict = &selectacct.NewSessionVerdict{Reason: selectacct.VerdictAtCap, AtCap: true, LiveSessions: 2, AllowedSessions: 2}
@@ -212,10 +205,8 @@ Account     Week  Fable  5h  Rolls  Resets  Status
 revoked      60%    80%      3d     ?       revoked
 failed       60%    80%      3d     ?       error
 throttled                           ?       usage throttled
-drained      60%    80%      3d     ?       draining 1/3
-loaded       60%    80%      3d     ?
 active       60%    80%      3d     ?       active
-reserved     60%    80%      3d     ?       below reserve
+reserved     60%    80%      3d     ?       holdout
 full         60%    80%      3d     ?       at cap 2/2
 no-verdict   60%    80%  1%  3d     ?
 steady       60%    80%      3d     ?

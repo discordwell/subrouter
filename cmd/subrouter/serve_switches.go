@@ -52,8 +52,6 @@ const claimFollowUpScanInterval = 10 * time.Second
 // setRules sets what the packages below keep for the whole process. Some of it is settings. The rest were switches that nobody
 // turned, and they go with the rules they belong to.
 func (w *worker) setRules() error {
-	proxy.SetBudgetRouting(true)
-	proxy.SetResetLoading(true)
 	proxy.SetAutoResetWorth(true)
 	proxy.SetSelfStartWeek(w.settings.StartCodexWeeks)
 	if !w.settings.StartCodexWeeks {

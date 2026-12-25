@@ -10,9 +10,7 @@ import (
 // The owner's holdout is a hard limit: nothing may START a session inside it.
 // usableForNewSession already refused it, but when no account is routable Pick
 // falls back to "any non-exhausted account" -- and a holdout account is not
-// exhausted. Claude ranking already prices a holdout account's spendable week
-// at ~0, so the fallback bites on Codex: weekly-only accounts are ordered on
-// time to refresh, and a holdout account rolling soonest ranked FIRST.
+// exhausted.
 func TestPickFallbackNeverLandsInTheHoldout(t *testing.T) {
 	codex := func(id string, weekly float64, rollIn time.Duration) Score {
 		return Score{
@@ -70,10 +68,9 @@ func TestEvictedCoversSpentWindowsAndOnlyThose(t *testing.T) {
 }
 
 // The holdout evicts warm sessions, so it is judged on the MEASURED weekly
-// remainder. WeeklyHeadroom is the wrong input twice over: score() lowers it by
-// a live debit per routed request between usage refreshes, and for non-Fable
-// Claude pools it already has the Fable routing reservation subtracted. Either
-// one evicted sessions from accounts well above their holdout.
+// remainder. WeeklyHeadroom is the wrong input: score() lowers it by
+// a live debit per routed request between usage refreshes, which evicted
+// sessions from accounts well above their holdout.
 func TestHoldoutIgnoresLiveDebits(t *testing.T) {
 	scheduler := NewScheduler([]Score{{
 		AccountID: "a", Provider: account.ProviderClaude, Fresh: true,
@@ -94,25 +91,6 @@ func TestHoldoutIgnoresLiveDebits(t *testing.T) {
 	}
 	if scheduler.Evicted(account.ProviderClaude, "a") || scheduler.InHoldout(account.ProviderClaude, "a") {
 		t.Fatal("an estimate of five routed requests evicted an account measured at twice its holdout")
-	}
-}
-
-func TestHoldoutIgnoresTheFableReservation(t *testing.T) {
-	scheduler := NewScheduler([]Score{
-		// Spendable-after-Fable is under the holdout; the week itself is not.
-		{AccountID: "a", Provider: account.ProviderClaude, Fresh: true,
-			Headroom: 0.5, ShortHeadroom: 0.9, WeeklyHeadroom: 0.08, WeeklyRemaining: 0.20,
-			WeeklyResetAt: time.Now().Add(100 * time.Hour)},
-		{AccountID: "b", Provider: account.ProviderClaude, Fresh: true,
-			Headroom: 0.5, ShortHeadroom: 0.9, WeeklyHeadroom: 0.02, WeeklyRemaining: 0.08,
-			WeeklyResetAt: time.Now().Add(100 * time.Hour)},
-	}).WithReserves(map[string]float64{"a": 0.10, "b": 0.10})
-
-	if scheduler.Evicted(account.ProviderClaude, "a") {
-		t.Fatal("the Fable reservation pushed an account with 20% of its week into its 10% holdout")
-	}
-	if !scheduler.Evicted(account.ProviderClaude, "b") {
-		t.Fatal("an account whose measured week is inside its holdout was not evicted")
 	}
 }
 

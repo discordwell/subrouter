@@ -43,7 +43,6 @@
    "new_session": {
     "eligible": true,
     "reason": "eligible",
-    "burndown": false,
     "at_cap": false,
     "evicted": false,
     "live_sessions": 0,
@@ -96,7 +95,6 @@
    "new_session": {
     "eligible": true,
     "reason": "eligible",
-    "burndown": false,
     "at_cap": false,
     "evicted": false,
     "live_sessions": 0,
@@ -149,7 +147,6 @@
    "new_session": {
     "eligible": true,
     "reason": "eligible",
-    "burndown": false,
     "at_cap": false,
     "evicted": false,
     "live_sessions": 0,
@@ -214,7 +211,6 @@
    "new_session": {
     "eligible": false,
     "reason": "exhausted",
-    "burndown": false,
     "at_cap": false,
     "evicted": true,
     "live_sessions": 0,
@@ -271,7 +267,6 @@
    "new_session": {
     "eligible": false,
     "reason": "exhausted",
-    "burndown": false,
     "at_cap": false,
     "evicted": true,
     "live_sessions": 0,
@@ -327,13 +322,11 @@
    "short_headroom": 1,
    "new_session": {
     "eligible": true,
-    "reason": "burndown",
-    "burndown": true,
+    "reason": "eligible",
     "at_cap": false,
     "evicted": false,
     "live_sessions": 0,
     "allowed_sessions": 2,
-    "burndown_cause": "pace",
     "refugee_cap": 1
    }
   }

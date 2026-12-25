@@ -22,28 +22,26 @@ func (s Scheduler) clock() time.Time {
 	return time.Now()
 }
 
-// PaceMeter measures each local Claude account's weekly burn as SchedulerRef
-// does, for a caller that builds its own schedulers.
-type PaceMeter struct{ tracker paceTracker }
+// BurnMeter measures what the sessions on each Claude account spend as
+// SchedulerRef does, for a caller that builds its own schedulers.
+type BurnMeter struct{ tracker burnTracker }
 
-// NewPaceMeter returns a meter that reads the time from now.
-func NewPaceMeter(now func() time.Time) *PaceMeter {
-	return &PaceMeter{tracker: paceTracker{now: now}}
+// NewBurnMeter returns a meter that reads the time from now.
+func NewBurnMeter(now func() time.Time) *BurnMeter {
+	return &BurnMeter{tracker: burnTracker{now: now}}
 }
 
 // Observe records the readings behind scheduler's scores and the live session
-// count of each account, keyed by ScoreKey, and returns scheduler with the
-// burn measured so far.
-func (m *PaceMeter) Observe(scheduler Scheduler, live map[string]int, at time.Time) Scheduler {
+// count of each account, keyed by ScoreKey.
+func (m *BurnMeter) Observe(scheduler Scheduler, live map[string]int, at time.Time) {
 	m.tracker.observeLive(live, at)
 	m.tracker.observeScores(scheduler)
-	return scheduler.withPaces(*m.tracker.snapshot.Load())
 }
 
 // Burned is SchedulerRef.Burned for the readings observed so far.
-func (m *PaceMeter) Burned() map[string]budget.Burned { return m.tracker.spending() }
+func (m *BurnMeter) Burned() map[string]budget.Burned { return m.tracker.spending() }
 
 // RestoreBurned is SchedulerRef.RestoreBurned.
-func (m *PaceMeter) RestoreBurned(burned map[string]budget.Burned, at time.Time) {
+func (m *BurnMeter) RestoreBurned(burned map[string]budget.Burned, at time.Time) {
 	m.tracker.restore(burned, at)
 }

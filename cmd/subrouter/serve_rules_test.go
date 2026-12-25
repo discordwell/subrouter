@@ -23,21 +23,15 @@ func serveUntilTheCloudConfig(t *testing.T, args ...string) string {
 	return log.String()
 }
 
-// Three rules are off until serve turns them on, whatever an older setting says.
-func TestServeTurnsOnTheRulesThatHadASwitch(t *testing.T) {
-	budget, loading, worth := proxy.BudgetRouting(), proxy.ResetLoading(), proxy.AutoResetWorth()
-	t.Cleanup(func() {
-		proxy.SetBudgetRouting(budget)
-		proxy.SetResetLoading(loading)
-		proxy.SetAutoResetWorth(worth)
-	})
-	proxy.SetBudgetRouting(false)
-	proxy.SetResetLoading(false)
+// The rule on what a claim is worth is off until serve turns it on, whatever an older setting says.
+func TestServeTurnsOnTheRuleThatHadASwitch(t *testing.T) {
+	worth := proxy.AutoResetWorth()
+	t.Cleanup(func() { proxy.SetAutoResetWorth(worth) })
 	proxy.SetAutoResetWorth(false)
 	t.Setenv("SUBROUTER_BUDGET_ROUTING", "0")
 	serveUntilTheCloudConfig(t)
-	if !proxy.BudgetRouting() || !proxy.ResetLoading() || !proxy.AutoResetWorth() {
-		t.Fatalf("budget %v, loading %v, worth %v; want all three on", proxy.BudgetRouting(), proxy.ResetLoading(), proxy.AutoResetWorth())
+	if !proxy.AutoResetWorth() {
+		t.Fatal("a claim is not weighed")
 	}
 }
 

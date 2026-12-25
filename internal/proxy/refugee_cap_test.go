@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -17,46 +16,6 @@ func dropCachedUsage(pool *RemotePool) {
 	pool.admin.mu.Lock()
 	delete(pool.admin.entries, remotePoolUsagePath)
 	pool.admin.mu.Unlock()
-}
-
-func TestALocalAccountTakesTheRefugeesItsWeekAllows(t *testing.T) {
-	for _, tc := range []struct {
-		week   float64 // left of it, 100 hours before its roll
-		holds  int
-		placed bool
-	}{{0.3, 2, true}, {0.3, 3, false}, {0.05, 0, false}} {
-		t.Run(fmt.Sprintf("%d held with %g of its week left", tc.holds, tc.week), func(t *testing.T) {
-			policy := strandedPolicy(nil)
-			rig := newWarmPeerRig(t, policy, false, func(int64) error { return refusedFailure() })
-			rig.sched.Set(selectacct.NewScheduler([]selectacct.Score{{
-				AccountID: "one@example.com", Provider: accounts.ProviderClaude, Fresh: true,
-				Headroom: tc.week, ShortHeadroom: 0.95, WeeklyHeadroom: tc.week, WeeklyRemaining: tc.week, WeeklyResetAt: time.Now().Add(100 * time.Hour),
-			}}))
-			refugeeHoldsOn(rig.boxB.pool, "acct-b", refugeeSlots, time.Minute)
-			localRefugeesOn(t, rig.holdRig, "one@example.com", tc.holds)
-			findDown(t, rig.boxA.pool)
-			answer := rig.sendAsync(t, holdTurnBody)
-			if !tc.placed {
-				awaitHeld(t, rig.holdRig, policy, answer, "a refugee with every slot taken")
-				tries := attempts{count: func() int64 { return int64(rig.countLog("refugee not placed")) }, kick: func() {}}
-				heldFor(t, rig.holdRig, answer, tries, 1, "with one@example.com at its cap")
-				// Its record keeps its main model and names no account (PATCHES §114).
-				if record, ok := rig.store.Get("claude", "hold-session"); ok && record.AccountID != "" {
-					t.Fatalf("hold-session was pinned locally past the cap; logs:\n%s", rig.logs.String())
-				}
-				return
-			}
-			got := notHeld(t, rig.holdRig, policy, answer, "a refugee")
-			rig.settle(t, 1)
-			assignment, ok := rig.store.Get("claude", "hold-session")
-			if got.status != http.StatusOK || !ok || assignment.AccountID != "one@example.com" || assignment.Refugee == nil {
-				t.Fatalf("status %d, assignment %+v (%v), want a refugee on one@example.com; logs:\n%s", got.status, assignment, ok, rig.logs.String())
-			}
-			if rig.countLog("to_account=one@example.com refugees=3 refugee_slots=3") != 1 {
-				t.Fatalf("want the third refugee placed against a cap of 3; logs:\n%s", rig.logs.String())
-			}
-		})
-	}
 }
 
 func TestABoxAccountTakesTheRefugeesItsOwnerCaps(t *testing.T) {
@@ -69,7 +28,7 @@ func TestABoxAccountTakesTheRefugeesItsOwnerCaps(t *testing.T) {
 			rig := newWarmPeerRig(t, policy, false, func(int64) error { return refusedFailure() })
 			rig.boxB.mu.Lock()
 			score := &rig.boxB.accounts[0].Score
-			score.Headroom, score.WeeklyHeadroom, score.WeeklyRemaining = 0.25, 0.25, 0.25
+			score.Headroom, score.WeeklyHeadroom, score.WeeklyRemaining = 0.2, 0.2, 0.2
 			rig.boxB.mu.Unlock()
 			dropCachedUsage(rig.boxB.pool)
 			if got := rig.boxB.scheduler().NewSessionVerdict(accounts.ProviderClaude, "acct-b", time.Now()).RefugeeCap; got.Slots != 2 {
@@ -96,15 +55,15 @@ func TestUsageStatusPublishesTheRefugeeCap(t *testing.T) {
 	if row.Normalized == nil || row.Normalized.NewSession == nil {
 		t.Fatalf("no verdict: %+v", row.Normalized)
 	}
-	if got := row.Normalized.NewSession.RefugeeCap; !got.Published || got.Slots != 4 {
-		t.Fatalf("account refugee cap %+v, want 4 for 45%% of the week", got)
+	if got := row.Normalized.NewSession.RefugeeCap; !got.Published || got.Slots != 14 {
+		t.Fatalf("account refugee cap %+v, want the 14 sessions its five-hour window lasts", got)
 	}
 	pool, ok := row.Normalized.Pools["claudefable"]
 	if !ok || pool.NewSession == nil {
 		t.Fatalf("no claudefable verdict: %+v", row.Normalized.Pools)
 	}
-	if got := pool.NewSession.RefugeeCap; !got.Published || got.Slots != 2 {
-		t.Fatalf("Fable pool refugee cap %+v, want 2 for its 20%%", got)
+	if got := pool.NewSession.RefugeeCap; !got.Published || got.Slots != 7 {
+		t.Fatalf("Fable pool refugee cap %+v, want the 7 sessions its 20%% lasts", got)
 	}
 }
 

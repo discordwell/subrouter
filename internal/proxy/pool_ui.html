@@ -10,7 +10,7 @@
   --hair:rgba(255,255,255,.055); --hover:rgba(255,255,255,.045);
   --ink:#E7EAF0; --dim:rgba(231,234,240,.45); --faint:rgba(231,234,240,.28);
   --claude:#E9A23B; --codex:#3BE9C7;
-  --ok:#4ADE80; --burn:#FBBF24; --dead:#F87171; --drain:#A78BFA;
+  --ok:#4ADE80; --burn:#FBBF24; --dead:#F87171;
   --shared:#60A5FA; --unknown:#6B7280; --pristine:#38BDF8;
   --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
 }
@@ -106,20 +106,13 @@ tr.row td:last-child{border-radius:0 8px 8px 0}
 /* status glyph */
 .st{font-size:11px;width:14px;display:inline-block;text-align:center}
 .st.ok{color:var(--ok)} .st.burn{color:var(--burn)} .st.week,.st.short{color:var(--dead)}
-.st.drain{color:var(--drain)} .st.unknown{color:var(--unknown)} .st.pristine{color:var(--pristine)}
+.st.unknown{color:var(--unknown)} .st.pristine{color:var(--pristine)}
 .st.active{text-shadow:0 0 9px currentColor}
-/* the reset-hold 2x beside a raw pace (PATCHES §56) */
-.hold{font-family:var(--mono);font-size:9.5px;color:var(--drain)}
-/* an account at its Fable line: Opus and Sonnet go elsewhere first (PATCHES §118) */
-.fhold{font-family:var(--mono);font-size:9.5px;color:var(--drain)}
 /* unclaimed Fable resets, which hold nothing (PATCHES §64) */
 .freset{font-family:var(--mono);font-size:9.5px;color:var(--dim)}
 /* each kind of saved reset with its soonest expiry (PATCHES §91.2) */
 .wreset,.creset,.ureset,.rpart,.rclaim{font-family:var(--mono);font-size:9.5px;color:var(--dim);white-space:nowrap}
 .ureset{color:var(--burn)}
-/* an account its holder chose to run to its limit for its next saved reset (PATCHES §95) */
-.chosen,.wouldchoose{font-family:var(--mono);font-size:9.5px;white-space:nowrap}
-.chosen{color:var(--drain)} .wouldchoose{color:var(--dim)}
 
 /* pool badge */
 .pool{font-family:var(--mono);font-size:9.5px;letter-spacing:.04em;padding:1px 5px;border-radius:5px;border:1px solid var(--edge);color:var(--dim)}
@@ -132,7 +125,6 @@ tr.row td:last-child{border-radius:0 8px 8px 0}
 .meter>i.ok{background:var(--ok);color:rgba(74,222,128,.33)}
 .meter>i.burn{background:var(--burn);color:rgba(251,191,36,.33)}
 .meter>i.dead{background:var(--dead);color:rgba(248,113,113,.33)}
-.meter>i.drain{background:var(--drain);color:rgba(167,139,250,.33)}
 .meter>i.pristine{background:var(--pristine);color:rgba(56,189,248,.33)}
 /* forfeit band: budget the clock has already put out of reach at even pace */
 .meter>u{position:absolute;top:0;bottom:0;border-radius:0;
@@ -237,17 +229,12 @@ input.filter:focus{border-color:rgba(59,233,199,.5)}
   <span><b class="st ok">●</b> ok</span>
   <span><b class="st pristine">◇</b> pristine &mdash; weekly window not started; the next new session goes here first</span>
   <span><b class="started">start sent 14:05</b> its daemon sent one tiny request itself at that time to start the week&rsquo;s clock; &times;3 is the third in a row</span>
-  <span><b class="st drain">◈</b> drain &mdash; rolls within 24h, budget expires either way; or holds an unclaimed week reset with under 25% of its week left, which the claim would wipe</span>
-  <span><b class="hold">2x</b> holds an unclaimed week reset: ranks at twice its pace until it expires or is claimed</span>
-  <span><b class="fhold">FH45</b> held for Fable: 45% of its week is kept for its unspent Fable meter and it is down to that line, so an Opus or Sonnet turn goes here only when every account that can take it is held</span>
   <span><b class="wreset">W1 12/10</b> holds 1 unclaimed week reset, ending 12/10 in this browser&rsquo;s time</span>
-  <span><b class="freset">F2 3/9</b> holds 2 unclaimed Fable resets, the soonest ending 3/9: no 2x and no early burndown, since a Fable claim gives back the Fable limit, not the week</span>
+  <span><b class="freset">F2 3/9</b> holds 2 unclaimed Fable resets, the soonest ending 3/9. A claim of one gives back the Fable limit, not the week</span>
   <span><b class="creset">R3 12/14</b> holds 3 Codex reset credits, the soonest ending 12/14; <b>R3 ?</b> its daemon has not read their dates yet; <b>12/14*</b> the date is from the last good read of the credit list</span>
   <span><b class="ureset">U1</b> a saved reset of a kind its daemon does not know: shown, never claimed automatically</span>
   <span><b class="rpart">~</b> its daemon publishes no full list of resets (before PATCHES §91), so this is what its complimentary_reset says</span>
   <span><b class="rclaim">^</b> known from the claim just made, not read since: the last block read with the reset it used counted as used; no automatic claim goes by it until a reading (PATCHES §102)</span>
-  <span><b class="chosen">chosen week #1</b> its daemon chose it to run to its limit on its week (or Fable meter) so that its next saved reset is claimed there: new sessions go there first, #1 first; the title says why</span>
-  <span><b class="wouldchoose">would choose week #1</b> what real mode would choose; its daemon is in shadow mode, so nothing ranks on it</span>
   <span><b class="st burn">◐</b> burn &mdash; refused for new sessions, but a pin still holds</span>
   <span><b class="st week">○</b> exhausted</span>
   <span><b class="st unknown">?</b> unmeasured &mdash; not measured, which is not the same as healthy</span>
@@ -287,8 +274,8 @@ function esc(t){ const n=document.createElement("div"); n.textContent=(t===null|
 function drift(){ return BOARD ? (Date.now()-BOARD._recv)/1000 : 0; }
 function live(v){ return (v===null||v===undefined) ? null : v-drift(); }
 
-const TONE = {ok:"ok", pristine:"pristine", drain:"drain", burn:"burn", week:"dead", short:"dead", unknown:"unknown"};
-const GLYPH = {ok:"●", pristine:"◇", drain:"◈", burn:"◐", week:"○", short:"◐", unknown:"?"};
+const TONE = {ok:"ok", pristine:"pristine", burn:"burn", week:"dead", short:"dead", unknown:"unknown"};
+const GLYPH = {ok:"●", pristine:"◇", burn:"◐", week:"○", short:"◐", unknown:"?"};
 
 /* meter: remaining fraction, tinted by state. Optional fuse adds the elapsed
    tick and the forfeit band -- the one codex fact no ordinary meter shows. */
@@ -368,9 +355,7 @@ function claudeCells(r){
     + '<td class="num">'+(r.weekly_left!==undefined?pct(r.weekly_left):"–")+'</td>'
     + '<td>'+meter(r.weekly_left, r.state, null)+'</td>'
     + '<td class="num">'+dur(live(r.weekly_roll_s))+'</td>'
-    + '<td class="num">'+(r.pace!==undefined?(r.pace*1e7).toFixed(1):"–")+(r.reset_hold?' <span class="hold">2x</span>':'')
-    + (r.fable_held?' <span class="fhold">FH'+Math.round((r.fable_week_hold||0)*100)+'</span>':'')
-    + (r.resets ? resetMarks(r) : (r.fable_resets?' <span class="freset">F'+r.fable_resets+'</span>':''))+choiceMark(r)+'</td>';
+    + '<td class="num">'+(r.resets ? resetMarks(r) : (r.fable_resets?' <span class="freset">F'+r.fable_resets+'</span>':''))+'</td>';
 }
 function codexCells(r){
   const f=r.fuse;
@@ -386,7 +371,7 @@ function codexCells(r){
     + '<td class="num">'+(r.weekly_left!==undefined?pct(r.weekly_left):(r.headroom!==undefined?pct(r.headroom):"–"))+'</td>'
     + '<td>'+meter(r.weekly_left!==undefined?r.weekly_left:r.headroom, r.state, f)+'</td>'
     + '<td class="num">'+dur(live(r.weekly_roll_s))+'</td>'
-    + '<td>'+fuseTag+startTag+resetMarks(r)+choiceMark(r)+'</td>'
+    + '<td>'+fuseTag+startTag+resetMarks(r)+'</td>'
     + '<td class="num warn">'+forfeit+'</td>'
     + '<td>'+sparkTag+'</td>';
 }
@@ -418,19 +403,6 @@ function resetMarks(r){
   return html;
 }
 
-/* The account's daemon chose it to run to its limit for its next saved reset
-   (PATCHES §95): reset_choice in real mode, would_choose in shadow mode, with
-   the meter and the place in that daemon's order. */
-const CHOICE_METERS = {week:"week", fable:"Fable", codex_week:"week"};
-function choiceMark(r){
-  const c = r.reset_choice || r.would_choose;
-  if(!c) return "";
-  const real = !!r.reset_choice;
-  const text = (real ? "chosen " : "would choose ")+CHOICE_METERS[c.meter]+" #"+c.order;
-  const title = real ? c.why : "shadow mode, nothing ranks on it: "+c.why;
-  return ' <span class="'+(real ? "chosen" : "wouldchoose")+'" title="'+esc(title)+'">'+esc(text)+'</span>';
-}
-
 function renderBoard(){
   const rows = visibleRows();
   const groups = [["claude","CLAUDE"],["codex","CODEX"]];
@@ -439,13 +411,13 @@ function renderBoard(){
   for(const [prov,label] of groups){
     const sub = rows.filter(r=>r.provider===prov);
     if(!sub.length) continue;
-    const ready = sub.filter(r=>["ok","drain","pristine"].includes(r.state)).length;
+    const ready = sub.filter(r=>["ok","pristine"].includes(r.state)).length;
     html += '<div class="grouphead '+prov+'"><span class="tag">'+label+'</span>'
          +  '<span>'+ready+'/'+sub.length+' ready for a new session</span><span class="rule"></span></div>';
     html += '<table><thead><tr>'
       + '<th></th><th>account</th><th>pool</th>'
       + (prov==="claude"
-          ? '<th class="r">5h</th><th></th><th class="r">reset</th><th class="r">week</th><th></th><th class="r">roll</th><th class="r">pace&nbsp;e-7</th>'
+          ? '<th class="r">5h</th><th></th><th class="r">reset</th><th class="r">week</th><th></th><th class="r">roll</th><th class="r">resets</th>'
           : '<th class="r">week</th><th></th><th class="r">roll</th><th>fuse</th><th class="r">forfeit</th><th>spark</th>')
       + '<th class="r">live</th><th class="r">pins</th><th>binding</th><th>why it ranks here</th>'
       + '</tr></thead><tbody>';

@@ -105,7 +105,6 @@ func (d *unstartedCodexDaemon) sessionsView(t *testing.T) string {
 // the unstarted account's credential, the turn measured on 2026-11-22, and
 // sends nothing more while the reading stands.
 func TestTheDaemonStartsAnUnstartedCodexWeekByItself(t *testing.T) {
-	setStartUnstartedWeekForTest(t, true)
 	setSelfStartWeekForTest(t, true)
 	d := newUnstartedCodexDaemon(t, map[string][2]float64{freshAccount: {0, 604800}, midweekAccount: {20, 300000}})
 
@@ -157,50 +156,32 @@ func TestTheDaemonStartsAnUnstartedCodexWeekByItself(t *testing.T) {
 }
 
 // 2. The send sets the account's start mark. While it stands, newer readings
-// that still say unstarted send nothing more, and a new client session ranks
-// as it does with §86 and a mark: no priority (it goes on pace to an account
-// above even pace) and no penalty (it still beats an account behind pace).
+// that still say unstarted send nothing more.
 func TestTheSelfStartSetsTheStartMark(t *testing.T) {
-	setStartUnstartedWeekForTest(t, true)
 	setSelfStartWeekForTest(t, true)
-	for _, c := range []struct {
-		name          string
-		rival         [2]float64
-		wantSessionOn string
-	}{
-		{"no priority over a week above even pace", [2]float64{20, 300000}, midweekAccount},
-		{"no penalty against a week behind pace", [2]float64{80, 500000}, freshAccount},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			d := newUnstartedCodexDaemon(t, map[string][2]float64{freshAccount: {0, 604800}, midweekAccount: c.rival})
-			starts := newSelfStarts()
-			before := time.Now()
-			d.selfStartPass(starts, before)
-			if got := d.sentTo(); !reflect.DeepEqual(got, map[string]int{freshAccount: 1}) {
-				t.Fatalf("sent %v, want one request on %s", got, freshAccount)
-			}
-			until, marked := d.server.SchedulerRef.StartSentUntil(accounts.ProviderCodex, freshAccount)
-			if !marked || until.Before(before.Add(selectacct.StartSentMarkDuration)) || until.After(time.Now().Add(selectacct.StartSentMarkDuration)) {
-				t.Fatalf("start mark %v (set %v), want one that stands for %v from the send", until, marked, selectacct.StartSentMarkDuration)
-			}
-			for _, offset := range []time.Duration{time.Minute, 5 * time.Minute, 10*time.Minute - time.Second} {
-				d.publishReading(t, freshAccount, 0, 604800, before.Add(offset-time.Second))
-				d.selfStartPass(starts, before.Add(offset))
-			}
-			if got := len(d.upstreamRequests()); got != 1 {
-				t.Fatalf("%d requests while the mark stands, want the first only", got)
-			}
-			if got := d.newSession(t, "client-session"); got != c.wantSessionOn {
-				t.Fatalf("a new client session went to %q, want %q, as with §86's mark", got, c.wantSessionOn)
-			}
-		})
+	d := newUnstartedCodexDaemon(t, map[string][2]float64{freshAccount: {0, 604800}, midweekAccount: {80, 500000}})
+	starts := newSelfStarts()
+	before := time.Now()
+	d.selfStartPass(starts, before)
+	if got := d.sentTo(); !reflect.DeepEqual(got, map[string]int{freshAccount: 1}) {
+		t.Fatalf("sent %v, want one request on %s", got, freshAccount)
+	}
+	until, marked := d.server.SchedulerRef.StartSentUntil(accounts.ProviderCodex, freshAccount)
+	if !marked || until.Before(before.Add(selectacct.StartSentMarkDuration)) || until.After(time.Now().Add(selectacct.StartSentMarkDuration)) {
+		t.Fatalf("start mark %v (set %v), want one that stands for %v from the send", until, marked, selectacct.StartSentMarkDuration)
+	}
+	for _, offset := range []time.Duration{time.Minute, 5 * time.Minute, 10*time.Minute - time.Second} {
+		d.publishReading(t, freshAccount, 0, 604800, before.Add(offset-time.Second))
+		d.selfStartPass(starts, before.Add(offset))
+	}
+	if got := len(d.upstreamRequests()); got != 1 {
+		t.Fatalf("%d requests while the mark stands, want the first only", got)
 	}
 }
 
 // 3. A new session that took §86's priority first set the mark, so the
 // daemon sends nothing; the same pool without that session gets its send.
 func TestANewSessionThatStartsTheWeekLeavesTheDaemonNothingToSend(t *testing.T) {
-	setStartUnstartedWeekForTest(t, true)
 	setSelfStartWeekForTest(t, true)
 	readings := map[string][2]float64{freshAccount: {0, 604800}, midweekAccount: {20, 300000}}
 
@@ -311,7 +292,6 @@ func TestTheDaemonSendsAgainWithAGrowingWait(t *testing.T) {
 // 5. A failed send is logged with its status, counts for the growing wait,
 // is not retried inside the send, and moves no session and marks nothing.
 func TestAFailedSelfStartCountsAndMovesNothing(t *testing.T) {
-	setStartUnstartedWeekForTest(t, true)
 	setSelfStartWeekForTest(t, true)
 	for _, c := range []struct {
 		name   string
@@ -330,13 +310,9 @@ func TestAFailedSelfStartCountsAndMovesNothing(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d := newUnstartedCodexDaemon(t, map[string][2]float64{freshAccount: {0, 604800}, midweekAccount: {20, 300000}})
-			// A session on each account, the failed one included: §86 sends
-			// the first to the unstarted week and marks it, the second goes
-			// on pace.
-			for _, placed := range [][2]string{{"session-on-the-unstarted-week", freshAccount}, {"session-midweek", midweekAccount}} {
-				if got := d.newSession(t, placed[0]); got != placed[1] {
-					t.Fatalf("%s went to %q, want %q", placed[0], got, placed[1])
-				}
+			// A session on the account that the send fails on; it marks the account.
+			if got := d.newSession(t, "session"); got != freshAccount {
+				t.Fatalf("a new session went to %q, want %q", got, freshAccount)
 			}
 			sessionsBefore := d.server.Sessions.All()
 			hitsBefore := len(d.upstreamRequests())
@@ -396,7 +372,6 @@ func TestAFailedSelfStartCountsAndMovesNothing(t *testing.T) {
 // router would not serve. Each case runs the same daemon without the
 // excluding condition first, and that one sends.
 func TestTheDaemonSendsNothingForAnExcludedAccount(t *testing.T) {
-	setStartUnstartedWeekForTest(t, true)
 	setSelfStartWeekForTest(t, true)
 	for _, c := range []struct {
 		name    string
@@ -472,7 +447,6 @@ func TestTheDaemonSendsNothingForAnExcludedAccount(t *testing.T) {
 // assignment in the store, no live session and no admission slot. A client's
 // turn on the same daemon leaves one, so the views can see it.
 func TestASelfStartLeavesNoSession(t *testing.T) {
-	setStartUnstartedWeekForTest(t, true)
 	setSelfStartWeekForTest(t, true)
 	d := newUnstartedCodexDaemon(t, map[string][2]float64{freshAccount: {0, 604800}, midweekAccount: {20, 300000}})
 	view, stored := d.sessionsView(t), d.server.Sessions.All()
@@ -506,7 +480,6 @@ func TestASelfStartLeavesNoSession(t *testing.T) {
 // with the upstream refusing or hanging and a peer configured, the peer
 // receives nothing and the send ends within its time limit.
 func TestASelfStartNeverLeavesItsAccount(t *testing.T) {
-	setStartUnstartedWeekForTest(t, true)
 	setSelfStartWeekForTest(t, true)
 	var peerRequests atomic.Int32
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -572,7 +545,6 @@ func TestASelfStartNeverLeavesItsAccount(t *testing.T) {
 // 9. SUBROUTER_SELF_START_WEEK=0 sends nothing, pass after pass. With §86's
 // priority off and this on, the daemon still sends and still marks.
 func TestTheSelfStartSwitch(t *testing.T) {
-	setStartUnstartedWeekForTest(t, true)
 	t.Run("off sends nothing", func(t *testing.T) {
 		for _, on := range []bool{true, false} {
 			setSelfStartWeekForTest(t, on)
@@ -596,25 +568,12 @@ func TestTheSelfStartSwitch(t *testing.T) {
 			}
 		}
 	})
-	t.Run("the routing priority off, this on", func(t *testing.T) {
-		setStartUnstartedWeekForTest(t, false)
-		setSelfStartWeekForTest(t, true)
-		d := newUnstartedCodexDaemon(t, map[string][2]float64{freshAccount: {0, 604800}})
-		d.selfStartPass(newSelfStarts(), time.Now())
-		if got := d.sentTo(); !reflect.DeepEqual(got, map[string]int{freshAccount: 1}) {
-			t.Fatalf("sent %v, want one request on %s", got, freshAccount)
-		}
-		if _, marked := d.server.SchedulerRef.StartSentUntil(accounts.ProviderCodex, freshAccount); !marked {
-			t.Fatal("the send set no start mark with the routing priority off")
-		}
-	})
 }
 
 // 10. Two unstarted accounts get one send each. Readings that arrive together
 // for one account get one send, even across two senders' memories, as two
 // loops would hold them: the start mark decides.
 func TestTwoUnstartedWeeksTakeOneSelfStartEach(t *testing.T) {
-	setStartUnstartedWeekForTest(t, true)
 	setSelfStartWeekForTest(t, true)
 	d := newUnstartedCodexDaemon(t, map[string][2]float64{
 		freshAccount: {0, 604800}, secondFreshAccount: {0, 604800}, midweekAccount: {20, 300000},
@@ -646,7 +605,6 @@ func TestTwoUnstartedWeeksTakeOneSelfStartEach(t *testing.T) {
 // 11. The answer is read to its end and thrown away: no log line carries any
 // of it, whatever its status, and none carries the credential.
 func TestTheSelfStartAnswerIsNeverLogged(t *testing.T) {
-	setStartUnstartedWeekForTest(t, true)
 	setSelfStartWeekForTest(t, true)
 	const marker = "self-start-answer-7f3d"
 	for _, status := range []int{http.StatusOK, http.StatusBadRequest, http.StatusInternalServerError} {
@@ -708,10 +666,9 @@ func codexSpill(t *testing.T, board poolBoard) poolSpill {
 // week still reads unstarted, when this daemon last sent its own turn there
 // and how many it has sent in a row; before any send, and once the clock
 // runs, neither does. The board's row says it in words, its fuse follows the
-// router's fact throughout, and once the mark has expired the next new
-// session still goes there first (§86), as for a send that did not start it.
+// router's fact throughout, and the next new session still goes there first
+// (§86), as for a send that did not start it.
 func TestUsageStatusAndTheBoardShowTheDaemonsOwnStart(t *testing.T) {
-	setStartUnstartedWeekForTest(t, true)
 	setSelfStartWeekForTest(t, true)
 	d := newUnstartedCodexDaemon(t, map[string][2]float64{freshAccount: {0, 604800}, midweekAccount: {20, 300000}})
 	noSendAt := func(t *testing.T, when string) {
@@ -748,7 +705,7 @@ func TestUsageStatusAndTheBoardShowTheDaemonsOwnStart(t *testing.T) {
 		t.Fatalf("pool.json note after the first send:\n%q\nwant\n%q", row.StateNote, wantNote)
 	}
 	if row.State != poolStatePristine || row.Fuse == nil || row.Fuse.State != poolFusePristine || row.Rank != 1 || row.Reason != reasonWeekNotStarted {
-		t.Fatalf("pool.json row once the mark expired: %+v; want pristine, a PRISTINE fuse, rank 1 for %q", row, reasonWeekNotStarted)
+		t.Fatalf("pool.json row after the first send: %+v; want pristine, a PRISTINE fuse, rank 1 for %q", row, reasonWeekNotStarted)
 	}
 	if _, present := d.usageStatus(t)[midweekAccount]["self_start"]; present {
 		t.Fatalf("the running week %s carries self_start", midweekAccount)
@@ -770,13 +727,12 @@ func TestUsageStatusAndTheBoardShowTheDaemonsOwnStart(t *testing.T) {
 		t.Fatalf("pool.json self_start after the second send = %+v, want sent at %v, 2 sends", row.SelfStart, second)
 	}
 	wantNote = "weekly window not started; this daemon sent one request to start its clock at " + second.UTC().Format("15:04 MST") +
-		" (2 sent in a row); it ranks on its pace until " + second.Add(selectacct.StartSentMarkDuration).UTC().Format("15:04 MST") +
-		", while a usage reading catches up"
+		" (2 sent in a row); until a reading shows its clock running, the next new session goes here first"
 	if row.StateNote != wantNote {
 		t.Fatalf("pool.json note while the second send's mark stands:\n%q\nwant\n%q", row.StateNote, wantNote)
 	}
-	if row.State != poolStatePristine || row.Fuse == nil || row.Fuse.State != poolFusePristine || row.Reason == reasonWeekNotStarted {
-		t.Fatalf("pool.json row while the mark stands: %+v; want pristine, a PRISTINE fuse, and no priority", row)
+	if row.State != poolStatePristine || row.Fuse == nil || row.Fuse.State != poolFusePristine || row.Reason != reasonWeekNotStarted {
+		t.Fatalf("pool.json row while the mark stands: %+v; want pristine and a PRISTINE fuse", row)
 	}
 
 	// The clock runs: neither surface carries the sends any more.
@@ -797,7 +753,6 @@ func TestUsageStatusAndTheBoardShowTheDaemonsOwnStart(t *testing.T) {
 // the clock runs, no row says it. Without node, see nodeForTest.
 func TestTheBoardPageShowsTheDaemonsOwnStart(t *testing.T) {
 	node := nodeForTest(t)
-	setStartUnstartedWeekForTest(t, true)
 	setSelfStartWeekForTest(t, true)
 	d := newUnstartedCodexDaemon(t, map[string][2]float64{freshAccount: {0, 604800}, midweekAccount: {20, 300000}})
 	drawn := func(t *testing.T, when, fuse string) {
@@ -889,7 +844,6 @@ func renderPoolPage(t *testing.T, server Server, node string) map[string]string 
 // gives the box's unstarted week the next new session, exactly as before the
 // box sent, until a reading there turns.
 func TestAPeersOwnStartIsShownAndRanksNothing(t *testing.T) {
-	setStartUnstartedWeekForTest(t, true)
 	setSelfStartWeekForTest(t, true)
 	box := newUnstartedCodexDaemon(t, map[string][2]float64{freshAccount: {0, 604800}})
 	laptop := newUnstartedCodexDaemon(t, map[string][2]float64{midweekAccount: {20, 300000}})

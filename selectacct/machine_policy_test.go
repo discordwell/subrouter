@@ -33,20 +33,20 @@ func accts(ids ...string) []account.Account {
 }
 
 // A machine slot is held for a rolling month; quota refills weekly. Ranking
-// endgame above an existing binding would spend the scarcer resource to catch
+// budget above an existing binding would spend the scarcer resource to catch
 // the cheaper one, so this ordering is load-bearing rather than incidental.
-func TestBoundAccountBeatsEndgameAccount(t *testing.T) {
-	scheduler := NewScheduler([]Score{
-		{AccountID: "bound", Headroom: 0.50, ShortHeadroom: 1, WeeklyHeadroom: 0.50,
+func TestBoundAccountBeatsOneThatRollsFirst(t *testing.T) {
+	scheduler := onBudget(
+		Score{AccountID: "bound", Headroom: 0.50, ShortHeadroom: 1, WeeklyHeadroom: 0.50,
 			WeeklyResetAt: time.Now().Add(5 * 24 * time.Hour), Fresh: true},
-		// Endgame: rolls in 2h, so without machine policy this would win.
-		{AccountID: "endgame", Headroom: 0.50, ShortHeadroom: 1, WeeklyHeadroom: 0.50,
+		// Rolls in 2h, so without machine policy this would win.
+		Score{AccountID: "rolling", Headroom: 0.50, ShortHeadroom: 1, WeeklyHeadroom: 0.50,
 			WeeklyResetAt: time.Now().Add(2 * time.Hour), Fresh: true},
-	}).WithMachine("mine", fakeMachines{
+	).WithMachine("mine", fakeMachines{
 		bindings: map[string][]string{"bound": {"mine"}},
 	})
 
-	got, err := scheduler.Pick(accts("endgame", "bound"))
+	got, err := scheduler.Pick(accts("rolling", "bound"))
 	if err != nil {
 		t.Fatal(err)
 	}

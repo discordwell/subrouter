@@ -208,12 +208,10 @@ func TestNoClaimGoesByTheBlockAClaimLeft(t *testing.T) {
 	}
 }
 
-// 5. The hold ends with the reset: after its week reset is used by hand,
-// with the block unread, the account ranks without the holder's 2x and is not
-// in early burndown, and a peer reading its row sees no hold. A claim that
-// did not land keeps the hold.
+// 5. The expiry of a week reset is forgotten with the reset: after it is used by
+// hand, with the block unread, the account's score names no date. A claim that did
+// not land keeps it.
 func TestTheHoldEndsWithTheWeekResetItWasFor(t *testing.T) {
-	setResetHoldPriorityForTest(t, true)
 	for _, c := range []struct {
 		name   string
 		answer string
@@ -233,90 +231,29 @@ func TestTheHoldEndsWithTheWeekResetItWasFor(t *testing.T) {
 			}
 			d := f.daemon(t, "")
 			answerReadsAfterClaim(d, f, "b-holder", readAfterRefused)
-			now := time.Now()
 			holder := func() selectacct.Score {
 				score, _ := d.server.SchedulerRef.Get().LookupScore(accounts.ProviderClaude, "b-holder")
 				return score
 			}
-			if !holder().HoldsReset(now) || holder().BurndownCause(now) != selectacct.BurndownCauseReset ||
-				!strings.HasPrefix(explainClaude(t, d.server.SchedulerRef.Get(), "", "a-plain", "b-holder")[0].Reason, "early burndown") ||
-				claimRows(t, d.server)["b-holder"].Normalized.HeldWeek == nil {
-				t.Fatalf("calibration: before the claim b-holder holds %v, burndown %q, and its row publishes the hold %v",
-					holder().ResetHeldUntil, holder().BurndownCause(now), claimRows(t, d.server)["b-holder"].Normalized.HeldWeek)
+			if holder().ResetHeldUntil.IsZero() {
+				t.Fatal("calibration: before the claim b-holder's score names no date")
 			}
 			// A sweep that read the account before the claim and publishes
 			// after it, as one in flight at the claim does.
 			readBefore, _ := d.server.AccountRef.UsageStatusSnapshot()
 			postClaudeReset(t, d.server.Handler(), `{"account":"b-holder","dry_run":false,"confirm_account":"b-holder"}`)
-			explained := explainClaude(t, d.server.SchedulerRef.Get(), "", "a-plain", "b-holder")
-			peer := claimRows(t, d.server)["b-holder"].Normalized.HeldWeek
+			if held := holder().ResetHeldUntil; held.IsZero() == !c.landed {
+				t.Fatalf("landed %v, and b-holder's reset expires at %v", c.landed, held)
+			}
 			if !c.landed {
-				if !holder().HoldsReset(now) || peer == nil {
-					t.Fatalf("a claim that did not land: b-holder holds %v and publishes %v, want the hold kept", holder().ResetHeldUntil, peer)
-				}
 				return
 			}
-			for _, e := range explained {
-				if e.Account.ID == "b-holder" && (strings.Contains(e.Reason, "reset-hold 2x") || strings.Contains(e.Reason, "early burndown")) {
-					t.Fatalf("after its week reset was used b-holder ranks %q", e.Reason)
-				}
-			}
-			if holder().HoldsReset(now) || holder().BurndownCause(now) == selectacct.BurndownCauseReset || peer != nil {
-				t.Fatalf("after its week reset was used b-holder holds %v, burndown %q, and publishes %v; want no hold",
-					holder().ResetHeldUntil, holder().BurndownCause(now), peer)
-			}
 			d.server.updateSchedulerFromUsageStatusesContext(context.Background(), readBefore)
-			if holder().HoldsReset(now) || holder().WeeklyRemaining != 1 {
+			if !holder().ResetHeldUntil.IsZero() || holder().WeeklyRemaining != 1 {
 				t.Fatalf("rows read before the claim, published after it, gave b-holder back its hold %v and left %v of its week",
 					holder().ResetHeldUntil, holder().WeeklyRemaining)
 			}
 		})
-	}
-}
-
-// 6. §95's choice follows the same block: once the week reset is used, the
-// pass after the claim does not choose the account for it, and weighs it for
-// the Fable reset it has left. The pool burns its week so fast that a week
-// reset is worth claiming at the account's next wall even on the fresh week
-// the claim gave back, so only the block keeps the week reset from the choice.
-func TestTheChoiceIsNotMadeForTheResetAClaimUsed(t *testing.T) {
-	setResetLoadingForTest(t, true)
-	setAutoResetForTest(t, AutoResetReal, true)
-	f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{
-		"held":  {week: 60, fable: 20, grants: []bool{false, true}, usableEarly: true},
-		"spare": {week: 40, fable: 10},
-	})
-	d := f.daemon(t, "")
-	d.server.AccountRef.SetUsageHistory(claudeWeekHistory(t, map[string]float64{"held": 3, "spare": 3}))
-	d.server.autoResetPass(context.Background())
-	chosen := func() (selectacct.ResetChoice, bool) {
-		d.server.AccountRef.sharedAutoResets().mu.Lock()
-		defer d.server.AccountRef.sharedAutoResets().mu.Unlock()
-		held, ok := d.server.AccountRef.sharedAutoResets().choices[autoResetKey(accounts.Account{ID: "held", Provider: accounts.ProviderClaude})]
-		return held.choice, ok
-	}
-	if choice, ok := chosen(); !ok || choice.Meter != selectacct.ResetChoiceWeek {
-		t.Fatalf("calibration: before the claim held is chosen %+v (%v), want for its week reset", choice, ok)
-	}
-	// The reads after the claim are taken, and leave the saved-reset block
-	// out: the row's meters are fresh, and its block is the claim's.
-	d.server.AccountRef.client = &http.Client{Transport: &leftOut{f: f, account: "held", key: "cedar_ember"}}
-	if code, response := postClaudeReset(t, d.server.Handler(), `{"account":"held","dry_run":false,"confirm_account":"held"}`); code != http.StatusOK || response.Result != "reset" {
-		t.Fatalf("calibration: the claim answered %d %+v", code, response)
-	}
-	d.measure()
-	d.server.autoResetPass(context.Background())
-	if row := claimRows(t, d.server)["held"]; !row.ResetsFromClaim {
-		t.Fatalf("calibration: after the claim held's row is %+v, want the block from the claim", row.ComplimentaryReset)
-	}
-	if choice, ok := chosen(); ok && choice.Meter == selectacct.ResetChoiceWeek {
-		t.Fatalf("the pass after the claim chose held %+v for the week reset it used", choice)
-	}
-	// Weighed for the reset the block says is next, the Fable reset; the
-	// week reset it used is gone from it.
-	stops := jsonLogLines(d.logs, resetUnchooseMessage)
-	if len(stops) != 1 || !strings.Contains(stops[0]["reason"].(string), "the Claude Fable") {
-		t.Fatalf("stop lines %v, want held weighed for the Fable reset it has left", stops)
 	}
 }
 
@@ -404,8 +341,6 @@ func TestAFableFigureFromBeforeTheClaimIsNoReadingAfterIt(t *testing.T) {
 	}
 	// Never twice (§93.2): only a reading that shows the meter back settles a claim, and
 	// what the claim itself says of the meter is none (PATCHES §171.2).
-	setResetLoadingForTest(t, true)
-	d.server.chooseResetAccounts()
 	d.server.autoResetReadings(t.Context())
 	if d.server.autoResetUnsettledClaim(autoResetKey(accounts.Account{ID: "held", Provider: accounts.ProviderClaude}), nil) == "" {
 		t.Fatal("the claim is settled, though nobody has read the Fable meter since")

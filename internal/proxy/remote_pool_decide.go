@@ -25,12 +25,11 @@ import (
 // ONE ranking decides where a session goes, over everything this daemon can
 // see: its own accounts and every eligible account of every configured peer,
 // each peer account carrying its owner's published verdict (Score.Remote,
-// Score.PeerVerdict). placeAcrossPools is that ranking: the shared comparator
-// (selectacct compare, through Pick/Explain) run ONCE over the merged list,
-// with local's LocalPreferenceRatio advantage on pace. With zero peers it is
-// exactly this daemon's own pick (pickRoutingAccount calls it), which is what
-// makes "the box's own selection" and "the laptop's cross-pool decision" the
-// same function.
+// Score.PeerVerdict) and its budget. placeAcrossPools is that ranking: the shared
+// comparator (selectacct compare, through Pick/Explain) run ONCE over the merged
+// list. With zero peers it is exactly this daemon's own pick (pickRoutingAccount
+// calls it), which is what makes "the box's own selection" and "the laptop's
+// cross-pool decision" the same function.
 //
 // Every re-rank site calls it: a new session, a cold session (P9, from
 // migrateIdleSessionAcross), a forced switch (P8: a hold ended by force, a refusal),
@@ -247,12 +246,12 @@ type crossPoolCandidate struct {
 	// body (unreadPeers), which places a turn sent there by its own rules.
 	Account string
 	// Provider is the scheduler provider the account competes under, so it
-	// keeps one ScoreKey -- and one start mark (PATCHES §86) -- in every
-	// ranking, with or without local candidates. Empty in a hand-built
+	// keeps one ScoreKey in every ranking, with or without local candidates.
+	// Empty in a hand-built
 	// candidate, which then takes the local candidates' provider.
 	Provider accounts.Provider
 	Score    selectacct.Score
-	// Reason is the verdict's reason ("eligible", "burndown"), or "unread".
+	// Reason is the verdict's reason ("eligible"), or "unread".
 	Reason string
 	// BodyAt is when the usage body this candidate came from was measured; a
 	// refusal is remembered until a newer one.
@@ -282,11 +281,6 @@ type crossPoolPlacement struct {
 	// competed: the ranking then is this daemon's own Pick.
 	Clause   string
 	RunnerUp string
-	// KeptOff is the account the Fable week hold kept this turn off (PATCHES
-	// §118): ranked without the hold it would have won, and it is held. A
-	// local account ID or "<peer>/<account>"; empty when the hold changed
-	// nothing.
-	KeptOff string
 	// Why is what spoke for the winner, for a person who asks.
 	Why string
 }
@@ -327,8 +321,7 @@ func crossPoolCandidateID(peer, account string) string {
 // With no peers this IS pickRoutingAccount (the box's own selection).
 func placeAcrossPools(scheduler selectacct.Scheduler, local []accounts.Account, peers []crossPoolCandidate) (crossPoolPlacement, error) {
 	if len(peers) == 0 {
-		candidates := SchedulerAccounts(local)
-		picked, err := scheduler.Pick(candidates)
+		picked, err := scheduler.Pick(SchedulerAccounts(local))
 		if err != nil {
 			return crossPoolPlacement{}, err
 		}
@@ -336,30 +329,14 @@ func placeAcrossPools(scheduler selectacct.Scheduler, local []accounts.Account, 
 		if err != nil {
 			return crossPoolPlacement{}, err
 		}
-		out := crossPoolPlacement{Local: true, Account: account, HasLocal: true}
-		if scheduler.RanksOnBudget() {
-			out.Why = scheduler.Offer(picked, time.Now()).Why(time.Now())
-		}
-		if kept, ok := scheduler.FableHoldKeptOff(candidates); ok {
-			out.KeptOff = kept.ID
-		}
-		return out, nil
+		return crossPoolPlacement{Local: true, Account: account, HasLocal: true, Why: scheduler.Offer(picked, time.Now()).Why(time.Now())}, nil
 	}
 	merged, candidates, byID := mergeAcrossPools(scheduler, local, peers)
 	ranked, err := merged.Explain(candidates)
 	if err != nil || len(ranked) == 0 {
 		return crossPoolPlacement{}, err
 	}
-	out := crossPoolPlacement{Clause: ranked[0].Reason}
-	if merged.RanksOnBudget() {
-		out.Why = merged.Offer(ranked[0].Account, time.Now()).Why(time.Now())
-	}
-	if kept, ok := merged.FableHoldKeptOff(candidates); ok {
-		out.KeptOff = kept.ID
-		if i, isPeer := byID[kept.ID]; isPeer {
-			out.KeptOff = crossPoolCandidateLabel(peers[i])
-		}
-	}
+	out := crossPoolPlacement{Clause: ranked[0].Reason, Why: merged.Offer(ranked[0].Account, time.Now()).Why(time.Now())}
 	if len(ranked) > 1 {
 		if i, isPeer := byID[ranked[1].Account.ID]; isPeer {
 			out.RunnerUp = crossPoolCandidateLabel(peers[i])
@@ -492,14 +469,14 @@ type crossPoolRanking struct {
 	// targetedOnly keeps every UNTARGETED forward out of this turn, recomputes
 	// included: no peer without a current usage body competes (unreadPeers),
 	// and nothing ends in the last resort (Deviation X2). The peer places such
-	// a turn by its own rules -- past a burndown account's cap, onto accounts
+	// a turn by its own rules -- past an account's number of sessions, onto accounts
 	// whose 5h windows are spent (the 9/27 incident). Set where an account here
 	// can serve the turn: a forced switch inside local failover (next serves
 	// it) and a cold session whose own account is still the best LOCAL one (P9).
 	targetedOnly bool
 
 	// localStart is selection's pick while a peer's account is tried first:
-	// it is marked if the turn comes back to it (PATCHES §86.2).
+	// it is noted if the turn comes back to it (noteDeferredLocalSession).
 	localStart *deferredLocalStart
 }
 
@@ -630,29 +607,24 @@ func (c *crossPoolRanking) rank(scheduler selectacct.Scheduler, local []accounts
 		scheduler = scheduler.WithEqualPools()
 	}
 	var placement crossPoolPlacement
-	var peers, unread, ranked []crossPoolCandidate
+	var peers []crossPoolCandidate
 	var excluded int
 	var measured bool
-	counted := scheduler
 	err := c.turn.turnPlacement().choose(func(live map[string]int) (placedAccount, error) {
 		peers, excluded, measured = c.peerCandidates()
-		unread, ranked = c.unreadPeers(), peers
-		if scheduler.RanksOnBudget() {
-			ranked = slices.Concat(peers, unread)
-		}
-		counted = withLiveCounts(scheduler, live)
+		peers = append(peers, c.unreadPeers()...)
 		var err error
-		placement, err = placeAcrossPools(counted, local, ranked)
+		placement, err = placeAcrossPools(withLiveCounts(scheduler, live), local, peers)
 		return c.placedOn(placement), err
 	})
 	if err != nil {
 		return placement, err
 	}
 	c.turn.turnPlacement().speaksFor(placement.winner(), placement.Why)
-	c.server.logBudgetComparison(counted, local, peers, unread, c.turn.turnPlacement())
+	c.server.logPlacement(c.turn.turnPlacement(), placement)
 	c.ranked = true
 	c.scheduler, c.local, c.placement = scheduler, local, placement
-	c.candidates, c.excluded, c.measured = len(local)+len(ranked), excluded, measured
+	c.candidates, c.excluded, c.measured = len(local)+len(peers), excluded, measured
 	if state != "" {
 		c.sessionState = state
 	}
@@ -687,28 +659,10 @@ func (c *crossPoolRanking) recompute() (crossPoolPlacement, error) {
 	return c.rank(scheduler, local, "")
 }
 
-// peersOnlyScheduler is the scheduler a ranking of peers' accounts alone
-// starts from: no local score, but this daemon's start marks (PATCHES §86),
-// so a peer's account it just sent a new session to loses its priority here
-// too, and the turn's model (PATCHES §104), so an Opus or Sonnet turn ranks
-// each peer account on the Fable meter its owner published (§65), as this
-// daemon's own selection does. Without it the laptop, whose own pool usually
-// cannot serve, ranked every such turn with the preference off.
-//
-// A Fable turn stays unscoped: scoping it would also load a peer's Fable
-// choice for it (§95.2), which this path has never done (KNOWN-ISSUES).
+// peersOnlyScheduler is the scheduler a ranking of peers' accounts alone starts
+// from: no local score, and the turn's model.
 func (c *crossPoolRanking) peersOnlyScheduler() selectacct.Scheduler {
-	scheduler := c.server.SchedulerRef.WithStartMarks(selectacct.NewScheduler(nil))
-	if BudgetRouting() {
-		return scheduler.ForModel(c.poolModel).RankOnBudget(true)
-	}
-	// 2026-11-24 owner: route Opus and other non-Fable sessions onto accounts
-	// that are out of Fable but still have week left, so Fable headroom
-	// elsewhere is kept for Fable sessions.
-	if selectacct.ModelKey(c.poolModel) == selectacct.ModelKey(agentclaude.FableFeature) {
-		return scheduler
-	}
-	return scheduler.ForModel(c.poolModel)
+	return selectacct.NewScheduler(nil).ForModel(c.poolModel)
 }
 
 // forcedRerank is the ranking of a FORCED switch that local can serve (P8):
@@ -765,16 +719,14 @@ func (s Server) placeForSession(scheduler selectacct.Scheduler, local []accounts
 		return ranking.rank(scheduler, local, state)
 	}
 	var placed crossPoolPlacement
-	counted := scheduler
 	err := placement.choose(func(live map[string]int) (placedAccount, error) {
-		counted = withLiveCounts(scheduler, live)
 		var err error
-		placed, err = placeAcrossPools(counted, local, nil)
+		placed, err = placeAcrossPools(withLiveCounts(scheduler, live), local, nil)
 		return localPlacement(placed.Account), err
 	})
 	if err == nil {
 		placement.speaksFor(placed.winner(), placed.Why)
-		s.logBudgetComparison(counted, local, nil, nil, placement)
+		s.logPlacement(placement, placed)
 	}
 	return placed, err
 }
@@ -832,11 +784,11 @@ func (p *RemotePool) decisionCandidates(snapshot AdminSnapshot, provider, poolMo
 	if err != nil {
 		return nil, 0, false
 	}
-	// A verdict is a statement about NOW on the peer: eligible, burndown, at
-	// its cap. The admin cache keeps the last good body for as long as the
-	// usage endpoint fails -- which it can while forwards still work -- and a
-	// verdict read off that body kept an account in the burndown tier, first
-	// in every ranking, hours after its week rolled. Past
+	// A verdict is a statement about NOW on the peer: eligible, or at its cap.
+	// The admin cache keeps the last good body for as long as the usage endpoint
+	// fails -- which it can while forwards still work -- and a verdict read off
+	// that body kept an account first in every ranking hours after its week
+	// rolled. Past
 	// remotePoolDecisionBodyMaxAge (the peer's own last-good horizon) the
 	// body ranks nothing: this peer is unmeasured, as if it had not answered.
 	if !verdictsCurrent(snapshot.At, now) {
@@ -863,8 +815,8 @@ func (p *RemotePool) decisionCandidates(snapshot AdminSnapshot, provider, poolMo
 		}
 		verdict := normalized.NewSession
 		// The new sessions this daemon has placed on the account since the
-		// body are live there, and the owner's taper counts them (PATCHES
-		// §117): an account they bring to its allowance is at its cap.
+		// body are live there, and its owner's number of them stands (PATCHES
+		// §117): an account they bring to it is at its cap.
 		placed := turn.placedSince(p.name(), provider, row.ID, snapshot.At)
 		if verdict != nil && placed > 0 {
 			counted := verdict.Placed(placed)
@@ -893,9 +845,9 @@ func (p *RemotePool) decisionCandidates(snapshot AdminSnapshot, provider, poolMo
 			continue
 		}
 		if !score.WeeklyResetAt.IsZero() && !score.WeeklyResetAt.After(now) {
-			// The week this verdict judged has rolled since the body: its
-			// burndown tier, its cap and its headroom describe a week that is
-			// over. The next body judges the new one.
+			// The week this verdict judged has rolled since the body: its cap
+			// and its headroom describe a week that is over. The next body
+			// judges the new one.
 			excluded++
 			continue
 		}
@@ -924,24 +876,10 @@ func inheritPeerAccountFacts(pool, account remotePoolNormalized) remotePoolNorma
 	if pool.NewSession == nil {
 		pool.NewSession = account.NewSession
 	}
-	// The Fable meter is the account's, published at the top level only
-	// (PATCHES §65), like the reset hold below.
-	pool.FableWeekSpent = account.FableWeekSpent
-	pool.FableWeekHold = account.FableWeekHold
 	// Freshness is the account's, always: a pool comes from the same usage
 	// reading. A peer before PATCHES §52 published every measured pool
 	// fresh:false under a fresh account, so the pool's own field is not read.
 	pool.Fresh = account.Fresh
-	// So is the reset hold: it is held only on a grant that clears the
-	// general week, which every pool draws on, and the owner publishes it at
-	// the top level only (PATCHES §56, §64). A pool entry's own fields are
-	// never read, so a pool can neither gain a hold its account lacks nor
-	// lose one its account has.
-	pool.SecondsToHeldWeekResetExpiry = account.SecondsToHeldWeekResetExpiry
-	pool.SecondsToHeldResetExpiry = account.SecondsToHeldResetExpiry
-	// A reset choice is the account's too (PATCHES §95.2); its meter says
-	// which pools load it.
-	pool.ResetChoice = account.ResetChoice
 	return pool
 }
 
@@ -1029,7 +967,7 @@ func (s Server) serveCrossPoolDecision(w http.ResponseWriter, r *http.Request, a
 // failure against the turn and, for a refusal, against the peer's view.
 func (s Server) attemptCandidate(w http.ResponseWriter, r *http.Request, agentType, sessionID string, body *session.Body, mode remotePoolHoldMode, candidate crossPoolCandidate, ranking *crossPoolRanking) peerForwardOutcome {
 	target := candidate.Account
-	out := s.serveOnePeerAttempt(w, withPeerStart(r, s, candidate, agentType, sessionID), candidate.Peer, agentType, sessionID, body, mode, target)
+	out := s.serveOnePeerAttempt(w, r, candidate.Peer, agentType, sessionID, body, mode, target)
 	if out.Served || out.clientGone() {
 		return out
 	}
@@ -1064,11 +1002,8 @@ func (s Server) bookFailedAttempt(p *RemotePool, target string, bodyAt time.Time
 	}
 }
 
-// crossPoolReason says why the placement landed where it did, in the terms the
-// old decision line used so existing log readers keep working -- and, wherever
-// a peer competed, which comparator clause decided and over whom (F4): "local
-// still outranks every eligible peer account" alone could not say whether the
-// weekly pace, the burndown tier or a tie decided it, or against which account.
+// crossPoolReason says why the placement landed where it did, and, wherever a peer
+// competed, which comparator clause decided and over whom (F4).
 func crossPoolReason(placement crossPoolPlacement, ranking *crossPoolRanking) string {
 	decided := ""
 	if placement.Clause != "" {
@@ -1079,13 +1014,8 @@ func crossPoolReason(placement crossPoolPlacement, ranking *crossPoolRanking) st
 		decided += ")"
 	}
 	switch {
-	case placement.Peer != nil && ranking != nil && ranking.scheduler.RanksOnBudget():
-		return "a peer account's budget comes before every local account's" + decided
-	case placement.Peer != nil && ranking != nil && ranking.scheduler.PoolsEqual():
-		return "a peer account ranks first; the agent runs on neither machine" + decided
 	case placement.Peer != nil:
-		return "peer outranks local on the shared comparator, after the " +
-			strconv.FormatFloat(selectacct.LocalPreferenceRatio, 'g', -1, 64) + "x local preference" + decided
+		return "a peer account's budget comes before every local account's" + decided
 	case !placement.HasLocal:
 		return "no peer account is eligible"
 	case ranking != nil && !ranking.measured && ranking.considered > 0:
@@ -1137,12 +1067,9 @@ func (s Server) logCrossPoolDecision(r *http.Request, agentType, sessionID strin
 	if peer == nil {
 		peer = placement.BestPeer
 	}
-	peerHeadroom, peerPace, peerKnown := 0.0, 0.0, false
+	peerHeadroom := 0.0
 	if peer != nil {
-		peerHeadroom, peerKnown = peer.Score.Headroom, true
-		if pace, ok := peer.Score.WeeklyPace(time.Now()); ok {
-			peerPace = pace
-		}
+		peerHeadroom = peer.Score.Headroom
 	}
 	targetPeer, targetAccount, targetReason := "", "", ""
 	targetLive, targetPlaced := 0, 0
@@ -1172,18 +1099,14 @@ func (s Server) logCrossPoolDecision(r *http.Request, agentType, sessionID strin
 		"local_cause", local.Cause,
 		"local_failed_over_from", local.FailedOverFrom,
 		"local_headroom", local.Capacity.Headroom,
-		"local_pace", local.Capacity.Pace,
-		"local_endgame", local.Capacity.Endgame,
 		"local_known", local.Capacity.Known,
 		"below_floor", local.Capacity.BelowFloor,
 		"peer_headroom", peerHeadroom,
-		"peer_pace", peerPace,
-		"peer_known", peerKnown,
+		"peer_known", peer != nil,
 		"prefer_peer", placement.Peer != nil,
 		"reason", reason,
 		"clause", placement.Clause,
 		"runner_up", placement.RunnerUp,
-		"kept_off_for_fable", placement.KeptOff,
 		"session_state", state,
 		"target_peer", targetPeer,
 		"target_account", targetAccount,
@@ -1386,7 +1309,7 @@ func (s Server) fableStageAcrossPeers(r *http.Request, agentType, sessionID, cli
 // account; and since local CAN serve, the untargeted last resort -- which is
 // for a turn local cannot serve (Deviation X2) -- is never taken: an
 // untargeted forward lets the peer place the session by its own rules, past
-// the burndown cap (the 9/27 incident). false means local failover continues
+// an account's number of sessions (the 9/27 incident). false means local failover continues
 // on next.
 func (s Server) forcedSwitchAcrossPools(r *http.Request, ranking *crossPoolRanking, scheduler selectacct.Scheduler, next accounts.Account, agentType, sessionID, clientPath, rawQuery, reason string) (*http.Response, bool) {
 	if ranking == nil {
@@ -1477,7 +1400,7 @@ func (s Server) transportStageAcrossPools(r *http.Request, ranking *crossPoolRan
 		}
 		s.logCrossPoolDecision(r, agentType, sessionID, local, ranking, placement, why, recompute)
 		candidate := *placement.Peer
-		out := send(candidate.Peer, withPeerStart(r, s, candidate, agentType, sessionID), candidate.Account)
+		out := send(candidate.Peer, r, candidate.Account)
 		if out.Served {
 			return served(candidate.Peer, out)
 		}
@@ -1503,8 +1426,8 @@ func (s Server) transportStageAcrossPools(r *http.Request, ranking *crossPoolRan
 // the local placeholder pin treated as cold (turn.forcedSwitch) -- only on a
 // FORCED switch: the cached verdict says the account is evicted (a spent window,
 // the holdout) or its credential is dead or it is gone, or the peer refuses the
-// target, or declines. A warm session below the new-session floor or at the
-// endgame cap is NOT moved: the continuing-session criterion is eviction
+// target, or declines. A warm session below the new-session floor or on an account
+// at its number is NOT moved: the continuing-session criterion is eviction
 // (PATCHES §20). A TRANSIENT failure keeps the hold. A model turn the peer
 // cannot take -- the breaker is open, or the dial failed -- waits for its
 // account until the peer is found down, and is then placed as a refugee, or
@@ -1574,24 +1497,6 @@ func (s Server) serveHeldTurn(w http.ResponseWriter, r *http.Request, provider a
 				s.Logger.Warn("remote pool hold ended",
 					"remote", p.name(), "agent", agentType, "session", sessionID,
 					"account", target, "reason", sw.Reason, "kind", sw.Kind.String(), "source", "cached_verdict")
-			}
-			return false
-		}
-		// PATCHES §118: an Opus or Sonnet turn leaves a held account its owner
-		// says is held for Fable when another account can take the turn. The
-		// held account is left out of this turn's ranking only: it is not
-		// marked refused, since it still serves Fable turns, and an Opus turn
-		// when every account is held.
-		if s.leavesHeldPeerAccount(r, provider, poolModel, p, snapshot, target, turn) {
-			p.delegations.clear(key)
-			turn.leaves(string(accountMoveFableHeld))
-			turn.mu.Lock()
-			turn.failed[remotePoolTargetKey{p.name(), target}] = sessionStateFableHeld
-			turn.mu.Unlock()
-			if s.Logger != nil {
-				s.Logger.Info("remote pool hold ended",
-					"remote", p.name(), "agent", agentType, "session", sessionID,
-					"account", target, "reason", sessionStateFableHeld, "kind", "fable_held", "source", "cached_verdict")
 			}
 			return false
 		}
@@ -1710,7 +1615,7 @@ func (s Server) strandedOnPeer(w http.ResponseWriter, r *http.Request, provider 
 // (remotePoolHoldVerdictMaxAge) and measured the account: evicted by its own
 // verdict, a checked dead credential, or absent from a body that measured the
 // provider -> a forced end. Anything short of that -- below the new-session
-// floor, at the endgame cap, unmeasured, a stale body -- keeps the hold.
+// floor, at its number of sessions, unmeasured, a stale body -- keeps the hold.
 func (p *RemotePool) cachedHoldVerdict(snapshot AdminSnapshot, provider, account string) (accountSwitch, time.Time, bool) {
 	if len(snapshot.Body) == 0 || snapshot.At.IsZero() || time.Since(snapshot.At) > remotePoolHoldVerdictMaxAge {
 		return accountSwitch{}, time.Time{}, false
@@ -1736,7 +1641,7 @@ func (p *RemotePool) cachedHoldVerdict(snapshot AdminSnapshot, provider, account
 		evidence := accountSwitchEvidence{CredentialFailure: row.knownInvalid()}
 		if v := row.Normalized.NewSession; v != nil && v.Evicted {
 			evidence.Evicted = v.Reason
-			if evidence.Evicted == "" || v.Reason == selectacct.VerdictEligible || v.Reason == selectacct.VerdictBurndown {
+			if evidence.Evicted == "" || v.Reason == selectacct.VerdictEligible {
 				evidence.Evicted = selectacct.VerdictExhausted
 			}
 		}

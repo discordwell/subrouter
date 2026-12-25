@@ -1,10 +1,8 @@
 package proxy
 
 import (
-	"cmp"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -15,16 +13,6 @@ import (
 
 // What internal/budget is told of each account (PATCHES §146.1): its row of
 // usage-status, this daemon's own or a peer's.
-
-// budgetRouting: new sessions are ranked on budget. serve turns it on. It is
-// temporary, and goes when the rules it replaces do (PATCHES §146.3).
-var budgetRouting atomic.Bool
-
-// SetBudgetRouting turns ranking on budget on or off for this process.
-func SetBudgetRouting(on bool) { budgetRouting.Store(on) }
-
-// BudgetRouting reports whether new sessions are ranked on budget.
-func BudgetRouting() bool { return budgetRouting.Load() }
 
 // fiveHourShare is the share of its account's week a full five-hour window
 // holds. Codex: 18 windows of a Plus account, 2026-12. Claude: one window of a
@@ -238,25 +226,23 @@ func (s Server) withSessionFigures(rows []AccountUsageStatus, now time.Time) []A
 
 // resetsNext is budget.Choose on this daemon's rows, by ScoreKey. A session has just
 // met the limit of the account atLimit, so that has nothing left, whatever its last
-// reading says. The agents are this machine's sessions, on whosever account, or as
-// many as spend what its own accounts were measured to spend, whichever is more.
+// reading says. The agents are this machine's sessions, on whosever account.
 func (s Server) resetsNext(rows []AccountUsageStatus, atLimit string, now time.Time) map[string]bool {
-	out, scheduler := map[string]bool{}, s.scheduler()
+	out := map[string]bool{}
 	for _, provider := range []accounts.Provider{accounts.ProviderClaude, accounts.ProviderCodex} {
 		var pool []*budget.Account
-		spending := 0.0
+		agents := s.SchedulerRef.Agents(provider)
 		for _, row := range rows {
 			account := budgetAccount(row, "", now)
 			if account == nil || row.Provider != provider || s.pinOnlyAccount(row.ID) {
 				continue
 			}
 			pool = append(pool, account)
-			spending += scheduler.ScoreFor(provider, row.ID).Pace.BurnNow * account.Meters[0].Size / cmp.Or(account.Burn, budget.DefaultBurn)
 			if row.ID == atLimit {
-				account.Meters[0].Left, spending = 0, max(spending, 1)
+				account.Meters[0].Left, agents = 0, max(agents, 1)
 			}
 		}
-		budget.Choose(pool, max(s.SchedulerRef.Agents(provider), spending), now)
+		budget.Choose(pool, agents, now)
 		for _, account := range pool {
 			out[selectacct.ScoreKey(provider, account.ID)] = account.ResetNext
 		}

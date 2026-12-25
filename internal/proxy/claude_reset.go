@@ -1137,28 +1137,24 @@ func (r *AccountRef) startClaudeResetFallback(account accounts.Account) {
 	}()
 }
 
-// resetHeldUntil is the hold carry rule of PATCHES §56: the ResetHeldUntil of
-// a score built from a fresh usage read, given the saved reset that read
-// stands for (info) and the score it replaces (seed).
+// resetHeldUntil is the ResetHeldUntil of a score built from a fresh usage read,
+// given the saved reset that read stands for (info) and the score it replaces
+// (seed), so that the expiry of a reset is known while its block cannot be read
+// (autoResetNextFor).
 //
 // A Known cedar_ember reading decides. An Available reading holds the account
 // until its WeekHeldUntil, the soonest expiry among the live grants that
 // clear the general week, when that parses and lies ahead; anything else it
 // says -- consumed, expired, ineligible, an expiry that does not parse, or
-// only grants that clear the Fable limit -- is no hold. A Fable claim zeroes
-// the Fable meter and gives back the week Fable usage spent; it does not
-// refill the week, so nothing left in the week is lost at the claim and
-// there is nothing to spend down first.
+// only grants that clear the Fable limit -- is no hold.
 //
 // A reading that knows nothing carries the seed's hold: nil (no block, the
 // fallback not back yet or failed) and Known false (Anthropic's
-// "unavailable", a setup token). Zeroing there took a holder out of early
-// burndown on every unread answer and put it back on the next, and the
-// fallback can stay empty for an hour. The carried hold is an absolute
-// expiry, so it ends on its own, and the forced re-read after a claim
-// (afterClaudeReset) is a Known reading that clears it. Any other Source --
-// Codex's reset credits fill the same struct -- is not this program and holds
-// nothing.
+// "unavailable", a setup token), and the fallback can stay empty for an hour. The
+// carried hold is an absolute expiry, so it ends on its own, and the forced
+// re-read after a claim (afterClaudeReset) is a Known reading that clears it. Any
+// other Source -- Codex's reset credits fill the same struct -- is not this
+// program and holds nothing.
 func resetHeldUntil(info *accounts.ComplimentaryResetInfo, seed selectacct.Score, now time.Time) time.Time {
 	if info == nil {
 		return seed.ResetHeldUntil
@@ -1177,16 +1173,4 @@ func resetHeldUntil(info *accounts.ComplimentaryResetInfo, seed selectacct.Score
 		return time.Time{}
 	}
 	return expires
-}
-
-// heldWeekResetSeconds is the hold a peer's usage-status body states for an
-// account, from its two keys (NormalizedUsage). A peer since PATCHES §64
-// publishes both for a week hold and neither otherwise, so the week key
-// decides. The legacy key alone is a peer from before §64: it held an account
-// on any grant, a Fable-only one too, and its body ranks as it did then.
-func heldWeekResetSeconds(week, legacy *float64) *float64 {
-	if week != nil {
-		return week
-	}
-	return legacy
 }

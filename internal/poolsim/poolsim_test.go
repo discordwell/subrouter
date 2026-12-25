@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/selectacct"
 )
 
 func named(t *testing.T, name string) Scenario {
@@ -27,27 +26,6 @@ func play(t *testing.T, sc Scenario, p Policy) map[accounts.Provider]*Tally {
 		t.Fatalf("%s: %v", sc.Name, err)
 	}
 	return tallies
-}
-
-// The saved pool carries the order three real routers had put its accounts in
-// when it was read. PATCHES §142 came later: two that roll within a day are no
-// longer loaded, since their claim waits for the roll.
-func TestTodayLoadsTheAccountsTheRealRoutersLoaded(t *testing.T) {
-	var saved savedPool
-	load("live.json", &saved)
-	today := NewToday()
-	r := newRun(saved.scenario(), today)
-	r.advance(0)
-	r.sweep()
-	for _, a := range saved.Accounts {
-		if a.ID == "claude-16" || a.ID == "claude-23" {
-			a.PublishedOrder = 0
-		}
-		got := today.daemons[a.Daemon].choices[selectacct.ScoreKey(a.Provider, a.ID)].Order
-		if got != a.PublishedOrder {
-			t.Errorf("%s: place %d in its daemon's order, the real router published %d", a.ID, got, a.PublishedOrder)
-		}
-	}
 }
 
 // latest is a bad policy: it spends the budget that would keep longest, lets
@@ -72,6 +50,30 @@ func TestABadPolicyScoresWorse(t *testing.T) {
 	if bad.Lost <= today.Lost || bad.Expired <= today.Expired {
 		t.Errorf("the bad policy lost %.1f weeks at rolls and let %d resets lapse, today's %.1f and %d",
 			bad.Lost, bad.Expired, today.Lost, today.Expired)
+	}
+}
+
+// The owner, 2026-11-27 (PATCHES §110): an account that would waste its week takes
+// work as soon as that shows, and not only in its last day.
+func TestAnIdleFullAccountTwoDaysFromItsRollTakesTheWork(t *testing.T) {
+	sc := small(2, 1, 130)
+	for i := range sc.Accounts[0].Meters {
+		sc.Accounts[0].Meters[i].Rolls = sc.Start.Add(48 * time.Hour)
+	}
+	sc.Length, sc.Demand = 47*time.Hour, Curve{Opus: repeat(0.02, 47)}
+	for name, c := range map[string]struct {
+		policy Policy
+		first  bool
+	}{"today": {NewToday(), true}, "a policy that takes the latest roll": {latest{}, false}} {
+		r := newRun(sc, c.policy)
+		for tick := range sc.ticks() {
+			if err := r.tick(tick); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if left, other := r.accounts[0].Week().Left(), r.accounts[1].Week().Left(); (left < 0.2 && other > 0.9) != c.first {
+			t.Errorf("%s: after two days of light work %.2f of the idle week is left, and %.2f of the one that rolls later", name, left, other)
+		}
 	}
 }
 

@@ -22,11 +22,11 @@ func claudeWindowsWithoutFiveHour(weekUsedPct, fableUsedPct float64, weekResetSe
 
 // The box's pixel-gamma on 2026-11-03: 96% of its week used, Fable
 // spent, no 5h reading, rolling in 1h38m. Its last 4% expires at the roll, so
-// it is the account the drain exists for, and nothing about a 5h window says
+// it is the account to spend first, and nothing about a 5h window says
 // otherwise: there is no 5h reading to say anything. That holds down to the
 // meter's last percent, so no floor read off the week, however low, may stand
 // in for the 5h window. Days from its roll the same 4% still takes a new
-// session, ranked on its weekly pace.
+// session.
 func TestClaudeWithNoFiveHourReadingSpendsTheLastOfItsWeek(t *testing.T) {
 	now := time.Now()
 	healthy := ScoreFromLimitWindowsAt("healthy", 0, claudePoolWindows(30, 0, 10, fourDays, twoHours), now)
@@ -34,11 +34,11 @@ func TestClaudeWithNoFiveHourReadingSpendsTheLastOfItsWeek(t *testing.T) {
 	for _, used := range []float64{96, 99} {
 		pixel := ScoreFromLimitWindowsAt("pixel", 0, claudeWindowsWithoutFiveHour(used, 100, 98*60), now)
 		pixel.Provider = account.ProviderClaude
-		scheduler := NewScheduler([]Score{pixel, healthy})
+		scheduler := onBudget(pixel, healthy)
 
 		verdict := scheduler.NewSessionVerdict(account.ProviderClaude, "pixel", now)
-		if !verdict.Eligible || !verdict.Burndown || verdict.BurndownCause != BurndownCauseRoll {
-			t.Fatalf("%v%% used: verdict = %+v, want eligible, burning down on the roll", used, verdict)
+		if !verdict.Eligible {
+			t.Fatalf("%v%% used: verdict = %+v, want eligible", used, verdict)
 		}
 		if got := pickID(t, scheduler, "healthy", "pixel"); got != "pixel" {
 			t.Fatalf("%v%% used: picked %q, want pixel: what it holds expires in 98 minutes", used, got)

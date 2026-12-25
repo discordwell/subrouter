@@ -145,11 +145,12 @@ func TestAClaimThePeerNeverServedIsDropped(t *testing.T) {
 
 const spillThread = "019a4d2e-7c1b-7f00-9c3e-5b2a1d0e8f77"
 
-// strongCodexPeer is a peer whose codex account paces far ahead of local "loc".
+// strongCodexPeer is a peer whose codex account loses its week long before local "loc".
 const strongCodexPeer = `[
   {"id":"peer-acct","provider":"codex","auth_checked":true,"auth_valid":true,
    "normalized":{"new_session":{"eligible":true,"reason":"eligible"},"headroom":0.95,"short_headroom":1,"fresh":true,
-                 "weekly_headroom":0.95,"seconds_to_weekly_reset":360000}}
+                 "weekly_headroom":0.95,"seconds_to_weekly_reset":36000},
+   "windows":[{"Name":"primary","UsedPercent":5,"LimitWindowSeconds":604800,"ResetAfterSeconds":36000}]}
 ]`
 
 // spillPeer counts the model requests forwarded to it. With gate set, it holds
@@ -161,6 +162,25 @@ type spillPeer struct {
 	firstArrived chan struct{}
 	second       chan struct{}
 	gate         bool
+}
+
+// spillingLaptop is a daemon with one Codex account, loc, that loses its week long after
+// strongCodexPeer's.
+func spillingLaptop(t *testing.T, upstream string, peer *RemotePool) Server {
+	t.Helper()
+	scores := []selectacct.Score{{AccountID: "loc", Provider: accounts.ProviderCodex, Fresh: true,
+		Headroom: 0.35, ShortHeadroom: 0.5, WeeklyHeadroom: 0.35, WeeklyRemaining: 0.35, WeeklyResetAt: time.Now().Add(100 * time.Hour)}}
+	server := Server{
+		Accounts:       []accounts.Account{{ID: "loc", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "loc-token"}},
+		Sessions:       newSessionStore(t),
+		ActiveSessions: NewActiveSessions(),
+		Scheduler:      selectacct.NewScheduler(scores),
+		Upstream:       mustURL(t, upstream),
+		RemotePool:     peer,
+		MaxBodyBytes:   1024,
+	}
+	readAs(t, &server, scores)
+	return server
 }
 
 func spillFixture(t *testing.T, gate bool) (Server, *atomic.Int32, *spillPeer) {
@@ -229,33 +249,19 @@ func spillFixture(t *testing.T, gate bool) (Server, *atomic.Int32, *spillPeer) {
 	t.Cleanup(peerServer.Close)
 	pool = NewRemotePool(peerServer.URL, "", "")
 
-	server := Server{
-		Accounts: []accounts.Account{
-			{ID: "loc", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "loc-token"},
-		},
-		Sessions:       newSessionStore(t),
-		ActiveSessions: NewActiveSessions(),
-		Scheduler: selectacct.NewScheduler([]selectacct.Score{{
-			AccountID: "loc", Provider: accounts.ProviderCodex, Fresh: true,
-			Headroom: 0.35, ShortHeadroom: 0.5, WeeklyHeadroom: 0.35, WeeklyRemaining: 0.35,
-			WeeklyResetAt: time.Now().Add(100 * time.Hour),
-		}}),
-		Upstream:     mustURL(t, upstream.URL),
-		RemotePool:   pool,
-		MaxBodyBytes: 1024,
-	}
+	server := spillingLaptop(t, upstream.URL, pool)
 
 	// Calibration: a NEW session's fresh pick is "loc", and the comparator
 	// sends it to the peer. Without both, the tests below prove nothing.
-	account, _, _, capacity, err := server.accountForSessionProvider(accounts.ProviderCodex, "codex", "calibration", codexResponsesRequest())
+	account, _, _, _, err := server.accountForSessionProvider(accounts.ProviderCodex, "codex", "calibration", codexResponsesRequest())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if account.ID != "loc" || capacity.Score.AccountID == "" {
-		t.Fatalf("calibration: fresh pick = %q with score %q; want loc with a rankable score", account.ID, capacity.Score.AccountID)
+	if account.ID != "loc" {
+		t.Fatalf("calibration: fresh pick = %q; want loc", account.ID)
 	}
 	peers, _, _ := pool.decisionCandidates(pool.AdminGet(context.Background(), remotePoolUsagePath), string(accounts.ProviderCodex), "", nil, time.Now())
-	if placement, err := placeAcrossPools(server.scheduler(), []accounts.Account{account}, peers); err != nil || placement.Peer == nil {
+	if placement, err := placeAcrossPools(server.NewSessionScheduler(), []accounts.Account{account}, peers); err != nil || placement.Peer == nil {
 		t.Fatalf("calibration: the ranking kept a new session local (%v): %+v", err, placement)
 	}
 	return server, &local, peer

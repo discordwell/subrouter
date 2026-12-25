@@ -8,6 +8,20 @@ import (
 	"github.com/discordwell/subrouter/selectacct"
 )
 
+// claudeWindows is the real shape a Claude account reports, taken from a live
+// account on 2026-08-16: a completely full 5h window, a weekly window, and a
+// Fable pool with a meter of its own.
+func claudeWindows(weeklyUsed, fableUsed, opusUsed float64) []selectacct.LimitWindow {
+	return []selectacct.LimitWindow{
+		{Name: "5h", UsedPercent: 0, LimitWindowSeconds: 18000, ResetAfterSeconds: 17667},
+		{Name: "7d", UsedPercent: weeklyUsed, LimitWindowSeconds: 604800, ResetAfterSeconds: 8667},
+		{Name: "opus-weekly", UsedPercent: opusUsed, LimitWindowSeconds: 604800,
+			ResetAfterSeconds: 8667, Feature: "claude-opus"},
+		{Name: "oauth-apps-weekly", UsedPercent: fableUsed, LimitWindowSeconds: 604800,
+			ResetAfterSeconds: 8667, Feature: "claude-fable"},
+	}
+}
+
 // Raw windows carry the provider's own names, and a reader that looked for "7d"
 // on a Codex row reported five untouched Pro accounts as spent. So usage-status
 // publishes the scheduler's own view, with the Fable week apart from the

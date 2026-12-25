@@ -28,16 +28,7 @@ import (
 // wherever it places a new session.
 
 // reasonWeekNotStarted is the clause's decision text, as the operator reads it.
-const reasonWeekNotStarted = "its weekly window has not started; one new session starts its clock"
-
-// setStartUnstartedWeekForTest flips §86's process-wide switch for the rest of
-// the test. Only for tests that are not t.Parallel.
-func setStartUnstartedWeekForTest(t *testing.T, on bool) {
-	t.Helper()
-	prev := selectacct.StartUnstartedWeek()
-	selectacct.SetStartUnstartedWeek(on)
-	t.Cleanup(func() { selectacct.SetStartUnstartedWeek(prev) })
-}
+const reasonWeekNotStarted = "its week has not started, and this session starts the clock"
 
 // codexWeek is a Codex account's weekly window as its usage reading gives it.
 func codexWeek(used float64, reset int64) []accounts.UsageWindow {
@@ -65,18 +56,11 @@ func jsonLogLines(logs *syncBuffer, message string) []map[string]any {
 	return out
 }
 
-func peerMarked(server Server, peer *RemotePool, account string) bool {
-	_, marked := server.SchedulerRef.StartSentUntil(accounts.ProviderCodex, crossPoolCandidateID(peer.name(), account))
-	return marked
-}
-
 // --- the wire -------------------------------------------------------------
 
 // usage-status says, per account and per quota pool, whether the week has
-// started, as one boolean that is left out when false; a peer reads it into
-// the account's score, and a body without it reads as started. It is the
-// reading, published whatever the switch and the marks say: the deciding
-// daemon keeps its own marks.
+// started, as one boolean that is left out when false. It is the reading,
+// published whatever the start marks say.
 func TestUsageStatusPublishesWhetherTheWeekHasStarted(t *testing.T) {
 	spark := append(codexWeek(30, 400000), accounts.UsageWindow{
 		Name: "primary", Feature: sparkFeature, LimitWindowSeconds: 604800, ResetAfterSeconds: 604800,
@@ -133,49 +117,10 @@ func TestUsageStatusPublishesWhetherTheWeekHasStarted(t *testing.T) {
 	}
 	check(t)
 
-	// A peer reads the same rows into the account's score.
-	body, err := json.Marshal(server.withNormalizedUsage(statuses))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var wire []remotePoolAccountUsage
-	if err := json.Unmarshal(body, &wire); err != nil {
-		t.Fatal(err)
-	}
-	read := map[string]selectacct.Score{}
-	for _, row := range wire {
-		score, ok := row.Normalized.score(row.ID, time.Now())
-		if !ok {
-			t.Fatalf("%s did not score: %+v", row.ID, row.Normalized)
-		}
-		read[row.ID] = score
-	}
-	if !read["fresh"].WeeklyUnstarted || read["midweek"].WeeklyUnstarted || read["five-hour-only"].WeeklyUnstarted {
-		t.Fatalf("a peer read fresh=%v midweek=%v five-hour-only=%v, want only fresh unstarted",
-			read["fresh"].WeeklyUnstarted, read["midweek"].WeeklyUnstarted, read["five-hour-only"].WeeklyUnstarted)
-	}
-	old := bytes.ReplaceAll(body, []byte(`"weekly_unstarted":true,`), nil)
-	if bytes.Contains(old, []byte("weekly_unstarted")) {
-		t.Fatalf("calibration: the field is still in %s", old)
-	}
-	var legacy []remotePoolAccountUsage
-	if err := json.Unmarshal(old, &legacy); err != nil {
-		t.Fatal(err)
-	}
-	for _, row := range legacy {
-		if score, _ := row.Normalized.score(row.ID, time.Now()); score.WeeklyUnstarted {
-			t.Fatalf("%s reads unstarted from a body without the field", row.ID)
-		}
-	}
-
 	t.Run("a start mark here does not hide it", func(t *testing.T) {
 		if !ref.NoteNewSession(ref.Get(), accounts.Account{ID: "fresh", Provider: accounts.ProviderCodex}) {
 			t.Fatal("calibration: no start mark set")
 		}
-		check(t)
-	})
-	t.Run("the switch off here does not hide it", func(t *testing.T) {
-		setStartUnstartedWeekForTest(t, false)
 		check(t)
 	})
 }
@@ -370,14 +315,10 @@ const (
 )
 
 // The goal end to end on one daemon: the usage endpoint reports a whole week
-// left for one account (reset equal to the window's length) and a week with
-// budget above even pace for the other. The first new session goes to the
-// unstarted account and marks it; the second, a moment later, goes where it
-// would without §86; once a reading shows the clock running the account is
-// one like any other. usage-status, pool.json and the decision log line say
-// so throughout.
+// left for one account (reset equal to the window's length), and the first new
+// session goes there and marks it, so that the daemon sends no turn of its own.
+// usage-status and pool.json say so.
 func TestAnUnstartedCodexWeekTakesOneNewSession(t *testing.T) {
-	setStartUnstartedWeekForTest(t, true)
 	d := newUnstartedCodexDaemon(t, map[string][2]float64{
 		freshAccount:   {0, 604800},
 		midweekAccount: {20, 300000},
@@ -386,8 +327,8 @@ func TestAnUnstartedCodexWeekTakesOneNewSession(t *testing.T) {
 	rows := d.board(t)
 	fresh, midweek := rows[freshAccount], rows[midweekAccount]
 	if !fresh.WeeklyUnstarted || fresh.State != poolStatePristine || fresh.Fuse == nil || fresh.Fuse.State != poolFusePristine ||
-		!strings.Contains(fresh.StateNote, "the next new session goes here first") || fresh.Rank != 1 || fresh.Reason != reasonWeekNotStarted {
-		t.Fatalf("pool.json row before any session: %+v; want weekly_unstarted, pristine, rank 1 for %q", fresh, reasonWeekNotStarted)
+		!strings.Contains(fresh.StateNote, "the next new session goes here first") || fresh.Rank != 1 {
+		t.Fatalf("pool.json row before any session: %+v; want weekly_unstarted, pristine, rank 1", fresh)
 	}
 	if midweek.WeeklyUnstarted || midweek.State == poolStatePristine {
 		t.Fatalf("pool.json row for a running week: %+v", midweek)
@@ -399,15 +340,13 @@ func TestAnUnstartedCodexWeekTakesOneNewSession(t *testing.T) {
 	if got := d.newSession(t, "session-one"); got != freshAccount {
 		t.Fatalf("the first new session went to %q, want the unstarted week %q", got, freshAccount)
 	}
-	if got := d.newSession(t, "session-two"); got != midweekAccount {
-		t.Fatalf("the second new session went to %q, want %q: the unstarted week already has its session", got, midweekAccount)
-	}
 	marks := jsonLogLines(d.logs, startMarkSetMessage)
-	if len(marks) != 1 || marks[0]["account"] != freshAccount || marks[0]["peer"] != "" {
+	if len(marks) != 1 || marks[0]["account"] != freshAccount {
 		t.Fatalf("start mark log lines %v, want one for %s", marks, freshAccount)
 	}
-	if note := d.board(t)[freshAccount].StateNote; !strings.Contains(note, "a new session was sent here") {
-		t.Fatalf("pool.json note after the session: %q, want it to say the session was sent", note)
+	d.selfStartPass(newSelfStarts(), time.Now())
+	if got := len(d.upstreamRequests()); got != 1 {
+		t.Fatalf("the provider got %d requests, want the session's alone", got)
 	}
 
 	d.setReading(freshAccount, 1, 604000)
@@ -417,31 +356,6 @@ func TestAnUnstartedCodexWeekTakesOneNewSession(t *testing.T) {
 	}
 	if got, present := d.usageStatus(t)[freshAccount]["weekly_unstarted"]; present {
 		t.Fatalf("usage-status weekly_unstarted = %v once the clock runs, want it left out", got)
-	}
-	if got := d.newSession(t, "session-three"); got != midweekAccount {
-		t.Fatalf("a new session went to %q with the clock running, want %q on pace", got, midweekAccount)
-	}
-	if marks := jsonLogLines(d.logs, startMarkSetMessage); len(marks) != 1 {
-		t.Fatalf("start mark log lines %v, want only the first session's", marks)
-	}
-}
-
-// With the priority off the same pool places as before §86,
-// and the fact is still published.
-func TestTheStartSwitchOffPlacesANewCodexSessionAsBefore(t *testing.T) {
-	setStartUnstartedWeekForTest(t, false)
-	d := newUnstartedCodexDaemon(t, map[string][2]float64{
-		freshAccount:   {0, 604800},
-		midweekAccount: {20, 300000},
-	})
-	if got := d.newSession(t, "session-one"); got != midweekAccount {
-		t.Fatalf("the first new session went to %q, want %q on pace with the switch off", got, midweekAccount)
-	}
-	if marks := jsonLogLines(d.logs, startMarkSetMessage); len(marks) != 0 {
-		t.Fatalf("start mark log lines %v with the switch off", marks)
-	}
-	if got := d.usageStatus(t)[freshAccount]["weekly_unstarted"]; got != true {
-		t.Fatalf("usage-status weekly_unstarted = %v with the switch off, want the fact still published", got)
 	}
 }
 
@@ -494,6 +408,7 @@ func newCodexLaptop(t *testing.T, local []selectacct.Score, peer *RemotePool) *c
 		CodexOverloadFailover: withoutCapacityRetry(),
 		Logger:                slog.New(slog.NewJSONHandler(l.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	}
+	readAs(t, &l.server, local)
 	l.proxy = httptest.NewServer(l.server.Handler())
 	t.Cleanup(l.proxy.Close)
 	return l
@@ -573,188 +488,14 @@ func codexBox(t *testing.T, scores ...selectacct.Score) *contractBox {
 	return box
 }
 
-// Through a peer: the box publishes one account whose week has not started.
-// The laptop's first new session is forwarded targeted at it, the decision
-// line names the clause, and the laptop marks it per peer; the second goes
-// where it would without §86. A box from before §86, or the switch off here,
-// changes nothing from before.
-func TestANewSessionIsTargetedAtAPeersUnstartedWeekOnce(t *testing.T) {
-	setStartUnstartedWeekForTest(t, true)
-	setup := func(t *testing.T) (*contractBox, *codexLaptop) {
-		box := codexBox(t, codexWeekScore("box-fresh", 0, 604800), codexWeekScore("box-other", 50, 400000))
-		laptop := newCodexLaptop(t, []selectacct.Score{codexWeekScore("lap-midweek", 20, 300000)}, box.pool)
-		return box, laptop
-	}
-	box, laptop := setup(t)
-	if got := laptop.newSession(t, "session-one"); got != "" {
-		t.Fatalf("the first new session was served locally on %q, want the box's unstarted week", got)
-	}
-	if turns := box.seen(); len(turns) != 1 || turns[0].Target != "box-fresh" || turns[0].Served != "box-fresh" {
-		t.Fatalf("box turns %+v, want one targeted at box-fresh", turns)
-	}
-	decided := false
-	for _, line := range jsonLogLines(laptop.logs, "remote pool decision") {
-		if line["target_account"] == "box-fresh" && line["clause"] == reasonWeekNotStarted {
-			decided = true
-		}
-	}
-	if !decided {
-		t.Fatalf("no decision line names %q for box-fresh: %v", reasonWeekNotStarted, jsonLogLines(laptop.logs, "remote pool decision"))
-	}
-	if got := laptop.newSession(t, "session-two"); got != "lap-midweek" {
-		t.Fatalf("the second new session went to %q (box turns %+v), want lap-midweek on pace", got, box.seen())
-	}
-	if turns := box.seen(); len(turns) != 1 {
-		t.Fatalf("box turns %+v, want the second session kept off box-fresh", turns)
-	}
-	if !peerMarked(laptop.server, box.pool, "box-fresh") {
-		t.Fatal("box-fresh carries no start mark on the laptop")
-	}
-	if marks := jsonLogLines(laptop.logs, startMarkSetMessage); len(marks) != 1 || marks[0]["peer"] != box.pool.name() || marks[0]["account"] != "box-fresh" {
-		t.Fatalf("start mark log lines %v, want one for the box's box-fresh", marks)
-	}
-
-	t.Run("a box from before §86", func(t *testing.T) {
-		box, laptop := setup(t)
-		box.withholdUnstarted = true
-		if got := laptop.newSession(t, "session-one"); got != "lap-midweek" || len(box.seen()) != 0 {
-			t.Fatalf("served on %q, box turns %+v; want lap-midweek as before §86", got, box.seen())
-		}
-	})
-	t.Run("the switch off here", func(t *testing.T) {
-		setStartUnstartedWeekForTest(t, false)
-		box, laptop := setup(t)
-		if got := laptop.newSession(t, "session-one"); got != "lap-midweek" || len(box.seen()) != 0 {
-			t.Fatalf("served on %q, box turns %+v; want lap-midweek as before §86", got, box.seen())
-		}
-	})
-	t.Run("a box that serves another account marks nothing", func(t *testing.T) {
-		box, laptop := setup(t)
-		box.ignoreTarget, box.substitute = true, "box-other"
-		if got := laptop.newSession(t, "session-one"); got != "" {
-			t.Fatalf("served locally on %q, want the box", got)
-		}
-		if turns := box.seen(); len(turns) != 1 || turns[0].Target != "box-fresh" || turns[0].Served != "box-other" {
-			t.Fatalf("box turns %+v, want box-fresh targeted and box-other serving", turns)
-		}
-		if peerMarked(laptop.server, box.pool, "box-fresh") || peerMarked(laptop.server, box.pool, "box-other") {
-			t.Fatal("a substituted answer left a start mark")
-		}
-	})
-}
-
-// The same over a websocket, the way Codex opens its model turns and holds a
-// conversation. The first new session's upgrade is forwarded targeted at the
-// box's unstarted account, and the laptop marks it once the box takes the
-// upgrade, not when the socket closes: a second new session opened while the
-// first is still open goes where it would without §86.
-func TestANewWebSocketSessionIsTargetedAtAPeersUnstartedWeekOnce(t *testing.T) {
-	setStartUnstartedWeekForTest(t, true)
-	box := newVerdictPeer(t, accounts.ProviderCodex,
-		verdictPeerAccount{Score: codexWeekScore("box-fresh", 0, 604800)},
-		verdictPeerAccount{Score: codexWeekScore("box-other", 50, 400000)})
-	pool := box.pool()
-	laptop := newCodexLaptop(t, []selectacct.Score{codexWeekScore("lap-midweek", 20, 300000)}, pool)
-
-	if got := laptop.newWebSocketSession(t, "ws-one"); got != "box-fresh" {
-		t.Fatalf("the first new websocket session was answered by %q (box turns %+v), want the box's unstarted week", got, box.seen())
-	}
-	if turns := box.seen(); len(turns) != 1 || !turns[0].WebSocket || turns[0].Target != "box-fresh" {
-		t.Fatalf("box turns %+v, want one upgrade targeted at box-fresh", turns)
-	}
-	if got := laptop.newWebSocketSession(t, "ws-two"); got != "lap-midweek" {
-		t.Fatalf("the second new websocket session, opened while the first is open, was answered by %q (box turns %+v), want lap-midweek on pace",
-			got, box.seen())
-	}
-	if !peerMarked(laptop.server, pool, "box-fresh") {
-		t.Fatal("box-fresh carries no start mark on the laptop")
-	}
-	if marks := jsonLogLines(laptop.logs, startMarkSetMessage); len(marks) != 1 || marks[0]["peer"] != pool.name() || marks[0]["account"] != "box-fresh" {
-		t.Fatalf("start mark log lines %v, want one for the box's box-fresh", marks)
-	}
-}
-
-// With no local account that can serve, the box's accounts are ranked alone,
-// and the start mark holds there too: the mark is keyed as every ranking keys
-// the account, whatever the provider, and the ranking of peers alone carries
-// this daemon's marks.
-func TestAPeersUnstartedWeekTakesOneSessionWhenLocalCannotServe(t *testing.T) {
-	setStartUnstartedWeekForTest(t, true)
-	t.Run("codex", func(t *testing.T) {
-		box := codexBox(t, codexWeekScore("box-fresh", 0, 604800), codexWeekScore("box-other", 50, 200000))
-		laptop := newCodexLaptop(t, nil, box.pool)
-		for _, sessionID := range []string{"session-one", "session-two"} {
-			if got := laptop.newSession(t, sessionID); got != "" {
-				t.Fatalf("%s served locally on %q with no local account", sessionID, got)
-			}
-		}
-		if turns := box.seen(); len(turns) != 2 || turns[0].Target != "box-fresh" || turns[1].Target != "box-other" {
-			t.Fatalf("box turns %+v, want box-fresh then box-other", turns)
-		}
-	})
-	t.Run("claude", func(t *testing.T) {
-		// The rule reads the window, not the provider: a Claude week that read
-		// this way would rank the same.
-		claudeWeek := func(id string, used float64, reset int64) selectacct.Score {
-			score := scoreFromUsageWindows(accounts.ProviderClaude, id, []accounts.UsageWindow{shortWindow(5, 9000), claudeWeekly(used, reset)})
-			score.Fresh = true
-			return score
-		}
-		box := newContractBox(t, boxAccount{Score: claudeWeek("box-fresh", 0, 604800)}, boxAccount{Score: claudeWeek("box-other", 50, 200000)})
-		laptop := newCrossPoolLaptop(t, nil, box.pool)
-		for _, sessionID := range []string{"session-one", "session-two"} {
-			if status, served := laptop.turn(t, sessionID); status != http.StatusOK || served == "" {
-				t.Fatalf("%s: status %d served by %q", sessionID, status, served)
-			}
-		}
-		if turns := box.seen(); len(turns) != 2 || turns[0].Target != "box-fresh" || turns[1].Target != "box-other" {
-			t.Fatalf("box turns %+v, want box-fresh then box-other", turns)
-		}
-	})
-}
-
-// A refused target marks nothing: the recompute serves the turn elsewhere,
-// and once the box's next body clears the refusal, the account still takes
-// the next new session first.
-func TestARefusedTargetOnAPeersUnstartedWeekMarksNothing(t *testing.T) {
-	setStartUnstartedWeekForTest(t, true)
-	box := codexBox(t, codexWeekScore("box-fresh", 0, 604800), codexWeekScore("box-other", 50, 400000))
-	box.refuse["box-fresh"] = "at_cap"
-	laptop := newCodexLaptop(t, []selectacct.Score{codexWeekScore("lap-midweek", 20, 300000)}, box.pool)
-
-	if got := laptop.newSession(t, "session-one"); got != "lap-midweek" {
-		t.Fatalf("served on %q, box turns %+v; want the refusal recomputed to lap-midweek", got, box.seen())
-	}
-	if turns := box.seen(); len(turns) != 1 || turns[0].Target != "box-fresh" || turns[0].Status != http.StatusConflict {
-		t.Fatalf("box turns %+v, want one refused target on box-fresh", turns)
-	}
-
-	box.mu.Lock()
-	delete(box.refuse, "box-fresh")
-	box.mu.Unlock()
-	box.pool.admin.mu.Lock()
-	delete(box.pool.admin.entries, remotePoolUsagePath)
-	box.pool.admin.mu.Unlock()
-	if got := laptop.newSession(t, "session-two"); got != "" {
-		t.Fatalf("served locally on %q, box turns %+v; want box-fresh's priority intact", got, box.seen())
-	}
-	if turns := box.seen(); len(turns) != 2 || turns[1].Target != "box-fresh" || turns[1].Served != "box-fresh" {
-		t.Fatalf("box turns %+v, want the second session targeted at box-fresh", turns)
-	}
-	if marks := jsonLogLines(laptop.logs, startMarkSetMessage); len(marks) != 1 {
-		t.Fatalf("start mark log lines %v, want only the served session's", marks)
-	}
-}
-
 // Selection's pick only holds the pin while a peer's account is tried: a
 // session the box serves leaves the pick unmarked, and one that comes back to
 // the pick after a refusal is a new session there after all, so it marks it.
 func TestOnlyATurnBackFromAPeerMarksTheLocalUnstartedWeek(t *testing.T) {
-	setStartUnstartedWeekForTest(t, true)
 	box := codexBox(t, codexWeekScore("box-other", 50, 400000))
 	laptop := newCodexLaptop(t, []selectacct.Score{codexWeekScore("lap-fresh", 0, 604800)}, box.pool)
 	// A capacity mark ranks the local account behind the box's above the
-	// unstarted clause, so the box's account wins first.
+	// unstarted week, so the box's account wins first.
 	laptop.server.SchedulerRef.MarkCapacityUntil(accounts.ProviderCodex, "lap-fresh", "gpt-6-astra", "", time.Now().Add(time.Hour))
 	localMarked := func() bool {
 		_, marked := laptop.server.SchedulerRef.StartSentUntil(accounts.ProviderCodex, "lap-fresh")
@@ -783,9 +524,8 @@ func TestOnlyATurnBackFromAPeerMarksTheLocalUnstartedWeek(t *testing.T) {
 }
 
 // The peer half: a daemon that accepts a targeted placement on its own
-// unstarted account marks it, so its own next pick does not follow.
+// unstarted account marks it, so it sends no turn of its own there.
 func TestAPeerMarksItsUnstartedWeekWhenItAcceptsATarget(t *testing.T) {
-	setStartUnstartedWeekForTest(t, true)
 	var mu sync.Mutex
 	var seen []string
 	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -800,20 +540,14 @@ func TestAPeerMarksItsUnstartedWeekWhenItAcceptsATarget(t *testing.T) {
 	server := codexOverloadServer(t, mustURL(t, pool.URL), 2, true)
 	logs := &syncBuffer{}
 	server.Logger = slog.New(slog.NewJSONHandler(logs, nil))
-	server.SchedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-		codexWeekScore("codex-account-0", 0, 604800), codexWeekScore("codex-account-1", 20, 300000),
-	}))
+	scores := []selectacct.Score{codexWeekScore("codex-account-0", 0, 604800), codexWeekScore("codex-account-1", 20, 300000)}
+	server.SchedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler(scores))
+	readAs(t, &server, scores)
 
 	response := codexTargetedPost(t, server, "codex-account-0")
 	body, _ := io.ReadAll(response.Body)
 	if response.StatusCode != http.StatusOK || !strings.Contains(string(body), "served-from-oauth-token-0") {
 		t.Fatalf("targeted turn: status %d body %.200q", response.StatusCode, body)
-	}
-	proxy := httptest.NewServer(server.Handler())
-	t.Cleanup(proxy.Close)
-	status, body2 := codexEgressPost(t, proxy.URL, "session-two")
-	if status != http.StatusOK || !strings.Contains(body2, "served-from-oauth-token-1") {
-		t.Fatalf("its own next new session: status %d body %.200q, want codex-account-1", status, body2)
 	}
 	if marks := jsonLogLines(logs, startMarkSetMessage); len(marks) != 1 || marks[0]["account"] != "codex-account-0" {
 		t.Fatalf("start mark log lines %v, want one for codex-account-0", marks)
@@ -824,19 +558,18 @@ func TestAPeerMarksItsUnstartedWeekWhenItAcceptsATarget(t *testing.T) {
 	}
 }
 
-// A warm session keeps its account; a cold one is ranked again anyway, so the
-// clause can place it on an unstarted week, which marks it.
+// A warm session keeps its account; a cold one is ranked again anyway, so it can
+// be placed on an unstarted week, which marks it.
 func TestOnlyAColdSessionMovesToAnUnstartedWeek(t *testing.T) {
-	setStartUnstartedWeekForTest(t, true)
 	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		codexEgressWriteCompleted(w, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 	}))
 	t.Cleanup(pool.Close)
 	server := codexOverloadServer(t, mustURL(t, pool.URL), 2, true)
-	server.SchedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-		codexWeekScore("codex-account-0", 0, 604800), codexWeekScore("codex-account-1", 20, 300000),
-	}))
+	scores := []selectacct.Score{codexWeekScore("codex-account-0", 0, 604800), codexWeekScore("codex-account-1", 20, 300000)}
+	server.SchedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler(scores))
+	readAs(t, &server, scores)
 	active := NewActiveSessions()
 	active.startedAt = time.Now().Add(-3 * time.Hour)
 	server.ActiveSessions = active
@@ -860,44 +593,5 @@ func TestOnlyAColdSessionMovesToAnUnstartedWeek(t *testing.T) {
 	}
 	if _, marked := server.SchedulerRef.StartSentUntil(accounts.ProviderCodex, "codex-account-0"); !marked {
 		t.Fatal("the cold session's move onto the unstarted week set no start mark")
-	}
-}
-
-// --- the board's note for a box row ------------------------------------------
-
-// A box row reads the box's published fact: a box from before §86 publishes
-// none, so this daemon gives it no priority, and a box account this daemon
-// sent a session to is off the priority until its mark expires.
-func TestTheBoardSaysWhatThisDaemonDoesWithABoxsUnstartedWeek(t *testing.T) {
-	setStartUnstartedWeekForTest(t, true)
-	box := codexBox(t, codexWeekScore("box-fresh", 0, 604800))
-	server := Server{RemotePool: box.pool, SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))}
-	status := func(published bool) AccountUsageStatus {
-		return AccountUsageStatus{
-			AccountStatus: AccountStatus{ID: "box-fresh", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
-			Windows:       codexWeek(0, 604800),
-			Normalized:    &NormalizedUsage{Fresh: true, WeeklyUnstarted: published},
-		}
-	}
-	note := func(published bool) string {
-		row := &poolRow{}
-		applyPoolReadings(row, status(published), schedulerFromStatuses([]AccountUsageStatus{status(published)}, time.Now()), true, time.Now())
-		server.noteUnstartedRow(row, status(published), poolNameBox, time.Now())
-		if row.State != poolStatePristine || !row.WeeklyUnstarted {
-			t.Fatalf("box row %+v, want pristine and weekly_unstarted", row)
-		}
-		return row.StateNote
-	}
-	if got := note(true); !strings.Contains(got, "the next new session goes here first") {
-		t.Fatalf("published, unmarked: %q", got)
-	}
-	if got := note(false); !strings.Contains(got, "does not publish weekly_unstarted") {
-		t.Fatalf("a box from before §86: %q", got)
-	}
-	candidate := crossPoolCandidate{Peer: box.pool, Account: "box-fresh", Provider: accounts.ProviderCodex, Score: codexWeekScore("box-fresh", 0, 604800)}
-	req := withPeerStart(httptest.NewRequest(http.MethodPost, "/responses", nil), server, candidate, "codex", "s1")
-	notePeerTargetServed(req.Context(), box.pool, "box-fresh", peerForwardOutcome{Served: true})
-	if got := note(true); !strings.Contains(got, "a new session was sent here") {
-		t.Fatalf("marked: %q", got)
 	}
 }

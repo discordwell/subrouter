@@ -377,3 +377,14 @@ func TestARefusedConsumeIsTriedAgainInTheLastHour(t *testing.T) {
 		})
 	}
 }
+
+// autoResetUnsettledClaim says why key's last automatic claim is not settled,
+// read as a decision reads its latch, or "" when it is.
+func (s Server) autoResetUnsettledClaim(key string, readings map[autoResetMeter]autoResetReading) string {
+	latch := s.autoResetLatchNow(key, readings)
+	if !latch.unsettled() {
+		return ""
+	}
+	return fmt.Sprintf("its %s started at %s is not settled: no reading since shows %s back, and until one does no other claim follows",
+		latch.words(), latch.StartedAt.UTC().Format(time.RFC3339), autoResetMetersWords(latch.Meters))
+}

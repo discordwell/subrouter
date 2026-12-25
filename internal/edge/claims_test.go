@@ -331,7 +331,7 @@ var claims = []Scenario{
 			m := s.lab.machine(fmt.Sprintf("m%d", n))
 			m.up()
 			m.hold(busy)
-			known, chosen, by := 0, 0, "nobody, since none was sent"
+			known, by := 0, "nobody, since none was sent"
 			s.quietly(func() {
 				chats := []*Chat{m.chat(fmt.Sprintf("m%d-s0", n), opus), m.chat(fmt.Sprintf("m%d-s1", n), opus)}
 				works := func(d time.Duration, asked bool) {
@@ -343,8 +343,7 @@ var claims = []Scenario{
 							}
 						}
 						if asked {
-							k, c := m.knowsTheResetOf(busy)
-							known, chosen = known+k, chosen+c
+							known += m.knowsTheResetOf(busy)
 						}
 					}
 				}
@@ -356,14 +355,14 @@ var claims = []Scenario{
 				}
 				[]func(){m.deploy, m.restart}[n/3]()
 				works(time.Hour, n%3 > 0)
-				known, chosen = 0, 0
+				known = 0
 				works(time.Hour, n%3 > 0)
 				if n%3 == 1 {
 					by = m.chat(fmt.Sprintf("m%d-new", n), opus).turn().By
 				}
-				k, c := known, chosen
+				k := known
 				works(time.Until(busy.Resets[0].Ends), n%3 > 0)
-				known, chosen = k, c
+				known = k
 			})
 			m.stop()
 			used := len(busy.Resets[0].Claimed)
@@ -378,9 +377,9 @@ var claims = []Scenario{
 			if n%3 == 0 {
 				continue
 			}
-			s.say("in the second hour it is known in %d of 60 minutes and the account is chosen for it in %d. A new chat goes to %s", known, chosen, by)
-			if known < 60 || chosen < 60 || n%3 == 1 && by != busy.Name {
-				s.judge.broke(resetOnceNeverLapses, "%s, %s: known in %d of 60 minutes, chosen in %d, and a new chat goes to %s", change, asks, known, chosen, by)
+			s.say("in the second hour it is known in %d of 60 minutes. A new chat goes to %s", known, by)
+			if known < 60 || n%3 == 1 && by != busy.Name {
+				s.judge.broke(resetOnceNeverLapses, "%s, %s: known in %d of 60 minutes, and a new chat goes to %s", change, asks, known, by)
 			}
 		}
 	}},
@@ -451,8 +450,7 @@ var claims = []Scenario{
 					for i := range 75 {
 						time.Sleep(time.Until(a.Resets[0].Ends.Add(time.Duration(i-75) * time.Minute)))
 						if looks {
-							k, _ := m.knowsTheResetOf(a)
-							known += k
+							known += m.knowsTheResetOf(a)
 						}
 					}
 					time.Sleep(time.Until(a.Resets[0].Ends.Add(6 * time.Minute)))
@@ -625,26 +623,20 @@ var claims = []Scenario{
 	}},
 }
 
-// knowsTheResetOf asks the daemon, as a status line does, whether it knows the reset of an account and has chosen it for that: 1 or 0.
-func (m *Machine) knowsTheResetOf(a *Account) (known, chosen int) {
+// knowsTheResetOf asks the daemon, as a status line does, whether it knows the reset of an account: 1 or 0.
+func (m *Machine) knowsTheResetOf(a *Account) int {
 	var rows []struct {
-		ID         string
-		Resets     []struct{ Expiry string }
-		Normalized struct {
-			Choice *struct{ Meter string } `json:"reset_choice"`
-		}
+		ID     string
+		Resets []struct{ Expiry string }
 	}
 	_, body := m.call("GET", "/_subrouter/usage-status", nil)
 	_ = json.Unmarshal(body, &rows)
 	for _, r := range rows {
 		if r.ID == a.Name && len(r.Resets) > 0 && r.Resets[0].Expiry == "read" {
-			known = 1
-		}
-		if r.ID == a.Name && r.Normalized.Choice != nil {
-			chosen = 1
+			return 1
 		}
 	}
-	return known, chosen
+	return 0
 }
 
 // watch reads the usage page every minute, as another machine, a status line or an open board does, and holds it against what

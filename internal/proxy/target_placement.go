@@ -21,8 +21,8 @@ import (
 // names the peer account it chose (remotePoolTargetAccountHeader). This daemon
 // then serves exactly that account or refuses before anything reaches
 // upstream. It never substitutes: on 2026-09-27 a laptop sent ~23 sessions "to
-// the box" because the box's best account (chip-5, in burndown) looked roomy,
-// and the box -- which knew chip-5 was at its taper cap -- spread them over
+// the box" because the box's best account looked roomy, and the box -- which knew
+// that it carried as many sessions as it takes -- spread them over
 // accounts whose 5h windows were spent (23,195 "routing optimistically" lines
 // in a day), accounts the laptop never compared against its own roomy ones.
 // The decider cannot rank what the answerer silently swaps in, so a refusal
@@ -91,9 +91,7 @@ func targetAccountFromRequest(r *http.Request) string {
 // Computed on the scheduler SELECTION builds (selectionSchedulerFrom: live
 // debits, parked and live session counts, the owner's reserves), because those
 // are exactly the facts a peer cannot see. `normalized.usable` is NOT that: it
-// is UsableForNewSession on the bare scheduler, with no reserve, no live count
-// and no endgame drain -- a peer reading it saw chip-5 as a burndown account
-// with room, when it already carried its whole taper allowance.
+// is UsableForNewSession on the bare scheduler, with no reserve and no live count.
 //
 // No machine term: the verdict answers for "a peer", and the enforcing machine
 // policy is judged per caller at request time (machine_policy). A row with no
@@ -172,13 +170,13 @@ func newSessionVerdictForRow(scheduler selectacct.Scheduler, provider accounts.P
 //     reuseStickyAssignmentAcross applies), or a side request riding its pin: the
 //     warm-session rule, PATCHES §20. Refused only when the account is
 //     evicted (a spent window, the owner's holdout). A warm session below the
-//     new-session floor, or on an account at its endgame cap, keeps its
+//     new-session floor, or on an account at its number of sessions, keeps its
 //     account here exactly as it would locally.
 //   - otherwise a NEW placement, a cold pin included: the new-session verdict
 //     (selectacct.NewSessionVerdict), the same answer usage-status publishes,
-//     re-asked now. An account at its endgame cap is refused, not demoted
-//     (Deviation X3: locally a capped account only ranks last, but a peer
-//     piling sessions past the cap is the incident).
+//     re-asked now. An account at its number is refused, not demoted
+//     (Deviation X3: locally such an account only ranks last, but a peer
+//     piling sessions past the number is the incident).
 //
 // A placement pins immediately (the forced selector's pattern), never through
 // the provisional-move block: the decider chose this account, and a pin that
@@ -302,9 +300,6 @@ func (s Server) selectTargetedAccount(provider accounts.Provider, agentType, ses
 			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, err
 		}
 		userEmail = assignment.UserEmail
-		// The decider marks it for its own rankings once this turn is
-		// served; this daemon's own next pick must not follow it either
-		// (PATCHES §86.2).
 		s.noteNewSession(scheduler, target, agentType, sessionID)
 	}
 	if !continuing {

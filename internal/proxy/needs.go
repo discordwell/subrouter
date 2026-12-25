@@ -332,3 +332,15 @@ func (s Server) needs(views []PeerUsageView) []Need {
 	}
 	return needs
 }
+
+// soonestReset is the entry of a list with one that expires first.
+func soonestReset(list []accounts.HeldReset) accounts.HeldReset {
+	next := list[0]
+	soonest, dated := next.Expires()
+	for _, entry := range list[1:] {
+		if at, ok := entry.Expires(); ok && (!dated || at.Before(soonest)) {
+			next, soonest, dated = entry, at, true
+		}
+	}
+	return next
+}

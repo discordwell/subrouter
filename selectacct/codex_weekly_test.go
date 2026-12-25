@@ -1,20 +1,6 @@
 package selectacct
 
-import (
-	"math/rand"
-	"strings"
-	"testing"
-	"time"
-
-	"github.com/discordwell/subrouter/account"
-)
-
-// A single shared deadline, so the three paces differ only by the headroom
-// numerator. Stamping each score with its own time.Now() would inject
-// microseconds of clock noise into the very comparison under test.
-var weeklyResetAt = time.Now().Add(7 * 24 * time.Hour)
-
-func fixedWeeklyReset() time.Time { return weeklyResetAt }
+import "testing"
 
 // The real production Codex window shape, as published by every account on
 // both daemons on 2026-08-11. OpenAI removed the 5-hour bucket around
@@ -83,46 +69,6 @@ func TestCodexWeeklyGateIsAThinExhaustionFloor(t *testing.T) {
 	}
 }
 
-// "First to refresh, we exhaust first." Among accounts whose weeks run and
-// hold equal budget, the one whose window rolls soonest must win, because the
-// soonest deadline is the budget that cannot wait. A pristine account (reset
-// == length == 604800) has not started its clock: it takes the next new
-// session first, which starts it (PATCHES §86). With
-// SUBROUTER_START_UNSTARTED_WEEK=0 it loses nothing by waiting and ranks last,
-// as it did before §86.
-func TestCodexPrefersTheSoonestRefresh(t *testing.T) {
-	scheduler := NewScheduler([]Score{
-		ScoreFromLimitWindows("pristine", 0, codexWindows(0, 604800)),
-		ScoreFromLimitWindows("closing-soon", 0, codexWindows(0, 200000)),
-		ScoreFromLimitWindows("mid-week", 0, codexWindows(0, 400000)),
-	})
-	candidates := []account.Account{
-		{ID: "pristine", AuthMode: account.AuthModeOAuth},
-		{ID: "mid-week", AuthMode: account.AuthModeOAuth},
-		{ID: "closing-soon", AuthMode: account.AuthModeOAuth},
-	}
-	for _, tc := range []struct {
-		on   bool
-		want []string
-	}{
-		{true, []string{"pristine", "closing-soon", "mid-week"}},
-		{false, []string{"closing-soon", "mid-week", "pristine"}},
-	} {
-		setStartUnstartedWeekForTest(t, tc.on)
-		explained, err := scheduler.Explain(candidates)
-		if err != nil {
-			t.Fatalf("explain: %v", err)
-		}
-		got := make([]string, 0, len(explained))
-		for _, row := range explained {
-			got = append(got, row.Account.ID)
-		}
-		if strings.Join(got, ",") != strings.Join(tc.want, ",") {
-			t.Fatalf("switch on=%v: ranked %v, want %v", tc.on, got, tc.want)
-		}
-	}
-}
-
 // spreadAdjusted must ride on live concurrency, not on the lifetime session
 // ledger. ~/.subrouter/sessions.json is never pruned -- activeSessionCountsByAccount says
 // so in as many words -- and measured counts today span 1..45, which turns a
@@ -150,117 +96,4 @@ func TestSpreadAdjustedRidesOnLiveConcurrencyNotLifetimeSessions(t *testing.T) {
 		t.Fatalf("live-session discount spans %.2fx at 3 concurrent sessions; "+
 			"sessions must influence the pick, not decide it", got)
 	}
-}
-
-// The comparator must be a strict weak ordering. A relative equality band is
-// not transitive: with paces 1.000e-6 / 1.008e-6 / 1.016e-6 each neighbouring
-// pair falls inside a 1% band while the outer pair does not, so A~B, B~C, C>A.
-// sort.SliceStable then returns whichever element the candidate order happened
-// to leave in front, and the "winner" changes with the shuffle.
-func TestPickIsIndependentOfCandidateOrder(t *testing.T) {
-	// Named so the alphabetical last-resort tiebreak DISAGREES with the
-	// correct answer: alpha is the slowest pace but sorts first. Without that
-	// the test passes for the wrong reason, since a comparator that gives up
-	// and falls through to ID would still land on the right account.
-	scores := []Score{
-		{AccountID: "alpha", Headroom: 1, ShortHeadroom: 1, WeeklyHeadroom: 0.500, WeeklyResetAt: fixedWeeklyReset()},
-		{AccountID: "bravo", Headroom: 1, ShortHeadroom: 1, WeeklyHeadroom: 0.504, WeeklyResetAt: fixedWeeklyReset()},
-		{AccountID: "charlie", Headroom: 1, ShortHeadroom: 1, WeeklyHeadroom: 0.508, WeeklyResetAt: fixedWeeklyReset()},
-	}
-	scheduler := NewScheduler(scores)
-
-	ids := []string{"alpha", "bravo", "charlie"}
-	var winners []string
-	for _, order := range [][]int{{0, 1, 2}, {2, 1, 0}, {1, 0, 2}, {0, 2, 1}, {2, 0, 1}, {1, 2, 0}} {
-		candidates := make([]account.Account, 0, len(order))
-		for _, i := range order {
-			candidates = append(candidates, account.Account{ID: ids[i], AuthMode: account.AuthModeOAuth})
-		}
-		got, err := scheduler.Pick(candidates)
-		if err != nil {
-			t.Fatalf("pick: %v", err)
-		}
-		winners = append(winners, got.ID)
-	}
-	for _, winner := range winners {
-		if winner != winners[0] {
-			t.Fatalf("pick depends on candidate order: got %v across permutations; "+
-				"the comparator is not a strict weak ordering", winners)
-		}
-	}
-	if winners[0] != "charlie" {
-		t.Fatalf("picked %q, want charlie (the genuinely fastest pace)", winners[0])
-	}
-
-	// The same property over random pools carrying PATCHES §56's inputs -- live
-	// and expired reset holds, weeks under a quarter, peers with and without a
-	// verdict: every permutation must produce the same whole ranking, in both
-	// orderings. One clock for all of them, as pick uses one for its sort.
-	rng := rand.New(rand.NewSource(5601))
-	now := time.Now()
-	// Steps the 2x and an early burndown decided. A peer's published "reset"
-	// cause is not counted: it decides even with every hold ignored.
-	holdWins, earlyBurndowns := 0, 0
-	for trial := 0; trial < 300; trial++ {
-		accts, scores := randomResetPool(rng, now, 3+rng.Intn(2), true)
-		scheduler := NewScheduler(scores)
-		for _, allowEndgame := range []bool{true, false} {
-			want, err := scheduler.rankAt(accts, allowEndgame, now)
-			if err != nil {
-				t.Fatalf("rank: %v", err)
-			}
-			for i := 0; i+1 < len(want); i++ {
-				_, reason := scheduler.compare(want[i], want[i+1], now, allowEndgame)
-				if reason == reasonResetHold2x {
-					holdWins++
-				}
-				if reason == reasonEarlyBurndown && !scheduler.score(want[i].Provider, want[i].ID).Remote {
-					earlyBurndowns++
-				}
-			}
-			for _, order := range permutations(len(accts)) {
-				shuffled := make([]account.Account, 0, len(order))
-				for _, i := range order {
-					shuffled = append(shuffled, accts[i])
-				}
-				got, err := scheduler.rankAt(shuffled, allowEndgame, now)
-				if err != nil {
-					t.Fatalf("rank: %v", err)
-				}
-				for i := range got {
-					if got[i].ID != want[i].ID {
-						t.Fatalf("trial %d (endgame=%v): order %v ranked %v, the identity order ranked %v; "+
-							"the comparator is not a strict weak ordering", trial, allowEndgame, order, accountIDs(got), accountIDs(want))
-					}
-				}
-			}
-		}
-	}
-	if holdWins == 0 || earlyBurndowns == 0 {
-		t.Fatalf("the random pools never ran through a §56 clause: reset-hold 2x %d, local early burndown %d", holdWins, earlyBurndowns)
-	}
-	t.Logf("§56 clauses decided: reset-hold 2x %d, local early burndown %d", holdWins, earlyBurndowns)
-}
-
-// permutations lists every ordering of 0..n-1.
-func permutations(n int) [][]int {
-	if n == 0 {
-		return [][]int{{}}
-	}
-	var out [][]int
-	for _, rest := range permutations(n - 1) {
-		for at := 0; at <= len(rest); at++ {
-			order := append(append(append([]int{}, rest[:at]...), n-1), rest[at:]...)
-			out = append(out, order)
-		}
-	}
-	return out
-}
-
-func accountIDs(accts []account.Account) []string {
-	ids := make([]string, 0, len(accts))
-	for _, acct := range accts {
-		ids = append(ids, acct.ID)
-	}
-	return ids
 }

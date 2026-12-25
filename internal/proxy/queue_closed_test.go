@@ -108,14 +108,14 @@ func gatedTargetBox(t *testing.T, ids ...string) (*targetBox, *admissionControl)
 	box.server.admission = gate
 	if len(ids) > 0 {
 		var kept []accounts.Account
-		for _, account := range box.server.Accounts {
+		for _, account := range box.accounts {
 			for _, id := range ids {
 				if account.ID == id {
 					kept = append(kept, account)
 				}
 			}
 		}
-		box.server.Accounts = kept
+		box.accounts, box.server.AccountRef.accounts = kept, kept
 	}
 	return box, gate
 }
@@ -169,7 +169,7 @@ func TestUsageStatusPublishesAClosedQueue(t *testing.T) {
 
 func TestANewSessionLandsBesideAClosedQueue(t *testing.T) {
 	box, gate := gatedTargetBox(t, "roomy", "steady")
-	if picked, err := box.server.selectionScheduler("", "").Pick(box.server.Accounts); err != nil || picked.ID != "roomy" {
+	if picked, err := box.server.selectionScheduler("", "").Pick(box.accounts); err != nil || picked.ID != "roomy" {
 		t.Fatalf("calibration: open, a new session goes to %q (%v), want roomy", picked.ID, err)
 	}
 	fillQueue(t, gate, opusKey("roomy"), closedQueue)

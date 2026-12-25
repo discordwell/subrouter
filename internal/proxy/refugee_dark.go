@@ -19,7 +19,7 @@ type refugeeStay struct {
 }
 
 // localRefugeeStay is what a stay on a local account integrates: the live
-// session-hours the pace tracker had when the stay was first seen.
+// session-hours the burn tracker had when the stay was first seen.
 type localRefugeeStay struct {
 	startLiveHours float64
 	haveStart      bool
@@ -126,7 +126,7 @@ func (s Server) refugeeSightings(now time.Time) []refugeeSighting {
 }
 
 // refugeeAccountReading is one account's reading for the dark line. A local
-// account reads the live session-hours its pace tracker integrated; a box
+// account reads the live session-hours its burn tracker integrated; a box
 // account reads the live sessions its owner publishes.
 type refugeeAccountReading struct {
 	remainingPct     float64
@@ -140,8 +140,8 @@ type refugeeAccountReading struct {
 func (s Server) refugeeAccountReading(scheduler selectacct.Scheduler, peer, account string, now time.Time) refugeeAccountReading {
 	var out refugeeAccountReading
 	if peer == "" {
-		if _, ok := scheduler.LookupScore(accounts.ProviderClaude, account); ok {
-			out.remainingPct = scheduler.MeasuredSpendable(accounts.ProviderClaude, account) * 100
+		if score, ok := scheduler.KnownScore(accounts.ProviderClaude, account); ok {
+			out.remainingPct = max(0, score.WeeklyRemaining-score.Reserve) * 100
 			out.ok = true
 		}
 		out.liveHours, out.haveLiveHours = s.SchedulerRef.LiveSessionHours(accounts.ProviderClaude, account, now)

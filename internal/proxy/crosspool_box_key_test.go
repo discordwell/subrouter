@@ -60,7 +60,7 @@ func TestAChatStaysOnTheAPIKeyOfABox(t *testing.T) {
 			pool := NewRemotePool(door.URL, "admin", "").WithName("box")
 			laptop, _, _ := codexCrossPoolLaptop(t, pool, nil)
 			empty := laptop
-			empty.Accounts = nil
+			empty.AccountRef = nil
 			e2ePrime(t, pool)
 			for n, server := range []Server{empty, empty, laptop, laptop} {
 				if status, by := postCodexResponses(t, server.Handler(), "s1"); status != http.StatusOK || by != "the box" {

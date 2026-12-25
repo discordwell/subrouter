@@ -125,11 +125,11 @@ func TestCapacityMarksSpreadStampedeAcrossUnmarkedAccounts(t *testing.T) {
 
 // Fork: the capacity clause sits where upstream put it, right after the
 // selection tier -- which in the fork places it above the machine-binding and
-// endgame-drain clauses upstream does not have. A shedding account fails the
+// budget clauses upstream does not have. A shedding account fails the
 // request that lands on it, so neither a machine slot nor an expiring budget
 // is worth sending the request there. Pins the position: moving the clause
 // below either one turns this red.
-func TestCapacityMarkOutranksMachineBindingAndEndgameDrain(t *testing.T) {
+func TestCapacityMarkOutranksMachineBindingAndExpiringBudget(t *testing.T) {
 	now := time.Now()
 	// Machine binding: without marks the bound account wins.
 	bound := NewScheduler([]Score{
@@ -150,20 +150,20 @@ func TestCapacityMarkOutranksMachineBindingAndEndgameDrain(t *testing.T) {
 		t.Fatalf("picked %q, want the unmarked account over the capacity-marked bound one", picked.ID)
 	}
 
-	// Endgame drain: without marks the rolling account wins.
+	// Budget: without marks the account that rolls first wins.
 	rolling := ScoreFromLimitWindowsAt("rolling", 0, codexWindows(50, 12*60*60), now)
 	healthy := ScoreFromLimitWindowsAt("healthy", 0, codexWindows(40, 6*24*60*60), now)
-	drain := NewScheduler([]Score{rolling, healthy})
+	drain := onBudget(rolling, healthy)
 	pool = []account.Account{
 		{ID: "healthy", AuthMode: account.AuthModeOAuth},
 		{ID: "rolling", AuthMode: account.AuthModeOAuth},
 	}
 	if picked, _ := drain.Pick(pool); picked.ID != "rolling" {
-		t.Fatalf("fixture drift: unmarked pick %q, want the endgame-draining account", picked.ID)
+		t.Fatalf("fixture drift: unmarked pick %q, want the account that rolls first", picked.ID)
 	}
 	marked = drain.WithCapacityMarks(map[string]int{ScoreKey(account.ProviderCodex, "rolling"): 1})
 	if picked, _ := marked.Pick(pool); picked.ID != "healthy" {
-		t.Fatalf("picked %q, want the unmarked account over the capacity-marked draining one", picked.ID)
+		t.Fatalf("picked %q, want the unmarked account over the capacity-marked one that rolls first", picked.ID)
 	}
 }
 

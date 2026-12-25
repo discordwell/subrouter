@@ -112,10 +112,8 @@ func activeSessionRequest(agentType string, r *http.Request) bool {
 	case "codex":
 		return codexResponsePath(r.URL.Path)
 	case "claude":
-		// Claude turns were invisible here until now, which left
-		// activeSessionCountsByAccount empty for every Claude account and so
-		// held Score.LiveSessions at zero -- making the endgame concurrency
-		// taper unreachable for the provider it was written for.
+		// Without these activeSessionCountsByAccount is empty for every Claude
+		// account, and each takes any number of sessions.
 		return claudeMessagesPath(r.URL.Path)
 	}
 	return false

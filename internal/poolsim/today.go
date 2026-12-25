@@ -16,33 +16,28 @@ import (
 // against the ones its peers publish. The peers know of each other, not of home.
 const home = "laptop"
 
-// Today is the router as it runs. The ranking is selectacct's comparator, and
-// which accounts are loaded and when a reset is claimed are internal/proxy's
-// rules (proxy.ResetDesk), each daemon deciding for its own accounts. Only the
-// glue between them is written here: the usage windows a reading stands for,
-// and the score a peer publishes of an account it holds.
+// Today is the router as it runs. The ranking is selectacct's comparator on
+// internal/budget, and when a reset is claimed is internal/proxy's rule
+// (proxy.ResetDesk), each daemon deciding for its own accounts. Only the glue
+// between them is written here: the usage windows a reading stands for, and the
+// score a peer publishes of an account it holds.
 type Today struct {
 	now     time.Time
 	history *proxy.UsageHistory
 	order   []string // the daemons, by name
 	daemons map[string]*daemon
 	scored  map[string]scored
-	// chosen is when the daemons last chose, zero when a claim has made the
-	// choice old.
-	chosen time.Time
-	// budget says on which side of a refill a reset is used, and ranks the new
-	// sessions of the daemons in onBudget, as with SUBROUTER_BUDGET_ROUTING=1.
-	// Claims keep the rules.
-	budget   *Budget
-	onBudget map[string]bool
+	// observed is when the daemons last noted what the pool needs, zero when a
+	// claim has made that old.
+	observed time.Time
+	// budget says what an account holds, and on which side of a refill a reset is
+	// used.
+	budget *Budget
 }
 
 type daemon struct {
-	desk    proxy.ResetDesk
-	pace    *selectacct.PaceMeter
-	choices map[string]selectacct.ResetChoice
-	// measured is its accounts as scored at the last sweep, with the burn
-	// measured so far.
+	desk proxy.ResetDesk
+	// measured is its accounts as scored at the last sweep.
 	measured selectacct.Scheduler
 }
 
@@ -66,58 +61,43 @@ func NewToday() *Today {
 	return &Today{history: proxy.NewUsageHistory("", nil), daemons: map[string]*daemon{}, scored: map[string]scored{}, budget: NewBudget()}
 }
 
-// NewOnBudget returns the router with some daemons ranking on budget.
-func NewOnBudget(daemons ...string) *Today {
-	t := NewToday()
-	t.onBudget = map[string]bool{}
-	for _, name := range daemons {
-		t.onBudget[name] = true
-	}
-	return t
-}
-
 // Forget implements Forgetter: a restart clears the measured burn of live
 // sessions. The usage history is kept on disk.
-func (t *Today) Forget() {
-	for _, d := range t.daemons {
-		d.pace = selectacct.NewPaceMeter(t.clock)
-	}
-	t.budget.Forget()
-}
+func (t *Today) Forget() { t.budget.Forget() }
 
 func (t *Today) clock() time.Time { return t.now }
 
-// Observe is a sweep: every daemon records its readings and measures its burn.
+// Observe is a sweep: every daemon records its readings.
 func (t *Today) Observe(p *Pool) {
 	t.now = p.Now
 	for _, a := range p.Accounts {
 		if t.daemons[a.Daemon] == nil {
-			t.daemons[a.Daemon] = &daemon{pace: selectacct.NewPaceMeter(t.clock)}
+			t.daemons[a.Daemon] = &daemon{}
 			t.order = append(t.order, a.Daemon)
 			slices.Sort(t.order)
 		}
 		t.history.Record(a.Provider, a.ID, windows(a), a.At)
 	}
 	for name, d := range t.daemons {
-		d.measured = d.pace.Observe(t.scores(p, name), live(p), p.Now)
+		d.measured = t.scores(p, name)
 	}
 	t.budget.Observe(p)
-	t.choose(p)
+	t.observe(p)
 }
 
-// chooseEvery is how often the daemons choose the accounts they load, besides
-// after every claim. The real ones look every ten seconds, but the figures they
-// go by hardly move in ten minutes, and most of a run's time goes here.
-const chooseEvery = 10 * time.Minute
+// observeEvery is how often the daemons note what the pool needs, besides after
+// every claim. The real ones look every ten seconds, but the figures they go by
+// hardly move in ten minutes.
+const observeEvery = 10 * time.Minute
 
-func (t *Today) choose(p *Pool) {
-	if p.Now.Sub(t.chosen) < chooseEvery {
+func (t *Today) observe(p *Pool) {
+	if p.Now.Sub(t.observed) < observeEvery {
 		return
 	}
-	t.chosen = p.Now
+	t.observed = p.Now
 	desk := t.deskAccounts(p)
 	for name, d := range t.daemons {
-		d.choices = d.desk.Choose(knownTo(name, p, desk), p.Now)
+		d.desk.Observe(knownTo(name, p, desk), p.Now)
 	}
 }
 
@@ -134,15 +114,15 @@ func (t *Today) Claim(p *Pool, a *Reading) bool {
 	if decision.Verdict != proxy.AutoResetWouldClaim {
 		return false
 	}
-	t.chosen = time.Time{}
+	t.observed = time.Time{}
 	return true
 }
 
-// knownTo is the accounts a daemon counts, its own marked.
+// knownTo is the accounts a daemon counts.
 func knownTo(daemon string, p *Pool, all []proxy.DeskAccount) []proxy.DeskAccount {
 	var out []proxy.DeskAccount
 	for i, a := range all {
-		if a.Own = p.Accounts[i].Daemon == daemon; a.Own || daemon == home || p.Accounts[i].Daemon != home {
+		if daemon == home || p.Accounts[i].Daemon != home {
 			out = append(out, a)
 		}
 	}
@@ -153,7 +133,7 @@ func knownTo(daemon string, p *Pool, all []proxy.DeskAccount) []proxy.DeskAccoun
 // eligible one its peers publish, then, with nothing eligible, whatever the
 // first peer that can serve would pick for itself.
 func (t *Today) Place(p *Pool, model string) string {
-	t.choose(p)
+	t.observe(p)
 	provider := ProviderOf(model)
 	ranking := t.scheduler(p, home).ForModel(model)
 	candidates := candidatesOf(p, provider, home)
@@ -168,11 +148,8 @@ func (t *Today) Place(p *Pool, model string) string {
 			if !verdict.Eligible || !score.Fresh {
 				continue
 			}
-			choice := t.daemons[peer].choices[selectacct.ScoreKey(provider, a.ID)]
-			remote := published(score, verdict, choice)
-			if t.onBudget[home] {
-				remote.Budget = t.budget.read(p, readingOf(p, a.ID))
-			}
+			remote := published(score, verdict)
+			remote.Budget = t.budget.read(p, readingOf(p, a.ID))
 			ranking = ranking.WithScore(remote)
 			candidates = append(candidates, a)
 		}
@@ -203,17 +180,13 @@ func (t *Today) scheduler(p *Pool, name string) selectacct.Scheduler {
 			ranking = ranking.WithScore(score(p, a))
 		}
 	}
-	ranking = ranking.WithClock(t.clock).WithReserves(reserves).WithLiveSessionCounts(live(p)).WithResetChoices(d.choices)
-	if !t.onBudget[name] {
-		return ranking
-	}
 	budgets := map[string]*budget.Account{}
 	for _, a := range p.Accounts {
 		if holds := t.budget.read(p, a); a.Daemon == name && holds != nil {
 			budgets[selectacct.ScoreKey(a.Provider, a.ID)] = holds
 		}
 	}
-	return ranking.WithBudgets(budgets).RankOnBudget(true)
+	return ranking.WithClock(t.clock).WithReserves(reserves).WithLiveSessionCounts(live(p)).WithBudgets(budgets)
 }
 
 func (t *Today) scores(p *Pool, daemon string) selectacct.Scheduler {
@@ -233,25 +206,17 @@ const lastGood = 15 * time.Minute
 func score(p *Pool, a *Reading) selectacct.Score {
 	score := proxy.ScoreFromUsageWindowsAt(a.Provider, a.ID, windows(a), p.Now)
 	score.Fresh, score.MeasuredAt = p.Now.Sub(a.At) <= lastGood, a.At
-	for _, r := range a.Resets {
-		if r.Kind == accounts.ResetKindClaudeWeek {
-			score.ResetHeldUntil = r.Expires
-			break
-		}
-	}
 	return score
 }
 
 // published is a peer's account as home reads it off the peer's usage-status:
 // remotePoolNormalized.score in internal/proxy, without the wire.
-func published(score selectacct.Score, verdict selectacct.NewSessionVerdict, choice selectacct.ResetChoice) selectacct.Score {
+func published(score selectacct.Score, verdict selectacct.NewSessionVerdict) selectacct.Score {
 	return selectacct.Score{
 		AccountID: score.AccountID, Provider: score.Provider, Remote: true, Fresh: true,
 		Headroom: score.Headroom, ShortHeadroom: score.ShortHeadroom,
-		ShortResetAfterSeconds: score.ShortResetAfterSeconds, ShortWindowSeconds: score.ShortWindowSeconds,
-		WeeklyHeadroom: score.WeeklyHeadroom, WeeklyResetAt: score.WeeklyResetAt, WeeklyUnstarted: score.WeeklyUnstarted,
-		ResetHeldUntil: score.ResetHeldUntil, FableSpent: score.FableSpent, FableWeekHold: score.FableWeekHold,
-		PeerVerdict: &verdict, LiveSessions: verdict.LiveSessions, ResetChoice: choice,
+		WeeklyHeadroom: score.WeeklyHeadroom, WeeklyResetAt: score.WeeklyResetAt,
+		PeerVerdict: &verdict, LiveSessions: verdict.LiveSessions,
 	}
 }
 
