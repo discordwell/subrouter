@@ -386,8 +386,11 @@ func (s Server) withResetsFromClaims(rows []AccountUsageStatus) {
 		}
 		row.NotReadSinceClaim = nil
 		for _, meter := range claim.meters {
-			if !slices.ContainsFunc(row.Windows, sameMeter(meter)) {
+			at := slices.IndexFunc(row.Windows, sameMeter(meter))
+			if at < 0 {
 				row.Windows = append(slices.Clip(row.Windows), meter)
+			}
+			if at < 0 || row.Windows[at].FromClaim { // a caller may have put it there before
 				row.NotReadSinceClaim = append(row.NotReadSinceClaim, meter.Name)
 			}
 		}
