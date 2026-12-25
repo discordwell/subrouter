@@ -108,8 +108,8 @@ the five hours of a1 have rolled
     Claude · Max 20x ($200) · % left                       
     Account  Week  Fable    5h  Rolls  Resets        Status
     ───────  ────  ─────  ────  ─────  ────────────  ──────
-    a2       100%   100%   97%  4d2h   1 Fable 2/20  active
-    a1        45%    70%  100%  1d4h                       
+    a2       100%   100%   97%  4d2h   1 Fable 2/20        
+    a1        45%    70%  100%  1d4h                 active
     
     Total: 2 Codex, 2 Claude profiles (4 accounts)
   provider claims fable_reset of a2, whose week was 0% used
@@ -123,8 +123,8 @@ the reset for the week of a2 is used
     Claude · Max 20x ($200) · % left         
     Account  Week  Fable    5h  Rolls  Status
     ───────  ────  ─────  ────  ─────  ──────
-    a2       100%   100%   97%  4d2h   active
-    a1        45%    70%  100%  1d4h         
+    a2       100%   100%   97%  4d2h         
+    a1        45%    70%  100%  1d4h   active
     
     Total: 2 Codex, 2 Claude profiles (4 accounts)
   provider renews a1

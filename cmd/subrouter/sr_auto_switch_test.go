@@ -11,15 +11,11 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/budget"
 	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 )
 
 func TestSRAutoSwitchPicksBestOAuthAccount(t *testing.T) {
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	schedulerRef := selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
 	var switchedTo string
 
@@ -29,7 +25,6 @@ func TestSRAutoSwitchPicksBestOAuthAccount(t *testing.T) {
 			{ID: "b@example.com", AuthMode: accounts.AuthModeOAuth},
 			{ID: "apikey:paid", AuthMode: accounts.AuthModeAPIKey},
 		},
-		Sessions:     store,
 		SchedulerRef: schedulerRef,
 		FetchScores: func(_ context.Context, candidates []accounts.Account) ([]selectacct.Score, int) {
 			for _, candidate := range candidates {
@@ -58,7 +53,7 @@ func TestSRAutoSwitchPicksBestOAuthAccount(t *testing.T) {
 	if switchedTo != "b@example.com" {
 		t.Fatalf("switchedTo = %q, want b@example.com", switchedTo)
 	}
-	best, err := schedulerRef.Get().PickSteady([]accounts.Account{
+	best, err := schedulerRef.Get().Pick([]accounts.Account{
 		{ID: "a@example.com", AuthMode: accounts.AuthModeOAuth},
 		{ID: "b@example.com", AuthMode: accounts.AuthModeOAuth},
 	})
@@ -85,7 +80,7 @@ func TestSRAutoSwitchWithoutAccountManagerHookOnlyPublishesScores(t *testing.T) 
 	if picked != "healthy@example.com" {
 		t.Fatalf("picked = %q", picked)
 	}
-	selected, err := schedulerRef.Get().PickSteady([]accounts.Account{{ID: "healthy@example.com", AuthMode: accounts.AuthModeOAuth}})
+	selected, err := schedulerRef.Get().Pick([]accounts.Account{{ID: "healthy@example.com", AuthMode: accounts.AuthModeOAuth}})
 	if err != nil || selected.ID != picked {
 		t.Fatalf("published scheduler selected %+v, err=%v", selected, err)
 	}
@@ -774,5 +769,61 @@ func TestSRAutoSwitchSnapshotFailureDoesNotBlockClaudeRotation(t *testing.T) {
 	}
 	if claudeSwitched != "claude-a" {
 		t.Fatalf("claude switched to %q, want claude-a despite the snapshot failure", claudeSwitched)
+	}
+}
+
+// The active Claude profile, which `sr claude` starts on, is the account that a new session would go to, and never one that is
+// kept for pins (the owner, 2026-11-23, PATCHES §98). Until 2026-12-25 it was chosen by the ranking before the budget model.
+func TestTheActiveClaudeProfileIsWhereANewSessionWouldGo(t *testing.T) {
+	now := time.Now()
+	const spent = 100
+	holds := func(used float64, rolls int) *budget.Account {
+		week := budget.Meter{Size: 1, Left: 1 - used/100, Window: 7 * 24 * time.Hour}
+		if rolls > 0 {
+			week.Refills = now.Add(time.Duration(rolls) * time.Hour)
+		}
+		return &budget.Account{Meters: []budget.Meter{week}}
+	}
+	for _, c := range []struct {
+		name string
+		pool map[string]*budget.Account
+		pins string
+		want string
+	}{
+		{"what is lost first", map[string]*budget.Account{"a": holds(10, 100), "b": holds(60, 9), "c": holds(5, 40)}, "", "b"},
+		{"a week that has not started", map[string]*budget.Account{"a": holds(10, 100), "b": holds(60, 9), "c": holds(0, 0)}, "", "c"},
+		{"the first is kept for pins", map[string]*budget.Account{"a": holds(10, 100), "b": holds(60, 9), "c": holds(5, 40)}, "b", "c"},
+		{"the first is spent", map[string]*budget.Account{"a": holds(10, 100), "b": holds(spent, 9)}, "", "a"},
+		{"one that nobody has read comes after one with room", map[string]*budget.Account{"a": nil, "b": holds(60, 100)}, "", "b"},
+		{"all are spent, and the profile stays", map[string]*budget.Account{"a": holds(spent, 100), "b": holds(spent, 9)}, "", ""},
+		{"only the one for pins has room, and the profile stays", map[string]*budget.Account{"a": holds(spent, 100), "b": holds(20, 9)}, "b", ""},
+	} {
+		var list []accounts.Account
+		var scores []selectacct.Score
+		budgets := map[string]*budget.Account{}
+		for id, holds := range c.pool {
+			list = append(list, accounts.Account{ID: id, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth})
+			score := selectacct.Score{AccountID: id, Provider: accounts.ProviderClaude, Headroom: 1, ShortHeadroom: 1, Fresh: true}
+			if holds != nil {
+				score.Headroom = holds.Meters[0].Left
+				budgets[selectacct.ScoreKey(accounts.ProviderClaude, id)] = holds
+			}
+			scores = append(scores, score)
+		}
+		got := ""
+		if _, err := srAutoSwitchOnce(context.Background(), srAutoSwitchConfig{
+			Accounts:    list,
+			FetchScores: func(context.Context, []accounts.Account) ([]selectacct.Score, int) { return scores, len(scores) },
+			Ranking: func() selectacct.Scheduler {
+				return selectacct.NewScheduler(scores).WithBudgets(budgets).RankOnBudget(true)
+			},
+			SwitchActiveClaude: func(_ context.Context, id string) error { got = id; return nil },
+			PinOnly:            func(id string) bool { return id == c.pins },
+		}); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got != c.want {
+			t.Errorf("%s: the profile is %q, want %q", c.name, got, c.want)
+		}
 	}
 }

@@ -114,8 +114,8 @@ func (w *worker) startScores(activeGenerationCtx context.Context) {
 			go runSRAutoSwitch(activeGenerationCtx, srAutoSwitchConfig{
 				Interval:             w.srSwitchInterval,
 				AccountsSnapshotFunc: w.accountRef.Snapshot,
-				Sessions:             w.store,
 				SchedulerRef:         w.schedulerRef,
+				Ranking:              w.server.NewSessionScheduler,
 				Logger:               slog.Default(),
 				FetchScores:          fetchScores,
 				Lease:                newSRAutoSwitchLease(storepath.StateDir()),

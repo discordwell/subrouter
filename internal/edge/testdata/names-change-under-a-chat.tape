@@ -11,8 +11,8 @@ sr status says, <nil>:
 Claude · Max 20x ($200) · % left          
 Account  Week  Fable    5h  Rolls   Status
 ───────  ────  ─────  ────  ──────  ──────
-meadow    40%   100%  100%  5d11h   active
-lantern   70%   100%  100%  11h29m        
+meadow    40%   100%  100%  5d11h         
+lantern   70%   100%  100%  11h29m  active
 
 Total: 2 Claude profiles (2 accounts)
 Removed Claude profile: lantern
