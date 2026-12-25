@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -170,7 +171,8 @@ const claudeFableAsOpusOnHeldMessage = "claude fable served as opus on held acco
 
 // fableLeftAnywhere reports whether an account other than the held one could
 // take this Fable turn as Fable: a local account selection would not refuse on
-// the Fable pool, or a peer account whose published Fable verdict is eligible.
+// the Fable pool, or a peer account whose published Fable verdict is eligible, or
+// at its number of sessions (crowdedToo).
 func (s Server) fableLeftAnywhere(r *http.Request, turn *remotePoolTurn, held *RemotePool, heldAccount string) bool {
 	scheduler := s.selectionScheduler(agentclaude.FableFeature, "")
 	for _, account := range filterAccountsForProvider(s.accountListContext(r.Context()), accounts.ProviderClaude) {
@@ -178,13 +180,20 @@ func (s Server) fableLeftAnywhere(r *http.Request, turn *remotePoolTurn, held *R
 			return true
 		}
 	}
-	peers, _, _ := s.fableRankingOfPeers(r, turn).peerCandidates()
+	ranking := s.fableRankingOfPeers(r, turn)
+	peers, _, _ := ranking.peerCandidates()
 	for _, candidate := range peers {
 		if candidate.Peer != held || candidate.Account != heldAccount {
 			return true
 		}
 	}
-	return false
+	return slices.ContainsFunc(ranking.snapshots, func(peer crossPoolPeerSnapshot) bool {
+		but := ""
+		if peer.peer == held {
+			but = heldAccount
+		}
+		return peer.peer.crowdedAccount(peer.snapshot, ranking, but)
+	})
 }
 
 // cachedFableSpentOpusServes reads a held account's two quota pools off the

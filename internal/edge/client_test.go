@@ -749,7 +749,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 		}
 	}
 	if a.By != "" && strings.Contains(c.model, "fable") && !strings.Contains(model, "fable") && len(able) > 0 {
-		broke(fableLast, "answered by %s though %s has Fable%s", model, strings.Join(able, " and "), w.allCrowded(able, c, asked))
+		broke(fableLast, "answered by %s though %s has Fable", model, strings.Join(able, " and "))
 	}
 	switch {
 	case a.By != "" && a.Whole:
