@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/selectacct"
 )
@@ -17,7 +16,7 @@ func TestPublicListenerRefusesAtCapForATurnInFlightOnThePrivateListener(t *testi
 	box := newTargetBox(t)
 	box.server.ActiveSessions = nil
 	claudeStore := agentclaude.Store{Dir: t.TempDir()}
-	for _, account := range box.server.Accounts {
+	for _, account := range box.accounts {
 		if err := claudeStore.ImportProfileCredential(account.ID, agentclaude.CredentialInfo{
 			AccessToken: account.Token, RefreshToken: "refresh-" + account.ID,
 			ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
@@ -25,10 +24,8 @@ func TestPublicListenerRefusesAtCapForATurnInFlightOnThePrivateListener(t *testi
 			t.Fatal(err)
 		}
 	}
-	box.server.AccountRef = &AccountRef{accounts: box.server.Accounts,
-		store: accounts.CodexStore{Dir: t.TempDir()}, claudeStore: claudeStore}
+	box.server.AccountRef.claudeStore = claudeStore
 	awaitLastOKWrite(t, box.server.AccountRef)
-	box.server.Accounts = nil
 	box.pin(t, "busy", "chip-5")
 
 	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})

@@ -198,9 +198,6 @@ func TestOneFailedForwardKeepsTheHoldAndADownPeerIsFoundDown(t *testing.T) {
 // on to the choice with the dead request, and the log named an account that had no part
 // in it (PATCHES §171.7).
 func TestATurnWhoseClientLeftEndsThere(t *testing.T) {
-	was := BudgetRouting()
-	SetBudgetRouting(true)
-	t.Cleanup(func() { SetBudgetRouting(was) })
 	arrived, over := make(chan struct{}), make(chan struct{})
 	box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/messages" {
@@ -228,7 +225,7 @@ func TestATurnWhoseClientLeftEndsThere(t *testing.T) {
 	if n := len(logs.attrs(clientLeftMessage, "session")); n != 1 {
 		t.Fatalf("the log says %q, want one line that the client left", logs.messages())
 	}
-	for _, about := range []string{budgetPlacementMessage, "remote pool decision", "proxy request failed", "selected account refresh reached no verdict; this turn is not served on it"} {
+	for _, about := range []string{placementMessage, "remote pool decision", "proxy request failed", "selected account refresh reached no verdict; this turn is not served on it"} {
 		if slices.Contains(logs.messages(), about) {
 			t.Errorf("after the client left the log says %q", about)
 		}

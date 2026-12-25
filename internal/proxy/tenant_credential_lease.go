@@ -481,11 +481,7 @@ func pickTenantCredentialLeaseAccount(
 	provider := accounts.Provider(input.Provider)
 	baseScheduler := server.scheduler()
 	model := tenantCredentialLeasePoolModel(provider, input.Model, baseScheduler)
-	scheduler := baseScheduler.ForModel(model)
-	if server.Sessions != nil {
-		scheduler = scheduler.WithSessionCounts(SchedulerSessionCounts(server.Sessions)).
-			WithLiveSessionCounts(SchedulerActiveSessionCounts(server.Sessions, server.ActiveSessions))
-	}
+	scheduler := server.selectionSchedulerFrom(baseScheduler, model, "")
 	// Forced, sticky, and preferred routing never grant permission to reuse a
 	// cooled credential. Filtering must happen first; if every candidate is
 	// blocked, return a retryable outage rather than defeating the cooldown.

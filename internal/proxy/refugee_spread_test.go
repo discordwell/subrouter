@@ -92,10 +92,10 @@ func newSpreadRig(t *testing.T, chats int, slots func(peer, account, poolModel s
 
 func chatID(i int) string { return "chat-" + strconv.Itoa(i) }
 
-// rankedBoxAccount is an eligible box account whose week is weekly spent
-// short of its roll: the comparator ranks it by that.
+// rankedBoxAccount is an eligible box account with weekly of its week left, and the
+// more it has left the sooner it loses it, so it comes the earlier.
 func rankedBoxAccount(id string, weekly float64) boxAccount {
-	score := crossPoolClaudeScore(id, weekly, 30*time.Hour)
+	score := crossPoolClaudeScore(id, weekly, 30*time.Hour+time.Duration(50*(1-weekly)*float64(time.Hour)))
 	score.ShortHeadroom = 1
 	return boxAccount{Score: score}
 }

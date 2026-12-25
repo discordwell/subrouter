@@ -59,7 +59,6 @@ var leftWords = map[string]string{
 	string(accountMoveCredential): "its login was refused",
 	string(accountMoveModel):      "it does not serve the model",
 	string(accountMoveMainModel):  "the chat went on with another model",
-	string(accountMoveFableHeld):  "it was kept for Fable",
 	selectacct.VerdictHoldout:     "its owner keeps what is left",
 	targetRefusedAuthInvalid:      "its login was refused",
 	targetRefusedModelUnsupported: "it does not serve the model",

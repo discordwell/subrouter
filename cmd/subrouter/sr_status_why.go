@@ -88,9 +88,6 @@ func (r srRunner) statusWhy(ctx context.Context, asJSON bool) error {
 		return encoder.Encode(report)
 	}
 	colored := colorEnabled(r.out)
-	if !report.Routing {
-		fmt.Fprintln(r.out, style(colored, ansiYellow, "The older rules place new chats here, and not this order (SUBROUTER_BUDGET_ROUTING=0)."))
-	}
 	var table [][]string
 	for _, entry := range report.Accounts {
 		on, takes := entry.Pool, "no"

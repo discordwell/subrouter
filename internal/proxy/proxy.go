@@ -634,7 +634,7 @@ func (s Server) proxyHandler() http.Handler {
 			// the dedicated key, when configured, declined it. A peer account
 			// with Fable left serves it as Fable before anything is rewritten to
 			// Opus (PATCHES §116): the Opus stage below ranks on the Opus pool,
-			// where §65 puts accounts whose Fable is spent first. After a §71
+			// where an account whose Fable is spent goes first. After a §71
 			// rewrite this is already an Opus turn.
 			if opusSubstitutable && !opusSubstituted && crossPool != nil &&
 				s.serveFableAcrossPeers(w, r, sessionAgentType, sessionID, peerHoldMode, turn, crossPoolLocal{Cause: err.Error()}) {
@@ -828,8 +828,8 @@ func (s Server) proxyHandler() http.Handler {
 		// Local vs peer is ONE ranking (PATCHES §31, D7): the shared
 		// comparator over this daemon's accounts and every eligible account of
 		// every configured peer, each peer account judged by its owner's own
-		// published verdict, with local carrying LocalPreferenceRatio on
-		// weekly pace so local budget is spent first. Selection ran it (the
+		// published verdict, and for an agent here this machine's own counting
+		// double. Selection ran it (the
 		// crossPool option) wherever it ranked; this acts on the answer. The
 		// reserve is NOT local as a whole -- it is the per-account weekly
 		// holdout (Score.Reserve), which selection enforces account by

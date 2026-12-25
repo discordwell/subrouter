@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -842,131 +841,6 @@ func TestANewResetKindIsPublishedFromOneTableEntry(t *testing.T) {
 	if lines := len(jsonLogLines(codexLogs, unknownResetMessage)) + len(jsonLogLines(claudeLogs, unknownResetMessage)); lines != 0 {
 		t.Fatalf("%d unknown-kind warnings for kinds the table now knows", lines)
 	}
-}
-
-// strippedOfResets is statuses as a daemon from before §91.1 had them: no
-// resets list on any row or inside any saved reset.
-func strippedOfResets(statuses []AccountUsageStatus) []AccountUsageStatus {
-	out := append([]AccountUsageStatus(nil), statuses...)
-	for i := range out {
-		out[i].Resets = nil
-		if out[i].ComplimentaryReset != nil {
-			reset := cloneResetInfo(out[i].ComplimentaryReset)
-			reset.Held = nil
-			out[i].ComplimentaryReset = reset
-		}
-	}
-	return out
-}
-
-// sameSelection ranks candidates on schedulers built from the two sets of
-// statuses and requires the same order, the same clauses and the same picks,
-// with and without the drain.
-func sameSelection(t *testing.T, server Server, withData, without []AccountUsageStatus, pools []string, candidates []accounts.Account) {
-	t.Helper()
-	ctx := context.Background()
-	rank := func(statuses []AccountUsageStatus) selectacct.Scheduler {
-		server.SchedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
-		server.updateSchedulerFromUsageStatusesContext(ctx, statuses)
-		return server.SchedulerRef.Get()
-	}
-	type ranking struct {
-		order, reasons     []string
-		pick, steady, kind string
-	}
-	read := func(scheduler selectacct.Scheduler, pool string) ranking {
-		if pool != "" {
-			scheduler = scheduler.ForModel(pool)
-		}
-		var out ranking
-		for _, explain := range []func([]accounts.Account) ([]selectacct.Explanation, error){scheduler.Explain, scheduler.ExplainSteady} {
-			explained, err := explain(candidates)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, e := range explained {
-				out.order = append(out.order, e.Account.ID)
-				out.reasons = append(out.reasons, e.Reason)
-			}
-		}
-		if picked, err := scheduler.Pick(candidates); err == nil {
-			out.pick = picked.ID
-		}
-		if picked, err := scheduler.PickSteady(candidates); err == nil {
-			out.steady = picked.ID
-		}
-		return out
-	}
-	a, b := rank(withData), rank(without)
-	decided := false
-	for _, pool := range pools {
-		got, want := read(a, pool), read(b, pool)
-		if !slices.Equal(got.order, want.order) || !slices.Equal(got.reasons, want.reasons) || got.pick != want.pick || got.steady != want.steady {
-			t.Fatalf("pool %q: with the resets listed\n%+v\nwithout\n%+v", pool, got, want)
-		}
-		for _, reason := range got.reasons {
-			decided = decided || (reason != "last" && reason != "tied; ordered by account id")
-		}
-	}
-	if !decided {
-		t.Fatal("calibration: every pair tied, so the ranking could not show a change")
-	}
-}
-
-// 8. Nothing ranks on the list: Pick and PickSteady return the same order and
-// the same clauses for accounts with and without it -- a week holder in early
-// burndown, Fable-only and unknown resets, Codex credits read and not read.
-func TestTheResetsListChangesNoSelection(t *testing.T) {
-	t.Run("Claude", func(t *testing.T) {
-		now := time.Now()
-		weekEnds := now.Add(5 * 24 * time.Hour).UTC().Truncate(time.Second)
-		short := map[string]any{"id": "short_reset", "resets_total": 1, "resets_left": 1,
-			"ends_at": now.Add(10 * 24 * time.Hour).UTC().Format(time.RFC3339), "clears": []string{"five_hour"}}
-		usage := map[string]string{
-			"a-holder":  resetHoldUsage(now, 80, cedarEmberBlock(decemberWeekGrant(1, weekEnds), fableGrant(2, fableGrantEnds(now)))),
-			"b-fable":   resetHoldUsage(now, 80, cedarEmberBlock(fableGrant(2, fableGrantEnds(now)))),
-			"c-unknown": resetHoldUsage(now, 50, cedarEmberBlock(short)),
-			"d-none":    resetHoldUsage(now, 50, ""),
-			"e-holder":  resetHoldUsage(now, 50, cedarEmberBlock(decemberWeekGrant(1, weekEnds))),
-		}
-		box, _, _ := claudeUsageBox(t, usage, nil)
-		withData := box.withHeldResets(box.AccountRef.UsageStatuses(context.Background()))
-		listed := 0
-		for _, row := range withData {
-			listed += len(row.Resets)
-		}
-		if listed < 5 {
-			t.Fatalf("calibration: %d resets listed, want every account's", listed)
-		}
-		var candidates []accounts.Account
-		for id := range usage {
-			candidates = append(candidates, accounts.Account{ID: id, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth})
-		}
-		slices.SortFunc(candidates, func(a, b accounts.Account) int { return strings.Compare(a.ID, b.ID) })
-		sameSelection(t, box, withData, strippedOfResets(withData), []string{"", agentclaude.FableFeature}, candidates)
-	})
-	t.Run("Codex", func(t *testing.T) {
-		base := time.Now().UTC().Truncate(time.Second)
-		const plain = "plain@example.com"
-		d := newCreditDaemon(t, map[string]int{creditAccount: 3, otherCreditAccount: 1, plain: -1},
-			map[string][]map[string]any{creditAccount: threeCredits(base)})
-		d.answer(otherCreditAccount, creditAnswer{status: http.StatusInternalServerError})
-		d.setUsed(otherCreditAccount, 70)
-		d.setUsed(plain, 10)
-		d.read(t)
-		d.pass(base)
-		statuses, _ := d.server.AccountRef.UsageStatusSnapshot()
-		withData := d.server.withHeldResets(statuses)
-		var candidates []accounts.Account
-		for _, row := range withData {
-			candidates = append(candidates, accounts.Account{ID: row.ID, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth})
-		}
-		if len(candidates) != 3 {
-			t.Fatalf("calibration: %d Codex rows", len(candidates))
-		}
-		slices.SortFunc(candidates, func(a, b accounts.Account) int { return strings.Compare(a.ID, b.ID) })
-		sameSelection(t, d.server, withData, strippedOfResets(withData), []string{""}, candidates)
-	})
 }
 
 // PATCHES §160: the row says whether Anthropic lets the reset that expires

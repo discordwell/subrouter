@@ -354,24 +354,12 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 				state = "evicted"
 			case options.mainModelChanged:
 				state = "main_model_changed"
-			case scheduler.FableHeld(schedulerAccountProvider(account.Provider), account.ID):
-				state = sessionStateFableHeld
 			}
 			placement, pickErr := s.placeForSession(scheduler, placeableAccounts(availableAccounts, func(candidate accounts.Account) bool {
 				return selectionRefusesAccount(provider, scheduler, candidate)
 			}), options.crossPool, options.placement, state)
 			if pickErr != nil {
 				return accounts.Account{}, sessionID, userEmail, routingCapacity{}, pickErr
-			}
-			if state == sessionStateFableHeld && !options.sideChannel {
-				s.logFableHeldLeave(agentType, sessionID, model, account, placement)
-				if placement.Local && placement.Account.ID == account.ID {
-					// Every account that can take the turn is held too: the
-					// session stays, touched as the sticky path touches it,
-					// with no rewrite of its record.
-					s.touchSessionBestEffort(agentType, sessionID)
-					return account, sessionID, userEmail, routingCapacity{}, nil
-				}
 			}
 			candidate := placement.Account
 			at := schedulerAccountProvider(candidate.Provider)
@@ -437,9 +425,6 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		if err != nil {
 			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, err
 		}
-		if !options.sideChannel {
-			s.logFableHoldKeptOff(agentType, sessionID, model, placement)
-		}
 		account = placement.Account
 	}
 	// Machine-sharing policy. Selection sorts refused accounts last rather than
@@ -495,45 +480,12 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		// billing 400 the client cannot fall back on (upstream #569/#598).
 		return accounts.Account{}, sessionID, userEmail, routingCapacity{}, s.poolExhaustedError(provider, availableAccounts, poolModel)
 	}
-	// An account chosen for a reset takes new sessions below the floor on
-	// purpose (PATCHES §95.2), and so does the last of a budget (§146), so
-	// neither is reported.
-	if account.AuthMode == accounts.AuthModeOAuth && !scheduler.RanksOnBudget() && !scheduler.UsableForNewSession(schedulerAccountProvider(account.Provider), account.ID) &&
-		!scheduler.LoadsForReset(schedulerAccountProvider(account.Provider), account.ID) && s.Logger != nil {
-		// Never refuse here based on the scheduler's view. Usage scores can be
-		// stale: the per-request re-score reads usage through a cache that falls
-		// back to stale "last good" data when the upstream usage endpoint
-		// rate-limits, which made healthy accounts look exhausted and produced
-		// bogus "no usable accounts" 503s while real quota existed. The
-		// scheduler is a load-balancing hint, not a hard gate. Route the best
-		// account and let the real upstream response drive per-request
-		// usage-limit failover; a genuinely exhausted account surfaces the
-		// upstream's own 429 instead of a premature rejection.
-		s.Logger.Warn("selected OAuth account below new-session headroom; routing optimistically",
-			"provider", provider,
-			"account", account.ID,
-			"exhausted", scheduler.Exhausted(schedulerAccountProvider(account.Provider), account.ID))
-	}
 	if options.sideChannel {
 		// Served on this pick and placed nowhere: the conversation's first
 		// model turn makes its own pick. A zero capacity keeps the comparator
 		// from moving the conversation on a side request's behalf.
 		return account, sessionID, userEmail, routingCapacity{}, nil
 	}
-	// Below the new-session floor means this pick is draining the pool rather
-	// than spending it -- the endgame widening will hand back an account at 1%
-	// quite happily. Computed here because `scheduler` is the ForModel-narrowed
-	// one; asking a fresh Scheduler later defaults unknown accounts to fully
-	// healthy (selectacct/scheduler.go:524) and silently answers "fine".
-	//
-	// The headroom NUMBER travels with the verdict because the floor alone
-	// cannot answer "is the peer pool meaningfully healthier than this one?".
-	// One measurement, one implementation. This was a duplicate of
-	// routingCapacityFor that drifted the moment a field was added to only one
-	// of them: Score was set on the sticky path and omitted here, so every
-	// FRESH session carried an empty Score.AccountID, tripped the old
-	// two-candidate peer decision's warm-session guard, and could never spill
-	// -- exactly inverted from the bug that guard was written to fix.
 	capacity := s.routingCapacityFor(base, scheduler, account)
 	if options.crossPool != nil && !options.crossPool.rankedAlready() {
 		// Placed without the pool-wide ranking -- a caller's preferred
@@ -558,8 +510,6 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 			moveReason = accountMoveCapacity
 		} else if options.mainModelChanged {
 			moveReason = accountMoveMainModel
-		} else if scheduler.FableHeld(schedulerAccountProvider(provider), previousAccountID) {
-			moveReason = accountMoveFableHeld
 		} else if !scheduler.UsableForStickySession(schedulerAccountProvider(provider), previousAccountID) {
 			moveReason = accountMoveRetention
 		}
@@ -597,7 +547,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 	}
 	if previousAccountID != account.ID {
 		// A new session here: it starts the account's week if that has not
-		// started (PATCHES §86.2).
+		// started.
 		s.noteNewLocalSession(options.crossPool, scheduler, account, agentType, sessionID)
 	}
 	return account, sessionID, assignment.UserEmail, capacity, nil
@@ -708,44 +658,15 @@ func credentialStoreNotAnswering(account accounts.Account) bool {
 		account.Source != "" && agentclaude.CredentialStoreNotAnswering(account.Source)
 }
 
-// routingCapacityFor is the same measurement the post-selection path builds,
-// factored out so the sticky path can report a pinned account honestly instead
-// of returning a zero value.
-//
-// numbers from the ForModel-narrowed scheduler, freshness and the weekly window
-// from the base one -- each from the only place that holds it.
+// routingCapacityFor is what the decision line says of a local account: the
+// numbers from the ForModel-narrowed scheduler, freshness from the base one, each
+// from the only place that holds it.
 func (s Server) routingCapacityFor(base, scheduler selectacct.Scheduler, account accounts.Account) routingCapacity {
 	score := scheduler.ScoreFor(account.Provider, account.ID)
-	headroom := score.Headroom
-	if score.ShortHeadroom < headroom {
-		headroom = score.ShortHeadroom
-	}
-	baseScore := base.ScoreFor(account.Provider, account.ID)
-	now := time.Now()
-	pace, paceOK := baseScore.WeeklyPace(now)
-	secondsToRefresh, refreshOK := baseScore.SecondsToWeeklyReset(now)
-	// The verdict's cause, as selection reads it: the raw score carries
-	// neither the pace table nor the reset choices (PATCHES §110).
-	endgame := scheduler.NewSessionVerdict(account.Provider, account.ID, now).BurndownCause != ""
 	return routingCapacity{
-		BelowFloor:       !scheduler.UsableForNewSession(account.Provider, account.ID),
-		Headroom:         headroom,
-		Pace:             pace,
-		PaceOK:           paceOK,
-		Endgame:          endgame,
-		WeeklyOnly:       baseScore.WeeklyOnly,
-		SecondsToRefresh: secondsToRefresh,
-		RefreshOK:        refreshOK,
-		Known:            baseScore.Fresh,
-		// The whole score, so the local/remote decision runs the same
-		// comparator selection just ran instead of re-deriving a worse one.
-		// Headroom comes off the narrowed scheduler, everything else off base.
-		Score: func() selectacct.Score {
-			merged := baseScore
-			merged.Headroom = headroom
-			merged.ShortHeadroom = score.ShortHeadroom
-			return merged
-		}(),
+		BelowFloor: !scheduler.UsableForNewSession(account.Provider, account.ID),
+		Headroom:   min(score.Headroom, score.ShortHeadroom),
+		Known:      base.ScoreFor(account.Provider, account.ID).Fresh,
 	}
 }
 
@@ -802,14 +723,11 @@ func (s Server) selectionSchedulerFrom(base selectacct.Scheduler, poolModel, mac
 	if !s.MachinePolicy.Active() {
 		machineID = ""
 	}
-	if BudgetRouting() {
-		scheduler = scheduler.WithBudgets(s.budgets(poolModel, time.Now())).RankOnBudget(true)
-	}
 	return scheduler.
+		WithBudgets(s.budgets(poolModel, time.Now())).
 		WithReserves(s.AccountReserves).
 		WithMachine(machineID, s.MachinePolicy).
-		WithClosedAccounts(s.admissionGate().closedAccounts()).
-		WithResetChoices(s.rankedResetChoices())
+		WithClosedAccounts(s.admissionGate().closedAccounts())
 }
 
 // NewSessionScheduler is the scheduler that places a new session of no

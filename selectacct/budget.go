@@ -1,7 +1,6 @@
 package selectacct
 
 import (
-	"cmp"
 	"time"
 
 	"github.com/discordwell/subrouter/account"
@@ -20,16 +19,6 @@ func (s Scheduler) WithBudgets(budgets map[string]*budget.Account) Scheduler {
 	s.budgets = budgets
 	return s
 }
-
-// RankOnBudget returns a scheduler that ranks new sessions on the accounts'
-// budgets, or by the rules that came before them.
-func (s Scheduler) RankOnBudget(on bool) Scheduler {
-	s.onBudget = on
-	return s
-}
-
-// RanksOnBudget reports which of the two s ranks by.
-func (s Scheduler) RanksOnBudget() bool { return s.onBudget }
 
 // QuotaPool is the ModelKey s was narrowed to by ForModel, "" for none.
 func (s Scheduler) QuotaPool() string { return s.quotaPool }
@@ -82,28 +71,4 @@ func (s Score) gate() string {
 		return VerdictBurnProjection
 	}
 	return ""
-}
-
-// budgetVerdict is NewSessionVerdict on a scheduler that ranks on budget. There
-// is no drain and no Fable hold: an account is open, or its sessions are
-// expected to use what it has.
-func (s Score) budgetVerdict(now time.Time) NewSessionVerdict {
-	offer, most := s.offer(now)
-	verdict := NewSessionVerdict{AtCap: offer.Standing == budget.Crowded, Evicted: s.evicted(), LiveSessions: s.LiveSessions,
-		AllowedSessions: most, RefugeeCap: RefugeeCap{Slots: max(0, most-s.LiveSessions), Published: true}}
-	full := ""
-	switch offer.Standing {
-	case budget.Unread:
-		verdict.RefugeeCap.Slots = UnmeasuredRefugeeCap
-	case budget.Crowded:
-		full = VerdictAtCap
-	case budget.Spent:
-		full = VerdictExhausted
-	}
-	if s.queueClosed || s.pinOnly {
-		verdict.RefugeeCap.Slots = 0
-	}
-	verdict.Reason = cmp.Or(s.gate(), full, VerdictEligible)
-	verdict.Eligible = verdict.Reason == VerdictEligible
-	return verdict
 }

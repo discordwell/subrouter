@@ -21,7 +21,7 @@ type Budget struct {
 	// now is the pool's time at the last sweep, and meter measures what the
 	// sessions spend, as the daemon does.
 	now   time.Time
-	meter *selectacct.PaceMeter
+	meter *selectacct.BurnMeter
 	// poolBurn is what a session last spent on the pool.
 	poolBurn float64
 	// agents is how many sessions of each provider run, averaged as the daemon
@@ -44,7 +44,7 @@ func NewBudget() *Budget {
 // spend, and measures anew from there.
 func (b *Budget) Forget() {
 	before := b.meter
-	b.meter = selectacct.NewPaceMeter(func() time.Time { return b.now })
+	b.meter = selectacct.NewBurnMeter(func() time.Time { return b.now })
 	if before != nil {
 		b.meter.RestoreBurned(before.Burned(), b.now)
 	}

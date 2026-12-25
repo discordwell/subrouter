@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/selectacct"
 )
 
 // PATCHES §103: no automatic claim while the meter a reset gives back rolls
@@ -167,68 +166,6 @@ func TestAFableResetIsClaimedWhateverIsLeftOfTheWeek(t *testing.T) {
 		{"its week read 7 minutes ago", stale, AutoResetWouldClaim, AutoResetByValue, claims},
 		{"calibration: its week 50% used", half.facts(true), AutoResetWouldClaim, AutoResetByValue, claims},
 	})
-}
-
-// §95 loads nothing toward a claim the gate would hold: an account whose
-// roll is under a day past the wall it is heading for is not chosen, unless
-// the reset is in its last chance, and not inside the expiry window either.
-func TestTheChoiceLoadsNothingTowardAClaimTheGateWouldHold(t *testing.T) {
-	// At 2.5 over 4 accounts, 30% of a week reaches its limit in 5h2m: a
-	// roll 25 hours out is 19h58m past it, where a claim would add 0.30.
-	nearRoll := func(toRoll, expires time.Duration) []choiceAccount {
-		return append([]choiceAccount{{id: "held", kind: accounts.ResetKindClaudeWeek, week: 0.3, fable: 0.8, toRoll: toRoll, expires: expires,
-			weekBurn: 2.5}}, spares(2.5, 3)...)
-	}
-	got := choose(choiceNow, resetCodexHold{}, nearRoll(25*time.Hour, 17*burnDay)...)
-	wantChosen(t, "the roll 19h58m past its wall", got, selectacct.ResetChoiceWeek)
-	wantWords(t, "the roll 19h58m past its wall", got.why["held"], "it reaches its limit in 5h2m",
-		"a claim of its week reset at its limit would be held: the week rolls in 19h58m, under 24h")
-	wantChosen(t, "calibration: the roll 24h58m past its wall", choose(choiceNow, resetCodexHold{}, nearRoll(30*time.Hour, 17*burnDay)...),
-		selectacct.ResetChoiceWeek, "held")
-	goesBefore := nearRoll(25*time.Hour, 30*time.Hour)
-	wantChosen(t, "the model waits for the roll", choose(choiceNow, resetCodexHold{}, goesBefore...), selectacct.ResetChoiceWeek)
-	goesBefore[0].next = true
-	last := choose(choiceNow, resetCodexHold{}, goesBefore...)
-	wantChosen(t, "its last chance", last, selectacct.ResetChoiceWeek, "held")
-	wantWords(t, "its last chance", last.chosen["held"].Why, "last chance: less is lost when its fresh week is spent before the week rolls")
-
-	// Four holders of one week reset expiring in 250 hours, at 0.5 a week:
-	// they need 1.65 weeks for the 3.3 weeks they have left, so the window is
-	// open. Held reaches its limit in 25 hours, 15 before its roll; the reset
-	// is not in its last chance, with 210 hours after the roll.
-	window := []choiceAccount{{id: "held", kind: accounts.ResetKindClaudeWeek, week: 0.3, fable: 0.5, toRoll: 40 * time.Hour,
-		expires: 250 * time.Hour, weekBurn: 0.5}}
-	for _, id := range []string{"w1", "w2", "w3"} {
-		window = append(window, choiceAccount{id: id, kind: accounts.ResetKindClaudeWeek, week: 1, fable: 0.5, toRoll: 150 * time.Hour,
-			expires: 250 * time.Hour, weekBurn: 0.5})
-	}
-	got = choose(choiceNow, resetCodexHold{}, window...)
-	wantChosen(t, "inside the expiry window", got, selectacct.ResetChoiceWeek, "w1", "w2", "w3")
-	wantWords(t, "inside the expiry window", got.why["held"], "is inside its expiry window", ", but at the pool's whole demand",
-		"would be held: the week rolls in 14h48m, under 24h")
-}
-
-// §95 loads a Fable holder low on its week toward its claim when its Fable
-// meter is lower still (§112, in place of §105's "however little of its week
-// is left"): with 2% of its week and 2% of its Fable meter it is chosen for
-// Fable work, as it is with 60% of its week and 20% of its Fable meter; with
-// 2% of its week and 20% of its Fable meter it is not.
-func TestTheChoiceLoadsAFableHolderLowOnItsWeekOnlyWithLessFableLeft(t *testing.T) {
-	fabled := func(weekLeft, fableLeft float64) []choiceAccount {
-		return []choiceAccount{
-			{id: "fabled", kind: accounts.ResetKindClaudeFable, week: weekLeft, fable: fableLeft, toRoll: 100 * time.Hour, expires: 100 * burnDay,
-				weekBurn: 0.5, fableBurn: 1.5},
-			{id: "other", week: 0.6, fable: 0.5, toRoll: 100 * time.Hour, weekBurn: 0.5, fableBurn: 1.5},
-		}
-	}
-	wantChosen(t, "calibration: a Fable holder with 60% of its week", choose(choiceNow, resetCodexHold{}, fabled(0.6, 0.2)...),
-		selectacct.ResetChoiceFable, "fabled")
-	got := choose(choiceNow, resetCodexHold{}, fabled(0.02, 0.02)...)
-	wantChosen(t, "a Fable holder with 2% of its week and of its Fable meter", got, selectacct.ResetChoiceFable, "fabled")
-	wantWords(t, "a Fable holder with 2% of its week and of its Fable meter", got.chosen["fabled"].Why, "a claim there adds")
-	got = choose(choiceNow, resetCodexHold{}, fabled(0.02, 0.2)...)
-	wantChosen(t, "a Fable holder with 2% of its week and 20% of its Fable meter", got, selectacct.ResetChoiceFable)
-	wantWords(t, "a Fable holder with 2% of its week and 20% of its Fable meter", got.why["fabled"], "its week would run out before its Fable meter")
 }
 
 // A real claim judges the gate again just before it sends: a roll that came

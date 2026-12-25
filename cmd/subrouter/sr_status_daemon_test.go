@@ -700,20 +700,18 @@ func TestBareSRAsksOnlyWhereASwitchWorks(t *testing.T) {
 }
 
 // sr pick takes the account that the daemon gives a new session, and of those
-// the one it drains first, then the one with the most left.
+// the one with the most left.
 func TestTheRecommendedAccountIsTheDaemons(t *testing.T) {
 	row := func(id string, headroom float64, verdict selectacct.NewSessionVerdict) remoteServerUsageStatus {
 		return remoteServerUsageStatus{ID: id, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Windows: codexWindows(20),
 			Normalized: &proxy.NormalizedUsage{Fresh: true, Headroom: headroom, NewSession: &verdict}}
 	}
-	refused := row("refused", 0.95, selectacct.NewSessionVerdict{Reason: selectacct.VerdictBelowReserve})
+	refused := row("refused", 0.95, selectacct.NewSessionVerdict{Reason: selectacct.VerdictHoldout})
 	some := row("some", 0.4, selectacct.NewSessionVerdict{Eligible: true, Reason: "eligible"})
 	more := row("more", 0.7, selectacct.NewSessionVerdict{Eligible: true, Reason: "eligible"})
-	draining := row("draining", 0.1, selectacct.NewSessionVerdict{Eligible: true, Reason: selectacct.VerdictBurndown, Burndown: true})
 	for want, statuses := range map[string][]remoteServerUsageStatus{
-		"more":     {refused, some, more},
-		"draining": {refused, some, more, draining},
-		"":         {refused},
+		"more": {refused, some, more},
+		"":     {refused},
 	} {
 		got := ""
 		if row := recommendedUsableUsageRow(usageRowsFromServerUsageStatuses(statuses)); row != nil {

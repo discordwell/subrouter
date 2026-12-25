@@ -75,7 +75,7 @@ func newVerdictPeer(t *testing.T, provider accounts.Provider, peerAccounts ...ve
 
 func verdictPeerNormalized(provider accounts.Provider, id string, score selectacct.Score, now time.Time) map[string]any {
 	score.AccountID, score.Provider, score.Fresh = id, provider, true
-	verdict := selectacct.NewScheduler([]selectacct.Score{score}).NewSessionVerdict(provider, id, now)
+	verdict := selectacct.NewScheduler([]selectacct.Score{score}).WithBudgets(budgetsOf([]selectacct.Score{score}, now)).NewSessionVerdict(provider, id, now)
 	out := map[string]any{
 		"headroom": score.Headroom, "short_headroom": score.ShortHeadroom, "fresh": true,
 		"new_session": verdict,
@@ -105,6 +105,7 @@ func (p *verdictPeer) usageBody() []byte {
 		rows = append(rows, map[string]any{
 			"id": a.Score.AccountID, "provider": string(p.provider), "auth_mode": "oauth",
 			"auth_checked": true, "auth_valid": true, "normalized": normalized,
+			"windows": windowsOf(a.Score, now), "usage_fetched_at": now,
 		})
 	}
 	body, _ := json.Marshal(rows)
@@ -180,13 +181,13 @@ func servedByOf(body []byte) string {
 // lands there, targeted.
 func TestADeadCredentialIsRankedAcrossEveryPool(t *testing.T) {
 	peer := newVerdictPeer(t, accounts.ProviderClaude,
-		verdictPeerAccount{Score: crossPoolClaudeScore("p", 0.9, 100*time.Hour)})
+		verdictPeerAccount{Score: crossPoolClaudeScore("p", 0.9, 70*time.Hour)})
 	laptop := newCrossPoolLaptop(t, []selectacct.Score{
-		crossPoolClaudeScore("a", 0.9, 150*time.Hour),
-		crossPoolClaudeScore("b", 0.3, 150*time.Hour),
+		crossPoolClaudeScore("a", 0.9, 120*time.Hour),
+		crossPoolClaudeScore("b", 0.3, 160*time.Hour),
 	}, peer.pool())
 	if status, served := laptop.turn(t, "s1"); status != http.StatusOK || served != "a" {
-		t.Fatalf("calibration: turn 1 status %d served by %q; want a (it outranks p after the 2x)", status, served)
+		t.Fatalf("calibration: turn 1 status %d served by %q; want a (its own account counts double, so it goes before p)", status, served)
 	}
 	laptop.server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
 		if account.ID == "a" {
@@ -243,7 +244,8 @@ func codexCrossPoolLaptop(t *testing.T, peer *RemotePool, answer func(account st
 	active := NewActiveSessions()
 	active.startedAt = time.Now().Add(-3 * time.Hour)
 	logs := &syncBuffer{}
-	return Server{
+	scores := []selectacct.Score{codexVerdictScore("c1", 0.9, 30*time.Hour), codexVerdictScore("c2", 0.2, 120*time.Hour)}
+	server := Server{
 		Upstream:      mustURL(t, upstream.URL),
 		CodexUpstream: mustURL(t, upstream.URL),
 		Accounts: []accounts.Account{
@@ -252,17 +254,16 @@ func codexCrossPoolLaptop(t *testing.T, peer *RemotePool, answer func(account st
 		},
 		Sessions:       store,
 		ActiveSessions: active,
-		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-			codexVerdictScore("c1", 0.9, 30*time.Hour),
-			codexVerdictScore("c2", 0.2, 100*time.Hour),
-		})),
+		SchedulerRef:   selectacct.NewSchedulerRef(selectacct.NewScheduler(scores)),
 		RefreshAccountFn: func(_ context.Context, account accounts.Account) (accounts.Account, error) {
 			return account, nil
 		},
 		RemotePool:   peer,
 		MaxBodyBytes: 1 << 20,
 		Logger:       slog.New(slog.NewJSONHandler(logs, nil)),
-	}, store, logs
+	}
+	readAs(t, &server, scores)
+	return server, store, logs
 }
 
 func postCodexResponses(t *testing.T, handler http.Handler, sessionID string) (int, string) {

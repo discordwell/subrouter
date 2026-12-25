@@ -24,7 +24,7 @@ func srStatusCodexRow(shortUsed, longUsed float64) srUsageRow {
 // Agents read the state word. The recorded pools have the others
 // (TestStatusJSONOfTheTableFixtureIsUnchanged).
 func TestSRStatusAccountStateMapping(t *testing.T) {
-	refused := &selectacct.NewSessionVerdict{Reason: selectacct.VerdictBelowReserve}
+	refused := &selectacct.NewSessionVerdict{Reason: selectacct.VerdictHoldout}
 	key := srUsageRow{email: "openrouter:k", provider: accounts.ProviderOpenRouter, authMode: accounts.AuthModeAPIKey, providerHealth: "auth ok"}
 	for _, tc := range []struct {
 		name string

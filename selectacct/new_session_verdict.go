@@ -1,28 +1,30 @@
 package selectacct
 
 import (
+	"cmp"
 	"encoding/json"
 	"strconv"
 	"time"
 
 	"github.com/discordwell/subrouter/account"
+	"github.com/discordwell/subrouter/internal/budget"
 )
+
+// UnmeasuredRefugeeCap is the owner's original four refugees an account
+// (PATCHES §67, D1), kept where no cap is measured or published.
+const UnmeasuredRefugeeCap = 4
 
 // New-session verdicts (PATCHES §31).
 //
-// A daemon that ranks ANOTHER daemon's accounts must not re-derive whether one
-// may take a new session. Eligibility is a burn rate over a window, a holdout,
-// and an endgame concurrency taper counted on the owning daemon's live
-// sessions -- and the live sessions are exactly what a peer cannot see. The
-// 2026-09-27 incident was that re-derivation: the laptop read the box's chip-5
-// as drain-eligible with zero live sessions (usage-status never published the
-// box's count), sent it ~23 sessions, and the box -- which knew chip-5 was at
-// its taper cap -- spread them onto accounts with nothing left in their 5h
-// windows.
+// A daemon that ranks ANOTHER daemon's accounts must not re-derive whether one may
+// take a new session: that depends on the owning daemon's live sessions and
+// holdouts, which are exactly what a peer cannot see. The 2026-09-27 incident was
+// that re-derivation: the laptop read an account of the box as open with no live
+// session, sent it about 23, and the box, which knew it was full, spread them onto
+// accounts with nothing left in their 5h windows.
 //
-// So each daemon publishes its OWN answer, computed by the predicates Pick
-// ranks by, and a peer consumes it verbatim. One implementation, read in two
-// places.
+// So each daemon publishes its OWN answer, computed by the predicates Pick ranks
+// by, and a peer consumes it verbatim. One implementation, read in two places.
 
 // Verdict reasons. One vocabulary for the published verdict
 // (usage-status normalized.new_session.reason) and the targeted-forward
@@ -31,21 +33,15 @@ import (
 // (auth_invalid, unknown_account, machine_policy, not_oauth).
 const (
 	VerdictEligible       = "eligible"
-	VerdictBurndown       = "burndown"
 	VerdictExhausted      = "exhausted"
 	VerdictHoldout        = "holdout"
 	VerdictAtCap          = "at_cap"
 	VerdictShortFloor     = "short_floor"
-	VerdictBelowReserve   = "below_reserve"
 	VerdictBurnProjection = "burn_projection"
 	// VerdictQueueClosed is an account whose admission queue on some model
 	// holds closed_queue waiters (PATCHES §72): no new session and no refugee
 	// until it drains. Its warm sessions stay and queue.
 	VerdictQueueClosed = "queue_closed"
-	// VerdictChosen is an account its holder chose to run to its limit for
-	// its next saved reset (PATCHES §95.2), below its allowance: it takes a
-	// new session below the short floor.
-	VerdictChosen = "chosen"
 	// VerdictPinOnly is an account that takes pinned sessions only (PATCHES
 	// §98, pinned_only): no new session, refugee or failover
 	// from the pool, here or from a peer. A pin by name is still served.
@@ -56,33 +52,19 @@ const (
 // "may a peer place a NEW session here right now?", plus the facts a peer needs
 // to rank it the way this daemon would.
 //
-// Every field but BurndownCause is always serialised: false is an answer. A
-// peer that finds the whole object absent is talking to a daemon too old to
-// publish one and keeps its pre-verdict behaviour for that daemon -- absence
-// is neither "eligible" nor "ineligible".
+// Every field is always serialised: false is an answer. A peer that finds the
+// whole object absent is reading a row that nobody has measured.
 type NewSessionVerdict struct {
-	// Eligible: a peer may target a new session here. It is the router's own
-	// tier-0 predicate (routableForNewSession with endgame drain allowed, the
-	// Pick ordering), less the hard refusal selection applies after Pick
-	// (evicted: a spent window or the owner's holdout, which tier 0 can still
-	// hold when the Fable-reserved WeeklyHeadroom sits above the reserve while
-	// the measured WeeklyRemaining is at it), with one narrowing: an account at
-	// its endgame concurrency cap is NOT eligible for a peer's new session.
-	// Locally a capped account is demoted below every routable one rather than
-	// refused, which differs only when nothing else is routable; a peer cannot
-	// see that, and piling a peer's sessions past the cap is the incident this
-	// exists to stop (owner rule P1).
+	// Eligible: a peer may target a new session here. It is the router's own gate
+	// and the budget model's offer, with one narrowing: an account at its number of
+	// sessions is NOT eligible for a peer's new session. Locally such an account is
+	// ranked last rather than refused, which differs only when nothing else is
+	// routable. A peer cannot see that, and piling a peer's sessions past the
+	// number is the incident this exists to stop (owner rule P1).
 	Eligible bool `json:"eligible"`
 	// Reason names the deciding clause; see the Verdict* constants.
 	Reason string `json:"reason"`
-	// Burndown: inside the burndown window -- the 24h weekly roll, a reset
-	// holder's early burndown (PATCHES §56), or an early burndown on the
-	// account's pace (§110) -- under its taper, above the short floor and the
-	// reserve (endgameDrainEligible). Ranks first.
-	Burndown bool `json:"burndown"`
-	// AtCap: inside the window and carrying its full taper allowance
-	// (endgameAtCap), or chosen for a saved reset and carrying its allowance
-	// (PATCHES §95.2).
+	// AtCap: it has budget, and its running sessions are expected to use it.
 	AtCap bool `json:"at_cap"`
 	// Evicted: a session ALREADY on this account must leave it -- a spent
 	// window or the owner's holdout (Scheduler.Evicted). This is the
@@ -91,34 +73,15 @@ type NewSessionVerdict struct {
 	// floor.
 	Evicted bool `json:"evicted"`
 	// LiveSessions is the account's current concurrency on the publishing
-	// daemon: the count its taper and its session spread run on.
+	// daemon, by which the budget model counts.
 	LiveSessions int `json:"live_sessions"`
-	// AllowedSessions is the endgame taper allowance, or a chosen account's
-	// (PATCHES §95.2); 0 outside the burndown window for an account not
-	// chosen.
+	// AllowedSessions is how many sessions the account takes in all.
 	AllowedSessions int `json:"allowed_sessions"`
-	// BurndownCause says why the account is in the burndown window, "roll",
-	// "reset" or "pace" (Score.BurndownCause), whenever it is -- for logs, srq
-	// and the board; routing reads Burndown and AtCap, so a reader from before
-	// PATCHES §110 routes a "pace" burndown as any other. The one field that
-	// may be absent: absent is "not in the window", which is also all a daemon
-	// from before PATCHES §56 could have meant.
-	BurndownCause string `json:"burndown_cause,omitempty"`
-	// FableHeld: the account is at or under its Fable line (PATCHES §118), so
-	// an Opus or Sonnet turn here spends the week its unspent Fable meter
-	// needs. Not part of Eligible, and not a refusal: a deciding daemon with
-	// §118 on ranks such an account below every eligible one that is not held
-	// for an Opus or Sonnet turn, and still targets it when every eligible
-	// account is held. The same on the top level and on every pool entry; a
-	// reader applies it to Opus and Sonnet turns only. False with the owner's
-	// switch off. Absent, from a daemon before §118, reads false, so its
-	// accounts rank as before; a reader before §118 ignores it, so it ranks
-	// held accounts as before.
+	// FableHeld: an Opus turn here would spend the week that the account's unspent
+	// Fable needs. Nothing sets it since 2026-12-22 (fable_week_hold.go).
 	FableHeld bool `json:"fable_held"`
 	// RefugeeCap is how many warm refugees the account takes (PATCHES §72),
-	// computed by its owner on its own score (Score.refugeeCap). A peer
-	// places refugees on it up to this cap. Absent, from a daemon older than
-	// §72, it reads as unpublished.
+	// computed by its owner. A peer places refugees on it up to this cap.
 	RefugeeCap RefugeeCap `json:"refugee_cap"`
 }
 
@@ -162,74 +125,40 @@ func (c *RefugeeCap) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// NewSessionVerdict evaluates the verdict on this scheduler's working view of
-// the account -- live debits, parked and live session counts and reserves, as
-// attached -- with the SAME predicates Pick ranks by. Callers pass the
-// scheduler selection builds (the proxy's selectionSchedulerFrom), so the
-// verdict is exactly as narrow as routing.
-//
-// On a scheduler that ranks on budget it is the account's offer behind the
-// gates (budgetVerdict, PATCHES §146.3). Otherwise the eligibility DECISION is
-// usableForNewSession / endgameDrainEligible / endgameAtCap / evicted / a
-// closed admission queue / pin-only; the reason for an ineligible, non-evicted,
-// not-capped, open account is a label for which clause of usableForNewSession
-// refused it, read in that function's own order.
+// NewSessionVerdict is the account's offer behind the gates, on this scheduler's
+// working view of it (live debits, live session counts and reserves, as attached),
+// with the SAME predicates Pick ranks by (PATCHES §146.3). A peer's account has its
+// owner's.
 func (s Scheduler) NewSessionVerdict(provider account.Provider, accountID string, now time.Time) NewSessionVerdict {
 	score := s.score(provider, accountID)
-	if _, published := score.peerVerdict(); s.onBudget && !published {
-		return score.budgetVerdict(now)
-	}
-	verdict := NewSessionVerdict{
-		Burndown:      score.endgameDrainEligible(now),
-		AtCap:         score.endgameAtCap(now) || score.loadAtCap(now),
-		Evicted:       score.evicted(),
-		LiveSessions:  score.LiveSessions,
-		BurndownCause: score.BurndownCause(now),
-		FableHeld:     score.fableHeld(now),
-	}
-	if score.inBurndownWindow(now) || score.loading {
-		verdict.AllowedSessions = score.endgameAllowedSessions(now)
-	}
-	verdict.RefugeeCap = RefugeeCap{Slots: score.refugeeCap(now), Published: true}
 	if published, ok := score.peerVerdict(); ok {
-		verdict.RefugeeCap = published.RefugeeCap
+		return published
 	}
-	switch {
-	case score.pinOnly:
-		verdict.Reason = VerdictPinOnly
-	case score.exhausted():
-		verdict.Reason = VerdictExhausted
-	case score.inHoldout():
-		verdict.Reason = VerdictHoldout
-	case score.queueClosed:
-		verdict.Reason = VerdictQueueClosed
-	case verdict.AtCap:
-		verdict.Reason = VerdictAtCap
-	case verdict.Burndown:
-		verdict.Eligible, verdict.Reason = true, VerdictBurndown
-	case score.loadEligible(now):
-		verdict.Eligible, verdict.Reason = true, VerdictChosen
-	case score.usableForNewSession():
-		verdict.Eligible, verdict.Reason = true, VerdictEligible
-	case score.ShortHeadroom < MinShortHeadroomFloor:
-		verdict.Reason = VerdictShortFloor
-	case score.belowWeeklyReserve():
-		verdict.Reason = VerdictBelowReserve
-	default:
-		// usableForNewSession admits WeeklyOnly and timing-less scores outright,
-		// so past the floor and the reserve the only clause left that refuses is
-		// the 5h burn projection.
-		verdict.Reason = VerdictBurnProjection
+	offer, most := score.offer(now)
+	verdict := NewSessionVerdict{AtCap: offer.Standing == budget.Crowded, Evicted: score.evicted(), LiveSessions: score.LiveSessions,
+		AllowedSessions: most, RefugeeCap: RefugeeCap{Slots: max(0, most-score.LiveSessions), Published: true}}
+	full := ""
+	switch offer.Standing {
+	case budget.Unread:
+		verdict.RefugeeCap.Slots = UnmeasuredRefugeeCap
+	case budget.Crowded:
+		full = VerdictAtCap
+	case budget.Spent:
+		full = VerdictExhausted
 	}
+	if score.queueClosed || score.pinOnly {
+		verdict.RefugeeCap.Slots = 0
+	}
+	verdict.Reason = cmp.Or(score.gate(), full, VerdictEligible)
+	verdict.Eligible = verdict.Reason == VerdictEligible
 	return verdict
 }
 
 // Placed is the verdict once placed more new sessions are live on the account
 // than its owner counted: the placements a decider has made there since the
-// owner's body, which the owner's next body will count (PATCHES §117). The
-// owner's own taper decides, on the higher count: an account that reaches its
-// allowance is at its cap, so it is no longer eligible and no longer ranks as
-// draining. Every other clause is the owner's and stays.
+// owner's body, which the owner's next body will count (PATCHES §117). An account
+// that they bring to its number is at its cap, so it is no longer eligible. Every
+// other clause is the owner's and stays.
 func (v NewSessionVerdict) Placed(placed int) NewSessionVerdict {
 	if placed <= 0 {
 		return v
@@ -238,11 +167,8 @@ func (v NewSessionVerdict) Placed(placed int) NewSessionVerdict {
 	if v.AllowedSessions <= 0 || v.LiveSessions < v.AllowedSessions || v.AtCap {
 		return v
 	}
-	v.AtCap, v.Burndown = true, false
-	switch v.Reason {
-	case VerdictPinOnly, VerdictExhausted, VerdictHoldout, VerdictQueueClosed:
-		// Clauses that decide before the cap (NewSessionVerdict's order).
-	default:
+	v.AtCap = true
+	if v.Eligible {
 		v.Eligible, v.Reason = false, VerdictAtCap
 	}
 	return v

@@ -15,56 +15,34 @@ import (
 	"github.com/discordwell/subrouter/selectacct"
 )
 
-// The model beside the rules (PATCHES §146.2): at every placement the daemon
-// ranks the same accounts both ways and logs where each would send the turn,
-// and BudgetPath says what becomes of each account's budget.
+// Where a chat was placed, for the log, and what becomes of each account's budget
+// (BudgetPath, PATCHES §146.2).
 
-const budgetPlacementMessage = "placement by budget and by the rules before it"
+const placementMessage = "chat placed"
 
-// logBudgetComparison ranks the accounts of a placement both ways, the peers
-// with no current reading on budget alone, and logs where each would send the
-// turn. It is called once the placement is made, outside the choice lock, so no
-// other placement waits for it.
-func (s Server) logBudgetComparison(scheduler selectacct.Scheduler, local []accounts.Account, peers, unread []crossPoolCandidate, placement *turnPlacement) {
+// logPlacement says which account a ranking chose for a turn, and why.
+func (s Server) logPlacement(turn *turnPlacement, placement crossPoolPlacement) {
 	if s.Logger == nil {
 		return
 	}
-	now := time.Now()
-	routedBy, session := "rules", ""
-	if scheduler.RanksOnBudget() {
-		routedBy = "budget"
+	session, account := "", placement.Account.ID
+	if turn != nil {
+		session = turn.key
 	}
-	if placement != nil {
-		session = placement.key
+	if placement.Peer != nil {
+		account = crossPoolCandidateLabel(*placement.Peer)
 	}
-	scheduler = scheduler.WithBudgets(s.budgets(scheduler.QuotaPool(), now))
-	first := func(onBudget bool, peers []crossPoolCandidate) (label, why string) {
-		ranking, candidates, byID := mergeAcrossPools(scheduler.RankOnBudget(onBudget), local, peers)
-		picked, err := ranking.Pick(candidates)
-		if err != nil {
-			return "", ""
-		}
-		label = picked.ID
-		if i, isPeer := byID[picked.ID]; isPeer {
-			label = crossPoolCandidateLabel(peers[i])
-		}
-		return label, ranking.Offer(picked, now).Why(now)
-	}
-	byBudget, why := first(true, slices.Concat(peers, unread))
-	byRules, _ := first(false, peers)
-	s.Logger.Info(budgetPlacementMessage, "session", session, "by_budget", byBudget, "by_rules", byRules,
-		"same", byBudget == byRules, "routed_by", routedBy, "why", why)
+	s.Logger.Info(placementMessage, "session", session, "account", account, "why", placement.Why)
 }
 
-// BudgetPath is the route `sr status --why` reads.
 const BudgetPath = "/_subrouter/budget.json"
 
 // BudgetReport is every account of the pool, this daemon's own and its peers',
 // by provider and then in the order the model spends them.
 type BudgetReport struct {
 	GeneratedAt time.Time `json:"generated_at"`
-	// Routing is whether new sessions are placed in this order
-	// (BudgetRouting).
+	// Routing is always true: an sr from before 2026-12-25 asks whether new
+	// sessions are placed in this order.
 	Routing bool `json:"routing"`
 	// Judged: each account says whether it takes new chats. A daemon from before
 	// that leaves it out.
@@ -297,7 +275,7 @@ func (s Server) handleBudget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	report := BudgetReport{GeneratedAt: now.UTC(), Routing: BudgetRouting(), Judged: true, Accounts: []BudgetedEntry{}, UnreadPeers: map[string]string{}}
+	report := BudgetReport{GeneratedAt: now.UTC(), Routing: true, Judged: true, Accounts: []BudgetedEntry{}, UnreadPeers: map[string]string{}}
 	report.Accounts = append(report.Accounts, s.ownBudgets(now)...)
 	peers := s.peers()
 	bodies := make([]AdminSnapshot, len(peers))

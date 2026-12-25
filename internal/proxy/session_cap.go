@@ -154,9 +154,6 @@ func (s *sessionCaps) risen(now time.Time) []capChange {
 
 // noteRefusal counts a throttled answer to who toward its account's found cap.
 func (a *admissionControl) noteRefusal(key admissionKey, who admissionSessionKey, now time.Time) {
-	if !BudgetRouting() {
-		return
-	}
 	running := a.runningOn(key.account)
 	if change, lowered := a.caps.refused(key.account, who.session, running, now); lowered {
 		a.log().Info("session cap lowered", "account", key.account, "sessions", running, "from", change.from, "to", change.to)

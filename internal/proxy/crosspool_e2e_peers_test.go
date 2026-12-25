@@ -46,7 +46,7 @@ func TestE2ETwoPeersTheBestRefusesAndTheRankDecides(t *testing.T) {
 			b := newE2EBox(t, tc.bUsage)
 			laptop := newE2ELaptop(t, e2eFiveDays(), nil)
 			aPool, bPool := e2eTwoPeers(t, laptop, a, b, true)
-			a.calibrate(t, map[string]string{"a-burn": selectacct.VerdictBurndown})
+			a.calibrate(t, map[string]string{"a-burn": selectacct.VerdictEligible})
 			defer a.live(t, "a-burn")()
 
 			got := laptop.turn(t, "s1")

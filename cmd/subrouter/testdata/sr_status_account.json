@@ -28,8 +28,7 @@
    "usable": true,
    "new_session": {
     "eligible": true,
-    "reason": "burndown",
-    "burndown": true,
+    "reason": "eligible",
     "at_cap": false,
     "evicted": false,
     "live_sessions": 1,

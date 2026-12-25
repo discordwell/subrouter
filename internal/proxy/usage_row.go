@@ -72,10 +72,6 @@ type AccountUsageStatus struct {
 	// accounts (PATCHES §93.3): the mode, the owner's condition, a claim in
 	// flight and the last decision.
 	AutoReset *AutoResetStatus `json:"auto_reset,omitempty"`
-	// WouldChoose is the choice this daemon would publish for one of its own
-	// accounts in real mode, published in shadow mode (PATCHES §95.1). Outside
-	// normalized, so nothing ranks on it.
-	WouldChoose *selectacct.ResetChoice `json:"would_choose,omitempty"`
 	// Serving is whether this daemon serves its own Codex record, and
 	// NotServingReason why not (accounts.CodexServingCheck). Absent on every
 	// other row.
@@ -177,40 +173,9 @@ type NormalizedUsage struct {
 	// peer that omits it reads as unknown timing, which admits the account on
 	// the exhaustion floor rather than inventing a threshold.
 	ShortWindowSeconds int64 `json:"short_window_seconds,omitempty"`
-	// WeeklyHeadroom is the spendable weekly fraction for this traffic class:
-	// the measured week less this daemon's live debit and, with the Fable
-	// reservation on (PATCHES §57; off by
-	// default since 2026-10-15), less that reservation for a non-fable pool.
-	// Zero on codex scores, where weekly pacing does not apply.
-	//
-	// 🔴 It is NOT "how much of the week is left", and reading it that way has
-	// produced a wrong answer twice, both with the reservation on: an account
-	// 3% spent published 0.50 here (both meters full, reservation at full
-	// strength), and a 25%-remaining account publishes 0.125. The raw
-	// bottleneck is `headroom`; this is what a non-fable request may actually
-	// draw. With the reservation on the two differ by a reservation that
-	// decays to zero across the last 24h before the roll, so they also
-	// converge over time, which makes the discrepancy look like drift rather
-	// than definition.
+	// WeeklyHeadroom is what is left of the week for this traffic class.
 	WeeklyHeadroom       float64 `json:"weekly_headroom,omitempty"`
 	SecondsToWeeklyReset int64   `json:"seconds_to_weekly_reset,omitempty"`
-	// SecondsToHeldWeekResetExpiry is how long the account's unclaimed saved
-	// reset that clears the general week (cedar_ember) has left, published
-	// while this daemon ranks the account on it (Score.HoldsReset, PATCHES
-	// §56, §64): a peer ranks it at selectacct.ResetHoldPreferenceRatio until
-	// then. A grant that clears only the Fable limit holds nothing and
-	// publishes nothing. Counted from now like the weekly roll, so the two
-	// daemons' clocks need not agree. Absent is no hold -- none held, none
-	// read, the switch off here -- and the peer ranks the account at 1x. Its
-	// early burndown is not derived from this: that arrives in
-	// new_session. Top level only: the hold is the account's, and a peer reads
-	// a pool entry with its account's (inheritPeerAccountFacts).
-	SecondsToHeldWeekResetExpiry *float64 `json:"seconds_to_held_week_reset_expiry,omitempty"`
-	// SecondsToHeldResetExpiry is the same value under the key daemons from
-	// before §64 read, so they keep the 2x for a week reset. A reader takes
-	// it only from a body without the week key (heldWeekResetSeconds): an
-	// owner from before §64 publishes it for a Fable-only grant too.
-	SecondsToHeldResetExpiry *float64 `json:"seconds_to_held_reset_expiry,omitempty"`
 	// Pools answers "can this account serve THIS traffic class" per quota pool
 	// (claudefable, plus claudeopus / claudesonnet only when Anthropic reports
 	// those buckets -- a model with no limit of its own gets no pool, PATCHES
@@ -229,46 +194,25 @@ type NormalizedUsage struct {
 	// Entries never carry their own Pools; the nesting is exactly one deep.
 	Pools map[string]*NormalizedUsage `json:"pools,omitempty"`
 	// FableWeekSpent is the used fraction, 0..1, of the account's own Fable
-	// weekly meter (Score.FableSpent, PATCHES §65): a peer ranks an Opus or
-	// Sonnet turn on it with selectacct's FableSpentFactor. A measurement,
-	// published whatever this daemon ranks on;
-	// the reader's switch decides. Absent is 0 -- untouched, unknown, or a
-	// daemon from before §65 -- and ranks at 1x. Top level only: the meter is
-	// the account's, and a peer reads a pool entry with its account's
-	// (inheritPeerAccountFacts).
+	// weekly meter (Score.FableSpent). Absent is 0: untouched or unknown. Top level
+	// only: the meter is the account's.
 	FableWeekSpent float64 `json:"fable_week_spent,omitempty"`
 	// FableWeekHold is the share of the account's week its unspent Fable meter
-	// still needs (Score.FableWeekHold, PATCHES §118): an Opus or Sonnet turn
-	// has room only above the owner's reserve plus this share. Whether the
-	// account is at or under that line now is new_session.fable_held, the
-	// owner's call. Published for display, with this daemon's switch on.
-	// Absent is no hold: no Fable meter, an unread or spent one, the switch
-	// off, or a daemon from before §118. Top level only: a peer reads a pool
-	// entry with its account's (inheritPeerAccountFacts).
+	// still needs (Score.FableWeekHold). Published for display: nothing ranks on it.
+	// Absent is none: no Fable meter, or an unread or spent one. Top level only.
 	FableWeekHold float64 `json:"fable_week_hold,omitempty"`
 	// WeeklyUnstarted is Score.WeeklyUnstarted: the binding weekly window's
 	// reading gives its whole length as left, so the next new session goes
-	// here first to start its clock (PATCHES §86). A peer ranks the account
-	// on it with its own switch. Published as read, whatever this daemon's
-	// switch and start marks say: the deciding daemon keeps its own marks.
-	// Absent is false -- a running week, no weekly window, or a daemon from
-	// before §86. A pool entry carries its own pool's week.
+	// here first to start its clock. Absent is false. A pool entry carries its own
+	// pool's week.
 	WeeklyUnstarted bool `json:"weekly_unstarted,omitempty"`
 	// SelfStart is this daemon's own turns on the account while its week
 	// still reads unstarted (PATCHES §90.2): when it sent the last one, and
 	// how many it has sent in a row. Absent is none since the week last read
-	// as running, a week that runs, or a daemon from before §90. A peer shows
-	// it on its board and ranks on nothing in it: the deciding daemon keeps
-	// its own start marks (§86.2). Top level only: the turn starts the
-	// account's binding week, not a quota pool's.
+	// as running, or a week that runs. A peer shows it on its board and ranks on
+	// nothing in it. Top level only: the turn starts the account's binding week,
+	// not a quota pool's.
 	SelfStart *SelfStartSent `json:"self_start,omitempty"`
-	// ResetChoice is the holder's choice to run this account to its limit
-	// for its next saved reset (PATCHES §95.1), published by the daemon that
-	// holds the account in real mode only, for every daemon that ranks the
-	// account to honour (§95.2). Absent is not chosen, or a daemon from
-	// before §95. Top level only: the choice is the account's, and its meter
-	// says which pools it covers.
-	ResetChoice *selectacct.ResetChoice `json:"reset_choice,omitempty"`
 	// Fresh distinguishes a score computed from a current usage fetch from one
 	// carried forward as a seed after a failed fetch. A stale reading is still
 	// the scheduler's working belief, but it is not evidence.
@@ -308,20 +252,13 @@ func normalizedFromScore(score selectacct.Score, now time.Time) NormalizedUsage 
 		WeeklyHeadroom:      score.WeeklyHeadroom,
 		Fresh:               score.Fresh,
 		FableWeekSpent:      score.FableSpent,
+		FableWeekHold:       score.FableWeekHold,
 		WeeklyUnstarted:     score.WeeklyUnstarted,
-	}
-	if selectacct.FableWeekHoldOn() {
-		normalized.FableWeekHold = score.FableWeekHold
 	}
 	if !score.WeeklyResetAt.IsZero() {
 		if remaining := score.WeeklyResetAt.Sub(now); remaining > 0 {
 			normalized.SecondsToWeeklyReset = int64(remaining.Seconds())
 		}
-	}
-	if score.HoldsReset(now) {
-		seconds := score.ResetHeldUntil.Sub(now).Seconds()
-		normalized.SecondsToHeldWeekResetExpiry = &seconds
-		normalized.SecondsToHeldResetExpiry = &seconds
 	}
 	return normalized
 }
@@ -354,10 +291,6 @@ func (s Server) withNormalizedUsage(statuses []AccountUsageStatus) []AccountUsag
 			// only. Published as the sub-score's own false, every measured
 			// pool read stale, and a peer dropped the row (PATCHES §52).
 			modelScore.Fresh = score.Fresh
-			// The reset hold is deliberately NOT copied the same way: it is
-			// set on the account score only and published once, at the top
-			// level, where a peer's inheritPeerAccountFacts reads it for every
-			// pool (PATCHES §56).
 			pool := normalizedFromScore(modelScore, now)
 			pool.Pools = nil
 			if normalized.Pools == nil {

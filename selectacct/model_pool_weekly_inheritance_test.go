@@ -11,18 +11,8 @@ import (
 // account-wide `7d` window carried a real one.
 //
 // claudePoolWindows does not build that shape -- it stamps the account's
-// weeklyResetSeconds onto every feature window -- so the existing endgame
-// tests all run against model scores that already have weekly timing, and the
-// case that actually shipped was never exercised. These fixtures reproduce the
+// weeklyResetSeconds onto every feature window. These fixtures reproduce the
 // published shape instead of the convenient one.
-//
-// Why it matters: WeeklyResetAt zero means "no weekly pacing" by construction,
-// so a model pool whose windows all lack a reset time deletes weeklyPace AND
-// inEndgameWindow for EVERY candidate at once. The primary signal does not
-// merely tie, it disappears, and ordering falls through to the 5h window --
-// which cannot see a weekly roll. Measured on the live pool: an account holding
-// 72% of its week and rolling in 13.6h ranked below one holding 47% with 155h
-// to go, and forfeited the difference.
 
 // modelWindowsWithoutWeeklyReset mirrors what the provider actually returns:
 // account-wide 5h/7d windows with real timing, and feature weeklies with
@@ -56,28 +46,8 @@ func modelWindowsWithoutWeeklyReset(weeklyUsedPct, shortUsedPct float64, weeklyR
 	return windows
 }
 
-// The regression, with the live numbers. "rolling" holds more of its week and
-// rolls tonight; "steady" holds less and has six days. Under the model pool the
-// 5h signal favours steady, so only a surviving weekly signal picks rolling.
-func TestModelPoolStillSeesTheWeeklyRoll(t *testing.T) {
-	// acct-p: weekly 71.7% left, rolls in 13.6h, 5h untouched, resets in 2.4h
-	rolling := claudeScore("rolling", modelWindowsWithoutWeeklyReset(28.3, 0, 48973, 8772))
-	// claw-2: weekly 47.5% left, rolls in 154.6h, 5h 27% used, resets in 1.4h
-	steady := claudeScore("steady", modelWindowsWithoutWeeklyReset(52.5, 27, 556560, 5173))
-
-	scheduler := NewScheduler([]Score{steady, rolling}).ForModel("claude-opus")
-
-	if got := pickID(t, scheduler, "steady", "rolling"); got != "rolling" {
-		t.Fatalf("model-pool pick = %q, want \"rolling\": the account rolling in 13.6h with 72%% "+
-			"of its week left must outrank one with 47%% and 155h to go. Getting %q means the "+
-			"weekly signal did not survive model scoping and the 5h window decided alone.", got, got)
-	}
-}
-
-// The mechanism, pinned directly: scoping must not turn a paced account into an
-// unpaced one. Asserting the pick alone would let this pass again for some
-// unrelated ordering reason.
-func TestModelScopingKeepsWeeklyPacing(t *testing.T) {
+// Scoping must not take the week off an account.
+func TestModelScopingKeepsTheWeek(t *testing.T) {
 	score := claudeScore("acct", modelWindowsWithoutWeeklyReset(28.3, 0, 48973, 8772))
 	scheduler := NewScheduler([]Score{score}).ForModel("claude-opus")
 
@@ -86,8 +56,7 @@ func TestModelScopingKeepsWeeklyPacing(t *testing.T) {
 		t.Fatal("scoped score missing entirely")
 	}
 	if scoped.WeeklyResetAt.IsZero() {
-		t.Fatal("model-scoped score has a ZERO WeeklyResetAt: weeklyPace and inEndgameWindow " +
-			"are both dead for this account, and the comparator will fall through to the 5h window")
+		t.Fatal("model-scoped score has a ZERO WeeklyResetAt")
 	}
 	if scoped.WeeklyHeadroom <= 0 {
 		t.Fatalf("model-scoped WeeklyHeadroom = %v, want the account's weekly budget carried through",
@@ -96,7 +65,7 @@ func TestModelScopingKeepsWeeklyPacing(t *testing.T) {
 }
 
 // Remote is an account-level fact. A model sub-score that drops it silently
-// relocates a peer into the local pool and hands it the local preference.
+// relocates a peer into the local pool.
 func TestModelScopingKeepsRemoteFlag(t *testing.T) {
 	score := claudeScore("peer", modelWindowsWithoutWeeklyReset(28.3, 0, 48973, 8772))
 	score.Remote = true
@@ -107,7 +76,6 @@ func TestModelScopingKeepsRemoteFlag(t *testing.T) {
 		t.Fatal("scoped score missing")
 	}
 	if !scoped.Remote {
-		t.Fatal("model scoping cleared Remote: a peer account now ranks as local and collects " +
-			"the LocalPreferenceRatio advantage it must not have")
+		t.Fatal("model scoping cleared Remote: a peer account now ranks as local")
 	}
 }

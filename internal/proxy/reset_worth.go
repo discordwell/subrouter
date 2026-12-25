@@ -32,8 +32,8 @@ const (
 const (
 	// resetNeedHoldAt is where a yes ends (PATCHES §96): once the pool needs
 	// its saved resets, it needs them until the pressure that decides falls
-	// under this, so a pressure that sits at the bar does not turn the
-	// choices on and off with every reading.
+	// under this, so a pressure that sits at the bar does not change the
+	// answer with every reading.
 	resetNeedHoldAt = 0.9
 	// resetNeedUnknownHold is how long a yes holds through readings that have
 	// no figure at all.
@@ -44,8 +44,8 @@ const (
 	// resetWindowMargin multiplies the time the pool needs to spend what the
 	// holders of a reset have left: the window opens that much earlier.
 	resetWindowMargin = 1.5
-	// resetWindowFloor is the shortest expiry window. Ruling 2026-11-22: a
-	// reset burndown starts "about 24 hours before a reset expires".
+	// resetWindowFloor is the shortest expiry window. Ruling 2026-11-22: it
+	// starts "about 24 hours before a reset expires".
 	resetWindowFloor = 24 * time.Hour
 )
 
@@ -326,8 +326,8 @@ func needHeldBy(pressure map[string]Pressure, trend *float64) (string, string, b
 }
 
 // resetNeeds is what this daemon remembers of each meter's need (PATCHES §96):
-// when it last answered yes on a figure. burn.json, §94's decision and §95's
-// choice all read need through it, so the three read one answer. It lives in
+// when it last answered yes on a figure. burn.json and §94's decision read need
+// through it, so both read one answer. It lives in
 // memory alone: a daemon that has just started answers from the figures.
 type resetNeeds struct {
 	mu    sync.Mutex
@@ -520,9 +520,8 @@ type resetHold struct {
 }
 
 // resetHoldOf is §103's gate on an automatic claim of a reset that gives back
-// meter: the one predicate the decision (decideWorth), §95's choice (weigh)
-// and a real claim's last check before it sends (autoResetFacts.holdBeforeSend)
-// go by. toRoll is from the account's limit to the meter's roll, and rollRead
+// meter: the one predicate the decision (decideWorth) and a real claim's last
+// check before it sends (autoResetFacts.holdBeforeSend) go by. toRoll is from the account's limit to the meter's roll, and rollRead
 // false when the roll is not read; last is the reset's last chance. The expiry
 // window passes none of it. It holds, in order:
 //   - a roll not read: no claim, since nothing says the roll is a day away;
@@ -741,7 +740,7 @@ type resetPool struct {
 // from its last usage body. No peer is read here: a peer that reads this
 // daemon's usage-status would read it back, and a decision does not wait on
 // a peer. The background pass reads a peer again when that body is more than
-// resetPeerRefreshAge old (§95.1).
+// resetPeerRefreshAge old.
 func (s Server) resetPoolOf(statuses []AccountUsageStatus, now time.Time) resetPool {
 	var rows []usageBurnAccount
 	var holders []resetHolder

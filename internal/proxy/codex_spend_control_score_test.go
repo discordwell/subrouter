@@ -162,17 +162,14 @@ func TestUsageSweepPublishesASpendCappedSeatAsUnusable(t *testing.T) {
 	}) {
 		t.Errorf("usage-status windows = %+v, want an account-wide spend window at 99%%", row.Windows)
 	}
-	if norm := row.Normalized; norm == nil || !norm.Fresh || norm.Usable || norm.NewSession == nil || norm.NewSession.Eligible {
-		t.Errorf("usage-status says %+v of the seat, want a fresh reading, unusable and not offered to a peer", norm)
+	if norm := row.Normalized; norm == nil || !norm.Fresh || norm.Usable {
+		t.Errorf("usage-status says %+v of the seat, want a fresh reading, unusable", norm)
 	}
 }
 
-// The daemon's scoring of a fetched usage-based seat must not pace its spend
-// cap: the conversion carries the mark (selectacct.LimitWindow.SpendCap) that
-// keeps it out of the weekly binding. Paced, a seat half through its cap 12h
-// before reset_at was in endgame drain -- tier 0, drained first, the verdict
-// peers read said burndown -- and won the pick over a Pro seat with 60% of its
-// prepaid week left: billed usage spent while prepaid budget expired.
+// A usage-based seat's spend cap is no week that is lost at its end: half through
+// its cap 12h before reset_at, it comes after a Pro seat with 60% of its prepaid
+// week left. Billed usage was once spent while prepaid budget expired.
 func TestSpendCappedSeatNeverOutranksASubscriptionWeekAtMonthEnd(t *testing.T) {
 	body := strings.NewReplacer(`"used_percent": 99`, `"used_percent": 50`, `"reset_after_seconds": 2190075`, `"reset_after_seconds": 43200`).Replace(codexSpendControlUsageFixture)
 	client := &http.Client{Transport: spendControlRoundTripper(body)}
@@ -192,13 +189,14 @@ func TestSpendCappedSeatNeverOutranksASubscriptionWeekAtMonthEnd(t *testing.T) {
 		{Name: "primary", UsedPercent: 40, LimitWindowSeconds: 604800, ResetAfterSeconds: 5 * 24 * 60 * 60},
 	})
 	subscription.Fresh = true
-	scheduler := selectacct.NewScheduler([]selectacct.Score{billed, subscription})
+	row := AccountUsageStatus{Windows: details.Windows, UsageFetchedAt: now}
+	row.ID, row.Provider = "billed", accounts.ProviderCodex
+	budgets := budgetsOf([]selectacct.Score{{AccountID: "subscription", Provider: accounts.ProviderCodex, WeeklyRemaining: 0.6, WeeklyResetAt: now.Add(5 * 24 * time.Hour)}}, now)
+	budgets[selectacct.ScoreKey(accounts.ProviderCodex, "billed")] = budgetAccount(row, "", now)
+	scheduler := selectacct.NewScheduler([]selectacct.Score{billed, subscription}).WithBudgets(budgets)
 
-	if billed.InEndgameWindow(now) {
-		t.Fatalf("a spend cap 12h from reset_at is in the endgame window: %+v", billed)
-	}
-	if verdict := scheduler.NewSessionVerdict(accounts.ProviderCodex, "billed", now); verdict.Burndown || !verdict.Eligible {
-		t.Fatalf("published verdict = %+v, want eligible, not burndown", verdict)
+	if verdict := scheduler.NewSessionVerdict(accounts.ProviderCodex, "billed", now); !verdict.Eligible {
+		t.Fatalf("published verdict = %+v, want eligible", verdict)
 	}
 	picked, err := scheduler.Pick([]account.Account{
 		{ID: "billed", Provider: account.ProviderCodex, AuthMode: account.AuthModeOAuth},

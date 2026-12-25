@@ -38,6 +38,17 @@ func (d *autoResetClaude) resetServed() {
 	d.mu.Unlock()
 }
 
+// servedBy sends one turn for session and names the account that served it.
+func (d *autoResetClaude) servedBy(session string) string {
+	d.t.Helper()
+	if answer := d.turn(session, opusModel, ""); answer.status != http.StatusOK {
+		d.t.Fatalf("%s: status %d: %s", session, answer.status, answer.body)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.served[len(d.served)-1]
+}
+
 // freshAndSpare is the test account, nearly unused, which ranks first for a
 // new session, and spare.
 func freshAndSpare() map[string]*autoResetProfile {
@@ -74,7 +85,7 @@ func TestAForcedMoveNeverLandsOnAPinOnlyAccount(t *testing.T) {
 	setAutoResetForTest(t, AutoResetOff, true)
 	walled := func(other bool) *autoResetClaude {
 		profiles := map[string]*autoResetProfile{
-			pinOnlyID: {week: 5, fable: 5},
+			pinOnlyID: {week: 5, fable: 5, roll: 60 * time.Hour},
 			"spent":   {week: 50, fable: 10, turn: claudeWall("7d")},
 		}
 		if other {
@@ -168,28 +179,6 @@ func TestARealModePinnedTurnAtAPinOnlyWallClaimsAndHoldsNothing(t *testing.T) {
 		first, second := ask(), ask()
 		if claims, _ := f.counts(); first != http.StatusTooManyRequests || (second == http.StatusOK) == listed || (claims == 0) != listed {
 			t.Errorf("listed %v: the pinned turns got %d and %d, with %d claims", listed, first, second, claims)
-		}
-	}
-}
-
-// 6. §95 never chooses a listed account: in shadow and real mode the same
-// account is chosen unlisted, and listed publishes nothing.
-func TestAPinOnlyAccountIsNeverChosenForAReset(t *testing.T) {
-	for _, mode := range []AutoResetMode{AutoResetShadow, AutoResetReal} {
-		for _, listed := range []bool{false, true} {
-			d := choiceClaude(t, mode, true, nil, nil)
-			if listed {
-				listPinOnly(d.server, "held")
-			}
-			d.pass()
-			would, inside := published(t, usageRows(t, d.server)["held"])
-			chosen := would != nil || inside != nil
-			if chosen == listed {
-				t.Fatalf("%s, listed %v: would_choose %+v, reset_choice %+v", mode, listed, would, inside)
-			}
-			if listed && len(choiceLines(d.logs)) != 0 {
-				t.Fatalf("%s, listed: choice lines %v, want none", mode, choiceLines(d.logs))
-			}
 		}
 	}
 }

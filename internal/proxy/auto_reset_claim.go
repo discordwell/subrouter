@@ -364,19 +364,6 @@ func (s Server) autoResetLatchNow(key string, readings map[autoResetMeter]autoRe
 	return latch
 }
 
-// autoResetUnsettledClaim says why key's last automatic claim is not settled,
-// read as a decision reads its latch, or "" when it is (PATCHES §96): §95's
-// choice passes over such an account, since no claim can follow on it until a
-// reading shows its meters back.
-func (s Server) autoResetUnsettledClaim(key string, readings map[autoResetMeter]autoResetReading) string {
-	latch := s.autoResetLatchNow(key, readings)
-	if !latch.unsettled() {
-		return ""
-	}
-	return fmt.Sprintf("its %s started at %s is not settled: no reading since shows %s back, and until one does no other claim follows",
-		latch.words(), latch.StartedAt.UTC().Format(time.RFC3339), autoResetMetersWords(latch.Meters))
-}
-
 // settle notes BackAt when readings, measured after the claim started, show
 // every meter in Meters back. It reports a change.
 func (l *autoResetLatch) settle(readings map[autoResetMeter]autoResetReading) bool {

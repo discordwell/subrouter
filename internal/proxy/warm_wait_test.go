@@ -113,6 +113,7 @@ func (rig *warmPeerRig) turnDialsA() int64 {
 func fourRefugeeBoxAccount(id string) boxAccount {
 	account := eligibleBoxAccount(id)
 	account.Score.Headroom, account.Score.WeeklyHeadroom, account.Score.WeeklyRemaining = 0.45, 0.45, 0.45
+	account.Score.WeeklyResetAt = time.Now().Add(8 * time.Hour)
 	return account
 }
 

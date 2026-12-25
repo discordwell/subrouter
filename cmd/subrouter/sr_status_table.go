@@ -384,9 +384,6 @@ func usageRowStatus(row srUsageRow) (state string, cell usageGridCell) {
 	default:
 		state = srStatusStateReady
 	}
-	if verdict != nil && verdict.Reason == selectacct.VerdictBurndown {
-		cell = usageGridCell{Text: "draining" + verdictSessions(verdict), Style: ansiGreen}
-	}
 	if row.first != nil && verdict != nil && verdict.Eligible {
 		cell = usageGridCell{Text: "first" + verdictSessions(verdict), Style: ansiGreen}
 	}
@@ -484,7 +481,6 @@ var verdictReasonWords = map[string]string{
 	selectacct.VerdictHoldout:        "holdout",
 	selectacct.VerdictAtCap:          "at cap",
 	selectacct.VerdictShortFloor:     "5h low",
-	selectacct.VerdictBelowReserve:   "below reserve",
 	selectacct.VerdictBurnProjection: "5h burn high",
 	selectacct.VerdictQueueClosed:    "queue closed",
 	selectacct.VerdictPinOnly:        "pin only",

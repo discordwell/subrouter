@@ -8,9 +8,11 @@ import (
 )
 
 func queueFixture(id string, weekly float64, now time.Time) Score {
-	score := drainFixture(now, weekly, 100*time.Hour, 0.9, time.Hour)
-	score.AccountID = id
-	return score
+	return Score{
+		AccountID: id, Provider: account.ProviderClaude, Fresh: true, Headroom: min(weekly, 0.9), ShortHeadroom: 0.9,
+		ShortWindowSeconds: 5 * 3600, ShortResetAfterSeconds: 3600,
+		WeeklyHeadroom: weekly, WeeklyRemaining: weekly, WeeklyResetAt: now.Add(100 * time.Hour),
+	}
 }
 
 func closedSet(ids ...string) map[string]bool {
@@ -31,7 +33,7 @@ func oauthAccounts(ids ...string) []account.Account {
 
 func TestAClosedQueueRefusesNewSessionsAndEvictsNothing(t *testing.T) {
 	now := time.Now()
-	scheduler := NewScheduler([]Score{queueFixture("a", 0.8, now)}).WithClosedAccounts(closedSet("a"))
+	scheduler := onBudget(queueFixture("a", 0.8, now)).WithClosedAccounts(closedSet("a"))
 	verdict := scheduler.NewSessionVerdict(account.ProviderClaude, "a", now)
 	if verdict.Eligible || verdict.Reason != VerdictQueueClosed || verdict.Evicted || verdict.RefugeeCap != refugeeCapOf(0) {
 		t.Fatalf("closed verdict %+v, want not eligible, reason %q, not evicted, refugee cap 0", verdict, VerdictQueueClosed)
@@ -40,8 +42,8 @@ func TestAClosedQueueRefusesNewSessionsAndEvictsNothing(t *testing.T) {
 		!scheduler.UsableForStickySession(account.ProviderClaude, "a") {
 		t.Fatal("a closed queue reached a continuing-session predicate")
 	}
-	if open := NewScheduler([]Score{queueFixture("a", 0.8, now)}).NewSessionVerdict(account.ProviderClaude, "a", now); !open.Eligible || open.RefugeeCap != refugeeCapOf(8) {
-		t.Fatalf("calibration: the open account's verdict %+v, want eligible with a cap of 8", open)
+	if open := onBudget(queueFixture("a", 0.8, now)).NewSessionVerdict(account.ProviderClaude, "a", now); !open.Eligible || open.RefugeeCap != refugeeCapOf(16) {
+		t.Fatalf("calibration: the open account's verdict %+v, want eligible with a cap of 16", open)
 	}
 }
 
@@ -99,17 +101,5 @@ func TestPickNeverFallsBackToAClosedAccount(t *testing.T) {
 				t.Fatalf("with best closed, Pick chose %q (%v), want %s", picked.ID, err, tc.other.AccountID)
 			}
 		})
-	}
-}
-
-func TestAClosedQueueTakesNoRefugeeWithThePacedAllowanceOff(t *testing.T) {
-	setPacedAllowanceForTest(t, false)
-	now := time.Now()
-	open := NewScheduler([]Score{queueFixture("a", 0.8, now)})
-	if got := open.NewSessionVerdict(account.ProviderClaude, "a", now).RefugeeCap; got != refugeeCapOf(UnmeasuredRefugeeCap) {
-		t.Fatalf("calibration: switched off, the open account's refugee cap is %+v, want %d", got, UnmeasuredRefugeeCap)
-	}
-	if got := open.WithClosedAccounts(closedSet("a")).NewSessionVerdict(account.ProviderClaude, "a", now).RefugeeCap; got != refugeeCapOf(0) {
-		t.Fatalf("switched off, the closed account's refugee cap is %+v, want 0", got)
 	}
 }

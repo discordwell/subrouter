@@ -103,6 +103,7 @@ func (u *targetUpstream) accounts() []string {
 
 type targetBox struct {
 	server   Server
+	accounts []accounts.Account
 	store    *session.Store
 	active   *ActiveSessions
 	upstream *targetUpstream
@@ -138,10 +139,12 @@ func newTargetBox(t *testing.T) *targetBox {
 			Logger:          slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 			MaxBodyBytes:    1 << 20,
 		},
+		accounts: list,
 		store:    store,
 		upstream: upstream,
 		logs:     logs,
 	}
+	readAs(t, &box.server, targetFixtureScores(now))
 	box.active = box.server.ActiveSessions
 	return box
 }
@@ -236,7 +239,7 @@ func TestTargetFixtureVerdicts(t *testing.T) {
 	now := time.Now()
 	for id, want := range map[string]string{
 		"roomy": selectacct.VerdictEligible, "steady": selectacct.VerdictEligible,
-		"chip-5": selectacct.VerdictBurndown, "hot": selectacct.VerdictBurnProjection,
+		"chip-5": selectacct.VerdictEligible, "hot": selectacct.VerdictBurnProjection,
 		"floor": selectacct.VerdictShortFloor, "held": selectacct.VerdictHoldout,
 		"spent": selectacct.VerdictExhausted,
 	} {
@@ -245,7 +248,7 @@ func TestTargetFixtureVerdicts(t *testing.T) {
 		}
 	}
 	// And Pick, untargeted, would NOT choose steady: test 4 targets it.
-	if picked, _ := scheduler.Pick(box.server.Accounts); picked.ID == "steady" {
+	if picked, _ := scheduler.Pick(box.accounts); picked.ID == "steady" {
 		t.Fatal("Pick already chooses steady; targeting it would prove nothing")
 	}
 }
@@ -613,7 +616,7 @@ func TestTargetedRequestIsNeverForwardedToThisDaemonsPeer(t *testing.T) {
 	// the target's doing, not an inert peer.
 	calibrate := newTargetBox(t)
 	calibrate.server.RemotePool = NewRemotePool(peer.URL, "", "")
-	calibrate.server.Accounts = []accounts.Account{calibrate.server.Accounts[6]} // spent only
+	calibrate.server.AccountRef.accounts = calibrate.accounts[6:7] // spent only
 	if response := calibrate.turn(t, "c", "", nil); response.StatusCode != http.StatusOK || peerHits != 1 {
 		t.Fatalf("calibration: status %d, peer hits %d; the peer should take an untargeted turn", response.StatusCode, peerHits)
 	}

@@ -60,8 +60,8 @@ func TestTheFableMeterIsTheLimitsFableRowWhenTheAnswerHasOne(t *testing.T) {
 		if fable.NewSession.Eligible != want.fableEligible {
 			t.Errorf("%s: claudefable verdict %+v, want eligible=%v", id, *fable.NewSession, want.fableEligible)
 		}
-		if math.Abs(row.Normalized.FableWeekSpent-want.spent) > 1e-9 {
-			t.Errorf("%s: fable_week_spent = %v, want %v", id, row.Normalized.FableWeekSpent, want.spent)
+		if spent, _ := rawNormalized(t, box)[id]["fable_week_spent"].(float64); math.Abs(spent-want.spent) > 1e-9 {
+			t.Errorf("%s: fable_week_spent = %v, want %v", id, spent, want.spent)
 		}
 	}
 }

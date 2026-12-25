@@ -204,8 +204,7 @@ type ComplimentaryResetInfo struct {
 	RemainingByKind map[string]int `json:"remaining_by_kind,omitempty"`
 	// WeekHeldUntil is the soonest ends_at, verbatim, among the live grants
 	// that clear the general week ("seven_day", or no clears list at all):
-	// the only kind of grant that refills a spent week, so the only one the
-	// §56 hold ranks and drains an account on. Live means the account is
+	// the only kind of grant that refills a spent week. Live means the account is
 	// eligible and the grant has a reset left, has not expired and is not
 	// paused. "" when no such grant has a readable ends_at.
 	WeekHeldUntil string `json:"week_held_until,omitempty"`

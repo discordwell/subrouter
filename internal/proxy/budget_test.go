@@ -151,7 +151,7 @@ func TestAnUnreadAccountComesBetweenRoomAndNone(t *testing.T) {
 	key := func(id string) string { return selectacct.ScoreKey(accounts.ProviderClaude, id) }
 	scheduler := selectacct.NewScheduler(scores).WithClock(func() time.Time { return budgetNow }).
 		WithBudgets(map[string]*budget.Account{key("a-spent"): week(100), key("b-full"): week(90), key("d-room"): week(50)}).
-		WithLiveSessionCounts(map[string]int{key("b-full"): 2}).RankOnBudget(true)
+		WithLiveSessionCounts(map[string]int{key("b-full"): 2})
 	var pool []accounts.Account
 	for _, score := range scores {
 		pool = append(pool, accounts.Account{ID: score.AccountID, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth})
@@ -189,7 +189,7 @@ func TestASeatBilledByUseComesAfterEveryPlan(t *testing.T) {
 		key := func(id string) string { return selectacct.ScoreKey(accounts.ProviderCodex, id) }
 		scheduler := selectacct.NewScheduler(nil).WithClock(func() time.Time { return budgetNow }).
 			WithBudgets(map[string]*budget.Account{key("a-seat"): budgetAccount(seat, "", budgetNow), key("b-plan"): budgetAccount(plan, "", budgetNow)}).
-			WithLiveSessionCounts(map[string]int{key("b-plan"): 40}).RankOnBudget(true)
+			WithLiveSessionCounts(map[string]int{key("b-plan"): 40})
 		picked, err := scheduler.Pick([]accounts.Account{
 			{ID: "a-seat", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
 			{ID: "b-plan", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
@@ -347,22 +347,19 @@ func TestOnlyADatedResetOfAKnownKindIsBudget(t *testing.T) {
 	}
 }
 
-func TestEveryPlacementIsLoggedByBudgetAndByTheRules(t *testing.T) {
+func TestEveryPlacementIsLoggedWithItsReason(t *testing.T) {
 	now := time.Now()
 	server, _, _, logs := e2eMeasuredServer(t, map[string]string{
 		"a": e2eUsage(now, 5, 3*time.Hour, 5, 60*time.Hour),
 		"b": e2eUsage(now, 5, 3*time.Hour, 70, 40*time.Hour),
 	})
 	e2eMeasure(t, server)
-	served := e2eTurn(t, server.Handler(), "s", nil)
-	lines := e2eLogLines(logs, budgetPlacementMessage)
-	if len(lines) != 1 {
-		t.Fatalf("%d lines for one placement: %v", len(lines), lines)
+	if served := e2eTurn(t, server.Handler(), "s", nil); served.ServedBy != "b" {
+		t.Errorf("a new session went to %s, and b loses its week first", served.ServedBy)
 	}
-	line := lines[0]
-	if line["by_rules"] != served.ServedBy || line["by_budget"] != "b" || line["same"] != false || line["routed_by"] != "rules" ||
-		line["session"] != "claude:s" || line["why"] != "loses 30% of a week in 39h, when its week rolls" {
-		t.Errorf("served by %s, and the line says %v", served.ServedBy, line)
+	lines := e2eLogLines(logs, placementMessage)
+	if len(lines) != 1 || lines[0]["account"] != "b" || lines[0]["session"] != "claude:s" || lines[0]["why"] != "loses 30% of a week in 39h, when its week rolls" {
+		t.Errorf("the lines for one placement say %v", lines)
 	}
 }
 

@@ -130,9 +130,8 @@ You see one section per provider, a legend under each header, and one line per a
 === claude @ local (2 accounts): 2/2 preferred for a new session (the daemon's verdict); Fable 2/2
       (5h = short window, refills within hours; 7d = the WEEK, what actually runs out)
       (fable = the Fable/oauth-apps week, its own meter; new = the verdict this daemon publishes for a peer: yes is preferred;
-       fallback = still takes a new session here when nothing preferred is left; NO = evicted;
-       n/m = sessions in flight / sessions it will take while draining)
-  personal                           5h=   -%  7d=  40%  fable=  10%  rolls    20h  new=yes (burndown 1/3)
+       fallback = still takes a new session here when nothing preferred is left; NO = evicted)
+  personal                           5h=   -%  7d=  40%  fable=  10%  rolls    20h  new=yes
   work                               5h=   -%  7d=  12%  fable=   3%  rolls    96h  new=yes
 
 === codex @ local (1 accounts): 1/1 preferred for a new session (the daemon's verdict)
@@ -142,7 +141,7 @@ You see one section per provider, a legend under each header, and one line per a
   you@example.com                    5h=   -%  7d=   8%  rolls   110h  new=yes
 ```
 
-`7d` is the share of the week used, and `new=` is the daemon's own verdict for a new session. `personal` rolls within a day, so it drains first. If an account is missing a minute after you add it, reload the pool:
+`7d` is the share of the week used, and `new=` is the daemon's own verdict for a new session. `personal` rolls within a day, so new sessions go there first. If an account is missing a minute after you add it, reload the pool:
 
 ```bash
 curl -fsS -X POST http://127.0.0.1:31415/_subrouter/reload-accounts

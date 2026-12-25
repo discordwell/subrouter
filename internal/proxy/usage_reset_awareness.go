@@ -75,7 +75,7 @@ func (s Server) mergeClaudeResponseQuotaScore(account accounts.Account, windows 
 	// publish, and so dropped any mark set before the headers arrived.
 	score.MeasuredAt = orderAt
 	// The merged score replaces the account's whole score; the headers say
-	// nothing about the saved reset, so the §56 hold carries over as every
+	// nothing about the saved reset, so what is known of it carries over as every
 	// other score builder carries it (resetHeldUntil with no reading).
 	if seed, known := s.SchedulerRef.Get().LookupScore(provider, account.ID); known {
 		score.ResetHeldUntil = resetHeldUntil(nil, seed, time.Now())

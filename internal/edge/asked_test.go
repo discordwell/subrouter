@@ -132,19 +132,18 @@ var unseen = []Scenario{
 						s.set(name(a), func(a *Account) { a.Refused = []span{{time.Now(), time.Now().Add(5 * time.Minute)}} })
 					}
 				}
-				got, chosen, known, status := map[string]int{}, 0, 0, ""
+				got, known, status := map[string]int{}, 0, ""
 				s.quietly(func() {
 					for i := range 20 {
 						got[tunnel.chat(fmt.Sprintf("n%d-%d-%d", n, part, i), opus).turn().By]++
-						k, c := one.knowsTheResetOf(s.account(name("holds")))
-						known, chosen = known+k, chosen+c
+						known += one.knowsTheResetOf(s.account(name("holds")))
 						if i == 10 && part == 1 {
 							status = one.says("status")
 						}
 						time.Sleep(15 * time.Second)
 					}
 				})
-				s.say("%s: new chats go to %v. The reset is known in %d of 20 looks and its account chosen in %d", when, got, known, chosen)
+				s.say("%s: new chats go to %v. The reset is known in %d of 20 looks", when, got, known)
 				if part == 1 {
 					s.say("%s", status)
 				}

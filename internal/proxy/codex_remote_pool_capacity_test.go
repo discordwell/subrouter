@@ -97,8 +97,13 @@ func TestCodexCapacityLayerPassesRemotePoolAnswerThrough(t *testing.T) {
 			if status != http.StatusOK || !strings.Contains(body, want) {
 				t.Fatalf("status=%d body=%.120q, want the peer's answer (%s) passed through", status, body, want)
 			}
-			if pool, peer := poolHits.Load(), peerHits.Load(); pool != 1 || peer != 1 {
-				t.Fatalf("local pool hits=%d peer hits=%d, want one each: the peer's answer is not replayed", pool, peer)
+			// An account that sheds the model comes after a peer that nobody has read.
+			wantPool := int32(1)
+			if tc.preMarked {
+				wantPool = 0
+			}
+			if pool, peer := poolHits.Load(), peerHits.Load(); pool != wantPool || peer != 1 {
+				t.Fatalf("local pool hits=%d peer hits=%d, want %d and 1: the peer's answer is not replayed", pool, peer, wantPool)
 			}
 			_, failures, _ := server.SchedulerRef.CapacityMarkFor(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "")
 			wantFailures := 0

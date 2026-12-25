@@ -35,7 +35,7 @@ func clientModelRebuild(model string) string {
 // pool selection and its next two on the held account, and each reaches the
 // box with Opus in its body and the client's Fable in the header.
 func TestAFableTurnTheLaptopRewroteToOpusReachesTheBoxWithTheClientsModel(t *testing.T) {
-	r := newFableRankRig(t, map[string][2]float64{"b-spent": {10, 100}, "b-spent-2": {50, 100}})
+	r := newFableRankRig(t, map[string][3]float64{"b-spent": {10, 100, 50}, "b-spent-2": {50, 100, 60}})
 	for turn := 1; turn <= 3; turn++ {
 		if got := subagentE2ETurn(t, r.front, "client-model", subagentFableTurn, "", nil); got.ServedBy != "b-spent" || got.Peer != "box" {
 			t.Fatalf("Fable turn %d %+v; want b-spent on box", turn, got)

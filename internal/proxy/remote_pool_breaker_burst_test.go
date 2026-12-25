@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -176,21 +174,7 @@ func TestOneBlipOnASpillDoesNotEvictOtherHolds(t *testing.T) {
 	const other = "codex:another-warm-session"
 	pool.delegations.set(other, time.Now(), remotePoolDelegationTTLFor("codex"), "peer-acct", pool.name())
 
-	server := Server{
-		Accounts: []accounts.Account{
-			{ID: "loc", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "loc-token"},
-		},
-		Sessions:       newSessionStore(t),
-		ActiveSessions: NewActiveSessions(),
-		Scheduler: selectacct.NewScheduler([]selectacct.Score{{
-			AccountID: "loc", Provider: accounts.ProviderCodex, Fresh: true,
-			Headroom: 0.35, ShortHeadroom: 0.5, WeeklyHeadroom: 0.35, WeeklyRemaining: 0.35,
-			WeeklyResetAt: time.Now().Add(100 * time.Hour),
-		}}),
-		Upstream:     mustURL(t, upstream.URL),
-		RemotePool:   pool,
-		MaxBodyBytes: 1024,
-	}
+	server := spillingLaptop(t, upstream.URL, pool)
 	front := httptest.NewServer(server.Handler())
 	t.Cleanup(front.Close)
 

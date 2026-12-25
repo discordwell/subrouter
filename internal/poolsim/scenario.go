@@ -117,9 +117,8 @@ type savedPool struct {
 			// Since is when the account got it, when that was within PastWeek.
 			Since time.Time `json:"since"`
 		} `json:"resets"`
-		PublishedOrder int       `json:"published_order"`
-		PastWeek       []float64 `json:"past_week"`
-		PastFable      []float64 `json:"past_fable"`
+		PastWeek  []float64 `json:"past_week"`
+		PastFable []float64 `json:"past_fable"`
 	} `json:"accounts"`
 }
 

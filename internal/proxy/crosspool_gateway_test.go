@@ -137,9 +137,9 @@ func newGatewayRig(t *testing.T) *gatewayRig {
 
 // newShapedGatewayRig is the rig with heldA sessions held on box A's one
 // account, heldB on box B's first, and box B's accounts named.
-// fourRefugeesWeeklyUsed is a week 55% used: 45% left takes floor(45/10) = 4
-// refugees (Score.refugeeCap), the legacy count these rigs were written for.
-const fourRefugeesWeeklyUsed = 55
+// fourRefugees is an account with 22% of its week for eight hours, which takes four
+// sessions.
+func fourRefugees(now time.Time) string { return e2eUsage(now, 10, 3*time.Hour, 78, 8*time.Hour) }
 
 func newShapedGatewayRig(t *testing.T, heldA, heldB int, bAccounts ...string) *gatewayRig {
 	t.Helper()
@@ -149,10 +149,10 @@ func newShapedGatewayRig(t *testing.T, heldA, heldB int, bAccounts ...string) *g
 	a := newE2EBox(t, map[string]string{"a-acct": e2eUsage(now, 10, 3*time.Hour, 30, 100*time.Hour)})
 	bUsage := map[string]string{}
 	for _, account := range bAccounts {
-		bUsage[account] = e2eUsage(now, 10, 3*time.Hour, fourRefugeesWeeklyUsed, 100*time.Hour)
+		bUsage[account] = fourRefugees(now)
 	}
 	b := newE2EBox(t, bUsage)
-	rig.laptop = newE2ELaptop(t, map[string]string{"owner": e2eUsage(now, 10, 3*time.Hour, fourRefugeesWeeklyUsed, 120*time.Hour)}, nil)
+	rig.laptop = newE2ELaptop(t, map[string]string{"owner": fourRefugees(now)}, nil)
 	aPool, bPool := e2eTwoPeers(t, rig.laptop, a, b, false)
 	local := &http.Transport{
 		DialContext:         gw.wrap((&net.Dialer{Timeout: 5 * time.Second}).DialContext, false),

@@ -124,7 +124,7 @@ func (s Server) handleUsageStatus(w http.ResponseWriter, r *http.Request) {
 
 // usageRows are this machine's accounts as its page shows them, and as the needs read them.
 func (s Server) usageRows(rows []AccountUsageStatus) []AccountUsageStatus {
-	return s.withResetChoices(s.withAutoResets(s.withHeldResets(s.withNewSessionVerdicts(s.withNormalizedUsage(s.withCodexCapacityMarks(s.withClaudeCostTiers(s.AccountRef.withResetAdvice(withWeeklyCooked(s.withSessionActivity(s.withSessionCounts(s.withRequestTimeExhaustionWindows(rows))))))))))))
+	return s.withAutoResets(s.withHeldResets(s.withNewSessionVerdicts(s.withNormalizedUsage(s.withCodexCapacityMarks(s.withClaudeCostTiers(s.AccountRef.withResetAdvice(withWeeklyCooked(s.withSessionActivity(s.withSessionCounts(s.withRequestTimeExhaustionWindows(rows)))))))))))
 }
 
 func (s Server) withSessionCounts(statuses []AccountUsageStatus) []AccountUsageStatus {

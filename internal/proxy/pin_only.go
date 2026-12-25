@@ -19,14 +19,14 @@ import (
 // pool's own work never lands there:
 //   - selection's scheduler carries the list (Server.scheduler), so the
 //     account is not routable for a new session, its verdict is pin_only for
-//     every peer, and it takes no refugee and no reset loading;
+//     every peer, and it takes no refugee;
 //   - every path that places or moves work refuses it: a new placement and a
 //     session leaving its account (selectionRefusesAccount), a session already
 //     on it without a pin, a preference, an idle re-rank, a failover
 //     (withoutPinOnly), an admission spill, the recovery probe and the cooked
 //     Codex pool's redeem;
-//   - §93 decides nothing for it at either moment, §95 never chooses it, and
-//     the pool figures §94 to §96 read leave it out (its own burn stays on its
+//   - §93 decides nothing for it at either moment, and
+//     the pool figures §94 and §96 read leave it out (its own burn stays on its
 //     row, and §92's history keeps recording it);
 //   - the daemon sends it nothing of its own: no paid Claude Messages probe and
 //     no §90 start of a Codex week.

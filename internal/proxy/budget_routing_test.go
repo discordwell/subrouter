@@ -18,37 +18,12 @@ import (
 
 // PATCHES §146.3: daemons that place new sessions on budget, end to end.
 
-func rankOnBudget(t *testing.T) {
-	t.Helper()
-	SetBudgetRouting(true)
-	t.Cleanup(func() { SetBudgetRouting(false) })
-}
-
 // twoWeeks are accounts the rules and the model order differently: a has more
 // to spend for each hour it has left, and b loses its week first.
 func twoWeeks(now time.Time) map[string]string {
 	return map[string]string{
 		"a": e2eUsage(now, 5, 3*time.Hour, 5, 60*time.Hour),
 		"b": e2eUsage(now, 5, 3*time.Hour, 70, 40*time.Hour),
-	}
-}
-
-func TestANewSessionGoesWhereBudgetIsLostFirstAndAWarmOneStays(t *testing.T) {
-	server, _, _, logs := e2eMeasuredServer(t, twoWeeks(time.Now()))
-	e2eMeasure(t, server)
-	if got := e2eTurn(t, server.Handler(), "warm", nil); got.ServedBy != "a" {
-		t.Fatalf("calibration: the rules served the first session on %s, want a", got.ServedBy)
-	}
-	rankOnBudget(t)
-	if got := e2eTurn(t, server.Handler(), "warm", nil); got.ServedBy != "a" {
-		t.Errorf("the warm session moved to %s", got.ServedBy)
-	}
-	if got := e2eTurn(t, server.Handler(), "new", nil); got.ServedBy != "b" {
-		t.Errorf("a new session went to %s, and b loses its week first", got.ServedBy)
-	}
-	lines := e2eLogLines(logs, budgetPlacementMessage)
-	if line := lines[len(lines)-1]; line["routed_by"] != "budget" || line["by_budget"] != "b" || line["by_rules"] != "a" {
-		t.Errorf("the last placement is logged as %v", line)
 	}
 }
 
@@ -74,7 +49,6 @@ func TestAChatGoesOnWhereBudgetIsLostFirst(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			rankOnBudget(t)
 			usage := twoWeeks(time.Now())
 			usage["first"] = e2eUsage(time.Now(), 5, 3*time.Hour, 70, 10*time.Hour)
 			server, _, upstream, _ := e2eMeasuredServer(t, usage)
@@ -95,7 +69,6 @@ func TestAChatGoesOnWhereBudgetIsLostFirst(t *testing.T) {
 // hours, which three chats spend, and s2 has room for the others.
 func TestTheChatsOfASpentAccountGoWhereEachHasRoom(t *testing.T) {
 	const chats = 8
-	rankOnBudget(t)
 	usage := burstUsage(time.Now())
 	usage["burn"] = e2eUsage(time.Now(), 5, 3*time.Hour, 70, 5*time.Hour)
 	usage["s1"] = e2eUsage(time.Now(), 5, 3*time.Hour, 80, 10*time.Hour)
@@ -133,7 +106,6 @@ func TestTheChatsOfASpentAccountGoWhereEachHasRoom(t *testing.T) {
 // all box accounts are considered the same." The box's account loses its week
 // ten hours before the laptop's.
 func TestAnAgentOnTheLaptopPrefersTheLaptopsAccount(t *testing.T) {
-	rankOnBudget(t)
 	now := time.Now()
 	box := newE2EBox(t, map[string]string{"theirs": e2eUsage(now, 5, 3*time.Hour, 40, 90*time.Hour)})
 	laptop := newE2ELaptop(t, map[string]string{"ours": e2eUsage(now, 5, 3*time.Hour, 50, 100*time.Hour)}, box.newPool().WithName("box"))
@@ -162,45 +134,30 @@ func TestAnAgentOnTheLaptopPrefersTheLaptopsAccount(t *testing.T) {
 // the laptop's own account.
 func TestWithThePeerUnreadTheLaptopsAccountTakesOnlyWhatItCanPayFor(t *testing.T) {
 	const sessions = 12
-	for _, c := range []struct {
-		name     string
-		onBudget bool
-		ours     int
-	}{
-		{"by the rules", false, sessions},
-		{"on budget", true, 1}, // 20% of a week, for 60 hours
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			if c.onBudget {
-				rankOnBudget(t)
-			}
-			now := time.Now()
-			box := newE2EBox(t, map[string]string{"theirs": e2eUsage(now, 5, 3*time.Hour, 10, 90*time.Hour)})
-			e2eMeasure(t, box.server)
-			box.usageDelay = time.Minute
-			laptop := newE2ELaptop(t, map[string]string{"ours": e2eUsage(now, 5, 3*time.Hour, 80, 60*time.Hour)}, box.newPool().WithName("box"))
-			release := holdUpstream(t, laptop.upstream)
-			releaseBox := holdUpstream(t, box.upstream)
-			turns := startBurst(newProxyTestServer(t, laptop.server.Handler()).URL, "s", sessions)
-			deadline := time.Now().Add(20 * time.Second)
-			for liveOn(laptop.server, "ours")+liveOn(box.server, "theirs") < sessions && time.Now().Before(deadline) {
-				time.Sleep(10 * time.Millisecond)
-			}
-			ours, theirs := liveOn(laptop.server, "ours"), liveOn(box.server, "theirs")
-			release()
-			releaseBox()
-			turns.served(t)
-			if ours != c.ours || theirs != sessions-c.ours {
-				t.Errorf("%d sessions on the laptop's account and %d on the box's, want %d and %d", ours, theirs, c.ours, sessions-c.ours)
-			}
-		})
+	now := time.Now()
+	box := newE2EBox(t, map[string]string{"theirs": e2eUsage(now, 5, 3*time.Hour, 10, 90*time.Hour)})
+	e2eMeasure(t, box.server)
+	box.usageDelay = time.Minute
+	laptop := newE2ELaptop(t, map[string]string{"ours": e2eUsage(now, 5, 3*time.Hour, 80, 60*time.Hour)}, box.newPool().WithName("box"))
+	release := holdUpstream(t, laptop.upstream)
+	releaseBox := holdUpstream(t, box.upstream)
+	turns := startBurst(newProxyTestServer(t, laptop.server.Handler()).URL, "s", sessions)
+	deadline := time.Now().Add(20 * time.Second)
+	for liveOn(laptop.server, "ours")+liveOn(box.server, "theirs") < sessions && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	ours, theirs := liveOn(laptop.server, "ours"), liveOn(box.server, "theirs")
+	release()
+	releaseBox()
+	turns.served(t)
+	if ours != 1 || theirs != sessions-1 { // 20% of a week, for 60 hours
+		t.Errorf("%d sessions on the laptop's account and %d on the box's, want 1 and %d", ours, theirs, sessions-1)
 	}
 }
 
 // The first new session after a restart, before any usage has been read again
 // and with no measured pace, goes where it would have gone before it.
 func TestTheFirstSessionAfterARestartIsPlacedAsBeforeIt(t *testing.T) {
-	rankOnBudget(t)
 	server, _, _, _ := e2eMeasuredServer(t, twoWeeks(time.Now()))
 	e2eMeasure(t, server)
 	if got := e2eTurn(t, server.Handler(), "before", nil); got.ServedBy != "b" {

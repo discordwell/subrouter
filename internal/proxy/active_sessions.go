@@ -190,14 +190,11 @@ func (a *ActiveSessions) ActiveKeys() map[string]bool {
 }
 
 // activeSessionCountsByAccount counts sessions with in-flight work per
-// account — the live-concurrency signal the scheduler's fewest-sessions
-// tie-break and the Claude endgame taper run on. The session store's
-// CountByAccount is NOT usable for this: sticky assignments are never
-// pruned, so its counts grow monotonically (a day-old store already exceeds
-// the endgame session cap on every active account) and the taper would
-// never admit a draining account. Falls back to the all-time counts when no
-// ActiveSessions tracker is wired — over-counting keeps endgame drain off,
-// which is the conservative direction.
+// account, by which the budget model knows how many more an account takes. The
+// session store's CountByAccount is NOT usable for this: sticky assignments are
+// never pruned, so its counts grow monotonically (a day-old store already exceeds
+// what any active account takes). Falls back to the all-time counts when no
+// ActiveSessions tracker is wired.
 func (s Server) activeSessionCountsByAccount() map[string]int {
 	if s.Sessions == nil {
 		return nil

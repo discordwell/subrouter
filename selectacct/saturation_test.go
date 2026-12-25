@@ -14,24 +14,6 @@ type simulatedAccount struct {
 	sessions int
 }
 
-func TestScoreFromLimitWindowsComputesExpiryPressure(t *testing.T) {
-	score := ScoreFromLimitWindows("a", 0, []LimitWindow{
-		{Name: "5h", UsedPercent: 10, LimitWindowSeconds: 5 * 60 * 60, ResetAfterSeconds: 3 * 60 * 60},
-		{Name: "7d", UsedPercent: 20, LimitWindowSeconds: 7 * 24 * 60 * 60, ResetAfterSeconds: 6 * 24 * 60 * 60},
-	})
-
-	if math.Abs(score.Headroom-0.80) > 0.0001 {
-		t.Fatalf("headroom = %.2f, want 0.80", score.Headroom)
-	}
-	if math.Abs(score.ShortHeadroom-0.90) > 0.0001 {
-		t.Fatalf("short headroom = %.2f, want 0.90", score.ShortHeadroom)
-	}
-	wantPressure := 0.80 / float64(3*60*60)
-	if math.Abs(score.ExpiryPressure-wantPressure) > 0.000001 {
-		t.Fatalf("expiry pressure = %.8f, want %.8f", score.ExpiryPressure, wantPressure)
-	}
-}
-
 func TestSchedulerForSparkModelUsesSparkWindows(t *testing.T) {
 	// spark-healthy has a cooked account-wide quota but an open Spark pool;
 	// spark-cooked is the reverse. A Spark request must pick spark-healthy.
@@ -119,38 +101,6 @@ func TestForModelWithoutAnyPoolsFallsBackToBase(t *testing.T) {
 
 	if math.Abs(scheduler.score("", "a").Headroom-0.70) > 0.0001 {
 		t.Fatalf("headroom = %.2f, want 0.70 (base, no matching pool)", scheduler.score("", "a").Headroom)
-	}
-}
-
-func TestExpiryAwareRoutingMatchesSnapshotOrder(t *testing.T) {
-	state := []simulatedAccount{
-		{id: "alpha@example.com", used5h: 73, used7d: 16},
-		{id: "founders@example.com", used5h: 0, used7d: 0},
-		{id: "dave@example.com", used5h: 7, used7d: 1},
-		{id: "erin@example.com", used5h: 0, used7d: 0},
-	}
-	reset5h := map[string]int64{
-		"alpha@example.com":    157 * 60,
-		"founders@example.com": 164 * 60,
-		"dave@example.com":     175 * 60,
-		"erin@example.com":     300 * 60,
-	}
-	scheduler := NewScheduler(scoresForWithReset(state, reset5h))
-	candidates := []account.Account{
-		{ID: "alpha@example.com", AuthMode: account.AuthModeOAuth},
-		{ID: "founders@example.com", AuthMode: account.AuthModeOAuth},
-		{ID: "dave@example.com", AuthMode: account.AuthModeOAuth},
-		{ID: "erin@example.com", AuthMode: account.AuthModeOAuth},
-	}
-
-	// The fork's Pick is deterministic (PATCHES §10); upstream's spread
-	// placement (PickBest vs a sampling Pick) is not taken (§23).
-	got, err := scheduler.Pick(candidates)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != "founders@example.com" {
-		t.Fatalf("got %q, want founders@example.com", got.ID)
 	}
 }
 

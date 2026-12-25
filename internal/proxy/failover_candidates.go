@@ -361,12 +361,6 @@ func (s Server) oauthCandidate(ctx context.Context, provider accounts.Provider, 
 		// can be stale, so trying it (the retry loop is bounded by maxAttempts and
 		// the tried set) is strictly better than refusing an account that may have
 		// quota. A truly exhausted account just returns the upstream's own limit.
-		if !scheduler.RanksOnBudget() && !scheduler.UsableForNewSession(schedulerAccountProvider(account.Provider), account.ID) && s.Logger != nil {
-			s.Logger.Warn("usage-limit retry selecting OAuth account below new-session headroom; trying anyway",
-				"provider", provider,
-				"account", account.ID,
-				"exhausted", scheduler.Exhausted(schedulerAccountProvider(account.Provider), account.ID))
-		}
 		refreshed, err := s.refreshAccount(ctx, account)
 		if err != nil {
 			if ctx.Err() != nil {

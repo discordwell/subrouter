@@ -129,7 +129,7 @@ type AccountRef struct {
 	// the reading pass and the views read one.
 	autoResetMemory atomic.Pointer[autoResets]
 	// resetNeedMemory is §96's memory of each meter's need
-	// (sharedResetNeeds): burn.json, §94's decision and §95's choice read one.
+	// (sharedResetNeeds): burn.json and §94's decision read one.
 	resetNeedMemory atomic.Pointer[resetNeeds]
 	// claimedResetMemory is §102.1's memory of each account's last landed
 	// claim (sharedClaimedResets) until readings replace what it told.

@@ -9,9 +9,8 @@ import (
 
 // What a reader of the operator doc and the agent skill must find since
 // PATCHES §96: that need holds a yes until under 0.9 and how a held answer
-// reads, that a choice keeps its place through a short gap, and that an account
-// whose claim is not settled is not chosen.
-var steadyChoiceNames = []string{"still yes", "under 0.9", "30 minutes", "keeps its place", "is not settled", "live read"}
+// reads, and that no other claim follows on one that is not settled.
+var steadyNeedNames = []string{"still yes", "under 0.9", "30 minutes", "is not settled", "live read"}
 
 func TestDocsSayHowNeedHolds(t *testing.T) {
 	root := repoRoot(t)
@@ -20,7 +19,7 @@ func TestDocsSayHowNeedHolds(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range steadyChoiceNames {
+		for _, name := range steadyNeedNames {
 			if !strings.Contains(string(data), name) {
 				t.Errorf("%s does not name %q, which a reader needs since §96", rel, name)
 			}

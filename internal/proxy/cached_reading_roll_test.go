@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"context"
-	"math"
 	"testing"
 	"time"
 
@@ -56,10 +55,6 @@ func TestACachedReadingKeepsTheRollTimeAndTheMeasuredBurn(t *testing.T) {
 	score := scheduler.ScoreFor(provider, row.ID)
 	if !score.Fresh || !score.MeasuredAt.Equal(read) {
 		t.Fatalf("the score did not come from the cached reading: fresh %v measured %v, want %v", score.Fresh, score.MeasuredAt, read)
-	}
-	want := 0.08 / read.Sub(time.Now().Add(-40*time.Minute)).Hours()
-	if got := scheduler.PaceAllowance(provider, row.ID, time.Now()).Pace.BurnNow; math.Abs(got-want) > 0.01 {
-		t.Errorf("§72's measured burn after the cached reading = %.4f a week per hour, want %.4f", got, want)
 	}
 	if drift := score.WeeklyResetAt.Sub(roll); drift > 2*time.Second || drift < -2*time.Second {
 		t.Errorf("the cached reading rolls the week at %v, %v from the reading's own %v", score.WeeklyResetAt, drift, roll)

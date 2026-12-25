@@ -167,7 +167,7 @@ func classifyFor(t *testing.T, provider accounts.Provider, windows []accounts.Us
 		Windows:       windows,
 		Normalized:    &NormalizedUsage{Fresh: true},
 	}
-	scheduler := schedulerFromStatuses([]AccountUsageStatus{status}, time.Now())
+	scheduler := schedulerFromStatuses([]AccountUsageStatus{status})
 	row := poolRow{Provider: string(provider), ID: "acct"}
 	applyPoolReadings(&row, status, scheduler, true, time.Now())
 	return row.State, row
@@ -201,11 +201,12 @@ func TestClassifyPoolStates(t *testing.T) {
 			want:     poolStateWeek,
 		},
 		{
-			// Inside the 24h roll window: use-it-or-lose-it.
-			name:     "codex near roll is draining",
+			// The last day of a week is a week like any other here. How soon it is
+			// lost is in the budget model's order.
+			name:     "codex near its roll is ok",
 			provider: accounts.ProviderCodex,
 			windows:  []accounts.UsageWindow{weeklyWindow(40, 30000)},
-			want:     poolStateDrain,
+			want:     poolStateOK,
 		},
 		{
 			name:     "claude healthy",
@@ -260,7 +261,7 @@ func TestClaudeWithNoFiveHourReadingDiesOnItsWeek(t *testing.T) {
 				Windows:       []accounts.UsageWindow{claudeWeekly(tc.weekly, 50000), fable(100)},
 				Normalized:    &NormalizedUsage{Fresh: true},
 			}
-			ref := selectacct.NewSchedulerRef(schedulerFromStatuses([]AccountUsageStatus{status}, time.Now()))
+			ref := selectacct.NewSchedulerRef(schedulerFromStatuses([]AccountUsageStatus{status}))
 			if tc.marked {
 				ref.MarkExhaustedUntil(accounts.ProviderClaude, "pixel", "", time.Now().Add(time.Hour))
 			}
@@ -288,7 +289,7 @@ func TestBurnNoteNamesTheReserveWhenThereIsNoFiveHourTiming(t *testing.T) {
 		},
 		Normalized: &NormalizedUsage{Fresh: true},
 	}
-	scheduler := schedulerFromStatuses([]AccountUsageStatus{status}, time.Now()).WithReserves(map[string]float64{"main": 0.05})
+	scheduler := schedulerFromStatuses([]AccountUsageStatus{status}).WithReserves(map[string]float64{"main": 0.05})
 	row := poolRow{Provider: string(accounts.ProviderClaude), ID: "main"}
 	applyPoolReadings(&row, status, scheduler, true, time.Now())
 	if row.State != poolStateBurn || !strings.Contains(row.StateNote, "owner's weekly reserve") {
@@ -351,7 +352,7 @@ func TestUnmeasuredRendersUnknownAndIsNotPinnable(t *testing.T) {
 		Normalized:    &NormalizedUsage{Fresh: false},
 	}
 	seedRow := poolRow{Provider: "codex", ID: "seeded", Pools: []string{poolNameLocal}}
-	applyPoolReadings(&seedRow, seeded, schedulerFromStatuses([]AccountUsageStatus{seeded}, time.Now()), true, time.Now())
+	applyPoolReadings(&seedRow, seeded, schedulerFromStatuses([]AccountUsageStatus{seeded}), true, time.Now())
 	if seedRow.State != poolStateUnknown {
 		t.Fatalf("a non-fresh score rendered %q, want unknown", seedRow.State)
 	}
@@ -379,7 +380,7 @@ func TestPeerWindowsDecodeThroughUntaggedNames(t *testing.T) {
 		t.Fatalf("UsedPercent = %v; the capitalized wire name did not bind", statuses[0].Windows[0].UsedPercent)
 	}
 	row := poolRow{Provider: "codex", ID: "peer-acct", Pools: []string{poolNameBox}}
-	applyPoolReadings(&row, statuses[0], schedulerFromStatuses(statuses, time.Now()), true, time.Now())
+	applyPoolReadings(&row, statuses[0], schedulerFromStatuses(statuses), true, time.Now())
 	if row.Headroom == nil || *row.Headroom != 0.75 {
 		t.Fatalf("headroom = %v, want 0.75 -- a zero here is the silent-failure mode", row.Headroom)
 	}

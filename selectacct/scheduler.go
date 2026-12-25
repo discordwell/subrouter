@@ -47,15 +47,12 @@ type Score struct {
 	// week stands in for one (scoreFromLimitWindows).
 	WeeklyOnly bool
 	// Remote marks an account that lives on a PEER daemon rather than this
-	// one. Remote accounts are ranked by the same comparator as local ones --
-	// that is the whole point of merging the pools -- but local carries a
-	// LocalPreferenceRatio advantage on weekly pace, so the peer has to be
-	// decisively better before traffic crosses the network. Local is the pool
-	// that still works when the tailnet does not.
+	// one. Both are ranked by the same comparator, and an agent on this machine
+	// prefers its own (budget.Offer.SeenHere).
 	Remote bool
 	// PeerVerdict is the owning daemon's own NewSessionVerdict for a Remote
-	// score (PATCHES §31). Routability, burndown and the endgame cap are READ
-	// from it, never re-derived from published numbers: the peer counted live
+	// score (PATCHES §31). Whether it takes a new session is READ from it, never
+	// re-derived from published numbers: the peer counted live
 	// sessions and applied reserves this daemon cannot see (the 2026-09-27
 	// incident). Ignored on a local score.
 	PeerVerdict *NewSessionVerdict
@@ -67,13 +64,12 @@ type Score struct {
 	// when the pool runs dry -- including nothing to diagnose the pool with.
 	// Reserving a sliver of the one account a person can log into directly is
 	// what makes that recoverable.
-	Reserve        float64
-	ExpiryPressure float64
-	Sessions       int
+	Reserve  float64
+	Sessions int
 	// LiveSessions is the account's current concurrency (sessions with
-	// in-flight work), set at pick time from WithLiveSessionCounts. Sessions
-	// above counts sessions PARKED on the account and only spreads new
-	// sessions; the endgame taper must run on live concurrency.
+	// in-flight work), set at pick time from WithLiveSessionCounts, by which the
+	// budget model counts. Sessions above counts sessions PARKED on the account
+	// and only breaks a tie.
 	LiveSessions int
 	ModelScores  map[string]Score
 	// MissingModelSupport describes what an omitted model quota bucket means
@@ -83,54 +79,33 @@ type Score struct {
 	// provider's meaning. Adapters with better evidence set Unsupported or
 	// Unknown explicitly.
 	MissingModelSupport ModelSupport
-	// WeeklyHeadroom is the spendable fraction of the binding weekly budget
-	// for this score's traffic class, after the fable reservation for
-	// non-fable Claude pools when that reservation is on (FableReservation,
-	// PATCHES §57; off by default, and then it is the measured remainder).
-	// Set for any provider publishing a weekly window -- Claude and Codex
-	// both do -- and only the fable reservation is Claude-specific. Zero
-	// leaves the legacy ExpiryPressure/Headroom ordering in charge.
+	// WeeklyHeadroom is what is left of the binding week for this score's
+	// traffic class, less the live debit where score() applies it. Set for any
+	// provider that publishes a week.
 	WeeklyHeadroom float64
-	// WeeklyRemaining is the account's MEASURED weekly budget left: no Fable
-	// routing reservation (which WeeklyHeadroom carries for non-Fable pools
-	// when §57's switch is on) and no live debit (which score() applies to WeeklyHeadroom between
-	// refreshes). The owner's holdout is a hard limit that evicts warm
-	// sessions, so it is judged on what was measured, never on an estimate:
-	// either adjustment evicted sessions from accounts still above it.
-	// Zero means unmeasured and fails open, like belowWeeklyReserve.
+	// WeeklyRemaining is the account's MEASURED weekly budget left, with no live
+	// debit. The owner's holdout is a hard limit that evicts warm sessions, so it
+	// is judged on what was measured, never on an estimate. Zero means unmeasured
+	// and fails open, like belowWeeklyReserve.
 	WeeklyRemaining float64
 	// WeeklyResetAt is the wall-clock instant the binding weekly window rolls
 	// over. An absolute time, not a captured duration: scores are carried
 	// forward as seeds when usage fetches fail, and a frozen countdown would
-	// pin pace ranks and endgame status long after the real window moved.
-	// Reads clamp an elapsed deadline to "no weekly information". Zero means
-	// no weekly pacing: carried legacy seeds, optimistic defaults, and any
-	// provider publishing no weekly window. Codex DOES publish one (its
-	// `primary` window is 604800s) and is paced on it like Claude.
+	// outlive the window it counted. Zero means no weekly reading: carried legacy
+	// seeds, optimistic defaults, and any provider publishing no weekly window.
 	WeeklyResetAt time.Time
 	// WeeklyUnstarted marks a binding weekly window that has not started: its
-	// reading gives the window's whole length as left. A Codex week starts on
-	// its first request, so the next new session goes here first to start its
-	// clock (PATCHES §86). Set only where the windows are read
+	// reading gives the window's whole length as left. The daemon sends such an
+	// account a turn of its own (PATCHES §90). Set only where the windows are read
 	// (scoreFromLimitWindows), never rebuilt from WeeklyResetAt, which is
 	// anchored when the score was built, not when the window was read. A
 	// missing or unread window is not unstarted.
 	WeeklyUnstarted bool
 	// ResetHeldUntil is when the account's unclaimed saved usage-limit reset
-	// (cedar_ember, PATCHES §46) that clears the general week expires. A
-	// grant that clears only the Fable limit sets nothing here: its claim
-	// gives back only the week that Fable usage spent, so nothing left in the
-	// week is lost at the claim (PATCHES §64). While it is in the future the
-	// account ranks at ResetHoldPreferenceRatio and drains early below
-	// ResetBurndownWeeklyRemaining of its week, so it is spent down and the
-	// reset can be claimed for a fresh week before the grant lapses (PATCHES
-	// §56). Absolute like WeeklyResetAt, for the same reason: a seed carried
-	// forward stops qualifying on its own at the expiry. Zero means no hold.
-	// Set by the owning daemon from its cedar_ember reset info
-	// (resetHeldUntil in internal/proxy): a known reading decides, and an
-	// unread or unreadable one keeps the previous score's hold rather than
-	// dropping it, so one "unavailable" answer does not flap the account out
-	// of its burndown. A peer's arrives published.
+	// (cedar_ember, PATCHES §46) that clears the general week expires. It is kept
+	// from one reading to the next (resetHeldUntil in internal/proxy), so that the
+	// expiry is known while the block that names it cannot be read. Zero means no
+	// such reset. Nothing ranks on it: the budget model has the resets themselves.
 	ResetHeldUntil time.Time
 	// Fresh marks a score computed from a successful, current usage fetch, as
 	// opposed to a seed carried forward from the previous scheduler (fetch
@@ -147,35 +122,16 @@ type Score struct {
 	// outside the daemon's usage paths -- and falls back to the order in which
 	// the publish began. A model pool's score inherits its account's.
 	MeasuredAt time.Time
-	// FableSpent is the used fraction, 0..1, of the account's own Fable
-	// weekly meter: the oauth-apps-weekly window, not the general week the
-	// Fable pool also reads, and not the lower of the two. An Opus or Sonnet
-	// turn ranks the account's weekly pace by FableSpentFactor (PATCHES §65),
-	// so non-Fable work lands where the Fable budget is gone and leaves the
-	// accounts that can still serve Fable. Zero is untouched OR unknown -- no
-	// Fable window, the unused placeholder, a peer too old to publish it --
-	// and both rank at 1x. Set on the account score; its model pools inherit
-	// it (inheritAccountFacts). A peer's arrives published.
+	// FableSpent is the used fraction, 0..1, of the account's own Fable weekly
+	// meter: the oauth-apps-weekly window, not the general week the Fable pool
+	// also reads. Zero is untouched OR unknown. Set on the account score; its
+	// model pools inherit it (inheritAccountFacts). Published, and ranked on by
+	// nothing (fable_week_hold.go).
 	FableSpent float64
-	// FableWeekHold is the share of the account's week, 0..0.5, that its
-	// unspent Fable meter still needs (PATCHES §118): (1 - used) x the week a
-	// full meter costs (claudeFableWeekHold). An Opus or Sonnet turn has room
-	// only above the line it draws, at the owner's reserve plus this share of
-	// the measured week (fableHeld). Zero holds nothing: no Fable meter, an
-	// unread or elapsed one, or a spent one. Set on the account score; its
-	// model pools inherit it. A peer's arrives published, for display: its
-	// owner's verdict says whether the account is held.
+	// FableWeekHold is the share of the account's week, 0..0.5, that its unspent
+	// Fable meter still needs (claudeFableWeekHold). Zero is no Fable meter, an
+	// unread or elapsed one, or a spent one. Published, and ranked on by nothing.
 	FableWeekHold float64
-	// Pace is the account's measured weekly burn (PATCHES §72), set by
-	// measuredScore from the pace table SchedulerRef.Get attaches. Zero is
-	// unmeasured, and so is every Remote score: a peer's allowance is read
-	// from its verdict.
-	Pace Pace
-	// ResetChoice is the holder's choice to run this account to its limit
-	// for its next saved reset (PATCHES §95.2): a local account's from the
-	// table WithResetChoices attached, a peer's as its holder published it.
-	// Zero is none.
-	ResetChoice ResetChoice
 	// Budget is what the account holds by its last reading (PATCHES §146): a
 	// local account's from the table WithBudgets attached, a peer's from its
 	// row. Nil is no current reading, which is neither empty nor full.
@@ -184,23 +140,13 @@ type Score struct {
 	// pinOnly marks one of this daemon's own accounts that takes pinned
 	// sessions only (PATCHES §98, WithPinOnlyAccounts).
 	pinOnly bool
-	// loading is set by the scheduler that reads the score: its ResetChoice
-	// is for a meter the request spends (Scheduler.loads).
-	loading bool
-	// fableHoldBinds is set by the scheduler that reads the score: it ranks
-	// an Opus or Sonnet turn with §118's switch on (Scheduler.HoldsForFable),
-	// so the account's Fable line binds (heldForFable).
-	fableHoldBinds bool
-	// onBudget and quotaPool are set by the scheduler that reads the score: it
-	// ranks on Budget (Scheduler.RankOnBudget), for turns on that pool.
-	onBudget  bool
+	// quotaPool is set by the scheduler that reads the score: the pool of the
+	// turns it ranks for.
 	quotaPool string
 
-	// weeklyDebit and shortDebit are what ApplyLiveDebit took off
-	// WeeklyHeadroom and ShortHeadroom (after its 0.01 floor); zero when
-	// undebited. The drain adds them back to read the measured meters
-	// (drainInputs, PATCHES §55). Unexported: no JSON or wire effect.
-	weeklyDebit, shortDebit float64
+	// shortDebit is what ApplyLiveDebit took off ShortHeadroom. The gate adds it
+	// back to read the measured meter (gate). Unexported: no JSON or wire effect.
+	shortDebit float64
 
 	// accountWeeklyResetAt is the ACCOUNT's weekly roll on a model pool's
 	// score (inheritAccountFacts), whose own WeeklyResetAt may be a meter with
@@ -265,9 +211,7 @@ type Scheduler struct {
 	sessionCounts map[string]int
 	// liveSessionCounts is per-account CURRENT concurrency (sessions with
 	// in-flight work), distinct from sessionCounts (sessions parked on the
-	// account, which spreads new sessions). The endgame taper runs on live
-	// concurrency: parked counts grow monotonically and would keep drain
-	// mode permanently off.
+	// account, which only grow).
 	liveSessionCounts map[string]int
 	liveDebits        map[string]int
 	// reserves is the weekly holdout per account, keyed the way the operator
@@ -294,37 +238,15 @@ type Scheduler struct {
 	// capacity.go). Absent means no account is shedding that pool. Every
 	// With* copies the struct, so the table rides along untouched.
 	capacity map[string]int
-	// nonFableClaudeTurn marks a scheduler ForModel scoped to the Opus or
-	// Sonnet pool: a Claude turn that does not spend the Fable meter, the
-	// only kind ranked with FableSpentFactor (PATCHES §65). Haiku is left
-	// out on purpose: Claude Code's first request of a session is often a
-	// Haiku call, and it must not pin a session that will run Fable to an
-	// account whose Fable is spent.
-	nonFableClaudeTurn bool
-	// fablePool marks a scheduler ForModel scoped to the Fable pool, the only
-	// one an account chosen for its Fable meter is loaded on (PATCHES §95.2).
-	fablePool bool
 	// quotaPool is the ModelKey ForModel narrowed the scheduler to.
 	quotaPool string
 	// budgets is what this daemon's own accounts hold, keyed by ScoreKey
-	// (WithBudgets), and onBudget whether new sessions are ranked on it
-	// (RankOnBudget).
-	budgets  map[string]*budget.Account
-	onBudget bool
-	// fableHoldIgnored ranks as if no account were held for Fable: the
-	// ranking FableHoldKeptOff compares against (PATCHES §118).
-	fableHoldIgnored bool
-	// resetChoices is this daemon's choices for its own accounts, keyed by
-	// ScoreKey (WithResetChoices).
-	resetChoices   map[string]ResetChoice
-	paces          map[string]Pace
+	// (WithBudgets).
+	budgets        map[string]*budget.Account
 	closedAccounts map[string]bool
 	// pinOnly is this daemon's own accounts that take pinned sessions only,
 	// keyed by bare account ID (WithPinOnlyAccounts, PATCHES §98).
 	pinOnly map[string]bool
-	// startSent is when each account's start mark expires (PATCHES §86),
-	// keyed by ScoreKey. SchedulerRef.Get attaches it.
-	startSent map[string]time.Time
 	// now is the clock, nil for the wall clock (WithClock).
 	now func() time.Time
 }
@@ -430,99 +352,14 @@ func (s Scheduler) machineAllows(acct account.Account) bool {
 // expires at the roll.
 //
 // What remains is a thin exhaustion floor (MinShortHeadroomFloor) plus the burn
-// rate where the window's timing is known. Ranking is weekly pace. Eligibility
-// answers "can this account survive a session starting now", and nothing else.
+// rate where the window's timing is known. Ranking is the budget model's.
+// Eligibility answers "can this account survive a session starting now", and
+// nothing else.
 
-// LocalPreferenceRatio is how much better a REMOTE account must be, on weekly
-// pace, before it outranks a local one: local's pace is multiplied by this for
-// ranking, so a peer needs to beat it outright to win.
-//
-// A ratio on pace rather than a spill threshold, because pace already is the
-// currency -- remaining weekly budget per second until it expires -- and this
-// makes "prefer local" a term in the ranking instead of a separate gate with
-// its own margins and unknown-rules bolted alongside. It also self-regulates:
-// liveDebits lower local pace as requests are routed, so the draw on the peer
-// rises as local depletes and falls as it recovers, with no threshold to tune.
-const LocalPreferenceRatio = 2.0
-
-// ResetHoldPreferenceRatio is the weekly-pace factor an account holding an
-// unclaimed saved reset ranks with (PATCHES §56). The reset is worth a fresh
-// week only to an account that has spent this one, and it lapses unclaimed at
-// its expiry, so a holder's budget is worth more spent now than a non-holder's
-// at the same pace. The same currency as LocalPreferenceRatio, and it takes
-// precedence over it (the owner, 2026-10-15: "whether they're remote or
-// on-laptop they're 2x the on-laptop"): a holder ranks at twice a LOCAL
-// non-holder wherever it lives -- 4x a peer non-holder -- so a box holder
-// draws laptop sessions away from the laptop's own non-holders. Between two
-// holders the local one still wins a pace tie ("local pool preferred"). A
-// factor, not a tier: a non-holder spending more than twice as fast still
-// wins.
-const ResetHoldPreferenceRatio = 2.0
-
-// ResetBurndownWeeklyRemaining is where a reset holder enters early burndown:
-// strictly below this MEASURED fraction of its week left (WeeklyRemaining), it
-// joins the drain tier days before its roll, because the reset it holds
-// refills that week when claimed. Measured, not WeeklyHeadroom: WeeklyHeadroom
-// carries this daemon's live debit between refreshes, and, with the Fable
-// reservation on (PATCHES §57), the
-// reservation too -- for most of the week about half of what is left (0.195
-// against 0.39 measured on fifteen-beta on 10/15), so 25% of it would
-// fire at about half the week. With §57's default (off) the two differ by the
-// debit alone, and the trigger reads the measured week either way.
-const ResetBurndownWeeklyRemaining = 0.25
-
-// FableSpentPreferenceRatio is the weekly-pace factor an Opus or Sonnet turn
-// ranks an account at when its own Fable meter is fully spent (PATCHES §65),
-// rising linearly from 1x at an untouched or unknown meter. Non-Fable work
-// spends the general week either way; on an account whose Fable is gone that
-// week can serve nothing else, while on one with Fable left it is also what
-// Fable needs. A factor, not a tier: an account with Fable untouched still
-// wins at more than twice the pace.
-const FableSpentPreferenceRatio = 2.0
-
-// FableSpentFactor is the factor an Opus or Sonnet turn multiplies this
-// account's weekly pace by in the ranking (PATCHES §65): 1 with the switch
-// off, else 1 + (FableSpentPreferenceRatio - 1) x FableSpent. Exported so a
-// reporter shows the factor routing ranks on instead of re-deriving it.
-func (s Score) FableSpentFactor() float64 {
-	if !FableSpentPreference() {
-		return 1
-	}
-	return 1 + (FableSpentPreferenceRatio-1)*s.FableSpent
-}
-
-// rankingPace is weekly pace with the local advantage or the reset-hold
-// advantage already applied. A holder is priced against a local non-holder
-// whether it is local or a peer's, so the hold replaces the local factor
-// rather than stacking on it. An Opus or Sonnet turn also multiplies by the
-// Fable-spent factor, which stacks on either. Each is a factor on one score's
-// own pace, so the comparator stays a strict weak ordering.
-func (s Scheduler) rankingPace(score Score, pace float64, now time.Time) float64 {
-	// 2026-11-24 owner: route Opus and other non-Fable sessions onto accounts
-	// that are out of Fable but still have week left, so Fable headroom
-	// elsewhere is kept for Fable sessions (PATCHES §65, §104).
-	// An account chosen for its Fable meter is not ranked up for the Opus or
-	// Sonnet work that would eat the week under its reset (PATCHES §95.2).
-	if s.nonFableClaudeTurn && score.ResetChoice.Meter != ResetChoiceFable {
-		pace *= score.FableSpentFactor()
-	}
-	local := float64(LocalPreferenceRatio)
-	if s.poolsEqual {
-		local = 1
-	}
-	switch {
-	case score.holdsReset(now):
-		return pace * local * ResetHoldPreferenceRatio
-	case !score.Remote:
-		return pace * local
-	}
-	return pace
-}
-
-// WithEqualPools ranks a peer's accounts and this daemon's own alike: no
-// LocalPreferenceRatio, and no tie goes to an account for being local. It is
-// for a turn whose agent runs on another machine, to which every box's
-// accounts are the same (PATCHES §153).
+// WithEqualPools ranks a peer's accounts and this daemon's own alike: its own do
+// not count double, and no tie goes to an account for being local. It is for a
+// turn whose agent runs on another machine, to which every box's accounts are the
+// same (PATCHES §153).
 func (s Scheduler) WithEqualPools() Scheduler {
 	s.poolsEqual = true
 	return s
@@ -604,9 +441,8 @@ func (s Scheduler) WithSessionCounts(counts map[string]int) Scheduler {
 // WithReserves attaches per-account weekly holdouts, keyed as configured: a
 // bare account ID, a ScoreKey, or an account alias (login email or label, see
 // WithAccountAliases). An account listed here stops taking new sessions once
-// its weekly budget falls to the reserve, and is excluded from the endgame
-// drain that would otherwise spend exactly this budget -- except in the last
-// day before its weekly roll, when the reserve is lifted (reserveReleased).
+// its weekly budget falls to the reserve, except in the last day before its
+// weekly roll, when the reserve is lifted (reserveReleased).
 func (s Scheduler) WithReserves(reserves map[string]float64) Scheduler {
 	next := s
 	next.reserves = map[string]float64{}
@@ -724,7 +560,7 @@ func countFor(counts map[string]int, key, accountID string) int {
 }
 
 // WithLiveSessionCounts attaches per-account current-concurrency counts
-// (sessions with in-flight work right now) for the endgame taper. Keys may be
+// (sessions with in-flight work right now), by which the budget model counts. Keys may be
 // ScoreKeys or bare account IDs, like WithSessionCounts.
 func (s Scheduler) WithLiveSessionCounts(counts map[string]int) Scheduler {
 	next := s
@@ -757,8 +593,6 @@ func (s Scheduler) ForModel(model string) Scheduler {
 	// Set before the early return: Opus and Sonnet publish no pool of their
 	// own (absentPoolInheritsAccountScore), so that return is the usual Opus
 	// path.
-	s.nonFableClaudeTurn = claudeFamilyPoolKeys[key] && key != claudeFablePoolKey
-	s.fablePool = key == claudeFablePoolKey
 	s.quotaPool = key
 	if key == "" || !s.hasModelScore(key) {
 		return s
@@ -802,28 +636,19 @@ func absentPoolInheritsAccountScore(provider account.Provider) bool {
 // silently redefines them makes the router answer a different question than
 // the one it was asked.
 //
-// The weekly window is the one that broke in production. Providers publish
-// per-model windows with no reset time (every live Claude account read
-// opus-weekly reset_seconds=0), and WeeklyResetAt zero means "no weekly
-// pacing" by construction -- so scoping deleted weeklyPace AND
-// inEndgameWindow for every candidate simultaneously. With the primary signal
-// dead across the whole field, the comparator fell through to the 5h window,
-// which cannot see a weekly roll at all: an account holding 72% of its week
-// and rolling in 13h ranked BELOW one holding 47% with 155h left, and its
-// budget was forfeited on schedule while the daemon logged forfeit=0.919
-// against it.
+// The weekly window is the one that broke in production: providers publish
+// per-model windows with no reset time, and a sub-score without the account's roll
+// knew nothing of the week.
 //
-// Inheriting the weekly window cannot resurrect a model-exhausted account:
-// Headroom and ShortHeadroom stay model-scoped, and exhausted() reads those.
-// This only restores ORDERING among accounts the model pool already allows.
+// Inheriting it cannot resurrect a model-exhausted account: Headroom and
+// ShortHeadroom stay model-scoped, and exhausted() reads those.
 func inheritAccountFacts(modelScore, accountScore Score) Score {
 	if modelScore.WeeklyResetAt.IsZero() {
 		modelScore.WeeklyResetAt = accountScore.WeeklyResetAt
 		modelScore.WeeklyHeadroom = accountScore.WeeklyHeadroom
 	}
 	// Remote decides local-vs-peer preference; a model sub-score that drops it
-	// silently relocates a peer account into the local pool and hands it the
-	// LocalPreferenceRatio advantage it must not have.
+	// silently relocates a peer account into the local pool.
 	modelScore.Remote = accountScore.Remote
 	// Reserve is the owner's holdout. Losing it inside a model pool is how a
 	// reserve that holds everywhere else quietly stops holding for the one
@@ -836,28 +661,16 @@ func inheritAccountFacts(modelScore, accountScore Score) Score {
 	modelScore.accountWeeklyResetAt = accountScore.WeeklyResetAt
 	// WeeklyOnly describes the provider's published window set, not the model's.
 	modelScore.WeeklyOnly = accountScore.WeeklyOnly
-	// The Fable meter is the account's: the Opus and Sonnet views that rank
-	// on it carry no Fable window of their own. So is the share of the week
-	// it holds back (PATCHES §118).
+	// The Fable meter is the account's, and so is the share of the week that it
+	// needs.
 	modelScore.FableSpent = accountScore.FableSpent
 	modelScore.FableWeekHold = accountScore.FableWeekHold
-	// Provider: the proxy stamps it on the account score only, and §55's
-	// measured drain inputs cover Claude accounts alone (drainReadsMeasured).
-	// Without it the Fable pool's drain cap would still read the per-request
-	// debit.
+	// The proxy stamps the provider on the account score only.
 	modelScore.Provider = accountScore.Provider
-	// The hold is set only for a saved reset that clears the general week,
-	// which every model pool draws on, and the proxy sets it on the account
-	// score only. Without it every model pool would rank a holder at 1x and
-	// never drain it early -- on the Fable pool, which every Fable request
-	// narrows to.
+	// So it does the expiry of the saved reset.
 	modelScore.ResetHeldUntil = accountScore.ResetHeldUntil
 	// A pool is a slice of its account's usage reading, not a reading of its
-	// own, and the proxy marks the account score alone. Without this the
-	// early drain on an account's pace (inPaceBurndown, PATCHES §110), which
-	// acts only on a fresh reading, never showed in the Fable pool of an
-	// account whose usage answer carries a Fable window: every Fable turn
-	// ranked such an account as steady.
+	// own, and the proxy marks the account score alone.
 	modelScore.Fresh = accountScore.Fresh
 	return modelScore
 }
@@ -900,32 +713,11 @@ func (s Scheduler) hasModelScore(key string) bool {
 	return false
 }
 
-// Pick chooses an account for placing work (a new session, a failover
-// retry): the leading candidate of the shared comparator (weekly pace, local
-// preference, live-session spread). Deterministic -- upstream's equal-pressure
-// placement spreading is deliberately not ported; see PATCHES.md section 10.
+// Pick chooses an account for placing work (a new session, a failover retry): the
+// first by the one comparator (compare in explain.go), so Pick and Explain cannot
+// disagree.
 func (s Scheduler) Pick(candidates []account.Account) (account.Account, error) {
-	return s.pick(candidates, true)
-}
-
-// PickSteady picks with endgame drain disabled: no widening below the
-// new-session threshold and no drain-first precedence. For consumers choosing
-// a long-lived interactive default (sr auto-switch rotating the active
-// profile) rather than routing a disposable request — parking a human on an
-// account that is deliberately being run into the ground is the opposite of
-// what rotation is for.
-func (s Scheduler) PickSteady(candidates []account.Account) (account.Account, error) {
-	return s.pick(candidates, false)
-}
-
-func (s Scheduler) pick(candidates []account.Account, allowEndgame bool) (account.Account, error) {
-	// One clock for the whole sort: per-comparison clock reads would let the
-	// endgame boundary move mid-sort and break strict weak ordering.
-	//
-	// The ordering itself lives in compare() in explain.go, so Pick and Explain
-	// cannot disagree -- a reporter with its own copy of this ladder is a second
-	// ranking rule that drifts the first time this one changes.
-	sorted, err := s.rankAt(candidates, allowEndgame, s.clock())
+	sorted, err := s.rankAt(candidates, s.clock())
 	if err != nil {
 		return account.Account{}, err
 	}
@@ -1005,8 +797,8 @@ func (s Scheduler) KnownScore(provider account.Provider, accountID string) (Scor
 	return s.measuredScore(provider, accountID), ok
 }
 
-func selectionTier(acct account.Account, score Score, now time.Time, allowEndgame bool) int {
-	if acct.AuthMode == account.AuthModeOAuth && score.routableForNewSession(now, allowEndgame) {
+func selectionTier(acct account.Account, score Score, now time.Time) int {
+	if acct.AuthMode == account.AuthModeOAuth && score.routableForNewSession(now) {
 		return 0
 	}
 	if acct.AuthMode == account.AuthModeAPIKey {
@@ -1024,77 +816,9 @@ func selectionTier(acct account.Account, score Score, now time.Time, allowEndgam
 	return 4
 }
 
-// ScoreFor returns the stored score for an account, or an optimistic default
-// (treated as fully healthy) when none is known. Callers use it to seed a
-// refresh so accounts whose fresh usage could not be fetched preserve their
-// last known score instead of being clobbered with low-confidence data.
-// WeeklyPace exports the primary Claude ordering signal so cross-pool routing
-// can rank one pool against another on the same basis Pick ranks accounts
-// within a pool. Comparing pools on headroom instead would ignore the whole
-// point of the signal: an account sitting on a large budget with a week to
-// spend it is worth less right now than a smaller budget rolling tonight.
-func (s Score) WeeklyPace(now time.Time) (float64, bool) {
-	return s.weeklyPace(now)
-}
-
-// InEndgameWindow reports whether the account is within a day of its weekly
-// roll, where budget expires whether or not anyone spends it. Exported because
-// a pool's pace is dominated by any endgame account it holds, and a caller
-// comparing pools needs to be able to say so rather than silently reporting a
-// near-roll account as boundless capacity.
-func (s Score) InEndgameWindow(now time.Time) bool {
-	return s.inEndgameWindow(now)
-}
-
-// HoldsReset reports whether the account holds an unclaimed saved reset that
-// the router is ranking it on (PATCHES §56): the hold has not expired and the
-// switch is on. Exported so a reporter marks exactly the accounts that rank at
-// ResetHoldPreferenceRatio instead of re-deriving it from the reset info.
-func (s Score) HoldsReset(now time.Time) bool {
-	return s.holdsReset(now)
-}
-
-// Burndown causes: why an account is in the burndown window, the one the
-// drain tier, its taper and the steady-mode demotion run on.
-const (
-	// BurndownCauseRoll is the 24h weekly-roll window (inEndgameWindow).
-	BurndownCauseRoll = "roll"
-	// BurndownCauseReset is the early burndown of a reset holder below
-	// ResetBurndownWeeklyRemaining of its week (inResetBurndown, PATCHES §56).
-	BurndownCauseReset = "reset"
-	// BurndownCausePace is the early burndown of an account whose own burn
-	// would leave budget unspent at its roll (inPaceBurndown, PATCHES §110).
-	BurndownCausePace = "pace"
-)
-
-// BurndownCause names why the account is in the burndown window, or "" when
-// it is not. The roll wins over the others: that budget expires first whatever
-// the reset or the burn does; the reset wins over the pace. A peer's account
-// carries its owner's cause in its verdict, verbatim; one from a daemon too
-// old to publish a cause reads "". Display and logging only -- routing reads
-// inBurndownWindow and the verdict.
-func (s Score) BurndownCause(now time.Time) string {
-	if verdict, ok := s.peerVerdict(); ok {
-		return verdict.BurndownCause
-	}
-	switch {
-	case s.inEndgameWindow(now):
-		return BurndownCauseRoll
-	case s.inResetBurndown(now):
-		return BurndownCauseReset
-	case s.inPaceBurndown(now):
-		return BurndownCausePace
-	}
-	return ""
-}
-
 // SecondsToWeeklyReset is how long until this account's weekly window rolls,
-// taking whatever is left with it. Exported alongside WeeklyPace because a
-// weekly-only provider cannot be ranked on pace: with no second window to
-// price the weekly budget against, headroom-per-second collapses to
-// 1/time-left and orders accounts by nothing but which window opened first.
-// The deadline itself is the signal there. False means no weekly window, or
-// one whose deadline has already elapsed.
+// taking whatever is left with it. False means no weekly window, or one whose
+// deadline has already elapsed.
 func (s Score) SecondsToWeeklyReset(now time.Time) (float64, bool) {
 	seconds := s.weeklyResetSecondsLeft(now)
 	if seconds <= 0 {
@@ -1124,35 +848,13 @@ func (s Scheduler) WithLiveDebits(debits map[string]int) Scheduler {
 
 // SessionSpreadWeight is how much one session CURRENTLY RUNNING on an account
 // discounts its ranking value: one session costs ~13%, two ~23%, four ~37%.
-//
-// Sized to influence, not to decide. It must be able to move a pick between
-// accounts of comparable pace, and must NOT be able to override a genuine pace
-// difference -- an account whose budget is about to expire should still win
-// over an idle account with a week to spend, however many sessions it carries.
 const SessionSpreadWeight = 0.15
 
-// spreadAdjusted discounts a ranking value by the account's LIVE concurrency.
-//
-// Live, not lifetime. Score.Sessions counts every sticky assignment ever
-// written to the session store, which is never pruned (see the comment on
-// activeSessionCountsByAccount in internal/proxy: "sticky assignments are
-// never pruned, so its counts grow monotonically"). Measured on a
-// week-old store those counts spanned 1..45, which turns this "±13% nudge"
-// into a 6.7x multiplier swing (0.870 vs 0.129) decided by eight-day-old
-// history rather than by anything the account is doing now -- and because
-// nothing prunes, the skew only ever deepens. LiveSessions is bounded by real
-// concurrency, which is the range this weight was sized against.
-//
-// Multiplicative, because pace spans orders of magnitude (~1e-6/s normally,
-// far higher inside an endgame window) and any fixed subtraction would be
-// noise at one end and decisive at the other. A ratio costs the same
-// proportion everywhere.
-//
-// Ranking only. This deliberately does NOT touch Headroom or ShortHeadroom
-// the way liveDebits does: those gate usableForNewSession at the floor, and a
-// debit there would let merely-running sessions mark a healthy account
-// unusable. liveDebits may do that because they model spend that really
-// happened; an open session has spent nothing yet.
+// spreadAdjusted discounts a headroom by the account's LIVE concurrency, where the
+// budget model has left two accounts tied. Live, not lifetime: Score.Sessions
+// counts every sticky assignment ever written to the session store, which is never
+// pruned. Ranking only: Headroom and ShortHeadroom gate usableForNewSession, and an
+// open session has spent nothing yet.
 func (s Score) spreadAdjusted(value float64) float64 {
 	if s.LiveSessions <= 0 {
 		return value
@@ -1193,7 +895,7 @@ func ApplyLiveDebit(score Score, count int) Score {
 		return score
 	}
 	debit := LiveDebitPerRequest * float64(count)
-	before := score
+	short := score.ShortHeadroom
 	if score.Headroom > 0.01 {
 		score.Headroom = math.Max(0.01, score.Headroom-debit)
 	}
@@ -1206,16 +908,11 @@ func ApplyLiveDebit(score Score, count int) Score {
 		score.ShortHeadroom = math.Max(0.01, score.ShortHeadroom-debit)
 	}
 	if score.WeeklyHeadroom > 0.01 {
-		// Keeps weekly pace and belowWeeklyReserve responsive to our own
-		// routing between usage refreshes, same as the headroom debits. The
-		// endgame taper reads it only for an account §55 does not cover
-		// (drainInputs): the debit is a 5h-window unit sized for spreading,
-		// ~200x what a request really costs that window, and on the week it
-		// held a busy draining account at one session.
+		// Keeps belowWeeklyReserve responsive to our own routing between usage
+		// refreshes, same as the headroom debits.
 		score.WeeklyHeadroom = math.Max(0.01, score.WeeklyHeadroom-debit)
 	}
-	score.weeklyDebit += before.WeeklyHeadroom - score.WeeklyHeadroom
-	score.shortDebit += before.ShortHeadroom - score.ShortHeadroom
+	score.shortDebit += short - score.ShortHeadroom
 	return score
 }
 
@@ -1230,16 +927,15 @@ func ApplyLiveDebit(score Score, count int) Score {
 // SchedulerSessionCounts keys them that way so one email that is both a Codex
 // account and a Claude profile does not share a count -- with the bare ID read
 // as a fallback for callers that still key by ID. Reading only one spelling
-// silently zeroes the other's counts: no error, the spread and the endgame
-// taper just stop seeing sessions.
+// silently zeroes the other's counts: no error, the ranking just stops seeing
+// sessions.
 func (s Scheduler) measuredScore(provider account.Provider, accountID string) Score {
 	key := ScoreKey(provider, accountID)
 	score, ok := s.scores[key]
 	if !ok {
 		score = Score{AccountID: accountID, Provider: provider, Headroom: 1, ShortHeadroom: 1}
 	}
-	score.fableHoldBinds = s.HoldsForFable()
-	score.onBudget, score.quotaPool = s.onBudget, s.quotaPool
+	score.quotaPool = s.quotaPool
 	if s.now != nil {
 		score.asOf = s.now()
 	}
@@ -1249,22 +945,15 @@ func (s Scheduler) measuredScore(provider account.Provider, accountID string) Sc
 		// daemon's -- published in its verdict and carried on the score -- and
 		// this daemon's tables are keyed by its own accounts, so decorating it
 		// here would overwrite the peer's live count with a zero and erase the
-		// very concurrency the 2026-09-27 incident could not see. So is its
-		// reset choice.
-		score.loading = s.loads(score.ResetChoice)
+		// very concurrency the 2026-09-27 incident could not see.
 		return score
 	}
-	score.ResetChoice = s.resetChoices[key]
 	score.Budget = s.budgets[key]
-	score.loading = s.loads(score.ResetChoice)
 	if s.sessionCounts != nil {
 		score.Sessions = countFor(s.sessionCounts, key, accountID)
 	}
 	if s.liveSessionCounts != nil {
 		score.LiveSessions = countFor(s.liveSessionCounts, key, accountID)
-	}
-	if s.paces != nil {
-		score.Pace = s.paces[key]
 	}
 	score.queueClosed = s.closedAccounts[key]
 	score.pinOnly = s.pinOnly[accountID]
@@ -1278,92 +967,17 @@ func (s Scheduler) measuredScore(provider account.Provider, accountID string) Sc
 }
 
 // reserveReleased reports whether the owner's holdout is lifted at now
-// (PATCHES §60): the account's week rolls within claudeEndgameWindowSeconds,
-// the day the drain spends whatever an account still holds. The roll refills
-// the week and wipes a holdout kept through it, so for that day the account is
-// unreserved everywhere the reserve is read -- the new-session gate, the
-// drain, its taper and the hard holdout alike. A reading carried past the roll
-// describes a week that is gone, and stays released like inHoldout fails open
-// on it; an unknown roll (zero) keeps the reserve.
+// (PATCHES §60): the account's week rolls within a day. The roll refills the week
+// and wipes a holdout kept through it, so for that day the account is unreserved
+// everywhere the reserve is read. A reading carried past the roll describes a week
+// that is gone, and stays released like inHoldout fails open on it; an unknown
+// roll (zero) keeps the reserve.
 func (s Score) reserveReleased(now time.Time) bool {
-	if !ReleaseReserveFinalDay() {
-		return false
-	}
 	roll := s.WeeklyResetAt
 	if !s.accountWeeklyResetAt.IsZero() {
 		roll = s.accountWeeklyResetAt
 	}
-	return !roll.IsZero() && roll.Sub(now) <= time.Duration(claudeEndgameWindowSeconds)*time.Second
-}
-
-// usableForNewSession gates on the SHORT window only. The 5h window is what
-// decides whether an account can sustain a session starting now; the weekly
-// window decides which account is preferable, and that belongs in ranking
-// (weeklyPace) rather than eligibility.
-//
-// Applying the 40% floor to the long/weekly window meant refusing to start
-// sessions on an account still holding 39% of its week -- stranding roughly
-// the last 40% of every account's weekly budget, spendable only by sessions
-// already stuck to it or by the endgame widening. On this pool it read as
-// "0/6 above floor" while five of the six had a full or near-full 5h window.
-//
-// exhausted() stays as a hard exclusion because selectionTier consults
-// routability BEFORE exhaustion: without it an account whose weekly window is
-// at literal zero would rank top and 429 every request.
-// paceEqualityBand is the relative difference below which two paces count as
-// the same, so a sharper signal decides instead.
-//
-// Exact float comparison here is a bug, not a precision win. Every score
-// stamps WeeklyResetAt from its own time.Now(), so two accounts holding
-// identical weekly budget and rolling at the same time still produce paces
-// differing in the tenth decimal -- and that microsecond of clock noise then
-// outranks headroom. It picked a 90%-consumed account over a 90%-FREE one
-// because their paces were "different". Anything inside this band falls
-// through to headroom, which is the signal that actually distinguishes them.
-const paceEqualityBand = 0.01
-
-// rankBucket quantises a ranking value into log-spaced buckets one
-// paceEqualityBand wide, so two values inside the same band compare equal and
-// a sharper signal decides instead.
-//
-// Bucketing rather than a pairwise tolerance, because a tolerance is NOT
-// transitive and the comparator must be a strict weak ordering. With paces
-// 1.000e-6 / 1.008e-6 / 1.016e-6 each neighbouring pair sits inside a 1% band
-// while the outer pair does not, giving A~B, B~C, C>A -- and sort.SliceStable
-// then returns whichever element the candidate list happened to leave in
-// front. Measured across the six permutations of one three-account list, that
-// bug elected all three accounts. A bucket index is a function of a single
-// value, so equality is an equivalence relation by construction and no
-// permutation can change the winner.
-//
-// Log-spaced for the same reason the band was relative: pace spans orders of
-// magnitude (~1e-6/s normally, far higher inside an endgame window), so a
-// linear bucket width would be meaningless at one end and decisive at the
-// other. Each bucket is a constant RATIO step, costing the same proportion
-// everywhere.
-func rankBucket(value float64) int {
-	if value <= 0 {
-		// Non-positive values carry no rate information and must all compare
-		// equal to each other, below every positive bucket.
-		return math.MinInt32
-	}
-	return int(math.Floor(math.Log(value) / math.Log(1+paceEqualityBand)))
-}
-
-// shortExpiry is the 5h-window counterpart of weeklyPace: remaining short
-// budget per second until that window resets. Prefers ExpiryPressure where it
-// was computed, and derives the same quantity from the short window where it
-// was not -- Claude-family scores deliberately leave ExpiryPressure at zero so
-// it cannot drive their primary ordering, but they still have a 5h window and
-// it still matters once weekly pace has tied.
-func (s Score) shortExpiry() float64 {
-	if s.ExpiryPressure > 0 {
-		return s.ExpiryPressure
-	}
-	if s.ShortResetAfterSeconds <= 0 {
-		return 0
-	}
-	return s.ShortHeadroom / float64(s.ShortResetAfterSeconds)
+	return !roll.IsZero() && roll.Sub(now) <= claudeFinalDay
 }
 
 // UsableForNewSession is the router's own eligibility answer for a single
@@ -1388,9 +1002,7 @@ func (s Score) usableForNewSession() bool {
 
 // shortBurnSustainable is usableForNewSession's rate clause on its own: false
 // when the burn already observed in the 5h window, carried to its reset, would
-// spend more than the window has left. The endgame taper reads it too -- a
-// drain account keeps its final task past this clause, but not a dogpile
-// (endgameAllowedSessions).
+// spend more than the window has left.
 func (s Score) shortBurnSustainable() bool {
 	// Weekly-only accounts are gated by exhaustion alone, checked by the
 	// caller.
@@ -1445,38 +1057,15 @@ func (s Score) shortBurnSustainable() bool {
 	return projected <= s.ShortHeadroom*ShortBurnTolerance
 }
 
-// routableForNewSession widens usableForNewSession for endgame drain: an
-// account inside its burndown window keeps taking new sessions below the
-// usual headroom threshold because its remaining budget is about to be lost
-// anyway (or, for a reset holder, refilled by the claim; or, on its pace,
-// left unspent at the roll). Everything else keeps the conservative gate.
-func (s Score) routableForNewSession(now time.Time, allowEndgame bool) bool {
+// routableForNewSession is whether the account can take one more session: a peer's
+// by its own verdict, one of this daemon's own when it passes the gate and has any
+// budget. A crowded account can still take one. It ranks last.
+func (s Score) routableForNewSession(now time.Time) bool {
 	if verdict, ok := s.peerVerdict(); ok {
 		return verdict.Eligible
 	}
-	if s.queueClosed || s.pinOnly {
-		return false
-	}
-	if s.onBudget && allowEndgame {
-		// A crowded account can still take one: it ranks last, as an account at
-		// its session cap does under the rules below.
-		offer, _ := s.offer(now)
-		return s.gate() == "" && offer.Standing < budget.Spent
-	}
-	return s.usableForNewSession() || (allowEndgame && (s.endgameDrainEligible(now) || s.loadEligible(now)))
-}
-
-// weeklyPace is spendable weekly budget per second until the roll — the
-// primary Claude ordering signal. Reported false when the score carries no
-// weekly information (codex scores, carried legacy seeds) or when the
-// deadline has already passed (a stale carried seed whose real window rolled),
-// which falls the comparator back to the legacy ExpiryPressure ordering.
-func (s Score) weeklyPace(now time.Time) (float64, bool) {
-	seconds := s.weeklyResetSecondsLeft(now)
-	if seconds <= 0 {
-		return 0, false
-	}
-	return s.WeeklyHeadroom / seconds, true
+	offer, _ := s.offer(now)
+	return s.gate() == "" && offer.Standing < budget.Spent
 }
 
 func (s Score) weeklyResetSecondsLeft(now time.Time) float64 {
@@ -1484,46 +1073,6 @@ func (s Score) weeklyResetSecondsLeft(now time.Time) float64 {
 		return 0
 	}
 	return s.WeeklyResetAt.Sub(now).Seconds()
-}
-
-// endgameDrainEligible marks an account that should be aggressively spent:
-// in its burndown window (within a day of its weekly roll, or an early
-// burndown on a saved reset or on its pace: inBurndownWindow), not exhausted
-// (the 5h gate and upstream 429 marks still apply through exhausted()), and
-// below its concurrency allowance. The allowance shrinks with remaining
-// budget so the account glides to exhaustion carrying roughly one final task
-// rather than being dogpiled the moment it enters the window; at the cap,
-// traffic spills to the next-draining account, then to steady-state ones.
-// Sessions must be a live-concurrency count (the proxy joins sticky
-// assignments against its in-flight tracker) — an all-time assignment count
-// grows monotonically and would keep this permanently false. Deliberately not
-// gated on Fresh: staleness is bounded by the per-assignment usage refresh
-// and by the absolute WeeklyResetAt deadline, and a wrong drain pick is
-// corrected by the upstream's own limit response. (The pace burndown's entry
-// does read Fresh: its projection is not bounded by a deadline.)
-// A reserved account at its holdout is excluded here. Inside the 24h roll
-// window the holdout is already lifted (reserveReleased, PATCHES §60), so the
-// clause binds in an early burndown, which can start days before the roll:
-// there the holdout would otherwise be drained with a week still to run.
-func (s Score) endgameDrainEligible(now time.Time) bool {
-	if verdict, ok := s.peerVerdict(); ok {
-		return verdict.Burndown
-	}
-	return s.inBurndownWindow(now) &&
-		// The floor is absolute, and this is the case it was written for.
-		// MinShortHeadroomFloor says in as many words that however close the
-		// reset is, an account with almost nothing left must not take a new
-		// session -- but routableForNewSession ORs this predicate with
-		// usableForNewSession, so drain eligibility used to route around the
-		// very floor that names it. A Codex account holding 1% of its week
-		// was promoted to selection tier 0 and then ranked above every
-		// healthy account: chosen because it was nearly empty. For an account
-		// §55 covers, the floor reads the measured 5h meter (drainInputs). A
-		// Claude account with no 5h reading has no 5h meter here (ShortHeadroom
-		// 1), so it drains to its weekly wall, where exhausted() stops it.
-		s.drainInputs().ShortHeadroom >= MinShortHeadroomFloor &&
-		s.LiveSessions < s.endgameAllowedSessions(now) &&
-		!s.belowWeeklyReserve()
 }
 
 // belowWeeklyReserve reports whether spending this account would eat into the
@@ -1542,172 +1091,13 @@ func (s Score) belowWeeklyReserve() bool {
 	return s.WeeklyHeadroom <= s.Reserve
 }
 
-// endgameAtCap is the demoted counterpart: still draining, but already
-// carrying its session allowance, so it must not win on pace (a near-roll
-// reset makes pace enormous) and instead ranks below every other routable
-// account until a slot frees or it exhausts.
-func (s Score) endgameAtCap(now time.Time) bool {
-	if verdict, ok := s.peerVerdict(); ok {
-		return verdict.AtCap
-	}
-	return s.inBurndownWindow(now) && s.LiveSessions >= s.endgameAllowedSessions(now)
-}
-
-// endgameUrgency is how fast an account's weekly roll is arriving: the
-// reciprocal of the seconds left in the window. It is the drain-mode
-// counterpart of weeklyPace and deliberately carries NO headroom term --
-// between two accounts that are both about to forfeit whatever they still
-// hold, the one whose deadline lands first is the one whose budget cannot
-// wait, however much more the other is sitting on. Headroom still decides
-// below, once urgency has tied.
-func (s Score) endgameUrgency(now time.Time) float64 {
-	seconds := s.weeklyResetSecondsLeft(now)
-	if seconds <= 0 {
-		return 0
-	}
-	return 1 / seconds
-}
-
 // peerVerdict is the published verdict a Remote score carries, when it carries
-// one. A Remote score without one comes from a peer too old to publish it and
-// keeps the re-derived predicates -- absence is neither eligible nor
-// ineligible (PATCHES §31) -- and a local score never consults it.
+// one: a peer that nobody has read yet has none. A local score never consults it.
 func (s Score) peerVerdict() (NewSessionVerdict, bool) {
 	if !s.Remote || s.PeerVerdict == nil {
 		return NewSessionVerdict{}, false
 	}
 	return *s.PeerVerdict, true
-}
-
-func (s Score) inEndgameWindow(now time.Time) bool {
-	seconds := s.weeklyResetSecondsLeft(now)
-	return seconds > 0 &&
-		seconds <= float64(claudeEndgameWindowSeconds) &&
-		!s.exhausted()
-}
-
-// holdsReset reports whether the account holds an unclaimed saved reset at
-// now (PATCHES §56): the switch is on and the hold has not expired. The
-// expiry is re-checked here, at decision time, because a seed carries the
-// hold forward from a read that may be days old.
-func (s Score) holdsReset(now time.Time) bool {
-	return ResetHoldPriority() && !s.ResetHeldUntil.IsZero() && now.Before(s.ResetHeldUntil)
-}
-
-// inResetBurndown is a reset holder's early burndown (PATCHES §56): under
-// ResetBurndownWeeklyRemaining of its MEASURED week left, on a current weekly
-// reading, not exhausted. Claiming the reset refills the week whatever is left
-// in it, so that last quarter is spent before the claim rather than wiped by
-// it, and the grant lapses at its expiry. It drains now, under the same taper,
-// floor and reserve as the 24h window.
-//
-// Local only: WeeklyRemaining is not published, and a peer's early burndown is
-// its owner's call, read from its verdict like any other burndown. Zero
-// WeeklyRemaining is unmeasured, never "spent", and stays out. An account
-// chosen for a reset is loaded in its holder's order instead (PATCHES §95.2),
-// which the drain's soonest-roll-first order would turn round.
-func (s Score) inResetBurndown(now time.Time) bool {
-	return !s.Remote && !s.loading && s.holdsReset(now) &&
-		s.WeeklyRemaining > 0 && s.WeeklyRemaining < ResetBurndownWeeklyRemaining &&
-		s.weeklyResetSecondsLeft(now) > 0 &&
-		!s.exhausted()
-}
-
-// inPaceBurndown is the early burndown of an account projected to waste budget
-// (PATCHES §110): its own burn, measured, spends less than its week holds by
-// its roll, which lies past the 24h roll window and within EarlyDrainHours.
-// It drains now, under the same taper, floor and reserve as the 24h window,
-// behind every account whose roll lands first (endgameUrgency). The sessions
-// it takes raise its burn, and it leaves the window once that burn would
-// spend the week by the roll; its warm sessions stay.
-//
-// The projection is allowance's: Danger, on the drain's inputs, so the
-// owner's reserve is never counted as waste. A reading that is not Fresh may
-// be hours old, and an account the tracker has not measured (its first 30
-// minutes after a restart) stays out: unmeasured fails closed here. The
-// tracker measures local Claude accounts only, and a peer's early burndown is
-// its owner's call, read from its verdict like any other burndown. An account
-// chosen for its week, and one chosen for its Fable meter on the Fable pool,
-// is loaded in its holder's order instead (PATCHES §95.2). On every other
-// pool a Fable choice joins while its Fable meter is not behind its week
-// (fableNotBehindWeek, PATCHES §111), and leaves at the first reading that
-// puts the week ahead.
-//
-// 2026-11-27 owner, approving "an account projected to waste budget joins the
-// drain when that projection appears, not at 24 hours": "Yeah that's a good
-// fix. Go ahead and do it."
-func (s Score) inPaceBurndown(now time.Time) bool {
-	if !EarlyDrain() || s.Remote || !s.Fresh || s.exhausted() {
-		return false
-	}
-	switch s.ResetChoice.Meter {
-	case "":
-	case ResetChoiceFable:
-		if s.loading || !s.fableNotBehindWeek() {
-			return false
-		}
-	default:
-		return false
-	}
-	seconds := s.weeklyResetSecondsLeft(now)
-	if seconds <= float64(claudeEndgameWindowSeconds) || seconds > float64(EarlyDrainHours())*3600 {
-		return false
-	}
-	return s.allowance(now).Danger
-}
-
-// fableNotBehindWeek reports whether the account's Fable meter is not behind
-// its week (PATCHES §111): the Fable meter's used share, FableSpent, is at
-// least the measured week's, 1 - WeeklyRemaining. Level meters pass, untouched
-// ones included. Zero WeeklyRemaining is unmeasured and fails. Written as
-// 1 - FableSpent, the form both meters are read in, so that meters reading
-// the same percentage compare equal.
-//
-// 2026-11-28 owner: "As long as a Fable-chosen account is staying, its Fable
-// usage is staying ahead of its Opus usage so it can end the week with Fable
-// 100% out and then we can use the reset. As long as that's happening that's
-// totally fine To use Opus on it"
-func (s Score) fableNotBehindWeek() bool {
-	return s.WeeklyRemaining > 0 && s.WeeklyRemaining >= 1-s.FableSpent
-}
-
-// inBurndownWindow is the window the drain tier runs in: the 24h roll, a
-// reset holder's early burndown, or an account's early burndown on its pace.
-// Drain eligibility, the taper cap, the published allowance and the
-// steady-mode demotion read it; what is about the roll itself (the Fable
-// reservation's decay when §57's switch is on, endgameUrgency) stays on the
-// roll.
-func (s Score) inBurndownWindow(now time.Time) bool {
-	return s.inEndgameWindow(now) || s.inResetBurndown(now) || s.inPaceBurndown(now)
-}
-
-// drainReadsMeasured is the scope of PATCHES §55: with its switch on (the
-// default), a local Claude account that is not weekly-only and carries no
-// owner reserve sizes its drain cap, 5h clamp and 5% floor on the measured
-// meters. A peer's account is its owner's to size. A weekly-only account has
-// no 5h window to brake the extra sessions, nobody has measured a Codex
-// session's burn, and a reserved account keeps the debited ladder that stops
-// short of its holdout.
-func (s Score) drainReadsMeasured() bool {
-	return EndgameMeasuredInputs() && !s.Remote && !s.WeeklyOnly &&
-		s.Provider == account.ProviderClaude && s.Reserve <= 0
-}
-
-// drainInputs is the score the drain's cap and floor read: for an account
-// drainReadsMeasured covers, its weekly and 5h headroom as the last usage
-// reading left them, without our own per-request debit; otherwise the score
-// as debited.
-func (s Score) drainInputs() Score {
-	if s.drainReadsMeasured() {
-		s.WeeklyHeadroom += s.weeklyDebit
-		s.ShortHeadroom += s.shortDebit
-		s.weeklyDebit, s.shortDebit = 0, 0
-	}
-	return s
-}
-
-func (s Score) endgameAllowedSessions(now time.Time) int {
-	return s.allowance(now).Sessions
 }
 
 func (s Score) evicted() bool {
@@ -1724,9 +1114,8 @@ func (s Score) awaitsReset() bool {
 
 // inHoldout is the hard holdout: the MEASURED weekly remainder has reached the
 // owner's reserve. belowWeeklyReserve stays the soft new-session gate; it reads
-// WeeklyHeadroom, which is reduced by live debits and, with §57's switch on,
-// by the Fable reservation -- conservative for starting a session, wrong for
-// evicting one.
+// WeeklyHeadroom, which is reduced by live debits: conservative for starting a
+// session, wrong for evicting one.
 func (s Score) inHoldout() bool {
 	if s.Reserve <= 0 || s.WeeklyRemaining <= 0 {
 		return false

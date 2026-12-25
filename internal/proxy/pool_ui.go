@@ -17,7 +17,7 @@ package proxy
 // WHAT THIS FILE REFUSES TO DO
 //
 // It does not re-implement eligibility. State comes from the scheduler's own
-// exported verdicts (UsableForNewSession, Exhausted, BurndownCause, HoldsReset)
+// exported verdicts (UsableForNewSession, Exhausted)
 // and the ordering column comes from Scheduler.Explain, which shares its
 // comparator with Pick. A board with a private copy of those rules is a second
 // router that drifts from the first one silently, and a check written from the
@@ -85,19 +85,11 @@ const (
 	// holdout evicts it (Scheduler.Evicted); a pin to an exhausted one is
 	// erased on the next turn.
 	poolStateBurn = "burn"
-	// poolStateDrain is inside the burndown window: the 24h weekly roll,
-	// budget that expires whether or not anyone spends it; a reset holder's
-	// early burndown under a quarter of its week, budget the claim would wipe
-	// (PATCHES §56); or an early burndown on the account's pace, budget its
-	// own burn would leave unspent at the roll (PATCHES §110). The note says
-	// which.
-	poolStateDrain = "drain"
 	// poolStatePristine is an account whose weekly window has not started
 	// (Score.WeeklyUnstarted): its tumbling fuse has never been lit, so
 	// nothing is at risk yet. Its daemon sends one tiny request itself to
 	// start its clock (PATCHES §90), and the router gives it the next new
-	// session (§86). This is the single most important thing this board can
-	// say about a Codex account.
+	// session.
 	poolStatePristine = "pristine"
 	poolStateOK       = "ok"
 )
@@ -261,23 +253,15 @@ type poolRow struct {
 	WeeklyLeft   *float64  `json:"weekly_left,omitempty"`
 	WeeklyRollS  *int64    `json:"weekly_roll_s,omitempty"`
 	Headroom     *float64  `json:"headroom,omitempty"`
-	Pace         *float64  `json:"pace,omitempty"`
 	WeeklyOnly   bool      `json:"weekly_only"`
 	Fuse         *poolFuse `json:"fuse,omitempty"`
 	Spark        *poolFuse `json:"spark,omitempty"`
-	// ResetHold marks an account the router ranks at
-	// selectacct.ResetHoldPreferenceRatio for an unclaimed saved reset that
-	// clears the week (Score.HoldsReset, PATCHES §56, §64), until
-	// ResetHoldS from now. Pace is the raw weekly pace, so without this a
-	// holder ranked above a faster account reads as a mistake.
-	ResetHold  bool   `json:"reset_hold,omitempty"`
-	ResetHoldS *int64 `json:"reset_hold_s,omitempty"`
 	// FableResets counts the account's unclaimed resets that clear only the
-	// Fable limit (PATCHES §64). They hold nothing: no 2x, no early burndown.
+	// Fable limit (PATCHES §64).
 	FableResets int `json:"fable_resets,omitempty"`
-	// WeeklyUnstarted is Score.WeeklyUnstarted, the fact ranking reads: the
-	// weekly window has not started, so the next new session goes here first
-	// (PATCHES §86). The fuse, the state and the state note read it too.
+	// WeeklyUnstarted is Score.WeeklyUnstarted: the weekly window has not
+	// started, so the next new session goes here first. The fuse, the state and
+	// the state note read it too.
 	WeeklyUnstarted bool `json:"weekly_unstarted,omitempty"`
 	// SelfStart is the row's daemon's own turns on an account whose week
 	// still reads unstarted, as its usage-status publishes them (PATCHES
@@ -288,18 +272,9 @@ type poolRow struct {
 	// through its verdict, which the board does not read.
 	PinOnly bool `json:"pin_only,omitempty"`
 
-	// FableSpentFactor is the factor an Opus or Sonnet turn ranks this
-	// account's weekly pace by because its Fable meter is spent
-	// (Score.FableSpentFactor, PATCHES §65), whatever model the board ranked
-	// for. Omitted at 1x: Fable untouched or unknown, or the switch off.
-	FableSpentFactor float64 `json:"fable_spent_factor,omitempty"`
 	// FableWeekHold is the share of the account's week its unspent Fable
-	// meter still needs, and FableHeld says the account is at or under the
-	// line that share draws, so an Opus or Sonnet turn goes here only when
-	// every account that can take it is held (PATCHES §118). FableHeld is the
-	// account's own daemon's verdict. Both omitted with no hold.
+	// meter still needs. Shown, never ranked on. Omitted with none.
 	FableWeekHold float64 `json:"fable_week_hold,omitempty"`
-	FableHeld     bool    `json:"fable_held,omitempty"`
 
 	// Live is CURRENT concurrency and is local-only. LiveKnown false means the
 	// number is unavailable, which must render as "-" and never as 0.
@@ -331,14 +306,6 @@ type poolRow struct {
 	// claim, not from a reading (its daemon's resets_from_claim, PATCHES
 	// §102). Absent from a daemon before §102.
 	ResetsFromClaim bool `json:"resets_from_claim,omitempty"`
-
-	// ResetChoice is the account's holder's choice to run it to its limit for
-	// its next saved reset, as the holder publishes it in real mode
-	// (normalized.reset_choice), and WouldChoose the same in shadow mode,
-	// which nothing ranks on (PATCHES §95). This daemon's own rows and a
-	// peer's alike; a choice this build cannot read is left out.
-	ResetChoice *selectacct.ResetChoice `json:"reset_choice,omitempty"`
-	WouldChoose *selectacct.ResetChoice `json:"would_choose,omitempty"`
 }
 
 // poolSpill is the cross-pool verdict for one provider, computed from the REAL
@@ -350,16 +317,13 @@ type poolSpill struct {
 	PreferPeer   bool    `json:"prefer_peer"`
 	Reason       string  `json:"reason"`
 	LocalBest    string  `json:"local_best,omitempty"`
-	LocalPace    float64 `json:"local_pace"`
-	LocalPaceOK  bool    `json:"local_pace_ok"`
 	LocalHead    float64 `json:"local_headroom"`
 	LocalBelow   bool    `json:"local_below_floor"`
 	LocalKnown   bool    `json:"local_known"`
 	PeerHeadroom float64 `json:"peer_headroom"`
-	PeerPace     float64 `json:"peer_pace"`
 	PeerKnown    bool    `json:"peer_known"`
 	// TargetPeer and TargetAccount name the peer account the ranking would
-	// target (PATCHES §31); empty when local wins or the peer is a legacy one.
+	// target (PATCHES §31); empty when local wins.
 	TargetPeer    string `json:"target_peer,omitempty"`
 	TargetAccount string `json:"target_account,omitempty"`
 	// Clause and RunnerUp are the decision line's: the comparator clause that
@@ -667,7 +631,7 @@ func (s Server) poolBoard(ctx context.Context, boardModel, machineID string) poo
 	if s.AccountRef != nil {
 		localStatuses = s.AccountRef.UsageStatuses(ctx)
 		s.updateSchedulerFromUsageStatusesContext(ctx, localStatuses)
-		localStatuses = s.withResetChoices(s.withHeldResets(s.withNormalizedUsage(s.withRequestTimeExhaustionWindows(localStatuses))))
+		localStatuses = s.withHeldResets(s.withNormalizedUsage(s.withRequestTimeExhaustionWindows(localStatuses)))
 	}
 	localAccounts := s.accountListContext(ctx)
 	// TWO schedulers, on purpose, and the split is the point.
@@ -757,7 +721,7 @@ func (s Server) poolBoard(ctx context.Context, boardModel, machineID string) poo
 	// debits, so its scores are rebuilt from the windows it did publish -- with
 	// the same scoreFromUsageWindows the local daemon uses on its own fetch.
 	// Both sides then answer to the identical exported scheduler predicates.
-	boxScheduler := schedulerFromStatuses(boxStatuses, board.Box.AsOf)
+	boxScheduler := schedulerFromStatuses(boxStatuses)
 
 	liveCounts := s.activeSessionCountsByAccount()
 	pinCounts := map[string]int{}
@@ -795,7 +759,7 @@ func (s Server) poolBoard(ctx context.Context, boardModel, machineID string) poo
 		// measured; the peer's fills in for accounts local does not hold.
 		if pool == poolNameLocal || !row.Measured {
 			applyPoolReadings(row, status, scheduler, measurable, now)
-			s.noteUnstartedRow(row, status, pool, now)
+			noteUnstartedRow(row, status, pool)
 		}
 		if pool == poolNameLocal {
 			row.LiveKnown = true
@@ -884,13 +848,6 @@ func applyPoolReadings(row *poolRow, status AccountUsageStatus, scheduler select
 	}
 	row.Resets, row.ResetsPartial = poolResetsOf(status)
 	row.ResetsFromClaim = status.ResetsFromClaim
-	row.ResetChoice, row.WouldChoose = nil, nil
-	if status.Normalized != nil && status.Normalized.ResetChoice != nil && status.Normalized.ResetChoice.Known() {
-		row.ResetChoice = status.Normalized.ResetChoice
-	}
-	if status.WouldChoose != nil && status.WouldChoose.Known() {
-		row.WouldChoose = status.WouldChoose
-	}
 
 	score, known := scheduler.LookupScore(status.Provider, status.ID)
 	row.Measured = known && measurable
@@ -947,127 +904,46 @@ func applyPoolReadings(row *poolRow, status AccountUsageStatus, scheduler select
 		roll := int64(seconds)
 		row.WeeklyRollS = &roll
 	}
-	if pace, ok := score.WeeklyPace(now); ok {
-		row.Pace = &pace
-	}
-	row.ResetHold = score.HoldsReset(now)
-	if row.ResetHold {
-		held := int64(score.ResetHeldUntil.Sub(now) / time.Second)
-		row.ResetHoldS = &held
-	}
-
-	if factor := score.FableSpentFactor(); factor > 1 {
-		row.FableSpentFactor = factor
-	}
-	// The cause is the verdict's: the raw score carries neither this daemon's
-	// pace table nor its reset choices. A box row's scheduler is rebuilt from
-	// windows and cannot measure the box's burn, so a cause the box published
-	// is its own answer and wins.
-	verdict := scheduler.NewSessionVerdict(status.Provider, status.ID, now)
-	cause := verdict.BurndownCause
-	if status.Normalized != nil && status.Normalized.NewSession != nil && status.Normalized.NewSession.BurndownCause != "" {
-		cause = status.Normalized.NewSession.BurndownCause
-	}
-	// The Fable line is the account's own daemon's call too: it alone knows
-	// the owner's reserve and the reset choices that lift it.
-	if selectacct.FableWeekHoldOn() {
-		row.FableWeekHold = score.FableWeekHold
-	}
+	row.FableWeekHold = score.FableWeekHold
 	if status.Normalized != nil && status.Normalized.FableWeekHold > 0 {
 		row.FableWeekHold = status.Normalized.FableWeekHold
 	}
-	row.FableHeld = verdict.FableHeld
-	if status.Normalized != nil && status.Normalized.NewSession != nil {
-		row.FableHeld = status.Normalized.NewSession.FableHeld
-	}
-	row.State, row.StateNote = classifyPoolState(status.Provider, status.ID, score, cause, scheduler, now)
-	if row.FableHeld && row.State == poolStateOK {
-		row.StateNote = fableHeldNote(row.StateNote, row.FableWeekHold)
-	}
+	row.State, row.StateNote = classifyPoolState(status.Provider, status.ID, score, scheduler)
 }
 
-// fableHeldNote adds the Fable line to an eligible account's note (PATCHES
-// §118).
-func fableHeldNote(note string, hold float64) string {
-	return note + "; held for Fable: " + formatFloat(math.Round(hold*100)) +
-		"% of its week is kept for its unspent Fable meter, so an Opus or Sonnet turn goes here only when every account that can take it is held"
-}
-
-// noteUnstartedRow says, on a row whose week has not started, what its daemon
-// did to start it and what this daemon's ranking does with it. The row's
-// daemon may have sent its own turn (PATCHES §90.2). This daemon may have sent
-// it a new session already, which takes the priority off until its start mark
-// expires, and a peer from before §86 does not publish the fact, so ranking
-// here never reads it (§86.2). classifyPoolState's note assumes none of these.
-func (s Server) noteUnstartedRow(row *poolRow, status AccountUsageStatus, pool string, now time.Time) {
+// noteUnstartedRow says, on a row whose week has not started, that its daemon sent
+// a turn of its own to start it (PATCHES §90.2).
+func noteUnstartedRow(row *poolRow, status AccountUsageStatus, pool string) {
 	if row.WeeklyUnstarted && status.Normalized != nil {
 		row.SelfStart = status.Normalized.SelfStart
 	}
-	if row.State != poolStatePristine {
+	sent := row.SelfStart
+	if row.State != poolStatePristine || sent == nil {
 		return
 	}
-	notes := []string{"weekly window not started"}
-	if sent := row.SelfStart; sent != nil {
-		who := "this daemon"
-		if pool != poolNameLocal {
-			who = "its daemon"
-		}
-		note := who + " sent one request to start its clock at " + sent.SentAt.UTC().Format("15:04 MST")
-		if sent.Sends > 1 {
-			note += " (" + strconv.Itoa(sent.Sends) + " sent in a row)"
-		}
-		notes = append(notes, note)
-	}
-	ranking := s.unstartedRanking(status, pool, now, pool == poolNameLocal && row.SelfStart != nil)
-	if ranking == "" {
-		if row.SelfStart == nil {
-			return
-		}
-		ranking = "until a reading shows its clock running, the next new session goes here first"
-	}
-	row.StateNote = strings.Join(append(notes, ranking), "; ")
-}
-
-// unstartedRanking is what this daemon's ranking does with an unstarted row,
-// "" when the next new session goes there first. sentHere says this daemon's
-// own turn set the mark, or a session did after it.
-func (s Server) unstartedRanking(status AccountUsageStatus, pool string, now time.Time, sentHere bool) string {
-	provider, id := schedulerAccountProvider(status.Provider), status.ID
+	who := "this daemon"
 	if pool != poolNameLocal {
-		if status.Normalized == nil || !status.Normalized.WeeklyUnstarted {
-			return "its daemon does not publish weekly_unstarted (before PATCHES §86), so this daemon ranks it on its pace"
-		}
-		if box := s.firstPeer(); box != nil {
-			id = crossPoolCandidateID(box.name(), status.ID)
-		}
+		who = "its daemon"
 	}
-	until, marked := s.SchedulerRef.StartSentUntil(provider, id)
-	if !marked || !until.After(now) {
-		return ""
+	note := "weekly window not started; " + who + " sent one request to start its clock at " + sent.SentAt.UTC().Format("15:04 MST")
+	if sent.Sends > 1 {
+		note += " (" + strconv.Itoa(sent.Sends) + " sent in a row)"
 	}
-	off := "it ranks on its pace until " + until.UTC().Format("15:04 MST") + ", while a usage reading catches up"
-	if sentHere {
-		return off
-	}
-	return "a new session was sent here, so " + off
+	row.StateNote = note + "; until a reading shows its clock running, the next new session goes here first"
 }
 
 // classifyPoolState is the one place a row's colour is decided.
 //
 // Every verdict below is asked of the scheduler rather than recomputed:
-// Exhausted, UsableForNewSession, the verdict's burndown cause (the caller
-// reads it) and HoldsReset are the same predicates selection gates and ranks
-// on, and PRISTINE is the score's WeeklyUnstarted, the fact the router ranks
-// on (PATCHES §86). A pristine
-// account and a freshly-rolled one both read 100% left, and only the first
-// takes the next new session.
+// Exhausted and UsableForNewSession are the same predicates selection gates on,
+// and PRISTINE is the score's WeeklyUnstarted. A pristine account and a
+// freshly-rolled one both read 100% left, and only the first takes the next new
+// session.
 func classifyPoolState(
 	provider accounts.Provider,
 	accountID string,
 	score selectacct.Score,
-	burndownCause string,
 	scheduler selectacct.Scheduler,
-	now time.Time,
 ) (string, string) {
 	if scheduler.Exhausted(provider, accountID) {
 		// WHICH window died, not merely that one did. Score.Headroom is the
@@ -1099,30 +975,7 @@ func classifyPoolState(
 	if score.WeeklyUnstarted {
 		return poolStatePristine, "weekly window not started: the next new session goes here first, to start its clock"
 	}
-	switch burndownCause {
-	case selectacct.BurndownCauseRoll:
-		return poolStateDrain, "inside the 24h roll window; whatever is left here expires whether or not it is spent"
-	case selectacct.BurndownCauseReset:
-		return poolStateDrain, "early burndown: holds an unclaimed week reset (expires " + resetHoldExpiry(score) +
-			") and under 25% of its week is left; drained first so the reset can be claimed"
-	case selectacct.BurndownCausePace:
-		return poolStateDrain, "early burndown: at its present burn its week would roll with budget unspent; drained ahead of chosen and steady accounts, behind any that roll sooner"
-	}
-	if score.HoldsReset(now) {
-		return poolStateOK, "eligible for new sessions; ranks at 2x its weekly pace while it holds an unclaimed week reset (expires " +
-			resetHoldExpiry(score) + ")"
-	}
-	if factor := score.FableSpentFactor(); factor > 1 {
-		return poolStateOK, "eligible for new sessions; an Opus or Sonnet turn ranks it at " + trimFloat(factor) +
-			"x its weekly pace: its Fable meter is " + formatFloat(math.Round(score.FableSpent*100)) + "% spent"
-	}
 	return poolStateOK, "eligible for new sessions"
-}
-
-// resetHoldExpiry is when the account's saved reset lapses unclaimed, in UTC:
-// the board is read on the laptop about accounts on the box too.
-func resetHoldExpiry(score selectacct.Score) string {
-	return score.ResetHeldUntil.UTC().Format("Jan 2 15:04 MST")
 }
 
 // burnNote spells out the projection, because "refused" without the arithmetic
@@ -1280,17 +1133,7 @@ func bindingWindowName(windows []accounts.UsageWindow) string {
 // peer. Fresh is carried from the peer's own normalized block rather than
 // assumed: a peer that has just restarted publishes optimistic entries, and
 // believing them would paint an unmeasured pool as fully healthy.
-//
-// So is the week reset hold (PATCHES §56), counted from bodyAt, when the
-// peer measured the body: with it and the measured week the windows carry, a
-// box row reads early burndown and the 2x the same way a local row does. The
-// windows cannot say whether a reset is held. The keys are read as the peer
-// path reads them (heldWeekResetSeconds), so a box row ranks here as the
-// laptop ranks it.
-func schedulerFromStatuses(statuses []AccountUsageStatus, bodyAt time.Time) selectacct.Scheduler {
-	if bodyAt.IsZero() {
-		bodyAt = time.Now()
-	}
+func schedulerFromStatuses(statuses []AccountUsageStatus) selectacct.Scheduler {
 	scores := make([]selectacct.Score, 0, len(statuses))
 	for _, status := range statuses {
 		if len(status.Windows) == 0 {
@@ -1298,11 +1141,6 @@ func schedulerFromStatuses(statuses []AccountUsageStatus, bodyAt time.Time) sele
 		}
 		score := scoreFromUsageWindows(status.Provider, status.ID, status.Windows)
 		score.Fresh = status.Normalized != nil && status.Normalized.Fresh
-		if status.Normalized != nil {
-			if seconds := heldWeekResetSeconds(status.Normalized.SecondsToHeldWeekResetExpiry, status.Normalized.SecondsToHeldResetExpiry); seconds != nil {
-				score.ResetHeldUntil = bodyAt.Add(time.Duration(*seconds * float64(time.Second)))
-			}
-		}
 		scores = append(scores, score)
 	}
 	return selectacct.NewScheduler(scores)
@@ -1370,28 +1208,22 @@ func (s Server) poolSpills(ctx context.Context, localAccounts []accounts.Account
 		}
 		picked := placement.Account
 		score, known := scheduler.LookupScore(schedulerAccountProvider(picked.Provider), picked.ID)
-		pace, paceOK := score.WeeklyPace(now)
 		headroom := score.Headroom
 		if score.ShortHeadroom < headroom {
 			headroom = score.ShortHeadroom
 		}
 		spill := poolSpill{
-			Provider:    string(provider),
-			PreferPeer:  !placement.Local,
-			LocalBest:   picked.ID,
-			LocalPace:   pace,
-			LocalPaceOK: paceOK,
-			LocalHead:   headroom,
-			LocalBelow:  !scheduler.UsableForNewSession(schedulerAccountProvider(picked.Provider), picked.ID),
-			LocalKnown:  known && score.Fresh,
+			Provider:   string(provider),
+			PreferPeer: !placement.Local,
+			LocalBest:  picked.ID,
+			LocalHead:  headroom,
+			LocalBelow: !scheduler.UsableForNewSession(schedulerAccountProvider(picked.Provider), picked.ID),
+			LocalKnown: known && score.Fresh,
 		}
 		ranking := &crossPoolRanking{considered: len(peers), measured: measured}
 		spill.Reason = crossPoolReason(placement, ranking)
 		if best := placement.BestPeer; best != nil {
 			spill.PeerHeadroom, spill.PeerKnown = best.Score.Headroom, true
-			if peerPace, ok := best.Score.WeeklyPace(now); ok {
-				spill.PeerPace = peerPace
-			}
 		}
 		if placement.Peer != nil {
 			spill.TargetPeer, spill.TargetAccount = placement.Peer.Peer.name(), placement.Peer.Account
@@ -1503,7 +1335,7 @@ func poolRollupFrom(rows []poolRow) poolRollup {
 		case string(accounts.ProviderCodex):
 			rollup.Codex++
 		}
-		ready := row.State == poolStateOK || row.State == poolStateDrain || row.State == poolStatePristine
+		ready := row.State == poolStateOK || row.State == poolStatePristine
 		for _, pool := range row.Pools {
 			switch pool {
 			case poolNameLocal:
