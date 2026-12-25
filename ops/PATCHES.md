@@ -2172,8 +2172,8 @@ session and no refugee until the queue drains below it:
 - a failed-over session, or an admission spill that carries a move, never lands on it. A spill
   after a Claude transient 429 carries no move, since that failover keeps the pin.
 
-Its warm sessions stay, queue, and still spill one request at a time to another account as
-before. A session idle past the warm window moves to an open account that outranks it, since
+Its warm sessions stay and queue. One goes to another account for a request only once the first
+in the queue has waited two minutes. A session idle past the warm window moves to an open account that outranks it, since
 its cache is cold anyway; when no open account outranks it, it stays and queues. The closure
 is account-wide, because one Claude Code session runs several models. The scheduler reads it
 live on every build, so it opens and closes with the queue. `closed_queue: 0` in
@@ -7207,7 +7207,7 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - What counts once: 429s less than 10 seconds apart, and those of one session within the 5 minutes. A refusal for a spent week or five-hour window does not count. The ones that name `org_level_disabled` are of that kind.
 - What does not count at all: a 429 to a request that names no session, such as a program that calls the API with `curl`. It no longer lowers the admission gate either. In the 60 hours to 2026-12-22T05:33Z all 220 log lines of Claude 429s that were no quota refusal (some 429s have two) were of that kind, and none came to a session, with up to 48 sessions active on an account in one minute. They go with the request: it gets the same answer from each of the 2 to 6 accounts it is tried on, in the same minute in which those accounts serve hundreds of others. So one such program lowered the gate of account after account, 108 times in those hours, to 4 requests at once at the lowest, and sessions' turns waited there or went to another account.
 - So nobody has seen yet how many sessions an account takes. The cap's numbers are chosen, and the first real 429s will test them. An idle account that gets 15 of these in a minute, as one did at 05:32Z, is not refused for filling up too fast: five requests of one program were tried on it last.
-- The holder finds the cap, publishes it as `session_cap` while it is below 64, and logs `session cap lowered` and `session cap raised` with the sessions, the old cap and the new one. A peer holds to it. `srq pool` shows it beside the sessions, as in `12/27 cap 27`. A restart forgets it.
+- The holder finds the cap, publishes it as `session_cap`, or the number that the admission gate lets on if that is less, and logs `session cap lowered` and `session cap raised` with the sessions, the old cap and the new one. A peer holds to it. A restart forgets it.
 - What: the admission gate (§70) may tune a Claude account up to 64 requests at once for each model, and not 24. It bound first: since §141 the boxes had up to 33 at once wanted on one account, and one box sent 225 turns to another account because 8 were waiting. A `tune.max` in `admission.json` still wins.
 - What can hold an account under 64 besides its budget and the cap:
 

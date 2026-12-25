@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/budget"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -73,7 +74,8 @@ func TestAnAccountTakesMoreOfWhatEndsByItself(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := Server{SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)), ActiveSessions: NewActiveSessions(), Sessions: store, AccountRef: &AccountRef{}}
+	s := Server{SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)), ActiveSessions: NewActiveSessions(), Sessions: store, AccountRef: &AccountRef{},
+		admission: testAdmissionControl(budget.MostSessions, 64)} // which has climbed as far as it goes
 	s.SchedulerRef.NotePoolBurn(0.0075, now)
 	rolls := 13*time.Hour + 30*time.Minute
 	row := AccountUsageStatus{PlanType: "max 20x", UsageFetchedAt: now, Windows: []accounts.UsageWindow{{Name: "7d", UsedPercent: 13,
@@ -101,7 +103,13 @@ func TestAnAccountTakesMoreOfWhatEndsByItself(t *testing.T) {
 	}
 	measured := takes()
 	run(long)
-	if mixed := takes(); idle >= mixed || mixed >= min(unmeasured, measured) {
+	mixed := takes()
+	if idle >= mixed || mixed >= min(unmeasured, measured) {
 		t.Errorf("it takes %d when nothing runs, %d subagents, %d once those were measured, and %d while as many chats run", idle, unmeasured, measured, mixed)
+	}
+	// Its gate lets few turns run at once after a start. That holds for a burst before the first of it waits there (2026-12-25).
+	s.admission.setLimits(admissionLimits{Limit: 12})
+	if low := takes(); low >= mixed {
+		t.Errorf("it takes %d with a gate for 12 turns, and %d with a wide one", low, mixed)
 	}
 }

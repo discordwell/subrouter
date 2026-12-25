@@ -138,6 +138,17 @@ func (p *turnPlacement) choose(rank func(live map[string]int) (placedAccount, er
 	return nil
 }
 
+// ranked reports whether the turn was given its account anew, so that nothing of its
+// chat is cached there yet.
+func (p *turnPlacement) ranked() bool {
+	if p == nil {
+		return false
+	}
+	p.active.mu.Lock()
+	defer p.active.mu.Unlock()
+	return p.active.placed[p]
+}
+
 // servedLocally moves the turn's placement, when it has one, to the account
 // of this daemon that an attempt is sent on (usageLimitRetryTransport): a turn
 // its ranking sent to a peer is served here when the peer attempts end, a

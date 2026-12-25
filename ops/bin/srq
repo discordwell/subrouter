@@ -586,7 +586,6 @@ def summarize(row):
             "auth_valid": row.get("auth_valid"),
             "auth_checked": row.get("auth_checked"),
             "sweep_cut": row.get("sweep_cut"),
-            "session_cap": row.get("session_cap"),
             "error": row.get("error"),
             "known": headroom is not None,
             "fresh": norm.get("fresh"),
@@ -685,15 +684,13 @@ def _slots(r, field="new_session"):
     """The "live/allowed" of an account at its number (at_cap), else None.
 
     On any other row the counts are left out. None too when the daemon
-    published none. An account whose found cap is below the most (PATCHES
-    §156.1) shows it beside the counts, whatever the reason: "12/27 cap 27".
+    published none.
     """
     live = r.get(f"{field}_live_sessions")
     allowed = r.get(f"{field}_allowed_sessions")
-    cap = r.get("session_cap")
-    if live is None or not allowed or not cap and r.get(f"{field}_reason") != "at_cap":
+    if live is None or not allowed or r.get(f"{field}_reason") != "at_cap":
         return None
-    return f"{live}/{allowed}" + (f" cap {cap}" if cap else "")
+    return f"{live}/{allowed}"
 
 
 def _verdict_col(eligible, reason, fallback=False, slots=None):
@@ -806,9 +803,6 @@ def _render_sections(rows, where, peer=False):
         extra = []
         if any_slots:
             extra.append("n/m = sessions in flight / the most it takes")
-        if any(r.get("session_cap") for r in sub):
-            extra.append("cap = the most sessions it takes since the provider answered 429 to several of them; it rises"
-                         " again by itself (§156.1)")
         if show_spent:
             extra.append("fspent = the Fable meter: as far as Fable runs short in the pool, an Opus or Sonnet turn goes"
                          " first where it is spent")
@@ -998,8 +992,7 @@ BUDGET_PATH = "/_subrouter/budget.json"
 def budget_lines(report):
     """`srq pool --why`: one line an account, in the order the daemon's budget
     model spends them (PATCHES §146.2), with the daemon's own sentence. The
-    figures are the sessions on the account and the most it takes, with the cap
-    found for it when the provider has refused some (§156.1)."""
+    figures are the sessions on the account and the most it takes."""
     lines, rows = [], report.get("accounts") or []
     lines.append("new sessions go to the first open account")
     lines += [f"{model.removeprefix('claude').title()} runs short by {100 * share:.0f}%: as far as that, other models leave it the week that it needs"
@@ -1007,7 +1000,7 @@ def budget_lines(report):
     lines.append("")
     for provider in sorted({r["provider"] for r in rows}):
         lines.append(f"{provider}, soonest lost first")
-        sub = [(r["standing"], account_name(r), r["pool"], f"{r['sessions']}/{r['most']}" + (f" cap {r['cap']}" if r.get("cap") else ""), r["why"])
+        sub = [(r["standing"], account_name(r), r["pool"], f"{r['sessions']}/{r['most']}", r["why"])
                for r in rows if r["provider"] == provider]
         widths = [max(len(row[i]) for row in sub) for i in range(4)]
         lines += ["  " + "  ".join([*(cell.ljust(w) for cell, w in zip(row, widths)), row[4]]) for row in sub]
@@ -2207,9 +2200,6 @@ def cmd_selftest(_argv):
           rendered([summarize(endgame_row(i, e, r, live_sessions=1, allowed_sessions=3))
                     for i, (r, e) in enumerate(others)])
           == rendered([summarize(endgame_row(i, e, r)) for i, (r, e) in enumerate(others)]))
-    capped = rendered([summarize({**endgame_row(0, True, "eligible", live_sessions=12, allowed_sessions=27), "session_cap": 27})])
-    check("a found cap shows beside the counts of any row, and is explained",
-          "new=yes (eligible 12/27 cap 27)\n" in capped and "cap = the most sessions" in capped)
     fable_full = claude_row(0, True, "eligible", fable_eligible=False)
     fable_full["normalized"]["pools"][FABLE_POOL]["new_session"] = {
         "eligible": False, "reason": "at_cap", "evicted": False, "live_sessions": 2, "allowed_sessions": 2}
@@ -3123,8 +3113,6 @@ def cmd_selftest(_argv):
     check("a model that runs short is named, and one that does not is not",
           "Fable runs short by 40%: as far as that, other models leave it the week that it needs" in budget_lines({"accounts": [], "scarce": {"claudefable": 0.4}})
           and len(budget_lines({"accounts": [], "scarce": {"claudefable": 0}})) == 2)
-    check("a found cap stands beside the count", "  open  a  box  12/27 cap 27  it" in budget_lines(
-        {"accounts": [{**entry("box", "a", "open", "it", 12, 27), "cap": 27}]}))
 
     print("srq tokens: each account's tokens by kind, their API price and what they bought on its meters (PATCHES §119)")
     # The owner could not see per account how many tokens of each kind it

@@ -95,14 +95,14 @@ func (f *admissionSpillFixture) send(t *testing.T, sessionID string) *httptest.R
 }
 
 // saturate makes account look like a session fan-out holds every slot and
-// waiters queues behind it.
+// waiters queues behind it, for as long as a cached chat waits.
 func (f *admissionSpillFixture) saturate(account string, waiters int) {
 	f.control.mu.Lock()
 	defer f.control.mu.Unlock()
 	bucket := f.control.bucketLocked(admissionKeyFor(accounts.ProviderClaude, account, "claude-opus"))
 	bucket.active = bucket.limit
 	for range waiters {
-		bucket.waiters = append(bucket.waiters, &admissionWaiter{ready: make(chan struct{})})
+		bucket.waiters = append(bucket.waiters, &admissionWaiter{ready: make(chan struct{}), queuedAt: time.Now().Add(-warmGateWait)})
 	}
 }
 
@@ -193,12 +193,12 @@ func TestAdmissionSpillReservesItsTargetSoConcurrentSpillsSpread(t *testing.T) {
 	transport := usageLimitRetryTransport{server: &server, provider: accounts.ProviderClaude, poolModel: "claude-opus"}
 	transport.attempt = &upstreamAttempt{server: &server, provider: accounts.ProviderClaude, poolModel: "claude-opus",
 		getBody: func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("{}")), nil }}
-	first, firstLease, ok := transport.admissionSpill(context.Background(), "a@example.com", map[string]struct{}{}, false)
+	first, firstLease, ok := transport.admissionSpill(context.Background(), "a@example.com", map[string]struct{}{}, false, false)
 	if !ok {
 		t.Fatal("first spill found no account")
 	}
 	defer firstLease.release()
-	second, secondLease, ok := transport.admissionSpill(context.Background(), "a@example.com", map[string]struct{}{}, false)
+	second, secondLease, ok := transport.admissionSpill(context.Background(), "a@example.com", map[string]struct{}{}, false, false)
 	if !ok {
 		t.Fatalf("second spill found no account; the first took %s", first.ID)
 	}

@@ -40,7 +40,7 @@ type Account struct {
 	// nobody has measured it.
 	Hours float64
 	// Cap is the most sessions that can be served on it at once now, by what the
-	// provider refused lately and by whether turns wait for it at its daemon, zero
+	// provider refused lately and by how many turns its daemon lets run on it, zero
 	// for no such limit.
 	Cap int
 	// Billed is an account that is paid for by use. Its one meter is what may

@@ -64,11 +64,9 @@ type BudgetedEntry struct {
 	Label    string            `json:"label,omitempty"`
 	// Standing is "open", "unread", "crowded", "billed" or "spent".
 	Standing string `json:"standing"`
-	// Sessions run on the account now, of the Most it can pay for.
+	// Sessions run on the account now, of the Most it takes.
 	Sessions int `json:"sessions"`
 	Most     int `json:"most"`
-	// Cap is the most it was found to take, zero when it was refused none.
-	Cap int `json:"cap,omitempty"`
 	// TakesChats is whether the router puts new chats on it, and Why says in a
 	// sentence why, or why not.
 	TakesChats bool   `json:"takes_chats"`
@@ -187,7 +185,7 @@ func paces(entries []BudgetedEntry, lends bool, now time.Time) (out []GroupPace)
 // budgetedEntry is an account by the router's verdict on it and by what the model
 // says of its budget. A box from before verdicts has none.
 func budgetedEntry(pool string, row AccountUsageStatus, verdict *selectacct.NewSessionVerdict, sessions int, reserve float64, now time.Time) BudgetedEntry {
-	out := BudgetedEntry{Pool: pool, Provider: row.Provider, ID: row.ID, Label: row.Label, Sessions: sessions, Cap: row.SessionCap,
+	out := BudgetedEntry{Pool: pool, Provider: row.Provider, ID: row.ID, Label: row.Label, Sessions: sessions,
 		offer: budget.Offer{ID: row.ID, Standing: budget.Unread, Sessions: sessions}}
 	out.Why = out.offer.Why(now)
 	holds := budgetAccount(row, "", now)

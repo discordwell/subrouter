@@ -483,18 +483,20 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			failoverReason = accountMoveCredential
 			claudeThirdPartyRedirected = true
 		}
-		// A session fanning out (subagents, workflows) shares one sticky
-		// account, so its requests queue behind that account's admission
-		// limit while the rest of the pool idles. Place this one request on
-		// the least-loaded account with a free slot instead, holding that
-		// slot. Stickiness stays put: moving it would move the whole fan-out
-		// and its hot spot. The sticky account stays out of tried: it never
+		// Where its account's queue is too long for it (shouldSpill), this request
+		// goes to the least-loaded account with a free slot instead, holding that
+		// slot. A chat that is cached on its account waits longest, and is lent for
+		// this one request. A chat that was placed just now is cached nowhere, so it
+		// lives where it is served. The account it leaves stays out of tried: it never
 		// answered, so a later quota failover may still come back to it.
 		// A failover moves the pin only where commitSuccessfulFailover will:
 		// a Claude transient 429 serves its one turn and keeps the pin, so a
 		// spill after it lands no session.
-		carriesMove := t.commitFirstSuccess || (quotaFailedOver && !transientFailoverKeepsPin(t.provider, t.commitFirstSuccess, firstLeave))
-		if next, lease, ok := t.admissionSpill(req.Context(), accountID, tried, spilledFrom == "" && carriesMove); ok {
+		atHome := accountID == t.account && !t.commitFirstSuccess
+		placedNow := atHome && t.placement.ranked()
+		warm := atHome && !placedNow
+		carriesMove := t.commitFirstSuccess || placedNow || (quotaFailedOver && !transientFailoverKeepsPin(t.provider, t.commitFirstSuccess, firstLeave))
+		if next, lease, ok := t.admissionSpill(req.Context(), accountID, tried, warm, spilledFrom == "" && carriesMove); ok {
 			nextReq, replayErr := a.replay(replayReq, &next)
 			if replayErr != nil {
 				lease.release()
@@ -515,8 +517,11 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 				// off a spent pin (commitFirstSuccess, PATCHES §25): it was
 				// leaving that pin anyway, and the account that serves it
 				// takes the pending move.
-				if spilledFrom == "" && !quotaFailedOver && !t.commitFirstSuccess {
+				if warm {
 					spilledFrom = accountID
+				}
+				if placedNow {
+					t.commitFirstSuccess, t.pendingMoveReason = true, accountMovePlacement
 				}
 				moveDebit(accountID, next.ID)
 				accountID = next.ID

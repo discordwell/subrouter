@@ -611,16 +611,30 @@ func (a *admissionControl) retryAfterLocked(bucket *admissionBucket) int {
 	return seconds
 }
 
-// shouldSpill reports whether a new request for key would wait behind at
-// least the spill queue, so it is better placed on another account.
-func (a *admissionControl) shouldSpill(key admissionKey) bool {
+// warmGateWait is how long a turn waits for the account that has its chat cached. Waiting
+// costs no tokens, and elsewhere the turn writes the whole chat anew, at 12 to 20 times
+// the price of reading it here. But a cache can end after five minutes, and Claude Code
+// gives up a turn that has heard nothing for three.
+const warmGateWait = 2 * time.Minute
+
+// shouldSpill reports whether a new request for key is better placed on another
+// account: a warm one, whose chat is cached here, once the first in the queue has waited
+// for warmGateWait, which is about what it would wait itself, and any other behind
+// SpillQueue.
+func (a *admissionControl) shouldSpill(key admissionKey, warm bool) bool {
 	if a == nil || key.account == "" {
 		return false
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	bucket := a.buckets[key]
-	return a.limits.SpillQueue > 0 && bucket != nil && len(bucket.waiters) >= a.limits.SpillQueue
+	if a.limits.SpillQueue <= 0 || bucket == nil || len(bucket.waiters) == 0 {
+		return false
+	}
+	if warm {
+		return time.Since(bucket.waiters[0].queuedAt) >= warmGateWait
+	}
+	return len(bucket.waiters) >= a.limits.SpillQueue
 }
 
 // tryAcquire admits a request on key only if it can start now. A spill

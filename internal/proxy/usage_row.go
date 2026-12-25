@@ -137,7 +137,7 @@ type AccountUsageStatus struct {
 	// counts by it too.
 	SessionHours float64 `json:"session_hours,omitempty"`
 	// SessionCap is the most sessions this daemon lets on its own account now
-	// (sessionCapsAt), which a peer holds to as well. Absent for no such limit.
+	// (mostSessions), which a peer holds to as well. Absent on Codex.
 	SessionCap int `json:"session_cap,omitempty"`
 	// ResetNext is whether this daemon uses the next reset of its own account as
 	// soon as the week is spent (budget.Choose). A peer goes by it, and an older

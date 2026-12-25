@@ -86,6 +86,15 @@ func (q *filledQueue) await(t *testing.T, want int) {
 	}
 }
 
+// waited makes it later for the queue: all in it have waited for d longer.
+func (q *filledQueue) waited(d time.Duration) {
+	q.gate.mu.Lock()
+	defer q.gate.mu.Unlock()
+	for _, waiter := range q.gate.buckets[q.key].waiters {
+		waiter.queuedAt = waiter.queuedAt.Add(-d)
+	}
+}
+
 func (q *filledQueue) drain() {
 	for _, lease := range q.leases {
 		lease.release()
@@ -467,7 +476,6 @@ func TestAQueueFullOverflowMayLandOnAClosedAccount(t *testing.T) {
 
 func TestAWarmSessionOnAClosedQueueQueuesThereBesideAnOpenAccount(t *testing.T) {
 	box, gate := gatedTargetBox(t, "roomy", "steady")
-	gate.limits.SpillQueue = 0
 	box.pin(t, "warm", "roomy")
 	queue := fillQueue(t, gate, opusKey("roomy"), closedQueue)
 	if v := box.server.selectionScheduler("", "").NewSessionVerdict(accounts.ProviderClaude, "steady", time.Now()); !v.Eligible {
@@ -487,10 +495,10 @@ func TestAWarmSessionOnAClosedQueueQueuesThereBesideAnOpenAccount(t *testing.T) 
 	}
 }
 
-func TestAWarmSessionOnAClosedQueueSpillsAndKeepsItsPin(t *testing.T) {
+func TestAWarmSessionOnAQueueThatStandsStillSpillsAndKeepsItsPin(t *testing.T) {
 	box, gate := gatedTargetBox(t, "roomy", "steady")
 	box.pin(t, "warm", "roomy")
-	fillQueue(t, gate, opusKey("roomy"), closedQueue)
+	fillQueue(t, gate, opusKey("roomy"), closedQueue).waited(warmGateWait)
 	if got := box.answerWithin(t, box.turnAsync("warm", "")); got.err != nil || got.status != http.StatusOK || got.account != "steady" {
 		t.Fatalf("warm answered %+v, want its turn spilled to steady; logs:\n%s", got, box.logs.String())
 	}
@@ -525,11 +533,25 @@ func TestASpillThatCarriesAMoveDoesNotLandOnAClosedQueue(t *testing.T) {
 	}
 }
 
+// A new chat that does not wait behind a long queue lives where its first turn was served. It used to go back to the account
+// of that queue with its second turn, and wrote its cache twice (2026-12-25).
+func TestANewChatLivesWhereItsFirstTurnWentPastAQueue(t *testing.T) {
+	box, gate := gatedTargetBox(t, "roomy", "steady")
+	queue := fillQueue(t, gate, opusKey("roomy"), gate.limits.SpillQueue)
+	if got := box.answerWithin(t, box.turnAsync("new", "")); got.err != nil || got.status != http.StatusOK || got.account != "steady" || !strings.Contains(box.logs.String(), "admission spill") {
+		t.Fatalf("new answered %+v, want its turn to go past roomy's queue to steady; logs:\n%s", got, box.logs.String())
+	}
+	queue.drain()
+	if got := box.answerWithin(t, box.turnAsync("new", "")); got.err != nil || got.status != http.StatusOK || got.account != "steady" {
+		t.Fatalf("its second turn answered %+v, want 200 on steady; logs:\n%s", got, box.logs.String())
+	}
+}
+
 func TestAPlainSpillMayLandOnAClosedQueue(t *testing.T) {
 	box, gate := gatedTargetBox(t, "roomy", "steady")
 	box.pin(t, "warm", "roomy")
 	fillQueue(t, gate, sonnetKey("steady"), closedQueue)
-	fillQueue(t, gate, opusKey("roomy"), gate.limits.SpillQueue)
+	fillQueue(t, gate, opusKey("roomy"), gate.limits.SpillQueue).waited(warmGateWait)
 	if got := box.answerWithin(t, box.turnAsync("warm", "")); got.err != nil || got.status != http.StatusOK || got.account != "steady" {
 		t.Fatalf("warm answered %+v, want its turn spilled to steady; logs:\n%s", got, box.logs.String())
 	}

@@ -158,20 +158,21 @@ func (t usageLimitRetryTransport) claudeCreditPoolExhausted503(giveUp *http.Resp
 }
 
 // admissionSpill picks the account a request should move to when its own
-// account's admission queue is long: the least-loaded Claude subscription
+// account's admission queue is too long for it, which is longer for a warm one,
+// whose chat is cached there (shouldSpill): the least-loaded Claude subscription
 // account of the same auth mode that would admit it now and has headroom for
 // the pool model. It returns false to keep the request where it is.
-// movesSession is a spill that takes a pending move with it, so it lands the
+// movesSession is a spill that lands the
 // session itself and must skip a closed queue as any placement does; a spill
 // that leaves the pin where it is may still land on one.
-func (t usageLimitRetryTransport) admissionSpill(ctx context.Context, accountID string, tried map[string]struct{}, movesSession bool) (accounts.Account, *admissionLease, bool) {
+func (t usageLimitRetryTransport) admissionSpill(ctx context.Context, accountID string, tried map[string]struct{}, warm, movesSession bool) (accounts.Account, *admissionLease, bool) {
 	s := t.server
 	if s == nil || s.admission == nil || s.CredentialBroker != nil || t.provider != accounts.ProviderClaude ||
 		t.attempt == nil || !t.attempt.replayable() {
 		return accounts.Account{}, nil, false
 	}
 	provider := schedulerAccountProvider(t.provider)
-	if !s.admission.shouldSpill(admissionKeyFor(provider, accountID, t.poolModel)) {
+	if !s.admission.shouldSpill(admissionKeyFor(provider, accountID, t.poolModel), warm) {
 		return accounts.Account{}, nil, false
 	}
 	all := filterAccountsForProvider(s.accountListContext(ctx), t.provider)
