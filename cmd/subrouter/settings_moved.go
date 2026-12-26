@@ -103,7 +103,9 @@ func (w *worker) ownPlaces(stateDir string) oldPlaces {
 		name, value, _ := strings.Cut(entry, "=")
 		own.env[name] = value
 	}
-	if w.supervised {
+	if w.handed != nil {
+		delete(own.flags, "addr") // the supervisor's own line to it
+	} else if w.supervised {
 		own.flags["addr"] = w.opened.listen // its own is a socket of the supervisor's
 		delete(own.env, claudeSocketEnv)    // and this is the supervisor's (claudeSocketEnv)
 	}

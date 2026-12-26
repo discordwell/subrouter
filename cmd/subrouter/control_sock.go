@@ -49,8 +49,8 @@ func (w *worker) openControlSock() *controlSock {
 	if runtime.GOOS == "windows" || *w.multiTenant { // a server of tenants has commands that this door does not know
 		return nil
 	}
-	commands := w.server.Lifecycle.TrackRequests(w.server.ControlHandler())
-	if w.supervised && w.opened.listen != "" {
+	commands := w.server.Lifecycle.TrackCommands(w.server.ControlHandler())
+	if w.supervised && w.handed == nil && w.opened.listen != "" {
 		commands = w.holding(commands)
 	}
 	return keepControlSock(filepath.Join(canonicalDir(storepath.StateDir()), controlSockName), w.server.ReadyCheck, commands, w.server.Lifecycle.Leaving(), slog.Default())

@@ -92,6 +92,9 @@ const serveWorkerEnv = "SUBROUTER_TEST_SERVE_WORKER"
 // runHandoverChild runs the binary's own supervise and, as the worker it
 // starts, the real serve or the fake one.
 func runHandoverChild(verb string, args []string) {
+	if idle, err := time.ParseDuration(os.Getenv("SUBROUTER_TEST_RETIRED_IDLE")); err == nil {
+		retiredIdle = idle
+	}
 	var err error
 	switch {
 	case verb == "supervise":

@@ -23,8 +23,12 @@ import (
 const workerIdleTimeout = 620 * time.Second
 
 // retiredIdle is how long a connection of a retired worker may go unused before
-// the worker closes it.
-const retiredIdle = time.Minute
+// the worker closes it. A variable for tests.
+var retiredIdle = time.Minute
+
+// leaverLimit ends even a worker whose last answer goes on and on: its ten
+// minutes (--shutdown-timeout) begin then.
+const leaverLimit = time.Hour
 
 // serveUntilSignal is the serving loop, apart from signal.Notify so a test can
 // deliver the signals itself.
@@ -36,10 +40,13 @@ func serveUntilSignal(server *http.Server, beside []*http.Server, lifecycle *pro
 			}
 		}
 	}
+	lastAnswer, retired := make(chan struct{}), false
 	for {
 		select {
 		case err := <-errCh:
 			return err
+		case <-lastAnswer:
+			return shutdownOnSignal(server, beside, lifecycle, retireSignal, shutdownTimeout, logger, errCh)
 		case sig := <-sigCh:
 			if retireSignal != nil && sig == retireSignal {
 				// Retired by the supervisor: a newer generation now owns new
@@ -49,15 +56,30 @@ func serveUntilSignal(server *http.Server, beside []*http.Server, lifecycle *pro
 				// "Connection: close" (Lifecycle.TrackRequests), so each client
 				// finishes its next request and reconnects onto the new
 				// generation. In-flight requests and streams are unaffected.
-				// The listeners stay open: retirement is not always a hand-over
-				// (a slot retirement has no newer generation on this port), and
-				// the SIGTERM that follows the drain closes them.
+				// A supervisor that hands over connections one by one sends none
+				// after this, and its SIGTERM follows the last. Sockets that the
+				// worker accepts on itself it lets go of at once (serveUntilLeaving),
+				// and then it ends by itself.
+				if retired {
+					continue
+				}
+				retired = true
 				stopTasks()
 				lifecycle.Retire()
 				go func() {
+					began := time.Now()
 					for !lifecycle.ShuttingDown() {
 						time.Sleep(retiredIdle)
 						lifecycle.CloseUnused(retiredIdle)
+						if os.Getenv(handedSocketsEnv) == "" {
+							continue
+						}
+						// Each client has been told to connect anew by now, and nobody can come.
+						for lifecycle.Unanswered() > 0 && time.Since(began) < leaverLimit {
+							time.Sleep(time.Second)
+						}
+						close(lastAnswer)
+						return
 					}
 				}()
 				if logger != nil {

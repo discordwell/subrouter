@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"net"
 	"os"
 	"runtime"
 	"slices"
@@ -24,8 +25,9 @@ type serveSettings struct {
 	opened           struct{ listen, public string }
 	publicHanded     bool // the supervisor has opened.public open and hands over what comes there
 	supervised       bool
-	supervisorSocket string // where it takes commands
-	untold           string // why the supervisor's address cannot be told
+	handed           map[string]net.Listener // the sockets of a supervisor that only holds them (serve_handed.go)
+	supervisorSocket string                  // where it takes commands
+	untold           string                  // why the supervisor's address cannot be told
 }
 
 // readSettings reads config.json, which holds every setting of this machine. Everything after it goes by w.settings, and by the
@@ -33,7 +35,13 @@ type serveSettings struct {
 func (w *worker) readSettings() error {
 	stateDir := storepath.StateDir()
 	w.opened.listen, w.opened.public = *w.addr, strings.TrimSpace(*w.publicAddr)
-	if w.supervised = strings.TrimSpace(os.Getenv(inheritedListenerFDEnv)) != ""; w.supervised {
+	var err error
+	if w.handed, err = handedSockets(); err != nil {
+		return err
+	}
+	if w.supervised = strings.TrimSpace(os.Getenv(inheritedListenerFDEnv)) != ""; w.handed != nil {
+		w.supervisorSocket = os.Getenv(supervisorSocketEnv)
+	} else if w.supervised {
 		supervisor, err := supervisorOf(parentArgs)
 		if err != nil {
 			w.untold = err.Error()
@@ -51,6 +59,9 @@ func (w *worker) readSettings() error {
 		return fmt.Errorf("%w. Correct it. To begin anew, remove both", err)
 	}
 	w.settings = settings
+	if w.handed != nil { // its supervisor opened what this file says
+		w.opened.listen, w.opened.public = settings.Listen, settings.PublicListen
+	}
 	moved := slices.DeleteFunc(old.say(), func(place string) bool { // an installer writes the same address into both
 		return place == "--addr" && w.opened.listen == settings.Listen || place == "--public-addr" && (w.publicHanded || w.opened.public == settings.PublicListen)
 	})
@@ -207,9 +218,13 @@ func (w *worker) machineTokens() (asked bool, good []string) {
 }
 
 // claudeSocketEnv is the environment for the Claude socket. A supervisor from before config.json opens the socket that its own
-// environment names, whatever the file says, and what comes in there needs the guard. Else the file alone counts.
+// environment names, whatever the file says, and what comes in there needs the guard. So does a socket that this worker was handed,
+// whatever the file says by now. Else the file alone counts.
 func (w *worker) claudeSocketEnv(name string) string {
-	if name == claudeSocketEnv && !w.supervised {
+	if claude := w.handed[handedClaude]; name == claudeSocketEnv && claude != nil {
+		return claude.Addr().String()
+	}
+	if name == claudeSocketEnv && (!w.supervised || w.handed != nil) {
 		return ""
 	}
 	return os.Getenv(name)

@@ -78,6 +78,7 @@ type requestProgress struct {
 	remote    string
 	http1Conn net.Conn
 	cancel    context.CancelCauseFunc
+	command   bool // it may say nothing for minutes, and is never cut
 
 	lastByte atomic.Int64
 	bytesIn  atomic.Int64
@@ -296,7 +297,7 @@ func (t *requestTable) sweep(now time.Time) bool {
 	working, abandoned := 0, 0
 	for p := range t.live {
 		silent := p.silentFor(now)
-		if silent >= t.stuckAfter {
+		if silent >= t.stuckAfter && !p.command {
 			p.cutNow(now, t.grace)
 		}
 		switch {
@@ -329,7 +330,20 @@ func (l *Lifecycle) OnlyStuckRequests() <-chan struct{} {
 
 // TrackRequests watches every request next serves for progress. It wraps the
 // whole handler of a listener, so that a request counts from its first byte.
-func (l *Lifecycle) TrackRequests(next http.Handler) http.Handler {
+func (l *Lifecycle) TrackRequests(next http.Handler) http.Handler { return l.track(next, false) }
+
+// TrackCommands is TrackRequests for control.sock. A claim by hand may take six silent minutes, and one that is cut may have been
+// sent: so the process waits for a command as long as for a turn that still moves.
+func (l *Lifecycle) TrackCommands(next http.Handler) http.Handler { return l.track(next, true) }
+
+// Unanswered is how many requests this process still serves: turns, websockets, pages and commands.
+func (l *Lifecycle) Unanswered() int {
+	l.requests.mu.Lock()
+	defer l.requests.mu.Unlock()
+	return len(l.requests.live)
+}
+
+func (l *Lifecycle) track(next http.Handler, command bool) http.Handler {
 	if l == nil {
 		return next
 	}
@@ -337,7 +351,7 @@ func (l *Lifecycle) TrackRequests(next http.Handler) http.Handler {
 		ctx, cancel := context.WithCancelCause(r.Context())
 		defer cancel(nil)
 		now := time.Now()
-		p := &requestProgress{started: now, method: r.Method, path: r.URL.Path, remote: clientRemoteIP(r), cancel: cancel, phase: phaseReading}
+		p := &requestProgress{started: now, method: r.Method, path: r.URL.Path, remote: clientRemoteIP(r), cancel: cancel, command: command, phase: phaseReading}
 		if r.ProtoMajor == 1 {
 			p.http1Conn, _ = ctx.Value(clientConnKey{}).(net.Conn)
 		}
