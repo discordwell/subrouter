@@ -537,8 +537,15 @@ func (r srRunner) signInCommand(name string, login *agentclaude.CredentialInfo) 
 func (r srRunner) moveHeldClaudeProfile(ctx context.Context, store agentclaude.Store, name string, server srServerConfig, publish func() error, resuming bool) error {
 	if resuming {
 		here, err := store.ReadCredential(ctx, store.ClaudeConfigDir(name))
-		if err != nil || here == nil {
-			return fmt.Errorf("read %s's copy here: %v; %s", name, err, r.stillMarked(name, server))
+		if err != nil {
+			return fmt.Errorf("read %s's copy here: %w; %s", name, err, r.stillMarked(name, server))
+		}
+		if here == nil {
+			// The login goes before the name, and only once the server holds it.
+			if err := r.verifyServerHoldsAccount(ctx, server, name); err != nil {
+				return fmt.Errorf("no login of %s is left here, and %s cannot vouch for its own: %w; %s", name, server.Name, err, r.stillMarked(name, server))
+			}
+			return r.removeMovedProfile(ctx, store, name, server, agentclaude.CredentialInfo{}, publish)
 		}
 		there, _, err := r.loginOnServer(ctx, server, name, here)
 		switch there {

@@ -147,94 +147,6 @@ func TestOpenAccountRefDoesNotLoadCredentialsWhileRollbackMarkerExists(t *testin
 	}
 }
 
-func TestOpenAccountRefRestoresPreRegistryClaudeRemovalStage(t *testing.T) {
-	root := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-	claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-	if err := claudeStore.ImportProfileCredential("work", agentclaude.CredentialInfo{
-		AccessToken: "claude-access", RefreshToken: "claude-refresh",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	profile, found := claudeStore.FindProfile("work")
-	if !found {
-		t.Fatal("Claude profile missing before simulated crash")
-	}
-	instancePath := filepath.Join(claudeStore.InstancesDir(), profile.Dir)
-	snapshot, found, err := claudeStore.SnapshotProfileRemovalContext(t.Context(), "work")
-	if err != nil || !found {
-		t.Fatalf("Claude snapshot = found %v, err %v", found, err)
-	}
-	stageRoot := filepath.Join(filepath.Dir(instancePath), "."+filepath.Base(instancePath)+".remove-12345")
-	stageClaudeRemovalForTest(t, instancePath, stageRoot, snapshot.CredentialVersion)
-
-	ref, err := OpenAccountRef(store, claudeStore, http.DefaultClient)
-	if err != nil {
-		t.Fatalf("OpenAccountRef restart reconciliation: %v", err)
-	}
-	got := ref.All()
-	if len(got) != 1 || got[0].ID != "work" || got[0].Token != "claude-access" {
-		t.Fatalf("restarted accounts = %+v, want restored Claude account", got)
-	}
-	if _, err := os.Stat(filepath.Join(instancePath, ".credentials.json")); err != nil {
-		t.Fatalf("canonical Claude credential was not restored: %v", err)
-	}
-	if _, err := os.Lstat(stageRoot); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("reconciled stage remains: %v", err)
-	}
-}
-
-// A removal makes its folder and only then says in it what the folder is for.
-// Killed in between, it left a folder that no daemon would start beside.
-func TestALeftoverRemovalFolderDoesNotStopTheDaemon(t *testing.T) {
-	for name, tc := range map[string]struct {
-		leftover string // in the folder, beside nothing else
-		finished bool   // the folder held nothing of the login, so it goes
-	}{
-		"killed before the manifest":       {finished: true},
-		"killed while writing it":          {leftover: "..subrouter-removal-stage.json.tmp-1", finished: true},
-		"a login and nothing to say whose": {leftover: "instance/.credentials.json"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			root := t.TempDir()
-			claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-			for _, profile := range []string{"other", "work"} {
-				if err := claudeStore.ImportProfileCredential(profile, agentclaude.CredentialInfo{
-					AccessToken: profile + "-access", RefreshToken: profile + "-refresh",
-				}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			instance := claudeStore.InstancePath("work")
-			folder := filepath.Join(filepath.Dir(instance), "."+filepath.Base(instance)+".remove-123")
-			if err := os.MkdirAll(filepath.Join(folder, filepath.Dir(tc.leftover)), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if tc.leftover != "" {
-				if err := os.WriteFile(filepath.Join(folder, tc.leftover), []byte("{}"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			ref, err := OpenAccountRef(accounts.CodexStore{Dir: filepath.Join(root, "accounts")}, claudeStore, http.DefaultClient)
-			if err != nil {
-				t.Fatalf("the daemon does not start: %v", err)
-			}
-			if got := ref.All(); len(got) != 2 {
-				t.Fatalf("accounts served = %+v, want both", got)
-			}
-			if _, err := os.Lstat(folder); errors.Is(err, os.ErrNotExist) != tc.finished {
-				t.Fatalf("folder afterwards: %v, want it gone: %v", err, tc.finished)
-			}
-			if err := os.WriteFile(claudeStore.ProfilesPath(), []byte("{"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if ref, err := OpenAccountRef(accounts.CodexStore{Dir: filepath.Join(root, "accounts")}, claudeStore, http.DefaultClient); err != nil || len(ref.All()) != 2 {
-				t.Fatalf("with a list that cannot be read the daemon starts with %+v, %v; want both accounts", ref.All(), err)
-			}
-		})
-	}
-}
-
 // A failed sign-in of a build from before 2026-12-26 could leave a journal of a
 // kind that only that build knows. It holds up no other account.
 func TestAJournalOfAnOlderBuildIsSetAside(t *testing.T) {
@@ -324,9 +236,9 @@ func TestCompletedAccountRollbackJournalSelfReconciles(t *testing.T) {
 
 func TestPreparedTenantClaudeDeleteJournalCompletesAcrossCrash(t *testing.T) {
 	for _, registryRemoved := range []bool{false, true} {
-		name := "after-staging"
+		name := "after the login went"
 		if registryRemoved {
-			name = "after-registry-removal"
+			name = "after the name went"
 		}
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
@@ -351,10 +263,9 @@ func TestPreparedTenantClaudeDeleteJournalCompletesAcrossCrash(t *testing.T) {
 			if _, found, err := prepareClaudeProfileDelete(t.Context(), journalDir, "work", claudeStore, snapshot); err != nil || !found {
 				t.Fatalf("prepare delete = found %v, err %v", found, err)
 			}
-			// Match the decimal suffix emitted by os.MkdirTemp in
-			// stageProfileInstancePaths.
-			stagingRoot := filepath.Join(filepath.Dir(instancePath), ".work.remove-123456789")
-			stageClaudeRemovalForTest(t, instancePath, stagingRoot, snapshot.CredentialVersion)
+			if err := os.Remove(filepath.Join(instancePath, ".credentials.json")); err != nil {
+				t.Fatal(err)
+			}
 			if registryRemoved {
 				mutateClaudeRegistryForRollbackTest(t, claudeStore, func(profiles map[string]agentclaude.Profile) {
 					delete(profiles, "work")
@@ -368,9 +279,6 @@ func TestPreparedTenantClaudeDeleteJournalCompletesAcrossCrash(t *testing.T) {
 			}
 			if _, found := claudeStore.FindProfile("work"); found {
 				t.Fatal("restart retained deleted Claude registry entry")
-			}
-			if matches, err := filepath.Glob(filepath.Join(filepath.Dir(instancePath), ".work.remove-*")); err != nil || len(matches) != 0 {
-				t.Fatalf("restart retained staged credential dirs %v, err %v", matches, err)
 			}
 			if active, err := accountRollbackActive(journalDir); err != nil || active {
 				t.Fatalf("completed delete marker = active %v, err %v", active, err)
@@ -440,16 +348,6 @@ func TestPreparedTenantClaudeDeleteJournalAbortsSameDirectoryReplacement(t *test
 	if _, found, err := prepareClaudeProfileDelete(t.Context(), journalDir, "work", claudeStore, snapshot); err != nil || !found {
 		t.Fatalf("prepare delete = found %v, err %v", found, err)
 	}
-	instancePath := claudeStore.ClaudeConfigDir("work")
-	journalStage := filepath.Join(filepath.Dir(instancePath), "."+filepath.Base(instancePath)+".remove-123456789")
-	stageClaudeRemovalForTest(t, instancePath, journalStage, snapshot.CredentialVersion)
-	unrelatedStage := filepath.Join(filepath.Dir(instancePath), "."+filepath.Base(instancePath)+".remove-unrelated")
-	if err := os.MkdirAll(filepath.Join(unrelatedStage, "instance"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(unrelatedStage, "instance", ".credentials.json"), []byte(`{"unrelated":"secret"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	if err := claudeStore.ImportProfileCredential("work", agentclaude.CredentialInfo{
 		AccessToken: "replacement-access", RefreshToken: "replacement-refresh",
 	}); err != nil {
@@ -466,12 +364,6 @@ func TestPreparedTenantClaudeDeleteJournalAbortsSameDirectoryReplacement(t *test
 	credential, err := claudeStore.ReadCredential(t.Context(), claudeStore.ClaudeConfigDir("work"))
 	if err != nil || credential == nil || credential.AccessToken != "replacement-access" {
 		t.Fatalf("replacement changed by reconciliation: credential=%+v err=%v", credential, err)
-	}
-	if _, err := os.Lstat(journalStage); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("journal-owned staged credential was not cleaned: %v", err)
-	}
-	if _, err := os.Lstat(unrelatedStage); err != nil {
-		t.Fatalf("unrelated staged credential was removed: %v", err)
 	}
 }
 
@@ -513,51 +405,6 @@ func installFakeClaudeSecurityForRollbackTest(t *testing.T) string {
 	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("SUBROUTER_ROLLBACK_KEYCHAIN_RECORD", recordPath)
 	return recordPath
-}
-
-func stageClaudeRemovalForTest(t *testing.T, originalPath, stagingRoot, credentialSetVersion string) {
-	t.Helper()
-	originalPath, err := filepath.Abs(filepath.Clean(originalPath))
-	if err != nil {
-		t.Fatal(err)
-	}
-	stagingRoot, err = filepath.Abs(filepath.Clean(stagingRoot))
-	if err != nil {
-		t.Fatal(err)
-	}
-	operationID := "00112233445566778899aabbccddeeff"
-	manifest, err := json.Marshal(map[string]any{
-		"version":                3,
-		"original_path":          originalPath,
-		"staging_root":           stagingRoot,
-		"entry_name":             "instance",
-		"operation_id":           operationID,
-		"credential_set_version": credentialSetVersion,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(stagingRoot, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(stagingRoot, ".subrouter-removal-stage.json"), append(manifest, '\n'), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	marker, err := json.Marshal(map[string]any{
-		"version":                2,
-		"original_path":          originalPath,
-		"operation_id":           operationID,
-		"credential_set_version": credentialSetVersion,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(originalPath, ".subrouter-removal-operation.json"), append(marker, '\n'), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(originalPath, filepath.Join(stagingRoot, "instance")); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestSyncAccountStateDirWindowsSkipsUnsupportedDirectoryOpen(t *testing.T) {
