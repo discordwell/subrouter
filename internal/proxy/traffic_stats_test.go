@@ -306,6 +306,17 @@ func TestTrafficFailureReportIncludesRouteAccountAndRetryPath(t *testing.T) {
 	}
 }
 
+func TestTrafficCountsNoCheckThatAStartingAgentMakes(t *testing.T) {
+	stats := NewTrafficStats(time.Now())
+	refuses := stats.trafficCounted(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))
+	for _, request := range []*http.Request{httptest.NewRequest(http.MethodHead, "/", nil), httptest.NewRequest(http.MethodPost, "/v1/messages", nil)} {
+		refuses.ServeHTTP(httptest.NewRecorder(), request)
+	}
+	if got := stats.Snapshot(nil, time.Now()); got.Requests != 1 || got.Responses.Class4xx != 1 {
+		t.Errorf("a check and a refused turn count as %d requests and %d refusals, want one of each", got.Requests, got.Responses.Class4xx)
+	}
+}
+
 func TestTrafficCountsAPanickingHandlerAsProxy5xx(t *testing.T) {
 	stats := NewTrafficStats(time.Now())
 	handler := stats.trafficCounted(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
