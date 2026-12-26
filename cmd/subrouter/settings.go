@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/discordwell/subrouter/internal/buildversion"
 	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
@@ -24,6 +25,7 @@ type serveSettings struct {
 	publicHanded     bool // the supervisor has opened.public open and hands over what comes there
 	supervised       bool
 	supervisorSocket string // where it takes commands
+	program          string // the file that it starts, where it cannot be asked for that
 	untold           string // why the supervisor's address cannot be told
 }
 
@@ -38,7 +40,7 @@ func (w *worker) readSettings() error {
 			w.untold = err.Error()
 			slog.Error("the address that the supervisor opens cannot be told", "error", err)
 		}
-		w.opened.listen, w.supervisorSocket = supervisor.Addr, supervisor.ControlSocket
+		w.opened.listen, w.supervisorSocket, w.program = supervisor.Addr, supervisor.ControlSocket, supervisor.WorkerBin
 	}
 	w.publicHanded = os.Getenv(publicListenerFDEnv) != ""
 	old := w.ownPlaces(stateDir)
@@ -123,7 +125,7 @@ func (w *worker) pinnedOnly() (names []string) {
 // settingsReport is what `sr config`, `sr status`, `sr doctor` and the health body say about the settings, as they stand now:
 // the file may have changed since this worker read it. No token is in it.
 func (w *worker) settingsReport() proxy.SettingsReport {
-	report := proxy.SettingsReport{Settings: w.settings.Masked(), Supervisor: w.supervisorSocket, Untold: w.untold}
+	report := proxy.SettingsReport{Settings: w.settings.Masked(), Supervisor: w.supervisorSocket, Untold: w.untold, Program: w.program, PID: os.Getpid(), Version: buildversion.Version()}
 	stateDir := storepath.StateDir()
 	now, problems, broken, err := config.Now(stateDir)
 	if err != nil {

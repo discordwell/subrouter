@@ -12,13 +12,8 @@ import (
 )
 
 func executableIdentityForProcess(pid int) (processExecutableIdentity, error) {
-	file, err := os.Open(fmt.Sprintf("/proc/%d/exe", pid))
+	sum, err := sha256OfFile(fmt.Sprintf("/proc/%d/exe", pid))
 	if err != nil {
-		return processExecutableIdentity{}, err
-	}
-	defer file.Close()
-	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
 		return processExecutableIdentity{}, err
 	}
 	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
@@ -37,5 +32,24 @@ func executableIdentityForProcess(pid int) (processExecutableIdentity, error) {
 	if len(fields) < 20 {
 		return processExecutableIdentity{}, fmt.Errorf("invalid process stat for pid %d", pid)
 	}
-	return processExecutableIdentity{Kind: "linux-proc-exe-sha256", Value: hex.EncodeToString(hash.Sum(nil)), StartIdentity: "linux:" + fields[19]}, nil
+	return processExecutableIdentity{Kind: "linux-proc-exe-sha256", Value: sum, StartIdentity: "linux:" + fields[19]}, nil
+}
+
+// identityOfFile is the Value of a process that runs the file at path, or "" when there is no such file.
+func identityOfFile(path string) string {
+	sum, _ := sha256OfFile(path)
+	return sum
+}
+
+func sha256OfFile(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }

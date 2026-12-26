@@ -85,8 +85,6 @@ link-time provenance) and hourly
 `recovery_counters` per provider. Release builds stamp `origin/main`; binaries
 built from a checkout report `local-build`. Upstream's `sr status` rollout and
 version-warning block and `sr doctor` version and provenance checks are not
-carried in this fork: every remedy they print is `sr update` or
-`subrouter-deploy.sh install-release`, which this fork does not carry
-(`ops/PATCHES.md` §23), and a local build would always read as provenance
+carried in this fork, since a local build would always read as provenance
 drift. Compare `/_subrouter/health`'s `build` with the CLI's `sr version` by
 hand.

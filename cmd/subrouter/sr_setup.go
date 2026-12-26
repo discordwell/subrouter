@@ -425,10 +425,9 @@ func runDoctorWith(ctx context.Context, controller serviceController, controller
 			checks = append(checks, doctorCheck{"warn", "settings", note})
 		}
 	}
-	// Upstream's doctorVersionChecks (sr_doctor_version.go) are not wired:
-	// every remedy they print ('sr update', subrouter-deploy.sh
-	// install-release) is one this fork does not carry (PATCHES §23), and an
-	// unstamped fork build would always read as a provenance warning.
+	// Upstream's doctorVersionChecks (sr_doctor_version.go) are not wired
+	// (PATCHES §23): an unstamped fork build would always read as a
+	// provenance warning.
 
 	if teamReady {
 		if localOK {

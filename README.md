@@ -39,7 +39,15 @@ make build
 
 ### Updating and rolling back
 
-This fork has no `sr update` or `sr rollback`, no `sr doctor` version check, and no `subrouter-deploy.sh` (`ops/PATCHES.md` §23). To update a release install, run the install command again. `ops/deploy/macos/deploy-laptop.sh` deploys a build to the laptop, and `ops/deploy/lightsail/deploy-box.sh` to the box. A `make build` binary reports its mainline as `local-build`. See [docs/upgrades.md](docs/upgrades.md).
+Where the daemon runs under `subrouter supervise`, one command puts another build in its place and cuts no answer:
+
+```bash
+sr update                    # the newest release
+sr update ./bin/subrouter    # a build of your own; also v0.4.0
+sr update previous           # back to the build before
+```
+
+A build that does not come up, or that has lost accounts, is taken back at once. On a Linux box it needs `sudo`, and `sr update --on <ssh destination> <file>` does it from here. Without a supervisor, run the install command again. A `make build` binary reports its mainline as `local-build`. See [docs/upgrades.md](docs/upgrades.md).
 
 ### Tab completion
 

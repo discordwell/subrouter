@@ -41,10 +41,9 @@ func runForProgram(program string, args []string) error {
 		printVersion(versionOut, program)
 		return nil
 	}
-	// Upstream's `update` / `rollback` verbs and the once-a-day background
-	// `update --auto` (maybeStartAutoUpdate, #381 and #623) are not taken
-	// (PATCHES 23, 29): each replaces the binary outside this fork's deploy
-	// scripts.
+	// `update` is this fork's own (update.go). Upstream's `rollback` and the
+	// once-a-day background `update --auto` (maybeStartAutoUpdate, #381 and
+	// #623) are not taken (PATCHES 23, 29).
 
 	// A spelling the 2026-09 grammar pass retired prints one line naming its
 	// replacement. Here, not only in srRunner.run, because several of them
@@ -147,6 +146,7 @@ var directSRCommands = map[string]struct{}{
 	"box":              {},
 	"boxes":            {},
 	"config":           {},
+	"update":           {},
 	"cost":             {},
 	"daemon":           {},
 	"doctor":           {},

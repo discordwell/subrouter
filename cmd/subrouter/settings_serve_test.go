@@ -34,11 +34,16 @@ type supervisedChild struct {
 
 func superviseIn(t *testing.T, program, home, provider, address string, env []string, args ...string) (s supervisedChild, stopped bool) {
 	t.Helper()
+	return superviseWith(t, "30s", program, home, provider, address, env, args...)
+}
+
+func superviseWith(t *testing.T, ready, program, home, provider, address string, env []string, args ...string) (s supervisedChild, stopped bool) {
+	t.Helper()
 	dir := claudeSocketTestDir(t) // short enough for the workers' sockets
 	s.control = unixHTTPClient(filepath.Join(dir, "sup.sock"))
 	s.control.Timeout = time.Minute
 	argv := append([]string{"supervise", "--addr", address, "--control-socket", filepath.Join(dir, "sup.sock"), "--worker-bin", program,
-		"--ready-timeout", "30s", "--worker-stop-grace", "1s", "--drain-timeout", "5s", "--",
+		"--ready-timeout", ready, "--worker-stop-grace", "1s", "--drain-timeout", "5s", "--",
 		"--sessions", filepath.Join(home, "state", "sessions.json"), "--claude-upstream", provider, "--codex-upstream", provider + "/backend-api/codex",
 		"--fetch-usage=false", "--sr-switch-interval", "1h"}, args...)
 	s.serveChild = &serveChild{base: "http://" + address, output: &lockedBuffer{}, exited: make(chan struct{}), cmd: exec.Command(program, argv...)}
