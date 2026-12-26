@@ -54,7 +54,7 @@ type socketGuardOptions struct {
 	// refuseLoopback is a daemon with a proxy token set: the placeholder
 	// cannot pass the proxy token.
 	refuseLoopback bool
-	hold           *HoldPolicy
+	hold           *frontWait
 }
 
 func newSocketGuardRig(t *testing.T, opts socketGuardOptions) *socketGuardRig {
@@ -94,10 +94,10 @@ func newSocketGuardRig(t *testing.T, opts socketGuardOptions) *socketGuardRig {
 		LocalProxyToken:     map[bool]string{true: socketGuardProxyToken}[opts.refuseLoopback],
 		IdentityAccountID:   socketGuardAccount,
 		IdentityPinRequired: true,
-		Hold:                opts.hold,
 		ClaudeSocketGuard:   rig.guard,
 		claudeCosts:         newClaudeCostStore(filepath.Join(dir, "claude-cost-state.json")),
 	}
+	opts.hold.on(&rig.server)
 	handler := rig.guard.Handler(rig.server.Handler())
 	rig.socket = httptest.NewUnstartedServer(handler)
 	rig.socket.Config.ConnContext = func(ctx context.Context, _ net.Conn) context.Context { return ClaudeSocketConnContext(ctx) }
@@ -245,7 +245,7 @@ func requireGuardAnswer(t *testing.T, reply socketReply, status int) {
 // login's token is fresh.
 func TestClaudeSocketAnswers503ForA401(t *testing.T) {
 	const path = "/v1/messages?beta=true"
-	opts := socketGuardOptions{refuseLoopback: true, hold: holdTestPolicy(2 * time.Second)}
+	opts := socketGuardOptions{refuseLoopback: true, hold: waitsFor(2 * time.Second)}
 	calibration := newSocketGuardRig(t, opts)
 	unguarded := claudeCode(t, calibration.tcp.URL, http.MethodPost, path, ClaudeSocketPlaceholderToken, "sess-401")
 	if unguarded.status != http.StatusUnauthorized {

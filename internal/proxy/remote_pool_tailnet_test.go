@@ -23,7 +23,6 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/discordwell/subrouter/internal/config"
-	"github.com/discordwell/subrouter/session"
 )
 
 const tailnetTestToken = "tok-s3cr3t-do-not-log"
@@ -215,30 +214,6 @@ func TestPeerUploadOverTheTailnetReadsTheInterfacesOnce(t *testing.T) {
 	}
 	if got := host.reads.Load(); got != 1 {
 		t.Fatalf("the interfaces were read %d times during one upload; want once", got)
-	}
-}
-
-func TestLeavingTheTailnetMidTurnKeepsThePeerHolds(t *testing.T) {
-	server, key := heldSessionServer(t, "https://203.0.113.10:31416")
-	server.RemotePool.client.Transport = proxyRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		return nil, errLeftTailnet
-	})
-	logs := &syncBuffer{}
-	server.Logger = slog.New(slog.NewJSONHandler(logs, nil))
-	for i := 0; i < remotePoolFailuresToOpen; i++ {
-		localUpstreamAnswered(server.RemotePool)
-		req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{}`))
-		server.forwardToPeer(server.RemotePool, req, "claude", "s1", "/v1/messages", "", session.NewBody([]byte(`{}`)), remotePoolHoldSet, "peer-acct")
-	}
-	if !server.RemotePool.delegations.active(key, time.Now()) {
-		t.Fatal("leaving the tailnet mid-turn ended the session's hold on the peer")
-	}
-	failed := e2eLogLines(logs, "remote pool forward failed")
-	if len(failed) != remotePoolFailuresToOpen || failed[1]["peer_down"] != false {
-		t.Fatalf("forward-failed lines %v; want the second with peer_down=false", failed)
-	}
-	if kept := e2eLogLines(logs, holdsKeptMessage); len(kept) != 1 || kept[0]["why"] != keptNoRoute {
-		t.Fatalf("holds-kept lines %v; want one with why=no_route", kept)
 	}
 }
 

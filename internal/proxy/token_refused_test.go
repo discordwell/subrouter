@@ -25,8 +25,7 @@ type laptopAndBox struct {
 func newLaptopAndBox(t *testing.T, claudeA, claudeB map[string]string, codexA, codexB []string) laptopAndBox {
 	t.Helper()
 	p := newPair(t, claudeA, claudeB, codexA, codexB)
-	p.a.server.Hold = holdTestPolicy(20 * time.Second)
-	p.a.server.Hold.maxBackoff = 200 * time.Millisecond
+	waitsFor(20 * time.Second).on(&p.a.server)
 	p.token = p.a.server.LocalProxyToken
 	home := httptest.NewServer(p.a.server.Handler())
 	t.Cleanup(home.Close)
@@ -90,25 +89,6 @@ func TestABoxThatForgetsTheTokenForAMomentMovesNoChat(t *testing.T) {
 	}
 }
 
-// After a minute nobody waits: each turn goes on with this machine's own
-// account, and the chat goes home with the first one that the box takes.
-func TestATurnDoesNotWaitForABoxThatKeepsRefusingTheToken(t *testing.T) {
-	l := newLaptopAndBox(t, map[string]string{"ann": usageRolling(0, 150*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
-	l.claude(t, l.home, "s1", nil)
-	remember := l.forget(t)
-	l.lasts()
-	for range 2 {
-		began := time.Now()
-		if got := l.claude(t, l.home, "s1", nil); got.status != http.StatusOK || l.lastOn(t) != "tok-ann" || time.Since(began) > 5*time.Second {
-			t.Errorf("%d %s on %s after %v\n%s", got.status, got.body, l.lastOn(t), time.Since(began), l.logged())
-		}
-	}
-	remember()
-	if got := l.claude(t, l.home, "s1", nil); got.status != http.StatusOK || l.lastOn(t) != "tok-bee" {
-		t.Errorf("once the box takes the token again: %d on %s, want the chat back home", got.status, l.lastOn(t))
-	}
-}
-
 // Another box takes the turn that one refused for the token: the refusal costs
 // none of the tries that a turn has, and none of the first box's other accounts
 // is tried.
@@ -116,7 +96,7 @@ func TestAnotherBoxTakesTheTurn(t *testing.T) {
 	closed := newContractBox(t, eligibleBoxAccount("acct-a"), eligibleBoxAccount("acct-b"), eligibleBoxAccount("acct-c"))
 	open := newContractBox(t, eligibleBoxAccount("acct-d"))
 	closed.turnStatus = http.StatusUnauthorized
-	rig := newHoldRig(t, holdRigOptions{hold: holdTestPolicy(5 * time.Second), upstream: noLocalUpstream(t), exhausted: true,
+	rig := newHoldRig(t, holdRigOptions{hold: waitsFor(5 * time.Second), upstream: noLocalUpstream(t), exhausted: true,
 		peers: []*RemotePool{closed.pool, open.pool}})
 	response, body, err := rig.turn(t, t.Context(), nil)
 	if err != nil || response.StatusCode != http.StatusOK || len(open.seen()) != 1 || len(closed.seen()) > 1 {

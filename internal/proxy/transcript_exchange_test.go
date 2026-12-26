@@ -50,7 +50,7 @@ type exchangeRig struct {
 type exchangeRigOptions struct {
 	local    bool // one local Claude account; otherwise none, and the peer serves
 	peer     bool
-	hold     *HoldPolicy
+	hold     *frontWait
 	upstream func(rig *exchangeRig, w http.ResponseWriter, r *http.Request) // default: the SSE answer
 	extra    *accounts.Account                                              // a second local account, ranked after the first
 }
@@ -144,10 +144,10 @@ func newExchangeRig(t *testing.T, opts exchangeRigOptions) *exchangeRig {
 		MaxBodyBytes:    1 << 20,
 		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
 		LocalProxyToken: exchangeClientToken,
-		Hold:            opts.hold,
 		RemotePool:      rig.pool,
 		Transcripts:     rig.recorder,
 	}
+	opts.hold.on(&server)
 	rig.handler = server.Handler()
 	rig.daemon = newProxyTestServer(t, rig.handler)
 	return rig
@@ -305,9 +305,9 @@ func requireOneExchange(t *testing.T, events []map[string]any, raw []byte, path 
 func TestClientBoundaryTranscriptRecordsAPeerServedTurn(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		hold *HoldPolicy
+		hold *frontWait
 	}{
-		{name: "hold on", hold: holdTestPolicy(2 * time.Second)},
+		{name: "hold on", hold: waitsFor(2 * time.Second)},
 		{name: "hold off"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -343,9 +343,9 @@ func TestClientBoundaryTranscriptRecordsAPeerServedTurn(t *testing.T) {
 func TestClientBoundaryTranscriptRecordsALocalTurnOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		hold *HoldPolicy
+		hold *frontWait
 	}{
-		{name: "hold on", hold: holdTestPolicy(2 * time.Second)},
+		{name: "hold on", hold: waitsFor(2 * time.Second)},
 		{name: "hold off"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -370,7 +370,7 @@ func TestClientBoundaryTranscriptRecordsALocalTurnOnce(t *testing.T) {
 // runs the second attempt.
 func TestClientBoundaryTranscriptRecordsTheAnswerAHeldTurnGot(t *testing.T) {
 	var failed atomic.Bool
-	rig := newExchangeRig(t, exchangeRigOptions{local: true, hold: holdTestPolicy(5 * time.Second),
+	rig := newExchangeRig(t, exchangeRigOptions{local: true, hold: waitsFor(5 * time.Second),
 		upstream: func(rig *exchangeRig, w http.ResponseWriter, r *http.Request) {
 			if failed.CompareAndSwap(false, true) {
 				w.Header().Set("Content-Type", "application/json")

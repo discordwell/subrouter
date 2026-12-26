@@ -55,7 +55,7 @@ func TestKeptCountsEqualARecountWhateverHappens(t *testing.T) {
 
 // randomChange does one thing that can happen to a store, and names it.
 func randomChange(store *Store, rng *rand.Rand, at Ref, account func() string, session func() Ref) (what string, err error) {
-	switch rng.IntN(11) {
+	switch rng.IntN(9) {
 	case 0, 1:
 		for range 1 + rng.IntN(40) {
 			at := session()
@@ -70,23 +70,18 @@ func randomChange(store *Store, rng *rand.Rand, at Ref, account func() string, s
 		}
 		return "a move", err
 	case 3:
-		_, _, err = store.PutRefugee(at.AgentType, at.SessionID, account(), Refugee{Origin: "box"}, 9, func(Assignment) bool { return true })
-		return "a refugee", err
-	case 4:
 		_, err = store.Delete(at.AgentType, at.SessionID)
 		return "a removal", err
-	case 5:
+	case 4:
 		_, err = store.DeleteMany([]Ref{at, session(), session(), session()})
 		return "removals", err
-	case 6:
-		return "a wait", store.Wait(at.AgentType, at.SessionID, Waiting{Peer: "box", Account: account(), Since: time.Now()})
-	case 7:
+	case 5:
 		_, err = store.NoteMainModel(at.AgentType, at.SessionID, "claude-opus", Place{})
 		return "a main model", err
-	case 8:
+	case 6:
 		_, _, err = store.Touch(at.AgentType, at.SessionID)
 		return "use", err
-	case 9:
+	case 7:
 		return "an answer", store.NoteAnswered(at.AgentType, at.SessionID, time.Now())
 	default:
 		time.Sleep(time.Duration(rng.IntN(50)) * time.Minute)

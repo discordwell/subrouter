@@ -143,8 +143,8 @@ func TestAClosedQueueRefusesANewTargetedSession(t *testing.T) {
 	if err := json.Unmarshal([]byte(reply.body), &refusal); err != nil {
 		t.Fatalf("refusal body does not decode: %v: %s", err, reply.body)
 	}
-	if v := refusal.Target.Verdict; v == nil || v.Eligible || v.Evicted || v.RefugeeCap.Or(-1) != 0 || refusal.Target.Continuing {
-		t.Fatalf("refusal %+v verdict %+v, want a new placement refused, not evicted, refugee cap 0", refusal.Target, refusal.Target.Verdict)
+	if v := refusal.Target.Verdict; v == nil || v.Eligible || v.Evicted || refusal.Target.Continuing {
+		t.Fatalf("refusal %+v verdict %+v, want a new placement refused, not evicted", refusal.Target, refusal.Target.Verdict)
 	}
 	if got := box.upstream.accounts(); len(got) != 0 {
 		t.Fatalf("upstream contacted %v; a refusal must precede upstream", got)
@@ -170,8 +170,8 @@ func TestUsageStatusPublishesAClosedQueue(t *testing.T) {
 	for name, verdict := range map[string]*selectacct.NewSessionVerdict{
 		"account": row.Normalized.NewSession, "claudefable": row.Normalized.Pools["claudefable"].NewSession,
 	} {
-		if verdict == nil || verdict.Eligible || verdict.Reason != selectacct.VerdictQueueClosed || verdict.Evicted || verdict.RefugeeCap.Or(-1) != 0 {
-			t.Fatalf("%s publishes %+v, want not eligible, %q, not evicted, refugee cap 0", name, verdict, selectacct.VerdictQueueClosed)
+		if verdict == nil || verdict.Eligible || verdict.Reason != selectacct.VerdictQueueClosed || verdict.Evicted {
+			t.Fatalf("%s publishes %+v, want not eligible, %q, not evicted", name, verdict, selectacct.VerdictQueueClosed)
 		}
 	}
 }
@@ -315,41 +315,6 @@ func TestAQueueClosesAtSixteenAndReopensBelow(t *testing.T) {
 	queue.withdraw(t)
 	if v := box.roomyVerdict(); !v.Eligible || gate.closedAccounts()[roomyKey] {
 		t.Fatalf("drained to 15: roomy %+v, want open again", v)
-	}
-}
-
-func TestALocalRefugeeIsNotPlacedOnAClosedQueue(t *testing.T) {
-	for _, closed := range []bool{false, true} {
-		name := "open"
-		if closed {
-			name = "closed"
-		}
-		t.Run(name, func(t *testing.T) {
-			policy := strandedPolicy(nil)
-			gate := newAdmissionControl()
-			rig := newWarmPeerRigGated(t, policy, false, func(int64) error { return refusedFailure() }, gate)
-			refugeeHoldsOn(rig.boxB.pool, "acct-b", refugeeSlots, time.Minute)
-			if closed {
-				fillQueue(t, gate, admissionKeyFor(schedulerAccountProvider(accounts.ProviderClaude), "one@example.com", claudePoolModel("claude-opus-5-5")), closedQueue)
-			}
-			findDown(t, rig.boxA.pool)
-			answer := rig.sendAsync(t, holdTurnBody)
-			if !closed {
-				got := notHeld(t, rig.holdRig, policy, answer, "a refugee")
-				rig.settle(t, 1)
-				if assignment, ok := rig.store.Get("claude", "hold-session"); got.status != http.StatusOK || !ok || assignment.AccountID != "one@example.com" {
-					t.Fatalf("calibration: status %d, assignment %+v (%v), want a refugee on one@example.com; logs:\n%s", got.status, assignment, ok, rig.logs.String())
-				}
-				return
-			}
-			awaitHeld(t, rig.holdRig, policy, answer, "a refugee with the local queue closed")
-			tries := attempts{count: func() int64 { return int64(rig.countLog("refugee not placed")) }, kick: func() {}}
-			heldFor(t, rig.holdRig, answer, tries, 1, "with one@example.com's queue closed")
-			// Its record keeps its main model and names no account (PATCHES §114).
-			if record, ok := rig.store.Get("claude", "hold-session"); ok && record.AccountID != "" {
-				t.Fatalf("hold-session was pinned on a closed account; logs:\n%s", rig.logs.String())
-			}
-		})
 	}
 }
 

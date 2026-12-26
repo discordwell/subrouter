@@ -83,13 +83,9 @@ func TestDaemonsThatSaveBehindLoseNothingOfEachOthers(t *testing.T) {
 					case 2:
 						on, _ := store.Get("claude", id)
 						_, _, err = store.CompareAndPut("claude", id, on.AccountID, account, "")
-					case 3:
-						_, _, err = store.PutRefugee("claude", id, account, Refugee{Origin: "box", PlacedAt: time.Now()}, 99, func(Assignment) bool { return true })
-					case 4:
+					case 3, 4:
 						err = store.NoteAnswered("claude", id, time.Now())
-					case 5:
-						_, _, err = store.NoteHeld("claude", id, time.Now(), time.Minute)
-					case 6:
+					case 5, 6:
 						_, err = store.NoteMainModel("claude", id, account, Place{})
 					case 7:
 						_, err = store.Delete("claude", id)
@@ -98,7 +94,9 @@ func TestDaemonsThatSaveBehindLoseNothingOfEachOthers(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				time.Sleep(time.Duration(rng.IntN(900)) * time.Millisecond)
+				if time.Sleep(time.Duration(rng.IntN(900)) * time.Millisecond); kind == 7 {
+					time.Sleep(2 * timesSavedWithin) // or the other daemon goes on with what is no more
+				}
 			}
 			for _, daemon := range daemons {
 				if err := daemon.SaveAtOnce(); err != nil {
@@ -138,7 +136,6 @@ func fileOf(t *testing.T, path string) string {
 // Where two processes changed one session, the outcome is as if each had
 // written at once: the later one stands where both changed the same thing.
 func TestAChangeNotSavedYetJoinsWhatAnotherProcessWrote(t *testing.T) {
-	all := func(Assignment) bool { return true }
 	for name, tc := range map[string]struct {
 		ours, theirs func(store *Store)
 		want         func(got Assignment, ok bool) bool
@@ -172,22 +169,6 @@ func TestAChangeNotSavedYetJoinsWhatAnotherProcessWrote(t *testing.T) {
 			func(s *Store) { s.Delete("claude", "chat") },
 			func(s *Store) { s.Put("claude", "chat", "c", "") },
 			func(got Assignment, ok bool) bool { return got.AccountID == "c" },
-		},
-		"we marked it waiting, they named its model": {
-			func(s *Store) { s.Wait("claude", "chat", Waiting{Peer: "box"}) },
-			func(s *Store) { s.NoteMainModel("claude", "chat", "claude-opus", Place{}) },
-			func(got Assignment, ok bool) bool {
-				return got.Waiting != nil && got.MainModel == "claude-opus" && got.AccountID == "a"
-			},
-		},
-		"we named its model, they made it a refugee": {
-			func(s *Store) { s.NoteMainModel("claude", "chat", "claude-opus", Place{}) },
-			func(s *Store) {
-				s.PutRefugee("claude", "chat", "c", Refugee{Origin: "box", PlacedAt: time.Now()}, 4, all)
-			},
-			func(got Assignment, ok bool) bool {
-				return got.Refugee != nil && got.MainModel == "claude-opus" && got.AccountID == "c"
-			},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

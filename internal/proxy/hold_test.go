@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,18 +30,6 @@ import (
 // failures are the shapes the laptop logged on 2026-10-20.
 
 const holdTestProxyToken = "hold-test-proxy-token"
-
-// holdTestPolicy holds for deadline with millisecond backoffs, so a test
-// spends its time in attempts, not in waits.
-func holdTestPolicy(deadline time.Duration) *HoldPolicy {
-	return &HoldPolicy{
-		Deadline:    deadline,
-		MaxRequests: 8,
-		MaxBytes:    1 << 20,
-		baseBackoff: 5 * time.Millisecond,
-		maxBackoff:  20 * time.Millisecond,
-	}
-}
 
 // holdRig is one daemon in front of one fake upstream.
 type holdRig struct {
@@ -64,7 +51,7 @@ type holdRig struct {
 }
 
 type holdRigOptions struct {
-	hold      *HoldPolicy
+	hold      *frontWait
 	upstream  http.HandlerFunc
 	accounts  []accounts.Account
 	failDials func(n int64) error // nth dial (1-based) fails with this, nil dials
@@ -74,9 +61,8 @@ type holdRigOptions struct {
 	public    bool // serve PublicHandler, the box's internet-facing listener
 	// peer, when set, is a peer daemon (SUBROUTER_REMOTE_POOL) that answers
 	// every turn with this handler; its usage read is answered empty, so it
-	// is served untargeted. spill is the outage spill (PATCHES §59).
-	peer  http.HandlerFunc
-	spill *OutageSpillPolicy
+	// is served untargeted.
+	peer http.HandlerFunc
 	// exhausted spends every local account until a known reset, so a turn
 	// local cannot serve gets the pool-exhausted 503 and its Retry-After.
 	exhausted bool
@@ -84,8 +70,6 @@ type holdRigOptions struct {
 	peers []*RemotePool
 	// peerSet, when set, is the daemon's peers file, re-read (PATCHES §125).
 	peerSet *PeerSet
-	// peerDownGrace is Server.PeerDownGrace (PATCHES §67); zero is off.
-	peerDownGrace time.Duration
 	// admission, when set, is the daemon's admission gate, so a test can
 	// read its queue; nil is the default gate.
 	admission *admissionControl
@@ -101,9 +85,6 @@ type holdRigOptions struct {
 	// onLog sees every log record as the daemon logs it, before the rig's
 	// log has it, so a test can act at an exact point in a turn.
 	onLog func(slog.Record)
-	// refugeeSlots, when set, is each account's refugee cap
-	// (Server.refugeeSlotsOverride).
-	refugeeSlots func(peer, account, poolModel string) int
 	// retryAfterMax is Server.ClientRetryAfterMax; zero is off.
 	retryAfterMax time.Duration
 	// bodies bounds the request bodies kept; nil is the process's budget.
@@ -215,19 +196,16 @@ func newHoldRig(t *testing.T, opts holdRigOptions) *holdRig {
 		LocalProxyToken:  holdTestProxyToken,
 		RefreshAccountFn: opts.refresh,
 		Lifecycle:        opts.lifecycle,
-		Hold:             opts.hold,
 		RemotePool:       rig.pool,
 		RemotePeers:      opts.peers,
 		PeerSet:          opts.peerSet,
-		OutageSpill:      opts.spill,
-		PeerDownGrace:    opts.peerDownGrace,
 		admission:        opts.admission,
 		ActiveSessions:   opts.active,
 
-		refugeeSlotsOverride: opts.refugeeSlots,
-		ClientRetryAfterMax:  opts.retryAfterMax,
-		bodies:               opts.bodies,
+		ClientRetryAfterMax: opts.retryAfterMax,
+		bodies:              opts.bodies,
 	}
+	opts.hold.on(&server)
 	handler := server.Handler()
 	if opts.public {
 		handler = server.PublicHandler()
@@ -278,6 +256,19 @@ func (rig *holdRig) send(t *testing.T, ctx context.Context, path, body string, e
 	defer resp.Body.Close()
 	got, readErr := io.ReadAll(resp.Body)
 	return resp, string(got), readErr
+}
+
+// settle waits for n handler runs to end, so the lines logged after the response went
+// out are in the log.
+func (rig *holdRig) settle(t *testing.T, n int) {
+	t.Helper()
+	for range n {
+		select {
+		case <-rig.handled:
+		case <-time.After(10 * time.Second):
+			t.Fatal("a handler run did not end")
+		}
+	}
 }
 
 func (rig *holdRig) countLog(fragment string) int {
@@ -457,55 +448,11 @@ func answerOK(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(`{"id":"msg_held","type":"message"}`))
 }
 
-// The 10/20 outage, first half: `dial tcp4: lookup api.anthropic.com: no such
-// host` for a few attempts, then the network is back. The client gets the
-// answer, not a 502.
-func TestHoldRidesOutDNSFailureUntilUpstreamAnswers(t *testing.T) {
-	var hits atomic.Int64
-	rig := newHoldRig(t, holdRigOptions{
-		hold: holdTestPolicy(5 * time.Second),
-		upstream: func(w http.ResponseWriter, r *http.Request) {
-			hits.Add(1)
-			if r.Header.Get("Authorization") != "Bearer tok-one" {
-				http.Error(w, "the proxy token reached the upstream", http.StatusUnauthorized)
-				return
-			}
-			answerOK(w, r)
-		},
-		failDials: func(n int64) error {
-			if n <= 3 {
-				return dnsFailure("api.anthropic.com")
-			}
-			return nil
-		},
-	})
-	resp, body, err := rig.turn(t, context.Background(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "msg_held") {
-		t.Fatalf("status = %d body = %q, want the upstream's 200 after the DNS failures", resp.StatusCode, body)
-	}
-	if got := rig.dials.Load(); got != 4 {
-		t.Fatalf("dials = %d, want 3 failed + 1 served", got)
-	}
-	if hits.Load() != 1 {
-		t.Fatalf("upstream hits = %d, want 1", hits.Load())
-	}
-	logs := rig.logs.String()
-	if rig.countLog("proxy hold started") != 1 || !strings.Contains(logs, "reason=upstream_unreachable:dns") {
-		t.Fatalf("want one hold start naming the DNS failure; logs:\n%s", logs)
-	}
-	if rig.countLog("proxy hold ended") != 1 || !strings.Contains(logs, "outcome=answered") || !strings.Contains(logs, "attempts=4") {
-		t.Fatalf("want one hold end, answered on attempt 4; logs:\n%s", logs)
-	}
-}
-
 // The 10/20 outage, second half: the gateway refused connections, which
 // reached clients as "502 upstream request failed".
 func TestHoldRidesOutRefusedConnections(t *testing.T) {
 	rig := newHoldRig(t, holdRigOptions{
-		hold:     holdTestPolicy(5 * time.Second),
+		hold:     waitsFor(5 * time.Second),
 		upstream: answerOK,
 		failDials: func(n int64) error {
 			if n <= 2 {
@@ -542,7 +489,7 @@ func TestHoldRidesOutDialTimeouts(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newHoldRig(t, holdRigOptions{
-				hold:     holdTestPolicy(5 * time.Second),
+				hold:     waitsFor(5 * time.Second),
 				upstream: answerOK,
 				failDials: func(n int64) error {
 					if n <= 2 {
@@ -576,79 +523,13 @@ func TestHoldRidesOutDialTimeouts(t *testing.T) {
 	}
 }
 
-// A fake upstream that fails N times with a server error, then answers.
-func TestHoldRetriesUpstreamServerErrorsThenServes(t *testing.T) {
-	var hits atomic.Int64
-	failures := []int{http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout}
-	rig := newHoldRig(t, holdRigOptions{
-		hold: holdTestPolicy(5 * time.Second),
-		upstream: func(w http.ResponseWriter, r *http.Request) {
-			if n := hits.Add(1); n <= int64(len(failures)) {
-				_, _ = io.Copy(io.Discard, r.Body)
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(failures[n-1])
-				_, _ = w.Write([]byte(`{"type":"error","error":{"type":"api_error","message":"upstream connect error"}}`))
-				return
-			}
-			answerOK(w, r)
-		},
-	})
-	resp, body, err := rig.post(t, context.Background(), "/v1/messages/count_tokens", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "msg_held") {
-		t.Fatalf("status = %d body = %q, want 200 once the upstream recovers; logs:\n%s", resp.StatusCode, body, rig.logs.String())
-	}
-	if hits.Load() != 5 {
-		t.Fatalf("upstream hits = %d, want 4 failures + 1", hits.Load())
-	}
-	logs := rig.logs.String()
-	if !strings.Contains(logs, "reason=upstream_status:500") || !strings.Contains(logs, "last_reason=upstream_status:504") ||
-		!strings.Contains(logs, "outcome=answered") || !strings.Contains(logs, "attempts=5") {
-		t.Fatalf("want a hold from upstream_status:500 to 504, answered on attempt 5; logs:\n%s", logs)
-	}
-}
-
-// On /v1/messages an Anthropic 5xx is first retried twice on the same account
-// (the overload retries); the hold starts only once those give up, and its
-// attempt runs them again.
-func TestHoldComposesWithTheOverloadRetries(t *testing.T) {
-	var hits atomic.Int64
-	rig := newHoldRig(t, holdRigOptions{
-		hold: holdTestPolicy(30 * time.Second),
-		upstream: func(w http.ResponseWriter, r *http.Request) {
-			if hits.Add(1) <= 3 {
-				_, _ = io.Copy(io.Discard, r.Body)
-				w.WriteHeader(http.StatusServiceUnavailable)
-				_, _ = w.Write([]byte(`{"type":"error","error":{"type":"api_error","message":"upstream connect error"}}`))
-				return
-			}
-			answerOK(w, r)
-		},
-	})
-	resp, body, err := rig.turn(t, context.Background(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d body = %q, want 200; logs:\n%s", resp.StatusCode, body, rig.logs.String())
-	}
-	if hits.Load() != 4 || rig.countLog("retrying after provider overload") != 2 {
-		t.Fatalf("hits = %d, want 1 + 2 overload retries, then the held attempt; logs:\n%s", hits.Load(), rig.logs.String())
-	}
-	if !strings.Contains(rig.logs.String(), "reason=upstream_status:503") || !strings.Contains(rig.logs.String(), "attempts=2") {
-		t.Fatalf("want a hold on upstream_status:503 answered on attempt 2; logs:\n%s", rig.logs.String())
-	}
-}
-
 // `502 refresh selected account: account token refresh did not complete:
 // Post "https://platform.claude.com/v1/oauth/token": dial tcp4: lookup
 // platform.claude.com: no such host` -- the refresh, not the turn, hit DNS.
 func TestHoldRidesOutTokenRefreshNetworkFailure(t *testing.T) {
 	var refreshes atomic.Int64
 	rig := newHoldRig(t, holdRigOptions{
-		hold:     holdTestPolicy(5 * time.Second),
+		hold:     waitsFor(5 * time.Second),
 		upstream: answerOK,
 		refresh: func(_ context.Context, account accounts.Account) (accounts.Account, error) {
 			if refreshes.Add(1) <= 2 {
@@ -677,7 +558,7 @@ func TestHoldRidesOutTokenRefreshNetworkFailure(t *testing.T) {
 func TestHoldNeverRetriesAfterFirstByte(t *testing.T) {
 	var hits atomic.Int64
 	rig := newHoldRig(t, holdRigOptions{
-		hold: holdTestPolicy(5 * time.Second),
+		hold: waitsFor(5 * time.Second),
 		upstream: func(w http.ResponseWriter, r *http.Request) {
 			hits.Add(1)
 			_, _ = io.Copy(io.Discard, r.Body)
@@ -706,92 +587,13 @@ func TestHoldNeverRetriesAfterFirstByte(t *testing.T) {
 	}
 }
 
-// An error body too large to keep is written as it streams, which ends the
-// hold for that request.
-func TestHoldDoesNotRetryAnErrorItHadToStream(t *testing.T) {
-	var hits atomic.Int64
-	big := strings.Repeat("x", holdMaxSwallowedBytes+1024)
-	rig := newHoldRig(t, holdRigOptions{
-		hold: holdTestPolicy(5 * time.Second),
-		upstream: func(w http.ResponseWriter, r *http.Request) {
-			hits.Add(1)
-			_, _ = io.Copy(io.Discard, r.Body)
-			w.WriteHeader(http.StatusBadGateway)
-			_, _ = w.Write([]byte(big))
-		},
-	})
-	resp, body, err := rig.post(t, context.Background(), "/v1/messages/count_tokens", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.StatusCode != http.StatusBadGateway || len(body) != len(big) {
-		t.Fatalf("status = %d len(body) = %d, want the upstream's 502 and its whole body", resp.StatusCode, len(body))
-	}
-	if hits.Load() != 1 {
-		t.Fatalf("upstream hits = %d, want 1: no hold", hits.Load())
-	}
-	if rig.countLog("proxy hold started") != 0 {
-		t.Fatalf("a streamed error must not start a hold; logs:\n%s", rig.logs.String())
-	}
-}
-
-// At the deadline the client gets exactly what it got before holds existed.
-// The deadline's clock jumps past it after the third failed dial, so the
-// test does not depend on how fast an attempt runs on a loaded machine.
-func TestHoldDeadlineAnswersTodaysError(t *testing.T) {
-	alwaysDNS := func(int64) error { return dnsFailure("api.anthropic.com") }
-	today := newHoldRig(t, holdRigOptions{upstream: answerOK, failDials: alwaysDNS})
-	wantResp, wantBody, err := today.turn(t, context.Background(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if today.dials.Load() != 1 {
-		t.Fatalf("without a hold: dials = %d, want 1", today.dials.Load())
-	}
-
-	policy := holdTestPolicy(time.Minute)
-	var pastDeadline atomic.Bool
-	start := time.Now()
-	policy.now = func() time.Time {
-		if pastDeadline.Load() {
-			return start.Add(time.Hour)
-		}
-		return start
-	}
-	held := newHoldRig(t, holdRigOptions{hold: policy, upstream: answerOK, failDials: func(n int64) error {
-		if n == 3 {
-			pastDeadline.Store(true)
-		}
-		return dnsFailure("api.anthropic.com")
-	}})
-	gotResp, gotBody, err := held.turn(t, context.Background(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if held.dials.Load() != 3 {
-		t.Fatalf("dials = %d, want 3: the hold retries until the deadline, then stops", held.dials.Load())
-	}
-	if gotResp.StatusCode != wantResp.StatusCode || gotBody != wantBody {
-		t.Fatalf("held answer %d %q, want today's %d %q", gotResp.StatusCode, gotBody, wantResp.StatusCode, wantBody)
-	}
-	for _, header := range []string{"Content-Type", "X-Content-Type-Options"} {
-		if gotResp.Header.Get(header) != wantResp.Header.Get(header) {
-			t.Fatalf("%s = %q, want today's %q", header, gotResp.Header.Get(header), wantResp.Header.Get(header))
-		}
-	}
-	logs := held.logs.String()
-	if !strings.Contains(logs, "outcome=deadline") || !strings.Contains(logs, "attempts=3") || !strings.Contains(logs, "status=502") {
-		t.Fatalf("hold end should say deadline after 3 attempts with today's 502; logs:\n%s", logs)
-	}
-}
-
 // The token-refresh 502 keeps its X-Subrouter-Transient and Retry-After at the
 // deadline too: a peer reads that header as "no verdict".
 func TestHoldDeadlineKeepsTheRefreshFailureHeaders(t *testing.T) {
 	failing := func(_ context.Context, account accounts.Account) (accounts.Account, error) {
 		return account, &url.Error{Op: "Post", URL: "https://platform.claude.com/v1/oauth/token", Err: dnsFailure("platform.claude.com")}
 	}
-	rig := newHoldRig(t, holdRigOptions{hold: holdTestPolicy(150 * time.Millisecond), upstream: answerOK, refresh: failing})
+	rig := newHoldRig(t, holdRigOptions{hold: waitsFor(150 * time.Millisecond), upstream: answerOK, refresh: failing})
 	resp, body, err := rig.turn(t, context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -801,91 +603,6 @@ func TestHoldDeadlineKeepsTheRefreshFailureHeaders(t *testing.T) {
 	}
 	if !strings.Contains(body, "account token refresh did not complete") {
 		t.Fatalf("body = %q, want today's refresh error", body)
-	}
-}
-
-// The client closing the connection ends the hold at once.
-func TestHoldEndsWhenTheClientGoesAway(t *testing.T) {
-	policy := holdTestPolicy(time.Minute)
-	rig := newHoldRig(t, holdRigOptions{
-		hold:      policy,
-		upstream:  answerOK,
-		failDials: func(int64) error { return dnsFailure("api.anthropic.com") },
-	})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	clientDone := make(chan error, 1)
-	go func() {
-		_, _, err := rig.turn(t, ctx, nil)
-		clientDone <- err
-	}()
-	waitFor(t, "the hold to start", func() bool { return policy.Active() == 1 })
-	cancel()
-	if err := <-clientDone; err == nil {
-		t.Fatal("the client gave up; Do should report it")
-	}
-	select {
-	case <-rig.handled:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the hold outlived the client by 5s")
-	}
-	if policy.Active() != 0 {
-		t.Fatalf("active holds = %d after the client left, want 0", policy.Active())
-	}
-	dialsAtEnd := rig.dials.Load()
-	time.Sleep(100 * time.Millisecond)
-	if rig.dials.Load() != dialsAtEnd {
-		t.Fatal("attempts continued after the hold ended")
-	}
-	if !strings.Contains(rig.logs.String(), "outcome=client_canceled") {
-		t.Fatalf("hold end should say client_canceled; logs:\n%s", rig.logs.String())
-	}
-}
-
-// A client that hangs up the moment it has the held turn's answer was
-// answered; one that left before the answer went out was not. The handler
-// here stands in for the proxy's and the test cancels the request itself,
-// because over a real socket the hang-up races the end of the handler.
-func TestHoldEndSaysAnsweredWhenTheClientHangsUpAfterTheAnswer(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		hangUp  func(w http.ResponseWriter, leave context.CancelFunc)
-		wantEnd string
-	}{
-		{"after the answer", func(w http.ResponseWriter, leave context.CancelFunc) {
-			_, _ = io.WriteString(w, `{"id":"msg_upstream"}`)
-			leave()
-		}, "outcome=answered status=200 attempts=2"},
-		{"before the answer", func(w http.ResponseWriter, leave context.CancelFunc) {
-			leave()
-			http.Error(w, "upstream request failed: context canceled", http.StatusBadGateway)
-		}, "outcome=client_canceled status=502 attempts=2"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			logs := &syncBuffer{}
-			server := Server{
-				Hold:            holdTestPolicy(time.Minute),
-				LocalProxyToken: holdTestProxyToken,
-				Logger:          slog.New(slog.NewTextHandler(logs, nil)),
-			}
-			ctx, leave := context.WithCancel(context.Background())
-			defer leave()
-			var attempts atomic.Int64
-			held := server.keepTurnBody(server.holdOnTransientFailure(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if attempts.Add(1) == 1 {
-					noteHoldable(r.Context(), holdMark{status: http.StatusBadGateway, reason: "upstream_unreachable:dns"})
-					http.Error(w, "upstream request failed", http.StatusBadGateway)
-					return
-				}
-				tc.hangUp(w, leave)
-			})))
-			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"claude-opus-5-5"}`))
-			req.Header.Set("Authorization", "Bearer "+holdTestProxyToken)
-			held.ServeHTTP(httptest.NewRecorder(), req)
-			if !strings.Contains(logs.String(), tc.wantEnd) {
-				t.Fatalf("want the hold's end line to say %q; logs:\n%s", tc.wantEnd, logs.String())
-			}
-		})
 	}
 }
 
@@ -904,7 +621,7 @@ func waitFor(t *testing.T, what string, done func() bool) {
 func TestHoldEndsWhenTheDaemonDrains(t *testing.T) {
 	lifecycle := NewLifecycle()
 	rig := newHoldRig(t, holdRigOptions{
-		hold:      holdTestPolicy(time.Minute),
+		hold:      waitsFor(time.Minute),
 		upstream:  answerOK,
 		lifecycle: lifecycle,
 		failDials: func(n int64) error {
@@ -940,7 +657,7 @@ func TestHoldLeaves429And529Alone(t *testing.T) {
 		hits       string
 		holdStarts int
 	}
-	run := func(t *testing.T, hold *HoldPolicy, upstream func(*sync.Map) http.HandlerFunc) outcome {
+	run := func(t *testing.T, hold *frontWait, upstream func(*sync.Map) http.HandlerFunc) outcome {
 		hits := &sync.Map{}
 		rig := newHoldRig(t, holdRigOptions{hold: hold, accounts: twoAccounts, pin: "cooked@example.com", upstream: upstream(hits)})
 		resp, body, err := rig.turn(t, context.Background(), nil)
@@ -994,7 +711,7 @@ func TestHoldLeaves429And529Alone(t *testing.T) {
 	for name, upstream := range cases {
 		t.Run(name, func(t *testing.T) {
 			without := run(t, nil, upstream)
-			with := run(t, holdTestPolicy(5*time.Second), upstream)
+			with := run(t, waitsFor(5*time.Second), upstream)
 			if with.holdStarts != 0 {
 				t.Fatalf("a hold started on %s", name)
 			}
@@ -1009,29 +726,11 @@ func TestHoldLeaves429And529Alone(t *testing.T) {
 // daemon decides, and a peer that goes quiet for minutes reads as a dead one.
 func TestHoldNeverHoldsAPeerForward(t *testing.T) {
 	rig := newHoldRig(t, holdRigOptions{
-		hold:      holdTestPolicy(5 * time.Second),
+		hold:      waitsFor(5 * time.Second),
 		upstream:  answerOK,
 		failDials: func(int64) error { return dnsFailure("api.anthropic.com") },
 	})
 	resp, _, err := rig.turn(t, context.Background(), http.Header{remotePoolHopHeader: {"1"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.StatusCode != http.StatusBadGateway || rig.dials.Load() != 1 {
-		t.Fatalf("status = %d dials = %d, want an immediate 502 after one dial", resp.StatusCode, rig.dials.Load())
-	}
-}
-
-// The public listener (the box's :31416) never holds: it is reachable from the
-// internet, and the peer daemons that call it hold their own turns.
-func TestHoldNeverHoldsOnThePublicListener(t *testing.T) {
-	rig := newHoldRig(t, holdRigOptions{
-		hold:      holdTestPolicy(5 * time.Second),
-		upstream:  answerOK,
-		public:    true,
-		failDials: func(int64) error { return dnsFailure("api.anthropic.com") },
-	})
-	resp, _, err := rig.turn(t, context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1046,7 +745,6 @@ func TestHoldReadsNoBodyBeforeTheCallerIsAuthorized(t *testing.T) {
 	server := Server{
 		LocalProxyToken: holdTestProxyToken,
 		MaxBodyBytes:    1 << 20,
-		Hold:            holdTestPolicy(5 * time.Second),
 	}
 	body := &countingReader{Reader: strings.NewReader(strings.Repeat("x", 4096))}
 	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:31415/v1/messages", body)
@@ -1076,37 +774,11 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Past the cap a failure is answered at once, and the refusal is logged.
-func TestHoldCapAnswersTheOverflowAtOnce(t *testing.T) {
-	policy := holdTestPolicy(time.Minute)
-	policy.MaxRequests = 1
-	rig := newHoldRig(t, holdRigOptions{
-		hold:      policy,
-		upstream:  answerOK,
-		failDials: func(int64) error { return dnsFailure("api.anthropic.com") },
-	})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() { _, _, _ = rig.turn(t, ctx, nil) }()
-	waitFor(t, "the first request's hold", func() bool { return policy.Active() == 1 })
-	started := time.Now()
-	resp, _, err := rig.turn(t, context.Background(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.StatusCode != http.StatusBadGateway || time.Since(started) > 5*time.Second {
-		t.Fatalf("status = %d after %v, want an immediate 502", resp.StatusCode, time.Since(started))
-	}
-	if !strings.Contains(rig.logs.String(), "refused=max_requests") {
-		t.Fatalf("want the refusal logged; logs:\n%s", rig.logs.String())
-	}
-}
-
 // An attempt that never left gives its live debit back: a held request that
 // failed twice and was then served debits its account once, not three times.
 func TestHoldRefundsTheDebitOfAttemptsThatNeverLeft(t *testing.T) {
 	rig := newHoldRig(t, holdRigOptions{
-		hold:     holdTestPolicy(5 * time.Second),
+		hold:     waitsFor(5 * time.Second),
 		upstream: answerOK,
 		failDials: func(n int64) error {
 			if n <= 2 {
@@ -1125,20 +797,6 @@ func TestHoldRefundsTheDebitOfAttemptsThatNeverLeft(t *testing.T) {
 	}
 	if total != 1 {
 		t.Fatalf("live debits = %v, want 1 (the served attempt only)", rig.sched.LiveDebits())
-	}
-}
-
-func TestHoldBackoffDoublesWithJitterAndCaps(t *testing.T) {
-	policy := &HoldPolicy{Deadline: time.Minute}
-	for n := 1; n <= 40; n++ {
-		low, high := policy.backoff(n, func() float64 { return 0 }), policy.backoff(n, func() float64 { return 0.999999 })
-		want := holdMaxBackoff
-		if n <= 5 {
-			want = holdBaseBackoff << (n - 1)
-		}
-		if low != want/2 || high > want || high < want-time.Millisecond {
-			t.Fatalf("attempt %d: wait in [%v, %v], want [%v, %v]", n, low, high, want/2, want)
-		}
 	}
 }
 
@@ -1257,7 +915,7 @@ func TestHoldRidesOutUnreachablePeersWhenThePoolIsSpent(t *testing.T) {
 	dialsA := cutPeer(t, boxA.pool, peerDownFor(1, realDialTimeout(t)))
 	dialsB := cutPeer(t, boxB.pool, peerDownFor(1, refusedFailure()))
 	rig := newHoldRig(t, holdRigOptions{
-		hold:      holdTestPolicy(5 * time.Second),
+		hold:      waitsFor(5 * time.Second),
 		upstream:  noLocalUpstream(t),
 		exhausted: true,
 		peers:     []*RemotePool{boxA.pool, boxB.pool},
@@ -1285,134 +943,13 @@ func TestHoldRidesOutUnreachablePeersWhenThePoolIsSpent(t *testing.T) {
 	}
 }
 
-func setBreakerOpenUntil(pool *RemotePool, until time.Time) {
-	pool.breaker.mu.Lock()
-	pool.breaker.openUntil = until
-	pool.breaker.mu.Unlock()
-}
-
-// After the outage's first strikes the breakers are open and nothing is
-// dialed at all. That turn is held too, and goes to the peer once its
-// breaker lets it. The breaker closes at the worst moment for the hold: the
-// second attempt has skipped the peer for it and has not been answered yet.
-// The hold's clock stands still, so only the peer ends the hold.
-func TestHoldWaitsOutAnOpenPeerBreakerWhenThePoolIsSpent(t *testing.T) {
-	policy := holdTestPolicy(5 * time.Second)
-	policy.now = standingClock()
-	var peer atomic.Pointer[RemotePool]
-	var refusals atomic.Int64
-	rig := newHoldRig(t, holdRigOptions{
-		hold:      policy,
-		upstream:  noLocalUpstream(t),
-		exhausted: true,
-		peer:      peerAnswer,
-		onLog: func(record slog.Record) {
-			if record.Message == "account selection failed" && refusals.Add(1) == 2 {
-				setBreakerOpenUntil(peer.Load(), time.Time{})
-			}
-		},
-	})
-	peer.Store(rig.pool)
-	dials := cutPeer(t, rig.pool, func(int64) error { return nil })
-	setBreakerOpenUntil(rig.pool, time.Now().Add(time.Hour))
-	resp, body, err := rig.turn(t, promptly(t), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rig.settle(t, 1)
-	logs := rig.logs.String()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "msg_peer") {
-		t.Fatalf("status = %d body = %q, want the peer's 200 after its breaker closed; logs:\n%s", resp.StatusCode, body, logs)
-	}
-	// Each health check the peer answered had a dial of its own (cutPeer
-	// keeps no connection), before the turn it cleared; it is not the turn's.
-	// Only the attempt after the breaker closed may check.
-	if turnDials := dials.Load() - rig.peerChecks.Load(); turnDials != 1 || rig.peerChecks.Load() > 1 || rig.peerTurns.Load() != 1 {
-		t.Fatalf("turn dials = %d (dials %d, health checks %d) peer turns = %d, want 1 each: nothing is dialed while the breaker is open",
-			turnDials, dials.Load(), rig.peerChecks.Load(), rig.peerTurns.Load())
-	}
-	if rig.countLog("proxy hold started") != 1 || !strings.Contains(logs, "reason=peers_unreachable:pool_exhausted") ||
-		rig.countLog("outcome=answered status=200 attempts=3 ") != 1 {
-		t.Fatalf("want one hold, answered by the attempt after the breaker closed; logs:\n%s", logs)
-	}
-}
-
-// retryAfterOver60 reports a Retry-After that Claude Code shows to the user
-// and stops on, instead of retrying.
-func retryAfterOver60(resp *http.Response) bool {
-	seconds, err := strconv.Atoi(resp.Header.Get("Retry-After"))
-	return err == nil && seconds > 60
-}
-
-func TestASpentPoolHoldAnswers502HoweverItEnds(t *testing.T) {
-	today := newHoldRig(t, holdRigOptions{upstream: noLocalUpstream(t), exhausted: true, peer: peerAnswer})
-	cutPeer(t, today.pool, func(int64) error { return refusedFailure() })
-	todayResp, todayBody, err := today.turn(t, context.Background(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if unheld := spentPoolAnswerOf(todayResp, todayBody); unheld.status != http.StatusServiceUnavailable || !retryAfterOver60(todayResp) ||
-		unheld.reason != "pool_exhausted" || !strings.HasPrefix(todayBody, "no non-exhausted claude accounts available; next account frees up in") {
-		t.Fatalf("calibration: the unheld answer is %+v with Retry-After %q, want the spent pool's 503 with one over 60 s",
-			unheld, todayResp.Header.Get("Retry-After"))
-	}
-	for _, end := range []struct {
-		name         string
-		maxRequests  int
-		dial         func(t *testing.T) error
-		atSecondDial func(*Lifecycle, *movableClock)
-		logged       string
-	}{
-		{"deadline", 8, nil, func(_ *Lifecycle, clock *movableClock) { clock.set(warmWaitStart.Add(time.Hour)) }, "outcome=deadline status=502"},
-		{"deadline after dial timeouts", 8, realDialTimeout, func(_ *Lifecycle, clock *movableClock) { clock.set(warmWaitStart.Add(time.Hour)) }, "outcome=deadline status=502"},
-		{"no room", 0, nil, nil, "proxy hold refused"},
-		{"drain", 8, nil, func(lifecycle *Lifecycle, _ *movableClock) { lifecycle.Drain() }, "outcome=draining status=502"},
-		{"shutdown", 8, nil, func(lifecycle *Lifecycle, _ *movableClock) { lifecycle.BeginShutdown() }, "outcome=shutdown_502 status=502"},
-	} {
-		t.Run(end.name, func(t *testing.T) {
-			clock := newMovableClock(warmWaitStart)
-			policy := holdTestPolicy(time.Minute)
-			policy.MaxRequests = end.maxRequests
-			policy.now = clock.now
-			lifecycle := NewLifecycle()
-			rig := newHoldRig(t, holdRigOptions{hold: policy, upstream: noLocalUpstream(t), exhausted: true, peer: peerAnswer, lifecycle: lifecycle})
-			failure := refusedFailure()
-			if end.dial != nil {
-				failure = end.dial(t)
-			}
-			cutPeer(t, rig.pool, func(n int64) error {
-				if n == 2 && end.atSecondDial != nil {
-					end.atSecondDial(lifecycle, clock)
-				}
-				return failure
-			})
-			resp, body, err := rig.turn(t, context.Background(), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			rig.settle(t, 1)
-			logs := rig.logs.String()
-			if resp.StatusCode != http.StatusBadGateway || retryAfterOver60(resp) {
-				t.Fatalf("status = %d Retry-After %q body %q, want a 502 Claude Code retries; logs:\n%s",
-					resp.StatusCode, resp.Header.Get("Retry-After"), body, logs)
-			}
-			if !strings.Contains(logs, "reason=peers_unreachable:pool_exhausted") || !strings.Contains(logs, end.logged) {
-				t.Fatalf("want the spent pool's hold ended with %q; logs:\n%s", end.logged, logs)
-			}
-			if started, want := rig.countLog("proxy hold started"), min(end.maxRequests, 1); started != want {
-				t.Fatalf("%d proxy hold started lines, want %d; logs:\n%s", started, want, logs)
-			}
-		})
-	}
-}
-
 // A Fable turn whose Opus substitution found no local account either goes
 // to the peer as the client sent it, on every attempt of the hold.
 func TestPeerOutageHoldSendsThePeerTheFableTurnTheClientSent(t *testing.T) {
 	var mu sync.Mutex
 	var peerBodies []string
 	rig := newHoldRig(t, holdRigOptions{
-		hold:      holdTestPolicy(5 * time.Second),
+		hold:      waitsFor(5 * time.Second),
 		upstream:  noLocalUpstream(t),
 		exhausted: true,
 		peer: func(w http.ResponseWriter, r *http.Request) {
@@ -1443,43 +980,6 @@ func TestPeerOutageHoldSendsThePeerTheFableTurnTheClientSent(t *testing.T) {
 	}
 }
 
-func TestPeerOutageHoldEndsOnClientCancelAndRespectsTheCap(t *testing.T) {
-	policy := holdTestPolicy(time.Minute)
-	policy.MaxRequests = 1
-	rig := newHoldRig(t, holdRigOptions{hold: policy, upstream: noLocalUpstream(t), exhausted: true, peer: peerAnswer})
-	cutPeer(t, rig.pool, func(int64) error { return refusedFailure() })
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	clientDone := make(chan error, 1)
-	go func() {
-		_, _, err := rig.turn(t, ctx, nil)
-		clientDone <- err
-	}()
-	waitFor(t, "the first turn's hold", func() bool { return policy.Active() == 1 })
-
-	started := time.Now()
-	resp, body, err := rig.turn(t, context.Background(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rig.settle(t, 1)
-	if resp.StatusCode != http.StatusBadGateway || retryAfterOver60(resp) || time.Since(started) > 5*time.Second {
-		t.Fatalf("status = %d Retry-After %q body = %q after %v, want an immediate 502", resp.StatusCode, resp.Header.Get("Retry-After"), body, time.Since(started))
-	}
-	if !strings.Contains(rig.logs.String(), "refused=max_requests") {
-		t.Fatalf("want the refusal logged; logs:\n%s", rig.logs.String())
-	}
-
-	cancel()
-	if err := <-clientDone; err == nil {
-		t.Fatal("the client gave up; Do should report it")
-	}
-	rig.settle(t, 1)
-	if policy.Active() != 0 || !strings.Contains(rig.logs.String(), "outcome=client_canceled") {
-		t.Fatalf("active holds = %d, want 0 and a client_canceled hold end; logs:\n%s", policy.Active(), rig.logs.String())
-	}
-}
-
 // A spent pool that a peer answered for -- a decline, a quota answer, a
 // refusal of the target -- is answered at once, as before: the pool really
 // is out, and the hold must not sit on it for minutes.
@@ -1497,7 +997,7 @@ func TestSpentPoolAnswersAtOnceWhenAPeerAnswered(t *testing.T) {
 	}
 	for name, answer := range answers {
 		t.Run(name, func(t *testing.T) {
-			run := func(hold *HoldPolicy) (spentPoolAnswer, *holdRig) {
+			run := func(hold *frontWait) (spentPoolAnswer, *holdRig) {
 				rig := newHoldRig(t, holdRigOptions{hold: hold, upstream: noLocalUpstream(t), exhausted: true, peer: answer})
 				cutPeer(t, rig.pool, func(int64) error { return nil })
 				resp, body, err := rig.turn(t, context.Background(), nil)
@@ -1508,7 +1008,7 @@ func TestSpentPoolAnswersAtOnceWhenAPeerAnswered(t *testing.T) {
 				return spentPoolAnswerOf(resp, body), rig
 			}
 			without, _ := run(nil)
-			with, rig := run(holdTestPolicy(5 * time.Second))
+			with, rig := run(waitsFor(5 * time.Second))
 			if with != without || with.status != http.StatusServiceUnavailable || with.reason != "pool_exhausted" {
 				t.Fatalf("with the hold %+v, without %+v: want the same pool-exhausted 503", with, without)
 			}
@@ -1525,7 +1025,7 @@ func TestSpentPoolAnswersAtOnceWhenAPeerAnswered(t *testing.T) {
 		cutPeer(t, boxA.pool, func(int64) error { return realDialTimeout(t) })
 		cutPeer(t, boxB.pool, func(int64) error { return nil })
 		rig := newHoldRig(t, holdRigOptions{
-			hold:      holdTestPolicy(5 * time.Second),
+			hold:      waitsFor(5 * time.Second),
 			upstream:  noLocalUpstream(t),
 			exhausted: true,
 			peers:     []*RemotePool{boxA.pool, boxB.pool},
@@ -1554,64 +1054,6 @@ func TestSpentPoolAnswersAtOnceWhenAPeerAnswered(t *testing.T) {
 	})
 }
 
-// A peer that took the request and then said nothing until the header
-// timeout may be running the turn. It is never sent again (PATCHES §58): a
-// forward of a spent pool's turn is not held. A session the peer already
-// holds is a stranded chat (PATCHES §67): its turn waits for the peer
-// without being sent there again, and the hold's deadline answers 502. The
-// held session's peer has failed once before, so the timeout opens its
-// breaker.
-func TestSpentPoolNeverHoldsATurnAPeerMayBeRunning(t *testing.T) {
-	quiet := func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		<-r.Context().Done()
-	}
-	newQuietRig := func(t *testing.T) (*holdRig, *HoldPolicy) {
-		policy := holdTestPolicy(5 * time.Second)
-		rig := newHoldRig(t, holdRigOptions{hold: policy, upstream: noLocalUpstream(t), exhausted: true, peer: quiet})
-		cutPeer(t, rig.pool, func(int64) error { return nil })
-		rig.pool.client.Transport.(*http.Transport).ResponseHeaderTimeout = 50 * time.Millisecond
-		return rig, policy
-	}
-	immediate503 := func(t *testing.T, rig *holdRig) {
-		t.Helper()
-		started := time.Now()
-		resp, body, err := rig.turn(t, context.Background(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		rig.settle(t, 1)
-		if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get(subrouterReasonHeader) != "pool_exhausted" || time.Since(started) > 5*time.Second {
-			t.Fatalf("status = %d body = %q after %v, want an immediate pool-exhausted 503", resp.StatusCode, body, time.Since(started))
-		}
-	}
-	t.Run("forwarded", func(t *testing.T) {
-		rig, _ := newQuietRig(t)
-		immediate503(t, rig)
-		if rig.peerTurns.Load() != 1 || rig.countLog("proxy hold started") != 0 {
-			t.Fatalf("peer turns = %d, want 1 and no hold; logs:\n%s", rig.peerTurns.Load(), rig.logs.String())
-		}
-	})
-	t.Run("held on the peer", func(t *testing.T) {
-		rig, policy := newQuietRig(t)
-		immediate503(t, rig)
-		holdOn(t, rig.pool, "hold-session", "peer-acct")
-		clock := newMovableClock(warmWaitStart)
-		policy.now = clock.now
-		answer := rig.sendAsync(t, holdTurnBody)
-		awaitHeld(t, rig, policy, answer, "a stranded chat's turn its box may be running")
-		heldFor(t, rig, answer, attempts{count: clock.reads.Load, kick: func() {}}, 20, "the box may be running it")
-		if rig.pool.breaker.allow(time.Now()) {
-			t.Fatal("the second timeout should have opened the peer's breaker")
-		}
-		if n := rig.peerTurns.Load(); n != 2 {
-			t.Fatalf("peer turns = %d, want 2: the box may be running the held turn and is never sent it again", n)
-		}
-		clock.set(warmWaitStart.Add(5*time.Second + time.Millisecond))
-		retryable(t, <-answer, http.StatusBadGateway)
-	})
-}
-
 // What the peer outage never holds, with its one peer refusing every dial
 // and its breaker open: a side request (count_tokens), a canary
 // (X-Subrouter-No-Retry), a caller the peer is not for, and a daemon with no
@@ -1633,7 +1075,7 @@ func TestPeerOutageHoldLeavesUnheldTurnsAlone(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			run := func(hold *HoldPolicy) (spentPoolAnswer, *holdRig) {
+			run := func(hold *frontWait) (spentPoolAnswer, *holdRig) {
 				rig := newHoldRig(t, holdRigOptions{hold: hold, upstream: noLocalUpstream(t), exhausted: true, peer: tc.peer})
 				if rig.pool != nil {
 					cutPeer(t, rig.pool, func(int64) error { return realDialTimeout(t) })
@@ -1652,7 +1094,7 @@ func TestPeerOutageHoldLeavesUnheldTurnsAlone(t *testing.T) {
 				return spentPoolAnswerOf(resp, body), rig
 			}
 			without, _ := run(nil)
-			with, rig := run(holdTestPolicy(5 * time.Second))
+			with, rig := run(waitsFor(5 * time.Second))
 			if with != without || with.status < 400 {
 				t.Fatalf("with the hold %+v, without %+v: want the same failure", with, without)
 			}
@@ -1661,4 +1103,10 @@ func TestPeerOutageHoldLeavesUnheldTurnsAlone(t *testing.T) {
 			}
 		})
 	}
+}
+
+func peerAnswer(w http.ResponseWriter, r *http.Request) {
+	_, _ = io.Copy(io.Discard, r.Body)
+	w.Header().Set(subrouterAccountHeader, "peer-acct")
+	_, _ = io.WriteString(w, `{"id":"msg_peer"}`)
 }

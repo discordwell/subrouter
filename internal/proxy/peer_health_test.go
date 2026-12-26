@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -203,9 +202,9 @@ func wakeTurn(rig *holdRig, session string) heldTurn {
 	return heldTurn{resp.StatusCode, string(body)}
 }
 
-func wakeRig(t *testing.T, w *wakeBox, deadline time.Duration) (*holdRig, *HoldPolicy) {
+func wakeRig(t *testing.T, w *wakeBox, deadline time.Duration) (*holdRig, *frontWait) {
 	t.Helper()
-	policy := holdTestPolicy(deadline)
+	policy := waitsFor(deadline)
 	rig := newHoldRig(t, holdRigOptions{hold: policy, upstream: noLocalUpstream(t), exhausted: true, peers: []*RemotePool{w.pool}})
 	return rig, policy
 }
@@ -226,7 +225,7 @@ func timedTurn(rig *holdRig, session string) (heldTurn, time.Duration) {
 // answers a check it serves as before.
 func TestAPeerThatDoesNotAnswerIsSkippedAtOnce(t *testing.T) {
 	w := stoppedPeer(t)
-	rig, policy := wakeRig(t, w, 20*time.Second)
+	rig, _ := wakeRig(t, w, 20*time.Second)
 
 	got, took := timedTurn(rig, "first")
 	rig.settle(t, 1)
@@ -270,7 +269,7 @@ func TestAPeerThatDoesNotAnswerIsSkippedAtOnce(t *testing.T) {
 	if got.status != http.StatusOK || !strings.Contains(got.body, "msg_box") || w.health.Load() != 1 {
 		t.Fatalf("once up, the peer got %d %q after %d answered checks; want its 200 after one", got.status, got.body, w.health.Load())
 	}
-	if n := rig.countLog("proxy hold started"); n != 0 || policy.Active() != 0 {
+	if n := rig.countLog("proxy hold started"); n != 0 {
 		t.Fatalf("%d turns were held for a peer nothing here can start; logs:\n%s", n, rig.logs.String())
 	}
 }
@@ -279,7 +278,7 @@ func TestAPeerThatDoesNotAnswerIsSkippedAtOnce(t *testing.T) {
 // peer for its breaker is not held for it either.
 func TestATurnIsNotHeldForAPeerDownAtItsCheckWhoseBreakerIsOpen(t *testing.T) {
 	w := stoppedPeer(t)
-	rig, policy := wakeRig(t, w, 20*time.Second)
+	rig, _ := wakeRig(t, w, 20*time.Second)
 	timedTurn(rig, "first")
 	rig.settle(t, 1)
 	forgetFailedCheck(w.pool)
@@ -290,7 +289,7 @@ func TestATurnIsNotHeldForAPeerDownAtItsCheckWhoseBreakerIsOpen(t *testing.T) {
 	}
 	got, took := timedTurn(rig, "third")
 	rig.settle(t, 1)
-	if got.status != http.StatusServiceUnavailable || took > time.Second || rig.countLog("proxy hold started") != 0 || policy.Active() != 0 {
+	if got.status != http.StatusServiceUnavailable || took > time.Second || rig.countLog("proxy hold started") != 0 {
 		t.Fatalf("with the breaker open the turn got %d after %s; want the 503 at once and no hold; logs:\n%s", got.status, took, rig.logs.String())
 	}
 }
@@ -299,7 +298,7 @@ func TestATurnIsNotHeldForAPeerDownAtItsCheckWhoseBreakerIsOpen(t *testing.T) {
 func TestAPinIsNotHeldForAPeerDownAtItsCheck(t *testing.T) {
 	w := stoppedPeer(t)
 	w.pool.admin.store(remotePoolUsagePath, []byte(`[{"id":"acct-a","provider":"claude"}]`), nil)
-	rig, policy := wakeRig(t, w, 20*time.Second)
+	rig, _ := wakeRig(t, w, 20*time.Second)
 	for _, session := range []string{"first", "second"} {
 		started := time.Now()
 		resp, body, err := rig.turn(t, context.Background(), pinned("acct-a"))
@@ -312,37 +311,8 @@ func TestAPinIsNotHeldForAPeerDownAtItsCheck(t *testing.T) {
 			t.Fatalf("%s pinned turn got %d %q after %s; want the not-found 503 at once; logs:\n%s", session, resp.StatusCode, body, took, rig.logs.String())
 		}
 	}
-	if checks, posts := edgeLines(w); rig.countLog("proxy hold started") != 0 || policy.Active() != 0 || checks != 1 || posts != 0 {
+	if checks, posts := edgeLines(w); rig.countLog("proxy hold started") != 0 || checks != 1 || posts != 0 {
 		t.Fatalf("held %d, edge %q; want no hold and one check; logs:\n%s", rig.countLog("proxy hold started"), w.silentLines(), rig.logs.String())
-	}
-}
-
-// A check whose request never left finds nothing down: a refused or failed
-// dial can be this machine's network, so the turn is held, as for a laptop
-// that dropped off its network (§58), and the breaker judges it as before.
-func TestACheckThatNeverLeftFindsNothingDown(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		fail error
-	}{
-		{"a refused dial", refusedFailure()},
-		{"no route", &net.OpError{Op: "dial", Net: "tcp4", Err: &net.OpError{Op: "connect", Err: syscall.ENETUNREACH}}},
-		{"a failed lookup", dnsFailure("box.example")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			w := newWakeBox(t, refusing)
-			transport := w.pool.client.Transport.(*http.Transport)
-			transport.DialContext = func(context.Context, string, string) (net.Conn, error) { return nil, tc.fail }
-			rig, policy := wakeRig(t, w, 1500*time.Millisecond)
-			done := make(chan heldTurn, 1)
-			go func() { done <- wakeTurn(rig, "offline") }()
-			waitFor(t, "the turn to be held", func() bool { return policy.Active() == 1 })
-			got := <-done
-			rig.settle(t, 1)
-			if got.status != http.StatusBadGateway || w.pool.downAtCheck() || strings.Contains(rig.logs.String(), "skipped_for") {
-				t.Fatalf("got %d, down at its check %v; want the hold's 502 and the peer not down at its check; logs:\n%s", got.status, w.pool.downAtCheck(), rig.logs.String())
-			}
-		})
 	}
 }
 

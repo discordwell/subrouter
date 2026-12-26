@@ -100,17 +100,14 @@ func TestForwardsThatFailInOneBlipCountAsOneFailure(t *testing.T) {
 		t.Fatal("one blip ended the forwarding session's own hold")
 	}
 
-	// Sent after the blip, and it fails too while this machine's own upstream
-	// answers: that is the peer being down (PATCHES §54).
-	localUpstreamAnswered(server.RemotePool)
 	if forward() {
 		t.Fatal("a forward to a blipping peer succeeded")
 	}
 	if server.RemotePool.breaker.allow(time.Now()) {
 		t.Fatal("a failure sent after the last counted failure did not open the breaker")
 	}
-	if !server.RemotePool.breaker.foundDown() || !server.RemotePool.delegations.active(other, time.Now()) {
-		t.Fatal("want the opening to find the peer down and keep its holds until each chat is placed (PATCHES §67)")
+	if !server.RemotePool.delegations.active(other, time.Now()) {
+		t.Fatal("an open breaker ended a hold")
 	}
 }
 
@@ -145,15 +142,14 @@ func TestWebSocketDialsThatFailInOneBlipCountAsOneFailure(t *testing.T) {
 		t.Fatal("one blip evicted another session held on the peer")
 	}
 
-	localUpstreamAnswered(server.RemotePool) // this machine is online (PATCHES §54)
 	if dial() {
 		t.Fatal("a dial to a blipping peer reported the socket as served")
 	}
 	if server.RemotePool.breaker.allow(time.Now()) {
 		t.Fatal("a dial failure sent after the last counted failure did not open the breaker")
 	}
-	if !server.RemotePool.breaker.foundDown() || !server.RemotePool.delegations.active(other, time.Now()) {
-		t.Fatal("want the opening to find the peer down and keep its holds until each chat is placed (PATCHES §67)")
+	if !server.RemotePool.delegations.active(other, time.Now()) {
+		t.Fatal("an open breaker ended a hold")
 	}
 }
 

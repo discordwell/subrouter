@@ -4,13 +4,10 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -97,13 +94,6 @@ func e2eRejected(w http.ResponseWriter) {
 	w.Header().Set("anthropic-ratelimit-unified-reset", strconv.FormatInt(time.Now().Add(2*time.Hour).Unix(), 10))
 	w.WriteHeader(http.StatusTooManyRequests)
 	_, _ = io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"limit reached"}}`)
-}
-
-// e2eLimited answers a 429 that leaves the account limited, not spent.
-func e2eLimited(w http.ResponseWriter) {
-	w.Header().Set("anthropic-ratelimit-unified-status", "allowed_warning")
-	w.WriteHeader(http.StatusTooManyRequests)
-	_, _ = io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}`)
 }
 
 // --- the box: a real Server, measured by its real sweep ------------------------
@@ -891,140 +881,6 @@ func TestE2EWarmHeldSessionIsNotMovedForTheNewSessionFloor(t *testing.T) {
 	if len(warm) != 2 || warm[1].Target != "chip-5" || warm[1].Status != http.StatusOK {
 		t.Fatalf("box turns for the warm session %+v; want turn 2 targeted at chip-5 and served", warm)
 	}
-}
-
-// P8: transient trouble keeps the account; only a forced switch recomputes.
-func TestE2ETransientTroubleKeepsThePinAndASpentWindowRecomputes(t *testing.T) {
-	now := time.Now()
-	// fourteen 100%/5d = 280 with the 2x; fifteen 50%/6.25d = 56, x2 = 112;
-	// the box's b3d 100%/3d = 233 sits between them.
-	local := func() map[string]string {
-		return map[string]string{
-			"fourteen": e2eUsage(now, 0, 4*time.Hour, 0, 120*time.Hour),
-			"fifteen":  e2eUsage(now, 0, 4*time.Hour, 50, 150*time.Hour),
-		}
-	}
-	newPair := func(t *testing.T) (*e2eBox, *e2eLaptop) {
-		box := newE2EBox(t, map[string]string{"b3d": e2eUsage(now, 0, 4*time.Hour, 0, 72*time.Hour)})
-		laptop := newE2ELaptop(t, local(), box.newPool())
-		e2ePrime(t, laptop.server.RemotePool)
-		if got := laptop.turn(t, "s1"); got.ServedBy != "fourteen" {
-			t.Fatalf("turn 1 served by %q; want fourteen (280 > 233)", got.ServedBy)
-		}
-		return box, laptop
-	}
-
-	t.Run("a 529 on a held turn keeps the hold", func(t *testing.T) {
-		box := e2eIncidentBox(t)
-		laptop := newE2ELaptop(t, e2eIncidentLocal(), box.newPool())
-		e2ePrime(t, laptop.server.RemotePool)
-		if got := laptop.turn(t, "s1"); got.ServedBy != "chip-5" {
-			t.Fatalf("turn 1 served by %q; want chip-5", got.ServedBy)
-		}
-		var once sync.Once
-		box.upstream.setAnswer(func(account string, w http.ResponseWriter) bool {
-			answered := false
-			once.Do(func() {
-				answered = true
-				w.WriteHeader(529)
-				_, _ = io.WriteString(w, `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`)
-			})
-			return answered
-		})
-		laptop.turn(t, "s1") // served or passed through as the 529; either way nothing moves
-		if account, held := e2eHold(laptop.server.RemotePool, "s1"); !held || account != "chip-5" {
-			t.Fatalf("hold after the 529 = %q/%v; want chip-5 kept", account, held)
-		}
-		if got := laptop.turn(t, "s1"); got.ServedBy != "chip-5" {
-			t.Fatalf("turn 3 served by %q; want chip-5", got.ServedBy)
-		}
-		for _, turn := range box.seen() {
-			if turn.Target != "chip-5" {
-				t.Fatalf("box turns %+v; every held turn targets chip-5", box.seen())
-			}
-		}
-	})
-
-	// CHARACTERIZATION (origin/main already served one turn on the peer here).
-	t.Run("a refresh blip serves one turn on the box and keeps the local pin", func(t *testing.T) {
-		box, laptop := newPair(t)
-		laptop.server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
-			return account, &url.Error{Op: "Post", URL: "https://platform.claude.com/v1/oauth/token",
-				Err: &net.OpError{Op: "dial", Net: "tcp4", Err: errors.New("no such host")}}
-		}
-		if got := laptop.turn(t, "s1"); got.Status != http.StatusOK || got.Pool != "remote" {
-			t.Fatalf("turn 2: status %d pool %q; the blip turn is served on the box", got.Status, got.Pool)
-		}
-		if pinned := laptop.pinnedTo("s1"); pinned != "fourteen" {
-			t.Fatalf("pin after the blip = %q; want fourteen kept", pinned)
-		}
-		if _, held := e2eHold(laptop.server.RemotePool, "s1"); held {
-			t.Fatal("a one-turn serve left a hold on the box")
-		}
-		laptop.server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
-			return account, nil
-		}
-		if got := laptop.turn(t, "s1"); got.ServedBy != "fourteen" {
-			t.Fatalf("turn 3 served by %q; want fourteen", got.ServedBy)
-		}
-		if turns := box.seen(); len(turns) != 1 {
-			t.Fatalf("box turns %+v; want only the blip turn", turns)
-		}
-	})
-
-	// Upstream #582/#645 (taken): a transient Claude 429 is retried on the
-	// same account first, where the prompt cache is, so the one 429 is served
-	// by fourteen itself after a short backoff; before the merge it was
-	// served by fifteen for this one turn. Either way the pin stays and the
-	// peer is not consulted (P8).
-	t.Run("a limited-not-spent 429 is retried on its account and keeps the local pin", func(t *testing.T) {
-		box, laptop := newPair(t)
-		var once sync.Once
-		laptop.upstream.setAnswer(func(account string, w http.ResponseWriter) bool {
-			answered := false
-			if account == "fourteen" {
-				once.Do(func() { answered = true; e2eLimited(w) })
-			}
-			return answered
-		})
-		if got := laptop.turn(t, "s1"); got.Status != http.StatusOK || got.ServedBy != "fourteen" {
-			t.Fatalf("turn 2: status %d served by %q; want fourteen after the same-account retry", got.Status, got.ServedBy)
-		}
-		if pinned := laptop.pinnedTo("s1"); pinned != "fourteen" {
-			t.Fatalf("pin after a limited 429 = %q; a transient 429 must not move the session", pinned)
-		}
-		if got := laptop.turn(t, "s1"); got.ServedBy != "fourteen" {
-			t.Fatalf("turn 3 served by %q; want fourteen", got.ServedBy)
-		}
-		if turns := box.seen(); len(turns) != 0 {
-			t.Fatalf("box turns %+v; a transient failover never consults the peer", turns)
-		}
-	})
-
-	t.Run("a spent window recomputes across local and the box", func(t *testing.T) {
-		box, laptop := newPair(t)
-		laptop.upstream.setAnswer(func(account string, w http.ResponseWriter) bool {
-			if account == "fourteen" {
-				e2eRejected(w)
-				return true
-			}
-			return false
-		})
-		if got := laptop.turn(t, "s1"); got.Status != http.StatusOK || got.ServedBy != "b3d" {
-			t.Fatalf("turn 2: status %d served by %q; forced off fourteen, b3d (233) outranks fifteen (112)", got.Status, got.ServedBy)
-		}
-		if account, held := e2eHold(laptop.server.RemotePool, "s1"); !held || account != "b3d" {
-			t.Fatalf("hold = %q/%v; want b3d", account, held)
-		}
-		if got := laptop.turn(t, "s1"); got.ServedBy != "b3d" {
-			t.Fatalf("turn 3 served by %q; want b3d (held)", got.ServedBy)
-		}
-		for _, turn := range box.seen() {
-			if turn.Target != "b3d" {
-				t.Fatalf("box turns %+v; want every one targeted at b3d", box.seen())
-			}
-		}
-	})
 }
 
 // P9: the idle timer (warmSessionIdleTTL, an hour) decides WHETHER a

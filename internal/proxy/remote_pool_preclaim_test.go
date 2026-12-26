@@ -439,21 +439,4 @@ func TestAClaimOnlyEverInsertsAndOnlyItsOwnerDropsIt(t *testing.T) {
 			t.Fatalf("%d concurrent claims reported created; want exactly 1", got)
 		}
 	})
-	t.Run("a pending claim is not persisted", func(t *testing.T) {
-		var d remotePoolDelegations
-		d.claim(key, now, ttl, "box")
-		path := t.TempDir() + "/holds.json"
-		d.flush(path, now)
-		var reloaded remotePoolDelegations
-		reloaded.load(path, now)
-		if reloaded.active(key, now) {
-			t.Fatal("a forward still in flight was written out as a hold the peer served")
-		}
-		d.set(key, now, ttl, "peer-acct", "box")
-		d.flush(path, now)
-		reloaded.load(path, now)
-		if !reloaded.active(key, now) {
-			t.Fatal("the confirmed hold was not written")
-		}
-	})
 }
