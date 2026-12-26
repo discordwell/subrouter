@@ -22,7 +22,9 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/buildversion"
+	settings "github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/front"
+	"github.com/discordwell/subrouter/internal/storepath"
 )
 
 const inheritedListenerFDEnv = "SUBROUTER_LISTEN_FD"
@@ -55,6 +57,9 @@ type supervisorConfig struct {
 	// Reload makes this process ask the supervisor on ControlSocket for a new
 	// worker, and supervise nothing itself.
 	Reload bool
+	// Check makes it read these flags and config.json, and supervise nothing:
+	// whether this build could be the supervisor that has them.
+	Check bool
 }
 
 type workerGeneration struct {
@@ -120,6 +125,10 @@ func supervise(args []string) error {
 	if config.Reload {
 		return reloadSupervisor(config, os.Stdout)
 	}
+	if config.Check {
+		_, _, _, err := settings.Load(storepath.StateDir())
+		return err
+	}
 	initial, err := startWorkerGeneration(config, generationInitial)
 	if err != nil {
 		return err
@@ -179,6 +188,7 @@ func parseSupervisorConfig(args []string) (supervisorConfig, error) {
 	flags.IntVar(&config.WorkerProbeMisses, "worker-probe-misses", 3, "unanswered probes in a row after which the active worker is replaced")
 	flags.IntVar(&config.ClaudeSocketYieldExits, "claude-socket-yield-exits", 3, "exits of the active worker within 10 minutes at which the supervisor lets go of the Claude socket, so that a process standing by on its lock serves it; 0 turns this off")
 	flags.BoolVar(&config.Reload, "reload", false, "ask the supervisor on --control-socket for a new worker with this command's serve flags and environment, and exit when that worker serves")
+	flags.BoolVar(&config.Check, "check", false, "read these flags and config.json, start nothing, and exit")
 	if err := flags.Parse(args); err != nil {
 		return supervisorConfig{}, err
 	}
@@ -956,6 +966,9 @@ func inheritedListenerNamed(variable string) (net.Listener, error) {
 	if closeErr != nil {
 		_ = listener.Close()
 		return nil, closeErr
+	}
+	if os.Getenv(handedSocketsEnv) != "" { // this is the supervisor's own line then
+		return listener, nil
 	}
 	return front.NewProxyProtocolListener(listener), nil
 }

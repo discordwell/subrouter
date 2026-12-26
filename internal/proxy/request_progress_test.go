@@ -136,6 +136,28 @@ func TestAStreamThatStopsMovingIsBrokenOff(t *testing.T) {
 }
 
 // A handler that listens to nothing holds neither its client nor the exit.
+// A leaving worker may have nothing to answer for a moment, and then one more request on a connection that is still open.
+func TestARequestThatGetsStuckLaterIsCutToo(t *testing.T) {
+	server, lifecycle, cuts := progressServer(t, func(_ http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/stuck" {
+			<-r.Context().Done()
+		}
+	})
+	lifecycle.Retire()
+	for _, path := range []string{"/", "/stuck", "/", "/stuck"} {
+		client := &http.Client{Timeout: 10 * time.Second}
+		response, err := client.Get(server.URL + path)
+		if want := map[string]int{"/": http.StatusOK, "/stuck": http.StatusBadGateway}[path]; err != nil || response.StatusCode != want {
+			t.Fatalf("%s: %v, %v, want %d", path, response, err, want)
+		}
+		_ = response.Body.Close()
+		time.Sleep(testStuckAfter / 2) // longer than it takes to see that nothing is left
+	}
+	if n := len(cuts()); n != 2 {
+		t.Errorf("%d requests were cut, want 2", n)
+	}
+}
+
 func TestACutRequestWhoseHandlerNeverReturnsHoldsNobody(t *testing.T) {
 	release := make(chan struct{})
 	server, lifecycle, _ := progressServer(t, func(http.ResponseWriter, *http.Request) { <-release })
