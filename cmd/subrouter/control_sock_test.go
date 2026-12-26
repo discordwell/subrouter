@@ -378,8 +378,8 @@ func TestControlSockOfServe(t *testing.T) {
 }
 
 // A claim by hand may take six minutes, and an update or a stop of the daemon lets it end, as it does over TCP: it cut one after
-// five seconds, with no answer, when the claim may have been sent. The command here asks a provider that does not answer until
-// the test says so.
+// five seconds, with no answer, when the claim may have been sent. Until 2026-12-26 it cut one that had been silent for as long as a
+// turn may be then, which is five minutes. The command here asks a provider that does not answer until the test says so.
 func TestACommandOverControlSockEndsBeforeTheDaemon(t *testing.T) {
 	program := serveProgram(t)
 	// machine is a daemon whose way to the provider is shut, and ask starts the command. answered has what came back.
@@ -442,7 +442,7 @@ func TestACommandOverControlSockEndsBeforeTheDaemon(t *testing.T) {
 			return answered
 		}, let
 	}
-	waits := func(t *testing.T, answered chan string, long time.Duration, let func(), output *lockedBuffer) {
+	waits := func(t *testing.T, answered chan string, long time.Duration, let func(), output fmt.Stringer) {
 		t.Helper()
 		select {
 		case got := <-answered:
@@ -464,7 +464,7 @@ func TestACommandOverControlSockEndsBeforeTheDaemon(t *testing.T) {
 		t.Parallel()
 		home, way, ask, let := machine(t)
 		// The supervisor kills a worker one second after it told it to stop, and nobody else has a connection.
-		child, stopped := superviseIn(t, program, home, friendlyProvider(t).URL, reserveSupervisorAddress(t), []string{"HTTPS_PROXY=" + way})
+		child, stopped := superviseIn(t, program, home, friendlyProvider(t).URL, reserveSupervisorAddress(t), []string{"HTTPS_PROXY=" + way, "SUBROUTER_STUCK_AFTER=1s"})
 		if stopped {
 			t.Fatal(child.output.String())
 		}
@@ -480,11 +480,24 @@ func TestACommandOverControlSockEndsBeforeTheDaemon(t *testing.T) {
 			}
 		}
 	})
+	t.Run("an update under a supervisor that only holds sockets", func(t *testing.T) {
+		t.Parallel()
+		home, way, ask, let := machine(t)
+		h := holdSockets(t, friendlyProvider(t).URL)
+		h.home, h.patience, h.env = home, "1s", []string{"HTTPS_PROXY=" + way, "SUBROUTER_STUCK_AFTER=1s"}
+		w := h.start(t, "").serve(t)
+		answered := ask()
+		if err := w.cmd.Process.Signal(retireSignal); err != nil {
+			t.Fatal(err)
+		}
+		waits(t, answered, 4*time.Second, let, w.output)
+		w.gone(t, 20*time.Second, "its command")
+	})
 	t.Run("a stop", func(t *testing.T) {
 		t.Parallel()
 		home, way, ask, let := machine(t)
 		child, stopped := serveIn(t, program, home, friendlyProvider(t).URL, func(c *serveChild) {
-			c.cmd.Env = append(c.cmd.Env, "HTTPS_PROXY="+way)
+			c.cmd.Env = append(c.cmd.Env, "HTTPS_PROXY="+way, "SUBROUTER_STUCK_AFTER=1s")
 			for i, entry := range c.cmd.Env {
 				c.cmd.Env[i] = strings.Replace(entry, `"--shutdown-timeout","5s"`, `"--shutdown-timeout","30s"`, 1)
 			}

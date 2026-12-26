@@ -86,16 +86,14 @@ func (w *worker) startPublicListener() error {
 		// commonest question is "what is this box's pin".
 		slog.Info("subrouter public listener",
 			"addr", publicListenAddr, "fingerprint", identity.Fingerprint)
-		// Certificates come from TLSConfig, so the file arguments are empty.
-		serve := func(listener net.Listener) error { return w.publicServer.ServeTLS(listener, "", "") }
 		if inherited != nil {
-			go sayWhyItStopped(serve, inherited, "public", publicListenAddr)
+			go sayWhyItStopped(w.servePublic, inherited, "public", publicListenAddr)
 		}
-		if inherited == nil || publicListenAddr != w.opened.public {
+		if w.handed == nil && (inherited == nil || publicListenAddr != w.opened.public) {
 			own, err := openShared(publicListenAddr)
 			switch {
 			case err == nil:
-				w.serveUntilLeaving(serve, own, "public")
+				w.serveUntilLeaving(w.servePublic, own, "public")
 			case inherited == nil:
 				return fmt.Errorf("public listener %s: %w", publicListenAddr, err)
 			default:
@@ -104,6 +102,11 @@ func (w *worker) startPublicListener() error {
 		}
 	}
 	return nil
+}
+
+// servePublic takes the certificate from TLSConfig, so the file arguments are empty.
+func (w *worker) servePublic(listener net.Listener) error {
+	return w.publicServer.ServeTLS(listener, "", "")
 }
 
 func sayWhyItStopped(serve func(net.Listener) error, listener net.Listener, which, address string) {
@@ -140,7 +143,7 @@ func openShared(address string) (net.Listener, error) {
 }
 
 // startNewAddress serves the private address of config.json beside the one that a supervisor or systemd opened, when they
-// differ: a change of address needs a new worker and no restart. An address that cannot be opened is said, and costs nothing
+// differ, as they can't where the supervisor reads the file itself (serve_handed.go): a change of address needs a new worker and no restart. An address that cannot be opened is said, and costs nothing
 // that was served before.
 func (w *worker) startNewAddress(server *http.Server, guard listenerGuard) {
 	inherited := w.supervised || strings.TrimSpace(os.Getenv("LISTEN_FDS")) != ""

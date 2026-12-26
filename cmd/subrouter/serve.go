@@ -52,6 +52,7 @@ type worker struct {
 //   - Then the deferred calls run, the last one first: the drain socket, the Claude socket, the public listener, the front,
 //     the sessions, the records' loops, the background passes once more for a return without a signal.
 func serve(args []string) error {
+	go leaveWithoutSupervisor()
 	w := &worker{}
 	if err := w.readFlags(args); err != nil {
 		return err
@@ -161,6 +162,9 @@ func serve(args []string) error {
 	w.logListening()
 	guard := w.inheritedListenerGuard()
 	w.startNewAddress(httpServer, guard)
+	if err := w.serveHanded(httpServer, guard); err != nil {
+		return err
+	}
 	// Soft by design: a socket that cannot open is logged and reported in
 	// health, and TCP serves regardless (claude_socket.go).
 	w.claudeSock.startGuarded(httpServer, slog.Default())

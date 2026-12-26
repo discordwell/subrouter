@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -120,4 +121,97 @@ func TestARetiredWorkerClosesNoConnectionUnderARequest(t *testing.T) {
 		}
 		time.Sleep(retiredIdle) // the last round is over, and the bubble can end
 	})
+}
+
+// How long a worker that leaves stays for whom. On sockets that it was handed it ends by itself: a while after its last answer, an
+// hour and its ten minutes after the start for one that never ends, and not at all for a request that hangs for good. A stop waits for
+// the answers and the Codex turns beside such a request as long as for any other. What it does by itself, as claims, ends at once.
+func TestHowLongAWorkerStaysForItsAnswers(t *testing.T) {
+	if retireSignal == nil {
+		t.Skip("worker retirement signal is unavailable")
+	}
+	const patience, forGood = 10 * time.Minute, 0 // --shutdown-timeout
+	for name, c := range map[string]struct {
+		handed      bool
+		signal      os.Signal
+		answers     []time.Duration // each moves for that long, or hangs for good
+		turn        time.Duration   // so long does a turn on a websocket run
+		after, till time.Duration   // and then the worker is gone
+	}{
+		"its last answer takes half an hour": {true, retireSignal, []time.Duration{30 * time.Minute, time.Minute}, 0, 30 * time.Minute, 31 * time.Minute},
+		"its last answer never ends":         {true, retireSignal, []time.Duration{24 * time.Hour}, 0, time.Hour + patience, time.Hour + patience + 2*retiredIdle},
+		"its last request hangs for good":    {true, retireSignal, []time.Duration{forGood}, 0, 5 * time.Minute, 7 * time.Minute},
+		"an answer beside one that hangs":    {true, retireSignal, []time.Duration{forGood, 30 * time.Minute}, 0, 30 * time.Minute, 31 * time.Minute},
+		"a stop":                             {true, syscall.SIGTERM, []time.Duration{3 * time.Minute}, 0, 3 * time.Minute, 4 * time.Minute},
+		"a stop beside one that hangs":       {false, syscall.SIGTERM, []time.Duration{forGood, 8 * time.Minute}, 0, 8 * time.Minute, 9 * time.Minute},
+		"a stop beside a Codex turn":         {false, syscall.SIGTERM, []time.Duration{forGood}, 8 * time.Minute, 8 * time.Minute, 9 * time.Minute},
+		"a stop, and a turn that never ends": {false, syscall.SIGTERM, []time.Duration{forGood}, 24 * time.Hour, patience, patience + time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if c.handed {
+				t.Setenv(handedSocketsEnv, handedPrivate)
+			}
+			synctest.Test(t, func(t *testing.T) {
+				lifecycle, test := proxy.NewLifecycle(), make(chan struct{})
+				server, listener, ended := &http.Server{ConnContext: proxy.ConnContext, ConnState: lifecycle.TrackConnection}, make(pipes), make(chan error, 1)
+				server.Handler = lifecycle.TrackRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					long, _ := time.ParseDuration(r.URL.Query().Get("long"))
+					if long == forGood {
+						<-test // it hears nothing of its cut
+						return
+					}
+					for began := time.Now(); time.Since(began) < long; time.Sleep(time.Second) {
+						if _, err := io.WriteString(w, "x"); err != nil {
+							return
+						}
+						_ = http.NewResponseController(w).Flush()
+					}
+				}))
+				go func() {
+					_ = server.Serve(listener)
+					ended <- nil
+				}()
+				for _, long := range c.answers {
+					mine, workers := net.Pipe()
+					defer mine.Close()
+					listener <- workers
+					if _, err := io.WriteString(mine, "GET /?long="+long.String()+" HTTP/1.1\r\nHost: worker\r\n\r\n"); err != nil {
+						t.Fatal(err)
+					}
+					go func() { _, _ = io.Copy(io.Discard, mine) }()
+				}
+				if c.turn > 0 {
+					end, _ := lifecycle.TryBeginWebSocketTurn()
+					time.AfterFunc(c.turn, end)
+				}
+				synctest.Wait()
+
+				began, sigCh, served := time.Now(), make(chan os.Signal, 2), make(chan error, 1)
+				var claims atomic.Bool
+				claims.Store(true)
+				go func() {
+					served <- serveUntilSignal(server, nil, lifecycle, patience, nil, ended, sigCh, func() { claims.Store(false) })
+				}()
+				sigCh <- c.signal
+				if c.signal == retireSignal {
+					sigCh <- c.signal // and once more, as when its supervisor dies meanwhile
+				}
+				synctest.Wait()
+				if claims.Load() {
+					t.Error("what the worker does by itself goes on, beside that of the next worker")
+				}
+				select {
+				case <-served:
+				case <-time.After(48 * time.Hour):
+					t.Error("the worker never ends")
+				}
+				if stayed := time.Since(began); stayed < c.after || stayed > c.till {
+					t.Errorf("the worker stayed %s, want %s to %s", stayed, c.after, c.till)
+				}
+				close(test)
+				_ = server.Close()
+				time.Sleep(48 * time.Hour) // whatever ticks is over, and the bubble can end
+			})
+		})
+	}
 }
