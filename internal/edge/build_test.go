@@ -325,7 +325,7 @@ func build() (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := run("build", "-trimpath", "-tags", os.Getenv("EDGE_TAGS"), "-overlay", list, "-o", filepath.Join(work, "subrouter"), "./cmd/subrouter"); err != nil {
+	if err := run("build", "-trimpath", "-overlay", list, "-o", filepath.Join(work, "subrouter"), "./cmd/subrouter"); err != nil {
 		return 0, err
 	}
 	delete(replace, filepath.Join(linked, "src/os/exec.go"))
@@ -382,7 +382,7 @@ func build() (int, error) {
 	if list, err = overlay("edge.json"); err != nil {
 		return 0, err
 	}
-	test := []string{"test", "-c", "-trimpath", "-vet=off", "-tags", "edge," + os.Getenv("EDGE_TAGS"), "-overlay", list, "-o", filepath.Join(work, "edge")}
+	test := []string{"test", "-c", "-trimpath", "-vet=off", "-tags", "edge", "-overlay", list, "-o", filepath.Join(work, "edge")}
 	// EDGE_COVER=<folder> keeps which lines of the program ran in the lab: go tool covdata textfmt -i=<folder> -o=<file>.
 	if folder := os.Getenv("EDGE_COVER"); folder != "" {
 		if err := os.Mkdir(filepath.Join(work, "cover"), 0o755); err != nil {
@@ -466,9 +466,6 @@ func versions(root string) string {
 	}
 	if git(append([]string{"status", "--porcelain"}, program...)...) != "" {
 		said += ", with changes that are not committed"
-	}
-	if tags := os.Getenv("EDGE_TAGS"); tags != "" {
-		said += ", built with the tag " + tags
 	}
 	if fault := os.Getenv("EDGE_FAULT"); fault != "" {
 		said += ", with the fault " + filepath.Base(fault)

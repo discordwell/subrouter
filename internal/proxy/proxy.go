@@ -323,9 +323,9 @@ func (s Server) proxyHandler() http.Handler {
 		sideChannel := sideChannelRequest(requestProvider, sessionAgentType, sessionID, r)
 		// A relay's turn whose session lives on another box goes there, and
 		// that box decides the rest (PATCHES §153). One that this daemon's own front
-		// brings on another main model is placed here (startOf), and so is one that a box
-		// sent back (goBehind): it may have an account of its own for the chat already.
-		freed := countedByItsFront(r) && (relayTurnOf(r.Context()).sentBack() || s.changesMainModel(r, requestProvider, sessionAgentType, sessionID, requestModel))
+		// brings on another main model is placed here (startOf), and so is one that its box
+		// sends back (goBehind).
+		freed := countedByItsFront(r) && (relayTurnOf(r.Context()).mustLeave() || s.changesMainModel(r, requestProvider, sessionAgentType, sessionID, requestModel))
 		if peerAllowed && boundLease == nil && !freed && s.sendToItsBox(w, r, requestProvider, sessionAgentType, sessionID) {
 			return
 		}
