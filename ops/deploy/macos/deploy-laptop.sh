@@ -593,11 +593,6 @@ if [ "$SUPERVISED" = 1 ] && ! knows_supervised_socket "$BIN"; then
     fail "$BIN has no supervisor-owned Claude socket (it lacks owned_by_supervisor). As a supervised worker it would bind SUBROUTER_CLAUDE_SOCKET itself, and the retiring worker would unlink the socket under its successor. Build it from this repo; a build of upstream subrouter cannot run this job. Nothing was changed."
     exit 1
 fi
-
-if LC_ALL=C grep -aq 'subrouter_front is for tests' "$BIN"; then
-    fail "$BIN was built with the tag subrouter_front, which is for tests and never for a machine. Nothing was changed."
-    exit 1
-fi
 if MOVE_WHY=$(not_moved "$BIN"); then
     fail "$MOVE_WHY. Nothing was changed."
     exit 1

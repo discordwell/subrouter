@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -32,9 +33,10 @@ func relayCommand(args []string) error {
 	var boxes []*relay.Box
 	flags.Func("box", "a box as `https://host:port#FINGERPRINT`; once for each box, in any order", func(address string) error {
 		box, err := relay.ParseBox(address, proxy.PinnedTLSConfig)
-		if err == nil {
-			boxes = append(boxes, box)
+		if err == nil && slices.ContainsFunc(boxes, func(b *relay.Box) bool { return b.Pin == box.Pin }) {
+			err = errors.New("this box is named twice")
 		}
+		boxes = append(boxes, box)
 		return err
 	})
 	flags.Usage = func() {
@@ -42,7 +44,8 @@ func relayCommand(args []string) error {
 
 Runs on a machine with no accounts of its own. Point Claude Code and Codex at
 the address it listens on; it sends each session to the box that holds its
-account, and goes on with the others when one is down.`)
+account. A new session goes on with the others when one is down. A session waits
+for its box as long as its prompt cache is there, and then goes on with them too.`)
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {
@@ -66,19 +69,9 @@ account, and goes on with the others when one is down.`)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	var handler interface {
-		http.Handler
-		KeepWarm(context.Context)
-	}
-	if handler, err = relay.New(boxes, token, logger); err != nil {
-		return err
-	}
-	if frontCarries {
-		front, stopFront := newRelayFront(boxes, token, logger)
-		defer stopFront()
-		front.Leaving = ctx.Done()
-		handler = warmFront{front}
-	}
+	front, stopFront := newRelayFront(boxes, token, logger)
+	defer stopFront()
+	front.Leaving = ctx.Done()
 	listener, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return err
@@ -86,8 +79,8 @@ account, and goes on with the others when one is down.`)
 	if setting, err := os.ReadFile(slowStartSetting); err == nil && strings.TrimSpace(string(setting)) == "1" {
 		logger.Info("this machine starts each upload slowly after a pause; faster with: sudo sysctl -w net.ipv4.tcp_slow_start_after_idle=0")
 	}
-	go handler.KeepWarm(ctx)
-	server := &http.Server{Handler: handler, ReadHeaderTimeout: 30 * time.Second}
+	go front.Run()
+	server := &http.Server{Handler: front, ReadHeaderTimeout: 30 * time.Second}
 	ended := make(chan error, 1)
 	go func() { ended <- server.Serve(listener) }()
 	logger.Info("relay ready", "listen", "http://"+listener.Addr().String(), "boxes", len(boxes))
@@ -115,7 +108,11 @@ func readRelayToken(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("--token-file: %w", err)
 	}
-	return strings.TrimSpace(string(body)), nil
+	token := strings.TrimSpace(string(body))
+	if token == "" || strings.ContainsAny(token, " \t\r\n") {
+		return "", fmt.Errorf("--token-file %s holds no token", path)
+	}
+	return token, nil
 }
 
 // sharedClients takes the tokens of the boxes that say shares_clients in config.json.

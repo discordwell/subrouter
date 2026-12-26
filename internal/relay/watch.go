@@ -155,7 +155,7 @@ func (f *Front) watch(b *Box, over context.Context) {
 				b.count()
 			}
 		}
-		if s := b.Silence(); !said && slices.Contains([]State{Down, Gone}, s.State(time.Now(), f.Patience)) {
+		if s := b.Silence(); !said && slices.Contains([]State{Down, Gone}, s.State(time.Now())) {
 			said = true
 			_, err := b.silent()
 			f.logger.Warn("a box does not answer", "box", b.Name, "since", s.Since, "error", err)
@@ -182,8 +182,10 @@ func (f *Front) online(b *Box) bool {
 	return f.Elsewhere != nil && f.Elsewhere(f.life) == nil
 }
 
-// count holds the latest look against the box. The time is the wall clock's,
-// since a Mac's other one stops while it sleeps (PATCHES §54).
+// count holds the latest look against the box. A machine that slept, had no network,
+// or sat behind a gateway that refused new connections learned nothing about any box
+// (PATCHES §67.1). The time is the wall clock's, since a Mac's other one stops while
+// it sleeps (PATCHES §54).
 func (b *Box) count() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -195,13 +197,6 @@ func (b *Box) count() {
 		b.counted.Since = now
 	}
 	b.counted.Last = now
-}
-
-// Gone: the box was silent for the patience, and this machine was online all
-// that time. A machine that slept, had no network, or sat behind a gateway that
-// refused new connections learned nothing about any box (PATCHES §67.1).
-func (f *Front) Gone(b *Box) bool {
-	return b.Silence().State(time.Now(), f.Patience) == Gone
 }
 
 // Silence is the box's, zero while it answers.

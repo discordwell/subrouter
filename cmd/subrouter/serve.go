@@ -105,13 +105,11 @@ func serve(args []string) error {
 	w.claudeSock = newClaudeSocket(w.settings.ClaudeSocket, w.claudeSocketEnv)
 	w.buildServer(activeGenerationCtx)
 	defer saveSessionsBehind(w.store, w.server.Lifecycle.Leaving(), slog.Default())()
-	if frontCarries {
-		stopFront, err := startFront(&w.server, filepath.Dir(*w.sessionPath), *w.publicAddr)
-		if err != nil {
-			return err
-		}
-		defer stopFront()
+	stopFront, err := startFront(&w.server, filepath.Dir(*w.sessionPath), *w.publicAddr)
+	if err != nil {
+		return err
 	}
+	defer stopFront()
 	if err := w.server.ValidateCredentialUpstreams(); err != nil {
 		return err
 	}

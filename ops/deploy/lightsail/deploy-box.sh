@@ -775,10 +775,6 @@ if ! sudo test -f "$CONFIG"; then
   fail "this box has no $CONFIG, and its settings stand in places that no build from here on reads. Run \`sr config import --write\` on it with the build that runs there now (OPERATING.md, \"The settings of a machine\"). Nothing was changed."
   exit 1
 fi
-if LC_ALL=C grep -aq 'subrouter_front is for tests' "$NEW"; then
-  fail "$NEW was built with the tag subrouter_front, which is for tests and never for a machine. Nothing was changed."
-  exit 1
-fi
 # Deploying a pre-isolation build over a post-isolation one IS a rollback past
 # the boundary, whatever it is called. Refuse it here, before anything changes --
 # once a record has been migrated.

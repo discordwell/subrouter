@@ -34,7 +34,7 @@ func TestALostChatGoesWhereAnotherBoxKnowsIt(t *testing.T) {
 				sendTo(w.box("c").Pin, "session_on_another_box")(rw, r)
 			}
 			w.box("b").says(tells)
-			time.Sleep(20 * minute)
+			time.Sleep(61 * minute)
 			low, high := time.Duration(0), time.Duration(0)
 			if away {
 				w.box("c").away(syscall.ECONNREFUSED)
@@ -261,7 +261,7 @@ func TestWhatABoxIsTold(t *testing.T) {
 func TestABoxIsToldThatAChatHasLeft(t *testing.T) {
 	for name, leaves := range map[string]func(a *fakeBox){
 		"its box has no room": func(a *fakeBox) { a.says(refuses(ReasonExhausted)) },
-		"its box is gone":     func(a *fakeBox) { a.away(errSilent); time.Sleep(20 * minute) },
+		"its box is silent":   func(a *fakeBox) { a.away(errSilent); time.Sleep(61 * minute) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			inWorld(t, "a b", func(w *world) {

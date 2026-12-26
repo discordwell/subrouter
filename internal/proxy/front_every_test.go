@@ -1,5 +1,3 @@
-//go:build subrouter_front
-
 package proxy
 
 import (
@@ -9,9 +7,30 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/relay"
 )
+
+// Every server of this package's tests has a front, as serve's has. A tenant's has none.
+func init() {
+	haveFront = func(s *Server) {
+		if s.Front != nil || s.tenantControlAuthorized {
+			return
+		}
+		// No test takes as long, and a front that outlives its test goes on looking
+		// for boxes that are no more, at ports that other tests have by then.
+		life, end := context.WithCancel(context.Background())
+		time.AfterFunc(2*time.Minute, end)
+		s.Front = s.NewFront(life)
+		// What a test says of the hold holds for the front's wait.
+		s.Front.Room.Turns = 0
+		if s.Hold.enabled() {
+			s.Front.Wait, s.Front.Room.Turns = s.Hold.Deadline, s.Hold.MaxRequests
+		}
+		go s.Front.Run()
+	}
+}
 
 // leaveOutTheOldWay skips the tests of what the front replaces, which are the 26 of
 // 32 minutes in which each waits for a hold, a refugee or a lent turn that no longer
@@ -33,6 +52,5 @@ func newCarrier(t testing.TB, boxes []*relay.Box, token string) carrier {
 		box.Know(token)
 	}
 	f := relay.NewFront(t.Context(), func() []*relay.Box { return boxes }, slog.New(slog.DiscardHandler))
-	f.Moves = true
-	return carrier{f, &f.Patience, func(context.Context) { f.Run() }}
+	return carrier{f, func(context.Context) { f.Run() }}
 }

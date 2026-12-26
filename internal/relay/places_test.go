@@ -172,11 +172,12 @@ func TestAnUpdateForgetsNothing(t *testing.T) {
 		n.f.Keep(path)
 		time.Sleep(16 * second)
 		w.likes.Store("s", "")
-		n.wants("a chat of the box that was gone before", n.ask("s"), "b", 0, 0)
-		time.Sleep(saveEvery + second)
+		n.wants("a chat of the short cache whose box was silent before", n.ask("s", "body", short), "b", 0, 0)
+		time.Sleep(2*saveEvery + second)
 		w.wants("in the leaving process too", w.ask("s"), "b", 0, 0)
 		w.livesOn("last", "b")
-		w.wants("the last turn of the leaving process", w.ask("late"), "b", 0, 0)
+		w.likes.Store("late", "")
+		w.wants("the last turn of the leaving process", w.ask("late", "body", short), "b", 0, 0)
 		// The next one read the files just before that, and writes them just after.
 		beside := strings.TrimSuffix(path, ".json") + "-b.json"
 		was, _ := os.ReadFile(path)
@@ -195,36 +196,38 @@ func TestAnUpdateForgetsNothing(t *testing.T) {
 	})
 }
 
-// A restart of this machine, or an outage of its own, never counts against a box
-// (the owner, 2026-10-09: "whenever I reset my computer, which session goes to
-// which box gets reset"). An update takes seconds, and does.
+// A restart of this machine, or an outage of its own, never counts against a box. An
+// update takes seconds, and does. A turn that waits through either goes on at the
+// moment at which its chat's cache is gone.
 func TestASilenceGoesOnThroughAnUpdateAndNotThroughARestart(t *testing.T) {
 	for _, c := range []struct {
-		gap   time.Duration
-		moves bool
-	}{{10 * second, true}, {5 * minute, false}} {
+		gap  time.Duration
+		want State
+	}{{10 * second, Gone}, {5 * minute, Trying}} {
 		t.Run(fmt.Sprint("nobody looks for ", c.gap), func(t *testing.T) {
 			inWorld(t, "here a b", func(w *world) {
 				path := filepath.Join(w.TempDir(), "peer-holds.json")
 				saved := w.f.Keep(path)
 				w.livesOn("s", "a")
+				at := time.Now()
 				w.likes.Store("s", "")
 				w.box("a").away(errSilent)
-				time.Sleep(patience + 10*minute)
+				time.Sleep(50 * minute)
 				w.exit()
 				<-saved
 				time.Sleep(c.gap)
 				n := w.next()
 				n.f.Keep(path)
-				if c.moves {
-					n.wants("the first turn after it", n.ask("s"), "b", 0, 15*second)
-					return
+				waits := n.sends("s")
+				time.Sleep(40 * second)
+				if got := n.own[1].Silence().State(time.Now()); got != c.want {
+					t.Errorf("the box is %q, want %q", got, c.want)
 				}
-				if got := n.ask("s"); got.code != 503 || got.took < n.f.Wait || n.home("s") != "a" {
-					t.Error("the first turn after it:", got)
+				n.asksUntil("s", "b")
+				if took := time.Since(at); took < 60*minute || took > 61*minute {
+					t.Error("it went on after", took)
 				}
-				time.Sleep(patience - n.f.Wait + minute)
-				n.wants("the patience after it", n.ask("s"), "b", 0, 0)
+				<-waits
 			})
 		})
 	}

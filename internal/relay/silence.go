@@ -25,8 +25,12 @@ const (
 	Trying  State = "trying"  // it may be one lost packet, and nobody needs to know
 	Offline State = "offline" // this machine reaches nothing, so nothing is known of the box
 	Down    State = "down"
-	Gone    State = "gone" // for the patience: a person is needed
+	Gone    State = "gone" // a person is needed, and nobody whom all others refused waits for it
 )
+
+// goneAfter is for how long a silence counts against a box until it is gone. No chat
+// goes by it: a chat waits for its box until its own cache is gone (turn.cold).
+const goneAfter = 15 * time.Minute
 
 // lasts is for how long a silence counts against the box before it is more than a lost
 // packet. The owner, 2026-12-23: "it says one box is down or another is down and it's
@@ -34,12 +38,12 @@ const (
 // poll." Of the 187 silences of that day 2 to 6 were longer.
 const lasts = 2 * time.Minute
 
-func (s Silence) State(now time.Time, patience time.Duration) State {
+func (s Silence) State(now time.Time) State {
 	counted, watched := s.Last.Sub(s.Since), now.Sub(s.Last) < unwatched
 	switch {
 	case s.Began.IsZero():
 		return Answers
-	case watched && counted >= patience:
+	case watched && counted >= goneAfter:
 		return Gone
 	case watched && counted >= lasts:
 		return Down
@@ -51,8 +55,8 @@ func (s Silence) State(now time.Time, patience time.Duration) State {
 
 // Words are the state's, for a person. They name no address. Whoever goes on looking
 // adds that it does.
-func (s Silence) Words(now time.Time, patience time.Duration) string {
-	switch s.State(now, patience) {
+func (s Silence) Words(now time.Time) string {
+	switch s.State(now) {
 	case Answers:
 		return ""
 	case Offline:

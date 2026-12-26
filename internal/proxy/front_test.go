@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -21,7 +20,6 @@ func (p *pair) laptop(t *testing.T) (ask func(sessionID, token string, body io.R
 	t.Helper()
 	server := p.a.server
 	server.Front, server.FrontPin = server.NewFront(t.Context()), p.a.pin
-	server.Front.Moves = true
 	go server.Front.Run()
 	private, public := server.Handler(), server.PublicHandler()
 	return func(sessionID, token string, body io.Reader, extra http.Header) *httptest.ResponseRecorder {
@@ -188,15 +186,9 @@ func TestABoxLetsGoOfAChatThatHasLeft(t *testing.T) {
 // for the other one: four times eight minutes, and no end (2026-12-23).
 func TestABoxHasNoFrontWaitForAnotherBox(t *testing.T) {
 	p := newPair(t, map[string]string{"ann": usageRolling(0, 150*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
-	withPatience := func(patience time.Duration) http.Handler {
-		server := p.a.server
-		server.Front, server.FrontPin = server.NewFront(t.Context()), p.a.pin
-		server.Front.Patience, server.Front.Elsewhere = patience, func(context.Context) error { return nil }
-		go server.Front.Run()
-		return server.PublicHandler()
-	}
-	turn := func(box http.Handler, reaches string) *httptest.ResponseRecorder {
-		request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(claudeBody(10)))
+	box := p.a.server.PublicHandler()
+	turn := func(body, reaches string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
 		request.Header, request.RemoteAddr = claudeCodeHeaders(), "203.0.113.4:5000"
 		request.Header.Set("Authorization", "Bearer "+p.token)
 		request.Header.Set(relay.FrontHeader, "1")
@@ -205,31 +197,32 @@ func TestABoxHasNoFrontWaitForAnotherBox(t *testing.T) {
 		box.ServeHTTP(recorder, request)
 		return recorder
 	}
-	box := withPatience(time.Hour)
-	if got := turn(box, p.b.pin); got.Code != http.StatusMisdirectedRequest {
+	if got := turn(claudeBody(10), p.b.pin); got.Code != http.StatusMisdirectedRequest {
 		t.Fatalf("status %d: b's account was to be the better one\n%s", got.Code, p.logged())
 	}
 	for _, srv := range []*httptest.Server{p.b.front, p.b.back} {
 		srv.CloseClientConnections()
 		srv.Close()
 	}
-	if got := turn(box, p.b.pin); got.Header().Get(relay.GoToHeader) != p.b.pin || got.Header().Get(relay.ReasonHeader) == relay.ReasonPlaced {
+	if got := turn(claudeBody(10), p.b.pin); got.Header().Get(relay.GoToHeader) != p.b.pin || got.Header().Get(relay.ReasonHeader) == relay.ReasonPlaced {
 		t.Errorf("a front that knows the other box: status %d %v, want it told that the chat lives there\n%s", got.Code, got.Header(), p.logged())
 	}
-	if got := turn(box, ""); got.Header().Get(relay.AgainHeader) == "" {
-		t.Errorf("a front that does not reach the other box: status %d %v, want it to wait while that may come back\n%s", got.Code, got.Header(), p.logged())
+	held := &p.a.peer().delegations
+	held.mu.Lock()
+	for key, hold := range held.entries {
+		hold.Until = hold.Until.Add(-10 * time.Minute) // since its last answer
+		held.entries[key] = hold
 	}
-	box = withPatience(0) // for which the other box is gone once it has been looked for
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		got := turn(box, "")
-		if got.Code == http.StatusOK && p.provider.last(t).Token == "tok-ann" {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the other box is gone: status %d %v, want this box's own account\n%s", got.Code, got.Header(), p.logged())
-		}
+	held.mu.Unlock()
+	if got := turn(claudeBody(10), ""); got.Header().Get(relay.AgainHeader) == "" {
+		t.Errorf("a front that does not reach the other box: status %d %v, want it to wait while the chat's cache is there\n%s", got.Code, got.Header(), p.logged())
+	}
+	if got := turn(shortCacheBody, ""); got.Code != http.StatusOK || p.provider.last(t).Token != "tok-ann" {
+		t.Errorf("its cache there is gone: status %d %v, want this box's own account\n%s", got.Code, got.Header(), p.logged())
 	}
 }
+
+const shortCacheBody = `{"model":"claude-opus-5-6","stream":true,"system":[{"type":"text","text":"x","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"x"}]}`
 
 // A client reaches this box and not the one that has room, so this one passes the
 // turn on. The answer there may take as long to begin as the provider thinks: a

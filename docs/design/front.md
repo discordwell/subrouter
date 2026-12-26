@@ -16,22 +16,33 @@ The front runs inside the daemon on a machine with accounts, and alone on a mach
    | answers | passes the answer on and notes the place |
    | names another box (421) | goes there, three times at most |
    | has no account for the turn | asks the next box |
-   | says "later": it restarts, or reaches no provider | waits if the box is the chat's home, and else asks the next one |
+   | says "later": it restarts, or reaches no provider | waits if the chat's cache is there, and else asks the next one |
    | does not know this machine's token (401) | treats that as "later" for a minute, and then as "no account" |
-   | is silent | waits if the box is the chat's home, and else asks the next one |
-   | is gone | asks the other boxes, and the daemon on this machine last |
-   | shows another certificate | refuses the turn if the box is the chat's home, and else asks the next one |
+   | is silent | waits if the chat's cache is there, and else asks the next one |
+   | shows another certificate | refuses the turn if the chat's cache is there, and else asks the next one |
 
 3. If nobody took the turn and one of them still may, the turn waits. A wait ends when a box that it waits for is back, or after a pause that grows from 1 to 30 seconds. Then the front forgets what the boxes said and starts again at step 2.
 4. After 8 minutes, or when everybody has refused, the client gets the last refusal, or that of the daemon on this machine if there was one. If no box said anything, it gets a 502 or 503 that its agent tries again. Before that, the front asks the boxes that are gone once more.
 
 Only the front waits. A box that placed the chat on another box names that box, even while it is away, and the front judges the silence itself.
 
-A machine may reach one box and not another that has room. Then the first box passes the turn on, once, over its own front's connections. While that other box is silent, the first one says "later". Once its own front finds the other box gone, it places the chat anew.
+A machine may reach one box and not another that has room. Then the first box passes the turn on, once, over its own front's connections. While that other box is silent and the chat's cache there lives, the first one says "later". After that it places the chat anew.
 
 One function, `next` in `front.go`, decides steps 2 and 3, from the table of what the boxes said. A test holds it against every case.
 
 A token count or a title goes to the chat's home too, but it never changes the home.
+
+## How long a chat waits for its box
+
+The owner decided this on 2026-12-25: "can we run them on another box without busting cache. If we can't, we should wait for an hour."
+
+A chat waits until its prompt cache is gone. That is an hour after its last answer. A chat that asks for the short cache waits five minutes. Which one it asks for stands in the `cache_control` marks of each request, and the longest counts. If a request has no such mark, as each of Codex, the chat waits for the hour.
+
+Then the chat goes on elsewhere, also in the middle of a turn that waits. It asks the other boxes first and the daemon on this machine last. This machine's turn comes when each other box has refused, is gone (see below), or has said "later" for two minutes. How many chats an account takes is up to the ranking, as for a new chat. The chat stays where it went, and does not return when its old box does.
+
+Nobody has to know why the box is silent. If this machine slept or was offline, the chat's cache ran out all the same or it did not, so no chat leaves early.
+
+A turn that was on its way when its box fell silent is an exception. The box may be running it, so it goes nowhere else. After 8 minutes its agent gets a 502 and sends it again, and that turn goes on elsewhere if the cache is gone by then.
 
 ## Whether a box is there
 
@@ -39,7 +50,7 @@ Only a look tells. A look asks the box on an open connection. If that fails, or 
 
 A box that a look does not find is silent. No turn goes to it, and one goroutine looks for it every 5 seconds until it answers.
 
-A silent box is gone after 15 minutes. Those minutes count only while this machine is online. So every 30 seconds the front opens a new connection to another box or to a provider, and a failed look counts only if that works. After 2 minutes in which no look counted, because the machine slept or was offline, the 15 minutes start again. They go on through an update. What happens to the chats of such a box is up to `Moves`. If it is on, they go on elsewhere at once. If it is off, as it is until the owner decides, a chat waits for its box until an hour after its last answer. Then its cache is cold, and it goes on like a new chat.
+A silent box is gone after 15 minutes. From then on a turn that everybody else has refused gets that refusal and does not wait for the box, and a person is told to look at it. No chat leaves its box for that. The minutes count only while this machine is online. So every 30 seconds the front opens a new connection to another box or to a provider, and a failed look counts only if that works. After 2 minutes in which no look counted, because the machine slept or was offline, the 15 minutes start again. They go on through an update.
 
 ## What is sent again
 

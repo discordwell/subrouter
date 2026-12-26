@@ -103,11 +103,15 @@ func (s Server) dialAProvider(ctx context.Context) error {
 	return last
 }
 
+// haveFront gives a server of this package's tests a front (front_every_test.go).
+// Serve gives its own one, and a tenant's has none.
+var haveFront = func(*Server) {}
+
 // fronted sends the turns of this daemon's own clients through its front, and
 // every other request to next: one that a relay, a front or another daemon
 // brings, and one that is refused, before its body is read.
 func (s Server) fronted(next http.Handler) http.Handler {
-	s.haveFront()
+	haveFront(&s)
 	if s.Front == nil {
 		return next
 	}
@@ -168,6 +172,19 @@ func (p *RemotePool) frontWaitsFor(r *http.Request) bool {
 func (p *RemotePool) frontAsks(r *http.Request) bool {
 	turn := relayTurnOf(r.Context())
 	return turn != nil && turn.front && (turn.reaches[p.Fingerprint] || turn.here && p.forFront() != nil)
+}
+
+// cacheGone: the chat that hold names has nothing left on that peer to wait for.
+func (hold remotePoolDelegation) cacheGone(r *http.Request) bool {
+	answered := hold.AnsweredAt
+	if answered.IsZero() {
+		answered = hold.Until.Add(-PeerHoldIdleTTL)
+	}
+	var raw []byte
+	if body := session.BodyFrom(r.Body); body != nil {
+		raw, _ = body.Bytes()
+	}
+	return relay.CacheGone(answered, raw)
 }
 
 // broughtByAFront is a turn whose front does the waiting and the going on.

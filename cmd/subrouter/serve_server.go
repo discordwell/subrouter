@@ -29,10 +29,6 @@ func (w *worker) openStore() (err error) {
 
 // buildServer puts together what every lane has read and opened.
 func (w *worker) buildServer(activeGenerationCtx context.Context) {
-	peerHoldsPath := filepath.Join(filepath.Dir(*w.sessionPath), "peer-holds.json")
-	if frontCarries {
-		peerHoldsPath = "" // the front writes it (startFront)
-	}
 	w.server = proxy.Server{
 		StreamDrops:              &proxy.StreamDropStats{},
 		TokenUsage:               w.tokenUsage,
@@ -81,8 +77,8 @@ func (w *worker) buildServer(activeGenerationCtx context.Context) {
 		TailnetAuth:              w.tailnetAuthorizer,
 		RequireSessionLease:      *w.requireSessionLeases || envTrue("SUBROUTER_REQUIRE_SESSION_LEASES"),
 		ForwardSessionHeaders:    envTrue("SUBROUTER_FORWARD_SESSION_HEADERS"),
-		// The first box keeps peer-holds.json, every other one peer-holds-<name>.json.
-		PeerSet:                   proxy.NewPeerSet(proxy.PeerSetConfig{StateDir: storepath.StateDir(), HoldsPath: peerHoldsPath, Generation: activeGenerationCtx, Logger: slog.Default()}),
+		// With no HoldsPath: where chats live, the front writes down (startFront).
+		PeerSet:                   proxy.NewPeerSet(proxy.PeerSetConfig{StateDir: storepath.StateDir(), Generation: activeGenerationCtx, Logger: slog.Default()}),
 		LocalProxyToken:           w.localProxyToken,
 		MachineTokens:             w.machineTokens,
 		Settings:                  w.settingsReport,

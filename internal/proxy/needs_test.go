@@ -207,7 +207,6 @@ func TestAPageThatDoesNotComeCallsNoBoxDown(t *testing.T) {
 	p := NewRemotePool(peer.URL, "peer-token", "").WithFingerprint(CertificateFingerprint(peer.Certificate().Raw))
 	s := Server{RemotePeers: []*RemotePool{p}, Logger: slog.New(slog.DiscardHandler)}
 	s.Front = relay.NewFront(t.Context(), func() []*relay.Box { return []*relay.Box{p.forFront()} }, s.Logger)
-	s.Front.Patience = 15 * time.Minute
 	page := func() PeerUsageView {
 		p.admin.mu.Lock()
 		for path, entry := range p.admin.entries {

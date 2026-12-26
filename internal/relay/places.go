@@ -19,9 +19,6 @@ import (
 )
 
 const (
-	// cacheLasts is how long a chat's place is worth waiting for: its prompt
-	// cache lives for an hour after its last answer.
-	cacheLasts = time.Hour
 	// bodyUnasked is how long its box surely keeps it, and wants the body at
 	// once.
 	bodyUnasked = 50 * time.Minute
