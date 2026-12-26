@@ -8,20 +8,22 @@ The front runs inside the daemon on a machine with accounts, and alone on a mach
 
 ## What happens to a turn
 
-1. The front looks up where the chat was last answered. If that was within the hour, that box is the chat's home. A chat without a home starts at the daemon on the same machine, or, where there is none, at a box picked by a hash of the chat's id.
+1. The front looks up where the chat was last answered. If that was within the hour, that box is the chat's home. A chat without a home starts at the daemon on the same machine, or, where there is none, at a box picked by a hash of the chat's id. So does a chat that asks for another main model than last time, because only that daemon sees every account. While an earlier model of the chat still has a cache on another box, that daemon passes the chat's turns on.
 2. It asks that box. What the box says decides the next step:
 
    | The box | The front |
    |---|---|
    | answers | passes the answer on and notes the place |
    | names another box (421) | goes there, three times at most |
+   | says that the chat has to leave its account, whose limit is reached (421) | has the daemon on this machine place it, which also sees this machine's accounts |
    | has no account for the turn | asks the next box |
-   | says "later": it restarts, or reaches no provider | waits if the chat's cache is there, and else asks the next one |
+   | says "later": it restarts, reaches no provider, or its account rests for up to a minute | waits if the chat's cache is there, and else asks the next one |
+   | says "later, and only here": a provider may be running the turn | waits, and asks no other box |
    | does not know this machine's token (401) | treats that as "later" for a minute, and then as "no account" |
    | is silent | waits if the chat's cache is there, and else asks the next one |
    | shows another certificate | refuses the turn if the chat's cache is there, and else asks the next one |
 
-3. If nobody took the turn and one of them still may, the turn waits. A wait ends when a box that it waits for is back, or after a pause that grows from 1 to 30 seconds. Then the front forgets what the boxes said and starts again at step 2.
+3. If nobody took the turn and one of them still may, the turn waits. A wait ends when a box that it waits for is back, or after the time that a box named, or else after a pause that grows from 1 to 30 seconds. Then the front forgets what the boxes said, takes in addresses that changed meanwhile, and starts again at step 2.
 4. After 8 minutes, or when everybody has refused, the client gets the last refusal, or that of the daemon on this machine if there was one. If no box said anything, it gets a 502 or 503 that its agent tries again. Before that, the front asks the boxes that are gone once more.
 
 Only the front waits. A box that placed the chat on another box names that box, even while it is away, and the front judges the silence itself.
@@ -38,7 +40,9 @@ The owner decided this on 2026-12-25: "can we run them on another box without bu
 
 A chat waits until its prompt cache is gone. That is an hour after its last answer. A chat that asks for the short cache waits five minutes. Which one it asks for stands in the `cache_control` marks of each request, and the longest counts. If a request has no such mark, as each of Codex, the chat waits for the hour.
 
-Then the chat goes on elsewhere, also in the middle of a turn that waits. It asks the other boxes first and the daemon on this machine last. This machine's turn comes when each other box has refused, is gone (see below), or has said "later" for two minutes. How many chats an account takes is up to the ranking, as for a new chat. The chat stays where it went, and does not return when its old box does.
+Then the chat goes on elsewhere, also in the middle of a turn that waits. The other boxes come first and this machine last. The daemon on this machine ranks the accounts of the other boxes as for a new chat, and names the box. If none has room, the chat goes to an account of this machine once each other box has refused, is gone (see below), or has said "later" for two minutes. A machine without a daemon asks one box after the other.
+
+How many chats an account takes is up to the ranking. If every account has its number, the chats go to them all the same, as new chats do, and none is left waiting. A chat stays where it went, and does not return when its old box does.
 
 Nobody has to know why the box is silent. If this machine slept or was offline, the chat's cache ran out all the same or it did not, so no chat leaves early.
 

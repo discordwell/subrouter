@@ -188,7 +188,7 @@ var seldom = []Scenario{
 				s.judge.broke(silentBox, "%d of thirty chats of a box that is gone were left waiting: %v", went["nobody"], went)
 			}
 			for _, a := range []string{"c1", "c2", "m1"} {
-				if went[name(a)] > takes+2 && n == 0 {
+				if went[name(a)] > takes+2 && (n == 0 || a != "m1") { // who is last gets the rest
 					s.judge.broke(burstFits, "%s got %d of the thirty chats of a box that is gone: %v", name(a), went[name(a)], went)
 				}
 			}
