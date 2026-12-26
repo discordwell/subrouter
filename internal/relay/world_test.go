@@ -557,9 +557,11 @@ func (w *world) sends(session string, headers ...string) <-chan answer {
 // Bodies of a chat that asks for the cache of five minutes, and of one that asks for
 // both, whose text looks like a mark.
 const (
-	short  = `{"model":"m","system":[{"type":"text","text":"x","cache_control": {"type":"ephemeral"}}]}`
-	mixed  = `{"model":"m","system":[{"text":"x","cache_control":{"type":"ephemeral", "ttl": "1h"}}],"messages":[{"cache_control":{"type":"ephemeral"}}]}`
-	quoted = `{"model":"m","cache_control":{"type":"ephemeral","ttl":"5m"},"messages":[{"content":"\"cache_control\":{\"ttl\":\"1h\"}"}]}`
+	short = `{"model":"m","system":[{"type":"text","text":"x","cache_control": {"type":"ephemeral"}}]}`
+	mixed = `{"model":"m","system":[{"text":"x","cache_control":{"type":"ephemeral", "ttl": "1h"}}],"messages":[{"cache_control":{"type":"ephemeral"}}]}`
+	// The messages stand first in the JSON of some clients.
+	mixedToo = `{"model":"m","messages":[{"cache_control":{"type":"ephemeral"}}],"system":[{"text":"x","cache_control":{"type":"ephemeral","ttl":"1h"}}]}`
+	quoted   = `{"model":"m","cache_control":{"type":"ephemeral","ttl":"5m"},"messages":[{"content":"\"cache_control\":{\"ttl\":\"1h\"}"}]}`
 )
 
 // livesOn gives a chat a home by a turn that is answered there.

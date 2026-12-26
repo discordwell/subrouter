@@ -25,6 +25,18 @@ func (w *world) stands(when string, box *Box, want State) {
 	}
 }
 
+// A person reads the hour of their own clock.
+func TestAnHourIsSaidAsAClockHereShowsIt(t *testing.T) {
+	defer func(was *time.Location) { time.Local = was }(time.Local)
+	time.Local = time.FixedZone("here", -5*60*60)
+	now := time.Date(2026, 12, 26, 1, 30, 0, 0, time.UTC)
+	for at, want := range map[time.Time]string{now.Add(-10 * time.Minute): "20:20", now.Add(-30 * time.Hour): "Thu 24 Dec 14:30"} {
+		if got := Clock(at, now); got != want {
+			t.Errorf("%v is said to be %q, want %q", at, got, want)
+		}
+	}
+}
+
 // How a box is spoken of while it is away: calmly at first, once in the log when it
 // lasts, and not at all when this machine has no connection itself.
 func TestHowABoxIsSpokenOf(t *testing.T) {
