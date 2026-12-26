@@ -60,10 +60,10 @@ func TestPlacesAreKeptWhereTheBuildBeforeLooks(t *testing.T) {
 	if _, err := f.Save(path); err != nil || f.lives("s") != "b" || f.Places()["claude:s"].Account != "x" || f.lives("cold") != "" {
 		t.Fatal("what the build before kept is not found:", f.Places(), err)
 	}
-	f.places.set(chat("s"), "a", "y", false)
-	f.places.set(placeKey{agent: "claude", session: "s", subagent: "7"}, "b", "z", false)
-	f.places.set(placeKey{agent: "claude", session: "s", pin: "p"}, "b", "p", false)
-	f.places.set(chat("own"), ThisMachine, "m", false)
+	f.places.set(chat("s"), place{box: "a", account: "y"})
+	f.places.set(placeKey{agent: "claude", session: "s", subagent: "7"}, place{box: "b", account: "z"})
+	f.places.set(placeKey{agent: "claude", session: "s", pin: "p"}, place{box: "b", account: "p"})
+	f.places.set(chat("own"), place{box: ThisMachine, account: "m"})
 	_, _ = f.Save(path)
 	for file, want := range map[string]map[string]string{
 		path:        {"claude:s": "y"},
@@ -109,7 +109,7 @@ func TestTwoFrontsAgreeInEveryOrder(t *testing.T) {
 			older, next := named(t, "a", "b", "c"), named(t, "a", "b", "c")
 			later := map[string]string{}
 			note := func(f *Front, session, box string) func() {
-				return func() { f.places.set(chat(session), box, "", false); later[session] = box }
+				return func() { f.places.set(chat(session), place{box: box}); later[session] = box }
 			}
 			save := func(f *Front) func() { return func() { _, _ = f.Save(path) } }
 			for _, step := range order {
@@ -143,7 +143,7 @@ func TestAPlaceBelongsToABoxAndNotToARank(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "peer-holds.json")
 	was := named(t, "a", "b", "c")
 	for _, box := range []string{"a", "b", "c"} {
-		was.places.set(chat("on-"+box), box, "", false)
+		was.places.set(chat("on-"+box), place{box: box})
 	}
 	_, _ = was.Save(path)
 	for _, list := range [][]string{{"b", "c"}, {"c", "b", "a"}, {"a"}} {
@@ -267,7 +267,7 @@ func TestARestartWithNoNetworkMovesNoChat(t *testing.T) {
 // would still read as warm in the morning (PATCHES §54).
 func TestAPlaceIsDatedOnTheWallClock(t *testing.T) {
 	f := named(t, "a")
-	f.places.set(chat("s"), "a", "", false)
+	f.places.set(chat("s"), place{box: "a"})
 	set, _ := f.places.find(chat("s"))
 	f.places.touch(chat("s"), "a")
 	touched, _ := f.places.find(chat("s"))

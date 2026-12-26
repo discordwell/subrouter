@@ -226,7 +226,7 @@ func TestAChatLeavesABoxOnlyWhenItsCacheIsGone(t *testing.T) {
 		{"it refuses", "here a b", func(w *world) { w.box("a").away(syscall.ECONNREFUSED) }, "b", 60 * minute, ""},
 		{"it takes connections and never answers", "here a b", func(w *world) { w.box("a").away(errTakes) }, "b", 60 * minute, ""},
 		{"it is there and reaches no provider", "here a b", func(w *world) { w.box("a").says(again("dns")) }, "b", 60 * minute, ""},
-		{"b has no room", "here a b", func(w *world) { silent(w); w.box("b").says(refuses(ReasonExhausted)) }, "here", 60 * minute, ""},
+		{"b has no room", "here a b", func(w *world) { silent(w); w.box("b").fills() }, "here", 60 * minute, ""},
 		{"b is gone with it", "here a b", func(w *world) { silent(w); w.box("b").away(errSilent) }, "here", 60 * minute, ""},
 		{"b falls silent just before", "here a b", func(w *world) { silent(w); time.AfterFunc(55*minute, func() { w.box("b").away(errSilent) }) }, "here", 70 * minute, ""},
 		{"b reloads just then", "here a b", func(w *world) {
@@ -529,7 +529,7 @@ func TestANewChatGoesOnAtOnce(t *testing.T) {
 			w.box("here").says(func(rw http.ResponseWriter, r *http.Request) {
 				if carried := CarriedFrom(r.Context()); slices.Contains(carried.Reaches, w.box("a").Pin) {
 					sendTo(w.box("a").Pin, ReasonPlaced)(rw, r)
-				} else if !carried.Left {
+				} else if carried.Left == "" {
 					t.Error("the daemon is not told that the chat could not get to a")
 				} else {
 					refuses(ReasonExhausted)(rw, r)

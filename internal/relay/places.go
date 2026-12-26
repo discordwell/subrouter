@@ -54,19 +54,20 @@ func (p *places) find(key placeKey) (place, bool) {
 	return at, ok
 }
 
-// set notes that a box has answered a turn of a chat. A small one, for a title or
+// set notes where a turn of a chat was answered just now. A small one, for a title or
 // a summary, takes no chat away from the box where its cache is.
-func (p *places) set(key placeKey, box, account string, small bool) {
+func (p *places) set(key placeKey, at place) {
 	if key.session == "" {
 		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	was, known := p.at[key]
-	if known = known && was.warm() && !was.small; small && known && was.box != box {
+	if known = known && was.warm() && !was.small; at.small && known && was.box != at.box {
 		return
 	}
-	p.keep(key, place{box, account, time.Now().Round(0), small && !known})
+	at.used, at.small = time.Now().Round(0), at.small && !known
+	p.keep(key, at)
 }
 
 // touch keeps a chat warm on its box while something of it still runs there. One
@@ -292,7 +293,7 @@ func (p *places) learn(saved map[string]hold) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for name, h := range saved {
-		key, at := placeKeyOf(name), place{h.Peer, h.Account, h.Until.Add(-cacheLasts), false}
+		key, at := placeKeyOf(name), place{box: h.Peer, account: h.Account, used: h.Until.Add(-cacheLasts)}
 		if at.warm() && at.used.After(p.at[key].used) {
 			p.keep(key, at)
 		}
@@ -321,6 +322,13 @@ func (p *places) warm() map[string]map[string]hold {
 type Place struct {
 	Box, Account string
 	Used         time.Time
+}
+
+// Place is where the chat with this key was last answered, if it is warm on another
+// box.
+func (f *Front) Place(key string) (Place, bool) {
+	at, _ := f.places.find(placeKeyOf(key))
+	return Place{at.box, at.account, at.used}, at.warm() && at.box != ThisMachine
 }
 
 // Places is each warm chat on another box, by its key in the daemon's tables.

@@ -220,7 +220,7 @@ func (r sender) RoundTrip(out *http.Request) (*http.Response, error) {
 			}
 			moves++
 			r.logger.Info("session goes to another box", "session", t.key.session, "from", box.base.Host, "to", next.base.Host)
-			r.places.set(t.key, next.Name, "", false)
+			r.places.set(t.key, place{box: next.Name})
 			// Placed there: it is waiting for this turn.
 			box, settled = next, true
 			continue
@@ -239,7 +239,7 @@ func (r sender) RoundTrip(out *http.Request) (*http.Response, error) {
 				_ = refused.Body.Close()
 			}
 			if response.StatusCode < http.StatusInternalServerError {
-				r.places.set(t.key, box.Name, "", false)
+				r.places.set(t.key, place{box: box.Name})
 			}
 			return response, nil
 		}

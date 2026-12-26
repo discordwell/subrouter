@@ -55,12 +55,15 @@ type World struct {
 	judgesChoice func(c *Chat, got *Account, able []string, at time.Time) (promise, what string)
 	startedAt    func(machine int32) time.Time // when the program of a machine started last
 	// lost is whether an answer to a machine may have got lost since then, because its way to the providers was cut. w.mu is held.
-	lost   func(machine int32, since time.Time) bool
-	turns  map[string]int           // of each chat
-	blamed map[string]int           // the status with which a provider blamed the agent itself for a turn
-	left   map[string]time.Time     // when the agent of a turn left
-	lasted map[string]time.Duration // how long the providers themselves took over a turn
-	cut    map[string]bool          // the turns whose answer the provider itself broke off
+	lost func(machine int32, since time.Time) bool
+	// comesNow is whether a connection to a machine went on just now that had stood still since then. What was on it comes, and
+	// nobody can call it back. w.mu is held.
+	comesNow func(machine int32, since, now time.Time) bool
+	turns    map[string]int           // of each chat
+	blamed   map[string]int           // the status with which a provider blamed the agent itself for a turn
+	left     map[string]time.Time     // when the agent of a turn left
+	lasted   map[string]time.Duration // how long the providers themselves took over a turn
+	cut      map[string]bool          // the turns whose answer the provider itself broke off
 }
 
 // Account is one subscription, as its provider keeps it.
@@ -300,7 +303,7 @@ func (a *Account) fableRolls() time.Time {
 var providers = []string{"api.anthropic.com", "platform.claude.com", "console.anthropic.com", "chatgpt.com", "auth.openai.com", "api.openai.com"}
 
 func newWorld() *World {
-	return &World{versions: func() string { return "" }, uses: func(int32, int32) bool { return true }, lost: func(int32, time.Time) bool { return false }, five: 0.22, judge: &Judge{}, tape: &Tape{}, cut: map[string]bool{}, turns: map[string]int{}, blamed: map[string]int{}, left: map[string]time.Time{}, lasted: map[string]time.Duration{}}
+	return &World{versions: func() string { return "" }, uses: func(int32, int32) bool { return true }, lost: func(int32, time.Time) bool { return false }, comesNow: func(int32, time.Time, time.Time) bool { return false }, five: 0.22, judge: &Judge{}, tape: &Tape{}, cut: map[string]bool{}, turns: map[string]int{}, blamed: map[string]int{}, left: map[string]time.Time{}, lasted: map[string]time.Duration{}}
 }
 
 func (w *World) add(accounts ...*Account) {
@@ -988,7 +991,7 @@ func (w *World) lingers(over string) {
 func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 	answer := Answer{}
 	try := 0
-	if gone, ok := w.left[id]; ok && now.Sub(gone) > 2*time.Second && !w.lost(a.machine, gone.Add(-2*time.Minute)) {
+	if gone, ok := w.left[id]; ok && now.Sub(gone) > 2*time.Second && !w.lost(a.machine, gone.Add(-2*time.Minute)) && !w.comesNow(a.machine, gone, now) {
 		w.judge.broke(answerWhole, "%s was sent to %s %v after its agent had left, at %s", id, a.Name, now.Sub(gone).Round(time.Second), now.UTC().Format("15:04:05.000"))
 	}
 	for _, c := range w.calls {

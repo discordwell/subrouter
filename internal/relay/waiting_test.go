@@ -138,6 +138,76 @@ func TestATurnWaitsOnlyUntilItsAnswerBegins(t *testing.T) {
 	}
 }
 
+// A box that knows when its account is free again says so, and the turn is sent then
+// and not before. A megabyte went out six times for a rest of half a minute
+// (2026-12-26). One that does not say is asked again as ever.
+func TestAWaitLastsForAsLongAsTheBoxSays(t *testing.T) {
+	for _, boxes := range []string{"here a", "a"} {
+		inWorld(t, boxes, func(w *world) {
+			w.livesOn("s", "a")
+			a, ends, tries := w.box("a"), time.Now().Add(40*second), 0
+			a.says(func(rw http.ResponseWriter, r *http.Request) {
+				if tries++; time.Now().Before(ends) {
+					rw.Header().Set(AgainInHeader, time.Until(ends).String())
+					again(ReasonPaused)(rw, r)
+					return
+				}
+				_, _ = io.WriteString(rw, "a")
+			})
+			if w.wants("a turn", w.ask("s"), "a", 40*second, 41*second); tries != 2 {
+				t.Error("it was sent", tries, "times")
+			}
+		})
+	}
+}
+
+// A box moves to another address while a turn waits for it.
+func TestATurnThatWaitsHearsOfANewAddress(t *testing.T) {
+	inWorld(t, "a b", func(w *world) {
+		w.livesOn("s", "a")
+		a := w.box("a")
+		a.away(syscall.ECONNREFUSED)
+		waits := w.sends("s")
+		time.Sleep(minute)
+		moved, err := NewBox(a.at, pinnedTo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		moved.dialTCP = func(ctx context.Context, network, address string) (net.Conn, error) {
+			a.back() // it answers there, and only there
+			defer a.meets(syscall.ECONNREFUSED)
+			return a.dialTCP(ctx, network, address)
+		}
+		w.own = append([]*Box{moved}, w.own[1:]...)
+		w.wants("the turn", <-waits, "a", minute, 2*minute)
+	})
+}
+
+// The daemon here can want a turn first, though its chat lives on a box: the chat has
+// no cache for its model there, or the daemon passes its turns on to where that is. In
+// the second case the chat still waits for its cache.
+func TestATurnStartsWhereTheDaemonHereSays(t *testing.T) {
+	inWorld(t, "here a b", func(w *world) {
+		w.livesOn("s", "a")
+		w.from = ViaHere
+		w.box("here").says(func(rw http.ResponseWriter, r *http.Request) {
+			rw.Header().Set(peerHeader, "a")
+			_, _ = io.WriteString(rw, "passed on")
+		})
+		w.wants("one that is passed on", w.ask("s"), "passed on", 0, 0)
+		if w.home("s") != "a" {
+			t.Error("the chat lives on", w.home("s"))
+		}
+		w.box("here").says(again("peer_silent"))
+		time.AfterFunc(50*second, func() { w.box("here").says(nil) })
+		w.wants("one that can't be passed on yet", w.ask("s"), "a", 50*second, 81*second)
+		w.livesOn("t", "a")
+		w.likes.Store("t", "")
+		w.from = Anew
+		w.wants("one that is free", w.ask("t"), "here", 0, 0)
+	})
+}
+
 // Tries come less and less often, also at a box that answers each look and that
 // no turn gets through to.
 func TestTriesGrowApart(t *testing.T) {

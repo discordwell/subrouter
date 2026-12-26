@@ -1496,7 +1496,13 @@ func (s Server) serveHeldTurn(w http.ResponseWriter, r *http.Request, provider a
 	if !ok {
 		return false
 	}
-	if !s.peerForwardingAllowed(r) || !s.peerOpenTo(p, r) {
+	if !s.peerForwardingAllowed(r) {
+		return false
+	}
+	if !s.peerOpenTo(p, r) {
+		if countedByItsFront(r) && p.allows(clientRemoteIP(r)) { // its front did not get there
+			return s.strandedOnPeer(w, r, provider, poolModel, p, hold, mode, agentType, sessionID, "peer_silent", turn, true)
+		}
 		// Not this caller's to spend: this turn is served locally and the hold
 		// is left as it is.
 		return false

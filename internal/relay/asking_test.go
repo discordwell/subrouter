@@ -273,8 +273,8 @@ func TestABoxIsToldThatAChatHasLeft(t *testing.T) {
 				w.likes.Store("s", "")
 				leaves(w.box("a"))
 				w.wants("the chat", w.ask("s"), "b", 0, 0)
-				if got := b.seen[len(b.seen)-1].head.Get(LeftHeader); got == "" {
-					t.Error("b is not told that the chat has left")
+				if got, want := b.seen[len(b.seen)-1].head.Get(LeftHeader), map[bool]string{true: LeftSilent, false: ReasonExhausted}[strings.Contains(name, "silent")]; got != want {
+					t.Errorf("b is told that the chat has left because of %q, want %q", got, want)
 				}
 				w.wants("then it lives on b", w.ask("s"), "b", 0, 0)
 				if got := b.seen[len(b.seen)-1].head.Get(LeftHeader); got != "" {

@@ -322,8 +322,10 @@ func (s Server) proxyHandler() http.Handler {
 		// no sticky re-pick, no comparator, and a peer hold it only follows.
 		sideChannel := sideChannelRequest(requestProvider, sessionAgentType, sessionID, r)
 		// A relay's turn whose session lives on another box goes there, and
-		// that box decides the rest (PATCHES §153).
-		if peerAllowed && boundLease == nil && s.sendToItsBox(w, r, requestProvider, sessionAgentType, sessionID) {
+		// that box decides the rest (PATCHES §153). One that this daemon's own front
+		// brings on another main model is placed here (startOf).
+		freed := countedByItsFront(r) && s.changesMainModel(r, requestProvider, sessionAgentType, sessionID, requestModel)
+		if peerAllowed && boundLease == nil && !freed && s.sendToItsBox(w, r, requestProvider, sessionAgentType, sessionID) {
 			return
 		}
 		// The client's model, before any rewrite below, on a turn this daemon
@@ -377,7 +379,7 @@ func (s Server) proxyHandler() http.Handler {
 		// turn is decided in serveHeldTurn; a local pin is rewritten here, so
 		// selection keeps the session on its account on the Opus pool.
 		turn.subagentFable = opusSubstitutable && !sideChannel && !ownPlacement && claudeSubagentRequest(r)
-		if brought := relayTurnOf(r.Context()); brought != nil && brought.decides && !turn.subagentFable {
+		if decidedBehind(r) && !turn.subagentFable {
 			// Fable becomes Opus only once no account has it, and the daemon behind
 			// this turn's front sees accounts that this one does not.
 			opusSubstitutable = false
@@ -393,10 +395,22 @@ func (s Server) proxyHandler() http.Handler {
 		// serve it, so no peer is asked untargeted (targetedOnly).
 		forcedRerank := !sideChannel && peerAllowed && s.ActiveSessions.takeForcedRerank(sessionAgentType, sessionID)
 		if forcedRerank {
+			if handsBack(w, r, string(accountMoveUsageLimit)) {
+				return
+			}
 			turn.forcedSwitch = true
 		}
-		if s.leaveFor(r, sessionAgentType, sessionID) {
-			turn.forcedSwitch = true
+		if why := s.leaveFor(r, sessionAgentType, sessionID); why != "" {
+			turn.leaves(why)
+		}
+		if brought := relayTurnOf(r.Context()); brought != nil && brought.others {
+			ranking := s.newCrossPoolRanking(r, requestProvider, requestPoolModel, turn)
+			ranking.targetedPeersOnly()
+			if !peerAllowed || !s.servePeersAlone(w, r, ranking, sessionAgentType, sessionID, peerHoldMode, crossPoolLocal{}, "its box does not answer and its cache there is gone; best eligible peer account") {
+				w.Header().Set(relay.ReasonHeader, relay.ReasonNoOtherBox)
+				http.Error(w, "no other box has room for this session", http.StatusServiceUnavailable)
+			}
+			return
 		}
 		var crossPool *crossPoolRanking
 		var credentialLease *broker.Lease
@@ -518,6 +532,9 @@ func (s Server) proxyHandler() http.Handler {
 				if refreshPendingSessionCommit && !sideChannel {
 					pendingSessionMoveReason = accountMoveCredential
 				}
+				if err == nil && pendingSessionCommit && handsBack(w, r, string(pendingSessionMoveReason)) {
+					return
+				}
 				if err != nil {
 					err = fmt.Errorf("refresh selected account: %w", err)
 				} else if account.ID != selectedAccountID && placementReservation != nil {
@@ -605,8 +622,12 @@ func (s Server) proxyHandler() http.Handler {
 			// No verdict is not a failure the client has to see: the hold
 			// (PATCHES §58) waits it out and runs the turn again.
 			if r.Context().Err() == nil {
-				noteHoldable(r.Context(), holdMark{status: http.StatusBadGateway, reason: refreshHoldReason(err),
-					agent: sessionAgentType, session: sessionID, account: account.ID})
+				mark := holdMark{status: http.StatusBadGateway, reason: refreshHoldReason(err),
+					agent: sessionAgentType, session: sessionID, account: account.ID}
+				if errors.Is(err, errStillRenewing) { // it goes on, and may end any moment
+					mark.until = time.Now().Add(renewalPatience / 3)
+				}
+				noteHoldable(r.Context(), mark)
 			}
 			w.Header().Set(remotePoolTransientHeader, "1")
 			w.Header().Set("Retry-After", "2")
@@ -1146,6 +1167,11 @@ func (s Server) proxyHandler() http.Handler {
 						}
 					}
 				}
+				if decidedBehind(r) {
+					failoverCrossPool = func(_ accounts.Account, reason string) (*http.Response, bool) {
+						return goBehind(proxyRequest, reason), true
+					}
+				}
 				layers.usageLimit = &usageLimitRetryTransport{
 					logger:             s.Logger,
 					method:             r.Method,
@@ -1460,7 +1486,7 @@ func (s Server) proxyHandler() http.Handler {
 			// peer for this turn instead (the outage spill, PATCHES §59).
 			if cause, neverSent, transient := transientNetworkCause(err); transient && r.Context().Err() == nil {
 				mark := holdMark{status: http.StatusBadGateway, reason: "upstream_unreachable:" + cause,
-					agent: sessionAgentType, session: sessionID, account: account.ID}
+					agent: sessionAgentType, session: sessionID, account: account.ID, mayRun: !neverSent}
 				if neverSent {
 					s.refundUnservedDebit(requestProvider, account.ID)
 					switch {

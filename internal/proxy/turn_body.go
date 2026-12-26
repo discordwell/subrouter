@@ -285,6 +285,12 @@ func (s Server) keepTurnBody(next http.Handler) http.Handler {
 				s.refuseForBodyMemory(w, r)
 				return
 			}
+			if r.ContentLength > 0 && !brought.keptBack {
+				// It is on its way in any case. net/http hears that the agent has left only
+				// once all of it is read, and a turn that waited for its account ran after
+				// that for nobody.
+				go brought.body.load()
+			}
 		} else if s.keepsWholeBody(r) {
 			if !turn.reserve(r.ContentLength) {
 				s.refuseForBodyMemory(w, r)

@@ -3,6 +3,7 @@ package proxy
 import (
 	"cmp"
 
+	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -65,7 +66,11 @@ var leftWords = map[string]string{
 	"capacity_evicted":            "the provider had no room there",
 	"pool_exhausted":              "it had nothing left",
 	"peer_declined":               "its box had nothing left",
-	"peer_down":                   "its box was gone",
+	relay.LeftSilent:              "its box did not answer",
+	relay.ReasonNoAccount:         "its box had nothing left",
+	relay.ReasonAccountLimit:      "it was at its limit",
+	relay.ReasonLoginRefused:      "its login was refused",
+	relay.ReasonLoginUnusable:     "its login did not work",
 }
 
 // chose records that a session goes to an account of the peer, or of this daemon

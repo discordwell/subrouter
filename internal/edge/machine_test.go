@@ -106,6 +106,11 @@ func newLab(dir string, ca authority) *Lab {
 			return (t.From == 0 || t.From == machine) && (t.To == "" || t.To == "provider" || slices.Contains(providers, t.To)) && t.Ends.After(since.Add(-time.Second))
 		})
 	}
+	l.comesNow = func(machine int32, since, now time.Time) bool {
+		return slices.ContainsFunc(l.stalls, func(t Trouble) bool {
+			return machine > 0 && t.To == l.machines[machine-1].name && !t.At.After(since) && now.Sub(t.Ends).Abs() < 2*time.Second
+		})
+	}
 	l.versions = func() string { return strings.TrimRight(" "+l.whoRuns(), " ") }
 	for i, name := range providers {
 		l.net.names[name] = fmt.Sprintf("192.0.2.%d", i+1)
@@ -634,6 +639,18 @@ func (m *Machine) silentSince(id int32, now time.Time) (since time.Time, silent 
 			if t.stops(m.id, to, at) && (!silent || t.At.Before(since)) {
 				since, silent, more = t.At, true, true
 			}
+		}
+	}
+	return
+}
+
+// onlineSince is when this machine's own last outage or sleep ended.
+func (m *Machine) onlineSince(now time.Time) (since time.Time) {
+	m.lab.mu.Lock()
+	defer m.lab.mu.Unlock()
+	for _, t := range m.lab.troubles {
+		if t.From == m.id && t.To == "" && t.Ends.After(since) && !t.Ends.After(now) {
+			since = t.Ends
 		}
 	}
 	return

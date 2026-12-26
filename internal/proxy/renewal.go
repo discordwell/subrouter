@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -17,6 +18,8 @@ const (
 	renewalPatience = 15 * time.Second
 	renewalLimit    = time.Minute
 )
+
+var errStillRenewing = errors.New("the login is still being renewed")
 
 // renewal is one check of an account's login, with a new one where it has
 // expired. Every turn on the account meanwhile waits for the same.
@@ -72,6 +75,6 @@ func (r *AccountRef) refreshIn(ctx context.Context, process *Lifecycle, account 
 	case <-ctx.Done():
 		return account, ctx.Err()
 	case <-patience.C:
-		return account, fmt.Errorf("the login is still being renewed after %s: %w", renewalPatience, context.DeadlineExceeded)
+		return account, fmt.Errorf("%w after %s: %w", errStillRenewing, renewalPatience, context.DeadlineExceeded)
 	}
 }

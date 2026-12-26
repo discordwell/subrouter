@@ -103,7 +103,11 @@ func (s Server) servePinAcrossPeers(w http.ResponseWriter, r *http.Request, agen
 	for _, round := range peersByListing(s.peers(), account) {
 		unreached := false
 		for _, p := range round {
-			if !s.peerOpenTo(p, r) || p.frontAsks(r) {
+			if p.frontAsks(r) {
+				asked = true // and the client reads this answer only when they have said no, too
+				continue
+			}
+			if !s.peerOpenTo(p, r) {
 				continue
 			}
 			if turn.mayRun.has(p.name()) {

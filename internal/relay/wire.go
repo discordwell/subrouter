@@ -11,21 +11,33 @@ const (
 	// ReasonPlaced the session was only just given a place there; without, it
 	// lives there.
 	GoToHeader = "X-Subrouter-Go-To"
+	// GoBehind there is the daemon behind a front that says FrontDecides: the chat has
+	// to leave its account, for the reason in ReasonHeader, and that daemon sees more
+	// accounts than the box.
+	GoBehind = "behind"
 	// FrontHeader says that a front brings this turn and does its waiting, so the
 	// box answers with AgainHeader where it would wait or have others help. With
 	// FrontDecides a daemon that sees more accounts than the box stands behind the
-	// front: the box refuses rather than make do with a smaller model.
+	// front: the box refuses rather than make do with a smaller model, and has that
+	// daemon place a chat anew that has to leave its account (GoBehind).
 	FrontHeader  = "X-Subrouter-Front"
 	FrontDecides = "decides"
-	// LeftHeader says that the chat has left the box that this one may know it on:
-	// that box is gone, or has no account for it.
+	// LeftHeader says that the chat has left the box that this one may know it on, and
+	// why: that box's own reason, or LeftSilent.
 	LeftHeader = "X-Subrouter-Left"
+	LeftSilent = "peer_down"
 	// HideHeader says that the client behind the front may not learn which
 	// accounts there are.
 	HideHeader = "X-Subrouter-Hide-Accounts"
 	// AgainHeader on an answer: nothing ran, and the same turn may be served
 	// later. Its value is the reason.
 	AgainHeader = "X-Subrouter-Again"
+	// AgainInHeader beside it is in how long, when the box knows: an account rests for
+	// so long. A Go duration.
+	AgainInHeader = "X-Subrouter-Again-In"
+	// AgainOnlyHereHeader beside it: a provider may be running the turn. The box tries it
+	// again on the same account, and no other box may have it.
+	AgainOnlyHereHeader = "X-Subrouter-Again-Only-Here"
 	// PackedHeader says that the relay compressed the body, and how long the
 	// client's was: "zstd 4194304". On a box's readiness answer it says that a
 	// body may come so.
@@ -39,6 +51,9 @@ const (
 	// ReasonNotHeld on a 503: the account that the client pinned is not on this
 	// box.
 	ReasonNotHeld = "account_not_found"
+	// ReasonNoOtherBox on a 503: the daemon in the front's process knows no other box
+	// with room for a chat that lost its own (Carried.Others).
+	ReasonNoOtherBox = "no_other_box"
 	// The rest are refusals by a box that has no account for this turn. Another
 	// box may have one.
 	ReasonExhausted     = "pool_exhausted"
@@ -51,5 +66,6 @@ const (
 	// A box names the pool that an answer of a provider came from, and says when
 	// it is about the account that it was told to use.
 	poolHeader          = "X-Subrouter-Pool"
+	peerHeader          = "X-Subrouter-Peer" // the box to which the daemon here passed the turn on
 	targetRefusedHeader = "X-Subrouter-Target-Refused"
 )
