@@ -100,7 +100,7 @@ func TestOAuthReauthInPlaceMovesToTheServerThatHoldsItsName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("re-auth: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, `Profile "work" already exists -- re-authenticating it in place.`) {
+	if !strings.Contains(out, `Profile "work" already exists -- signing in to it again.`) {
 		t.Fatalf("the add was not a re-auth:\n%s", out)
 	}
 	requireMovedTo(t, m, out, "work", "box2")

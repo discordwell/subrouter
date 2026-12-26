@@ -2,8 +2,6 @@ package proxy
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 	"time"
 
@@ -238,6 +235,23 @@ func TestALeftoverRemovalFolderDoesNotStopTheDaemon(t *testing.T) {
 	}
 }
 
+// A failed sign-in of a build from before 2026-12-26 could leave a journal of a
+// kind that only that build knows. It holds up no other account.
+func TestAJournalOfAnOlderBuildIsSetAside(t *testing.T) {
+	root := t.TempDir()
+	claudeStore := agentclaude.Store{Dir: root}
+	if err := claudeStore.ImportProfileCredential("work", agentclaude.CredentialInfo{AccessToken: "access", RefreshToken: "refresh"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(accountRollbackActivePath(root), []byte(`{"version":2,"target":"claude-unpublished-profile","target_id":"gone","progress":"prepared"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := OpenAccountRef(accounts.CodexStore{Dir: filepath.Join(root, "accounts")}, claudeStore, http.DefaultClient)
+	if err != nil || len(ref.All()) != 1 {
+		t.Fatalf("the daemon starts with %+v (%v), want its account", ref.All(), err)
+	}
+}
+
 func TestAccountRefEvictsCredentialSnapshotWhileRollbackMarkerExists(t *testing.T) {
 	store := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}
 	storeDir := store.StoreDir()
@@ -305,302 +319,6 @@ func TestCompletedAccountRollbackJournalSelfReconciles(t *testing.T) {
 	}
 	if got := ref.All(); len(got) != 1 || got[0].ID != "apikey:unrelated" {
 		t.Fatalf("reconciliation did not restore unaffected account snapshot: %+v", got)
-	}
-}
-
-func TestPreparedClaudeRollbackJournalCompletesAfterRestart(t *testing.T) {
-	root := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-	if err := store.SaveStored(accounts.StoredCodexAccount{
-		Email: "apikey:unaffected", Provider: accounts.ProviderCodex,
-		Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-unaffected"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	claudeStore := agentclaude.Store{Dir: root}
-	if _, err := claudeStore.CreateProfile("survivor"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := claudeStore.CreateProfile("unpublished"); err != nil {
-		t.Fatal(err)
-	}
-	if _, found, err := prepareClaudeProfileRollback(context.Background(), root, "unpublished"); err != nil || !found {
-		t.Fatalf("prepare rollback = found %v, err %v", found, err)
-	}
-
-	// Opening a new worker models restart immediately after the prepared
-	// journal became durable and before the initiating process removed anything.
-	ref, err := OpenAccountRef(store, claudeStore, http.DefaultClient)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := claudeStore.FindProfile("unpublished"); ok {
-		t.Fatal("restart reconciliation retained the unpublished Claude profile")
-	}
-	if _, ok := claudeStore.FindProfile("survivor"); !ok {
-		t.Fatal("restart reconciliation removed an unaffected Claude profile")
-	}
-	if active, err := accountRollbackActive(root); err != nil || active {
-		t.Fatalf("completed restart rollback marker = active %v, err %v", active, err)
-	}
-	if got := ref.All(); len(got) != 1 || got[0].ID != "apikey:unaffected" {
-		t.Fatalf("unaffected account snapshot after recovery = %+v", got)
-	}
-	if generation, err := readAccountDiskGeneration(root); err != nil || generation == "" {
-		t.Fatalf("completion generation = %q, err %v", generation, err)
-	}
-}
-
-func TestPreparedClaudeRollbackJournalAllowsLastUsedChange(t *testing.T) {
-	root := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-	claudeStore := agentclaude.Store{Dir: root}
-	if _, err := claudeStore.CreateProfile("survivor"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := claudeStore.CreateProfile("unpublished"); err != nil {
-		t.Fatal(err)
-	}
-	if _, found, err := prepareClaudeProfileRollback(context.Background(), root, "unpublished"); err != nil || !found {
-		t.Fatalf("prepare rollback = found %v, err %v", found, err)
-	}
-	if err := claudeStore.SetActiveProfile("unpublished"); err != nil {
-		t.Fatal(err)
-	}
-
-	_, err := OpenAccountRef(store, claudeStore, http.DefaultClient)
-	if err != nil {
-		t.Fatalf("ordinary LastUsed update wedged rollback recovery: %v", err)
-	}
-	if _, ok := claudeStore.FindProfile("unpublished"); ok {
-		t.Fatal("rollback did not remove profile after ordinary LastUsed update")
-	}
-	if active, activeErr := accountRollbackActive(root); activeErr != nil || active {
-		t.Fatalf("LastUsed recovery marker = active %v, err %v", active, activeErr)
-	}
-}
-
-func TestPreparedClaudeRollbackJournalRejectsSubstitutedTarget(t *testing.T) {
-	root := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-	claudeStore := agentclaude.Store{Dir: root}
-	if _, err := claudeStore.CreateProfile("unpublished"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := claudeStore.CreateProfile("other"); err != nil {
-		t.Fatal(err)
-	}
-	journal, found, err := prepareClaudeProfileRollback(context.Background(), root, "unpublished")
-	if err != nil || !found {
-		t.Fatalf("prepare rollback = found %v, err %v", found, err)
-	}
-	journal.TargetID = "other"
-	if err := writeAccountRollbackJournal(root, journal); err != nil {
-		t.Fatal(err)
-	}
-
-	_, err = OpenAccountRef(store, claudeStore, http.DefaultClient)
-	if err == nil || !strings.Contains(err.Error(), "identity version does not match") {
-		t.Fatalf("restart error = %v, want substituted-target diagnostic", err)
-	}
-	for _, name := range []string{"unpublished", "other"} {
-		if _, ok := claudeStore.FindProfile(name); !ok {
-			t.Fatalf("substituted journal removed profile %q", name)
-		}
-	}
-	if _, statErr := os.Stat(accountRollbackActivePath(root)); statErr != nil {
-		t.Fatalf("substituted-target marker was not retained: %v", statErr)
-	}
-}
-
-func TestPreparedClaudeRollbackJournalRejectsChangedInstanceDir(t *testing.T) {
-	root := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-	claudeStore := agentclaude.Store{Dir: root}
-	if _, err := claudeStore.CreateProfile("unpublished"); err != nil {
-		t.Fatal(err)
-	}
-	if _, found, err := prepareClaudeProfileRollback(context.Background(), root, "unpublished"); err != nil || !found {
-		t.Fatalf("prepare rollback = found %v, err %v", found, err)
-	}
-	mutateClaudeRegistryForRollbackTest(t, claudeStore, func(profiles map[string]agentclaude.Profile) {
-		profile := profiles["unpublished"]
-		profile.Dir = "replacement-instance"
-		profiles["unpublished"] = profile
-	})
-
-	_, err := OpenAccountRef(store, claudeStore, http.DefaultClient)
-	if err == nil || !strings.Contains(err.Error(), "instance directory changed") {
-		t.Fatalf("restart error = %v, want changed-instance diagnostic", err)
-	}
-	if profile, ok := claudeStore.FindProfile("unpublished"); !ok || profile.Dir != "replacement-instance" {
-		t.Fatalf("changed rollback target was mutated: %+v, found %v", profile, ok)
-	}
-	if active, activeErr := accountRollbackActive(root); activeErr != nil || !active {
-		t.Fatalf("changed-instance marker = active %v, err %v", active, activeErr)
-	}
-}
-
-func TestPreparedClaudeRollbackJournalRejectsCaseOnlySurvivorInstanceDir(t *testing.T) {
-	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
-		t.Skip("case-only filesystem aliases are conservatively rejected on macOS and Windows")
-	}
-	root := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-	claudeStore := agentclaude.Store{Dir: root}
-	instancePath := filepath.Join(claudeStore.InstancesDir(), "Work")
-	if err := os.MkdirAll(instancePath, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := claudeStore.RegisterProfile("Work", "Work"); err != nil {
-		t.Fatal(err)
-	}
-	credentialPath := filepath.Join(instancePath, ".credentials.json")
-	if err := os.WriteFile(credentialPath, []byte(`{"claudeAiOauth":{"accessToken":"survivor-secret"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// Model a legacy/corrupt registry created before duplicate-dir prevention.
-	mutateClaudeRegistryForRollbackTest(t, claudeStore, func(profiles map[string]agentclaude.Profile) {
-		profiles["work"] = agentclaude.Profile{Name: "work", Dir: "work", CreatedAt: "legacy"}
-	})
-	if _, found, err := prepareClaudeProfileRollback(context.Background(), root, "Work"); err != nil || !found {
-		t.Fatalf("prepare rollback = found %v, err %v", found, err)
-	}
-
-	recordPath := installFakeClaudeSecurityForRollbackTest(t)
-	_, err := OpenAccountRef(store, claudeStore, http.DefaultClient)
-	if err == nil || !strings.Contains(err.Error(), "already owned by profile \"work\"") {
-		t.Fatalf("restart error = %v, want shared-instance diagnostic", err)
-	}
-	if matches, globErr := filepath.Glob(filepath.Join(filepath.Dir(instancePath), ".Work.remove-*")); globErr != nil || len(matches) != 0 {
-		t.Fatalf("shared survivor path was staged: %v, err %v", matches, globErr)
-	}
-	if body, readErr := os.ReadFile(credentialPath); readErr != nil || !strings.Contains(string(body), "survivor-secret") {
-		t.Fatalf("shared survivor credential was touched: body %q, err %v", body, readErr)
-	}
-	if runtime.GOOS == "darwin" {
-		if _, readErr := os.ReadFile(recordPath); !errors.Is(readErr, os.ErrNotExist) {
-			t.Fatalf("case-alias refusal touched Keychain: %v", readErr)
-		}
-	}
-	for _, name := range []string{"Work", "work"} {
-		if _, ok := claudeStore.FindProfile(name); !ok {
-			t.Fatalf("shared-dir refusal removed profile %q", name)
-		}
-	}
-	if _, statErr := os.Stat(accountRollbackActivePath(root)); statErr != nil {
-		t.Fatalf("shared-dir refusal did not retain fail-closed marker: %v", statErr)
-	}
-}
-
-func TestPreparedClaudeRollbackJournalRejectsSymlinkedSurvivorInstanceDir(t *testing.T) {
-	root := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-	claudeStore := agentclaude.Store{Dir: root}
-	instancePath, err := claudeStore.CreateProfile("target")
-	if err != nil {
-		t.Fatal(err)
-	}
-	credentialPath := filepath.Join(instancePath, ".credentials.json")
-	if err := os.WriteFile(credentialPath, []byte(`{"claudeAiOauth":{"accessToken":"survivor-secret"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	aliasPath := filepath.Join(claudeStore.InstancesDir(), "survivor-alias")
-	if err := os.Symlink(instancePath, aliasPath); err != nil {
-		t.Skipf("symlink creation unavailable: %v", err)
-	}
-	mutateClaudeRegistryForRollbackTest(t, claudeStore, func(profiles map[string]agentclaude.Profile) {
-		profiles["survivor"] = agentclaude.Profile{Name: "survivor", Dir: "survivor-alias", CreatedAt: "legacy"}
-	})
-	if _, found, err := prepareClaudeProfileRollback(context.Background(), root, "target"); err != nil || !found {
-		t.Fatalf("prepare rollback = found %v, err %v", found, err)
-	}
-	recordPath := installFakeClaudeSecurityForRollbackTest(t)
-
-	_, err = OpenAccountRef(store, claudeStore, http.DefaultClient)
-	if err == nil || !strings.Contains(err.Error(), "already owned by profile \"survivor\"") {
-		t.Fatalf("restart error = %v, want symlink-alias diagnostic", err)
-	}
-	if body, readErr := os.ReadFile(credentialPath); readErr != nil || !strings.Contains(string(body), "survivor-secret") {
-		t.Fatalf("symlink survivor credential was touched: body %q, err %v", body, readErr)
-	}
-	if matches, globErr := filepath.Glob(filepath.Join(filepath.Dir(instancePath), ".target.remove-*")); globErr != nil || len(matches) != 0 {
-		t.Fatalf("symlink survivor path was staged: %v, err %v", matches, globErr)
-	}
-	if runtime.GOOS == "darwin" {
-		if _, readErr := os.ReadFile(recordPath); !errors.Is(readErr, os.ErrNotExist) {
-			t.Fatalf("symlink-alias refusal touched Keychain: %v", readErr)
-		}
-	}
-	if _, statErr := os.Stat(accountRollbackActivePath(root)); statErr != nil {
-		t.Fatalf("symlink-alias refusal did not retain fail-closed marker: %v", statErr)
-	}
-}
-
-func TestPreparedClaudeRollbackJournalCompletesCredentialCleanupAfterCrash(t *testing.T) {
-	for _, registryRemoved := range []bool{false, true} {
-		name := "after-staging"
-		if registryRemoved {
-			name = "after-registry-deletion"
-		}
-		t.Run(name, func(t *testing.T) {
-			root := t.TempDir()
-			store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-			claudeStore := agentclaude.Store{Dir: root}
-			instancePath, err := claudeStore.CreateProfile("unpublished")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(instancePath, ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"must-delete"}}`), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			snapshot, found, err := claudeStore.SnapshotProfileRemovalContext(t.Context(), "unpublished")
-			if err != nil || !found {
-				t.Fatalf("snapshot = found %v, err %v", found, err)
-			}
-			if _, found, err := prepareClaudeProfileRollback(context.Background(), root, "unpublished"); err != nil || !found {
-				t.Fatalf("prepare rollback = found %v, err %v", found, err)
-			}
-			// Match the decimal suffix emitted by os.MkdirTemp in
-			// stageProfileInstancePaths. Recovery intentionally ignores arbitrary
-			// .remove-* lookalikes so it cannot claim another profile's directory.
-			stagingRoot := filepath.Join(filepath.Dir(instancePath), ".unpublished.remove-123456789")
-			stageClaudeRemovalForTest(t, instancePath, stagingRoot, snapshot.CredentialVersion)
-			if registryRemoved {
-				mutateClaudeRegistryForRollbackTest(t, claudeStore, func(profiles map[string]agentclaude.Profile) {
-					delete(profiles, "unpublished")
-				})
-			}
-			recordPath := installFakeClaudeSecurityForRollbackTest(t)
-
-			if _, err := OpenAccountRef(store, claudeStore, http.DefaultClient); err != nil {
-				t.Fatal(err)
-			}
-			if _, ok := claudeStore.FindProfile("unpublished"); ok {
-				t.Fatal("restart cleanup retained unpublished registry entry")
-			}
-			if _, err := os.Lstat(instancePath); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("restart cleanup restored canonical credential path: %v", err)
-			}
-			matches, err := filepath.Glob(filepath.Join(filepath.Dir(instancePath), ".unpublished.remove-*"))
-			if err != nil || len(matches) != 0 {
-				t.Fatalf("restart cleanup retained staged credential dirs %v, err %v", matches, err)
-			}
-			if active, activeErr := accountRollbackActive(root); activeErr != nil || active {
-				t.Fatalf("completed cleanup marker = active %v, err %v", active, activeErr)
-			}
-			if runtime.GOOS == "darwin" {
-				record, err := os.ReadFile(recordPath)
-				if err != nil {
-					t.Fatal(err)
-				}
-				digest := sha256.Sum256([]byte(instancePath))
-				wantService := "Claude Code-credentials-" + hex.EncodeToString(digest[:])[:8]
-				if got := string(record); !strings.Contains(got, "delete-generic-password") || !strings.Contains(got, wantService) {
-					t.Fatalf("restart Keychain cleanup = %q, want exact service %q", got, wantService)
-				}
-			}
-		})
 	}
 }
 
@@ -839,29 +557,6 @@ func stageClaudeRemovalForTest(t *testing.T, originalPath, stagingRoot, credenti
 	}
 	if err := os.Rename(originalPath, filepath.Join(stagingRoot, "instance")); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestPreparedClaudeRollbackJournalRejectsCorruptRegistry(t *testing.T) {
-	root := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-	claudeStore := agentclaude.Store{Dir: root}
-	if _, err := claudeStore.CreateProfile("unpublished"); err != nil {
-		t.Fatal(err)
-	}
-	if _, found, err := prepareClaudeProfileRollback(context.Background(), root, "unpublished"); err != nil || !found {
-		t.Fatalf("prepare rollback = found %v, err %v", found, err)
-	}
-	if err := os.WriteFile(claudeStore.ProfilesPath(), []byte("{not-json\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	_, err := OpenAccountRef(store, claudeStore, http.DefaultClient)
-	if err == nil || !strings.Contains(err.Error(), "decode Claude profile registry") {
-		t.Fatalf("restart error = %v, want corrupt-registry diagnostic", err)
-	}
-	if active, activeErr := accountRollbackActive(root); activeErr != nil || !active {
-		t.Fatalf("corrupt-registry marker = active %v, err %v", active, activeErr)
 	}
 }
 

@@ -48,11 +48,9 @@ func (s Server) handleUsageStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.AccountRef != nil {
 		snapshotOnly := parseBoolParam(r, "snapshot")
-		if snapshotOnly {
-			// A snapshot read stays upstream-free, but still notices an account
-			// generation published by another worker before serving cached rows.
-			s.accountListSnapshotContext(r.Context())
-		}
+		// Whoever added an account with a command and looks here has to see it, so
+		// a new generation of the accounts counts before the cached rows do.
+		s.accountListSnapshotContext(r.Context())
 		// The sweep and the scheduler refresh outlive a caller that hangs up:
 		// both feed shared state (the 30 s cache, the router's scores), and a
 		// short-capped reader must not be able to leave either half-filled.

@@ -26,7 +26,6 @@ tin@example.com                         unknown  error
 Total: 2 Codex (2 accounts)
 sr codex add tin@example.com: its login no longer works
 he runs [codex add tin@example.com]
-  provider responses as copper (model gpt-5.6-codex)
   provider responses as tin (model gpt-5.6-codex)
 turn x1 gpt-5.6-codex -> 200 hello from tin (x-subrouter-account codex-owner-HASH; x-subrouter-pool local)
 sr status says, <nil>:

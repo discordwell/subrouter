@@ -24,7 +24,6 @@ meadow                              ?       error
 Total: 2 Claude profiles (2 accounts)
 sr claude addr meadow: its login no longer works
 he runs [claude addr meadow]
-  provider messages as harbor (model claude-opus-5-6)
   provider messages as meadow (model claude-opus-5-6)
 turn s1 claude-opus-5-6 -> 200 hello from meadow (x-subrouter-account meadow; x-subrouter-pool local)
 read usage: harbor meadow
