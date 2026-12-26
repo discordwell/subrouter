@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -272,6 +273,41 @@ func TestUsageStatusSnapshotQueryReusesLastSweep(t *testing.T) {
 	}
 	if transport.calls != callsAfterFirst {
 		t.Fatalf("aged snapshot read started another upstream sweep (%d -> %d calls)", callsAfterFirst, transport.calls)
+	}
+}
+
+// Somebody signs in to a new account with a command and looks at the page. The
+// daemon has seen no turn since, and the rows of the last sweep are fresh.
+func TestTheStatusPageShowsAnAccountThatWasJustAdded(t *testing.T) {
+	root := t.TempDir()
+	claudeStore := agentclaude.Store{Dir: root}
+	signIn := func(name string) {
+		t.Helper()
+		if err := WithAccountDiskMutationPublication(context.Background(), root, func(publish func() error) error {
+			return errors.Join(publish(), claudeStore.ImportProfileCredential(name, agentclaude.CredentialInfo{
+				AccessToken: "access-" + name, RefreshToken: "refresh-" + name, ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
+			}))
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signIn("work")
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return usageOKResponse(), nil })}
+	ref, err := OpenAccountRef(accounts.CodexStore{Dir: filepath.Join(root, "accounts")}, claudeStore, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := func() string {
+		answer := httptest.NewRecorder()
+		Server{AccountRef: ref}.Handler().ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/_subrouter/usage-status", nil))
+		return answer.Body.String()
+	}
+	if before := page(); !strings.Contains(before, `"work"`) || strings.Contains(before, `"play"`) {
+		t.Fatalf("the page before: %s", before)
+	}
+	signIn("play")
+	if after := page(); !strings.Contains(after, `"work"`) || !strings.Contains(after, `"play"`) {
+		t.Fatalf("the page after the sign-in: %s", after)
 	}
 }
 

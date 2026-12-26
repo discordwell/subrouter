@@ -11,6 +11,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -99,6 +101,41 @@ func TestAMoveCutShortAfterTheUploadLeavesOneRefresherAndFinishesWhenRunAgain(t 
 	}
 	m.requireNoLocalProfile("work")
 	m.requireRefreshTokenHeldOnce("work")
+}
+
+// A removal deletes the login before its name. A move that was cut off between
+// the two left a name without a login, and run again it takes that name away,
+// but only while the server has the login.
+func TestAMoveCutShortInItsRemovalIsFinishedByTheNextRun(t *testing.T) {
+	m := newGrammarMachine(t, "home")
+	m.addOAuthProfile("work")
+	box := m.boxes["home"]
+	armBox(box, func(b *grammarBox) { b.unusable = true })
+	if _, err := m.run("sr", "claude", "move", "work", "home"); err == nil {
+		t.Fatal("fixture: the first move should fail its check")
+	}
+	if err := os.Remove(filepath.Join(agentclaude.DefaultStore().ClaudeConfigDir("work"), ".credentials.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := m.run("sr", "claude", "move", "work", "home")
+	if err == nil || !strings.Contains(err.Error(), "cannot vouch for its own") {
+		t.Fatalf("the move run again while the server cannot use the login: %v", err)
+	}
+	m.requireMarked("work", "home")
+
+	armBox(box, func(b *grammarBox) { b.unusable = false; b.requests = nil })
+	out, err := m.run("sr", "claude", "move", "work", "home")
+	if err != nil {
+		t.Fatalf("the move run again: %v\n%s", err, out)
+	}
+	if n := box.importsSeen(); n != 0 {
+		t.Fatalf("the move run again uploaded %d times with no login here\n%s", n, out)
+	}
+	if _, ok := box.holds("work"); !ok {
+		t.Fatal("the server lost the login")
+	}
+	m.requireNoLocalProfile("work")
 }
 
 // The class this patch closes: a rerun of a cut-short move must never send

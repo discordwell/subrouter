@@ -521,3 +521,169 @@ func TestASignInIsTheLastWord(t *testing.T) {
 		})
 	}
 }
+
+// A good login lies in the Keychain, and Claude Code holds the lock that its
+// way into the file needs. The turn waits a moment and goes out with it. One
+// that is due waits as long as it takes.
+func TestAGoodLoginIsServedThoughItCannotGetIntoItsFile(t *testing.T) {
+	w := newLoginWorld(t)
+	w.imports(w.login(time.Hour))
+	w.noFile()
+	w.item(w.login(time.Hour))
+	claudeCode := startFakeClaudeCode(t, w.dir())
+	began := time.Now()
+	w.serves("access-2")
+	if took := time.Since(began); took > 4*time.Second || w.file() != "none" {
+		t.Fatalf("the turn took %s and left %s in the file", took, w.file())
+	}
+	claudeCode.release()
+	w.serves("access-2")
+	if w.file() != "access-2" {
+		t.Fatalf("the file holds %s, want the login of the Keychain", w.file())
+	}
+
+	w.imports(w.login(due))
+	claudeCode = startFakeClaudeCode(t, w.dir())
+	time.AfterFunc(1500*time.Millisecond, claudeCode.release)
+	w.serves("access-4")
+}
+
+// The one who asks for a new login has seen the old one refused. When the
+// provider gives none, the old one is no answer.
+func TestAForcedRenewalAnswersWithANewLoginOrAnError(t *testing.T) {
+	w := newLoginWorld(t)
+	w.imports(w.login(time.Hour))
+	profile, _ := w.store.FindProfile("work")
+	client := &http.Client{Transport: w}
+	account, renewed, err := w.store.ForceRefreshCredential(context.Background(), client, profile)
+	if err != nil || !renewed || account.Token != "access-2" || account.RenewedFrom != "access-1" {
+		t.Fatalf("renewed %v to %q from %q (%v)", renewed, account.Token, account.RenewedFrom, err)
+	}
+	w.live = map[string]bool{}
+	if account, _, err := w.store.ForceRefreshCredential(context.Background(), client, profile); err == nil {
+		t.Fatalf("the provider refused, and the answer is %q", account.Token)
+	}
+	other := w.login(time.Hour)
+	w.during = func() { // an older build signs in, which takes no lock
+		if err := writeLoginFile(w.dir(), &other); err != nil {
+			t.Error(err)
+		}
+	}
+	w.live["refresh-2"] = true
+	account, _, err = w.store.ForceRefreshCredential(context.Background(), client, profile)
+	if err != nil || account.Token != other.AccessToken || account.RenewedFrom != "" {
+		t.Fatalf("a sign-in came meanwhile, and the answer is %q from %q (%v)", account.Token, account.RenewedFrom, err)
+	}
+}
+
+// Nothing reaches out of the folder of the logins, whatever a list or a caller
+// names.
+func TestNoLoginIsWrittenOrDeletedOutsideItsFolder(t *testing.T) {
+	w := newLoginWorld(t)
+	w.imports(w.login(time.Hour))
+	for _, dir := range []string{"", ".", "..", "../" + filepath.Base(w.store.InstancesDir()), "/"} {
+		if err := w.store.CleanupInstance(dir); err != nil {
+			t.Errorf("clean up %q: %v", dir, err)
+		}
+		if w.file() != "access-1" {
+			t.Fatalf("cleaning up %q deleted a login", dir)
+		}
+	}
+	if err := w.store.changeProfiles(t.Context(), "test", func(data *profilesFile) error {
+		data.Profiles["lost"] = Profile{Name: "lost", Dir: "../outside"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.store.ImportProfileCredential("lost", w.login(time.Hour)); err == nil {
+		t.Error("a sign-in went to a folder outside the logins")
+	}
+	if err := w.store.RegisterProfile("new", "../outside"); err == nil {
+		t.Error("a folder outside the logins got a name")
+	}
+	if _, err := os.Stat(filepath.Join(w.store.InstancesDir(), "..", "outside")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("there is a folder outside the logins (%v)", err)
+	}
+}
+
+// The active login is one of the list as long as there is one.
+func TestTheActiveLoginIsOneOfTheList(t *testing.T) {
+	w := newLoginWorld(t)
+	want := func(name string) {
+		t.Helper()
+		if got := w.store.ActiveProfile(); got != name {
+			t.Fatalf("the active login is %q, want %q", got, name)
+		}
+	}
+	w.imports(w.login(time.Hour))
+	want("work")
+	if err := w.store.ImportProfileCredential("play", w.login(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	want("work")
+	if removed, err := w.store.RemoveProfile("work"); !removed || err != nil {
+		t.Fatal(removed, err)
+	}
+	want("play")
+	if removed, err := w.store.RemoveProfile("work"); removed || err != nil {
+		t.Fatalf("a name that is gone: removed %v (%v)", removed, err)
+	}
+	if removed, err := w.store.RemoveProfile("play"); !removed || err != nil {
+		t.Fatal(removed, err)
+	}
+	want("")
+	if err := w.store.RegisterProfile("new", "new"); err != nil {
+		t.Fatal(err)
+	}
+	want("new")
+}
+
+// A tenant's removal that was cut short is run again with what it noted, and
+// takes no other login for that one.
+func TestAnExactRemovalTakesOnlyTheLoginThatWasNoted(t *testing.T) {
+	w := newLoginWorld(t)
+	w.imports(w.login(time.Hour))
+	var noted ProfileRemovalSnapshot
+	if found, err := w.store.PrepareExactProfileRemovalContext(t.Context(), "work", func(s ProfileRemovalSnapshot) error { noted = s; return nil }); !found || err != nil {
+		t.Fatal(found, err)
+	}
+	for what, other := range map[string]ProfileRemovalSnapshot{
+		"another folder": {InstanceDir: "elsewhere", CredentialVersion: noted.CredentialVersion},
+		"another login":  {InstanceDir: noted.InstanceDir, CredentialVersion: "another"},
+	} {
+		if done, err := w.store.CompleteExactProfileRemovalContext(t.Context(), "work", other); done || !errors.Is(err, ErrProfileRemovalCredentialChanged) {
+			t.Fatalf("%s was noted: done %v (%v)", what, done, err)
+		}
+	}
+	w.serves("access-1")
+	for _, when := range []string{"the first time", "again"} {
+		if done, err := w.store.CompleteExactProfileRemovalContext(t.Context(), "work", noted); !done || err != nil {
+			t.Fatalf("%s: done %v (%v)", when, done, err)
+		}
+	}
+	if found, err := w.store.PrepareExactProfileRemovalContext(t.Context(), "work", nil); found || err != nil {
+		t.Fatalf("a name that is gone: found %v (%v)", found, err)
+	}
+}
+
+// The first change of a store writes the copy of the list before the list. Who
+// reads it then without the lock sees a damaged one.
+func TestTheListIsReadWhenAChangeOfItHasEnded(t *testing.T) {
+	w := newLoginWorld(t)
+	if err := os.MkdirAll(w.store.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := w.store.lockList(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(w.store.lastProfilesPath(), []byte(`{"profiles":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	imported := make(chan error, 1)
+	go func() { imported <- w.store.ImportProfileCredential("work", w.login(time.Hour)) }()
+	time.Sleep(200 * time.Millisecond)
+	if err := errors.Join(os.WriteFile(w.store.ProfilesPath(), []byte(`{"profiles":{}}`), 0o600), lock.Close(), <-imported); err != nil {
+		t.Fatal(err)
+	}
+}

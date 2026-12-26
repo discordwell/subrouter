@@ -94,6 +94,32 @@ func TestARenewedCodexLoginOutlivesAFolderThatTakesNothing(t *testing.T) {
 	}
 }
 
+// The same for the other place that spends a Codex refresh token.
+func TestAnAttestedCodexLoginOutlivesAFolderThatTakesNothing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes everywhere")
+	}
+	t.Setenv("HOME", t.TempDir())
+	const email = "chain@example.com"
+	store := CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}
+	provider := newRotatingOAuthServer("refresh-gen-0")
+	provider.start(t)
+	seedChainAccount(t, store, email, "refresh-gen-0")
+	client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		answer, err := http.DefaultTransport.RoundTrip(r)
+		_ = os.Chmod(store.Dir, 0o500)
+		return answer, err
+	})}
+	t.Cleanup(func() { _ = os.Chmod(store.Dir, 0o700) })
+	if _, err := store.AttestStoredLegacyOAuth(context.Background(), client, email); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := store.ListStoredReadOnly()
+	if err != nil || len(listed) != 1 || listed[0].Auth.Tokens.RefreshToken != "refresh-gen-1" || listed[0].OAuthCredentialOrigin != CodexOAuthOriginServerAttested {
+		t.Fatalf("a reader sees %+v (%v), and the provider has spent that login", listed, err)
+	}
+}
+
 // OpenAI may leave out of its answer what did not change. The new login was
 // then refused, and the old one is spent (found on 2026-12-24).
 func TestACodexAnswerWithoutAnIDTokenIsALogin(t *testing.T) {

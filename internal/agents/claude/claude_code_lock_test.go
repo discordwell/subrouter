@@ -454,6 +454,57 @@ func TestARotationWaitsForClaudeCodesStoreWrite(t *testing.T) {
 	}
 }
 
+// storeLockKeychain looks for Claude Code's store lock whenever an item is
+// deleted.
+type storeLockKeychain struct {
+	*fakeKeychain
+	storeLock string
+	free      bool
+}
+
+func (k *storeLockKeychain) delete(ctx context.Context, service, account string) error {
+	if err := os.Mkdir(k.storeLock, 0o755); !errors.Is(err, os.ErrExist) {
+		k.free = true
+		_ = os.Remove(k.storeLock)
+	}
+	return k.fakeKeychain.delete(ctx, service, account)
+}
+
+// The other way round: Claude Code must not read the old login while the
+// renewed one is on its way into the store, or it writes the spent one back.
+func TestClaudeCodesStoreIsHeldUntilARotationIsWritten(t *testing.T) {
+	store, profile, configDir := dueProfile(t)
+	keychain := &storeLockKeychain{fakeKeychain: newFakeKeychain(), storeLock: filepath.Join(configDir, ".storage-write.lock")}
+	swapKeychain(t, keychain)
+	held := func(when string) {
+		t.Helper()
+		if len(keychain.deletes) == 0 {
+			t.Fatalf("fixture: nothing looked for the lock during %s", when)
+		}
+		if keychain.free {
+			t.Fatalf("Claude Code could take its store lock during %s", when)
+		}
+		assertNoLockLeft(t, configDir)
+		keychain.deletes = nil
+	}
+	if _, refreshed, err := store.RefreshCredentialIfExpired(context.Background(), (&countingEndpoint{}).client(), profile); err != nil || !refreshed {
+		t.Fatalf("refresh: %v (refreshed %v)", err, refreshed)
+	}
+	held("a renewal")
+	if err := os.Remove(filepath.Join(configDir, ".credentials.json")); err != nil {
+		t.Fatal(err)
+	}
+	keychain.items[keychainItemKey{wantKeychainService(configDir), currentUsername(t)}] = credentialJSON(t, "item-access", "item-refresh", time.Now().Add(time.Hour))
+	if account, _, err := store.RefreshCredentialIfExpired(context.Background(), (&countingEndpoint{}).client(), profile); err != nil || account.Token != "item-access" {
+		t.Fatalf("a turn on the item: %q (%v)", account.Token, err)
+	}
+	held("the way of an item into the file")
+	if err := store.ImportProfileCredential("work", CredentialInfo{AccessToken: "new", RefreshToken: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	held("a sign-in")
+}
+
 // claudeCodeClearedLogin is what Claude Code leaves in the store when the
 // provider refuses its refresh token (invalid_grant), measured live: both
 // tokens emptied, no expiry, the rest kept.
