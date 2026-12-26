@@ -482,6 +482,19 @@ var boxes = []Scenario{
 		socket.SocketTurn()
 		http.turn()
 	}},
+	{"a-chat-leaves-a-box-that-knows-another-one", virtual, func(s *Stage) {
+		mac, one, two := s.macAndTwo(&Account{Name: "m1", Week: 40, WeekRolls: hours(30)}, liked("b1"), disliked("c1"))
+		one.knows(two)
+		two.knows(one)
+		first, second := mac.chat("first", opus), mac.chat("second", opus)
+		first.turn()
+		second.turn()
+		s.set("b1", func(a *Account) { a.Week = 100 })
+		s.say("the week of b1 is used up. Its box knows the other one, whose c1 loses its week long after m1 on the laptop")
+		first.turn()
+		s.say("now the box has found that out")
+		second.turn()
+	}},
 	{"no-account-of-a-box-is-left-to-try", virtual, func(s *Stage) {
 		mac, _ := s.macAndBox([]*Account{disliked("m1")}, []*Account{liked("b1"), disliked("b2")})
 		c := mac.chat("s1", opus)
