@@ -35,7 +35,7 @@ jobs:
           - { name: "Worlds of tunnels to the main box", args: "-run TestWorlds -kind tunnels" }
           # From the build that the machines run now to this one, and back. This is the only place that names it: change it
           # in the commit after each deploy. While the laptop and the boxes run two builds, name both, the boxes' first.
-          - { name: "Updates", args: "-run 'TestScenarios/(an-update|a-fleet|what-the-older|fifty)'", old: "9bb1ca3b136cfe1096b7317593b40901c7da4bf4" }
+          - { name: "Updates", args: "-run 'TestScenarios/(an-update|a-fleet|what-the-older|fifty)'", old: "122a697b7ab29b9f66a5c123dea6b74ddbd7a48f" }
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
