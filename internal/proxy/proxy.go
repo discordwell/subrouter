@@ -1403,7 +1403,13 @@ func (s Server) proxyHandler() http.Handler {
 			// and stamped.
 			if (requestProvider == accounts.ProviderClaude || requestProvider == accounts.ProviderCodex) &&
 				targetAccountID == "" && credentialLease == nil {
-				if loginRefused(response) {
+				// Another machine's front may have an account that lets it in.
+				barred := broughtFromAfar(r) && response.StatusCode == http.StatusForbidden && persistentAuthorizationDenialJSON(peekResponseBodyPrefix(response))
+				if barred { // while the chat's own account rests, that is worth the wait
+					s.notePause(r, requestProvider, holdMark{agent: sessionAgentType, session: sessionID, account: account.ID},
+						s.pauseEnds(requestProvider, retryPoolModel, account.ID, requestStarted))
+				}
+				if barred || loginRefused(response) {
 					var others []accounts.Account // that may take the turn too
 					if !forcedAccountSelection && !controlPlanePath(r.URL.Path) {
 						others = filterAccountsForProvider(s.accountListContext(r.Context()), requestProvider)
