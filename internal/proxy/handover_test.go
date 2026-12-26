@@ -1412,6 +1412,26 @@ func TestAStartedBoxClaimsNoSessionThatWentOnElsewhere(t *testing.T) {
 	}
 }
 
+// A box that has just started has seen no session, and knows from its files which of
+// them were last answered over an hour ago. Another box had chosen a better account for
+// such a one, and got it back at the next restart (2026-12-26).
+func TestAStartedBoxClaimsNoSessionWhoseCacheIsGone(t *testing.T) {
+	p := newPair(t, map[string]string{"ann": boxUsage(0)}, map[string]string{"bee": boxUsage(0)}, nil, nil)
+	server := p.a.server
+	server.ActiveSessions.startedAt = time.Now()
+	for id, ago := range map[string]time.Duration{"warm": 50 * time.Minute, "cold": 70 * time.Minute} {
+		if _, err := server.Sessions.Put("claude", id, "ann", ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := server.Sessions.NoteAnswered("claude", id, time.Now().Add(-ago)); err != nil {
+			t.Fatal(err)
+		}
+		if account, _, _ := server.warmHere("claude", id); (account != "") != (id == "warm") {
+			t.Errorf("the %s session: the box says it lives on %q", id, account)
+		}
+	}
+}
+
 // Sessions the other box places count against an account's number at once,
 // before any of their turns has come, and one over it is refused. The box that
 // decides counts them too, with no new reading of the other.

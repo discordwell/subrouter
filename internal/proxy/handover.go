@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -484,6 +485,9 @@ func (s Server) warmHere(agent, sessionID string) (account string, idle time.Dur
 	idle, sure = s.ActiveSessions.IdleSince(agent, sessionID)
 	if !sure {
 		idle = max(min(time.Since(assignment.UpdatedAt), time.Since(assignment.AnsweredAt)), 0)
+		if time.Since(cmp.Or(assignment.AnsweredAt, assignment.UpdatedAt)) >= warmSessionIdleTTL {
+			return "", 0, false // by what is written down it is cold, though this process has not seen it
+		}
 	}
 	return assignment.AccountID, idle, sure
 }
