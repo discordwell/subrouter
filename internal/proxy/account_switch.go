@@ -59,17 +59,10 @@ type accountSwitchEvidence struct {
 	// ClientCanceled: the client went away; nothing is known about the account.
 	ClientCanceled bool
 	// Peer attempt: its status and headers when it answered, its error when it
-	// did not, and whether that error opened the peer's breaker.
-	PeerStatus        int
-	PeerHeader        http.Header
-	PeerErr           error
-	PeerBreakerOpened bool
-	// PeerOutageUnattributed: the breaker opened, but this machine could not
-	// attribute the outage to the peer -- its own upstream was not answering,
-	// its kernel had no route, or after an opening that kept the holds only
-	// one strike has been sent since it came back (remotePoolBreaker.failure,
-	// PATCHES §54).
-	PeerOutageUnattributed bool
+	// did not.
+	PeerStatus int
+	PeerHeader http.Header
+	PeerErr    error
 	// RefreshErr is a failed token refresh for the account.
 	RefreshErr error
 	// StoreSilent: the account's local credential store is in a silent streak
@@ -109,15 +102,6 @@ func classifyAccountSwitch(e accountSwitchEvidence) accountSwitch {
 		// The owning daemon refused the target, before or after upstream; its
 		// presence IS the refusal, whatever the status and whatever the reason.
 		return accountSwitch{switchForced, strings.TrimSpace(e.PeerHeader.Get(remotePoolTargetRefusedHeader))}
-	case e.PeerBreakerOpened && e.PeerOutageUnattributed:
-		// The breaker opened on an outage this machine cannot attribute to
-		// the peer: a network blip (P8), not the peer being down. Every hold
-		// is kept and this turn is served locally (PATCHES §54).
-		return accountSwitch{switchTransient, "peer_unattributed"}
-	case e.PeerBreakerOpened:
-		// The peer is down. Its holds stay until each chat is placed as a
-		// refugee (placeRefugee, PATCHES §67).
-		return peerDownSwitch
 	case e.PeerErr != nil:
 		// One failed round trip is a blip: the hold survives.
 		return accountSwitch{switchTransient, "peer_unreachable"}

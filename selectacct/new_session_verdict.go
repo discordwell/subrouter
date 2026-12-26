@@ -2,17 +2,11 @@ package selectacct
 
 import (
 	"cmp"
-	"encoding/json"
-	"strconv"
 	"time"
 
 	"github.com/discordwell/subrouter/account"
 	"github.com/discordwell/subrouter/internal/budget"
 )
-
-// UnmeasuredRefugeeCap is the owner's original four refugees an account
-// (PATCHES §67, D1), kept where no cap is measured or published.
-const UnmeasuredRefugeeCap = 4
 
 // New-session verdicts (PATCHES §31).
 //
@@ -80,49 +74,6 @@ type NewSessionVerdict struct {
 	// FableHeld is always false. A daemon from before 2026-12-25 reads it, and moves a
 	// warm Opus chat off an account of ours that says true.
 	FableHeld bool `json:"fable_held"`
-	// RefugeeCap is how many warm refugees the account takes (PATCHES §72),
-	// computed by its owner. A peer places refugees on it up to this cap.
-	RefugeeCap RefugeeCap `json:"refugee_cap"`
-}
-
-// RefugeeCap is a published refugee cap that remembers whether it was
-// published at all: 0 is a cap (an account nearly drained takes no refugee),
-// and absence is a daemon too old to publish one. Comparable, so a verdict
-// read off the wire equals the one its owner computed.
-type RefugeeCap struct {
-	Slots     int
-	Published bool
-}
-
-// Or is the cap, or legacy when none was published.
-func (c RefugeeCap) Or(legacy int) int {
-	if !c.Published {
-		return legacy
-	}
-	return c.Slots
-}
-
-// MarshalJSON writes the cap as a number, or null when unpublished.
-func (c RefugeeCap) MarshalJSON() ([]byte, error) {
-	if !c.Published {
-		return []byte("null"), nil
-	}
-	return strconv.AppendInt(nil, int64(c.Slots), 10), nil
-}
-
-// UnmarshalJSON reads a number as a published cap; null is unpublished, and
-// an absent key never reaches here.
-func (c *RefugeeCap) UnmarshalJSON(data []byte) error {
-	if string(data) == "null" {
-		*c = RefugeeCap{}
-		return nil
-	}
-	var slots int
-	if err := json.Unmarshal(data, &slots); err != nil {
-		return err
-	}
-	*c = RefugeeCap{Slots: slots, Published: true}
-	return nil
 }
 
 // NewSessionVerdict is the account's offer behind the gates, on this scheduler's
@@ -136,18 +87,13 @@ func (s Scheduler) NewSessionVerdict(provider account.Provider, accountID string
 	}
 	offer, most := score.offer(now)
 	verdict := NewSessionVerdict{AtCap: offer.Standing == budget.Crowded, Evicted: score.evicted(), LiveSessions: score.LiveSessions,
-		AllowedSessions: most, RefugeeCap: RefugeeCap{Slots: max(0, most-score.LiveSessions), Published: true}}
+		AllowedSessions: most}
 	full := ""
 	switch offer.Standing {
-	case budget.Unread:
-		verdict.RefugeeCap.Slots = UnmeasuredRefugeeCap
 	case budget.Crowded:
 		full = VerdictAtCap
 	case budget.Spent:
 		full = VerdictExhausted
-	}
-	if score.queueClosed || score.pinOnly {
-		verdict.RefugeeCap.Slots = 0
 	}
 	verdict.Reason = cmp.Or(score.gate(), full, VerdictEligible)
 	verdict.Eligible = verdict.Reason == VerdictEligible

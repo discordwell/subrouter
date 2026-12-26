@@ -1,12 +1,10 @@
 package proxy
 
 import (
-	"context"
 	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -40,13 +38,7 @@ const peerSetCheckEvery = time.Second
 type PeerSetConfig struct {
 	// StateDir has config.json.
 	StateDir string
-	// HoldsPath is peer-holds.json. The first peer of the first read keeps
-	// its holds there and every other one in peer-holds-<name>.json beside it,
-	// the names the stand-in reads. Empty persists nothing.
-	HoldsPath string
-	// Generation ends every peer's persistence with the worker.
-	Generation context.Context
-	Logger     *slog.Logger
+	Logger   *slog.Logger
 }
 
 // PeerSet is the boxes as serve keeps them.
@@ -66,21 +58,15 @@ type peerSetState struct {
 	// its time. The same failure is not logged again.
 	info   fs.FileInfo
 	broken string
-	// holdsOwner holds HoldsPath, "" when no member does.
-	holdsOwner string
 }
 
 type peerMember struct {
-	box       config.Box
-	pool      *RemotePool
-	stopHolds func()
+	box  config.Box
+	pool *RemotePool
 }
 
 // NewPeerSet reads the file once and returns the set.
 func NewPeerSet(cfg PeerSetConfig) *PeerSet {
-	if cfg.Generation == nil {
-		cfg.Generation = context.Background()
-	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
@@ -110,7 +96,7 @@ func (ps *PeerSet) reload(startup bool) {
 	if !startup && old.broken == "" && sameFile(old.info, info) {
 		return
 	}
-	next := &peerSetState{members: map[string]*peerMember{}, info: info, holdsOwner: old.holdsOwner}
+	next := &peerSetState{members: map[string]*peerMember{}, info: info}
 	settings, problems, broken, _ := config.Now(ps.cfg.StateDir) // serve does not start where nothing can be read
 	if broken != nil {
 		next.broken, problems = broken.Error(), nil
@@ -124,8 +110,7 @@ func (ps *PeerSet) reload(startup bool) {
 		}
 	}
 	var added, removed, changed []string
-	var hold []func() // the new ones, once those that go have given up their files
-	for i, box := range BoxesForTurns(settings) {
+	for _, box := range BoxesForTurns(settings) {
 		key := strings.ToLower(box.Name)
 		member := old.members[key]
 		if member == nil || member.box != box {
@@ -133,21 +118,14 @@ func (ps *PeerSet) reload(startup bool) {
 				added = append(added, box.Name)
 			}
 			member = &peerMember{box: box, pool: poolOf(box)}
-			hold = append(hold, func() { member.stopHolds = ps.persistHolds(next, member.pool, i == 0) })
 		}
 		next.members[key] = member
 		next.peers = append(next.peers, member.pool)
 	}
-	// Boxes no longer in the set, or changed: their holds are written once
-	// more, and a holds file they had is free for a new one.
 	for _, key := range slices.Sorted(maps.Keys(old.members)) {
 		member := old.members[key]
 		if next.members[key] == member {
 			continue
-		}
-		member.stopHolds()
-		if next.holdsOwner == key {
-			next.holdsOwner = ""
 		}
 		if next.members[key] != nil {
 			changed = append(changed, member.box.Name)
@@ -155,34 +133,12 @@ func (ps *PeerSet) reload(startup bool) {
 			removed = append(removed, member.box.Name)
 		}
 	}
-	for _, begin := range hold {
-		begin()
-	}
 	ps.state.Store(next)
 	if !startup && len(added)+len(removed)+len(changed) > 0 {
 		slices.Sort(added)
 		ps.cfg.Logger.Info("the boxes changed", "boxes", len(next.peers), "added", strings.Join(added, ","),
 			"removed", strings.Join(removed, ","), "changed", strings.Join(changed, ","))
 	}
-}
-
-// persistHolds starts a fresh peer's holds file and returns what ends it.
-// The first peer of a read gets HoldsPath while no member has it; every other
-// one gets peer-holds-<name>.json, so no two peers ever write one file.
-func (ps *PeerSet) persistHolds(next *peerSetState, p *RemotePool, first bool) (stop func()) {
-	if ps.cfg.HoldsPath == "" {
-		return func() {}
-	}
-	path := ps.cfg.HoldsPath
-	if !first || next.holdsOwner != "" {
-		ext := filepath.Ext(path)
-		path = strings.TrimSuffix(path, ext) + "-" + p.name() + ext
-	} else {
-		next.holdsOwner = strings.ToLower(p.name())
-	}
-	gone := make(chan struct{})
-	p.PersistHolds(ps.cfg.Generation, gone, path)
-	return func() { close(gone) }
 }
 
 // statFile is path's FileInfo, nil when it cannot be had.

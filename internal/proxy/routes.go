@@ -213,12 +213,11 @@ func (s Server) routeTable() []serverRoute {
 	// The provider proxy: /v1/*, /backend-api/*, and everything else a client
 	// sends. This is the whole reason a public listener exists. It is token-
 	// gated by localProxyAuthorized like every other caller.
-	// Wrapped in the hold (PATCHES §58): a transient failure with nothing yet
-	// written to the client is retried until s.Hold's deadline. Outside the
-	// hold, keepTurnBody reads the request body once for all of it (§152), and
+	// The front brings each turn, and waits. keepTurnBody reads the request
+	// body once for all of it (§152), and
 	// the client-boundary transcript (PATCHES §71) records what the
 	// client sent and received, whoever served it.
-	routes = append(routes, serverRoute{pattern: "/", handler: s.recordClientExchange(s.keepTurnBody(s.fronted(s.holdOnTransientFailure(s.answersFronts(s.proxyHandler()))))), public: true})
+	routes = append(routes, serverRoute{pattern: "/", handler: s.recordClientExchange(s.keepTurnBody(s.fronted(s.answersFronts(s.proxyHandler())))), public: true})
 	return routes
 }
 

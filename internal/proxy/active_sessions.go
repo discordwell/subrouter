@@ -115,11 +115,6 @@ func (a *ActiveSessions) Begin(agentType, sessionID string) func() {
 	}
 }
 
-// markSeen stamps the session seen now, with no turn in flight.
-func (a *ActiveSessions) markSeen(agentType, sessionID string) {
-	a.Begin(agentType, sessionID)()
-}
-
 const (
 	// lastSeenSweepThreshold bounds the lastSeen map. Unlike counts, which is
 	// deleted on release, lastSeen must outlive the request -- so without a

@@ -71,20 +71,6 @@ func (s Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, account a
 	}
 	dialed := time.Now()
 	upstreamConn, response, upstreamSlot, err := s.dialCodexWebSocket(r.Context(), regionPlan, upstreamURL.String(), headers)
-	// Codex opens every model turn as a websocket, and this dial does not go
-	// through Server.transport(): it is the same evidence about this machine's
-	// own network that a peer's breaker reads before it ends holds (PATCHES
-	// §54). A handshake refused with a status is the upstream answering. The
-	// dial carries the client's context (upstream #665), so a dial the client
-	// cancelled is no evidence (clientGone), and a failed dial through an
-	// egress region is that region's, not this machine's.
-	if peers := s.peers(); len(peers) > 0 && (err == nil || response != nil || upstreamSlot == codexRegionLocalSlot) {
-		answered := err == nil || response != nil
-		if answered {
-			noteConnected(peers, time.Now())
-		}
-		noteLocalUpstream(peers, answered, r.Context().Err() != nil, time.Now())
-	}
 	if err != nil {
 		status := 502
 		if response != nil {

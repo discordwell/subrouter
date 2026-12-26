@@ -121,37 +121,15 @@ type Server struct {
 	// file; /_subrouter/health then reports it as "release".
 	ReleaseStatePath string
 	Lifecycle        *Lifecycle
-	// Hold holds a proxied request through a transient upstream failure and
-	// retries it, instead of answering the failure at once (hold.go, PATCHES
-	// §58). Nil is off: the handler answers every failure immediately, as it
-	// did before. serve sets it (NewHoldPolicy).
-	Hold *HoldPolicy
 	// bodies bounds the request bodies kept in memory (turn_body.go). Nil is
 	// the process's one budget; tests set their own.
 	bodies *bodyBudget
-	// OutageSpill serves a turn whose local upstream could not be reached
-	// (a lookup, dial or TLS handshake that failed) from a peer, for that
-	// turn only, at most at its rate (outage_spill.go, PATCHES §59). Nil is
-	// off: the failure is answered or held as before. serve sets it
-	// (NewOutageSpillPolicy).
-	OutageSpill *OutageSpillPolicy
-	// PeerDownGrace is how long a peer must answer nothing, on any
-	// connection, while this machine is online, before its breaker finds it
-	// down (remotePoolBreaker.failure, PATCHES §67). Finding it down ends no
-	// hold: each chat held there is placed as a refugee on its next turn. Zero
-	// turns off only the silence rule: the peer is then found down at the first
-	// opening that gateway attribution and §54 blame on it. serve sets it
-	// (DefaultPeerDownGrace).
-	PeerDownGrace time.Duration
 	// ClientRetryAfterMax caps the Retry-After of this daemon's own 503s to
-	// an end client: the spent pool's and the stranded give-up's
-	// (clientRetryAfter, PATCHES §78). The body keeps the real wait. Zero is
+	// an end client: the spent pool's (clientRetryAfter, PATCHES §78). The body keeps the real wait. Zero is
 	// off: the header is the whole wait, as before. serve sets it
 	// (DefaultClientRetryAfterMax).
 	ClientRetryAfterMax time.Duration
-	// refugeeSlotsOverride replaces refugeeSlotsFor's cap.
-	refugeeSlotsOverride func(peer, account, poolModel string) int
-	AdminToken           string
+	AdminToken          string
 	// ShadowHealthKey is an ephemeral, per-process attestation key used only by
 	// the optional shadow rehearsal. Nil keeps the normal health response.
 	ShadowHealthKey []byte
