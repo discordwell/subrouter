@@ -38,14 +38,14 @@ func TestServeTurnsOnTheRuleThatHadASwitch(t *testing.T) {
 // A setting from before must not stop the daemon: serve names it and starts.
 func TestServeStartsOnSettingsThatItNoLongerReads(t *testing.T) {
 	t.Setenv("SUBROUTER_HOLD_DEADLINE", "not a duration")
-	t.Setenv("SUBROUTER_FABLE_CHOICES", "900")
+	t.Setenv("SUBROUTER_FABLE_CHOICES", "nine hundred")
 	log := serveUntilTheCloudConfig(t, "--hold-max-bytes", "64MiB", "--reset-credit-autospend=spend", "--allow-unauthenticated-admin")
 	for _, name := range []string{"SUBROUTER_HOLD_DEADLINE", "SUBROUTER_FABLE_CHOICES", "--hold-max-bytes", "--reset-credit-autospend", "--allow-unauthenticated-admin"} {
 		if !strings.Contains(log, name) {
 			t.Errorf("the start does not name %s:\n%s", name, log)
 		}
 	}
-	for _, value := range []string{"not a duration", "900", "64MiB"} {
+	for _, value := range []string{"not a duration", "nine hundred", "64MiB"} {
 		if strings.Contains(log, value) {
 			t.Errorf("the start prints the value %q of a setting", value)
 		}
