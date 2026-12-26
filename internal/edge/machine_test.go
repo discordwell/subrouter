@@ -893,11 +893,31 @@ func (s *Stage) outage(d time.Duration) {
 	s.lab.closed(Trouble{To: "provider", Err: noName}, d)
 }
 
+// keepsNoBody: once no turn is under way, the daemon counts no body as kept. It refuses turns when it counts too many,
+// and only a restart would mend that.
+func (m *Machine) keepsNoBody() {
+	var health struct {
+		Bodies struct {
+			Turns int
+			Kept  int64 `json:"kept_bytes"`
+		} `json:"request_bodies"`
+	}
+	if code, body := m.call("GET", "/_subrouter/health", nil); code != 200 || json.Unmarshal(body, &health) != nil {
+		return
+	}
+	if health.Bodies.Turns == 0 && health.Bodies.Kept != 0 {
+		m.lab.judge.broke(servedWhileAnyoneCan, "in the end no turn is under way on %s, and it counts %d bytes of bodies as kept", m.name, health.Bodies.Kept)
+	}
+}
+
 // close ends every worker and the providers. What still runs in the bubble after it is a leak of the program's.
 func (l *Lab) close() error {
 	var errs []error
 	for _, m := range l.machines {
 		if m.worker != nil {
+			if !m.relays {
+				m.keepsNoBody()
+			}
 			errs = append(errs, m.down())
 		}
 	}

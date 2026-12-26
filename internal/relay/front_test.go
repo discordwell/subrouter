@@ -245,6 +245,7 @@ func TestAChatLeavesABoxOnlyWhenItsCacheIsGone(t *testing.T) {
 		{"it asks for the short cache", "here a b", silent, "b", 5 * minute, short},
 		{"the short one, and a text speaks of the long one", "here a b", silent, "b", 5 * minute, quoted},
 		{"it asks for both", "here a b", silent, "b", 60 * minute, mixed},
+		{"it asks for both, the short one first", "here a b", silent, "b", 60 * minute, mixedToo},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			inWorld(t, c.boxes, func(w *world) {
@@ -400,6 +401,35 @@ func TestWhatCountsAgainstABox(t *testing.T) {
 			t.Errorf("%s: it carries the clock that stops while a Mac sleeps", c.name)
 		}
 	}
+}
+
+// Behind a gateway that refuses new connections one box can have lost its open ones,
+// as in its restart, while another still answers over its own. That is no silence of
+// the first: only a new connection tells that this machine is online.
+func TestAnOpenConnectionElsewhereProvesNothingAgainstABox(t *testing.T) {
+	inWorld(t, "here a b", func(w *world) {
+		w.livesOn("s", "a")
+		w.livesOn("t", "b")
+		time.Sleep(20 * second)
+		w.outside(syscall.ECONNREFUSED)
+		a, b := w.box("a"), w.box("b")
+		b.meets(syscall.ECONNREFUSED)
+		a.away(syscall.ECONNREFUSED)
+		var waits []<-chan answer
+		for range 20 {
+			waits = append(waits, w.sends("s"))
+			w.wants("a turn on the other box", w.ask("t"), "b", 0, second)
+			time.Sleep(minute)
+		}
+		if got := a.Silence().State(time.Now()); got == Down || got == Gone {
+			t.Errorf("a counts as %v, and this machine can reach nothing new: %+v", got, a.Silence())
+		}
+		a.back()
+		b.back()
+		for _, got := range waits {
+			<-got
+		}
+	})
 }
 
 // A silent box is looked for by one, however many wait for it, and every few

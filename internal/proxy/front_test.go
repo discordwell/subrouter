@@ -297,11 +297,12 @@ func TestFableBecomesOpusWhereNobodyElseCanHaveIt(t *testing.T) {
 // The other box may be running a turn that was passed on when its connection
 // breaks. This box forgets that with its answer, so it must not say "again".
 func TestATurnThatAnotherBoxMayRunIsNotAskedForAgain(t *testing.T) {
-	p := newPair(t, map[string]string{"ann": boxUsage(100)}, map[string]string{"bee": boxUsage(0)}, nil, nil)
+	p := newPair(t, map[string]string{"ann": usageRolling(0, 150*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
 	server := p.a.server
 	server.Front, server.FrontPin = server.NewFront(t.Context()), p.a.pin
+	shortCache := `{"cache_control":{"type":"ephemeral"},` + claudeBody(10)[1:]
 	turn := func() *httptest.ResponseRecorder {
-		request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(claudeBody(10)))
+		request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(shortCache))
 		request.Header, request.RemoteAddr = claudeCodeHeaders(), "203.0.113.4:5000"
 		request.Header.Set("Authorization", "Bearer "+p.token)
 		request.Header.Set(relay.FrontHeader, "1")
@@ -313,14 +314,21 @@ func TestATurnThatAnotherBoxMayRunIsNotAskedForAgain(t *testing.T) {
 	if got := turn(); got.Code != http.StatusOK || p.provider.last(t).Token != "tok-bee" {
 		t.Fatalf("status %d: the chat was to live on b\n%s", got.Code, p.logged())
 	}
-	before := len(p.provider.requests())
 	p.provider.setAnswer(func(providerRequest, http.ResponseWriter) bool {
 		p.b.back.CloseClientConnections()
 		return false
 	})
-	got := turn()
-	if n := len(p.provider.requests()) - before; n != 1 || got.Code < 500 || got.Header().Get(relay.AgainHeader) != "" {
-		t.Errorf("status %d %v after %d requests to the provider, want a failure that only the client tries again\n%s", got.Code, got.Header(), n, p.logged())
+	for name, idle := range map[string]time.Duration{"a warm chat": 0, "one whose cache is gone, so that nothing keeps it there": 10 * time.Minute} {
+		for _, pool := range server.peers() {
+			pool.delegations.clear("claude:cc-session")
+			pool.delegations.set("claude:cc-session", time.Now().Add(-idle), PeerHoldIdleTTL, "bee", pool.name())
+			pool.delegations.answered("claude:cc-session", time.Now().Add(-idle))
+		}
+		before := len(p.provider.requests())
+		got := turn()
+		if n := len(p.provider.requests()) - before; n != 1 || got.Code < 500 || got.Header().Get(relay.AgainHeader) != "" {
+			t.Errorf("%s: status %d %v after %d requests to the provider, want a failure that only the client tries again\n%s", name, got.Code, got.Header(), n, p.logged())
+		}
 	}
 }
 
