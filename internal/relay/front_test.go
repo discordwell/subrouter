@@ -651,6 +651,14 @@ func TestTheClientReadsWhatABoxSaid(t *testing.T) {
 			w.box("a").says(refuses(reason))
 			w.wants("two say "+reason, w.ask("for "+reason), "b", 0, 0)
 		}
+		// The same as the provider's own 429, which a box passes on.
+		spent := func(rw http.ResponseWriter, r *http.Request) {
+			rw.Header().Set(ReasonHeader, ReasonAccountLimit)
+			http.Error(rw, "usage limit reached", http.StatusTooManyRequests)
+		}
+		w.box("here").says(spent)
+		w.box("a").says(spent)
+		w.wants("two are at their limit", w.ask("at the limit"), "b", 0, 0)
 		w.box("a").says(refuses(ReasonLoginRefused))
 		w.box("b").says(refuses(ReasonNoAccount))
 		w.box("here").says(again("the Keychain is slow"))
