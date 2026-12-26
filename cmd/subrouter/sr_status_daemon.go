@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -76,10 +75,9 @@ func (r srRunner) daemonNeeds(ctx context.Context) []proxy.Need {
 	return view.Needs
 }
 
-// daemonPage reads one page of this machine's daemon, over loopback with no
-// credential, or over its drain socket where nothing listens there: a box's
-// daemon listens on its tailnet address alone. The page of one account asks for
-// the token figures of each too (r.detail). The caller's ctx bounds it.
+// daemonPage reads one page of this machine's daemon (localDaemon). The page of
+// one account asks for the token figures of each too (r.detail). The caller's
+// ctx bounds it.
 func (r srRunner) daemonPage(ctx context.Context, path string, into any) (available bool, err error) {
 	if r.detail {
 		mark := "?"
@@ -110,8 +108,8 @@ func (r srRunner) askDaemon(ctx context.Context, local srServerConfig, method, p
 	}
 	response, err := client.Do(request)
 	if err != nil && nothingListens(err) {
-		if socket := drainSocketHere(); socket != "" {
-			response, err = drainSocketClient(socket).Do(request)
+		if _, denied := findControlSock(); denied != nil {
+			err = denied
 		}
 	}
 	if err != nil {
@@ -135,32 +133,6 @@ func (r srRunner) askDaemon(ctx context.Context, local srServerConfig, method, p
 	return true, nil
 }
 
-// drainSocketHere is the drain socket of a daemon on this machine, or "". Where
-// SUBROUTER_LOCAL_BASE_URL names a daemon, that one is asked and no other.
-func drainSocketHere() string {
-	if strings.TrimSpace(os.Getenv("SUBROUTER_LOCAL_BASE_URL")) != "" {
-		return ""
-	}
-	socket, _, err := resolveDrainSocket("", os.Getenv)
-	if err != nil {
-		return ""
-	}
-	// Not through a link, as in drainCommand.
-	if info, err := os.Lstat(socket); err == nil && info.Mode().Type() != os.ModeSocket || errors.Is(err, fs.ErrNotExist) {
-		return ""
-	}
-	return socket
-}
-
-func drainSocketClient(socket string) *http.Client {
-	return &http.Client{Transport: &http.Transport{
-		DisableKeepAlives: true,
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-		},
-	}}
-}
-
 // daemonWords is what an answer that is not a page says: the message of an
 // error object, or a line of text. A router that does not know the path says
 // nothing.
@@ -172,13 +144,13 @@ func daemonWords(body io.Reader) string {
 		} `json:"error"`
 	}
 	if json.Unmarshal(text, &object) == nil {
-		return object.Error.Message
+		return printable(object.Error.Message)
 	}
 	said, _, _ := strings.Cut(strings.TrimSpace(string(text)), "\n")
 	if strings.HasPrefix(said, "404 page not found") || strings.HasPrefix(said, "<") {
 		return ""
 	}
-	return said
+	return printable(said)
 }
 
 // adminStatusError is a read that reached a daemon and got a status that it

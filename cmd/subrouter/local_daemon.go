@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -36,17 +38,32 @@ func localDaemon() srServerConfig {
 // controlSockHere is the control.sock that a daemon of this machine answers, or "". SUBROUTER_LOCAL_BASE_URL names a daemon by
 // its address, and then that one is asked and no other.
 func controlSockHere() string {
+	path, _ := findControlSock()
+	return path
+}
+
+// findControlSock is controlSockHere, and where no daemon answers what kept this user from one: a folder that it may not look into,
+// as that of a box's service, or a socket that is another's.
+func findControlSock() (path string, denied error) {
 	if runtime.GOOS == "windows" || strings.TrimSpace(os.Getenv("SUBROUTER_LOCAL_BASE_URL")) != "" {
-		return ""
+		return "", nil
 	}
 	for _, folder := range daemonFolders(os.Getenv) {
 		path := filepath.Join(folder, controlSockName)
 		// Not through a link: for root, in a folder of the service's user, that could lead to any socket.
-		if info, err := os.Lstat(path); err == nil && info.Mode().Type() == os.ModeSocket && unixAnswers(path) {
-			return path
+		info, err := os.Lstat(path)
+		if err == nil && info.Mode().Type() == os.ModeSocket {
+			var conn net.Conn
+			if conn, err = net.DialTimeout("unix", path, 250*time.Millisecond); err == nil {
+				_ = conn.Close()
+				return path, nil
+			}
+		}
+		if denied == nil && errors.Is(err, fs.ErrPermission) {
+			denied = err
 		}
 	}
-	return ""
+	return "", denied
 }
 
 // daemonFolders are the state folders in which this machine's daemon may be: the one that SUBROUTER_STATE_DIR names, and else
@@ -63,6 +80,10 @@ func daemonFolders(getenv func(string) string) (folders []string) {
 	}
 	return folders
 }
+
+// systemdServiceHome is install-systemd's default --home, the state folder of a box's service (its bootstrap script never overrides
+// it). A variable for tests.
+var systemdServiceHome = "/var/lib/subrouter"
 
 // daemonFolder is the state folder of this machine's daemon: where its control.sock answers, else this user's own.
 func daemonFolder() string {

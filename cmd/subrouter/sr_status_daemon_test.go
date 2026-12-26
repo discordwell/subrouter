@@ -475,9 +475,11 @@ func TestStatusOnABoxShowsWhatItsDaemonKnows(t *testing.T) {
 	}
 	daemon := proxy.Server{Lifecycle: proxy.NewLifecycle(), Sessions: sessions,
 		Accounts: []accounts.Account{{ID: "work", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}}}
-	socket := serveDrainSocket(filepath.Join(systemdServiceHome, drainSocketName), daemon.DrainSocketHandler(nil), slog.New(slog.DiscardHandler))
-	if socket == nil {
-		t.Fatal("the box's daemon serves no socket")
+	socket := keepControlSock(filepath.Join(systemdServiceHome, controlSockName), func() error { return nil }, daemon.ControlHandler(), nil, slog.New(slog.DiscardHandler))
+	for deadline := time.Now().Add(20 * time.Second); !unixAnswers(socket.path); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the box's daemon serves no socket")
+		}
 	}
 	for _, question := range []struct {
 		args  []string
