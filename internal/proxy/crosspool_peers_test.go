@@ -17,7 +17,6 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
-	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -43,9 +42,6 @@ func TestClassifyAccountSwitchTable(t *testing.T) {
 	}{
 		{1, "a client cancel says nothing about the account", accountSwitchEvidence{ClientCanceled: true, PeerErr: context.Canceled}, switchNone, "client_canceled"},
 		{2, "a target refusal on any status", accountSwitchEvidence{PeerStatus: http.StatusOK, PeerHeader: refused}, switchForced, "at_cap"},
-		// §54's row, the table's 21st, checked before row 3.
-		{21, "the breaker opened on an outage not attributed to the peer: a blip (§54)", accountSwitchEvidence{PeerErr: errors.New("dial"), PeerBreakerOpened: true, PeerOutageUnattributed: true}, switchTransient, "peer_unattributed"},
-		{3, "the breaker opened: the peer is down", accountSwitchEvidence{PeerErr: errors.New("dial"), PeerBreakerOpened: true}, switchForced, "peer_down"},
 		{4, "one failed round trip is a blip", accountSwitchEvidence{PeerErr: errors.New("dial")}, switchTransient, "peer_unreachable"},
 		{5, "502 + transient: refresh reached no verdict", accountSwitchEvidence{PeerStatus: http.StatusBadGateway, PeerHeader: transient}, switchTransient, "refresh_no_verdict"},
 		{6, "429 + transient: limited, not spent", accountSwitchEvidence{PeerStatus: http.StatusTooManyRequests, PeerHeader: transient}, switchTransient, "rate_limited"},
@@ -277,36 +273,6 @@ func mustSessionStore(t *testing.T, agent, sessionID, account string) *session.S
 		t.Fatal(err)
 	}
 	return store
-}
-
-// Each peer keeps its holds in its own file; the first keeps peer-holds.json so
-// a single-peer daemon is unchanged, and an entry naming another peer is never
-// attributed to this one.
-func TestPeerHoldsPersistPerPeer(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "peer-holds.json")
-	now := time.Now()
-	key := session.ScopedSessionKey("claude", "s1")
-	first := NewRemotePool("http://box.example:31416", "", "").WithName("box")
-	first.delegations.set(key, now, warmSessionIdleTTL, "a1", "box")
-	first.delegations.set(session.ScopedSessionKey("claude", "stray"), now, warmSessionIdleTTL, "x", "box2")
-	first.delegations.flush(path, now)
-	second := NewRemotePool("http://box2.example:31416", "", "").WithName("box2")
-	second.delegations.set(key, now, warmSessionIdleTTL, "b1", "box2")
-	second.delegations.flush(filepath.Join(dir, "peer-holds-box2.json"), now)
-
-	writeBoxes(t, dir, config.Box{Name: "box", Address: "https://box.example:31416", Token: "t"},
-		config.Box{Name: "box2", Address: "https://box2.example:31416", Token: "t"})
-	loaded := NewPeerSet(PeerSetConfig{StateDir: dir, HoldsPath: path, Generation: context.Background()}).Peers()
-	if hold, ok := loaded[0].delegations.lookup(key, now); !ok || hold.Account != "a1" {
-		t.Fatalf("first peer loaded %+v %v; want a1 from peer-holds.json", hold, ok)
-	}
-	if loaded[0].delegations.active(session.ScopedSessionKey("claude", "stray"), now) {
-		t.Fatal("a hold naming box2 was attributed to box")
-	}
-	if hold, ok := loaded[1].delegations.lookup(key, now); !ok || hold.Account != "b1" {
-		t.Fatalf("second peer loaded %+v %v; want b1 from peer-holds-box2.json", hold, ok)
-	}
 }
 
 // --- the one reader of Server.RemotePool --------------------------------------

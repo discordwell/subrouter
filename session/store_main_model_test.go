@@ -26,11 +26,6 @@ func TestEveryMoveKeepsWhatBelongsToTheSession(t *testing.T) {
 		}},
 		{"Put on another account", func() error { _, err := store.Put("claude", "s1", "other", ""); return err }},
 		{"CompareAndPut", func() error { _, _, err := store.CompareAndPut("claude", "s1", "other", "owner", ""); return err }},
-		{"PutRefugee", func() error {
-			_, _, err := store.PutRefugee("claude", "s1", "third", Refugee{Origin: "box-a/acct-a"}, 4, func(Assignment) bool { return true })
-			return err
-		}},
-		{"Wait", func() error { return store.Wait("claude", "s1", Waiting{Peer: "box-a", Account: "acct-a"}) }},
 	} {
 		if err := move.do(); err != nil {
 			t.Fatal(err)

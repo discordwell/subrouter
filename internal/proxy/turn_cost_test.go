@@ -191,7 +191,6 @@ func turnCostServer(t testing.TB, stored int) Server {
 		Lifecycle:      NewLifecycle(),
 		Traffic:        NewTrafficStats(time.Now()),
 		StreamDrops:    &StreamDropStats{},
-		Hold:           &HoldPolicy{Deadline: DefaultHoldDeadline, MaxRequests: DefaultHoldMaxRequests, MaxBytes: DefaultHoldMaxBytes, GiveUp: DefaultStrandedGiveUp},
 		Transport:      NewOutboundTransport(),
 		MaxBodyBytes:   1 << 20,
 		Logger:         slog.New(slog.NewJSONHandler(io.Discard, nil)),

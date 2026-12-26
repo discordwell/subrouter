@@ -131,7 +131,7 @@ func pinned(account string, more ...string) http.Header {
 func TestAPinToAnAccountOnAPeerIsServedThere(t *testing.T) {
 	peerA, peerB := newPinPeer(t, "acct-a"), newPinPeer(t, "acct-b")
 	var local atomic.Int64
-	rig := newHoldRig(t, holdRigOptions{hold: holdTestPolicy(10 * time.Second), upstream: localAnswering(&local),
+	rig := newHoldRig(t, holdRigOptions{hold: waitsFor(10 * time.Second), upstream: localAnswering(&local),
 		accounts: []accounts.Account{{ID: "local-1", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-local-1"}},
 		peers:    []*RemotePool{peerA.pool("a"), peerB.pool("b")}})
 
@@ -200,7 +200,7 @@ func TestAPinReadsAnOlderPeerAndTakesAnyOtherAnswerAsTheAnswer(t *testing.T) {
 		var asked atomic.Int64
 		older := fakePeer(t, http.StatusServiceUnavailable, "account_selection", `requested account "acct-b" not found`, &asked)
 		peerB := newPinPeer(t, "acct-b")
-		rig := newHoldRig(t, holdRigOptions{hold: holdTestPolicy(10 * time.Second), upstream: noLocalUpstream(t), exhausted: true,
+		rig := newHoldRig(t, holdRigOptions{hold: waitsFor(10 * time.Second), upstream: noLocalUpstream(t), exhausted: true,
 			peers: []*RemotePool{older, peerB.pool("b")}})
 		resp, body, err := rig.turn(t, context.Background(), pinned("acct-b"))
 		if err != nil {
@@ -215,7 +215,7 @@ func TestAPinReadsAnOlderPeerAndTakesAnyOtherAnswerAsTheAnswer(t *testing.T) {
 		var asked atomic.Int64
 		refusing := fakePeer(t, http.StatusServiceUnavailable, "account_selection", `requested account "acct-b" answers only the control plane`, &asked)
 		peerB := newPinPeer(t, "acct-b")
-		rig := newHoldRig(t, holdRigOptions{hold: holdTestPolicy(10 * time.Second), upstream: noLocalUpstream(t), exhausted: true,
+		rig := newHoldRig(t, holdRigOptions{hold: waitsFor(10 * time.Second), upstream: noLocalUpstream(t), exhausted: true,
 			peers: []*RemotePool{refusing, peerB.pool("b")}})
 		resp, body, err := rig.turn(t, context.Background(), pinned("acct-b"))
 		if err != nil {
@@ -240,7 +240,7 @@ func TestAPinnedTurnWaitsForAStoppedPeerAndIsServedOnceItIsBack(t *testing.T) {
 	w.pool.Token = holdTestProxyToken
 	time.AfterFunc(time.Second, func() { w.start(t); bringBack(&atomic.Bool{}, []*RemotePool{w.pool}) })
 	var local atomic.Int64
-	rig := newHoldRig(t, holdRigOptions{hold: holdTestPolicy(20 * time.Second), upstream: localAnswering(&local),
+	rig := newHoldRig(t, holdRigOptions{hold: waitsFor(20 * time.Second), upstream: localAnswering(&local),
 		accounts: []accounts.Account{{ID: "local-1", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-local-1"}},
 		peers:    []*RemotePool{w.pool}})
 	started := time.Now()
@@ -278,7 +278,7 @@ func TestAPinThatMayNotTravelIsNotForwarded(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			peerB := newPinPeer(t, "acct-b")
-			rig := newHoldRig(t, holdRigOptions{hold: holdTestPolicy(10 * time.Second), upstream: noLocalUpstream(t), exhausted: true,
+			rig := newHoldRig(t, holdRigOptions{hold: waitsFor(10 * time.Second), upstream: noLocalUpstream(t), exhausted: true,
 				peers: []*RemotePool{peerB.pool("b")}})
 			resp, body, err := rig.turn(t, context.Background(), tc.header)
 			if err != nil {
@@ -309,7 +309,7 @@ func TestAPinAsksOnlyThePeerThatListedTheAccount(t *testing.T) {
 	boxA.pool.admin.store(remotePoolUsagePath, []byte(`[{"id":"acct-a","provider":"claude"}]`), nil)
 	boxB.pool.admin.store(remotePoolUsagePath, []byte(`[{"id":"acct-b","provider":"claude"}]`), nil)
 	var local atomic.Int64
-	rig := newHoldRig(t, holdRigOptions{hold: holdTestPolicy(20 * time.Second), upstream: localAnswering(&local),
+	rig := newHoldRig(t, holdRigOptions{hold: waitsFor(20 * time.Second), upstream: localAnswering(&local),
 		accounts: []accounts.Account{{ID: "local-1", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-local-1"}},
 		peers:    []*RemotePool{boxA.pool, boxB.pool}})
 
@@ -333,7 +333,7 @@ func TestAPinAsksTheRestWhenThePeerThatListedItNoLongerHoldsIt(t *testing.T) {
 	peerA, peerB := newPinPeer(t, "acct-a"), newPinPeer(t, "acct-b")
 	poolA, poolB := peerA.pool("a"), peerB.pool("b")
 	poolA.admin.store(remotePoolUsagePath, []byte(`[{"id":"acct-b","provider":"claude"}]`), nil)
-	rig := newHoldRig(t, holdRigOptions{hold: holdTestPolicy(10 * time.Second), upstream: noLocalUpstream(t), exhausted: true,
+	rig := newHoldRig(t, holdRigOptions{hold: waitsFor(10 * time.Second), upstream: noLocalUpstream(t), exhausted: true,
 		peers: []*RemotePool{poolB, poolA}})
 
 	resp, body, err := rig.turn(t, context.Background(), pinned("acct-b"))

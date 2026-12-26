@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -44,15 +43,10 @@ type peerFileFixture struct {
 
 // newPeerFileFixture starts a set on a machine without a config.json,
 // checked on every read rather than once a second.
-func newPeerFileFixture(t *testing.T, holds bool) *peerFileFixture {
+func newPeerFileFixture(t *testing.T) *peerFileFixture {
 	t.Helper()
 	f := &peerFileFixture{t: t, dir: t.TempDir(), logs: &syncBuffer{}}
 	cfg := PeerSetConfig{StateDir: f.dir, Logger: slogTo(f.logs)}
-	if holds {
-		ctx, cancel := context.WithCancel(context.Background())
-		t.Cleanup(cancel)
-		cfg.HoldsPath, cfg.Generation = filepath.Join(f.dir, "peer-holds.json"), ctx
-	}
 	f.begin(cfg)
 	return f
 }
@@ -126,7 +120,7 @@ func peerServing(t *testing.T, rig *holdRig, boxes map[string]*contractBox) stri
 // hold and its breaker; the first is removed and gets no more turns; a file
 // that does not parse or is gone keeps the last good set.
 func TestARunningDaemonPicksUpAddedAndRemovedPeers(t *testing.T) {
-	f := newPeerFileFixture(t, false)
+	f := newPeerFileFixture(t)
 	boxA, boxB := newContractBox(t, eligibleBoxAccount("acct-a")), newContractBox(t, eligibleBoxAccount("acct-b"))
 	boxes := map[string]*contractBox{"a": boxA, "b": boxB}
 	rig := newHoldRig(t, holdRigOptions{upstream: noLocalUpstream(t), exhausted: true, peerSet: f.set})
@@ -212,7 +206,7 @@ func TestARunningDaemonPicksUpAddedAndRemovedPeers(t *testing.T) {
 
 // A changed record is dialed at what it says now.
 func TestAChangedBoxIsDialedAnew(t *testing.T) {
-	f := newPeerFileFixture(t, false)
+	f := newPeerFileFixture(t)
 	f.write("a=https://a.example:31416")
 	before := f.peer("a")
 	f.write("a=https://new.example:31416")
@@ -234,42 +228,6 @@ func TestAChangedBoxIsDialedAnew(t *testing.T) {
 		if writeBoxes(t, f.dir, box); f.peer("a") == before {
 			t.Errorf("a box goes on as it was after a change of its %s", field)
 		}
-	}
-}
-
-// Each peer keeps one holds file for its life: the first of the first read
-// gets peer-holds.json and a peer added later its own, and a removed peer's
-// holds are written once more as it goes. No two peers write one file.
-func TestAReloadKeepsEachPeersHoldsFileItsOwn(t *testing.T) {
-	f := newPeerFileFixture(t, true)
-	f.write("a=https://a.example:31416")
-	key := session.ScopedSessionKey("claude", "held")
-	f.peer("a").delegations.set(key, time.Now(), warmSessionIdleTTL, "acct-of-a", "a")
-	f.write("b=https://b.example:31416", "a=https://a.example:31416")
-	f.peer("b").delegations.set(key, time.Now(), warmSessionIdleTTL, "acct-of-b", "b")
-	f.write("b=https://b.example:31416")
-	f.write()
-	if got := f.names(); got != "" {
-		t.Fatalf("set = %s after the last box was removed", got)
-	}
-	holds := func(name, account string) string {
-		deadline := time.Now().Add(5 * time.Second)
-		for {
-			body, _ := os.ReadFile(filepath.Join(f.dir, name))
-			if strings.Contains(string(body), account) || time.Now().After(deadline) {
-				return string(body)
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
-	if body := holds("peer-holds.json", "acct-of-a"); !strings.Contains(body, "acct-of-a") || strings.Contains(body, "acct-of-b") {
-		t.Fatalf("peer-holds.json holds %q; want a's hold, written as a was removed, and not b's", body)
-	}
-	if body := holds("peer-holds-b.json", "acct-of-b"); !strings.Contains(body, "acct-of-b") {
-		t.Fatalf("peer-holds-b.json holds %q; want b's hold, written as b was removed", body)
-	}
-	if _, err := os.Stat(filepath.Join(f.dir, "peer-holds-a.json")); err == nil {
-		t.Fatal("a wrote a second holds file")
 	}
 }
 

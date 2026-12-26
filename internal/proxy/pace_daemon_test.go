@@ -90,11 +90,10 @@ func TestThePaceSamplerReadsTheDaemonsSharedSessionsAndGate(t *testing.T) {
 	waiting.await(t, 2)
 	box.pin(t, "parked", "roomy")
 
-	state := newPaceSamplerState()
 	now := time.Now()
-	box.server.samplePace(now, state)
+	box.server.samplePace(now)
 	before, _ := box.server.SchedulerRef.LiveSessionHours(accounts.ProviderClaude, "roomy", now)
-	box.server.samplePace(now.Add(30*time.Minute), state)
+	box.server.samplePace(now.Add(30 * time.Minute))
 	after, sampled := box.server.SchedulerRef.LiveSessionHours(accounts.ProviderClaude, "roomy", now.Add(30*time.Minute))
 	if hours := after - before; !sampled || hours < 0.499 || hours > 0.501 {
 		t.Fatalf("roomy gained %v live session-hours (sampled %v), want its one admitted turn for half an hour = 0.5", hours, sampled)
@@ -183,19 +182,19 @@ func TestAQueuedBurstAddsNoLiveSessionHours(t *testing.T) {
 		h, _ := ref.LiveSessionHours(accounts.ProviderClaude, "roomy", at)
 		return h
 	}
-	t0, state := time.Now(), newPaceSamplerState()
-	box.server.samplePace(t0, state)
+	t0 := time.Now()
+	box.server.samplePace(t0)
 	leases[0].release()
 	leases = leases[1:]
 	turns.awaitEntered(1)
 	waiting.await(t, 3)
 	hour := t0.Add(time.Hour)
-	box.server.samplePace(hour, state)
+	box.server.samplePace(hour)
 	if got := hours(hour); math.Abs(got-2) > 1e-6 {
 		t.Fatalf("an hour of 2 admitted and 4 queued turns counts %v session-hours, want 2", got)
 	}
 	later := hour.Add(30 * time.Minute)
-	box.server.samplePace(later, state)
+	box.server.samplePace(later)
 	if got := hours(later); math.Abs(got-3.5) > 1e-6 {
 		t.Fatalf("half an hour after a waiter was let in it counts %v session-hours, want 3.5", got)
 	}

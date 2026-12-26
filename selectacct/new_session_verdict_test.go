@@ -1,7 +1,6 @@
 package selectacct
 
 import (
-	"encoding/json"
 	"math/rand"
 	"testing"
 	"time"
@@ -39,11 +38,9 @@ func TestAPlacedVerdictIsTheOwnersVerdictOnTheHigherCount(t *testing.T) {
 		closed := map[string]bool{key: rng.Intn(6) == 0}
 		holds := &budget.Account{Cap: rng.Intn(8), Meters: []budget.Meter{{Size: 0.25, Left: 0.25 * left, Window: budgetWeek, Refills: score.WeeklyResetAt}}}
 		verdictAt := func(live int) NewSessionVerdict {
-			v := NewScheduler([]Score{score}).WithBudgets(map[string]*budget.Account{key: holds}).WithReserves(reserves).
+			return NewScheduler([]Score{score}).WithBudgets(map[string]*budget.Account{key: holds}).WithReserves(reserves).
 				WithLiveSessionCounts(map[string]int{key: live}).WithClosedAccounts(closed).
 				NewSessionVerdict(account.ProviderClaude, "a", now)
-			v.RefugeeCap = RefugeeCap{} // counted by the owner alone
-			return v
 		}
 		live, placed := rng.Intn(5), rng.Intn(6)
 		got, want := verdictAt(live).Placed(placed), verdictAt(live+placed)
@@ -58,27 +55,3 @@ func TestAPlacedVerdictIsTheOwnersVerdictOnTheHigherCount(t *testing.T) {
 		t.Fatal("no placement brought an account to its number")
 	}
 }
-
-func TestRefugeeCapOnTheWire(t *testing.T) {
-	verdict := NewSessionVerdict{Eligible: true, Reason: VerdictEligible, RefugeeCap: refugeeCapOf(0)}
-	body, err := json.Marshal(verdict)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var back NewSessionVerdict
-	if err := json.Unmarshal(body, &back); err != nil {
-		t.Fatal(err)
-	}
-	if back != verdict || back.RefugeeCap.Or(UnmeasuredRefugeeCap) != 0 {
-		t.Fatalf("round trip %+v from %s, want %+v with a cap of 0", back, body, verdict)
-	}
-	var old NewSessionVerdict
-	if err := json.Unmarshal([]byte(`{"eligible":true,"reason":"eligible","live_sessions":0,"allowed_sessions":0}`), &old); err != nil {
-		t.Fatal(err)
-	}
-	if old.RefugeeCap.Published || old.RefugeeCap.Or(UnmeasuredRefugeeCap) != 4 {
-		t.Fatalf("a verdict without a cap reads %+v, want unpublished and four", old.RefugeeCap)
-	}
-}
-
-func refugeeCapOf(slots int) RefugeeCap { return RefugeeCap{Slots: slots, Published: true} }

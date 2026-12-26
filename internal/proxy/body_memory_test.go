@@ -139,11 +139,9 @@ func TestATurnKeepsItsBodyOnceAndOnlyUntilItsAnswerStarts(t *testing.T) {
 			upstream.refusing.Store(c.refuse != nil)
 			budget := &bodyBudget{limit: 1 << 30}
 			opts := holdRigOptions{
-				public: c.public, hold: holdTestPolicy(time.Minute), keepAlive: true,
+				public: c.public, hold: waitsFor(time.Minute), keepAlive: true,
 				upstream: upstream.ServeHTTP, bodies: budget,
 			}
-			opts.hold.MaxBytes = budget.limit
-			opts.hold.baseBackoff, opts.hold.maxBackoff = 4*time.Second, 4*time.Second
 			for i := range 3 {
 				opts.accounts = append(opts.accounts, accounts.Account{ID: fmt.Sprintf("a%d@example.com", i),
 					Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok"})

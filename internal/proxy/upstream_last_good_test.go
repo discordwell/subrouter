@@ -251,8 +251,8 @@ func TestStickyDNSServesATurnThroughTheDaemonWhileTheLookupFails(t *testing.T) {
 		Transport:       stickyTransport(t, mem, fake, upstream),
 		Logger:          slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		LocalProxyToken: holdTestProxyToken,
-		Hold:            holdTestPolicy(5 * time.Second),
 	}
+	waitsFor(5 * time.Second).on(&server)
 	rig := &holdRig{logs: logs, daemon: httptest.NewServer(server.Handler())}
 	t.Cleanup(rig.daemon.Close)
 

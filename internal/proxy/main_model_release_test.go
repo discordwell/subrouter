@@ -325,19 +325,3 @@ func TestAHeldSessionStaysForASubagentTurnAndWhenItHasNoMainModel(t *testing.T) 
 		requireNoReleaseLine(t, laptop)
 	})
 }
-
-// A chat waiting for a box that was found down (PATCHES §67) is placed by its
-// wait: a change of its main model does not release it on top of that.
-func TestAChatWaitingForItsBoxIsPlacedByItsWaitOnAModelChange(t *testing.T) {
-	laptop, front := localModelChangeLaptop(t, filepath.Join(t.TempDir(), "sessions.json"), false)
-	requireTurn(t, front, mainModelSession, "claude-fable-5", "", "fab", "the session's first turn, Fable")
-	if err := laptop.store.Wait("claude", mainModelSession, session.Waiting{Peer: "box", Account: "acct-x", Since: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	got := fablePinTurnAt(front, mainModelSession, "claude-opus-5-5", "")
-	record, _ := laptop.store.Get("claude", mainModelSession)
-	if got.err != nil || got.status != http.StatusOK || got.servedBy == "" || got.servedBy != record.AccountID || record.Refugee == nil {
-		t.Fatalf("turn %+v, record %+v; want it served where its wait placed it, as a refugee", got, record)
-	}
-	requireNoReleaseLine(t, laptop)
-}

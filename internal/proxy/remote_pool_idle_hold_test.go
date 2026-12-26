@@ -179,17 +179,15 @@ func TestOneFailedForwardKeepsTheHoldAndADownPeerIsFoundDown(t *testing.T) {
 	if !server.RemotePool.delegations.active(key, time.Now()) {
 		t.Fatal("one failed round trip ended the hold; that is a blip, not an eviction")
 	}
-	// This machine's own upstream answers meanwhile: the peer, not this
-	// machine, is down (PATCHES §54).
-	localUpstreamAnswered(server.RemotePool)
+
 	if forward() {
 		t.Fatal("a forward to a dead peer succeeded")
 	}
 	if server.RemotePool.breaker.allow(time.Now()) {
 		t.Fatalf("calibration: the breaker did not open after %d failures", remotePoolFailuresToOpen)
 	}
-	if !server.RemotePool.breaker.foundDown() || !server.RemotePool.delegations.active(key, time.Now()) {
-		t.Fatal("want the peer found down with the hold kept: the session's next turn places it elsewhere (PATCHES §67)")
+	if !server.RemotePool.delegations.active(key, time.Now()) {
+		t.Fatal("an open breaker ended the hold")
 	}
 }
 

@@ -14,7 +14,6 @@ import (
 // exported CODEX_HOME would take instead (testenv.HomeOverrides). Others set no
 // HOME and build an AccountRef, which lists the Claude store under it.
 func TestMain(m *testing.M) {
-	leaveOutTheOldWay()
 	removeHome := testenv.IsolateHome()
 	code := m.Run()
 	removeHome()

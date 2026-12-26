@@ -578,7 +578,7 @@ func TestOnlyAColdSessionMovesToAnUnstartedWeek(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	active.markSeen("codex", "warm")
+	active.Begin("codex", "warm")()
 	proxy := httptest.NewServer(server.Handler())
 	t.Cleanup(proxy.Close)
 

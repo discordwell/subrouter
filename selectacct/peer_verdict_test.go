@@ -54,7 +54,7 @@ func TestPeerVerdictOverridesRederivedEligibility(t *testing.T) {
 func TestAPeersAccountKeepsWhatItsOwnerCounted(t *testing.T) {
 	const id = "peer\x00box\x00a"
 	peer := Score{AccountID: id, Provider: account.ProviderClaude, Remote: true, Headroom: 1, ShortHeadroom: 1, WeeklyHeadroom: 0.4, LiveSessions: 3,
-		PeerVerdict: &NewSessionVerdict{Eligible: true, Reason: VerdictEligible, RefugeeCap: refugeeCapOf(2)}}
+		PeerVerdict: &NewSessionVerdict{Eligible: true, Reason: VerdictEligible}}
 	s := NewScheduler(nil).WithLiveSessionCounts(map[string]int{}).WithSessionCounts(map[string]int{}).
 		WithReserves(map[string]float64{id: 0.5}).WithLiveDebits(map[string]int{ScoreKey(account.ProviderClaude, id): 50}).WithScore(peer)
 	got := s.score(account.ProviderClaude, id)

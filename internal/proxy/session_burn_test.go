@@ -99,7 +99,7 @@ func TestAnAccountTakesMoreOfWhatEndsByItself(t *testing.T) {
 	run(subagents)
 	unmeasured := takes()
 	for range 240 { // two hours of them, an hour old on average
-		s.samplePace(now, newPaceSamplerState())
+		s.samplePace(now)
 	}
 	measured := takes()
 	run(long)
