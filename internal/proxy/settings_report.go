@@ -28,6 +28,12 @@ type SettingsReport struct {
 	Ways map[string]BoxWays `json:"ways,omitempty"`
 	// Supervisor is the socket where a new worker can be asked for, on a machine that has a supervisor.
 	Supervisor string `json:"supervisor,omitempty"`
+	// What sr update asks of a daemon, before and after. The build that asks may be older than the one that answers, so these keep
+	// their names: the file that this worker was started from, its process, its build, and how many accounts it has.
+	Program  string `json:"program,omitempty"`
+	PID      int    `json:"pid,omitempty"`
+	Version  string `json:"version,omitempty"`
+	Accounts *int   `json:"accounts,omitempty"`
 }
 
 // word is the report for the health body, which the public address serves too: that something is wrong, and not what.
@@ -47,6 +53,8 @@ func (s Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	report := s.Settings()
+	accounts := len(s.accountListContext(r.Context()))
+	report.Accounts = &accounts
 	if r.URL.Query().Get("ways") != "" && s.Boxes != nil && s.ways != nil {
 		report.Ways = s.ways.look(r.Context(), s.Boxes())
 	}

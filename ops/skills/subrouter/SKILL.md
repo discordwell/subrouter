@@ -40,7 +40,7 @@ These commands rewrite the files that every local agent authenticates through (`
 - `sr setup`, `sr storage`, `sr login`, `sr logout`, and `subrouter serve`.
 - `sr switch`, `sr use`, `sr g`, and `sr pick` on a Codex pool account (above).
 - `codex login` or `codex logout` with `CODEX_HOME` pointing at a pool store. Either one kills that account's chain.
-- Any script under `ops/deploy/` against the live machine, unless the operator asks for that deploy. `ops/LAPTOP.md` describes the laptop scripts.
+- `sr update`, or any script under `ops/deploy/` against the live machine, unless the operator asks for that deploy. `ops/LAPTOP.md` describes the laptop scripts.
 
 To check a command's usage or plan, build the tree and run it with every store path moved. An exported store variable overrides `HOME`, so unset each one:
 

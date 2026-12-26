@@ -165,6 +165,9 @@ Advanced setup:
   sr config             Show this machine's settings and where each comes from
   sr config set <key> <value>
                         Change one in config.json; sr config unset <key> undoes it
+  sr update [v0.4.0 | ./a-file | previous]
+                        Put the newest release, or another build, in the place of the
+                        one that serves, with no answer cut; --on <ssh> ./a-file elsewhere
   sr cleanup            Remove the local daemon (--yes to apply, --purge for credentials)
   sr version            Print build version, commit, and build date
 
@@ -705,6 +708,8 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 		return nil
 	case "config":
 		return r.config(ctx, args[1:])
+	case "update":
+		return r.update(ctx, args[1:])
 	case "daemon":
 		return runDaemonCommand(ctx, args[1:], r.store, r.out, r.errOut)
 	case "setup":
@@ -779,7 +784,7 @@ func shouldRouteSRCommand(command string) bool {
 	case "tenant", "tenants", "codex", "claude", "claude-aws", "claude-direct", "spend", "cost", "az", "azure", "oai", "openai", "recover", "help", "-h", "--help":
 		return false
 	// Setup, cleanup and doctor act on this machine, and box on its settings.
-	case "setup", "cleanup", "config", "daemon", "doctor", "login", "logout", "team", "account", "accounts", "storage", "box", "boxes":
+	case "setup", "cleanup", "config", "daemon", "doctor", "login", "logout", "team", "account", "accounts", "storage", "box", "boxes", "update":
 		return false
 	// Upstream's session and error views read this machine's session ledger
 	// and choose their own server. Routed, a Legacy machine handed them to

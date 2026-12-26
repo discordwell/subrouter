@@ -498,6 +498,7 @@ func TestDirectSRCommandNames(t *testing.T) {
 		"claude-direct",
 		"cleanup",
 		"config",
+		"update",
 		"cost",
 		"daemon",
 		"doctor",

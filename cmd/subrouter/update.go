@@ -1,0 +1,393 @@
+package main
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/discordwell/subrouter/internal/fsutil"
+	"github.com/discordwell/subrouter/internal/proxy"
+)
+
+// sr update puts another build in the place of the one that this machine's daemon runs. The supervisor starts a worker of it beside
+// the one that serves, and that one ends its answers. A build that does not come up, or that lost what the one before had, is taken
+// back at once. No service manager is asked for anything, so it works from ssh too.
+const updateUsage = `usage: sr update [latest | v0.4.0 | ./a-file | previous]
+       sr update --on <ssh destination> ./a-file
+
+Puts a build in the place of the one that this machine's daemon runs, and cuts no answer. With no word it is the newest release.
+previous goes back to the build before. A build that does not come up, or has lost accounts, changes nothing.`
+
+func (r srRunner) update(ctx context.Context, args []string) error {
+	from := "latest"
+	switch {
+	case len(args) == 1 && oneOf(args[0], "help", "-h", "--help"):
+		fmt.Fprintln(r.out, updateUsage)
+		return nil
+	case len(args) == 3 && args[0] == "--on":
+		return updateOn(ctx, args[1], args[2], r.out, r.errOut)
+	case len(args) == 1 && !strings.HasPrefix(args[0], "-"):
+		from = args[0]
+	case len(args) > 0:
+		return errors.New(updateUsage)
+	}
+	err := r.updateFrom(ctx, from)
+	if errors.Is(err, fs.ErrPermission) {
+		return fmt.Errorf("only root and the daemon's own user may do this: sudo %s update %s (%w)", r.programOrSubrouter(), strings.Join(args, " "), err)
+	}
+	return err
+}
+
+func (r srRunner) updateFrom(ctx context.Context, from string) error {
+	before, answers, err := fetchSettings(r, ctx, false)
+	switch {
+	case errors.Is(err, fs.ErrPermission):
+		return err
+	case err != nil:
+		return r.noDaemonPage(err)
+	case !answers || before.Accounts == nil:
+		return errors.New("this machine's daemon is of a build from before sr update. Update it once more in the way that you did until now")
+	case before.Untold != "":
+		return errors.New("the supervisor of this daemon cannot be asked for anything: " + before.Untold)
+	case before.Supervisor == "":
+		return errors.New("this daemon runs without a supervisor, so an update would cut the agents that are at work. Install the new build in the way that you installed this one")
+	}
+	if from == "latest" {
+		if from, err = newestRelease(ctx); err != nil {
+			return err
+		}
+		if !newer(from, before.Version) { // for a build from source each release may be a step back
+			fmt.Fprintf(r.out, "Nothing newer: %s serves, and the newest release is %s. To run that one all the same: %s update %[2]s\n", before.Version, from, r.programOrSubrouter())
+			return nil
+		}
+	}
+	if releaseName.MatchString(from) { // before the lock, since it can take long
+		dir, err := os.MkdirTemp("", "subrouter-release-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		if from, err = download(ctx, from, dir); err != nil {
+			return err
+		}
+	}
+	u := update{r: r, before: before}
+	if u.running, u.program, err = u.supervisorSays(ctx); err != nil {
+		return fmt.Errorf("the supervisor does not say what it runs: %w", err)
+	}
+	u.program = cmp.Or(u.program, before.Program)
+	return u.run(ctx, from)
+}
+
+// update is one run of sr update. Beside the program are .previous, the build before, and for the seconds of a change .new, the one
+// that comes, and .back, the one that goes.
+type update struct {
+	r       srRunner
+	program string               // the file that the supervisor starts
+	before  proxy.SettingsReport // what the daemon said of itself
+	running string               // the build that serves, by the word of the supervisor (identityOfFile)
+}
+
+func (u update) staged() string   { return u.program + ".new" }
+func (u update) back() string     { return u.program + ".back" }
+func (u update) previous() string { return u.program + ".previous" }
+
+func (u update) run(ctx context.Context, from string) error {
+	lock, err := fsutil.TryLockFile(filepath.Join(filepath.Dir(u.program), "."+filepath.Base(u.program)+".update"))
+	if errors.Is(err, fsutil.ErrLockHeld) {
+		return errors.New("another update is running")
+	} else if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := u.endAnother(); err != nil {
+		return err
+	}
+	defer os.Remove(u.staged())
+	if err := u.stage(ctx, from); err != nil {
+		return err
+	}
+	version, build := versionOf(ctx, u.staged()), identityOfFile(u.staged())
+	if version == "" || build == "" {
+		return errors.New("that build does not run on this machine")
+	}
+	if build == u.running && build == identityOfFile(u.program) {
+		fmt.Fprintf(u.r.out, "%s serves already. Nothing changed\n", version)
+		return nil
+	}
+	// From here on it ends by itself, whatever becomes of the shell or the connection that it was started from.
+	signal.Ignore(syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM, syscall.SIGPIPE)
+	accounts, err := u.replace(ctx, build, from == "previous")
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(u.r.out, "%s serves now%s. Before: %s. Back to %[3]s: %[4]s update previous\n", version, accounts, u.before.Version, u.r.programOrSubrouter())
+	return nil
+}
+
+// endAnother ends an update that was killed. Did its build come to serve, then the one before it is .previous now. Did it not, then
+// the old build gets the program's name again, or the next worker would be one that nobody has looked at.
+func (u update) endAnother() error {
+	switch identityOfFile(u.back()) {
+	case "":
+		return nil
+	case u.running:
+		return moveOver(u.back(), u.program)
+	}
+	return moveOver(u.back(), u.previous())
+}
+
+// stage puts the wanted build beside the program, ready to be started.
+func (u update) stage(ctx context.Context, from string) error {
+	if from == "previous" {
+		if _, err := os.Stat(u.previous()); errors.Is(err, os.ErrNotExist) {
+			return errors.New("no build from before is kept here")
+		}
+		return linkOver(u.previous(), u.staged())
+	}
+	source, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	if err := writeProgram(u.staged(), source); err != nil || runtime.GOOS != "darwin" {
+		return err
+	}
+	// The Keychain and launchd know the program by this name, and macOS starts nothing whose signature is stale.
+	if said, err := exec.CommandContext(ctx, "/usr/bin/codesign", "-f", "-s", "-", "-i", "subrouter", u.staged()).CombinedOutput(); err != nil {
+		return fmt.Errorf("sign the build: %w: %s", err, bytes.TrimSpace(said))
+	}
+	return nil
+}
+
+// replace gives the staged build the program's name, since a supervisor starts what has that, and has it start a worker. What does
+// not come up or is no good goes, and the build that ran has its name again.
+func (u update) replace(ctx context.Context, build string, back bool) (accounts string, err error) {
+	public := u.publicAccounts(ctx)
+	if err := linkOver(u.program, u.back()); err != nil {
+		return "", err
+	}
+	if err := os.Rename(u.staged(), u.program); err != nil {
+		return "", errors.Join(err, os.Remove(u.back()))
+	}
+	old := identityOfFile(u.back())
+	why := u.start(ctx, build)
+	if why == nil {
+		accounts, why = u.look(ctx, public, back)
+	}
+	if why == nil {
+		if err := moveOver(u.back(), u.previous()); err != nil {
+			return "", fmt.Errorf("the new build serves, but the one before could not be kept: %w", err)
+		}
+		return accounts, nil
+	}
+	goneBack := moveOver(u.back(), u.program)
+	if running, _, err := u.supervisorSays(ctx); goneBack == nil && (err != nil || running != u.running) {
+		goneBack = u.start(ctx, old)
+	}
+	if goneBack != nil {
+		return "", fmt.Errorf("the new build is no good (%w), and going back to %s failed too: %w. To try that again: %s update %s",
+			why, u.before.Version, goneBack, u.r.programOrSubrouter(), u.program)
+	}
+	return "", fmt.Errorf("nothing changed, %s still serves: %w", u.before.Version, why)
+}
+
+// start asks for a new worker, which is of the build that has the program's name. Whether it came is read from what the supervisor
+// runs then: an answer can be lost.
+func (u update) start(ctx context.Context, build string) error {
+	asked := askSupervisor(ctx, u.before.Supervisor, http.MethodPost, "upgrade", nil)
+	running, _, err := u.supervisorSays(ctx)
+	for try := 0; err != nil && try < 20; try++ {
+		time.Sleep(250 * time.Millisecond)
+		running, _, err = u.supervisorSays(ctx)
+	}
+	switch {
+	case err == nil && running == build:
+		return nil
+	case asked == nil && err == nil:
+		asked = errors.New("the supervisor runs another build")
+	}
+	return errors.Join(asked, err)
+}
+
+// supervisorSays is which build serves, and which file it starts, if it says so: one that can start another file too will.
+func (u update) supervisorSays(ctx context.Context) (running, program string, err error) {
+	var status struct {
+		Starts string `json:"starts"`
+		Worker struct {
+			Build string `json:"executable_identity"`
+		} `json:"active_worker"`
+	}
+	if err = askSupervisor(ctx, u.before.Supervisor, http.MethodGet, "supervisor-status", &status); err == nil && status.Worker.Build == "" {
+		err = errors.New("its worker is just being replaced")
+	}
+	return status.Worker.Build, status.Starts, err
+}
+
+// lookFor is how long the new worker has until it answers on control.sock. It takes the path within seconds, but one that is not
+// ready waits for the old one to let go of it.
+const lookFor = 30 * time.Second
+
+// look asks the build that serves now for what a broken one loses. public is what the public address said before (publicAccounts).
+// A build that goesBack may be too old to say how many accounts it has.
+func (u update) look(ctx context.Context, public error, goesBack bool) (accounts string, err error) {
+	for deadline := time.Now().Add(lookFor); time.Now().Before(deadline); time.Sleep(250 * time.Millisecond) {
+		now, _, err := fetchSettings(u.r, ctx, false)
+		switch {
+		case err != nil || now.PID == u.before.PID:
+			continue
+		case now.Untold != "": // with the flags of its service this build would not start
+			return "", errors.New("it could not be the supervisor of this machine: " + now.Untold)
+		case now.Accounts == nil && !goesBack:
+			return "", errors.New("it is from before sr update, and does not say how many accounts it has")
+		case now.Accounts != nil && *now.Accounts < *u.before.Accounts:
+			return "", fmt.Errorf("it has %d accounts, and the one before had %d", *now.Accounts, *u.before.Accounts)
+		case now.Accounts != nil:
+			accounts = fmt.Sprintf(", with %d accounts", *now.Accounts)
+		}
+		after := update{before: now}.publicAccounts(ctx)
+		if after != nil && after != public && now.Settings.PublicListen == u.before.Settings.PublicListen {
+			return "", after
+		}
+		return accounts, nil
+	}
+	return "", errors.New("it does not answer on control.sock")
+}
+
+var (
+	errPublicAccounts = errors.New("it lists the accounts at the public address for anybody, with no token")
+	errPublicSilent   = errors.New("it does not answer at the public address")
+)
+
+// publicAccounts asks the public address, if there is one, for the accounts and shows no token. An answer that refuses them is
+// nil (PATCHES section 43.1).
+func (u update) publicAccounts(ctx context.Context) error {
+	address := u.before.Settings.PublicListen
+	if address == "" {
+		return nil
+	}
+	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
+		DisableKeepAlives: true,
+		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true}, // nothing is told to it, and nothing it says is believed but a no
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", address)
+		},
+	}}
+	request, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://subrouter/_subrouter/accounts", nil)
+	response, err := client.Do(request)
+	if err != nil {
+		return errPublicSilent
+	}
+	_ = response.Body.Close()
+	if response.StatusCode == http.StatusOK {
+		return errPublicAccounts
+	}
+	return nil
+}
+
+func askSupervisor(ctx context.Context, socket, method, what string, into any) error {
+	client := &http.Client{
+		Timeout: 10 * time.Minute, // two changes of worker one after the other, each of which waits minutes for its worker
+		Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		}},
+	}
+	request, _ := http.NewRequestWithContext(ctx, method, "http://supervisor/_subrouter/"+what, nil)
+	response, err := client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	said, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if response.StatusCode != http.StatusOK {
+		return errors.New(strings.TrimSpace(string(said)))
+	}
+	if err == nil && into != nil {
+		err = json.Unmarshal(said, into)
+	}
+	return err
+}
+
+func writeProgram(path string, from io.Reader) error {
+	_ = os.Remove(path) // never written over: a process may run it
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o755)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(file, from)
+	// Chmod, since the service of a box is not root, whose umask may keep others out.
+	return errors.Join(err, file.Chmod(0o755), file.Sync(), file.Close())
+}
+
+// linkOver gives the file at from a second name, and takes that name from whatever had it.
+func linkOver(from, to string) error {
+	_ = os.Remove(to + ".link")
+	if err := os.Link(from, to+".link"); err != nil {
+		return err
+	}
+	return moveOver(to+".link", to)
+}
+
+// moveOver is a rename that leaves no second name: rename(2) does nothing when both are names of one file.
+func moveOver(from, to string) error {
+	err := os.Rename(from, to)
+	if err == nil {
+		_ = os.Remove(from)
+	}
+	return err
+}
+
+var versionLine = regexp.MustCompile(`^\S+ (\S+) \(commit ([^,\s]+),`)
+
+// versionOf is what the build at path calls itself, in the words of buildversion.Version, or "" when it does not run here.
+func versionOf(ctx context.Context, path string) string {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute) // macOS looks at a new program for seconds before it starts it
+	defer cancel()
+	said, err := exec.CommandContext(ctx, path, "version").Output()
+	words := versionLine.FindSubmatch(said)
+	if err != nil || words == nil {
+		return ""
+	}
+	if version, commit := string(words[1]), string(words[2]); version != "devel" || commit == "unknown" {
+		return version
+	} else {
+		return version + "+" + commit
+	}
+}
+
+// updateOn brings a build to another machine and runs its own sr update there. One that arrives cut short is not run.
+func updateOn(ctx context.Context, host, file string, out, errOut io.Writer) error {
+	if strings.HasPrefix(host, "-") || strings.ContainsAny(host, " \t") {
+		return fmt.Errorf("%q is no ssh destination", host)
+	}
+	build, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	// On a Mac the daemon is the person's own, elsewhere a service whose program belongs to root.
+	there := fmt.Sprintf(`set -e; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; cat > "$d/subrouter"; [ $(wc -c < "$d/subrouter") -eq %d ] || { echo "the build arrived cut short" >&2; exit 1; }; chmod 755 "$d/subrouter"
+case $(uname) in Darwin) ;; *) [ $(id -u) = 0 ] || sudo=sudo;; esac; $sudo "$d/subrouter" update "$d/subrouter"`, len(build))
+	command := exec.CommandContext(ctx, "ssh", "--", host, there)
+	command.Stdin, command.Stdout, command.Stderr = bytes.NewReader(build), out, errOut
+	if err := command.Run(); err != nil {
+		return fmt.Errorf("on %s: %w", host, err)
+	}
+	return nil
+}

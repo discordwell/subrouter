@@ -117,6 +117,9 @@ Usage:
   %[1]s daemon restart     Restart this machine's local proxy
   %[1]s daemon status      Show local proxy health
   %[1]s daemon logs        Follow local proxy logs
+  %[1]s update [v0.4.0 | ./a-file | previous]
+                           Put the newest release, or another build, in the place of the one that
+                           serves, with no answer cut; --on <ssh destination> ./a-file elsewhere
 
   %[1]s box                Show the other machines that this one's daemon knows, and which way each takes commands
   %[1]s box add <name> --address <https://host:port> --pin <sha256> [--near <address>] [--token-file <file|->] [--admin-token-file <file|->]

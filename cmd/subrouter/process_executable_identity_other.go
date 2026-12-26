@@ -13,3 +13,6 @@ func executableIdentityForProcess(_ int) (processExecutableIdentity, error) {
 		StartIdentity: "unsupported",
 	}, nil
 }
+
+// identityOfFile is "" where no process can be told from another by its program, and then sr update refuses.
+func identityOfFile(string) string { return "" }

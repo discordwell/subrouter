@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/discordwell/subrouter/internal/buildversion"
 	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
@@ -123,7 +124,8 @@ func (w *worker) pinnedOnly() (names []string) {
 // settingsReport is what `sr config`, `sr status`, `sr doctor` and the health body say about the settings, as they stand now:
 // the file may have changed since this worker read it. No token is in it.
 func (w *worker) settingsReport() proxy.SettingsReport {
-	report := proxy.SettingsReport{Settings: w.settings.Masked(), Supervisor: w.supervisorSocket, Untold: w.untold}
+	report := proxy.SettingsReport{Settings: w.settings.Masked(), Supervisor: w.supervisorSocket, Untold: w.untold, PID: os.Getpid(), Version: buildversion.Version()}
+	report.Program, _ = os.Executable()
 	stateDir := storepath.StateDir()
 	now, problems, broken, err := config.Now(stateDir)
 	if err != nil {

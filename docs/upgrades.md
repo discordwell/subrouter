@@ -154,14 +154,12 @@ both. Never copy a refresh token to avoid a login.
 
 ### Worker upgrade
 
-Replace the worker binary atomically, then ask the stable supervisor to create a generation:
-
 ```bash
-install -m 0755 ./subrouter /usr/local/bin/subrouter.new
-mv -f /usr/local/bin/subrouter.new /usr/local/bin/subrouter
-curl -fsS --unix-socket /var/lib/subrouter/supervisor.sock -X POST http://localhost/_subrouter/upgrade
-curl -fsS --unix-socket /var/lib/subrouter/supervisor.sock http://localhost/_subrouter/supervisor-status | jq
+sudo sr update ./subrouter      # as root where the program belongs to root; also v0.4.0, and nothing for the newest release
+sudo sr update previous
 ```
+
+`sr update` puts the build beside the program, signs it on a Mac, gives it the program's name and asks the supervisor for a worker of it. Then it looks at what serves: the supervisor has to name the build that was just put there, the daemon may not have fewer accounts than before, and the public address, if there is one, has to answer and to refuse the list of the accounts to somebody with no token. If anything of that fails, the program is the old file again and serves. The build before is kept as `<program>.previous`. The command goes on when its terminal closes or the ssh connection is lost, and one that was killed is brought to an end by the next. It asks neither launchd nor systemd for anything, so it works over ssh. It updates the worker and not the supervisor, which stays as it is until its service is restarted.
 
 The control socket lives in the service's state directory (`/var/lib/subrouter/supervisor.sock` for a `_subrouter` service user) because a non-root service cannot bind inside root-owned `/var/run`. Its path is the supervisor's `--control-socket` argument.
 

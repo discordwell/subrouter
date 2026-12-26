@@ -8,7 +8,7 @@ var answersHelp = []string{
 	"add-api-key", "add-key", "agent", "az", "azure", "box", "boxes", "claude", "completion", "config", "daemon", "drain", "drain-status", "fingerprint",
 	"install-daemon", "install-systemd", "kimi", "logout", "oai", "openai", "plot", "probe", "qwen", "recover",
 	"relay", "reset", "resume", "serve", "sessions", "standby", "status", "supervise", "tenant",
-	"tenants", "token", "whoami",
+	"tenants", "token", "update", "whoami",
 }
 
 // onlyExplain turns a command line with --help or -h in it into one that only
