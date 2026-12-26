@@ -129,7 +129,9 @@ func (f *Front) newTurn(in *http.Request, boxes []*Box, body *session.Body, from
 	}
 	t.small = strings.Contains(model, "haiku")
 	if id == "" {
-		id, t.session = named, named
+		// A box has to know the turn by the ID under which the daemon here has kept a place
+		// there for it.
+		id, t.session = named, cmp.Or(named, session.UnnamedID(in))
 	}
 	agent := session.ExtractAgentType(in)
 	subagent, rides := subagentOf(in)
