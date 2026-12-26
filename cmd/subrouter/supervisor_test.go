@@ -937,6 +937,11 @@ func TestSlotRetirementDrainsPinnedStreamBeforeSupervisorExit(t *testing.T) {
 	}
 }
 
+// reservedAddresses are those that a test of this run has already. Two workers
+// may serve one address (setReusePort), so of two tests with the same one
+// neither would be refused it, and each would hear the other's worker.
+var reservedAddresses sync.Map
+
 // reserveSupervisorAddress returns a loopback address that nothing listens
 // on, for a supervisor that binds it later, after its first worker has
 // started. The port is below the ones the kernel gives to a socket that asks
@@ -953,6 +958,9 @@ func reserveSupervisorAddress(t *testing.T) string {
 		}
 		if err := listener.Close(); err != nil {
 			t.Fatal(err)
+		}
+		if _, taken := reservedAddresses.LoadOrStore(address, true); taken {
+			continue
 		}
 		return address
 	}
