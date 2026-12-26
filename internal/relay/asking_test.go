@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
+
+	"github.com/discordwell/subrouter/session"
 )
 
 // Another box says where the chat lives that has just lost its home. It goes
@@ -254,6 +256,24 @@ func TestWhatABoxIsTold(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A turn that names no session has an ID that is made up. It goes to a box under the one
+// by which the daemon here has kept a place there for it, or the box ranks it anew.
+func TestAnUnnamedTurnKeepsItsMadeUpID(t *testing.T) {
+	inWorld(t, "here a", func(w *world) {
+		for _, headers := range [][]string{nil, {"Idempotency-Key", "k1"}} {
+			a, here := w.box("a"), ""
+			w.box("here").says(func(rw http.ResponseWriter, r *http.Request) {
+				here = session.ExtractID(r, 1<<20)
+				sendTo(a.Pin, ReasonPlaced)(rw, r)
+			})
+			w.wants("a script's turn", w.ask("", headers...), "a", 0, 0)
+			if there := a.seen[len(a.seen)-1].head.Get("X-Subrouter-Session"); there != here || session.Unnamed(here) != (headers == nil) {
+				t.Errorf("%v: a knows it as %q, and the daemon here as %q", headers, there, here)
+			}
+		}
+	})
 }
 
 // A box that is asked for a chat may know it on another one. The front tells it

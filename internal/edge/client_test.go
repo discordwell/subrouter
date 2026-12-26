@@ -652,12 +652,13 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	w.mu.Unlock()
 	warm := c.was != "" && !c.aside && c.name != "" && began.Sub(c.last) < min(warmth, c.cache()) && c.pin == ""
 	moved := warm && a.By != "" && a.By != c.was && couldStay && !leftBy && !c.crowded && left > 0 && a.By != c.lent && !c.turnedAway
+	gone := asked.Sub(c.last) > c.cache()-10*time.Second // its cache was, when another account got the turn: it had waited for that
 	switch {
 	case moved && boxSilent > 0 && !c.heard[c.from.id] && !c.heard[w.machineOf(a.By)]:
 		// Somebody goes on with it on another machine while its box is silent. Nobody who answers can know that it is warm.
 	case moved && boxSilent > 0 && !back && asked.Sub(c.last) < c.cache()-time.Minute:
 		broke(silentBox, "went from %s to %s %v after its last answer, though its box had said nothing for only %v", c.was, a.By, asked.Sub(c.last).Round(time.Second), boxSilent.Round(time.Second))
-	case moved && (boxSilent == 0 || back && asked.Sub(c.last) < c.cache()-time.Minute):
+	case moved && (boxSilent == 0 && !gone || back && asked.Sub(c.last) < c.cache()-time.Minute):
 		how := ""
 		switch {
 		case a.By == c.putOffBy:
@@ -694,7 +695,8 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 			broke(servedWhileAnyoneCan, "%s, and %s", a.said(), saved)
 		}
 	}
-	if a.Code != 200 && a.Took > 3*time.Minute && len(able) == 0 && c.pin == "" && c.from != nil && !w.worthTheWait(c, began, now) {
+	if a.Code != 200 && a.Took > 3*time.Minute && len(able) == 0 && c.pin == "" && c.from != nil && !w.worthTheWait(c, began, now) &&
+		!(c.name == "" && began.Sub(c.last) < time.Hour) { // the box that waits knows it by an ID that it has made up
 		broke(silentBox, "it waited %v for this refusal, though nobody who had room was there or expected back: %s", a.Took.Round(time.Second), a.said())
 	}
 	if c.sockets && c.from != nil {
@@ -749,7 +751,8 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	}
 	// A daemon that has started anew since may not know where the chat was.
 	leftIt := lives && !c.aside && a.By != c.was && couldStay && !leftBy && boxSilent > leaves+holds && !c.from.since.After(c.last)
-	if (moved || leftIt) && server != nil && c.from != nil && server.machine == c.from.id && home.machine != c.from.id {
+	if (moved || leftIt) && server != nil && c.from != nil && server.machine == c.from.id && home.machine != c.from.id &&
+		asked.Sub(c.from.onlineSince(asked)) > time.Minute { // until then nobody here has read what the others' accounts have left
 		for _, name := range w.elsewhere(c, asked, patience-time.Minute) {
 			broke(silentBox, "went from %s to this machine's own %s, though %s has room on another box", c.was, a.By, name)
 		}

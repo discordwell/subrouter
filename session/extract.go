@@ -723,6 +723,14 @@ func skipJSONValue(decoder *json.Decoder) bool {
 
 const modelScanMaxBodyBytes = int64(8 << 20)
 
+// UnnamedID is what ExtractID makes up for a request that names no session.
+func UnnamedID(r *http.Request) string {
+	if key := strings.TrimSpace(r.Header.Get("Idempotency-Key")); key != "" {
+		return canonicalThreadID(key)
+	}
+	return fallbackID(r)
+}
+
 func fallbackID(r *http.Request) string {
 	hash := sha256.New()
 	_, _ = hash.Write([]byte(r.RemoteAddr))
