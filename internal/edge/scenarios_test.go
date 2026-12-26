@@ -521,6 +521,21 @@ var oneMachine = []Scenario{
 		c.turn()
 		x.turn()
 	}},
+	{"an-account-is-full-again-after-seconds", virtual, func(s *Stage) {
+		// Somebody else is refused 17 seconds before its five hours refill. The chat that lives there comes 25 seconds later.
+		m := s.lab.machine("mac")
+		m.up()
+		m.hold(&Account{Name: "a", Week: 30, WeekRolls: hours(20)}, &Account{Name: "b", Week: 60, WeekRolls: hours(140)})
+		c := m.chat("s1", opus)
+		c.turn()
+		time.Sleep(5 * time.Minute)
+		s.set("a", func(a *Account) { a.Five, a.FiveRolls = 100, time.Now().Add(17*time.Second) })
+		m.chat("s2", opus).turn()
+		time.Sleep(25 * time.Second)
+		if a := c.turn(); a.By != "a" { // the judge gives a daemon two minutes to know of it, and this one was told the second
+			s.judge.broke(warmChatStays, "%s has been full again for eight seconds, and its chat went to %s", "a", a.By)
+		}
+	}},
 	{"an-outage-of-five-minutes", virtual, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "a1", Week: 50}, &Account{Name: "a2", Week: 50})

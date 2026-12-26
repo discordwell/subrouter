@@ -59,8 +59,8 @@ func TestAdmissionPauseUsesClaudeQuotaResetUpToTheCap(t *testing.T) {
 		reset time.Duration
 		want  time.Duration
 	}{
-		// Upstream's case: two minutes out. (A reset sooner than a minute is
-		// raised to claudeExhaustionExpiryForPool's one-minute floor.)
+		{name: "full again in 17 seconds", reset: 17 * time.Second, want: 17 * time.Second},
+		// Upstream's case: two minutes out.
 		{name: "reset two minutes out", reset: 2 * time.Minute, want: admissionQuotaPauseMax},
 		{name: "weekly reset days out", reset: 3 * 24 * time.Hour, want: admissionQuotaPauseMax},
 	} {

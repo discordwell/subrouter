@@ -2067,6 +2067,12 @@ func TestClaudeExhaustionExpiry(t *testing.T) {
 	if got := claudeExhaustionExpiry(h, now); !got.Equal(now.Add(time.Minute)) {
 		t.Fatalf("past reset = %v, want floor now+1m", got)
 	}
+	// One that is still ahead is taken at its word, however near: a box kept an account
+	// shut for 43 seconds after it was full again and lent its warm chats (2026-12-26).
+	h.Set("Anthropic-Ratelimit-Unified-Reset", "1750000017")
+	if got := claudeExhaustionExpiry(h, now); !got.Equal(now.Add(17 * time.Second)) {
+		t.Fatalf("near reset = %v, want now+17s", got)
+	}
 	// Far-future reset is capped at 8d.
 	h.Set("Anthropic-Ratelimit-Unified-Reset", "1999999999")
 	if got := claudeExhaustionExpiry(h, now); !got.Equal(now.Add(8 * 24 * time.Hour)) {
