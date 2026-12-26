@@ -157,10 +157,10 @@ Usage:
   %[1]s install-daemon [--start=true]       macOS LaunchAgent
   %[1]s install-systemd [--start=true]      Linux systemd service
   %[1]s fingerprint                         print this box's public-listener TLS pin
-  %[1]s drain|resume|drain-status [--socket PATH]
+  %[1]s drain|resume|drain-status
                                             on the daemon's machine, with no token: drain it (new
-                                            sessions get 503), lift the drain, or read it, over its
-                                            drain socket. On the box: sudo %[1]s drain
+                                            sessions get 503), lift the drain, or read it.
+                                            On the box: sudo %[1]s drain
   %[1]s token mint <name> --role membership|peer|admin [--expires 90d]
                                             mint a named access token for this daemon (shown once)
   %[1]s token list                          list this daemon's named access tokens
