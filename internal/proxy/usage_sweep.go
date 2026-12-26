@@ -60,7 +60,7 @@ var usageSweepTimeout = 60 * time.Second
 // to a reader deciding whether to route to this account.
 //
 // Judged on the error's shape ALONE, never on whether the clock has since run
-// out: the token exchange runs on its own clock (credentialExchangeTimeout),
+// out: the token exchange runs on its own clock (accounts.Exchange),
 // so a refresh that started inside the sweep can return a real verdict --
 // invalid_grant -- after the sweep's deadline, and that verdict must stand.
 //

@@ -2,6 +2,7 @@ package accounts
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	accountpkg "github.com/discordwell/subrouter/account"
 	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
@@ -272,13 +274,41 @@ func (s CodexStore) RefreshStored(ctx context.Context, client *http.Client, acco
 	return s.refreshStored(ctx, client, account, true, "", nil)
 }
 
-// codexExchangeTimeout bounds one refresh-token exchange on a clock the caller
-// cannot stop. OpenAI rotates the refresh token on use exactly as Anthropic
-// does, so the same rule holds: a caller may leave the queue for the lock, but
-// once the old token has been presented the read of the new one is not the
-// caller's to abandon. See credentialExchangeTimeout in the Claude store for
-// the incident that motivated the pair.
-const codexExchangeTimeout = 30 * time.Second
+// codexSaveTimeout is how long the write of a renewed login is tried.
+const codexSaveTimeout = 10 * time.Second
+
+// saveRenewed writes the login that the provider has just given out into the
+// place that was held for it. Its caller still holds the lock under which it
+// read account's record.
+func saveRenewed(ctx context.Context, successor *fsutil.Successor, account StoredCodexAccount) error {
+	body, err := json.MarshalIndent(account, "", "  ")
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, codexSaveTimeout)
+	defer cancel()
+	if err := fsutil.Until(ctx, func() error { return successor.Keep(append(body, '\n')) }); err != nil {
+		return err
+	}
+	if err := successor.Place(); err != nil {
+		slog.Warn("Codex login renewed and not in its record yet; the next turn puts it there", "account", account.Email, "error", err)
+	}
+	return nil
+}
+
+func codexLoginVersion(auth CodexAuthFile) string {
+	return accountpkg.OAuthCredentialVersion(auth.Tokens.AccessToken, auth.Tokens.RefreshToken)
+}
+
+// codexRecordVersion is codexLoginVersion for a record's body, "" for one that
+// holds no whole login.
+func codexRecordVersion(body []byte) string {
+	var record StoredCodexAccount
+	if json.Unmarshal(body, &record) != nil || record.Auth.Tokens == nil || record.Auth.Tokens.RefreshToken == "" {
+		return ""
+	}
+	return codexLoginVersion(record.Auth)
+}
 
 func (s CodexStore) refreshStored(
 	ctx context.Context,
@@ -292,7 +322,7 @@ func (s CodexStore) refreshStored(
 		logCodexRefreshSkipped(ctx, s, account, force, "missing_tokens")
 		return account, false, nil
 	}
-	if !s.DisableActiveAuthSync {
+	if _, at, _ := fsutil.Newest(account.SourcePath(s), codexRecordVersion); at == account.SourcePath(s) && !s.DisableActiveAuthSync {
 		if reason, keep := keepCodexAccessToken(account, force, rejectedAccessToken); keep {
 			logCodexRefreshSkipped(ctx, s, account, force, reason)
 			return account, false, nil
@@ -303,7 +333,7 @@ func (s CodexStore) refreshStored(
 		}
 	}
 
-	lock, err := s.lockStoredAccount(account.Email)
+	lock, err := s.waitForStoredAccount(ctx, account.Email)
 	if err != nil {
 		logCodexRefreshFailed(ctx, s, account, force, err)
 		return account, false, err
@@ -351,17 +381,17 @@ func (s CodexStore) refreshStored(
 			return account, false, err
 		}
 	}
-	release, err := fsutil.HoldRoom(account.SourcePath(s))
+	successor, err := fsutil.HoldSuccessor(account.SourcePath(s), codexLoginVersion(account.Auth))
 	if err != nil {
 		logCodexRefreshFailed(ctx, s, account, force, err)
 		return account, false, err
 	}
-	defer release()
+	defer successor.Release()
 	logCodexRefreshStart(ctx, s, previous, force)
-	// Detached from the caller from here on: the exchange, the breadcrumb and
-	// the save all complete or all time out together, on codexExchangeTimeout.
-	ctx, cancelExchange := context.WithTimeout(context.WithoutCancel(ctx), codexExchangeTimeout)
-	defer cancelExchange()
+	// Detached from the caller from here on: the provider rotates the refresh
+	// token on use, exactly as Anthropic does, and the only live one is in the
+	// answer. The exchange has its clock and the save its own.
+	ctx = context.WithoutCancel(ctx)
 	auth, err := RefreshCodexAuth(ctx, client, account.Auth)
 	if err != nil {
 		if recovered, ok := s.recoverRefreshedAccount(account); ok {
@@ -385,14 +415,7 @@ func (s CodexStore) refreshStored(
 	auth.RefreshFailure = nil
 	account.Auth = auth
 	appendCodexAuthBreadcrumb(ctx, s, &account, "refresh_succeeded", "oauth_refresh", force, &previous, &account, nil, nil)
-	release()
-	err = s.saveStoredUnlocked(account)
-	for pause := 250 * time.Millisecond; err != nil && ctx.Err() == nil; pause = min(2*pause, 2*time.Second) {
-		// The old refresh token is spent, and this is the only copy of the new one.
-		time.Sleep(pause)
-		err = s.saveStoredUnlocked(account)
-	}
-	if err != nil {
+	if err := saveRenewed(ctx, successor, account); err != nil {
 		logCodexRefreshFailed(ctx, s, account, force, err)
 		return account, true, err
 	}
@@ -600,10 +623,6 @@ func syncActiveCodexAuthIfAccountActive(account StoredCodexAccount) error {
 	return writeCodexActiveAuth(DefaultCodexAuthPath(), body)
 }
 
-// codexRefreshRoundTripTimeout bounds a token refresh once it runs detached
-// from the caller's context.
-const codexRefreshRoundTripTimeout = 30 * time.Second
-
 func RefreshCodexAuth(ctx context.Context, client *http.Client, auth CodexAuthFile) (CodexAuthFile, error) {
 	auth = cloneCodexAuthFile(auth)
 	if auth.Tokens == nil {
@@ -622,46 +641,32 @@ func RefreshCodexAuth(ctx context.Context, client *http.Client, auth CodexAuthFi
 	if err != nil {
 		return auth, err
 	}
-	// The refresh token is single-use: once it is sent the upstream may rotate
-	// it whether or not we read the answer. Do not start after the caller is
-	// gone, but once started, caller cancellation (a client disconnecting) must
-	// not abandon the response carrying the new pair, which the caller persists
-	// without consulting ctx. Bound the detached round trip on its own.
-	if err := ctx.Err(); err != nil {
-		return auth, err
-	}
-	requestCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), codexRefreshRoundTripTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, codexOAuthTokenURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, codexOAuthTokenURL, bytes.NewReader(body))
 	if err != nil {
 		return auth, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	// requestCtx alone bounds the exchange: a shorter limit of the client's own
-	// would drop the answer, and with it the only live refresh token.
-	patient := *client
-	patient.Timeout = 0
-	res, err := patient.Do(req)
+	res, answer, err := Exchange(ctx, client, req)
 	if err != nil {
 		return auth, err
 	}
-	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		var buf bytes.Buffer
-		_, _ = buf.ReadFrom(res.Body)
-		return auth, newCodexAuthRefreshError(res.StatusCode, strings.TrimSpace(buf.String()))
+		return auth, newCodexAuthRefreshError(res.StatusCode, strings.TrimSpace(string(answer)))
 	}
 	var refreshed struct {
 		AccessToken  string `json:"access_token"`
 		RefreshToken string `json:"refresh_token"`
 		IDToken      string `json:"id_token"`
 	}
-	if err := json.NewDecoder(res.Body).Decode(&refreshed); err != nil {
+	if err := json.Unmarshal(answer, &refreshed); err != nil {
 		return auth, err
 	}
-	if refreshed.AccessToken == "" || refreshed.RefreshToken == "" || refreshed.IDToken == "" {
+	if refreshed.AccessToken == "" {
 		return auth, fmt.Errorf("token refresh response missing required fields")
 	}
+	// An answer may leave out what did not change.
+	refreshed.RefreshToken = cmp.Or(refreshed.RefreshToken, auth.Tokens.RefreshToken)
+	refreshed.IDToken = cmp.Or(refreshed.IDToken, auth.Tokens.IDToken)
 	previousOwner, ownerErr := ParseCodexOwner(auth)
 	if ownerErr != nil {
 		return auth, ownerErr

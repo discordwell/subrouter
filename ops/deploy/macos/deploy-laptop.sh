@@ -667,8 +667,13 @@ launchctl_hint() {
     echo "     launchctl bootstrap gui/$(id -u) $PLIST" >&2
 }
 
+put_old_build_back() {
+    settle_logins "$(dirname "$(dirname "$(codex_store)")")"
+    install_binary "$BACKUP" "$CUR"
+}
+
 restore_backups() {
-    install_binary "$BACKUP" "$CUR" || return 1
+    put_old_build_back || return 1
     [ -z "$SUP_BACKUP" ] || install_binary "$SUP_BACKUP" "$SUPERVISOR_BIN" || return 1
     [ -z "$PLIST_BACKUP" ] || { cp -p "$PLIST_BACKUP" "$PLIST.restore.$$" && mv -f "$PLIST.restore.$$" "$PLIST"; }
 }
@@ -679,7 +684,7 @@ restore_backups() {
 # that stays as this run left it is named with the command that puts it back.
 put_back_on_refusal() {
     local left=0
-    install_binary "$BACKUP" "$CUR" || { still_new "$BACKUP" "$CUR"; left=1; }
+    put_old_build_back || { still_new "$BACKUP" "$CUR"; left=1; }
     if [ -n "$SUP_BACKUP" ]; then
         install_binary "$SUP_BACKUP" "$SUPERVISOR_BIN" || { still_new "$SUP_BACKUP" "$SUPERVISOR_BIN"; left=1; }
     fi
@@ -726,7 +731,7 @@ echo "   installed: $(shasum -a256 "$CUR" | cut -c1-12)"
 if [ -n "$SUP_BACKUP" ]; then
     install_binary "$BIN" "$SUPERVISOR_BIN" || {
         fail "supervisor install failed; nothing was restarted"
-        install_binary "$BACKUP" "$CUR"
+        put_old_build_back
         exit 1
     }
     echo "   installed: $SUPERVISOR_BIN"
@@ -746,10 +751,10 @@ if [ "$SWAP" = upgrade ]; then
     case $? in
         0) echo "   switched; connections already open stay on the old worker until they finish" ;;
         1) fail "the supervisor kept the old worker; nothing a client sees changed"
-           install_binary "$BACKUP" "$CUR" && echo "   $CUR is $BACKUP again"
+           put_old_build_back && echo "   $CUR is $BACKUP again"
            exit 1 ;;
         *) fail "supervisor-status names neither build as the active worker, so which one serves is unknown. $CUR goes back to $BACKUP, a build the supervisor can start; read supervisor-status"
-           install_binary "$BACKUP" "$CUR" && echo "   $CUR is $BACKUP again"
+           put_old_build_back && echo "   $CUR is $BACKUP again"
            exit 1 ;;
     esac
 elif [ "$MODE" = --restart-supervisor ]; then
@@ -792,7 +797,7 @@ if ! verify_routes "$BASE_PROVIDER" "$BASE_IDENTITY" "$BASE_ACCOUNTS" "$BASE_SOC
     rollback_refused "verification regressed" && exit 1
     echo "!! ROLLING BACK to $BACKUP"
     if [ "$SWAP" = upgrade ]; then
-        if install_binary "$BACKUP" "$CUR" && upgrade "$BIN" && serving "$CUR" && healthy; then
+        if put_old_build_back && upgrade "$BIN" && serving "$CUR" && healthy; then
             echo "   rolled back, healthy"
         else
             echo "   !! the rollback did not verify: $CUR is $BACKUP again, but read supervisor-status for what serves" >&2

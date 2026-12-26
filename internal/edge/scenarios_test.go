@@ -302,13 +302,14 @@ var oneMachine = []Scenario{
 		d.chat("s2", opus).turn()
 		s.say("the login was renewed %d times", a1.generation-before)
 	}},
-	{"a-renewal-that-takes-twenty-seconds", virtual, func(s *Stage) {
+	// Until 2026-12-26 an exchange ended after thirty seconds, and the only live login was in the answer that came later.
+	{"a-renewal-that-takes-forty-seconds", virtual, func(s *Stage) {
 		d := s.daemon("mac")
 		a1, c1 := &Account{Name: "a1", Week: 50, LoginFor: 65 * time.Minute}, &Account{Name: "c1", Codex: true, Week: 50, LoginFor: 65 * time.Minute}
 		d.hold(a1, c1)
 		time.Sleep(65*time.Minute + time.Second)
 		s.mu.Lock()
-		s.slowRenewal = 20 * time.Second
+		s.slowRenewal = 40 * time.Second
 		s.mu.Unlock()
 		d.chat("s1", opus).turn()
 		d.chat("x1", gpt).turn()

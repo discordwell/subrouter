@@ -642,6 +642,25 @@ seed_record() { # state-dir name origin [compact]
   } > "$1/codex/accounts/$2.json"
 }
 
+# A full disk kept two renewed logins from their files, and a third is half
+# written. The build before does not look beside a file (2026-12-24).
+seed_waiting_logins() { # state-dir
+  local claude="$1/codex/claude/a1" codex="$1/codex/accounts" f
+  mkdir -p "$claude" "$codex"
+  for f in "$claude/.credentials.json" "$codex/c1.json" "$codex/c2.json"; do
+    printf '{"login": "spent"}\n' > "$f"; touch -t 202612010000 "$f"
+  done
+  printf '{"login": "live"}\n   ' > "$claude/..credentials.json.after-0123456789abcdef"
+  printf '{"login": "live"}\n' > "$codex/.c1.json.after-0123456789abcdef"
+  { printf '{"login": "half'; head -c 64 /dev/zero; } > "$codex/.c2.json.after-0123456789abcdef"
+}
+expect_logins_in_place() { # state-dir
+  local got
+  got="$(cat "$1/codex/claude/a1/.credentials.json" "$1/codex/accounts/c1.json" "$1/codex/accounts/c2.json" | grep -c live)"
+  [ "$got" = 2 ] && ok || bad "$got of the 2 renewed logins are where the old build looks"
+  grep -q spent "$1/codex/accounts/c2.json" && ok || bad "a half-written login took the place of c2's"
+}
+
 # Mode 000 on a path, and a check that it took: a case that claims to test an
 # unreadable store must fail loudly where it cannot build one (e.g. as root).
 make_unreadable() { # path
@@ -1064,7 +1083,8 @@ if begin box-reload-refused-keeps-the-old-build; then
 fi
 
 if begin box-reload-failing-a-check-rolls-back; then
-  box_setup post post; box_units supervised; run_box FAKE_BAD=few-accounts
+  box_setup post post; box_units supervised; seed_waiting_logins "$R/var/lib/subrouter"; run_box FAKE_BAD=few-accounts
+  expect_logins_in_place "$R/var/lib/subrouter"
   expect_rc 1; expect_out "!! ROLLING BACK: only 3 accounts visible"; expect_build "$DEST" old
   [ "$(grep -c "^systemctl reload" "$C/log")" = 2 ] && ok || bad "the old build was not loaded again"
   expect_no_log "systemctl (stop|start|restart)"
@@ -3699,8 +3719,9 @@ if begin sup-upgrade-refused-restores-binary; then
 fi
 
 if begin sup-verify-regressed-rolls-back-by-upgrade; then
-  sup_setup post post; run_laptop FAKE_BAD=accounts-404
+  sup_setup post post; seed_waiting_logins "$H/.subrouter"; run_laptop FAKE_BAD=accounts-404
   expect_rc 1; expect_out "!! ROLLING BACK"; expect_out "rolled back, healthy"
+  expect_logins_in_place "$H/.subrouter"
   expect_build "$CUR" old; expect_no_restart; expect_running old
   [ "$(count_upgrades)" = 2 ] && ok || bad "$(count_upgrades) upgrades, want 2 (the deploy, then the rollback)"
   finish

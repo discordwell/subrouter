@@ -11,8 +11,8 @@ import (
 // renewalPatience is how long a turn waits for its account's login. A renewal
 // may take longer: once the refresh token is sent the provider may have spent
 // it, and the answer holds the only live one. So the renewal goes on without
-// the turn, and is over in renewalLimit: the locks it takes, the exchange
-// (credentialExchangeTimeout and its Codex twin) and the write.
+// the turn. It gives up its wait for a lock at renewalLimit; the exchange
+// (accounts.Exchange) and the write have clocks of their own.
 const (
 	renewalPatience = 15 * time.Second
 	renewalLimit    = time.Minute

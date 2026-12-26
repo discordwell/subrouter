@@ -538,7 +538,7 @@ write_shape() {
 # Written by deploy-box.sh (PATCHES §151.3). A deploy with PLAIN=1 removes it.
 [Service]
 ExecStart=
-ExecStart=$UNIT_BIN supervise --addr $UNIT_ADDR --control-socket $CONTROL_SOCK --worker-bin $UNIT_BIN --ready-timeout 60s --drain-timeout 8m --worker-stop-grace 1m -- $UNIT_ARGS
+ExecStart=$UNIT_BIN supervise --addr $UNIT_ADDR --control-socket $CONTROL_SOCK --worker-bin $UNIT_BIN --ready-timeout 60s --drain-timeout 7m --worker-stop-grace 2m -- $UNIT_ARGS
 # systemd reads the EnvironmentFile again for this, so a reload applies an
 # edited one as well as a new build.
 ExecReload=$UNIT_BIN supervise --reload --control-socket $CONTROL_SOCK --worker-bin $UNIT_BIN --ready-timeout 60s -- $UNIT_ARGS
@@ -1012,9 +1012,25 @@ worker_is_installed_build() {
   echo "   worker pid $pid runs ${sha:0:16}"
 }
 
+# A renewed login whose file could not be replaced, as on a full disk, lies
+# beside it as .<file>.after-<version>, and a build from before 2026-12-26 does
+# not look there. So it goes into its place before an older build does. What only
+# holds room for a renewal has a zero byte at one of its ends.
+settle_logins() { # $1 = state dir
+  sudo sh -c '
+    find "$1/codex/" "${1%/*}/.codex-accounts/" -name ".*.json.after-*" -type f 2>/dev/null | while IFS= read -r held; do
+      name=${held##*/.}; file=${held%/*}/${name%.after-*}
+      case "$({ head -c1 "$held"; tail -c1 "$held"; } | od -An -tx1 | tr -d " ")" in 7b00) continue ;; 7b*) ;; *) continue ;; esac
+      [ "$held" -nt "$file" ] || continue
+      mv -f "$held" "$file" || echo "!! still beside its file, and an older build does not see it: $held" >&2
+    done
+  ' settle "$1"
+}
+
 # Put the backup back as the installed build. The running process is not
 # touched.
 restore_binary() {
+  settle_logins "$SVC_STATE"
   sudo cp "$BACKUP" "$STAGE"
   sudo chown root:root "$STAGE"
   sudo chmod 755 "$STAGE"
