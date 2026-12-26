@@ -107,7 +107,13 @@ func startBurst(url, prefix string, n int) *burst {
 		go func() {
 			defer b.wg.Done()
 			<-start
-			b.results[i], b.errs[i] = e2eDoBody(context.Background(), url, prefix+strconv.Itoa(i), e2eModelTurn, nil)
+			for range 5 { // its agent sends a turn again that met two accounts at their number
+				b.results[i], b.errs[i] = e2eDoBody(context.Background(), url, prefix+strconv.Itoa(i), e2eModelTurn, nil)
+				if b.results[i].Status != http.StatusServiceUnavailable {
+					break
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
 		}()
 	}
 	close(start)
