@@ -828,8 +828,8 @@ def _render_sections(rows, where, peer=False):
                          "start sent = this daemon sent one tiny request itself at that time to start the week's clock"
                          " (§90); xN = N sent in a row, the week still unstarted")
         if any(r["new_session_reason"] == "pin_only" for r in sub):
-            extra.append("pin_only = it takes pinned sessions only (pinned_only, §98): no new session,"
-                         " failover or refugee from the pool, here or from a peer, and no automatic reset; a pin by"
+            extra.append("pin_only = it takes pinned sessions only (pinned_only, §98): no new session"
+                         " or failover from the pool, here or from a peer, and no automatic reset; a pin by"
                          " name is served")
         if any(r["auto_reset_verdict"] for r in sub):
             # The decision is the account's own daemon's: a peer's is shown,

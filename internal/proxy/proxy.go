@@ -473,13 +473,9 @@ func (s Server) proxyHandler() http.Handler {
 			// back and cold-cache it. The hold ends only on a FORCED switch
 			// (classifyAccountSwitch): the account is evicted or refused, or the
 			// peer declines (its pool is spent) -- or when the session idles
-			// past remotePoolDelegationTTLFor, is placed as a refugee from a
-			// peer found down, or gives up stranded (unlinkStranded) (PATCHES
-			// §54, §67).
-			// A turn the peer cannot take now waits for its account until the
-			// peer is found down, and is then a refugee (strandedOnPeer,
-			// PATCHES §67); a client cancel serves this one turn locally and
-			// keeps the hold. A side request follows the hold without
+			// past remotePoolDelegationTTLFor (PATCHES §54).
+			// A turn the peer cannot take now is answered so that its front
+			// waits (strandedOnPeer). A side request follows the hold without
 			// refreshing it, and its own 429/503 ends nothing.
 			return
 		} else if s.clientLeft(w, r, sessionAgentType, sessionID) {
@@ -823,20 +819,15 @@ func (s Server) proxyHandler() http.Handler {
 					return
 				}
 				// Local cannot serve and no peer could be asked: a peer that
-				// comes back can serve it, so the hold (PATCHES §58) waits, as
-				// for a stranded chat (PATCHES §67), and gives up an hour
-				// after its first held turn. However it ends, the client gets
-				// a 502 Claude Code retries, not this 503, whose body names
-				// the pool's reset. A peer that answered means the pool really
-				// is out, and the 503 goes out at once: like a client that
-				// left, it ends the chat's chain of held turns.
+				// comes back can serve it, so the front waits. A peer that
+				// answered means the pool really is out, and the 503 goes out
+				// at once.
 				if peerAllowed && !sideChannel && heldByAHold(r) && r.Context().Err() == nil && len(s.peersUnreachable(r, turn)) > 0 {
 					answerAgain(w, r, sessionAgentType, sessionID, "peers_unreachable:"+reason, "no account can serve this turn and no peer could be reached")
 					return
 				}
 				// A pinned account no reachable peer could be asked for waits
-				// the same way: the peer that holds it may be stopped, and is
-				// woken (PATCHES §122, §124).
+				// the same way (PATCHES §122).
 				if pinOnPeers == pinUnreached && !sideChannel && heldByAHold(r) && r.Context().Err() == nil {
 					answerAgain(w, r, sessionAgentType, sessionID, "peers_unreachable:"+reason, "the pinned account is not on this daemon and no peer could be reached")
 					return
@@ -1337,8 +1328,8 @@ func (s Server) proxyHandler() http.Handler {
 				if holdableUpstreamStatus(response.StatusCode) {
 					// A server failure from a pool account, after the same-
 					// account overload retries below gave up: nothing about
-					// the account, and nothing served. The hold (PATCHES §58)
-					// runs the turn again; the attempt's debit comes back.
+					// the account, and nothing served. The front brings the
+					// turn again; the attempt's debit comes back.
 					noteHoldable(r.Context(), holdMark{status: response.StatusCode,
 						reason: fmt.Sprintf("upstream_status:%d", response.StatusCode),
 						agent:  sessionAgentType, session: sessionID, account: responseAccount.ID})
@@ -1465,8 +1456,8 @@ func (s Server) proxyHandler() http.Handler {
 					s.writeTargetedAdmissionRejected(w, err, accounts.Account{ID: rejected.ID, Provider: requestProvider}, requestPoolModel)
 					return
 				}
-				// The hold (PATCHES §58, §67) waits for a slot in a full queue, and
-				// for the end of a short pause if no box takes this one turn (P8).
+				// The front waits for a slot in a full queue, and for the end of a
+				// short pause.
 				mark := holdMark{status: http.StatusServiceUnavailable, reason: admissionReasonQueueFull,
 					agent: sessionAgentType, session: sessionID, account: rejected.ID}
 				seconds := int64(admissionRetryAfterSeconds(err))
@@ -1483,9 +1474,8 @@ func (s Server) proxyHandler() http.Handler {
 			}
 			// The upstream could not be reached at all -- DNS, a refused or
 			// timed-out dial, a reset -- and nothing has reached the client:
-			// the hold (PATCHES §58) waits it out. A request that never left
-			// also gives back the debit it took above, and may be served by a
-			// peer for this turn instead (the outage spill, PATCHES §59).
+			// the front waits it out. A request that never left also gives back
+			// the debit it took above.
 			if cause, neverSent, transient := transientNetworkCause(err); transient && r.Context().Err() == nil {
 				mark := holdMark{status: http.StatusBadGateway, reason: "upstream_unreachable:" + cause,
 					agent: sessionAgentType, session: sessionID, account: account.ID, mayRun: !neverSent}

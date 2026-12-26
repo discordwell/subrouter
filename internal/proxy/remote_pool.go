@@ -166,10 +166,7 @@ func remotePoolDelegationTTLFor(agentType string) time.Duration {
 	return warmSessionIdleTTL
 }
 
-// PeerHoldIdleTTL is how long a peer hold lasts with no turn. With a
-// peer-down grace this long or longer, a silent peer's holds lapse before it
-// can be found down, and its chats go cold instead of being placed as
-// refugees.
+// PeerHoldIdleTTL is how long a peer hold lasts with no turn.
 const PeerHoldIdleTTL = warmSessionIdleTTL
 
 // RemotePool is the configured peer daemon. A nil *RemotePool disables the
@@ -895,9 +892,7 @@ type remotePoolDelegation struct {
 	Account string
 	Peer    string
 	// AnsweredAt is when one of the session's model turns was last answered
-	// (Server.noteAnswered), the stranded give-up's clock: a chat a box holds
-	// has no local assignment to keep it, so the hold carries it to the next
-	// worker (PATCHES §67).
+	// (Server.noteAnswered): from then its cache lasts an hour (cacheGone).
 	AnsweredAt time.Time `json:",omitzero"`
 	// claim is non-zero while the entry is only a forward's pre-claim
 	// (claimTarget): the peer has not served the session yet. A set or touch -- the
@@ -1031,8 +1026,8 @@ func (d *remotePoolDelegations) answered(key string, at time.Time) {
 	d.entries[key] = entry
 }
 
-// restore puts back a hold a refugee's failed placement cleared, unless the
-// session is held here again by then (PATCHES §67, D2).
+// restore puts back a hold that a refused target ended, unless the session is
+// held here again by then (claude_subagent_fable.go).
 func (d *remotePoolDelegations) restore(key string, hold remotePoolDelegation) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
