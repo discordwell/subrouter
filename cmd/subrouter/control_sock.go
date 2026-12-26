@@ -147,9 +147,23 @@ func (c *controlSock) keep() {
 		select {
 		case <-c.done:
 			return
-		case <-c.leaving: // the path stays until the next worker takes it, and is not taken back
+		case <-c.leaving:
+			c.letGo()
 			return
 		case <-time.After(wait):
+		}
+	}
+}
+
+// letGo leaves the path to the next worker, which takes it once it is ready. One that is not, and was taken because this one was not
+// either, waits until nobody answers there. So a path that nobody took by then is answered no more, or each command and each look
+// at the new daemon went to this one for as long as its last answer takes.
+func (c *controlSock) letGo() {
+	select {
+	case <-c.done:
+	case <-time.After(3 * controlSockEvery):
+		if c.has() {
+			_ = c.listen.Close() // a command that runs goes on
 		}
 	}
 }
