@@ -123,9 +123,9 @@ Window names differ by provider. No single window name means the week for every 
 
 ## A silent turn may be a held turn (§58)
 
-The daemon holds a turn whose upstream it cannot reach, instead of failing it. Causes are a DNS failure, a refused or timed-out dial, a token refresh with no answer, and an upstream 500, 502, 503, or 504. The client sees nothing while the daemon runs the whole turn again with backoff (1 s doubling to 30 s, jittered) for up to 8 minutes. Then the client gets the error it would have got at once.
+The daemon holds a turn whose upstream or box it cannot reach, instead of failing it. Causes are a DNS failure, a refused or timed-out dial, a token refresh with no answer, and an upstream 500, 502, 503, or 504. The client sees nothing while the daemon runs the whole turn again with backoff (1 s doubling to 30 s, jittered) for up to 8 minutes. Then the client gets the error it would have got at once.
 
-The daemon holds a turn while its only accounts pause after a rate limit, for a minute at most, and logs the reason `admission_paused`. It never holds another 429, a 529, an exhausted pool's 503, a 401, or anything after the first byte. It also never holds websocket turns, turns that a peer forwarded, `X-Subrouter-No-Retry` canaries, or turns on the box's public `:31416` listener. A laptop that is asleep holds nothing.
+The daemon holds a turn while its only accounts pause after a rate limit, for a minute at most, and logs the reason `admission_paused`. It never holds another 429, a 529, a 401, a refusal by everybody, or anything after the first byte. It also never holds websocket turns, turns that another machine's front or daemon brought, or `X-Subrouter-No-Retry` canaries. A laptop that is asleep holds nothing.
 
 So a long silence during an outage is a hold, not a hang. Do not kill the client or restart the daemon. Each hold logs one start line and one end line:
 
@@ -135,9 +135,10 @@ grep -h 'proxy hold' ~/Library/Logs/subrouter.err.log* | tail
 
 The `proxy hold started` line carries the `reason`, and the `proxy hold ended` line carries the `outcome` and how long the turn was `held`.
 
-- Before a hold, a failed lookup dials the host's last good public address and logs `upstream lookup failed; dialing its last good address`. A turn that never left the machine can go to the peer for that turn only, logged as `outage spill` (§59).
-- A chat held on a box that cannot be reached waits for its account across the client's retries, with a `reason` that starts with `warm_wait:`. The box is found down only after 15 minutes of silence (§67). A turn that had left for the box when the connection broke gets a 502 at once.
-- A 503 the daemon writes itself, a spent pool's or a stranded chat's give-up, tells a session to wait at most 60 s in `Retry-After`, so a session that sleeps out a Retry-After tries again each minute. The spent pool's body keeps the real wait in `(retry after <N>s)`, and a peer daemon gets the whole wait in the header.
+- Before a hold, a failed lookup dials the host's last good public address and logs `upstream lookup failed; dialing its last good address` (§59).
+- A chat on a box that cannot be reached waits for its account across the client's retries, for an hour after its last answer, or for five minutes if it asks for the five-minute cache. Then it goes on at another box, or last on this machine, and logs `a chat went on at another box`. It does not return.
+- When the connection to a box breaks during a turn, the front asks the box whether it has the turn. If the box may be running it, the client gets a 502 that reads `the box failed during this turn`, and sends it again.
+- The 503 of a spent pool tells a session to wait at most 60 s in `Retry-After`, so a session that sleeps out a Retry-After tries again each minute. The spent pool's body keeps the real wait in `(retry after <N>s)`, and a peer daemon gets the whole wait in the header.
 - None of this has a setting.
 
 ## Saved resets: never claim one

@@ -591,7 +591,9 @@ A client pinned to an account (`X-Subrouter-Account`) that this daemon does not 
 
 ### Give a client machine both boxes
 
-A machine with no accounts of its own runs `subrouter relay` and nothing else of subrouter. Each session goes from there straight to the box that holds its account. The boxes decide which, as they do for every turn, and when one is down the machine goes on with the other (§153). A box that falls silent in the middle of a turn is given up after a minute, and the agent then sends the turn again. One that is only slow is waited for.
+A machine with no accounts of its own runs `subrouter relay` and nothing else of subrouter. Each session goes from there straight to the box that holds its account. The boxes decide which, as they do for every turn. When one is down, new sessions go on with the other. A session waits for its box while its prompt cache there lives, and then goes on with the other too ([A box that goes quiet](#a-box-that-goes-quiet)). A box that is only slow is waited for.
+
+The relay keeps where each session lives in `~/.subrouter/relay-places.json` and beside it, so a restart moves none.
 
 1. On either box, mint the machine's token. It is good at both, for turns and nothing else:
 
@@ -645,9 +647,9 @@ Keep the profile that `identity` in `config.json` names on the laptop. `sr claud
 
 ### A held turn
 
-A long silence from the daemon can be a hold, not a hang (§58). When the upstream cannot be reached and nothing has reached the client yet, the daemon waits and runs the turn again. The wait starts at 1 second, doubles to 30 seconds, and has jitter. It continues for up to 8 minutes from the request's arrival. Then the client gets the failure it would have got at once. A turn that had left for the box of its chat when the connection broke does not wait: the box may be running it, so the client gets a 502 and sends it again.
+A long silence from the daemon can be a hold, not a hang (§58). When the upstream or a box cannot be reached and nothing has reached the client yet, the front inside the daemon waits and runs the turn again. The wait starts at 1 second, doubles to 30 seconds, and has jitter. It continues for up to 8 minutes from the request's arrival. Then the client gets the failure it would have got at once. When the connection to a box breaks during a turn, the front asks the box whether it has the turn. If the box doesn't have it, the turn goes out again. If the box may be running it, the client gets a 502 and sends it again. [The front](../docs/design/front.md) is one page about all of this.
 
-The daemon holds failed lookups, refused or timed-out dials, connection resets, a token refresh with no answer, and an upstream 500, 502, 503, or 504. It also holds a turn whose only accounts pause after a rate limit, until the first of them may work again, if that is within a minute (`reason=admission_paused`). A client that it does not hold is told that time in `Retry-After`. It answers at once on any other 429, a 529, an exhausted pool, a refusal, a drain, a 401, and anything after the first byte. It never holds a websocket turn (most Codex turns), a request a peer forwarded, or anything on the public listener. Nothing runs while the Mac sleeps.
+The daemon holds failed lookups, refused or timed-out dials, connection resets, a token refresh with no answer, and an upstream 500, 502, 503, or 504. It also holds a turn whose only accounts pause after a rate limit, until the first of them may work again, if that is within a minute (`reason=admission_paused`). A client that it does not hold is told that time in `Retry-After`. It answers at once on any other 429, a 529, a refusal by everybody, a drain, a 401, and anything after the first byte. It never holds a websocket turn (most Codex turns) or a request that another machine's front or daemon brought, since that one waits. Nothing runs while the Mac sleeps.
 
 ```bash
 L=~/Library/Logs/subrouter.err.log
@@ -656,26 +658,21 @@ grep -h 'proxy hold ended' $L* | grep -o 'outcome=[a-z_]*' | sort | uniq -c
 grep -h 'proxy hold started' $L* | grep -o 'reason=[^ ]*' | sort | uniq -c
 ```
 
-Each hold logs `proxy hold started` and `proxy hold ended`. `outcome=answered` means some answer went out, so read its `status=`. `proxy hold refused; failing this request now` means a cap was reached. At start, the daemon logs `proxy hold is on` with its settings.
+Each hold logs `proxy hold started` and `proxy hold ended`. The `outcome` is `answered`, `deadline` after 8 minutes, `client_gone`, `refused`, `failed` when the box may have run the turn, or `leaving` and `draining` during an update. At most 256 turns wait at once, and one more gets its failure at once.
 
-Keep the deadline under 9 minutes, because Claude Code gives up on a request with no response headers after 600 seconds.
+The 503 for a spent pool tells an end client to wait at most 60 seconds in `Retry-After` (§78). A session that sleeps out a `Retry-After` then tries again each minute instead of sleeping for an hour. The body keeps the real wait, and a request a peer daemon forwarded gets the whole wait.
 
-The daemon writes two 503s itself, one for a spent pool and one for a held chat that gives up (see [A box that goes quiet](#a-box-that-goes-quiet)). Each tells an end client to wait at most 60 seconds in `Retry-After` (§78). A session that sleeps out a `Retry-After` then tries again each minute instead of sleeping for an hour. The spent pool's body keeps the real wait, and a request a peer daemon forwarded gets the whole wait.
+### A failed lookup
 
-### A failed lookup, and the outage spill
+Each upstream dial remembers the public address it connected to. When a later lookup fails, the dial goes to that address if it is under a week old (§59). TLS still checks the certificate against the real host name. The log line is `dialing its last good address`.
 
-Two mechanisms act before a hold when this Mac's own path to the provider breaks (§59):
-
-- Sticky DNS. Each upstream dial remembers the public address it connected to. When a later lookup fails, the dial goes to that address if it is under a week old. TLS still checks the certificate against the real host name. The log line is `dialing its last good address`.
-- The outage spill. A turn whose request never left this Mac, or whose account pauses after a rate limit, goes to a peer for that turn only. The session keeps its local account, and its next turn tries local first. Each spill logs `outage spill` with `outcome=served`, `capped`, or `not_served`.
-
-The spill needs a peer.
+While this machine reaches no provider, a chat on one of its own accounts waits. A new chat goes to a box.
 
 ### A box that goes quiet
 
-A network that refuses new connections while old ones work can make a healthy box look dead. The laptop finds a box down only after the box answers nothing for 15 minutes (§67). Any answer restarts the count. Until then, a chat held for that box waits for its account across retries, and an opening inside the grace logs `holds kept` with `why=within_grace`.
+A chat waits for its silent box while its prompt cache there lives: an hour after its last answer, or five minutes for a chat that asks for the five-minute cache. It waits across its agent's retries, also through an update of the daemon. Then it goes on at another box, and on the laptop only when every other box has no room or has been silent for 15 minutes. It stays there when its old box returns. The log line is `a chat went on at another box`, with `from`, `to`, `why` and `last_answer_ago`. A new chat never waits for a box that is silent.
 
-When a box is found down, each of its chats becomes a refugee. It goes to another box first, and to the laptop only when no other box can take it. A refugee gives up after an hour with `stranded chat gave up; answered 503`, and resumes when room appears. A full admission queue also holds the turn, with `reason=admission_queue_full`, instead of answering 503.
+A box that is silent for two minutes while this machine is online logs `a box does not answer` once. After 15 minutes `sr status` asks a person to look at it, and a turn that everybody else has refused no longer waits for it. A full admission queue holds a turn too, with `reason=admission_queue_full`.
 
 ### The stand-in, when the daemon itself is gone
 

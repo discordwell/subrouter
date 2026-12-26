@@ -749,47 +749,22 @@ API-wide, so Subrouter retries it twice on the session's own account, where
 its prompt cache lives (after about 1s and 2s, longer if the response carries
 a Retry-After, up to 10s). What happens next depends on the status
 (`ops/PATCHES.md` §27, §58): a 529 is passed to Claude Code, which
-retries it itself. A 500, 502, 503 or 504 from a pool account is held instead:
-the daemon keeps the client waiting and runs the whole turn again (selection,
-token refresh, failover, and the two retries above each time) with backoff,
-for up to 8 minutes, and Claude Code sees the 5xx only if the hold gives
-up (its deadline, or a full hold). A session whose prompt cache is warm on an
-account (a peer account it is held on, or its local account) is held the same
-way when that account's peer or upstream cannot be dialed, so an outage does
-not move it to a cold cache. A hold that ends first (its deadline, a full
-hold or a drain) answers 502, Claude Code retries it, and the retry
-is held again: the session waits across retries until its account answers. A
-turn that a spent pool cannot serve while no peer can be reached is held the
-same way, and answers 502, not the pool-exhausted 503. A session
-held on a peer moves only once that peer is found down, as a refugee. Refugees
-spread across the accounts of the other peers, the one with the most free
-refugee slots first, each up to the refugee cap the account's owner publishes
-(see below), and never go back. One turn of a session places it at a time;
-another that comes meanwhile waits and then follows it. An account with an
-open admission queue takes 4 when its owner publishes no cap.
-A local account takes one only when every other peer is found down, full, or
-not an option. While another peer cannot be asked, or with no slot anywhere,
-the session keeps its hold and waits. A session's held turns give up an hour
-after its last answered turn, when an idle session goes unlinked, or, on a spent pool, an hour
-after its first held turn, with a 503 and
-`X-Subrouter-Reason: stranded_gave_up`. This 503 and a spent pool's tell a
-session to wait at most a minute in `Retry-After`, so a session running with
-`CLAUDE_CODE_RETRY_WATCHDOG` sends the turn again a minute later. The spent
-pool's body still names the real wait. A peer daemon gets the whole wait
-(`ops/PATCHES.md` §78). A
-session a peer held then waits for room. Restarted, its next turn goes home if
-that peer answers, though it was found down. Otherwise it is placed as a
-refugee, and a home peer that is not found down keeps it off the local
-accounts, as any other peer does. With nowhere to go it gets the same 503 at
-once. Once placed it no longer waits. A store that cannot be written leaves
-the wait with the running process. Any other session is unlinked, and its
-next turn is placed as a new session (`ops/PATCHES.md` §67). A spent pool's
-chain of held turns also ends when one of its turns is answered, when a hold
-of it ends with a box's own 503 or a client that left, and after the hold
-deadline and 2 minutes with no held attempt. The session
-store keeps the chain with the session's assignment, so a restart carries it
-on; a session with no assignment, or whose store cannot be written, keeps it
-in the running process. The public listener never holds. Upstream's 8-minute same-account ladder, its
+retries it itself. A 500, 502, 503 or 504 from a pool account is waited out
+instead: the client hears nothing while the whole turn runs again (selection,
+token refresh, failover, and the two retries above each time) with growing
+pauses, for up to 8 minutes. The same holds when a provider or another of your
+machines cannot be reached, on every listener. If the wait ends without an
+answer, the client gets a 502 or 503 that Claude Code and Codex try again, with
+at most a minute in `Retry-After`, and the next try waits too.
+
+A session whose prompt cache is warm waits for the machine that has its account
+and goes nowhere else, so a short outage costs no cache. Once the cache is gone,
+an hour after the session's last answer, there is nothing left to wait for: the
+session goes on at another machine, and on this one only when every other has no
+room or has been silent for a quarter of an hour. A session that asks for the
+five-minute cache waits five minutes. It stays where it went. A new session does
+not wait while anybody has room. [The front](docs/design/front.md) is one page
+about all of this. Upstream's 8-minute same-account ladder, its
 `SUBROUTER_CLAUDE_OVERLOAD_*` settings, the `X-Subrouter-Retry` header,
 `sr claude --retry-interval/--retry-max-wait` and its opt-in reroute are not
 part of this fork. If you really want to move a conversation, start or fork a
@@ -818,18 +793,9 @@ accounts in order. A daemon counts its own placements on a peer's
 account on top of the peer's last usage body, and the peer judges each turn
 it is sent the same way on its own counts.
 
-Each account's owner also publishes how many warm refugees the account takes,
-so a refugee goes dark before it empties the account it moved to: the sessions
-the account still takes above those that run on it. An account
-whose week is unknown, or of a daemon too old to publish the cap, takes 4. An
-account with a closed queue takes none. Each refugee that stops counting on its
-account is logged once as `refugee went dark`, with the points its account lost
-while it stayed.
-
 Once any model's admission queue on an account holds 16 waiting
-requests, the account takes no new session and
-no refugee until the queue drains below it.
-It publishes `new_session.reason` `queue_closed` with a refugee cap of 0, a
+requests, the account takes no new session until the queue drains below it.
+It publishes `new_session.reason` `queue_closed`, a
 peer's targeted new session gets 409 `queue_closed`, and a local new session
 goes to another account, or gets the 503 `pool_exhausted` when none is left.
 Sessions already on the account stay and wait in its queue. A turn may still
