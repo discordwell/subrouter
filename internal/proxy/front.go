@@ -162,7 +162,7 @@ func (s Server) startOf(r *http.Request) relay.Start {
 		return relay.AtHome
 	}
 	key := session.ScopedSessionKey(agent, id)
-	was, _ := s.Front.Place(key) // the front has gone there by itself until now
+	was := s.Front.Place(key) // the front has gone there by itself until now
 	if remembers {
 		was = relay.Place{}
 		if _, _, held := s.peerHold(key); !held { // a restart forgets a hold, and not where this daemon sent the chat
@@ -180,6 +180,20 @@ func (s Server) startOf(r *http.Request) relay.Start {
 		return relay.Anew
 	}
 	return relay.ViaHere
+}
+
+// livesOn is the other box where a chat lives, by this daemon's hold or by what its
+// front knows: the front goes there by itself, and a restart forgets the holds.
+func (s Server) livesOn(agent, id string) (session.Place, bool) {
+	key := session.ScopedSessionKey(agent, id)
+	if p, hold, held := s.peerHold(key); held {
+		return session.Place{Account: hold.Account, On: p.name()}, true
+	}
+	if s.Front == nil {
+		return session.Place{}, false
+	}
+	at := s.Front.Place(key)
+	return session.Place{Account: at.Account, On: at.Box}, at.Box != "" && time.Since(at.Used) < PeerHoldIdleTTL
 }
 
 // lastServedHere is when a chat that is on an account of this daemon was last

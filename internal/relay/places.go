@@ -324,11 +324,13 @@ type Place struct {
 	Used         time.Time
 }
 
-// Place is where the chat with this key was last answered, if it is warm on another
-// box.
-func (f *Front) Place(key string) (Place, bool) {
+// Place is where the chat with this key was last answered, if that was on another box.
+func (f *Front) Place(key string) Place {
 	at, _ := f.places.find(placeKeyOf(key))
-	return Place{at.box, at.account, at.used}, at.warm() && at.box != ThisMachine
+	if at.box == ThisMachine {
+		return Place{}
+	}
+	return Place{at.box, at.account, at.used}
 }
 
 // Places is each warm chat on another box, by its key in the daemon's tables.
