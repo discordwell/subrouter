@@ -8,7 +8,7 @@ the week is used up, and Anthropic gives it back early after half an hour: new c
 it refuses a login, and somebody signs in again after half an hour: new chats go claude-opus-5-6 to bbbbbaaaaaaaaaaaaa, and the first refuses 0 more
   provider renews a8
   provider renews b8
-Codex: the week is used up, and rolls after 47 minutes: new chats go gpt-5.6-codex to ---------aaaaaaaaa, and the first refuses 4 more
+Codex: the week is used up, and rolls after 47 minutes: new chats go gpt-5.6-codex to ---------aaaaaaaaa, and the first refuses 0 more
   provider renews a9
   provider renews b9
 Codex: the week is used up, and OpenAI gives it back early after half an hour: new chats go gpt-5.6-codex to bbbbbbaaaaaaaaaaaa, and the first refuses 0 more

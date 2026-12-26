@@ -3,6 +3,7 @@ package relay
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -41,7 +42,8 @@ type world struct {
 	boxes    []*fakeBox
 	door     *memListener
 	client   *http.Client
-	own      []*Box // as this front knows them
+	own      []*Box                 // as this front knows them
+	moved    atomic.Pointer[[]*Box] // the same once one has a new address
 	exit     context.CancelFunc
 	ends     []func()
 	leaving  chan struct{}
@@ -172,7 +174,7 @@ func inOneWorld(t *testing.T, names string, order []string, play func(w *world))
 // start is a new process with a front, and end is how it ends.
 func (w *world) start(life context.Context) (end func()) {
 	life, w.exit = context.WithCancel(life)
-	w.f = NewFront(life, func() []*Box { return w.own }, slog.New(slog.NewTextHandler(w, nil)))
+	w.f = NewFront(life, func() []*Box { return *cmp.Or(w.moved.Load(), &w.own) }, slog.New(slog.NewTextHandler(w, nil)))
 	w.leaving = make(chan struct{})
 	w.f.Order = func(boxes []*Box) []*Box {
 		slices.SortStableFunc(boxes, func(a, b *Box) int { return slices.Index(w.order, a.Name) - slices.Index(w.order, b.Name) })

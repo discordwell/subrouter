@@ -245,7 +245,9 @@ func (t *turn) hasOther() bool {
 // is or when the chat has none.
 func (t *turn) left() string {
 	switch {
-	case t.freed != "" && (t.expects != t.box || t.box.Here != nil):
+	case t.expects == t.box && t.box.Here == nil:
+		return "" // it was just given its place there
+	case t.freed != "":
 		return t.freed
 	case t.home != nil && t.home != t.box:
 		if said := t.said[t.home]; said.ending == refused && said.err != nil && said.err != errTokenRefused {

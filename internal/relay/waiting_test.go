@@ -178,7 +178,8 @@ func TestATurnThatWaitsHearsOfANewAddress(t *testing.T) {
 			defer a.meets(syscall.ECONNREFUSED)
 			return a.dialTCP(ctx, network, address)
 		}
-		w.own = append([]*Box{moved}, w.own[1:]...)
+		now := append([]*Box{moved}, w.own[1:]...)
+		w.moved.Store(&now)
 		w.wants("the turn", <-waits, "a", minute, 2*minute)
 	})
 }

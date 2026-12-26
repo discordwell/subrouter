@@ -283,6 +283,18 @@ func TestABoxIsToldThatAChatHasLeft(t *testing.T) {
 			})
 		})
 	}
+	// One that the daemon here has just given the chat to is told nothing: it would take
+	// that for an order to pick another account.
+	inWorld(t, "here a b", func(w *world) {
+		w.livesOn("s", "a")
+		w.likes.Store("s", "")
+		w.box("a").away(errSilent)
+		time.Sleep(61 * minute)
+		w.wants("the chat", w.ask("s"), "b", 0, 0)
+		if b := w.box("b"); b.seen[len(b.seen)-1].head.Get(LeftHeader) != "" {
+			t.Error("b is told that the chat has left, and it was just given to b")
+		}
+	})
 }
 
 // Token counts, analytics, titles and forks follow their chat and take it nowhere
