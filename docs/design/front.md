@@ -28,7 +28,9 @@ The front runs inside the daemon on a machine with accounts, and alone on a mach
 
 Only the front waits. A box that placed the chat on another box names that box, even while it is away, and the front judges the silence itself.
 
-A machine may reach one box and not another that has room. Then the first box passes the turn on, once, over its own front's connections. While that other box is silent and the chat's cache there lives, the first one says "later". After that it places the chat anew.
+A box that has no account for a chat names another box only to a machine without a daemon. Otherwise the daemon on the front's machine places the chat.
+
+A machine without a daemon may reach one box and not another that has room. Then the first box passes the turn on, once, over its own front's connections. While that other box is silent and the chat's cache there lives, the first one says "later". After that it places the chat anew.
 
 One function, `next` in `front.go`, decides steps 2 and 3, from the table of what the boxes said. A test holds it against every case.
 

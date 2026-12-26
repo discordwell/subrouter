@@ -217,6 +217,9 @@ func (s Server) proxyHandler() http.Handler {
 		// cutover canary) gets exactly one observable attempt. Every hook that
 		// can hand this request to the peer checks it.
 		peerAllowed := !noRetry && !forcedAccountSelection
+		// A chat that this daemon has no account for is for the daemon behind its
+		// front to place, if one is there: it sees more accounts than this one.
+		placesOnPeers := peerAllowed && !decidedBehind(r)
 
 		if s.Lifecycle != nil && s.Lifecycle.Draining() && !holdRetry(r) && !s.allowDrainingProxyRequest(agentType, sessionID) {
 			w.Header().Set(relay.ReasonHeader, relay.ReasonDraining)
@@ -490,7 +493,7 @@ func (s Server) proxyHandler() http.Handler {
 			// ended by force (P8) -- weighs every eligible peer account next to
 			// the local ones. A side request never places, and a held turn that
 			// failed transiently is served locally without asking anyone else.
-			if peerAllowed && !sideChannel && !turn.stayLocal && s.peerForwardingAllowed(r) {
+			if placesOnPeers && !sideChannel && !turn.stayLocal && s.peerForwardingAllowed(r) {
 				crossPool = s.newCrossPoolRanking(r, requestProvider, requestPoolModel, turn)
 				if forcedRerank {
 					crossPool.targetedPeersOnly()
@@ -757,7 +760,7 @@ func (s Server) proxyHandler() http.Handler {
 			// remote-pool case: the retry transport is only installed once an
 			// account exists, so an empty pool never reaches the stage below.
 			// The peer is free, so it is asked before the paid Azure stage.
-			if err != nil && peerAllowed && s.serveAcrossPeers(w, r, requestProvider, requestPoolModel, sessionAgentType, sessionID, peerHoldMode, turn, crossPoolLocal{Cause: err.Error()}) {
+			if err != nil && placesOnPeers && s.serveAcrossPeers(w, r, requestProvider, requestPoolModel, sessionAgentType, sessionID, peerHoldMode, turn, crossPoolLocal{Cause: err.Error()}) {
 				return
 			}
 			// The client pinned an account this daemon does not have: the
@@ -1139,7 +1142,7 @@ func (s Server) proxyHandler() http.Handler {
 				// pool (P8), with the turn's ranking and next in it; nil wherever
 				// this turn may not go to a peer at all.
 				var failoverCrossPool func(next accounts.Account, reason string) (*http.Response, bool)
-				if len(s.peers()) > 0 {
+				if placesOnPeers && len(s.peers()) > 0 {
 					// Path and query come from r, NOT proxyRequest: line ~2637
 					// already rewrote proxyRequest's path via pathForUpstream for
 					// the chosen account. That rewrite is identity for Claude but
