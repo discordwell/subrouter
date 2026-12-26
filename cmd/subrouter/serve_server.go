@@ -66,9 +66,6 @@ func (w *worker) buildServer(activeGenerationCtx context.Context) {
 		Transport:                w.outboundTransport,
 		Logger:                   slog.Default(),
 		Lifecycle:                proxy.NewLifecycle(),
-		Hold:                     proxy.NewHoldPolicy(proxy.DefaultHoldDeadline, proxy.DefaultHoldMaxRequests, proxy.DefaultHoldMaxBytes, proxy.DefaultStrandedGiveUp),
-		OutageSpill:              proxy.NewOutageSpillPolicy(proxy.DefaultOutageSpillRate, proxy.DefaultOutageSpillBurst),
-		PeerDownGrace:            proxy.DefaultPeerDownGrace,
 		ClientRetryAfterMax:      proxy.DefaultClientRetryAfterMax,
 		AdminToken:               *w.adminToken,
 		ShadowHealthKey:          w.shadowHealthKey,
@@ -78,7 +75,7 @@ func (w *worker) buildServer(activeGenerationCtx context.Context) {
 		RequireSessionLease:      *w.requireSessionLeases || envTrue("SUBROUTER_REQUIRE_SESSION_LEASES"),
 		ForwardSessionHeaders:    envTrue("SUBROUTER_FORWARD_SESSION_HEADERS"),
 		// With no HoldsPath: where chats live, the front writes down (startFront).
-		PeerSet:                   proxy.NewPeerSet(proxy.PeerSetConfig{StateDir: storepath.StateDir(), Generation: activeGenerationCtx, Logger: slog.Default()}),
+		PeerSet:                   proxy.NewPeerSet(proxy.PeerSetConfig{StateDir: storepath.StateDir(), Logger: slog.Default()}),
 		LocalProxyToken:           w.localProxyToken,
 		MachineTokens:             w.machineTokens,
 		Settings:                  w.settingsReport,

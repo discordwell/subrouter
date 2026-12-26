@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/relay"
 )
 
 // PATCHES §67, 5a: a turn the admission gate turns away because its account's
@@ -63,8 +65,8 @@ func TestTheTurnAFullAdmissionQueueTurnsAwayIsHeldUntilASlotFrees(t *testing.T) 
 	gate := newAdmissionControl()
 	release := make(chan struct{})
 	var served atomic.Int64
-	policy := holdTestPolicy(time.Minute)
-	policy.MaxRequests = DefaultHoldMaxRequests
+	policy := waitsFor(time.Minute)
+	policy.MaxRequests = relay.DefaultRoom
 	rig := newDrainedHoldRig(t, holdRigOptions{hold: policy, admission: gate, upstream: func(w http.ResponseWriter, r *http.Request) {
 		<-release
 		served.Add(1)
@@ -126,8 +128,8 @@ func TestTheTurnAFullAdmissionQueueTurnsAwayIsHeldUntilASlotFrees(t *testing.T) 
 func TestATargetedTurnAFullAdmissionQueueTurnsAwayIsNotHeld(t *testing.T) {
 	gate := newAdmissionControl()
 	release := make(chan struct{})
-	policy := holdTestPolicy(3 * time.Second)
-	policy.MaxRequests = DefaultHoldMaxRequests
+	policy := waitsFor(3 * time.Second)
+	policy.MaxRequests = relay.DefaultRoom
 	rig := newDrainedHoldRig(t, holdRigOptions{hold: policy, admission: gate, upstream: func(w http.ResponseWriter, r *http.Request) {
 		<-release
 		answerOK(w, r)

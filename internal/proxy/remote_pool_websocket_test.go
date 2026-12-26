@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"context"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,6 +13,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -552,33 +552,22 @@ func TestAWebSocketDialErrorEndsTheHoldOnlyOnADecline(t *testing.T) {
 	}
 }
 
-func TestAWebSocketDialBlipKeepsTheHoldAndADownPeerIsFoundDown(t *testing.T) {
+func TestAWebSocketDialThatFailsKeepsTheHold(t *testing.T) {
 	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	deadURL := dead.URL
 	dead.Close() // connection refused from here on
 	server := heldCodexWebSocketServer(t, deadURL)
-	logs := &syncBuffer{}
-	server.Logger = slog.New(slog.NewJSONHandler(logs, nil))
 
 	forwardHeldWebSocket(t, server, context.Background())
 	if !server.RemotePool.delegations.active(wsHoldKey(), time.Now()) {
 		t.Fatal("one failed dial ended the hold; that is a blip, not an eviction")
 	}
-	localUpstreamAnswered(server.RemotePool) // this machine is online (PATCHES §54)
 	forwardHeldWebSocket(t, server, context.Background())
 	if server.RemotePool.breaker.allow(time.Now()) {
 		t.Fatalf("calibration: the breaker did not open after %d failures", remotePoolFailuresToOpen)
 	}
-	if !server.RemotePool.breaker.foundDown() || !server.RemotePool.delegations.active(wsHoldKey(), time.Now()) {
-		t.Fatal("want the peer found down with the hold kept: the session's next turn places it elsewhere (PATCHES §67)")
-	}
-	// The peer is down and nothing was kept, so nothing may say it was: the
-	// after-deploy check in ops/PATCHES.md §54 reads this line (review round 2).
-	if failed := e2eLogLines(logs, "remote pool websocket dial failed"); len(failed) != remotePoolFailuresToOpen || !e2eLineSays(failed[1], "peer_down", true) {
-		t.Fatalf("dial-failed lines %v; want the opening dial's with peer_down=true", failed)
-	}
-	if kept := e2eLogLines(logs, holdsKeptMessage); len(kept) != 0 {
-		t.Fatalf("holds-kept lines %v after a websocket peer_down; an attributed opening keeps nothing", kept)
+	if !server.RemotePool.delegations.active(wsHoldKey(), time.Now()) {
+		t.Fatal("an open breaker ended the hold")
 	}
 }
 
@@ -660,7 +649,7 @@ func TestAStrandedCodexWebSocketTurnIsAnswered502UntilItsBoxIsFoundDown(t *testi
 				return true
 			})
 			server.RemotePeers = []*RemotePool{boxA, boxB.pool()}
-			server.Hold = strandedPolicy(nil)
+			waitsFor(relay.DefaultWait).on(&server)
 			key := session.ScopedSessionKey("codex", "ws-stranded")
 			boxA.delegations.set(key, time.Now(), remotePoolDelegationTTLFor("codex"), "pa", boxA.name())
 			if tc.breakerOpen {

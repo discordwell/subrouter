@@ -41,7 +41,7 @@ func remotePoolMachine(t *testing.T, withPeer bool) {
 	if withPeer {
 		putFile(t, config.PathIn(stateDir), `{"boxes":[{"name":"one","address":"`+peer.URL+`","token":"srk_peer"}]}`)
 	}
-	daemon := httptest.NewServer(proxy.Server{PeerSet: proxy.NewPeerSet(proxy.PeerSetConfig{StateDir: stateDir, Generation: t.Context(), Logger: slog.Default()})}.Handler())
+	daemon := httptest.NewServer(proxy.Server{PeerSet: proxy.NewPeerSet(proxy.PeerSetConfig{StateDir: stateDir, Logger: slog.Default()})}.Handler())
 	t.Cleanup(daemon.Close)
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", daemon.URL+"/v1")
 	useLocalPeerView(t)

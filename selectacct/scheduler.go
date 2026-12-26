@@ -567,7 +567,7 @@ func (s Scheduler) WithLiveSessionCounts(counts map[string]int) Scheduler {
 }
 
 // WithClosedAccounts attaches the local accounts, keyed by ScoreKey, whose
-// admission queue is closed: they take no new session and no refugee, and
+// admission queue is closed: they take no new session, and
 // every session already on them stays. The map must not be mutated
 // afterwards.
 func (s Scheduler) WithClosedAccounts(closed map[string]bool) Scheduler {
@@ -757,7 +757,7 @@ func (s Scheduler) Evicted(provider account.Provider, accountID string) bool {
 }
 
 // QueueClosed reports whether the account's admission queue is closed to new
-// sessions and refugees (PATCHES §72). Never a reason to move a session.
+// sessions (PATCHES §72). Never a reason to move a session.
 func (s Scheduler) QueueClosed(provider account.Provider, accountID string) bool {
 	return s.score(provider, accountID).queueClosed
 }

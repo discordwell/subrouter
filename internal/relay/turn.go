@@ -6,6 +6,8 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -218,6 +220,14 @@ func (f *Front) findHome(t *turn, from Start) {
 		}
 		return bytes.Compare(weight(a.Pin, t.key.session), weight(b.Pin, t.key.session))
 	})
+}
+
+// weight orders the boxes for a chat that none of them has.
+func weight(pin, sessionID string) []byte {
+	sum := sha256.New()
+	_ = binary.Write(sum, binary.BigEndian, uint32(len(pin)))
+	_, _ = io.WriteString(sum, pin+sessionID)
+	return sum.Sum(nil)
 }
 
 func (t *turn) daemonHere() *Box {
@@ -624,6 +634,18 @@ func (t *turn) request(in *http.Request) *http.Request {
 	}
 	return out
 }
+
+// errNotSent is a failure of a box that has not run the turn.
+type errNotSent struct{ err error }
+
+func (e errNotSent) Error() string { return e.err.Error() }
+func (e errNotSent) Unwrap() error { return e.err }
+
+// quiet ends with the client's request and carries nothing else of it. The
+// transport would pass the box's "100 Continue" on to a client that asked for none.
+type quiet struct{ context.Context }
+
+func (quiet) Value(any) any { return nil }
 
 // carrier sends a turn to its box, and once. Of a turn that got no answer it says
 // whether the box can have it: errNotSent if nothing of it had left, or if the box

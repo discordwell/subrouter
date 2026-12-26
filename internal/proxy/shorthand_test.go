@@ -166,10 +166,6 @@ func (s *singleFlight) waiting() int {
 	return waiters
 }
 
-func (d *remotePoolDelegations) load(path string, now time.Time) {
-	d.loadFor(path, now, "")
-}
-
 func (d *remotePoolDelegations) active(key string, now time.Time) bool {
 	_, ok := d.lookup(key, now)
 	return ok

@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -14,7 +13,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -267,8 +265,6 @@ func newPairBox(t *testing.T, name, provider string, claude map[string]string, c
 	server.MaxBodyBytes = 8 << 20
 	server.TokenUsage = NewTokenUsageRecorder("", nil)
 	server.CodexOverloadFailover = withoutCapacityRetry()
-	server.Hold = holdTestPolicy(2 * time.Second)
-	server.OutageSpill = NewOutageSpillPolicy(DefaultOutageSpillRate, DefaultOutageSpillBurst)
 	// Up for longer than a cache lasts: a session it has not seen is cold.
 	server.ActiveSessions.startedAt = time.Now().Add(-3 * time.Hour)
 	store := accesstoken.Store{Path: accesstoken.PathIn(box.dir)}
@@ -278,6 +274,7 @@ func newPairBox(t *testing.T, name, provider string, claude map[string]string, c
 	set.every = 0
 	set.next.Store(0)
 	server.PeerSet = set
+	waitsFor(2 * time.Second).on(&server)
 	box.server = server.normalized()
 
 	identity, err := LoadOrCreateBoxIdentity(box.dir)
@@ -969,120 +966,6 @@ func TestCostBoxProcess(t *testing.T) {
 	_, _ = io.Copy(io.Discard, os.Stdin) // until the parent is done
 }
 
-func startCostBox(t *testing.T, provider, name string) (info costBoxInfo) {
-	t.Helper()
-	command := exec.Command(os.Args[0], "-test.run=^TestCostBoxProcess$", "-test.v")
-	command.Env = append(os.Environ(), costBoxEnv+"="+provider+" "+name)
-	stdin, err := command.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, err := command.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := command.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { stdin.Close(); _ = command.Wait() })
-	lines := bufio.NewScanner(stdout)
-	for lines.Scan() {
-		if _, ready, ok := strings.Cut(lines.Text(), costReady); ok {
-			if err := json.Unmarshal([]byte(ready), &info); err != nil {
-				t.Fatal(err)
-			}
-			break
-		}
-	}
-	if info.Front == "" {
-		t.Fatalf("box %s did not start", name)
-	}
-	go func() { _, _ = io.Copy(io.Discard, stdout) }()
-	return info
-}
-
-// Turns of 2 MB, all waiting for their answers at once, that reach box A for an
-// account of box B: passed on, and then through a relay.
-func TestWhatATurnCostsEachBox(t *testing.T) {
-	provider := newFakeProvider(t)
-	infos := map[string]costBoxInfo{"a": startCostBox(t, provider.srv.URL, "a"), "b": startCostBox(t, provider.srv.URL, "b")}
-	boxes := map[string]*pairBox{}
-	for name, info := range infos {
-		boxes[name] = &pairBox{name: name, dir: info.Dir, pin: info.Pin, front: &httptest.Server{URL: info.Front}, back: &httptest.Server{URL: info.Back}}
-	}
-	for name, other := range map[string]string{"a": "b", "b": "a"} {
-		writeBoxes(t, boxes[name].dir, boxes[other].asBox(t, name))
-	}
-	ask := func(name, path string) (heap, link int64) {
-		response, err := http.Get(infos[name].Control + path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer response.Body.Close()
-		_, _ = fmt.Fscan(response.Body, &heap, &link)
-		return heap, link
-	}
-	for _, name := range []string{"a", "b", "a"} {
-		ask(name, "/measure")
-	}
-	p := &pair{provider: provider, a: boxes["a"], b: boxes["b"], token: boxes["a"].mint(t, "client", accesstoken.RoleMembership)}
-	_, address := p.newRelay(t)
-	time.Sleep(500 * time.Millisecond)
-
-	header := claudeCodeHeaders()
-	body := claudeBody(costBytes)
-	type cost struct{ link, a, b int64 }
-	run := func(label, at string) cost {
-		var arrived sync.WaitGroup
-		arrived.Add(costTurns)
-		release := make(chan struct{})
-		provider.setAnswer(func(_ providerRequest, w http.ResponseWriter) bool {
-			arrived.Done()
-			<-release
-			claudeStream(w)
-			return true
-		})
-		aIdle, _ := ask("a", "/cost")
-		bIdle, before := ask("b", "/cost")
-		var turns sync.WaitGroup
-		for i := range costTurns {
-			turns.Go(func() {
-				header := header.Clone()
-				header.Set("X-Claude-Code-Session-Id", label+strconv.Itoa(i))
-				if got := p.post(t, at, "/v1/messages", body, header); got.status != http.StatusOK {
-					t.Errorf("status %d %.200s", got.status, got.body)
-				}
-			})
-		}
-		all := make(chan struct{})
-		go func() { arrived.Wait(); close(all) }()
-		select {
-		case <-all:
-		case <-time.After(2 * time.Minute):
-			t.Fatal("not every turn reached the provider")
-		}
-		aBusy, _ := ask("a", "/cost")
-		bBusy, after := ask("b", "/cost")
-		close(release)
-		turns.Wait()
-		c := cost{(after - before) / costTurns, (aBusy - aIdle) / costTurns, (bBusy - bIdle) / costTurns}
-		t.Logf("%-10s per turn of %d kB: between the boxes %6.1f kB, held on the box asked %6.1f kB, on the account's box %6.1f kB",
-			label, len(body)/1000, float64(c.link)/1000, float64(c.a)/1000, float64(c.b)/1000)
-		return c
-	}
-	before := run("passed on", p.a.front.URL)
-	after := run("relay", address)
-	if before.link < costBytes || before.a < costBytes || before.b < costBytes {
-		t.Fatalf("passing a turn on cost %+v; it carries the body and holds it on both boxes", before)
-	}
-	if after.link > 20_000 || after.a > 100_000 {
-		t.Errorf("through a relay a turn put %d bytes between the boxes and held %d on the one that did not serve it", after.link, after.a)
-	}
-	if after.b > before.b+before.b/4 {
-		t.Errorf("the account's box holds %d bytes a turn, %d before", after.b, before.b)
-	}
-}
-
 // --- a box that reloads: the supervisor's two workers (PATCHES §151.3) ---
 
 // doorListener is the supervisor's door as a worker sees it: each connection
@@ -1144,7 +1027,6 @@ func (l *workerListener) Close() error {
 type worker struct {
 	server Server
 	store  *session.Store
-	retire context.CancelFunc
 }
 
 // supervisedBox is a pairBox whose worker can be replaced while it serves.
@@ -1171,9 +1053,7 @@ func supervise(t *testing.T, b *pairBox) *supervisedBox {
 // memory and shares the files.
 func (s *supervisedBox) start(t *testing.T) *worker {
 	t.Helper()
-	generation, retire := context.WithCancel(context.Background())
-	t.Cleanup(retire)
-	w := &worker{retire: retire}
+	w := &worker{}
 	store, err := session.NewStore(filepath.Join(s.dir, "sessions.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -1188,8 +1068,7 @@ func (s *supervisedBox) start(t *testing.T) *worker {
 	next.SchedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
 	ref := s.server.AccountRef
 	next.AccountRef = &AccountRef{store: ref.store, claudeStore: ref.claudeStore, client: ref.client}
-	next.PeerSet = NewPeerSet(PeerSetConfig{StateDir: s.dir, Logger: next.Logger,
-		HoldsPath: filepath.Join(s.dir, "peer-holds.json"), Generation: generation})
+	next.PeerSet = NewPeerSet(PeerSetConfig{StateDir: s.dir, Logger: next.Logger})
 	if peers := next.PeerSet.Peers(); len(peers) > 0 {
 		peers[0].wsDialer.Proxy = nil
 	}
@@ -1221,7 +1100,6 @@ func (s *supervisedBox) activate(t *testing.T, w *worker) {
 		return
 	}
 	// serveUntilSignal, on the supervisor's word.
-	previous.retire()
 	previous.server.Lifecycle.Retire()
 	if err := previous.store.SaveAtOnce(); err != nil {
 		t.Fatal(err)
@@ -1394,19 +1272,16 @@ func TestNoTurnFailsWhileABoxReloads(t *testing.T) {
 // its cache.
 func TestAStartedBoxClaimsNoSessionThatWentOnElsewhere(t *testing.T) {
 	p, a, _ := newSupervisedPair(t, map[string]string{"ann": usageRolling(0, 60*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
-	if got := p.claude(t, p.address, "s1", nil); got.status != http.StatusOK || p.provider.last(t).Token != "tok-bee" {
-		t.Fatalf("turn 1: status %d on %s", got.status, p.provider.last(t).Token)
-	}
-	// An older record on A, with no hold beside it, as when the hold has lapsed.
 	if _, err := a.worker.store.Put("claude", "s1", "ann", ""); err != nil {
 		t.Fatal(err)
 	}
-	a.reload(t, nil)
-	a.peer().delegations.clear("claude:s1")
 	time.Sleep(20 * time.Millisecond)
-	if got := p.claude(t, p.address, "s1", nil); got.status != http.StatusOK {
-		t.Fatalf("turn 2: status %d", got.status)
+	// A was silent, so a front brought it to B.
+	left := http.Header{relay.ReachesHeader: {""}, relay.LeftHeader: {relay.LeftSilent}}
+	if got := p.claude(t, p.b.front.URL, "s1", left); got.status != http.StatusOK || p.provider.last(t).Token != "tok-bee" {
+		t.Fatalf("the turn at B: status %d %v\n%s", got.status, got.header, p.logged())
 	}
+	a.reload(t, nil)
 	if got := p.claude(t, p.a.front.URL, "s1", http.Header{relay.ReachesHeader: {p.a.pin + "," + p.b.pin}}); got.status != http.StatusMisdirectedRequest || got.header.Get(relay.GoToHeader) != p.b.pin {
 		t.Fatalf("A, asked by a relay that lost its memory: status %d to %q; want it sent to B\n%s", got.status, got.header.Get(relay.GoToHeader), p.logged())
 	}

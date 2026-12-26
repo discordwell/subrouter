@@ -19,7 +19,7 @@ import (
 // pool's own work never lands there:
 //   - selection's scheduler carries the list (Server.scheduler), so the
 //     account is not routable for a new session, its verdict is pin_only for
-//     every peer, and it takes no refugee;
+//     every peer;
 //   - every path that places or moves work refuses it: a new placement and a
 //     session leaving its account (selectionRefusesAccount), a session already
 //     on it without a pin, a preference, an idle re-rank, a failover

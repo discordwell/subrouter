@@ -35,15 +35,15 @@ func TestAClosedQueueRefusesNewSessionsAndEvictsNothing(t *testing.T) {
 	now := time.Now()
 	scheduler := onBudget(queueFixture("a", 0.8, now)).WithClosedAccounts(closedSet("a"))
 	verdict := scheduler.NewSessionVerdict(account.ProviderClaude, "a", now)
-	if verdict.Eligible || verdict.Reason != VerdictQueueClosed || verdict.Evicted || verdict.RefugeeCap != refugeeCapOf(0) {
-		t.Fatalf("closed verdict %+v, want not eligible, reason %q, not evicted, refugee cap 0", verdict, VerdictQueueClosed)
+	if verdict.Eligible || verdict.Reason != VerdictQueueClosed || verdict.Evicted {
+		t.Fatalf("closed verdict %+v, want not eligible, reason %q, not evicted", verdict, VerdictQueueClosed)
 	}
 	if scheduler.Evicted(account.ProviderClaude, "a") || scheduler.InHoldout(account.ProviderClaude, "a") ||
 		!scheduler.UsableForStickySession(account.ProviderClaude, "a") {
 		t.Fatal("a closed queue reached a continuing-session predicate")
 	}
-	if open := onBudget(queueFixture("a", 0.8, now)).NewSessionVerdict(account.ProviderClaude, "a", now); !open.Eligible || open.RefugeeCap != refugeeCapOf(16) {
-		t.Fatalf("calibration: the open account's verdict %+v, want eligible with a cap of 16", open)
+	if open := onBudget(queueFixture("a", 0.8, now)).NewSessionVerdict(account.ProviderClaude, "a", now); !open.Eligible {
+		t.Fatalf("calibration: the open account's verdict %+v, want eligible", open)
 	}
 }
 
@@ -55,8 +55,8 @@ func TestAClosedQueueClosesEveryPoolOfTheAccount(t *testing.T) {
 	if !scheduler.HasModelPool("claude-fable") {
 		t.Fatal("calibration: no Fable pool")
 	}
-	if got := scheduler.ForModel("claude-fable").NewSessionVerdict(account.ProviderClaude, "d1", now); got.Reason != VerdictQueueClosed || got.RefugeeCap != refugeeCapOf(0) {
-		t.Fatalf("Fable pool verdict %+v, want %q with a cap of 0", got, VerdictQueueClosed)
+	if got := scheduler.ForModel("claude-fable").NewSessionVerdict(account.ProviderClaude, "d1", now); got.Reason != VerdictQueueClosed {
+		t.Fatalf("Fable pool verdict %+v, want %q", got, VerdictQueueClosed)
 	}
 }
 

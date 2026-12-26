@@ -134,7 +134,7 @@ func TestPeersSeeAPinOnlyAccountIneligible(t *testing.T) {
 	listPinOnly(box.server, pinOnlyID)
 	usage, board := usageRows(t, box.server), poolRowsOf(t, box.server)
 	listed, spare := newSessionVerdictOf(t, usage[pinOnlyID]), newSessionVerdictOf(t, usage["spare"])
-	if listed.Eligible || listed.Reason != selectacct.VerdictPinOnly || listed.RefugeeCap != (selectacct.RefugeeCap{Published: true}) || !spare.Eligible {
+	if listed.Eligible || listed.Reason != selectacct.VerdictPinOnly || !spare.Eligible {
 		t.Errorf("a peer reads %+v for the listed account and %+v for the other", listed, spare)
 	}
 	if !board[pinOnlyID].PinOnly || board["spare"].PinOnly {

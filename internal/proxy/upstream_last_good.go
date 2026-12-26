@@ -28,7 +28,7 @@ import (
 //
 // Only a failed LOOKUP falls back. A lookup that answers is always used, even
 // with an address that then refuses: that is the network down, not DNS, and
-// the hold and the outage spill (§59, outage_spill.go) take it. Only an
+// the front waits it out. Only an
 // address that is publicly routable is remembered, so a captive portal's or a
 // fake-IP proxy's private answer is never dialed later in place of a real one.
 

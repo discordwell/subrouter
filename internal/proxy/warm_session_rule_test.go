@@ -2,12 +2,9 @@ package proxy
 
 import (
 	"context"
-	"errors"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -27,42 +24,6 @@ import (
 
 // --- a transient token refresh serves one turn elsewhere and moves nothing ---
 
-func transientRefreshServer(t *testing.T, peer *RemotePool) (Server, *session.Store) {
-	t.Helper()
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Put("claude", "s1", "a", ""); err != nil {
-		t.Fatal(err)
-	}
-	roll := time.Now().Add(100 * time.Hour)
-	unreachable := &url.Error{Op: "Post", URL: "https://platform.claude.com/v1/oauth/token",
-		Err: &net.OpError{Op: "dial", Net: "tcp4", Err: errors.New("lookup platform.claude.com: no such host")}}
-	server := Server{
-		ClaudeUpstream: mustURL(t, "http://127.0.0.1:1"), // never reached: the refresh fails first
-		Accounts: []accounts.Account{
-			{ID: "a", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-a"},
-			{ID: "b", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-b"},
-		},
-		Sessions:       store,
-		ActiveSessions: NewActiveSessions(),
-		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-			{AccountID: "a", Provider: accounts.ProviderClaude, Fresh: true, Headroom: 0.6, ShortHeadroom: 0.9, WeeklyHeadroom: 0.6, WeeklyRemaining: 0.6, WeeklyResetAt: roll},
-			{AccountID: "b", Provider: accounts.ProviderClaude, Fresh: true, Headroom: 0.6, ShortHeadroom: 0.9, WeeklyHeadroom: 0.6, WeeklyRemaining: 0.6, WeeklyResetAt: roll},
-		})),
-		RefreshAccountFn: func(_ context.Context, account accounts.Account) (accounts.Account, error) {
-			if account.ID == "a" {
-				return account, unreachable
-			}
-			return account, nil
-		},
-		RemotePool:   peer,
-		MaxBodyBytes: 1 << 20,
-	}
-	return server, store
-}
-
 func postClaudeTurn(t *testing.T, handler http.Handler, sessionID string) *http.Response {
 	t.Helper()
 	subrouter := httptest.NewServer(handler)
@@ -80,41 +41,6 @@ func postClaudeTurn(t *testing.T, handler http.Handler, sessionID string) *http.
 	}
 	t.Cleanup(func() { response.Body.Close() })
 	return response
-}
-
-func TestTransientRefreshServesOneTurnOnThePeerWithoutMovingTheSession(t *testing.T) {
-	peerHits := 0
-	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if answeredHealth(w, r) {
-			return
-		}
-		if r.URL.Path == remotePoolUsagePath {
-			// Not a turn: since PATCHES §31 the one-turn serve ranks the
-			// peer's accounts first, which reads its usage body. This peer
-			// publishes none, so it is served untargeted, as before.
-			return
-		}
-		peerHits++
-		w.Header().Set(subrouterAccountHeader, "peer-acct")
-		_, _ = io.WriteString(w, `{"id":"msg"}`)
-	}))
-	defer peer.Close()
-	pool := NewRemotePool(peer.URL, "", "")
-	server, store := transientRefreshServer(t, pool)
-
-	response := postClaudeTurn(t, server.Handler(), "s1")
-	if response.StatusCode != http.StatusOK || peerHits != 1 {
-		t.Fatalf("status %d, peer hits %d: the turn should have been served once by the peer", response.StatusCode, peerHits)
-	}
-	if pool.delegations.active(session.ScopedSessionKey("claude", "s1"), time.Now()) {
-		t.Fatal("a refresh blip gave the peer a hold on the session")
-	}
-	if got, _ := store.Get("claude", "s1"); got.AccountID != "a" {
-		t.Fatalf("session rebound to %q", got.AccountID)
-	}
-	if server.scheduler().Exhausted(accounts.ProviderClaude, "a") {
-		t.Fatal("a refresh blip marked the account exhausted")
-	}
 }
 
 func TestPeerTransientFailureKeepsTheHold(t *testing.T) {
@@ -156,59 +82,7 @@ func TestPeerDeclineStillEndsTheHold(t *testing.T) {
 
 // --- a down peer is found down for every session held on it ---
 
-// The peer is down while this machine's own upstream answers between the
-// strikes: an outage attributable to the peer (PATCHES §54). The same opening
-// with nothing local answering keeps every hold
-// (TestBreakerOpeningWhileOfflineKeepsEveryHoldOnDisk).
-func TestBreakerOpeningFindsThePeerDownForEverySessionHeldOnIt(t *testing.T) {
-	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	deadURL := dead.URL
-	dead.Close()
-	server, first := heldSessionServer(t, deadURL)
-	second := session.ScopedSessionKey("claude", "s2")
-	server.RemotePool.delegations.set(second, time.Now(), remotePoolDelegationTTLFor("claude"), "peer-acct", "box")
-
-	for i := 0; i < remotePoolFailuresToOpen; i++ {
-		if i > 0 {
-			localUpstreamAnswered(server.RemotePool)
-		}
-		req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{}`))
-		server.remotePoolForward(req, "claude", "s1", "/v1/messages", "", session.NewBody([]byte(`{}`)), true)
-	}
-	if server.RemotePool.breaker.allow(time.Now()) {
-		t.Fatal("calibration: the breaker did not open")
-	}
-	if !server.RemotePool.breaker.foundDown() || !server.RemotePool.delegations.active(first, time.Now()) || !server.RemotePool.delegations.active(second, time.Now()) {
-		t.Fatal("want the peer found down with every hold kept until its chat is placed (PATCHES §67)")
-	}
-}
-
 // --- peer holds survive a restart, as local assignments already do ---
-
-func TestPeerHoldsSurviveARestart(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "peer-holds.json")
-	now := time.Now()
-	before := NewRemotePool("http://box.example:31416", "", "")
-	live := session.ScopedSessionKey("claude", "live")
-	lapsed := session.ScopedSessionKey("claude", "lapsed")
-	before.delegations.set(live, now, warmSessionIdleTTL, "peer-acct", "box")
-	before.delegations.set(lapsed, now.Add(-2*warmSessionIdleTTL), warmSessionIdleTTL, "peer-acct", "box")
-	before.delegations.flush(path, now)
-
-	after := NewRemotePool("http://box.example:31416", "", "")
-	after.delegations.load(path, now)
-	got, ok := after.delegations.lookup(live, now)
-	if !ok || got.Account != "peer-acct" {
-		t.Fatalf("a live hold did not survive the restart: %+v ok=%v", got, ok)
-	}
-	if after.delegations.active(lapsed, now) {
-		t.Fatal("an expired hold was revived by the restart")
-	}
-	var none *RemotePool
-	if none.PersistHolds(t.Context(), nil, path) != nil {
-		t.Fatal("PersistHolds on a machine with no peer must stay nil")
-	}
-}
 
 // --- a failover response is attributed to the account that answered it ---
 

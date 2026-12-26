@@ -300,41 +300,13 @@ Left open (§47.7): pooled launches (`sr claude`, `sr codex`) are refused in suc
 
 Fixed by [PATCHES.md §50](PATCHES.md). It affects every build before it with a peer pool, on a Fable turn no local account can serve on Fable or Opus. That is every Fable session on a machine with no local Claude account (a cloud test box), on its first turn and after each hold ends, and any machine whose local Fable is spent with no local Opus account able to take the turn. The peer serves that turn on Opus although its target account has Fable left, and the next turns, forwarded under the hold, run on Fable. The model changes one turn in and the second turn reads the prefix uncached. The forwarding daemon logs `claude opus substitution unavailable; surfacing the fable error`, then `serving from remote pool` for the same session.
 
-## Residual gaps §54 leaves open
-
-- **A blip on the peer's path alone still ends every hold, by design.** §54 keeps holds only when this machine cannot tell the outage from its own offline. When local turns answer, two failed forwards to the box (box down, or its path timing out or refused, never this machine's own no-route error) set `peer_down=true` and every hold ends. That was 6 of the laptop's 14 openings in the eight days to 2026-10-09. Whether it should keep holds is an open owner question (PATCHES §54). Since PATCHES §67 such a blip keeps them until the box has answered nothing for the grace, 15 minutes by default.
-- **Bystanders of a real `peer_down` rode their local placeholders.** A box-held session that did not trip the opening lost its hold with no line, and its next turn stayed on its local placeholder pin under the warm rule. A fix was deferred. Closed by PATCHES §67 (67.5): each such session's next turn re-ranks as forced, and each ended hold logs its own line.
-- **The observer's blind spots.** Only `Server.transport()` and the local Codex websocket dial count as evidence, not usage sweeps, token refreshes, the Fable chain and Bedrock, the Azure Codex fallback or the Codex regional egress. A machine whose only local traffic goes those ways reads a dead box as itself offline: its first opening keeps holds (`why=no_answer`) and counts as a local failure. Holds then live until this machine comes back (a local answer with no local failure after it) and two peer requests sent since then fail, or the 70-minute bound lapses. The second request need only follow the first's seen failure, not a cooldown, because a held turn is admitted by the breaker before the X6 wait for a usage body (up to 250 ms) and dated after it. Each cooldown until then, held turns pay the dial or header bound again. A drop nothing observed, after a local answer in the outage, reads as the box down, as does the first cold link after a reboot or wake whose one failed held turn timed out offline with its fallback unobserved, in a daemon with no local failure since start.
-
-## Before §58: a network blip fails every turn in flight at once
-
-A pre-§58 daemon answers a turn whose upstream it cannot reach with an immediate 5xx: `502 upstream request failed` for a DNS failure or a refused or timed-out dial, `502 refresh selected account: account token refresh did not complete: …` when the token refresh hit the same network, or the upstream's own 500/502/503/504. Claude Code retries a few times within a minute and then gives up the turn, and a workflow agent that gives up is gone. On 2026-10-20 the laptop logged 2,410 such `/v1/messages` failures in four hours across two outages (DNS `no such host`, then `connection refused` to the gateway). Check the daemon's build before blaming the network alone: a §58 daemon logs `proxy hold is on` at start and `proxy hold started` while absorbing an outage.
-
-## Residual gaps §58 leaves open
-
-- **A sleeping laptop.** Nothing runs during sleep, so a hold cannot carry a turn across a closed lid, though it helps at wake while the network rejoins. A turn streaming at sleep already has bytes out and is not retried. The deadline should count awake time only (Go's monotonic clock on macOS is `mach_absolute_time`), read from source, not measured.
-- **Not held:** Codex websocket turns, chunked request bodies, bodies over 128 MiB, requests a peer forwarded (the forwarding daemon holds those), and anything on the box's public :31416 listener. A direct :31416 client (a cloud test box's static-token traffic) still gets every transient failure at once.
-- **A local transport failure was not sent to the peer.** A held turn retries its own placement, though in a DNS-only outage the box's IP-literal listener may still answer. Routing there was an owner decision outside §58. Closed by §59 (the outage spill) on a daemon that has it.
-- **Fallback stages' 5xx are not held:** Bedrock, the Fable API key, the Opus substitute, and the peer stage inside the usage failover.
-- **More log lines in an outage.** Every held attempt writes its own `proxy request failed` (and for a POST `replayable upstream request exhausted`), up to about 25 attempts per 8-minute hold. The §39 log cap bounds the file.
-- **Peer breaker strikes per attempt.** A held turn that tries the peer counts a strike each time, as client retries did. §54 decides whether an opening ends holds.
-- **The box needs its own deploy.** The laptop holds every turn of its own sessions without it. Once the box runs §58 it holds only turns reaching its tailnet listener directly.
-
-## Before §59: a broken resolver holds every turn until DNS comes back
-
-A pre-§59 daemon (with §58) holds a turn whose lookup fails and retries the same host for up to 8 minutes per client retry, even while the network carries traffic and the peer, dialed by IP, answers. On 10/20 that was 3,148 `lookup api.anthropic.com: no such host` failures between 16:00 and 01:00 CDT while the peer served 313 to 4,771 turns an hour. A §59 daemon logs `sticky dns is on` and `outage spill is on` at start.
-
 ## Residual gaps §59 leaves open
 
-- **A lookup that answers wrongly is believed.** Only a failed lookup falls back to the remembered address. A private or hijacked answer (10/20 handed out 172.16.0.1 at times) is dialed, and when that dial fails, the spill and the hold take the turn.
+- **A lookup that answers wrongly is believed.** Only a failed lookup falls back to the remembered address. A private or hijacked answer (10/20 handed out 172.16.0.1 at times) is dialed, and when that dial fails, the turn waits at the front.
 - **A resolver that hangs** costs each new connection the dialer's 30 s before the remembered address is tried. A Codex websocket dial carries its 30 s handshake deadline in its context, so a lookup that hangs that long leaves no time for the fallback.
-- **A blackholed upstream costs 30 s per spilled turn.** The spill keeps no "local is down" state, so each turn dials local first and waits out the dial timeout. A refused dial or failed lookup costs milliseconds.
-- **The memory is not on disk.** A daemon restarted during an outage (a deploy, a crash) remembers nothing until a lookup works, and only holds and spills.
+- **The memory is not on disk.** A daemon restarted during an outage (a deploy, a crash) remembers nothing until a lookup works.
 - **A remembered address that moved** within the maximum age (a week) fails TLS, and a certificate error is answered at once, not held.
-- **The cap is per daemon and is not the box's only load.** Turns placed on the peer by ranking or a hold take no token, and the token refresh's one-turn serve (§20, §31) predates the spill and is not capped.
-- **Side requests take tokens too.** A `count_tokens` or other side request whose local dial fails spills and takes a token, so the cap counts what the box sees. In an outage that outruns the cap, a model turn may be held while a side request went.
-- **A spilled turn may land on a different peer account each turn** (ranking picks each time and no hold pins it), so its prompt cache can be cold on the peer, as any first peer turn is.
-- **Codex websocket turns** get sticky DNS but are neither spilled nor held (§58).
+- **Codex websocket turns** get sticky DNS and never wait.
 - **Tool calls** (`ssh`, `gh`) use the system resolver and still fail during a DNS outage.
 
 ## Residual gaps §96 leaves open
@@ -401,7 +373,6 @@ Fixed by [PATCHES.md §117](PATCHES.md). It affects every build before it, on a 
 - **A warm session's turn is not part of a choice.** One that starts while a new session is being placed can leave the choice reading its account one session low, as before §117.
 - **A Codex socket served here after its ranking chose a peer counts on no local account.** Only the transport that replays a POST moves a placement to the account it sends to, so the socket, or a request too large to replay, keeps its placement on the peer's account until it ends.
 - **A session started on a preferred account on a daemon with no peers holds no placement.** `X-Subrouter-Preferred-Account-ID` places it without a ranking, so it counts once its request is under way.
-- **A refugee placed on a box (§67) is not counted by the laptop** until the box's next body. The refugee cap bounds it.
 - **The pool board's "would a new request go to a peer" row ranks the peers on their bodies alone**, without this daemon's placements since.
 - **One daemon's placements are chosen one at a time.** Each choice reads the session store under one lock, so a large burst waits in line for a few milliseconds a choice.
 

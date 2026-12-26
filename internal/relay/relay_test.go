@@ -2,30 +2,20 @@ package relay
 
 import (
 	"bytes"
-	"context"
 	"crypto/tls"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"runtime"
 	"strings"
-	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 )
 
-// oneBox is a relay to one box, which answers with serve, and the relay's
+// someBoxes is a front to boxes that answer with serve over a real network, and its
 // address.
-func oneBox(t *testing.T, serve http.HandlerFunc) (*Relay, string) {
-	t.Helper()
-	return someBoxes(t, serve)
-}
-
-func someBoxes(t *testing.T, serve ...http.HandlerFunc) (*Relay, string) {
+func someBoxes(t *testing.T, serve ...http.HandlerFunc) (*Front, string) {
 	t.Helper()
 	var boxes []*Box
 	for i, serve := range serve {
@@ -37,16 +27,14 @@ func someBoxes(t *testing.T, serve ...http.HandlerFunc) (*Relay, string) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		box.Know("token")
 		boxes = append(boxes, box)
 	}
-	r, err := New(boxes, "token", slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.Patience = time.Second
-	front := httptest.NewServer(r)
-	t.Cleanup(front.Close)
-	return r, front.URL
+	f := NewFront(t.Context(), func() []*Box { return boxes }, slog.New(slog.DiscardHandler))
+	go f.Run()
+	address := httptest.NewServer(f)
+	t.Cleanup(address.Close)
+	return f, address.URL
 }
 
 func sendTurn(t *testing.T, address string, body []byte) (status int, answer string) {
@@ -68,72 +56,8 @@ func sendTurn(t *testing.T, address string, body []byte) (status int, answer str
 	return response.StatusCode, string(read)
 }
 
-// lostConn is a connection whose other end falls silent: the kernel gives it up
-// with a timeout.
-type lostConn struct {
-	net.Conn
-	lost *atomic.Bool
-}
-
-func (c lostConn) Read(p []byte) (int, error) {
-	for {
-		_ = c.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
-		n, err := c.Conn.Read(p)
-		if err == nil || !os.IsTimeout(err) {
-			return n, err
-		}
-		if c.lost.Load() {
-			return 0, &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}
-		}
-	}
-}
-
-// A connection that the box closed under a turn is replaced and the turn sent
-// again: the box had not taken it. One that fell silent is another matter. The
-// box may be running the turn, so only the client sends it again.
-func TestATurnIsSentAgainOnlyWhenItsConnectionWasClosed(t *testing.T) {
-	for _, silent := range []bool{false, true} {
-		var turns atomic.Int32
-		var lost atomic.Bool
-		r, address := oneBox(t, func(w http.ResponseWriter, in *http.Request) {
-			_, _ = io.Copy(io.Discard, in.Body)
-			switch turn := turns.Add(1); {
-			case turn == 2 && silent:
-				lost.Store(true)
-				<-in.Context().Done()
-				return
-			case turn == 2:
-				conn, _, _ := http.NewResponseController(w).Hijack()
-				_ = conn.Close()
-				return
-			}
-			_, _ = io.WriteString(w, "answered")
-		})
-		transport := r.boxes[0].transport
-		dial := transport.DialTLSContext
-		transport.DialTLSContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-			conn, err := dial(ctx, network, address)
-			if err != nil {
-				return nil, err
-			}
-			return lostConn{conn, &lost}, nil
-		}
-		if status, answer := sendTurn(t, address, []byte(`{}`)); status != http.StatusOK || answer != "answered" {
-			t.Fatalf("the first turn: %d %q", status, answer)
-		}
-		status, answer := sendTurn(t, address, []byte(`{}`))
-		wantStatus, wantTurns := http.StatusOK, int32(3)
-		if silent {
-			wantStatus, wantTurns = http.StatusBadGateway, 2
-		}
-		if status != wantStatus || turns.Load() != wantTurns {
-			t.Errorf("silent %v: %d %q after %d turns at the box, want %d after %d", silent, status, answer, turns.Load(), wantStatus, wantTurns)
-		}
-	}
-}
-
-// A box that takes nothing more of a turn is given up after silentAfter, where
-// the turn waited for as long as its client did.
+// A box that takes nothing more of a turn, and answers what else it is asked, is given
+// up after silentAfter, where the turn waited for as long as its client did.
 func TestASilentBoxIsGivenUp(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("needs TCP_USER_TIMEOUT")
@@ -142,7 +66,10 @@ func TestASilentBoxIsGivenUp(t *testing.T) {
 	silentAfter = time.Second
 	stop := make(chan struct{})
 	defer close(stop)
-	_, address := oneBox(t, func(_ http.ResponseWriter, in *http.Request) {
+	_, address := someBoxes(t, func(_ http.ResponseWriter, in *http.Request) {
+		if in.Method != http.MethodPost {
+			return
+		}
 		_, _ = in.Body.Read(make([]byte, 1))
 		<-stop
 	})

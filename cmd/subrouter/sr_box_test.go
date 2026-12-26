@@ -127,7 +127,7 @@ func boxesHere(t *testing.T, boxes ...config.Box) {
 func TestSrBoxKeepsOneRecordForABox(t *testing.T) {
 	m := configMachine(t, `{"turns":12,"boxes":[{"name":"one","address":"https://203.0.113.5:31416","pin":"`+testPin+`","near":"100.64.0.7","token":"srk_old","admin_token":"srk_admin","shares_clients":true}]}`)
 	daemonSays(t, proxy.SettingsReport{}, true, nil)
-	peers := proxy.NewPeerSet(proxy.PeerSetConfig{StateDir: m.stateDir, Generation: t.Context(), Logger: slog.Default()})
+	peers := proxy.NewPeerSet(proxy.PeerSetConfig{StateDir: m.stateDir, Logger: slog.Default()})
 	read := func() config.Settings {
 		t.Helper()
 		settings, problems, err := config.Read(m.stateDir)

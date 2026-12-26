@@ -302,23 +302,6 @@ func TestAForwardNamesTheClientItIsFor(t *testing.T) {
 	}
 }
 
-// peerDownStrike is one failed peer request, sent at started and seen to fail
-// at failedAt, while this machine's own upstream has answered all along: an
-// outage the breaker attributes to the peer, as it did every outage before
-// PATCHES §54. It reports whether the breaker opened, and an opening must say
-// the peer is down.
-func peerDownStrike(t *testing.T, breaker *remotePoolBreaker, started, failedAt time.Time) bool {
-	t.Helper()
-	var answering localEgress
-	answering.noteAnswerOnANewConnection(started.Add(-time.Hour))
-	answering.noteAnswerOnANewConnection(failedAt)
-	opened, peerDown, _ := breaker.failure(started, failedAt, errPeerTimeout, &answering, 0)
-	if opened != peerDown {
-		t.Fatalf("opened=%v peerDown=%v with this machine's upstream answering throughout; an opening is the peer's", opened, peerDown)
-	}
-	return opened
-}
-
 // errPeerTimeout is a peer dial that timed out: not this machine's no-route.
 var errPeerTimeout = &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}
 
@@ -332,13 +315,13 @@ func TestRemotePoolBreakerOpensOnSecondFailureOnly(t *testing.T) {
 		t.Fatal("a fresh breaker must allow")
 	}
 	// Sequential: each request is sent after the previous one failed.
-	if opened := peerDownStrike(t, &breaker, now, now); opened {
+	if opened := breaker.failure(now, now); opened {
 		t.Fatal("one failure must not open the breaker")
 	}
 	if !breaker.allow(now) {
 		t.Fatal("breaker must stay closed after a single failure")
 	}
-	if opened := peerDownStrike(t, &breaker, now, now); !opened {
+	if opened := breaker.failure(now, now); !opened {
 		t.Fatal("second consecutive failure must open the breaker")
 	}
 	if breaker.allow(now) {
@@ -351,9 +334,9 @@ func TestRemotePoolBreakerOpensOnSecondFailureOnly(t *testing.T) {
 	// A success between failures resets the count, so intermittent blips never
 	// accumulate into an open breaker.
 	var intermittent remotePoolBreaker
-	peerDownStrike(t, &intermittent, now, now)
+	intermittent.failure(now, now)
 	intermittent.success(now)
-	if opened := peerDownStrike(t, &intermittent, now, now); opened {
+	if opened := intermittent.failure(now, now); opened {
 		t.Fatal("a success must reset the consecutive-failure count")
 	}
 }
@@ -368,12 +351,12 @@ func TestRemotePoolBreakerCountsOneFailurePerBlip(t *testing.T) {
 	t0 := time.Now()
 	failedAt := t0.Add(remotePoolResponseHeaderTimeout)
 
-	if opened := peerDownStrike(t, &breaker, t0, failedAt); opened {
+	if opened := breaker.failure(t0, failedAt); opened {
 		t.Fatal("one failure must not open the breaker")
 	}
 	// Sent before failedAt, so in flight during that blip.
 	for _, started := range []time.Time{t0, t0.Add(time.Millisecond), failedAt.Add(-time.Millisecond)} {
-		if opened := peerDownStrike(t, &breaker, started, failedAt.Add(time.Millisecond)); opened {
+		if opened := breaker.failure(started, failedAt.Add(time.Millisecond)); opened {
 			t.Fatalf("a request sent %v before the counted failure opened the breaker", failedAt.Sub(started))
 		}
 	}
@@ -385,7 +368,7 @@ func TestRemotePoolBreakerCountsOneFailurePerBlip(t *testing.T) {
 	// header timeout after it left.
 	secondStarted := failedAt.Add(time.Second)
 	secondAt := secondStarted.Add(remotePoolResponseHeaderTimeout)
-	if opened := peerDownStrike(t, &breaker, secondStarted, secondAt); !opened {
+	if opened := breaker.failure(secondStarted, secondAt); !opened {
 		t.Fatal("a failure sent after the last counted failure must be the second strike")
 	}
 	if breaker.allow(secondAt.Add(remotePoolCooldown - time.Second)) {
@@ -397,12 +380,12 @@ func TestRemotePoolBreakerCountsOneFailurePerBlip(t *testing.T) {
 
 	// A request that was in flight when the breaker opened fails as part of
 	// that same outage; it must not start the count for the next one.
-	if opened := peerDownStrike(t, &breaker, secondStarted.Add(time.Second), secondAt.Add(time.Second)); opened {
+	if opened := breaker.failure(secondStarted.Add(time.Second), secondAt.Add(time.Second)); opened {
 		t.Fatal("a stale failure reopened the breaker")
 	}
 	afterCooldown := secondAt.Add(remotePoolCooldown + time.Second)
-	if opened := peerDownStrike(t, &breaker, afterCooldown, afterCooldown); opened {
-		t.Fatal("a stale failure counted toward the next opening")
+	if opened := breaker.failure(afterCooldown, afterCooldown); !opened {
+		t.Fatal("after the cooldown one failure must be enough")
 	}
 
 	// A success resets the count but not the blip's time: a request that was
@@ -413,21 +396,21 @@ func TestRemotePoolBreakerCountsOneFailurePerBlip(t *testing.T) {
 	var afterSuccess remotePoolBreaker
 	b0 := time.Now()
 	blipAt := b0.Add(time.Second)
-	if opened := peerDownStrike(t, &afterSuccess, b0, blipAt); opened {
+	if opened := afterSuccess.failure(b0, blipAt); opened {
 		t.Fatal("one failure must not open the breaker")
 	}
 	afterSuccess.success(blipAt)
 	// Sent before blipAt (in flight during that blip), seen to fail after the success.
-	if opened := peerDownStrike(t, &afterSuccess, b0.Add(500*time.Millisecond), blipAt.Add(time.Second)); opened {
+	if opened := afterSuccess.failure(b0.Add(500*time.Millisecond), blipAt.Add(time.Second)); opened {
 		t.Fatal("a stale failure after a success opened the breaker")
 	}
 	nextStarted := blipAt.Add(2 * time.Second)
-	if opened := peerDownStrike(t, &afterSuccess, nextStarted, nextStarted.Add(time.Second)); opened {
+	if opened := afterSuccess.failure(nextStarted, nextStarted.Add(time.Second)); opened {
 		t.Fatal("a stale failure after a success counted: blip, success, blip opened the breaker")
 	}
 	// The new failure did count: one more new failure is the second strike.
 	thirdStarted := nextStarted.Add(2 * time.Second)
-	if opened := peerDownStrike(t, &afterSuccess, thirdStarted, thirdStarted.Add(time.Second)); !opened {
+	if opened := afterSuccess.failure(thirdStarted, thirdStarted.Add(time.Second)); !opened {
 		t.Fatal("two new failures after a success must open the breaker")
 	}
 }

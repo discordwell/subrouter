@@ -8,8 +8,7 @@ import "github.com/discordwell/subrouter/account"
 //
 // A pin-only account is this daemon's own, and it is never a place for the
 // pool's work: it is not routable for a new session, ranks with the evicted
-// and closed accounts when nothing else is left (selectionTier), takes no
-// refugee, and its published verdict says pin_only, so a peer places nothing
+// and closed accounts when nothing else is left (selectionTier), and its published verdict says pin_only, so a peer places nothing
 // on it either. A reset choice cannot load it: routableForNewSession refuses
 // it before loadEligible is read. A pin by name never asks the
 // scheduler; the proxy serves it. A peer's score never carries the mark: its

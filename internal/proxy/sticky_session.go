@@ -81,9 +81,7 @@ func (s Server) logStickyReuse(agentType, sessionID string, account accounts.Acc
 // migration is always a total cache miss rather than a partial one. It is the
 // hour itself, with no margin: this idle clock starts when a turn ends and the
 // cache's clock at that turn's cache read, so a session idle an hour here has a
-// cache at least an hour old (PATCHES §67). A stranded chat gives up after the
-// same length (DefaultStrandedGiveUp), counted from its last answered turn:
-// its held attempts restart this clock.
+// cache at least an hour old (PATCHES §67).
 const warmSessionIdleTTL = session.WarmSessionWindow
 
 // sessionIdle reports how long a session (either provider) has gone without a

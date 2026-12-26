@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,7 +24,6 @@ import (
 
 	"github.com/discordwell/subrouter/account"
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
@@ -53,11 +51,6 @@ const (
 	// one-strike breaker flaps on exactly that.
 	remotePoolFailuresToOpen = 2
 	remotePoolCooldown       = 30 * time.Second
-
-	// A counted strike more than this after the previous one starts the
-	// peer's silence again (PATCHES §67): in between nothing was sent to the
-	// peer, or this machine slept, and nobody observed it being silent.
-	remotePoolQuietGapMax = 5 * time.Minute
 
 	// This sits on the request path, so a dead remote must cost a bounded
 	// wait, not a default dial timeout.
@@ -173,18 +166,8 @@ func remotePoolDelegationTTLFor(agentType string) time.Duration {
 	return warmSessionIdleTTL
 }
 
-// PeerHoldIdleTTL is how long a peer hold lasts with no turn. With a
-// peer-down grace this long or longer, a silent peer's holds lapse before it
-// can be found down, and its chats go cold instead of being placed as
-// refugees.
+// PeerHoldIdleTTL is how long a peer hold lasts with no turn.
 const PeerHoldIdleTTL = warmSessionIdleTTL
-
-// DefaultPeerDownGrace is serve's Server.PeerDownGrace. Past 5 min every
-// routed subagent's prompt cache on the box has expired, so moving it costs
-// nothing more. A box silent this long is found down for its held sessions
-// when it stops ranking for new ones (remotePoolDecisionBodyMaxAge, PATCHES
-// §67).
-const DefaultPeerDownGrace = remotePoolDecisionBodyMaxAge
 
 // RemotePool is the configured peer daemon. A nil *RemotePool disables the
 // whole feature, which is what keeps it inert for everyone who has not opted in.
@@ -233,11 +216,7 @@ type RemotePool struct {
 	// it is cut (remotePoolStreamIdleTimeout); per pool so a test can shrink
 	// it without touching a package global.
 	streamIdle time.Duration
-	// egress is this machine's own upstream evidence, which the breaker reads
-	// when it opens: only an outage this machine can attribute to the peer
-	// ends the holds on it (localEgressObserver, PATCHES §54).
-	egress  localEgress
-	tailnet *peerTailnet
+	tailnet    *peerTailnet
 	// health is the check a quiet peer answers before a turn goes to it
 	// (PATCHES §122, §132).
 	health peerHealth
@@ -531,9 +510,6 @@ func (p *RemotePool) adminFetch(ctx context.Context, path string) ([]byte, error
 	if err != nil {
 		return nil, err
 	}
-	// Any answer is the peer answering, whatever the status: it restarts the
-	// grace before the peer is found down (PATCHES §67).
-	p.breaker.noteAnswer(time.Now())
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		// Deliberately does not include the body: a peer's error page is not
@@ -842,50 +818,19 @@ func (p *RemotePool) name() string {
 	return p.URL.Host
 }
 
-// remotePoolBreaker bounds what an unreachable peer costs.
+// remotePoolBreaker bounds what an unreachable peer costs where this daemon itself
+// sends a turn on. Whether a box is there, and since when, the front knows
+// (relay.Silence).
 type remotePoolBreaker struct {
 	mu        sync.Mutex
 	failures  int
 	openUntil time.Time
-	// lastFailureAt is when the last COUNTED failure was seen. A request sent
-	// before it was in flight during that same blip, so its failure is the
-	// same event and does not count again.
+	// lastFailureAt is when the last counted failure was seen. A request sent before
+	// it was on its way in the same blip, so its failure does not count again.
 	lastFailureAt time.Time
-	// seriesStarted is when the first failure of the outage an opening judges
-	// was sent (PATCHES §54): the first failure counted since the last
-	// success, unless that one is more than a cooldown older than the next on
-	// the wall clock.
-	seriesStarted time.Time
-	// unattributed is set by an opening that kept the holds. It keeps that
-	// opening's series for the strikes that re-decide it, however long after
-	// the cooldown they come, and makes a re-opening that would end the holds
-	// need two strikes sent since this machine came back, as a local failure
-	// seen since the process started does.
-	unattributed bool
-	// lastStrikeStarted is when the last counted failure's request was sent.
-	lastStrikeStarted time.Time
-	// lastAnswerAt is the peer's last answer of any kind: response headers
-	// on a forward or a websocket dial, whatever the status, or a usage body
-	// (PATCHES §67).
-	lastAnswerAt time.Time
-	// lastSuccessAt is the peer's last answer to a forward or a websocket
-	// dial, which a usage body does not move: what says a peer that
-	// can stop is awake (checkAwake, PATCHES §122).
+	// lastSuccessAt is the peer's last answer to a forward or a websocket dial:
+	// one that can stop is awake then (checkAwake, PATCHES §122).
 	lastSuccessAt time.Time
-	// quietSince is when the silence began: the first counted strike since
-	// that answer, or the first after a gap over remotePoolQuietGapMax; zero
-	// while the peer answers. Both are wall-clock times, so a sleep shows as a
-	// gap.
-	quietSince time.Time
-	// down: the last opening found the peer down, and it has not answered
-	// since (PATCHES §67).
-	down bool
-}
-
-// sentSinceBack reports whether a request sent at started left after this
-// machine came back: upSince is set and not later than the send.
-func sentSinceBack(started time.Time, egress egressView) bool {
-	return !egress.upSince.IsZero() && !started.Before(egress.upSince)
 }
 
 func (b *remotePoolBreaker) allow(now time.Time) bool {
@@ -898,311 +843,24 @@ func (b *remotePoolBreaker) allow(now time.Time) bool {
 func (b *remotePoolBreaker) success(at time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.failures = 0
-	b.openUntil = time.Time{}
-	b.seriesStarted = time.Time{}
-	b.unattributed = false
-	b.lastSuccessAt = at
-	b.answeredLocked(at)
+	b.failures, b.openUntil, b.lastSuccessAt = 0, time.Time{}, at
 }
 
-// noteAnswer is the peer answering where no forward is judged: a usage
-// body. It restarts the grace and leaves the strike count and the cooldown
-// alone.
-func (b *remotePoolBreaker) noteAnswer(at time.Time) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.answeredLocked(at)
-}
-
-func (b *remotePoolBreaker) answeredLocked(at time.Time) {
-	if at = at.Round(0); at.After(b.lastAnswerAt) {
-		b.lastAnswerAt = at
-	}
-	b.quietSince = time.Time{}
-	b.down = false
-}
-
-// foundDown reports that the breaker's last opening found the peer down and
-// the peer has answered nothing since: a chat held there has nothing to wait
-// for (PATCHES §67).
-func (b *remotePoolBreaker) foundDown() bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.down
-}
-
-// quietFor is how long the peer has been silent at now, as this machine
-// observed it: since the latest of the first strike after its last answer,
-// that answer, and this machine coming back (egress upSince), so time this
-// machine spent offline never counts (PATCHES §67).
-func (b *remotePoolBreaker) quietFor(now time.Time, egress egressView) time.Duration {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.quietForLocked(now, egress)
-}
-
-func (b *remotePoolBreaker) quietForLocked(now time.Time, egress egressView) time.Duration {
-	from := b.quietSince
-	for _, t := range []time.Time{b.lastAnswerAt, egress.upSince} {
-		if t.After(from) {
-			from = t
-		}
-	}
-	if from.IsZero() {
-		return 0
-	}
-	return now.Round(0).Sub(from)
-}
-
-// failure records a failed request to the peer, sent at started and seen to
-// fail at failedAt with err, and reports whether it opened the breaker and,
-// if so, whether the peer is DOWN: whether the outage is attributable to the
-// peer rather than to this machine's own network (whyNotThePeers, with egress
-// read when the failure is seen). An opening that keeps the holds says why
-// (keptWhy: no_route, no_answer, network_back_mid_strike,
-// one_strike_since_back, no_new_connection or within_grace).
-//
-// One failure per blip, not per request: a request sent before the last
-// counted failure was in flight when that blip hit, so it fails for the same
-// reason and is not a second strike. Requests to one peer travel in bursts --
-// a spilling turn and every request following its pending claim go together
-// -- and counting each of them opened the breaker on a single blip, which
-// evicts every session held on the peer. A request sent AFTER the last counted
-// failure that fails too is a second strike.
-//
-// An opening this machine cannot attribute to the peer still opens (the cost
-// is bounded as before) but evicts nothing, and leaves the breaker one strike
-// from re-opening, so the next failure after the cooldown re-opens it at once
-// and that turn is served locally too. A peer success or an opening that ends
-// the holds clears this.
-//
-// An opening ends the holds only when it is attributable AND it and the
-// strike before it were both sent since this machine came back
-// (sentSinceBack): one failure right after recovery is what a cold tailnet
-// link or a dead pooled keep-alive looks like, and it keeps them (PATCHES
-// §54). That applies once this machine has been seen offline since the
-// process started (a local failure on egress) or an opening has kept the
-// holds. A process that has seen neither has come back from nothing, so a
-// restarted laptop that is online finds a dead box at the second strike.
-//
-// A counted no-route strike, and an opening kept for no_answer, note a local
-// failure on egress at failedAt: this machine may have been offline then, so
-// it comes back only at its next local answer. Otherwise an upSince from
-// before a drop nothing local saw fail would count that strike, or one sent
-// before the network returned, as sent since recovery.
-//
-// The outage an opening judges starts at the first failure of its series. A
-// strike left over from an earlier blip, more than a cooldown before this
-// one on the wall clock with no peer success since, does not date it: the
-// box's sessions may have idled while this machine kept answering or slept,
-// and an answer from just before this machine's own network dropped is not
-// one "during" the outage. The series then restarts at this strike, and the
-// count stands, so the opening comes when it did. An unattributed opening's
-// series is kept for the strikes that re-decide it, which come a cooldown or
-// more after it.
-//
-// With a grace, an opening that rule would blame on the peer does not find it
-// down (within_grace) until the peer has been silent for the grace (quietFor;
-// PATCHES §67). A gateway that refuses new connections while
-// open ones keep working looks like a dead peer to those rules, because
-// this machine's own pooled answers count as it being online, and the
-// peer's answers on its open connections restart the grace instead.
-func (b *remotePoolBreaker) failure(started, failedAt time.Time, err error, egress *localEgress, grace time.Duration) (opened, peerDown bool, keptWhy string) {
+// failure records a failed request to the peer, sent at started and seen to fail at
+// failedAt, and reports whether it opened the breaker. The next failure after the
+// cooldown opens it again at once.
+func (b *remotePoolBreaker) failure(started, failedAt time.Time) (opened bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if started.Before(b.lastFailureAt) {
-		return false, false, ""
+		return false
 	}
-	// Round(0): the wall clock. darwin's monotonic clock stops while the
-	// machine sleeps, so a strike from before a sleep would read as seconds
-	// old on waking and date the outage after it.
-	if b.failures == 0 || (!b.unattributed && started.Round(0).Sub(b.lastFailureAt.Round(0)) > remotePoolCooldown) {
-		b.seriesStarted = started
-	}
-	previous := b.lastStrikeStarted
-	if b.quietSince.IsZero() || started.Round(0).Sub(previous.Round(0)) > remotePoolQuietGapMax {
-		b.quietSince = started.Round(0)
-	}
-	b.lastStrikeStarted = started
 	b.lastFailureAt = failedAt
-	b.failures++
-	if noRoute(err) {
-		egress.noteFailure(failedAt)
+	if b.failures++; b.failures < remotePoolFailuresToOpen {
+		return false
 	}
-	if b.failures < remotePoolFailuresToOpen {
-		return false, false, ""
-	}
-	b.openUntil = failedAt.Add(remotePoolCooldown)
-	view := egress.view()
-	why := whyNotThePeers(err, view, started, b.seriesStarted)
-	if why == "" && (b.unattributed || !view.lastFailure.IsZero()) && !sentSinceBack(previous, view) {
-		why = keptOneStrikeSinceBack
-	}
-	if why == "" && grace > 0 && b.quietForLocked(failedAt, view) < grace {
-		why = keptWithinGrace
-	}
-	if why != "" {
-		if why == keptNoAnswer {
-			egress.noteFailure(failedAt)
-		}
-		b.failures = remotePoolFailuresToOpen - 1
-		b.unattributed = true
-		b.down = false
-		return true, false, why
-	}
-	b.failures = 0
-	b.unattributed = false
-	b.seriesStarted = time.Time{}
-	b.down = true
-	return true, true, ""
-}
-
-// PersistHolds keeps this pool's session holds across a daemon restart.
-//
-// Holds used to be memory-only, so every restart (every deploy) sent each
-// session held on the peer back to its local placeholder account: a warm
-// conversation moved and cold-cached with nothing having been evicted. Local
-// assignments already persist (sessions.json); this is the peer half.
-//
-// Written at most every holdsFlushInterval and only when something changed, so
-// the hot path never touches disk; a crash loses at most that much. Nil-safe:
-// a machine with no peer returns nil unchanged.
-//
-// When generation ends, the holds are written once more, and from then on
-// within a second of a change: a retired worker still serves a turn on each
-// connection its clients had open, and the next worker has to know where it
-// went. Once gone is closed, the peer has another pool, and nothing is written.
-func (p *RemotePool) PersistHolds(generation context.Context, gone <-chan struct{}, path string) *RemotePool {
-	return p.persistHoldsEvery(generation, gone, path, holdsFlushInterval)
-}
-
-func (p *RemotePool) persistHoldsEvery(generation context.Context, gone <-chan struct{}, path string, interval time.Duration) *RemotePool {
-	if p == nil || path == "" {
-		return p
-	}
-	p.delegations.loadFor(path, time.Now(), p.name())
-	go func() {
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		retired := generation.Done()
-		for {
-			select {
-			case <-ticker.C:
-			case <-retired:
-				retired = nil
-				ticker.Reset(min(interval, time.Second))
-			case <-gone:
-				p.delegations.flush(path, time.Now())
-				return
-			}
-			p.delegations.flush(path, time.Now())
-		}
-	}()
-	return p
-}
-
-const holdsFlushInterval = 15 * time.Second
-
-// loadFor restores the live holds in path that belong to peer: an entry naming
-// a different peer (the file of a peer since renamed or re-pointed) is dropped
-// rather than attributed to this one. An entry with no peer name predates the
-// field and is kept; an empty peer keeps everything.
-func (d *remotePoolDelegations) loadFor(path string, now time.Time, peer string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.path, d.peer = path, peer
-	d.readFileLocked(now)
-}
-
-// readFileLocked takes in what another process wrote to the holds file since
-// this one last read or wrote it. In a reload the next worker reads the file
-// when it starts, and the one before it saves its last holds when it retires,
-// after that (PATCHES §153.1). A hold this process has changed meanwhile, or
-// ended, stays as it is here.
-func (d *remotePoolDelegations) readFileLocked(now time.Time) {
-	if d.path == "" {
-		return
-	}
-	info, err := os.Stat(d.path)
-	if err != nil || sameFile(d.file, info) {
-		return
-	}
-	body, err := os.ReadFile(d.path)
-	if err != nil {
-		return
-	}
-	var stored map[string]remotePoolDelegation
-	if json.Unmarshal(body, &stored) != nil {
-		return
-	}
-	if d.entries == nil {
-		d.entries = map[string]remotePoolDelegation{}
-	}
-	for key, entry := range stored {
-		if (entry.Peer != "" && d.peer != "" && entry.Peer != d.peer) || !now.Before(entry.Until) {
-			delete(stored, key)
-		}
-	}
-	unchanged := func(key string) bool {
-		ours, here := d.entries[key]
-		was, known := d.saved[key]
-		return here == known && ours == was
-	}
-	for key := range d.saved {
-		if _, still := stored[key]; !still && unchanged(key) {
-			delete(d.entries, key)
-		}
-	}
-	for key, entry := range stored {
-		if unchanged(key) {
-			d.entries[key] = entry
-		}
-	}
-	d.saved, d.file = stored, info
-}
-
-// flush writes the live holds if anything changed since the last write.
-func (d *remotePoolDelegations) flush(path string, now time.Time) {
-	d.mu.Lock()
-	d.readFileLocked(now)
-	if !d.dirty {
-		d.mu.Unlock()
-		return
-	}
-	live := make(map[string]remotePoolDelegation, len(d.entries))
-	for key, entry := range d.entries {
-		// A pending claim is a forward in flight, not a session the peer has
-		// served; it is written once the peer confirms it.
-		if now.Before(entry.Until) && entry.claim == 0 {
-			live[key] = entry
-		}
-	}
-	d.dirty = false
-	d.mu.Unlock()
-	body, err := json.Marshal(live)
-	if err != nil {
-		return
-	}
-	tmp := path + ".tmp"
-	if os.WriteFile(tmp, body, 0o600) != nil || fsutil.SyncDir(tmp) != nil { // a file is synced like a folder
-		d.markDirty()
-		return
-	}
-	info, err := os.Stat(tmp)
-	if err != nil || os.Rename(tmp, path) != nil {
-		d.markDirty()
-		return
-	}
-	d.mu.Lock()
-	d.saved, d.file = live, info
-	d.mu.Unlock()
-}
-
-func (d *remotePoolDelegations) markDirty() {
-	d.mu.Lock()
-	d.dirty = true
-	d.mu.Unlock()
+	b.openUntil, b.failures = failedAt.Add(remotePoolCooldown), remotePoolFailuresToOpen-1
+	return true
 }
 
 // remotePoolDelegations remembers which sessions are currently being served by
@@ -1217,16 +875,8 @@ func (d *remotePoolDelegations) markDirty() {
 type remotePoolDelegations struct {
 	mu      sync.Mutex
 	entries map[string]remotePoolDelegation
-	// dirty is set by every change so PersistHolds writes only when needed.
-	dirty bool
 	// lastClaim numbers pre-claims so a forward can drop only its own.
 	lastClaim uint64
-	// path is the holds file, empty when none is kept, and peer whose holds
-	// it has. file and saved are the file and its holds as this process last
-	// read or wrote them (readFileLocked).
-	path, peer string
-	file       os.FileInfo
-	saved      map[string]remotePoolDelegation
 }
 
 // remotePoolDelegation records not just THAT a session is delegated but WHERE
@@ -1241,14 +891,8 @@ type remotePoolDelegation struct {
 	// honestly "somewhere on the peer" rather than a wrong local name.
 	Account string
 	Peer    string
-	// Refugee: the session was placed here because the box its cache was on
-	// was found down (placeRefugee, PATCHES §67). Persisted with the hold, so
-	// a restart keeps the account's refugee count.
-	Refugee *session.Refugee `json:",omitempty"`
 	// AnsweredAt is when one of the session's model turns was last answered
-	// (Server.noteAnswered), the stranded give-up's clock: a chat a box holds
-	// has no local assignment to keep it, so the hold carries it to the next
-	// worker (PATCHES §67).
+	// (Server.noteAnswered): from then its cache lasts an hour (cacheGone).
 	AnsweredAt time.Time `json:",omitzero"`
 	// claim is non-zero while the entry is only a forward's pre-claim
 	// (claimTarget): the peer has not served the session yet. A set or touch -- the
@@ -1278,7 +922,6 @@ func (d *remotePoolDelegations) lookup(key string, now time.Time) (remotePoolDel
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.readFileLocked(now)
 	entry, ok := d.entries[key]
 	if !ok {
 		return remotePoolDelegation{}, false
@@ -1337,7 +980,6 @@ func (d *remotePoolDelegations) clearIfHeldOn(key, account string) (remotePoolDe
 		return remotePoolDelegation{}, false
 	}
 	delete(d.entries, key)
-	d.dirty = true
 	return entry, true
 }
 
@@ -1364,12 +1006,8 @@ func (d *remotePoolDelegations) setLocked(key string, now time.Time, ttl time.Du
 	entry := remotePoolDelegation{Until: holdUntil(now, ttl), Account: account, Peer: peer}
 	if prev, ok := d.entries[key]; ok {
 		entry.AnsweredAt = prev.AnsweredAt
-		if strings.EqualFold(prev.Account, account) {
-			entry.Refugee = prev.Refugee
-		}
 	}
 	d.entries[key] = entry
-	d.dirty = true
 }
 
 // answered records at as the session's last answered turn on its live hold,
@@ -1386,54 +1024,10 @@ func (d *remotePoolDelegations) answered(key string, at time.Time) {
 	}
 	entry.AnsweredAt = at.Round(0)
 	d.entries[key] = entry
-	d.dirty = true
 }
 
-// claimRefugee is claimTarget for a refugee (placeRefugee): it claims the
-// session for account, marked, only while account holds fewer than slots
-// live refugees other than this session, and no more than counted, the
-// refugees the caller counted there when it chose account. The count and the
-// claim happen under one lock, so two placements cannot both take the last
-// slot; a pending refugee claim counts, which is what reserves the slot. An
-// account that gained a refugee since the caller counted may no longer have
-// the most free slots, so the caller counts again. held is the account's
-// refugees with this one, or without it when not claimed.
-func (d *remotePoolDelegations) claimRefugee(key string, now time.Time, ttl time.Duration, peer, account string, mark session.Refugee, slots, counted int) (id uint64, held int) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	held = d.refugeesOnLocked(key, account, now)
-	if held >= slots || held > counted {
-		return 0, held
-	}
-	if d.entries == nil {
-		d.entries = map[string]remotePoolDelegation{}
-	}
-	d.lastClaim++
-	d.entries[key] = remotePoolDelegation{Until: holdUntil(now, ttl), Account: account, Peer: peer, Refugee: &mark, claim: d.lastClaim}
-	d.dirty = true
-	return d.lastClaim, held + 1
-}
-
-// refugeesOn is how many live refugees other than the session key account
-// holds: the count claimRefugee checks, read without claiming.
-func (d *remotePoolDelegations) refugeesOn(key, account string, now time.Time) int {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.refugeesOnLocked(key, account, now)
-}
-
-func (d *remotePoolDelegations) refugeesOnLocked(key, account string, now time.Time) int {
-	held := 0
-	for other, entry := range d.entries {
-		if other != key && entry.Refugee != nil && strings.EqualFold(entry.Account, account) && !now.After(entry.Until) {
-			held++
-		}
-	}
-	return held
-}
-
-// restore puts back a hold a refugee's failed placement cleared, unless the
-// session is held here again by then (PATCHES §67, D2).
+// restore puts back a hold that a refused target ended, unless the session is
+// held here again by then (claude_subagent_fable.go).
 func (d *remotePoolDelegations) restore(key string, hold remotePoolDelegation) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -1444,7 +1038,6 @@ func (d *remotePoolDelegations) restore(key string, hold remotePoolDelegation) {
 		d.entries = map[string]remotePoolDelegation{}
 	}
 	d.entries[key] = hold
-	d.dirty = true
 }
 
 // claimTarget holds a session for the peer BEFORE a forward leaves, so that a
@@ -1467,7 +1060,6 @@ func (d *remotePoolDelegations) claimTarget(key string, now time.Time, ttl time.
 	}
 	d.lastClaim++
 	d.entries[key] = remotePoolDelegation{Until: holdUntil(now, ttl), Account: account, Peer: peer, claim: d.lastClaim}
-	d.dirty = true
 	return d.lastClaim
 }
 
@@ -1483,7 +1075,6 @@ func (d *remotePoolDelegations) release(key string, id uint64) {
 	defer d.mu.Unlock()
 	if entry, ok := d.entries[key]; ok && entry.claim == id {
 		delete(d.entries, key)
-		d.dirty = true
 	}
 }
 
@@ -1504,7 +1095,6 @@ func (d *remotePoolDelegations) touch(key string, now time.Time, ttl time.Durati
 	// Only a served turn touches, so a pending claim is now confirmed.
 	entry.claim = 0
 	d.entries[key] = entry
-	d.dirty = true
 }
 
 // delegationTouchingBody restarts the delegation's idle clock when the
@@ -1545,48 +1135,6 @@ func (b *delegationTouchingBody) Close() error {
 	return err
 }
 
-// logHoldsKept is the one line an opening that keeps the holds writes
-// (PATCHES §54): the breaker is open, and every hold on the peer is kept. why
-// is the reason failure gave. held counts every live hold, pending pre-claims
-// included: on the HTTP forward that is the tripping forward's own claim too
-// when it made one (released right after this line); the websocket dial has
-// released its own by then.
-func (s Server) logHoldsKept(pool *RemotePool, agentType, sessionID string, err error, why string) {
-	if s.Logger == nil {
-		return
-	}
-	now := time.Now()
-	ageMS := int64(-1)
-	if egress := pool.egress.view(); !egress.lastAnswer.IsZero() {
-		ageMS = now.Sub(egress.lastAnswer).Milliseconds()
-	}
-	s.Logger.Warn("remote pool breaker opened; holds kept: outage not attributed to the peer",
-		"remote", pool.name(), "agent", agentType, "session", sessionID, "why", why,
-		"held", len(pool.delegations.live(now)), "no_route", noRoute(err), "local_answer_age_ms", ageMS,
-		"quiet_for_ms", pool.breaker.quietFor(now, pool.egress.view()).Milliseconds(), "grace_ms", s.PeerDownGrace.Milliseconds())
-}
-
-const peerFoundDownMessage = "remote pool peer found down; its chats are placed as refugees on their next turns"
-
-// logPeerDown is the line for a peer found down. Its holds stay: each chat
-// held there is placed as a refugee on its next turn, within the cap of the
-// account it goes to (refugeeSlotsFor), or keeps its hold and waits (PATCHES
-// §67, D1, D2).
-func (s Server) logPeerDown(pool *RemotePool, agentType, sessionID string) {
-	if s.Logger == nil {
-		return
-	}
-	held := 0
-	for _, hold := range pool.delegations.live(time.Now()) {
-		if hold.claim == 0 {
-			held++
-		}
-	}
-	s.Logger.Warn(peerFoundDownMessage,
-		"remote", pool.name(), "agent", agentType, "session", sessionID,
-		"held", held)
-}
-
 func (d *remotePoolDelegations) clear(key string) {
 	if key == "" {
 		return
@@ -1594,7 +1142,6 @@ func (d *remotePoolDelegations) clear(key string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	delete(d.entries, key)
-	d.dirty = true
 }
 
 // live copies every hold lookup would still answer for: not expired, pending
@@ -1814,7 +1361,7 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 	// timeout and could never be sent to it again (mayRunPeers), while a check
 	// it fails has sent nothing: the peer is skipped, and the turn goes on
 	// without it.
-	err = pool.checkAwake(r.Context(), s.Hold.peerAnswered)
+	err = pool.checkAwake(r.Context())
 	checkFailed := err != nil
 	var resp *http.Response
 	// written is whether the whole turn went out. Nobody can run a part of one,
@@ -1846,8 +1393,7 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 			send = box.Do
 			written.Store(true) // the front looks after its connections itself
 		}
-		sent := noteNewConnections(outReq, s.peers())
-		resp, err = send(sent.WithContext(httptrace.WithClientTrace(sent.Context(),
+		resp, err = send(outReq.WithContext(httptrace.WithClientTrace(outReq.Context(),
 			&httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) { written.Store(info.Err == nil) }})))
 		if err == nil {
 			progressOf(r.Context()).at(phaseAnswering, "")
@@ -1873,36 +1419,19 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		}
 		// now was taken before the request left: a forward already in flight
 		// when another failure was counted is that same blip, not a new strike.
-		opened, peerDown, keptWhy := pool.breaker.failure(now, time.Now(), err, &pool.egress, s.PeerDownGrace)
-		// One failed round trip is a blip, not an eviction: the hold survives
-		// and this turn falls through. The breaker opening on an outage this
-		// machine can attribute to the peer is the peer being DOWN: each chat
-		// held there is a refugee on its next turn (placeRefugee), and keeps its
-		// hold until it is placed, gives up (unlinkStranded) or idles out
-		// (PATCHES §67). An opening that is not attributed to the peer keeps
-		// every hold, and keptWhy says why:
-		// no_route, no_answer, network_back_mid_strike, no_new_connection, or
-		// one_strike_since_back when only one strike has been sent since this
-		// machine came back (whyNotThePeers, failure; PATCHES §54), or
-		// within_grace while the peer has been silent for less than the grace
-		// (PATCHES §67).
+		opened := pool.breaker.failure(now, time.Now())
+		// One failed round trip is a blip, not an eviction: the hold survives.
 		// A peer that failed its check is skipped for peerSkipFor (PATCHES
 		// §132), and the line says so.
 		downAtCheck := checkFailed && pool.downAtCheck()
 		if s.Logger != nil {
 			attrs := []any{"remote", pool.name(), "agent", agentType, "session", sessionID,
-				"target_account", target, "breaker_opened", opened, "peer_down", peerDown, "error", err,
+				"target_account", target, "breaker_opened", opened, "error", err,
 				"health_check_failed", checkFailed}
 			if downAtCheck {
 				attrs = append(attrs, "skipped_for", peerSkipFor.String())
 			}
 			s.Logger.Warn("remote pool forward failed", attrs...)
-		}
-		if peerDown {
-			s.logPeerDown(pool, agentType, sessionID)
-		}
-		if keptWhy != "" {
-			s.logHoldsKept(pool, agentType, sessionID, err, keptWhy)
 		}
 		_, neverSent, _ := transientNetworkCause(err)
 		neverSent = neverSent || checkFailed || handing || !written.Load()
@@ -1911,7 +1440,7 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 			Unreachable: true,
 			NeverSent:   neverSent,
 			BrokeOff:    !neverSent && !(errors.As(err, &slow) && slow.Timeout()),
-			Switch:      classifyAccountSwitch(accountSwitchEvidence{PeerErr: err, PeerBreakerOpened: opened, PeerOutageUnattributed: opened && !peerDown}),
+			Switch:      classifyAccountSwitch(accountSwitchEvidence{PeerErr: err}),
 		})
 	}
 
@@ -2299,7 +1828,7 @@ func (s Server) serveWebSocketToPeer(w http.ResponseWriter, r *http.Request, poo
 		// upgrade; a cancel is not the peer's fault.
 		status := 0
 		out := peerForwardOutcome{}
-		opened, peerDown, keptWhy := false, false, ""
+		opened := false
 		switch {
 		case response != nil:
 			status = response.StatusCode
@@ -2327,9 +1856,9 @@ func (s Server) serveWebSocketToPeer(w http.ResponseWriter, r *http.Request, poo
 		case r.Context().Err() != nil:
 			out.Switch = classifyAccountSwitch(accountSwitchEvidence{ClientCanceled: true})
 		default:
-			opened, peerDown, keptWhy = pool.breaker.failure(dialStarted, time.Now(), err, &pool.egress, s.PeerDownGrace)
+			opened = pool.breaker.failure(dialStarted, time.Now())
 			out.Unreachable = true
-			out.Switch = classifyAccountSwitch(accountSwitchEvidence{PeerErr: err, PeerBreakerOpened: opened, PeerOutageUnattributed: opened && !peerDown})
+			out.Switch = classifyAccountSwitch(accountSwitchEvidence{PeerErr: err})
 		}
 		out.Status = status
 		pool.delegations.release(key, claimed)
@@ -2338,13 +1867,7 @@ func (s Server) serveWebSocketToPeer(w http.ResponseWriter, r *http.Request, poo
 				"remote", pool.name(), "agent", agentType, "session", sessionID,
 				"path", r.URL.Path, "status", status, "target_account", target,
 				"switch", out.Switch.Kind.String(), "reason", out.Switch.Reason,
-				"breaker_opened", opened, "peer_down", peerDown, "error", err)
-		}
-		if peerDown {
-			s.logPeerDown(pool, agentType, sessionID)
-		}
-		if keptWhy != "" {
-			s.logHoldsKept(pool, agentType, sessionID, err, keptWhy)
+				"breaker_opened", opened, "error", err)
 		}
 		if response != nil && response.Body != nil {
 			_ = response.Body.Close()
