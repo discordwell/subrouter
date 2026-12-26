@@ -319,3 +319,46 @@ func TestNoIsNeverWrong(t *testing.T) {
 		}
 	})
 }
+
+// A box has room for so many numbers. When it is full it forgets the oldest turn that has
+// ended, and from then on says "unknown" of all that is as old. What still runs, and a
+// "no", it never forgets early.
+func TestABoxThatForgetsANumberSaysSo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := NewNumbers()
+		n.max = 4
+		has := func(id string, ago time.Duration) string { return n.Has(fmt.Sprintf("%s %s %d", n.Worker(), id, ago.Milliseconds())) }
+		if got := has("never-came", 0); got != hasNot {
+			t.Fatal("of one that never came it says", got)
+		}
+		for _, id := range []string{"runs", "ended-first", "ended-second"} {
+			time.Sleep(second)
+			if !n.Come(id) || !n.Begin(id) {
+				t.Fatal(id, "may not run")
+			}
+		}
+		n.End("ended-second")
+		n.End("ended-first")
+		time.Sleep(3 * minute)
+		if !n.Come("one-more") || !n.Begin("one-more") {
+			t.Fatal("a full box takes no turn any more")
+		}
+		for id, want := range map[string]string{"ended-first": hasDoubt, "ended-second": hasEnded, "runs": hasRuns, "never-came": hasNot, "one-more": hasRuns} {
+			if got := has(id, 3*minute+2*second); got != want {
+				t.Errorf("%s: it says %q, want %q", id, got, want)
+			}
+		}
+		if n.Come("never-came") {
+			t.Error("the turn that it said it did not have may run now")
+		}
+		time.Sleep(numberKept + minute) // the "no" and what has ended are old enough, and what runs is not
+		for i := range 2 {
+			if id := fmt.Sprint("later-", i); !n.Come(id) || has(id, 0) != hasRuns {
+				t.Error("there is no room for", id, "though two are old enough to go")
+			}
+		}
+		if has("runs", 14*minute) != hasRuns {
+			t.Error("a turn that runs for long is forgotten")
+		}
+	})
+}

@@ -25,6 +25,17 @@ func (w *world) stands(when string, box *Box, want State) {
 	}
 }
 
+// What a look found a while ago says nothing of now: the lid was closed since.
+func TestASilenceThatNobodyWatchesIsNobodysFault(t *testing.T) {
+	now := time.Now().Round(0)
+	for looked, want := range map[time.Duration]State{10 * time.Second: Down, unwatched + time.Second: Offline} {
+		s := Silence{Began: now.Add(-20 * time.Minute), Since: now.Add(-looked - 5*time.Minute), Last: now.Add(-looked)}
+		if got := s.State(now); got != want {
+			t.Errorf("the last look was %v ago, and the box counts as %q, want %q", looked, got, want)
+		}
+	}
+}
+
 // A person reads the hour of their own clock.
 func TestAnHourIsSaidAsAClockHereShowsIt(t *testing.T) {
 	defer func(was *time.Location) { time.Local = was }(time.Local)

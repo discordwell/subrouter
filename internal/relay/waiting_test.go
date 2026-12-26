@@ -161,6 +161,39 @@ func TestAWaitLastsForAsLongAsTheBoxSays(t *testing.T) {
 	}
 }
 
+// Two boxes rest, each for its own time. A chat that may go anywhere is sent as soon as
+// the first of them has rested.
+func TestAWaitEndsWithTheFirstBoxThatHasRested(t *testing.T) {
+	inWorld(t, "a b", func(w *world) {
+		for name, rests := range map[string]time.Duration{"a": 50 * second, "b": 20 * second} {
+			box, ends := w.box(name), time.Now().Add(rests)
+			box.says(func(rw http.ResponseWriter, r *http.Request) {
+				if time.Now().Before(ends) {
+					rw.Header().Set(AgainInHeader, time.Until(ends).String())
+					again(ReasonPaused)(rw, r)
+					return
+				}
+				_, _ = io.WriteString(rw, name)
+			})
+		}
+		w.wants("a new chat", w.ask("s"), "b", 20*second, 21*second)
+	})
+}
+
+// The box of a chat has said nothing for so long that it counts as gone. A turn of the chat
+// still waits, and in the end its agent reads since when.
+func TestARefusalSaysSinceWhenTheBoxIsGone(t *testing.T) {
+	inWorld(t, "here a", func(w *world) {
+		w.livesOn("s", "a")
+		w.box("a").away(errSilent)
+		w.sends("s")
+		time.Sleep(20 * minute)
+		if got := w.ask("s"); got.code != 503 || !strings.Contains(got.text, "the box that has this session cannot be reached: no answer since") || got.took < w.f.Wait {
+			t.Error(got)
+		}
+	})
+}
+
 // A box moves to another address while a turn waits for it.
 func TestATurnThatWaitsHearsOfANewAddress(t *testing.T) {
 	inWorld(t, "a b", func(w *world) {

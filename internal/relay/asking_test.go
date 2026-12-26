@@ -196,6 +196,12 @@ func TestALongBodyCrossesPacked(t *testing.T) {
 				t.Errorf("of %d bytes %d crossed, stated as %q, and the box unpacked %d", len(body), crossed, stated, len(got))
 			}
 		}
+		w.box("a").says(func(_ http.ResponseWriter, r *http.Request) { stated, crossed = r.Header.Get(PackedHeader), r.ContentLength })
+		r := w.request(w.Context(), "s", "Content-Encoding", "gzip")
+		r.Body, r.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
+		if response, err := w.client.Do(r); err != nil || stated != "" || crossed != int64(len(body)) {
+			t.Errorf("a body that its client has packed: %v %v, %d of %d bytes crossed, stated as %q", response, err, crossed, len(body), stated)
+		}
 	})
 }
 
@@ -217,6 +223,18 @@ func TestTheLaterUseSaysWhereAChatLives(t *testing.T) {
 			}
 		}
 	})
+}
+
+// On a machine without a daemon a subagent begins at the box that has its chat, which knows
+// what they share.
+func TestASubagentBeginsAtTheBoxOfItsChat(t *testing.T) {
+	for _, home := range []string{"a", "b"} {
+		inWorld(t, "a b", func(w *world) {
+			w.livesOn("s", home)
+			w.likes.Store("s", "")
+			w.wants("its first turn", w.ask("s", "X-Claude-Code-Agent-Id", "7", "X-Claude-Code-Agent-Type", "Explore"), home, 0, 0)
+		})
+	}
 }
 
 // A box whose account rests for a moment after too many requests says so to the
