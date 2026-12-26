@@ -5,9 +5,9 @@ import (
 )
 
 // DrainSocketHandler is everything the drain socket serves: drain, resume and
-// drain-status, the pages that `subrouter status` reads, at the paths the
-// private listener uses, and a 404 for every other path -- no change to an
-// account, no proxy (PATCHES section 38.1).
+// drain-status, at the paths the private listener uses, and a 404 for every
+// other path (PATCHES section 38.1). Only the scripts that deploy a box and
+// move a laptop under its supervisor ask it, and sr asks control.sock.
 // cmd/subrouter/drain_socket.go serves it on a mode-0600 Unix socket in
 // the daemon's state directory, and on nothing else: it is never mounted on a
 // TCP listener.
@@ -63,13 +63,6 @@ func (s Server) DrainSocketHandler(caller func(*http.Request) string) http.Handl
 		}
 		writeJSON(w, s.lifecycleStatus(false))
 	})
-	// A box's daemon listens on its tailnet address alone, so nobody on the box
-	// is a loopback caller, and `subrouter status` there reads its pages here.
-	pages := s.normalized()
-	mux.HandleFunc("/_subrouter/usage-status", pages.handleUsageStatus)
-	mux.HandleFunc(PeersUsageStatusPath, pages.handlePeersUsageStatus)
-	mux.HandleFunc(BudgetPath, pages.handleBudget)
-	mux.HandleFunc(ChatPath, pages.handleChat)
 	mux.HandleFunc("/", http.NotFound)
 	return mux
 }

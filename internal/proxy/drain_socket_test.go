@@ -11,8 +11,8 @@ import (
 	"time"
 )
 
-// PATCHES §38.1. The drain socket's handler serves drain, resume, drain-status
-// and what `subrouter status` reads with no credential -- the socket's file
+// PATCHES §38.1. The drain socket's handler serves drain, resume and drain-status
+// with no credential -- the socket's file
 // mode is the credential -- and 404s everything else, whatever the caller
 // presents: the rest of the admin surface and the proxy.
 func TestDrainSocketHandlerServesOnlyDrainResumeAndStatus(t *testing.T) {

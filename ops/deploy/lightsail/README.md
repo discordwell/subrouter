@@ -125,7 +125,7 @@ Re-running `bootstrap.sh` with a newer build also upgrades the box, and keeps th
 
 A manual drain takes the box out of rotation until a resume, a deploy or the next restart.
 
-- On the box, with no token: `sudo subrouter drain`, `sudo subrouter drain-status`, and `sudo subrouter resume`. They use `/var/lib/subrouter/drain.sock`, which serves only those three (PATCHES §38.1).
+- On the box, with no token: `sudo subrouter drain`, `sudo subrouter drain-status`, and `sudo subrouter resume`. They use `/var/lib/subrouter/control.sock`, which takes commands from root and the daemon's own user alone (PATCHES §38.1).
 - From any machine on the tailnet that holds an admin token of the box: `curl -X POST -H "Authorization: Bearer <admin token>" http://100.64.0.10:31415/_subrouter/drain`. `/_subrouter/resume` undoes it.
 - With `public_admin` in the box's `config.json`, a named admin token can also drain over `:31416` (PATCHES §43.1).
 

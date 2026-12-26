@@ -165,9 +165,7 @@ func serve(args []string) error {
 	// health, and TCP serves regardless (claude_socket.go).
 	w.claudeSock.startGuarded(httpServer, slog.Default())
 	defer w.claudeSock.close()
-	// The drain socket (PATCHES section 38.1): drain, resume, drain-status and
-	// what `subrouter status` reads, for root and this user on this machine,
-	// with no token.
+	// The drain socket (PATCHES section 38.1), for the scripts that deploy.
 	// Soft like the Claude socket. Deferred, so it answers drain-status through
 	// the SIGTERM drain and closes only when serve returns.
 	drainSock := startDrainSocket(os.Getenv, w.server.DrainSocketHandler(drainSocketCaller), slog.Default())

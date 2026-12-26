@@ -16,12 +16,11 @@ import (
 	"github.com/discordwell/subrouter/internal/storepath"
 )
 
-// The drain socket (PATCHES section 38.1): drain, resume, drain-status and the
-// pages that `subrouter status` reads, and nothing else, on a mode-0600 Unix
-// socket in the daemon's state directory. It lets an operator logged in to the
-// machine drain the daemon and look at it with no token -- `sudo subrouter
-// drain` on the box -- and lets the box's deploy script drain the build it is
-// replacing and watch its shutdown.
+// The drain socket (PATCHES section 38.1): drain, resume and drain-status, and
+// nothing else, on a mode-0600 Unix socket in the daemon's state directory. It
+// lets the box's deploy script drain the build it is replacing and watch its
+// shutdown. `subrouter drain` asks control.sock, and this socket goes with the
+// script.
 //
 // Authority is the filesystem: the socket is 0600 and owned by the daemon's
 // user, inside that user's private state directory (/var/lib/subrouter on the

@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -15,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -39,78 +39,19 @@ func drainSocketTestServer(logs io.Writer) proxy.Server {
 	}
 }
 
-// runDrainCommand runs `subrouter <verb> --socket <socket>` the way main does.
-func runDrainCommand(t *testing.T, verb, socket string) (string, string, error) {
-	t.Helper()
-	var stdout, stderr bytes.Buffer
-	args := []string{}
-	if socket != "" {
-		args = append(args, "--socket", socket)
+// drainSocketRequest is one request of a script that deploys.
+func drainSocketRequest(socket, method, path string) (int, string, error) {
+	request, err := http.NewRequest(method, "http://drain-socket"+path, nil)
+	if err != nil {
+		return 0, "", err
 	}
-	err := drainCommand(verb, args, &stdout, &stderr)
-	return stdout.String(), stderr.String(), err
-}
-
-// PATCHES §38.1. An operator logged in to the machine drains, reads and
-// resumes the daemon with the CLI over its drain socket, holding no token --
-// on a daemon that has every admin credential configured. The socket is a
-// mode-0600 socket, and the lifecycle log names the caller by uid and pid.
-//
-// Watched red: with serve's handler (DrainSocketHandler) swapped for one that
-// requires the admin token, drain answers 401; with the socket bound without
-// the 0600 chmod, the mode check fails.
-func TestDrainSocketDrainsResumesAndReportsWithNoToken(t *testing.T) {
-	var logs bytes.Buffer
-	server := drainSocketTestServer(&logs)
-	socket := filepath.Join(claudeSocketTestDir(t), drainSocketName)
-	sock := serveDrainSocket(socket, server.DrainSocketHandler(drainSocketCaller), slog.New(slog.NewTextHandler(&logs, nil)))
-	if sock == nil {
-		t.Fatalf("drain socket not served:\n%s", logs.String())
+	response, err := unixHTTPClient(socket).Do(request)
+	if err != nil {
+		return 0, "", err
 	}
-	t.Cleanup(sock.close)
-	if info, err := os.Lstat(socket); err != nil || info.Mode()&os.ModeSocket == 0 || info.Mode().Perm() != 0o600 {
-		t.Fatalf("drain socket on disk = %v %v, want a mode-0600 socket", info, err)
-	}
-
-	stdout, stderr, err := runDrainCommand(t, "drain", socket)
-	if err != nil || !server.Lifecycle.Draining() {
-		t.Fatalf("drain = %v (draining=%v)\nstdout: %s\nstderr: %s", err, server.Lifecycle.Draining(), stdout, stderr)
-	}
-	if !strings.Contains(stderr, "new sessions get 503") {
-		t.Fatalf("drain did not say what it does: %q", stderr)
-	}
-	want := "uid=" + strconv.Itoa(os.Getuid())
-	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
-		want += " pid=" + strconv.Itoa(os.Getpid())
-	}
-	if !strings.Contains(logs.String(), "subrouter lifecycle control") || !strings.Contains(logs.String(), want) {
-		t.Fatalf("the drain was not logged with its caller (%s):\n%s", want, logs.String())
-	}
-
-	stdout, _, err = runDrainCommand(t, "drain-status", socket)
-	var status map[string]any
-	if err != nil || json.Unmarshal([]byte(stdout), &status) != nil || status["draining"] != true {
-		t.Fatalf("drain-status = %v %q, want draining", err, stdout)
-	}
-	if _, ok := status["active_websocket_turns"]; !ok {
-		t.Fatalf("drain-status %v lacks active_websocket_turns", status)
-	}
-
-	if _, _, err := runDrainCommand(t, "resume", socket); err != nil || server.Lifecycle.Draining() {
-		t.Fatalf("resume = %v (draining=%v), want it lifted", err, server.Lifecycle.Draining())
-	}
-
-	// The verbs are dispatched under both program names.
-	for _, program := range []string{"subrouter", "sr"} {
-		if err := runForProgram(program, []string{"drain-status", "--socket", socket}); err != nil {
-			t.Fatalf("%s drain-status: %v", program, err)
-		}
-	}
-
-	sock.close()
-	if _, err := os.Lstat(socket); !os.IsNotExist(err) {
-		t.Fatalf("drain socket still on disk after close: %v", err)
-	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	return response.StatusCode, string(body), err
 }
 
 // Where serve puts the socket: <state dir>/drain.sock by default, anywhere
@@ -153,9 +94,6 @@ func TestDrainSocketPathDefaultsToTheStateDir(t *testing.T) {
 	if sock == nil || sock.path != filepath.Join(state, drainSocketName) {
 		t.Fatalf("default drain socket = %+v, want %s", sock, filepath.Join(state, drainSocketName))
 	}
-	if _, _, err := runDrainCommand(t, "drain-status", ""); err != nil {
-		t.Fatalf("drain-status with SUBROUTER_STATE_DIR and no --socket: %v", err)
-	}
 	sock.close()
 
 	moved := filepath.Join(claudeSocketTestDir(t), "elsewhere.sock")
@@ -193,9 +131,6 @@ func TestDrainSocketRefusesAPeerTheCredentialCheckRejects(t *testing.T) {
 
 	if code, body, err := drainSocketRequest(socket, http.MethodPost, "/_subrouter/drain"); err == nil {
 		t.Fatalf("a refused peer got HTTP %d %s, want the connection closed", code, body)
-	}
-	if _, _, err := runDrainCommand(t, "drain", socket); err == nil || !strings.Contains(err.Error(), "refused this user") {
-		t.Fatalf("drain by a refused peer = %v, want it told it was refused", err)
 	}
 	if server.Lifecycle.Draining() {
 		t.Fatal("a refused peer drained the daemon")
@@ -342,12 +277,12 @@ func TestDrainSocketAnswersThroughTheSIGTERMDrain(t *testing.T) {
 	var status map[string]any
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		stdout, _, err := runDrainCommand(t, "drain-status", socket)
+		_, said, err := drainSocketRequest(socket, http.MethodGet, "/_subrouter/drain-status")
 		if err != nil {
 			t.Fatalf("drain-status during the SIGTERM drain: %v", err)
 		}
 		status = nil
-		_ = json.Unmarshal([]byte(stdout), &status)
+		_ = json.Unmarshal([]byte(said), &status)
 		if status["shutting_down"] == true {
 			break
 		}
@@ -359,8 +294,8 @@ func TestDrainSocketAnswersThroughTheSIGTERMDrain(t *testing.T) {
 	if status["draining"] != true {
 		t.Fatalf("drain-status during the SIGTERM drain = %v, want draining", status)
 	}
-	if _, _, err := runDrainCommand(t, "resume", socket); err == nil || !strings.Contains(err.Error(), "409") || !server.Lifecycle.Draining() {
-		t.Fatalf("resume during the SIGTERM drain = %v (draining=%v), want HTTP 409 and still draining", err, server.Lifecycle.Draining())
+	if code, _, err := drainSocketRequest(socket, http.MethodPost, "/_subrouter/resume"); err != nil || code != http.StatusConflict || !server.Lifecycle.Draining() {
+		t.Fatalf("resume during the SIGTERM drain = %d %v (draining=%v), want HTTP 409 and still draining", code, err, server.Lifecycle.Draining())
 	}
 	close(release)
 	select {
@@ -373,228 +308,119 @@ func TestDrainSocketAnswersThroughTheSIGTERMDrain(t *testing.T) {
 	}
 }
 
-// With no --socket and no environment, the CLI finds the systemd service's
-// socket from /etc/default/subrouter -- `sudo subrouter drain` on the box,
-// where root has no ~/.subrouter -- and says what to do when it cannot.
-func TestDrainCommandFindsTheServiceSocketAndExplainsFailures(t *testing.T) {
-	home := t.TempDir()
+// drainCommandMachine is a box as its service sets it up, with a daemon that answers on control.sock, and a shell on it.
+func drainCommandMachine(t *testing.T, handler http.Handler, logger *slog.Logger) (sock *controlSock, run func(args ...string) (string, error)) {
+	t.Helper()
+	home, etc, state := t.TempDir(), t.TempDir(), claudeSocketTestDir(t)
 	t.Setenv("HOME", home)
 	t.Setenv("SUBROUTER_STATE_DIR", "")
-	t.Setenv(drainSocketEnv, "")
-	state := claudeSocketTestDir(t)
-	etc := t.TempDir()
-	previous := systemdEtcDir
-	systemdEtcDir = etc
-	t.Cleanup(func() { systemdEtcDir = previous })
-	if err := os.MkdirAll(filepath.Join(etc, "default"), 0o755); err != nil {
+	t.Setenv("SUBROUTER_LOCAL_BASE_URL", "")
+	etcBefore, serviceBefore := systemdEtcDir, systemdServiceHome
+	systemdEtcDir, systemdServiceHome = etc, t.TempDir()
+	t.Cleanup(func() { systemdEtcDir, systemdServiceHome = etcBefore, serviceBefore })
+	putFile(t, filepath.Join(etc, "default", "subrouter"), "SUBROUTER_ADDR=100.64.0.1:31415\nSUBROUTER_STATE_DIR="+state+"\n")
+	sock = keepControlSock(filepath.Join(state, controlSockName), func() error { return nil }, handler, nil, logger)
+	t.Cleanup(sock.closeOnce())
+	for deadline := time.Now().Add(20 * time.Second); !unixAnswers(sock.path); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no control.sock")
+		}
+	}
+	return sock, func(args ...string) (string, error) {
+		var out bytes.Buffer
+		err := drainCommand("sr", args[0], args[1:], &out, &out)
+		return out.String(), err
+	}
+}
+
+// PATCHES section 38.1: somebody in a shell on the machine drains, reads and resumes the daemon with no token, though that has every
+// credential set up, and the log names who it was. On a box they are root, who has no ~/.subrouter, and anybody else is told so.
+func TestDrainCommand(t *testing.T) {
+	var logs lockedBuffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	server := drainSocketTestServer(&logs)
+	sock, run := drainCommandMachine(t, server.ControlHandler(), logger)
+	// The operator's own folder, which `sudo -u subrouter` keeps in HOME and may not look into, is not in the way.
+	own := filepath.Join(os.Getenv("HOME"), ".subrouter")
+	if err := os.Mkdir(own, 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(etc, "default", "subrouter"), []byte("SUBROUTER_ADDR=100.64.0.1:31415\nSUBROUTER_STATE_DIR="+state+"\n"), 0o600); err != nil {
-		t.Fatal(err)
+	t.Cleanup(func() { _ = os.Chmod(own, 0o700) })
+
+	if out, err := run("drain"); err != nil || !server.Lifecycle.Draining() || !strings.Contains(out, "new sessions get 503") {
+		t.Fatalf("drain = %v (draining=%v)\n%s", err, server.Lifecycle.Draining(), out)
+	}
+	who := "uid=" + strconv.Itoa(os.Getuid())
+	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
+		who += " pid=" + strconv.Itoa(os.Getpid())
+	}
+	if said := logs.String(); !strings.Contains(said, "subrouter lifecycle control") || !strings.Contains(said, who) {
+		t.Fatalf("the drain was not logged with its caller (%s):\n%s", who, said)
+	}
+	var status map[string]any
+	if out, err := run("drain-status"); err != nil || json.Unmarshal([]byte(out), &status) != nil || status["draining"] != true || status["active_websocket_turns"] == nil {
+		t.Fatalf("drain-status = %v\n%s", err, out)
+	}
+	if out, err := run("resume"); err != nil || server.Lifecycle.Draining() {
+		t.Fatalf("resume = %v (draining=%v)\n%s", err, server.Lifecycle.Draining(), out)
+	}
+	for _, program := range []string{"subrouter", "sr"} {
+		if err := runForProgram(program, []string{"drain-status"}); err != nil {
+			t.Fatalf("%s drain-status: %v", program, err)
+		}
+	}
+	server.Lifecycle.BeginShutdown()
+	if out, err := run("resume"); err == nil || !strings.Contains(err.Error(), "shutting down") {
+		t.Fatalf("a resume as the daemon stops = %v\n%s", err, out)
 	}
 
-	server := drainSocketTestServer(nil)
-	sock := serveDrainSocket(filepath.Join(state, drainSocketName), server.DrainSocketHandler(nil), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if sock == nil {
-		t.Fatal("drain socket not served")
-	}
-	// A ~/.subrouter this user cannot look into -- `sudo -u subrouter` with the
-	// operator's HOME -- does not shadow the service's socket.
-	if err := os.Mkdir(filepath.Join(home, ".subrouter"), 0); err != nil {
+	if err := os.Chmod(own, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(filepath.Join(home, ".subrouter"), 0o700) })
-	if _, _, err := runDrainCommand(t, "drain", ""); err != nil || !server.Lifecycle.Draining() {
-		t.Fatalf("drain with no --socket = %v (draining=%v), want the service's socket found through the env file", err, server.Lifecycle.Draining())
-	}
-	if err := os.Chmod(filepath.Join(home, ".subrouter"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-
 	if os.Geteuid() != 0 {
-		// The socket is the service user's: anyone else is told to sudo.
-		if err := os.Chmod(filepath.Join(state, drainSocketName), 0); err != nil {
+		if err := os.Chmod(filepath.Dir(sock.path), 0); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := runDrainCommand(t, "drain-status", ""); err == nil || !strings.Contains(err.Error(), "sudo") {
-			t.Fatalf("drain-status on a socket this user cannot open = %v, want a hint to use sudo", err)
-		}
-	}
-
-	sock.close()
-	if _, _, err := runDrainCommand(t, "drain-status", ""); err == nil || !strings.Contains(err.Error(), "no drain socket at") ||
-		!strings.Contains(err.Error(), filepath.Join(state, drainSocketName)) {
-		t.Fatalf("drain-status with no socket anywhere = %v, want every place it looked", err)
-	}
-	t.Setenv(drainSocketEnv, "off")
-	if _, _, err := runDrainCommand(t, "drain", ""); err == nil || !strings.Contains(err.Error(), "serves no drain socket") {
-		t.Fatalf("drain with %s=off = %v, want it named", drainSocketEnv, err)
-	}
-}
-
-// The listener refuses a peer by closing the connection before reading a byte,
-// and which error the client then sees is a race between that close and its
-// own write: a reset or EOF when it reads, EPIPE or (darwin) ENOTCONN when it
-// writes, net/http's "server closed idle connection" when the close lands
-// first. The CLI named only a reset and EOF, so 2 runs in 300 of the
-// refused-peer test got the generic error instead. Here the request always
-// goes out after the close, 200 times: which error each one meets is still up
-// to the transport, and every one of them must read as the refusal. A socket
-// that accepts and then says nothing is not a refusal: that is a timeout, and
-// says so.
-//
-// Watched red: with the errno match back (ECONNRESET, EOF), "drain after the
-// close = drain socket ...: write: broken pipe" in every run of 20; about 1
-// attempt in 25 meets a broken pipe rather than EOF.
-func TestDrainSocketCallsAConnectionClosedUnansweredARefusal(t *testing.T) {
-	socket := filepath.Join(claudeSocketTestDir(t), drainSocketName)
-	listener, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	closed := make(chan struct{}, 1)
-	hang := make(chan struct{})
-	t.Cleanup(func() { close(hang) })
-	var hangs atomic.Bool
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			if hangs.Load() {
-				go func() { <-hang; _ = conn.Close() }()
-				continue
-			}
-			_ = conn.Close()
-			closed <- struct{}{}
-		}
-	}()
-	previous := drainSocketDialed
-	drainSocketDialed = func() { <-closed }
-	t.Cleanup(func() { drainSocketDialed = previous })
-	for i := 0; i < 200; i++ {
-		if _, _, err := runDrainCommand(t, "drain", socket); err == nil || !strings.Contains(err.Error(), "refused this user") {
-			t.Fatalf("attempt %d: drain after the close = %v, want it told it was refused", i, err)
-		}
-	}
-
-	drainSocketDialed = func() {}
-	hangs.Store(true)
-	previousTimeout := drainCommandTimeout
-	drainCommandTimeout = 200 * time.Millisecond
-	t.Cleanup(func() { drainCommandTimeout = previousTimeout })
-	if _, _, err := runDrainCommand(t, "drain-status", socket); err == nil || strings.Contains(err.Error(), "refused") || !strings.Contains(err.Error(), "Timeout") {
-		t.Fatalf("drain-status on a socket that never answers = %v, want a timeout, not a refusal", err)
-	}
-}
-
-// When the service's env file sets SUBROUTER_DRAIN_SOCKET, the service's
-// socket is what it says: none for off or a relative path (the daemon refuses
-// one), and that path otherwise. The CLI used to add install-systemd's default
-// path after it regardless, so a stale drain.sock left there by a SIGKILL was
-// picked and reported as "the daemon that left it there is not running" while
-// the daemon ran with its socket turned off.
-//
-// Watched red: before the change, off and the relative path each reported the
-// stale default socket, and the moved socket's error named the default.
-func TestDrainCommandTakesTheServicesSettingOverTheDefaultPath(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("SUBROUTER_STATE_DIR", "")
-	t.Setenv(drainSocketEnv, "")
-	etc := t.TempDir()
-	previousEtc, previousHome := systemdEtcDir, systemdServiceHome
-	systemdEtcDir = etc
-	systemdServiceHome = claudeSocketTestDir(t)
-	t.Cleanup(func() { systemdEtcDir, systemdServiceHome = previousEtc, previousHome })
-	envFile := filepath.Join(etc, "default", "subrouter")
-	if err := os.MkdirAll(filepath.Dir(envFile), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	// What a SIGKILLed daemon leaves at install-systemd's default path.
-	stale := filepath.Join(systemdServiceHome, drainSocketName)
-	dead, err := net.ListenUnix("unix", &net.UnixAddr{Name: stale, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	dead.SetUnlinkOnClose(false)
-	_ = dead.Close()
-
-	moved := filepath.Join(claudeSocketTestDir(t), "moved.sock")
-	for value, want := range map[string]string{
-		"off":        "sets SUBROUTER_DRAIN_SOCKET=off: the daemon serves no drain socket",
-		"None":       "sets SUBROUTER_DRAIN_SOCKET=None: the daemon serves no drain socket",
-		"drain.sock": "sets SUBROUTER_DRAIN_SOCKET=drain.sock, which is not an absolute path: the daemon serves no drain socket",
-		moved:        moved + ": no daemon runs here",
-	} {
-		if err := os.WriteFile(envFile, []byte("SUBROUTER_ADDR=100.64.0.1:31415\nSUBROUTER_DRAIN_SOCKET="+value+"\n"), 0o600); err != nil {
+		_, err := run("drain")
+		if err := os.Chmod(filepath.Dir(sock.path), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		_, _, err := runDrainCommand(t, "drain-status", "")
-		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "not running") || strings.Contains(err.Error(), stale) {
-			t.Errorf("drain-status with the env file's %s=%s = %v, want %q and no word of the stale %s", drainSocketEnv, value, err, want, stale)
-		}
-		if value != moved && (err == nil || !strings.Contains(err.Error(), envFile)) {
-			t.Errorf("%s=%s: %v does not name %s", drainSocketEnv, value, err, envFile)
+		if err == nil || !strings.Contains(err.Error(), "sudo sr drain") {
+			t.Fatalf("drain by somebody who may not look into the service's folder = %v, want a hint to use sudo", err)
 		}
 	}
 }
 
-// `sudo subrouter drain-status` runs as root against a socket in a directory
-// the service user owns, so what answers there may be the service user's own
-// listener rather than the daemon. What it sends is never written raw to
-// root's terminal: a JSON answer is re-encoded, anything else is quoted, and
-// an error body is quoted. And the socket must be a socket, not a symlink the
-// service user could point at another listener.
-//
-// Watched red: before the change the escape sequences reached stdout and the
-// error unchanged, and the symlink was followed.
+// `sudo subrouter drain-status` is root, and what answers there may be a listener of the service's user. Nothing that it sends
+// reaches root's terminal raw, and a link that this user put at the path leads nowhere.
 func TestDrainCommandNeverPrintsTheAnswerRaw(t *testing.T) {
-	dir := claudeSocketTestDir(t)
-	socket := filepath.Join(dir, drainSocketName)
-	listener, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
 	// OSC 52 writes the terminal's clipboard; CSI (0x9b) and BEL follow.
 	const hostile = "\x1b]52;c;aGVsbG8=\x07\u009b2J"
-	answer := map[string]struct {
-		code int
-		body string
-	}{
-		"/_subrouter/drain-status": {http.StatusOK, `{"draining": true, "note": "` + "\u009b" + `31m", "\u001b": 1}`},
-		"/_subrouter/drain":        {http.StatusOK, "draining" + hostile},
-		"/_subrouter/resume":       {http.StatusConflict, "no" + hostile},
-	}
-	server := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		a := answer[r.URL.Path]
-		w.WriteHeader(a.code)
-		_, _ = io.WriteString(w, a.body)
-	})}
-	go func() { _ = server.Serve(listener) }()
-	t.Cleanup(func() { _ = server.Close() })
-
+	sock, run := drainCommandMachine(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/_subrouter/drain-status":
+			_, _ = io.WriteString(w, `{"draining": true, "note": "`+"\u009b"+`31m", "\u001b": 1}`)
+		case "/_subrouter/resume":
+			w.WriteHeader(http.StatusConflict)
+			_, _ = io.WriteString(w, "no"+hostile)
+		default:
+			_, _ = io.WriteString(w, "draining"+hostile)
+		}
+	}), slog.New(slog.DiscardHandler))
 	raw := func(s string) bool { return strings.ContainsAny(s, "\x1b\x07\u009b") }
-	stdout, _, err := runDrainCommand(t, "drain-status", socket)
-	if err != nil || raw(stdout) || !strings.Contains(stdout, `"draining": true`) {
-		t.Errorf("drain-status = %v %q, want the JSON re-encoded with no raw control character", err, stdout)
+	if out, err := run("drain-status"); err != nil || raw(out) || !strings.Contains(out, `"draining": true`) {
+		t.Errorf("drain-status = %v %q", err, out)
 	}
-	stdout, _, err = runDrainCommand(t, "drain", socket)
-	if err == nil || raw(stdout) || raw(err.Error()) || !strings.Contains(err.Error(), "not the daemon's JSON") {
-		t.Errorf("drain answered with non-JSON = %v, stdout %q: want an error quoting it", err, stdout)
+	for _, verb := range []string{"drain", "resume"} {
+		if out, err := run(verb); err == nil || raw(out) || raw(err.Error()) {
+			t.Errorf("%s = %v, printed %q", verb, err, out)
+		}
 	}
-	stdout, _, err = runDrainCommand(t, "resume", socket)
-	if err == nil || raw(stdout) || raw(err.Error()) || !strings.Contains(err.Error(), "409") {
-		t.Errorf("resume answered 409 = %v, stdout %q: want the body quoted", err, stdout)
-	}
-
-	link := filepath.Join(dir, "link.sock")
-	if err := os.Symlink(socket, link); err != nil {
+	elsewhere := sock.path + ".elsewhere"
+	if err := errors.Join(os.Rename(sock.path, elsewhere), os.Symlink(elsewhere, sock.path)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := runDrainCommand(t, "drain-status", link); err == nil || !strings.Contains(err.Error(), "not a socket") {
-		t.Errorf("drain-status through a symlink = %v, want it refused as not a socket", err)
+	if out, err := run("drain-status"); err == nil {
+		t.Errorf("drain-status went through a link: %s", out)
 	}
 }

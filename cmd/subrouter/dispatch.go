@@ -103,7 +103,7 @@ func runForProgram(program string, args []string) error {
 	case "fingerprint":
 		return fingerprintCommand(args[1:])
 	case "drain", "resume", "drain-status":
-		return drainCommand(args[0], args[1:], os.Stdout, os.Stderr)
+		return drainCommand(program, args[0], args[1:], os.Stdout, os.Stderr)
 	case "token":
 		return tokenCommand(args[1:], os.Stdout, os.Stderr, time.Now)
 	case "completion":
