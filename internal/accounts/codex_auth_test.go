@@ -183,6 +183,36 @@ func TestSyncActiveToStoreDoesNotOverwriteNewerStoredToken(t *testing.T) {
 	}
 }
 
+// A switch that waited for a renewal of the same account goes by what the
+// renewal left, and not by the record that it read before it waited.
+func TestASwitchThatWaitedForARenewalKeepsTheRenewedLogin(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	store := CodexStore{Dir: t.TempDir()}
+	const email = "founders@example.com"
+	if err := store.SaveStored(storedOAuthAccount(email, "due", time.Now().Add(-time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteActiveCodexAuth(storedOAuthAccount(email, "own", time.Now().Add(time.Minute)).Auth); err != nil {
+		t.Fatal(err)
+	}
+	renewal, err := store.lockStoredAccount(email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	switched := make(chan error, 1)
+	go func() { switched <- store.SyncActiveToStore() }()
+	time.Sleep(300 * time.Millisecond) // it has read the record and waits
+	if err := store.saveStoredUnlocked(storedOAuthAccount(email, "renewed", time.Now().Add(time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(renewal.Close(), <-switched); err != nil {
+		t.Fatal(err)
+	}
+	if got := storedRefreshToken(t, store, email); got != "renewed-refresh" {
+		t.Fatalf("the record holds %q, want the renewed login", got)
+	}
+}
+
 // The sync reports the record it re-stamped with ~/.codex's credential, and
 // nothing when it kept a newer stored credential (PATCHES §136).
 func TestSyncActiveToStoreBeforeSaveReportsTheRecordItRestamped(t *testing.T) {

@@ -483,10 +483,10 @@ func (s Store) importInto(ctx context.Context, folder, name string, credential C
 			if err := s.ensureClaudeProfileInstanceDirAvailable(*data, name, folder); err != nil {
 				return err
 			}
+			defer lockClaudeCodeStore(ctx, dir).release()
 			if err := s.deleteItems(ctx, dir); err != nil && !dated {
 				return err
 			}
-			defer lockClaudeCodeStore(ctx, dir).release()
 			if err := writeLoginFile(dir, &credential); err != nil {
 				return err
 			}

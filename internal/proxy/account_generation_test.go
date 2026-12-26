@@ -155,12 +155,20 @@ func TestAJournalOfAnOlderBuildIsSetAside(t *testing.T) {
 	if err := claudeStore.ImportProfileCredential("work", agentclaude.CredentialInfo{AccessToken: "access", RefreshToken: "refresh"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(accountRollbackActivePath(root), []byte(`{"version":2,"target":"claude-unpublished-profile","target_id":"gone","progress":"prepared"}`), 0o600); err != nil {
-		t.Fatal(err)
+	left := func() {
+		t.Helper()
+		if err := os.WriteFile(accountRollbackActivePath(root), []byte(`{"version":2,"target":"claude-unpublished-profile","target_id":"gone","progress":"prepared"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
+	left()
 	ref, err := OpenAccountRef(accounts.CodexStore{Dir: filepath.Join(root, "accounts")}, claudeStore, http.DefaultClient)
 	if err != nil || len(ref.All()) != 1 {
 		t.Fatalf("the daemon starts with %+v (%v), want its account", ref.All(), err)
+	}
+	left() // by an older command beside the daemon that runs
+	if _, _, err := ref.reloadIfDiskGenerationChanged(context.Background()); err != nil || len(ref.All()) != 1 {
+		t.Fatalf("the daemon goes on with %+v (%v), want its account", ref.All(), err)
 	}
 }
 
