@@ -43,6 +43,10 @@ const (
 	// lookLast is how long a refused turn waits for an answer of the boxes that are
 	// gone.
 	lookLast = time.Second
+
+	movesPerTurn    = 3
+	bodyMax         = 128 << 20 // what a box can send twice
+	bodyCompressMin = 32 << 10
 )
 
 // Front answers at the one address that a machine's agents know.

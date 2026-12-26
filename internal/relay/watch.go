@@ -14,6 +14,12 @@ import (
 // until it answers.
 
 const (
+	// warmConnections are kept open to each box, so a turn starts with no
+	// handshake: two round trips.
+	warmConnections = 4
+	warmEvery       = 4 * time.Minute
+	rewarmAfter     = 5 * time.Second
+
 	// A box that said nothing for quietAfter is looked for before a chat goes to it
 	// that does not live there (attempt).
 	quietAfter = 5 * time.Second

@@ -101,11 +101,9 @@ func TestLinkClient(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r, err := New([]*Box{box}, "token", slog.New(slog.DiscardHandler))
-		if err != nil {
-			t.Fatal(err)
-		}
-		go r.KeepWarm(ctx)
+		box.Know("token")
+		r := NewFront(ctx, func() []*Box { return []*Box{box} }, slog.New(slog.DiscardHandler))
+		go r.Run()
 		time.Sleep(2 * time.Second)
 		box.unpacks.Store(packed)
 		front := httptest.NewServer(r)
