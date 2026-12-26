@@ -15,7 +15,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	accountpkg "github.com/discordwell/subrouter/account"
@@ -31,15 +30,13 @@ type CodexStore struct {
 
 const migrationBatchControlLockID = ".subrouter-migration-batch-control"
 
-var storedAccountProcessLocks sync.Map
+// lockPath is the lock of one login. Its name is an older worker's too.
+func (s CodexStore) lockPath(email string) string {
+	return filepath.Join(s.Dir, "."+accountLockFilename(email)+".lock")
+}
 
-func storedAccountProcessMutex(storeDir, identifier string) *sync.Mutex {
-	key, err := filepath.Abs(filepath.Join(storeDir, "."+accountLockFilename(identifier)+".lock"))
-	if err != nil {
-		key = filepath.Clean(filepath.Join(storeDir, "."+accountLockFilename(identifier)+".lock"))
-	}
-	value, _ := storedAccountProcessLocks.LoadOrStore(key, &sync.Mutex{})
-	return value.(*sync.Mutex)
+func (s CodexStore) lockStoredAccount(email string) (*fsutil.Lock, error) {
+	return fsutil.LockFile(context.Background(), s.lockPath(email))
 }
 
 // StoredAccountLease holds the same process and cross-process account lock used
@@ -51,7 +48,7 @@ func storedAccountProcessMutex(storeDir, identifier string) *sync.Mutex {
 type StoredAccountLease struct {
 	store      CodexStore
 	identifier string
-	lock       *accountFileLock
+	lock       *fsutil.Lock
 	closed     bool
 }
 
@@ -971,7 +968,7 @@ func validateMigrationBatchID(batchID string) error {
 	return nil
 }
 
-func (s CodexStore) lockStoredAccounts(identifiers []string) ([]*accountFileLock, error) {
+func (s CodexStore) lockStoredAccounts(identifiers []string) ([]*fsutil.Lock, error) {
 	unique := make(map[string]struct{}, len(identifiers))
 	canonical := make([]string, 0, len(identifiers))
 	for _, identifier := range identifiers {
@@ -986,7 +983,7 @@ func (s CodexStore) lockStoredAccounts(identifiers []string) ([]*accountFileLock
 		canonical = append(canonical, key)
 	}
 	sort.Strings(canonical)
-	locks := make([]*accountFileLock, 0, len(canonical))
+	locks := make([]*fsutil.Lock, 0, len(canonical))
 	for _, identifier := range canonical {
 		lock, err := s.lockStoredAccount(identifier)
 		if err != nil {
@@ -998,7 +995,7 @@ func (s CodexStore) lockStoredAccounts(identifiers []string) ([]*accountFileLock
 	return locks, nil
 }
 
-func closeAccountFileLocks(locks []*accountFileLock) {
+func closeAccountFileLocks(locks []*fsutil.Lock) {
 	for i := len(locks) - 1; i >= 0; i-- {
 		_ = locks[i].Close()
 	}

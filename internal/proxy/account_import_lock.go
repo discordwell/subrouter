@@ -2,46 +2,32 @@ package proxy
 
 import (
 	"context"
-	"errors"
+	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
-const accountImportLockRetryInterval = 10 * time.Millisecond
-
-var errAccountImportTransactionBusy = errors.New("account import transaction is busy")
-
-func lockMutexContext(ctx context.Context, mutex *sync.Mutex) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if mutex.TryLock() {
-		return nil
-	}
-	ticker := time.NewTicker(accountImportLockRetryInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ticker.C:
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if mutex.TryLock() {
-				return nil
-			}
-		}
-	}
+func accountImportLockPath(storeDir string) string {
+	return filepath.Join(storeDir, ".account-import.lock")
 }
 
-func waitAccountImportLockRetry(ctx context.Context) error {
-	timer := time.NewTimer(accountImportLockRetryInterval)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
+func lockAccountImportTransaction(ctx context.Context, storeDir string) (*fsutil.Lock, error) {
+	return fsutil.LockFile(ctx, accountImportLockPath(storeDir))
+}
+
+func lockMutexContext(ctx context.Context, mutex *sync.Mutex) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if mutex.TryLock() {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 }

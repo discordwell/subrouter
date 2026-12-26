@@ -180,7 +180,7 @@ func (s Store) MarkProfileSupersedes(name string, servers ...string) error {
 // updateProfile writes the registry when change reports that it changed the
 // profile.
 func (s Store) updateProfile(operation, name string, change func(*Profile) bool) error {
-	lock, err := lockProfileRegistry(s.ProfilesPath())
+	lock, err := fsutil.LockFile(context.Background(), s.ProfilesPath()+".lock")
 	if err != nil {
 		return err
 	}
@@ -725,7 +725,7 @@ func profileInstancePathKey(path string) string {
 func lockProfileCredentialPaths(
 	ctx context.Context,
 	paths []string,
-) (locks []*profileCredentialLock, err error) {
+) (locks []*fsutil.Lock, err error) {
 	keyedPaths := make(map[string]string, len(paths))
 	for _, path := range paths {
 		key := profileInstancePathKey(path)
@@ -740,7 +740,7 @@ func lockProfileCredentialPaths(
 	sort.Strings(keys)
 	for _, key := range keys {
 		path := keyedPaths[key]
-		lock, lockErr := lockProfileCredential(ctx, path)
+		lock, lockErr := fsutil.LockFile(ctx, profileCredentialLockPath(path))
 		if lockErr != nil {
 			_ = closeProfileCredentialLocks(locks)
 			return nil, lockErr
@@ -750,7 +750,7 @@ func lockProfileCredentialPaths(
 	return locks, nil
 }
 
-func closeProfileCredentialLocks(locks []*profileCredentialLock) error {
+func closeProfileCredentialLocks(locks []*fsutil.Lock) error {
 	var closeErr error
 	for index := len(locks) - 1; index >= 0; index-- {
 		closeErr = errors.Join(closeErr, locks[index].Close())
@@ -1402,7 +1402,7 @@ func stagedProfileInstanceRoots(instancePath string) ([]string, error) {
 // longer in the registry are deleted. A live replacement plus a staged secret,
 // or multiple possible stages, is left untouched and reported as ambiguous.
 func (s Store) ReconcileProfileInstanceStagesContext(ctx context.Context) (err error) {
-	registryLock, err := lockProfileRegistryContext(ctx, s.ProfilesPath())
+	registryLock, err := fsutil.LockFile(ctx, s.ProfilesPath()+".lock")
 	if err != nil {
 		return err
 	}
@@ -1978,7 +1978,7 @@ func (s Store) ActiveProfile() string {
 }
 
 func (s Store) SetActiveProfile(name string) error {
-	lock, err := lockProfileRegistry(s.ProfilesPath())
+	lock, err := fsutil.LockFile(context.Background(), s.ProfilesPath()+".lock")
 	if err != nil {
 		return err
 	}
@@ -2001,7 +2001,7 @@ func (s Store) CreateProfile(name string) (string, error) {
 	if err := ValidateProfileNameAllowEmail(name); err != nil {
 		return "", err
 	}
-	lock, err := lockProfileRegistry(s.ProfilesPath())
+	lock, err := fsutil.LockFile(context.Background(), s.ProfilesPath()+".lock")
 	if err != nil {
 		return "", err
 	}
@@ -2056,7 +2056,7 @@ func (s Store) RegisterProfile(name, dir string) error {
 	if !safeProfileDir(dir) {
 		return errors.New("Claude profile directory is invalid")
 	}
-	lock, err := lockProfileRegistry(s.ProfilesPath())
+	lock, err := fsutil.LockFile(context.Background(), s.ProfilesPath()+".lock")
 	if err != nil {
 		return err
 	}
@@ -2098,7 +2098,7 @@ func (s Store) ImportProfileCredential(name string, credential CredentialInfo) (
 	if err := credential.Validate(); err != nil {
 		return err
 	}
-	lock, err := lockProfileRegistry(s.ProfilesPath())
+	lock, err := fsutil.LockFile(context.Background(), s.ProfilesPath()+".lock")
 	if err != nil {
 		return err
 	}
@@ -2214,7 +2214,7 @@ func (s Store) RenameProfile(oldName, newName string) error {
 	if err := ValidateProfileNameAllowEmail(newName); err != nil {
 		return err
 	}
-	lock, err := lockProfileRegistry(s.ProfilesPath())
+	lock, err := fsutil.LockFile(context.Background(), s.ProfilesPath()+".lock")
 	if err != nil {
 		return err
 	}
@@ -2307,7 +2307,7 @@ func (s Store) RemoveProfileIfCredentialContext(ctx context.Context, name string
 // registry lock and every credential lock held, before anything is backed up
 // or staged; its error keeps the profile.
 func (s Store) removeProfileContext(ctx context.Context, name string, check func(dir string) error) (removed bool, err error) {
-	lock, err := lockProfileRegistryContext(ctx, s.ProfilesPath())
+	lock, err := fsutil.LockFile(ctx, s.ProfilesPath()+".lock")
 	if err != nil {
 		return false, err
 	}
@@ -2426,7 +2426,7 @@ func (s Store) removeProfileContext(ctx context.Context, name string, check func
 // Callers must hold the account-disk transaction across this removal and the
 // subsequent publication of the credential-less generation.
 func (s Store) RemoveUnpublishedProfileContext(ctx context.Context, name string) (removed bool, err error) {
-	lock, err := lockProfileRegistryContext(ctx, s.ProfilesPath())
+	lock, err := fsutil.LockFile(ctx, s.ProfilesPath()+".lock")
 	if err != nil {
 		return false, err
 	}
@@ -2512,7 +2512,7 @@ func (s Store) PrepareUnpublishedProfileRemovalContext(
 	if err := ValidateProfileNameAllowEmail(name); err != nil {
 		return false, err
 	}
-	lock, err := lockProfileRegistryContext(ctx, s.ProfilesPath())
+	lock, err := fsutil.LockFile(ctx, s.ProfilesPath()+".lock")
 	if err != nil {
 		return false, err
 	}
@@ -2571,7 +2571,7 @@ func (s Store) prepareExactProfileRemovalContext(
 	if err := ValidateProfileNameAllowEmail(name); err != nil {
 		return snapshot, false, err
 	}
-	lock, err := lockProfileRegistryContext(ctx, s.ProfilesPath())
+	lock, err := fsutil.LockFile(ctx, s.ProfilesPath()+".lock")
 	if err != nil {
 		return snapshot, false, err
 	}
@@ -2639,7 +2639,7 @@ func (s Store) CompleteExactProfileRemovalContext(
 	if !safeProfileDir(expected.InstanceDir) {
 		return false, errors.New("Claude profile rollback instance directory is invalid")
 	}
-	lock, err := lockProfileRegistryContext(ctx, s.ProfilesPath())
+	lock, err := fsutil.LockFile(ctx, s.ProfilesPath()+".lock")
 	if err != nil {
 		return false, err
 	}
@@ -3161,9 +3161,8 @@ func (s Store) CleanupInstanceContext(ctx context.Context, dir string) error {
 	return nil
 }
 
-// profileCredentialLockPath names the flock file guarding one profile
-// instance's credential. It is shared with lockProfileCredential so the two
-// cannot drift; the lock lives next to the instance directory, not inside it.
+// profileCredentialLockPath names the lock file guarding one profile
+// instance's credential. It lives next to the instance directory, not inside it.
 func profileCredentialLockPath(instancePath string) string {
 	if resolved, err := filepath.EvalSymlinks(instancePath); err == nil {
 		instancePath = resolved
@@ -3171,9 +3170,8 @@ func profileCredentialLockPath(instancePath string) string {
 	return filepath.Clean(instancePath) + ".credentials.lock"
 }
 
-// profileRefreshLockPath names the flock file lockProfileRefresh holds across
-// one profile's OAuth round trip. Shared with lockProfileRefresh for the same
-// reason as profileCredentialLockPath.
+// profileRefreshLockPath names the lock file held across one profile's OAuth
+// round trip.
 func profileRefreshLockPath(instancePath string) string {
 	if resolved, err := filepath.EvalSymlinks(instancePath); err == nil {
 		instancePath = resolved
@@ -3543,14 +3541,14 @@ func (s Store) prepareSharedState(instancePath string) (err error) {
 	if err := os.MkdirAll(s.SharedStateDir, 0o700); err != nil {
 		return err
 	}
-	sharedLock, err := lockProfileCredential(
-		context.Background(), filepath.Join(s.SharedStateDir, ".subrouter-shared-state-migration"),
+	sharedLock, err := fsutil.LockFile(
+		context.Background(), profileCredentialLockPath(filepath.Join(s.SharedStateDir, ".subrouter-shared-state-migration")),
 	)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, sharedLock.Close()) }()
-	profileLock, err := lockProfileCredential(context.Background(), instancePath)
+	profileLock, err := fsutil.LockFile(context.Background(), profileCredentialLockPath(instancePath))
 	if err != nil {
 		return err
 	}
@@ -4407,7 +4405,7 @@ func credentialLockFailure(err error) error {
 // where a rotation rescueRotation saved is taken back (adoptRescuedRotation),
 // before anything can exchange the refresh token that rotation spent.
 func (s Store) ReadCredential(ctx context.Context, instancePath string) (credential *CredentialInfo, err error) {
-	lock, err := lockProfileCredential(ctx, instancePath)
+	lock, err := fsutil.LockFile(ctx, profileCredentialLockPath(instancePath))
 	if err != nil {
 		forgetKeychainAnswer(instancePath)
 		return nil, observeCredentialRead(instancePath, credentialLockFailure(err))
@@ -4854,7 +4852,7 @@ func (s Store) HoldProfileRefresh(ctx context.Context, name string, hold func() 
 		return err
 	}
 	instancePath := s.claudeInstancePath(name)
-	refreshLock, err := lockProfileRefresh(ctx, instancePath)
+	refreshLock, err := fsutil.LockFile(ctx, profileRefreshLockPath(instancePath))
 	if err != nil {
 		return fmt.Errorf("take Claude profile %q's refresh lock: %w", name, err)
 	}
@@ -4930,7 +4928,7 @@ func (s Store) refreshProfileCredential(ctx context.Context, client *http.Client
 			return account, credential, false, nil
 		}
 	}
-	refreshLock, err := lockProfileRefresh(ctx, configDir)
+	refreshLock, err := fsutil.LockFile(ctx, profileRefreshLockPath(configDir))
 	if err != nil {
 		// The refresh lock is taken before the read it guards, so failing to
 		// take it is that read failing (credentialLockFailure), counted
@@ -5183,7 +5181,7 @@ func (s Store) persistRefreshedCredential(ctx context.Context, profile Profile, 
 // rotation. The one exception is a store emptied because the profile itself
 // was removed, checked under this lock: the rotation belongs to nobody then.
 func (s Store) writeRefreshedCredentialIfUnchanged(ctx context.Context, profile Profile, instancePath string, before, refreshed CredentialInfo) (credential *CredentialInfo, err error) {
-	lock, err := lockProfileCredential(ctx, instancePath)
+	lock, err := fsutil.LockFile(ctx, profileCredentialLockPath(instancePath))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errRotationLockNotTaken, err)
 	}
@@ -5439,7 +5437,7 @@ func (s Store) profileStillAt(profile Profile, instancePath string) bool {
 }
 
 func (s Store) WriteCredential(ctx context.Context, instancePath string, credential CredentialInfo) (err error) {
-	lock, err := lockProfileCredential(ctx, instancePath)
+	lock, err := fsutil.LockFile(ctx, profileCredentialLockPath(instancePath))
 	if err != nil {
 		return err
 	}

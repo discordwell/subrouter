@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
 // What happens to a rotation after 34.1 has kept it: a rotation saved beside
@@ -67,7 +69,7 @@ func (e *tokenEndpoint) tokensPresented() []string {
 // on a `security` that will not answer holds it, and returns the release.
 func holdCredentialLock(t *testing.T, configDir string) func() {
 	t.Helper()
-	lock, err := lockProfileCredential(context.Background(), configDir)
+	lock, err := fsutil.LockFile(context.Background(), profileCredentialLockPath(configDir))
 	if err != nil {
 		t.Fatalf("take the credential lock: %v", err)
 	}

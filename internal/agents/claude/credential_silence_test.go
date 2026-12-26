@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
 // The benefit of the doubt ErrCredentialUnchecked gives a store that did not
@@ -522,7 +523,7 @@ func TestACredentialLockThatCannotBeTakenIsTheReadFailing(t *testing.T) {
 	}
 
 	store, _, configDir := setup(t)
-	held, err := lockProfileCredential(context.Background(), configDir)
+	held, err := fsutil.LockFile(context.Background(), profileCredentialLockPath(configDir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -534,7 +535,7 @@ func TestACredentialLockThatCannotBeTakenIsTheReadFailing(t *testing.T) {
 	held.Close()
 
 	path := profileCredentialLockPath(configDir)
-	if err := errors.Join(os.RemoveAll(path), os.Mkdir(path, 0o700)); err != nil { // EISDIR
+	if err := errors.Join(os.RemoveAll(path), os.MkdirAll(filepath.Join(path, "kept"), 0o700)); err != nil { // EISDIR
 		t.Fatal(err)
 	}
 	if _, err := store.ReadCredential(context.Background(), configDir); !errors.Is(err, ErrCredentialUnavailable) || errors.Is(err, ErrCredentialUnchecked) {
