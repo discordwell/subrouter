@@ -475,7 +475,7 @@ func (s Server) warmHere(agent, sessionID string) (account string, idle time.Dur
 	if !ok || assignment.AccountID == "" || !s.sessionWarm(agent, sessionID) {
 		return "", 0, false
 	}
-	if _, _, held := s.peerHold(session.ScopedSessionKey(agent, sessionID)); held {
+	if _, elsewhere := s.livesOn(agent, sessionID); elsewhere {
 		return "", 0, false
 	}
 	if s.activeSession(agent, sessionID) {

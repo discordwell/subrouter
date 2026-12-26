@@ -1167,7 +1167,7 @@ func (s Server) autoResetWarmSessionOn(account accounts.Account) bool {
 		}
 		warm := time.Since(assignment.UpdatedAt) < warmSessionIdleTTL || time.Since(assignment.AnsweredAt) < warmSessionIdleTTL ||
 			active.Active(assignment.AgentType, assignment.SessionID)
-		if warm && !s.remotePoolDelegated(assignment.AgentType, assignment.SessionID) {
+		if _, elsewhere := s.livesOn(assignment.AgentType, assignment.SessionID); warm && !elsewhere {
 			return true
 		}
 	}

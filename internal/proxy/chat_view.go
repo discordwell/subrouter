@@ -48,8 +48,8 @@ func (s Server) chatPlaces(id string, pinAge time.Duration) (out []chatPlace) {
 		at := chatPlace{known.SessionID, known.MainModel, known.Chosen}
 		if at.Chosen.On == "" && at.Chosen.Account != known.AccountID {
 			at.Chosen = session.Chosen{Place: session.Place{Account: known.AccountID}, At: known.AnsweredAt.Add(-pinAge), Told: true}
-			if _, hold, held := s.peerHold(session.ScopedSessionKey(known.AgentType, known.SessionID)); held {
-				at.Chosen.Place = session.Place{Account: hold.Account, On: hold.Peer}
+			if place, elsewhere := s.livesOn(known.AgentType, known.SessionID); elsewhere {
+				at.Chosen.Place = place
 			}
 		}
 		if strings.HasPrefix(known.SessionID, id) && at.Chosen.Account != "" {

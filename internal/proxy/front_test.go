@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/relay"
 )
 
@@ -134,6 +135,20 @@ func TestTheListSaysWhichBoxServesAChat(t *testing.T) {
 	request.Header = claudeCodeHeaders()
 	request.Header.Set("Authorization", "Bearer "+ownToken(p.a))
 	server.Handler().ServeHTTP(recorder, request)
+	// A chat that had to leave an account of this machine is still pinned to the next one
+	// here. A restart forgets where the chat was sent, and a reset of that account is not
+	// to be used for it.
+	if _, err := server.Sessions.Put("claude", "cc-session", "ann", ""); err != nil {
+		t.Fatal(err)
+	}
+	server.clearHoldElsewhere("claude:cc-session", nil)
+	markIdle(server.ActiveSessions, "cc-session", time.Minute)
+	if server.autoResetWarmSessionOn(accounts.Account{ID: "ann", Provider: accounts.ProviderClaude}) {
+		t.Error("the chat counts as one of ann's")
+	}
+	if account, _, _ := server.warmHere("claude", "cc-session"); account != "" {
+		t.Errorf("another box is told that the chat lives here, on %s", account)
+	}
 	for _, view := range server.sessionViews() {
 		if view.SessionID == "cc-session" && view.ServedBy == "remote" && view.ServedPeer == "b" && view.ServedAccount == "bee" {
 			return

@@ -74,7 +74,7 @@ func (s Server) pinSubagentFableToOpus(r *http.Request, agentType, sessionID str
 	if s.Sessions == nil || !s.sessionWarm(agentType, sessionID) {
 		return false
 	}
-	if _, _, held := s.peerHold(session.ScopedSessionKey(agentType, sessionID)); held {
+	if _, elsewhere := s.livesOn(agentType, sessionID); elsewhere {
 		return false
 	}
 	assignment, ok := s.Sessions.Get(agentType, sessionID)
