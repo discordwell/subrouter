@@ -705,6 +705,30 @@ func TestATurnIsNotRunTwice(t *testing.T) {
 	}
 }
 
+// A provider may be running a turn for the box that says so. No other box may have it
+// until that one has tried it again and says where it goes, or that it has no account.
+// That turn went round and round for 8 minutes once its account was spent (2026-12-26).
+func TestATurnThatMayRunStaysWithItsBoxUntilThatHasDecided(t *testing.T) {
+	inWorld(t, "here a", func(w *world) {
+		here, a := w.box("here"), w.box("a")
+		for name, decides := range map[string]http.HandlerFunc{"it goes to a": sendTo(a.Pin, ReasonPlaced), "it has no account": refuses(ReasonExhausted)} {
+			clears, before := time.Now().Add(30*second), a.turns()
+			here.says(func(rw http.ResponseWriter, r *http.Request) {
+				if time.Now().After(clears) {
+					decides(rw, r)
+					return
+				}
+				if a.turns() != before {
+					t.Error(name + ": a had it while a provider may have been running it")
+				}
+				rw.Header().Set(AgainOnlyHereHeader, "1")
+				again("the answer broke off")(rw, r)
+			})
+			w.wants(name, w.ask(name), "a", 30*second, 62*second)
+		}
+	})
+}
+
 // While nothing of it has left, a turn is tried again at once: the box closed
 // the connection before it had asked for the turn's body, or while it was idle.
 func TestATurnThatHasNotLeftIsSentAgain(t *testing.T) {
