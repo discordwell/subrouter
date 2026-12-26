@@ -6,7 +6,7 @@ Each promise holds in any situation that a test makes up. The inside of the prog
 
 The promises hold across an update too, forth and back, and while the machines run different versions. `EDGE_OLD=<commit>,<commit>` puts one or two older versions beside this one, for the stories in `internal/edge/updates_test.go` and for worlds with `-old`, in which each replaced machine changes its version. A file that one version writes and the other misreads shows only there.
 
-The net is still wide-meshed, so a quiet run does not show that a change is safe. On 2026-12-22 it noticed 27 of 40 planted faults that its author had read before, and only 4 of 24 that he had not. Later that day new sets that he had not read gave 11 of 14 for the turns that go through a box, and 9 of 14 and then 13 of 16 for logins. The other areas have not been measured again. A number holds only for the code that it was measured on: of 16 faults in the new front for the boxes, which is not in the program yet, the same net saw 4, and with the front's own tests 11.
+The net is still wide-meshed, so a quiet run does not show that a change is safe. On 2026-12-22 it noticed 27 of 40 planted faults that its author had read before, and only 4 of 24 that he had not. Later that day new sets that he had not read gave 11 of 14 for the turns that go through a box, and 9 of 14 and then 13 of 16 for logins. The other areas have not been measured again. A number holds only for the code that it was measured on: of 16 faults in the front for the boxes, the same net saw 4, and with the front's own tests 11.
 
 ### Warm chat stays
 
@@ -82,9 +82,9 @@ Held by `a-box-forgets-the-tokens-for-a-moment` for one thing: a box's refusal o
 
 ### Silent box
 
-A chat waits 15 minutes for a box that answers nothing. Then it moves for good, to another box first, and to this machine only when every other box is down too or has no room. A chat with which somebody goes on on another machine meanwhile starts anew there, if neither that machine nor a box that answers has had it before: nobody can know then that it is warm.
+A chat waits for a box that answers nothing until its prompt cache there is gone: an hour after its last answer, or five minutes for a chat that asks for the short cache. Then it goes on elsewhere for good, at another box first, and at this machine only when every other box has been silent for a quarter of an hour or has no room. What this machine's own lid or network does moves no chat earlier. A chat with which somebody goes on on another machine meanwhile starts anew there, if neither that machine nor a box that answers has had it before: nobody can know then that it is warm.
 
-Held by `a-box-is-gone-for-good`, `a-chat-goes-on-elsewhere-while-its-box-is-silent`, `a-box-is-gone-for-a-rented-machine`, `one-of-two-boxes-dies`, `a-box-that-takes-and-never-answers`, `the-laptops-network-refuses-for-twenty-minutes`, `nobody-has-room-and-a-box-is-gone`, `every-connection-to-the-box-is-dead`, `thirty-chats-of-a-box-that-is-gone`, `two-turns-of-a-chat-while-it-gets-a-new-place`, `a-chat-gives-up-on-its-box-and-comes-back` and the worlds `a-box`, `two-boxes` and `rented`. Most sessions run behind a plain tunnel to one box, where nothing of ours holds a turn: the worlds `tunnels`.
+Held by `a-chat-waits-for-its-box-while-its-cache-lives`, `a-lid-is-no-silence-of-a-box`, `an-update-while-a-chat-waits-for-its-box`, `a-box-is-gone-for-good`, `a-chat-goes-on-elsewhere-while-its-box-is-silent`, `a-box-is-gone-for-a-rented-machine`, `one-of-two-boxes-dies`, `a-box-that-takes-and-never-answers`, `the-laptops-network-refuses-for-twenty-minutes`, `nobody-has-room-and-a-box-is-gone`, `every-connection-to-the-box-is-dead`, `thirty-chats-of-a-box-that-is-gone`, `two-turns-of-a-chat-while-it-gets-a-new-place`, `a-chat-gives-up-on-its-box-and-comes-back` and the worlds `a-box`, `two-boxes` and `rented`. Most sessions run behind a plain tunnel to one box, where nothing of ours holds a turn: the worlds `tunnels`.
 
 ### Reset once, never lapses
 

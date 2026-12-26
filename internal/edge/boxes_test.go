@@ -527,6 +527,45 @@ var boxes = []Scenario{
 		s.quietly(func() { c.until(20*time.Second, 40) })
 		s.say("about %d minutes later the chat went on with %s", 10*int(time.Since(began).Minutes()/10+0.5), c.was)
 	}},
+	{"a-chat-waits-for-its-box-while-its-cache-lives", virtual, func(s *Stage) {
+		mac, one, _ := s.macAndTwo(disliked("m1"), liked("b1"), disliked("c1"))
+		long, short, idle := mac.chat("long", opus), mac.chat("short", opus), mac.chat("idle", opus)
+		short.short = true
+		for _, c := range []*Chat{long, short, idle} {
+			c.turn()
+		}
+		s.lab.off(one, 100*time.Minute)
+		began := time.Now()
+		s.say("box one says nothing for 100 minutes. One chat asked for the cache of an hour, one for that of five minutes, and nobody works on a third")
+		s.quietly(func() {
+			var all sync.WaitGroup
+			for _, c := range []*Chat{long, short} {
+				all.Go(func() { c.until(20*time.Second, 40) })
+			}
+			all.Wait()
+			time.Sleep(time.Until(began.Add(90 * time.Minute)))
+			idle.turn()
+		})
+		waited := func(c *Chat) int { return 5 * int(c.last.Sub(began).Minutes()/5) }
+		s.say("the first went on with %s after more than %d minutes, the second with %s after more than %d, the third at once with %s when its person came back", long.was, waited(long), short.was, waited(short), idle.was)
+		time.Sleep(20 * time.Minute)
+		s.say("the box is back, and the chats stay where they went")
+		long.turn()
+		idle.turn()
+	}},
+	{"a-lid-is-no-silence-of-a-box", virtual, func(s *Stage) {
+		mac, one, _ := s.macAndTwo(disliked("m1"), liked("b1"), disliked("c1"))
+		long, short := mac.chat("long", opus), mac.chat("short", opus)
+		short.short = true
+		long.turn()
+		short.turn()
+		mac.lid(50 * time.Minute)
+		s.lab.refuses(one, 4*time.Minute)
+		time.Sleep(10 * time.Second) // until the laptop has a network again
+		s.say("the lid was closed for 50 minutes. Box one refuses for the first four after it. The chat with the cache of an hour waits, and that of five minutes goes to the other box")
+		short.until(5*time.Second, 5)
+		long.until(5*time.Second, 5)
+	}},
 	{"a-box-is-away-for-twenty-minutes", virtual, func(s *Stage) {
 		mac, box := s.macAndBox([]*Account{disliked("m1")}, []*Account{liked("b1")})
 		mac.chat("s1", opus).turn()

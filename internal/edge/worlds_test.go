@@ -235,7 +235,7 @@ var kinds = []Kind{
 		box.hold(l.some(draw, with, "b", 1+draw.IntN(3))...)
 		mac.knows(box)
 		l.happens(draw, 3+draw.IntN(6), box.deploy, box.pause(draw), mac.deploy, l.cuts(draw, mac, "box"), l.cuts(draw, mac, "api.anthropic.com"),
-			func() { l.off(box, time.Duration(1+draw.IntN(40))*time.Minute) },
+			func() { l.off(box, time.Duration(1+draw.IntN(120))*time.Minute) },
 			func() {
 				l.closed(Trouble{From: mac.id, To: "box", Err: syscall.ECONNREFUSED}, time.Duration(2+draw.IntN(60))*time.Second)
 			},
@@ -266,7 +266,7 @@ var kinds = []Kind{
 		}
 		seconds := func(from, to int) time.Duration { return time.Duration(from+draw.IntN(to-from)) * time.Second }
 		refuses, away, silent, breaks, forgets := some(), some(), some(), some(), some()
-		short, long, handshakes, forgotten, night, gap := seconds(3, 180), seconds(60, 40*60), seconds(3, 90), seconds(3, 40), seconds(4*60, 25*60), seconds(0, 40)
+		short, long, handshakes, forgotten, night, gap := seconds(3, 180), seconds(60, 120*60), seconds(3, 90), seconds(3, 40), seconds(4*60, 25*60), seconds(0, 40)
 		l.happens(draw, 4+draw.IntN(7), one.deploy, two.deploy, mac.deploy, mac.deploy, some().pause(draw), mac.pause(draw), l.cuts(draw, mac, "one"), l.cuts(draw, mac, "two"),
 			func() { l.refuses(refuses, short) },
 			func() { l.refuses(away, long) },
@@ -290,7 +290,7 @@ var kinds = []Kind{
 		one, two := l.boxes(l.some(draw, with, "b", 1+draw.IntN(2)), l.some(draw, with, "c", 1+draw.IntN(3)))
 		here, there := l.rented("here", one, two), l.rented("there", two, one)
 		l.happens(draw, 3+draw.IntN(6), one.deploy, two.deploy, one.pause(draw), two.pause(draw), here.pause(draw), l.cuts(draw, here, "one"), l.cuts(draw, here, "two"),
-			func() { l.off(one, time.Duration(1+draw.IntN(40))*time.Minute) },
+			func() { l.off(one, time.Duration(1+draw.IntN(120))*time.Minute) },
 			func() { l.refuses(two, time.Duration(2+draw.IntN(120))*time.Second) },
 			func() {
 				l.lose(here, "one", false)
@@ -434,6 +434,7 @@ func (l *Lab) busyDay(draw *rand.Rand, with Mix, doors ...*Machine) {
 			models = append(models, gpt, gpt, gpt)
 		}
 		c := doors[draw.IntN(len(doors))].chat(fmt.Sprintf("c%d", i), models[draw.IntN(len(models))])
+		c.short = i%3 == 1 && !strings.HasPrefix(c.model, "gpt")
 		begins, pace, count := time.Duration(draw.IntN(12*60))*time.Minute, time.Duration(1+draw.IntN(20))*time.Minute, 5+draw.IntN(40)
 		if draw.IntN(3) == 0 { // it works all day
 			begins, pace, count = time.Duration(draw.IntN(120))*time.Minute, time.Duration(1+draw.IntN(9))*time.Minute, 120

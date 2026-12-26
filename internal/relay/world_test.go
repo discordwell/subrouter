@@ -54,9 +54,6 @@ type world struct {
 	mu    sync.Mutex
 }
 
-// patience is the world's own, so that no test hangs on the one in use.
-const patience = 15 * time.Minute
-
 // fakeBox is a box, or for the name "here" the daemon in the front's process. It
 // answers each turn with its name, unless reply does it.
 type fakeBox struct {
@@ -176,7 +173,7 @@ func (w *world) start(life context.Context) (end func()) {
 		slices.SortStableFunc(boxes, func(a, b *Box) int { return slices.Index(w.order, a.Name) - slices.Index(w.order, b.Name) })
 		return boxes // the daemon here is none of them, and so the first
 	}
-	w.f.Patience, w.f.Moves, w.f.Leaving, w.f.Draining = patience, true, w.leaving, w.draining.Load
+	w.f.Leaving, w.f.Draining = w.leaving, w.draining.Load
 	if w.own[0].Here != nil {
 		w.f.Elsewhere = func(context.Context) error {
 			w.mu.Lock()
@@ -483,8 +480,12 @@ func (w *world) request(ctx context.Context, session string, headers ...string) 
 	r.Header.Set("X-Subrouter-Session", session)
 	r.Header.Set("X-Subrouter-Agent", "claude")
 	for i := 0; i < len(headers); i += 2 {
-		if headers[i] == "path" {
+		switch headers[i] {
+		case "path":
 			r.URL.Path = headers[i+1]
+			continue
+		case "body":
+			r.Body, r.ContentLength = io.NopCloser(strings.NewReader(headers[i+1])), int64(len(headers[i+1]))
 			continue
 		}
 		r.Header.Set(headers[i], headers[i+1])
@@ -516,6 +517,14 @@ func (w *world) sends(session string, headers ...string) <-chan answer {
 	synctest.Wait()
 	return got
 }
+
+// Bodies of a chat that asks for the cache of five minutes, and of one that asks for
+// both, whose text looks like a mark.
+const (
+	short  = `{"model":"m","system":[{"type":"text","text":"x","cache_control": {"type":"ephemeral"}}]}`
+	mixed  = `{"model":"m","system":[{"text":"x","cache_control":{"type":"ephemeral", "ttl": "1h"}}],"messages":[{"cache_control":{"type":"ephemeral"}}]}`
+	quoted = `{"model":"m","cache_control":{"type":"ephemeral","ttl":"5m"},"messages":[{"content":"\"cache_control\":{\"ttl\":\"1h\"}"}]}`
+)
 
 // livesOn gives a chat a home by a turn that is answered there.
 func (w *world) livesOn(session, box string) {

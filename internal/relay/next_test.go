@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 )
 
 // The rules for where a turn goes, held against every case that there is: what
@@ -23,14 +24,18 @@ func TestWhereATurnGoesNext(t *testing.T) {
 		is := func(box *Box, any ...ending) bool { return slices.Contains(any, said[box].ending) }
 		for _, home := range []*Box{nil, here, a} {
 			for _, expects := range []*Box{nil, home, b} {
-				for flags := range 8 {
-					mayMove, loose, pinned := yes[flags&1], yes[flags>>1&1], yes[flags>>2&1]
+				for flags := range 16 {
+					loose, pinned := yes[flags&1], yes[flags>>1&1]
+					cold := []time.Duration{0, 0, time.Second, lasts}[flags>>2] // for how long, in this turn
 					cases++
 					turn := &turn{boxes: boxes, home: home, expects: expects, loose: loose, round: round{said: said}}
 					if pinned {
 						turn.key.pin = "x"
 					}
-					ask, wait := turn.next(mayMove)
+					if cold > 0 {
+						turn.lost = time.Now().Add(-cold)
+					}
+					ask, wait := turn.next()
 					broken := func(rule string) {
 						t.Helper()
 						name := func(b *Box) string {
@@ -42,8 +47,8 @@ func TestWhereATurnGoesNext(t *testing.T) {
 						if t.Failed() {
 							return // one is enough to read
 						}
-						t.Errorf("%s: here %v, a %v, b %v, lives on %s, expected by %s, may move %v, loose %v, pinned %v: asks %s and waits for %d",
-							rule, said[here], said[a], said[b], name(home), name(expects), mayMove, loose, pinned, name(ask), len(wait))
+						t.Errorf("%s: here %v, a %v, b %v, lives on %s, expected by %s, cold for %v, loose %v, pinned %v: asks %s and waits for %d",
+							rule, said[here], said[a], said[b], name(home), name(expects), cold, loose, pinned, name(ask), len(wait))
 					}
 					if ask != nil && (!is(ask, unasked) || len(wait) > 0) {
 						broken("a box is asked once a round, and nobody waits meanwhile")
@@ -60,25 +65,24 @@ func TestWhereATurnGoesNext(t *testing.T) {
 						}
 						continue
 					}
-					if home != nil && !loose {
-						if stays := is(home, later, silent) || is(home, gone) && (!mayMove || pinned); stays {
-							if ask != nil || len(wait) != 1 || wait[0] != home {
-								broken("a chat waits for its box and for no other, until that is gone or has no room")
-							}
-							continue
+					away := home != nil && !loose && is(home, later, silent, gone, notOurs)
+					lost := away && cold > 0 && !pinned
+					if away && !lost && is(home, notOurs) {
+						if ask != nil || wait != nil {
+							broken("another certificate is no outage")
 						}
-						if is(home, notOurs) {
-							if ask != nil || wait != nil {
-								broken("another certificate is no outage")
-							}
-							continue
+						continue
+					}
+					if away && !lost {
+						if ask != nil || len(wait) != 1 || wait[0] != home {
+							broken("a chat waits for its box and for no other, until its cache is gone or that box has no room")
 						}
+						continue
 					}
 					others := slices.DeleteFunc(slices.Clone(boxes), func(box *Box) bool { return box == home })
 					some := func(any ...ending) bool {
 						return slices.ContainsFunc(others, func(box *Box) bool { return is(box, any...) })
 					}
-					lost := home != nil && is(home, gone) && !loose
 					switch far := slices.ContainsFunc(others, func(box *Box) bool { return box != here && is(box, unasked) }); {
 					case !lost && some(unasked):
 						if ask == nil {
@@ -88,7 +92,11 @@ func TestWhereATurnGoesNext(t *testing.T) {
 						if ask == nil || ask == here {
 							broken("other boxes come first, and this machine last (2026-11-19)")
 						}
-					case some(later, silent) || loose && home != nil && is(home, later, silent):
+					case lost && is(here, unasked):
+						if first := some(silent) || some(later) && cold < lasts; first != (ask == nil) || first != (len(wait) > 0) {
+							broken("this machine takes a lost chat once no other box can be back in a moment")
+						}
+					case some(later, silent) || home != nil && is(home, later, silent):
 						if ask != nil || len(wait) == 0 {
 							broken("a turn waits while a box may still have room")
 						}
@@ -96,10 +104,6 @@ func TestWhereATurnGoesNext(t *testing.T) {
 							if is(box, later, silent, gone) != slices.Contains(wait, box) {
 								broken("it is called by each box that can come back")
 							}
-						}
-					case lost && is(here, unasked):
-						if ask != here {
-							broken("this machine takes a lost chat when nobody else will")
 						}
 					default:
 						if ask != nil || wait != nil {
@@ -112,7 +116,7 @@ func TestWhereATurnGoesNext(t *testing.T) {
 	}
 	for _, said := range words {
 		turn := &turn{boxes: boxes, home: b, expects: b, doubt: &sending{box: a}, round: round{said: map[*Box]word{a: {ending: said}}}}
-		ask, wait := turn.next(true)
+		ask, wait := turn.next()
 		if said == unasked && ask != a || said != unasked && (ask != nil || len(wait) != 1 || wait[0] != a) {
 			t.Errorf("a may be running the turn, and is %v: it asks %v and waits for %d", said, ask, len(wait))
 		}

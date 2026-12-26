@@ -17,6 +17,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httputil"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,9 +29,6 @@ import (
 )
 
 const (
-	// DefaultPatience is how long a box is silent before it counts as gone. The
-	// owner, 2026-11-19: "at least 5 min b/c cache. probably longer".
-	DefaultPatience = 15 * time.Minute
 	// DefaultWait is as long as an agent stays, and longer. Claude Code leaves a
 	// request that has no answer after 3 to 5 minutes and sends it again, and each
 	// time that costs it one of its tries, as our 503 does. So a shorter wait has an
@@ -50,14 +48,6 @@ const (
 
 // Front answers at the one address that a machine's agents know.
 type Front struct {
-	// Patience is how long a box must have been silent, while this machine was
-	// online, until it is gone.
-	Patience time.Duration
-	// Moves: a chat whose box is gone is placed anew, on another box first and on
-	// this machine last (the owner, 2026-11-19: "I'm like Switzerland"). Without
-	// it the chat waits for its box until its cache is cold, an hour after its last
-	// answer, and is a new chat then.
-	Moves bool
 	// Wait is how long one request waits. Its client sends it again after that.
 	Wait time.Duration
 	// Room is for the turns that wait. A turn for which there is none gets its
@@ -101,7 +91,7 @@ func NewFront(life context.Context, boxes func() []*Box, logger *slog.Logger) *F
 	if logger == nil {
 		logger = slog.Default()
 	}
-	f := &Front{Patience: DefaultPatience, Wait: DefaultWait, Room: Room{Turns: DefaultRoom, Bytes: 512 << 20},
+	f := &Front{Wait: DefaultWait, Room: Room{Turns: DefaultRoom, Bytes: 512 << 20},
 		life: life, boxes: boxes, logger: logger, cold: make(chan struct{}, 1)}
 	f.proxy = &httputil.ReverseProxy{
 		Rewrite:        func(*httputil.ProxyRequest) {},
@@ -200,13 +190,14 @@ func (f *Front) Carry(w http.ResponseWriter, in *http.Request, boxes []*Box, bod
 // the round, so that one step of it does not contradict another.
 func (f *Front) hear(t *turn, box *Box) {
 	over, err := box.silent()
-	words := box.Silence().Words(time.Now(), f.Patience)
+	now, silence := time.Now(), box.Silence()
+	words := silence.Words(now)
 	switch {
 	case err == nil || words == "":
 		return
 	case errors.As(err, new(errWrongBox)):
 		t.said[box] = word{ending: notOurs, err: err}
-	case f.Gone(box):
+	case silence.State(now) == Gone:
 		t.said[box] = word{gone, err, over, words}
 	default:
 		t.said[box] = word{silent, err, over, words}
@@ -218,7 +209,10 @@ func (f *Front) hear(t *turn, box *Box) {
 // has left.
 func (f *Front) goRound(w http.ResponseWriter, in *http.Request, t *turn) (awaited []*Box) {
 	for {
-		box, awaited := t.next(f.Moves)
+		if t.lost.IsZero() && t.cold() {
+			t.lost = time.Now()
+		}
+		box, awaited := t.next()
 		switch {
 		case len(awaited) > 0:
 			return awaited
@@ -243,7 +237,7 @@ func (f *Front) goRound(w http.ResponseWriter, in *http.Request, t *turn) (await
 			f.logger.Info("session goes to another box", "session", t.key.id(), "from", box.Name, "to", t.to.Name, "lives_there", !t.placedTo)
 			t.moves++
 			if t.expects = t.to; !t.placedTo {
-				t.home = t.to
+				t.home, t.used, t.lost = t.to, time.Now(), time.Time{} // only that box knows how old its cache is
 			}
 			continue
 		case t.kind == silent:
@@ -260,9 +254,15 @@ func (f *Front) goRound(w http.ResponseWriter, in *http.Request, t *turn) (await
 }
 
 // next is the one place that decides where a turn goes, and it does so from what
-// the boxes said in this round and from nothing else. It is the box to ask, or
-// the boxes to wait for. Neither means that nobody will take the turn.
-func (t *turn) next(mayMove bool) (ask *Box, wait []*Box) {
+// the boxes said in this round, from whether its chat's cache is gone, and from
+// nothing else. It is the box to ask, or the boxes to wait for. Neither means that
+// nobody will take the turn.
+//
+// The owner, 2026-12-25, on a chat whose box is silent: "can we run them on another
+// box without busting cache. If we can't, we should wait for an hour." After that it
+// is placed as a new chat is, on another box first and on this machine last ("I'm
+// like Switzerland", 2026-11-19).
+func (t *turn) next() (ask *Box, wait []*Box) {
 	if t.doubt != nil { // that box may be running it
 		if t.said[t.doubt.box].ending == unasked {
 			return t.doubt.box, nil
@@ -274,22 +274,18 @@ func (t *turn) next(mayMove bool) (ask *Box, wait []*Box) {
 			return box, nil
 		}
 	}
-	lost := false
-	if t.home != nil && !t.loose {
-		switch t.said[t.home].ending {
-		case later, silent:
-			return nil, []*Box{t.home} // the chat stays where its cache is
-		case notOurs:
-			return nil, nil // that is no outage
-		case gone:
-			if !mayMove || t.key.pin != "" {
-				return nil, []*Box{t.home}
-			}
-			lost = true
-		}
+	home := t.said[t.home].ending
+	away := t.home != nil && !t.loose && slices.Contains([]ending{later, silent, gone, notOurs}, home)
+	lost := away && !t.lost.IsZero() && t.key.pin == ""
+	switch {
+	case !away || lost:
+	case home == notOurs:
+		return nil, nil // that is no outage
+	default:
+		return nil, []*Box{t.home} // the chat stays where its cache is
 	}
 	var here *Box
-	worthIt := false
+	worthIt, first := false, false
 	for _, box := range t.boxes {
 		switch t.said[box].ending {
 		case unasked:
@@ -300,14 +296,19 @@ func (t *turn) next(mayMove bool) (ask *Box, wait []*Box) {
 		case later, silent:
 			worthIt = true // it may have room for the turn
 			wait = append(wait, box)
+			// It comes before this machine, unless it answers and still takes no turn.
+			first = first || box != t.home && (t.said[box].ending == silent || time.Since(t.lost) < lasts)
 		case gone:
 			wait = append(wait, box) // nobody waits for it alone
 		}
 	}
+	if here != nil && !first {
+		return here, nil
+	}
 	if worthIt {
 		return nil, wait
 	}
-	return here, nil
+	return nil, nil
 }
 
 // askTheGone: every box that is there has refused the turn. One that was gone may
@@ -493,7 +494,7 @@ func (f *Front) health(w http.ResponseWriter) {
 	var boxes []state
 	up := false
 	for _, box := range f.boxes() {
-		words := box.Silence().Words(time.Now(), f.Patience)
+		words := box.Silence().Words(time.Now())
 		boxes, up = append(boxes, state{box.Name, words == "", words}), up || words == ""
 	}
 	w.Header().Set("Content-Type", "application/json")

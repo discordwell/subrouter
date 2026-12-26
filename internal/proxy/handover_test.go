@@ -377,11 +377,9 @@ func (p *pair) measure(t *testing.T) {
 	}
 }
 
-// carrier is what a client machine runs: a relay, or in a build with the tag
-// subrouter_front the front that takes its place.
+// carrier is what a client machine runs.
 type carrier struct {
-	http.Handler
-	patience *time.Duration // for a box that is silent
+	*relay.Front
 	keepWarm func(context.Context)
 }
 
@@ -397,7 +395,6 @@ func (p *pair) newRelay(t testing.TB) (carrier, string) {
 		boxes = append(boxes, at)
 	}
 	r := newCarrier(t, boxes, p.token)
-	*r.patience = 0
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go r.keepWarm(ctx)
@@ -679,8 +676,8 @@ func TestACodexSocketThatMeetsItsLimitGoesOnAtTheOtherBox(t *testing.T) {
 	}
 }
 
-// A box that is gone: new sessions go to the other at once, and so does a
-// session whose box does not come back.
+// A box that is gone: new sessions go to the other at once, and so does one whose
+// cache there is gone.
 func TestAClientGoesOnWithTheOtherBox(t *testing.T) {
 	p := newPair(t, map[string]string{"ann": usageRolling(0, 150*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
 	if got := p.claude(t, p.address, "s1", nil); got.status != http.StatusOK || p.provider.last(t).Token != "tok-bee" {
@@ -690,9 +687,26 @@ func TestAClientGoesOnWithTheOtherBox(t *testing.T) {
 	p.b.front.Close()
 	p.b.back.CloseClientConnections()
 	p.b.back.Close()
-	for i, id := range []string{"s1", "s1", "new-1", "new-2", "new-3"} {
+	for _, id := range []string{"new-1", "new-2", "new-3"} {
 		if got := p.claude(t, p.address, id, nil); got.status != http.StatusOK || p.provider.last(t).Token != "tok-ann" {
-			t.Fatalf("turn %d of %s with B gone: status %d on %s %s\n%s", i, id, got.status, p.provider.last(t).Token, got.body, p.logged())
+			t.Fatalf("%s with B gone: status %d on %s %s\n%s", id, got.status, p.provider.last(t).Token, got.body, p.logged())
+		}
+	}
+	// The relay's next process reads that s1 was answered ten minutes ago.
+	next, address := p.newRelay(t)
+	book := filepath.Join(t.TempDir(), "relay-places.json")
+	was := fmt.Sprintf(`{"claude:s1":{"Until":%q,"Peer":%q}}`, time.Now().Add(50*time.Minute).Format(time.RFC3339), strings.TrimPrefix(p.b.front.URL, "https://"))
+	if err := os.WriteFile(book, []byte(was), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := next.Save(book); err != nil {
+		t.Fatal(err)
+	}
+	for turn := range 2 {
+		header := claudeCodeHeaders()
+		header.Set("X-Claude-Code-Session-Id", "s1")
+		if got := p.post(t, address, "/v1/messages?beta=true", shortCacheBody, header); got.status != http.StatusOK || p.provider.last(t).Token != "tok-ann" {
+			t.Fatalf("turn %d of s1 with B gone: status %d on %s %s\n%s", turn, got.status, p.provider.last(t).Token, got.body, p.logged())
 		}
 	}
 }
@@ -700,7 +714,6 @@ func TestAClientGoesOnWithTheOtherBox(t *testing.T) {
 // A box that restarts keeps its warm sessions: their turns wait for it.
 func TestAWarmSessionWaitsForItsBoxToRestart(t *testing.T) {
 	p := newPair(t, map[string]string{"ann": usageRolling(0, 150*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
-	*p.relay.patience = 20 * time.Second
 	p.claude(t, p.address, "s1", nil)
 	address := p.b.clients.Addr().String()
 	p.b.front.CloseClientConnections()
@@ -1248,7 +1261,6 @@ func newSupervisedPair(t *testing.T, claudeA, claudeB map[string]string, codexA,
 // waits as for a box that is gone.
 func TestAPinnedSessionAndItsRelayStayThroughAReload(t *testing.T) {
 	p, a, b := newSupervisedPair(t, map[string]string{"ann": boxUsage(100)}, map[string]string{"bee": usageRolling(0, 45*time.Hour), "bob": usageRolling(0, 40*time.Hour)}, nil, []string{"cody@example.com"})
-	*p.relay.patience = 30 * time.Second
 	places := map[string]string{}
 	for i := range 6 {
 		id := "s" + strconv.Itoa(i)
@@ -1345,7 +1357,6 @@ func TestTheNextWorkerKnowsWhatTheRetiredOnePlaced(t *testing.T) {
 // Turns that go on while a box reloads: none fails, and none is served twice.
 func TestNoTurnFailsWhileABoxReloads(t *testing.T) {
 	p, a, b := newSupervisedPair(t, map[string]string{"ann": usageRolling(0, 60*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
-	*p.relay.patience = 30 * time.Second
 	stop := make(chan struct{})
 	var turns sync.WaitGroup
 	var sent atomic.Int64

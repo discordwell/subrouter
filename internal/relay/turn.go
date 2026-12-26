@@ -32,7 +32,7 @@ const (
 	refused          // the box has no account for it, and another may have one
 	later            // nothing ran, and the same box may serve it later
 	silent           // the box is not there
-	gone             // nor was it for the patience (Front.Gone)
+	gone             // nor has it been for so long that it is not waited for alone (Gone)
 	notOurs          // something else answers at its address
 	unsent           // nothing of it had left when the way there failed
 	broke            // it may be running there
@@ -66,8 +66,10 @@ type turn struct {
 	socket         bool
 	began, ends    time.Time
 
-	home    *Box // where its chat lives, nil for one that may go anywhere
-	expects *Box // the box that surely keeps it or was just given it, and wants the body at once
+	home    *Box      // where its chat lives, nil for one that may go anywhere
+	used    time.Time // when it was last answered there
+	lost    time.Time // since when its cache there is known to be gone (cold)
+	expects *Box      // the box that surely keeps it or was just given it, and wants the body at once
 
 	round // what it was told since it last waited
 
@@ -144,11 +146,12 @@ func modelTurn(in *http.Request) bool {
 		strings.HasSuffix(path, "/responses/compact"))
 }
 
-// findHome is where the chat was last answered, while its prompt cache lasts.
-// The daemon in this process knows that for its own accounts, and the later use
-// decides. A chat without a home starts at this machine's daemon, which sees
-// every account, and on a machine without one at the box that is likely to know
-// it.
+// findHome is where the chat was last answered, for an hour, and for as long as that
+// box is silent: a chat that lost its box comes to this machine last, also when it
+// was idle meanwhile. The daemon in this process knows that for its own accounts, and
+// the later use decides. A chat without a home starts at this machine's daemon,
+// which sees every account, and on a machine without one at the box that is likely to
+// know it.
 func (f *Front) findHome(t *turn) {
 	at, known := f.places.find(t.key)
 	here := slices.IndexFunc(t.boxes, func(b *Box) bool { return b.Here != nil })
@@ -157,9 +160,9 @@ func (f *Front) findHome(t *turn) {
 			at, known = place{box: t.boxes[here].Name, used: used}, true
 		}
 	}
-	if known && at.warm() {
-		if i := slices.IndexFunc(t.boxes, func(b *Box) bool { return b.Name == at.box }); i >= 0 {
-			if t.home = t.boxes[i]; time.Since(at.used) < bodyUnasked {
+	if i := slices.IndexFunc(t.boxes, func(b *Box) bool { return b.Name == at.box }); known && i >= 0 {
+		if _, silent := t.boxes[i].silent(); at.warm() || silent != nil {
+			if t.home, t.used = t.boxes[i], at.used; time.Since(at.used) < bodyUnasked {
 				t.expects = t.home
 			}
 			return
@@ -186,6 +189,15 @@ func (f *Front) findHome(t *turn) {
 		}
 		return bytes.Compare(weight(a.Pin, t.key.session), weight(b.Pin, t.key.session))
 	})
+}
+
+// cold: nothing is left at the chat's home that is worth a wait.
+func (t *turn) cold() bool {
+	if t.home == nil {
+		return false
+	}
+	raw, _ := t.body.Bytes()
+	return CacheGone(t.used, raw)
 }
 
 // Carried is what the daemon in this process is told of a turn that its own
@@ -258,15 +270,15 @@ func (f *Front) attempt(w http.ResponseWriter, in *http.Request, t *turn, box *B
 }
 
 // others is the boxes that box may send the turn on to. A far one is told of a
-// silent box too: the chat may live there, and then it waits. The daemon here
-// would only place new chats on it.
+// silent box too: the chat may live there, and then it waits, unless its cache there
+// is gone. The daemon here would only place new chats on it.
 func (t *turn) others(box *Box) (others []*Box) {
 	if t.moves >= movesPerTurn {
 		return nil
 	}
 	for _, other := range t.boxes {
 		said := t.said[other].ending
-		if other != box && other.Pin != "" && (said == unasked || said == silent && box.Here == nil) {
+		if other != box && other.Pin != "" && (said == unasked || said == silent && box.Here == nil && !(other == t.home && !t.lost.IsZero())) {
 			others = append(others, other)
 		}
 	}
@@ -333,6 +345,10 @@ func (t *turn) read(status int, header http.Header) (theAnswer bool) {
 	}
 	if (status == http.StatusSwitchingProtocols || status/100 == 2) && !t.side {
 		t.front.places.set(t.key, t.box.Name, header.Get("X-Subrouter-Account"), t.small)
+		if t.home != nil && t.box != t.home {
+			t.front.logger.Info("a chat went on at another box", "agent", t.key.agent, "session", t.key.id(), "from", t.home.Name, "to", t.box.Name,
+				"why", t.said[t.home].String(), "last_answer_ago", time.Since(t.used).Round(time.Second).String())
+		}
 	}
 	if t.box.Here == nil {
 		t.front.logger.Info("turn carried to a box", "box", t.box.Name, "agent", t.key.agent, "session", t.key.id(), "account", header.Get("X-Subrouter-Account"),

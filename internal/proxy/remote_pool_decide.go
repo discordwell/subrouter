@@ -1618,21 +1618,18 @@ func (s Server) serveHeldTurn(w http.ResponseWriter, r *http.Request, provider a
 // reports whether it answered.
 func (s Server) strandedOnPeer(w http.ResponseWriter, r *http.Request, provider accounts.Provider, poolModel string, p *RemotePool, hold remotePoolDelegation, mode remotePoolHoldMode, agentType, sessionID, why string, turn *remotePoolTurn, keepLocal bool) bool {
 	stranded := mode == remotePoolHoldSet && hold.claim == 0 && !p.refusal.Lasts(time.Now())
-	if stranded && broughtByAFront(r) {
-		switch box := p.forFront(); {
-		case p.handsTo(r.Context()):
-			// The front waits for that box itself, and knows when it is gone. While
-			// it waited for this one, and this one for that, neither ever ended
-			// (2026-12-23).
-			writeGoTo(w, p.Fingerprint, livesOnAnotherBox)
-			return true
-		case s.Front != nil && box != nil && s.Front.Gone(box) && !turn.mayRun.has(p.name()):
-			s.clearHoldElsewhere(session.ScopedSessionKey(agentType, sessionID), nil)
-			turn.leaves(peerDownSwitch.Reason)
-			return false
-		}
-	}
-	if stranded && p.breaker.foundDown() {
+	switch front := broughtByAFront(r); {
+	case !stranded:
+	case front && p.handsTo(r.Context()):
+		// The front waits for that box itself, and knows for how long. While it
+		// waited for this one, and this one for that, neither ever ended (2026-12-23).
+		writeGoTo(w, p.Fingerprint, livesOnAnotherBox)
+		return true
+	case front && hold.cacheGone(r) && !turn.mayRun.has(p.name()):
+		s.clearHoldElsewhere(session.ScopedSessionKey(agentType, sessionID), nil)
+		turn.leaves(peerDownSwitch.Reason)
+		return false
+	case !front && p.breaker.foundDown():
 		return s.placeRefugee(w, r, provider, poolModel, agentType, sessionID, p, hold, turn)
 	}
 	carried := heldByAHold(r) || (websocket.IsWebSocketUpgrade(r) && s.Hold.enabled())

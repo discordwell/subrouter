@@ -1,9 +1,7 @@
 # In how many of 25 worlds a line of known-breaks may come up. known_test.go says how that is counted.
 # kind of world | promise | words of the break | in how many of 25 worlds at most
 a-box | served-while-anyone-can | claude-haiku-5 | 7
-a-box | served-while-anyone-can | it stood still for | 6
 a-box | served-while-anyone-can | usage_limit_reached | 8
-a-box | silent-box | no other box has room, and it still waits though | 4
 a-box | warm-chat-stays | claude-haiku-5 | 8
 codex | served-while-anyone-can | no non-exhausted codex accounts available | 4
 codex | served-while-anyone-can | rate_limit_exceeded | 4
@@ -27,47 +25,20 @@ hearsay | warm-chat-stays | claude-haiku-5 | 7
 hearsay | warm-chat-stays | gpt-5.6-codex | 13
 hearsay | warm-chat-stays | the next one that it is lent to while its own account pauses | 5
 hearsay | warm-chat-stays | which had put it off before | 5
-late-answers | answer-whole | after its agent had left | 6
-late-answers | answer-whole | answer | 24
-late-answers | outage-waited-out | 50 | 4
 late-answers | served-while-anyone-can | claude-haiku-5 | 22
-late-answers | served-while-anyone-can | though | 25
 late-answers | served-while-anyone-can | usage_limit_reached | 8
-late-answers | silent-box | it waited | 7
-late-answers | silent-box | went from | 9
 late-answers | warm-chat-stays | claude-haiku-5 | 9
-late-answers | warm-chat-stays | went from | 8
-reboots | silent-box | Its relay has started anew since, and remembers no chat | 7
-rented | answer-whole | after its agent had left | 5
-rented | answer-whole | after its answer had begun on | 12
-rented | outage-waited-out | 502 "upstream request failed" | 9
-rented | outage-waited-out | 503 "no non-exhausted | 4
-rented | served-while-anyone-can | 502 "upstream request failed" | 25
 rented | served-while-anyone-can | claude-haiku-5 | 9
 rented | served-while-anyone-can | usage_limit_reached | 5
-rented | silent-box | though its box had said nothing for only | 16
-rented | warm-chat-stays | went from | 14
 shared-resets | served-while-anyone-can | claude-haiku-5 | 5
-shared-resets | served-while-anyone-can | though | 7
 shared-resets | served-while-anyone-can | usage_limit_reached | 13
 shared-resets | shown-as-told | claude-haiku-5 at | 4
 shared-resets | shown-as-told | the page calls it used up until | 5
-shared-resets | silent-box | went from | 4
 shared-resets | warm-chat-stays | claude-haiku-5 | 11
-tunnels | answer-whole | answer | 9
-tunnels | outage-waited-out | 502 | 11
-tunnels | served-while-anyone-can | 502 "upstream request failed" | 25
 tunnels | served-while-anyone-can | claude-haiku-5 | 6
 tunnels | served-while-anyone-can | usage_limit_reached | 4
-tunnels | silent-box | went from | 13
 tunnels | warm-chat-stays | claude-haiku-5 | 10
-tunnels | warm-chat-stays | went from | 13
-two-boxes | outage-waited-out | 503 "no non-exhausted | 5
 two-boxes | outage-waited-out | is paused after a rate limit | 5
 two-boxes | served-while-anyone-can | claude-haiku-5 | 8
-two-boxes | served-while-anyone-can | though | 5
 two-boxes | served-while-anyone-can | usage_limit_reached | 8
-two-boxes | silent-box | it waited | 4
-two-boxes | silent-box | went from | 7
 two-boxes | warm-chat-stays | claude-haiku-5 | 9
-two-boxes | warm-chat-stays | went from | 4

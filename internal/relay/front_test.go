@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -206,94 +207,100 @@ func TestASlowAnswerCostsNoOpenConnection(t *testing.T) {
 	})
 }
 
-// Where a chat goes whose box, a, is silent, and when.
-func TestAChatLeavesABoxOnlyWhenThatIsGone(t *testing.T) {
+// Where a chat goes whose box, a, is silent, and when. The owner, 2026-12-25: "can we
+// run them on another box without busting cache. If we can't, we should wait for an
+// hour."
+func TestAChatLeavesABoxOnlyWhenItsCacheIsGone(t *testing.T) {
 	type story struct {
 		name  string
 		boxes string
 		play  func(w *world)
 		want  string
-		after time.Duration // since a went away
+		after time.Duration // since its last answer, when a went away
+		body  string
 	}
 	silent := func(w *world) { w.box("a").away(errSilent) }
 	for _, c := range []story{
-		{"it is gone, and b is there", "here a b", silent, "b", 15 * minute},
-		{"on a machine without accounts", "a b", silent, "b", 15 * minute},
-		{"it refuses", "here a b", func(w *world) { w.box("a").away(syscall.ECONNREFUSED) }, "b", 15 * minute},
-		{"it takes connections and never answers", "here a b", func(w *world) { w.box("a").away(errTakes) }, "b", 15 * minute},
-		{"b has no room", "here a b", func(w *world) { silent(w); w.box("b").says(refuses(ReasonExhausted)) }, "here", 15 * minute},
-		{"b is gone with it", "here a b", func(w *world) { silent(w); w.box("b").away(errSilent) }, "here", 15 * minute},
-		{"b went five minutes later", "here a b", func(w *world) { silent(w); time.AfterFunc(5*minute, func() { w.box("b").away(errSilent) }) }, "here", 20 * minute},
-		{"b reloads when a is gone", "here a b", func(w *world) {
+		{"b is there", "here a b", silent, "b", 60 * minute, ""},
+		{"on a machine without accounts", "a b", silent, "b", 60 * minute, ""},
+		{"it refuses", "here a b", func(w *world) { w.box("a").away(syscall.ECONNREFUSED) }, "b", 60 * minute, ""},
+		{"it takes connections and never answers", "here a b", func(w *world) { w.box("a").away(errTakes) }, "b", 60 * minute, ""},
+		{"it is there and reaches no provider", "here a b", func(w *world) { w.box("a").says(again("dns")) }, "b", 60 * minute, ""},
+		{"b has no room", "here a b", func(w *world) { silent(w); w.box("b").says(refuses(ReasonExhausted)) }, "here", 60 * minute, ""},
+		{"b is gone with it", "here a b", func(w *world) { silent(w); w.box("b").away(errSilent) }, "here", 60 * minute, ""},
+		{"b falls silent just before", "here a b", func(w *world) { silent(w); time.AfterFunc(55*minute, func() { w.box("b").away(errSilent) }) }, "here", 70 * minute, ""},
+		{"b reloads just then", "here a b", func(w *world) {
 			silent(w)
 			w.box("b").says(refuses(ReasonDraining))
-			time.AfterFunc(20*minute, func() { w.box("b").says(nil) })
-		}, "b", 20 * minute},
-		{"b reaches no provider", "here a b", func(w *world) {
+			time.AfterFunc(61*minute, func() { w.box("b").says(nil) })
+		}, "b", 61 * minute, ""},
+		{"b reaches no provider", "here a b", func(w *world) { silent(w); w.box("b").says(again("dns")) }, "here", 62 * minute, ""},
+		{"this machine is offline then", "here a b", func(w *world) {
 			silent(w)
-			w.box("b").says(again("dns"))
-			time.AfterFunc(25*minute, func() { w.box("b").says(nil) })
-		}, "b", 25 * minute},
-		{"this machine was offline for the first ten minutes", "here a b", func(w *world) {
-			silent(w)
-			w.outside(syscall.ENETUNREACH)
-			w.box("b").away(syscall.ENETUNREACH)
-			time.AfterFunc(10*minute, func() { w.outside(nil); w.box("b").back() })
-		}, "b", 25 * minute},
-		{"this machine was offline in the middle", "here a b", func(w *world) {
-			silent(w)
-			time.AfterFunc(10*minute, func() { w.outside(syscall.ENETUNREACH); w.box("b").away(syscall.ENETUNREACH) })
-			time.AfterFunc(20*minute, func() { w.outside(nil); w.box("b").back() })
-		}, "b", 35 * minute},
-		{"the provider tells that this machine is online", "here a", silent, "here", 15 * minute},
+			time.AfterFunc(20*minute, func() { w.box("b").away(syscall.ENETUNREACH); w.box("here").says(again("dns")) })
+			time.AfterFunc(75*minute, func() { w.box("here").says(nil) })
+			time.AfterFunc(75*minute+20*second, func() { w.box("b").back() })
+		}, "b", 75 * minute, ""},
+		{"a laptop with one box", "here a", silent, "here", 60 * minute, ""},
+		{"it asks for the short cache", "here a b", silent, "b", 5 * minute, short},
+		{"the short one, and a text speaks of the long one", "here a b", silent, "b", 5 * minute, quoted},
+		{"it asks for both", "here a b", silent, "b", 60 * minute, mixed},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			inWorld(t, c.boxes, func(w *world) {
+				w.livesOn("other", "a")
 				w.livesOn("s", "a")
 				w.likes.Store("s", "") // whom it asks now serves it
 				at := time.Now()
 				c.play(w)
-				w.asksUntil("s", c.want)
-				// The looks come every 12 seconds, one in 30 seconds counts, and a turn that
-				// waits notices within 30 more.
-				if took := time.Since(at); took < c.after || took > c.after+3*minute {
+				// A turn that left on a dead connection may be running on a, and goes nowhere else.
+				w.sends("other")
+				time.Sleep(90 * second)
+				body := cmp.Or(c.body, `{"model":"m"}`)
+				w.asksUntil("s", c.want, "body", body)
+				// A turn that waits looks up every 30 seconds at the latest, and one look in 30
+				// seconds counts against b.
+				if took := time.Since(at); took < c.after || took > c.after+2*minute {
 					t.Errorf("it moved after %v, want %v", took, c.after)
 				}
 				w.box("a").back()
+				w.box("a").says(nil)
 				if b := w.boxes[len(w.boxes)-1]; b.name == "b" {
 					b.back()
+					b.says(nil)
 				}
 				time.Sleep(minute)
-				w.wants("it stays where it went", w.ask("s"), c.want, 0, 0)
+				w.wants("it stays where it went", w.ask("s", "body", body), c.want, 0, 0)
 			})
 		})
 	}
 }
 
-// The 15 minutes begin anew with each answer.
-func TestAnAnswerEndsASilence(t *testing.T) {
+// The hour begins anew with each answer.
+func TestAnAnswerStartsTheHourAnew(t *testing.T) {
 	inWorld(t, "here a b", func(w *world) {
 		w.livesOn("s", "a")
 		w.likes.Store("s", "")
 		a := w.box("a")
 		a.away(errSilent)
-		time.Sleep(10 * minute)
+		time.Sleep(40 * minute)
 		a.back()
 		time.Sleep(20 * second)
+		w.wants("its box is back", w.ask("s"), "a", 0, 0)
+		at := time.Now()
 		a.away(errSilent)
-		if got := w.ask("s"); got.code < 502 || got.took < w.f.Wait {
-			t.Error("18 minutes after the first silence began:", got)
+		w.asksUntil("s", "b")
+		if took := time.Since(at); took < 60*minute {
+			t.Error("it left", took, "after its last answer")
 		}
-		time.Sleep(6 * minute)
-		w.wants("15 minutes after the second one", w.ask("s"), "b", 0, 3*minute)
 	})
 }
 
 // asksUntil sends a turn again and again, as its client does, until box answers.
-func (w *world) asksUntil(session, box string) {
+func (w *world) asksUntil(session, box string, headers ...string) {
 	w.Helper()
 	for range 100 {
-		got := w.ask(session)
+		got := w.ask(session, headers...)
 		if got.code == 200 {
 			if got.text != box {
 				w.Errorf("answered by %s, want %s", got.text, box)
@@ -308,8 +315,9 @@ func (w *world) asksUntil(session, box string) {
 	w.Error("it was never answered")
 }
 
-// What moves no chat, however long it lasts.
-func TestAChatStaysWhileNothingIsProvenAgainstItsBox(t *testing.T) {
+// For 59 minutes after its last answer nothing moves a chat, whatever keeps its box
+// away.
+func TestAWarmChatStaysWhateverKeepsItsBoxAway(t *testing.T) {
 	for name, c := range map[string]struct {
 		boxes string
 		play  func(w *world)
@@ -323,8 +331,8 @@ func TestAChatStaysWhileNothingIsProvenAgainstItsBox(t *testing.T) {
 			w.outside(syscall.ECONNREFUSED)
 			w.box("a").away(syscall.ECONNREFUSED)
 			w.box("b").away(syscall.ECONNREFUSED)
-			time.AfterFunc(39*minute, func() { w.outside(nil) })
-			time.AfterFunc(39*minute+20*second, w.box("b").back)
+			time.AfterFunc(58*minute, func() { w.outside(nil) })
+			time.AfterFunc(58*minute+20*second, w.box("b").back)
 		}},
 		"a gateway refuses new connections and lets those to the other box pass": {"here a b", func(w *world) {
 			w.outside(syscall.ECONNREFUSED)
@@ -332,7 +340,7 @@ func TestAChatStaysWhileNothingIsProvenAgainstItsBox(t *testing.T) {
 			w.box("b").meets(syscall.ECONNREFUSED)
 			w.likes.Store("busy", "b")
 			go func() { // with something to say on them, so that they stay open
-				for range 60 {
+				for range 88 {
 					w.ask("busy")
 					time.Sleep(40 * second)
 				}
@@ -343,7 +351,7 @@ func TestAChatStaysWhileNothingIsProvenAgainstItsBox(t *testing.T) {
 			w.box("b").away(errSilent)
 		}},
 		"the only box of a machine without accounts": {"a", func(w *world) { w.box("a").away(errSilent) }},
-		"moving is not allowed yet":                  {"here a b", func(w *world) { w.f.Moves = false; w.box("a").away(errSilent) }},
+		"the box alone is gone":                      {"here a b", func(w *world) { w.box("a").away(errSilent) }},
 		"this machine alone has no way to its box":   {"here a b", func(w *world) { w.box("a").away(syscall.ENETUNREACH) }},
 		"its box reaches no provider":                {"here a b", func(w *world) { w.box("a").says(again("dns")) }},
 	} {
@@ -353,9 +361,9 @@ func TestAChatStaysWhileNothingIsProvenAgainstItsBox(t *testing.T) {
 				w.likes.Store("s", "")
 				at := time.Now()
 				c.play(w)
-				time.AfterFunc(40*minute, func() { w.box("a").back(); w.box("a").says(nil) })
+				time.AfterFunc(59*minute, func() { w.box("a").back(); w.box("a").says(nil) })
 				w.asksUntil("s", "a")
-				if took := time.Since(at); took < 40*minute {
+				if took := time.Since(at); took < 59*minute {
 					t.Errorf("answered after %v", took)
 				}
 			})
@@ -377,14 +385,15 @@ func TestWhatCountsAgainstABox(t *testing.T) {
 		{"a lid was closed since the last look", 40 * minute, 20 * minute, 60 * minute, false, false},
 		{"it said something on an open connection since", 20 * minute, 30 * second, 10 * second, true, false},
 	} {
-		f, now := NewFront(t.Context(), func() []*Box { return nil }, nil), time.Now().Round(0)
+		now := time.Now().Round(0)
 		b := &Box{silence: &silence{err: errors.New("no answer")}, counted: Silence{Began: now.Add(-c.since), Since: now.Add(-c.since), Last: now.Add(-c.last)}}
 		b.heard.Store(now.Add(-c.heard).UnixNano())
-		if f.Gone(b) != c.gone {
+		gone := func() bool { return b.Silence().State(time.Now()) == Gone }
+		if gone() != c.gone {
 			t.Errorf("%s: gone before the look: %v", c.name, !c.gone)
 		}
 		b.count()
-		if f.Gone(b) != c.after {
+		if gone() != c.after {
 			t.Errorf("%s: gone with the look: %v", c.name, !c.after)
 		}
 		if b.counted.Last != b.counted.Last.Round(0) {
@@ -432,31 +441,38 @@ func TestASilentBoxIsNotStormed(t *testing.T) {
 	})
 }
 
-// Nobody asks a box, and all the same the front knows that it is gone.
-func TestABoxThatNobodyAsksIsFoundGone(t *testing.T) {
+// Nobody asks a box, and all the same the front knows that it is silent.
+func TestABoxThatNobodyAsksIsFoundSilent(t *testing.T) {
 	inWorld(t, "a b", func(w *world) {
 		w.livesOn("s", "a")
 		w.likes.Store("s", "")
 		w.box("a").away(errSilent)
-		time.Sleep(25 * minute)
+		time.Sleep(61 * minute)
 		w.wants("the first turn after it", w.ask("s"), "b", 0, 0)
 	})
 }
 
-// An hour after its last answer a chat has no cache to wait for. It goes where a
-// new one goes, and nobody sends it to a box that is silent.
-func TestAColdChatIsANewOne(t *testing.T) {
-	inWorld(t, "here a", func(w *world) {
-		w.livesOn("s", "a")
-		time.Sleep(61 * minute)
-		w.box("a").away(syscall.ECONNREFUSED)
-		time.Sleep(4*minute + second) // until the front has found out by itself
-		asked := w.box("here").turns()
-		w.wants("its old box is away", w.ask("s"), "here", 0, 0)
-		if n := w.box("here").turns() - asked; n != 1 {
-			t.Error("the daemon here was asked", n, "times, so it was told of a box that is silent")
-		}
-	})
+// A chat that was idle for more than an hour has no cache to wait for. While its box
+// answers it is a new one, and this machine's daemon says where it goes. Of a box that
+// is silent nobody tells that daemon, and it comes after the other boxes.
+func TestAnIdleChatWaitsForNobody(t *testing.T) {
+	for boxes, want := range map[string]string{"here a": "here", "here a b": "b"} {
+		inWorld(t, boxes, func(w *world) {
+			w.livesOn("s", "a")
+			w.livesOn("other", "a")
+			w.likes.Store("s", "")
+			w.likes.Store("other", "")
+			time.Sleep(61 * minute)
+			w.wants("its old box is there", w.ask("other"), "here", 0, 0)
+			w.box("a").away(syscall.ECONNREFUSED)
+			time.Sleep(4*minute + second) // until the front has found out by itself
+			asked := w.box("here").turns()
+			w.wants("its old box is away", w.ask("s"), want, 0, 0)
+			if n := w.box("here").turns() - asked; want == "here" && n != 1 {
+				t.Error("the daemon here was asked", n, "times, so it was told of a box that is silent")
+			}
+		})
+	}
 }
 
 // A chat without a box sends two turns, as Claude Code does with a subagent's or a
@@ -469,7 +485,7 @@ func TestTwoTurnsOfAChatThatIsPlacedStayTogether(t *testing.T) {
 		"a chat whose box is gone": func(w *world) {
 			w.livesOn("s", "a")
 			w.box("a").away(errSilent)
-			time.Sleep(20 * minute)
+			time.Sleep(61 * minute)
 		},
 		"a chat that was idle for an hour": func(w *world) {
 			w.livesOn("s", "a")
@@ -499,29 +515,6 @@ func TestTwoTurnsOfAChatThatIsPlacedStayTogether(t *testing.T) {
 				})
 			})
 		}
-	}
-}
-
-// Where a chat may not leave a box that is gone, it waits for it until its cache is
-// cold, an hour after its last answer. Then it goes where a new chat goes, with the
-// first turn that comes after that. A chat that is new doesn't wait.
-func TestAChatThatMayNotMoveGoesOnWhenItIsCold(t *testing.T) {
-	for boxes, first := range map[string]string{"here a b": "here", "a b": "b"} {
-		inWorld(t, boxes, func(w *world) {
-			w.f.Moves = false
-			w.livesOn("s", "a")
-			w.likes.Store("s", "")
-			w.box("a").away(errSilent)
-			at := time.Now()
-			time.AfterFunc(30*minute, func() { w.wants("a new chat", w.ask("new"), first, 0, 10*second) })
-			w.asksUntil("s", first)
-			if took := time.Since(at); took < 59*minute || took > 61*minute+w.f.Wait {
-				t.Errorf("it went on after %v", took)
-			}
-			w.box("a").back()
-			time.Sleep(minute)
-			w.wants("it stays where it went", w.ask("s"), first, 0, 0)
-		})
 	}
 }
 
@@ -794,6 +787,9 @@ func TestWhatNeverWaits(t *testing.T) {
 		if got := w.ask("s"); got.code != 502 {
 			t.Error("and it is never gone:", got)
 		}
+		w.likes.Store("s", "")
+		time.Sleep(41 * minute)
+		w.wants("its cache is gone", w.ask("s"), "b", 0, 0)
 	})
 	inWorld(t, "here a", func(w *world) {
 		w.f.Room.Turns = 0

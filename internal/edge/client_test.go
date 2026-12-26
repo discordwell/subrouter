@@ -81,6 +81,7 @@ type Chat struct {
 	crowded    bool           // the same on another machine, which lends the next to another account
 	reopened   bool           // the last turn found its socket dead
 	long       int            // bytes of history in its next turn
+	short      bool           // it asks for the prompt cache of five minutes, as Claude Code does without a subscription
 	compacts   bool           // its next turns are Codex\'s compaction, which sends the whole chat
 	aside      bool           // not a turn of the chat itself, so it may go to any account
 	heard      map[int32]bool // the machines that had a turn of it: those that it ran on, and those that answered
@@ -98,6 +99,14 @@ type Answered struct {
 	Took   time.Duration
 	By     string // the account whose answer began
 	Whole  bool
+}
+
+// cache is how long after its last answer the chat's prompt is cached.
+func (c *Chat) cache() time.Duration {
+	if c.short {
+		return 5 * time.Minute
+	}
+	return time.Hour
 }
 
 func body(model, session, id string) string {
@@ -120,6 +129,9 @@ func (c *Chat) Turn(ctx context.Context) Answered {
 		}
 	}
 	sent := body(c.model, c.name, id+strings.Repeat(" word", c.long/5))
+	if c.short {
+		sent = strings.Replace(sent, "{", `{"system":[{"type":"text","text":"x","cache_control":{"type":"ephemeral"}}],`, 1)
+	}
 	shown := !strings.HasPrefix(c.name, background)
 	if t := c.w.tape; t != nil && shown {
 		t.mu.Lock()
@@ -401,7 +413,7 @@ func (w *World) ableAt(model string, then time.Time) (able, ended []string) {
 
 // worthTheWait is whether somebody may still hope: a way to a provider was closed, a box with room is there, or a box is
 // away and has not been for so long that nobody waits for it. What such a box has left, nobody can know. A chat waits for
-// its own box as long as it likes.
+// its own box until its cache is gone.
 func (w *World) worthTheWait(c *Chat, began, now time.Time) bool {
 	for _, to := range []string{"provider", "api.anthropic.com", "chatgpt.com"} {
 		if !c.from.lab.open(c.from, to, began, now) {
@@ -422,7 +434,7 @@ func (w *World) worthTheWait(c *Chat, began, now time.Time) bool {
 			if since.Before(started) {
 				since = started
 			}
-			if gone && (began.Sub(since) < patience+holds || home != nil && home.machine == machine) || !gone && has {
+			if gone && (began.Sub(since) < patience+holds || home != nil && home.machine == machine && began.Sub(c.last) < c.cache()) || !gone && has {
 				return true
 			}
 		}
@@ -430,8 +442,8 @@ func (w *World) worthTheWait(c *Chat, began, now time.Time) bool {
 	return false
 }
 
-// elsewhere is the accounts with room on another box than the chat's own, if that one is not known to be gone.
-func (w *World) elsewhere(c *Chat, now time.Time) []string {
+// elsewhere is the accounts with room on another box than the chat's own, if that one has not been silent for as long as this.
+func (w *World) elsewhere(c *Chat, now time.Time, silent time.Duration) []string {
 	w.mu.Lock()
 	var can []*Account
 	home := w.account(c.was)
@@ -443,7 +455,7 @@ func (w *World) elsewhere(c *Chat, now time.Time) []string {
 	w.mu.Unlock()
 	var out []string
 	for _, a := range can {
-		if since, gone := c.from.silentSince(a.machine, now); !gone || now.Sub(since) < patience {
+		if since, gone := c.from.silentSince(a.machine, now); !gone || now.Sub(since) < silent {
 			out = append(out, a.Name)
 		}
 	}
@@ -479,7 +491,8 @@ var triedAgain = []int{429, 500, 502, 503, 504, 529}
 
 const (
 	holds          = 8 * time.Minute  // how long a turn waits out an outage
-	patience       = 15 * time.Minute // how long a chat waits for a box that answers nothing
+	patience       = 15 * time.Minute // after so long nobody waits for a box that answers nothing but the chats that live there
+	leaves         = 2 * time.Minute  // how long after its cache is gone a chat has left its silent box
 	noticed        = 15 * time.Second // how long after a box is back the others have found out
 	settles        = 2 * time.Minute  // how long after the roll of a limit nobody has to know of it yet
 	waitsForAReset = 3 * time.Minute  // how long the chats of an account at its limit wait while its reset is claimed
@@ -635,13 +648,9 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	switch {
 	case moved && boxSilent > 0 && !c.heard[c.from.id] && !c.heard[w.machineOf(a.By)]:
 		// Somebody goes on with it on another machine while its box is silent. Nobody who answers can know that it is warm.
-	case moved && boxSilent > 0 && !back && boxSilent < patience-time.Minute:
-		how := ""
-		if c.from.relays && c.from.since.After(c.last) && !withFront() {
-			how = ". Its relay has started anew since, and remembers no chat"
-		}
-		broke(silentBox, "went from %s to %s, though its box had said nothing for only %v%s", c.was, a.By, boxSilent.Round(time.Second), how)
-	case moved && (boxSilent == 0 || back && boxSilent < patience-time.Minute):
+	case moved && boxSilent > 0 && !back && asked.Sub(c.last) < c.cache()-time.Minute:
+		broke(silentBox, "went from %s to %s %v after its last answer, though its box had said nothing for only %v", c.was, a.By, asked.Sub(c.last).Round(time.Second), boxSilent.Round(time.Second))
+	case moved && (boxSilent == 0 || back && asked.Sub(c.last) < c.cache()-time.Minute):
 		how := ""
 		switch {
 		case a.By == c.putOffBy:
@@ -653,16 +662,17 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	}
 	// A turn that another machine may be running is for its agent alone to send again.
 	mayRun := a.By != "" && a.Code != 200 && away && by(w, a.By) != nil && c.from != nil && by(w, a.By).machine != c.from.id
-	waitsForItsBox := mayRun || warm && boxSilent > 0 && boxSilent < patience+holds+time.Minute
+	lives := c.was != "" && !c.aside && c.name != "" && c.pin == ""
+	waitsForItsBox := mayRun || lives && boxSilent > 0 && now.Sub(c.last) < c.cache()+leaves
 	if a.Code != 200 && len(able) > 0 && c.pin == "" && !waitsForItsBox && !busy && !(cut && a.By != "") {
 		switch {
 		case boxSilent > 0:
-			switch others := w.elsewhere(c, now); {
-			case boxSilent < patience+2*holds:
-			case len(others) > 0:
-				broke(silentBox, "its box has said nothing for %d minutes, and it still waits though %s has room on another one", int(boxSilent.Minutes()), strings.Join(others, " and "))
-			default:
-				broke(silentBox, "its box has said nothing for %d minutes, no other box has room, and it still waits though %s has room", int(boxSilent.Minutes()), strings.Join(able, " and "))
+			switch there, silent := w.elsewhere(c, now, 0), w.elsewhere(c, now, patience+leaves); {
+			case boxSilent < leaves+holds: // the turn may have been on its way when the box fell silent
+			case len(there) > 0:
+				broke(silentBox, "its cache there has been gone for %d minutes, and it still waits though %s has room on another one", int((now.Sub(c.last) - c.cache()).Minutes()), strings.Join(there, " and "))
+			case len(silent) == 0:
+				broke(silentBox, "its cache there has been gone for %d minutes, no other box has room, and it still waits though %s has room", int((now.Sub(c.last) - c.cache()).Minutes()), strings.Join(able, " and "))
 			}
 		case !away && failed <= 1:
 			broke(servedWhileAnyoneCan, "%s though %s can", a.said(), strings.Join(able, " and "))
@@ -730,8 +740,10 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	if c.pin == "" && kept {
 		broke(holdoutKept, "answered by %s: %s", a.By, w.books(a.By))
 	}
-	if moved && server != nil && c.from != nil && server.machine == c.from.id && home.machine != c.from.id {
-		for _, name := range w.elsewhere(c, now) {
+	// A daemon that has started anew since may not know where the chat was.
+	leftIt := lives && a.By != c.was && couldStay && !leftBy && boxSilent > leaves+holds && !c.from.since.After(c.last)
+	if (moved || leftIt) && server != nil && c.from != nil && server.machine == c.from.id && home.machine != c.from.id {
+		for _, name := range w.elsewhere(c, asked, patience-time.Minute) {
 			broke(silentBox, "went from %s to this machine's own %s, though %s has room on another box", c.was, a.By, name)
 		}
 	}

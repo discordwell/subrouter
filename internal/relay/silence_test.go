@@ -18,9 +18,9 @@ func (w *world) warned() int { return strings.Count(w.logged(), "level=WARN") }
 func (w *world) stands(when string, box *Box, want State) {
 	w.Helper()
 	s, now := box.Silence(), time.Now()
-	words := s.Words(now, w.f.Patience)
+	words := s.Words(now)
 	dated := strings.Contains(words, s.Since.Local().Format("15:04"))
-	if got := s.State(now, w.f.Patience); got != want || (words == "") != (want == Answers) || dated != (want == Down || want == Gone) {
+	if got := s.State(now); got != want || (words == "") != (want == Answers) || dated != (want == Down || want == Gone) {
 		w.Fatalf("%s: it is %q, want %q, and the words are %q", when, got, want, words)
 	}
 }
@@ -53,8 +53,8 @@ func TestHowABoxIsSpokenOf(t *testing.T) {
 		w.sends("s1")
 		time.Sleep(2 * lasts)
 		w.stands("away for longer", a.Box, Down)
-		time.Sleep(w.f.Patience)
-		w.stands("away for the patience", a.Box, Gone)
+		time.Sleep(goneAfter)
+		w.stands("away for a quarter of an hour", a.Box, Gone)
 		if w.warned() != 1 {
 			w.Fatal("one silence that lasts is one warning:", w.logged())
 		}
@@ -65,7 +65,7 @@ func TestHowABoxIsSpokenOf(t *testing.T) {
 		a.away(errSilent)
 		w.box("b").away(errSilent)
 		w.sends("s1")
-		time.Sleep(2 * w.f.Patience)
+		time.Sleep(2 * goneAfter)
 		w.stands("this machine is offline", a.Box, Offline)
 		if w.warned() != 1 {
 			w.Fatal("a box was blamed for this machine's outage:", w.logged())

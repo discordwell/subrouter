@@ -10,7 +10,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -131,7 +130,7 @@ func (s Server) stands(p *RemotePool, view PeerUsageView) (relay.State, string) 
 		return view.Stands()
 	}
 	if silence := box.Silence(); !silence.Began.IsZero() {
-		return silence.State(now, s.Front.Patience), silence.Words(now, s.Front.Patience)
+		return silence.State(now), silence.Words(now)
 	}
 	if view.Reachable {
 		return relay.Answers, ""
@@ -144,7 +143,8 @@ func (s Server) stands(p *RemotePool, view PeerUsageView) (relay.State, string) 
 }
 
 // Stands is how the box stands by this read of it alone. `sr` asks it too, for the
-// page of a daemon from before State. No box is gone by it.
+// page of a daemon from before State. No box is gone by it, since nobody knows whether
+// this machine was online.
 func (v PeerUsageView) Stands() (relay.State, string) {
 	if v.Reachable {
 		return relay.Answers, ""
@@ -153,7 +153,11 @@ func (v PeerUsageView) Stands() (relay.State, string) {
 	asOf, _ := time.Parse(time.RFC3339, v.AsOf)
 	since := cmp.Or(v.FailingSince, asOf, now)
 	silence := relay.Silence{Heard: asOf, Began: since, Since: since, Last: now}
-	return silence.State(now, math.MaxInt64), silence.Words(now, math.MaxInt64)
+	state := silence.State(now)
+	if state == relay.Gone {
+		state = relay.Down
+	}
+	return state, silence.Words(now)
 }
 
 func peerUsageViewOf(p *RemotePool, usage AdminSnapshot) PeerUsageView {

@@ -299,6 +299,34 @@ var updating = []Scenario{
 			x.turn()
 		}
 	}},
+	{"an-update-while-a-chat-waits-for-its-box", updates, func(s *Stage) {
+		for _, way := range []struct {
+			from, to int
+			away     time.Duration
+		}{{1, 0, 90 * time.Minute}, {0, 0, 90 * time.Minute}, {1, 0, 40 * time.Minute}, {0, 1, 14 * time.Minute}} { // the older one leaves a box after 15
+			name := func(of string) string { return fmt.Sprintf("%s%d", of, len(s.lab.machines)) }
+			mac, one, two := s.lab.machine(name("mac")).goes(way.from), s.lab.machine(name("one")).goes(way.from).box(), s.lab.machine(name("two")).goes(way.from).box()
+			for i, m := range []*Machine{mac, one, two} {
+				m.up()
+				m.hold([]*Account{disliked(name("m")), liked(name("b")), disliked(name("c"))}[i])
+			}
+			mac.knows(one, two)
+			c := mac.chat(name("s"), opus)
+			c.turn()
+			home, began := c.was, time.Now()
+			s.lab.off(one, way.away)
+			s.quietly(func() {
+				ended := make(chan bool)
+				go func() { c.until(5*time.Second, 40); close(ended) }()
+				time.Sleep(5 * time.Minute)
+				mac.goes(way.to).deploy()
+				<-ended
+			})
+			s.say("a box is silent for %v. After five minutes the laptop goes from %s to %s while a turn waits. The chat went on in its cache: %v, after more than %d minutes",
+				way.away, versionNames[way.from], versionNames[way.to], c.was == home, 10*int(time.Since(began).Minutes()/10))
+			c.turn()
+		}
+	}},
 	{"an-update-in-the-middle-of-a-claim", updates, func(s *Stage) {
 		for _, way := range [][2]int{{1, 0}, {0, 1}} {
 			s.say("from %s to %s", versionNames[way[0]], versionNames[way[1]])
