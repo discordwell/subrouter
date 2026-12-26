@@ -122,6 +122,18 @@ func runFakeWorker() {
 		time.Sleep(time.Hour)
 		return
 	}
+	// The lock of sessions.json: a worker has it for as long as it runs, and none starts without it. The real serve waits for it.
+	if path := os.Getenv("SUBROUTER_TEST_FAKE_WORKER_LOCK"); path != "" {
+		lock, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+		if err == nil {
+			err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "fake worker: the lock is taken:", err)
+			os.Exit(1)
+		}
+		defer lock.Close()
+	}
 	mux := http.NewServeMux()
 	retired := make(chan struct{})
 	var retiredOnce sync.Once
