@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
 // Anthropic rotates the refresh token on use: once the exchange answers, the
@@ -268,7 +270,7 @@ func TestARotationWhoseCredentialLockIsHeldIsNotDropped(t *testing.T) {
 		// hold takes the profile's credential lock during the exchange -- the
 		// refresh holds only its refresh lock then -- and returns the release.
 		hold := func() func() {
-			lock, err := lockProfileCredential(context.Background(), configDir)
+			lock, err := fsutil.LockFile(context.Background(), profileCredentialLockPath(configDir))
 			if err != nil {
 				t.Fatalf("take the credential lock: %v", err)
 			}

@@ -911,8 +911,8 @@ func (r *AccountRef) reloadIfDiskGenerationChanged(ctx context.Context) (reloade
 		return false, generation, err
 	}
 	defer r.installMu.Unlock()
-	lock, err := tryLockAccountImportTransaction(ctx, r.store.StoreDir())
-	if errors.Is(err, errAccountImportTransactionBusy) {
+	lock, err := fsutil.TryLockFile(accountImportLockPath(r.store.StoreDir()))
+	if errors.Is(err, fsutil.ErrLockHeld) {
 		// The generation is published before a credential mutation so a crash
 		// can never strand committed state. While that transaction is still in
 		// flight, keep serving the last complete snapshot and retry on the next
@@ -951,8 +951,8 @@ func (r *AccountRef) reconcileOrEvictAccountRollback(ctx context.Context, marker
 		return true, false, 0, err
 	}
 	defer r.installMu.Unlock()
-	lock, lockErr := tryLockAccountImportTransaction(ctx, r.store.StoreDir())
-	if errors.Is(lockErr, errAccountImportTransactionBusy) {
+	lock, lockErr := fsutil.TryLockFile(accountImportLockPath(r.store.StoreDir()))
+	if errors.Is(lockErr, fsutil.ErrLockHeld) {
 		reloaded, generation := r.evictSnapshotForAccountRollbackLocked()
 		return true, reloaded, generation, markerErr
 	}

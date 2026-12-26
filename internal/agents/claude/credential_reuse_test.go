@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
 // A keychain answer moments old, whose token needs no refresh, is served
@@ -67,11 +68,11 @@ func freshKeychainAnswers(t *testing.T) {
 // test ends.
 func holdProfileLocks(t *testing.T, configDir string) {
 	t.Helper()
-	refresh, err := lockProfileRefresh(context.Background(), configDir)
+	refresh, err := fsutil.LockFile(context.Background(), profileRefreshLockPath(configDir))
 	if err != nil {
 		t.Fatal(err)
 	}
-	credential, err := lockProfileCredential(context.Background(), configDir)
+	credential, err := fsutil.LockFile(context.Background(), profileCredentialLockPath(configDir))
 	if err != nil {
 		_ = refresh.Close()
 		t.Fatal(err)
@@ -413,7 +414,7 @@ func TestACredentialLockThatCannotBeTakenForgetsTheAnswer(t *testing.T) {
 	if err := os.Remove(lockPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(lockPath, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(lockPath, "kept"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.ReadCredential(context.Background(), configDir); err == nil {

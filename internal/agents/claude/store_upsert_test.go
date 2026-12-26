@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
 func TestUpsertCredentialProfileUsesFileBackedServerState(t *testing.T) {
@@ -123,7 +125,7 @@ func TestUpsertCredentialProfileWaitsForCredentialWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	instancePath := filepath.Join(store.InstancesDir(), profile.Dir)
-	writerLock, err := lockProfileCredential(context.Background(), instancePath)
+	writerLock, err := fsutil.LockFile(context.Background(), profileCredentialLockPath(instancePath))
 	if err != nil {
 		t.Fatal(err)
 	}
