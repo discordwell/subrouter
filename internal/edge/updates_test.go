@@ -260,7 +260,12 @@ var updating = []Scenario{
 					one.goes(0).deploy()
 					all.Wait()
 				})
-				s.say("50 chats on %s, whose box is updated from %s. The turns that ran then or began within a minute: %v", from.name, versionNames[1], said)
+				// Their number differs with the build it starts from, so the tape has it only where something is wrong.
+				ran := fmt.Sprint(said)
+				if len(said) == 1 && said["whole"] >= 100 {
+					ran = "at least 100, all whole"
+				}
+				s.say("50 chats on %s, whose box is updated from %s. The turns that ran then or began within a minute: %s", from.name, versionNames[1], ran)
 			}
 		}
 	}},
