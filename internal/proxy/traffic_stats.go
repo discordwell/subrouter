@@ -338,13 +338,15 @@ func markWebSocketUpgraded(ctx context.Context) {
 	}
 }
 
-// trafficCounted wraps next so each non-control request is counted once.
+// trafficCounted wraps next so each non-control request is counted once. Claude Code
+// asks HEAD / without a login each time that it starts, and its 401 is no refused turn:
+// 5,000 new chats read as 5,000 refusals (2026-12-26).
 func (t *TrafficStats) trafficCounted(next http.Handler) http.Handler {
 	if t == nil {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/_subrouter/") || r.URL.Path == "/_subrouter" {
+		if strings.HasPrefix(r.URL.Path, "/_subrouter/") || r.URL.Path == "/_subrouter" || baseURLProbeRequest(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
