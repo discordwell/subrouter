@@ -454,9 +454,7 @@ func (s Server) handleWhose(w http.ResponseWriter, r *http.Request) {
 		// A daemon that drains takes back only what it is running.
 		if account, idle, _ := s.warmHere(question.Agent, id); account != "" {
 			if known, ok := s.Sessions.Get(question.Agent, id); ok && idle > 0 && !known.AnsweredAt.IsZero() {
-				if ago := time.Since(known.AnsweredAt); ago > idle+time.Minute { // it is written down once a minute
-					idle = ago
-				}
+				idle = max(idle, time.Since(known.AnsweredAt))
 			}
 			answer = whoseAnswer{Session: id, Account: account, Idle: idle}
 			break

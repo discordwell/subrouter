@@ -1272,19 +1272,16 @@ func TestNoTurnFailsWhileABoxReloads(t *testing.T) {
 // its cache.
 func TestAStartedBoxClaimsNoSessionThatWentOnElsewhere(t *testing.T) {
 	p, a, _ := newSupervisedPair(t, map[string]string{"ann": usageRolling(0, 60*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
-	if got := p.claude(t, p.address, "s1", nil); got.status != http.StatusOK || p.provider.last(t).Token != "tok-bee" {
-		t.Fatalf("turn 1: status %d on %s", got.status, p.provider.last(t).Token)
-	}
-	// An older record on A, with no hold beside it, as when the hold has lapsed.
 	if _, err := a.worker.store.Put("claude", "s1", "ann", ""); err != nil {
 		t.Fatal(err)
 	}
-	a.reload(t, nil)
-	a.peer().delegations.clear("claude:s1")
 	time.Sleep(20 * time.Millisecond)
-	if got := p.claude(t, p.address, "s1", nil); got.status != http.StatusOK {
-		t.Fatalf("turn 2: status %d", got.status)
+	// A was silent, so a front brought it to B.
+	left := http.Header{relay.ReachesHeader: {""}, relay.LeftHeader: {relay.LeftSilent}}
+	if got := p.claude(t, p.b.front.URL, "s1", left); got.status != http.StatusOK || p.provider.last(t).Token != "tok-bee" {
+		t.Fatalf("the turn at B: status %d %v\n%s", got.status, got.header, p.logged())
 	}
+	a.reload(t, nil)
 	if got := p.claude(t, p.a.front.URL, "s1", http.Header{relay.ReachesHeader: {p.a.pin + "," + p.b.pin}}); got.status != http.StatusMisdirectedRequest || got.header.Get(relay.GoToHeader) != p.b.pin {
 		t.Fatalf("A, asked by a relay that lost its memory: status %d to %q; want it sent to B\n%s", got.status, got.header.Get(relay.GoToHeader), p.logged())
 	}
