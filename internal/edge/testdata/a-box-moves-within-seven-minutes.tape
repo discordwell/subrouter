@@ -24,8 +24,8 @@ turn tunnel-5 gpt-5.6-codex -> 200 hello from bx (x-subrouter-pool local)
 turn tunnel-6 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-pool local)
 each chat has been answered on the box, and a claim ended a minute ago: 1 reset used
 the box was away for 420 seconds
-mac-cla: answered within twelve minutes 502 "peer one could not be reached" within three minutes
-mac-gpt: answered within twelve minutes 502 "peer one could not be reached" within three minutes
+mac-cla: answered within twelve minutes 502 api_error: subrouter: the box failed during this turn. Retry. within twelve minutes
+mac-gpt: answered within twelve minutes 502 api_error: subrouter: the box failed during this turn. Retry. within twelve minutes
 tunnel-0: ITS AGENT GAVE UP within twelve minutes, and the last that it got was no answer
 tunnel-1: ITS AGENT GAVE UP within three minutes, and the last that it got was no answer
 tunnel-2: ITS AGENT GAVE UP within twelve minutes, and the last that it got was no answer

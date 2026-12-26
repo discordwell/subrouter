@@ -32,19 +32,8 @@ cweek-here: told within a minute: true. Its agent tries again by itself: true
 turn p-kept-there claude-opus-5-6 -> 429 rate_limit_error: subrouter: pinned account "kept-there" is inside its owner's holdout: the rest of its week is kept back, and a pinned session is never moved to another account. Its week rolls at DATE 12:30 UTC. Pick another account (sr claude proxy --account) or launch pooled (sr claude proxy). (x-subrouter-peer box; x-subrouter-pool remote; x-subrouter-reason account_selection)
 kept-there: told within a minute: true. Its agent tries again by itself: false
   provider refuses the login of a turn
-  provider refuses the login of a turn
-  provider refuses the login of a turn
-  provider refuses the login of a turn (and on)
-  provider messages as hours-here (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as week-here (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider has held-here on hold and does not renew it
-  provider refuses to renew cended-there
-  provider refuses the login of a turn
-  provider refuses the login of a turn
-  provider refuses the login of a turn
-  provider refuses the login of a turn (and on)
 turn p-ended-there claude-opus-5-6 -> 503 "subrouter: claude refused the login of account \"ended-there\" (re-auth it with 'sr claude addr ended-there'), and no other account took this turn" (x-subrouter-account ended-there; x-subrouter-peer box; x-subrouter-pool remote; x-subrouter-reason login_refused)
-ended-there: told within a minute: false. Its agent tries again by itself: true
+ended-there: told within a minute: true. Its agent tries again by itself: true
   provider messages as held-there (model claude-opus-5-6)
 turn p-held-there claude-opus-5-6 -> 200 hello from held-there (x-subrouter-account held-there; x-subrouter-peer box; x-subrouter-pool remote)
 held-there: told within a minute: true. Its agent tries again by itself: false

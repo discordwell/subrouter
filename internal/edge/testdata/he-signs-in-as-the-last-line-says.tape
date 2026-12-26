@@ -19,9 +19,6 @@ turn s-copper gpt-5.6-codex -> 200 hello from copper (x-subrouter-account codex-
 nothing stands there
 the login of meadow ends
   provider refuses the login of a turn
-  provider refuses the login of a turn
-  provider refuses the login of a turn
-  provider refuses the login of a turn (and on)
 turn s-meadow claude-opus-5-6 -> 503 "subrouter: claude refused the login of account \"meadow\" (re-auth it with 'sr claude addr meadow'), and no other account took this turn" (x-subrouter-account meadow; x-subrouter-peer box; x-subrouter-pool remote; x-subrouter-reason login_refused)
 there stands "sr claude addr meadow: its login no longer works"
 he types sr claude addr meadow
@@ -30,15 +27,8 @@ turn s-meadow claude-opus-5-6 -> 200 hello from meadow (x-subrouter-account mead
 nothing stands there
 the login of tin ends
   provider refuses the login of a turn
-  provider refuses the login of a turn
-  provider refuses the login of a turn
-  provider refuses the login of a turn (and on)
-  provider refuses to renew tin
-  provider refuses the login of a turn
-  provider refuses the login of a turn
-  provider refuses the login of a turn
-  provider refuses the login of a turn (and on)
 turn s-tin gpt-5.6-codex -> 503 "subrouter: codex refused the login of account \"codex-owner-HASH\" (re-add it with 'sr add codex'), and no other account took this turn" (x-subrouter-account codex-owner-HASH; x-subrouter-peer box; x-subrouter-pool remote; x-subrouter-reason login_refused)
+  provider refuses to renew tin
 there stands "SUBROUTER_CODEX_SERVER=box sr codex add tin@example.com: its login no longer works"
   provider renews tin
 he types SUBROUTER_CODEX_SERVER=box sr codex add tin@example.com
