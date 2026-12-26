@@ -31,6 +31,24 @@ type workerProbe struct {
 	replacement  *workerReplacement
 }
 
+// supervisorClock is the clock of the probe and of the Claude socket's keeper; tests bring their own.
+type supervisorClock interface {
+	Now() time.Time
+	After(time.Duration) <-chan time.Time
+}
+
+type realClock struct{}
+
+func (realClock) Now() time.Time                         { return time.Now() }
+func (realClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
+
+func (s *supervisor) now() time.Time {
+	if s.clock != nil {
+		return s.clock.Now()
+	}
+	return time.Now()
+}
+
 type workerReplacement struct {
 	At     time.Time `json:"at"`
 	Reason string    `json:"reason"`
@@ -123,7 +141,7 @@ func (s *supervisor) runWorkerProbe(ctx context.Context) {
 	}
 	clock := s.clock
 	if clock == nil {
-		clock = realRolloutClock{}
+		clock = realClock{}
 	}
 	for {
 		armed := clock.Now()
@@ -163,8 +181,8 @@ func (s *supervisor) probeActiveWorker() {
 }
 
 // workerToProbe returns the active generation, or nil when the round is
-// skipped: an upgrade, a rollout or a recovery holds upgradeMu, a canary
-// runs, or the supervisor is shutting down.
+// skipped: an upgrade or a recovery holds upgradeMu, or the supervisor is
+// shutting down.
 func (s *supervisor) workerToProbe() *workerGeneration {
 	if !s.upgradeMu.TryLock() {
 		return nil
@@ -176,7 +194,7 @@ func (s *supervisor) workerToProbe() *workerGeneration {
 // probeTargetLocked is the one rule for when the probe may judge the active
 // generation. Call with upgradeMu.
 func (s *supervisor) probeTargetLocked() *workerGeneration {
-	if accepting, _ := s.lifecycleStatus(); !accepting || s.canary != nil {
+	if !s.accepting() {
 		return nil
 	}
 	s.workersMu.Lock()

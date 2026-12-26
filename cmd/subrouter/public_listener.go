@@ -2,83 +2,25 @@ package main
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 )
 
-var errNoMatchingInheritedFrontListener = errors.New("no matching inherited front listener")
-
-// openFrontPublicListener is the listener for address: the socket systemd
-// passed this process, or a new one. The supervisor's --addr comes from here
-// (PATCHES section 151.3).
-func openFrontPublicListener(address string) (net.Listener, bool, error) {
+// openPrivateAddr is the listener for address: the socket systemd passed this
+// process, whatever --addr says, or a new one (PATCHES section 151.3).
+func openPrivateAddr(address string) (net.Listener, error) {
 	listeners, err := inheritedSystemdListeners()
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	return selectOrOpenFrontPublicListener(address, listeners, openFreshPublicListener)
-}
-
-func selectOrOpenFrontPublicListener(
-	address string,
-	listeners []net.Listener,
-	opener func(string) (net.Listener, error),
-) (net.Listener, bool, error) {
 	if len(listeners) == 0 {
-		listener, err := opener(address)
-		return listener, false, err
+		return openFreshPublicListener(address)
 	}
-	if len(listeners) == 1 {
-		listener := listeners[0]
-		if _, err := frontListenerDescriptorStoreSlot(listener.Addr()); err == nil {
-			if !listenerAddressMatches(listener.Addr(), address) {
-				slog.Info("using sole retained front listener as the durable active address",
-					"retained_address", listener.Addr(), "configured_address", address)
-			}
-			return listener, true, nil
-		}
+	for _, unused := range listeners[1:] {
+		_ = unused.Close()
 	}
-	listener, err := selectFrontPublicListener(address, listeners)
-	if err == nil {
-		return listener, true, nil
-	}
-	if !errors.Is(err, errNoMatchingInheritedFrontListener) {
-		return nil, false, err
-	}
-	slog.Warn("discarding inherited front listeners that do not match configured address", "address", address)
-	listener, err = opener(address)
-	return listener, false, err
-}
-
-func selectFrontPublicListener(address string, listeners []net.Listener) (net.Listener, error) {
-	var selected net.Listener
-	var discardErrs []error
-	for _, listener := range listeners {
-		if listenerAddressMatches(listener.Addr(), address) && selected == nil {
-			selected = listener
-			continue
-		}
-		if err := removeStoredFrontListener(listener.Addr()); err != nil {
-			discardErrs = append(discardErrs, fmt.Errorf("discard inherited listener %s: %w", listener.Addr(), err))
-		}
-		_ = listener.Close()
-	}
-	if len(discardErrs) > 0 {
-		if selected != nil {
-			_ = selected.Close()
-		}
-		return nil, errors.Join(discardErrs...)
-	}
-	if selected == nil {
-		return nil, fmt.Errorf("%w for %q", errNoMatchingInheritedFrontListener, address)
-	}
-	return selected, nil
-}
-
-func frontListenerDescriptorStoreSlot(address net.Addr) (string, error) {
-	return numericTCPAddressKey(address.String())
+	slog.Info("using inherited systemd socket", "addr", listeners[0].Addr(), "asked", address)
+	return listeners[0], nil
 }
 
 func openFreshPublicListener(address string) (net.Listener, error) {
