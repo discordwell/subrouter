@@ -75,7 +75,7 @@ func TestADamagedProfileListIsReadFromItsLastCopy(t *testing.T) {
 					t.Errorf("a command wrote over the damaged list: %v", err)
 				}
 
-				if err := store.ReconcileProfileInstanceStagesContext(context.Background()); err != nil {
+				if err := store.SettleProfiles(context.Background()); err != nil {
 					t.Fatal(err)
 				}
 				if got, err := store.readProfilesStrict(); err != nil || !reflect.DeepEqual(got, want) {
@@ -122,7 +122,7 @@ func TestTheStartOfTheDaemonCopiesTheProfileList(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := store.ReconcileProfileInstanceStagesContext(context.Background()); err != nil {
+		if err := store.SettleProfiles(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		if got, err := readProfilesFile(store.lastProfilesPath()); err != nil || !reflect.DeepEqual(got, want) {
@@ -138,7 +138,7 @@ func TestAProfileListWithoutACopyIsNotAnEmptyOne(t *testing.T) {
 	_, profileErr := store.Profile("harbor")
 	_, _, matchErr := store.MatchProfile("harbor")
 	_, accountsErr := store.ListAccounts(context.Background())
-	for _, err := range []error{profileErr, matchErr, accountsErr, store.ReconcileProfileInstanceStagesContext(context.Background())} {
+	for _, err := range []error{profileErr, matchErr, accountsErr, store.SettleProfiles(context.Background())} {
 		if !errors.Is(err, ErrCredentialUnavailable) || !strings.Contains(err.Error(), store.ProfilesPath()) {
 			t.Errorf("got %v, want the file that cannot be read", err)
 		}

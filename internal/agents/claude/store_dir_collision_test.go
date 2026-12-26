@@ -100,6 +100,31 @@ func TestImportNeverOverwritesAnotherProfilesCredential(t *testing.T) {
 	}
 }
 
+// An older list can have two names in one folder: removing one would take the
+// login of the other.
+func TestARemovalNeverTakesTheLoginOfAnotherName(t *testing.T) {
+	store := Store{Dir: t.TempDir()}
+	dir := mustCreate(t, store, "work")
+	if err := os.Symlink(dir, filepath.Join(store.InstancesDir(), "alias")); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	if err := store.changeProfiles(t.Context(), "test", func(data *profilesFile) error {
+		data.Profiles["home"] = Profile{Name: "home", Dir: "alias"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeLoginFile(dir, &CredentialInfo{AccessToken: "access", RefreshToken: "refresh"}); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := store.RemoveProfile("work"); removed || err == nil {
+		t.Fatalf("removed %v (%v), and %q lives there too", removed, err, "home")
+	}
+	if login, err := store.ReadCredential(t.Context(), dir); err != nil || login == nil {
+		t.Fatalf("%q holds %+v (%v)", "home", login, err)
+	}
+}
+
 func assertSeparate(t *testing.T, store Store, first, second string) {
 	t.Helper()
 	a, b := store.InstancePath(first), store.InstancePath(second)

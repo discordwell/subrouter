@@ -3,7 +3,6 @@ package claude
 import (
 	"context"
 	"errors"
-	"github.com/discordwell/subrouter/internal/accounts"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/accounts"
 )
 
 const testSetupToken = "sk-ant-oat01-TESTTOKENTESTTOKENTESTTOKENTESTTOKENTESTTOKENTESTTOKENTESTTOKENTESTTOKENTESTTOKENTESTTOK-FAKEFAKEAA"

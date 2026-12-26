@@ -185,9 +185,8 @@ func TestRemoveProfileDeletesKeychainCredentialAliases(t *testing.T) {
 	}
 }
 
-// A keychain deletion failure must abort the removal and put everything back:
-// the registry entry, the instance directory, and the credential.
-func TestRemoveProfileRollsBackWhenKeychainDeletionFails(t *testing.T) {
+// A keychain deletion failure ends the removal before anything is changed.
+func TestARemovalTheKeychainRefusesChangesNothing(t *testing.T) {
 	kc := newFakeKeychain()
 	swapKeychain(t, kc)
 	home := t.TempDir()
@@ -220,14 +219,7 @@ func TestRemoveProfileRollsBackWhenKeychainDeletionFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	if credential == nil || credential.AccessToken != "access" || credential.RefreshToken != "refresh" {
-		t.Fatalf("keychain failure did not restore the staged credential: %+v", credential)
-	}
-	stagingRoots, err := filepath.Glob(filepath.Join(filepath.Dir(instancePath), ".work.remove-*"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(stagingRoots) != 0 {
-		t.Fatalf("profile rollback left staging roots: %v", stagingRoots)
+		t.Fatalf("keychain failure changed the credential: %+v", credential)
 	}
 }
 

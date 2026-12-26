@@ -346,13 +346,8 @@ func OpenAccountRefWithSources(ctx context.Context, store accounts.CodexStore, c
 		return nil, rollbackErr
 	}
 	if rollbackErr == nil {
-		// The account journal covers published mutations. A process can also die
-		// after Claude credential directories are staged but before the registry
-		// changes; reconcile that pre-commit window from registry authority before
-		// loading any routable account snapshot.
-		if err := claudeStore.ReconcileProfileInstanceStagesContext(ctx); err != nil && claudeStore.ProfileListError() == nil {
-			// It is about one account, and the others are served.
-			slog.Warn("a Claude account's removal was cut short and stays unfinished", "removal", err)
+		if err := claudeStore.SettleProfiles(ctx); err != nil && claudeStore.ProfileListError() == nil {
+			slog.Warn("the list of Claude logins and its copy could not be brought in line", "error", err)
 		}
 		qwenRoot := agentqwen.ConsoleRootForStore(store)
 		if err := agentqwen.ReconcileConsoleCredentialRemovalsIn(qwenRoot, func(accountID string) (bool, error) {
