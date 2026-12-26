@@ -224,6 +224,9 @@ func (f *Front) goRound(w http.ResponseWriter, in *http.Request, t *turn) (await
 		}
 		t.mayName = box.Here != nil && t.isLost() && !t.noOther && t.hasOther()
 		f.attempt(w, in, t, box)
+		if t.kind == elsewhere || t.kind == refused {
+			t.only = nil // whoever has tried it says so
+		}
 		switch {
 		case t.kind == answered || in.Context().Err() != nil:
 			return nil
