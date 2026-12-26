@@ -323,8 +323,9 @@ func handsBack(w http.ResponseWriter, r *http.Request, reason string) bool {
 	return true
 }
 
-// sentBack: the chat has to leave its account, and its box has said so.
-func (t *relayTurn) sentBack() bool { return t.left != "" && t.left != relay.LeftSilent }
+// mustLeave: the chat's box can't keep it, though it may have another account of its own
+// for it by now.
+func (t *relayTurn) mustLeave() bool { return t.left != "" && t.left != relay.LeftSilent }
 
 // leaveFor drops what this daemon knows of where a chat lives, once its front
 // says that the chat has left there or cannot get there, and is why.
