@@ -2,7 +2,6 @@ package main
 
 import (
 	"flag"
-	"os"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -20,7 +19,7 @@ type serveFlags struct {
 	allowUnauthenticatedProxy, requireSessionLeases                *bool
 	tailscaleCLI                                                   *string
 	cloudConfigPath, cloudBaseURL, cloudCredentialSource           *string
-	sessionPath, releaseStatePath                                  *string
+	sessionPath                                                    *string
 	maxBodyBytes                                                   *int64
 	retiredFlags                                                   []string
 
@@ -102,7 +101,6 @@ func (w *worker) readFlags(args []string) error {
 	w.qwenTokenUpstreamRaw = flags.String("qwen-token-upstream", proxy.ProviderDefaultUpstream(accounts.ProviderQwenToken), "Alibaba Model Studio Token Plan upstream base URL (Beijing: https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1)")
 	w.qwenUpstreamRaw = flags.String("qwen-upstream", proxy.ProviderDefaultUpstream(accounts.ProviderQwen), "Alibaba Model Studio Coding Plan upstream base URL (Beijing: https://coding.dashscope.aliyuncs.com/v1)")
 	w.sessionPath = flags.String("sessions", session.DefaultStorePath(), "session assignment store")
-	w.releaseStatePath = flags.String("release-state", os.Getenv("SUBROUTER_RELEASE_STATE"), "release-state.json written by the macOS deploy scripts; when set, /_subrouter/health reports it as \"release\" (env SUBROUTER_RELEASE_STATE)")
 	w.transcriptDir = flags.String("transcripts", "", "directory for raw Subrouter transcript JSONL files")
 	w.transcriptGCSURI = flags.String("transcript-gcs-uri", "", "optional gs:// bucket/prefix for background transcript sync")
 	w.transcriptGCSSyncInterval = flags.Duration("transcript-gcs-sync-interval", 5*time.Minute, "interval for background transcript GCS sync; 0 disables")

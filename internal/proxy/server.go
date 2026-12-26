@@ -114,13 +114,9 @@ type Server struct {
 	// StreamDrops counts dropped response streams by which side ended them,
 	// so the expected client-hangup case is countable without a log line each.
 	StreamDrops *StreamDropStats
-	// Traffic counts client request outcomes for /_subrouter/traffic, which
-	// the macOS bake gate compares across worker generations.
-	Traffic *TrafficStats
-	// ReleaseStatePath, when set, names the deploy scripts' release state
-	// file; /_subrouter/health then reports it as "release".
-	ReleaseStatePath string
-	Lifecycle        *Lifecycle
+	// Traffic counts client request outcomes for /_subrouter/traffic.
+	Traffic   *TrafficStats
+	Lifecycle *Lifecycle
 	// Hold holds a proxied request through a transient upstream failure and
 	// retries it, instead of answering the failure at once (hold.go, PATCHES
 	// §58). Nil is off: the handler answers every failure immediately, as it

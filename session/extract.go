@@ -341,16 +341,13 @@ func ExtractID(r *http.Request, maxBodyBytes int64) string {
 
 // ExtractRoutingID returns the session id a request names in its headers or
 // query, the same way ExtractID does, without reading the body and without a
-// fallback. It returns "" when the head names no session. The supervisor uses
-// it to keep a session on one worker generation during a canary rollout,
-// where only the request head is available.
+// fallback. It returns "" when the head names no session.
 func ExtractRoutingID(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
 	for _, header := range headerCandidates {
-		// Idempotency-Key is new on every request, so as a pin it would
-		// never match again; such a request is split by connection.
+		// Idempotency-Key is new on every request, and names no session.
 		if header == "Idempotency-Key" {
 			continue
 		}

@@ -31,17 +31,12 @@ func (s Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		sessions = s.Sessions.All()
 	}
 
-	var release *ReleaseState
-	if state, ok := readReleaseState(s.ReleaseStatePath); ok {
-		release = &state
-	}
 	data := dashboardData{
 		Sessions:    sessions,
 		Transcripts: summaries,
 		Analytics:   analytics,
 		Enabled:     s.Transcripts != nil && s.Transcripts.Enabled(),
 		Build:       buildversion.Get(),
-		Release:     release,
 		Recovery:    s.recoveryCounters.snapshot(time.Now()),
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -138,7 +133,6 @@ type dashboardData struct {
 	Analytics   transcript.Analytics
 	Enabled     bool
 	Build       buildversion.Info
-	Release     *ReleaseState
 	Recovery    map[string]RecoveryCounters
 }
 
@@ -221,7 +215,6 @@ var dashboardTemplate = template.Must(template.New("dashboard").Funcs(template.F
   <section class="panel">
     <h2>Deployment</h2>
     <div><strong>{{.Build.Version}}</strong> · commit <code>{{.Build.Commit}}</code> · built {{.Build.BuildDate}} · {{.Build.Mainline}}</div>
-    {{if .Release}}<div>Rollout: <strong>{{.Release.State}}</strong> · candidate {{.Release.CandidateVersion}} · incumbent {{.Release.IncumbentVersion}} · {{.Release.Weight}}%</div>{{if .Release.LastAction}}<div class="muted">Last {{.Release.LastAction}}: {{.Release.LastReason}} ({{.Release.LastActionAt}})</div>{{end}}{{end}}
     {{range $provider, $c := .Recovery}}<div class="muted">{{$provider}} recovery (1h): held {{$c.RetriesHeld}} · retryable-503 handoffs {{$c.Retryable503Handoffs}} · exhausted {{$c.Exhausted}}</div>{{end}}
   </section>
   <section class="grid">

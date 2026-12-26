@@ -186,7 +186,7 @@ func (s Server) routeTable() []serverRoute {
 		// allowlist the owner extends route by route (PATCHES §43.1).
 		// traffic is request outcome counts, client versions and account
 		// hashes (#428), for an admin or this machine (PATCHES §120).
-		fn("/_subrouter/traffic", s.requireTrafficReader(s.handleTraffic), false),
+		fn("/_subrouter/traffic", s.requireAdmin(s.handleTraffic), false),
 		fn("/_subrouter/claude-key-credit", s.requireAdmin(s.handleClaudeKeyCredit), false),
 		// Transcript analytics stay with the transcripts: private only
 		// (PATCHES §43.2).

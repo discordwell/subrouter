@@ -473,28 +473,6 @@ func TestSupervisorSkipsAProbeRound(t *testing.T) {
 		replacedAfterwards(t, p, silent)
 	})
 
-	t.Run("while a canary runs", func(t *testing.T) {
-		p := startProbedSupervisor(t, nil)
-		canary := func(path string) {
-			t.Helper()
-			response, err := p.control.Post("http://supervisor"+path, "application/json", nil)
-			if err != nil {
-				t.Fatalf("POST %s: %v", path, err)
-			}
-			body, _ := io.ReadAll(response.Body)
-			_ = response.Body.Close()
-			if response.StatusCode != http.StatusOK {
-				t.Fatalf("POST %s = %d: %s", path, response.StatusCode, body)
-			}
-		}
-		p.control.Timeout = 20 * time.Second
-		canary("/_subrouter/canary/start?weight=5")
-		silent := p.silenceActiveWorker(t)
-		skipped(t, p, silent, "of a canary")
-		canary("/_subrouter/canary/abort")
-		replacedAfterwards(t, p, silent)
-	})
-
 	t.Run("while the supervisor shuts down", func(t *testing.T) {
 		p := startProbedSupervisor(t, nil)
 		silent := p.silenceActiveWorker(t)

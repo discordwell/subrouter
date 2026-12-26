@@ -34,7 +34,6 @@ func (w *worker) buildServer(activeGenerationCtx context.Context) {
 		TokenUsage:               w.tokenUsage,
 		ErrorEvents:              w.errorEvents,
 		Traffic:                  proxy.NewTrafficStats(time.Now()),
-		ReleaseStatePath:         strings.TrimSpace(*w.releaseStatePath),
 		Upstream:                 w.upstream,
 		CodexUpstream:            w.codexUpstream,
 		APIUpstream:              w.apiUpstream,

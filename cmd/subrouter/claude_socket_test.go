@@ -760,7 +760,7 @@ func TestSupervisorRefusesWorkerUnixSocket(t *testing.T) {
 		config := supervisorConfig{
 			Addr: "127.0.0.1:31415", ControlSocket: "/var/run/subrouter-test.sock", WorkerBin: "/usr/local/bin/subrouter",
 			ReadyTimeout: time.Second, DrainTimeout: time.Second, WorkerStopGrace: time.Second,
-			TakeoverListenerFD: -1, WorkerArgs: args,
+			WorkerArgs: args,
 		}
 		if err := validateSupervisorConfig(config); err == nil || !strings.Contains(err.Error(), "--unix-socket") {
 			t.Fatalf("worker args %q: validate = %v, want a refusal", args, err)

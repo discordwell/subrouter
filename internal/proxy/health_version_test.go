@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -13,25 +11,17 @@ import (
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 )
 
-func TestHealthReportsRecoveryCountersAndRolloutMetadata(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "release-state.json")
-	if err := os.WriteFile(path, []byte(`{"version":"v0.1.141","state":"canary","weight":25,"since":"2026-09-30T10:00:00Z","candidate_version":"v0.1.141","incumbent_version":"v0.1.140","last_action":"aborted","last_reason":"proxy 5xx","last_action_at":"2026-09-30T09:00:00Z"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
+func TestHealthReportsRecoveryCounters(t *testing.T) {
 	store := &recoveryCounterStore{}
 	store.add(accounts.ProviderCodex, "persistent", time.Now())
-	server := Server{ReleaseStatePath: path, recoveryCounters: store}
+	server := Server{recoveryCounters: store}
 	var body struct {
-		Release  ReleaseState                `json:"release"`
 		Recovery map[string]RecoveryCounters `json:"recovery_counters"`
 	}
 	recorder := httptest.NewRecorder()
 	server.handleHealth(recorder, httptest.NewRequest(http.MethodGet, "/_subrouter/health", nil))
 	if err := json.NewDecoder(recorder.Body).Decode(&body); err != nil {
 		t.Fatal(err)
-	}
-	if body.Release.CandidateVersion != "v0.1.141" || body.Release.IncumbentVersion != "v0.1.140" || body.Release.LastReason != "proxy 5xx" {
-		t.Fatalf("release metadata = %+v", body.Release)
 	}
 	if body.Recovery[string(accounts.ProviderCodex)].PersistentRetries != 1 {
 		t.Fatalf("recovery counters = %+v", body.Recovery)

@@ -1,17 +1,9 @@
 package proxy
 
 import (
-	"bufio"
-	"context"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"testing"
-	"time"
-
-	"github.com/discordwell/subrouter/internal/front"
 )
 
 // PATCHES §120: /_subrouter/traffic answers a trusted loopback caller, an
@@ -62,60 +54,5 @@ func TestTrafficAnswersOnlyTrustedLoopbackAndAdmin(t *testing.T) {
 				t.Fatalf("GET /_subrouter/traffic from %s naming %s = %d, want %d", tc.remoteAddr, tc.host, got, tc.want)
 			}
 		})
-	}
-}
-
-// The supervisor reads each generation's traffic for its canary gate over
-// the worker's private Unix socket, as PROXY UNKNOWN with Host
-// subrouter-worker (supervisorRolloutDriver, generationTraffic). It presents
-// no credential, so the gate must know the socket, or a box with an admin
-// token loses its canary windows.
-func TestTrafficAnswersTheSupervisorOverTheWorkerSocket(t *testing.T) {
-	dir, err := os.MkdirTemp("", "trg")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	socket := filepath.Join(dir, "w.sock")
-	listener, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := &http.Server{Handler: trafficGateServer(t).Handler()}
-	go func() { _ = server.Serve(front.NewProxyProtocolListener(listener)) }()
-	t.Cleanup(func() { _ = server.Close() })
-
-	get := func(source net.Addr) int {
-		t.Helper()
-		client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				conn, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
-				if err != nil {
-					return nil, err
-				}
-				local := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 31415}
-				if err := front.WriteProxyProtocolHeader(conn, source, local); err != nil {
-					conn.Close()
-					return nil, err
-				}
-				return conn, nil
-			},
-		}}
-		resp, err := client.Get("http://subrouter-worker/_subrouter/traffic")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		_, _ = bufio.NewReader(resp.Body).Discard(1 << 20)
-		return resp.StatusCode
-	}
-	// The supervisor's own read: no client address to forward.
-	if got := get(nil); got != http.StatusOK {
-		t.Fatalf("the supervisor's read over the worker socket = %d, want 200", got)
-	}
-	// A client the router forwarded keeps its own address, so the socket is
-	// no credential for it: a remote caller naming the worker is refused.
-	if got := get(&net.TCPAddr{IP: net.IPv4(192, 0, 2, 10), Port: 50000}); got != http.StatusUnauthorized {
-		t.Fatalf("a forwarded remote client over the worker socket = %d, want 401", got)
 	}
 }

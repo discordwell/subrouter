@@ -18,9 +18,6 @@ func supervisorOf(args func() ([]string, error)) (supervisorConfig, error) {
 		return supervisorConfig{}, errors.New("it was not started by subrouter supervise")
 	}
 	config, err := parseSupervisorConfig(line[verb+1:])
-	if err == nil && config.ExpectProxyProtocol {
-		err = errors.New("it stands behind a front, whose address it does not know")
-	}
 	if err != nil {
 		return supervisorConfig{}, err
 	}

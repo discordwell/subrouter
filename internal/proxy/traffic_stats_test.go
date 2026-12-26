@@ -10,8 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -339,49 +337,6 @@ func TestTrafficNilStatsIsSafe(t *testing.T) {
 	}
 	if got := stats.Snapshot(nil, time.Now()); got.Requests != 0 {
 		t.Fatalf("nil snapshot = %+v", got)
-	}
-}
-
-func TestHealthReportsReleaseStateOnlyWhenConfigured(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "release-state.json")
-	state := `{"version":"v0.1.150","previous_version":"v0.1.149","state":"baking","since":"2026-09-26T10:00:00Z","bake_until":"2026-09-26T10:20:00Z","baseline":{"requests":10}}`
-	if err := os.WriteFile(path, []byte(state), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	health := func(server Server) map[string]json.RawMessage {
-		t.Helper()
-		recorder := httptest.NewRecorder()
-		request := httptest.NewRequest(http.MethodGet, "/_subrouter/health", nil)
-		request.RemoteAddr = "127.0.0.1:4321"
-		server.handleHealth(recorder, request)
-		var body map[string]json.RawMessage
-		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
-			t.Fatalf("decode health: %v", err)
-		}
-		return body
-	}
-	if _, ok := health(Server{})["release"]; ok {
-		t.Fatal("health reported release without a configured path")
-	}
-	body := health(Server{ReleaseStatePath: path})
-	var release ReleaseState
-	if err := json.Unmarshal(body["release"], &release); err != nil {
-		t.Fatalf("decode release: %v (%s)", err, body["release"])
-	}
-	if release.Version != "v0.1.150" || release.State != "baking" || release.BakeUntil == "" || release.PreviousVersion != "v0.1.149" {
-		t.Fatalf("release = %+v", release)
-	}
-	if strings.Contains(string(body["release"]), "baseline") {
-		t.Fatalf("release leaks the bake baseline: %s", body["release"])
-	}
-	if err := os.WriteFile(path, []byte("{not json"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := health(Server{ReleaseStatePath: path})["release"]; ok {
-		t.Fatal("a malformed release file must be omitted, not reported")
-	}
-	if _, ok := health(Server{ReleaseStatePath: path + ".missing"})["release"]; ok {
-		t.Fatal("a missing release file must be omitted")
 	}
 }
 

@@ -81,7 +81,7 @@ These client-side checks are the launch gate. Infrastructure operators can inspe
 ### Deployment visibility
 
 `/_subrouter/health` includes a `build` object (version, commit, build time, and
-link-time provenance), the current `release` rollout state, and hourly
+link-time provenance) and hourly
 `recovery_counters` per provider. Release builds stamp `origin/main`; binaries
 built from a checkout report `local-build`. Upstream's `sr status` rollout and
 version-warning block and `sr doctor` version and provenance checks are not
