@@ -64,10 +64,11 @@ func TestPlacesAreKeptWhereTheBuildBeforeLooks(t *testing.T) {
 	f.places.set(placeKey{agent: "claude", session: "s", subagent: "7"}, place{box: "b", account: "z"})
 	f.places.set(placeKey{agent: "claude", session: "s", pin: "p"}, place{box: "b", account: "p"})
 	f.places.set(chat("own"), place{box: ThisMachine, account: "m"})
+	f.places.set(chat("haiku"), place{box: "b", account: "z", small: true})
 	_, _ = f.Save(path)
 	for file, want := range map[string]map[string]string{
 		path:        {"claude:s": "y"},
-		beside("b"): {"claude:s:agent-7": "z"},
+		beside("b"): {"claude:s:agent-7": "z", "claude:haiku": "z"},
 	} {
 		got := onFile(t, file)
 		for key, account := range want {
@@ -78,6 +79,13 @@ func TestPlacesAreKeptWhereTheBuildBeforeLooks(t *testing.T) {
 		if len(got) != len(want) {
 			t.Errorf("%s holds %v, want %v", filepath.Base(file), got, want)
 		}
+	}
+	// A chat that only ever used a small model still goes where such a turn takes it.
+	after := named(t, "a", "b")
+	_, _ = after.Save(path)
+	after.places.set(chat("haiku"), place{box: "a", small: true})
+	if after.lives("haiku") != "a" {
+		t.Error("after a restart a chat on a small model stays on b, with each turn answered by a")
 	}
 	// A torn file costs what stood in it and nothing else.
 	_ = os.WriteFile(beside("b"), []byte(`{"claude:`), 0o600)
