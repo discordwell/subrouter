@@ -229,13 +229,13 @@ func replayedBody(ctx context.Context, getBody func() (io.ReadCloser, error)) (*
 }
 
 // keepsWholeBody is a request whose body is read before anything looks at it:
-// one the hold may send again, or one with JSON to inspect. Any other body is
+// one with JSON to inspect. The front reads what it carries itself. Any other body is
 // kept only if a later step asks, and else streamed.
 func (s Server) keepsWholeBody(r *http.Request) bool {
 	if r.ContentLength <= 0 || r.ContentLength > replayablePostMaxBodyBytes {
 		return false
 	}
-	return s.holds(r) || strings.Contains(r.Header.Get("Content-Type"), "json")
+	return strings.Contains(r.Header.Get("Content-Type"), "json")
 }
 
 const (

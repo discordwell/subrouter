@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -15,9 +14,9 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
-	"github.com/gorilla/websocket"
 )
 
 // Cross-pool placement (PATCHES §31; owner rules P1-P9, design D2-D7).
@@ -159,21 +158,6 @@ func (t *remotePoolTurn) peerUsable(s Server, p *RemotePool, r *http.Request) bo
 		t.mu.Unlock()
 	}
 	return false
-}
-
-// unsentPeerNames is the peers this turn's requests never left for, sorted.
-func (t *remotePoolTurn) unsentPeerNames() []string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return slices.Sorted(maps.Keys(t.unsentPeers))
-}
-
-// unreached reports a peer this turn could not ask: its request never left
-// (an open breaker, a failed dial), or it may be running it.
-func (t *remotePoolTurn) unreached(peer string) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.unsentPeers[peer] || t.mayRun.has(peer)
 }
 
 func (t *remotePoolTurn) peerDown(peer string) bool {
@@ -368,14 +352,6 @@ func placeAcrossPools(scheduler selectacct.Scheduler, local []accounts.Account, 
 	return out, nil
 }
 
-// explainAcrossPools ranks local and peer candidates in one list, best first.
-// byID maps each peer candidate's ranked ID to its index in peers.
-func explainAcrossPools(scheduler selectacct.Scheduler, local []accounts.Account, peers []crossPoolCandidate) (ranked []selectacct.Explanation, byID map[string]int, err error) {
-	merged, candidates, byID := mergeAcrossPools(scheduler, local, peers)
-	ranked, err = merged.Explain(candidates)
-	return ranked, byID, err
-}
-
 // mergeAcrossPools is the one list explainAcrossPools ranks: the request's
 // scheduler with every peer candidate merged in as a Remote score, and the
 // candidates, local first.
@@ -500,12 +476,6 @@ func (c *crossPoolRanking) keep(reason, state string) {
 		return
 	}
 	c.kept, c.sessionState = reason, state
-}
-
-// keptWarm reports that selection kept the session on its account because
-// it is warm there.
-func (c *crossPoolRanking) keptWarm() bool {
-	return c != nil && c.kept == crossPoolKeptWarm
 }
 
 // targetedPeersOnly makes every ranking left in this turn name an account
@@ -733,23 +703,6 @@ func (c *crossPoolRanking) forcedRerank(scheduler selectacct.Scheduler, next acc
 // rankPeersOnly ranks the peers with no local candidate: local cannot serve.
 func (c *crossPoolRanking) rankPeersOnly() (crossPoolPlacement, error) {
 	return c.rank(c.peersOnlyScheduler(), nil, "")
-}
-
-// rankedPeers is every peer candidate left in this turn, best first.
-func (c *crossPoolRanking) rankedPeers() []crossPoolCandidate {
-	peers, _, _ := c.peerCandidates()
-	if len(peers) == 0 {
-		return nil
-	}
-	ranked, byID, err := explainAcrossPools(c.peersOnlyScheduler(), nil, peers)
-	if err != nil {
-		return nil
-	}
-	out := make([]crossPoolCandidate, 0, len(ranked))
-	for _, entry := range ranked {
-		out = append(out, peers[byID[entry.Account.ID]])
-	}
-	return out
 }
 
 // placeForSession is where selection ranks. ranking nil is this daemon's own
@@ -1489,10 +1442,6 @@ func (s Server) transportStageAcrossPools(r *http.Request, ranking *crossPoolRan
 func (s Server) serveHeldTurn(w http.ResponseWriter, r *http.Request, provider accounts.Provider, poolModel, agentType, sessionID string, mode remotePoolHoldMode, turn *remotePoolTurn) bool {
 	key := session.ScopedSessionKey(agentType, sessionID)
 	p, hold, ok := s.peerHold(key)
-	if from, placing := s.Hold.placingFrom(key); placing && mode == remotePoolHoldSet && (!ok || hold.claim != 0) {
-		waitForPlacement(w, r, agentType, sessionID, from)
-		return true
-	}
 	if !ok {
 		return false
 	}
@@ -1633,13 +1582,10 @@ func (s Server) strandedOnPeer(w http.ResponseWriter, r *http.Request, provider 
 		return true
 	case front && !mayRun && hold.cacheGone(r):
 		s.clearHoldElsewhere(session.ScopedSessionKey(agentType, sessionID), nil)
-		turn.leaves(peerDownSwitch.Reason)
+		turn.leaves(relay.LeftSilent)
 		return false
-	case !front && p.breaker.foundDown():
-		return s.placeRefugee(w, r, provider, poolModel, agentType, sessionID, p, hold, turn)
 	}
-	carried := heldByAHold(r) || (websocket.IsWebSocketUpgrade(r) && s.Hold.enabled())
-	if !stranded || !carried {
+	if !stranded {
 		if keepLocal {
 			turn.mu.Lock()
 			turn.stayLocal = true
@@ -1651,9 +1597,7 @@ func (s Server) strandedOnPeer(w http.ResponseWriter, r *http.Request, provider 
 	if why == tokenRefusedReason {
 		message = "peer " + p.name() + " did not take this machine's token"
 	}
-	noteHoldable(r.Context(), holdMark{status: http.StatusBadGateway, reason: "warm_wait:" + why, agent: agentType, session: sessionID,
-		peer: p.name(), account: hold.Account, stranded: waitsForItsCache, brokeOff: why == "peer_broke_off"})
-	http.Error(w, message, http.StatusBadGateway)
+	answerAgain(w, r, agentType, sessionID, "warm_wait:"+why, message)
 	return true
 }
 

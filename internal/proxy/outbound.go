@@ -22,12 +22,6 @@ func (s Server) transport() http.RoundTripper {
 	if !s.upstreamIsSubrouter() {
 		base = providerTransport{base: base}
 	}
-	// With a peer, every local upstream round trip is also evidence about this
-	// machine's own network, which a peer breaker reads before it ends the
-	// holds on that peer (PATCHES §54). It changes no request.
-	if peers := s.peers(); len(peers) > 0 {
-		return localEgressObserver{base: base, peers: peers}
-	}
 	return base
 }
 

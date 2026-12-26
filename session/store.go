@@ -61,24 +61,10 @@ type Assignment struct {
 	UserEmail string    `json:"user_email,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
-	// Refugee is set when the session was placed on this account because the
-	// box its cache was on could not be reached (PATCHES §67). It stays while
-	// the assignment keeps the account.
-	Refugee *Refugee `json:"refugee,omitempty"`
-	// AnsweredAt is when one of the session's model turns was last answered:
-	// the clock a stranded chat gives up on (PATCHES §67), kept here so a
-	// chain of holds that moves to another process keeps it. It lags the
-	// last answer by less than answeredWriteInterval, and in the file by up
-	// to timesSavedWithin more.
+	// AnsweredAt is when one of the session's model turns was last answered here:
+	// from then its prompt cache lasts an hour. It lags the last answer by less than
+	// answeredWriteInterval, and in the file by up to timesSavedWithin more.
 	AnsweredAt time.Time `json:"answered_at,omitzero"`
-	// Held is the session's chain of held turns while it waits for a box
-	// (PATCHES §67), kept here so the next process carries it on. Zero is no
-	// chain.
-	Held HeldChain `json:"held_chain,omitzero"`
-	// Waiting is set when the chat gave up waiting for the box its cache was
-	// on (PATCHES §67): its next turn goes home, is placed as a refugee, or
-	// gets the give-up again. An answered turn or a new placement ends it.
-	Waiting *Waiting `json:"waiting,omitempty"`
 	// MainModel is the pool model the client asked for on the session's
 	// last main-thread model turn (NoteMainModel), before any router
 	// rewrite. Empty is none recorded. A placement keeps it.
@@ -123,46 +109,6 @@ type Chosen struct {
 	Left string `json:"left,omitempty"`
 	// Told: another daemon chose, and knows the rest.
 	Told bool `json:"told,omitempty"`
-}
-
-// Waiting is a chat's home while it waits for room: the box its cache was
-// on, that box's account, and when it gave up.
-type Waiting struct {
-	Peer    string    `json:"peer"`
-	Account string    `json:"account"`
-	Since   time.Time `json:"since"`
-}
-
-// HeldChain is a stranded chat's chain of held turns: Claude Code resends
-// each 502 a hold answers within seconds, so its held attempts come close
-// together. Since is the chain's first held turn, which its give-up counts
-// from, and Last its latest held attempt. Both are on the wall clock.
-type HeldChain struct {
-	Since time.Time `json:"since"`
-	Last  time.Time `json:"last"`
-}
-
-// IsZero reports no chain.
-func (c HeldChain) IsZero() bool {
-	return c.Since.IsZero()
-}
-
-// HeldAt is the chain after a held attempt at now: c carried on, or a new
-// chain from now when c has had no held attempt for gap or there is none.
-func (c HeldChain) HeldAt(now time.Time, gap time.Duration) HeldChain {
-	now = now.Round(0)
-	if c.IsZero() || now.Sub(c.Last) >= gap {
-		return HeldChain{Since: now, Last: now}
-	}
-	return HeldChain{Since: c.Since, Last: now}
-}
-
-// Refugee marks a chat placed on an account because the box its prompt
-// cache was on was found down (PATCHES §67): where it came from and when it
-// was placed. An account takes a bounded number of warm refugees.
-type Refugee struct {
-	Origin   string    `json:"origin"`
-	PlacedAt time.Time `json:"placed_at"`
 }
 
 // Holder is what sessions are counted by: an account and the agent type that
@@ -260,16 +206,13 @@ func blank(agentType, sessionID string, now time.Time) (key string, assignment A
 }
 
 // placedOn is a new placement of was, the session's record before it, on
-// accountID. What belongs to the session stays, and a wait ends.
+// accountID. What belongs to the session stays.
 func (a Assignment) placedOn(accountID, userEmail string, was Assignment) Assignment {
 	a.AccountID, a.UserEmail = accountID, NormalizeUserEmail(userEmail)
-	a.CreatedAt, a.AnsweredAt, a.Held, a.Chosen = was.CreatedAt, was.AnsweredAt, was.Held, was.Chosen
+	a.CreatedAt, a.AnsweredAt, a.Chosen = was.CreatedAt, was.AnsweredAt, was.Chosen
 	a.MainModel, a.Models = was.MainModel, was.Models
 	if a.UserEmail == "" {
 		a.UserEmail = was.UserEmail
-	}
-	if was.AccountID == accountID {
-		a.Refugee = was.Refugee
 	}
 	return a
 }
@@ -287,49 +230,6 @@ func (s *Store) Put(agentType, sessionID, accountID, userEmail string) (assignme
 		return true
 	})
 	return assignment, err
-}
-
-// PutRefugee places a session on accountID as a refugee, with mark, unless
-// accountID already holds slots refugees that count (counts): the count and
-// the placement happen under one lock, so two placements cannot both take the
-// last slot. held is the account's refugees, this one included when it is
-// placed.
-func (s *Store) PutRefugee(agentType, sessionID, accountID string, mark Refugee, slots int, counts func(Assignment) bool) (held int, placed bool, err error) {
-	err = s.edit(placementSavedWithin, func(now time.Time) bool {
-		key, fresh := blank(agentType, sessionID, now)
-		held = s.refugeesLocked(key, counts)[accountID]
-		if held >= slots {
-			return false
-		}
-		was, ok := s.data.rows[key]
-		if !ok {
-			was = fresh
-		}
-		assignment := fresh.placedOn(accountID, "", was)
-		assignment.Refugee = &mark
-		s.data.put(key, assignment)
-		s.pruneLocked()
-		held, placed = held+1, true
-		return true
-	})
-	return held, placed, err
-}
-
-// RefugeesByAccount is, per account, the refugees counts accepts other than
-// the session named: the count PutRefugee checks, read without placing.
-func (s *Store) RefugeesByAccount(agentType, sessionID string, counts func(Assignment) bool) (held map[string]int) {
-	s.read(func() { held = s.refugeesLocked(ScopedSessionKey(agentType, sessionID), counts) })
-	return held
-}
-
-func (s *Store) refugeesLocked(except string, counts func(Assignment) bool) map[string]int {
-	held := map[string]int{}
-	for key, assignment := range s.data.rows {
-		if key != except && assignment.Refugee != nil && counts(assignment) {
-			held[assignment.AccountID]++
-		}
-	}
-	return held
 }
 
 // Touch records recent use of an existing sticky assignment. Updates are
@@ -356,14 +256,12 @@ func (s *Store) Touch(agentType, sessionID string) (assignment Assignment, ok bo
 }
 
 // NoteAnswered records that one of an existing assignment's model turns was
-// answered at at, which ends its chain of held turns and its wait. Nothing
-// changes while the stored AnsweredAt is less than answeredWriteInterval
-// older, or later (another process answered one since), unless a chain or a
-// wait is stored.
+// answered at at. Nothing changes while the stored AnsweredAt is less than
+// answeredWriteInterval older, or later (another process answered one since).
 func (s *Store) NoteAnswered(agentType, sessionID string, at time.Time) error {
 	key := ScopedSessionKey(agentType, sessionID)
 	due := func(assignment Assignment, ok bool) bool {
-		return ok && (at.Sub(assignment.AnsweredAt) >= answeredWriteInterval || !assignment.Held.IsZero() || assignment.Waiting != nil)
+		return ok && at.Sub(assignment.AnsweredAt) >= answeredWriteInterval
 	}
 	s.mu.Lock()
 	assignment, ok := s.data.rows[key]
@@ -371,37 +269,13 @@ func (s *Store) NoteAnswered(agentType, sessionID string, at time.Time) error {
 	if ok && !due(assignment, ok) {
 		return nil
 	}
-	within := timesSavedWithin
-	if !assignment.Held.IsZero() || assignment.Waiting != nil {
-		within = placementSavedWithin
-	}
-	return s.edit(within, func(time.Time) bool {
+	return s.edit(timesSavedWithin, func(time.Time) bool {
 		assignment, ok := s.data.rows[key]
 		if !due(assignment, ok) {
 			return false
 		}
-		if at.After(assignment.AnsweredAt) {
-			assignment.AnsweredAt = at.UTC()
-		}
-		assignment.Held, assignment.Waiting = HeldChain{}, nil
+		assignment.AnsweredAt = at.UTC()
 		s.data.put(key, assignment)
-		return true
-	})
-}
-
-// Wait marks a session as waiting for room, with home: its assignment keeps
-// its account, or, with none, gets one that names no account. Its chain of
-// held turns ends.
-func (s *Store) Wait(agentType, sessionID string, home Waiting) error {
-	home.Since = home.Since.UTC()
-	return s.edit(placementSavedWithin, func(now time.Time) bool {
-		key, assignment := blank(agentType, sessionID, now)
-		if was, ok := s.data.rows[key]; ok {
-			assignment = was
-		}
-		assignment.UpdatedAt, assignment.Held, assignment.Waiting = now, HeldChain{}, &home
-		s.data.put(key, assignment)
-		s.pruneLocked()
 		return true
 	})
 }
@@ -450,56 +324,6 @@ func (s *Store) Choose(agentType, sessionID string, to Chosen) error {
 			to.Left = ""
 		}
 		assignment.Chosen = to
-		s.data.put(key, assignment)
-		return true
-	})
-}
-
-// NoteHeld records a held attempt at now of an existing assignment's chain
-// (HeldChain.HeldAt) and returns the assignment with it. ok is false, and
-// nothing changes, for a session with no assignment. A new chain is recorded
-// at once; a later attempt only once the stored Last is
-// answeredWriteInterval older, so the stored Last lags by less than that.
-func (s *Store) NoteHeld(agentType, sessionID string, now time.Time, gap time.Duration) (assignment Assignment, ok bool, err error) {
-	key := ScopedSessionKey(agentType, sessionID)
-	err = s.edit(placementSavedWithin, func(time.Time) bool {
-		if assignment, ok = s.data.rows[key]; !ok {
-			return false
-		}
-		stored := assignment.Held
-		assignment.Held = stored.HeldAt(now, gap)
-		if assignment.Held.Since.Equal(stored.Since) && assignment.Held.Last.Sub(stored.Last) < answeredWriteInterval {
-			return false
-		}
-		s.data.put(key, assignment)
-		return true
-	})
-	return assignment, ok, err
-}
-
-// EndHeld ends an existing assignment's chain of held turns.
-func (s *Store) EndHeld(agentType, sessionID string) error {
-	key := ScopedSessionKey(agentType, sessionID)
-	return s.edit(placementSavedWithin, func(time.Time) bool {
-		assignment, ok := s.data.rows[key]
-		if !ok || assignment.Held.IsZero() {
-			return false
-		}
-		assignment.Held = HeldChain{}
-		s.data.put(key, assignment)
-		return true
-	})
-}
-
-// EndWait ends an existing assignment's wait for room: the chat was placed.
-func (s *Store) EndWait(agentType, sessionID string) error {
-	key := ScopedSessionKey(agentType, sessionID)
-	return s.edit(placementSavedWithin, func(time.Time) bool {
-		assignment, ok := s.data.rows[key]
-		if !ok || assignment.Waiting == nil {
-			return false
-		}
-		assignment.Waiting = nil
 		s.data.put(key, assignment)
 		return true
 	})

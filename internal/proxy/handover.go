@@ -320,7 +320,7 @@ func (p *RemotePool) ask(ctx context.Context, path string, question any, peers [
 	if p.Token != "" {
 		request.Header.Set("Authorization", "Bearer "+p.Token)
 	}
-	response, err := p.client.Do(noteNewConnections(request, peers))
+	response, err := p.client.Do(request)
 	if err != nil {
 		return nil, err
 	}

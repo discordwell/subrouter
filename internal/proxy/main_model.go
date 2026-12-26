@@ -89,15 +89,10 @@ type mainModelRelease struct {
 // It ends the session's hold on every peer; the caller's selection re-ranks
 // the local pin (accountSelectionOptions.mainModelChanged). Nil, releasing
 // nothing: no model was recorded before, the same one was, the session went back
-// to where model was served, or the chat waits for a box.
+// to where model was served.
 func (s Server) releaseOnMainModelChange(agentType, sessionID, model string) *mainModelRelease {
 	was := s.noteMainModel(agentType, sessionID, model)
 	if was.MainModel == "" || was.MainModel == model {
-		return nil
-	}
-	if was.Waiting != nil {
-		// A chat waiting for a box that was found down is placed by its wait
-		// (resumeWaitingRefugee, PATCHES §67).
 		return nil
 	}
 	if s.sendBack(agentType, sessionID, model, was) {

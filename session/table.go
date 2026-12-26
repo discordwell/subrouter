@@ -108,26 +108,8 @@ func (a Assignment) changedTo(theirs, base Assignment) Assignment {
 	if !theirs.CreatedAt.Equal(base.CreatedAt) {
 		a.CreatedAt = theirs.CreatedAt
 	}
-	if !theirs.Held.Since.Equal(base.Held.Since) || !theirs.Held.Last.Equal(base.Held.Last) {
-		a.Held = theirs.Held
-	}
-	if !same(theirs.Refugee, base.Refugee, func(a, b Refugee) bool { return a.Origin == b.Origin && a.PlacedAt.Equal(b.PlacedAt) }) {
-		a.Refugee = theirs.Refugee
-	}
-	if !same(theirs.Waiting, base.Waiting, func(a, b Waiting) bool {
-		return a.Peer == b.Peer && a.Account == b.Account && a.Since.Equal(b.Since)
-	}) {
-		a.Waiting = theirs.Waiting
-	}
 	a.UpdatedAt, a.AnsweredAt = later(a.UpdatedAt, theirs.UpdatedAt), later(a.AnsweredAt, theirs.AnsweredAt)
 	return a
-}
-
-func same[T any](a, b *T, equal func(a, b T) bool) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return equal(*a, *b)
 }
 
 func later(a, b time.Time) time.Time {

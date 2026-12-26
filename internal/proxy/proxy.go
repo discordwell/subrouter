@@ -221,12 +221,12 @@ func (s Server) proxyHandler() http.Handler {
 		// front to place, if one is there: it sees more accounts than this one.
 		placesOnPeers := peerAllowed && !decidedBehind(r)
 
-		if s.Lifecycle != nil && s.Lifecycle.Draining() && !holdRetry(r) && !s.allowDrainingProxyRequest(agentType, sessionID) {
+		if s.Lifecycle != nil && s.Lifecycle.Draining() && !s.allowDrainingProxyRequest(agentType, sessionID) {
 			w.Header().Set(relay.ReasonHeader, relay.ReasonDraining)
 			http.Error(w, "subrouter is draining", http.StatusServiceUnavailable)
 			return
 		}
-		if !holdRetry(r) && !countedByItsFront(r) {
+		if !countedByItsFront(r) {
 			defer s.Lifecycle.BeginProxyRequest()()
 		}
 		progress := progressOf(r.Context())
@@ -464,8 +464,6 @@ func (s Server) proxyHandler() http.Handler {
 					err = fmt.Errorf("requested account %q is unavailable", forcedAccountID)
 				}
 			}
-		} else if peerAllowed && s.resumeWaitingRefugee(w, r, requestProvider, requestPoolModel, sessionAgentType, sessionID, peerHoldMode, turn) {
-			return
 		} else if peerAllowed && s.serveHeldTurn(w, r, requestProvider, requestPoolModel, sessionAgentType, sessionID, peerHoldMode, turn) {
 			// This conversation is already being served by a peer, on the
 			// ACCOUNT it was sent for (P4): the held turn names that account
@@ -832,18 +830,15 @@ func (s Server) proxyHandler() http.Handler {
 				// the pool's reset. A peer that answered means the pool really
 				// is out, and the 503 goes out at once: like a client that
 				// left, it ends the chat's chain of held turns.
-				if peerAllowed && !sideChannel && heldByAHold(r) {
-					if peers := s.peersUnreachable(r, turn); r.Context().Err() == nil && len(peers) > 0 {
-						holdForABox(w, r, sessionAgentType, sessionID, peers, "peers_unreachable:"+reason, "no account can serve this turn and no peer could be reached")
-						return
-					}
-					s.endHeldChain(holdMark{agent: sessionAgentType, session: sessionID, stranded: waitsForABox})
+				if peerAllowed && !sideChannel && heldByAHold(r) && r.Context().Err() == nil && len(s.peersUnreachable(r, turn)) > 0 {
+					answerAgain(w, r, sessionAgentType, sessionID, "peers_unreachable:"+reason, "no account can serve this turn and no peer could be reached")
+					return
 				}
 				// A pinned account no reachable peer could be asked for waits
 				// the same way: the peer that holds it may be stopped, and is
 				// woken (PATCHES §122, §124).
 				if pinOnPeers == pinUnreached && !sideChannel && heldByAHold(r) && r.Context().Err() == nil {
-					holdForABox(w, r, sessionAgentType, sessionID, turn.unsentPeerNames(), "peers_unreachable:"+reason, "the pinned account is not on this daemon and no peer could be reached")
+					answerAgain(w, r, sessionAgentType, sessionID, "peers_unreachable:"+reason, "the pinned account is not on this daemon and no peer could be reached")
 					return
 				}
 				s.writeAccountSelectionUnavailable(w, r, err)
@@ -1477,9 +1472,6 @@ func (s Server) proxyHandler() http.Handler {
 				seconds := int64(admissionRetryAfterSeconds(err))
 				if !errors.Is(err, errAdmissionPaused) {
 					noteHoldable(r.Context(), mark)
-				} else if peerAllowed && poolModelTurnRequest(requestProvider, r) && s.spillUnreachableTurn(w, r, proxyRequest, requestProvider, requestPoolModel,
-					sessionAgentType, sessionID, oneTurnHoldMode, turn, account.ID, admissionReasonPaused) {
-					return
 				} else {
 					seconds = s.notePause(r, requestProvider, mark, s.pauseEnds(requestProvider, retryPoolModel, pinnedID, requestStarted))
 				}
@@ -1499,14 +1491,6 @@ func (s Server) proxyHandler() http.Handler {
 					agent: sessionAgentType, session: sessionID, account: account.ID, mayRun: !neverSent}
 				if neverSent {
 					s.refundUnservedDebit(requestProvider, account.ID)
-					switch {
-					case !peerAllowed, broughtByAFront(r):
-					case s.waitsForItsUpstream(r, sessionAgentType, sessionID, oneTurnHoldMode, crossPool.keptWarm()):
-						mark.reason, mark.stranded = "warm_wait:"+mark.reason, waitsForItsCache
-					case s.spillUnreachableTurn(w, r, proxyRequest, requestProvider, requestPoolModel,
-						sessionAgentType, sessionID, oneTurnHoldMode, turn, account.ID, mark.reason):
-						return
-					}
 				}
 				noteHoldable(r.Context(), mark)
 			}
