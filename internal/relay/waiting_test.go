@@ -180,6 +180,20 @@ func TestAWaitEndsWithTheFirstBoxThatHasRested(t *testing.T) {
 	})
 }
 
+// One box rests for a while, and the other restarts and can't say for how long. That is
+// over in a moment, so nobody waits for the first one's time.
+func TestABoxThatNamesNoTimeIsAskedSoon(t *testing.T) {
+	inWorld(t, "a b", func(w *world) {
+		w.box("a").says(func(rw http.ResponseWriter, r *http.Request) {
+			rw.Header().Set(AgainInHeader, "50s")
+			again(ReasonPaused)(rw, r)
+		})
+		w.box("b").says(again("leaving"))
+		time.AfterFunc(2*second, func() { w.box("b").says(nil) })
+		w.wants("a new chat", w.ask("s"), "b", 2*second, 6*second)
+	})
+}
+
 // The box of a chat has said nothing for so long that it counts as gone. A turn of the chat
 // still waits, and in the end its agent reads since when.
 func TestARefusalSaysSinceWhenTheBoxIsGone(t *testing.T) {
