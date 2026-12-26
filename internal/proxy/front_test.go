@@ -1,18 +1,24 @@
 package proxy
 
 import (
+	"bytes"
 	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/relay"
+	"github.com/discordwell/subrouter/session"
 )
 
 // laptop is box a with a front of its own, as a machine that people work on. ask
@@ -295,40 +301,109 @@ func TestFableBecomesOpusWhereNobodyElseCanHaveIt(t *testing.T) {
 }
 
 // The other box may be running a turn that was passed on when its connection
-// breaks. This box forgets that with its answer, so it must not say "again".
+// breaks. This box forgets that with its answer, so it must not say "again",
+// and not send the front there either: a chat with two main models is passed on by
+// this daemon though the front reaches that box too, and ran twice (2026-12-26).
 func TestATurnThatAnotherBoxMayRunIsNotAskedForAgain(t *testing.T) {
-	p := newPair(t, map[string]string{"ann": usageRolling(0, 150*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
+	for name, c := range map[string]struct {
+		idle            time.Duration
+		models, reaches bool
+	}{
+		"a warm chat":             {},
+		"one whose cache is gone": {idle: 10 * time.Minute},
+		"a warm chat with two models, and the front reaches its box":             {models: true, reaches: true},
+		"one with two models whose cache is gone, and the front reaches its box": {idle: 10 * time.Minute, models: true, reaches: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPair(t, map[string]string{"ann": usageRolling(0, 150*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
+			server := p.a.server
+			server.Front, server.FrontPin = server.NewFront(t.Context()), p.a.pin
+			shortCache := `{"cache_control":{"type":"ephemeral"},` + claudeBody(10)[1:]
+			reaches := ""
+			turn := func() *httptest.ResponseRecorder {
+				request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(shortCache))
+				request.Header, request.RemoteAddr = claudeCodeHeaders(), "203.0.113.4:5000"
+				request.Header.Set("Authorization", "Bearer "+p.token)
+				request.Header.Set(relay.FrontHeader, "1")
+				request.Header.Set(relay.ReachesHeader, reaches)
+				recorder := httptest.NewRecorder()
+				server.PublicHandler().ServeHTTP(recorder, request)
+				return recorder
+			}
+			if got := turn(); got.Code != http.StatusOK || p.provider.last(t).Token != "tok-bee" {
+				t.Fatalf("status %d: the chat was to live on b\n%s", got.Code, p.logged())
+			}
+			if c.reaches {
+				reaches = p.b.pin
+			}
+			if c.models {
+				for _, model := range []string{agentclaude.FableFeature, agentclaude.OpusFeature} {
+					if _, err := server.Sessions.NoteMainModel("claude", "cc-session", model, session.Place{}); err != nil {
+						t.Fatal(err)
+					}
+					if err := server.Sessions.NoteAnswered("claude", "cc-session", time.Now()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if !server.remembersModels("claude", "cc-session") {
+					t.Fatal("the chat has one model only")
+				}
+			}
+			for _, pool := range server.peers() {
+				pool.delegations.clear("claude:cc-session")
+				pool.delegations.set("claude:cc-session", time.Now().Add(-c.idle), PeerHoldIdleTTL, "bee", pool.name())
+				pool.delegations.answered("claude:cc-session", time.Now().Add(-c.idle))
+			}
+			p.provider.setAnswer(func(providerRequest, http.ResponseWriter) bool {
+				p.b.back.CloseClientConnections()
+				return false
+			})
+			before := len(p.provider.requests())
+			got := turn()
+			if n := len(p.provider.requests()) - before; n != 1 || got.Code < 500 || got.Header().Get(relay.AgainHeader) != "" {
+				t.Errorf("status %d %v after %d requests to the provider, want a failure that only the client tries again\n%s", got.Code, got.Header(), n, p.logged())
+			}
+		})
+	}
+}
+
+// A restart forgets which box a chat with two main models is on. The files say where it
+// was sent and when it was answered last, and it is that answer that keeps the cache.
+func TestAChatWithTwoModelsKeepsItsBoxOverARestart(t *testing.T) {
+	p := newPair(t, map[string]string{"ann": boxUsage(0)}, map[string]string{"bee": boxUsage(0)}, nil, nil)
 	server := p.a.server
-	server.Front, server.FrontPin = server.NewFront(t.Context()), p.a.pin
-	shortCache := `{"cache_control":{"type":"ephemeral"},` + claudeBody(10)[1:]
-	turn := func() *httptest.ResponseRecorder {
-		request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(shortCache))
-		request.Header, request.RemoteAddr = claudeCodeHeaders(), "203.0.113.4:5000"
-		request.Header.Set("Authorization", "Bearer "+p.token)
-		request.Header.Set(relay.FrontHeader, "1")
-		request.Header.Set(relay.ReachesHeader, "")
-		recorder := httptest.NewRecorder()
-		server.PublicHandler().ServeHTTP(recorder, request)
-		return recorder
-	}
-	if got := turn(); got.Code != http.StatusOK || p.provider.last(t).Token != "tok-bee" {
-		t.Fatalf("status %d: the chat was to live on b\n%s", got.Code, p.logged())
-	}
-	p.provider.setAnswer(func(providerRequest, http.ResponseWriter) bool {
-		p.b.back.CloseClientConnections()
-		return false
-	})
-	for name, idle := range map[string]time.Duration{"a warm chat": 0, "one whose cache is gone, so that nothing keeps it there": 10 * time.Minute} {
-		for _, pool := range server.peers() {
-			pool.delegations.clear("claude:cc-session")
-			pool.delegations.set("claude:cc-session", time.Now().Add(-idle), PeerHoldIdleTTL, "bee", pool.name())
-			pool.delegations.answered("claude:cc-session", time.Now().Add(-idle))
+	server.Front = server.NewFront(t.Context())
+	path := filepath.Join(t.TempDir(), "sessions.json")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
 		}
-		before := len(p.provider.requests())
-		got := turn()
-		if n := len(p.provider.requests()) - before; n != 1 || got.Code < 500 || got.Header().Get(relay.AgainHeader) != "" {
-			t.Errorf("%s: status %d %v after %d requests to the provider, want a failure that only the client tries again\n%s", name, got.Code, got.Header(), n, p.logged())
-		}
+	}
+	before, err := session.NewStore(path)
+	must(err)
+	_, err = before.NoteMainModel("claude", "cc-session", agentclaude.FableFeature, session.Place{})
+	must(err)
+	must(before.NoteAnswered("claude", "cc-session", time.Now().Add(-20*time.Minute)))
+	_, err = before.NoteMainModel("claude", "cc-session", agentclaude.OpusFeature, session.Place{})
+	must(err)
+	must(before.Choose("claude", "cc-session", session.Chosen{Place: session.Place{Account: "bee", On: server.peers()[0].name()}}))
+	must(before.SaveAtOnce())
+	written, err := os.ReadFile(path)
+	must(err)
+	longAgo := regexp.MustCompile(`"since":\s*"[^"]*"`).ReplaceAll(written, []byte(`"since":"`+time.Now().Add(-90*time.Minute).Format(time.RFC3339Nano)+`"`))
+	if bytes.Equal(longAgo, written) {
+		t.Fatalf("no choice is written down:\n%s", written)
+	}
+	must(os.WriteFile(path, longAgo, 0o600))
+	server.Sessions, err = session.NewStore(path)
+	must(err)
+
+	request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(claudeBody(10)))
+	request.Header = claudeCodeHeaders()
+	start := server.startOf(request)
+	if _, hold, held := server.peerHold("claude:cc-session"); start != relay.ViaHere || !held || hold.Account != "bee" {
+		t.Errorf("answered 20 minutes ago at b, and after a restart it starts at %v with the account %q", start, hold.Account)
 	}
 }
 
