@@ -33,11 +33,11 @@ const (
 	VerdictShortFloor     = "short_floor"
 	VerdictBurnProjection = "burn_projection"
 	// VerdictQueueClosed is an account whose admission queue on some model
-	// holds closed_queue waiters (PATCHES §72): no new session and no refugee
-	// until it drains. Its warm sessions stay and queue.
+	// holds closed_queue waiters (PATCHES §72): no new session until it
+	// drains. Its warm sessions stay and queue.
 	VerdictQueueClosed = "queue_closed"
 	// VerdictPinOnly is an account that takes pinned sessions only (PATCHES
-	// §98, pinned_only): no new session, refugee or failover
+	// §98, pinned_only): no new session or failover
 	// from the pool, here or from a peer. A pin by name is still served.
 	VerdictPinOnly = "pin_only"
 )

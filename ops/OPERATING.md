@@ -197,7 +197,7 @@ In the owner's words, "yeah I would really like to have subagents placed separat
 - A fork rides with its session: it starts from the session's own prompt, which is cached on the session's account. So does every subagent of a session that has had no main-thread model turn since the deploy.
 - A Haiku subagent is always placed on its own, and ranked on the other pool: the account's own windows, a full one read as all but spent (§130).
 - A Fable subagent of an Opus session is served real Fable where Fable is left. §71's rewrite to Opus on the session's account now covers only a subagent that rides with its session.
-- Each subagent placed on its own counts as a live session on its own account, for its number of sessions and the refugee cap.
+- Each subagent placed on its own counts as a live session on its own account, for its number of sessions.
 - Only the daemon the client talks to places a subagent on its own. A box serves a turn the laptop forwarded under the session id the laptop sent, so a laptop and a box on different builds still serve every turn, and the main thread does not move.
 
 To see it, read `/_subrouter/sessions`: a subagent placed on its own has its own row, whose `session_id` is its key, with `parent_session_id` and `agent_id`. `srq serving` still names the main thread's account. Each placement logs `claude subagent placed on its own` once, with `session`, `agent_id`, `agent_type`, `main_model`, `model`, `subagent_session`, `account` and, for a peer, `remote`.
@@ -427,7 +427,7 @@ An account with `pinned_only` is served by the daemon that holds it only for a s
 
 For such an account, the daemon does these things:
 
-- It places no new session there, by its ranking or by any fallback. It moves no session there when another account is spent, evicted or refused, and it spills, overflows and places no refugee there.
+- It places no new session there, by its ranking or by any fallback. It moves no session there when another account is spent, evicted or refused, and none overflows there.
 - It moves a session that is already there without its pin, at that session's next turn.
 - It publishes the verdict `new=NO (pin_only)` (`eligible: false`, `reason: pin_only`), so no peer places a session there either.
 - It claims none of the account's resets automatically (§93), never chooses the account for a reset (§95), and leaves the account out of the pool figures that need and the expiry windows read (§94, §96). The account's own `burn` stays on its row, and the usage history still records it. `sr claude reset` and `sr codex reset` still work.

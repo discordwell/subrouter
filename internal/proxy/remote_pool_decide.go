@@ -1235,7 +1235,7 @@ func (s Server) serveLastResort(w http.ResponseWriter, r *http.Request, agentTyp
 }
 
 // firstUsablePeer is the first configured peer this caller may use and this
-// turn has not found down.
+// turn has not failed at.
 func (s Server) firstUsablePeer(r *http.Request, turn *remotePoolTurn) *RemotePool {
 	for _, p := range s.peers() {
 		if !turn.peerDown(p.name()) && !turn.excluded(p.name(), "") && turn.peerUsable(s, p, r) {
@@ -1426,14 +1426,8 @@ func (s Server) transportStageAcrossPools(r *http.Request, ranking *crossPoolRan
 // target, or declines. A warm session below the new-session floor or on an account
 // at its number is NOT moved: the continuing-session criterion is eviction
 // (PATCHES §20). A TRANSIENT failure keeps the hold. A model turn the peer
-// cannot take -- the breaker is open, or the dial failed -- waits for its
-// account until the peer is found down, and is then placed as a refugee, or
-// the chat gives up (noteStrandedAttempt) (strandedOnPeer, PATCHES §67). So
-// does one the peer took and says nothing of. One whose connection broke after
-// the peer had it goes back to the client at once. One the peer answered but
-// could not serve is served locally this once (turn.stayLocal).
-// A model turn of a chat another turn is placing as a refugee, with no hold
-// or only that placement's pending claim, waits for it (waitForPlacement).
+// cannot take now is its front's to wait with (strandedOnPeer). One the peer
+// answered but could not serve is served locally this once (turn.stayLocal).
 //
 // A subagent's Fable turn on a held account whose Fable pool is spent but
 // whose Opus pool serves is served there as Opus, and the hold stays
@@ -1525,7 +1519,7 @@ func (s Server) serveHeldTurn(w http.ResponseWriter, r *http.Request, provider a
 		}
 		return false
 	default:
-		// Transient, or the peer found down by this forward: the hold stays,
+		// Transient, or no answer: the hold stays,
 		// and no other peer is asked for the session's account (it is not a
 		// switch of account). A request that left and got no answer may be
 		// running there and is never sent again (PATCHES §58).
@@ -1555,26 +1549,25 @@ func (s Server) serveHeldTurn(w http.ResponseWriter, r *http.Request, provider a
 }
 
 // strandedOnPeer is a held turn its peer cannot take now: the breaker is
-// open, the dial failed, or the peer may be running it. A model turn of a
-// session the peer served is a stranded chat (PATCHES §67): it is held, and
-// the hold (PATCHES §58) runs it again there instead of moving it to a cold
-// cache, across the client's retries, until the peer answers or is found
-// down, or the chat gives up (noteStrandedAttempt). Found down, it is a refugee
-// (placeRefugee). A turn whose connection broke after the peer had the whole of
-// it is not held (holdMark.brokeOff): it could never go there again, and none of
-// the 328 that waited on the laptop for a box that may have been running them,
-// from 2026-12-07 to 12-23, was answered. A Codex websocket upgrade is never
-// held, but its HTTP fallback is: Codex 0.170.0 retries a 502 upgrade for about
-// 7 s, then falls back to HTTPS (measured), so it is answered 502.
-// A side request, a session the peer has only been claimed for, a turn whose
-// peer goes on refusing this machine's token, or a turn no hold carries
-// (holding off, or a request the hold cannot carry) moves: ranked across every
-// pool, or, with keepLocal, served locally this once with the hold kept. It
-// reports whether it answered.
+// open, the dial failed, or the peer may be running it. Its front waits for that
+// peer, or brings the turn again, for as long as the chat's prompt cache is there.
+// Then the chat is placed anew. A client without a front gets a 502, which it tries
+// again; Codex 0.170.0 retries a 502 upgrade for about 7 s, then falls back to HTTPS
+// (measured).
+// A side request, a session the peer has only been claimed for, or a turn whose peer
+// goes on refusing this machine's token moves: ranked across every pool, or, with
+// keepLocal, served locally this once with the hold kept. It reports whether it
+// answered.
 func (s Server) strandedOnPeer(w http.ResponseWriter, r *http.Request, provider accounts.Provider, poolModel string, p *RemotePool, hold remotePoolDelegation, mode remotePoolHoldMode, agentType, sessionID, why string, turn *remotePoolTurn, keepLocal bool) bool {
 	stranded := mode == remotePoolHoldSet && hold.claim == 0 && !p.refusal.Lasts(time.Now())
 	switch front, mayRun := broughtByAFront(r), turn.mayRun.has(p.name()); { // what may be running there is sent to nobody
 	case !stranded:
+		if keepLocal {
+			turn.mu.Lock()
+			turn.stayLocal = true
+			turn.mu.Unlock()
+		}
+		return false
 	case front && !mayRun && p.handsTo(r.Context()):
 		// The front waits for that box itself, and knows for how long. While it
 		// waited for this one, and this one for that, neither ever ended (2026-12-23).
@@ -1583,14 +1576,6 @@ func (s Server) strandedOnPeer(w http.ResponseWriter, r *http.Request, provider 
 	case front && !mayRun && hold.cacheGone(r):
 		s.clearHoldElsewhere(session.ScopedSessionKey(agentType, sessionID), nil)
 		turn.leaves(relay.LeftSilent)
-		return false
-	}
-	if !stranded {
-		if keepLocal {
-			turn.mu.Lock()
-			turn.stayLocal = true
-			turn.mu.Unlock()
-		}
 		return false
 	}
 	message := "peer " + p.name() + " could not be reached"

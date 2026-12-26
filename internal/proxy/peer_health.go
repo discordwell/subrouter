@@ -64,8 +64,8 @@ func (e peerSkipped) Error() string {
 // checkAwake returns nil when a turn may go to the peer: it answered within
 // peerProbeAfterQuiet with nothing failed since, or it answers a health check
 // now. Concurrent turns share one check, which runs on its own clock, so a
-// client that leaves ends only its own wait. A peer that a check found down within peerSkipFor is not asked again: the answer
-// is peerSkipped (PATCHES §132).
+// client that leaves ends only its own wait. A peer that a check found down
+// within peerSkipFor is not asked again: the answer is peerSkipped (PATCHES §132).
 func (p *RemotePool) checkAwake(ctx context.Context) error {
 	now := time.Now()
 	if p.answeredRecently(now) {

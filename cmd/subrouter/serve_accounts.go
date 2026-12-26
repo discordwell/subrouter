@@ -61,7 +61,7 @@ func (w *worker) openAccounts() (err error) {
 		// PATCHES §98, before any sweep or pass can start.
 		if pinOnly := w.pinnedOnly(); len(pinOnly) > 0 {
 			w.accountRef.SetPinOnlyAccounts(pinOnly)
-			slog.Default().Warn("these accounts take pinned sessions only; the pool places no new session, failover or refugee on them and claims none of their resets",
+			slog.Default().Warn("these accounts take pinned sessions only; the pool places no new session or failover on them and claims none of their resets",
 				"accounts", strings.Join(pinOnly, ","))
 		}
 		var generation, revision uint64

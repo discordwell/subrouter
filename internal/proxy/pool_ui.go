@@ -959,7 +959,7 @@ func classifyPoolState(
 		return poolStateWeek, "weekly window at zero; the router will not route here and a pin would be dropped"
 	}
 	if scheduler.PinOnly(provider, accountID) {
-		return poolStateBurn, "takes pinned sessions only (pinned_only): no new session, failover or refugee is placed here, and a pin by name is served"
+		return poolStateBurn, "takes pinned sessions only (pinned_only): no new session or failover is placed here, and a pin by name is served"
 	}
 	if !scheduler.UsableForNewSession(provider, accountID) {
 		return poolStateBurn, burnNote(score)
