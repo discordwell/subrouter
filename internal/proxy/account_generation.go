@@ -907,17 +907,18 @@ func (r *AccountRef) reloadIfDiskGenerationChanged(ctx context.Context) (reloade
 		return false, generation, nil
 	}
 
-	if err := lockMutexContext(ctx, &r.installMu); err != nil {
-		return false, generation, err
+	// The generation is published before a credential mutation so a crash
+	// can never strand committed state. While that transaction is still in
+	// flight, in this process or another, keep serving the last complete
+	// snapshot and retry on the next account lookup instead of stalling every
+	// request behind an OAuth token exchange: an import waits for one of the
+	// login that it replaces (2026-12-25).
+	if !r.installMu.TryLock() {
+		return false, generation, nil
 	}
 	defer r.installMu.Unlock()
 	lock, err := fsutil.TryLockFile(accountImportLockPath(r.store.StoreDir()))
 	if errors.Is(err, fsutil.ErrLockHeld) {
-		// The generation is published before a credential mutation so a crash
-		// can never strand committed state. While that transaction is still in
-		// flight, keep serving the last complete snapshot and retry on the next
-		// account lookup instead of stalling every request behind an OAuth token
-		// exchange or another slow credential operation.
 		return false, generation, nil
 	}
 	if err != nil {

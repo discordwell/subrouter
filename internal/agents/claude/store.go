@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"os"
@@ -228,6 +229,10 @@ type CredentialInfo struct {
 	// refresh-less credential as logged in only when scopes are present, so a
 	// setup-token profile must carry them for `sr claude run` to launch.
 	Scopes []string `json:"scopes,omitempty"`
+
+	// What else the file holds: Claude Code's other fields of the login, and
+	// what it keeps beside it, such as its sign-ins to MCP servers.
+	more, beside map[string]json.RawMessage
 }
 
 // ProfileRemovalSnapshot is a non-secret, exact identity for one registered
@@ -4875,22 +4880,6 @@ func (s Store) HoldProfileRefresh(ctx context.Context, name string, hold func() 
 	return hold()
 }
 
-// credentialExchangeTimeout bounds one refresh-token exchange, on a clock the
-// CALLER cannot stop.
-//
-// Anthropic rotates the refresh token on use: the moment the provider accepts
-// the old token, the old token is dead and the only copy of the new one is in
-// the response in flight. Every caller of this path -- a proxied request, the
-// usage sweep, a status probe -- carries a context its client can cancel, and a
-// client aborting mid-exchange (a hung-up probe, an Esc in the terminal) used
-// to abort the read too. The provider had already rotated; the profile was left
-// holding a token that no longer existed, recoverable only by a fresh login.
-//
-// Waiting for the per-profile refresh lock still honours the caller's context
-// -- that is a queue, and a caller may leave a queue. The exchange itself may
-// not be abandoned once started.
-const credentialExchangeTimeout = 30 * time.Second
-
 // credentialPersistTimeout bounds the re-lock, re-read and write that land a
 // rotated credential on disk. Its own clock, started when the exchange
 // returns: a slow exchange must not eat the time the write needs, or the
@@ -5020,11 +5009,11 @@ func (s Store) refreshProfileCredential(ctx context.Context, client *http.Client
 			return accounts.Account{}, credential, false, err
 		}
 	}
-	release, err := fsutil.HoldRoom(filepath.Join(configDir, ".credentials.json"))
+	room, err := fsutil.HoldSuccessor(filepath.Join(configDir, ".credentials.json"), "room")
 	if err != nil {
 		return accounts.Account{}, credential, false, err
 	}
-	defer release()
+	defer room.Release()
 	if !codeLock.held() {
 		// This process stalled past the stale threshold and Claude Code took
 		// its lock over: the chain may be rotating there, and nothing is
@@ -5036,14 +5025,9 @@ func (s Store) refreshProfileCredential(ctx context.Context, client *http.Client
 	if !force {
 		defer keychainRotationStarted(configDir)()
 	}
-	// From here to the write, the caller's cancellation no longer applies.
-	// Values (refresh reason, breadcrumbs) ride along; only the cancel is
-	// dropped. See credentialExchangeTimeout. The clock starts after
-	// beforeRefresh so a caller that is already gone does not publish and then
-	// abandon; waiting for the refresh lock above still honours the caller.
-	exchangeCtx, cancelExchange := context.WithTimeout(context.WithoutCancel(ctx), credentialExchangeTimeout)
-	refreshed, err := RefreshCredential(exchangeCtx, client, credentialBeforeRefresh)
-	cancelExchange()
+	// From here to the write, the caller's cancellation no longer applies
+	// (accounts.Exchange). Waiting for the refresh lock above still honours it.
+	refreshed, err := RefreshCredential(ctx, client, credentialBeforeRefresh)
 	if err != nil {
 		logEndedLogin(profile.Name, credential, err)
 		return accounts.Account{}, credential, false, err
@@ -5056,7 +5040,7 @@ func (s Store) refreshProfileCredential(ctx context.Context, client *http.Client
 	if current, ok = s.FindProfile(profile.Name); ok {
 		profile = current
 	}
-	release()
+	room.Release()
 	// The provider has rotated. Whatever the exchange cost, the persist
 	// starts with a full clock of its own, and the caller cannot cut it.
 	credential, err = s.persistRefreshedCredential(ctx, profile, configDir, credentialBeforeRefresh, refreshed)
@@ -5684,31 +5668,59 @@ func parseCredentialPayload(body []byte, source string) (*CredentialInfo, error)
 }
 
 func decodeCredentialPayload(body []byte) (*CredentialInfo, error) {
-	var raw struct {
-		ClaudeAIOAuth *CredentialInfo `json:"claudeAiOauth"`
-	}
-	if err := json.Unmarshal(body, &raw); err != nil {
+	var beside, more map[string]json.RawMessage
+	var credential *CredentialInfo
+	if err := json.Unmarshal(body, &beside); err != nil {
 		return nil, err
 	}
-	return raw.ClaudeAIOAuth, nil
+	login := beside["claudeAiOauth"]
+	if len(login) == 0 {
+		return nil, nil
+	}
+	if err := errors.Join(json.Unmarshal(login, &credential), json.Unmarshal(login, &more)); err != nil || credential == nil {
+		return nil, err
+	}
+	credential.more, credential.beside = more, beside
+	return credential, nil
 }
 
+// credentialPayload is the login's file. A field that this program does not
+// know is written back as it was read.
 func credentialPayload(credential CredentialInfo) ([]byte, error) {
-	body, err := json.MarshalIndent(map[string]CredentialInfo{
-		"claudeAiOauth": credential,
-	}, "", "  ")
+	known, err := json.Marshal(credential)
 	if err != nil {
 		return nil, err
 	}
-	body = append(body, '\n')
-	return body, nil
+	login := map[string]json.RawMessage{}
+	maps.Copy(login, credential.more)
+	for _, name := range credentialFields {
+		delete(login, name)
+	}
+	if err := json.Unmarshal(known, &login); err != nil {
+		return nil, err
+	}
+	file := map[string]any{}
+	for name, value := range credential.beside {
+		file[name] = value
+	}
+	file["claudeAiOauth"] = login
+	body, err := json.MarshalIndent(file, "", "  ")
+	return append(body, '\n'), err
 }
+
+var credentialFields = []string{"accessToken", "refreshToken", "subscriptionType", "rateLimitTier", "expiresAt", "refreshTokenExpiresAt", "scopes"}
 
 // compactCredentialPayload is the keychain form of credentialPayload: one line,
 // no trailing newline, so `security find-generic-password -w` echoes it back
 // verbatim instead of hex-encoding it. Files keep the indented form.
 func compactCredentialPayload(credential CredentialInfo) ([]byte, error) {
-	return json.Marshal(map[string]CredentialInfo{"claudeAiOauth": credential})
+	body, err := credentialPayload(credential)
+	if err != nil {
+		return nil, err
+	}
+	var compact bytes.Buffer
+	err = json.Compact(&compact, body)
+	return compact.Bytes(), err
 }
 
 func credentialExpired(credential *CredentialInfo, skew time.Duration) bool {
@@ -5745,19 +5757,12 @@ func RefreshCredential(ctx context.Context, client *http.Client, credential Cred
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("anthropic-beta", oauthBetaHeader)
-	// ctx bounds the exchange. A shorter limit of the client's own would drop
-	// the answer, and with it the only live refresh token.
-	patient := *client
-	patient.Timeout = 0
-	res, err := patient.Do(req)
+	res, answer, err := accounts.Exchange(ctx, client, req)
 	if err != nil {
 		return credential, err
 	}
-	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		var buf bytes.Buffer
-		_, _ = buf.ReadFrom(res.Body)
-		return credential, fmt.Errorf("Claude OAuth refresh failed: %s: %s", res.Status, strings.TrimSpace(buf.String()))
+		return credential, fmt.Errorf("Claude OAuth refresh failed: %s: %s", res.Status, strings.TrimSpace(string(answer)))
 	}
 	var refreshed struct {
 		AccessToken  string `json:"access_token"`
@@ -5767,7 +5772,7 @@ func RefreshCredential(ctx context.Context, client *http.Client, credential Cred
 		// rotated tokens beside it.
 		LoginEndsIn any `json:"refresh_token_expires_in"`
 	}
-	if err := json.NewDecoder(res.Body).Decode(&refreshed); err != nil {
+	if err := json.Unmarshal(answer, &refreshed); err != nil {
 		return credential, err
 	}
 	if refreshed.AccessToken == "" {

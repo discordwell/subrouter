@@ -28,6 +28,7 @@ import (
 	"sync"
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
+	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
 const (
@@ -336,7 +337,7 @@ func KeepGood(stateDir string) error {
 	if _, _, err := parse(body); err != nil {
 		return err // it changed since
 	}
-	return accesstoken.WritePrivate(kept, body)
+	return fsutil.WriteFileAtomic(kept, body, 0o600)
 }
 
 // Change is how the file is changed, a first one included: change gets the settings as they stand, and nobody else writes
@@ -402,7 +403,7 @@ func Write(stateDir string, settings Settings) error {
 	if err != nil {
 		return err
 	}
-	return accesstoken.WritePrivate(PathIn(stateDir), body)
+	return fsutil.WriteFileAtomic(PathIn(stateDir), body, 0o600)
 }
 
 func written(settings Settings) ([]byte, error) {

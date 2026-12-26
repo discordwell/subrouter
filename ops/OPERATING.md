@@ -504,6 +504,8 @@ A deploy whose checks fail puts this run's backup back by itself. Each run also 
 ops/deploy/macos/deploy-laptop.sh ~/bin/subrouter.bak-<stamp>
 ```
 
+A renewed login whose file could not be replaced, as on a full disk, waits beside it, where a build from before 2026-12-26 does not look. The scripts put it in place before they put an older build back. If you put one back by hand, run this first, on a box with its state folder and as root: `bash -c '. ops/deploy/macos/laptop-deploy-lib.sh; settle_logins ~/.subrouter'`.
+
 Prefer a fix forward. An older binary can undo a one-way migration, and the script refuses a build from before Codex credential isolation once a migrated Codex record exists ([KNOWN-ISSUES.md](KNOWN-ISSUES.md)). `ops/deploy/macos/rollback-laptop-peer.sh` restores a `~/.subrouter/laptop-cutover-backup-*` directory, which only an earlier cutover made. On a new Mac there is none.
 
 ### Use supervised mode

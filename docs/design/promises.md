@@ -42,7 +42,7 @@ Held by `a-turn-arrives-long-after-it-was-sent`, `a-box-is-updated-while-it-thin
 
 A refresh token is presented once, by one machine, by Subrouter or by Claude Code but not both, and its successor is kept whoever leaves.
 
-Held by `a-login-is-renewed-once`, `a-login-is-kept-though-its-asker-left`, `a-renewal-that-takes-twenty-seconds`, `claude-code-renews-first`, `an-account-on-hold`, `a-codex-token-ends-early` and the worlds `logins`, where each login runs out within the hour.
+Held by `a-login-is-renewed-once`, `a-login-is-kept-though-its-asker-left`, `a-renewal-that-takes-forty-seconds`, `claude-code-renews-first`, `an-account-on-hold`, `a-codex-token-ends-early` and the worlds `logins`, where each login runs out within the hour.
 
 ### Login survives commands
 

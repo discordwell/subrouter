@@ -244,6 +244,7 @@ restore_plist() {
 restore_files() {
     local bad=0
     if [ -f "$1/worker" ]; then
+        settle_logins "$HOME/.subrouter"
         install_binary "$1/worker" "$M_WORKER" || { echo "   could not restore $M_WORKER from $1/worker" >&2; bad=1; }
     fi
     if [ -f "$1/worker-config.json" ]; then

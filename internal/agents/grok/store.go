@@ -154,11 +154,11 @@ func (s Store) RefreshAccountIfNeeded(ctx context.Context, client *http.Client, 
 		if discoverErr != nil {
 			return discoverErr
 		}
-		release, roomErr := fsutil.HoldRoom(s.credentialPath())
+		room, roomErr := fsutil.HoldSuccessor(s.credentialPath(), "room")
 		if roomErr != nil {
 			return roomErr
 		}
-		defer release()
+		defer room.Release()
 		refreshTime := time.Now()
 		token, refreshErr := oauthdevice.Refresh(ctx, client, config, credential.RefreshToken, refreshTime)
 		if refreshErr != nil {
@@ -182,7 +182,7 @@ func (s Store) RefreshAccountIfNeeded(ctx context.Context, client *http.Client, 
 		}
 		credential.ExpiresAt = refreshedExpiry(credential.ExpiresAt, token.ExpiresAt, refreshTime)
 		refreshed = credentialAccount(credential)
-		release()
+		room.Release()
 		if writeErr := s.writeCredential(credential); writeErr != nil {
 			if isPostRenameSyncError(writeErr) {
 				didRefresh = true

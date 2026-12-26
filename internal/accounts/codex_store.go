@@ -30,13 +30,22 @@ type CodexStore struct {
 
 const migrationBatchControlLockID = ".subrouter-migration-batch-control"
 
-// lockPath is the lock of one login. Its name is an older worker's too.
-func (s CodexStore) lockPath(email string) string {
-	return filepath.Join(s.Dir, "."+accountLockFilename(email)+".lock")
+// waitForStoredAccount takes the lock of one login. Its name is an older
+// worker's too. A renewed login that could not be put in its record's place
+// gets there now.
+func (s CodexStore) waitForStoredAccount(ctx context.Context, email string) (*fsutil.Lock, error) {
+	lock, err := fsutil.LockFile(ctx, filepath.Join(s.Dir, "."+accountLockFilename(email)+".lock"))
+	if err != nil {
+		return nil, err
+	}
+	if err := fsutil.FinishReplace((StoredCodexAccount{Email: email}).SourcePath(s), codexRecordVersion); err != nil {
+		slog.Warn("a renewed Codex login is still beside its record", "account", email, "error", err)
+	}
+	return lock, nil
 }
 
 func (s CodexStore) lockStoredAccount(email string) (*fsutil.Lock, error) {
-	return fsutil.LockFile(context.Background(), s.lockPath(email))
+	return s.waitForStoredAccount(context.Background(), email)
 }
 
 // StoredAccountLease holds the same process and cross-process account lock used
@@ -317,7 +326,7 @@ func unreadableRecord(path string, body []byte, err error) *UnreadableRecordErro
 // readRecord reads one file of the store. A file that is not there is
 // os.ErrNotExist, and any other failure an UnreadableRecordError.
 func readRecord(path string) (stored StoredCodexAccount, err error) {
-	body, err := os.ReadFile(path)
+	body, _, err := fsutil.Newest(path, codexRecordVersion)
 	if errors.Is(err, os.ErrNotExist) {
 		return stored, err
 	}
@@ -1073,6 +1082,7 @@ func (s CodexStore) RemoveStoredKey(key string) (StoredCodexAccount, bool, error
 	if err := os.Remove(account.SourcePath(s)); err != nil {
 		return account, false, err
 	}
+	fsutil.DropSuccessors(account.SourcePath(s))
 	return account, true, nil
 }
 

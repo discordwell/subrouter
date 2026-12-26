@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -76,7 +76,7 @@ func (f *peerFileFixture) write(boxes ...string) {
 
 func (f *peerFileFixture) writeRaw(body string) {
 	f.t.Helper()
-	if err := accesstoken.WritePrivate(config.PathIn(f.dir), []byte(body)); err != nil {
+	if err := fsutil.WriteFileAtomic(config.PathIn(f.dir), []byte(body), 0o600); err != nil {
 		f.t.Fatal(err)
 	}
 }

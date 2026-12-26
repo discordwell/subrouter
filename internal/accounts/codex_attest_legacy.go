@@ -56,14 +56,13 @@ func (s CodexStore) AttestStoredLegacyOAuth(ctx context.Context, client *http.Cl
 	// Detached from the caller from here on, exactly as in refreshStored: the
 	// provider rotates the chain the moment the old refresh token is presented,
 	// so an operator's Ctrl-C mid-exchange must not abandon the only copy of the
-	// new one. The exchange, the breadcrumb and the save share one clock.
-	ctx, cancelExchange := context.WithTimeout(context.WithoutCancel(ctx), codexExchangeTimeout)
-	defer cancelExchange()
-	release, err := fsutil.HoldRoom(account.SourcePath(s))
+	// new one.
+	ctx = context.WithoutCancel(ctx)
+	successor, err := fsutil.HoldSuccessor(account.SourcePath(s), codexLoginVersion(account.Auth))
 	if err != nil {
 		return account, err
 	}
-	defer release()
+	defer successor.Release()
 	refreshed, err := RefreshCodexAuth(ctx, client, account.Auth)
 	if err != nil {
 		// A rejected chain is reported, never recorded: the stored record stays
@@ -79,8 +78,7 @@ func (s CodexStore) AttestStoredLegacyOAuth(ctx context.Context, client *http.Cl
 	account.Auth.RefreshFailure = nil
 	account.OAuthCredentialOrigin = CodexOAuthOriginServerAttested
 	appendCodexAuthBreadcrumb(ctx, s, &account, "legacy_credential_attested", "account_manager", true, &previous, &account, nil, nil)
-	release()
-	if err := s.saveStoredUnlocked(account); err != nil {
+	if err := saveRenewed(ctx, successor, account); err != nil {
 		return account, err
 	}
 	return account, nil

@@ -613,6 +613,19 @@ verify_routes() { # $1 = provider baseline, $2 = identity baseline, $3 = account
 }
 
 # --- install ------------------------------------------------------------------
+# A renewed login whose file could not be replaced, as on a full disk, lies
+# beside it as .<file>.after-<version>, and a build from before 2026-12-26 does
+# not look there. So it goes into its place before an older build does. What only
+# holds room for a renewal has a zero byte at one of its ends.
+settle_logins() { # $1 = state dir
+    find "$1/codex/" "${1%/*}/.codex-accounts/" -name ".*.json.after-*" -type f 2>/dev/null | while IFS= read -r held; do
+      name=${held##*/.}; file=${held%/*}/${name%.after-*}
+      case "$({ head -c1 "$held"; tail -c1 "$held"; } | od -An -tx1 | tr -d " ")" in 7b00) continue ;; 7b*) ;; *) continue ;; esac
+      [ "$held" -nt "$file" ] || continue
+      mv -f "$held" "$file" || echo "!! still beside its file, and an older build does not see it: $held" >&2
+    done
+}
+
 install_binary() { # $1 = source, $2 = destination
     local stage="$2.stage.$$"
     # Ad-hoc sign the STAGED copy, before anything can exec it.

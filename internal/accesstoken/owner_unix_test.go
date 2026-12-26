@@ -9,6 +9,8 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+
+	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
 // Run as root, `subrouter token` hands everything it creates in the state dir
@@ -28,15 +30,11 @@ func TestRootRunHandsTheLockAndTheFileToTheStateDirOwner(t *testing.T) {
 	}
 	var mu sync.Mutex
 	chowned := map[string]int{}
-	oldEUID, oldChown := euid, chown
-	t.Cleanup(func() { euid, chown = oldEUID, oldChown })
-	euid = func() int { return 0 }
-	chown = func(file *os.File, uid, _ int) error {
+	fsutil.ActAsRootForTest(t, func(name string, uid int) {
 		mu.Lock()
 		defer mu.Unlock()
-		chowned[filepath.Base(file.Name())] = uid
-		return nil
-	}
+		chowned[filepath.Base(name)] = uid
+	})
 
 	mint(t, store, "alice", RoleMembership)
 

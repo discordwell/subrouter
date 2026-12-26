@@ -71,11 +71,11 @@ func attestAndSaveTenantCodexOAuth(
 		return promotePendingCodexAttestation(store, pending, validate)
 	}
 
-	release, err := fsutil.HoldRoom(path)
+	room, err := fsutil.HoldSuccessor(path, "room")
 	if err != nil {
 		return err
 	}
-	defer release()
+	defer room.Release()
 	attested, err := attestTenantCodexOAuth(ctx, client, submitted)
 	if err != nil {
 		return err
@@ -84,7 +84,7 @@ func attestAndSaveTenantCodexOAuth(
 		Version: pendingCodexAttestationVersion, AccountID: submitted.Email,
 		OAuthIdentity: attested.LoginEmail(), Account: attested,
 	}
-	release()
+	room.Release()
 	// This is the first local operation after the provider returns its rotated
 	// refresh token. Once it succeeds, all later failures are restart-recoverable.
 	if err := writePendingCodexAttestation(store.StoreDir(), pending); err != nil {

@@ -371,7 +371,9 @@ func (s Store) mutate(change func([]Token) ([]Token, error)) error {
 	if err != nil {
 		return err
 	}
-	return WritePrivate(s.Path, append(body, '\n'))
+	// The daemon caches on inode, size and mtime, and the owner is set before
+	// the file gets its name.
+	return fsutil.WriteFileAtomic(s.Path, append(body, '\n'), 0o600)
 }
 
 // LockPatience is how long Lock waits. A writer needs milliseconds, so one that has the lock for longer hangs. A variable for tests.
@@ -391,51 +393,12 @@ func Lock(path string) (io.Closer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("lock %s: %w", path, err)
 	}
-	// The lock file gets the state dir's owner too, for WritePrivate's reason:
+	// The lock file gets the state dir's owner, as every file does:
 	// left root's and 0600 after one root run, it refuses the daemon's user
 	// every later mint and revoke, the offboarding path included.
-	if err := matchDirOwner(lock.file, filepath.Dir(path)); err != nil {
+	if err := fsutil.MatchDirOwner(lock.file, filepath.Dir(path)); err != nil {
 		_ = lock.Close()
 		return nil, fmt.Errorf("lock %s: %w", path, err)
 	}
 	return lock, nil
-}
-
-// WritePrivate replaces path atomically, mode 0600, owned by whoever owns the
-// state dir. The ownership matters on the box: the daemon runs as its own
-// user, an operator often runs this as root, and a root-owned 0600 file is one
-// the daemon cannot read -- which it treats as "no named token is valid". The
-// owner is set on the temp file BEFORE the rename, because the reader caches
-// on inode, size and mtime, and a chown afterwards changes none of them.
-func WritePrivate(path string, body []byte) error {
-	dir := filepath.Dir(path)
-	file, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	tempPath := file.Name()
-	defer func() { _ = os.Remove(tempPath) }()
-	if err := file.Chmod(0o600); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err := matchDirOwner(file, dir); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if _, err := file.Write(body); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tempPath, path); err != nil {
-		return err
-	}
-	return fsutil.SyncDir(dir)
 }
