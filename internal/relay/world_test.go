@@ -69,8 +69,8 @@ type fakeBox struct {
 	mu      sync.Mutex
 	seen    []seen
 	reply   http.HandlerFunc
-	full    bool  // the daemon here knows that it has no room
-	way     error // what a new connection to it meets
+	full    atomic.Bool // the daemon here knows that it has no room
+	way     error       // what a new connection to it meets
 	dials   int
 	lines   []*memConn // this machine's ends
 	cert    tls.Certificate
@@ -376,7 +376,7 @@ func (b *fakeBox) serve(rw http.ResponseWriter, r *http.Request) {
 	b.mu.Unlock()
 	if carried := CarriedFrom(r.Context()); carried != nil && carried.Others { // as the daemon ranks the boxes
 		for _, name := range b.w.order {
-			if other := b.w.box(name); slices.Contains(carried.Reaches, other.Pin) && !other.full {
+			if other := b.w.box(name); slices.Contains(carried.Reaches, other.Pin) && !other.full.Load() {
 				sendTo(other.Pin, ReasonPlaced)(rw, r)
 				return
 			}
@@ -443,11 +443,15 @@ func (b *fakeBox) dialed() int { b.mu.Lock(); defer b.mu.Unlock(); return b.dial
 func (b *fakeBox) says(reply http.HandlerFunc) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.reply, b.full = reply, false
+	b.reply = reply
+	b.full.Store(false)
 }
 
 // fills has a box refuse new chats, and the daemon here know of it.
-func (b *fakeBox) fills() { b.says(refuses(ReasonExhausted)); b.full = true }
+func (b *fakeBox) fills() {
+	b.says(refuses(ReasonExhausted))
+	b.full.Store(true)
+}
 
 // meets is what new connections to the box meet from now on. The open ones stay.
 func (b *fakeBox) meets(way error) { b.mu.Lock(); defer b.mu.Unlock(); b.way = way }

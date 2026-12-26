@@ -183,7 +183,8 @@ func (s Server) startOf(r *http.Request) relay.Start {
 }
 
 // livesOn is the other box where a chat lives, by this daemon's hold or by what its
-// front knows: the front goes there by itself, and a restart forgets the holds.
+// front knows: the front goes there by itself, and a restart forgets the holds. An
+// answer here since then counts, as when the process before this one moved the chat.
 func (s Server) livesOn(agent, id string) (session.Place, bool) {
 	key := session.ScopedSessionKey(agent, id)
 	if p, hold, held := s.peerHold(key); held {
@@ -193,7 +194,8 @@ func (s Server) livesOn(agent, id string) (session.Place, bool) {
 		return session.Place{}, false
 	}
 	at := s.Front.Place(key)
-	return session.Place{Account: at.Account, On: at.Box}, at.Box != "" && time.Since(at.Used) < PeerHoldIdleTTL
+	chat, _ := s.Sessions.Get(agent, id)
+	return session.Place{Account: at.Account, On: at.Box}, at.Box != "" && time.Since(at.Used) < PeerHoldIdleTTL && !chat.AnsweredAt.After(at.Used)
 }
 
 // lastServedHere is when a chat that is on an account of this daemon was last
