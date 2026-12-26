@@ -12,6 +12,7 @@ import (
 
 var retiredFlags = []string{
 	"hold-deadline", "hold-max-requests", "hold-max-bytes", "reset-credit-interval", "reset-credit-autospend", "cx-switch-interval", "local-data-socket",
+	"release-state",
 }
 
 var retiredBoolFlags = []string{"allow-unauthenticated-admin"}
@@ -25,7 +26,7 @@ var retiredVariables = strings.Fields(`
 	HOLD_DEADLINE HOLD_MAX_REQUESTS HOLD_MAX_BYTES STRANDED_GIVE_UP CLIENT_RETRY_AFTER_MAX STICKY_DNS_MAX_AGE OUTAGE_SPILL_RATE
 	OUTAGE_SPILL_BURST PEER_DOWN_GRACE CODEX_OVERLOAD_FAILOVER CODEX_OVERLOAD_FAILOVER_MAX_INPUT CODEX_OVERLOAD_MARK_TTL
 	CODEX_OVERLOAD_MAX_ACCOUNTS CODEX_CAPACITY_RETRY_MAX_WAIT CODEX_CAPACITY_RETRY_INTERVAL FABLE_CACHE_1H_OFF
-	IDENTITY_ONLY HOST_ID ALLOW_LOOPBACK_PROXY`)
+	IDENTITY_ONLY HOST_ID ALLOW_LOOPBACK_PROXY RELEASE_STATE`)
 
 func acceptRetiredFlags(flags *flag.FlagSet, given *[]string) {
 	const usage = "no longer read"

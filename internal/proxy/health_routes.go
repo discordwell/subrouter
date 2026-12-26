@@ -100,10 +100,6 @@ func (s Server) handleHealth(w http.ResponseWriter, request *http.Request) {
 	if counters := s.recoveryCounters.snapshot(time.Now()); len(counters) > 0 {
 		payload["recovery_counters"] = counters
 	}
-	if release, ok := readReleaseState(s.ReleaseStatePath); ok {
-		// Post-upgrade bake state written by the macOS deploy scripts.
-		payload["release"] = release
-	}
 	writeJSON(w, payload)
 }
 

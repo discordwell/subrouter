@@ -23,24 +23,18 @@ import (
 
 	"github.com/discordwell/subrouter/internal/buildversion"
 	"github.com/discordwell/subrouter/internal/front"
-	"github.com/discordwell/subrouter/session"
 )
 
 const inheritedListenerFDEnv = "SUBROUTER_LISTEN_FD"
 
 type supervisorConfig struct {
-	Addr                string
-	ControlSocket       string
-	WorkerBin           string
-	UpgradeInhibitFile  string
-	WorkerConfig        string
-	ReleaseState        string
-	ReadyTimeout        time.Duration
-	DrainTimeout        time.Duration
-	WorkerStopGrace     time.Duration
-	ExpectProxyProtocol bool
-	TakeoverListenerPID int
-	TakeoverListenerFD  int
+	Addr            string
+	ControlSocket   string
+	WorkerBin       string
+	WorkerConfig    string
+	ReadyTimeout    time.Duration
+	DrainTimeout    time.Duration
+	WorkerStopGrace time.Duration
 	// A WorkerProbeInterval of 0 turns the probe of the active worker off.
 	WorkerProbeInterval time.Duration
 	WorkerProbeTimeout  time.Duration
@@ -108,17 +102,10 @@ type supervisor struct {
 	upgradeMu   sync.Mutex
 	lifecycleMu sync.RWMutex
 	stopping    bool
-	retiring    bool
-	retireCh    chan struct{}
 	workersMu   sync.Mutex
 	workers     map[string]*workerGeneration
 
-	// canary is the running weighted rollout, if any, and lastRollout how
-	// the previous one ended. Both are guarded by upgradeMu.
-	canary      *canaryRollout
-	lastRollout *rolloutOutcome
-	clock       rolloutClock
-
+	clock supervisorClock
 	probe workerProbe
 }
 
@@ -154,7 +141,6 @@ func newSupervisor(config supervisorConfig, initial *workerGeneration) (*supervi
 	if err != nil {
 		return nil, err
 	}
-	router.SetSessionKey(session.ExtractRoutingID)
 	launchArgs, _, err := resolveWorkerLaunch(config)
 	if err != nil {
 		// startWorkerGeneration has said so, and started the worker on these.
@@ -166,7 +152,6 @@ func newSupervisor(config supervisorConfig, initial *workerGeneration) (*supervi
 		router:       router,
 		fatal:        make(chan error, 1),
 		claudeSocket: newClaudeSocket("", os.Getenv),
-		retireCh:     make(chan struct{}),
 		workers:      map[string]*workerGeneration{initial.id: initial},
 	}
 	if s.claudeSocket != nil {
@@ -183,15 +168,10 @@ func parseSupervisorConfig(args []string) (supervisorConfig, error) {
 	flags.StringVar(&config.ControlSocket, "control-socket", "/var/run/subrouter-supervisor.sock", "permissioned supervisor control socket")
 	flags.StringVar(&config.WorkerBin, "worker-bin", "", "replaceable subrouter worker binary")
 	flags.StringVar(&config.WorkerConfig, "worker-config", "", "absolute JSON file with worker args and env, re-read for every worker generation")
-	flags.StringVar(&config.ReleaseState, "release-state", os.Getenv("SUBROUTER_RELEASE_STATE"), "release-state.json that canary rollouts report to; defaults to the worker config's SUBROUTER_RELEASE_STATE (env SUBROUTER_RELEASE_STATE)")
 	flags.Func("local-data-socket", "no longer read", func(string) error { return nil })
-	flags.StringVar(&config.UpgradeInhibitFile, "upgrade-inhibit-file", "", "absolute marker path that blocks worker generation changes while present")
 	flags.DurationVar(&config.ReadyTimeout, "ready-timeout", 30*time.Second, "maximum time for a new worker to become ready")
 	flags.DurationVar(&config.DrainTimeout, "drain-timeout", 10*time.Minute, "interval for reporting retired worker connections that remain pinned")
 	flags.DurationVar(&config.WorkerStopGrace, "worker-stop-grace", 2*time.Minute, "maximum time for a retired worker to exit after SIGTERM; it waits for a login that it renews (accounts.Exchange)")
-	flags.BoolVar(&config.ExpectProxyProtocol, "expect-proxy-protocol", false, "require PROXY protocol from the stable private front")
-	flags.IntVar(&config.TakeoverListenerPID, "takeover-listener-pid", 0, "existing process whose live TCP listener is inherited without rebinding")
-	flags.IntVar(&config.TakeoverListenerFD, "takeover-listener-fd", -1, "listener file descriptor in --takeover-listener-pid")
 	// The defaults are here and not in a plist, so a supervisor started from
 	// a plist written before the probe existed still probes.
 	flags.DurationVar(&config.WorkerProbeInterval, "worker-probe-interval", 15*time.Second, "how often the active worker's readiness route is asked whether the worker still answers; 0 turns the probe off")
@@ -219,9 +199,6 @@ func validateSupervisorConfig(config supervisorConfig) error {
 	if strings.TrimSpace(config.WorkerBin) == "" {
 		return errors.New("worker-bin is required")
 	}
-	if config.UpgradeInhibitFile != "" && !filepath.IsAbs(config.UpgradeInhibitFile) {
-		return fmt.Errorf("upgrade-inhibit-file must be an absolute path, got %q", config.UpgradeInhibitFile)
-	}
 	if config.ReadyTimeout <= 0 {
 		return errors.New("ready-timeout must be positive")
 	}
@@ -230,10 +207,6 @@ func validateSupervisorConfig(config supervisorConfig) error {
 	}
 	if config.WorkerStopGrace <= 0 {
 		return errors.New("worker-stop-grace must be positive")
-	}
-	if (config.TakeoverListenerPID == 0) != (config.TakeoverListenerFD == -1) ||
-		config.TakeoverListenerPID < 0 || config.TakeoverListenerPID == 1 || config.TakeoverListenerFD < -1 {
-		return errors.New("takeover-listener-pid and takeover-listener-fd must identify one complete listener source")
 	}
 	if config.WorkerConfig != "" && !filepath.IsAbs(config.WorkerConfig) {
 		return fmt.Errorf("worker-config must be an absolute path, got %q", config.WorkerConfig)
@@ -589,7 +562,7 @@ func readyStatus(worker *workerGeneration, timeout time.Duration) (int, error) {
 }
 
 func (s *supervisor) run(signals <-chan os.Signal) error {
-	listener, err := s.openAddr()
+	listener, err := openPrivateAddr(s.config.Addr)
 	if err != nil {
 		s.stopAllWorkers()
 		return err
@@ -623,8 +596,7 @@ func (s *supervisor) run(signals <-chan os.Signal) error {
 	controlServer := &http.Server{Handler: s.controlHandler(), ReadHeaderTimeout: 5 * time.Second}
 	routerErrCh := make(chan error, 1)
 	controlErrCh := make(chan error, 1)
-	routerListener := supervisorRouterListener(listener, s.config.ExpectProxyProtocol)
-	go func() { routerErrCh <- s.router.Serve(routerListener) }()
+	go func() { routerErrCh <- s.router.Serve(listener) }()
 	s.claudeSocket.start(s.router.Serve, slog.Default())
 	defer s.claudeSocket.close()
 	doors.serve(s.router, func(err error) {
@@ -664,21 +636,6 @@ func (s *supervisor) run(signals <-chan os.Signal) error {
 				s.stopAllWorkers()
 				return err
 			}
-		case <-s.retireCh:
-			// A slot retirement stops only new public connections. The control
-			// listener stays available while existing streams drain without a
-			// deadline, then every worker is terminated before this process exits.
-			_ = listener.Close()
-			s.claudeSocket.close()
-			doors.close()
-			<-routerErrCh
-			if err := s.router.WaitAllIdle(context.Background()); err != nil {
-				return err
-			}
-			s.terminateAllWorkers()
-			_ = controlServer.Close()
-			<-controlErrCh
-			return nil
 		case sig := <-signals:
 			if sig == syscall.SIGHUP {
 				go func() {
@@ -712,23 +669,6 @@ func (s *supervisor) run(signals <-chan os.Signal) error {
 	}
 }
 
-// openAddr is the listener for --addr: the one systemd holds, one taken from
-// a running process, or a new one.
-func (s *supervisor) openAddr() (net.Listener, error) {
-	if s.config.TakeoverListenerPID != 0 {
-		return openPublicListener(s.config.Addr, s.config.TakeoverListenerPID, s.config.TakeoverListenerFD)
-	}
-	listener, _, err := openFrontPublicListener(s.config.Addr)
-	return listener, err
-}
-
-func supervisorRouterListener(listener net.Listener, expectProxyProtocol bool) net.Listener {
-	if expectProxyProtocol {
-		return front.NewProxyProtocolListener(listener)
-	}
-	return listener
-}
-
 func (s *supervisor) beginShutdown() {
 	s.upgradeMu.Lock()
 	s.lifecycleMu.Lock()
@@ -737,10 +677,10 @@ func (s *supervisor) beginShutdown() {
 	s.upgradeMu.Unlock()
 }
 
-func (s *supervisor) lifecycleStatus() (accepting, retiring bool) {
+func (s *supervisor) accepting() bool {
 	s.lifecycleMu.RLock()
 	defer s.lifecycleMu.RUnlock()
-	return !s.stopping, s.retiring
+	return !s.stopping
 }
 
 func prepareControlSocket(path string) error {
@@ -768,15 +708,6 @@ func (s *supervisor) upgrade() error { return s.upgradeWith(nil) }
 func (s *supervisor) upgradeWith(launch *workerLaunch) error {
 	s.upgradeMu.Lock()
 	defer s.upgradeMu.Unlock()
-	if err := s.generationChangeAllowed(); err != nil {
-		return err
-	}
-	// A plain upgrade means "one generation, from the binary on disk", as it
-	// always has, so the deploy scripts and the guard keep working during
-	// a rollout: it ends the canary first.
-	if s.canary != nil {
-		s.abortCanaryLocked("superseded by a plain upgrade")
-	}
 	previousArgs, previousEnv := s.config.WorkerArgs, s.config.WorkerEnv
 	if launch != nil {
 		s.config.WorkerArgs, s.config.WorkerEnv = launch.Args, launch.Env
@@ -791,26 +722,9 @@ func (s *supervisor) upgradeWith(launch *workerLaunch) error {
 	return err
 }
 
-// generationChangeAllowed refuses a new or promoted generation while the
-// supervisor shuts down or an inhibit marker is present.
-func (s *supervisor) generationChangeAllowed() error {
-	accepting, _ := s.lifecycleStatus()
-	if !accepting {
-		return errors.New("supervisor is shutting down")
-	}
-	if s.config.UpgradeInhibitFile != "" {
-		if _, err := os.Lstat(s.config.UpgradeInhibitFile); err == nil {
-			return errors.New("worker upgrades are inhibited by an active deployment transaction")
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("inspect upgrade inhibit marker: %w", err)
-		}
-	}
-	return nil
-}
-
 func (s *supervisor) upgradeLocked() error {
-	if err := s.generationChangeAllowed(); err != nil {
-		return err
+	if !s.accepting() {
+		return errors.New("supervisor is shutting down")
 	}
 	config := s.config
 	config.incumbentReady = s.activeWorkerReady
@@ -848,15 +762,7 @@ func (s *supervisor) monitorWorker(worker *workerGeneration) {
 	err := worker.waitError()
 	s.upgradeMu.Lock()
 	defer s.upgradeMu.Unlock()
-	accepting, _ := s.lifecycleStatus()
-	if !accepting {
-		return
-	}
-	if s.canary != nil && s.canary.candidate == worker {
-		// The incumbent never stopped serving, so a dead candidate costs
-		// only its own connections.
-		slog.Error("canary worker exited", "generation", worker.id, "error", err)
-		s.abortCanaryLocked(fmt.Sprintf("candidate worker exited: %v", err))
+	if !s.accepting() {
 		return
 	}
 	if s.router.Active().ID != worker.id {
@@ -866,13 +772,6 @@ func (s *supervisor) monitorWorker(worker *workerGeneration) {
 	// Before the replacement starts: a process standing by for the socket
 	// serves it sooner than a new worker reports ready. PATCHES section 77.3.
 	s.claudeSocket.workerFailed()
-	if s.canary != nil {
-		// The replacement starts from --worker-bin, which during a rollout is
-		// the unproven candidate. End the rollout as aborted so the host
-		// scripts see it, put last-good back at the worker path and hot-swap
-		// the generation to it.
-		s.abortCanaryLocked(fmt.Sprintf("incumbent worker exited during the rollout: %v", err))
-	}
 	if replaceErr := s.upgradeLocked(); replaceErr != nil {
 		slog.Error("subrouter worker recovery failed", "generation", worker.id, "error", replaceErr)
 		select {
@@ -940,29 +839,16 @@ func backendConnectionCount(statuses []front.BackendStatus, id string) int {
 	return 0
 }
 
-func (s *supervisor) upgradeInhibited() bool {
-	if s.config.UpgradeInhibitFile == "" {
-		return false
-	}
-	_, err := os.Lstat(s.config.UpgradeInhibitFile)
-	return err == nil
-}
-
 func (s *supervisor) controlHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /_subrouter/supervisor-status", func(w http.ResponseWriter, _ *http.Request) {
-		accepting, retiring := s.lifecycleStatus()
 		status := map[string]any{
-			"accepting":     accepting,
-			"retiring":      retiring,
+			"accepting":     s.accepting(),
 			"active":        s.router.Active(),
 			"backends":      s.router.Status(),
 			"active_worker": s.activeWorkerProcessStatus(),
 			"version":       buildversion.Version(),
-			// A present inhibit marker is how a pin or an in-flight
-			// transaction blocks worker upgrades; surface it for doctor.
-			"upgrade_inhibited": s.upgradeInhibited(),
-			"worker_probe":      s.workerProbeStatus(),
+			"worker_probe":  s.workerProbeStatus(),
 		}
 		if s.claudeSocket != nil {
 			s.claudeSocket.describe(status)
@@ -983,18 +869,7 @@ func (s *supervisor) controlHandler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"active": s.router.Active()})
 	})
-	s.registerCanaryHandlers(mux)
 	s.registerClaudeSocketHandlers(mux)
-	if s.config.ExpectProxyProtocol {
-		mux.HandleFunc("POST /_subrouter/retire", func(w http.ResponseWriter, _ *http.Request) {
-			if err := s.requestRetirement(); err != nil {
-				http.Error(w, err.Error(), http.StatusBadGateway)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{"active": s.router.Active(), "retired": true})
-		})
-	}
 	return mux
 }
 
@@ -1025,51 +900,6 @@ func (s *supervisor) activeWorkerProcessStatus() activeWorkerProcessStatus {
 		IdentityKind:       identity.Kind,
 		ExecutableIdentity: identity.Value,
 	}
-}
-
-// requestRetirement begins the one-way shutdown of a private slot supervisor.
-// It stops worker keep-alive reuse first, then wakes run to close the slot's
-// client listener and wait indefinitely for pinned streams. Repeated calls are
-// harmless. Legacy public supervisors never expose this transition.
-func (s *supervisor) requestRetirement() error {
-	s.upgradeMu.Lock()
-	defer s.upgradeMu.Unlock()
-	if !s.config.ExpectProxyProtocol {
-		return errors.New("slot retirement requires --expect-proxy-protocol")
-	}
-	accepting, retiring := s.lifecycleStatus()
-	if retiring {
-		return nil
-	}
-	if !accepting {
-		return errors.New("supervisor is shutting down")
-	}
-	if s.retireCh == nil {
-		return errors.New("supervisor retirement channel is unavailable")
-	}
-	if retireSignal == nil {
-		return errors.New("worker retirement is unsupported on this platform")
-	}
-	if s.canary != nil {
-		s.abortCanaryLocked("the slot is retiring")
-	}
-	id := s.router.Active().ID
-	s.workersMu.Lock()
-	worker := s.workers[id]
-	s.workersMu.Unlock()
-	if worker == nil || worker.command == nil || worker.command.Process == nil {
-		return fmt.Errorf("active worker %q is unavailable", id)
-	}
-	if err := worker.command.Process.Signal(retireSignal); err != nil {
-		return fmt.Errorf("retire active worker %q: %w", id, err)
-	}
-	s.lifecycleMu.Lock()
-	s.retiring = true
-	s.stopping = true
-	s.lifecycleMu.Unlock()
-	close(s.retireCh)
-	slog.Info("subrouter active worker retired", "generation", id, "pid", worker.command.Process.Pid)
-	return nil
 }
 
 func (s *supervisor) terminateAllWorkers() {

@@ -114,13 +114,9 @@ type Server struct {
 	// StreamDrops counts dropped response streams by which side ended them,
 	// so the expected client-hangup case is countable without a log line each.
 	StreamDrops *StreamDropStats
-	// Traffic counts client request outcomes for /_subrouter/traffic, which
-	// the macOS bake gate compares across worker generations.
-	Traffic *TrafficStats
-	// ReleaseStatePath, when set, names the deploy scripts' release state
-	// file; /_subrouter/health then reports it as "release".
-	ReleaseStatePath string
-	Lifecycle        *Lifecycle
+	// Traffic counts client request outcomes for /_subrouter/traffic.
+	Traffic   *TrafficStats
+	Lifecycle *Lifecycle
 	// bodies bounds the request bodies kept in memory (turn_body.go). Nil is
 	// the process's one budget; tests set their own.
 	bodies *bodyBudget
