@@ -28,9 +28,9 @@ Held by every turn of every scenario and world, by `a-box-has-room-again-while-t
 
 ### Outage waited out
 
-A turn waits out an outage of up to 8 minutes, and a pause of its account of up to a minute that no other account can bridge. Then the client gets a status that it tries again: never a 401 of a provider or of another machine, and never a wait of over 60 seconds.
+A turn waits out an outage of up to 8 minutes, and a pause of up to a minute: the turn of a warm chat waits for its own account, and any other for the first that has rested, if none has room. Then the client gets a status that it tries again: never a 401 of a provider or of another machine, and never a wait of over 60 seconds.
 
-Held by `an-outage-of-five-minutes`, `packets-vanish-for-five-minutes`, `an-outage-of-an-hour`, `the-provider-is-gone-for-the-laptop-alone`, `forty-chats-begin-while-only-the-box-has-a-way-out`, `more-chats-wait-than-a-daemon-keeps`, `ten-long-chats-and-one-account-that-pauses`, `who-waits-for-a-pause-and-who-does-not`, `a-hundred-chats-and-one-account`, `no-login-is-left` and the worlds with faults.
+Held by `an-outage-of-five-minutes`, `packets-vanish-for-five-minutes`, `an-outage-of-an-hour`, `the-provider-is-gone-for-the-laptop-alone`, `forty-chats-begin-while-only-the-box-has-a-way-out`, `more-chats-wait-than-a-daemon-keeps`, `ten-long-chats-and-one-account-that-pauses`, `who-waits-for-a-pause-and-who-does-not`, `a-hundred-chats-and-one-account`, `no-login-is-left`, `no-account-of-a-box-is-left-to-try` and the worlds with faults.
 
 ### Answer whole
 
@@ -108,7 +108,7 @@ Held by `haiku-goes-on` and `haiku-when-every-week-is-spent`.
 
 An account is used to the last percent of its week, and one that would lose a week is used first, however far off its roll is. One that somebody has put first goes before all others, for as long as he said.
 
-Held by every turn of every scenario and world that begins a chat or moves one: it never passes over an account that nobody has used for an hour, whose week is lost sooner and of which more is left. By `nobody-may-look-at-the-limits-for-an-hour`, for a box whose limits only its answers tell. By `a-page-refuses-and-chats-go-on-to-its-account`, for an account of a box whose usage page refuses, and `a-page-refuses-once-and-names-three-hours`. By `somebody-puts-an-account-first` and the worlds `crowds`: many chats begin at once, on accounts of plans of every size, of which some are kept in part, while five hours are nearly used up and refill soon, while a usage page is silent, and while somebody has put an account first. There the account that is lost first has to get them for as long as it surely has room, chats on it or not.
+Held by every turn of every scenario and world that begins a chat or moves one: it never passes over an account that nobody has used for an hour, whose week is lost sooner and of which more is left. By `a-chat-leaves-its-account-on-a-box-that-has-another` and `a-chat-leaves-a-box-that-knows-another-one`, for a chat whose account is used up. By `nobody-may-look-at-the-limits-for-an-hour`, for a box whose limits only its answers tell. By `a-page-refuses-and-chats-go-on-to-its-account`, for an account of a box whose usage page refuses, and `a-page-refuses-once-and-names-three-hours`. By `somebody-puts-an-account-first` and the worlds `crowds`: many chats begin at once, on accounts of plans of every size, of which some are kept in part, while five hours are nearly used up and refill soon, while a usage page is silent, and while somebody has put an account first. There the account that is lost first has to get them for as long as it surely has room, chats on it or not.
 
 ### Pin served or refused
 
