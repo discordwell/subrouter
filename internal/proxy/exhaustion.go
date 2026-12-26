@@ -210,9 +210,9 @@ func (r *AccountRef) hearLogin(account accounts.Account, said error, asked time.
 // anthropic-ratelimit-unified-reset (epoch seconds, the authoritative window
 // reset) when present, else Retry-After delta-seconds or HTTP-date, else the
 // scheduler default.
-// Clamped to [now+1m, now+8d]: the floor guards clock skew / already-passed
-// resets, the ceiling guards a nonsense far-future header pinning an account
-// out forever.
+// A reset that has passed by this machine's clock counts as a minute ahead, and
+// one that is still ahead is taken as named, however near. The ceiling of 8d guards
+// a nonsense far-future header pinning an account out forever.
 // claudeExhaustionExpiry keeps the account-wide legacy behavior for callers
 // without a request model (for example a broker lease report).
 func claudeExhaustionExpiry(header http.Header, now time.Time) time.Time {
@@ -268,8 +268,8 @@ func claudeExhaustionExpiryForPool(header http.Header, now time.Time, poolModel 
 	if until.IsZero() {
 		until = now.Add(selectacct.DefaultExhaustedTTL)
 	}
-	if min := now.Add(time.Minute); until.Before(min) {
-		return min
+	if !until.After(now) {
+		return now.Add(time.Minute)
 	}
 	if max := now.Add(8 * 24 * time.Hour); until.After(max) {
 		return max
