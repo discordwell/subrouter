@@ -278,14 +278,16 @@ func TestASilentStoreVerdictIsNotTerminal(t *testing.T) {
 	}
 }
 
-// A lock the store takes before it reads is part of the read. One that cannot
-// be opened -- ENFILE on <instance>.credentials.lock, 2026-09-06 02:45 -- used
-// to come back raw: the reload dropped the account, which reads as removed and
+// The lock of a login that has to be renewed is part of its read. One that
+// cannot be opened -- ENFILE, 2026-09-06 02:45 -- used to come back raw: the reload dropped the account, which reads as removed and
 // moves every session pinned to it, and the pick path answered 503 on every
 // turn. Now it is the unchecked read it is.
 func TestAnUnanswerableCredentialLockKeepsTheAccountAndThePin(t *testing.T) {
 	rig := newPlacementRig(t, []string{"a", "b"}, claudeScore("a", 0.6, 0.9), claudeScore("b", 0.6, 0.9))
 	instance := filepath.Clean(rig.ref.claudeStore.ClaudeConfigDir("a"))
+	if err := rig.ref.claudeStore.ImportProfileCredential("a", agentclaude.CredentialInfo{AccessToken: "tok-a", RefreshToken: "ref-a", ExpiresAt: time.Now().Add(-time.Hour).UnixMilli()}); err != nil {
+		t.Fatal(err)
+	}
 	makeUnanswerable(t, instance+".refresh.lock")
 	rig.pin(t, "s1", "a")
 	rig.active.Begin("claude", "s1")()
@@ -299,10 +301,9 @@ func TestAnUnanswerableCredentialLockKeepsTheAccountAndThePin(t *testing.T) {
 		t.Error("an unanswerable lock marked the account exhausted")
 	}
 
-	makeUnanswerable(t, instance+".credentials.lock")
 	loaded, _, err := rig.ref.ReloadSnapshot()
 	if err != nil || !slices.ContainsFunc(loaded, func(account accounts.Account) bool { return account.ID == "a" && account.Token == "tok-a" }) {
-		t.Errorf("reloaded %+v (err %v): the account behind the credential lock dropped out, which reads as removed", loaded, err)
+		t.Errorf("reloaded %+v (err %v): the account behind the lock dropped out, which reads as removed", loaded, err)
 	}
 }
 

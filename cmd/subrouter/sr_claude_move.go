@@ -365,7 +365,8 @@ func (r srRunner) moveClaudeProfileTo(ctx context.Context, name string, server s
 		marked := false
 		err = proxy.WithAccountDiskMutationPublication(ctx, store.Dir, func(publish func() error) error {
 			return store.HoldProfileRefresh(ctx, name, func() error {
-				if err := publish(); err != nil {
+				// What is sent is the newest login, wherever Claude Code left it.
+				if err := errors.Join(store.TakeLogin(ctx, name), publish()); err != nil {
 					return err
 				}
 				if err := store.MarkProfileMoving(name, server.Name, server.place()); err != nil {
@@ -385,6 +386,9 @@ func (r srRunner) moveClaudeProfileTo(ctx context.Context, name string, server s
 	}
 	err := proxy.WithAccountDiskMutationPublication(ctx, store.Dir, func(publish func() error) error {
 		return store.HoldProfileRefresh(ctx, name, func() error {
+			if err := store.TakeLogin(ctx, name); err != nil {
+				return fmt.Errorf("nothing was sent and nothing was removed: %w; %s", err, r.stillMarked(name, server))
+			}
 			return r.moveHeldClaudeProfile(ctx, store, name, server, publish, resuming)
 		})
 	})

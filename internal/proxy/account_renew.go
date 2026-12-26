@@ -6,6 +6,7 @@ import (
 
 	accountpkg "github.com/discordwell/subrouter/account"
 	"github.com/discordwell/subrouter/internal/accounts"
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 )
 
 // claudeRefreshCandidate skips a previously rejected credential, but accepts
@@ -48,9 +49,7 @@ func (r *AccountRef) claudeRefreshCandidate(ctx context.Context, account account
 // storedClaudeCredential is the credential a Claude profile's store holds now,
 // as account with that credential, when its identity differs from account's.
 // ok is false when the store holds the same identity, cannot be read, or
-// account is no Claude OAuth profile. It sends nothing to the provider:
-// ProfileCredential serves a fresh keychain answer and otherwise reads the
-// store.
+// account is no Claude OAuth profile. It sends nothing to the provider.
 func (r *AccountRef) storedClaudeCredential(ctx context.Context, account accounts.Account) (accounts.Account, bool) {
 	if r == nil || account.Provider != accounts.ProviderClaude || account.AuthMode != accounts.AuthModeOAuth {
 		return accounts.Account{}, false
@@ -59,7 +58,7 @@ func (r *AccountRef) storedClaudeCredential(ctx context.Context, account account
 	if !ok {
 		return accounts.Account{}, false
 	}
-	credential, err := r.claudeStore.ProfileCredential(ctx, profile)
+	credential, err := r.claudeStore.ProfileCredential(ctx, profile, account.CredentialVersion)
 	if err != nil || credential == nil || credential.AccessToken == "" {
 		return accounts.Account{}, false
 	}
@@ -129,7 +128,7 @@ func (r *AccountRef) renew(ctx context.Context, account accounts.Account) (accou
 			// refusal (invalid_grant, refresh_token_reused) speaks for the
 			// presented grant; a failure after the exchange (the persist)
 			// may come with the rotated credential, which is alive.
-			if irreparableClaudeRefreshFailure(err) && presented != nil && presented.AccessToken != "" {
+			if agentclaude.RefreshTokenRefused(err) && presented != nil && presented.AccessToken != "" {
 				read := account
 				read.Token = presented.AccessToken
 				read.CredentialVersion = accountpkg.OAuthCredentialVersion(presented.AccessToken, presented.RefreshToken)

@@ -31,7 +31,7 @@ func TestRemoveProfileIfCredentialRemovesOnlyTheCredentialItWasShown(t *testing.
 	rotated := uploaded
 	rotated.AccessToken = "rotated-access"
 	rotated.RefreshToken = "rotated-refresh"
-	if err := store.WriteCredential(context.Background(), configDir, rotated); err != nil {
+	if err := writeLoginFile(configDir, &rotated); err != nil {
 		t.Fatal(err)
 	}
 	removed, err := store.RemoveProfileIfCredentialContext(context.Background(), name, uploaded)

@@ -66,7 +66,7 @@ func TestRefreshCredentialExchangeOutlivesCallerCancellation(t *testing.T) {
 func TestRefreshKeepsRotatedPairAcrossMetadataOnlyRewrite(t *testing.T) {
 	store, profile, configDir := dueProfile(t)
 	endpoint := &countingEndpoint{during: func() {
-		if err := store.WriteCredential(context.Background(), configDir, CredentialInfo{
+		if err := writeLoginFile(configDir, &CredentialInfo{
 			AccessToken: "old-access", RefreshToken: "old-refresh", ExpiresAt: time.Now().Add(30 * time.Second).UnixMilli(),
 			SubscriptionType: "max", RateLimitTier: "default_claude_max_20x", Scopes: []string{"user:inference", "user:profile"},
 		}); err != nil {

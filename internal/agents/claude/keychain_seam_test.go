@@ -250,38 +250,6 @@ func TestCleanupInstanceDeletesKeychainCredentialAliases(t *testing.T) {
 	}
 }
 
-// Without a .credentials.json the write lands in the keychain, and the stored
-// payload must be the compact single-printable-line form — the indented form
-// is what `security` hex-mangles on the next read (the third brick).
-func TestWriteCredentialStoresCompactKeychainPayload(t *testing.T) {
-	kc := newFakeKeychain()
-	swapKeychain(t, kc)
-	store := Store{Dir: t.TempDir()}
-	instancePath := filepath.Join(store.Dir, "claude", "work")
-	want := CredentialInfo{AccessToken: "keychain-access", RefreshToken: "keychain-refresh"}
-	if err := store.WriteCredential(t.Context(), instancePath, want); err != nil {
-		t.Fatal(err)
-	}
-	account := currentUsername(t)
-	// The lookup key is computed independently of the production naming
-	// helpers, so this doubles as the proof that the store's keychain write
-	// addresses the exact item Claude Code shares.
-	payload, ok := kc.items[keychainItemKey{wantKeychainService(instancePath), account}]
-	if !ok {
-		t.Fatalf("keychain write missing; wrote %v", kc.writes)
-	}
-	if bytes.ContainsRune(payload, '\n') || !securityPrintsVerbatim(payload) {
-		t.Fatalf("keychain payload is not one printable line: %q", payload)
-	}
-	credential, err := store.ReadCredential(t.Context(), instancePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if credential == nil || !credential.Equal(want) {
-		t.Fatalf("keychain credential did not round-trip: %+v", credential)
-	}
-}
-
 // slowRefreshTransport serves the OAuth token endpoint with a deliberate delay
 // and counts refresh POSTs, so a test can prove how many network refreshes a
 // set of concurrent callers actually performed.
@@ -313,7 +281,7 @@ func (s *slowRefreshTransport) RoundTrip(req *http.Request) (*http.Response, err
 // re-auth (which Claude Code writes to the keychain) for a year -- the
 // ten-alpha failure again, stretched. Across kinds the refreshable credential
 // wins; within a kind the later expiry still does.
-func TestReadCredentialComparesExpiryOnlyWithinACredentialKind(t *testing.T) {
+func TestTheFresherOfFileAndItemWinsWithinACredentialKind(t *testing.T) {
 	u, err := user.Current()
 	if err != nil {
 		t.Skip("no current user")
@@ -337,18 +305,18 @@ func TestReadCredentialComparesExpiryOnlyWithinACredentialKind(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, ".credentials.json"), body, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		compact, err := compactCredentialPayload(keychain)
+		compact, err := credentialPayload(keychain)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if err := kc.write(context.Background(), wantKeychainService(dir), u.Username, compact); err != nil {
 			t.Fatal(err)
 		}
-		got, err := Store{Dir: dir}.readCredential(context.Background(), dir)
+		taken, err := Store{Dir: dir}.takeLogin(context.Background(), "work", dir)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return got
+		return taken.login
 	}
 
 	if got := read(t, oauth("stale-file", now.Add(-time.Hour)), oauth("fresh-keychain", now.Add(time.Hour))); got == nil || got.AccessToken != "fresh-keychain" {
@@ -374,7 +342,7 @@ func TestReadCredentialComparesExpiryOnlyWithinACredentialKind(t *testing.T) {
 // ImportProfileCredential writes the file and must clear the keychain item
 // under every spelling of the instance path. When ~/.codex-accounts is a
 // symlink to the canonical store, the profile launches under the legacy
-// spelling, so that is the keychain item readCredential consults; leaving it
+// spelling, so that is the keychain item the store consults; leaving it
 // behind let a stale-but-later-expiring login shadow the credential just
 // imported.
 func TestImportClearsTheKeychainItemUnderAnAliasedLegacySpelling(t *testing.T) {
@@ -397,7 +365,7 @@ func TestImportClearsTheKeychainItemUnderAnAliasedLegacySpelling(t *testing.T) {
 	if !strings.Contains(configDir, ".codex-accounts") {
 		t.Fatalf("fixture: profile launches under %s, want the legacy spelling", configDir)
 	}
-	stale, err := compactCredentialPayload(CredentialInfo{
+	stale, err := credentialPayload(CredentialInfo{
 		AccessToken: "stale", RefreshToken: "stale-r", ExpiresAt: time.Now().Add(24 * time.Hour).UnixMilli(),
 	})
 	if err != nil {

@@ -126,25 +126,6 @@ func TestImportProfileCredentialSerializesRegistryAcrossProcesses(t *testing.T) 
 	}
 }
 
-// A sign-in while a renewal is in flight wins, and does not wait for it.
-func TestRefreshCredentialDoesNotOverwriteANewerSignIn(t *testing.T) {
-	store, profile, configDir := dueProfile(t)
-	endpoint := &countingEndpoint{during: func() {
-		if err := store.ImportProfileCredential(profile.Name, CredentialInfo{
-			AccessToken: "signed-in-access", RefreshToken: "signed-in-refresh", ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
-		}); err != nil {
-			t.Error(err)
-		}
-	}}
-	if _, _, err := store.RefreshCredentialIfExpired(context.Background(), endpoint.client(), profile); err != nil {
-		t.Fatal(err)
-	}
-	stored, err := store.ReadCredential(context.Background(), configDir)
-	if err != nil || stored == nil || stored.AccessToken != "signed-in-access" || stored.RefreshToken != "signed-in-refresh" {
-		t.Fatalf("the store holds %+v (%v), want the new sign-in", stored, err)
-	}
-}
-
 func TestImportProfileCredentialUsesPreferredRealLegacyPath(t *testing.T) {
 	home := t.TempDir()
 	store := Store{Dir: filepath.Join(home, ".subrouter", "codex")}

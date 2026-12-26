@@ -436,18 +436,15 @@ func TestClaudeMidMutationFailureDropsStaleLiveRoute(t *testing.T) {
 	ref.claudeStore = claudeStore
 	ref.usageStatusAt = time.Now()
 
-	// After validation/capacity and generation publication, give the profile a
-	// directory under the old root too, which the import then writes to, and in
-	// the other one a credential it cannot clear. So it fails after its
-	// credential-file write but before registry publication.
+	// After validation/capacity and generation publication, put something in the
+	// way of the registry's copy. So the import fails after its credential-file
+	// write but before registry publication.
 	ref.publishGenerationForTest = func(storeDir string) error {
 		if err := advanceAccountDiskGeneration(storeDir); err != nil {
 			return err
 		}
-		instance := claudeStore.InstancePath("work")
-		credential := filepath.Join(instance, ".credentials.json")
-		return errors.Join(os.Remove(credential), os.MkdirAll(filepath.Join(credential, "in the way"), 0o700),
-			os.MkdirAll(filepath.Join(root, ".codex-accounts", "claude", filepath.Base(instance)), 0o700))
+		last := claudeStore.ProfilesPath() + ".last"
+		return errors.Join(os.Remove(last), os.MkdirAll(filepath.Join(last, "in the way"), 0o700))
 	}
 	after := agentclaude.CredentialInfo{AccessToken: "after-access", RefreshToken: "after-refresh"}
 	server := Server{AccountRef: ref}

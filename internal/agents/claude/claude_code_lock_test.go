@@ -315,12 +315,12 @@ func TestNoRefreshIsPostedWithoutClaudeCodesLock(t *testing.T) {
 	store, profile, configDir := dueProfile(t)
 	main, _ := claudeCodeLockPathsAsClaudeCodeNamesThem(t, configDir)
 	endpoint := &countingEndpoint{}
-	_, _, _, err := store.RefreshCredentialDetailsIfExpiredBeforeRefresh(context.Background(), endpoint.client(), profile, func() error {
-		if err := os.Remove(main); err != nil {
-			return err
+	swapKeychain(t, &takeoverKeychain{newFakeKeychain(), func() {
+		if err := errors.Join(os.Remove(main), os.Mkdir(main, 0o755)); err != nil {
+			t.Error(err)
 		}
-		return os.Mkdir(main, 0o755)
-	})
+	}})
+	_, _, err := store.RefreshCredentialIfExpired(context.Background(), endpoint.client(), profile)
 	if !errors.Is(err, ErrCredentialUnchecked) {
 		t.Fatalf("refresh after its lock was taken over: %v, want ErrCredentialUnchecked", err)
 	}
@@ -330,6 +330,18 @@ func TestNoRefreshIsPostedWithoutClaudeCodesLock(t *testing.T) {
 	if !strings.Contains(readLogin(t, configDir), "old-refresh") {
 		t.Fatal("the login changed")
 	}
+}
+
+// takeoverKeychain has Claude Code take its lock over while the store waits for
+// the Keychain, which is between the lock and the post.
+type takeoverKeychain struct {
+	*fakeKeychain
+	takeover func()
+}
+
+func (k *takeoverKeychain) read(ctx context.Context, service, account string) ([]byte, bool, error) {
+	k.takeover()
+	return k.fakeKeychain.read(ctx, service, account)
 }
 
 // An operator's forced refresh that waited for Claude Code adopts the login

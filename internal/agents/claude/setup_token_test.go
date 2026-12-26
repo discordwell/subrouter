@@ -98,7 +98,7 @@ func TestRefreshPathsKeepSetupTokenUsableUntilExpiry(t *testing.T) {
 		}
 		if !live {
 			ended := SetupTokenCredential(testSetupToken, time.Now().AddDate(-1, 0, -2))
-			if err := store.WriteCredential(context.Background(), store.ClaudeConfigDir("work"), ended); err != nil {
+			if err := writeLoginFile(store.ClaudeConfigDir("work"), &ended); err != nil {
 				t.Fatal(err)
 			}
 		}

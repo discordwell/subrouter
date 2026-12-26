@@ -20,14 +20,14 @@ func TestARenewalIsKeptWhenTheProfileListIsTornUnderIt(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if _, _, err := store.RefreshCredentialIfExpired(context.Background(), (&tokenEndpoint{}).client(tear), profile); err != nil {
+	if _, _, err := store.RefreshCredentialIfExpired(context.Background(), (&countingEndpoint{during: tear}).client(), profile); err != nil {
 		t.Errorf("the renewal failed: %v", err)
 	}
 	if err := os.WriteFile(store.ProfilesPath(), list, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	credential, err := store.ReadCredential(context.Background(), store.ClaudeConfigDir(profile.Name))
-	if err != nil || credential == nil || credential.RefreshToken != "minted-refresh-1" {
+	if err != nil || credential == nil || credential.RefreshToken != "subrouter-refresh" {
 		t.Fatalf("the profile holds %+v (%v), and the provider has spent that one", credential, err)
 	}
 }

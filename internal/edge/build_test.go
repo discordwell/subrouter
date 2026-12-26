@@ -598,9 +598,6 @@ func main() {
 	item := filepath.Join(dir, fmt.Sprintf("%x", sha256.Sum256([]byte(flags["-s"]+"\x00"+flags["-a"]))))
 	secret, err := os.ReadFile(item)
 	switch {
-	case os.Args[1] == "add-generic-password":
-		os.MkdirAll(dir, 0o700)
-		err = os.WriteFile(item, []byte(flags["-w"]), 0o600)
 	case err != nil:
 		fmt.Fprintln(os.Stderr, "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.")
 		os.Exit(44)

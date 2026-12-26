@@ -63,6 +63,11 @@ func (k *cutKeychain) failEveryRead() {
 	k.mu.Unlock()
 }
 
+// itemWriter is a fake that Claude Code can put an item into.
+type itemWriter interface {
+	write(ctx context.Context, service, account string, payload []byte) error
+}
+
 func credentialJSON(t *testing.T, access, refresh string, expiresAt time.Time) []byte {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"claudeAiOauth": map[string]any{
@@ -95,7 +100,6 @@ func keychainOnlyProfile(t *testing.T, kc keychain, name string, credential []by
 	t.Helper()
 	noSecurityOnPath(t)
 	freshCredentialSilence(t)
-	freshKeychainAnswers(t)
 	store := Store{Dir: filepath.Join(t.TempDir(), ".subrouter", "codex")}
 	if _, err := store.CreateProfile(name); err != nil {
 		t.Fatal(err)
@@ -105,7 +109,7 @@ func keychainOnlyProfile(t *testing.T, kc keychain, name string, credential []by
 		t.Fatalf("profile %q not registered", name)
 	}
 	if credential != nil {
-		if err := kc.write(context.Background(), wantKeychainService(store.ClaudeConfigDir(profile.Name)), currentUsername(t), credential); err != nil {
+		if err := kc.(itemWriter).write(context.Background(), wantKeychainService(store.ClaudeConfigDir(profile.Name)), currentUsername(t), credential); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -327,7 +331,7 @@ func TestACredentialsFileThatWillNotReadIsUncheckedNotAbsent(t *testing.T) {
 			store, profile := keychainOnlyProfile(t, kc, "work", nil)
 			configDir := store.ClaudeConfigDir(profile.Name)
 			if withStaleKeychain {
-				if err := kc.write(context.Background(), wantKeychainService(configDir), currentUsername(t),
+				if err := kc.(itemWriter).write(context.Background(), wantKeychainService(configDir), currentUsername(t),
 					credentialJSON(t, "keychain-access", "keychain-refresh", time.Now().Add(time.Hour))); err != nil {
 					t.Fatal(err)
 				}
@@ -356,7 +360,7 @@ func TestRefreshPersistsTheRotatedCredentialWhenTheReReadIsUnchecked(t *testing.
 	swapKeychain(t, kc)
 	store, profile := keychainOnlyProfile(t, kc, "work",
 		credentialJSON(t, "expired-access", "about-to-be-spent", time.Now().Add(-time.Hour)))
-	service := wantKeychainService(store.ClaudeConfigDir(profile.Name))
+	path := loginPath(store.ClaudeConfigDir(profile.Name))
 
 	// The provider rotates, and from then on the keychain stops answering.
 	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -372,9 +376,8 @@ func TestRefreshPersistsTheRotatedCredentialWhenTheReReadIsUnchecked(t *testing.
 	if !didRefresh || account.Token != "minted-access" {
 		t.Fatalf("account token %q didRefresh %v, want the minted credential", account.Token, didRefresh)
 	}
-	stored, ok := kc.items[keychainItemKey{service, currentUsername(t)}]
-	if !ok || !strings.Contains(string(stored), "minted-refresh") {
-		t.Fatalf("keychain holds %q, want the rotated refresh token persisted", stored)
+	if stored, err := os.ReadFile(path); err != nil || !strings.Contains(string(stored), "minted-refresh") {
+		t.Fatalf("the file holds %q (%v), want the rotated refresh token persisted", stored, err)
 	}
 }
 

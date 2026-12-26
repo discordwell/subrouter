@@ -518,14 +518,7 @@ func TestGenericRemoveStillRemovesKimiAPIKeyAccounts(t *testing.T) {
 
 func seedClaudeStatusCredential(t *testing.T, store agentclaude.Store, name string, credential agentclaude.CredentialInfo) agentclaude.Profile {
 	t.Helper()
-	if _, err := store.CreateProfile(name); err != nil {
-		t.Fatal(err)
-	}
-	configDir := store.ClaudeConfigDir(name)
-	if err := os.WriteFile(filepath.Join(configDir, ".credentials.json"), []byte("{}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.WriteCredential(t.Context(), configDir, credential); err != nil {
+	if err := store.ImportProfileCredential(name, credential); err != nil {
 		t.Fatal(err)
 	}
 	profile, ok := store.FindProfile(name)

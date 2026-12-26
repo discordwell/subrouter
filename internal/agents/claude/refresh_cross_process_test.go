@@ -145,11 +145,7 @@ func TestTwoProcessesRefreshingOneProfileSendOneTokenExchange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.WriteCredential(t.Context(), instancePath, CredentialInfo{
-		AccessToken:  "access-0",
-		RefreshToken: "refresh-0",
-		ExpiresAt:    time.Now().Add(-time.Hour).UnixMilli(),
-	}); err != nil {
+	if err := vault.write(t.Context(), wantKeychainService(instancePath), currentUsername(t), credentialJSON(t, "access-0", "refresh-0", time.Now().Add(-time.Hour))); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(instancePath, ".credentials.json")); !errors.Is(err, os.ErrNotExist) {

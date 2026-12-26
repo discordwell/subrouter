@@ -9,6 +9,7 @@ import (
 
 	accountpkg "github.com/discordwell/subrouter/account"
 	"github.com/discordwell/subrouter/internal/accounts"
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 )
 
 func TestIrreparableClaudeRefreshFailureClassification(t *testing.T) {
@@ -23,12 +24,12 @@ func TestIrreparableClaudeRefreshFailureClassification(t *testing.T) {
 		{"unauthorized", false},
 		{"unreadable credential", false},
 	} {
-		got := irreparableClaudeRefreshFailure(errors.New(tc.errorText))
+		got := agentclaude.RefreshTokenRefused(errors.New(tc.errorText))
 		if got != tc.want {
-			t.Errorf("irreparableClaudeRefreshFailure(%q) = %t, want %t", tc.errorText, got, tc.want)
+			t.Errorf("RefreshTokenRefused(%q) = %t, want %t", tc.errorText, got, tc.want)
 		}
 	}
-	if irreparableClaudeRefreshFailure(nil) {
+	if agentclaude.RefreshTokenRefused(nil) {
 		t.Fatal("nil must not mean an irreparable refresh failure")
 	}
 }

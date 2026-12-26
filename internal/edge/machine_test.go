@@ -76,6 +76,7 @@ type Machine struct {
 	gone         time.Time         // its part in a story was over
 	keychain     map[string]string // macOS: service and account -> secret
 	busyKeychain time.Duration     // how long it takes to answer
+	locked       bool              // it answers with an error
 	release      int               // which version of the program: 0 for the newest, 1 and 2 for those of EDGE_OLD=<commit>,<commit>
 	since        time.Time         // its program's last start, which knows nothing of what was silent before
 	forgot       time.Time         // what it had written down of its accounts was lost then
@@ -302,7 +303,7 @@ func must1[T any](v T, err error) T {
 	return v
 }
 
-// security is the three commands of macOS's own tool that the program runs.
+// security is the three commands of macOS's own tool that the program runs: a build from before 2026-12-26 writes items too.
 func (m *Machine) security(c *exec.Cmd) (int, error) {
 	flags := map[string]string{}
 	for i := 2; i+1 < len(c.Args); i++ {
@@ -312,6 +313,9 @@ func (m *Machine) security(c *exec.Cmd) (int, error) {
 	}
 	if m.busyKeychain > 0 {
 		time.Sleep(m.busyKeychain)
+	}
+	if m.locked {
+		return 36, nil
 	}
 	item := flags["-s"]
 	m.lab.mu.Lock()

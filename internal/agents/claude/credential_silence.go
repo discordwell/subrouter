@@ -165,10 +165,10 @@ var credentialSilence = struct {
 //     one starts the streak over: the silence must be sustained, not two
 //     failures far apart with nothing but cuts, or nothing, in between.
 //
-// It is applied in ReadCredential, which every listing, status row and
-// refresh reads through. The re-read in writeRefreshedCredentialIfUnchanged
-// stays outside it: that read follows an exchange the provider has already
-// rotated, and it must persist the rotation whatever the store says.
+// It is applied in ReadCredential, which every listing, status row and turn
+// reads through, and where a renewal takes the login (holdLogin, takeLogin). A
+// login in the file that is due, or that the provider refused while the
+// Keychain was silent, is no answer yet (readLogin).
 func observeCredentialRead(instancePath string, err error) error {
 	key := filepath.Clean(instancePath)
 	if !errors.Is(err, ErrCredentialUnchecked) {

@@ -646,7 +646,10 @@ because a setup token cannot renew itself. `sr claude login` (or `sr add claude
 --oauth`) is the earlier flow: Claude Code's browser OAuth writes a refreshable
 credential and the profile name defaults to the account email. Profiles created
 that way keep refreshing exactly as before; the two kinds coexist in one store
-and one server pool.
+and one server pool. Each login is one private file,
+`~/.subrouter/codex/claude/<folder>/.credentials.json`, which only your user can
+read and a backup copies. That holds on a Mac too, where Claude Code would keep
+it in the Keychain: a turn does not wait for the Keychain.
 
 In this fork a refresh-token profile is never left in two places (every refresh
 rotates the token, and the second holder dies): `sr claude login`/`addr` never
