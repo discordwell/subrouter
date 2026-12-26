@@ -384,8 +384,8 @@ func TestRemotePoolBreakerCountsOneFailurePerBlip(t *testing.T) {
 		t.Fatal("a stale failure reopened the breaker")
 	}
 	afterCooldown := secondAt.Add(remotePoolCooldown + time.Second)
-	if opened := breaker.failure(afterCooldown, afterCooldown); opened {
-		t.Fatal("a stale failure counted toward the next opening")
+	if opened := breaker.failure(afterCooldown, afterCooldown); !opened {
+		t.Fatal("after the cooldown one failure must be enough")
 	}
 
 	// A success resets the count but not the blip's time: a request that was
