@@ -155,51 +155,6 @@ func TestUsageLimitRetryTransportClaudeFailsOverOn429(t *testing.T) {
 	}
 }
 
-// PATCHES §34: the Claude store serves a keychain answer up to a minute old.
-// A credential the provider refuses is forgotten there at the mark, so the
-// account's next refresh reads the store -- where a rotation another process
-// made shows up and replaces the refused generation -- instead of being
-// handed the refused token until the answer ages out.
-func TestAClaude401ForgetsTheStoresKeychainAnswer(t *testing.T) {
-	server, _ := claudeFailoverServer(t)
-	server.AccountRef = &AccountRef{accounts: []accounts.Account{
-		{ID: "cooked@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-cooked", Source: "/instances/cooked"},
-		{ID: "fresh@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-fresh", Source: "/instances/fresh"},
-	}}
-	var forgotten []string
-	previous := forgetClaudeKeychainAnswer
-	forgetClaudeKeychainAnswer = func(instancePath string) { forgotten = append(forgotten, instancePath) }
-	t.Cleanup(func() { forgetClaudeKeychainAnswer = previous })
-	stub := &stubRoundTripper{responses: func(req *http.Request) *http.Response {
-		if strings.Contains(req.Header.Get("Authorization"), "tok-cooked") {
-			return &http.Response{
-				StatusCode: http.StatusUnauthorized,
-				Body:       io.NopCloser(strings.NewReader(`{"type":"error","error":{"type":"authentication_error","message":"Invalid authentication credentials"}}`)),
-				Header:     http.Header{},
-			}
-		}
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"msg_1"}`)), Header: http.Header{}}
-	}}
-	transport := usageLimitRetryTransport{
-		base: stub, server: &server, provider: accounts.ProviderClaude, agent: "claude", session: "session-1",
-		account: "cooked@example.com", method: http.MethodPost, path: "/v1/messages", maxAttempts: 3,
-	}
-	req, err := http.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages", bytes.NewReader([]byte(`{"model":"claude-opus-4-8"}`)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Authorization", "Bearer tok-cooked")
-	response, err := transport.RoundTrip(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = io.Copy(io.Discard, response.Body)
-	response.Body.Close()
-	if len(forgotten) != 1 || forgotten[0] != "/instances/cooked" {
-		t.Fatalf("keychain answers forgotten %q; want exactly the refused account's instance", forgotten)
-	}
-}
-
 func TestUsageLimitRetryTransportClaudeFailsOverOn401(t *testing.T) {
 	server, store := claudeFailoverServer(t)
 	if _, err := store.Put("claude", "session-1", "cooked@example.com", ""); err != nil {

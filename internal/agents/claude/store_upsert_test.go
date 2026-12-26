@@ -125,7 +125,7 @@ func TestUpsertCredentialProfileWaitsForCredentialWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	instancePath := filepath.Join(store.InstancesDir(), profile.Dir)
-	writerLock, err := fsutil.LockFile(context.Background(), profileCredentialLockPath(instancePath))
+	writerLock, err := fsutil.LockFile(context.Background(), profileRefreshLockPath(instancePath))
 	if err != nil {
 		t.Fatal(err)
 	}

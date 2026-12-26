@@ -46,7 +46,7 @@ func (r *AccountRef) persistedClaudeTerminalFailure(account accounts.Account) (e
 }
 
 func (r *AccountRef) persistClaudeTerminalFailure(account accounts.Account, err error) {
-	if err == nil || !irreparableClaudeRefreshFailure(err) {
+	if err == nil || !agentclaude.RefreshTokenRefused(err) {
 		return
 	}
 	path := r.claudeTerminalRefreshMarkerPath(account)

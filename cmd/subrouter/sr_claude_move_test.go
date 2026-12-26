@@ -424,7 +424,10 @@ func TestMoveTakesTheTransactionBeforeTheRefreshLock(t *testing.T) {
 			go func() {
 				defer close(statusDone)
 				_ = proxy.WithAccountDiskMutationPublication(context.Background(), accounts.DefaultCodexStore().StoreDir(), func(publish func() error) error {
-					_, _, _, err := store.RefreshCredentialDetailsIfExpiredBeforeRefresh(context.Background(), &http.Client{Transport: endpoint}, profile, publish)
+					if err := publish(); err != nil {
+						return err
+					}
+					_, _, err := store.RefreshCredentialIfExpired(context.Background(), &http.Client{Transport: endpoint}, profile)
 					return err
 				})
 			}()

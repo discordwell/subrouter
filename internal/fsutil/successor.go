@@ -46,7 +46,7 @@ func HoldSuccessor(path, follows string) (*Successor, error) {
 	}
 	if err != nil {
 		s.Release()
-		return nil, fmt.Errorf("%w: %w", ErrNoRoom, withoutPath(err))
+		return nil, fmt.Errorf("%w: %w", ErrNoRoom, WithoutPath(err))
 	}
 	return s, nil
 }
@@ -72,7 +72,7 @@ func (s *Successor) fill(how int, body []byte) error {
 func (s *Successor) Keep(body []byte) error {
 	spaces := bytes.Repeat([]byte(" "), max(0, s.room-len(body)))
 	if err := s.fill(0, append(bytes.Clone(body), spaces...)); err != nil {
-		return withoutPath(err)
+		return WithoutPath(err)
 	}
 	s.kept = true
 	_ = os.Truncate(s.held, int64(len(body)))
@@ -83,7 +83,7 @@ func (s *Successor) Keep(body []byte) error {
 // holder of the login's lock does it (FinishReplace).
 func (s *Successor) Place() error {
 	if err := os.Rename(s.held, s.path); err != nil {
-		return withoutPath(err)
+		return WithoutPath(err)
 	}
 	DropSuccessors(s.path)
 	return SyncDir(filepath.Dir(s.path))
@@ -140,7 +140,7 @@ func FinishReplace(path string, version func(body []byte) string) error {
 	}
 	if at != path {
 		if err := os.Rename(at, path); err != nil {
-			return withoutPath(err)
+			return WithoutPath(err)
 		}
 	}
 	DropSuccessors(path)
@@ -156,8 +156,8 @@ func DropSuccessors(path string) {
 	}
 }
 
-// withoutPath drops the path, which may hold digits that read as a status.
-func withoutPath(err error) error {
+// WithoutPath drops the path, which may hold digits that read as a status.
+func WithoutPath(err error) error {
 	var pathErr *os.PathError
 	if errors.As(err, &pathErr) {
 		return pathErr.Err

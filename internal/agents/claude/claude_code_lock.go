@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
 // Claude Code's own refresh lock, which subrouter takes before it rotates a
@@ -92,14 +94,14 @@ func lockClaudeCode(ctx context.Context, configDir string) (*claudeCodeLock, err
 	for {
 		main, busy, err := takeClaudeCodeLockDir(mainPath, claudeCodeLockStale)
 		if err != nil {
-			return nil, credentialUnchecked(fmt.Errorf("take Claude Code's refresh lock: %w", withoutPath(err)))
+			return nil, credentialUnchecked(fmt.Errorf("take Claude Code's refresh lock: %w", fsutil.WithoutPath(err)))
 		}
 		if !busy {
 			legacy, legacyBusy, legacyErr := takeClaudeCodeLockDir(legacyPath, claudeCodeLockStale)
 			switch {
 			case legacyErr != nil:
 				slog.Debug("Claude Code's legacy refresh lock could not be made; going on without it, as Claude Code does",
-					"config_dir", filepath.Clean(configDir), "error", withoutPath(legacyErr))
+					"config_dir", filepath.Clean(configDir), "error", fsutil.WithoutPath(legacyErr))
 				return holdClaudeCodeLock(main), nil
 			case !legacyBusy:
 				return holdClaudeCodeLock(main, legacy), nil
@@ -178,10 +180,10 @@ const (
 // one read and one write. A var so a test can shorten it.
 var claudeCodeStoreLockWait = 5 * time.Second
 
-// lockClaudeCodeStore takes Claude Code's store lock on configDir for the
-// re-read and write of a rotation. The rotation is made by then and its only
-// copy is in hand, so a lock not taken is no reason to drop it: nil, logged,
-// and the write goes ahead without it.
+// lockClaudeCodeStore takes Claude Code's store lock on configDir for a look
+// at the file and the item together and for a write. A holder that does not let
+// go ends neither a turn nor a login whose only copy is in hand: nil, logged,
+// and the caller goes on without it.
 func lockClaudeCodeStore(ctx context.Context, configDir string) *claudeCodeLock {
 	path := filepath.Join(configDir, claudeCodeStoreLockName)
 	deadline := time.Now().Add(claudeCodeStoreLockWait)
@@ -203,7 +205,7 @@ func lockClaudeCodeStore(ctx context.Context, configDir string) *claudeCodeLock 
 		if err == nil {
 			err = fmt.Errorf("held for all of %s", claudeCodeStoreLockWait)
 		}
-		slog.Warn("Claude Code's store lock not taken; writing the rotation without it",
+		slog.Warn("Claude Code's store lock not taken; going on without it",
 			"config_dir", filepath.Clean(configDir), "error", err)
 		return nil
 	}
@@ -237,7 +239,7 @@ func (l *claudeCodeLock) touch(now time.Time) {
 			continue
 		}
 		if err := os.Chtimes(dir.path, now, now); err != nil {
-			slog.Warn("Claude Code's lock could not be touched", "lock", dir.path, "error", withoutPath(err))
+			slog.Warn("Claude Code's lock could not be touched", "lock", dir.path, "error", fsutil.WithoutPath(err))
 			continue
 		}
 		if info, err := os.Stat(dir.path); err == nil {
@@ -290,6 +292,6 @@ func (d *claudeCodeLockDir) ours() bool {
 
 func (d *claudeCodeLockDir) remove() {
 	if err := os.Remove(d.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		slog.Warn("Claude Code's lock could not be removed; it goes stale", "lock", d.path, "error", withoutPath(err))
+		slog.Warn("Claude Code's lock could not be removed; it goes stale", "lock", d.path, "error", fsutil.WithoutPath(err))
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -38,7 +39,7 @@ func (m *Machine) profile(account string) string {
 }
 
 // claudeCodeRenews has Claude Code renew a login that it shares with this machine's daemon: it takes its own locks, as
-// claude_code_lock.go describes them, asks the provider, writes the file, and lets go.
+// claude_code_lock.go describes them, asks the provider, stores the new login, and lets go.
 func (m *Machine) claudeCodeRenews(a *Account, takes time.Duration) (done chan bool) {
 	dir := m.profile(a.Name)
 	locks := []string{filepath.Join(dir, ".oauth_refresh.lock"), dir + ".lock"}
@@ -55,14 +56,28 @@ func (m *Machine) claudeCodeRenews(a *Account, takes time.Duration) (done chan b
 			a.issue(time.Now())
 			m.lab.tape.line("  provider renews %s for Claude Code", a.Name)
 		}
+		m.claudeCodeStores(a, dir)
 		m.lab.mu.Unlock()
-		m.write(a, "max")
 		for _, l := range locks {
 			must(os.RemoveAll(l))
 		}
 		close(done)
 	})
 	return done
+}
+
+// claudeCodeStores is what Claude Code 2.1.357 was seen to do with a login that it has renewed (2026-12-24). On a Mac it
+// goes into an item of the Keychain, and where there was none before, the file is deleted.
+func (m *Machine) claudeCodeStores(a *Account, dir string) {
+	file, item := filepath.Join(dir, ".credentials.json"), inItsKeychain(dir)
+	if runtime.GOOS != "darwin" {
+		must(os.WriteFile(file, a.file("max"), 0o600))
+		return
+	}
+	_, had := m.keychain[item]
+	if m.keychain[item] = string(a.file("max")); !had {
+		_ = os.Remove(file)
+	}
 }
 
 // file is the login as Claude Code writes it down.
@@ -344,7 +359,7 @@ func (m *Machine) claudeCodeWrites(a *Account, dir string, anew bool) {
 		a.issue(time.Now())
 	}
 	m.lab.tape.line("  Claude Code writes a login of %s, a new sign-in: %v", a.Name, anew)
-	_ = os.WriteFile(file, a.file("max"), 0o600)
+	m.claudeCodeStores(a, dir)
 }
 
 // survived holds a command to its promise: the newest login of the account serves on one machine at least. While somebody
@@ -1118,6 +1133,71 @@ var logins = []Scenario{
 		}
 		mac.busyKeychain = 0
 		c.turn()
+	}},
+	{"a-new-login-waits-for-a-slow-renewal", virtual, func(s *Stage) {
+		// A new login waits for whoever renews the old one, up to two minutes. The daemon that takes it had every turn of
+		// every account wait with it (found on 2026-12-25).
+		mac := s.lab.machine("mac")
+		mac.up()
+		harbor, meadow := liked("harbor"), disliked("meadow")
+		harbor.LoginFor = 65 * time.Minute
+		mac.hold(harbor, meadow)
+		c := mac.chat("s1", opus, "X-Subrouter-Account-ID", "meadow")
+		c.turn()
+		time.Sleep(65*time.Minute + time.Second)
+		s.mu.Lock()
+		s.slowRenewal = 60 * time.Second
+		s.mu.Unlock()
+		go mac.goesBy(harbor)
+		time.Sleep(time.Second)
+		s.set("harbor", func(a *Account) { a.signIn(time.Now()) })
+		s.say("somebody has signed in to harbor again, while its older login is being renewed")
+		taken := make(chan int)
+		go func() {
+			code, _ := mac.call("POST", "/_subrouter/account-import", harbor.imported())
+			taken <- code
+		}()
+		for range 3 {
+			time.Sleep(10 * time.Second)
+			began := time.Now()
+			c.turn()
+			s.say("within a second: %v", time.Since(began) < time.Second)
+		}
+		s.say("the daemon takes the new login: %d", <-taken)
+		s.mu.Lock()
+		s.slowRenewal = 0
+		s.mu.Unlock()
+		s.say("harbor goes by %s login", mac.goesBy(harbor))
+		time.Sleep(9 * time.Hour)
+		s.say("nine hours later harbor goes by %s login", mac.goesBy(harbor))
+	}},
+	{"claude-code-keeps-a-login-in-a-locked-keychain", onAMac, func(s *Stage) {
+		// Claude Code, running on a login of the pool, takes it into the Keychain, and later the Keychain is locked, as after
+		// a night: turns, renewals and a sign-in go on with the file (2026-12-24).
+		mac := s.lab.machine("mac")
+		mac.up()
+		a1 := liked("a1")
+		mac.hold(a1)
+		c := mac.chat("s1", opus)
+		c.turn()
+		<-mac.claudeCodeRenews(a1, 2*time.Second)
+		s.say("Claude Code has renewed the login, and %d items are in the Keychain", len(mac.keychain))
+		c.turn()
+		s.say("%d items are left after a turn", len(mac.keychain))
+		mac.locked = true
+		s.say("the Keychain is locked")
+		for range 2 {
+			c.turn()
+			time.Sleep(9 * time.Hour)
+		}
+		said, err := mac.tries("claude", "remove", "a1")
+		s.say("he removes a1: %s %v", said, err)
+		s.set("a1", func(a *Account) { a.Dead = true })
+		s.say("the login ends, and he runs %s", mac.runs("claude addr a1", true))
+		c.turn()
+		mac.locked = false
+		said, err = mac.tries("claude", "remove", "a1")
+		s.say("the Keychain is open, and he removes a1: %s %v", said, err)
 	}},
 	{"a-codex-token-ends-early", virtual, func(s *Stage) {
 		d := s.daemon("mac")

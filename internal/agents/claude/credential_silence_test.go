@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
@@ -497,48 +496,42 @@ func TestRefreshPersistsTheRotationWhenTheReReadIsRefused(t *testing.T) {
 	}
 }
 
-// A lock taken before a read is part of the read. A lock file that cannot be
-// opened (ENFILE, 2026-09-06 02:45) is no answer: it used to drop the account at
-// the reload, which moves every session on it. A lock the file system refuses is
-// a verdict, and a wait for one ends with its caller.
-func TestACredentialLockThatCannotBeTakenIsTheReadFailing(t *testing.T) {
+// A lock that cannot be taken is no answer about the login: it used to drop the
+// account at the reload, which moves every session on it (ENFILE, 2026-09-06
+// 02:45). A lock the file system refuses is a verdict, and a wait for one ends
+// with its caller. Reading a login takes none.
+func TestALockThatCannotBeTakenIsNoAnswer(t *testing.T) {
 	setup := func(t *testing.T) (Store, Profile, string) {
 		kc := newFakeKeychain()
 		swapKeychain(t, kc)
-		store, profile := keychainOnlyProfile(t, kc, "work", credentialJSON(t, "live-access", "live-refresh", time.Now().Add(time.Hour)))
-		return store, profile, store.ClaudeConfigDir(profile.Name)
+		store, profile := keychainOnlyProfile(t, kc, "work", credentialJSON(t, "due-access", "live-refresh", time.Now().Add(-time.Hour)))
+		return store, profile, profileRefreshLockPath(store.ClaudeConfigDir(profile.Name))
 	}
-	for _, lock := range []func(string) string{profileCredentialLockPath, profileRefreshLockPath} {
-		store, profile, configDir := setup(t)
-		credentialsFileThatDoesNotAnswer(t, lock(configDir))
-		if _, _, err := store.RefreshCredentialIfExpired(context.Background(), nil, profile); !errors.Is(err, ErrCredentialUnchecked) || errors.Is(err, ErrCredentialUnavailable) {
-			t.Errorf("%s does not answer: %v, want unchecked", filepath.Base(lock(configDir)), err)
-		}
-		listed, err := store.ListAccountsKeeping(context.Background(), func(id string) (accounts.Account, bool) {
-			return accounts.Account{ID: "work", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "live-access", Source: configDir}, id == "work"
-		})
-		if err != nil || len(listed) != 1 || listed[0].Token != "live-access" {
-			t.Errorf("%s does not answer at a reload: %+v (%v), want the account kept", filepath.Base(lock(configDir)), listed, err)
-		}
+	store, profile, lock := setup(t)
+	credentialsFileThatDoesNotAnswer(t, lock)
+	if _, _, err := store.RefreshCredentialIfExpired(context.Background(), nil, profile); !errors.Is(err, ErrCredentialUnchecked) || errors.Is(err, ErrCredentialUnavailable) {
+		t.Errorf("the lock does not answer: %v, want unchecked", err)
+	}
+	if listed, err := store.ListAccounts(context.Background()); err != nil || len(listed) != 1 {
+		t.Errorf("the lock does not answer at a reload: %+v (%v), want the account kept", listed, err)
 	}
 
-	store, _, configDir := setup(t)
-	held, err := fsutil.LockFile(context.Background(), profileCredentialLockPath(configDir))
+	store, profile, lock = setup(t)
+	held, err := fsutil.LockFile(context.Background(), lock)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if _, err := store.ReadCredential(ctx, configDir); !errors.Is(err, ErrCredentialUnchecked) || !errors.Is(err, context.DeadlineExceeded) {
+	if _, _, err := store.RefreshCredentialIfExpired(ctx, nil, profile); !errors.Is(err, ErrCredentialUnchecked) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("a wait cut by the caller: %v, want an unchecked cut", err)
 	}
 	held.Close()
 
-	path := profileCredentialLockPath(configDir)
-	if err := errors.Join(os.RemoveAll(path), os.MkdirAll(filepath.Join(path, "kept"), 0o700)); err != nil { // EISDIR
+	if err := errors.Join(os.RemoveAll(lock), os.MkdirAll(filepath.Join(lock, "kept"), 0o700)); err != nil { // EISDIR
 		t.Fatal(err)
 	}
-	if _, err := store.ReadCredential(context.Background(), configDir); !errors.Is(err, ErrCredentialUnavailable) || errors.Is(err, ErrCredentialUnchecked) {
+	if _, _, err := store.RefreshCredentialIfExpired(context.Background(), nil, profile); !errors.Is(err, ErrCredentialUnavailable) || errors.Is(err, ErrCredentialUnchecked) {
 		t.Errorf("a refused lock: %v, want the verdict", err)
 	}
 }

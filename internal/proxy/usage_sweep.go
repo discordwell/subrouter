@@ -773,10 +773,7 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 			PlanType: "unknown",
 		}
 		credential := accounts.Account{ID: profile.Name, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}
-		// Serial, and the sweep's budget is already running: a keychain answer
-		// moments old is used as the refresh below would use it, with no lock
-		// and no `security` (PATCHES §34).
-		if current, err := r.claudeStore.ProfileCredential(ctx, profile); err == nil && current != nil {
+		if current, err := r.claudeStore.ProfileCredential(ctx, profile, ""); err == nil && current != nil {
 			credential.Token = current.AccessToken
 			credential.CredentialVersion = accountpkg.OAuthCredentialVersion(
 				current.AccessToken, current.RefreshToken,

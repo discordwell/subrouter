@@ -98,7 +98,7 @@ func (r *AccountRef) unloadedClaudeLogins() (out []refusedLogin) {
 	ctx, cancel := context.WithTimeout(context.Background(), claudeRefusalStoreRead)
 	defer cancel()
 	for _, profile := range r.claudeStore.ListProfiles() {
-		if _, err := r.claudeStore.ProfileCredential(ctx, profile); err != nil && profile.MovingTo == "" {
+		if _, err := r.claudeStore.ProfileCredential(ctx, profile, ""); err != nil && profile.MovingTo == "" {
 			out = append(out, refusedLogin{accountID: profile.Name, cause: err})
 		}
 	}

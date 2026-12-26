@@ -42,13 +42,13 @@ Held by `a-turn-arrives-long-after-it-was-sent`, `a-box-is-updated-while-it-thin
 
 A refresh token is presented once, by one machine, by Subrouter or by Claude Code but not both, and its successor is kept whoever leaves.
 
-Held by `a-login-is-renewed-once`, `a-login-is-kept-though-its-asker-left`, `a-renewal-that-takes-forty-seconds`, `claude-code-renews-first`, `an-account-on-hold`, `a-codex-token-ends-early` and the worlds `logins`, where each login runs out within the hour.
+Held by `a-login-is-renewed-once`, `a-login-is-kept-though-its-asker-left`, `a-renewal-that-takes-forty-seconds`, `claude-code-renews-first`, `claude-code-keeps-a-login-in-a-locked-keychain`, `an-account-on-hold`, `a-codex-token-ends-early` and the worlds `logins`, where each login runs out within the hour.
 
 ### Login survives commands
 
 A command that fails or is cut short never costs a login that worked.
 
-Held by `a-sign-in-for-a-box-is-cut-short`, which breaks the way to the box at each packet of a sign-in in turn, by `tailscale-fails-in-a-sign-in`, by `a-move-meets-a-better-login`, `a-command-for-a-box-that-cannot-be-found`, `he-types-a-part-of-a-name` and `an-old-name-goes-to-a-new-account`, and by the worlds `sign-ins`.
+Held by `a-sign-in-for-a-box-is-cut-short`, which breaks the way to the box at each packet of a sign-in in turn, by `tailscale-fails-in-a-sign-in`, by `a-move-meets-a-better-login`, `a-command-for-a-box-that-cannot-be-found`, `he-types-a-part-of-a-name` `an-old-name-goes-to-a-new-account` and `a-new-login-waits-for-a-slow-renewal`, and by the worlds `sign-ins`.
 
 ### Own login untouched
 

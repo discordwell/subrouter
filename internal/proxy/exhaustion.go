@@ -103,10 +103,6 @@ func claudeResponseCooksWeeklyWindow(header http.Header) bool {
 // successful usage refresh.
 const credentialExhaustionTTL = time.Hour
 
-// forgetClaudeKeychainAnswer is agentclaude.ForgetKeychainAnswer, a var so a
-// test can see it called.
-var forgetClaudeKeychainAnswer = agentclaude.ForgetKeychainAnswer
-
 func (s Server) markAccountExhaustedCredentialForAccount(account accounts.Account) {
 	s.markCredentialEnded(account, nil)
 }
@@ -127,13 +123,6 @@ func (s Server) markCredentialEnded(account accounts.Account, cause error) {
 	for _, candidate := range loaded {
 		if !sameCredentialProvider(candidate.Provider, account.Provider) || candidate.ID != account.ID {
 			continue
-		}
-		// A Claude credential the provider refused is never served again from
-		// the keychain answer the store remembers (PATCHES §34): the next
-		// refresh reads the store, where a rotation another process made
-		// shows up and replaces the refused credential's generation.
-		if candidate.Provider == accounts.ProviderClaude {
-			forgetClaudeKeychainAnswer(candidate.Source)
 		}
 		if candidate.CredentialIdentity() == account.CredentialIdentity() {
 			current, refused = true, candidate

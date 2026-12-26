@@ -46,3 +46,13 @@ func logEndedLogin(name string, credential *CredentialInfo, refusal error) {
 	slog.Warn("Claude login ended", "profile", name, "its_date", endsAt.UTC().Format(time.RFC3339),
 		"hours_before_its_date", int(time.Until(endsAt).Round(time.Hour).Hours()))
 }
+
+// RefreshTokenRefused reports the provider's own refusal of a refresh token:
+// it is spent or revoked, and waiting does not bring it back.
+func RefreshTokenRefused(err error) bool {
+	if err == nil {
+		return false
+	}
+	said := strings.ToLower(err.Error())
+	return strings.Contains(said, "invalid_grant") || strings.Contains(said, "refresh_token_reused")
+}

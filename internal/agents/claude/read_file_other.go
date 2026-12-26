@@ -2,9 +2,7 @@
 
 package claude
 
-import (
-	"os"
-)
+import "os"
 
 func readFileForAtomicReplace(path string) ([]byte, error) {
 	return os.ReadFile(path)

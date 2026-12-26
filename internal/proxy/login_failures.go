@@ -26,18 +26,6 @@ type credFailure struct {
 	irreparable bool // provider rejected a single-use refresh grant; only re-login changes it
 }
 
-// A rejected single-use OAuth refresh grant cannot become usable merely by
-// waiting. Cache that verdict until the credential identity changes, while
-// keeping the existing TTL for other terminal errors.
-func irreparableClaudeRefreshFailure(err error) bool {
-	if err == nil {
-		return false
-	}
-	message := strings.ToLower(err.Error())
-	return strings.Contains(message, "invalid_grant") ||
-		strings.Contains(message, "refresh_token_reused")
-}
-
 const credFailureTTL = credentialExhaustionTTL
 
 func (r *AccountRef) terminalCredFailure(account accounts.Account) (error, bool) {
@@ -83,7 +71,7 @@ func (r *AccountRef) noteCredResult(account accounts.Account, err error) {
 	if isTerminalCredentialError(err) {
 		r.credFail[key] = credFailure{
 			err: err, at: now,
-			irreparable: account.Provider == accounts.ProviderClaude && irreparableClaudeRefreshFailure(err),
+			irreparable: account.Provider == accounts.ProviderClaude && agentclaude.RefreshTokenRefused(err),
 		}
 		if r.credFail[key].irreparable {
 			r.persistClaudeTerminalFailure(account, err)

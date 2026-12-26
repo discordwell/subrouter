@@ -220,7 +220,7 @@ Codex:
 Claude Code:
 
 - Read profile metadata from `~/.subrouter/codex/claude.json`.
-- Read per-profile credentials from `~/.subrouter/codex/claude/<profile>` or macOS Keychain using Claude Code's `Claude Code-credentials-<hash>` service naming.
+- Read each login from its one file, `~/.subrouter/codex/claude/<profile>/.credentials.json`. Claude Code on a Mac may move it into the Keychain item `Claude Code-credentials-<hash>`; the next turn moves it back, and Subrouter writes no item.
 - Profile switching, env output, run, remove, and login are native Go commands under `sr claude`. `sr add claude <name>` (and `sr claude login <name>`, which folds to it) stores the refreshable browser OAuth credential. Only an explicit `sr add claude <name> --setup-token` stores a one-year `claude setup-token` credential instead (access token, recorded expiry, `user:inference` scope, no refresh token). Every refresh path no-ops without a refresh token, so a setup token is used until its expiry and then fails closed with a terminal `no usable credential` error naming the re-add command.
 - `sr claude` launches pooled Claude Code through the local daemon, which
   takes each chat to the box that holds its account (`ops/PATCHES.md` §31). `sr claude proxy [claude args...]` is the

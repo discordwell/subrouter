@@ -2,7 +2,6 @@ package claude
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -95,7 +94,7 @@ type Store struct {
 	// stores leave it empty because they never launch Claude Code.
 	SharedStateDir string
 	// syncDirectoryForTest injects registry directory-sync failures. Production
-	// stores leave it nil.
+	// stores leave it nil (fsutil.SyncDir).
 	syncDirectoryForTest func(string) error
 }
 
@@ -170,7 +169,7 @@ func (s Store) MarkProfileSupersedes(name string, servers ...string) error {
 // updateProfile writes the registry when change reports that it changed the
 // profile.
 func (s Store) updateProfile(operation, name string, change func(*Profile) bool) error {
-	lock, err := fsutil.LockFile(context.Background(), s.ProfilesPath()+".lock")
+	lock, err := s.lockList(context.Background())
 	if err != nil {
 		return err
 	}
@@ -564,14 +563,9 @@ func (s Store) ClaudeConfigDir(name string) string {
 }
 
 // claudeInstancePath is ClaudeConfigDir's path without preparing the shared
-// history, and so without its locks. prepareSharedState takes the one
-// shared-state migration lock every profile shares and then, holding it, the
-// profile's credential lock, both with no deadline; with the daemon's
-// SharedStateDir set, every ClaudeConfigDir queued behind whichever profile's
-// `security` read held its credential lock -- the whole pool behind one slow
-// keychain read, whatever budget the caller had. The credential paths that run
-// on every turn and sweep (refreshProfileCredential, keychainAnswerReuse) need
-// only the path; launches and reloads still prepare the history.
+// history, which takes a lock that every profile shares and has no deadline.
+// Turns and sweeps need only the path; launches and reloads prepare the
+// history.
 func (s Store) claudeInstancePath(name string) string {
 	return s.PreferredInstancePath(s.InstancePath(name))
 }
@@ -619,42 +613,6 @@ func profileInstancePathKey(path string) string {
 		return filepath.Join(resolvedParent, filepath.Base(path))
 	}
 	return path
-}
-
-func lockProfileCredentialPaths(
-	ctx context.Context,
-	paths []string,
-) (locks []*fsutil.Lock, err error) {
-	keyedPaths := make(map[string]string, len(paths))
-	for _, path := range paths {
-		key := profileInstancePathKey(path)
-		if _, exists := keyedPaths[key]; !exists {
-			keyedPaths[key] = path
-		}
-	}
-	keys := make([]string, 0, len(keyedPaths))
-	for key := range keyedPaths {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		path := keyedPaths[key]
-		lock, lockErr := fsutil.LockFile(ctx, profileCredentialLockPath(path))
-		if lockErr != nil {
-			_ = closeProfileCredentialLocks(locks)
-			return nil, lockErr
-		}
-		locks = append(locks, lock)
-	}
-	return locks, nil
-}
-
-func closeProfileCredentialLocks(locks []*fsutil.Lock) error {
-	var closeErr error
-	for index := len(locks) - 1; index >= 0; index-- {
-		closeErr = errors.Join(closeErr, locks[index].Close())
-	}
-	return closeErr
 }
 
 // instancePathSpellings are the places where a login's folder can be: the
@@ -819,7 +777,7 @@ func (s Store) ActiveProfile() string {
 }
 
 func (s Store) SetActiveProfile(name string) error {
-	lock, err := fsutil.LockFile(context.Background(), s.ProfilesPath()+".lock")
+	lock, err := s.lockList(context.Background())
 	if err != nil {
 		return err
 	}
@@ -842,7 +800,7 @@ func (s Store) CreateProfile(name string) (string, error) {
 	if err := ValidateProfileNameAllowEmail(name); err != nil {
 		return "", err
 	}
-	lock, err := fsutil.LockFile(context.Background(), s.ProfilesPath()+".lock")
+	lock, err := s.lockList(context.Background())
 	if err != nil {
 		return "", err
 	}
@@ -897,7 +855,7 @@ func (s Store) RegisterProfile(name, dir string) error {
 	if !safeProfileDir(dir) {
 		return errors.New("Claude profile directory is invalid")
 	}
-	lock, err := fsutil.LockFile(context.Background(), s.ProfilesPath()+".lock")
+	lock, err := s.lockList(context.Background())
 	if err != nil {
 		return err
 	}
@@ -929,112 +887,6 @@ func (s Store) RegisterProfile(name, dir string) error {
 	return reportCommittedProfileRegistryWrite("register profile", s.writeProfiles(data))
 }
 
-// ImportProfileCredential installs one server-owned OAuth credential without
-// copying a client-side profile directory. The server derives the directory,
-// writes the secret atomically, then publishes the profile in the registry.
-func (s Store) ImportProfileCredential(name string, credential CredentialInfo) (err error) {
-	if err := ValidateProfileNameAllowEmail(name); err != nil {
-		return err
-	}
-	if err := credential.Validate(); err != nil {
-		return err
-	}
-	lock, err := fsutil.LockFile(context.Background(), s.ProfilesPath()+".lock")
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if closeErr := lock.Close(); err == nil {
-			err = closeErr
-		}
-	}()
-	data, err := s.readProfilesStrict()
-	if err != nil {
-		return err
-	}
-	profile, exists := data.Profiles[name]
-	// For a new name, a directory nobody owns: a renamed profile keeps the
-	// digest directory it was imported under, and importing its old name again
-	// used to overwrite that profile's credential and delete its keychain item.
-	dir := freeProfileDir(data, importedProfileDir(name), name)
-	if exists {
-		if profile.Dir != "" {
-			dir = profile.Dir
-		} else {
-			// Preserve the legacy implicit directory for registries written before
-			// every profile carried an explicit Dir field.
-			dir = sanitizeName(name)
-		}
-	}
-	if !safeProfileDir(dir) {
-		return errors.New("Claude profile directory is invalid")
-	}
-	if err := s.ensureClaudeProfileInstanceDirAvailable(data, name, dir); err != nil {
-		return err
-	}
-	instancePath := s.PreferredInstancePath(filepath.Join(s.InstancesDir(), dir))
-	if err := os.MkdirAll(instancePath, 0o700); err != nil {
-		return err
-	}
-	instancePaths := s.instancePathSpellings(dir)
-	credentialLocks, err := lockProfileCredentialPaths(context.Background(), instancePaths)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if closeErr := closeProfileCredentialLocks(credentialLocks); err == nil {
-			err = closeErr
-		}
-	}()
-	body, err := credentialPayload(credential)
-	if err != nil {
-		return err
-	}
-	if err := writePrivateFileAtomic(filepath.Join(instancePath, ".credentials.json"), body); err != nil {
-		return err
-	}
-	// Clear the keychain item under EVERY spelling of the instance path, not
-	// only the physically distinct ones. readCredential consults the keychain
-	// item named after the spelling the profile is launched with (the legacy
-	// ~/.codex-accounts one when that directory exists), and it prefers a
-	// fresher keychain credential over the file -- so an item left behind
-	// under an aliased spelling could shadow the credential just imported.
-	if err := s.deleteItems(context.Background(), instancePath); err != nil {
-		return err
-	}
-	for _, path := range instancePaths {
-		// An imported file is the profile's store on purpose, never a stand-in
-		// for its keychain item (keychainStandInMarker), and a rotation rescued
-		// before the import no longer applies to it (adoptRescuedRotation, which
-		// would drop it anyway: the store no longer holds what it replaces).
-		for _, leftover := range []string{keychainStandInMarker, rotationRescueFile} {
-			if err := os.Remove(filepath.Join(path, leftover)); err != nil && !errors.Is(err, os.ErrNotExist) {
-				slog.Warn("Claude import could not remove a leftover beside the credentials file",
-					"profile", name, "file", leftover, "error", withoutPath(err))
-			}
-		}
-		if profileInstancePathKey(path) == profileInstancePathKey(instancePath) {
-			continue
-		}
-		if err := os.Remove(filepath.Join(path, ".credentials.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-	if !exists {
-		profile = Profile{Name: name, CreatedAt: time.Now().UTC().Format(time.RFC3339)}
-	}
-	profile.Dir = dir
-	profile.LastUsed = time.Now().UTC().Format(time.RFC3339)
-	// The credential just written supersedes whatever a move was sending, and
-	// nobody knows how old it is.
-	profile.MovingTo, profile.MovingSince, profile.MovingPlace, profile.Supersedes = "", "", "", nil
-	data.Profiles[name] = profile
-	if data.Active == "" {
-		data.Active = name
-	}
-	return s.writeProfiles(data)
-}
-
 // RenameProfile re-keys a profile in the registry and leaves its instance
 // directory exactly where it is.
 //
@@ -1052,7 +904,7 @@ func (s Store) RenameProfile(oldName, newName string) error {
 	if err := ValidateProfileNameAllowEmail(newName); err != nil {
 		return err
 	}
-	lock, err := fsutil.LockFile(context.Background(), s.ProfilesPath()+".lock")
+	lock, err := s.lockList(context.Background())
 	if err != nil {
 		return err
 	}
@@ -1095,17 +947,8 @@ func (s Store) RenameProfile(oldName, newName string) error {
 	return reportCommittedProfileRegistryWrite("rename profile", s.writeProfiles(data))
 }
 
-// profileCredentialLockPath names the lock file guarding one profile
-// instance's credential. It lives next to the instance directory, not inside it.
-func profileCredentialLockPath(instancePath string) string {
-	if resolved, err := filepath.EvalSymlinks(instancePath); err == nil {
-		instancePath = resolved
-	}
-	return filepath.Clean(instancePath) + ".credentials.lock"
-}
-
-// profileRefreshLockPath names the lock file held across one profile's OAuth
-// round trip.
+// profileRefreshLockPath is the lock of one login (holdLogin). It lies beside
+// the instance directory and is never deleted.
 func profileRefreshLockPath(instancePath string) string {
 	if resolved, err := filepath.EvalSymlinks(instancePath); err == nil {
 		instancePath = resolved
@@ -1137,13 +980,13 @@ func (s Store) profiles() (data profilesFile, known bool, err error) {
 	if errors.Is(err, os.ErrNotExist) && errors.Is(lastErr, os.ErrNotExist) {
 		return data, true, nil
 	}
-	err = fmt.Errorf("the Claude profile list %s cannot be read (%w)", path, withoutPath(err))
+	err = fmt.Errorf("the Claude profile list %s cannot be read (%w)", path, fsutil.WithoutPath(err))
 	if lastErr == nil {
 		data, known = last, true
 		err = fmt.Errorf("%w; its last copy is used, and the next start of the daemon puts that in its place", err)
 	} else {
 		err = fmt.Errorf("%w: %w, and neither can its copy %s (%w); one of them has to be readable again, from a backup if need be",
-			ErrCredentialUnavailable, err, s.lastProfilesPath(), withoutPath(lastErr))
+			ErrCredentialUnavailable, err, s.lastProfilesPath(), fsutil.WithoutPath(lastErr))
 	}
 	if _, said := saidUnreadable.LoadOrStore(path, true); !said {
 		slog.Error("the list of the Claude logins is damaged", "error", err)
@@ -1366,47 +1209,13 @@ func writePrivateFileAtomicWithDirectorySync(path string, body []byte, syncDirec
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return false, err
 	}
-	file, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
+	if err := fsutil.ReplaceFile(path, body, 0o600); err != nil {
 		return false, err
 	}
-	tempPath := file.Name()
-	defer func() { _ = os.Remove(tempPath) }()
-	if err := file.Chmod(0o600); err != nil {
-		_ = file.Close()
-		return false, err
+	if syncDirectory == nil {
+		syncDirectory = fsutil.SyncDir
 	}
-	if _, err := file.Write(body); err != nil {
-		_ = file.Close()
-		return false, err
-	}
-	if err := file.Sync(); err != nil {
-		_ = file.Close()
-		return false, err
-	}
-	if err := file.Close(); err != nil {
-		return false, err
-	}
-	if err := os.Rename(tempPath, path); err != nil {
-		return false, err
-	}
-	if syncDirectory != nil {
-		return true, syncDirectory(filepath.Dir(path))
-	}
-	return true, syncPrivateFileDirectoryForOS(runtime.GOOS, filepath.Dir(path), os.Open)
-}
-
-func syncPrivateFileDirectoryForOS(goos, path string, openDir func(string) (*os.File, error)) error {
-	// Windows has no os.File directory-sync primitive. Atomic replacement is
-	// the explicit platform durability boundary, matching other store writers.
-	if goos == "windows" {
-		return nil
-	}
-	dir, err := openDir(path)
-	if err != nil {
-		return err
-	}
-	return errors.Join(dir.Sync(), dir.Close())
+	return true, syncDirectory(filepath.Dir(path))
 }
 
 func (s Store) initInstanceDir(instancePath string) error {
@@ -1460,17 +1269,12 @@ func (s Store) prepareSharedState(instancePath string) (err error) {
 		return err
 	}
 	sharedLock, err := fsutil.LockFile(
-		context.Background(), profileCredentialLockPath(filepath.Join(s.SharedStateDir, ".subrouter-shared-state-migration")),
+		context.Background(), filepath.Join(s.SharedStateDir, ".subrouter-shared-state-migration.credentials.lock"),
 	)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, sharedLock.Close()) }()
-	profileLock, err := fsutil.LockFile(context.Background(), profileCredentialLockPath(instancePath))
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, profileLock.Close()) }()
 
 	for _, name := range claudeHighGrowthDirs {
 		source := filepath.Join(instancePath, name)
@@ -2261,7 +2065,7 @@ func AuthStatusForPath(ctx context.Context, claudePath, instancePath string) (*A
 // Measured on the laptop 2026-09-27/28, at sampled loads of 88 to 1009: the
 // proxy scores the whole pool under ONE 5 s budget, a `security` read cut by
 // that budget came back as "signal: killed", keychainCredential turned every
-// vault failure into "no keychain credential", and refreshProfileCredential
+// vault failure into "no keychain credential", and the renewal
 // reported a healthy account as `has no access token`. The proxy reads that
 // text as an auth verdict: it zeroed the account's headroom, carried the zero
 // into the next sweep as its seed, and scored the account evicted -- the one
@@ -2286,9 +2090,8 @@ func credentialUnchecked(err error) error {
 	return fmt.Errorf("%w: %w", ErrCredentialUnchecked, err)
 }
 
-// credentialLockFailure classifies a failure to take a profile's credential
-// or refresh lock, which ReadCredential and refreshProfileCredential take
-// before they read anything. It used to be returned raw, ahead of every
+// credentialLockFailure classifies a failure to take the lock of a login. It
+// used to be returned raw, ahead of every
 // classifier: a lock file the process could not open -- ENFILE, seen live on
 // 2026-09-06 02:45 on eleven-alpha.credentials.lock, or a lock the daemon's
 // user may not open -- was neither unchecked nor a verdict. The reload dropped
@@ -2303,41 +2106,16 @@ func credentialUnchecked(err error) error {
 // dropped from the text for the reason readCredentialFile drops it.
 func credentialLockFailure(err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return credentialUnchecked(fmt.Errorf("wait for the Claude credential lock: %w", err))
+		return credentialUnchecked(fmt.Errorf("wait for the lock of the Claude login: %w", err))
 	}
 	var pathErr *os.PathError
 	if errors.As(err, &pathErr) {
 		err = pathErr.Err
 	}
 	if credentialFileRefused(err) {
-		return fmt.Errorf("%w: take the Claude credential lock: %w", ErrCredentialUnavailable, err)
+		return fmt.Errorf("%w: take the lock of the Claude login: %w", ErrCredentialUnavailable, err)
 	}
-	return credentialUnchecked(fmt.Errorf("take the Claude credential lock: %w", err))
-}
-
-// ReadCredential is the read every listing, status row and refresh goes
-// through, so it is where a store's lasting silence becomes a verdict
-// (observeCredentialRead, ErrCredentialUnavailable). A lock it cannot take is
-// part of the same read (credentialLockFailure), and like any read that got
-// no answer it forgets the keychain answer (keychainAnswerReuse). It is also
-// where a rotation rescueRotation saved is taken back (adoptRescuedRotation),
-// before anything can exchange the refresh token that rotation spent.
-func (s Store) ReadCredential(ctx context.Context, instancePath string) (credential *CredentialInfo, err error) {
-	lock, err := fsutil.LockFile(ctx, profileCredentialLockPath(instancePath))
-	if err != nil {
-		forgetKeychainAnswer(instancePath)
-		return nil, observeCredentialRead(instancePath, credentialLockFailure(err))
-	}
-	defer func() {
-		if closeErr := lock.Close(); err == nil {
-			err = closeErr
-		}
-	}()
-	credential, err = s.readCredential(ctx, instancePath)
-	if err == nil {
-		credential, err = adoptRescuedRotation(instancePath, credential)
-	}
-	return credential, observeCredentialRead(instancePath, err)
+	return credentialUnchecked(fmt.Errorf("take the lock of the Claude login: %w", err))
 }
 
 // systemKeychain is the process-wide credential-vault seam. Production code
@@ -2363,8 +2141,6 @@ type keychain interface {
 	// verbatim, including the hex-printed form `security` emits for
 	// non-printable data, which parseCredentialPayload undoes.
 	read(ctx context.Context, service, account string) (payload []byte, found bool, err error)
-	// write upserts an item's payload.
-	write(ctx context.Context, service, account string, payload []byte) error
 	// delete removes an item; deleting a missing item is not an error.
 	delete(ctx context.Context, service, account string) error
 }
@@ -2538,46 +2314,6 @@ func (securityKeychain) read(ctx context.Context, service, account string) ([]by
 	return body, true, nil
 }
 
-// securityWriteTimeout bounds one `security add-generic-password`. A var so a
-// test can let it fire without waiting five seconds.
-var securityWriteTimeout = 5 * time.Second
-
-// errSecurityWriteHung is a `security` write that ran out its own clock while
-// the caller was still waiting: the write read's twin (errSecurityReadHung).
-// Under load it is what 2026-09-27 17:41-17:44 logged four times as
-// `write Claude credential to keychain: signal: killed`. Its text, like the
-// read's, carries no context error and never the payload.
-var errSecurityWriteHung = errors.New("security add-generic-password did not answer")
-
-// write runs one upsert. The clocks are told apart the way read tells them
-// apart: exec reports either kill as "signal: killed", which wraps no context
-// error. Retrying is writeKeychainCredential's business, not this one's.
-func (securityKeychain) write(ctx context.Context, service, account string, payload []byte) error {
-	parent := ctx
-	ctx, cancel := context.WithTimeout(ctx, securityWriteTimeout)
-	defer cancel()
-	// -U updates an existing item in place instead of failing on a duplicate.
-	// exec's error names only the exit ("exit status 36", "signal: killed")
-	// or the start failure, never the argument vector, so the payload stays
-	// out of every error built from it.
-	err := securityStartFailure(exec.CommandContext(ctx, securityTool, "add-generic-password", "-U", "-s", service, "-a", account, "-w", string(payload)).Run())
-	if err == nil {
-		return nil
-	}
-	if parentErr := parent.Err(); parentErr != nil {
-		return fmt.Errorf("security add-generic-password: %w (%v)", parentErr, err)
-	}
-	if ctx.Err() != nil {
-		detail := "killed"
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			detail = exitErr.Error()
-		}
-		return fmt.Errorf("%w within %s (%s)", errSecurityWriteHung, securityWriteTimeout, detail)
-	}
-	return err
-}
-
 func (securityKeychain) delete(ctx context.Context, service, account string) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -2617,68 +2353,11 @@ func (unavailableKeychain) read(context.Context, string, string) ([]byte, bool, 
 	return nil, false, nil
 }
 
-func (unavailableKeychain) write(context.Context, string, string, []byte) error {
-	// This exact wording is the platform contract writeCredential exposes when
-	// no vault exists; the call site delegates here rather than duplicating
-	// the string, so the two can never drift.
-	return fmt.Errorf("Claude credential persistence is only supported for .credentials.json files on %s", runtime.GOOS)
-}
-
 func (unavailableKeychain) delete(context.Context, string, string) error { return nil }
 
-// readCredential returns the FRESHER of the profile's two credential stores.
-//
-// The file used to win unconditionally, and nothing surfaced it. `sr claude add`
-// re-authenticates a profile in place, and Claude Code writes that login to the
-// profile's keychain item, so a leftover .credentials.json from an earlier
-// login shadowed every later re-auth: the daemon kept presenting the dead
-// refresh token, the account stayed invalid_grant forever, and the re-auth
-// looked like a silent no-op. Measured 2026-08-28 on ten-alpha, whose file
-// was a day stale and survived three consecutive re-auths.
-//
-// Between two credentials of the same kind, ExpiresAt is the discriminator: it
-// is exactly what "fresher" means for an OAuth grant, and for two setup tokens
-// (each stamped issue+365d) it orders them by mint time. Across kinds it means
-// nothing -- a setup token's year-long expiry would beat every OAuth login --
-// so there the refreshable credential wins. Imports clear the keychain under
-// every path spelling, so a refreshable keychain item beside a setup-token
-// file was written after that file: it is the re-auth, and a file that kept
-// winning would silence it for a year. Ties go to the file.
-//
-// A credentials file that exists but cannot be read ends the read --
-// unchecked, or refused (ErrCredentialUnavailable) -- without consulting the
-// keychain: the daemon writes its rotations to the file
-// whenever one exists, so the keychain beside it can hold a refresh token the
-// provider has already consumed, and presenting that one would turn a failed
-// read into a real invalid_grant.
-func (s Store) readCredential(ctx context.Context, instancePath string) (*CredentialInfo, error) {
-	fileCredential, haveFile, fileErr := readCredentialFile(instancePath)
-	if fileErr != nil {
-		forgetKeychainAnswer(instancePath)
-		return nil, fileErr
-	}
-	keychainCredential, keychainErr := s.keychainCredential(ctx, instancePath)
-	if !haveFile {
-		// No file: the keychain alone decides, and a keychain that did not
-		// answer leaves the read unchecked (ErrCredentialUnchecked). Only an
-		// answer is remembered for reuse (keychainAnswerReuse); anything else
-		// forgets, so the next caller reads.
-		if keychainErr != nil {
-			forgetKeychainAnswer(instancePath)
-		} else {
-			rememberKeychainAnswer(instancePath, keychainCredential)
-		}
-		return keychainCredential, keychainErr
-	}
-	forgetKeychainAnswer(instancePath)
-	if keychainCredential != nil && keychainCredentialIsFresher(fileCredential, keychainCredential) {
-		return keychainCredential, nil
-	}
-	return fileCredential, nil
-}
-
-// keychainCredentialIsFresher is readCredential's tie-break between a file
-// credential and a keychain credential for the same instance path.
+// keychainCredentialIsFresher chooses between the file and the item of one
+// folder. A setup token's year says nothing beside a login that can be renewed,
+// so that one wins. A tie goes to the file.
 func keychainCredentialIsFresher(file, keychain *CredentialInfo) bool {
 	if keychain == nil || keychain.AccessToken == "" {
 		return false
@@ -2689,6 +2368,11 @@ func keychainCredentialIsFresher(file, keychain *CredentialInfo) bool {
 	if file.LongLived() != keychain.LongLived() {
 		return !keychain.LongLived()
 	}
+	// A renewal keeps the date on which a login ends, so two dates are two
+	// sign-ins, and the later one ends later.
+	if a, b := file.RefreshTokenExpiresAt, keychain.RefreshTokenExpiresAt; a != b && a != 0 && b != 0 {
+		return b > a
+	}
 	return keychain.ExpiresAt > file.ExpiresAt
 }
 
@@ -2697,8 +2381,7 @@ func keychainCredentialIsFresher(file, keychain *CredentialInfo) bool {
 // means "no keychain credential". A vault that could not be asked returns
 // ErrCredentialUnchecked. It used to read as "no keychain credential" as well,
 // and that alone produced every false `has no access token` of 2026-09-27/28
-// (see ErrCredentialUnchecked). Removal's fingerprint
-// (readCredentialPayloadLocked) already drew this line.
+// (see ErrCredentialUnchecked).
 func (s Store) keychainCredential(ctx context.Context, instancePath string) (*CredentialInfo, error) {
 	if !systemKeychain.available() {
 		return nil, nil
@@ -2717,812 +2400,6 @@ func (s Store) keychainCredential(ctx context.Context, instancePath string) (*Cr
 	return parseCredentialPayload(body, "keychain")
 }
 
-func (s Store) RefreshCredentialIfExpired(ctx context.Context, client *http.Client, profile Profile) (accounts.Account, bool, error) {
-	account, _, didRefresh, err := s.refreshProfileCredential(ctx, client, profile, false, nil)
-	return account, didRefresh, err
-}
-
-func (s Store) ForceRefreshCredential(ctx context.Context, client *http.Client, profile Profile) (accounts.Account, bool, error) {
-	account, _, didRefresh, err := s.refreshProfileCredential(ctx, client, profile, true, nil)
-	return account, didRefresh, err
-}
-
-// RefreshCredentialDetailsIfExpired returns the credential snapshot used to
-// build the account so status callers do not need a second serialized disk or
-// Keychain read merely to obtain subscription metadata.
-func (s Store) RefreshCredentialDetailsIfExpired(ctx context.Context, client *http.Client, profile Profile) (accounts.Account, *CredentialInfo, bool, error) {
-	return s.refreshProfileCredential(ctx, client, profile, false, nil)
-}
-
-// RefreshCredentialDetailsIfExpiredBeforeRefresh calls beforeRefresh only
-// after the per-profile refresh lock has been acquired and the credential has
-// been re-read as expired. Callers can publish shared disk generation at that
-// exact point without publishing when another process already refreshed the
-// single-use token.
-func (s Store) RefreshCredentialDetailsIfExpiredBeforeRefresh(
-	ctx context.Context,
-	client *http.Client,
-	profile Profile,
-	beforeRefresh func() error,
-) (accounts.Account, *CredentialInfo, bool, error) {
-	return s.refreshProfileCredential(ctx, client, profile, false, beforeRefresh)
-}
-
-// HoldProfileRefresh runs hold while holding name's refresh lock, which every
-// refresh of the profile holds from the read of the token it will present
-// until the rotation is written (refreshProfileCredential). While hold runs no
-// subrouter process on this machine can start a refresh of the profile, and
-// none is still in flight: one that was waits for this lock. A caller that
-// hands the credential on (`sr claude move`) can therefore read it, upload it
-// and remove it with no rotation between the read and the removal. hold also
-// runs under Claude Code's own refresh lock on the profile (PATCHES §129), so
-// a Claude Code running on the profile cannot rotate it meanwhile either: its
-// refresh waits and gives up. It does not know the moving mark, though: after
-// a move cut short, one still running refreshes the marked chain here while
-// the server refreshes it there, so a move needs it stopped first.
-//
-// Lock order: the account-disk transaction first, when the caller takes it
-// (`sr` status refreshes under it), then this lock, then Claude Code's, then
-// the registry and credential locks a removal takes. Nothing takes this lock
-// while holding any of those, and Claude Code takes none of subrouter's.
-func (s Store) HoldProfileRefresh(ctx context.Context, name string, hold func() error) (err error) {
-	if _, err := s.Profile(name); err != nil {
-		return err
-	}
-	instancePath := s.claudeInstancePath(name)
-	refreshLock, err := fsutil.LockFile(ctx, profileRefreshLockPath(instancePath))
-	if err != nil {
-		return fmt.Errorf("take Claude profile %q's refresh lock: %w", name, err)
-	}
-	defer func() {
-		if closeErr := refreshLock.Close(); err == nil {
-			err = closeErr
-		}
-	}()
-	// The lock is keyed by the instance path, so a profile renamed or
-	// re-pointed while this waited is not the one it holds off.
-	if _, ok := s.FindProfile(name); !ok ||
-		profileInstancePathKey(s.claudeInstancePath(name)) != profileInstancePathKey(instancePath) {
-		return fmt.Errorf("Claude profile %q changed while waiting for its refresh lock", name)
-	}
-	codeLock, err := lockClaudeCode(ctx, instancePath)
-	if err != nil {
-		return fmt.Errorf("take Claude Code's refresh lock on Claude profile %q: %w", name, err)
-	}
-	defer codeLock.release()
-	return hold()
-}
-
-// credentialPersistTimeout bounds the re-lock, re-read and write that land a
-// rotated credential on disk. Its own clock, started when the exchange
-// returns: a slow exchange must not eat the time the write needs, or the
-// provider has rotated and nothing was persisted -- the exact loss the
-// exchange clock exists to prevent. A var so a test can run a persist out of
-// time without waiting ten seconds.
-var credentialPersistTimeout = 10 * time.Second
-
-// refreshProfileCredential serializes concurrent refreshes of the same
-// profile using lockProfileRefresh, a lock distinct from
-// lockProfileCredential. Claude refresh tokens are single-use, so two
-// concurrent callers racing to refresh the same profile must still be
-// serialized across the network call itself — a caller that blocks here will
-// observe the winner's already-refreshed, still-fresh credential on its own
-// subsequent read and skip the network call entirely (see the shouldRefresh
-// check below). Unlike lockProfileCredential, lockProfileRefresh is only ever
-// held here and by HoldProfileRefresh (a move), so holding it across the
-// OAuth round-trip never blocks an
-// unrelated ImportProfileCredential call for the same profile; each
-// individual disk read/write still takes the short-lived
-// lockProfileCredential via ReadCredential / writeRefreshedCredentialIfUnchanged.
-//
-// A refresh that is due also takes Claude Code's refresh lock
-// (lockClaudeCode, PATCHES §129) and reads the credential again under it, so
-// a Claude Code running on the profile and this never both rotate one chain.
-func (s Store) refreshProfileCredential(ctx context.Context, client *http.Client, profile Profile, force bool, beforeRefresh func() error) (account accounts.Account, credential *CredentialInfo, didRefresh bool, err error) {
-	configDir := s.claudeInstancePath(profile.Name)
-	// A keychain answer moments old whose token needs no refresh is the answer
-	// this call would read again, so it is served without either lock and
-	// without `security` (keychainAnswerReuse). Everything else -- a refresh,
-	// a force, a stale or forgotten answer, a profile with a credentials
-	// file -- goes down the locked path below.
-	if !force {
-		if account, credential, ok := s.reuseKeychainAnswer(profile, configDir); ok {
-			return account, credential, false, nil
-		}
-	}
-	refreshLock, err := fsutil.LockFile(ctx, profileRefreshLockPath(configDir))
-	if err != nil {
-		// The refresh lock is taken before the read it guards, so failing to
-		// take it is that read failing (credentialLockFailure), counted
-		// against the same profile's streak, and forgetting the answer as any
-		// read that got none does.
-		forgetKeychainAnswer(configDir)
-		return accounts.Account{}, nil, false, observeCredentialRead(configDir, credentialLockFailure(err))
-	}
-	defer func() {
-		if closeErr := refreshLock.Close(); err == nil {
-			err = closeErr
-		}
-	}()
-	// A forced refresh is most often a token the provider just refused, so no
-	// caller reuses the answer holding it from here, its read included, rather
-	// than from the exchange as an expiring token's refresh does below.
-	if force {
-		defer keychainRotationStarted(configDir)()
-	}
-
-	current, err := s.Profile(profile.Name)
-	if errors.Is(err, ErrCredentialUnavailable) {
-		return accounts.Account{}, nil, false, err
-	}
-	ok := err == nil
-	if !ok || profileInstancePathKey(s.claudeInstancePath(current.Name)) != profileInstancePathKey(configDir) {
-		return accounts.Account{}, nil, false, fmt.Errorf("Claude profile %q is no longer current", profile.Name)
-	}
-	profile = current
-	if profile.MovingTo != "" {
-		// Read under the refresh lock, which the move held when it set the
-		// mark: no refresh here can start after it.
-		return accounts.Account{}, nil, false, fmt.Errorf("%w: %q is moving to %s, which refreshes it from here on", ErrProfileMoving, profile.Name, profile.MovingTo)
-	}
-	credential, err = s.ReadCredential(ctx, configDir)
-	if err != nil {
-		return accounts.Account{}, nil, false, err
-	}
-	if credential == nil || credential.AccessToken == "" {
-		return accounts.Account{}, credential, false, noAccessTokenError(profile.Name, credential)
-	}
-	// A setup token cannot be refreshed, forced or otherwise. It stays usable
-	// until its recorded expiry and then fails closed with a terminal error.
-	if err := longLivedCredentialError(profile.Name, credential, time.Now()); err != nil {
-		return accounts.Account{}, credential, false, err
-	}
-	if force && credential.RefreshToken == "" && credential.ExpiresAt <= 0 {
-		return accounts.Account{}, credential, false, fmt.Errorf("Claude profile %q has no refresh token", profile.Name)
-	}
-	shouldRefresh := credential.RefreshToken != "" &&
-		(force || credentialExpired(credential, 60*time.Second))
-	var codeLock *claudeCodeLock
-	if shouldRefresh {
-		// Claude Code may be refreshing the same login (PATCHES §129). Its
-		// lock is taken only for a refresh, never for the read every turn
-		// makes, and is held until the rotation is written.
-		codeLock, err = lockClaudeCode(ctx, configDir)
-		if err != nil {
-			return accounts.Account{}, credential, false, err
-		}
-		defer codeLock.release()
-		// Read again under it. An access token other than the one this set
-		// out to replace is a rotation Claude Code wrote while this waited:
-		// adopted, forced or not, as Claude Code adopts one of ours.
-		entry := credential.AccessToken
-		credential, err = s.ReadCredential(ctx, configDir)
-		if err != nil {
-			return accounts.Account{}, nil, false, err
-		}
-		if credential == nil || credential.AccessToken == "" {
-			return accounts.Account{}, credential, false, noAccessTokenError(profile.Name, credential)
-		}
-		shouldRefresh = credential.RefreshToken != "" &&
-			(credentialExpired(credential, 60*time.Second) || force && credential.AccessToken == entry)
-	}
-	if !shouldRefresh {
-		account, ok = profileAccount(profile, configDir, credential)
-		if !ok {
-			return accounts.Account{}, credential, false, fmt.Errorf("Claude profile %q has no usable credential", profile.Name)
-		}
-		stampKeychainAnswer(configDir, profile.CreatedAt, credential)
-		return account, credential, false, nil
-	}
-
-	credentialBeforeRefresh := *credential
-	profileBeforeRefresh := profile
-	if beforeRefresh != nil {
-		if err := beforeRefresh(); err != nil {
-			return accounts.Account{}, credential, false, err
-		}
-	}
-	room, err := fsutil.HoldSuccessor(filepath.Join(configDir, ".credentials.json"), "room")
-	if err != nil {
-		return accounts.Account{}, credential, false, err
-	}
-	defer room.Release()
-	if !codeLock.held() {
-		// This process stalled past the stale threshold and Claude Code took
-		// its lock over: the chain may be rotating there, and nothing is
-		// presented without the lock.
-		return accounts.Account{}, credential, false, credentialUnchecked(fmt.Errorf("%w: its refresh lock was taken over while this one waited", errClaudeCodeRefreshing))
-	}
-	// No caller reuses this profile's keychain answer from here until the
-	// persist has returned: it holds the token being replaced.
-	if !force {
-		defer keychainRotationStarted(configDir)()
-	}
-	// From here to the write, the caller's cancellation no longer applies
-	// (accounts.Exchange). Waiting for the refresh lock above still honours it.
-	refreshed, err := RefreshCredential(ctx, client, credentialBeforeRefresh)
-	if err != nil {
-		logEndedLogin(profile.Name, credential, err)
-		return accounts.Account{}, credential, false, err
-	}
-	didRefresh = true
-
-	if !s.profileStillAt(profileBeforeRefresh, configDir) {
-		return accounts.Account{}, credential, false, fmt.Errorf("Claude profile %q is no longer current", profile.Name)
-	}
-	if current, ok = s.FindProfile(profile.Name); ok {
-		profile = current
-	}
-	room.Release()
-	// The provider has rotated. Whatever the exchange cost, the persist
-	// starts with a full clock of its own, and the caller cannot cut it.
-	credential, err = s.persistRefreshedCredential(ctx, profile, configDir, credentialBeforeRefresh, refreshed)
-	if err != nil {
-		return accounts.Account{}, credential, false, err
-	}
-	if credential == nil || credential.AccessToken == "" {
-		return accounts.Account{}, credential, false, fmt.Errorf("Claude profile %q has no access token", profile.Name)
-	}
-	account, ok = profileAccount(profile, configDir, credential)
-	if !ok {
-		return accounts.Account{}, credential, false, fmt.Errorf("Claude profile %q has no usable credential", profile.Name)
-	}
-	if credential.AccessToken == refreshed.AccessToken {
-		account.RenewedFrom = credentialBeforeRefresh.AccessToken
-	}
-	stampKeychainAnswer(configDir, profile.CreatedAt, credential)
-	return account, credential, didRefresh, nil
-}
-
-// errRotationLockNotTaken marks a persist that never got the profile's
-// credential lock, so nothing was read or written: persistRefreshedCredential
-// asks for the lock again on a fresh clock rather than give up the rotation.
-var errRotationLockNotTaken = errors.New("take the Claude credential lock to persist a rotated credential")
-
-// errRotationRescued is what a refresh returns when its rotation went to
-// rotationRescueFile: the provider rotated and the rotation is safe, but the
-// profile's store does not hold it until its next read adopts it
-// (adoptRescuedRotation). The refresh reached no verdict about the account,
-// so it goes out as ErrCredentialUnchecked, and its text carries no context
-// error: nothing reads it as a clock that merely ran out.
-var errRotationRescued = errors.New("Claude credential rotated but its store could not be written")
-
-// rotationRescueFile is where a rotated credential goes when the profile's
-// store cannot be written at all (rescueRotation). It sits beside
-// .credentials.json, mode 0600, in the credentials file's own form plus the
-// fingerprint of the credential it replaces ("replaces"), and the profile's
-// next read takes it back (adoptRescuedRotation) before anything can present
-// the refresh token that rotation spent.
-const rotationRescueFile = ".credentials.rescued.json"
-
-// keychainStandInMarker marks a .credentials.json that stands in for the
-// profile's keychain item: a rotation the keychain would not take was put
-// there (writeRotation, adoptRescuedRotation). The item beside it holds the
-// refresh token that rotation spent, so the file must win every read until
-// the keychain takes a later credential -- and then it must go, or one slow
-// write would leave the profile file-backed for good, rotating only the file
-// while anything that reads the item itself (a direct Claude Code launch) is
-// handed the spent chain. writeCredential moves a marked profile back to the
-// keychain at the first write the keychain takes (returnStandInToKeychain).
-// An imported file is never a stand-in, and an import clears the mark.
-const keychainStandInMarker = ".credentials.keychain-pending"
-
-// persistRefreshedCredential lands a credential the provider has just rotated.
-// By the time it runs the refresh token read before the exchange is spent and
-// the only live copy of its successor is refreshed, so no failure here may
-// simply drop it:
-//
-//   - writeRefreshedCredentialIfUnchanged gets credentialPersistTimeout,
-//     started now, which the caller cannot cut. Its keychain write retries on
-//     that clock (writeKeychainCredential), and a store that still will not
-//     take it has the rotation written to the profile's credentials file
-//     (writeRotation).
-//   - A persist that never got the credential lock read and wrote nothing, so
-//     it asks again on a second fresh clock. The refresh lock is held
-//     throughout, so no other refresh can present the spent token meanwhile.
-//     This used to be the loss KNOWN-ISSUES named beside the killed write:
-//     "a persist whose credential lock cannot be taken after the exchange".
-//   - A lock refused twice is a lock something is sitting on; the rotation is
-//     written, without it, to rotationRescueFile, where it clobbers nothing a
-//     lock holder might be writing, and the profile's next read, which holds
-//     the lock, adopts it.
-func (s Store) persistRefreshedCredential(ctx context.Context, profile Profile, instancePath string, before, refreshed CredentialInfo) (*CredentialInfo, error) {
-	var err error
-	for attempt := 0; attempt < 2; attempt++ {
-		persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), credentialPersistTimeout)
-		var credential *CredentialInfo
-		credential, err = s.writeRefreshedCredentialIfUnchanged(persistCtx, profile, instancePath, before, refreshed)
-		cancelPersist()
-		if !errors.Is(err, errRotationLockNotTaken) {
-			return credential, err
-		}
-		slog.Warn("Claude credential lock not taken to persist a rotated credential",
-			"profile", profile.Name, "instance", filepath.Clean(instancePath), "attempt", attempt+1, "error", err)
-	}
-	return nil, s.rescueRotation(profile, instancePath, before, refreshed, err)
-}
-
-// writeRefreshedCredentialIfUnchanged briefly holds lockProfileCredential to
-// re-read the on-disk credential and compare its token pair against the pair
-// read before the network refresh. If the pair is unchanged, the refreshed
-// tokens are persisted and returned. If the pair changed, the newer on-disk
-// credential wins and the refreshed value is discarded, so a concurrent
-// ImportProfileCredential is never clobbered by a stale refresh.
-//
-// Only the pair decides. A rewrite that changed only metadata during the
-// exchange (plan, tier, scopes -- the same login recorded again) used to fail
-// the whole-credential comparison, so the rotated pair was dropped and disk
-// kept the spent refresh token: the account's next refresh was an
-// invalid_grant, fixed only by a fresh login. Now the rotated tokens are
-// written under the current metadata, so neither write is lost (upstream #368,
-// PATCHES section 44).
-//
-// A re-read that reached no verdict (ErrCredentialUnchecked) persists the
-// refreshed credential anyway. By the time this runs the provider has rotated:
-// the token read before the exchange is spent, and the only live copy of its
-// successor is `refreshed`. This used to read a cut re-read as "no credential"
-// and return it -- the rotated credential was dropped and the profile's next
-// refresh presented a spent token, a real invalid_grant manufactured from a
-// slow `security`. Writing risks clobbering only an import that landed during
-// the exchange itself, under a keychain too slow to be read; dropping the
-// rotation loses the account every time. A vault too slow to write no longer
-// loses it either (writeRotation).
-//
-// A re-read the file system refused (ErrCredentialUnavailable: a root-run
-// write renamed a root-owned 0600 file into place during the exchange) is
-// the same case: the rename that persists replaces the unreadable file with
-// one the daemon owns, and returning the refusal instead would drop the only
-// live copy of the rotation. So is any other re-read with nothing to compare
-// -- a keychain item rewritten during the exchange into a payload that will
-// not parse, or deleted -- because nothing on disk is newer than the
-// rotation. The one exception is a store emptied because the profile itself
-// was removed, checked under this lock: the rotation belongs to nobody then.
-func (s Store) writeRefreshedCredentialIfUnchanged(ctx context.Context, profile Profile, instancePath string, before, refreshed CredentialInfo) (credential *CredentialInfo, err error) {
-	lock, err := fsutil.LockFile(ctx, profileCredentialLockPath(instancePath))
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errRotationLockNotTaken, err)
-	}
-	defer func() {
-		if closeErr := lock.Close(); err == nil {
-			err = closeErr
-		}
-	}()
-	// The re-read and the write run under Claude Code's store lock as well,
-	// as its own read-compare-write does (lockClaudeCodeStore, PATCHES §129).
-	defer lockClaudeCodeStore(ctx, instancePath).release()
-
-	current, err := s.readCredential(ctx, instancePath)
-	if err != nil {
-		slog.Warn("Claude credential re-read after refresh not checked; persisting the rotated credential", "profile", profile.Name, "error", err)
-		return s.writeRotation(ctx, profile, instancePath, before, refreshed)
-	}
-	if current == nil || current.AccessToken == "" {
-		if !s.profileStillAt(profile, instancePath) {
-			return nil, fmt.Errorf("Claude profile %q is no longer current", profile.Name)
-		}
-		slog.Warn("Claude credential re-read after refresh found no credential; persisting the rotated credential", "profile", profile.Name)
-		return s.writeRotation(ctx, profile, instancePath, before, refreshed)
-	}
-	if current.AccessToken != before.AccessToken || current.RefreshToken != before.RefreshToken {
-		return current, nil
-	}
-	// Nothing replaced the pair: the refresh is the newest token state. Only a
-	// metadata-only rewrite during the exchange keeps its metadata under the
-	// new tokens. The rotation then goes through writeRotation, so a store that
-	// will not take it still keeps it (PATCHES sections 34 and 44).
-	merged := refreshed
-	if !current.Equal(before) {
-		merged = *current
-		merged.AccessToken = refreshed.AccessToken
-		merged.RefreshToken = refreshed.RefreshToken
-		merged.ExpiresAt = refreshed.ExpiresAt
-		merged.RefreshTokenExpiresAt = cmp.Or(current.RefreshTokenExpiresAt, refreshed.RefreshTokenExpiresAt)
-	}
-	return s.writeRotation(ctx, profile, instancePath, before, merged)
-}
-
-// writeRotation writes a rotated credential under the credential lock its
-// caller holds. When the store will not take it -- the keychain write failed
-// on every retry the persist clock allowed (writeKeychainCredential) -- the
-// rotation is written to the profile's .credentials.json instead, still under
-// that lock, and the refresh succeeds. readCredential prefers the fresher of
-// file and keychain, and the rotation is fresher than the spent keychain copy,
-// so the profile is read, refreshed and written through the file until the
-// keychain takes a later rotation (keychainStandInMarker). While the file
-// exists the profile reuses no keychain answer and still runs `security` on
-// every read, to compare; the ERROR line says it happened. Only when the file
-// cannot be written either is the rotation given up, to rotationRescueFile if
-// that can be written, and the refresh fails.
-func (s Store) writeRotation(ctx context.Context, profile Profile, instancePath string, before, refreshed CredentialInfo) (*CredentialInfo, error) {
-	err := s.writeCredential(ctx, instancePath, refreshed)
-	if err == nil {
-		return &refreshed, nil
-	}
-	path := filepath.Join(instancePath, ".credentials.json")
-	if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
-		// The keychain is this profile's store: the file only holds the
-		// rotation until the keychain takes one. A mark that cannot be
-		// written costs only the way back, never the rotation.
-		if markErr := markKeychainStandIn(instancePath); markErr != nil {
-			slog.Warn("Claude credentials file could not be marked a keychain stand-in; the profile stays file-backed",
-				"profile", profile.Name, "instance", filepath.Clean(instancePath), "error", markErr)
-		}
-	}
-	body, fileErr := credentialPayload(refreshed)
-	if fileErr == nil {
-		fileErr = writePrivateFileAtomic(path, body)
-	}
-	if fileErr != nil {
-		return nil, s.rescueRotation(profile, instancePath, before, refreshed, fmt.Errorf("%w; write Claude credentials file: %w", err, fileErr))
-	}
-	slog.Error("Claude credential rotated but the keychain would not take it; the rotation is in the profile's credentials file until the keychain takes a later one",
-		"profile", profile.Name, "instance", filepath.Clean(instancePath), "file", path, "error", err)
-	return &refreshed, nil
-}
-
-// rescueRotation is the last place a rotated credential can go:
-// rotationRescueFile, written without the credential lock, beside the
-// fingerprint of the credential it replaces, so the profile's next read can
-// tell whether it still applies (adoptRescuedRotation). It logs at ERROR,
-// naming the profile and the file and never the token, and returns what the
-// refresh returns.
-//
-// Up to twenty seconds of lock waits can separate the exchange from this, so
-// the profile is checked first: one removed, or removed and added again,
-// meanwhile is not the profile that rotated, and the rotation belongs to
-// nobody. Nor is anything written into an instance directory that is gone,
-// which writing would recreate after a removal staged it away.
-func (s Store) rescueRotation(profile Profile, instancePath string, before, refreshed CredentialInfo, cause error) error {
-	// The answer this process remembers holds the token the rotation
-	// replaced; the next caller must read, and so adopt.
-	forgetKeychainAnswer(instancePath)
-	if !s.profileStillAt(profile, instancePath) {
-		slog.Error("Claude credential rotated for a profile that is no longer current; the rotation is dropped",
-			"profile", profile.Name, "instance", filepath.Clean(instancePath), "error", cause)
-		return fmt.Errorf("Claude profile %q is no longer current", profile.Name)
-	}
-	path := filepath.Join(instancePath, rotationRescueFile)
-	err := errors.New("the profile's instance directory is gone")
-	if info, statErr := os.Stat(instancePath); statErr == nil && info.IsDir() {
-		var body []byte
-		body, err = rescuePayload(before, refreshed)
-		if err == nil {
-			err = writePrivateFileAtomic(path, body)
-		}
-	}
-	if err != nil {
-		slog.Error("Claude credential rotated and could not be saved anywhere; this profile needs a new login",
-			"profile", profile.Name, "instance", filepath.Clean(instancePath), "error", cause, "rescue_error", err)
-		// A verdict, not a cut: the only live refresh token is gone, and the
-		// store's is spent. The cause stays in the log line, out of this
-		// text, which readers classify.
-		return fmt.Errorf("%w: Claude profile %q rotated and the rotation could not be saved anywhere; it needs a new login", ErrCredentialUnavailable, profile.Name)
-	}
-	slog.Error("Claude credential rotated and its store could not be written; the rotation is saved beside it, and the profile's next read adopts it",
-		"profile", profile.Name, "instance", filepath.Clean(instancePath), "rescued", path, "error", cause)
-	return credentialUnchecked(fmt.Errorf("%w: the rotation is in %s, and the profile's next read adopts it", errRotationRescued, rotationRescueFile))
-}
-
-// rescuePayload is rotationRescueFile's body: the credentials file's own form
-// (so the file still reads as one), plus the fingerprint of the credential
-// the rotation replaced, which is a hash and never a token.
-func rescuePayload(before, refreshed CredentialInfo) ([]byte, error) {
-	body, err := json.MarshalIndent(rescuedRotation{
-		ClaudeAIOAuth: &refreshed,
-		Replaces:      accountpkg.OAuthCredentialVersion(before.AccessToken, before.RefreshToken),
-	}, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	return append(body, '\n'), nil
-}
-
-type rescuedRotation struct {
-	ClaudeAIOAuth *CredentialInfo `json:"claudeAiOauth"`
-	Replaces      string          `json:"replaces"`
-}
-
-// adoptRescuedRotation takes back a rotation rescueRotation saved. It runs on
-// every read that answered, under the credential lock (ReadCredential), so
-// before any exchange: refreshProfileCredential reads through ReadCredential,
-// and a store beside a rescue holds the refresh token the rescued rotation
-// spent. Presenting that token is invalid_grant -- seconds after the rescue,
-// since the rotation happened because the token was expiring -- and if the
-// provider revokes a chain whose spent token is presented, it kills the
-// rescued one too.
-//
-// The rescue applies while the store still holds the credential it replaced
-// ("replaces"), or holds none: it is written over the profile's
-// .credentials.json, which readCredential prefers as the fresher, and is the
-// read's answer. A keychain-only profile's file is marked a stand-in
-// (keychainStandInMarker), so its next rotation goes back to the keychain. A
-// store holding anything else has moved on since -- an import, a re-login,
-// this very rescue adopted by a read that died before removing it -- and the
-// rescue is removed. A rescue that cannot be read, or written into place,
-// fails the read, so nothing exchanges the spent token while it waits.
-func adoptRescuedRotation(instancePath string, current *CredentialInfo) (*CredentialInfo, error) {
-	path := filepath.Join(instancePath, rotationRescueFile)
-	body, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return current, nil
-	}
-	if err != nil {
-		err = withoutPath(err)
-		if credentialFileRefused(err) {
-			return nil, fmt.Errorf("%w: read the rescued Claude rotation (%s): %w", ErrCredentialUnavailable, rotationRescueFile, err)
-		}
-		return nil, credentialUnchecked(fmt.Errorf("read the rescued Claude rotation (%s): %w", rotationRescueFile, err))
-	}
-	var rescue rescuedRotation
-	if err := json.Unmarshal(body, &rescue); err != nil || rescue.ClaudeAIOAuth == nil ||
-		rescue.ClaudeAIOAuth.AccessToken == "" || rescue.Replaces == "" {
-		// Written whole (writePrivateFileAtomic), so this is no partial write
-		// a retry clears: it waits for someone to look, and nothing presents
-		// the store's token meanwhile.
-		return nil, fmt.Errorf("%w: the rescued Claude rotation (%s) does not hold a rotation and what it replaces", ErrCredentialUnavailable, rotationRescueFile)
-	}
-	rescued := rescue.ClaudeAIOAuth
-	if current != nil && current.AccessToken != "" &&
-		accountpkg.OAuthCredentialVersion(current.AccessToken, current.RefreshToken) != rescue.Replaces {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			slog.Warn("Claude rescued rotation no longer applies and could not be removed; the next read decides again",
-				"instance", filepath.Clean(instancePath), "error", withoutPath(err))
-			return current, nil
-		}
-		slog.Warn("Claude rescued rotation no longer applies: the profile's credential has changed since; removed it",
-			"instance", filepath.Clean(instancePath))
-		return current, nil
-	}
-	credentialsPath := filepath.Join(instancePath, ".credentials.json")
-	if _, err := os.Lstat(credentialsPath); errors.Is(err, os.ErrNotExist) {
-		if err := markKeychainStandIn(instancePath); err != nil {
-			slog.Warn("Claude credentials file could not be marked a keychain stand-in; the profile stays file-backed",
-				"instance", filepath.Clean(instancePath), "error", withoutPath(err))
-		}
-	}
-	fileBody, err := credentialPayload(*rescued)
-	if err == nil {
-		err = writePrivateFileAtomic(credentialsPath, fileBody)
-	}
-	if err != nil {
-		return nil, credentialUnchecked(fmt.Errorf("adopt the rescued Claude rotation (%s): %w", rotationRescueFile, withoutPath(err)))
-	}
-	forgetKeychainAnswer(instancePath)
-	// The credentials file holds the rotation now; a rescue left behind is
-	// removed by the next read, which finds the store holding it.
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		slog.Warn("Claude rescued rotation adopted but its file could not be removed; the next read removes it",
-			"instance", filepath.Clean(instancePath), "error", withoutPath(err))
-	}
-	slog.Warn("Claude rescued rotation adopted into the profile's credentials file", "instance", filepath.Clean(instancePath))
-	return rescued, nil
-}
-
-// withoutPath drops the path from a file-system error, for the reason
-// readCredentialFile drops it: the proxy string-matches "401"/"403" as auth
-// failures, and an instance path may hold digits.
-func withoutPath(err error) error {
-	var pathErr *os.PathError
-	if errors.As(err, &pathErr) {
-		return pathErr.Err
-	}
-	var linkErr *os.LinkError
-	if errors.As(err, &linkErr) {
-		return linkErr.Err
-	}
-	return err
-}
-
-func markKeychainStandIn(instancePath string) error {
-	return writePrivateFileAtomic(filepath.Join(instancePath, keychainStandInMarker), nil)
-}
-
-func keychainStandIn(instancePath string) bool {
-	_, err := os.Lstat(filepath.Join(instancePath, keychainStandInMarker))
-	return err == nil
-}
-
-// profileStillAt reports whether profile is still registered, as the same
-// profile (CreatedAt), at instancePath.
-func (s Store) profileStillAt(profile Profile, instancePath string) bool {
-	current, err := s.Profile(profile.Name)
-	if errors.Is(err, ErrCredentialUnavailable) {
-		return true // A list that cannot be read does not say that the profile is gone.
-	}
-	return err == nil && current.CreatedAt == profile.CreatedAt &&
-		profileInstancePathKey(s.claudeInstancePath(current.Name)) == profileInstancePathKey(instancePath)
-}
-
-func (s Store) WriteCredential(ctx context.Context, instancePath string, credential CredentialInfo) (err error) {
-	lock, err := fsutil.LockFile(ctx, profileCredentialLockPath(instancePath))
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if closeErr := lock.Close(); err == nil {
-			err = closeErr
-		}
-	}()
-	return s.writeCredential(ctx, instancePath, credential)
-}
-
-func (s Store) writeCredential(ctx context.Context, instancePath string, credential CredentialInfo) error {
-	body, err := credentialPayload(credential)
-	if err != nil {
-		return err
-	}
-	filePath := filepath.Join(instancePath, ".credentials.json")
-	if _, err := os.Stat(filePath); err == nil {
-		forgetKeychainAnswer(instancePath)
-		if keychainStandIn(instancePath) && systemKeychain.available() && returnStandInToKeychain(ctx, instancePath, credential) {
-			return nil
-		}
-		return writePrivateFileAtomic(filePath, body)
-	}
-	if !systemKeychain.available() {
-		// The unavailable seam owns the exact no-vault message; its write
-		// ignores every argument, so nothing user-specific is resolved first.
-		return systemKeychain.write(ctx, "", "", nil)
-	}
-	if err := writeCredentialToKeychain(ctx, instancePath, credential); err != nil {
-		forgetKeychainAnswer(instancePath)
-		return err
-	}
-	rememberKeychainAnswer(instancePath, &credential)
-	return nil
-}
-
-// returnStandInToKeychain writes credential to the keychain item of a profile
-// whose .credentials.json is a stand-in (keychainStandInMarker) and, once the
-// keychain has taken it, removes the file and the mark: the profile is
-// keychain-only again and reuses keychain answers again. It reports whether
-// the keychain now holds the credential alone. A keychain that still will not
-// take the write leaves the credential to the file (false), and so does a
-// file that cannot be removed, which is then written the same credential: the
-// file must never keep the one this replaces, whose refresh token is spent
-// and which a silent keychain would hand the next read.
-func returnStandInToKeychain(ctx context.Context, instancePath string, credential CredentialInfo) bool {
-	if err := writeCredentialToKeychain(ctx, instancePath, credential); err != nil {
-		slog.Warn("Claude credential stays in its stand-in credentials file: the keychain still will not take it",
-			"instance", filepath.Clean(instancePath), "error", err)
-		return false
-	}
-	if err := os.Remove(filepath.Join(instancePath, ".credentials.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
-		slog.Warn("Claude credential is back in the keychain but its stand-in credentials file could not be removed; the file is given the same credential",
-			"instance", filepath.Clean(instancePath), "error", withoutPath(err))
-		return false
-	}
-	// A mark with no file beside it marks nothing.
-	if err := os.Remove(filepath.Join(instancePath, keychainStandInMarker)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		slog.Warn("Claude keychain stand-in mark could not be removed", "instance", filepath.Clean(instancePath), "error", withoutPath(err))
-	}
-	rememberKeychainAnswer(instancePath, &credential)
-	slog.Warn("Claude credential is back in the keychain; its stand-in credentials file is removed", "instance", filepath.Clean(instancePath))
-	return true
-}
-
-// writeCredentialToKeychain upserts credential into instancePath's keychain
-// item (writeKeychainCredential), in the single-line form.
-func writeCredentialToKeychain(ctx context.Context, instancePath string, credential CredentialInfo) error {
-	u, err := user.Current()
-	if err != nil {
-		return err
-	}
-	// The keychain copy must be a single printable line. `security
-	// find-generic-password -w` hex-encodes any data containing a newline, and
-	// this store's reader is not the only consumer -- Claude Code itself reads
-	// the same entry and writes it compact for the same reason. Writing the
-	// indented file form here is what turned every pool account unreadable
-	// after the first self-hosted token refresh. (parseCredentialPayload's
-	// hex fallback repairs this store's reads only, not Claude Code's.)
-	compact, err := compactCredentialPayload(credential)
-	if err != nil {
-		return err
-	}
-	if err := writeKeychainCredential(ctx, instancePath, u.Username, compact); err != nil {
-		return fmt.Errorf("write Claude credential to keychain: %w", err)
-	}
-	return nil
-}
-
-// keychainWriteRetryBackoff is the first pause between two attempts of one
-// keychain write; it doubles up to keychainWriteRetryBackoffMax. Vars so a test
-// can shrink them.
-var (
-	keychainWriteRetryBackoff    = 250 * time.Millisecond
-	keychainWriteRetryBackoffMax = 2 * time.Second
-)
-
-// writeKeychainCredential upserts instancePath's keychain item, and tries
-// again until the upsert lands or the caller's clock runs out.
-//
-// One `security add-generic-password` on its own five-second clock was the
-// whole write, and a loaded Mac kills it on that clock: 2026-09-27
-// 17:41-17:44, four rotations were written and killed, and two of those
-// accounts (fifteen-beta, nine-alpha) went invalid_grant minutes
-// later -- Anthropic had rotated, and the only copy of the new refresh token
-// died with the killed write. -U makes the upsert idempotent: an attempt the
-// clock killed after securityd committed it and the retry both leave the one
-// item holding this payload, so retrying can never do harm and is the only
-// thing that turns a slow `security` into a write that landed. Any failure is
-// retried, not only a hang: a fork that got EAGAIN or a keychain that answered
-// "locked" can clear within the caller's clock, and the pause between tries
-// keeps a keychain that keeps refusing from being asked forty times.
-//
-// Every caller today brings a clock (the rotation's credentialPersistTimeout,
-// removal rollback's ten seconds). One that does not gets
-// credentialPersistTimeout, so a keychain that never takes the write cannot
-// hold its caller forever.
-func writeKeychainCredential(ctx context.Context, instancePath, account string, payload []byte) error {
-	if _, ok := ctx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, credentialPersistTimeout)
-		defer cancel()
-	}
-	service := keychainService(instancePath)
-	backoff := keychainWriteRetryBackoff
-	for attempt := 1; ; attempt++ {
-		err := systemKeychain.write(ctx, service, account, payload)
-		if err == nil {
-			if attempt > 1 {
-				slog.Warn("Claude credential keychain write landed on a retry",
-					"instance", filepath.Clean(instancePath), "attempts", attempt)
-			}
-			return nil
-		}
-		if ctx.Err() != nil {
-			return fmt.Errorf("%w (after %d attempts)", err, attempt)
-		}
-		slog.Warn("Claude credential keychain write failed; retrying",
-			"instance", filepath.Clean(instancePath), "attempt", attempt, "error", err)
-		pause := time.NewTimer(backoff)
-		select {
-		case <-ctx.Done():
-			pause.Stop()
-			return fmt.Errorf("%w (after %d attempts)", err, attempt)
-		case <-pause.C:
-		}
-		if backoff *= 2; backoff > keychainWriteRetryBackoffMax {
-			backoff = keychainWriteRetryBackoffMax
-		}
-	}
-}
-
-// UpsertCredentialProfile stores one remotely managed Claude credential
-// without invoking Claude Code. Server-side tenant pools use file-backed
-// credentials so systemd services never depend on a login keychain.
-func (s Store) UpsertCredentialProfile(name string, credential CredentialInfo) (Profile, error) {
-	name = strings.TrimSpace(name)
-	// Tenant uploads have the same storage and concurrency requirements as a
-	// local import: a collision-resistant directory for a new label, the
-	// existing registered directory for a repair, and the profile credential
-	// lock so a concurrent OAuth refresh cannot observe a partial replacement.
-	importErr := s.ImportProfileCredential(name, credential)
-	if importErr != nil && !profileRegistryWriteCommitted(importErr) {
-		return Profile{}, importErr
-	}
-	profile, ok := s.FindProfile(name)
-	if !ok {
-		return Profile{}, fmt.Errorf("Claude profile %q was not readable after registration", name)
-	}
-	return profile, importErr
-}
-
-func deleteKeychainCredentialContext(ctx context.Context, instancePath string) error {
-	forgetKeychainAnswer(instancePath)
-	if !systemKeychain.available() {
-		return nil
-	}
-	u, err := user.Current()
-	if err != nil {
-		return err
-	}
-	if err := systemKeychain.delete(ctx, keychainService(instancePath), u.Username); err != nil {
-		return fmt.Errorf("delete Claude credential from keychain: %w", err)
-	}
-	return nil
-}
-
 // readCredentialFile reads the profile's .credentials.json. A file that does
 // not exist is an answer (no file credential). So is a refusal the file system
 // will repeat on every retry -- EACCES, EPERM, EISDIR, ENOTDIR, ELOOP -- and
@@ -3532,8 +2409,10 @@ func deleteKeychainCredentialContext(ctx context.Context, instancePath string) e
 // instead of posing as absence, which on a vault-less host (the box) is "has
 // no access token". A file that reads but will not parse keeps its old
 // meaning (no file credential), unchanged.
-func readCredentialFile(instancePath string) (*CredentialInfo, bool, error) {
-	body, err := os.ReadFile(filepath.Join(instancePath, ".credentials.json"))
+//
+// settled is false for a login that lies beside its file (fsutil.Newest).
+func readCredentialFile(instancePath string) (credential *CredentialInfo, settled bool, err error) {
+	body, at, err := fsutil.Newest(loginPath(instancePath), loginBodyVersion)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, false, nil
@@ -3549,8 +2428,11 @@ func readCredentialFile(instancePath string) (*CredentialInfo, bool, error) {
 		}
 		return nil, false, credentialUnchecked(fmt.Errorf("read Claude credentials file: %w", err))
 	}
-	credential, err := parseCredentialPayload(body, "credentials file")
-	return credential, err == nil && credential != nil, nil
+	credential, err = parseCredentialPayload(body, "credentials file")
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: %w", ErrCredentialUnavailable, err)
+	}
+	return credential, credential != nil && at == loginPath(instancePath), nil
 }
 
 // parseCredentialPayload decodes a stored credential blob. source names where
@@ -3622,19 +2504,6 @@ func credentialPayload(credential CredentialInfo) ([]byte, error) {
 }
 
 var credentialFields = []string{"accessToken", "refreshToken", "subscriptionType", "rateLimitTier", "expiresAt", "refreshTokenExpiresAt", "scopes"}
-
-// compactCredentialPayload is the keychain form of credentialPayload: one line,
-// no trailing newline, so `security find-generic-password -w` echoes it back
-// verbatim instead of hex-encoding it. Files keep the indented form.
-func compactCredentialPayload(credential CredentialInfo) ([]byte, error) {
-	body, err := credentialPayload(credential)
-	if err != nil {
-		return nil, err
-	}
-	var compact bytes.Buffer
-	err = json.Compact(&compact, body)
-	return compact.Bytes(), err
-}
 
 func credentialExpired(credential *CredentialInfo, skew time.Duration) bool {
 	return credentialExpiredAt(credential, skew, time.Now())

@@ -45,7 +45,6 @@ var startFiles = []startFile{
 	{path: "state/codex/claude.json.last"},
 	{path: "state/codex/accounts/codex-owner-*.json", kept: true},
 	{path: "state/codex/claude/*/.credentials.json", kept: true},
-	{path: "state/codex/claude/harbor-c1d64b2d4cb30f1b/.credentials.rescued.json", brief: `{"claudeAiOauth":{"accessToken":"a","refreshToken":"b"},"replaces":"c"}`, kept: true},
 	{path: "state/codex/accounts/x.json.delete-staged", brief: `{"email":"x"}`, kept: true},
 	{path: "state/codex/.pending-codex-attestations/x.json", brief: `{"version":1}`, kept: true},
 	{path: "state/codex/.account-rollback-active", brief: `{"version":2,"target":"claude-profile-delete"}`, kept: true},

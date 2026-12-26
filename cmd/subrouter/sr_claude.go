@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -2037,6 +2038,8 @@ func (r claudeRunner) addOAuth(ctx context.Context, name string) error {
 		if err := r.store.CleanupInstance(tempDir); err != nil {
 			fmt.Fprintf(r.errOut, "Warning: a second copy of this login could not be deleted from %s: %v\n", claudeConfigDir, err)
 		}
+	} else if err := r.store.HoldProfileRefresh(storeCtx, profileName, func() error { return r.store.TakeLogin(storeCtx, profileName) }); err != nil {
+		fmt.Fprintf(r.errOut, "Warning: the login is still in the Keychain, and the first turn moves it into its file: %v\n", err)
 	}
 
 	plan := ""
@@ -2067,6 +2070,10 @@ func (r claudeRunner) addOAuth(ctx context.Context, name string) error {
 		if err != nil || moved {
 			return err
 		}
+	}
+	file := filepath.Join(r.store.ClaudeConfigDir(profileName), ".credentials.json")
+	if _, err := os.Stat(file); err == nil && runtime.GOOS == "darwin" {
+		fmt.Fprintf(r.out, "This login is in a private file, %s, and not in the Keychain.\n", file)
 	}
 	fmt.Fprintf(r.out, "\n  sr claude switch %s\n", profileName)
 	fmt.Fprintf(r.out, "  sr claude run %s\n", profileName)
