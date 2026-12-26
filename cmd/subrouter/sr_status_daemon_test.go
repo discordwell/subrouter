@@ -203,10 +203,11 @@ func statusMachine(t *testing.T) (srRunner, *bytes.Buffer) {
 	t.Setenv("SUBROUTER_CODEX_SERVER", "")
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		daemon, err := url.Parse(os.Getenv("SUBROUTER_LOCAL_BASE_URL")) // before the look at the test's end, which puts it back
 		if t.Context().Err() != nil {
 			return nil, errors.New("the test is over") // a read of the boxes that the command did not wait for
 		}
-		if daemon, err := url.Parse(os.Getenv("SUBROUTER_LOCAL_BASE_URL")); err != nil || daemon.Host != address {
+		if err != nil || daemon.Host != address {
 			t.Errorf("sr dialed %s, which is not this machine's daemon", address)
 			return nil, errors.New("no network in this test")
 		}
