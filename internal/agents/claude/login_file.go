@@ -707,7 +707,11 @@ func (s Store) list(ctx context.Context) (profilesFile, error) {
 	return s.readProfilesStrict()
 }
 
-// changeProfiles changes the list under its lock.
+// errListUnchanged is a change's word that there is nothing to write.
+var errListUnchanged = errors.New("the list of Claude logins stays as it is")
+
+// changeProfiles is the one place that changes the list. It reads it under the
+// same lock, so a change that another process has just made stays.
 func (s Store) changeProfiles(ctx context.Context, operation string, change func(*profilesFile) error) error {
 	lock, err := s.lockList(ctx)
 	if err != nil {
@@ -718,7 +722,9 @@ func (s Store) changeProfiles(ctx context.Context, operation string, change func
 	if err != nil {
 		return err
 	}
-	if err := change(&data); err != nil {
+	if err := change(&data); errors.Is(err, errListUnchanged) {
+		return nil
+	} else if err != nil {
 		return err
 	}
 	return reportCommittedProfileRegistryWrite(operation, s.writeProfiles(data))
