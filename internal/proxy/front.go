@@ -250,6 +250,11 @@ func broughtByAFront(r *http.Request) bool {
 	return turn != nil && turn.front
 }
 
+// broughtFromAfar: another machine's front brings it.
+func broughtFromAfar(r *http.Request) bool {
+	return broughtByAFront(r) && !countedByItsFront(r)
+}
+
 // answersFronts serves a turn that a front brings. Where the handler marks a
 // failure as one to wait out (noteHoldable), the answer says so.
 func (s Server) answersFronts(next http.Handler) http.Handler {
