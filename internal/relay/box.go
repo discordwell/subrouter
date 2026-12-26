@@ -59,7 +59,6 @@ type Box struct {
 	transport *http.Transport
 	fresh     *http.Transport // the same, with a new connection each time
 	unpacks   atomic.Bool     // the box's build takes a compressed body
-	downUntil atomic.Int64    // Relay's alone, Unix nanoseconds
 
 	refusal *Refusal // what it says of this machine's token
 
@@ -204,19 +203,6 @@ func (b *Box) connect(ctx context.Context, network, address string, limit time.D
 type errWrongBox struct{ error }
 
 func (e errWrongBox) Unwrap() error { return e.error }
-
-// closedByTheBox tells a closed connection from one on which the box fell
-// silent (silentAfter): that box may be running the turn.
-func closedByTheBox(err error) bool {
-	// net.ErrClosed: net/http read the box's close first, and closed this end.
-	for _, closed := range []error{io.EOF, io.ErrUnexpectedEOF, syscall.ECONNRESET, syscall.EPIPE, net.ErrClosed} {
-		if errors.Is(err, closed) {
-			return true
-		}
-	}
-	// net/http has no name for a connection it saw closed while it was idle.
-	return strings.Contains(err.Error(), "server closed idle connection")
-}
 
 var errLeftTailnet = errors.New("this machine is no longer on the tailnet")
 
