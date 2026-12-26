@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -504,39 +503,36 @@ func TestSupervisorSkipsAProbeRound(t *testing.T) {
 	})
 }
 
-// A replacement that cannot start leaves the silent worker where it is: what
-// it still serves is worth more than a restart that drops every connection.
-// The marker is how a deployment transaction forbids a new worker.
-func TestSupervisorKeepsRunningWhenTheSilentWorkerCannotBeReplaced(t *testing.T) {
-	var marker string
-	p := startProbedSupervisor(t, func(config *supervisorConfig) {
-		marker = filepath.Join(filepath.Dir(config.ControlSocket), "upgrade-inhibited")
-		config.UpgradeInhibitFile = marker
-	})
-	if err := os.WriteFile(marker, []byte("transaction\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+// A real bug, found on 2026-12-24 by stopping a serve that held the lock of sessions.json: each next worker waited for the lock and
+// was given up, and the silent one stayed for good. One failed try costs it nothing. After the second it is killed.
+func TestASilentWorkerThatHoldsALockIsReplaced(t *testing.T) {
+	t.Setenv("SUBROUTER_TEST_FAKE_WORKER_LOCK", filepath.Join(t.TempDir(), "sessions.json.lock"))
+	p := startProbedSupervisor(t, nil)
 	silent := p.silenceActiveWorker(t)
 	p.round(t, 0)
 	p.round(t, 0)
 	refused := p.round(t, 0)
-	requireProbeMisses(t, refused, 3, silent.Active.ID, "after three silent probes with worker changes forbidden")
-	if !strings.Contains(refused.WorkerProbe.ReplaceError, "inhibited") {
-		t.Fatalf("worker_probe.replace_error = %q, want the reason the worker could not be replaced", refused.WorkerProbe.ReplaceError)
+	requireProbeMisses(t, refused, 3, silent.Active.ID, "after three silent probes and one try to replace the worker")
+	if refused.WorkerProbe.ReplaceError == "" {
+		t.Fatal("worker_probe.replace_error does not say why the worker could not be replaced")
+	}
+	p.round(t, 0)
+	for deadline := time.Now().Add(probeTestPatience); ; time.Sleep(20 * time.Millisecond) {
+		pid, err := answeringWorkerPID(p.config.Addr)
+		if err == nil && pid != silent.Worker.PID {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("nobody serves in the place of the silent worker (pid %d): %d, %v", silent.Worker.PID, pid, err)
+		}
+	}
+	if err := syscall.Kill(silent.Worker.PID, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("the silent worker (pid %d) is still there: %v", silent.Worker.PID, err)
 	}
 	select {
 	case <-p.exited:
-		t.Fatalf("the supervisor exited because it could not replace a silent worker: %v", p.err)
+		t.Fatalf("the supervisor ended: %v", p.err)
 	default:
-	}
-
-	if err := os.Remove(marker); err != nil {
-		t.Fatal(err)
-	}
-	replaced := p.round(t, 0)
-	requireReplaced(t, replaced, silent, "one round after worker changes were allowed again")
-	if replaced.WorkerProbe.ReplaceError != "" {
-		t.Fatalf("worker_probe.replace_error = %q after the replacement, want none", replaced.WorkerProbe.ReplaceError)
 	}
 }
 
