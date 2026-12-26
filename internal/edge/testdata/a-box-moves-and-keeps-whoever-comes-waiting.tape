@@ -106,8 +106,8 @@ turn tunnel-4 claude-fable-5-2 -> 200 hello from b1 (x-subrouter-pool local)
 turn tunnel-5 gpt-5.6-codex -> 200 hello from bx (x-subrouter-pool local)
   provider messages as b1 (model claude-opus-5-6)
 turn tunnel-6 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-pool local)
-  provider renews b1
   provider renews c1
+  provider renews b1
   provider renews m1
   provider messages as m1 (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider messages as b1 (model claude-opus-5-6)
@@ -132,8 +132,8 @@ turn tunnel-4 claude-fable-5-2 -> 200 hello from b1 (x-subrouter-pool local)
 turn tunnel-5 gpt-5.6-codex -> 200 hello from bx (x-subrouter-pool local)
   provider messages as b1 (model claude-opus-5-6)
 turn tunnel-6 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-pool local)
-  provider renews b2
   provider renews cx
+  provider renews b2
   provider messages as m1 (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider messages as b1 (model claude-opus-5-6)
 turn mac-cla claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
@@ -182,7 +182,6 @@ turn tunnel-5 gpt-5.6-codex -> 200 hello from bx (x-subrouter-pool local)
   provider messages as b1 (model claude-opus-5-6)
 turn tunnel-6 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-pool local)
   provider messages as m1 (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider renews b1
   provider messages as b1 (model claude-opus-5-6)
 turn mac-cla claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
   provider responses as bx (model gpt-5.6-codex)
@@ -206,6 +205,7 @@ turn tunnel-5 gpt-5.6-codex -> 200 hello from bx (x-subrouter-pool local)
   provider messages as b1 (model claude-opus-5-6)
 turn tunnel-6 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-pool local)
   provider renews c1
+  provider renews b1
   provider renews m1
   provider messages as m1 (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider messages as b1 (model claude-opus-5-6)

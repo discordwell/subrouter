@@ -11,12 +11,12 @@ turn ID claude-opus-5-6 -> 200 hello from c1 (x-subrouter-account c1; x-subroute
 $ sr status 5f3c1a20, on mac
     chat 5f3c1a20, claude-opus, on c1 on two since 00:05.
       why      loses 60% of a week in 60h, when its week rolls
-      before   b1 on one, left because it had nothing left
+      before   b1 on one, left because it was at its limit
 two quiet hours later
 $ sr status 5f3c1a20, on mac
     chat 5f3c1a20, claude-opus, on c1 on two since 00:05.
       why      loses 60% of a week in 60h, when its week rolls
-      before   b1 on one, left because it had nothing left
+      before   b1 on one, left because it was at its limit
 b1 has a new week, and a day has gone by
   provider messages as b1 (model claude-opus-5-6)
 turn ID claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
@@ -25,7 +25,7 @@ $ sr status 5f3c1a20, on mac
       why      loses 90% of a week in 12h, when its week rolls
       before   c1 on two, left because the chat had been idle for over an hour
 $ sr status 5f3c1a20, on one
-    chat 5f3c1a20, on b1 on this machine.
+    chat 5f3c1a20, claude-opus, on b1 on this machine.
       why      not recorded here
       before   not recorded
 $ sr status --json 5f3c1a20

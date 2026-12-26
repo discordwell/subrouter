@@ -469,6 +469,19 @@ var boxes = []Scenario{
 			}
 		}
 	}},
+	{"a-chat-leaves-its-account-on-a-box-that-has-another", virtual, func(s *Stage) {
+		weeks := func(name string) []*Account {
+			return []*Account{{Name: name, Codex: true, Week: 30, WeekRolls: hours(20)}, {Name: name + "-late", Codex: true, Week: 60, WeekRolls: hours(140)}}
+		}
+		mac, _ := s.macAndBox([]*Account{{Name: "m1", Codex: true, Week: 40, WeekRolls: hours(30)}}, weeks("b1"))
+		http, socket := mac.chat("http", gpt), mac.chat("socket", gpt)
+		http.turn()
+		socket.SocketTurn()
+		s.set("b1", func(a *Account) { a.Week = 100 })
+		s.say("the week of b1 is used up. m1 on the laptop loses its week next, and the other account of the box long after")
+		socket.SocketTurn()
+		http.turn()
+	}},
 	{"a-pin-on-a-box", virtual, func(s *Stage) {
 		mac, _ := s.macAndBox([]*Account{liked("m1")}, []*Account{liked("b1"), disliked("b2")})
 		for _, name := range []string{"b2", "b1", "m1"} {

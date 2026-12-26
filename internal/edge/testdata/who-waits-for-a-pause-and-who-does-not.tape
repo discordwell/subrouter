@@ -29,15 +29,12 @@ turn pinned claude-opus-5-6 -> 200 hello from kept (x-subrouter-account kept; x-
   provider messages as far (model claude-opus-5-6)
 turn lives-on-the-box claude-opus-5-6 -> 200 hello from far (x-subrouter-account far; x-subrouter-peer box; x-subrouter-pool remote)
   provider messages as far (model claude-opus-5-6)
-  provider messages as near (model claude-opus-5-6)
   provider messages as far (model claude-opus-5-6)
 turn lives-on-the-box claude-opus-5-6 -> 200 hello from far (x-subrouter-account far; x-subrouter-peer box; x-subrouter-pool remote)
 the box's account pauses for a shorter time than the laptop's. That took less than 25 seconds: true
   provider messages as far (model claude-opus-5-6)
-  provider messages as near (model claude-opus-5-6)
-turn lives-on-the-box claude-opus-5-6 -> 502 "subrouter is shutting down; retry"
+turn lives-on-the-box claude-opus-5-6 -> 502 api_error: subrouter: subrouter is restarting. Retry. (retry-after 5)
 the laptop's daemon stops and starts while the turn waits. That took less than 5 seconds: true
-  provider messages as near (model claude-opus-5-6)
   provider messages as far (model claude-opus-5-6)
 turn lives-on-the-box claude-opus-5-6 -> 200 hello from far (x-subrouter-account far; x-subrouter-peer box; x-subrouter-pool remote)
 two turns in a row are refused: 429 and 503
