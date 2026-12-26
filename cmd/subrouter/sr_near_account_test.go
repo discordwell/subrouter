@@ -192,7 +192,7 @@ func TestClaudeAddOneCharacterFromALocalProfileAsksFirst(t *testing.T) {
 			t.Fatalf("add: %v\n%s", err, out)
 		}
 		if !strings.Contains(out, question) ||
-			!strings.Contains(out, fmt.Sprintf("Profile %q already exists -- re-authenticating it in place.", serverHeldName)) {
+			!strings.Contains(out, fmt.Sprintf("Profile %q already exists -- signing in to it again.", serverHeldName)) {
 			t.Fatalf("y did not sign the existing profile in again:\n%s", out)
 		}
 		m.requireNoLocalProfile(droppedLetter)
@@ -297,7 +297,7 @@ func TestClaudeAddAsksNothingOfANameThatIsNoNearMiss(t *testing.T) {
 		{"box12", func(t *testing.T, _ string) { m.requireRefreshToken("box12") }},
 		{"seat4", func(t *testing.T, _ string) { m.requireRefreshToken("seat4") }},
 		{"work", func(t *testing.T, out string) {
-			if !strings.Contains(out, `Profile "Work" already exists -- re-authenticating it in place.`) {
+			if !strings.Contains(out, `Profile "Work" already exists -- signing in to it again.`) {
 				t.Fatalf("not signed in again:\n%s", out)
 			}
 		}},

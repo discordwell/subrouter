@@ -26,7 +26,6 @@ const accountRollbackActiveFile = ".account-rollback-active"
 const (
 	accountRollbackJournalVersion     = 2
 	accountRollbackTargetGeneric      = "generic-callback"
-	accountRollbackTargetClaude       = "claude-unpublished-profile"
 	accountRollbackTargetClaudeDelete = "claude-profile-delete"
 	accountRollbackTargetTenantDelete = "tenant-account-delete"
 	accountRollbackPrepared           = "prepared"
@@ -77,31 +76,6 @@ func claudeProfileRollbackVersion(profileName, instanceDir string) string {
 	body := []byte(profileName + "\x00" + instanceDir)
 	digest := sha256.Sum256(body)
 	return hex.EncodeToString(digest[:])
-}
-
-func prepareClaudeProfileRollback(ctx context.Context, storeDir, profileName string) (accountRollbackJournal, bool, error) {
-	if err := agentclaude.ValidateProfileNameAllowEmail(profileName); err != nil {
-		return accountRollbackJournal{}, false, fmt.Errorf("invalid Claude rollback target %q: %w", profileName, err)
-	}
-	store := agentclaude.Store{Dir: storeDir}
-	if _, found, err := readAccountRollbackJournal(storeDir); err != nil {
-		return accountRollbackJournal{}, false, err
-	} else if found {
-		return accountRollbackJournal{}, false, errors.New("another account rollback journal is already active")
-	}
-	var journal accountRollbackJournal
-	found, err := store.PrepareUnpublishedProfileRemovalContext(ctx, profileName, func(instanceDir string) error {
-		journal = accountRollbackJournal{
-			Version:             accountRollbackJournalVersion,
-			Target:              accountRollbackTargetClaude,
-			TargetID:            profileName,
-			TargetInstanceDir:   instanceDir,
-			PreconditionVersion: claudeProfileRollbackVersion(profileName, instanceDir),
-			Progress:            accountRollbackPrepared,
-		}
-		return writeAccountRollbackJournal(storeDir, journal)
-	})
-	return journal, found, err
 }
 
 func prepareClaudeProfileDelete(
@@ -217,7 +191,7 @@ func readAccountRollbackJournal(storeDir string) (accountRollbackJournal, bool, 
 		if journal.TargetID != "" || journal.TargetStoreDir != "" || journal.TargetInstanceDir != "" || journal.PreconditionVersion != "" || journal.CredentialVersion != "" || journal.StoredTargetID != "" || journal.StoredStoreDir != "" || journal.StoredProvider != "" || journal.StoredVersion != "" || journal.QwenConsoleRoot != "" || journal.QwenConsoleFound || journal.QwenConsoleVersion != "" {
 			return journal, true, errors.New("generic account rollback journal unexpectedly names a target")
 		}
-	case accountRollbackTargetClaude, accountRollbackTargetClaudeDelete, accountRollbackTargetTenantDelete:
+	case accountRollbackTargetClaudeDelete, accountRollbackTargetTenantDelete:
 		if err := agentclaude.ValidateProfileNameAllowEmail(journal.TargetID); err != nil {
 			return journal, true, fmt.Errorf("Claude account rollback journal target %q is invalid: %w", journal.TargetID, err)
 		}
@@ -231,21 +205,11 @@ func readAccountRollbackJournal(storeDir string) (accountRollbackJournal, bool, 
 		if journal.PreconditionVersion != wantVersion {
 			return journal, true, fmt.Errorf("Claude account rollback journal identity version does not match target %q", journal.TargetID)
 		}
-		if (journal.Target == accountRollbackTargetClaudeDelete || journal.Target == accountRollbackTargetTenantDelete) && journal.CredentialVersion == "" {
-			return journal, true, errors.New("Claude deletion journal credential version is missing")
+		if !validAccountRollbackDigest(journal.CredentialVersion) {
+			return journal, true, errors.New("Claude deletion journal credential version is invalid")
 		}
-		if journal.CredentialVersion != "" {
-			decoded, decodeErr := hex.DecodeString(journal.CredentialVersion)
-			if decodeErr != nil || len(decoded) != sha256.Size || strings.ToLower(journal.CredentialVersion) != journal.CredentialVersion {
-				return journal, true, errors.New("Claude rollback journal credential version is invalid")
-			}
-		}
-		if journal.Target == accountRollbackTargetClaudeDelete || journal.Target == accountRollbackTargetTenantDelete {
-			if !filepath.IsAbs(journal.TargetStoreDir) || filepath.Clean(journal.TargetStoreDir) != journal.TargetStoreDir || journal.TargetStoreDir == string(filepath.Separator) {
-				return journal, true, errors.New("Claude deletion journal store directory is invalid")
-			}
-		} else if journal.TargetStoreDir != "" {
-			return journal, true, errors.New("unpublished Claude rollback journal unexpectedly names a store directory")
+		if !filepath.IsAbs(journal.TargetStoreDir) || filepath.Clean(journal.TargetStoreDir) != journal.TargetStoreDir || journal.TargetStoreDir == string(filepath.Separator) {
+			return journal, true, errors.New("Claude deletion journal store directory is invalid")
 		}
 		if journal.Target == accountRollbackTargetTenantDelete {
 			if journal.StoredTargetID == "" {
@@ -275,7 +239,9 @@ func readAccountRollbackJournal(storeDir string) (accountRollbackJournal, bool, 
 			return journal, true, errors.New("Claude rollback journal unexpectedly names a stored account")
 		}
 	default:
-		return journal, true, fmt.Errorf("account rollback journal target type %q is unsupported", journal.Target)
+		// Such as the failed sign-in of a build from before 2026-12-26. It is no
+		// reason to serve none.
+		return journal, true, fmt.Errorf("%w: its target %q is unsupported", errRollbackJournalUnreadable, journal.Target)
 	}
 	return journal, true, nil
 }
@@ -324,10 +290,10 @@ func reconcileCompletedAccountRollback(ctx context.Context, accountStore account
 	}
 	switch journal.Progress {
 	case accountRollbackPrepared:
-		if journal.Target != accountRollbackTargetClaude && journal.Target != accountRollbackTargetClaudeDelete {
+		if journal.Target != accountRollbackTargetClaudeDelete {
 			return false, errAccountRollbackIncomplete
 		}
-		removed, removeErr := replayPreparedClaudeProfileRollback(ctx, storeDir, journal)
+		removed, removeErr := replayPreparedClaudeProfileRollback(ctx, journal)
 		if !removed {
 			if journal.Target == accountRollbackTargetClaudeDelete && errors.Is(removeErr, agentclaude.ErrProfileRemovalCredentialChanged) {
 				if clearErr := clearAccountRollbackActive(storeDir); clearErr != nil {
@@ -378,12 +344,8 @@ func reconcileCompletedAccountRollback(ctx context.Context, accountStore account
 	return true, nil
 }
 
-func replayPreparedClaudeProfileRollback(ctx context.Context, storeDir string, journal accountRollbackJournal) (bool, error) {
-	claudeStoreDir := storeDir
-	if journal.Target == accountRollbackTargetClaudeDelete || journal.Target == accountRollbackTargetTenantDelete {
-		claudeStoreDir = journal.TargetStoreDir
-	}
-	store := agentclaude.Store{Dir: claudeStoreDir}
+func replayPreparedClaudeProfileRollback(ctx context.Context, journal accountRollbackJournal) (bool, error) {
+	store := agentclaude.Store{Dir: journal.TargetStoreDir}
 	completed, err := store.CompleteExactProfileRemovalContext(ctx, journal.TargetID, agentclaude.ProfileRemovalSnapshot{
 		InstanceDir: journal.TargetInstanceDir, CredentialVersion: journal.CredentialVersion,
 	})
@@ -470,7 +432,7 @@ func reconcileTenantAccountDeleteWithLease(
 	lease *accounts.StoredAccountLease,
 ) (bool, error) {
 	if journal.Progress == accountRollbackPrepared {
-		removed, removeErr := replayPreparedClaudeProfileRollback(ctx, storeDir, journal)
+		removed, removeErr := replayPreparedClaudeProfileRollback(ctx, journal)
 		if !removed {
 			if errors.Is(removeErr, agentclaude.ErrProfileRemovalCredentialChanged) {
 				return abandonChangedTenantDelete(storeDir, removeErr, publishGeneration)
@@ -547,7 +509,7 @@ func removeJournaledClaudeProfileLocked(
 	if err != nil || !found {
 		return false, err
 	}
-	removed, cleanupErr := replayPreparedClaudeProfileRollback(ctx, storeDir, journal)
+	removed, cleanupErr := replayPreparedClaudeProfileRollback(ctx, journal)
 	if !removed {
 		if errors.Is(cleanupErr, agentclaude.ErrProfileRemovalCredentialChanged) {
 			if clearErr := clearAccountRollbackActive(storeDir); clearErr != nil {
@@ -594,7 +556,7 @@ func removeJournaledTenantAccountLocked(
 	if err != nil || !found {
 		return false, err
 	}
-	claudeRemoved, cleanupErr := replayPreparedClaudeProfileRollback(ctx, storeDir, journal)
+	claudeRemoved, cleanupErr := replayPreparedClaudeProfileRollback(ctx, journal)
 	if !claudeRemoved {
 		if errors.Is(cleanupErr, agentclaude.ErrProfileRemovalCredentialChanged) {
 			if clearErr := clearAccountRollbackActive(storeDir); clearErr != nil {
@@ -766,57 +728,6 @@ func WithAccountDiskMutationPublication(
 	mutate func(publish func() error) error,
 ) error {
 	return withAccountDiskMutationPublication(ctx, conventionalAccountStore(storeDir), advanceAccountDiskGeneration, mutate)
-}
-
-// RollbackUnpublishedClaudeProfileDiskMutation durably identifies and removes
-// one unpublished Claude profile. Unlike the compatibility callback form, its
-// prepared journal is replayable after a crash because it records the exact
-// validated profile identity and a non-secret version of its registry entry.
-func RollbackUnpublishedClaudeProfileDiskMutation(
-	ctx context.Context,
-	storeDir string,
-	profileName string,
-) (removed bool, err error) {
-	return rollbackUnpublishedClaudeProfileDiskMutation(ctx, storeDir, profileName, advanceAccountDiskGeneration)
-}
-
-func rollbackUnpublishedClaudeProfileDiskMutation(
-	ctx context.Context,
-	storeDir string,
-	profileName string,
-	publishGeneration func(string) error,
-) (removed bool, err error) {
-	lock, err := lockAccountImportTransaction(ctx, storeDir)
-	if err != nil {
-		return false, err
-	}
-	defer func() { err = errors.Join(err, lock.Close()) }()
-	_, found, err := prepareClaudeProfileRollback(ctx, storeDir, profileName)
-	if err != nil || !found {
-		return false, err
-	}
-	// Wake workers that are not already polling the fail-closed marker. The
-	// marker remains authoritative if this publication or a later step fails.
-	initialPublishErr := publishGeneration(storeDir)
-	journal, _, err := readAccountRollbackJournal(storeDir)
-	if err != nil {
-		return false, errors.Join(initialPublishErr, err)
-	}
-	removed, cleanupErr := replayPreparedClaudeProfileRollback(ctx, storeDir, journal)
-	if !removed {
-		return false, errors.Join(initialPublishErr, cleanupErr)
-	}
-	if err := markAccountRollbackRemoved(storeDir); err != nil {
-		return true, errors.Join(initialPublishErr, cleanupErr, err)
-	}
-	completionPublishErr := publishGeneration(storeDir)
-	if completionPublishErr != nil {
-		return true, errors.Join(initialPublishErr, cleanupErr, completionPublishErr)
-	}
-	if err := markAccountRollbackPublished(storeDir); err != nil {
-		return true, errors.Join(initialPublishErr, cleanupErr, err)
-	}
-	return true, errors.Join(initialPublishErr, cleanupErr, clearAccountRollbackActive(storeDir))
 }
 
 func withAccountDiskMutationPublication(

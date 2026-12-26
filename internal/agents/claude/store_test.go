@@ -1866,7 +1866,7 @@ func TestExactRemovalDetectsIdenticalPayloadAddedAtLegacyPath(t *testing.T) {
 }
 
 func TestProductionRemovalPrimitivesRevalidateCredentialAfterStaging(t *testing.T) {
-	for _, operation := range []string{"remove", "remove-unpublished", "complete-exact"} {
+	for _, operation := range []string{"remove", "complete-exact"} {
 		t.Run(operation, func(t *testing.T) {
 			store := Store{Dir: filepath.Join(t.TempDir(), "claude-store")}
 			if err := store.ImportProfileCredential("work", CredentialInfo{AccessToken: "old", RefreshToken: "old-refresh"}); err != nil {
@@ -1904,8 +1904,6 @@ func TestProductionRemovalPrimitivesRevalidateCredentialAfterStaging(t *testing.
 			switch operation {
 			case "remove":
 				removed, err = store.RemoveProfileContext(t.Context(), "work")
-			case "remove-unpublished":
-				removed, err = store.RemoveUnpublishedProfileContext(t.Context(), "work")
 			case "complete-exact":
 				removed, err = store.CompleteExactProfileRemovalContext(t.Context(), "work", snapshot)
 			}
