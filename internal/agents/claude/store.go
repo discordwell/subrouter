@@ -169,24 +169,17 @@ func (s Store) MarkProfileSupersedes(name string, servers ...string) error {
 // updateProfile writes the registry when change reports that it changed the
 // profile.
 func (s Store) updateProfile(operation, name string, change func(*Profile) bool) error {
-	lock, err := s.lockList(context.Background())
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	data, err := s.readProfilesStrict()
-	if err != nil {
-		return err
-	}
-	profile, ok := data.Profiles[name]
-	if !ok {
-		return fmt.Errorf("no Claude profile named %q", name)
-	}
-	if !change(&profile) {
+	return s.changeProfiles(context.Background(), operation, func(data *profilesFile) error {
+		profile, ok := data.Profiles[name]
+		if !ok {
+			return fmt.Errorf("no Claude profile named %q", name)
+		}
+		if !change(&profile) {
+			return errListUnchanged
+		}
+		data.Profiles[name] = profile
 		return nil
-	}
-	data.Profiles[name] = profile
-	return reportCommittedProfileRegistryWrite(operation, s.writeProfiles(data))
+	})
 }
 
 type profilesFile struct {
@@ -777,69 +770,56 @@ func (s Store) ActiveProfile() string {
 }
 
 func (s Store) SetActiveProfile(name string) error {
-	lock, err := s.lockList(context.Background())
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	data, err := s.readProfilesStrict()
-	if err != nil {
-		return err
-	}
-	profile, ok := data.Profiles[name]
-	if !ok {
-		return fmt.Errorf("profile %q not found", name)
-	}
-	data.Active = name
-	profile.LastUsed = time.Now().UTC().Format(time.RFC3339)
-	data.Profiles[name] = profile
-	return reportCommittedProfileRegistryWrite("set active profile", s.writeProfiles(data))
+	return s.changeProfiles(context.Background(), "set active profile", func(data *profilesFile) error {
+		profile, ok := data.Profiles[name]
+		if !ok {
+			return fmt.Errorf("profile %q not found", name)
+		}
+		data.Active = name
+		profile.LastUsed = time.Now().UTC().Format(time.RFC3339)
+		data.Profiles[name] = profile
+		return nil
+	})
 }
 
-func (s Store) CreateProfile(name string) (string, error) {
+func (s Store) CreateProfile(name string) (instancePath string, err error) {
 	if err := ValidateProfileNameAllowEmail(name); err != nil {
 		return "", err
 	}
-	lock, err := s.lockList(context.Background())
-	if err != nil {
-		return "", err
-	}
-	defer lock.Close()
-	data, err := s.readProfilesStrict()
-	if err != nil {
-		return "", err
-	}
-	if _, ok := data.Profiles[name]; ok {
-		return "", fmt.Errorf("profile %q already exists", name)
-	}
-	if twin, ok := caseTwin(data, name, ""); ok {
-		return "", caseTwinError(name, twin)
-	}
-	// A free NAME does not mean a free directory. RenameProfile keeps the
-	// directory it had, so after chip-a -> cookie a new `chip-a`
-	// computes cookie's directory. Sharing a directory shares the credential
-	// file and the keychain item, and RemoveProfile on either name then deletes
-	// both -- which is what a move does to the profile it moves. So pick the
-	// first directory nobody owns (a counter, never a refusal: a refusal left a
-	// renamed-away name un-creatable forever), and keep the physical-identity
-	// check below only as a backstop for aliases the registry cannot see.
-	dir := freeProfileDir(data, profileDirForName(name), name)
-	if err := s.ensureClaudeProfileInstanceDirAvailable(data, name, dir); err != nil {
-		return "", err
-	}
-	instancePath := s.PreferredInstancePath(filepath.Join(s.InstancesDir(), dir))
-	if err := s.initInstanceDir(instancePath); err != nil {
-		return "", err
-	}
-	data.Profiles[name] = Profile{
-		Name:      name,
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
-		Dir:       dir,
-	}
-	if data.Active == "" {
-		data.Active = name
-	}
-	return instancePath, reportCommittedProfileRegistryWrite("create profile", s.writeProfiles(data))
+	err = s.changeProfiles(context.Background(), "create profile", func(data *profilesFile) error {
+		if _, ok := data.Profiles[name]; ok {
+			return fmt.Errorf("profile %q already exists", name)
+		}
+		if twin, ok := caseTwin(*data, name, ""); ok {
+			return caseTwinError(name, twin)
+		}
+		// A free NAME does not mean a free directory. RenameProfile keeps the
+		// directory it had, so after chip-a -> cookie a new `chip-a`
+		// computes cookie's directory. Sharing a directory shares the credential
+		// file and the keychain item, and RemoveProfile on either name then deletes
+		// both -- which is what a move does to the profile it moves. So pick the
+		// first directory nobody owns (a counter, never a refusal: a refusal left a
+		// renamed-away name un-creatable forever), and keep the physical-identity
+		// check below only as a backstop for aliases the registry cannot see.
+		dir := freeProfileDir(*data, profileDirForName(name), name)
+		if err := s.ensureClaudeProfileInstanceDirAvailable(*data, name, dir); err != nil {
+			return err
+		}
+		instancePath = s.PreferredInstancePath(filepath.Join(s.InstancesDir(), dir))
+		if err := s.initInstanceDir(instancePath); err != nil {
+			return err
+		}
+		data.Profiles[name] = Profile{
+			Name:      name,
+			CreatedAt: time.Now().UTC().Format(time.RFC3339),
+			Dir:       dir,
+		}
+		if data.Active == "" {
+			data.Active = name
+		}
+		return nil
+	})
+	return instancePath, err
 }
 
 func (s Store) CreateTempInstance() (string, string, error) {
@@ -855,36 +835,29 @@ func (s Store) RegisterProfile(name, dir string) error {
 	if !safeProfileDir(dir) {
 		return errors.New("Claude profile directory is invalid")
 	}
-	lock, err := s.lockList(context.Background())
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	data, err := s.readProfilesStrict()
-	if err != nil {
-		return err
-	}
-	if err := s.ensureClaudeProfileInstanceDirAvailable(data, name, dir); err != nil {
-		return err
-	}
-	profile, ok := data.Profiles[name]
-	if ok {
-		profile.LastUsed = time.Now().UTC().Format(time.RFC3339)
-		profile.Dir = dir
-		// A login registered into the profile supersedes an unfinished move.
-		profile.MovingTo, profile.MovingSince, profile.MovingPlace = "", "", ""
-	} else {
-		profile = Profile{
-			Name:      name,
-			CreatedAt: time.Now().UTC().Format(time.RFC3339),
-			Dir:       dir,
+	return s.changeProfiles(context.Background(), "register profile", func(data *profilesFile) error {
+		if err := s.ensureClaudeProfileInstanceDirAvailable(*data, name, dir); err != nil {
+			return err
 		}
-	}
-	data.Profiles[name] = profile
-	if data.Active == "" {
-		data.Active = name
-	}
-	return reportCommittedProfileRegistryWrite("register profile", s.writeProfiles(data))
+		profile, ok := data.Profiles[name]
+		if ok {
+			profile.LastUsed = time.Now().UTC().Format(time.RFC3339)
+			profile.Dir = dir
+			// A login registered into the profile supersedes an unfinished move.
+			profile.MovingTo, profile.MovingSince, profile.MovingPlace = "", "", ""
+		} else {
+			profile = Profile{
+				Name:      name,
+				CreatedAt: time.Now().UTC().Format(time.RFC3339),
+				Dir:       dir,
+			}
+		}
+		data.Profiles[name] = profile
+		if data.Active == "" {
+			data.Active = name
+		}
+		return nil
+	})
 }
 
 // RenameProfile re-keys a profile in the registry and leaves its instance
@@ -904,47 +877,40 @@ func (s Store) RenameProfile(oldName, newName string) error {
 	if err := ValidateProfileNameAllowEmail(newName); err != nil {
 		return err
 	}
-	lock, err := s.lockList(context.Background())
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	data, err := s.readProfilesStrict()
-	if err != nil {
-		return err
-	}
-	profile, ok := data.Profiles[oldName]
-	if !ok {
-		return fmt.Errorf("no Claude profile named %q", oldName)
-	}
-	if oldName == newName {
+	return s.changeProfiles(context.Background(), "rename profile", func(data *profilesFile) error {
+		profile, ok := data.Profiles[oldName]
+		if !ok {
+			return fmt.Errorf("no Claude profile named %q", oldName)
+		}
+		if oldName == newName {
+			return errListUnchanged
+		}
+		if profile.MovingTo != "" {
+			// The server may hold this login already, under the old name. A new one
+			// here would hide that from the move that finishes it (PATCHES §163).
+			return fmt.Errorf("%w: %q is moving to %s and keeps its name until then", ErrProfileMoving, oldName, profile.MovingTo)
+		}
+		if _, exists := data.Profiles[newName]; exists {
+			return fmt.Errorf("a Claude profile named %q already exists", newName)
+		}
+		if twin, ok := caseTwin(*data, newName, oldName); ok {
+			return caseTwinError(newName, twin)
+		}
+		// A registry written before every profile carried Dir resolves the
+		// directory from the NAME; pin it before the name changes, or the renamed
+		// profile would silently point at sanitizeName(newName) instead.
+		if profile.Dir == "" {
+			profile.Dir = resolvedClaudeProfileInstanceDir(oldName, profile)
+		}
+		profile.Name = newName
+		profile.Supersedes = nil // of the old name
+		delete(data.Profiles, oldName)
+		data.Profiles[newName] = profile
+		if data.Active == oldName {
+			data.Active = newName
+		}
 		return nil
-	}
-	if profile.MovingTo != "" {
-		// The server may hold this login already, under the old name. A new one
-		// here would hide that from the move that finishes it (PATCHES §163).
-		return fmt.Errorf("%w: %q is moving to %s and keeps its name until then", ErrProfileMoving, oldName, profile.MovingTo)
-	}
-	if _, exists := data.Profiles[newName]; exists {
-		return fmt.Errorf("a Claude profile named %q already exists", newName)
-	}
-	if twin, ok := caseTwin(data, newName, oldName); ok {
-		return caseTwinError(newName, twin)
-	}
-	// A registry written before every profile carried Dir resolves the
-	// directory from the NAME; pin it before the name changes, or the renamed
-	// profile would silently point at sanitizeName(newName) instead.
-	if profile.Dir == "" {
-		profile.Dir = resolvedClaudeProfileInstanceDir(oldName, profile)
-	}
-	profile.Name = newName
-	profile.Supersedes = nil // of the old name
-	delete(data.Profiles, oldName)
-	data.Profiles[newName] = profile
-	if data.Active == oldName {
-		data.Active = newName
-	}
-	return reportCommittedProfileRegistryWrite("rename profile", s.writeProfiles(data))
+	})
 }
 
 // profileRefreshLockPath is the lock of one login (holdLogin). It lies beside

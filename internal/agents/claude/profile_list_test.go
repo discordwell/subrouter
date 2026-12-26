@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -145,5 +146,47 @@ func TestAProfileListWithoutACopyIsNotAnEmptyOne(t *testing.T) {
 	}
 	if fresh := (Store{Dir: t.TempDir()}); fresh.ProfileListError() != nil {
 		t.Errorf("a store without a login: %v", fresh.ProfileListError())
+	}
+}
+
+// Two commands change the list at once. Whichever waits goes by the list that
+// the other one left, or a login that was just added is gone, and one on its
+// way to a server loses its mark and is renewed in both places.
+func TestNoChangeOfTheListLosesAnother(t *testing.T) {
+	for operation, change := range map[string]func(Store) error{
+		"switch": func(s Store) error { return s.SetActiveProfile("work") },
+		"rename": func(s Store) error { return s.RenameProfile("work", "play") },
+		"mark":   func(s Store) error { return s.MarkProfileSupersedes("work", "home") },
+		"add":    func(s Store) error { return s.RegisterProfile("new", "new") },
+		"create": func(s Store) error { _, err := s.CreateProfile("new"); return err },
+		"sign in": func(s Store) error {
+			return s.ImportProfileCredential("work", CredentialInfo{AccessToken: "b", RefreshToken: "b"})
+		},
+		"remove": func(s Store) error { _, err := s.RemoveProfile("work"); return err },
+	} {
+		t.Run(operation, func(t *testing.T) {
+			swapKeychain(t, newFakeKeychain())
+			store := Store{Dir: filepath.Join(t.TempDir(), "codex")}
+			for _, name := range []string{"work", "other"} {
+				if err := store.ImportProfileCredential(name, CredentialInfo{AccessToken: "a", RefreshToken: "a"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			changed := make(chan error, 1)
+			err := store.changeProfiles(t.Context(), "test", func(data *profilesFile) error {
+				go func() { changed <- change(store) }()
+				time.Sleep(200 * time.Millisecond) // it waits for the list
+				other := data.Profiles["other"]
+				other.MovingTo = "home"
+				data.Profiles["other"] = other
+				return nil
+			})
+			if err := errors.Join(err, <-changed); err != nil {
+				t.Fatal(err)
+			}
+			if other, _ := store.FindProfile("other"); other.MovingTo != "home" {
+				t.Fatalf("the change of another command is lost: %+v", other)
+			}
+		})
 	}
 }
