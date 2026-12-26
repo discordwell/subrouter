@@ -1,0 +1,51 @@
+name: Step 14, tries
+# Never merged. The rig of sr update under today's supervisors, and each new test with the fault that it has to see.
+on:
+  push:
+    branches: [rebuild-14-try]
+permissions:
+  contents: read
+jobs:
+  old:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        shape: [mac, box]
+    runs-on: ${{ matrix.os }}
+    name: old ${{ matrix.shape }} on ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: bash rig/build.sh "$PWD" "$RUNNER_TEMP/rig"
+      - run: |
+          if [ "$(uname)" = Darwin ]; then python3 rig/old.py "$RUNNER_TEMP/rig" ${{ matrix.shape }} 4
+          else sudo unshare -n -- sh -c "ip link set lo up && exec sudo -u $USER env PATH=$PATH python3 rig/old.py $RUNNER_TEMP/rig ${{ matrix.shape }} 4"; fi
+  fault:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        fault: [none,c01,c02,d01,d02,h01,h02,h03,h04,h05,h06,h07,h08,s01,u01,u02,u03,u04,u05,u06,u07,u08,u09,u10,u11,u12]
+    name: fault ${{ matrix.fault }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: |
+          export CGO_ENABLED=0
+          if [ "${{ matrix.fault }}" = none ]; then
+            go test -count=1 -v ./cmd/subrouter -run "^($(sed -n '1s/^# //p' rig/faults/*.patch | sort -u | paste -sd'|' -))\$" > out 2>&1; code=$?
+            grep -E '^(---|ok|FAIL|panic)|_test.go' out | cut -c1-300; exit $code
+          fi
+          test=$(sed -n '1s/^# //p' rig/faults/${{ matrix.fault }}.patch)
+          git apply rig/faults/${{ matrix.fault }}.patch && echo planted
+          go vet ./cmd/subrouter 2>&1 | head
+          if go test -count=1 -timeout 5m ./cmd/subrouter -run "^$test\$" > out 2>&1; then echo "RESULT ${{ matrix.fault }} $test UNSEEN"; exit 1; fi
+          grep -E '^(---|ok|FAIL|panic)|_test.go|\.go:[0-9]+:[0-9]+:' out | cut -c1-300 | head -20
+          grep -q -- '--- FAIL' out && echo "RESULT ${{ matrix.fault }} $test seen"

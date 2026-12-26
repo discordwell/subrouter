@@ -1,0 +1,12 @@
+# TestAWorkerThatLeavesAcceptsNobody
+diff --git a/cmd/subrouter/serve_handed.go b/cmd/subrouter/serve_handed.go
+--- a/cmd/subrouter/serve_handed.go
++++ b/cmd/subrouter/serve_handed.go
+@@ -71,6 +71,7 @@
+ 			w.serveUntilLeaving(server.Serve, loopbackTCPListener{Listener: claude, addr: claude.Addr()}, handedClaude)
+ 		}
+ 	})
++	begin()
+ 	next := server.Handler
+ 	server.Handler = http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+ 		if r.URL.Path != servePath || r.Method != http.MethodPost {

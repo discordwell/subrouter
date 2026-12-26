@@ -1,0 +1,8 @@
+(version 1)(allow default)
+(deny process-exec (literal "/usr/bin/security") (literal "/bin/launchctl"))
+; nothing leaves this computer (BUILDERS.md rule 10): no address but loopback, and no name is looked up
+(deny network-outbound (remote ip "*:*"))
+(deny network-outbound (literal "/private/var/run/mDNSResponder"))
+(allow network-outbound (remote ip "localhost:*"))
+(deny network-outbound (remote tcp "localhost:31415") (remote tcp "localhost:31416"))
+(deny network-bind (local tcp "*:31415") (local tcp "*:31416"))

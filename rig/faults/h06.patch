@@ -1,0 +1,13 @@
+# TestAWorkerLeavesWithItsSupervisor
+diff --git a/cmd/subrouter/serve_handed.go b/cmd/subrouter/serve_handed.go
+--- a/cmd/subrouter/serve_handed.go
++++ b/cmd/subrouter/serve_handed.go
+@@ -90,7 +90,7 @@
+ 	for ; parent != ""; time.Sleep(200 * time.Millisecond) {
+ 		if strconv.Itoa(os.Getppid()) != parent {
+ 			if !isTheOne.Load() {
+-				os.Exit(1)
++				return
+ 			}
+ 			slog.Warn("the supervisor is gone; this worker leaves")
+ 			if self, err := os.FindProcess(os.Getpid()); err == nil {

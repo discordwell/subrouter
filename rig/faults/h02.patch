@@ -1,0 +1,13 @@
+# TestAWorkerLeavesWithItsSupervisor
+diff --git a/cmd/subrouter/serve_handed.go b/cmd/subrouter/serve_handed.go
+--- a/cmd/subrouter/serve_handed.go
++++ b/cmd/subrouter/serve_handed.go
+@@ -88,7 +88,7 @@
+ func leaveWithoutSupervisor() {
+ 	parent := os.Getenv(supervisorPIDEnv)
+ 	for ; parent != ""; time.Sleep(200 * time.Millisecond) {
+-		if strconv.Itoa(os.Getppid()) != parent {
++		if strconv.Itoa(os.Getppid()) == "-1" {
+ 			if !isTheOne.Load() {
+ 				os.Exit(1)
+ 			}

@@ -1,0 +1,13 @@
+# TestUpdate
+diff --git a/cmd/subrouter/update.go b/cmd/subrouter/update.go
+--- a/cmd/subrouter/update.go
++++ b/cmd/subrouter/update.go
+@@ -253,7 +253,7 @@
+ 		switch {
+ 		case err != nil || now.PID == u.before.PID:
+ 			continue
+-		case now.Untold != "": // with the flags of its service this build would not start
++		case now.Untold == "never": // with the flags of its service this build would not start
+ 			return "", errors.New("it could not be the supervisor of this machine: " + now.Untold)
+ 		case now.Accounts == nil && !goesBack:
+ 			return "", errors.New("it is from before sr update, and does not say how many accounts it has")

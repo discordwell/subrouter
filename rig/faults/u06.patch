@@ -1,0 +1,14 @@
+# TestUpdate
+diff --git a/cmd/subrouter/update.go b/cmd/subrouter/update.go
+--- a/cmd/subrouter/update.go
++++ b/cmd/subrouter/update.go
+@@ -117,9 +117,6 @@
+ 		return err
+ 	}
+ 	defer lock.Close()
+-	if err := u.endAnother(); err != nil {
+-		return err
+-	}
+ 	defer os.Remove(u.staged())
+ 	if err := u.stage(ctx, from); err != nil {
+ 		return err

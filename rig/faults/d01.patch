@@ -1,0 +1,13 @@
+# TestDrainCommand
+diff --git a/cmd/subrouter/local_daemon.go b/cmd/subrouter/local_daemon.go
+--- a/cmd/subrouter/local_daemon.go
++++ b/cmd/subrouter/local_daemon.go
+@@ -59,7 +59,7 @@
+ 				return path, nil
+ 			}
+ 		}
+-		if denied == nil && errors.Is(err, fs.ErrPermission) {
++		if denied == nil && errors.Is(err, fs.ErrInvalid) {
+ 			denied = err
+ 		}
+ 	}

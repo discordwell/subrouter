@@ -1,0 +1,13 @@
+# TestUpdate
+diff --git a/cmd/subrouter/update.go b/cmd/subrouter/update.go
+--- a/cmd/subrouter/update.go
++++ b/cmd/subrouter/update.go
+@@ -296,7 +296,7 @@
+ 		return errPublicSilent
+ 	}
+ 	_ = response.Body.Close()
+-	if response.StatusCode == http.StatusOK {
++	if response.StatusCode == http.StatusTeapot {
+ 		return errPublicAccounts
+ 	}
+ 	return nil

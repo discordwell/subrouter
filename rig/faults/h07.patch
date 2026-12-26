@@ -1,0 +1,23 @@
+# TestAWorkerAcceptsAgainWhenItHasDescriptors
+diff --git a/cmd/subrouter/serve_listen.go b/cmd/subrouter/serve_listen.go
+--- a/cmd/subrouter/serve_listen.go
++++ b/cmd/subrouter/serve_listen.go
+@@ -109,7 +109,18 @@
+ 	return w.publicServer.ServeTLS(listener, "", "")
+ }
+ 
++type givesUp struct{ net.Listener }
++
++func (l givesUp) Accept() (net.Conn, error) {
++	conn, err := l.Listener.Accept()
++	if err != nil {
++		return nil, net.ErrClosed
++	}
++	return conn, nil
++}
++
+ func sayWhyItStopped(serve func(net.Listener) error, listener net.Listener, which, address string) {
++	listener = givesUp{listener}
+ 	if err := serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+ 		slog.Error(which+" listener stopped", "do", "restart the daemon", "addr", address, "error", err)
+ 	}

@@ -1,0 +1,13 @@
+# TestACommandOverControlSockEndsBeforeTheDaemon
+diff --git a/internal/proxy/request_progress.go b/internal/proxy/request_progress.go
+--- a/internal/proxy/request_progress.go
++++ b/internal/proxy/request_progress.go
+@@ -297,7 +297,7 @@
+ 	working, abandoned := 0, 0
+ 	for p := range t.live {
+ 		silent := p.silentFor(now)
+-		if silent >= t.stuckAfter && !p.command {
++		if silent >= t.stuckAfter {
+ 			p.cutNow(now, t.grace)
+ 		}
+ 		switch {

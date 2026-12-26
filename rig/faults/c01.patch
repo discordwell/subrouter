@@ -1,0 +1,12 @@
+# TestControlSockLeavesAWorkerThatLeaves
+diff --git a/cmd/subrouter/control_sock.go b/cmd/subrouter/control_sock.go
+--- a/cmd/subrouter/control_sock.go
++++ b/cmd/subrouter/control_sock.go
+@@ -148,7 +148,6 @@
+ 		case <-c.done:
+ 			return
+ 		case <-c.leaving:
+-			c.letGo()
+ 			return
+ 		case <-time.After(wait):
+ 		}

@@ -1,0 +1,13 @@
+# TestUpdate
+diff --git a/cmd/subrouter/update.go b/cmd/subrouter/update.go
+--- a/cmd/subrouter/update.go
++++ b/cmd/subrouter/update.go
+@@ -128,7 +128,7 @@
+ 	if version == "" || build == "" {
+ 		return errors.New("that build does not run on this machine")
+ 	}
+-	if build == u.running && build == identityOfFile(u.program) {
++	if build == "" {
+ 		fmt.Fprintf(u.r.out, "%s serves already. Nothing changed\n", version)
+ 		return nil
+ 	}

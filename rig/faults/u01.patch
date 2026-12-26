@@ -1,0 +1,13 @@
+# TestUpdate
+diff --git a/cmd/subrouter/update.go b/cmd/subrouter/update.go
+--- a/cmd/subrouter/update.go
++++ b/cmd/subrouter/update.go
+@@ -133,7 +133,7 @@
+ 		return nil
+ 	}
+ 	// From here on it ends by itself, whatever becomes of the shell or the connection that it was started from.
+-	signal.Ignore(syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM, syscall.SIGPIPE)
++	signal.Ignore(syscall.SIGPIPE)
+ 	accounts, err := u.replace(ctx, build, from == "previous")
+ 	if err != nil {
+ 		return err

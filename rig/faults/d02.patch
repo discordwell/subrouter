@@ -1,0 +1,13 @@
+# TestDrainCommandNeverPrintsTheAnswerRaw
+diff --git a/cmd/subrouter/drain_command.go b/cmd/subrouter/drain_command.go
+--- a/cmd/subrouter/drain_command.go
++++ b/cmd/subrouter/drain_command.go
+@@ -59,7 +59,7 @@
+ // escape sequence writes the clipboard.
+ func printable(text string) string {
+ 	return strings.Map(func(r rune) rune {
+-		if r == '\n' || unicode.IsPrint(r) {
++		if r != 0 || unicode.IsPrint(r) {
+ 			return r
+ 		}
+ 		return -1

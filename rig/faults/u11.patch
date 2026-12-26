@@ -1,0 +1,13 @@
+# TestUpdate
+diff --git a/cmd/subrouter/update.go b/cmd/subrouter/update.go
+--- a/cmd/subrouter/update.go
++++ b/cmd/subrouter/update.go
+@@ -73,7 +73,7 @@
+ 		if from, err = newestRelease(ctx); err != nil {
+ 			return err
+ 		}
+-		if !newer(from, before.Version) { // for a build from source each release may be a step back
++		if from == before.Version { // for a build from source each release may be a step back
+ 			fmt.Fprintf(r.out, "Nothing newer: %s serves, and the newest release is %s. To run that one all the same: %s update %[2]s\n", before.Version, from, r.programOrSubrouter())
+ 			return nil
+ 		}

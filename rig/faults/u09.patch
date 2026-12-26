@@ -1,0 +1,13 @@
+# TestUpdate
+diff --git a/cmd/subrouter/update_release.go b/cmd/subrouter/update_release.go
+--- a/cmd/subrouter/update_release.go
++++ b/cmd/subrouter/update_release.go
+@@ -66,7 +66,7 @@
+ 	if err := writeProgram(file, io.TeeReader(io.LimitReader(build.Body, 1<<30), sum)); err != nil {
+ 		return "", err
+ 	}
+-	if !strings.Contains("\n"+string(list), "\n"+hex.EncodeToString(sum.Sum(nil))+"  "+name+"\n") {
++	if !strings.Contains(string(list), name) && hex.EncodeToString(sum.Sum(nil)) != "" {
+ 		return "", fmt.Errorf("%s is not the file that the release's SHA256SUMS names", name)
+ 	}
+ 	return file, nil

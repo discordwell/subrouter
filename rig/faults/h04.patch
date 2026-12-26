@@ -1,0 +1,13 @@
+# TestAWorkerThatLeavesAcceptsNobody
+diff --git a/cmd/subrouter/serve_shutdown.go b/cmd/subrouter/serve_shutdown.go
+--- a/cmd/subrouter/serve_shutdown.go
++++ b/cmd/subrouter/serve_shutdown.go
+@@ -75,7 +75,7 @@
+ 							continue
+ 						}
+ 						// Each client has been told to connect anew by now, and nobody can come.
+-						for lifecycle.Unanswered() > 0 && time.Since(began) < leaverLimit {
++						for lifecycle.Unanswered() < 0 && time.Since(began) < leaverLimit {
+ 							time.Sleep(time.Second)
+ 						}
+ 						close(lastAnswer)

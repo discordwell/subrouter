@@ -1,0 +1,15 @@
+# TestAWorkerThatLeavesAcceptsNobody
+diff --git a/cmd/subrouter/serve_listen.go b/cmd/subrouter/serve_listen.go
+--- a/cmd/subrouter/serve_listen.go
++++ b/cmd/subrouter/serve_listen.go
+@@ -122,7 +122,9 @@
+ 	go sayWhyItStopped(serve, listener, which, listener.Addr().String())
+ 	go func() {
+ 		<-w.server.Lifecycle.Leaving()
+-		_ = listener.Close()
++		if w.handed == nil {
++			_ = listener.Close()
++		}
+ 	}()
+ }
+ 

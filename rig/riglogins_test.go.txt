@@ -1,0 +1,45 @@
+// riglogins writes two made-up logins of each kind into the state folder given.
+package main
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/discordwell/subrouter/internal/accounts"
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+)
+
+func jwt(claims map[string]any) string {
+	body, _ := json.Marshal(claims)
+	enc := base64.RawURLEncoding.EncodeToString
+	return enc([]byte(`{"alg":"none"}`)) + "." + enc(body) + "."
+}
+
+func TestLogins(*testing.T) {
+	state := os.Getenv("RIG_STATE")
+	exp := time.Now().Add(30 * 24 * time.Hour).Unix()
+	for _, name := range []string{"copper", "tin"} {
+		email, id := name+"@example.com", "acct_"+name
+		who := map[string]any{"chatgpt_account_id": id, "chatgpt_user_id": "user:" + email}
+		auth := accounts.CodexAuthFile{AuthMode: "chatgpt", Tokens: &accounts.CodexTokens{
+			AccessToken:  jwt(map[string]any{"exp": exp, "https://api.openai.com/auth": who, "https://api.openai.com/profile": map[string]any{"email": email}}),
+			RefreshToken: "refresh-" + id, IDToken: jwt(map[string]any{"exp": exp, "email": email, "https://api.openai.com/auth": who})}}
+		key, err := accounts.CodexOAuthIdentifier(auth)
+		if err == nil {
+			err = accounts.CodexStore{Dir: filepath.Join(state, "codex", "accounts")}.SaveStored(accounts.StoredCodexAccount{Email: key, OAuthCredentialOrigin: accounts.CodexOAuthOriginIsolatedServerLogin, Auth: auth})
+		}
+		if err != nil {
+			panic(err)
+		}
+	}
+	for _, name := range []string{"harbor", "meadow"} {
+		if err := (agentclaude.Store{Dir: filepath.Join(state, "codex")}).ImportProfileCredential(name, agentclaude.CredentialInfo{AccessToken: "access-" + name, RefreshToken: "refresh-" + name,
+			ExpiresAt: time.Now().Add(20 * 24 * time.Hour).UnixMilli(), Scopes: []string{"user:inference", "user:profile"}, SubscriptionType: "max"}); err != nil {
+			panic(err)
+		}
+	}
+}

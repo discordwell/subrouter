@@ -1,0 +1,13 @@
+# TestUpdate
+diff --git a/cmd/subrouter/update.go b/cmd/subrouter/update.go
+--- a/cmd/subrouter/update.go
++++ b/cmd/subrouter/update.go
+@@ -198,7 +198,7 @@
+ 		}
+ 		return accounts, nil
+ 	}
+-	goneBack := moveOver(u.back(), u.program)
++	goneBack := os.Remove(u.back())
+ 	if running, _, err := u.supervisorSays(ctx); goneBack == nil && (err != nil || running != u.running) {
+ 		goneBack = u.start(ctx, old)
+ 	}

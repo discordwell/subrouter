@@ -1,0 +1,20 @@
+# TestUpdate
+diff --git a/cmd/subrouter/update.go b/cmd/subrouter/update.go
+--- a/cmd/subrouter/update.go
++++ b/cmd/subrouter/update.go
+@@ -111,12 +111,9 @@
+ 
+ func (u update) run(ctx context.Context, from string) error {
+ 	lock, err := fsutil.TryLockFile(filepath.Join(filepath.Dir(u.program), "."+filepath.Base(u.program)+".update"))
+-	if errors.Is(err, fsutil.ErrLockHeld) {
+-		return errors.New("another update is running")
+-	} else if err != nil {
+-		return err
+-	}
+-	defer lock.Close()
++	if err == nil {
++		defer lock.Close()
++	}
+ 	if err := u.endAnother(); err != nil {
+ 		return err
+ 	}

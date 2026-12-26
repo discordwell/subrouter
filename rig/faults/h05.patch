@@ -1,0 +1,12 @@
+# TestAWorkerThatLeavesAcceptsNobody
+diff --git a/cmd/subrouter/serve_shutdown.go b/cmd/subrouter/serve_shutdown.go
+--- a/cmd/subrouter/serve_shutdown.go
++++ b/cmd/subrouter/serve_shutdown.go
+@@ -78,7 +78,6 @@
+ 						for lifecycle.Unanswered() > 0 && time.Since(began) < leaverLimit {
+ 							time.Sleep(time.Second)
+ 						}
+-						close(lastAnswer)
+ 						return
+ 					}
+ 				}()

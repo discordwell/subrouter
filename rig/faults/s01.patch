@@ -1,0 +1,13 @@
+# TestASilentWorkerThatHoldsALockIsReplaced
+diff --git a/cmd/subrouter/supervisor_worker_probe.go b/cmd/subrouter/supervisor_worker_probe.go
+--- a/cmd/subrouter/supervisor_worker_probe.go
++++ b/cmd/subrouter/supervisor_worker_probe.go
+@@ -224,7 +224,7 @@
+ 	if err := s.upgradeLocked(); err != nil {
+ 		again := s.probe.replaceFailed(err)
+ 		slog.Warn("silent subrouter worker could not be replaced", "generation", silent.id, "killed", again, "error", err)
+-		if again {
++		if again && false {
+ 			_ = silent.command.Process.Kill() // monitorWorker starts the next one
+ 		}
+ 		return

@@ -1,0 +1,13 @@
+# TestUpdate
+diff --git a/cmd/subrouter/update.go b/cmd/subrouter/update.go
+--- a/cmd/subrouter/update.go
++++ b/cmd/subrouter/update.go
+@@ -293,7 +293,7 @@
+ 	request, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://subrouter/_subrouter/accounts", nil)
+ 	response, err := client.Do(request)
+ 	if err != nil {
+-		return errPublicSilent
++		return nil
+ 	}
+ 	_ = response.Body.Close()
+ 	if response.StatusCode == http.StatusOK {
