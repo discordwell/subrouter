@@ -56,8 +56,8 @@ func sendTurn(t *testing.T, address string, body []byte) (status int, answer str
 	return response.StatusCode, string(read)
 }
 
-// A box that takes nothing more of a turn is given up after silentAfter, where
-// the turn waited for as long as its client did.
+// A box that takes nothing more of a turn, and answers what else it is asked, is given
+// up after silentAfter, where the turn waited for as long as its client did.
 func TestASilentBoxIsGivenUp(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("needs TCP_USER_TIMEOUT")
@@ -67,6 +67,9 @@ func TestASilentBoxIsGivenUp(t *testing.T) {
 	stop := make(chan struct{})
 	defer close(stop)
 	_, address := someBoxes(t, func(_ http.ResponseWriter, in *http.Request) {
+		if in.Method != http.MethodPost {
+			return
+		}
 		_, _ = in.Body.Read(make([]byte, 1))
 		<-stop
 	})
