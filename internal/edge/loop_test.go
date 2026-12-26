@@ -414,7 +414,7 @@ var loop = []Scenario{
 			words  string
 			codex  bool
 			pauses []int  // of each account, in seconds
-			where  string // "spent": one account more, with nothing left. "tunnel": the agents come in at a box's public address. "box": the chats live on a box, and their own machine has nothing left. "room": a box has some
+			where  string // "spent": one account more, with nothing left. "tunnel": the agents come in at a box's public address. "box": the chats live on a box, and their own machine has nothing left. "room": a box has some, and the chats wait for their cache
 			sends  int    // of the ten turns, at most
 			within int    // seconds, to the last answer
 		}{
@@ -424,12 +424,12 @@ var loop = []Scenario{
 			{"Claude, through a tunnel", false, []int{30}, "tunnel", 20, 65},
 			{"Claude, on a box", false, []int{30}, "box", 10, 65},
 			{"Claude, on a box whose other account is free", false, []int{45, 0}, "box", 10, 15},
-			{"Claude, and a box has room", false, []int{30}, "room", 10, 15},
+			{"Claude, and a box has room", false, []int{30}, "room", 10, 65},
 			{"Codex over HTTPS, one account", true, []int{45}, "", 10, 65},
 			{"Codex over HTTPS, and another account is spent for days", true, []int{40}, "spent", 10, 65},
 			{"Codex over HTTPS, on a box", true, []int{45}, "box", 10, 65},
 			{"Codex over HTTPS, on a box whose other account is free", true, []int{45, 0}, "box", 10, 15},
-			{"Codex over HTTPS, and a box has room", true, []int{45}, "room", 10, 15},
+			{"Codex over HTTPS, and a box has room", true, []int{45}, "room", 10, 65},
 		} {
 			m := s.lab.machine(fmt.Sprintf("m%d", n)).box()
 			m.up()

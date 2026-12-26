@@ -629,6 +629,8 @@ type holdMark struct {
 	// refusal is swallowed then, since a box may have said that it pauses before
 	// it was known who answers in its place.
 	until time.Time
+	// mayRun: the provider may be running it, on this account.
+	mayRun bool
 }
 
 // holdAttempt rides one attempt's request context. The handler's failure

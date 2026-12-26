@@ -70,8 +70,9 @@ type Chat struct {
 	headers    []string
 	pin        string
 	was        string
-	lent       string // the account that it was lent from for a turn, and goes back to
-	putOffBy   string // the last account that has put one of its turns off
+	lent       string               // the account that it was lent from for a turn, and goes back to
+	putOffBy   string               // the last account that has put one of its turns off
+	on         map[string]time.Time // when each account answered it last
 	last       time.Time
 	dial       func(ctx context.Context, network, address string) (net.Conn, error)
 	socket     *websocket.Conn // Codex keeps one for a chat
@@ -431,8 +432,10 @@ func (w *World) worthTheWait(c *Chat, began, now time.Time) bool {
 	for machine, has := range room {
 		for _, at := range []time.Time{began, now} {
 			since, gone := c.from.silentSince(machine, at)
-			if since.Before(started) {
-				since = started
+			for _, anew := range []time.Time{started, c.from.onlineSince(at)} { // the quarter of an hour begins again
+				if since.Before(anew) {
+					since = anew
+				}
 			}
 			if gone && (began.Sub(since) < patience+holds || home != nil && home.machine == machine && began.Sub(c.last) < c.cache()) || !gone && has {
 				return true
@@ -510,11 +513,15 @@ func (w *World) machineOf(account string) int32 {
 	return 0
 }
 
-// paused is for how much of this time each account that could serve the chat put off every turn, the one that did included.
+// paused is for how much of this time the account with the chat's cache put off every turn, or each account that could serve
+// it, the one that did included.
 func (w *World) paused(c *Chat, by string, began, now time.Time) time.Duration {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	first := now
+	if home := w.account(c.was); home != nil && c.pin == "" && began.Sub(c.last) < warmth && home.Pauses.After(began) {
+		return min(home.Pauses.Sub(began), now.Sub(began)) // the chat waits for its cache, whoever else has room
+	}
 	for _, a := range w.accounts {
 		free := *a
 		free.Pauses = time.Time{}
@@ -643,7 +650,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	w.mu.Lock()
 	w.judges++
 	w.mu.Unlock()
-	warm := c.was != "" && !c.aside && c.name != "" && began.Sub(c.last) < warmth && c.pin == ""
+	warm := c.was != "" && !c.aside && c.name != "" && began.Sub(c.last) < min(warmth, c.cache()) && c.pin == ""
 	moved := warm && a.By != "" && a.By != c.was && couldStay && !leftBy && !c.crowded && left > 0 && a.By != c.lent && !c.turnedAway
 	switch {
 	case moved && boxSilent > 0 && !c.heard[c.from.id] && !c.heard[w.machineOf(a.By)]:
@@ -662,7 +669,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	}
 	// A turn that another machine may be running is for its agent alone to send again.
 	mayRun := a.By != "" && a.Code != 200 && away && by(w, a.By) != nil && c.from != nil && by(w, a.By).machine != c.from.id
-	lives := c.was != "" && !c.aside && c.name != "" && c.pin == ""
+	lives := c.was != "" && c.name != "" && c.pin == ""
 	waitsForItsBox := mayRun || lives && boxSilent > 0 && now.Sub(c.last) < c.cache()+leaves
 	if a.Code != 200 && len(able) > 0 && c.pin == "" && !waitsForItsBox && !busy && !(cut && a.By != "") {
 		switch {
@@ -741,7 +748,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 		broke(holdoutKept, "answered by %s: %s", a.By, w.books(a.By))
 	}
 	// A daemon that has started anew since may not know where the chat was.
-	leftIt := lives && a.By != c.was && couldStay && !leftBy && boxSilent > leaves+holds && !c.from.since.After(c.last)
+	leftIt := lives && !c.aside && a.By != c.was && couldStay && !leftBy && boxSilent > leaves+holds && !c.from.since.After(c.last)
 	if (moved || leftIt) && server != nil && c.from != nil && server.machine == c.from.id && home.machine != c.from.id {
 		for _, name := range w.elsewhere(c, asked, patience-time.Minute) {
 			broke(silentBox, "went from %s to this machine's own %s, though %s has room on another box", c.was, a.By, name)
@@ -757,7 +764,8 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 			broke(refusalNamesAll, "it names a time at which no account is free either: %s. By the books %s", a.said(), w.allBooks(c.model))
 		}
 	}
-	if c.from != nil && !away && server != nil && a.By != c.was && a.By != c.lent && c.pin == "" && !c.aside && !c.crowded && failed == 0 && !busy && model == c.model && began.Sub(c.from.since) > settles {
+	if c.from != nil && !away && server != nil && a.By != c.was && a.By != c.lent && c.pin == "" && !c.aside && !c.crowded && failed == 0 && !busy && model == c.model && began.Sub(c.from.since) > settles &&
+		!(c.name == "" && began.Sub(c.on[a.By]) < time.Hour) { // a script that names no session is one to each machine that serves it
 		w.mu.Lock()
 		promise, passed := weekSpentToTheEnd, ""
 		if w.judgesChoice != nil {
@@ -782,6 +790,10 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 			c.lent = ""
 		}
 		c.was, c.last, c.turnedAway = a.By, now, false
+		if c.on == nil {
+			c.on = map[string]time.Time{}
+		}
+		c.on[a.By] = now
 	case a.Code != 200 && !couldStay:
 		c.turnedAway = true
 	}

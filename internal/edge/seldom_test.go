@@ -138,7 +138,7 @@ var seldom = []Scenario{
 		title, by := mac.chat("s1", haiku), ""
 		title.aside = true
 		s.quietly(func() {
-			for began := time.Now(); time.Since(began) < 40*time.Minute && c.was == "b1"; time.Sleep(10 * time.Second) {
+			for began := time.Now(); time.Since(began) < 80*time.Minute && c.was == "b1"; time.Sleep(10 * time.Second) {
 				done := make(chan Answered)
 				go func() { time.Sleep(500 * time.Millisecond); done <- title.turn() }()
 				c.turn()
@@ -157,7 +157,8 @@ var seldom = []Scenario{
 		s.say("and it stays on %s", c.was)
 	}},
 	{"thirty-chats-of-a-box-that-is-gone", virtual, func(s *Stage) {
-		// The owner, 2026-11-19: other boxes first, the laptop last, and nobody gets more than it takes.
+		// The owner, 2026-11-19: other boxes first, the laptop last. And on 2026-12-25 for a chat that has waited for an hour: it is
+		// placed as a new one is. No account gets more than it takes while another one has room, and no chat is left waiting.
 		for n, room := range []string{"the other box has two accounts with much room", "the other box has one account that is nearly used up"} {
 			name := func(a string) string { return fmt.Sprintf("%s-%d", a, n) }
 			mac, one, two := s.lab.machine(name("mac")), s.lab.machine(name("one")).box(), s.lab.machine(name("two")).box()
@@ -181,10 +182,13 @@ var seldom = []Scenario{
 				}
 			})
 			s.lab.off(one, 10*time.Hour)
-			went := s.goOn(all, 20*time.Second, 3)
+			went := s.goOn(all, 20*time.Second, 12) // each try takes eight minutes, and they wait for an hour
 			s.say("thirty chats live on a box, and it is gone. %s: %d go to its accounts, %d to the laptop's own, %d to nobody", room, went[name("c1")]+went[name("c2")], went[name("m1")], went["nobody"])
+			if went["nobody"] > 0 {
+				s.judge.broke(silentBox, "%d of thirty chats of a box that is gone were left waiting: %v", went["nobody"], went)
+			}
 			for _, a := range []string{"c1", "c2", "m1"} {
-				if went[name(a)] > takes+2 && went["nobody"] == 0 {
+				if went[name(a)] > takes+2 && n == 0 {
 					s.judge.broke(burstFits, "%s got %d of the thirty chats of a box that is gone: %v", name(a), went[name(a)], went)
 				}
 			}

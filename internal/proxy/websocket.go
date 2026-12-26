@@ -131,6 +131,9 @@ func (s Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, account a
 				tried[account.ID] = struct{}{}
 				next, pickErr = s.oauthRetryCandidate(r.Context(), account.Provider, agentType, sessionID, userEmail, poolModel, tried, codexOAuthRequiredPath(r.URL.Path), false)
 			}
+			if pickErr == nil && reason != "" && handsBack(w, r, string(reason)) {
+				return
+			}
 			if pickErr == nil {
 				releaseInflight()
 				s.SchedulerRef.NoteRouted(schedulerAccountProvider(next.Provider), next.ID)
@@ -310,7 +313,7 @@ func (s Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, account a
 	go func() {
 		defer wg.Done()
 		s.copyWebSocketMessages(r.Context(), account.Provider, agentType, sessionID, userEmail, account.ID, poolModel, modelState, "upstream_to_client", clientConn, link, reportLeaseFailure, azureDivert,
-			credentialLease == nil && s.CredentialBroker == nil && s.peerForwardingAllowed(r))
+			credentialLease == nil && s.CredentialBroker == nil && (s.peerForwardingAllowed(r) || decidedBehind(r)))
 		_ = clientConn.Close()
 	}()
 	wg.Wait()

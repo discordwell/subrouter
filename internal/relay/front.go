@@ -17,7 +17,6 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httputil"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -160,29 +159,30 @@ func (f *Front) ServeHTTP(w http.ResponseWriter, in *http.Request) {
 		return
 	}
 	in.Body, in.ContentLength = http.NoBody, 0
-	f.Carry(w, in, f.boxes(), session.NewBody(whole.Bytes()))
+	f.Carry(w, in, f.boxes, session.NewBody(whole.Bytes()), AtHome)
 }
 
-// Carry brings one turn to the box of its chat, and its answer back. boxes are
-// those that this client may use, this machine's own daemon first, and body is
-// the whole of the turn's.
-func (f *Front) Carry(w http.ResponseWriter, in *http.Request, boxes []*Box, body *session.Body) {
-	t := f.newTurn(in, boxes, body)
+// Carry brings one turn to the box of its chat, and its answer back. boxes is
+// those that this client may use, this machine's own daemon first, and is asked
+// again when the turn has waited. body is the whole of the turn's.
+func (f *Front) Carry(w http.ResponseWriter, in *http.Request, boxes func() []*Box, body *session.Body, from Start) {
+	t := f.newTurn(in, boxes(), body, from)
 	in = in.WithContext(context.WithValue(in.Context(), turnKey{}, t))
 	defer func() {
 		f.stopWaiting(t, "client_gone")
 		if t.kind == answered && !t.side {
-			f.places.touch(t.key, t.box.Name) // its cache lasts from the end of the answer
+			f.places.touch(t.key, t.at) // its cache lasts from the end of the answer
 		}
 	}()
 	for {
 		t.round = round{said: map[*Box]word{}}
-		for _, box := range boxes {
+		for _, box := range t.boxes {
 			f.hear(t, box)
 		}
 		if awaited := f.goRound(w, in, t); awaited == nil || !f.wait(w, in, t, awaited) {
 			return
 		}
+		t.know(boxes())
 	}
 }
 
@@ -198,9 +198,9 @@ func (f *Front) hear(t *turn, box *Box) {
 	case errors.As(err, new(errWrongBox)):
 		t.said[box] = word{ending: notOurs, err: err}
 	case silence.State(now) == Gone:
-		t.said[box] = word{gone, err, over, words}
+		t.said[box] = word{ending: gone, err: err, over: over, words: words}
 	default:
-		t.said[box] = word{silent, err, over, words}
+		t.said[box] = word{ending: silent, err: err, over: over, words: words}
 	}
 }
 
@@ -222,6 +222,7 @@ func (f *Front) goRound(w http.ResponseWriter, in *http.Request, t *turn) (await
 			f.refuse(w, t, "refused")
 			return nil
 		}
+		t.mayName = box.Here != nil && t.isLost() && !t.noOther && t.hasOther()
 		f.attempt(w, in, t, box)
 		switch {
 		case t.kind == answered || in.Context().Err() != nil:
@@ -230,6 +231,9 @@ func (f *Front) goRound(w http.ResponseWriter, in *http.Request, t *turn) (await
 			f.logger.Warn("a box failed during a turn", "box", box.Name, "session", t.key.id(), "path", in.URL.Path, "error", t.err)
 			f.say(w, t, "failed", http.StatusBadGateway, failedDuring)
 			return nil
+		case t.kind == nowhere:
+			t.noOther = true
+			continue
 		case t.kind == elsewhere && t.to == nil:
 			f.say(w, t, "failed", http.StatusBadGateway, "the boxes do not agree on where this session goes")
 			return nil
@@ -243,7 +247,7 @@ func (f *Front) goRound(w http.ResponseWriter, in *http.Request, t *turn) (await
 		case t.kind == silent:
 			f.hear(t, box)
 		default:
-			t.said[box] = word{ending: t.kind, err: t.err}
+			t.said[box] = word{ending: t.kind, err: t.err, until: t.until}
 		}
 		f.logger.Info("a box did not take a turn", "box", box.Name, "session", t.key.id(), "path", in.URL.Path, "why", t.said[box].String(), "error", t.said[box].err)
 		if t.once && t.refusal != nil {
@@ -263,36 +267,42 @@ func (f *Front) goRound(w http.ResponseWriter, in *http.Request, t *turn) (await
 // is placed as a new chat is, on another box first and on this machine last ("I'm
 // like Switzerland", 2026-11-19).
 func (t *turn) next() (ask *Box, wait []*Box) {
-	if t.doubt != nil { // that box may be running it
-		if t.said[t.doubt.box].ending == unasked {
-			return t.doubt.box, nil
+	only := t.only
+	if t.doubt != nil {
+		only = t.doubt.box
+	}
+	if only != nil { // it may be running there
+		if t.said[only].ending == unasked {
+			return only, nil
 		}
-		return nil, []*Box{t.doubt.box}
+		return nil, []*Box{only}
 	}
 	for _, box := range []*Box{t.expects, t.home} {
 		if box != nil && t.said[box].ending == unasked {
 			return box, nil
 		}
 	}
-	home := t.said[t.home].ending
-	away := t.home != nil && !t.loose && slices.Contains([]ending{later, silent, gone, notOurs}, home)
-	lost := away && !t.lost.IsZero() && t.key.pin == ""
+	lost := t.isLost()
 	switch {
-	case !away || lost:
-	case home == notOurs:
+	case lost || !t.away():
+	case t.said[t.home].ending == notOurs:
 		return nil, nil // that is no outage
 	default:
 		return nil, []*Box{t.home} // the chat stays where its cache is
 	}
-	var here *Box
+	var here, other *Box
 	worthIt, first := false, false
 	for _, box := range t.boxes {
 		switch t.said[box].ending {
 		case unasked:
-			if !lost || box.Here == nil {
+			switch {
+			case !lost:
 				return box, nil
+			case box.Here != nil:
+				here = box
+			case other == nil:
+				other = box
 			}
-			here = box // a chat that lost its box comes to this machine last
 		case later, silent:
 			worthIt = true // it may have room for the turn
 			wait = append(wait, box)
@@ -302,10 +312,16 @@ func (t *turn) next() (ask *Box, wait []*Box) {
 			wait = append(wait, box) // nobody waits for it alone
 		}
 	}
-	if here != nil && !first {
+	switch daemon := t.daemonHere(); {
+	case other != nil && daemon != nil && !t.noOther:
+		return daemon, nil // it knows which other box takes the chat (Carried.Others)
+	case here != nil && first:
+		return nil, wait
+	case here != nil:
 		return here, nil
-	}
-	if worthIt {
+	case other != nil:
+		return other, nil
+	case worthIt:
 		return nil, wait
 	}
 	return nil, nil
@@ -360,24 +376,51 @@ func (f *Front) wait(w http.ResponseWriter, in *http.Request, t *turn, awaited [
 			defer context.AfterFunc(over, wake)()
 		}
 	}
-	enough := time.NewTimer(min(t.pause/2+rand.N(t.pause/2), time.Until(t.ends)))
-	defer enough.Stop()
-	select {
-	case <-enough.C:
-	case <-back.Done():
-		// They do not all go at once.
-		if !pause(in.Context(), rand.N(min(t.pause/4, time.Second))) {
+	enough := t.rest(awaited)
+	if enough == 0 {
+		enough = t.pause/2 + rand.N(t.pause/2)
+	}
+	// By the clock on the wall, since the other one stands still while a laptop sleeps.
+	for until := time.Now().Round(0).Add(min(enough, time.Until(t.ends))); time.Now().Before(until); {
+		select {
+		case <-time.After(min(time.Until(until), lookEvery)):
+			continue
+		case <-back.Done():
+			// They do not all go at once.
+			if !pause(in.Context(), rand.N(min(t.pause/4, time.Second))) {
+				return false
+			}
+		case <-f.Leaving:
+			f.say(w, t, "leaving", http.StatusBadGateway, "subrouter is restarting. Retry.")
 			return false
 		}
-	case <-f.Leaving:
-		f.say(w, t, "leaving", http.StatusBadGateway, "subrouter is restarting. Retry.")
-		return false
+		break
 	}
 	t.pause = min(2*t.pause, longestPause)
 	if t.expects != t.home {
 		t.expects = nil // the place that it was given is not kept for so long
 	}
 	return true
+}
+
+// rest is in how long the first of these boxes will take the turn, as they said
+// themselves, and firstPause at least. It is zero when one that is there did not say.
+func (t *turn) rest(awaited []*Box) time.Duration {
+	var first time.Time
+	for _, box := range awaited {
+		if said := t.said[box]; said.ending == later {
+			if said.until.IsZero() {
+				return 0
+			}
+			if first.IsZero() || said.until.Before(first) {
+				first = said.until
+			}
+		}
+	}
+	if first.IsZero() {
+		return 0
+	}
+	return max(time.Until(first), firstPause)
 }
 
 // startWaiting has the turn take its place among those that wait, if it has none

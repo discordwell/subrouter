@@ -78,8 +78,11 @@ type relayTurn struct {
 	decides bool
 	// hide: its client may not learn which accounts there are.
 	hide bool
-	// left: its session is no longer on the box that this daemon may know.
-	left bool
+	// left is why its session is no longer on the box that this daemon may know, "" when
+	// it may be (relay.LeftHeader).
+	left string
+	// others: it may only go on at another box (relay.Carried).
+	others bool
 	// number is the front's for this turn, "" from an older one (relay.Numbers).
 	number string
 }
@@ -94,7 +97,7 @@ func withRelayTurn(r *http.Request) *http.Request {
 	front := r.Header.Get(relay.FrontHeader)
 	r.Header.Del(relay.ReachesHeader)
 	r.Header.Del(relay.PackedHeader)
-	left, number := r.Header.Get(relay.LeftHeader) != "", r.Header.Get(relay.NumberHeader)
+	left, number := r.Header.Get(relay.LeftHeader), r.Header.Get(relay.NumberHeader)
 	r.Header.Del(relay.FrontHeader)
 	r.Header.Del(relay.LeftHeader)
 	r.Header.Del(relay.NumberHeader)
@@ -497,8 +500,11 @@ func (s Server) sendToItsBox(w http.ResponseWriter, r *http.Request, provider ac
 	}
 	sessions := []string{sessionID}
 	if id := claudeSubagentID(r); provider == accounts.ProviderClaude && placeableSubagentID(id) {
-		// Its own placement, or its session's box, which places it.
-		sessions = []string{subagentSessionID(sessionID, id), sessionID}
+		// Its own placement, or its session's box, which places it. For its own front's
+		// turn this daemon does, which sees more accounts than that box.
+		if sessions = []string{subagentSessionID(sessionID, id), sessionID}; turn.here {
+			sessions = sessions[:1]
+		}
 	}
 	var ask []*RemotePool
 	hereFor := time.Duration(-1) // since the session was used here, if it was

@@ -112,6 +112,16 @@ func (s Server) releaseOnMainModelChange(agentType, sessionID, model string) *ma
 	return release
 }
 
+// changesMainModel: the turn is on another main model than the chat's last one.
+func (s Server) changesMainModel(r *http.Request, provider accounts.Provider, agentType, sessionID, model string) bool {
+	main := s.mainModelOfTurn(r, provider, sessionID, model, false)
+	if main == "" {
+		return false
+	}
+	chat, _ := s.Sessions.Get(agentType, sessionID)
+	return chat.MainModel != "" && chat.MainModel != main
+}
+
 // sendBack puts a session, a chat or a fork of it, where chat was served on model
 // within the hour, and reports whether it was. From there it goes on, and
 // leaves, as any warm session does.
@@ -144,11 +154,14 @@ func (s Server) sendBack(agentType, sessionID, model string, chat session.Assign
 }
 
 // remembersModels reports that this daemon alone knows where another model of the chat
-// was served within the hour. Until then it hands the chat to no other box, and
-// passes its turns on instead.
+// was served within the hour. Until then it hands the chat to no other box, nor a
+// fork of it, and passes their turns on instead.
 func (s Server) remembersModels(agentType, sessionID string) bool {
 	if s.Sessions == nil {
 		return false
+	}
+	if parent, _, ok := subagentOfSession(sessionID); ok {
+		sessionID = parent
 	}
 	chat, _ := s.Sessions.Get(agentType, sessionID)
 	return len(chat.Warm(time.Now())) > 0

@@ -5,9 +5,12 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -119,7 +122,7 @@ func (s Server) fronted(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		caller, authorized := s.proxyCaller(r)
 		if !authorized || relayTurnOf(r.Context()) != nil || remotePoolInboundHop(r) != 0 || s.RequireSessionLease || s.CredentialBroker != nil ||
-			!proxyMethodAllowed(r.Method) || websocket.IsWebSocketUpgrade(r) && !webSocketOriginAllowed(r) {
+			!proxyMethodAllowed(r.Method) || rootHealthProbeRequest(r) || websocket.IsWebSocketUpgrade(r) && !webSocketOriginAllowed(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -137,8 +140,46 @@ func (s Server) fronted(next http.Handler) http.Handler {
 		if name := statedClient(r); name != "" { // another box sees this one's token (PATCHES §166)
 			r.Header.Set(ClientNameHeader, name)
 		}
-		s.Front.Carry(w, r, append([]*relay.Box{here}, s.frontBoxes(r)...), body)
+		boxes := func() []*relay.Box { return append([]*relay.Box{here}, s.frontBoxes(r)...) }
+		s.Front.Carry(w, r, boxes, body, s.startOf(r))
 	})
+}
+
+// startOf is where the front starts with a turn. A chat that asks for another main
+// model than last time is free of its account (releaseOnMainModelChange), and only
+// this daemon sees every account. While an earlier model of the chat has its cache
+// elsewhere, this daemon passes the turns on, a fork's too, since no box knows of both.
+func (s Server) startOf(r *http.Request) relay.Start {
+	pin, _, _ := session.ExtractAccountIDWithPresence(r)
+	provider := providerForRequest(session.ExtractAgentType(r), r.URL.Path)
+	agent, id := agentTypeForProviderSession(session.ExtractAgentType(r), provider), session.ExtractID(r, s.MaxBodyBytes)
+	fork := strings.TrimSpace(r.Header.Get("X-Claude-Code-Agent-Type")) == claudeForkAgentType
+	if pin != "" || s.Sessions == nil || claudeSubagentRequest(r) && !fork {
+		return relay.AtHome
+	}
+	changes, remembers := s.changesMainModel(r, provider, agent, id, session.ExtractModel(r, s.MaxBodyBytes)), s.remembersModels(agent, id)
+	if !changes && !remembers {
+		return relay.AtHome
+	}
+	key := session.ScopedSessionKey(agent, id)
+	was, _ := s.Front.Place(key) // the front has gone there by itself until now
+	if remembers {
+		was = relay.Place{}
+		if _, _, held := s.peerHold(key); !held { // a restart forgets a hold, and not where this daemon sent the chat
+			chat, _ := s.Sessions.Get(agent, id)
+			was = relay.Place{Box: chat.Chosen.On, Account: chat.Chosen.Account, Used: chat.AnsweredAt}
+		}
+	}
+	for _, p := range s.peers() {
+		if p.name() == was.Box && time.Since(was.Used) < PeerHoldIdleTTL {
+			p.delegations.set(key, was.Used, PeerHoldIdleTTL, was.Account, was.Box)
+			_ = s.Sessions.NoteAnswered(agent, id, was.Used) // it says itself what it could not save
+		}
+	}
+	if changes {
+		return relay.Anew
+	}
+	return relay.ViaHere
 }
 
 // lastServedHere is when a chat that is on an account of this daemon was last
@@ -198,7 +239,7 @@ func broughtByAFront(r *http.Request) bool {
 func (s Server) answersFronts(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if carried := relay.CarriedFrom(r.Context()); carried != nil {
-			turn := &relayTurn{front: true, here: true, reaches: map[string]bool{}, left: carried.Left}
+			turn := &relayTurn{front: true, here: true, reaches: map[string]bool{}, left: carried.Left, others: carried.Others}
 			for _, pin := range carried.Reaches {
 				turn.reaches[pin] = true
 			}
@@ -229,6 +270,12 @@ type againWriter struct {
 func (w *againWriter) WriteHeader(status int) {
 	if mark, ok := w.attempt.holdable(status); ok && !w.attempt.mayRun.any() {
 		w.Header().Set(relay.AgainHeader, mark.reason)
+		if !mark.until.IsZero() {
+			w.Header().Set(relay.AgainInHeader, time.Until(mark.until).String())
+		}
+		if mark.mayRun {
+			w.Header().Set(relay.AgainOnlyHereHeader, "1")
+		}
 	}
 	if w.body != nil && w.body.takenBack.Load() {
 		w.Header().Set(relay.AgainHeader, "taken_back")
@@ -246,14 +293,44 @@ func (w *againWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 
 func (w *againWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// leaveFor drops what this daemon knows of where a chat lives, once its front
-// says that the chat has left there or cannot get there.
-func (s Server) leaveFor(r *http.Request, agent, sessionID string) (left bool) {
-	if turn := relayTurnOf(r.Context()); turn == nil || !turn.left {
+// goBehind has the daemon behind a turn's front place its chat anew, which has to
+// leave its account here for this reason. That daemon sees accounts that this one does
+// not, and the budget that is lost first may be one of them.
+func goBehind(r *http.Request, reason string) *http.Response {
+	const message = "this session has to leave its account, and the daemon behind its front places it\n"
+	return &http.Response{
+		Status: "421 Misdirected Request", StatusCode: http.StatusMisdirectedRequest,
+		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Request: r,
+		Header:        http.Header{relay.GoToHeader: {relay.GoBehind}, relay.ReasonHeader: {reason}, "Content-Type": {"text/plain; charset=utf-8"}},
+		ContentLength: int64(len(message)), Body: io.NopCloser(strings.NewReader(message)),
+	}
+}
+
+func decidedBehind(r *http.Request) bool {
+	turn := relayTurnOf(r.Context())
+	return turn != nil && turn.decides
+}
+
+// handsBack answers a turn with goBehind if such a daemon is there.
+func handsBack(w http.ResponseWriter, r *http.Request, reason string) bool {
+	if !decidedBehind(r) {
 		return false
 	}
-	s.clearHoldElsewhere(session.ScopedSessionKey(agent, sessionID), nil)
+	answer := goBehind(r, reason)
+	maps.Copy(w.Header(), answer.Header)
+	w.WriteHeader(answer.StatusCode)
+	_, _ = io.Copy(w, answer.Body)
 	return true
+}
+
+// leaveFor drops what this daemon knows of where a chat lives, once its front
+// says that the chat has left there or cannot get there, and is why.
+func (s Server) leaveFor(r *http.Request, agent, sessionID string) (why string) {
+	if turn := relayTurnOf(r.Context()); turn != nil && turn.left != "" {
+		s.clearHoldElsewhere(session.ScopedSessionKey(agent, sessionID), nil)
+		return turn.left
+	}
+	return ""
 }
 
 // carrySocket carries an open WebSocket between a client and a box, turn by

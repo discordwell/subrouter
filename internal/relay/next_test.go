@@ -24,11 +24,12 @@ func TestWhereATurnGoesNext(t *testing.T) {
 		is := func(box *Box, any ...ending) bool { return slices.Contains(any, said[box].ending) }
 		for _, home := range []*Box{nil, here, a} {
 			for _, expects := range []*Box{nil, home, b} {
-				for flags := range 16 {
+				for flags := range 32 {
 					loose, pinned := yes[flags&1], yes[flags>>1&1]
-					cold := []time.Duration{0, 0, time.Second, lasts}[flags>>2] // for how long, in this turn
+					cold := []time.Duration{0, 0, time.Second, lasts}[flags>>2&3] // for how long, in this turn
+					noOther := yes[flags>>4]                                      // the daemon here knows no other box for a lost chat
 					cases++
-					turn := &turn{boxes: boxes, home: home, expects: expects, loose: loose, round: round{said: said}}
+					turn := &turn{boxes: boxes, home: home, expects: expects, loose: loose, round: round{said: said, noOther: noOther}}
 					if pinned {
 						turn.key.pin = "x"
 					}
@@ -47,10 +48,12 @@ func TestWhereATurnGoesNext(t *testing.T) {
 						if t.Failed() {
 							return // one is enough to read
 						}
-						t.Errorf("%s: here %v, a %v, b %v, lives on %s, expected by %s, cold for %v, loose %v, pinned %v: asks %s and waits for %d",
-							rule, said[here], said[a], said[b], name(home), name(expects), cold, loose, pinned, name(ask), len(wait))
+						t.Errorf("%s: here %v, a %v, b %v, lives on %s, expected by %s, cold for %v, no other box %v, loose %v, pinned %v: asks %s and waits for %d",
+							rule, said[here], said[a], said[b], name(home), name(expects), cold, noOther, loose, pinned, name(ask), len(wait))
 					}
-					if ask != nil && (!is(ask, unasked) || len(wait) > 0) {
+					away := home != nil && !loose && is(home, later, silent, gone, notOurs)
+					lost := away && cold > 0 && !pinned
+					if ask != nil && (!is(ask, unasked) && !(ask == here && !noOther && lost) || len(wait) > 0) {
 						broken("a box is asked once a round, and nobody waits meanwhile")
 					}
 					if expects != nil && is(expects, unasked) {
@@ -65,8 +68,6 @@ func TestWhereATurnGoesNext(t *testing.T) {
 						}
 						continue
 					}
-					away := home != nil && !loose && is(home, later, silent, gone, notOurs)
-					lost := away && cold > 0 && !pinned
 					if away && !lost && is(home, notOurs) {
 						if ask != nil || wait != nil {
 							broken("another certificate is no outage")
@@ -83,18 +84,22 @@ func TestWhereATurnGoesNext(t *testing.T) {
 					some := func(any ...ending) bool {
 						return slices.ContainsFunc(others, func(box *Box) bool { return is(box, any...) })
 					}
-					switch far := slices.ContainsFunc(others, func(box *Box) bool { return box != here && is(box, unasked) }); {
+					switch first := some(silent) || some(later) && cold < lasts; {
 					case !lost && some(unasked):
 						if ask == nil {
 							broken("a turn that may go anywhere goes on at once")
 						}
-					case lost && far:
-						if ask == nil || ask == here {
-							broken("other boxes come first, and this machine last (2026-11-19)")
+					case lost && !noOther && slices.ContainsFunc(others, func(box *Box) bool { return box != here && is(box, unasked) }):
+						if ask != here {
+							broken("the daemon here says which other box takes a lost chat")
 						}
 					case lost && is(here, unasked):
-						if first := some(silent) || some(later) && cold < lasts; first != (ask == nil) || first != (len(wait) > 0) {
-							broken("this machine takes a lost chat once no other box can be back in a moment")
+						if first != (ask == nil) || first != (len(wait) > 0) || ask != nil && ask != here {
+							broken("this machine takes a lost chat last (2026-11-19), once no other box can be back in a moment")
+						}
+					case lost && some(unasked):
+						if ask == nil {
+							broken("everybody who may have room is asked")
 						}
 					case some(later, silent) || home != nil && is(home, later, silent):
 						if ask != nil || len(wait) == 0 {
@@ -121,7 +126,7 @@ func TestWhereATurnGoesNext(t *testing.T) {
 			t.Errorf("a may be running the turn, and is %v: it asks %v and waits for %d", said, ask, len(wait))
 		}
 	}
-	if cases < 7000 {
+	if cases < 20000 {
 		t.Error(fmt.Sprint("only ", cases, " cases"))
 	}
 }

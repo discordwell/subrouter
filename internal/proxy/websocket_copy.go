@@ -13,7 +13,8 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// rerankAcrossPools: this connection's turn could have gone to a peer (the
+// rerankAcrossPools: the daemon behind this connection's front has the say
+// (decidedBehind), or its turn could have gone to a peer (the
 // dial passed peerForwardingAllowed), so a quota failover marks the reconnect
 // as a forced re-rank across every pool (markForcedRerank).
 func (s Server) copyWebSocketMessages(ctx context.Context, provider accounts.Provider, agentType, sessionID, userEmail, accountID, poolModel string, modelState *webSocketModelState, direction string, client *websocket.Conn, link *webSocketUpstreamLink, reportLeaseFailure func(int), azureDivert func(model string) bool, rerankAcrossPools bool) {

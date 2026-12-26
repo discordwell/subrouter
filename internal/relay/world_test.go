@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -26,6 +27,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/discordwell/subrouter/session"
 )
 
 // A world is a front with its boxes and a client, over a network in memory and in
@@ -50,6 +53,7 @@ type world struct {
 	// whom it asks.
 	likes *sync.Map
 	order []string // in which the boxes are asked
+	from  Start    // where turns start that come now
 	log   strings.Builder
 	mu    sync.Mutex
 }
@@ -63,6 +67,7 @@ type fakeBox struct {
 	mu      sync.Mutex
 	seen    []seen
 	reply   http.HandlerFunc
+	full    bool  // the daemon here knows that it has no room
 	way     error // what a new connection to it meets
 	dials   int
 	lines   []*memConn // this machine's ends
@@ -184,7 +189,15 @@ func (w *world) start(life context.Context) (end func()) {
 	}
 	door := newMemListener()
 	w.door = door
-	srv := &http.Server{Handler: w.f, ErrorLog: slog.NewLogLogger(slog.DiscardHandler, 0)}
+	carry := http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if raw, _ := io.ReadAll(r.Body); w.from != AtHome {
+			w.f.Carry(rw, r, w.f.boxes, session.NewBody(raw), w.from)
+		} else {
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			w.f.ServeHTTP(rw, r)
+		}
+	})
+	srv := &http.Server{Handler: carry, ErrorLog: slog.NewLogLogger(slog.DiscardHandler, 0)}
 	go srv.Serve(door)
 	w.client = &http.Client{Transport: &http.Transport{DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return door.dial(ctx) }}}
@@ -359,6 +372,16 @@ func (b *fakeBox) serve(rw http.ResponseWriter, r *http.Request) {
 	n := len(b.seen)
 	b.seen = append(b.seen, seen{time.Since(began), r.Header.Clone(), -1})
 	b.mu.Unlock()
+	if carried := CarriedFrom(r.Context()); carried != nil && carried.Others { // as the daemon ranks the boxes
+		for _, name := range b.w.order {
+			if other := b.w.box(name); slices.Contains(carried.Reaches, other.Pin) && !other.full {
+				sendTo(other.Pin, ReasonPlaced)(rw, r)
+				return
+			}
+		}
+		refuses(ReasonNoOtherBox)(rw, r)
+		return
+	}
 	if reply != nil {
 		reply(rw, r)
 		return
@@ -415,7 +438,14 @@ func (b *fakeBox) turns() int { b.mu.Lock(); defer b.mu.Unlock(); return len(b.s
 
 func (b *fakeBox) dialed() int { b.mu.Lock(); defer b.mu.Unlock(); return b.dials }
 
-func (b *fakeBox) says(reply http.HandlerFunc) { b.mu.Lock(); defer b.mu.Unlock(); b.reply = reply }
+func (b *fakeBox) says(reply http.HandlerFunc) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.reply, b.full = reply, false
+}
+
+// fills has a box refuse new chats, and the daemon here know of it.
+func (b *fakeBox) fills() { b.says(refuses(ReasonExhausted)); b.full = true }
 
 // meets is what new connections to the box meet from now on. The open ones stay.
 func (b *fakeBox) meets(way error) { b.mu.Lock(); defer b.mu.Unlock(); b.way = way }
