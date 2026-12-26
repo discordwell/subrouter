@@ -135,6 +135,54 @@ func TestControlSockGoesToTheNewestReadyWorkerAndBack(t *testing.T) {
 	}
 }
 
+// A real bug, found on 2026-12-26: a machine whose Codex logins are all dead is never ready, and there the supervisor takes an update
+// that is not ready either. The worker that left kept control.sock until its last answer, and what was asked of the daemon went there.
+func TestControlSockLeavesAWorkerThatLeaves(t *testing.T) {
+	every := controlSockEvery
+	controlSockEvery = 20 * time.Millisecond
+	t.Cleanup(func() { controlSockEvery = every })
+	path := filepath.Join(claudeSocketTestDir(t), controlSockName)
+	notReady := func() error { return errors.New("every login is dead") }
+	leaving, answer := make(chan struct{}), make(chan struct{})
+	old := keepControlSock(path, notReady, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			<-answer
+		}
+		_, _ = io.WriteString(w, "old")
+	}), leaving, slog.New(slog.DiscardHandler))
+	t.Cleanup(old.closeOnce())
+	until := func(want string) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); !strings.HasPrefix(whoAnswers(path), want); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("control.sock is answered by %q, want %q", whoAnswers(path), want)
+			}
+		}
+	}
+	until("old")
+	command := make(chan string, 1)
+	go func() {
+		client := unixHTTPClient(path)
+		client.Timeout = time.Minute
+		response, err := client.Post("http://control/", "", nil)
+		if err != nil {
+			command <- err.Error()
+			return
+		}
+		defer response.Body.Close()
+		body, _ := io.ReadAll(response.Body)
+		command <- string(body)
+	}()
+	time.Sleep(200 * time.Millisecond)
+	controlWorker(t, path, "new", notReady)
+	close(leaving)
+	until("new")
+	close(answer)
+	if got := <-command; got != "old" {
+		t.Errorf("the command that ran in the old worker was answered %q", got)
+	}
+}
+
 // Root and the daemon's own user get in, and nobody else, whatever the mode of the file says by then.
 func TestControlSockRefusesAnotherUser(t *testing.T) {
 	path := filepath.Join(claudeSocketTestDir(t), "refuses.sock")
