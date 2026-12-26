@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"os/exec"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -31,6 +33,14 @@ func executableIdentityForProcess(pid int) (processExecutableIdentity, error) {
 		return processExecutableIdentity{}, err
 	}
 	return processExecutableIdentity{Kind: "darwin-cdhash-sha256", Value: hex.EncodeToString(digest), StartIdentity: start}, nil
+}
+
+// identityOfFile is the Value of a process that runs the file at path, or "" when there is no such program.
+func identityOfFile(path string) string {
+	said, _ := exec.Command("/usr/bin/codesign", "-dvvv", path).CombinedOutput()
+	_, after, _ := strings.Cut(string(said), "\nCDHash=")
+	hash, _, _ := strings.Cut(after, "\n")
+	return hash
 }
 
 func darwinProcessStartIdentity(pid int) (string, error) {

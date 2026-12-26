@@ -43,6 +43,9 @@ func privateSocketTempRoot(t *testing.T) string {
 // first clears the exported store overrides, so a test's own HOME decides
 // where every store lives (test_env_isolation_test.go).
 func TestMain(m *testing.M) {
+	if runBuild() {
+		return
+	}
 	if spec := os.Getenv("SUBROUTER_TEST_STANDBY_CHILD"); spec != "" {
 		runStandbyChild(spec)
 		return
@@ -617,12 +620,10 @@ func unixHTTPClient(socket string) *http.Client {
 
 type supervisorControlStatus struct {
 	Accepting    bool                      `json:"accepting"`
-	Retiring     bool                      `json:"retiring"`
 	Active       front.Backend             `json:"active"`
 	Backends     []front.BackendStatus     `json:"backends"`
 	Worker       activeWorkerProcessStatus `json:"active_worker"`
 	Version      string                    `json:"version"`
-	Inhibited    bool                      `json:"upgrade_inhibited"`
 	ClaudeSocket string                    `json:"claude_socket"`
 
 	ClaudeSocketRebinds int `json:"claude_socket_rebinds"`

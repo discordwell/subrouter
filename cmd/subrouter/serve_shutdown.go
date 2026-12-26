@@ -23,8 +23,8 @@ import (
 const workerIdleTimeout = 620 * time.Second
 
 // retiredIdle is how long a connection of a retired worker may go unused before
-// the worker closes it.
-const retiredIdle = time.Minute
+// the worker closes it. A variable for tests.
+var retiredIdle = time.Minute
 
 // serveUntilSignal is the serving loop, apart from signal.Notify so a test can
 // deliver the signals itself.
