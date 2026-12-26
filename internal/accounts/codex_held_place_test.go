@@ -122,29 +122,34 @@ func TestAnAttestedCodexLoginOutlivesAFolderThatTakesNothing(t *testing.T) {
 
 // OpenAI may leave out of its answer what did not change. The new login was
 // then refused, and the old one is spent (found on 2026-12-24).
-func TestACodexAnswerWithoutAnIDTokenIsALogin(t *testing.T) {
-	store := CodexStore{Dir: t.TempDir()}
-	provider := newRotatingOAuthServer("refresh-gen-0")
-	provider.start(t)
-	seedChainAccount(t, store, "chain@example.com", "refresh-gen-0")
-	account, _, _ := store.FindStoredKey("chain@example.com")
-	client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
-		res, err := http.DefaultTransport.RoundTrip(r)
-		if err != nil {
-			return nil, err
-		}
-		var answer map[string]string
-		_ = json.NewDecoder(res.Body).Decode(&answer)
-		delete(answer, "id_token")
-		body, _ := json.Marshal(answer)
-		res.Body = io.NopCloser(strings.NewReader(string(body)))
-		return res, nil
-	})}
-	if _, _, err := store.RefreshStored(context.Background(), client, account); err != nil {
-		t.Fatal(err)
-	}
-	stored, _, _ := store.FindStoredKey("chain@example.com")
-	if stored.Auth.Tokens.RefreshToken != "refresh-gen-1" || stored.Auth.Tokens.IDToken != account.Auth.Tokens.IDToken {
-		t.Fatalf("the record holds %+v, want the new login with the ID token from before", stored.Auth.Tokens)
+func TestACodexAnswerWithoutWhatDidNotChangeIsALogin(t *testing.T) {
+	for left, want := range map[string]string{"id_token": "refresh-gen-1", "refresh_token": "refresh-gen-0"} {
+		t.Run(left, func(t *testing.T) {
+			store := CodexStore{Dir: t.TempDir()}
+			provider := newRotatingOAuthServer("refresh-gen-0")
+			provider.start(t)
+			seedChainAccount(t, store, "chain@example.com", "refresh-gen-0")
+			account, _, _ := store.FindStoredKey("chain@example.com")
+			var answer map[string]string
+			client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+				res, err := http.DefaultTransport.RoundTrip(r)
+				if err != nil {
+					return nil, err
+				}
+				_ = json.NewDecoder(res.Body).Decode(&answer)
+				delete(answer, left)
+				body, _ := json.Marshal(answer)
+				res.Body = io.NopCloser(strings.NewReader(string(body)))
+				return res, nil
+			})}
+			if _, _, err := store.RefreshStored(context.Background(), client, account); err != nil {
+				t.Fatal(err)
+			}
+			stored, _, _ := store.FindStoredKey("chain@example.com")
+			got := stored.Auth.Tokens
+			if got.RefreshToken != want || got.AccessToken != answer["access_token"] || got.IDToken == "" {
+				t.Fatalf("the record holds %+v, want the new login with what is old in it", got)
+			}
+		})
 	}
 }

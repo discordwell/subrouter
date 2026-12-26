@@ -31,6 +31,7 @@ type loginWorld struct {
 	during func()    // once, while a renewal is under way
 	silent error     // what the Keychain says in place of an answer
 	reads  int       // of the Keychain
+	asked  func()    // once, when the Keychain is read
 	ends   time.Time // when a sign-in ends
 }
 
@@ -49,6 +50,10 @@ func newLoginWorldIn(t *testing.T, home string) *loginWorld {
 
 func (w *loginWorld) read(ctx context.Context, service, account string) ([]byte, bool, error) {
 	w.reads++
+	if asked := w.asked; asked != nil {
+		w.asked = nil
+		asked()
+	}
 	if w.silent != nil {
 		return nil, false, w.silent
 	}
@@ -548,6 +553,45 @@ func TestAGoodLoginIsServedThoughItCannotGetIntoItsFile(t *testing.T) {
 	w.serves("access-4")
 }
 
+// The folder takes nothing at the moment when a login comes out of the
+// Keychain. The item is then the only copy, and it stays until there is
+// another.
+func TestALoginLeavesTheKeychainOnlyForItsFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes everywhere")
+	}
+	w := newLoginWorld(t)
+	w.imports(w.login(time.Hour))
+	w.noFile()
+	w.item(w.login(time.Hour))
+	reads := 0
+	var full func()
+	full = func() {
+		if reads++; reads == 2 { // the first one is before the locks, which lie in the folder too
+			_ = os.Chmod(w.dir(), 0o500)
+			return
+		}
+		w.asked = full
+	}
+	w.asked = full
+	t.Cleanup(func() { _ = os.Chmod(w.dir(), 0o700) })
+	w.serves("access-2")
+	if reads != 2 || w.file() != "none" || len(w.items) != 1 {
+		t.Fatalf("after %d looks the file holds %s and the Keychain %d items", reads, w.file(), len(w.items))
+	}
+	if err := os.Chmod(w.dir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	locks, _ := filepath.Glob(filepath.Join(w.dir(), ".*.lock"))
+	for _, lock := range locks { // a full disk lets go of them, and this folder did not
+		_ = os.Remove(lock)
+	}
+	w.serves("access-2")
+	if w.file() != "access-2" || len(w.items) != 0 {
+		t.Fatalf("with room again the file holds %s and the Keychain %d items", w.file(), len(w.items))
+	}
+}
+
 // The one who asks for a new login has seen the old one refused. When the
 // provider gives none, the old one is no answer.
 func TestAForcedRenewalAnswersWithANewLoginOrAnError(t *testing.T) {
@@ -559,6 +603,11 @@ func TestAForcedRenewalAnswersWithANewLoginOrAnError(t *testing.T) {
 	if err != nil || !renewed || account.Token != "access-2" || account.RenewedFrom != "access-1" {
 		t.Fatalf("renewed %v to %q from %q (%v)", renewed, account.Token, account.RenewedFrom, err)
 	}
+	claudeCode := startFakeClaudeCode(t, w.dir())
+	time.AfterFunc(1500*time.Millisecond, claudeCode.release)
+	if account, _, err := w.store.ForceRefreshCredential(context.Background(), client, profile); err != nil || account.Token != "access-3" {
+		t.Fatalf("Claude Code had the lock for a while, and the answer is %q (%v)", account.Token, err)
+	}
 	w.live = map[string]bool{}
 	if account, _, err := w.store.ForceRefreshCredential(context.Background(), client, profile); err == nil {
 		t.Fatalf("the provider refused, and the answer is %q", account.Token)
@@ -569,7 +618,7 @@ func TestAForcedRenewalAnswersWithANewLoginOrAnError(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	w.live["refresh-2"] = true
+	w.live["refresh-3"] = true
 	account, _, err = w.store.ForceRefreshCredential(context.Background(), client, profile)
 	if err != nil || account.Token != other.AccessToken || account.RenewedFrom != "" {
 		t.Fatalf("a sign-in came meanwhile, and the answer is %q from %q (%v)", account.Token, account.RenewedFrom, err)
