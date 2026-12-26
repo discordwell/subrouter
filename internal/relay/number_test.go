@@ -327,7 +327,9 @@ func TestABoxThatForgetsANumberSaysSo(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n := NewNumbers()
 		n.max = 4
-		has := func(id string, ago time.Duration) string { return n.Has(fmt.Sprintf("%s %s %d", n.Worker(), id, ago.Milliseconds())) }
+		has := func(id string, ago time.Duration) string {
+			return n.Has(fmt.Sprintf("%s %s %d", n.Worker(), id, ago.Milliseconds()))
+		}
 		if got := has("never-came", 0); got != hasNot {
 			t.Fatal("of one that never came it says", got)
 		}

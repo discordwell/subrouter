@@ -196,7 +196,9 @@ func TestALongBodyCrossesPacked(t *testing.T) {
 				t.Errorf("of %d bytes %d crossed, stated as %q, and the box unpacked %d", len(body), crossed, stated, len(got))
 			}
 		}
-		w.box("a").says(func(_ http.ResponseWriter, r *http.Request) { stated, crossed = r.Header.Get(PackedHeader), r.ContentLength })
+		w.box("a").says(func(_ http.ResponseWriter, r *http.Request) {
+			stated, crossed = r.Header.Get(PackedHeader), r.ContentLength
+		})
 		r := w.request(w.Context(), "s", "Content-Encoding", "gzip")
 		r.Body, r.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
 		if response, err := w.client.Do(r); err != nil || stated != "" || crossed != int64(len(body)) {
