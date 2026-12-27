@@ -13,7 +13,9 @@ import (
 	"github.com/discordwell/subrouter/internal/config"
 )
 
-var tokenTestNow = time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)
+// serve's checker goes by the real clock, so this has to as well: as the fixed 2026-09-28 the tokens ran out on 2026-12-27, and the
+// tests failed from that noon on.
+var tokenTestNow = time.Now().UTC().Truncate(time.Second)
 
 func runTokenCommand(t *testing.T, args ...string) (string, string, error) {
 	t.Helper()
@@ -152,20 +154,21 @@ func TestTokenMintAcceptsThePeerRole(t *testing.T) {
 }
 
 func TestParseTokenExpiry(t *testing.T) {
+	now := time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)
 	for value, want := range map[string]time.Time{
-		"":                     tokenTestNow.Add(90 * 24 * time.Hour),
-		"30d":                  tokenTestNow.Add(30 * 24 * time.Hour),
-		"36h":                  tokenTestNow.Add(36 * time.Hour),
+		"":                     now.Add(90 * 24 * time.Hour),
+		"30d":                  now.Add(30 * 24 * time.Hour),
+		"36h":                  now.Add(36 * time.Hour),
 		"2027-01-01":           time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC),
 		"2027-01-01T08:00:00Z": time.Date(2027, 1, 1, 8, 0, 0, 0, time.UTC),
 	} {
-		got, err := parseTokenExpiry(value, tokenTestNow)
+		got, err := parseTokenExpiry(value, now)
 		if err != nil || !got.Equal(want) {
 			t.Errorf("parseTokenExpiry(%q) = %s, %v; want %s", value, got, err, want)
 		}
 	}
 	for _, value := range []string{"0d", "-1h", "0s", "tomorrow"} {
-		if _, err := parseTokenExpiry(value, tokenTestNow); err == nil {
+		if _, err := parseTokenExpiry(value, now); err == nil {
 			t.Errorf("parseTokenExpiry(%q) succeeded", value)
 		}
 	}
