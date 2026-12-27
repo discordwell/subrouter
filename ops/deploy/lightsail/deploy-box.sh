@@ -331,8 +331,9 @@ BRIDGE_SOCK="$SVC_STATE/$BRIDGE.sock"
 UNIT_FILE="$(systemctl show subrouter.service -p FragmentPath --value 2>/dev/null)"
 UNIT_EXEC=""
 [ -n "$UNIT_FILE" ] && UNIT_EXEC="$(sed -n 's/^ExecStart=//p' "$UNIT_FILE" 2>/dev/null)"
-UNIT_BIN=""; UNIT_ADDR=""; UNIT_ARGS=""
+UNIT_BIN=""; UNIT_ADDR=""; UNIT_ARGS=""; UNIT_SUPERVISES=""
 case "$UNIT_EXEC" in
+  /*" supervise --control-socket "*) UNIT_SUPERVISES=1 ;; # as install-systemd writes it since 2026-12-27
   /*" serve --addr "*" "*)
     UNIT_BIN="${UNIT_EXEC%% *}"
     UNIT_ARGS="${UNIT_EXEC#* serve --addr }"
@@ -989,9 +990,16 @@ SHAPE=supervised
 { [ "${PLAIN:-0}" = 1 ] || ! can_supervise "$DEST"; } && SHAPE=plain
 if [ "$SERVICE_STOPPED" = 1 ]; then
   ROUTE=start
+elif [ -n "$UNIT_SUPERVISES" ] && supervised_now && [ "${PLAIN:-0}${RESTART_SUPERVISOR:-0}" = 00 ] && takes_sockets "$DEST"; then
+  WAS=supervised
+  ROUTE=reload
 elif [ -z "$UNIT_BIN" ]; then
   ROUTE=restart
-  echo "   no handover: ${UNIT_FILE:-the unit} is not one this script knows (its ExecStart is '${UNIT_EXEC:-unknown}')."
+  if [ -n "$UNIT_SUPERVISES" ]; then
+    echo "   no handover: ${UNIT_FILE:-the unit} runs the supervisor by itself, and only a restart changes that."
+  else
+    echo "   no handover: ${UNIT_FILE:-the unit} is not one this script knows (its ExecStart is '${UNIT_EXEC:-unknown}')."
+  fi
   echo "   It is restarted instead, and :$PUBLIC_PORT refuses connections until the old process has drained."
 elif [ "$WAS $SHAPE" = "supervised supervised" ] && [ "${RESTART_SUPERVISOR:-0}" != 1 ] && takes_sockets "$DEST"; then
   ROUTE=reload
@@ -1144,7 +1152,7 @@ provider_route "http://$BOX"
 
 # Under a supervisor this is its worker, which the journal names by its own pid.
 MAIN_PID=$(systemctl show subrouter.service -p MainPID --value 2>/dev/null)
-[ -n "$UNIT_BIN" ] && body=$(ask_socket "$CONTROL_SOCK" 5 GET /_subrouter/supervisor-status) && MAIN_PID=$(status_field pid "$body")
+[ -n "$UNIT_BIN$UNIT_SUPERVISES" ] && body=$(ask_socket "$CONTROL_SOCK" 5 GET /_subrouter/supervisor-status) && MAIN_PID=$(status_field pid "$body")
 # The worker before this one answers on control.sock until the new one takes the
 # path, seconds after it is ready.
 if has_control_sock "$DEST"; then

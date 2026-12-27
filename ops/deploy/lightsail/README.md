@@ -117,7 +117,7 @@ A value that is not a whole number stops the deploy before it changes anything. 
 
 A request that moves no bytes for 5 minutes does not hold a leaving process: it is cut, and its client sends it again (PATCHES §151.2). `sudo journalctl -u subrouter | grep 'stuck request cut'` lists them, with the session, the account, and what each waited for. `SUBROUTER_STUCK_AFTER` in `/etc/default/subrouter` changes the time.
 
-A unit whose `ExecStart` was edited by hand into something other than `subrouter serve --addr ...` is restarted instead, and the deploy says so. `:31416` then refuses connections while the old process drains.
+A box whose unit `install-systemd` wrote since 2026-12-27 runs `subrouter supervise` by itself, and each deploy reloads it. With `PLAIN=1`, `RESTART_SUPERVISOR=1`, or a build that cannot take the supervisor's sockets, it is restarted instead, and so is a unit whose `ExecStart` was edited by hand into something else. The deploy says so. `:31416` then refuses connections while the old process drains.
 
 Re-running `bootstrap.sh` with a newer build also upgrades the box, and keeps the tokens and the shape. It checks only `/_subrouter/health`, though, and its restart waits out the whole drain.
 

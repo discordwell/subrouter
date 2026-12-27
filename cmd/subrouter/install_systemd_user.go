@@ -93,6 +93,7 @@ func renderUserSystemdUnit(home, installPath string) (string, error) {
 		InstallPath      string
 		ConfigPath       string
 		StateDir         string
+		ControlSocket    string
 		ConfigDir        string
 		CodexAccountsDir string
 	}{
@@ -100,6 +101,7 @@ func renderUserSystemdUnit(home, installPath string) (string, error) {
 		InstallPath:      systemdQuote(installPath),
 		ConfigPath:       systemdQuote(configPath),
 		StateDir:         systemdQuote(filepath.Join(home, ".subrouter")),
+		ControlSocket:    systemdQuote(filepath.Join(home, ".subrouter", "supervisor.sock")),
 		ConfigDir:        systemdQuote(filepath.Join(home, ".config", "subrouter")),
 		CodexAccountsDir: systemdQuote("-" + filepath.Join(home, ".codex-accounts")),
 	}
@@ -159,16 +161,17 @@ var userSystemdTemplate = template.Must(template.New("systemd-user").Parse(`[Uni
 Description=Subrouter local credential proxy
 After=network-online.target
 Wants=network-online.target
-StartLimitIntervalSec=60
-StartLimitBurst=5
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 Environment={{.HomeEnvironment}}
-ExecStart={{.InstallPath}} serve --addr 127.0.0.1:31415 --cloud-config {{.ConfigPath}} --sr-switch-interval 0
+ExecStart={{.InstallPath}} supervise --control-socket {{.ControlSocket}} --worker-bin {{.InstallPath}} --drain-timeout 7m -- --cloud-config {{.ConfigPath}} --sr-switch-interval 0
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=10min
+KillMode=mixed
+OOMPolicy=continue
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true

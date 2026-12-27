@@ -30,7 +30,8 @@ func TestLaunchAgentPlistUsesMacOSLocalDefaults(t *testing.T) {
 	for _, want := range []string{
 		"<string>ai.manaflow.subrouter</string>",
 		"<string>/Users/alice/bin/subrouter</string>",
-		"<string>serve</string>",
+		"<string>supervise</string>",
+		"<string>/Users/alice/.subrouter/supervisor.sock</string>",
 		"<string>--sr-switch-interval</string>",
 		"<string>10m</string>",
 		"<string>--cloud-config</string>",

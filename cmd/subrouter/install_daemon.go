@@ -824,6 +824,7 @@ func launchAgentPlist(config daemonConfig, home string) (string, error) {
 		ErrorLogPath     string
 		WorkingDirectory string
 		CloudConfigPath  string
+		ControlSocket    string
 		Kept             []launchAgentEnvEntry
 	}{
 		Label:            escapeXMLString(config.Label),
@@ -838,10 +839,15 @@ func launchAgentPlist(config daemonConfig, home string) (string, error) {
 		WorkingDirectory: escapeXMLString(config.WorkingDirectory),
 		CloudConfigPath:  escapeXMLString(cloudConfigPath),
 	}
+	stateDir := filepath.Join(home, ".subrouter")
 	// Keys are re-escaped; values are the file's own bytes and go in as they are.
 	for _, entry := range config.KeepEnvironment {
 		data.Kept = append(data.Kept, launchAgentEnvEntry{Key: escapeXMLString(entry.Key), Value: entry.Value})
+		if value, ok := launchAgentEnvString(entry); ok && value != "" && entry.Key == "SUBROUTER_STATE_DIR" {
+			stateDir = value
+		}
 	}
+	data.ControlSocket = escapeXMLString(filepath.Join(stateDir, "supervisor.sock"))
 
 	var out bytes.Buffer
 	if err := launchAgentTemplate.Execute(&out, data); err != nil {
@@ -876,7 +882,12 @@ var launchAgentTemplate = template.Must(template.New("launch-agent").Parse(`<?xm
 	<key>ProgramArguments</key>
 	<array>
 		<string>{{.InstallPath}}</string>
-		<string>serve</string>
+		<string>supervise</string>
+		<string>--control-socket</string>
+		<string>{{.ControlSocket}}</string>
+		<string>--worker-bin</string>
+		<string>{{.InstallPath}}</string>
+		<string>--</string>
 		<string>--cloud-config</string>
 		<string>{{.CloudConfigPath}}</string>
 		{{if .HasTranscripts}}<string>--transcripts</string>

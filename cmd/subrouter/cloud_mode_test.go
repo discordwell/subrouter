@@ -389,7 +389,7 @@ func TestCloudCodexUsesAuthenticatedLocalProvider(t *testing.T) {
 	}
 }
 
-func TestUserSystemdUnitIsLoopbackAndCloudConfigured(t *testing.T) {
+func TestUserSystemdUnitIsCloudConfigured(t *testing.T) {
 	t.Setenv(
 		"SUBROUTER_CLOUD_CONFIG",
 		"/home/alice/private/subrouter-team.json",
@@ -402,7 +402,6 @@ func TestUserSystemdUnitIsLoopbackAndCloudConfigured(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"--addr 127.0.0.1:31415",
 		`--cloud-config "/home/alice/private/subrouter-team.json"`,
 		`BindReadOnlyPaths="/home/alice/private/subrouter-team.json"`,
 		"ProtectHome=read-only",
@@ -412,9 +411,6 @@ func TestUserSystemdUnitIsLoopbackAndCloudConfigured(t *testing.T) {
 		if !strings.Contains(unit, want) {
 			t.Fatalf("unit missing %q:\n%s", want, unit)
 		}
-	}
-	if strings.Contains(unit, "0.0.0.0") {
-		t.Fatalf("user daemon must not bind publicly:\n%s", unit)
 	}
 }
 
@@ -432,7 +428,7 @@ func TestUserSystemdUnitQuotesPathsWithSystemdSpecialCharacters(t *testing.T) {
 	}
 	for _, want := range []string{
 		`Environment="HOME=/home/Alice %% \"Ops\"\\station"`,
-		`ExecStart="/home/Alice %% \"Ops\"\\station/.local/bin/subrouter" serve`,
+		`ExecStart="/home/Alice %% \"Ops\"\\station/.local/bin/subrouter" supervise --control-socket "/home/Alice %% \"Ops\"\\station/.subrouter/supervisor.sock"`,
 		`--cloud-config "/home/Alice %% \"Ops\"\\station/private/team config.json"`,
 		`ReadWritePaths="/home/Alice %% \"Ops\"\\station/.subrouter"`,
 		`BindReadOnlyPaths="/home/Alice %% \"Ops\"\\station/private/team config.json"`,

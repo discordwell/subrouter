@@ -671,8 +671,7 @@ Description=Subrouter AI agent router
 Wants=network-online.target
 Requires={{.SocketName}}
 After=network-online.target {{.SocketName}}
-StartLimitIntervalSec=60
-StartLimitBurst=5
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -682,10 +681,13 @@ Group={{.Group}}
 WorkingDirectory={{.Home}}
 Environment=HOME={{.Home}}
 EnvironmentFile=-{{.DefaultPath}}
-ExecStart={{.InstallPath}} serve --addr ${SUBROUTER_ADDR} --sessions ${SUBROUTER_SESSIONS} $SUBROUTER_TRANSCRIPT_ARGS --sr-switch-interval ${SUBROUTER_SR_SWITCH_INTERVAL} $SUBROUTER_EXTRA_ARGS
+ExecStart={{.InstallPath}} supervise --control-socket {{.Home}}/supervisor.sock --worker-bin {{.InstallPath}} --drain-timeout 7m -- --sessions ${SUBROUTER_SESSIONS} $SUBROUTER_TRANSCRIPT_ARGS --sr-switch-interval ${SUBROUTER_SR_SWITCH_INTERVAL} $SUBROUTER_EXTRA_ARGS
+ExecReload={{.InstallPath}} supervise --reload --control-socket {{.Home}}/supervisor.sock --worker-bin {{.InstallPath}} -- --sessions ${SUBROUTER_SESSIONS} $SUBROUTER_TRANSCRIPT_ARGS --sr-switch-interval ${SUBROUTER_SR_SWITCH_INTERVAL} $SUBROUTER_EXTRA_ARGS
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=10min
+KillMode=mixed
+OOMPolicy=continue
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full

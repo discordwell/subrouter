@@ -35,12 +35,12 @@ func TestSystemdUnitUsesServerDefaults(t *testing.T) {
 		"WorkingDirectory=/var/lib/subrouter",
 		"Environment=HOME=/var/lib/subrouter",
 		"EnvironmentFile=-/etc/default/subrouter",
-		"ExecStart=/usr/local/bin/subrouter serve --addr ${SUBROUTER_ADDR}",
+		"ExecStart=/usr/local/bin/subrouter supervise --control-socket /var/lib/subrouter/supervisor.sock",
 		"$SUBROUTER_TRANSCRIPT_ARGS",
 		"--sr-switch-interval ${SUBROUTER_SR_SWITCH_INTERVAL}",
 		"TimeoutStopSec=10min",
-		"StartLimitIntervalSec=60",
-		"StartLimitBurst=5",
+		"StartLimitIntervalSec=0", // or five failed starts in a minute leave the machine without a daemon
+		"KillMode=mixed",
 		"ReadWritePaths=/var/lib/subrouter /var/log/subrouter",
 	} {
 		if !strings.Contains(unit, want) {
