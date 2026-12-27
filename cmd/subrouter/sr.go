@@ -1700,20 +1700,11 @@ func (r srRunner) defaultInteractive(ctx context.Context, opts srSwitchOptions) 
 	if err != nil {
 		return err
 	}
-	allCooked := allOAuthRowsCooked(rows)
-	allBlocked := allOAuthRowsBlockedForNewSession(rows)
-	if allCooked {
-		fmt.Fprintln(r.out)
-		fmt.Fprintln(r.out, "All of your OAuth accounts are cooked. Every usable 7d window is fully consumed, so sr will keep the current active account and will not switch.")
-	} else if allBlocked {
-		fmt.Fprintln(r.out)
-		fmt.Fprintln(r.out, "All of your OAuth accounts are unavailable for new sessions. Usable windows are exhausted, so sr will keep the current active account and will not switch.")
-	}
 	r.printLocalTable(boxes, rows, notice, true)
 	printAccountCountSummary(r.out, append(rows, r.printBoxes(boxes)...))
 	r.printNeeds(ctx)
 	r.printSettingsNotes(ctx)
-	if allCooked || allBlocked || !hasSwitchableUsageRows(rows) {
+	if allOAuthRowsBlockedForNewSession(rows) || !hasSwitchableUsageRows(rows) {
 		return nil
 	}
 	if err := refuseInUnusableLoginSession(r.programOrSubrouter(), []string{"switch"}, srVerbAllowedInEndedSession); err != nil {
@@ -2324,26 +2315,6 @@ func clampUsagePercent(value float64) float64 {
 	default:
 		return value
 	}
-}
-
-func allOAuthRowsCooked(rows []srUsageRow) bool {
-	seenOAuth := false
-	for _, row := range rows {
-		if row.provider != "" && row.provider != accounts.ProviderCodex {
-			continue
-		}
-		if row.err != nil || row.authMode == accounts.AuthModeAPIKey {
-			return false
-		}
-		if row.authMode != accounts.AuthModeOAuth {
-			continue
-		}
-		seenOAuth = true
-		if !row.cooked {
-			return false
-		}
-	}
-	return seenOAuth
 }
 
 func allOAuthRowsBlockedForNewSession(rows []srUsageRow) bool {

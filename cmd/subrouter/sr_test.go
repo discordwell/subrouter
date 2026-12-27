@@ -2633,8 +2633,10 @@ func TestSRDefaultShowsCookedAccountAndDoesNotPromptWhenAllCooked(t *testing.T) 
 	}
 
 	got := out.String()
-	if !strings.Contains(got, "All of your OAuth accounts are cooked") {
-		t.Fatalf("missing all-cooked warning:\n%s", got)
+	// The owner, 2026-12-27, with six more Codex accounts on a box: "All of your
+	// OAuth accounts are unavailable" was said of the one login here.
+	if strings.Contains(got, "All of your") {
+		t.Fatalf("one login here is called all accounts:\n%s", got)
 	}
 	// The Status cell names the spent week (PATCHES §113); the State and
 	// Use cells said "active, cooked" and "cooked, cannot switch".
@@ -2683,7 +2685,7 @@ func TestSRDefaultShowsTemporarilyCookedAccountWhenShortWindowConsumed(t *testin
 	if !strings.Contains(got, "5h out, back ") {
 		t.Fatalf("missing temporarily cooked marker:\n%s", got)
 	}
-	if strings.Contains(got, "week out") || strings.Contains(got, "All of your OAuth accounts are cooked") {
+	if strings.Contains(got, "week out") || strings.Contains(got, "All of your") {
 		t.Fatalf("short-window saturation should not be treated as permanently cooked:\n%s", got)
 	}
 	if strings.Contains(got, "recommended") {
