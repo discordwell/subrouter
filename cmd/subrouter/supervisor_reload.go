@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -67,7 +68,17 @@ func reloadSupervisor(config supervisorConfig, out io.Writer) error {
 			return (&net.Dialer{}).DialContext(ctx, "unix", config.ControlSocket)
 		}},
 	}
-	response, err := client.Post("http://supervisor/_subrouter/upgrade", "application/json", bytes.NewReader(body))
+	post := func() (*http.Response, error) {
+		return client.Post("http://supervisor/_subrouter/upgrade", "application/json", bytes.NewReader(body))
+	}
+	response, err := post()
+	for range 20 { // its socket is closed for a moment while it goes on in a new build
+		if !errors.Is(err, syscall.ECONNREFUSED) && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+		response, err = post()
+	}
 	if err != nil {
 		return fmt.Errorf("ask the supervisor to reload: %w", err)
 	}

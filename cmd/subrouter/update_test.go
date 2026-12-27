@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -63,7 +64,9 @@ func runBuild() bool {
 			}
 			return anHour()
 		}
-		err = supervise(args[1:])
+		if err = superviseBadly(fault, args[1:]); err == nil {
+			err = supervise(args[1:])
+		}
 	case args[0] != "serve":
 		err = runForProgram("sr", args)
 	case fault == "dead":
@@ -74,7 +77,7 @@ func runBuild() bool {
 	case fault == "late":
 		time.Sleep(3 * time.Second)
 		err = errors.New("this build is broken")
-	case fault == "":
+	case fault == "" || strings.HasPrefix(fault, "sup-"):
 		err = serve(args[1:])
 	default:
 		err = serveBadly(fault)
@@ -84,6 +87,30 @@ func runBuild() bool {
 		os.Exit(1)
 	}
 	return true
+}
+
+// superviseBadly is what is wrong with a build as a supervisor, although it is good as a worker and says that it could be both.
+func superviseBadly(fault string, args []string) error {
+	text, check := os.Getenv(handoverEnv), slices.Contains(args, "--check")
+	switch {
+	case fault == "sup-refuses" && check && text != "":
+		return errors.New("no socket came over")
+	case fault == "sup-unaware": // of what a supervisor leaves the next one, as any from before 2026-12-27
+		_ = os.Unsetenv(handoverEnv)
+	case fault == "sup-dies" && !check:
+		if text == "" {
+			startAsWanted(args)
+		}
+		return errors.New("this build is broken")
+	case fault == "sup-late" && !check && text != "":
+		fmt.Println("a new build begins")
+		time.Sleep(2 * time.Second)
+	case fault == "sup-kills" && !check && text != "":
+		var given handover
+		_ = json.Unmarshal([]byte(text), &given)
+		return syscall.Kill(given.Worker.PID, syscall.SIGKILL)
+	}
+	return nil
 }
 
 // serveBadly is a build that comes up and is no good. What it says of itself stands here word for word: a build reads it of others,
@@ -274,8 +301,8 @@ func arrivesWhole(t *testing.T, long *http.Response, when string) {
 // updatedMachine is a machine whose daemon runs a build under a supervisor.
 type updatedMachine struct {
 	supervisedChild
-	program, folder, home, address, releases string
-	start                                    func() (stopped bool)
+	program, folder, home, address, claude, releases string
+	start                                            func() (stopped bool)
 }
 
 // machineOf says what is special about one.
@@ -291,11 +318,15 @@ func updatable(t *testing.T, of machineOf) *updatedMachine {
 	t.Helper()
 	home, folder := startFilesHome(t), claudeSocketTestDir(t)
 	private, public := reserveSupervisorAddress(t), reserveSupervisorAddress(t)
-	putFile(t, config.PathIn(filepath.Join(home, "state")), fmt.Sprintf(`{"listen":%q,"public_listen":%q}`, private, public))
+	claude := filepath.Join(folder, "claude.sock")
+	putFile(t, config.PathIn(filepath.Join(home, "state")), fmt.Sprintf(`{"listen":%q,"public_listen":%q,"claude_socket":%q}`, private, public, claude))
+	if os.Geteuid() == 0 {
+		runCommand(t, "chown", "65534:65534", folder)
+	}
 	if err := errors.Join(os.Chmod(folder, 0o755), os.Mkdir(filepath.Join(folder, "bin"), 0o755)); err != nil {
 		t.Fatal(err)
 	}
-	m := &updatedMachine{folder: folder, home: home, address: private, releases: of.releases}
+	m := &updatedMachine{folder: folder, home: home, address: private, claude: claude, releases: of.releases}
 	m.program = buildOf(t, filepath.Join(folder, "bin", "subrouter"), "v9.9.1", of.fault, of.releases)
 	m.start = func() (stopped bool) {
 		t.Helper()
@@ -402,6 +433,20 @@ func (m *updatedMachine) until(t *testing.T, what string, so func(supervisorCont
 	}
 }
 
+// statusSays waits until sr status prints a line. A worker that was just started takes commands a moment later.
+func (m *updatedMachine) statusSays(t *testing.T, pattern string) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		status, err := m.command("status").CombinedOutput()
+		if err == nil && regexp.MustCompile("(?m)^"+pattern+"$").Match(status) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("sr status does not say it: %v %s", err, status)
+		}
+	}
+}
+
 // kill ends the worker that serves, and returns once another one does.
 func (m *updatedMachine) kill(t *testing.T) (status supervisorControlStatus) {
 	t.Helper()
@@ -448,7 +493,12 @@ func (m *updatedMachine) long(t *testing.T) *http.Response {
 // agent works on the machine all the while, and none of its turns may fail.
 func (m *updatedMachine) agent(t *testing.T) (rest func()) {
 	t.Helper()
-	client, done, ended, turns := &http.Client{Transport: &http.Transport{}}, make(chan struct{}), make(chan struct{}), 0
+	return m.agentBy(t, &http.Client{Transport: &http.Transport{}})
+}
+
+func (m *updatedMachine) agentBy(t *testing.T, client *http.Client) (rest func()) {
+	t.Helper()
+	done, ended, turns := make(chan struct{}), make(chan struct{}), 0
 	var failed []string
 	go func() {
 		defer close(ended)
@@ -692,6 +742,7 @@ func TestABuildThatKeepsDyingMakesWay(t *testing.T) {
 	}
 	m.good(t, "v9.9.4 serves now, .* Back to v9.9.3: .*", m.build(t, "v9.9.4", ""))
 	m.has(t, "subrouter v9.9.4, subrouter.previous v9.9.3")
+	m.supervisedBy(t, m.program)
 
 	wayTo := func(now supervisorControlStatus, why string) {
 		t.Helper()
@@ -699,9 +750,7 @@ func TestABuildThatKeepsDyingMakesWay(t *testing.T) {
 		if now.Worker.File != fileID(previous) || len(now.Says) != 1 || !regexp.MustCompile("^"+said+"$").MatchString(now.Says[0]) {
 			t.Fatalf("the build before does not serve: %+v, want %s", now, fileID(previous))
 		}
-		if status, err := m.command("status").CombinedOutput(); err != nil || !regexp.MustCompile(said).Match(status) {
-			t.Fatalf("sr status does not say it: %v %s", err, status)
-		}
+		m.statusSays(t, said)
 	}
 	for range 2 {
 		if now := m.kill(t); now.Worker.File != fileID(m.program) {
@@ -709,6 +758,7 @@ func TestABuildThatKeepsDyingMakesWay(t *testing.T) {
 		}
 	}
 	wayTo(m.kill(t), "its worker ended three times in ten minutes")
+	m.supervisedBy(t, previous) // which goes back as well
 	wayTo(m.kill(t), "its worker ended three times in ten minutes")
 	m.has(t, "subrouter v9.9.4, subrouter.previous v9.9.3")
 

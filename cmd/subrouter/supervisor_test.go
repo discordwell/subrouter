@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -684,16 +685,17 @@ func getSupervisorStatus(t *testing.T, client *http.Client) supervisorControlSta
 	t.Helper()
 	// A busy machine can take longer than the client's limit to answer, and a
 	// slow answer is not a failed one: only a read that keeps timing out fails.
+	// Nor is one that meets the supervisor as it changes its build.
 	deadline := time.Now().Add(supervisorStatusReadLimit)
 	for {
 		status, err := fetchSupervisorStatus(client)
 		if err == nil {
 			return status
 		}
-		var slow net.Error
-		if !errors.As(err, &slow) || !slow.Timeout() || time.Now().After(deadline) {
+		if slow := new(url.Error); !errors.As(err, &slow) || time.Now().After(deadline) {
 			t.Fatalf("supervisor status: %v", err)
 		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -816,11 +818,11 @@ func TestASupervisorEndsWhenItsFirstWorkerServesNobody(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			s, err := newSupervisor(config)
+			s, err := newSupervisor(config, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := s.run(nil); err == nil || !strings.Contains(err.Error(), want) {
+			if err := s.run(make(chan os.Signal)); err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("the supervisor ended with %v, want %q", err, want)
 			}
 			if tcpAnswers(config.Addr) {

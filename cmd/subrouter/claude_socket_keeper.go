@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"os"
 	"sync"
 	"time"
 )
@@ -49,11 +50,11 @@ type leasedListener interface {
 }
 
 func openLeasedClaudeSocket(socket string) (leasedListener, error) {
-	return leaseClaudeSocket(socket, "")
+	return leaseClaudeSocket(socket, "", nil)
 }
 
-func leaseClaudeSocket(socket, own string) (leasedListener, error) {
-	owned, err := openServedSocket(socket, "claude socket", own)
+func leaseClaudeSocket(socket, own string, lock *os.File) (leasedListener, error) {
+	owned, err := openServedSocket(socket, "claude socket", own, lock)
 	if err != nil {
 		return nil, err
 	}
@@ -64,6 +65,22 @@ func leaseClaudeSocket(socket, own string) (leasedListener, error) {
 	}
 	return leased, nil
 }
+
+// parked is the listener of a name whose socket the workers accept on.
+type parked struct {
+	addr   net.Addr
+	closed context.Context
+	close  context.CancelFunc
+}
+
+func park(path string) net.Listener {
+	closed, end := context.WithCancel(context.Background())
+	return parked{&net.UnixAddr{Name: path, Net: "unix"}, closed, end}
+}
+
+func (p parked) Accept() (net.Conn, error) { <-p.closed.Done(); return nil, net.ErrClosed }
+func (p parked) Close() error              { p.close(); return nil }
+func (p parked) Addr() net.Addr            { return p.addr }
 
 // socketKeeper is the one listener serve gets for the Claude socket, for as
 // long as it serves, whatever happens to the path. PATCHES section 77.1.

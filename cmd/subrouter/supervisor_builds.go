@@ -22,7 +22,9 @@ import (
 type builds struct {
 	// Starts are those of the service in the last ten minutes. A stop that was asked for, and another build, empty them.
 	Starts []time.Time `json:"starts"`
-	// Held is the file that served for heldFor without a break.
+	// Exits are those of workers that served, and the times when one fell silent. Another build empties them too.
+	Exits []time.Time `json:"exits"`
+	// Held is the file that was worker and supervisor for heldFor without a break.
 	Held string `json:"held"`
 	// Refused is the program that is not started again by itself.
 	Refused struct {
@@ -126,14 +128,14 @@ func startAsWanted(args []string) {
 	}
 }
 
-// hold remembers the build that has served for heldFor.
+// hold remembers the build that was worker and supervisor for heldFor.
 func (s *supervisor) hold() {
 	if !s.upgradeMu.TryLock() {
 		return
 	}
 	defer s.unlock()
 	worker := s.activeWorker()
-	if s.accepting() && !workerAlreadyExited(worker) && worker.file != s.known.Held && s.now().Sub(s.since) >= heldFor() {
+	if s.accepting() && !workerAlreadyExited(worker) && worker.file == s.startedFrom && worker.file != s.known.Held && s.now().Sub(s.since) >= heldFor() {
 		s.known.Held = worker.file
 		s.known.write()
 	}
@@ -143,11 +145,12 @@ func (s *supervisor) hold() {
 type told struct {
 	known    builds
 	unopened []string
+	stays    string
 }
 
 // unlock ends whatever changed the workers, or what is known of builds.
 func (s *supervisor) unlock() {
-	s.told.Store(&told{s.known, slices.Clone(s.unopened)})
+	s.told.Store(&told{s.known, slices.Clone(s.unopened), s.stays})
 	s.upgradeMu.Unlock()
 }
 
@@ -156,6 +159,9 @@ func (t *told) says(program string) (lines []string) {
 	lines = append(lines, t.unopened...)
 	if refused := t.known.Refused; t.known.wanted(program) != program {
 		lines = append(lines, fmt.Sprintf("%s was refused at %s (%s), so the build before serves. When it is mended: sr update", refused.Version, refused.At.Local().Format("15:04"), refused.Why))
+	}
+	if t.stays != "" {
+		lines = append(lines, t.stays)
 	}
 	return lines
 }
