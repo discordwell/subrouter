@@ -386,14 +386,15 @@ func (f *Front) attempt(w http.ResponseWriter, in *http.Request, t *turn, box *B
 
 // others is the boxes that box may send the turn on to. A far one is told of a
 // silent box too: the chat may live there, and then it waits, unless its cache there
-// is gone. The daemon here would only place new chats on it.
+// is gone, or it was only just given its place there and could not get to it. The
+// daemon here would only place new chats on it.
 func (t *turn) others(box *Box) (others []*Box) {
 	if t.moves >= movesPerTurn {
 		return nil
 	}
 	for _, other := range t.boxes {
-		said := t.said[other].ending
-		if other != box && other.Pin != "" && (said == unasked || said == silent && box.Here == nil && !(other == t.home && !t.lost.IsZero())) {
+		said, justPlaced := t.said[other].ending, other == t.expects && other != t.home
+		if other != box && other.Pin != "" && (said == unasked || said == silent && box.Here == nil && !justPlaced && !(other == t.home && !t.lost.IsZero())) {
 			others = append(others, other)
 		}
 	}
