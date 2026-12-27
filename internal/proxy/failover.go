@@ -824,6 +824,27 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 				usageLimited, exhausted = true, true
 			}
 		}
+		if credentialFailure && !modelUnsupported && t.server != nil && a.replayable() {
+			// The account is well when its login was renewed while the turn was
+			// on its way: the provider ends the old pass at once. The turn goes
+			// out again there, where the chat's cache is.
+			if renewed, ok := t.server.renewedUnder(req.Context(), t.provider, accountID, accountCredential); ok {
+				if nextReq, replayErr := a.replay(replayReq, &renewed); replayErr == nil {
+					if t.logger != nil {
+						t.logger.Info("the login was renewed under a turn; it goes out again on the new one",
+							"agent", t.agent, "session", t.session, "account", accountID, "status", response.StatusCode)
+					}
+					markTrafficRetryPath(attemptReq.Context(), "same_account_renewed_login")
+					if response.Body != nil {
+						_ = response.Body.Close()
+					}
+					accountCredential = renewed.CredentialIdentity()
+					attemptReq = nextReq
+					attempt-- // not a failover
+					continue
+				}
+			}
+		}
 		if t.server != nil && t.provider == accounts.ProviderClaude && !modelUnsupported &&
 			(response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden) {
 			// Record the credential this attempt used: a concurrent re-login

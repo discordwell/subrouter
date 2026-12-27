@@ -195,3 +195,15 @@ func (s Server) refreshAccount(ctx context.Context, account accounts.Account) (a
 	}
 	return refreshed, err
 }
+
+// renewedUnder is this machine's account id with the login it has now, when
+// that is another than the one a turn was just refused on. A renewal under way
+// is waited for. Nothing is renewed that is not due.
+func (s Server) renewedUnder(ctx context.Context, provider accounts.Provider, id, refused string) (accounts.Account, bool) {
+	account, own := s.autoResetOwnAccount(provider, id)
+	if !own || refused == "" {
+		return accounts.Account{}, false
+	}
+	account, err := s.refreshAccount(ctx, account)
+	return account, err == nil && account.CredentialIdentity() != refused
+}
