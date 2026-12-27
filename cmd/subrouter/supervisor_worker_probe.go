@@ -1,3 +1,5 @@
+//go:build !windows
+
 package main
 
 import (
@@ -111,7 +113,7 @@ func (s *supervisor) workerProbeStatus() workerProbeStatus {
 	if s.config.WorkerProbeInterval <= 0 {
 		return workerProbeStatus{}
 	}
-	active := s.router.Active().ID
+	active := s.activeWorker().id
 	s.probe.mu.Lock()
 	defer s.probe.mu.Unlock()
 	status := workerProbeStatus{
@@ -157,6 +159,8 @@ func (s *supervisor) runWorkerProbe(ctx context.Context) {
 			s.probe.forgetMisses()
 		}
 		s.probeActiveWorker()
+		s.openMissing()
+		s.hold()
 	}
 }
 
@@ -197,21 +201,19 @@ func (s *supervisor) probeTargetLocked() *workerGeneration {
 	if !s.accepting() {
 		return nil
 	}
-	s.workersMu.Lock()
-	defer s.workersMu.Unlock()
-	return s.workers[s.router.Active().ID]
+	return s.activeWorker()
 }
 
 // replaceSilentWorker starts a new generation and retires the silent one as an
-// upgrade would: what it still sends is left to finish, and it is stopped once
-// it holds no connection. A replacement that cannot be made is tried again on
+// upgrade would: what it still sends is left to finish, and it is killed once
+// it has said nothing for a while (hungLeaver). A replacement that cannot be made is tried again on
 // the next miss, and when that fails too the silent worker is killed: it may
 // hold a lock that each next worker waits for, as that of sessions.json.
 func (s *supervisor) replaceSilentWorker(silent *workerGeneration, reason string) {
 	if !s.upgradeMu.TryLock() {
 		return
 	}
-	defer s.upgradeMu.Unlock()
+	defer s.unlock()
 	// The probe ran without the lock, so a deploy or a recovery may have
 	// switched workers meanwhile. The verdict was on the old one.
 	if s.probeTargetLocked() != silent {
@@ -219,9 +221,8 @@ func (s *supervisor) replaceSilentWorker(silent *workerGeneration, reason string
 	}
 	slog.Warn("active subrouter worker stopped answering; replacing it",
 		"generation", silent.id, "pid", silent.command.Process.Pid, "reason", reason)
-	// A worker found silent failed as one that exited did. PATCHES section 77.3.
-	s.claudeSocket.workerFailed()
-	if err := s.upgradeLocked(); err != nil {
+	// A worker found silent failed as one that exited did.
+	if err := s.changeWorker(s.afterFailure(), false); err != nil {
 		again := s.probe.replaceFailed(err)
 		slog.Warn("silent subrouter worker could not be replaced", "generation", silent.id, "killed", again, "error", err)
 		if again {
@@ -229,5 +230,5 @@ func (s *supervisor) replaceSilentWorker(silent *workerGeneration, reason string
 		}
 		return
 	}
-	s.probe.replaced(workerReplacement{At: s.now().UTC(), Reason: reason, From: silent.id, To: s.router.Active().ID})
+	s.probe.replaced(workerReplacement{At: s.now().UTC(), Reason: reason, From: silent.id, To: s.activeWorker().id})
 }

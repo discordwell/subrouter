@@ -23,8 +23,6 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-
-	"github.com/discordwell/subrouter/internal/front"
 )
 
 // PATCHES section 77.1. These tests drive a real supervisor with a real worker
@@ -490,13 +488,14 @@ func TestSupervisorLeavesAnUnsafeEntryAtTheClaudeSocketPathAlone(t *testing.T) {
 // client can dial, and another process can take the new folder's lock.
 func TestSupervisorTakesTheClaudeSocketAgainWhenItsFolderIsReplaced(t *testing.T) {
 	dir := claudeSocketTestDir(t)
-	folder := filepath.Join(dir, "state")
+	folder := filepath.Join(dir, "served")
 	if err := os.Mkdir(folder, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	socket := filepath.Join(folder, "claude.sock")
 	t.Setenv(claudeSocketEnv, socket)
 	config := testSupervisorConfig(t, dir)
+	config.WorkerProbeInterval, config.WorkerProbeTimeout, config.WorkerProbeMisses = 100*time.Millisecond, 10*time.Second, 3
 	startTestSupervisor(t, config)
 	control := unixHTTPClient(config.ControlSocket)
 	waitForWorkerThroughClaudeSocket(t, socket, control)
@@ -769,24 +768,14 @@ func (l *failingLeasedListener) Accept() (net.Conn, error) {
 	return l.leasedListener.Accept()
 }
 
-// startRoutedClaudeSocket serves the socket as the supervisor does, through a
-// router to one worker that answers "worker", with accept(2) failing first.
-func startRoutedClaudeSocket(t *testing.T, socketPath string, failures ...syscall.Errno) *claudeSocket {
+// startServedClaudeSocketFailing serves the socket as a plain serve does,
+// which answers "worker", with accept(2) failing first.
+func startServedClaudeSocketFailing(t *testing.T, socketPath string, failures ...syscall.Errno) *claudeSocket {
 	t.Helper()
-	worker, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
 	workerServer := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "worker")
 	}), ReadHeaderTimeout: 10 * time.Second}
 	t.Cleanup(func() { _ = workerServer.Close() })
-	go func() { _ = workerServer.Serve(front.NewProxyProtocolListener(worker)) }()
-	router, err := front.NewRouter(front.Backend{ID: "worker", Address: worker.Addr().String()})
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	sock := newClaudeSocket("", claudeSocketEnvFor(map[string]string{claudeSocketEnv: socketPath}))
 	sock.open = func(path string) (leasedListener, error) {
 		real, err := openLeasedClaudeSocket(path)
@@ -799,7 +788,7 @@ func startRoutedClaudeSocket(t *testing.T, socketPath string, failures ...syscal
 		}
 		return failing, nil
 	}
-	sock.start(router.Serve, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	sock.start(workerServer.Serve, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	t.Cleanup(sock.close)
 	return sock
 }
@@ -809,7 +798,7 @@ func startRoutedClaudeSocket(t *testing.T, socketPath string, failures ...syscal
 // connections nobody would ever accept.
 func TestClaudeSocketKeepsAcceptingAfterTemporaryError(t *testing.T) {
 	socketPath := filepath.Join(claudeSocketTestDir(t), "claude.sock")
-	sock := startRoutedClaudeSocket(t, socketPath, syscall.EMFILE, syscall.ENFILE)
+	sock := startServedClaudeSocketFailing(t, socketPath, syscall.EMFILE, syscall.ENFILE)
 
 	body, _, err := answerThroughClaudeSocket(socketPath)
 	if err != nil || body != "worker" {
@@ -826,7 +815,7 @@ func TestClaudeSocketKeepsAcceptingAfterTemporaryError(t *testing.T) {
 // process could take the path over.
 func TestClaudeSocketGivesUpThePathWhenItStopsServing(t *testing.T) {
 	socketPath := filepath.Join(claudeSocketTestDir(t), "claude.sock")
-	sock := startRoutedClaudeSocket(t, socketPath, syscall.EBADF)
+	sock := startServedClaudeSocketFailing(t, socketPath, syscall.EBADF)
 
 	deadline := time.Now().Add(keeperTestPatience)
 	for sock.Status() != claudeSocketStopped {

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -13,29 +12,11 @@ import (
 
 const maxProxyProtocolLine = 108
 
-// WriteProxyProtocolHeader forwards the original TCP endpoints to a private
-// worker. Non-TCP or nil endpoints are encoded as PROXY UNKNOWN.
-func WriteProxyProtocolHeader(writer io.Writer, source, destination net.Addr) error {
-	sourceTCP, sourceOK := source.(*net.TCPAddr)
-	destinationTCP, destinationOK := destination.(*net.TCPAddr)
-	if !sourceOK || !destinationOK {
-		_, err := io.WriteString(writer, "PROXY UNKNOWN\r\n")
-		return err
-	}
-	family := "TCP6"
-	if sourceTCP.IP.To4() != nil && destinationTCP.IP.To4() != nil {
-		family = "TCP4"
-	}
-	_, err := fmt.Fprintf(writer, "PROXY %s %s %s %d %d\r\n",
-		family, sourceTCP.IP.String(), destinationTCP.IP.String(), sourceTCP.Port, destinationTCP.Port)
-	return err
-}
-
 type proxyProtocolListener struct {
 	net.Listener
 }
 
-// NewProxyProtocolListener restores client addresses forwarded by Router.
+// NewProxyProtocolListener restores the client addresses that a supervisor from before 2026-12-27 writes.
 // It must only wrap a private listener that accepts supervisor connections.
 func NewProxyProtocolListener(listener net.Listener) net.Listener {
 	return &proxyProtocolListener{Listener: listener}

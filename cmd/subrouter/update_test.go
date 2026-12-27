@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -50,7 +51,18 @@ func runBuild() bool {
 	switch {
 	case args[0] == "version":
 		fmt.Printf("subrouter %s (commit 0123, built today, go)\n", version)
+	case args[0] == "supervise" && fault == "noflag":
+		err = errors.New("flag provided but not defined: -worker-stop-grace")
+	case args[0] == "supervise" && os.Getenv("SUBROUTER_TEST_SUPERVISOR_BEFORE") != "":
+		err = superviseAsBefore(args[1:])
 	case args[0] == "supervise":
+		anHour := heldFor
+		heldFor = func() time.Duration { // which is over when the test says so
+			if _, err := os.Stat(filepath.Join(storepath.StateDir(), "an-hour-later")); err == nil {
+				return 0
+			}
+			return anHour()
+		}
 		err = supervise(args[1:])
 	case args[0] != "serve":
 		err = runForProgram("sr", args)
@@ -75,34 +87,39 @@ func runBuild() bool {
 }
 
 // serveBadly is a build that comes up and is no good. What it says of itself stands here word for word: a build reads it of others,
-// older and newer.
+// older and newer. Its name goes into the file "answered" beside config.json when it answers anybody but its supervisor.
 func serveBadly(fault string) error {
 	settings, _, _, _ := config.Load(storepath.StateDir())
 	said := map[string]string{
 		"fewer":  `"accounts":3`,
+		"fewer-": `"accounts":3`, // from before 2026-12-27: it says so on control.sock and not on its line
 		"open":   `"accounts":5`,
 		"silent": `"accounts":5`,
 		"untold": `"accounts":5,"untold":"flag provided but not defined: -worker-stop-grace"`,
 	}[fault]
-	supervisor, err := supervisorOf(parentArgs)
+	handed, err := handedSockets()
 	if err != nil {
 		return err
 	}
-	page := fmt.Sprintf(`{"settings":{"public_listen":%q},"supervisor":%q`, settings.PublicListen, supervisor.ControlSocket)
+	control, program := os.Getenv(supervisorSocketEnv), ""
+	if handed == nil {
+		supervisor, err := supervisorOf(parentArgs)
+		if err != nil {
+			return err
+		}
+		control, program = supervisor.ControlSocket, supervisor.WorkerBin
+	}
+	page := fmt.Sprintf(`{"settings":{"public_listen":%q},"supervisor":%q`, settings.PublicListen, control)
 	if fault != "old" { // a good one, from before sr update
-		page += fmt.Sprintf(`,"program":%q,"pid":%d,"version":"devel",%s`, supervisor.WorkerBin, os.Getpid(), said)
+		page += fmt.Sprintf(`,"program":%q,"pid":%d,"version":"devel",%s`, program, os.Getpid(), said)
 	}
 	page += "}"
 	line, err := inheritedListenerFromEnv()
 	if err != nil {
 		return err
 	}
-	public, err := inheritedListenerNamed(publicListenerFDEnv)
-	if err != nil {
-		return err
-	}
 	leaving := make(chan struct{})
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	bad := func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-leaving: // it is broken, and leaves as every build does
 			w.Header().Set("Connection", "close")
@@ -112,25 +129,67 @@ func serveBadly(fault string) error {
 			w.WriteHeader(http.StatusUnauthorized)
 		}
 		_, _ = io.WriteString(w, page)
+	}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if file, err := os.OpenFile(filepath.Join(storepath.StateDir(), "answered"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+			_, _ = io.WriteString(file, fault+"\n")
+			_ = file.Close()
+		}
+		bad(w, r)
 	})
-	if fault == "silent" {
-		_ = public.Close()
-	} else {
-		outside := httptest.NewUnstartedServer(handler)
-		outside.Listener = public
-		outside.StartTLS()
+	outside := func(public net.Listener) {
+		if fault == "silent" {
+			_ = public.Close()
+			return
+		}
+		server := httptest.NewUnstartedServer(handler)
+		server.Listener = public
+		server.StartTLS()
+	}
+	commands := func() {
+		// The real serve too has the path only up to two seconds after it is ready, and until then the one before it answers there.
+		time.AfterFunc(time.Second, func() {
+			keepControlSock(filepath.Join(canonicalDir(storepath.StateDir()), controlSockName), func() error { return nil }, handler, leaving, slog.Default())
+		})
+	}
+	if handed == nil {
+		public, err := inheritedListenerNamed(publicListenerFDEnv)
+		if err != nil {
+			return err
+		}
+		outside(public)
+	}
+	if handed == nil || fault == "fewer-" {
+		commands()
 	}
 	told := make(chan os.Signal, 1)
 	signal.Notify(told, retireSignal)
 	go func() {
 		<-told
 		close(leaving)
+		if handed != nil {
+			for _, listener := range handed {
+				_ = listener.Close()
+			}
+			time.Sleep(time.Second)
+			os.Exit(0)
+		}
 	}()
-	// The real serve too has the path only up to two seconds after it is ready, and until then the one before it answers there.
-	time.AfterFunc(time.Second, func() {
-		keepControlSock(filepath.Join(canonicalDir(storepath.StateDir()), controlSockName), func() error { return nil }, handler, leaving, slog.Default())
-	})
-	return http.Serve(line, handler)
+	return http.Serve(line, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path != servePath || r.Method == http.MethodGet && fault != "fewer-":
+			bad(w, r)
+		case r.Method == http.MethodGet:
+			http.NotFound(w, r)
+		default:
+			if public := handed[handedPublic]; public != nil {
+				outside(public)
+			}
+			go func() { _ = http.Serve(handed[handedPrivate], handler) }()
+			commands()
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
 }
 
 // buildOf makes a build at path.
@@ -215,12 +274,20 @@ func arrivesWhole(t *testing.T, long *http.Response, when string) {
 // updatedMachine is a machine whose daemon runs a build under a supervisor.
 type updatedMachine struct {
 	supervisedChild
-	program, folder, address, releases string
+	program, folder, home, address, releases string
+	start                                    func() (stopped bool)
 }
 
-// updatable starts a machine whose daemon runs the build v9.9.1, with a fault or none. ready is how long its supervisor waits for a
-// worker.
-func updatable(t *testing.T, provider, releases, fault, ready string, args ...string) *updatedMachine {
+// machineOf says what is special about one.
+type machineOf struct {
+	provider, releases string
+	fault              string // of the build v9.9.1 that it runs
+	ready              string // how long its supervisor waits for a worker; 30s
+	env, args          []string
+}
+
+// updatable starts a machine whose daemon runs the build v9.9.1.
+func updatable(t *testing.T, of machineOf) *updatedMachine {
 	t.Helper()
 	home, folder := startFilesHome(t), claudeSocketTestDir(t)
 	private, public := reserveSupervisorAddress(t), reserveSupervisorAddress(t)
@@ -228,10 +295,14 @@ func updatable(t *testing.T, provider, releases, fault, ready string, args ...st
 	if err := errors.Join(os.Chmod(folder, 0o755), os.Mkdir(filepath.Join(folder, "bin"), 0o755)); err != nil {
 		t.Fatal(err)
 	}
-	m := &updatedMachine{folder: folder, address: private, releases: releases}
-	m.program = buildOf(t, filepath.Join(folder, "bin", "subrouter"), "v9.9.1", fault, releases)
-	var stopped bool
-	if m.supervisedChild, stopped = superviseWith(t, ready, m.program, home, provider, private, nil, append([]string{"--public-addr", public}, args...)...); stopped {
+	m := &updatedMachine{folder: folder, home: home, address: private, releases: of.releases}
+	m.program = buildOf(t, filepath.Join(folder, "bin", "subrouter"), "v9.9.1", of.fault, of.releases)
+	m.start = func() (stopped bool) {
+		t.Helper()
+		m.supervisedChild, stopped = superviseWith(t, cmp.Or(of.ready, "30s"), m.program, home, of.provider, private, of.env, append([]string{"--public-addr", public}, of.args...)...)
+		return stopped
+	}
+	if m.start() {
 		t.Fatalf("the machine does not start:\n%s", m.output.String())
 	}
 	t.Cleanup(func() {
@@ -317,11 +388,33 @@ func (m *updatedMachine) has(t *testing.T, builds string) {
 	}
 }
 
+// until waits for something to be so of the machine's supervisor.
+func (m *updatedMachine) until(t *testing.T, what string, so func(supervisorControlStatus) bool) (status supervisorControlStatus) {
+	t.Helper()
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
+		status, err := fetchSupervisorStatus(m.control)
+		if err == nil && so(status) {
+			return status
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("not %s: %+v, %v", what, status, err)
+		}
+	}
+}
+
+// kill ends the worker that serves, and returns once another one does.
+func (m *updatedMachine) kill(t *testing.T) (status supervisorControlStatus) {
+	t.Helper()
+	pid := m.serving(t)
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+	return m.until(t, "served by another worker", func(now supervisorControlStatus) bool { return now.Worker.PID != pid })
+}
+
 // begin starts a command and returns once a worker process is there that was not before.
 func (m *updatedMachine) begin(t *testing.T, command *exec.Cmd) {
 	t.Helper()
 	workers := func() []string {
-		found, _ := exec.Command("pgrep", "-f", m.program+" serve").Output()
+		found, _ := exec.Command("pgrep", "-f", m.program+`(\.new)? serve`).Output()
 		return strings.Fields(string(found))
 	}
 	before := workers()
@@ -392,27 +485,38 @@ func (m *updatedMachine) agent(t *testing.T) (rest func()) {
 func TestUpdate(t *testing.T) {
 	t.Parallel()
 	provider, end := slowProvider(t)
-	m := updatable(t, provider, "", "", "30s")
-	long, rest := m.long(t), m.agent(t)
+	m := updatable(t, machineOf{provider: provider})
+	long := m.long(t)
+	m.agent(t)
 	const still = "nothing changed, devel still serves: "
 
 	text := filepath.Join(m.folder, "text")
 	putFile(t, text, "nothing that runs")
+	const fewer = "it has 3 accounts, and the one before had 5"
 	if m.refused(t, "that build does not run on this machine", text) ||
 		m.refused(t, "no build from before is kept here", "previous") ||
-		m.refused(t, still+"worker exited before readiness: exit status 1", m.build(t, "v9.9.2", "dead")) {
-		t.Fatal("another worker serves after a build that cannot run")
+		m.refused(t, still+"worker exited before readiness: exit status 1", m.build(t, "v9.9.2", "dead")) ||
+		m.refused(t, still+"it could not be the supervisor of this machine: exit status 1: flag provided but not defined: -worker-stop-grace", m.build(t, "v9.9.2", "noflag")) ||
+		m.refused(t, still+fewer, m.build(t, "v9.9.2", "fewer")) {
+		t.Fatal("another worker serves after a build that never served")
+	}
+	if heard, err := os.ReadFile(filepath.Join(m.home, "state", "answered")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a build with fewer accounts answered somebody: %s %v", heard, err)
 	}
 	for fault, why := range map[string]string{
-		"fewer":  "it has 3 accounts, and the one before had 5",
 		"open":   "it lists the accounts at the public address for anybody, with no token",
 		"silent": "it does not answer at the public address",
-		"untold": "it could not be the supervisor of this machine: flag provided but not defined: -worker-stop-grace",
-		"old":    "it is from before sr update, and does not say how many accounts it has",
+		"fewer-": fewer,
 	} {
 		m.refused(t, still+why, m.build(t, "v9.9.2", fault))
-		if said, err := m.command("config").CombinedOutput(); err != nil || !strings.Contains(string(said), m.address) {
-			t.Fatalf("after %s the daemon does not answer as before: %s %v", fault, said, err)
+		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) { // the worker takes commands a moment later
+			said, err := m.command("config").CombinedOutput()
+			if err == nil && strings.Contains(string(said), m.address) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("after %s the daemon does not answer as before: %s %v", fault, said, err)
+			}
 		}
 	}
 	m.has(t, "subrouter v9.9.1")
@@ -426,7 +530,7 @@ func TestUpdate(t *testing.T) {
 		_ = syscall.Kill(-update.Process.Pid, sent)
 	}
 	err := update.Wait()
-	m.says(t, said.String(), err, true, "v9.9.2 serves now, with 5 accounts. Before: devel. Back to devel: sr update previous")
+	m.says(t, said.String(), err, true, "v9.9.2 serves now, with 5 accounts. Before: devel. Back to v9.9.1: sr update previous")
 	m.has(t, "subrouter v9.9.2, subrouter.previous v9.9.1")
 
 	// The line was lost, so the same is typed again.
@@ -447,7 +551,7 @@ func TestUpdate(t *testing.T) {
 	if err := slow.Wait(); err != nil {
 		t.Fatalf("the first of two updates: %v", err)
 	}
-	m.has(t, "subrouter v9.9.3, subrouter.previous v9.9.2")
+	m.has(t, "subrouter v9.9.3, subrouter.previous v9.9.1")
 
 	// The build before does not come up any more. It stays where it is.
 	m.put(t, m.build(t, "v9.9.2", "dead"), m.program+".previous")
@@ -456,13 +560,47 @@ func TestUpdate(t *testing.T) {
 
 	end()
 	arrivesWhole(t, long, "beside the updates")
+}
+
+// The same under a supervisor from before 2026-12-27, which starts what has the program's name and nothing else.
+func TestUpdateUnderASupervisorFromBefore(t *testing.T) {
+	t.Parallel()
+	provider, end := slowProvider(t)
+	m := updatable(t, machineOf{provider: provider, env: []string{supervisorBefore}})
+	long, rest := m.long(t), m.agent(t)
+	const still = "nothing changed, devel still serves: "
+	for fault, why := range map[string]string{
+		"dead":   "worker exited before readiness: exit status 1",
+		"fewer":  "it has 3 accounts, and the one before had 5",
+		"open":   "it lists the accounts at the public address for anybody, with no token",
+		"silent": "it does not answer at the public address",
+		"untold": "it could not be the supervisor of this machine: flag provided but not defined: -worker-stop-grace",
+		"old":    "it is from before sr update, and does not say how many accounts it has",
+	} {
+		m.refused(t, still+why, m.build(t, "v9.9.2", fault))
+	}
+	m.has(t, "subrouter v9.9.1")
+	m.good(t, "v9.9.2 serves now, with 5 accounts. Before: devel. Back to v9.9.1: sr update previous", m.build(t, "v9.9.2", ""))
+	m.has(t, "subrouter v9.9.2, subrouter.previous v9.9.1")
+	m.good(t, "v9.9.3 serves now, .*", m.build(t, "v9.9.3", ""))
+	m.has(t, "subrouter v9.9.3, subrouter.previous v9.9.2")
+
+	// A shell that is killed: the build that it was about to bring never comes up, and the next update knows which one ran.
+	killed := m.command("update", m.build(t, "v9.9.4", "late"))
+	m.begin(t, killed)
+	_ = syscall.Kill(-killed.Process.Pid, syscall.SIGKILL)
+	_ = killed.Wait()
+	m.good(t, "v9.9.5 serves now, .*", m.build(t, "v9.9.5", ""))
+	m.has(t, "subrouter v9.9.5, subrouter.previous v9.9.3")
+	end()
+	arrivesWhole(t, long, "beside the updates")
 	rest()
 
 	// The first update that a machine gets this way comes after a build that knows nothing of it, and goes back to that.
 	m.put(t, m.build(t, "v9.9.0", "old"), m.program+".previous")
-	m.good(t, "v9.9.0 serves now. Before: devel. Back to devel: sr update previous", "previous")
-	m.has(t, "subrouter v9.9.0, subrouter.previous v9.9.3")
-	update = exec.Command(m.program+".previous", "update", "previous")
+	m.good(t, "v9.9.0 serves now. Before: devel. Back to v9.9.5: sr update previous", "previous")
+	m.has(t, "subrouter v9.9.0, subrouter.previous v9.9.5")
+	update := exec.Command(m.program+".previous", "update", "previous")
 	update.Env = m.command().Env
 	again, err := update.CombinedOutput()
 	m.says(t, string(again), err, false, "this machine's daemon is of a build from before sr update. .*")
@@ -473,7 +611,7 @@ func TestUpdate(t *testing.T) {
 func TestUpdateAfterOneThatWasLeftHalfway(t *testing.T) {
 	t.Parallel()
 	provider, _ := slowProvider(t)
-	m := updatable(t, provider, "", "", "30s")
+	m := updatable(t, machineOf{provider: provider})
 	m.agent(t)
 	kill := func(build string) {
 		t.Helper()
@@ -494,8 +632,8 @@ func TestUpdateAfterOneThatWasLeftHalfway(t *testing.T) {
 			t.Fatal("the build of the killed update never served")
 		}
 	}
-	m.good(t, "v9.9.3 serves now, .*", "previous") // the one that it took the place of, and not an older one
-	m.has(t, "subrouter v9.9.3, subrouter.previous v9.9.4")
+	m.good(t, "v9.9.1 serves now, .*", "previous") // no build has served for an hour, so the first one was kept
+	m.has(t, "subrouter v9.9.1, subrouter.previous v9.9.4")
 
 	// Somebody copied a build over the program and told nobody. It stays there, and the worker that runs goes on.
 	m.put(t, m.build(t, "v9.9.5", ""), m.program)
@@ -510,7 +648,7 @@ func TestUpdateAfterOneThatWasLeftHalfway(t *testing.T) {
 
 	// That one never comes up, and the next update is no good either: there is nothing to go back to, and it says so.
 	m.put(t, m.build(t, "v9.9.6", "dead"), m.program)
-	m.refused(t, `the new build is no good \(it has 3 accounts, and the one before had 5\), and going back to devel failed too: worker exited before readiness: exit status 1. To try that again: sr update `+regexp.QuoteMeta(m.program), m.build(t, "v9.9.2", "fewer"))
+	m.refused(t, `the new build is no good \(it does not answer at the public address\), and going back to devel failed too: worker exited before readiness: exit status 1. To try that again: sr update `+regexp.QuoteMeta(m.program), m.build(t, "v9.9.2", "silent"))
 	m.has(t, "subrouter v9.9.6, subrouter.previous v9.9.4")
 	m.good(t, "v9.9.4 serves now, with 5 accounts. .*", "previous")
 	m.has(t, "subrouter v9.9.4, subrouter.previous v9.9.6")
@@ -521,7 +659,92 @@ func TestUpdateAfterOneThatWasLeftHalfway(t *testing.T) {
 	}
 	m.put(t, m.build(t, "v9.9.7", ""), m.program)
 	m.good(t, "v9.9.8 serves now, .*", m.build(t, "v9.9.8", ""))
-	m.has(t, "subrouter v9.9.8, subrouter.previous v9.9.7")
+	m.has(t, "subrouter v9.9.8, subrouter.previous v9.9.6")
+}
+
+// A build that served for an hour is the one to go back to, however many came after it. A program that keeps dying before its hour is
+// over makes way for it by itself, as a worker and as the supervisor, and is not started again: not by the next exit, and not by the
+// next start of the service. (step-14-must-read.md: a worker that starts and dies again and again never brought in anything else.)
+func TestABuildThatKeepsDyingMakesWay(t *testing.T) {
+	t.Parallel()
+	m := updatable(t, machineOf{provider: friendlyProvider(t).URL})
+	previous := m.program + ".previous"
+	anHourLater := func() {
+		t.Helper()
+		said := filepath.Join(m.home, "state", "an-hour-later")
+		putFile(t, said, "")
+		m.until(t, "held", func(status supervisorControlStatus) bool {
+			return status.Held == fileID(m.program) && status.Worker.File == status.Held
+		})
+		if err := os.Remove(said); err != nil {
+			t.Fatal(err)
+		}
+	}
+	anHourLater()
+	m.good(t, "v9.9.2 serves now, .* Back to v9.9.1: .*", m.build(t, "v9.9.2", ""))
+	m.good(t, "v9.9.3 serves now, .* Back to v9.9.1: .*", m.build(t, "v9.9.3", ""))
+	m.has(t, "subrouter v9.9.3, subrouter.previous v9.9.1")
+	anHourLater()
+	for range 4 { // it served for its hour, so it is started again each time
+		if now := m.kill(t); now.Worker.File != fileID(m.program) || len(now.Says) > 0 {
+			t.Fatalf("a good build made way: %+v", now)
+		}
+	}
+	m.good(t, "v9.9.4 serves now, .* Back to v9.9.3: .*", m.build(t, "v9.9.4", ""))
+	m.has(t, "subrouter v9.9.4, subrouter.previous v9.9.3")
+
+	wayTo := func(now supervisorControlStatus, why string) {
+		t.Helper()
+		said := `v9\.9\.[45] was refused at \d\d:\d\d \(` + why + `\), so the build before serves\. When it is mended: sr update`
+		if now.Worker.File != fileID(previous) || len(now.Says) != 1 || !regexp.MustCompile("^"+said+"$").MatchString(now.Says[0]) {
+			t.Fatalf("the build before does not serve: %+v, want %s", now, fileID(previous))
+		}
+		if status, err := m.command("status").CombinedOutput(); err != nil || !regexp.MustCompile(said).Match(status) {
+			t.Fatalf("sr status does not say it: %v %s", err, status)
+		}
+	}
+	for range 2 {
+		if now := m.kill(t); now.Worker.File != fileID(m.program) {
+			t.Fatalf("a build made way too early: %+v", now)
+		}
+	}
+	wayTo(m.kill(t), "its worker ended three times in ten minutes")
+	wayTo(m.kill(t), "its worker ended three times in ten minutes")
+	m.has(t, "subrouter v9.9.4, subrouter.previous v9.9.3")
+
+	// The mended one gets the program's name, and the one that served is still there to go back to.
+	m.good(t, "v9.9.5 serves now, .* Back to v9.9.3: .*", m.build(t, "v9.9.5", ""))
+	m.has(t, "subrouter v9.9.5, subrouter.previous v9.9.3")
+	if now := getSupervisorStatus(t, m.control); len(now.Says) > 0 {
+		t.Errorf("right after the update it still says %q", now.Says)
+	}
+	again := func(end syscall.Signal) supervisorControlStatus {
+		t.Helper()
+		_ = m.cmd.Process.Signal(end)
+		<-m.exited
+		for deadline := time.Now().Add(20 * time.Second); tcpAnswers(m.address); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the worker of a supervisor that is gone still has the address")
+			}
+		}
+		if m.start() {
+			t.Fatalf("the service does not start again:\n%s", m.output.String())
+		}
+		return getSupervisorStatus(t, m.control)
+	}
+	for range 4 { // stops that somebody asked for say nothing about a build
+		if now := again(syscall.SIGTERM); now.Worker.File != fileID(m.program) || len(now.Says) > 0 {
+			t.Fatalf("a clean restart brought the build before: %+v", now)
+		}
+	}
+	if now := again(syscall.SIGKILL); now.Worker.File != fileID(m.program) {
+		t.Fatalf("a build made way too early: %+v", now)
+	}
+	wayTo(again(syscall.SIGKILL), "it was started three times in ten minutes")
+	if its, err := executableIdentityForProcess(m.cmd.Process.Pid); err != nil || its.Value != identityOfFile(previous) {
+		t.Fatalf("the supervisor is not of the build before: %+v %v", its, err)
+	}
+	wayTo(again(syscall.SIGTERM), "it was started three times in ten minutes")
 }
 
 // A machine whose Codex logins are all dead is never ready, and is updated all the same (PATCHES section 151.3), also while an
@@ -529,7 +752,7 @@ func TestUpdateAfterOneThatWasLeftHalfway(t *testing.T) {
 func TestUpdateOfADaemonThatIsNeverReady(t *testing.T) {
 	t.Parallel()
 	provider, end := slowProvider(t)
-	m := updatable(t, provider, "", "", "2s", "--fetch-usage=true")
+	m := updatable(t, machineOf{provider: provider, ready: "2s", args: []string{"--fetch-usage=true"}})
 	long := m.long(t)
 	m.good(t, "v9.9.2 serves now, with 5 accounts. .*", m.build(t, "v9.9.2", ""))
 	m.has(t, "subrouter v9.9.2, subrouter.previous v9.9.1")
@@ -540,7 +763,7 @@ func TestUpdateOfADaemonThatIsNeverReady(t *testing.T) {
 // What was wrong before is no reason to refuse a build, and no excuse for another wrong: here nobody answers at the public address.
 func TestUpdateOfAMachineWithASilentPublicAddress(t *testing.T) {
 	t.Parallel()
-	m := updatable(t, friendlyProvider(t).URL, "", "silent", "30s")
+	m := updatable(t, machineOf{provider: friendlyProvider(t).URL, fault: "silent"})
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) { // its control.sock comes a moment later
 		if said, err := m.command("config").CombinedOutput(); err == nil && !strings.Contains(string(said), "No daemon answers") {
 			break
@@ -588,7 +811,7 @@ func TestUpdateWaitsForTheSupervisor(t *testing.T) {
 					listener <- supervisors
 					return mine, nil
 				}
-				if err := (update{}).start(t.Context(), self.Value); err != nil {
+				if err := (update{}).start(t.Context(), "", self.Value); err != nil {
 					t.Errorf("the supervisor changed its worker, and sr update says %v", err)
 				}
 				_ = server.Close()
@@ -625,7 +848,7 @@ func TestUpdateToARelease(t *testing.T) {
 		}
 	}))
 	t.Cleanup(hub.Close)
-	m := updatable(t, friendlyProvider(t).URL, hub.URL+"/", "", "30s")
+	m := updatable(t, machineOf{provider: friendlyProvider(t).URL, releases: hub.URL + "/"})
 	for _, version := range []string{"9.9.5", "9.9.6", "9.9.7"} {
 		folder, name := filepath.Join(files, "v"+version), fmt.Sprintf("subrouter_%s_%s_%s", version, runtime.GOOS, runtime.GOARCH)
 		if err := os.Mkdir(folder, 0o755); err != nil {
@@ -662,7 +885,7 @@ func TestUpdateToARelease(t *testing.T) {
 	m.has(t, "subrouter v9.9.2, subrouter.previous v9.9.1")
 
 	m.good(t, "v9.9.5 serves now, .*", "9.9.5")
-	m.has(t, "subrouter v9.9.5, subrouter.previous v9.9.2")
+	m.has(t, "subrouter v9.9.5, subrouter.previous v9.9.1")
 }
 
 // Over ssh the build runs its own update on the other machine, as root on a server and as the person on a Mac. One that arrives cut

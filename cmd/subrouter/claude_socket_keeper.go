@@ -49,7 +49,11 @@ type leasedListener interface {
 }
 
 func openLeasedClaudeSocket(socket string) (leasedListener, error) {
-	owned, err := openPrivateServedSocket(socket, "claude socket")
+	return leaseClaudeSocket(socket, "")
+}
+
+func leaseClaudeSocket(socket, own string) (leasedListener, error) {
+	owned, err := openServedSocket(socket, "claude socket", own)
 	if err != nil {
 		return nil, err
 	}

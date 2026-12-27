@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"reflect"
 	"slices"
 	"strconv"
@@ -165,6 +166,15 @@ func (r srRunner) printSettingsNotes(ctx context.Context) {
 	}
 	if notes := settingsNotes(report, r.programOrSubrouter()); len(notes) > 0 {
 		fmt.Fprintf(r.out, "\nSettings of this machine:\n  %s\n", strings.Join(notes, "\n  "))
+	}
+	if report.Supervisor == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, lastFiguresBudget)
+	defer cancel()
+	var now supervisorStatus // it says nothing while all is well, and nothing to a user who may not ask it
+	if askSupervisor(ctx, report.Supervisor, http.MethodGet, "supervisor-status", nil, &now) == nil && len(now.Says) > 0 {
+		fmt.Fprintf(r.out, "\n%s\n", strings.Join(now.Says, "\n"))
 	}
 }
 

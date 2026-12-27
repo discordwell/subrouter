@@ -306,18 +306,18 @@ func (c *claudeSocket) describe(status map[string]any) {
 	status["claude_socket_exit_guard"] = found.guard
 }
 
-// registerClaudeSocketHandlers adds the operator's two calls. Both answer
+// registerHandlers adds the operator's two calls. Both answer
 // after the keeper has acted, so when the yield call has answered the lock is
 // free, and when the reclaim call has answered the supervisor either serves
 // the path again or waits for it.
-func (s *supervisor) registerClaudeSocketHandlers(mux *http.ServeMux) {
+func (c *claudeSocket) registerHandlers(mux *http.ServeMux) {
 	answer := func(w http.ResponseWriter, kept bool) {
 		if !kept {
 			http.Error(w, "this supervisor keeps no Claude socket", http.StatusConflict)
 			return
 		}
 		status := map[string]any{}
-		s.claudeSocket.describe(status)
+		c.describe(status)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(status)
 	}
@@ -328,11 +328,11 @@ func (s *supervisor) registerClaudeSocketHandlers(mux *http.ServeMux) {
 			http.Error(w, fmt.Sprintf("for=%q must be a time of at most %s, such as 10m", raw, maxOperatorYield), http.StatusBadRequest)
 			return
 		}
-		keeper := s.claudeSocket.kept()
+		keeper := c.kept()
 		answer(w, keeper != nil && keeper.yieldFor(length))
 	})
 	mux.HandleFunc("POST /_subrouter/claude-socket/reclaim", func(w http.ResponseWriter, _ *http.Request) {
-		keeper := s.claudeSocket.kept()
+		keeper := c.kept()
 		answer(w, keeper != nil && keeper.reclaim())
 	})
 }

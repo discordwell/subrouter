@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,7 +23,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/discordwell/subrouter/internal/front"
 	"github.com/discordwell/subrouter/internal/testenv"
 )
 
@@ -104,6 +104,8 @@ func runHandoverChild(verb string, args []string) {
 	}
 	var err error
 	switch {
+	case verb == "supervise" && os.Getenv("SUBROUTER_TEST_SUPERVISOR_BEFORE") != "":
+		err = superviseAsBefore(args)
 	case verb == "supervise":
 		err = supervise(args)
 	case os.Getenv(serveWorkerEnv) != "":
@@ -117,8 +119,17 @@ func runHandoverChild(verb string, args []string) {
 	}
 }
 
+// runFakeWorker is a worker as its supervisor sees it: it says how many accounts it has, accepts on the sockets that it was handed
+// once it is chosen, and lets go of them and ends when it is told to leave.
 func runFakeWorker() {
+	self := &worker{chosen: make(chan struct{})}
+	go self.leaveWithoutSupervisor()
 	claudeSock := newClaudeSocket("", os.Getenv)
+	handed, err := handedSockets()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "fake worker:", err)
+		os.Exit(1)
+	}
 	listener, err := inheritedListenerFromEnv()
 	if err != nil || listener == nil {
 		fmt.Fprintln(os.Stderr, "fake worker: no inherited listener:", err)
@@ -222,13 +233,30 @@ func runFakeWorker() {
 			mux.ServeHTTP(w, request)
 		})
 	}
-	server := &http.Server{Handler: handler}
+	var answers sync.WaitGroup // under way, but for those to its supervisor
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, line := r.Context().Value(http.LocalAddrContextKey).(*net.UnixAddr); !line {
+			answers.Add(1)
+			defer answers.Done()
+		}
+		handler.ServeHTTP(w, r)
+	})}
 	claudeSock.startGuarded(server, nil)
+	mux.HandleFunc("GET "+servePath, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"accounts":%s}`, cmp.Or(os.Getenv("SUBROUTER_TEST_FAKE_WORKER_ACCOUNTS"), "1"))
+	})
+	mux.HandleFunc("POST "+servePath, func(w http.ResponseWriter, _ *http.Request) {
+		close(self.chosen)
+		for name, listener := range handed {
+			if name == handedClaude {
+				listener = loopbackTCPListener{Listener: listener, addr: listener.Addr()}
+			}
+			go func() { _ = server.Serve(listener) }()
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 	signals := make(chan os.Signal, 2)
-	signal.Notify(signals, syscall.SIGTERM)
-	if retireSignal != nil {
-		signal.Notify(signals, retireSignal)
-	}
+	signal.Notify(signals, syscall.SIGTERM, retireSignal)
 	go func() {
 		for sig := range signals {
 			retiredOnce.Do(func() { close(retired) })
@@ -236,7 +264,16 @@ func runFakeWorker() {
 				_ = server.Shutdown(context.Background())
 				os.Exit(0)
 			}
+			for _, listener := range handed {
+				_ = listener.Close()
+			}
 			server.SetKeepAlivesEnabled(false)
+			go func() {
+				time.Sleep(50 * time.Millisecond)
+				answers.Wait()
+				time.Sleep(50 * time.Millisecond) // the last bytes go out after their handler has returned
+				os.Exit(0)
+			}()
 		}
 	}()
 	if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -473,45 +510,21 @@ func TestOpenPrivateLocalDataListenerRejectsSymlinkPath(t *testing.T) {
 	}
 }
 
-func TestMonitorWorkerReportsFatalWhenRecoveryFails(t *testing.T) {
-	router, err := front.NewRouter(front.Backend{ID: "failed", Address: "127.0.0.1:1"})
-	if err != nil {
+// Where no worker comes up any more the supervisor ends, and whatever runs it starts it again.
+func TestASupervisorEndsWhenNoWorkerComesUp(t *testing.T) {
+	config := testSupervisorConfig(t, claudeSocketTestDir(t))
+	program := filepath.Join(filepath.Dir(config.ControlSocket), "program")
+	if err := os.Symlink(os.Args[0], program); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan struct{})
-	close(done)
-	worker := &workerGeneration{
-		id:      "failed",
-		command: &exec.Cmd{Process: &os.Process{Pid: 12345}},
-		done:    done,
-		err:     errors.New("worker exited"),
+	config.WorkerBin = program
+	ts := startTestSupervisor(t, config)
+	if err := os.Remove(program); err != nil {
+		t.Fatal(err)
 	}
-	s := &supervisor{
-		config: supervisorConfig{
-			WorkerBin:    filepath.Join(t.TempDir(), "missing-subrouter"),
-			ReadyTimeout: time.Second,
-		},
-		router:  router,
-		fatal:   make(chan error, 1),
-		workers: map[string]*workerGeneration{"failed": worker},
-	}
-
-	s.monitorWorker(worker)
-	select {
-	case fatalErr := <-s.fatal:
-		if !strings.Contains(fatalErr.Error(), "active worker recovery failed") {
-			t.Fatalf("fatal error = %v", fatalErr)
-		}
-	default:
-		t.Fatal("failed active-worker recovery was not reported as fatal")
-	}
-}
-
-func TestUpgradeRejectedAfterShutdownBegins(t *testing.T) {
-	s := &supervisor{stopping: true}
-	err := s.upgradeLocked()
-	if err == nil || !strings.Contains(err.Error(), "shutting down") {
-		t.Fatalf("upgrade error = %v, want shutdown rejection", err)
+	_ = syscall.Kill(getSupervisorStatus(t, unixHTTPClient(config.ControlSocket)).Worker.PID, syscall.SIGKILL)
+	if err := ts.waitExit(t, 30*time.Second, "with no program to start"); err == nil || !strings.Contains(err.Error(), "active worker recovery failed") {
+		t.Fatalf("the supervisor ended with %v", err)
 	}
 }
 
@@ -630,8 +643,10 @@ func unixHTTPClient(socket string) *http.Client {
 
 type supervisorControlStatus struct {
 	Accepting    bool                      `json:"accepting"`
-	Active       front.Backend             `json:"active"`
-	Backends     []front.BackendStatus     `json:"backends"`
+	Workers      int                       `json:"workers"`
+	Starts       string                    `json:"starts"`
+	Held         string                    `json:"held"`
+	Says         []string                  `json:"says"`
 	Worker       activeWorkerProcessStatus `json:"active_worker"`
 	Version      string                    `json:"version"`
 	ClaudeSocket string                    `json:"claude_socket"`
@@ -751,201 +766,17 @@ func TestTerminateWorkerKillsAfterGracePeriod(t *testing.T) {
 	}
 }
 
-// Regression: the supervisor closes its copy of the worker's unix listener
-// after the fork. That close must not unlink the socket path, because the
-// supervisor keeps dialing that path for readiness checks and client routing.
-func TestStartWorkerGenerationKeepsSocketPathDialable(t *testing.T) {
-	t.Setenv("SUBROUTER_TEST_FAKE_WORKER", "1")
-	config := supervisorConfig{
-		WorkerBin:    os.Args[0],
-		ReadyTimeout: 10 * time.Second,
-	}
-	generation, err := startWorkerGeneration(config, generationInitial)
-	if err != nil {
-		t.Fatalf("startWorkerGeneration: %v", err)
-	}
-	t.Cleanup(func() { terminateWorker(generation, time.Second) })
-
-	info, err := os.Lstat(generation.address)
-	if err != nil {
-		t.Fatalf("worker socket path was unlinked: %v", err)
-	}
-	if info.Mode()&os.ModeSocket == 0 {
-		t.Fatalf("worker socket path is not a socket: %v", info.Mode())
-	}
-
-	connection, err := net.DialTimeout(generation.network, generation.address, time.Second)
-	if err != nil {
-		t.Fatalf("dial worker socket: %v", err)
-	}
-	defer connection.Close()
-	if err := front.WriteProxyProtocolHeader(connection, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := fmt.Fprint(connection, "GET /_subrouter/ready HTTP/1.0\r\nHost: worker\r\n\r\n"); err != nil {
-		t.Fatal(err)
-	}
-	_ = connection.SetReadDeadline(time.Now().Add(2 * time.Second))
-	status, err := bufio.NewReader(connection).ReadString('\n')
-	if err != nil {
-		t.Fatalf("read worker response: %v", err)
-	}
-	if !strings.Contains(status, "200") {
-		t.Fatalf("worker ready status = %q", status)
-	}
-}
-
-func TestRetiredWorkerPreservesPinnedConnectionUntilClientCloses(t *testing.T) {
-	backendA := startSupervisorLineBackend(t, "a")
-	backendB := startSupervisorLineBackend(t, "b")
-	router, err := front.NewRouter(front.Backend{ID: "a", Address: backendA})
-	if err != nil {
-		t.Fatal(err)
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	go func() { _ = router.Serve(listener) }()
-
-	connection, err := net.Dial("tcp", listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertSupervisorLineReply(t, connection, "before", "a:before")
-	if err := router.Switch(front.Backend{ID: "b", Address: backendB}); err != nil {
-		t.Fatal(err)
-	}
-	s := &supervisor{
-		config:  supervisorConfig{DrainTimeout: 20 * time.Millisecond, WorkerStopGrace: 20 * time.Millisecond},
-		router:  router,
-		workers: map[string]*workerGeneration{},
-	}
-	done := make(chan struct{})
-	go func() {
-		s.reapWhenIdle("a")
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		t.Fatal("retired backend was reaped while its client remained connected")
-	case <-time.After(60 * time.Millisecond):
-	}
-	assertSupervisorLineReply(t, connection, "after", "a:after")
-	if !supervisorBackendPresent(router.Status(), "a") {
-		t.Fatal("retired backend disappeared while its client remained connected")
-	}
-	_ = connection.Close()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("retired backend was not reaped after its last client closed")
-	}
-	if supervisorBackendPresent(router.Status(), "a") {
-		t.Fatal("drained backend remained in router status")
-	}
-}
-
-func startSupervisorLineBackend(t *testing.T, name string) string {
-	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	go func() {
-		for {
-			connection, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				defer connection.Close()
-				scanner := bufio.NewScanner(connection)
-				if !scanner.Scan() || !strings.HasPrefix(scanner.Text(), "PROXY ") {
-					return
-				}
-				for scanner.Scan() {
-					_, _ = fmt.Fprintf(connection, "%s:%s\n", name, scanner.Text())
-				}
-			}()
-		}
-	}()
-	return listener.Addr().String()
-}
-
-func assertSupervisorLineReply(t *testing.T, connection net.Conn, request, want string) {
-	t.Helper()
-	_ = connection.SetDeadline(time.Now().Add(time.Second))
-	if _, err := fmt.Fprintf(connection, "%s\n", request); err != nil {
-		t.Fatal(err)
-	}
-	got, err := bufio.NewReader(connection).ReadString('\n')
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.TrimSpace(got) != want {
-		t.Fatalf("reply = %q, want %q", strings.TrimSpace(got), want)
-	}
-}
-
-func supervisorBackendPresent(statuses []front.BackendStatus, id string) bool {
-	for _, status := range statuses {
-		if status.ID == id {
-			return true
-		}
-	}
-	return false
-}
-
 // A worker that serves traffic but never reports ready must not keep the
 // public listener closed. Refusing the initial generation is what turned one
 // provider's unusable credentials into a total outage on 2026-09-04: the
 // supervisor exited before binding and launchd restart-looped it.
-func TestInitialWorkerGenerationServesWhenReadinessNeverArrives(t *testing.T) {
-	t.Setenv("SUBROUTER_TEST_FAKE_WORKER", "1")
+func TestTheFirstWorkerServesWhenReadinessNeverArrives(t *testing.T) {
 	t.Setenv("SUBROUTER_TEST_FAKE_WORKER_NEVER_READY", "1")
-	config := supervisorConfig{WorkerBin: os.Args[0], ReadyTimeout: 300 * time.Millisecond}
-
-	generation, err := startWorkerGeneration(config, generationInitial)
-	if err != nil {
-		t.Fatalf("initial generation must start without readiness: %v", err)
-	}
-	t.Cleanup(func() { terminateWorker(generation, time.Second) })
-
-	connection, err := net.DialTimeout(generation.network, generation.address, time.Second)
-	if err != nil {
-		t.Fatalf("dial unready worker: %v", err)
-	}
-	defer connection.Close()
-	if err := front.WriteProxyProtocolHeader(connection, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := fmt.Fprint(connection, "GET / HTTP/1.0\r\nHost: worker\r\n\r\n"); err != nil {
-		t.Fatal(err)
-	}
-	_ = connection.SetReadDeadline(time.Now().Add(2 * time.Second))
-	body, err := io.ReadAll(connection)
-	if err != nil {
-		t.Fatalf("read from unready worker: %v", err)
-	}
-	if !strings.Contains(string(body), "fake-worker") {
-		t.Fatalf("unready worker did not serve proxy traffic: %q", body)
-	}
-}
-
-// A replacement generation is free to refuse: the current worker keeps serving.
-func TestReplacementWorkerGenerationStillRequiresReadiness(t *testing.T) {
-	t.Setenv("SUBROUTER_TEST_FAKE_WORKER", "1")
-	t.Setenv("SUBROUTER_TEST_FAKE_WORKER_NEVER_READY", "1")
-	config := supervisorConfig{WorkerBin: os.Args[0], ReadyTimeout: 300 * time.Millisecond}
-
-	generation, err := startWorkerGeneration(config, generationReplacement)
-	if err == nil {
-		terminateWorker(generation, time.Second)
-		t.Fatal("a replacement worker that never becomes ready must be rejected")
+	config := testSupervisorConfig(t, claudeSocketTestDir(t))
+	config.ReadyTimeout = 300 * time.Millisecond
+	startTestSupervisor(t, config)
+	if pid, err := answeringWorkerPID(config.Addr); err != nil || pid == 0 {
+		t.Fatalf("an unready worker does not serve: %d, %v", pid, err)
 	}
 }
 
@@ -960,49 +791,41 @@ func TestAnUnreadyReplacementIsTakenOnlyForAnUnreadyWorker(t *testing.T) {
 			config := testSupervisorConfig(t, claudeSocketTestDir(t))
 			config.ReadyTimeout = 2 * time.Second
 			ts := startTestSupervisor(t, config)
-			before := ts.router.Active().ID
+			before := ts.activeWorker()
 			t.Setenv("SUBROUTER_TEST_FAKE_WORKER_NEVER_READY", "1")
-			err := ts.upgrade()
-			if replaced := ts.router.Active().ID != before; replaced == incumbentReady || (err == nil) == incumbentReady {
+			err := ts.upgradeWith(nil)
+			if replaced := ts.activeWorker() != before; replaced == incumbentReady || (err == nil) == incumbentReady {
 				t.Fatalf("replaced = %v, err = %v", replaced, err)
 			}
 		})
 	}
 }
 
-// An initial worker that exits has nothing to serve, so the error stays fatal
-// instead of leaving the supervisor routing to a dead socket.
-func TestInitialWorkerGenerationStillFailsWhenWorkerExits(t *testing.T) {
+// A first worker that exits, or that never answers on its line, serves
+// nobody. The supervisor ends then, and does not hold an address that nobody
+// answers at.
+func TestASupervisorEndsWhenItsFirstWorkerServesNobody(t *testing.T) {
 	t.Setenv("SUBROUTER_TEST_FAKE_WORKER", "1")
-	binary := filepath.Join(t.TempDir(), "exiting-worker")
-	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	config := supervisorConfig{WorkerBin: binary, ReadyTimeout: 300 * time.Millisecond}
-
-	generation, err := startWorkerGeneration(config, generationInitial)
-	if err == nil {
-		terminateWorker(generation, time.Second)
-		t.Fatal("a worker that exited must not be treated as serving")
-	}
-}
-
-// A worker that never answers on its socket is not serving anything, so the
-// initial generation must stay fatal: binding in front of it would turn
-// connection refused into 502s and hide a hard failure.
-func TestInitialWorkerGenerationStillFailsWhenWorkerNeverAnswers(t *testing.T) {
-	t.Setenv("SUBROUTER_TEST_FAKE_WORKER", "1")
-	t.Setenv("SUBROUTER_TEST_FAKE_WORKER_HANG", "1")
-	config := supervisorConfig{WorkerBin: os.Args[0], ReadyTimeout: 300 * time.Millisecond}
-
-	generation, err := startWorkerGeneration(config, generationInitial)
-	if err == nil {
-		terminateWorker(generation, time.Second)
-		t.Fatal("a worker that never answers must not be served in front of")
-	}
-	// The worker must still have been alive: this has to be the never-answered
-	// decision, not the already-exited one.
-	if strings.Contains(err.Error(), "worker exited before readiness") {
-		t.Fatalf("worker died instead of hanging, so the test proved nothing: %v", err)
+	for name, want := range map[string]string{"exits": "worker exited before readiness", "never answers": "worker readiness timed out"} {
+		t.Run(name, func(t *testing.T) {
+			config := testSupervisorConfig(t, claudeSocketTestDir(t))
+			config.ReadyTimeout = 300 * time.Millisecond
+			if t.Setenv("SUBROUTER_TEST_FAKE_WORKER_HANG", "1"); name == "exits" {
+				config.ReadyTimeout, config.WorkerBin = 10*time.Second, filepath.Join(t.TempDir(), "exits")
+				if err := os.WriteFile(config.WorkerBin, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s, err := newSupervisor(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.run(nil); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("the supervisor ended with %v, want %q", err, want)
+			}
+			if tcpAnswers(config.Addr) {
+				t.Error("its address is still open")
+			}
+		})
 	}
 }

@@ -248,6 +248,11 @@ func (c *claudeSocket) rebinds() int {
 // The local-data socket keeps its own opener unchanged: it is the supervisor's
 // fatal path on the box, and this change has no reason to touch it.
 func openPrivateServedSocket(socket, what string) (net.Listener, error) {
+	return openServedSocket(socket, what, "")
+}
+
+// openServedSocket binds no socket where own names one in the same folder: then the path becomes a second name of that one.
+func openServedSocket(socket, what, own string) (net.Listener, error) {
 	parent, parentInfo, err := servedSocketParent(socket)
 	if err != nil {
 		return nil, err
@@ -256,6 +261,7 @@ func openPrivateServedSocket(socket, what string) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
+	lease.own = own
 	releaseLease := true
 	defer func() {
 		if releaseLease {

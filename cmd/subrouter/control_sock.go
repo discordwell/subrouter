@@ -39,7 +39,8 @@ type controlSock struct {
 	logger  *slog.Logger
 	mine    os.FileInfo // the socket that this worker bound last, and its listener
 	listen  net.Listener
-	said    string // the last error, which is logged once
+	said    string          // the last error, which is logged once
+	begin   <-chan struct{} // it does nothing before that, unless this is nil
 	leaving <-chan struct{}
 	done    chan struct{}
 	ended   chan struct{}
@@ -53,7 +54,12 @@ func (w *worker) openControlSock() *controlSock {
 	if w.supervised && w.handed == nil && w.opened.listen != "" {
 		commands = w.holding(commands)
 	}
-	return keepControlSock(filepath.Join(canonicalDir(storepath.StateDir()), controlSockName), w.server.ReadyCheck, commands, w.server.Lifecycle.Leaving(), slog.Default())
+	c := newControlSock(filepath.Join(canonicalDir(storepath.StateDir()), controlSockName), w.server.ReadyCheck, commands, w.server.Lifecycle.Leaving(), slog.Default())
+	if w.handed != nil { // the supervisor says which worker the commands are for, ready or not
+		c.begin, c.ready = w.chosen, func() error { return nil }
+	}
+	go c.keep()
+	return c
 }
 
 // A supervisor knows of the connections that it handed over and of nothing else. With the last of them gone it stops the worker
@@ -115,6 +121,12 @@ func answerHeld(next http.Handler) http.Handler {
 }
 
 func keepControlSock(path string, ready func() error, commands http.Handler, leaving <-chan struct{}, logger *slog.Logger) *controlSock {
+	c := newControlSock(path, ready, commands, leaving, logger)
+	go c.keep()
+	return c
+}
+
+func newControlSock(path string, ready func() error, commands http.Handler, leaving <-chan struct{}, logger *slog.Logger) *controlSock {
 	c := &controlSock{path: path, ready: ready, logger: logger, leaving: leaving, done: make(chan struct{}), ended: make(chan struct{})}
 	c.server = &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -128,12 +140,20 @@ func keepControlSock(path string, ready func() error, commands http.Handler, lea
 		IdleTimeout:       workerIdleTimeout,
 		ConnContext:       withUnixPeer,
 	}
-	go c.keep()
 	return c
 }
 
 func (c *controlSock) keep() {
 	defer close(c.ended)
+	if c.begin != nil {
+		select {
+		case <-c.begin:
+		case <-c.leaving:
+			return
+		case <-c.done:
+			return
+		}
+	}
 	for {
 		wait := controlSockEvery
 		if !c.has() && (!unixAnswers(c.path) || c.mine == nil && c.ready() == nil) {

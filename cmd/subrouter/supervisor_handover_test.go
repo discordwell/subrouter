@@ -29,16 +29,15 @@ import (
 // supervisedServe is `subrouter supervise` with the real serve as its worker,
 // each a child of the test binary, on both listeners a box has.
 type supervisedServe struct {
-	args        []string
-	env         []string
-	control     *http.Client
-	private     string
-	public      string
-	token       string // of another machine
-	drainSocket string
-	output      *lockedBuffer
-	process     *exec.Cmd
-	exited      chan struct{}
+	args    []string
+	env     []string
+	control *http.Client
+	private string
+	public  string
+	token   string // of another machine
+	output  *lockedBuffer
+	process *exec.Cmd
+	exited  chan struct{}
 }
 
 func startSupervisedServe(t *testing.T, upstream string) *supervisedServe {
@@ -54,11 +53,10 @@ func startSupervisedServe(t *testing.T, upstream string) *supervisedServe {
 		t.Fatal(err)
 	}
 	s := &supervisedServe{
-		private:     reserveSupervisorAddress(t),
-		public:      reserveSupervisorAddress(t),
-		drainSocket: filepath.Join(dir, "drain.sock"),
-		output:      &lockedBuffer{},
-		exited:      make(chan struct{}),
+		private: reserveSupervisorAddress(t),
+		public:  reserveSupervisorAddress(t),
+		output:  &lockedBuffer{},
+		exited:  make(chan struct{}),
 	}
 	state := storepath.StateDir()
 	if err := config.Change(state, "", func(settings *config.Settings) error {
@@ -81,7 +79,7 @@ func startSupervisedServe(t *testing.T, upstream string) *supervisedServe {
 		"--sr-switch-interval", "1h", "--fetch-usage=false",
 	}
 	s.env = append(os.Environ(),
-		serveWorkerEnv+"=1", "SUBROUTER_DRAIN_SOCKET="+s.drainSocket, "SUBROUTER_STUCK_AFTER=2s",
+		serveWorkerEnv+"=1", "SUBROUTER_STUCK_AFTER=2s", "SUBROUTER_TEST_RETIRED_IDLE=1s",
 		"HTTPS_PROXY=http://127.0.0.1:1", "HTTP_PROXY=http://127.0.0.1:1", "NO_PROXY=")
 	s.process = exec.Command(os.Args[0], s.args...)
 	s.process.Env, s.process.Stdout, s.process.Stderr = s.env, s.output, s.output
@@ -262,35 +260,6 @@ func TestAHandoverServesThroughoutAndCutsOnlyWhatIsStuck(t *testing.T) {
 	}
 }
 
-// A drain and its undo reach the worker that serves, whichever that is.
-func TestTheDrainSocketReachesTheActiveWorker(t *testing.T) {
-	upstream := httptest.NewServer(http.NotFoundHandler())
-	t.Cleanup(upstream.Close)
-	s := startSupervisedServe(t, upstream.URL)
-	ask := func(method, verb string) map[string]any {
-		t.Helper()
-		code, body, err := drainSocketRequest(s.drainSocket, method, "/_subrouter/"+verb)
-		if err != nil || code != http.StatusOK {
-			t.Fatalf("%s = %d %s, %v", verb, code, body, err)
-		}
-		var status map[string]any
-		if err := json.Unmarshal([]byte(body), &status); err != nil {
-			t.Fatal(err)
-		}
-		return status
-	}
-	if status := ask(http.MethodPost, "drain"); status["draining"] != true {
-		t.Fatalf("after a drain: %v", status)
-	}
-	upgradeSupervisor(t, s.control)
-	if status := ask(http.MethodGet, "drain-status"); status["draining"] != false {
-		t.Fatalf("the new worker starts drained: %v", status)
-	}
-	if code, _, err := drainSocketRequest(s.drainSocket, http.MethodGet, "/_subrouter/accounts"); err != nil || code != http.StatusNotFound {
-		t.Fatalf("accounts over the drain socket = %d, %v; want 404", code, err)
-	}
-}
-
 // systemd holds a box's private address and passes it to the supervisor.
 func TestTheSupervisorServesTheSocketSystemdPasses(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -309,7 +278,7 @@ func TestTheSupervisorServesTheSocketSystemdPasses(t *testing.T) {
 		"supervise", "--addr", listener.Addr().String(), "--control-socket", filepath.Join(dir, "control.sock"), "--worker-bin", os.Args[0])
 	command.ExtraFiles = []*os.File{file}
 	output := &lockedBuffer{}
-	command.Env = append(os.Environ(), "SUBROUTER_TEST_SUPERVISE=1", "SUBROUTER_DRAIN_SOCKET=off")
+	command.Env = append(os.Environ(), "SUBROUTER_TEST_SUPERVISE=1", "SUBROUTER_STATE_DIR="+dir)
 	command.Stdout, command.Stderr = output, output
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
@@ -328,21 +297,5 @@ func TestTheSupervisorServesTheSocketSystemdPasses(t *testing.T) {
 	_ = response.Body.Close()
 	if body != "fake-worker" {
 		t.Fatalf("answered %q\n%s", body, output.String())
-	}
-}
-
-func TestPublicAddrOf(t *testing.T) {
-	for args, want := range map[string]string{
-		"--public-addr 0.0.0.0:1":                      "0.0.0.0:1",
-		"--public-addr=[::]:2 --x":                     "[::]:2",
-		"-public-addr :3":                              ":3",
-		"--public-addr :4 --public-addr :5":            ":5",
-		"--public-admin --sessions /x/public-addr --y": "",
-		"public-addr :6":                               "",
-		"--public-addr":                                "",
-	} {
-		if got := publicAddrOf(strings.Fields(args)); got != want {
-			t.Errorf("publicAddrOf(%q) = %q, want %q", args, got, want)
-		}
 	}
 }

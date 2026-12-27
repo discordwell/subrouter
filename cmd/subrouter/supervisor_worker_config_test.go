@@ -1,19 +1,13 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json"
-	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
+	"slices"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/discordwell/subrouter/internal/front"
 )
 
 type workerLaunchReport struct {
@@ -21,18 +15,11 @@ type workerLaunchReport struct {
 	Env  string   `json:"env"`
 }
 
-func readWorkerLaunch(t *testing.T, generation *workerGeneration) workerLaunchReport {
+// readWorkerLaunch asks the worker that serves how it was started. args are without what the supervisor puts first.
+func readWorkerLaunch(t *testing.T, config supervisorConfig) (args []string, env string) {
 	t.Helper()
-	connection, err := net.DialTimeout(generation.network, generation.address, time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer connection.Close()
-	if err := front.WriteProxyProtocolHeader(connection, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	_, _ = fmt.Fprint(connection, "GET /_subrouter/test-launch HTTP/1.0\r\nHost: worker\r\n\r\n")
-	response, err := http.ReadResponse(bufio.NewReader(connection), nil)
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	response, err := client.Get("http://" + config.Addr + "/_subrouter/test-launch")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +28,10 @@ func readWorkerLaunch(t *testing.T, generation *workerGeneration) workerLaunchRe
 	if err := json.NewDecoder(response.Body).Decode(&report); err != nil {
 		t.Fatal(err)
 	}
-	return report
+	if len(report.Args) < 3 || report.Args[0] != "serve" || report.Args[1] != "--addr" {
+		t.Fatalf("the worker was started with %q", report.Args)
+	}
+	return report.Args[3:], report.Env
 }
 
 func writeWorkerConfig(t *testing.T, path, body string) {
@@ -52,91 +42,80 @@ func writeWorkerConfig(t *testing.T, path, body string) {
 }
 
 // Every generation re-reads the worker config, so a flag or env change reaches
-// the next worker through a hot upgrade instead of a LaunchDaemon restart.
+// the next worker through a hot upgrade instead of a LaunchDaemon restart. A
+// bad config must leave the serving worker in place.
 func TestWorkerConfigIsReadForEveryGeneration(t *testing.T) {
-	t.Setenv("SUBROUTER_TEST_FAKE_WORKER", "1")
 	t.Setenv("SUBROUTER_TEST_LAUNCH_ENV", "from-supervisor")
-	path := filepath.Join(t.TempDir(), "worker-config.json")
-	config := supervisorConfig{
-		WorkerBin: os.Args[0], ReadyTimeout: 10 * time.Second,
-		WorkerConfig: path, WorkerArgs: []string{"--argv-flag"},
+	config := testSupervisorConfig(t, claudeSocketTestDir(t))
+	config.WorkerConfig, config.WorkerArgs = filepath.Join(t.TempDir(), "worker-config.json"), []string{"--argv-flag"}
+	ts := startTestSupervisor(t, config)
+	if args, env := readWorkerLaunch(t, config); !slices.Equal(args, []string{"--argv-flag"}) || env != "from-supervisor" {
+		t.Fatalf("without the file the worker has %q and %q, want argv args and inherited env", args, env)
 	}
 
-	missing, err := startWorkerGeneration(config, generationInitial)
-	if err != nil {
+	writeWorkerConfig(t, config.WorkerConfig, `{"args":["serve","--bedrock","--region","us-east-1"],"env":{"SUBROUTER_TEST_LAUNCH_ENV":"from-file"}}`)
+	if err := ts.upgradeWith(nil); err != nil {
 		t.Fatal(err)
 	}
-	report := readWorkerLaunch(t, missing)
-	terminateWorker(missing, time.Second)
-	if !reflect.DeepEqual(report.Args[3:], []string{"--argv-flag"}) || report.Env != "from-supervisor" {
-		t.Fatalf("missing config launch = %+v, want argv args and inherited env", report)
+	waitForWorkers(t, config, 1)
+	if args, env := readWorkerLaunch(t, config); !slices.Equal(args, []string{"--bedrock", "--region", "us-east-1"}) || env != "from-file" {
+		t.Fatalf("with the file the worker has %q and %q", args, env)
 	}
 
-	writeWorkerConfig(t, path, `{"args":["serve","--bedrock","--region","us-east-1"],"env":{"SUBROUTER_TEST_LAUNCH_ENV":"from-file"}}`)
-	replacement, err := startWorkerGeneration(config, generationReplacement)
-	if err != nil {
-		t.Fatal(err)
-	}
-	report = readWorkerLaunch(t, replacement)
-	terminateWorker(replacement, time.Second)
-	if want := []string{"--bedrock", "--region", "us-east-1"}; !reflect.DeepEqual(report.Args[3:], want) {
-		t.Fatalf("file args = %q, want %q", report.Args[3:], want)
-	}
-	if report.Args[0] != "serve" || report.Args[1] != "--addr" {
-		t.Fatalf("supervisor-owned prefix lost: %q", report.Args)
-	}
-	if report.Env != "from-file" {
-		t.Fatalf("file env = %q, want from-file", report.Env)
-	}
-}
-
-// A bad config on upgrade must leave the serving worker in place.
-func TestInvalidWorkerConfigRefusesUpgradeAndKeepsActiveGeneration(t *testing.T) {
+	before := ts.activeWorker()
 	for name, body := range map[string]string{
 		"syntax":        `{"args":[`,
 		"missing args":  `{"env":{}}`,
 		"unknown field": `{"args":[],"argz":[]}`,
 		"worker addr":   `{"args":["--addr","127.0.0.1:1"]}`,
-		"owned env":     `{"args":[],"env":{"SUBROUTER_LISTEN_FD":"9"}}`,
+		"owned env":     `{"args":[],"env":{"SUBROUTER_SOCKETS":"private"}}`,
 	} {
-		t.Run(name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "worker-config.json")
-			writeWorkerConfig(t, path, body)
-			router, err := front.NewRouter(front.Backend{ID: "initial", Network: "unix", Address: "/tmp/initial.sock"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			s := &supervisor{
-				config: supervisorConfig{WorkerBin: "/nonexistent/worker", ReadyTimeout: time.Second, WorkerConfig: path},
-				router: router,
-			}
-			err = s.upgradeLocked()
-			if err == nil || !strings.Contains(err.Error(), "worker config") {
-				t.Fatalf("upgrade with invalid config = %v", err)
-			}
-			if active := router.Active().ID; active != "initial" {
-				t.Fatalf("invalid config changed active generation to %q", active)
-			}
-		})
+		writeWorkerConfig(t, config.WorkerConfig, body)
+		if err := ts.upgradeWith(nil); err == nil || !strings.Contains(err.Error(), "worker config") || ts.activeWorker() != before {
+			t.Errorf("%s: an upgrade with an invalid config = %v", name, err)
+		}
 	}
 }
 
-// The initial generation must never leave the public port closed over a bad
-// config file, so it falls back to the argv worker args.
-func TestInitialGenerationFallsBackToArgvOnInvalidWorkerConfig(t *testing.T) {
-	t.Setenv("SUBROUTER_TEST_FAKE_WORKER", "1")
-	path := filepath.Join(t.TempDir(), "worker-config.json")
-	writeWorkerConfig(t, path, `not json`)
-	generation, err := startWorkerGeneration(supervisorConfig{
-		WorkerBin: os.Args[0], ReadyTimeout: 10 * time.Second,
-		WorkerConfig: path, WorkerArgs: []string{"--argv-flag"},
-	}, generationInitial)
-	if err != nil {
-		t.Fatalf("initial generation refused over a bad config: %v", err)
+// systemd reloads with the arguments and the environment of the moment. Those of a worker that did not come up are forgotten, and the
+// next one has what the last good one had.
+func TestARefusedReloadLeavesNothingBehind(t *testing.T) {
+	t.Setenv("SUBROUTER_TEST_LAUNCH_ENV", "before")
+	config := testSupervisorConfig(t, claudeSocketTestDir(t))
+	config.WorkerArgs = []string{"--before"}
+	ts := startTestSupervisor(t, config)
+	with := func(accounts, word string) *workerLaunch {
+		return &workerLaunch{Args: []string{"--" + word}, Env: append(os.Environ(), "SUBROUTER_TEST_FAKE_WORKER_ACCOUNTS="+accounts, "SUBROUTER_TEST_LAUNCH_ENV="+word)}
 	}
-	defer terminateWorker(generation, time.Second)
-	if report := readWorkerLaunch(t, generation); !reflect.DeepEqual(report.Args[3:], []string{"--argv-flag"}) {
-		t.Fatalf("fallback args = %q", report.Args[3:])
+	next := func(want string) {
+		t.Helper()
+		if err := ts.upgradeWith(nil); err != nil {
+			t.Fatal(err)
+		}
+		waitForWorkers(t, config, 1)
+		if args, env := readWorkerLaunch(t, config); !slices.Equal(args, []string{"--" + want}) || env != want {
+			t.Errorf("the next worker started with %q and %q, want %s", args, env, want)
+		}
+	}
+	if err := ts.upgradeWith(with("0", "refused")); err == nil {
+		t.Fatal("a worker without accounts was taken")
+	}
+	next("before")
+	if err := ts.upgradeWith(with("1", "after")); err != nil {
+		t.Fatal(err)
+	}
+	next("after")
+}
+
+// The first worker must never leave the port closed over a bad config file,
+// so it falls back to the argv worker args.
+func TestTheFirstWorkerFallsBackToArgvOnInvalidWorkerConfig(t *testing.T) {
+	config := testSupervisorConfig(t, claudeSocketTestDir(t))
+	config.WorkerConfig, config.WorkerArgs = filepath.Join(t.TempDir(), "worker-config.json"), []string{"--argv-flag"}
+	writeWorkerConfig(t, config.WorkerConfig, `not json`)
+	startTestSupervisor(t, config)
+	if args, _ := readWorkerLaunch(t, config); !slices.Equal(args, []string{"--argv-flag"}) {
+		t.Fatalf("fallback args = %q", args)
 	}
 }
 

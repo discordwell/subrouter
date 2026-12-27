@@ -4,8 +4,8 @@
 #
 #   bash ops/deploy/tests/rehearse-box-handover.sh <old-linux-build> <new-linux-build>
 #
-# Both are builds for Docker's own architecture: <old> is what a box runs now, or
-# one from before §151.3, and <new> is from this tree. The container is Ubuntu 24.04 with systemd, as a box
+# Both are builds for Docker's own architecture: <old> sets the box up, so it is
+# 54a1c5f1 or older (its install-systemd takes the tokens), and <new> is from this tree. The container is Ubuntu 24.04 with systemd, as a box
 # is, set up by <old>'s install-systemd on 127.0.0.1:31415 and 0.0.0.0:31416,
 # with one made-up Codex account and a made-up provider. It reaches no network.
 # <old> may be from before config.json and go by its environment. The box has the
@@ -71,8 +71,8 @@ sh_box '
 set -e
 echo "127.0.0.1 $(hostname)" >> /etc/hosts
 cd /root && chmod 755 /root old new && cp new new2 && echo again >> new2
-printf "#!/bin/sh\n# attest-legacy SUBROUTER_PUBLIC_LISTEN_FD\nexit 1\n" > crashes
-printf "#!/bin/sh\n# attest-legacy SUBROUTER_PUBLIC_LISTEN_FD\n[ \"\$1\" = supervise ] && exit 1\nexec /usr/local/lib/subrouter-new \"\$@\"\n" > no-supervisor
+printf "#!/bin/sh\n# attest-legacy SUBROUTER_PUBLIC_LISTEN_FD SUBROUTER_SUPERVISOR_PID\nexit 1\n" > crashes
+printf "#!/bin/sh\n# attest-legacy SUBROUTER_PUBLIC_LISTEN_FD SUBROUTER_SUPERVISOR_PID\n[ \"\$1\" = supervise ] && exit 1\nexec /usr/local/lib/subrouter-new \"\$@\"\n" > no-supervisor
 install -m 755 new /usr/local/lib/subrouter-new # the unit cannot see /root
 chmod 755 crashes no-supervisor
 ln -s old sr

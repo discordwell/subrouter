@@ -60,9 +60,8 @@ Current production-safe behavior:
 - SIGTERM/SIGINT switches the process into drain mode.
 - The HTTP server waits up to `--shutdown-timeout` for in-flight proxy requests to finish.
 - systemd units use `TimeoutStopSec=10min`.
-- On macOS, `subrouter supervise` owns the stable client listener and starts workers on inherited private sockets. `sr` gives the daemon its commands over `control.sock` in the state folder, a mode-0600 socket of the active worker that takes no token and no turns. `POST /_subrouter/upgrade` starts and health-checks the replacement worker, routes new connections to it, and keeps every existing connection pinned to the old worker until it closes.
-- The supervisor binary is installed separately and is not replaced by routine worker updates.
-- SIGTERM/SIGINT closes the supervisor listener, waits up to `--drain-timeout` (default `10m`) for accepted connections, then stops its workers.
+- `subrouter supervise` opens the addresses that `config.json` names and holds the sockets. It copies no byte: each worker accepts on them itself. `sr` gives the daemon its commands over `control.sock` in the state folder, a mode-0600 socket of the active worker that takes no token and no turns. An update starts the next worker, looks at it and only then has it accept, and the old one ends its answers and leaves ([upgrades.md](upgrades.md#supervised-handoff)).
+- SIGTERM/SIGINT closes the sockets, and the workers have `--drain-timeout` (default `10m`) and `--worker-stop-grace` (default `2m`) to end their answers.
 
 This fork's deploy scripts put a daemon behind the supervisor and upgrade it: `ops/deploy/macos/` for a Mac ([LAPTOP.md](../ops/LAPTOP.md)) and `ops/deploy/lightsail/` for a Linux box. The move is the last upgrade that restarts the daemon. Later ones replace only the worker.
 

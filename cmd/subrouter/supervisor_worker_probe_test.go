@@ -174,8 +174,8 @@ func (p *probedSupervisor) silenceActiveWorker(t *testing.T) supervisorControlSt
 
 func requireProbeMisses(t *testing.T, status supervisorControlStatus, want int, active, when string) {
 	t.Helper()
-	if status.Active.ID != active {
-		t.Fatalf("%s the active worker is %s, want it still to be %s (worker_probe %s)", when, status.Active.ID, active, status.WorkerProbe)
+	if status.Worker.ID != active {
+		t.Fatalf("%s the active worker is %s, want it still to be %s (worker_probe %s)", when, status.Worker.ID, active, status.WorkerProbe)
 	}
 	if status.WorkerProbe.Misses != want {
 		t.Fatalf("%s worker_probe.misses = %d, want %d", when, status.WorkerProbe.Misses, want)
@@ -184,16 +184,16 @@ func requireProbeMisses(t *testing.T, status supervisorControlStatus, want int, 
 
 func requireReplaced(t *testing.T, status supervisorControlStatus, silent supervisorControlStatus, when string) {
 	t.Helper()
-	if status.Active.ID == silent.Active.ID || status.Worker.PID == silent.Worker.PID {
+	if status.Worker.ID == silent.Worker.ID || status.Worker.PID == silent.Worker.PID {
 		t.Fatalf("%s the silent worker %s (pid %d) is still the active one (worker_probe %s)",
-			when, silent.Active.ID, silent.Worker.PID, status.WorkerProbe)
+			when, silent.Worker.ID, silent.Worker.PID, status.WorkerProbe)
 	}
 	last := status.WorkerProbe.LastReplacement
 	if last == nil {
 		t.Fatalf("%s supervisor-status has no worker_probe.last_replacement", when)
 	}
-	if last.From != silent.Active.ID || last.To != status.Active.ID || last.Reason == "" || last.At.IsZero() {
-		t.Fatalf("%s last_replacement = %+v, want from %s to %s with a reason and a time", when, *last, silent.Active.ID, status.Active.ID)
+	if last.From != silent.Worker.ID || last.To != status.Worker.ID || last.Reason == "" || last.At.IsZero() {
+		t.Fatalf("%s last_replacement = %+v, want from %s to %s with a reason and a time", when, *last, silent.Worker.ID, status.Worker.ID)
 	}
 	if status.WorkerProbe.Misses != 0 {
 		t.Fatalf("%s worker_probe.misses = %d, want the new worker to start at 0", when, status.WorkerProbe.Misses)
@@ -262,7 +262,7 @@ func TestSupervisorReplacesUnresponsiveWorker(t *testing.T) {
 
 	// The silent worker is retired the way a deploy retires one: what it
 	// still sends is left to finish, and it is stopped once nothing is left.
-	if !supervisorBackendPresent(after.Backends, silent.Active.ID) {
+	if after.Workers != 2 {
 		t.Fatal("the silent worker was dropped while a stream it was sending was still open")
 	}
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {
@@ -276,8 +276,7 @@ func TestSupervisorReplacesUnresponsiveWorker(t *testing.T) {
 	streams.CloseIdleConnections()
 	deadline = time.Now().Add(probeTestPatience)
 	for {
-		gone := !supervisorBackendPresent(getSupervisorStatus(t, control).Backends, silent.Active.ID)
-		if gone && errors.Is(syscall.Kill(silent.Worker.PID, 0), syscall.ESRCH) {
+		if getSupervisorStatus(t, control).Workers == 1 && errors.Is(syscall.Kill(silent.Worker.PID, 0), syscall.ESRCH) {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -299,7 +298,7 @@ func TestSupervisorKeepsAWorkerThatAnswersUnready(t *testing.T) {
 
 	for round := 1; round <= 6; round++ {
 		status := p.round(t, 0)
-		requireProbeMisses(t, status, 0, unready.Active.ID, fmt.Sprintf("after probe %d of a worker that answers 503", round))
+		requireProbeMisses(t, status, 0, unready.Worker.ID, fmt.Sprintf("after probe %d of a worker that answers 503", round))
 		if status.WorkerProbe.LastReplacement != nil {
 			t.Fatalf("a worker that answers 503 was replaced: %+v", *status.WorkerProbe.LastReplacement)
 		}
@@ -315,11 +314,11 @@ func TestSupervisorDoesNotReadALateProbeTickAsAHang(t *testing.T) {
 	p := startProbedSupervisor(t, nil)
 	silent := p.silenceActiveWorker(t)
 
-	requireProbeMisses(t, p.round(t, 0), 1, silent.Active.ID, "after the first silent probe")
-	requireProbeMisses(t, p.round(t, 0), 2, silent.Active.ID, "after the second silent probe")
-	requireProbeMisses(t, p.round(t, time.Hour), 1, silent.Active.ID, "after a tick that came an hour late")
+	requireProbeMisses(t, p.round(t, 0), 1, silent.Worker.ID, "after the first silent probe")
+	requireProbeMisses(t, p.round(t, 0), 2, silent.Worker.ID, "after the second silent probe")
+	requireProbeMisses(t, p.round(t, time.Hour), 1, silent.Worker.ID, "after a tick that came an hour late")
 	// More than 10 s late is the rule, so 10 s late is still on time.
-	requireProbeMisses(t, p.round(t, 10*time.Second), 2, silent.Active.ID, "after a tick that came 10 s late")
+	requireProbeMisses(t, p.round(t, 10*time.Second), 2, silent.Worker.ID, "after a tick that came 10 s late")
 
 	replaced := p.round(t, 0)
 	requireReplaced(t, replaced, silent, "after three silent probes in a row")
@@ -333,11 +332,11 @@ func TestSupervisorDoesNotReadALateProbeTickAsAHang(t *testing.T) {
 func TestSupervisorReplacesAWorkerWhoseSocketIsGone(t *testing.T) {
 	p := startProbedSupervisor(t, nil)
 	unreachable := getSupervisorStatus(t, p.control)
-	if err := os.Remove(unreachable.Active.Address); err != nil {
+	if err := os.Remove(p.activeWorker().address); err != nil {
 		t.Fatal(err)
 	}
 	p.round(t, 0)
-	requireProbeMisses(t, p.round(t, 0), 2, unreachable.Active.ID, "after two probes of a worker whose socket is gone")
+	requireProbeMisses(t, p.round(t, 0), 2, unreachable.Worker.ID, "after two probes of a worker whose socket is gone")
 	requireReplaced(t, p.round(t, 0), unreachable, "after three probes of a worker whose socket is gone")
 	if pid, err := answeringWorkerPID(p.config.Addr); err != nil || pid == unreachable.Worker.PID {
 		t.Fatalf("the port was answered by pid %d, %v; want the new worker", pid, err)
@@ -369,9 +368,7 @@ func TestSupervisorReplacesAndEndsAStoppedWorker(t *testing.T) {
 	// The stop takes effect a moment after kill returns, and until then the
 	// worker still answers. It is asked on its own socket, because a request
 	// through the supervisor's port would stay routed to it.
-	p.workersMu.Lock()
-	worker := p.workers[stopped.Active.ID]
-	p.workersMu.Unlock()
+	worker := p.activeWorker()
 	deadline := time.Now().Add(probeTestPatience)
 	for {
 		if _, err := readyStatus(worker, probeTestTimeout); err != nil {
@@ -383,7 +380,7 @@ func TestSupervisorReplacesAndEndsAStoppedWorker(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	p.round(t, 0)
-	requireProbeMisses(t, p.round(t, 0), 2, stopped.Active.ID, "after two probes of a stopped worker")
+	requireProbeMisses(t, p.round(t, 0), 2, stopped.Worker.ID, "after two probes of a stopped worker")
 	requireReplaced(t, p.round(t, 0), stopped, "after three probes of a stopped worker")
 
 	deadline = time.Now().Add(probeTestPatience)
@@ -399,15 +396,15 @@ func TestSupervisorForgetsMissesOnceTheWorkerAnswers(t *testing.T) {
 	p := startProbedSupervisor(t, nil)
 	silent := p.silenceActiveWorker(t)
 	p.round(t, 0)
-	requireProbeMisses(t, p.round(t, 0), 2, silent.Active.ID, "after two silent probes")
+	requireProbeMisses(t, p.round(t, 0), 2, silent.Worker.ID, "after two silent probes")
 
 	if err := os.Remove(p.hangFile); err != nil {
 		t.Fatal(err)
 	}
-	requireProbeMisses(t, p.round(t, 0), 0, silent.Active.ID, "after the worker answered again")
+	requireProbeMisses(t, p.round(t, 0), 0, silent.Worker.ID, "after the worker answered again")
 
 	p.silenceActiveWorker(t)
-	requireProbeMisses(t, p.round(t, 0), 1, silent.Active.ID, "after the first silent probe since the answer")
+	requireProbeMisses(t, p.round(t, 0), 1, silent.Worker.ID, "after the first silent probe since the answer")
 }
 
 // Misses are evidence about one worker. A deploy that switched workers in
@@ -416,10 +413,10 @@ func TestSupervisorCountsMissesPerWorker(t *testing.T) {
 	p := startProbedSupervisor(t, nil)
 	first := p.silenceActiveWorker(t)
 	p.round(t, 0)
-	requireProbeMisses(t, p.round(t, 0), 2, first.Active.ID, "after two silent probes")
+	requireProbeMisses(t, p.round(t, 0), 2, first.Worker.ID, "after two silent probes")
 
 	deployed := upgradeSupervisor(t, p.control)
-	if deployed == first.Active.ID {
+	if deployed == first.Worker.ID {
 		t.Fatal("the upgrade did not switch workers")
 	}
 	requireProbeMisses(t, getSupervisorStatus(t, p.control), 0, deployed, "after a deploy, before the new worker's first probe,")
@@ -441,7 +438,7 @@ func TestSupervisorDoesNotReplaceAWorkerItDidNotProbe(t *testing.T) {
 	// The probe of the silent worker is now waiting out its timeout.
 	time.Sleep(300 * time.Millisecond)
 	deployed := upgradeSupervisor(t, p.control)
-	if deployed == silent.Active.ID {
+	if deployed == silent.Worker.ID {
 		t.Fatal("the upgrade did not switch workers")
 	}
 	p.wait = p.clock.nextWait(t)
@@ -461,13 +458,13 @@ func TestSupervisorSkipsAProbeRound(t *testing.T) {
 	skipped := func(t *testing.T, p *probedSupervisor, silent supervisorControlStatus, when string) {
 		t.Helper()
 		for round := 1; round <= rounds; round++ {
-			requireProbeMisses(t, p.round(t, 0), 0, silent.Active.ID, fmt.Sprintf("after round %d %s", round, when))
+			requireProbeMisses(t, p.round(t, 0), 0, silent.Worker.ID, fmt.Sprintf("after round %d %s", round, when))
 		}
 	}
 	replacedAfterwards := func(t *testing.T, p *probedSupervisor, silent supervisorControlStatus) {
 		t.Helper()
 		p.round(t, 0)
-		requireProbeMisses(t, p.round(t, 0), 2, silent.Active.ID, "two rounds later")
+		requireProbeMisses(t, p.round(t, 0), 2, silent.Worker.ID, "two rounds later")
 		requireReplaced(t, p.round(t, 0), silent, "three rounds later")
 	}
 
@@ -486,13 +483,6 @@ func TestSupervisorSkipsAProbeRound(t *testing.T) {
 		locked = false
 		replacedAfterwards(t, p, silent)
 	})
-
-	t.Run("while the supervisor shuts down", func(t *testing.T) {
-		p := startProbedSupervisor(t, nil)
-		silent := p.silenceActiveWorker(t)
-		p.beginShutdown()
-		skipped(t, p, silent, "of a shutdown")
-	})
 }
 
 // A real bug, found on 2026-12-24 by stopping a serve that held the lock of sessions.json: each next worker waited for the lock and
@@ -504,7 +494,7 @@ func TestASilentWorkerThatHoldsALockIsReplaced(t *testing.T) {
 	p.round(t, 0)
 	p.round(t, 0)
 	refused := p.round(t, 0)
-	requireProbeMisses(t, refused, 3, silent.Active.ID, "after three silent probes and one try to replace the worker")
+	requireProbeMisses(t, refused, 3, silent.Worker.ID, "after three silent probes and one try to replace the worker")
 	if refused.WorkerProbe.ReplaceError == "" {
 		t.Fatal("worker_probe.replace_error does not say why the worker could not be replaced")
 	}
@@ -532,6 +522,19 @@ func TestASilentWorkerThatHoldsALockIsReplaced(t *testing.T) {
 	}
 }
 
+// A build is one to go back to after an hour without a break, and each worker that ends begins that hour anew.
+func TestAnHourWithoutABreakMakesABuildGood(t *testing.T) {
+	p := startProbedSupervisor(t, nil)
+	p.round(t, 50*time.Minute)
+	killActiveWorker(t, p.control)
+	if now := p.round(t, 20*time.Minute); now.Held != "" {
+		t.Fatal("a build whose worker ended after 50 minutes counts as good 20 minutes later")
+	}
+	if now := p.round(t, 41*time.Minute); now.Held == "" || now.Held != now.Worker.File {
+		t.Fatalf("after an hour the good build is %q, want %q", now.Held, now.Worker.File)
+	}
+}
+
 func TestSupervisorWorkerProbeIsOffAtIntervalZero(t *testing.T) {
 	config, hangFile := probeTestConfig(t)
 	config.WorkerProbeInterval = 0
@@ -547,9 +550,9 @@ func TestSupervisorWorkerProbeIsOffAtIntervalZero(t *testing.T) {
 	case <-time.After(500 * time.Millisecond):
 	}
 	status := getSupervisorStatus(t, control)
-	if status.WorkerProbe.Enabled || status.WorkerProbe.Misses != 0 || status.Active.ID != silent.Active.ID {
+	if status.WorkerProbe.Enabled || status.WorkerProbe.Misses != 0 || status.Worker.ID != silent.Worker.ID {
 		t.Fatalf("with the probe off: active %s, worker_probe %s; want %s kept and the probe reported off",
-			status.Active.ID, status.WorkerProbe, silent.Active.ID)
+			status.Worker.ID, status.WorkerProbe, silent.Worker.ID)
 	}
 }
 

@@ -526,6 +526,11 @@ isolation_state() {
 # ahead of it.
 supervised_now() { ask_socket "$CONTROL_SOCK" 5 GET /_subrouter/supervisor-status >/dev/null; }
 # Whether a build's supervisor holds both listeners.
+# A supervisor that names what it starts hands its sockets over, and a build from before that cannot take them.
+takes_sockets() {
+  ! ask_socket "$CONTROL_SOCK" 5 GET /_subrouter/supervisor-status | grep '"starts"' >/dev/null ||
+    sudo env LC_ALL=C grep -aq SUBROUTER_SUPERVISOR_PID "$1" 2>/dev/null
+}
 can_supervise() { sudo env LC_ALL=C grep -aq SUBROUTER_PUBLIC_LISTEN_FD "$1" 2>/dev/null; }
 
 # shape -> the unit files say so.
@@ -988,7 +993,7 @@ elif [ -z "$UNIT_BIN" ]; then
   ROUTE=restart
   echo "   no handover: ${UNIT_FILE:-the unit} is not one this script knows (its ExecStart is '${UNIT_EXEC:-unknown}')."
   echo "   It is restarted instead, and :$PUBLIC_PORT refuses connections until the old process has drained."
-elif [ "$WAS $SHAPE" = "supervised supervised" ] && [ "${RESTART_SUPERVISOR:-0}" != 1 ]; then
+elif [ "$WAS $SHAPE" = "supervised supervised" ] && [ "${RESTART_SUPERVISOR:-0}" != 1 ] && takes_sockets "$DEST"; then
   ROUTE=reload
 else
   ROUTE=bridge

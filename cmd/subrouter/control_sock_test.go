@@ -460,21 +460,22 @@ func TestACommandOverControlSockEndsBeforeTheDaemon(t *testing.T) {
 		}
 	}
 
-	t.Run("an update", func(t *testing.T) {
+	t.Run("an update under a supervisor that counts connections", func(t *testing.T) {
 		t.Parallel()
 		home, way, ask, let := machine(t)
 		// The supervisor kills a worker one second after it told it to stop, and nobody else has a connection.
-		child, stopped := superviseIn(t, program, home, friendlyProvider(t).URL, reserveSupervisorAddress(t), []string{"HTTPS_PROXY=" + way, "SUBROUTER_STUCK_AFTER=1s"})
+		child, stopped := superviseIn(t, program, home, friendlyProvider(t).URL, reserveSupervisorAddress(t), []string{supervisorBefore, "HTTPS_PROXY=" + way, "SUBROUTER_STUCK_AFTER=1s"})
 		if stopped {
 			t.Fatal(child.output.String())
 		}
+		old := getSupervisorStatus(t, child.control).Worker.PID
 		answered := ask()
 		upgradeSupervisor(t, child.control)
 		waits(t, answered, 4*time.Second, let, child.output)
 		if said := child.output.String(); strings.Contains(said, "an update may cut") {
 			t.Errorf("the supervisor was not told:\n%s", said)
 		}
-		for deadline := time.Now().Add(20 * time.Second); strings.Count(child.output.String(), "subrouter worker drained") == 0; time.Sleep(50 * time.Millisecond) {
+		for deadline := time.Now().Add(20 * time.Second); syscall.Kill(old, 0) == nil; time.Sleep(50 * time.Millisecond) {
 			if time.Now().After(deadline) {
 				t.Fatalf("the old worker stays when its command has ended:\n%s", child.output.String())
 			}

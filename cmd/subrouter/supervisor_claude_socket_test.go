@@ -84,10 +84,10 @@ func TestSupervisedWorkerGuardsClaudeSocketRefusals(t *testing.T) {
 	}
 }
 
-// A supervisor outlives the workers it upgrades to, so every later worker must
-// still know a socket connection by the header this release's supervisor
-// writes for one.
-func TestSupervisedWorkerGuardsTheSocketHeaderThisReleaseWrites(t *testing.T) {
+// A supervisor outlives the workers it upgrades to, so a worker must still
+// know a socket connection by the header that a supervisor from before
+// 2026-12-27 writes for one.
+func TestSupervisedWorkerGuardsTheSocketHeaderOfOlderSupervisors(t *testing.T) {
 	dir := claudeSocketTestDir(t)
 	sock := newClaudeSocket("", claudeSocketEnvFor(map[string]string{
 		claudeSocketEnv:        filepath.Join(dir, "claude.sock"),
@@ -163,9 +163,9 @@ func TestSupervisorServesClaudeSocketAcrossAnUpgrade(t *testing.T) {
 
 	next := upgradeSupervisor(t, control)
 	after := getSupervisorStatus(t, control)
-	if next == before.Active.ID || after.Active.ID != next || after.Worker.PID == before.Worker.PID {
+	if next == before.Worker.ID || after.Worker.ID != next || after.Worker.PID == before.Worker.PID {
 		t.Fatalf("upgrade did not switch generations: before %s (pid %d), after %s (pid %d)",
-			before.Active.ID, before.Worker.PID, after.Active.ID, after.Worker.PID)
+			before.Worker.ID, before.Worker.PID, after.Worker.ID, after.Worker.PID)
 	}
 	fresh, _ := getThroughClaudeSocket(t, socket, "/")
 	if pid := workerPID(t, fresh); pid != after.Worker.PID {
@@ -185,7 +185,7 @@ func TestSupervisorServesClaudeSocketAcrossAnUpgrade(t *testing.T) {
 	_ = stream.Body.Close()
 	streams.CloseIdleConnections()
 	deadline := time.Now().Add(5 * time.Second)
-	for supervisorBackendPresent(getSupervisorStatus(t, control).Backends, before.Active.ID) {
+	for getSupervisorStatus(t, control).Workers > 1 {
 		if time.Now().After(deadline) {
 			t.Fatal("old generation was never reaped after its last socket stream closed")
 		}
