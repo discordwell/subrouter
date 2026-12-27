@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -268,8 +269,8 @@ func (u update) start(ctx context.Context, file, build string) error {
 	}
 	asked := askSupervisor(ctx, u.before.Supervisor, http.MethodPost, "upgrade", what, nil)
 	now, err := u.supervisorSays(ctx)
-	for try := 0; err != nil && try < 20; try++ {
-		time.Sleep(250 * time.Millisecond)
+	if lost := new(url.Error); err == nil && now.build != build && errors.As(asked, &lost) { // it was just changing its own build
+		asked = askSupervisor(ctx, u.before.Supervisor, http.MethodPost, "upgrade", what, nil)
 		now, err = u.supervisorSays(ctx)
 	}
 	switch {
@@ -295,8 +296,18 @@ type supervisorStatus struct {
 }
 
 // supervisorSays asks the supervisor which process serves, and the kernel which program that is. The supervisor names the program
-// too, but for two of some twenty thousand workers on GitHub's machines it named none, and why is not known.
+// too, but for two of some twenty thousand workers on GitHub's machines it named none, and why is not known. For a moment it answers
+// nobody, as when it goes on in a new build, so it is asked for up to five seconds.
 func (u update) supervisorSays(ctx context.Context) (now supervisorStatus, err error) {
+	now, err = u.supervisorSaysNow(ctx)
+	for try := 0; err != nil && try < 20; try++ {
+		time.Sleep(250 * time.Millisecond)
+		now, err = u.supervisorSaysNow(ctx)
+	}
+	return now, err
+}
+
+func (u update) supervisorSaysNow(ctx context.Context) (now supervisorStatus, err error) {
 	if err = askSupervisor(ctx, u.before.Supervisor, http.MethodGet, "supervisor-status", nil, &now); err != nil {
 		return now, err
 	}

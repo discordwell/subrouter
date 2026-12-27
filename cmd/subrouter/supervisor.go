@@ -112,9 +112,15 @@ type supervisor struct {
 	unopened  []string     // what config.json names and this machine doesn't have, in words
 	owed      bool         // the worker that serves lacks one of the sockets
 	since     time.Time    // when the worker that serves began
-	exits     []time.Time  // of workers that served, lately
 	known     builds
 	told      atomic.Pointer[told]
+
+	// The change of this process's own build (supervisor_renew.go). upgradeMu guards these three.
+	startedFrom string // the file of this build (fileID)
+	stays       string // why it did not go on in the one that serves
+	staysOutOf  string // that one
+	change      chan handover
+	changed     chan error
 
 	workersMu sync.Mutex
 	active    *workerGeneration            // the one that was told to serve
@@ -125,7 +131,13 @@ type supervisor struct {
 }
 
 func supervise(args []string) error {
-	startAsWanted(args)
+	given, err := takeOver()
+	if err != nil {
+		return err
+	}
+	if given == nil {
+		startAsWanted(args)
+	}
 	config, err := parseSupervisorConfig(args)
 	if err != nil {
 		return err
@@ -137,36 +149,49 @@ func supervise(args []string) error {
 		return reloadSupervisor(config, os.Stdout)
 	}
 	if config.Check {
+		if given != nil {
+			fmt.Println(tookOver(len(given.Sockets)))
+		}
 		_, _, _, err := settings.Load(storepath.StateDir())
 		return err
 	}
 	// Asked for before the first address is open, as in a worker (askForSignals).
 	signals := make(chan os.Signal, 2)
-	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	hear(signals)
 	defer signal.Stop(signals)
-	s, err := newSupervisor(config)
+	s, err := newSupervisor(config, given)
 	if err != nil {
 		return err
 	}
 	return s.run(signals)
 }
 
-func newSupervisor(config supervisorConfig) (*supervisor, error) {
-	sockets, _, unopened, err := openAddresses(nil)
-	if err != nil {
+// hear has the signals that a supervisor knows go to its loop.
+func hear(signals chan<- os.Signal) {
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+}
+
+// newSupervisor opens the addresses, or takes what the build before left it in this process.
+func newSupervisor(config supervisorConfig, given *handover) (*supervisor, error) {
+	named, _, _, err := settings.Load(storepath.StateDir())
+	if err != nil && given == nil {
 		return nil, err
 	}
-	// Without the private address there may be another supervisor here, and the public one would be shared with it.
-	if !slices.ContainsFunc(sockets, func(held heldSocket) bool { return held.name == handedPrivate }) {
-		return nil, errors.New(strings.Join(unopened, "; "))
+	if given != nil { // the socket that it holds, whatever the file names by now
+		for _, one := range given.Sockets {
+			if one.Name == handedClaude {
+				named.ClaudeSocket = claudeSocketOf(one.Address)
+			}
+		}
 	}
-	named, _, _, _ := settings.Load(storepath.StateDir())
+	self, _ := os.Executable()
 	s := &supervisor{
 		config:       config,
-		sockets:      sockets,
-		unopened:     unopened,
 		known:        readBuilds(),
+		startedFrom:  fileID(self),
 		fatal:        make(chan error, 1),
+		change:       make(chan handover),
+		changed:      make(chan error),
 		claudeSocket: newClaudeSocket(named.ClaudeSocket, os.Getenv),
 		workers:      map[string]*workerGeneration{},
 	}
@@ -174,7 +199,20 @@ func newSupervisor(config supervisorConfig) (*supervisor, error) {
 	if s.claudeSocket != nil {
 		s.claudeSocket.clock = s.now
 		s.claudeSocket.yieldExits = config.ClaudeSocketYieldExits
-		s.claudeSocket.open = linkLeasedClaudeSocket
+		s.claudeSocket.open = func(path string) (leasedListener, error) { return leaseClaudeSocket(path, ownClaudeSocket(path), nil) }
+	}
+	if given != nil {
+		s.adopt(given)
+		return s, nil
+	}
+	if s.sockets, _, s.unopened, err = openAddresses(nil); err != nil {
+		return nil, err
+	}
+	// Without the private address there may be another supervisor here, and the public one would be shared with it.
+	if !slices.ContainsFunc(s.sockets, func(held heldSocket) bool { return held.name == handedPrivate }) {
+		return nil, errors.New(strings.Join(s.unopened, "; "))
+	}
+	if s.claudeSocket != nil {
 		if held, err := openClaudeSocket(s.claudeSocket.path); err == nil { // else the keeper says why, and TCP is served
 			s.sockets = append(s.sockets, held)
 		}
@@ -227,11 +265,18 @@ func parseSupervisorConfig(args []string) (supervisorConfig, error) {
 		return supervisorConfig{}, err
 	}
 	config.WorkerArgs = flags.Args()
-	config.flags = args[:len(args)-flags.NArg()]
+	if config.flags = args[:len(args)-flags.NArg()]; len(config.flags) > 0 && config.flags[len(config.flags)-1] == "--" {
+		config.flags = config.flags[:len(config.flags)-1]
+	}
 	if len(config.WorkerArgs) > 0 && config.WorkerArgs[0] == "serve" {
 		config.WorkerArgs = config.WorkerArgs[1:]
 	}
 	return config, nil
+}
+
+// arguments are those of this process, with the worker's as they are by now.
+func (c supervisorConfig) arguments() []string {
+	return slices.Concat(c.flags, []string{"--"}, c.WorkerArgs)
 }
 
 // environment is what the workers get, but for what the supervisor adds.
@@ -591,7 +636,7 @@ func readyStatus(worker *workerGeneration, timeout time.Duration) (int, error) {
 
 var errStopping = errors.New("supervisor is shutting down")
 
-func (s *supervisor) run(signals <-chan os.Signal) error {
+func (s *supervisor) run(signals chan os.Signal) error {
 	s.upgradeMu.Lock()
 	go func() {
 		defer s.unlock()
@@ -604,6 +649,9 @@ func (s *supervisor) run(signals <-chan os.Signal) error {
 		var ended error
 		select {
 		case ended = <-s.fatal:
+		case given := <-s.change:
+			s.changed <- s.goOnInNewBuild(given, signals)
+			continue
 		case sig := <-signals:
 			if sig == syscall.SIGHUP {
 				go func() {
@@ -639,20 +687,22 @@ func (s *supervisor) run(signals <-chan os.Signal) error {
 // begin starts the first worker. Only when that serves does the supervisor take commands, which is how a deploy knows that the
 // service is up, and give the Claude socket its path, which a process standing by has until then.
 func (s *supervisor) begin() error {
-	config := s.config
-	config.WorkerBin = s.known.wanted(config.WorkerBin)
-	first, err := startWorkerGeneration(s.running, config, generationInitial, s.sockets)
-	if err == nil {
-		if err = s.serveWith(first); err != nil {
-			terminateWorker(first, time.Second)
+	if s.activeWorker() == nil { // else the build before left its own
+		config := s.config
+		config.WorkerBin = s.known.wanted(config.WorkerBin)
+		first, err := startWorkerGeneration(s.running, config, generationInitial, s.sockets)
+		if err == nil {
+			if err = s.serveWith(first); err != nil {
+				terminateWorker(first, time.Second)
+			}
 		}
+		if err != nil && !s.accepting() {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		s.take(first)
 	}
-	if err != nil && !s.accepting() {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	s.take(first)
 	if err := prepareControlSocket(s.config.ControlSocket); err != nil {
 		return err
 	}
@@ -662,7 +712,7 @@ func (s *supervisor) begin() error {
 	}
 	// Before anybody can ask what became of it, as a process standing by does.
 	s.claudeSocket.start(func(name net.Listener) error { _, err := name.Accept(); return err }, slog.Default())
-	s.told.Store(&told{s.known, s.unopened})
+	s.told.Store(&told{s.known, s.unopened, s.stays})
 	s.control = &http.Server{Handler: s.controlHandler(), ReadHeaderTimeout: 5 * time.Second}
 	if err := os.Chmod(s.config.ControlSocket, 0o600); err != nil {
 		return errors.Join(err, control.Close())
@@ -673,7 +723,7 @@ func (s *supervisor) begin() error {
 		}
 	}()
 	go s.runWorkerProbe(s.running)
-	slog.Info("subrouter supervisor holds its sockets", "sockets", len(s.sockets), "control_socket", s.config.ControlSocket, "worker", first.id)
+	slog.Info("subrouter supervisor holds its sockets", "sockets", len(s.sockets), "control_socket", s.config.ControlSocket, "worker", s.activeWorker().id)
 	return nil
 }
 
@@ -717,8 +767,8 @@ func (s *supervisor) upgradeWith(launch *workerLaunch) error {
 	switch {
 	case launch != nil && launch.Start != "":
 		start = launch.Start
-		if err := s.check(start); err != nil {
-			return err
+		if said, err := s.check(start, nil); err != nil {
+			return fmt.Errorf("it could not be the supervisor of this machine: %w: %s", err, said)
 		}
 	case launch != nil:
 		s.config.WorkerArgs, s.config.WorkerEnv = launch.Args, launch.Env
@@ -729,7 +779,7 @@ func (s *supervisor) upgradeWith(launch *workerLaunch) error {
 		return err
 	}
 	if s.activeWorker().file != before.file { // what the build before did is no fault of this one
-		s.exits, s.known.Starts = nil, nil
+		s.known.Exits, s.known.Starts = nil, nil
 		s.known.write()
 	}
 	return nil
@@ -738,18 +788,16 @@ func (s *supervisor) upgradeWith(launch *workerLaunch) error {
 // checkLimit is how long a build has to say whether it could be the supervisor.
 const checkLimit = 20 * time.Second
 
-// check asks a build whether it could be this supervisor: with these flags, this user and this environment. It is that from the next
-// start of the service on.
-func (s *supervisor) check(program string) error {
+// check asks a build whether it could be this supervisor: with these flags, this user and this environment, and with copies of the
+// sockets if it is to take them over now.
+func (s *supervisor) check(program string, files []*os.File, environment ...string) (said string, err error) {
 	ctx, cancel := context.WithTimeout(s.running, checkLimit)
 	defer cancel()
-	command := exec.CommandContext(ctx, program, append([]string{"supervise", "--check"}, s.config.flags...)...)
-	command.Env = s.config.environment()
+	command := exec.CommandContext(ctx, program, append([]string{"supervise", "--check"}, s.config.arguments()...)...)
+	command.Env, command.ExtraFiles = append(workerEnvironment(s.config.environment(), nil), environment...), files
 	command.WaitDelay = time.Second
-	if said, err := command.CombinedOutput(); err != nil {
-		return fmt.Errorf("it could not be the supervisor of this machine: %w: %s", err, bytes.TrimSpace(said))
-	}
-	return nil
+	out, err := command.CombinedOutput()
+	return string(bytes.TrimSpace(out)), err
 }
 
 // changeWorker puts a worker of the build at start in the place of the one that serves. asked is somebody who waits for the answer. An
@@ -834,8 +882,9 @@ func (s *supervisor) monitorWorker(worker *workerGeneration) {
 func (s *supervisor) afterFailure() string {
 	program := s.config.WorkerBin
 	before := s.known.wanted(program)
-	s.exits = lately(s.exits, s.now())
-	s.known.failing(program, s.exits, "its worker ended three times in ten minutes")
+	s.known.Exits = lately(s.known.Exits, s.now())
+	s.known.write()
+	s.known.failing(program, s.known.Exits, "its worker ended three times in ten minutes")
 	wanted := s.known.wanted(program)
 	if wanted == before {
 		s.claudeSocket.workerFailed()

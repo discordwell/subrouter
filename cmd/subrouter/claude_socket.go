@@ -248,16 +248,17 @@ func (c *claudeSocket) rebinds() int {
 // The local-data socket keeps its own opener unchanged: it is the supervisor's
 // fatal path on the box, and this change has no reason to touch it.
 func openPrivateServedSocket(socket, what string) (net.Listener, error) {
-	return openServedSocket(socket, what, "")
+	return openServedSocket(socket, what, "", nil)
 }
 
-// openServedSocket binds no socket where own names one in the same folder: then the path becomes a second name of that one.
-func openServedSocket(socket, what, own string) (net.Listener, error) {
+// openServedSocket binds no socket where own is the path of one in the same folder: then the served path becomes a second name of
+// that one. lock is the lease's file where this process has the lease already.
+func openServedSocket(socket, what, own string, lock *os.File) (net.Listener, error) {
 	parent, parentInfo, err := servedSocketParent(socket)
 	if err != nil {
 		return nil, err
 	}
-	lease, err := acquireLocalDataSocketLease(socket)
+	lease, err := leaseSocket(socket, lock)
 	if err != nil {
 		return nil, err
 	}
@@ -270,6 +271,10 @@ func openServedSocket(socket, what, own string) (net.Listener, error) {
 	}()
 	if !lease.parentMatches(parentInfo) {
 		return nil, errors.New(what + " parent changed during lease acquisition")
+	}
+	if own != "" && sameSocket(own, socket) { // the build of this supervisor before put it there
+		releaseLease = false
+		return wrapOwnedLocalDataListener(park(socket), socket, lease)
 	}
 	// The lease says no other subrouter owns the path, not that nothing
 	// listens there: a foreign process (or a hand-run `nc -lU`) could. A stale
@@ -295,6 +300,13 @@ func openServedSocket(socket, what, own string) (net.Listener, error) {
 	}
 	releaseLease = false
 	return owned, nil
+}
+
+// sameSocket is whether two paths are names of one file.
+func sameSocket(a, b string) bool {
+	one, err := os.Lstat(a)
+	two, errTwo := os.Lstat(b)
+	return err == nil && errTwo == nil && os.SameFile(one, two)
 }
 
 // servedSocketParent is what openPrivateServedSocket checks before it touches

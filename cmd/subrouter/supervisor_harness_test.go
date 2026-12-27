@@ -34,7 +34,7 @@ func startTestSupervisor(t *testing.T, config supervisorConfig) *testSupervisor 
 func startTestSupervisorWith(t *testing.T, config supervisorConfig, prepare func(*supervisor)) *testSupervisor {
 	t.Helper()
 	t.Setenv("SUBROUTER_TEST_FAKE_WORKER", "1")
-	s, err := newSupervisor(config)
+	s, err := newSupervisor(config, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -113,8 +113,13 @@ func ownClaudeSocket(path string) string {
 	return filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".own")
 }
 
+// claudeSocketOf is the path that a name of ownClaudeSocket stands for.
+func claudeSocketOf(own string) string {
+	return filepath.Join(filepath.Dir(own), strings.TrimSuffix(strings.TrimPrefix(filepath.Base(own), "."), ".own"))
+}
+
 // openClaudeSocket binds the Claude socket once, under a name of its own beside the served path. The path is only a second name of
-// it, which the keeper puts there and takes away (linkLeasedClaudeSocket). So whatever happens to the path, no worker needs another
+// it, which the keeper puts there and takes away (openServedSocket). So whatever happens to the path, no worker needs another
 // socket.
 func openClaudeSocket(path string) (heldSocket, error) {
 	if _, _, err := servedSocketParent(path); err != nil {
@@ -131,27 +136,6 @@ func openClaudeSocket(path string) (heldSocket, error) {
 	held, err := holdSocket(handedClaude, own, listener)
 	return held, errors.Join(err, os.Chmod(own, 0o600))
 }
-
-// linkLeasedClaudeSocket is openLeasedClaudeSocket for a socket that openClaudeSocket bound.
-func linkLeasedClaudeSocket(path string) (leasedListener, error) {
-	return leaseClaudeSocket(path, filepath.Base(ownClaudeSocket(path)))
-}
-
-// parked is the listener of a name whose socket the workers accept on.
-type parked struct {
-	addr   net.Addr
-	closed context.Context
-	close  context.CancelFunc
-}
-
-func park(path string) net.Listener {
-	closed, end := context.WithCancel(context.Background())
-	return parked{&net.UnixAddr{Name: path, Net: "unix"}, closed, end}
-}
-
-func (p parked) Accept() (net.Conn, error) { <-p.closed.Done(); return nil, net.ErrClosed }
-func (p parked) Close() error              { p.close(); return nil }
-func (p parked) Addr() net.Addr            { return p.addr }
 
 // openMissing gives the workers an address that can be opened by now, and a new Claude socket where the supervisor's own name for
 // it is gone too, with its folder for one. Only a new worker can get another socket, so one is started when there is one to get.
@@ -245,11 +229,11 @@ var hungLeaver = 15 * time.Minute
 // its next answer to connect anew, and exits by itself after its last answer. Nobody waits for that, so no answer that moves is cut.
 // One that is silent already may not hear the signal either, and then accepts beside the next one: it has --worker-stop-grace.
 func (s *supervisor) sayGoodbye(worker *workerGeneration) {
-	started, limit := time.Now(), hungLeaver
-	if _, err := readyStatus(worker, 2*time.Second); err != nil {
+	started, limit, every := time.Now(), hungLeaver, min(10*time.Second, hungLeaver/4)
+	if _, err := readyStatus(worker, every); err != nil {
 		limit = min(limit, s.config.WorkerStopGrace)
 	}
-	heard, every := started, min(10*time.Second, limit/4)
+	heard := time.Now()
 	for gone := false; !gone; {
 		select {
 		case <-worker.done:

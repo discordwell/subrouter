@@ -5,7 +5,7 @@
 #   bash ops/deploy/tests/rehearse-box-handover.sh <old-linux-build> <new-linux-build>
 #
 # Both are builds for Docker's own architecture: <old> sets the box up, so it is
-# 54a1c5f1 or older (its install-systemd takes the tokens), and <new> is from this tree. The container is Ubuntu 24.04 with systemd, as a box
+# 988a3462 or older (its install-systemd takes the tokens), and <new> is from this tree. The container is Ubuntu 24.04 with systemd, as a box
 # is, set up by <old>'s install-systemd on 127.0.0.1:31415 and 0.0.0.0:31416,
 # with one made-up Codex account and a made-up provider. It reaches no network.
 # <old> may be from before config.json and go by its environment. The box has the
@@ -178,7 +178,13 @@ check "each silent turn was cut, with a 502 that says why" held stuck 'r.get("st
 check "each streaming turn ended whole" held stream 'r.get("complete") and r["parts"] > 40'
 check "each cut turn is in the journal once" [ "$(cuts)" = $((CUTS + 2)) ]
 sh_box 'journalctl -u subrouter --no-pager -o cat | grep "stuck request cut"' | sed 's/^/  journal: /'
-check "the old worker is gone" until_true 60 '[ "$(pgrep -fc "[s]ubrouter serve")" = 1 ]'
+check "the old worker is gone" until_true 90 '[ "$(pgrep -fc "[s]ubrouter serve")" = 1 ]'
+MAIN=$(sh_box 'systemctl show subrouter -p MainPID --value')
+check "the supervisor goes on in the new build by itself" until_true 60 "[ \"\$(sha256sum < /proc/$MAIN/exe)\" = \"\$(sha256sum < /root/new2)\" ]"
+check "and systemd still has the same process" sh_box "[ \"\$(systemctl show subrouter -p MainPID --value)\" = $MAIN ] && [ \"\$(systemctl is-active subrouter)\" = active ]"
+step "2b. a killed worker, after that" sh_box 'kill -9 $(pgrep -f "[s]ubrouter serve"); sleep 5'
+check "another one serves" runs new2
+finish_streams
 
 step "3a. bad: a build that crashes, on a supervised box" deploy crashes
 check "the deploy fails" rc 1

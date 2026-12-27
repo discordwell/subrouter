@@ -90,8 +90,8 @@ scheduler's exhaustion marks do not, since they are in-memory only.
 
 During a supervised worker upgrade the supervisor keeps the sockets open, and
 the old worker ends the answers that it began. Nobody is refused and no answer
-is cut. Restarting the supervisor itself still
-closes the listener and uses the normal drain/restart behavior.
+is cut. Restarting the service still closes the sockets and uses the normal
+drain/restart behavior.
 
 ## Credential-origin rollback boundary
 
@@ -117,8 +117,9 @@ rewrote.
 - `sr` gives the daemon its commands over `control.sock` in the state folder. The worker that serves has that path.
 - An address that this machine does not have refuses an update, with the reason. Until `config.json` is corrected, what was open stays open. When the address comes, the workers get it by themselves.
 - A worker whose supervisor is gone leaves, so the next supervisor finds the addresses free.
+- The supervisor changes its own build too. Within a probe's interval after the old worker has gone it has the new build take over copies of its sockets (`supervise --check`), and then goes on in it, in the same process and with the same worker. Nobody is refused meanwhile, and launchd and systemd see nothing. A build that can't take them over is not asked again: the supervisor stays as it is, and `sr status` says why.
 
-A build that keeps dying makes way for the one before. When its worker ended or fell silent three times in ten minutes, or the service was started three times in ten minutes, the supervisor starts `<program>.previous` in its place and says so in `sr status`. That holds until the next `sr update`. A build that has served for an hour is never sent away like that. `builds.json` in the state folder remembers this, and nobody else writes it.
+A build that keeps dying makes way for the one before. When its worker ended or fell silent three times in ten minutes, or the service was started three times in ten minutes, the supervisor starts `<program>.previous` in its place and says so in `sr status`. That holds until the next `sr update`. A build that has been worker and supervisor for an hour is never sent away like that. `builds.json` in the state folder remembers this, and nobody else writes it.
 
 The supervisor holds the Claude Code socket too, when `claude_socket` in `config.json` or `SUBROUTER_CLAUDE_SOCKET` in its environment names one. It binds it once, as `.<name>.own` beside the path, and the path is a second name of that. A worker reports `claude_socket: owned_by_supervisor` in `/_subrouter/health`. `GET /_subrouter/supervisor-status` reports the socket's own state as `claude_socket`. As in `serve`, a socket that cannot open is logged and reported, and TCP keeps serving.
 
@@ -165,7 +166,7 @@ sudo sr update ./subrouter      # as root where the program belongs to root; als
 sudo sr update previous
 ```
 
-`sr update` puts the build beside the program, signs it on a Mac and asks the supervisor for a worker of it. The supervisor first asks the build whether it could be the supervisor itself, with the flags and the settings of this machine (`supervise --check`), and looks at the worker before it serves. Then `sr update` looks at what serves: the public address, if there is one, has to answer and to refuse the list of the accounts to somebody with no token. Only then does the build get the program's name. If anything of that fails, the old build serves and no file has changed. `<program>.previous` is the last build that served for an hour, or the one before where there is no other. The command says which one that is. It goes on when its terminal closes or the ssh connection is lost, and one that was killed is brought to an end by the next. It asks neither launchd nor systemd for anything, so it works over ssh. It updates the worker and not the supervisor, which stays as it is until its service is restarted.
+`sr update` puts the build beside the program, signs it on a Mac and asks the supervisor for a worker of it. The supervisor first asks the build whether it could be the supervisor itself, with the flags and the settings of this machine (`supervise --check`), and looks at the worker before it serves. Then `sr update` looks at what serves: the public address, if there is one, has to answer and to refuse the list of the accounts to somebody with no token. Only then does the build get the program's name. If anything of that fails, the old build serves and no file has changed. `<program>.previous` is the last build that served for an hour, or the one before where there is no other. The command says which one that is. It goes on when its terminal closes or the ssh connection is lost, and one that was killed is brought to an end by the next. It asks neither launchd nor systemd for anything, so it works over ssh. The supervisor goes on in the new build by itself, once the old worker has gone.
 
 A supervisor from before 2026-12-27, as a Mac runs until its next login, starts what has the program's name and nothing else, and copies each connection. There the build gets the name first and the old one has it back if need be, and `.previous` is always the one before.
 

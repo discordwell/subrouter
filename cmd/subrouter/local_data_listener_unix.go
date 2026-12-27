@@ -64,15 +64,22 @@ type localDataSocketLease struct {
 	file   *os.File
 	parent *os.File
 	name   string
-	// own, when set, is another name in the same folder, of a socket that is bound already. The leased name becomes a hard link to
-	// it then.
+	// own, when set, is the path of a socket in the same folder that is bound already. The leased name becomes a hard link to it then.
 	own string
 }
 
 func acquireLocalDataSocketLease(socket string) (*localDataSocketLease, error) {
+	return leaseSocket(socket, nil)
+}
+
+// leaseSocket takes the lock of a socket. held is its open file where this process has the lock already.
+func leaseSocket(socket string, held *os.File) (*localDataSocketLease, error) {
 	parentFD, err := unix.Open(filepath.Dir(socket), unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_DIRECTORY, 0)
 	if err != nil {
 		return nil, err
+	}
+	if held != nil {
+		return &localDataSocketLease{file: held, parent: os.NewFile(uintptr(parentFD), filepath.Dir(socket)), name: filepath.Base(socket)}, nil
 	}
 	fd, err := unix.Openat(parentFD, filepath.Base(socket)+".lock", unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0o600)
 	if err != nil {
@@ -165,7 +172,7 @@ func (l *localDataSocketLease) listenPrivate(socket string, mode os.FileMode, pa
 	var listener net.Listener
 	var err error
 	if l.own != "" {
-		listener, err = park(socket), unix.Linkat(parentFD, l.own, parentFD, temp, 0)
+		listener, err = park(socket), unix.Linkat(parentFD, filepath.Base(l.own), parentFD, temp, 0)
 	} else {
 		listener, err = net.Listen("unix", filepath.Join(filepath.Dir(socket), temp))
 	}

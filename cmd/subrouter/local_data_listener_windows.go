@@ -21,6 +21,9 @@ type localDataSocketLease struct{ own string }
 func acquireLocalDataSocketLease(string) (*localDataSocketLease, error) {
 	return nil, errors.New("local data sockets are unsupported on Windows")
 }
+func leaseSocket(string, *os.File) (*localDataSocketLease, error) {
+	return acquireLocalDataSocketLease("")
+}
 func socketLockHeldElsewhere(error) bool                       { return false }
 func (l *localDataSocketLease) Close() error                   { return nil }
 func (l *localDataSocketLease) parentMatches(os.FileInfo) bool { return false }

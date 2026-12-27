@@ -161,6 +161,7 @@ func (s *supervisor) runWorkerProbe(ctx context.Context) {
 		s.probeActiveWorker()
 		s.openMissing()
 		s.hold()
+		s.renew()
 	}
 }
 

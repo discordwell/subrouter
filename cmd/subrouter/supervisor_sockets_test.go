@@ -74,7 +74,7 @@ func TestASupervisorDoesNotStartWithoutItsPrivateAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer other.Close()
-	if _, err := newSupervisor(config); err == nil || !strings.Contains(err.Error(), config.Addr) {
+	if _, err := newSupervisor(config, nil); err == nil || !strings.Contains(err.Error(), config.Addr) {
 		t.Fatalf("a supervisor beside another one: %v", err)
 	}
 }
