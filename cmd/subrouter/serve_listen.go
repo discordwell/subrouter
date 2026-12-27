@@ -191,6 +191,19 @@ func tcpAnswers(address string) bool {
 	return true
 }
 
+// askForSignals has the signals that end a worker wait for serveUntilSignal. serve asks before it opens the first address: one that was
+// told to stop in its first moment died on the spot, and one that was told to leave never heard of it, since Go drops a retireSignal
+// that nobody has asked for. A variable for a test in which this takes long.
+var askForSignals = func() (signals chan os.Signal, stop func()) {
+	signals = make(chan os.Signal, 2)
+	watched := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if retireSignal != nil {
+		watched = append(watched, retireSignal)
+	}
+	signal.Notify(signals, watched...)
+	return signals, func() { signal.Stop(signals) }
+}
+
 // The guard is a fixed parameter on every serving entry point, ahead of the
 // variadic stop hooks, so no caller can reach listenAndServeHTTP without
 // deciding about it: it is the only §12 refusal an inherited listener gets.
@@ -198,7 +211,7 @@ func tcpAnswers(address string) bool {
 // beside are the servers of --public-addr and control.sock, where there are
 // any. serve starts them; the signal handling here retires and drains them with
 // the private server, so no caller is treated worse than another.
-func listenAndServeWithSignals(server *http.Server, beside []*http.Server, lifecycle *proxy.Lifecycle, shutdownTimeout time.Duration, logger *slog.Logger, guard listenerGuard, stopActiveGenerationTasks ...func()) error {
+func listenAndServeWithSignals(server *http.Server, beside []*http.Server, lifecycle *proxy.Lifecycle, shutdownTimeout time.Duration, logger *slog.Logger, guard listenerGuard, signals <-chan os.Signal, stopActiveGenerationTasks ...func()) error {
 	errCh := make(chan error, 1)
 	go func() {
 		err := listenAndServeHTTP(server, logger, guard)
@@ -207,15 +220,7 @@ func listenAndServeWithSignals(server *http.Server, beside []*http.Server, lifec
 		}
 		errCh <- err
 	}()
-
-	sigCh := make(chan os.Signal, 2)
-	watched := []os.Signal{os.Interrupt, syscall.SIGTERM}
-	if retireSignal != nil {
-		watched = append(watched, retireSignal)
-	}
-	signal.Notify(sigCh, watched...)
-	defer signal.Stop(sigCh)
-	return serveUntilSignal(server, beside, lifecycle, shutdownTimeout, logger, errCh, sigCh, stopActiveGenerationTasks...)
+	return serveUntilSignal(server, beside, lifecycle, shutdownTimeout, logger, errCh, signals, stopActiveGenerationTasks...)
 }
 
 // listenerGuard inspects the address actually being served and may refuse it.

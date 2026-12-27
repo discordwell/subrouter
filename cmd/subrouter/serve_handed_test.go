@@ -36,10 +36,11 @@ type socketHolder struct {
 }
 
 type handedWorker struct {
-	cmd    *exec.Cmd
-	line   *http.Client
-	output logFile
-	exited chan struct{}
+	cmd     *exec.Cmd
+	address string // of its line
+	line    *http.Client
+	output  logFile
+	exited  chan struct{}
 }
 
 // logFile is what a worker said. A file and no pipe, since one that outlives its shell would keep the test waiting for the end of it.
@@ -86,8 +87,22 @@ func holdSockets(t *testing.T, provider string) *socketHolder {
 	return h
 }
 
-// start starts a worker and returns once it is ready. before is a line of shell in front of it.
+// start starts a worker and returns once it answers. before is a line of shell in front of it.
 func (h *socketHolder) start(t *testing.T, before string) *handedWorker {
+	t.Helper()
+	w := h.begin(t, before)
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+		if response, err := w.line.Get("http://worker/_subrouter/ready"); err == nil {
+			_ = response.Body.Close()
+			return w
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the worker never answers its line:\n%s", w.output.String())
+		}
+	}
+}
+
+func (h *socketHolder) begin(t *testing.T, before string) *handedWorker {
 	t.Helper()
 	folder, err := os.MkdirTemp(h.folder, "w")
 	if err != nil {
@@ -98,7 +113,7 @@ func (h *socketHolder) start(t *testing.T, before string) *handedWorker {
 		t.Fatal(err)
 	}
 	defer line.Close()
-	w := &handedWorker{line: unixHTTPClient(address), output: logFile(filepath.Join(folder, "log")), exited: make(chan struct{})}
+	w := &handedWorker{address: address, line: unixHTTPClient(address), output: logFile(filepath.Join(folder, "log")), exited: make(chan struct{})}
 	w.line.Timeout = 10 * time.Second
 	w.cmd = exec.Command("/bin/sh", "-c", before+` exec "$0" "$@"`, h.program, "serve", "--addr", address,
 		"--sessions", filepath.Join(h.home, "state", "sessions.json"), "--claude-upstream", h.provider, "--codex-upstream", h.provider+"/backend-api/codex",
@@ -133,15 +148,7 @@ func (h *socketHolder) start(t *testing.T, before string) *handedWorker {
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
 	})
-	for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
-		if response, err := w.line.Get("http://worker/_subrouter/ready"); err == nil {
-			_ = response.Body.Close()
-			return w
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the worker never answers its line:\n%s", w.output.String())
-		}
-	}
+	return w
 }
 
 // workers are the processes that run this test's own copy of the program.
@@ -303,6 +310,39 @@ func TestAWorkerIsHandedMoreThanItsFileNames(t *testing.T) {
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusUnauthorized {
 		t.Error("a client of the Claude socket is told 401")
+	}
+}
+
+// A real bug, found on 2026-12-27: a worker opened its doors and asked for its signals afterwards. Of 540 on a busy machine 14 never
+// heard that they had to leave, and on sockets that they were handed they would have accepted beside the next one for good. Two that
+// were told to stop died on the spot. Here it is slow to ask, and is told as soon as any door is answered.
+func TestToldAtOnce(t *testing.T) {
+	h := holdSockets(t, friendlyProvider(t).URL)
+	h.env = []string{"SUBROUTER_TEST_SLOW_SIGNALS=2s"}
+	for _, told := range []os.Signal{retireSignal, syscall.SIGTERM} {
+		w := h.begin(t, "")
+		for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
+			line, err := net.Dial("unix", w.address)
+			if err == nil { // the socket is there from the start, and somebody has to answer
+				_ = line.SetDeadline(time.Now().Add(5 * time.Millisecond))
+				_, _ = io.WriteString(line, "GET /_subrouter/ready HTTP/1.1\r\nHost: worker\r\nConnection: close\r\n\r\n")
+				_, err = line.Read(make([]byte, 1))
+				_ = line.Close()
+			}
+			if err == nil || unixAnswers(filepath.Join(canonicalDir(filepath.Join(h.home, "state")), controlSockName)) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("no door opens:\n%s", w.output)
+			}
+		}
+		if err := w.cmd.Process.Signal(told); err != nil {
+			t.Fatal(err)
+		}
+		w.gone(t, 20*time.Second, "it was told "+told.String())
+		if !w.cmd.ProcessState.Success() {
+			t.Fatalf("a worker that was told %s in its first moment ended with %s:\n%s", told, w.cmd.ProcessState, w.output)
+		}
 	}
 }
 

@@ -95,6 +95,13 @@ func runHandoverChild(verb string, args []string) {
 	if idle, err := time.ParseDuration(os.Getenv("SUBROUTER_TEST_RETIRED_IDLE")); err == nil {
 		retiredIdle = idle
 	}
+	if slow, err := time.ParseDuration(os.Getenv("SUBROUTER_TEST_SLOW_SIGNALS")); err == nil {
+		ask := askForSignals
+		askForSignals = func() (chan os.Signal, func()) {
+			time.Sleep(slow)
+			return ask()
+		}
+	}
 	var err error
 	switch {
 	case verb == "supervise":
