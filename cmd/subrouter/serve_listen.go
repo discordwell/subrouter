@@ -16,7 +16,16 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/front"
 	"github.com/discordwell/subrouter/internal/proxy"
+)
+
+// A supervisor from before serve_handed.go copies each connection to the worker. These are the descriptors of the private sockets
+// that it does so by: for the private address, the public one, and the drain socket. The first is also today's line.
+const (
+	inheritedListenerFDEnv = "SUBROUTER_LISTEN_FD"
+	publicListenerFDEnv    = "SUBROUTER_PUBLIC_LISTEN_FD"
+	drainListenerFDEnv     = "SUBROUTER_DRAIN_LISTEN_FD"
 )
 
 // privateServer serves everything, on the private address.
@@ -268,6 +277,41 @@ func listenAndServeHTTP(server *http.Server, logger *slog.Logger, guard listener
 		logger.Info("using inherited systemd socket", "listeners", len(listeners), "addr", listeners[0].Addr().String())
 	}
 	return server.Serve(listeners[0])
+}
+
+func inheritedListenerFromEnv() (net.Listener, error) {
+	return inheritedListenerNamed(inheritedListenerFDEnv)
+}
+
+// inheritedListenerNamed is the listener the supervisor passed under a
+// variable, or nil when it passed none.
+func inheritedListenerNamed(variable string) (net.Listener, error) {
+	raw := strings.TrimSpace(os.Getenv(variable))
+	if raw == "" {
+		return nil, nil
+	}
+	fd, err := strconv.Atoi(raw)
+	if err != nil || fd < 3 {
+		return nil, fmt.Errorf("invalid %s %q", variable, raw)
+	}
+	_ = os.Unsetenv(variable)
+	file := os.NewFile(uintptr(fd), "subrouter-supervisor-listener")
+	if file == nil {
+		return nil, fmt.Errorf("listener fd %d is unavailable", fd)
+	}
+	listener, err := net.FileListener(file)
+	closeErr := file.Close()
+	if err != nil {
+		return nil, err
+	}
+	if closeErr != nil {
+		_ = listener.Close()
+		return nil, closeErr
+	}
+	if os.Getenv(handedSocketsEnv) != "" { // this is the supervisor's own line then
+		return listener, nil
+	}
+	return front.NewProxyProtocolListener(listener), nil
 }
 
 func inheritedSystemdListeners() ([]net.Listener, error) {

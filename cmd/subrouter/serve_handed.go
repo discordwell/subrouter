@@ -9,8 +9,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // A supervisor that only holds sockets hands each worker the open ones, and the worker accepts on them itself: no byte goes
@@ -23,7 +24,8 @@ const (
 	supervisorSocketEnv = "SUBROUTER_SUPERVISOR"
 	// supervisorPIDEnv is the supervisor's process. A worker with another parent has lost it.
 	supervisorPIDEnv = "SUBROUTER_SUPERVISOR_PID"
-	// servePath is where the supervisor says on its line that this worker is the one. Until then it accepts nobody.
+	// servePath is where the supervisor says on its line that this worker is the one. Until then it accepts nobody, and the
+	// supervisor reads there what this worker has (proxy.SettingsReport).
 	servePath = "/_subrouter/serve"
 
 	handedPrivate = "private"
@@ -49,8 +51,6 @@ func handedSockets() (map[string]net.Listener, error) {
 	return handed, nil
 }
 
-var isTheOne atomic.Bool // the supervisor said so (servePath)
-
 // serveHanded has servePath begin the accepting. When this worker is told to leave it closes its copies at once: the next one
 // accepts on the same sockets, and what waits in their queue is that one's.
 func (w *worker) serveHanded(server *http.Server, guard listenerGuard) error {
@@ -62,7 +62,7 @@ func (w *worker) serveHanded(server *http.Server, guard listenerGuard) error {
 		return err
 	}
 	begin := sync.OnceFunc(func() {
-		isTheOne.Store(true)
+		close(w.chosen)
 		w.serveUntilLeaving(server.Serve, private, handedPrivate)
 		if public := w.handed[handedPublic]; public != nil && w.publicServer != nil {
 			w.serveUntilLeaving(w.servePublic, public, handedPublic)
@@ -71,25 +71,33 @@ func (w *worker) serveHanded(server *http.Server, guard listenerGuard) error {
 			w.serveUntilLeaving(server.Serve, loopbackTCPListener{Listener: claude, addr: claude.Addr()}, handedClaude)
 		}
 	})
-	next := server.Handler
+	next, commands := server.Handler, w.server.ControlHandler()
 	server.Handler = http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != servePath || r.Method != http.MethodPost {
+		_, line := r.Context().Value(http.LocalAddrContextKey).(*net.UnixAddr) // the sockets that clients come by are TCP's, or say so
+		switch {
+		case !line || r.URL.Path != servePath:
 			next.ServeHTTP(rw, r)
-			return
+		case r.Method == http.MethodPost:
+			begin()
+			rw.WriteHeader(http.StatusNoContent)
+		default:
+			page := r.Clone(r.Context())
+			page.URL.Path = proxy.SettingsPath
+			commands.ServeHTTP(rw, page)
 		}
-		begin()
-		rw.WriteHeader(http.StatusNoContent)
 	})
 	return nil
 }
 
 // leaveWithoutSupervisor has a worker leave whose supervisor died, or it would keep the sockets from the next one. It is the first
 // thing that serve starts, since a worker that was not told to serve yet holds them too. That one has nobody to finish.
-func leaveWithoutSupervisor() {
+func (w *worker) leaveWithoutSupervisor() {
 	parent := os.Getenv(supervisorPIDEnv)
 	for ; parent != ""; time.Sleep(200 * time.Millisecond) {
 		if strconv.Itoa(os.Getppid()) != parent {
-			if !isTheOne.Load() {
+			select {
+			case <-w.chosen:
+			default:
 				os.Exit(1)
 			}
 			slog.Warn("the supervisor is gone; this worker leaves")

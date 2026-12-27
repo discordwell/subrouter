@@ -24,9 +24,8 @@ import (
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
-// supervisedChild is `subrouter supervise` over home, with the real serve as its worker. Both are this build's, and supervise opens
-// its address as every one before it has: after its first worker is ready, and without a word to it. The supervisor that the Mac
-// runs was tried by hand (step 12); it is no part of this test.
+// supervisedChild is `subrouter supervise` over home, with the real serve as its worker. Both are this build's, but for the
+// supervisor where env has supervisorBefore.
 type supervisedChild struct {
 	*serveChild
 	control *http.Client
@@ -43,13 +42,14 @@ func superviseWith(t *testing.T, ready, program, home, provider, address string,
 	s.control = unixHTTPClient(filepath.Join(dir, "sup.sock"))
 	s.control.Timeout = time.Minute
 	argv := append([]string{"supervise", "--addr", address, "--control-socket", filepath.Join(dir, "sup.sock"), "--worker-bin", program,
-		"--ready-timeout", ready, "--worker-stop-grace", "1s", "--drain-timeout", "5s", "--",
+		"--ready-timeout", ready, "--worker-probe-interval", "1s", "--worker-stop-grace", "1s", "--drain-timeout", "5s", "--",
 		"--sessions", filepath.Join(home, "state", "sessions.json"), "--claude-upstream", provider, "--codex-upstream", provider + "/backend-api/codex",
 		"--fetch-usage=false", "--sr-switch-interval", "1h"}, args...)
 	s.serveChild = &serveChild{base: "http://" + address, output: &lockedBuffer{}, exited: make(chan struct{}), cmd: exec.Command(program, argv...)}
 	s.cmd.Env = append(append(os.Environ(), serveChildSandbox(home)...), append([]string{serveWorkerEnv + "=1", "TMPDIR=" + dir,
 		"HTTPS_PROXY=http://127.0.0.1:1", "HTTP_PROXY=http://127.0.0.1:1", "NO_PROXY="}, env...)...)
 	s.cmd.Stdout, s.cmd.Stderr = s.output, s.output
+	s.cmd.WaitDelay = 10 * time.Second // a worker that is left behind keeps the output open
 	if os.Geteuid() == 0 {
 		runCommand(t, "chown", "-R", "65534:65534", home, dir)
 		s.cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
@@ -220,7 +220,7 @@ func TestServeOnConfigJSONUnderASupervisorFromBeforeIt(t *testing.T) {
 	}
 	putFile(t, config.PathIn(state), settings(12))
 	start := func() supervisedChild {
-		child, stopped := superviseIn(t, program, home, provider.URL, at["old private"], []string{"SUBROUTER_PROXY_TOKEN=shared", "SUBROUTER_ADMIN_TOKEN=shared-admin"},
+		child, stopped := superviseIn(t, program, home, provider.URL, at["old private"], []string{supervisorBefore, "SUBROUTER_PROXY_TOKEN=shared", "SUBROUTER_ADMIN_TOKEN=shared-admin"},
 			"--public-addr", at["old public"])
 		if stopped {
 			t.Fatalf("serve does not start on config.json:\n%s", child.output.String())

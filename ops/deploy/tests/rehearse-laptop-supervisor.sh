@@ -222,9 +222,8 @@ expect "supervisor-status runs build-b" test "$(sv_status | "$PY" -c 'import jso
 expect "the installed worker is build-b" test "$(cdhash "$H/bin/subrouter")" = "$(cdhash "$B")"
 expect "the TCP stream open across the deploy finished" stream_done deploy-tcp 30
 expect "the Claude socket stream open across the deploy finished" stream_done deploy-socket 30
-expect "mid-deploy, the retired generation still held both streams" "$PY" -c 'import json,sys
-s = json.load(open(sys.argv[1]))
-sys.exit(0 if any(not b["active"] and b["connections"] >= 2 for b in s["backends"]) else 1)' "$RES/supervisor-status.mid-deploy.json"
+expect "mid-deploy, the retired worker was still there" "$PY" -c 'import json,sys
+sys.exit(0 if json.load(open(sys.argv[1]))["workers"] == 2 else 1)' "$RES/supervisor-status.mid-deploy.json"
 expect "clients never saw a 503 with Retry-After > 60 during the deploy" no_long_retry_after deploy
 
 echo "== refusals on the supervised job =="

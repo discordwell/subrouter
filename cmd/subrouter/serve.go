@@ -42,6 +42,7 @@ type worker struct {
 
 	server       proxy.Server
 	publicServer *http.Server
+	chosen       chan struct{} // closed when a supervisor that hands over its sockets says that this worker is the one
 }
 
 // serve runs one worker. The order matters twice. At the start the first bad setting is the one that is reported, and a lane
@@ -52,8 +53,8 @@ type worker struct {
 //   - Then the deferred calls run, the last one first: the drain socket, the Claude socket, the public listener, the front,
 //     the sessions, the records' loops, the background passes once more for a return without a signal.
 func serve(args []string) error {
-	go leaveWithoutSupervisor()
-	w := &worker{}
+	w := &worker{chosen: make(chan struct{})}
+	go w.leaveWithoutSupervisor()
 	if err := w.readFlags(args); err != nil {
 		return err
 	}

@@ -97,12 +97,13 @@ func (r srRunner) updateFrom(ctx context.Context, from string) error {
 	return u.run(ctx, from)
 }
 
-// update is one run of sr update. Beside the program are .previous, the build before, and for the seconds of a change .new, the one
-// that comes, and .back, the one that goes.
+// update is one run of sr update. Beside the program are .previous, a build to go back to, and for the seconds of a change .new, the
+// one that comes, and .back, the one that goes.
 type update struct {
 	r       srRunner
 	program string               // the file that the supervisor starts
 	before  proxy.SettingsReport // what the daemon said of itself
+	now     supervisorStatus     // and what its supervisor says
 	running string               // the build that serves (identityOfFile)
 }
 
@@ -122,7 +123,7 @@ func (u update) run(ctx context.Context, from string) error {
 	if err != nil {
 		return err
 	}
-	u.running = now.build
+	u.now, u.running = now, now.build
 	if err := u.endAnother(); err != nil {
 		return err
 	}
@@ -144,13 +145,16 @@ func (u update) run(ctx context.Context, from string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(u.r.out, "%s serves now%s. Before: %s. Back to %[3]s: %[4]s update previous\n", version, accounts, u.before.Version, u.r.programOrSubrouter())
+	fmt.Fprintf(u.r.out, "%s serves now%s. Before: %s. Back to %s: %s update previous\n", version, accounts, u.before.Version, versionOf(ctx, u.previous()), u.r.programOrSubrouter())
 	return nil
 }
 
-// endAnother ends an update that was killed. Did its build come to serve, then the one before it is .previous now. Did it not, then
-// the old build gets the program's name again, or the next worker would be one that nobody has looked at.
+// endAnother ends an update that was killed. Did its build come to serve, then the names are given out as if it had gone on. Did it
+// not, then the old build gets the program's name again, or the next worker would be one that nobody has looked at.
 func (u update) endAnother() error {
+	if u.now.Starts != "" && u.now.Worker.File == fileID(u.staged()) {
+		return u.name(false)
+	}
 	switch identityOfFile(u.back()) {
 	case "":
 		return nil
@@ -183,10 +187,58 @@ func (u update) stage(ctx context.Context, from string) error {
 	return nil
 }
 
-// replace gives the staged build the program's name, since a supervisor starts what has that, and has it start a worker. What does
-// not come up or is no good goes, and the build that ran has its name again.
+// name gives the staged build, which serves, the program's name. .previous is the last build that served for an hour, or the one
+// before where there is no other, or where it was the build that comes now.
+func (u update) name(back bool) error {
+	program, previous := fileID(u.program), fileID(u.previous())
+	if u.now.Worker.File != previous && (back || previous == "" || u.now.Held == program) {
+		if err := linkOver(u.program, u.previous()); err != nil {
+			return fmt.Errorf("the new build serves, but the one before could not be kept: %w", err)
+		}
+	}
+	return moveOver(u.staged(), u.program)
+}
+
+// replace has the staged build serve, looks at it, and only then gives out the names. So one that is no good never has the program's.
 func (u update) replace(ctx context.Context, build string, back bool) (accounts string, err error) {
+	if u.now.Starts == "" {
+		return u.replaceByName(ctx, build, back)
+	}
+	accounts, why := u.try(ctx, u.staged(), build, back)
+	if why == nil {
+		return accounts, u.name(back || build == identityOfFile(u.previous()))
+	}
+	old := identityOfFile(u.program)
+	if u.now.Worker.File == fileID(u.previous()) {
+		old = u.running // the program was refused, and the build before it runs
+	}
+	return "", u.goBack(ctx, why, old)
+}
+
+// try has a worker of a build serve, and looks at it. The file is "" for the one that has the program's name.
+func (u update) try(ctx context.Context, file, build string, back bool) (accounts string, err error) {
 	public := u.publicAccounts(ctx)
+	if err := u.start(ctx, file, build); err != nil {
+		return "", err
+	}
+	return u.look(ctx, public, back)
+}
+
+// goBack has the build that ran serve again, where another one does, and says how all that went.
+func (u update) goBack(ctx context.Context, why error, old string) (err error) {
+	if now, asked := u.supervisorSays(ctx); asked != nil || now.build != u.running {
+		err = u.start(ctx, "", old)
+	}
+	if err != nil {
+		return fmt.Errorf("the new build is no good (%w), and going back to %s failed too: %w. To try that again: %s update %s",
+			why, u.before.Version, err, u.r.programOrSubrouter(), u.program)
+	}
+	return fmt.Errorf("nothing changed, %s still serves: %w", u.before.Version, why)
+}
+
+// replaceByName is for a supervisor from before 2026-12-27, which starts what has the program's name and nothing else. So the staged
+// build has that name first, and the one that ran gets it back if need be.
+func (u update) replaceByName(ctx context.Context, build string, back bool) (accounts string, err error) {
 	if err := linkOver(u.program, u.back()); err != nil {
 		return "", err
 	}
@@ -194,10 +246,7 @@ func (u update) replace(ctx context.Context, build string, back bool) (accounts 
 		return "", errors.Join(err, os.Remove(u.back()))
 	}
 	old := identityOfFile(u.back())
-	why := u.start(ctx, build)
-	if why == nil {
-		accounts, why = u.look(ctx, public, back)
-	}
+	accounts, why := u.try(ctx, "", build, back)
 	if why == nil && old == build { // the file was that build already, and only the worker was not
 		return accounts, os.Remove(u.back())
 	}
@@ -207,21 +256,17 @@ func (u update) replace(ctx context.Context, build string, back bool) (accounts 
 		}
 		return accounts, nil
 	}
-	goneBack := moveOver(u.back(), u.program)
-	if now, err := u.supervisorSays(ctx); goneBack == nil && (err != nil || now.build != u.running) {
-		goneBack = u.start(ctx, old)
-	}
-	if goneBack != nil {
-		return "", fmt.Errorf("the new build is no good (%w), and going back to %s failed too: %w. To try that again: %s update %s",
-			why, u.before.Version, goneBack, u.r.programOrSubrouter(), u.program)
-	}
-	return "", fmt.Errorf("nothing changed, %s still serves: %w", u.before.Version, why)
+	return "", u.goBack(ctx, errors.Join(why, moveOver(u.back(), u.program)), old)
 }
 
-// start asks for a new worker, which is of the build that has the program's name. Whether it came is read from what the supervisor
-// runs then: an answer can be lost.
-func (u update) start(ctx context.Context, build string) error {
-	asked := askSupervisor(ctx, u.before.Supervisor, http.MethodPost, "upgrade", nil)
+// start asks for a new worker of the build at file, or of the one that has the program's name. Whether it came is read from what the
+// supervisor runs then: an answer can be lost.
+func (u update) start(ctx context.Context, file, build string) error {
+	var what any
+	if file != "" {
+		what = map[string]string{"start": file} // workerLaunch
+	}
+	asked := askSupervisor(ctx, u.before.Supervisor, http.MethodPost, "upgrade", what, nil)
 	now, err := u.supervisorSays(ctx)
 	for try := 0; err != nil && try < 20; try++ {
 		time.Sleep(250 * time.Millisecond)
@@ -238,17 +283,21 @@ func (u update) start(ctx context.Context, build string) error {
 
 // supervisorStatus is what every supervisor since 2026-11-22 says of itself.
 type supervisorStatus struct {
-	Starts string `json:"starts"` // the file that it starts, from one that can start another one too
 	Worker struct {
-		PID int `json:"pid"`
+		PID  int    `json:"pid"`
+		File string `json:"file"` // fileID, as Held is
 	} `json:"active_worker"`
-	build string // the program of that worker (identityOfFile)
+	// Those of one that can start any file: the program, the build that served for an hour, and what a person should know.
+	Starts string   `json:"starts"`
+	Held   string   `json:"held"`
+	Says   []string `json:"says"`
+	build  string   // the program of that worker (identityOfFile)
 }
 
 // supervisorSays asks the supervisor which process serves, and the kernel which program that is. The supervisor names the program
 // too, but for two of some twenty thousand workers on GitHub's machines it named none, and why is not known.
 func (u update) supervisorSays(ctx context.Context) (now supervisorStatus, err error) {
-	if err = askSupervisor(ctx, u.before.Supervisor, http.MethodGet, "supervisor-status", &now); err != nil {
+	if err = askSupervisor(ctx, u.before.Supervisor, http.MethodGet, "supervisor-status", nil, &now); err != nil {
 		return now, err
 	}
 	program, err := executableIdentityForProcess(now.Worker.PID)
@@ -326,14 +375,18 @@ var dialSupervisor = func(ctx context.Context, socket string) (net.Conn, error) 
 	return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 }
 
-func askSupervisor(ctx context.Context, socket, method, what string, into any) error {
+func askSupervisor(ctx context.Context, socket, method, page string, what, into any) error {
 	client := &http.Client{
 		Timeout: 10 * time.Minute, // two changes of worker one after the other, each of which waits minutes for its worker
 		Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return dialSupervisor(ctx, socket)
 		}},
 	}
-	request, _ := http.NewRequestWithContext(ctx, method, "http://supervisor/_subrouter/"+what, nil)
+	var body []byte
+	if what != nil {
+		body, _ = json.Marshal(what)
+	}
+	request, _ := http.NewRequestWithContext(ctx, method, "http://supervisor/_subrouter/"+page, bytes.NewReader(body))
 	response, err := client.Do(request)
 	if err != nil {
 		return err

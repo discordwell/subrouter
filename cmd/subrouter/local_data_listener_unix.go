@@ -64,6 +64,9 @@ type localDataSocketLease struct {
 	file   *os.File
 	parent *os.File
 	name   string
+	// own, when set, is another name in the same folder, of a socket that is bound already. The leased name becomes a hard link to
+	// it then.
+	own string
 }
 
 func acquireLocalDataSocketLease(socket string) (*localDataSocketLease, error) {
@@ -159,7 +162,13 @@ func (l *localDataSocketLease) listenPrivate(socket string, mode os.FileMode, pa
 	if err := l.removeStaleBind(temp); err != nil {
 		return nil, err
 	}
-	listener, err := net.Listen("unix", filepath.Join(filepath.Dir(socket), temp))
+	var listener net.Listener
+	var err error
+	if l.own != "" {
+		listener, err = park(socket), unix.Linkat(parentFD, l.own, parentFD, temp, 0)
+	} else {
+		listener, err = net.Listen("unix", filepath.Join(filepath.Dir(socket), temp))
+	}
 	if err != nil {
 		return nil, err
 	}

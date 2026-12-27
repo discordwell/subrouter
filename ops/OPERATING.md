@@ -512,7 +512,7 @@ Prefer a fix forward. An older binary can undo a one-way migration, and the scri
 
 ### Use supervised mode
 
-Under `subrouter supervise`, a deploy starts a new worker while the supervisor keeps the port and the Claude socket open. A streaming reply finishes on the old worker, and new turns go to the new one (§69). The supervisor reads its plist, its flags, and `SUBROUTER_CLAUDE_SOCKET` only when it starts.
+Under `subrouter supervise`, a deploy starts a new worker while the supervisor keeps the port and the Claude socket open. A streaming reply finishes on the old worker, and new turns go to the new one (§69). A build that keeps dying makes way for the one before, and `sr status` says so ([docs/upgrades.md](../docs/upgrades.md#supervised-handoff)). The supervisor reads its plist, its flags, and `SUBROUTER_CLAUDE_SOCKET` only when it starts.
 
 ```bash
 ops/deploy/macos/activate-laptop-supervisor.sh bin/subrouter --dry-run       # preview

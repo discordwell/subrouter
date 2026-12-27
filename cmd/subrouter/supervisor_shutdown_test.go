@@ -44,10 +44,6 @@ func TestSupervisorSIGTERMDoesNotWaitOnIdleKeepAlives(t *testing.T) {
 	config.DrainTimeout = 30 * time.Second
 	ts := startTestSupervisor(t, config)
 	holdIdleKeepAliveOnEachDoor(t, config, socket)
-	status := getSupervisorStatus(t, unixHTTPClient(config.ControlSocket))
-	if connections := backendConnectionCount(status.Backends, status.Active.ID); connections != 2 {
-		t.Fatalf("routed connections = %d, want the 2 idle keep-alives", connections)
-	}
 
 	ts.signals <- syscall.SIGTERM
 	if err := ts.waitExit(t, 5*time.Second, "with only idle keep-alive connections (drain timeout 30s)"); err != nil {

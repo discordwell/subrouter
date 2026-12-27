@@ -286,6 +286,42 @@ func TestAWorkerThatLeavesAcceptsNobody(t *testing.T) {
 	}
 }
 
+// What a worker has is for its supervisor alone to read before it serves: nobody else is answered, not over control.sock either, and
+// later the page is at no address where a client comes in.
+func TestOnlyTheSupervisorAsksAWorkerThatDoesNotServe(t *testing.T) {
+	h := holdSockets(t, friendlyProvider(t).URL)
+	asked := func(client *http.Client, address string) (page proxy.SettingsReport) {
+		t.Helper()
+		response, err := client.Get("http://" + address + servePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		_ = json.NewDecoder(response.Body).Decode(&page)
+		return page
+	}
+	w := h.start(t, "")
+	if page := asked(w.line, "worker"); page.Accounts == nil || *page.Accounts != 5 || page.PID != w.cmd.Process.Pid {
+		t.Fatalf("on its line the worker says %+v", page)
+	}
+	commands := filepath.Join(canonicalDir(filepath.Join(h.home, "state")), controlSockName)
+	time.Sleep(controlSockEvery + time.Second)
+	if unixAnswers(commands) {
+		t.Error("a worker that was not chosen takes commands")
+	}
+	w.serve(t)
+	for deadline := time.Now().Add(20 * time.Second); !unixAnswers(commands); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the worker that serves takes no commands:\n%s", w.output)
+		}
+	}
+	for client, address := range map[*http.Client]string{http.DefaultClient: h.private, unixHTTPClient(h.claude): "api.anthropic.com"} {
+		if page := asked(client, address); page.Accounts != nil {
+			t.Errorf("a client at %s is told %+v", address, page)
+		}
+	}
+}
+
 // Somebody edits config.json between the supervisor's look at it and the worker's. What was handed over and is in the file no more is
 // not served, or served with its guard: a 401 at the Claude socket makes Claude Code send the person's own login.
 func TestAWorkerIsHandedMoreThanItsFileNames(t *testing.T) {

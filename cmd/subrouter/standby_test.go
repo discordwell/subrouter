@@ -355,6 +355,7 @@ func peerToken(box *standbyBox) string { return "srk_peerlink_" + box.name }
 func (f *standbyFixture) writePeersFile(t *testing.T) {
 	t.Helper()
 	settings := configfile.Default()
+	settings.Listen = f.daemonAddr
 	for _, box := range f.boxes {
 		settings.Boxes = append(settings.Boxes, configfile.Box{Name: box.name, Address: box.url, Token: configfile.Secret(peerToken(box)), Pin: box.pin})
 	}

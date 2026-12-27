@@ -16,7 +16,7 @@ func privateFolder(string) (string, error) {
 // Windows at the lease regardless.
 func checkPrivateSocketPathLength(string) error { return nil }
 
-type localDataSocketLease struct{}
+type localDataSocketLease struct{ own string }
 
 func acquireLocalDataSocketLease(string) (*localDataSocketLease, error) {
 	return nil, errors.New("local data sockets are unsupported on Windows")

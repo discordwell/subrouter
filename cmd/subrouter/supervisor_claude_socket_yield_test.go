@@ -150,7 +150,7 @@ func killActiveWorker(t *testing.T, control *http.Client) supervisorControlStatu
 	deadline := time.Now().Add(probeTestPatience)
 	for {
 		status, err := fetchSupervisorStatus(control)
-		if err == nil && status.Active.ID != before.Active.ID && status.Worker.PID != 0 {
+		if err == nil && status.Worker.ID != before.Worker.ID && status.Worker.PID != 0 {
 			return status
 		}
 		if time.Now().After(deadline) {
