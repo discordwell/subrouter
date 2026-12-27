@@ -146,6 +146,8 @@ func serve(args []string) error {
 	if err := w.openTenants(); err != nil {
 		return err
 	}
+	signals, stopSignals := askForSignals()
+	defer stopSignals()
 	httpServer := w.privateServer()
 	if err := w.startPublicListener(); err != nil {
 		return err
@@ -176,7 +178,7 @@ func serve(args []string) error {
 	defer drainSock.close()
 	controlSock := w.openControlSock()
 	defer controlSock.close()
-	serveErr := listenAndServeWithSignals(httpServer, w.beside(controlSock), w.server.Lifecycle, *w.shutdownTimeout, slog.Default(), guard, stopActiveGenerationTasks)
+	serveErr := listenAndServeWithSignals(httpServer, w.beside(controlSock), w.server.Lifecycle, *w.shutdownTimeout, slog.Default(), guard, signals, stopActiveGenerationTasks)
 	if err := w.tokenUsage.Flush(); err != nil {
 		slog.Warn("token usage flush at shutdown failed", "error", err)
 	}

@@ -499,7 +499,8 @@ func TestACommandOverControlSockEndsBeforeTheDaemon(t *testing.T) {
 		child, stopped := serveIn(t, program, home, friendlyProvider(t).URL, func(c *serveChild) {
 			c.cmd.Env = append(c.cmd.Env, "HTTPS_PROXY="+way, "SUBROUTER_STUCK_AFTER=1s")
 			for i, entry := range c.cmd.Env {
-				c.cmd.Env[i] = strings.Replace(entry, `"--shutdown-timeout","5s"`, `"--shutdown-timeout","30s"`, 1)
+				// And it asks the provider nothing by itself, which would pass for the command's question.
+				c.cmd.Env[i] = strings.Replace(entry, `"--shutdown-timeout","5s"`, `"--shutdown-timeout","30s","--fetch-usage=false"`, 1)
 			}
 		})
 		if stopped {
