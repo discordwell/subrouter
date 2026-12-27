@@ -127,9 +127,10 @@ func (s Server) routeTable() []serverRoute {
 			publicHandler: s.requireProxyToken(s.handleUsageStatus, true),
 			publicAdmin:   true,
 		},
-		// The other boxes place sessions here and ask whose they are (PATCHES
-		// §153). Public, because the boxes' link is the public listener;
-		// handoverAllowed is the gate.
+		// The other boxes ask what this one offers a session, place it here and ask
+		// whose it is (PATCHES §153). Public, because the boxes' link is the public
+		// listener; handoverAllowed is the gate.
+		fn(offerPath, s.handleOffer, true),
 		fn(placePath, s.handlePlace, true),
 		fn(whosePath, s.handleWhose, true),
 		fn(clientTokensPath, s.handleClientTokens, true),

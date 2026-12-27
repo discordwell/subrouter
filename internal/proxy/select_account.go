@@ -58,6 +58,11 @@ type accountSelectionOptions struct {
 	// recorded in one step. Nil ranks on the scheduler's counts and records
 	// nothing.
 	placement *turnPlacement
+	// offers, when set, gets this daemon's accounts as places for the turn, and nothing
+	// is chosen or written (handleOffer).
+	offers *[]accountOffer
+	// crowded: a targeted turn may go to an account that has its number of chats.
+	crowded bool
 }
 
 // The trailing bool reports whether the SELECTED account is below
@@ -212,6 +217,12 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 	// machine policy, the eviction refusal and the assignment all judge the
 	// account that is actually going to serve.
 	var picked *accounts.Account
+	if options.offers != nil {
+		*options.offers = s.offers(scheduler, placeableAccounts(availableAccounts, func(candidate accounts.Account) bool {
+			return selectionRefusesAccount(provider, scheduler, candidate)
+		}), agentType, sessionID)
+		return accounts.Account{}, sessionID, userEmail, routingCapacity{}, nil
+	}
 	if targetAccountID != "" {
 		// Served on exactly the target or refused; never substituted, never
 		// provisional (target_placement.go).
