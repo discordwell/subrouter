@@ -246,6 +246,9 @@ type placement struct {
 	Method string      `json:"method"`
 	URL    string      `json:"url"`
 	Header http.Header `json:"header"`
+	// Crowded: the box that chose knows that the account has its number of chats, and
+	// nobody has an account with room.
+	Crowded bool `json:"crowded,omitempty"`
 }
 
 // request is the described turn, as the box it is described to reads it.
@@ -373,6 +376,7 @@ func (s Server) handlePlace(w http.ResponseWriter, r *http.Request) {
 	agent = agentTypeForProviderSession(agent, provider)
 	sessionID := session.ExtractID(turn, s.MaxBodyBytes)
 	if s.Lifecycle.Draining() && !s.allowDrainingProxyRequest(agent, sessionID) {
+		w.Header().Set(subrouterReasonHeader, relay.ReasonDraining)
 		http.Error(w, "subrouter is draining", http.StatusServiceUnavailable)
 		return
 	}
@@ -385,7 +389,7 @@ func (s Server) handlePlace(w http.ResponseWriter, r *http.Request) {
 		defer choice.end()
 	}
 	account, _, userEmail, _, err := s.accountForSessionProviderWithOptions(provider, agent, sessionID, turn,
-		accountSelectionOptions{sideChannel: side, placement: choice})
+		accountSelectionOptions{sideChannel: side, placement: choice, crowded: described.Crowded})
 	if err == nil {
 		// The turn will need it, and a login that cannot serve is refused now.
 		account, _, err = s.refreshSelectedAccount(withPlacement(r.Context(), choice), provider, agent, sessionID, userEmail, turn, account)
@@ -444,23 +448,11 @@ func (s Server) handleWhose(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid question", http.StatusBadRequest)
 		return
 	}
-	var answer whoseAnswer
 	if question.Person && len(question.Sessions) == 1 && len(question.Sessions[0]) >= ChatIDMin {
-		answer.Chats = s.chatPlaces(question.Sessions[0], 0)
-		writeJSON(w, answer)
+		writeJSON(w, whoseAnswer{Chats: s.chatPlaces(question.Sessions[0], 0)})
 		return
 	}
-	for _, id := range question.Sessions {
-		// A daemon that drains takes back only what it is running.
-		if account, idle, _ := s.warmHere(question.Agent, id); account != "" {
-			if known, ok := s.Sessions.Get(question.Agent, id); ok && idle > 0 && !known.AnsweredAt.IsZero() {
-				idle = max(idle, time.Since(known.AnsweredAt))
-			}
-			answer = whoseAnswer{Session: id, Account: account, Idle: idle}
-			break
-		}
-	}
-	writeJSON(w, answer)
+	writeJSON(w, s.whose(question.Agent, question.Sessions))
 }
 
 // warmHere is the account of a session that is pinned on this daemon, with a

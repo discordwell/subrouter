@@ -268,15 +268,15 @@ type Loss struct {
 	// week is never spent to a reset, so there one counts for nothing. At is zero for
 	// a week that has not started, so such an account comes first: one session starts
 	// its clock (the owner, 2026-11-22: it needs "some traffic as soon as possible").
-	Share float64
-	At    time.Time
+	Share float64   `json:"share"`
+	At    time.Time `json:"at,omitzero"`
 	// Expiry is whether a saved reset expires then: it gives back only what
 	// was spent, so what is left is what it cannot give. Otherwise the week
 	// refills, and what is left is wiped.
-	Expiry bool
+	Expiry bool `json:"expiry,omitempty"`
 	// StartBy is the last moment to start and still spend all of it, earlier
 	// than At on an account that short windows slow down.
-	StartBy time.Time
+	StartBy time.Time `json:"start_by,omitzero"`
 }
 
 // Loss is the account's next loss for a session of model.
@@ -469,27 +469,41 @@ const (
 	Spent
 )
 
-func (s Standing) String() string {
-	return [...]string{"open", "unread", "rationed", "crowded", "billed", "spent"}[s]
+var standings = [...]string{"open", "unread", "rationed", "crowded", "billed", "spent"}
+
+func (s Standing) String() string { return standings[s] }
+
+// MarshalText has a daemon tell another one a standing by its name, so that a new one
+// can come between the others.
+func (s Standing) MarshalText() ([]byte, error) { return []byte(s.String()), nil }
+
+// UnmarshalText takes a standing that this build does not know as Spent.
+func (s *Standing) UnmarshalText(name []byte) error {
+	if *s = Spent; slices.Contains(standings[:], string(name)) {
+		*s = Standing(slices.Index(standings[:], string(name)))
+	}
+	return nil
 }
 
 // An Offer is an account as a place for one more session of a model. It is a
 // function of that account and the moment alone, so offers sort in one order,
-// and a peer's account is offered here as its holder would offer it.
+// whichever daemon makes them. One daemon tells another its own in this form.
 type Offer struct {
-	ID       string
-	Standing Standing
+	ID       string   `json:"id"`
+	Standing Standing `json:"standing"`
 	// Claim is whether the offer is the week behind the account's next reset,
 	// which has to be claimed for the session.
-	Claim bool
-	Loss  Loss
-	// Room is what the session could spend, Sessions who shares it.
-	Room     float64
-	Sessions int
-	// times is how often the account counts, once when it is zero, and first whether
+	Claim bool `json:"claim,omitempty"`
+	Loss  Loss `json:"loss"`
+	// Room is what the session could spend, Sessions who shares it, and Most how many
+	// can before the account stands lower.
+	Room     float64 `json:"room"`
+	Sessions int     `json:"sessions"`
+	Most     int     `json:"most,omitempty"`
+	// Times is how often the account counts, once when it is zero, and First whether
 	// somebody put it first (Account.First).
-	times float64
-	first bool
+	Times float64 `json:"times,omitempty"`
+	First bool    `json:"first,omitempty"`
 }
 
 // SeenHere is the offer to an agent on the machine that chooses. An account of
@@ -500,7 +514,7 @@ type Offer struct {
 // the on-laptop".
 func (o Offer) SeenHere(own bool) Offer {
 	if own || o.Loss.Expiry {
-		o.times = 2 * cmp.Or(o.times, 1)
+		o.Times = 2 * cmp.Or(o.Times, 1)
 	}
 	return o
 }
@@ -525,16 +539,26 @@ func (a *Account) Offer(model string, now time.Time) Offer {
 // Unclaimed is what the account holds for a session of model now with no
 // claim, for a caller that cannot make one.
 func (a *Account) Unclaimed(model string, now time.Time) Offer {
-	o := Offer{ID: a.ID, Standing: Spent, Loss: a.Loss(model, now), Room: a.Room(model), Sessions: a.Sessions, times: a.spentElsewhere(model)}
+	o := Offer{ID: a.ID, Standing: Spent, Loss: a.Loss(model, now), Room: a.Room(model), Sessions: a.Sessions, Times: a.spentElsewhere(model)}
 	spared := a.spared(model, now)
+	free, most := a.most(model, spared, now), a.Most(model, now)
 	switch {
 	case a.Billed && o.Room > 0:
 		o.Standing = Billed
-	case a.Sessions < a.most(model, spared, now):
-		o.Standing, o.first, o.Room = Open, a.First, a.room(model, spared)
-	case spared > 0 && a.Sessions < a.Most(model, now):
-		o.Standing = Rationed
+	case a.Sessions < free:
+		o.Standing, o.First, o.Room, o.Most = Open, a.First, a.room(model, spared), free
+	case spared > 0 && a.Sessions < most:
+		o.Standing, o.Most = Rationed, most
 	case o.Room > 0:
+		o.Standing = Crowded
+	}
+	return o
+}
+
+// With is the offer once so many more sessions run on the account, which whoever chose
+// it for them knows before its holder does.
+func (o Offer) With(more int) Offer {
+	if o.Sessions += more; more > 0 && o.Standing <= Rationed && o.Standing != Unread && o.Sessions >= o.Most {
 		o.Standing = Crowded
 	}
 	return o
@@ -553,7 +577,7 @@ func Compare(x, y Offer, now time.Time) int {
 		return cmp.Compare(x.Sessions, y.Sessions)
 	case x.Standing == Crowded:
 		each := func(o Offer) float64 {
-			return o.Room * cmp.Or(o.times, 1) / float64(o.Sessions+1)
+			return o.Room * cmp.Or(o.Times, 1) / float64(o.Sessions+1)
 		}
 		return -cmp.Compare(each(x), each(y))
 	}
@@ -563,8 +587,8 @@ func Compare(x, y Offer, now time.Time) int {
 	// is (the owner, 2026-09-28).
 	counted := func(o Offer) time.Duration {
 		in := hour(o)
-		if o.times > 1 && in > lastDay {
-			in = max(time.Duration(float64(in)/o.times), lastDay)
+		if o.Times > 1 && in > lastDay {
+			in = max(time.Duration(float64(in)/o.Times), lastDay)
 		}
 		return in
 	}
@@ -573,7 +597,7 @@ func Compare(x, y Offer, now time.Time) int {
 	// hour, the one that counts more goes first. Then what is there goes before
 	// what has to be claimed, and the one with less left goes first, so that it
 	// reaches its limit and the other keeps its room.
-	return cmp.Or(last(y.first)-last(x.first), cmp.Compare(counted(x), counted(y)), cmp.Compare(cmp.Or(y.times, 1), cmp.Or(x.times, 1)),
+	return cmp.Or(last(y.First)-last(x.First), cmp.Compare(counted(x), counted(y)), cmp.Compare(cmp.Or(y.Times, 1), cmp.Or(x.Times, 1)),
 		cmp.Compare(hour(x), hour(y)), last(x.Claim)-last(y.Claim), cmp.Compare(x.Room, y.Room))
 }
 
@@ -648,7 +672,7 @@ func (o Offer) Why(now time.Time) string {
 		return "no other plan can take the session, though chats of a model that runs short need what this one has left"
 	case o.Claim:
 		return fmt.Sprintf("its saved reset adds %s, and nothing else is lost sooner", weeks(o.Loss.Share))
-	case o.first:
+	case o.First:
 		return "somebody put it first"
 	}
 	return o.Loss.Words(now)

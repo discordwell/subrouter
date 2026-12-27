@@ -179,7 +179,8 @@ func newSessionVerdictForRow(scheduler selectacct.Scheduler, provider accounts.P
 //     (selectacct.NewSessionVerdict), the same answer usage-status publishes,
 //     re-asked now. An account at its number is refused, not demoted
 //     (Deviation X3: locally such an account only ranks last, but a peer
-//     piling sessions past the number is the incident).
+//     piling sessions past the number is the incident), unless the peer knows
+//     that and nobody has one with room (placement.Crowded).
 //
 // A placement pins immediately (the forced selector's pattern), never through
 // the provisional-move block: the decider chose this account, and a pin that
@@ -239,7 +240,7 @@ func (s Server) selectTargetedAccount(provider accounts.Provider, agentType, ses
 		// included, and placed in the same step (PATCHES §117): however many
 		// deciders target the account at once, it takes its allowance.
 		verdict = withLiveCounts(scheduler, live).NewSessionVerdict(scoreProvider, target.ID, time.Now())
-		if !verdict.Eligible {
+		if !verdict.Eligible && !(options.crowded && verdict.Reason == selectacct.VerdictAtCap) {
 			return placedAccount{}, errTargetIneligible
 		}
 		return localPlacement(target), nil

@@ -852,7 +852,7 @@ func TestAClientsTokenIsGoodAtEveryBoxAndForTurnsOnly(t *testing.T) {
 	}
 	for _, box := range []*pairBox{p.a, p.b} {
 		for listener, handler := range map[string]http.Handler{"public": box.server.PublicHandler(), "private": box.server.Handler()} {
-			for _, path := range []string{placePath, whosePath, clientTokensPath, "/_subrouter/usage-status", "/_subrouter/accounts",
+			for _, path := range []string{offerPath, placePath, whosePath, clientTokensPath, "/_subrouter/usage-status", "/_subrouter/accounts",
 				"/_subrouter/sessions", "/_subrouter/token-usage", "/_subrouter/drain", "/_subrouter/account-import"} {
 				for _, method := range []string{http.MethodGet, http.MethodPost} {
 					request := httptest.NewRequest(method, path, strings.NewReader(`{}`))
