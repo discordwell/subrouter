@@ -6139,11 +6139,12 @@ What was wrong. Claude Code run on a profile's config directory refreshes the sa
 8. A Claude credential the provider refuses (a 401) is checked against the profile's store before it is marked (`adoptReplacedClaudeCredential`). A different credential there, not itself known dead, replaces the refused one in memory, and nothing is marked. The next turn is served on it with no refresh. The read sends nothing to the provider.
 9. A login Claude Code cleared (neither token in the store) is refused with `Claude profile "<name>" has no access token: its login was cleared, as Claude Code does when the provider refuses the refresh token, and it needs a new login`, logged at Warn with the profile, and left as it is. The proxy reads `has no access token` as an account that cannot serve, as before. A reload does not list the profile, and logs the same line.
 10. No owner record (`.oauth_refresh.lock.owner`) is written. Claude Code's dead-holder takeover needs one that names a pid in a pid namespace it can check, so it never takes the lock from subrouter. A subrouter that dies holding the lock leaves it stale after 60 s, and either side takes it then.
+11. A turn refused with a 401 looks at its account's login again before anything is marked (2026-12-27). A renewal under way is waited for. A login other than the one the turn went out with means it was renewed on the way: the turn goes out again on the same account, which spends no failover, and logs `the login was renewed under a turn; it goes out again on the new one`. Before, the chat was sent to another account, away from its cache.
 
 §129.2 What did not change.
 
 - A turn still reads the profile's store before it is sent (`AccountRef.Refresh`), and serves what it holds. A login Claude Code rotated between turns was already served on the next turn. A keychain-only profile on macOS is still served from an answer up to 60 s old, which a 401 forgets (§34).
-- The daemon never forces a refresh after a 401: the 401 marks the credential, or, now, adopts the store's (item 8). A forced refresh is only the status route's `force`, and its entry token is the one it read first.
+- The daemon never forces a refresh after a 401: the 401 marks the credential, or, now, adopts the store's (item 8) or goes by the renewed one (item 11). A forced refresh is only the status route's `force`, and its entry token is the one it read first.
 - The moving mark (§123) is read under subrouter's refresh lock before Claude Code's lock is taken, so a marked profile is refused at once and nothing on this side refreshes it.
 
 §129.3 Residual risk.
