@@ -187,7 +187,7 @@ func TestPublicHandlerGrantsNothingUnderTokenlessAdmin(t *testing.T) {
 		"/_subrouter/usage-status":   true,
 	}
 	// The other box's routes answer everyone else as if they were not there.
-	hidden := map[string]bool{placePath: true, whosePath: true, clientTokensPath: true}
+	hidden := map[string]bool{offerPath: true, placePath: true, whosePath: true, clientTokensPath: true}
 	credentials := []struct {
 		name  string
 		apply func(*http.Request)
@@ -222,6 +222,7 @@ func TestPublicHandlerGrantsNothingUnderTokenlessAdmin(t *testing.T) {
 				"/_subrouter/usage-status": true, // read-only, proxy-token gated publicly
 				placePath:                  true, // the other box, by its token (PATCHES §153)
 				whosePath:                  true, // the same
+				offerPath:                  true, // the same
 				clientTokensPath:           true, // the same
 				"/":                        true, // the provider proxy
 			}

@@ -824,7 +824,7 @@ func TestAnOlderPeerIsPassedTheTurn(t *testing.T) {
 	p := newPair(t, map[string]string{"ann": boxUsage(100)}, map[string]string{"bee": boxUsage(0)}, nil, nil)
 	newer := p.b.back.Config.Handler
 	p.b.back.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == placePath || r.URL.Path == whosePath || r.URL.Path == clientTokensPath {
+		if r.URL.Path == offerPath || r.URL.Path == placePath || r.URL.Path == whosePath || r.URL.Path == clientTokensPath {
 			http.NotFound(w, r)
 			return
 		}
