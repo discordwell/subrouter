@@ -56,6 +56,33 @@ func TestALostChatGoesWhereAnotherBoxKnowsIt(t *testing.T) {
 	}
 }
 
+// A box gives a new chat a place on another one that it reaches and this machine
+// does not. Asked again, it knows the chat by that place. Nobody has answered the
+// chat there, so nothing is waited for: seen on 2026-12-27 on a Boat machine cut off
+// from one router, where a new chat waited until its client gave up.
+func TestAPlaceThatAChatCannotGetToIsNotItsHome(t *testing.T) {
+	inWorld(t, "a b", func(w *world) {
+		w.box("b").away(errSilent)
+		placed := false
+		w.box("a").says(func(rw http.ResponseWriter, r *http.Request) {
+			switch {
+			case !slices.Contains(reaches(r), w.box("b").Pin):
+				fmt.Fprint(rw, "a")
+			case placed:
+				sendTo(w.box("b").Pin, "session_on_another_box")(rw, r)
+			default:
+				placed = true
+				sendTo(w.box("b").Pin, ReasonPlaced)(rw, r)
+			}
+		})
+		time.Sleep(11 * second) // the open connections are not trusted any more
+		w.wants("b is out of reach", w.ask("s"), "a", 0, 15*second)
+		if !placed || w.home("s") != "a" {
+			t.Errorf("a gave it a place on b: %v, and it lives on %q", placed, w.home("s"))
+		}
+	})
+}
+
 // Boxes that do not agree send a turn on three times and no more. The last one
 // has to decide, and one that sends it on all the same ends it.
 func TestBoxesThatDoNotAgreeAreAskedThreeTimes(t *testing.T) {
