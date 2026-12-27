@@ -29,7 +29,7 @@
 #   6. tokens    a box whose environment has no shared token any more
 #   7. the file  a worker of <new> under the supervisor of <old>, a restart, back to <old>, and forth
 #   8. the door  bootstrap.sh closes the public address, and opens it again
-#   9. a stop    of a box whose worker opened that address itself
+#   9. the unit  of a new install, which runs the supervisor by itself: a build, and a restart
 # One PASS or FAIL per check, and one REHEARSAL line. KEEP=1 keeps the container.
 set -uo pipefail
 [ $# = 2 ] || { sed -n '2,8p' "$0" >&2; exit 2; }
@@ -325,19 +325,28 @@ bootstrap 31416
 check "SUBROUTER_PUBLIC_PORT=31416 opens it again" rc 0
 check "and it answers" answers 31416
 
-# The worker has opened that address itself now, as on each box that bootstrap.sh makes, and its connections are none of the
-# supervisor's. The reboot of 5d took the made-up provider and the clients' token along.
-sh_box 'systemctl reset-failed provider 2>/dev/null; systemd-run -q --unit=provider python3 /root/box.py upstream
+# bootstrap.sh has written the unit anew. A new box has nothing beside it. The reboot of 5d took the made-up provider and the clients'
+# token along.
+sh_box 'rm /etc/systemd/system/subrouter.service.d/50-supervised.conf; systemctl daemon-reload; systemctl restart subrouter
+  systemctl reset-failed provider 2>/dev/null; systemd-run -q --unit=provider python3 /root/box.py upstream
   sudo -u subrouter /usr/local/bin/subrouter token mint clients-again --role peer --sessions /var/lib/subrouter/sessions.json | grep -o "srk_[^ ]*" > /tmp/turns-token; [ -s /tmp/turns-token ]' ||
   { echo "no provider or no token for step 9"; FAILS=$((FAILS + 1)); }
+check "the unit alone runs the supervisor" shaped supervised
+step "9a. another build on a box whose unit runs the supervisor by itself" deploy new2
+check "the deploy says OK" said "DEPLOY OK"
+check "by a reload" said "== 4. reload =="
+check "the build serves" runs new2
+check "nobody waited over $WAIT_MAX ms or was turned away" under 0
+finish_streams
+check "each streaming turn ended whole" held stream 'r.get("complete") and r["parts"] > 5'
 BEGAN=$SECONDS
-step "9. a stop keeps to its limit on such a box: PLAIN=1" deploy new2 PLAIN=1 DRAIN_GRACE_SECONDS=30
+step "9b. a restart of it" deploy new RESTART_SUPERVISOR=1 DRAIN_GRACE_SECONDS=30
 TOOK=$((SECONDS - BEGAN)); echo "  it took ${TOOK}s"
 check "the deploy says OK" said "DEPLOY OK"
-check "the box is plain" shaped plain
+check "the build serves" runs new
+check "the supervisor itself is that build" sh_box '[ "$(sha256sum < /proc/$(systemctl show subrouter -p MainPID --value)/exe)" = "$(sha256sum < /root/new)" ]'
 check "it ended soon after its 30 s, and not with the unit's 10 minutes" [ "$TOOK" -lt 180 ]
 finish_streams
-check "while a turn ran on the address that the worker opened" held "31416 stream" 'r.get("status") == 200 and r["parts"] > 10'
 
 [ "$FAILS" = 0 ] && echo "REHEARSAL PASSED" || echo "REHEARSAL FAILED: $FAILS check(s)"
 [ "$FAILS" = 0 ]

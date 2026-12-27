@@ -503,7 +503,11 @@ func startWorkerGeneration(ctx context.Context, config supervisorConfig, role ge
 		done:      make(chan struct{}),
 	}
 	go func() { generation.setWaitError(command.Wait()) }()
-	answered, err := waitForWorkerReady(ctx, generation, config.ReadyTimeout)
+	unready := config.ReadyTimeout
+	if role == generationInitial { // nobody serves meanwhile, and it is taken in any case
+		unready = min(unready, firstUnready)
+	}
+	answered, err := waitForWorkerReady(ctx, generation, config.ReadyTimeout, unready)
 	if err != nil {
 		// A worker that never answered is not serving anything, so binding in
 		// front of it would only turn connection refused into 502s while
@@ -522,6 +526,9 @@ func startWorkerGeneration(ctx context.Context, config supervisorConfig, role ge
 	slog.Info("subrouter worker ready", "generation", generation.id, "pid", command.Process.Pid, "addr", address)
 	return generation, nil
 }
+
+// firstUnready is how long a first worker that answers may go on to be not ready. sr setup waits 15 seconds for the whole.
+const firstUnready = 5 * time.Second
 
 // workerAlreadyExited reports whether the worker process is gone. A worker
 // that died has nothing to serve, so an unready-but-serving generation is not
@@ -543,7 +550,7 @@ func reportDelayedWorkerReadiness(generation *workerGeneration, timeout time.Dur
 	if deadline < time.Minute {
 		deadline = time.Minute
 	}
-	if _, err := waitForWorkerReady(context.Background(), generation, deadline); err != nil {
+	if _, err := waitForWorkerReady(context.Background(), generation, deadline, deadline); err != nil {
 		if !workerAlreadyExited(generation) {
 			slog.Error("worker is serving but still not ready", "generation", generation.id, "waited", deadline, "error", err)
 		}
@@ -568,8 +575,10 @@ func terminateWorker(worker *workerGeneration, gracePeriod time.Duration) {
 // waitForWorkerReady reports whether the worker ever answered the readiness
 // endpoint at all, separately from whether it reported ready. A worker that
 // answers 503 is listening and can serve proxy traffic; one that never answers
-// is not serving anything, and the two deserve different decisions.
-func waitForWorkerReady(running context.Context, generation *workerGeneration, timeout time.Duration) (bool, error) {
+// is not serving anything, and the two deserve different decisions. The wait
+// ends after timeout, or when the worker has answered for as long as unready
+// and still is not ready.
+func waitForWorkerReady(running context.Context, generation *workerGeneration, timeout, unready time.Duration) (bool, error) {
 	ctx, cancel := context.WithTimeout(running, timeout)
 	defer cancel()
 	transport := workerTransport(generation)
@@ -579,17 +588,22 @@ func waitForWorkerReady(running context.Context, generation *workerGeneration, t
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	var lastErr error
+	var since time.Time
 	answered := false
 	for {
 		request, _ := http.NewRequestWithContext(ctx, http.MethodGet, readyURL, nil)
 		response, err := client.Do(request)
 		if err == nil {
-			answered = true
+			if !answered {
+				answered, since = true, time.Now()
+			}
 			_ = response.Body.Close()
 			if response.StatusCode == http.StatusOK {
 				return true, nil
 			}
-			lastErr = fmt.Errorf("ready check returned status %d", response.StatusCode)
+			if lastErr = fmt.Errorf("ready check returned status %d", response.StatusCode); time.Since(since) > unready {
+				return true, lastErr
+			}
 		} else {
 			lastErr = err
 		}

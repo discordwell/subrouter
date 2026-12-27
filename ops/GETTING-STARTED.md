@@ -41,7 +41,7 @@ Install the daemon as a LaunchAgent:
 ./bin/subrouter install-daemon
 ```
 
-This copies the build to `~/bin/subrouter`, links `~/bin/sr` and `~/bin/cx` to it, writes `~/Library/LaunchAgents/ai.manaflow.subrouter.plist`, and starts the job. The job runs `~/bin/subrouter serve --addr 127.0.0.1:31415`, so only this Mac can reach it. Claude Code and Codex settings are not touched.
+This copies the build to `~/bin/subrouter`, links `~/bin/sr` and `~/bin/cx` to it, writes `~/Library/LaunchAgents/ai.manaflow.subrouter.plist`, and starts the job. The job runs `~/bin/subrouter supervise`, which listens on `127.0.0.1:31415`, so only this Mac can reach it. Claude Code and Codex settings are not touched.
 
 Check that the daemon answers:
 
@@ -155,7 +155,7 @@ With the socket on, Claude Code's account calls (profile, organization, policy l
 
 ```bash
 sr config set identity <name>
-claude-route socket-on
+claude-route socket-on --restart-supervisor
 ```
 
 The first writes the daemon's `config.json` ([Settings](OPERATING.md#settings)). The second writes the socket there too, and runs `ops/deploy/macos/deploy-laptop.sh`. It edits the LaunchAgent's environment under a lock, restarts the job, checks the daemon's routes, and puts the old plist and binary back if a check fails. It ends with `DEPLOY OK`, and then `socket: serving` and the socket path.
@@ -166,7 +166,7 @@ Check both settings:
 curl -fsS http://127.0.0.1:31415/_subrouter/health | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["claude_socket"], d["control_plane_identity"])'
 ```
 
-The answer is `serving {'id': '<name>', 'state': 'pinned'}`.
+The answer is `owned_by_supervisor {'id': '<name>', 'state': 'pinned'}`.
 
 ## Point Claude Code and Codex at the pool
 
@@ -232,28 +232,17 @@ Each line names `agent=claude` or `agent=codex`, the `session=`, and the `accoun
 
 The daemon's JSON routes answer this Mac with no token. `/_subrouter/usage-status` has each account's meters, `/_subrouter/sessions` maps sessions to accounts, and `/_subrouter/accounts` lists the pool. [OPERATING.md](OPERATING.md) explains how to read them.
 
-## Move the daemon under the supervisor
+## Deploy a new build
 
-So far, each deploy restarts the daemon and cuts any reply that is streaming. Under `subrouter supervise`, a deploy starts a new worker behind a port and a socket that stay open, and restarts nothing (PATCHES §69). The move itself restarts the daemon once, so pick a quiet moment.
-
-Preview the move, then make it:
-
-```bash
-ops/deploy/macos/activate-laptop-supervisor.sh bin/subrouter --dry-run
-ops/deploy/macos/activate-laptop-supervisor.sh bin/subrouter --wait-quiet 300
-```
-
-The dry run prints the new plist and a diff, and changes nothing. The real run ends with `ACTIVATED`. Health now reports `"claude_socket": "owned_by_supervisor"`.
-
-From now on, deploy each new build the same way:
+The job runs `subrouter supervise`, which holds the port and the socket. A deploy starts a new worker beside the old one, which ends its replies, and restarts nothing (PATCHES §69):
 
 ```bash
 git pull
 make build
-ops/deploy/macos/deploy-laptop.sh bin/subrouter
+sr update bin/subrouter
 ```
 
-A good run ends with `DEPLOY OK`. [LAPTOP.md](LAPTOP.md) covers rollback and recovery.
+It says which build serves now, and `sr update previous` goes back. A daemon that was installed before 2026-12-27 runs `serve` and has no supervisor: `./bin/subrouter install-daemon` gives it one, and restarts it once. [LAPTOP.md](LAPTOP.md) covers the deploy scripts and recovery.
 
 ## Add a box
 

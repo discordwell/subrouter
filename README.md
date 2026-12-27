@@ -118,8 +118,10 @@ make build
 This installs the binary to `~/bin/subrouter`, installs `~/bin/sr` and `~/bin/cx` as symlinks to the same Go binary, writes `~/Library/LaunchAgents/ai.manaflow.subrouter.plist`, starts the service, and runs:
 
 ```bash
-~/bin/subrouter serve --addr 127.0.0.1:31415 --sr-switch-interval 10m
+~/bin/subrouter supervise --control-socket ~/.subrouter/supervisor.sock --worker-bin ~/bin/subrouter -- --sr-switch-interval 10m
 ```
+
+It listens on `127.0.0.1:31415` alone, unless `config.json` names another address. `sr update ./bin/subrouter` puts a newer build in its place and cuts no answer ([docs/upgrades.md](docs/upgrades.md#worker-upgrade)).
 
 Transcript recording is off by default. Enable it explicitly with `subrouter install-daemon --transcripts ~/.subrouter/transcripts`.
 
@@ -134,7 +136,7 @@ On a Linux server, `sr install-systemd` installs the binary and service. [`ops/d
 `install-systemd` creates a `subrouter` system user, stores state under `/var/lib/subrouter`, writes `/etc/systemd/system/subrouter.service`, installs `subrouter`, `sr`, and `cx` in `/usr/local/bin`, and starts:
 
 ```bash
-/usr/local/bin/subrouter serve --addr 127.0.0.1:31415 --sessions /var/lib/subrouter/sessions.json --sr-switch-interval 10m
+/usr/local/bin/subrouter supervise --control-socket /var/lib/subrouter/supervisor.sock --worker-bin /usr/local/bin/subrouter --drain-timeout 7m -- --sessions /var/lib/subrouter/sessions.json --sr-switch-interval 10m
 ```
 
 Transcript recording is off by default. Enable it explicitly with `sudo sr install-systemd --transcripts /var/lib/subrouter/transcripts`.
