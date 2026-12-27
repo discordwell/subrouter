@@ -145,6 +145,10 @@ func NewHandler(boxes Boxes, logger *slog.Logger) *Handler {
 // ServeHTTP serves one request. Every request it sees came through the Claude
 // socket, so the guard is always on.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// A box may answer before the last of the request has been read here. Without this Go
+	// closes the request as the answer begins, the connection to the box breaks on it, and the
+	// answer ends in its middle: about one time in 1,300 (2026-12-27).
+	_ = http.NewResponseController(w).EnableFullDuplex()
 	r = r.WithContext(proxy.ClaudeSocketConnContext(r.Context()))
 	h.guarded.ServeHTTP(&retryAfterWriter{ResponseWriter: w}, r)
 }
