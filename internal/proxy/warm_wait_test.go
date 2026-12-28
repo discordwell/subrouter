@@ -54,7 +54,7 @@ func newWarmPeerRigGated(t *testing.T, policy *frontWait, localSpent bool, failA
 			answerOK(w, r)
 		},
 		exhausted: localSpent,
-		peers:     []*RemotePool{boxA.pool, boxB.pool},
+		peers:     []*RemotePool{asOlder(boxA.pool), asOlder(boxB.pool)},
 		admission: gate,
 	})
 	holdOn(t, boxA.pool, "hold-session", "acct-a")
@@ -285,7 +285,7 @@ func TestPeersUnreachableHoldIsUnchangedByTheWarmWait(t *testing.T) {
 		hold:      waitsFor(relay.DefaultWait),
 		upstream:  noLocalUpstream(t),
 		exhausted: true,
-		peers:     []*RemotePool{boxA.pool, boxB.pool},
+		peers:     []*RemotePool{asOlder(boxA.pool), asOlder(boxB.pool)},
 	})
 	resp, body, err := rig.turn(t, promptly(t), nil)
 	if err != nil {

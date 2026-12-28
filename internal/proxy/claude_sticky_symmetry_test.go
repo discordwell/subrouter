@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -83,7 +84,7 @@ func offeredToHealthyPeer(t *testing.T, server Server, provider accounts.Provide
 	}
 	row := map[string]any{
 		"id": "peer-best", "provider": string(provider), "auth_mode": "oauth",
-		"auth_checked": true, "auth_valid": true,
+		"auth_checked": true, "auth_valid": true, "windows": windowsOf(score, time.Now()), "usage_fetched_at": time.Now(),
 		"normalized": map[string]any{
 			"headroom": score.Headroom, "short_headroom": score.ShortHeadroom, "fresh": true,
 			"weekly_headroom": score.WeeklyHeadroom, "seconds_to_weekly_reset": time.Until(score.WeeklyResetAt).Seconds(),
@@ -95,11 +96,14 @@ func offeredToHealthyPeer(t *testing.T, server Server, provider accounts.Provide
 		t.Fatal(err)
 	}
 	ranking := server.newCrossPoolRanking(r, provider, "", newRemotePoolTurn(r.Context()))
-	ranking.fetched, ranking.considered = true, 1
-	ranking.snapshots = []crossPoolPeerSnapshot{{
-		peer:     NewRemotePool("http://peer.invalid", "", ""),
-		snapshot: AdminSnapshot{Body: body, At: time.Now()},
-	}}
+	offers := httptest.NewRecorder()
+	question, _ := json.Marshal(server.questionFor(r, agent, sessionID, "", nil))
+	answeredOffers(offers, httptest.NewRequest(http.MethodPost, offerPath, bytes.NewReader(question)), func() []byte { return body })
+	heard := heardBox{peer: NewRemotePool("http://peer.invalid", "", ""), is: answered, at: time.Now()}
+	if err := json.Unmarshal(offers.Body.Bytes(), &heard.offerAnswer); err != nil {
+		t.Fatal(err)
+	}
+	ranking.turn.heard[ranking.model()] = []heardBox{heard}
 	account, _, _, capacity, err := server.accountForSessionProviderWithOptions(provider, agent, sessionID, r, accountSelectionOptions{crossPool: ranking})
 	if err != nil {
 		t.Fatal(err)

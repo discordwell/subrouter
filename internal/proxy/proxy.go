@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"net/http"
@@ -659,6 +660,10 @@ func (s Server) proxyHandler() http.Handler {
 				s.serveFableAcrossPeers(w, r, sessionAgentType, sessionID, peerHoldMode, turn, crossPoolLocal{Cause: err.Error()}) {
 				return
 			}
+			if opusSubstitutable && !opusSubstituted && turn.mayHaveFable(r) {
+				answerAgain(w, r, sessionAgentType, sessionID, fableUnheard, "a box that may have Fable left has not answered")
+				return
+			}
 			// The Fable pool cannot even start this request: every OAuth account is
 			// scored exhausted for the fable quota. Anthropic meters Fable in a
 			// separate weekly bucket from the account-wide 5h/7d windows that gate
@@ -1115,6 +1120,12 @@ func (s Server) proxyHandler() http.Handler {
 						opusExpectedAccount = account.ID
 					}
 					opusSubstitute = onceOpusSubstitute(func(reason string) (*http.Response, bool) {
+						if turn.mayHaveFable(r) {
+							const message = "a box that may have Fable left has not answered\n"
+							noteHoldable(r.Context(), holdMark{status: http.StatusBadGateway, reason: fableUnheard, agent: sessionAgentType, session: sessionID})
+							return &http.Response{Status: "502 Bad Gateway", StatusCode: http.StatusBadGateway, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Request: proxyRequest,
+								Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}}, ContentLength: int64(len(message)), Body: io.NopCloser(strings.NewReader(message))}, true
+						}
 						return s.claudeOpusSubstituteResponseAcross(
 							proxyRequest, sessionAgentType, sessionID, userEmail, account.ID, opusExpectedAccount, reason, opusCrossPool)
 					})

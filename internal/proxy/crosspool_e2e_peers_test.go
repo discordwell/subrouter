@@ -43,7 +43,9 @@ func TestE2ETwoPeersTheBestRefusesAndTheRankDecides(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newE2EBox(t, map[string]string{"a-burn": e2eUsage(now, 10, 150*time.Minute, 96, 16*time.Hour)})
+			a.older = true
 			b := newE2EBox(t, tc.bUsage)
+			b.older = true
 			laptop := newE2ELaptop(t, e2eFiveDays(), nil)
 			aPool, bPool := e2eTwoPeers(t, laptop, a, b, true)
 			a.calibrate(t, map[string]string{"a-burn": selectacct.VerdictEligible})

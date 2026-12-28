@@ -129,6 +129,10 @@ func newHoldRig(t *testing.T, opts holdRigOptions) *holdRig {
 				rig.peerChecks.Add(1)
 				return
 			}
+			if r.URL.Path == offerPath {
+				http.NotFound(w, r)
+				return
+			}
 			if r.URL.Path == remotePoolUsagePath {
 				return
 			}
@@ -136,7 +140,7 @@ func newHoldRig(t *testing.T, opts holdRigOptions) *holdRig {
 			opts.peer(w, r)
 		}))
 		t.Cleanup(peer.Close)
-		rig.pool = NewRemotePool(peer.URL, "", "")
+		rig.pool = asOlder(NewRemotePool(peer.URL, "", ""))
 	}
 	if len(opts.accounts) == 0 {
 		opts.accounts = []accounts.Account{{ID: "one@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-one"}}
@@ -918,7 +922,7 @@ func TestHoldRidesOutUnreachablePeersWhenThePoolIsSpent(t *testing.T) {
 		hold:      waitsFor(5 * time.Second),
 		upstream:  noLocalUpstream(t),
 		exhausted: true,
-		peers:     []*RemotePool{boxA.pool, boxB.pool},
+		peers:     []*RemotePool{asOlder(boxA.pool), asOlder(boxB.pool)},
 	})
 	resp, body, err := rig.turn(t, context.Background(), nil)
 	if err != nil {

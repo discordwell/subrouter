@@ -63,6 +63,8 @@ type verdictPeer struct {
 	// failUsage makes the usage endpoint answer 500 while turns are still
 	// served: a peer whose usage-status fails and whose forwards work.
 	failUsage atomic.Bool
+	// older: its build knows no question for offers.
+	older bool
 }
 
 func newVerdictPeer(t *testing.T, provider accounts.Provider, peerAccounts ...verdictPeerAccount) *verdictPeer {
@@ -113,6 +115,9 @@ func (p *verdictPeer) usageBody() []byte {
 }
 
 func (p *verdictPeer) serve(w http.ResponseWriter, r *http.Request) {
+	if !p.older && answeredOffers(w, r, p.usageBody) {
+		return
+	}
 	if answeredHealth(w, r) {
 		return
 	}

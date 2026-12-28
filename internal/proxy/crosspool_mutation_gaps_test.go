@@ -57,6 +57,7 @@ func TestAnUnreachablePeerIsExcludedAsAWhole(t *testing.T) {
 func TestARefusalIsRememberedUntilTheNextBody(t *testing.T) {
 	box := newContractBox(t, boxAccount{Score: crossPoolClaudeScore("y", 1, 30*time.Hour)})
 	box.refuse["y"] = selectacct.VerdictAtCap
+	box.older = true
 	laptop := newCrossPoolLaptop(t, []selectacct.Score{crossPoolClaudeScore("loc", 0.2, 150*time.Hour)}, box.pool)
 
 	for _, sessionID := range []string{"s1", "s2"} {

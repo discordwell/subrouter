@@ -77,6 +77,8 @@ type contractBox struct {
 	srv    *httptest.Server
 	// provider is the box's accounts' provider; empty is Claude.
 	provider accounts.Provider
+	// older: its build knows no question for offers.
+	older bool
 }
 
 func (b *contractBox) accountProvider() accounts.Provider {
@@ -148,6 +150,9 @@ func (b *contractBox) usageBody() []byte {
 }
 
 func (b *contractBox) serve(w http.ResponseWriter, r *http.Request) {
+	if !b.older && answeredOffers(w, r, b.usageBody) {
+		return
+	}
 	if answeredHealth(w, r) {
 		b.checks.Add(1)
 		return

@@ -15,6 +15,10 @@ const daemonHealthPath = "/_subrouter/health"
 // turn sends before it reaches the peer is answered like a daemon's and is
 // never counted as a turn.
 func answeredHealth(w http.ResponseWriter, r *http.Request) bool {
+	if r.URL.Path == offerPath { // the box is of a build that has a usage page and no offers
+		http.NotFound(w, r)
+		return true
+	}
 	if r.URL.Path != daemonHealthPath {
 		return false
 	}

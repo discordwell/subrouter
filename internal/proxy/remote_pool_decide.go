@@ -73,9 +73,10 @@ type remotePoolTurn struct {
 	// that places nothing.
 	placement *turnPlacement
 	// heard is what the boxes have offered the turn, by the model that they were asked
-	// for.
+	// for. until is how long it waits for one that is slow or away (asking.go).
 	heard  map[string][]heardBox
-	waited time.Duration // for them
+	until  time.Time
+	waited time.Duration // for them so far
 }
 
 type remotePoolTargetKey struct{ Peer, Account string }
@@ -84,8 +85,19 @@ type remotePoolTargetKey struct{ Peer, Account string }
 // be running the request carry over from its earlier hold attempts (PATCHES
 // §67).
 func newRemotePoolTurn(ctx context.Context) *remotePoolTurn {
-	return &remotePoolTurn{failed: map[remotePoolTargetKey]string{}, downPeers: map[string]bool{}, unsentPeers: map[string]bool{},
+	t := &remotePoolTurn{failed: map[remotePoolTargetKey]string{}, downPeers: map[string]bool{}, unsentPeers: map[string]bool{},
 		mayRun: holdMayRun(ctx), heard: map[string][]heardBox{}}
+	if brought := relayTurnOf(ctx); brought != nil {
+		t.heard[brought.heardModel], t.waited, t.until = brought.heard, brought.waited, brought.came.Add(relay.AskFor)
+	}
+	return t
+}
+
+// forget has the peer asked anew before the next choice: what it offered no longer holds.
+func (t *remotePoolTurn) forget(p *RemotePool) {
+	for model, heard := range t.heard {
+		t.heard[model] = slices.DeleteFunc(slices.Clone(heard), func(h heardBox) bool { return h.peer == p })
+	}
 }
 
 // mayRunPeers is the peers a request's forward reached without an answer (a
@@ -239,8 +251,11 @@ type crossPoolCandidate struct {
 	// candidate, which then takes the local candidates' provider.
 	Provider accounts.Provider
 	Score    selectacct.Score
-	// Offer is what the account's box offers (asking.go).
+	// Offer is what the account's box offers, or for an older one what its page says that
+	// it would.
 	Offer accountOffer
+	// RoomElsewhere: another machine's account has room too.
+	RoomElsewhere bool
 	// Reason is the verdict's reason ("eligible"), or "unread".
 	Reason string
 	// BodyAt is when the usage body this candidate came from was measured; a
@@ -542,8 +557,12 @@ func (c *crossPoolRanking) peerCandidates() (out []crossPoolCandidate, excluded 
 		return nil, 0, false
 	}
 	c.fetch()
+	return c.candidatesOf(c.snapshots)
+}
+
+func (c *crossPoolRanking) candidatesOf(pages []crossPoolPeerSnapshot) (out []crossPoolCandidate, excluded int, measured bool) {
 	now, scarce := time.Now(), c.server.scarcity()
-	for _, entry := range c.snapshots {
+	for _, entry := range pages {
 		if c.turn.peerDown(entry.peer.name()) {
 			continue
 		}
@@ -622,27 +641,26 @@ func (p *RemotePool) crowdedAccount(snapshot AdminSnapshot, c *crossPoolRanking,
 	})
 }
 
-// rank runs the ONE ranking over local and every peer candidate, and records it
-// as this turn's placement: the ranking and the placement it records are one
-// choice (PATCHES §117), the peers' candidates read inside it, after their
-// bodies are fetched.
+// rank runs the ONE ranking over this daemon's accounts and what the boxes offer, and
+// records it as this turn's placement: the ranking and the placement it records are one
+// choice (PATCHES §117), made once the boxes have been heard.
 func (c *crossPoolRanking) rank(scheduler selectacct.Scheduler, local []accounts.Account, state string) (crossPoolPlacement, error) {
-	c.fetch()
 	if !callerIsHere(c.request) {
 		scheduler = scheduler.WithEqualPools()
 	}
-	var placement crossPoolPlacement
-	var peers []crossPoolCandidate
-	var excluded int
-	var measured bool
+	c.hear(func() bool {
+		return slices.ContainsFunc(c.server.offers(scheduler, local, c.turn.turnPlacement().session()), accountOffer.room)
+	})
+	first := !c.ranked && !c.turn.failedBefore()
+	var placement, byCopies crossPoolPlacement
+	var places []crossPoolCandidate
 	err := c.turn.turnPlacement().choose(func(live map[string]int) (placedAccount, error) {
-		peers, excluded, measured = c.peerCandidates()
-		peers = append(peers, c.unreadPeers()...)
-		if c.crowdedToo && len(peers)+len(local) == 0 {
-			peers = c.crowdedPeers()
+		scheduler := withLiveCounts(scheduler, live)
+		if first {
+			byCopies = c.placeByCopies(scheduler, local)
 		}
 		var err error
-		placement, err = placeAcrossPools(withLiveCounts(scheduler, live), local, peers)
+		placement, places, err = c.place(scheduler, local)
 		return c.placedOn(placement), err
 	})
 	if err != nil {
@@ -650,12 +668,12 @@ func (c *crossPoolRanking) rank(scheduler selectacct.Scheduler, local []accounts
 	}
 	c.turn.turnPlacement().speaksFor(placement.winner(), placement.Why)
 	c.server.logPlacement(c.turn.turnPlacement(), placement)
-	if !c.ranked && !c.turn.failedBefore() {
-		c.askBeside(scheduler, local, placement)
+	if first {
+		c.logBoth(placement, byCopies)
 	}
 	c.ranked = true
 	c.scheduler, c.local, c.placement = scheduler, local, placement
-	c.candidates, c.excluded, c.measured = len(local)+len(peers), excluded, measured
+	c.candidates = len(local) + len(places)
 	if state != "" {
 		c.sessionState = state
 	}
@@ -969,7 +987,7 @@ func (s Server) serveCrossPoolDecision(w http.ResponseWriter, r *http.Request, a
 // attemptCandidate makes one attempt on a ranked peer candidate and books a
 // failure against the turn and, for a refusal, against the peer's view.
 func (s Server) attemptCandidate(w http.ResponseWriter, r *http.Request, agentType, sessionID string, body *session.Body, mode remotePoolHoldMode, candidate crossPoolCandidate, ranking *crossPoolRanking) peerForwardOutcome {
-	target := candidate.Account
+	r, target := attemptOn(r, candidate)
 	out := s.serveOnePeerAttempt(w, r, candidate.Peer, agentType, sessionID, body, mode, target)
 	if out.Served || out.clientGone() {
 		return out
@@ -981,6 +999,10 @@ func (s Server) attemptCandidate(w http.ResponseWriter, r *http.Request, agentTy
 // bookFailedAttempt records a failed attempt on the turn and, for a refusal,
 // marks the account on the peer until its next usage body, and logs it.
 func (s Server) bookFailedAttempt(p *RemotePool, target string, bodyAt time.Time, out peerForwardOutcome, turn *remotePoolTurn, provider accounts.Provider, agentType, sessionID string, continuing bool) {
+	turn.forget(p)
+	if box := p.forFront(); out.NeverSent && box != nil && box.Back() != nil && time.Now().Before(turn.until) {
+		return // it has fallen silent since it answered, and is waited for as before that
+	}
 	turn.recordFailure(p.name(), target, out)
 	refused := target != "" && (out.Refusal.Reason != "" || out.Switch.Kind == switchForced)
 	if refused {
@@ -1072,14 +1094,14 @@ func (s Server) logCrossPoolDecision(r *http.Request, agentType, sessionID strin
 	}
 	peerHeadroom := 0.0
 	if peer != nil {
-		peerHeadroom = peer.Score.Headroom
+		peerHeadroom = peer.Offer.Room
 	}
 	targetPeer, targetAccount, targetReason := "", "", ""
 	targetLive, targetPlaced := 0, 0
 	if placement.Peer != nil {
 		targetPeer, targetAccount = placement.Peer.Peer.name(), placement.Peer.Account
 		targetReason = placement.Peer.Reason
-		targetLive, targetPlaced = placement.Peer.Score.LiveSessions, placement.Peer.Placed
+		targetLive, targetPlaced = placement.Peer.Offer.Sessions, placement.Peer.Placed
 	}
 	refusedPeer, refusedAccount, refusedReason := "", "", ""
 	state := ""
@@ -1406,7 +1428,8 @@ func (s Server) transportStageAcrossPools(r *http.Request, ranking *crossPoolRan
 		}
 		s.logCrossPoolDecision(r, agentType, sessionID, local, ranking, placement, why, recompute)
 		candidate := *placement.Peer
-		out := send(candidate.Peer, r, candidate.Account)
+		r, target := attemptOn(r, candidate)
+		out := send(candidate.Peer, r, target)
 		if out.Served {
 			return served(candidate.Peer, out)
 		}
@@ -1569,7 +1592,14 @@ func (s Server) serveHeldTurn(w http.ResponseWriter, r *http.Request, provider a
 // answered.
 func (s Server) strandedOnPeer(w http.ResponseWriter, r *http.Request, provider accounts.Provider, poolModel string, p *RemotePool, hold remotePoolDelegation, mode remotePoolHoldMode, agentType, sessionID, why string, turn *remotePoolTurn, keepLocal bool) bool {
 	stranded := mode == remotePoolHoldSet && hold.claim == 0 && !p.refusal.Lasts(time.Now())
+	key := session.ScopedSessionKey(agentType, sessionID)
 	switch front, mayRun := broughtByAFront(r), turn.mayRun.has(p.name()); { // what may be running there is sent to nobody
+	case stranded && !mayRun && countedByItsFront(r) && p.forFront() != nil && s.Front.Place(key).Box == "":
+		// It was only given its place there, and its front knows of no answer. So there is
+		// no cache to wait for.
+		s.clearHoldElsewhere(key, nil)
+		turn.leaves(relay.LeftSilent)
+		return false
 	case !stranded:
 		if keepLocal {
 			turn.mu.Lock()
@@ -1583,7 +1613,7 @@ func (s Server) strandedOnPeer(w http.ResponseWriter, r *http.Request, provider 
 		writeGoTo(w, p.Fingerprint, livesOnAnotherBox)
 		return true
 	case front && !mayRun && hold.cacheGone(r):
-		s.clearHoldElsewhere(session.ScopedSessionKey(agentType, sessionID), nil)
+		s.clearHoldElsewhere(key, nil)
 		turn.leaves(relay.LeftSilent)
 		return false
 	}

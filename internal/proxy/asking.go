@@ -14,6 +14,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/budget"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/selectacct"
@@ -30,6 +31,7 @@ import (
 //
 //   - A turn with a place that has room, here or on a box that has answered, waits lateBox
 //     for the others. Nine in ten of the 157 were through by then.
+//     The box that is chosen has twice as long to take the chat.
 //   - A turn without one waits until each box has answered or is silent. The front says
 //     which is silent: a look has not found it (relay.Front.Ask). Most silences last
 //     seconds, so one that is not yet known to be down is waited for as well.
@@ -52,6 +54,7 @@ type heardBox struct {
 	took time.Duration   // until it answered
 	back <-chan struct{} // closed once a silent box can be asked again
 	why  error           // there is no answer
+	page AdminSnapshot   // of an older one
 }
 
 type hearing int
@@ -60,7 +63,7 @@ const (
 	noWord   hearing = iota // it has not answered yet
 	silent                  // it is not there, and may be back any moment
 	answered                // it has
-	older                   // its build does not know the question
+	older                   // its build does not know the question, or no front goes there
 	lost                    // nobody waits for its answer
 )
 
@@ -98,7 +101,10 @@ func (s Server) askPeer(ctx context.Context, p *RemotePool, path string, questio
 	if box := p.forFront(); s.Front != nil && box != nil {
 		return s.Front.Ask(ctx, box, path, encoded)
 	}
-	return nil, errors.New("no front goes to this peer")
+	if err := p.checkAwake(ctx); err != nil {
+		return nil, err
+	}
+	return p.ask(ctx, path, encoded)
 }
 
 // waitsUntil is until when a turn waits for the boxes.
@@ -114,17 +120,20 @@ func waitsUntil(r *http.Request) time.Time {
 func (s Server) askBox(ctx context.Context, p *RemotePool, question offerQuestion) (said heardBox) {
 	said = heardBox{peer: p, is: older, at: time.Now()}
 	defer func() {
-		said.took = time.Since(said.at)
+		if said.took = time.Since(said.at); said.is == older {
+			said.page = p.usageForDecision(time.Now().Add(remotePoolDecisionFetchBudget))
+		}
 	}()
 	if time.Now().UnixNano() < p.noOffersUntil.Load() {
 		return said
 	}
 	answer, err := s.askPeer(ctx, p, offerPath, question)
 	switch {
+	case err != nil && p.forFront() == nil:
+		said.why = err // no front goes there, so the turn itself finds out what is wrong
 	case err != nil:
-		said.is, said.why = lost, err
-		if box := p.forFront(); box != nil && box.Back() != nil {
-			said.is, said.back = silent, box.Back()
+		if said.is, said.why, said.back = lost, err, p.forFront().Back(); said.back != nil {
+			said.is = silent
 		}
 	case answer.Status != http.StatusNotFound && p.refusal.Heard(answer.Status, answer.Header, time.Now()),
 		answer.Status == http.StatusNotFound && p.refusal.Stands(time.Now()): // the question is not there for a caller that the box does not know
@@ -189,7 +198,8 @@ func (s Server) askBoxes(ctx context.Context, until time.Time, peers []*RemotePo
 		case <-late:
 			overdue = true
 			if turn := relayTurnOf(ctx); turn != nil && turn.body != nil {
-				go turn.body.load() // net/http hears that the agent has left only once it has the body
+				turn.body.ask(turn.body.say) // on this goroutine, where this box may write to the front
+				go turn.body.read()          // net/http hears that the agent has left only once it has the body
 			}
 		case <-ctx.Done():
 			return heard
@@ -198,45 +208,59 @@ func (s Server) askBoxes(ctx context.Context, until time.Time, peers []*RemotePo
 	return heard
 }
 
-// askBeside asks the boxes what they would have given the chat that has just been placed by
-// the copies of their pages, and writes both choices down with the time that each box took.
-// It keeps nobody waiting: this build still goes by the copies.
-func (c *crossPoolRanking) askBeside(scheduler selectacct.Scheduler, local []accounts.Account, byCopies crossPoolPlacement) {
-	r, model, key := c.request, c.model(), c.turn.turnPlacement().session()
+// hear asks the boxes that have not answered this turn yet for the ranking's model. room is
+// whether one of the accounts that it ranks here has room.
+func (c *crossPoolRanking) hear(room func() bool) {
+	model := c.model()
+	known, r := c.turn.heard[model], c.request
 	var ask []*RemotePool
 	for _, p := range c.server.peers() {
-		if p.forFront() != nil && c.server.Front != nil && c.server.peerOpenTo(p, r) {
+		if i := slices.IndexFunc(known, func(h heardBox) bool { return h.peer == p }); i >= 0 {
+			if known[i].is != noWord && known[i].is != silent {
+				continue
+			}
+			known = slices.Delete(slices.Clone(known), i, i+1)
+		}
+		if !c.turn.peerDown(p.name()) && (p.forFront() != nil && c.server.peerOpenTo(p, r) || c.turn.peerUsable(c.server, p, r)) {
 			ask = append(ask, p)
 		}
 	}
-	if len(ask) == 0 || key == "" || c.server.Logger == nil {
-		return
-	}
-	agent, sessionID, _ := strings.Cut(key, ":")
-	question := c.server.questionFor(r, agent, sessionID, model, nil)
-	brought := relayTurn{came: time.Now()} // without the body, which the turn itself reads
-	if turn := relayTurnOf(r.Context()); turn != nil {
-		brought.here, brought.front, brought.reaches = turn.here, turn.front, turn.reaches
-	}
-	ctx := context.WithValue(context.WithoutCancel(r.Context()), relayTurnKey{}, &brought)
-	beside := *c
-	beside.request = r.Clone(ctx)
-	beside.request.Body = http.NoBody
-	beside.request.Header.Set("X-Subrouter-Model", model)
-	beside.turn = newRemotePoolTurn(ctx)
-	beside.turn.placement = c.turn.placement
-	go func() {
-		live := func() selectacct.Scheduler {
-			return withLiveCounts(scheduler, liveSessionCounts(beside.server.Sessions, beside.server.ActiveSessions, key))
+	if len(ask) > 0 {
+		agent, sessionID, _ := strings.Cut(c.turn.turnPlacement().session(), ":")
+		if agent == "" {
+			agent, sessionID = agentOfTurn(r), session.ExtractID(r, c.server.MaxBodyBytes)
 		}
-		began := time.Now()
-		beside.turn.heard[beside.model()] = beside.server.askBoxes(ctx, waitsUntil(beside.request), ask, question, func() bool {
-			return slices.ContainsFunc(beside.server.offers(live(), local, key), accountOffer.room)
-		}, nil)
-		beside.turn.waited = time.Since(began)
-		byOffers, _, _ := beside.place(live(), local)
-		beside.logBoth(byOffers, byCopies)
-	}()
+		defer func(began time.Time) { c.turn.waited += time.Since(began) }(time.Now())
+		known = append(known, c.server.askBoxes(r.Context(), waitsUntil(r), ask, c.server.questionFor(r, agent, sessionID, model, nil), func() bool {
+			return slices.ContainsFunc(c.offered(known), func(place crossPoolCandidate) bool { return place.Offer.room() }) || room()
+		}, nil)...)
+	}
+	c.turn.heard[model] = known
+	c.considered, c.measured = len(known), slices.ContainsFunc(known, func(h heardBox) bool { return h.is == answered })
+	c.snapshots = nil
+	for _, h := range known {
+		if h.is == older {
+			c.snapshots = append(c.snapshots, crossPoolPeerSnapshot{peer: h.peer, snapshot: h.page})
+		}
+	}
+}
+
+const fableUnheard = "boxes_unheard:fable"
+
+// mayHaveFable: a box has not said whether it has Fable left, and is not known to be down.
+// Only an answer may say that none has, or the turn becomes Opus and its chat loses its cache
+// (2026-11-29: 371 turns in five hours, while a box had most of a Fable meter). The front
+// brings the turn again meanwhile, and knows within three minutes that a box is down.
+func (t *remotePoolTurn) mayHaveFable(r *http.Request) bool {
+	if !heldByAHold(r) || time.Now().After(t.until.Add(2*relay.AskFor)) {
+		return false
+	}
+	for model, heard := range t.heard {
+		if claudePoolModel(model) == agentclaude.FableFeature && slices.ContainsFunc(heard, func(h heardBox) bool { return h.is == noWord || h.is == silent }) {
+			return true
+		}
+	}
+	return false
 }
 
 // model is the one that the turn asks for, or the quota pool that it is ranked on once the
@@ -274,7 +298,7 @@ func (c *crossPoolRanking) offered(heard []heardBox) (places []crossPoolCandidat
 // one is the one that it takes a chat on without any box.
 func (c *crossPoolRanking) place(scheduler selectacct.Scheduler, local []accounts.Account) (crossPoolPlacement, []crossPoolCandidate, error) {
 	now, here := time.Now(), callerIsHere(c.request)
-	places := c.offered(c.turn.heard[c.model()])
+	places := append(c.offered(c.turn.heard[c.model()]), c.olderPlaces(scheduler, len(local) == 0)...)
 	if c.targetedOnly && !c.crowdedToo && len(local) == 0 {
 		// An account here can take the chat after this, and may have room.
 		places = slices.DeleteFunc(places, func(place crossPoolCandidate) bool { return place.Offer.Standing == budget.Crowded })
@@ -285,9 +309,11 @@ func (c *crossPoolRanking) place(scheduler selectacct.Scheduler, local []account
 		return out, places, err
 	}
 	out.BestPeer = &places[0]
+	places[0].RoomElsewhere = len(places) > 1 && slices.ContainsFunc(places[1:], func(p crossPoolCandidate) bool { return p.Peer != places[0].Peer && p.Offer.room() })
 	runnerUp := 1
 	if best := places[0]; out.HasLocal {
 		own := c.server.offerOf(scheduler, out.Account, now).seenFrom(here, true)
+		places[0].RoomElsewhere = places[0].RoomElsewhere || own.room()
 		if compareOffers(own, best.Offer, now) <= 0 {
 			if out.Clause, out.RunnerUp = own.Why(now), crossPoolCandidateLabel(best); here {
 				out.Clause += "; this machine's own counts double"
@@ -307,8 +333,79 @@ func (c *crossPoolRanking) place(scheduler selectacct.Scheduler, local []account
 	return out, places, nil
 }
 
-// logBoth writes both choices down, how long the choice by offers would have waited, and how
-// long each box took to answer.
+// attempted is what the attempt on a place has to know of the choice.
+type attempted struct {
+	// crowded: for want of a place with room it has its number of chats (placement.Crowded).
+	crowded bool
+	// elsewhere: another place has room, so its box is not waited for as long.
+	elsewhere bool
+}
+
+type attemptedKey struct{}
+
+func attemptedOf(ctx context.Context) attempted {
+	a, _ := ctx.Value(attemptedKey{}).(attempted)
+	return a
+}
+
+// attemptOn is an attempt on a place, and the account that its box is to take the chat on. A
+// turn that is passed on has no word for a crowded one, so there the box chooses.
+func attemptOn(r *http.Request, place crossPoolCandidate) (*http.Request, string) {
+	a := attempted{crowded: place.Offer.Standing == budget.Crowded, elsewhere: place.RoomElsewhere}
+	if a.crowded && !place.Peer.handsTo(r.Context()) {
+		return r, ""
+	}
+	return r.WithContext(context.WithValue(r.Context(), attemptedKey{}, a)), place.Account
+}
+
+// hasRoom is whether this daemon has a place with room for the turn itself.
+func (s Server) hasRoom(ctx context.Context, question offerQuestion) bool {
+	turn, err := question.request(ctx, "")
+	if err != nil {
+		return false
+	}
+	offers, _ := s.offersFor(turn)
+	return slices.ContainsFunc(offers, accountOffer.room)
+}
+
+// Until every box answers the question: an older one is ranked by its usage page, and what
+// all the pages would have said is logged beside each choice.
+
+// olderPlaces is what the pages of the boxes that do not know the question say that they
+// would offer.
+func (c *crossPoolRanking) olderPlaces(scheduler selectacct.Scheduler, alone bool) []crossPoolCandidate {
+	if len(c.snapshots) == 0 {
+		return nil
+	}
+	places, _, _ := c.candidatesOf(c.snapshots)
+	places = append(places, c.unreadPeers()...)
+	if c.crowdedToo && alone && len(places) == 0 {
+		places = c.crowdedPeers()
+	}
+	merged, _, _ := mergeAcrossPools(scheduler.WithEqualPools(), nil, places)
+	for i, place := range places {
+		offer := accountOffer{Offer: merged.Offer(place.placeholder(""), time.Now())}
+		offer.ID = place.Account
+		places[i].Offer = offer.seenFrom(callerIsHere(c.request), false)
+	}
+	return places
+}
+
+// placeByCopies is where the usage pages of the boxes alone would have put the chat, as
+// they were read last.
+func (c *crossPoolRanking) placeByCopies(scheduler selectacct.Scheduler, local []accounts.Account) crossPoolPlacement {
+	var pages []crossPoolPeerSnapshot
+	for _, p := range c.server.peers() {
+		if !c.turn.peerDown(p.name()) && c.server.peerOpenTo(p, c.request) {
+			pages = append(pages, crossPoolPeerSnapshot{peer: p, snapshot: p.usageForDecision(time.Time{})})
+		}
+	}
+	peers, _, _ := c.candidatesOf(pages)
+	placement, _ := placeAcrossPools(scheduler, local, peers)
+	return placement
+}
+
+// logBoth writes both choices down, and how long each box took to answer.
 func (c *crossPoolRanking) logBoth(byOffers, byCopies crossPoolPlacement) {
 	if c.server.Logger == nil || len(c.turn.heard[c.model()]) == 0 {
 		return

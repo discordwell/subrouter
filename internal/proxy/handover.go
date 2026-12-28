@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,11 +50,9 @@ const (
 	whosePath = "/_subrouter/whose"
 
 	handoverMaxBytes = 256 << 10
-	// handoverTimeout bounds a question to a peer that a turn waits on.
+	// handoverTimeout bounds a question to a peer that no turn waits on, and one that
+	// goes over no front.
 	handoverTimeout = 3 * time.Second
-	// whoseTimeout bounds asking the peers for a session this box does not
-	// know. It is the ranking's own wait for a peer (PATCHES §31, X6).
-	whoseTimeout = remotePoolDecisionFetchBudget
 	// placedAwaits is how long a session placed here for a relay counts as
 	// live before its first turn has come.
 	placedAwaits = 30 * time.Second
@@ -88,6 +87,10 @@ type relayTurn struct {
 	number string
 	// came is when the turn came to its front here, or to this box.
 	came time.Time
+	// heard is what the boxes have said about it, for heardModel (crossPoolRanking.hear).
+	heard      []heardBox
+	heardModel string
+	waited     time.Duration
 }
 
 type relayTurnKey struct{}
@@ -334,11 +337,23 @@ func (s Server) placeOnPeer(pool *RemotePool, out *http.Request, path, model str
 		header.Set("X-Subrouter-Model", model)
 	}
 	at := url.URL{Path: path, RawQuery: out.URL.RawQuery}
-	response, err := pool.ask(out.Context(), placePath, placement{Method: out.Method, URL: at.RequestURI(), Header: header}, s.peers())
-	if err != nil || response == nil || response.StatusCode != http.StatusNoContent {
-		return response, err
+	knows, until := attemptedOf(out.Context()), waitsUntil(out)
+	if knows.elsewhere {
+		until = time.Now().Add(2 * lateBox)
 	}
-	_ = response.Body.Close()
+	ctx, cancel := context.WithDeadline(out.Context(), until)
+	defer cancel()
+	said, err := s.askPeer(ctx, pool, placePath, placement{Method: out.Method, URL: at.RequestURI(), Header: header, Crowded: knows.crowded})
+	switch {
+	case err != nil:
+		return nil, err
+	case said.Status == http.StatusNotFound:
+		pool.noHandoverUntil.Store(time.Now().Add(noHandoverPause).UnixNano())
+		return nil, nil
+	case said.Status != http.StatusNoContent:
+		return &http.Response{Status: http.StatusText(said.Status), StatusCode: said.Status, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
+			Request: out, Header: said.Header, ContentLength: int64(len(said.Body)), Body: io.NopCloser(bytes.NewReader(said.Body))}, nil
+	}
 	if turn := relayTurnOf(out.Context()); turn != nil {
 		turn.handedOver = true
 	}
@@ -348,7 +363,7 @@ func (s Server) placeOnPeer(pool *RemotePool, out *http.Request, path, model str
 		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Request: out,
 		Header: http.Header{
 			relay.GoToHeader:       {pool.Fingerprint},
-			subrouterAccountHeader: {response.Header.Get(subrouterAccountHeader)},
+			subrouterAccountHeader: {said.Header.Get(subrouterAccountHeader)},
 			"Content-Type":         {"text/plain; charset=utf-8"},
 			http.CanonicalHeaderKey(subrouterReasonHeader): {livesOnAnotherBox},
 		},
@@ -361,27 +376,18 @@ func handedOver(response *http.Response) bool {
 	return response != nil && response.StatusCode == http.StatusMisdirectedRequest && response.Header.Get(relay.GoToHeader) != ""
 }
 
-// ask puts one hand-over question to the peer. Nil with no error: the peer
-// does not know the question.
-func (p *RemotePool) ask(ctx context.Context, path string, question any, peers []*RemotePool) (*http.Response, error) {
-	encoded, err := json.Marshal(question)
-	if err != nil {
-		return nil, err
-	}
+// ask puts a question to a peer to which no front goes.
+func (p *RemotePool) ask(ctx context.Context, path string, question []byte) (*relay.Answer, error) {
 	at := *p.URL
 	at.Path = p.URL.Path + path
 	at.RawQuery = ""
 	ctx, cancel := context.WithTimeout(ctx, handoverTimeout)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, at.String(), bytes.NewReader(encoded))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, at.String(), bytes.NewReader(question))
 	if err != nil {
 		return nil, err
 	}
 	request.Header.Set("Content-Type", "application/json")
-	// Asking twice changes nothing, so net/http may ask again itself when the
-	// peer closed the connection meanwhile, as a worker that retires does. A
-	// nil value is not sent.
-	request.Header["Idempotency-Key"] = nil
 	if p.Token != "" {
 		request.Header.Set("Authorization", "Bearer "+p.Token)
 	}
@@ -389,18 +395,9 @@ func (p *RemotePool) ask(ctx context.Context, path string, question any, peers [
 	if err != nil {
 		return nil, err
 	}
-	// Read here, inside the time limit.
+	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, handoverMaxBytes))
-	_ = response.Body.Close()
-	if err != nil {
-		return nil, err
-	}
-	response.Body = io.NopCloser(bytes.NewReader(body))
-	if response.StatusCode == http.StatusNotFound {
-		p.noHandoverUntil.Store(time.Now().Add(noHandoverPause).UnixNano())
-		return nil, nil
-	}
-	return response, nil
+	return &relay.Answer{Status: response.StatusCode, Header: response.Header, Body: body}, err
 }
 
 // handoverAllowed is the gate of both questions: a caller that may target an
@@ -422,7 +419,7 @@ func (s Server) saysWho(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.Lifecycle != nil && s.handoverAllowed(r) {
 			w.Header().Set(relay.WorkerHeader, s.Lifecycle.turns.Worker())
-			w.Header().Set(relay.PackedHeader, relay.PackedZstd)
+			w.Header().Set(relay.PackedHeader, relay.PackedPieces)
 		}
 		next(w, r)
 	}
@@ -601,47 +598,42 @@ func (s Server) sendToItsBox(w http.ResponseWriter, r *http.Request, provider ac
 			break
 		}
 	}
-	timeout := handoverTimeout
+	model := session.ExtractModel(r, s.MaxBodyBytes)
+	question := s.questionFor(r, agent, sessions[0], model, sessions)
+	knows, side := ask != nil, sideChannelRequest(provider, agent, sessionID, r)
 	if ask == nil {
-		ask, timeout = s.peers(), whoseTimeout
+		ask = s.peers()
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), timeout)
-	defer cancel()
-	type found struct {
-		peer *RemotePool
-		whoseAnswer
-	}
-	answers := make(chan found, len(ask))
-	asked := 0
-	for _, p := range ask {
-		if !p.handsTo(r.Context()) || !s.peerUsable(p, r) {
+	ask = slices.DeleteFunc(slices.Clone(ask), func(p *RemotePool) bool { return !p.handsTo(r.Context()) || !s.peerOpenTo(p, r) })
+	itsBox := func(h heardBox) bool { return h.Session != "" && (hereFor < 0 || h.Idle < hereFor) }
+	began := time.Now()
+	heard := s.askBoxes(r.Context(), waitsUntil(r), ask, question, func() bool {
+		return knows || side || hereFor >= 0 || s.hasRoom(r.Context(), question)
+	}, itsBox)
+	for _, h := range heard {
+		if !itsBox(h) {
 			continue
 		}
-		asked++
-		go func() {
-			answer := found{peer: p}
-			if response, err := p.ask(ctx, whosePath, whoseQuestion{Agent: agent, Sessions: sessions}, s.peers()); err == nil && response != nil && response.StatusCode == http.StatusOK {
-				_ = json.NewDecoder(response.Body).Decode(&answer.whoseAnswer)
-			}
-			answers <- answer
-		}()
-	}
-	for range asked {
-		answer := <-answers
-		if answer.Session == "" || hereFor >= 0 && answer.Idle >= hereFor {
-			continue
-		}
-		p, key, now := answer.peer, session.ScopedSessionKey(agent, answer.Session), time.Now()
+		p, key, now := h.peer, session.ScopedSessionKey(agent, h.Session), time.Now()
 		p.breaker.success(now)
-		if !sideChannelRequest(provider, agent, sessionID, r) {
+		reason := livesOnAnotherBox
+		if !side {
 			s.clearHoldElsewhere(key, p)
-			p.delegations.set(key, now, remotePoolDelegationTTLFor(agent), answer.Account, p.name())
+			if h.Placed {
+				reason = relay.ReasonPlaced
+				p.delegations.claimTarget(key, now, remotePoolDelegationTTLFor(agent), p.name(), h.Account)
+			} else {
+				p.delegations.set(key, now, remotePoolDelegationTTLFor(agent), h.Account, p.name())
+			}
 		}
 		if s.Logger != nil {
-			s.Logger.Info("session sent to its own box", "remote", p.name(), "agent", agent, "session", answer.Session, "account", answer.Account)
+			s.Logger.Info("session sent to its own box", "remote", p.name(), "agent", agent, "session", h.Session, "account", h.Account, "answered_there", !h.Placed)
 		}
-		writeGoTo(w, p.Fingerprint, livesOnAnotherBox)
+		writeGoTo(w, p.Fingerprint, reason)
 		return true
+	}
+	if !knows && !side {
+		turn.heard, turn.heardModel, turn.waited = heard, model, time.Since(began)
 	}
 	return false
 }

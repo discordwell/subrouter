@@ -91,6 +91,7 @@ func TestSessionsListsAPeerHeldSessionWithNoLocalAccount(t *testing.T) {
 // hold, so it is listed the same way.
 func TestSessionsListsAnUntargetedPeerServeWithNoLocalAccount(t *testing.T) {
 	box := newE2EBox(t, map[string]string{"b1": e2eUsage(time.Now(), 5, 3*time.Hour, 10, 100*time.Hour)})
+	box.older = true
 	t.Cleanup(box.srv.CloseClientConnections) // the read of its usage, which would hold up the end
 	e2eMeasure(t, box.server)
 	box.usageDelay = time.Minute

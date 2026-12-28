@@ -1,0 +1,36 @@
+# How several machines choose one account
+
+Several machines hold accounts, and each runs a daemon that judges its own. When a chat needs an account, the daemon that places it asks the other machines, at that moment, what they would give the chat. It takes the best place, its own or an offered one. No daemon ranks a copy of another one's accounts. The code is in `internal/proxy/offer.go` and `asking.go`.
+
+## One question, one place
+
+1. The daemon describes the turn without its body and asks every other box at once (`/_subrouter/offer`).
+2. A box answers "that chat is mine" if the chat lives on it. Then the chat goes there. If the box has only given the chat a place and nobody has answered it yet, the box says that too, and nobody waits for a cache that does not exist.
+3. Otherwise the box lists its accounts for this turn. Each is a `budget.Offer`: what is left, when it is lost, how many chats share it. A reason stands beside an account that takes no new chat. The list comes from the same choice that places a chat on that box, so the two cannot disagree.
+4. The daemon orders all places by one rule (`compareOffers`): an account that takes the chat, then one where the provider has capacity, then the budget that is lost first, then this machine's own account for an agent on this machine, then fewer chats. It counts the chats that it has sent to an account since it asked.
+5. It tells the winner's box to take the chat on that account (`/_subrouter/place`). The box takes it on exactly that account or refuses. After a refusal the daemon asks that box again and chooses anew, twice at most.
+
+If no account has room, the chat goes to one that has its number of chats already, and its box is told that this is known.
+
+A daemon that asks chooses as one daemon with all the accounts would. `TestWhoAsksTheBoxesChoosesAsOneThatKnowsAll` compares the two.
+
+## How long a turn waits for the boxes
+
+| The turn | waits for the other boxes |
+|---|---|
+| has a place with room, here or on a box that answered | 2 seconds |
+| has none | until each box has answered, or is known to be down, for a minute at most |
+
+- The front says whether a box is there (`docs/design/front.md`). A box that a look does not find is silent. Most silences last seconds, so a turn without a place waits for a silent box as well, until the front has known it as down for two minutes.
+- The minute is the front's own: after a minute without a sign of life it gives a connection up. It is the same for every kind of turn. The owner agreed on 2026-12-27 that a Codex socket waits up to a minute.
+- The box that was chosen gets 4 seconds to take the chat if another place has room, and otherwise the rest of the minute.
+- After that the chat goes to what there is, an account with nothing left included. Codex goes on there with its credits. The owner, 2026-12-27: "those are my promotional credits! I'm fine spending those!"
+- Only an answer may say that a box has no Fable left. While a box is silent and not yet down, a Fable turn is brought again and does not become Opus.
+
+A question goes over a connection that is open already, and over a new one beside it after 2.5 seconds. A gateway can refuse new connections for minutes and let open ones pass. A question that nobody waits for any more runs to its end, because giving it up would close its connection.
+
+## Why a list, and why two seconds
+
+A box can't say which of its accounts is best for a chat: an account whose saved reset expires counts double for an agent on the machine that asks, and once for others. So it sends them all, about 200 bytes each.
+
+On the laptop's ordinary line of 2026-12-26 and -27, 157 chats got their place on a box in 0.67 seconds on average, with up to four round trips each. About nine in ten were through within 2 seconds. 20 more ran out of the 3 seconds that a place had then. On a line that was full, 51 of 155 did.

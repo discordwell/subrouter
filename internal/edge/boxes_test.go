@@ -300,6 +300,83 @@ var boxes = []Scenario{
 		c.turn()
 		own.turn()
 	}},
+	{"new-chats-begin-on-a-full-line", virtual, func(s *Stage) {
+		// 2026-12-27, four times: the building's line was full, and the box had not taken a Codex chat within three seconds.
+		// So it went to the laptop's one login, which had nothing left, while the box had six with a full week. Another login of
+		// the same box is no reason to give the box less time to take the chat.
+		mac, box := s.macAndBox([]*Account{{Name: "m1", Week: 60, WeekRolls: hours(140)}, {Name: "mg", Codex: true, Week: 100, WeekRolls: hours(140)}},
+			[]*Account{liked("b1"), {Name: "bg", Codex: true, Week: 5, WeekRolls: hours(140)}, {Name: "bh", Codex: true, Week: 5, WeekRolls: hours(150)}})
+		mac.chat("before", opus).turn() // so that the ways to the box are open
+		for _, lag := range []time.Duration{2 * time.Second, 9 * time.Second} {
+			s.lab.net.crawls(mac.id, "box", lag)
+			s.lab.closed(Trouble{From: mac.id, To: "box", Slow: lag}, 10*time.Minute)
+			s.say("now %v pass before a kilobyte of the box's words is here", lag)
+			for _, sockets := range []bool{false, true} {
+				c := mac.chat(fmt.Sprintf("gpt-%v-%v", lag, sockets), gpt)
+				c.sockets = sockets
+				a := c.turn()
+				s.say("a new chat of Codex, on a socket %v, began on %s, within a minute %v", sockets, c.was, a.Took < time.Minute)
+			}
+			c := mac.chat(fmt.Sprint("claude-", lag), opus)
+			a := c.turn()
+			s.say("a new one of Claude, which has room here too, began on %s, within fifteen seconds %v", c.was, a.Took < 15*time.Second)
+			time.Sleep(10 * time.Minute)
+		}
+		_ = box
+	}},
+	{"new-chats-begin-while-a-gateway-refuses-new-connections", virtual, func(s *Stage) {
+		mac, _ := s.macAndBox([]*Account{disliked("m1"), {Name: "mg", Codex: true, Week: 100, WeekRolls: hours(140)}},
+			[]*Account{liked("b1"), {Name: "bg", Codex: true, Week: 5, WeekRolls: hours(140)}})
+		mac.chat("before", opus).turn()
+		s.lab.closed(Trouble{From: mac.id, Err: syscall.ECONNREFUSED}, 25*time.Minute)
+		s.say("for 25 minutes no new connection leaves the laptop, and the open ones go on")
+		for i := range 3 {
+			c, g := mac.chat(fmt.Sprint("claude-", i), opus), mac.chat(fmt.Sprint("gpt-", i), gpt)
+			a, b := c.turn(), g.turn()
+			s.say("both new chats have their answer within five seconds: %v", max(a.Took, b.Took) < 5*time.Second)
+			time.Sleep(4 * time.Minute)
+		}
+	}},
+	{"new-chats-begin-while-the-box-is-away-for-a-moment", virtual, func(s *Stage) {
+		// Only the box has anything left, and its silence is known when the chat comes. The laptop's daemon gives the chat its place
+		// there once the box is back, and the front, which held it for silent in the same turn, goes.
+		mac, _ := s.macAndBox([]*Account{{Name: "m1", Week: 100, WeekRolls: hours(140)}, {Name: "mg", Codex: true, Week: 100, WeekRolls: hours(140)}},
+			[]*Account{liked("b1"), {Name: "bg", Codex: true, Week: 5, WeekRolls: hours(140)}})
+		before := mac.chat("before", opus)
+		before.turn()
+		for _, away := range []time.Duration{10 * time.Second, 40 * time.Second} {
+			for _, model := range []string{opus, gpt} {
+				s.lab.lose(mac, "box", false)
+				s.lab.closed(Trouble{To: "box", Err: syscall.ECONNREFUSED}, away)
+				var waits sync.WaitGroup
+				waits.Go(func() { before.turn() })
+				time.Sleep(3 * time.Second)
+				c := mac.chat(fmt.Sprint(model, away), model)
+				a := c.turn()
+				waits.Wait()
+				s.say("the box is away for %v: a new chat of %s began on %s, within 15 seconds of its return %v", away, model, c.was, a.Took < away+15*time.Second)
+				time.Sleep(20 * time.Minute)
+			}
+		}
+	}},
+	{"a-box-dies-between-its-offer-and-the-turn", virtual, func(s *Stage) {
+		mac, _ := s.macAndBox([]*Account{disliked("m1"), {Name: "mg", Codex: true, Week: 100, WeekRolls: hours(140)}},
+			[]*Account{liked("b1"), {Name: "bg", Codex: true, Week: 5, WeekRolls: hours(140)}})
+		mac.chat("before", opus).turn()
+		for _, away := range []time.Duration{20 * time.Second, 10 * time.Minute} {
+			for _, model := range []string{opus, gpt} {
+				s.lab.net.crawls(mac.id, "box", 4*time.Second)
+				time.AfterFunc(time.Second, func() { // its offer is on the way, and the question to take the chat gets no answer
+					s.lab.lose(mac, "box", true)
+					s.lab.closed(Trouble{To: "box", Err: errSilent}, away)
+				})
+				c := mac.chat(fmt.Sprint(model, away), model)
+				a := c.until(5*time.Second, 20)
+				s.say("the box is away for %v just after its offer: a new chat of %s began on %s, the last try within 90 seconds %v", away, model, c.was, a.Took < 90*time.Second)
+				time.Sleep(20 * time.Minute)
+			}
+		}
+	}},
 	{"a-chat-is-placed-during-a-deploy", virtual, func(s *Stage) {
 		mac, _ := s.macAndBox([]*Account{disliked("m1")}, []*Account{liked("b1")})
 		old := mac.chat("s1", opus)

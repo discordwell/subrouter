@@ -5,6 +5,7 @@ package edge
 import (
 	"context"
 	"fmt"
+	"syscall"
 	"time"
 )
 
@@ -28,6 +29,18 @@ var fables = []Scenario{
 		c.turn()
 		<-first
 		c.turn()
+	}},
+	{"the-box-with-the-only-fable-is-silent-for-a-while", virtual, func(s *Stage) {
+		// 2026-11-29: 371 turns became Opus in five hours, while a box had most of a Fable meter left.
+		mac, _ := s.macAndBox([]*Account{{Name: "m1", Week: 30, Fable: 100, WeekRolls: hours(90)}}, []*Account{{Name: "b1", Week: 40, Fable: 30, WeekRolls: hours(90)}})
+		mac.chat("before", fable).turn()
+		for _, away := range []time.Duration{40 * time.Second, 100 * time.Second, 20 * time.Minute} {
+			s.lab.lose(mac, "box", false)
+			s.lab.closed(Trouble{To: "box", Err: syscall.ECONNREFUSED}, away)
+			a := mac.chat(fmt.Sprint("away-", away), fable).turn()
+			s.say("the box, which alone has Fable left, is away for %v: a new chat of Fable has its answer within four minutes %v", away, a.Took < 4*time.Minute)
+			time.Sleep(30 * time.Minute)
+		}
 	}},
 	{"a-new-fable-runs-short-and-is-forgotten-again", virtual, func(s *Stage) {
 		// The owner, 2026-12-25: "I'm sure that Anthropic will release a new Fable model again ... Ideally subrouter will Just Work because

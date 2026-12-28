@@ -1319,14 +1319,6 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		return out
 	}
 
-	// A peer may be stopped behind an edge that takes the connection and never
-	// answers. One that has been quiet must answer its health check first
-	// (PATCHES §122, §132): a turn sent into that silence waits out the header
-	// timeout and could never be sent to it again (mayRunPeers), while a check
-	// it fails has sent nothing: the peer is skipped, and the turn goes on
-	// without it.
-	err = pool.checkAwake(r.Context())
-	checkFailed := err != nil
 	var resp *http.Response
 	// written is whether the whole turn went out. Nobody can run a part of one,
 	// whatever the error says: a connection that breaks in its TLS handshake
@@ -1335,16 +1327,32 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 	var written atomic.Bool
 	// A client that can reach the peer itself is sent there (PATCHES §153). A
 	// question the peer does not answer has sent the turn nowhere.
-	handing := !checkFailed && pin == "" && pool.handsTo(r.Context()) && !s.remembersModels(agentType, sessionID)
+	handing := pin == "" && pool.handsTo(r.Context()) && !s.remembersModels(agentType, sessionID)
 	if handing {
 		progressOf(r.Context()).at(phasePeer, target)
 		resp, err = s.placeOnPeer(pool, outReq, clientPath, session.ExtractModel(r, s.MaxBodyBytes))
+		if handedOver(resp) {
+			placementOf(r.Context()).takenOver()
+		}
 		if handedOver(resp) && (claimed != 0 || mode == remotePoolHoldNone) {
 			resp.Header.Set(relay.ReasonHeader, relay.ReasonPlaced)
 		}
 	}
-	if !checkFailed && resp == nil && err == nil {
+	checkFailed := false
+	if resp == nil && err == nil {
+		// A peer may be stopped behind an edge that takes the connection and never
+		// answers. One that has been quiet must answer first (PATCHES §122, §132): a
+		// turn sent into that silence waits out the header timeout and could never be
+		// sent to it again (mayRunPeers), while a check that fails has sent nothing.
 		handing = false
+		if box := pool.forFront(); s.Front != nil && box != nil {
+			err = s.Front.Look(r.Context(), box)
+		} else {
+			err = pool.checkAwake(r.Context())
+		}
+		checkFailed = err != nil
+	}
+	if resp == nil && err == nil {
 		if sent := relayTurnOf(r.Context()); sent != nil && body == nil {
 			if body = sent.body.Kept(); sent.body.err != nil {
 				return notServed(peerForwardOutcome{Switch: accountSwitch{switchTransient, "body_not_read"}})
@@ -1358,7 +1366,11 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 			written.Store(true) // the front looks after its connections itself
 		}
 		resp, err = send(outReq.WithContext(httptrace.WithClientTrace(outReq.Context(),
-			&httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) { written.Store(info.Err == nil) }})))
+			&httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
+				if written.Store(info.Err == nil); info.Err == nil && target != "" {
+					placementOf(r.Context()).takenOver() // the box counts it from here on, or very nearly
+				}
+			}})))
 		if err == nil {
 			progressOf(r.Context()).at(phaseAnswering, "")
 		}
@@ -1816,6 +1828,7 @@ func (s Server) serveWebSocketToPeer(w http.ResponseWriter, r *http.Request, poo
 		out := (&http.Request{Method: r.Method, URL: &url.URL{RawQuery: r.URL.RawQuery}, Header: upgrade}).WithContext(r.Context())
 		response, err = s.placeOnPeer(pool, out, r.URL.Path, "")
 		if handedOver(response) {
+			placementOf(r.Context()).takenOver()
 			return s.handSocketOver(w, r, pool, response, key, target, claimed, mode, ttl)
 		}
 		if response != nil {
@@ -1824,6 +1837,9 @@ func (s Server) serveWebSocketToPeer(w http.ResponseWriter, r *http.Request, poo
 	}
 	if err == nil {
 		peerConn, response, err = pool.webSocketDialer().Dial(destination.String(), headers)
+	}
+	if err == nil {
+		placementOf(r.Context()).takenOver()
 	}
 	if err != nil {
 		// Mirrors forwardToPeer, through the same classifier. Only a peer that

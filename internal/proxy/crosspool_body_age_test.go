@@ -47,6 +47,7 @@ func TestAStaleVerdictBodyStopsRanking(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			peer := newVerdictPeer(t, accounts.ProviderClaude,
 				verdictPeerAccount{Score: crossPoolClaudeScore("p", 0.3, tc.roll)})
+			peer.older = true
 			laptop := newCrossPoolLaptop(t, incidentLocal(), peer.pool())
 			if status, served := laptop.turn(t, "s1"); status != http.StatusOK || served != "p" {
 				t.Fatalf("calibration: status %d served by %q; p's burndown must win while its body is fresh", status, served)

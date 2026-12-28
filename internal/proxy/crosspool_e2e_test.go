@@ -111,6 +111,8 @@ type e2eBoxTurn struct {
 }
 
 type e2eBox struct {
+	// older: its build knows no question for offers.
+	older    bool
 	server   Server
 	store    *session.Store
 	active   *ActiveSessions
@@ -219,7 +221,11 @@ func (b *e2eBox) serve(w http.ResponseWriter, r *http.Request) {
 	b.mu.Unlock()
 	handler := b.server.Handler()
 	// The daemon answers its own health check; it is not a turn.
-	if r.URL.Path == daemonHealthPath {
+	if r.URL.Path == offerPath && b.older {
+		http.NotFound(w, r)
+		return
+	}
+	if r.URL.Path == daemonHealthPath || r.URL.Path == offerPath {
 		handler.ServeHTTP(w, r)
 		return
 	}
@@ -702,6 +708,7 @@ func TestE2ETargetRefusalRecomputesToTheNextBestAccount(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			box := newE2EBox(t, tc.usage)
+			box.older = true
 			laptop := newE2ELaptop(t, e2eFiveDays(), box.newPool())
 			e2ePrime(t, laptop.server.RemotePool) // chip-5 published idle: burndown-eligible
 			box.calibrate(t, map[string]string{"chip-5": selectacct.VerdictEligible})
@@ -751,6 +758,7 @@ func TestE2ETargetRefusalsAreBoundedThenServedLocally(t *testing.T) {
 	now := time.Now()
 	burndown := e2eUsage(now, 10, 150*time.Minute, 96, 16*time.Hour)
 	box := newE2EBox(t, map[string]string{"x1": burndown, "x2": burndown, "x3": burndown})
+	box.older = true
 	laptop := newE2ELaptop(t, e2eIncidentLocal(), box.newPool())
 	e2ePrime(t, laptop.server.RemotePool) // all three published idle
 	for _, account := range []string{"x1", "x2", "x3"} {
@@ -1042,6 +1050,7 @@ func TestE2EPeerThatSubstitutesTheTargetIsReRankedNextTurn(t *testing.T) {
 		"chip-5": e2eUsage(now, 10, 150*time.Minute, 96, 16*time.Hour),
 		"b2d":    e2eUsage(now, 0, 4*time.Hour, 0, 48*time.Hour),
 	})
+	box.older = true
 	box.ignoreTarget = true
 	laptop := newE2ELaptop(t, e2eFiveDays(), box.newPool())
 	end := box.live(t, "chip-5") // published at its cap

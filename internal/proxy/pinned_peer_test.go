@@ -99,6 +99,10 @@ func fakePeer(t *testing.T, status int, reason, body string, count *atomic.Int64
 			_, _ = io.WriteString(w, `{"ok":true}`)
 			return
 		}
+		if r.URL.Path == offerPath {
+			http.NotFound(w, r)
+			return
+		}
 		if r.URL.Path == remotePoolUsagePath {
 			http.Error(w, "admin token required", http.StatusUnauthorized)
 			return

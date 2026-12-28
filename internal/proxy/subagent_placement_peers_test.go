@@ -483,6 +483,8 @@ func TestAFanOutOfSubagentsIsPlacedWithinTheBoxsNumbers(t *testing.T) {
 		}
 	}
 	inFlight := live()
+	// The box knows by now how long a subagent runs, and burn takes more of those.
+	allowed = box.verdict("burn").AllowedSessions
 	open()
 	wg.Wait()
 
