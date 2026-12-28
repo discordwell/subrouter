@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -306,5 +307,42 @@ func TestABodyLargerThanTheLimitIsServedAlone(t *testing.T) {
 	}
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200: nothing else was in memory, and the turn would be refused for ever", resp.StatusCode)
+	}
+}
+
+// Two workers run side by side in an update, on a machine that has memory for one. A worker
+// takes less while the machine is short, and refuses no turn for it.
+func TestAWorkerTakesLessWhereTheMachineIsShort(t *testing.T) {
+	const most = 6 << 30
+	was := debug.SetMemoryLimit(most)
+	t.Cleanup(func() { debug.SetMemoryLimit(was) })
+	left := int64(8 << 30)
+	lifecycle := NewLifecycle()
+	lifecycle.FollowMemory(10<<30, func() int64 { return left })
+	server := Server{Lifecycle: lifecycle}
+	turn := func() (limit, room int64) {
+		lifecycle.bodies.machine.asked = time.Time{} // a second later
+		bodies := &turnBodies{budget: server.bodyBudget()}
+		if !bodies.reserve(1 << 30) {
+			t.Error("a turn is refused with", left>>20, "MiB left")
+		}
+		bodies.keep(nil)
+		bodies.release()
+		return debug.SetMemoryLimit(-1), lifecycle.bodies.help
+	}
+	plenty, room := turn()
+	left = 3 << 30
+	short, less := turn()
+	left = 0 // nobody can say
+	if same, _ := turn(); same != short {
+		t.Error("the limit went from", short, "to", same, "for nothing")
+	}
+	left = 1
+	if least, _ := turn(); least < most/8 || least > short {
+		t.Error("with nothing left the limit is", least)
+	}
+	left = 8 << 30
+	if again, roomAgain := turn(); plenty != most || short >= plenty || less >= room || again != most || roomAgain != room {
+		t.Error("the limit was", plenty, "then", short, "then", again, "and the room", room, less, roomAgain)
 	}
 }

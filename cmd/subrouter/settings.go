@@ -96,23 +96,10 @@ func memoryLimit(set config.Size) int64 {
 	if set > 0 {
 		return int64(set)
 	}
-	if total := machineMemory(); runtime.GOOS == "linux" && total > 0 {
+	if total := machineMemory("MemTotal"); runtime.GOOS == "linux" && total > 0 {
 		return total / 10 * 6
 	}
 	return math.MaxInt64
-}
-
-// machineMemory is this machine's memory in bytes, 0 where it is not known.
-func machineMemory() int64 {
-	raw, err := os.ReadFile("/proc/meminfo")
-	if err != nil {
-		return 0
-	}
-	var total int64 // in kB, on the first line
-	if _, err := fmt.Sscanf(string(raw), "MemTotal: %d", &total); err != nil {
-		return 0
-	}
-	return total << 10
 }
 
 func (w *worker) keptShares() map[string]float64 {

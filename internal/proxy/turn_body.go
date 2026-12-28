@@ -9,8 +9,10 @@ import (
 	"math"
 	"net/http"
 	"runtime/debug"
+	"runtime/metrics"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/pieces"
 	"github.com/discordwell/subrouter/internal/relay"
@@ -42,6 +44,52 @@ type bodyBudget struct {
 	// more than the turns leave of the limit.
 	later pieces.Kept
 	help  int64
+	// machine, when set, is what the memory limit of this process follows.
+	machine *machineMemory
+}
+
+// machineMemory is why the limit of a process can be lower than its setting for a while.
+// An update has two workers side by side, and the old one stays for as long as its answers
+// go on. After three updates in seven minutes 275 MiB of a box of 4 GB were left, and it
+// may not swap (2026-12-27).
+type machineMemory struct {
+	most  int64        // the setting
+	spare int64        // what stays free for everybody
+	left  func() int64 // what the machine could give now, 0 when that is not known
+	asked time.Time
+}
+
+// FollowMemory has this process take less than its limit where the machine has less: it
+// keeps less for later turns, and collects its garbage sooner. A tenth of the machine
+// stays free. No turn is refused for it.
+func (l *Lifecycle) FollowMemory(total int64, left func() int64) {
+	if most := debug.SetMemoryLimit(-1); most != math.MaxInt64 && total > 0 {
+		l.bodies.mu.Lock()
+		l.bodies.machine = &machineMemory{most: most, spare: total / 10, left: left}
+		l.bodies.mu.Unlock()
+	}
+}
+
+// follow looks at the machine once a second at most, and when bodies come or go: only with
+// them does this process grow by much. b.mu is held.
+func (b *bodyBudget) follow() {
+	m := b.machine
+	if m == nil || time.Since(m.asked) < time.Second {
+		return
+	}
+	m.asked = time.Now()
+	left := m.left()
+	if left <= 0 {
+		return
+	}
+	use := []metrics.Sample{{Name: "/memory/classes/total:bytes"}, {Name: "/memory/classes/heap/released:bytes"}}
+	metrics.Read(use)
+	own := int64(use[0].Value.Uint64() - use[1].Value.Uint64()) // what Go's limit is held against
+	limit := min(m.most, max(m.most/4, own+left-m.spare))
+	if was := debug.SetMemoryLimit(-1); limit != was && (limit == m.most || max(limit-was, was-limit) > m.most/50) {
+		debug.SetMemoryLimit(limit)
+		b.help = limit / 3
+	}
 }
 
 // newBodyBudget goes by the limit that the process has now. Bodies get a third of
@@ -89,6 +137,7 @@ func (b *bodyBudget) add(size int64, turns int) {
 	b.mu.Lock()
 	b.kept += size
 	b.turns += turns
+	b.follow()
 	b.later.Shrink(min(b.help, b.limit-b.kept))
 	b.mu.Unlock()
 }
