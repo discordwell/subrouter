@@ -30,6 +30,9 @@ const readFirst = time.Second
 type offerQuestion struct {
 	placement
 	Sessions []string `json:"sessions,omitempty"`
+	// Served names the chat when it has changed its main model. Then only a box that has
+	// served it on the model that it asks for now has anything of it.
+	Served string `json:"served,omitempty"`
 }
 
 // offerAnswer says first whether the chat lives on this box already, which is all there is
@@ -72,6 +75,9 @@ func (s Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer := offerAnswer{whoseAnswer: s.whose(agentOfTurn(turn), question.Sessions)}
+	if question.Served != "" {
+		answer.whoseAnswer = s.servedOn(agentOfTurn(turn), question.Served, session.ExtractModel(turn, s.MaxBodyBytes))
+	}
 	if answer.Session == "" {
 		if s.Lifecycle.Draining() {
 			// The process that took over counts the chats that have come since.
@@ -138,6 +144,18 @@ func (s Server) whose(agent string, sessions []string) whoseAnswer {
 	return whoseAnswer{}
 }
 
+// servedOn is the chat if it was served here on this main model within the hour.
+func (s Server) servedOn(agent, id, model string) whoseAnswer {
+	chat, _ := s.Sessions.Get(agent, id)
+	if model = claudeMainPoolModel(model); chat.MainModel == model {
+		return s.whose(agent, []string{id})
+	}
+	if at, ok := chat.Warm(time.Now())[model]; ok && at.On == "" && at.Account != "" {
+		return whoseAnswer{Session: id, Account: at.Account, Idle: time.Since(at.At)}
+	}
+	return whoseAnswer{}
+}
+
 // offers is these accounts of this daemon as places for a turn of the session with that key,
 // the best first. The chats that run count as they stand, and the session itself does not.
 func (s Server) offers(scheduler selectacct.Scheduler, candidates []accounts.Account, key string) (out []accountOffer) {
@@ -159,7 +177,7 @@ func (s Server) offers(scheduler selectacct.Scheduler, candidates []accounts.Acc
 // offerOf is one account of this daemon as a place for one more chat.
 func (s Server) offerOf(scheduler selectacct.Scheduler, account accounts.Account, now time.Time) accountOffer {
 	at := schedulerAccount(account)
-	offer := accountOffer{Offer: scheduler.WithEqualPools().Offer(at, now), Sheds: scheduler.CapacityFailures(at.Provider, at.ID)}
+	offer := accountOffer{Offer: scheduler.Offer(at, now), Sheds: scheduler.CapacityFailures(at.Provider, at.ID)}
 	if account.AuthMode == accounts.AuthModeAPIKey {
 		offer.Standing = budget.Billed
 	}

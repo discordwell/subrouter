@@ -86,7 +86,7 @@ func (p *burnTracker) observeScores(scheduler Scheduler) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for key, score := range scheduler.scores {
-		if score.Remote || score.Provider != account.ProviderClaude || !score.Fresh || score.MeasuredAt.IsZero() ||
+		if score.Provider != account.ProviderClaude || !score.Fresh || score.MeasuredAt.IsZero() ||
 			score.WeeklyRemaining <= 0 || score.WeeklyResetAt.IsZero() || !score.WeeklyResetAt.After(score.MeasuredAt) {
 			continue
 		}

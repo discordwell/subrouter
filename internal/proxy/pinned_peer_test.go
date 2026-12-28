@@ -71,7 +71,7 @@ func (p *pinPeer) proxy(t *testing.T) http.Handler {
 // checks are not turns.
 func (p *pinPeer) recording(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != remotePoolUsagePath && r.URL.Path != "/_subrouter/health" {
+		if !strings.HasPrefix(r.URL.Path, "/_subrouter/") {
 			p.mu.Lock()
 			p.seen = append(p.seen, r.Header.Clone())
 			p.mu.Unlock()
@@ -95,12 +95,7 @@ func (p *pinPeer) pool(name string) *RemotePool {
 func fakePeer(t *testing.T, status int, reason, body string, count *atomic.Int64) *RemotePool {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/_subrouter/health" {
-			_, _ = io.WriteString(w, `{"ok":true}`)
-			return
-		}
-		if r.URL.Path == offerPath {
-			http.NotFound(w, r)
+		if answeredHealth(w, r) {
 			return
 		}
 		if r.URL.Path == remotePoolUsagePath {
@@ -166,9 +161,6 @@ func TestAPinToAnAccountOnAPeerIsServedThere(t *testing.T) {
 	if local.Load() != 0 {
 		t.Fatal("a pin to a peer's account reached this daemon's upstream")
 	}
-	if !strings.Contains(rig.logs.String(), `msg="remote pool does not hold the pinned account" remote=a`) {
-		t.Fatalf("no line says peer a does not hold it; logs:\n%s", rig.logs.String())
-	}
 
 	// A pin to a local account is served here and asks no peer.
 	resp, body, err = rig.turn(t, context.Background(), pinned("local-1"))
@@ -196,25 +188,9 @@ func TestAPinToAnAccountOnAPeerIsServedThere(t *testing.T) {
 	}
 }
 
-// A peer from before §124 says it lacks the account only in its text, and is
-// read that way. A peer that refuses the pinned account for any other reason
+// A peer that refuses the pinned account for any other reason than that it does not hold it
 // has answered: the next peer is not asked, and the turn is not held.
-func TestAPinReadsAnOlderPeerAndTakesAnyOtherAnswerAsTheAnswer(t *testing.T) {
-	t.Run("an older peer's text", func(t *testing.T) {
-		var asked atomic.Int64
-		older := fakePeer(t, http.StatusServiceUnavailable, "account_selection", `requested account "acct-b" not found`, &asked)
-		peerB := newPinPeer(t, "acct-b")
-		rig := newHoldRig(t, holdRigOptions{hold: waitsFor(10 * time.Second), upstream: noLocalUpstream(t), exhausted: true,
-			peers: []*RemotePool{older, peerB.pool("b")}})
-		resp, body, err := rig.turn(t, context.Background(), pinned("acct-b"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		rig.settle(t, 1)
-		if resp.StatusCode != http.StatusOK || !strings.Contains(body, "msg_acct-b") || asked.Load() != 1 {
-			t.Fatalf("got %d %q with the older peer asked %d times; want b's answer after one ask", resp.StatusCode, body, asked.Load())
-		}
-	})
+func TestAPinTakesAnyOtherAnswerAsTheAnswer(t *testing.T) {
 	t.Run("any other refusal", func(t *testing.T) {
 		var asked atomic.Int64
 		refusing := fakePeer(t, http.StatusServiceUnavailable, "account_selection", `requested account "acct-b" answers only the control plane`, &asked)
@@ -233,42 +209,6 @@ func TestAPinReadsAnOlderPeerAndTakesAnyOtherAnswerAsTheAnswer(t *testing.T) {
 			t.Fatalf("refusing peer asked %d times, b %d, holds %d; want once, never, none", asked.Load(), len(peerB.turns()), rig.countLog("proxy hold started"))
 		}
 	})
-}
-
-// The peer that holds the pinned account refuses connections. The pinned turn
-// is held, and it is served on that account once the peer answers, sent to it
-// once.
-func TestAPinnedTurnWaitsForAStoppedPeerAndIsServedOnceItIsBack(t *testing.T) {
-	peerB := newPinPeer(t, "acct-b")
-	w := newWakeBoxServing(t, refusing, peerB.recording(peerB.proxy(t)))
-	w.pool.Token = holdTestProxyToken
-	time.AfterFunc(time.Second, func() { w.start(t); bringBack(&atomic.Bool{}, []*RemotePool{w.pool}) })
-	var local atomic.Int64
-	rig := newHoldRig(t, holdRigOptions{hold: waitsFor(20 * time.Second), upstream: localAnswering(&local),
-		accounts: []accounts.Account{{ID: "local-1", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-local-1"}},
-		peers:    []*RemotePool{w.pool}})
-	started := time.Now()
-	resp, body, err := rig.turn(t, context.Background(), pinned("acct-b"))
-	took := time.Since(started)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rig.settle(t, 1)
-	t.Logf("the pinned turn was held and served in %s", took.Round(time.Millisecond))
-	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "msg_acct-b") {
-		t.Fatalf("got %d %q; logs:\n%s", resp.StatusCode, body, rig.logs.String())
-	}
-	logs := rig.logs.String()
-	if rig.countLog("proxy hold started") != 1 || !strings.Contains(logs, "reason=peers_unreachable:account_not_found") {
-		t.Fatalf("want one hold naming the pinned account's peers; logs:\n%s", logs)
-	}
-	turns := peerB.turns()
-	if len(turns) != 1 || turns[0].Get("X-Subrouter-Account") != "acct-b" || peerB.upstream.Load() != 1 {
-		t.Fatalf("the peer saw %d turns and served %d; want the pinned turn once", len(turns), peerB.upstream.Load())
-	}
-	if local.Load() != 0 {
-		t.Fatal("the pinned turn reached this daemon's upstream")
-	}
 }
 
 // A pin that may not travel keeps today's answer: no peer is asked.
@@ -294,66 +234,5 @@ func TestAPinThatMayNotTravelIsNotForwarded(t *testing.T) {
 				t.Fatalf("got %d %q with the peer asked %d times; want today's 503 and no peer asked", resp.StatusCode, body, len(peerB.turns()))
 			}
 		})
-	}
-}
-
-// PATCHES §127: two stopped peers, each listing its own account at its last
-// usage read. A pin to the second one's account waits for it alone and is served
-// there; the first, which never listed it, is never dialed.
-func TestAPinAsksOnlyThePeerThatListedTheAccount(t *testing.T) {
-	peerA, peerB := newPinPeer(t, "acct-a"), newPinPeer(t, "acct-b")
-	boxA := newWakeBoxServing(t, refusing, peerA.recording(peerA.proxy(t)))
-	boxB := newWakeBoxServing(t, refusing, peerB.recording(peerB.proxy(t)))
-	for _, w := range []*wakeBox{boxA, boxB} {
-		w.pool.Token = holdTestProxyToken
-	}
-	time.AfterFunc(time.Second, func() { boxB.start(t); bringBack(&atomic.Bool{}, []*RemotePool{boxB.pool}) })
-	boxA.pool.WithName("router")
-	boxB.pool.WithName("mirror")
-	boxA.pool.admin.store(remotePoolUsagePath, []byte(`[{"id":"acct-a","provider":"claude"}]`), nil)
-	boxB.pool.admin.store(remotePoolUsagePath, []byte(`[{"id":"acct-b","provider":"claude"}]`), nil)
-	var local atomic.Int64
-	rig := newHoldRig(t, holdRigOptions{hold: waitsFor(20 * time.Second), upstream: localAnswering(&local),
-		accounts: []accounts.Account{{ID: "local-1", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-local-1"}},
-		peers:    []*RemotePool{boxA.pool, boxB.pool}})
-
-	resp, body, err := rig.turn(t, context.Background(), pinned("acct-b"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rig.settle(t, 1)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "msg_acct-b") || resp.Header.Get(subrouterPeerHeader) != "mirror" {
-		t.Fatalf("got %d %q from %q; logs:\n%s", resp.StatusCode, body, resp.Header.Get(subrouterPeerHeader), rig.logs.String())
-	}
-	if boxA.refused.Load() != 0 || len(peerA.turns()) != 0 {
-		t.Fatalf("router, which never listed acct-b, was dialed %d times and asked %d times; want nothing",
-			boxA.refused.Load(), len(peerA.turns()))
-	}
-}
-
-// A listing can be stale: the peer that listed the account says it does not
-// hold it, and the rest are asked after it.
-func TestAPinAsksTheRestWhenThePeerThatListedItNoLongerHoldsIt(t *testing.T) {
-	peerA, peerB := newPinPeer(t, "acct-a"), newPinPeer(t, "acct-b")
-	poolA, poolB := peerA.pool("a"), peerB.pool("b")
-	poolA.admin.store(remotePoolUsagePath, []byte(`[{"id":"acct-b","provider":"claude"}]`), nil)
-	rig := newHoldRig(t, holdRigOptions{hold: waitsFor(10 * time.Second), upstream: noLocalUpstream(t), exhausted: true,
-		peers: []*RemotePool{poolB, poolA}})
-
-	resp, body, err := rig.turn(t, context.Background(), pinned("acct-b"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rig.settle(t, 1)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "msg_acct-b") {
-		t.Fatalf("got %d %q; logs:\n%s", resp.StatusCode, body, rig.logs.String())
-	}
-	if len(peerA.turns()) != 1 || peerA.upstream.Load() != 0 || len(peerB.turns()) != 1 {
-		t.Fatalf("a asked %d times (served %d), b asked %d times; want a once and serving none, then b once",
-			len(peerA.turns()), peerA.upstream.Load(), len(peerB.turns()))
-	}
-	logs := rig.logs.String()
-	if a, b := strings.Index(logs, "remote=a"), strings.Index(logs, "remote=b"); a < 0 || b < 0 || a > b {
-		t.Fatalf("a, which listed acct-b, was not asked before b; logs:\n%s", logs)
 	}
 }

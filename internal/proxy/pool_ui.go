@@ -38,6 +38,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -304,28 +305,14 @@ type poolRow struct {
 	ResetsFromClaim bool `json:"resets_from_claim,omitempty"`
 }
 
-// poolSpill is the cross-pool verdict for one provider, computed from the REAL
-// rule: the one placement ranking (placeAcrossPools, PATCHES §31 D7) over the
-// local accounts and every eligible peer account, with the same reason text
-// the request path's decision line carries.
+// poolSpill is where a new chat of this machine would go now, for one provider, as `sr
+// budget` ranks what was read last. A turn asks the boxes itself.
 type poolSpill struct {
-	Provider     string  `json:"provider"`
-	PreferPeer   bool    `json:"prefer_peer"`
-	Reason       string  `json:"reason"`
-	LocalBest    string  `json:"local_best,omitempty"`
-	LocalHead    float64 `json:"local_headroom"`
-	LocalBelow   bool    `json:"local_below_floor"`
-	LocalKnown   bool    `json:"local_known"`
-	PeerHeadroom float64 `json:"peer_headroom"`
-	PeerKnown    bool    `json:"peer_known"`
-	// TargetPeer and TargetAccount name the peer account the ranking would
-	// target (PATCHES §31); empty when local wins.
-	TargetPeer    string `json:"target_peer,omitempty"`
-	TargetAccount string `json:"target_account,omitempty"`
-	// Clause and RunnerUp are the decision line's: the comparator clause that
-	// put the winner first and the candidate ranked second.
-	Clause   string `json:"clause,omitempty"`
-	RunnerUp string `json:"runner_up,omitempty"`
+	Provider   accounts.Provider `json:"provider"`
+	PreferPeer bool              `json:"prefer_peer"`
+	Pool       string            `json:"pool"`
+	Account    string            `json:"account"`
+	Reason     string            `json:"reason"`
 }
 
 // poolSession is one LOCAL sticky assignment.
@@ -822,7 +809,7 @@ func (s Server) poolBoard(ctx context.Context, boardModel, machineID string) poo
 	})
 
 	board.Rollup = poolRollupFrom(board.Rows)
-	board.Spill = s.poolSpills(ctx, localAccounts, rankScheduler)
+	board.Spill = s.poolSpills(time.Now())
 	board.Sessions, board.Rollup.OrphanedPins = s.poolSessions(localAccounts, boxStatuses, rows)
 	board.Local.Pins = len(board.Sessions)
 
@@ -1167,63 +1154,16 @@ func (s Server) poolExplanations(localAccounts []accounts.Account, scheduler sel
 	return out
 }
 
-// poolSpills answers "would a new request go to a peer?" per provider, using
-// the real rule rather than a drawing: the ONE placement ranking selection runs
-// (placeAcrossPools, PATCHES §31 D7) over local's accounts and every eligible
-// account of every configured peer, read from each peer's usage body.
-func (s Server) poolSpills(ctx context.Context, localAccounts []accounts.Account, scheduler selectacct.Scheduler) []poolSpill {
-	peers := s.peers()
-	if len(peers) == 0 {
+func (s Server) poolSpills(now time.Time) (out []poolSpill) {
+	if len(s.peers()) == 0 {
 		return nil
 	}
-	now := time.Now()
-	snapshots := make([]AdminSnapshot, len(peers))
-	for i, p := range peers {
-		snapshots[i] = p.AdminGet(ctx, remotePoolUsagePath)
+	entries, _ := s.poolBudgets(now, true)
+	for _, best := range entries { // sorted by provider, those that take no chat last
+		if best.TakesChats && !slices.ContainsFunc(out, func(known poolSpill) bool { return known.Provider == best.Provider }) {
+			out = append(out, poolSpill{best.Provider, best.Pool != poolNameLocal, best.Pool, best.ID, best.Pool + "/" + best.ID + ": " + best.Why})
+		}
 	}
-	byProvider := map[accounts.Provider][]accounts.Account{}
-	for _, account := range oauthAccounts(localAccounts) {
-		byProvider[account.Provider] = append(byProvider[account.Provider], account)
-	}
-	out := make([]poolSpill, 0, len(byProvider))
-	for provider, candidates := range byProvider {
-		var peerCandidates []crossPoolCandidate
-		measured := false
-		for i, p := range peers {
-			found, _, ok := p.decisionCandidates(snapshots[i], string(provider), "", s.scarcity(), nil, now)
-			peerCandidates = append(peerCandidates, found...)
-			measured = measured || ok
-		}
-		placement, err := placeAcrossPools(scheduler, candidates, peerCandidates)
-		if err != nil || !placement.HasLocal {
-			continue
-		}
-		picked := placement.Account
-		score, known := scheduler.LookupScore(schedulerAccountProvider(picked.Provider), picked.ID)
-		headroom := score.Headroom
-		if score.ShortHeadroom < headroom {
-			headroom = score.ShortHeadroom
-		}
-		spill := poolSpill{
-			Provider:   string(provider),
-			PreferPeer: !placement.Local,
-			LocalBest:  picked.ID,
-			LocalHead:  headroom,
-			LocalBelow: !scheduler.UsableForNewSession(schedulerAccountProvider(picked.Provider), picked.ID),
-			LocalKnown: known && score.Fresh,
-		}
-		ranking := &crossPoolRanking{considered: len(peers), measured: measured}
-		spill.Reason = crossPoolReason(placement, ranking)
-		if best := placement.BestPeer; best != nil {
-			spill.PeerHeadroom, spill.PeerKnown = best.Score.Headroom, true
-		}
-		if placement.Peer != nil {
-			spill.TargetPeer, spill.TargetAccount = placement.Peer.Peer.name(), placement.Peer.Account
-		}
-		spill.Clause, spill.RunnerUp = placement.Clause, placement.RunnerUp
-		out = append(out, spill)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Provider < out[j].Provider })
 	return out
 }
 

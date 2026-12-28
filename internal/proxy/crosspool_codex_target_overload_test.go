@@ -138,10 +138,6 @@ func TestAPersistentProvider503OnATargetedCodexTurnIsStampedOverload(t *testing.
 	if stamp := response.Header.Get(remotePoolTransientHeader); stamp != remotePoolTransientOverload {
 		t.Fatalf("transient header %q, want %q", stamp, remotePoolTransientOverload)
 	}
-	sw := classifyAccountSwitch(accountSwitchEvidence{PeerStatus: response.StatusCode, PeerHeader: response.Header})
-	if sw.Kind != switchNone {
-		t.Fatalf("the decider reads it as %s/%q; a provider 503 keeps the hold (P8)", sw.Kind, sw.Reason)
-	}
 	// Marks steer a switch; a targeted turn cannot switch, and its account
 	// is the decider's to move.
 	if marks := server.SchedulerRef.CapacityMarks(accounts.ProviderCodex, "gpt-6-astra", selectacct.CapacityAnyTier); len(marks) != 0 {

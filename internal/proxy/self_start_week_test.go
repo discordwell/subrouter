@@ -654,7 +654,7 @@ func (d *unstartedCodexDaemon) selfStartShown(t *testing.T, account string) (map
 func codexSpill(t *testing.T, board poolBoard) poolSpill {
 	t.Helper()
 	for _, spill := range board.Spill {
-		if spill.Provider == string(accounts.ProviderCodex) {
+		if spill.Provider == accounts.ProviderCodex {
 			return spill
 		}
 	}
@@ -869,8 +869,8 @@ func TestAPeersOwnStartIsShownAndRanksNothing(t *testing.T) {
 		t.Fatalf("the box's row before its send: %+v; want a pristine box row with no self_start", row)
 	}
 	ranked := codexSpill(t, before)
-	if !ranked.PreferPeer || ranked.TargetAccount != freshAccount || ranked.Clause != reasonWeekNotStarted {
-		t.Fatalf("calibration: before the box's send the ranking is %+v; want the box's %s first by %q", ranked, freshAccount, reasonWeekNotStarted)
+	if !ranked.PreferPeer || ranked.Account != freshAccount {
+		t.Fatalf("calibration: before the box's send the ranking is %+v; want the box's %s first", ranked, freshAccount)
 	}
 
 	sent := time.Now().Truncate(time.Second)
@@ -895,8 +895,7 @@ func TestAPeersOwnStartIsShownAndRanksNothing(t *testing.T) {
 	if row.State != poolStatePristine || row.Fuse == nil || row.Fuse.State != poolFusePristine {
 		t.Fatalf("the box's row after its send: %+v; want pristine with a PRISTINE fuse", row)
 	}
-	if got := codexSpill(t, after); got.PreferPeer != ranked.PreferPeer || got.TargetPeer != ranked.TargetPeer ||
-		got.TargetAccount != ranked.TargetAccount || got.Clause != ranked.Clause || got.LocalBest != ranked.LocalBest {
+	if got := codexSpill(t, after); got.PreferPeer != ranked.PreferPeer || got.Account != ranked.Account {
 		t.Fatalf("the box's send changed the ranking here: %+v, before it %+v", got, ranked)
 	}
 }

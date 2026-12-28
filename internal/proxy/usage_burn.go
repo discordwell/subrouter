@@ -35,9 +35,9 @@ const (
 	// usageBurnAtLimit is the used fraction at which an account counts as at
 	// its limit: it could take no more of the demand sent to it.
 	usageBurnAtLimit = 0.995
-	// usageBurnPeerMaxAge is the oldest peer body whose figures are counted,
-	// the age at which its verdicts no longer rank.
-	usageBurnPeerMaxAge = remotePoolDecisionBodyMaxAge
+	// usageBurnPeerMaxAge is the oldest page of a box whose figures are counted: as long as
+	// the box goes by its last good reading itself (usageStatusLastGoodTTL).
+	usageBurnPeerMaxAge = 15 * time.Minute
 )
 
 // usageBurnWindow is one window a figure is read over: length long, ending

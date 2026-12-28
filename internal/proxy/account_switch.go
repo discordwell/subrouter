@@ -22,10 +22,9 @@ import (
 // that one turn is served elsewhere.
 //
 // This is the ONE place that decides which is which. Every consumer -- the
-// peer forward (HTTP and websocket), the held-turn pre-check, the no-account
-// chain -- builds evidence and acts on Kind; none re-derives it. Only Forced
-// ends a hold, moves a pin, sets remotePoolTurn.forcedSwitch, marks a peer's
-// account refused, and triggers the cross-pool recompute.
+// handover to a box (handTo), the usage failover, the refresh -- builds evidence
+// and acts on Kind; none re-derives it. Only Forced ends a hold, moves a pin, sets
+// remotePoolTurn.forcedSwitch and triggers the cross-pool recompute.
 
 type accountSwitchKind int
 
@@ -51,15 +50,10 @@ type accountSwitch struct {
 	Reason string
 }
 
-var peerDownSwitch = accountSwitch{switchForced, "peer_down"}
-
 // accountSwitchEvidence is everything a caller observed about one attempt on
 // one account. Callers fill what they saw and leave the rest zero.
 type accountSwitchEvidence struct {
-	// ClientCanceled: the client went away; nothing is known about the account.
-	ClientCanceled bool
-	// Peer attempt: its status and headers when it answered, its error when it
-	// did not.
+	// What a box said that was told to take the chat, or why it said nothing.
 	PeerStatus int
 	PeerHeader http.Header
 	PeerErr    error
@@ -95,32 +89,19 @@ type accountSwitchEvidence struct {
 // match wins; each row names the existing code it stands for.
 func classifyAccountSwitch(e accountSwitchEvidence) accountSwitch {
 	switch {
-	case e.ClientCanceled:
-		// remote_pool.go forward: a cancel is not the peer's fault and ends no hold.
-		return accountSwitch{switchNone, "client_canceled"}
 	case e.PeerHeader != nil && strings.TrimSpace(e.PeerHeader.Get(remotePoolTargetRefusedHeader)) != "":
-		// The owning daemon refused the target, before or after upstream; its
-		// presence IS the refusal, whatever the status and whatever the reason.
+		// The box refused the account; the header IS the refusal, whatever the
+		// status and whatever the reason.
 		return accountSwitch{switchForced, strings.TrimSpace(e.PeerHeader.Get(remotePoolTargetRefusedHeader))}
 	case e.PeerErr != nil:
 		// One failed round trip is a blip: the hold survives.
 		return accountSwitch{switchTransient, "peer_unreachable"}
-	case e.PeerHeader != nil && e.PeerHeader.Get(remotePoolTransientHeader) == remotePoolTransientOverload:
-		// A targeted turn's provider-side 5xx, already retried on the target by
-		// its owner: nothing about the account. Passed through like any answer
-		// (a 529 always was), the hold kept; never served elsewhere, which
-		// would only add load to a provider-wide incident (the reason local
-		// failover never forwards an overload to a peer).
-		return accountSwitch{switchNone, "overload"}
 	case e.PeerStatus == http.StatusBadGateway && e.PeerHeader != nil && e.PeerHeader.Get(remotePoolTransientHeader) != "":
 		// The peer's token refresh reached no verdict.
 		return accountSwitch{switchTransient, "refresh_no_verdict"}
-	case e.PeerStatus == http.StatusTooManyRequests && e.PeerHeader != nil && e.PeerHeader.Get(remotePoolTransientHeader) != "":
-		// The target is limited, not spent (the owning daemon stamped it).
-		return accountSwitch{switchTransient, "rate_limited"}
-	case e.PeerStatus == http.StatusTooManyRequests || e.PeerStatus == http.StatusServiceUnavailable:
-		// "My pool is spent" (or a lifecycle 503): the hold ends.
-		return accountSwitch{switchForced, "peer_declined"}
+	case e.PeerStatus != 0 && e.PeerStatus != http.StatusNoContent:
+		// Its pool is spent, or its build knows no such question.
+		return accountSwitch{switchForced, peerDeclined}
 	case e.RefreshErr != nil && errors.Is(e.RefreshErr, agentclaude.ErrCredentialUnchecked),
 		e.RefreshErr == nil && e.StoreSilent:
 		// The credential store did not answer (PATCHES §28): nobody looked at

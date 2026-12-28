@@ -3,12 +3,11 @@ package proxy
 import (
 	"cmp"
 	"context"
-	"encoding/json"
-	"io"
 	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,58 +15,43 @@ import (
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 )
 
 // Cross-pool placement (PATCHES §31; owner rules P1-P9, design D2-D7).
 //
 // ONE ranking decides where a session goes, over everything this daemon can
-// see: its own accounts and every eligible account of every configured peer,
-// each peer account carrying its owner's published verdict (Score.Remote,
-// Score.PeerVerdict) and its budget. placeAcrossPools is that ranking: the shared
-// comparator (selectacct compare, through Pick/Explain) run ONCE over the merged
-// list. With zero peers it is exactly this daemon's own pick (pickRoutingAccount
-// calls it), which is what makes "the box's own selection" and "the laptop's
-// cross-pool decision" the same function.
+// see: its own accounts, and what every box offers of its own for this turn
+// (asking.go). An offer is a budget.Offer whoever makes it, and compareOffers is
+// the one order. With no boxes it is exactly this daemon's own pick.
 //
 // Every re-rank site calls it: a new session, a cold session (P9, from
-// migrateIdleSessionAcross), a forced switch (P8: a hold ended by force, a refusal),
-// a refusal recompute (P6) and a delegated session whose account ran out (P4).
-// Stickiness -- the warm rule, eviction, forced-vs-transient, the per-provider
-// cold rules (selection_policy.go) -- decides only WHETHER a session re-ranks;
-// it never ranks.
+// migrateIdleSessionAcross), a forced switch (P8: a hold ended by force, a refusal)
+// and a refusal recompute (P6). Stickiness -- the warm rule, eviction,
+// forced-vs-transient, the per-provider cold rules (selection_policy.go) -- decides
+// only WHETHER a session re-ranks; it never ranks.
 //
-// The winner is targeted (X-Subrouter-Target-Account): the peer serves exactly
-// that account or refuses before contacting upstream, and a refusal recomputes
-// over what is left, at most remotePoolMaxTargetRefusals failed peer attempts
-// per turn, then local.
+// The winner is targeted (X-Subrouter-Target-Account): its box takes the chat on
+// exactly that account or refuses, and a refusal recomputes over what is left, at
+// most remotePoolMaxTargetRefusals failed attempts per turn, then local.
 
 // remotePoolTurn is one client request's cross-pool state (P6/D4), shared by
-// every entry point that can forward -- the held turn, the decision, the
-// no-account chain, the transient one-turn serve and the transport stage -- so
-// the refusal bound is per TURN, not per entry point.
+// every entry point that can give the chat to a box -- the held turn, the decision,
+// the no-account chain and the transport stage -- so the refusal bound is per TURN,
+// not per entry point.
 type remotePoolTurn struct {
 	mu           sync.Mutex
 	failed       map[remotePoolTargetKey]string // (peer, account) refused or failed this turn -> reason
-	downPeers    map[string]bool                // peers unreachable this turn
-	attempts     int                            // failed peer attempts; bound remotePoolMaxTargetRefusals
-	stayLocal    bool                           // a held turn failed TRANSIENTLY: no more peer attempts
+	downPeers    map[string]bool                // boxes that are asked for nothing more this turn
+	attempts     int                            // failed attempts; bound remotePoolMaxTargetRefusals
 	forcedSwitch bool                           // a hold ended by force: re-rank the local pin too
 	lastRefused  remotePoolTargetKey            // for the recompute log line
 	lastReason   string
-	unsentPeers  map[string]bool // peers whose request never left this turn (DNS, dial, TLS, an open breaker)
-	peerReached  bool            // a peer answered this turn, or may be running it
-	mayRun       *mayRunPeers    // peers that may be running this request, from any of its hold attempts
-	// subagentFable: a subagent's Fable turn, which a held account whose
-	// Fable pool is spent serves as Opus (serveHeldAttempt).
-	subagentFable bool
-	// fable: any other Fable turn §11 may serve as Opus. A held account whose
-	// Fable pool is spent serves it as Opus when no account has Fable left
-	// (PATCHES §116).
-	fable bool
 	// mainModelRelease: this turn released its session on a main model
 	// change (PATCHES §114), not yet logged.
 	mainModelRelease *mainModelRelease
+	// released: the same, for the question to the boxes. One that served the chat on
+	// this model within the hour has its cache, and says so.
+	released bool
 	// placement is the turn's placement in flight (PATCHES §117): every
 	// ranking of the turn records where it placed the session. Nil for a turn
 	// that places nothing.
@@ -81,12 +65,8 @@ type remotePoolTurn struct {
 
 type remotePoolTargetKey struct{ Peer, Account string }
 
-// newRemotePoolTurn starts one attempt's cross-pool state. The peers that may
-// be running the request carry over from its earlier hold attempts (PATCHES
-// §67).
 func newRemotePoolTurn(ctx context.Context) *remotePoolTurn {
-	t := &remotePoolTurn{failed: map[remotePoolTargetKey]string{}, downPeers: map[string]bool{}, unsentPeers: map[string]bool{},
-		mayRun: holdMayRun(ctx), heard: map[string][]heardBox{}}
+	t := &remotePoolTurn{failed: map[remotePoolTargetKey]string{}, downPeers: map[string]bool{}, heard: map[string][]heardBox{}}
 	if brought := relayTurnOf(ctx); brought != nil {
 		t.heard[brought.heardModel], t.waited, t.until = brought.heard, brought.waited, brought.came.Add(relay.AskFor)
 	}
@@ -97,50 +77,6 @@ func newRemotePoolTurn(ctx context.Context) *remotePoolTurn {
 func (t *remotePoolTurn) forget(p *RemotePool) {
 	for model, heard := range t.heard {
 		t.heard[model] = slices.DeleteFunc(slices.Clone(heard), func(h heardBox) bool { return h.peer == p })
-	}
-}
-
-// mayRunPeers is the peers a request's forward reached without an answer (a
-// header timeout, a connection cut after it left). Any of them may be running
-// it, so it is never sent to them again (PATCHES §58). The hold shares one
-// across a request's attempts, because each attempt starts a fresh turn
-// (PATCHES §67).
-type mayRunPeers struct {
-	mu    sync.Mutex
-	peers map[string]bool
-}
-
-func (m *mayRunPeers) add(peer string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.peers == nil {
-		m.peers = map[string]bool{}
-	}
-	m.peers[peer] = true
-}
-
-func (m *mayRunPeers) any() bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return len(m.peers) > 0
-}
-
-func (m *mayRunPeers) has(peer string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.peers[peer]
-}
-
-// noteReachLocked books whether a failed attempt's request left for the
-// peer, and whether the peer may be running it. t.mu is held.
-func (t *remotePoolTurn) noteReachLocked(peer string, out peerForwardOutcome) {
-	if out.NeverSent {
-		t.unsentPeers[peer] = true
-		return
-	}
-	t.peerReached = true
-	if out.Unreachable {
-		t.mayRun.add(peer)
 	}
 }
 
@@ -157,70 +93,38 @@ func (t *remotePoolTurn) excluded(peer, account string) bool {
 	return failed
 }
 
-// peerUsable is Server.peerUsable for this turn. A peer it skips for an open
-// breaker is booked as one its request never left for: the breaker may close
-// before the turn is answered, and peersUnreachable must read what the turn
-// found, not the breaker as it is by then.
-func (t *remotePoolTurn) peerUsable(s Server, p *RemotePool, r *http.Request) bool {
-	if !s.peerOpenTo(p, r) {
-		return false
-	}
-	if p.breaker.allow(time.Now()) {
-		return true
-	}
-	if t != nil {
-		t.mu.Lock()
-		t.unsentPeers[p.name()] = true
-		t.mu.Unlock()
-	}
-	return false
-}
-
 func (t *remotePoolTurn) peerDown(peer string) bool {
 	if t == nil {
 		return false
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.downPeers[peer] || t.mayRun.has(peer)
+	return t.downPeers[peer]
 }
 
-// recordFailure books one failed peer attempt. An unreachable peer is excluded
-// whole for the rest of the turn (Deviation X5: it also counts toward the
-// bound, or a blackholed peer would cost a header timeout per attempt); a
-// refusal excludes only that account. A request that never left does not
-// count toward the bound: nothing was sent, and the peer is excluded, so each
-// peer costs at most one failed dial a turn and every peer gets asked.
-func (t *remotePoolTurn) recordFailure(peer, account string, out peerForwardOutcome) {
+// recordFailure books one failed attempt. A box that has not answered, or that declined
+// whole, is left out for the rest of the turn; a refusal leaves out only that account. A
+// box that has not answered does not count toward the bound, so each costs at most one
+// wait a turn and every box gets asked.
+func (t *remotePoolTurn) recordFailure(peer, account string, out handing) {
 	if t == nil {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !out.NeverSent {
+	if !out.silent {
 		t.attempts++
 	}
-	t.noteReachLocked(peer, out)
-	reason := out.Switch.Reason
-	if out.Refusal.Reason != "" {
-		reason = out.Refusal.Reason
-	}
 	key := remotePoolTargetKey{peer, account}
-	t.failed[key] = reason
-	if out.Pauses { // without an account named it would say the same, or stand at one gate after the other
-		t.failed[remotePoolTargetKey{Peer: peer}] = reason
-	}
-	if out.Unreachable || out.Switch.Reason == "peer_declined" || account == "" {
-		// Unreachable, or its whole pool declined: nothing on it is worth
-		// another attempt this turn.
+	t.failed[key] = out.why.Reason
+	if out.silent || out.why.Reason == peerDeclined || account == "" {
 		t.downPeers[peer] = true
 	}
-	t.lastRefused, t.lastReason = key, reason
+	t.lastRefused, t.lastReason = key, out.why.Reason
 }
 
-// failedBefore reports a turn on which a peer account already failed -- a held
-// turn refused or ended by its cached verdict -- so the next decision line is a
-// recompute and names what failed (D6).
+// failedBefore reports a turn on which a peer account already failed, so the next
+// decision line is a recompute and names what failed (D6).
 func (t *remotePoolTurn) failedBefore() bool {
 	if t == nil {
 		return false
@@ -239,31 +143,16 @@ func (t *remotePoolTurn) boundReached() bool {
 	return t.attempts >= remotePoolMaxTargetRefusals
 }
 
-// crossPoolCandidate is one peer account competing in the ranking.
+// crossPoolCandidate is one account of a box that competes in the ranking.
 type crossPoolCandidate struct {
-	Peer *RemotePool
-	// Account is the peer's account ID; empty for a peer with no current usage
-	// body (unreadPeers), which places a turn sent there by its own rules.
+	Peer    *RemotePool
 	Account string
-	// Provider is the scheduler provider the account competes under, so it
-	// keeps one ScoreKey in every ranking, with or without local candidates.
-	// Empty in a hand-built
-	// candidate, which then takes the local candidates' provider.
-	Provider accounts.Provider
-	Score    selectacct.Score
-	// Offer is what the account's box offers, or for an older one what its page says that
-	// it would.
+	// Offer is what its box says that it would give the turn, as this daemon's agent sees it.
 	Offer accountOffer
 	// RoomElsewhere: another machine's account has room too.
 	RoomElsewhere bool
-	// Reason is the verdict's reason ("eligible"), or "unread".
-	Reason string
-	// BodyAt is when the usage body this candidate came from was measured; a
-	// refusal is remembered until a newer one.
-	BodyAt time.Time
-	// Placed is how many of this daemon's placements in flight on the account
-	// were chosen after that body: counted in Score.LiveSessions on top of
-	// the peer's own count (PATCHES §117).
+	// Placed is how many of this daemon's placements in flight on the account the box
+	// may not have counted: they are in Offer (PATCHES §117).
 	Placed int
 }
 
@@ -279,15 +168,12 @@ type crossPoolPlacement struct {
 	// either way (it names the peer_* fields of the decision log).
 	Peer     *crossPoolCandidate
 	BestPeer *crossPoolCandidate
-	// Clause is the comparator clause that put the winner first -- over
-	// RunnerUp, the candidate ranked second (Explain compares each entry with
-	// the one below it). RunnerUp is a local account ID or "<peer>/<account>"
-	// ("<peer>/unread" for a peer with no current body). Both empty when no peer
-	// competed: the ranking then is this daemon's own Pick.
+	// Why is what spoke for the winner, for a person who asks. Clause says the same in
+	// the decision log, over RunnerUp, the candidate ranked second: a local account ID or
+	// "<peer>/<account>". Both are empty when no peer competed.
+	Why      string
 	Clause   string
 	RunnerUp string
-	// Why is what spoke for the winner, for a person who asks.
-	Why string
 }
 
 func (p crossPoolPlacement) winner() string {
@@ -297,127 +183,22 @@ func (p crossPoolPlacement) winner() string {
 	return p.Account.ID
 }
 
-// crossPoolCandidateLabel names a ranked candidate for the decision line.
-func crossPoolCandidateLabel(peer crossPoolCandidate) string {
-	account := peer.Account
-	if account == "" {
-		account = "unread"
-	}
-	return peer.Peer.name() + "/" + account
-}
+func (c crossPoolCandidate) String() string { return c.Peer.name() + "/" + c.Account }
 
-// crossPoolCandidateID is a peer account's name inside the merged ranking. The
-// NUL separators cannot occur in a local account ID, so a peer account can
-// never collide with (or be decorated as) a local one.
-func crossPoolCandidateID(peer, account string) string {
-	return "peer\x00" + peer + "\x00" + account
-}
-
-// placeAcrossPools is THE placement ranking (D7): local candidates and peer
-// candidates in one list, one comparator, one Pick.
-//
-// scheduler is the scheduler selection built for this request -- ForModel
-// narrowed, live debits, parked and live session counts, reserves, the machine
-// term -- so local accounts are ranked exactly as this daemon's own selection
-// ranks them. Peer scores are merged into it as Remote scores, which the
-// scheduler leaves undecorated: their live counts and reserves are the owning
-// daemon's, carried in its verdict.
-//
-// With no peers this IS pickRoutingAccount (the box's own selection).
-func placeAcrossPools(scheduler selectacct.Scheduler, local []accounts.Account, peers []crossPoolCandidate) (crossPoolPlacement, error) {
-	if len(peers) == 0 {
-		picked, err := scheduler.Pick(SchedulerAccounts(local))
-		if err != nil {
-			return crossPoolPlacement{}, err
-		}
-		account, err := matchPickedAccount(local, picked)
-		if err != nil {
-			return crossPoolPlacement{}, err
-		}
-		return crossPoolPlacement{Local: true, Account: account, HasLocal: true, Why: scheduler.Offer(picked, time.Now()).Why(time.Now())}, nil
-	}
-	merged, candidates, byID := mergeAcrossPools(scheduler, local, peers)
-	ranked, err := merged.Explain(candidates)
-	if err != nil || len(ranked) == 0 {
+// placeHere is this daemon's own pick among its accounts, on the scheduler that selection
+// built for this request: ForModel narrowed, with live debits, session counts and reserves.
+func placeHere(scheduler selectacct.Scheduler, local []accounts.Account) (crossPoolPlacement, error) {
+	picked, err := scheduler.Pick(SchedulerAccounts(local))
+	if err != nil {
 		return crossPoolPlacement{}, err
 	}
-	out := crossPoolPlacement{Clause: ranked[0].Reason, Why: merged.Offer(ranked[0].Account, time.Now()).Why(time.Now())}
-	if len(ranked) > 1 {
-		if i, isPeer := byID[ranked[1].Account.ID]; isPeer {
-			out.RunnerUp = crossPoolCandidateLabel(peers[i])
-		} else {
-			out.RunnerUp = ranked[1].Account.ID
-		}
+	i := slices.IndexFunc(local, func(a accounts.Account) bool {
+		return a.ID == picked.ID && accountProviderFor(a.Provider) == picked.Provider
+	})
+	if i < 0 {
+		return crossPoolPlacement{}, errUnknownPickedAccount(picked.ID)
 	}
-	for _, entry := range ranked {
-		if i, isPeer := byID[entry.Account.ID]; isPeer {
-			if out.BestPeer == nil {
-				candidate := peers[i]
-				out.BestPeer = &candidate
-			}
-			continue
-		}
-		if !out.HasLocal {
-			account, err := matchPickedAccount(local, entry.Account)
-			if err != nil {
-				return crossPoolPlacement{}, err
-			}
-			out.Account, out.HasLocal = account, true
-		}
-	}
-	if _, isPeer := byID[ranked[0].Account.ID]; isPeer {
-		out.Peer = out.BestPeer
-	} else {
-		out.Local = true
-	}
-	return out, nil
-}
-
-// mergeAcrossPools is the one list explainAcrossPools ranks: the request's
-// scheduler with every peer candidate merged in as a Remote score, and the
-// candidates, local first.
-func mergeAcrossPools(scheduler selectacct.Scheduler, local []accounts.Account, peers []crossPoolCandidate) (selectacct.Scheduler, []accounts.Account, map[string]int) {
-	// The peers compete in the request's scheduler provider, so their scores
-	// and their placeholder accounts share one ScoreKey space with the local
-	// candidates.
-	provider := accounts.Provider("")
-	if len(local) > 0 {
-		provider = accountProviderFor(local[0].Provider)
-	}
-	merged := scheduler
-	candidates := SchedulerAccounts(local)
-	byID := make(map[string]int, len(peers))
-	for i, peer := range peers {
-		placeholder := peer.placeholder(provider)
-		score := peer.Score
-		score.AccountID, score.Provider, score.Remote = placeholder.ID, placeholder.Provider, true
-		merged = merged.WithScore(score)
-		candidates = append(candidates, placeholder)
-		byID[placeholder.ID] = i
-	}
-	return merged, candidates, byID
-}
-
-// placeholder is the account a peer candidate competes as in the merged
-// ranking: its crossPoolCandidateID under its own provider, or fallback (the
-// local candidates') when it carries none.
-func (c crossPoolCandidate) placeholder(fallback accounts.Provider) accounts.Account {
-	provider := fallback
-	if c.Provider != "" {
-		provider = c.Provider
-	}
-	return accounts.Account{ID: crossPoolCandidateID(c.Peer.name(), c.Account), Provider: provider, AuthMode: accounts.AuthModeOAuth}
-}
-
-// matchPickedAccount maps the scheduler's winner back to the full local
-// account (pickRoutingAccount's own lookup).
-func matchPickedAccount(local []accounts.Account, picked accounts.Account) (accounts.Account, error) {
-	for _, candidate := range local {
-		if candidate.ID == picked.ID && accountProviderFor(candidate.Provider) == picked.Provider {
-			return candidate, nil
-		}
-	}
-	return accounts.Account{}, errUnknownPickedAccount(picked.ID)
+	return crossPoolPlacement{Local: true, Account: local[i], HasLocal: true, Why: scheduler.Offer(picked, time.Now()).Why(time.Now())}, nil
 }
 
 type errUnknownPickedAccount string
@@ -448,9 +229,9 @@ type crossPoolRanking struct {
 	poolModel string
 	turn      *remotePoolTurn
 
-	fetched    bool
-	snapshots  []crossPoolPeerSnapshot
-	considered int
+	// roomOnly leaves out a box's account that has its number of chats: one here may
+	// have room yet, and takes the chat after this. It is set for a chat that lost its box.
+	roomOnly bool
 
 	// Set by the last ranking selection ran.
 	ranked       bool
@@ -458,32 +239,14 @@ type crossPoolRanking struct {
 	local        []accounts.Account
 	placement    crossPoolPlacement
 	candidates   int
-	excluded     int
+	considered   int
 	measured     bool
 	kept         string
 	sessionState string
 
-	// targetedOnly keeps every UNTARGETED forward out of this turn, recomputes
-	// included: no peer without a current usage body competes (unreadPeers),
-	// and nothing ends in the last resort (Deviation X2). The peer places such
-	// a turn by its own rules -- past an account's number of sessions, onto accounts
-	// whose 5h windows are spent (the 9/27 incident). Set where an account here
-	// can serve the turn: a forced switch inside local failover (next serves
-	// it) and a cold session whose own account is still the best LOCAL one (P9).
-	targetedOnly bool
-	// crowdedToo has a peer asked untargeted after all, when no account is open and one
-	// of its accounts has something left with its number of sessions on it: the peer
-	// places a session on such an account, and refuses one that is sent there by name.
-	crowdedToo bool
-
 	// localStart is selection's pick while a peer's account is tried first:
 	// it is noted if the turn comes back to it (noteDeferredLocalSession).
 	localStart *deferredLocalStart
-}
-
-type crossPoolPeerSnapshot struct {
-	peer     *RemotePool
-	snapshot AdminSnapshot
 }
 
 func (s Server) newCrossPoolRanking(r *http.Request, provider accounts.Provider, poolModel string, turn *remotePoolTurn) *crossPoolRanking {
@@ -497,14 +260,6 @@ func (c *crossPoolRanking) keep(reason, state string) {
 		return
 	}
 	c.kept, c.sessionState = reason, state
-}
-
-// targetedPeersOnly makes every ranking left in this turn name an account
-// (targetedOnly). Nil-safe.
-func (c *crossPoolRanking) targetedPeersOnly() {
-	if c != nil {
-		c.targetedOnly = true
-	}
 }
 
 func (c *crossPoolRanking) rankedAlready() bool {
@@ -521,146 +276,17 @@ func (c *crossPoolRanking) invalidate() {
 	c.kept = ""
 }
 
-// fetch reads every usable peer's usage body, in parallel, waiting at most
-// remotePoolDecisionFetchBudget for any that are not cached (X6). Once per turn.
-func (c *crossPoolRanking) fetch() {
-	if c.fetched {
-		return
-	}
-	c.fetched = true
-	var peers []*RemotePool
-	for _, p := range c.server.peers() {
-		if c.turn.peerDown(p.name()) || !c.turn.peerUsable(c.server, p, c.request) {
-			continue
-		}
-		peers = append(peers, p)
-	}
-	c.considered = len(peers)
-	c.snapshots = make([]crossPoolPeerSnapshot, len(peers))
-	deadline := time.Now().Add(remotePoolDecisionFetchBudget)
-	var wg sync.WaitGroup
-	for i, p := range peers {
-		wg.Add(1)
-		go func(i int, p *RemotePool) {
-			defer wg.Done()
-			c.snapshots[i] = crossPoolPeerSnapshot{peer: p, snapshot: p.usageForDecision(deadline)}
-		}(i, p)
-	}
-	wg.Wait()
-}
-
-// peerCandidates is every peer account that may compete right now: fetched
-// once per turn, filtered on every call by this turn's failures and each
-// peer's refusal marks.
-func (c *crossPoolRanking) peerCandidates() (out []crossPoolCandidate, excluded int, measured bool) {
-	if c == nil {
-		return nil, 0, false
-	}
-	c.fetch()
-	return c.candidatesOf(c.snapshots)
-}
-
-func (c *crossPoolRanking) candidatesOf(pages []crossPoolPeerSnapshot) (out []crossPoolCandidate, excluded int, measured bool) {
-	now, scarce := time.Now(), c.server.scarcity()
-	for _, entry := range pages {
-		if c.turn.peerDown(entry.peer.name()) {
-			continue
-		}
-		candidates, skipped, ok := entry.peer.decisionCandidates(entry.snapshot, string(c.provider), c.poolModel, scarce, c.turn, now)
-		out = append(out, candidates...)
-		excluded += skipped
-		measured = measured || ok
-	}
-	return out, excluded, measured
-}
-
-// unreadPeers is each peer with no current usage body, such as in the minutes
-// after a restart or on a slow network, as one place the budget model has no
-// reading of (PATCHES §146.3). It ranks after a local account with room and
-// before one that is full, and a turn sent there is placed by the peer's own
-// rules. Without it a peer nobody has read has no accounts, and every new
-// session goes to this daemon's own.
-func (c *crossPoolRanking) unreadPeers() (out []crossPoolCandidate) {
-	if c.targetedOnly {
-		return nil
-	}
-	now := time.Now()
-	for _, entry := range c.snapshots {
-		name, usage := entry.peer.name(), entry.snapshot
-		if len(usage.Body) > 0 && verdictsCurrent(usage.At, now) || c.turn.excluded(name, "") {
-			continue
-		}
-		out = append(out, crossPoolCandidate{Peer: entry.peer, Provider: accountProviderFor(c.provider), Reason: "unread",
-			Score: selectacct.Score{Headroom: 1, ShortHeadroom: 1}})
-	}
-	return out
-}
-
-// pooled is what a row of the peer's body read at bodyAt says for one quota pool, with
-// the new sessions that this daemon has placed on the account since: they are live
-// there, and its owner's number of them stands (PATCHES §117), so an account that they
-// bring to it is at its cap. It also says how many those are.
-func (p *RemotePool) pooled(row remotePoolAccountUsage, poolKey string, turn *remotePoolTurn, bodyAt time.Time) (remotePoolNormalized, int) {
-	normalized := row.Normalized
-	if pool, ok := row.Normalized.Pools[poolKey]; ok && poolKey != "" {
-		normalized = inheritPeerAccountFacts(pool, row.Normalized)
-	}
-	placed := turn.placedSince(p.name(), row.Provider, row.ID, bodyAt)
-	if verdict := normalized.NewSession; verdict != nil && placed > 0 {
-		counted := verdict.Placed(placed)
-		normalized.NewSession = &counted
-	}
-	return normalized, placed
-}
-
-// crowdedPeers is each peer with an account at its number of sessions, as one place
-// for the turn.
-func (c *crossPoolRanking) crowdedPeers() (out []crossPoolCandidate) {
-	for _, entry := range c.snapshots {
-		if entry.peer.crowdedAccount(entry.snapshot, c, "") && !c.turn.excluded(entry.peer.name(), "") {
-			out = append(out, crossPoolCandidate{Peer: entry.peer, Provider: accountProviderFor(c.provider), Reason: selectacct.VerdictAtCap,
-				Score: selectacct.Score{Headroom: 1, ShortHeadroom: 1}})
-		}
-	}
-	return out
-}
-
-// crowdedAccount is whether the peer, by its last body, has an account other than but
-// that has its number of sessions, and something left for the ranking's model.
-func (p *RemotePool) crowdedAccount(snapshot AdminSnapshot, c *crossPoolRanking, but string) bool {
-	rows, err := p.decoded.rows(snapshot.Body)
-	if err != nil || !verdictsCurrent(snapshot.At, time.Now()) {
-		return false
-	}
-	return slices.ContainsFunc(rows, func(row remotePoolAccountUsage) bool {
-		if row.Provider != string(c.provider) || row.ID == but || row.unmeasured() || row.knownInvalid() || c.turn.excluded(p.name(), row.ID) || p.refusedFor(row.Provider, row.ID, snapshot.At) {
-			return false
-		}
-		normalized, _ := p.pooled(row, selectacct.ModelKey(c.poolModel), c.turn, snapshot.At)
-		return normalized.NewSession != nil && normalized.NewSession.Reason == selectacct.VerdictAtCap
-	})
-}
-
 // rank runs the ONE ranking over this daemon's accounts and what the boxes offer, and
 // records it as this turn's placement: the ranking and the placement it records are one
 // choice (PATCHES §117), made once the boxes have been heard.
 func (c *crossPoolRanking) rank(scheduler selectacct.Scheduler, local []accounts.Account, state string) (crossPoolPlacement, error) {
-	if !callerIsHere(c.request) {
-		scheduler = scheduler.WithEqualPools()
-	}
 	c.hear(func() bool {
 		return slices.ContainsFunc(c.server.offers(scheduler, local, c.turn.turnPlacement().session()), accountOffer.room)
 	})
-	first := !c.ranked && !c.turn.failedBefore()
-	var placement, byCopies crossPoolPlacement
-	var places []crossPoolCandidate
-	err := c.turn.turnPlacement().choose(func(live map[string]int) (placedAccount, error) {
-		scheduler := withLiveCounts(scheduler, live)
-		if first {
-			byCopies = c.placeByCopies(scheduler, local)
-		}
-		var err error
-		placement, places, err = c.place(scheduler, local)
+	var placement crossPoolPlacement
+	var places int
+	err := c.turn.turnPlacement().choose(func(live map[string]int) (on placedAccount, err error) {
+		placement, places, err = c.place(withLiveCounts(scheduler, live), local)
 		return c.placedOn(placement), err
 	})
 	if err != nil {
@@ -668,12 +294,9 @@ func (c *crossPoolRanking) rank(scheduler selectacct.Scheduler, local []accounts
 	}
 	c.turn.turnPlacement().speaksFor(placement.winner(), placement.Why)
 	c.server.logPlacement(c.turn.turnPlacement(), placement)
-	if first {
-		c.logBoth(placement, byCopies)
-	}
 	c.ranked = true
 	c.scheduler, c.local, c.placement = scheduler, local, placement
-	c.candidates = len(local) + len(places)
+	c.candidates = len(local) + places
 	if state != "" {
 		c.sessionState = state
 	}
@@ -681,15 +304,10 @@ func (c *crossPoolRanking) rank(scheduler selectacct.Scheduler, local []accounts
 	return placement, nil
 }
 
-// placedOn is where a ranking's answer places the turn: the peer account it
-// targets, or the local account. An untargeted forward is placed by the peer's
-// own rules, so it is counted nowhere here.
+// placedOn is where a ranking's answer places the turn.
 func (c *crossPoolRanking) placedOn(placement crossPoolPlacement) placedAccount {
 	switch {
 	case placement.Peer != nil:
-		if placement.Peer.Account == "" {
-			return placedAccount{}
-		}
 		return peerPlacement(placement.Peer.Peer.name(), string(c.provider), placement.Peer.Account)
 	case placement.HasLocal:
 		return localPlacement(placement.Account)
@@ -698,38 +316,24 @@ func (c *crossPoolRanking) placedOn(placement crossPoolPlacement) placedAccount 
 }
 
 // recompute re-runs the last ranking with this turn's failures removed (P6).
-// With no local candidates (the no-account chain, the transport stage) it
-// ranks the peers alone.
 func (c *crossPoolRanking) recompute() (crossPoolPlacement, error) {
-	scheduler, local := c.scheduler, c.local
-	if !c.ranked {
-		scheduler = c.peersOnlyScheduler()
-	}
-	return c.rank(scheduler, local, "")
-}
-
-// peersOnlyScheduler is the scheduler a ranking of peers' accounts alone starts
-// from: no local score, and the turn's model.
-func (c *crossPoolRanking) peersOnlyScheduler() selectacct.Scheduler {
-	return selectacct.NewScheduler(nil).ForModel(c.poolModel)
+	return c.rank(c.scheduler, c.local, "")
 }
 
 // forcedRerank is the ranking of a FORCED switch that local can serve (P8):
 // next -- the best local replacement, which serves the turn if no peer account
-// outranks it -- against every targetable peer account. Every forced re-rank
+// outranks it -- against what every box offers. Every forced re-rank
 // site with a local replacement in hand calls it: the usage failover
 // (forcedSwitchAcrossPools), a dead credential (the handler, after
 // refreshSelectedAccount failed over) and the Opus substitution stage. next
-// stays in every recompute after a refusal (P6), and no peer is sent the turn
-// untargeted (targetedOnly).
+// stays in every recompute after a refusal (P6).
 func (c *crossPoolRanking) forcedRerank(scheduler selectacct.Scheduler, next accounts.Account) (crossPoolPlacement, error) {
-	c.targetedPeersOnly()
 	return c.rank(scheduler, []accounts.Account{next}, "forced")
 }
 
-// rankPeersOnly ranks the peers with no local candidate: local cannot serve.
+// rankPeersOnly ranks what the boxes offer alone: local cannot serve.
 func (c *crossPoolRanking) rankPeersOnly() (crossPoolPlacement, error) {
-	return c.rank(c.peersOnlyScheduler(), nil, "")
+	return c.rank(selectacct.NewScheduler(nil).ForModel(c.poolModel), nil, "")
 }
 
 // placeForSession is where selection ranks. ranking nil is this daemon's own
@@ -753,7 +357,7 @@ func (s Server) placeForSession(scheduler selectacct.Scheduler, local []accounts
 	var placed crossPoolPlacement
 	err := placement.choose(func(live map[string]int) (placedAccount, error) {
 		var err error
-		placed, err = placeAcrossPools(withLiveCounts(scheduler, live), local, nil)
+		placed, err = placeHere(withLiveCounts(scheduler, live), local)
 		return localPlacement(placed.Account), err
 	})
 	if err == nil {
@@ -761,147 +365,6 @@ func (s Server) placeForSession(scheduler selectacct.Scheduler, local []accounts
 		s.logPlacement(placement, placed)
 	}
 	return placed, err
-}
-
-// verdictsCurrent reports a usage body read at at that is young enough for
-// its verdicts to rank at now; a body with no time is read as of now.
-func verdictsCurrent(at, now time.Time) bool {
-	return at.IsZero() || now.Sub(at) <= remotePoolDecisionBodyMaxAge
-}
-
-// remotePoolDecisionBodyMaxAge is how old a verdict body may be and still
-// rank: the peer's own last-good horizon (usageStatusLastGoodTTL), so the two
-// ends of the wire age a reading alike.
-const remotePoolDecisionBodyMaxAge = 15 * time.Minute
-
-// decodedUsage is the rows of the last usage body a turn read. Placements
-// read them one at a time, inside the choice lock (PATCHES §117), every turn
-// held on the peer reads them too, and a body of 300 kB takes milliseconds to
-// decode, so it is decoded once and not once a turn.
-type decodedUsage struct {
-	mu   sync.Mutex
-	body []byte
-	last []remotePoolAccountUsage
-	err  error
-}
-
-// rows is a body, decoded. The caller must not change the rows.
-func (d *decodedUsage) rows(body []byte) ([]remotePoolAccountUsage, error) {
-	if len(body) == 0 {
-		return nil, io.ErrUnexpectedEOF
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	// The cache hands out one slice for each body it read, and d.body keeps it
-	// from being reused.
-	if len(body) != len(d.body) || &body[0] != &d.body[0] {
-		d.body, d.last = body, nil
-		d.err = json.Unmarshal(body, &d.last)
-	}
-	return d.last, d.err
-}
-
-// decisionCandidates turns one peer usage body into ranking candidates.
-//
-// The peer contributes every account that is measured, not known-invalid, and
-// ELIGIBLE by its own verdict (P3) -- and not refused this turn or since this
-// body. Measured is a fresh row, or one whose last reading the peer itself still
-// goes by. The score is the row's pool entry for this request's quota pool when
-// the peer publishes one, else its top level.
-func (p *RemotePool) decisionCandidates(snapshot AdminSnapshot, provider, poolModel string, scarce map[string]float64, turn *remotePoolTurn, now time.Time) ([]crossPoolCandidate, int, bool) {
-	if p == nil || len(snapshot.Body) == 0 {
-		return nil, 0, false
-	}
-	rows, err := p.decoded.rows(snapshot.Body)
-	if err != nil {
-		return nil, 0, false
-	}
-	// A verdict is a statement about NOW on the peer: eligible, or at its cap.
-	// The admin cache keeps the last good body for as long as the usage endpoint
-	// fails -- which it can while forwards still work -- and a verdict read off
-	// that body kept an account first in every ranking hours after its week
-	// rolled. Past
-	// remotePoolDecisionBodyMaxAge (the peer's own last-good horizon) the
-	// body ranks nothing: this peer is unmeasured, as if it had not answered.
-	if !verdictsCurrent(snapshot.At, now) {
-		return nil, 0, false
-	}
-	bodyAt := snapshot.At
-	if bodyAt.IsZero() {
-		bodyAt = now
-	}
-	poolKey := selectacct.ModelKey(poolModel)
-	var out []crossPoolCandidate
-	excluded := 0
-	for _, row := range rows {
-		if row.Provider != provider {
-			continue
-		}
-		if row.unmeasured() || row.knownInvalid() {
-			excluded++
-			continue
-		}
-		normalized, placed := p.pooled(row, poolKey, turn, snapshot.At)
-		verdict := normalized.NewSession
-		if verdict == nil || !verdict.Eligible {
-			excluded++
-			continue
-		}
-		if turn.excluded(p.name(), row.ID) || p.refusedFor(provider, row.ID, snapshot.At) {
-			excluded++
-			continue
-		}
-		held := budgetAccount(row.budgetRow(bodyAt, scarce), poolKey, now)
-		if held != nil && !row.UsageFetchedAt.value.IsZero() {
-			// Its usage page may refuse just now. The peer then goes by the
-			// last reading until that is too old (budgetAccount), and so does
-			// this daemon.
-			normalized.Fresh = nil
-		}
-		// The body's seconds are counted from when it was read, not from
-		// now: a deadline re-anchored to the clock never arrives.
-		score, ok := normalized.score(row.ID, bodyAt)
-		if !ok {
-			excluded++
-			continue
-		}
-		if !score.WeeklyResetAt.IsZero() && !score.WeeklyResetAt.After(now) {
-			// The week this verdict judged has rolled since the body: its cap
-			// and its headroom describe a week that is over. The next body
-			// judges the new one.
-			excluded++
-			continue
-		}
-		// The peer's numbers are measured; the targeted turns this daemon
-		// sent the account since that body are debited here exactly as a
-		// local account's routed requests are (ApplyLiveDebit).
-		score = selectacct.ApplyLiveDebit(score, p.routed.since(provider, row.ID, snapshot.At))
-		score.Budget, score.Reserve = held, row.Keeps.value
-		out = append(out, crossPoolCandidate{
-			Peer: p, Account: row.ID, Provider: accountProviderFor(accounts.Provider(provider)), Score: score, Reason: verdict.Reason, BodyAt: snapshot.At,
-			Placed: placed,
-		})
-	}
-	return out, excluded, true
-}
-
-// inheritPeerAccountFacts is selectacct's inheritAccountFacts for a published
-// pool entry: a pool narrows which QUOTA a request draws from, it does not
-// repeal the account's weekly roll, and a pool entry without its own verdict
-// is judged by the account's (the owner refuses at request time if the pool
-// itself is spent).
-func inheritPeerAccountFacts(pool, account remotePoolNormalized) remotePoolNormalized {
-	if pool.WeeklyHeadroom == nil || pool.SecondsToWeeklyRoll == nil {
-		pool.WeeklyHeadroom, pool.SecondsToWeeklyRoll = account.WeeklyHeadroom, account.SecondsToWeeklyRoll
-	}
-	if pool.NewSession == nil {
-		pool.NewSession = account.NewSession
-	}
-	// Freshness is the account's, always: a pool comes from the same usage
-	// reading. A peer before PATCHES §52 published every measured pool
-	// fresh:false under a fresh account, so the pool's own field is not read.
-	pool.Fresh = account.Fresh
-	return pool
 }
 
 // --- acting on the ranking ----------------------------------------------------
@@ -914,65 +377,43 @@ type crossPoolLocal struct {
 	// transient refresh, the no-account chain): the decision line's
 	// local_cause. Empty when local was ranked.
 	Cause string
-	// FailedOverFrom is, on the transient refresh, the account selection
-	// chose when its refresh found it dead and Account is the failover
-	// candidate whose refresh then reached no verdict: the decision line's
-	// local_failed_over_from. Empty otherwise.
-	FailedOverFrom string
 }
 
 // serveCrossPoolDecision acts on the placement selection made for this turn:
-// local wins -> false (serve locally); a peer wins -> targeted forward, and on
-// a failed attempt the SAME ranking recomputes without it, until something
-// serves, local wins, or the bound is reached (then local).
-func (s Server) serveCrossPoolDecision(w http.ResponseWriter, r *http.Request, agentType, sessionID string, mode remotePoolHoldMode, local crossPoolLocal, ranking *crossPoolRanking) (served bool) {
+// local wins -> false (serve locally); a peer wins -> its box takes the chat, and on
+// a failed attempt the SAME ranking recomputes without it, until one takes it,
+// local wins, or the bound is reached (then local).
+func (s Server) serveCrossPoolDecision(w http.ResponseWriter, r *http.Request, agentType, sessionID string, local crossPoolLocal, ranking *crossPoolRanking) (handed bool) {
 	clientGone := false
 	defer func() {
 		// Every peer attempt failed and selection's pick serves the turn: it
 		// is a new session there after all.
-		if !served && !clientGone {
+		if !handed && !clientGone {
 			s.noteDeferredLocalSession(ranking, agentType, sessionID)
 		}
 	}()
 	if !ranking.ranked {
-		reason := ranking.kept
-		if reason == "" {
-			reason = crossPoolNotRanked
-		}
-		s.logCrossPoolDecision(r, agentType, sessionID, local, ranking, crossPoolPlacement{Local: true}, reason, false)
+		s.logCrossPoolDecision(agentType, sessionID, local, ranking, crossPoolPlacement{Local: true}, cmp.Or(ranking.kept, crossPoolNotRanked), false)
 		return false
 	}
 	placement := ranking.placement
-	var body *session.Body
-	bodyRead := false
 	for recompute := ranking.turn.failedBefore(); ; recompute = true {
 		if placement.Local || placement.Peer == nil {
-			s.logCrossPoolDecision(r, agentType, sessionID, local, ranking, placement, crossPoolReason(placement, ranking), recompute)
+			s.logCrossPoolDecision(agentType, sessionID, local, ranking, placement, crossPoolReason(placement, ranking), recompute)
 			return false
 		}
-		if !bodyRead {
-			// Buffered once, only now that a peer won: every attempt of the
-			// turn sends byte-identical bytes, and the local path still reads
-			// the restored body.
-			var ok bool
-			if body, ok = replayableForwardBody(r); !ok {
-				s.logCrossPoolDecision(r, agentType, sessionID, local, ranking, crossPoolPlacement{Local: true, BestPeer: placement.Peer},
-					"request body exceeds the replay buffer; staying local", recompute)
-				return false
-			}
-			bodyRead = true
-		}
 		if ranking.turn.boundReached() {
-			s.logCrossPoolDecision(r, agentType, sessionID, local, ranking, crossPoolPlacement{Local: true, BestPeer: placement.Peer},
+			s.logCrossPoolDecision(agentType, sessionID, local, ranking, crossPoolPlacement{Local: true, BestPeer: placement.Peer},
 				"refusal bound reached ("+strconv.Itoa(remotePoolMaxTargetRefusals)+" failed peer attempts); serving locally", recompute)
 			return false
 		}
-		s.logCrossPoolDecision(r, agentType, sessionID, local, ranking, placement, crossPoolReason(placement, ranking), recompute)
-		out := s.attemptCandidate(w, r, agentType, sessionID, body, mode, *placement.Peer, ranking)
-		if out.Served {
+		s.logCrossPoolDecision(agentType, sessionID, local, ranking, placement, crossPoolReason(placement, ranking), recompute)
+		out := s.attemptCandidate(r, agentType, sessionID, r.URL.Path, r.URL.RawQuery, *placement.Peer, ranking)
+		if out.answer != nil {
+			writeResponse(w, out.answer)
 			return true
 		}
-		if out.clientGone() {
+		if out.left {
 			clientGone = true
 			return false
 		}
@@ -984,51 +425,37 @@ func (s Server) serveCrossPoolDecision(w http.ResponseWriter, r *http.Request, a
 	}
 }
 
-// attemptCandidate makes one attempt on a ranked peer candidate and books a
-// failure against the turn and, for a refusal, against the peer's view.
-func (s Server) attemptCandidate(w http.ResponseWriter, r *http.Request, agentType, sessionID string, body *session.Body, mode remotePoolHoldMode, candidate crossPoolCandidate, ranking *crossPoolRanking) peerForwardOutcome {
-	r, target := attemptOn(r, candidate)
-	out := s.serveOnePeerAttempt(w, r, candidate.Peer, agentType, sessionID, body, mode, target)
-	if out.Served || out.clientGone() {
-		return out
+// attemptCandidate has the box of a ranked candidate take the chat, and books a failure
+// against the turn.
+func (s Server) attemptCandidate(r *http.Request, agentType, sessionID, path, rawQuery string, candidate crossPoolCandidate, ranking *crossPoolRanking) handing {
+	r = attemptOn(r, candidate)
+	out := s.handTo(candidate.Peer, r, agentType, sessionID, path, rawQuery, candidate.Account)
+	if out.answer == nil && !out.left {
+		s.bookFailedAttempt(candidate.Peer, candidate.Account, out, ranking.turn, agentType, sessionID)
 	}
-	s.bookFailedAttempt(candidate.Peer, target, candidate.BodyAt, out, ranking.turn, ranking.provider, agentType, sessionID, false)
 	return out
 }
 
-// bookFailedAttempt records a failed attempt on the turn and, for a refusal,
-// marks the account on the peer until its next usage body, and logs it.
-func (s Server) bookFailedAttempt(p *RemotePool, target string, bodyAt time.Time, out peerForwardOutcome, turn *remotePoolTurn, provider accounts.Provider, agentType, sessionID string, continuing bool) {
+// bookFailedAttempt records a failed attempt on the turn, and logs a refusal.
+func (s Server) bookFailedAttempt(p *RemotePool, target string, out handing, turn *remotePoolTurn, agentType, sessionID string) {
 	turn.forget(p)
-	if box := p.forFront(); out.NeverSent && box != nil && box.Back() != nil && time.Now().Before(turn.until) {
+	if out.silent && p.forFront().Back() != nil && time.Now().Before(turn.until) {
 		return // it has fallen silent since it answered, and is waited for as before that
 	}
 	turn.recordFailure(p.name(), target, out)
-	refused := target != "" && (out.Refusal.Reason != "" || out.Switch.Kind == switchForced)
-	if refused {
-		p.markRefused(string(provider), target, bodyAt)
-	}
-	if s.Logger != nil && refused {
-		attempts := 0
-		if turn != nil {
-			turn.mu.Lock()
-			attempts = turn.attempts
-			turn.mu.Unlock()
-		}
-		reason := out.Switch.Reason
-		if out.Refusal.Reason != "" {
-			reason = out.Refusal.Reason
-			continuing = out.Refusal.Continuing
-		}
+	if s.Logger != nil && target != "" && out.why.Kind == switchForced {
+		turn.mu.Lock()
+		attempts := turn.attempts
+		turn.mu.Unlock()
 		s.Logger.Warn("remote pool target refused",
 			"remote", p.name(), "agent", agentType, "session", sessionID,
-			"target_account", target, "reason", reason, "switch", out.Switch.Kind.String(),
-			"continuing", continuing, "status", out.Status, "attempts", attempts)
+			"target_account", target, "reason", out.why.Reason, "switch", out.why.Kind.String(),
+			"continuing", out.continuing, "status", out.status, "attempts", attempts)
 	}
 }
 
 // crossPoolReason says why the placement landed where it did, and, wherever a peer
-// competed, which comparator clause decided and over whom (F4).
+// competed, what decided and over whom (F4).
 func crossPoolReason(placement crossPoolPlacement, ranking *crossPoolRanking) string {
 	decided := ""
 	if placement.Clause != "" {
@@ -1041,10 +468,10 @@ func crossPoolReason(placement crossPoolPlacement, ranking *crossPoolRanking) st
 	switch {
 	case placement.Peer != nil:
 		return "a peer account's budget comes before every local account's" + decided
+	case !ranking.measured && ranking.considered > 0:
+		return "no peer has answered"
 	case !placement.HasLocal:
 		return "no peer account is eligible"
-	case ranking != nil && !ranking.measured && ranking.considered > 0:
-		return "peer could not be measured"
 	case placement.BestPeer == nil:
 		return "no peer account is eligible; staying local"
 	default:
@@ -1070,19 +497,17 @@ func crossPoolDecisionLevel(ranking *crossPoolRanking, placement crossPoolPlacem
 	return slog.LevelInfo
 }
 
-// logCrossPoolDecision is the `remote pool decision` line (D6). It keeps every
-// key the pre-§31 line had -- the peer_* keys now describe the winning (or
-// best) peer candidate -- and names the target.
-func (s Server) logCrossPoolDecision(r *http.Request, agentType, sessionID string, local crossPoolLocal, ranking *crossPoolRanking, placement crossPoolPlacement, reason string, recompute bool) {
+// logCrossPoolDecision is the `remote pool decision` line (D6). Its peer_* keys describe
+// the winning (or best) peer candidate, and the target_* ones the winner. boxes is what
+// each box answered and how long it took, and waited how long the turn waited for them.
+func (s Server) logCrossPoolDecision(agentType, sessionID string, local crossPoolLocal, ranking *crossPoolRanking, placement crossPoolPlacement, reason string, recompute bool) {
 	if s.Logger == nil {
 		return
 	}
-	if ranking != nil {
-		if placement.Peer != nil {
-			s.logMainModelRelease(ranking.turn, placement.Peer.Account, placement.Peer.Peer.name())
-		} else {
-			s.logMainModelRelease(ranking.turn, local.Account, "")
-		}
+	if placement.Peer != nil {
+		s.logMainModelRelease(ranking.turn, placement.Peer.Account, placement.Peer.Peer.name())
+	} else {
+		s.logMainModelRelease(ranking.turn, local.Account, "")
 	}
 	level := crossPoolDecisionLevel(ranking, placement, recompute)
 	if !s.Logger.Enabled(context.Background(), level) {
@@ -1100,20 +525,18 @@ func (s Server) logCrossPoolDecision(r *http.Request, agentType, sessionID strin
 	targetLive, targetPlaced := 0, 0
 	if placement.Peer != nil {
 		targetPeer, targetAccount = placement.Peer.Peer.name(), placement.Peer.Account
-		targetReason = placement.Peer.Reason
+		targetReason = placement.Peer.Offer.Standing.String()
 		targetLive, targetPlaced = placement.Peer.Offer.Sessions, placement.Peer.Placed
 	}
 	refusedPeer, refusedAccount, refusedReason := "", "", ""
-	state := ""
-	candidates, peers, excluded := 0, 0, 0
-	if ranking != nil {
-		state = ranking.sessionState
-		candidates, peers, excluded = ranking.candidates, ranking.considered, ranking.excluded
-		if recompute && ranking.turn != nil {
-			ranking.turn.mu.Lock()
-			refusedPeer, refusedAccount, refusedReason = ranking.turn.lastRefused.Peer, ranking.turn.lastRefused.Account, ranking.turn.lastReason
-			ranking.turn.mu.Unlock()
-		}
+	if recompute {
+		ranking.turn.mu.Lock()
+		refusedPeer, refusedAccount, refusedReason = ranking.turn.lastRefused.Peer, ranking.turn.lastRefused.Account, ranking.turn.lastReason
+		ranking.turn.mu.Unlock()
+	}
+	var boxes []string
+	for _, h := range ranking.turn.heard[ranking.model()] {
+		boxes = append(boxes, h.String())
 	}
 	// Why a request did or did not leave for a peer is otherwise invisible,
 	// and the answer turns on values computed three call frames away and one
@@ -1122,7 +545,6 @@ func (s Server) logCrossPoolDecision(r *http.Request, agentType, sessionID strin
 		"agent", agentType, "session", sessionID,
 		"account", local.Account,
 		"local_cause", local.Cause,
-		"local_failed_over_from", local.FailedOverFrom,
 		"local_headroom", local.Capacity.Headroom,
 		"local_known", local.Capacity.Known,
 		"below_floor", local.Capacity.BelowFloor,
@@ -1132,540 +554,148 @@ func (s Server) logCrossPoolDecision(r *http.Request, agentType, sessionID strin
 		"reason", reason,
 		"clause", placement.Clause,
 		"runner_up", placement.RunnerUp,
-		"session_state", state,
+		"session_state", ranking.sessionState,
 		"target_peer", targetPeer,
 		"target_account", targetAccount,
 		"target_reason", targetReason,
 		"target_live_sessions", targetLive,
 		"target_placed", targetPlaced,
-		"candidates", candidates,
-		"peers", peers,
-		"excluded", excluded,
+		"candidates", ranking.candidates,
+		"peers", ranking.considered,
+		"waited", ranking.turn.waited.Round(time.Millisecond).String(),
+		"boxes", strings.Join(boxes, ", "),
 		"recompute", recompute,
 		"refused_peer", refusedPeer,
 		"refused_account", refusedAccount,
 		"refused_reason", refusedReason)
 }
 
-// --- local cannot serve: the no-account chain, the transient one-turn serve --
+// --- local cannot serve ---------------------------------------------------------
 
-// serveAcrossPeers serves a turn LOCAL CANNOT SERVE from the best eligible peer
-// account (the no-account chain, the transient one-turn serve): the same
-// ranking with no local candidate, the same refusal loop and bound. When no
-// peer account is eligible and the bound is not reached, the last resort is
-// today's untargeted forward to the first usable peer (Deviation X2): it
-// replaces a 503 the client would otherwise get, and is logged as such.
+// serveAcrossPeers gives the chat of a turn LOCAL CANNOT SERVE to the best account that a
+// box offers: the same ranking with no local candidate, the same refusal loop and bound.
+// When none is offered the front asks the boxes itself, with the refusal of this one.
 //
-// A side request places nothing and is forwarded untargeted, as before.
+// A side request places nothing. Its front finds a box for it by itself, too.
 //
-// local is what the caller knows of the local side: on the transient one-turn
-// serve, the account whose refresh reached no verdict, as measured, the
-// refresh error, and the account it failed over from if it did; on the
-// no-account chain, only the cause. It is logged on the decision line and
-// decides nothing.
-func (s Server) serveAcrossPeers(w http.ResponseWriter, r *http.Request, provider accounts.Provider, poolModel, agentType, sessionID string, mode remotePoolHoldMode, turn *remotePoolTurn, local crossPoolLocal) bool {
-	if mode == remotePoolHoldReadOnly {
-		if !s.peerForwardingAllowed(r) {
-			return false
-		}
-		body, ok := replayableForwardBody(r)
-		p := s.firstUsablePeer(r, turn)
-		return ok && p != nil && s.serveOnePeerAttempt(w, r, p, agentType, sessionID, body, mode, "").Served
-	}
-	return s.servePeersAlone(w, r, s.newCrossPoolRanking(r, provider, poolModel, turn), agentType, sessionID, mode, local,
+// local is the cause, for the decision line.
+func (s Server) serveAcrossPeers(w http.ResponseWriter, r *http.Request, provider accounts.Provider, poolModel, agentType, sessionID string, turn *remotePoolTurn, local crossPoolLocal) bool {
+	return s.servePeersAlone(w, r, s.newCrossPoolRanking(r, provider, poolModel, turn), agentType, sessionID, local,
 		"local cannot serve; best eligible peer account")
 }
 
-// serveFableAcrossPeers ranks the peers' accounts alone on the Fable pool for
+// serveFableAcrossPeers ranks what the boxes offer on the Fable pool for
 // a Fable turn no local account can take as Fable, before §11 rewrites it to
-// Opus (PATCHES §116): a peer account with Fable left serves the client's
-// Fable request, targeted. So does one that has Fable left and its number of
-// sessions, which its peer is asked for untargeted (crowdedToo): Fable becomes
-// Opus only when none is left. Only peers that publish verdicts are asked,
-// since nothing else can say whether an account has Fable left, so a turn
-// nothing takes falls through to the Opus stage rather than to the untargeted
-// last resort, which comes after it as before (§50).
-func (s Server) serveFableAcrossPeers(w http.ResponseWriter, r *http.Request, agentType, sessionID string, mode remotePoolHoldMode, turn *remotePoolTurn, local crossPoolLocal) bool {
-	return s.servePeersAlone(w, r, s.fableRankingOfPeers(r, turn), agentType, sessionID, mode, local,
+// Opus (PATCHES §116): Fable becomes Opus only when none is left, so an account
+// that has some and its number of sessions takes the turn as well.
+func (s Server) serveFableAcrossPeers(w http.ResponseWriter, r *http.Request, agentType, sessionID string, turn *remotePoolTurn, local crossPoolLocal) bool {
+	return s.servePeersAlone(w, r, s.newCrossPoolRanking(r, accounts.ProviderClaude, agentclaude.FableFeature, turn), agentType, sessionID, local,
 		"local cannot serve on the Fable pool; best eligible peer account, before Opus")
 }
 
-// fableRankingOfPeers ranks a Fable turn on the Fable pool of the peers that
-// publish verdicts.
-func (s Server) fableRankingOfPeers(r *http.Request, turn *remotePoolTurn) *crossPoolRanking {
-	ranking := s.newCrossPoolRanking(r, accounts.ProviderClaude, agentclaude.FableFeature, turn)
-	ranking.targetedPeersOnly()
-	ranking.crowdedToo = true
-	return ranking
-}
-
-// servePeersAlone is the refusal loop over a ranking of the peers alone:
-// local cannot serve. A ranking that may forward untargeted ends in the last
-// resort when nothing is eligible; a targetedOnly one declines.
-func (s Server) servePeersAlone(w http.ResponseWriter, r *http.Request, ranking *crossPoolRanking, agentType, sessionID string, mode remotePoolHoldMode, local crossPoolLocal, why string) bool {
-	if !s.peerForwardingAllowed(r) {
+// servePeersAlone is the refusal loop over a ranking of the peers alone.
+func (s Server) servePeersAlone(w http.ResponseWriter, r *http.Request, ranking *crossPoolRanking, agentType, sessionID string, local crossPoolLocal, why string) bool {
+	out := s.handAcrossPools(r, ranking, ranking.rankPeersOnly, nil, local, agentType, sessionID, r.URL.Path, r.URL.RawQuery, "no account of its machine could take it", why)
+	if out == nil {
 		return false
 	}
-	body, ok := replayableForwardBody(r)
-	if !ok {
-		return false
-	}
-	turn := ranking.turn
-	turn.placement.leaves("no account of its machine could take it")
-	placement, err := ranking.rankPeersOnly()
-	for recompute := turn.failedBefore(); ; recompute = true {
-		if turn.boundReached() {
-			s.logCrossPoolDecision(r, agentType, sessionID, local, ranking, crossPoolPlacement{},
-				"refusal bound reached with local unable to serve", recompute)
-			return false
-		}
-		if err != nil || placement.Peer == nil {
-			if ranking.targetedOnly {
-				return false
-			}
-			return s.serveLastResort(w, r, agentType, sessionID, body, mode, turn, ranking, recompute, local)
-		}
-		s.logCrossPoolDecision(r, agentType, sessionID, local, ranking, placement, why, recompute)
-		out := s.attemptCandidate(w, r, agentType, sessionID, body, mode, *placement.Peer, ranking)
-		if out.Served {
-			return true
-		}
-		if out.clientGone() {
-			return false
-		}
-		placement, err = ranking.rankPeersOnly()
-	}
+	writeResponse(w, out)
+	return true
 }
 
-// serveLastResort is Deviation X2: nothing is eligible anywhere and local
-// cannot serve, so forward untargeted to the first usable peer, which judges
-// the turn by its own rules. A peer whose dial fails was sent nothing, and one
-// with nothing left ran nothing, so the next usable peer is asked; any other
-// failure, or a peer that may be running the turn, ends it.
-func (s Server) serveLastResort(w http.ResponseWriter, r *http.Request, agentType, sessionID string, body *session.Body, mode remotePoolHoldMode, turn *remotePoolTurn, ranking *crossPoolRanking, recompute bool, local crossPoolLocal) bool {
-	p := s.firstUsablePeer(r, turn)
-	if p == nil {
-		return false
-	}
-	s.logCrossPoolDecision(r, agentType, sessionID, local, ranking, crossPoolPlacement{}, "no eligible peer account and local cannot serve", recompute)
-	for ; p != nil; p = s.firstUsablePeer(r, turn) {
-		if s.Logger != nil {
-			s.Logger.Warn("remote pool last resort; forwarding untargeted",
-				"remote", p.name(), "agent", agentType, "session", sessionID)
-		}
-		out := s.serveOnePeerAttempt(w, r, p, agentType, sessionID, body, mode, "")
-		if out.Served || out.clientGone() {
-			return out.Served
-		}
-		turn.recordFailure(p.name(), "", out)
-		if !out.NeverSent && out.Switch.Reason != "peer_declined" {
-			return false
-		}
-	}
-	return false
-}
-
-// firstUsablePeer is the first configured peer this caller may use and this
-// turn has not failed at.
-func (s Server) firstUsablePeer(r *http.Request, turn *remotePoolTurn) *RemotePool {
-	for _, p := range s.peers() {
-		if !turn.peerDown(p.name()) && !turn.excluded(p.name(), "") && turn.peerUsable(s, p, r) {
-			return p
-		}
-	}
-	return nil
-}
-
-// peersUnreachable returns the peers of a turn no peer could be asked about,
-// which a hold of it waits for (PATCHES §133), or none: this caller may use at
-// least one peer, no peer answered the turn or may be running it, and every
-// peer it may use either failed before the request left or was skipped for
-// its open breaker. A peer that is not worth waiting for is left out: holding
-// the turn would wait for nothing.
-func (s Server) peersUnreachable(r *http.Request, turn *remotePoolTurn) []string {
-	if turn == nil || !s.peerForwardingAllowed(r) {
-		return nil
-	}
-	turn.mu.Lock()
-	defer turn.mu.Unlock()
-	if turn.peerReached {
-		return nil
-	}
-	now := time.Now()
-	var unreached []string
-	for _, p := range s.peers() {
-		if !p.allows(clientRemoteIP(r)) || !p.worthWaitingFor() || p.frontWaitsFor(r) {
-			continue
-		}
-		// The turn booked each peer it skipped for its breaker. One it
-		// never looked at, say a peer that may be running the request, is
-		// read as its breaker stands.
-		if !turn.unsentPeers[p.name()] && p.breaker.allow(now) {
-			return nil
-		}
-		unreached = append(unreached, p.name())
-	}
-	return unreached
-}
-
-// remotePoolStageAcrossPeers is the transport-level stage (local failover
-// burned through every account) through the same ranking and loop, returning
-// the peer's response instead of writing it. Local cannot serve, so the peers
-// are ranked alone and, when none is eligible, the untargeted last resort
-// (Deviation X2) replaces the give-up the client would otherwise get.
+// remotePoolStageAcrossPeers is serveAcrossPeers at the transport level: local failover
+// burned through every account.
 func (s Server) remotePoolStageAcrossPeers(r *http.Request, provider accounts.Provider, poolModel, agentType, sessionID, clientPath, rawQuery, reason string, turn *remotePoolTurn) (*http.Response, bool) {
 	ranking := s.newCrossPoolRanking(r, provider, poolModel, turn)
-	return s.transportStageAcrossPools(r, ranking, ranking.rankPeersOnly, nil, crossPoolLocal{}, agentType, sessionID, clientPath, rawQuery, reason)
+	out := s.handAcrossPools(r, ranking, ranking.rankPeersOnly, nil, crossPoolLocal{}, agentType, sessionID, clientPath, rawQuery, leftBecause(reason), "local failover exhausted; best eligible peer account")
+	return out, out != nil
 }
 
 // fableStageAcrossPeers is serveFableAcrossPeers at the transport level: local
 // failover found no account that serves this Fable turn as Fable, so the
-// peers' accounts are ranked alone on the Fable pool, targeted only, before
-// the Opus substitution (PATCHES §116).
+// boxes' accounts are ranked alone on the Fable pool before the Opus
+// substitution (PATCHES §116).
 func (s Server) fableStageAcrossPeers(r *http.Request, agentType, sessionID, clientPath, rawQuery, reason string, turn *remotePoolTurn) (*http.Response, bool) {
-	ranking := s.fableRankingOfPeers(r, turn)
-	return s.transportStageAcrossPools(r, ranking, ranking.rankPeersOnly, nil, crossPoolLocal{}, agentType, sessionID, clientPath, rawQuery, reason)
+	return s.remotePoolStageAcrossPeers(r, accounts.ProviderClaude, agentclaude.FableFeature, agentType, sessionID, clientPath, rawQuery, reason, turn)
 }
 
 // forcedSwitchAcrossPools is owner rule P8 inside local failover: the account
 // this turn was on was FORCED off it (a spent window, a dead credential), so
 // where the turn goes is the ONE ranking over next -- local failover's
 // candidate, scored by the turn's scheduler exactly as selection scores it
-// (live debits, reserves) -- and every peer account. next stays in every
+// (live debits, reserves) -- and what every box offers. next stays in every
 // recompute after a refusal (P6: any "nope" recomputes overall), so a refused
 // peer account hands the turn back to next rather than to a lower peer
-// account; and since local CAN serve, the untargeted last resort -- which is
-// for a turn local cannot serve (Deviation X2) -- is never taken: an
-// untargeted forward lets the peer place the session by its own rules, past
-// an account's number of sessions (the 9/27 incident). false means local failover continues
-// on next.
+// account. false means local failover continues on next.
 func (s Server) forcedSwitchAcrossPools(r *http.Request, ranking *crossPoolRanking, scheduler selectacct.Scheduler, next accounts.Account, agentType, sessionID, clientPath, rawQuery, reason string) (*http.Response, bool) {
 	if ranking == nil {
 		return nil, false
 	}
-	first := func() (crossPoolPlacement, error) {
-		return ranking.forcedRerank(scheduler, next)
-	}
+	first := func() (crossPoolPlacement, error) { return ranking.forcedRerank(scheduler, next) }
 	// The decision line reports next exactly as selection measures it: the
 	// scheduler is the one the ranking scored it on, so local_known says what
 	// the ranking knew rather than a zero value's false.
 	local := crossPoolLocal{Account: next.ID, Capacity: s.routingCapacityFor(s.scheduler(), scheduler, next)}
-	return s.transportStageAcrossPools(r, ranking, first, &next, local, agentType, sessionID, clientPath, rawQuery, reason)
+	out := s.handAcrossPools(r, ranking, first, &next, local, agentType, sessionID, clientPath, rawQuery, leftBecause(reason), "")
+	return out, out != nil
 }
 
-// transportStageAcrossPools is the refusal loop the two transport-level entry
-// points share. first is the entry's ranking. next is local failover's
-// candidate on a forced switch: it is in every recompute, and whenever it
-// wins -- or nothing on a peer is eligible, or the bound is reached -- the
-// answer is false and local failover serves the turn on it. With next nil
-// (local failover gave up) the peers are re-ranked alone and the last resort
-// applies, unless the ranking is targetedOnly.
-func (s Server) transportStageAcrossPools(r *http.Request, ranking *crossPoolRanking, first func() (crossPoolPlacement, error), next *accounts.Account, local crossPoolLocal, agentType, sessionID, clientPath, rawQuery, reason string) (*http.Response, bool) {
-	if r == nil || r.GetBody == nil || !s.peerForwardingAllowed(r) {
-		return nil, false
-	}
-	body, ok := replayedBody(r.Context(), r.GetBody)
-	if !ok {
-		return nil, false
+func leftBecause(reason string) string {
+	return cmp.Or(leftWords[reason], "the provider refused a turn there")
+}
+
+// handAcrossPools is the refusal loop of a turn that leaves its account, or has none here.
+// first is the entry's ranking. next is local failover's candidate on a forced switch: it is
+// in every recompute, and whenever it wins -- or no box offers anything, or the bound is
+// reached -- the answer is nil and local failover serves the turn on it. why is for the
+// decision line of a turn that has no next.
+func (s Server) handAcrossPools(r *http.Request, ranking *crossPoolRanking, first func() (crossPoolPlacement, error), next *accounts.Account, local crossPoolLocal, agentType, sessionID, clientPath, rawQuery, left, why string) *http.Response {
+	if !s.peerForwardingAllowed(r) {
+		return nil
 	}
 	turn := ranking.turn
-	turn.placement.leaves(cmp.Or(leftWords[reason], "the provider refused a turn there"))
-	send := func(p *RemotePool, req *http.Request, target string) peerForwardOutcome {
-		return s.forwardToPeer(p, req, agentType, sessionID, clientPath, rawQuery, body, remotePoolHoldSet, target)
-	}
-	served := func(p *RemotePool, out peerForwardOutcome) (*http.Response, bool) {
-		if s.Logger != nil {
-			s.Logger.Warn("local pool exhausted; served from remote pool",
-				"remote", p.name(), "agent", agentType, "session", sessionID,
-				"reason", reason, "status", out.Resp.StatusCode, "target_account", out.ServedAccount)
-		}
-		return out.Resp, true
-	}
-	placement, rankErr := first()
+	turn.placement.leaves(left)
+	placement, err := first()
 	for recompute := turn.failedBefore(); ; recompute = true {
-		if next != nil && (rankErr != nil || placement.Local || placement.Peer == nil) {
-			// next outranks every eligible peer account left: local failover
-			// continues on it. Logged only once a peer attempt failed -- the
-			// recompute's answer (D6); a forced switch no peer outranks is
-			// local failover as before §31.
-			if recompute && rankErr == nil {
-				s.logCrossPoolDecision(r, agentType, sessionID, local, ranking, placement, crossPoolReason(placement, ranking), recompute)
-			}
-			return nil, false
-		}
-		if turn.boundReached() {
-			if next != nil {
-				s.logCrossPoolDecision(r, agentType, sessionID, local, ranking, crossPoolPlacement{Local: true, BestPeer: placement.Peer},
-					"refusal bound reached ("+strconv.Itoa(remotePoolMaxTargetRefusals)+" failed peer attempts); local failover continues", recompute)
-			}
-			return nil, false
-		}
-		if rankErr != nil || placement.Peer == nil {
-			if ranking.targetedOnly {
-				return nil, false
-			}
-			p := s.firstUsablePeer(r, turn)
-			if p == nil {
-				return nil, false
-			}
-			if s.Logger != nil {
-				s.Logger.Warn("remote pool last resort; forwarding untargeted",
-					"remote", p.name(), "agent", agentType, "session", sessionID, "stage", "transport")
-			}
-			out := send(p, r, "")
-			if !out.Served {
-				turn.recordFailure(p.name(), "", out)
-				if out.Switch.Reason == "peer_declined" {
-					continue
-				}
-				return nil, false
-			}
-			return served(p, out)
-		}
-		why := "local failover exhausted; best eligible peer account"
 		if next != nil {
 			why = crossPoolReason(placement, ranking)
 		}
-		s.logCrossPoolDecision(r, agentType, sessionID, local, ranking, placement, why, recompute)
-		candidate := *placement.Peer
-		r, target := attemptOn(r, candidate)
-		out := send(candidate.Peer, r, target)
-		if out.Served {
-			return served(candidate.Peer, out)
+		if err != nil || placement.Peer == nil {
+			// A forced switch that no peer outranks is local failover as before §31, and
+			// is logged only once an attempt on a peer failed (D6).
+			if next == nil {
+				s.logCrossPoolDecision(agentType, sessionID, local, ranking, crossPoolPlacement{}, crossPoolReason(crossPoolPlacement{}, ranking), recompute)
+			} else if recompute && err == nil {
+				s.logCrossPoolDecision(agentType, sessionID, local, ranking, placement, why, recompute)
+			}
+			return nil
 		}
-		if out.clientGone() {
+		if turn.boundReached() {
+			s.logCrossPoolDecision(agentType, sessionID, local, ranking, crossPoolPlacement{Local: next != nil, BestPeer: placement.Peer},
+				"refusal bound reached ("+strconv.Itoa(remotePoolMaxTargetRefusals)+" failed peer attempts)", recompute)
+			return nil
+		}
+		s.logCrossPoolDecision(agentType, sessionID, local, ranking, placement, why, recompute)
+		out := s.attemptCandidate(r, agentType, sessionID, clientPath, rawQuery, *placement.Peer, ranking)
+		if out.answer != nil || out.left {
+			return out.answer
+		}
+		placement, err = ranking.recompute()
+	}
+}
+
+// onceRemotePoolStage asks the boxes once per client request.
+// replayablePostRetryTransport wraps usageLimitRetryTransport on the OUTSIDE, so
+// a network error replays the whole RoundTrip on the same transport value; the
+// Opus stage needs the same guard for the same reason.
+func onceRemotePoolStage(stage func(reason string) (*http.Response, bool)) func(string) (*http.Response, bool) {
+	var once sync.Once
+	return func(reason string) (*http.Response, bool) {
+		first := false
+		once.Do(func() { first = true })
+		if !first {
 			return nil, false
 		}
-		s.bookFailedAttempt(candidate.Peer, candidate.Account, candidate.BodyAt, out, turn, ranking.provider, agentType, sessionID, false)
-		if next != nil {
-			placement, rankErr = ranking.recompute()
-		} else {
-			placement, rankErr = ranking.rankPeersOnly()
-		}
+		return stage(reason)
 	}
-}
-
-// --- a session held on a peer (D5, P4) ----------------------------------------
-
-// serveHeldTurn serves a turn of a session held on a peer, TARGETED at the
-// account the hold names: a session sent to a peer is tied to the ACCOUNT it
-// was sent for, not to the peer (P4).
-//
-// It ends the hold -- and hands the turn to a re-rank across every pool, with
-// the local placeholder pin treated as cold (turn.forcedSwitch) -- only on a
-// FORCED switch: the cached verdict says the account is evicted (a spent window,
-// the holdout) or its credential is dead or it is gone, or the peer refuses the
-// target, or declines. A warm session below the new-session floor or on an account
-// at its number is NOT moved: the continuing-session criterion is eviction
-// (PATCHES §20). A TRANSIENT failure keeps the hold. A model turn the peer
-// cannot take now is its front's to wait with (strandedOnPeer). One the peer
-// answered but could not serve is served locally this once (turn.stayLocal).
-//
-// A subagent's Fable turn on a held account whose Fable pool is spent but
-// whose Opus pool serves is served there as Opus, and the hold stays
-// (serveHeldAttempt, claude_subagent_fable.go). So is any other Fable turn
-// there while no account has Fable left (PATCHES §116).
-func (s Server) serveHeldTurn(w http.ResponseWriter, r *http.Request, provider accounts.Provider, poolModel, agentType, sessionID string, mode remotePoolHoldMode, turn *remotePoolTurn) bool {
-	key := session.ScopedSessionKey(agentType, sessionID)
-	p, hold, ok := s.peerHold(key)
-	if !ok {
-		return false
-	}
-	if !s.peerForwardingAllowed(r) {
-		return false
-	}
-	if !s.peerOpenTo(p, r) {
-		if countedByItsFront(r) && p.allows(clientRemoteIP(r)) { // its front did not get there
-			return s.strandedOnPeer(w, r, provider, poolModel, p, hold, mode, agentType, sessionID, "peer_silent", turn, true)
-		}
-		// Not this caller's to spend: this turn is served locally and the hold
-		// is left as it is.
-		return false
-	}
-	if turn.mayRun.has(p.name()) {
-		// An earlier hold attempt sent this turn to the peer, which may be
-		// running it: it is never sent again (PATCHES §58). It still waits for
-		// the peer, since the client's resend is a new request the peer can
-		// take (PATCHES §67).
-		return s.strandedOnPeer(w, r, provider, poolModel, p, hold, mode, agentType, sessionID, "peer_may_run", turn, true)
-	}
-	if !p.breaker.allow(time.Now()) {
-		return s.strandedOnPeer(w, r, provider, poolModel, p, hold, mode, agentType, sessionID, "peer_breaker_open", turn, false)
-	}
-	// A held turn is forwarded, not ranked, so a stale body is good enough
-	// (stale but real) and only starts a background refresh, for the next
-	// turn's pre-check. With NO body at all -- a restart that loaded holds from
-	// disk -- a model turn waits the decision budget for the first one, as a
-	// decision would (Deviation X6), and goes to the hold's account whether or
-	// not it comes (PATCHES §54). A side request only follows the hold and
-	// costs the peer nothing extra.
-	snapshot := p.cachedUsage()
-	if mode == remotePoolHoldSet {
-		deadline := time.Time{}
-		if len(snapshot.Body) == 0 {
-			deadline = time.Now().Add(remotePoolDecisionFetchBudget)
-		}
-		snapshot = p.usageForDecision(deadline)
-	}
-	target := hold.Account
-	if target != "" && mode == remotePoolHoldSet {
-		if sw, bodyAt, ended := p.cachedHoldVerdict(snapshot, string(provider), target); ended {
-			p.delegations.clear(key)
-			turn.leaves(sw.Reason)
-			turn.mu.Lock()
-			failedKey := remotePoolTargetKey{p.name(), target}
-			turn.failed[failedKey] = sw.Reason
-			turn.lastRefused, turn.lastReason = failedKey, sw.Reason
-			turn.mu.Unlock()
-			p.markRefused(string(provider), target, bodyAt)
-			if s.Logger != nil {
-				s.Logger.Warn("remote pool hold ended",
-					"remote", p.name(), "agent", agentType, "session", sessionID,
-					"account", target, "reason", sw.Reason, "kind", sw.Kind.String(), "source", "cached_verdict")
-			}
-			return false
-		}
-	}
-	body, ok := replayableForwardBody(r)
-	if !ok {
-		return false
-	}
-	out := s.serveHeldAttempt(w, r, p, agentType, sessionID, body, mode, target, snapshot, turn)
-	switch {
-	case out.Served:
-		return true
-	case out.clientGone():
-		return false
-	case mode == remotePoolHoldReadOnly:
-		// A side request follows the hold and never moves it.
-		return false
-	case out.Switch.Kind == switchForced && !out.Unreachable:
-		// forwardToPeer has already ended the hold, if it still named the
-		// target.
-		turn.leaves(cmp.Or(out.Refusal.Reason, out.Switch.Reason))
-		s.bookFailedAttempt(p, target, snapshot.At, out, turn, provider, agentType, sessionID, true)
-		if s.Logger != nil {
-			s.Logger.Warn("remote pool hold ended",
-				"remote", p.name(), "agent", agentType, "session", sessionID,
-				"account", target, "reason", out.Switch.Reason, "kind", out.Switch.Kind.String(), "source", "peer_answer")
-		}
-		return false
-	default:
-		// Transient, or no answer: the hold stays,
-		// and no other peer is asked for the session's account (it is not a
-		// switch of account). A request that left and got no answer may be
-		// running there and is never sent again (PATCHES §58).
-		turn.mu.Lock()
-		turn.noteReachLocked(p.name(), out)
-		turn.mu.Unlock()
-		if out.Unreachable {
-			why := "peer_unreachable"
-			switch {
-			case out.BrokeOff:
-				why = "peer_broke_off"
-			case !out.NeverSent:
-				why = "peer_may_run"
-			case out.Switch.Reason == tokenRefusedReason:
-				why = tokenRefusedReason
-			}
-			return s.strandedOnPeer(w, r, provider, poolModel, p, hold, mode, agentType, sessionID, why, turn, true)
-		}
-		if out.Pauses {
-			turn.recordFailure(p.name(), hold.Account, out)
-		}
-		turn.mu.Lock()
-		turn.stayLocal = true
-		turn.mu.Unlock()
-		return false
-	}
-}
-
-// strandedOnPeer is a held turn its peer cannot take now: the breaker is
-// open, the dial failed, or the peer may be running it. Its front waits for that
-// peer, or brings the turn again, for as long as the chat's prompt cache is there.
-// Then the chat is placed anew. A client without a front gets a 502, which it tries
-// again; Codex 0.170.0 retries a 502 upgrade for about 7 s, then falls back to HTTPS
-// (measured).
-// A side request, a session the peer has only been claimed for, or a turn whose peer
-// goes on refusing this machine's token moves: ranked across every pool, or, with
-// keepLocal, served locally this once with the hold kept. It reports whether it
-// answered.
-func (s Server) strandedOnPeer(w http.ResponseWriter, r *http.Request, provider accounts.Provider, poolModel string, p *RemotePool, hold remotePoolDelegation, mode remotePoolHoldMode, agentType, sessionID, why string, turn *remotePoolTurn, keepLocal bool) bool {
-	stranded := mode == remotePoolHoldSet && hold.claim == 0 && !p.refusal.Lasts(time.Now())
-	key := session.ScopedSessionKey(agentType, sessionID)
-	switch front, mayRun := broughtByAFront(r), turn.mayRun.has(p.name()); { // what may be running there is sent to nobody
-	case stranded && !mayRun && countedByItsFront(r) && p.forFront() != nil && s.Front.Place(key).Box == "":
-		// It was only given its place there, and its front knows of no answer. So there is
-		// no cache to wait for.
-		s.clearHoldElsewhere(key, nil)
-		turn.leaves(relay.LeftSilent)
-		return false
-	case !stranded:
-		if keepLocal {
-			turn.mu.Lock()
-			turn.stayLocal = true
-			turn.mu.Unlock()
-		}
-		return false
-	case front && !mayRun && p.handsTo(r.Context()):
-		// The front waits for that box itself, and knows for how long. While it
-		// waited for this one, and this one for that, neither ever ended (2026-12-23).
-		writeGoTo(w, p.Fingerprint, livesOnAnotherBox)
-		return true
-	case front && !mayRun && hold.cacheGone(r):
-		s.clearHoldElsewhere(key, nil)
-		turn.leaves(relay.LeftSilent)
-		return false
-	}
-	message := "peer " + p.name() + " could not be reached"
-	if why == tokenRefusedReason {
-		message = "peer " + p.name() + " did not take this machine's token"
-	}
-	answerAgain(w, r, agentType, sessionID, "warm_wait:"+why, message)
-	return true
-}
-
-// cachedHoldVerdict reads the continuing-session criterion for a held account
-// off the cached usage body, when that body is recent enough to trust
-// (remotePoolHoldVerdictMaxAge) and measured the account: evicted by its own
-// verdict, a checked dead credential, or absent from a body that measured the
-// provider -> a forced end. Anything short of that -- below the new-session
-// floor, at its number of sessions, unmeasured, a stale body -- keeps the hold.
-func (p *RemotePool) cachedHoldVerdict(snapshot AdminSnapshot, provider, account string) (accountSwitch, time.Time, bool) {
-	if len(snapshot.Body) == 0 || snapshot.At.IsZero() || time.Since(snapshot.At) > remotePoolHoldVerdictMaxAge {
-		return accountSwitch{}, time.Time{}, false
-	}
-	rows, err := p.decoded.rows(snapshot.Body)
-	if err != nil {
-		return accountSwitch{}, time.Time{}, false
-	}
-	measuredProvider := false
-	for _, row := range rows {
-		if row.Provider != provider {
-			continue
-		}
-		if !row.unmeasured() {
-			measuredProvider = true
-		}
-		if row.ID != account {
-			continue
-		}
-		if row.unmeasured() {
-			return accountSwitch{}, time.Time{}, false
-		}
-		evidence := accountSwitchEvidence{CredentialFailure: row.knownInvalid()}
-		if v := row.Normalized.NewSession; v != nil && v.Evicted {
-			evidence.Evicted = v.Reason
-			if evidence.Evicted == "" || v.Reason == selectacct.VerdictEligible {
-				evidence.Evicted = selectacct.VerdictExhausted
-			}
-		}
-		sw := classifyAccountSwitch(evidence)
-		return sw, snapshot.At, sw.Kind == switchForced
-	}
-	if measuredProvider {
-		sw := classifyAccountSwitch(accountSwitchEvidence{AccountGone: true})
-		return sw, snapshot.At, true
-	}
-	return accountSwitch{}, time.Time{}, false
 }

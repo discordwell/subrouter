@@ -368,6 +368,9 @@ func TestPeersUsageStatusReadsAFailingPeerOncePerTTL(t *testing.T) {
 	var hits atomic.Int32
 	var failing atomic.Bool
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answeredHealth(w, r) {
+			return
+		}
 		hits.Add(1)
 		if failing.Load() {
 			http.Error(w, "down", http.StatusBadGateway)

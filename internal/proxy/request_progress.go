@@ -90,16 +90,7 @@ type requestProgress struct {
 	session  string
 	account  string
 	phase    requestPhase
-	upload   *peerUpload // the last one, nil before the first
 	hijacked net.Conn
-}
-
-// peerUpload is a request on its way to a peer.
-type peerUpload struct {
-	peer  string
-	size  int64
-	sent  atomic.Int64
-	since time.Time
 }
 
 type requestProgressKey struct{}
@@ -141,36 +132,6 @@ func (p *requestProgress) at(phase requestPhase, account string) {
 	}
 }
 
-// toPeer notes that the request waits for account on peer now, and counts what of out,
-// the request that goes there, leaves.
-func (p *requestProgress) toPeer(peer, account string, out *http.Request) {
-	if p == nil {
-		return
-	}
-	p.at(phasePeer, account)
-	upload := &peerUpload{peer: peer, size: out.ContentLength, since: time.Now()}
-	p.mu.Lock()
-	p.upload = upload
-	p.mu.Unlock()
-	if out.Body == nil || out.Body == http.NoBody {
-		return
-	}
-	counted := func(body io.ReadCloser) io.ReadCloser {
-		upload.sent.Store(0)
-		return &progressBody{ReadCloser: body, progress: p, total: &upload.sent}
-	}
-	out.Body = counted(out.Body)
-	if again := out.GetBody; again != nil {
-		out.GetBody = func() (io.ReadCloser, error) {
-			body, err := again()
-			if err != nil {
-				return nil, err
-			}
-			return counted(body), nil
-		}
-	}
-}
-
 // waitsFor is what the request waits for, for a log line.
 func (p *requestProgress) waitsFor(now time.Time) []any {
 	if p == nil {
@@ -178,11 +139,7 @@ func (p *requestProgress) waitsFor(now time.Time) []any {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	said := []any{"phase", string(p.phase), "account", p.account, "age", now.Sub(p.started).Round(time.Second).String()}
-	if up := p.upload; up != nil && p.phase == phasePeer {
-		said = append(said, "peer", up.peer, "sent_bytes", up.sent.Load(), "of_bytes", up.size, "waited", now.Sub(up.since).Round(time.Second).String())
-	}
-	return said
+	return []any{"phase", string(p.phase), "account", p.account, "age", now.Sub(p.started).Round(time.Second).String()}
 }
 
 const clientLeftMessage = "the client left before its turn was answered; nothing else is tried for it"

@@ -116,11 +116,11 @@ func TestOnlyAMainThreadModelTurnSetsTheSessionsMainModel(t *testing.T) {
 
 // A daemon with no account of its own keeps no pin for a session a box serves
 // (PATCHES §49); its main model is recorded all the same, on a record that
-// names no account, and the row still says the box serves it. The box got the
-// turn targeted, so the origin decided: the box records no main model.
+// names no account, and the row still says the box serves it.
 func TestAHeldSessionWithNoLocalPinHasItsMainModelRecorded(t *testing.T) {
 	box := newE2EBox(t, map[string]string{"b1": e2eUsage(time.Now(), 5, 3*time.Hour, 10, 100*time.Hour)})
 	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
+	(&frontWait{}).on(&laptop.server)
 	e2ePrime(t, laptop.server.RemotePool)
 
 	got, err := e2eDoBody(context.Background(), newProxyTestServer(t, laptop.server.Handler()).URL, mainModelSession,
@@ -136,7 +136,7 @@ func TestAHeldSessionWithNoLocalPinHasItsMainModelRecorded(t *testing.T) {
 		rows[0]["served_account"] != "b1" || rows[0]["account_id"] != "" {
 		t.Fatalf("laptop rows %v; want one, main_model claude-opus, served by b1, no local account", rows)
 	}
-	if record, ok := box.store.Get("claude", mainModelSession); !ok || record.AccountID != "b1" || record.MainModel != "" {
-		t.Fatalf("box record %+v (%v); want pinned to b1 with no main model", record, ok)
+	if record, ok := box.store.Get("claude", mainModelSession); !ok || record.AccountID != "b1" || record.MainModel != "claude-opus" {
+		t.Fatalf("box record %+v (%v); want pinned to b1 on Opus", record, ok)
 	}
 }

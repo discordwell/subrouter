@@ -64,6 +64,14 @@ func (p *sidePeer) forwarded() int {
 	return p.hits
 }
 
+const measuredPeer = `[
+  {"id":"cdx","provider":"codex","auth_checked":true,"auth_valid":true,
+   "normalized":{"headroom":0.9,"short_headroom":1,"fresh":true}},
+  {"id":"good","provider":"claude","auth_checked":true,"auth_valid":true,
+   "normalized":{"headroom":0.75,"short_headroom":1,"fresh":true,
+                 "weekly_headroom":0.5,"seconds_to_weekly_reset":100000}}
+]`
+
 func newSidePeer(t *testing.T, status int) (*RemotePool, *sidePeer) {
 	t.Helper()
 	peer := &sidePeer{status: status}

@@ -10,25 +10,6 @@ import (
 
 const tokenRefusedReason = "token_refused"
 
-// refusesToken reports an answer with which the peer itself refuses this
-// machine's token (relay.Refusal), and what it is to the turn: the same as a
-// peer whose dial failed. It ran nothing, and may take the next turn. No client
-// reads it.
-func (p *RemotePool) refusesToken(response *http.Response) (peerForwardOutcome, bool) {
-	if !p.refusal.Heard(response.StatusCode, response.Header, time.Now()) {
-		return peerForwardOutcome{}, false
-	}
-	return peerForwardOutcome{Status: response.StatusCode, Unreachable: true, NeverSent: true,
-		Switch: accountSwitch{switchTransient, tokenRefusedReason}}, true
-}
-
-// worthWaitingFor reports a peer that a turn may be held for: not one that
-// nothing here can start (PATCHES §132), nor one that goes on refusing this
-// machine's token.
-func (p *RemotePool) worthWaitingFor() bool {
-	return !p.downAtCheck() && !p.refusal.Lasts(time.Now())
-}
-
 // tokenRefusals is what a refusal of r adds for the peers that just refused this
 // machine's token, or "": they may have room.
 func (s Server) tokenRefusals(r *http.Request) string {

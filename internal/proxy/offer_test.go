@@ -185,7 +185,7 @@ func TestWhoAsksTheBoxesChoosesAsOneThatKnowsAll(t *testing.T) {
 					its, held = append(its, scores[i]), append(held, all[i])
 				}
 			}
-			return selectacct.NewScheduler(its).WithBudgets(budgets).WithLiveSessionCounts(live).WithEqualPools(), held
+			return selectacct.NewScheduler(its).WithBudgets(budgets).WithLiveSessionCounts(live), held
 		}
 		var server Server
 		boxes := []*RemotePool{NewRemotePool("http://b0.invalid", "", ""), NewRemotePool("http://b1.invalid", "", ""), NewRemotePool("http://b2.invalid", "", "")}

@@ -2,7 +2,7 @@ each box has an empty account with a reset, and the one with room runs out
   the reset of holds1-0 is used after 0h30, and 100% of its week are used in the end
   the reset of holds2-0 is used after 0h30, and 0% of its week are used in the end
 the first box has an account that nobody works on and that has its whole week, and the second an empty one with a reset
-  the reset of holds2-1 is used after 0h55, and 0% of its week are used in the end
+  the reset of holds2-1 is used after 1h00, and 0% of its week are used in the end
 the account of the first box runs out, those of the second have most of their weeks, and little is used
   the reset of holds1-2 is not used, and 100% of its week are used in the end
 the accounts of the second box run out too

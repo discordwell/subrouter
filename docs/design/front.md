@@ -8,7 +8,7 @@ The front runs inside the daemon on a machine with accounts, and alone on a mach
 
 ## What happens to a turn
 
-1. The front looks up where the chat was last answered. If that was within the hour, that box is the chat's home. A chat without a home starts at the daemon on the same machine, or, where there is none, at a box picked by a hash of the chat's id. So does a chat that asks for another main model than last time, because only that daemon sees every account. While an earlier model of the chat still has a cache on another box, that daemon passes the chat's turns on.
+1. The front looks up where the chat was last answered. If that was within the hour, that box is the chat's home. A chat without a home starts at the daemon on the same machine, or, where there is none, at a box picked by a hash of the chat's id. So does a chat that asks for another main model than last time, because only that daemon sees every account. A chat that goes on with several models has a cache for each, on one box or on several. That daemon knows which box is whose, and names it.
 2. It asks that box. What the box says decides the next step:
 
    | The box | The front |
@@ -30,7 +30,7 @@ Only the front waits. A box that placed the chat on another box names that box, 
 
 A box that has no account for a chat names another box only to a machine without a daemon. Otherwise the daemon on the front's machine places the chat.
 
-A machine without a daemon may reach one box and not another that has room. Then the first box passes the turn on, once, over its own front's connections. While that other box is silent and the chat's cache there lives, the first one says "later". After that it places the chat anew.
+No box passes a turn on to another one. A box names only those that the front says it can reach, and places a chat among them and itself. So a machine without a daemon needs every box in its list.
 
 One function, `next` in `front.go`, decides steps 2 and 3, from the table of what the boxes said. A test holds it against every case.
 
@@ -86,8 +86,6 @@ The owner, 2026-12-23: "send only what is new". After a pause of five minutes an
 A piece stays from the moment that it is there. So an upload that breaks goes on where it was, and it is tried again as long as each try finds that the box lacks less.
 
 What a box keeps for this is a help and never the only copy. It is in memory alone, for an hour after it came, and it ends with the process. It takes what the turns leave of the memory for bodies, which is a third of the setting `memory`, and 128 MiB without one. When the room is short, the first to go is a body that would not fit alone, then those of a machine on a quick line, which sends them again in seconds, and then the oldest. Nobody learns from it whether another caller's text is there.
-
-A turn that the daemon passes on itself, as for a chat with two main models, crosses whole.
 
 ## What is kept
 

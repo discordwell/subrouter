@@ -13,10 +13,6 @@ import (
 // API §54 added, so each test runs unchanged against the code before it (and
 // fails there).
 
-// holdsKeptMessage is the line an opening that keeps the holds logs
-// (ops/PATCHES.md §54 quotes it).
-const holdsKeptMessage = "remote pool breaker opened; holds kept: outage not attributed to the peer"
-
 // sleptThrough is at as a Mac process reads the clock after the machine slept
 // for d: the wall clock moved on, the monotonic clock did not (darwin's stops
 // during sleep). time.Time is {wall uint64; ext int64; loc *Location}, and with
@@ -56,13 +52,6 @@ func TestAHoldLapsesAcrossALongSleep(t *testing.T) {
 		t.Fatalf("a hold set %v before the machine slept for %v was still live on waking", ttl, ttl+time.Hour)
 	}
 
-	// The touch that restarts the idle clock at the end of a turn, and the
-	// pre-claim, are the same deadline.
-	pool.delegations.set(key, set, ttl, "peer-acct", pool.name())
-	pool.delegations.touch(key, set, ttl)
-	if pool.delegations.active(key, sleptThrough(t, set, ttl+time.Hour)) {
-		t.Fatal("a touched hold was still live after a sleep longer than its idle bound")
-	}
 	claimed := session.ScopedSessionKey("claude", "s2")
 	pool.delegations.claim(claimed, set, ttl, pool.name())
 	if pool.delegations.active(claimed, sleptThrough(t, set, ttl+time.Hour)) {

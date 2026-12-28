@@ -124,11 +124,9 @@ func (p *RemotePool) dialTailnetFirst(addr netip.AddrPort, onTailnet func() bool
 	}
 	if p.URL.Scheme == "https" {
 		transport.DialTLSContext = p.dialPeer(transport.DialContext, p.handshake(nil))
-		p.wsDialer.NetDialTLSContext = p.dialPeer(p.wsDialer.NetDialContext, p.handshake([]string{"http/1.1"}))
 		return
 	}
 	transport.DialContext = p.dialPeer(transport.DialContext, nil)
-	p.wsDialer.NetDialContext = p.dialPeer(p.wsDialer.NetDialContext, nil)
 }
 
 type peerHandshake func(ctx context.Context, conn net.Conn, serverName string) (net.Conn, error)

@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -26,20 +25,6 @@ import (
 // is about (the first 15 minutes after a restart): nothing backfills the row,
 // so what the sweep computed is what a peer reads.
 
-// sweepRowAsPeerReadsIt is the row the way the deciding daemon decodes it.
-func sweepRowAsPeerReadsIt(t *testing.T, status AccountUsageStatus) remotePoolAccountUsage {
-	t.Helper()
-	raw, err := json.Marshal(status)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var row remotePoolAccountUsage
-	if err := json.Unmarshal(raw, &row); err != nil {
-		t.Fatal(err)
-	}
-	return row
-}
-
 func assertSweepRowIsACut(t *testing.T, status AccountUsageStatus, wantError string) {
 	t.Helper()
 	if !strings.Contains(status.Error, wantError) {
@@ -49,9 +34,6 @@ func assertSweepRowIsACut(t *testing.T, status AccountUsageStatus, wantError str
 		t.Fatalf("row sweep_cut=%v auth_checked=%v auth_valid=%v: a refresh that reached no verdict was published as a checked credential",
 			status.SweepCut, status.AuthChecked, status.AuthValid)
 	}
-	if row := sweepRowAsPeerReadsIt(t, status); row.knownInvalid() {
-		t.Fatalf("the peer reads the row as a dead credential: %+v", row)
-	}
 }
 
 func assertSweepRowIsDead(t *testing.T, status AccountUsageStatus) {
@@ -59,9 +41,6 @@ func assertSweepRowIsDead(t *testing.T, status AccountUsageStatus) {
 	if status.SweepCut || !status.AuthChecked || status.AuthValid {
 		t.Fatalf("row sweep_cut=%v auth_checked=%v auth_valid=%v: a token endpoint that said no is a dead credential",
 			status.SweepCut, status.AuthChecked, status.AuthValid)
-	}
-	if row := sweepRowAsPeerReadsIt(t, status); !row.knownInvalid() {
-		t.Fatalf("the peer does not read a refused refresh as a dead credential: %+v", row)
 	}
 }
 

@@ -30,7 +30,7 @@ func (s Server) logPlacement(turn *turnPlacement, placement crossPoolPlacement) 
 		session = turn.key
 	}
 	if placement.Peer != nil {
-		account = crossPoolCandidateLabel(*placement.Peer)
+		account = placement.Peer.String()
 	}
 	s.Logger.Info(placementMessage, "session", session, "account", account, "why", placement.Why)
 }
@@ -275,8 +275,17 @@ func (s Server) handleBudget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	report := BudgetReport{GeneratedAt: now.UTC(), Routing: true, Judged: true, Scarce: s.scarcity(), Accounts: []BudgetedEntry{}, UnreadPeers: map[string]string{}}
-	report.Accounts = append(report.Accounts, s.ownBudgets(now)...)
+	report := BudgetReport{GeneratedAt: now.UTC(), Routing: true, Judged: true, Scarce: s.scarcity()}
+	report.Accounts, report.UnreadPeers = s.poolBudgets(now, callerIsHere(r))
+	report.Paces = paces(report.Accounts, s.Lends, now)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, report)
+}
+
+// poolBudgets is every account that a new chat can go to from here, as it was read last, in the
+// router's order, and why a box has none. The accounts here count double for an agent here.
+func (s Server) poolBudgets(now time.Time, here bool) (entries []BudgetedEntry, unread map[string]string) {
+	entries, unread = append([]BudgetedEntry{}, s.ownBudgets(now)...), map[string]string{}
 	peers := s.peers()
 	bodies := make([]AdminSnapshot, len(peers))
 	deadline := now.Add(peerViewReadWait)
@@ -286,22 +295,18 @@ func (s Server) handleBudget(w http.ResponseWriter, r *http.Request) {
 	}
 	wg.Wait()
 	for i, p := range peers {
-		entries, unread := peerBudgets(p.name(), bodies[i], report.Scarce, now)
-		report.Accounts = append(report.Accounts, entries...)
-		if unread != "" {
-			report.UnreadPeers[p.name()] = unread
+		its, why := peerBudgets(p.name(), bodies[i], s.scarcity(), now)
+		if entries = append(entries, its...); why != "" {
+			unread[p.name()] = why
 		}
 	}
-	if callerIsHere(r) {
-		for i := range report.Accounts {
-			entry := &report.Accounts[i]
-			entry.offer = entry.offer.SeenHere(entry.Pool == poolNameLocal)
+	if here {
+		for i := range entries {
+			entries[i].offer = entries[i].offer.SeenHere(entries[i].Pool == poolNameLocal)
 		}
 	}
-	sortBudgeted(report.Accounts, now)
-	report.Paces = paces(report.Accounts, s.Lends, now)
-	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, report)
+	sortBudgeted(entries, now)
+	return entries, unread
 }
 
 // sortBudgeted puts accounts by provider, and then in the router's order: the

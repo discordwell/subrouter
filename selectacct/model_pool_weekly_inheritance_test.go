@@ -63,19 +63,3 @@ func TestModelScopingKeepsTheWeek(t *testing.T) {
 			scoped.WeeklyHeadroom)
 	}
 }
-
-// Remote is an account-level fact. A model sub-score that drops it silently
-// relocates a peer into the local pool.
-func TestModelScopingKeepsRemoteFlag(t *testing.T) {
-	score := claudeScore("peer", modelWindowsWithoutWeeklyReset(28.3, 0, 48973, 8772))
-	score.Remote = true
-	scheduler := NewScheduler([]Score{score}).ForModel("claude-opus")
-
-	scoped, ok := scheduler.LookupScore(account.ProviderClaude, "peer")
-	if !ok {
-		t.Fatal("scoped score missing")
-	}
-	if !scoped.Remote {
-		t.Fatal("model scoping cleared Remote: a peer account now ranks as local")
-	}
-}

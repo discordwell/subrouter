@@ -127,41 +127,24 @@ func knownTo(daemon string, p *Pool, all []proxy.DeskAccount) []proxy.DeskAccoun
 	return out
 }
 
-// Place implements Policy: the merged ranking over home's accounts and every
-// eligible one its peers publish, then, with nothing eligible, whatever the
-// first peer that can serve would pick for itself.
+// Place implements Policy: every daemon offers its accounts, as internal/proxy has them do, and
+// home takes the best, with its own counting double.
 func (t *Today) Place(p *Pool, model string) string {
 	t.observe(p)
-	provider := ProviderOf(model)
-	ranking := t.scheduler(p, home).ForModel(model)
-	candidates := candidatesOf(p, provider, home)
-	for _, peer := range t.order {
-		if peer == home {
-			continue
-		}
-		own := t.scheduler(p, peer).ForModel(model)
-		for _, a := range candidatesOf(p, provider, peer) {
-			verdict := own.NewSessionVerdict(provider, a.ID, p.Now)
-			score := own.ScoreFor(provider, a.ID)
-			if !verdict.Eligible || !score.Fresh {
+	provider, best := ProviderOf(model), budget.Offer{Standing: budget.Spent}
+	for _, name := range t.order {
+		own := t.scheduler(p, name).ForModel(model)
+		for _, a := range candidatesOf(p, provider, name) {
+			offer := own.Offer(a, p.Now).SeenHere(name == home)
+			if verdict := own.NewSessionVerdict(provider, a.ID, p.Now); !verdict.Eligible && verdict.Reason != selectacct.VerdictAtCap {
 				continue
 			}
-			remote := published(score, verdict)
-			remote.Budget = t.budget.read(p, readingOf(p, a.ID))
-			ranking = ranking.WithScore(remote)
-			candidates = append(candidates, a)
+			if budget.Compare(offer, best, p.Now) < 0 {
+				best = offer
+			}
 		}
 	}
-	if picked, err := ranking.Pick(candidates); err == nil && !ranking.Evicted(provider, picked.ID) {
-		return picked.ID
-	}
-	for _, peer := range t.order {
-		own := t.scheduler(p, peer).ForModel(model)
-		if picked, err := own.Pick(candidatesOf(p, provider, peer)); err == nil && !own.Evicted(provider, picked.ID) {
-			return picked.ID
-		}
-	}
-	return ""
+	return best.ID
 }
 
 // scheduler is a daemon's own accounts as it ranks them now.
@@ -205,21 +188,6 @@ func score(p *Pool, a *Reading) selectacct.Score {
 	score := proxy.ScoreFromUsageWindowsAt(a.Provider, a.ID, windows(a), p.Now)
 	score.Fresh, score.MeasuredAt = p.Now.Sub(a.At) <= lastGood, a.At
 	return score
-}
-
-// published is a peer's account as home reads it off the peer's usage-status:
-// remotePoolNormalized.score in internal/proxy, without the wire.
-func published(score selectacct.Score, verdict selectacct.NewSessionVerdict) selectacct.Score {
-	return selectacct.Score{
-		AccountID: score.AccountID, Provider: score.Provider, Remote: true, Fresh: true,
-		Headroom: score.Headroom, ShortHeadroom: score.ShortHeadroom,
-		WeeklyHeadroom: score.WeeklyHeadroom, WeeklyResetAt: score.WeeklyResetAt,
-		PeerVerdict: &verdict, LiveSessions: verdict.LiveSessions,
-	}
-}
-
-func readingOf(p *Pool, id string) *Reading {
-	return p.Accounts[slices.IndexFunc(p.Accounts, func(a *Reading) bool { return a.ID == id })]
 }
 
 // candidatesOf is a provider's accounts whose daemon answers, one daemon's or

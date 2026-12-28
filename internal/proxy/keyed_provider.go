@@ -543,7 +543,7 @@ func SchedulerAccounts(accountsIn []accounts.Account) []accounts.Account {
 // §31 D7): this daemon's own pick and a deciding daemon's cross-pool pick are
 // the same function.
 func pickRoutingAccount(scheduler selectacct.Scheduler, candidates []accounts.Account) (accounts.Account, error) {
-	placement, err := placeAcrossPools(scheduler, candidates, nil)
+	placement, err := placeHere(scheduler, candidates)
 	if err != nil {
 		return accounts.Account{}, err
 	}

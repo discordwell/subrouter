@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-
-	"github.com/gorilla/websocket"
 )
 
 // The certificate pin is the ENTIRE trust decision for a public peer. Boxes are
@@ -61,36 +59,6 @@ func TestPeerPinRejectsWrongCertificate(t *testing.T) {
 	if !strings.Contains(err.Error(), "does not match the pin") {
 		t.Errorf("connection failed for the wrong reason (%v); the pin may not be what "+
 			"refused it", err)
-	}
-}
-
-// WEBSOCKET path. Codex opens every model turn as an upgrade, so a pin enforced
-// only on the HTTP client would leave the majority of peer traffic unverified
-// while every HTTP-path test above still passed.
-func TestPeerWebSocketPinIsEnforced(t *testing.T) {
-	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	addr, pin := tlsPeer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		_ = conn.WriteMessage(websocket.TextMessage, []byte("ok"))
-	}))
-
-	good := NewRemotePool("https://"+addr, "", "").WithFingerprint(pin)
-	conn, _, err := good.webSocketDialer().Dial("wss://"+addr+"/v1/responses", nil)
-	if err != nil {
-		t.Fatalf("the CORRECT pin was rejected on the websocket path: %v", err)
-	}
-	conn.Close()
-
-	bad := NewRemotePool("https://"+addr, "", "").WithFingerprint(otherPin)
-	badConn, _, err := bad.webSocketDialer().Dial("wss://"+addr+"/v1/responses", nil)
-	if err == nil {
-		badConn.Close()
-		t.Fatal("the websocket dialer accepted a peer with a DIFFERENT certificate; every " +
-			"Codex model turn would be unverified")
 	}
 }
 

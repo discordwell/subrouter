@@ -12,9 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 )
 
 // A forced switch inside local failover (fourteen's window is spent) is ranked
@@ -32,7 +30,6 @@ func TestCrossPoolForcedFailoverRefusalRecomputesOverLocalToo(t *testing.T) {
 		"chip-1": e2eUsage(now, 100, 2*time.Hour, 50, 100*time.Hour), // 5h spent: never eligible
 		"chip-3": e2eUsage(now, 80, 4*time.Hour, 24, 120*time.Hour),  // burn projection: ineligible
 	})
-	box.older = true
 	laptop := newE2ELaptop(t, map[string]string{
 		"fourteen": e2eUsage(now, 0, 4*time.Hour, 0, 120*time.Hour),
 		"fifteen":  e2eUsage(now, 0, 4*time.Hour, 50, 150*time.Hour),
@@ -51,8 +48,7 @@ func TestCrossPoolForcedFailoverRefusalRecomputesOverLocalToo(t *testing.T) {
 	e2eRefetch(t, pool)
 	box.calibrate(t, map[string]string{"a-burn": selectacct.VerdictEligible, "chip-3": selectacct.VerdictBurnProjection})
 	// ...but a box session starts there before the laptop's turn arrives.
-	defer box.live(t, "a-burn")()
-	box.calibrate(t, map[string]string{"a-burn": selectacct.VerdictAtCap})
+	box.fillsAfterOffers(t, "a-burn")
 
 	laptop.upstream.setAnswer(func(account string, w http.ResponseWriter) bool {
 		if account == "fourteen" {
@@ -100,7 +96,6 @@ func TestCrossPoolForcedFailoverRefusalDoesNotPreferALowerPeerOverLocal(t *testi
 		"a-burn": e2eUsage(now, 10, 150*time.Minute, 96, 16*time.Hour),
 		"b7d":    e2eUsage(now, 0, 4*time.Hour, 0, 167*time.Hour),
 	})
-	box.older = true
 	laptop := newE2ELaptop(t, map[string]string{
 		"fourteen": e2eUsage(now, 0, 4*time.Hour, 0, 120*time.Hour),
 		"fifteen":  e2eUsage(now, 0, 4*time.Hour, 50, 150*time.Hour),
@@ -115,20 +110,7 @@ func TestCrossPoolForcedFailoverRefusalDoesNotPreferALowerPeerOverLocal(t *testi
 	endBusy()
 	e2eRefetch(t, pool)
 	box.calibrate(t, map[string]string{"a-burn": selectacct.VerdictEligible, "b7d": selectacct.VerdictEligible})
-	defer box.live(t, "a-burn")()
-
-	// Calibration, on the one ranking: with a-burn out, fifteen outranks b7d.
-	request, _ := http.NewRequest(http.MethodPost, "http://laptop/v1/messages", nil)
-	ranking := laptop.server.newCrossPoolRanking(request, accounts.ProviderClaude, "", newRemotePoolTurn(request.Context()))
-	ranking.turn.failed[remotePoolTargetKey{pool.name(), "a-burn"}] = "at_cap"
-	fifteen, ok := findAccount(filterAccountsForProvider(laptop.server.accountListContext(t.Context()), "claude"), "fifteen")
-	if !ok {
-		t.Fatal("no fifteen")
-	}
-	placement, err := ranking.rank(laptop.server.selectionScheduler("", ""), []accounts.Account{fifteen}, "")
-	if err != nil || !placement.Local || placement.Account.ID != "fifteen" || placement.BestPeer == nil || placement.BestPeer.Account != "b7d" {
-		t.Fatalf("calibration: placement %+v err %v; want local fifteen over b7d", placement, err)
-	}
+	box.fillsAfterOffers(t, "a-burn")
 
 	laptop.upstream.setAnswer(func(account string, w http.ResponseWriter) bool {
 		if account == "fourteen" {
@@ -262,33 +244,6 @@ func TestCrossPoolPersistentUpstream503OnHeldTurnPassesThroughAndKeepsTheHold(t 
 	}
 }
 
-// The classifier row and the real forward: a 5xx stamped overload is no switch
-// at all (served through, the hold set), while an unstamped 503 is still a
-// legacy peer's decline.
-func TestPeerOverloadStampIsNotASwitch(t *testing.T) {
-	overload := http.Header{}
-	overload.Set(remotePoolTransientHeader, remotePoolTransientOverload)
-	for _, status := range []int{http.StatusServiceUnavailable, 529, http.StatusBadGateway, http.StatusInternalServerError} {
-		if got := classifyAccountSwitch(accountSwitchEvidence{PeerStatus: status, PeerHeader: overload}); got.Kind != switchNone || got.Reason != "overload" {
-			t.Fatalf("status %d stamped overload = %s/%q; want none/overload", status, got.Kind, got.Reason)
-		}
-	}
-	_, server := newTestRemotePool(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set(remotePoolTransientHeader, remotePoolTransientOverload)
-		w.Header().Set(subrouterAccountHeader, "acct-a")
-		w.WriteHeader(http.StatusServiceUnavailable)
-	})
-	req := forwardRequest(t, http.MethodPost, "/v1/messages", []byte(`{}`))
-	out := server.forwardToPeer(server.RemotePool, req, "claude", "s1", "/v1/messages", "", session.NewBody([]byte(`{}`)), remotePoolHoldSet, "acct-a")
-	if !out.Served || out.Status != http.StatusServiceUnavailable || out.Switch.Kind != switchNone {
-		t.Fatalf("outcome served=%v status %d %s/%q; want the 503 served through", out.Served, out.Status, out.Switch.Kind, out.Switch.Reason)
-	}
-	out.Resp.Body.Close()
-	if account, held := e2eHold(server.RemotePool, "s1"); !held || account != "acct-a" {
-		t.Fatalf("hold = %q/%v; want acct-a", account, held)
-	}
-}
-
 // A forced switch that a refusal hands back to local failover leaves the
 // give-up stage armed: when the local failover account is spent too, the turn
 // is still offered to the box's best remaining eligible account (targeted),
@@ -300,7 +255,6 @@ func TestCrossPoolForcedSwitchBackToLocalLeavesTheGiveUpStageArmed(t *testing.T)
 		"a-burn": e2eUsage(now, 10, 150*time.Minute, 96, 16*time.Hour),
 		"b7d":    e2eUsage(now, 0, 4*time.Hour, 0, 167*time.Hour),
 	})
-	box.older = true
 	laptop := newE2ELaptop(t, map[string]string{
 		"fourteen": e2eUsage(now, 0, 4*time.Hour, 0, 120*time.Hour),
 		"fifteen":  e2eUsage(now, 0, 4*time.Hour, 50, 150*time.Hour),
@@ -315,7 +269,7 @@ func TestCrossPoolForcedSwitchBackToLocalLeavesTheGiveUpStageArmed(t *testing.T)
 	endBusy()
 	e2eRefetch(t, pool)
 	box.calibrate(t, map[string]string{"a-burn": selectacct.VerdictEligible, "b7d": selectacct.VerdictEligible})
-	defer box.live(t, "a-burn")()
+	box.fillsAfterOffers(t, "a-burn")
 
 	// Both local accounts are spent: fourteen forces the switch, a-burn wins
 	// and refuses, fifteen (x2) outranks b7d and is tried, and is spent too.

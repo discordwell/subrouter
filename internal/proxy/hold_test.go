@@ -140,7 +140,7 @@ func newHoldRig(t *testing.T, opts holdRigOptions) *holdRig {
 			opts.peer(w, r)
 		}))
 		t.Cleanup(peer.Close)
-		rig.pool = asOlder(NewRemotePool(peer.URL, "", ""))
+		rig.pool = NewRemotePool(peer.URL, "", "")
 	}
 	if len(opts.accounts) == 0 {
 		opts.accounts = []accounts.Account{{ID: "one@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-one"}}
@@ -845,37 +845,6 @@ func TestTransientNetworkCause(t *testing.T) {
 // out like an unreachable api.anthropic.com, not answered with the
 // pool-exhausted 503, whose Retry-After Claude Code does not wait for.
 
-// cutPeer reads pool's usage, as the daemon had it before the outage, then
-// puts the gateway in the way: the nth dial to the peer fails with fail(n),
-// or connects when that is nil. Every forward dials.
-func cutPeer(t *testing.T, pool *RemotePool, fail func(n int64) error) *atomic.Int64 {
-	t.Helper()
-	if snapshot := pool.usageForDecision(time.Now().Add(5 * time.Second)); !snapshot.Reachable {
-		t.Fatalf("the peer's usage read failed before the outage: %s", snapshot.Err)
-	}
-	transport := pool.client.Transport.(*http.Transport)
-	transport.CloseIdleConnections()
-	transport.DisableKeepAlives = true
-	dial := transport.DialContext
-	dials := new(atomic.Int64)
-	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if err := fail(dials.Add(1)); err != nil {
-			return nil, err
-		}
-		return dial(ctx, network, addr)
-	}
-	return dials
-}
-
-func peerDownFor(dials int64, err error) func(int64) error {
-	return func(n int64) error {
-		if n <= dials {
-			return err
-		}
-		return nil
-	}
-}
-
 func noLocalUpstream(t *testing.T) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("a spent pool reached the upstream: %s %s", r.Method, r.URL.Path)
@@ -889,228 +858,28 @@ func eligibleBoxAccount(id string) boxAccount {
 	return boxAccount{Score: score}
 }
 
-// spentPoolAnswer is what a client got from a daemon whose pool is spent.
-type spentPoolAnswer struct {
-	status     int
-	body       string
-	retryAfter string
-	reason     string
-}
-
 var digits = regexp.MustCompile(`\d+`)
 
-// spentPoolAnswerOf keeps what the client sees, with the seconds to the reset
-// written as N: two daemons a moment apart count down from the same reset.
-func spentPoolAnswerOf(resp *http.Response, body string) spentPoolAnswer {
-	return spentPoolAnswer{
-		status:     resp.StatusCode,
-		body:       digits.ReplaceAllString(body, "N"),
-		retryAfter: digits.ReplaceAllString(resp.Header.Get("Retry-After"), "N"),
-		reason:     resp.Header.Get(subrouterReasonHeader),
-	}
-}
-
-// Both peers time out or refuse the dial, as on 11/19: the turn reaches the
-// refusal bound and local cannot serve it. It is held, and the client gets
-// the peer's answer once a dial gets through.
-func TestHoldRidesOutUnreachablePeersWhenThePoolIsSpent(t *testing.T) {
-	boxA := newContractBox(t, eligibleBoxAccount("acct-a"))
-	boxB := newContractBox(t, eligibleBoxAccount("acct-b"))
-	dialsA := cutPeer(t, boxA.pool, peerDownFor(1, realDialTimeout(t)))
-	dialsB := cutPeer(t, boxB.pool, peerDownFor(1, refusedFailure()))
-	rig := newHoldRig(t, holdRigOptions{
-		hold:      waitsFor(5 * time.Second),
-		upstream:  noLocalUpstream(t),
-		exhausted: true,
-		peers:     []*RemotePool{asOlder(boxA.pool), asOlder(boxB.pool)},
-	})
+// A spent pool whose one box refuses the account that it has just offered, and then the turn, is
+// answered at once: the pool really is out, and nobody waits for minutes.
+func TestSpentPoolAnswersAtOnceWhenAPeerAnswered(t *testing.T) {
+	box := newContractBox(t, eligibleBoxAccount("acct-b"))
+	box.refuse["acct-b"] = selectacct.VerdictExhausted
+	box.declineUntargeted = true
+	rig := newHoldRig(t, holdRigOptions{hold: waitsFor(5 * time.Second), upstream: noLocalUpstream(t), exhausted: true, peers: []*RemotePool{box.pool}})
+	started := time.Now()
 	resp, body, err := rig.turn(t, context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rig.settle(t, 1)
-	logs := rig.logs.String()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "msg_box") {
-		t.Fatalf("status = %d body = %q, want a peer's 200 once its dial got through; logs:\n%s", resp.StatusCode, body, logs)
+	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get(subrouterReasonHeader) != "pool_exhausted" || time.Since(started) > 4*time.Second {
+		t.Fatalf("status = %d body = %q after %v, want an immediate pool-exhausted 503", resp.StatusCode, body, time.Since(started))
 	}
-	if dialsA.Load() < 1 || dialsB.Load() < 1 {
-		t.Fatalf("dials A=%d B=%d: the first attempt should fail at both peers' dials; logs:\n%s", dialsA.Load(), dialsB.Load(), logs)
+	if turns := box.seen(); len(turns) != 2 || turns[0].Status != http.StatusConflict || turns[1].Status != http.StatusServiceUnavailable {
+		t.Fatalf("the box saw %+v, want its refusal of the account and then of the turn", turns)
 	}
-	if served := len(boxA.seen()) + len(boxB.seen()); served != 1 {
-		t.Fatalf("the peers saw %d turns, want 1", served)
+	if rig.countLog("proxy hold started") != 0 {
+		t.Fatalf("a hold started though the box answered; logs:\n%s", rig.logs.String())
 	}
-	if rig.countLog("proxy hold started") != 1 || !strings.Contains(logs, "reason=peers_unreachable:pool_exhausted") {
-		t.Fatalf("want one hold start naming the unreachable peers; logs:\n%s", logs)
-	}
-	if rig.countLog("proxy hold ended") != 1 || !strings.Contains(logs, "outcome=answered") {
-		t.Fatalf("want one hold end, answered; logs:\n%s", logs)
-	}
-}
-
-// A Fable turn whose Opus substitution found no local account either goes
-// to the peer as the client sent it, on every attempt of the hold.
-func TestPeerOutageHoldSendsThePeerTheFableTurnTheClientSent(t *testing.T) {
-	var mu sync.Mutex
-	var peerBodies []string
-	rig := newHoldRig(t, holdRigOptions{
-		hold:      waitsFor(5 * time.Second),
-		upstream:  noLocalUpstream(t),
-		exhausted: true,
-		peer: func(w http.ResponseWriter, r *http.Request) {
-			body, _ := io.ReadAll(r.Body)
-			mu.Lock()
-			peerBodies = append(peerBodies, string(body))
-			mu.Unlock()
-			peerAnswer(w, r)
-		},
-	})
-	cutPeer(t, rig.pool, peerDownFor(1, refusedFailure()))
-	sent := `{"model":"claude-fable-5","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`
-	resp, body, err := rig.send(t, context.Background(), "/v1/messages", sent, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rig.settle(t, 1)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "msg_peer") {
-		t.Fatalf("status = %d body = %q, want the peer's 200; logs:\n%s", resp.StatusCode, body, rig.logs.String())
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(peerBodies) != 1 || peerBodies[0] != sent {
-		t.Fatalf("the peer got %q, want exactly the client's Fable turn %q", peerBodies, sent)
-	}
-	if rig.countLog("proxy hold started") != 1 || rig.countLog("outcome=answered") != 1 {
-		t.Fatalf("want one hold, answered; logs:\n%s", rig.logs.String())
-	}
-}
-
-// A spent pool that a peer answered for -- a decline, a quota answer, a
-// refusal of the target -- is answered at once, as before: the pool really
-// is out, and the hold must not sit on it for minutes.
-func TestSpentPoolAnswersAtOnceWhenAPeerAnswered(t *testing.T) {
-	answers := map[string]http.HandlerFunc{
-		"peer declines with 503": func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, "no non-exhausted claude accounts available", http.StatusServiceUnavailable)
-		},
-		"peer answers 429": func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, "rate limited", http.StatusTooManyRequests)
-		},
-		"peer refuses the target": func(w http.ResponseWriter, r *http.Request) {
-			writeTargetRefusal(w, "peer-acct", selectacct.VerdictExhausted, false, nil)
-		},
-	}
-	for name, answer := range answers {
-		t.Run(name, func(t *testing.T) {
-			run := func(hold *frontWait) (spentPoolAnswer, *holdRig) {
-				rig := newHoldRig(t, holdRigOptions{hold: hold, upstream: noLocalUpstream(t), exhausted: true, peer: answer})
-				cutPeer(t, rig.pool, func(int64) error { return nil })
-				resp, body, err := rig.turn(t, context.Background(), nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				rig.settle(t, 1)
-				return spentPoolAnswerOf(resp, body), rig
-			}
-			without, _ := run(nil)
-			with, rig := run(waitsFor(5 * time.Second))
-			if with != without || with.status != http.StatusServiceUnavailable || with.reason != "pool_exhausted" {
-				t.Fatalf("with the hold %+v, without %+v: want the same pool-exhausted 503", with, without)
-			}
-			if rig.countLog("proxy hold started") != 0 || rig.peerTurns.Load() != 1 {
-				t.Fatalf("peer turns = %d, want 1 and no hold; logs:\n%s", rig.peerTurns.Load(), rig.logs.String())
-			}
-		})
-	}
-	t.Run("one peer unreachable, the other refuses", func(t *testing.T) {
-		boxA := newContractBox(t, eligibleBoxAccount("acct-a"))
-		boxB := newContractBox(t, eligibleBoxAccount("acct-b"))
-		boxB.refuse["acct-b"] = selectacct.VerdictExhausted
-		boxB.declineUntargeted = true
-		cutPeer(t, boxA.pool, func(int64) error { return realDialTimeout(t) })
-		cutPeer(t, boxB.pool, func(int64) error { return nil })
-		rig := newHoldRig(t, holdRigOptions{
-			hold:      waitsFor(5 * time.Second),
-			upstream:  noLocalUpstream(t),
-			exhausted: true,
-			peers:     []*RemotePool{boxA.pool, boxB.pool},
-		})
-		started := time.Now()
-		resp, body, err := rig.turn(t, context.Background(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		rig.settle(t, 1)
-		if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get(subrouterReasonHeader) != "pool_exhausted" || time.Since(started) > 5*time.Second {
-			t.Fatalf("status = %d body = %q after %v, want an immediate pool-exhausted 503", resp.StatusCode, body, time.Since(started))
-		}
-		turns := boxB.seen()
-		if len(turns) == 0 || turns[0].Status != http.StatusConflict {
-			t.Fatalf("box B saw %+v, want its target refusal first", turns)
-		}
-		for _, turn := range turns {
-			if turn.Status == http.StatusOK {
-				t.Fatalf("box B saw %+v, want no turn served", turns)
-			}
-		}
-		if rig.countLog("proxy hold started") != 0 {
-			t.Fatalf("a hold started though a peer answered; logs:\n%s", rig.logs.String())
-		}
-	})
-}
-
-// What the peer outage never holds, with its one peer refusing every dial
-// and its breaker open: a side request (count_tokens), a canary
-// (X-Subrouter-No-Retry), a caller the peer is not for, and a daemon with no
-// peer. Their spent pool answers at once as it always did. A turn pinned to
-// an account this daemon does not have is held since PATCHES §124, because
-// the peer that cannot be reached may hold it (pinned_peer_test.go).
-func TestPeerOutageHoldLeavesUnheldTurnsAlone(t *testing.T) {
-	cases := []struct {
-		name      string
-		path      string
-		extra     http.Header
-		peer      http.HandlerFunc
-		allowFrom string
-	}{
-		{"count_tokens", "/v1/messages/count_tokens", nil, peerAnswer, ""},
-		{"canary", "/v1/messages", http.Header{subrouterNoRetryHeader: {"1"}}, peerAnswer, ""},
-		{"peer not for this caller", "/v1/messages", nil, peerAnswer, "100.64.0.0/10"},
-		{"no peer", "/v1/messages", nil, nil, ""},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			run := func(hold *frontWait) (spentPoolAnswer, *holdRig) {
-				rig := newHoldRig(t, holdRigOptions{hold: hold, upstream: noLocalUpstream(t), exhausted: true, peer: tc.peer})
-				if rig.pool != nil {
-					cutPeer(t, rig.pool, func(int64) error { return realDialTimeout(t) })
-					rig.pool.breaker.mu.Lock()
-					rig.pool.breaker.openUntil = time.Now().Add(time.Minute)
-					rig.pool.breaker.mu.Unlock()
-					if tc.allowFrom != "" {
-						rig.pool.AllowFrom = parseAllowFrom(tc.allowFrom)
-					}
-				}
-				resp, body, err := rig.post(t, context.Background(), tc.path, tc.extra)
-				if err != nil {
-					t.Fatal(err)
-				}
-				rig.settle(t, 1)
-				return spentPoolAnswerOf(resp, body), rig
-			}
-			without, _ := run(nil)
-			with, rig := run(waitsFor(5 * time.Second))
-			if with != without || with.status < 400 {
-				t.Fatalf("with the hold %+v, without %+v: want the same failure", with, without)
-			}
-			if rig.countLog("proxy hold started") != 0 {
-				t.Fatalf("a hold started; logs:\n%s", rig.logs.String())
-			}
-		})
-	}
-}
-
-func peerAnswer(w http.ResponseWriter, r *http.Request) {
-	_, _ = io.Copy(io.Discard, r.Body)
-	w.Header().Set(subrouterAccountHeader, "peer-acct")
-	_, _ = io.WriteString(w, `{"id":"msg_peer"}`)
 }

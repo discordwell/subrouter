@@ -11,6 +11,9 @@ import (
 type ActiveSessions struct {
 	mu     sync.Mutex
 	counts map[string]int
+	// awaited is the sessions that were given their place here and whose first turn has not
+	// come (Await): each is in counts once for that.
+	awaited map[string]*time.Timer
 	// lastSeen is the wall clock of each session's most recent turn. It is
 	// deliberately in-memory: session.Assignment already carries UpdatedAt, but
 	// that field is only written by Sessions.Put, and refreshing it per request
@@ -94,11 +97,11 @@ func (a *ActiveSessions) Begin(agentType, sessionID string) func() {
 	}
 	key := session.ScopedSessionKey(agentType, sessionID)
 	a.mu.Lock()
-	a.counts[key]++
-	if a.lastSeen == nil {
-		a.lastSeen = map[string]time.Time{}
+	a.addLocked(key, 1)
+	if first := a.awaited[key]; first != nil {
+		first.Stop()
+		a.endAwaitLocked(key)
 	}
-	a.lastSeen[key] = time.Now()
 	a.sweepLastSeenLocked()
 	a.mu.Unlock()
 	return func() {
@@ -106,13 +109,51 @@ func (a *ActiveSessions) Begin(agentType, sessionID string) func() {
 		defer a.mu.Unlock()
 		// Stamp on release too: a long streaming turn should count as idle from
 		// when it finished, not from when it started.
-		a.lastSeen[key] = time.Now()
-		if a.counts[key] <= 1 {
-			delete(a.counts, key)
-			return
-		}
-		a.counts[key]--
+		a.addLocked(key, -1)
 	}
+}
+
+func (a *ActiveSessions) addLocked(key string, n int) {
+	if a.lastSeen == nil {
+		a.lastSeen = map[string]time.Time{}
+	}
+	a.lastSeen[key] = time.Now()
+	if a.counts[key] += n; a.counts[key] <= 0 {
+		delete(a.counts, key)
+	}
+}
+
+// Await counts a session that was given its place here as live until its first turn begins,
+// or for so long.
+func (a *ActiveSessions) Await(agentType, sessionID string, limit time.Duration) {
+	if a == nil || sessionID == "" {
+		return
+	}
+	key := session.ScopedSessionKey(agentType, sessionID)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if was := a.awaited[key]; was != nil {
+		was.Stop()
+		a.endAwaitLocked(key)
+	}
+	a.addLocked(key, 1)
+	if a.awaited == nil {
+		a.awaited = map[string]*time.Timer{}
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(limit, func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.awaited[key] == timer {
+			a.endAwaitLocked(key)
+		}
+	})
+	a.awaited[key] = timer
+}
+
+func (a *ActiveSessions) endAwaitLocked(key string) {
+	delete(a.awaited, key)
+	a.addLocked(key, -1)
 }
 
 const (

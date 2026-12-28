@@ -23,11 +23,8 @@ func TestPoolBoardSpillIsTheOneRanking(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &board); err != nil || len(board.Spill) != 1 {
 			t.Fatalf("pool.json %.300s: %v; want one line, for Claude", rec.Body, err)
 		}
-		line, named := board.Spill[0], "local_best"
-		if line["prefer_peer"] == true {
-			named = "target_account"
-		}
-		if got := laptop.turn(t, "s1"); got.ServedBy != line[named] || (got.ServedBy == "chip-5") == full {
+		line := board.Spill[0]
+		if got := laptop.turn(t, "s1"); got.ServedBy != line["account"] || line["prefer_peer"] == full || (got.ServedBy == "chip-5") == full {
 			t.Fatalf("chip-5 full: %v; the page says %v and %s served", full, line, got.ServedBy)
 		}
 	}

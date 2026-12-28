@@ -675,6 +675,8 @@ func (b Box) problem(others []Box) string {
 		return ".name is that of another box"
 	case err != nil || address.Host == "" || address.Scheme != "https" && address.Scheme != "http" || address.User != nil:
 		return ".address is no address such as https://203.0.113.5:31416"
+	case strings.Trim(address.Path, "/") != "" || address.RawQuery != "":
+		return ".address has more in it than a host and a port"
 	case slices.ContainsFunc(others, func(o Box) bool { return strings.EqualFold(o.Address, b.Address) }):
 		return ".address is that of another box"
 	case b.Pin != "" && !pinPattern.MatchString(b.Pin):

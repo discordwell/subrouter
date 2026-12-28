@@ -245,20 +245,6 @@ func TestPeerPublicConnectionIsStillReusedAfterLeavingTheTailnet(t *testing.T) {
 	}
 }
 
-func webSocketAnswer(t *testing.T, pool *RemotePool) string {
-	t.Helper()
-	conn, _, err := pool.webSocketDialer().Dial("wss://"+pool.URL.Host+"/v1/responses", nil)
-	if err != nil {
-		t.Fatalf("websocket dial failed: %v", err)
-	}
-	defer conn.Close()
-	_, message, err := conn.ReadMessage()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(message)
-}
-
 func TestPeerOverTheTailnetStillChecksThePin(t *testing.T) {
 	identity := boxIdentity(t)
 	public, stopPublic := servePeer(t, "public", identity.Certificate)
@@ -272,22 +258,6 @@ func TestPeerOverTheTailnetStillChecksThePin(t *testing.T) {
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		t.Fatalf("a listener presenting another certificate answered %q; want the pin to refuse it", body)
-	}
-}
-
-func TestPeerWebSocketOverTheTailnetStillChecksThePin(t *testing.T) {
-	identity := boxIdentity(t)
-	public, stopPublic := servePeer(t, "public", identity.Certificate)
-	stopPublic()
-	impostor, _ := servePeer(t, "impostor", boxIdentity(t).Certificate)
-	pool := NewRemotePool("https://"+public, "", "").WithFingerprint(identity.Fingerprint)
-	pool.dialTailnetFirst(netip.MustParseAddrPort(impostor), onTailnet(true).Load)
-
-	conn, _, err := pool.webSocketDialer().Dial("wss://"+pool.URL.Host+"/v1/responses", nil)
-	if err == nil {
-		_, message, _ := conn.ReadMessage()
-		conn.Close()
-		t.Fatalf("a listener presenting another certificate answered %q; want the pin to refuse it", message)
 	}
 }
 
@@ -310,23 +280,6 @@ func TestPeerTailnetListenerFailingThePinFallsBackToThePublicAddress(t *testing.
 	}
 }
 
-func TestPeerWebSocketTailnetListenerFailingThePinFallsBackToThePublicAddress(t *testing.T) {
-	identity := boxIdentity(t)
-	public, _ := servePeer(t, "public", identity.Certificate)
-	impostor, _, impostorAccepted := servePeerCounting(t, "impostor", boxIdentity(t).Certificate)
-	pool := NewRemotePool("https://"+public, tailnetTestToken, "").WithFingerprint(identity.Fingerprint).WithName("box")
-	pool.dialTailnetFirst(netip.MustParseAddrPort(impostor), onTailnet(true).Load)
-
-	for range 2 {
-		if got := webSocketAnswer(t, pool); got != "public" {
-			t.Fatalf("websocket answered by the %s listener; want public", got)
-		}
-	}
-	if got := impostorAccepted.Load(); got != 1 {
-		t.Fatalf("the tailnet listener was dialed %d times; want once, then the cooldown", got)
-	}
-}
-
 func TestPeerPinSetAfterTheTailnetAddressStillApplies(t *testing.T) {
 	identity := boxIdentity(t)
 	public, _ := servePeer(t, "public", identity.Certificate)
@@ -338,12 +291,9 @@ func TestPeerPinSetAfterTheTailnetAddressStillApplies(t *testing.T) {
 	if got, want := ask(t, pool), answer("tailnet", pool); got != want {
 		t.Fatalf("answer %q; want %q", got, want)
 	}
-	if got := webSocketAnswer(t, pool); got != "tailnet" {
-		t.Fatalf("websocket answered by the %s listener; want tailnet", got)
-	}
 }
 
-func TestPeerKeepsHTTP1AndTheWebSocketALPNOnBothRoutes(t *testing.T) {
+func TestPeerKeepsHTTP1OnBothRoutes(t *testing.T) {
 	for _, tc := range []struct {
 		on    bool
 		label string
@@ -358,14 +308,6 @@ func TestPeerKeepsHTTP1AndTheWebSocketALPNOnBothRoutes(t *testing.T) {
 			resp.Body.Close()
 			if !strings.HasPrefix(string(body), tc.label+"|") || resp.Proto != "HTTP/1.1" {
 				t.Fatalf("answered %q over %s; want the %s listener over HTTP/1.1", body, resp.Proto, tc.label)
-			}
-			conn, upgrade, err := pool.webSocketDialer().Dial("wss://"+pool.URL.Host+"/v1/responses", nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			conn.Close()
-			if got := upgrade.Header.Get("X-Alpn"); got != "http/1.1" {
-				t.Fatalf("the websocket negotiated ALPN %q; want http/1.1", got)
 			}
 		})
 	}
@@ -399,78 +341,6 @@ func TestPeerHandshakeThatNeverFinishesFailsAsAHandshakeTimeout(t *testing.T) {
 	}
 	if cause, neverSent, ok := transientNetworkCause(err); cause != "tls_handshake_timeout" || !neverSent || !ok {
 		t.Fatalf("error %v reads as (%q, neverSent=%v, %v); want a TLS handshake timeout that never sent the request", err, cause, neverSent, ok)
-	}
-}
-
-func TestPeerWebSocketThroughAProxyStillUsesTLSToThePeer(t *testing.T) {
-	pool, _ := tailnetPeer(t, onTailnet(true).Load)
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodConnect {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		upstream, err := net.Dial("tcp", r.Host)
-		if err != nil {
-			w.WriteHeader(http.StatusBadGateway)
-			return
-		}
-		client, buffered, err := http.NewResponseController(w).Hijack()
-		if err != nil {
-			upstream.Close()
-			return
-		}
-		t.Cleanup(func() { client.Close(); upstream.Close() })
-		_, _ = io.WriteString(client, "HTTP/1.1 200 Connection established\r\n\r\n")
-		go func() { _, _ = io.Copy(upstream, buffered) }()
-		_, _ = io.Copy(client, upstream)
-	}))
-	defer proxy.Close()
-	pool.wsDialer.Proxy = http.ProxyURL(mustParseURL(t, proxy.URL))
-
-	if got := webSocketAnswer(t, pool); got != "public" {
-		t.Fatalf("websocket through the proxy answered by the %s listener; want public", got)
-	}
-}
-
-func TestPeerWebSocketGoesOverTheTailnetWhileThisMachineIsOnIt(t *testing.T) {
-	pool, _ := tailnetPeer(t, onTailnet(true).Load)
-	conn, _, err := pool.webSocketDialer().Dial("wss://"+pool.URL.Host+"/v1/responses", nil)
-	if err != nil {
-		t.Fatalf("websocket dial failed: %v", err)
-	}
-	defer conn.Close()
-	_, message, err := conn.ReadMessage()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(message) != "tailnet" {
-		t.Fatalf("websocket answered by the %s listener; want tailnet", message)
-	}
-}
-
-func TestPeerWebSocketThroughAProxyIsNotRerouted(t *testing.T) {
-	pool, _ := tailnetPeer(t, onTailnet(true).Load)
-	connects := make(chan string, 1)
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodConnect {
-			connects <- r.Host
-		}
-		w.WriteHeader(http.StatusBadGateway)
-	}))
-	defer proxy.Close()
-	pool.wsDialer.Proxy = http.ProxyURL(mustParseURL(t, proxy.URL))
-
-	if conn, _, err := pool.webSocketDialer().Dial("wss://"+pool.URL.Host+"/v1/responses", nil); err == nil {
-		conn.Close()
-		t.Fatal("the dial succeeded although the proxy refused the tunnel")
-	}
-	select {
-	case target := <-connects:
-		if target != pool.URL.Host {
-			t.Fatalf("proxy was asked to tunnel to %s; want the peer's %s", target, pool.URL.Host)
-		}
-	default:
-		t.Fatal("the dial never reached the proxy; it was rerouted to the tailnet address")
 	}
 }
 
@@ -708,35 +578,20 @@ func (c *slowFirstRead) Read(b []byte) (int, error) {
 
 func TestPeerSlowPublicAddressStillAnswersDuringTheCooldown(t *testing.T) {
 	overHalfTheDialBound := remotePoolDialTimeout/2 + 100*time.Millisecond
-	for _, tc := range []struct {
-		name string
-		ask  func(*testing.T, *RemotePool) string
-	}{
-		{"http", func(t *testing.T, pool *RemotePool) string {
-			listener, _, _ := strings.Cut(ask(t, pool), "|")
-			return listener
-		}},
-		{"websocket", webSocketAnswer},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			identity := boxIdentity(t)
-			public, _ := servePeer(t, "public", identity.Certificate)
-			tailnet, stopTailnet := servePeer(t, "tailnet", identity.Certificate)
-			stopTailnet()
-			pool := NewRemotePool("https://"+public, tailnetTestToken, "").WithFingerprint(identity.Fingerprint).WithName("box")
-			transport := pool.client.Transport.(*http.Transport)
-			transport.DialContext = slowConnectAndTLS(transport.DialContext, public, overHalfTheDialBound)
-			pool.wsDialer.NetDialContext = slowConnectAndTLS(pool.wsDialer.NetDialContext, public, overHalfTheDialBound)
-			pool.dialTailnetFirst(netip.MustParseAddrPort(tailnet), onTailnet(true).Load)
+	identity := boxIdentity(t)
+	public, _ := servePeer(t, "public", identity.Certificate)
+	tailnet, stopTailnet := servePeer(t, "tailnet", identity.Certificate)
+	stopTailnet()
+	pool := NewRemotePool("https://"+public, tailnetTestToken, "").WithFingerprint(identity.Fingerprint).WithName("box")
+	transport := pool.client.Transport.(*http.Transport)
+	transport.DialContext = slowConnectAndTLS(transport.DialContext, public, overHalfTheDialBound)
+	pool.dialTailnetFirst(netip.MustParseAddrPort(tailnet), onTailnet(true).Load)
 
-			for _, dial := range []string{"the dial that starts the cooldown", "a dial during the cooldown"} {
-				pool.client.CloseIdleConnections()
-				if got := tc.ask(t, pool); got != "public" {
-					t.Fatalf("%s, with %v to connect and %v more for TLS, was answered by the %s listener; want public", dial, overHalfTheDialBound, overHalfTheDialBound, got)
-				}
-			}
-		})
+	for _, dial := range []string{"the dial that starts the cooldown", "a dial during the cooldown"} {
+		pool.client.CloseIdleConnections()
+		if got, _, _ := strings.Cut(ask(t, pool), "|"); got != "public" {
+			t.Fatalf("%s, with %v to connect and %v more for TLS, was answered by the %s listener; want public", dial, overHalfTheDialBound, overHalfTheDialBound, got)
+		}
 	}
 }
 

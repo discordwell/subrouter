@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/config"
@@ -14,9 +13,7 @@ import (
 
 // N peers (PATCHES §31, D0; owner rule P7): a deciding daemon ranks its own
 // accounts and the accounts of EVERY peer it is configured to use -- "the best
-// across everything you can see". Each peer keeps its own client, dialer,
-// breaker, admin cache and hold table, so one slow or dead peer costs
-// only its own candidates.
+// across everything you can see".
 //
 
 // peers is every configured peer in configuration order: the boxes of
@@ -86,23 +83,10 @@ func (s Server) peerForwardingAllowed(r *http.Request) bool {
 	return true
 }
 
-// peerUsable is about ONE peer: configured, allowed for this caller, breaker closed.
-func (s Server) peerUsable(p *RemotePool, r *http.Request) bool {
-	return s.peerOpenTo(p, r) && p.breaker.allow(time.Now())
-}
-
-// peerOpenTo is peerUsable without the breaker: configured and allowed for
-// this caller.
+// peerOpenTo is about ONE peer: this caller may spend its accounts, and the turn's front can
+// take the turn there.
 func (s Server) peerOpenTo(p *RemotePool, r *http.Request) bool {
-	if p == nil || p.URL == nil {
-		return false
-	}
-	// This daemon's own front goes to a box itself, or could not get there.
-	if turn := relayTurnOf(r.Context()); turn != nil && turn.here && p.forFront() != nil && !turn.reaches[p.Fingerprint] {
-		return false
-	}
-	// Whose accounts get spent is a policy question, not a capacity one.
-	return p.allows(clientRemoteIP(r))
+	return p != nil && p.handsTo(r.Context()) && p.allows(clientRemoteIP(r))
 }
 
 // peerHold reports where a session is held, if anywhere: the first live hold
@@ -122,23 +106,14 @@ func (s Server) peerHold(key string) (*RemotePool, remotePoolDelegation, bool) {
 	return nil, remotePoolDelegation{}, false
 }
 
-// peerHolds is every live hold by session key, each answered as peerHold
-// answers it: the first peer in configuration order holding the key.
+// peerHolds is each chat of this machine that lives on another box, by session key.
 func (s Server) peerHolds() map[string]remotePoolDelegation {
-	now := time.Now()
 	out := map[string]remotePoolDelegation{}
-	if s.Front != nil {
-		for key, at := range s.Front.Places() {
-			out[key] = remotePoolDelegation{Until: at.Used.Add(remotePoolDelegationTTLFor("")), Account: at.Account, Peer: at.Box, AnsweredAt: at.Used}
-		}
+	if s.Front == nil {
 		return out
 	}
-	for _, p := range s.peers() {
-		for key, hold := range p.delegations.live(now) {
-			if _, seen := out[key]; !seen {
-				out[key] = hold
-			}
-		}
+	for key, at := range s.Front.Places() {
+		out[key] = remotePoolDelegation{Until: at.Used.Add(PeerHoldIdleTTL), Account: at.Account, Peer: at.Box, AnsweredAt: at.Used}
 	}
 	return out
 }
@@ -162,19 +137,7 @@ func (p *RemotePool) WithName(name string) *RemotePool {
 	return p
 }
 
-// --- decision-time usage reads -------------------------------------------
-
-// remotePoolDecisionFetchBudget is the most a routing decision waits for peer
-// usage fetches that were not already cached. Fetches run in parallel and in
-// the background, so one slow or blackholed peer costs at most this once per
-// remotePoolAdminTTL and never delays the others; a peer not back in time
-// contributes its last good body (stale but real) or, with none, nothing.
-const remotePoolDecisionFetchBudget = 250 * time.Millisecond
-
-// remotePoolHoldVerdictMaxAge bounds how old a cached usage body may be before
-// a held turn stops trusting its verdict on the hold's account (D5). Older
-// than this and the held turn is simply forwarded: the peer judges it.
-const remotePoolHoldVerdictMaxAge = 60 * time.Second
+// --- usage pages of the boxes ---------------------------------------------
 
 // usageForDecision returns the cached usage body, starting ONE background
 // fetch when it is older than remotePoolAdminTTL (or absent) and waiting at
@@ -243,52 +206,6 @@ func (p *RemotePool) cachedUsage() AdminSnapshot {
 }
 
 // --- per-peer target marks -------------------------------------------------
-
-// remotePoolTargetMarks is which of one peer's accounts refused a targeted turn
-// since its last usage body: a fresh verdict supersedes a refusal.
-type remotePoolTargetMarks struct {
-	mu sync.Mutex
-	// refused: (provider, account) -> the usage body time the refusal was
-	// judged against, so a body measured after it lifts the mark.
-	refused map[string]time.Time
-}
-
-func targetMarkKey(provider, account string) string {
-	return provider + "\x00" + account
-}
-
-// markRefused records that account refused a targeted turn, until a usage
-// body newer than bodyAt.
-func (p *RemotePool) markRefused(provider, account string, bodyAt time.Time) {
-	if p == nil || account == "" {
-		return
-	}
-	p.targets.mu.Lock()
-	defer p.targets.mu.Unlock()
-	if p.targets.refused == nil {
-		p.targets.refused = map[string]time.Time{}
-	}
-	p.targets.refused[targetMarkKey(provider, account)] = bodyAt
-}
-
-// refusedFor reports whether account's refusal still stands against a body
-// measured at bodyAt.
-func (p *RemotePool) refusedFor(provider, account string, bodyAt time.Time) bool {
-	if p == nil {
-		return false
-	}
-	p.targets.mu.Lock()
-	defer p.targets.mu.Unlock()
-	at, ok := p.targets.refused[targetMarkKey(provider, account)]
-	if !ok {
-		return false
-	}
-	if bodyAt.After(at) {
-		delete(p.targets.refused, targetMarkKey(provider, account))
-		return false
-	}
-	return true
-}
 
 // --- the boxes of config.json ---------------------------------------------
 

@@ -30,66 +30,6 @@ func clientModelRebuild(model string) string {
 		`"stop_reason":"end_turn","usage":{"input_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":5000,"output_tokens":20}}`
 }
 
-// The laptop serves Fable to no one here: own and both box accounts have
-// their Fable meters spent. Its first Fable turn is rewritten to Opus at
-// pool selection and its next two on the held account, and each reaches the
-// box with Opus in its body and the client's Fable in the header.
-func TestAFableTurnTheLaptopRewroteToOpusReachesTheBoxWithTheClientsModel(t *testing.T) {
-	r := newFableRankRig(t, map[string][3]float64{"b-spent": {10, 100, 50}, "b-spent-2": {50, 100, 60}})
-	for turn := 1; turn <= 3; turn++ {
-		if got := subagentE2ETurn(t, r.front, "client-model", subagentFableTurn, "", nil); got.ServedBy != "b-spent" || got.Peer != "box" {
-			t.Fatalf("Fable turn %d %+v; want b-spent on box", turn, got)
-		}
-	}
-	turns := r.box.seen()
-	if len(turns) != 3 {
-		t.Fatalf("box turns %+v; want one per client turn", turns)
-	}
-	for i, turn := range turns {
-		if !strings.Contains(turn.Body, `"model":"`+subagentOpus) || turn.ClientModel != subagentFable {
-			t.Fatalf("box turn %d carried %s %q with body %s; want %s in the header and %s in the body",
-				i+1, clientModelHeader, turn.ClientModel, turn.Body, subagentFable, subagentOpus)
-		}
-	}
-	if held := awaitLogLines(t, r.laptop.logs, claudeFableAsOpusOnHeldMessage, 2); len(held) != 2 {
-		t.Fatalf("%d %q lines, want the second and third turns rewritten on the held account", len(held), claudeFableAsOpusOnHeldMessage)
-	}
-}
-
-// A forward from a daemon that a peer forwarded the turn to passes on the
-// model that peer read; from the first hop it names the body's model.
-func TestAForwardPassesOnTheClientModelAPeerSent(t *testing.T) {
-	for _, tc := range []struct {
-		name, hop, want string
-	}{
-		{"from a peer", "1", "claude-fable-5"},
-		{"from the client", "", "claude-opus-5-5"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var got string
-			_, server := newTestRemotePool(t, func(w http.ResponseWriter, r *http.Request) {
-				got = r.Header.Get(clientModelHeader)
-				w.WriteHeader(http.StatusOK)
-			})
-			body := []byte(`{"model":"claude-opus-5-5","messages":[]}`)
-			req := forwardRequest(t, http.MethodPost, "/v1/messages", body)
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set(clientModelHeader, "claude-fable-5")
-			if tc.hop != "" {
-				req.Header.Set(remotePoolHopHeader, tc.hop)
-			}
-			resp, ok := server.remotePoolForward(withClientModel(req, 1<<20), "claude", "s", "/v1/messages", "", session.NewBody(body), true)
-			if !ok {
-				t.Fatal("forward declined")
-			}
-			resp.Body.Close()
-			if got != tc.want {
-				t.Fatalf("the peer got %s %q, want %q", clientModelHeader, got, tc.want)
-			}
-		})
-	}
-}
-
 // clientModelDaemon is a daemon with one Claude account and a token recorder,
 // in front of a fake Anthropic that answers each turn as a rebuild on the
 // model its body names and keeps the headers it was sent.

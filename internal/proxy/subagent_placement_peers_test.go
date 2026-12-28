@@ -118,6 +118,7 @@ func TestAnOpusSubagentOfAFableSessionHeldOnABoxIsPlacedOnItsOwn(t *testing.T) {
 	box := subagentFableBox(t)
 	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
 	pool := laptop.server.RemotePool
+	(&frontWait{}).on(&laptop.server)
 	e2ePrime(t, pool)
 	front := newProxyTestServer(t, laptop.server.Handler())
 	derived := subagentSessionID(subagentParent, subagentAgentA)
@@ -136,7 +137,7 @@ func TestAnOpusSubagentOfAFableSessionHeldOnABoxIsPlacedOnItsOwn(t *testing.T) {
 		}
 	}
 	requireBoxPins("after the subagent's turn")
-	if turn := lastBoxTurn(t, box); turn.Session != derived || turn.Target != "b-spent" || turn.Hop != "1" {
+	if turn := lastBoxTurn(t, box); turn.Session != derived || turn.Target != "b-spent" {
 		t.Fatalf("the box saw %+v; want the subagent's key, targeted at b-spent", turn)
 	}
 	if account, held := e2eHold(pool, subagentParent); !held || account != "b-fable" {
@@ -358,57 +359,6 @@ func TestABoxServesAnOldOriginsSubagentTurnUnderItsSession(t *testing.T) {
 				t.Fatalf("the box placed a forwarded turn: %v", lines)
 			}
 		})
-	}
-}
-
-// A held subagent whose hold lapsed: /_subrouter/sessions no longer lists it
-// (the parent's row stays), and its next turn is placed again, as a new
-// session.
-func TestASubagentWhoseHoldLapsedIsUnlistedAndPlacedAgain(t *testing.T) {
-	box := subagentFableBox(t)
-	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
-	pool := laptop.server.RemotePool
-	e2ePrime(t, pool)
-	front := newProxyTestServer(t, laptop.server.Handler())
-	derived := subagentSessionID(subagentParent, subagentAgentA)
-	subagentE2ETurn(t, front.URL, subagentParent, subagentFableTurn, "", nil)
-	if got := subagentE2ETurn(t, front.URL, subagentParent, e2eModelTurn, subagentAgentA, nil); got.ServedBy != "b-spent" {
-		t.Fatalf("calibration: the Opus subagent %+v; want b-spent", got)
-	}
-	awaitLogLines(t, laptop.logs, subagentMessage, 1)
-	if rows := e2eSessionRowsFor(e2eSessionRows(t, laptop.server), "claude", derived); len(rows) != 1 {
-		t.Fatalf("calibration: subagent rows %v; want one", rows)
-	}
-
-	pool.delegations.set(session.ScopedSessionKey("claude", derived), time.Now().Add(-3*time.Hour),
-		remotePoolDelegationTTLFor("claude"), "b-spent", pool.name())
-	rows := e2eSessionRows(t, laptop.server)
-	if sub := e2eSessionRowsFor(rows, "claude", derived); len(sub) != 0 {
-		t.Fatalf("subagent rows %v after its hold lapsed; want none", sub)
-	}
-	if parent := e2eSessionRowsFor(rows, "claude", subagentParent); len(parent) != 1 || parent[0]["served_account"] != "b-fable" {
-		t.Fatalf("parent rows %v; want one, b-fable", parent)
-	}
-
-	before := len(box.seen())
-	if got := subagentE2ETurn(t, front.URL, subagentParent, e2eModelTurn, subagentAgentA, nil); got.ServedBy != "b-spent" {
-		t.Fatalf("the subagent's next turn %+v; want b-spent", got)
-	}
-	if turns := box.seen()[before:]; len(turns) != 1 || turns[0].Session != derived || turns[0].Target != "b-spent" {
-		t.Fatalf("the box saw %+v; want one targeted turn under the subagent's key", turns)
-	}
-	if lines := awaitLogLines(t, laptop.logs, subagentMessage, 2); len(lines) != 2 {
-		t.Fatalf("%d placed lines; want 2, the second for the new placement", len(lines))
-	}
-	var ranked bool
-	for _, line := range laptop.decisions() {
-		ranked = ranked || line["session"] == derived
-	}
-	if !ranked {
-		t.Fatal("no ranking was logged for the subagent's session")
-	}
-	if _, held := e2eHold(pool, derived); !held {
-		t.Fatal("the subagent is not held again")
 	}
 }
 

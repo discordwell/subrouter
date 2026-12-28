@@ -991,3 +991,10 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 	}
 	return out
 }
+
+// isContextErrorMessage matches the two context errors by their canonical
+// text. A row has a string, and both messages are stable Go vocabulary; anything wrapping them keeps the phrase.
+func isContextErrorMessage(message string) bool {
+	return strings.Contains(message, context.Canceled.Error()) ||
+		strings.Contains(message, context.DeadlineExceeded.Error())
+}

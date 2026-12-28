@@ -55,6 +55,7 @@ func TestSessionsListsAPeerHeldSessionWithNoLocalAccount(t *testing.T) {
 	now := time.Now()
 	box := newE2EBox(t, map[string]string{"b1": e2eUsage(now, 5, 3*time.Hour, 10, 100*time.Hour)})
 	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
+	(&frontWait{}).on(&laptop.server)
 	e2ePrime(t, laptop.server.RemotePool)
 
 	got := laptop.turn(t, "s1")
@@ -86,28 +87,6 @@ func TestSessionsListsAPeerHeldSessionWithNoLocalAccount(t *testing.T) {
 	}
 }
 
-// The untargeted last resort (Deviation X2) -- nobody has read the peer's usage,
-// so nothing is eligible and the turn is forwarded untargeted -- also leaves a
-// hold, so it is listed the same way.
-func TestSessionsListsAnUntargetedPeerServeWithNoLocalAccount(t *testing.T) {
-	box := newE2EBox(t, map[string]string{"b1": e2eUsage(time.Now(), 5, 3*time.Hour, 10, 100*time.Hour)})
-	box.older = true
-	t.Cleanup(box.srv.CloseClientConnections) // the read of its usage, which would hold up the end
-	e2eMeasure(t, box.server)
-	box.usageDelay = time.Minute
-	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
-
-	got := laptop.turn(t, "s1")
-	turns := box.seen()
-	if got.Status != http.StatusOK || got.Pool != "remote" || len(turns) != 1 || turns[0].Target != "" {
-		t.Fatalf("calibration: status %d pool %q, box turns %+v; want one untargeted forward", got.Status, got.Pool, turns)
-	}
-	rows := e2eSessionRowsFor(e2eSessionRows(t, laptop.server), "claude", "s1")
-	if len(rows) != 1 || rows[0]["served_by"] != "remote" || rows[0]["served_peer"] != "box" || rows[0]["served_account"] != got.ServedBy {
-		t.Fatalf("/_subrouter/sessions rows for s1 = %v; want one, served by %s on box", rows, got.ServedBy)
-	}
-}
-
 // CHARACTERIZATION (the laptop: local accounts AND a peer): a session with a
 // local assignment is listed exactly as before -- once, with its local
 // account -- whether it is served locally or held on the peer. Shown red by
@@ -116,6 +95,7 @@ func TestSessionsListsAnUntargetedPeerServeWithNoLocalAccount(t *testing.T) {
 func TestSessionsWithALocalAssignmentAreListedOnceAsBefore(t *testing.T) {
 	box := e2eIncidentBox(t)
 	laptop := newE2ELaptop(t, e2eIncidentLocal(), box.newPool().WithName("box"))
+	(&frontWait{}).on(&laptop.server)
 	e2ePrime(t, laptop.server.RemotePool)
 	if got := laptop.turn(t, "held"); got.ServedBy != "chip-5" || got.Pool != "remote" {
 		t.Fatalf("calibration: held turn served by %q pool %q; want chip-5 on the peer", got.ServedBy, got.Pool)
@@ -150,9 +130,8 @@ func TestSessionsDoNotListALapsedPeerHold(t *testing.T) {
 	server, _, _, _ := e2eMeasuredServer(t, map[string]string{})
 	peer := NewRemotePool("http://127.0.0.1:1", "", "").WithName("box")
 	server.RemotePool = peer
-	now := time.Now()
-	peer.delegations.set(session.ScopedSessionKey("claude", "live"), now, time.Hour, "b1", "box")
-	peer.delegations.set(session.ScopedSessionKey("claude", "lapsed"), now.Add(-3*time.Hour), time.Hour, "b1", "box")
+	livesOnBox(t, &server, "live", "box", "b1", 0)
+	livesOnBox(t, &server, "lapsed", "box", "b1", 3*time.Hour)
 
 	rows := e2eSessionRows(t, server)
 	if live := e2eSessionRowsFor(rows, "claude", "live"); len(live) != 1 || live[0]["served_peer"] != "box" {
@@ -160,27 +139,6 @@ func TestSessionsDoNotListALapsedPeerHold(t *testing.T) {
 	}
 	if lapsed := e2eSessionRowsFor(rows, "claude", "lapsed"); len(lapsed) != 0 {
 		t.Fatalf("lapsed hold rows %v; want none: the hold expired", lapsed)
-	}
-}
-
-// Two peers holding one session (only a hold loaded from disk that no claim has
-// superseded): the row names the first peer in configuration order, the one
-// peerHold -- and so routing -- follows.
-func TestSessionsNameTheFirstPeerHoldingASession(t *testing.T) {
-	server, _, _, _ := e2eMeasuredServer(t, map[string]string{})
-	first := NewRemotePool("http://127.0.0.1:1", "", "").WithName("first")
-	second := NewRemotePool("http://127.0.0.1:2", "", "").WithName("second")
-	server.RemotePeers = []*RemotePool{first, second}
-	key := session.ScopedSessionKey("claude", "s1")
-	first.delegations.set(key, time.Now(), time.Hour, "a1", "first")
-	second.delegations.set(key, time.Now(), time.Hour, "b1", "second")
-	if p, _, ok := server.peerHold(key); !ok || p != first {
-		t.Fatal("calibration: peerHold does not answer with the first peer")
-	}
-
-	rows := e2eSessionRowsFor(e2eSessionRows(t, server), "claude", "s1")
-	if len(rows) != 1 || rows[0]["served_peer"] != "first" || rows[0]["served_account"] != "a1" {
-		t.Fatalf("rows for s1 = %v; want one, a1 on first", rows)
 	}
 }
 
@@ -203,13 +161,13 @@ func TestTenantSessionsDoNotListPeerHolds(t *testing.T) {
 		AdminToken:   "admin",
 		RemotePool:   peer,
 	}
+	livesOnBox(t, &base, "operator-private-session", "box", "b1", 0)
 	registry := tenant.NewRegistry(t.TempDir())
 	handler := (&MultiTenant{Base: base, Registry: registry}).Handler(base.Handler())
 	_, key, err := registry.Create("alpha")
 	if err != nil {
 		t.Fatal(err)
 	}
-	peer.delegations.set(session.ScopedSessionKey("claude", "operator-private-session"), time.Now(), time.Hour, "b1", "box")
 
 	get := func(path, token string) []map[string]any {
 		t.Helper()

@@ -142,15 +142,6 @@ func (b *Box) put(ctx context.Context, over http.RoundTripper, path string, ques
 	return &Answer{response.StatusCode, response.Header, body}, nil
 }
 
-// Look finds out whether a box is there that has said nothing lately, before something goes
-// to it that can go nowhere else once it has left.
-func (f *Front) Look(ctx context.Context, b *Box) error {
-	if _, err := b.silent(); err != nil || !b.quiet() {
-		return err
-	}
-	return f.look(ctx, b)
-}
-
 // Back is closed once a silent box answers again, and is nil for one that is there or that
 // nobody waits for: it has been silent for longer than a lost packet explains (Down).
 func (b *Box) Back() <-chan struct{} {

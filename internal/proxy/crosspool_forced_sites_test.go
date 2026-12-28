@@ -59,12 +59,11 @@ type verdictPeer struct {
 	provider accounts.Provider
 	accounts []verdictPeerAccount
 	turns    []verdictPeerTurn
+	placed   placedTurns
 	srv      *httptest.Server
 	// failUsage makes the usage endpoint answer 500 while turns are still
 	// served: a peer whose usage-status fails and whose forwards work.
 	failUsage atomic.Bool
-	// older: its build knows no question for offers.
-	older bool
 }
 
 func newVerdictPeer(t *testing.T, provider accounts.Provider, peerAccounts ...verdictPeerAccount) *verdictPeer {
@@ -115,7 +114,7 @@ func (p *verdictPeer) usageBody() []byte {
 }
 
 func (p *verdictPeer) serve(w http.ResponseWriter, r *http.Request) {
-	if !p.older && answeredOffers(w, r, p.usageBody) {
+	if answeredOffers(w, r, p.usageBody) {
 		return
 	}
 	if answeredHealth(w, r) {
@@ -129,7 +128,12 @@ func (p *verdictPeer) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(p.usageBody())
 		return
 	}
-	target := r.Header.Get(remotePoolTargetAccountHeader)
+	if p.placed.asked(w, r, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(subrouterAccountHeader, r.Header.Get(remotePoolTargetAccountHeader))
+	}) {
+		return
+	}
+	target := p.placed.of(r)
 	if websocket.IsWebSocketUpgrade(r) {
 		p.mu.Lock()
 		p.turns = append(p.turns, verdictPeerTurn{Target: target, Path: r.URL.Path, WebSocket: true})
@@ -482,7 +486,7 @@ func opusPeer(t *testing.T) *verdictPeer {
 		},
 	})
 	for key, eligible := range map[string]bool{selectacct.ModelKey(agentclaude.FableFeature): false, selectacct.ModelKey(agentclaude.OpusFeature): true} {
-		var rows []remotePoolAccountUsage
+		var rows []publishedRow
 		if err := json.Unmarshal(peer.usageBody(), &rows); err != nil {
 			t.Fatal(err)
 		}

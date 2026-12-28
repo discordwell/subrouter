@@ -182,6 +182,9 @@ var seldom = []Scenario{
 				}
 			})
 			s.lab.off(one, 10*time.Hour)
+			for _, a := range append(theirs, &Account{Name: name("m1")}) {
+				s.set(a.Name, func(a *Account) { a.Next = slices.Repeat([]Answer{{Slow: time.Minute}}, len(all)) }) // a chat counts while it has a turn
+			}
 			went := s.goOn(all, 20*time.Second, 12) // each try takes eight minutes, and they wait for an hour
 			s.say("thirty chats live on a box, and it is gone. %s: %d go to its accounts, %d to the laptop's own, %d to nobody", room, went[name("c1")]+went[name("c2")], went[name("m1")], went["nobody"])
 			if went["nobody"] > 0 {

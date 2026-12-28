@@ -153,8 +153,8 @@ order, and each runs only when the one before it found nothing:
    Subrouter does not replay model requests or tool calls itself.
 2. **A rate-limit-reset credit** (opt-in, off by default; see below). Runs only
    when a quota failure finds no alternate account.
-3. **The peer pool** (opt-in, the `boxes` of `config.json`). The request is
-   forwarded to the box's pool.
+3. **The peer pool** (opt-in, the `boxes` of `config.json`). The chat goes on
+   at the box with the best account for it.
 
    When this machine and a box are on one Tailscale tailnet, `near` in the
    box's record makes Subrouter dial its Tailscale address first. A network

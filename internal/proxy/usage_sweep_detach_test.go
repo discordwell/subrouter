@@ -133,9 +133,6 @@ func TestUsageStatusesSweepDeadlinePublishesUncheckedNotInvalid(t *testing.T) {
 	if !row.SweepCut {
 		t.Fatalf("a cut row must say so explicitly: %+v", row)
 	}
-	if !(remotePoolAccountUsage{AuthChecked: &row.AuthChecked, AuthValid: &row.AuthValid, Error: row.Error}).unmeasured() {
-		t.Fatal("the peer reader must classify this row as unmeasured")
-	}
 }
 
 // The last-good backfill exists so a transient failure does not blank a
@@ -169,9 +166,6 @@ func TestUsageStatusesBackfillKeepsTheCutTell(t *testing.T) {
 	if !row.AuthValid {
 		t.Fatalf("a backfilled row keeps its last known verdict: %+v", row)
 	}
-	if !(remotePoolAccountUsage{AuthChecked: &row.AuthChecked, AuthValid: &row.AuthValid, SweepCut: row.SweepCut}).unmeasured() {
-		t.Fatal("the peer reader must classify a backfilled cut row as unmeasured")
-	}
 }
 
 // The other place the clock can run out: the credential was checked and is
@@ -195,9 +189,6 @@ func TestUsageStatusesUsageCutKeepsTheVerdictAndReadsAsUnmeasured(t *testing.T) 
 	}
 	if len(row.Windows) != 0 || !strings.Contains(row.Error, context.DeadlineExceeded.Error()) {
 		t.Fatalf("expected no windows and the sweep's deadline, got windows=%d error=%q", len(row.Windows), row.Error)
-	}
-	if !(remotePoolAccountUsage{AuthChecked: &row.AuthChecked, AuthValid: &row.AuthValid, Error: row.Error}).unmeasured() {
-		t.Fatal("the peer reader must classify this row as unmeasured")
 	}
 }
 

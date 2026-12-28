@@ -326,10 +326,9 @@ func (s Server) proxyHandler() http.Handler {
 		// no sticky re-pick, no comparator, and a peer hold it only follows.
 		sideChannel := sideChannelRequest(requestProvider, sessionAgentType, sessionID, r)
 		// A relay's turn whose session lives on another box goes there, and
-		// that box decides the rest (PATCHES §153). One that this daemon's own front
-		// brings on another main model is placed here (startOf), and so is one that its box
-		// sends back (goBehind).
-		freed := countedByItsFront(r) && (relayTurnOf(r.Context()).mustLeave() || s.changesMainModel(r, requestProvider, sessionAgentType, sessionID, requestModel))
+		// that box decides the rest (PATCHES §153). One that asks for another main model is
+		// placed here, and so is one that its box sends back (handsBack).
+		freed := countedByItsFront(r) && relayTurnOf(r.Context()).mustLeave() || s.changesMainModel(r, requestProvider, sessionAgentType, sessionID, requestModel)
 		if peerAllowed && boundLease == nil && !freed && s.sendToItsBox(w, r, requestProvider, sessionAgentType, sessionID) {
 			return
 		}
@@ -342,13 +341,6 @@ func (s Server) proxyHandler() http.Handler {
 			!peerAllowed || boundLease != nil || s.CredentialBroker != nil); mainModel != "" {
 			mainModelRelease = s.releaseOnMainModelChange(sessionAgentType, sessionID, mainModel)
 		}
-		// What a forward to the peer may do to the session's hold: a model
-		// turn the peer takes sets it; a turn served there for a non-eviction
-		// reason leaves it alone; a side request only ever reads it.
-		peerHoldMode, oneTurnHoldMode := remotePoolHoldSet, remotePoolHoldNone
-		if sideChannel {
-			peerHoldMode, oneTurnHoldMode = remotePoolHoldReadOnly, remotePoolHoldReadOnly
-		}
 		userEmail := session.ExtractUserEmail(r)
 		var account accounts.Account
 		// Set by selection: how much the chosen local account actually has
@@ -359,7 +351,7 @@ func (s Server) proxyHandler() http.Handler {
 		// point below that can forward. crossPool is the turn's ranking, set
 		// only when this turn may go to a peer.
 		turn := newRemotePoolTurn(r.Context())
-		turn.mainModelRelease = mainModelRelease
+		turn.mainModelRelease, turn.released = mainModelRelease, mainModelRelease != nil
 		// Logged at the turn's first placement decision; a turn that reaches
 		// none logs it here, placed nowhere.
 		defer s.logMainModelRelease(turn, "", "")
@@ -380,24 +372,22 @@ func (s Server) proxyHandler() http.Handler {
 		}
 		// A subagent's Fable turn does not move its session: on a pinned
 		// account whose Fable pool is spent but which serves Opus, it is
-		// served there as Opus (claude_subagent_fable.go). A held session's
-		// turn is decided in serveHeldTurn; a local pin is rewritten here, so
-		// selection keeps the session on its account on the Opus pool.
-		turn.subagentFable = opusSubstitutable && !sideChannel && !ownPlacement && claudeSubagentRequest(r)
-		if decidedBehind(r) && !turn.subagentFable {
+		// served there as Opus (claude_subagent_fable.go), so selection keeps the
+		// session on its account on the Opus pool.
+		subagentFable := opusSubstitutable && !sideChannel && !ownPlacement && claudeSubagentRequest(r)
+		if decidedBehind(r) && relayTurnOf(r.Context()).as == "" && !subagentFable {
 			// Fable becomes Opus only once no account has it, and the daemon behind
-			// this turn's front sees accounts that this one does not.
+			// this turn's front sees accounts that this one does not. It says so
+			// when none has (relay.AsHeader).
 			opusSubstitutable = false
 		}
-		turn.fable = opusSubstitutable && !sideChannel && !turn.subagentFable
-		if turn.subagentFable && s.pinSubagentFableToOpus(r, sessionAgentType, sessionID) {
+		if subagentFable && s.pinSubagentFableToOpus(r, sessionAgentType, sessionID) {
 			requestPoolModel, retryPoolModel = agentclaude.OpusFeature, agentclaude.OpusFeature
 			opusSubstituted, fableFallbackConfigured = true, false
 		}
 		// A session the Codex websocket quota failover forced off its account
 		// mid-socket (markForcedRerank): this turn is that forced switch, so
-		// it re-ranks across every pool like a hold ended by force. Local can
-		// serve it, so no peer is asked untargeted (targetedOnly).
+		// it re-ranks across every pool like a hold ended by force.
 		forcedRerank := !sideChannel && peerAllowed && s.ActiveSessions.takeForcedRerank(sessionAgentType, sessionID)
 		if forcedRerank {
 			if handsBack(w, r, string(accountMoveUsageLimit)) {
@@ -410,8 +400,8 @@ func (s Server) proxyHandler() http.Handler {
 		}
 		if brought := relayTurnOf(r.Context()); brought != nil && brought.others {
 			ranking := s.newCrossPoolRanking(r, requestProvider, requestPoolModel, turn)
-			ranking.targetedPeersOnly()
-			if !peerAllowed || !s.servePeersAlone(w, r, ranking, sessionAgentType, sessionID, peerHoldMode, crossPoolLocal{}, "its box does not answer and its cache there is gone; best eligible peer account") {
+			ranking.roomOnly = true
+			if !peerAllowed || !s.servePeersAlone(w, r, ranking, sessionAgentType, sessionID, crossPoolLocal{}, "its box does not answer and its cache there is gone; best eligible peer account") {
 				w.Header().Set(relay.ReasonHeader, relay.ReasonNoOtherBox)
 				http.Error(w, "no other box has room for this session", http.StatusServiceUnavailable)
 			}
@@ -465,19 +455,10 @@ func (s Server) proxyHandler() http.Handler {
 					err = fmt.Errorf("requested account %q is unavailable", forcedAccountID)
 				}
 			}
-		} else if peerAllowed && s.serveHeldTurn(w, r, requestProvider, requestPoolModel, sessionAgentType, sessionID, peerHoldMode, turn) {
-			// This conversation is already being served by a peer, on the
-			// ACCOUNT it was sent for (P4): the held turn names that account
-			// (PATCHES §31). Keep it there rather than re-running local
-			// selection, because prompt-cache warmth is per ACCOUNT: a local 5h
-			// window rolling mid-conversation would otherwise pull the session
-			// back and cold-cache it. The hold ends only on a FORCED switch
-			// (classifyAccountSwitch): the account is evicted or refused, or the
-			// peer declines (its pool is spent) -- or when the session idles
-			// past remotePoolDelegationTTLFor (PATCHES §54).
-			// A turn the peer cannot take now is answered so that its front
-			// waits (strandedOnPeer). A side request follows the hold without
-			// refreshing it, and its own 429/503 ends nothing.
+		} else if peerAllowed && s.serveHeldTurn(w, r, sessionAgentType, sessionID, sideChannel, turn) {
+			// This conversation lives on an ACCOUNT of another box (P4), and goes on
+			// there: prompt-cache warmth is per ACCOUNT, and a local 5h window rolling
+			// mid-conversation would otherwise pull it back and cold-cache it.
 			return
 		} else if s.clientLeft(w, r, sessionAgentType, sessionID) {
 			return
@@ -485,14 +466,10 @@ func (s Server) proxyHandler() http.Handler {
 			// The ONE cross-pool ranking (PATCHES §31, D7) rides selection
 			// for a turn that may go to a peer: every ranking selection runs --
 			// a new session, a cold session (P9), a session whose hold just
-			// ended by force (P8) -- weighs every eligible peer account next to
-			// the local ones. A side request never places, and a held turn that
-			// failed transiently is served locally without asking anyone else.
-			if placesOnPeers && !sideChannel && !turn.stayLocal && s.peerForwardingAllowed(r) {
+			// ended by force (P8) -- weighs what every box offers next to
+			// the local accounts. A side request never places.
+			if placesOnPeers && !sideChannel && s.peerForwardingAllowed(r) {
 				crossPool = s.newCrossPoolRanking(r, requestProvider, requestPoolModel, turn)
-				if forcedRerank {
-					crossPool.targetedPeersOnly()
-				}
 			}
 			// Read at the call: serveHeldTurn above may have ended a hold by
 			// force, which makes this turn a forced switch (P8).
@@ -579,17 +556,9 @@ func (s Server) proxyHandler() http.Handler {
 		if err != nil && errors.Is(err, errRefreshTransient) {
 			// The account's token refresh reached no verdict -- a cancel, a
 			// network blip, the token endpoint rate limited. That is not an
-			// eviction, so the session keeps its account: this one turn is
-			// served by the peer WITHOUT a hold if it can take it, and otherwise
-			// fails retryably. Running the no-account chain below instead would
-			// hand the session to the peer with an hour-long hold (or bill
-			// Bedrock).
-			//
-			// The turn leaves a measured account for a reason nothing else
-			// records, so it is named here and on the decision line: the line
-			// used to carry an empty local (account "", local_known=false) and
-			// no cause, which read as an unmeasured pool rather than a
-			// credential read that ran out its clock (PATCHES §34).
+			// eviction, so the session keeps its account, and its front brings the
+			// turn again. Running the no-account chain below instead would
+			// hand the session to another box (or bill Bedrock).
 			//
 			// account is the one whose refresh reached no verdict. That is the
 			// account selection chose -- a warm session's own, or a new
@@ -605,18 +574,6 @@ func (s Server) proxyHandler() http.Handler {
 				s.Logger.Warn("selected account refresh reached no verdict; this turn is not served on it",
 					"agent", sessionAgentType, "session", sessionID, "account", account.ID,
 					"failed_over_from", failedOverFrom, "session_pinned", sessionPinned, "error", err)
-			}
-			// Selection reports no capacity for a warm session it kept (warm
-			// sessions are not compared), so the account is measured here, the
-			// way the forced line measures its local candidate.
-			local := crossPoolLocal{
-				Account:        account.ID,
-				Capacity:       s.routingCapacityFor(s.scheduler(), s.selectionSchedulerFrom(s.scheduler(), retryPoolModel, ""), account),
-				Cause:          err.Error(),
-				FailedOverFrom: failedOverFrom,
-			}
-			if peerAllowed && !broughtByAFront(r) && s.serveAcrossPeers(w, r, requestProvider, requestPoolModel, sessionAgentType, sessionID, oneTurnHoldMode, turn, local) {
-				return
 			}
 			// No verdict is not a failure the client has to see: the hold
 			// (PATCHES §58) waits it out and runs the turn again.
@@ -657,7 +614,7 @@ func (s Server) proxyHandler() http.Handler {
 			// where an account whose Fable is spent goes first. After a §71
 			// rewrite this is already an Opus turn.
 			if opusSubstitutable && !opusSubstituted && crossPool != nil &&
-				s.serveFableAcrossPeers(w, r, sessionAgentType, sessionID, peerHoldMode, turn, crossPoolLocal{Cause: err.Error()}) {
+				s.serveFableAcrossPeers(w, r, sessionAgentType, sessionID, turn, crossPoolLocal{Cause: err.Error()}) {
 				return
 			}
 			if opusSubstitutable && !opusSubstituted && turn.mayHaveFable(r) {
@@ -677,14 +634,11 @@ func (s Server) proxyHandler() http.Handler {
 				if from, to, undoOpusRewrite, rewritten := s.rewriteRequestToClaudeOpus(r); rewritten {
 					// The request now draws on the Opus pool, so the turn's
 					// ranking does too: every ranking the Opus selection runs
-					// weighs peer accounts on THEIR Opus pool (P2/D7), never on
-					// the Fable pool the turn's first ranking read. Local
-					// cannot serve Fable, but it can serve Opus, so no peer is
-					// asked untargeted (targetedOnly).
+					// weighs what the boxes offer for Opus (P2/D7), never for
+					// Fable, which the turn's first ranking asked for.
 					var opusRanking *crossPoolRanking
 					if crossPool != nil {
 						opusRanking = s.newCrossPoolRanking(r, requestProvider, agentclaude.OpusFeature, turn)
-						opusRanking.targetedPeersOnly()
 					}
 					// Provisional, like the main selection: a session moving off
 					// its pin commits only once the Opus account answers 2xx. It
@@ -736,12 +690,9 @@ func (s Server) proxyHandler() http.Handler {
 					} else {
 						// No local Opus account either. The turn goes on to the
 						// peer chain below as the Fable request the client sent:
-						// that chain ranks the peers on their FABLE pool (and its
-						// untargeted last resort lets the peer run its own chain,
-						// Opus stage included), and a held session's later turns
-						// are forwarded un-rewritten. Forwarding the rewrite ran
-						// the session's first turn on Opus and the rest on Fable
-						// (PATCHES section 50).
+						// that chain asks the boxes for Fable, and the front takes
+						// the client's own request to them, where each runs its own
+						// chain, Opus stage included (PATCHES section 50).
 						undoOpusRewrite()
 						if s.Logger != nil {
 							s.Logger.Warn("claude opus substitution unavailable; surfacing the fable error",
@@ -759,19 +710,12 @@ func (s Server) proxyHandler() http.Handler {
 			// remote-pool case: the retry transport is only installed once an
 			// account exists, so an empty pool never reaches the stage below.
 			// The peer is free, so it is asked before the paid Azure stage.
-			if err != nil && placesOnPeers && s.serveAcrossPeers(w, r, requestProvider, requestPoolModel, sessionAgentType, sessionID, peerHoldMode, turn, crossPoolLocal{Cause: err.Error()}) {
+			if err != nil && placesOnPeers && !sideChannel && s.serveAcrossPeers(w, r, requestProvider, requestPoolModel, sessionAgentType, sessionID, turn, crossPoolLocal{Cause: err.Error()}) {
 				return
 			}
-			// The client pinned an account this daemon does not have: the
-			// peers are asked for it, the pin on each forward (PATCHES §124).
-			pinOnPeers := pinNotAsked
-			if err != nil && forcedAccountID != "" && targetAccountID == "" && !noRetry && pinnedAccountNotFound(err) {
-				switch pinOnPeers = s.servePinAcrossPeers(w, r, sessionAgentType, sessionID, forcedAccountID, turn); pinOnPeers {
-				case pinServed:
-					return
-				case pinHeldNowhere:
-					err = pinnedAccountNotFoundError{accountID: forcedAccountID, peersAsked: true}
-				}
+			if broughtByAFront(r) && !noRetry && pinnedAccountNotFound(err) && s.peerForwardingAllowed(r) {
+				// The client reads this only when every box has said the same to its front.
+				err = pinnedAccountNotFoundError{accountID: forcedAccountID, peersAsked: true}
 			}
 			if err != nil {
 				if !noRetry && azureCodexConfigured && s.serveRecorded(w, r, sessionAgentType, sessionID, "azure-codex", func(w http.ResponseWriter, r *http.Request) bool {
@@ -823,33 +767,18 @@ func (s Server) proxyHandler() http.Handler {
 					writePinnedAccountHeldOut(w, requestProvider, forcedAccountID, score.WeeklyResetAt)
 					return
 				}
-				// Local cannot serve and no peer could be asked: a peer that
-				// comes back can serve it, so the front waits. A peer that
-				// answered means the pool really is out, and the 503 goes out
-				// at once.
-				if peerAllowed && !sideChannel && heldByAHold(r) && r.Context().Err() == nil && len(s.peersUnreachable(r, turn)) > 0 {
-					answerAgain(w, r, sessionAgentType, sessionID, "peers_unreachable:"+reason, "no account can serve this turn and no peer could be reached")
-					return
-				}
-				// A pinned account no reachable peer could be asked for waits
-				// the same way (PATCHES §122).
-				if pinOnPeers == pinUnreached && !sideChannel && heldByAHold(r) && r.Context().Err() == nil {
-					answerAgain(w, r, sessionAgentType, sessionID, "peers_unreachable:"+reason, "the pinned account is not on this daemon and no peer could be reached")
-					return
-				}
 				s.writeAccountSelectionUnavailable(w, r, err)
 				return
 			}
 		}
 		// Local vs peer is ONE ranking (PATCHES §31, D7): the shared
-		// comparator over this daemon's accounts and every eligible account of
-		// every configured peer, each peer account judged by its owner's own
-		// published verdict, and for an agent here this machine's own counting
+		// order over this daemon's accounts and what every configured box
+		// offers, and for an agent here this machine's own counting
 		// double. Selection ran it (the
 		// crossPool option) wherever it ranked; this acts on the answer. The
 		// reserve is NOT local as a whole -- it is the per-account weekly
 		// holdout (Score.Reserve), which selection enforces account by
-		// account, and a peer enforces in its verdict.
+		// account, and a box enforces in its offer.
 		//
 		// A warm sticky session is never ranked (accountForSessionProviderWithOptions):
 		// it stays on its account exactly as a delegated one stays on the
@@ -872,7 +801,7 @@ func (s Server) proxyHandler() http.Handler {
 		if crossPool == nil {
 			s.logMainModelRelease(turn, account.ID, "")
 		}
-		if crossPool != nil && s.serveCrossPoolDecision(w, r, sessionAgentType, sessionID, peerHoldMode,
+		if crossPool != nil && s.serveCrossPoolDecision(w, r, sessionAgentType, sessionID,
 			crossPoolLocal{Account: account.ID, Capacity: localCapacity}, crossPool) {
 			return
 		}
@@ -1170,7 +1099,7 @@ func (s Server) proxyHandler() http.Handler {
 				}
 				if decidedBehind(r) {
 					failoverCrossPool = func(_ accounts.Account, reason string) (*http.Response, bool) {
-						return goBehind(proxyRequest, reason), true
+						return goTo(proxyRequest, relay.GoBehind, reason, ""), true
 					}
 				}
 				layers.usageLimit = &usageLimitRetryTransport{
