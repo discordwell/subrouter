@@ -13,7 +13,8 @@ import (
 // before it reads anything, so the provider is sent the client's own bytes.
 
 var packer = sync.OnceValue(func() *zstd.Encoder {
-	encoder, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithEncoderConcurrency(2), zstd.WithWindowSize(1<<20))
+	encoder, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithEncoderConcurrency(2), zstd.WithWindowSize(1<<20),
+		zstd.WithAllLitEntropyCompression(true)) // else a picture, and most of a long chat is pictures, crosses at its full size
 	if err != nil {
 		panic(err) // the options are constant
 	}
