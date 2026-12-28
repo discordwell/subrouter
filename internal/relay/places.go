@@ -35,6 +35,7 @@ type place struct {
 	account string    // which of the box's accounts answered
 	used    time.Time // on the wall clock, so that a sleep counts (PATCHES §54)
 	small   bool      // only small requests were answered there so far
+	as      string    // the model as which it is served there, "" for the one that it asks for (AsHeader)
 }
 
 func (p place) warm() bool { return p.box != "" && time.Since(p.used) < cacheLasts }
@@ -65,6 +66,9 @@ func (p *places) set(key placeKey, at place) {
 	was, known := p.at[key]
 	if known = known && was.warm() && !was.small; at.small && known && was.box != at.box {
 		return
+	}
+	if at.small && known {
+		at.as = was.as // a title says nothing of the model as which the chat is served
 	}
 	at.used, at.small = time.Now().Round(0), at.small && !known
 	p.keep(key, at)
@@ -121,6 +125,7 @@ type hold struct {
 	Targeted   bool      `json:",omitempty"`
 	AnsweredAt time.Time `json:",omitzero"`
 	Small      bool      `json:",omitempty"` // the build before passes over it
+	As         string    `json:",omitempty"`
 }
 
 // inKey joins a subagent's id to its session's (proxy.subagentSessionInfix).
@@ -294,7 +299,7 @@ func (p *places) learn(saved map[string]hold) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for name, h := range saved {
-		key, at := placeKeyOf(name), place{box: h.Peer, account: h.Account, used: h.Until.Add(-cacheLasts), small: h.Small}
+		key, at := placeKeyOf(name), place{box: h.Peer, account: h.Account, used: h.Until.Add(-cacheLasts), small: h.Small, as: h.As}
 		if at.warm() && at.used.After(p.at[key].used) {
 			p.keep(key, at)
 		}
@@ -314,7 +319,7 @@ func (p *places) warm() map[string]map[string]hold {
 		if held[at.box] == nil {
 			held[at.box] = map[string]hold{}
 		}
-		held[at.box][key.Key()] = hold{Until: at.used.Add(cacheLasts), Account: at.account, Peer: at.box, Targeted: at.account != "", AnsweredAt: at.used, Small: at.small}
+		held[at.box][key.Key()] = hold{Until: at.used.Add(cacheLasts), Account: at.account, Peer: at.box, Targeted: at.account != "", AnsweredAt: at.used, Small: at.small, As: at.as}
 	}
 	return held
 }
@@ -323,6 +328,7 @@ func (p *places) warm() map[string]map[string]hold {
 type Place struct {
 	Box, Account string
 	Used         time.Time
+	As           string // the model as which it is served there (AsHeader)
 }
 
 // Place is where the chat with this key was last answered, if that was on another box.
@@ -331,7 +337,7 @@ func (f *Front) Place(key string) Place {
 	if at.box == ThisMachine {
 		return Place{}
 	}
-	return Place{at.box, at.account, at.used}
+	return Place{at.box, at.account, at.used, at.as}
 }
 
 // Places is each warm chat on another box, by its key in the daemon's tables.
@@ -339,7 +345,7 @@ func (f *Front) Places() map[string]Place {
 	out := map[string]Place{}
 	for box, chats := range f.places.warm() {
 		for key, h := range chats {
-			out[key] = Place{box, h.Account, h.AnsweredAt}
+			out[key] = Place{box, h.Account, h.AnsweredAt, h.As}
 		}
 	}
 	return out

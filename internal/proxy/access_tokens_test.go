@@ -802,7 +802,7 @@ func TestCutoverCanaryLineNamesTheCaller(t *testing.T) {
 // peer's name. Neither reaches a membership caller.
 func TestMembershipWebSocketRelayedFromAPeerNeverLearnsTheAccount(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	peer := httptest.NewServer(asDaemon(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := upgrader.Upgrade(w, r, http.Header{subrouterAccountHeader: []string{"peer-owner@example.com"}})
 		if err != nil {
 			return
@@ -813,7 +813,7 @@ func TestMembershipWebSocketRelayedFromAPeerNeverLearnsTheAccount(t *testing.T) 
 				return
 			}
 		}
-	}))
+	})))
 	defer peer.Close()
 	fixture, checker := newNamedTokenFixture(t)
 	server := Server{

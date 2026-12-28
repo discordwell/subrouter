@@ -85,8 +85,8 @@ func TestE2EABoxRefreshBlipWithNoLastGoodRowKeepsTheHold(t *testing.T) {
 	blip.Store(true)
 	e2eBoxRestartsWithAnExpiredToken(t, box, "chip-5")
 	e2eRefetch(t, laptop.server.RemotePool)
-	if got := laptop.turn(t, "s1"); got.Status != http.StatusOK || got.ServedBy == "chip-5" {
-		t.Fatalf("turn 2 status %d served by %q; while the box cannot renew chip-5 it is served here", got.Status, got.ServedBy)
+	if got := laptop.turn(t, "s1"); got.Status != http.StatusBadGateway {
+		t.Fatalf("turn 2 status %d served by %q; while the box cannot renew chip-5 the chat waits for it, and this front for nothing", got.Status, got.ServedBy)
 	}
 
 	blip.Store(false)

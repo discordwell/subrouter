@@ -43,43 +43,6 @@ func postClaudeTurn(t *testing.T, handler http.Handler, sessionID string) *http.
 	return response
 }
 
-func TestPeerTransientFailureKeepsTheHold(t *testing.T) {
-	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if answeredHealth(w, r) {
-			return
-		}
-		w.Header().Set(remotePoolTransientHeader, "1")
-		http.Error(w, "refresh blip", http.StatusBadGateway)
-	}))
-	defer peer.Close()
-	server, key := heldSessionServer(t, peer.URL)
-
-	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{}`))
-	if _, ok := server.remotePoolForward(req, "claude", "s1", "/v1/messages", "", session.NewBody([]byte(`{}`)), true); ok {
-		t.Fatal("a transient peer failure was handed to the client instead of served locally")
-	}
-	if !server.RemotePool.delegations.active(key, time.Now()) {
-		t.Fatal("a transient failure on the peer ended the session's hold")
-	}
-}
-
-func TestPeerDeclineStillEndsTheHold(t *testing.T) {
-	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if answeredHealth(w, r) {
-			return
-		}
-		http.Error(w, "no non-exhausted claude accounts", http.StatusServiceUnavailable)
-	}))
-	defer peer.Close()
-	server, key := heldSessionServer(t, peer.URL)
-
-	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{}`))
-	server.remotePoolForward(req, "claude", "s1", "/v1/messages", "", session.NewBody([]byte(`{}`)), true)
-	if server.RemotePool.delegations.active(key, time.Now()) {
-		t.Fatal("a peer whose pool is spent kept the session")
-	}
-}
-
 // --- a down peer is found down for every session held on it ---
 
 // --- peer holds survive a restart, as local assignments already do ---

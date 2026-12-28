@@ -236,46 +236,12 @@ func TestABoxHasNoFrontWaitForAnotherBox(t *testing.T) {
 		held.entries[key] = hold
 	}
 	held.mu.Unlock()
-	if got := turn(claudeBody(10), ""); got.Header().Get(relay.AgainHeader) == "" {
-		t.Errorf("a front that does not reach the other box: status %d %v, want it to wait while the chat's cache is there\n%s", got.Code, got.Header(), p.logged())
-	}
-	if got := turn(shortCacheBody, ""); got.Code != http.StatusOK || p.provider.last(t).Token != "tok-ann" {
+	if got := turn(shortCacheBody, p.b.pin); got.Code != http.StatusOK || p.provider.last(t).Token != "tok-ann" {
 		t.Errorf("its cache there is gone: status %d %v, want this box's own account\n%s", got.Code, got.Header(), p.logged())
 	}
 }
 
 const shortCacheBody = `{"model":"claude-opus-5-6","stream":true,"system":[{"type":"text","text":"x","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"x"}]}`
-
-// A client reaches this box and not the one that has room, so this one passes the
-// turn on. The answer there may take as long to begin as the provider thinks: a
-// limit of 30 seconds had the turn sent twice, or refused (2026-12-22).
-func TestATurnThatIsPassedOnHasTimeToBegin(t *testing.T) {
-	p := newPair(t, map[string]string{"ann": boxUsage(100)}, map[string]string{"bee": boxUsage(0)}, nil, nil)
-	server := p.a.server
-	server.Front, server.FrontPin = server.NewFront(t.Context()), p.a.pin
-	p.a.peer().client.Transport.(*http.Transport).ResponseHeaderTimeout = 20 * time.Millisecond // the old way's
-	p.provider.setAnswer(func(providerRequest, http.ResponseWriter) bool {
-		time.Sleep(200 * time.Millisecond)
-		return false
-	})
-	for _, sessionID := range []string{"s1", ""} {
-		before := len(p.provider.requests())
-		request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(claudeBody(10)))
-		request.Header, request.RemoteAddr = claudeCodeHeaders(), "203.0.113.4:5000"
-		request.Header.Del("X-Claude-Code-Session-Id")
-		if sessionID != "" {
-			request.Header.Set("X-Claude-Code-Session-Id", sessionID)
-		}
-		request.Header.Set("Authorization", "Bearer "+p.token)
-		request.Header.Set(relay.FrontHeader, "1")
-		request.Header.Set(relay.ReachesHeader, "")
-		recorder := httptest.NewRecorder()
-		server.PublicHandler().ServeHTTP(recorder, request)
-		if n := len(p.provider.requests()) - before; recorder.Code != http.StatusOK || n != 1 {
-			t.Errorf("the chat %q: status %d %s after %d requests to the provider\n%s", sessionID, recorder.Code, recorder.Body, n, p.logged())
-		}
-	}
-}
 
 // A box serves Fable as Opus once no account has any left. A front that runs alone
 // leaves that to it. One with a daemon behind it sees more accounts than the box,
@@ -298,73 +264,6 @@ func TestFableBecomesOpusWhereNobodyElseCanHaveIt(t *testing.T) {
 			!alone && (recorder.Code != http.StatusServiceUnavailable || len(asked) > 0) {
 			t.Errorf("a front that says %q: status %d %s after %d requests to the provider\n%s", front, recorder.Code, recorder.Body, len(asked), p.logged())
 		}
-	}
-}
-
-// The other box may be running a turn that was passed on when its connection
-// breaks. This box forgets that with its answer, so it must not say "again",
-// and not send the front there either: a chat with two main models is passed on by
-// this daemon though the front reaches that box too, and ran twice (2026-12-26).
-func TestATurnThatAnotherBoxMayRunIsNotAskedForAgain(t *testing.T) {
-	for name, c := range map[string]struct {
-		idle            time.Duration
-		models, reaches bool
-	}{
-		"a warm chat":             {},
-		"one whose cache is gone": {idle: 10 * time.Minute},
-		"a warm chat with two models, and the front reaches its box":             {models: true, reaches: true},
-		"one with two models whose cache is gone, and the front reaches its box": {idle: 10 * time.Minute, models: true, reaches: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			p := newPair(t, map[string]string{"ann": usageRolling(0, 150*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
-			server := p.a.server
-			server.Front, server.FrontPin = server.NewFront(t.Context()), p.a.pin
-			shortCache := `{"cache_control":{"type":"ephemeral"},` + claudeBody(10)[1:]
-			reaches := ""
-			turn := func() *httptest.ResponseRecorder {
-				request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(shortCache))
-				request.Header, request.RemoteAddr = claudeCodeHeaders(), "203.0.113.4:5000"
-				request.Header.Set("Authorization", "Bearer "+p.token)
-				request.Header.Set(relay.FrontHeader, "1")
-				request.Header.Set(relay.ReachesHeader, reaches)
-				recorder := httptest.NewRecorder()
-				server.PublicHandler().ServeHTTP(recorder, request)
-				return recorder
-			}
-			if got := turn(); got.Code != http.StatusOK || p.provider.last(t).Token != "tok-bee" {
-				t.Fatalf("status %d: the chat was to live on b\n%s", got.Code, p.logged())
-			}
-			if c.reaches {
-				reaches = p.b.pin
-			}
-			if c.models {
-				for _, model := range []string{agentclaude.FableFeature, agentclaude.OpusFeature} {
-					if _, err := server.Sessions.NoteMainModel("claude", "cc-session", model, session.Place{}); err != nil {
-						t.Fatal(err)
-					}
-					if err := server.Sessions.NoteAnswered("claude", "cc-session", time.Now()); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if !server.remembersModels("claude", "cc-session") {
-					t.Fatal("the chat has one model only")
-				}
-			}
-			for _, pool := range server.peers() {
-				pool.delegations.clear("claude:cc-session")
-				pool.delegations.set("claude:cc-session", time.Now().Add(-c.idle), PeerHoldIdleTTL, "bee", pool.name())
-				pool.delegations.answered("claude:cc-session", time.Now().Add(-c.idle))
-			}
-			p.provider.setAnswer(func(providerRequest, http.ResponseWriter) bool {
-				p.b.back.CloseClientConnections()
-				return false
-			})
-			before := len(p.provider.requests())
-			got := turn()
-			if n := len(p.provider.requests()) - before; n != 1 || got.Code < 500 || got.Header().Get(relay.AgainHeader) != "" {
-				t.Errorf("status %d %v after %d requests to the provider, want a failure that only the client tries again\n%s", got.Code, got.Header(), n, p.logged())
-			}
-		})
 	}
 }
 

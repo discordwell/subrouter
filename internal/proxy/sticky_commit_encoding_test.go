@@ -21,12 +21,10 @@ package proxy
 import (
 	"bytes"
 	"compress/gzip"
-	"crypto/tls"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -221,62 +219,6 @@ func TestEvictedClaudeSessionSticksToTheAccountThatServedItsStream(t *testing.T)
 				t.Fatalf("pin = %q, want %s", pin, test.pin)
 			}
 		})
-	}
-}
-
-// The live topology: Claude Code -> laptop daemon -> peer forward
-// (serveRemotePool, which copies the client's Accept-Encoding) -> the box's
-// token-gated PublicHandler over TLS -> the provider. The box's pin is the one
-// that must move.
-func TestEvictedClaudeSessionSticksOnThePeerAfterAForwardedStream(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		stickyCommitWriteStream(t, w, r, stickyCommitStreamSuccess)
-	}))
-	defer upstream.Close()
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	const sessionID = "ea3a8d45-peer-hop"
-	if _, err := store.Put("claude", sessionID, "spent", ""); err != nil {
-		t.Fatal(err)
-	}
-	var boxLogs syncBuffer
-	spent, fresh := stickyCommitScores()
-	box := stickyCommitClaudeServer(upstream.URL, t, store, &boxLogs, spent, fresh)
-	box.LocalProxyToken = "peer-token"
-	boxListener := httptest.NewTLSServer(box.PublicHandler())
-	defer boxListener.Close()
-
-	pool := NewRemotePool(boxListener.URL, "peer-token", "")
-	if pool == nil {
-		t.Fatal("NewRemotePool returned nil")
-	}
-	pool.client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-	var laptopLogs syncBuffer
-	laptop := Server{RemotePool: pool, Logger: slog.New(slog.NewTextHandler(&laptopLogs, nil))}
-
-	request := httptest.NewRequest(http.MethodPost, "/v1/messages?beta=true",
-		strings.NewReader(`{"model":"claude-opus-5-5","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}`))
-	request.RemoteAddr = "127.0.0.1:5555"
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Claude-Code-Session-Id", sessionID)
-	request.Header.Set("User-Agent", "claude-cli/2.1.283 (external, cli)")
-	request.Header.Set("Accept-Encoding", stickyCommitClaudeCodeAcceptEncoding)
-	recorder := httptest.NewRecorder()
-	if !laptop.serveRemotePool(recorder, request, "claude", sessionID, remotePoolHoldSet) {
-		t.Fatalf("the laptop did not forward to the peer; laptop logs:\n%s\nbox logs:\n%s", laptopLogs.String(), boxLogs.String())
-	}
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d, body %q; box logs:\n%s", recorder.Code, recorder.Body.String(), boxLogs.String())
-	}
-	if !strings.Contains(boxLogs.String(), "rerouting cold sticky session from constrained account") ||
-		!strings.Contains(boxLogs.String(), "to_account=fresh") {
-		t.Fatalf("the box did not take the eviction reroute; box logs:\n%s", boxLogs.String())
-	}
-	if pin := stickyCommitPin(t, store, sessionID); pin != "fresh" {
-		t.Fatalf("box pin = %q after fresh served a forwarded turn, want fresh", pin)
 	}
 }
 

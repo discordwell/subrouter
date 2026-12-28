@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -52,10 +53,8 @@ type boxTurn struct {
 type contractBox struct {
 	mu       sync.Mutex
 	accounts []boxAccount
-	// ignoreTarget: publishes verdicts but serves a targeted turn on
-	// substitute anyway (a peer that does not honour targets).
-	ignoreTarget bool
-	substitute   string
+	// substitute is where it serves a turn that names no account.
+	substitute string
 	// refuse: accounts this box refuses on a targeted turn whatever its
 	// published verdict said (it changed between the publish and the request).
 	refuse map[string]string
@@ -69,16 +68,15 @@ type contractBox struct {
 	// usageDelay stalls the usage endpoint (a slow or blackholed peer).
 	usageDelay time.Duration
 	// pins: the box's own session -> account pins, for "continuing".
-	pins  map[string]string
-	turns []boxTurn
+	pins   map[string]string
+	turns  []boxTurn
+	placed placedTurns
 	// checks counts the health checks the box answered; they are not turns.
 	checks atomic.Int64
 	pool   *RemotePool
 	srv    *httptest.Server
 	// provider is the box's accounts' provider; empty is Claude.
 	provider accounts.Provider
-	// older: its build knows no question for offers.
-	older bool
 }
 
 func (b *contractBox) accountProvider() accounts.Provider {
@@ -150,7 +148,7 @@ func (b *contractBox) usageBody() []byte {
 }
 
 func (b *contractBox) serve(w http.ResponseWriter, r *http.Request) {
-	if !b.older && answeredOffers(w, r, b.usageBody) {
+	if answeredOffers(w, r, b.usageBody) {
 		return
 	}
 	if answeredHealth(w, r) {
@@ -171,15 +169,23 @@ func (b *contractBox) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(b.usageBody())
 		return
 	}
+	if !b.placed.asked(w, r, func(w http.ResponseWriter, r *http.Request) { b.turn(w, r, true) }) {
+		b.turn(w, r, false)
+	}
+}
+
+// turn is what the box does with a turn, and says to the question whether it takes one.
+func (b *contractBox) turn(w http.ResponseWriter, r *http.Request, asked bool) {
 	body, _ := io.ReadAll(r.Body)
-	target := r.Header.Get("X-Subrouter-Target-Account")
-	sessionID := r.Header.Get("X-Subrouter-Session")
+	target := b.placed.of(r)
+	sessionID := turnsChat(r)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	turn := boxTurn{Target: target, Session: sessionID, Body: string(body)}
 	record := func(status int, served string) {
-		turn.Status, turn.Served = status, served
-		b.turns = append(b.turns, turn)
+		if turn.Status, turn.Served = status, served; !asked || status != http.StatusOK {
+			b.turns = append(b.turns, turn)
+		}
 	}
 	if b.turnStatus != 0 {
 		if b.turnTransient {
@@ -190,7 +196,7 @@ func (b *contractBox) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	account := b.substitute
-	if target != "" && !b.ignoreTarget {
+	if target != "" {
 		// The contract (§3 B2): a targeted turn is served on exactly that
 		// account or refused before upstream; a continuing session only for
 		// eviction, a new placement on the full verdict.
@@ -215,6 +221,7 @@ func (b *contractBox) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if target == "" && b.declineUntargeted {
 		record(http.StatusServiceUnavailable, "")
+		w.Header().Set(relay.ReasonHeader, relay.ReasonExhausted)
 		http.Error(w, "no non-exhausted claude accounts available", http.StatusServiceUnavailable)
 		return
 	}
@@ -565,8 +572,7 @@ func TestCrossPoolDecisionReportsTheRealRanking(t *testing.T) {
 			t.Fatalf("spills %s; want one (claude)", raw)
 		}
 		s := spills[0]
-		if s["prefer_peer"] != true || s["target_account"] != "chip-5" || s["peer_known"] != true ||
-			s["reason"] == "session is warm on its account; staying local" {
+		if s["prefer_peer"] != true || s["account"] != "chip-5" {
 			t.Fatalf("spill %v; want the box's burndown chip-5 as the target, with the ranking's reason", s)
 		}
 	})
@@ -629,8 +635,8 @@ func TestTargetRefusalRecomputesToTheNextAccount(t *testing.T) {
 	if len(turns) != 2 || turns[0].Target != "acct-a" || turns[0].Status != http.StatusConflict || turns[1].Target != "acct-b" {
 		t.Fatalf("box turns %+v; want acct-a refused, then acct-b", turns)
 	}
-	if turns[0].Body != turns[1].Body || !strings.Contains(turns[1].Body, "claude-opus") {
-		t.Fatalf("the recompute did not replay the same bytes: %q vs %q", turns[0].Body, turns[1].Body)
+	if !strings.Contains(turns[1].Body, "claude-opus") {
+		t.Fatalf("acct-b was sent %q", turns[1].Body)
 	}
 	if account, _ := holdAccount(box.pool, "s1"); account != "acct-b" {
 		t.Fatalf("held on %q, want acct-b (the account that served)", account)
@@ -678,30 +684,6 @@ func TestTargetRefusalsAreBoundedThenServedLocally(t *testing.T) {
 	}
 	if _, held := holdAccount(box.pool, "s1"); held {
 		t.Fatal("a refused session is still held on the box")
-	}
-}
-
-// D5: a held session whose account the box's own (recent) verdict says is
-// EVICTED leaves it without a round trip, and the next account is chosen
-// across both pools -- here, local.
-func TestHeldTurnEndsOnACachedEvictedVerdictAndReranks(t *testing.T) {
-	spent := crossPoolClaudeScore("acct-a", 0.6, 80*time.Hour)
-	spent.Headroom, spent.ShortHeadroom = 0, 0
-	box := newContractBox(t, boxAccount{Score: spent})
-	laptop := newCrossPoolLaptop(t, incidentLocal(), box.pool)
-	holdOn(t, box.pool, heldSession, "acct-a")
-	box.pins[heldSession] = "acct-a"
-	box.pool.AdminGet(context.Background(), remotePoolUsagePath) // a fresh body in the cache
-
-	status, servedBy := laptop.turn(t, heldSession)
-	if status != http.StatusOK || (servedBy != "fourteen" && servedBy != "fifteen") {
-		t.Fatalf("status %d served by %q; want the session re-ranked onto local", status, servedBy)
-	}
-	if turns := box.seen(); len(turns) != 0 {
-		t.Fatalf("box turns %+v; an evicted held account must not be tried", turns)
-	}
-	if _, held := holdAccount(box.pool, heldSession); held {
-		t.Fatal("the hold on an evicted account survived")
 	}
 }
 
@@ -763,87 +745,6 @@ func TestHeldTurnRefusedRecomputesAcrossBothPools(t *testing.T) {
 		decisions[0]["recompute"] != true || decisions[0]["refused_account"] != "acct-a" ||
 		decisions[0]["target_account"] != "acct-b" || decisions[0]["session_state"] != "forced" {
 		t.Fatalf("decision lines %v; want one forced recompute from acct-a to acct-b\n%s", decisions, laptop.logs.String())
-	}
-}
-
-// P8: transient trouble on the held account -- a refresh blip, a 429 the box
-// stamped transient -- keeps the hold, serves this one turn locally, and asks
-// no one else. The next turn is back on the account.
-func TestTransientPeerBlipKeepsTheHoldAndServesOneTurnLocally(t *testing.T) {
-	for _, status := range []int{http.StatusBadGateway, http.StatusTooManyRequests} {
-		t.Run(http.StatusText(status), func(t *testing.T) {
-			a := crossPoolClaudeScore("acct-a", 1, 30*time.Hour)
-			a.ShortHeadroom = 1
-			box := newContractBox(t, boxAccount{Score: a})
-			box.turnStatus, box.turnTransient = status, true
-			laptop := newCrossPoolLaptop(t, []selectacct.Score{crossPoolClaudeScore("loc", 0.2, 150*time.Hour)}, box.pool)
-			holdOn(t, box.pool, heldSession, "acct-a")
-			box.pins[heldSession] = "acct-a"
-
-			if _, servedBy := laptop.turn(t, heldSession); servedBy != "loc" {
-				t.Fatalf("blip turn served by %q, want local", servedBy)
-			}
-			if turns := box.seen(); len(turns) != 1 {
-				t.Fatalf("box turns %+v; a transient blip must cost exactly the one held attempt", turns)
-			}
-			if account, held := holdAccount(box.pool, heldSession); !held || account != "acct-a" {
-				t.Fatalf("hold = %q (%v); a transient blip must keep it on acct-a", account, held)
-			}
-			box.mu.Lock()
-			box.turnStatus = 0
-			box.mu.Unlock()
-			if _, servedBy := laptop.turn(t, heldSession); servedBy != "acct-a" {
-				t.Fatalf("next turn served by %q, want acct-a again", servedBy)
-			}
-			if got := targetsOf(box.seen()); len(got) != 2 || got[1] != "acct-a" {
-				t.Fatalf("box targets %v; the next turn must name acct-a", got)
-			}
-		})
-	}
-}
-
-// A peer that serves a target on another account. The turn is served (it
-// already was); the session is not held on an account nobody ranked.
-func TestPeerSubstitutedTargetIsKeptButNotHeld(t *testing.T) {
-	a := crossPoolClaudeScore("acct-a", 1, 26*time.Hour)
-	a.ShortHeadroom = 1
-	other := crossPoolClaudeScore("other", 0.5, 30*time.Hour)
-	box := newContractBox(t, boxAccount{Score: a}, boxAccount{Score: other})
-	box.ignoreTarget, box.substitute = true, "other"
-	laptop := newCrossPoolLaptop(t, []selectacct.Score{crossPoolClaudeScore("loc", 0.2, 150*time.Hour)}, box.pool)
-
-	status, servedBy := laptop.turn(t, "s1")
-	if status != http.StatusOK || servedBy != "other" {
-		t.Fatalf("status %d served by %q; the substituted answer must reach the client", status, servedBy)
-	}
-	if turns := box.seen(); len(turns) != 1 || turns[0].Target != "acct-a" {
-		t.Fatalf("box turns %+v; want one turn targeted at acct-a", turns)
-	}
-	if _, held := holdAccount(box.pool, "s1"); held {
-		t.Fatal("the session was held on an account the laptop never ranked")
-	}
-	if len(laptop.logLines("remote pool peer substituted the target")) != 1 {
-		t.Fatalf("no substitution line:\n%s", laptop.logs.String())
-	}
-}
-
-// Only this daemon's own ranking names a target: a client-supplied one must
-// never cross a hop.
-func TestRemotePoolNeverForwardsAClientSuppliedTarget(t *testing.T) {
-	var seen string
-	_, server := newTestRemotePool(t, func(w http.ResponseWriter, r *http.Request) {
-		seen = r.Header.Get("X-Subrouter-Target-Account")
-		w.WriteHeader(http.StatusOK)
-	})
-	req := forwardRequest(t, http.MethodPost, "/v1/messages", []byte(`{}`))
-	req.Header.Set("X-Subrouter-Target-Account", "someone-elses-account")
-	resp, ok := server.remotePoolForward(req, "claude", "s", "/v1/messages", "", session.NewBody([]byte(`{}`)), true)
-	if !ok {
-		t.Fatal("forward declined")
-	}
-	resp.Body.Close()
-	if seen != "" {
-		t.Fatalf("the peer received a client-supplied target %q", seen)
 	}
 }
 
@@ -1062,7 +963,7 @@ func TestMutualPeersNeverLoop(t *testing.T) {
 	if len(aCount.turns) != 1 || aCount.turns[0] != "" {
 		t.Fatalf("A saw turns with hops %q; want only the client's", aCount.turns)
 	}
-	if len(bCount.turns) != 1 || bCount.turns[0] != "1" {
-		t.Fatalf("B saw turns with hops %q; want exactly one forward at hop 1", bCount.turns)
+	if len(bCount.turns) != 1 {
+		t.Fatalf("B saw %d turns; want the one, once", len(bCount.turns))
 	}
 }

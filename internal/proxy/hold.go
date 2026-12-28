@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/session"
 )
 
 // A turn that fails for a reason that passes, with nothing yet for its client, is
@@ -44,9 +43,6 @@ type holdAttempt struct {
 	mu   sync.Mutex
 	mark holdMark
 	set  bool
-	// mayRun is the peers that may be running the request, shared by every
-	// attempt of it (PATCHES §67).
-	mayRun *mayRunPeers
 }
 
 type holdAttemptKey struct{}
@@ -62,14 +58,6 @@ func heldByAHold(r *http.Request) bool {
 func answerAgain(w http.ResponseWriter, r *http.Request, agent, sessionID, reason, message string) {
 	noteHoldable(r.Context(), holdMark{status: http.StatusBadGateway, reason: reason, agent: agent, session: sessionID})
 	http.Error(w, message, http.StatusBadGateway)
-}
-
-// holdMayRun is the peers that may be running the request ctx carries.
-func holdMayRun(ctx context.Context) *mayRunPeers {
-	if attempt, ok := ctx.Value(holdAttemptKey{}).(*holdAttempt); ok && attempt != nil {
-		return attempt.mayRun
-	}
-	return &mayRunPeers{}
 }
 
 // noteHoldable marks the attempt carried by ctx as failed for a transient
@@ -200,10 +188,6 @@ func (s Server) refundUnservedDebit(provider accounts.Provider, accountID string
 // its cache is worth a wait.
 func (s Server) noteAnswered(agentType, sessionID string) {
 	at := time.Now().Round(0)
-	key := session.ScopedSessionKey(agentType, sessionID)
-	for _, peer := range s.peers() {
-		peer.delegations.answered(key, at)
-	}
 	if s.Sessions == nil {
 		return
 	}

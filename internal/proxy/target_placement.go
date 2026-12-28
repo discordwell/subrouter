@@ -17,9 +17,9 @@ import (
 // Targeted placement: the half of PATCHES §31 that ANSWERS a peer (owner rules
 // P1, P3, P6, P7).
 //
-// A deciding daemon ranks its own accounts and every peer's in one ranking and
-// names the peer account it chose (remotePoolTargetAccountHeader). This daemon
-// then serves exactly that account or refuses before anything reaches
+// A deciding daemon ranks its own accounts and what every box offers in one ranking and
+// names the account it chose (remotePoolTargetAccountHeader). This daemon
+// then takes the chat on exactly that account or refuses before anything reaches
 // upstream. It never substitutes: on 2026-09-27 a laptop sent ~23 sessions "to
 // the box" because the box's best account looked roomy, and the box -- which knew
 // that it carried as many sessions as it takes -- spread them over
@@ -28,14 +28,9 @@ import (
 // The decider cannot rank what the answerer silently swaps in, so a refusal
 // that makes it recompute is the only honest answer.
 //
-// Two things make that possible, and both are computed here by THIS daemon's
-// own selection code rather than re-derived by the peer:
-//
-//   - the published per-account verdict (withNewSessionVerdicts), so the
-//     decider never ranks an account this daemon would refuse; and
-//   - the request-time judgement (selectTargetedAccount), which re-asks the
-//     same question on the scheduler selection is about to use, because a
-//     published verdict is up to a TTL old and live sessions move.
+// The offer (offer.go) and this judgement (selectTargetedAccount) are both the answer of
+// THIS daemon's own selection. The second is needed because live sessions move between
+// the two.
 //
 // A targeted request is folded into forcedAccountSelection in the handler,
 // which disarms every stage that could substitute or re-forward (the peer
@@ -89,14 +84,13 @@ func targetAccountFromRequest(r *http.Request) string {
 // (PATCHES §31, D1).
 //
 // Computed on the scheduler SELECTION builds (selectionSchedulerFrom: live
-// debits, parked and live session counts, the owner's reserves), because those
-// are exactly the facts a peer cannot see. `normalized.usable` is NOT that: it
+// debits, parked and live session counts, the owner's reserves). `srq`, `sr` and
+// claude-route read it, and no placement does. `normalized.usable` is NOT that: it
 // is UsableForNewSession on the bare scheduler, with no reserve and no live count.
 //
-// No machine term: the verdict answers for "a peer", and the enforcing machine
-// policy is judged per caller at request time (machine_policy). A row with no
-// score gets no verdict, and neither does an API-key row: absence reads as "no
-// verdict" to a peer, never as eligible or ineligible.
+// No machine term: the enforcing machine policy is judged per caller at request time
+// (machine_policy). A row with no score gets no verdict, and neither does an API-key
+// row: absence reads as "no verdict", never as eligible or ineligible.
 //
 // The input slice may be owned by AccountRef, so rows and their normalized
 // blocks are copied before the verdict is attached.
@@ -174,7 +168,8 @@ func newSessionVerdictForRow(scheduler selectacct.Scheduler, provider accounts.P
 //     warm-session rule, PATCHES §20. Refused only when the account is
 //     evicted (a spent window, the owner's holdout). A warm session below the
 //     new-session floor, or on an account at its number of sessions, keeps its
-//     account here exactly as it would locally.
+//     account here exactly as it would locally. So does a chat that comes
+//     back to the model that the target served it on within the hour.
 //   - otherwise a NEW placement, a cold pin included: the new-session verdict
 //     (selectacct.NewSessionVerdict), the same answer usage-status publishes,
 //     re-asked now. An account at its number is refused, not demoted
@@ -224,7 +219,9 @@ func (s Server) selectTargetedAccount(provider accounts.Provider, agentType, ses
 			warm = s.sessionWarm(agentType, sessionID)
 		}
 	}
-	continuing := pinned && (options.sideChannel || warm)
+	// The chat comes back to the account that has its cache for this model.
+	back := stored.Warm(time.Now())[claudeMainPoolModel(model)]
+	continuing := pinned && (options.sideChannel || warm) || back.On == "" && accountMatches(target, back.Account)
 	var verdict selectacct.NewSessionVerdict
 	if continuing {
 		verdict = scheduler.NewSessionVerdict(scoreProvider, target.ID, time.Now())

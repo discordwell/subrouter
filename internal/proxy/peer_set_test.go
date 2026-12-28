@@ -117,7 +117,7 @@ func peerServing(t *testing.T, rig *holdRig, boxes map[string]*contractBox) stri
 
 // A running daemon with no config.json: the file appears with one peer, which
 // then serves turns; a second peer is added and the first keeps its pool, its
-// hold and its breaker; the first is removed and gets no more turns; a file
+// hold; the first is removed and gets no more turns; a file
 // that does not parse or is gone keeps the last good set.
 func TestARunningDaemonPicksUpAddedAndRemovedPeers(t *testing.T) {
 	f := newPeerFileFixture(t)
@@ -138,9 +138,6 @@ func TestARunningDaemonPicksUpAddedAndRemovedPeers(t *testing.T) {
 	if _, held := poolA.delegations.lookup(key, time.Now()); !held {
 		t.Fatal("the turn a served left no hold on a")
 	}
-	poolA.breaker.mu.Lock()
-	poolA.breaker.failures = 1
-	poolA.breaker.mu.Unlock()
 
 	f.write("a="+boxA.srv.URL, "b="+boxB.srv.URL)
 	if got := f.names(); got != "a,b" {
@@ -151,12 +148,6 @@ func TestARunningDaemonPicksUpAddedAndRemovedPeers(t *testing.T) {
 	}
 	if _, held := poolA.delegations.lookup(key, time.Now()); !held {
 		t.Fatal("an unchanged peer lost its hold when the file was re-read")
-	}
-	poolA.breaker.mu.Lock()
-	failures := poolA.breaker.failures
-	poolA.breaker.mu.Unlock()
-	if failures != 1 {
-		t.Fatalf("an unchanged peer's breaker has %d strikes after the re-read, want 1", failures)
 	}
 	if got := peerServing(t, rig, boxes); got != "a" {
 		t.Fatalf("the session held on a went to %s after b was added", got)

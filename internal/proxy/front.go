@@ -5,17 +5,17 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"io"
-	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
 
+	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/session"
 )
@@ -26,8 +26,7 @@ import (
 // whether the turn is served, belongs on another box, or could be served later.
 // It does not wait and passes nothing on.
 
-// frontBox is a peer as the front reaches it, or nil: a peer with no pin, or
-// with a path in its address, is still passed its turns by the daemon.
+// frontBox is a peer as the front reaches it, nil for an address that is none.
 type frontBox struct {
 	once sync.Once
 	box  *relay.Box
@@ -35,7 +34,7 @@ type frontBox struct {
 
 func (p *RemotePool) forFront() *relay.Box {
 	p.front.once.Do(func() {
-		if p.URL == nil || p.Fingerprint == "" {
+		if p.URL == nil {
 			return
 		}
 		at := relay.At{Name: p.name(), Address: p.URL.String(), Pin: p.Fingerprint, Token: p.Token, Refusal: &p.refusal}
@@ -60,11 +59,7 @@ func (s Server) NewFront(life context.Context) *relay.Front {
 	}
 	f.Socket = s.carrySocket
 	f.Stamp = func(in *http.Request, box string, header http.Header) {
-		for _, p := range s.peers() {
-			if p.name() == box {
-				p.breaker.success(time.Now()) // the ranking asks it whether the box is there
-			}
-		}
+		noteExchangeServed(in.Context(), exchangeServed{route: "peer", peer: box, peerAcct: header.Get(subrouterAccountHeader)})
 		header.Set(subrouterPoolHeader, "remote")
 		header.Set(subrouterPeerHeader, box)
 		hideServingAccount(in, header)
@@ -78,7 +73,7 @@ func (s Server) frontBoxes(r *http.Request) (boxes []*relay.Box) {
 		return nil
 	}
 	for _, p := range s.peers() {
-		if box := p.forFront(); box != nil && (r == nil || s.peerOpenTo(p, r)) {
+		if box := p.forFront(); box != nil && (r == nil || p.allows(clientRemoteIP(r))) {
 			boxes = append(boxes, box)
 		}
 	}
@@ -147,55 +142,78 @@ func (s Server) fronted(next http.Handler) http.Handler {
 
 // startOf is where the front starts with a turn. A chat that asks for another main
 // model than last time is free of its account (releaseOnMainModelChange), and only
-// this daemon sees every account. While an earlier model of the chat has its cache
-// elsewhere, this daemon passes the turns on, a fork's too, since no box knows of both.
+// this daemon sees every account. One that has gone on with several within the hour has a
+// place for each, and its front only knows where it was answered last. One that is served as
+// Opus goes back to Fable once an account has some.
 func (s Server) startOf(r *http.Request) relay.Start {
 	pin, _, _ := session.ExtractAccountIDWithPresence(r)
 	provider := providerForRequest(session.ExtractAgentType(r), r.URL.Path)
 	agent, id := agentTypeForProviderSession(session.ExtractAgentType(r), provider), session.ExtractID(r, s.MaxBodyBytes)
 	fork := strings.TrimSpace(r.Header.Get("X-Claude-Code-Agent-Type")) == claudeForkAgentType
-	if pin != "" || s.Sessions == nil || claudeSubagentRequest(r) && !fork {
+	if pin != "" || s.Sessions == nil {
 		return relay.AtHome
 	}
-	changes, remembers := s.changesMainModel(r, provider, agent, id, session.ExtractModel(r, s.MaxBodyBytes)), s.remembersModels(agent, id)
-	if !changes && !remembers {
-		return relay.AtHome
+	if sub := claudeSubagentID(r); sub != "" && !fork {
+		if id = subagentSessionID(id, sub); s.Front.Place(session.ScopedSessionKey(agent, id)).As == "" {
+			return relay.AtHome
+		}
 	}
 	key := session.ScopedSessionKey(agent, id)
-	was := s.Front.Place(key) // the front has gone there by itself until now
-	if remembers {
-		was = relay.Place{}
-		if _, _, held := s.peerHold(key); !held { // a restart forgets a hold, and not where this daemon sent the chat
-			chat, _ := s.Sessions.Get(agent, id)
-			was = relay.Place{Box: chat.Chosen.On, Account: chat.Chosen.Account, Used: chat.AnsweredAt}
-		}
+	changes, last := s.changesMainModel(r, provider, agent, id, session.ExtractModel(r, s.MaxBodyBytes)), s.Front.Place(key)
+	if !changes && last.As == "" && !s.remembersModels(agent, id) {
+		return relay.AtHome
 	}
+	at := s.livesAt(agent, id)
 	for _, p := range s.peers() {
-		if p.name() == was.Box && time.Since(was.Used) < PeerHoldIdleTTL {
-			p.delegations.set(key, was.Used, PeerHoldIdleTTL, was.Account, was.Box)
-			_ = s.Sessions.NoteAnswered(agent, id, was.Used) // it says itself what it could not save
+		if p.name() == at.Box {
+			s.clearHoldElsewhere(key, p)
+			p.delegations.set(key, at.Used, PeerHoldIdleTTL, at.Account, at.Box)
+			_ = s.Sessions.NoteAnswered(agent, id, at.Used) // it says itself what it could not save
 		}
 	}
-	if changes {
+	switch {
+	case changes:
 		return relay.Anew
+	case fork || last.As != "" || at.Box != last.Box:
+		return relay.ViaHere
 	}
-	return relay.ViaHere
+	return relay.AtHome
 }
 
-// livesOn is the other box where a chat lives, by this daemon's hold or by what its
-// front knows: the front goes there by itself, and a restart forgets the holds. An
-// answer here since then counts, as when the process before this one moved the chat.
+// livesOn is the other box where a chat lives.
 func (s Server) livesOn(agent, id string) (session.Place, bool) {
+	at := s.livesAt(agent, id)
+	return session.Place{Account: at.Account, On: at.Box}, at.Box != ""
+}
+
+// livesAt is the other box where a chat lives, zero for one that lives here or nowhere yet:
+// by this daemon's hold, or by what its front knows, since the front goes there by itself. A
+// restart forgets the holds. An answer here since then counts, as when the process before this
+// one moved the chat. The front only knows where a chat was answered last, on whichever model,
+// so for one that goes on with several what this daemon chose last for it counts.
+func (s Server) livesAt(agent, id string) relay.Place {
 	key := session.ScopedSessionKey(agent, id)
-	if p, hold, held := s.peerHold(key); held {
-		return session.Place{Account: hold.Account, On: p.name()}, true
-	}
-	if s.Front == nil {
-		return session.Place{}, false
-	}
-	at := s.Front.Place(key)
 	chat, _ := s.Sessions.Get(agent, id)
-	return session.Place{Account: at.Account, On: at.Box}, at.Box != "" && time.Since(at.Used) < PeerHoldIdleTTL && !chat.AnsweredAt.After(at.Used)
+	var last relay.Place
+	if s.Front != nil {
+		last = s.Front.Place(key)
+	}
+	at := last
+	switch p, hold, held := s.peerHold(key); {
+	case held:
+		at = relay.Place{Box: p.name(), Account: hold.Account, Used: hold.Until.Add(-PeerHoldIdleTTL)}
+	case len(chat.Warm(time.Now())) > 0 && chat.Chosen.Account != "":
+		at = relay.Place{Box: chat.Chosen.On, Account: chat.Chosen.Account, Used: chat.AnsweredAt}
+	case chat.AnsweredAt.After(last.Used):
+		return relay.Place{}
+	}
+	if at.Box == last.Box && last.Used.After(at.Used) {
+		at.Used = last.Used
+	}
+	if time.Since(at.Used) >= PeerHoldIdleTTL {
+		return relay.Place{}
+	}
+	return at
 }
 
 // lastServedHere is when a chat that is on an account of this daemon was last
@@ -213,22 +231,6 @@ func (s Server) lastServedHere(agent, sessionID string) time.Time {
 func countedByItsFront(r *http.Request) bool {
 	turn := relayTurnOf(r.Context())
 	return turn != nil && turn.here
-}
-
-// frontWaitsFor: no answer of this daemon has to say that the peer may be back.
-// The front of this turn watches the boxes itself, and knows which of them is gone
-// for good. A peer of this daemon that its own front can't go to is waited for as
-// ever.
-func (p *RemotePool) frontWaitsFor(r *http.Request) bool {
-	turn := relayTurnOf(r.Context())
-	return p.frontAsks(r) || turn != nil && turn.front && !turn.here
-}
-
-// frontAsks: the front of this turn goes to the peer itself, so nothing is to be
-// asked of the peer for it here. A peer that no front can go to is asked as ever.
-func (p *RemotePool) frontAsks(r *http.Request) bool {
-	turn := relayTurnOf(r.Context())
-	return turn != nil && turn.front && (turn.reaches[p.Fingerprint] || turn.here && p.forFront() != nil)
 }
 
 // cacheGone: the chat that hold names has nothing left on that peer to wait for.
@@ -273,15 +275,13 @@ func (s Server) answersFronts(next http.Handler) http.Handler {
 		if s.Lifecycle != nil && !countedByItsFront(r) {
 			w.Header().Set(relay.WorkerHeader, s.Lifecycle.turns.Worker())
 		}
-		attempt := &holdAttempt{mayRun: &mayRunPeers{}}
+		attempt := &holdAttempt{}
 		next.ServeHTTP(&againWriter{ResponseWriter: w, attempt: attempt, body: relayTurnOf(r.Context()).body}, r.WithContext(context.WithValue(r.Context(), holdAttemptKey{}, attempt)))
 	})
 }
 
-// againWriter puts relay.AgainHeader on the answer that the attempt marked, unless
-// a peer may be running the turn: this daemon forgets that with its answer, and
-// the next try would run it twice. A turn that was taken back has run nowhere,
-// whatever the handler makes of its missing body.
+// againWriter puts relay.AgainHeader on the answer that the attempt marked. A turn that was
+// taken back has run nowhere, whatever the handler makes of its missing body.
 type againWriter struct {
 	http.ResponseWriter
 	attempt *holdAttempt
@@ -289,7 +289,7 @@ type againWriter struct {
 }
 
 func (w *againWriter) WriteHeader(status int) {
-	if mark, ok := w.attempt.holdable(status); ok && !w.attempt.mayRun.any() {
+	if mark, ok := w.attempt.holdable(status); ok {
 		w.Header().Set(relay.AgainHeader, mark.reason)
 		if !mark.until.IsZero() {
 			w.Header().Set(relay.AgainInHeader, time.Until(mark.until).String())
@@ -316,33 +316,20 @@ func (w *againWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 
 func (w *againWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// goBehind has the daemon behind a turn's front place its chat anew, which has to
-// leave its account here for this reason. That daemon sees accounts that this one does
-// not, and the budget that is lost first may be one of them.
-func goBehind(r *http.Request, reason string) *http.Response {
-	const message = "this session has to leave its account, and the daemon behind its front places it\n"
-	return &http.Response{
-		Status: "421 Misdirected Request", StatusCode: http.StatusMisdirectedRequest,
-		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Request: r,
-		Header:        http.Header{relay.GoToHeader: {relay.GoBehind}, relay.ReasonHeader: {reason}, "Content-Type": {"text/plain; charset=utf-8"}},
-		ContentLength: int64(len(message)), Body: io.NopCloser(strings.NewReader(message)),
-	}
-}
-
+// decidedBehind: such a daemon is there.
 func decidedBehind(r *http.Request) bool {
 	turn := relayTurnOf(r.Context())
 	return turn != nil && turn.decides
 }
 
-// handsBack answers a turn with goBehind if such a daemon is there.
+// handsBack has the daemon behind a turn's front place its chat anew, which has to leave
+// its account here for this reason. That daemon sees accounts that this one does not, and
+// the budget that is lost first may be one of them.
 func handsBack(w http.ResponseWriter, r *http.Request, reason string) bool {
 	if !decidedBehind(r) {
 		return false
 	}
-	answer := goBehind(r, reason)
-	maps.Copy(w.Header(), answer.Header)
-	w.WriteHeader(answer.StatusCode)
-	_, _ = io.Copy(w, answer.Body)
+	writeResponse(w, goTo(r, relay.GoBehind, reason, ""))
 	return true
 }
 
@@ -372,13 +359,80 @@ func (s Server) carrySocket(w http.ResponseWriter, r *http.Request, box string, 
 	client.SetReadLimit(maxWebSocketMessageBytes)
 	peer.SetReadLimit(maxWebSocketMessageBytes)
 	agent, sessionID := session.ExtractAgentType(r), session.ExtractID(r, s.MaxBodyBytes)
-	var last time.Time
-	s.relayPeerSocket(r, client, peer, agent, sessionID, false, func(int, []byte, []byte) error {
-		// Both directions come through here, and an extra note costs nothing.
-		if now := time.Now(); now.Sub(last) > remotePoolWebSocketTouchInterval {
-			last = now
-			used()
+	r = s.recordPeerWebSocketMeta(r, box, answer.Header.Get(subrouterAccountHeader), agent, sessionID)
+	s.relayPeerSocket(r, client, peer, agent, sessionID, used)
+}
+
+// relayPeerSocket carries the messages of a socket between a client and the box
+// that serves it, until one of them closes it or this worker retires. used hears of its
+// traffic now and then.
+func (s Server) relayPeerSocket(r *http.Request, clientConn, peerConn *websocket.Conn, agentType, sessionID string, used func()) {
+	// A dumb relay on purpose. copyWebSocketMessages is the POLICY layer --
+	// exhaustion marking, model rerouting, lease reporting -- and all of that
+	// belongs to whoever owns the credential. That is the peer, which runs its
+	// own copy against its own account. Duplicating it here would mark OUR
+	// accounts exhausted based on a turn one of the PEER's accounts served.
+	turns := &webSocketTurnGate{lifecycle: s.Lifecycle}
+	defer turns.releaseAll()
+	countTurns := providerForRequest(agentType, r.URL.Path) == accounts.ProviderCodex && !codexLivePath(r.URL.Path)
+	if countTurns {
+		stopWatching := turns.closeWhenRetired(func() {
+			closeWebSocketWithServiceRestart(clientConn, "subrouter is restarting; reconnect")
+			_ = peerConn.Close()
+		})
+		defer stopWatching()
+	}
+	var last atomic.Int64
+	relay := func(direction string, src, dst *websocket.Conn) {
+		endFinishedTurn := func() {}
+		observeTurn := func(messageType int, body, head []byte) error {
+			if direction == "upstream_to_client" {
+				turns.noteUpstream()
+			}
+			if now := time.Now().UnixNano(); now-last.Load() > int64(remotePoolWebSocketTouchInterval) {
+				last.Store(now) // both directions come through here, and an extra note costs nothing
+				used()
+			}
+			if !countTurns || messageType != websocket.TextMessage {
+				return nil
+			}
+			switch direction {
+			case "client_to_upstream":
+				if _, start := codexWebSocketTurnStart(body, head); start && !turns.admit() {
+					return errWebSocketTurnRefused
+				}
+			case "upstream_to_client":
+				if codexWebSocketTurnFinished(body, head) {
+					endFinishedTurn = turns.finish()
+				}
+			}
+			return nil
 		}
-		return nil
-	})
+		for {
+			err := s.forwardWebSocketMessage(r.Context(), agentType, sessionID, direction, src, dst, observeTurn)
+			endFinishedTurn()
+			endFinishedTurn = func() {}
+			if errors.Is(err, errWebSocketTurnRefused) {
+				closeWebSocketWithServiceRestart(src, "subrouter is restarting; reconnect")
+				return
+			}
+			if err != nil {
+				forwardWebSocketClose(dst, err)
+				return
+			}
+		}
+	}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		relay("client_to_upstream", clientConn, peerConn)
+		_ = peerConn.Close()
+	}()
+	go func() {
+		defer wg.Done()
+		relay("upstream_to_client", peerConn, clientConn)
+		_ = clientConn.Close()
+	}()
+	wg.Wait()
 }

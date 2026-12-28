@@ -42,6 +42,60 @@ var fables = []Scenario{
 			time.Sleep(30 * time.Minute)
 		}
 	}},
+	{"no-fable-is-left-and-a-box-has-the-most-to-lose", virtual, func(s *Stage) {
+		// Then the chat goes on as Opus where that is lost first, and stays there: its cache is one account's. Once a box has Fable
+		// again it goes there as Fable. From step 10 to 2026-12-28 every such chat went to the laptop's own account.
+		one, two := s.lab.boxes([]*Account{{Name: "b1", Week: 10, Fable: 100, WeekRolls: hours(50)}}, []*Account{{Name: "c1", Week: 50, Fable: 100, WeekRolls: hours(60)}})
+		mac := s.lab.machine("mac")
+		mac.up()
+		mac.hold(&Account{Name: "m1", Week: 30, Fable: 100, WeekRolls: hours(160)})
+		mac.knows(one, two)
+		time.Sleep(time.Minute)
+		c := mac.chat("s1", fable)
+		for range 3 {
+			c.turn()
+			time.Sleep(5 * time.Minute)
+		}
+		s.set("c1", func(a *Account) { a.Week, a.WeekRolls = 10, hours(20) })
+		time.Sleep(10 * time.Minute)
+		s.say("a new chat would go to c1 now")
+		c.turn()
+		mac.restart()
+		time.Sleep(10 * time.Second)
+		s.say("and the laptop's daemon has restarted")
+		c.turn()
+		s.set("c1", func(a *Account) { a.Fable = 20 })
+		time.Sleep(10 * time.Minute)
+		s.say("c1 has Fable again")
+		c.turn()
+		c.turn()
+	}},
+	{"a-title-and-a-subagent-while-fable-goes-on-as-opus-on-a-box", virtual, func(s *Stage) {
+		// A title by Haiku says nothing of the model as which the chat goes on, so the chat stays with its cache. A subagent that
+		// went on as Opus goes back to Fable as its chat would.
+		one, two := s.lab.boxes([]*Account{{Name: "b1", Week: 10, Fable: 100, WeekRolls: hours(50)}}, []*Account{{Name: "c1", Week: 50, Fable: 100, WeekRolls: hours(60)}})
+		mac := s.lab.machine("mac")
+		mac.up()
+		mac.hold(&Account{Name: "m1", Week: 30, Fable: 100, WeekRolls: hours(160)})
+		mac.knows(one, two)
+		time.Sleep(time.Minute)
+		c, sub := mac.chat("s1", fable), mac.chat("s1", fable, "X-Claude-Code-Agent-Id", "agent-1", "X-Claude-Code-Agent-Type", "general-purpose")
+		sub.aside = true
+		c.turn()
+		sub.turn()
+		s.set("c1", func(a *Account) { a.Week, a.WeekRolls = 10, hours(20) })
+		time.Sleep(10 * time.Minute)
+		s.say("a new chat would go to c1 now. Claude Code asks Haiku for a title")
+		c.small()
+		time.Sleep(20 * time.Second)
+		c.turn()
+		sub.turn()
+		s.set("m1", func(a *Account) { a.Fable = 10 })
+		time.Sleep(10 * time.Minute)
+		s.say("the laptop's own account has Fable again")
+		sub.turn()
+		c.turn()
+	}},
 	{"a-new-fable-runs-short-and-is-forgotten-again", virtual, func(s *Stage) {
 		// The owner, 2026-12-25: "I'm sure that Anthropic will release a new Fable model again ... Ideally subrouter will Just Work because
 		// it's looking at Fable quotas and once that starts being a rate-limiting factor all the fable preservation code kicks in!"

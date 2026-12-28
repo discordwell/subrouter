@@ -40,6 +40,11 @@ const (
 	AgainOnlyHereHeader = "X-Subrouter-Again-Only-Here"
 	// NotAsNamed is one: the body was not the one that its list names.
 	NotAsNamed = "not_as_named"
+	// AsHeader is the model as which the daemon that placed a chat has it served, since the
+	// one that its agent asks for is used up everywhere it sees. It stands on the 421 that
+	// names the box, and the front tells the box with each turn. The front keeps it with the
+	// chat's place, and has that daemon look at each turn first: the model may be back.
+	AsHeader = "X-Subrouter-As"
 	// PackedHeader says that the relay compressed the body, and how long the
 	// client's was: "zstd 4194304". On a box's readiness answer it says that a
 	// body may come so.

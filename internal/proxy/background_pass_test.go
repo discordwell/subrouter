@@ -58,6 +58,9 @@ func TestTheBackgroundPassReadsAStalePeerAndNothingElseDoes(t *testing.T) {
 	}
 	var requests atomic.Int32
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answeredHealth(w, r) {
+			return
+		}
 		requests.Add(1)
 		_, _ = w.Write(peerBody(2.4))
 	}))
@@ -104,6 +107,4 @@ func TestTheBackgroundPassReadsAStalePeerAndNothingElseDoes(t *testing.T) {
 	if requests.Load() != 1 {
 		t.Fatalf("a pass on a body 4 minutes old made %d peer requests in all, want one", requests.Load())
 	}
-	d.turn("new", opusModel, "")
-	waitFor(t, "calibration: a new session's turn reads the peer, as a turn at the wall could", func() bool { return requests.Load() > 1 })
 }

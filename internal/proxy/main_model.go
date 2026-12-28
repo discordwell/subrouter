@@ -135,6 +135,7 @@ func (s Server) sendBack(agentType, sessionID, model string, chat session.Assign
 		}
 		box = peers[i]
 		box.delegations.set(key, time.Now(), remotePoolDelegationTTLFor(agentType), to.Account, to.On)
+		box.delegations.answered(key, to.At)
 	} else if _, err := s.Sessions.Put(agentType, sessionID, to.Account, ""); err != nil {
 		return false
 	}
@@ -148,9 +149,8 @@ func (s Server) sendBack(agentType, sessionID, model string, chat session.Assign
 	return true
 }
 
-// remembersModels reports that this daemon alone knows where another model of the chat
-// was served within the hour. Until then it hands the chat to no other box, nor a
-// fork of it, and passes their turns on instead.
+// remembersModels: another model of the chat, or of the one that this is a fork of, was
+// served within the hour.
 func (s Server) remembersModels(agentType, sessionID string) bool {
 	if s.Sessions == nil {
 		return false

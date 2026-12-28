@@ -201,10 +201,8 @@ func TestTwentyNewSessionsAtOnceThroughABoxTakeOnlyTheAllowanceUnrefused(t *test
 	if inFlight["burn"] != 4 || !inRankOrder(inFlight) {
 		t.Fatalf("live on the box while in flight %v; want burn at its 4 and the other 16 on s1, s2 and s3 in drain order", inFlight)
 	}
-	// A turn that this daemon passes on itself has gone out a moment before the box counts it,
-	// so a few of a burst are refused. One that a front brings is counted when it is placed.
-	if served["burn"] != 4 || refused > burstSize/2 {
-		t.Fatalf("served %v, targeted %v, %d refused; want burn served 4 times and few refused", served, targeted, refused)
+	if served["burn"] != 4 || refused != 0 {
+		t.Fatalf("served %v, targeted %v, %d refused; want burn served 4 times and nothing refused", served, targeted, refused)
 	}
 }
 
@@ -398,7 +396,7 @@ func TestAPlacementEndsWithItsTurn(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancels = append(cancels, cancel)
 		held = append(held, sendHeld(ctx, front.URL, "ends-"+strconv.Itoa(i)))
-		awaitLive(t, box.server, i+1, release)
+		waitFor(t, "the box to send the turn on", func() bool { return len(box.upstream.accounts()) == i+1 })
 	}
 	if live := liveByAccount(box.server); live["burn"] != 4 {
 		release()
@@ -432,18 +430,18 @@ func TestAPlacementEndsWithItsTurn(t *testing.T) {
 // counts there, so the next session ranks s1 with it.
 func TestARefusedPlacementCountsWhereItsTurnGoes(t *testing.T) {
 	box := newE2EBox(t, burstUsage(time.Now()))
-	box.older = true
 	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
 	e2ePrime(t, laptop.server.RemotePool)
 	burstCalibrate(t, box.server)
-	for range 4 {
+	for range 3 {
 		t.Cleanup(box.live(t, "burn"))
 	}
+	box.fillsAfterOffers(t, "burn")
 	release := holdUpstream(t, box.upstream)
 	front := newProxyTestServer(t, laptop.server.Handler())
 
 	first := sendHeld(context.Background(), front.URL, "refused")
-	awaitLive(t, box.server, 5, release)
+	waitFor(t, "the box to send the turn on", func() bool { return len(box.upstream.accounts()) == 1 })
 	second := sendHeld(context.Background(), front.URL, "after")
 	awaitLive(t, box.server, 6, release)
 	release()
@@ -455,7 +453,7 @@ func TestARefusedPlacementCountsWhereItsTurnGoes(t *testing.T) {
 	refused := lastDecisionFor(t, laptop, "refused")
 	after := lastDecisionFor(t, laptop, "after")
 	if refused["refused_account"] != "burn" || refused["target_account"] != "s1" ||
-		after["target_account"] != "s1" || after["target_placed"] != float64(1) {
+		after["target_account"] != "s1" || after["target_live_sessions"] != float64(1) {
 		t.Fatalf("decisions %v then %v; want the refused turn moved to s1 and counted there by the next", refused, after)
 	}
 }
@@ -547,15 +545,14 @@ func TestAPlacementServedHereAfterThePeersRefuseCountsHere(t *testing.T) {
 		"p2": e2eUsage(now, 5, 3*time.Hour, 95, 11*time.Hour),
 		"p3": e2eUsage(now, 5, 3*time.Hour, 95, 12*time.Hour),
 	})
-	box.older = true
 	laptop := newE2ELaptop(t, map[string]string{"own": e2eUsage(now, 5, 3*time.Hour, 20, 100*time.Hour)}, box.newPool().WithName("box"))
 	e2ePrime(t, laptop.server.RemotePool)
 	for _, account := range []string{"p1", "p2", "p3"} {
 		if got := box.verdict(account); got.Reason != selectacct.VerdictEligible || got.AllowedSessions != 1 {
 			t.Fatalf("calibration: %s verdict %+v; want burndown allowing 1", account, got)
 		}
-		t.Cleanup(box.live(t, account))
 	}
+	box.fillsAfterOffers(t, "p1", "p2", "p3")
 	release := holdUpstream(t, laptop.upstream)
 	front := newProxyTestServer(t, laptop.server.Handler())
 

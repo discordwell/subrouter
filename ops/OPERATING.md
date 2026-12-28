@@ -198,7 +198,7 @@ In the owner's words, "yeah I would really like to have subagents placed separat
 - A Haiku subagent is always placed on its own, and ranked on the other pool: the account's own windows, a full one read as all but spent (§130).
 - A Fable subagent of an Opus session is served real Fable where Fable is left. §71's rewrite to Opus on the session's account now covers only a subagent that rides with its session.
 - Each subagent placed on its own counts as a live session on its own account, for its number of sessions.
-- Only the daemon the client talks to places a subagent on its own. A box serves a turn the laptop forwarded under the session id the laptop sent, so a laptop and a box on different builds still serve every turn, and the main thread does not move.
+- Only the daemon the client talks to places a subagent on its own.
 
 To see it, read `/_subrouter/sessions`: a subagent placed on its own has its own row, whose `session_id` is its key, with `parent_session_id` and `agent_id`. `srq serving` still names the main thread's account. Each placement logs `claude subagent placed on its own` once, with `session`, `agent_id`, `agent_type`, `main_model`, `model`, `subagent_session`, `account` and, for a peer, `remote`.
 
@@ -218,19 +218,19 @@ A chat in use stays where it is. A Haiku turn sees the whole week, because a cha
 
 ### A Fable turn goes where Fable is left before it becomes Opus
 
-When none of this Mac's accounts has Fable left, a Fable turn is ranked on the Fable pool across every box's accounts before it is rewritten to Opus (§116). A box account with Fable left serves it as Fable, and the session is held there. So does one that has its number of sessions, when no account is open: the box is then asked without naming an account, and places the turn there. Only when no account on this Mac or a box has Fable left is the turn rewritten to Opus and ranked on the Opus pool. A session placed that way on a box stays there: its next Fable turns are sent to that account as Opus while no account has Fable left. §116 lists the whole order of stages, Bedrock and the API key included.
+When none of this Mac's accounts has Fable left, a Fable turn is ranked on the Fable pool across every box's accounts before it is rewritten to Opus (§116). A box account with Fable left serves it as Fable, and the session is held there. So does one that has its number of sessions, when no account is open. Only when no account on this Mac or a box has Fable left is the turn rewritten to Opus and ranked on the Opus pool. A session placed that way on a box stays there: its next Fable turns are sent to that account as Opus while no account has Fable left. §116 lists the whole order of stages, Bedrock and the API key included.
 
-To see it, a `remote pool decision` line with the reason `local cannot serve on the Fable pool; best eligible peer account, before Opus` names the box account that took the turn. `substituting claude opus for exhausted fable pool` means no account had Fable left, and `claude fable served as opus on held account; no account has fable left` is a held session kept on its account as Opus.
+To see it, a `remote pool decision` line with the reason `local cannot serve on the Fable pool; best eligible peer account, before Opus` names the box account that took the turn. `substituting claude opus for exhausted fable pool` means no account had Fable left, on the Mac for a session of its own account, and on the box for one that lives there.
 
 ### A new session counts on its account from the moment it is placed
 
 The owner approved this on 2026-11-29: "I say yes to burst fix". A new session counts as a live session on the account it is placed on from the moment the daemon chooses that account, not only once its request is under way (§117). So twenty new sessions that start at once, such as a fan-out of subagents, fill the first account to its number and no further, and the rest go to the next accounts in order.
 
 - The daemon chooses one placement at a time. Each choice reads the live counts with every placement already made, and records its own before the next choice reads them.
-- This Mac counts its own placements on a box's account on top of the box's last usage body, until a body read after them counts them, and stops sending new sessions to an account they fill. The box judges each turn it is sent the same way on its own counts, so two Macs at once cannot fill a box account past its allowance either: the box refuses the extra turns `at_cap`, and each Mac places them again.
+- This Mac asks each box at that moment what it has. It counts its own placements that the box had not taken yet when it answered, and stops sending new sessions to an account they fill. The box judges each session it is told to take the same way on its own counts, so two Macs at once cannot fill a box account past its allowance either: the box refuses the extra ones `at_cap`, and each Mac places them again.
 - A placement ends with its turn, also when the turn is refused or fails, or its client leaves. A turn that fails over to another account counts there. A warm session's turn is not a placement and counts as before, once its request is under way.
 
-To see it, the `remote pool decision` line has `target_live_sessions`, the box account's live count as this Mac ranked it, and `target_placed`, how many of those are this Mac's own placements since the box's last body. On the box, the `targeted placement` line's `live_sessions` and `allowed_sessions` are what the turn was judged on.
+To see it, the `remote pool decision` line has `target_live_sessions`, the box account's live count as this Mac ranked it, and `target_placed`, how many of those are this Mac's own placements that the box had not counted. `boxes` says how long each box took to answer, and `waited` how long the turn waited. On the box, the `targeted placement` line's `live_sessions` and `allowed_sessions` are what the turn was judged on.
 
 ### Read the pool's burn
 
@@ -595,7 +595,7 @@ A box has one record on the laptop, in `config.json`. Turns go there and `sr` co
 
 Take the pin only from bootstrap's output or from the box itself, never from the address. Another certificate there can be an impersonator, and then nothing is sent. Plain `http` goes only to this machine or a Tailscale address, and there no Claude login.
 
-Any peer that has been quiet for 10 seconds must answer `/_subrouter/health` before a turn goes to it. One that takes the check and does not answer it, as a box that stops itself when idle, is skipped for 30 seconds, and no turn is held for it (§132).
+A new chat goes to a box only once the box has answered whether it takes the chat ([How several machines choose one account](../docs/design/offers.md)).
 
 A client pinned to an account (`X-Subrouter-Account`) that this daemon does not have is sent to the peers, each in turn, until one holds it. A pin to a local account never leaves the laptop. When the peer that holds it refuses the connection, the pinned turn is held until it is back (§124).
 

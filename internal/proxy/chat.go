@@ -46,7 +46,10 @@ func (t *remotePoolTurn) leaves(why string) {
 	t.placement.leaves(leftWords[why])
 }
 
-const leftIdle = "the chat had been idle for over an hour"
+const (
+	leftIdle     = "the chat had been idle for over an hour"
+	leftForFable = "fable_is_back"
+)
 
 // leftWords says why a chat left its account, by the reason that the log gives: an
 // accountMoveReason, an accountSwitch's, or the holder's own.
@@ -66,6 +69,7 @@ var leftWords = map[string]string{
 	"capacity_evicted":            "the provider had no room there",
 	"pool_exhausted":              "it had nothing left",
 	"peer_declined":               "its box had nothing left",
+	leftForFable:                  "another account has Fable again",
 	relay.LeftSilent:              "its box did not answer",
 	relay.ReasonNoAccount:         "its box had nothing left",
 	relay.ReasonAccountLimit:      "it was at its limit",

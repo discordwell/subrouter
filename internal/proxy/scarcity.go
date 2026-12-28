@@ -76,8 +76,11 @@ func (s Server) noteScarcity(now time.Time) {
 	}
 	for _, peer := range s.peers() {
 		page := peer.cachedUsage()
+		if time.Since(page.At) > resetPeerRefreshAge {
+			peer.usageForDecision(time.Time{}) // for the next time, and for whoever asks for the names (PeerAccountNamesPath)
+		}
 		rows, err := peer.decoded.rows(page.Body)
-		if err != nil || !verdictsCurrent(page.At, now) {
+		if err != nil || now.Sub(page.At) > usageBurnPeerMaxAge {
 			continue
 		}
 		for _, row := range rows {

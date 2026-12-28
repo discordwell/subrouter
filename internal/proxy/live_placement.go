@@ -31,10 +31,8 @@ import (
 //   - A box judges a targeted turn and records its placement in the same step
 //     (selectTargetedAccount), so it holds its accounts to their number
 //     whatever its deciders believe.
-//   - On a peer's account, a decider counts its own placements chosen after
-//     the peer's usage body on top of the body's live count
-//     (decisionCandidates, NewSessionVerdict.Placed).
-//     A placement chosen before the body was read is the body's to count.
+//   - On a peer's account, a decider counts its own placements that the peer had not taken
+//     yet when it was asked, on top of what it offered (placedSince).
 //
 // A warm session's turn ranks nothing and holds no placement. It counts once
 // its request is under way, as before.
@@ -52,7 +50,7 @@ func localPlacement(account accounts.Account) placedAccount {
 }
 
 func peerPlacement(peer, provider, account string) placedAccount {
-	return placedAccount{peer: peer, key: routedTargetKey(provider, account)}
+	return placedAccount{peer: peer, key: provider + "\x00" + account}
 }
 
 // turnPlacement is one turn's placement in flight. The handler opens it once
@@ -204,8 +202,8 @@ func (p *turnPlacement) end() {
 
 // endTurn is end for a turn on ctx. A session handed to the peer (PATCHES
 // §153) goes on counting there, for as long as the peer counts it before its
-// first turn: the handler is done with it at once, and only the peer's next
-// usage body counts it for this daemon's other choices.
+// first turn: the handler is done with it at once, and another choice may have
+// asked that peer a moment before it took the session.
 func (p *turnPlacement) endTurn(ctx context.Context) {
 	if turn := relayTurnOf(ctx); p != nil && turn != nil && turn.handedOver {
 		p.active.mu.Lock()

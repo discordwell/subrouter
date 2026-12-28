@@ -98,11 +98,11 @@ func TestControlPlaneNeverSpillsToThePeer(t *testing.T) {
 	server := controlPlaneTestServer(t, "")
 	server.RemotePool = &RemotePool{URL: peer}
 
-	if server.remotePoolEligible(controlPlaneRequest(t, "/api/claude_cli/bootstrap")) {
+	if server.peerForwardingAllowed(controlPlaneRequest(t, "/api/claude_cli/bootstrap")) {
 		t.Fatal("a control-plane call must never be forwarded to the peer: it would " +
 			"report the PEER's org identity and entitlements, which the client caches as its own")
 	}
-	if server.remotePoolEligible(controlPlaneRequest(t, "/api/oauth/profile")) {
+	if server.peerForwardingAllowed(controlPlaneRequest(t, "/api/oauth/profile")) {
 		t.Fatal("/api/oauth/profile must never be forwarded to the peer")
 	}
 	// Inference still spills, or the remote pool does nothing.
@@ -110,7 +110,7 @@ func TestControlPlaneNeverSpillsToThePeer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !server.remotePoolEligible(inference) {
+	if !server.peerForwardingAllowed(inference) {
 		t.Fatal("inference must still be eligible for the peer")
 	}
 }

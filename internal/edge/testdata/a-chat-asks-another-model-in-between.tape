@@ -142,7 +142,7 @@ turn s3 claude-sonnet-5 -> 200 hello from b3 (x-subrouter-account b3; x-subroute
 b3 has used up its five hours when the chat comes back
   provider messages as b3 (model claude-opus-5-6)
   provider messages as a3 (model claude-opus-5-6)
-turn s3 claude-opus-5-6 -> 200 hello from a3 (x-subrouter-account a3; x-subrouter-pool local)
+turn s3 claude-opus-5-6 -> 200 hello from a3 (x-subrouter-account a3; x-subrouter-peer box3; x-subrouter-pool remote)
 each is another box's, and the chat a rented machine's
   provider messages as a4 (model claude-opus-5-6)
 turn s4 claude-opus-5-6 -> 200 hello from a4 (x-subrouter-pool local)
@@ -156,13 +156,13 @@ a new chat would go to b4 now. The other model thinks for 20 seconds, and the ch
 turn s4 claude-opus-5-6 -> 200 hello from a4 (x-subrouter-pool local)
   provider messages as a4 (model claude-opus-5-6)
 turn s4 claude-opus-5-6 -> 200 hello from a4 (x-subrouter-pool local)
-turn s4 claude-sonnet-5 -> 200 hello from b4 (x-subrouter-pool remote)
+turn s4 claude-sonnet-5 -> 200 hello from b4 (x-subrouter-pool local)
   provider messages as a4 (model claude-opus-5-6)
 turn s4 claude-opus-5-6 -> 200 hello from a4 (x-subrouter-pool local)
   provider messages as a4 (model claude-opus-5-6)
 turn s4 claude-opus-5-6 -> 200 hello from a4 (x-subrouter-pool local)
   provider messages as b4 (model claude-sonnet-5)
-turn s4 claude-sonnet-5 -> 200 hello from b4 (x-subrouter-pool remote)
+turn s4 claude-sonnet-5 -> 200 hello from b4 (x-subrouter-pool local)
 every daemon is restarted
   provider messages as a4 (model claude-opus-5-6)
 turn s4 claude-opus-5-6 -> 200 hello from a4 (x-subrouter-pool local)
@@ -170,7 +170,7 @@ turn s4 claude-opus-5-6 -> 200 hello from a4 (x-subrouter-pool local)
 turn s4 claude-opus-5-6 -> 200 hello from a4 (x-subrouter-pool local)
 a model that it has not used frees it from its account
   provider messages as b4 (model claude-fable-5-2)
-turn s4 claude-fable-5-2 -> 200 hello from b4 (x-subrouter-pool remote)
+turn s4 claude-fable-5-2 -> 200 hello from b4 (x-subrouter-pool local)
 and so does one that it has not used for an hour
   provider messages as b4 (model claude-opus-5-6)
 turn s4 claude-opus-5-6 -> 200 hello from b4 (x-subrouter-pool local)

@@ -480,6 +480,28 @@ var record = []Scenario{
 			time.Sleep(5 * time.Minute)
 		}
 	}},
+	{"a-chat-comes-back-to-a-model-while-the-line-to-its-box-is-dead", virtual, func(s *Stage) {
+		// Its cache for that model lives there, so it waits for the box, though the other model was answered here meanwhile.
+		for n, dead := range []time.Duration{4 * time.Second, 40 * time.Second} {
+			mac, box := s.lab.machine(fmt.Sprint("mac", n)), s.lab.machine(fmt.Sprint("box", n)).box()
+			mac.up()
+			box.up()
+			mac.hold(disliked(fmt.Sprint("m", n)))
+			box.hold(liked(fmt.Sprint("b", n)))
+			mac.knows(box)
+			name := fmt.Sprint("s", n)
+			chat, other := mac.chat(name, opus), mac.chat(name, sonnet)
+			chat.turn()
+			s.set(fmt.Sprint("m", n), func(a *Account) { a.Week, a.WeekRolls = 20, hours(8) })
+			time.Sleep(10 * time.Minute)
+			other.turn()
+			s.say("the line to the box is dead for %s, and the chat comes back to Opus", dead)
+			s.lab.off(box, dead)
+			chat.until(10*time.Second, 8)
+			time.Sleep(2 * time.Minute)
+			chat.turn()
+		}
+	}},
 	{"a-chat-asks-another-model-in-between", virtual, func(s *Stage) {
 		// Claude Code sends one turn of an Opus chat to Sonnet now and then. On 2026-12-24 a chat came back from that to another
 		// account 95 times in a day, and was written anew there. Each model has a Chat of its own here, so the judge holds both.

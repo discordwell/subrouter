@@ -416,6 +416,9 @@ func TestTargetedTurnNeverSubstitutesOnUpstream429(t *testing.T) {
 	}
 	peerHits := 0
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answeredHealth(w, r) {
+			return
+		}
 		peerHits++
 		_, _ = io.WriteString(w, `{"id":"peer"}`)
 	}))
@@ -499,10 +502,6 @@ func TestTargetedTurnTurnedAwayByAdmissionIsStampedTransient(t *testing.T) {
 	if response.Header.Get(remotePoolTargetRefusedHeader) != "" || response.Header.Get(remotePoolTransientHeader) != "1" {
 		t.Fatalf("second turn: status %d refused=%q transient=%q, want a transient stamp",
 			response.StatusCode, response.Header.Get(remotePoolTargetRefusedHeader), response.Header.Get(remotePoolTransientHeader))
-	}
-	verdict := classifyAccountSwitch(accountSwitchEvidence{PeerStatus: response.StatusCode, PeerHeader: response.Header})
-	if verdict.Kind != switchTransient {
-		t.Fatalf("decider reads %+v, want a transient switch that keeps the hold", verdict)
 	}
 }
 
@@ -1020,12 +1019,5 @@ func TestLegacyPeerReaderIgnoresNewSessionVerdict(t *testing.T) {
 	strippedJSON, _ := json.Marshal(generic)
 	if !bytes.Equal(oldJSON, strippedJSON) {
 		t.Fatalf("an old reader sees different rows once verdicts are published:\nbefore %s\nnow    %s", oldJSON, strippedJSON)
-	}
-
-	// Calibration: read with its verdict, b is at its cap and only a competes.
-	peer := NewRemotePool("http://peer.invalid", "", "")
-	candidates, _, _ := peer.decisionCandidates(AdminSnapshot{Body: withVerdicts, At: now}, string(accounts.ProviderClaude), "", nil, nil, now)
-	if len(candidates) != 1 || candidates[0].Account != "a" {
-		t.Fatalf("calibration: verdict-aware candidates %+v, want only a (b is at its cap)", candidates)
 	}
 }

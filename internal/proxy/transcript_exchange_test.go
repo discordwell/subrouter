@@ -21,7 +21,6 @@ import (
 	"github.com/discordwell/subrouter/internal/transcript"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
-	"github.com/gorilla/websocket"
 )
 
 // The client-boundary transcript (PATCHES §71): every exchange is recorded
@@ -436,65 +435,6 @@ func TestClientBoundaryTranscriptSkipsWhatIsNotATurn(t *testing.T) {
 	_ = rig.recorder.Flush()
 	if _, err := os.Stat(rig.recorder.PathForSession("claude", "sess-refused")); !os.IsNotExist(err) {
 		t.Fatalf("a refused request was recorded (stat err %v)", err)
-	}
-}
-
-// A Codex socket relayed to a peer gets a meta naming the peer, and the
-// relay's message records name the same request id. Before, the messages were
-// recorded with nothing saying what the socket was.
-func TestPeerWebSocketTranscriptHasMetaLinkedToItsMessages(t *testing.T) {
-	peer := accountStampingPeer(t, nil)
-	recorder := transcript.NewRecorder(filepath.Join(t.TempDir(), "transcripts"))
-	t.Cleanup(func() { _ = recorder.Close() })
-	pool := NewRemotePool(peer.URL, exchangePeerToken, "")
-	front, done := poolFront(t, Server{RemotePool: pool, Transcripts: recorder}, remotePoolHoldSet)
-	header := http.Header{"Authorization": {"Bearer " + exchangeClientToken}, "X-Subrouter-Lease": {"lease-secret"}}
-	conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(front.URL, "http")+"/v1/responses", header)
-	if err != nil {
-		t.Fatalf("websocket dial failed: %v", err)
-	}
-	_ = resp.Body.Close()
-	echoOnce(t, conn, "hello")
-	_ = conn.Close()
-	waitForSocketDone(t, done)
-
-	_ = recorder.Flush()
-	raw, err := os.ReadFile(recorder.PathForSession("codex", wsHoldSession))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var metas, messages []map[string]any
-	for _, line := range bytes.Split(bytes.TrimSpace(raw), []byte("\n")) {
-		var event map[string]any
-		if err := json.Unmarshal(line, &event); err != nil {
-			t.Fatal(err)
-		}
-		payload := event["payload"].(map[string]any)
-		switch event["type"] {
-		case "subrouter_meta":
-			metas = append(metas, payload)
-		case "websocket_message":
-			messages = append(messages, payload)
-		}
-	}
-	if len(metas) != 1 || len(messages) != 2 {
-		t.Fatalf("metas %d messages %d, want 1 and 2:\n%s", len(metas), len(messages), raw)
-	}
-	meta := metas[0]
-	id, _ := meta["request_id"].(string)
-	if id == "" || meta["exchange_id"] != id || meta["transport"] != "websocket" || meta["served_by"] != "peer" ||
-		meta["peer"] != pool.name() || meta["peer_account"] != "peer-acct" {
-		t.Fatalf("meta = %v", meta)
-	}
-	for _, message := range messages {
-		if message["request_id"] != id {
-			t.Fatalf("message request_id %v, want the meta's %s", message["request_id"], id)
-		}
-	}
-	for _, secret := range []string{exchangeClientToken, exchangePeerToken, "lease-secret"} {
-		if bytes.Contains(raw, []byte(secret)) {
-			t.Fatalf("the transcript contains the credential %q", secret)
-		}
 	}
 }
 

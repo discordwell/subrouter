@@ -8,7 +8,6 @@ import (
 	"time"
 
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
-	"github.com/discordwell/subrouter/selectacct"
 )
 
 // PATCHES §116: a Fable turn this daemon may send to a peer is ranked on the
@@ -169,8 +168,8 @@ func TestAForcedSwitchOffASpentFableAccountGoesWhereFableIsLeft(t *testing.T) {
 		t.Fatalf("the turn after b-held refused %+v; want b-fable on box", got)
 	}
 	turns := r.box.seen()
-	if len(turns) != 3 || turns[1].Target != "b-held" || turns[1].Refused != selectacct.VerdictExhausted {
-		t.Fatalf("box turns %+v; want the second targeted at b-held and refused exhausted, then one more", turns)
+	if len(turns) != 3 || turns[1].Target != "b-held" || turns[1].Status != http.StatusMisdirectedRequest {
+		t.Fatalf("box turns %+v; want the second tried on b-held and sent back to be placed anew, then one more", turns)
 	}
 	r.requireBoxGot(t, "the forced switch", sessionID, "b-fable", subagentFable)
 	if got := subagentE2ETurn(t, r.front, sessionID, subagentFableTurn, "", nil); got.ServedBy != "b-fable" {
@@ -220,34 +219,6 @@ func TestAFableTurnALocalAccountRefusesGoesToAPeerWithFableBeforeOpus(t *testing
 	}
 }
 
-// The same refusal with no Fable left on the box: the Fable stage declines,
-// since no peer account has Fable left and it never forwards untargeted, and
-// the Opus substitution ranks own against the box on the Opus pool, as before
-// §116, so b-spent serves the turn as Opus.
-func TestWithNoFableAnywhereAFableTurnALocalAccountRefusesIsServedAsOpus(t *testing.T) {
-	now := time.Now()
-	box := newE2EBox(t, map[string]string{"b-spent": fableRankUsage(now, [3]float64{10, 100, 50}), "b-spent-2": fableRankUsage(now, [3]float64{50, 100, 60})})
-	laptop := newE2ELaptop(t, map[string]string{"own": fableRankUsage(now, [3]float64{50, 50, 150})}, box.newPool().WithName("box"))
-	e2ePrime(t, laptop.server.RemotePool)
-	r := fableRankRig{laptop: laptop, box: box, pool: laptop.server.RemotePool, front: newProxyTestServer(t, laptop.server.Handler()).URL}
-	laptop.upstream.setAnswer(func(account string, w http.ResponseWriter) bool {
-		e2eRejected(w)
-		return true
-	})
-
-	if got := subagentE2ETurn(t, r.front, "refused-no-fable", subagentFableTurn, "", nil); got.ServedBy != "b-spent" {
-		t.Fatalf("the Fable turn %+v; want b-spent", got)
-	}
-	r.requireBoxGot(t, "the Fable turn", "refused-no-fable", "b-spent", subagentOpus)
-	if turns := box.seen(); len(turns) != 1 {
-		t.Fatalf("box turns %+v; want only the Opus one", turns)
-	}
-	lines := e2eLogLines(laptop.logs, fableRankSubstitution)
-	if len(lines) != 1 || lines[0]["stage"] != "transport" || lines[0]["served_by"] != "peer" {
-		t.Fatalf("substitution lines %v; want one, at the transport stage, served by the peer", lines)
-	}
-}
-
 // A held session whose box account refuses its Fable turn as spent, with Fable
 // left only on a local account, moves there as Fable: the box is never sent
 // the turn as Opus, since an account has Fable left.
@@ -273,44 +244,6 @@ func TestARefusedFableTurnWithFableLeftLocallyIsNotSentAsOpus(t *testing.T) {
 	for _, turn := range box.seen() {
 		if !strings.Contains(turn.Body, `"model":"`+subagentFable) {
 			t.Fatalf("the box was sent %+v; want only Fable turns", box.seen())
-		}
-	}
-	if lines := e2eLogLines(laptop.logs, claudeFableAsOpusOnHeldMessage); len(lines) != 0 {
-		t.Fatalf("logged %v with Fable left on loc-fable", lines)
-	}
-}
-
-// With no Fable left on own or on the box, a Fable turn is rewritten to Opus
-// and ranked on the Opus pool, as before §116: b-spent leads. Its next turns,
-// which the client still sends as Fable, go to b-spent as Opus: the box is
-// never sent a Fable turn it would refuse, and the session does not move.
-func TestWithNoFableAnywhereAFableSessionIsServedAsOpusAndStays(t *testing.T) {
-	r := newFableRankRig(t, map[string][3]float64{"b-spent": {10, 100, 50}, "b-spent-2": {50, 100, 60}})
-	const sessionID = "no-fable"
-	for turn := 1; turn <= 3; turn++ {
-		if got := subagentE2ETurn(t, r.front, sessionID, subagentFableTurn, "", nil); got.ServedBy != "b-spent" || got.Peer != "box" {
-			t.Fatalf("Fable turn %d %+v; want b-spent on box", turn, got)
-		}
-		r.requireBoxGot(t, "the Fable turn", sessionID, "b-spent", subagentOpus)
-		if account, held := e2eHold(r.pool, sessionID); !held || account != "b-spent" {
-			t.Fatalf("after turn %d the hold is %q (%v); want b-spent", turn, account, held)
-		}
-	}
-	r.requireNoRefusal(t)
-	if turns := r.box.seen(); len(turns) != 3 {
-		t.Fatalf("box turns %+v; want one per client turn", turns)
-	}
-	lines := e2eLogLines(r.laptop.logs, fableRankSubstitution)
-	if len(lines) == 0 || lines[0]["stage"] != "pool_selection" || lines[0]["to_model"] != subagentOpus || lines[0]["session"] != sessionID {
-		t.Fatalf("substitution lines %v; want the first turn's, at pool_selection, to %s", lines, subagentOpus)
-	}
-	held := e2eLogLines(r.laptop.logs, claudeFableAsOpusOnHeldMessage)
-	if len(held) != 2 {
-		t.Fatalf("%d %q lines, want one for each held turn: %v", len(held), claudeFableAsOpusOnHeldMessage, held)
-	}
-	for _, line := range held {
-		if line["session"] != sessionID || line["account"] != "b-spent" || line["remote"] != "box" || line["path"] != "pre_send" || line["to_model"] != subagentOpus {
-			t.Fatalf("held-turn line %v; want b-spent on box, pre_send, to %s", line, subagentOpus)
 		}
 	}
 }

@@ -551,7 +551,7 @@ func TestSelectionIsTheSameWithBurnPublished(t *testing.T) {
 			out.ranks = append(out.ranks, fmt.Sprintf("%s %v rank=%d %s", row.ID, row.Pools, row.Rank, row.Reason))
 		}
 		spill := codexSpill(t, board)
-		out.spill = fmt.Sprintf("prefer_peer=%v target=%s/%s clause=%q local_best=%s", spill.PreferPeer, spill.TargetPeer, spill.TargetAccount, spill.Clause, spill.LocalBest)
+		out.spill = fmt.Sprintf("prefer_peer=%v target=%s/%s", spill.PreferPeer, spill.Pool, spill.Account)
 		srv := httptest.NewServer(laptop.server.Handler())
 		defer srv.Close()
 		for i := range 3 {

@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -77,12 +76,4 @@ func TestSideRequestBindsNoMachine(t *testing.T) {
 	if _, ok := store.Get("codex", sideOnlyThread); ok {
 		t.Fatal("a side request pinned a conversation no model turn has placed")
 	}
-}
-
-// claudeSidePeer answers every forwarded request with status (200 naming its
-// account when zero) and records whether the session was already held when
-// each request arrived.
-type claudeSidePeer struct {
-	hits          atomic.Int32
-	heldAtArrival atomic.Bool
 }

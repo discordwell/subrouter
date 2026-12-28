@@ -8,22 +8,17 @@ import (
 	"github.com/discordwell/subrouter/internal/budget"
 )
 
-// New-session verdicts (PATCHES §31).
-//
-// A daemon that ranks ANOTHER daemon's accounts must not re-derive whether one may
-// take a new session: that depends on the owning daemon's live sessions and
-// holdouts, which are exactly what a peer cannot see. The 2026-09-27 incident was
-// that re-derivation: the laptop read an account of the box as open with no live
-// session, sent it about 23, and the box, which knew it was full, spread them onto
-// accounts with nothing left in their 5h windows.
-//
-// So each daemon publishes its OWN answer, computed by the predicates Pick ranks
-// by, and a peer consumes it verbatim. One implementation, read in two places.
+// New-session verdicts (PATCHES §31): whether one of this daemon's own accounts may take a
+// new session now, by the predicates that Pick ranks by. Only the daemon that holds an
+// account can say so, since it depends on what runs there. The 2026-09-27 incident was a
+// laptop that worked it out from published numbers: it read an account of the box as open,
+// sent it about 23 sessions, and the box, which knew it was full, spread them onto accounts
+// with nothing left in their 5h windows. The refusal of a chat (selectTargetedAccount) and
+// the offer to another box say the same, and the usage page shows it to `srq`.
 
-// Verdict reasons. One vocabulary for the published verdict
-// (usage-status normalized.new_session.reason) and the targeted-forward
-// refusal (X-Subrouter-Target-Refused), so a log line on either daemon names
-// the same clause the same way. The proxy adds the reasons only it can know
+// Verdict reasons. One vocabulary for the page (usage-status
+// normalized.new_session.reason), an offer's refusal and the refusal of a chat
+// (X-Subrouter-Target-Refused). The proxy adds the reasons only it can know
 // (auth_invalid, unknown_account, machine_policy, not_oauth).
 const (
 	VerdictEligible       = "eligible"
@@ -38,23 +33,19 @@ const (
 	VerdictQueueClosed = "queue_closed"
 	// VerdictPinOnly is an account that takes pinned sessions only (PATCHES
 	// §98, pinned_only): no new session or failover
-	// from the pool, here or from a peer. A pin by name is still served.
+	// from the pool. A pin by name is still served.
 	VerdictPinOnly = "pin_only"
 )
 
 // NewSessionVerdict is one daemon's answer, for one of its own accounts, to
-// "may a peer place a NEW session here right now?", plus the facts a peer needs
-// to rank it the way this daemon would.
+// "may a NEW session be placed here right now?".
 //
-// Every field is always serialised: false is an answer. A peer that finds the
-// whole object absent is reading a row that nobody has measured.
+// Every field is always serialised: false is an answer. A row without the object is
+// one that nobody has measured.
 type NewSessionVerdict struct {
-	// Eligible: a peer may target a new session here. It is the router's own gate
-	// and the budget model's offer, with one narrowing: an account at its number of
-	// sessions is NOT eligible for a peer's new session. Locally such an account is
-	// ranked last rather than refused, which differs only when nothing else is
-	// routable. A peer cannot see that, and piling a peer's sessions past the
-	// number is the incident this exists to stop (owner rule P1).
+	// Eligible is the router's own gate and the budget model's offer, with one
+	// narrowing: an account at its number of sessions is not eligible. Only when no
+	// account anywhere has room does it take one more (placement.Crowded).
 	Eligible bool `json:"eligible"`
 	// Reason names the deciding clause; see the Verdict* constants.
 	Reason string `json:"reason"`
@@ -66,8 +57,7 @@ type NewSessionVerdict struct {
 	// !Eligible: a warm session stays on an account below the new-session
 	// floor.
 	Evicted bool `json:"evicted"`
-	// LiveSessions is the account's current concurrency on the publishing
-	// daemon, by which the budget model counts.
+	// LiveSessions is the account's current concurrency, by which the budget model counts.
 	LiveSessions int `json:"live_sessions"`
 	// AllowedSessions is how many sessions the account takes in all.
 	AllowedSessions int `json:"allowed_sessions"`
@@ -78,13 +68,9 @@ type NewSessionVerdict struct {
 
 // NewSessionVerdict is the account's offer behind the gates, on this scheduler's
 // working view of it (live debits, live session counts and reserves, as attached),
-// with the SAME predicates Pick ranks by (PATCHES §146.3). A peer's account has its
-// owner's.
+// with the SAME predicates Pick ranks by (PATCHES §146.3).
 func (s Scheduler) NewSessionVerdict(provider account.Provider, accountID string, now time.Time) NewSessionVerdict {
 	score := s.score(provider, accountID)
-	if published, ok := score.peerVerdict(); ok {
-		return published
-	}
 	offer, most := score.offer(now)
 	verdict := NewSessionVerdict{AtCap: offer.Standing == budget.Crowded, Evicted: score.evicted(), LiveSessions: score.LiveSessions,
 		AllowedSessions: most}
@@ -98,24 +84,4 @@ func (s Scheduler) NewSessionVerdict(provider account.Provider, accountID string
 	verdict.Reason = cmp.Or(score.gate(), full, VerdictEligible)
 	verdict.Eligible = verdict.Reason == VerdictEligible
 	return verdict
-}
-
-// Placed is the verdict once placed more new sessions are live on the account
-// than its owner counted: the placements a decider has made there since the
-// owner's body, which the owner's next body will count (PATCHES §117). An account
-// that they bring to its number is at its cap, so it is no longer eligible. Every
-// other clause is the owner's and stays.
-func (v NewSessionVerdict) Placed(placed int) NewSessionVerdict {
-	if placed <= 0 {
-		return v
-	}
-	v.LiveSessions += placed
-	if v.AllowedSessions <= 0 || v.LiveSessions < v.AllowedSessions || v.AtCap {
-		return v
-	}
-	v.AtCap = true
-	if v.Eligible {
-		v.Eligible, v.Reason = false, VerdictAtCap
-	}
-	return v
 }

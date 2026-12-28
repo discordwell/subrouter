@@ -340,8 +340,6 @@ func (b *pairBox) asBox(t testing.TB, there string) config.Box {
 func (b *pairBox) peerWith(t testing.TB, other *pairBox) {
 	t.Helper()
 	writeBoxes(t, b.dir, other.asBox(t, b.name))
-	peers := b.server.PeerSet.Peers()
-	peers[0].wsDialer.Proxy = nil
 }
 
 func (b *pairBox) peer() *RemotePool {
@@ -842,28 +840,6 @@ func TestASubagentHasItsOwnPlace(t *testing.T) {
 	}
 }
 
-// A box or a relay of another build: the turn is passed on, as before.
-func TestAnOlderPeerIsPassedTheTurn(t *testing.T) {
-	p := newPair(t, map[string]string{"ann": boxUsage(100)}, map[string]string{"bee": boxUsage(0)}, nil, nil)
-	newer := p.b.back.Config.Handler
-	p.b.back.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == offerPath || r.URL.Path == placePath || r.URL.Path == whosePath || r.URL.Path == clientTokensPath {
-			http.NotFound(w, r)
-			return
-		}
-		newer.ServeHTTP(w, r)
-	})
-	// Only A is asked, and only it knows the client's token.
-	p.b.front.Close()
-	between := p.b.peers.bytes.Load()
-	if got := p.claude(t, p.address, "s1", nil); got.status != http.StatusOK || p.provider.last(t).Token != "tok-bee" {
-		t.Fatalf("status %d on %s\n%s", got.status, p.provider.last(t).Token, p.logged())
-	}
-	if crossed := p.b.peers.bytes.Load() - between; crossed < 60_000 {
-		t.Errorf("%d bytes crossed; the turn should have", crossed)
-	}
-}
-
 // One token for a client machine: minted at one box it is good at both, and
 // withdrawn at either it is good at neither. It opens turns and nothing else.
 func TestAClientsTokenIsGoodAtEveryBoxAndForTurnsOnly(t *testing.T) {
@@ -1092,9 +1068,6 @@ func (s *supervisedBox) start(t *testing.T) *worker {
 	ref := s.server.AccountRef
 	next.AccountRef = &AccountRef{store: ref.store, claudeStore: ref.claudeStore, client: ref.client}
 	next.PeerSet = NewPeerSet(PeerSetConfig{StateDir: s.dir, Logger: next.Logger})
-	if peers := next.PeerSet.Peers(); len(peers) > 0 {
-		peers[0].wsDialer.Proxy = nil
-	}
 	w.server = next.normalized()
 	return w
 }
@@ -1369,11 +1342,11 @@ func TestASessionPlacedByTheOtherBoxCountsAtOnce(t *testing.T) {
 	if len(p.provider.requests()) != 0 {
 		t.Error("a turn ran")
 	}
-	// A session's first turn does not count it a second time.
+	// Once a session's first turn is over it counts no more: until then its place did.
 	if got := p.claude(t, p.b.front.URL, "s1", relayed); got.status != http.StatusOK {
 		t.Fatalf("the first turn: status %d", got.status)
 	}
-	if live := verdict("bee").LiveSessions + verdict("bob").LiveSessions; live != bee+bob {
-		t.Errorf("B counts %d sessions after one's first turn; want %d", live, bee+bob)
+	if live := verdict("bee").LiveSessions + verdict("bob").LiveSessions; live != bee+bob-1 {
+		t.Errorf("B counts %d sessions after one's first turn; want %d", live, bee+bob-1)
 	}
 }

@@ -3,6 +3,7 @@ package proxy
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 
@@ -307,4 +308,18 @@ func (s Server) claudeOpusSubstituteResponseAcross(r *http.Request, agentType, s
 			"stage", "transport", "reason", reason, "status", resp.StatusCode)
 	}
 	return resp, true
+}
+
+// fableIsBack: an account can take a chat again that is served as Opus on a box for want of
+// Fable. Only those that answer at once count, since the chat can go on where it is.
+func (s Server) fableIsBack(r *http.Request, agentType, sessionID string, turn *remotePoolTurn) bool {
+	question := s.questionFor(r, agentType, sessionID, session.ExtractModel(r, s.MaxBodyBytes), nil)
+	if asked, err := question.request(r.Context(), ""); err == nil {
+		if offers, _ := s.offersFor(asked); slices.ContainsFunc(offers, accountOffer.takes) {
+			return true
+		}
+	}
+	boxes := s.newCrossPoolRanking(r, accounts.ProviderClaude, agentclaude.FableFeature, turn)
+	boxes.hear(func() bool { return true })
+	return len(boxes.offered(turn.heard[boxes.model()])) > 0
 }

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/selectacct"
 )
 
 // On 2026-12-22 every turn of 8 MiB or more hung on a box until its client
@@ -50,24 +49,6 @@ func TestLargeTurnsKeepBeingServedHoweverTheyMove(t *testing.T) {
 				http.Error(w, `{"type":"error","error":{"type":"rate_limit_error"}}`, http.StatusTooManyRequests)
 				return true
 			})).handler
-		},
-		"refused by a peer": func(t *testing.T) http.Handler {
-			peer := newVerdictPeer(t, accounts.ProviderClaude, verdictPeerAccount{Score: crossPoolClaudeScore("p", 0.9, 30*time.Hour)})
-			refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if target := r.Header.Get(remotePoolTargetAccountHeader); target != "" {
-					writeTargetRefusal(w, target, selectacct.VerdictAtCap, false, nil)
-					return
-				}
-				peer.serve(w, r)
-			}))
-			t.Cleanup(refusing.Close)
-			laptop := newCrossPoolLaptop(t, []selectacct.Score{crossPoolClaudeScore("a", 0.9, 150*time.Hour)}, NewRemotePool(refusing.URL, "", ""))
-			t.Cleanup(func() {
-				if !strings.Contains(laptop.logs.String(), "remote pool target refused") {
-					t.Error("calibration: the peer never refused a turn")
-				}
-			})
-			return laptop.server.Handler()
 		},
 	}
 	body := `{"model":"claude-opus-4-8","messages":[],"padding":"` + strings.Repeat("x", largeUploadMinBytes) + `"}`

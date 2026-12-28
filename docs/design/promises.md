@@ -24,7 +24,7 @@ Held by `a-closed-lid`, `an-outage-of-an-hour`, `the-lid-closes-on-a-box`, `the-
 
 A turn is served while any account on any reachable box can serve it, except the turn of a warm chat that waits for its silent box.
 
-Held by every turn of every scenario and world, by `a-box-has-room-again-while-the-laptop-is-quiet`, `a-box-takes-turns-and-shows-no-page`, and for a claude that somebody starts without Subrouter by `where-a-bare-claude-starts`.
+Held by every turn of every scenario and world, by `a-box-has-room-again-while-the-laptop-is-quiet`, `a-box-takes-turns-and-shows-no-page`, by the stories `new-chats-begin-...` for a line that is slow or gone for a moment, and for a claude that somebody starts without Subrouter by `where-a-bare-claude-starts`.
 
 ### Outage waited out
 
@@ -64,9 +64,9 @@ No test holds this yet.
 
 ### Fable last
 
-Fable becomes Opus only when every reachable box has said that it has no Fable left. A fork gets Opus where its session is.
+Fable becomes Opus only when every reachable box has said that it has no Fable left. A chat that became Opus stays on its account, and goes back to Fable once an account has some. A fork gets Opus where its session is.
 
-Held by `fable-is-opus-only-at-the-end`, `fable-on-the-box`, `a-fork-sends-fable-while-its-account-awaits-its-reset` and the worlds. Not tested yet: a box that says nothing, and a fork whose account has no Fable left.
+Held by `fable-is-opus-only-at-the-end`, `no-fable-is-left-and-a-box-has-the-most-to-lose`, `fable-on-the-box`, `a-fork-sends-fable-while-its-account-awaits-its-reset` and the worlds. Not tested yet: a box that says nothing, and a fork whose account has no Fable left.
 
 ### Nothing internal leaks
 

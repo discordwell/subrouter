@@ -22,7 +22,7 @@ func claudeFableBucket(now time.Time, used float64, reset time.Duration) string 
 		`,"resets_at":"` + now.Add(reset).UTC().Format(time.RFC3339) + `"}`
 }
 
-func readUsageRows(t *testing.T, box Server) []remotePoolAccountUsage {
+func readUsageRows(t *testing.T, box Server) []publishedRow {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, remotePoolUsagePath, nil)
 	req.Header.Set("Authorization", "Bearer admin")
@@ -31,7 +31,7 @@ func readUsageRows(t *testing.T, box Server) []remotePoolAccountUsage {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("usage-status = %d: %s", recorder.Code, recorder.Body.String())
 	}
-	var rows []remotePoolAccountUsage
+	var rows []publishedRow
 	if err := json.Unmarshal(recorder.Body.Bytes(), &rows); err != nil {
 		t.Fatal(err)
 	}

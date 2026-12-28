@@ -37,7 +37,7 @@ func TestTheFableMeterIsTheLimitsFableRowWhenTheAnswerHasOne(t *testing.T) {
 		"row-left":  usage(claudeFableBucket(now, 100, 100*time.Hour) + "," + fableRow(10)),
 		"no-row":    usage(claudeFableBucket(now, 100, 100*time.Hour)),
 	}, nil)
-	rows := map[string]remotePoolAccountUsage{}
+	rows := map[string]publishedRow{}
 	for _, row := range readUsageRows(t, box) {
 		rows[row.ID] = row
 	}

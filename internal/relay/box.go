@@ -2,8 +2,10 @@ package relay
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -86,10 +88,17 @@ type At struct {
 }
 
 // NewBox reaches a box over TLS. pinned is the policy that takes the
-// certificate with one fingerprint and no other (proxy.PinnedTLSConfig).
+// certificate with one fingerprint and no other (proxy.PinnedTLSConfig). A box without a pin
+// has a certificate that an authority vouches for, or a plain http address, which config.json
+// allows on this machine and on the tailnet alone. Its address stands for it then.
 func NewBox(at At, pinned func(fingerprint string) *tls.Config) (*Box, error) {
 	base, err := url.Parse(strings.TrimSpace(at.Address))
-	if err != nil || base.Scheme != "https" || base.Host == "" || base.User != nil || strings.Trim(base.Path, "/") != "" || base.RawQuery != "" || base.Fragment != "" {
+	unpinned := err == nil && at.Pin == ""
+	if unpinned {
+		sum := sha256.Sum256([]byte(base.Scheme + "://" + base.Host))
+		at.Pin = hex.EncodeToString(sum[:])
+	}
+	if err != nil || base.Scheme != "https" && !(unpinned && base.Scheme == "http") || base.Host == "" || base.User != nil || strings.Trim(base.Path, "/") != "" || base.RawQuery != "" || base.Fragment != "" {
 		return nil, fmt.Errorf("a box is https://host:port, not %q", at.Address)
 	}
 	pin := strings.ToLower(strings.TrimSpace(at.Pin))
@@ -108,7 +117,11 @@ func NewBox(at At, pinned func(fingerprint string) *tls.Config) (*Box, error) {
 		KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: silentAfter / 4, Interval: silentAfter / 4, Count: 3}}).DialContext
 	config := pinned(pin)
 	config.ServerName = base.Hostname()
-	if check := config.VerifyPeerCertificate; check != nil {
+	if base.Scheme == "http" {
+		config = nil
+	} else if unpinned {
+		config = &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}, ServerName: base.Hostname()}
+	} else if check := config.VerifyPeerCertificate; check != nil {
 		config.VerifyPeerCertificate = func(raw [][]byte, chains [][]*x509.Certificate) error {
 			if err := check(raw, chains); err != nil {
 				return errWrongBox{err}
@@ -116,10 +129,12 @@ func NewBox(at At, pinned func(fingerprint string) *tls.Config) (*Box, error) {
 			return nil
 		}
 	}
+	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+		return b.dial(ctx, network, address, config)
+	}
 	b.transport = &http.Transport{
-		DialTLSContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			return b.dial(ctx, network, address, config)
-		},
+		DialContext:           dial,
+		DialTLSContext:        dial,
 		ExpectContinueTimeout: askTimeout,
 		// One connection per turn (HTTP/1.1): on one that is shared, a lost
 		// packet of one turn's upload holds up every other turn.
@@ -188,6 +203,9 @@ func (b *Box) connect(ctx context.Context, network, address string, limit time.D
 	raw, err := b.dialTCP(dialing, network, address)
 	if err != nil {
 		return nil, err
+	}
+	if config == nil {
+		return &boxConn{Conn: raw, box: b, near: near}, nil
 	}
 	conn := tls.Client(raw, config)
 	shaking, cancel := context.WithTimeout(ctx, dialTimeout)

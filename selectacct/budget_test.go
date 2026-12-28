@@ -54,10 +54,6 @@ func budgetPool(r *rand.Rand, now time.Time, n int) (Scheduler, []account.Accoun
 		live[key] = r.Intn(6) * r.Intn(4)
 		mode := account.AuthModeOAuth
 		switch r.Intn(12) {
-		case 0, 1, 2:
-			own := NewScheduler([]Score{score}).WithBudgets(map[string]*budget.Account{key: holds}).WithLiveSessionCounts(live)
-			verdict := own.NewSessionVerdict(account.ProviderClaude, id, now)
-			score.Remote, score.Budget, score.PeerVerdict, score.LiveSessions = true, holds, &verdict, live[key]
 		case 3:
 			closed[key] = true
 		case 4:
@@ -113,7 +109,7 @@ func TestTheVerdictAndTheRankingAgree(t *testing.T) {
 		s, accts := budgetPool(r, now, 6)
 		s = s.ForModel([]string{"", "claude-opus", "claude-fable"}[round%3])
 		accts = slices.DeleteFunc(accts, func(a account.Account) bool {
-			return a.AuthMode != account.AuthModeOAuth || s.ScoreFor(a.Provider, a.ID).Remote
+			return a.AuthMode != account.AuthModeOAuth
 		})
 		eligible := 0
 		for _, a := range accts {

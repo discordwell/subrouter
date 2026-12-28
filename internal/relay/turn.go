@@ -80,6 +80,7 @@ type turn struct {
 	sent   atomic.Int64   // bytes of its body that have left, in all its tries
 
 	home    *Box      // where its chat lives, nil for one that may go anywhere
+	as      string    // the model as which it is served there (AsHeader)
 	used    time.Time // when it was last answered there
 	lost    time.Time // since when its cache there is known to be gone (cold)
 	expects *Box      // the box that surely keeps it or was just given it, and wants the body at once
@@ -200,7 +201,7 @@ func (f *Front) findHome(t *turn, from Start) {
 	}
 	if i := slices.IndexFunc(t.boxes, func(b *Box) bool { return b.Name == at.box }); known && i >= 0 {
 		if _, silent := t.boxes[i].silent(); at.warm() || silent != nil {
-			if t.home, t.used = t.boxes[i], at.used; time.Since(at.used) < bodyUnasked {
+			if t.home, t.used, t.as = t.boxes[i], at.used, at.as; time.Since(at.used) < bodyUnasked {
 				t.expects = t.home
 			}
 			return
@@ -277,6 +278,14 @@ func (t *turn) left() string {
 		return "unreachable"
 	}
 	return ""
+}
+
+// asHere is as, at the box of the chat's place alone.
+func (t *turn) asHere() string {
+	if t.box != t.home && t.box != t.expects {
+		return ""
+	}
+	return t.as
 }
 
 // know takes in the boxes as they are listed now: one may have another address since
@@ -447,7 +456,7 @@ func (t *turn) judge(status int, header http.Header) (kind ending, why error) {
 	case status == http.StatusMisdirectedRequest && header.Get(GoToHeader) != "":
 		pin := strings.ToLower(header.Get(GoToHeader))
 		if i := slices.IndexFunc(t.mayGoTo, func(b *Box) bool { return b.Pin == pin }); i >= 0 {
-			t.to, t.placedTo = t.mayGoTo[i], reason == ReasonPlaced
+			t.to, t.placedTo, t.as = t.mayGoTo[i], reason == ReasonPlaced, header.Get(AsHeader)
 		}
 		return elsewhere, nil
 	case reason == ReasonNoOtherBox:
@@ -488,7 +497,7 @@ func (t *turn) read(status int, header http.Header) (theAnswer bool) {
 		return false
 	}
 	if (status == http.StatusSwitchingProtocols || status/100 == 2) && !t.side {
-		at := place{box: t.box.Name, account: header.Get("X-Subrouter-Account"), small: t.small}
+		at := place{box: t.box.Name, account: header.Get("X-Subrouter-Account"), small: t.small, as: t.asHere()}
 		if to := header.Get(peerHeader); to != "" && t.box.Here != nil {
 			at.box = to
 		}
@@ -630,6 +639,9 @@ func (t *turn) request(in *http.Request) *http.Request {
 	}
 	if left != "" {
 		header.Set(LeftHeader, left)
+	}
+	if as := t.asHere(); as != "" {
+		header.Set(AsHeader, as)
 	}
 	out.Body, out.ContentLength = http.NoBody, 0
 	if t.body.Size() == 0 {
@@ -784,8 +796,8 @@ func (f *Front) carrySocket(w http.ResponseWriter, in *http.Request, t *turn) {
 	for _, name := range []string{"Connection", "Upgrade", "Sec-Websocket-Key", "Sec-Websocket-Version", "Sec-Websocket-Extensions"} {
 		out.Header.Del(name)
 	}
-	dialer := websocket.Dialer{NetDialTLSContext: t.box.transport.DialTLSContext}
-	conn, answer, err := dialer.DialContext(quiet{in.Context()}, "wss://"+out.URL.Host+out.URL.RequestURI(), out.Header)
+	dialer := websocket.Dialer{NetDialContext: t.box.transport.DialContext, NetDialTLSContext: t.box.transport.DialTLSContext}
+	conn, answer, err := dialer.DialContext(quiet{in.Context()}, "ws"+strings.TrimPrefix(out.URL.Scheme, "http")+"://"+out.URL.Host+out.URL.RequestURI(), out.Header)
 	if answer == nil {
 		t.kind, t.err = unsent, err
 		return

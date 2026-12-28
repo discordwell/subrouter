@@ -13,8 +13,7 @@ import (
 // current reading of ranks after every one known to have room.
 
 // WithBudgets attaches what each of this daemon's accounts holds, keyed by
-// ScoreKey; a peer's account carries its own on its score. An account that is
-// in neither has no current reading. The map must not be mutated afterwards.
+// ScoreKey. One that is not in it has no current reading. The map must not be mutated afterwards.
 func (s Scheduler) WithBudgets(budgets map[string]*budget.Account) Scheduler {
 	s.budgets = budgets
 	return s
@@ -31,10 +30,7 @@ func (s Scheduler) Offer(acct account.Account, now time.Time) budget.Offer {
 
 func (s Scheduler) offer(score Score, now time.Time) budget.Offer {
 	offer, _ := score.offer(now)
-	if s.poolsEqual {
-		return offer
-	}
-	return offer.SeenHere(!score.Remote)
+	return offer
 }
 
 // offer is the account as a place for one more session, and how many it can pay

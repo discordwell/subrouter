@@ -48,8 +48,8 @@ type accountSelectionOptions struct {
 	// does.
 	mainModelChanged bool
 	// crossPool, when set, makes every ranking this selection runs the ONE
-	// cross-pool placement (placeAcrossPools, PATCHES §31 D7): the local
-	// candidates and every eligible peer account, one comparator. Set by the
+	// cross-pool placement (crossPoolRanking.place, PATCHES §31 D7): the local
+	// candidates and what the boxes offer, one comparator. Set by the
 	// proxy handler only for a turn that may go to a peer; nil ranks this
 	// daemon's own pool alone.
 	crossPool *crossPoolRanking

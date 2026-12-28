@@ -274,20 +274,6 @@ func (s Server) migrateIdleSessionAcross(agentType, sessionID string, account ac
 	if err != nil {
 		return false
 	}
-	if placement.Account.ID == account.ID {
-		// The session's own account is still the best LOCAL one, so locally it
-		// stays -- the turn origin/main never compared with the peer at all
-		// (the P9 gap). A peer account with a verdict may take it now; a peer
-		// nobody has read, free to place it on a full account, may not
-		// (targetedOnly). The best local account does not depend on the peers,
-		// so this is decided before the answer is used.
-		ranking.targetedPeersOnly()
-		if placement.Peer != nil && placement.Peer.Account == "" {
-			if placement, err = s.placeForSession(scheduler, availableAccounts, ranking, nil, "cold"); err != nil {
-				return false
-			}
-		}
-	}
 	if !placement.Local && placement.Peer != nil {
 		if s.Logger != nil {
 			s.Logger.Info("re-ranking idle session",

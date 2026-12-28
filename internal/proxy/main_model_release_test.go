@@ -275,6 +275,7 @@ func TestAHeldSessionMovesToAnotherBox(t *testing.T) {
 	second := newVerdictPeer(t, accounts.ProviderClaude, modelChangePeerAccount("two-opu", 0.3, 0.9))
 	firstPool, secondPool := first.pool().WithName("box-one"), second.pool().WithName("box-two")
 	laptop := heldModelChangeLaptop(t, firstPool, secondPool)
+	(&frontWait{}).on(&laptop.server)
 	front := newProxyTestServer(t, laptop.server.Handler())
 
 	requireTurn(t, front.URL, mainModelSession, "claude-fable-5", "", "one-fab", "the session's first turn, Fable")

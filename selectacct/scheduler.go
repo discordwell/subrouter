@@ -46,16 +46,6 @@ type Score struct {
 	// because no 5h reading means no 5h constraint was read, not that the
 	// week stands in for one (scoreFromLimitWindows).
 	WeeklyOnly bool
-	// Remote marks an account that lives on a PEER daemon rather than this
-	// one. Both are ranked by the same comparator, and an agent on this machine
-	// prefers its own (budget.Offer.SeenHere).
-	Remote bool
-	// PeerVerdict is the owning daemon's own NewSessionVerdict for a Remote
-	// score (PATCHES §31). Whether it takes a new session is READ from it, never
-	// re-derived from published numbers: the peer counted live
-	// sessions and applied reserves this daemon cannot see (the 2026-09-27
-	// incident). Ignored on a local score.
-	PeerVerdict *NewSessionVerdict
 	// Reserve is the fraction of this account's WEEKLY budget held back from
 	// the pool for its owner's own use. Zero for the ordinary pooled account.
 	//
@@ -127,9 +117,8 @@ type Score struct {
 	// also reads. Zero is untouched OR unknown. Set on the account score; its
 	// model pools inherit it (inheritAccountFacts). Published.
 	FableSpent float64
-	// Budget is what the account holds by its last reading (PATCHES §146): a
-	// local account's from the table WithBudgets attached, a peer's from its
-	// row. Nil is no current reading, which is neither empty nor full.
+	// Budget is what the account holds by its last reading (PATCHES §146,
+	// WithBudgets). Nil is no current reading, which is neither empty nor full.
 	Budget      *budget.Account
 	queueClosed bool
 	// pinOnly marks one of this daemon's own accounts that takes pinned
@@ -200,8 +189,6 @@ func (s Score) missingModelSupport() ModelSupport {
 }
 
 type Scheduler struct {
-	// poolsEqual: no account is preferred for being local (WithEqualPools).
-	poolsEqual    bool
 	scores        map[string]Score
 	sessionCounts map[string]int
 	// liveSessionCounts is per-account CURRENT concurrency (sessions with
@@ -350,18 +337,6 @@ func (s Scheduler) machineAllows(acct account.Account) bool {
 // rate where the window's timing is known. Ranking is the budget model's.
 // Eligibility answers "can this account survive a session starting now", and
 // nothing else.
-
-// WithEqualPools ranks a peer's accounts and this daemon's own alike: its own do
-// not count double, and no tie goes to an account for being local. It is for a
-// turn whose agent runs on another machine, to which every box's accounts are the
-// same (PATCHES §153).
-func (s Scheduler) WithEqualPools() Scheduler {
-	s.poolsEqual = true
-	return s
-}
-
-// PoolsEqual reports whether s was made by WithEqualPools.
-func (s Scheduler) PoolsEqual() bool { return s.poolsEqual }
 
 // ShortBurnTolerance is how much of the projected overspend is forgiven: 1.0
 // refuses an account whose current burn, carried to the reset, would spend
@@ -642,9 +617,6 @@ func inheritAccountFacts(modelScore, accountScore Score) Score {
 		modelScore.WeeklyResetAt = accountScore.WeeklyResetAt
 		modelScore.WeeklyHeadroom = accountScore.WeeklyHeadroom
 	}
-	// Remote decides local-vs-peer preference; a model sub-score that drops it
-	// silently relocates a peer account into the local pool.
-	modelScore.Remote = accountScore.Remote
 	// Reserve is the owner's holdout. Losing it inside a model pool is how a
 	// reserve that holds everywhere else quietly stops holding for the one
 	// model that is actually busy.
@@ -861,24 +833,11 @@ func (s Score) spreadAdjusted(value float64) float64 {
 // new-session eligibility read this; anything that EVICTS work reads
 // measuredScore or a debit-free field (WeeklyRemaining) instead.
 func (s Scheduler) score(provider account.Provider, accountID string) Score {
-	score := s.measuredScore(provider, accountID)
-	if score.Remote {
-		// Our live debits count requests WE routed to OUR accounts. A peer
-		// account arrives already debited for the targeted turns this daemon
-		// sent it since the peer's body (decisionCandidates, ApplyLiveDebit);
-		// its owner's live counts ride in its verdict.
-		return score
-	}
-	return ApplyLiveDebit(score, countFor(s.liveDebits, ScoreKey(provider, accountID), accountID))
+	return ApplyLiveDebit(s.measuredScore(provider, accountID), countFor(s.liveDebits, ScoreKey(provider, accountID), accountID))
 }
 
 // ApplyLiveDebit takes count routed requests' worth of LiveDebitPerRequest off
-// a score's headroom, short headroom and weekly headroom: the one debit, for a
-// local account (Scheduler.score) and for a peer account this daemon routed
-// targeted turns to since the peer's usage body was read (PATCHES §31, R3 F-E:
-// without it every local account sank as it was used while a peer account
-// stood at its measured value until the next body, and the ranking tilted to
-// the peer between sweeps).
+// a score's headroom, short headroom and weekly headroom.
 //
 // A soft, self-correcting signal: it reorders picks and can push an account
 // below the new-session threshold, but never onto (or off of) the exhaustion
@@ -932,15 +891,6 @@ func (s Scheduler) measuredScore(provider account.Provider, accountID string) Sc
 	score.quotaPool = s.quotaPool
 	if s.now != nil {
 		score.asOf = s.now()
-	}
-	if ok && score.Remote {
-		// A peer's account, merged into this daemon's ranking (PATCHES §31).
-		// Its session counts, live concurrency and holdout are the OWNING
-		// daemon's -- published in its verdict and carried on the score -- and
-		// this daemon's tables are keyed by its own accounts, so decorating it
-		// here would overwrite the peer's live count with a zero and erase the
-		// very concurrency the 2026-09-27 incident could not see.
-		return score
 	}
 	score.Budget = s.budgets[key]
 	if s.sessionCounts != nil {
@@ -1051,13 +1001,9 @@ func (s Score) shortBurnSustainable() bool {
 	return projected <= s.ShortHeadroom*ShortBurnTolerance
 }
 
-// routableForNewSession is whether the account can take one more session: a peer's
-// by its own verdict, one of this daemon's own when it passes the gate and has any
-// budget. A crowded account can still take one. It ranks last.
+// routableForNewSession is whether the account can take one more session: when it
+// passes the gate and has any budget. A crowded account can still take one. It ranks last.
 func (s Score) routableForNewSession(now time.Time) bool {
-	if verdict, ok := s.peerVerdict(); ok {
-		return verdict.Eligible
-	}
 	offer, _ := s.offer(now)
 	return s.gate() == "" && offer.Standing < budget.Spent
 }
@@ -1083,15 +1029,6 @@ func (s Score) belowWeeklyReserve() bool {
 		return false
 	}
 	return s.WeeklyHeadroom <= s.Reserve
-}
-
-// peerVerdict is the published verdict a Remote score carries, when it carries
-// one: a peer that nobody has read yet has none. A local score never consults it.
-func (s Score) peerVerdict() (NewSessionVerdict, bool) {
-	if !s.Remote || s.PeerVerdict == nil {
-		return NewSessionVerdict{}, false
-	}
-	return *s.PeerVerdict, true
 }
 
 func (s Score) evicted() bool {

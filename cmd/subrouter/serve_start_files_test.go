@@ -90,6 +90,7 @@ func TestServeStartsWhateverOneOfItsFilesLooksLike(t *testing.T) {
 	provider := friendlyProvider(t)
 	program := serveProgram(t)
 	home := startFilesHome(t)
+	withoutBoxes(t, home) // a turn waits for a box that may take it
 	if child, stopped := serveIn(t, program, home, provider.URL); stopped {
 		t.Fatalf("serve does not start on whole files:\n%s", child.output.String())
 	} else {
@@ -193,6 +194,7 @@ func TestADamagedListOfClaudeAccountsStopsNobody(t *testing.T) {
 	provider, program := friendlyProvider(t), serveProgram(t)
 	start := func(t *testing.T) (home, list string, serve func() *serveChild) {
 		home = startFilesHome(t)
+		withoutBoxes(t, home) // a turn waits for a box that may take it
 		return home, filepath.Join(home, "state/codex/claude.json"), func() *serveChild {
 			child, stopped := serveIn(t, program, home, provider.URL)
 			if stopped {
@@ -251,8 +253,7 @@ func TestADamagedListOfClaudeAccountsStopsNobody(t *testing.T) {
 	for _, when := range []string{"before serve starts", "while serve runs"} {
 		t.Run("with its copy/"+when, func(t *testing.T) {
 			t.Parallel()
-			home, list, serve := start(t)
-			withoutBoxes(t, home) // a turn waits for a box that may take it
+			_, list, serve := start(t)
 			spoil := func() {
 				for _, path := range []string{list, list + ".last"} {
 					if err := os.WriteFile(path, []byte(`{"profiles": {"har`), 0o644); err != nil {

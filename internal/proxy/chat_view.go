@@ -115,7 +115,7 @@ func (s Server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 // chatPlacesOf asks the peer, whose own accounts are on it.
 func (s Server) chatPlacesOf(p *RemotePool, r *http.Request, id string) (places []chatPlace, unread string) {
-	ctx, cancel := context.WithTimeout(r.Context(), handoverTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), remotePoolAdminTimeout)
 	defer cancel()
 	said, err := s.askPeer(ctx, p, whosePath, whoseQuestion{Sessions: []string{id}, Person: true})
 	if err != nil {

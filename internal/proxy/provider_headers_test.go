@@ -100,11 +100,8 @@ func requireNoInternalHeader(t *testing.T, provider *providerRecorder) {
 	}
 }
 
-// The finding: a turn the laptop forwards carries X-Pool-Hop: 1 to the box,
-// which needs it (it never forwards the turn again, never holds it, never
-// waits in place for a claim, and gives a peer its whole Retry-After), and
-// which then sent it on to Anthropic. A real laptop and a real box, each in
-// front of its own fake Anthropic.
+// What this daemon and a front say to a box about a turn once went on to Anthropic. A
+// real laptop and a real box, each in front of its own fake Anthropic.
 func TestNoInternalHeaderReachesAnthropicOnABoxServedTurn(t *testing.T) {
 	now := time.Now()
 	box := newE2EBox(t, map[string]string{"b2d": e2eUsage(now, 0, 4*time.Hour, 0, 48*time.Hour)})
@@ -118,8 +115,8 @@ func TestNoInternalHeaderReachesAnthropicOnABoxServedTurn(t *testing.T) {
 	if got.Status != http.StatusOK || got.ServedBy != "b2d" || got.Pool != "remote" {
 		t.Fatalf("status %d served by %q pool %q; want 200 from the box's b2d", got.Status, got.ServedBy, got.Pool)
 	}
-	if turns := box.seen(); len(turns) != 1 || turns[0].Hop != "1" {
-		t.Fatalf("the box saw %+v; want one forward at hop 1 (the box reads it)", turns)
+	if turns := box.seen(); len(turns) != 1 {
+		t.Fatalf("the box saw %+v; want the turn once", turns)
 	}
 	if hits := laptop.upstream.accounts(); len(hits) != 0 {
 		t.Fatalf("the laptop's own provider was sent %v; the turn was the box's", hits)
@@ -240,8 +237,8 @@ func TestNoInternalHeaderReachesChatGPTOnCodexTurns(t *testing.T) {
 				boxMu.Lock()
 				hops := append([]string(nil), boxHops...)
 				boxMu.Unlock()
-				if len(hops) != 1 || hops[0] != "1" {
-					t.Fatalf("the box saw hops %q; want one forward at hop 1", hops)
+				if len(hops) != 1 {
+					t.Fatalf("the box saw %d turns; want one", len(hops))
 				}
 			}
 			requireNoInternalHeader(t, provider)

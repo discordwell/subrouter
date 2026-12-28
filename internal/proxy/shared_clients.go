@@ -92,7 +92,7 @@ func (s Server) adoptClients(ctx context.Context) {
 }
 
 func (s Server) adoptClientsOf(ctx context.Context, p *RemotePool) {
-	ctx, cancel := context.WithTimeout(ctx, handoverTimeout)
+	ctx, cancel := context.WithTimeout(ctx, remotePoolAdminTimeout)
 	defer cancel()
 	at := *p.URL
 	at.Path = p.URL.Path + clientTokensPath

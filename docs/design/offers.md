@@ -5,10 +5,11 @@ Several machines hold accounts, and each runs a daemon that judges its own. When
 ## One question, one place
 
 1. The daemon describes the turn without its body and asks every other box at once (`/_subrouter/offer`).
-2. A box answers "that chat is mine" if the chat lives on it. Then the chat goes there. If the box has only given the chat a place and nobody has answered it yet, the box says that too, and nobody waits for a cache that does not exist.
+2. A box answers "that chat is mine" if the chat lives on it. A chat that has just changed its main model is free of its account, so then only a box says so that has served it on the new model within the hour. Then the chat goes there. If the box has only given the chat a place and nobody has answered it yet, the box says that too, and nobody waits for a cache that does not exist.
 3. Otherwise the box lists its accounts for this turn. Each is a `budget.Offer`: what is left, when it is lost, how many chats share it. A reason stands beside an account that takes no new chat. The list comes from the same choice that places a chat on that box, so the two cannot disagree.
 4. The daemon orders all places by one rule (`compareOffers`): an account that takes the chat, then one where the provider has capacity, then the budget that is lost first, then this machine's own account for an agent on this machine, then fewer chats. It counts the chats that it has sent to an account since it asked.
 5. It tells the winner's box to take the chat on that account (`/_subrouter/place`). The box takes it on exactly that account or refuses. After a refusal the daemon asks that box again and chooses anew, twice at most.
+6. It answers the turn's front with the name of that box, and the front takes the turn there. The body crosses once. The box counts the chat from the moment that it took it until its first turn is over.
 
 If no account has room, the chat goes to one that has its number of chats already, and its box is told that this is known.
 
@@ -25,9 +26,15 @@ A daemon that asks chooses as one daemon with all the accounts would. `TestWhoAs
 - The minute is the front's own: after a minute without a sign of life it gives a connection up. It is the same for every kind of turn. The owner agreed on 2026-12-27 that a Codex socket waits up to a minute.
 - The box that was chosen gets 4 seconds to take the chat if another place has room, and otherwise the rest of the minute.
 - After that the chat goes to what there is, an account with nothing left included. Codex goes on there with its credits. The owner, 2026-12-27: "those are my promotional credits! I'm fine spending those!"
-- Only an answer may say that a box has no Fable left. While a box is silent and not yet down, a Fable turn is brought again and does not become Opus.
+- Only an answer may say that a box has no Fable left. While a box is silent and not yet down, a Fable turn is brought again and does not become Opus. A chat that did become Opus is placed as one and stays on its account. Before each of its turns the daemon asks for Fable again, and the chat goes back to it once an account has some.
 
 A question goes over a connection that is open already, and over a new one beside it after 2.5 seconds. A gateway can refuse new connections for minutes and let open ones pass. A question that nobody waits for any more runs to its end, because giving it up would close its connection.
+
+The log says for each choice which box answered, after how long, and how long the turn waited (`remote pool decision`, `boxes` and `waited`).
+
+## What is still read from another box's usage page
+
+The page (`/_subrouter/usage-status`) decides no place. It is read for `sr status`, `sr budget`, `srq` and the pool page, when somebody looks. Beside that each daemon reads it every five minutes, for three things that need the whole pool: how short Fable runs, whether a saved reset is worth its use, and the account names that Tab offers.
 
 ## Why a list, and why two seconds
 

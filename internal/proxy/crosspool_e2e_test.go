@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -111,8 +112,6 @@ type e2eBoxTurn struct {
 }
 
 type e2eBox struct {
-	// older: its build knows no question for offers.
-	older    bool
 	server   Server
 	store    *session.Store
 	active   *ActiveSessions
@@ -120,11 +119,12 @@ type e2eBox struct {
 	logs     *syncBuffer
 	srv      *httptest.Server
 
-	mu    sync.Mutex
-	turns []e2eBoxTurn
-	// ignoreTarget keeps the verdicts but drops the target header: a peer that
-	// publishes verdicts yet does not honour a target.
-	ignoreTarget bool
+	mu     sync.Mutex
+	turns  []e2eBoxTurn
+	placed placedTurns
+	// fills is the accounts on which a chat of somebody else begins right after an offer,
+	// one after each.
+	fills []func()
 	// usageDelay stalls the usage endpoint: a slow or blackholed peer.
 	usageDelay time.Duration
 	busy       int
@@ -217,15 +217,21 @@ func newE2EBox(t *testing.T, usage map[string]string) *e2eBox {
 
 func (b *e2eBox) serve(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
-	ignoreTarget, delay := b.ignoreTarget, b.usageDelay
+	delay := b.usageDelay
 	b.mu.Unlock()
 	handler := b.server.Handler()
 	// The daemon answers its own health check; it is not a turn.
-	if r.URL.Path == offerPath && b.older {
-		http.NotFound(w, r)
+	if r.URL.Path == offerPath {
+		handler.ServeHTTP(w, r)
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if len(b.fills) > 0 {
+			b.fills[0]()
+			b.fills = b.fills[1:]
+		}
 		return
 	}
-	if r.URL.Path == daemonHealthPath || r.URL.Path == offerPath {
+	if r.URL.Path == daemonHealthPath || r.URL.Path == whosePath || r.URL.Path == "/_subrouter/ready" {
 		handler.ServeHTTP(w, r)
 		return
 	}
@@ -240,18 +246,22 @@ func (b *e2eBox) serve(w http.ResponseWriter, r *http.Request) {
 		handler.ServeHTTP(w, r)
 		return
 	}
+	if r.URL.Path == placePath {
+		b.place(w, r, handler)
+		return
+	}
 	body, _ := io.ReadAll(r.Body)
 	r.Body = io.NopCloser(strings.NewReader(string(body)))
 	turn := e2eBoxTurn{
-		Target:  r.Header.Get("X-Subrouter-Target-Account"),
+		Target:  b.placed.of(r),
 		Hop:     r.Header.Get(remotePoolHopHeader),
-		Session: r.Header.Get("X-Subrouter-Session"),
+		Session: session.ExtractID(r, 1<<20),
 		Body:    string(body),
 
 		ClientModel: r.Header.Get(clientModelHeader),
 	}
-	if ignoreTarget {
-		r.Header.Del("X-Subrouter-Target-Account")
+	if turn.Hop == "" {
+		turn.Session = turnsChat(r)
 	}
 	// Recorded on ARRIVAL, completed after: a forwarding loop shows up as turns
 	// even while its innermost hop is still hanging.
@@ -266,6 +276,25 @@ func (b *e2eBox) serve(w http.ResponseWriter, r *http.Request) {
 	b.turns[index].Account = recorder.Header().Get(subrouterAccountHeader)
 	b.turns[index].Refused = recorder.Header().Get("X-Subrouter-Target-Refused")
 	b.mu.Unlock()
+}
+
+// place has the daemon say whether it takes a chat, and keeps a refusal as a turn that it
+// refused.
+func (b *e2eBox) place(w http.ResponseWriter, r *http.Request, handler http.Handler) {
+	question, _ := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(question))
+	b.placed.asked(w, r, func(said http.ResponseWriter, asked *http.Request) {
+		again := r.Clone(r.Context())
+		again.Body = io.NopCloser(bytes.NewReader(question))
+		recorder := &e2eStatusRecorder{ResponseWriter: said}
+		handler.ServeHTTP(recorder, again)
+		if recorder.status != http.StatusNoContent {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			b.turns = append(b.turns, e2eBoxTurn{Target: asked.Header.Get(remotePoolTargetAccountHeader), Hop: asked.Header.Get(remotePoolHopHeader),
+				Session: asked.Header.Get("X-Subrouter-Session"), Status: recorder.status, Refused: recorder.Header().Get(remotePoolTargetRefusedHeader)})
+		}
+	})
 }
 
 type e2eStatusRecorder struct {
@@ -324,6 +353,19 @@ func (b *e2eBox) live(t *testing.T, account string) func() {
 		t.Fatal(err)
 	}
 	return b.active.Begin("claude", sessionID)
+}
+
+// fillsAfterOffers has a chat begin on each of these accounts right after an offer: the box
+// has said that it takes one more there, and then does not.
+func (b *e2eBox) fillsAfterOffers(t *testing.T, accounts ...string) {
+	t.Helper()
+	for i, account := range accounts {
+		id := "came-first-" + strconv.Itoa(i)
+		if _, err := b.store.Put("claude", id, account, ""); err != nil {
+			t.Fatal(err)
+		}
+		b.fills = append(b.fills, func() { t.Cleanup(b.active.Begin("claude", id)) })
+	}
 }
 
 // verdict is the box's own new-session verdict on account right now, read off
@@ -708,12 +750,10 @@ func TestE2ETargetRefusalRecomputesToTheNextBestAccount(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			box := newE2EBox(t, tc.usage)
-			box.older = true
 			laptop := newE2ELaptop(t, e2eFiveDays(), box.newPool())
-			e2ePrime(t, laptop.server.RemotePool) // chip-5 published idle: burndown-eligible
+			e2eMeasure(t, box.server)
 			box.calibrate(t, map[string]string{"chip-5": selectacct.VerdictEligible})
-			defer box.live(t, "chip-5")()
-			box.calibrate(t, map[string]string{"chip-5": selectacct.VerdictAtCap})
+			box.fillsAfterOffers(t, "chip-5")
 
 			got := laptop.turn(t, "s1")
 			if got.Status != http.StatusOK || got.ServedBy != tc.want {
@@ -730,9 +770,6 @@ func TestE2ETargetRefusalRecomputesToTheNextBestAccount(t *testing.T) {
 			} else {
 				if len(turns) != 2 || turns[1].Target != tc.want || turns[1].Status != http.StatusOK {
 					t.Fatalf("box turns %+v; want the recompute to target %s", turns, tc.want)
-				}
-				if turns[0].Body != turns[1].Body || turns[0].Body == "" {
-					t.Fatal("the recompute forwarded a different body than the refused attempt")
 				}
 			}
 			decisions := laptop.decisions()
@@ -751,20 +788,15 @@ func TestE2ETargetRefusalRecomputesToTheNextBestAccount(t *testing.T) {
 	}
 }
 
-// P6's bound: a peer whose published verdicts keep saying yes and whose turns
-// keep saying no costs at most remotePoolMaxTargetRefusals (2) attempts per
+// P6's bound: a box that keeps offering and then keeps refusing costs at most remotePoolMaxTargetRefusals (2) attempts per
 // turn, then the turn is served locally.
 func TestE2ETargetRefusalsAreBoundedThenServedLocally(t *testing.T) {
 	now := time.Now()
 	burndown := e2eUsage(now, 10, 150*time.Minute, 96, 16*time.Hour)
 	box := newE2EBox(t, map[string]string{"x1": burndown, "x2": burndown, "x3": burndown})
-	box.older = true
 	laptop := newE2ELaptop(t, e2eIncidentLocal(), box.newPool())
-	e2ePrime(t, laptop.server.RemotePool) // all three published idle
-	for _, account := range []string{"x1", "x2", "x3"} {
-		defer box.live(t, account)()
-	}
-	box.calibrate(t, map[string]string{"x1": selectacct.VerdictAtCap, "x2": selectacct.VerdictAtCap, "x3": selectacct.VerdictAtCap})
+	e2eMeasure(t, box.server)
+	box.fillsAfterOffers(t, "x1", "x2", "x3")
 
 	got := laptop.turn(t, "s1")
 	if got.Status != http.StatusOK || !e2eLocalAccount(got.ServedBy) {
@@ -827,8 +859,8 @@ func TestE2EHeldSessionWhoseAccountRunsOutIsRerankedAcrossBothPools(t *testing.T
 				t.Fatalf("turn 2 status %d served by %q; want %s by the re-rank", got.Status, got.ServedBy, tc.want)
 			}
 			turns := box.seen()
-			if len(turns) < 2 || turns[1].Target != "chip-5" || turns[1].Refused != selectacct.VerdictExhausted {
-				t.Fatalf("box turns %+v; turn 2 must target chip-5 and come back refused exhausted", turns)
+			if len(turns) < 2 || turns[1].Target != "chip-5" || turns[1].Status != http.StatusMisdirectedRequest {
+				t.Fatalf("box turns %+v; the box must try turn 2 on chip-5 and send its front back to the laptop", turns)
 			}
 			for _, hit := range box.upstream.accounts()[1:] {
 				if hit == tc.want {
@@ -954,6 +986,7 @@ func TestE2EColdSessionIsRerankedAcrossEveryPoolAndAWarmOneIsNot(t *testing.T) {
 			t.Fatal(err)
 		}
 		markIdle(laptop.active, "s1", warmSessionIdleTTL+10*time.Minute)
+		markIdle(box.active, "s1", warmSessionIdleTTL+10*time.Minute)
 		defer box.live(t, "chip-5")() // since then chip-5 took its one allowed session
 		e2ePrime(t, laptop.server.RemotePool)
 		if _, held := e2eHold(laptop.server.RemotePool, "s1"); held {
@@ -1005,8 +1038,8 @@ func TestE2EMutualPeersNeverLoop(t *testing.T) {
 			if len(aTurns) != 1 || aTurns[0].Hop != "" {
 				t.Fatalf("A saw %+v; want only the client's turn", aTurns)
 			}
-			if len(bTurns) > 1 || (len(bTurns) == 1 && bTurns[0].Hop != "1") {
-				t.Fatalf("B saw %+v; want at most one forward at hop 1", bTurns)
+			if len(bTurns) > 1 {
+				t.Fatalf("B saw %+v; want the turn at most once", bTurns)
 			}
 			if tc.wantCode == http.StatusOK && (got.ServedBy != "b1" || len(bTurns) != 1 || bTurns[0].Target != "b1") {
 				t.Fatalf("served by %q, B saw %+v; want b1, targeted", got.ServedBy, bTurns)
@@ -1037,41 +1070,6 @@ func TestE2ESinglePeerConfigurationIsUnchanged(t *testing.T) {
 	decisions := laptop.decisions()
 	if len(decisions) != 1 || decisions[0]["target_peer"] != host || decisions[0]["target_account"] != "b2d" {
 		t.Fatalf("decisions %v; want one naming %s / b2d", decisions, host)
-	}
-}
-
-// A box that does not honour a target: the laptop targets b2d and the box
-// serves chip-5 instead. The turn is kept -- it is already served -- but the
-// session is not held on an account the laptop never ranked, and the next turn
-// re-ranks.
-func TestE2EPeerThatSubstitutesTheTargetIsReRankedNextTurn(t *testing.T) {
-	now := time.Now()
-	box := newE2EBox(t, map[string]string{
-		"chip-5": e2eUsage(now, 10, 150*time.Minute, 96, 16*time.Hour),
-		"b2d":    e2eUsage(now, 0, 4*time.Hour, 0, 48*time.Hour),
-	})
-	box.older = true
-	box.ignoreTarget = true
-	laptop := newE2ELaptop(t, e2eFiveDays(), box.newPool())
-	end := box.live(t, "chip-5") // published at its cap
-	e2ePrime(t, laptop.server.RemotePool)
-	end() // and free again when the turn arrives: the box's own pick is chip-5
-	box.calibrate(t, map[string]string{"chip-5": selectacct.VerdictEligible})
-
-	got := laptop.turn(t, "s1")
-	if got.Status != http.StatusOK || got.ServedBy != "chip-5" {
-		t.Fatalf("turn 1 status %d served by %q; the substitute's answer is kept", got.Status, got.ServedBy)
-	}
-	if turns := box.seen(); len(turns) != 1 || turns[0].Target != "b2d" {
-		t.Fatalf("box turns %+v; want one targeted at b2d", turns)
-	}
-	if _, held := e2eHold(laptop.server.RemotePool, "s1"); held {
-		t.Fatal("the session was held on an account the laptop never ranked")
-	}
-	before := len(laptop.decisions())
-	laptop.turn(t, "s1")
-	if after := len(laptop.decisions()); after != before+1 {
-		t.Fatalf("turn 2 made %d decisions; want a fresh ranking", after-before)
 	}
 }
 

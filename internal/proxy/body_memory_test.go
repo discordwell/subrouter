@@ -288,8 +288,8 @@ func TestWaitingTurnsKeepNoMoreThanTheLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := classifyAccountSwitch(accountSwitchEvidence{PeerStatus: resp.StatusCode, PeerHeader: resp.Header}); got.Kind != switchTransient {
-		t.Fatalf("a peer daemon reads status %d as %v, want a transient answer that keeps the chat's hold", resp.StatusCode, got)
+	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get(remotePoolTransientHeader) == "" {
+		t.Fatalf("a daemon that passes a turn on is told %d %v, want that this passes", resp.StatusCode, resp.Header)
 	}
 
 	upstream.startAnswers()

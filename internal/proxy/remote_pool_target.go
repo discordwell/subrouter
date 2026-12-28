@@ -3,10 +3,9 @@ package proxy
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
-	"strings"
 
+	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -36,8 +35,6 @@ const (
 	// remotePoolMaxTargetRefusals bounds failed peer attempts (refused or
 	// unreachable) per client turn; past it the turn is served locally.
 	remotePoolMaxTargetRefusals = 2
-	// remotePoolTargetRefusalMaxBody bounds how much of a refusal body is read.
-	remotePoolTargetRefusalMaxBody = 4 << 10
 )
 
 // Refusal reasons only the proxy can know. The scheduler-derived ones are
@@ -97,24 +94,11 @@ func writeTargetRefusal(w http.ResponseWriter, account, reason string, continuin
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-// readTargetRefusal reports whether resp refuses its target, and why. The
-// header is authoritative; the body, read only on a 409 and bounded, adds the
-// verdict. It does not close resp.Body.
-func readTargetRefusal(resp *http.Response) (remotePoolTargetRefusalDetail, bool) {
-	if resp == nil {
-		return remotePoolTargetRefusalDetail{}, false
+// readTargetRefusal is what a box says that refused its target, zero from one that did not.
+func readTargetRefusal(said *relay.Answer) remotePoolTargetRefusalDetail {
+	var body remotePoolTargetRefusal
+	if said.Status != remotePoolTargetRefusedStatus || said.Header.Get(remotePoolTargetRefusedHeader) == "" || json.Unmarshal(said.Body, &body) != nil {
+		return remotePoolTargetRefusalDetail{}
 	}
-	reason := strings.TrimSpace(resp.Header.Get(remotePoolTargetRefusedHeader))
-	if reason == "" {
-		return remotePoolTargetRefusalDetail{}, false
-	}
-	detail := remotePoolTargetRefusalDetail{Reason: reason}
-	if resp.StatusCode == remotePoolTargetRefusedStatus && resp.Body != nil {
-		var body remotePoolTargetRefusal
-		if json.NewDecoder(io.LimitReader(resp.Body, remotePoolTargetRefusalMaxBody)).Decode(&body) == nil {
-			detail = body.Target
-			detail.Reason = reason
-		}
-	}
-	return detail, true
+	return body.Target
 }
