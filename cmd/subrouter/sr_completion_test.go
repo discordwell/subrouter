@@ -190,7 +190,7 @@ func TestCompleteOffersWhatEachPositionTakes(t *testing.T) {
 		words []string
 		want  []string
 	}{
-		{[]string{"stat"}, []string{"status"}},
+		{[]string{"stat"}, []string{"stats", "status"}},
 		{[]string{"comp"}, []string{"completion"}},
 		{[]string{"completion", ""}, []string{"bash", "zsh"}},
 		{[]string{"completion", "z"}, []string{"zsh"}},
@@ -633,7 +633,7 @@ func TestCompleteIsBoring(t *testing.T) {
 	}{
 		{[]string{"sr", "__complete", "claude", "remove", ""}, strings.Join(claudeNamesHere, "\n") + "\n"},
 		{[]string{"subrouter", "__complete", "remove", "a"}, "alice@example.com\n"},
-		{[]string{"cx", "__complete", "stat"}, "status\n"},
+		{[]string{"cx", "__complete", "statu"}, "status\n"},
 		{[]string{"sr", "__complete", "codex", "remove", "claude", ""}, ""},
 		{[]string{"sr", "__complete", "status", ""}, strings.Join(append(slices.Clone(claudeNamesHere), codexNamesHere...), "\n") + "\n"},
 		// No words at all is the first word, empty.

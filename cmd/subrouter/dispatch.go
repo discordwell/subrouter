@@ -180,6 +180,7 @@ var directSRCommands = map[string]struct{}{
 	"sessions":         {},
 	"setup":            {},
 	"spend":            {},
+	"stats":            {},
 	"status":           {},
 	"storage":          {},
 	"switch":           {},

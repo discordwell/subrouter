@@ -236,7 +236,7 @@ func TestHealthSendsNoTLSFromAnEndedSession(t *testing.T) {
 func TestEveryDirectVerbIsClassifiedForAnEndedSession(t *testing.T) {
 	sandboxHostConfig(t)
 	allowedBare := map[string]bool{
-		"status": true, "plot": true, "list": true, "ls": true, "trace": true, "breadcrumbs": true, "why": true, "doctor": true, "config": true,
+		"status": true, "plot": true, "stats": true, "list": true, "ls": true, "trace": true, "breadcrumbs": true, "why": true, "doctor": true, "config": true,
 		"box": true, "boxes": true, "daemon": true,
 		// Bare, it prints its help (srRunner.tenant).
 		"tenant": true, "tenants": true,

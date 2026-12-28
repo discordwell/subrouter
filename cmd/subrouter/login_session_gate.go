@@ -81,7 +81,7 @@ func srVerbAllowedInEndedSession(args []string) bool {
 		sub = args[1]
 	}
 	switch args[0] {
-	case "help", "-h", "--help", "status", "plot", "list", "ls", "trace", "breadcrumbs", "why", "doctor", "config":
+	case "help", "-h", "--help", "status", "plot", "stats", "list", "ls", "trace", "breadcrumbs", "why", "doctor", "config":
 		return true
 	case "update": // a download needs TLS, and all else is a file and the supervisor
 		return sub != "" && sub != "latest" && !releaseName.MatchString(sub)

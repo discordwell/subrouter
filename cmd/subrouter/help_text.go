@@ -86,6 +86,8 @@ Usage:
   %[1]s plot               Chart 7-day burn pace per provider, with its ceiling
                            and the unspent accounts expiring soonest
   %[1]s plot --json        Print what is spent an hour, what would have to be, and what is lost
+  %[1]s stats [<account>]  What each account gave, what was used and lost and why, and what
+                           its tokens would have cost at the API [--weeks N] [--json]
   %[1]s agent claude|codex -m MODEL -e EFFORT -f BRIEF.md
                            Start another agent through the pool and print its answer
                            as JSON. %[1]s agent help has the options

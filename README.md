@@ -619,9 +619,10 @@ go run ./cmd/subrouter list
 go run ./cmd/subrouter status
 sr status
 sr plot
+sr stats
 ```
 
-`sr status` prints one table per provider. The Claude and Codex tables give each account's week and Fable meter as percent left, the time to its weekly roll, its saved resets, and one Status cell, which prints the router's own verdict. Every figure is this machine's daemon's, for its own accounts and for the boxes that it reaches. `sr status <account>` shows one account with its tokens by kind and what they would cost at list prices. The plan, with its monthly price, is in the title when every account shares it. [ops/OPERATING.md](ops/OPERATING.md#read-sr-status) explains each column (PATCHES §113).
+`sr status` prints one table per provider. The Claude and Codex tables give each account's week and Fable meter as percent left, the time to its weekly roll, its saved resets, and one Status cell, which prints the router's own verdict. Every figure is this machine's daemon's, for its own accounts and for the boxes that it reaches. `sr status <account>` shows one account with its tokens by kind and what they would cost at list prices. `sr stats` says what each account gave over the last weeks, what was used, what was lost to resets and to weeks that rolled, what a week of a plan is worth at API prices, and what moving chats between accounts cost ([how it counts](ops/OPERATING.md#read-what-the-accounts-gave)). The plan, with its monthly price, is in the title of `sr status` when every account shares it. [ops/OPERATING.md](ops/OPERATING.md#read-sr-status) explains each column (PATCHES §113).
 
 [The table above](#codex-accounts) lists the Codex account commands. The older `subrouter cx <command>` form remains as a compatibility alias.
 

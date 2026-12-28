@@ -219,9 +219,12 @@ type figureTable struct {
 // print writes the table with its labels on the left and every figure standing
 // right, and leaves out a column with nothing in it.
 func (t figureTable) print(out io.Writer) {
-	widths := make([]int, len(t.rows[0]))
-	filled := make([]bool, len(widths))
+	var widths []int
+	var filled []bool
 	for i, row := range t.rows {
+		if i == 0 {
+			widths, filled = make([]int, len(row)), make([]bool, len(row))
+		}
 		for column, cell := range row {
 			widths[column] = max(widths[column], runewidth.StringWidth(cell))
 			filled[column] = filled[column] || i > 0 && cell != ""

@@ -7,7 +7,7 @@ import "slices"
 var answersHelp = []string{
 	"add-api-key", "add-key", "agent", "az", "azure", "box", "boxes", "claude", "completion", "config", "daemon", "drain", "drain-status", "fingerprint",
 	"install-daemon", "install-systemd", "kimi", "logout", "oai", "openai", "plot", "probe", "qwen", "recover",
-	"relay", "reset", "resume", "serve", "sessions", "standby", "status", "supervise", "tenant",
+	"relay", "reset", "resume", "serve", "sessions", "standby", "stats", "status", "supervise", "tenant",
 	"tenants", "token", "update", "whoami",
 }
 

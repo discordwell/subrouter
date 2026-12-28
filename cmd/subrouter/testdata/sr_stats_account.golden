@@ -1,0 +1,31 @@
+Codex · alpha@example.com · from Nov 9, when the ledger begins, to Dec 19
+  given            6 weekly budgets
+  used             3.9 of them, 65%. That is 78% of what the plans alone would have given
+                   1.8 of surprise resets, 1.2 of the plans' own weeks, 0.9 of saved resets
+  lost             1.8 to surprise resets, 0.3 to weeks that rolled
+  never begun      0.1 weeks. Of all that there was to have, 63% was used
+  open now         1 week, 25% used. The next rolls Dec 24 19:24
+
+  surprise resets  one reached each account every 11.7 days on average, with 40% of it used
+
+  a week is worth  Plus ($20), gpt-6.3-astra: $108 ($107 to $112, 4 budgets)
+
+  tokens and their price at the API  a week         last 7 days
+  read from the cache                 94.5M    $38        90.0M    $36
+  new input                           7.87M    $63        10.0M    $80
+  output                               420K    $17         400K    $16
+  all                                  103M   $118         100M   $132
+    lost as subrouter moved a chat           $1.60               $1.52
+
+  budget                      until  used          ended by  at the API
+  before Nov  9 17:00  Nov 12 17:00   60%   the week rolled         $64
+  Nov 12 17:00         Nov 17 05:00   20%  a surprise reset         $16
+  Nov 17 05:00         Nov 24 05:00   95%   the week rolled        $104
+  Nov 24 05:00         Nov 27 17:00  100%     a saved reset        $112
+  Nov 27 17:00         Dec  3 17:00   90%  a surprise reset         $96
+  Dec  4 17:00         Dec 10 19:24   10%  a surprise reset       $8.00
+  Dec 10 19:24         Dec 17 19:24   75%   the week rolled         $80
+  Dec 17 19:24         Dec 19 19:24   25%        still open         $24
+
+The ledger of box begins on Nov 27.
+attic gave no ledger, and its accounts are not in these figures: dial tcp: i/o timeout.

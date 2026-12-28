@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // One metric for every "did you mean" (PATCHES §46.7, §136): a reset's near
 // miss of an account, a mistyped command and a new account one character from
@@ -68,9 +71,11 @@ func closestNames(typed string, candidates []string, near func(distance, letters
 // of: the same word in another case (sr Status), one edit away, or two for a
 // word of six letters or more. A word of under two letters is a near miss of
 // nothing: blank (an unset variable) or one letter, it is one edit from g,
-// which switches the account, and holds no typo to guess from. With two or
-// more equally near there is no guess to offer (git suggests only when it
-// finds one), and ok is false.
+// which switches the account, and holds no typo to guess from. Of several
+// equally near, the one with the same letters is meant: stauts is status with
+// two of them swapped, before it is stats with one too many. With no such one
+// there is no guess to offer (git suggests only when it finds one), and ok is
+// false.
 func commandNearMiss(typed string, candidates []string) (string, bool) {
 	word := strings.TrimSpace(typed)
 	if len([]rune(word)) < 2 {
@@ -84,6 +89,10 @@ func commandNearMiss(typed string, candidates []string) (string, bool) {
 	closest := closestNames(word, candidates, func(distance, letters int) bool {
 		return distance == 1 || (distance == 2 && letters >= 6)
 	})
+	if len(closest) > 1 {
+		letters := func(of string) string { return string(slices.Sorted(slices.Values([]rune(strings.ToLower(of))))) }
+		closest = slices.DeleteFunc(closest, func(name string) bool { return letters(name) != letters(word) })
+	}
 	if len(closest) != 1 {
 		return "", false
 	}
