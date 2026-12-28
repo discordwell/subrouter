@@ -1,11 +1,11 @@
 package pieces
 
 import (
-	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"io"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -197,16 +197,18 @@ func (k *Kept) spare(l *long) {
 	}
 }
 
-func (k *Kept) drop(l *long) {
-	for _, name := range l.holds {
-		if k.pieces[name].in == l {
-			delete(k.pieces, name)
+func (k *Kept) drop(goes ...*long) {
+	for _, l := range goes {
+		for _, name := range l.holds {
+			if k.pieces[name].in == l {
+				delete(k.pieces, name)
+			}
+		}
+		if l.gone = true; !l.open {
+			l.data = nil
 		}
 	}
-	if l.gone = true; !l.open {
-		l.data = nil
-	}
-	k.bodies = slices.DeleteFunc(k.bodies, func(o *long) bool { return o == l })
+	k.bodies = slices.DeleteFunc(k.bodies, func(l *long) bool { return l.gone })
 }
 
 // Close says that the turn has its answer. From now on the body is only a help, and its
@@ -231,7 +233,11 @@ func (k *Kept) forget() {
 
 func (k *Kept) watch() {
 	k.clock = nil
-	if k.forget(); len(k.bodies) > 0 {
+	k.forget()
+	maps.DeleteFunc(k.quick, func(from string, _ bool) bool {
+		return !slices.ContainsFunc(k.bodies, func(l *long) bool { return l.from == from })
+	})
+	if len(k.bodies) > 0 {
 		due := keeps - time.Now().Round(0).Sub(k.bodies[0].came)
 		k.clock = time.AfterFunc(min(due, time.Minute), func() { k.mu.Lock(); defer k.mu.Unlock(); k.watch() })
 	}
@@ -242,33 +248,28 @@ func (k *Kept) Leave() {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.left = true
-	for _, l := range slices.Clone(k.bodies) {
-		k.drop(l)
-	}
+	k.drop(k.bodies...)
 }
 
-// Shrink drops bodies until what is only a help takes no more than room: first one that
-// would not fit alone, then those that would come again in seconds, and of each kind the
-// oldest first.
+// Shrink drops bodies until what is only a help takes no more than room: first those
+// that would not fit alone, then those that would come again in seconds, and of each kind
+// the oldest first.
 func (k *Kept) Shrink(room int64) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	for k.bytes() > max(room, 0) {
-		k.drop(cmp.Or(
-			k.first(func(l *long) bool { return int64(len(l.data)) > room }),
-			k.first(func(l *long) bool { return k.quick[l.from] }),
-			k.first(func(*long) bool { return true })))
-	}
-}
-
-// first is the oldest such body that is only a help.
-func (k *Kept) first(such func(*long) bool) *long {
-	for _, l := range k.bodies {
-		if !l.open && such(l) {
-			return l
+	over, goes := k.bytes()-max(room, 0), []*long(nil)
+	for _, next := range []func(*long) bool{
+		func(l *long) bool { return int64(len(l.data)) > room },
+		func(l *long) bool { return k.quick[l.from] },
+		func(*long) bool { return true },
+	} {
+		for _, l := range k.bodies {
+			if over > 0 && !l.open && !l.gone && next(l) {
+				l.gone, goes, over = true, append(goes, l), over-int64(len(l.data))
+			}
 		}
 	}
-	return nil
+	k.drop(goes...)
 }
 
 // Bytes is what the bodies here take beside the turns that still use them.

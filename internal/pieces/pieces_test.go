@@ -178,7 +178,7 @@ func TestAnHourAndNoLonger(t *testing.T) {
 				t.Error("it is gone too early")
 			}
 			time.Sleep(2 * time.Second)
-			if k.Bytes() != 0 || len(k.pieces) != 0 {
+			if k.Bytes() != 0 || len(k.pieces)+len(k.quick) != 0 {
 				t.Error("it is still here")
 			}
 			time.Sleep(time.Hour)
