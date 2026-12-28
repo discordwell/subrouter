@@ -8,11 +8,12 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/ledger"
 )
 
 // Tokenomics (PATCHES §119): on each of this daemon's own usage-status rows,
 // what the account spent by token kind over the last 24 hours and 7 days,
-// what that would have cost at Anthropic's API list prices, and how far its
+// what that would have cost at the provider's API list prices, and how far its
 // meters rose meanwhile. The owner, 2026-11-29: "I want to track the
 // tokenomics by account and see if it makes sense because I'm on the
 // subscription plan." Nothing ranks or routes on it.
@@ -44,7 +45,7 @@ type TokenomicsWindow struct {
 	Rebuilds map[string]TokenomicsRebuild `json:"rebuilds"`
 	// APIUSD is the priced models' tokens at API list prices; absent when
 	// no model in the window is priced.
-	APIUSD *TokenomicsUSD `json:"api_usd,omitempty"`
+	APIUSD *ledger.USD `json:"api_usd,omitempty"`
 	// UnpricedModels names the models whose tokens are in Tokens and not in
 	// APIUSD.
 	UnpricedModels []string `json:"unpriced_models"`
@@ -79,6 +80,11 @@ func (t *TokenomicsTokens) add(other TokenomicsTokens) {
 	t.ReasoningOutput += other.ReasoningOutput
 }
 
+// ledger is the same counts as the ledger and the prices have them.
+func (t TokenomicsTokens) ledger() ledger.Tokens {
+	return ledger.Tokens{New: t.UncachedInput, Read: t.CacheRead, Write5m: t.CacheWrite5m, Write1h: t.CacheWrite1h, WriteUnsplit: t.CacheWriteUnsplit, Output: t.Output}
+}
+
 func (t TokenomicsTokens) zero() bool { return t == TokenomicsTokens{} }
 
 // tokenomicsTokensOf splits one model's summed counts by kind.
@@ -101,56 +107,12 @@ type TokenomicsRebuild struct {
 	WriteTokens int64 `json:"write_tokens"`
 }
 
-// TokenomicsUSD is US dollars by token kind; CacheWrite covers 5-minute,
-// 1-hour and unsplit writes.
-type TokenomicsUSD struct {
-	UncachedInput float64 `json:"uncached_input"`
-	CacheRead     float64 `json:"cache_read"`
-	CacheWrite    float64 `json:"cache_write"`
-	Output        float64 `json:"output"`
-	Total         float64 `json:"total"`
-}
-
-func (u *TokenomicsUSD) add(other TokenomicsUSD) {
-	u.UncachedInput += other.UncachedInput
-	u.CacheRead += other.CacheRead
-	u.CacheWrite += other.CacheWrite
-	u.Output += other.Output
-	u.Total += other.Total
-}
-
-// cents rounds each figure to the cent.
-func (u TokenomicsUSD) cents() *TokenomicsUSD {
-	round := func(v float64) float64 { return math.Round(v*100) / 100 }
-	return &TokenomicsUSD{round(u.UncachedInput), round(u.CacheRead), round(u.CacheWrite), round(u.Output), round(u.Total)}
-}
-
-// TokenomicsModel is one model label over the window. Its rebuilds let a
-// reader price them at the model's own write price.
+// TokenomicsModel is one model label over the window.
 type TokenomicsModel struct {
-	Model    string                       `json:"model"`
-	Requests int64                        `json:"requests"`
-	Tokens   TokenomicsTokens             `json:"tokens"`
-	Rebuilds map[string]TokenomicsRebuild `json:"rebuilds"`
-	APIUSD   *TokenomicsUSD               `json:"api_usd,omitempty"`
-}
-
-// tokenomicsRebuildsOf is one model's rebuilds by cause.
-func tokenomicsRebuildsOf(counts tokenUsageCounts) map[string]TokenomicsRebuild {
-	out := make(map[string]TokenomicsRebuild, len(counts.CacheRebuilds))
-	for cause, requests := range counts.CacheRebuilds {
-		out[cause] = TokenomicsRebuild{Requests: requests, WriteTokens: counts.CacheRebuildWriteTokens[cause]}
-	}
-	return out
-}
-
-func addTokenomicsRebuilds(dst, src map[string]TokenomicsRebuild) {
-	for cause, rebuild := range src {
-		total := dst[cause]
-		total.Requests += rebuild.Requests
-		total.WriteTokens += rebuild.WriteTokens
-		dst[cause] = total
-	}
+	Model    string           `json:"model"`
+	Requests int64            `json:"requests"`
+	Tokens   TokenomicsTokens `json:"tokens"`
+	APIUSD   *ledger.USD      `json:"api_usd,omitempty"`
 }
 
 // TokenomicsMeter is one meter over the window: Rise is the sum of its
@@ -273,26 +235,30 @@ func tokenomicsWindowOf(models map[string]tokenUsageCounts, series []usageAccoun
 		UnpricedModels: []string{},
 		ByModel:        make([]TokenomicsModel, 0, len(models)),
 	}
-	var usd TokenomicsUSD
+	var usd ledger.USD
 	priced := false
 	for model, counts := range models {
 		window.Requests += counts.Requests
 		window.RequestsWithoutUsage += counts.RequestsWithoutUsage
-		entry := TokenomicsModel{Model: model, Requests: counts.Requests, Tokens: tokenomicsTokensOf(counts),
-			Rebuilds: tokenomicsRebuildsOf(counts)}
+		entry := TokenomicsModel{Model: model, Requests: counts.Requests, Tokens: tokenomicsTokensOf(counts)}
 		window.Tokens.add(entry.Tokens)
-		addTokenomicsRebuilds(window.Rebuilds, entry.Rebuilds)
-		if price, ok := tokenPriceFor(model); ok {
-			cost := price.cost(entry.Tokens)
-			usd.add(cost)
-			entry.APIUSD, priced = cost.cents(), true
+		for cause, requests := range counts.CacheRebuilds {
+			total := window.Rebuilds[cause]
+			total.Requests += requests
+			total.WriteTokens += counts.CacheRebuildWriteTokens[cause]
+			window.Rebuilds[cause] = total
+		}
+		if price, _, ok := ledger.PriceOf(model, to.UTC().Format(time.DateOnly)); ok {
+			cost := price.Cost(entry.Tokens.ledger())
+			usd.Add(cost)
+			entry.APIUSD, priced = cost.Cents(), true
 		} else if !entry.Tokens.zero() {
 			window.UnpricedModels = append(window.UnpricedModels, model)
 		}
 		window.ByModel = append(window.ByModel, entry)
 	}
 	if priced {
-		window.APIUSD = usd.cents()
+		window.APIUSD = usd.Cents()
 	}
 	sort.Strings(window.UnpricedModels)
 	sort.Slice(window.ByModel, func(i, j int) bool {

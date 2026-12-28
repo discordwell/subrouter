@@ -168,7 +168,7 @@ func TestPublicHandlerHealthServesTheFullBody(t *testing.T) {
 // the internet or from the box itself, with no credential or with an EMPTY
 // one that could only match the blanked token -- reaches no admin route and
 // no account-roster route (/_subrouter/accounts, /_subrouter/usage-status,
-// /_subrouter/account-status), and the public copy's own admin gate refuses
+// /_subrouter/account-status, /_subrouter/account-ledger), and the public copy's own admin gate refuses
 // it.
 func TestPublicHandlerGrantsNothingUnderTokenlessAdmin(t *testing.T) {
 	configs := []struct {
@@ -185,6 +185,7 @@ func TestPublicHandlerGrantsNothingUnderTokenlessAdmin(t *testing.T) {
 		"/_subrouter/accounts":       true,
 		"/_subrouter/account-status": true,
 		"/_subrouter/usage-status":   true,
+		AccountLedgerPath:            true,
 	}
 	// The other box's routes answer everyone else as if they were not there.
 	hidden := map[string]bool{offerPath: true, placePath: true, whosePath: true, clientTokensPath: true}
@@ -220,6 +221,7 @@ func TestPublicHandlerGrantsNothingUnderTokenlessAdmin(t *testing.T) {
 				"/_subrouter/ready":        true,
 				"/_subrouter/accounts":     true, // read-only, proxy-token gated publicly
 				"/_subrouter/usage-status": true, // read-only, proxy-token gated publicly
+				AccountLedgerPath:          true, // the same (the ledger that `sr stats` reads of a box, 2026-12-27)
 				placePath:                  true, // the other box, by its token (PATCHES §153)
 				whosePath:                  true, // the same
 				offerPath:                  true, // the same

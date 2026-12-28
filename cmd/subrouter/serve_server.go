@@ -32,6 +32,7 @@ func (w *worker) buildServer(activeGenerationCtx context.Context) {
 	w.server = proxy.Server{
 		StreamDrops:              &proxy.StreamDropStats{},
 		TokenUsage:               w.tokenUsage,
+		Ledger:                   w.ledger,
 		ErrorEvents:              w.errorEvents,
 		Traffic:                  proxy.NewTrafficStats(time.Now()),
 		Upstream:                 w.upstream,

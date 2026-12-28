@@ -14,38 +14,10 @@ import (
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 )
 
-// PATCHES §119: the tokenomics block on each own usage-status row, and the
-// prices it reads.
-
-func TestTokenPriceForMatchesTheTable(t *testing.T) {
-	tests := []struct {
-		label  string
-		want   tokenPrice
-		priced bool
-	}{
-		{label: "claude-fable-5-2", want: tokenPrice{8, 10, 16, 0.20, 40}, priced: true},
-		// The longer key: Fable 5.2 never takes Fable 5's cache-read price.
-		{label: "claude-fable-5", want: tokenPrice{10, 12.5, 20, 1.00, 50}, priced: true},
-		{label: "Claude-Haiku-4-5-20251001", want: tokenPrice{1, 1.25, 2, 0.10, 5}, priced: true},
-		{label: "claude-opus-5-6[1m]", want: tokenPrice{4, 5, 8, 0.20, 20}, priced: true},
-		{label: "claude-opus-5-5[1m]", want: tokenPrice{4, 5, 8, 0.20, 20}, priced: true},
-		{label: "claude-opus-5-5:fast", want: tokenPrice{8, 10, 16, 0.40, 40}, priced: true},
-		{label: "claude-fable-5-2-20261101:fast", want: tokenPrice{16, 20, 32, 0.40, 80}, priced: true},
-		{label: "gpt-6.2-sol"},
-		// A version the table does not name is unpriced, not an older one's.
-		{label: "claude-fable-5-3"},
-		{label: "unknown"},
-	}
-	for _, test := range tests {
-		got, priced := tokenPriceFor(test.label)
-		if priced != test.priced || got != test.want {
-			t.Errorf("tokenPriceFor(%q) = %+v, %v; want %+v, %v", test.label, got, priced, test.want, test.priced)
-		}
-	}
-}
+// PATCHES §119: the tokenomics block on each own usage-status row.
 
 // specWindow is one window of the tokenomics block, with the field names
-// PATCHES §119 promises the peer link and `srq tokens`.
+// PATCHES §119 promises the page of an account.
 type specWindow struct {
 	From                 string                      `json:"from"`
 	To                   string                      `json:"to"`
@@ -56,11 +28,10 @@ type specWindow struct {
 	APIUSD               map[string]float64          `json:"api_usd"`
 	UnpricedModels       []string                    `json:"unpriced_models"`
 	ByModel              []struct {
-		Model    string                      `json:"model"`
-		Requests int64                       `json:"requests"`
-		Tokens   map[string]int64            `json:"tokens"`
-		Rebuilds map[string]map[string]int64 `json:"rebuilds"`
-		APIUSD   map[string]float64          `json:"api_usd"`
+		Model    string             `json:"model"`
+		Requests int64              `json:"requests"`
+		Tokens   map[string]int64   `json:"tokens"`
+		APIUSD   map[string]float64 `json:"api_usd"`
 	} `json:"by_model"`
 	Meters map[string]map[string]float64 `json:"meters"`
 }
@@ -177,15 +148,14 @@ func TestTokenomicsSumsAnAccountsTokensAtListPrices(t *testing.T) {
 		t.Fatalf("24h by_model = %v, want %v (most requests first)", order, want)
 	}
 	fable, unpriced, fast := day.ByModel[0], day.ByModel[1], day.ByModel[2]
-	if fable.Requests != 3 || !reflect.DeepEqual(fable.APIUSD, specUSD(0.01, 0.40, 25.00, 2.04, 27.45)) ||
-		!reflect.DeepEqual(fable.Rebuilds, map[string]map[string]int64{"first": {"requests": 1, "write_tokens": 1_000_000}}) {
+	if fable.Requests != 3 || !reflect.DeepEqual(fable.APIUSD, specUSD(0.01, 0.40, 25.00, 2.04, 27.45)) {
 		t.Errorf("Fable 5.2 entry = %+v", fable)
 	}
 	if unpriced.APIUSD != nil || !reflect.DeepEqual(unpriced.Tokens, specTokens(0, 0, 0, 0, 0, 7, 0)) {
 		t.Errorf("unpriced entry = %+v, want its tokens and no api_usd", unpriced)
 	}
-	if !reflect.DeepEqual(fast.APIUSD, specUSD(0, 0, 0, 0.40, 0.40)) || fast.Rebuilds == nil || len(fast.Rebuilds) != 0 {
-		t.Errorf("fast entry = %+v, want twice Opus 5.5's prices and an empty rebuilds", fast)
+	if !reflect.DeepEqual(fast.APIUSD, specUSD(0, 0, 0, 0.40, 0.40)) {
+		t.Errorf("fast entry = %+v, want twice Opus 5.5's prices", fast)
 	}
 	// The week rose 1 budget per week over the whole 24h34m42s. The Fable
 	// meter stood still, and its 6 hours without readings are not covered.
@@ -226,7 +196,7 @@ func TestTokenomicsSumsAnAccountsTokensAtListPrices(t *testing.T) {
 }
 
 // Through the usage-status handler of a Codex daemon: every own row carries
-// the block for a reader that asks for it; a Codex model is unpriced, so there is no api_usd; the week's
+// the block for a reader that asks for it; a model without a list price leaves no api_usd; the week's
 // rise across a roll counts only its increases; an account with no turns
 // reads zero; the block is recomputed at most once a minute; and with the
 // recorder off no row carries one.
@@ -259,7 +229,7 @@ func TestUsageStatusCarriesEachOwnAccountsTokenomics(t *testing.T) {
 	codexTurn := tokenUsage{InputTokens: 1000, CachedInputTokens: 600, OutputTokens: 50, ReasoningOutputTokens: 20}
 	record := func(at time.Time) {
 		clock.now = at
-		recorder.recordTurn("codex", "acct-a@example.com", "gpt-6.2-sol", "c", codexTurn, true, tokenUsageTurn{})
+		recorder.recordTurn("codex", "acct-a@example.com", "gpt-next", "c", codexTurn, true, tokenUsageTurn{})
 	}
 	record(now.Add(-time.Hour))
 	record(now.Add(-time.Hour))
@@ -286,8 +256,8 @@ func TestUsageStatusCarriesEachOwnAccountsTokenomics(t *testing.T) {
 	if day.Requests != 2 || !reflect.DeepEqual(day.Tokens, specTokens(800, 1200, 0, 0, 0, 100, 40)) {
 		t.Errorf("acct-a 24h = %d requests, tokens %v", day.Requests, day.Tokens)
 	}
-	if day.APIUSD != nil || !reflect.DeepEqual(day.UnpricedModels, []string{"gpt-6.2-sol"}) {
-		t.Errorf("acct-a 24h api_usd %v, unpriced %v; want none priced and gpt-6.2-sol named", day.APIUSD, day.UnpricedModels)
+	if day.APIUSD != nil || !reflect.DeepEqual(day.UnpricedModels, []string{"gpt-next"}) {
+		t.Errorf("acct-a 24h api_usd %v, unpriced %v; want none priced and gpt-next named", day.APIUSD, day.UnpricedModels)
 	}
 	if len(day.ByModel) != 1 || day.ByModel[0].APIUSD != nil || len(day.Rebuilds) != 0 {
 		t.Errorf("acct-a 24h by_model %+v rebuilds %v; want one unpriced model and no rebuilds", day.ByModel, day.Rebuilds)

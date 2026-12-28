@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/ledger"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/mattn/go-runewidth"
 )
@@ -209,8 +210,7 @@ func heldResetWords(reset accounts.HeldReset) string {
 // titles them.
 var spendingWindows = []struct{ key, title string }{{"24h", "last 24h"}, {"7d", "last 7d"}}
 
-// figureTable is a title over rows of figures, one pair of columns for each
-// window: how much, and what goes with it.
+// figureTable is a title, if any, over rows of figures. The first row heads the columns.
 type figureTable struct {
 	title string
 	rows  [][]string // a label, then a cell for each column
@@ -219,7 +219,7 @@ type figureTable struct {
 // print writes the table with its labels on the left and every figure standing
 // right, and leaves out a column with nothing in it.
 func (t figureTable) print(out io.Writer) {
-	widths := make([]int, 1+2*len(spendingWindows))
+	widths := make([]int, len(t.rows[0]))
 	filled := make([]bool, len(widths))
 	for i, row := range t.rows {
 		for column, cell := range row {
@@ -227,7 +227,9 @@ func (t figureTable) print(out io.Writer) {
 			filled[column] = filled[column] || i > 0 && cell != ""
 		}
 	}
-	fmt.Fprintln(out, style(colorEnabled(out), ansiBold+ansiDim, t.title))
+	if t.title != "" {
+		fmt.Fprintln(out, style(colorEnabled(out), ansiBold+ansiDim, t.title))
+	}
 	for _, row := range t.rows {
 		line := "  " + pad(row[0], widths[0])
 		for column := 1; column < len(row); column++ {
@@ -261,7 +263,7 @@ func spendingTables(spent proxy.AccountTokenomics) []figureTable {
 		head = append(head, window.title, "")
 	}
 
-	kind := func(label string, tokens func(proxy.TokenomicsTokens) int64, cost func(proxy.TokenomicsUSD) float64) []string {
+	kind := func(label string, tokens func(proxy.TokenomicsTokens) int64, cost func(ledger.USD) float64) []string {
 		return row(label, func(block proxy.TokenomicsWindow) (string, string) {
 			if block.APIUSD == nil || cost == nil {
 				return tokenFigure(tokens(block.Tokens)), ""
@@ -271,14 +273,14 @@ func spendingTables(spent proxy.AccountTokenomics) []figureTable {
 	}
 	written := func(t proxy.TokenomicsTokens) int64 { return t.CacheWrite5m + t.CacheWrite1h + t.CacheWriteUnsplit }
 	tokens := figureTable{title: "Tokens, and what they would cost at API list prices", rows: [][]string{head,
-		kind("read from the cache", func(t proxy.TokenomicsTokens) int64 { return t.CacheRead }, func(u proxy.TokenomicsUSD) float64 { return u.CacheRead }),
-		kind("written to the cache", written, func(u proxy.TokenomicsUSD) float64 { return u.CacheWrite }),
+		kind("read from the cache", func(t proxy.TokenomicsTokens) int64 { return t.CacheRead }, func(u ledger.USD) float64 { return u.Read }),
+		kind("written to the cache", written, func(u ledger.USD) float64 { return u.Write }),
 		kind("  for an hour", func(t proxy.TokenomicsTokens) int64 { return t.CacheWrite1h }, nil),
 		kind("  for five minutes", func(t proxy.TokenomicsTokens) int64 { return t.CacheWrite5m }, nil),
 		kind("  for a time not said", func(t proxy.TokenomicsTokens) int64 { return t.CacheWriteUnsplit }, nil),
-		kind("other input", func(t proxy.TokenomicsTokens) int64 { return t.UncachedInput }, func(u proxy.TokenomicsUSD) float64 { return u.UncachedInput }),
-		kind("output", func(t proxy.TokenomicsTokens) int64 { return t.Output }, func(u proxy.TokenomicsUSD) float64 { return u.Output }),
-		kind("all", func(t proxy.TokenomicsTokens) int64 { return t.CacheRead + written(t) + t.UncachedInput + t.Output }, func(u proxy.TokenomicsUSD) float64 { return u.Total }),
+		kind("other input", func(t proxy.TokenomicsTokens) int64 { return t.UncachedInput }, func(u ledger.USD) float64 { return u.New }),
+		kind("output", func(t proxy.TokenomicsTokens) int64 { return t.Output }, func(u ledger.USD) float64 { return u.Output }),
+		kind("all", func(t proxy.TokenomicsTokens) int64 { return t.CacheRead + written(t) + t.UncachedInput + t.Output }, func(u ledger.USD) float64 { return u.Total }),
 		row("turns", func(block proxy.TokenomicsWindow) (string, string) { return tokenFigure(block.Requests), "" }),
 	}}
 	tokens.rows = slices.DeleteFunc(tokens.rows, func(row []string) bool {

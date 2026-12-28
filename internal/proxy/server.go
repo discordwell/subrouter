@@ -217,6 +217,8 @@ type Server struct {
 	// TokenUsage counts tokens per hour, account, model, and client. Nil
 	// disables accounting.
 	TokenUsage *TokenUsageRecorder
+	// Ledger is the memory of what each account gave. Nil keeps none.
+	Ledger *AccountLedger
 	// ErrorEvents records failed upstream attempts with the account pool
 	// state at that moment. Nil disables recording.
 	ErrorEvents *ErrorEventLog
