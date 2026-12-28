@@ -121,6 +121,9 @@ func withRelayTurn(r *http.Request) *http.Request {
 	r = r.WithContext(context.WithValue(r.Context(), relayTurnKey{}, turn))
 	if r.Body != nil && r.Body != http.NoBody {
 		r.Body, r.ContentLength = turn.body, turn.body.length
+		if turn.body.length > 0 {
+			r.TransferEncoding = nil // the pieces came without a length, and the provider is told that of the whole
+		}
 		r.GetBody = turn.body.open
 	}
 	return r

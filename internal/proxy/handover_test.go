@@ -515,6 +515,9 @@ func TestATurnGoesStraightToTheBoxOfItsAccount(t *testing.T) {
 			p := newPair(t, spent, map[string]string{"bee": boxUsage(0)}, nil, []string{"cody@example.com"})
 			passedOn := kind.turn(p, t, p.a.front.URL)
 			before := p.provider.last(t)
+			if long := kind.name == "Claude"; long && before.Header.Get("Content-Length") == "" {
+				t.Error("the provider is not told how long the turn is") // since bodies come in pieces, 2026-12-27
+			}
 			if passedOn.status != http.StatusOK || p.b.turns() != 1 {
 				t.Fatalf("through A with no relay: status %d, %d turns on B\n%s", passedOn.status, p.b.turns(), p.logged())
 			}
