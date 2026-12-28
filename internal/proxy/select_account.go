@@ -220,7 +220,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 	if options.offers != nil {
 		*options.offers = s.offers(scheduler, placeableAccounts(availableAccounts, func(candidate accounts.Account) bool {
 			return selectionRefusesAccount(provider, scheduler, candidate)
-		}), agentType, sessionID)
+		}), session.ScopedSessionKey(agentType, sessionID))
 		return accounts.Account{}, sessionID, userEmail, routingCapacity{}, nil
 	}
 	if targetAccountID != "" {

@@ -72,6 +72,10 @@ type remotePoolTurn struct {
 	// ranking of the turn records where it placed the session. Nil for a turn
 	// that places nothing.
 	placement *turnPlacement
+	// heard is what the boxes have offered the turn, by the model that they were asked
+	// for.
+	heard  map[string][]heardBox
+	waited time.Duration // for them
 }
 
 type remotePoolTargetKey struct{ Peer, Account string }
@@ -81,7 +85,7 @@ type remotePoolTargetKey struct{ Peer, Account string }
 // §67).
 func newRemotePoolTurn(ctx context.Context) *remotePoolTurn {
 	return &remotePoolTurn{failed: map[remotePoolTargetKey]string{}, downPeers: map[string]bool{}, unsentPeers: map[string]bool{},
-		mayRun: holdMayRun(ctx)}
+		mayRun: holdMayRun(ctx), heard: map[string][]heardBox{}}
 }
 
 // mayRunPeers is the peers a request's forward reached without an answer (a
@@ -235,6 +239,8 @@ type crossPoolCandidate struct {
 	// candidate, which then takes the local candidates' provider.
 	Provider accounts.Provider
 	Score    selectacct.Score
+	// Offer is what the account's box offers (asking.go).
+	Offer accountOffer
 	// Reason is the verdict's reason ("eligible"), or "unread".
 	Reason string
 	// BodyAt is when the usage body this candidate came from was measured; a
@@ -644,6 +650,9 @@ func (c *crossPoolRanking) rank(scheduler selectacct.Scheduler, local []accounts
 	}
 	c.turn.turnPlacement().speaksFor(placement.winner(), placement.Why)
 	c.server.logPlacement(c.turn.turnPlacement(), placement)
+	if !c.ranked && !c.turn.failedBefore() {
+		c.askBeside(scheduler, local, placement)
+	}
 	c.ranked = true
 	c.scheduler, c.local, c.placement = scheduler, local, placement
 	c.candidates, c.excluded, c.measured = len(local)+len(peers), excluded, measured

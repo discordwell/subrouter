@@ -260,7 +260,7 @@ func broughtFromAfar(r *http.Request) bool {
 func (s Server) answersFronts(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if carried := relay.CarriedFrom(r.Context()); carried != nil {
-			turn := &relayTurn{front: true, here: true, reaches: map[string]bool{}, left: carried.Left, others: carried.Others}
+			turn := &relayTurn{front: true, here: true, reaches: map[string]bool{}, left: carried.Left, others: carried.Others, came: time.Now()}
 			for _, pin := range carried.Reaches {
 				turn.reaches[pin] = true
 			}

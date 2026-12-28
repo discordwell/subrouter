@@ -522,6 +522,9 @@ func TestATurnGoesStraightToTheBoxOfItsAccount(t *testing.T) {
 				t.Fatalf("through A with no relay: status %d, %d turns on B\n%s", passedOn.status, p.b.turns(), p.logged())
 			}
 			between := p.b.peers.bytes.Load()
+			if between > 30_000 {
+				t.Errorf("%d bytes crossed for the first turn: a question had come before it, and its answer did not say that the box unpacks", between)
+			}
 
 			for turn := 2; turn <= 4; turn++ {
 				got := kind.turn(p, t, p.address)

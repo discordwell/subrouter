@@ -130,9 +130,9 @@ func (s Server) routeTable() []serverRoute {
 		// The other boxes ask what this one offers a session, place it here and ask
 		// whose it is (PATCHES §153). Public, because the boxes' link is the public
 		// listener; handoverAllowed is the gate.
-		fn(offerPath, s.handleOffer, true),
-		fn(placePath, s.handlePlace, true),
-		fn(whosePath, s.handleWhose, true),
+		fn(offerPath, s.saysWho(s.handleOffer), true),
+		fn(placePath, s.saysWho(s.handlePlace), true),
+		fn(whosePath, s.saysWho(s.handleWhose), true),
 		fn(clientTokensPath, s.handleClientTokens, true),
 		admin("/_subrouter/qwen-console", s.requireAccountImportAuth(s.handleQwenConsoleImport)),
 		admin("/_subrouter/rate-limit-reset", s.requireAdmin(s.handleRateLimitReset)),

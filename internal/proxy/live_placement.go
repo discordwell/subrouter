@@ -138,6 +138,14 @@ func (p *turnPlacement) choose(rank func(live map[string]int) (placedAccount, er
 	return nil
 }
 
+// session is the key of the session that is placed, "" for a nil placement.
+func (p *turnPlacement) session() string {
+	if p == nil {
+		return ""
+	}
+	return p.key
+}
+
 // ranked reports whether the turn was given its account anew, so that nothing of its
 // chat is cached there yet.
 func (p *turnPlacement) ranked() bool {

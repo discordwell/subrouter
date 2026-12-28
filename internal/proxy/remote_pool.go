@@ -223,7 +223,9 @@ type RemotePool struct {
 	// noHandoverUntil is when a peer whose build answered that it hands no
 	// session over is asked again (PATCHES §153), in Unix nanoseconds.
 	noHandoverUntil atomic.Int64
-	front           frontBox
+	// noOffersUntil is the same of one whose build knows no question for offers.
+	noOffersUntil atomic.Int64
+	front         frontBox
 	// refusal is what the peer says of this machine's token.
 	refusal relay.Refusal
 }
@@ -1277,25 +1279,7 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 	if err != nil {
 		return peerForwardOutcome{Switch: accountSwitch{switchTransient, "request_build_failed"}}
 	}
-	for key, values := range r.Header {
-		if isHopByHopHeader(key) {
-			continue
-		}
-		for _, value := range values {
-			outReq.Header.Add(key, value)
-		}
-	}
-
-	// The peer picks its own account and injects its own credential, so ours
-	// must not travel. Leaving it on would also hand a local token to a machine
-	// that has no use for it.
-	session.StripSubrouterHeaders(outReq.Header)
-	stripOutboundForwardingHeaders(outReq.Header)
-	outReq.Header.Del("Authorization")
-	outReq.Header.Del("X-Api-Key")
-	// A CLIENT-supplied target must never cross a hop: only this daemon's own
-	// ranking names one.
-	outReq.Header.Del(remotePoolTargetAccountHeader)
+	outReq.Header = s.headerForPeer(r, agentType, sessionID)
 	if target != "" {
 		outReq.Header.Set(remotePoolTargetAccountHeader, target)
 	}
@@ -1304,26 +1288,6 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 	pin := peerPin(r.Context())
 	if pin != "" {
 		outReq.Header.Set("X-Subrouter-Account", pin)
-	}
-
-	// X-Subrouter-Agent is load-bearing, not a nicety. The peer derives the
-	// provider from agent type and NOT from the path, defaulting to codex; a
-	// forwarded Claude request without it asks the peer's codex pool and comes
-	// back "no accounts available" while its Claude pool sits idle.
-	outReq.Header.Set("X-Subrouter-Agent", agentType)
-	if sessionID != "" {
-		// Gives the peer a stable key for its own sticky assignment, which is
-		// what keeps a conversation on one of its accounts across turns.
-		outReq.Header.Set("X-Subrouter-Session", sessionID)
-	}
-	// The model the client asked for, which a rewrite to Opus takes out of
-	// the body; the peer's token recorder reads it (PATCHES §119).
-	if model := clientModel(r); model != "" {
-		outReq.Header.Set(clientModelHeader, model)
-	}
-	outReq.Header.Set(remotePoolHopHeader, strconv.Itoa(remotePoolInboundHop(r)+1))
-	if name := statedClient(r); name != "" {
-		outReq.Header.Set(ClientNameHeader, name)
 	}
 	if pool.Token != "" {
 		outReq.Header.Set("Authorization", "Bearer "+pool.Token)
@@ -1592,6 +1556,49 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		touch:      func() { pool.delegations.touch(key, time.Now(), ttl) },
 	}
 	return out
+}
+
+// headerForPeer is the head of a turn as a peer gets it, or a description of the turn.
+func (s Server) headerForPeer(r *http.Request, agentType, sessionID string) http.Header {
+	header := http.Header{}
+	for key, values := range r.Header {
+		if isHopByHopHeader(key) {
+			continue
+		}
+		for _, value := range values {
+			header.Add(key, value)
+		}
+	}
+	// The peer picks its own account and injects its own credential, so ours
+	// must not travel. Leaving it on would also hand a local token to a machine
+	// that has no use for it.
+	session.StripSubrouterHeaders(header)
+	stripOutboundForwardingHeaders(header)
+	header.Del("Authorization")
+	header.Del("X-Api-Key")
+	// A CLIENT-supplied target must never cross a hop: only this daemon's own
+	// ranking names one.
+	header.Del(remotePoolTargetAccountHeader)
+	// X-Subrouter-Agent is load-bearing, not a nicety. The peer derives the
+	// provider from agent type and NOT from the path, defaulting to codex; a
+	// forwarded Claude request without it asks the peer's codex pool and comes
+	// back "no accounts available" while its Claude pool sits idle.
+	header.Set("X-Subrouter-Agent", agentType)
+	if sessionID != "" {
+		// Gives the peer a stable key for its own sticky assignment, which is
+		// what keeps a conversation on one of its accounts across turns.
+		header.Set("X-Subrouter-Session", sessionID)
+	}
+	// The model the client asked for, which a rewrite to Opus takes out of
+	// the body; the peer's token recorder reads it (PATCHES §119).
+	if model := clientModel(r); model != "" {
+		header.Set(clientModelHeader, model)
+	}
+	header.Set(remotePoolHopHeader, strconv.Itoa(remotePoolInboundHop(r)+1))
+	if name := statedClient(r); name != "" {
+		header.Set(ClientNameHeader, name)
+	}
+	return header
 }
 
 // replayableForwardBody is the request body every peer attempt of a turn -- a

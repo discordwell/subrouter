@@ -68,25 +68,11 @@ func (s Server) handleUsageStatus(w http.ResponseWriter, r *http.Request) {
 				statuses, ok = s.AccountRef.UsageStatusesAvailable(ctx)
 			}
 		} else {
-			// Captured before the sweep: a partial refresh that published while
-			// this sweep ran must not be overwritten by its older view.
-			scoreRevision := uint64(0)
-			if s.SchedulerRef != nil {
-				scoreRevision = s.SchedulerRef.ScoreRevision()
-			}
+			read := s.AccountRef.UsageStatusesAvailable
 			if r.URL.Query().Get("refresh") == "1" {
-				statuses, ok = s.AccountRef.UsageStatusesFreshAvailable(ctx)
-			} else {
-				statuses, ok = s.AccountRef.UsageStatusesAvailable(ctx)
+				read = s.AccountRef.UsageStatusesFreshAvailable
 			}
-			if ok {
-				if s.SchedulerRef != nil {
-					loaded, generation, credentialRevision := s.AccountRef.CredentialSnapshot()
-					s.SchedulerRef.SyncAccountCredentials(generation, credentialRevision, SchedulerAccounts(loaded))
-				}
-				// Scheduler first: normalization reads the scores this call refreshes.
-				s.updateSchedulerFromUsageStatusesAtScoreRevision(ctx, statuses, scoreRevision)
-			}
+			statuses, ok = s.readUsage(ctx, read)
 		}
 		if !ok {
 			// No snapshot and the sweep did not land in time. An error, not
@@ -118,6 +104,27 @@ func (s Server) handleUsageStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	out = s.withKeyedProviderHealth(r.Context(), out)
 	writeJSON(w, s.withCodexCapacityMarks(s.withClaudeCostTiers(withWeeklyCooked(s.withSessionActivity(s.withSessionCounts(s.withRequestTimeExhaustionWindows(out)))))))
+}
+
+// readUsage reads what the providers say of this machine's accounts, and has the choices go
+// by it.
+func (s Server) readUsage(ctx context.Context, read func(context.Context) ([]AccountUsageStatus, bool)) ([]AccountUsageStatus, bool) {
+	// Captured before the sweep: a partial refresh that published while
+	// this sweep ran must not be overwritten by its older view.
+	scoreRevision := uint64(0)
+	if s.SchedulerRef != nil {
+		scoreRevision = s.SchedulerRef.ScoreRevision()
+	}
+	statuses, ok := read(ctx)
+	if ok {
+		if s.SchedulerRef != nil {
+			loaded, generation, credentialRevision := s.AccountRef.CredentialSnapshot()
+			s.SchedulerRef.SyncAccountCredentials(generation, credentialRevision, SchedulerAccounts(loaded))
+		}
+		// Scheduler first: normalization reads the scores this call refreshes.
+		s.updateSchedulerFromUsageStatusesAtScoreRevision(ctx, statuses, scoreRevision)
+	}
+	return statuses, ok
 }
 
 // usageRows are this machine's accounts as its page shows them, and as the needs read them.

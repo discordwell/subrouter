@@ -2,17 +2,23 @@ package proxy
 
 import (
 	"encoding/json"
+	"fmt"
+	"math/rand/v2"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/budget"
+	"github.com/discordwell/subrouter/selectacct"
 )
 
-// described is a Claude chat as one box describes it to another.
-func described(sessionID, target string) placement {
+// describedChat is a Claude chat as one box describes it to another.
+func describedChat(sessionID, target string) placement {
 	header := claudeCodeHeaders()
 	header.Set("X-Claude-Code-Session-Id", sessionID)
 	header.Set("X-Subrouter-Agent", "claude")
@@ -27,34 +33,34 @@ func described(sessionID, target string) placement {
 // asked puts a question to b as a's daemon does.
 func (p *pair) asked(t *testing.T, path string, question, answer any) int {
 	t.Helper()
-	response, err := p.a.peer().ask(t.Context(), path, question, nil)
-	if err != nil || response == nil {
-		t.Fatalf("%s: %v, %v", path, response, err)
+	said, err := p.a.server.askPeer(t.Context(), p.a.peer(), path, question)
+	if err != nil {
+		t.Fatalf("%s: %v", path, err)
 	}
-	if answer != nil && json.NewDecoder(response.Body).Decode(answer) != nil {
-		t.Fatalf("%s: status %d and no answer", path, response.StatusCode)
+	if answer != nil && json.Unmarshal(said.Body, answer) != nil {
+		t.Fatalf("%s: status %d and no answer", path, said.Status)
 	}
-	return response.StatusCode
+	return said.Status
 }
 
 // The owner, 2026-09-28 (P3): the daemon that has an account decides whether it may take
 // work, by one implementation. So a box takes a chat on each account just as it has offered
 // it, and an offer alone changes nothing there.
 func TestABoxTakesAChatJustWhereItOffersTo(t *testing.T) {
-	p := newPair(t, map[string]string{"ann": boxUsage(0)}, map[string]string{
+	p := newPair(t, map[string]string{"ann": boxUsage(100)}, map[string]string{
 		"roomy": boxUsage(10), "spent": boxUsage(100), "pinned": boxUsage(10),
 		"small": e2eUsage(time.Now(), 5, 4*time.Hour, 98, 30*time.Hour), // it takes a chat or a few
 	}, nil, nil)
 	p.b.server.AccountRef.pinOnly.Store(&map[string]bool{"pinned": true})
 
 	take := func(sessionID, target string, crowded bool) int {
-		chat := described(sessionID, target)
+		chat := describedChat(sessionID, target)
 		chat.Crowded = crowded
 		return p.asked(t, placePath, chat, nil)
 	}
 	offers := func(sessionID string) map[string]accountOffer {
 		var answer offerAnswer
-		if status := p.asked(t, offerPath, offerQuestion{placement: described(sessionID, ""), Sessions: []string{sessionID}}, &answer); status != http.StatusOK || answer.Session != "" {
+		if status := p.asked(t, offerPath, offerQuestion{placement: describedChat(sessionID, ""), Sessions: []string{sessionID}}, &answer); status != http.StatusOK || answer.Session != "" {
 			t.Fatalf("asked for an offer: status %d, the chat %q lives there", status, answer.Session)
 		}
 		out := map[string]accountOffer{}
@@ -86,8 +92,154 @@ func TestABoxTakesAChatJustWhereItOffersTo(t *testing.T) {
 	}
 
 	var answer offerAnswer
-	p.asked(t, offerPath, offerQuestion{placement: described("new-roomytrue", ""), Sessions: []string{"nobody", "new-roomytrue"}}, &answer)
-	if answer.Session != "new-roomytrue" || answer.Account != "roomy" {
-		t.Errorf("asked for a chat that lives there: %+v", answer)
+	p.asked(t, offerPath, offerQuestion{placement: describedChat("new-roomytrue", ""), Sessions: []string{"nobody", "new-roomytrue"}}, &answer)
+	if answer.Session != "new-roomytrue" || answer.Account != "roomy" || !answer.Placed {
+		t.Errorf("asked for a chat that has its place there and no answer yet: %+v", answer)
 	}
+	if got := p.claude(t, p.b.front.URL, "answered", nil); got.status != http.StatusOK {
+		t.Fatalf("calibration: %d", got.status)
+	}
+	answer = offerAnswer{}
+	if p.asked(t, offerPath, offerQuestion{placement: describedChat("answered", ""), Sessions: []string{"answered"}}, &answer); answer.Session != "answered" || answer.Placed {
+		t.Errorf("asked for a chat that was answered there: %+v", answer)
+	}
+}
+
+// An account can lack what an offer is worked out from. The box still says what it has, and
+// an offer that could not be written would read as a box with no accounts.
+func TestEveryKindOfAccountIsOffered(t *testing.T) {
+	week, now := int64(7*24*3600), time.Now()
+	window := func(name string, used float64, length, left int64) accounts.UsageWindow {
+		return accounts.UsageWindow{Name: name, UsedPercent: used, LimitWindowSeconds: length, ResetAfterSeconds: left, ResetAt: now.Add(time.Duration(left) * time.Second)}
+	}
+	kinds := map[string]struct {
+		plan    string
+		windows []accounts.UsageWindow
+		want    budget.Standing
+	}{
+		"billed by use":              {"self_serve_business_usage_based", nil, budget.Billed},
+		"billed, at its cap":         {"business", []accounts.UsageWindow{{Name: accounts.CodexSpendWindowName, UsedPercent: 100}}, budget.Spent},
+		"a free plan":                {"free", []accounts.UsageWindow{window("primary", 10, 30*24*3600, 20*24*3600)}, budget.Open},
+		"never read":                 {"", nil, budget.Unread},
+		"no weekly window":           {"plus", []accounts.UsageWindow{window("primary", 10, 5*3600, 3600)}, budget.Unread},
+		"windows of no length":       {"plus", []accounts.UsageWindow{window("primary", 10, 0, 0)}, budget.Unread},
+		"a week that has not begun":  {"plus", []accounts.UsageWindow{window("primary", 0, week, week)}, budget.Open},
+		"more than all of it used":   {"plus", []accounts.UsageWindow{window("primary", 130, week, week/2)}, budget.Spent},
+		"a week with a second to go": {"plus", []accounts.UsageWindow{window("primary", 10, week, 1)}, budget.Open},
+	}
+	p := newPair(t, map[string]string{"ann": boxUsage(0)}, nil, nil, []string{"cody@example.com"})
+	ref := p.b.server.AccountRef
+	for name, kind := range kinds {
+		ref.usageStatusMu.Lock()
+		read := func(row AccountUsageStatus) AccountUsageStatus {
+			if row.Provider == accounts.ProviderCodex {
+				row.PlanType, row.Windows, row.UsageFetchedAt = kind.plan, kind.windows, time.Now()
+			}
+			return row
+		}
+		for key, good := range ref.lastGoodUsage {
+			good.status = read(good.status)
+			ref.lastGoodUsage[key] = good
+		}
+		for i, row := range ref.usageStatusCache {
+			ref.usageStatusCache[i] = read(row)
+		}
+		ref.usageStatusMu.Unlock()
+		chat := describedChat("s", "")
+		chat.URL = "/backend-api/codex/responses"
+		chat.Header.Set("X-Subrouter-Agent", "codex")
+		var answer offerAnswer
+		if status := p.asked(t, offerPath, offerQuestion{placement: chat}, &answer); status != http.StatusOK || len(answer.Offers) != 1 || answer.Offers[0].Standing != kind.want {
+			t.Errorf("%s: status %d, offers %+v; want one that is %s", name, status, answer.Offers, kind.want)
+		}
+	}
+}
+
+// The owner, 2026-09-28 (P3, P7): the best across everything that a daemon can see, and
+// each account judged by its own daemon. So a daemon that asks the others chooses as one
+// daemon with all the accounts would, with chats that begin and end and accounts that fill.
+func TestWhoAsksTheBoxesChoosesAsOneThatKnowsAll(t *testing.T) {
+	const provider = accounts.ProviderClaude
+	compared, full, other := 0, 0, 0
+	for seed := range uint64(40) {
+		draw, now := rand.New(rand.NewPCG(seed, 18)), time.Now()
+		var all []accounts.Account
+		var scores []selectacct.Score
+		for i := range 4 + draw.IntN(16) {
+			used, short := draw.Float64(), draw.Float64()*0.6
+			if draw.IntN(5) == 0 {
+				used = float64(draw.IntN(2)) // a full week, or a spent one
+			}
+			score := selectacct.Score{AccountID: fmt.Sprintf("a%02d", i), Provider: provider, Fresh: true, Headroom: min(1-used, 1-short), ShortHeadroom: 1 - short,
+				WeeklyHeadroom: 1 - used, WeeklyRemaining: 1 - used, WeeklyResetAt: now.Add(time.Duration(1+draw.IntN(160)) * time.Hour),
+				ShortWindowSeconds: 5 * 3600, ShortResetAfterSeconds: int64(draw.IntN(5 * 3600))}
+			scores = append(scores, score)
+			all = append(all, accounts.Account{ID: score.AccountID, Provider: provider, AuthMode: accounts.AuthModeOAuth, Token: "t"})
+		}
+		budgets, live, on := budgetsOf(scores, now), map[string]int{}, map[string]string{}
+		knows := func(which func(i int) bool) (selectacct.Scheduler, []accounts.Account) {
+			var its []selectacct.Score
+			var held []accounts.Account
+			for i := range all {
+				if which(i) {
+					its, held = append(its, scores[i]), append(held, all[i])
+				}
+			}
+			return selectacct.NewScheduler(its).WithBudgets(budgets).WithLiveSessionCounts(live).WithEqualPools(), held
+		}
+		var server Server
+		boxes := []*RemotePool{NewRemotePool("http://b0.invalid", "", ""), NewRemotePool("http://b1.invalid", "", ""), NewRemotePool("http://b2.invalid", "", "")}
+		for range 150 {
+			chat := fmt.Sprint("s", draw.IntN(120))
+			if was := on[chat]; was != "" { // it ends, and begins anew somewhere
+				live[was]--
+				delete(on, chat)
+			}
+			one, everything := knows(func(int) bool { return true })
+			best, err := one.Pick(SchedulerAccounts(everything))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !server.offerOf(one, all[slices.IndexFunc(all, func(a accounts.Account) bool { return a.ID == best.ID })], now).takes() {
+				continue // nobody takes a new chat, and each box is then asked to serve it as it can
+			}
+			here := draw.IntN(3)
+			r := httptest.NewRequest(http.MethodPost, "/v1/messages", nil) // of an agent elsewhere
+			ranking := server.newCrossPoolRanking(r, provider, "", newRemotePoolTurn(r.Context()))
+			for b, peer := range boxes {
+				if b == here {
+					continue
+				}
+				its, held := knows(func(i int) bool { return i%3 == b })
+				wire, err := json.Marshal(offerAnswer{Offers: server.offers(its, held, "")})
+				heard := heardBox{peer: peer, is: answered, at: now}
+				if err != nil || json.Unmarshal(wire, &heard.offerAnswer) != nil {
+					t.Fatalf("over the wire: %v %s", err, wire)
+				}
+				ranking.turn.heard[ranking.model()] = append(ranking.turn.heard[ranking.model()], heard)
+			}
+			own, held := knows(func(i int) bool { return i%3 == here })
+			got, _, err := ranking.place(own, held)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if compared++; got.winner() != best.ID {
+				at := time.Now()
+				if x, y := one.Offer(best, at), one.Offer(schedulerAccount(all[slices.IndexFunc(all, func(a accounts.Account) bool { return a.ID == got.winner() })]), at); budget.Compare(x, y, at) != 0 {
+					t.Fatalf("seed %d: whoever asks chooses %s (%s), and one that knows all %s (%s)", seed, got.winner(), y.Why(at), best.ID, x.Why(at))
+				}
+				other++ // as good, and the daemons do not order those alike
+			}
+			if one.Offer(best, time.Now()).Standing != budget.Open {
+				full++
+			}
+			key := selectacct.ScoreKey(provider, got.winner())
+			live[key]++
+			on[chat] = key
+		}
+	}
+	if full < 500 || other > compared/50 {
+		t.Errorf("of %d choices %d were made with nobody open and %d went to another account that is as good", compared, full, other)
+	}
+	t.Logf("%d choices, %d of them with nobody open, %d to another account that is as good", compared, full, other)
 }
