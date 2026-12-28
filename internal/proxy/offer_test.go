@@ -243,3 +243,24 @@ func TestWhoAsksTheBoxesChoosesAsOneThatKnowsAll(t *testing.T) {
 	}
 	t.Logf("%d choices, %d of them with nobody open, %d to another account that is as good", compared, full, other)
 }
+
+// A chat got its place on the box, and the box fell silent before anybody answered it there.
+// It has no cache to wait for. Seen on 2026-12-27 on a machine cut off from one router, where
+// such a chat waited until its client gave up.
+func TestAChatThatNobodyHasAnsweredWaitsForNoCache(t *testing.T) {
+	l := newLaptopAndBox(t, map[string]string{"ann": usageRolling(0, 150*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
+	if got := l.claude(t, l.home, "answered", nil); got.status != http.StatusOK || l.lastOn(t) != "tok-bee" {
+		t.Fatalf("calibration: status %d on %s", got.status, l.lastOn(t))
+	}
+	l.a.peer().delegations.set("claude:placed", time.Now(), time.Hour, "bee", "b") // as after its first turn was sent there
+	for _, listener := range []*httptest.Server{l.b.front, l.b.back} {
+		listener.CloseClientConnections()
+		listener.Close()
+	}
+	if got := l.claude(t, l.home, "placed", nil); got.status != http.StatusOK || l.lastOn(t) != "tok-ann" {
+		t.Errorf("the chat that was only placed: status %d on %s\n%s", got.status, l.lastOn(t), l.a.logs)
+	}
+	if got := l.claude(t, l.home, "answered", http.Header{"X-Subrouter-No-Retry": {"1"}}); got.status == http.StatusOK {
+		t.Errorf("the chat that has its cache on the box went to %s", l.lastOn(t))
+	}
+}

@@ -248,6 +248,14 @@ func (b *Box) ask(ctx context.Context, over http.RoundTripper) error {
 	return err
 }
 
+// takesPacked learns from the head of its answer how the box takes a long body.
+func (b *Box) takesPacked(header http.Header) bool {
+	how := header.Get(PackedHeader)
+	b.unpacks.Store(how != "")
+	b.joins.Store(how == PackedPieces)
+	return how != ""
+}
+
 // question is ask with one about a turn beside it (HasHeader).
 func (b *Box) question(ctx context.Context, over http.RoundTripper, has string) (http.Header, error) {
 	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
@@ -271,9 +279,7 @@ func (b *Box) question(ctx context.Context, over http.RoundTripper, has string) 
 		conn.noteWorker(response.Header)
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
-	own := response.Header.Get(PackedHeader) != ""
-	b.joins.Store(response.Header.Get(PackedHeader) == PackedPieces)
-	if b.unpacks.Store(own); !own && response.StatusCode != http.StatusOK {
+	if !b.takesPacked(response.Header) && response.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("asked whether it is ready, it answered %s", response.Status)
 	}
 	return response.Header, nil

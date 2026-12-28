@@ -109,7 +109,7 @@ func newWakeBoxServing(t *testing.T, stopped string, daemonHandler http.Handler)
 	if stopped == blackholing {
 		target = "http://" + w.edge(t, daemon.Listener.Addr().String())
 	}
-	w.pool = NewRemotePool(target, wakeTestPeerToken, "").WithName("box")
+	w.pool = asOlder(NewRemotePool(target, wakeTestPeerToken, "").WithName("box"))
 	// Test-sized: a check of the stopped edge costs this, not 3 s.
 	w.pool.health.probeTimeout = 300 * time.Millisecond
 	transport := w.pool.client.Transport.(*http.Transport)

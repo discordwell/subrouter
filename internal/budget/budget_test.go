@@ -556,3 +556,16 @@ func TestScarcity(t *testing.T) {
 		}
 	}
 }
+
+// Chats that are on their way to an account fill it, though its holder has not counted them
+// yet. Else all of forty that begin together are sent to one.
+func TestChatsOnTheirWayFillAnAccount(t *testing.T) {
+	now := time.Now()
+	a := &Account{ID: "a", Meters: []Meter{{Size: 1, Left: 0.9, Window: 7 * 24 * time.Hour, Refills: now.Add(100 * time.Hour)}}, Sessions: 3}
+	offer := a.Unclaimed("", now)
+	for more, want := range map[int]Standing{0: Open, UsualSessions - 4: Open, UsualSessions - 3: Crowded, 40: Crowded} {
+		if got := offer.With(more); got.Standing != want || got.Sessions != 3+more {
+			t.Errorf("with %d more on their way: %v with %d chats, want %v", more, got.Standing, got.Sessions, want)
+		}
+	}
+}

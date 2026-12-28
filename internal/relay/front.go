@@ -249,7 +249,9 @@ func (f *Front) goRound(w http.ResponseWriter, in *http.Request, t *turn) (await
 			return nil
 		case t.kind == elsewhere:
 			f.logger.Info("session goes to another box", "session", t.key.id(), "from", box.Name, "to", t.to.Name, "lives_there", !t.placedTo)
-			t.moves++
+			if t.moves++; t.box.Here != nil && t.said[t.to].ending == silent {
+				delete(t.said, t.to) // the daemon here has just had its word
+			}
 			if t.expects = t.to; !t.placedTo {
 				t.home, t.used, t.lost = t.to, time.Now(), time.Time{} // only that box knows how old its cache is
 			}

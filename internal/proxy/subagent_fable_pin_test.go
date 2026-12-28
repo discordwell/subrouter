@@ -95,6 +95,13 @@ func fablePinBoxAccount(id string, fableSpent bool) verdictPeerAccount {
 }
 
 func (b *fablePinBox) serve(w http.ResponseWriter, r *http.Request) {
+	if answeredOffers(w, r, func() []byte {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return (&verdictPeer{provider: accounts.ProviderClaude, accounts: b.published}).usageBody()
+	}) {
+		return
+	}
 	if answeredHealth(w, r) {
 		return
 	}

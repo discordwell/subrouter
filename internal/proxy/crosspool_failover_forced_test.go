@@ -32,6 +32,7 @@ func TestCrossPoolForcedFailoverRefusalRecomputesOverLocalToo(t *testing.T) {
 		"chip-1": e2eUsage(now, 100, 2*time.Hour, 50, 100*time.Hour), // 5h spent: never eligible
 		"chip-3": e2eUsage(now, 80, 4*time.Hour, 24, 120*time.Hour),  // burn projection: ineligible
 	})
+	box.older = true
 	laptop := newE2ELaptop(t, map[string]string{
 		"fourteen": e2eUsage(now, 0, 4*time.Hour, 0, 120*time.Hour),
 		"fifteen":  e2eUsage(now, 0, 4*time.Hour, 50, 150*time.Hour),
@@ -99,6 +100,7 @@ func TestCrossPoolForcedFailoverRefusalDoesNotPreferALowerPeerOverLocal(t *testi
 		"a-burn": e2eUsage(now, 10, 150*time.Minute, 96, 16*time.Hour),
 		"b7d":    e2eUsage(now, 0, 4*time.Hour, 0, 167*time.Hour),
 	})
+	box.older = true
 	laptop := newE2ELaptop(t, map[string]string{
 		"fourteen": e2eUsage(now, 0, 4*time.Hour, 0, 120*time.Hour),
 		"fifteen":  e2eUsage(now, 0, 4*time.Hour, 50, 150*time.Hour),
@@ -298,6 +300,7 @@ func TestCrossPoolForcedSwitchBackToLocalLeavesTheGiveUpStageArmed(t *testing.T)
 		"a-burn": e2eUsage(now, 10, 150*time.Minute, 96, 16*time.Hour),
 		"b7d":    e2eUsage(now, 0, 4*time.Hour, 0, 167*time.Hour),
 	})
+	box.older = true
 	laptop := newE2ELaptop(t, map[string]string{
 		"fourteen": e2eUsage(now, 0, 4*time.Hour, 0, 120*time.Hour),
 		"fifteen":  e2eUsage(now, 0, 4*time.Hour, 50, 150*time.Hour),

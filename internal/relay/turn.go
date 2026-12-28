@@ -330,6 +330,8 @@ type Carried struct {
 	// Others: the chat's box is away and its cache gone, so it goes on at another box if
 	// one has room for a new chat (ReasonNoOtherBox).
 	Others bool
+	// Came is when the turn came to the front.
+	Came time.Time
 }
 
 type carriedKey struct{}
@@ -396,17 +398,17 @@ func (f *Front) attempt(w http.ResponseWriter, in *http.Request, t *turn, box *B
 	}
 }
 
-// others is the boxes that box may send the turn on to. A far one is told of a
-// silent box too: the chat may live there, and then it waits, unless its cache there
-// is gone, or it was only just given its place there and could not get to it. The
-// daemon here would only place new chats on it.
+// others is the boxes that box may send the turn on to. It is told of a silent box
+// too: the chat may live there, and then it waits, unless its cache there is gone, or it
+// was only just given its place there and could not get to it. The daemon here places a
+// new chat on it once it is back.
 func (t *turn) others(box *Box) (others []*Box) {
 	if t.moves >= movesPerTurn {
 		return nil
 	}
 	for _, other := range t.boxes {
 		said, justPlaced := t.said[other].ending, other == t.expects && other != t.home
-		if other != box && other.Pin != "" && (said == unasked || said == silent && box.Here == nil && !justPlaced && !(other == t.home && !t.lost.IsZero())) {
+		if other != box && other.Pin != "" && (said == unasked || said == silent && !justPlaced && !(other == t.home && !t.lost.IsZero())) {
 			others = append(others, other)
 		}
 	}
@@ -603,7 +605,7 @@ func (t *turn) request(in *http.Request) *http.Request {
 	left := t.left()
 	t.parcel = nil
 	if t.box.Here != nil {
-		out := in.Clone(context.WithValue(in.Context(), carriedKey{}, &Carried{Reaches: reaches, Left: left, Others: t.mayName}))
+		out := in.Clone(context.WithValue(in.Context(), carriedKey{}, &Carried{Reaches: reaches, Left: left, Others: t.mayName, Came: t.began}))
 		t.body.Attach(out)
 		return out
 	}

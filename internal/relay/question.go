@@ -130,7 +130,7 @@ func (b *Box) put(ctx context.Context, over http.RoundTripper, path string, ques
 		conn.noteWorker(response.Header) // or nobody could ask what became of the next turn on it
 	}
 	if response.Header.Get(PackedHeader) != "" {
-		b.unpacks.Store(true) // the next turn may come before a look has asked
+		b.takesPacked(response.Header) // the next turn may come before a look has asked
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, answerMax))
 	if err == nil && response.StatusCode == http.StatusServiceUnavailable && response.Header.Get(ReasonHeader) == ReasonDraining {

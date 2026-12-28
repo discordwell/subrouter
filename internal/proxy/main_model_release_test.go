@@ -34,6 +34,10 @@ func modelChangeScore(id string, fable, opus float64) selectacct.Score {
 // modelChangePeerAccount is modelChangeScore as a peer publishes it.
 func modelChangePeerAccount(id string, fable, opus float64) verdictPeerAccount {
 	score := modelChangeScore(id, fable, opus)
+	for key, pool := range score.ModelScores { // what is there for a model is lost sooner where there is more of it
+		pool.WeeklyResetAt = time.Now().Add(time.Duration((1.2 - pool.Headroom) * 100 * float64(time.Hour)))
+		score.ModelScores[key] = pool
+	}
 	return verdictPeerAccount{Score: score, Pools: score.ModelScores}
 }
 

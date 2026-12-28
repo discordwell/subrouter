@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -73,7 +74,7 @@ func (s Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	var wg sync.WaitGroup
 	for _, p := range s.peers() {
 		wg.Go(func() {
-			theirs, err := p.chatPlaces(r, id, s.peers())
+			theirs, err := s.chatPlacesOf(p, r, id)
 			mu.Lock()
 			defer mu.Unlock()
 			if places = append(places, theirs...); err != "" {
@@ -112,14 +113,16 @@ func (s Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out)
 }
 
-// chatPlaces asks the peer, whose own accounts are on it.
-func (p *RemotePool) chatPlaces(r *http.Request, id string, peers []*RemotePool) (places []chatPlace, unread string) {
-	response, err := p.ask(r.Context(), whosePath, whoseQuestion{Sessions: []string{id}, Person: true}, peers)
+// chatPlacesOf asks the peer, whose own accounts are on it.
+func (s Server) chatPlacesOf(p *RemotePool, r *http.Request, id string) (places []chatPlace, unread string) {
+	ctx, cancel := context.WithTimeout(r.Context(), handoverTimeout)
+	defer cancel()
+	said, err := s.askPeer(ctx, p, whosePath, whoseQuestion{Sessions: []string{id}, Person: true})
 	if err != nil {
 		return nil, peerViewError(err.Error())
 	}
 	var answer whoseAnswer
-	if response == nil || response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&answer) != nil {
+	if said.Status != http.StatusOK || json.Unmarshal(said.Body, &answer) != nil {
 		return nil, "it does not say where its chats are"
 	}
 	for i := range answer.Chats {

@@ -66,6 +66,9 @@ type turnPlacement struct {
 	// active.mu, and meaningful while active.placed holds the turn.
 	on placedAccount
 	at time.Time
+	// taken is from when on what the box that it is on says counts the session, zero while
+	// that is not known.
+	taken time.Time
 	// done: the turn has ended, and its session was handed to the peer
 	// (endTurn). Under active.mu.
 	done bool
@@ -111,6 +114,12 @@ type turnPlacementKey struct{}
 // request's context (Server.goOnWith).
 func withPlacement(ctx context.Context, p *turnPlacement) context.Context {
 	return context.WithValue(ctx, turnPlacementKey{}, p)
+}
+
+// placementOf is the placement of the turn on ctx, or nil.
+func placementOf(ctx context.Context) *turnPlacement {
+	p, _ := ctx.Value(turnPlacementKey{}).(*turnPlacement)
+	return p
 }
 
 // choose runs rank on the live counts as they stand, every other placement in
@@ -224,7 +233,7 @@ func (a *ActiveSessions) setPlacement(p *turnPlacement, on placedAccount) {
 	if a.placed == nil {
 		a.placed = map[*turnPlacement]bool{}
 	}
-	p.on, p.at = on, time.Now()
+	p.on, p.at, p.taken = on, time.Now(), time.Time{}
 	a.placed[p] = true
 }
 
@@ -261,9 +270,18 @@ func (a *ActiveSessions) inFlight(except string) (running, placedKeys map[string
 	return running, placedKeys, local
 }
 
-// placedSince is how many sessions this daemon has placed on on, in flight,
-// with the choice made after bodyAt: the ones a peer's body read at bodyAt
-// cannot have counted. A zero bodyAt counts none.
+// takenOver notes that the box counts the session now.
+func (p *turnPlacement) takenOver() {
+	if p != nil {
+		p.active.mu.Lock()
+		defer p.active.mu.Unlock()
+		p.taken = time.Now()
+	}
+}
+
+// placedSince is how many sessions this daemon has placed on on, in flight, that
+// a peer asked at bodyAt may not have counted: it had not said yet that it has
+// them. A zero bodyAt counts none.
 func (a *ActiveSessions) placedSince(on placedAccount, bodyAt time.Time) int {
 	if a == nil || bodyAt.IsZero() {
 		return 0
@@ -272,7 +290,7 @@ func (a *ActiveSessions) placedSince(on placedAccount, bodyAt time.Time) int {
 	defer a.mu.Unlock()
 	sessions := map[string]bool{}
 	for p := range a.placed {
-		if p.on == on && p.at.After(bodyAt) {
+		if p.on == on && (p.at.After(bodyAt) || p.taken.IsZero() || p.taken.After(bodyAt)) {
 			sessions[p.key] = true
 		}
 	}

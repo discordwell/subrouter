@@ -24,6 +24,7 @@ func TestABoxNobodyHasReadTakesOnlyWhatIsPlacedAnew(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			now := time.Now()
 			box := newE2EBox(t, map[string]string{"theirs": e2eUsage(now, 5, 3*time.Hour, 10, 90*time.Hour)})
+			box.older = true
 			t.Cleanup(box.srv.CloseClientConnections) // the read of its usage, which would hold up the end
 			e2eMeasure(t, box.server)
 			box.usageDelay = time.Minute
