@@ -150,7 +150,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// answer ends in its middle: about one time in 1,300 (2026-12-27).
 	_ = http.NewResponseController(w).EnableFullDuplex()
 	r = r.WithContext(proxy.ClaudeSocketConnContext(r.Context()))
+	// With it Go leaves the rest of the request to us. A request that ends only after this
+	// function has returned makes Go's server panic and drop the connection, and the chat's next
+	// request on it fails. So nobody closes it early, and it is read to its end here.
+	body := r.Body
+	r.Body = io.NopCloser(body)
 	h.guarded.ServeHTTP(&retryAfterWriter{ResponseWriter: w}, r)
+	_, _ = io.Copy(io.Discard, body)
 }
 
 // rewriteForBox sets the headers a box reads, the rules of the peer forward

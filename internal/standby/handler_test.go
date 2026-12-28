@@ -814,3 +814,36 @@ func TestWithNoBoxTheClientGets503AtOnce(t *testing.T) {
 		t.Fatalf("answered after %s, want at once", elapsed)
 	}
 }
+
+// A request whose body nobody had read as its answer was done made Go's server panic and drop the
+// connection, so the chat's next request on it failed, about one time in 20 (found on 2026-12-27, when
+// TestANewTokenFileIsUsedWithoutARestart failed in two of three runs).
+func TestARequestThatNobodyReadLeavesTheConnectionToTheNext(t *testing.T) {
+	hasty := startBox(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "{}") })
+	for _, test := range []struct {
+		name, path string
+		boxes      boxList
+		size       int
+	}{
+		{"no box", "/v1/messages", nil, 13},
+		{"a call that the stand-in answers itself", "/api/claude_code/policy_limits", nil, 13},
+		{"a box that answers a long request before it has read it", "/v1/messages", boxList{hasty.box(t, "a")}, 1 << 20},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var said lockedBuffer
+			front := httptest.NewUnstartedServer(standby.NewHandler(test.boxes, slog.New(slog.DiscardHandler)))
+			front.Config.ErrorLog = log.New(&said, "", 0)
+			front.Start()
+			defer front.Close()
+			for range 20 {
+				resp := send(t, front, http.MethodPost, test.path, bytes.NewReader(make([]byte, test.size)), claudeHeaders())
+				if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if front.Close(); said.String() != "" {
+				t.Errorf("the server says\n%.600s", said.String())
+			}
+		})
+	}
+}
