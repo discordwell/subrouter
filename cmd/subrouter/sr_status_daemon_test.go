@@ -156,9 +156,9 @@ func fresh() *proxy.NormalizedUsage {
 // daemonPages is this machine's daemon as recorded pages: what it answers on
 // each of its two routes.
 type daemonPages struct {
-	own, boxes http.HandlerFunc
-	mu         sync.Mutex
-	asked      []string
+	own, boxes, ledger http.HandlerFunc
+	mu                 sync.Mutex
+	asked              []string
 }
 
 func (d *daemonPages) serve(t *testing.T) {
@@ -175,6 +175,8 @@ func (d *daemonPages) serve(t *testing.T) {
 			d.own(w, req)
 		case req.URL.Path == proxy.PeersUsageStatusPath && d.boxes != nil:
 			d.boxes(w, req)
+		case req.URL.Path == proxy.AccountLedgerPath && d.ledger != nil:
+			d.ledger(w, req)
 		default:
 			http.NotFound(w, req)
 		}

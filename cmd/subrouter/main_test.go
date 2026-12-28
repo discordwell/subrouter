@@ -528,6 +528,7 @@ func TestDirectSRCommandNames(t *testing.T) {
 		"sessions",
 		"setup",
 		"spend",
+		"stats",
 		"status",
 		"storage",
 		"switch",

@@ -95,6 +95,9 @@ Usage:
                         and what they would cost, and its cache rebuilds
   sr plot               Chart 7-day burn pace per provider, with its ceiling
                         and the unspent accounts expiring soonest
+  sr stats [<account>] [--weeks N] [--json]
+                        What each account gave, what was used and lost and why,
+                        and what its tokens would have cost at the API
   sr agent claude|codex -m MODEL -e EFFORT -f BRIEF.md
                         Start another agent through the pool and print its answer
                         as JSON. sr agent help has the options
@@ -726,6 +729,8 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 		return r.upstreamErrors(ctx, args[1:])
 	case "plot":
 		return r.plot(ctx, args[1:])
+	case "stats":
+		return r.stats(ctx, args[1:])
 	case "agent":
 		return r.agent(args[1:])
 	case "oai", "openai":
@@ -800,7 +805,7 @@ func shouldRouteSRCommand(command string) bool {
 	// replaced that combined view with the box alone, which is the other half of
 	// the bug fixed above -- `sr status` never even reached r.status. plot
 	// draws the same pool, and runRemoteAccountCommand has no arm for it.
-	case "status", "plot":
+	case "status", "plot", "stats":
 		return false
 	// agent runs agents on this machine.
 	case "agent":

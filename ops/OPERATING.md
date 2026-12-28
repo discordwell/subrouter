@@ -89,7 +89,7 @@ A script can go by the exit status of these commands and of `sr claude reset`, `
 - the cache rebuilds by cause, with the tokens that they wrote;
 - how far each meter rose in the same time, in points of 100.
 
-The last three are the `tokenomics` block ([Read an account's tokenomics](#read-an-accounts-tokenomics)). `srq tokens` has all accounts side by side.
+The last three are the `tokenomics` block ([Read an account's tokenomics](#read-an-accounts-tokenomics)). [`sr stats`](#read-what-the-accounts-gave) has all accounts side by side, by the week.
 
 ### A Codex account that does not serve
 
@@ -266,11 +266,12 @@ The history is `usage-history.jsonl`, beside `token-usage.jsonl` and `sessions.j
 
 ### Read an account's tokenomics
 
-Tokenomics says, for each account, how many tokens of each kind it spent over the last 24 hours or 7 days, what those tokens would cost at Anthropic's API list prices, and how far its meters rose meanwhile (§119). Put the dollars beside the rise to judge what the subscription buys: an account that spent $400 of list-price tokens for 10 points of its week cost $40 per 1% of the week.
+Tokenomics says, for each account, how many tokens of each kind it spent over the last 24 hours or 7 days, what those tokens would cost at the provider's API list prices, and how far its meters rose meanwhile (§119). Put the dollars beside the rise to judge what the subscription buys: an account that spent $400 of list-price tokens for 10 points of its week cost $40 per 1% of the week.
 
 ```bash
-srq tokens                     # every account on this daemon and each peer, over 24 hours
-srq tokens --window 7d --json  # 7 days, as JSON
+sr status <account>         # both windows of one account
+sr status <account> --json  # the same as JSON
+sr stats                    # all accounts by the week, in place of the old srq tokens
 ```
 
 The token kinds:
@@ -283,12 +284,20 @@ A rebuild is a turn that wrote more of the cache than it read: most of the promp
 
 What the figures cannot say:
 
-- The prices are the API's, not what the subscription costs. Fast mode counts at twice its model's price, under `<model>:fast`. Codex models are not priced, and each is named as unpriced. Haiku 5.5's higher price above 100K prompt tokens is not applied.
+- The prices are the API's, not what the subscription costs. Fast mode counts at twice its model's price, under `<model>:fast`. A model without a list price in `internal/ledger/prices.go` is named as unpriced. The higher prices of Haiku 5.5 above 100K prompt tokens and of OpenAI's models above 272K are not applied.
 - Each daemon counts the turns its own accounts serve, and remembers only the threads it served. A warm session that subrouter moves to the other daemon reads `first` there, which counts subrouter's move as the client's. A turn the laptop rewrote to Opus before sending it to a box reads `substitution` on the box, because the forward carries the model the client asked for. The first rebuild of each thread after a restart reads `first`.
 - A meter's rise needs its usage history: `covered` under 1 means part of the window had no readings. The rise sums every increase, and a claimed reset or a roll takes nothing off it, so over a window with claims it can pass 100 points. Only the few minutes across each claim or roll go uncounted.
 - The block is computed at most once a minute, so `to` can be a minute old.
 
-With `?detail=1`, each own row of `/_subrouter/usage-status` carries the block as `tokenomics`, keyed `24h` and `7d`, and `/_subrouter/peers/usage-status` asks each box for it. §119.2 lists every field. A daemon from before §119 publishes none, and neither does a box that is too slow just then: `srq tokens` says so for its accounts. The counts come from `token-usage.jsonl` (30 days), whose rows carry `cache_write_5m_input_tokens`, `cache_write_1h_input_tokens`, `cache_rebuilds` and `cache_rebuild_write_tokens` since §119. Nothing ranks or routes on any of it.
+With `?detail=1`, each own row of `/_subrouter/usage-status` carries the block as `tokenomics`, keyed `24h` and `7d`, and `/_subrouter/peers/usage-status` asks each box for it. §119.2 lists every field. A daemon from before §119 publishes none, and neither does a box that is too slow just then, and the page says so. The counts come from `token-usage.jsonl` (30 days), whose rows carry `cache_write_5m_input_tokens`, `cache_write_1h_input_tokens`, `cache_rebuilds` and `cache_rebuild_write_tokens` since §119. Nothing ranks or routes on any of it.
+
+### Read what the accounts gave
+
+`sr stats` says what each account gave, what was used of it, what was lost and why, and what its tokens would have cost at the API. `sr stats <account>` lists the budgets of one, `--weeks N` looks back further than 12 weeks or less far, and `--json` gives every figure.
+
+A budget is one full weekly meter. An account is given one when its week rolls, one when it uses a saved reset, and one when the provider resets it by surprise. A saved reset of Claude's Fable limit gives part of a week back, and counts as that part. Used is the highest reading of a budget. Lost is the rest, by what ended the budget: the week rolled, a surprise reset cut it off, or a saved reset was used early. A Codex week that has not begun is no budget, and counts as time that was never begun. The share of what the plans alone would have given divides what was used by one budget for each week that passed, so over 100% means that resets were turned into work. A surprise reset is one line for all the accounts that it reached within six hours, with how much of them was used by then: at 100% it came at the perfect time. What a week is worth is the API price of what was done with a budget over the share of it that was used, as the median of the budgets of which 40% or more was used, nine tenths of that by one model. A budget that comes to under a third of the median was used outside subrouter too, so it is left out and counted. What was lost as subrouter moved a chat is what it cost to write a cache again, or for Codex to send the input as new, over what reading it would have cost. A chat that moves from one machine to another counts there as a new one, and is not in this figure. A saved reset that was used outside subrouter counts as a surprise.
+
+Each daemon keeps these figures for ever in `account-ledger.jsonl`, some 120 KB a year for each account, while the records that they come from are dropped after 30 and 35 days. It writes a day (UTC) an hour after its end, and a budget once its week would have rolled, since OpenAI's page has gone back to a week that it had left. Until then `sr stats` takes them from the records.
 
 ## Avoid the dangerous commands
 
@@ -334,7 +343,6 @@ env -u CODEX_HOME -u SUBROUTER_CLOUD_CONFIG SUBROUTER_STATE_DIR=$t/state HOME=$t
 | `srq selftest` | The regression fixtures. It needs no daemon. |
 | `srq resets [--json]` | Every saved reset in the pool, soonest expiry first, with when each one's expiry window opens, then the totals per kind and expiry date (§91, §95). |
 | `srq burn [--json]` | How fast the pool spends each weekly meter, with the trend and the share at the limit (§92.2). |
-| `srq tokens [--window 24h\|7d] [--json] [--local\|--remote]` | Each account's tokens by kind, rebuilds by cause, the API list price of its tokens and its meters' rise, with the pool's totals (§119). |
 
 `srq serving` prints `<account>` for a local session, and `<account> on <peer>  [remote]` for one a peer serves, with exit code 0. It prints `unassigned (session ...)` and exits 1 when the daemon has no row for the session. That happens before the session's first model turn, for a client that does not route through subrouter, and after a peer hold lapses.
 
@@ -877,6 +885,7 @@ When a claim's record has a reading before and after it, the daemon compares it 
 | `~/.config/subrouter/cloud.json` | Written by `sr setup`. It holds the proxy token. |
 | `~/Library/Logs/subrouter.err.log` | The daemon log, with rotated copies `.1` to `.3`. |
 | `~/.subrouter/usage-history.jsonl` | The daemon's own meter readings and reset claims, 35 days, at most 32 MiB (§92). |
+| `~/.subrouter/account-ledger.jsonl` | What each account gave and what was done with it, a line for each budget and for each day and model. Kept for ever, and made from the two files beside it, which forget. `sr stats` reads it. |
 | `~/.subrouter/session-burn.json` | What a running session was measured to spend on each account, kept for the next start (§156.2). Deleted, it is measured anew. |
 | `~/.subrouter/token-usage.jsonl` | The daemon's own accounts' tokens per hour, model and client, with cache writes by lifetime and rebuilds by cause (§119), 30 days. |
 
@@ -897,6 +906,7 @@ All are on `127.0.0.1:31415`, where they answer loopback with no token, and on `
 | `POST /_subrouter/reload-accounts` | Re-reads the store. |
 | `GET /_subrouter/drain-status` | Whether the daemon is draining. `sr drain`, `sr resume`, and `sr drain-status` use the drain socket. |
 | `POST /_subrouter/claude-reset` | Claims a saved Claude reset. Use `sr claude reset` only, and only when asked. |
+| `GET /_subrouter/account-ledger` | The ledger of the last 12 weeks, or `?weeks=N`, and the budgets that still run. `?boxes=1` adds that of each box. |
 | `GET /_subrouter/burn.json` | The pool's burn per meter over this daemon's and every peer's accounts, with the trend, the share at the limit, each account's figures (§92.2), and whether the pool needs its saved resets (`need`, §94.1). |
 
 `DELETE /_subrouter/accounts` removes one account's credential, which cannot be undone. Unlike the routes above, it needs a credential even on loopback: the account-import token, the admin token, or a tailnet identity the daemon allows. Over `control.sock` it needs none. `confirm` must repeat the account. With `provider=codex` or `provider=claude` (§136), only that provider's store is touched, a Codex account must match its whole name, and `confirm` is `<provider>:<account>`. With `provider=codex`, a name that two records share answers 409 and names neither, because the import token may remove accounts but not list them, and a name with no Codex account answers 404 with JSON, `{"error":"account not found","held_as":[...]}`: `claude` for a Claude profile of exactly that name, or another provider's id for its key. The reply carries `removed_from` and, when it removed a Codex record, `codex_label`, the name views print for it. Without `provider`, both stores are tried and a Codex account is matched by any unique part of its email, as before §136. Use `sr codex remove` or `sr claude remove --server` rather than the route.
