@@ -83,7 +83,7 @@ srq pool        # per-provider status and each account's new-session verdict
 srq resets      # every saved reset in the pool, soonest expiry first, with when its expiry window opens
 srq selftest    # regression fixtures; needs no daemon
 srq burn        # how fast the pool spends each weekly meter, with its trend
-srq tokens [--window 24h|7d] [--json] [--local|--remote]   # each account's tokens by kind, at API list prices, beside its meters' rise
+sr stats [<account>] [--weeks N] [--json]   # what each account gave, what was used and lost and why, and its tokens at API list prices, by the week
 ```
 
 To query a daemon over the tailnet, set `SUBROUTER_ADDR`, and `SUBROUTER_ADMIN_TOKEN` or `SUBROUTER_ADMIN_TOKEN_FILE`. Never derive the session id from transcript filenames. `CLAUDE_CODE_SESSION_ID` is in the environment, and a glob of `~/.claude/projects/*/*.jsonl` returns whichever session wrote last.
@@ -168,10 +168,10 @@ To see every reset an account holds, read the `resets` list on its `usage-status
 
 ## Read an account's tokenomics (§119)
 
-`srq tokens` shows, per account on this daemon and each peer, the tokens it spent over the window (`--window 24h`, the default, or `7d`) by kind: cache reads, 1-hour and 5-minute cache writes (`+u` marks writes that came with no breakdown), uncached input and output. Beside them it gives the rebuilds (turns that wrote more of the cache than they read) with their write tokens, what the tokens would cost at Anthropic's API list prices, the week and Fable meters' rise in points, and the dollars per 1% of the week. The pool line splits the cost by kind and names the rebuilds subrouter caused: `switch` (another account within the hour) and `substitution` (Opus served for the Fable asked for, or back). `first`, `model`, `expired` and `other` are the client's doing, and `untracked` is unknown.
+`sr status <account>` shows the tokens that one account spent over the last 24 hours and 7 days by kind: cache reads, 1-hour and 5-minute cache writes, writes that came with no breakdown, other input and output. Beside them it gives what they would cost at the provider's API list prices, the rebuilds (turns that wrote more of the cache than they read) by cause with their write tokens, and the rise of its meters in points. `switch` (another account within the hour) and `substitution` (Opus served for the Fable asked for, or back) are subrouter's doing. `first`, `model`, `expired` and `other` are the client's, and `untracked` is unknown. `sr stats` has all accounts side by side by the week, with the weeks that each was given, used and lost (`ops/OPERATING.md`, "Read what the accounts gave", says how it counts).
 
 - The source is the `tokenomics` block, keyed `24h` and `7d`, on each own row of `/_subrouter/usage-status`, and for the boxes of `/_subrouter/peers/usage-status`, when either is asked with `?detail=1`. A row without it is a daemon from before §119, one with its token recorder off, or a box that was too slow to answer just then.
-- The dollars are list prices, not the subscription's cost. A `<model>:fast` label is fast mode at twice the price. Codex models are unpriced and named as such.
+- The dollars are list prices, not the subscription's cost. A `<model>:fast` label is fast mode at twice the price. A model without a list price is named as such.
 - Each daemon remembers only the threads it served, so a warm session that moves between daemons reads `first` on the one it lands on, which undercounts subrouter's share. A turn the laptop rewrote to Opus before forwarding it reads `substitution` on the box, because the forward carries the client's model in `X-Subrouter-Client-Model`.
 - A meter's `covered` under 1 means part of the window had no readings. Its rise sums every increase, and a claimed reset or a roll takes nothing off it, so with claims it can pass 100 points.
 - Each daemon computes the block at most once a minute. Nothing ranks or routes on it.
