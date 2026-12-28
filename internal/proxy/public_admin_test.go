@@ -246,7 +246,7 @@ func TestPeerTokenIsNeverAdmin(t *testing.T) {
 			if route.public && !route.publicAdmin {
 				continue // health, ready and the proxy
 			}
-			if route.pattern == "/_subrouter/usage-status" ||
+			if route.pattern == "/_subrouter/usage-status" || route.pattern == AccountLedgerPath ||
 				route.pattern == "/_subrouter/stream-stats" || route.pattern == "/_subrouter/traffic" ||
 				route.pattern == "/_subrouter/" {
 				// the peer's one read; unauthenticated

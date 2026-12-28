@@ -127,6 +127,15 @@ func (s Server) routeTable() []serverRoute {
 			publicHandler: s.requireProxyToken(s.handleUsageStatus, true),
 			publicAdmin:   true,
 		},
+		// What each account gave and what was done with it, for `sr stats`: behind the same gates as usage-status, since a
+		// box is read over the same link and with the same token.
+		{
+			pattern:       AccountLedgerPath,
+			handler:       s.requireAdminOrPeerRead(s.handleAccountLedger),
+			public:        true,
+			publicHandler: s.requireProxyToken(s.handleAccountLedger, true),
+			publicAdmin:   true,
+		},
 		// The other boxes ask what this one offers a session, place it here and ask
 		// whose it is (PATCHES §153). Public, because the boxes' link is the public
 		// listener; handoverAllowed is the gate.

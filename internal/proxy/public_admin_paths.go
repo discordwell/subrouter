@@ -15,6 +15,7 @@ var publicAdminPatterns = []string{
 	"/_subrouter/accounts",
 	"/_subrouter/account-status",
 	"/_subrouter/usage-status",
+	AccountLedgerPath,
 	"/_subrouter/qwen-console",
 	"/_subrouter/rate-limit-reset",
 	"/_subrouter/reset-credits",
