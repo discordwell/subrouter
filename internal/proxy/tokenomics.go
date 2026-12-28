@@ -307,7 +307,7 @@ func tokenomicsWindowOf(models map[string]tokenUsageCounts, series []usageAccoun
 		if window.Meters == nil {
 			window.Meters = map[string]TokenomicsMeter{}
 		}
-		span := meterSpanOver(meter.segments(), meter.latest, from.UnixMicro(), to.UnixMicro())
+		span := meterSpanOver(usageSegments(meter.points), meter.latest, from.UnixMicro(), to.UnixMicro())
 		window.Meters[meter.meter] = TokenomicsMeter{Rise: roundBurn(math.Max(0, span.rise)), Covered: roundBurn(span.covered / length)}
 	}
 	return window

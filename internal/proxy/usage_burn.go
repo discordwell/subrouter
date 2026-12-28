@@ -89,7 +89,7 @@ func (h *UsageHistory) accountBurn(provider, account string, now time.Time) Usag
 	}
 	out := UsageBurn{}
 	for _, series := range found {
-		out[series.meter] = meterBurn(series.segments(), series.latest, now)
+		out[series.meter] = meterBurn(usageSegments(series.points), series.latest, now)
 	}
 	return out
 }
@@ -100,10 +100,6 @@ type usageAccountSeries struct {
 	points []usageMeterReading
 	latest usageMeterReading
 }
-
-// segments splits the series. Claims only name a segment's cause; its bounds
-// are the points'.
-func (series usageAccountSeries) segments() []usageSegment { return usageSegments(series.points, nil) }
 
 // accountSeries copies each meter series account holds from usageBurnMaxGap
 // before since on, with one point before that, so a stretch across since is
@@ -128,7 +124,7 @@ func (h *UsageHistory) accountSeries(provider, account string, since time.Time) 
 }
 
 // meterBurn reads each window from one meter's segments.
-func meterBurn(segments []usageSegment, latest usageMeterReading, now time.Time) UsageMeterBurn {
+func meterBurn(segments [][]usageMeterReading, latest usageMeterReading, now time.Time) UsageMeterBurn {
 	out := UsageMeterBurn{}
 	end := now.UnixMicro()
 	for _, window := range usageBurnWindows {
@@ -162,7 +158,7 @@ type usageMeterSpan struct {
 
 // meterSpanOver reads one meter's segments over [from, to], in Unix
 // microseconds.
-func meterSpanOver(segments []usageSegment, latest usageMeterReading, from, to int64) usageMeterSpan {
+func meterSpanOver(segments [][]usageMeterReading, latest usageMeterReading, from, to int64) usageMeterSpan {
 	var span usageMeterSpan
 	cover := func(left usageMeterReading, at int64) {
 		if at-left.At > usageBurnMaxGap.Microseconds() {
@@ -176,15 +172,14 @@ func meterSpanOver(segments []usageSegment, latest usageMeterReading, from, to i
 	}
 	var prev *usageMeterReading
 	for _, segment := range segments {
-		for i := range segment.Points {
-			point := segment.Points[i]
+		for i, point := range segment {
 			if prev != nil && point.At > prev.At {
 				if i > 0 {
 					span.rise += (point.Used - prev.Used) * overlapMicros(prev.At, point.At, from, to) / float64(point.At-prev.At)
 				}
 				cover(*prev, point.At)
 			}
-			prev = &segment.Points[i]
+			prev = &segment[i]
 		}
 	}
 	if prev != nil && latest.At > prev.At {
