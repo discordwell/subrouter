@@ -25,28 +25,6 @@ func withUsageHistoryMaxBytes(limit int64) usageHistoryOption {
 	return func(h *UsageHistory) { h.maxBytes = limit }
 }
 
-// segments splits one meter's points into segments.
-func (h *UsageHistory) segments(provider, account, meter string) []usageSegment {
-	if h == nil {
-		return nil
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	var points []usageMeterReading
-	if series := h.series[usageSeriesKey{provider, account, meter}]; series != nil {
-		points = append(points, series.points...)
-	}
-	var claims []int64
-	for _, list := range [][]usageClaim{h.claims, h.pending} {
-		for _, claim := range list {
-			if claim.Provider == provider && claim.Account == account && !claim.Failed {
-				claims = append(claims, claim.At)
-			}
-		}
-	}
-	return usageSegments(points, claims)
-}
-
 func (l *tokenUsageLRU[V]) len() int { return l.order.Len() }
 
 func tokenUsageFromWebSocketMessage(body []byte) (usage tokenUsage, model string, ok bool, terminal bool) {

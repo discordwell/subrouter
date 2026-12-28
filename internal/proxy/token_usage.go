@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -12,7 +11,6 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -1499,63 +1497,24 @@ func (t *TokenUsageRecorder) restorePending(rows []TokenUsageRow) {
 }
 
 func (t *TokenUsageRecorder) appendRows(rows []TokenUsageRow) error {
-	if len(rows) == 0 {
-		return nil
-	}
-	var buffer bytes.Buffer
-	for _, row := range rows {
-		line, err := json.Marshal(row)
-		if err != nil {
-			return err
-		}
-		buffer.Write(line)
-		buffer.WriteByte('\n')
-	}
 	t.fileMu.Lock()
 	defer t.fileMu.Unlock()
-	if err := os.MkdirAll(filepath.Dir(t.path), 0o700); err != nil {
-		return err
-	}
-	file, err := os.OpenFile(t.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := file.Write(buffer.Bytes()); err != nil {
-		_ = file.Close()
-		return err
-	}
-	return file.Close()
+	_, err := fsutil.AppendLines(t.path, rows)
+	return err
 }
 
 // readFileLocked sums the log into one count per key, dropping rows older
 // than the cutoff. The caller holds fileMu.
 func (t *TokenUsageRecorder) readFileLocked(cutoff int64) (map[tokenUsageKey]tokenUsageCounts, error) {
 	merged := map[tokenUsageKey]tokenUsageCounts{}
-	file, err := os.Open(t.path)
-	if err != nil {
-		return merged, err
-	}
-	defer file.Close()
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
+	err := fsutil.ReadLines(t.path, func(row TokenUsageRow) {
+		if key, counts, ok := tokenUsageKeyForRow(row); ok && key.Hour >= cutoff {
+			existing := merged[key]
+			existing.add(counts)
+			merged[key] = existing
 		}
-		var row TokenUsageRow
-		if json.Unmarshal(line, &row) != nil {
-			continue
-		}
-		key, counts, ok := tokenUsageKeyForRow(row)
-		if !ok || key.Hour < cutoff {
-			continue
-		}
-		existing := merged[key]
-		existing.add(counts)
-		merged[key] = existing
-	}
-	return merged, scanner.Err()
+	})
+	return merged, err
 }
 
 // compact rewrites the log as one row per key within the retention window.
@@ -1571,17 +1530,7 @@ func (t *TokenUsageRecorder) compact() error {
 		}
 		return err
 	}
-	rows := sortedTokenUsageRows(merged, 0)
-	var buffer bytes.Buffer
-	for _, row := range rows {
-		line, err := json.Marshal(row)
-		if err != nil {
-			return err
-		}
-		buffer.Write(line)
-		buffer.WriteByte('\n')
-	}
-	if err := fsutil.WriteFileAtomic(t.path, buffer.Bytes(), 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(t.path, fsutil.Lines(sortedTokenUsageRows(merged, 0)), 0o600); err != nil {
 		return err
 	}
 	t.lastCompactedHr = now.Truncate(time.Hour).Unix()

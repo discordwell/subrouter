@@ -1,17 +1,13 @@
 package proxy
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"math"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -62,13 +58,6 @@ const (
 	// usageMeterPoolPrefix, followed by the pool's feature, is a Codex model
 	// pool's own week.
 	usageMeterPoolPrefix = "week:"
-)
-
-// How a segment began.
-const (
-	usageSegmentRoll  = "roll"
-	usageSegmentClaim = "claim"
-	usageSegmentDrop  = "drop"
 )
 
 // usageMeterReading is one meter as one reading gave it, on the wire: inside
@@ -550,41 +539,9 @@ func (h *UsageHistory) noteWrite(err error) {
 }
 
 func (h *UsageHistory) appendLines(lines []usageHistoryLine) (int64, error) {
-	if len(lines) == 0 {
-		return 0, nil
-	}
 	h.fileMu.Lock()
 	defer h.fileMu.Unlock()
-	var buffer bytes.Buffer
-	for _, line := range lines {
-		raw, err := json.Marshal(line)
-		if err != nil {
-			continue
-		}
-		buffer.Write(raw)
-		buffer.WriteByte('\n')
-	}
-	if err := os.MkdirAll(filepath.Dir(h.path), 0o700); err != nil {
-		return 0, err
-	}
-	file, err := os.OpenFile(h.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return 0, err
-	}
-	// One write: a worker that is retiring and the one replacing it append
-	// to the same file, and O_APPEND keeps whole writes from interleaving.
-	if _, err := file.Write(buffer.Bytes()); err != nil {
-		_ = file.Close()
-		return 0, err
-	}
-	info, statErr := file.Stat()
-	if err := file.Close(); err != nil {
-		return 0, err
-	}
-	if statErr != nil {
-		return 0, statErr
-	}
-	return info.Size(), nil
+	return fsutil.AppendLines(h.path, lines)
 }
 
 // compact rewrites the file as its lines once each, oldest first, without
@@ -607,51 +564,17 @@ func (h *UsageHistory) compact() ([]usageHistoryLine, error) {
 	if errors.Is(readErr, os.ErrNotExist) {
 		return lines, nil
 	}
-	var buffer bytes.Buffer
-	for _, line := range lines {
-		raw, err := json.Marshal(line)
-		if err != nil {
-			continue
-		}
-		buffer.Write(raw)
-		buffer.WriteByte('\n')
-	}
-	return lines, fsutil.WriteFileAtomic(h.path, buffer.Bytes(), 0o600)
+	return lines, fsutil.WriteFileAtomic(h.path, fsutil.Lines(lines), 0o600)
 }
 
-// usageHistoryMaxLine is far longer than any line the history writes, so a
-// longer one is damage.
-const usageHistoryMaxLine = 64 << 10
-
-// readUsageHistoryFile reads every line it can decode; a line it cannot, or
-// one longer than usageHistoryMaxLine, is skipped. Ending the read there
-// instead would load nothing and stop every compaction, and with it the 35
-// days and the size bound, until the file was removed.
-func readUsageHistoryFile(path string) ([]usageHistoryLine, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	var lines []usageHistoryLine
-	reader := bufio.NewReaderSize(file, usageHistoryMaxLine)
-	for {
-		raw, err := reader.ReadSlice('\n')
-		overlong := errors.Is(err, bufio.ErrBufferFull)
-		for errors.Is(err, bufio.ErrBufferFull) {
-			_, err = reader.ReadSlice('\n')
-		}
-		var line usageHistoryLine
-		if !overlong && json.Unmarshal(raw, &line) == nil && line.valid() {
+// readUsageHistoryFile reads every whole line.
+func readUsageHistoryFile(path string) (lines []usageHistoryLine, err error) {
+	err = fsutil.ReadLines(path, func(line usageHistoryLine) {
+		if line.valid() {
 			lines = append(lines, line)
 		}
-		if errors.Is(err, io.EOF) {
-			return lines, nil
-		}
-		if err != nil {
-			return lines, err
-		}
-	}
+	})
+	return lines, err
 }
 
 func (line usageHistoryLine) valid() bool {
@@ -730,50 +653,23 @@ func (h *UsageHistory) dropBeforeLocked(cutoff int64) {
 	h.claims = h.claims[drop:]
 }
 
-// usageSegment is a run of one meter's points inside one budget: burn is
-// never read across its start. Cause is how it began: roll, claim or drop,
-// and "" for the first one the history holds.
-type usageSegment struct {
-	Cause  string
-	Points []usageMeterReading
-}
-
-// usageSegments starts a segment where the roll of a started week moved by
-// more than usageSegmentRollMove, or where the used fraction fell. The cause
-// is claim when a claim that landed lies between the two points, roll when
-// the old roll time has passed, and drop otherwise.
-func usageSegments(points []usageMeterReading, claims []int64) []usageSegment {
-	var out []usageSegment
-	for i, point := range points {
-		if i == 0 {
-			out = append(out, usageSegment{Points: []usageMeterReading{point}})
-			continue
+// usageSegments cuts one meter's points into runs inside which it only rises: a new one begins where the roll of a started
+// week moved by more than usageSegmentRollMove, or where the used fraction fell. Burn is never read across a cut, and
+// weekBudgets says what each cut was.
+func usageSegments(points []usageMeterReading) [][]usageMeterReading {
+	var out [][]usageMeterReading
+	begun := 0
+	for i := 1; i <= len(points); i++ {
+		if i < len(points) {
+			prev, point := points[i-1], points[i]
+			moved := !prev.Unstarted && !point.Unstarted && prev.Roll != 0 && point.Roll != 0 &&
+				time.Duration(absInt64(point.Roll-prev.Roll))*time.Second > usageSegmentRollMove
+			if !moved && point.Used >= prev.Used-usageSegmentFall {
+				continue
+			}
 		}
-		prev := points[i-1]
-		moved := !prev.Unstarted && !point.Unstarted && prev.Roll != 0 && point.Roll != 0 &&
-			time.Duration(absInt64(point.Roll-prev.Roll))*time.Second > usageSegmentRollMove
-		if !moved && point.Used >= prev.Used-usageSegmentFall {
-			last := &out[len(out)-1]
-			last.Points = append(last.Points, point)
-			continue
-		}
-		cause := usageSegmentDrop
-		switch {
-		case claimBetween(claims, prev.At, point.At):
-			cause = usageSegmentClaim
-		case prev.Roll != 0 && prev.Roll*1_000_000 <= point.At:
-			cause = usageSegmentRoll
-		}
-		out = append(out, usageSegment{Cause: cause, Points: []usageMeterReading{point}})
+		out = append(out, points[begun:i])
+		begun = i
 	}
 	return out
-}
-
-func claimBetween(claims []int64, after, through int64) bool {
-	for _, at := range claims {
-		if at > after && at <= through {
-			return true
-		}
-	}
-	return false
 }
