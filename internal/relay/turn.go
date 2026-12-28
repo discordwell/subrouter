@@ -692,6 +692,9 @@ func (c carrier) RoundTrip(out *http.Request) (*http.Response, error) {
 			c.wantConnections()
 		}
 	}, Got1xxResponse: func(_ int, header textproto.MIMEHeader) error {
+		if conn := s.conn.Load(); conn != nil {
+			conn.noteWorker(http.Header(header)) // so that a turn on a new connection that breaks can be asked about
+		}
 		if lacks := header.Get(LacksHeader); lacks != "" && parcel != nil {
 			parcel.Hear(lacks)
 			s.heard.Store(true)

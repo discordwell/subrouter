@@ -168,18 +168,24 @@ func TestAShortTurnGoesUnaskedAndIsFoundAgain(t *testing.T) {
 }
 
 func TestAnUploadThatBreaksOffGoesOnWhereItWas(t *testing.T) {
-	for what, breaks := range map[string]func(w *world){
-		"it breaks": func(w *world) { w.box("a").cut(syscall.ECONNRESET) },
-		"it dies":   func(w *world) { w.box("a").cut(nil) },
+	for what, c := range map[string]struct {
+		anew   bool // on a connection on which the box had not spoken yet, 2026-12-27
+		breaks func(w *world)
+	}{
+		"it breaks":                 {false, func(w *world) { w.box("a").cut(syscall.ECONNRESET) }},
+		"it dies":                   {false, func(w *world) { w.box("a").cut(nil) }},
+		"it breaks when it was new": {true, func(w *world) { w.box("a").cut(syscall.ECONNRESET) }},
 	} {
 		t.Run(what, func(t *testing.T) {
 			inKeepersWorld(t, func(w *world, a *keeper, send func(string) answer) {
-				w.livesOn("s", "a") // so that the connection has spoken
+				if !c.anew {
+					w.livesOn("s", "a")
+				}
 				broke := false
 				a.each = func(n int) {
 					if n > 2*mb && !broke {
 						broke = true
-						breaks(w)
+						c.breaks(w)
 					}
 				}
 				got := send(chatOf("m", noise[:4*mb], "1"))
