@@ -47,6 +47,9 @@ const (
 	movesPerTurn    = 3
 	bodyMax         = 128 << 20 // what a box can send twice
 	bodyCompressMin = 32 << 10
+	// bodyAskedMin is the length from which a turn waits to hear what the box lacks,
+	// also where its chat lives. It costs a round trip.
+	bodyAskedMin = 1 << 20
 )
 
 // Front answers at the one address that a machine's agents know.
@@ -375,7 +378,6 @@ func (f *Front) wait(w http.ResponseWriter, in *http.Request, t *turn, awaited [
 		f.refuse(w, t, "refused")
 		return false
 	}
-	t.packed = nil
 	back, wake := context.WithCancel(in.Context())
 	defer wake()
 	for _, box := range awaited {

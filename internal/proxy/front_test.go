@@ -559,7 +559,10 @@ func TestATurnThatIsStillComingOpensNothingAtTheProvider(t *testing.T) {
 		})
 	}
 	coming.Wait()
-	comes("quick", strings.NewReader(body))
+	began := time.Now()
+	if comes("quick", strings.NewReader(body)); time.Since(began) > largeUploadMaxWait/2 {
+		t.Errorf("a turn that had come waited %v for those that had not", time.Since(began))
+	}
 	if opened := p.provider.opened.Load(); opened != 1 {
 		t.Errorf("one turn has come and %d are still coming, and the provider has %d requests", maxLargeUploads, opened)
 	}

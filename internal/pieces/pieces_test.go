@@ -87,6 +87,7 @@ func TestWhatComesQuicklyGoesFirst(t *testing.T) {
 			return len(all)
 		}
 		send("laptop", chat, 6*time.Second)
+		send("laptop", chat, 10*time.Millisecond) // nearly nothing crosses, which says nothing about its line
 		for seed := range uint64(5) {
 			send("rented", textOf(10+seed, 1<<20), 10*time.Millisecond)
 		}
@@ -165,14 +166,17 @@ func TestAnHourOfSleepCounts(t *testing.T) {
 func TestAnHourAndNoLonger(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		k := &Kept{}
-		carry(t, k, "ann", textOf(1, 1<<20))
-		time.Sleep(time.Hour - time.Second)
-		if k.Bytes() != 1<<20 {
-			t.Error("it is gone too early")
-		}
-		time.Sleep(2 * time.Second)
-		if k.Bytes() != 0 || len(k.pieces) != 0 {
-			t.Error("it is still here")
+		for range 2 { // also after a time in which nothing was kept
+			carry(t, k, "ann", textOf(1, 1<<20))
+			time.Sleep(time.Hour - time.Second)
+			if k.Bytes() != 1<<20 {
+				t.Error("it is gone too early")
+			}
+			time.Sleep(2 * time.Second)
+			if k.Bytes() != 0 || len(k.pieces) != 0 {
+				t.Error("it is still here")
+			}
+			time.Sleep(time.Hour)
 		}
 	})
 }

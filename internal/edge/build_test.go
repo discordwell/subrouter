@@ -39,6 +39,8 @@ type patch struct{ file, at, text string }
 var patches = []patch{
 	{"runtime/rand.go", "func rand() uint64 {\n", "func rand() uint64 {\n\tif b := getg().bubble; b != nil {\n\t\treturn edgeRand(b.now, 0)\n\t}\n"},
 	{"runtime/rand.go", "func cheaprand() uint32 {\n", "func cheaprand() uint32 {\n\tif b := getg().bubble; b != nil {\n\t\treturn uint32(edgeRand(b.now, 1))\n\t}\n"},
+	// A worker that leaves gives its memory back. How long a collection takes depends on the computer.
+	{"runtime/mheap.go", "func runtime_debug_freeOSMemory() {\n", "func runtime_debug_freeOSMemory() {\n\tif getg().bubble != nil {\n\t\treturn\n\t}\n"},
 	{"runtime/rand.go", "// rand32 is uint32(rand()), called from compiler-generated code.\n", `var edgeDraws [5]struct{ now, n int64 }
 
 // edgeRand is the n-th draw of its kind at one instant of a bubble.

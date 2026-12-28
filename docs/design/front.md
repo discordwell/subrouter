@@ -73,6 +73,21 @@ Each sending has a random number. When its connection says nothing for 5 seconds
 
 A box that can't be asked is waited for, and asked when it is back. It keeps a number for 10 minutes and at most 16384 of them. When it has no room it forgets the oldest turns that have ended, and says "unknown" of all that is as old. It never forgets a "no" early.
 
+## What crosses of a long chat
+
+The owner, 2026-12-23: "send only what is new". After a pause of five minutes an agent sends its whole chat again, tens of megabytes where it has seen many pictures.
+
+1. The front cuts a body of 32 KB or more where its own content says, about every 40 KB (`internal/pieces`). So a picture gives the same pieces wherever it stands. The list of their hashes goes in the head of the turn.
+2. From 1 MB on, and at a box where the chat does not live, the front sends the head alone. The box looks up which pieces it still has, says in a `103` which it lacks, and then asks for the body.
+3. Only those cross, packed. A box that says nothing gets all of it, in a form that a build without pieces reads too. So no update has an order.
+4. The box puts the body together and checks the hash of the whole. If that is wrong, nothing runs, the box forgets that body, and the front sends the turn again without a list.
+
+A piece stays from the moment that it is there. So an upload that breaks goes on where it was, and it is tried again as long as each try finds that the box lacks less.
+
+What a box keeps for this is a help and never the only copy. It is in memory alone, for an hour after it came, and it ends with the process. It takes what the turns leave of the memory for bodies, which is a third of the setting `memory`, and 128 MiB without one. When the room is short, the first to go is a body that would not fit alone, then those of a machine on a quick line, which sends them again in seconds, and then the oldest. Nobody learns from it whether another caller's text is there.
+
+A turn that the daemon passes on itself, as for a chat with two main models, crosses whole.
+
 ## What is kept
 
 | What | Where | Who changes it |
@@ -81,9 +96,10 @@ A box that can't be asked is waited for, and asked when it is back. It keeps a n
 | Whether a box is silent, since when, and the words for it | `Silence` in `Box`, and one file | looks |
 | How many turns wait | `Room` | a turn when it begins to wait and when that ends |
 | Which turns came to a box | `Numbers`, in the box | a turn when it comes, begins, and ends, and a question |
+| The pieces of long bodies | `Kept`, in the box | a turn when its pieces come and when it ends, the hour, and turns that need the room |
 | What the boxes said to a turn | `round` | that turn alone |
 
-Each of the first four has a lock, and nobody holds one while waiting. During an update two processes write the same files. Each reads them before it writes, and the later use of a chat stands. So no lock on the files is needed, and a process that hangs holds up nobody.
+Each of the first five has a lock, and nobody holds one while waiting. During an update two processes write the same files. Each reads them before it writes, and the later use of a chat stands. So no lock on the files is needed, and a process that hangs holds up nobody.
 
 A box that a look did not find is asked again after 1, 2 and 4 seconds and then every 5. For two minutes nobody is told more than the time of its last answer, since most silences last seconds. Then it is down, which is one warning in the log, and the page, a refusal and `sr status` say since when. It is gone after 15 minutes, and that is for a person. Only looks that failed while this machine was online count.
 

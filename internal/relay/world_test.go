@@ -29,6 +29,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/pieces"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -248,7 +249,10 @@ func (w *world) box(name string) *fakeBox {
 }
 
 // The packer is one for the process. Made in a bubble, it would belong to that one.
-func init() { pack(http.Header{}, make([]byte, bodyCompressMin)) }
+func init() {
+	raw := make([]byte, bodyCompressMin)
+	_, _ = io.ReadAll(pieces.NewParcel(pieces.Cut(raw), raw))
+}
 
 func pinnedTo(want string) *tls.Config {
 	return &tls.Config{InsecureSkipVerify: true, VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {

@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
+
+	"github.com/discordwell/subrouter/internal/pieces"
 )
 
 // What a turn waits for on the client machine's link, measured by link-cost.sh
@@ -172,9 +174,7 @@ func TestLinkClient(t *testing.T) {
 		fmt.Printf("%-36s upload %5d ms (%4d to %4d)   answer begins after %5d ms (%4d to %4d)\n", way.label,
 			uploads[i][linkTurns/2], uploads[i][0], uploads[i][linkTurns-1], firsts[i][linkTurns/2], firsts[i][0], firsts[i][linkTurns-1])
 	}
-	fmt.Printf("compressed to %.2f MB in %d ms\n", float64(len(pack(http.Header{}, body)))/1e6, func() int64 {
-		started := time.Now()
-		pack(http.Header{}, body)
-		return time.Since(started).Milliseconds()
-	}())
+	started := time.Now()
+	line, _ := io.ReadAll(pieces.NewParcel(pieces.Cut(body), body))
+	fmt.Printf("cut and compressed to %.2f MB in %d ms\n", float64(len(line))/1e6, time.Since(started).Milliseconds())
 }
