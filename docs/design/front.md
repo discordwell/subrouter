@@ -62,6 +62,8 @@ A silent box is gone after 15 minutes. From then on a turn that everybody else h
 
 A turn of which nothing has left is tried again. Once a byte of its body has left, the box may be running it, whatever breaks after that. Then only the box can tell.
 
+A box begins at the provider when all of the turn has come, and not before: the provider closes a connection on which nothing follows the head for 15 seconds, and a long chat needs more than that on a thin line.
+
 Each sending has a random number. When its connection says nothing for 5 seconds, the front asks the box over a new connection whether it has that number. It asks again after growing pauses, one question at a time.
 
 - "No" means that the turn did not come, or that nothing ran. It binds the box: if the turn comes later, it does not run, and the box answers that nothing ran, in case its "no" was lost. The front sends it again at once.

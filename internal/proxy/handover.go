@@ -189,6 +189,18 @@ func (b *lateBody) load() {
 	})
 }
 
+// whole waits for all of the body, or for ctx to end.
+func (b *lateBody) whole(ctx context.Context) error {
+	loaded := make(chan struct{})
+	go func() { b.load(); close(loaded) }()
+	select {
+	case <-loaded:
+		return b.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // Kept is the whole body, or nil when it could not be read or was read from.
 // session.BodyFrom asks for it.
 // errTakenBack goes with relay.AgainHeader (takenBack, againWriter): the front may

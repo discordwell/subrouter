@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -470,6 +471,19 @@ func TestABoxKnowsATurnByItsNumber(t *testing.T) {
 	}
 }
 
+// comesToB is a turn that a front on another machine brings to box b.
+func (p *pair) comesToB(length int64, body io.Reader, headers ...string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(http.MethodPost, "/v1/messages", body)
+	request.Header, request.RemoteAddr, request.ContentLength = claudeCodeHeaders(), "203.0.113.4:5000", length
+	headers = append(headers, "Authorization", "Bearer "+p.token, relay.ReachesHeader, "", relay.FrontHeader, "1")
+	for i := 0; i < len(headers); i += 2 {
+		request.Header.Set(headers[i], headers[i+1])
+	}
+	recorder := httptest.NewRecorder()
+	p.b.server.PublicHandler().ServeHTTP(recorder, request)
+	return recorder
+}
+
 // Of a turn that has stopped coming a box says "no", and the front sends it again.
 // If it comes after all, it does not run, and the front is told so once more: it
 // may never have heard the "no". One that comes slowly is still coming.
@@ -478,25 +492,9 @@ func TestATurnThatComesLateOrSlowly(t *testing.T) {
 	body, turns := claudeBody(100), p.b.server.Lifecycle.turns
 	has := func(number string) string { return turns.Has(turns.Worker() + " " + number + " 5000") }
 	comes := func(number string, body io.Reader) *httptest.ResponseRecorder {
-		request := httptest.NewRequest(http.MethodPost, "/v1/messages", body)
-		request.Header, request.RemoteAddr, request.ContentLength = claudeCodeHeaders(), "203.0.113.4:5000", int64(len(claudeBody(100)))
-		for name, value := range map[string]string{"Authorization": "Bearer " + p.token, relay.ReachesHeader: "", relay.FrontHeader: "1", relay.NumberHeader: number} {
-			request.Header.Set(name, value)
-		}
-		recorder := httptest.NewRecorder()
-		p.b.server.PublicHandler().ServeHTTP(recorder, request)
-		return recorder
+		return p.comesToB(int64(len(claudeBody(100))), body, relay.NumberHeader, number)
 	}
-	// The box opens its request to the provider before it has the turn's body. One
-	// that never gets a body is no turn.
-	ran := func() (turns int) {
-		for _, r := range p.provider.requests() {
-			if r.Body != "" {
-				turns++
-			}
-		}
-		return turns
-	}
+	ran := func() int { return len(p.provider.requests()) }
 	takenBack := func(when string, got *httptest.ResponseRecorder) {
 		t.Helper()
 		if got.Code < 500 || got.Header().Get(relay.AgainHeader) != "taken_back" || ran() > 0 {
@@ -535,6 +533,42 @@ func TestATurnThatComesLateOrSlowly(t *testing.T) {
 	}
 	if got := comes("slow", io.MultiReader(pieces...)); got.Code != http.StatusOK || ran() != 1 {
 		t.Errorf("a turn that comes slowly: status %d %s", got.Code, got.Body)
+	}
+}
+
+// 2026-12-27: chats of 5 to 25 MB came over a thin line. The box opened the request to the
+// provider when a chat began to come, and the provider closes a connection on which nothing
+// follows the head for 15 seconds. So 83 turns in two hours failed there and went again. Four
+// of them held every place for a large upload, and 18 other turns waited 30 seconds for one.
+func TestATurnThatIsStillComingOpensNothingAtTheProvider(t *testing.T) {
+	p := newPair(t, map[string]string{"ann": boxUsage(100)}, map[string]string{"bee": boxUsage(0)}, nil, nil)
+	body := claudeBody(largeUploadMinBytes)
+	comes := func(sessionID string, from io.Reader) {
+		got := p.comesToB(int64(len(body)), from, "Expect", "100-continue", "X-Subrouter-Session", sessionID, "X-Subrouter-Model", "claude-opus-5-6")
+		if got.Code != http.StatusOK {
+			t.Errorf("the turn of %s: status %d %s", sessionID, got.Code, got.Body)
+		}
+	}
+	var coming, turns sync.WaitGroup
+	rest := make(chan struct{})
+	for i := range maxLargeUploads {
+		coming.Add(1)
+		stops := readerFunc(func([]byte) (int, error) { coming.Done(); <-rest; return 0, io.EOF })
+		turns.Go(func() {
+			comes(fmt.Sprint("slow-", i), io.MultiReader(strings.NewReader(body[:len(body)-1]), stops, strings.NewReader(body[len(body)-1:])))
+		})
+	}
+	coming.Wait()
+	comes("quick", strings.NewReader(body))
+	if opened := p.provider.opened.Load(); opened != 1 {
+		t.Errorf("one turn has come and %d are still coming, and the provider has %d requests", maxLargeUploads, opened)
+	}
+	close(rest)
+	turns.Wait()
+	for _, r := range p.provider.requests() {
+		if r.Body != body {
+			t.Errorf("the provider got %d bytes of %d, or others", len(r.Body), len(body))
+		}
 	}
 }
 

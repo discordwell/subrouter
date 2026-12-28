@@ -38,9 +38,10 @@ import (
 
 // fakeProvider is Anthropic and OpenAI at once, shared by both boxes.
 type fakeProvider struct {
-	srv *httptest.Server
-	mu  sync.Mutex
-	got []providerRequest
+	srv    *httptest.Server
+	opened atomic.Int32 // requests of which the head has come
+	mu     sync.Mutex
+	got    []providerRequest
 	// answer may answer a request itself.
 	answer func(r providerRequest, w http.ResponseWriter) bool
 	// socket answers one message of a Codex socket on the token's account, ""
@@ -63,6 +64,7 @@ func newFakeProvider(t *testing.T) *fakeProvider {
 }
 
 func (p *fakeProvider) serve(w http.ResponseWriter, r *http.Request) {
+	p.opened.Add(1)
 	seen := providerRequest{Method: r.Method, Path: r.URL.RequestURI(), Header: r.Header.Clone(),
 		Token: bearerToken(r.Header.Get("Authorization"))}
 	seen.Header.Del("Sec-Websocket-Key")

@@ -184,7 +184,7 @@ func (t inflightAttemptTransport) RoundTrip(req *http.Request) (*http.Response, 
 		// a retried request is recorded against the account that answered.
 		base = errorRecordingTransport{base: base, attempt: t.attempt, account: account}
 	}
-	base = afterClaimTransport{base: base, attempt: t.attempt, account: account}
+	base = wholeBodyTransport{afterClaimTransport{base: base, attempt: t.attempt, account: account}}
 	if t.attempt.server.CredentialBroker != nil ||
 		(t.attempt.server.SchedulerRef == nil && t.attempt.server.admission == nil) {
 		return base.RoundTrip(req)
@@ -238,6 +238,22 @@ func (t inflightAttemptTransport) RoundTrip(req *http.Request) (*http.Response, 
 		}
 	}}
 	return response, err
+}
+
+// wholeBodyTransport waits until all of a turn that a front brings is here. Opened
+// earlier, the request to the provider has a head and no body for as long as the
+// client's line needs, and the provider closes such a connection after 15 seconds
+// (upstreamIdleCloseAfter). It would hold an upload slot for that time too.
+type wholeBodyTransport struct{ base http.RoundTripper }
+
+func (t wholeBodyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if turn := relayTurnOf(req.Context()); turn != nil && turn.body != nil && req.Body != nil && req.Body != http.NoBody {
+		progressOf(req.Context()).at(phaseReading, "")
+		if err := turn.body.whole(req.Context()); err != nil {
+			return nil, err // there is nothing to close: its bytes are net/http's
+		}
+	}
+	return t.base.RoundTrip(req)
 }
 
 // errorRecordingTransport records a failed physical attempt in the server's
