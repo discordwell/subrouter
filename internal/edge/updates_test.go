@@ -401,6 +401,27 @@ var updating = []Scenario{
 			}
 		}
 	}},
+	{"a-fleet-with-a-long-chat", updates, func(s *Stage) {
+		// Whichever of the two is replaced first, and back: a box that knows nothing of pieces gets all of a chat, and one that
+		// does gets it from a front that names none.
+		for _, first := range []int{0, 1} {
+			mac, box := s.thinBetween(first, 1-first)
+			c := mac.chat(fmt.Sprint("s", first), opus)
+			c.sees(longChat)
+			s.quietly(func() {
+				for _, m := range []*Machine{nil, nil, box, nil, mac, nil, box, nil, mac, nil} {
+					if m != nil {
+						m.goes(1 - m.release).deploy()
+					}
+					time.Sleep(10 * time.Minute)
+					if a := c.turn(); a.Code != 200 || a.Took > 10*time.Second {
+						s.judge.broke(answerWhole, "%s: a long chat got %d after %v", c.name, a.Code, a.Took)
+					}
+				}
+			})
+			s.say("the laptop began on %s and the box on %s, each was replaced and went back, and every turn was answered within ten seconds", versionNames[first], versionNames[1-first])
+		}
+	}},
 	{"an-update-and-back", updates, func(s *Stage) {
 		mac, one, two := s.lab.machine("mac").goes(1), s.lab.machine("one").goes(1).box(), s.lab.machine("two").goes(1).box()
 		all := map[*Machine][]*Account{

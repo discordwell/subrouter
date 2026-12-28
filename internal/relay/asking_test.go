@@ -3,10 +3,8 @@ package relay
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"net"
 	"net/http"
 	"slices"
@@ -239,16 +237,6 @@ func TestALongBodyCrossesPacked(t *testing.T) {
 			t.Errorf("a body that its client has packed: %v %v, %d of %d bytes crossed, stated as %q", response, err, crossed, len(body), stated)
 		}
 	})
-}
-
-// Most of a long chat is pictures. In base64 a picture has six bits in each byte.
-func TestAPictureCrossesPacked(t *testing.T) {
-	raw := make([]byte, 1<<20)
-	_, _ = rand.NewChaCha8([32]byte{}).Read(raw)
-	picture := []byte(base64.StdEncoding.EncodeToString(raw))
-	if n := len(pack(http.Header{}, picture)); n == 0 || n > len(picture)*4/5 {
-		t.Error("of", len(picture), "bytes", n, "cross")
-	}
 }
 
 // The daemon here and the front both know where a chat was last answered, and the

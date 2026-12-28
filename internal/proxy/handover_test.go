@@ -12,6 +12,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"net/textproto"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -155,10 +157,11 @@ func (p *fakeProvider) setAnswer(answer func(providerRequest, http.ResponseWrite
 	p.mu.Unlock()
 }
 
-// countedListener counts the bytes that cross it, either way.
+// countedListener counts the bytes that cross it, either way, and breaks a connection
+// once on which more than breaks came.
 type countedListener struct {
 	net.Listener
-	bytes atomic.Int64
+	bytes, breaks atomic.Int64
 }
 
 func (l *countedListener) Accept() (net.Conn, error) {
@@ -166,23 +169,29 @@ func (l *countedListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &countedConn{Conn: conn, bytes: &l.bytes}, nil
+	return &countedConn{Conn: conn, l: l}, nil
 }
 
 type countedConn struct {
 	net.Conn
-	bytes *atomic.Int64
+	l    *countedListener
+	came int64
 }
 
 func (c *countedConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
-	c.bytes.Add(int64(n))
+	c.l.bytes.Add(int64(n))
+	c.came += int64(n)
+	if most := c.l.breaks.Load(); most > 0 && c.came > most && c.l.breaks.CompareAndSwap(most, 0) {
+		_ = c.Conn.(*net.TCPConn).SetLinger(0)
+		_ = c.Conn.Close()
+	}
 	return n, err
 }
 
 func (c *countedConn) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
-	c.bytes.Add(int64(n))
+	c.l.bytes.Add(int64(n))
 	return n, err
 }
 
@@ -263,6 +272,10 @@ func newPairBox(t *testing.T, name, provider string, claude map[string]string, c
 		}
 	}
 	server.LocalProxyToken = "static-proxy-" + name
+	if server.Lifecycle == nil {
+		server.Lifecycle = NewLifecycle()
+	}
+	server.Lifecycle.bodies = &bodyBudget{limit: 1 << 30, help: 1 << 29}
 	server.AutoResetStateDir = dir
 	server.MaxBodyBytes = 8 << 20
 	server.TokenUsage = NewTokenUsageRecorder("", nil)
@@ -429,6 +442,8 @@ func (p *pair) post(t testing.TB, address, path, body string, header http.Header
 	}
 	request.Header = header
 	header.Set("Authorization", "Bearer "+p.token)
+	request = request.WithContext(httptrace.WithClientTrace(request.Context(), &httptrace.ClientTrace{
+		Got1xxResponse: func(code int, _ textproto.MIMEHeader) error { t.Errorf("the client is told %d", code); return nil }}))
 	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, DisableCompression: true}, Timeout: time.Minute}
 	defer client.CloseIdleConnections()
 	response, err := client.Do(request)

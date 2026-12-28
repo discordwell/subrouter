@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/pieces"
+	"github.com/discordwell/subrouter/internal/relay"
 )
 
 const (
@@ -69,8 +71,17 @@ func (u *stagedUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
 }
 
+// inPieces has a front bring the turn.
+func inPieces(r *http.Request, body string) {
+	list := pieces.Cut([]byte(body))
+	r.Header.Set(relay.ReachesHeader, "")
+	r.Header.Set(relay.PackedHeader, fmt.Sprint(relay.PackedZstd, " ", len(body)))
+	r.Header.Set(relay.PiecesHeader, list.String())
+	r.Body, r.ContentLength = pieces.NewParcel(list, []byte(body)), -1
+}
+
 // openTurn sends a Claude turn and returns once its answer has started.
-func openTurn(t *testing.T, rig *holdRig, sessionID, body string) *http.Response {
+func openTurn(t *testing.T, rig *holdRig, sessionID, body string, brought ...func(*http.Request, string)) *http.Response {
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, rig.daemon.URL+"/v1/messages", strings.NewReader(body))
 	if err != nil {
 		t.Error(err)
@@ -80,6 +91,9 @@ func openTurn(t *testing.T, rig *holdRig, sessionID, body string) *http.Response
 	req.Header.Set("Authorization", "Bearer "+holdTestProxyToken)
 	req.Header.Set("X-Subrouter-Agent", "claude")
 	req.Header.Set("X-Subrouter-Session", sessionID)
+	for _, by := range brought {
+		by(req, body)
+	}
 	resp, err := (&http.Client{Transport: &http.Transport{DisableKeepAlives: true}}).Do(req)
 	if err != nil {
 		t.Error(err)
@@ -121,11 +135,14 @@ func TestATurnKeepsItsBodyOnceAndOnlyUntilItsAnswerStarts(t *testing.T) {
 		public, atAPeer bool
 		refuse          func(http.ResponseWriter)
 		waiting         func(rig *holdRig, upstream *stagedUpstream) bool
+		brought         []func(*http.Request, string)
+		later           float64 // of the bodies stays for the chat's next turn
 	}{
 		{name: "sent to a peer from the public listener", public: true, atAPeer: true},
 		{name: "served here from the public listener", public: true},
 		{name: "sent to a peer from the private listener", atAPeer: true},
 		{name: "served here from the private listener"},
+		{name: "brought by a front in pieces", public: true, brought: []func(*http.Request, string){inPieces}, later: 1},
 		{name: "waiting out a 429", public: true, refuse: throttled,
 			waiting: func(_ *holdRig, upstream *stagedUpstream) bool { return upstream.refused.Load() > 0 }},
 		{name: "held after a 502", refuse: unavailable,
@@ -137,7 +154,7 @@ func TestATurnKeepsItsBodyOnceAndOnlyUntilItsAnswerStarts(t *testing.T) {
 			upstream := newStagedUpstream()
 			upstream.refuse = c.refuse
 			upstream.refusing.Store(c.refuse != nil)
-			budget := &bodyBudget{limit: 1 << 30}
+			budget := &bodyBudget{limit: 1 << 30, help: 1 << 29}
 			opts := holdRigOptions{
 				public: c.public, hold: waitsFor(time.Minute), keepAlive: true,
 				upstream: upstream.ServeHTTP, bodies: budget,
@@ -153,6 +170,11 @@ func TestATurnKeepsItsBodyOnceAndOnlyUntilItsAnswerStarts(t *testing.T) {
 			rig := newHoldRig(t, opts)
 			t.Cleanup(func() { upstream.startAnswers(); upstream.endAnswers() })
 			body := claudeTurnOf(bodyMemoryBytes)
+			if c.brought != nil {
+				body = chatOf(pictures(1, bodyMemoryBytes))
+				// The packer is one for the process, and no turn's.
+				_, _ = io.Copy(io.Discard, pieces.NewParcel(pieces.Cut([]byte(body)), []byte(body)))
+			}
 			base := liveHeap()
 			bodiesKept := func(phase string, atMost float64) {
 				t.Helper()
@@ -167,7 +189,7 @@ func TestATurnKeepsItsBodyOnceAndOnlyUntilItsAnswerStarts(t *testing.T) {
 			var streaming atomic.Int32
 			for i := range bodyMemoryTurns {
 				done.Go(func() {
-					resp := openTurn(t, rig, fmt.Sprintf("session-%d", i), body)
+					resp := openTurn(t, rig, fmt.Sprintf("session-%d", i), body, c.brought...)
 					if resp != nil && resp.StatusCode != http.StatusOK {
 						t.Errorf("status = %d, want 200", resp.StatusCode)
 					}
@@ -189,7 +211,7 @@ func TestATurnKeepsItsBodyOnceAndOnlyUntilItsAnswerStarts(t *testing.T) {
 			bodiesKept("sent, no answer yet", 1.25)
 			upstream.startAnswers()
 			waitFor(t, "every answer to start", func() bool { return streaming.Load() == bodyMemoryTurns })
-			bodiesKept("answer under way", 0.25)
+			bodiesKept("answer under way", c.later+0.25)
 			if status := budget.status(); status["turns"] != 0 || status["kept_bytes"] != 0 {
 				t.Errorf("with every answer under way the budget still counts %v", status)
 			}

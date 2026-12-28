@@ -30,8 +30,8 @@ const (
 	// nearAgain is how long a tailnet address that failed is tried last.
 	nearAgain = time.Minute
 	// A box asks for the body once it has decided, which may take it a wait on
-	// another box. After this the body is sent unasked.
-	askTimeout = 15 * time.Second
+	// another box. Nothing leaves before that, for as long as a turn may wait.
+	askTimeout = DefaultWait
 	// The box closes a connection idle for 620 s. This side goes first.
 	idleTimeout = 10 * time.Minute
 )

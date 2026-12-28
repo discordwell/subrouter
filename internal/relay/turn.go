@@ -11,16 +11,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/textproto"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/pieces"
 	"github.com/gorilla/websocket"
 
 	"github.com/discordwell/subrouter/session"
@@ -63,7 +65,6 @@ type turn struct {
 	key            placeKey
 	session, model string // what the body names, when the head does not
 	body           *session.Body
-	packed         func() []byte
 	boxes          []*Box // in the order in which one without a home asks them
 	listed         []*Box // the same as the front was told them
 	side           bool   // it follows its chat's place and never sets it
@@ -72,7 +73,11 @@ type turn struct {
 	once           bool   // its client asks for no second try
 	socket         bool
 	began, ends    time.Time
-	sent           atomic.Int64 // bytes of its body that have left, in all its tries
+
+	list   *pieces.List   // of a long body, made when a box first needs it
+	parcel *pieces.Parcel // the one on its way
+	whole  bool           // a box could not put its pieces together, so none are named
+	sent   atomic.Int64   // bytes of its body that have left, in all its tries
 
 	home    *Box      // where its chat lives, nil for one that may go anywhere
 	used    time.Time // when it was last answered there
@@ -352,8 +357,10 @@ func (f *Front) attempt(w http.ResponseWriter, in *http.Request, t *turn, box *B
 		return
 	}
 	// A turn that did not get through is sent again once a look has found the box,
-	// and one that may have got through once the box has said that it did not.
-	for range 2 {
+	// and one that may have got through once the box has said that it did not. A long
+	// one goes on as long as each try finds that the box lacks less.
+	lacked := int64(math.MaxInt64)
+	for tries := 0; tries < 2; tries++ {
 		if t.doubt != nil {
 			switch said := t.doubt.has(in.Context()); said {
 			case hasNot:
@@ -375,6 +382,9 @@ func (f *Front) attempt(w http.ResponseWriter, in *http.Request, t *turn, box *B
 		}
 		if t.kind != unsent && (t.kind != broke || t.doubt == nil) {
 			break
+		}
+		if p := t.parcel; p != nil && p.Lacks.Load() > 0 && p.Lacks.Load() < lacked && time.Now().Before(t.ends) {
+			tries, lacked = 0, p.Lacks.Load()
 		}
 		if f.look(in.Context(), box) != nil {
 			t.kind = silent
@@ -451,6 +461,7 @@ func (t *turn) judge(status int, header http.Header) (kind ending, why error) {
 		if header.Get(AgainOnlyHereHeader) != "" {
 			t.only = t.box
 		}
+		t.whole = t.whole || again == NotAsNamed
 		return later, errors.New(again)
 	case status != http.StatusServiceUnavailable && status != http.StatusTooManyRequests:
 	case reason == ReasonDraining:
@@ -493,7 +504,6 @@ func (t *turn) read(status int, header http.Header) (theAnswer bool) {
 			"moves", t.moves, "head_ms", time.Since(t.began).Milliseconds(), "bytes", t.body.Size(), "sent", t.sent.Load())
 	}
 	t.forClient(t.box, header)
-	t.packed = nil
 	t.body.Release()
 	t.front.stopWaiting(t, "answered")
 	return true
@@ -591,6 +601,7 @@ func (t *turn) request(in *http.Request) *http.Request {
 		reaches = append(reaches, box.Pin)
 	}
 	left := t.left()
+	t.parcel = nil
 	if t.box.Here != nil {
 		out := in.Clone(context.WithValue(in.Context(), carriedKey{}, &Carried{Reaches: reaches, Left: left, Others: t.mayName}))
 		t.body.Attach(out)
@@ -623,16 +634,20 @@ func (t *turn) request(in *http.Request) *http.Request {
 		return out
 	}
 	t.body.Attach(out)
-	if t.box.unpacks.Load() {
-		if t.packed == nil {
-			t.packed = sync.OnceValue(func() []byte { raw, _ := t.body.Bytes(); return pack(in.Header, raw) })
+	ask := t.box != t.expects
+	if raw, _ := t.body.Bytes(); t.box.unpacks.Load() && len(raw) >= bodyCompressMin && header.Get("Content-Encoding") == "" {
+		if t.list == nil {
+			t.list = pieces.Cut(raw)
 		}
-		if packed := t.packed(); packed != nil {
-			header.Set(PackedHeader, PackedZstd+" "+strconv.FormatInt(t.body.Size(), 10))
-			out.Body, out.ContentLength = io.NopCloser(bytes.NewReader(packed)), int64(len(packed))
+		ask = ask || len(raw) >= bodyAskedMin
+		t.parcel = pieces.NewParcel(t.list, raw)
+		header.Set(PackedHeader, PackedZstd+" "+strconv.Itoa(len(raw)))
+		if !t.whole {
+			header.Set(PiecesHeader, t.list.String())
 		}
+		out.Body, out.ContentLength = t.parcel, -1
 	}
-	if t.box != t.expects {
+	if ask {
 		header.Set("Expect", "100-continue")
 	}
 	return out
@@ -659,7 +674,7 @@ type carrier struct{ *Front }
 
 func (c carrier) RoundTrip(out *http.Request) (*http.Response, error) {
 	t := turnFrom(out.Context())
-	s := &sending{box: t.box, number: rand.Text()}
+	parcel, s := t.parcel, &sending{box: t.box, number: rand.Text()}
 	trace := &httptrace.ClientTrace{GotConn: func(got httptrace.GotConnInfo) {
 		if conn, ok := got.Conn.(*boxConn); ok {
 			s.conn.Store(conn)
@@ -671,11 +686,16 @@ func (c carrier) RoundTrip(out *http.Request) (*http.Response, error) {
 		if !got.Reused {
 			c.wantConnections()
 		}
+	}, Got1xxResponse: func(_ int, header textproto.MIMEHeader) error {
+		if lacks := header.Get(LacksHeader); lacks != "" && parcel != nil {
+			parcel.Hear(lacks)
+		}
+		return nil
 	}}
 	ctx, giveUp := context.WithCancel(quiet{out.Context()})
 	sent := out.WithContext(httptrace.WithClientTrace(ctx, trace))
 	sent.GetBody = nil // with one net/http would send some turns again
-	if out.ContentLength > 0 {
+	if out.ContentLength != 0 {
 		sent.Body = &leaving{out.Body, s, &t.sent}
 	}
 	watch, watched := context.WithCancel(ctx)
