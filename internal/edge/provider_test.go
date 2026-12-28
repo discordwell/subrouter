@@ -5,7 +5,6 @@ package edge
 import (
 	"cmp"
 	"compress/gzip"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -62,7 +61,9 @@ type World struct {
 	// nobody can call it back. w.mu is held.
 	comesNow func(machine int32, since, now time.Time) bool
 	pictures atomic.Int64             // that its chats have seen
-	bodies   []sentBody               // what agents sent, as they sent it
+	bodies   []sentTurn               // what agents sent, as they sent it
+	heads    []head                   // how turns came to the providers
+	held     int                      // turns through a box that were held against the same without one
 	turns    map[string]int           // of each chat
 	blamed   map[string]int           // the status with which a provider blamed the agent itself for a turn
 	left     map[string]time.Time     // when the agent of a turn left
@@ -513,6 +514,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, cut := io.ReadAll(r.Body)
+	came := headOf(r)
 	w.mu.Lock()
 	if w.down {
 		w.mu.Unlock()
@@ -689,7 +691,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		reply(200, map[string]any{"data": []any{}, "models": []any{map[string]string{"slug": gpt}}})
 	case path == "api.anthropic.com/v1/messages" || strings.HasPrefix(path, "chatgpt.com/backend-api/codex/responses"): // and /compact
 		if cut == nil {
-			w.asSent(id, body)
+			w.asSent(a, id, r, came, body)
 		}
 		w.turn(rw, r, a, id, body, now) // unlocks
 	default:
@@ -1074,44 +1076,6 @@ func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 	}
 	w.calls = append(w.calls, call)
 	return answer
-}
-
-// sentBody is one turn's body, by its hash. fields is that of a body whose model subrouter may put another one in the place of.
-type sentBody struct {
-	turn        string
-	size        int
-	sum, fields [sha256.Size]byte
-}
-
-func (w *World) sends(turn, model, body string) {
-	sent := sentBody{turn: turn, size: len(body), sum: sha256.Sum256([]byte(body))}
-	if model == fable {
-		sent.fields = withoutModel([]byte(body))
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.bodies = append(w.bodies, sent)
-}
-
-// withoutModel is the hash of all fields of a body but its model, each to the byte.
-func withoutModel(body []byte) [sha256.Size]byte {
-	var fields map[string]json.RawMessage
-	_ = json.Unmarshal(body, &fields)
-	delete(fields, "model")
-	raw, _ := json.Marshal(fields)
-	return sha256.Sum256(raw)
-}
-
-// asSent holds what a provider got against what the agent sent. w.mu is held.
-func (w *World) asSent(turn string, body []byte) {
-	for _, sent := range slices.Backward(w.bodies) {
-		if sent.turn == turn {
-			if sent.sum != sha256.Sum256(body) && sent.fields != withoutModel(body) {
-				w.judge.broke(bytesAsSent, "the provider got %d bytes of %s, whose agent sent %d, or others", len(body), turn, sent.size)
-			}
-			return
-		}
-	}
 }
 
 func (w *World) turn(rw http.ResponseWriter, r *http.Request, a *Account, id string, body []byte, now time.Time) {

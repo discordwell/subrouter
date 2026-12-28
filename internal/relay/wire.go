@@ -45,6 +45,9 @@ const (
 	// body may come so.
 	PackedHeader = "X-Subrouter-Packed"
 	PackedZstd   = "zstd"
+	// PackedPieces on that answer: the body may come in pieces, without a length. A build
+	// that does not say so would send it on to the provider as one of unknown length.
+	PackedPieces = "zstd, pieces"
 	// PiecesHeader names the pieces of a long body (pieces.List). LacksHeader on a
 	// 103 is which of them the box lacks, said before it asks for the body. An older
 	// box says nothing, and gets all of them.

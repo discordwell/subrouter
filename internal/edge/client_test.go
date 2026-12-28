@@ -156,7 +156,6 @@ func (c *Chat) Turn(ctx context.Context) Answered {
 	if c.short {
 		sent = strings.Replace(sent, "{", `{"system":[{"type":"text","text":"x","cache_control":{"type":"ephemeral"}}],`, 1)
 	}
-	c.w.sends(id, c.model, sent)
 	shown := !strings.HasPrefix(c.name, background)
 	if t := c.w.tape; t != nil && shown {
 		t.mu.Lock()
@@ -187,6 +186,7 @@ func (c *Chat) Turn(ctx context.Context) Answered {
 	for i := 0; i+1 < len(c.headers); i += 2 {
 		req.Header.Set(c.headers[i], c.headers[i+1])
 	}
+	c.w.sends(id, c, req, sent)
 	a := Answered{}
 	r, err := c.client.Do(req)
 	if a.Err = err; err == nil {

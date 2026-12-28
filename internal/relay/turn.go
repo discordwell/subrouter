@@ -639,13 +639,18 @@ func (t *turn) request(in *http.Request) *http.Request {
 		if t.list == nil {
 			t.list = pieces.Cut(raw)
 		}
-		ask = ask || len(raw) >= bodyAskedMin
-		t.parcel = pieces.NewParcel(t.list, raw)
 		header.Set(PackedHeader, PackedZstd+" "+strconv.Itoa(len(raw)))
-		if !t.whole {
-			header.Set(PiecesHeader, t.list.String())
+		parcel := pieces.NewParcel(t.list, raw)
+		if t.box.joins.Load() {
+			ask = ask || len(raw) >= bodyAskedMin
+			if !t.whole {
+				header.Set(PiecesHeader, t.list.String())
+			}
+			t.parcel, out.Body, out.ContentLength = parcel, parcel, -1
+		} else {
+			packed, _ := io.ReadAll(parcel)
+			out.Body, out.ContentLength = io.NopCloser(bytes.NewReader(packed)), int64(len(packed))
 		}
-		out.Body, out.ContentLength = t.parcel, -1
 	}
 	if ask {
 		header.Set("Expect", "100-continue")
@@ -689,8 +694,13 @@ func (c carrier) RoundTrip(out *http.Request) (*http.Response, error) {
 	}, Got1xxResponse: func(_ int, header textproto.MIMEHeader) error {
 		if lacks := header.Get(LacksHeader); lacks != "" && parcel != nil {
 			parcel.Hear(lacks)
+			s.heard.Store(true)
 		}
 		return nil
+	}, Got100Continue: func() {
+		// It asks for the body and has not said what it lacks. It went back to a build that
+		// knows no pieces, and would tell the provider of a turn without a length.
+		s.older.Store(out.Header.Get(PiecesHeader) != "" && !s.heard.Load())
 	}}
 	ctx, giveUp := context.WithCancel(quiet{out.Context()})
 	sent := out.WithContext(httptrace.WithClientTrace(ctx, trace))
@@ -734,6 +744,9 @@ func (c carrier) RoundTrip(out *http.Request) (*http.Response, error) {
 	if said != "" {
 		t.box.transport.CloseIdleConnections() // they are likely as dead as this one
 	}
+	if s.older.Load() {
+		t.whole = true
+	}
 	if !s.left.Load() || said == hasNot {
 		return nil, errNotSent{err}
 	}
@@ -751,6 +764,9 @@ type leaving struct {
 }
 
 func (l *leaving) Read(p []byte) (int, error) {
+	if l.older.Load() {
+		return 0, errors.New("the box says nothing of the pieces, so the turn goes to it whole")
+	}
 	l.left.Store(true)
 	n, err := l.ReadCloser.Read(p)
 	l.sent.Add(int64(n))

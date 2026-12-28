@@ -140,7 +140,7 @@ func (s Server) handleStreamStats(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s Server) handleReady(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set(relay.PackedHeader, relay.PackedZstd)
+	w.Header().Set(relay.PackedHeader, relay.PackedPieces)
 	if s.Lifecycle != nil {
 		w.Header().Set(relay.WorkerHeader, s.Lifecycle.turns.Worker())
 		if question := r.Header.Get(relay.HasHeader); question != "" {

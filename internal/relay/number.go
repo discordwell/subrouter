@@ -183,6 +183,8 @@ type sending struct {
 	conn   atomic.Pointer[boxConn]
 	since  atomic.Int64 // when it got its connection, zero for not yet
 	left   atomic.Bool  // some of what a box needs to run it has left
+	heard  atomic.Bool  // the box has said which of its pieces it lacks
+	older  atomic.Bool  // the box has asked for it without a word of them
 }
 
 // silentFor is how long nothing was heard on the turn's connection since it took
