@@ -229,9 +229,9 @@ func newLab(dir string, ca authority) *Lab {
 		if err != nil {
 			panic(err)
 		}
-		s := &http.Server{Handler: l.World, TLSConfig: &tls.Config{Certificates: []tls.Certificate{ca.cert}}, ErrorLog: slog.NewLogLogger(slog.DiscardHandler, 0)}
+		s := &http.Server{Handler: l.World, ConnContext: withWire, ErrorLog: slog.NewLogLogger(slog.DiscardHandler, 0)}
 		l.servers = append(l.servers, s)
-		go s.ServeTLS(listener, "", "")
+		go s.Serve(wires{listener, &tls.Config{Certificates: []tls.Certificate{ca.cert}}})
 	}
 	return l
 }

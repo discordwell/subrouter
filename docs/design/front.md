@@ -79,7 +79,8 @@ The owner, 2026-12-23: "send only what is new". After a pause of five minutes an
 
 1. The front cuts a body of 32 KB or more where its own content says, about every 40 KB (`internal/pieces`). So a picture gives the same pieces wherever it stands. The list of their hashes goes in the head of the turn.
 2. From 1 MB on, and at a box where the chat does not live, the front sends the head alone. The box looks up which pieces it still has, says in a `103` which it lacks, and then asks for the body.
-3. Only those cross, packed. A box that says nothing gets all of it, in a form that a build without pieces reads too. So no update has an order.
+3. Only those cross, packed. A box that says nothing gets all of it.
+   A box says with its readiness that it takes pieces. An older build gets the whole body packed and with its length, as before, since it would tell the provider of one without a length. So machines can be updated in any order.
 4. The box puts the body together and checks the hash of the whole. If that is wrong, nothing runs, the box forgets that body, and the front sends the turn again without a list.
 
 A piece stays from the moment that it is there. So an upload that breaks goes on where it was, and it is tried again as long as each try finds that the box lacks less.

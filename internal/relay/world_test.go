@@ -82,6 +82,7 @@ type fakeBox struct {
 	at      At
 	closes  bool         // it keeps no connection open after a look
 	slowly  atomic.Int64 // how long it takes to answer a look
+	packs   string       // how a body may come to its build
 	deaf    atomic.Int64 // so many questions about a turn get no answer
 	mute    atomic.Bool  // the box answers them, and its answers are lost
 	broken  atomic.Bool  // something else answers in its place, with a 502
@@ -274,7 +275,7 @@ func certificate() (tls.Certificate, string) {
 }
 
 func (w *world) newBox(name string) *fakeBox {
-	b := &fakeBox{w: w, name: name}
+	b := &fakeBox{w: w, name: name, packs: PackedPieces}
 	if name == "here" {
 		b.Box = &Box{Name: ThisMachine, Pin: strings.Repeat("e", 64), Here: http.HandlerFunc(b.serve)}
 		return b
@@ -326,7 +327,7 @@ func (b *fakeBox) serve(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/_subrouter/ready" {
-		rw.Header().Set(PackedHeader, PackedZstd)
+		rw.Header().Set(PackedHeader, b.packs)
 		if turns := b.turnsOf.Load(); turns != nil {
 			rw.Header().Set(WorkerHeader, turns.Worker())
 			if question := r.Header.Get(HasHeader); question != "" {

@@ -116,6 +116,46 @@ var pausing = []Scenario{
 		s.say("the box is restarted while the chat comes, and what came is lost with it")
 		c.until(5*time.Second, 5)
 	}},
+	{"what-a-provider-sees-behind-a-box", virtual, func(s *Stage) {
+		// The same turns on a machine alone, on a laptop whose box serves them, and on a rented machine.
+		plain := s.lab.machine("plain")
+		plain.up()
+		plain.hold(liked("p1"), &Account{Name: "px", Codex: true, Week: 30, WeekRolls: hours(20)})
+		one, two := s.lab.boxes([]*Account{liked("b1"), {Name: "bx", Codex: true, Week: 30, WeekRolls: hours(20)}}, []*Account{disliked("c1")})
+		mac := s.lab.machine("mac")
+		mac.up()
+		mac.hold(&Account{Name: "m1", Week: 100, WeekRolls: hours(90)}, &Account{Name: "mx", Codex: true, Week: 100, WeekRolls: hours(90)})
+		mac.knows(one, two)
+		claudeCode := []string{"User-Agent", "claude-cli/2.1.354 (external, cli)", "Anthropic-Beta", "claude-code-20250219,context-1m-2025-08-07", "X-App", "cli",
+			"X-Stainless-Lang", "js", "X-Stainless-Retry-Count", "0", "Accept", "application/json", "Anthropic-Dangerous-Direct-Browser-Access", "true"}
+		codex := []string{"User-Agent", "codex_cli_rs/0.177.4 (Linux; x86_64) xterm", "Originator", "codex_cli_rs", "Openai-Beta", "responses=experimental", "Accept", "text/event-stream"}
+		for _, m := range []*Machine{plain, mac, s.lab.rented("rented", one, two)} {
+			s.quietly(func() {
+				c, x, other := m.chat(m.name+"-1", opus, claudeCode...), m.chat(m.name+"-2", gpt, codex...), m.chat(m.name+"-3", opus)
+				for _, long := range []int{0, 40 << 10, longChat, 10, 0} { // short, packed, asked for, only what is new, and short again
+					if long > 0 {
+						c.sees(long)
+						other.sees(long)
+					}
+					for _, each := range []*Chat{c, x, other} {
+						each.until(5*time.Second, 5)
+					}
+					c.small()
+					time.Sleep(10 * time.Minute)
+				}
+				c.model = sonnet // so the laptop's own daemon passes its turns on
+				c.until(5*time.Second, 5)
+				time.Sleep(time.Minute)
+				c.until(5*time.Second, 5)
+			})
+		}
+		s.World.mu.Lock()
+		defer s.World.mu.Unlock()
+		for _, h := range s.heads {
+			s.tape.line("of a turn that its agent sends as %s a provider sees\n    %s", h.kind, strings.ReplaceAll(h.home, "\n", "\n    "))
+		}
+		s.tape.line("%d turns came through a box, and to the provider as the same ones do without", s.held)
+	}},
 	{"a-long-chat-on-a-rented-machine", virtual, func(s *Stage) {
 		one, _ := s.lab.boxes([]*Account{liked("b1")}, []*Account{disliked("c1")})
 		rented := s.lab.rented("rented", one)

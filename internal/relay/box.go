@@ -59,6 +59,7 @@ type Box struct {
 	transport *http.Transport
 	fresh     *http.Transport // the same, with a new connection each time
 	unpacks   atomic.Bool     // the box's build takes a compressed body
+	joins     atomic.Bool     // and one in pieces
 
 	refusal *Refusal // what it says of this machine's token
 
@@ -271,6 +272,7 @@ func (b *Box) question(ctx context.Context, over http.RoundTripper, has string) 
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
 	own := response.Header.Get(PackedHeader) != ""
+	b.joins.Store(response.Header.Get(PackedHeader) == PackedPieces)
 	if b.unpacks.Store(own); !own && response.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("asked whether it is ready, it answered %s", response.Status)
 	}

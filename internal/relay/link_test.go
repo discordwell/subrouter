@@ -43,7 +43,7 @@ func TestLinkBox(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set(PackedHeader, PackedZstd)
+		w.Header().Set(PackedHeader, PackedPieces)
 		started := time.Now()
 		body := io.Reader(r.Body)
 		if r.Header.Get(PackedHeader) != "" {

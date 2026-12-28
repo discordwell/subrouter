@@ -7,6 +7,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -27,6 +28,7 @@ type keeper struct {
 	mute    bool        // it reads where it may not write to the front
 	each    func(n int) // called while a try's bytes come
 	unnamed int         // tries whose pieces had no names
+	length  int64       // of the last try, as net/http was told it
 }
 
 type countedBody struct {
@@ -45,6 +47,7 @@ func (c *countedBody) Read(p []byte) (int, error) {
 
 func (b *keeper) serve(w http.ResponseWriter, r *http.Request) {
 	time.Sleep(b.late)
+	b.length = r.ContentLength
 	size, _ := strconv.ParseInt(strings.TrimPrefix(r.Header.Get(PackedHeader), "zstd "), 10, 64)
 	line := &countedBody{Reader: r.Body, each: b.each}
 	defer func() { b.crossed = append(b.crossed, line.n) }()
@@ -221,10 +224,19 @@ func TestABoxThatDoesNotSayWhatItLacksGetsAllOfIt(t *testing.T) {
 	for what, is := range map[string]keeper{"an older build": {older: true}, "it may not write": {mute: true}} {
 		t.Run(what, func(t *testing.T) {
 			inKeepersWorld(t, func(w *world, a *keeper, send func(string) answer) {
-				a.older, a.mute = is.older, is.mute
-				for i := range 2 {
-					if got := send(chatOf("m", noise[:4*mb], "1")); got.code != 200 || a.crossed[i] < 3*mb {
+				if a.older, a.mute = is.older, is.mute; is.older {
+					w.box("a").packs = PackedZstd // it went back just now, and the front does not know
+				}
+				for range 2 {
+					got := send(chatOf("m", noise[:4*mb], "1"))
+					last := a.crossed[len(a.crossed)-1]
+					// A try that breaks off does so before a byte of the body has left.
+					half := slices.ContainsFunc(a.crossed, func(n int) bool { return n > 0 && n < 3*mb })
+					if got.code != 200 || got.took > second || half || last == 0 || len(a.crossed) > 4 {
 						t.Error(got, a.crossed)
+					}
+					if is.older && a.length != int64(last) { // it would tell the provider so
+						t.Error("of", last, "bytes the older box is told", a.length)
 					}
 				}
 			})

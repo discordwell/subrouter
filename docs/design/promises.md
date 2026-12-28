@@ -162,9 +162,9 @@ Held by `a-deploy-under-a-turn`, `a-chat-moves-while-the-daemon-is-replaced` and
 
 ### Bytes as sent
 
-The provider gets a turn as its agent wrote it, to the last byte, whatever became of it on the way: packed, sent in pieces, sent again. Where subrouter puts Opus in the place of Fable, every other field is as it was sent.
+The provider gets a turn as its agent wrote it, to the last byte, whatever became of it on the way: packed, sent in pieces, sent again. Where subrouter puts Opus in the place of Fable, every other field is as it was sent. It is told how long the turn is. A turn that comes through a box has the same headers, in the same order and letters, as one that its agent's own machine serves.
 
-Held by every story and world in which an agent has its answer by HTTP. A chat whose whole history goes again after a pause: `a-long-chat-pauses`, `the-line-breaks-in-a-long-send`, `an-update-while-a-long-chat-comes`, `a-long-chat-on-a-rented-machine`.
+Held by every story and world in which an agent has its answer by HTTP. A chat whose whole history goes again after a pause: `a-long-chat-pauses`, `the-line-breaks-in-a-long-send`, `an-update-while-a-long-chat-comes`, `a-long-chat-on-a-rented-machine`. The headers: `what-a-provider-sees-behind-a-box`, and each world in which a chat is served at home and on a box.
 
 ### One real turn first
 

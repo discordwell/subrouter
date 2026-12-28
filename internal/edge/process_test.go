@@ -51,8 +51,8 @@ func freePort() int {
 func (w *World) serveAsProxy(ca authority) (address string, stop func()) {
 	l := must1(net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", freePort())))
 	tunnels := &memListener{n: newMemNet(), conns: make(chan net.Conn), done: make(chan struct{})}
-	s := &http.Server{Handler: w, TLSConfig: &tls.Config{Certificates: []tls.Certificate{ca.cert}}, ErrorLog: slog.NewLogLogger(slog.DiscardHandler, 0)}
-	go s.ServeTLS(tunnels, "", "")
+	s := &http.Server{Handler: w, ConnContext: withWire, ErrorLog: slog.NewLogLogger(slog.DiscardHandler, 0)}
+	go s.Serve(wires{tunnels, &tls.Config{Certificates: []tls.Certificate{ca.cert}}})
 	go func() {
 		for {
 			c, err := l.Accept()
