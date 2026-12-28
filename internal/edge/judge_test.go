@@ -34,6 +34,7 @@ const (
 	refusalNamesAll       = "refusal-names-all"
 	shownAsTold           = "shown-as-told"
 	updateWithoutAGap     = "update-without-a-gap"
+	bytesAsSent           = "bytes-as-sent"
 	oneRealTurnFirst      = "one-real-turn-first"
 )
 

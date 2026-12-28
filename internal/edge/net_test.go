@@ -29,7 +29,8 @@ type memNet struct {
 	listeners map[string]*memListener
 	conns     map[*memConn]bool
 	port      int
-	made      int // connections, twice
+	made      int   // connections, twice
+	between   int64 // bytes that machines have sent each other
 	// away says what a dial from one machine to an address gets. A nil function means that the way is open.
 	away func(from int32, name string) error
 	// lag is how long a thin line takes for a kilobyte.
@@ -455,7 +456,7 @@ func (p *memPipe) lose(silent bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if silent {
-		p.silent, p.buf = true, nil
+		p.silent, p.buf, p.comes = true, nil, nil // what is under way gets lost too
 	} else {
 		p.reset = true
 	}
@@ -581,6 +582,11 @@ func (c *memConn) Write(b []byte) (int, error) {
 		c.w.lose(false)
 	}
 	n, err := c.w.write(b)
+	if !c.within && !slices.Contains(providers, c.to) {
+		c.n.mu.Lock()
+		c.n.between += int64(n)
+		c.n.mu.Unlock()
+	}
 	if err != nil {
 		err = &net.OpError{Op: "write", Net: "tcp", Source: c.local, Addr: c.remote, Err: err}
 	}

@@ -450,6 +450,7 @@ func (l *Lab) busyDay(draw *rand.Rand, with Mix, doors ...*Machine) {
 					c.small()
 				case with.big && own.IntN(25) == 0:
 					c.long = 9 << 20
+					c.sees(600 << 10)
 				case with.counts && own.IntN(5) == 0 && !strings.HasPrefix(c.model, "gpt"):
 					go c.ask("POST", "/v1/messages/count_tokens", "X-Subrouter-Session", c.name, "X-Subrouter-Agent", "claude")
 				case len(doors) > 1 && own.IntN(40) == 0 && c.socket == nil: // somebody goes on with it on another machine
