@@ -217,7 +217,7 @@ func restoreRules(t *testing.T) {
 		proxy.SetSelfStartWeek(start)
 		proxy.SetAutoReset(mode, nearEmpty)
 		agentclaude.ResetClientUserAgent = agent
-		proxy.SetMemoryLimit(limit)
+		debug.SetMemoryLimit(limit)
 	})
 }
 

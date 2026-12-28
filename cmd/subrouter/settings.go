@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 
@@ -86,7 +87,7 @@ func (w *worker) readSettings() error {
 	}
 	level, _ := daemonLogLevel(settings.LogLevel)
 	slog.SetLogLoggerLevel(level)
-	proxy.SetMemoryLimit(memoryLimit(settings.Memory))
+	debug.SetMemoryLimit(memoryLimit(settings.Memory))
 	return nil
 }
 

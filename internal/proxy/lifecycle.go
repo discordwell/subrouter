@@ -40,11 +40,12 @@ type Lifecycle struct {
 	leaving chan struct{}
 	leave   sync.Once
 	// turns is what this process knows of the turns that fronts have sent it.
-	turns *relay.Numbers
+	turns  *relay.Numbers
+	bodies *bodyBudget
 }
 
 func NewLifecycle() *Lifecycle {
-	return &Lifecycle{startedAt: time.Now().UTC(), retired: make(chan struct{}), leaving: make(chan struct{}), requests: newRequestTable(), turns: relay.NewNumbers()}
+	return &Lifecycle{startedAt: time.Now().UTC(), retired: make(chan struct{}), leaving: make(chan struct{}), requests: newRequestTable(), turns: relay.NewNumbers(), bodies: newBodyBudget()}
 }
 
 // Leaving is closed once the process has started to leave: retired by the
@@ -194,7 +195,14 @@ func (l *Lifecycle) BeginShutdown() {
 	l.shuttingDown.Store(true)
 	l.gateMu.Unlock()
 	l.requests.leave()
-	l.leave.Do(func() { close(l.leaving) })
+	l.leaves()
+}
+
+func (l *Lifecycle) leaves() {
+	l.leave.Do(func() {
+		close(l.leaving)
+		go l.bodies.leaves()
+	})
 }
 
 func (l *Lifecycle) ShuttingDown() bool {
@@ -207,7 +215,7 @@ func (l *Lifecycle) Retire() {
 	if l == nil {
 		return
 	}
-	l.leave.Do(func() { close(l.leaving) })
+	l.leaves()
 	l.gateMu.Lock()
 	defer l.gateMu.Unlock()
 	select {

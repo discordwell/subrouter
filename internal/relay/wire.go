@@ -38,11 +38,18 @@ const (
 	// AgainOnlyHereHeader beside it: a provider may be running the turn. The box tries it
 	// again on the same account, and no other box may have it.
 	AgainOnlyHereHeader = "X-Subrouter-Again-Only-Here"
+	// NotAsNamed is one: the body was not the one that its list names.
+	NotAsNamed = "not_as_named"
 	// PackedHeader says that the relay compressed the body, and how long the
 	// client's was: "zstd 4194304". On a box's readiness answer it says that a
 	// body may come so.
 	PackedHeader = "X-Subrouter-Packed"
 	PackedZstd   = "zstd"
+	// PiecesHeader names the pieces of a long body (pieces.List). LacksHeader on a
+	// 103 is which of them the box lacks, said before it asks for the body. An older
+	// box says nothing, and gets all of them.
+	PiecesHeader = "X-Subrouter-Pieces"
+	LacksHeader  = "X-Subrouter-Lacks"
 	// ReasonHeader is why a box itself answered. ReasonDraining on a 503: it is
 	// stopping, and has not taken the turn.
 	ReasonHeader   = "X-Subrouter-Reason"

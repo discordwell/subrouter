@@ -41,6 +41,7 @@ func TestSystemdUnitUsesServerDefaults(t *testing.T) {
 		"TimeoutStopSec=10min",
 		"StartLimitIntervalSec=0", // or five failed starts in a minute leave the machine without a daemon
 		"KillMode=mixed",
+		"MemorySwapMax=0", // people's chats are in its memory (the owner, 2026-12-23: in no file)
 		"ReadWritePaths=/var/lib/subrouter /var/log/subrouter",
 	} {
 		if !strings.Contains(unit, want) {

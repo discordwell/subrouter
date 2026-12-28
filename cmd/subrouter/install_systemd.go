@@ -692,6 +692,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
 ProtectHome=true
+MemorySwapMax=0
 ReadWritePaths={{.Home}} /var/log/subrouter
 
 [Install]

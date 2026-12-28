@@ -936,4 +936,6 @@ Each caller from another machine has a named token of its own (`subrouter token 
 
 Turns that wait for an answer may keep a third of `memory` in request bodies, or 1 GiB without it. Past that a turn gets a 503 with `X-Subrouter-Reason: request_memory_full` and `Retry-After: 5`. `request_bodies` in the health body says how much is kept.
 
+Beside them a box keeps the last long bodies for an hour, so that only what is new in a chat has to cross (`docs/design/front.md`): at most what the turns leave of that third, or 128 MiB without a `memory`. `for_later_bytes` there says how much. The front's log lines about a turn at a box have `bytes`, the turn's length, and `sent`, what crossed of it in all its tries. A service made before 2026-12-28 may have these bodies in the swap file. `sudo systemctl set-property subrouter.service MemorySwapMax=0` ends that, once for each box and without a restart.
+
 The deploy scripts read `SUBROUTER_LABEL`, `SUBROUTER_PLIST`, `SUBROUTER_ADDR` (as `host:port`), and `SUBROUTER_CONTROL_SOCKET` to find the job, and default to the LaunchAgent above.

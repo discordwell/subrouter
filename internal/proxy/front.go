@@ -298,8 +298,10 @@ func (w *againWriter) WriteHeader(status int) {
 			w.Header().Set(relay.AgainOnlyHereHeader, "1")
 		}
 	}
-	if w.body != nil && w.body.takenBack.Load() {
-		w.Header().Set(relay.AgainHeader, "taken_back")
+	if w.body != nil {
+		if why := w.body.again.Load(); why != nil {
+			w.Header().Set(relay.AgainHeader, *why)
+		}
 	}
 	w.ResponseWriter.WriteHeader(status)
 }
