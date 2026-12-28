@@ -160,6 +160,12 @@ An update, a changed setting or a refused build cuts no answer and closes no add
 
 Held by `a-deploy-under-a-turn`, `a-chat-moves-while-the-daemon-is-replaced` and `a-rented-machine-is-updated-while-a-turn-waits`, without the supervisor. When a box moves to another computer, each chat finds its account again: `a-box-moves-and-keeps-whoever-comes-waiting`, `a-box-moves-and-closes-what-still-runs`, `a-box-moves-and-its-first-readings-are-refused`, `a-box-moves-within-two-minutes` and the other stories in `internal/edge/moves_test.go`. When the system of a box restarts its daemon, the answer under way ends whole and the others wait, but for Codex behind a tunnel, which gives up before that: `the-system-restarts-the-daemon-of-a-box`.
 
+### Bytes as sent
+
+The provider gets a turn as its agent wrote it, to the last byte, whatever became of it on the way: packed, sent in pieces, sent again. Only a model that subrouter puts in the place of another one is changed.
+
+Held by every story and world in which an agent has its answer by HTTP.
+
 ### One real turn first
 
 No client is pointed at a new daemon before a real turn has gone through it.

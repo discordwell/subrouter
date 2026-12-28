@@ -5,10 +5,14 @@ package edge
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"regexp"
@@ -82,6 +86,7 @@ type Chat struct {
 	crowded    bool           // the same on another machine, which lends the next to another account
 	reopened   bool           // the last turn found its socket dead
 	long       int            // bytes of history in its next turn
+	past       []string       // long parts of it from earlier turns. The whole chat goes with each turn, as after a pause
 	short      bool           // it asks for the prompt cache of five minutes, as Claude Code does without a subscription
 	compacts   bool           // its next turns are Codex\'s compaction, which sends the whole chat
 	aside      bool           // not a turn of the chat itself, so it may go to any account
@@ -117,6 +122,21 @@ func body(model, session, id string) string {
 	return fmt.Sprintf(`{"model":%q,"max_tokens":32,"stream":true,"messages":[{"role":"user","content":%q}]}`, model, id)
 }
 
+// picture is so many bytes that nothing makes small. No two are alike, and no random number of the world is drawn for it.
+func picture(name string, size int) string {
+	sum := sha256.Sum256([]byte(name))
+	raw, noise := make([]byte, size*3/4), rand.New(rand.NewPCG(binary.BigEndian.Uint64(sum[:]), 1))
+	for i := range raw {
+		raw[i] = byte(noise.Uint32())
+	}
+	return base64.StdEncoding.EncodeToString(raw)
+}
+
+// sees is a picture in the chat, which each later turn carries too. An agent drops the oldest ones.
+func (c *Chat) sees(size int) {
+	c.past = append(c.past[max(0, len(c.past)-3):], picture(fmt.Sprint(c.name, " ", c.w.pictures.Add(1)), size))
+}
+
 // Turn sends the chat's next turn and judges what came of it.
 func (c *Chat) Turn(ctx context.Context) Answered {
 	c.busy++
@@ -130,9 +150,13 @@ func (c *Chat) Turn(ctx context.Context) Answered {
 		}
 	}
 	sent := body(c.model, c.name, id+strings.Repeat(" word", c.long/5))
+	if len(c.past) > 0 && path == "/v1/messages" {
+		sent = strings.Replace(sent, `"messages":[`, `"messages":[{"role":"user","content":"`+strings.Join(c.past, `"},{"role":"user","content":"`)+`"},`, 1)
+	}
 	if c.short {
 		sent = strings.Replace(sent, "{", `{"system":[{"type":"text","text":"x","cache_control":{"type":"ephemeral"}}],`, 1)
 	}
+	c.w.sends(id, c.model, sent)
 	shown := !strings.HasPrefix(c.name, background)
 	if t := c.w.tape; t != nil && shown {
 		t.mu.Lock()
