@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -136,13 +137,15 @@ func TestATurnKeepsItsBodyOnceAndOnlyUntilItsAnswerStarts(t *testing.T) {
 		refuse          func(http.ResponseWriter)
 		waiting         func(rig *holdRig, upstream *stagedUpstream) bool
 		brought         []func(*http.Request, string)
-		later           float64 // of the bodies stays for the chat's next turn
+		later           float64 // of the bodies there is room for beside the turns
 	}{
 		{name: "sent to a peer from the public listener", public: true, atAPeer: true},
 		{name: "served here from the public listener", public: true},
 		{name: "sent to a peer from the private listener", atAPeer: true},
 		{name: "served here from the private listener"},
 		{name: "brought by a front in pieces", public: true, brought: []func(*http.Request, string){inPieces}, later: 1},
+		// 2026-12-27: what had no room any more stayed in memory all the same until its answer had ended.
+		{name: "brought in pieces, with room for one", public: true, brought: []func(*http.Request, string){inPieces}, later: 1.0 / bodyMemoryTurns},
 		{name: "waiting out a 429", public: true, refuse: throttled,
 			waiting: func(_ *holdRig, upstream *stagedUpstream) bool { return upstream.refused.Load() > 0 }},
 		{name: "held after a 502", refuse: unavailable,
@@ -154,7 +157,7 @@ func TestATurnKeepsItsBodyOnceAndOnlyUntilItsAnswerStarts(t *testing.T) {
 			upstream := newStagedUpstream()
 			upstream.refuse = c.refuse
 			upstream.refusing.Store(c.refuse != nil)
-			budget := &bodyBudget{limit: 1 << 30, help: 1 << 29}
+			budget := &bodyBudget{limit: 1 << 30, help: int64(c.later * bodyMemoryTurns * (bodyMemoryBytes + 1<<10))}
 			opts := holdRigOptions{
 				public: c.public, hold: waitsFor(time.Minute), keepAlive: true,
 				upstream: upstream.ServeHTTP, bodies: budget,
@@ -170,8 +173,12 @@ func TestATurnKeepsItsBodyOnceAndOnlyUntilItsAnswerStarts(t *testing.T) {
 			rig := newHoldRig(t, opts)
 			t.Cleanup(func() { upstream.startAnswers(); upstream.endAnswers() })
 			body := claudeTurnOf(bodyMemoryBytes)
+			bodies := slices.Repeat([]string{body}, bodyMemoryTurns)
 			if c.brought != nil {
-				body = chatOf(pictures(1, bodyMemoryBytes))
+				for i := range bodies {
+					bodies[i] = chatOf(pictures(uint64(i), bodyMemoryBytes))
+				}
+				body = bodies[0]
 				// The packer is one for the process, and no turn's.
 				_, _ = io.Copy(io.Discard, pieces.NewParcel(pieces.Cut([]byte(body)), []byte(body)))
 			}
@@ -189,7 +196,7 @@ func TestATurnKeepsItsBodyOnceAndOnlyUntilItsAnswerStarts(t *testing.T) {
 			var streaming atomic.Int32
 			for i := range bodyMemoryTurns {
 				done.Go(func() {
-					resp := openTurn(t, rig, fmt.Sprintf("session-%d", i), body, c.brought...)
+					resp := openTurn(t, rig, fmt.Sprintf("session-%d", i), bodies[i], c.brought...)
 					if resp != nil && resp.StatusCode != http.StatusOK {
 						t.Errorf("status = %d, want 200", resp.StatusCode)
 					}
@@ -212,6 +219,9 @@ func TestATurnKeepsItsBodyOnceAndOnlyUntilItsAnswerStarts(t *testing.T) {
 			upstream.startAnswers()
 			waitFor(t, "every answer to start", func() bool { return streaming.Load() == bodyMemoryTurns })
 			bodiesKept("answer under way", c.later+0.25)
+			budget.leaves()
+			bodiesKept("answer under way in a worker that leaves", 0.25)
+			runtime.KeepAlive(bodies)
 			if status := budget.status(); status["turns"] != 0 || status["kept_bytes"] != 0 {
 				t.Errorf("with every answer under way the budget still counts %v", status)
 			}

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"io"
 	"slices"
 	"sync"
@@ -44,7 +45,7 @@ type place struct {
 
 // long is one body. Its turn reads the same bytes.
 type long struct {
-	data  []byte
+	data  []byte    // nil once it is gone and no turn uses it, whoever still points here
 	from  string    // its caller
 	came  time.Time // the wall clock's: a Mac's other one stops while it sleeps
 	holds []key
@@ -116,6 +117,12 @@ func (c *Coming) Read(from io.Reader) ([]byte, error) {
 		return nil, err
 	}
 	defer unpack.Close()
+	c.kept.mu.Lock()
+	data := c.body.data
+	c.kept.mu.Unlock()
+	if data == nil {
+		return nil, errOver
+	}
 	began, crossed := time.Now(), 0
 	for i, p := range c.list.Pieces {
 		if follow.has(i) {
@@ -123,7 +130,7 @@ func (c *Coming) Read(from io.Reader) ([]byte, error) {
 		}
 		switch {
 		case follow.has(i) && c.Lacks.has(i):
-			if _, err := io.ReadFull(unpack, c.body.data[c.at[i]:c.at[i]+p.Size]); err != nil {
+			if _, err := io.ReadFull(unpack, data[c.at[i]:c.at[i]+p.Size]); err != nil {
 				return nil, noEOF(err)
 			}
 			c.Lacks.del(i)
@@ -138,7 +145,7 @@ func (c *Coming) Read(from io.Reader) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if rest > 0 || slices.Max(c.Lacks) > 0 || sha256.Sum256(c.body.data) != c.list.Sum {
+	if rest > 0 || slices.Max(c.Lacks) > 0 || sha256.Sum256(data) != c.list.Sum {
 		c.kept.mu.Lock()
 		defer c.kept.mu.Unlock()
 		c.kept.drop(c.body) // with all that it took from others, so the next try gets all of it
@@ -152,8 +159,11 @@ func (c *Coming) Read(from io.Reader) ([]byte, error) {
 		}
 		c.kept.quick[c.body.from] = float64(crossed) >= quickLine*time.Since(began).Seconds()
 	}
-	return c.body.data, nil
+	return data, nil
 }
+
+// errOver: the turn ended, and its body went, before any of it was read.
+var errOver = errors.New("the turn is over")
 
 func noEOF(err error) error {
 	if err == io.EOF {
@@ -193,15 +203,21 @@ func (k *Kept) drop(l *long) {
 			delete(k.pieces, name)
 		}
 	}
-	l.gone = true
+	if l.gone = true; !l.open {
+		l.data = nil
+	}
 	k.bodies = slices.DeleteFunc(k.bodies, func(o *long) bool { return o == l })
 }
 
-// Close says that the turn has its answer. From now on the body is only a help.
+// Close says that the turn has its answer. From now on the body is only a help, and its
+// bytes go when Kept drops it: the answer can take an hour, and its turn holds c for as
+// long.
 func (c *Coming) Close() {
 	c.kept.mu.Lock()
 	defer c.kept.mu.Unlock()
-	if c.body.open = false; !c.body.gone {
+	if c.body.open = false; c.body.gone {
+		c.body.data = nil
+	} else {
 		c.kept.spare(c.body)
 	}
 }

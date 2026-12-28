@@ -150,12 +150,17 @@ func TestAProcessThatLeavesKeepsNothing(t *testing.T) {
 func TestAnHourOfSleepCounts(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		k, body := &Kept{}, textOf(1, 1<<20)
+		sleeps := func() {
+			k.mu.Lock()
+			defer k.mu.Unlock()
+			k.bodies[0].came = k.bodies[0].came.Add(-time.Hour)
+		}
 		carry(t, k, "ann", body)
-		k.bodies[0].came = k.bodies[0].came.Add(-time.Hour)
+		sleeps()
 		if sent := carry(t, k, "ann", body); sent < 1<<19 {
 			t.Error("it used a body of over an hour ago")
 		}
-		k.bodies[0].came = k.bodies[0].came.Add(-time.Hour)
+		sleeps()
 		time.Sleep(time.Minute + time.Second)
 		if k.Bytes() != 0 {
 			t.Error("a minute after it woke up it still keeps", k.Bytes())
@@ -208,15 +213,15 @@ func TestABodyThatIsNotAsNamedIsNotServed(t *testing.T) {
 func TestTwoAtOnce(t *testing.T) {
 	k, body := &Kept{}, textOf(1, 1<<20)
 	list := Cut(body)
-	one, two := k.Begin("ann", list), k.Begin("ann", list)
-	for _, c := range []*Coming{one, two} {
-		p := NewParcel(list, body)
-		if got, err := c.Read(p); err != nil || !bytes.Equal(got, body) {
-			t.Error(err)
+	var has [][]byte
+	for _, c := range []*Coming{k.Begin("ann", list), k.Begin("ann", list)} {
+		got, err := c.Read(NewParcel(list, body))
+		if has = append(has, got); err != nil || !bytes.Equal(got, body) {
+			t.Fatal(err)
 		}
 		c.Close()
 	}
-	if &one.body.data[0] == &two.body.data[0] || k.Bytes() != 1<<20 {
+	if &has[0][0] == &has[1][0] || k.Bytes() != 1<<20 {
 		t.Error("it keeps", k.Bytes())
 	}
 }
