@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -71,6 +72,7 @@ type turn struct {
 	once           bool   // its client asks for no second try
 	socket         bool
 	began, ends    time.Time
+	sent           atomic.Int64 // bytes of its body that have left, in all its tries
 
 	home    *Box      // where its chat lives, nil for one that may go anywhere
 	used    time.Time // when it was last answered there
@@ -488,7 +490,7 @@ func (t *turn) read(status int, header http.Header) (theAnswer bool) {
 		// Status lines, srq and the deploy scripts read this line by its words and names.
 		t.front.logger.Info("serving from remote pool", "remote", t.box.Name, "agent", t.key.agent, "session", t.key.id(),
 			"method", t.in.Method, "path", t.in.URL.Path, "status", status, "served_account", header.Get("X-Subrouter-Account"),
-			"moves", t.moves, "head_ms", time.Since(t.began).Milliseconds())
+			"moves", t.moves, "head_ms", time.Since(t.began).Milliseconds(), "bytes", t.body.Size(), "sent", t.sent.Load())
 	}
 	t.forClient(t.box, header)
 	t.packed = nil
@@ -674,7 +676,7 @@ func (c carrier) RoundTrip(out *http.Request) (*http.Response, error) {
 	sent := out.WithContext(httptrace.WithClientTrace(ctx, trace))
 	sent.GetBody = nil // with one net/http would send some turns again
 	if out.ContentLength > 0 {
-		sent.Body = &leaving{out.Body, s}
+		sent.Body = &leaving{out.Body, s, &t.sent}
 	}
 	watch, watched := context.WithCancel(ctx)
 	word := make(chan string, 1)
@@ -725,11 +727,14 @@ func (c carrier) RoundTrip(out *http.Request) (*http.Response, error) {
 type leaving struct {
 	io.ReadCloser
 	*sending
+	sent *atomic.Int64
 }
 
 func (l *leaving) Read(p []byte) (int, error) {
 	l.left.Store(true)
-	return l.ReadCloser.Read(p)
+	n, err := l.ReadCloser.Read(p)
+	l.sent.Add(int64(n))
+	return n, err
 }
 
 // carrySocket opens a WebSocket at the box and hands both ends to Socket.

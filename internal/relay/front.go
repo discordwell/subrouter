@@ -235,7 +235,7 @@ func (f *Front) goRound(w http.ResponseWriter, in *http.Request, t *turn) (await
 		case t.kind == answered || in.Context().Err() != nil:
 			return nil
 		case t.kind == broke:
-			f.logger.Warn("a box failed during a turn", "box", box.Name, "session", t.key.id(), "path", in.URL.Path, "error", t.err)
+			f.logger.Warn("a box failed during a turn", "box", box.Name, "session", t.key.id(), "path", in.URL.Path, "error", t.err, "bytes", t.body.Size(), "sent", t.sent.Load())
 			f.say(w, t, "failed", http.StatusBadGateway, failedDuring)
 			return nil
 		case t.kind == nowhere:
@@ -256,7 +256,7 @@ func (f *Front) goRound(w http.ResponseWriter, in *http.Request, t *turn) (await
 		default:
 			t.said[box] = word{ending: t.kind, err: t.err, until: t.until}
 		}
-		f.logger.Info("a box did not take a turn", "box", box.Name, "session", t.key.id(), "path", in.URL.Path, "why", t.said[box].String(), "error", t.said[box].err)
+		f.logger.Info("a box did not take a turn", "box", box.Name, "session", t.key.id(), "path", in.URL.Path, "why", t.said[box].String(), "error", t.said[box].err, "bytes", t.body.Size(), "sent", t.sent.Load())
 		if t.once && t.refusal != nil {
 			f.refuse(w, t, "refused")
 			return nil
