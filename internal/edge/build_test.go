@@ -533,6 +533,9 @@ func inTheLab(file, text string) string {
 	if file == "unix_peer_"+runtime.GOOS+".go" {
 		return "package program\n\nimport \"net\"\n\nfunc unixPeerCredentials(net.Conn) (unixPeer, error) { return unixPeer{}, errUnixPeerUnsupported }\n"
 	}
+	if file == "machine_memory.go" { // how much the computer that plays has left is no part of a world
+		text = strings.Replace(text, "func machineMemory(what string) int64 {\n", "func machineMemory(what string) int64 {\n\tif what == \"MemAvailable\" {\n\t\treturn 0\n\t}\n", 1)
+	}
 	return packageMain.ReplaceAllString(text, "package program")
 }
 

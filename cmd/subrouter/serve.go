@@ -106,6 +106,7 @@ func serve(args []string) error {
 	// once the private http.Server it shares exists.
 	w.claudeSock = newClaudeSocket(w.settings.ClaudeSocket, w.claudeSocketEnv)
 	w.buildServer(activeGenerationCtx)
+	w.server.Lifecycle.FollowMemory(machineMemory("MemTotal"), func() int64 { return machineMemory("MemAvailable") })
 	defer saveSessionsBehind(w.store, w.server.Lifecycle.Leaving(), slog.Default())()
 	stopFront, err := startFront(&w.server, filepath.Dir(*w.sessionPath), *w.publicAddr)
 	if err != nil {
