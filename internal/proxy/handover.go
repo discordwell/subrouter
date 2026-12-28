@@ -86,6 +86,8 @@ type relayTurn struct {
 	others bool
 	// number is the front's for this turn, "" from an older one (relay.Numbers).
 	number string
+	// came is when the turn came to its front here, or to this box.
+	came time.Time
 }
 
 type relayTurnKey struct{}
@@ -106,7 +108,7 @@ func withRelayTurn(r *http.Request) *http.Request {
 	if !isRelay || remotePoolInboundHop(r) != 0 {
 		return r
 	}
-	turn := &relayTurn{reaches: map[string]bool{}, keptBack: r.Header.Get("Expect") != "", front: front != "", decides: front == relay.FrontDecides, hide: r.Header.Get(relay.HideHeader) != "", left: left, number: number,
+	turn := &relayTurn{reaches: map[string]bool{}, keptBack: r.Header.Get("Expect") != "", front: front != "", decides: front == relay.FrontDecides, hide: r.Header.Get(relay.HideHeader) != "", left: left, number: number, came: time.Now(),
 		body: &lateBody{from: r.Body, length: r.ContentLength, turn: turnBodiesFrom(r.Context())}}
 	r.Header.Del("Expect") // the relay's word to net/http here, and no provider's
 	if how, length, ok := strings.Cut(packed, " "); ok && how == relay.PackedZstd {
@@ -413,6 +415,19 @@ func (s Server) handoverAllowed(r *http.Request) bool {
 	return ok && caller.role != accesstoken.RoleMembership && caller.role != accesstoken.RoleAdmin
 }
 
+// saysWho has the answer to another box name the process that gives it, and say that a body
+// may come packed, as a look at the box would (handleReady). The next turn may go out on the
+// same connection with no look before it.
+func (s Server) saysWho(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.Lifecycle != nil && s.handoverAllowed(r) {
+			w.Header().Set(relay.WorkerHeader, s.Lifecycle.turns.Worker())
+			w.Header().Set(relay.PackedHeader, relay.PackedZstd)
+		}
+		next(w, r)
+	}
+}
+
 // handlePlace places a session here for the peer that decided, as a turn it
 // passed on would have been placed, and counts it as live until its first turn.
 func (s Server) handlePlace(w http.ResponseWriter, r *http.Request) {
@@ -431,9 +446,8 @@ func (s Server) handlePlace(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid placement", http.StatusBadRequest)
 		return
 	}
-	agent := session.ExtractAgentType(turn)
+	agent := agentOfTurn(turn)
 	provider := providerForRequest(agent, turn.URL.Path)
-	agent = agentTypeForProviderSession(agent, provider)
 	sessionID := session.ExtractID(turn, s.MaxBodyBytes)
 	if s.Lifecycle.Draining() && !s.allowDrainingProxyRequest(agent, sessionID) {
 		w.Header().Set(subrouterReasonHeader, relay.ReasonDraining)
@@ -494,6 +508,9 @@ type whoseAnswer struct {
 	Session string        `json:"session"`
 	Account string        `json:"account"`
 	Idle    time.Duration `json:"idle"`
+	// Placed: it was only given its place there, and nobody has answered it yet. So it has
+	// no cache to wait for.
+	Placed bool `json:"placed,omitempty"`
 	// Chats is for a person who asks.
 	Chats []chatPlace `json:"chats,omitempty"`
 }

@@ -1,6 +1,8 @@
 package proxy
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -19,6 +21,10 @@ import (
 // accounts, and the box has the last word when it is told to take the chat (handlePlace).
 
 const offerPath = "/_subrouter/offer"
+
+// readFirst is how long an offer waits for a reading, well under what others wait for it
+// (lateBox).
+const readFirst = time.Second
 
 // offerQuestion is a turn without its body, and the names that its chat may be known by.
 type offerQuestion struct {
@@ -43,6 +49,10 @@ type accountOffer struct {
 	Refused string `json:"refused,omitempty"`
 	// Sheds is how often in a row the provider had no capacity for the model there.
 	Sheds int `json:"sheds,omitempty"`
+
+	// away: the chat's agent sits on the machine that chooses, and the account is another
+	// one's (seenFrom).
+	away bool
 }
 
 // handleOffer answers another box. It changes nothing here.
@@ -61,26 +71,56 @@ func (s Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid question", http.StatusBadRequest)
 		return
 	}
-	agent := session.ExtractAgentType(turn)
-	provider := providerForRequest(agent, turn.URL.Path)
-	agent = agentTypeForProviderSession(agent, provider)
-	sessionID := session.ExtractID(turn, s.MaxBodyBytes)
-	answer := offerAnswer{whoseAnswer: s.whose(agent, question.Sessions)}
-	if answer.Session == "" && s.Lifecycle.Draining() {
-		// The process that took over counts the chats that have come since.
-		w.Header().Set(subrouterReasonHeader, relay.ReasonDraining)
-		http.Error(w, "subrouter is draining", http.StatusServiceUnavailable)
-		return
-	}
-	if answer.Session == "" && !sideChannelRequest(provider, agent, sessionID, turn) {
-		_, _, _, _, err = s.accountForSessionProviderWithOptions(provider, agent, sessionID, turn, accountSelectionOptions{ignoreForcedAccount: true, offers: &answer.Offers})
+	answer := offerAnswer{whoseAnswer: s.whose(agentOfTurn(turn), question.Sessions)}
+	if answer.Session == "" {
+		if s.Lifecycle.Draining() {
+			// The process that took over counts the chats that have come since.
+			w.Header().Set(subrouterReasonHeader, relay.ReasonDraining)
+			http.Error(w, "subrouter is draining", http.StatusServiceUnavailable)
+			return
+		}
+		answer.Offers, err = s.offersFor(turn)
+		if s.AccountRef != nil && slices.ContainsFunc(answer.Offers, func(o accountOffer) bool { return o.Standing == budget.Unread }) {
+			// Nobody has used this box for a while. Its accounts are read first, if that is
+			// soon done, or a chat that they are best for goes elsewhere.
+			ctx, cancel := context.WithTimeout(r.Context(), readFirst)
+			if _, read := s.readUsage(ctx, s.AccountRef.UsageStatusesAvailable); read {
+				answer.Offers, err = s.offersFor(turn)
+			}
+			cancel()
+		}
 		if err != nil {
 			s.writeAccountSelectionUnavailable(w, turn, err)
 			return
 		}
 	}
+	encoded, err := json.Marshal(answer)
+	if err != nil {
+		// An empty answer would say that this box has nothing.
+		s.Logger.Error("what this box could offer a chat cannot be written down", "error", err, "do", "report it: the box gets no chats from other machines meanwhile")
+		http.Error(w, "the offers cannot be written down", http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(answer)
+	_, _ = w.Write(encoded)
+}
+
+// agentOfTurn is the agent type under which a turn's session is kept.
+func agentOfTurn(turn *http.Request) string {
+	agent := session.ExtractAgentType(turn)
+	return agentTypeForProviderSession(agent, providerForRequest(agent, turn.URL.Path))
+}
+
+// offersFor is this daemon's accounts as places for a turn, none for a side request, which
+// is placed nowhere.
+func (s Server) offersFor(turn *http.Request) (offers []accountOffer, err error) {
+	agent, sessionID := agentOfTurn(turn), session.ExtractID(turn, s.MaxBodyBytes)
+	provider := providerForRequest(agent, turn.URL.Path)
+	if sideChannelRequest(provider, agent, sessionID, turn) {
+		return nil, nil
+	}
+	_, _, _, _, err = s.accountForSessionProviderWithOptions(provider, agent, sessionID, turn, accountSelectionOptions{ignoreForcedAccount: true, offers: &offers})
+	return offers, err
 }
 
 // whose is the first of the sessions that is warm here.
@@ -88,42 +128,74 @@ func (s Server) whose(agent string, sessions []string) whoseAnswer {
 	for _, id := range sessions {
 		// A daemon that drains takes back only what it is running.
 		if account, idle, _ := s.warmHere(agent, id); account != "" {
-			if known, ok := s.Sessions.Get(agent, id); ok && idle > 0 && !known.AnsweredAt.IsZero() {
+			known, _ := s.Sessions.Get(agent, id)
+			if idle > 0 && !known.AnsweredAt.IsZero() {
 				idle = max(idle, time.Since(known.AnsweredAt))
 			}
-			return whoseAnswer{Session: id, Account: account, Idle: idle}
+			return whoseAnswer{Session: id, Account: account, Idle: idle, Placed: known.AnsweredAt.IsZero()}
 		}
 	}
 	return whoseAnswer{}
 }
 
-// offers is these accounts of this daemon as places for a turn of the session, the best
-// first. The chats that run count as they stand, and the session itself does not.
-func (s Server) offers(scheduler selectacct.Scheduler, candidates []accounts.Account, agent, sessionID string) (out []accountOffer) {
+// offers is these accounts of this daemon as places for a turn of the session with that key,
+// the best first. The chats that run count as they stand, and the session itself does not.
+func (s Server) offers(scheduler selectacct.Scheduler, candidates []accounts.Account, key string) (out []accountOffer) {
 	candidates = oauthAccounts(candidates)
 	if len(candidates) == 0 {
 		return nil
 	}
 	if s.ActiveSessions != nil && s.Sessions != nil {
-		scheduler = scheduler.WithLiveSessionCounts(liveSessionCounts(s.Sessions, s.ActiveSessions, session.ScopedSessionKey(agent, sessionID)))
+		scheduler = scheduler.WithLiveSessionCounts(liveSessionCounts(s.Sessions, s.ActiveSessions, key))
 	}
 	now := time.Now()
-	ranked, err := scheduler.WithEqualPools().Explain(SchedulerAccounts(candidates))
-	if err != nil {
-		return nil
+	for _, account := range candidates {
+		out = append(out, s.offerOf(scheduler, account, now))
 	}
-	for _, place := range ranked {
-		id, provider := place.Account.ID, place.Account.Provider
-		offer := accountOffer{Offer: scheduler.WithEqualPools().Offer(place.Account, now), Sheds: scheduler.CapacityFailures(provider, id)}
-		if verdict := scheduler.NewSessionVerdict(provider, id, now); !verdict.Eligible && verdict.Reason != selectacct.VerdictAtCap {
-			offer.Refused = verdict.Reason
-		}
-		if i := slices.IndexFunc(candidates, func(a accounts.Account) bool { return a.ID == id }); i >= 0 {
-			if _, dead := s.refusedLogin(candidates[i]); dead {
-				offer.Refused = targetRefusedAuthInvalid
-			}
-		}
-		out = append(out, offer)
-	}
+	slices.SortFunc(out, func(x, y accountOffer) int { return compareOffers(x, y, now) })
 	return out
+}
+
+// offerOf is one account of this daemon as a place for one more chat.
+func (s Server) offerOf(scheduler selectacct.Scheduler, account accounts.Account, now time.Time) accountOffer {
+	at := schedulerAccount(account)
+	offer := accountOffer{Offer: scheduler.WithEqualPools().Offer(at, now), Sheds: scheduler.CapacityFailures(at.Provider, at.ID)}
+	if account.AuthMode == accounts.AuthModeAPIKey {
+		offer.Standing = budget.Billed
+	}
+	if verdict := scheduler.NewSessionVerdict(at.Provider, at.ID, now); !verdict.Eligible && verdict.Reason != selectacct.VerdictAtCap {
+		offer.Refused = verdict.Reason
+	}
+	if _, dead := s.refusedLogin(account); dead {
+		offer.Refused = targetRefusedAuthInvalid
+	}
+	return offer
+}
+
+// takes is whether the account can take the chat, and room whether it has room for it.
+func (o accountOffer) takes() bool { return o.Refused == "" && o.Standing < budget.Spent }
+func (o accountOffer) room() bool  { return o.Refused == "" && o.Standing == budget.Open }
+
+// seenFrom is the offer as whoever chooses sees it. For an agent on its own machine the
+// accounts of that machine count double and go first of two that are as good.
+func (o accountOffer) seenFrom(agentHere, own bool) accountOffer {
+	if agentHere {
+		o.Offer, o.away = o.Offer.SeenHere(own), !own
+	}
+	return o
+}
+
+// compareOffers orders two offers, the better first, by one rule whoever makes them: what
+// takes the chat, then where the provider has capacity, then the budget that is lost first,
+// then fewer chats. So whoever asks every box chooses as one daemon with all the accounts
+// would.
+func compareOffers(x, y accountOffer, now time.Time) int {
+	last := func(yes bool) int {
+		if yes {
+			return 1
+		}
+		return 0
+	}
+	return cmp.Or(last(!x.takes())-last(!y.takes()), cmp.Compare(x.Sheds, y.Sheds), budget.Compare(x.Offer, y.Offer, now),
+		last(x.away)-last(y.away), cmp.Compare(x.Sessions, y.Sessions), cmp.Compare(x.ID, y.ID))
 }
