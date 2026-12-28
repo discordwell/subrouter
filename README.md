@@ -1270,4 +1270,5 @@ Rows are written to `token-usage.jsonl` next to the session store every few minu
 
 - Bind to `127.0.0.1` unless explicitly exposed.
 - Do not log tokens, refresh tokens, API keys, request bodies, or full Authorization headers.
+- A box keeps the last long requests in memory for up to an hour, in no file and no log, so that a chat that pauses need not be sent again. The Linux service that `sr install-systemd` makes keeps them out of the swap file too.
 - Keep Subrouter-managed credentials under `~/.subrouter/codex` locally and `/var/lib/subrouter/codex` on systemd servers.

@@ -17,9 +17,9 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/pieces"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/session"
-	"github.com/klauspost/compress/zstd"
 )
 
 // Handing a session to the box that holds its account (PATCHES §153). The
@@ -94,10 +94,11 @@ type relayTurnKey struct{}
 func withRelayTurn(r *http.Request) *http.Request {
 	// An empty list is a relay's too: it reaches no other box.
 	named, isRelay := r.Header[relay.ReachesHeader]
-	packed := r.Header.Get(relay.PackedHeader)
+	packed, list := r.Header.Get(relay.PackedHeader), r.Header.Get(relay.PiecesHeader)
 	front := r.Header.Get(relay.FrontHeader)
 	r.Header.Del(relay.ReachesHeader)
 	r.Header.Del(relay.PackedHeader)
+	r.Header.Del(relay.PiecesHeader)
 	left, number := r.Header.Get(relay.LeftHeader), r.Header.Get(relay.NumberHeader)
 	r.Header.Del(relay.FrontHeader)
 	r.Header.Del(relay.LeftHeader)
@@ -111,6 +112,7 @@ func withRelayTurn(r *http.Request) *http.Request {
 	if how, length, ok := strings.Cut(packed, " "); ok && how == relay.PackedZstd {
 		turn.body.packed = true
 		turn.body.length, _ = strconv.ParseInt(length, 10, 64)
+		turn.body.list = pieces.Parse(list, turn.body.length)
 	}
 	for pin := range strings.SplitSeq(strings.Join(named, ","), ",") {
 		turn.reaches[strings.ToLower(strings.TrimSpace(pin))] = true
@@ -119,7 +121,7 @@ func withRelayTurn(r *http.Request) *http.Request {
 	r = r.WithContext(context.WithValue(r.Context(), relayTurnKey{}, turn))
 	if r.Body != nil && r.Body != http.NoBody {
 		r.Body, r.ContentLength = turn.body, turn.body.length
-		r.GetBody = turn.body.again
+		r.GetBody = turn.body.open
 	}
 	return r
 }
@@ -136,51 +138,69 @@ func (p *RemotePool) handsTo(ctx context.Context) bool {
 		time.Now().UnixNano() >= p.noHandoverUntil.Load()
 }
 
-// lateBody is a relay's request body, read and unpacked the first time the turn
+// lateBody is a front's request body, read and put together the first time the turn
 // needs it, and kept from then on as any turn's is (PATCHES §152).
 type lateBody struct {
 	from   io.ReadCloser
 	packed bool
 	length int64 // the client's, -1 when unknown
 	turn   *turnBodies
-	// takenBack: it came whole after the box had said that it had not come.
-	takenBack atomic.Bool
+	// list names the pieces of a long body. Those that this box still has are in later,
+	// under caller, and say tells a front that waits for it which ones it lacks.
+	list   *pieces.List
+	later  *pieces.Kept
+	caller string
+	say    func(lacks string)
+	// again is why the front has to send the turn once more (relay.AgainHeader): it came
+	// whole after the box had said that it had not come, or it is not the body that its
+	// list names.
+	again atomic.Pointer[string]
 	// part is told of each piece of the body that comes. begin is asked once all of
 	// it has, and before anything runs: it is false when this box has told the turn's
 	// front that it does not have it.
 	part  func()
 	begin func() bool
 
+	begun  sync.Once
+	coming *pieces.Coming // nil for a body without a list
 	once   sync.Once
 	kept   *session.Body
 	reader io.ReadCloser
 	err    error
 }
 
-func (b *lateBody) load() {
+// load reads all of the body. It belongs on the handler's own goroutine, where this
+// box may write to the front.
+func (b *lateBody) load() { b.ask(b.say); b.read() }
+
+// ask looks up what is here of the body, and says what is not.
+func (b *lateBody) ask(say func(lacks string)) {
+	b.begun.Do(func() {
+		if b.list == nil || b.later == nil {
+			return
+		}
+		b.coming = b.later.Begin(b.caller, b.list)
+		b.turn.helps(b.coming)
+		if say != nil {
+			say(b.coming.Lacks.String())
+		}
+	})
+}
+
+func (b *lateBody) read() {
 	b.once.Do(func() {
 		from := io.Reader(b.from)
 		if b.part != nil {
 			b.part()
 			from = tellingReader{b.from, b.part}
 		}
-		if b.packed {
-			unpack, err := zstd.NewReader(from, zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true), zstd.WithDecoderMaxWindow(8<<20))
-			if err != nil {
-				b.err = err
-				return
-			}
-			// Its window is as large as a small turn, and the turn runs on.
-			defer unpack.Close()
-			from = unpack
-		}
-		data, err := readBody(from, b.length)
+		data, err := b.join(from)
 		if err == nil && int64(len(data)) > replayablePostMaxBodyBytes {
 			err = errBodyTooLarge
 		}
 		if err == nil && b.begin != nil && !b.begin() {
 			err = errTakenBack
-			b.takenBack.Store(true)
+			b.again.Store(new("taken_back"))
 		}
 		if b.err = err; err == nil {
 			b.kept = b.turn.keep(data)
@@ -189,10 +209,32 @@ func (b *lateBody) load() {
 	})
 }
 
+// join makes the client's own bytes of what crosses.
+func (b *lateBody) join(from io.Reader) ([]byte, error) {
+	switch {
+	case b.coming != nil:
+		data, err := b.coming.Read(from)
+		if errors.Is(err, pieces.ErrNotAsNamed) {
+			b.again.Store(new(relay.NotAsNamed))
+		}
+		return data, err
+	case b.packed:
+		unpack, err := pieces.Unpack(from)
+		if err != nil {
+			return nil, err
+		}
+		// Its window is as large as a small turn, and the turn runs on.
+		defer unpack.Close()
+		from = unpack
+	}
+	return readBody(from, b.length)
+}
+
 // whole waits for all of the body, or for ctx to end.
 func (b *lateBody) whole(ctx context.Context) error {
+	b.ask(b.say)
 	loaded := make(chan struct{})
-	go func() { b.load(); close(loaded) }()
+	go func() { b.read(); close(loaded) }()
 	select {
 	case <-loaded:
 		return b.err
@@ -201,10 +243,8 @@ func (b *lateBody) whole(ctx context.Context) error {
 	}
 }
 
-// Kept is the whole body, or nil when it could not be read or was read from.
-// session.BodyFrom asks for it.
-// errTakenBack goes with relay.AgainHeader (takenBack, againWriter): the front may
-// never have heard the "no", and then it still waits for this answer.
+// errTakenBack goes with relay.AgainHeader (againWriter): the front may never have
+// heard the "no", and then it still waits for this answer.
 var errTakenBack = errors.New("this turn came after its front was told that it had not")
 
 // tellingReader tells of each piece that it reads.
@@ -219,6 +259,8 @@ func (r tellingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// Kept is the whole body, or nil when it could not be read or was read from.
+// session.BodyFrom asks for it.
 func (b *lateBody) Kept() *session.Body {
 	if b.load(); b.err != nil {
 		return nil
@@ -229,8 +271,11 @@ func (b *lateBody) Kept() *session.Body {
 	return session.BodyFrom(b.reader)
 }
 
+// Read may come from a transport's own goroutine, where nothing can be said to the
+// front. Then all of the body crosses.
 func (b *lateBody) Read(p []byte) (int, error) {
-	if b.load(); b.err != nil {
+	b.ask(nil)
+	if b.read(); b.err != nil {
 		return 0, b.err
 	}
 	return b.reader.Read(p)
@@ -245,8 +290,8 @@ func (b *lateBody) Close() error {
 	return nil
 }
 
-// again is http.Request.GetBody.
-func (b *lateBody) again() (io.ReadCloser, error) {
+// open is http.Request.GetBody.
+func (b *lateBody) open() (io.ReadCloser, error) {
 	if b.load(); b.err != nil {
 		return nil, b.err
 	}

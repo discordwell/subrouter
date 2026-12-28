@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/discordwell/subrouter/internal/pieces"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/session"
 	"github.com/gorilla/websocket"
@@ -26,39 +27,49 @@ import (
 // no GOMEMLIMIT.
 const bodyLimitWithoutMemoryLimit = 1 << 30
 
-// defaultBodyLimit is a third of GOMEMLIMIT: the collector needs room for
-// garbage beside what is kept.
-func defaultBodyLimit() int64 {
-	if limit := debug.SetMemoryLimit(-1); limit != math.MaxInt64 {
-		return limit / 3
-	}
-	return bodyLimitWithoutMemoryLimit
-}
+// helpWithoutMemoryLimit is what may stay of them for the chats' next turns then.
+const helpWithoutMemoryLimit = 128 << 20
 
 // bodyBudget bounds the bodies of all turns that have no answer yet, whatever
-// they wait for: an upstream, a queue, a paused account or a hold.
+// they wait for: an upstream, a queue, a paused account or a hold. A process has
+// one, in its Lifecycle.
 type bodyBudget struct {
 	mu    sync.Mutex
 	limit int64
 	kept  int64
 	turns int
+	// later is bodies that no turn needs any more. They may take help bytes, and no
+	// more than the turns leave of the limit.
+	later pieces.Kept
+	help  int64
 }
 
-var processBodies = &bodyBudget{limit: defaultBodyLimit()}
+// newBodyBudget goes by the limit that the process has now. Bodies get a third of
+// GOMEMLIMIT: the collector needs room for garbage beside them. With all of it full a
+// daemon with 0.5 GB of its own stayed at 2,483 MiB of 2,500 (2026-12-27). What is only a
+// help gets less where nobody has said what the machine can spare.
+func newBodyBudget() *bodyBudget {
+	if limit := debug.SetMemoryLimit(-1); limit != math.MaxInt64 {
+		return &bodyBudget{limit: limit / 3, help: limit / 3}
+	}
+	return &bodyBudget{limit: bodyLimitWithoutMemoryLimit, help: helpWithoutMemoryLimit}
+}
 
-// SetMemoryLimit is Go's limit for this process, and what the turns may keep under it. serve calls it before any turn.
-func SetMemoryLimit(bytes int64) {
-	debug.SetMemoryLimit(bytes)
-	processBodies.mu.Lock()
-	defer processBodies.mu.Unlock()
-	processBodies.limit = defaultBodyLimit()
+// leaves drops what no turn needs, since each chat goes on at the next process, which
+// needs the room.
+func (b *bodyBudget) leaves() {
+	b.later.Leave()
+	debug.FreeOSMemory()
 }
 
 func (s Server) bodyBudget() *bodyBudget {
 	if s.bodies != nil {
 		return s.bodies
 	}
-	return processBodies
+	if s.Lifecycle != nil {
+		return s.Lifecycle.bodies
+	}
+	return newBodyBudget()
 }
 
 // take reserves size bytes. A turn that finds nothing kept is always let in,
@@ -78,13 +89,14 @@ func (b *bodyBudget) add(size int64, turns int) {
 	b.mu.Lock()
 	b.kept += size
 	b.turns += turns
+	b.later.Shrink(min(b.help, b.limit-b.kept))
 	b.mu.Unlock()
 }
 
 func (b *bodyBudget) status() map[string]int64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return map[string]int64{"turns": int64(b.turns), "kept_bytes": b.kept, "limit_bytes": b.limit}
+	return map[string]int64{"turns": int64(b.turns), "kept_bytes": b.kept, "limit_bytes": b.limit, "for_later_bytes": b.later.Bytes()}
 }
 
 // turnBodies is every body one turn keeps: the client's, and any rewrite of
@@ -94,6 +106,7 @@ type turnBodies struct {
 
 	mu       sync.Mutex
 	bodies   []*session.Body
+	coming   *pieces.Coming
 	reserved int64 // taken from the budget and not yet used by a body
 	charged  int64
 	counted  bool
@@ -140,6 +153,18 @@ func (t *turnBodies) keep(data []byte) *session.Body {
 	return body
 }
 
+// helps notes a body that stays for the chat's next turn once this one is answered.
+// Only now, when it has what is here of it, others make room for the turn: before,
+// the oldest was often the very one that it goes on from.
+func (t *turnBodies) helps(coming *pieces.Coming) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.coming = coming; t.released {
+		coming.Close()
+	}
+	t.budget.add(0, 0)
+}
+
 func (t *turnBodies) release() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -151,6 +176,9 @@ func (t *turnBodies) release() {
 		body.Release()
 	}
 	t.bodies = nil
+	if t.coming != nil {
+		t.coming.Close()
+	}
 	if t.counted {
 		t.budget.add(-t.charged, -1)
 	}
@@ -249,7 +277,8 @@ func (s Server) keepTurnBody(next http.Handler) http.Handler {
 		// A caller the proxy will refuse gets its 401 with its body unread:
 		// reading first would let anyone who can reach the listener make it
 		// keep 128 MiB per request.
-		if _, authorized := s.proxyCaller(r); !authorized {
+		caller, authorized := s.proxyCaller(r)
+		if !authorized {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -272,6 +301,14 @@ func (s Server) keepTurnBody(next http.Handler) http.Handler {
 				defer turns.End(brought.number)
 				brought.body.part = func() { turns.Part(brought.number) }
 				brought.body.begin = func() bool { return turns.Begin(brought.number) }
+			}
+			brought.body.later, brought.body.caller = &turn.budget.later, caller.label+" "+r.Header.Get(ClientNameHeader)
+			if brought.keptBack {
+				brought.body.say = func(lacks string) {
+					w.Header().Set(relay.LacksHeader, lacks)
+					w.WriteHeader(http.StatusEarlyHints) // the 100 goes when the body is read
+					w.Header().Del(relay.LacksHeader)
+				}
 			}
 			// The relay's word for a packed body's length, which is reserved
 			// and then allocated before a byte of it is unpacked.
