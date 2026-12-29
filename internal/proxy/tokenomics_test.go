@@ -85,7 +85,7 @@ func TestTokenomicsSumsAnAccountsTokensAtListPrices(t *testing.T) {
 		CacheWrite1hInputTokens: 1_000_000, OutputTokens: 1000, AnthropicShaped: true}, true)
 	record(time.Hour, "acct-a", "claude-fable-5-2", "", tokenUsage{}, false)
 	record(3*time.Hour, "acct-a", "claude-opus-5-5", "", tokenUsage{InputTokens: 100, OutputTokens: 10_000, AnthropicShaped: true, Fast: true}, true)
-	record(time.Hour, "acct-a", "claude-fable-6", "", tokenUsage{OutputTokens: 7, AnthropicShaped: true}, true)
+	record(time.Hour, "acct-a", "claude-fable-99", "", tokenUsage{OutputTokens: 7, AnthropicShaped: true}, true)
 	record(30*time.Hour, "acct-a", "claude-opus-5-5", "", tokenUsage{InputTokens: 1_000_000, AnthropicShaped: true}, true)
 	record(8*24*time.Hour, "acct-a", "claude-haiku-4-5", "", tokenUsage{InputTokens: 1_000_000, AnthropicShaped: true}, true)
 	record(time.Hour, "acct-b", "claude-opus-5-5", "", tokenUsage{InputTokens: 5_000_000, AnthropicShaped: true}, true)
@@ -136,14 +136,14 @@ func TestTokenomicsSumsAnAccountsTokensAtListPrices(t *testing.T) {
 	if want := map[string]map[string]int64{"first": {"requests": 1, "write_tokens": 1_000_000}}; !reflect.DeepEqual(day.Rebuilds, want) {
 		t.Errorf("24h rebuilds = %v, want %v", day.Rebuilds, want)
 	}
-	if !reflect.DeepEqual(day.UnpricedModels, []string{"claude-fable-6"}) {
-		t.Errorf("24h unpriced_models = %v, want [claude-fable-6]", day.UnpricedModels)
+	if !reflect.DeepEqual(day.UnpricedModels, []string{"claude-fable-99"}) {
+		t.Errorf("24h unpriced_models = %v, want [claude-fable-99]", day.UnpricedModels)
 	}
 	var order []string
 	for _, model := range day.ByModel {
 		order = append(order, model.Model)
 	}
-	if want := []string{"claude-fable-5-2", "claude-fable-6", "claude-opus-5-5:fast"}; !reflect.DeepEqual(order, want) {
+	if want := []string{"claude-fable-5-2", "claude-fable-99", "claude-opus-5-5:fast"}; !reflect.DeepEqual(order, want) {
 		t.Fatalf("24h by_model = %v, want %v (most requests first)", order, want)
 	}
 	fable, unpriced, fast := day.ByModel[0], day.ByModel[1], day.ByModel[2]
