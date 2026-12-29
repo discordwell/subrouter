@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"context"
 	"io"
 	"net/http"
 	"strconv"
@@ -12,88 +11,45 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 )
 
-func TestUsageThrottleKeepsLastGoodStaleWithoutExtraRequests(t *testing.T) {
-	transport := &countingTransport{responses: claudeUsageOK}
-	ref := &AccountRef{}
-	client := &http.Client{Transport: transport}
-	account := accounts.Account{ID: "claude-a", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "token-a"}
-	windows, _, err := ref.FetchUsageWindowsCached(context.Background(), client, account)
-	if err != nil || len(windows) == 0 {
-		t.Fatalf("prime cache: windows=%v err=%v", windows, err)
+// An account whose usage page says to come again later is not asked before that, and its row goes by what is known: the last
+// reading, or the figures that the refusal carried, neither of them as fresh. A login that is refused is no such pause.
+func TestAThrottledUsagePageIsLeftAlone(t *testing.T) {
+	busy := func() *http.Response {
+		return &http.Response{StatusCode: http.StatusTooManyRequests, Status: "429 Too Many Requests", Body: io.NopCloser(strings.NewReader("{}")), Header: http.Header{
+			"Retry-After": {"1800"}, "Anthropic-Ratelimit-Unified-5h-Status": {"allowed"}, "Anthropic-Ratelimit-Unified-5h-Utilization": {"0.42"},
+			"Anthropic-Ratelimit-Unified-5h-Reset": {strconv.FormatInt(time.Now().Add(2*time.Hour).Unix(), 10)}}}
 	}
-	key := account.ID + "\x00" + string(account.Provider)
-	ref.usageWindowsMu.Lock()
-	entry := ref.usageWindows[key]
-	entry.at = time.Now().Add(-usageWindowsTTL - time.Second)
-	ref.usageWindows[key] = entry
-	ref.usageWindowsMu.Unlock()
-
-	transport.responses = claudeUsage429
-	windows, fresh, err := ref.FetchUsageWindowsCached(context.Background(), client, account)
-	if err != nil || fresh || len(windows) == 0 {
-		t.Fatalf("stale fallback: windows=%v fresh=%t err=%v", windows, fresh, err)
+	refused := func() *http.Response {
+		return &http.Response{StatusCode: http.StatusUnauthorized, Status: "401 Unauthorized", Header: http.Header{}, Body: io.NopCloser(strings.NewReader("{}"))}
 	}
-	calls := transport.calls
-	for i := 0; i < 3; i++ {
-		windows, fresh, err = ref.FetchUsageWindowsCached(context.Background(), client, account)
-		if err != nil || fresh || len(windows) == 0 {
-			t.Fatalf("cached stale fallback %d: windows=%v fresh=%t err=%v", i, windows, fresh, err)
+	for name, c := range map[string]struct {
+		known   bool // it was read before
+		answers func() *http.Response
+		figures bool
+		again   bool // it is asked at each look
+	}{
+		"busy":                            {false, busy, true, false},
+		"busy, and it was read before":    {true, busy, true, false},
+		"busy without a figure, and read": {true, claudeUsage429, true, false},
+		"refused":                         {false, refused, false, true},
+	} {
+		page, ref := &countingTransport{responses: claudeUsageOK}, &AccountRef{}
+		client, account := &http.Client{Transport: page}, accounts.Account{ID: "a", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "a"}
+		if c.known {
+			ref.readUsageWindowsCached(t.Context(), client, account)
+			pageAges(ref)
 		}
-	}
-	if transport.calls != calls {
-		t.Fatalf("extra upstream probes while throttled: %d after %d", transport.calls, calls)
-	}
-}
-
-func TestUsageThrottleKeepsProviderResetWindowsAcrossFailureCache(t *testing.T) {
-	reset := time.Now().Add(2 * time.Hour).Unix()
-	transport := &countingTransport{responses: func() *http.Response {
-		return &http.Response{
-			StatusCode: http.StatusTooManyRequests,
-			Status:     "429 Too Many Requests",
-			Header: http.Header{
-				"Retry-After":                                []string{"1800"},
-				"Anthropic-Ratelimit-Unified-5h-Status":      []string{"allowed"},
-				"Anthropic-Ratelimit-Unified-5h-Utilization": []string{"0.42"},
-				"Anthropic-Ratelimit-Unified-5h-Reset":       []string{strconv.FormatInt(reset, 10)},
-			},
-			Body: io.NopCloser(strings.NewReader("{}")),
+		page.responses = c.answers
+		asked := page.calls
+		for look := range 3 {
+			was := page.calls
+			got := ref.readUsageWindowsCached(t.Context(), client, account)
+			if got.fresh || (len(got.windows) > 0) != c.figures || (got.err == nil) != c.figures || c.figures && got.measuredAt.IsZero() || look > 0 && got.throttled == c.again {
+				t.Errorf("%s, look %d: %+v, want figures: %v, and none fresh", name, look+1, got, c.figures)
+			}
+			if look > 0 && (page.calls > was) != c.again {
+				t.Errorf("%s: at look %d the page was asked %d times, and %d at first", name, look+1, page.calls-was, was-asked)
+			}
 		}
-	}}
-	ref := &AccountRef{}
-	client := &http.Client{Transport: transport}
-	account := accounts.Account{ID: "claude-a", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "token-a"}
-
-	windows, fresh, observedAt, throttled, err := ref.FetchUsageWindowsCachedWithObservation(context.Background(), client, account)
-	if err != nil || fresh || !throttled || observedAt.IsZero() || len(windows) != 1 {
-		t.Fatalf("first throttled read: windows=%v fresh=%t observed=%v throttled=%t err=%v", windows, fresh, observedAt, throttled, err)
-	}
-	windows, fresh, observedAt, throttled, err = ref.FetchUsageWindowsCachedWithObservation(context.Background(), client, account)
-	if err != nil || fresh || !throttled || observedAt.IsZero() || len(windows) != 1 {
-		t.Fatalf("cached throttled read: windows=%v fresh=%t observed=%v throttled=%t err=%v", windows, fresh, observedAt, throttled, err)
-	}
-	if transport.calls != 1 {
-		t.Fatalf("cached throttled read made another upstream call: %d", transport.calls)
-	}
-}
-
-func TestUsageThrottleDoesNotCacheAuthFailure(t *testing.T) {
-	transport := &countingTransport{responses: func() *http.Response {
-		return &http.Response{
-			StatusCode: http.StatusUnauthorized, Status: "401 Unauthorized",
-			Header: http.Header{}, Body: io.NopCloser(strings.NewReader("{}")),
-		}
-	}}
-	ref := &AccountRef{}
-	client := &http.Client{Transport: transport}
-	account := accounts.Account{ID: "claude-a", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "token-a"}
-	_, _, err := ref.FetchUsageWindowsCached(context.Background(), client, account)
-	if err == nil {
-		t.Fatal("expected auth error")
-	}
-	first := transport.calls
-	_, _, err = ref.FetchUsageWindowsCached(context.Background(), client, account)
-	if err == nil || transport.calls <= first {
-		t.Fatalf("auth failure should propagate outside the transient throttle cache: calls=%d, first=%d, err=%v", transport.calls, first, err)
 	}
 }

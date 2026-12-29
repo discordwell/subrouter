@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -10,7 +9,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -34,12 +32,6 @@ func historyPoints(h *UsageHistory, provider, account, meter string) []usageMete
 		return append([]usageMeterReading(nil), series.points...)
 	}
 	return nil
-}
-
-func historyClaims(h *UsageHistory) []usageClaim {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return append([]usageClaim(nil), h.claims...)
 }
 
 func historyFileLines(t *testing.T, path string) []usageHistoryLine {
@@ -109,74 +101,6 @@ func TestTheUsageHistoryStaysUnderItsSizeBound(t *testing.T) {
 	}
 }
 
-// claudeClaimUsage answers fake's usage reads as a claim leaves them, after
-// §64's measured claim: before any claim the week is spent and the Fable
-// meter at 116 %, after it the week reads 42 % and the Fable meter 0, both
-// rolling at roll. Every other request goes to fake.
-func claudeClaimUsage(fake *anthropicFake, roll time.Time) *http.Client {
-	inner := fake.client().Transport
-	return &http.Client{Transport: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Path != "/api/oauth/usage" {
-			return inner.RoundTrip(req)
-		}
-		week, fable := 100.0, 116.0
-		if fake.claimCount() > 0 {
-			week, fable = 42, 0
-		}
-		fake.mu.Lock()
-		block := fake.block
-		fake.mu.Unlock()
-		resets := roll.UTC().Format(time.RFC3339)
-		body := fmt.Sprintf(`{"seven_day":{"utilization":%v,"resets_at":%q},"seven_day_oauth_apps":{"utilization":%v,"resets_at":%q}`, week, resets, fable, resets)
-		if block != "" {
-			body += `,"cedar_ember":` + block
-		}
-		return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: http.Header{"Content-Type": {"application/json"}},
-			Body: io.NopCloser(strings.NewReader(body + "}")), Request: req}, nil
-	})}
-}
-
-// Behaviour 6. A Claude claim through the daemon's handler leaves in the file
-// what each meter read before it and in the first reading that follows.
-func TestAClaudeClaimRecordsEachMeterBeforeAndAfter(t *testing.T) {
-	fake := &anthropicFake{
-		t:          t,
-		block:      resetBlock(true, true, true, false, 1, time.Now().Add(20*24*time.Hour)),
-		claimBody:  `{"result":"reset","resets_left":0,"cleared":["five_hour","seven_day"]}`,
-		afterClaim: resetBlock(true, false, false, false, 0, time.Now().Add(20*24*time.Hour)),
-	}
-	server, _ := resetDaemon(t, fake)
-	server.AccountRef.client = claudeClaimUsage(fake, time.Now().Add(3*24*time.Hour))
-	h, _, path := testUsageHistory(t)
-	server.AccountRef.SetUsageHistory(h)
-	if code, response := postClaudeReset(t, server.Handler(), claimJSON("")); code != http.StatusOK || response.Result != "reset" {
-		t.Fatalf("claim: %d %+v", code, response)
-	}
-	if err := h.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	var claims []usageClaim
-	for _, line := range historyFileLines(t, path) {
-		if line.Claim != nil {
-			claims = append(claims, *line.Claim)
-		}
-	}
-	if len(claims) != 1 || claims[0].Provider != "claude" || claims[0].Kind != "week" || claims[0].Result != "reset" || claims[0].Failed {
-		t.Fatalf("the file holds the claims %+v, want one of a week", claims)
-	}
-	used := func(readings []usageMeterReading) map[string]float64 {
-		out := map[string]float64{}
-		for _, reading := range readings {
-			out[reading.Meter] = reading.Used
-		}
-		return out
-	}
-	before, after := used(claims[0].Before), used(claims[0].After)
-	if !maps.Equal(before, map[string]float64{usageMeterWeek: 1, "fable": 1.16}) || !maps.Equal(after, map[string]float64{usageMeterWeek: 0.42, "fable": 0}) {
-		t.Fatalf("the claim is written with %v before it and %v after", before, after)
-	}
-}
-
 func codexRedeemDaemon(t *testing.T, transport http.RoundTripper) (Server, string) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
@@ -202,19 +126,45 @@ func postCodexRedeem(t *testing.T, server Server, account string) RateLimitReset
 	return payload.Results[0]
 }
 
-// Behaviour 6. A Codex redeem records the week before it and the reading
-// after, where the fake provider restarts the 7 days.
-func TestACodexRedeemRecordsTheWeekBeforeAndTheRestartedWeekAfter(t *testing.T) {
-	var consume int
-	server, id := codexRedeemDaemon(t, whamResponder(t, &consume, true))
-	h, _, _ := testUsageHistory(t)
-	server.AccountRef.SetUsageHistory(h)
-	result, claims := postCodexRedeem(t, server, id), historyClaims(h)
-	if !result.Reset || len(claims) != 1 || claims[0].Account != id || claims[0].Failed || len(claims[0].Before) != 1 || len(claims[0].After) != 1 {
-		t.Fatalf("redeem %+v recorded %+v, want one claim with the week before and after it", result, claims)
+// What a claim gives back is learnt from what each meter read before and after it, so both stand in the file, for either provider.
+func TestAClaimIsRecordedWithWhatItGaveBack(t *testing.T) {
+	record := func(ref *AccountRef, claims func()) usageClaim {
+		t.Helper()
+		h, _, path := testUsageHistory(t)
+		ref.SetUsageHistory(h)
+		claims()
+		if err := h.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		var found []usageClaim
+		for _, line := range historyFileLines(t, path) {
+			if line.Claim != nil {
+				found = append(found, *line.Claim)
+			}
+		}
+		if len(found) != 1 || found[0].Failed {
+			t.Fatalf("the file holds the claims %+v, want one", found)
+		}
+		return found[0]
 	}
-	before, after := claims[0].Before[0], claims[0].After[0]
-	if before.Meter != usageMeterWeek || before.Used != 1 || before.At >= claims[0].At || after.Used != 0 || !after.Unstarted || after.At < claims[0].At {
-		t.Errorf("the redeem at %d is recorded with %+v before it and %+v after, want a spent week and an unstarted one", claims[0].At, before, after)
+	used := func(readings []usageMeterReading) map[string]float64 {
+		out := map[string]float64{}
+		for _, reading := range readings {
+			out[reading.Meter] = reading.Used
+		}
+		return out
+	}
+	f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{"held": {week: 100, fable: 80, grants: []bool{false}}})
+	d := f.daemon(t, "")
+	claude := record(d.server.AccountRef, func() { d.measure(); d.byHand() })
+	c := newCodexClaimFake(t, map[string]*codexClaimAccount{heldCodex: {used: 100, credits: heldCodexCredits("credit")}})
+	codex := record(c.server.AccountRef, func() { c.measure(); c.byHand(nil) })
+	if before, after := used(claude.Before), used(claude.After); claude.Provider != "claude" || claude.Kind != "week" || claude.Account != "held" ||
+		!maps.Equal(before, map[string]float64{usageMeterWeek: 1, "fable": 0.8}) || !maps.Equal(after, map[string]float64{usageMeterWeek: 0, "fable": 0}) {
+		t.Errorf("Claude's is %+v", claude)
+	}
+	if before, after := used(codex.Before), used(codex.After); codex.Provider != "codex" || codex.Account != heldCodex || !maps.Equal(before, map[string]float64{usageMeterWeek: 1}) ||
+		!maps.Equal(after, map[string]float64{usageMeterWeek: 0}) || !codex.After[0].Unstarted || codex.Before[0].At > codex.At || codex.After[0].At < codex.At {
+		t.Errorf("Codex's is %+v", codex)
 	}
 }

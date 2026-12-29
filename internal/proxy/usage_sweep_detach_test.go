@@ -2,175 +2,19 @@ package proxy
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 )
 
-// sweepTransport answers a Claude profile's two upstream calls -- the OAuth
-// refresh POST and the usage GET -- and honours the request context the way
-// net/http's own Transport does. Honouring it is the point: the bug under test
-// is WHICH context reaches the wire.
-type sweepTransport struct{}
-
-func (sweepTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if err := req.Context().Err(); err != nil {
-		return nil, err
-	}
-	if req.Method == http.MethodPost {
-		body := `{"access_token":"rotated-access","refresh_token":"rotated-refresh","expires_in":3600}`
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}, nil
-	}
-	return usageOKResponse(), nil
-}
-
-// expiredClaudeAccountRef is cacheTestAccountRef with the credential already
-// expired, so the sweep has to run the refresh exchange, not just read a file.
-func expiredClaudeAccountRef(t *testing.T, transport http.RoundTripper) *AccountRef {
-	t.Helper()
-	dir := t.TempDir()
-	claudeDir := filepath.Join(dir, ".subrouter", "codex")
-	profileDir := filepath.Join(claudeDir, "claude", "_pexpired")
-	if err := os.MkdirAll(profileDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	profiles := map[string]any{
-		"profiles": map[string]any{
-			"claude@example.com": map[string]any{"name": "claude@example.com", "dir": "_pexpired"},
-		},
-	}
-	body, err := json.Marshal(profiles)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(claudeDir, "claude.json"), body, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	expired := time.Now().Add(-time.Hour).UnixMilli()
-	credential := fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"old-access","refreshToken":"old-refresh","expiresAt":%d,"subscriptionType":"max"}}`, expired)
-	if err := os.WriteFile(filepath.Join(profileDir, ".credentials.json"), []byte(credential), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return &AccountRef{
-		store:       accounts.CodexStore{Dir: filepath.Join(dir, "codex-accounts")},
-		claudeStore: agentclaude.Store{Dir: claudeDir},
-		client:      &http.Client{Transport: transport},
-	}
-}
-
-// The incident, as a test. The sweep ran on the caller's context and its result
-// was cached and published. A reader that hung up at 3 s -- the peer daemon's
-// capacity probe -- cut the sweep before the Claude phase began, so every
-// Claude profile read "context canceled" / auth_valid:false for the next 30 s,
-// and the peer read that as a pool with nothing to route to. Ten healthy
-// accounts, reported dead, by a caller that merely left.
-func TestUsageStatusesSweepOutlivesCallerCancellation(t *testing.T) {
-	ref := expiredClaudeAccountRef(t, &sweepTransport{})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // the caller has already left
-
-	got := ref.UsageStatuses(ctx)
-	if len(got) != 1 {
-		t.Fatalf("statuses = %d, want 1: %+v", len(got), got)
-	}
-	row := got[0]
-	if !row.AuthChecked || !row.AuthValid || row.Error != "" {
-		t.Fatalf("a departed caller cut the sweep: auth_checked=%v auth_valid=%v error=%q",
-			row.AuthChecked, row.AuthValid, row.Error)
-	}
-	if !row.Refreshed {
-		t.Fatal("the expired credential was not refreshed on the sweep's own clock")
-	}
-	if len(row.Windows) == 0 {
-		t.Fatal("the sweep published no usage windows")
-	}
-
-	// And what was CACHED is the complete pass, not the cut one: this is the
-	// copy every other reader gets for the next 30 s.
-	again := ref.UsageStatuses(context.Background())
-	if len(again) != 1 || len(again[0].Windows) == 0 || again[0].Error != "" || !again[0].AuthValid {
-		t.Fatalf("the cache holds a cut sweep: %+v", again)
-	}
-}
-
-// When the sweep's OWN clock runs out before a row is reached, that row is
-// published as unchecked -- nobody looked -- never as auth_valid:false, which
-// a router reads as "revoked". The Claude phase starts after the Codex phase;
-// a sweep whose clock the Codex phase consumed starts it on a dead context.
-func TestUsageStatusesSweepDeadlinePublishesUncheckedNotInvalid(t *testing.T) {
-	previous := usageSweepTimeout
-	usageSweepTimeout = 0 // already expired: WithTimeout cancels synchronously for d <= 0, no timer race
-	t.Cleanup(func() { usageSweepTimeout = previous })
-
-	ref := expiredClaudeAccountRef(t, &sweepTransport{})
-
-	got := ref.UsageStatuses(context.Background())
-	if len(got) != 1 {
-		t.Fatalf("statuses = %d, want 1: %+v", len(got), got)
-	}
-	row := got[0]
-	if row.AuthChecked {
-		t.Fatalf("a sweep cut by its own clock claimed a verdict: %+v", row)
-	}
-	if row.AuthValid {
-		t.Fatalf("a cut row must not read as valid either: %+v", row)
-	}
-	if !strings.Contains(row.Error, context.DeadlineExceeded.Error()) {
-		t.Fatalf("error = %q, want the sweep's own deadline", row.Error)
-	}
-	if !row.SweepCut {
-		t.Fatalf("a cut row must say so explicitly: %+v", row)
-	}
-}
-
-// The last-good backfill exists so a transient failure does not blank a
-// healthy account's display. It must not also erase the fact that the sweep
-// never reached this row: with the tell gone, a backfilled cut row looked
-// exactly like a just-restarted peer's stale seed, and the reader could
-// neither route to it nor carry through it.
-func TestUsageStatusesBackfillKeepsTheCutTell(t *testing.T) {
-	ref := cacheTestAccountRef(t, &usageRoundTripper{responses: []*http.Response{usageOKResponse()}})
-	first := ref.UsageStatuses(context.Background())
-	if len(first) != 1 || len(first[0].Windows) == 0 || first[0].SweepCut {
-		t.Fatalf("first sweep should be a clean measurement: %+v", first)
-	}
-
-	previous := usageSweepTimeout
-	usageSweepTimeout = 0 // already expired, synchronously
-	t.Cleanup(func() { usageSweepTimeout = previous })
-	ageSnapshot(ref)
-
-	got := ref.UsageStatuses(context.Background())
-	if len(got) != 1 {
-		t.Fatalf("statuses = %d, want 1: %+v", len(got), got)
-	}
-	row := got[0]
-	if len(row.Windows) == 0 || row.Error != "" {
-		t.Fatalf("backfill did not restore the last-good windows: %+v", row)
-	}
-	if !row.SweepCut || row.AuthChecked {
-		t.Fatalf("backfill erased the cut: sweep_cut=%v auth_checked=%v", row.SweepCut, row.AuthChecked)
-	}
-	if !row.AuthValid {
-		t.Fatalf("a backfilled row keeps its last known verdict: %+v", row)
-	}
-}
-
-// gatedTransport answers usage GETs; while gated it parks each request until
-// released (or its context ends) and reports that one has arrived, so a test
-// can hold a sweep open and watch what other callers do meanwhile.
+// gatedTransport is Anthropic for one login: it renews it, and answers its usage page. Once it is gated, whoever asks waits until
+// it is released, or gives up.
 type gatedTransport struct {
 	mu      sync.Mutex
 	gated   bool
@@ -183,19 +27,18 @@ func newGatedTransport() *gatedTransport {
 	return &gatedTransport{arrived: make(chan struct{}, 1), release: make(chan struct{})}
 }
 
-func (g *gatedTransport) gate() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.gated = true
-}
+func (g *gatedTransport) gate() { g.mu.Lock(); defer g.mu.Unlock(); g.gated = true }
 
-func (g *gatedTransport) count() int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.calls
-}
+func (g *gatedTransport) count() int { g.mu.Lock(); defer g.mu.Unlock(); return g.calls }
 
 func (g *gatedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if err := req.Context().Err(); err != nil {
+		return nil, err
+	}
+	if req.Method == http.MethodPost {
+		body := `{"access_token":"rotated-access","refresh_token":"rotated-refresh","expires_in":3600}`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}, nil
+	}
 	g.mu.Lock()
 	g.calls++
 	gated := g.gated
@@ -214,214 +57,137 @@ func (g *gatedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return usageOKResponse(), nil
 }
 
-// bustUsageWindows drops the per-account usage-window cache so the next sweep
-// has to fetch, which is what makes the gate bite.
-func bustUsageWindows(ref *AccountRef) {
-	ref.usageWindowsMu.Lock()
-	defer ref.usageWindowsMu.Unlock()
-	ref.usageWindows = nil
-}
-
-func ageSnapshot(ref *AccountRef) {
-	ref.usageStatusMu.Lock()
-	defer ref.usageStatusMu.Unlock()
-	ref.usageStatusAt = time.Now().Add(-usageStatusCacheTTL - time.Second)
-}
-
-// Now that a sweep runs to completion on its own clock, a caller arriving
-// mid-sweep must be handed the previous snapshot, not queued behind the
-// sweep: queued, every request that hit the peer probe during a ~9 s sweep
-// burned its 3 s cap and read the peer as unmeasured. Only the caller that
-// starts the sweep waits for it.
-func TestUsageStatusesServesTheLastSnapshotWhileASweepIsInFlight(t *testing.T) {
-	transport := newGatedTransport()
-	ref := cacheTestAccountRef(t, transport)
-
-	first := ref.UsageStatuses(context.Background())
-	if len(first) != 1 || len(first[0].Windows) == 0 {
-		t.Fatalf("first sweep: %+v", first)
-	}
-
-	transport.gate()
-	bustUsageWindows(ref)
-	ageSnapshot(ref)
-
-	trigger := make(chan []AccountUsageStatus, 1)
-	go func() { trigger <- ref.UsageStatuses(context.Background()) }()
-	select {
-	case <-transport.arrived:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the triggering caller never started a sweep")
-	}
-	parked := transport.count() // the sweep is holding its request; nothing else should be on the wire
-
-	second := make(chan []AccountUsageStatus, 1)
-	go func() { second <- ref.UsageStatuses(context.Background()) }()
-	select {
-	case got := <-second:
-		if len(got) != 1 || len(got[0].Windows) == 0 {
-			t.Fatalf("mid-sweep caller got an empty snapshot: %+v", got)
-		}
-	case <-time.After(2 * time.Second):
-		close(transport.release)
-		t.Fatal("a caller arriving mid-sweep queued behind the sweep instead of being served the last snapshot")
-	}
-	if n := transport.count(); n != parked {
-		t.Fatalf("the mid-sweep caller started upstream requests of its own (%d -> %d); it must be served the snapshot", parked, n)
-	}
-
-	close(transport.release)
-	select {
-	case got := <-trigger:
-		if len(got) != 1 || len(got[0].Windows) == 0 {
-			t.Fatalf("triggering caller got: %+v", got)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the triggering caller never returned")
+// loginEnded has the only login of ref run out, so that a look at the account begins with a renewal.
+func loginEnded(t *testing.T, ref *AccountRef) {
+	t.Helper()
+	if err := ref.claudeStore.ImportProfileCredential("claude@example.com", agentclaude.CredentialInfo{AccessToken: "old", RefreshToken: "old", SubscriptionType: "max", ExpiresAt: time.Now().Add(-time.Hour).UnixMilli()}); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// An invalidation while a sweep is in flight -- an account imported, removed
-// or re-authed -- must not be papered over by that sweep landing afterwards:
-// its rows may describe the world before the change.
-func TestUsageStatusesDoesNotCacheASweepThatWasInvalidatedMidFlight(t *testing.T) {
-	transport := newGatedTransport()
-	ref := cacheTestAccountRef(t, transport)
-	transport.gate()
-
-	trigger := make(chan []AccountUsageStatus, 1)
-	go func() { trigger <- ref.UsageStatuses(context.Background()) }()
-	select {
-	case <-transport.arrived:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the triggering caller never started a sweep")
-	}
-	invalidated := make(chan struct{})
-	go func() {
-		ref.InvalidateUsageStatusCache()
-		close(invalidated)
-	}()
-	select {
-	case <-invalidated:
-	case <-time.After(2 * time.Second):
-		close(transport.release)
-		t.Fatal("an invalidation queued behind the in-flight sweep instead of taking effect immediately")
-	}
-	close(transport.release)
-	select {
-	case <-trigger:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the triggering caller never returned")
-	}
-
-	bustUsageWindows(ref)
-	before := transport.count()
+func setSweepTime(t *testing.T, d time.Duration) {
 	previous := usageSweepTimeout
-	usageSweepTimeout = 0 // the next sweep reaches nobody, and has only what is remembered
+	usageSweepTimeout = d
 	t.Cleanup(func() { usageSweepTimeout = previous })
-	if rows := ref.UsageStatuses(context.Background()); len(rows) != 1 || len(rows[0].Windows) != 0 {
-		t.Fatalf("a sweep that started before the invalidation was remembered over it: %+v", rows)
-	}
-	usageSweepTimeout = previous
-	ageSnapshot(ref)
-	ref.UsageStatuses(context.Background())
-	if transport.count() == before {
-		t.Fatal("a sweep that started before the invalidation was cached over it; the next reader was served pre-invalidation rows")
-	}
 }
 
-// A reader with no snapshot whose context ends before the running sweep
-// lands has no answer -- and "no answer" must not be spelled as an empty
-// list, which every peer reads as a measured-empty pool.
-func TestUsageStatusHandlerAnswers503NotEmptyWhenNoSnapshotIsReady(t *testing.T) {
-	transport := newGatedTransport()
-	ref := cacheTestAccountRef(t, transport)
-	transport.gate()
-
-	trigger := make(chan []AccountUsageStatus, 1)
-	go func() { trigger <- ref.UsageStatuses(context.Background()) }()
-	select {
-	case <-transport.arrived:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the triggering caller never started a sweep")
-	}
-	defer func() {
-		close(transport.release)
-		<-trigger
-	}()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	if out, ok := ref.UsageStatusesAvailable(ctx); ok {
-		t.Fatalf("a no-snapshot waiter whose context ended reported an answer: %+v", out)
-	}
-
-	// The handler bounds its wait by usageSweepTimeout. The parked sweep
-	// already holds its own (long) clock, so shrinking the var now shortens
-	// only the handler's wait -- the shape of a waiter that cannot outlast
-	// the sweep in front of it.
-	previous := usageSweepTimeout
-	usageSweepTimeout = 0 // already expired, synchronously
-	t.Cleanup(func() { usageSweepTimeout = previous })
-
-	server := Server{AccountRef: ref}
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/_subrouter/usage-status", nil)
-	server.handleUsageStatus(rec, req)
-	if rec.Code == http.StatusOK {
-		t.Fatalf("handler answered 200 %q with no snapshot ready; a peer reads that as an empty pool", rec.Body.String())
-	}
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("handler answered %d, want 503 (unmeasured, keep your last reading)", rec.Code)
-	}
-}
-
-// The per-account usage-window cache serves last-good windows over ANY
-// non-auth fetch error, one layer below the status backfill. A cut there
-// used to come out as fresh:false with no error and no tell at all.
-// Without older figures the row says that the clock ran out, and keeps the verdict on the
-// credential, which was looked at.
-func TestUsageStatusesUsageCutBehindTheWindowCacheStillPublishesTheCut(t *testing.T) {
-	transport := newGatedTransport()
-	ref := cacheTestAccountRef(t, transport)
-	first := ref.UsageStatuses(context.Background())
-	if len(first) != 1 || len(first[0].Windows) == 0 || first[0].SweepCut {
-		t.Fatalf("first sweep should be a clean measurement: %+v", first)
-	}
-
-	// Age the window-cache entry past its fresh TTL but inside its last-good
-	// horizon, so the next sweep must fetch and, failing, falls back to it.
+// pageAges is time in which the page of ref, and the figures under it, grow old enough to be asked for again.
+func pageAges(ref *AccountRef) {
 	ref.usageWindowsMu.Lock()
 	for key, entry := range ref.usageWindows {
 		entry.at = time.Now().Add(-usageWindowsTTL - time.Minute)
 		ref.usageWindows[key] = entry
 	}
 	ref.usageWindowsMu.Unlock()
-	ageSnapshot(ref)
+	ref.usageStatusMu.Lock()
+	ref.usageStatusAt = time.Now().Add(-usageStatusCacheTTL - time.Second)
+	ref.usageStatusMu.Unlock()
+}
 
-	previous := usageSweepTimeout
-	usageSweepTimeout = 200 * time.Millisecond
-	t.Cleanup(func() { usageSweepTimeout = previous })
-	transport.gate() // the fetch parks until the sweep's clock cuts it
+// The incident: a machine looked at a box and left after three seconds, the round of the box ended with it, and each account that
+// had not been reached yet read as one whose login is dead, for all who asked in the next half minute. A round belongs to nobody.
+func TestUsageStatusesSweepOutlivesCallerCancellation(t *testing.T) {
+	ref := cacheTestAccountRef(t, newGatedTransport())
+	loginEnded(t, ref)
+	left, leave := context.WithCancel(t.Context())
+	leave()
+	for _, who := range []context.Context{left, t.Context()} {
+		rows := ref.UsageStatuses(who)
+		if len(rows) != 1 || !rows[0].AuthChecked || !rows[0].AuthValid || !rows[0].Refreshed || rows[0].Error != "" || len(rows[0].Windows) == 0 {
+			t.Fatalf("the page says %+v, want a renewed login with its figures", rows)
+		}
+	}
+}
 
-	got := ref.UsageStatuses(context.Background())
-	if len(got) != 1 {
-		t.Fatalf("statuses = %d, want 1: %+v", len(got), got)
+// A round that runs out of time says so of the accounts that it did not reach (sweep_cut). A reader takes nobody looked for the
+// opposite of it is dead, and a figure from before for no more than that.
+func TestWhatACutRoundSays(t *testing.T) {
+	for name, c := range map[string]struct {
+		before, reached bool // the account was read before; the login is looked at, and the figures do not come in time
+	}{
+		"nobody ever looked":               {},
+		"older figures":                    {before: true},
+		"the login is well":                {reached: true},
+		"the login is well, older figures": {before: true, reached: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			provider := newGatedTransport()
+			ref := cacheTestAccountRef(t, provider)
+			if c.before {
+				if rows := ref.UsageStatuses(t.Context()); len(rows) != 1 || len(rows[0].Windows) == 0 || rows[0].SweepCut {
+					t.Fatalf("a whole round says %+v", rows)
+				}
+				pageAges(ref)
+			}
+			if c.reached {
+				setSweepTime(t, 100*time.Millisecond)
+				provider.gate()
+			} else {
+				setSweepTime(t, 0)
+				if !c.before {
+					loginEnded(t, ref)
+				}
+			}
+			rows := ref.UsageStatuses(t.Context())
+			if len(rows) != 1 {
+				t.Fatalf("the page says %+v", rows)
+			}
+			row := rows[0]
+			if !row.SweepCut || row.UsageFresh || row.AuthChecked != c.reached || row.AuthValid != (c.reached || c.before) || (len(row.Windows) > 0) != c.before {
+				t.Errorf("the page says %+v", row)
+			}
+			if c.before == strings.Contains(row.Error, context.DeadlineExceeded.Error()) {
+				t.Errorf("its error is %q", row.Error)
+			}
+		})
 	}
-	row := got[0]
-	if len(row.Windows) == 0 || row.Error != "" || !row.AuthValid || !row.AuthChecked {
-		t.Fatalf("expected last-good windows on a checked, valid row: %+v", row)
-	}
-	if row.UsageFresh {
-		t.Fatalf("last-good windows must not read as fresh: %+v", row)
-	}
-	if !row.SweepCut {
-		t.Fatalf("the cut behind the window cache did not reach the wire: %+v", row)
-	}
+}
 
-	none := cacheTestAccountRef(t, transport).UsageStatuses(context.Background())
-	if len(none) != 1 || !none[0].AuthChecked || !none[0].AuthValid || !none[0].SweepCut || len(none[0].Windows) != 0 ||
-		!strings.Contains(none[0].Error, context.DeadlineExceeded.Error()) {
-		t.Fatalf("with no older figures: %+v, want a valid login, no windows and the sweep's deadline", none)
+// Whoever looks while a round runs gets the last page at once: each who waited gave up on the box, and took it for unread. Without
+// a page there is no answer (503), and not an empty list, which says that the box has no accounts. What an account changed since a
+// round began that round says nothing of, now or later.
+func TestWhoLooksWhileARoundRuns(t *testing.T) {
+	begins := func(ref *AccountRef, provider *gatedTransport) (ends func()) {
+		provider.gate()
+		over := make(chan struct{})
+		go func() { defer close(over); ref.UsageStatuses(context.Background()) }()
+		<-provider.arrived
+		return func() { close(provider.release); <-over }
+	}
+	provider := newGatedTransport()
+	ref := cacheTestAccountRef(t, provider)
+	ref.UsageStatuses(t.Context())
+	pageAges(ref)
+	ends := begins(ref, provider)
+	asked := provider.count()
+	look, leave := context.WithTimeout(t.Context(), 2*time.Second)
+	defer leave()
+	if rows, ok := ref.UsageStatusesAvailable(look); !ok || len(rows) != 1 || len(rows[0].Windows) == 0 || provider.count() != asked {
+		t.Errorf("beside a round the page says %+v after %d questions more, want the last one", rows, provider.count()-asked)
+	}
+	ends()
+
+	provider = newGatedTransport()
+	ref = cacheTestAccountRef(t, provider)
+	ends = begins(ref, provider)
+	setSweepTime(t, 0) // for the next who look
+	page := httptest.NewRecorder()
+	Server{AccountRef: ref}.handleUsageStatus(page, loopbackRequest(http.MethodGet, "/_subrouter/usage-status", ""))
+	if page.Code != http.StatusServiceUnavailable {
+		t.Errorf("with no page yet the answer is %d %s", page.Code, page.Body)
+	}
+	changed := make(chan struct{})
+	go func() { ref.InvalidateUsageStatusCache(); close(changed) }()
+	select {
+	case <-changed:
+	case <-time.After(2 * time.Second):
+		t.Error("a change of the accounts waits for the round")
+	}
+	ends()
+	ref.usageWindowsMu.Lock()
+	ref.usageWindows = nil
+	ref.usageWindowsMu.Unlock()
+	if rows := ref.UsageStatuses(t.Context()); len(rows) != 1 || len(rows[0].Windows) != 0 {
+		t.Errorf("the round from before the change is remembered: %+v", rows)
 	}
 }
