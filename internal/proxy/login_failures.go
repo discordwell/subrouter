@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -180,7 +181,7 @@ func (b *loginBook) refuse(account accounts.Account, refusal loginRefusal) {
 		return
 	}
 	name, now := loginAccount(account), time.Now().UTC()
-	refusal.Login, refusal.at, refusal.FirstSeen = loginFingerprint(account.CredentialIdentity()), now, now
+	refusal.Login, refusal.at, refusal.FirstSeen = loginFingerprint(account.CredentialIdentity()), now, cmp.Or(refusal.FirstSeen, now)
 	kind := loginKinds[refusal.Kind]
 	lasts := kind.again == never
 	before, stood := b.find(b.kept.refusals(), account)
