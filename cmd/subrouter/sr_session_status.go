@@ -433,7 +433,7 @@ func (r srRunner) noteSpent(launch *runningLaunch) {
 	for _, chat := range launch.Sessions {
 		known, _ := r.serverChats(ctx, server, url.Values{"agent_type": {launch.Agent}, "session_id": {chat}, "spent": {"1"}})
 		for _, chat := range known {
-			if len(chat.Spent) == 0 {
+			if spentWords(spentBy(chat.Spent, nil)) == "" {
 				continue
 			}
 			if names == nil {
@@ -758,8 +758,8 @@ func (r srRunner) sessions(ctx context.Context, args []string) error {
 		}
 		account := cmp.Or(chat.ServedAccount, chat.AccountID)
 		row := chatRow{SessionView: chat, Account: cmp.Or(names[[2]string{chat.ServedPeer, account}], account, "no account yet"), Subagents: subagents[chat.SessionID]}
-		if row.Session.Accounts = spentBy(chat.Spent, names); len(chat.Spent) == 0 && account != "" {
-			row.Session.Accounts = []chatAccount{{Account: account, Label: row.Account, From: chat.Chosen.At, To: chatLastSeen(chat)}}
+		if row.Session.Accounts = spentBy(chat.Spent, names); spentWords(row.Session.Accounts) == "" && account != "" {
+			row.Session.Accounts = []chatAccount{{Account: account, Label: row.Account, From: chat.Chosen.At, To: chatLastSeen(chat), Since: chat.UncountedBefore()}}
 		}
 		add(row, at)
 	}

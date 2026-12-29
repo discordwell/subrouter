@@ -233,7 +233,7 @@ func (s *Store) adoptLocked(body []byte, file os.FileInfo) error {
 			return err
 		}
 	}
-	data := loadedTable(loaded)
+	data := loadedTable(loaded, time.Now().UTC())
 	data.redo(s.data)
 	s.data, s.onDisk, s.known, s.torn = data, file, true, false
 	s.swept = time.Time{}

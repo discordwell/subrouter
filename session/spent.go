@@ -16,6 +16,9 @@ type Spent struct {
 	CostUSD      float64   `json:"cost_usd,omitempty"`
 	// Unpriced is how many of the tokens are of a model without a list price.
 	Unpriced int64 `json:"unpriced_tokens,omitempty"`
+	// Since is from when it is counted, where the session had turns there before that. Nobody saves it: a daemon says it with its answer
+	// (Assignment.UncountedBefore).
+	Since time.Time `json:"counted_since,omitzero"`
 }
 
 func (s *Spent) add(more Spent, sign int64) {
@@ -39,7 +42,7 @@ func AddSpent(spent []Spent, more ...Spent) []Spent {
 		if turn.From.Before(sum.From) {
 			sum.From = turn.From
 		}
-		sum.To = later(sum.To, turn.To)
+		sum.To, sum.Since = later(sum.To, turn.To), later(sum.Since, turn.Since)
 	}
 	slices.SortStableFunc(spent, func(a, b Spent) int { return a.From.Compare(b.From) })
 	return spent

@@ -36,7 +36,8 @@ func (s Server) noteSpent(agent, sessionID, accountID, model string, usage token
 	s.Sessions.Spend(agent, sessions, turn)
 }
 
-// spentHere is what each of these chats, by scoped key, took of this daemon's accounts, with its subagents.
+// spentHere is what each of these chats, by scoped key, took of this daemon's accounts, with its subagents, and since when that is
+// counted where one of them is older than the counting.
 func (s Server) spentHere(chats []string) map[string][]session.Spent {
 	spent, asked := map[string][]session.Spent{}, map[string]bool{}
 	for _, chat := range chats {
@@ -47,8 +48,17 @@ func (s Server) spentHere(chats []string) map[string][]session.Spent {
 		if parent, _, ok := subagentOfSession(chat); ok {
 			chat = parent
 		}
-		if key := session.ScopedSessionKey(known.AgentType, chat); len(known.Spent) > 0 && asked[key] {
-			spent[key] = session.AddSpent(spent[key], known.Spent...)
+		took := slices.Clone(known.Spent)
+		if since := known.UncountedBefore(); !since.IsZero() {
+			if len(took) == 0 { // nothing since then, and what there was before is missing in the sum of another daemon
+				took = []session.Spent{{Place: session.Place{Account: known.AccountID}, From: since, To: since}}
+			}
+			for i := range took {
+				took[i].Since = since
+			}
+		}
+		if key := session.ScopedSessionKey(known.AgentType, chat); len(took) > 0 && asked[key] {
+			spent[key] = session.AddSpent(spent[key], took...)
 		}
 	}
 	return spent

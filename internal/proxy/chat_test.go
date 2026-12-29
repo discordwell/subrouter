@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -92,6 +94,38 @@ func TestEveryDaemonSaysWhereAChatIsAndWhy(t *testing.T) {
 	}
 	if views := p.a.askedOf(t, "00000000"); len(views.Chats) != 0 || len(views.Unread) != 0 {
 		t.Errorf("a chat that nobody knows: %+v", views)
+	}
+}
+
+// A chat that is older than the counting says since when its sum holds, also where all that it took before was at a daemon that has
+// counted nothing of it since.
+func TestTheSumOfAChatThatIsOlderThanTheCountingSaysSo(t *testing.T) {
+	path, began := filepath.Join(t.TempDir(), "sessions.json"), time.Now().UTC().Add(-36*time.Hour)
+	body, _ := json.Marshal(map[string]session.Assignment{"claude:quiet": {AgentType: "claude", SessionID: "quiet", AccountID: "a", CreatedAt: began, UpdatedAt: time.Now()},
+		"claude:busy": {AgentType: "claude", SessionID: "busy", AccountID: "a", CreatedAt: began, UpdatedAt: time.Now()}})
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := session.NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Server{Sessions: store}
+	if _, err := store.Put("claude", "new", "a", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, chat := range []string{"busy", "new"} {
+		s.noteSpent("claude", chat, "a", "claude-opus-5-6", tokencount.Usage{InputTokens: 10, OutputTokens: 1}, time.Now())
+	}
+	key := func(chat string) string { return session.ScopedSessionKey("claude", chat) }
+	said := s.spentHere([]string{key("quiet"), key("busy"), key("new")})
+	for chat, want := range map[string]struct {
+		partly bool
+		tokens int64
+	}{"quiet": {true, 0}, "busy": {true, 11}, "new": {false, 11}} {
+		if got := said[key(chat)]; len(got) != 1 || got[0].Since.IsZero() == want.partly || got[0].InputTokens+got[0].OutputTokens != want.tokens {
+			t.Errorf("%s: %+v, want a sum of %d tokens that says since when: %v", chat, got, want.tokens, want.partly)
+		}
 	}
 }
 
