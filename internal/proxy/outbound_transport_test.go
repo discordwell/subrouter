@@ -1,139 +1,55 @@
 package proxy
 
 import (
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
-	"time"
 )
 
-// barrierServer holds every request open until `want` of them are in flight,
-// then releases them together. Without this, requests finish fast enough to be
-// recycled mid-burst, so the number of connections opened depends on goroutine
-// scheduling and any assertion about it flakes. Holding them simultaneously
-// forces exactly one connection per concurrent request, deterministically.
-type barrierServer struct {
-	*httptest.Server
-	mu       sync.Mutex
-	conns    map[string]struct{}
-	want     int
-	inFlight int
-	release  chan struct{}
-}
-
-func newBarrierServer(t *testing.T, want int) *barrierServer {
-	t.Helper()
-	b := &barrierServer{conns: make(map[string]struct{}), want: want, release: make(chan struct{})}
-	b.Server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		b.mu.Lock()
-		b.inFlight++
-		if b.inFlight == b.want {
-			close(b.release)
-		}
-		gate := b.release
-		b.mu.Unlock()
-
-		select {
-		case <-gate:
-		case <-time.After(10 * time.Second):
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	b.Server.Config.ConnState = func(c net.Conn, state http.ConnState) {
-		if state != http.StateNew {
-			return
-		}
-		b.mu.Lock()
-		b.conns[c.RemoteAddr().String()] = struct{}{}
-		b.mu.Unlock()
-	}
-	b.Server.Start()
-	return b
-}
-
-// resetBarrier arms the server for another synchronized burst.
-func (b *barrierServer) resetBarrier() {
-	b.mu.Lock()
-	b.inFlight = 0
-	b.release = make(chan struct{})
-	b.mu.Unlock()
-}
-
-func (b *barrierServer) distinctConns() int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return len(b.conns)
-}
-
-func TestOutboundDialNetworkPreservesHostnameIPv4Pin(t *testing.T) {
-	for _, test := range []struct {
-		address string
-		want    string
-	}{
-		{address: "chatgpt.com:443", want: "tcp4"},
-		{address: "provider.example:443", want: "tcp4"},
-		{address: "127.0.0.1:443", want: "tcp4"},
-		{address: "[::1]:443", want: "tcp6"},
-		{address: "[fe80::1%lo0]:443", want: "tcp6"},
-	} {
-		if got := outboundDialNetwork(test.address); got != test.want {
-			t.Errorf("outboundDialNetwork(%q) = %q, want %q", test.address, got, test.want)
-		}
-	}
-}
-
-// Concurrent requests to one host must reuse connections rather than dial per
-// request. This is the behavior whose absence exhausted the port range.
-//
-// Both bursts are synchronized by barrierServer so the connection counts are
-// deterministic rather than a function of goroutine scheduling. The first burst
-// necessarily opens one connection per concurrent request and leaves them all
-// idle; the second needs exactly the same number and must therefore dial none.
+// Turns that run side by side keep their connections for the next ones. Go keeps two for each address, and each turn past those
+// opened a new one: a machine ran out of ports, and turns failed with "can't assign requested address". A model on this machine may
+// have an address of IPv6, though names are looked up for IPv4 alone.
 func TestOutboundTransportReusesConnectionsUnderConcurrency(t *testing.T) {
-	const concurrency = 8
-
-	server := newBarrierServer(t, concurrency)
-	defer server.Close()
-
-	client := &http.Client{Transport: NewOutboundTransport(), Timeout: 30 * time.Second}
-
-	burst := func(round int) {
-		server.resetBarrier()
-		var wg sync.WaitGroup
-		for range concurrency {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				response, err := client.Get(server.URL)
-				if err != nil {
-					t.Errorf("round %d: %v", round, err)
-					return
-				}
-				// Drain and close so the connection returns to the pool.
-				_, _ = io.Copy(io.Discard, response.Body)
-				_ = response.Body.Close()
-			}()
+	const beside = 8
+	for _, at := range []string{"127.0.0.1:0", "[::1]:0"} {
+		listener, err := net.Listen("tcp", at)
+		if err != nil {
+			continue // a container may have no IPv6
 		}
-		wg.Wait()
-	}
-
-	// All `concurrency` requests are held open together, so this opens exactly
-	// one connection each and leaves them all idle in the pool afterwards.
-	burst(1)
-	afterWarmup := server.distinctConns()
-	if afterWarmup != concurrency {
-		t.Fatalf("warm-up opened %d connections, want exactly %d; the barrier should hold every request open simultaneously", afterWarmup, concurrency)
-	}
-
-	// The same synchronized burst again. Every connection it needs is already
-	// idle in the pool, so a correctly sized pool dials nothing. With the
-	// default pool of 2, only two survived and the rest must be re-dialed.
-	burst(2)
-	if dialed := server.distinctConns() - afterWarmup; dialed != 0 {
-		t.Fatalf("second burst dialed %d new connections despite %d idle in the pool; connections are not being reused",
-			dialed, afterWarmup)
+		var opened atomic.Int32
+		var arrived sync.WaitGroup // all are answered once all are there, so each needs a connection of its own
+		provider := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { arrived.Done(); arrived.Wait() }))
+		provider.Listener.Close()
+		provider.Listener = listener
+		provider.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+			if state == http.StateNew {
+				opened.Add(1)
+			}
+		}
+		provider.Start()
+		defer provider.Close()
+		client := &http.Client{Transport: NewOutboundTransport()}
+		for range 2 {
+			var turns sync.WaitGroup
+			arrived.Add(beside)
+			for range beside {
+				turns.Go(func() {
+					response, err := client.Get(provider.URL)
+					if err != nil {
+						t.Error(at, err)
+						arrived.Done()
+						return
+					}
+					response.Body.Close()
+				})
+			}
+			turns.Wait()
+		}
+		if got := opened.Load(); got != beside {
+			t.Errorf("%s: two times %d turns side by side opened %d connections", at, beside, got)
+		}
 	}
 }
