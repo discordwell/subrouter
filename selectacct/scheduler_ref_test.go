@@ -38,15 +38,15 @@ func TestSchedulerRefAllowsOnlyOneStaleRefresh(t *testing.T) {
 	ref := NewSchedulerRef(NewScheduler(nil))
 	ref.SetUpdatedAt(time.Now().Add(-time.Hour))
 
-	if !ref.BeginRefreshIfStale(time.Minute) {
+	if !ref.BeginRefreshIfStaleForAccountGeneration(time.Minute, 0) {
 		t.Fatal("first stale refresh should begin")
 	}
-	if ref.BeginRefreshIfStale(time.Minute) {
+	if ref.BeginRefreshIfStaleForAccountGeneration(time.Minute, 0) {
 		t.Fatal("second stale refresh should be suppressed while refresh is running")
 	}
 
 	finishBegunRefresh(t, ref, NewScheduler([]Score{{AccountID: "fresh", Headroom: 1, ShortHeadroom: 1}}), true)
-	if ref.BeginRefreshIfStale(time.Minute) {
+	if ref.BeginRefreshIfStaleForAccountGeneration(time.Minute, 0) {
 		t.Fatal("freshly completed refresh should not immediately restart")
 	}
 }
@@ -79,13 +79,6 @@ func TestSchedulerRefExplicitGuardIgnoresMissingPoolScoreButHonorsMarks(t *testi
 		t.Fatalf("explicit mark: published=%v called=%v until=%v want=%v", published, called, until, want)
 	}
 }
-
-// The fork keeps the tokenless FinishRefresh upstream #379 dropped (PATCHES
-// 29.3b). Upstream's rewrite moved the tests above onto the generation-aware
-// finish, which turns an old generation away by itself; these tokenless twins
-// are the fork's originals, so the guards only the tokenless path has --
-// legacyFinishInvalidated, set when an account generation advances under a
-// refresh, and refreshInvalidated after a newer Set -- keep a red test.
 
 func TestSchedulerRefInterleavedRefreshesAcrossGenerationBumpPublishNewest(t *testing.T) {
 	ref := NewSchedulerRef(NewScheduler(nil))
@@ -127,10 +120,10 @@ func TestSchedulerRefCodexOverlayDoesNotClobberConcurrentProviderRefresh(t *test
 	t.Run("stale account generation is rejected", func(t *testing.T) {
 		ref := newRef()
 		ref.AdvanceAccountGeneration(2)
-		if !ref.SetForAccountGeneration(NewScheduler([]Score{
+		if !ref.SetForAccountGenerationAtScoreRevision(NewScheduler([]Score{
 			{AccountID: "codex", Provider: account.ProviderCodex, Headroom: 0.4, ShortHeadroom: 0.4},
 			{AccountID: "claude", Provider: account.ProviderClaude, Headroom: 0.8, ShortHeadroom: 0.8},
-		}), 2) {
+		}), 2, ref.ScoreRevision()) {
 			t.Fatal("full-provider refresh was rejected")
 		}
 		if _, ok := ref.MergeScoresForAccountGeneration([]Score{{
@@ -150,10 +143,10 @@ func TestSchedulerRefCodexOverlayDoesNotClobberConcurrentProviderRefresh(t *test
 		if got := staleAutoSwitchSeed.ScoreFor(account.ProviderClaude, "claude").Headroom; got != 0.3 {
 			t.Fatalf("stale auto-switch seed = %v, want 0.3", got)
 		}
-		if !ref.SetForAccountGeneration(NewScheduler([]Score{
+		if !ref.SetForAccountGenerationAtScoreRevision(NewScheduler([]Score{
 			{AccountID: "codex", Provider: account.ProviderCodex, Headroom: 0.4, ShortHeadroom: 0.4},
 			{AccountID: "claude", Provider: account.ProviderClaude, Headroom: 0.8, ShortHeadroom: 0.8},
-		}), 1) {
+		}), 1, ref.ScoreRevision()) {
 			t.Fatal("full-provider refresh was rejected")
 		}
 		if _, ok := ref.MergeScoresForAccountGenerationAtScoreRevision([]Score{{
@@ -312,7 +305,7 @@ func TestSyncAccountCredentialsDropsExclusionAfterTokenRotation(t *testing.T) {
 		AccountID: old.ID, Provider: old.Provider, Headroom: 1, ShortHeadroom: 1,
 	}}))
 	ref.AdvanceAccountGenerationWithAccounts(1, 1, []account.Account{old})
-	if !ref.MarkCredentialExhaustedUntil(old.Provider, old.ID, old.CredentialIdentity(), time.Now().Add(time.Hour), 1) {
+	if !ref.MarkCredentialExhaustedForSnapshot(old.Provider, old.ID, old.CredentialIdentity(), time.Now().Add(time.Hour), nil, 1, 1, []account.Account{old}) {
 		t.Fatal("old credential failure was rejected")
 	}
 	replacement := old
@@ -329,9 +322,7 @@ func TestSyncAccountCredentialsDropsExclusionAfterTokenRotation(t *testing.T) {
 	if ref.Get().Exhausted(replacement.Provider, replacement.ID) {
 		t.Fatal("rotated token inherited the old token's exclusion")
 	}
-	if ref.MarkCredentialExhaustedUntil(
-		old.Provider, old.ID, old.CredentialIdentity(), time.Now().Add(time.Hour), 1,
-	) {
+	if ref.MarkCredentialExhaustedForSnapshot(old.Provider, old.ID, old.CredentialIdentity(), time.Now().Add(time.Hour), nil, 1, 2, []account.Account{replacement}) {
 		t.Fatal("late old-token failure was accepted after same-generation rotation")
 	}
 	if ref.Get().Exhausted(replacement.Provider, replacement.ID) {
@@ -345,28 +336,6 @@ func TestSyncAccountCredentialsDropsExclusionAfterTokenRotation(t *testing.T) {
 	}
 	if !ref.Get().Exhausted(rotatedAgain.Provider, rotatedAgain.ID) {
 		t.Fatal("token rotation cleared an account-scoped exclusion")
-	}
-}
-
-func TestTokenRotationRestoresBaseScoreAfterCredentialOverlayWasCarriedForward(t *testing.T) {
-	old := account.Account{ID: "recovered@example.com", Provider: account.ProviderCodex, Token: "old-token"}
-	ref := NewSchedulerRef(NewScheduler([]Score{{
-		AccountID: old.ID, Provider: old.Provider, Headroom: 0.8, ShortHeadroom: 0.8,
-	}}))
-	ref.AdvanceAccountGenerationWithAccounts(1, 1, []account.Account{old})
-	if !ref.MarkCredentialExhaustedUntil(old.Provider, old.ID, old.CredentialIdentity(), time.Now().Add(time.Hour), 1) {
-		t.Fatal("credential failure was rejected")
-	}
-	// A failed usage refresh can carry Get's overlaid zero forward. Publishing
-	// that seed must not bake the credential overlay into the base scheduler.
-	publishRefresh(t, ref, ref.Get(), true)
-	replacement := old
-	replacement.Token = "new-token"
-	if !ref.SyncAccountCredentials(1, 2, []account.Account{replacement}) {
-		t.Fatal("token rotation was not published")
-	}
-	if got := ref.Get().ScoreFor(replacement.Provider, replacement.ID).Headroom; got != 0.8 {
-		t.Fatalf("token rotation left carried credential zero in base score: got %v want 0.8", got)
 	}
 }
 

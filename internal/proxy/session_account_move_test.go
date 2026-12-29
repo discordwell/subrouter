@@ -58,7 +58,7 @@ func TestAccountForSessionContinuesWhenActivityTouchFails(t *testing.T) {
 		Logger: slog.New(slog.NewTextHandler(&logs, nil)),
 	}
 	req := httptest.NewRequest(http.MethodPost, "https://subrouter.test/v1/responses", strings.NewReader(`{}`))
-	account, _, _, _, err := server.accountForSessionProvider(accounts.ProviderCodex, "codex", "session-1", req)
+	account, _, _, err := server.accountForSessionProvider(accounts.ProviderCodex, "codex", "session-1", req)
 	if err != nil {
 		t.Fatalf("sticky routing failed because activity persistence failed: %v", err)
 	}
@@ -103,7 +103,7 @@ func TestAccountForSessionLogsAccountMove(t *testing.T) {
 	}
 	req.Header.Set("X-Subrouter-Agent", "codex")
 	req.Header.Set("X-Subrouter-Session", "session-1")
-	account, _, _, _, err := server.accountForSessionProvider(accounts.ProviderCodex, "codex", "session-1", req)
+	account, _, _, err := server.accountForSessionProvider(accounts.ProviderCodex, "codex", "session-1", req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestAccountForSessionDoesNotLogStickyReuseAsMove(t *testing.T) {
 	}
 	req.Header.Set("X-Subrouter-Agent", "codex")
 	req.Header.Set("X-Subrouter-Session", "session-1")
-	account, _, _, _, err := server.accountForSessionProvider(accounts.ProviderCodex, "codex", "session-1", req)
+	account, _, _, err := server.accountForSessionProvider(accounts.ProviderCodex, "codex", "session-1", req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +327,7 @@ func TestStickyCodexSessionSurvivesConstrainedAccount(t *testing.T) {
 	}
 	req.Header.Set("X-Subrouter-Agent", "codex")
 	req.Header.Set("X-Subrouter-Session", "session-1")
-	account, _, _, _, err := server.accountForSessionProvider(accounts.ProviderCodex, "codex", "session-1", req)
+	account, _, _, err := server.accountForSessionProvider(accounts.ProviderCodex, "codex", "session-1", req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +372,7 @@ func TestStickyCodexSessionLeavesNearlyEmptyAccount(t *testing.T) {
 	}
 	req.Header.Set("X-Subrouter-Agent", "codex")
 	req.Header.Set("X-Subrouter-Session", "session-1")
-	account, _, _, _, err := server.accountForSessionProvider(accounts.ProviderCodex, "codex", "session-1", req)
+	account, _, _, err := server.accountForSessionProvider(accounts.ProviderCodex, "codex", "session-1", req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,7 +411,7 @@ func TestForcedAccountMoveIsLogged(t *testing.T) {
 	req.Header.Set("X-Subrouter-Agent", "codex")
 	req.Header.Set("X-Subrouter-Session", "session-1")
 	req.Header.Set("X-Subrouter-Account-ID", "forced@example.com")
-	account, _, _, _, err := server.accountForSessionProvider(accounts.ProviderCodex, "codex", "session-1", req)
+	account, _, _, err := server.accountForSessionProvider(accounts.ProviderCodex, "codex", "session-1", req)
 	if err != nil {
 		t.Fatal(err)
 	}

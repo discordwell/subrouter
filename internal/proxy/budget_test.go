@@ -347,19 +347,32 @@ func TestOnlyADatedResetOfAKnownKindIsBudget(t *testing.T) {
 	}
 }
 
-func TestEveryPlacementIsLoggedWithItsReason(t *testing.T) {
-	now := time.Now()
-	server, _, _, logs := e2eMeasuredServer(t, map[string]string{
-		"a": e2eUsage(now, 5, 3*time.Hour, 5, 60*time.Hour),
-		"b": e2eUsage(now, 5, 3*time.Hour, 70, 40*time.Hour),
-	})
+// The log says once where a chat was placed and why, also of one that has gone cold, whether it moves or not, and of none that
+// was not placed: until 2026-12-28 it had lines without a name.
+func TestEveryPlacementIsLoggedOnceWithItsReason(t *testing.T) {
+	server, store, _, logs := e2eMeasuredServer(t, twoWeeks(time.Now()))
+	server.ActiveSessions.startedAt = time.Now().Add(-3 * time.Hour)
 	e2eMeasure(t, server)
-	if served := e2eTurn(t, server.Handler(), "s", nil); served.ServedBy != "b" {
-		t.Errorf("a new session went to %s, and b loses its week first", served.ServedBy)
+	for id, on := range map[string]string{"moves": "a", "stays": "b"} {
+		if _, err := store.Put("claude", id, on, ""); err != nil {
+			t.Fatal(err)
+		}
 	}
-	lines := e2eLogLines(logs, placementMessage)
-	if len(lines) != 1 || lines[0]["account"] != "b" || lines[0]["session"] != "claude:s" || lines[0]["why"] != "loses 30% of a week in 39h, when its week rolls" {
-		t.Errorf("the lines for one placement say %v", lines)
+	for _, id := range []string{"new", "moves", "stays"} {
+		before := len(e2eLogLines(logs, placementMessage))
+		e2eTurn(t, server.Handler(), id, nil)
+		if lines := e2eLogLines(logs, placementMessage)[before:]; len(lines) != 1 || lines[0]["account"] != "b" || lines[0]["session"] != "claude:"+id || lines[0]["why"] == "" {
+			t.Errorf("the lines for one placement of %s say %v", id, lines)
+		}
+	}
+	before := len(e2eLogLines(logs, placementMessage))
+	request := httptest.NewRequest(http.MethodPost, "/v1/messages/count_tokens", strings.NewReader(e2eModelTurn))
+	request.Header.Set("X-Subrouter-Agent", "claude")
+	request.Header.Set("X-Subrouter-Session", "nobody-yet")
+	request.RemoteAddr = "127.0.0.1:5000"
+	server.Handler().ServeHTTP(httptest.NewRecorder(), request)
+	if lines := e2eLogLines(logs, placementMessage)[before:]; len(lines) != 0 {
+		t.Errorf("a count of tokens places nothing, and the log says %v", lines)
 	}
 }
 

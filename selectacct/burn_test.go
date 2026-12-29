@@ -152,7 +152,7 @@ func TestTheBurnIsReadOffARefreshThatSucceeded(t *testing.T) {
 	read := func(i int, remaining float64, worked bool) budget.Burned {
 		*clock = t0.Add(time.Duration(i) * 15 * time.Minute)
 		ref.ObserveLiveSessions(map[string]int{key: 2}, *clock)
-		ref.FinishRefresh(NewScheduler([]Score{reading("a", *clock, t0.Add(9*time.Hour), remaining)}), worked)
+		publishRefresh(t, ref, NewScheduler([]Score{reading("a", *clock, t0.Add(9*time.Hour), remaining)}), worked)
 		return ref.Burned()[key]
 	}
 	var got budget.Burned

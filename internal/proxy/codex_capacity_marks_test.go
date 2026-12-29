@@ -143,7 +143,7 @@ func TestCodexCapacityMarkIsNotQuotaAndClearsOnSuccess(t *testing.T) {
 	if _, ok := server.SchedulerRef.ExhaustedUntilFor(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra"); ok {
 		t.Fatal("capacity failure left a quota exhaustion mark")
 	}
-	if _, _, ok := server.SchedulerRef.CapacityMarkFor(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", ""); ok {
+	if server.SchedulerRef.CapacityMarks(accounts.ProviderCodex, "gpt-6-astra", "")[selectacct.ScoreKey(accounts.ProviderCodex, "codex-account-0")] > 0 {
 		t.Fatal("capacity mark survived the account's success on the same model")
 	}
 }
@@ -165,11 +165,10 @@ func TestCodexCapacityMarkCarriesServiceTier(t *testing.T) {
 	if status != http.StatusOK || !strings.Contains(body, "served-from-oauth-token-1") {
 		t.Fatalf("status=%d body=%s", status, body)
 	}
-	_, failures, ok := server.SchedulerRef.CapacityMarkFor(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "priority")
-	if !ok || failures < 2 {
-		t.Fatalf("priority-tier mark failures=%d ok=%v, want the repeated failures recorded", failures, ok)
+	if failures := server.SchedulerRef.CapacityMarks(accounts.ProviderCodex, "gpt-6-astra", "priority")[selectacct.ScoreKey(accounts.ProviderCodex, "codex-account-0")]; failures < 2 {
+		t.Fatalf("priority-tier mark failures=%d, want the repeated failures recorded", failures)
 	}
-	if _, _, ok := server.SchedulerRef.CapacityMarkFor(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", ""); ok {
+	if server.SchedulerRef.CapacityMarks(accounts.ProviderCodex, "gpt-6-astra", "")[selectacct.ScoreKey(accounts.ProviderCodex, "codex-account-0")] > 0 {
 		t.Fatal("priority-tier failure marked the default tier")
 	}
 }
@@ -238,7 +237,7 @@ func TestCodexCapacityMarkKeepsStickySessionUntilRepeatedFailure(t *testing.T) {
 	proxy := httptest.NewServer(server.Handler())
 	defer proxy.Close()
 	until := time.Now().Add(time.Minute)
-	server.SchedulerRef.MarkCapacityUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", until)
+	server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", "", until)
 
 	if status, body := codexCapacityPost(t, proxy.URL, "session-sticky", "a"); status != http.StatusOK {
 		t.Fatalf("status=%d body=%s", status, body)
@@ -248,7 +247,7 @@ func TestCodexCapacityMarkKeepsStickySessionUntilRepeatedFailure(t *testing.T) {
 	}
 	// That success cleared the mark; a brand-new session placed while the
 	// account is marked avoids it.
-	server.SchedulerRef.MarkCapacityUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", until)
+	server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", "", until)
 	for i := range 8 {
 		if status, body := codexCapacityPost(t, proxy.URL, "session-new-"+string(rune('a'+i)), "b"); status != http.StatusOK {
 			t.Fatalf("status=%d body=%s", status, body)
@@ -257,7 +256,7 @@ func TestCodexCapacityMarkKeepsStickySessionUntilRepeatedFailure(t *testing.T) {
 			t.Fatalf("new session placed on the capacity-marked account: %v", tokens(seen()))
 		}
 	}
-	server.SchedulerRef.MarkCapacityUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", until)
+	server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", "", until)
 	if status, body := codexCapacityPost(t, proxy.URL, "session-sticky", "c"); status != http.StatusOK {
 		t.Fatalf("status=%d body=%s", status, body)
 	}
@@ -327,8 +326,8 @@ func TestCodexWebSocketCapacityMarkKeepsSessionOnAccount(t *testing.T) {
 	if !errors.As(err, &closeErr) || closeErr.Code != websocket.CloseServiceRestart {
 		t.Fatalf("first turn err = %v, want a 1012 reroute", err)
 	}
-	if _, failures, ok := server.SchedulerRef.CapacityMarkFor(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "priority"); !ok || failures != 1 {
-		t.Fatalf("websocket capacity mark failures=%d ok=%v, want one priority-tier mark", failures, ok)
+	if failures := server.SchedulerRef.CapacityMarks(accounts.ProviderCodex, "gpt-6-astra", "priority")[selectacct.ScoreKey(accounts.ProviderCodex, "codex-account-0")]; failures != 1 {
+		t.Fatalf("websocket capacity mark failures=%d, want one priority-tier mark", failures)
 	}
 	if _, ok := server.SchedulerRef.ExhaustedUntilFor(accounts.ProviderCodex, "codex-account-0", ""); ok {
 		t.Fatal("websocket capacity failure left an account-wide exhaustion mark")
@@ -342,7 +341,7 @@ func TestCodexWebSocketCapacityMarkKeepsSessionOnAccount(t *testing.T) {
 	if len(connections) != 2 || connections[1] != "oauth-token-0" {
 		t.Fatalf("upstream connections %v, want the reconnect on the same account", connections)
 	}
-	if _, _, ok := server.SchedulerRef.CapacityMarkFor(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "priority"); ok {
+	if server.SchedulerRef.CapacityMarks(accounts.ProviderCodex, "gpt-6-astra", "priority")[selectacct.ScoreKey(accounts.ProviderCodex, "codex-account-0")] > 0 {
 		t.Fatal("websocket success did not clear the capacity mark")
 	}
 	// Fork: the reconnect stayed on the account, so the 1012 counts as a
@@ -407,11 +406,11 @@ func TestCodexOverloadMarkTTLHonorsRetryHints(t *testing.T) {
 			if status, body := codexEgressPost(t, proxy.URL, sessionID); status != http.StatusOK {
 				t.Fatalf("status=%d body=%s", status, body)
 			}
-			until, _, ok := server.SchedulerRef.CapacityMarkFor(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "")
-			if !ok {
-				t.Fatal("overloaded account was not marked")
+			marks := server.SchedulerRef.CapacityMarkList()
+			if len(marks) != 1 || marks[0].AccountID != "codex-account-0" {
+				t.Fatalf("marks %+v, want one on the overloaded account", marks)
 			}
-			ttl := until.Sub(started)
+			ttl := marks[0].Until.Sub(started)
 			slack := 2 * time.Second
 			if ttl < test.min-slack || ttl > test.max+slack {
 				t.Fatalf("mark ttl = %v, want within [%v, %v]", ttl, test.min, test.max)
@@ -534,9 +533,9 @@ func TestCapacityEvictedCodexSessionStaysWhenNoAccountIsBetter(t *testing.T) {
 		server := codexOverloadServer(t, poolURL, 2, true)
 		server.SchedulerRef = selectacct.NewSchedulerRef(server.Scheduler)
 		until := time.Now().Add(time.Minute)
-		server.SchedulerRef.MarkCapacityUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", until)
-		server.SchedulerRef.MarkCapacityUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", until)
-		server.SchedulerRef.MarkCapacityUntil(accounts.ProviderCodex, "codex-account-1", "gpt-6-astra", "", until)
+		server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", "", until)
+		server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", "", until)
+		server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, "codex-account-1", "gpt-6-astra", "", "", until)
 		if _, err := server.Sessions.Put("codex", "stay", "codex-account-0", ""); err != nil {
 			t.Fatal(err)
 		}
@@ -559,8 +558,8 @@ func TestCapacityEvictedCodexSessionStaysWhenNoAccountIsBetter(t *testing.T) {
 			{AccountID: "codex-account-1", Provider: accounts.ProviderCodex, Headroom: 0.5, ShortHeadroom: 0.03},
 		}))
 		until := time.Now().Add(time.Minute)
-		server.SchedulerRef.MarkCapacityUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", until)
-		server.SchedulerRef.MarkCapacityUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", until)
+		server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", "", until)
+		server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", "", until)
 		if _, err := server.Sessions.Put("codex", "stay", "codex-account-0", ""); err != nil {
 			t.Fatal(err)
 		}
@@ -592,9 +591,9 @@ func TestCapacityEvictedCodexSessionInHoldoutIsNotKept(t *testing.T) {
 	}))
 	server.AccountReserves = map[string]float64{"codex-account-0": 0.05}
 	until := time.Now().Add(time.Minute)
-	server.SchedulerRef.MarkCapacityUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", until)
-	server.SchedulerRef.MarkCapacityUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", until)
-	server.SchedulerRef.MarkCapacityUntil(accounts.ProviderCodex, "codex-account-1", "gpt-6-astra", "", until)
+	server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", "", until)
+	server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", "", until)
+	server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, "codex-account-1", "gpt-6-astra", "", "", until)
 	if _, err := server.Sessions.Put("codex", "held", "codex-account-0", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -614,8 +613,8 @@ func TestCapacityEvictedCodexSessionInHoldoutIsNotKept(t *testing.T) {
 func TestCapacityMarksAttachOnlyToCodexSelection(t *testing.T) {
 	ref := selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
 	until := time.Now().Add(time.Minute)
-	ref.MarkCapacityUntil(accounts.ProviderCodex, "same@example.com", "gpt-6-astra", "", until)
-	ref.MarkCapacityUntil(accounts.ProviderCodex, "same@example.com", "gpt-6-astra", "", until)
+	ref.MarkCapacityReasonUntil(accounts.ProviderCodex, "same@example.com", "gpt-6-astra", "", "", until)
+	ref.MarkCapacityReasonUntil(accounts.ProviderCodex, "same@example.com", "gpt-6-astra", "", "", until)
 	server := Server{SchedulerRef: ref}
 	claude := server.withCapacityMarks(ref.Get(), accounts.ProviderClaude, "gpt-6-astra", "")
 	if claude.CapacityEvicting(accounts.ProviderClaude, "same@example.com") ||
@@ -647,7 +646,7 @@ func TestCodexOverloadFailoverReplacementAvoidsCapacityMarkedAccount(t *testing.
 			// One priority-tier mark on account 1. Unmarked, the pick among
 			// the untried accounts is account 1 (ties order by id).
 			until := time.Now().Add(time.Minute)
-			server.SchedulerRef.MarkCapacityUntil(accounts.ProviderCodex, "codex-account-1", "gpt-6-astra", "priority", until)
+			server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, "codex-account-1", "gpt-6-astra", "priority", "", until)
 			if _, err := server.Sessions.Put("codex", "replace", "codex-account-0", ""); err != nil {
 				t.Fatal(err)
 			}

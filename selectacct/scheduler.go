@@ -264,16 +264,6 @@ func (s Scheduler) WithMachine(machineID string, view MachineView) Scheduler {
 	return next
 }
 
-// MachineActive reports whether machine-aware ranking applies at all, exported
-// for the same reason UsableForNewSession is: callers that need to know whether
-// the machine term is in play must ask the scheduler rather than re-deriving it
-// from the policy and the caller's arguments. Those two answers drifted once
-// already -- the board passed a machine ID a forwarding daemon's policy did not
-// honour, and ranked on bindings the router had stopped consulting.
-func (s Scheduler) MachineActive() bool {
-	return s.machineActive()
-}
-
 // machineActive reports whether machine-aware ranking applies at all.
 func (s Scheduler) machineActive() bool {
 	return s.machines != nil && s.machineID != ""
@@ -410,7 +400,7 @@ func (s Scheduler) WithSessionCounts(counts map[string]int) Scheduler {
 
 // WithReserves attaches per-account weekly holdouts, keyed as configured: a
 // bare account ID, a ScoreKey, or an account alias (login email or label, see
-// WithAccountAliases). An account listed here stops taking new sessions once
+// OtherNames). An account listed here stops taking new sessions once
 // its weekly budget falls to the reserve, except in the last day before its
 // weekly roll, when the reserve is lifted (reserveReleased).
 func (s Scheduler) WithReserves(reserves map[string]float64) Scheduler {
@@ -422,29 +412,16 @@ func (s Scheduler) WithReserves(reserves map[string]float64) Scheduler {
 	return next
 }
 
-// WithAccountAliases records, for each account, the names other than its ID
-// that an operator may use for it in configuration: its email when that
-// differs from the ID, its label, and the login email a Codex display label
-// carries ("lawrence@example.com [pro]"). Reserves resolve through them, so a
-// holdout keyed by email keeps holding when the account's ID becomes an opaque
-// "codex-owner-<hash>". SchedulerRef.Get attaches the aliases of the accounts
-// it was last synced with; a scheduler built without them resolves reserves by
-// ID alone, which is the pre-alias behaviour.
-func (s Scheduler) WithAccountAliases(accounts []account.Account) Scheduler {
-	next := s
-	next.accountAliases = AccountAliases(accounts)
-	return next
-}
-
-// withAccountAliasMap attaches an alias map built by AccountAliases without
-// copying it. The map must not be mutated afterwards.
+// withAccountAliasMap has reserves resolve through the other names of each account
+// (AccountAliases), so a holdout keyed by email keeps holding when the account's ID
+// becomes an opaque "codex-owner-<hash>". The map must not be mutated afterwards.
 func (s Scheduler) withAccountAliasMap(aliases map[string][]string) Scheduler {
 	next := s
 	next.accountAliases = aliases
 	return next
 }
 
-// AccountAliases builds the alias table WithAccountAliases attaches, keyed by
+// AccountAliases is the other names of each account (OtherNames), keyed by
 // ScoreKey(provider, id).
 func AccountAliases(accounts []account.Account) map[string][]string {
 	if len(accounts) == 0 {
@@ -646,28 +623,6 @@ func inheritAccountFacts(modelScore, accountScore Score) Score {
 func (s Scheduler) HasModelPool(model string) bool {
 	key := ModelKey(model)
 	return key != "" && s.hasModelScore(key)
-}
-
-// HasModelPoolFor reports whether a model pool is present within one provider's
-// scores. Pool names are not globally authoritative: two providers can expose
-// the same model spelling while grouping quota differently.
-func (s Scheduler) HasModelPoolFor(provider account.Provider, model string) bool {
-	if provider == "" {
-		provider = account.ProviderCodex
-	}
-	key := ModelKey(model)
-	if key == "" {
-		return false
-	}
-	for _, score := range s.scores {
-		if score.Provider != provider {
-			continue
-		}
-		if _, ok := score.ModelScores[key]; ok {
-			return true
-		}
-	}
-	return false
 }
 
 func (s Scheduler) hasModelScore(key string) bool {

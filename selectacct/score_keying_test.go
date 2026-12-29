@@ -44,9 +44,9 @@ func TestBuildersKeepTheHoldoutWhateverTheOrder(t *testing.T) {
 // Upstream's paid-fallback field of the same name defaulted to 1; no default
 // of 1 may land on ours, or an unmeasured account reads as a full budget.
 func TestNoPathDefaultsWeeklyHeadroomToOne(t *testing.T) {
-	shortOnly := ScoreFromLimitWindows("a", 0, []LimitWindow{
+	shortOnly := ScoreFromLimitWindowsAt("a", 0, []LimitWindow{
 		{Name: "5h", UsedPercent: 10, LimitWindowSeconds: 5 * 60 * 60, ResetAfterSeconds: 3600},
-	})
+	}, time.Now())
 	if shortOnly.WeeklyHeadroom != 0 || shortOnly.WeeklyRemaining != 0 {
 		t.Fatalf("no weekly window, yet weekly = %v/%v", shortOnly.WeeklyHeadroom, shortOnly.WeeklyRemaining)
 	}

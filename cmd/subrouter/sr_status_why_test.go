@@ -36,7 +36,7 @@ func askStatus(t *testing.T, args ...string) (out, errOut string, exit int) {
 		return []proxy.PeerUsageView{livePeer(t, "box", []proxy.AccountUsageStatus{claude("chip-4", held(&no, "only_at_usage_limit")), claude("chip-5", nil)})}, true, nil
 	}
 	fetchBudget = func(srRunner, context.Context) (proxy.BudgetReport, bool, error) {
-		return proxy.BudgetReport{Routing: true, Judged: true, UnreadPeers: map[string]string{"box2": "timeout"}, Accounts: []proxy.BudgetedEntry{
+		return proxy.BudgetReport{UnreadPeers: map[string]string{"box2": "timeout"}, Accounts: []proxy.BudgetedEntry{
 			{Pool: "local", Provider: accounts.ProviderClaude, ID: "chip-1", Sessions: 6, Most: 16, TakesChats: true, Why: "loses 99% of a week in 17h, when its week rolls"},
 			{Pool: "box", Provider: accounts.ProviderClaude, ID: "chip-4", Sessions: 5, Most: 1, Why: "its 5 chats are expected to use the 8% of a week it has left",
 				Pace: &proxy.AccountPace{Spends: 0.03, Needs: 0.002, NeedsUntil: time.Date(2025, 12, 26, 5, 0, 0, 0, time.Local)}},
@@ -106,38 +106,25 @@ func TestStatusOfOneAccountAnswersFirst(t *testing.T) {
 	}
 }
 
-// Under a daemon that does not judge yet, the row's own verdict answers, and the
-// list of all accounts says what to do.
-func TestStatusUnderADaemonThatDoesNotJudge(t *testing.T) {
+// An account for pinned chats is not of the pool that the budget page lists, so its own verdict speaks for it.
+func TestStatusOfAnAccountForPinnedChats(t *testing.T) {
 	was := fetchBudget
 	t.Cleanup(func() { fetchBudget = was })
 	fetchBudget = func(srRunner, context.Context) (proxy.BudgetReport, bool, error) {
-		return proxy.BudgetReport{Routing: true, Accounts: []proxy.BudgetedEntry{{Pool: "local", Provider: accounts.ProviderClaude, ID: "chip-1", Why: "loses 9% of a week in 2h"}}}, true, nil
+		return proxy.BudgetReport{}, true, nil
 	}
-	row := func(id string, verdict *selectacct.NewSessionVerdict) proxy.AccountUsageStatus {
-		normalized := *fresh()
-		normalized.NewSession = verdict
-		return proxy.AccountUsageStatus{AccountStatus: proxy.AccountStatus{ID: id, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}, PlanType: "max 20x", Windows: claudeWindows(10, 25), Normalized: &normalized}
+	normalized := *fresh()
+	normalized.NewSession = &selectacct.NewSessionVerdict{Reason: selectacct.VerdictPinOnly}
+	serveLocalDaemonUsage(t, []proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{ID: "chip-2", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
+		PlanType: "max 20x", Windows: claudeWindows(10, 25), Normalized: &normalized}}, true, nil)
+	var out bytes.Buffer
+	runner := srRunner{program: "sr", out: &out, errOut: &out}
+	opts, err := runner.parseStatusArgs([]string{"chip-2"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	serveLocalDaemonUsage(t, []proxy.AccountUsageStatus{row("chip-1", &selectacct.NewSessionVerdict{Eligible: true, Reason: selectacct.VerdictEligible}),
-		row("chip-2", &selectacct.NewSessionVerdict{Reason: selectacct.VerdictPinOnly})}, true, nil)
-	for args, want := range map[string]struct {
-		says string
-		exit int
-	}{"chip-1": {"Takes new chats   yes\n", 0}, "chip-2": {"Takes new chats   no: it is for pinned chats only\n", 3}, "--why": {"older build", 1}} {
-		var out, errOut bytes.Buffer
-		runner := srRunner{program: "sr", out: &out, errOut: &errOut}
-		opts, err := runner.parseStatusArgs([]string{args})
-		if err != nil {
-			t.Fatal(err)
-		}
-		exit := 0
-		if err := runner.status(context.Background(), opts); err != nil {
-			exit = commandExit(&errOut, "sr", err)
-		}
-		if exit != want.exit || !strings.Contains(out.String()+errOut.String(), want.says) {
-			t.Errorf("%s: exit %d\n%s%s", args, exit, &out, &errOut)
-		}
+	if err = runner.status(context.Background(), opts); !strings.Contains(out.String(), "it is for pinned chats only") {
+		t.Errorf("%v\n%s", err, &out)
 	}
 }
 

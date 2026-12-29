@@ -205,7 +205,7 @@ func TestCodexCapacitySwitchAfterTwoFailuresInARowMovesThePin(t *testing.T) {
 			if got := strings.Join(seen(), ","); got != "oauth-token-0,oauth-token-0,oauth-token-1" {
 				t.Fatalf("pool saw %s, want account 0 twice (the quick retry), then account 1", got)
 			}
-			if _, failures, _ := ref.CapacityMarkFor(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", ""); failures != tc.wantMarkFailures {
+			if failures := ref.CapacityMarks(accounts.ProviderCodex, "gpt-6-astra", "")[selectacct.ScoreKey(accounts.ProviderCodex, "codex-account-0")]; failures != tc.wantMarkFailures {
 				t.Fatalf("account 0 capacity mark failures = %d, want %d; the case sets up the wrong state", failures, tc.wantMarkFailures)
 			}
 			if pinned := codexPinnedTo(t, server, "session-a"); pinned != "codex-account-1" {

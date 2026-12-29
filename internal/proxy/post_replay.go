@@ -155,7 +155,7 @@ func (t replayablePostRetryTransport) RoundTrip(req *http.Request) (*http.Respon
 			if err != nil && t.logger != nil && !endedByClient(req.Context(), err) {
 				log("replayable upstream request exhausted", nil, err)
 			}
-			return response, tagRoutedAttemptError(err, attemptReq, a.current())
+			return response, tagRoutedAttemptError(err, a.current())
 		}
 		nextReq, replayErr := a.replay(req, nil)
 		if replayErr != nil {

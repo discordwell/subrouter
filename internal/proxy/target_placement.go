@@ -170,7 +170,7 @@ func newSessionVerdictForRow(scheduler selectacct.Scheduler, provider accounts.P
 // The question depends on what the session already is here:
 //
 //   - CONTINUING -- pinned to the target and warm (the same warm test
-//     reuseStickyAssignmentAcross applies), or a side request riding its pin: the
+//     stayOf applies), or a side request riding its pin: the
 //     warm-session rule, PATCHES §20. Refused only when the account is
 //     evicted (a spent window, the owner's holdout). A warm session below the
 //     new-session floor, or on an account at its number of sessions, keeps its
@@ -189,9 +189,9 @@ func newSessionVerdictForRow(scheduler selectacct.Scheduler, provider accounts.P
 // That also keeps §31 independent of the §25 sticky-commit fix.
 func (s Server) selectTargetedAccount(provider accounts.Provider, agentType, sessionID, userEmail, model, targetAccountID string,
 	r *http.Request, availableAccounts []accounts.Account, scheduler selectacct.Scheduler, machineID string,
-	stored session.Assignment, hasAssignment bool, options accountSelectionOptions) (accounts.Account, string, string, routingCapacity, error) {
-	refuse := func(reason string, continuing bool, verdict *selectacct.NewSessionVerdict) (accounts.Account, string, string, routingCapacity, error) {
-		return accounts.Account{}, sessionID, userEmail, routingCapacity{}, &targetRefusedError{
+	stored session.Assignment, hasAssignment bool, options accountSelectionOptions) (accounts.Account, string, string, error) {
+	refuse := func(reason string, continuing bool, verdict *selectacct.NewSessionVerdict) (accounts.Account, string, string, error) {
+		return accounts.Account{}, sessionID, userEmail, &targetRefusedError{
 			Account: targetAccountID, Reason: reason, Continuing: continuing, Verdict: verdict,
 		}
 	}
@@ -217,7 +217,7 @@ func (s Server) selectTargetedAccount(provider accounts.Provider, agentType, ses
 	pinned := hasAssignment && accountMatches(target, stored.AccountID)
 	warm := false
 	if pinned {
-		// reuseStickyAssignmentAcross's own warm test: the shared keyless Codex
+		// stayOf's own warm test: the shared keyless Codex
 		// bucket is not a conversation, so only a turn in flight keeps it.
 		if sharedCodexFallbackBucket(agentType, sessionID) {
 			warm = s.activeSession(agentType, sessionID)
@@ -269,7 +269,7 @@ func (s Server) selectTargetedAccount(provider accounts.Provider, agentType, ses
 	}
 	if options.sideChannel {
 		// Served on the target and placed nowhere: no pin, no binding.
-		return target, sessionID, userEmail, routingCapacity{}, nil
+		return target, sessionID, userEmail, nil
 	}
 	if s.MachinePolicy.Active() && machineID != "" {
 		if isNew := s.MachinePolicy.Note(target.Provider, target.ID, machineID); isNew && s.Logger != nil {
@@ -288,7 +288,7 @@ func (s Server) selectTargetedAccount(provider accounts.Provider, agentType, ses
 		if userEmail != "" && userEmail != stored.UserEmail {
 			assignment, err := s.Sessions.Put(agentType, sessionID, target.ID, userEmail)
 			if err != nil {
-				return accounts.Account{}, sessionID, userEmail, routingCapacity{}, err
+				return accounts.Account{}, sessionID, userEmail, err
 			}
 			userEmail = assignment.UserEmail
 		} else {
@@ -304,7 +304,7 @@ func (s Server) selectTargetedAccount(provider accounts.Provider, agentType, ses
 		s.logAccountMove(agentType, sessionID, model, previousAccountID, target.ID, provider, accountMovePlacement, &scheduler, false)
 		assignment, err := s.Sessions.Put(agentType, sessionID, target.ID, userEmail)
 		if err != nil {
-			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, err
+			return accounts.Account{}, sessionID, userEmail, err
 		}
 		userEmail = assignment.UserEmail
 		s.noteNewSession(scheduler, target, agentType, sessionID)
@@ -326,7 +326,7 @@ func (s Server) selectTargetedAccount(provider accounts.Provider, agentType, ses
 	}
 	// Zero capacity, as for a forced account: nothing downstream compares a
 	// targeted turn against a peer (peerAllowed is false for it).
-	return target, sessionID, userEmail, routingCapacity{}, nil
+	return target, sessionID, userEmail, nil
 }
 
 // targetRefusedModelUnsupported stamps a targeted Codex answer whose account

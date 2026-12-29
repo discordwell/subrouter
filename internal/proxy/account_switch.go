@@ -1,11 +1,8 @@
 package proxy
 
 import (
-	"errors"
 	"net/http"
 	"strings"
-
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 )
 
 // Forced versus transient (PATCHES §31, D4b; owner rule P8).
@@ -57,14 +54,6 @@ type accountSwitchEvidence struct {
 	PeerStatus int
 	PeerHeader http.Header
 	PeerErr    error
-	// RefreshErr is a failed token refresh for the account.
-	RefreshErr error
-	// StoreSilent: the account's local credential store is in a silent streak
-	// (credentialStoreNotAnswering, PATCHES §28) -- reads that got no answer,
-	// short of the refusal that makes it ErrCredentialUnavailable.
-	StoreSilent bool
-	// AccountGone: the account is no longer in the pool that owned it.
-	AccountGone bool
 	// Evicted is Scheduler.Evicted's cause: "exhausted" or "holdout".
 	Evicted string
 	// CapacityEvicted is Scheduler.CapacityEvicting on the session's account
@@ -96,24 +85,6 @@ func classifyAccountSwitch(e accountSwitchEvidence) accountSwitch {
 	case e.PeerStatus != 0 && e.PeerStatus != http.StatusNoContent:
 		// Its pool is spent, or its build knows no such question.
 		return accountSwitch{switchForced, peerDeclined}
-	case e.RefreshErr != nil && errors.Is(e.RefreshErr, agentclaude.ErrCredentialUnchecked),
-		e.RefreshErr == nil && e.StoreSilent:
-		// The credential store did not answer (PATCHES §28): nobody looked at
-		// the credential, so nothing is known about the account. Before this
-		// row a bare ErrCredentialUnchecked fell to the terminal row below and
-		// read as a dead login. Checked before errRefreshTransient so the
-		// reason names the store even when the request path wrapped it.
-		return accountSwitch{switchTransient, "credential_unchecked"}
-	case e.RefreshErr != nil && errors.Is(e.RefreshErr, errRefreshTransient):
-		// errRefreshTransient: the refresh reached no verdict; the account keeps
-		// the session (proxy.go's errRefreshTransient branch).
-		return accountSwitch{switchTransient, "refresh_no_verdict"}
-	case e.RefreshErr != nil:
-		// A terminal refresh failure: the credential cannot serve.
-		return accountSwitch{switchForced, targetRefusedAuthInvalid}
-	case e.AccountGone:
-		// findAccount miss on the pinned account: a fresh pick.
-		return accountSwitch{switchForced, targetRefusedUnknownAccount}
 	case e.Evicted != "":
 		// Scheduler.Evicted -- what moves a warm session (§20).
 		return accountSwitch{switchForced, e.Evicted}

@@ -299,21 +299,6 @@ func (p *RemotePool) adminFetch(ctx context.Context, path string) ([]byte, error
 	return io.ReadAll(io.LimitReader(resp.Body, remotePoolAdminMaxBody))
 }
 
-// routingCapacity is what the decision line says of the local account that
-// selection chose.
-type routingCapacity struct {
-	// BelowFloor is selection's own verdict: this pick is draining the pool
-	// rather than spending it.
-	BelowFloor bool
-	// Headroom is the lower of the selected account's long and short windows.
-	Headroom float64
-	// Known is false when the number above is a seed, an optimistic default,
-	// or an entry the daemon has not yet filled from a usage fetch, rather
-	// than a live measurement. Presence of a score is NOT enough: a restarted
-	// daemon holds entries reading 1.0 until its first fetch lands.
-	Known bool
-}
-
 // remotePoolUsagePath is the peer's account snapshot. It is admin-gated, so a
 // peer that enforces a token needs a token in its record here.
 const remotePoolUsagePath = "/_subrouter/usage-status"

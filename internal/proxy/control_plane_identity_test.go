@@ -266,7 +266,7 @@ func TestClaudeControlPlaneNeverAnswersFromADeadCredential(t *testing.T) {
 
 	unpinned := identityServer(t, upstreamURL, "", false)
 	markCredentialDead(t, unpinned, "alpha@example.com", "tok-alpha")
-	account, _, _, _, err := unpinned.accountForSessionProvider(accounts.ProviderClaude, "claude", "s", controlPlaneRequest(t, "/api/oauth/profile"))
+	account, _, _, err := unpinned.accountForSessionProvider(accounts.ProviderClaude, "claude", "s", controlPlaneRequest(t, "/api/oauth/profile"))
 	if err != nil || account.ID != "mid@example.com" {
 		t.Fatalf("unpinned pick = %q, %v; want mid@example.com, the lowest live ID", account.ID, err)
 	}

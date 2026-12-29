@@ -24,11 +24,10 @@ import (
 // (asking.go). An offer is a budget.Offer whoever makes it, and compareOffers is
 // the one order. With no boxes it is exactly this daemon's own pick.
 //
-// Every re-rank site calls it: a new session, a cold session (P9, from
-// migrateIdleSessionAcross), a forced switch (P8: a hold ended by force, a refusal)
-// and a refusal recompute (P6). Stickiness -- the warm rule, eviction,
-// forced-vs-transient, the per-provider cold rules (selection_policy.go) -- decides
-// only WHETHER a session re-ranks; it never ranks.
+// Every re-rank site calls it: a new session, a cold session (P9), a forced switch
+// (P8: a hold ended by force, a refusal) and a refusal recompute (P6). Stickiness --
+// the warm rule, eviction, forced-vs-transient (stayOf) -- decides only WHETHER a
+// session re-ranks; it never ranks.
 //
 // The winner is targeted (X-Subrouter-Target-Account): its box takes the chat on
 // exactly that account or refuses, and a refusal recomputes over what is left, at
@@ -377,8 +376,7 @@ func (s Server) placeForSession(scheduler selectacct.Scheduler, local []accounts
 
 // crossPoolLocal describes the local side for the decision log.
 type crossPoolLocal struct {
-	Account  string
-	Capacity routingCapacity
+	Account string
 	// Cause is why local cannot serve this turn, when it cannot (the
 	// transient refresh, the no-account chain): the decision line's
 	// local_cause. Empty when local was ranked.
@@ -551,9 +549,6 @@ func (s Server) logCrossPoolDecision(agentType, sessionID string, local crossPoo
 		"agent", agentType, "session", sessionID,
 		"account", local.Account,
 		"local_cause", local.Cause,
-		"local_headroom", local.Capacity.Headroom,
-		"local_known", local.Capacity.Known,
-		"below_floor", local.Capacity.BelowFloor,
 		"peer_headroom", peerHeadroom,
 		"peer_known", peer != nil,
 		"prefer_peer", placement.Peer != nil,
@@ -638,10 +633,7 @@ func (s Server) forcedSwitchAcrossPools(r *http.Request, ranking *crossPoolRanki
 		return nil, false
 	}
 	first := func() (crossPoolPlacement, error) { return ranking.forcedRerank(scheduler, next) }
-	// The decision line reports next exactly as selection measures it: the
-	// scheduler is the one the ranking scored it on, so local_known says what
-	// the ranking knew rather than a zero value's false.
-	local := crossPoolLocal{Account: next.ID, Capacity: s.routingCapacityFor(s.scheduler(), scheduler, next)}
+	local := crossPoolLocal{Account: next.ID}
 	out := s.handAcrossPools(r, ranking, first, &next, local, agentType, sessionID, clientPath, rawQuery, leftBecause(reason), "")
 	return out, out != nil
 }

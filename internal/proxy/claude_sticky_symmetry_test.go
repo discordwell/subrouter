@@ -71,7 +71,7 @@ func healthyPeer() selectacct.Score {
 // ranking put the peer account first. A session selection keeps without
 // ranking (the warm rule) is never offered, which is the point: the rule is
 // read off the real path, not off a restated decision.
-func offeredToHealthyPeer(t *testing.T, server Server, provider accounts.Provider, agent, sessionID string, r *http.Request) (accounts.Account, routingCapacity, bool) {
+func offeredToHealthyPeer(t *testing.T, server Server, provider accounts.Provider, agent, sessionID string, r *http.Request) (accounts.Account, bool) {
 	t.Helper()
 	score := healthyPeer()
 	verdict := selectacct.NewScheduler([]selectacct.Score{func() selectacct.Score {
@@ -104,11 +104,11 @@ func offeredToHealthyPeer(t *testing.T, server Server, provider accounts.Provide
 		t.Fatal(err)
 	}
 	ranking.turn.heard[ranking.model()] = []heardBox{heard}
-	account, _, _, capacity, err := server.accountForSessionProviderWithOptions(provider, agent, sessionID, r, accountSelectionOptions{crossPool: ranking})
+	account, _, _, err := server.accountForSessionProviderWithOptions(provider, agent, sessionID, r, accountSelectionOptions{crossPool: ranking})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return account, capacity, ranking.ranked && ranking.placement.Peer != nil
+	return account, ranking.ranked && ranking.placement.Peer != nil
 }
 
 func claudeMessagesRequest() *http.Request {
@@ -124,7 +124,7 @@ func TestInFlightLocalClaudeSessionIsNotOfferedToThePeer(t *testing.T) {
 	defer end()
 	markIdle(active, "s1", 3*time.Hour)
 
-	if _, _, offered := offeredToHealthyPeer(t, server, accounts.ProviderClaude, "claude", "s1", claudeMessagesRequest()); offered {
+	if _, offered := offeredToHealthyPeer(t, server, accounts.ProviderClaude, "claude", "s1", claudeMessagesRequest()); offered {
 		t.Fatal("a session with a turn in flight was moved to the peer")
 	}
 }
@@ -137,11 +137,7 @@ func TestColdLocalClaudeSessionOnABelowFloorAccountIsOfferedToThePeer(t *testing
 	server, active := hotAccountFixture(t)
 	markIdle(active, "s1", warmSessionIdleTTL+time.Minute)
 
-	_, capacity, offered := offeredToHealthyPeer(t, server, accounts.ProviderClaude, "claude", "s1", claudeMessagesRequest())
-	if !capacity.BelowFloor {
-		t.Fatal("a cold session on a below-floor account must report the floor to the peer decision")
-	}
-	if !offered {
+	if _, offered := offeredToHealthyPeer(t, server, accounts.ProviderClaude, "claude", "s1", claudeMessagesRequest()); !offered {
 		t.Fatal("a cold session on a below-floor account stayed local against a healthy peer")
 	}
 }
@@ -184,7 +180,7 @@ func TestWarmSessionIsEvictedWhenItsAccountReachesTheHoldout(t *testing.T) {
 	end := active.Begin("claude", "s1")
 	defer end()
 
-	account, _, _, _, err := server.accountForSessionProvider(accounts.ProviderClaude, "claude", "s1", claudeMessagesRequest())
+	account, _, _, err := server.accountForSessionProvider(accounts.ProviderClaude, "claude", "s1", claudeMessagesRequest())
 	if err != nil {
 		t.Fatal(err)
 	}

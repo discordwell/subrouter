@@ -131,7 +131,7 @@ func TestSessionsAreTheDaemonsChats(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"/_subrouter/sessions": []proxy.SessionView{there, sub, chat("codex", "chat-old", "codex-owner-abc", 30*time.Hour), chat("claude", "chat-here", "work", time.Minute)},
 			usageStatusRoute:       someAccounts(),
-			proxy.BudgetPath:       proxy.BudgetReport{Judged: true, Accounts: []proxy.BudgetedEntry{{Pool: "box", ID: "far", Label: "far@example.com"}}},
+			proxy.BudgetPath:       proxy.BudgetReport{Accounts: []proxy.BudgetedEntry{{Pool: "box", ID: "far", Label: "far@example.com"}}},
 		}[r.URL.Path])
 	})
 	if err := runner.run(t.Context(), []string{"sessions"}); err != nil {

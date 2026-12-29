@@ -29,17 +29,6 @@ type LimitWindow struct {
 	SpendCap bool
 }
 
-// ScoreFromLimitWindows computes an account's base score from its account-wide
-// windows, plus a per-feature score for every model-specific quota pool present
-// in the windows. Model-specific windows are excluded from the base score so a
-// request for a regular model is not penalized by an unrelated pool's usage, and
-// a request for a metered model (e.g. Spark) is scored only against its own pool.
-// This is fully general: any additional rate limit the upstream reports becomes
-// its own pool, keyed by the limit name, with no per-model special cases.
-func ScoreFromLimitWindows(accountID string, sessions int, windows []LimitWindow) Score {
-	return ScoreFromLimitWindowsAt(accountID, sessions, windows, time.Now())
-}
-
 // ScoreFromLimitWindowsAt anchors the weekly reset deadlines to the supplied
 // clock; the windows' ResetAfterSeconds are durations relative to it.
 func ScoreFromLimitWindowsAt(accountID string, sessions int, windows []LimitWindow, now time.Time) Score {

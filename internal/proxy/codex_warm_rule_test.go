@@ -77,7 +77,7 @@ func markCodexIdle(active *ActiveSessions, sessionID string, idle time.Duration)
 // would still move the conversation, just to the peer instead of "cool".
 func assertCodexSessionStays(t *testing.T, server Server, store *session.Store, why string) {
 	t.Helper()
-	account, _, offered := offeredToHealthyPeer(t, server, accounts.ProviderCodex, "codex", "s1", codexResponsesRequest())
+	account, offered := offeredToHealthyPeer(t, server, accounts.ProviderCodex, "codex", "s1", codexResponsesRequest())
 	if account.ID != "hot" {
 		t.Fatalf("%s: account = %q, want the session's own account hot", why, account.ID)
 	}
@@ -91,7 +91,7 @@ func assertCodexSessionStays(t *testing.T, server Server, store *session.Store, 
 
 func assertCodexSessionMovesToCool(t *testing.T, server Server, store *session.Store, why string) {
 	t.Helper()
-	account, _, _, _, err := server.accountForSessionProvider(accounts.ProviderCodex, "codex", "s1", codexResponsesRequest())
+	account, _, _, err := server.accountForSessionProvider(accounts.ProviderCodex, "codex", "s1", codexResponsesRequest())
 	if err != nil {
 		t.Fatal(err)
 	}

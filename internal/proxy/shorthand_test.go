@@ -7,7 +7,6 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
-	"github.com/discordwell/subrouter/selectacct"
 )
 
 // What tests call by a shorter name than the program does.
@@ -105,12 +104,8 @@ func (s Server) captureResponseBodyForAccount(response *http.Response, clientCtx
 	s.captureResponseBodyForRequest(response, clientCtx, "", agentType, sessionID, account, poolModel, compatibilityModel, path)
 }
 
-func (s Server) accountForSessionProvider(provider accounts.Provider, agentType, sessionID string, r *http.Request) (accounts.Account, string, string, routingCapacity, error) {
+func (s Server) accountForSessionProvider(provider accounts.Provider, agentType, sessionID string, r *http.Request) (accounts.Account, string, string, error) {
 	return s.accountForSessionProviderWithOptions(provider, agentType, sessionID, r, accountSelectionOptions{})
-}
-
-func (s Server) reuseStickyAssignment(agentType, sessionID string, account accounts.Account, scheduler selectacct.Scheduler, availableAccounts []accounts.Account) bool {
-	return s.reuseStickyAssignmentAcross(agentType, sessionID, account, scheduler, availableAccounts, nil)
 }
 
 // markRevoked records a revoked credential the first time it is seen.

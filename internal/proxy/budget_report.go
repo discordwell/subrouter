@@ -22,17 +22,14 @@ const placementMessage = "chat placed"
 
 // logPlacement says which account a ranking chose for a turn, and why.
 func (s Server) logPlacement(turn *turnPlacement, placement crossPoolPlacement) {
-	if s.Logger == nil {
-		return
+	if s.Logger == nil || turn == nil {
+		return // a side request is served where its chat is, or anywhere, and placed nowhere
 	}
-	session, account := "", placement.Account.ID
-	if turn != nil {
-		session = turn.key
-	}
+	account := placement.Account.ID
 	if placement.Peer != nil {
 		account = placement.Peer.String()
 	}
-	s.Logger.Info(placementMessage, "session", session, "account", account, "why", placement.Why)
+	s.Logger.Info(placementMessage, "session", turn.key, "account", account, "why", placement.Why)
 }
 
 const BudgetPath = "/_subrouter/budget.json"
@@ -40,14 +37,8 @@ const BudgetPath = "/_subrouter/budget.json"
 // BudgetReport is every account of the pool, this daemon's own and its peers',
 // by provider and then in the order the model spends them.
 type BudgetReport struct {
-	GeneratedAt time.Time `json:"generated_at"`
-	// Routing is always true: an sr from before 2026-12-25 asks whether new
-	// sessions are placed in this order.
-	Routing bool `json:"routing"`
-	// Judged: each account says whether it takes new chats. A daemon from before
-	// that leaves it out.
-	Judged   bool            `json:"judged"`
-	Accounts []BudgetedEntry `json:"accounts"`
+	GeneratedAt time.Time       `json:"generated_at"`
+	Accounts    []BudgetedEntry `json:"accounts"`
 	// Paces is one for the accounts of a provider that the same agents reach.
 	Paces []GroupPace `json:"paces,omitempty"`
 	// Scarce is how far each model with meters of its own runs short, 0 to 1.
@@ -275,7 +266,7 @@ func (s Server) handleBudget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	report := BudgetReport{GeneratedAt: now.UTC(), Routing: true, Judged: true, Scarce: s.scarcity()}
+	report := BudgetReport{GeneratedAt: now.UTC(), Scarce: s.scarcity()}
 	report.Accounts, report.UnreadPeers = s.poolBudgets(now, now.Add(peerViewReadWait), callerIsHere(r))
 	report.Paces = paces(report.Accounts, s.Lends, now)
 	w.Header().Set("Cache-Control", "no-store")

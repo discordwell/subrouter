@@ -59,7 +59,7 @@ func TestControlPlaneAlwaysAnswersFromOneAccount(t *testing.T) {
 	for i := 0; i < 25; i++ {
 		// A fresh session id each time, exactly like a client that opens a new
 		// session: nothing sticky is available to hold the account still.
-		account, _, _, _, err := server.accountForSessionProvider(
+		account, _, _, err := server.accountForSessionProvider(
 			accounts.ProviderClaude, "claude", "session-"+strings.Repeat("x", i),
 			controlPlaneRequest(t, "/api/claude_cli/bootstrap"))
 		if err != nil {
@@ -79,7 +79,7 @@ func TestControlPlaneAlwaysAnswersFromOneAccount(t *testing.T) {
 // IdentityAccountID names which account is the stable one.
 func TestControlPlaneHonoursTheNamedIdentityAccount(t *testing.T) {
 	server := controlPlaneTestServer(t, "mid@example.com")
-	account, _, _, _, err := server.accountForSessionProvider(
+	account, _, _, err := server.accountForSessionProvider(
 		accounts.ProviderClaude, "claude", "s", controlPlaneRequest(t, "/api/oauth/profile"))
 	if err != nil {
 		t.Fatal(err)

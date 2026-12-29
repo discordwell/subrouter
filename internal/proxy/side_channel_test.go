@@ -143,7 +143,7 @@ const codexAnalyticsPath = "/backend-api/codex/analytics-events/events"
 
 func assertNoStickyDecision(t *testing.T, logs *syncBuffer, why string) {
 	t.Helper()
-	for _, line := range []string{"rerouting cold sticky session", "re-ranking idle session", "remote pool decision"} {
+	for _, line := range []string{"rerouting cold sticky session", "remote pool decision"} {
 		if strings.Contains(logs.String(), line) {
 			t.Fatalf("%s: a side request ran the model turn's placement logic (%q logged)", why, line)
 		}

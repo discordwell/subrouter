@@ -100,7 +100,7 @@ func TestCodexOverloadFailoverLargeConversationStaysOnAccount(t *testing.T) {
 			if assignment, ok := server.Sessions.Get("codex", "session-size"); !ok || assignment.AccountID != "codex-account-0" {
 				t.Fatalf("session = %+v, want it kept on account 0", assignment)
 			}
-			if _, _, ok := server.SchedulerRef.CapacityMarkFor(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", ""); ok {
+			if server.SchedulerRef.CapacityMarks(accounts.ProviderCodex, "gpt-6-astra", "")[selectacct.ScoreKey(accounts.ProviderCodex, "codex-account-0")] > 0 {
 				t.Fatal("a kept conversation marked its account at capacity")
 			}
 		})
@@ -235,7 +235,7 @@ func TestCodexWebSocketOverloadRerouteRespectsConversationSize(t *testing.T) {
 			t.Fatalf("the socket got %q (err %v), want %s on the same connection", body, err, want)
 		}
 	}
-	if _, _, marked := server.SchedulerRef.CapacityMarkFor(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", ""); marked {
+	if server.SchedulerRef.CapacityMarks(accounts.ProviderCodex, "gpt-6-astra", "")[selectacct.ScoreKey(accounts.ProviderCodex, "codex-account-0")] > 0 {
 		t.Fatal("a conversation that stays marked its account at capacity")
 	}
 }
@@ -251,7 +251,7 @@ func TestCodexCapacityEvictionSkipsLargeStickyConversation(t *testing.T) {
 	}
 	until := time.Now().Add(time.Minute)
 	for range selectacct.CapacityStickyEvictFailures {
-		server.SchedulerRef.MarkCapacityUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", until)
+		server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", "", until)
 	}
 
 	status, body := codexSizedPost(t, proxy.URL, codexSizedBody("session-size", 50_000), "")
@@ -265,7 +265,7 @@ func TestCodexCapacityEvictionSkipsLargeStickyConversation(t *testing.T) {
 	// The large session's success cleared the marks; mark again so the
 	// small session meets the same evicting account.
 	for range selectacct.CapacityStickyEvictFailures {
-		server.SchedulerRef.MarkCapacityUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", until)
+		server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", "", until)
 	}
 	status, body = codexSizedPost(t, proxy.URL, codexSizedBody("session-small", 2_000), "")
 	if status != http.StatusOK || !strings.Contains(body, "served-from-oauth-token-1") {

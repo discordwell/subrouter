@@ -20,10 +20,6 @@ type SchedulerRef struct {
 	accountGeneration  uint64
 	refreshGeneration  uint64
 	scoreRevision      uint64
-	// legacyFinishInvalidated preserves the historical tokenless FinishRefresh
-	// API for callers that publish without BeginRefreshIfStale. New concurrent
-	// code uses the generation-aware methods below.
-	legacyFinishInvalidated bool
 	// scored says the ref holds scores worth routing on while a refresh runs
 	// (Scored). It is set by construction, by every publish and by every
 	// finished refresh, and cleared only by SetUpdatedAt(time.Time{}). An
@@ -139,11 +135,7 @@ func (r *SchedulerRef) Get() Scheduler {
 	r.pruneExpired(now)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	scheduler := applyExhaustionMarks(r.scheduler, r.exhaustedUntil, now)
-	scheduler = applyExhaustionMarks(scheduler, r.activeCredentialExhaustionLocked(now), now)
-	scheduler = applyExhaustionMarks(scheduler, r.accountUnavailableUntil, now)
-	scheduler = applyPersistentCredentialMarks(scheduler, r.activeCredentialUnavailableLocked())
-	scheduler = applyExhaustionMarks(scheduler, r.incompatibleUntil, now)
+	scheduler := r.markedLocked(now)
 	// Aliases ride on every read rather than on the stored snapshot: a usage
 	// refresh publishes a freshly built Scheduler, which must not be able to
 	// drop the table that lets an email-keyed holdout find a codex-owner id.
@@ -153,11 +145,21 @@ func (r *SchedulerRef) Get() Scheduler {
 	return scheduler
 }
 
+// markedLocked is the scores with every refusal that stands at now laid over them.
+func (r *SchedulerRef) markedLocked(now time.Time) Scheduler {
+	scheduler := applyExhaustionMarks(r.scheduler, r.exhaustedUntil, now)
+	scheduler = applyExhaustionMarks(scheduler, r.activeCredentialExhaustionLocked(now), now)
+	scheduler = applyExhaustionMarks(scheduler, r.accountUnavailableUntil, now)
+	scheduler = applyPersistentCredentialMarks(scheduler, r.activeCredentialUnavailableLocked())
+	scheduler = applyExhaustionMarks(scheduler, r.incompatibleUntil, now)
+	return scheduler
+}
+
 // RefreshSeed returns the measured scheduler snapshot, including live routing
 // debits but excluding temporary exclusion overlays. A usage refresh carries
 // stale scores forward when an account cannot be fetched; seeding that work
 // from Get would bake an overlay's zero into the replacement snapshot if the
-// overlay expired between scoring and FinishRefresh. Routing reads must use
+// overlay expired between scoring and the publish. Routing reads must use
 // Get, while refresh construction must use this base-only view.
 func (r *SchedulerRef) RefreshSeed() Scheduler {
 	if r == nil {
@@ -469,11 +471,7 @@ func (r *SchedulerRef) blockedUntilLocked(
 	model string,
 	now time.Time,
 ) (time.Time, bool) {
-	scheduler := applyExhaustionMarks(r.scheduler, r.exhaustedUntil, now)
-	scheduler = applyExhaustionMarks(scheduler, r.activeCredentialExhaustionLocked(now), now)
-	scheduler = applyExhaustionMarks(scheduler, r.accountUnavailableUntil, now)
-	scheduler = applyPersistentCredentialMarks(scheduler, r.activeCredentialUnavailableLocked())
-	scheduler = applyExhaustionMarks(scheduler, r.incompatibleUntil, now)
+	scheduler := r.markedLocked(now)
 	if r.persistentCredentialBlockedLocked(provider, accountID) {
 		return time.Time{}, true
 	}
@@ -773,13 +771,8 @@ func (r *SchedulerRef) AdvanceAccountGenerationWithAccounts(generation, credenti
 		return
 	}
 	r.advanceAccountGenerationLocked(generation)
-	r.credentialRevision = credentialRevision
 	r.pruneExhaustedMarksForAccountsLocked(accounts)
-	r.credentialFingerprints = make(map[string]string, len(accounts))
-	for _, candidate := range accounts {
-		r.credentialFingerprints[ScoreKey(candidate.Provider, candidate.ID)] = credentialFingerprint(candidate.CredentialIdentity())
-	}
-	r.accountAliases = AccountAliases(accounts)
+	r.takeCredentialsLocked(credentialRevision, accounts)
 }
 
 // pruneExhaustedMarksForAccountsLocked removes quota marks for accounts that
@@ -853,12 +846,7 @@ func (r *SchedulerRef) SyncAccountCredentials(generation, credentialRevision uin
 	if credentialRevision == r.credentialRevision && r.credentialFingerprints != nil {
 		return true
 	}
-	r.credentialRevision = credentialRevision
-	r.credentialFingerprints = make(map[string]string, len(accounts))
-	for _, candidate := range accounts {
-		r.credentialFingerprints[ScoreKey(candidate.Provider, candidate.ID)] = credentialFingerprint(candidate.CredentialIdentity())
-	}
-	r.accountAliases = AccountAliases(accounts)
+	r.takeCredentialsLocked(credentialRevision, accounts)
 	return true
 }
 
@@ -866,21 +854,11 @@ func (r *SchedulerRef) advanceAccountGenerationLocked(generation uint64) {
 	if generation == r.accountGeneration {
 		return
 	}
-	if r.refreshing {
-		r.legacyFinishInvalidated = true
-	}
 	r.accountGeneration = generation
 	r.refreshing = false
 	r.refreshInvalidated = false
 	r.updatedAt = time.Time{}
 	r.bumpScoreRevisionLocked()
-}
-
-// SetForAccountGeneration publishes a scheduler only when it was computed
-// from the current account snapshot. The comparison and write share one lock,
-// so a concurrent account reload cannot slip between them.
-func (r *SchedulerRef) SetForAccountGeneration(scheduler Scheduler, generation uint64) bool {
-	return r.SetForAccountGenerationAtScoreRevision(scheduler, generation, r.ScoreRevision())
 }
 
 // ScoreRevision identifies the measured score snapshot independently of the
@@ -951,7 +929,7 @@ func (r *SchedulerRef) SetForAccountGenerationAtScoreRevision(
 // that let a reader starve the refresh:
 //
 //   - It leaves the refresh clock (updatedAt) alone. The live debits are
-//     cleared only by FinishRefresh, which runs only after BeginRefreshIfStale
+//     cleared only by a finished refresh, which begins only when somebody
 //     finds updatedAt older than the usage-score TTL, and a republication does
 //     NOT clear them. Stamping updatedAt here meant any reader faster than the
 //     TTL -- a peer daemon's capacity probe re-reads usage-status every 10 s
@@ -1037,12 +1015,7 @@ func (r *SchedulerRef) MergeScoresForAccountGenerationAtScoreRevision(
 		// same account-generation identity and let the older one publish first.
 		r.refreshInvalidated = true
 	}
-	now := time.Now()
-	published := applyExhaustionMarks(r.scheduler, r.exhaustedUntil, now)
-	published = applyExhaustionMarks(published, r.activeCredentialExhaustionLocked(now), now)
-	published = applyExhaustionMarks(published, r.accountUnavailableUntil, now)
-	published = applyExhaustionMarks(published, r.incompatibleUntil, now)
-	return published.WithLiveDebits(r.liveDebitsLocked()), true
+	return r.markedLocked(time.Now()).WithLiveDebits(r.liveDebitsLocked()), true
 }
 
 // retainExhaustedExpiriesLocked reconciles mark expiries with an incoming
@@ -1211,37 +1184,6 @@ func (r *SchedulerRef) markExhaustedUntilLocked(provider account.Provider, accou
 	r.updatedAt = now
 }
 
-// MarkCredentialExhaustedUntil records a terminal credential failure only if
-// it was observed against the current account snapshot. Unlike quota marks,
-// credential exclusions are discarded when credentials are reloaded.
-func (r *SchedulerRef) MarkCredentialExhaustedUntil(
-	provider account.Provider,
-	accountID string,
-	credentialIdentity string,
-	until time.Time,
-	accountGeneration uint64,
-) bool {
-	if r == nil || accountID == "" {
-		return false
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	fingerprint := credentialFingerprint(credentialIdentity)
-	scoreKey := ScoreKey(provider, accountID)
-	if accountGeneration != r.accountGeneration {
-		return false
-	}
-	if r.credentialFingerprints == nil {
-		r.credentialFingerprints = make(map[string]string)
-	}
-	if current, tracked := r.credentialFingerprints[scoreKey]; tracked && current != fingerprint {
-		return false
-	}
-	r.credentialFingerprints[scoreKey] = fingerprint
-	r.refuseCredentialLocked(scoreKey, fingerprint, until, nil)
-	return true
-}
-
 // credentialRefusal is what was last heard about a credential that does not
 // work. It keeps the account out of the choice until until, when the account is
 // tried again. That is no news about the credential: the refusal stands until
@@ -1257,6 +1199,38 @@ func (r *SchedulerRef) refuseCredentialLocked(scoreKey, fingerprint string, unti
 		r.credentialRefusals = make(map[string]credentialRefusal)
 	}
 	r.credentialRefusals[scoreKey] = credentialRefusal{fingerprint: fingerprint, at: time.Now(), until: until, cause: cause}
+}
+
+// takeSnapshotLocked takes over a list of accounts unless a newer one is known, and
+// reports whether it holds that credential of the account.
+func (r *SchedulerRef) takeSnapshotLocked(provider account.Provider, accountID, credentialIdentity string, accountGeneration, credentialRevision uint64, accounts []account.Account) (scoreKey, fingerprint string, held bool) {
+	if accountGeneration < r.accountGeneration ||
+		(accountGeneration == r.accountGeneration && credentialRevision < r.credentialRevision) {
+		return "", "", false
+	}
+	publishesSnapshot := accountGeneration > r.accountGeneration
+	if publishesSnapshot {
+		r.advanceAccountGenerationLocked(accountGeneration)
+	}
+	if credentialRevision > r.credentialRevision || r.credentialFingerprints == nil {
+		publishesSnapshot = true
+		r.takeCredentialsLocked(credentialRevision, accounts)
+	}
+	if publishesSnapshot {
+		r.pruneExhaustedMarksForAccountsLocked(accounts)
+	}
+	scoreKey, fingerprint = ScoreKey(provider, accountID), credentialFingerprint(credentialIdentity)
+	return scoreKey, fingerprint, r.credentialFingerprints[scoreKey] == fingerprint
+}
+
+// takeCredentialsLocked takes over what the accounts sign in with, and their other names.
+func (r *SchedulerRef) takeCredentialsLocked(credentialRevision uint64, accounts []account.Account) {
+	r.credentialRevision = credentialRevision
+	r.credentialFingerprints = make(map[string]string, len(accounts))
+	for _, candidate := range accounts {
+		r.credentialFingerprints[ScoreKey(candidate.Provider, candidate.ID)] = credentialFingerprint(candidate.CredentialIdentity())
+	}
+	r.accountAliases = AccountAliases(accounts)
 }
 
 // MarkCredentialExhaustedForSnapshot atomically publishes a coherent account
@@ -1278,30 +1252,8 @@ func (r *SchedulerRef) MarkCredentialExhaustedForSnapshot(
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if accountGeneration < r.accountGeneration ||
-		(accountGeneration == r.accountGeneration && credentialRevision < r.credentialRevision) {
-		return false
-	}
-	publishesSnapshot := accountGeneration > r.accountGeneration
-	if accountGeneration > r.accountGeneration {
-		r.advanceAccountGenerationLocked(accountGeneration)
-	}
-	if credentialRevision > r.credentialRevision || r.credentialFingerprints == nil {
-		publishesSnapshot = true
-		r.credentialRevision = credentialRevision
-		r.credentialFingerprints = make(map[string]string, len(accounts))
-		for _, candidate := range accounts {
-			r.credentialFingerprints[ScoreKey(candidate.Provider, candidate.ID)] = credentialFingerprint(candidate.CredentialIdentity())
-		}
-		r.accountAliases = AccountAliases(accounts)
-	}
-	if publishesSnapshot {
-		r.pruneExhaustedMarksForAccountsLocked(accounts)
-	}
-
-	fingerprint := credentialFingerprint(credentialIdentity)
-	scoreKey := ScoreKey(provider, accountID)
-	if current, tracked := r.credentialFingerprints[scoreKey]; !tracked || current != fingerprint {
+	scoreKey, fingerprint, held := r.takeSnapshotLocked(provider, accountID, credentialIdentity, accountGeneration, credentialRevision, accounts)
+	if !held {
 		return false
 	}
 	r.refuseCredentialLocked(scoreKey, fingerprint, until, cause)
@@ -1327,29 +1279,8 @@ func (r *SchedulerRef) MarkCredentialUnavailableForSnapshot(
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if accountGeneration < r.accountGeneration ||
-		(accountGeneration == r.accountGeneration && credentialRevision < r.credentialRevision) {
-		return false
-	}
-	publishesSnapshot := accountGeneration > r.accountGeneration
-	if accountGeneration > r.accountGeneration {
-		r.advanceAccountGenerationLocked(accountGeneration)
-	}
-	if credentialRevision > r.credentialRevision || r.credentialFingerprints == nil {
-		publishesSnapshot = true
-		r.credentialRevision = credentialRevision
-		r.credentialFingerprints = make(map[string]string, len(accounts))
-		for _, candidate := range accounts {
-			r.credentialFingerprints[ScoreKey(candidate.Provider, candidate.ID)] = credentialFingerprint(candidate.CredentialIdentity())
-		}
-		r.accountAliases = AccountAliases(accounts)
-	}
-	if publishesSnapshot {
-		r.pruneExhaustedMarksForAccountsLocked(accounts)
-	}
-	fingerprint := credentialFingerprint(credentialIdentity)
-	scoreKey := ScoreKey(provider, accountID)
-	if current, tracked := r.credentialFingerprints[scoreKey]; !tracked || current != fingerprint {
+	scoreKey, fingerprint, held := r.takeSnapshotLocked(provider, accountID, credentialIdentity, accountGeneration, credentialRevision, accounts)
+	if !held {
 		return false
 	}
 	if r.credentialUnavailable == nil {
@@ -1480,13 +1411,6 @@ func (r *SchedulerRef) ExhaustedUntilFor(provider account.Provider, accountID, p
 	if accountUntil, accountOK := r.accountUnavailableUntil[key]; accountOK && (!ok || accountUntil.After(until)) {
 		until, ok = accountUntil, true
 	}
-	return until, ok
-}
-
-func (r *SchedulerRef) ModelIncompatibleUntilFor(provider account.Provider, accountID, model string) (time.Time, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	until, ok := r.incompatibleUntil[poolScopedExhaustionKey(provider, accountID, model)]
 	return until, ok
 }
 
@@ -1806,16 +1730,6 @@ func (r *SchedulerRef) UpdatedAt() time.Time {
 	return r.updatedAt
 }
 
-func (r *SchedulerRef) BeginRefreshIfStale(ttl time.Duration) bool {
-	if r == nil {
-		return false
-	}
-	r.mu.RLock()
-	generation := r.accountGeneration
-	r.mu.RUnlock()
-	return r.BeginRefreshIfStaleForAccountGeneration(ttl, generation)
-}
-
 func (r *SchedulerRef) BeginRefreshIfStaleForAccountGeneration(ttl time.Duration, generation uint64) bool {
 	if ttl <= 0 {
 		return false
@@ -1830,35 +1744,6 @@ func (r *SchedulerRef) BeginRefreshIfStaleForAccountGeneration(ttl time.Duration
 	r.refreshGeneration = generation
 	r.refreshMarkSeq = r.markSeq
 	return true
-}
-
-func (r *SchedulerRef) FinishRefresh(scheduler Scheduler, update bool) {
-	if r == nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.legacyFinishInvalidated {
-		r.legacyFinishInvalidated = false
-		return
-	}
-	if r.refreshing && r.refreshInvalidated {
-		r.refreshInvalidated = false
-		r.refreshing = false
-		return
-	}
-	if r.refreshing && r.refreshGeneration != r.accountGeneration {
-		return
-	}
-	if !r.refreshing {
-		// The tokenless API publishes without a Begin (upstream dropped it;
-		// this fork keeps it). Such a publish began now, so it orders after
-		// every mark already set, not after whatever refreshMarkSeq an older
-		// refresh left behind -- which would keep marks its scores have
-		// genuinely overtaken.
-		r.refreshMarkSeq = r.markSeq
-	}
-	r.finishRefreshLocked(scheduler, update)
 }
 
 func (r *SchedulerRef) FinishRefreshForAccountGeneration(scheduler Scheduler, update bool, generation uint64) bool {

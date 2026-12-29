@@ -3,33 +3,27 @@ package selectacct
 import (
 	"math"
 	"testing"
+	"time"
 
 	"github.com/discordwell/subrouter/account"
 )
-
-type simulatedAccount struct {
-	id       string
-	used5h   float64
-	used7d   float64
-	sessions int
-}
 
 func TestSchedulerForSparkModelUsesSparkWindows(t *testing.T) {
 	// spark-healthy has a cooked account-wide quota but an open Spark pool;
 	// spark-cooked is the reverse. A Spark request must pick spark-healthy.
 	scheduler := NewScheduler([]Score{
-		ScoreFromLimitWindows("spark-healthy", 0, []LimitWindow{
+		ScoreFromLimitWindowsAt("spark-healthy", 0, []LimitWindow{
 			{Name: "primary", UsedPercent: 100, LimitWindowSeconds: 5 * 60 * 60},
 			{Name: "secondary", UsedPercent: 100, LimitWindowSeconds: 7 * 24 * 60 * 60},
 			{Name: "GPT-5.3-Codex-Spark/primary", Feature: "GPT-5.3-Codex-Spark", UsedPercent: 1, LimitWindowSeconds: 5 * 60 * 60},
 			{Name: "GPT-5.3-Codex-Spark/secondary", Feature: "GPT-5.3-Codex-Spark", UsedPercent: 2, LimitWindowSeconds: 7 * 24 * 60 * 60},
-		}),
-		ScoreFromLimitWindows("spark-cooked", 0, []LimitWindow{
+		}, time.Now()),
+		ScoreFromLimitWindowsAt("spark-cooked", 0, []LimitWindow{
 			{Name: "primary", UsedPercent: 0, LimitWindowSeconds: 5 * 60 * 60},
 			{Name: "secondary", UsedPercent: 0, LimitWindowSeconds: 7 * 24 * 60 * 60},
 			{Name: "GPT-5.3-Codex-Spark/primary", Feature: "GPT-5.3-Codex-Spark", UsedPercent: 100, LimitWindowSeconds: 5 * 60 * 60},
 			{Name: "GPT-5.3-Codex-Spark/secondary", Feature: "GPT-5.3-Codex-Spark", UsedPercent: 100, LimitWindowSeconds: 7 * 24 * 60 * 60},
-		}),
+		}, time.Now()),
 	}).ForModel("gpt-5.3-codex-spark")
 
 	got, err := scheduler.Pick([]account.Account{
@@ -56,11 +50,11 @@ func TestRegularModelDoesNotMatchSparkPool(t *testing.T) {
 	// must use base quota, never the (here cooked) Spark pool. Any loosening to
 	// substring matching would regress this.
 	scheduler := NewScheduler([]Score{
-		ScoreFromLimitWindows("acct", 0, []LimitWindow{
+		ScoreFromLimitWindowsAt("acct", 0, []LimitWindow{
 			{Name: "primary", UsedPercent: 10, LimitWindowSeconds: 5 * 60 * 60},
 			{Name: "secondary", UsedPercent: 20, LimitWindowSeconds: 7 * 24 * 60 * 60},
 			{Name: "GPT-5.3-Codex-Spark/primary", Feature: "GPT-5.3-Codex-Spark", UsedPercent: 100, LimitWindowSeconds: 5 * 60 * 60},
-		}),
+		}, time.Now()),
 	}).ForModel("gpt-5.3-codex")
 
 	if scheduler.Exhausted("", "acct") {
@@ -71,117 +65,15 @@ func TestRegularModelDoesNotMatchSparkPool(t *testing.T) {
 	}
 }
 
-func TestHasModelPoolForScopesIdenticalPoolNamesByProvider(t *testing.T) {
-	claude := ScoreFromLimitWindows("claude", 0, []LimitWindow{{Name: "model", Feature: "claude-sonnet-4.5"}})
-	claude.Provider = account.ProviderClaude
-	kimi := ScoreFromLimitWindows("kimi", 0, []LimitWindow{{Name: "family", Feature: "claude-gpt"}})
-	kimi.Provider = account.ProviderKimi
-	scheduler := NewScheduler([]Score{claude, kimi})
-	if !scheduler.HasModelPool("claude-sonnet-4.5") {
-		t.Fatal("existing global HasModelPool behavior changed")
-	}
-	if !scheduler.HasModelPoolFor(account.ProviderClaude, "claude-sonnet-4.5") {
-		t.Fatal("Claude exact pool was not found")
-	}
-	if scheduler.HasModelPoolFor(account.ProviderKimi, "claude-sonnet-4.5") {
-		t.Fatal("Claude exact pool leaked into Kimi")
-	}
-	if !scheduler.HasModelPoolFor(account.ProviderKimi, "claude-gpt") {
-		t.Fatal("Kimi pool was not found")
-	}
-}
-
 func TestForModelWithoutAnyPoolsFallsBackToBase(t *testing.T) {
 	// If no account advertises a matching pool (e.g. the upstream renamed the
 	// feature), a model request falls back to base quota rather than zeroing
 	// every account. This documents the version-skew fallback behavior.
 	scheduler := NewScheduler([]Score{
-		ScoreFromLimitWindows("a", 0, []LimitWindow{{Name: "5h", UsedPercent: 30}}),
+		ScoreFromLimitWindowsAt("a", 0, []LimitWindow{{Name: "5h", UsedPercent: 30}}, time.Now()),
 	}).ForModel("gpt-5.3-codex-spark")
 
 	if math.Abs(scheduler.score("", "a").Headroom-0.70) > 0.0001 {
 		t.Fatalf("headroom = %.2f, want 0.70 (base, no matching pool)", scheduler.score("", "a").Headroom)
 	}
-}
-
-func simulateRoundRobin(initial []simulatedAccount, sessions int, cost5h float64, cost7d float64) int {
-	state := cloneSimulated(initial)
-	accepted := 0
-	for i := 0; i < sessions; i++ {
-		idx := i % len(state)
-		if canAssign(state[idx], cost5h, cost7d) {
-			assign(&state[idx], cost5h, cost7d)
-			accepted++
-		}
-	}
-	return accepted
-}
-
-func simulateBottleneck(initial []simulatedAccount, sessions int, cost5h float64, cost7d float64) int {
-	state := cloneSimulated(initial)
-	accepted := 0
-	for i := 0; i < sessions; i++ {
-		scheduler := NewScheduler(scoresFor(state))
-		candidates := make([]account.Account, 0, len(state))
-		for _, acct := range state {
-			candidates = append(candidates, account.Account{ID: acct.id, AuthMode: account.AuthModeOAuth})
-		}
-
-		pick, err := scheduler.Pick(candidates)
-		if err != nil {
-			return accepted
-		}
-		idx := findSimulated(state, pick.ID)
-		if idx < 0 || !canAssign(state[idx], cost5h, cost7d) {
-			return accepted
-		}
-		assign(&state[idx], cost5h, cost7d)
-		accepted++
-	}
-	return accepted
-}
-
-func scoresFor(state []simulatedAccount) []Score {
-	scores := make([]Score, 0, len(state))
-	for _, acct := range state {
-		scores = append(scores, ScoreFromLimitWindows(acct.id, acct.sessions, []LimitWindow{
-			{Name: "5h", UsedPercent: acct.used5h},
-			{Name: "7d", UsedPercent: acct.used7d},
-		}))
-	}
-	return scores
-}
-
-func scoresForWithReset(state []simulatedAccount, reset5h map[string]int64) []Score {
-	scores := make([]Score, 0, len(state))
-	for _, acct := range state {
-		scores = append(scores, ScoreFromLimitWindows(acct.id, acct.sessions, []LimitWindow{
-			{Name: "5h", UsedPercent: acct.used5h, LimitWindowSeconds: 5 * 60 * 60, ResetAfterSeconds: reset5h[acct.id]},
-			{Name: "7d", UsedPercent: acct.used7d, LimitWindowSeconds: 7 * 24 * 60 * 60, ResetAfterSeconds: 7 * 24 * 60 * 60},
-		}))
-	}
-	return scores
-}
-
-func canAssign(acct simulatedAccount, cost5h float64, cost7d float64) bool {
-	return acct.used5h+cost5h <= 100 && acct.used7d+cost7d <= 100
-}
-
-func assign(acct *simulatedAccount, cost5h float64, cost7d float64) {
-	acct.used5h += cost5h
-	acct.used7d += cost7d
-	acct.sessions++
-}
-
-func cloneSimulated(initial []simulatedAccount) []simulatedAccount {
-	return append([]simulatedAccount(nil), initial...)
-}
-
-func findSimulated(state []simulatedAccount, id string) int {
-	for i, acct := range state {
-		if acct.id == id {
-			return i
-		}
-	}
-	return -1
 }

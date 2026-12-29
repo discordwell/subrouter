@@ -869,9 +869,6 @@ func TestDelegatedSessionIdlePastTheTimerIsReranked(t *testing.T) {
 	if turns := box.seen(); len(turns) != 0 {
 		t.Fatalf("box turns %+v; the spent box account must not be offered", turns)
 	}
-	if len(laptop.logLines("re-ranking idle session")) != 1 {
-		t.Fatalf("no re-rank line:\n%s", laptop.logs.String())
-	}
 }
 
 // CHARACTERIZATION (passes on origin/main by design; P7): two daemons that

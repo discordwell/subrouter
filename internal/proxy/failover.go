@@ -558,7 +558,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			}
 		}
 		if err != nil || !a.replayable() || req.Context().Err() != nil {
-			return response, tagRoutedAttemptError(err, attemptReq, addressed)
+			return response, tagRoutedAttemptError(err, addressed)
 		}
 		// Anthropic overload (529/5xx): retry the SAME account after a bounded
 		// backoff. Overload is API-wide, not account-specific, so no failover, no

@@ -132,7 +132,7 @@ func (s Server) offersFor(turn *http.Request) (offers []accountOffer, err error)
 	if sideChannelRequest(provider, agent, sessionID, turn) {
 		return nil, nil
 	}
-	_, _, _, _, err = s.accountForSessionProviderWithOptions(provider, agent, sessionID, turn, accountSelectionOptions{ignoreForcedAccount: true, offers: &offers})
+	_, _, _, err = s.accountForSessionProviderWithOptions(provider, agent, sessionID, turn, accountSelectionOptions{ignoreForcedAccount: true, offers: &offers})
 	return offers, err
 }
 

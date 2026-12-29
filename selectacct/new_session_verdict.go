@@ -61,9 +61,6 @@ type NewSessionVerdict struct {
 	LiveSessions int `json:"live_sessions"`
 	// AllowedSessions is how many sessions the account takes in all.
 	AllowedSessions int `json:"allowed_sessions"`
-	// FableHeld is always false. A daemon from before 2026-12-25 reads it, and moves a
-	// warm Opus chat off an account of ours that says true.
-	FableHeld bool `json:"fable_held"`
 }
 
 // Takes is whether the account takes one more session, if only because no other has room.

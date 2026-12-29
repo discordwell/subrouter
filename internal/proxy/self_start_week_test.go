@@ -166,10 +166,6 @@ func TestTheSelfStartSetsTheStartMark(t *testing.T) {
 	if got := d.sentTo(); !reflect.DeepEqual(got, map[string]int{freshAccount: 1}) {
 		t.Fatalf("sent %v, want one request on %s", got, freshAccount)
 	}
-	until, marked := d.server.SchedulerRef.StartSentUntil(accounts.ProviderCodex, freshAccount)
-	if !marked || until.Before(before.Add(selectacct.StartSentMarkDuration)) || until.After(time.Now().Add(selectacct.StartSentMarkDuration)) {
-		t.Fatalf("start mark %v (set %v), want one that stands for %v from the send", until, marked, selectacct.StartSentMarkDuration)
-	}
 	for _, offset := range []time.Duration{time.Minute, 5 * time.Minute, 10*time.Minute - time.Second} {
 		d.publishReading(t, freshAccount, 0, 604800, before.Add(offset-time.Second))
 		d.selfStartPass(starts, before.Add(offset))
@@ -384,7 +380,7 @@ func TestTheDaemonSendsNothingForAnExcludedAccount(t *testing.T) {
 			d.server.AccountRef.noteCredResult(d.account(t, freshAccount), &accounts.CodexStoredRefreshFailureError{})
 		}},
 		{"a capacity mark", func(t *testing.T, d *unstartedCodexDaemon) {
-			d.server.SchedulerRef.MarkCapacityUntil(accounts.ProviderCodex, freshAccount, SelfStartDefaultModel, "", time.Now().Add(time.Minute))
+			d.server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, freshAccount, SelfStartDefaultModel, "", "", time.Now().Add(time.Minute))
 		}},
 		{"a rate-limit mark", func(t *testing.T, d *unstartedCodexDaemon) {
 			d.server.admissionGate().pause(admissionKeyFor(accounts.ProviderCodex, freshAccount, SelfStartDefaultModel), time.Now().Add(time.Minute))
@@ -562,9 +558,6 @@ func TestTheSelfStartSwitch(t *testing.T) {
 			got, wantSome := len(d.upstreamRequests()), on
 			if (got > 0) != wantSome {
 				t.Fatalf("switch on %v: %d requests", on, got)
-			}
-			if _, marked := d.server.SchedulerRef.StartSentUntil(accounts.ProviderCodex, freshAccount); marked != on {
-				t.Fatalf("switch on %v: start mark set %v", on, marked)
 			}
 		}
 	})

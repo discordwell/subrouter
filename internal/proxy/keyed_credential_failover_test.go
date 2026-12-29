@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
@@ -215,7 +216,7 @@ func TestNonReplayableKimiPlanCapabilityDoesNotCookCredential(t *testing.T) {
 	if response.Code != http.StatusUnauthorized || calls != 1 {
 		t.Fatalf("status=%d calls=%d, non-replayable request must not retry", response.Code, calls)
 	}
-	if _, ok := scheduler.ModelIncompatibleUntilFor(accounts.ProviderKimi, primary.ID, "kimi-k3"); !ok {
+	if _, ok := scheduler.ExplicitBlockedUntilFor(accounts.ProviderKimi, primary.ID, "kimi-k3", time.Now()); !ok {
 		t.Fatal("Kimi plan rejection was not recorded for the rejected model")
 	}
 	if _, ok := scheduler.ExhaustedUntilFor(accounts.ProviderKimi, primary.ID, ""); ok {

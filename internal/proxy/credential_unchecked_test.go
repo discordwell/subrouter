@@ -203,7 +203,7 @@ func TestUncheckedCredentialReadDoesNotEvictOrMoveAWarmSession(t *testing.T) {
 	req.Header.Set("X-Subrouter-Agent", "claude")
 	req.Header.Set("X-Subrouter-Session", "s1")
 	pending := false
-	account, _, _, _, err := server.accountForSessionProviderWithOptions(accounts.ProviderClaude, "claude", "s1", req,
+	account, _, _, err := server.accountForSessionProviderWithOptions(accounts.ProviderClaude, "claude", "s1", req,
 		accountSelectionOptions{pendingSessionCommit: &pending})
 	if err != nil {
 		t.Fatal(err)
