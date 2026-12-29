@@ -81,6 +81,8 @@ type Front struct {
 	Socket func(w http.ResponseWriter, in *http.Request, box string, conn *websocket.Conn, answer *http.Response, used func())
 	// Stamp is what the client is to read in the head of another box's answer.
 	Stamp func(in *http.Request, box string, header http.Header)
+	// Moved hears of the bytes of a turn's body as they leave for a box.
+	Moved func(in *http.Request, bytes int)
 
 	// Three locks: a box's mu (is it there), places.mu (where chats live) and
 	// Room.mu. Nobody holds one while it waits for a network, a disk or another.

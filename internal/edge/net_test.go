@@ -517,6 +517,13 @@ func (p *memPipe) write(b []byte) (int, error) {
 			p.sent = true
 			return len(b), nil
 		case (p.lag > 0 || time.Now().Before(p.stuck) || len(p.comes) > 0) && !p.silent:
+			way := 0
+			for _, c := range p.comes {
+				way += len(c.data)
+			}
+			if way >= pipeHolds {
+				break // whoever sends waits, as at a full socket
+			}
 			from := time.Now()
 			if p.stuck.After(from) {
 				from = p.stuck

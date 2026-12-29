@@ -58,6 +58,7 @@ func (s Server) NewFront(life context.Context) *relay.Front {
 		f.Draining = s.Lifecycle.Draining
 	}
 	f.Socket = s.carrySocket
+	f.Moved = func(in *http.Request, bytes int) { progressOf(in.Context()).moved(bytes, nil) }
 	f.Stamp = func(in *http.Request, box string, header http.Header) {
 		noteExchangeServed(in.Context(), exchangeServed{route: "peer", peer: box, peerAcct: header.Get(subrouterAccountHeader)})
 		header.Set(subrouterPoolHeader, "remote")

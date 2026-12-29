@@ -6959,7 +6959,7 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 ### 151.2. A process that is leaving cuts a request that has stopped moving, and logs it once
 
 - What: once a daemon is told to stop, or a supervisor has replaced its worker, a request that has moved no byte in either direction for 5 minutes is cut. One that moves is never cut, however long it takes. A daemon that is staying cuts nothing.
-- Which bytes count: the client's request and answer, and the upload to the provider and its answer. A silent websocket is closed by the same rule.
+- Which bytes count: the client's request and answer, and the upload to the provider or to another box and its answer. A silent websocket is closed by the same rule.
 - What the client sees: a 502 with `X-Subrouter-Reason: stuck_in_drain` when nothing had been sent, and a broken stream otherwise. Claude Code 2.1.354 and Codex 0.177.4 were run against both: each sent the turn again within a second and finished it.
 - The record: one warning, `stuck request cut`, with `agent`, `session`, `account`, `phase`, `age`, `silent`, `bytes_in`, `bytes_out`, `method`, `path` and `remote_addr`. `phase` says what the request waited for, such as `waiting for the provider's answer`, `waiting for an upload slot` or `held for a retry`. Find them with `journalctl -u subrouter | grep 'stuck request cut'`.
 - Why: on 2026-12-22 a box waited 6 minutes and 36 seconds for its last requests before it was killed by hand, and served nobody meanwhile. One was a large turn waiting for an upload slot (§151.1). The last two cannot be named, because the daemon logged only that requests began.

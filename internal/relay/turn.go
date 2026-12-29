@@ -723,7 +723,7 @@ func (c carrier) RoundTrip(out *http.Request) (*http.Response, error) {
 	sent := out.WithContext(httptrace.WithClientTrace(ctx, trace))
 	sent.GetBody = nil // with one net/http would send some turns again
 	if out.ContentLength != 0 {
-		sent.Body = &leaving{out.Body, s, &t.sent}
+		sent.Body = &leaving{out.Body, s, t}
 	}
 	watch, watched := context.WithCancel(ctx)
 	word := make(chan string, 1)
@@ -777,7 +777,7 @@ func (c carrier) RoundTrip(out *http.Request) (*http.Response, error) {
 type leaving struct {
 	io.ReadCloser
 	*sending
-	sent *atomic.Int64
+	turn *turn
 }
 
 func (l *leaving) Read(p []byte) (int, error) {
@@ -786,7 +786,10 @@ func (l *leaving) Read(p []byte) (int, error) {
 	}
 	l.left.Store(true)
 	n, err := l.ReadCloser.Read(p)
-	l.sent.Add(int64(n))
+	l.turn.sent.Add(int64(n))
+	if moved := l.turn.front.Moved; moved != nil {
+		moved(l.turn.in, n)
+	}
 	return n, err
 }
 
