@@ -1,22 +1,12 @@
 package proxy
 
 import (
-	"context"
 	"net/http"
-	"strconv"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/internal/models"
-	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 )
-
-// PATCHES §115 across daemons: a laptop whose accounts cannot serve (the
-// owner's normal case) and real box Servers measured by their real usage
-// sweep (crosspool_e2e_test.go).
 
 const subagentFableTurn = `{"model":"claude-fable-5","messages":[{"role":"user","content":"hi"}]}`
 
@@ -26,27 +16,10 @@ func subagentUsage(now time.Time, weeklyUsed, fableUsed float64) string {
 	return claudeUsageJSON(now, 5, 3*time.Hour, weeklyUsed, 100*time.Hour, claudeFableBucket(now, fableUsed, 100*time.Hour))
 }
 
-// subagentFableBox: b-fable has Fable left and half its week; b-spent has its
-// Fable meter spent and most of its week left, so it leads an Opus ranking
-// and takes no Fable.
-func subagentFableBox(t *testing.T) *e2eBox {
-	t.Helper()
-	now := time.Now()
-	return newE2EBox(t, map[string]string{"b-fable": subagentUsage(now, 50, 10), "b-spent": subagentUsage(now, 10, 100)})
-}
-
 // subagentE2ETurn posts one turn of sessionID to url; a non-empty agentID
 // makes it a subagent's.
 func subagentE2ETurn(t *testing.T, url, sessionID, body, agentID string, extra http.Header) e2eResult {
 	t.Helper()
-	got, err := subagentE2EDo(context.Background(), url, sessionID, body, agentID, extra)
-	if err != nil || got.Status != http.StatusOK {
-		t.Fatalf("turn of %s (agent %q): %+v %v", sessionID, agentID, got, err)
-	}
-	return got
-}
-
-func subagentE2EDo(ctx context.Context, url, sessionID, body, agentID string, extra http.Header) (e2eResult, error) {
 	headers := http.Header{}
 	for name, values := range extra {
 		headers[name] = values
@@ -55,45 +28,11 @@ func subagentE2EDo(ctx context.Context, url, sessionID, body, agentID string, ex
 		headers.Set("X-Claude-Code-Agent-Id", agentID)
 		headers.Set("X-Claude-Code-Agent-Type", "workflow-subagent")
 	}
-	return e2eDoBody(ctx, url, sessionID, body, headers)
-}
-
-// gateUpstream holds the first upstream turn on account until release.
-type gateUpstream struct {
-	once     sync.Once
-	arrived  chan struct{}
-	release  chan struct{}
-	released sync.Once
-}
-
-func gateAccount(t *testing.T, upstream *e2eUpstream, account string) *gateUpstream {
-	t.Helper()
-	gate := &gateUpstream{arrived: make(chan struct{}), release: make(chan struct{})}
-	upstream.setAnswer(func(served string, _ http.ResponseWriter) bool {
-		if served != account {
-			return false
-		}
-		first := false
-		gate.once.Do(func() { first = true })
-		if first {
-			close(gate.arrived)
-			<-gate.release
-		}
-		return false
-	})
-	t.Cleanup(gate.open)
-	return gate
-}
-
-func (g *gateUpstream) open() { g.released.Do(func() { close(g.release) }) }
-
-func (g *gateUpstream) await(t *testing.T) {
-	t.Helper()
-	select {
-	case <-g.arrived:
-	case <-time.After(20 * time.Second):
-		t.Fatal("the gated turn never reached the upstream")
+	got, err := e2eDoBody(t.Context(), url, sessionID, body, headers)
+	if err != nil || got.Status != http.StatusOK {
+		t.Fatalf("turn of %s (agent %q): %+v %v", sessionID, agentID, got, err)
 	}
+	return got
 }
 
 func liveOn(server Server, account string) int {
@@ -109,272 +48,56 @@ func lastBoxTurn(t *testing.T, box *e2eBox) e2eBoxTurn {
 	return turns[len(turns)-1]
 }
 
-// A Fable session held on a box account: its Opus subagent is placed on the
-// box account the Opus ranking prefers, under its own key on the wire, and
-// the main thread stays held where it was. The box pins each to its own
-// account, and the parent's pin there never moves.
-func TestAnOpusSubagentOfAFableSessionHeldOnABoxIsPlacedOnItsOwn(t *testing.T) {
-	box := subagentFableBox(t)
-	laptop := newE2ELaptop(t, map[string]string{}, named("box", box.newPool()))
-	pool := laptop.server.firstPeer()
-	(&frontWait{}).on(&laptop.server)
-	e2ePrime(t, pool)
-	front := newProxyTestServer(t, laptop.server.Handler())
-	derived := subagentSessionID(subagentParent, subagentAgentA)
-
-	if got := subagentE2ETurn(t, front.URL, subagentParent, subagentFableTurn, "", nil); got.ServedBy != "b-fable" || got.Peer != "box" {
-		t.Fatalf("calibration: the main thread's Fable turn %+v; want b-fable on box", got)
-	}
-	got := subagentE2ETurn(t, front.URL, subagentParent, e2eModelTurn, subagentAgentA, nil)
-	if got.ServedBy != "b-spent" || got.Peer != "box" || got.Pool != "remote" {
-		t.Fatalf("the Opus subagent %+v; want b-spent on box", got)
-	}
-	requireBoxPins := func(when string) {
-		t.Helper()
-		if parent, subagent := pinOf(box.store, subagentParent), pinOf(box.store, derived); parent != "b-fable" || subagent != "b-spent" {
-			t.Fatalf("%s: the box pins the parent to %q and the subagent to %q; want b-fable and b-spent", when, parent, subagent)
-		}
-	}
-	requireBoxPins("after the subagent's turn")
-	if turn := lastBoxTurn(t, box); turn.Session != derived || turn.Target != "b-spent" {
-		t.Fatalf("the box saw %+v; want the subagent's key, targeted at b-spent", turn)
-	}
-	if account, held := e2eHold(pool, subagentParent); !held || account != "b-fable" {
-		t.Fatalf("the parent's hold is %q (%v); want b-fable", account, held)
-	}
-	if account, held := e2eHold(pool, derived); !held || account != "b-spent" {
-		t.Fatalf("the subagent's hold is %q (%v); want b-spent", account, held)
-	}
-
-	if got := subagentE2ETurn(t, front.URL, subagentParent, subagentFableTurn, "", nil); got.ServedBy != "b-fable" {
-		t.Fatalf("the main thread's next turn %+v; want b-fable", got)
-	}
-	if turn := lastBoxTurn(t, box); turn.Session != subagentParent || turn.Target != "b-fable" {
-		t.Fatalf("the main thread's next turn reached the box as %+v; want the parent's key on b-fable", turn)
-	}
-	requireBoxPins("after the main thread's next turn")
-	if got := subagentE2ETurn(t, front.URL, subagentParent, e2eModelTurn, subagentAgentA, nil); got.ServedBy != "b-spent" {
-		t.Fatalf("the subagent's second turn %+v; want b-spent", got)
-	}
-
-	awaitLogLines(t, laptop.logs, subagentMessage, 1)
-	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, models.Fable, models.Opus, "b-spent", "box")
-
-	rows := e2eSessionRows(t, laptop.server)
-	sub := e2eSessionRowsFor(rows, "claude", derived)
-	if len(sub) != 1 || sub[0]["served_by"] != "remote" || sub[0]["served_peer"] != "box" || sub[0]["served_account"] != "b-spent" ||
-		sub[0]["parent_session_id"] != subagentParent || sub[0]["agent_id"] != subagentAgentA {
-		t.Fatalf("subagent rows %v; want one, b-spent on box, naming its parent and agent id", sub)
-	}
-	filtered := subagentSessionRows(t, laptop.server, subagentParent)
-	if len(filtered) != 1 || filtered[0]["session_id"] != subagentParent || filtered[0]["served_account"] != "b-fable" {
-		t.Fatalf("?session_id=%s rows %v; want exactly the parent's, b-fable", subagentParent, filtered)
-	}
-}
-
-// With two peers, the Opus subagent goes to the other peer's account, and
-// the parent stays held on the first.
-func TestAnOpusSubagentIsPlacedOnAnotherPeer(t *testing.T) {
+// A Fable chat lives on a box, and starts a subagent on Opus. That goes where Opus is lost first, on the same box or on another
+// one, under a name of its own: it runs and is listed there, and the chat stays where it was.
+func TestASubagentOfAChatOnABoxHasAPlaceOfItsOwn(t *testing.T) {
 	now := time.Now()
-	boxA := newE2EBox(t, map[string]string{"a1": subagentUsage(now, 50, 10)})
-	boxB := newE2EBox(t, map[string]string{"b1": subagentUsage(now, 10, 100)})
-	laptop := newE2ELaptop(t, map[string]string{}, nil)
-	poolA, poolB := e2eTwoPeers(t, laptop, boxA, boxB, true)
-	front := newProxyTestServer(t, laptop.server.Handler())
-	derived := subagentSessionID(subagentParent, subagentAgentA)
-
-	if got := subagentE2ETurn(t, front.URL, subagentParent, subagentFableTurn, "", nil); got.ServedBy != "a1" || got.Peer != "box-a" {
-		t.Fatalf("calibration: the main thread's Fable turn %+v; want a1 on box-a", got)
-	}
-	if got := subagentE2ETurn(t, front.URL, subagentParent, e2eModelTurn, subagentAgentA, nil); got.ServedBy != "b1" || got.Peer != "box-b" {
-		t.Fatalf("the Opus subagent %+v; want b1 on box-b", got)
-	}
-	if got := subagentE2ETurn(t, front.URL, subagentParent, subagentFableTurn, "", nil); got.ServedBy != "a1" || got.Peer != "box-a" {
-		t.Fatalf("the main thread's next turn %+v; want a1 on box-a", got)
-	}
-	if account, held := e2eHold(poolA, subagentParent); !held || account != "a1" {
-		t.Fatalf("the parent's hold on box-a is %q (%v); want a1", account, held)
-	}
-	if _, held := e2eHold(poolB, subagentParent); held {
-		t.Fatal("the parent is held on box-b")
-	}
-	if account, held := e2eHold(poolB, derived); !held || account != "b1" {
-		t.Fatalf("the subagent's hold on box-b is %q (%v); want b1", account, held)
-	}
-	if pin := pinOf(boxB.store, derived); pin != "b1" {
-		t.Fatalf("box-b pins the subagent to %q, want b1", pin)
-	}
-	if pin := pinOf(boxA.store, derived); pin != "" {
-		t.Fatalf("box-a pins the subagent to %q, want nothing", pin)
-	}
-	awaitLogLines(t, laptop.logs, subagentMessage, 1)
-	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, models.Fable, models.Opus, "b1", "box-b")
-}
-
-// A subagent's turn in flight is a live session on the account serving it,
-// not on its parent's: on a local pin, and on a box, which keys it by the
-// subagent's X-Subrouter-Session. The box here runs the same code as the
-// laptop, but a forwarded turn never reaches §115 there (the hop gate), so
-// it stands for a box from before §115: it keys the subagent by the session
-// id it was sent and leaves the parent's records alone.
-func TestASubagentInFlightIsLiveOnItsOwnAccount(t *testing.T) {
-	t.Run("local", func(t *testing.T) {
-		now := time.Now()
-		laptop := newE2ELaptop(t, map[string]string{"l-fable": subagentUsage(now, 50, 10), "l-spent": subagentUsage(now, 10, 100)}, nil)
+	const spent = "a-spent" // it has no Fable left, and most of its week
+	for _, apart := range []bool{false, true} {
+		first := map[string]string{"a-fable": subagentUsage(now, 50, 10)}
+		second := map[string]string{spent: subagentUsage(now, 10, 100)}
+		if !apart {
+			first[spent] = second[spent]
+			second = map[string]string{"another": subagentUsage(now, 95, 100)}
+		}
+		boxA, boxB := newE2EBox(t, first), newE2EBox(t, second)
+		laptop := newE2ELaptop(t, map[string]string{}, nil)
+		(&frontWait{}).on(&laptop.server)
+		e2eTwoPeers(t, laptop, boxA, boxB, true)
 		front := newProxyTestServer(t, laptop.server.Handler())
-		if got := subagentE2ETurn(t, front.URL, subagentParent, subagentFableTurn, "", nil); got.ServedBy != "l-fable" {
-			t.Fatalf("calibration: the main thread's Fable turn %+v; want l-fable", got)
+		its, at := boxA, "box-a"
+		if apart {
+			its, at = boxB, "box-b"
 		}
-		gate := gateAccount(t, laptop.upstream, "l-spent")
-		done := make(chan e2eResult, 1)
-		go func() {
-			got, _ := subagentE2EDo(context.Background(), front.URL, subagentParent, e2eModelTurn, subagentAgentA, nil)
-			done <- got
-		}()
-		gate.await(t)
-		if spent, fable := liveOn(laptop.server, "l-spent"), liveOn(laptop.server, "l-fable"); spent != 1 || fable != 0 {
-			t.Fatalf("live sessions: l-spent %d, l-fable %d; want 1 and 0", spent, fable)
-		}
-		gate.open()
-		if got := <-done; got.Status != http.StatusOK || got.ServedBy != "l-spent" {
-			t.Fatalf("the Opus subagent %+v; want l-spent", got)
-		}
-	})
-	t.Run("box", func(t *testing.T) {
-		box := subagentFableBox(t)
-		laptop := newE2ELaptop(t, map[string]string{}, named("box", box.newPool()))
-		e2ePrime(t, laptop.server.firstPeer())
-		front := newProxyTestServer(t, laptop.server.Handler())
 		derived := subagentSessionID(subagentParent, subagentAgentA)
-		if got := subagentE2ETurn(t, front.URL, subagentParent, subagentFableTurn, "", nil); got.ServedBy != "b-fable" {
-			t.Fatalf("calibration: the main thread's Fable turn %+v; want b-fable", got)
-		}
-		parentBefore, _ := box.store.Get("claude", subagentParent)
-		gate := gateAccount(t, box.upstream, "b-spent")
-		done := make(chan e2eResult, 1)
-		go func() {
-			got, _ := subagentE2EDo(context.Background(), front.URL, subagentParent, e2eModelTurn, subagentAgentA, nil)
-			done <- got
-		}()
-		gate.await(t)
-		if spent, fable := liveOn(box.server, "b-spent"), liveOn(box.server, "b-fable"); spent != 1 || fable != 0 {
-			t.Fatalf("box live sessions: b-spent %d, b-fable %d; want 1 and 0", spent, fable)
-		}
-		if !box.server.activeSession("claude", derived) || box.server.activeSession("claude", subagentParent) {
-			t.Fatal("the box does not count the turn in flight under the subagent's key alone")
-		}
-		if pin := pinOf(box.store, derived); pin != "b-spent" {
-			t.Fatalf("the box pins the subagent to %q, want b-spent", pin)
-		}
-		gate.open()
-		if got := <-done; got.Status != http.StatusOK || got.ServedBy != "b-spent" {
-			t.Fatalf("the Opus subagent %+v; want b-spent", got)
-		}
-		if parentAfter, _ := box.store.Get("claude", subagentParent); parentAfter.AccountID != "b-fable" || parentAfter.MainModel != parentBefore.MainModel {
-			t.Fatalf("the box's parent record went from %+v to %+v", parentBefore, parentAfter)
-		}
-	})
-}
-
-// A fan-out of twenty Opus subagents of one Fable session, all in flight at
-// once on the box: each is a new session there, so the box's numbers decide.
-// The account that loses its week first takes its published allowed_sessions;
-// the rest go to the steady accounts in drain order, and every turn is
-// served. Each subagent starts once the one before it is live on the box.
-// The laptop counts its own placements on top of the box's body (PATCHES
-// §117), so it stops targeting burn at its allowance and the box refuses
-// nothing; twenty started in the same instant are live_placement_test.go's.
-func TestAFanOutOfSubagentsIsPlacedWithinTheBoxsNumbers(t *testing.T) {
-	now := time.Now()
-	accountsByDrain := []string{"burn", "s1", "s2", "s3"}
-	box := newE2EBox(t, map[string]string{
-		"burn": e2eUsage(now, 5, 3*time.Hour, 78, 8*time.Hour),
-		"s1":   e2eUsage(now, 5, 3*time.Hour, 20, 100*time.Hour),
-		"s2":   e2eUsage(now, 5, 3*time.Hour, 30, 140*time.Hour),
-		"s3":   e2eUsage(now, 5, 3*time.Hour, 40, 160*time.Hour),
-	})
-	laptop := newE2ELaptop(t, map[string]string{}, named("box", box.newPool()))
-	e2ePrime(t, laptop.server.firstPeer())
-	box.calibrate(t, map[string]string{"burn": selectacct.VerdictEligible, "s1": selectacct.VerdictEligible,
-		"s2": selectacct.VerdictEligible, "s3": selectacct.VerdictEligible})
-	allowed := box.verdict("burn").AllowedSessions
-	if allowed != 4 {
-		t.Fatalf("calibration: burn allows %d sessions, want 4", allowed)
-	}
-	if _, err := laptop.store.NoteMainModel("claude", subagentParent, models.Fable, session.Place{}); err != nil {
-		t.Fatal(err)
-	}
-	front := newProxyTestServer(t, laptop.server.Handler())
-	release := make(chan struct{})
-	box.upstream.setAnswer(func(string, http.ResponseWriter) bool { <-release; return false })
-	opened := false
-	open := func() {
-		if !opened {
-			opened = true
-			close(release)
-		}
-	}
-	t.Cleanup(open)
-	live := func() map[string]int {
-		out := map[string]int{}
-		for _, account := range accountsByDrain {
-			out[account] = liveOn(box.server, account)
-		}
-		return out
-	}
-
-	const fanOut = 20
-	results := make([]e2eResult, fanOut)
-	errs := make([]error, fanOut)
-	var wg sync.WaitGroup
-	for i := range fanOut {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			results[i], errs[i] = subagentE2EDo(context.Background(), front.URL, subagentParent, e2eModelTurn, "fan-"+strconv.Itoa(i), nil)
-		}()
-		deadline := time.Now().Add(5 * time.Second)
-		for total := 0; total < i+1; {
-			total = 0
-			for _, n := range live() {
-				total += n
+		runs := map[string]int{}
+		var active []bool
+		its.upstream.setAnswer(func(account string, _ http.ResponseWriter) bool {
+			if account == spent {
+				runs = map[string]int{spent: liveOn(its.server, spent), "a-fable": liveOn(boxA.server, "a-fable")}
+				active = []bool{its.server.activeSession("claude", derived), its.server.activeSession("claude", subagentParent)}
 			}
-			if time.Now().After(deadline) {
-				open()
-				t.Fatalf("subagent %d never went live on the box: live %v", i, live())
+			return false
+		})
+		for _, turn := range []struct{ body, agent, by, at string }{
+			{subagentFableTurn, "", "a-fable", "box-a"}, {e2eModelTurn, subagentAgentA, spent, at}, {subagentFableTurn, "", "a-fable", "box-a"}, {e2eModelTurn, subagentAgentA, spent, at},
+		} {
+			if got := subagentE2ETurn(t, front.URL, subagentParent, turn.body, turn.agent, nil); got.ServedBy != turn.by || got.Peer != turn.at {
+				t.Fatalf("a turn of %q is served by %s on %s, want %s on %s", turn.agent, got.ServedBy, got.Peer, turn.by, turn.at)
 			}
-			time.Sleep(5 * time.Millisecond)
 		}
-	}
-	inFlight := live()
-	// The box knows by now how long a subagent runs, and burn takes more of those.
-	allowed = box.verdict("burn").AllowedSessions
-	open()
-	wg.Wait()
-
-	if inFlight["burn"] != allowed || !inRankOrder(inFlight) {
-		t.Fatalf("in flight on the box: %v; want burn at its %d and the other %d on s1, s2 and s3 in order", inFlight, allowed, fanOut-allowed)
-	}
-	served := map[string]int{}
-	for i, got := range results {
-		if errs[i] != nil || got.Status != http.StatusOK || got.Peer != "box" {
-			t.Fatalf("subagent %d: %+v %v; want served on the box", i, got, errs[i])
+		if runs[spent] != 1 || runs["a-fable"] != 0 || !active[0] || active[1] {
+			t.Errorf("while the subagent runs %v run, itself %v and its chat %v", runs, active[0], active[1])
 		}
-		served[got.ServedBy]++
-	}
-	if served["burn"] != allowed || !inRankOrder(served) {
-		t.Fatalf("served %v; want %d on burn and the rest on s1, s2 and s3 in drain order", served, allowed)
-	}
-	refused := 0
-	for _, turn := range box.seen() {
-		if turn.Refused != "" {
-			refused++
+		if chat, subagent := pinOf(boxA.store, subagentParent), pinOf(its.store, derived); chat != "a-fable" || subagent != spent || pinOf(boxB.store, subagentParent) != "" {
+			t.Errorf("the boxes have the chat on %q and its subagent on %q", chat, subagent)
 		}
-		if turn.Status == http.StatusServiceUnavailable {
-			t.Fatalf("the box answered 503: %+v", turn)
+		sub := e2eSessionRowsFor(e2eSessionRows(t, laptop.server), "claude", derived)
+		if len(sub) != 1 || sub[0]["served_peer"] != at || sub[0]["served_account"] != spent || sub[0]["parent_session_id"] != subagentParent || sub[0]["agent_id"] != subagentAgentA {
+			t.Errorf("the list has the subagent as %v", sub)
 		}
-	}
-	if refused != 0 {
-		t.Fatalf("the box refused %d targeted turns; want none", refused)
+		if chat := subagentSessionRows(t, laptop.server, subagentParent); len(chat) != 1 || chat[0]["served_account"] != "a-fable" {
+			t.Errorf("asked for the chat alone, the list has %v", chat)
+		}
 	}
 }

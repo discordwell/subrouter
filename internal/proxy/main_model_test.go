@@ -2,42 +2,12 @@ package proxy
 
 import (
 	"net/http"
-	"path/filepath"
+	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/discordwell/subrouter/session"
 )
 
-// A session's main model (PATCHES §114) is the pool model the client asked for
-// on its last main-thread model turn. These tests read it where an operator
-// does, in /_subrouter/sessions.
-
 const mainModelSession = "main-model-session"
-
-// mainModelTurnAt posts one Claude request of model to path on a running
-// front, with extra headers, and returns its status.
-func mainModelTurnAt(t *testing.T, url, path, sessionID, model string, extra http.Header) int {
-	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, url+path, strings.NewReader(`{"model":"`+model+`","max_tokens":8,"messages":[]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Subrouter-Agent", "claude")
-	req.Header.Set("X-Subrouter-Session", sessionID)
-	for name, values := range extra {
-		for _, value := range values {
-			req.Header.Add(name, value)
-		}
-	}
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response.Body.Close()
-	return response.StatusCode
-}
 
 // sessionsMainModel is the session's main_model in /_subrouter/sessions, and
 // whether the session has a row there at all.
@@ -58,56 +28,34 @@ func subagentHeaders() http.Header {
 	return http.Header{"X-Claude-Code-Agent-Id": {fablePinAgentID}, "X-Claude-Code-Agent-Type": {"workflow-subagent"}}
 }
 
-// mainModelLaptop is a daemon with two healthy local accounts and an admin
-// token, its session store at path.
-func mainModelLaptop(t *testing.T, path string) *crossPoolLaptop {
-	t.Helper()
-	laptop := newCrossPoolLaptop(t, opusPoolScores(0.9, 0.9, "one", "two"), nil)
-	store, err := session.NewStore(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	laptop.server.Sessions, laptop.store = store, store
-	laptop.server.AdminToken = "admin"
-	return laptop
-}
-
-// A main-thread turn sets the main model, the client's model as its pool;
-// nothing else does: a subagent's turn, a Haiku turn on the main thread, a
-// side request, and the X-Subrouter-No-Retry canary.
+// A chat's main model is the one of its own last turn, and decides where its cache is and whether a subagent gets a place of its own.
+// Five things look like such a turn and are none.
 func TestOnlyAMainThreadModelTurnSetsTheSessionsMainModel(t *testing.T) {
-	laptop := mainModelLaptop(t, filepath.Join(t.TempDir(), "sessions.json"))
-	front := newProxyTestServer(t, laptop.server.Handler())
-
-	// Claude Code's first request is often a Haiku one: it records nothing.
-	if status := mainModelTurnAt(t, front.URL, "/v1/messages", mainModelSession, "claude-haiku-4-5-20251001", nil); status != http.StatusOK {
-		t.Fatalf("haiku turn status %d", status)
-	}
-	if model, _ := sessionsMainModel(t, laptop.server, mainModelSession); model != "" {
-		t.Fatalf("a Haiku turn recorded main model %q", model)
-	}
-
-	steps := []struct {
+	laptop := newCrossPoolLaptop(t, opusPoolScores(0.9, 0.9, "one", "two"), nil)
+	laptop.server.AdminToken = "admin"
+	for _, step := range []struct {
 		name, path, model string
 		header            http.Header
 		want              string
 	}{
-		{"main-thread fable", "/v1/messages", "claude-fable-5-2[1m]", nil, "claude-fable"},
-		{"main-thread opus", "/v1/messages", "claude-opus-5-5", nil, "claude-opus"},
-		{"subagent sonnet", "/v1/messages", "claude-sonnet-4-6", subagentHeaders(), "claude-opus"},
-		{"subagent fable", "/v1/messages", "claude-fable-5", subagentHeaders(), "claude-opus"},
-		{"main-thread haiku", "/v1/messages", "claude-haiku-4-5", nil, "claude-opus"},
-		{"count_tokens", "/v1/messages/count_tokens", "claude-fable-5", nil, "claude-opus"},
-		{"no-retry canary", "/v1/messages", "claude-fable-5", http.Header{subrouterNoRetryHeader: {"1"}}, "claude-opus"},
-		{"main-thread sonnet", "/v1/messages", "claude-sonnet-4-6", nil, "claude-sonnet"},
-	}
-	for _, step := range steps {
-		if status := mainModelTurnAt(t, front.URL, step.path, mainModelSession, step.model, step.header); status != http.StatusOK {
-			t.Fatalf("%s: status %d", step.name, status)
+		{"its first turn, on Haiku, as Claude Code often begins", "/v1/messages", "claude-haiku-4-5-20251001", nil, ""},
+		{"a turn on Fable", "/v1/messages", "claude-fable-5-2[1m]", nil, "claude-fable"},
+		{"a turn on Opus", "/v1/messages", "claude-opus-5-5", nil, "claude-opus"},
+		{"a subagent's", "/v1/messages", "claude-sonnet-4-6", subagentHeaders(), "claude-opus"},
+		{"one on Haiku", "/v1/messages", "claude-haiku-4-5", nil, "claude-opus"},
+		{"a count of tokens", "/v1/messages/count_tokens", "claude-fable-5", nil, "claude-opus"},
+		{"a try that must not be repeated", "/v1/messages", "claude-fable-5", http.Header{subrouterNoRetryHeader: {"1"}}, "claude-opus"},
+		{"a turn on Sonnet", "/v1/messages", "claude-sonnet-4-6", nil, "claude-sonnet"},
+	} {
+		r := requestFromHere(http.MethodPost, step.path, strings.NewReader(`{"model":"`+step.model+`","max_tokens":8,"messages":[]}`))
+		r.Header = http.Header{"Content-Type": {"application/json"}, "X-Subrouter-Agent": {"claude"}, "X-Subrouter-Session": {mainModelSession}}
+		for name, values := range step.header {
+			r.Header[http.CanonicalHeaderKey(name)] = values
 		}
-		model, listed := sessionsMainModel(t, laptop.server, mainModelSession)
-		if !listed || model != step.want {
-			t.Fatalf("after %s: main_model %q (listed %v), want %q", step.name, model, listed, step.want)
+		w := httptest.NewRecorder()
+		laptop.server.Handler().ServeHTTP(w, r)
+		if model, _ := sessionsMainModel(t, laptop.server, mainModelSession); w.Code != http.StatusOK || model != step.want {
+			t.Errorf("after %s (%d) the main model is %q, want %q", step.name, w.Code, model, step.want)
 		}
 	}
 }
