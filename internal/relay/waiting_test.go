@@ -215,7 +215,7 @@ func TestATurnStartsWhereTheDaemonHereSays(t *testing.T) {
 		w.livesOn("s", "a")
 		w.from = ViaHere
 		w.box("here").says(func(rw http.ResponseWriter, r *http.Request) {
-			rw.Header().Set(peerHeader, "a")
+			rw.Header().Set(PeerHeader, "a")
 			_, _ = io.WriteString(rw, "passed on")
 		})
 		w.wants("one that is passed on", w.ask("s"), "passed on", 0, 0)

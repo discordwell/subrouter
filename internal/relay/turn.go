@@ -126,11 +126,9 @@ type turnKey struct{}
 
 func turnFrom(ctx context.Context) *turn { return ctx.Value(turnKey{}).(*turn) }
 
-const noRetryHeader = "X-Subrouter-No-Retry"
-
 func (f *Front) newTurn(in *http.Request, boxes []*Box, body *session.Body, from Start) *turn {
 	t := &turn{front: f, in: in, body: body, boxes: boxes, listed: boxes, began: time.Now(), ends: time.Now().Add(f.Wait), socket: websocket.IsWebSocketUpgrade(in)}
-	switch strings.ToLower(strings.TrimSpace(in.Header.Get(noRetryHeader))) {
+	switch strings.ToLower(strings.TrimSpace(in.Header.Get(NoRetryHeader))) {
 	case "1", "true", "yes":
 		t.once = true
 	}
@@ -520,8 +518,8 @@ func (t *turn) read(status int, header http.Header) (theAnswer bool) {
 		return false
 	}
 	if (status == http.StatusSwitchingProtocols || status/100 == 2) && !t.side {
-		at := place{box: t.box.Name, account: header.Get("X-Subrouter-Account"), small: t.small, as: t.asHere()}
-		if to := header.Get(peerHeader); to != "" && t.box.Here != nil {
+		at := place{box: t.box.Name, account: header.Get(AccountHeader), small: t.small, as: t.asHere()}
+		if to := header.Get(PeerHeader); to != "" && t.box.Here != nil {
 			at.box = to
 		}
 		t.at = at.box
@@ -534,7 +532,7 @@ func (t *turn) read(status int, header http.Header) (theAnswer bool) {
 	if t.box.Here == nil {
 		// Status lines and the deploy scripts read this line by its words and names.
 		t.front.logger.Info("serving from remote pool", "remote", t.box.Name, "agent", t.key.agent, "session", t.key.id(),
-			"method", t.in.Method, "path", t.in.URL.Path, "status", status, "served_account", header.Get("X-Subrouter-Account"),
+			"method", t.in.Method, "path", t.in.URL.Path, "status", status, "served_account", header.Get(AccountHeader),
 			"moves", t.moves, "head_ms", time.Since(t.began).Milliseconds(), "out_ms", t.out.Sub(t.began).Milliseconds(),
 			"took", header.Get(TookHeader), "bytes", t.body.Size(), "sent", t.sent.Load())
 	}

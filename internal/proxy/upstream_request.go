@@ -7,6 +7,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/providers"
+	"github.com/discordwell/subrouter/internal/relay"
 )
 
 // stripClientAcceptEncoding removes the client's Accept-Encoding from an
@@ -41,9 +42,9 @@ func stripOutboundForwardingHeaders(headers http.Header) {
 // makes it true per request rather than inferred, and it survives one forward
 // hop -- the peer stamps its own account, we relabel the pool as remote.
 const (
-	subrouterAccountHeader = "X-Subrouter-Account"
-	subrouterPoolHeader    = "X-Subrouter-Pool"
-	subrouterPeerHeader    = "X-Subrouter-Peer"
+	subrouterAccountHeader = relay.AccountHeader
+	subrouterPoolHeader    = relay.PoolHeader
+	subrouterPeerHeader    = relay.PeerHeader
 )
 
 func joinURLPath(basePath, requestPath string) string {
