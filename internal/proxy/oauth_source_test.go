@@ -39,21 +39,11 @@ type stubOAuthUsageSource struct {
 	usageErr error
 }
 
-type concurrentOAuthUsageSource struct {
-	accounts []accounts.Account
-	entered  chan string
-	release  chan struct{}
-
-	mu                 sync.Mutex
-	sawListDeadline    bool
-	sawRefreshDeadline int
-	sawUsageDeadline   int
-}
-
 type sharedStatusProbeGate struct {
 	mu      sync.Mutex
 	current int
 	maximum int
+	until   map[time.Time]bool // the deadlines of those who came
 	entered chan struct{}
 	release chan struct{}
 }
@@ -64,6 +54,8 @@ func (g *sharedStatusProbeGate) run(ctx context.Context) error {
 	if g.current > g.maximum {
 		g.maximum = g.current
 	}
+	deadline, _ := ctx.Deadline()
+	g.until[deadline] = true
 	g.mu.Unlock()
 	g.entered <- struct{}{}
 	select {
@@ -89,33 +81,6 @@ func (g *sharedStatusProbeGate) max() int {
 type mixedOAuthStatusSource struct {
 	gate     *sharedStatusProbeGate
 	accounts []accounts.Account
-}
-
-type deadlineOAuthStatusSource struct {
-	listDeadline    time.Time
-	refreshDeadline time.Time
-	usageDeadline   time.Time
-}
-
-func (s *deadlineOAuthStatusSource) Provider() accounts.Provider { return accounts.ProviderKimi }
-
-func (s *deadlineOAuthStatusSource) ListAccounts(ctx context.Context) ([]accounts.Account, error) {
-	s.listDeadline, _ = ctx.Deadline()
-	return []accounts.Account{{
-		ID:       "kimi-subscription:deadline",
-		Provider: accounts.ProviderKimi,
-		AuthMode: accounts.AuthModeOAuth,
-	}}, nil
-}
-
-func (s *deadlineOAuthStatusSource) RefreshAccount(ctx context.Context, _ *http.Client, account accounts.Account) (accounts.Account, error) {
-	s.refreshDeadline, _ = ctx.Deadline()
-	return account, nil
-}
-
-func (s *deadlineOAuthStatusSource) FetchUsage(ctx context.Context, _ *http.Client, _ accounts.Account) (string, []accounts.UsageWindow, error) {
-	s.usageDeadline, _ = ctx.Deadline()
-	return "subscription", nil, nil
 }
 
 func (s *mixedOAuthStatusSource) Provider() accounts.Provider { return accounts.ProviderKimi }
@@ -152,132 +117,33 @@ func (s *stubOAuthSource) RefreshAccount(_ context.Context, _ *http.Client, acco
 	return s.refreshed, nil
 }
 
-func (s *concurrentOAuthUsageSource) Provider() accounts.Provider { return accounts.ProviderKimi }
-
-func (s *concurrentOAuthUsageSource) ListAccounts(ctx context.Context) ([]accounts.Account, error) {
-	_, hasDeadline := ctx.Deadline()
-	s.mu.Lock()
-	s.sawListDeadline = hasDeadline
-	s.mu.Unlock()
-	return s.accounts, nil
-}
-
-func (s *concurrentOAuthUsageSource) RefreshAccount(ctx context.Context, _ *http.Client, account accounts.Account) (accounts.Account, error) {
-	_, hasDeadline := ctx.Deadline()
-	s.mu.Lock()
-	if hasDeadline {
-		s.sawRefreshDeadline++
-	}
-	s.mu.Unlock()
-	s.entered <- account.ID
-	select {
-	case <-s.release:
-		return account, nil
-	case <-ctx.Done():
-		return account, ctx.Err()
-	}
-}
-
-func (s *concurrentOAuthUsageSource) FetchUsage(ctx context.Context, _ *http.Client, _ accounts.Account) (string, []accounts.UsageWindow, error) {
-	_, hasDeadline := ctx.Deadline()
-	s.mu.Lock()
-	if hasDeadline {
-		s.sawUsageDeadline++
-	}
-	s.mu.Unlock()
-	return "subscription", nil, nil
-}
-
-// An OAuth account of a registered provider must refresh through its source
-// and the refreshed account must replace the snapshot entry.
-func TestAccountRefRefreshDispatchesToTheOAuthSource(t *testing.T) {
+// What a renewal leaves: the source of the login's own provider is asked, once, and a login that it can't renew stays as it was. A
+// key, and a login that no source is for, are left alone.
+func TestAccountRefRefreshAsksTheSourceOfTheLogin(t *testing.T) {
 	kimi := accounts.Account{ID: "kimi-code", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeOAuth, Token: "stale"}
-	ref := NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, []accounts.Account{kimi}, nil)
-	source := &stubOAuthSource{
-		provider:  accounts.ProviderKimi,
-		refreshed: accounts.Account{ID: "kimi-code", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeOAuth, Token: "fresh"},
-	}
-	ref.oauthSources = []OAuthAccountSource{source}
-
-	refreshed, err := ref.Refresh(context.Background(), kimi)
-	if err != nil {
-		t.Fatalf("refresh failed: %v", err)
-	}
-	if source.refreshCalls != 1 {
-		t.Fatalf("source saw %d refreshes, want 1", source.refreshCalls)
-	}
-	if refreshed.Token != "fresh" {
-		t.Fatal("refresh did not return the expected token")
-	}
-	stored, _ := ref.Snapshot()
-	if len(stored) != 1 || stored[0].Token != "fresh" {
-		t.Fatal("snapshot does not contain the refreshed account")
-	}
-}
-
-// A refresh failure must leave the snapshot untouched so the account is not
-// swapped for a zero value mid-flight.
-func TestAccountRefRefreshKeepsTheAccountWhenTheSourceFails(t *testing.T) {
-	kimi := accounts.Account{ID: "kimi-code", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeOAuth, Token: "stale"}
-	ref := NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, []accounts.Account{kimi}, nil)
-	source := &stubOAuthSource{provider: accounts.ProviderKimi, err: errors.New("401 Unauthorized")}
-	ref.oauthSources = []OAuthAccountSource{source}
-
-	refreshed, err := ref.Refresh(context.Background(), kimi)
-	if err == nil {
-		t.Fatal("a failing source must surface its error")
-	}
-	if refreshed.Token != "stale" {
-		t.Fatal("failed refresh changed the returned account token")
-	}
-	stored, _ := ref.Snapshot()
-	if len(stored) != 1 || stored[0].Token != "stale" {
-		t.Fatal("failed refresh changed the stored account")
-	}
-}
-
-// Providers without a registered source pass through unchanged, and API-key
-// accounts are never refreshed.
-func TestAccountRefRefreshLeavesUnregisteredProvidersAlone(t *testing.T) {
-	apiKey := accounts.Account{ID: "apikey:kimi", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeAPIKey, Token: "key"}
-	oauthOther := accounts.Account{ID: "other", Provider: accounts.ProviderZAI, AuthMode: accounts.AuthModeOAuth, Token: "tok"}
-	ref := NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, []accounts.Account{apiKey, oauthOther}, nil)
-	source := &stubOAuthSource{provider: accounts.ProviderKimi}
-	ref.oauthSources = []OAuthAccountSource{source}
-
-	for _, acct := range []accounts.Account{apiKey, oauthOther} {
-		refreshed, err := ref.Refresh(context.Background(), acct)
-		if err != nil {
-			t.Fatalf("refresh of %s failed: %v", acct.ID, err)
+	fresh := kimi
+	fresh.Token = "fresh"
+	key := accounts.Account{ID: "apikey:kimi", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeAPIKey, Token: "key"}
+	other := accounts.Account{ID: "other", Provider: accounts.ProviderZAI, AuthMode: accounts.AuthModeOAuth, Token: "tok"}
+	for name, c := range map[string]struct {
+		account accounts.Account
+		fails   error
+		want    accounts.Account
+		asked   int
+	}{
+		"a login":                  {kimi, nil, fresh, 1},
+		"a login that is refused":  {kimi, errors.New("401 Unauthorized"), kimi, 1},
+		"a key":                    {key, nil, key, 0},
+		"a login without a source": {other, nil, other, 0},
+	} {
+		ref := NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, []accounts.Account{c.account}, nil)
+		source := &stubOAuthSource{provider: accounts.ProviderKimi, refreshed: fresh, err: c.fails}
+		ref.oauthSources = []OAuthAccountSource{source}
+		got, err := ref.Refresh(t.Context(), c.account)
+		stored, _ := ref.Snapshot()
+		if got != c.want || (err != nil) != (c.fails != nil) || source.refreshCalls != c.asked || len(stored) != 1 || stored[0] != c.want {
+			t.Errorf("%s: err %v, the source asked %d times, changed %v and stored so %v", name, err, source.refreshCalls, got != c.account, len(stored) == 1 && stored[0] == got)
 		}
-		if refreshed != acct {
-			t.Fatalf("account %s changed", acct.ID)
-		}
-	}
-	if source.refreshCalls != 0 {
-		t.Fatalf("source saw %d refreshes, want none", source.refreshCalls)
-	}
-}
-
-// Account listing aggregates the registered sources alongside the Codex and
-// Claude stores.
-func TestLoadAccountRefAccountsAggregatesOAuthSources(t *testing.T) {
-	source := &stubOAuthSource{
-		provider: accounts.ProviderKimi,
-		listed:   []accounts.Account{{ID: "kimi-code", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeOAuth, Token: "tok"}},
-	}
-	loaded, err := loadAccountRefAccounts(accounts.CodexStore{Dir: t.TempDir()}, agentclaude.Store{Dir: t.TempDir()}, []OAuthAccountSource{source})
-	if err != nil {
-		t.Fatalf("load failed: %v", err)
-	}
-	var found bool
-	for _, acct := range loaded {
-		if acct.Provider == accounts.ProviderKimi && acct.AuthMode == accounts.AuthModeOAuth {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("%d loaded accounts missing the source account", len(loaded))
 	}
 }
 
@@ -403,30 +269,16 @@ func TestOpenAccountRefConfiguresGrokRefreshTransaction(t *testing.T) {
 	}
 }
 
-func TestLoadAccountRefAccountsKeepsHealthySourcesWhenOneFails(t *testing.T) {
-	broken := &stubOAuthSource{provider: accounts.ProviderKimi, listErr: errors.New("unreadable credential")}
-	healthy := &stubOAuthSource{provider: accounts.ProviderZAI, listed: []accounts.Account{{ID: "healthy", Provider: accounts.ProviderZAI}}}
-	loaded, err := loadAccountRefAccounts(accounts.CodexStore{Dir: t.TempDir()}, agentclaude.Store{Dir: t.TempDir()}, []OAuthAccountSource{broken, healthy})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(loaded) != 1 || loaded[0].ID != "healthy" {
-		t.Fatalf("loaded %d accounts, want the healthy source retained", len(loaded))
-	}
-}
-
+// A login that can't be read takes nobody else with it: neither the others of its source nor another source.
 func TestLoadAccountRefAccountsKeepsPartialResultsFromOneSource(t *testing.T) {
-	partial := &stubOAuthSource{
-		provider: accounts.ProviderKimi,
-		listed:   []accounts.Account{{ID: "kimi-subscription:healthy", Provider: accounts.ProviderKimi}},
-		listErr:  errors.New("one managed profile is unreadable"),
-	}
-	loaded, err := loadAccountRefAccounts(accounts.CodexStore{Dir: t.TempDir()}, agentclaude.Store{Dir: t.TempDir()}, []OAuthAccountSource{partial})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(loaded) != 1 || loaded[0].ID != "kimi-subscription:healthy" {
-		t.Fatalf("partial OAuth source retained %d accounts, want healthy account", len(loaded))
+	loaded, err := loadAccountRefAccounts(accounts.CodexStore{Dir: t.TempDir()}, agentclaude.Store{Dir: t.TempDir()}, []OAuthAccountSource{
+		&stubOAuthSource{provider: accounts.ProviderKimi, listErr: errors.New("one managed profile is unreadable"),
+			listed: []accounts.Account{{ID: "kimi-subscription:healthy", Provider: accounts.ProviderKimi}}},
+		&stubOAuthSource{provider: accounts.ProviderGrok, listErr: errors.New("unreadable credential")},
+		&stubOAuthSource{provider: accounts.ProviderZAI, listed: []accounts.Account{{ID: "healthy", Provider: accounts.ProviderZAI}}},
+	})
+	if err != nil || len(loaded) != 2 || loaded[0].ID != "kimi-subscription:healthy" || loaded[1].ID != "healthy" {
+		t.Fatalf("loaded %+v (err %v), want the two that can be read", loaded, err)
 	}
 }
 
@@ -463,46 +315,48 @@ func TestKimiManagedAndAPIKeyAccountsUseDisjointIDs(t *testing.T) {
 	}
 }
 
-func TestRefreshSelectedKimiAccountFailsOverOnTerminalCredentialError(t *testing.T) {
-	sessions, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	dead := accounts.Account{ID: "kimi-subscription:dead", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeOAuth, Token: "stale"}
-	healthy := accounts.Account{ID: "kimi-subscription:healthy", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeOAuth, Token: "fresh"}
-	server := Server{
-		Accounts:     []accounts.Account{dead, healthy},
-		Sessions:     sessions,
-		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
-	}
-	var refreshed []string
-	server.RefreshAccountFn = func(_ context.Context, acct accounts.Account) (accounts.Account, error) {
-		refreshed = append(refreshed, acct.ID)
-		if acct.ID == dead.ID {
-			return acct, errors.New("Kimi OAuth refresh failed: invalid_grant")
+func TestALoginThatEndedSendsItsTurnToAnother(t *testing.T) {
+	for _, provider := range []accounts.Provider{accounts.ProviderKimi, accounts.ProviderGrok} {
+		sessions, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
+		if err != nil {
+			t.Fatal(err)
 		}
-		return acct, nil
-	}
-	request, err := http.NewRequest(http.MethodPost, "https://subrouter.test/v1/chat/completions", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
+		dead := accounts.Account{ID: string(provider) + "-subscription:dead", Provider: provider, AuthMode: accounts.AuthModeOAuth, Token: "stale"}
+		healthy := accounts.Account{ID: string(provider) + "-subscription:healthy", Provider: provider, AuthMode: accounts.AuthModeOAuth, Token: "fresh"}
+		server := Server{
+			Accounts:     []accounts.Account{dead, healthy},
+			Sessions:     sessions,
+			SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
+		}
+		var refreshed []string
+		server.RefreshAccountFn = func(_ context.Context, acct accounts.Account) (accounts.Account, error) {
+			refreshed = append(refreshed, acct.ID)
+			if acct.ID == dead.ID {
+				return acct, errors.New("OAuth refresh failed: invalid_grant")
+			}
+			return acct, nil
+		}
+		request, err := http.NewRequest(http.MethodPost, "https://subrouter.test/v1/chat/completions", strings.NewReader(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
 
-	got, pending, err := server.refreshSelectedAccount(context.Background(), accounts.ProviderKimi, "kimi", "session-1", "", request, dead)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != healthy.ID || len(refreshed) != 2 || refreshed[0] != dead.ID || refreshed[1] != healthy.ID {
-		t.Fatalf("Kimi refresh failover got=%q refreshed=%v", got.ID, refreshed)
-	}
-	if !pending {
-		t.Fatal("the refreshed Kimi alternate should remain provisional until upstream success")
-	}
-	if !server.SchedulerRef.Get().Exhausted(accounts.ProviderKimi, dead.ID) {
-		t.Fatal("terminal Kimi refresh failure was not marked exhausted")
-	}
-	if assignment, ok := sessions.Get("kimi", "session-1"); ok {
-		t.Fatalf("pre-request refresh committed the provisional Kimi alternate: %+v", assignment)
+		got, pending, err := server.refreshSelectedAccount(context.Background(), provider, string(provider), "session-1", "", request, dead)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.ID != healthy.ID || len(refreshed) != 2 || refreshed[0] != dead.ID || refreshed[1] != healthy.ID {
+			t.Fatalf("%s refresh failover got=%q refreshed=%v", provider, got.ID, refreshed)
+		}
+		if !pending {
+			t.Fatal("the refreshed alternate should remain provisional until upstream success")
+		}
+		if !server.SchedulerRef.Get().Exhausted(provider, dead.ID) {
+			t.Fatal("terminal refresh failure was not marked exhausted")
+		}
+		if assignment, ok := sessions.Get(string(provider), "session-1"); ok {
+			t.Fatalf("pre-request refresh committed the provisional alternate: %+v", assignment)
+		}
 	}
 }
 
@@ -584,38 +438,6 @@ func TestRefreshSelectedCodexAccountSkipsExplicitlyUnavailableAlternate(t *testi
 	}
 	if len(refreshed) != 1 || refreshed[0] != dead.ID {
 		t.Fatalf("explicitly unavailable alternate was retried: %v", refreshed)
-	}
-}
-
-func TestRefreshSelectedGrokAccountFailsOverOnTerminalCredentialError(t *testing.T) {
-	sessions, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	dead := accounts.Account{ID: "grok-subscription:dead", Provider: accounts.ProviderGrok, AuthMode: accounts.AuthModeOAuth, Token: "stale"}
-	healthy := accounts.Account{ID: "grok-subscription:healthy", Provider: accounts.ProviderGrok, AuthMode: accounts.AuthModeOAuth, Token: "fresh"}
-	server := Server{Accounts: []accounts.Account{dead, healthy}, Sessions: sessions, SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))}
-	var refreshed []string
-	server.RefreshAccountFn = func(_ context.Context, acct accounts.Account) (accounts.Account, error) {
-		refreshed = append(refreshed, acct.ID)
-		if acct.ID == dead.ID {
-			return acct, errors.New("Grok OAuth refresh failed: invalid_grant")
-		}
-		return acct, nil
-	}
-	request, err := http.NewRequest(http.MethodPost, "https://subrouter.test/grok/v1/chat/completions", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, pending, err := server.refreshSelectedAccount(context.Background(), accounts.ProviderGrok, "grok", "session-1", "", request, dead)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != healthy.ID || !pending || len(refreshed) != 2 {
-		t.Fatalf("Grok refresh failover got=%q pending=%v refreshed=%v", got.ID, pending, refreshed)
-	}
-	if !server.SchedulerRef.Get().Exhausted(accounts.ProviderGrok, dead.ID) {
-		t.Fatal("terminal Grok refresh failure was not marked exhausted")
 	}
 }
 
@@ -902,46 +724,6 @@ func TestUsageStatusesIncludesOAuthUsageSources(t *testing.T) {
 	}
 }
 
-func TestUsageStatusesBoundsAndParallelizesOAuthSourceAccounts(t *testing.T) {
-	source := &concurrentOAuthUsageSource{
-		accounts: []accounts.Account{
-			{ID: "kimi-subscription:first", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeOAuth},
-			{ID: "kimi-subscription:second", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeOAuth},
-		},
-		entered: make(chan string, 2),
-		release: make(chan struct{}),
-	}
-	ref := NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, nil, http.DefaultClient)
-	ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
-	ref.oauthSources = []OAuthAccountSource{source}
-
-	result := make(chan []AccountUsageStatus, 1)
-	go func() { result <- ref.UsageStatuses(context.Background()) }()
-	for i := 0; i < 2; i++ {
-		select {
-		case <-source.entered:
-		case <-time.After(time.Second):
-			t.Fatal("OAuth account status checks did not run concurrently")
-		}
-	}
-	close(source.release)
-
-	var statuses []AccountUsageStatus
-	select {
-	case statuses = <-result:
-	case <-time.After(time.Second):
-		t.Fatal("OAuth account status sweep did not complete after release")
-	}
-	if len(statuses) != 2 || !statuses[0].AuthValid || !statuses[1].AuthValid {
-		t.Fatalf("statuses = %+v, want two valid accounts", statuses)
-	}
-	source.mu.Lock()
-	defer source.mu.Unlock()
-	if !source.sawListDeadline || source.sawRefreshDeadline != 2 || source.sawUsageDeadline != 2 {
-		t.Fatalf("deadline coverage: list=%v refresh=%d usage=%d", source.sawListDeadline, source.sawRefreshDeadline, source.sawUsageDeadline)
-	}
-}
-
 func TestUsageStatusesSharesOneConcurrencyBudgetAcrossKeyedAndOAuthSources(t *testing.T) {
 	store := accounts.CodexStore{Dir: t.TempDir()}
 	for i := 0; i < 3; i++ {
@@ -956,6 +738,7 @@ func TestUsageStatusesSharesOneConcurrencyBudgetAcrossKeyedAndOAuthSources(t *te
 	gate := &sharedStatusProbeGate{
 		entered: make(chan struct{}, 16),
 		release: make(chan struct{}),
+		until:   map[time.Time]bool{},
 	}
 	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
 		if err := gate.run(request.Context()); err != nil {
@@ -1011,44 +794,8 @@ func TestUsageStatusesSharesOneConcurrencyBudgetAcrossKeyedAndOAuthSources(t *te
 	if maximum := gate.max(); maximum > accountFetchConcurrency {
 		t.Fatalf("maximum concurrent status probes = %d, want <= %d", maximum, accountFetchConcurrency)
 	}
-}
-
-func TestUsageStatusesSharesOneDeadlineAcrossKeyedAndOAuthSources(t *testing.T) {
-	store := accounts.CodexStore{Dir: t.TempDir()}
-	if _, _, err := store.AddAPIKeyForProvider("work", "secret", accounts.ProviderOpenRouter); err != nil {
-		t.Fatal(err)
-	}
-	var keyedDeadline time.Time
-	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
-		keyedDeadline, _ = request.Context().Deadline()
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     make(http.Header),
-			Body:       http.NoBody,
-			Request:    request,
-		}, nil
-	})
-	source := &deadlineOAuthStatusSource{}
-	ref := NewAccountRef(store, nil, &http.Client{Transport: transport})
-	ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
-	ref.apiKeyUpstreams = map[accounts.Provider]string{
-		accounts.ProviderOpenRouter: "https://openrouter.test/api/v1",
-	}
-	ref.oauthSources = []OAuthAccountSource{source}
-
-	ref.usageStatusesLive(context.Background())
-	if keyedDeadline.IsZero() || source.listDeadline.IsZero() || source.refreshDeadline.IsZero() || source.usageDeadline.IsZero() {
-		t.Fatalf(
-			"status deadlines keyed=%v list=%v refresh=%v usage=%v, want all set",
-			keyedDeadline, source.listDeadline, source.refreshDeadline, source.usageDeadline,
-		)
-	}
-	for phase, deadline := range map[string]time.Time{
-		"list": source.listDeadline, "refresh": source.refreshDeadline, "usage": source.usageDeadline,
-	} {
-		if !keyedDeadline.Equal(deadline) {
-			t.Fatalf("status deadlines keyed=%v OAuth %s=%v, want one shared deadline", keyedDeadline, phase, deadline)
-		}
+	if len(gate.until) != 1 || gate.until[time.Time{}] {
+		t.Fatalf("the probes end at %v, want all at one time", gate.until)
 	}
 }
 
@@ -1135,60 +882,30 @@ func TestUsageStatusesIncludesOpenRouterKeyQuota(t *testing.T) {
 	}
 }
 
+// The usage of a login is read from its own vendor or not at all: its token never goes to OpenAI's page, where a login of no known
+// kind used to be asked for.
 func TestFetchUsageWindowsCachedUsesMatchingOAuthUsageSource(t *testing.T) {
-	acct := accounts.Account{ID: "kimi-subscription:work", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeOAuth, Token: "access"}
-	want := []accounts.UsageWindow{{Name: "5h", UsedPercent: 37, LimitWindowSeconds: int64((5 * time.Hour) / time.Second)}}
-	source := &stubOAuthUsageSource{
-		stubOAuthSource: stubOAuthSource{provider: accounts.ProviderKimi},
-		windows:         want,
-	}
-	ref := NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, []accounts.Account{acct}, nil)
-	ref.oauthSources = []OAuthAccountSource{source}
-	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-		t.Fatal("Kimi usage must not fall through to the Codex HTTP endpoint")
-		return nil, errors.New("unexpected Codex request")
-	})}
-
-	windows, fresh, err := ref.FetchUsageWindowsCached(context.Background(), client, acct)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !fresh || len(windows) != 1 || windows[0].Name != "5h" || windows[0].UsedPercent != 37 {
-		t.Fatalf("windows=%+v fresh=%v, want matching Kimi source data", windows, fresh)
-	}
-}
-
-func TestFetchUsageWindowsCachedDoesNotSendCredentialOnlyOAuthTokenToCodex(t *testing.T) {
-	acct := accounts.Account{
-		ID: "grok-subscription", Provider: accounts.ProviderGrok,
-		AuthMode: accounts.AuthModeOAuth, Token: "grok-access-token",
-	}
-	ref := NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, []accounts.Account{acct}, nil)
-	ref.oauthSources = []OAuthAccountSource{&stubOAuthSource{provider: accounts.ProviderGrok}}
 	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
-		t.Fatalf("credential-only Grok token was sent to %s", request.URL)
+		t.Errorf("a token was sent to %s", request.URL)
 		return nil, errors.New("unexpected request")
 	})}
-
-	windows, fresh, err := ref.FetchUsageWindowsCached(t.Context(), client, acct)
-	if err == nil || !strings.Contains(err.Error(), "usage unavailable") {
-		t.Fatalf("windows=%+v fresh=%v err=%v, want unavailable without a request", windows, fresh, err)
+	kimi := accounts.Account{ID: "kimi-subscription:work", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeOAuth, Token: "access"}
+	grok := accounts.Account{ID: "grok-subscription", Provider: accounts.ProviderGrok, AuthMode: accounts.AuthModeOAuth, Token: "grok-access-token"}
+	read := func(account accounts.Account, source OAuthAccountSource) ([]accounts.UsageWindow, bool, error) {
+		ref := NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, []accounts.Account{account}, nil)
+		ref.oauthSources = []OAuthAccountSource{source}
+		return ref.FetchUsageWindowsCached(t.Context(), client, account)
 	}
-}
-
-func TestLegacyUsageFetchRejectsNonCodexOAuthProvider(t *testing.T) {
-	acct := accounts.Account{
-		ID: "grok", Provider: accounts.ProviderGrok,
-		AuthMode: accounts.AuthModeOAuth, Token: "grok-access-token",
+	windows, fresh, err := read(kimi, &stubOAuthUsageSource{stubOAuthSource: stubOAuthSource{provider: accounts.ProviderKimi},
+		windows: []accounts.UsageWindow{{Name: "5h", UsedPercent: 37, LimitWindowSeconds: 18000}}})
+	if err != nil || !fresh || len(windows) != 1 || windows[0].UsedPercent != 37 {
+		t.Errorf("windows=%+v fresh=%v err=%v, want what Kimi's own page says", windows, fresh, err)
 	}
-	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
-		t.Fatalf("non-Codex OAuth token was sent to %s", request.URL)
-		return nil, errors.New("unexpected request")
-	})}
-
-	windows, err := fetchAccountUsageWindowsLive(t.Context(), client, acct)
-	if err == nil || !strings.Contains(err.Error(), "usage unavailable") {
-		t.Fatalf("windows=%+v err=%v, want unavailable without a request", windows, err)
+	if windows, _, err := read(grok, &stubOAuthSource{provider: accounts.ProviderGrok}); err == nil || !strings.Contains(err.Error(), "usage unavailable") {
+		t.Errorf("a login whose vendor has no page: windows=%+v err=%v", windows, err)
+	}
+	if windows, err := fetchAccountUsageWindowsLive(t.Context(), client, grok); err == nil || !strings.Contains(err.Error(), "usage unavailable") {
+		t.Errorf("a login without a source: windows=%+v err=%v", windows, err)
 	}
 }
 

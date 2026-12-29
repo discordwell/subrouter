@@ -66,68 +66,31 @@ func TestScoreFromUsageWindowsClearsExpiredQuotaReset(t *testing.T) {
 	}
 }
 
-func TestScoreAccountsTreatsAuthOnlyOAuthRefreshAsAuthEvidenceOnly(t *testing.T) {
-	account := accounts.Account{
-		ID: "grok", Provider: accounts.ProviderGrok,
-		AuthMode: accounts.AuthModeOAuth, Token: "access",
-	}
-	source := &stubOAuthSource{
-		provider:  accounts.ProviderGrok,
-		listed:    []accounts.Account{account},
-		refreshed: accounts.Account{ID: account.ID, Provider: account.Provider, AuthMode: account.AuthMode, Token: "fresh"},
-	}
-	networkCalls := 0
-	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-		networkCalls++
-		return nil, errors.New("unexpected quota request")
-	})}
-	ref := NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, []accounts.Account{account}, client)
-	ref.oauthSources = []OAuthAccountSource{source}
-	server := Server{
-		AccountRef: ref,
-		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{{
-			AccountID: account.ID, Provider: account.Provider, Headroom: 0.63, ShortHeadroom: 0.61,
-		}})),
-	}
-
-	scores, scored := server.scoreAccounts(t.Context(), []accounts.Account{account})
-	if source.refreshCalls != 1 {
-		t.Fatalf("refresh calls = %d, want one auth check", source.refreshCalls)
-	}
-	if networkCalls != 0 {
-		t.Fatalf("unsupported quota endpoint was polled %d time(s)", networkCalls)
-	}
-	if scored != 0 || len(scores) != 1 || scores[0].Headroom != 0.63 || scores[0].ShortHeadroom != 0.61 || scores[0].Fresh {
-		t.Fatalf("auth-only routing score = %+v, scored=%d", scores, scored)
-	}
-}
-
+// A renewal of a login whose vendor has no page for its quota says that the login works and nothing of the quota: the score stays,
+// and so does what a refused turn said.
 func TestAuthOnlyOAuthRefreshPreservesRequestTimeExhaustion(t *testing.T) {
-	account := accounts.Account{
-		ID: "grok", Provider: accounts.ProviderGrok,
-		AuthMode: accounts.AuthModeOAuth, Token: "access",
-	}
-	source := &stubOAuthSource{
-		provider:  accounts.ProviderGrok,
-		listed:    []accounts.Account{account},
-		refreshed: accounts.Account{ID: account.ID, Provider: account.Provider, AuthMode: account.AuthMode, Token: "fresh"},
-	}
-	ref := NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, []accounts.Account{account}, nil)
+	account := accounts.Account{ID: "grok", Provider: accounts.ProviderGrok, AuthMode: accounts.AuthModeOAuth, Token: "access"}
+	fresh := account
+	fresh.Token = "fresh"
+	source := &stubOAuthSource{provider: accounts.ProviderGrok, listed: []accounts.Account{account}, refreshed: fresh}
+	ref := NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, []accounts.Account{account}, &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		t.Errorf("a quota page is asked: %s", r.URL)
+		return nil, errors.New("unexpected quota request")
+	})})
 	ref.oauthSources = []OAuthAccountSource{source}
-	schedulerRef := selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{{
-		AccountID: account.ID, Provider: account.Provider, Headroom: 1, ShortHeadroom: 1,
-	}}))
+	schedulerRef := selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{{AccountID: account.ID, Provider: account.Provider, Headroom: 0.63, ShortHeadroom: 0.61}}))
 	_, generation, revision := ref.CredentialSnapshot()
 	schedulerRef.AdvanceAccountGenerationWithAccounts(generation, revision, SchedulerAccounts([]accounts.Account{account}))
-	schedulerRef.MarkExhaustedUntil(account.Provider, account.ID, "", time.Now().Add(time.Hour))
 	server := Server{AccountRef: ref, SchedulerRef: schedulerRef, UsageScoreTTL: time.Nanosecond}
 
-	server.refreshUsageScoresIfStale(t.Context())
-	if source.refreshCalls != 1 {
-		t.Fatalf("refresh calls = %d, want one auth-only refresh", source.refreshCalls)
+	scores, scored := server.scoreAccounts(t.Context(), []accounts.Account{account})
+	if source.refreshCalls != 1 || scored != 0 || len(scores) != 1 || scores[0].Headroom != 0.63 || scores[0].ShortHeadroom != 0.61 || scores[0].Fresh {
+		t.Errorf("after %d renewals the scores are %+v, %d of them read", source.refreshCalls, scores, scored)
 	}
-	if !schedulerRef.Get().Exhausted(account.Provider, account.ID) {
-		t.Fatal("auth-only token refresh cleared request-time quota exhaustion")
+	schedulerRef.MarkExhaustedUntil(account.Provider, account.ID, "", time.Now().Add(time.Hour))
+	server.refreshUsageScoresIfStale(t.Context())
+	if source.refreshCalls != 2 || !schedulerRef.Get().Exhausted(account.Provider, account.ID) {
+		t.Errorf("after %d renewals the account that refused a turn takes chats again", source.refreshCalls)
 	}
 }
 

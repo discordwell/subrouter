@@ -98,18 +98,6 @@ func accountFetchConcurrencyFixture(t *testing.T) (*AccountRef, []accounts.Accou
 	return ref, available, transport
 }
 
-func TestUsageStatusesLiveBoundsUpstreamConcurrency(t *testing.T) {
-	ref, _, transport := accountFetchConcurrencyFixture(t)
-	statuses := ref.usageStatusesLive(context.Background())
-	if len(statuses) != 8 {
-		t.Fatalf("statuses = %d, want 8", len(statuses))
-	}
-	calls, maximum := transport.counts()
-	if calls != 8 || maximum != accountFetchConcurrency {
-		t.Fatalf("usage fetch calls/max = %d/%d, want 8/%d", calls, maximum, accountFetchConcurrency)
-	}
-}
-
 func TestScoreAccountsBoundsUpstreamConcurrency(t *testing.T) {
 	ref, available, transport := accountFetchConcurrencyFixture(t)
 	server := Server{

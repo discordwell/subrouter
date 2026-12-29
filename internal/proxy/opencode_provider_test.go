@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"cmp"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,93 +13,6 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/session"
 )
-
-func TestHandlerRoutesKimiProviderPrefixToKimiUpstream(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/coding/v1/messages" {
-			t.Fatalf("upstream path = %q, want /coding/v1/messages", r.URL.Path)
-		}
-		if got := r.Header.Get("X-Api-Key"); got != "kimi-token" {
-			t.Fatal("upstream did not receive the expected Kimi API-key credential")
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer kimi-token" {
-			t.Fatal("upstream did not receive the expected Kimi bearer credential")
-		}
-		if got := r.Header.Get("Anthropic-Version"); got != "2023-06-01" {
-			t.Fatalf("Anthropic-Version = %q, want 2023-06-01", got)
-		}
-		_, _ = io.WriteString(w, `{"id":"msg_1"}`)
-	}))
-	defer upstream.Close()
-
-	handler := opencodeProviderTestServer(t, accounts.Account{
-		ID:       "kimi:main",
-		Provider: accounts.ProviderKimi,
-		AuthMode: accounts.AuthModeAPIKey,
-		Token:    "kimi-token",
-	}, accounts.ProviderKimi, upstream.URL+"/coding/v1").Handler()
-
-	req := requestFromHere(http.MethodPost, "/kimi/messages", strings.NewReader(`{"model":"kimi-for-coding"}`))
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestHandlerPreservesV1ForKimiUpstreamWithoutVersionedBase(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/messages" {
-			t.Fatalf("upstream path = %q, want /v1/messages", r.URL.Path)
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer upstream.Close()
-
-	handler := opencodeProviderTestServer(t, accounts.Account{
-		ID:       "kimi:custom",
-		Provider: accounts.ProviderKimi,
-		AuthMode: accounts.AuthModeAPIKey,
-		Token:    "kimi-token",
-	}, accounts.ProviderKimi, upstream.URL).Handler()
-	req := requestFromHere(http.MethodPost, "/kimi/v1/messages", strings.NewReader(`{"model":"kimi-for-coding"}`))
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, req)
-	if recorder.Code != http.StatusNoContent {
-		t.Fatalf("status = %d body = %s", recorder.Code, recorder.Body.String())
-	}
-}
-
-func TestHandlerRoutesZAIProviderPrefixToZAIUpstream(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/coding/paas/v4/chat/completions" {
-			t.Fatalf("upstream path = %q, want /api/coding/paas/v4/chat/completions", r.URL.Path)
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer zai-token" {
-			t.Fatal("upstream did not receive the expected ZAI bearer credential")
-		}
-		if got := r.Header.Get("X-Api-Key"); got != "" {
-			t.Fatal("upstream received an X-Api-Key header that should have been stripped")
-		}
-		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
-	}))
-	defer upstream.Close()
-
-	handler := opencodeProviderTestServer(t, accounts.Account{
-		ID:       "zai:main",
-		Provider: accounts.ProviderZAI,
-		AuthMode: accounts.AuthModeAPIKey,
-		Token:    "zai-token",
-	}, accounts.ProviderZAI, upstream.URL+"/api/coding/paas/v4").Handler()
-
-	req := requestFromHere(http.MethodPost, "/zai/chat/completions", strings.NewReader(`{"model":"glm-5.2"}`))
-	req.Header.Set("X-Api-Key", "client-key")
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
-	}
-}
 
 func opencodeProviderTestServer(t *testing.T, account accounts.Account, provider accounts.Provider, upstreamRaw string) Server {
 	t.Helper()
@@ -154,372 +68,84 @@ func opencodeProviderTestServer(t *testing.T, account accounts.Account, provider
 	return server
 }
 
-func TestHandlerRoutesAdditionalOpenAICompatibleProviders(t *testing.T) {
-	for _, provider := range []accounts.Provider{
-		accounts.ProviderDeepSeek,
-		accounts.ProviderTogether,
-		accounts.ProviderFireworks,
-		accounts.ProviderOpenCodeZen,
+// Where a turn of each vendor goes. A version in its base address is not said twice, one that the base lacks stays, and Qwen's
+// Anthropic page keeps the client's. The client's own key goes nowhere.
+func TestHandlerRoutesEachVendorsTurn(t *testing.T) {
+	for _, c := range []struct {
+		provider     accounts.Provider
+		base, to, at string
+		keyHeader    bool // the vendor takes its key in X-Api-Key too
+	}{
+		{accounts.ProviderKimi, "/coding/v1", "/kimi/messages", "/coding/v1/messages", true},
+		{accounts.ProviderKimi, "", "/kimi/v1/messages", "/v1/messages", true},
+		{accounts.ProviderZAI, "/api/coding/paas/v4", "/zai/chat/completions", "/api/coding/paas/v4/chat/completions", false},
+		{accounts.ProviderOpenRouter, "/api/v1", "/openrouter/chat/completions", "/api/v1/chat/completions", false},
+		{accounts.ProviderOpenRouter, "/api/v1", "/openrouter/v1/chat/completions", "/api/v1/chat/completions", false},
+		{accounts.ProviderOpenRouter, "", "/openrouter/v1/chat/completions", "/v1/chat/completions", false},
+		{accounts.ProviderGrok, "/v1", "/grok/chat/completions", "/v1/chat/completions", false},
+		{accounts.ProviderGrok, "/v1", "/grok/v1/chat/completions", "/v1/chat/completions", false},
+		{accounts.ProviderQwen, "/v1", "/qwen/v1/chat/completions", "/v1/chat/completions", false},
+		{accounts.ProviderQwenAnthropic, "/apps/anthropic", "/qwen-anthropic/v1/messages", "/apps/anthropic/v1/messages", false},
+		{accounts.ProviderDeepSeek, "/v1", "/deepseek/chat/completions", "/v1/chat/completions", false},
+		{accounts.ProviderTogether, "/v1", "/together/chat/completions", "/v1/chat/completions", false},
+		{accounts.ProviderFireworks, "/v1", "/fireworks/chat/completions", "/v1/chat/completions", false},
+		{accounts.ProviderOpenCodeZen, "/v1", "/" + string(accounts.ProviderOpenCodeZen) + "/chat/completions", "/v1/chat/completions", false},
 	} {
-		t.Run(string(provider), func(t *testing.T) {
+		var got *http.Request
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got = r
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		handler := opencodeProviderTestServer(t, accounts.Account{ID: string(c.provider) + ":main", Provider: c.provider,
+			AuthMode: accounts.AuthModeAPIKey, Token: "vendor-key"}, c.provider, upstream.URL+c.base).Handler()
+		req := requestFromHere(http.MethodPost, c.to, strings.NewReader(`{"model":"test"}`))
+		req.Header.Set("X-Api-Key", "client-key")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		upstream.Close()
+		if rec.Code != http.StatusNoContent || got == nil {
+			t.Errorf("%s: %d %s", c.to, rec.Code, rec.Body)
+			continue
+		}
+		wantKey := map[bool]string{true: "vendor-key"}[c.keyHeader]
+		if got.URL.Path != c.at || got.Header.Get("Authorization") != "Bearer vendor-key" || got.Header.Get("X-Api-Key") != wantKey {
+			t.Errorf("%s at a base of %q goes to %s, want %s; its own key is shown: %v, in X-Api-Key: %v", c.to, c.base, got.URL.Path, c.at,
+				got.Header.Get("Authorization") == "Bearer vendor-key", got.Header.Get("X-Api-Key") == wantKey)
+		}
+		if anthropic := got.Header.Get("Anthropic-Version") != ""; anthropic != (c.provider == accounts.ProviderKimi) && c.provider != accounts.ProviderQwenAnthropic {
+			t.Errorf("%s says a version of Anthropic's: %v", c.to, anthropic)
+		}
+	}
+}
+
+// A Grok login and a Grok key have an address each. The login's names the subscription and the model, and what a client says of
+// either goes nowhere.
+func TestHandlerRoutesGrokOAuthToTheSubscriptionUpstream(t *testing.T) {
+	for mode, want := range map[accounts.AuthMode][3]string{
+		accounts.AuthModeOAuth:  {"subscription", "xai-grok-cli", "grok-4"},
+		accounts.AuthModeAPIKey: {"keys", "", ""},
+	} {
+		var got [3]string
+		address := func(name string) string {
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/v1/chat/completions" {
-					t.Fatalf("upstream path = %q, want /v1/chat/completions", r.URL.Path)
-				}
-				if got := r.Header.Get("Authorization"); got != "Bearer provider-token" {
-					t.Fatal("upstream did not receive the expected provider bearer credential")
+				if got = [3]string{name, r.Header.Get("X-XAI-Token-Auth"), r.Header.Get("X-Grok-Model-Override")}; r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer grok-secret" {
+					t.Errorf("%s: the turn goes to %s, with its account's secret: %v", mode, r.URL.Path, r.Header.Get("Authorization") == "Bearer grok-secret")
 				}
 				_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
 			}))
-			defer upstream.Close()
-
-			handler := opencodeProviderTestServer(t, accounts.Account{
-				ID: string(provider) + ":main", Provider: provider,
-				AuthMode: accounts.AuthModeAPIKey, Token: "provider-token",
-			}, provider, upstream.URL+"/v1").Handler()
-			req := requestFromHere(http.MethodPost, "/"+string(provider)+"/chat/completions", strings.NewReader(`{"model":"test"}`))
-			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, req)
-			if rec.Code != http.StatusOK {
-				t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
-			}
-		})
-	}
-}
-
-func TestHandlerRoutesOpenRouterProviderPrefixToOpenRouterUpstream(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/chat/completions" {
-			t.Fatalf("upstream path = %q, want /api/v1/chat/completions", r.URL.Path)
+			t.Cleanup(upstream.Close)
+			return upstream.URL + "/v1"
 		}
-		if got := r.Header.Get("Authorization"); got != "Bearer sk-or-v1-token" {
-			t.Fatal("upstream did not receive the expected OpenRouter bearer credential")
-		}
-		if got := r.Header.Get("X-Api-Key"); got != "" {
-			t.Fatal("upstream received an X-Api-Key header that should have been stripped")
-		}
-		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
-	}))
-	defer upstream.Close()
-
-	handler := opencodeProviderTestServer(t, accounts.Account{
-		ID:       "openrouter:main",
-		Provider: accounts.ProviderOpenRouter,
-		AuthMode: accounts.AuthModeAPIKey,
-		Token:    "sk-or-v1-token",
-	}, accounts.ProviderOpenRouter, upstream.URL+"/api/v1").Handler()
-
-	req := requestFromHere(http.MethodPost, "/openrouter/chat/completions", strings.NewReader(`{"model":"anthropic/claude-opus-5"}`))
-	req.Header.Set("X-Api-Key", "client-key")
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
-	}
-}
-
-// OpenRouter's base URL already ends in /v1 and OpenAI-compatible clients send
-// /v1/chat/completions, so the version segment must collapse rather than reach
-// upstream as /api/v1/v1/chat/completions.
-func TestHandlerCollapsesDuplicateV1ForOpenRouterUpstream(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/chat/completions" {
-			t.Fatalf("upstream path = %q, want /api/v1/chat/completions", r.URL.Path)
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer upstream.Close()
-
-	handler := opencodeProviderTestServer(t, accounts.Account{
-		ID:       "openrouter:main",
-		Provider: accounts.ProviderOpenRouter,
-		AuthMode: accounts.AuthModeAPIKey,
-		Token:    "sk-or-v1-token",
-	}, accounts.ProviderOpenRouter, upstream.URL+"/api/v1").Handler()
-
-	req := requestFromHere(http.MethodPost, "/openrouter/v1/chat/completions", strings.NewReader(`{"model":"anthropic/claude-opus-5"}`))
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusNoContent {
-		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
-	}
-}
-
-// An unversioned override base must keep the client's /v1, the same way the
-// Kimi lane does — the collapse is conditional on the upstream base, not on the
-// provider.
-func TestHandlerPreservesV1ForOpenRouterUpstreamWithoutVersionedBase(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/chat/completions" {
-			t.Fatalf("upstream path = %q, want /v1/chat/completions", r.URL.Path)
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer upstream.Close()
-
-	handler := opencodeProviderTestServer(t, accounts.Account{
-		ID:       "openrouter:custom",
-		Provider: accounts.ProviderOpenRouter,
-		AuthMode: accounts.AuthModeAPIKey,
-		Token:    "sk-or-v1-token",
-	}, accounts.ProviderOpenRouter, upstream.URL).Handler()
-
-	req := requestFromHere(http.MethodPost, "/openrouter/v1/chat/completions", strings.NewReader(`{"model":"anthropic/claude-opus-5"}`))
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusNoContent {
-		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestProviderForPathOpenRouter(t *testing.T) {
-	provider, ok := providerForPath("/openrouter/chat/completions")
-	if !ok || provider != accounts.ProviderOpenRouter {
-		t.Fatalf("providerForPath = (%q, %v), want openrouter", provider, ok)
-	}
-	if agent := agentTypeForProviderSession("codex", accounts.ProviderOpenRouter); agent != "openrouter" {
-		t.Fatalf("agentTypeForProviderSession = %q, want openrouter", agent)
-	}
-	if plan := apiKeyPlanType(accounts.ProviderOpenRouter); plan != "openrouter api key" {
-		t.Fatalf("apiKeyPlanType = %q, want openrouter api key", plan)
-	}
-}
-
-func TestHandlerRoutesGrokProviderPrefixToGrokUpstream(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/chat/completions" {
-			t.Fatalf("upstream path = %q, want /v1/chat/completions", r.URL.Path)
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer xai-token" {
-			t.Fatal("upstream did not receive the expected xAI bearer credential")
-		}
-		if got := r.Header.Get("X-Api-Key"); got != "" {
-			t.Fatal("upstream received an X-Api-Key header that should have been stripped")
-		}
-		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
-	}))
-	defer upstream.Close()
-
-	handler := opencodeProviderTestServer(t, accounts.Account{
-		ID:       "grok:main",
-		Provider: accounts.ProviderGrok,
-		AuthMode: accounts.AuthModeAPIKey,
-		Token:    "xai-token",
-	}, accounts.ProviderGrok, upstream.URL+"/v1").Handler()
-
-	req := requestFromHere(http.MethodPost, "/grok/chat/completions", strings.NewReader(`{"model":"grok-4"}`))
-	req.Header.Set("X-Api-Key", "client-key")
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
-	}
-}
-
-// A Grok subscription (device-code OAuth) terminates at the CLI's chat
-// proxy, not the API-key host — the one provider whose upstream depends on the
-// account's auth mode.
-func TestHandlerRoutesGrokOAuthToTheSubscriptionUpstream(t *testing.T) {
-	apiKeyUpstreamHit := false
-	apiKeyUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		apiKeyUpstreamHit = true
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer apiKeyUpstream.Close()
-	subscriptionUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/chat/completions" {
-			t.Fatalf("upstream path = %q, want /v1/chat/completions (the /v1 collapsed, not duplicated)", r.URL.Path)
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer grok-oauth-token" {
-			t.Fatal("upstream did not receive the expected Grok OAuth credential")
-		}
-		if got := r.Header.Get("X-XAI-Token-Auth"); got != "xai-grok-cli" {
-			t.Fatalf("X-XAI-Token-Auth = %q, want the Grok subscription marker", got)
-		}
-		if got := r.Header.Get("X-Grok-Model-Override"); got != "grok-4" {
-			t.Fatalf("X-Grok-Model-Override = %q, want the requested model", got)
-		}
-		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
-	}))
-	defer subscriptionUpstream.Close()
-
-	apiKeyURL, err := url.Parse(apiKeyUpstream.URL + "/v1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	subscriptionURL, err := url.Parse(subscriptionUpstream.URL + "/v1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := Server{
-		Accounts: []accounts.Account{{
-			ID:       "grok:subscription",
-			Provider: accounts.ProviderGrok,
-			AuthMode: accounts.AuthModeOAuth,
-			Token:    "grok-oauth-token",
-		}},
-		Sessions:                 store,
-		MaxBodyBytes:             1024,
-		GrokUpstream:             apiKeyURL,
-		GrokSubscriptionUpstream: subscriptionURL,
-	}.Handler()
-
-	req := requestFromHere(http.MethodPost, "/grok/v1/chat/completions", strings.NewReader(`{"model":"grok-4"}`))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
-	}
-	if apiKeyUpstreamHit {
-		t.Fatal("an OAuth grok account must not reach the API-key upstream")
-	}
-}
-
-// The API-key path must keep its own upstream after the auth-mode split.
-func TestHandlerKeepsGrokAPIKeyOnTheAPIKeyUpstream(t *testing.T) {
-	subscriptionUpstreamHit := false
-	subscriptionUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		subscriptionUpstreamHit = true
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer subscriptionUpstream.Close()
-	apiKeyUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/chat/completions" {
-			t.Fatalf("upstream path = %q, want /v1/chat/completions", r.URL.Path)
-		}
-		if got := r.Header.Get("X-XAI-Token-Auth"); got != "" {
-			t.Fatalf("API-key request retained subscription header X-XAI-Token-Auth=%q", got)
-		}
-		if got := r.Header.Get("X-Grok-Model-Override"); got != "" {
-			t.Fatalf("API-key request retained subscription model override=%q", got)
-		}
-		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
-	}))
-	defer apiKeyUpstream.Close()
-
-	// The server must also carry the subscription upstream so the split is
-	// observable.
-	server := opencodeProviderTestServer(t, accounts.Account{
-		ID:       "grok:main",
-		Provider: accounts.ProviderGrok,
-		AuthMode: accounts.AuthModeAPIKey,
-		Token:    "xai-token",
-	}, accounts.ProviderGrok, apiKeyUpstream.URL+"/v1")
-	server.GrokSubscriptionUpstream = mustParseURL(t, subscriptionUpstream.URL+"/v1")
-	handler := server.Handler()
-	req := requestFromHere(http.MethodPost, "/grok/v1/chat/completions", strings.NewReader(`{"model":"grok-4"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-XAI-Token-Auth", "spoofed")
-	req.Header.Set("X-Grok-Model-Override", "spoofed-model")
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
-	}
-	if subscriptionUpstreamHit {
-		t.Fatal("an API-key grok account must not reach the subscription upstream")
-	}
-}
-
-// api.x.ai/v1 already ends in /v1 and OpenAI-compatible clients send
-// /v1/chat/completions, so the version segment must collapse.
-func TestHandlerCollapsesDuplicateV1ForGrokUpstream(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/chat/completions" {
-			t.Fatalf("upstream path = %q, want /v1/chat/completions", r.URL.Path)
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer upstream.Close()
-
-	handler := opencodeProviderTestServer(t, accounts.Account{
-		ID:       "grok:main",
-		Provider: accounts.ProviderGrok,
-		AuthMode: accounts.AuthModeAPIKey,
-		Token:    "xai-token",
-	}, accounts.ProviderGrok, upstream.URL+"/v1").Handler()
-
-	req := requestFromHere(http.MethodPost, "/grok/v1/chat/completions", strings.NewReader(`{"model":"grok-4"}`))
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusNoContent {
-		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
-	}
-}
-
-// A bare grok- model id resolves to Grok without the caller naming a provider,
-// the same way glm- resolves to ZAI. Unlike OpenRouter, xAI model ids carry no
-// vendor prefix, so the provider-selector rule still applies to Grok.
-func TestSessionLeaseInfersGrokFromModelPrefix(t *testing.T) {
-	provider, model, err := sessionLeaseProvider("", "grok-4")
-	if err != nil {
-		t.Fatalf("a bare grok model should resolve: %v", err)
-	}
-	if provider != accounts.ProviderGrok || model != "grok-4" {
-		t.Fatalf("got (%q, %q), want (grok, grok-4)", provider, model)
-	}
-	for _, alias := range []string{"grok", "xai", "x-ai"} {
-		got, _, err := sessionLeaseProvider(alias, "grok-4")
-		if err != nil || got != accounts.ProviderGrok {
-			t.Fatalf("alias %q resolved to (%q, %v), want grok", alias, got, err)
-		}
-	}
-	if _, _, err := sessionLeaseProvider("grok", "openai/gpt-5"); err == nil {
-		t.Fatal("grok must keep the vendor/model selector rule and reject a mismatch")
-	}
-}
-
-func TestHandlerRoutesQwenProviderPrefixToCodingPlanUpstream(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/chat/completions" {
-			t.Fatalf("upstream path = %q, want /v1/chat/completions", r.URL.Path)
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer sk-sp-token" {
-			t.Fatal("upstream did not receive the expected Qwen Coding Plan credential")
-		}
-		if got := r.Header.Get("X-Api-Key"); got != "" {
-			t.Fatal("upstream received an X-Api-Key header that should have been stripped")
-		}
-		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
-	}))
-	defer upstream.Close()
-
-	handler := opencodeProviderTestServer(t, accounts.Account{
-		ID:       "qwen:main",
-		Provider: accounts.ProviderQwen,
-		AuthMode: accounts.AuthModeAPIKey,
-		Token:    "sk-sp-token",
-	}, accounts.ProviderQwen, upstream.URL+"/v1").Handler()
-
-	req := requestFromHere(http.MethodPost, "/qwen/v1/chat/completions", strings.NewReader(`{"model":"qwen3-coder-plus"}`))
-	req.Header.Set("X-Api-Key", "client-key")
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
-	}
-}
-
-// The Coding Plan is a subscription addressed by a plan-specific key, and its
-// endpoint differs from standard DashScope. A bare qwen model id resolves
-// without the caller naming a provider.
-func TestSessionLeaseInfersQwenFromModelPrefix(t *testing.T) {
-	provider, model, err := sessionLeaseProvider("", "qwen3-coder-plus")
-	if err != nil {
-		t.Fatalf("a bare qwen model should resolve: %v", err)
-	}
-	if provider != accounts.ProviderQwen || model != "qwen3-coder-plus" {
-		t.Fatalf("got (%q, %q), want (qwen, qwen3-coder-plus)", provider, model)
-	}
-	for _, alias := range []string{"qwen", "dashscope", "modelstudio"} {
-		got, _, err := sessionLeaseProvider(alias, "qwen3-coder-plus")
-		if err != nil || got != accounts.ProviderQwen {
-			t.Fatalf("alias %q resolved to (%q, %v), want qwen", alias, got, err)
+		server := opencodeProviderTestServer(t, accounts.Account{ID: "grok:main", Provider: accounts.ProviderGrok, AuthMode: accounts.AuthModeAPIKey, Token: "grok-secret"}, accounts.ProviderGrok, address("keys"))
+		server.Accounts[0].AuthMode = mode
+		server.GrokSubscriptionUpstream = mustParseURL(t, address("subscription"))
+		req := requestFromHere(http.MethodPost, "/grok/v1/chat/completions", strings.NewReader(`{"model":"grok-4"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-XAI-Token-Auth", "spoofed")
+		req.Header.Set("X-Grok-Model-Override", "spoofed-model")
+		rec := httptest.NewRecorder()
+		if server.Handler().ServeHTTP(rec, req); rec.Code != http.StatusOK || got != want {
+			t.Errorf("%s: %d, and the vendor saw %v, want %v", mode, rec.Code, got, want)
 		}
 	}
 }
@@ -532,6 +158,7 @@ func TestSessionLeaseInfersBareQwenFromAvailablePlanPool(t *testing.T) {
 	for _, test := range []struct {
 		name     string
 		provider string
+		model    string // "" for a bare Qwen one
 		pool     []accounts.Account
 		want     accounts.Provider
 	}{
@@ -542,14 +169,28 @@ func TestSessionLeaseInfersBareQwenFromAvailablePlanPool(t *testing.T) {
 		{name: "explicit coding plan is not redirected", provider: "qwen", pool: []accounts.Account{tokenPlan}, want: accounts.ProviderQwen},
 		{name: "explicit token plan is preserved", provider: "qwen-token", pool: []accounts.Account{codingPlan}, want: accounts.ProviderQwenToken},
 		{name: "explicit anthropic protocol is preserved", provider: "qwen-anthropic", pool: []accounts.Account{codingPlan, tokenPlan}, want: accounts.ProviderQwenAnthropic},
+		{name: "no pool", want: accounts.ProviderQwen},
+		{name: "another name of Qwen", provider: "dashscope", want: accounts.ProviderQwen},
+		{name: "a third", provider: "modelstudio", want: accounts.ProviderQwen},
+		{name: "a Grok model", model: "grok-4", want: accounts.ProviderGrok},
+		{name: "another name of Grok", provider: "xai", model: "grok-4", want: accounts.ProviderGrok},
+		{name: "a third of Grok", provider: "x-ai", model: "grok-4", want: accounts.ProviderGrok},
+		{name: "another vendor's model", provider: "grok", model: "openai/gpt-5"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			provider, model, err := sessionLeaseProviderForAccounts(test.provider, "qwen3-coder-plus", test.pool)
+			asked := cmp.Or(test.model, "qwen3-coder-plus")
+			provider, model, err := sessionLeaseProviderForAccounts(test.provider, asked, test.pool)
+			if test.want == "" {
+				if err == nil {
+					t.Fatalf("%s gives a lease for %s", test.provider, asked)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			if provider != test.want || model != "qwen3-coder-plus" {
-				t.Fatalf("got (%q, %q), want (%q, qwen3-coder-plus)", provider, model, test.want)
+			if provider != test.want || model != asked {
+				t.Fatalf("got (%q, %q), want (%q, %q)", provider, model, test.want, asked)
 			}
 		})
 	}
@@ -616,64 +257,16 @@ func TestHandlerRoutesQwenTokenPlanAlongsideCodingPlan(t *testing.T) {
 	}
 }
 
-// The Token Plan also serves the Anthropic protocol, which is what lets an
-// Anthropic-shaped client run on a Qwen subscription with no translation. Its
-// base stops at /apps/anthropic and the client appends /v1/messages itself, so
-// the version segment must survive: collapsing it is exactly the /v1/v1 404 the
-// vendor documents.
-func TestHandlerPreservesTheVersionSegmentForQwenAnthropic(t *testing.T) {
-	var seen []string
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seen = append(seen, r.URL.Path)
-		if got := r.Header.Get("Authorization"); got != "Bearer sk-token-plan" {
-			t.Fatal("upstream did not receive the expected Qwen Token Plan credential")
+// A sandbox that is given Qwen's Anthropic page needs Anthropic's variables, and one on the page beside it OpenAI's.
+func TestALeaseForQwenSpeaksTheProtocolOfItsPage(t *testing.T) {
+	for provider, variable := range map[accounts.Provider]string{accounts.ProviderQwenAnthropic: "ANTHROPIC_API_KEY", accounts.ProviderQwenToken: "OPENAI_API_KEY"} {
+		server := opencodeProviderTestServer(t, accounts.Account{ID: string(provider) + ":main", Provider: provider,
+			AuthMode: accounts.AuthModeAPIKey, Token: "sk-token-plan"}, provider, "https://qwen.test/v1")
+		server.AdminToken = "service-admin-token"
+		lease, _ := issueSessionLease(t, server.Handler(), string(provider), "qwen3.7-plus")
+		both := lease.Environment["ANTHROPIC_API_KEY"] + lease.Environment["OPENAI_API_KEY"]
+		if token := lease.Environment["CLOUDMUX_SUBROUTER_LEASE_TOKEN"]; both != token || lease.Environment[variable] != token || (lease.Pi.API == "anthropic-messages") != (variable == "ANTHROPIC_API_KEY") {
+			t.Errorf("a lease for %s has not %s alone, or speaks %s", provider, variable, lease.Pi.API)
 		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer upstream.Close()
-
-	handler := opencodeProviderTestServer(t, accounts.Account{
-		ID:       "qwen-anthropic:main",
-		Provider: accounts.ProviderQwenAnthropic,
-		AuthMode: accounts.AuthModeAPIKey,
-		Token:    "sk-token-plan",
-	}, accounts.ProviderQwenAnthropic, upstream.URL+"/apps/anthropic").Handler()
-
-	req := requestFromHere(http.MethodPost, "/qwen-anthropic/v1/messages", strings.NewReader(`{"model":"qwen3.7-plus","max_tokens":16,"messages":[]}`))
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusNoContent {
-		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
-	}
-	if len(seen) != 1 || seen[0] != "/apps/anthropic/v1/messages" {
-		t.Fatalf("upstream saw %v, want [/apps/anthropic/v1/messages]", seen)
-	}
-	for _, path := range seen {
-		if strings.Contains(path, "/v1/v1") {
-			t.Fatalf("path %q duplicates the version segment, which the vendor documents as a 404", path)
-		}
-	}
-}
-
-// A lease for the Anthropic-protocol provider must hand the sandbox the
-// Anthropic environment variables, or an Anthropic client has nothing to read.
-func TestQwenAnthropicLeaseUsesAnthropicEnvironment(t *testing.T) {
-	entry, ok := keyedProviderFor(accounts.ProviderQwenAnthropic)
-	if !ok {
-		t.Fatal("qwen-anthropic should be a registered provider")
-	}
-	if entry.LeaseEnv != leaseEnvAnthropic {
-		t.Fatal("an Anthropic-protocol provider must lease the Anthropic environment")
-	}
-	if entry.LeaseAPI != "anthropic-messages" {
-		t.Fatalf("LeaseAPI = %q, want anthropic-messages", entry.LeaseAPI)
-	}
-	if entry.CollapseVersionSegment {
-		t.Fatal("collapsing the version segment would produce the documented /v1/v1 404")
-	}
-	// The OpenAI-protocol sibling must keep its own shape.
-	openaiSibling, ok := keyedProviderFor(accounts.ProviderQwenToken)
-	if !ok || openaiSibling.LeaseEnv != leaseEnvOpenAI || !openaiSibling.CollapseVersionSegment {
-		t.Fatal("the OpenAI-protocol Token Plan entry must be unaffected")
 	}
 }

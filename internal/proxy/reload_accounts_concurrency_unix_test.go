@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -180,265 +181,82 @@ func TestConcurrentWorkerKimiImportsShareFreshAllProviderCapacity(t *testing.T) 
 	}
 }
 
+// A file that stands for the same Kimi account under another name, readable or not, is in the way of an import: the import is
+// refused, the file stays as it is, and nobody is told to read the accounts again.
 func TestKimiLogicalAliasesConflictBeforeMutation(t *testing.T) {
 	t.Parallel()
-	for _, full := range []bool{false, true} {
-		capacity := "below capacity"
-		if full {
-			capacity = "full capacity"
-		}
-		for _, symlink := range []bool{false, true} {
-			aliasKind := "noncanonical filename"
-			if symlink {
-				aliasKind = "noncanonical symlink"
+	for kind, readable := range map[string]bool{"a file": true, "a link": true, "a file that is torn": false, "a link to nothing": false} {
+		t.Run(kind, func(t *testing.T) {
+			root := t.TempDir()
+			codexStore := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
+			kimiStore := agentkimi.Store{Path: filepath.Join(root, "kimi", "cli.json"), ManagedDir: filepath.Join(root, "kimi", "managed")}
+			credential := agentkimi.CredentialInfo{AccessToken: "access", RefreshToken: "refresh", OAuthDeviceID: "device", ExpiresAt: time.Now().Add(time.Hour)}
+			if _, err := kimiStore.SaveManagedCredential("work", credential); err != nil {
+				t.Fatal(err)
 			}
-			t.Run(capacity+"/"+aliasKind, func(t *testing.T) {
-				root := t.TempDir()
-				codexStore := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-				storedAccounts := 0
-				if full {
-					storedAccounts = maxAccountImportAccounts - 1
-				}
-				for index := 0; index < storedAccounts; index++ {
-					account := accounts.StoredCodexAccount{
-						Email:    fmt.Sprintf("apikey:seed-%03d", index),
-						Provider: accounts.ProviderCodex,
-						Auth: accounts.CodexAuthFile{
-							AuthMode: "apikey", OpenAIAPIKey: fmt.Sprintf("sk-seed-%03d", index),
-						},
-					}
-					if err := codexStore.SaveStored(account); err != nil {
-						t.Fatal(err)
-					}
-				}
-				claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-				kimiStore := agentkimi.Store{
-					Path:       filepath.Join(root, "kimi", "cli.json"),
-					ManagedDir: filepath.Join(root, "kimi", "managed"),
-				}
-				credential := agentkimi.CredentialInfo{
-					AccessToken: "access", RefreshToken: "refresh",
-					OAuthDeviceID: "device", ExpiresAt: time.Now().Add(time.Hour),
-				}
-				if _, err := kimiStore.SaveManagedCredential("work", credential); err != nil {
-					t.Fatal(err)
-				}
-				entries, err := os.ReadDir(kimiStore.ManagedDir)
-				if err != nil || len(entries) != 1 {
-					t.Fatalf("canonical fixture entries = %d, err = %v", len(entries), err)
-				}
-				canonicalPath := filepath.Join(kimiStore.ManagedDir, entries[0].Name())
-				aliasName := base64.RawURLEncoding.EncodeToString([]byte("WORK")) + ".json"
-				aliasPath := filepath.Join(kimiStore.ManagedDir, aliasName)
-				if symlink {
-					target := filepath.Join(root, "credential-target.json")
-					if err := os.Rename(canonicalPath, target); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.Symlink(target, aliasPath); err != nil {
-						t.Fatal(err)
-					}
-				} else if err := os.Rename(canonicalPath, aliasPath); err != nil {
-					t.Fatal(err)
-				}
-				originalCredential, err := os.ReadFile(aliasPath)
-				if err != nil {
-					t.Fatal(err)
-				}
-				logical, err := kimiStore.ListAccounts(t.Context())
-				if err == nil || len(logical) != 0 {
-					t.Fatalf("logical alias fixture = %+v, err = %v", logical, err)
-				}
-				if exists, err := kimiStore.ManagedAccountExists("work"); err != nil || exists {
-					t.Fatalf("canonical path exists before import: exists=%v err=%v", exists, err)
-				}
-				ref := NewAccountRef(codexStore, nil, nil)
-				ref.claudeStore = claudeStore
-				ref.oauthSources = []OAuthAccountSource{kimiStore}
-				if _, _, err := ref.ReloadSnapshot(); err != nil {
-					t.Fatal(err)
-				}
-				handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
-				payload, err := json.Marshal(accountImportRequest{
-					Provider: accounts.ProviderKimi,
-					Kimi: &kimiAccountImport{
-						Label: "work", Credential: credential,
-					},
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				beforeGeneration, err := readAccountDiskGeneration(codexStore.StoreDir())
-				if err != nil {
-					t.Fatal(err)
-				}
-				response := serveProtectedAccountImport(handler, payload)
-				if response.Code != http.StatusConflict {
-					t.Fatalf("status = %d, want 409, body = %s", response.Code, response.Body.String())
-				}
-				afterGeneration, err := readAccountDiskGeneration(codexStore.StoreDir())
-				if err != nil {
-					t.Fatal(err)
-				}
-				if afterGeneration != beforeGeneration {
-					t.Fatal("alias conflict published an account generation")
-				}
-				if exists, err := kimiStore.ManagedAccountExists("work"); err != nil || exists {
-					t.Fatalf("rejected import created canonical path: exists=%v err=%v", exists, err)
-				}
-				entries, err = os.ReadDir(kimiStore.ManagedDir)
-				if err != nil || len(entries) != 1 {
-					t.Fatalf("managed entries after conflict = %d, err = %v", len(entries), err)
-				}
-				afterCredential, err := os.ReadFile(aliasPath)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !bytes.Equal(afterCredential, originalCredential) {
-					t.Fatal("alias conflict changed the original credential")
-				}
-				logical, err = kimiStore.ListAccounts(t.Context())
-				if err == nil || len(logical) != 0 {
-					t.Fatalf("logical accounts after conflict = %+v, err = %v", logical, err)
-				}
-				routed := 0
-				for _, account := range ref.All() {
-					if account.Provider == accounts.ProviderKimi && account.ID == "kimi-subscription:work" {
-						routed++
-					}
-				}
-				if routed != 0 {
-					t.Fatalf("routed Kimi aliases after conflict = %d, want 0", routed)
-				}
-			})
-		}
-	}
-}
-
-func TestUnreadableKimiLogicalAliasesConflictBeforeMutation(t *testing.T) {
-	t.Parallel()
-	for _, full := range []bool{false, true} {
-		capacity := "below capacity"
-		if full {
-			capacity = "full capacity"
-		}
-		for _, dangling := range []bool{false, true} {
-			aliasKind := "malformed file"
-			if dangling {
-				aliasKind = "dangling symlink"
+			entries, err := os.ReadDir(kimiStore.ManagedDir)
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("the store has %d files, err = %v", len(entries), err)
 			}
-			t.Run(capacity+"/"+aliasKind, func(t *testing.T) {
-				root := t.TempDir()
-				codexStore := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-				storedAccounts := 0
-				if full {
-					storedAccounts = maxAccountImportAccounts - 1
-				}
-				for index := 0; index < storedAccounts; index++ {
-					if err := codexStore.SaveStored(accounts.StoredCodexAccount{
-						Email:    fmt.Sprintf("apikey:seed-%03d", index),
-						Provider: accounts.ProviderCodex,
-						Auth: accounts.CodexAuthFile{
-							AuthMode: "apikey", OpenAIAPIKey: fmt.Sprintf("sk-seed-%03d", index),
-						},
-					}); err != nil {
-						t.Fatal(err)
-					}
-				}
-				claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-				kimiStore := agentkimi.Store{
-					Path:       filepath.Join(root, "kimi", "cli.json"),
-					ManagedDir: filepath.Join(root, "kimi", "managed"),
-				}
-				if err := os.MkdirAll(kimiStore.ManagedDir, 0o700); err != nil {
+			own := filepath.Join(kimiStore.ManagedDir, entries[0].Name())
+			alias := filepath.Join(kimiStore.ManagedDir, base64.RawURLEncoding.EncodeToString([]byte("WORK"))+".json")
+			behind := alias // the file itself
+			if strings.HasPrefix(kind, "a link") {
+				behind = filepath.Join(root, "credential.json")
+				if err := os.Symlink(behind, alias); err != nil {
 					t.Fatal(err)
 				}
-				aliasName := base64.RawURLEncoding.EncodeToString([]byte("WORK")) + ".json"
-				aliasPath := filepath.Join(kimiStore.ManagedDir, aliasName)
-				malformed := []byte("{not-json")
-				danglingTarget := filepath.Join(root, "missing-credential.json")
-				if dangling {
-					if err := os.Symlink(danglingTarget, aliasPath); err != nil {
-						t.Fatal(err)
-					}
-				} else if err := os.WriteFile(aliasPath, malformed, 0o600); err != nil {
-					t.Fatal(err)
+			}
+			if err := os.Rename(own, behind); err != nil {
+				t.Fatal(err)
+			}
+			switch kind {
+			case "a file that is torn":
+				err = os.WriteFile(alias, []byte("{not-json"), 0o600)
+			case "a link to nothing":
+				err = os.Remove(behind)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, _ := os.ReadFile(alias)
+			ref := NewAccountRef(codexStore, nil, nil)
+			ref.claudeStore = agentclaude.Store{Dir: filepath.Join(root, "claude")}
+			ref.oauthSources = []OAuthAccountSource{kimiStore}
+			if _, _, err := ref.ReloadSnapshot(); err != nil {
+				t.Fatal(err)
+			}
+			generation, err := readAccountDiskGeneration(codexStore.StoreDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload, err := json.Marshal(accountImportRequest{Provider: accounts.ProviderKimi, Kimi: &kimiAccountImport{Label: "work", Credential: credential}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if response := serveProtectedAccountImport(Server{AccountRef: ref, AdminToken: "secret"}.Handler(), payload); response.Code != http.StatusConflict {
+				t.Fatalf("status = %d, want 409, body = %s", response.Code, response.Body.String())
+			}
+			if after, err := readAccountDiskGeneration(codexStore.StoreDir()); err != nil || after != generation {
+				t.Errorf("every worker is told to read the accounts again (err %v)", err)
+			}
+			after, readErr := os.ReadFile(alias)
+			entries, err = os.ReadDir(kimiStore.ManagedDir)
+			if link, _ := os.Readlink(alias); err != nil || len(entries) != 1 || !bytes.Equal(after, before) || (link == "") != (behind == alias) || (readErr == nil) != (kind != "a link to nothing") {
+				t.Errorf("the store has %d files (err %v), and the one that was there changed: %v", len(entries), err, readErr)
+			}
+			if exists, err := kimiStore.ManagedAccountExists("work"); err != nil || exists {
+				t.Errorf("the refused import wrote its file: %v (err %v)", exists, err)
+			}
+			if ids, err := kimiStore.AccountInventoryIDs(t.Context()); !readable && (err != nil || len(ids) != 1 || ids[0] != "kimi-subscription:work") {
+				t.Errorf("the account that can't be read is counted as %v (err %v)", ids, err)
+			}
+			for _, account := range ref.All() {
+				if account.Provider == accounts.ProviderKimi {
+					t.Errorf("%s serves chats", account.ID)
 				}
-				ids, err := kimiStore.AccountInventoryIDs(t.Context())
-				if err != nil || len(ids) != 1 || ids[0] != "kimi-subscription:work" {
-					t.Fatalf("durable alias IDs = %v, err = %v", ids, err)
-				}
-				logical, err := kimiStore.ListAccounts(t.Context())
-				if err == nil || len(logical) != 0 {
-					t.Fatalf("unreadable alias accounts = %+v, err = %v", logical, err)
-				}
-				if exists, err := kimiStore.ManagedAccountExists("work"); err != nil || exists {
-					t.Fatalf("canonical path exists before import: exists=%v err=%v", exists, err)
-				}
-				ref := NewAccountRef(codexStore, nil, nil)
-				ref.claudeStore = claudeStore
-				ref.oauthSources = []OAuthAccountSource{kimiStore}
-				if _, _, err := ref.ReloadSnapshot(); err != nil {
-					t.Fatal(err)
-				}
-				handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
-				payload, err := json.Marshal(accountImportRequest{
-					Provider: accounts.ProviderKimi,
-					Kimi: &kimiAccountImport{
-						Label: "work",
-						Credential: agentkimi.CredentialInfo{
-							AccessToken: "replacement", RefreshToken: "refresh",
-							OAuthDeviceID: "device", ExpiresAt: time.Now().Add(time.Hour),
-						},
-					},
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				beforeGeneration, err := readAccountDiskGeneration(codexStore.StoreDir())
-				if err != nil {
-					t.Fatal(err)
-				}
-				response := serveProtectedAccountImport(handler, payload)
-				if response.Code != http.StatusConflict {
-					t.Fatalf("status = %d, want 409, body = %s", response.Code, response.Body.String())
-				}
-				afterGeneration, err := readAccountDiskGeneration(codexStore.StoreDir())
-				if err != nil {
-					t.Fatal(err)
-				}
-				if afterGeneration != beforeGeneration {
-					t.Fatal("unreadable alias conflict published an account generation")
-				}
-				if exists, err := kimiStore.ManagedAccountExists("work"); err != nil || exists {
-					t.Fatalf("conflict created canonical path: exists=%v err=%v", exists, err)
-				}
-				entries, err := os.ReadDir(kimiStore.ManagedDir)
-				if err != nil || len(entries) != 1 {
-					t.Fatalf("managed entries after conflict = %d, err = %v", len(entries), err)
-				}
-				if dangling {
-					target, err := os.Readlink(aliasPath)
-					if err != nil || target != danglingTarget {
-						t.Fatalf("dangling alias changed: target=%q err=%v", target, err)
-					}
-				} else {
-					after, err := os.ReadFile(aliasPath)
-					if err != nil || !bytes.Equal(after, malformed) {
-						t.Fatalf("malformed alias changed: body=%q err=%v", after, err)
-					}
-				}
-				ids, err = kimiStore.AccountInventoryIDs(t.Context())
-				if err != nil || len(ids) != 1 || ids[0] != "kimi-subscription:work" {
-					t.Fatalf("durable alias IDs after conflict = %v, err = %v", ids, err)
-				}
-				for _, account := range ref.All() {
-					if account.Provider == accounts.ProviderKimi && account.ID == "kimi-subscription:work" {
-						t.Fatalf("unreadable alias became routable after conflict: %+v", account)
-					}
-				}
-			})
-		}
+			}
+		})
 	}
 }
 

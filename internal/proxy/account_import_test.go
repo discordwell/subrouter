@@ -21,15 +21,6 @@ import (
 	agentkimi "github.com/discordwell/subrouter/internal/agents/kimi"
 )
 
-type failingAccountInventorySource struct {
-	stubOAuthSource
-	err error
-}
-
-func (s failingAccountInventorySource) AccountInventoryCount(context.Context) (int, error) {
-	return 0, s.err
-}
-
 func TestAccountImportCodexPersistsAndHotLoadsWithoutReturningSecrets(t *testing.T) {
 	codexStore := accounts.CodexStore{Dir: t.TempDir()}
 	claudeStore := agentclaude.Store{Dir: t.TempDir()}
@@ -123,6 +114,8 @@ func TestAccountImportSeparatesCodexWorkspacesWithOneEmail(t *testing.T) {
 	}
 }
 
+// An account that is sent under another name of its provider is stored under the provider's own, a declared one's and that of the
+// two protocols that share one Qwen plan.
 func TestAccountImportCanonicalizesDeclaredProviderAlias(t *testing.T) {
 	resetConfiguredProviders(t)
 	if err := ConfigureOpenAICompatibleProviders([]OpenAICompatibleProvider{{
@@ -130,47 +123,15 @@ func TestAccountImportCanonicalizesDeclaredProviderAlias(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	codexStore := accounts.CodexStore{Dir: t.TempDir()}
-	ref := NewAccountRef(codexStore, nil, nil)
-	ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
-	handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
-	payload, err := json.Marshal(map[string]any{
-		"provider": "acme",
-		"codex": accounts.StoredCodexAccount{
-			Email: "acme:work",
-			Auth:  accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "test-provider-key"},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp := serveProtectedAccountImport(handler, payload)
-	if resp.Code != http.StatusOK {
-		t.Fatalf("status = %d body = %s", resp.Code, resp.Body.String())
-	}
-	stored, ok, err := codexStore.FindStored("acme-relay:work")
-	if err != nil || !ok {
-		t.Fatalf("canonical account found=%t err=%v", ok, err)
-	}
-	if stored.Provider != accounts.Provider("acme-relay") {
-		t.Fatalf("stored provider = %q, want acme-relay", stored.Provider)
-	}
-	if _, aliasExists, err := codexStore.FindStored("acme:work"); err != nil || aliasExists {
-		t.Fatalf("alias storage entry exists=%t err=%v", aliasExists, err)
-	}
-}
-
-func TestAccountImportCanonicalizesSharedSubscriptionOwner(t *testing.T) {
-	input := accountImportRequest{
-		Provider: accounts.ProviderQwenAnthropic,
-		Codex: &accounts.StoredCodexAccount{
-			Email: "qwen-anthropic:work",
-			Auth:  accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "test-provider-key"},
-		},
-	}
-	canonicalizeAccountImportProvider(&input)
-	if input.Provider != accounts.ProviderQwenToken || input.Codex.Provider != accounts.ProviderQwenToken || input.Codex.Email != "qwen-token:work" {
-		t.Fatalf("canonical input = %+v, want qwen-token owner", input)
+	for alias, own := range map[string]accounts.Provider{"acme": "acme-relay", string(accounts.ProviderQwenAnthropic): accounts.ProviderQwenToken} {
+		handler, codexStore, _ := importServer(t)
+		payload := `{"provider":"` + alias + `","codex":{"email":"` + alias + `:work","auth":{"auth_mode":"apikey","OPENAI_API_KEY":"test-provider-key"}}}`
+		if resp := serveProtectedAccountImport(handler, []byte(payload)); resp.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d body = %s", alias, resp.Code, resp.Body.String())
+		}
+		if stored, err := codexStore.ListStored(); err != nil || len(stored) != 1 || stored[0].Provider != own || stored[0].Email != string(own)+":work" {
+			t.Errorf("%s: stored %+v (err %v), want one account of %s", alias, stored, err, own)
+		}
 	}
 }
 
@@ -201,9 +162,12 @@ func TestAccountImportRefusesAWrongNameWithoutWriting(t *testing.T) {
 	for reason, payload := range map[string][]byte{
 		"identity does not match":        mismatch,
 		"account identifier is invalid":  keyImport(`apikey:founders\u001b[2J`, "sk-test-secret"),
+		"unsupported":                    []byte(`{"provider":"unsupported"}`),
+		"payload is incomplete":          []byte(`{"provider":"claude","claude":{"name":"work","credential":{"accessToken":"access-secret"}}}`),
 		"Claude profile name is invalid": []byte(`{"provider":"claude","claude":{"name":"founders\u001b[2J@example.com","credential":{"accessToken":"access-secret","refreshToken":"refresh-secret"}}}`),
 	} {
 		handler, codexStore, claudeStore := importServer(t)
+		before, _ := readAccountDiskGeneration(codexStore.StoreDir())
 		if resp := serveProtectedAccountImport(handler, payload); resp.Code != http.StatusBadRequest || !strings.Contains(resp.Body.String(), reason) {
 			t.Errorf("status = %d, body = %s, want 400 because %s", resp.Code, resp.Body.String(), reason)
 		}
@@ -211,29 +175,9 @@ func TestAccountImportRefusesAWrongNameWithoutWriting(t *testing.T) {
 		if profiles := claudeStore.ListProfiles(); err != nil || len(stored)+len(profiles) != 0 {
 			t.Errorf("%s: %d Codex records (err %v) and the profiles %+v were stored", reason, len(stored), err, profiles)
 		}
-	}
-}
-
-func TestRejectedAccountImportDoesNotPublishGeneration(t *testing.T) {
-	codexStore := accounts.CodexStore{Dir: t.TempDir()}
-	ref := NewAccountRef(codexStore, nil, nil)
-	ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
-	handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
-
-	before, err := readAccountDiskGeneration(codexStore.StoreDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	response := serveProtectedAccountImport(handler, []byte(`{"provider":"unsupported"}`))
-	if response.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400, body = %s", response.Code, response.Body.String())
-	}
-	after, err := readAccountDiskGeneration(codexStore.StoreDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if after != before {
-		t.Fatalf("rejected import published generation %q, previous %q", after, before)
+		if after, err := readAccountDiskGeneration(codexStore.StoreDir()); err != nil || after != before {
+			t.Errorf("%s: every worker is told to read the accounts again (err %v)", reason, err)
+		}
 	}
 }
 
@@ -334,35 +278,6 @@ func TestAccountImportReportsUnreadableClaudeRegistry(t *testing.T) {
 	}
 }
 
-func TestAccountImportReportsUnavailableOAuthInventoryWithoutDetails(t *testing.T) {
-	codexStore := accounts.CodexStore{Dir: t.TempDir()}
-	ref := NewAccountRef(codexStore, nil, nil)
-	ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
-	secretDetail := filepath.Join(t.TempDir(), "private-inventory.json")
-	ref.oauthSources = []OAuthAccountSource{&failingAccountInventorySource{
-		stubOAuthSource: stubOAuthSource{provider: accounts.ProviderKimi},
-		err:             fmt.Errorf("read %s: denied", secretDetail),
-	}}
-	handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
-	payload, err := json.Marshal(map[string]any{
-		"provider": accounts.ProviderCodex,
-		"codex": accounts.StoredCodexAccount{
-			Email: "apikey:new", Provider: accounts.ProviderCodex,
-			Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-new"},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	response := serveProtectedAccountImport(handler, payload)
-	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "account inventory unavailable for kimi") {
-		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
-	}
-	if strings.Contains(response.Body.String(), secretDetail) || strings.Contains(response.Body.String(), "private-inventory.json") {
-		t.Fatalf("inventory error leaked source details: %s", response.Body.String())
-	}
-}
-
 // A body that does not say its length is cut off too.
 func TestAccountImportRefusesAnOversizedBody(t *testing.T) {
 	handler, _, _ := importServer(t)
@@ -446,68 +361,6 @@ func TestAccountImportCapsDistinctAccountsButAllowsCredentialRotation(t *testing
 	}
 }
 
-func TestAccountImportCapacityCountsEveryProviderFromDisk(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	codexStore := accounts.CodexStore{Dir: filepath.Join(root, "codex", "accounts")}
-	for index := 0; index < maxAccountImportAccounts-2; index++ {
-		account := accounts.StoredCodexAccount{
-			Email:    fmt.Sprintf("apikey:seed-%03d", index),
-			Provider: accounts.ProviderCodex,
-			Auth: accounts.CodexAuthFile{
-				AuthMode: "apikey", OpenAIAPIKey: fmt.Sprintf("sk-seed-%03d", index),
-			},
-		}
-		if err := codexStore.SaveStored(account); err != nil {
-			t.Fatal(err)
-		}
-	}
-	claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-	if _, err := claudeStore.UpsertCredentialProfile("claude-work", agentclaude.CredentialInfo{
-		AccessToken: "claude-access", RefreshToken: "claude-refresh",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	kimiStore := agentkimi.Store{
-		Path:       filepath.Join(root, "kimi", "cli.json"),
-		ManagedDir: filepath.Join(root, "kimi", "managed"),
-	}
-	if _, err := kimiStore.SaveManagedCredential("kimi-work", agentkimi.CredentialInfo{
-		AccessToken: "kimi-access", RefreshToken: "kimi-refresh",
-		OAuthDeviceID: "device-kimi-work", ExpiresAt: time.Now().Add(time.Hour),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	ref := NewAccountRef(codexStore, nil, nil)
-	ref.claudeStore = claudeStore
-	ref.oauthSources = []OAuthAccountSource{kimiStore}
-	handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
-	newAccount := accounts.StoredCodexAccount{
-		Email:    "apikey:over-mixed-limit",
-		Provider: accounts.ProviderCodex,
-		Auth:     accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-over-mixed-limit"},
-	}
-	payload, err := json.Marshal(map[string]any{"provider": "codex", "codex": newAccount})
-	if err != nil {
-		t.Fatal(err)
-	}
-	beforeGeneration, err := readAccountDiskGeneration(codexStore.StoreDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	response := serveProtectedAccountImport(handler, payload)
-	if response.Code != http.StatusInsufficientStorage {
-		t.Fatalf("status = %d, want 507, body = %s", response.Code, response.Body.String())
-	}
-	afterGeneration, err := readAccountDiskGeneration(codexStore.StoreDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if afterGeneration != beforeGeneration {
-		t.Fatal("mixed-provider capacity rejection published an account generation")
-	}
-}
-
 func TestPartialOAuthInventoryErrorDoesNotBlockOtherProviderImport(t *testing.T) {
 	root := t.TempDir()
 	codexStore := accounts.CodexStore{Dir: filepath.Join(root, "codex", "accounts")}
@@ -556,49 +409,40 @@ func TestPartialOAuthInventoryErrorDoesNotBlockOtherProviderImport(t *testing.T)
 	}
 }
 
+// While the accounts of one kind can't be read, nobody can say whether one more is new, so none is taken, by either door. The
+// answer names the kind and no path.
 func TestUnreadableMultiAccountOAuthInventoryFailsClosed(t *testing.T) {
-	root := t.TempDir()
-	codexStore := accounts.CodexStore{Dir: filepath.Join(root, "codex", "accounts")}
-	claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-	kimiStore := agentkimi.Store{
-		Path:       filepath.Join(root, "kimi", "cli.json"),
-		ManagedDir: filepath.Join(root, "kimi", "managed"),
-	}
-	if err := os.MkdirAll(filepath.Dir(kimiStore.ManagedDir), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(kimiStore.ManagedDir, []byte("not-a-directory"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ref := NewAccountRef(codexStore, nil, nil)
-	ref.claudeStore = claudeStore
-	ref.oauthSources = []OAuthAccountSource{kimiStore}
-	handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
-	newAccount := accounts.StoredCodexAccount{
-		Email: "apikey:new", Provider: accounts.ProviderCodex,
-		Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-new"},
-	}
-	payload, err := json.Marshal(map[string]any{"provider": "codex", "codex": newAccount})
-	if err != nil {
-		t.Fatal(err)
-	}
-	beforeGeneration, err := readAccountDiskGeneration(codexStore.StoreDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	response := serveProtectedAccountImport(handler, payload)
-	if response.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503, body = %s", response.Code, response.Body.String())
-	}
-	if strings.Contains(response.Body.String(), kimiStore.ManagedDir) {
-		t.Fatalf("Kimi inventory error leaked its path: %s", response.Body.String())
-	}
-	afterGeneration, err := readAccountDiskGeneration(codexStore.StoreDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if afterGeneration != beforeGeneration {
-		t.Fatal("unreadable durable inventory published an account generation")
+	for _, broken := range []string{"kimi", "claude"} {
+		root := t.TempDir()
+		codexStore := accounts.CodexStore{Dir: filepath.Join(root, "codex", "accounts")}
+		claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
+		kimiStore := agentkimi.Store{Path: filepath.Join(root, "kimi", "cli.json"), ManagedDir: filepath.Join(root, "kimi", "managed")}
+		unreadable := map[string]string{"kimi": kimiStore.ManagedDir, "claude": claudeStore.ProfilesPath()}[broken]
+		if err := os.MkdirAll(filepath.Dir(unreadable), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(unreadable, []byte("{neither a list nor a folder"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ref := NewAccountRef(codexStore, nil, nil)
+		ref.claudeStore = claudeStore
+		ref.oauthSources = []OAuthAccountSource{kimiStore}
+		server := Server{AccountRef: ref, AdminToken: "secret"}
+		before, err := readAccountDiskGeneration(codexStore.StoreDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for door, response := range map[string]*httptest.ResponseRecorder{
+			"an administrator's": serveProtectedAccountImport(server.Handler(), keyImport("apikey:new", "sk-new")),
+			"a tenant's":         serveTenantAccountUpload(&server, `{"provider":"openai-apikey","label":"work","apiKey":"sk-new"}`),
+		} {
+			if text := response.Body.String(); response.Code != http.StatusServiceUnavailable || !strings.Contains(text, "account inventory unavailable for "+broken) || strings.Contains(text, root) {
+				t.Errorf("%s accounts unreadable, by %s door: %d %s", broken, door, response.Code, text)
+			}
+		}
+		if after, err := readAccountDiskGeneration(codexStore.StoreDir()); err != nil || after != before {
+			t.Errorf("%s accounts unreadable: every worker is told to read the accounts again (err %v)", broken, err)
+		}
 	}
 }
 
