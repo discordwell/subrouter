@@ -102,7 +102,8 @@ func (s *supervisor) adopt(given *handover) {
 }
 
 // renew looks at each tick of the probe whether this process still runs the build that serves. It goes on in that one once no old
-// worker is left. sr update needs no word for it, and one that was killed halfway leaves the old build under the program's name.
+// worker is left and its trial is over, since until then the build that is known to work judges it. sr update needs no word for it,
+// and one that was killed halfway leaves the old build under the program's name.
 func (s *supervisor) renew() {
 	if !s.upgradeMu.TryLock() {
 		return
@@ -113,7 +114,7 @@ func (s *supervisor) renew() {
 	if file == s.startedFrom || file != s.staysOutOf {
 		s.stays, s.staysOutOf = "", ""
 	}
-	if !s.accepting() || worker.file != file || workerAlreadyExited(worker) || file == s.startedFrom || file == s.staysOutOf || s.countWorkers() > 1 {
+	if !s.accepting() || worker.file != file || workerAlreadyExited(worker) || file == s.startedFrom || file == s.staysOutOf || s.countWorkers() > 1 || s.trying() || s.known.refused(file) {
 		return
 	}
 	err := s.checkHandover(target)

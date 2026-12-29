@@ -166,7 +166,7 @@ func (s *supervisor) openMissing() {
 		}
 	}
 	if s.owed {
-		if err := s.changeWorker(s.known.wanted(s.config.WorkerBin), false); err != nil {
+		if err := s.changeWorker(s.wanted(), false); err != nil {
 			slog.Error("a socket can be opened now, and no new worker comes up to take it", "do", "read what the worker logged", "error", err)
 		}
 	}
@@ -214,11 +214,8 @@ func (s *supervisor) look(next *workerGeneration) error {
 	if err != nil {
 		return fmt.Errorf("it does not say what it has: %w", err)
 	}
-	before, err := s.pageOf(s.activeWorker(), 2*time.Second)
-	if err == nil && before.Accounts != nil && after.Accounts != nil && *after.Accounts < *before.Accounts {
-		return fmt.Errorf("it has %d accounts, and the one before had %d", *after.Accounts, *before.Accounts)
-	}
-	return nil
+	before, _ := s.pageOf(s.activeWorker(), 2*time.Second) // one that is silent has nothing to lose
+	return proxy.LostSince(before, after)
 }
 
 // hungLeaver is how long a worker that leaves may say nothing on its line. Its last ten minutes, in which the line is closed

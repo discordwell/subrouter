@@ -133,7 +133,10 @@ func TestABuildThatDiesAsTheSupervisorMakesWay(t *testing.T) {
 	}
 	t.Parallel()
 	m := updatable(t, machineOf{provider: friendlyProvider(t).URL})
+	over := m.onTrial(t)
 	m.good(t, "v9.9.2 serves now, .*", m.build(t, "v9.9.2", "sup-dies"))
+	m.serves(t, "on trial")
+	over()
 	select {
 	case <-m.exited:
 	case <-time.After(time.Minute):
@@ -171,8 +174,11 @@ func (m *updatedMachine) exitedBy(limit time.Duration) bool {
 func TestAWorkerEndsAtTheChangeOfBuild(t *testing.T) {
 	t.Parallel()
 	m := updatable(t, machineOf{provider: friendlyProvider(t).URL})
+	over := m.onTrial(t)
 	m.good(t, "v9.9.2 serves now, .*", m.build(t, "v9.9.2", "sup-kills"))
+	m.serves(t, "on trial")
 	before := m.serving(t)
+	over()
 	m.supervisedBy(t, m.program)
 	now := m.until(t, "served by another worker", func(now supervisorControlStatus) bool { return now.Worker.PID != before && tcpAnswers(m.address) })
 	if now.WorkerProbe.LastReplacement != nil {
@@ -192,6 +198,7 @@ func TestASupervisorToldAtTheChangeOfItsBuild(t *testing.T) {
 			t.Parallel()
 			m := updatable(t, machineOf{provider: friendlyProvider(t).URL})
 			m.good(t, "v9.9.2 serves now, .*", m.build(t, "v9.9.2", "sup-late"))
+			m.serves(t, "on trial")
 			for deadline := time.Now().Add(time.Minute); !strings.Contains(m.output.String(), "a new build begins"); time.Sleep(5 * time.Millisecond) {
 				if time.Now().After(deadline) {
 					t.Fatal("the supervisor never went on in the new build")

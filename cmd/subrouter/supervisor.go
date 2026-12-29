@@ -57,6 +57,8 @@ type supervisorConfig struct {
 	// an unready incumbent: a box whose Codex logins are all dead is never
 	// ready, and could not be upgraded otherwise.
 	incumbentReady func() bool
+	// answers hears that the new worker answers on its line; nil is nobody.
+	answers func()
 	// Reload makes this process ask the supervisor on ControlSocket for a new
 	// worker, and supervise nothing itself.
 	Reload bool
@@ -75,6 +77,8 @@ type workerGeneration struct {
 	identity  processExecutableIdentity
 	file      string // what it was started from (fileID), whatever that is called now
 	done      chan struct{}
+	turnsAway bool // it serves nobody, so it leaves once the next one answers
+	letGo     bool // it was told to leave, and no other serves yet
 
 	mu  sync.Mutex
 	err error
@@ -113,6 +117,9 @@ type supervisor struct {
 	owed      bool         // the worker that serves lacks one of the sockets
 	since     time.Time    // when the worker that serves began
 	known     builds
+	trial     *onTrial // the build that came last
+	instead   string   // why the build that should serve does not, while another one does
+	young     int      // workers in a row that ended within steadyAfter
 	told      atomic.Pointer[told]
 
 	// The change of this process's own build (supervisor_renew.go). upgradeMu guards these three.
@@ -454,8 +461,12 @@ func startWorkerGeneration(ctx context.Context, config supervisorConfig, role ge
 		launchArgs, launchEnv = config.WorkerArgs, nil
 	}
 	socketDir, err := os.MkdirTemp("", "subrouter-worker-")
-	if err != nil {
-		return nil, err
+	if err != nil { // a full disk is no reason for a machine to have no worker
+		inMemory, none := os.MkdirTemp("/dev/shm", "subrouter-worker-")
+		if none != nil {
+			return nil, err
+		}
+		socketDir = inMemory
 	}
 	if err := os.Chmod(socketDir, 0o700); err != nil {
 		_ = os.RemoveAll(socketDir)
@@ -510,7 +521,7 @@ func startWorkerGeneration(ctx context.Context, config supervisorConfig, role ge
 	if role == generationInitial { // nobody serves meanwhile, and it is taken in any case
 		unready = min(unready, firstUnready)
 	}
-	answered, err := waitForWorkerReady(ctx, generation, config.ReadyTimeout, unready)
+	answered, err := waitForWorkerReady(ctx, generation, config.ReadyTimeout, unready, config.answers)
 	if err != nil {
 		// A worker that never answered is not serving anything, so binding in
 		// front of it would only turn connection refused into 502s while
@@ -553,7 +564,7 @@ func reportDelayedWorkerReadiness(generation *workerGeneration, timeout time.Dur
 	if deadline < time.Minute {
 		deadline = time.Minute
 	}
-	if _, err := waitForWorkerReady(context.Background(), generation, deadline, deadline); err != nil {
+	if _, err := waitForWorkerReady(context.Background(), generation, deadline, deadline, nil); err != nil {
 		if !workerAlreadyExited(generation) {
 			slog.Error("worker is serving but still not ready", "generation", generation.id, "waited", deadline, "error", err)
 		}
@@ -580,8 +591,8 @@ func terminateWorker(worker *workerGeneration, gracePeriod time.Duration) {
 // answers 503 is listening and can serve proxy traffic; one that never answers
 // is not serving anything, and the two deserve different decisions. The wait
 // ends after timeout, or when the worker has answered for as long as unready
-// and still is not ready.
-func waitForWorkerReady(running context.Context, generation *workerGeneration, timeout, unready time.Duration) (bool, error) {
+// and still is not ready. answers hears of its first answer.
+func waitForWorkerReady(running context.Context, generation *workerGeneration, timeout, unready time.Duration, answers func()) (bool, error) {
 	ctx, cancel := context.WithTimeout(running, timeout)
 	defer cancel()
 	transport := workerTransport(generation)
@@ -598,7 +609,9 @@ func waitForWorkerReady(running context.Context, generation *workerGeneration, t
 		response, err := client.Do(request)
 		if err == nil {
 			if !answered {
-				answered, since = true, time.Now()
+				if answered, since = true, time.Now(); answers != nil {
+					answers()
+				}
 			}
 			_ = response.Body.Close()
 			if response.StatusCode == http.StatusOK {
@@ -702,24 +715,34 @@ func (s *supervisor) run(signals chan os.Signal) error {
 }
 
 // begin starts the first worker. Only when that serves does the supervisor take commands, which is how a deploy knows that the
-// service is up, and give the Claude socket its path, which a process standing by has until then.
+// service is up, and give the Claude socket its path, which a process standing by has until then. Where no build that is kept here
+// starts it ends, and the service manager starts it again.
 func (s *supervisor) begin() error {
 	if s.activeWorker() == nil { // else the build before left its own
-		config := s.config
-		config.WorkerBin = s.known.wanted(config.WorkerBin)
-		first, err := startWorkerGeneration(s.running, config, generationInitial, s.sockets)
-		if err == nil {
-			if err = s.serveWith(first); err != nil {
-				terminateWorker(first, time.Second)
+		wanted := s.wanted()
+		first, err := s.startFirst(wanted)
+		if err != nil && s.accepting() {
+			for _, other := range s.others(wanted) {
+				var none error
+				if first, none = s.startFirst(other); none == nil {
+					break
+				}
 			}
 		}
-		if err != nil && !s.accepting() {
+		if !s.accepting() {
 			return nil
-		} else if err != nil {
+		} else if first == nil {
 			return err
 		}
 		s.take(first)
+		s.tryAgain()
+		if err != nil {
+			s.missing(wanted, err)
+			s.bringLater(first, firstRest)
+		}
 	}
+	s.known.Control = s.config.ControlSocket
+	s.known.write()
 	if err := prepareControlSocket(s.config.ControlSocket); err != nil {
 		return err
 	}
@@ -729,7 +752,7 @@ func (s *supervisor) begin() error {
 	}
 	// Before anybody can ask what became of it, as a process standing by does.
 	s.claudeSocket.start(func(name net.Listener) error { _, err := name.Accept(); return err }, slog.Default())
-	s.told.Store(&told{s.known, s.unopened, s.stays})
+	s.tell()
 	s.control = &http.Server{Handler: s.controlHandler(), ReadHeaderTimeout: 5 * time.Second}
 	if err := os.Chmod(s.config.ControlSocket, 0o600); err != nil {
 		return errors.Join(err, control.Close())
@@ -742,6 +765,20 @@ func (s *supervisor) begin() error {
 	go s.runWorkerProbe(s.running)
 	slog.Info("subrouter supervisor holds its sockets", "sockets", len(s.sockets), "control_socket", s.config.ControlSocket, "worker", s.activeWorker().id)
 	return nil
+}
+
+func (s *supervisor) startFirst(program string) (*workerGeneration, error) {
+	config := s.config
+	config.WorkerBin = program
+	first, err := startWorkerGeneration(s.running, config, generationInitial, s.sockets)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.serveWith(first); err != nil {
+		terminateWorker(first, time.Second)
+		return nil, err
+	}
+	return first, nil
 }
 
 func (s *supervisor) fail(err error) {
@@ -772,7 +809,7 @@ func prepareControlSocket(path string) error {
 
 // upgradeWith puts a new worker in the place of the one that serves. launch is what it runs with; nil keeps what the last one had.
 // Its arguments and environment are those of every worker after it too, unless it does not come up. A build that is named is for
-// this one worker, and gets the program's name from whoever asked.
+// this one worker, and gets the program's name from whoever asked. One on trial stays when somebody applies a setting meanwhile.
 func (s *supervisor) upgradeWith(launch *workerLaunch) error {
 	s.upgradeMu.Lock()
 	defer s.unlock()
@@ -780,25 +817,37 @@ func (s *supervisor) upgradeWith(launch *workerLaunch) error {
 		return errStopping
 	}
 	previousArgs, previousEnv := s.config.WorkerArgs, s.config.WorkerEnv
-	start := s.known.wanted(s.config.WorkerBin)
+	start := s.wanted()
 	switch {
 	case launch != nil && launch.Start != "":
 		start = launch.Start
 		if said, err := s.check(start, nil); err != nil {
 			return fmt.Errorf("it could not be the supervisor of this machine: %w: %s", err, said)
 		}
-	case launch != nil:
+	case launch != nil && !launch.Back:
 		s.config.WorkerArgs, s.config.WorkerEnv = launch.Args, launch.Env
 	}
 	before := s.activeWorker()
+	named := launch != nil && launch.Start != ""
+	if path := before.command.Path; !named && (launch == nil || !launch.Back) && s.trying() && fileID(path) == before.file {
+		start = path // it has the program's name only once sr update has seen it serve
+	}
+	said, _ := s.pageOf(before, 2*time.Second)
+	s.measure(before, said)
 	if err := s.changeWorker(start, true); err != nil {
 		s.config.WorkerArgs, s.config.WorkerEnv = previousArgs, previousEnv
 		return err
 	}
-	if s.activeWorker().file != before.file { // what the build before did is no fault of this one
+	if s.young = 0; named || s.activeWorker().file != before.file { // what the build before did is no fault of this one
 		s.known.Exits, s.known.Starts = nil, nil
-		s.known.write()
 	}
+	if named {
+		if s.known.TakenBack = (refusedBuild{}); s.known.Refused.File == s.activeWorker().file { // a person wants it all the same
+			s.known.Refused = refusedBuild{}
+		}
+		s.try(said)
+	}
+	s.known.write()
 	return nil
 }
 
@@ -827,7 +876,7 @@ func (s *supervisor) changeWorker(start string, asked bool) error {
 	config := s.config
 	config.WorkerBin, config.incumbentReady = start, s.activeWorkerReady
 	sockets, dropped, unopened, err := openAddresses(s.sockets)
-	if err != nil {
+	if err != nil { // config.json is no good and has no good copy, so no worker would start either
 		return err
 	}
 	if s.unopened = unopened; len(unopened) > 0 {
@@ -837,7 +886,17 @@ func (s *supervisor) changeWorker(start string, asked bool) error {
 		}
 		slog.Error("an address of config.json can't be opened, and what was open stays open", "do", "correct it, or let the machine have it", "error", strings.Join(unopened, "; "))
 	}
-	next, err := startWorkerGeneration(s.running, config, generationReplacement, sockets)
+	role := generationReplacement
+	if before := s.activeWorker(); !asked && (before.turnsAway || before.gone()) {
+		role = generationInitial
+		config.answers = func() {
+			if before.turnsAway && !before.gone() {
+				_ = before.command.Process.Signal(retireSignal)
+				before.letGo = true
+			}
+		}
+	}
+	next, err := startWorkerGeneration(s.running, config, role, sockets)
 	if err != nil {
 		s.closeNew(sockets)
 		return err
@@ -859,8 +918,11 @@ func (s *supervisor) changeWorker(start string, asked bool) error {
 		}()
 		return err
 	}
-	s.sockets, s.owed = sockets, false
+	s.sockets, s.owed, s.instead = sockets, false, ""
 	before := s.take(next)
+	if !asked {
+		s.tryAgain()
+	}
 	_ = before.command.Process.Signal(retireSignal)
 	slog.Info("subrouter worker switched", "from", before.id, "to", next.id)
 	go s.sayGoodbye(before)
@@ -879,30 +941,154 @@ func (s *supervisor) activeWorkerReady() bool {
 	return err == nil && status == http.StatusOK
 }
 
+// gone is whether nobody accepts for it any more.
+func (g *workerGeneration) gone() bool { return g.letGo || workerAlreadyExited(g) }
+
+// How long the supervisor waits before it tries again to have the wanted build serve: firstRest, then twice as long each time, up to
+// longestRest where nobody serves meanwhile, and up to an hour where another build does. A worker that served for steadyAfter did come
+// up, and the next one is not kept waiting. Variables for tests.
+var firstRest, longestRest, steadyAfter = time.Second, 30 * time.Second, 10 * time.Second
+
 func (s *supervisor) monitorWorker(worker *workerGeneration) {
 	err := worker.waitError()
 	s.upgradeMu.Lock()
 	defer s.unlock()
-	if !s.accepting() || s.activeWorker() != worker {
+	if !s.accepting() || s.activeWorker() != worker || worker.letGo { // whoever told it to leave brings the next one
 		return
 	}
 	slog.Error("active subrouter worker exited", "generation", worker.id, "pid", worker.command.Process.Pid, "error", err)
-	if replaceErr := s.changeWorker(s.afterFailure(), false); replaceErr != nil {
-		slog.Error("subrouter worker recovery failed", "generation", worker.id, "error", replaceErr)
-		s.fail(fmt.Errorf("active worker recovery failed: %w", replaceErr))
+	ended := "it ended with no error"
+	if err != nil {
+		ended = err.Error()
+	}
+	if s.young++; s.now().Sub(s.since) > steadyAfter {
+		s.young = 0
+	}
+	if program := s.afterFailure("its worker ended: " + ended); s.young < 4 {
+		s.bring(program, firstRest)
+	} else {
+		s.instead = "each worker ends within seconds, the last because " + ended
+		s.bringLater(worker, firstRest) // it did come up, so no longer than that is nobody there
 	}
 }
 
-// afterFailure is what to start in the place of a worker that exited or fell silent. At the third time in ten minutes a program that
-// never held makes way for the build before. Else a process standing by for the Claude socket has it then, since it serves sooner
-// than a new worker reports ready. PATCHES section 77.3.
-func (s *supervisor) afterFailure() string {
+// wanted is the build that should serve (builds.wanted). Where that was refused and none from before has a name here, it is another
+// one that starts, if there is one.
+func (s *supervisor) wanted() string {
+	program := s.known.wanted(s.config.WorkerBin)
+	if file := fileID(program); file != "" && file == s.known.Refused.File {
+		if others := s.others(program); len(others) > 0 && !s.known.refused(fileID(others[0])) {
+			return others[0]
+		}
+	}
+	return program
+}
+
+// others are the builds here that can serve where first does not, the best first: the program, the one before, the one that this
+// process runs, whose file may be gone, and what an update left halfway. One that was refused comes last, and is better than none.
+func (s *supervisor) others(first string) (paths []string) {
+	program, own := s.config.WorkerBin, "/proc/self/exe" // on Linux
+	if s.activeWorker() == nil {
+		own = "" // the service manager has just started it from one of the others
+	}
+	seen, refused := []string{"", fileID(first)}, []string(nil)
+	for _, path := range []string{program, previousOf(program), own, program + ".new", program + ".back"} {
+		file := fileID(path)
+		switch {
+		case slices.Contains(seen, file):
+			continue
+		case s.known.refused(file):
+			refused = append(refused, path)
+		default:
+			paths = append(paths, path)
+		}
+		seen = append(seen, file)
+	}
+	return append(paths, refused...)
+}
+
+// bring has a build serve, the one that is wanted. Where it does not start and nobody is served, the next best serves in its place, and
+// after a rest the wanted one is tried again, until it serves or somebody brings another build. So the supervisor never ends for want
+// of a worker. upgradeMu is held.
+func (s *supervisor) bring(program string, rest time.Duration) {
+	before := s.activeWorker()
+	if fileID(program) == before.file && !before.gone() && !before.turnsAway {
+		s.instead = "" // it was given the program's name meanwhile
+		return
+	}
+	err := s.changeWorker(program, false)
+	if err == nil || !s.accepting() {
+		return
+	}
+	others := s.others(program)
+	if s.instead != "" && before.turnsAway && !before.gone() { // for the second time
+		if _, silent := readyStatus(before, 2*time.Second); silent != nil { // it may hold a lock that each other one waits for
+			before.letGo = true
+			_ = before.command.Process.Kill()
+			others = append([]string{program}, others...)
+		}
+	}
+	for _, other := range others {
+		if now := s.activeWorker(); !now.gone() && (!now.turnsAway || s.known.refused(fileID(other))) {
+			break // that one is better than any that is left
+		}
+		if none := s.changeWorker(other, false); none != nil {
+			slog.Error("another build does not start either", "do", "nothing, or see the next line", "file", other, "error", none)
+		}
+	}
+	s.missing(program, err)
+	s.bringLater(s.activeWorker(), rest)
+}
+
+// missing says that the build which should serve does not start.
+func (s *supervisor) missing(program string, why error) {
+	s.instead = fmt.Sprintf("%s does not start (%v)", filepath.Base(program), why)
+	if s.activeWorker().gone() {
+		slog.Error("no build that is kept here starts, so nobody serves; they are tried again and again", "do", "put a build that runs in the place of "+s.config.WorkerBin, "file", program, "error", why)
+		return
+	}
+	slog.Error("the build that should serve does not start, and another one serves in its place; it is tried again", "do", "sr update <a build that runs>", "file", program, "error", why)
+}
+
+// bringLater tries again after a rest, unless somebody has changed the worker by then.
+func (s *supervisor) bringLater(serves *workerGeneration, rest time.Duration) {
+	if serves.gone() {
+		rest = min(rest, longestRest)
+	}
+	go func() {
+		select {
+		case <-s.running.Done():
+			return
+		case <-time.After(rest):
+		}
+		s.upgradeMu.Lock()
+		defer s.unlock()
+		if s.accepting() && s.activeWorker() == serves {
+			s.bring(s.wanted(), min(2*rest, time.Hour))
+		}
+	}()
+}
+
+// afterFailure is what to start in the place of a worker that exited or fell silent, and how says which. A build on trial makes way
+// for the one before at once, and later, at the third time in ten minutes, a program that never held. If the one before ends as often,
+// the program is back, unless it turned its clients away. Else a process standing by for the Claude socket has it then, since it serves
+// sooner than a new worker reports ready. PATCHES section 77.3.
+func (s *supervisor) afterFailure(how string) string {
 	program := s.config.WorkerBin
-	before := s.known.wanted(program)
+	if s.trying() {
+		if before := s.refuse(fmt.Errorf("after %s %s", time.Since(s.trial.began).Round(time.Second), how)); before != "" {
+			return before
+		}
+	}
+	before := s.wanted()
 	s.known.Exits = lately(s.known.Exits, s.now())
+	if len(s.known.Exits) > 2 && s.known.wanted(program) != program && !s.known.Refused.TurnsAway {
+		slog.Error("the build before ends as well, three times in ten minutes, so the one that was refused serves again", "do", "sr update <a build that serves>", "refused", s.known.Refused.Version, "why", s.known.Refused.Why)
+		s.known.Refused, s.known.Exits = refusedBuild{}, nil
+	}
 	s.known.write()
 	s.known.failing(program, s.known.Exits, "its worker ended three times in ten minutes")
-	wanted := s.known.wanted(program)
+	wanted := s.wanted()
 	if wanted == before {
 		s.claudeSocket.workerFailed()
 	}
@@ -921,6 +1107,9 @@ func (s *supervisor) controlHandler() http.Handler {
 			"workers":       s.countWorkers(),
 			"version":       buildversion.Version(),
 			"worker_probe":  s.workerProbeStatus(),
+			"trial":         s.told.Load().trial,
+			"refused":       []refusedBuild{s.told.Load().known.Refused, s.told.Load().known.TakenBack},
+			"pid":           os.Getpid(),
 		}
 		if s.claudeSocket != nil {
 			s.claudeSocket.describe(status)

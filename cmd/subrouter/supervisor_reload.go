@@ -25,6 +25,8 @@ type workerLaunch struct {
 	// Start is a build for this one worker, by its path. sr update gives it the program's name once it serves, so one that never
 	// came up is not what the next crash or the next start of the machine finds (PATCHES section 69.2).
 	Start string `json:"start"`
+	// Back is the end of a build on trial that sr update found to be no good. Any other word leaves the build that serves.
+	Back bool `json:"back"`
 }
 
 // maxWorkerLaunchBytes is above the most a kernel passes a process.
@@ -40,7 +42,7 @@ func (s *supervisor) workerLaunchFrom(body io.Reader) (*workerLaunch, error) {
 	if err := json.Unmarshal(raw, &launch); err != nil {
 		return nil, fmt.Errorf("parse worker launch: %w", err)
 	}
-	if launch.Start != "" {
+	if launch.Start != "" || launch.Back {
 		return &launch, nil
 	}
 	if s.config.WorkerConfig != "" {

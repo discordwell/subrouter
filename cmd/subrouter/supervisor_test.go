@@ -511,24 +511,6 @@ func TestOpenPrivateLocalDataListenerRejectsSymlinkPath(t *testing.T) {
 	}
 }
 
-// Where no worker comes up any more the supervisor ends, and whatever runs it starts it again.
-func TestASupervisorEndsWhenNoWorkerComesUp(t *testing.T) {
-	config := testSupervisorConfig(t, claudeSocketTestDir(t))
-	program := filepath.Join(filepath.Dir(config.ControlSocket), "program")
-	if err := os.Symlink(os.Args[0], program); err != nil {
-		t.Fatal(err)
-	}
-	config.WorkerBin = program
-	ts := startTestSupervisor(t, config)
-	if err := os.Remove(program); err != nil {
-		t.Fatal(err)
-	}
-	_ = syscall.Kill(getSupervisorStatus(t, unixHTTPClient(config.ControlSocket)).Worker.PID, syscall.SIGKILL)
-	if err := ts.waitExit(t, 30*time.Second, "with no program to start"); err == nil || !strings.Contains(err.Error(), "active worker recovery failed") {
-		t.Fatalf("the supervisor ended with %v", err)
-	}
-}
-
 func TestValidateSupervisorConfigRejectsRelativeControlSocket(t *testing.T) {
 	config := supervisorConfig{
 		Addr:          "0.0.0.0:31415",

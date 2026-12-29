@@ -3,12 +3,14 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,6 +22,8 @@ import (
 
 // builds is what the supervisor remembers of the programs that it ran, in builds.json. Nobody else writes it.
 type builds struct {
+	// Control is its own socket, for sr while no daemon answers that could name it.
+	Control string `json:"control"`
 	// Starts are those of the service in the last ten minutes. A stop that was asked for, and another build, empty them.
 	Starts []time.Time `json:"starts"`
 	// Exits are those of workers that served, and the times when one fell silent. Another build empties them too.
@@ -27,19 +31,24 @@ type builds struct {
 	// Held is the file that was worker and supervisor for heldFor without a break.
 	Held string `json:"held"`
 	// Refused is the program that is not started again by itself.
-	Refused struct {
-		File    string    `json:"file"`
-		Version string    `json:"version"`
-		Why     string    `json:"why"`
-		At      time.Time `json:"at"`
-	} `json:"refused"`
+	Refused refusedBuild `json:"refused"`
+	// TakenBack is a build that failed its trial before it had the program's name. The next update that comes to serve empties it.
+	TakenBack refusedBuild `json:"taken_back"`
+	// Served is whom the last build that was judged had served (proxy.ServedBy), and Unproven the files of those that came since and
+	// whose trial is not over.
+	Served   map[string]bool `json:"served"`
+	Unproven []string        `json:"unproven"`
 }
 
-// heldFor makes a build the one to go back to. Before that its third failure in ten minutes brings the one before. A variable for
-// tests.
+func (b *builds) refused(file string) bool {
+	return file != "" && (file == b.Refused.File || file == b.TakenBack.File)
+}
+
+// heldFor makes a build the one to go back to. Before that its third failure in ten minutes brings the one before, and while it is on
+// trial its first. A variable for tests.
 var heldFor = func() time.Duration { return time.Hour }
 
-func buildsPath() string { return filepath.Join(storepath.StateDir(), "builds.json") }
+func buildsPath() string { return filepath.Join(storepath.StateDir(), buildsFile) }
 
 func readBuilds() (b builds) {
 	raw, err := os.ReadFile(buildsPath())
@@ -55,7 +64,7 @@ func readBuilds() (b builds) {
 // write goes over the old bytes, since a full disk has no room for a new file.
 func (b *builds) write() {
 	raw, _ := json.Marshal(b)
-	raw = append(raw, strings.Repeat(" ", max(0, 4096-len(raw)))...)
+	raw = append(raw, strings.Repeat(" ", max(0, 24<<10-len(raw)))...)
 	file, err := os.OpenFile(buildsPath(), os.O_CREATE|os.O_WRONLY, 0o600)
 	if err == nil {
 		_, err = file.Write(raw)
@@ -95,7 +104,8 @@ func (b *builds) failing(program string, times []time.Time, why string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	b.Refused.File, b.Refused.Version, b.Refused.Why, b.Refused.At = file, versionOf(ctx, program), why, time.Now()
+	b.Refused = refusedBuild{File: file, Version: versionOf(ctx, program), Why: why, At: time.Now()}
+	b.Exits, b.Starts = nil, nil // those of the other one count from here
 	b.write()
 	slog.Error("the program is refused, and the build before runs", "do", "when it is mended: sr update", "refused", b.Refused.Version, "why", why)
 }
@@ -106,8 +116,10 @@ func lately(times []time.Time, now time.Time) []time.Time {
 }
 
 // startAsWanted is the first thing that a supervisor does, before it reads its flags: what comes next may be what dies. A program
-// that the service started for the third time makes way for the build before.
+// that the service started for the third time makes way for the build before. That one supervises if it says that it can, and if it
+// is started three times as well, the two take turns. One from before --check can't say it, so the refused one has the first turn then.
 func startAsWanted(args []string) {
+	check := append([]string{"supervise", "--check"}, args...)
 	if i := slices.Index(args, "--"); i >= 0 {
 		args = args[:i]
 	}
@@ -119,13 +131,29 @@ func startAsWanted(args []string) {
 		return
 	}
 	known := readBuilds()
+	self, _ := os.Executable()
+	own := fileID(self)
+	if own != fileID(program) && own == fileID(known.wanted(program)) {
+		return // the program has made way for this one, and has counted the start
+	}
 	known.Starts = lately(known.Starts, time.Now())
 	known.write()
 	known.failing(program, known.Starts, "it was started three times in ten minutes")
-	own, _ := os.Executable()
-	if wanted := known.wanted(program); wanted != program && fileID(wanted) != fileID(own) {
-		slog.Error("the build before does not start", "do", "sr update <a build that runs>", "error", syscall.Exec(wanted, os.Args, os.Environ()))
+	wanted := known.wanted(program)
+	if wanted == program {
+		return
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), checkLimit)
+	defer cancel()
+	said, err := exec.CommandContext(ctx, wanted, check...).CombinedOutput()
+	its := max(0, len(known.Starts)-1)/3%2 == 0
+	switch knows := !strings.Contains(string(said), "not defined: -check"); {
+	case err == nil && its, !knows && !its:
+		err = syscall.Exec(wanted, os.Args, os.Environ())
+	case err == nil:
+		err = errors.New("it was started three times in ten minutes too")
+	}
+	slog.Error("the build before is not the supervisor, and the refused one goes on as that", "do", "sr update <a build that runs>", "said", string(said), "error", err)
 }
 
 // hold remembers the build that was worker and supervisor for heldFor.
@@ -146,22 +174,52 @@ type told struct {
 	known    builds
 	unopened []string
 	stays    string
+	instead  string
+	serves   string // fileID of the build that serves
+	trial    *trialReport
+	unsure   string // of the build on trial
+}
+
+func (s *supervisor) tell() {
+	now := &told{known: s.known, unopened: slices.Clone(s.unopened), stays: s.stays, instead: s.instead, trial: s.trial.report()}
+	if worker := s.activeWorker(); worker != nil && !worker.gone() {
+		now.serves = worker.file
+		if t := s.trial; t != nil && t.file == worker.file && (t.passed || !t.ended) {
+			now.unsure = t.unsure()
+		}
+	}
+	s.told.Store(now)
 }
 
 // unlock ends whatever changed the workers, or what is known of builds.
 func (s *supervisor) unlock() {
-	s.told.Store(&told{s.known, slices.Clone(s.unopened), s.stays})
+	s.tell()
 	s.upgradeMu.Unlock()
 }
 
 // says is what a person should know, a line each, and nothing while all is well. sr status prints it.
 func (t *told) says(program string) (lines []string) {
 	lines = append(lines, t.unopened...)
-	if refused := t.known.Refused; t.known.wanted(program) != program {
-		lines = append(lines, fmt.Sprintf("%s was refused at %s (%s), so the build before serves. When it is mended: sr update", refused.Version, refused.At.Local().Format("15:04"), refused.Why))
+	refused := t.known.TakenBack
+	if refused.File == "" && fileID(program) == t.known.Refused.File {
+		refused = t.known.Refused
 	}
-	if t.stays != "" {
-		lines = append(lines, t.stays)
+	switch {
+	case refused.File != "" && refused.File == t.serves:
+		lines = append(lines, refused.line()+", and serves all the same: "+cmp.Or(t.instead, "no other build is kept here")+". To bring one that serves: sr update <a build>")
+	case refused.File != "":
+		lines = append(lines, refused.line()+", so the build before serves. When it is mended: sr update")
+	}
+	switch {
+	case t.serves == "":
+		lines = append(lines, "Nobody serves, and the supervisor tries again and again: "+t.instead)
+	case t.instead != "" && refused.File != t.serves:
+		lines = append(lines, t.instead+", so another build that is kept here serves. It is tried again")
+	}
+	for _, line := range []string{t.unsure, t.stays} {
+		if line != "" {
+			lines = append(lines, line)
+		}
 	}
 	return lines
 }
