@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -151,7 +150,7 @@ func TestATenantWorksOnTheSharedServer(t *testing.T) {
 	launchTargetEnv(t, deadServerURL)
 	var asked []string
 	shared := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		asked = append(asked, req.URL.Path)
+		asked = append(asked, req.Method+" "+strings.TrimPrefix(req.URL.Path, "/t/"+testTenantKey+"/_subrouter/"))
 		_ = json.NewEncoder(w).Encode([]proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{ID: "one", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Email: "guest@example.com", AuthValid: true}}})
 	}))
 	defer shared.Close()
@@ -176,9 +175,9 @@ func TestATenantWorksOnTheSharedServer(t *testing.T) {
 	if _, env := readRecordedLaunchSettings(t, filepath.Join(recorded, "settings.json")); env["ANTHROPIC_BASE_URL"] != place {
 		t.Errorf("sr claude goes to %v", env["ANTHROPIC_BASE_URL"])
 	}
-	for line, page := range map[string]string{"status": "usage-status", "list": "accounts"} {
+	for line, pages := range map[string]string{"status": "GET usage-status", "list": "GET accounts", "remove guest@example.com": "GET accounts, DELETE accounts/one"} {
 		asked = nil
-		if said, err := sr(line); err != nil || !strings.Contains(said, "guest@example.com") || !slices.Equal(asked, []string{"/t/" + testTenantKey + "/_subrouter/" + page}) {
+		if said, err := sr(line); err != nil || !strings.Contains(said, "guest@example.com") || strings.Join(asked, ", ") != pages {
 			t.Errorf("sr %s asked for %q: %v\n%s", line, asked, err, said)
 		}
 	}

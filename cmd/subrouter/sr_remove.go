@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // serverAccountDelete is a server's answer to DELETE /_subrouter/accounts:
@@ -50,6 +52,9 @@ func (d serverAccountDelete) fromOlderBuild() bool {
 // server is older before it would send it.
 func (r srRunner) deleteServerAccount(ctx context.Context, server srServerConfig, name string, provider accounts.Provider) error {
 	kind := providerDisplayName(provider)
+	if server.TenantKey != "" {
+		return r.removeFromPlace(ctx, server, name, provider)
+	}
 	answer, err := r.sendServerAccountDelete(ctx, server, name, string(provider)+":"+name, provider)
 	if err != nil {
 		return err
@@ -82,6 +87,36 @@ func (r srRunner) deleteServerAccount(ctx context.Context, server srServerConfig
 		label = answer.CodexLabel
 	}
 	fmt.Fprintf(r.out, "Removed %s account %s from %s.\n", kind, label, where)
+	return nil
+}
+
+// removeFromPlace removes an account from a tenant's place. A tenant's key names one by its id alone, and may list them.
+func (r srRunner) removeFromPlace(ctx context.Context, server srServerConfig, name string, provider accounts.Provider) error {
+	kind := providerDisplayName(provider)
+	held, err := r.fetchServerAccounts(ctx, server)
+	if err != nil {
+		return err
+	}
+	held = slices.DeleteFunc(held, func(a proxy.AccountStatus) bool {
+		shown := remoteAccountDisplayName(a.ID, a.Label, a.Email, a.AuthMode)
+		return cmp.Or(a.Provider, accounts.ProviderCodex) != provider || !strings.EqualFold(a.ID, name) && !strings.EqualFold(a.Email, name) && !strings.EqualFold(shown, name)
+	})
+	switch len(held) {
+	case 0:
+		return fmt.Errorf("server %s has no %s account named %q", server.Name, kind, name)
+	case 1:
+	default:
+		return fmt.Errorf("server %s holds more than one %s account named %q; name one by the ID `%s list --ids` prints; nothing was removed", server.Name, kind, name, r.programOrSubrouter())
+	}
+	res, err := r.doServerAdmin(ctx, server, serverAdminCall{method: http.MethodDelete, path: "/_subrouter/accounts/" + url.PathEscape(held[0].ID), timeout: 15 * time.Second})
+	if err != nil {
+		return fmt.Errorf("delete %s on %s: %w", name, server.Name, redactServerRequestError(err, server))
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("delete %s on %s: HTTP %d", name, server.Name, res.StatusCode)
+	}
+	fmt.Fprintf(r.out, "Removed %s account %s from server %s.\n", kind, name, server.Name)
 	return nil
 }
 
