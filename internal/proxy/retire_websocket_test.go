@@ -48,13 +48,7 @@ func readSocket(conn *websocket.Conn) <-chan socketEvent {
 func readSocketOnceRelayed(t *testing.T, conn *websocket.Conn) <-chan socketEvent {
 	t.Helper()
 	pong := make(chan struct{}, 1)
-	conn.SetPongHandler(func(string) error {
-		select {
-		case pong <- struct{}{}:
-		default:
-		}
-		return nil
-	})
+	conn.SetPongHandler(func(string) error { pong <- struct{}{}; return nil })
 	events := readSocket(conn)
 	if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(10*time.Second)); err != nil {
 		t.Fatal(err)
@@ -78,147 +72,126 @@ func nextSocketEvent(t *testing.T, events <-chan socketEvent, what string) socke
 	}
 }
 
-func expectServiceRestart(t *testing.T, events <-chan socketEvent, when string) {
+func expectEvents(t *testing.T, events <-chan socketEvent, all ...string) {
 	t.Helper()
-	event := nextSocketEvent(t, events, "1012 close "+when)
-	if !websocket.IsCloseError(event.err, websocket.CloseServiceRestart) {
-		t.Fatalf("%s the client got body=%q err=%v; want a 1012 close so Codex reconnects onto the active generation", when, event.body, event.err)
+	for _, want := range all {
+		if event := nextSocketEvent(t, events, want); event.err != nil || !strings.Contains(event.body, want) {
+			t.Fatalf("the client got %q, %v; want %s", event.body, event.err, want)
+		}
 	}
 }
 
-func expectNothing(t *testing.T, events <-chan socketEvent, d time.Duration, why string) {
+// expectServiceRestart waits for the close by which Codex comes back at once, to the worker that has taken over.
+func expectServiceRestart(t *testing.T, events <-chan socketEvent, whose string) {
+	t.Helper()
+	if event := nextSocketEvent(t, events, "close of "+whose); !websocket.IsCloseError(event.err, websocket.CloseServiceRestart) {
+		t.Fatalf("%s got %q, %v; want a close with 1012", whose, event.body, event.err)
+	}
+}
+
+func expectNothing(t *testing.T, events <-chan socketEvent, d time.Duration, whose string) {
 	t.Helper()
 	select {
 	case event := <-events:
-		t.Fatalf("%s, but the client got body=%q err=%v", why, event.body, event.err)
+		t.Fatalf("%s got %q, %v; want nothing yet", whose, event.body, event.err)
 	case <-time.After(d):
+	}
+}
+
+func send(t *testing.T, conn *websocket.Conn, message string) {
+	t.Helper()
+	if err := conn.WriteMessage(websocket.TextMessage, []byte(message)); err != nil {
+		t.Fatal(err)
 	}
 }
 
 func runTurn(t *testing.T, conn *websocket.Conn, events <-chan socketEvent) {
 	t.Helper()
-	if err := conn.WriteMessage(websocket.TextMessage, []byte(testResponseCreate)); err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"response.created", "response.completed"} {
-		if event := nextSocketEvent(t, events, want); event.err != nil || !strings.Contains(event.body, want) {
-			t.Fatalf("turn: got body=%q err=%v, want %s", event.body, event.err, want)
-		}
-	}
+	send(t, conn, testResponseCreate)
+	expectEvents(t, events, "response.created", "response.completed")
 }
 
-// hereAndOnABox plays a story for a Codex socket on an account of this daemon, and for one that it passes on to a box.
-func hereAndOnABox(t *testing.T, story func(t *testing.T, serve func(*url.URL, *Lifecycle) (dial func(session string) *websocket.Conn))) {
+// startCodexOnSockets is a Codex whose slow turns end once release is closed. An odd one meets an error on the way.
+func startCodexOnSockets(t *testing.T, turns *atomic.Int64, release <-chan struct{}) *url.URL {
+	upgrader := websocket.Upgrader{}
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			_, turn, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			turns.Add(1)
+			says := func(event string) { _ = conn.WriteMessage(websocket.TextMessage, []byte(event)) }
+			says(`{"type":"response.created"}`)
+			switch {
+			case strings.Contains(string(turn), "slow"):
+				<-release
+			case strings.Contains(string(turn), "odd"):
+				says(`{"type":"error","error":{"type":"invalid_request_error","code":"side_message_rejected"}}`)
+				time.Sleep(retiredWebSocketQuiet / 4)
+			}
+			says(`{"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1}}}`)
+		}
+	}))
+	t.Cleanup(provider.Close)
+	return mustURL(t, provider.URL)
+}
+
+// An update cuts no turn on a Codex socket, and an idle socket does not hold the old worker, as it once did for hours. So
+// when the next worker takes over, a socket is closed as soon as nothing runs on it: at once, after the turns that were
+// sent, or, if it was only just being opened, after its first one. An error on the way is not the end of a turn.
+func TestAnUpdateClosesEachCodexSocketBetweenTwoTurns(t *testing.T) {
 	t.Parallel()
 	for name, server := range map[string]func(*testing.T, *url.URL, *Lifecycle) Server{
 		"here": shutdownDrainTestServer,
-		"on a box": func(t *testing.T, upstream *url.URL, lifecycle *Lifecycle) Server {
-			return Server{PeerSet: boxes(boxOf(config.Box{Address: daemonBefore(t, upstream), Token: "peer-token"})), Sessions: newSessionStore(t), Lifecycle: lifecycle}
+		"on a box": func(t *testing.T, provider *url.URL, lifecycle *Lifecycle) Server {
+			return Server{PeerSet: boxes(boxOf(config.Box{Address: daemonBefore(t, provider), Token: "peer-token"})), Sessions: newSessionStore(t), Lifecycle: lifecycle}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			story(t, func(upstream *url.URL, lifecycle *Lifecycle) func(string) *websocket.Conn {
-				subrouter := newProxyTestServer(t, server(t, upstream, lifecycle).Handler())
-				t.Cleanup(subrouter.Close)
-				return func(session string) *websocket.Conn {
-					conn := dialShutdownDrainSocket(t, subrouter.URL, session)
-					t.Cleanup(func() { _ = conn.Close() })
-					return conn
-				}
-			})
+			t.Parallel()
+			var turns atomic.Int64
+			release, lifecycle := make(chan struct{}), NewLifecycle()
+			daemon := newProxyTestServer(t, server(t, startCodexOnSockets(t, &turns, release), lifecycle).Handler())
+			opens := func(name string) (*websocket.Conn, <-chan socketEvent) {
+				conn := dialShutdownDrainSocket(t, daemon.URL, name)
+				t.Cleanup(func() { conn.Close() })
+				return conn, readSocketOnceRelayed(t, conn)
+			}
+			_, fresh := opens("fresh")
+			idle, idleGets := opens("idle")
+			busy, busyGets := opens("busy")
+			odd, oddGets := opens("odd")
+			runTurn(t, idle, idleGets)
+			send(t, busy, `{"type":"response.create","input":"slow"}`)
+			expectEvents(t, busyGets, "response.created")
+			send(t, odd, `{"type":"response.create","input":"odd"}`)
+			expectEvents(t, oddGets, "response.created", "side_message_rejected")
+
+			lifecycle.Retire()
+			expectServiceRestart(t, fresh, "a socket without a turn")
+			expectEvents(t, oddGets, "response.completed")
+			send(t, busy, testResponseCreate)
+			waitForWebSocketTurns(t, lifecycle, 2, "with a second turn behind the first")
+			late, lateGets := opens("late")
+			expectNothing(t, lateGets, 300*time.Millisecond, "a socket that opened just now")
+			runTurn(t, late, lateGets)
+			expectNothing(t, busyGets, time.Millisecond, "a turn that runs")
+			close(release)
+			expectEvents(t, busyGets, "response.completed", "response.created", "response.completed")
+			for whose, gets := range map[string]<-chan socketEvent{"idle": idleGets, "odd": oddGets, "late": lateGets, "busy": busyGets} {
+				expectServiceRestart(t, gets, "the socket "+whose)
+			}
+			if got := turns.Load(); got != 5 {
+				t.Errorf("the provider saw %d turns, want each of the five once", got)
+			}
+			waitForWebSocketTurns(t, lifecycle, 0, "after all sockets closed")
 		})
-	}
-}
-
-func TestRetiringClosesAnIdleCodexWebSocketWith1012(t *testing.T) {
-	hereAndOnABox(t, func(t *testing.T, serve func(*url.URL, *Lifecycle) func(string) *websocket.Conn) {
-		var creates atomic.Int64
-		release, lifecycle := make(chan struct{}, 1), NewLifecycle()
-		dial := serve(startTurnHoldingCodexUpstream(t, &creates, release), lifecycle)
-		fresh, between, busy := dial("fresh-session"), dial("between-turns-session"), dial("busy-session")
-		freshEvents, betweenEvents, busyEvents := readSocketOnceRelayed(t, fresh), readSocket(between), readSocket(busy)
-		release <- struct{}{}
-		runTurn(t, between, betweenEvents)
-		if err := busy.WriteMessage(websocket.TextMessage, []byte(testResponseCreate)); err != nil {
-			t.Fatal(err)
-		}
-		if event := nextSocketEvent(t, busyEvents, "response.created"); event.err != nil {
-			t.Fatalf("a turn did not start: %v", event.err)
-		}
-
-		lifecycle.Retire()
-		expectServiceRestart(t, freshEvents, "on an idle socket that never ran a turn, after Retire,")
-		expectServiceRestart(t, betweenEvents, "on an idle socket between turns, after Retire,")
-		expectNothing(t, busyEvents, 300*time.Millisecond, "a turn in flight at Retire must run to its end")
-		close(release)
-		if event := nextSocketEvent(t, busyEvents, "response.completed"); event.err != nil || !strings.Contains(event.body, "response.completed") {
-			t.Fatalf("the turn in flight at Retire did not finish: body=%q err=%v", event.body, event.err)
-		}
-		expectServiceRestart(t, busyEvents, "right after its turn finished")
-		waitForWebSocketTurns(t, lifecycle, 0, "after all sockets closed")
-	})
-}
-
-func TestASocketOpenedAfterRetireServesItsFirstTurnThenCloses1012(t *testing.T) {
-	hereAndOnABox(t, func(t *testing.T, serve func(*url.URL, *Lifecycle) func(string) *websocket.Conn) {
-		var creates atomic.Int64
-		release, lifecycle := make(chan struct{}), NewLifecycle()
-		close(release)
-		dial := serve(startTurnHoldingCodexUpstream(t, &creates, release), lifecycle)
-		lifecycle.Retire()
-		conn := dial("late-session")
-		events := readSocket(conn)
-		expectNothing(t, events, 200*time.Millisecond, "a socket opened after Retire must stay open for its first turn")
-		runTurn(t, conn, events)
-		expectServiceRestart(t, events, "after the first turn of a socket opened after Retire")
-		if got := creates.Load(); got != 1 {
-			t.Fatalf("the provider saw %d turns, want the socket's one", got)
-		}
-		waitForWebSocketTurns(t, lifecycle, 0, "after the late socket closed")
-	})
-}
-
-func TestRetiringAfterAnErrorThatDidNotEndTheTurnLetsTheTurnFinish(t *testing.T) {
-	hereAndOnABox(t, func(t *testing.T, serve func(*url.URL, *Lifecycle) func(string) *websocket.Conn) {
-		sendRest, lifecycle := make(chan struct{}), NewLifecycle()
-		dial := serve(startErrorMidTurnCodexUpstream(t, sendRest), lifecycle)
-		expectErrorMidTurnSurvivesRetire(t, dial("error-mid-turn-session"), lifecycle, sendRest)
-	})
-}
-
-func TestATurnQueuedBehindOneInFlightAtRetireIsServed(t *testing.T) {
-	t.Parallel()
-	var creates atomic.Int64
-	release := make(chan struct{})
-	upstreamURL := startTurnHoldingCodexUpstream(t, &creates, release)
-	lifecycle := NewLifecycle()
-	subrouter := newProxyTestServer(t, shutdownDrainTestServer(t, upstreamURL, lifecycle).Handler())
-	defer subrouter.Close()
-
-	busy := dialShutdownDrainSocket(t, subrouter.URL, "busy-session")
-	defer busy.Close()
-	events := readSocket(busy)
-	if err := busy.WriteMessage(websocket.TextMessage, []byte(testResponseCreate)); err != nil {
-		t.Fatal(err)
-	}
-	if event := nextSocketEvent(t, events, "response.created"); event.err != nil {
-		t.Fatalf("turn did not start: %v", event.err)
-	}
-	lifecycle.Retire()
-	if err := busy.WriteMessage(websocket.TextMessage, []byte(testResponseCreate)); err != nil {
-		t.Fatal(err)
-	}
-	waitForWebSocketTurns(t, lifecycle, 2, "with a second turn sent behind the first after Retire")
-
-	close(release)
-	for _, want := range []string{"response.completed", "response.created", "response.completed"} {
-		if event := nextSocketEvent(t, events, want); event.err != nil || !strings.Contains(event.body, want) {
-			t.Fatalf("got body=%q err=%v, want %s", event.body, event.err, want)
-		}
-	}
-	expectServiceRestart(t, events, "after the queued turn finished")
-	if got := creates.Load(); got != 2 {
-		t.Fatalf("upstream saw %d response.create, want 2", got)
 	}
 }
 
@@ -226,125 +199,39 @@ func TestATurnRacingRetireIsServedWholeOrNeverForwarded(t *testing.T) {
 	if testing.Short() {
 		t.Skip("not with -short: it plays a race many times")
 	}
-	var creates atomic.Int64
-	release := make(chan struct{})
-	close(release)
-	upstreamURL := startTurnHoldingCodexUpstream(t, &creates, release)
+	var turns atomic.Int64
 	lifecycle := NewLifecycle()
-	subrouter := newProxyTestServer(t, shutdownDrainTestServer(t, upstreamURL, lifecycle).Handler())
-	defer subrouter.Close()
-
-	const sockets = 24
-	conns := make([]*websocket.Conn, sockets)
-	streams := make([]<-chan socketEvent, sockets)
+	daemon := newProxyTestServer(t, shutdownDrainTestServer(t, startCodexOnSockets(t, &turns, nil), lifecycle).Handler())
+	var conns [24]*websocket.Conn
+	var gets [24]<-chan socketEvent
 	for i := range conns {
-		conns[i] = dialShutdownDrainSocket(t, subrouter.URL, fmt.Sprintf("racing-session-%d", i))
+		conns[i] = dialShutdownDrainSocket(t, daemon.URL, fmt.Sprintf("racing-%d", i))
 		defer conns[i].Close()
-		streams[i] = readSocket(conns[i])
+		gets[i] = readSocket(conns[i])
 	}
 	var sent sync.WaitGroup
 	for _, conn := range conns {
-		sent.Add(1)
-		go func() {
-			defer sent.Done()
-			_ = conn.WriteMessage(websocket.TextMessage, []byte(testResponseCreate))
-		}()
+		sent.Go(func() { _ = conn.WriteMessage(websocket.TextMessage, []byte(testResponseCreate)) })
 	}
 	lifecycle.Retire()
 	sent.Wait()
 
-	served, redirected := 0, 0
-	for i, events := range streams {
-		var bodies []string
-		for {
-			event := nextSocketEvent(t, events, "the end of a racing socket")
-			if event.err != nil {
-				if !websocket.IsCloseError(event.err, websocket.CloseServiceRestart) {
-					t.Fatalf("socket %d ended with %v after %q, want a 1012 close", i, event.err, bodies)
-				}
-				break
-			}
-			bodies = append(bodies, event.body)
-		}
-		switch {
-		case len(bodies) == 0:
-			redirected++
-		case len(bodies) == 2 && strings.Contains(bodies[0], "response.created") && strings.Contains(bodies[1], "response.completed"):
+	served := 0
+	for i, events := range gets {
+		first := nextSocketEvent(t, events, "the end of a racing socket")
+		if first.err == nil {
 			served++
-		default:
-			t.Fatalf("socket %d got %q before its 1012: a turn was cut", i, bodies)
+			if !strings.Contains(first.body, "response.created") {
+				t.Fatalf("socket %d got %q", i, first.body)
+			}
+			expectEvents(t, events, "response.completed")
+			expectServiceRestart(t, events, "a socket whose turn was served")
+		} else if !websocket.IsCloseError(first.err, websocket.CloseServiceRestart) {
+			t.Fatalf("socket %d ended with %v, want a close with 1012", i, first.err)
 		}
 	}
-	if got := creates.Load(); got != int64(served) {
-		t.Fatalf("upstream saw %d response.create but %d turns reached their client whole (%d redirected)", got, served, redirected)
+	if got := turns.Load(); got != int64(served) {
+		t.Fatalf("the provider saw %d turns, and %d reached their client whole", got, served)
 	}
 	waitForWebSocketTurns(t, lifecycle, 0, "after every racing socket closed")
-	t.Logf("%d turns served whole, %d redirected before reaching upstream", served, redirected)
-}
-
-func startErrorMidTurnCodexUpstream(t *testing.T, sendRest <-chan struct{}) *url.URL {
-	t.Helper()
-	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		for {
-			_, body, err := conn.ReadMessage()
-			if err != nil {
-				return
-			}
-			if !strings.Contains(string(body), "response.create") {
-				continue
-			}
-			for _, event := range []string{
-				`{"type":"response.created"}`,
-				`{"type":"error","error":{"type":"invalid_request_error","code":"side_message_rejected"}}`,
-			} {
-				if err := conn.WriteMessage(websocket.TextMessage, []byte(event)); err != nil {
-					return
-				}
-			}
-			<-sendRest
-			for _, event := range []string{
-				`{"type":"response.output_text.delta","delta":"hello"}`,
-				`{"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1}}}`,
-			} {
-				if err := conn.WriteMessage(websocket.TextMessage, []byte(event)); err != nil {
-					return
-				}
-			}
-		}
-	}))
-	t.Cleanup(upstream.Close)
-	parsed, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return parsed
-}
-
-func expectErrorMidTurnSurvivesRetire(t *testing.T, conn *websocket.Conn, lifecycle *Lifecycle, sendRest chan<- struct{}) {
-	t.Helper()
-	events := readSocket(conn)
-	if err := conn.WriteMessage(websocket.TextMessage, []byte(testResponseCreate)); err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"response.created", `"type":"error"`} {
-		if event := nextSocketEvent(t, events, want); event.err != nil || !strings.Contains(event.body, want) {
-			t.Fatalf("turn: got body=%q err=%v, want %s", event.body, event.err, want)
-		}
-	}
-
-	lifecycle.Retire()
-	expectNothing(t, events, 300*time.Millisecond, "a turn still streaming after an error event must not be cut at Retire")
-	close(sendRest)
-	for _, want := range []string{"response.output_text.delta", "response.completed"} {
-		if event := nextSocketEvent(t, events, want); event.err != nil || !strings.Contains(event.body, want) {
-			t.Fatalf("the rest of the turn: got body=%q err=%v, want %s", event.body, event.err, want)
-		}
-	}
-	expectServiceRestart(t, events, "once the retired socket's upstream went quiet")
 }
