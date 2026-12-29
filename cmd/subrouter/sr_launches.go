@@ -131,13 +131,15 @@ type runningLaunch struct {
 // begin writes the note as the agent starts. One that cannot be written is lost, and the agent runs all the same.
 func (n launchNote) begin(storeDir string) *runningLaunch {
 	clearOldLaunches(storeDir)
-	if n.PID, n.StartedAt = os.Getpid(), time.Now().UTC(); n.Cwd == "" {
-		n.Cwd, _ = os.Getwd()
-	}
+	n.PID, n.StartedAt = os.Getpid(), time.Now().UTC()
+	n.Cwd, _ = filepath.Abs(n.Cwd) // "" is the folder that this command runs in
 	if daemon := strings.TrimSpace(os.Getenv("SUBROUTER_LOCAL_BASE_URL")); daemon != "" || n.hosted() {
 		chatNote{Daemon: daemon, Server: n.Server}.write(chatNoteFile(storeDir, n.ID))
 	}
-	held, _ := fsutil.TryLockFile(launchHeld(storeDir, n.ID)) // first: without an end or a lock the launch would count as crashed
+	held, err := fsutil.TryLockFile(launchHeld(storeDir, n.ID)) // first: without an end or a lock the launch would count as crashed
+	if err != nil {
+		_ = os.Remove(launchHeld(storeDir, n.ID)) // where nobody can lock a file, nobody knows whether it runs
+	}
 	n.write(storeDir)
 	return &runningLaunch{n, storeDir, held}
 }

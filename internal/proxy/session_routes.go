@@ -28,8 +28,8 @@ type SessionView struct {
 	// too old to name it -- honestly unknown rather than wrongly local.
 	ServedAccount string `json:"served_account,omitempty"`
 	ServedPeer    string `json:"served_peer,omitempty"`
-	// SpentUnread: the box that serves it did not say what it took there (?spent=1).
-	SpentUnread bool `json:"spent_unread,omitempty"`
+	// SpentUnread is the boxes that did not say what it took there, if anything (?spent=1).
+	SpentUnread []string `json:"spent_unread,omitempty"`
 	// A subagent placed on its own names its session and agent id (§115).
 	ParentSessionID string `json:"parent_session_id,omitempty"`
 	AgentID         string `json:"agent_id,omitempty"`

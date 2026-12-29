@@ -270,6 +270,18 @@ func TestSessionsSayWhatBecameOfEachLaunch(t *testing.T) {
 			t.Errorf("sr sessions does not say %q:\n%s", want, out)
 		}
 	}
+	// Somebody goes on with the chat of a launch that died: the chat has a turn, and the process of that launch is none.
+	serveLocalPeerView(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/_subrouter/sessions" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]proxy.SessionView{{Assignment: session.Assignment{AgentType: "claude", SessionID: "died", UpdatedAt: time.Now()}, Active: true}})
+	})
+	out.Reset()
+	if err := runner.run(t.Context(), []string{"sessions"}); err != nil || strings.Count(out.String(), "running (pid ") != 1 || !strings.Contains(out.String(), "(crashed?). It has a turn now") {
+		t.Errorf("%v, and sr sessions says of a chat that goes on after its launch died\n%s", err, out)
+	}
 }
 
 // Upstream's `sr claude` had the line and the record in each form. Here only `sr claude proxy` on this machine's daemon had kept them, so

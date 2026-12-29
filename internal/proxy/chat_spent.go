@@ -54,8 +54,9 @@ func (s Server) spentHere(chats []string) map[string][]session.Spent {
 	return spent
 }
 
-// spentAsked is how many chats a box is asked about at once, so that the question stays far below handoverMaxBytes.
-const spentAsked = 1000
+// spentAsked is how many chats a box is asked about at once. A front takes no answer of more than 256 kB, and a chat that five accounts
+// served is one of it.
+const spentAsked = 200
 
 // withAllSpent puts into each chat what it took on every box, its subagents with it. A subagent's own row has none then.
 func (s Server) withAllSpent(ctx context.Context, views []SessionView) {
@@ -66,15 +67,20 @@ func (s Server) withAllSpent(ctx context.Context, views []SessionView) {
 			chats = append(chats, session.ScopedSessionKey(views[i].AgentType, views[i].SessionID))
 		}
 	}
-	spent, unread := s.spentHere(chats), map[string]bool{}
+	spent := s.spentHere(chats)
+	var unread []string // of any chat: one that has moved may have been there without this daemon having heard of it
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for _, p := range s.peers() {
 		wg.Go(func() {
+			ctx, cancel := context.WithTimeout(ctx, remotePoolAdminTimeout) // for all of it, or a box that hangs holds the page for each part
+			defer cancel()
 			for some := range slices.Chunk(chats, spentAsked) {
 				theirs, known := s.spentAt(ctx, p, some)
 				mu.Lock()
-				unread[p.name()] = unread[p.name()] || !known
+				if !known {
+					unread = append(unread, p.name())
+				}
 				for key, rows := range theirs {
 					for i := range rows {
 						rows[i].On = cmp.Or(rows[i].On, p.name())
@@ -82,21 +88,22 @@ func (s Server) withAllSpent(ctx context.Context, views []SessionView) {
 					spent[key] = session.AddSpent(spent[key], rows...)
 				}
 				mu.Unlock()
+				if !known {
+					return
+				}
 			}
 		})
 	}
 	wg.Wait()
+	slices.Sort(unread)
 	for i := range views {
 		if views[i].ParentSessionID == "" {
-			views[i].Spent = spent[session.ScopedSessionKey(views[i].AgentType, views[i].SessionID)]
-			views[i].SpentUnread = unread[views[i].ServedPeer]
+			views[i].Spent, views[i].SpentUnread = spent[session.ScopedSessionKey(views[i].AgentType, views[i].SessionID)], unread
 		}
 	}
 }
 
 func (s Server) spentAt(ctx context.Context, p *RemotePool, chats []string) (spent map[string][]session.Spent, known bool) {
-	ctx, cancel := context.WithTimeout(ctx, remotePoolAdminTimeout)
-	defer cancel()
 	said, err := s.askPeer(ctx, p, whosePath, whoseQuestion{Sessions: chats, Spent: true})
 	var answer whoseAnswer
 	if err != nil || said.Status != http.StatusOK || json.Unmarshal(said.Body, &answer) != nil {

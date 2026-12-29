@@ -129,10 +129,10 @@ func TestEveryDaemonSaysWhatAChatTookOfEachAccount(t *testing.T) {
 			for _, s := range view.Spent {
 				each = append(each, fmt.Sprintf("%s at %s: %d in, %d out, %.1f turns' price", s.Account, cmp.Or(s.On, box.name), s.InputTokens, s.OutputTokens, s.CostUSD/turn))
 			}
-			if view.SpentUnread {
-				each = append(each, "unread")
-			}
 			if view.ParentSessionID == "" {
+				for _, box := range view.SpentUnread {
+					each = append(each, box+" unread")
+				}
 				said[view.SessionID] = strings.Join(each, "; ")
 			} else if len(each) > 0 {
 				t.Errorf("a subagent's row at %s counts its turns again: %s", box.name, each)
@@ -157,9 +157,29 @@ func TestEveryDaemonSaysWhatAChatTookOfEachAccount(t *testing.T) {
 			t.Errorf("%s says that the chat took %s\n%s", box.name, got, p.logged())
 		}
 	}
+	// More chats than one answer of a box has room for.
+	p.a.server.Sessions.SaveBehind()
+	p.b.server.Sessions.SaveBehind()
+	for n := range 3 * spentAsked {
+		id := fmt.Sprintf("7d3c1a20-0000-4000-8000-%012d", 100+n)
+		for _, box := range []*pairBox{p.a, p.b} {
+			if _, err := box.server.Sessions.Put("claude", id, "", ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for account := range 4 {
+			at := time.Now().Add(time.Duration(account) * time.Second)
+			p.b.server.Sessions.Spend("claude", []string{id}, session.Spent{Place: session.Place{Account: fmt.Sprintf("somebody-%d@example.com", account)}, From: at, To: at, InputTokens: 123456789, OutputTokens: 7, CostUSD: 1. / 3})
+		}
+	}
+	for id, said := range took(p.a) {
+		if strings.Contains(said, "unread") || strings.HasSuffix(id, "100") && strings.Count(said, " at b: 123456789 in") != 4 {
+			t.Errorf("of many chats, %s took %s", id, said)
+		}
+	}
 	p.b.back.Close()
-	if got := took(p.a); got[askedChat] != "ann at a: 1000 in, 42 out, 1.0 turns' price" || got[other] != "unread" {
-		t.Errorf("with the box gone: %q", got)
+	if got := took(p.a); got[askedChat] != "ann at a: 1000 in, 42 out, 1.0 turns' price; b unread" || got[other] != "b unread" {
+		t.Errorf("with the box gone: %q and %q", got[askedChat], got[other])
 	}
 }
 

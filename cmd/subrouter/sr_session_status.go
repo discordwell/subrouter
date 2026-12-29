@@ -656,11 +656,13 @@ type chatRow struct {
 	Running *bool       `json:"running,omitempty"`
 	Crashed bool        `json:"crashed,omitempty"`
 	Launch  *launchNote `json:"launch,omitempty"`
+
+	launched lookedAt
 }
 
-// launched adds what is known of the chat's last launch.
-func (c *chatRow) launched(at lookedAt) {
-	if at.ID != "" {
+// from adds what is known of the chat's last launch.
+func (c *chatRow) from(at lookedAt) {
+	if c.launched = at; at.ID != "" {
 		c.Launch, c.Session.LaunchID = &at.launchNote, at.ID
 	}
 	switch {
@@ -676,18 +678,22 @@ func (c *chatRow) wentOn() bool {
 	return c.Launch != nil && !c.Launch.EndedAt.IsZero() && c.Session.LastSeen.Sub(c.Launch.EndedAt) > time.Minute
 }
 
-// launchWords is the chat's launch for a person.
+// launchWords is the chat's launch for a person. A turn under way says that the chat goes on, and not that this launch does.
 func (c *chatRow) launchWords(now time.Time) string {
-	launch := c.Launch
-	if launch == nil {
+	launch := c.launched
+	if launch.ID == "" {
 		return ""
 	}
 	where := "began " + clockWords(launch.StartedAt, now) + " in " + homeAsTilde(launch.Cwd)
 	switch {
-	case c.Running != nil && *c.Running && launch.EndedAt.IsZero():
+	case launch.running:
 		return fmt.Sprintf("running (pid %d), %s", launch.PID, where)
-	case c.Crashed:
-		return fmt.Sprintf("%s, and its launcher (pid %d) went without cleaning up (crashed?)", where, launch.PID)
+	case launch.crashed:
+		where += fmt.Sprintf(", and its launcher (pid %d) went without cleaning up (crashed?)", launch.PID)
+		if c.Active {
+			where += ". It has a turn now all the same"
+		}
+		return where
 	case launch.EndedAt.IsZero():
 		return where + ", and its end is not known"
 	case c.wentOn() || c.Active:
@@ -739,7 +745,7 @@ func (r srRunner) sessions(ctx context.Context, args []string) error {
 	add := func(row chatRow, at lookedAt) {
 		row.Session.Agent, row.Session.SessionID, row.Session.Server = row.AgentType, row.SessionID, server.Name
 		row.Session.FirstSeen, row.Session.LastSeen = row.CreatedAt, chatLastSeen(row.SessionView)
-		row.launched(at)
+		row.from(at)
 		if *all || row.Running != nil && *row.Running || now.Sub(row.Session.LastSeen) <= 24*time.Hour {
 			chats = append(chats, row)
 		}
@@ -784,7 +790,7 @@ func (r srRunner) sessions(ctx context.Context, args []string) error {
 		fmt.Fprintln(r.out, "No chat with a turn in the last day is known. --all shows the older ones.")
 		return nil
 	}
-	unlaunched := false
+	unlaunched, unread := false, []string(nil)
 	for _, chat := range chats {
 		seen, on := "now", ""
 		if !chat.Active {
@@ -803,10 +809,12 @@ func (r srRunner) sessions(ctx context.Context, args []string) error {
 		if words := spentWords(chat.Session.Accounts); words != "" {
 			fmt.Fprintf(r.out, "        %s\n", words)
 		}
-		if chat.SpentUnread {
-			fmt.Fprintf(r.out, "        %s did not say what it took there\n", chat.ServedPeer)
+		if unlaunched = unlaunched || chat.Launch == nil; len(chat.SpentUnread) > 0 {
+			unread = chat.SpentUnread
 		}
-		unlaunched = unlaunched || chat.Launch == nil
+	}
+	if len(unread) > 0 {
+		fmt.Fprintf(r.out, "These figures are without what the chats took on %s, which did not say.\n", strings.Join(unread, " and "))
 	}
 	if unlaunched {
 		fmt.Fprintf(r.out, "Folder, process, begin and end are known only of what %s started on this machine.\n", r.programOrSubrouter())
