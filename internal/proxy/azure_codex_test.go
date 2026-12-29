@@ -268,6 +268,7 @@ func TestWhoAnswersWhenThePoolFails(t *testing.T) {
 		{name: "the model has no room, and the stream ends with that", accounts: 1, pool: saying(http.StatusOK, "text/event-stream", "data: "+failed("server_is_overloaded")+"\n"), asked: 1, paid: true},
 		{name: "a failure that nobody knows", accounts: 1, pool: opens(created, failed("quantum_flux_disruption")), asked: 1, paid: true},
 		{name: "a chat that is too long", accounts: 1, pool: opens(failed("context_length_exceeded")), asked: 1},
+		{name: "the same, by its type alone", accounts: 1, pool: opens(`{"type":"error","error":{"type":"context_length_exceeded"}}`), asked: 1},
 		{name: "the same, in words alone", accounts: 1, pool: opens(`{"type":"response.failed","response":{"error":{"message":"Your input exceeds the context window of this model."}}}`), asked: 1},
 		{name: "an answer", accounts: 1, pool: opens(created, `{"type":"response.output_item.added","item":{}}`, `{"type":"response.completed"}`), asked: 1},
 		// The client got the first 512 bytes of it alone (found in the review of 2026-12-28).
