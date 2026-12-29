@@ -1285,6 +1285,9 @@ func TestAFailedClaimLeavesTheTurnWithTodaysAnswer(t *testing.T) {
 	}
 }
 
+// last_claim_test.go leaves "never twice at a limit" to this test: the ten minutes, the claim of which
+// nobody knows, and the reading that frees the next one. Others notice it only by the way.
+//
 // 5. Never twice. After a claim that landed, a wall inside 10 minutes makes
 // no claim; past 10 minutes, with the reading after the claim showing the
 // week back, the next wall claims. After a claim that may have landed, a
