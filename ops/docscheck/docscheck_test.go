@@ -1,6 +1,6 @@
-// Package docscheck fails when an operator doc names a repo path, a
+// Package docscheck fails when a page for people names a repo path, a link, a
 // SUBROUTER_* setting or a /_subrouter/ route that this tree does not have.
-// The docs are read by people setting up their own machines, so a renamed
+// The pages are read by people setting up their own machines, so a renamed
 // script or variable must break the build, not their setup.
 package docscheck
 
@@ -16,8 +16,12 @@ import (
 	"testing"
 )
 
-// The docs this package checks, relative to ops/.
-var docs = []string{"GETTING-STARTED.md", "OPERATING.md"}
+// isPage says which documents people go by. The history of what was is none, a skill has a check of its own beside it, and
+// docs/ still has upstream's pages, which name what this fork does not have.
+func isPage(rel string) bool {
+	return strings.HasSuffix(rel, ".md") && rel != "ops/PATCHES.md" && rel != "CHANGELOG.md" &&
+		path.Base(rel) != "SKILL.md" && !strings.HasPrefix(rel, "docs/")
+}
 
 var (
 	repoPathRE = regexp.MustCompile(`(?:^|[\s` + "`" + `\[])((?:ops|cmd|internal|selectacct|docs|deploy)/[A-Za-z0-9._/-]*[A-Za-z0-9_/-])`)
@@ -36,7 +40,7 @@ type ref struct {
 type refKind struct {
 	name     string
 	find     func(line string) []string
-	resolves func(name string) bool
+	resolves func(doc, name string) bool
 }
 
 func TestDocReferencesExist(t *testing.T) {
@@ -49,25 +53,31 @@ func TestDocReferencesExist(t *testing.T) {
 	routes := tokenSet(corpus(t, root, files, isGo), routeRE)
 
 	kinds := []refKind{
-		{"path", submatches(repoPathRE), func(p string) bool { return pathExists(clone, p) }},
-		{"link", submatches(linkRE), func(p string) bool {
-			return strings.Contains(p, "://") || pathExists(clone, path.Join("ops", p))
+		// A path goes from the root or from its page's folder, and may be one that git ignores, for a person to make.
+		{"path", submatches(repoPathRE), func(doc, p string) bool {
+			return pathExists(clone, p) || pathExists(clone, path.Join(path.Dir(doc), p)) ||
+				exec.Command("git", "-C", root, "check-ignore", "-q", p).Run() == nil
 		}},
-		{"setting", matches(settingRE), func(s string) bool { return settings[s] }},
-		{"route", matches(routeRE), func(r string) bool { return routes[r] }},
+		{"link", submatches(linkRE), func(doc, p string) bool {
+			return strings.Contains(p, ":") || pathExists(clone, path.Join(path.Dir(doc), p))
+		}},
+		{"setting", matches(settingRE), func(_, s string) bool { return settings[s] }},
+		{"route", matches(routeRE), func(_, r string) bool { return routes[r] }},
 	}
 
 	for _, kind := range kinds {
 		var refs []ref
-		for _, doc := range docs {
-			refs = append(refs, findRefs(t, filepath.Join(root, "ops", doc), doc, kind.find)...)
+		for _, doc := range files {
+			if isPage(doc) && clone[doc] {
+				refs = append(refs, findRefs(t, filepath.Join(root, doc), doc, kind.find)...)
+			}
 		}
 		if len(refs) == 0 {
-			t.Errorf("no %s references found in %v; the pattern matches nothing", kind.name, docs)
+			t.Errorf("no %s references found; the pattern matches nothing", kind.name)
 		}
 		t.Logf("%d %s references", len(refs), kind.name)
 		for _, r := range refs {
-			if !kind.resolves(r.name) {
+			if !kind.resolves(r.doc, r.name) {
 				t.Errorf("%s:%d names %s %q, which this tree does not have", r.doc, r.line, kind.name, r.name)
 			}
 		}
