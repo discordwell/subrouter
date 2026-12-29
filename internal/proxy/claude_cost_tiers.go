@@ -20,20 +20,23 @@ import (
 //     profiles). Already paid for.
 //  2. api-credits: Anthropic API keys, which cost money by use, and serve
 //     only where pay_when_plans_are_spent is on.
+//  3. extra-usage: what a subscription that is past its plan may still spend,
+//     which costs money too, where that setting is extra_usage.
 //
-// With both spent the pool answers its own 503. A subscription's paid extra
-// usage is never selected or retried onto (nothing spends money unasked), and a
-// key never goes before a plan, also when its grant is about to end. What this
+// The two share one place (budget.Paid). With both spent the pool answers its
+// own 503. Neither ever goes before a plan, also when a key's grant is about to
+// end. What this
 // file keeps is the metering and display of an API key's credit, the hold that
 // takes a key with a spent balance out of routing until its re-probe or period
 // end, and the revoked-credential overlay (#576, #625).
 const (
 	claudeCostTierPlan       = "plan"
 	claudeCostTierAPICredits = "api-credits"
+	claudeCostTierExtraUsage = "extra-usage"
 )
 
 // ClaudeCostOrder is the human form of the order above, for status output.
-const ClaudeCostOrder = "plan > API key (pay_when_plans_are_spent) > 503 (paid extra usage is never used)"
+const ClaudeCostOrder = "plan > API key, extra usage (pay_when_plans_are_spent) > 503"
 
 // claudeCreditExhaustionHold is how long a key whose credit balance is spent
 // stays out of routing before one request probes it again. Anthropic does not
@@ -158,6 +161,9 @@ func (s Server) withClaudeCostTiers(statuses []AccountUsageStatus) []AccountUsag
 		case accounts.AuthModeOAuth:
 			out[i].CostTier = claudeCostTierPlan
 			out[i].CostTierRank = 1
+			if s.scheduler().OnExtraUsage(accounts.ProviderClaude, out[i].ID) {
+				out[i].CostTier, out[i].CostTierRank = claudeCostTierExtraUsage, 3
+			}
 		}
 	}
 	return out

@@ -92,6 +92,9 @@ func claudeQuotaWindowPrefixForPool(poolModel string) string {
 // where a 429 names the window and leaves the aggregate out.
 // Provider status 429 is handled separately by claudeAccountUnusableStatus.
 func claudeResponseRejectedForPool(header http.Header, poolModel string) bool {
+	if header.Get(extraUsageHeader) != "" { // it was taken as it is (usageLimitRetryTransport.takesExtraUsage)
+		return false
+	}
 	own := claudeQuotaWindowPrefixForPool(poolModel)
 	return claudeUnifiedStatus(header) == "rejected" || claudeAccountWindowRejected(header) || own != "" && claudeWindowRejected(header, own)
 }

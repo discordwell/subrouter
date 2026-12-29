@@ -187,6 +187,11 @@ func TestAnOfferIsReadByAnotherBuild(t *testing.T) {
 func TestWhoAsksTheBoxesChoosesAsOneThatKnowsAll(t *testing.T) {
 	const provider = accounts.ProviderClaude
 	compared, full, other, ways := 0, 0, 0, map[budget.Standing]int{}
+	rules := config.InForce()
+	defer config.Enforce(*rules)
+	extra := *rules
+	extra.PayWhenPlansAreSpent = "extra_usage"
+	config.Enforce(extra)
 	for seed := range uint64(40) {
 		draw, now := rand.New(rand.NewPCG(seed, 18)), time.Now()
 		var all []accounts.Account
@@ -212,6 +217,8 @@ func TestWhoAsksTheBoxesChoosesAsOneThatKnowsAll(t *testing.T) {
 			case kind == 1:
 				score = selectacct.Score{AccountID: score.AccountID, Provider: provider, Headroom: 0.01, ShortHeadroom: 0.01, MissingModelSupport: selectacct.ModelSupportUnknown}
 				account.AuthMode = accounts.AuthModeAPIKey
+			case kind == 3:
+				score.Headroom, score.WeeklyHeadroom, score.WeeklyRemaining, score.Extra = 0, 0, 0, true
 			case kind == 2:
 				score = selectacct.Score{AccountID: score.AccountID, Provider: provider, Fresh: true, Headroom: 1, ShortHeadroom: 1, WeeklyOnly: true}
 				seats = append(seats, score.AccountID)

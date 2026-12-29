@@ -222,7 +222,7 @@ func (o accountOffer) way() budget.Standing {
 // left. A daemon does so with its own accounts (selectacct.Pick), and here with those of the boxes.
 func lastPlace(refused string) bool {
 	return refused == selectacct.VerdictAtCap || refused == selectacct.VerdictShortFloor || refused == selectacct.VerdictBurnProjection ||
-		refused == selectacct.VerdictOnCredits
+		refused == selectacct.VerdictOnCredits || refused == selectacct.VerdictOnExtraUsage
 }
 
 // seenFrom is the offer as whoever chooses sees it. For an agent on its own machine the

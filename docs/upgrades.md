@@ -59,6 +59,14 @@ sr config set pay_when_plans_are_spent on
 - **What needs no word.** A key of OpenRouter, Z.AI, Kimi, Qwen and every other provider that a key opens: whoever starts `sr qwen` has chosen it. A session that names its key (`SUBROUTER_CODEX_ACCOUNT_ID`), `sr az codex`, `sr oai codex` and `sr claude-aws`. And a seat of a Codex workspace that is billed by use, which is no key: it serves after every plan and every credit, as before.
 - **`--fable-bedrock-primary`** on the line of a service does what it says, Bedrock before the plans, once the setting is on. Without it Bedrock serves no turn beside a plan of Claude.
 
+**The extra usage of a Claude plan** serves too, once you name it:
+
+```bash
+sr config set pay_when_plans_are_spent extra_usage
+```
+
+That is `on`, and one thing more: a Claude account that is past a limit, and whose owner has turned extra usage on at claude.ai, goes on with it as long as some is left. It comes after every plan of every machine and after a saved reset of that account that may be used, and a chat is back on a plan as soon as one has room. `sr status` says `on extra usage`, the log has a line for each such turn, and its answer has the header `X-Subrouter-Claude-Extra-Usage`. Upstream's daemon spent it without being asked. A turn that meets the limit is billed by Anthropic whatever stands here, where extra usage is on at claude.ai. When you have bought more after it ran out, look at `sr status`: that has the daemon read the account again.
+
 Codex accounts with credits need nothing. Past a limit they go on with them, after every plan and before any key, and `sr status` says `on credits`.
 
 ## A laptop on macOS

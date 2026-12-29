@@ -87,7 +87,8 @@ type Account struct {
 	Spark                float64 // percent used of the limit that the model spark has for itself, 0 for an account without one
 	Nova                 float64 // the same for a family of Claude that nobody has heard of, whose limit the provider names itself
 	Week, Five, Fable    float64 // percent used
-	Credits              float64 // what it goes on with once its plan is spent, in percents of a week: a turn then costs of these
+	Credits              float64 // what it goes on with once its plan is spent, in percents of a week: a turn then costs of these. At Claude that is extra usage, which costs money
+	mayPay               bool    // somebody has said that extra usage may be spent
 	Unlimited            bool    // it goes on for as long as it likes
 	WeekRolls, FiveRolls time.Time
 	FableRolls           time.Time     // when that is not with the week
@@ -308,6 +309,7 @@ type Answer struct {
 	Type   string        // of the error, when that is another than the usual one of its Status
 	Page   bool          // a web page stands where the error should be
 	Blames bool          // the agent asked for something wrong, so it has to hear this itself
+	Extra  string        // the limit past which extra usage pays for it
 }
 
 func (a Answer) usual() bool { return a == Answer{} }
@@ -484,7 +486,7 @@ func (a *Account) roll(now time.Time) {
 // can is whether the account answers this model now. A meter's last percent is nobody's to promise.
 // full reports whether a limit refuses the model now. It starts no new window, as asking the provider would.
 func (a *Account) full(model string, now time.Time) bool {
-	return a.pastPlan(model, now) && !a.goesOn(model)
+	return a.pastPlan(model, now) && !(a.goesOn(model) && (a.Codex || a.mayPay))
 }
 
 // goesOn is whether credits pay for a turn once the plan is spent, as OpenAI is assumed to do it (accounts.CreditsInfo.Left).
@@ -916,8 +918,12 @@ func (a *Account) claudeUsage(now time.Time) any {
 	if a.Nova > 0 {
 		limits = append(limits, map[string]any{"kind": "weekly_scoped", "percent": min(100, int(a.Nova)), "resets_at": at(a.WeekRolls), "scope": map[string]any{"model": map[string]any{"display_name": "Nova"}}})
 	}
+	extra := map[string]any{"is_enabled": false, "monthly_limit": 5000, "used_credits": 120.5, "utilization": nil, "disabled_reason": "out_of_credits"}
+	if a.Credits > 0 {
+		extra = map[string]any{"is_enabled": true, "monthly_limit": 5000, "used_credits": 5000 - 10*a.Credits, "utilization": 100 - a.Credits/5}
+	}
 	return map[string]any{"limits": limits, "five_hour": meter(a.Five, a.FiveRolls), "seven_day": whole, "seven_day_oauth_apps": fables, "cedar_ember": block,
-		"extra_usage": map[string]any{"is_enabled": false, "monthly_limit": 5000, "used_credits": 120.5, "utilization": nil, "disabled_reason": "out_of_credits"}}
+		"extra_usage": extra}
 }
 
 func (r *Reset) left() int { return max(1, r.Count) - len(r.Claimed) }
@@ -1171,9 +1177,22 @@ func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 		if w.plans {
 			cost /= a.size()
 		}
-		if call.Credits = a.goesOn(model) && (a.Week >= 100 || a.Five >= 100); call.Credits {
+		call.Credits = a.goesOn(model) && (a.Week >= 100 || a.Five >= 100)
+		if !a.Codex {
+			plan := *a
+			plan.Credits, plan.Unlimited = 0, false
+			answer.Extra = plan.wall(model)
+			call.Credits = a.goesOn(model) && answer.Extra != ""
+		}
+		if call.Credits {
 			if !a.Unlimited {
 				a.Credits = max(0, a.Credits-cost)
+			}
+			if !a.Codex {
+				w.tape.line("  a turn costs money as extra usage of %s", a.Name)
+				if !a.mayPay {
+					w.judge.broke(paidLast, "%s costs money as extra usage of %s, and nobody has said that it may", id, a.Name)
+				}
 			}
 			w.calls = append(w.calls, call)
 			return answer
@@ -1203,10 +1222,11 @@ func (w *World) turn(rw http.ResponseWriter, r *http.Request, a *Account, id str
 		if answer.Wall == "" {
 			a.tells(now, false)
 		}
-		state := "allowed"
-		if answer.Wall != "" {
+		state, limit := "allowed", cmp.Or(answer.Wall, answer.Extra)
+		if limit != "" {
 			state = "rejected"
 		}
+		h.Set("Anthropic-Ratelimit-Unified-Overage-In-Use", fmt.Sprint(answer.Extra != ""))
 		h.Set("Anthropic-Ratelimit-Unified-Status", state)
 		type meter struct {
 			used  float64
@@ -1218,7 +1238,7 @@ func (w *World) turn(rw http.ResponseWriter, r *http.Request, a *Account, id str
 		}
 		for name, m := range meters {
 			p, state := "Anthropic-Ratelimit-Unified-"+name, "allowed"
-			if answer.Wall == name || answer.Wall == allButFable && name != "7d_oi" {
+			if limit == name || limit == allButFable && name != "7d_oi" {
 				state, m.used = "rejected", 100
 			}
 			h.Set(p+"-Status", state)

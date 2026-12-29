@@ -90,6 +90,9 @@ type Score struct {
 	// anchored when the score was built, not when the window was read. A
 	// missing or unread window is not unstarted.
 	WeeklyUnstarted bool
+	// Extra is whether the account has extra usage left, by its last reading. Anthropic bills that by use, so it serves only where somebody
+	// has said so (config.Rules.PaysExtraUsage).
+	Extra bool
 	// ResetHeldUntil is when the account's unclaimed saved usage-limit reset
 	// (cedar_ember, PATCHES §46) that clears the general week expires. It is kept
 	// from one reading to the next (resetHeldUntil in internal/proxy), so that the
@@ -747,6 +750,8 @@ func selectionTier(acct account.Account, score Score, now time.Time) int {
 		return credits
 	case offer.Standing == budget.Billed:
 		return billed
+	case offer.Standing == budget.Paid:
+		return paid
 	case score.routableForNewSession(now):
 		return room
 	}
@@ -941,11 +946,21 @@ func (s Score) inHoldout() bool {
 }
 
 // exhausted: a window is spent, and nothing serves a turn in its place.
-func (s Score) exhausted() bool { return s.spent() && !s.Credits }
+func (s Score) exhausted() bool { return s.spent() && !s.pastPlan() }
 
 func (s Score) spent() bool { return s.Headroom <= 0 || s.ShortHeadroom <= 0 }
 
 func (s Score) onCredits() bool { return s.spent() && s.Credits }
+
+func (s Score) onExtra() bool { return s.spent() && s.Extra && config.InForce().PaysExtraUsage() }
+
+// pastPlan: a window is spent, and the account goes on.
+func (s Score) pastPlan() bool { return s.onCredits() || s.onExtra() }
+
+// OnExtraUsage is whether turns on the account cost money now, as its extra usage.
+func (s Scheduler) OnExtraUsage(provider account.Provider, accountID string) bool {
+	return s.score(provider, accountID).onExtra()
+}
 
 // OnCredits is whether turns on the account are paid out of its credits now.
 func (s Scheduler) OnCredits(provider account.Provider, accountID string) bool {

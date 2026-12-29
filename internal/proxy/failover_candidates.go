@@ -317,6 +317,9 @@ func (s Server) oauthCandidate(ctx context.Context, provider accounts.Provider, 
 				(scheduler.Evicted(at, account.ID) || passing && scheduler.Exhausted(at, account.ID)) {
 				continue
 			}
+			if passing && s.costsMoney(account, poolModel) {
+				continue // what passes costs nothing: the turn waits for it
+			}
 			candidates = append(candidates, account)
 		}
 		if !overflow {

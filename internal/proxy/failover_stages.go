@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/providers"
 	"github.com/discordwell/subrouter/session"
@@ -24,8 +25,33 @@ type paidWay struct {
 	standsIn bool
 }
 
-// PayHow lets turns cost money once nothing else has room.
-const PayHow = "sr config set pay_when_plans_are_spent on"
+// PayHow lets turns cost money once nothing else has room, and PayExtraHow lets the extra usage of a Claude plan do so too.
+const (
+	PayHow      = "sr config set pay_when_plans_are_spent on"
+	PayExtraHow = "sr config set pay_when_plans_are_spent extra_usage"
+
+	// extraUsage is that way as sr status and a refusal name it.
+	extraUsage = "the extra usage of a Claude plan"
+
+	// extraUsageHeader is on an answer that Anthropic billed as extra usage, as upstream's daemon has it.
+	extraUsageHeader = "X-Subrouter-Claude-Extra-Usage"
+)
+
+// takesExtraUsage has the client get an answer that Anthropic bills as extra usage, where somebody has said that it may cost money. The
+// answer says all the same that the plan refuses the turn, at which Claude Code would stop, so that goes. It is taken also where another
+// plan has room, since it is paid for: the reading that it brings has the chat's next turn go there.
+func (t usageLimitRetryTransport) takesExtraUsage(response *http.Response, accountID string) bool {
+	if t.provider != accounts.ProviderClaude || response.StatusCode/100 != 2 || !config.InForce().PaysExtraUsage() ||
+		!strings.EqualFold(strings.TrimSpace(response.Header.Get("Anthropic-Ratelimit-Unified-Overage-In-Use")), "true") {
+		return false
+	}
+	response.Header.Set("Anthropic-Ratelimit-Unified-Status", "allowed")
+	response.Header.Set(extraUsageHeader, "true")
+	if t.logger != nil {
+		t.logger.Warn("a turn costs money", "way", "extra-usage", "agent", t.agent, "session", t.session, "account", accountID, "status", response.StatusCode)
+	}
+	return true
+}
 
 // PaidWaysOff names what is set up here for turns of provider on model and costs money by use, while no turn goes there by itself.
 // Without a provider it names all of it.
@@ -45,6 +71,8 @@ func (s Server) PaidWaysOff(provider accounts.Provider, model string) (ways []st
 		of := accountProviderOrCodex(account)
 		set("an API key of OpenAI", codex && of == accounts.ProviderCodex && providers.PaidKey(account))
 		set("an API key of Anthropic", claude && of == accounts.ProviderClaude && providers.PaidKey(account))
+		// Of this a refusal speaks, and sr status does not: somebody has it from Anthropic, and has set nothing up here.
+		set(extraUsage, provider == accounts.ProviderClaude && of == provider && !config.InForce().PaysExtraUsage() && s.SchedulerRef.RefreshSeed().ScoreFor(of, account.ID).Extra)
 	}
 	return ways
 }
@@ -58,7 +86,11 @@ func (s Server) paidWaysHint(r *http.Request, provider accounts.Provider) string
 	if len(ways) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("; set up here and not used, since it costs money by use: %s. \"%s\" has turns go there once no plan has room", strings.Join(ways, ", "), PayHow)
+	how := PayHow
+	if slices.Contains(ways, extraUsage) {
+		how = PayExtraHow
+	}
+	return fmt.Sprintf("; set up here and not used, since it costs money by use: %s. \"%s\" has turns go there once no plan has room", strings.Join(ways, ", "), how)
 }
 
 // servePaid has a way that costs money answer the client. It is false, with the request as it was, where there is none or that
