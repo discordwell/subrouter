@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,6 +74,34 @@ func TestClaudeConfigHonorsClaudeConfigDir(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".claude")); !os.IsNotExist(err) {
 		t.Fatalf("$HOME/.claude was touched despite CLAUDE_CONFIG_DIR: %v", err)
+	}
+}
+
+// A config file that is a link into a folder of dotfiles stays one, and the file
+// behind it changes: setup put a file in its place, and the dotfiles applied no
+// more (found 2026-12-29).
+func TestSetupWritesThroughALinkedConfig(t *testing.T) {
+	home := sandboxHostConfig(t)
+	for name, write := range map[string]func() (string, error){
+		".codex/config.toml":    writeCodexConfigForLocal,
+		".claude/settings.json": writeClaudeProxyEnvForLocal,
+	} {
+		link, behind := filepath.Join(home, name), filepath.Join(home, "dotfiles", filepath.Base(name))
+		before := map[string]string{"config.toml": "model = \"m\"\n", "settings.json": "{\"model\":\"m\"}\n"}[filepath.Base(name)]
+		if err := errors.Join(os.MkdirAll(filepath.Dir(link), 0o700), os.MkdirAll(filepath.Dir(behind), 0o700),
+			os.WriteFile(behind, []byte(before), 0o644), os.Symlink(behind, link)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := write(); err != nil {
+			t.Fatal(err)
+		}
+		after, err := os.ReadFile(behind)
+		if target, linkErr := os.Readlink(link); err != nil || linkErr != nil || target != behind || !strings.Contains(string(after), "127.0.0.1") {
+			t.Errorf("%s leads to %q (%v), and there is %q", name, target, linkErr, after)
+		}
+		if kept, err := os.ReadFile(link + ".bak"); err != nil || string(kept) != before {
+			t.Errorf("%s.bak: %q, %v; want what was there", name, kept, err)
+		}
 	}
 }
 

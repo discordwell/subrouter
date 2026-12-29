@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/discordwell/subrouter/internal/agents/claude"
 )
 
 var codexRoutingConfigKeys = []string{
@@ -89,19 +91,22 @@ func writeCodexConfigValues(path string, values map[string]string) error {
 	if string(body) == next {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	if len(body) > 0 {
-		if err := os.WriteFile(path+".bak", body, 0o600); err != nil {
+	return replaceUserConfig(path, body, []byte(next))
+}
+
+// replaceUserConfig puts after in the place of before in a settings file of the
+// person's, and keeps before beside it as .bak. A file that is a link, as into a
+// folder of dotfiles, stays one: the file behind it changes.
+func replaceUserConfig(path string, before, after []byte) error {
+	if len(before) > 0 {
+		if err := os.WriteFile(path+".bak", before, 0o600); err != nil {
 			return fmt.Errorf("write backup: %w", err)
 		}
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(next), 0o600); err != nil {
-		return err
+	if behind, err := filepath.EvalSymlinks(path); err == nil {
+		path = behind
 	}
-	return os.Rename(tmp, path)
+	return claude.WritePrivateFileAtomic(path, after)
 }
 
 func updateTopLevelTomlStrings(text string, values map[string]string) string {

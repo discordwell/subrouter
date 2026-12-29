@@ -652,9 +652,9 @@ func readClaudeConfigFile(path string) (claudeConfigFile, error) {
 // write persists the (mutated) value with the same discipline as
 // writeCodexConfigValues: identical content is left completely untouched (no
 // mtime change, no .bak churn), so an idempotent re-run cannot race a running
-// Claude Code; a real change first snapshots the prior bytes to path+".bak";
-// and the write itself goes through the atomic fsync+rename primitive, so a
-// crash leaves either the old file or the new one, never a truncated half.
+// Claude Code; a real change first snapshots the prior bytes to path+".bak"
+// (replaceUserConfig), and a crash leaves either the old file or the new one,
+// never a truncated half.
 //
 // Known cosmetic behavior, deliberate: the map[string]any round-trip
 // alphabetizes keys and escapes non-ASCII, so the first write over a
@@ -669,10 +669,5 @@ func (f claudeConfigFile) write() error {
 	if f.exists && bytes.Equal(f.raw, out) {
 		return nil
 	}
-	if f.exists {
-		if err := os.WriteFile(f.path+".bak", f.raw, 0o600); err != nil {
-			return fmt.Errorf("write backup: %w", err)
-		}
-	}
-	return claude.WritePrivateFileAtomic(f.path, out)
+	return replaceUserConfig(f.path, f.raw, out)
 }
