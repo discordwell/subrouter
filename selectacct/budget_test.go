@@ -50,6 +50,7 @@ func TestWhatAnAccountIsGoodFor(t *testing.T) {
 		{"its owner keeps what is left", fresh, limit{96, 25 * h}, limit{98, 10 * h}, keeps("first"), VerdictHoldout, true},
 		{"the same, by the account's whole key", fresh, limit{96, 25 * h}, limit{98, 10 * h}, keeps(key), VerdictHoldout, true},
 		{"its owner keeps more than is left, and the week ends today", fresh, limit{96, 23 * h}, limit{98, 72 * h}, keeps("first"), VerdictEligible, false},
+		{"its owner keeps some, and the page says nothing of a week", fresh, limit{}, limit{}, keeps("first"), VerdictEligible, false},
 		{"its queue is closed", fresh, week, week, func(s Scheduler) Scheduler { return s.WithClosedAccounts(map[string]bool{key: true}) }, VerdictQueueClosed, false},
 		{"it is for pins", fresh, week, week, func(s Scheduler) Scheduler { return s.WithPinOnlyAccounts(map[string]bool{"first": true}) }, VerdictPinOnly, false},
 		{"it has as many chats as Anthropic serves", fresh, week, week, func(s Scheduler) Scheduler {
@@ -81,6 +82,9 @@ func TestWhatAnAccountIsGoodFor(t *testing.T) {
 				verdict := s.NewSessionVerdict(account.ProviderClaude, "first", now)
 				if verdict.Reason != c.reason || verdict.Eligible != (c.reason == VerdictEligible) || verdict.Evicted != c.leave {
 					t.Errorf("%s, for %q: %+v, want %s, and its chats leave: %v", c.name, model, verdict, c.reason, c.leave)
+				}
+				if got := s.UsableForStickySession(account.ProviderClaude, "first"); got != (verdict.Takes() || c.reason == VerdictQueueClosed) {
+					t.Errorf("%s, for %q: a chat that is on it goes on there: %v", c.name, model, got)
 				}
 				if c.reason == VerdictShortFloor || c.reason == VerdictBurnProjection {
 					continue // neither has room, and none is better

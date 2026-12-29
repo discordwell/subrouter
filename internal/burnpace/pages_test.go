@@ -139,8 +139,8 @@ func TestAPlanWithNoWeekIsNotAWarning(t *testing.T) {
 func TestAnAccountCountsByItsOwnWeek(t *testing.T) {
 	month := Window{Name: "primary", LimitSeconds: 2592000, ResetAfterSeconds: 2592000}
 	fiveHours := Window{Name: "primary", UsedPercent: 90, LimitSeconds: 18000, ResetAfterSeconds: 900}
-	spark := week("spark/primary", 30, 60)
-	spark.Feature = "spark"
+	spark, sparkMonth := week("spark/primary", 30, 60), month
+	spark.Feature, sparkMonth.Feature = "spark", "spark"
 	dead := row("codex", "month-dead", month)
 	dead.AuthValid = false
 	m := Derive(Snapshot{Local: Answered(
@@ -150,7 +150,7 @@ func TestAnAccountCountsByItsOwnWeek(t *testing.T) {
 		row("codex", "month-only", month),
 		row("codex", "month-and-a-models-week", month, spark),
 		row("codex", "spend-seat", Window{Name: "spend", UsedPercent: 30, LimitSeconds: 2592000, ResetAfterSeconds: 200000}),
-		row("codex", "five-hours-only", fiveHours), row("codex", "no-windows"), dead, cut(row("codex", "month-cut", month)),
+		row("codex", "a-models-month", sparkMonth), row("codex", "five-hours-only", fiveHours), row("codex", "no-windows"), dead, cut(row("codex", "month-cut", month)),
 	)}, thursday0701)
 	want := []Provider{
 		{Name: "claude", Accounts: []Account{{ID: "beside-a-models-week", Used: 0.3, ElapsedHours: 108, ResetHours: 60}}},
@@ -163,7 +163,7 @@ func TestAnAccountCountsByItsOwnWeek(t *testing.T) {
 	for _, l := range m.LeftOut {
 		named = append(named, l.ID)
 	}
-	if want := []string{"five-hours-only", "month-cut", "month-dead", "no-windows"}; !slices.Equal(named, want) {
+	if want := []string{"a-models-month", "five-hours-only", "month-cut", "month-dead", "no-windows"}; !slices.Equal(named, want) {
 		t.Errorf("named as left out: %v, want %v", named, want)
 	}
 }

@@ -28,18 +28,20 @@ func reading(id string, measuredAt, resetAt time.Time, remaining float64) Score 
 
 // Twelve sessions spend 0.005 of a week each an hour. A claim gives the week back and keeps the roll, so what was read before it
 // is another series. So is what was read before a start, whose sessions nobody has counted: seen live on 2026-12-22 at 06:37Z, when
-// the saved reading came first and a session read twice its burn.
-func TestTheBurnBeginsAnewAtAClaimAndAtAStart(t *testing.T) {
+// the saved reading came first and a session read twice its burn. And when the sessions begin to spend more, what they spent hours
+// ago is forgotten.
+func TestTheBurnIsWhatTheSessionsSpendNow(t *testing.T) {
 	start := time.Date(2026, 12, 22, 6, 37, 0, 0, time.UTC)
 	key := ScoreKey(account.ProviderClaude, "a")
 	for name, left := range map[string][]float64{
-		"a claim": {0.05, 0.03, 0.01, 1, 0.98, 0.96, 0.94, 0.92},
-		"a start": {0.46, 0.39, 0.37, 0.35, 0.33, 0.31},
+		"a claim":  {0.05, 0.03, 0.01, 1, 0.98, 0.96, 0.94, 0.92},
+		"a start":  {0.46, 0.39, 0.37, 0.35, 0.33, 0.31},
+		"a change": {0.92, 0.915, 0.91, 0.905, 0.90, 0.88, 0.86, 0.84, 0.82, 0.80, 0.78, 0.76, 0.74},
 	} {
 		ref, clock := burnRef(start)
 		for i, remaining := range left {
 			*clock = start.Add(time.Duration(i) * 20 * time.Minute)
-			if name == "a claim" || i > 0 {
+			if name != "a start" || i > 0 {
 				ref.ObserveLiveSessions(map[string]int{key: 12}, *clock)
 			}
 			ref.Set(NewScheduler([]Score{reading("a", *clock, start.Add(14*time.Hour), remaining)}))
