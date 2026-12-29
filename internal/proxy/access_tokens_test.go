@@ -205,7 +205,7 @@ func TestNamedTokensOpenTheProxyGate(t *testing.T) {
 
 // A named admin token is never ADMIN on the public listener, whichever gate is
 // asked -- including requireAccountImportAuth, which has no publicSurface check
-// of its own and relies on matchesConfiguredAdminToken.
+// of its own and relies on who a caller is.
 func TestNamedAdminTokenIsNotAdminOnThePublicListener(t *testing.T) {
 	server, tokens := namedTokenServer(t)
 	public := server.normalized().publicSurfaceServer()
@@ -219,14 +219,14 @@ func TestNamedAdminTokenIsNotAdminOnThePublicListener(t *testing.T) {
 		for key, value := range headers {
 			req.Header.Set(key, value)
 		}
-		if public.matchesConfiguredAdminToken(req) {
+		if public.pageCaller(req).admin {
 			t.Error("a named admin token matched as ADMIN on the public copy")
 		}
 		if public.authorizeAdmin(req) {
 			t.Error("a named admin token authorized ADMIN on the public copy")
 		}
 		// Calibration: the same request is admin on the private listener.
-		if !server.matchesConfiguredAdminToken(req) {
+		if !server.pageCaller(req).admin {
 			t.Fatal("fixture broken: the named admin token is not admin privately either")
 		}
 	}

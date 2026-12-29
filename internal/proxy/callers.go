@@ -7,6 +7,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/discordwell/subrouter/internal/accesstoken"
 )
 
 // Where a caller stands. A token that is not configured must never read as "everybody": the shared tokens left the settings
@@ -25,10 +27,115 @@ import (
 //
 // testdata/callers.txt holds the whole table, by set of tokens, place and credential.
 
+// place is where a caller stands.
+type place int
+
+const (
+	elsewhere     place = iota // another machine, at the private address
+	hereOverTCP                // loopback, which the Claude socket's connections report too
+	hereOnSocket               // any other Unix socket of the daemon: its turns are taken, and no command
+	atControlSock              // root, or the daemon's own user
+	atPublic                   // the public address, wherever from: a relay on this machine looks like the machine itself
+)
+
+func (s Server) placeOfCaller(r *http.Request) place {
+	switch {
+	case s.publicSurface:
+		return atPublic
+	case s.control:
+		return atControlSock
+	case isLoopbackRemote(r.RemoteAddr):
+		return hereOverTCP
+	case fromThisMachine(r):
+		return hereOnSocket
+	}
+	return elsewhere
+}
+
+// requestCaller is who sent a request: his name, his role, where he stands, and what his credential is here.
+type requestCaller struct {
+	// label is an access token's name, or else one of the fixed words below, which no token can have for its name
+	// (accesstoken.ValidateName).
+	label string
+	// role is that of a named token that is good, whether or not it is taken where he stands.
+	role  accesstoken.Role
+	place place
+	by    sharedToken
+	// admin: the credential is an administrator's, at a place that takes one.
+	admin bool
+	// named is what the store of access tokens says of the credential, for the log of a refusal.
+	named accesstoken.Result
+}
+
+const (
+	callerStaticProxy = "static:proxy"
+	callerStaticAdmin = "static:admin"
+	callerThisMachine = "static:machine"
+	callerOpen        = "open"
+)
+
+// sharedToken is which of the tokens without a name a credential is. The same secret may be several.
+type sharedToken uint8
+
+const (
+	proxyToken sharedToken = 1 << iota // these three are a server of tenants' alone
+	adminToken
+	importToken
+	machineToken // that of config.json, on this machine
+)
+
+// who says who shows the credential shown with r. Every gate asks it, and then says itself what that caller may do. A request can
+// carry two credentials, one for its turn and one for a command (pageCaller), so the gate says which it goes by. who asks nobody
+// else: a question to tailscaled or to another box is put by the gate that nothing else satisfies.
+func (s Server) who(r *http.Request, shown string) requestCaller {
+	c := requestCaller{label: callerOpen, place: s.placeOfCaller(r)}
+	if shown == "" {
+		return c
+	}
+	if bearerMatches(shown, strings.TrimSpace(s.AccountImportToken)) {
+		c.by |= importToken
+	}
+	if bearerMatches(shown, strings.TrimSpace(s.AdminToken)) {
+		c.by, c.label, c.admin = c.by|adminToken, callerStaticAdmin, true
+	}
+	if s.showsMachineToken(r, shown) {
+		c.by, c.label = c.by|machineToken, callerThisMachine
+	}
+	if bearerMatches(shown, strings.TrimSpace(s.LocalProxyToken)) {
+		c.by, c.label = c.by|proxyToken, callerStaticProxy
+	}
+	if c.by != 0 {
+		return c
+	}
+	return s.withName(r, c, s.namedToken(shown))
+}
+
+// withName is c by what the store says of his token. The public address takes an administrator's over the tailnet, as the private
+// one does, and from the internet with public_admin (PATCHES §43.1).
+func (s Server) withName(r *http.Request, c requestCaller, named accesstoken.Result) requestCaller {
+	if c.named = named; named.Verdict == accesstoken.VerdictValid {
+		c.label, c.role = named.Token.Name, named.Token.Role
+		c.admin = c.role == accesstoken.RoleAdmin && (c.place != atPublic || s.PublicAdmin || overTailnet(r))
+	}
+	return c
+}
+
+// pageCaller is who asks for a page or gives a command.
+func (s Server) pageCaller(r *http.Request) requestCaller {
+	return s.who(r, presentedCredential(r, adminTokenHeader))
+}
+
 // here reports a caller on this machine: loopback, which the Claude socket's connections report too, or one of the daemon's
 // own Unix sockets, on the private address. At the public address a relay on the machine looks the same, so nobody is here.
 func (s Server) here(r *http.Request) bool {
-	return !s.publicSurface && fromThisMachine(r)
+	at := s.placeOfCaller(r)
+	return at == hereOverTCP || at == hereOnSocket
+}
+
+// loopbackPeer reports a caller who may give the commands that are for this machine alone.
+func (s Server) loopbackPeer(r *http.Request) bool {
+	at := s.placeOfCaller(r)
+	return at == hereOverTCP || at == atControlSock
 }
 
 // fromThisMachine is the address test alone. A Unix socket has no address.
@@ -143,17 +250,11 @@ func (s Server) administrationIsOpen() bool {
 	return strings.TrimSpace(s.AdminToken) == "" && strings.TrimSpace(s.AccountImportToken) == "" && !s.AccessTokens.EverHadAdmin()
 }
 
-// takesNamedAdmin reports whether a named administrator's token is a credential where r came in. public_admin decides about
-// callers from the internet alone: over the tailnet the public port takes what the private address takes.
-func (s Server) takesNamedAdmin(r *http.Request) bool {
-	return !s.publicSurface || s.PublicAdmin || overTailnet(r)
-}
-
 // adminOverTailnet serves an admin route of the public address while public_admin is off: to a named administrator who came
 // over the tailnet, and to everybody else as if the route were not there.
 func (s Server) adminOverTailnet(admin http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := s.namedAdminToken(r); !ok {
+		if !s.pageCaller(r).admin {
 			http.NotFound(w, r)
 			return
 		}

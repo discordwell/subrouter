@@ -90,12 +90,10 @@ func (s Server) requireAdminOrPeerRead(next func(http.ResponseWriter, *http.Requ
 	admin := s.requireAdmin(next)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.publicSurface && r.Method == http.MethodGet && adminBrowserSignalsAllowed(r) {
-			if got := bearerToken(r.Header.Get("Authorization")); got != "" {
-				if named := s.namedToken(got); named.Verdict == accesstoken.VerdictValid && named.Token.Role == accesstoken.RolePeer {
-					s.logRosterRead(named.Token.Name, r)
-					next(w, r)
-					return
-				}
+			if c := s.who(r, bearerToken(r.Header.Get("Authorization"))); c.role == accesstoken.RolePeer {
+				s.logRosterRead(c.label, r)
+				next(w, r)
+				return
 			}
 		}
 		admin(w, r)
@@ -166,7 +164,7 @@ func (s Server) adminRequestRejection(r *http.Request) string {
 	if isLoopbackRemote(r.RemoteAddr) &&
 		!s.tenantControlAuthorized &&
 		!s.loopbackAdminHostAllowed(r.Host) &&
-		!s.matchesConfiguredAdminToken(r) {
+		!s.pageCaller(r).admin {
 		return "admin request host must be a loopback address"
 	}
 	return ""
@@ -280,7 +278,7 @@ func (s Server) trustedLoopbackAdminRequest(r *http.Request) bool {
 // admin token on the internet. The two credentials are deliberately different
 // powers: the proxy token spends the pool and reads what the pool looks like;
 // the admin token enumerates, drains, imports and mints, and is a strict
-// superset -- matchesConfiguredAdminToken opens this gate too. A surface that
+// superset -- it opens this gate too. A surface that
 // accepted the admin token as its ONLY credential would therefore be inviting
 // the more powerful secret onto the wire for no extra capability.
 //
@@ -347,85 +345,44 @@ func (s Server) requireLoopback(next func(http.ResponseWriter, *http.Request)) h
 	}
 }
 
+// requireAccountImportAuth gates bringing in and taking out a login: for an administrator, the import token, a tailnet identity that
+// may command, and whoever reaches control.sock or a tenant's own server. Not for this machine as such.
 func (s Server) requireAccountImportAuth(next func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.publicSurface {
-			// On the public listener (mounted only with public_admin,
-			// PATCHES §43.1) the import gate is the admin gate and nothing
-			// more: a named admin-role token that passes the browser checks.
-			// None of the grants below applies there -- the static tokens are
-			// blanked on this copy, the tailnet authorizer is stripped, and no tenant is routed here -- and asking
-			// only publicAdminGranted keeps it that way.
-			if s.publicAdminGranted(r) {
-				s.logAdminCredentialUse(r)
-				next(w, r)
-				return
-			}
-			s.logNamedTokenRefusal(s.namedToken(presentedCredential(r, adminTokenHeader)))
-			http.Error(w, "protected account import credential required", http.StatusUnauthorized)
-			return
-		}
-		if s.tenantAccountImportAuthorized || s.control {
-			next(w, r)
-			return
-		}
-		if s.matchesConfiguredAccountImportToken(r) || s.matchesConfiguredAdminToken(r) {
+		c := s.pageCaller(r)
+		switch {
+		case c.place == atPublic && !(c.admin && adminBrowserSignalsAllowed(r)):
+			// No other grant counts there (PATCHES §43.1).
+		case c.admin, s.who(r, presentedCredential(r, "X-Subrouter-Account-Import-Token")).by&importToken != 0:
 			s.logAdminCredentialUse(r)
 			next(w, r)
 			return
-		}
-		if identity, ok := s.authorizeTailnet(r); ok {
-			if reason := s.adminRequestRejection(r); reason != "" { // a page has the identity of the machine that it is open on
-				http.Error(w, reason, http.StatusForbidden)
-				return
-			}
-			// Name who onboarded an account. A tailnet identity is the one
-			// thing a shared token could never tell us.
-			if s.Logger != nil {
-				s.Logger.Info("account import authorized by tailnet identity", "peer", identity.String())
-			}
+		case s.tenantAccountImportAuthorized, c.place == atControlSock:
 			next(w, r)
 			return
+		default:
+			if identity, ok := s.authorizeTailnet(r); ok {
+				if reason := s.adminRequestRejection(r); reason != "" { // a page has the identity of the machine that it is open on
+					http.Error(w, reason, http.StatusForbidden)
+					return
+				}
+				// Name who onboarded an account. A tailnet identity is the one
+				// thing a shared token could never tell us.
+				if s.Logger != nil {
+					s.Logger.Info("account import authorized by tailnet identity", "peer", identity.String())
+				}
+				next(w, r)
+				return
+			}
 		}
-		s.logNamedTokenRefusal(s.namedToken(presentedCredential(r, adminTokenHeader)))
+		s.logNamedTokenRefusal(c.named)
 		http.Error(w, "protected account import credential required", http.StatusUnauthorized)
 	}
-}
-
-func (s Server) matchesConfiguredAccountImportToken(r *http.Request) bool {
-	if s.publicSurface {
-		// A static secret, like the admin token: never a credential on the
-		// public listener, where public_admin admits named admin tokens
-		// alone (PATCHES §43.1).
-		return false
-	}
-	return matchesConfiguredBearerToken(r, s.AccountImportToken, "X-Subrouter-Account-Import-Token")
-}
-
-// matchesConfiguredAdminToken is the static admin token, or an active
-// admin-role named token on the private listener (PATCHES §43). Every admin
-// gate reaches a token through here, so this one edit is what makes a named
-// admin token admin.
-func (s Server) matchesConfiguredAdminToken(r *http.Request) bool {
-	if matchesConfiguredBearerToken(r, s.AdminToken, adminTokenHeader) {
-		return true
-	}
-	_, ok := s.namedAdminToken(r)
-	return ok
 }
 
 // adminTokenHeader is the dedicated header the admin token may ride in
 // instead of a bearer.
 const adminTokenHeader = "X-Subrouter-Admin-Token"
-
-func matchesConfiguredBearerToken(r *http.Request, configuredToken, dedicatedHeader string) bool {
-	token := strings.TrimSpace(configuredToken)
-	if token == "" {
-		return false
-	}
-	got := presentedCredential(r, dedicatedHeader)
-	return len(got) == len(token) && subtle.ConstantTimeCompare([]byte(got), []byte(token)) == 1
-}
 
 // authorizeAdmin is every admin grant: requireAdmin, tenant CRUD
 // (MultiTenant.handleTenantAdmin) and the session-lease gate all ask it. So it
@@ -435,7 +392,7 @@ func matchesConfiguredBearerToken(r *http.Request, configuredToken, dedicatedHea
 // by name here too, and only when the answer is no.
 func (s Server) authorizeAdmin(r *http.Request) bool {
 	if !s.adminGranted(r) {
-		s.logNamedTokenRefusal(s.namedToken(presentedCredential(r, adminTokenHeader)))
+		s.logNamedTokenRefusal(s.pageCaller(r).named)
 		return false
 	}
 	s.logAdminCredentialUse(r)
@@ -443,46 +400,30 @@ func (s Server) authorizeAdmin(r *http.Request) bool {
 }
 
 func (s Server) adminGranted(r *http.Request) bool {
-	if s.publicSurface {
-		// Nothing is admin on the internet-facing listener: not loopback (a
-		// relay on the box presents 127.0.0.1), and not the tokenless fallback
-		// below. A named admin-role
-		// token is, over the tailnet or with public_admin, and nothing else
-		// (PATCHES §43.1).
-		return s.publicAdminGranted(r)
-	}
-	// Browser metadata and the loopback Host check run before every grant
-	// below, including the tenant delegation and the tokenless fallback: a
-	// cross-site page must not borrow ANY of them (PATCHES §29). After
-	// publicSurface, so the public listener's answer stays a flat no.
-	if s.adminRequestRejection(r) != "" {
+	c := s.pageCaller(r)
+	switch {
+	case c.place == atPublic:
+		// Nobody commands there for where he stands, and not by the fallback at
+		// the end (PATCHES §43.1).
+		return c.admin && adminBrowserSignalsAllowed(r)
+	case s.adminRequestRejection(r) != "":
+		// Before every grant below, the tenant delegation and the fallback too: a
+		// cross-site page must not borrow any of them (PATCHES §29).
 		return false
-	}
-	if s.tenantControlAuthorized {
-		// The MultiTenant router validated the tenant key before routing here,
-		// and only the tenant-visible control paths are routed here at all.
+	case c.admin, s.tenantControlAuthorized, s.loopbackPeer(r):
+		// The MultiTenant router has checked the tenant's key, and routes only
+		// the tenant's own control paths to such a server.
 		return true
-	}
-	if s.loopbackPeer(r) {
-		// adminRequestRejection above already refused a loopback peer naming
-		// a foreign Host without the admin token, so what reaches here is a
-		// local client that named this machine.
-		return true
-	}
-	if _, ok := s.authorizeTailnet(r); ok {
-		return true
-	}
-	if s.TailnetAuth != nil {
-		// Tailnet identity is this server's configured mechanism, so a caller it
-		// does not recognize gets only the token path. Falling through to the
-		// unsecured legacy default would make enabling authentication widen
-		// access to anything that can route to the port.
-		return s.matchesConfiguredAdminToken(r)
+	case s.TailnetAuth != nil:
+		// A caller whom the configured mechanism does not know gets nothing more:
+		// to go on to the fallback would make enabling it widen access.
+		_, ok := s.authorizeTailnet(r)
+		return ok
 	}
 	// Upstream's tokenless fallback (owner decision 8, 2026-09 merge round 2)
 	// is for the private address of a daemon that never had an administrator's
-	// token. publicSurface returns above.
-	return s.administrationIsOpen() || s.matchesConfiguredAdminToken(r)
+	// token.
+	return s.administrationIsOpen()
 }
 
 func (s Server) localProxyAuthorized(r *http.Request) bool {

@@ -49,9 +49,7 @@ func (s Server) sharesClients() bool {
 // handleClientTokens tells a box this one shares with its clients: names,
 // expiries and hashes of tokens, and no token.
 func (s Server) handleClientTokens(w http.ResponseWriter, r *http.Request) {
-	presented := s.namedToken(bearerToken(r.Header.Get("Authorization")))
-	if !s.sharesClients() || r.Method != http.MethodGet ||
-		presented.Verdict != accesstoken.VerdictValid || presented.Token.Role != accesstoken.RolePeer {
+	if !s.sharesClients() || r.Method != http.MethodGet || s.who(r, bearerToken(r.Header.Get("Authorization"))).role != accesstoken.RolePeer {
 		http.NotFound(w, r)
 		return
 	}
