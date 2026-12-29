@@ -93,6 +93,9 @@ func (w *worker) buildServer(activeGenerationCtx context.Context) {
 		AutoResetStateDir: filepath.Dir(*w.sessionPath),
 	}
 	w.apply(w.settings)
+	if off := w.server.PaidWaysOff("", ""); len(off) > 0 && w.settings.PayWhenPlansAreSpent == "" {
+		slog.Info("set up here and not used, since it costs money by use", "ways", strings.Join(off, ", "), "to have turns go there once no plan has room", proxy.PayHow)
+	}
 }
 
 // logListening says what is served, and with how many accounts.

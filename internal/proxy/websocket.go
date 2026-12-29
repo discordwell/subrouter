@@ -14,6 +14,8 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/budget"
+	"github.com/discordwell/subrouter/internal/providers"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/session"
 	"github.com/gorilla/websocket"
@@ -329,7 +331,7 @@ func (s Server) carryOpenSocket(w http.ResponseWriter, r *http.Request, up socke
 			reported.Do(func() { s.reportCredentialLease(up.lease.ID, account.Provider, account.AuthMode, status, nil) })
 		}
 	}
-	carried := &socketRelay{Server: s, r: r, account: account, agent: up.agent, session: up.session, user: up.user, poolModel: up.poolModel,
+	carried := &socketRelay{Server: s, r: r, account: account, opened: responseHeader, agent: up.agent, session: up.session, user: up.user, poolModel: up.poolModel,
 		turns: turns, client: clientConn, link: link, refused: report, mayMove: up.tried != nil || up.lease != nil, divert: up.divert}
 	var wg sync.WaitGroup
 	wg.Go(func() {
@@ -382,7 +384,18 @@ func (s Server) redialOtherRegion(r *http.Request, up socketUpgrade, opened *ope
 // anotherTakes is whether an account of this daemon or of another box would take the chat of a socket
 // whose own account has met its limit. None takes a chat that is pinned.
 func (s Server) anotherTakes(r *http.Request, agent, sessionID, model string) bool {
-	if _, pinned, _ := session.ExtractAccountIDWithPresence(r); pinned || s.Front == nil || !s.peerForwardingAllowed(r) {
+	if s.Front == nil || !s.peerForwardingAllowed(r) {
+		return false
+	}
+	found := s.takesForLess(r, agent, sessionID, model, budget.Spent)
+	progressOf(r.Context()).at(phaseWebSocketOpen, "") // askBoxes leaves a request that still chooses
+	return found
+}
+
+// takesForLess is whether an account of this daemon or of another box would take the chat in a way that comes before this one
+// (budget.Standing): before Spent is any way at all. A chat that has a way meanwhile does not wait for a box that is slow.
+func (s Server) takesForLess(r *http.Request, agent, sessionID, model string, than budget.Standing) bool {
+	if _, pinned, _ := session.ExtractAccountIDWithPresence(r); pinned {
 		return false
 	}
 	r = r.Clone(r.Context())
@@ -393,8 +406,9 @@ func (s Server) anotherTakes(r *http.Request, agent, sessionID, model string) bo
 	if own, err := question.request(r.Context(), ""); err == nil {
 		here, _ = s.offersFor(own)
 	}
-	found := slices.ContainsFunc(here, accountOffer.serves)
-	if !found {
+	less := func(o accountOffer) bool { return o.way() < than }
+	found := slices.ContainsFunc(here, less)
+	if !found && s.Front != nil && s.peerForwardingAllowed(r) {
 		// The next socket is a new request of this daemon's own front, which reaches every box that is there
 		// by then, and not only those that were when this one opened. Another machine's front has said which
 		// it reaches.
@@ -402,15 +416,49 @@ func (s Server) anotherTakes(r *http.Request, agent, sessionID, model string) bo
 		boxes := slices.DeleteFunc(slices.Clone(s.peers()), func(p *RemotePool) bool {
 			return turn != nil && !turn.here && !p.handsTo(r.Context())
 		})
-		for _, h := range s.askBoxes(r.Context(), 0, time.Now().Add(relay.AskFor()), boxes, question, func() bool { return false }, heardBox.hasRoom) {
-			asked, found = append(asked, h.String()), found || slices.ContainsFunc(h.Offers, accountOffer.serves)
+		for _, h := range s.askBoxes(r.Context(), 0, time.Now().Add(relay.AskFor()), boxes, question, func() bool { return than < budget.Spent }, heardBox.hasRoom) {
+			asked, found = append(asked, h.String()), found || slices.ContainsFunc(h.Offers, less)
 		}
-		progressOf(r.Context()).at(phaseWebSocketOpen, "") // askBoxes leaves a request that still chooses
 	}
 	if s.Logger != nil {
-		s.Logger.Info("a chat on a socket met its account's limit", "agent", agent, "session", sessionID, "another_takes_it", found, "asked", strings.Join(asked, ", "))
+		s.Logger.Info("a chat looks for another account", "agent", agent, "session", sessionID, "its_own", than, "another_takes_it", found, "asked", strings.Join(asked, ", "))
 	}
 	return found
+}
+
+// looksEvery is how long a chat that is past the plans goes on before it looks for one again. One that costs money looks at each
+// turn, or each minute where another daemon has to look (behind): then each look is a turn that goes there and comes back, or a
+// socket that opens anew.
+func looksEvery(account accounts.Account, behind bool) time.Duration {
+	switch {
+	case !providers.PaidKey(account):
+		return 5 * time.Minute
+	case behind:
+		return time.Minute
+	}
+	return 0
+}
+
+// leavesForLess is whether a chat whose account serves it out of credits, or for money, is to be placed anew, since a plan or a
+// credit has room for it by now. Till then it stays where its cache is. A daemon that stands behind the turn's front sees more
+// accounts, so there it is that one's to look.
+func (s Server) leavesForLess(r *http.Request, account accounts.Account, agent, sessionID, model string) bool {
+	paid, behind := providers.PaidKey(account), decidedBehind(r)
+	if !paid && !s.metered(account) {
+		return false
+	}
+	way := budget.Credits
+	if paid {
+		way = budget.Paid
+	}
+	if !s.ActiveSessions.looks(agent, sessionID, looksEvery(account, behind)) {
+		return false
+	}
+	return behind || s.takesForLess(r, agent, sessionID, model, way)
+}
+
+func (s Server) metered(account accounts.Account) bool {
+	return account.AuthMode == accounts.AuthModeOAuth && s.scheduler().Metered(schedulerAccountProvider(account.Provider), account.ID)
 }
 
 func webSocketOriginAllowed(r *http.Request) bool {

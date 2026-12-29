@@ -284,6 +284,7 @@ func (s Server) selectTargetedAccount(provider accounts.Provider, agentType, ses
 		userEmail = assignment.UserEmail
 		s.noteNewSession(scheduler, target, agentType, sessionID)
 	}
+	s.ActiveSessions.looksIn(agentType, sessionID, looksEvery(target, true)) // whoever chose has seen every account
 	if !continuing {
 		s.noteChosen(agentType, sessionID, session.Chosen{Place: session.Place{Account: target.ID}, Told: true})
 	}

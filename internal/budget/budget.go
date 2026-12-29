@@ -458,7 +458,8 @@ func (a *Account) claimed(now time.Time) *Account {
 	return &out
 }
 
-// A Standing is how an account can take one more session.
+// A Standing is how an account can take one more session. Their order is the order in which chats go to accounts, of whichever
+// machine: the weeks of the plans, what came free beside them, and what costs money.
 type Standing int
 
 const (
@@ -471,13 +472,19 @@ const (
 	Rationed
 	// Crowded has budget, but its running sessions are expected to use it.
 	Crowded
-	// Billed costs money from its first turn, so it comes after every plan.
+	// Credits is past a limit of its plan, and goes on with credits that came with the account. The owner, 2026-12-29:
+	// "codex credits came free and eventually expire".
+	Credits
+	// Billed is a seat whose every turn costs money.
 	Billed
+	// Paid is a key that costs money by use, and is no account's plan. It takes a turn only where somebody has said so
+	// (config.Rules.Pays).
+	Paid
 	// Spent has nothing for the model.
 	Spent
 )
 
-var standings = [...]string{"open", "unread", "rationed", "crowded", "billed", "spent"}
+var standings = [...]string{"open", "unread", "rationed", "crowded", "credits", "billed", "paid", "spent"}
 
 func (s Standing) String() string { return standings[s] }
 
@@ -587,7 +594,7 @@ func Compare(x, y Offer, now time.Time) int {
 		return last(y.Wished) - last(x.Wished)
 	case x.Standing != y.Standing:
 		return cmp.Compare(x.Standing, y.Standing)
-	case x.Standing == Unread, x.Standing == Billed:
+	case x.Standing == Unread, x.Standing == Credits, x.Standing == Billed, x.Standing == Paid:
 		return cmp.Compare(x.Sessions, y.Sessions)
 	case x.Standing == Crowded:
 		return -cmp.Compare(each(x), each(y))
@@ -691,8 +698,10 @@ func (o Offer) Why(now time.Time) string {
 		return "it has nothing left"
 	case o.Standing == Unread:
 		return "no current reading says what it has"
-	case o.Standing == Billed:
-		return "it is billed by use, and no plan can take the session"
+	case o.Standing == Credits:
+		return "it goes on with its credits, and no plan can take the session"
+	case o.Standing == Billed, o.Standing == Paid:
+		return "it is billed by use, and no plan or credit can take the session"
 	case o.Standing == Crowded:
 		return fmt.Sprintf("its %d sessions are expected to use the %s it has", o.Sessions, weeks(o.Room))
 	case o.Standing == Rationed:

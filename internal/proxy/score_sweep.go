@@ -69,6 +69,7 @@ func (s Server) updateSchedulerFromUsageStatusesAtScoreRevision(
 			// usageWindowsTTL older still: stamped Fresh, but not evidence
 			// against a 429 that landed since (PATCHES.md §29).
 			next.MeasuredAt = status.UsageMeasuredAt
+			next.Credits = accountProviderFor(status.Provider) == accounts.ProviderCodex && status.Credits.Left()
 			// The row's saved reset came off the same read as its windows;
 			// scores[idx] is still the seed (PATCHES §56).
 			next.ResetHeldUntil = resetHeldUntil(status.ComplimentaryReset, scores[idx], now)
@@ -284,6 +285,7 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 				next := scoreFromUsageWindows(scoreProvider, account.ID, windows)
 				next.Fresh = true
 				next.MeasuredAt = measuredAt
+				next.Credits = s.AccountRef.creditsLeft(account)
 				// scores[idx] is still this account's seed.
 				next.ResetHeldUntil = resetHeldUntil(reset, scores[idx], time.Now())
 				scores[idx] = next

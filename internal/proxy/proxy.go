@@ -227,11 +227,10 @@ func (s Server) proxyHandler() http.Handler {
 		progress := progressOf(r.Context())
 		progress.identify(agentType, sessionID)
 		progress.at(phaseRouting, "")
-		// Claude Fable routing order: subscription pool (Max accounts) first, then
-		// AWS Bedrock, then the dedicated Anthropic API key. The fallback stages
-		// run when the pool gives up (usageLimitRetryTransport exhausts failover)
-		// or cannot start (no usable OAuth account). Other Claude models use the
-		// normal pool unchanged.
+		// paid is what answers this turn for money, once no plan and no credit of
+		// any machine does, and nil where nothing may (paidWay). A turn that
+		// another daemon decides on costs nothing here: that one sees more plans.
+		var paid *paidWay
 		requestModel := session.ExtractModel(routingRequest, s.MaxBodyBytes)
 		// The session is settled (lease, realtime call and catalog rewrites
 		// done) and nothing has been served: the client-boundary transcript
@@ -240,7 +239,6 @@ func (s Server) proxyHandler() http.Handler {
 		s.nameUnknownModel(requestProvider, requestModel)
 		requestPoolModel := ""
 		retryPoolModel := requestModel
-		fableFallbackConfigured := false
 		opusSubstitutable := false
 		standInPool := ""
 		if requestProvider == accounts.ProviderClaude {
@@ -256,7 +254,9 @@ func (s Server) proxyHandler() http.Handler {
 			standInPool = models.Pool(standIn)
 			fableRequest := standsIn && !noRetry && !forcedAccountSelection && boundLease == nil && s.CredentialBroker == nil &&
 				r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/v1/messages")
-			fableFallbackConfigured = fableRequest && s.claudeFableEnabled()
+			if fableRequest && s.claudeFableEnabled() && !decidedBehind(r) {
+				paid = &paidWay{route: "fable-fallback", serve: s.claudeFableFallbackResponse, standsIn: true}
+			}
 			// Opus substitution is the chain's LAST stage and, unlike Bedrock and
 			// the dedicated API key, needs nothing configured: Fable and Opus are
 			// metered separately on the same subscription.
@@ -267,21 +267,16 @@ func (s Server) proxyHandler() http.Handler {
 		// touching the subscription pool. A non-2xx or unreachable Bedrock restores
 		// the body and falls through to the normal pool path (which still carries
 		// its own Bedrock/API-key fallback), so this never hard-fails Fable.
-		if preferredAccountID == "" && s.FableBedrockPrimary && fableFallbackConfigured && s.Bedrock != nil && s.Bedrock.configured() {
-			if servedBy(w, r, "fable-bedrock-primary", s.serveClaudeFableBedrockPrimary) {
-				return
-			}
+		if preferredAccountID == "" && s.FableBedrockPrimary && paid != nil && s.Bedrock.configured() &&
+			s.servePaid(w, r, &paidWay{route: "fable-bedrock-primary", serve: s.payBedrockFirst}, "primary") {
+			return
 		}
 		sessionAgentType := agentTypeForProviderSession(agentType, requestProvider)
 		// Codex Azure fallback: the pool stays primary, and Azure answers only
-		// after the pool has spent its retry budget or cannot start. Once it
-		// has answered, the session is pinned so the following turns reuse the
-		// same Azure prompt cache instead of alternating providers, which would
-		// re-upload the whole conversation as a cache miss every turn.
-		azureCodexConfigured := !forcedAccountSelection && boundLease == nil && s.CredentialBroker == nil &&
-			requestProvider == accounts.ProviderCodex && s.AzureCodex.configured() &&
-			azureCodexRequest(r.Method, r.URL.Path)
-		azureCodexSessionKey := ""
+		// after the pool has spent its retry budget or cannot start.
+		azure := !forcedAccountSelection && boundLease == nil && s.CredentialBroker == nil &&
+			requestProvider == accounts.ProviderCodex && s.AzureCodex.configured()
+		azureKey := azureCodexSessionKeyFor(sessionAgentType, sessionID)
 		// A forced request must never quietly fall through to the pool: it is
 		// the command that proves the Azure route works, so a misconfigured
 		// endpoint has to surface as an error rather than a ChatGPT answer.
@@ -294,28 +289,21 @@ func (s Server) proxyHandler() http.Handler {
 				http.Error(w, "choose only one Codex provider: Azure or OpenAI", http.StatusBadRequest)
 				return
 			}
-			if !azureCodexConfigured {
+			if !azure {
 				http.Error(w, azureCodexForceUnavailableMessage(s, boundLease != nil, r), http.StatusServiceUnavailable)
 				return
 			}
-			if servedBy(w, r, "azure-codex", func(w http.ResponseWriter, r *http.Request) bool {
-				return s.serveAzureCodex(w, r, azureCodexSessionKeyFor(sessionAgentType, sessionID), -1, "forced", false)
-			}) {
+			if s.servePaid(w, r, &paidWay{route: "azure-codex", serve: s.payAzure(azureKey, true)}, "forced") {
 				return
 			}
 			http.Error(w, forcedCodexProvider(r)+" codex route could not serve this request; configure an API-key endpoint for this provider and check the daemon log", http.StatusBadGateway)
 			return
 		}
-		if azureCodexConfigured {
-			azureCodexSessionKey = azureCodexSessionKeyFor(sessionAgentType, sessionID)
-			if !noRetry {
-				if pinned, found := s.azureCodexSessions.lookup(azureCodexSessionKey); found {
-					if servedBy(w, r, "azure-codex", func(w http.ResponseWriter, r *http.Request) bool {
-						return s.serveAzureCodex(w, r, azureCodexSessionKey, pinned, "sticky_session", true)
-					}) {
-						return
-					}
-				}
+		azure = azure && s.azurePays() && !noRetry && !decidedBehind(r)
+		if azure && azureCodexRequest(r.Method, r.URL.Path) {
+			paid = &paidWay{route: "azure-codex", serve: s.payAzure(azureKey, false)}
+			if s.staysAtAzure(r, sessionAgentType, sessionID, requestModel) && s.servePaid(w, r, paid, "sticky_session") {
+				return
 			}
 		}
 		// A side request (telemetry, count_tokens, MCP on the conversation's
@@ -326,7 +314,8 @@ func (s Server) proxyHandler() http.Handler {
 		// that box decides the rest (PATCHES §153). One that asks for another main model is
 		// placed here, and so is one that its box sends back (handsBack), or whose socket had to close at its
 		// account's limit (markForcedRerank).
-		forcedRerank := !sideChannel && peerAllowed && s.ActiveSessions.takeForcedRerank(sessionAgentType, sessionID)
+		forcedRerank := !sideChannel && peerAllowed && (s.ActiveSessions.takeForcedRerank(sessionAgentType, sessionID) ||
+			boundLease == nil && s.CredentialBroker == nil && s.chatLeavesForLess(r, requestProvider, sessionAgentType, sessionID, requestModel))
 		freed := forcedRerank || countedByItsFront(r) && relayTurnOf(r.Context()).mustLeave() || s.changesMainModel(r, requestProvider, sessionAgentType, sessionID, requestModel)
 		if peerAllowed && boundLease == nil && !freed && s.sendToItsBox(w, r, requestProvider, sessionAgentType, sessionID) {
 			return
@@ -379,7 +368,7 @@ func (s Server) proxyHandler() http.Handler {
 		}
 		if subagentFable && s.pinSubagentFableToOpus(r, sessionAgentType, sessionID) {
 			requestPoolModel, retryPoolModel = standInPool, standInPool
-			opusSubstituted, fableFallbackConfigured = true, false
+			opusSubstituted, paid = true, nil
 		}
 		if forcedRerank { // it ranks across every pool, like a hold ended by force
 			if handsBack(w, r, string(accountMoveUsageLimit)) {
@@ -578,15 +567,11 @@ func (s Server) proxyHandler() http.Handler {
 			return
 		}
 		if err != nil {
-			if fableFallbackConfigured && servedBy(w, r, "fable-fallback", s.serveClaudeFableFallback) {
-				return
-			}
-			// No local account takes this turn on the Fable pool, and Bedrock and
-			// the dedicated key, when configured, declined it. A peer account
-			// with Fable left serves it as Fable before anything is rewritten to
-			// Opus (PATCHES §116): the Opus stage below ranks on the Opus pool,
-			// where an account whose Fable is spent goes first. After a §71
-			// rewrite this is already an Opus turn.
+			// No local account takes this turn on the Fable pool. A peer account
+			// with Fable left serves it as Fable before it costs money, and before
+			// anything is rewritten to Opus (PATCHES §116): the Opus stage below
+			// ranks on the Opus pool, where an account whose Fable is spent goes
+			// first. After a §71 rewrite this is already an Opus turn.
 			if opusSubstitutable && !opusSubstituted && crossPool != nil &&
 				s.servePeersAlone(w, r, s.newCrossPoolRanking(r, requestProvider, requestPoolModel, turn), sessionAgentType, sessionID, crossPoolLocal{Cause: err.Error()},
 					"local cannot serve; best eligible peer account") {
@@ -595,6 +580,12 @@ func (s Server) proxyHandler() http.Handler {
 			if opusSubstitutable && !opusSubstituted && turn.mayHaveFable(r) {
 				answerAgain(w, r, sessionAgentType, sessionID, fableUnheard, "a box that may have Fable left has not answered")
 				return
+			}
+			if paid != nil && paid.standsIn {
+				if s.servePaid(w, r, paid, "no_usable_account") {
+					return
+				}
+				paid = nil // it has declined the turn, and would again
 			}
 			// The Fable pool cannot even start this request: every OAuth account is
 			// scored exhausted for the fable quota. Anthropic meters Fable in a
@@ -657,11 +648,6 @@ func (s Server) proxyHandler() http.Handler {
 						requestPoolModel = standInPool
 						retryPoolModel = standInPool
 						opusSubstituted = true
-						// The body now names Opus, so the Fable chain must not be
-						// handed it: the dedicated Fable API key would be billed for
-						// an Opus completion. It was already tried and declined a few
-						// lines above, so disarming it here loses nothing.
-						fableFallbackConfigured = false
 					} else {
 						// No local Opus account either. The turn goes on to the
 						// peer chain below as the Fable request the client sent:
@@ -694,12 +680,10 @@ func (s Server) proxyHandler() http.Handler {
 				err = pinnedAccountNotFoundError{accountID: forcedAccountID, peersAsked: true}
 			}
 			if err != nil {
-				if !noRetry && azureCodexConfigured && servedBy(w, r, "azure-codex", func(w http.ResponseWriter, r *http.Request) bool {
-					return s.serveAzureCodex(w, r, azureCodexSessionKey, -1, "no_usable_account", true)
-				}) {
+				if s.servePaid(w, r, paid, "no_usable_account") {
 					return
 				}
-				if !forcedAccountSelection && azureCodexUpgradeShouldFallBack(s, boundLease, requestProvider, r) {
+				if azure && websocket.IsWebSocketUpgrade(r) { // Codex goes over to HTTPS on 426 alone, and Azure has no socket
 					http.Error(w, "codex pool has no usable account; retry over https", http.StatusUpgradeRequired)
 					return
 				}
@@ -792,15 +776,10 @@ func (s Server) proxyHandler() http.Handler {
 
 		auth := account.AuthorizationHeader()
 		if auth == "" {
-			if fableFallbackConfigured && servedBy(w, r, "fable-fallback", s.serveClaudeFableFallback) {
+			if s.servePaid(w, r, paid, "no_usable_credential") {
 				return
 			}
-			if !noRetry && azureCodexConfigured && servedBy(w, r, "azure-codex", func(w http.ResponseWriter, r *http.Request) bool {
-				return s.serveAzureCodex(w, r, azureCodexSessionKey, -1, "no_usable_credential", true)
-			}) {
-				return
-			}
-			if !forcedAccountSelection && azureCodexUpgradeShouldFallBack(s, boundLease, requestProvider, r) {
+			if azure && websocket.IsWebSocketUpgrade(r) {
 				http.Error(w, "codex pool has no usable credential; retry over https", http.StatusUpgradeRequired)
 				return
 			}
@@ -827,10 +806,11 @@ func (s Server) proxyHandler() http.Handler {
 			realtimeSocket := codexLivePath(r.URL.Path)
 			var divert func(model string) bool
 			if !realtimeSocket && !forcedAccountSelection && boundLease == nil && s.CredentialBroker == nil && requestProvider == accounts.ProviderCodex {
-				if _, atAzure := s.azureCodexSessions.lookup(azureCodexSessionKeyFor(sessionAgentType, sessionID)); atAzure && s.AzureCodex.configured() {
+				if _, _, atAzure := s.azureCodexSessions.last(azureKey); azure && atAzure {
 					// 426 is the one refusal Codex answers by switching the
-					// session to the HTTP transport, where the sticky pin
-					// serves it from Azure. Any other status ends the turn.
+					// session to the HTTP transport, where Azure serves it, or a
+					// plan once what Azure has sealed is taken out. Any other
+					// status ends the turn.
 					http.Error(w, "codex session is pinned to the azure fallback; retry over https", http.StatusUpgradeRequired)
 					return
 				}
@@ -842,7 +822,7 @@ func (s Server) proxyHandler() http.Handler {
 				// An egress first, since it is the same model on the same
 				// account, then Azure. Each says no where it is not set up.
 				divert = func(model string) bool {
-					return s.codexEgressWebSocketDivert(sessionAgentType, sessionID, model) || s.azureCodexWebSocketDivert(sessionAgentType, sessionID, model)
+					return s.codexEgressWebSocketDivert(sessionAgentType, sessionID, model) || azure && s.azureCodexWebSocketDivert(sessionAgentType, sessionID, model)
 				}
 			}
 			var tried map[string]struct{}
@@ -910,7 +890,6 @@ func (s Server) proxyHandler() http.Handler {
 			// for byte. Fork, PATCHES section 27, fix-up 389-2.
 			transport = codexLimitTransport{base: sniffContentTypeTransport{base: transport}}
 		}
-		azureCodexFallbackReady := !noRetry && azureCodexConfigured && retryPost && postReplayable
 		keyedRequestProvider := isKeyedProvider(requestProvider)
 		localUsageFailover := account.AuthMode == accounts.AuthModeOAuth &&
 			(requestProvider == accounts.ProviderCodex || requestProvider == accounts.ProviderClaude ||
@@ -960,14 +939,14 @@ func (s Server) proxyHandler() http.Handler {
 			}
 			var layers upstreamLayers
 			if installUsageFailover {
-				var fableFallback func() (*http.Response, bool)
-				if fableFallbackConfigured {
-					fableFallback = func() (*http.Response, bool) {
-						fallbackBody, ok := attempt.body(proxyRequest.Context())
-						if !ok {
+				var pays func(reason string) (*http.Response, bool)
+				if paid != nil && paid.standsIn {
+					pays = func(reason string) (*http.Response, bool) {
+						body, ok := attempt.body(proxyRequest.Context())
+						if !ok || turn.mayHaveFable(r) {
 							return nil, false
 						}
-						return s.claudeFableFallbackResponse(proxyRequest, fallbackBody)
+						return paid.serve(proxyRequest, body, reason)
 					}
 				}
 				var fablePeers, opusSubstitute func(reason string) (*http.Response, bool)
@@ -1057,7 +1036,7 @@ func (s Server) proxyHandler() http.Handler {
 					method:             r.Method,
 					upstream:           upstream.Host,
 					maxAttempts:        usageRetryMaxAttempts,
-					fableFallback:      fableFallback,
+					pays:               pays,
 					fablePeers:         fablePeers,
 					opusSubstitute:     opusSubstitute,
 					remotePool:         remotePool,
@@ -1117,8 +1096,8 @@ func (s Server) proxyHandler() http.Handler {
 					sessionKey: azureCodexSessionKeyFor(sessionAgentType, sessionID),
 				}
 			}
-			if azureCodexFallbackReady {
-				layers.azureCodex = &azureCodexFallbackTransport{sessionKey: azureCodexSessionKey}
+			if paid != nil && !paid.standsIn {
+				layers.azureCodex = &azureCodexFallbackTransport{way: paid}
 			}
 			transport = layers.build(transport, attempt)
 			// A targeted turn (PATCHES §31) has no usage failover -- it would
@@ -1462,16 +1441,6 @@ func (s Server) proxyHandler() http.Handler {
 
 		rp.ServeHTTP(w, proxyRequest)
 	})
-}
-
-// azureCodexUpgradeShouldFallBack reports whether a Codex websocket upgrade
-// that the pool cannot start should be refused with 426 instead of 503. Codex
-// switches the session to the HTTP transport only on 426, and only the HTTP
-// path can serve the turn from Azure; a 503 ends the turn with nothing tried.
-func azureCodexUpgradeShouldFallBack(s Server, boundLease *sessionLease, provider accounts.Provider, r *http.Request) bool {
-	return boundLease == nil && s.CredentialBroker == nil &&
-		provider == accounts.ProviderCodex && s.AzureCodex.configured() &&
-		websocket.IsWebSocketUpgrade(r)
 }
 
 func proxyMethodAllowed(method string) bool {

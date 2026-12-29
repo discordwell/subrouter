@@ -77,6 +77,7 @@ func TestARefusalForMoneyGoesToAKeyThatPays(t *testing.T) {
 					server.Accounts = append(server.Accounts, accounts.Account{ID: name, Provider: accounts.ProviderClaude, AuthMode: mode, Token: name})
 				}
 				server.SchedulerRef.Set(selectacct.NewScheduler(nil))
+				server.ActiveSessions = NewActiveSessions() // one for both turns, as in a daemon
 				if _, err := store.Put("claude", "s", server.Accounts[0].ID, ""); err != nil {
 					t.Fatal(err)
 				}

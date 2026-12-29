@@ -247,6 +247,9 @@ func (w *worker) settingsReport() proxy.SettingsReport {
 	report.TokenGone = w.settings.Token != "" && runs.Token == ""
 	report.OldTokenGood = !report.TokenGone && len(good) > 1
 	report.Waiting = config.Differ(runs, now)
+	if runs.PayWhenPlansAreSpent == "" {
+		report.PaidOff = w.server.PaidWaysOff("", "")
+	}
 	report.Settings = runs.Masked()
 	return report
 }

@@ -2,9 +2,11 @@ package proxy
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/providers"
 	"github.com/discordwell/subrouter/session"
 )
@@ -45,6 +47,16 @@ func agentTypeForProviderSession(agentType string, provider accounts.Provider) s
 func providerForPath(path string) (accounts.Provider, bool) {
 	_, door, ok := providers.Behind(path)
 	return accounts.Provider(door.Path), ok
+}
+
+// mayServe is the accounts of provider that a turn may go to which names none. A key that costs money is among them only where
+// somebody has said so, and then it stands after every plan and every credit (budget.Paid).
+func (s Server) mayServe(ctx context.Context, provider accounts.Provider) []accounts.Account {
+	all := filterAccountsForProvider(s.accountListContext(ctx), provider)
+	if config.InForce().Pays() {
+		return all
+	}
+	return slices.DeleteFunc(all, providers.PaidKey)
 }
 
 func filterAccountsForProvider(all []accounts.Account, provider accounts.Provider) []accounts.Account {

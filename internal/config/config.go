@@ -740,6 +740,9 @@ func settle(s *Settings) (problems []problem) {
 	if !slices.Contains([]string{"auto", "on", "off"}, s.SpareScarceModels) {
 		back("spare_scarce_models", "is not auto, on or off")
 	}
+	if !slices.Contains([]string{"", "on", "off"}, s.PayWhenPlansAreSpent) {
+		back("pay_when_plans_are_spent", "is not on or off")
+	}
 	if s.ClaudeCodeVersion != "" && !versionPattern.MatchString(s.ClaudeCodeVersion) {
 		back("claude_code_version", "is no version such as 2.1.300")
 	}

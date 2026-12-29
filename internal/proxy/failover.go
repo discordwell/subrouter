@@ -63,16 +63,15 @@ type usageLimitRetryTransport struct {
 	// account whose pool is cooked but whose base windows are healthy is not
 	// retried for a model it cannot serve.
 	poolModel string
-	// fableFallback, when set, serves the request via the Fable fallback chain
-	// (Bedrock, then the dedicated Anthropic API key) once the subscription
-	// pool gives up. Set only for Claude Fable requests with a chain configured;
-	// it also restricts account failover to OAuth accounts so metered API-key
-	// pool accounts never preempt the Bedrock stage.
-	fableFallback func() (*http.Response, bool)
+	// pays, when set, serves the request for money (paidWay: Bedrock, then the
+	// dedicated Anthropic API key) once no subscription of any machine has the
+	// model that was asked for. It also restricts account failover to OAuth
+	// accounts so metered API-key pool accounts never preempt the Bedrock stage.
+	pays func(reason string) (*http.Response, bool)
 	// fablePeers, when set, serves this Fable request as Fable on the best
-	// peer account with Fable left, once the local Fable pool and the
-	// Bedrock/API-key stages have given up, before opusSubstitute (PATCHES
-	// §116). Nil unless this turn may go to a peer.
+	// peer account with Fable left, once the local Fable pool has given up,
+	// before it costs money and before opusSubstitute (PATCHES §116). Nil
+	// unless this turn may go to a peer.
 	fablePeers func(reason string) (*http.Response, bool)
 	// opusSubstitute, when set, re-serves this Fable request from the Opus
 	// quota pool once the Fable pool has given up and the Bedrock/API-key
@@ -335,7 +334,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 						return claudeThirdPartyExtraUsageResponse(nil, attemptReq), nil
 					}
 				} else {
-					next, pickErr = t.server.oauthRetryCandidate(req.Context(), t.provider, t.agent, t.session, t.userEmail, t.poolModel, tried, t.fableFallback != nil, false)
+					next, pickErr = t.server.oauthRetryCandidate(req.Context(), t.provider, t.agent, t.session, t.userEmail, t.poolModel, tried, t.pays != nil, false)
 				}
 				// No alternate (pickErr): upstream (#544) returns pickErr, a
 				// transport error. In this fork the attempt goes to the marked
@@ -436,6 +435,13 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 		// spill (PATCHES §117).
 		t.placement.servedLocally(addressed)
 		response, err := a.send(base, attemptReq, addressed)
+		if response != nil && t.server != nil {
+			body := func() []byte { return peekResponseBodyPrefix(response) }
+			if response.StatusCode < 400 {
+				body = nil
+			}
+			t.server.noteOnCredits(addressed, "https", response.StatusCode, response.Header, body)
+		}
 		response = tagRoutedResponseAccount(response, addressed)
 		response = tagFailoverLeave(response, firstLeave)
 		// The admission limiter turned this account away before any upstream
@@ -457,9 +463,9 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 					return claudeThirdPartyExtraUsageResponse(nil, attemptReq), nil
 				}
 			case keepsPin:
-				next, pickErr = t.server.oauthOverflowCandidate(req.Context(), t.provider, t.poolModel, tried, t.fableFallback != nil)
+				next, pickErr = t.server.oauthOverflowCandidate(req.Context(), t.provider, t.poolModel, tried, t.pays != nil)
 			default:
-				next, pickErr = t.server.oauthRetryCandidate(req.Context(), t.provider, t.agent, t.session, t.userEmail, t.poolModel, tried, t.fableFallback != nil, evicted == "")
+				next, pickErr = t.server.oauthRetryCandidate(req.Context(), t.provider, t.agent, t.session, t.userEmail, t.poolModel, tried, t.pays != nil, evicted == "")
 			}
 			if pickErr == nil {
 				if nextReq, replayErr := a.replay(replayReq, &next); replayErr == nil {
@@ -600,6 +606,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			// key or explain. Nothing here buys extra usage.
 			if responseClaudeThirdPartyExtraUsage(response) {
 				claudeThirdPartyKeyOnly = true
+				t.server.ActiveSessions.looksIn(t.agent, t.session, warmSessionIdleTTL()) // no plan takes this chat
 				if a.budget != nil {
 					a.budget.claudeThirdPartyKeyOnly.Store(true)
 				}
@@ -908,7 +915,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 				pickErr = errors.New("no untried Claude API-key account can take a third-party client")
 			}
 		} else if !modelUnsupported {
-			nextAccount, pickErr = t.server.oauthRetryCandidate(req.Context(), t.provider, t.agent, t.session, t.userEmail, t.poolModel, tried, t.fableFallback != nil,
+			nextAccount, pickErr = t.server.oauthRetryCandidate(req.Context(), t.provider, t.agent, t.session, t.userEmail, t.poolModel, tried, t.pays != nil,
 				classifyAccountSwitch(leaveEvidence).Kind != switchForced)
 		}
 		// Every forced switch -- a model the account cannot serve included

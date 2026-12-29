@@ -87,7 +87,10 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		targetAccountID = targetAccountFromRequest(r)
 	}
 	model := session.ExtractModel(r, s.MaxBodyBytes)
-	availableAccounts := filterAccountsForProvider(s.accountListContext(r.Context()), provider)
+	availableAccounts := s.mayServe(r.Context(), provider)
+	if forcedAccountID != "" || options.keysOnly { // whoever names a key, or asks for one, has said so
+		availableAccounts = filterAccountsForProvider(s.accountListContext(r.Context()), provider)
+	}
 	if options.oauthOnly {
 		availableAccounts = oauthAccounts(availableAccounts)
 	}

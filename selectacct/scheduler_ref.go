@@ -1082,6 +1082,7 @@ func applyLoginsAlwaysOut(base Scheduler, blocked map[string]struct{}) Scheduler
 		score.Provider = provider
 		score.Headroom = 0
 		score.ShortHeadroom = 0
+		score.Credits = false
 		score.ModelScores = nil
 		score.ExhaustedResetAt, score.ExhaustedResetUnknown = time.Time{}, true
 		next.scores[scoreKey] = score
@@ -1163,6 +1164,7 @@ func applyExhaustionMarks(base Scheduler, exhaustedUntil map[string]time.Time, n
 		score.Provider = provider
 		score.Headroom = 0
 		score.ShortHeadroom = 0
+		score.Credits = false
 		// Every pool falls back to the zeroed account score, but the Claude
 		// other pool keeps its own: an account-wide mark does not hold it
 		// (claudeOtherPoolKey).
@@ -1201,6 +1203,7 @@ func applyExhaustionMarks(base Scheduler, exhaustedUntil map[string]time.Time, n
 		poolScore.Provider = provider
 		poolScore.Headroom = 0
 		poolScore.ShortHeadroom = 0
+		poolScore.Credits = false
 		score.ModelScores[poolKey] = poolScore
 		next.scores[scoreKey] = score
 	}

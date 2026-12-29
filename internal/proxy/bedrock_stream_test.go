@@ -194,7 +194,7 @@ func TestServeClaudeFableBedrockPrimaryFallsThroughOnExceptionFirstStream(t *tes
 	}
 	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(bodyStr))
 	rec := httptest.NewRecorder()
-	if s.serveClaudeFableBedrockPrimary(rec, req) {
+	if s.servePaid(rec, req, &paidWay{route: "fable-bedrock-primary", serve: s.payBedrockFirst}, "primary") {
 		t.Fatal("expected exception-first stream to fall through")
 	}
 	if rec.Body.Len() != 0 {
@@ -229,7 +229,7 @@ func TestServeClaudeFableBedrockPrimaryFallsThroughOnEmptyStream(t *testing.T) {
 	}
 	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(bodyStr))
 	rec := httptest.NewRecorder()
-	if s.serveClaudeFableBedrockPrimary(rec, req) {
+	if s.servePaid(rec, req, &paidWay{route: "fable-bedrock-primary", serve: s.payBedrockFirst}, "primary") {
 		t.Fatal("expected empty stream to fall through")
 	}
 	if rec.Body.Len() != 0 {

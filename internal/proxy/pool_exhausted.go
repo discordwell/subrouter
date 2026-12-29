@@ -12,6 +12,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/session"
 )
 
 // poolExhaustedError is the account-selection failure when every candidate
@@ -222,7 +223,7 @@ func (s Server) writeAccountSelectionUnavailable(w http.ResponseWriter, r *http.
 			message = fmt.Sprintf("%s (retry after %ds)", message, ceilSeconds(retryAt.Sub(now)))
 		}
 	}
-	http.Error(w, message+s.tokenRefusals(r), http.StatusServiceUnavailable)
+	http.Error(w, message+s.tokenRefusals(r)+s.paidWaysHint(r, providerForRequest(session.ExtractAgentType(r), r.URL.Path)), http.StatusServiceUnavailable)
 }
 
 // poolExhaustedResponse is the transport equivalent of
@@ -240,7 +241,7 @@ func (s Server) poolExhaustedResponse(exhausted *poolExhaustedError, req *http.R
 		StatusCode: http.StatusServiceUnavailable,
 		Status:     "503 Service Unavailable",
 		Header:     header,
-		Body:       io.NopCloser(strings.NewReader(exhausted.tell(req, exhausted) + s.tokenRefusals(req) + "\n")),
+		Body:       io.NopCloser(strings.NewReader(exhausted.tell(req, exhausted) + s.tokenRefusals(req) + s.paidWaysHint(req, exhausted.provider) + "\n")),
 		Request:    req,
 	}
 }

@@ -76,7 +76,7 @@ func TestThePaidRoutesOfFableInTheirOrder(t *testing.T) {
 		{"Bedrock cannot be reached", "", false, 0, nil, 0, "paid", 200, "bedrock paid"},
 		{"there is no key", "", false, 0, nil, 429, "", 429, "bedrock"},
 		{"every subscription refuses", "", false, 1, opusRejected429, 200, "paid", 200, "tok-one tok-two bedrock"},
-		{"a burst", "", false, 1, burst, 200, "paid", 200, "tok-one tok-one tok-one tok-two bedrock"},
+		{"a burst, which passes", "", false, 1, burst, 200, "paid", 429, "tok-one tok-one tok-one tok-two"},
 		{"Bedrock is first", "", true, 1, nil, 200, "paid", 200, "bedrock"},
 		{"Bedrock is first and throttled", "", true, 1, nil, 429, "paid", 200, "bedrock tok-one"},
 		{"Bedrock is first, for Fable alone", "opus", true, 1, nil, 200, "paid", 200, "tok-one"},
@@ -369,7 +369,7 @@ func TestAThrottledModelRaisesItsOwnQuotaOnce(t *testing.T) {
 				return paidAnswer(429, "application/json", []byte(`{"message":"Too many tokens, please wait before trying again."}`)), nil
 			})
 			s.Bedrock.Regions, s.Bedrock.Sources[0].Bumper, asked = []string{region}, bumper, nil
-			resp, ok := s.claudeFableFallbackResponse(httptest.NewRequest("POST", "/v1/messages", nil), []byte(`{"model":"`+model+`","messages":[]}`))
+			resp, ok := s.claudeFableFallbackResponse(httptest.NewRequest("POST", "/v1/messages", nil), []byte(`{"model":"`+model+`","messages":[]}`), "")
 			if !ok || resp.StatusCode != 429 {
 				t.Fatalf("%v %v, want Bedrock's 429", resp, ok)
 			}

@@ -361,6 +361,16 @@ func (r *AccountRef) showUsageBeside(row *AccountUsageStatus, account accounts.A
 	}
 }
 
+// creditsLeft is whether the account has credits by its last usage answer (accounts.CreditsInfo.Left).
+func (r *AccountRef) creditsLeft(account accounts.Account) bool {
+	if r == nil {
+		return false
+	}
+	r.usageWindowsMu.Lock()
+	defer r.usageWindowsMu.Unlock()
+	return r.usageBesides[account.ID+"\x00"+string(accountProviderOrCodex(account))].credits.Left()
+}
+
 // fetchCodexUsageDetails is the daemon's read of a Codex OAuth account's
 // usage. When OpenAI refuses it with token_expired, which it does days before
 // the JWT exp after a ChatGPT plan change, it renews that account's stored

@@ -35,6 +35,9 @@ const (
 	// §98, pinned_only): no new session or failover
 	// from the pool. A pin by name is still served.
 	VerdictPinOnly = "pin_only"
+	// VerdictOnCredits is an account that is past a limit and goes on with its credits: no chat gets there while a plan
+	// has room.
+	VerdictOnCredits = "on_credits"
 )
 
 // NewSessionVerdict is one daemon's answer, for one of its own accounts, to
@@ -64,7 +67,9 @@ type NewSessionVerdict struct {
 }
 
 // Takes is whether the account takes one more session, if only because no other has room.
-func (v NewSessionVerdict) Takes() bool { return v.Eligible || v.Reason == VerdictAtCap }
+func (v NewSessionVerdict) Takes() bool {
+	return v.Eligible || v.Reason == VerdictAtCap || v.Reason == VerdictOnCredits
+}
 
 // NewSessionVerdict is the account's offer behind the gates, on this scheduler's
 // working view of it (live session counts and reserves, as attached), with the SAME predicates Pick ranks by (PATCHES §146.3).
@@ -77,6 +82,8 @@ func (s Scheduler) NewSessionVerdict(provider account.Provider, accountID string
 	switch offer.Standing {
 	case budget.Crowded:
 		full = VerdictAtCap
+	case budget.Credits:
+		full = VerdictOnCredits
 	case budget.Spent:
 		full = VerdictExhausted
 	}

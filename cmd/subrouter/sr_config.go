@@ -277,6 +277,11 @@ func settingsNotes(report proxy.SettingsReport, program string) (lines []string)
 			lines = append(lines, "From before config.json, "+left)
 		}
 	}
+	if len(report.PaidOff) > 0 {
+		how := strings.Replace(proxy.PayHow, "sr", program, 1)
+		lines = append(lines, fmt.Sprintf("Set up here and not used, since it costs money by use: %s. `%s` has turns go there once no plan and no credit has room, and `off` in place of `on` ends this line.",
+			strings.Join(report.PaidOff, ", "), how))
+	}
 	return append(lines, boxNotes(report)...)
 }
 

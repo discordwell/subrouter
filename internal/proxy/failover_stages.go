@@ -2,33 +2,112 @@ package proxy
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/models"
+	"github.com/discordwell/subrouter/internal/providers"
+	"github.com/discordwell/subrouter/session"
 )
 
-// fableFallbackResponse swaps the pool's give-up response for one served by the
-// Fable fallback chain: Bedrock, then the dedicated API key, then a peer
-// account with Fable left (PATCHES §116), then the Opus quota pool on the same
-// subscription, then the peer pool. Returns false when no stage is armed for
-// this request or every stage declined, in which case the caller returns its
-// original response.
+// A paidWay answers a turn for money, once no plan and no credit of any machine does: Azure for Codex, and for Fable Bedrock and
+// then a key of its own. A key that is an account of the pool needs none, since it stands last among the accounts (budget.Paid).
+type paidWay struct {
+	route string // as the transcript names it
+	serve func(r *http.Request, body []byte, reason string) (*http.Response, bool)
+	// standsIn: the plans have another model for the one that was asked for, which comes after this.
+	standsIn bool
+}
+
+// PayHow lets turns cost money once nothing else has room.
+const PayHow = "sr config set pay_when_plans_are_spent on"
+
+// PaidWaysOff names what is set up here for turns of provider on model and costs money by use, while no turn goes there by itself.
+// Without a provider it names all of it.
+func (s Server) PaidWaysOff(provider accounts.Provider, model string) (ways []string) {
+	if config.InForce().Pays() {
+		return nil
+	}
+	_, scarce := models.StandIn(model)
+	set := func(name string, here bool) {
+		if here && !slices.Contains(ways, name) {
+			ways = append(ways, name)
+		}
+	}
+	set("Azure", s.AzureCodex.configured() && (provider == "" || provider == accounts.ProviderCodex))
+	set("Bedrock", s.Bedrock.configured() && (provider == "" || scarce))
+	set("the key for Fable", s.ClaudeFableAPIKey != "" && (provider == "" || scarce))
+	for _, account := range s.accountList() {
+		of := accountProviderOrCodex(account)
+		set(map[accounts.Provider]string{accounts.ProviderCodex: "an API key of OpenAI", accounts.ProviderClaude: "an API key of Anthropic"}[of],
+			providers.PaidKey(account) && (provider == "" || provider == of))
+	}
+	return ways
+}
+
+// paidWaysHint is what a refusal of r adds where money could have served it, or "".
+func (s Server) paidWaysHint(r *http.Request, provider accounts.Provider) string {
+	if _, pinned, _ := session.ExtractAccountIDWithPresence(r); pinned || servingAccountHidden(r) || s.CredentialBroker != nil {
+		return ""
+	}
+	ways := s.PaidWaysOff(provider, session.ExtractModel(r, s.MaxBodyBytes))
+	if len(ways) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("; set up here and not used, since it costs money by use: %s. \"%s\" has turns go there once no plan has room", strings.Join(ways, ", "), PayHow)
+}
+
+// servePaid has a way that costs money answer the client. It is false, with the request as it was, where there is none or that
+// has no answer.
+func (s Server) servePaid(w http.ResponseWriter, r *http.Request, way *paidWay, reason string) bool {
+	return way != nil && servedBy(w, r, way.route, func(w http.ResponseWriter, r *http.Request) bool {
+		kept, err := keepBody(r)
+		if err != nil {
+			return false
+		}
+		body, err := kept.Bytes()
+		if err != nil {
+			return false
+		}
+		response, ok := way.serve(r, body, reason)
+		if !ok {
+			return false
+		}
+		if s.Logger != nil {
+			s.Logger.Warn("a turn costs money", "way", way.route, "reason", reason, "status", response.StatusCode)
+		}
+		s.relayAnswer(w, r, response, nil)
+		return true
+	})
+}
+
+// fableFallbackResponse swaps the pool's give-up response for one of the stages
+// after it: a peer account with Fable left (PATCHES §116), then what costs
+// money, then the Opus quota pool on the same subscription, then the peer pool.
+// Returns false when no stage is armed for this request or every stage
+// declined, in which case the caller returns its original response.
 //
 // The Opus and peer stages move the chat. stays keeps it here: the refusal
 // passes by itself (a short 429, or a 529, which every account and box would
-// meet), or Anthropic takes this client on per-token keys alone.
+// meet), or Anthropic takes this client on per-token keys alone. What passes
+// costs nothing either, since the turn's front waits for it, but for a 529,
+// which this daemon has waited for already.
 func (t usageLimitRetryTransport) fableFallbackResponse(giveUp *http.Response, accountID, reason string, stays bool) (*http.Response, bool) {
 	var fallback *http.Response
 	ok := false
-	stage := "chain"
-	if t.fableFallback != nil {
-		fallback, ok = t.fableFallback()
-	}
-	if !ok && t.fablePeers != nil && !stays {
+	stage := "remote_fable"
+	if t.fablePeers != nil && !stays {
 		fallback, ok = t.fablePeers(reason)
-		stage = "remote_fable"
+	}
+	if !ok && t.pays != nil && (!stays || reason == "overload") {
+		fallback, ok = t.pays(reason)
+		stage = "chain"
 	}
 	if !ok && t.opusSubstitute != nil && !stays {
 		fallback, ok = t.opusSubstitute(reason)

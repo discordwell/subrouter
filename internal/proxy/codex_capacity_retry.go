@@ -47,7 +47,7 @@ func (s *Server) codexCapacityBudget(stays bool) time.Duration {
 	if c := s.CodexOverloadFailover; c != nil && c.budget > 0 {
 		return c.budget
 	}
-	if stays && !s.CodexEgress.configured() && !s.AzureCodex.configured() {
+	if stays && !s.CodexEgress.configured() && !s.azurePays() {
 		return codexCapacityStayMaxWait
 	}
 	return codexCapacityQuickBudget
