@@ -223,11 +223,20 @@ func TestBedrockServesTheFableThatWasAskedForAtItsPrice(t *testing.T) {
 
 // Bedrock refuses fields and tools that Claude Code sends to Anthropic (a 400, "context_management: Extra inputs are not
 // permitted", seen live), and each such turn went past it to the paid key. Its cache is asked for an hour, unless the
-// client named a time; what only looks like that field in the text of a chat stays as it is.
+// client named a time; what only looks like that field in the text of a chat stays as it is. That cache is one region's, so each
+// turn begins at the first one.
 func TestWhatBedrockIsAskedForAFableTurn(t *testing.T) {
 	const search = `{"type":"web_search_20250305","name":"web_search","max_uses":8}`
 	const bash, edit = `{"name":"Bash","input_schema":{"type":"object"}}`, `{"type":"text_editor_20250124","name":"str_replace_editor"}`
 	const quoted, short = `"text":"\"cache_control\":{\"type\":\"ephemeral\"}"`, `"cache_control":{"type":"ephemeral","ttl":"5m"}`
+	var asked []byte
+	s := fableStreamTestServer(func(r *http.Request) (*http.Response, error) {
+		asked, _ = io.ReadAll(r.Body)
+		if !strings.Contains(r.Host, "us-east-1") {
+			t.Errorf("a turn begins at %s", r.Host)
+		}
+		return paidAnswer(200, "application/json", []byte(`{"type":"message"}`)), nil
+	})
 	for _, row := range []struct {
 		fields     string
 		has, lacks []string
@@ -237,11 +246,6 @@ func TestWhatBedrockIsAskedForAFableTurn(t *testing.T) {
 		{`"tools":[` + search + `]`, nil, []string{"tools"}},
 		{`"system":[{"type":"text",` + quoted + `,"cache_control":{"type":"ephemeral"}},{"type":"text","text":"s",` + short + `}]`, []string{`"ttl":"1h"`, quoted, short}, nil},
 	} {
-		var asked []byte
-		s := fableStreamTestServer(func(r *http.Request) (*http.Response, error) {
-			asked, _ = io.ReadAll(r.Body)
-			return paidAnswer(200, "application/json", []byte(`{"type":"message"}`)), nil
-		})
 		resp, err := s.claudeFableBedrockResponse(t.Context(), []byte(`{"model":"claude-fable-5","max_tokens":8,"messages":[],`+row.fields+`}`))
 		if err != nil {
 			t.Fatal(err)
