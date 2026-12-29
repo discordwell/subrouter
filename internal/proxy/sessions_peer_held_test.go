@@ -70,13 +70,18 @@ func TestSessionsListsAPeerHeldSessionWithNoLocalAccount(t *testing.T) {
 		t.Fatalf("calibration: peer hold %+v %v; want b1", hold, ok)
 	}
 
-	rows := e2eSessionRowsFor(e2eSessionRows(t, laptop.server), "claude", "s1")
+	livesOnBox(t, &laptop.server, "lapsed", "box", "b1", 3*time.Hour)
+	all := e2eSessionRows(t, laptop.server)
+	if lapsed := e2eSessionRowsFor(all, "claude", "lapsed"); len(lapsed) != 0 {
+		t.Errorf("a chat whose hold has lapsed is listed: %v", lapsed)
+	}
+	rows := e2eSessionRowsFor(all, "claude", "s1")
 	if len(rows) != 1 {
 		t.Fatalf("/_subrouter/sessions rows for s1 = %v; want exactly one", rows)
 	}
 	row := rows[0]
-	if row["served_by"] != "remote" || row["served_peer"] != "box" || row["served_account"] != "b1" {
-		t.Fatalf("row %v; want served_by remote on box, account b1", row)
+	if row["served_by"] != "remote" || row["served_peer"] != "box" || row["served_account"] != "b1" || row["main_model"] != "claude-opus" {
+		t.Fatalf("row %v; want served_by remote on box, account b1, on Opus", row)
 	}
 	if account, _ := row["account_id"].(string); account != "" {
 		t.Fatalf("row %v names local account %q; this daemon has none", row, account)
@@ -120,25 +125,6 @@ func TestSessionsWithALocalAssignmentAreListedOnceAsBefore(t *testing.T) {
 	local := e2eSessionRowsFor(rows, "claude", "local")
 	if len(local) != 1 || local[0]["account_id"] != "fifteen" || local[0]["served_by"] != "local" {
 		t.Fatalf("local rows %v; want one, fifteen, served locally", local)
-	}
-}
-
-// A hold that has lapsed is not listed: once the idle window has passed, the
-// session is no longer held anywhere.
-// The live hold beside it calibrates that this peer's holds are read at all.
-func TestSessionsDoNotListALapsedPeerHold(t *testing.T) {
-	server, _, _, _ := e2eMeasuredServer(t, map[string]string{})
-	peer := boxOf(config.Box{Name: "box", Address: "http://127.0.0.1:1"})
-	server.PeerSet = boxes(peer)
-	livesOnBox(t, &server, "live", "box", "b1", 0)
-	livesOnBox(t, &server, "lapsed", "box", "b1", 3*time.Hour)
-
-	rows := e2eSessionRows(t, server)
-	if live := e2eSessionRowsFor(rows, "claude", "live"); len(live) != 1 || live[0]["served_peer"] != "box" {
-		t.Fatalf("calibration: live hold rows %v; want one on box", live)
-	}
-	if lapsed := e2eSessionRowsFor(rows, "claude", "lapsed"); len(lapsed) != 0 {
-		t.Fatalf("lapsed hold rows %v; want none: the hold expired", lapsed)
 	}
 }
 

@@ -58,7 +58,7 @@ On macOS on that build, 14 tests fail every host run and CI cannot see them. Twe
 
 `bin/sr-local-ci` leaves out four tests of `sr claude add`, because its sandbox refuses the real `/usr/bin/security` that they find. Linux runs them.
 
-Load-sensitive on macOS at load average 45 to 60: `TestClaudeSettingsGuardianRemovesFileAfterLauncherSIGKILL`, `TestCrossPoolColdRetainedSessionIsNotSentUntargetedToALegacyPeer` and `TestE2EBurndownPeerWinsUnderItsCapAndTheNextStaysLocal`. At that load `cmd/subrouter` and `internal/proxy` can exceed `go test`'s default 10-minute timeout, so use `-timeout 40m` (as `bin/sr-local-ci` does), and run a red test alone before you believe it.
+Load-sensitive on macOS at load average 45 to 60: `TestClaudeSettingsGuardianRemovesFileAfterLauncherSIGKILL`. At that load `cmd/subrouter` and `internal/proxy` can exceed `go test`'s default 10-minute timeout, so use `-timeout 40m` (as `bin/sr-local-ci` does; it also re-runs each red alone and files passes as "load/timing reds").
 
 A shell from an ended macOS login session fails 336 test names in `cmd/subrouter`, `internal/agents/claude` and `internal/proxy`, nearly all `user: unknown userid <uid>` from Keychain paths (measured 2026-09-30, with `CGO_ENABLED=0`, a temporary `HOME` and the store variables unset). The shell is the cause; `launchctl managername` exits non-zero there. Run from a new Terminal.app window (a new Superset tab shares the ended session).
 

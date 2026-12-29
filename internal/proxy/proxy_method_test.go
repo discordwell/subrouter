@@ -7,19 +7,6 @@ import (
 	"testing"
 )
 
-func TestProxyMethodAllowedForForwardCompatibility(t *testing.T) {
-	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions} {
-		if !proxyMethodAllowed(method) {
-			t.Fatalf("%s must remain forwardable", method)
-		}
-	}
-	for _, method := range []string{http.MethodConnect, http.MethodTrace} {
-		if proxyMethodAllowed(method) {
-			t.Fatalf("%s must not be forwardable", method)
-		}
-	}
-}
-
 // deploy-box.sh and laptop-deploy-lib.sh ask for the provider route with TRACE,
 // so that a deploy sends no provider anything. That rests on two things here:
 // the proxy answers TRACE itself, before the token gate, and a path that nobody

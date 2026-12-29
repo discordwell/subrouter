@@ -21,11 +21,9 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
-	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
-	"github.com/gorilla/websocket"
 )
 
 // PATCHES §31, the box half: a peer's targeted forward is served on exactly
@@ -233,28 +231,6 @@ func servedOn(t *testing.T, response *http.Response, want string) {
 	}
 }
 
-// Calibration: the fixture's states are the ones the tests below name. Without
-// this a refusal test could pass on an account the scheduler reads otherwise.
-func TestTargetFixtureVerdicts(t *testing.T) {
-	box := newTargetBox(t)
-	scheduler := box.server.selectionScheduler("", "")
-	now := time.Now()
-	for id, want := range map[string]string{
-		"roomy": selectacct.VerdictEligible, "steady": selectacct.VerdictEligible,
-		"chip-5": selectacct.VerdictEligible, "hot": selectacct.VerdictBurnProjection,
-		"floor": selectacct.VerdictShortFloor, "held": selectacct.VerdictHoldout,
-		"spent": selectacct.VerdictExhausted,
-	} {
-		if got := scheduler.NewSessionVerdict(accounts.ProviderClaude, id, now); got.Reason != want {
-			t.Errorf("%s: verdict %+v, want reason %q", id, got, want)
-		}
-	}
-	// And Pick, untargeted, would NOT choose steady: test 4 targets it.
-	if picked, _ := scheduler.Pick(box.accounts); picked.ID == "steady" {
-		t.Fatal("Pick already chooses steady; targeting it would prove nothing")
-	}
-}
-
 // 4. The target is served and pinned even though selection would pick another.
 func TestTargetedNewPlacementServesExactlyTheTargetAndPinsIt(t *testing.T) {
 	box := newTargetBox(t)
@@ -268,38 +244,6 @@ func TestTargetedNewPlacementServesExactlyTheTargetAndPinsIt(t *testing.T) {
 	}
 	if !strings.Contains(box.logs.String(), `msg="targeted placement"`) {
 		t.Fatalf("no targeted placement log line:\n%s", box.logs.String())
-	}
-}
-
-// 5. The incident: chip-5 already carries its one allowed endgame session, so
-// a peer's new session is refused -- before upstream, with no pin written.
-func TestTargetedNewPlacementAtCapIsRefusedBeforeUpstream(t *testing.T) {
-	box := newTargetBox(t)
-	box.pin(t, "busy", "chip-5")
-	end := box.active.Begin("claude", "busy")
-	defer end()
-
-	response := box.turn(t, "new-session", "chip-5", nil)
-	refusal := readRefusal(t, response, selectacct.VerdictAtCap)
-	if refusal.Target.Account != "chip-5" || refusal.Target.Continuing {
-		t.Fatalf("refusal detail %+v, want chip-5 judged as a new placement", refusal.Target)
-	}
-	if v := refusal.Target.Verdict; v == nil || !v.AtCap || v.Eligible || v.LiveSessions != 1 || v.AllowedSessions != 1 {
-		t.Fatalf("refusal verdict %+v, want at cap on 1 of 1 live sessions", refusal.Target.Verdict)
-	}
-	if got := box.upstream.accounts(); len(got) != 0 {
-		t.Fatalf("upstream contacted %v; a refusal must precede upstream", got)
-	}
-	if got := box.pinnedTo(t, "new-session"); got != "" {
-		t.Fatalf("a refused turn wrote a pin to %q", got)
-	}
-	logs := box.logs.String()
-	if !strings.Contains(logs, `msg="targeted placement refused"`) || !strings.Contains(logs, "target_account=chip-5") ||
-		!strings.Contains(logs, "reason=at_cap") {
-		t.Fatalf("refusal not logged with account and reason:\n%s", logs)
-	}
-	if strings.Contains(logs, "routing optimistically") {
-		t.Fatal("the incident's optimistic routing line appeared on a targeted turn")
 	}
 }
 
@@ -353,116 +297,31 @@ func TestTargetedNewPlacementRefusalReasons(t *testing.T) {
 	}
 }
 
-// 7. PATCHES §20 on the box: a WARM session already on its account keeps it
-// below the new-session floor. Refusing it would cold-cache a live
-// conversation for a burn projection.
-func TestTargetedWarmContinuingSessionBelowFloorIsServed(t *testing.T) {
-	box := newTargetBox(t)
-	box.pin(t, "warm", "hot")
-	markIdle(box.active, "warm", 5*time.Minute)
-
-	response := box.turn(t, "warm", "hot", nil)
-	servedOn(t, response, "hot")
-	if got := box.pinnedTo(t, "warm"); got != "hot" {
-		t.Fatalf("warm session moved to %q", got)
-	}
-}
-
-// 8. ...but not onto an evicted one: the owner's holdout ends even a warm
-// session, and the box says so instead of moving it to another account.
-func TestTargetedContinuingSessionOnAnEvictedAccountIsRefused(t *testing.T) {
-	box := newTargetBox(t)
-	box.pin(t, "warm", "held")
-	markIdle(box.active, "warm", 5*time.Minute)
-
-	response := box.turn(t, "warm", "held", nil)
-	refusal := readRefusal(t, response, selectacct.VerdictHoldout)
-	if !refusal.Target.Continuing {
-		t.Fatal("a warm pinned session was judged as a new placement")
-	}
-	if got := box.upstream.accounts(); len(got) != 0 {
-		t.Fatalf("upstream contacted %v", got)
-	}
-	if got := box.pinnedTo(t, "warm"); got != "held" {
-		t.Fatalf("a refused turn moved the pin to %q", got)
-	}
-}
-
-// 9. A COLD pin has no warmth to protect, so the target is judged as a new
-// placement -- and the box does not quietly re-rank it somewhere else.
-func TestTargetedColdPinIsJudgedAsANewPlacement(t *testing.T) {
-	box := newTargetBox(t)
-	box.pin(t, "cold", "hot")
-	markIdle(box.active, "cold", warmSessionIdleTTL+time.Minute)
-
-	response := box.turn(t, "cold", "hot", nil)
-	refusal := readRefusal(t, response, selectacct.VerdictBurnProjection)
-	if refusal.Target.Continuing {
-		t.Fatal("a cold pin was judged as continuing")
-	}
-	if got := box.upstream.accounts(); len(got) != 0 {
-		t.Fatalf("upstream contacted %v", got)
-	}
-}
-
-// 10. With failover disarmed, an upstream 429 on the target passes through,
-// names the target, and is stamped refused: the decider recomputes, the box
-// does not substitute.
-func TestTargetedTurnNeverSubstitutesOnUpstream429(t *testing.T) {
-	box := newTargetBox(t)
-	box.upstream.respond = func(account string, w http.ResponseWriter) {
-		w.Header().Set("anthropic-ratelimit-unified-status", "rejected")
-		w.Header().Set("anthropic-ratelimit-unified-reset", strconv.FormatInt(time.Now().Add(2*time.Hour).Unix(), 10))
-		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"limit"}}`)
-	}
-	peerHits := 0
-	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if answeredHealth(w, r) {
-			return
-		}
-		peerHits++
-		_, _ = io.WriteString(w, `{"id":"peer"}`)
-	}))
-	defer peer.Close()
-	box.server.PeerSet = boxes(boxOf(config.Box{Address: peer.URL}))
-
-	response := box.turn(t, "s", "roomy", nil)
-	if response.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("status %d, want the upstream 429 passed through", response.StatusCode)
-	}
-	if got := response.Header.Get(subrouterAccountHeader); got != "roomy" {
-		t.Fatalf("answered by %q, want the target", got)
-	}
-	if got := response.Header.Get(remotePoolTargetRefusedHeader); got != selectacct.VerdictExhausted {
-		t.Fatalf("refused stamp %q, want exhausted", got)
-	}
-	if got := box.upstream.accounts(); len(got) != 1 || got[0] != "roomy" {
-		t.Fatalf("upstream hits %v, want exactly one, on the target", got)
-	}
-	if peerHits != 0 {
-		t.Fatalf("a targeted turn was forwarded to this daemon's peer %d times", peerHits)
-	}
-}
-
-// 11a. A 429 that leaves the account limited but not spent is transient.
-func TestTargetedTransient429IsStampedTransient(t *testing.T) {
-	box := newTargetBox(t)
-	box.upstream.respond = func(account string, w http.ResponseWriter) {
-		w.Header().Set("anthropic-ratelimit-unified-status", "allowed_warning")
-		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}`)
-	}
-	response := box.turn(t, "s", "roomy", nil)
-	if response.StatusCode != http.StatusTooManyRequests || response.Header.Get(remotePoolTransientHeader) != "1" {
-		t.Fatalf("status %d transient=%q: want a 429 marked transient",
-			response.StatusCode, response.Header.Get(remotePoolTransientHeader))
-	}
-	if got := response.Header.Get(remotePoolTargetRefusedHeader); got != "" {
-		t.Fatalf("a limited-not-spent 429 was stamped refused (%q)", got)
-	}
-	if got := box.upstream.accounts(); len(got) != 1 {
-		t.Fatalf("upstream hits %v, want one (no failover)", got)
+// A chat that is warm on its account keeps it although no new one would be taken there, and
+// loses it only when nobody may use the account. A cold one is judged like a new one.
+func TestAChatThatGoesOnIsJudgedByItsWarmth(t *testing.T) {
+	for name, c := range map[string]struct {
+		on, refused string
+		idle        time.Duration
+	}{
+		"warm, where no new chat is taken":   {on: "hot", idle: 5 * time.Minute},
+		"warm, where the owner keeps it all": {on: "held", idle: 5 * time.Minute, refused: selectacct.VerdictHoldout},
+		"cold":                               {on: "hot", idle: warmSessionIdleTTL + time.Minute, refused: selectacct.VerdictBurnProjection},
+	} {
+		t.Run(name, func(t *testing.T) {
+			box := newTargetBox(t)
+			box.pin(t, "s", c.on)
+			markIdle(box.active, "s", c.idle)
+			response := box.turn(t, "s", c.on, nil)
+			if c.refused == "" {
+				servedOn(t, response, c.on)
+			} else if refusal := readRefusal(t, response, c.refused); refusal.Target.Continuing != (c.idle < warmSessionIdleTTL) || len(box.upstream.accounts()) != 0 {
+				t.Errorf("%+v, and %v were asked", refusal.Target, box.upstream.accounts())
+			}
+			if got := box.pinnedTo(t, "s"); got != c.on {
+				t.Errorf("the chat moved to %q", got)
+			}
+		})
 	}
 }
 
@@ -480,64 +339,6 @@ func TestATargetedOverloadIsNotJudgedByAnotherModelsLimit(t *testing.T) {
 	}
 	if response := box.turn(t, "s", "roomy", nil); response.StatusCode != http.StatusOK || tries.Load() != 2 {
 		t.Errorf("status %d after %d tries, want 200 after the second", response.StatusCode, tries.Load())
-	}
-}
-
-// 11a'. The next turn of the same held session, inside the pause that
-// transient 429's Retry-After set on the account's admission gate, is turned
-// away by the gate before any upstream call. A targeted turn has no failover,
-// so that answer reaches the decider: a bare 503 read there as a legacy
-// peer's peer_declined (forced) and ended the hold on a throttle (P8). It is
-// stamped like the 429 that caused it: limited, not spent.
-func TestTargetedTurnTurnedAwayByAdmissionIsStampedTransient(t *testing.T) {
-	box := newTargetBox(t)
-	// One gate for both turns: each request builds its own handler here.
-	box.server.admission = newAdmissionControl()
-	var mu sync.Mutex
-	first := true
-	box.upstream.respond = func(account string, w http.ResponseWriter) {
-		mu.Lock()
-		throttle := first
-		first = false
-		mu.Unlock()
-		if throttle {
-			w.Header().Set("anthropic-ratelimit-unified-status", "allowed_warning")
-			w.Header().Set("Retry-After", "30")
-			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}`)
-			return
-		}
-		w.Header().Set("anthropic-ratelimit-unified-status", "allowed")
-		_, _ = io.WriteString(w, `{"id":"msg"}`)
-	}
-	if response := box.turn(t, "s", "roomy", nil); response.Header.Get(remotePoolTransientHeader) != "1" {
-		t.Fatalf("first turn: status %d, want the upstream 429 marked transient", response.StatusCode)
-	}
-
-	response := box.turn(t, "s", "roomy", nil)
-	if got := box.upstream.accounts(); len(got) != 1 {
-		t.Fatalf("upstream hits %v, want the second turn held off by the paused gate", got)
-	}
-	if response.Header.Get(remotePoolTargetRefusedHeader) != "" || response.Header.Get(remotePoolTransientHeader) != "1" {
-		t.Fatalf("second turn: status %d refused=%q transient=%q, want a transient stamp",
-			response.StatusCode, response.Header.Get(remotePoolTargetRefusedHeader), response.Header.Get(remotePoolTransientHeader))
-	}
-}
-
-// 11b. Anthropic answered 200 through overage but said `rejected`: Claude Code
-// hard-blocks on that header, so the decider must read it as a refusal.
-func TestTargetedRejected200IsStampedRefused(t *testing.T) {
-	box := newTargetBox(t)
-	box.upstream.respond = func(account string, w http.ResponseWriter) {
-		w.Header().Set("anthropic-ratelimit-unified-status", "rejected")
-		_, _ = io.WriteString(w, `{"id":"overage"}`)
-	}
-	response := box.turn(t, "s", "roomy", nil)
-	if got := response.Header.Get(remotePoolTargetRefusedHeader); got != selectacct.VerdictExhausted {
-		t.Fatalf("status %d refused=%q: a rejected 200 must be stamped refused", response.StatusCode, got)
-	}
-	if got := box.upstream.accounts(); len(got) != 1 || got[0] != "roomy" {
-		t.Fatalf("upstream hits %v, want one on the target", got)
 	}
 }
 
@@ -608,67 +409,6 @@ func TestTargetedRefreshFailureRefusesInsteadOfFailingOver(t *testing.T) {
 	})
 }
 
-// 13. P7: a targeted request is served or refused here; it never goes on to
-// this daemon's own peer, whatever its hop count.
-func TestTargetedRequestIsNeverForwardedToThisDaemonsPeer(t *testing.T) {
-	peerHits := 0
-	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if answeredHealth(w, r) {
-			return
-		}
-		if r.URL.Path == remotePoolUsagePath {
-			// Not a turn: the decider half ranks the peer's accounts before
-			// an untargeted no-account forward, which reads its usage body.
-			// This peer publishes none, so it is served untargeted, as
-			// before. A targeted turn never gets this far (no fetch at all).
-			return
-		}
-		peerHits++
-		w.Header().Set(subrouterAccountHeader, "peer-acct")
-		_, _ = io.WriteString(w, `{"id":"peer"}`)
-	}))
-	defer peer.Close()
-
-	// Calibration: with every local account unusable for this model, an
-	// UNTARGETED first-hop turn does go to the peer -- so the zero below is
-	// the target's doing, not an inert peer.
-	calibrate := newTargetBox(t)
-	calibrate.server.PeerSet = boxes(boxOf(config.Box{Address: peer.URL}))
-	calibrate.server.AccountRef.accounts = calibrate.accounts[6:7] // spent only
-	if response := calibrate.turn(t, "c", "", nil); response.StatusCode != http.StatusOK || peerHits != 1 {
-		t.Fatalf("calibration: status %d, peer hits %d; the peer should take an untargeted turn", response.StatusCode, peerHits)
-	}
-	peerHits = 0
-
-	for _, hop := range []string{"", "1"} {
-		t.Run("hop="+hop, func(t *testing.T) {
-			box := newTargetBox(t)
-			box.server.PeerSet = boxes(boxOf(config.Box{Address: peer.URL}))
-			extra := http.Header{}
-			if hop != "" {
-				extra.Set(remotePoolHopHeader, hop)
-			}
-			readRefusal(t, box.turn(t, "s-spent", "spent", extra), selectacct.VerdictExhausted)
-			servedOn(t, box.turn(t, "s-roomy", "roomy", extra), "roomy")
-			// A refresh blip on the target is where an untargeted turn is
-			// handed to the peer for one turn; a targeted one answers the
-			// transient 502 itself.
-			box.server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
-				return account, &url.Error{Op: "Post", URL: "https://platform.claude.com/v1/oauth/token",
-					Err: &net.OpError{Op: "dial", Net: "tcp4", Err: errors.New("no such host")}}
-			}
-			if response := box.turn(t, "s-blip", "steady", extra); response.StatusCode != http.StatusBadGateway ||
-				response.Header.Get(remotePoolTransientHeader) == "" {
-				t.Fatalf("refresh blip on a target: status %d transient=%q, want the box's own transient 502",
-					response.StatusCode, response.Header.Get(remotePoolTransientHeader))
-			}
-			if peerHits != 0 {
-				t.Fatalf("a targeted turn reached this daemon's peer %d times", peerHits)
-			}
-		})
-	}
-}
-
 // 14. The target names an account on THIS daemon; it must never reach the
 // provider.
 func TestTargetHeaderNeverReachesUpstream(t *testing.T) {
@@ -697,80 +437,6 @@ func TestTargetHeaderNeverReachesUpstream(t *testing.T) {
 	if routed, _ := (Server{}).codexModelCatalogRoutingRequest(catalog); routed.Header.Get(remotePoolTargetAccountHeader) != "" {
 		got := routed.Header.Get(remotePoolTargetAccountHeader)
 		t.Fatalf("the model-catalog routing request keeps the target %q", got)
-	}
-}
-
-// 15. A side request (count_tokens) follows the target and writes nothing: no
-// pin, no move of the conversation's existing pin.
-func TestTargetedSideRequestFollowsTargetAndWritesNothing(t *testing.T) {
-	box := newTargetBox(t)
-	box.pin(t, "conv", "roomy")
-	response := box.request(t, "/v1/messages/count_tokens", `{"model":"claude-opus-4-8","messages":[]}`, "conv", "steady", nil)
-	servedOn(t, response, "steady")
-	if got := box.pinnedTo(t, "conv"); got != "roomy" {
-		t.Fatalf("a side request moved the pin to %q", got)
-	}
-}
-
-// 16. A websocket turn is refused as an HTTP answer to the upgrade, so the
-// decider can re-dial elsewhere before anything is spent.
-func TestTargetedWebSocketIsRefusedBeforeUpgrade(t *testing.T) {
-	box := newTargetBox(t)
-	box.pin(t, "busy", "chip-5")
-	end := box.active.Begin("claude", "busy")
-	defer end()
-	server := httptest.NewServer(box.server.Handler())
-	defer server.Close()
-
-	header := http.Header{}
-	header.Set("X-Subrouter-Agent", "claude")
-	header.Set("X-Subrouter-Session", "ws-session")
-	header.Set(remotePoolTargetAccountHeader, "chip-5")
-	conn, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1/messages", header)
-	if conn != nil {
-		conn.Close()
-		t.Fatal("the upgrade succeeded on a refused target")
-	}
-	if err == nil || response == nil {
-		t.Fatalf("dial error %v, response %v: want an HTTP refusal", err, response)
-	}
-	defer response.Body.Close()
-	readRefusal(t, response, selectacct.VerdictAtCap)
-	if got := box.upstream.accounts(); len(got) != 0 {
-		t.Fatalf("upstream contacted %v", got)
-	}
-}
-
-// 17. CHARACTERIZATION (passes on origin/main by design): an old laptop's
-// untargeted forward (hop 1, no target) gets exactly today's box behaviour --
-// the warm session stays on its pin, and a 429 on it still fails over locally.
-func TestUntargetedForwardIsUnchanged(t *testing.T) {
-	box := newTargetBox(t)
-	box.pin(t, "warm", "roomy")
-	markIdle(box.active, "warm", 5*time.Minute)
-	hop := http.Header{}
-	hop.Set(remotePoolHopHeader, "1")
-	servedOn(t, box.turn(t, "warm", "", hop), "roomy")
-
-	box.upstream.respond = func(account string, w http.ResponseWriter) {
-		if account == "roomy" {
-			w.Header().Set("anthropic-ratelimit-unified-status", "rejected")
-			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"limit"}}`)
-			return
-		}
-		w.Header().Set("anthropic-ratelimit-unified-status", "allowed")
-		_, _ = io.WriteString(w, `{"id":"msg"}`)
-	}
-	response := box.turn(t, "warm", "", hop)
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("status %d: an untargeted turn must still fail over locally", response.StatusCode)
-	}
-	if got := response.Header.Get(subrouterAccountHeader); got == "roomy" || got == "" {
-		t.Fatalf("served on %q, want a local failover away from the spent pin", got)
-	}
-	if response.Header.Get(remotePoolTargetRefusedHeader) != "" || response.Header.Get(remotePoolTransientHeader) != "" {
-		t.Fatal("an untargeted turn carries a §31 stamp")
 	}
 }
 

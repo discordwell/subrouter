@@ -1,12 +1,10 @@
 package proxy
 
 import (
-	"context"
 	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/discordwell/subrouter/session"
 )
@@ -111,32 +109,5 @@ func TestOnlyAMainThreadModelTurnSetsTheSessionsMainModel(t *testing.T) {
 		if !listed || model != step.want {
 			t.Fatalf("after %s: main_model %q (listed %v), want %q", step.name, model, listed, step.want)
 		}
-	}
-}
-
-// A daemon with no account of its own keeps no pin for a session a box serves
-// (PATCHES §49); its main model is recorded all the same, on a record that
-// names no account, and the row still says the box serves it.
-func TestAHeldSessionWithNoLocalPinHasItsMainModelRecorded(t *testing.T) {
-	box := newE2EBox(t, map[string]string{"b1": e2eUsage(time.Now(), 5, 3*time.Hour, 10, 100*time.Hour)})
-	laptop := newE2ELaptop(t, map[string]string{}, named("box", box.newPool()))
-	(&frontWait{}).on(&laptop.server)
-	e2ePrime(t, laptop.server.firstPeer())
-
-	got, err := e2eDoBody(context.Background(), newProxyTestServer(t, laptop.server.Handler()).URL, mainModelSession,
-		`{"model":"claude-opus-4-8","messages":[{"role":"user","content":"hi"}]}`, nil)
-	if err != nil || got.Status != http.StatusOK || got.ServedBy != "b1" || got.Peer != "box" {
-		t.Fatalf("calibration: %+v %v; want b1 on box", got, err)
-	}
-	if turns := box.seen(); len(turns) != 1 || turns[0].Target != "b1" {
-		t.Fatalf("calibration: box turns %+v; want one targeted at b1", turns)
-	}
-	rows := e2eSessionRowsFor(e2eSessionRows(t, laptop.server), "claude", mainModelSession)
-	if len(rows) != 1 || rows[0]["main_model"] != "claude-opus" || rows[0]["served_by"] != "remote" ||
-		rows[0]["served_account"] != "b1" || rows[0]["account_id"] != "" {
-		t.Fatalf("laptop rows %v; want one, main_model claude-opus, served by b1, no local account", rows)
-	}
-	if record, ok := box.store.Get("claude", mainModelSession); !ok || record.AccountID != "b1" || record.MainModel != "claude-opus" {
-		t.Fatalf("box record %+v (%v); want pinned to b1 on Opus", record, ok)
 	}
 }

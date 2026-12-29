@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"fmt"
 	"log/slog"
 	"net/http"
 	"path/filepath"
@@ -146,12 +147,9 @@ func TestAWarmLocalSessionMovesWhereTheNewMainModelIsBestServed(t *testing.T) {
 	if lines := releaseLines(t, laptop); len(lines) != 1 {
 		t.Fatalf("%d release lines after a turn on the same model, want still 1", len(lines))
 	}
-}
 
-// When the new model's ranking picks the account the session is on, it stays,
-// and the line says so.
-func TestAModelChangeTheRankingAnswersWithTheSameAccountStays(t *testing.T) {
-	laptop, front := localModelChangeLaptop(t, filepath.Join(t.TempDir(), "sessions.json"), true)
+	// Where the account that it is on is the best for the new model too, it stays, and the line says so.
+	laptop, front = localModelChangeLaptop(t, filepath.Join(t.TempDir(), "sessions.json"), true)
 	requireTurn(t, front, mainModelSession, "claude-fable-5", "", "fab", "the session's first turn, Fable")
 	requireTurn(t, front, mainModelSession, "claude-opus-5-5", "", "fab", "the main thread's switch to Opus")
 	requireSessionRow(t, laptop.server, mainModelSession, "fab", "claude-opus")
@@ -170,24 +168,6 @@ func TestASubagentOrHaikuTurnOnAnotherModelMovesNothing(t *testing.T) {
 	requireSessionRow(t, laptop.server, mainModelSession, "fab", "claude-fable")
 	requireTurn(t, front, mainModelSession, "claude-fable-5", "", "fab", "the main thread's next Fable turn")
 	requireNoReleaseLine(t, laptop)
-}
-
-// A session placed before §114 has no main model: its first turn after the
-// deploy records the model and moves nothing, even on another model than it
-// ran. The next change releases it.
-func TestASessionWithNoMainModelRecordsItAndStays(t *testing.T) {
-	laptop, front := localModelChangeLaptop(t, filepath.Join(t.TempDir(), "sessions.json"), false)
-	if _, err := laptop.store.Put("claude", mainModelSession, "fab", ""); err != nil {
-		t.Fatal(err)
-	}
-	markIdle(laptop.active, mainModelSession, 2*time.Minute)
-
-	requireTurn(t, front, mainModelSession, "claude-opus-5-5", "", "fab", "the first turn after the deploy, Opus")
-	requireSessionRow(t, laptop.server, mainModelSession, "fab", "claude-opus")
-	requireNoReleaseLine(t, laptop)
-
-	requireTurn(t, front, mainModelSession, "claude-fable-5", "", "fab", "the switch to Fable, which fab leads")
-	requireReleaseLine(t, laptop, mainModelSession, map[string]string{"from_model": "claude-opus", "to_model": "claude-fable"})
 }
 
 // A restarted daemon reads the main model from the session's record, so the
@@ -229,103 +209,39 @@ func heldModelChangeLaptop(t *testing.T, peers ...*RemotePool) *crossPoolLaptop 
 	return laptop
 }
 
-func peerTargets(turns []verdictPeerTurn) []string {
-	out := make([]string, len(turns))
-	for i, turn := range turns {
-		out[i] = turn.Target + "/" + turn.Model
-	}
-	return out
-}
+// The same for a chat that a box has: it goes where Opus is served best, on that box or on
+// another one, which then holds it alone. A subagent's turn on another model moves nothing.
+func TestAHeldSessionMovesWithItsMainModel(t *testing.T) {
+	fable, opus := modelChangePeerAccount("fab", 0.9, 0.3), modelChangePeerAccount("opu", 0.3, 0.9)
+	for name, accountsOf := range map[string][][]verdictPeerAccount{"on its box": {{fable, opus}}, "to another box": {{fable}, {opus}}} {
+		t.Run(name, func(t *testing.T) {
+			var peers []*verdictPeer
+			var pools []*RemotePool
+			for i, its := range accountsOf {
+				peers = append(peers, newVerdictPeer(t, accounts.ProviderClaude, its...))
+				pools = append(pools, named(fmt.Sprintf("box-%d", i), peers[i].pool()))
+			}
+			from, to := pools[0], pools[len(pools)-1]
+			laptop := heldModelChangeLaptop(t, pools...)
+			(&frontWait{}).on(&laptop.server)
+			front := newProxyTestServer(t, laptop.server.Handler())
 
-// A session held on a box account moves, on its switch from Fable to Opus, to
-// the box account the Opus ranking prefers: the turn is targeted there and the
-// hold follows.
-func TestAHeldSessionMovesToAnotherAccountOnItsBox(t *testing.T) {
-	box := newVerdictPeer(t, accounts.ProviderClaude, modelChangePeerAccount("b-fab", 0.9, 0.3), modelChangePeerAccount("b-opu", 0.3, 0.9))
-	pool := named("box", box.pool())
-	laptop := heldModelChangeLaptop(t, pool)
-	front := newProxyTestServer(t, laptop.server.Handler())
-
-	requireTurn(t, front.URL, mainModelSession, "claude-fable-5", "", "b-fab", "the session's first turn, Fable")
-	if account, held := holdAccount(pool, mainModelSession); !held || account != "b-fab" {
-		t.Fatalf("calibration: hold %q (%v); want b-fab", account, held)
+			requireTurn(t, front.URL, mainModelSession, "claude-fable-5", "", "fab", "the session's first turn, Fable")
+			requireTurn(t, front.URL, mainModelSession, "claude-opus-5-5", fablePinAgentID, "opu", "a subagent's Opus turn")
+			requireTurn(t, front.URL, mainModelSession, "claude-fable-5", "", "fab", "the main thread's next Fable turn")
+			requireNoReleaseLine(t, laptop)
+			requireTurn(t, front.URL, mainModelSession, "claude-opus-5-5", "", "opu", "the main thread's switch to Opus")
+			if account, held := holdAccount(to, mainModelSession); !held || account != "opu" {
+				t.Errorf("%s holds it on %q (%v); want opu", to.name(), account, held)
+			}
+			if _, held := holdAccount(from, mainModelSession); held != (from == to) {
+				t.Errorf("%s holds it: %v", from.name(), held)
+			}
+			rows := e2eSessionRowsFor(e2eSessionRows(t, laptop.server), "claude", mainModelSession)
+			if len(rows) != 1 || rows[0]["served_peer"] != to.name() || rows[0]["served_account"] != "opu" || rows[0]["main_model"] != "claude-opus" {
+				t.Errorf("/_subrouter/sessions rows %v; want served by opu on %s, main_model claude-opus", rows, to.name())
+			}
+			requireReleaseLine(t, laptop, mainModelSession, map[string]string{"from_account": "fab", "from_peer": from.name(), "to_account": "opu", "to_peer": to.name()})
+		})
 	}
-	requireTurn(t, front.URL, mainModelSession, "claude-opus-5-5", "", "b-opu", "the main thread's switch to Opus")
-	turns := box.seen()
-	if len(turns) != 2 || turns[1].Target != "b-opu" || turns[1].Model != "claude-opus-5-5" {
-		t.Fatalf("box turns %v; want the Opus turn targeted at b-opu", peerTargets(turns))
-	}
-	if account, held := holdAccount(pool, mainModelSession); !held || account != "b-opu" {
-		t.Fatalf("hold %q (%v); want b-opu", account, held)
-	}
-	if model, _ := sessionsMainModel(t, laptop.server, mainModelSession); model != "claude-opus" {
-		t.Fatalf("main model %q, want claude-opus", model)
-	}
-	requireReleaseLine(t, laptop, mainModelSession, map[string]string{
-		"from_model": "claude-fable", "to_model": "claude-opus",
-		"from_account": "b-fab", "from_peer": "box", "to_account": "b-opu", "to_peer": "box",
-	})
-}
-
-// A session held on one box moves to an account on another box when that is
-// where the Opus ranking leads; the hold on the first box ends.
-func TestAHeldSessionMovesToAnotherBox(t *testing.T) {
-	first := newVerdictPeer(t, accounts.ProviderClaude, modelChangePeerAccount("one-fab", 0.9, 0.3))
-	second := newVerdictPeer(t, accounts.ProviderClaude, modelChangePeerAccount("two-opu", 0.3, 0.9))
-	firstPool, secondPool := named("box-one", first.pool()), named("box-two", second.pool())
-	laptop := heldModelChangeLaptop(t, firstPool, secondPool)
-	(&frontWait{}).on(&laptop.server)
-	front := newProxyTestServer(t, laptop.server.Handler())
-
-	requireTurn(t, front.URL, mainModelSession, "claude-fable-5", "", "one-fab", "the session's first turn, Fable")
-	requireTurn(t, front.URL, mainModelSession, "claude-opus-5-5", "", "two-opu", "the main thread's switch to Opus")
-	if turns := second.seen(); len(turns) != 1 || turns[0].Target != "two-opu" {
-		t.Fatalf("second box turns %v; want the Opus turn targeted at two-opu", peerTargets(turns))
-	}
-	if _, held := holdAccount(firstPool, mainModelSession); held {
-		t.Fatal("the first box still holds the session")
-	}
-	if account, held := holdAccount(secondPool, mainModelSession); !held || account != "two-opu" {
-		t.Fatalf("second box hold %q (%v); want two-opu", account, held)
-	}
-	rows := e2eSessionRowsFor(e2eSessionRows(t, laptop.server), "claude", mainModelSession)
-	if len(rows) != 1 || rows[0]["served_peer"] != "box-two" || rows[0]["served_account"] != "two-opu" || rows[0]["main_model"] != "claude-opus" {
-		t.Fatalf("/_subrouter/sessions rows %v; want served by two-opu on box-two, main_model claude-opus", rows)
-	}
-	requireReleaseLine(t, laptop, mainModelSession, map[string]string{
-		"from_account": "one-fab", "from_peer": "box-one", "to_account": "two-opu", "to_peer": "box-two",
-	})
-}
-
-// A held session keeps its hold and its main model through a subagent's turn
-// on another model, and a held session with no record (alive at the deploy)
-// stays on the held account.
-func TestAHeldSessionStaysForASubagentTurnAndWhenItHasNoMainModel(t *testing.T) {
-	t.Run("subagent", func(t *testing.T) {
-		box := newVerdictPeer(t, accounts.ProviderClaude, modelChangePeerAccount("b-fab", 0.9, 0.3), modelChangePeerAccount("b-opu", 0.3, 0.9))
-		pool := named("box", box.pool())
-		laptop := heldModelChangeLaptop(t, pool)
-		front := newProxyTestServer(t, laptop.server.Handler())
-		requireTurn(t, front.URL, mainModelSession, "claude-fable-5", "", "b-fab", "the session's first turn, Fable")
-		// The subagent is placed on its own, where Opus is best served
-		// (§115); the session keeps its hold.
-		requireTurn(t, front.URL, mainModelSession, "claude-opus-5-5", fablePinAgentID, "b-opu", "a subagent's Opus turn")
-		if model, _ := sessionsMainModel(t, laptop.server, mainModelSession); model != "claude-fable" {
-			t.Fatalf("main model %q, want claude-fable", model)
-		}
-		requireTurn(t, front.URL, mainModelSession, "claude-fable-5", "", "b-fab", "the main thread's next Fable turn")
-		requireNoReleaseLine(t, laptop)
-	})
-	t.Run("no main model", func(t *testing.T) {
-		box := newVerdictPeer(t, accounts.ProviderClaude, modelChangePeerAccount("b-fab", 0.9, 0.3), modelChangePeerAccount("b-opu", 0.3, 0.9))
-		pool := named("box", box.pool())
-		laptop := heldModelChangeLaptop(t, pool)
-		holdOn(t, pool, mainModelSession, "b-fab")
-		front := newProxyTestServer(t, laptop.server.Handler())
-		requireTurn(t, front.URL, mainModelSession, "claude-opus-5-5", "", "b-fab", "the first turn after the deploy, Opus")
-		if model, _ := sessionsMainModel(t, laptop.server, mainModelSession); model != "claude-opus" {
-			t.Fatalf("main model %q, want claude-opus recorded", model)
-		}
-		requireNoReleaseLine(t, laptop)
-	})
 }

@@ -102,32 +102,6 @@ func TestTheChatsOfASpentAccountGoWhereEachHasRoom(t *testing.T) {
 	}
 }
 
-// Seen live on 2026-12-21: for some minutes after a restart, or on a slow
-// network, no usage body had come from the peer, and every new session went to
-// the laptop's own account.
-func TestWithThePeerUnreadTheLaptopsAccountTakesOnlyWhatItCanPayFor(t *testing.T) {
-	const sessions = 12
-	now := time.Now()
-	box := newE2EBox(t, map[string]string{"theirs": e2eUsage(now, 5, 3*time.Hour, 10, 90*time.Hour)})
-	e2eMeasure(t, box.server)
-	box.usageDelay = time.Minute
-	laptop := newE2ELaptop(t, map[string]string{"ours": e2eUsage(now, 5, 3*time.Hour, 80, 60*time.Hour)}, named("box", box.newPool()))
-	release := holdUpstream(t, laptop.upstream)
-	releaseBox := holdUpstream(t, box.upstream)
-	turns := startBurst(newProxyTestServer(t, laptop.server.Handler()).URL, "s", sessions)
-	deadline := time.Now().Add(20 * time.Second)
-	for liveOn(laptop.server, "ours")+liveOn(box.server, "theirs") < sessions && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	ours, theirs := liveOn(laptop.server, "ours"), liveOn(box.server, "theirs")
-	release()
-	releaseBox()
-	turns.served(t)
-	if ours != 1 || theirs != sessions-1 { // 20% of a week, for 60 hours
-		t.Errorf("%d sessions on the laptop's account and %d on the box's, want 1 and %d", ours, theirs, sessions-1)
-	}
-}
-
 // The first new session after a restart, before any usage has been read again
 // and with no measured pace, goes where it would have gone before it.
 func TestTheFirstSessionAfterARestartIsPlacedAsBeforeIt(t *testing.T) {

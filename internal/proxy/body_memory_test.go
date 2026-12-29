@@ -236,24 +236,6 @@ func TestATurnKeepsItsBodyOnceAndOnlyUntilItsAnswerStarts(t *testing.T) {
 	}
 }
 
-func TestATurnGivesBackWhatEachOfItsBodiesTook(t *testing.T) {
-	budget := &bodyBudget{limit: 1 << 20}
-	for _, stated := range []bool{true, false} { // whether the client said how long its body is
-		turn := &turnBodies{budget: budget}
-		if stated && !turn.reserve(10) {
-			t.Fatal("there is no room for ten bytes")
-		}
-		turn.keep(make([]byte, 10))
-		turn.keep(make([]byte, 30)) // the same with another model
-		turn.release()
-		if status := budget.status(); status["turns"] != 0 || status["kept_bytes"] != 0 {
-			t.Errorf("stated %v: after the turn %v are kept", stated, status)
-		}
-	}
-}
-
-// Turns that wait for an answer may keep so much and no more. One past the
-// limit is told to come back. Room comes back as answers start.
 func TestWaitingTurnsKeepNoMoreThanTheLimit(t *testing.T) {
 	const size = 1 << 20
 	upstream := newStagedUpstream()

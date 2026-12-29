@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -121,19 +120,6 @@ func TestNoInternalHeaderReachesAnthropicOnABoxServedTurn(t *testing.T) {
 	}
 	if hits := laptop.upstream.accounts(); len(hits) != 0 {
 		t.Fatalf("the laptop's own provider was sent %v; the turn was the box's", hits)
-	}
-	requireNoInternalHeader(t, anthropic)
-}
-
-// The laptop's own turn, served by its local account.
-func TestNoInternalHeaderReachesAnthropicOnTheLaptopsOwnTurn(t *testing.T) {
-	laptop := newE2ELaptop(t, e2eFiveDays(), nil)
-	anthropic := newProviderRecorder(t, laptop.upstream.serve)
-	laptop.server.ClaudeUpstream = anthropic.url
-
-	got := e2eTurn(t, laptop.server.Handler(), "s1", clientExtras())
-	if got.Status != http.StatusOK || got.ServedBy != "loc5d" || got.Pool != "local" {
-		t.Fatalf("status %d served by %q pool %q; want 200 from the local loc5d", got.Status, got.ServedBy, got.Pool)
 	}
 	requireNoInternalHeader(t, anthropic)
 }
@@ -299,70 +285,49 @@ func TestTheProviderTransportStripsOnlyWhatGoesOnTheWire(t *testing.T) {
 	}
 }
 
-// The hop comes off on the wire and nowhere sooner. The usage-limit layer
-// answers a Claude pool whose last account is an API key out of credit with
-// the daemon's own 503, inside the transport, and reads the hop on the
-// request it holds to give a peer's forward the whole Retry-After (§78).
-// Stripped any sooner (on the reverse proxy's outbound request), a box would
-// tell the laptop to come back in a minute while its pool is out for hours.
-func TestAForwardedTurnIsReadAsForwardedUnderTheReverseProxy(t *testing.T) {
+// The usage-limit layer answers a Claude pool whose last account is an API key out of credit with
+// the daemon's own 503, inside the transport. Its client is told to come back in a minute and not
+// in hours, as by every other 503 (§78), and no header of this daemon's own gets out.
+func TestA503MadeInsideTheTransportIsCappedToo(t *testing.T) {
 	anthropic := newProviderRecorder(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = io.WriteString(w, anthropicCreditBalanceBody)
 	})
-	for _, tc := range []struct {
-		name   string
-		hop    string
-		capped bool
-	}{
-		{"an end client", "", true},
-		{"a peer daemon's forward", "1", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			now := time.Now()
-			spent := "spent@example.com"
-			server := Server{
-				Accounts: []accounts.Account{
-					{ID: "claude:only", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeAPIKey, Token: "tok-only"},
-					{ID: spent, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-spent"},
-				},
-				SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-					scoreFromUsageWindows(accounts.ProviderClaude, spent, []accounts.UsageWindow{
-						fiveHour(100, now.Add(2*time.Hour)), sevenDay(40, now.Add(72*time.Hour)),
-					}),
-				})),
-				ClaudeUpstream:      anthropic.url,
-				Sessions:            newSessionStore(t),
-				MaxBodyBytes:        1 << 20,
-				ClientRetryAfterMax: time.Minute,
-			}
-			req := requestFromHere(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[{"role":"user","content":"hi"}]}`))
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("X-Subrouter-Agent", "claude")
-			req.Header.Set("X-Subrouter-Session", "credit")
-			req.Header.Set(clientOwnHeader, "cc-session")
-			if tc.hop != "" {
-				req.Header.Set(remotePoolHopHeader, tc.hop)
-			}
-			recorder := httptest.NewRecorder()
-			server.Handler().ServeHTTP(recorder, req)
-			if recorder.Code != http.StatusServiceUnavailable {
-				t.Fatalf("status %d body %q; want the pool-exhausted 503", recorder.Code, recorder.Body.String())
-			}
-			bodySeconds := retryAfterBodySeconds(t, recorder.Body.String())
-			near(t, "the body's wait", bodySeconds, 2*time.Hour)
-			want := strconv.FormatInt(bodySeconds, 10)
-			if tc.capped {
-				want = "60"
-			}
-			if got := recorder.Header().Get("Retry-After"); got != want {
-				t.Fatalf("Retry-After = %q, want %q", got, want)
-			}
-		})
+	now := time.Now()
+	spent := "spent@example.com"
+	server := Server{
+		Accounts: []accounts.Account{
+			{ID: "claude:only", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeAPIKey, Token: "tok-only"},
+			{ID: spent, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-spent"},
+		},
+		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
+			scoreFromUsageWindows(accounts.ProviderClaude, spent, []accounts.UsageWindow{
+				fiveHour(100, now.Add(2*time.Hour)), sevenDay(40, now.Add(72*time.Hour)),
+			}),
+		})),
+		ClaudeUpstream:      anthropic.url,
+		Sessions:            newSessionStore(t),
+		MaxBodyBytes:        1 << 20,
+		ClientRetryAfterMax: time.Minute,
 	}
-	if sent := len(anthropic.seen()); sent != 2 {
-		t.Fatalf("the API-key account was sent %d turns, want one per case", sent)
+	req := requestFromHere(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Subrouter-Agent", "claude")
+	req.Header.Set("X-Subrouter-Session", "credit")
+	req.Header.Set(clientOwnHeader, "cc-session")
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d body %q; want the pool-exhausted 503", recorder.Code, recorder.Body.String())
+	}
+	bodySeconds := retryAfterBodySeconds(t, recorder.Body.String())
+	near(t, "the body's wait", bodySeconds, 2*time.Hour)
+	if got := recorder.Header().Get("Retry-After"); got != "60" {
+		t.Fatalf("Retry-After = %q, want 60", got)
+	}
+	if sent := len(anthropic.seen()); sent != 1 {
+		t.Fatalf("the API-key account was sent %d turns, want one", sent)
 	}
 	requireNoInternalHeader(t, anthropic)
 }

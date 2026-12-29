@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -146,44 +147,56 @@ func (rig placementRig) wantServed(t *testing.T, response *http.Response, sessio
 	}
 }
 
-// Site: the cold-sticky reroute (a session leaving an evicted pin). c's 5h
-// window is spent, which is the forced switch P8 allows; the destination must
-// be b, whose store answers, not the higher-ranked a whose store is silent.
-func TestASessionLeavingAnEvictedPinIsNotPlacedOnASilentStore(t *testing.T) {
-	rig := newPlacementRig(t, []string{"a", "b", "c"},
-		claudeScore("a", 0.9, 0.9), claudeScore("b", 0.3, 0.9), claudeScore("c", 0.6, 0))
-	rig.silence(t, "a", false)
-	rig.pin(t, "s1", "c")
-	rig.wantServed(t, rig.turn(t, "s1"), "s1", "b")
+// No chat goes to an account whose login store does not answer, whatever brings it to a choice.
+// silent is where it is served while that of a does not, and else while it does.
+func TestNoChatIsPlacedOnASilentStore(t *testing.T) {
+	for name, c := range map[string]struct {
+		scores          []selectacct.Score
+		on              string // the account that the chat is on, "" for a new one
+		idle            time.Duration
+		prefers         string
+		silent, answers string
+	}{
+		"it leaves a spent account": {[]selectacct.Score{claudeScore("a", 0.9, 0.9), claudeScore("b", 0.3, 0.9), claudeScore("c", 0.6, 0)}, "c", 0, "", "b", "a"},
+		"its client prefers a":      {[]selectacct.Score{claudeScore("a", 0.3, 0.9), claudeScore("b", 0.9, 0.9)}, "", 0, "a", "b", "a"},
+		"it is cold, and goes where a new one would": {[]selectacct.Score{claudeScore("a", 0.95, 0.95), claudeScore("b", 0.9, 0.9), claudeScore("c", 0.1, 0.9)},
+			"c", warmSessionIdleTTL + time.Minute, "", "b", "a"},
+	} {
+		for _, silent := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, silent %v", name, silent), func(t *testing.T) {
+				var ids, header []string
+				for _, score := range c.scores {
+					ids = append(ids, score.AccountID)
+				}
+				rig, want := newPlacementRig(t, ids, c.scores...), c.answers
+				if silent {
+					rig.silence(t, "a", false)
+					want = c.silent
+				}
+				if c.on != "" {
+					rig.pin(t, "s1", c.on)
+				}
+				if c.idle > 0 {
+					markIdle(rig.active, "s1", c.idle)
+				}
+				if c.prefers != "" {
+					header = []string{"X-Subrouter-Preferred-Account-ID", c.prefers}
+				}
+				rig.wantServed(t, rig.turn(t, "s1", header...), "s1", want)
+			})
+		}
+	}
 }
 
-// Site: the preferred-account launch. A preference naming a silent account is
-// softer than a pin: the launch starts on an account whose store answers.
-func TestAPreferenceForASilentStoreIsNotHonoured(t *testing.T) {
-	rig := newPlacementRig(t, []string{"a", "b"}, claudeScore("a", 0.3, 0.9), claudeScore("b", 0.9, 0.9))
-	rig.silence(t, "a", false)
-	rig.wantServed(t, rig.turn(t, "new", "X-Subrouter-Preferred-Account-ID", "a"), "new", "b")
-	// Control: the preference is honoured when a's store is not silent.
-	control := newPlacementRig(t, []string{"a", "b"}, claudeScore("a", 0.3, 0.9), claudeScore("b", 0.9, 0.9))
-	control.wantServed(t, control.turn(t, "new", "X-Subrouter-Preferred-Account-ID", "a"), "new", "a")
-}
-
-// Site: the idle re-rank destination. An idle session on c would re-rank to
-// a, the best account, whose store is silent, so it goes to b, as a new session
-// would. One on b, whose own store is silent, keeps its account: c is worse.
-func TestAnIdleReRankNeverMovesIntoASilentStore(t *testing.T) {
-	rig := newPlacementRig(t, []string{"a", "b", "c"},
-		claudeScore("a", 0.95, 0.95), claudeScore("b", 0.9, 0.9), claudeScore("c", 0.1, 0.9))
-	rig.silence(t, "a", false)
-	rig.pin(t, "s1", "c")
-	markIdle(rig.active, "s1", warmSessionIdleTTL+time.Minute)
-	rig.wantServed(t, rig.turn(t, "s1"), "s1", "b")
+// A cold chat whose own store is silent keeps its account where every other one is worse, or is
+// silent too: nobody but the chat reads that store again.
+func TestAColdChatStaysOnASilentStoreWhereNobodyIsBetter(t *testing.T) {
 	quiet := newPlacementRig(t, []string{"b", "c"}, claudeScore("b", 0.9, 0.9), claudeScore("c", 0.1, 0.9))
 	quiet.silence(t, "b", true)
 	quiet.pin(t, "s2", "b")
 	markIdle(quiet.active, "s2", warmSessionIdleTTL+time.Minute)
 	quiet.wantServed(t, quiet.turn(t, "s2"), "s2", "b")
-	// Every store is silent, and c's has recovered since. Nobody but the chat reads it again.
+	// Every store is silent, and c's has recovered since.
 	all := newPlacementRig(t, []string{"a", "b", "c"},
 		claudeScore("a", 0.95, 0.95), claudeScore("b", 0.9, 0.9), claudeScore("c", 0.1, 0.9))
 	all.silence(t, "a", false)
@@ -192,12 +205,6 @@ func TestAnIdleReRankNeverMovesIntoASilentStore(t *testing.T) {
 	all.pin(t, "s3", "c")
 	markIdle(all.active, "s3", warmSessionIdleTTL+time.Minute)
 	all.wantServed(t, all.turn(t, "s3"), "s3", "c")
-	// Control: with a answering, the same idle session re-ranks onto it.
-	control := newPlacementRig(t, []string{"a", "b", "c"},
-		claudeScore("a", 0.95, 0.95), claudeScore("b", 0.9, 0.9), claudeScore("c", 0.1, 0.9))
-	control.pin(t, "s1", "c")
-	markIdle(control.active, "s1", warmSessionIdleTTL+time.Minute)
-	control.wantServed(t, control.turn(t, "s1"), "s1", "a")
 }
 
 // Dropping the silent accounts must never leave only accounts the caller then
