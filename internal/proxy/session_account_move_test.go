@@ -25,7 +25,7 @@ import (
 // not a spent one) has to say the session is cold.
 func coldActiveSessions() *ActiveSessions {
 	active := NewActiveSessions()
-	active.startedAt = time.Now().Add(-(warmSessionIdleTTL + time.Minute))
+	active.startedAt = time.Now().Add(-(warmSessionIdleTTL() + time.Minute))
 	return active
 }
 

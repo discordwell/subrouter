@@ -136,7 +136,7 @@ func TestInFlightLocalClaudeSessionIsNotOfferedToThePeer(t *testing.T) {
 // sessions rather than deleting the spill.
 func TestColdLocalClaudeSessionOnABelowFloorAccountIsOfferedToThePeer(t *testing.T) {
 	server, active := hotAccountFixture(t)
-	markIdle(active, "s1", warmSessionIdleTTL+time.Minute)
+	markIdle(active, "s1", warmSessionIdleTTL()+time.Minute)
 
 	if _, offered := offeredToHealthyPeer(t, server, accounts.ProviderClaude, "claude", "s1", claudeMessagesRequest()); !offered {
 		t.Fatal("a cold session on a below-floor account stayed local against a healthy peer")

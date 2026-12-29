@@ -20,7 +20,7 @@ func (s Server) handleHealth(w http.ResponseWriter, request *http.Request) {
 		"version": buildversion.Version(),
 		"build":   buildversion.Get(),
 		// The status line reads this for when a session goes unlinked.
-		"warm_idle_seconds": int(warmSessionIdleTTL.Seconds()),
+		"warm_idle_seconds": int(warmSessionIdleTTL().Seconds()),
 	}
 	if challenge := request.Header.Get(accounts.StoreAuthorityChallengeHeader); challenge != "" && s.AccountRef != nil && s.here(request) {
 		if id, proof, err := accounts.StoreAuthorityProof(s.AccountRef.store.Dir, challenge); err == nil {

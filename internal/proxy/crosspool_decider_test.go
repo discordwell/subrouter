@@ -342,7 +342,7 @@ const heldSession = "held-session"
 
 func holdOn(t *testing.T, pool *RemotePool, sessionID, account string) {
 	t.Helper()
-	pool.delegations.set(session.ScopedSessionKey("claude", sessionID), time.Now(), PeerHoldIdleTTL, account, pool.name())
+	pool.delegations.set(session.ScopedSessionKey("claude", sessionID), time.Now(), warmSessionIdleTTL(), account, pool.name())
 }
 
 func holdAccount(pool *RemotePool, sessionID string) (string, bool) {

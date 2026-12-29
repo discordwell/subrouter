@@ -362,7 +362,7 @@ func (s Server) handTo(p *RemotePool, r *http.Request, agentType, sessionID, pat
 	}
 	// The session is held there before the box is asked, so that another turn of it goes to
 	// the same account meanwhile, and is not served here.
-	key, now, ttl := session.ScopedSessionKey(agentType, sessionID), time.Now(), PeerHoldIdleTTL
+	key, now, ttl := session.ScopedSessionKey(agentType, sessionID), time.Now(), warmSessionIdleTTL()
 	s.clearHoldElsewhere(key, p)
 	claimed := p.delegations.claimTarget(key, now, ttl, p.name(), target)
 	not := func(out handing) handing {
@@ -652,7 +652,7 @@ func (s Server) warmHere(agent, sessionID string) (account string, idle time.Dur
 	idle, sure = s.ActiveSessions.IdleSince(agent, sessionID)
 	if !sure {
 		idle = max(min(time.Since(assignment.UpdatedAt), time.Since(assignment.AnsweredAt)), 0)
-		if time.Since(cmp.Or(assignment.AnsweredAt, assignment.UpdatedAt)) >= warmSessionIdleTTL {
+		if time.Since(cmp.Or(assignment.AnsweredAt, assignment.UpdatedAt)) >= warmSessionIdleTTL() {
 			return "", 0, false // by what is written down it is cold, though this process has not seen it
 		}
 	}
@@ -729,9 +729,9 @@ func (s Server) sendToItsBox(w http.ResponseWriter, r *http.Request, provider ac
 			s.clearHoldElsewhere(key, p)
 			if h.Placed {
 				reason = relay.ReasonPlaced
-				p.delegations.claimTarget(key, now, PeerHoldIdleTTL, p.name(), h.Account)
+				p.delegations.claimTarget(key, now, warmSessionIdleTTL(), p.name(), h.Account)
 			} else {
-				p.delegations.set(key, now, PeerHoldIdleTTL, h.Account, p.name())
+				p.delegations.set(key, now, warmSessionIdleTTL(), h.Account, p.name())
 			}
 		}
 		if s.Logger != nil {

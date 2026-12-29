@@ -108,8 +108,8 @@ func (s Server) askPeer(ctx context.Context, p *RemotePool, path string, questio
 // waitsUntil is until when a turn waits for the boxes.
 func waitsUntil(r *http.Request) time.Time {
 	until := time.Now().Add(lateBox)
-	if turn := relayTurnOf(r.Context()); turn != nil && turn.came.Add(relay.AskFor).After(until) {
-		return turn.came.Add(relay.AskFor)
+	if turn := relayTurnOf(r.Context()); turn != nil && turn.came.Add(relay.AskFor()).After(until) {
+		return turn.came.Add(relay.AskFor())
 	}
 	return until
 }
@@ -254,7 +254,7 @@ const fableUnheard = "boxes_unheard:fable"
 // (2026-11-29: 371 turns in five hours, while a box had most of a Fable meter). The front
 // brings the turn again meanwhile, and knows within three minutes that a box is down.
 func (t *remotePoolTurn) mayHaveFable(r *http.Request) bool {
-	if !heldByAHold(r) || time.Now().After(t.until.Add(2*relay.AskFor)) {
+	if !heldByAHold(r) || time.Now().After(t.until.Add(2*relay.AskFor())) {
 		return false
 	}
 	for model, heard := range t.heard {

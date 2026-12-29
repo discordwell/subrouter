@@ -68,7 +68,7 @@ type remotePoolTargetKey struct{ Peer, Account string }
 func newRemotePoolTurn(ctx context.Context) *remotePoolTurn {
 	t := &remotePoolTurn{failed: map[remotePoolTargetKey]string{}, downPeers: map[string]bool{}, heard: map[string][]heardBox{}, waited: map[string]time.Duration{}}
 	if brought := relayTurnOf(ctx); brought != nil {
-		t.heard[brought.heardModel], t.waited[brought.heardModel], t.until = brought.heard, brought.waited, brought.came.Add(relay.AskFor)
+		t.heard[brought.heardModel], t.waited[brought.heardModel], t.until = brought.heard, brought.waited, brought.came.Add(relay.AskFor())
 	}
 	return t
 }

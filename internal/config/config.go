@@ -1,9 +1,9 @@
 // Package config is what the owner of a machine decided about its daemon, all of it: one file, config.json in the state
-// folder. A machine without the file is read from the places that came before it (cmd/subrouter/settings_old.go), and nothing changes for it.
+// folder. A machine without the file runs with the default of each setting.
 //
 // Two rules hold everywhere here. A mistake in the file never stops the daemon that every session on the machine uses: an
-// unknown key and a bad value are named, and the default counts. And nothing that is wrong may open the machine: a token
-// that cannot be read makes the whole file unusable, and the last good copy of it counts.
+// unknown key and a bad value are named, and the last good value counts. And nothing that is wrong may open the machine: a
+// token that cannot be read makes the whole file unusable, and the last good copy of it counts.
 package config
 
 import (
@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"iter"
 	"maps"
 	"net"
 	"net/netip"
@@ -37,8 +38,6 @@ const (
 	maxFileBytes = 1 << 20
 
 	DefaultListen = "127.0.0.1:31415"
-	// DefaultTurns is how many turns an account runs at once.
-	DefaultTurns = 6
 )
 
 // Settings is the file. The order here is the order in which `sr config` shows it.
@@ -63,17 +62,14 @@ type Settings struct {
 	ClaimResets bool `json:"claim_resets,omitempty"`
 	// StartCodexWeeks has the daemon send one tiny request to start a Codex week.
 	StartCodexWeeks bool `json:"start_codex_weeks,omitempty"`
-	// SpareScarceModels is whether chats on other models leave alone the week that a model with a limit of its own (Fable) still
-	// needs: "auto", as far as that model runs short, "on", always, "off", never.
-	SpareScarceModels string `json:"spare_scarce_models,omitempty"`
-	// Memory is Go's limit for the process. 0 is 60% of a Linux machine's memory, and none on a Mac.
-	Memory Size `json:"memory,omitempty"`
-	// Turns is how many turns run at once on one account.
-	Turns int `json:"turns,omitempty"`
 	// ClaudeCodeVersion is the Claude Code that the daemon's own requests name, when Anthropic wants a newer one than the
 	// built-in.
 	ClaudeCodeVersion string `json:"claude_code_version,omitempty"`
 	LogLevel          string `json:"log_level,omitempty"`
+
+	// What the rules go by: what each number does stands in Numbers.
+	Rules
+	Memory Size `json:"memory,omitempty"`
 
 	Accounts map[string]Account `json:"accounts,omitempty"`
 	Boxes    []Box              `json:"boxes,omitempty"`
@@ -85,7 +81,7 @@ type Account struct {
 	Keep float64 `json:"keep,omitempty"`
 	// PinnedOnly: 2026-11-23 owner: an account listed here takes pinned sessions only (the meter test).
 	PinnedOnly bool `json:"pinned_only,omitempty"`
-	// Turns takes the place of Settings.Turns for this account.
+	// Turns takes the place of Rules.Turns for this account.
 	Turns int `json:"turns,omitempty"`
 }
 
@@ -183,7 +179,44 @@ func ParseSize(text string) (Size, error) {
 
 // Default is a machine that was told nothing.
 func Default() Settings {
-	return Settings{Listen: DefaultListen, SpareScarceModels: "auto", Turns: DefaultTurns, LogLevel: "info"}
+	settings := Settings{Listen: DefaultListen, LogLevel: "info"}
+	settings.SpareScarceModels = "auto"
+	for _, number := range Numbers {
+		if field, ok := fieldOf(reflect.ValueOf(&settings).Elem(), number.Key); ok {
+			field.Set(reflect.ValueOf(number.Default))
+		}
+	}
+	return settings
+}
+
+// Fields is each key of the file with its value, in the order of Settings.
+func (s Settings) Fields() iter.Seq2[string, any] {
+	return func(yield func(string, any) bool) {
+		for key, field := range fields(reflect.ValueOf(s)) {
+			if !yield(key, field.Interface()) {
+				return
+			}
+		}
+	}
+}
+
+func fields(of reflect.Value) iter.Seq2[string, reflect.Value] {
+	return func(yield func(string, reflect.Value) bool) {
+		for i := range of.NumField() {
+			field := of.Type().Field(i)
+			if field.Anonymous { // the rules, which stand in the file beside the rest
+				for key, rule := range fields(of.Field(i)) {
+					if !yield(key, rule) {
+						return
+					}
+				}
+				continue
+			}
+			if key, _, _ := strings.Cut(field.Tag.Get("json"), ","); !yield(key, of.Field(i)) {
+				return
+			}
+		}
+	}
 }
 
 // PathIn is the file in a state folder.
@@ -206,24 +239,88 @@ func there(path string) bool {
 // Read is the file as it stands. problems names what in it does not count, and never a secret. An error is a file that
 // cannot be used as a whole.
 func Read(stateDir string) (settings Settings, problems []string, err error) {
-	return readFile(PathIn(stateDir))
+	settings, found, err := readFile(PathIn(stateDir))
+	return settings, settings.words(found), err
 }
 
-// Load is Read for a daemon that starts: when the file cannot be used, the last good copy counts, and broken says why. An
-// error is a machine that has neither.
+// Load is Read for a daemon that starts: where the file cannot be used, or a value in it, that of the last good copy counts, and
+// broken says why the file as a whole cannot be. An error is a machine that has neither.
 func Load(stateDir string) (settings Settings, problems []string, broken, err error) {
-	if settings, problems, err = Read(stateDir); err == nil {
-		return settings, problems, nil, nil
+	settings, found, broken, err := load(stateDir)
+	return settings, settings.words(found), broken, err
+}
+
+func load(stateDir string) (settings Settings, problems []problem, broken, err error) {
+	settings, problems, broken = readFile(PathIn(stateDir))
+	if broken == nil && len(problems) == 0 {
+		return settings, nil, nil, nil
 	}
-	broken = err
-	settings, problems, err = readFile(filepath.Join(stateDir, lastGoodName))
+	good, stale, err := readFile(filepath.Join(stateDir, lastGoodName))
 	switch {
+	case broken == nil && err == nil:
+		settings.keepValues(good, problems)
+		return settings, problems, nil, nil
+	case broken == nil:
+		return settings, problems, nil, nil
 	case err == nil:
-		return settings, problems, broken, nil
+		return good, stale, broken, nil
 	case errors.Is(err, fs.ErrNotExist) && !Exists(stateDir):
 		return Default(), nil, nil, nil // nobody has set anything here
 	}
 	return Settings{}, nil, broken, fmt.Errorf("%w, and there is no good copy of it from before (%s)", broken, lastGoodName)
+}
+
+// problem is one thing in the file that does not count.
+type problem struct {
+	key  string // where it stands: log_level, accounts.work.keep, boxes.one.pin
+	is   string // what is wrong with it
+	then string // what becomes of it, "" for a value, whose place another one takes
+}
+
+// words says each problem, and what counts of s in place of a value.
+func (s Settings) words(problems []problem) (all []string) {
+	for _, p := range problems {
+		said := p.key + " " + p.is
+		if at, isValue := valueAt(&s, p.key); p.then == "" && isValue {
+			switch value := at.get().(type) {
+			case []Box, map[string]Account, Access:
+				p.then = "what stood there before counts"
+			default:
+				p.then = fmt.Sprint(value) + " counts"
+			}
+			if at.of.IsZero() {
+				p.then = "it counts as not set"
+			}
+		}
+		if p.then != "" {
+			said += "; " + p.then
+		}
+		all = append(all, said)
+	}
+	return all
+}
+
+// box is the name of the box that a problem is about, "" for none. A name can have dots itself.
+func (p problem) box() string {
+	name, isBox := strings.CutPrefix(p.key, "boxes.")
+	if end := strings.LastIndexByte(name, '.'); isBox && end > 0 {
+		return name[:end]
+	}
+	return ""
+}
+
+// keepValues has each value that nobody can use be what it was before, but for who may administer: there nobody more than the file
+// says.
+func (s *Settings) keepValues(before Settings, problems []problem) {
+	for _, p := range problems {
+		if p.key == "public_admin" || strings.HasPrefix(p.key, "tailscale_access") {
+			continue
+		}
+		if into, known := valueAt(s, p.key); known && p.then == "" {
+			was, _ := valueAt(&before, p.key)
+			into.set(was.get())
+		}
+	}
 }
 
 // running is what this process read of each state folder last, and of which file.
@@ -235,33 +332,37 @@ var running struct {
 type reading struct {
 	of       fs.FileInfo
 	settings Settings
-	problems []string
+	problems []problem
 	broken   error
 	tokens   []Secret // each that the file has named so far
 }
 
-// Now is the file as a process goes by it that runs: as it stands, and while it cannot be used, or a box in it, as this process
-// read it last. What it takes is the good copy from then on, so that the next process does not start on what counted earlier.
+// Now is the file as a process goes by it that runs: as it stands, and while it cannot be used, or a value or a box in it, as this
+// process read it last. What it takes is the good copy from then on, so that the next process does not start on what counted earlier.
 func Now(stateDir string) (settings Settings, problems []string, broken, err error) {
 	running.Lock()
 	defer running.Unlock()
 	info, _ := os.Stat(PathIn(stateDir))
 	last, runs := running.last[stateDir]
 	if runs && last.broken == nil && sameFile(last.of, info) { // one that could not be read may be readable now
-		return last.settings, last.problems, last.broken, nil
+		return last.settings, last.settings.words(last.problems), last.broken, nil
 	}
 	next := reading{of: info}
-	next.settings, next.problems, err = Read(stateDir)
+	next.settings, next.problems, next.broken, err = load(stateDir)
+	if runs && info == nil {
+		next.broken = cmp.Or(next.broken, errors.New(FileName+" is gone"))
+	}
 	switch {
-	case err == nil:
+	case next.broken == nil && err == nil:
+		if runs {
+			next.settings.keepValues(last.settings, next.problems) // also where no copy could be written
+		}
 		next.keepBoxes(last.settings.Boxes)
 		_ = KeepGood(stateDir) // serve says at its start why there is none
 	case runs:
-		next.settings, next.problems, next.broken = last.settings, last.problems, err
-	default:
-		if next.settings, next.problems, next.broken, err = Load(stateDir); err != nil {
-			return Settings{}, nil, next.broken, err
-		}
+		next.settings, next.problems = last.settings, last.problems
+	case err != nil:
+		return Settings{}, nil, next.broken, err
 	}
 	if running.last == nil {
 		running.last = map[string]reading{}
@@ -271,7 +372,7 @@ func Now(stateDir string) (settings Settings, problems []string, broken, err err
 		next.tokens = append(slices.Clone(next.tokens), token)
 	}
 	running.last[stateDir] = next
-	return next.settings, next.problems, next.broken, nil
+	return next.settings, next.settings.words(next.problems), next.broken, nil
 }
 
 // Tokens is `token` as the file says it now, and each that it named since this process read it first.
@@ -282,8 +383,8 @@ func Tokens(stateDir string) (now Secret, since []Secret) {
 	return settings.Token, running.last[stateDir].tokens
 }
 
-// isBlank ends the problem of a box whose token is "". That is no slip, so it cuts the box off at once, as taking its entry out does.
-const isBlank = ".token is empty; nothing is sent to that box"
+// isBlank is a box whose token is "". That is no slip, so it cuts the box off at once, as taking its entry out does.
+const isBlank = "is empty"
 
 // keepBoxes goes on with a box that the file still names and whose entry cannot be used any more: a slip in it must not cut the
 // chats there.
@@ -292,9 +393,9 @@ func (r *reading) keepBoxes(before []Box) {
 		if slices.ContainsFunc(r.settings.Boxes, func(b Box) bool { return strings.EqualFold(b.Name, box.Name) }) {
 			continue
 		}
-		for i, problem := range r.problems {
-			if strings.EqualFold(boxOf(problem), box.Name) && !strings.HasSuffix(problem, isBlank) {
-				r.problems[i] = problem + " with the next start, and until then goes on as it was. To cut it off now, take its entry out of the file"
+		for i, p := range r.problems {
+			if strings.EqualFold(p.box(), box.Name) && p.is != isBlank {
+				r.problems[i].then += " with the next start, and until then goes on as it was. To cut it off now, take its entry out of the file"
 				r.settings.Boxes = append(r.settings.Boxes, box)
 				break
 			}
@@ -302,21 +403,10 @@ func (r *reading) keepBoxes(before []Box) {
 	}
 }
 
-// boxOf is the name in a problem such as "boxes.one.pin is not the 64 hex digits": what stands before the field. A name can have
-// dots itself.
-func boxOf(problem string) string {
-	place, _, _ := strings.Cut(problem, " is ")
-	name, isBox := strings.CutPrefix(place, "boxes.")
-	if end := strings.LastIndexByte(name, '.'); isBox && end > 0 {
-		return name[:end]
-	}
-	return ""
-}
-
 // HasSlip reports a box that the file names and nobody can use.
 func HasSlip(stateDir, name string) bool {
-	_, problems, _ := Read(stateDir)
-	return slices.ContainsFunc(problems, func(problem string) bool { return strings.EqualFold(boxOf(problem), name) })
+	_, problems, _ := readFile(PathIn(stateDir))
+	return slices.ContainsFunc(problems, func(p problem) bool { return strings.EqualFold(p.box(), name) })
 }
 
 func sameFile(a, b fs.FileInfo) bool {
@@ -326,21 +416,22 @@ func sameFile(a, b fs.FileInfo) bool {
 	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
-// KeepGood keeps the file, which Read has just taken, as the copy for a day on which it cannot be used.
+// KeepGood keeps what counts of the file, which has just been read, as the copy for a day on which it cannot be used.
 func KeepGood(stateDir string) error {
-	if _, _, err := Read(stateDir); err != nil {
+	if _, _, err := readFile(PathIn(stateDir)); err != nil {
+		return err // there is none, or it is no good
+	}
+	settings, _, broken, err := load(stateDir)
+	if err = cmp.Or(broken, err); err != nil {
 		return err
 	}
-	body, err := os.ReadFile(PathIn(stateDir))
+	body, err := written(settings)
 	if err != nil {
 		return err
 	}
 	kept := filepath.Join(stateDir, lastGoodName)
 	if old, err := os.ReadFile(kept); err == nil && bytes.Equal(old, body) {
 		return nil
-	}
-	if _, _, err := parse(body); err != nil {
-		return err // it changed since
 	}
 	return fsutil.WriteFileAtomic(kept, body, 0o600)
 }
@@ -360,17 +451,17 @@ func Change(stateDir, mends string, change func(*Settings) error) error {
 	defer lock.Close()
 	settings := Default()
 	if Exists(stateDir) {
-		var problems []string
+		var problems []problem
 		var broken error
-		settings, problems, broken, err = Load(stateDir)
+		settings, problems, broken, err = load(stateDir)
 		if err != nil || broken != nil && there(PathIn(stateDir)) {
 			return fmt.Errorf("%w. Nothing was written: correct it by hand first", cmp.Or(err, broken))
 		}
-		problems = slices.DeleteFunc(problems, func(problem string) bool {
-			return mends != "" && (strings.HasPrefix(problem, mends+" ") || strings.EqualFold(mends, "boxes."+boxOf(problem)))
+		problems = slices.DeleteFunc(problems, func(p problem) bool {
+			return p.key == mends || p.box() != "" && strings.EqualFold(mends, "boxes."+p.box())
 		})
 		if len(problems) > 0 {
-			return fmt.Errorf("%s: %s. Nothing was written, since that would be lost: correct it by hand first", FileName, strings.Join(problems, "; "))
+			return fmt.Errorf("%s: %s. Nothing was written, since that would be lost: correct it by hand first", FileName, strings.Join(settings.words(problems), "; "))
 		}
 	}
 	if err := change(&settings); err != nil {
@@ -385,16 +476,14 @@ func Change(stateDir, mends string, change func(*Settings) error) error {
 
 // Differ names the keys in which two settings are not the same. None and an empty list are.
 func Differ(a, b Settings) (keys []string) {
-	is, other := reflect.ValueOf(a), reflect.ValueOf(b)
-	for i := range is.NumField() {
-		key, _, _ := strings.Cut(is.Type().Field(i).Tag.Get("json"), ",")
-		one, two := is.Field(i), other.Field(i)
+	for key, one := range fields(reflect.ValueOf(a)) {
+		two, _ := fieldOf(reflect.ValueOf(b), key)
 		if one.Kind() == reflect.Slice || one.Kind() == reflect.Map {
 			if one.Len() == 0 && two.Len() == 0 {
 				continue
 			}
 		}
-		if key != "-" && !reflect.DeepEqual(one.Interface(), two.Interface()) {
+		if !reflect.DeepEqual(one.Interface(), two.Interface()) {
 			keys = append(keys, key)
 		}
 	}
@@ -416,17 +505,17 @@ func written(settings Settings) ([]byte, error) {
 		return nil, errors.New(strings.Join(problems, "; "))
 	}
 	// What is at its default stays out, so that the file says what was decided and nothing else.
-	value, defaults := reflect.ValueOf(&settings).Elem(), reflect.ValueOf(Default())
-	for i := range value.NumField() {
-		if reflect.DeepEqual(value.Field(i).Interface(), defaults.Field(i).Interface()) {
-			value.Field(i).SetZero()
+	defaults := reflect.ValueOf(Default())
+	for key, field := range fields(reflect.ValueOf(&settings).Elem()) {
+		if at, _ := fieldOf(defaults, key); reflect.DeepEqual(field.Interface(), at.Interface()) {
+			field.SetZero()
 		}
 	}
 	body, err := json.MarshalIndent(settings, "", "  ")
 	return append(body, '\n'), err
 }
 
-func readFile(path string) (Settings, []string, error) {
+func readFile(path string) (Settings, []problem, error) {
 	name := filepath.Base(path)
 	info, err := os.Stat(path)
 	if err != nil {
@@ -451,7 +540,7 @@ func readFile(path string) (Settings, []string, error) {
 	return settings, problems, nil
 }
 
-func parse(body []byte) (Settings, []string, error) {
+func parse(body []byte) (Settings, []problem, error) {
 	settings := Default()
 	var keys map[string]json.RawMessage
 	if err := json.Unmarshal(body, &keys); err != nil {
@@ -469,19 +558,15 @@ func parse(body []byte) (Settings, []string, error) {
 	return settings, append(problems, settle(&settings)...), nil
 }
 
+const noSetting = "is no setting"
+
 // decode puts each key in its field. A key that no field has and a value of another kind are problems, and the field keeps
 // what it held.
-func decode(keys map[string]json.RawMessage, into reflect.Value, at string) (problems []string, err error) {
-	fields := map[string]reflect.Value{}
-	for i := range into.NumField() {
-		if name, _, _ := strings.Cut(into.Type().Field(i).Tag.Get("json"), ","); name != "" && name != "-" {
-			fields[name] = into.Field(i)
-		}
-	}
+func decode(keys map[string]json.RawMessage, into reflect.Value, at string) (problems []problem, err error) {
 	for _, key := range slices.Sorted(maps.Keys(keys)) {
-		field, known := fields[key]
+		field, known := fieldOf(into, key)
 		if !known {
-			problems = append(problems, at+key+" is no setting")
+			problems = append(problems, problem{key: at + key, is: noSetting})
 			continue
 		}
 		more, err := decodeField(keys[key], field, at+key)
@@ -493,12 +578,12 @@ func decode(keys map[string]json.RawMessage, into reflect.Value, at string) (pro
 	return problems, nil
 }
 
-func decodeField(raw json.RawMessage, field reflect.Value, at string) (problems []string, err error) {
-	bad := func() ([]string, error) {
+func decodeField(raw json.RawMessage, field reflect.Value, at string) (problems []problem, err error) {
+	bad := func() ([]problem, error) {
 		if field.Type() == reflect.TypeFor[Secret]() {
 			return nil, fmt.Errorf("%s is no token", at)
 		}
-		return []string{fmt.Sprintf("%s is not %s; it counts as not set", at, kindOf(field.Type()))}, nil
+		return []problem{{key: at, is: "is not " + kindOf(field.Type())}}, nil
 	}
 	switch into := field.Addr().Interface().(type) {
 	case *map[string]Account:
@@ -528,13 +613,14 @@ func decodeField(raw json.RawMessage, field reflect.Value, at string) (problems 
 				where = at + "." + box.Name
 			}
 			if string(bytes.TrimSpace(keys["token"])) == `""` {
-				problems = append(problems, where+isBlank)
+				problems = append(problems, problem{where + ".token", isBlank, "nothing is sent to that box"})
 				continue
 			}
 			more, err := decode(keys, reflect.ValueOf(&box).Elem(), where+".")
 			if err != nil {
 				// One box without its token is one box less, and opens nothing here.
-				problems = append(problems, err.Error()+"; the box is left out")
+				key, is, _ := strings.Cut(err.Error(), " is ")
+				problems = append(problems, problem{key, "is " + is, leftOut})
 				continue
 			}
 			*into, problems = append(*into, box), append(problems, more...)
@@ -562,6 +648,8 @@ func kindOf(t reflect.Type) string {
 	switch {
 	case t == reflect.TypeFor[Size]():
 		return "a size such as 2500MiB"
+	case t == reflect.TypeFor[Span]():
+		return "a time such as 90m or 24h"
 	case t.Kind() == reflect.Bool:
 		return "true or false"
 	case t.Kind() == reflect.Int:
@@ -590,116 +678,116 @@ var (
 	tailscaleIPv6 = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
 )
 
-const maxBoxes = 16
+const (
+	maxBoxes = 16
+	leftOut  = "the box is left out"
+)
 
 // Check is what is wrong with settings that are about to be written.
-func Check(settings Settings) []string {
+func Check(settings Settings) (wrong []string) {
 	checked := settings
 	checked.Accounts, checked.Boxes = maps.Clone(settings.Accounts), slices.Clone(settings.Boxes)
-	problems := settle(&checked)
-	if settings.Token != "" && !goodSecret(settings.Token) {
-		problems = append(problems, "token is no token")
+	for _, p := range settle(&checked) {
+		wrong = append(wrong, p.key+" "+p.is)
 	}
-	return problems
+	if settings.Token != "" && !goodSecret(settings.Token) {
+		wrong = append(wrong, "token is no token")
+	}
+	return wrong
 }
 
 // settle puts a value that nobody can use back to its default, and names it.
-func settle(s *Settings) (problems []string) {
-	say := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+func settle(s *Settings) (problems []problem) {
 	defaults := Default()
+	back := func(key, is string) {
+		into, _ := valueAt(s, key)
+		at, _ := valueAt(&defaults, key)
+		into.set(at.get())
+		problems = append(problems, problem{key: key, is: is})
+	}
 	if !addressPattern(s.Listen) {
-		say("listen is no address such as %s; that one counts", defaults.Listen)
-		s.Listen = defaults.Listen
+		back("listen", "is no address such as "+DefaultListen)
 	}
 	if s.PublicListen != "" && !addressPattern(s.PublicListen) {
-		say("public_listen is no address such as 0.0.0.0:31416; there is no public address")
-		s.PublicListen = ""
+		back("public_listen", "is no address such as 0.0.0.0:31416")
 	}
 	if s.ClaudeSocket != "" && !filepath.IsAbs(s.ClaudeSocket) {
-		say("claude_socket is no absolute path; there is no socket")
-		s.ClaudeSocket = ""
+		back("claude_socket", "is no absolute path")
 	}
 	if !slices.Contains([]string{"auto", "on", "off"}, s.SpareScarceModels) {
-		say("spare_scarce_models is not auto, on or off; auto counts")
-		s.SpareScarceModels = defaults.SpareScarceModels
-	}
-	if s.Memory != 0 && s.Memory < 64<<20 {
-		say("memory is under 64MiB; it counts as not set")
-		s.Memory = 0
-	}
-	if s.Turns < 1 {
-		say("turns is under 1; %d counts", defaults.Turns)
-		s.Turns = defaults.Turns
+		back("spare_scarce_models", "is not auto, on or off")
 	}
 	if s.ClaudeCodeVersion != "" && !versionPattern.MatchString(s.ClaudeCodeVersion) {
-		say("claude_code_version is no version such as 2.1.300; the built-in one counts")
-		s.ClaudeCodeVersion = ""
+		back("claude_code_version", "is no version such as 2.1.300")
 	}
 	if !slices.Contains([]string{"debug", "info", "warn", "error"}, s.LogLevel) {
-		say("log_level is not debug, info, warn or error; info counts")
-		s.LogLevel = defaults.LogLevel
+		back("log_level", "is not debug, info, warn or error")
 	}
-	for _, name := range slices.Sorted(maps.Keys(s.Accounts)) {
-		account := s.Accounts[name]
-		if account.Keep < 0 || account.Keep >= 1 {
-			say("accounts.%s.keep is not from 0 to under 1; nothing is kept", name)
-			account.Keep = 0
+	for _, number := range Numbers {
+		keys := []string{number.Key}
+		if before, after, ofAccount := strings.Cut(number.Key, "<name>"); ofAccount {
+			keys = nil
+			for _, name := range slices.Sorted(maps.Keys(s.Accounts)) {
+				keys = append(keys, before+name+after)
+			}
 		}
-		if account.Turns < 0 {
-			say("accounts.%s.turns is under 1; turns counts", name)
-			account.Turns = 0
+		for _, key := range keys {
+			at, _ := valueAt(s, key)
+			if is := number.problem(at.get()); is != "" {
+				back(key, is)
+			}
 		}
-		s.Accounts[name] = account
 	}
 	var boxes []Box
 	for i, box := range s.Boxes {
-		if problem := box.problem(boxes); problem != "" {
-			where := fmt.Sprintf("boxes[%d]", i)
-			if box.Name != "" {
-				where = "boxes." + box.Name
-			}
-			say("%s%s; the box is left out", where, problem)
+		where := fmt.Sprintf("boxes[%d]", i)
+		if box.Name != "" {
+			where = "boxes." + box.Name
+		}
+		if field, is := box.problem(boxes); is != "" {
+			problems = append(problems, problem{where + field, is, leftOut})
 			continue
 		}
 		if box.Near != "" && !TailscaleAddress(box.Near) {
-			say("boxes.%s.near is no Tailscale address; its address alone counts", box.Name)
+			problems = append(problems, problem{where + ".near", "is no Tailscale address", "its address alone counts"})
 			box.Near = ""
 		}
 		if strings.HasPrefix(box.SSH, "-") || strings.ContainsAny(box.SSH, " \t\n") {
-			say("boxes.%s.ssh is no ssh destination; its name counts", box.Name)
+			problems = append(problems, problem{where + ".ssh", "is no ssh destination", "its name counts"})
 			box.SSH = ""
 		}
 		boxes = append(boxes, box)
 	}
 	if len(boxes) > maxBoxes {
-		say("there are %d boxes; the first %d count", len(boxes), maxBoxes)
+		problems = append(problems, problem{"boxes", fmt.Sprintf("are %d", len(boxes)), fmt.Sprintf("the first %d count", maxBoxes)})
 		boxes = boxes[:maxBoxes]
 	}
 	s.Boxes = boxes
 	return problems
 }
 
-func (b Box) problem(others []Box) string {
+// problem is the field of the box that nobody can use, and what is wrong with it.
+func (b Box) problem(others []Box) (field, is string) {
 	address, err := url.Parse(b.Address)
 	switch {
 	case !boxNamePattern.MatchString(b.Name):
-		return ".name is not 1 to 64 letters, digits, dots, underscores or dashes"
+		return ".name", "is not 1 to 64 letters, digits, dots, underscores or dashes"
 	case slices.ContainsFunc(others, func(o Box) bool { return strings.EqualFold(o.Name, b.Name) }):
-		return ".name is that of another box"
+		return ".name", "is that of another box"
 	case err != nil || address.Host == "" || address.Scheme != "https" && address.Scheme != "http" || address.User != nil:
-		return ".address is no address such as https://203.0.113.5:31416"
+		return ".address", "is no address such as https://203.0.113.5:31416"
 	case strings.Trim(address.Path, "/") != "" || address.RawQuery != "" || address.Fragment != "":
-		return ".address has more in it than a host and a port"
+		return ".address", "has more in it than a host and a port"
 	case slices.ContainsFunc(others, func(o Box) bool { return strings.EqualFold(o.Address, b.Address) }):
-		return ".address is that of another box"
+		return ".address", "is that of another box"
 	case b.Pin != "" && !pinPattern.MatchString(b.Pin):
-		return ".pin is not the 64 hex digits that `subrouter fingerprint` says there"
+		return ".pin", "is not the 64 hex digits that `subrouter fingerprint` says there"
 	case address.Scheme == "http" && !staysInside(address.Hostname()):
-		return ".address is plain http, and a token goes in the clear to this machine or a Tailscale address alone; use https"
+		return ".address", "is plain http, and a token goes in the clear to this machine or a Tailscale address alone; use https"
 	case address.Scheme == "http" && b.Pin != "":
-		return ".pin is of a certificate, and plain http shows none; use https"
+		return ".pin", "is of a certificate, and plain http shows none; use https"
 	}
-	return ""
+	return "", ""
 }
 
 // staysInside reports a host that plain http may go to: this machine, or an address that Tailscale gives out and encrypts for.

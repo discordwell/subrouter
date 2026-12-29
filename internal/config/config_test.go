@@ -46,14 +46,17 @@ func TestWhatIsWrongInTheFileIsNamedAndTheDefaultCounts(t *testing.T) {
 		{name: "null", file: `{"public_admin":null}`, want: Default(), problem: "public_admin"},
 		{name: "an address that is none", file: `{"listen":"everywhere"}`, want: Default(), problem: "listen"},
 		{name: "a public address that is none", file: `{"public_listen":"0.0.0.0"}`, want: Default(), problem: "public_listen"},
-		{name: "turns of nothing", file: `{"turns":0}`, want: Default(), problem: "turns"},
+		{name: "a time", file: `{"last_day":"36h"}`, want: is(func(s *Settings) { s.LastDay.Duration = 36 * time.Hour })},
+		{name: "a time without a unit", file: `{"last_day":36}`, want: Default(), problem: "last_day is not a time such as"},
+		{name: "a number past its bounds", file: `{"claim_under":1}`, want: Default(), problem: "claim_under is 1, and goes from"},
+		{name: "turns under one", file: `{"turns":-1}`, want: Default(), problem: "turns"},
 		{name: "memory without a unit that exists", file: `{"memory":"8GB"}`, want: Default(), problem: "memory"},
 		{name: "memory that no daemon runs in", file: `{"memory":"8MiB"}`, want: Default(), problem: "memory"},
 		{name: "memory as a number", file: `{"memory":2621440000}`, want: is(func(s *Settings) { s.Memory = 2500 << 20 })},
 		{name: "a version that is none", file: `{"claude_code_version":"new"}`, want: Default(), problem: "claude_code_version"},
 		{name: "a level that is none", file: `{"log_level":"loud"}`, want: Default(), problem: "log_level"},
 		{name: "a socket without a full path", file: `{"claude_socket":"claude.sock"}`, want: Default(), problem: "claude_socket"},
-		{name: "a whole account kept back", file: `{"accounts":{"a":{"keep":1}}}`, want: is(func(s *Settings) { s.Accounts = map[string]Account{"a": {}} }), problem: "accounts.a.keep"},
+		{name: "a whole account kept back", file: `{"accounts":{"a":{"keep":1}}}`, want: is(func(s *Settings) { s.Accounts = map[string]Account{} }), problem: "accounts.a.keep"},
 		{name: "access for nobody", file: `{"tailscale_access":{"users":[]}}`, want: is(func(s *Settings) { s.TailscaleAccess.Users = []string{} })},
 		{name: "access by a word", file: `{"tailscale_access":"everybody"}`, want: Default(), problem: "tailscale_access"},
 		{name: "one bad box beside a good one", file: `{"boxes":[{"name":"two","address":"203.0.113.6"},` + good + `]}`, want: is(func(s *Settings) { s.Boxes = []Box{box} }), problem: "boxes.two.address"},
@@ -179,6 +182,12 @@ func TestWhatRunsStaysWhenTheFileBreaks(t *testing.T) {
 		t.Fatal(err)
 	}
 	runs("gone", true, "one")
+	if err := os.Remove(filepath.Join(dir, lastGoodName)); err != nil {
+		t.Fatal(err)
+	}
+	runs("gone, and its copy too", true, "one")
+	put(t, dir, `{"boxes":[`+one+`]}`)
+	runs("back", false, "one")
 	put(t, dir, `{"boxes":[`)
 	forget(dir)
 	runs("torn, in a new process", true, "one")
@@ -209,6 +218,34 @@ func TestWhatRunsStaysWhenTheFileBreaks(t *testing.T) {
 	if problems := runs("a blank token", false, "two"); len(problems) != 1 || !strings.Contains(problems[0], "boxes.one.token is empty") || strings.Contains(problems[0], "as it was") {
 		t.Errorf("the blank token is named as %q", problems)
 	}
+}
+
+// A value that nobody can use leaves the one that counted before, in the daemon that runs and in the one that a deploy starts after it,
+// and is named with what counts. So a slip in a number never sets it back to a default that the person left long ago.
+// Who may administer is the exception: a slip there lets nobody in.
+func TestAWrongValueLeavesTheLastGoodOne(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, `{"last_day":"36h","log_level":"warn","public_admin":true,"accounts":{"a":{"keep":0.2}}}`)
+	if _, problems, _, err := Now(dir); err != nil || len(problems) > 0 {
+		t.Fatal(err, problems)
+	}
+	put(t, dir, `{"last_day":"36 hours","log_level":"loud","accounts":{"a":{"keep":20,"turns":9}},"claim_under":0.05,"public_admin":"off"}`)
+	goesBy := func(who string, settings Settings, problems []string, broken, err error) {
+		t.Helper()
+		if err != nil || broken != nil || settings.LastDay.Hours() != 36 || settings.LogLevel != "warn" || settings.Accounts["a"] != (Account{Keep: 0.2, Turns: 9}) || settings.ClaimUnder != 0.05 || settings.PublicAdmin {
+			t.Errorf("%s goes by %+v (%v, %v)", who, settings, broken, err)
+		}
+		if said := strings.Join(problems, "\n"); len(problems) != 4 || !strings.Contains(said, "last_day is not a time such as 90m or 24h; 36h counts") || !strings.Contains(said, "accounts.a.keep is 20") {
+			t.Errorf("%s says %q", who, problems)
+		}
+	}
+	for _, who := range []string{"the daemon that runs", "the same, asked again"} {
+		settings, problems, broken, err := Now(dir)
+		goesBy(who, settings, problems, broken, err)
+	}
+	forget(dir)
+	settings, problems, broken, err := Load(dir)
+	goesBy("the next daemon", settings, problems, broken, err)
 }
 
 // Each token that the file named since this process read it first is known until the process ends.
@@ -341,7 +378,7 @@ func errorsOf(all ...error) error {
 func TestWhatIsWrittenReadsBack(t *testing.T) {
 	dir := t.TempDir()
 	was := Default()
-	was.Token, was.Turns, was.Memory = "own", 12, 2500<<20
+	was.Token, was.Turns, was.Memory, was.WaitForBoxes.Duration = "own", 12, 2500<<20, 90*time.Second
 	was.Accounts = map[string]Account{"me@example.com": {Keep: 0.05, PinnedOnly: true, Turns: 30}}
 	was.Boxes = []Box{{Name: "one", Address: "https://203.0.113.5:31416", Pin: pin, Near: "100.64.0.7", Token: "peer", AdminToken: "admin", SharesClients: true}}
 	if err := Write(dir, was); err != nil {
@@ -375,6 +412,8 @@ func TestSetChangesOneSettingAndRefusesWhatWouldNotCount(t *testing.T) {
 		{"listen", value("100.64.0.1:31415"), func(s Settings) bool { return s.Listen == "100.64.0.1:31415" }},
 		{"claim_resets", value("true"), func(s Settings) bool { return s.ClaimResets }},
 		{"memory", value("2GiB"), func(s Settings) bool { return s.Memory == 2<<30 }},
+		{"last_day", value("36h"), func(s Settings) bool { return s.LastDay.Hours() == 36 }},
+		{"last_day", nil, func(s Settings) bool { return s.LastDay == Default().LastDay }},
 		{"tailscale_access.users", value("a@example.com, b@example.com"), func(s Settings) bool {
 			return slices.Equal(s.TailscaleAccess.Users, []string{"a@example.com", "b@example.com"})
 		}},
@@ -388,7 +427,7 @@ func TestSetChangesOneSettingAndRefusesWhatWouldNotCount(t *testing.T) {
 		}
 	}
 	before := settings
-	for key, bad := range map[string]string{"turns": "0", "listen": "here", "claim_resets": "maybe", "spare_scarce_models": "yes", "colour": "blue", "accounts.me.keep": "2",
+	for key, bad := range map[string]string{"turns": "-1", "listen": "here", "claim_resets": "maybe", "spare_scarce_models": "yes", "colour": "blue", "accounts.me.keep": "2",
 		"accounts.me.colour": "blue", "accounts": "{}", "tailscale_access": "all", "boxes": "[]", "memory": "much", "listen.port": "1"} {
 		if err := Set(&settings, key, &bad); err == nil || !reflect.DeepEqual(settings, before) {
 			t.Errorf("%s %s: error %v, now %+v", key, bad, err, settings)

@@ -306,7 +306,7 @@ func TestAChatThatGoesOnIsJudgedByItsWarmth(t *testing.T) {
 	}{
 		"warm, where no new chat is taken":   {on: "hot", idle: 5 * time.Minute},
 		"warm, where the owner keeps it all": {on: "held", idle: 5 * time.Minute, refused: selectacct.VerdictHoldout},
-		"cold":                               {on: "hot", idle: warmSessionIdleTTL + time.Minute, refused: selectacct.VerdictBurnProjection},
+		"cold":                               {on: "hot", idle: warmSessionIdleTTL() + time.Minute, refused: selectacct.VerdictBurnProjection},
 	} {
 		t.Run(name, func(t *testing.T) {
 			box := newTargetBox(t)
@@ -315,7 +315,7 @@ func TestAChatThatGoesOnIsJudgedByItsWarmth(t *testing.T) {
 			response := box.turn(t, "s", c.on, nil)
 			if c.refused == "" {
 				servedOn(t, response, c.on)
-			} else if refusal := readRefusal(t, response, c.refused); refusal.Target.Continuing != (c.idle < warmSessionIdleTTL) || len(box.upstream.accounts()) != 0 {
+			} else if refusal := readRefusal(t, response, c.refused); refusal.Target.Continuing != (c.idle < warmSessionIdleTTL()) || len(box.upstream.accounts()) != 0 {
 				t.Errorf("%+v, and %v were asked", refusal.Target, box.upstream.accounts())
 			}
 			if got := box.pinnedTo(t, "s"); got != c.on {

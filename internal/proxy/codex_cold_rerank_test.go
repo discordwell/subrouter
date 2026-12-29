@@ -72,7 +72,7 @@ func healthyButOutrankedCodexScore() selectacct.Score {
 
 func TestColdCodexSessionOnAHealthyAccountReRanksOntoABetterLocalOne(t *testing.T) {
 	server, active, store := hotCodexFixture(t, healthyButOutrankedCodexScore())
-	markCodexIdle(active, "s1", warmSessionIdleTTL+time.Minute)
+	markCodexIdle(active, "s1", warmSessionIdleTTL()+time.Minute)
 	account, _, _, err := server.accountForSessionProvider(accounts.ProviderCodex, "codex", "s1", codexResponsesRequest())
 	if lives, _ := store.Get("codex", "s1"); err != nil || account.ID != "cool" || lives.AccountID != "cool" {
 		t.Fatalf("the turn goes to %q and the chat lives on %q (%v), want cool", account.ID, lives.AccountID, err)

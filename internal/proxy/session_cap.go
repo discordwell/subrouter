@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/internal/budget"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -28,8 +28,6 @@ const (
 	// capBurst is how close together refusals count as one, as the admission
 	// gate has it (admissionTuneHold).
 	capBurst = 10 * time.Second
-	// capLowest is under which the cap never falls: half the usual number.
-	capLowest = 8
 	// capQuiet is how long after the last refusal the cap rises by capStep, and
 	// capEvery how often after that. From the lowest it is at 16 after 15
 	// minutes and at the most after 75.
@@ -58,9 +56,9 @@ type sessionRefusal struct {
 func (c *sessionCap) at(now time.Time) int {
 	quiet := now.Sub(c.since) - capQuiet
 	if quiet < 0 {
-		return c.cap
+		return min(config.InForce().MostChats(), c.cap)
 	}
-	return min(budget.MostSessions, c.cap+capStep*(1+int(quiet/capEvery)))
+	return min(config.InForce().MostChats(), c.cap+capStep*(1+int(quiet/capEvery)))
 }
 
 // refused notes a refusal of one of the account's running sessions, and reports
@@ -82,7 +80,7 @@ func (c *sessionCap) refused(session string, running int, now time.Time) bool {
 		return false
 	}
 	c.refusals = nil
-	lower := max(capLowest, 3*running/4)
+	lower := max(1, config.InForce().ChatsPerAccount/2, 3*running/4) // never under half the usual number
 	if lower >= c.cap {
 		return false
 	}
@@ -110,7 +108,7 @@ func (s *sessionCaps) refused(account, session string, running int, now time.Tim
 		if s.found == nil {
 			s.found = map[string]*sessionCap{}
 		}
-		c = &sessionCap{cap: budget.MostSessions, logged: budget.MostSessions}
+		c = &sessionCap{cap: config.InForce().MostChats(), logged: config.InForce().MostChats()}
 		s.found[account] = c
 	}
 	before := c.at(now)
@@ -126,7 +124,7 @@ func (s *sessionCaps) at(now time.Time) map[string]int {
 	defer s.mu.Unlock()
 	out := map[string]int{}
 	for account, c := range s.found {
-		if most := c.at(now); most < budget.MostSessions {
+		if most := c.at(now); most < config.InForce().MostChats() {
 			out[account] = most
 		}
 	}
@@ -145,15 +143,18 @@ func (s *sessionCaps) risen(now time.Time) []capChange {
 			out = append(out, capChange{account, c.logged, most})
 			c.logged = most
 		}
-		if most == budget.MostSessions && now.Sub(c.since) > capWindow {
+		if most == config.InForce().MostChats() && now.Sub(c.since) > capWindow {
 			delete(s.found, account)
 		}
 	}
 	return out
 }
 
-// noteRefusal counts a throttled answer to who toward its account's found cap.
+// noteRefusal counts a throttled answer to who toward its account's found cap, which only a Claude account has.
 func (a *admissionControl) noteRefusal(key admissionKey, who admissionSessionKey, now time.Time) {
+	if key.provider != accounts.ProviderClaude {
+		return
+	}
 	running := a.runningOn(key.account)
 	if change, lowered := a.caps.refused(key.account, who.session, running, now); lowered {
 		a.log().Info("session cap lowered", "account", key.account, "sessions", running, "from", change.from, "to", change.to)
@@ -182,7 +183,7 @@ func (a *admissionControl) mostSessions(now time.Time) func(account string) int 
 		}
 	}
 	return func(account string) int {
-		most := max(budget.UsualSessions, 1+cmp.Or(atOnce[account], limits.limitFor(admissionKey{account: account})))
+		most := max(config.InForce().ChatsPerAccount, 1+cmp.Or(atOnce[account], limits.limitFor(admissionKey{account: account})))
 		return min(most, cmp.Or(found[account], most))
 	}
 }

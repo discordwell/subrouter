@@ -51,11 +51,6 @@ const remotePoolTransientOverload = "overload"
 // is in use on its box, far below the hour for which a front remembers that.
 const remotePoolWebSocketTouchInterval = 30 * time.Second
 
-// PeerHoldIdleTTL is how long a hold on a box lasts with no turn: as long as one on an
-// account here, which is the life of a prompt cache. So a chat is as hard to move off a box as
-// off this machine.
-const PeerHoldIdleTTL = warmSessionIdleTTL
-
 // RemotePool is one box, by its record in config.json.
 type RemotePool struct {
 	config.Box

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -83,7 +84,7 @@ func (s Server) logStickyReuse(agentType, sessionID string, account accounts.Acc
 // hour itself, with no margin: this idle clock starts when a turn ends and the
 // cache's clock at that turn's cache read, so a session idle an hour here has a
 // cache at least an hour old (PATCHES §67).
-const warmSessionIdleTTL = session.WarmSessionWindow
+func warmSessionIdleTTL() time.Duration { return config.InForce().ChatStaysWarm.Duration }
 
 // sessionIdle reports how long a session (either provider) has gone without a
 // locally served turn. known=false means there is no evidence either way, which
@@ -106,7 +107,7 @@ func (s Server) sessionIdle(agentType, sessionID string) (time.Duration, bool) {
 	// turn just before the restart, so it reads as possibly-warm. Misreading
 	// a cold session as warm only keeps it where it is; misreading a warm one
 	// as cold throws away its cache.
-	if uptime, ok := s.ActiveSessions.Uptime(); ok && uptime >= warmSessionIdleTTL {
+	if uptime, ok := s.ActiveSessions.Uptime(); ok && uptime >= warmSessionIdleTTL() {
 		return uptime, true
 	}
 	return 0, false
@@ -120,7 +121,7 @@ func (s Server) sessionWarm(agentType, sessionID string) bool {
 		return true
 	}
 	idle, known := s.sessionIdle(agentType, sessionID)
-	return !known || idle < warmSessionIdleTTL
+	return !known || idle < warmSessionIdleTTL()
 }
 
 // sharedCodexFallbackBucket reports the one sticky key every keyless Codex
@@ -191,7 +192,7 @@ func (s Server) stayOf(agentType, sessionID string, account accounts.Account, sc
 		account.AuthMode != accounts.AuthModeOAuth, !cachesChats[accountProviderOrCodex(account)]:
 		return chatStays
 	}
-	if idle, known := s.sessionIdle(agentType, sessionID); known && idle >= warmSessionIdleTTL {
+	if idle, known := s.sessionIdle(agentType, sessionID); known && idle >= warmSessionIdleTTL() {
 		return chatIsCold
 	}
 	if scheduler.UsableForStickySession(at, account.ID) {

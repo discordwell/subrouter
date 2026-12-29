@@ -65,11 +65,11 @@ func TestPruneKeepsSessionInUseEvenWhenItsUpdatedAtIsOldest(t *testing.T) {
 }
 
 // After a restart the in-memory record is gone, so warmth rides on the
-// persisted UpdatedAt: anything updated within WarmAssignmentRetention is kept
+// persisted UpdatedAt: anything updated within warmAssignmentRetention is kept
 // even when that leaves the store over the cap. A box had 2,200 chats.
 func TestPruneNeverDropsRecentlyUpdatedAssignments(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sessions.json")
-	warm := coldHistory(time.Now().UTC().Add(3*time.Hour-WarmAssignmentRetention+time.Minute), MaxRetainedAssignments+20)
+	warm := coldHistory(time.Now().UTC().Add(3*time.Hour-warmAssignmentRetention()+time.Minute), MaxRetainedAssignments+20)
 	writeAssignments(t, path, warm)
 	if got := len(unsyncedStore(t, path).All()); got != len(warm) {
 		t.Fatalf("retained %d assignments, want all %d warm ones", got, len(warm))

@@ -23,11 +23,11 @@ turn ID claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subroute
 $ sr status 5f3c1a20, on mac
     chat 5f3c1a20, claude-opus, on b1 on one since 05:07.
       why      loses 90% of a week in 33h, when its week rolls
-      before   c1 on two, left because the chat had been idle for over an hour
+      before   c1 on two, left because the chat had been idle for longer than a chat stays warm
 $ sr status 5f3c1a20, on one
     chat 5f3c1a20, claude-opus, on b1 on this machine.
       why      not recorded here
       before   not recorded
 $ sr status --json 5f3c1a20
-    {"chat":"ID","model":"claude-opus","account":"b1","on":"one","since":"TIME","why":"loses 90% of a week in 33h, when its week rolls","before":{"account":"c1","on":"two"},"left":"the chat had been idle for over an hour","subagents":0,"subagents_there":0}
+    {"chat":"ID","model":"claude-opus","account":"b1","on":"one","since":"TIME","why":"loses 90% of a week in 33h, when its week rolls","before":{"account":"c1","on":"two"},"left":"the chat had been idle for longer than a chat stays warm","subagents":0,"subagents_there":0}
 read usage: b1 c1 m1

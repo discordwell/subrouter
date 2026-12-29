@@ -277,7 +277,7 @@ func TestTwoSubagentsOfOneSessionArePlacedIndependently(t *testing.T) {
 
 	// A's pin goes cold: its next turn is ranked again, onto three, and it
 	// was placed before, so nothing more is logged.
-	markIdle(laptop.server.ActiveSessions, subagentSessionID(subagentParent, subagentAgentA), warmSessionIdleTTL+time.Minute)
+	markIdle(laptop.server.ActiveSessions, subagentSessionID(subagentParent, subagentAgentA), warmSessionIdleTTL()+time.Minute)
 	if got := subagentTurn(t, front.URL, subagentParent, subagentOpus, subagentAgentA); got != "three" {
 		t.Fatalf("subagent A, cold, served by %q, want three", got)
 	}

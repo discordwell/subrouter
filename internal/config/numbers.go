@@ -1,0 +1,115 @@
+package config
+
+import (
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"time"
+)
+
+// Number is a setting that is the number of a rule.
+type Number struct {
+	Key string
+	// Default counts where the file says nothing. One of zero stands for what the line says.
+	Default   any
+	Low, High any
+	Says      string
+}
+
+// Numbers are the numbers that a person may want to turn, each with its default, its bounds and what it does, and `sr config` shows
+// them as they stand here. What follows from one of them is worked out where it
+// is used, and every other number of the program is a constant beside its rule. The owner, 2026-12-28: "settings, not code, is
+// absolutely a thing even if it's a formula", and about a dozen of them.
+var Numbers = []Number{
+	// The owner, 2026-12-21, on these two: "How about instead of 4 it could be 10 or 16 and then let's just do 16 and 64 because why not?"
+	// And on 2026-12-29, for the most chats and the turns to stay at 64: "In a scenario where we have 100% and a couple hours it's nice to
+	// have the extra capacity; I see it as less of a 'this is the total cap'."
+	{"chats_per_account", 16, 1, 1000, "chats that live on an account of the largest plan as a rule; a smaller plan takes its share of them"},
+	{"most_chats_per_account", 64, 1, 1000, "chats that live on it at most, when its week ends soon and much is left"},
+	{"turns", 6, 1, 1000, "answers that one account gives at once with one model, before the daemon tunes it"},
+	{"last_day", Span{24 * time.Hour}, Span{time.Hour}, Span{7 * 24 * time.Hour}, "the end of a week, when an account goes first, keeps nothing back and uses no saved reset for a limit"},
+	{"chat_stays_warm", Span{time.Hour}, Span{5 * time.Minute}, Span{24 * time.Hour}, "how long after its last answer a chat stays on its account and waits for its box"},
+	{"wait_for_boxes", Span{time.Minute}, Span{time.Second}, Span{10 * time.Minute}, "how long a chat without a place waits for boxes that do not answer"},
+	{"claim_under", 0.01, 0.001, 0.2, "the share of a limit that is left when a saved reset may be used for it"},
+	{"claim_before_expiry", Span{time.Hour}, Span{30 * time.Minute}, Span{24 * time.Hour}, "how long before its end a saved reset is used, whatever is left"},
+	{"memory", Size(0), Size(64 << 20), Size(1 << 40), "the daemon's memory; without it 60% of a Linux machine's, and no limit on a Mac"},
+	{"accounts.<name>.keep", 0.0, 0.001, 0.99, "the share of its week that an account keeps for you, until the last day"},
+	{"accounts.<name>.turns", 0, 1, 1000, "turns, for this account alone"},
+}
+
+// Rules are what rules in other packages go by, wherever they need it (InForce).
+type Rules struct {
+	// SpareScarceModels is whether chats on other models leave alone the week that a model with a limit of its own (Fable) still
+	// needs: "auto", as far as that model runs short, "on", always, "off", never.
+	SpareScarceModels string `json:"spare_scarce_models,omitempty"`
+	// The numbers.
+	ChatsPerAccount     int     `json:"chats_per_account,omitempty"`
+	MostChatsPerAccount int     `json:"most_chats_per_account,omitempty"`
+	Turns               int     `json:"turns,omitempty"`
+	LastDay             Span    `json:"last_day,omitzero"`
+	ChatStaysWarm       Span    `json:"chat_stays_warm,omitzero"`
+	WaitForBoxes        Span    `json:"wait_for_boxes,omitzero"`
+	ClaimUnder          float64 `json:"claim_under,omitempty"`
+	ClaimBeforeExpiry   Span    `json:"claim_before_expiry,omitzero"`
+}
+
+// MostChats is as many as an account takes at most, which is never fewer than it takes as a rule.
+func (r *Rules) MostChats() int { return max(r.ChatsPerAccount, r.MostChatsPerAccount) }
+
+var inForce atomic.Pointer[Rules]
+
+func init() { Enforce(Default().Rules) }
+
+// InForce is what this process goes by: the defaults, until somebody who has read the file says otherwise.
+func InForce() *Rules { return inForce.Load() }
+
+// Enforce has this process go by rules from now on.
+func Enforce(rules Rules) { inForce.Store(&rules) }
+
+// Span is a length of time, written as "90m" or "24h".
+type Span struct{ time.Duration }
+
+func (s Span) String() string {
+	text := s.Duration.String()
+	if strings.HasSuffix(text, "m0s") {
+		text = strings.TrimSuffix(text, "0s")
+	}
+	if strings.HasSuffix(text, "h0m") {
+		text = strings.TrimSuffix(text, "0m")
+	}
+	return text
+}
+
+func (s Span) MarshalJSON() ([]byte, error) { return json.Marshal(s.String()) }
+
+func (s *Span) UnmarshalJSON(raw []byte) (err error) {
+	var text string
+	if err = json.Unmarshal(raw, &text); err == nil {
+		s.Duration, err = time.ParseDuration(text)
+	}
+	return err
+}
+
+// problem is what is wrong with value, "" for nothing. One of zero is none where that is the default.
+func (n Number) problem(value any) string {
+	if reflect.ValueOf(value).IsZero() && reflect.ValueOf(n.Default).IsZero() || compare(value, n.Low) >= 0 && compare(value, n.High) <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("is %v, and goes from %v to %v", value, n.Low, n.High)
+}
+
+// compare orders two values of one kind of number.
+func compare(a, b any) int {
+	switch a := a.(type) {
+	case int:
+		return cmp.Compare(a, b.(int))
+	case Size:
+		return cmp.Compare(a, b.(Size))
+	case Span:
+		return cmp.Compare(a.Duration, b.(Span).Duration)
+	}
+	return cmp.Compare(a.(float64), b.(float64))
+}

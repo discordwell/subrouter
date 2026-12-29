@@ -11,15 +11,16 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // Questions of the daemon in this process to another box. They are no turns: each may
 // be asked twice and changes nothing by that. So a box that is only slow is waited for,
 // as long as whoever asks has the time, and one that a look does not find is not.
 
-// AskFor is how long the daemon waits at most for what the boxes say about one turn. It is
-// the minute after which a connection is given up on which a box confirms nothing.
-var AskFor = silentAfter
+// AskFor is how long the daemon waits at most for what the boxes say about one turn.
+func AskFor() time.Duration { return config.InForce().WaitForBoxes.Duration }
 
 const (
 	answerMax = 256 << 10
@@ -74,7 +75,7 @@ func (f *Front) askTwice(ctx context.Context, b *Box, path string, question []by
 	answers, looks := make(chan said, 2), make(chan error, 1)
 	ask := func(over http.RoundTripper) {
 		// On its own clock: to give a question up closes the connection that it is on.
-		ctx, cancel := context.WithTimeout(f.life, AskFor)
+		ctx, cancel := context.WithTimeout(f.life, AskFor())
 		defer cancel()
 		answer, err := b.put(ctx, over, path, question)
 		answers <- said{answer, err}
@@ -133,7 +134,7 @@ func (b *Box) Page(ctx context.Context, path string, max int64) (*Answer, error)
 	}
 	come := make(chan said, 1)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), AskFor)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), AskFor())
 		defer cancel()
 		answer, err := b.try(ctx, b.transport, request, max)
 		come <- said{answer, err}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/discordwell/subrouter/account"
 	"github.com/discordwell/subrouter/internal/budget"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 var ErrNoAccounts = errors.New("no accounts available")
@@ -803,7 +804,7 @@ func (s Scheduler) score(provider account.Provider, accountID string) Score {
 }
 
 // reserveReleased reports whether the owner's holdout is lifted at now
-// (PATCHES §60): the account's week rolls within a day. The roll refills the week
+// (PATCHES §60): the account's week rolls within last_day. The roll refills the week
 // and wipes a holdout kept through it, so for that day the account is unreserved
 // everywhere the reserve is read. A reading carried past the roll describes a week
 // that is gone, and stays released like inHoldout fails open on it; an unknown
@@ -813,7 +814,7 @@ func (s Score) reserveReleased(now time.Time) bool {
 	if !s.accountWeeklyResetAt.IsZero() {
 		roll = s.accountWeeklyResetAt
 	}
-	return !roll.IsZero() && roll.Sub(now) <= claudeFinalDay
+	return !roll.IsZero() && roll.Sub(now) <= config.InForce().LastDay.Duration
 }
 
 // UsableForNewSession is the gate alone, for whoever has a reading and no

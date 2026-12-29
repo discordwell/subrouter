@@ -13,6 +13,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
@@ -55,13 +56,13 @@ func (m AutoResetMode) String() string {
 }
 
 // Ruling 2026-11-23: an automatic claim happens only while the account has
-// under 1% left on the meter the reset gives back -- the week for a full
+// under 1% (claim_under) left on the meter the reset gives back -- the week for a full
 // Claude reset or a Codex credit, the Fable meter for a Fable reset. The
 // owner keeps this condition on until they turn it off themselves, "once we're
 // more confident" (serve passes it, setRules). Since their
 // ruling of 2026-12-21 a reset about to expire does not need it
 // (autoResetBeforeExpiry).
-const autoResetNearEmptyLeft = 0.01
+func autoResetNearEmptyLeft() float64 { return config.InForce().ClaimUnder }
 
 const (
 	// autoResetReadingMaxAge is the oldest reading the condition goes by, but
@@ -328,7 +329,7 @@ type autoResetReading struct {
 // and has not rolled since. Nobody reads such an account again before its roll, and a
 // claim that goes by its reading reads it live first.
 func (r autoResetReading) stillSpent(now time.Time) bool {
-	return r.left < autoResetNearEmptyLeft && r.roll.After(now)
+	return r.left < autoResetNearEmptyLeft() && r.roll.After(now)
 }
 
 // autoResetFacts is everything one decision reads.
@@ -434,12 +435,12 @@ func decideAutoReset(f autoResetFacts) AutoResetDecision {
 	}
 	moment := autoResetMomentWords(f)
 	next := "the next reset is " + f.next.kind.words() + ", which gives back " + meter.words()
-	if f.nearEmpty && (!known || left >= autoResetNearEmptyLeft) {
+	if f.nearEmpty && (!known || left >= autoResetNearEmptyLeft()) {
 		d.Verdict = AutoResetRefusedByCondition
 		if known {
 			why = fmt.Sprintf("%s has %.1f%% left", meter.words(), left*100)
 		}
-		d.Reason = moment + "; " + next + "; refused by the under-1-percent condition: " + why
+		d.Reason = moment + "; " + next + "; refused by claim_under: " + why
 		return d
 	}
 	d.Verdict = AutoResetWouldClaim
@@ -503,7 +504,7 @@ func decideWorth(w autoResetWorth, meter autoResetMeter, now time.Time, reason s
 	if w.idle && w.need.Answer == ResetNeedYes {
 		reason += fmt.Sprintf("; no session is on the account, and the pool needs its saved resets on the %s (%s)", w.label, w.need.Why)
 	}
-	if w.ahead != "" && !(w.idle && w.roll.Sub(now) < ResetRollWaste) {
+	if w.ahead != "" && !(w.idle && w.roll.Sub(now) < resetRollWaste()) {
 		return AutoResetHeldBack, reason + "; held back: empty accounts are claimed one at a time, and " + w.ahead, by(AutoResetByOneAtATime)
 	}
 	// Before the window, so that a claim the gate let through on its last chance
@@ -1232,7 +1233,7 @@ func (s Server) warmSession(provider accounts.Provider, is func(session.Assignme
 		if string(providerForStoredSession(assignment.AgentType)) != named || !is(assignment) {
 			continue
 		}
-		warm := time.Since(assignment.UpdatedAt) < warmSessionIdleTTL || time.Since(assignment.AnsweredAt) < warmSessionIdleTTL ||
+		warm := time.Since(assignment.UpdatedAt) < warmSessionIdleTTL() || time.Since(assignment.AnsweredAt) < warmSessionIdleTTL() ||
 			active.Active(assignment.AgentType, assignment.SessionID)
 		if _, elsewhere := s.livesOn(assignment.AgentType, assignment.SessionID); warm && !elsewhere {
 			return true

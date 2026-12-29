@@ -89,7 +89,7 @@ func (s Server) cacheAt(agent, sessionID string) string {
 		return ""
 	}
 	chat, _ := s.Sessions.Get(agent, sessionID)
-	if time.Since(chat.AnsweredAt) >= warmSessionIdleTTL {
+	if time.Since(chat.AnsweredAt) >= warmSessionIdleTTL() {
 		return ""
 	}
 	return chat.AccountID
@@ -402,7 +402,7 @@ func (s Server) anotherTakes(r *http.Request, agent, sessionID, model string) bo
 		boxes := slices.DeleteFunc(slices.Clone(s.peers()), func(p *RemotePool) bool {
 			return turn != nil && !turn.here && !p.handsTo(r.Context())
 		})
-		for _, h := range s.askBoxes(r.Context(), 0, time.Now().Add(relay.AskFor), boxes, question, func() bool { return false }, heardBox.hasRoom) {
+		for _, h := range s.askBoxes(r.Context(), 0, time.Now().Add(relay.AskFor()), boxes, question, func() bool { return false }, heardBox.hasRoom) {
 			asked, found = append(asked, h.String()), found || slices.ContainsFunc(h.Offers, accountOffer.serves)
 		}
 		progressOf(r.Context()).at(phaseWebSocketOpen, "") // askBoxes leaves a request that still chooses

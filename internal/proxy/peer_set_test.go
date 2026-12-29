@@ -312,7 +312,7 @@ func TestABrokenConfigJSONLeavesTheBoxesAndTurnsThatRun(t *testing.T) {
 		t.Error("the box is another one than before: its holds and its connections are gone")
 	}
 	f.writeRaw(`{"boxes":[]}`)
-	runs("with no box", config.DefaultTurns)
+	runs("with no box", config.Default().Turns)
 
 	// A mode is no other file: neither its size nor its time changes.
 	f.writeRaw(`{"boxes":[` + box("one") + `]}`)
@@ -322,11 +322,11 @@ func TestABrokenConfigJSONLeavesTheBoxesAndTurnsThatRun(t *testing.T) {
 		}
 	}
 	mode(0o644)
-	runs("open to others", config.DefaultTurns)
-	runs("and again", config.DefaultTurns)
+	runs("open to others", config.Default().Turns)
+	runs("and again", config.Default().Turns)
 	if n := strings.Count(f.logs.String(), "is mode 0644"); n != 1 {
 		t.Errorf("the log says %d times that the file is open to others:\n%s", n, f.logs)
 	}
 	mode(0o600)
-	runs("private again", config.DefaultTurns, "one")
+	runs("private again", config.Default().Turns, "one")
 }

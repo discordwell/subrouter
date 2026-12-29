@@ -3,15 +3,16 @@ package relay
 import (
 	"bytes"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/config"
 )
 
-const (
-	// cacheLasts is how long a chat's prompt cache lives after its last answer, on
-	// the account that gave it and on no other. It is how long a place is kept, too.
-	cacheLasts = time.Hour
-	// shortCacheLasts is the same for one that asks for no more.
-	shortCacheLasts = 5 * time.Minute
-)
+// cacheLasts is how long a chat's prompt cache lives after its last answer, on
+// the account that gave it and on no other. It is how long a place is kept, too.
+func cacheLasts() time.Duration { return config.InForce().ChatStaysWarm.Duration }
+
+// shortCacheLasts is the same for one that asks for no more.
+const shortCacheLasts = 5 * time.Minute
 
 // CacheGone is whether the prompt cache of a chat is gone, by its last answer and by
 // the cache that this turn of it asks for. A turn that asks for none, as each of
@@ -19,7 +20,7 @@ const (
 // wall clock's: the cache runs out while a laptop sleeps, too.
 func CacheGone(answered time.Time, body []byte) bool {
 	since := time.Since(answered)
-	return since >= cacheLasts || since >= shortCacheLasts && asksForTheShortCache(body)
+	return since >= cacheLasts() || since >= shortCacheLasts && asksForTheShortCache(body)
 }
 
 // asksForTheShortCache: the body marks what is to be cached, and nothing of it for the

@@ -14,53 +14,68 @@ import (
 // Set changes one setting by its key, as the file spells it: listen, tailscale_access.users, accounts.<name>.keep. Without a
 // value the key goes back to its default. What it leaves is good: a value that would not count is refused.
 func Set(settings *Settings, key string, value *string) error {
-	next := *settings
-	next.Accounts = maps.Clone(settings.Accounts)
-	parts := strings.Split(key, ".")
-	var into reflect.Value
-	switch {
-	case parts[0] == "boxes":
+	if key == "boxes" || strings.HasPrefix(key, "boxes.") {
 		return errors.New("a box is not set here: sr box add and sr box remove")
-	case parts[0] == "accounts" && len(parts) >= 3:
-		// The name of an account may hold dots itself.
-		name := strings.Join(parts[1:len(parts)-1], ".")
-		account := next.Accounts[name]
-		field, ok := fieldOf(reflect.ValueOf(&account).Elem(), parts[len(parts)-1])
-		if !ok {
-			return unknownKey(key)
-		}
-		if err := setField(field, key, value, reflect.Zero(field.Type())); err != nil {
-			return err
-		}
-		if next.Accounts == nil {
-			next.Accounts = map[string]Account{}
-		}
-		if next.Accounts[name] = account; account == (Account{}) {
-			delete(next.Accounts, name)
-		}
-	default:
-		into = reflect.ValueOf(&next).Elem()
-		fallback := reflect.ValueOf(Default())
-		for _, part := range parts {
-			field, ok := fieldOf(into, part)
-			if !ok {
-				return unknownKey(key)
-			}
-			initial, _ := fieldOf(fallback, part)
-			into, fallback = field, initial
-		}
-		if into.Kind() == reflect.Map || into.Type() == reflect.TypeFor[Access]() && value != nil {
-			return unknownKey(key)
-		}
-		if err := setField(into, key, value, fallback); err != nil {
-			return err
-		}
 	}
+	next, defaults := *settings, Default()
+	next.Accounts = maps.Clone(settings.Accounts)
+	into, known := valueAt(&next, key)
+	if kind := into.of.Kind(); !known || kind == reflect.Map || into.of.Type() == reflect.TypeFor[Access]() && value != nil {
+		return unknownKey(key)
+	}
+	at, _ := valueAt(&defaults, key)
+	if err := setField(into.of, key, value, at.of); err != nil {
+		return err
+	}
+	into.set(into.get())
 	if problems := Check(next); len(problems) > 0 {
 		return errors.New(strings.Join(problems, "; "))
 	}
 	*settings = next
 	return nil
+}
+
+// place is where a setting stands. That of an account stands in a copy, since a map gives none away: set puts it back.
+type place struct {
+	of      reflect.Value
+	name    string // of the account, "" for none
+	account *Account
+	in      *Settings
+}
+
+func (p place) get() any { return p.of.Interface() }
+
+func (p place) set(value any) {
+	p.of.Set(reflect.ValueOf(value))
+	switch {
+	case p.account == nil:
+	case *p.account == Account{}:
+		delete(p.in.Accounts, p.name)
+	default:
+		if p.in.Accounts == nil {
+			p.in.Accounts = map[string]Account{}
+		}
+		p.in.Accounts[p.name] = *p.account
+	}
+}
+
+// valueAt is the place of a key, and false for one that no setting has.
+func valueAt(settings *Settings, key string) (at place, known bool) {
+	parts := strings.Split(key, ".")
+	if parts[0] == "accounts" && len(parts) >= 3 {
+		// The name of an account may hold dots itself.
+		name := strings.Join(parts[1:len(parts)-1], ".")
+		account := settings.Accounts[name]
+		of, known := fieldOf(reflect.ValueOf(&account).Elem(), parts[len(parts)-1])
+		return place{of: of, name: name, account: &account, in: settings}, known
+	}
+	at.of = reflect.ValueOf(settings).Elem()
+	for _, part := range parts {
+		if at.of, known = fieldOf(at.of, part); !known {
+			return place{}, false
+		}
+	}
+	return at, true
 }
 
 func setField(field reflect.Value, key string, value *string, fallback reflect.Value) error {
@@ -78,7 +93,7 @@ func setField(field reflect.Value, key string, value *string, fallback reflect.V
 		return nil
 	}
 	raw := []byte(*value)
-	if kind := field.Kind(); kind == reflect.String || field.Type() == reflect.TypeFor[Size]() {
+	if kind := field.Kind(); kind == reflect.String || field.Type() == reflect.TypeFor[Size]() || field.Type() == reflect.TypeFor[Span]() {
 		raw = []byte(strconv.Quote(*value))
 	}
 	parsed := reflect.New(field.Type())
@@ -90,25 +105,26 @@ func setField(field reflect.Value, key string, value *string, fallback reflect.V
 }
 
 func fieldOf(of reflect.Value, key string) (reflect.Value, bool) {
-	if of.Kind() != reflect.Struct {
-		return reflect.Value{}, false
-	}
-	for i := range of.NumField() {
-		if name, _, _ := strings.Cut(of.Type().Field(i).Tag.Get("json"), ","); name == key && name != "-" {
-			return of.Field(i), true
+	if of.Kind() == reflect.Struct {
+		for name, field := range fields(of) {
+			if name == key {
+				return field, true
+			}
 		}
 	}
 	return reflect.Value{}, false
 }
 
 func unknownKey(key string) error {
-	var known []string
-	for _, field := range reflect.VisibleFields(reflect.TypeFor[Settings]()) {
-		if name, _, _ := strings.Cut(field.Tag.Get("json"), ","); name != "-" && name != "boxes" && name != "accounts" && name != "tailscale_access" {
+	known := []string{"tailscale_access.users", "tailscale_access.tags", "accounts.<name>.pinned_only"}
+	for _, number := range Numbers {
+		known = append(known, number.Key)
+	}
+	for name := range Default().Fields() {
+		if name != "boxes" && name != "accounts" && name != "tailscale_access" && !slices.Contains(known, name) {
 			known = append(known, name)
 		}
 	}
-	known = append(known, "tailscale_access.users", "tailscale_access.tags", "accounts.<name>.keep", "accounts.<name>.pinned_only", "accounts.<name>.turns")
 	slices.Sort(known)
-	return fmt.Errorf("%s is no setting. There are: %s", key, strings.Join(known, ", "))
+	return fmt.Errorf("%s %s. There are: %s", key, noSetting, strings.Join(known, ", "))
 }

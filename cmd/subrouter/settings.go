@@ -89,6 +89,7 @@ func (w *worker) readSettings() error {
 	level, _ := daemonLogLevel(settings.LogLevel)
 	slog.SetLogLoggerLevel(level)
 	debug.SetMemoryLimit(memoryLimit(settings.Memory))
+	config.Enforce(settings.Rules)
 	return nil
 }
 
