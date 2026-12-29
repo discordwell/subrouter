@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -55,22 +56,34 @@ func TestNobodyChoosesAStorageThatTheyCannotUse(t *testing.T) {
 	}
 }
 
-// The first question of a command renews the login, which spends the refresh token. The new one is kept though the command fails after it.
+// Each question of a command that renews the login spends the refresh token. The new one is kept though the command fails after it:
+// sr team use, which renews it twice, kept the first (2026-12-29), and then nobody was signed in any more.
 func TestACommandThatFailsKeepsTheRenewedLogin(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/auth/oauth/token" {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
+	for line, fails := range map[string]string{"team list": "/teams", "team use Beta": "/api/subrouter/exchange"} {
+		renewals := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasPrefix(r.URL.Path, fails):
+				w.WriteHeader(http.StatusServiceUnavailable)
+			case r.URL.Path == "/auth/oauth/token":
+				renewals++
+				_, _ = fmt.Fprintf(w, `{"access_token":"access-%d","refresh_token":"refresh-%[1]d"}`, renewals)
+			case r.URL.Path == "/teams":
+				_, _ = io.WriteString(w, `{"items":[{"id":"team-a","display_name":"Alpha"},{"id":"team-b","display_name":"Beta"}]}`)
+			}
+		}))
+		defer server.Close()
+		runner, _ := hostedAt(t, server.URL)
+		path := os.Getenv("SUBROUTER_CLOUD_CONFIG")
+		before := signedInAs(t)
+		before.HostedExchangeURL = server.URL + "/api/subrouter/exchange"
+		if err := broker.SaveConfig(path, before); err != nil {
+			t.Fatal(err)
 		}
-		_, _ = io.WriteString(w, `{"access_token":"rotated-access","refresh_token":"rotated-refresh"}`)
-	}))
-	defer server.Close()
-	runner, _ := hostedAt(t, server.URL)
-	if err := runner.cloudTeam(t.Context(), []string{"list"}); err == nil {
-		t.Fatal("fixture: the list of the teams should fail")
-	}
-	if config := signedInAs(t); config.RefreshToken != "rotated-refresh" || config.AccessToken != "rotated-access" {
-		t.Errorf("it left %q and %q", config.RefreshToken, config.AccessToken)
+		err := runner.run(t.Context(), strings.Fields(line))
+		if left := signedInAs(t); err == nil || renewals == 0 || left.RefreshToken != fmt.Sprint("refresh-", renewals) || left.AccessToken != fmt.Sprint("access-", renewals) || left.TeamID != "team-a" || left.TenantKey != before.TenantKey {
+			t.Errorf("sr %s ends with %v after %d renewals, and leaves the login %q of %s", line, err, renewals, left.RefreshToken, left.TeamID)
+		}
 	}
 }
 
