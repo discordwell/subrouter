@@ -46,6 +46,8 @@ func requireSharedHome(t *testing.T, home, scope string) {
 		filepath.Join(home, ".claude.json"):               `{"projects":{"/work/trusted":{"hasTrustDialogAccepted":true,"allowedTools":["Bash"]},"/work/untrusted":{"hasTrustDialogAccepted":false}}}`,
 		filepath.Join(theirs, "skills/ci-wait/SKILL.md"):  "a skill\n",
 		filepath.Join(theirs, "agents/one.md"):            "an agent\n",
+		filepath.Join(theirs, "hooks/guard.sh"):           "a hook\n",
+		filepath.Join(theirs, "output-styles/brief.md"):   "a style\n",
 		filepath.Join(theirs, "projects/work/chat.jsonl"): "{}\n",
 		filepath.Join(theirs, "CLAUDE.md"):                "user memory\n",
 		filepath.Join(theirs, "settings.json"):            `{"apiKeyHelper":"leak"}`,
@@ -64,7 +66,7 @@ func requireSharedHome(t *testing.T, home, scope string) {
 			t.Errorf("%s was written: %q, %v", path, now, err)
 		}
 	}
-	for _, shared := range []string{"skills/ci-wait/SKILL.md", "agents/one.md", "projects/work/chat.jsonl", "CLAUDE.md"} {
+	for _, shared := range []string{"skills/ci-wait/SKILL.md", "agents/one.md", "hooks/guard.sh", "output-styles/brief.md", "projects/work/chat.jsonl", "CLAUDE.md"} {
 		if body, err := os.ReadFile(filepath.Join(pooled, shared)); err != nil || string(body) != files[filepath.Join(theirs, shared)] {
 			t.Errorf("a session on the pool reads %q of the person's %s, %v", body, shared, err)
 		}

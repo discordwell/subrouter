@@ -2382,7 +2382,8 @@ func usageWindowsFromHeaders(header http.Header, now time.Time) []accounts.Usage
 }
 
 // claudeUserConfigEntries are the user's own Claude skills, subagents,
-// commands, memory file and key bindings (upstream #441). They hold no
+// commands, hook scripts, output styles, memory file and key bindings
+// (upstream #441, #483). They hold no
 // credentials or routing, so a proxy config home links them to the user's
 // real Claude home instead of starting without them: `sr claude proxy` homes
 // (claude-proxy/<hash>) otherwise ran with none of the user's skills or
@@ -2395,6 +2396,8 @@ var claudeUserConfigEntries = []string{
 	"skills",
 	"agents",
 	"commands",
+	"hooks",
+	"output-styles",
 	"keybindings.json",
 }
 
