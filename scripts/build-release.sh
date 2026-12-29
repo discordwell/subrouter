@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # build-release.sh VERSION [OS/ARCH...]: the programs of a release, or those of these systems alone, with their checksums.
-# The same commit gives the same bytes wherever it is built, so anybody can check what GitHub keeps.
+# The same commit of main gives the same bytes in each clone that knows origin/main, so anybody can check what GitHub keeps.
 set -euo pipefail
 
 version="${1:-0.1.0}"
