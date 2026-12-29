@@ -106,7 +106,7 @@ func (w *worker) apply(settings config.Settings) {
 	level, _ := daemonLogLevel(settings.LogLevel)
 	daemonLevel.Set(level)
 	mode := proxy.AutoResetShadow
-	if settings.ClaimResets || w.claims {
+	if w.claimsResets(settings) {
 		mode = proxy.AutoResetReal
 	}
 	// Always under claim_under: the owner's ruling of 2026-11-23, at autoResetNearEmptyLeft.
@@ -126,6 +126,14 @@ func (w *worker) apply(settings config.Settings) {
 	w.accountRef.SetTurns(settings.TurnsPerAccount, turns)
 	w.accountRef.SetPinOnlyAccounts(pinnedOnly)
 	w.inForce.Store(&settings)
+}
+
+// claimsResets is what config.json says, and where it says nothing, upstream's flag.
+func (w *worker) claimsResets(settings config.Settings) bool {
+	if settings.ClaimResets != nil {
+		return *settings.ClaimResets
+	}
+	return w.claims
 }
 
 // settingsEvery is how soon a change of config.json counts when nobody asks this worker for its settings before.
@@ -177,6 +185,7 @@ func (w *worker) takeSettings() (now config.Settings, problems []string, broken,
 	w.apply(taken)
 	values := map[string][2]string{}
 	for i, settings := range []config.Settings{was, taken} {
+		settings.ClaimResets = new(w.claimsResets(settings))
 		for _, line := range configLines(settings.Masked()) {
 			value := values[line[0]]
 			value[i] = line[1]
@@ -250,7 +259,7 @@ func (w *worker) settingsReport() proxy.SettingsReport {
 	if runs.PayWhenPlansAreSpent == "" {
 		report.PaidOff = w.server.PaidWaysOff("", "")
 	}
-	report.Settings = runs.Masked()
+	report.Settings, report.ClaimsByFlag = runs.Masked(), runs.ClaimResets == nil && w.claims
 	return report
 }
 

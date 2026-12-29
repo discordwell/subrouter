@@ -58,8 +58,9 @@ type Settings struct {
 	ClaudeSocket string `json:"claude_socket,omitempty"`
 	// Identity is the account that answers Claude Code's account calls.
 	Identity string `json:"identity,omitempty"`
-	// ClaimResets has the daemon use saved resets by itself. Off, it only says what it would claim.
-	ClaimResets bool `json:"claim_resets,omitempty"`
+	// ClaimResets has the daemon use saved resets by itself. Off, it only says what it would claim. While it is not set, serve's
+	// --reset-credit-autospend counts.
+	ClaimResets *bool `json:"claim_resets,omitempty"`
 	// StartCodexWeeks has the daemon send one tiny request to start a Codex week.
 	StartCodexWeeks bool `json:"start_codex_weeks,omitempty"`
 	// ClaudeCodeVersion is the Claude Code that the daemon's own requests name, when Anthropic wants a newer one than the
@@ -282,11 +283,11 @@ func (s Settings) words(problems []problem) (all []string) {
 	for _, p := range problems {
 		said := p.key + " " + p.is
 		if at, isValue := valueAt(&s, p.key); p.then == "" && isValue {
-			switch value := at.get().(type) {
+			switch at.get().(type) {
 			case []Box, map[string]Account, Access:
 				p.then = "what stood there before counts"
 			default:
-				p.then = fmt.Sprint(value) + " counts"
+				p.then = fmt.Sprint(reflect.Indirect(at.of)) + " counts"
 			}
 			if at.of.IsZero() {
 				p.then = "it counts as not set"
@@ -673,7 +674,7 @@ func kindOf(t reflect.Type) string {
 		return "a size such as 2500MiB"
 	case t == reflect.TypeFor[Span]():
 		return "a time such as 90m or 24h"
-	case t.Kind() == reflect.Bool:
+	case t.Kind() == reflect.Bool || t.Kind() == reflect.Pointer:
 		return "true or false"
 	case t.Kind() == reflect.Int:
 		return "a whole number"

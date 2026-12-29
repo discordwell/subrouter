@@ -21,6 +21,8 @@ type SettingsReport struct {
 	Problems []string `json:"problems,omitempty"`
 	// Waiting are keys that were changed since this worker started. They count with the next one.
 	Waiting []string `json:"waiting,omitempty"`
+	// ClaimsByFlag: saved resets are used by itself since serve's flag says so, and the file says nothing of it.
+	ClaimsByFlag bool `json:"claims_by_flag,omitempty"`
 	// TokenGone: the token went from the file since this worker started, and every caller on this machine is served without one.
 	TokenGone bool `json:"token_gone,omitempty"`
 	// OldTokenGood: a token that the file named since this worker started, and names no more, is good until the next one.

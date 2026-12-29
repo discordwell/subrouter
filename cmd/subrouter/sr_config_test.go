@@ -90,6 +90,11 @@ func TestSrConfigShowsEachSettingAndWhereItComesFrom(t *testing.T) {
 		t.Errorf("sr config where the supervisor's address cannot be told:\n%s", said)
 	}
 
+	daemonSays(t, proxy.SettingsReport{Settings: in, ClaimsByFlag: true}, true, nil)
+	if said = m.mustRun("", "config"); !strings.Contains(strings.Join(strings.Fields(said), " "), "claim_resets true --reset-credit-autospend") {
+		t.Errorf("sr config where the service's flag has saved resets used:\n%s", said)
+	}
+
 	// Without a daemon the file speaks for itself.
 	daemonSays(t, proxy.SettingsReport{}, false, os.ErrDeadlineExceeded)
 	putFile(t, config.PathIn(m.stateDir), `{"identity":"me","token":"s3cret"}`)

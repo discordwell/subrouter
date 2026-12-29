@@ -290,6 +290,23 @@ Claude Code sends it when it stands in `ANTHROPIC_AUTH_TOKEN`; any other client 
 - `sr claude` starts on this machine's pool and asks nothing, also where a box is known. `sr claude <name>` begins its chats on that login while it takes chats, and they go on in the pool when it has run out.
 - `sr naked claude` runs on your own login, also where your shell or `settings.json` leads Claude Code to Subrouter.
 
+## Coming from upstream's program
+
+The clean-up of December 2026 went through all of the code that came from manaflow-ai/subrouter, up to its commit ec86e8cb. What somebody could type, set, call or read there stayed, but for this. What this fork had left out before that stands in `ops/PATCHES.md`.
+
+| Upstream | What there is now |
+|---|---|
+| `failures` on `/_subrouter/traffic`, the last 32 requests that failed | `sr errors`, and `error-events.jsonl` in the state folder. They have more of each, and outlive a restart. The daemon's own refusals are in its log |
+| `/_subrouter/cutover-challenge`, by which a new worker proves itself before it takes over | `sr update`. The supervisor tries a new build on real turns and takes it back by itself ([Worker upgrade](#worker-upgrade)) |
+| `SUBROUTER_SHADOW_HEALTH_KEY_FILE`, and the header `X-Subrouter-Shadow-Challenge` on `/_subrouter/health` | Nothing reads them. The log says so at the start when the variable is set |
+| The build tag `subrouter_bakefault`, a build that fails on purpose | `EDGE_FAULT`, which plants a fault of yours and plays the net on it (`internal/edge/README.md`) |
+| `persistent_retries`, and the counters of Claude, in `recovery_counters` on `/_subrouter/health` | Nothing. The way of trying again that they counted is gone, and they stood at 0 |
+| `/etc/subrouter-version`, which `install.sh` writes as root without being asked | `subrouter version`. The file is written where `SUBROUTER_VERSION_FILE` names it |
+| `claude-credential-last-ok.state`, when each Claude login last worked | `last_ok_at` in `claude-credential-deaths.jsonl`, as far as the running daemon knows it. The file made turns wait for the disk |
+| `reset_advice` on the usage page, and the rule by which `--reset-credit-autospend spend` uses a credit | `spend` means `claim_resets` in `config.json`, whose rule also knows Claude's resets. The start's log and `sr status` say so until `config.json` has `claim_resets`, which is stronger than the flag. `auto_reset` on the usage page says what it did or would do |
+| A bare `sr reset`, and `sr reset --min-wait D`, which use a saved reset on the account that it helps most | `sr reset --best`, with `--min-wait D` beside it. A bare `sr reset` lists the saved resets and uses none |
+| `--stack-legacy-key-grace` of 30 days without being asked | The flag, off unless you name it. With `--stack-legacy-key-grace 720h` a key that a Stack team got before such keys named their rights opens everything of that team for 30 days from the first start with it, and no later start puts that off |
+
 ## Rules
 
 - Keep the public URL stable. Codex desktop and long-running CLI processes do not reliably adopt a new base URL mid-session.
@@ -325,20 +342,3 @@ sudo curl -s --unix-socket /var/lib/subrouter/supervisor.sock http://supervisor/
 ```
 
 There is intentionally no drain timeout. A routine upgrade never terminates a worker that still owns a client connection.
-
-## Coming from upstream's program
-
-The clean-up of December 2026 went through all of the code that came from manaflow-ai/subrouter, up to its commit ec86e8cb. What somebody could type, set, call or read there stayed, but for this. What this fork had left out before that stands in `ops/PATCHES.md`.
-
-| Upstream | What there is now |
-|---|---|
-| `failures` on `/_subrouter/traffic`, the last 32 requests that failed | `sr errors`, and `error-events.jsonl` in the state folder. They have more of each, and outlive a restart. The daemon's own refusals are in its log |
-| `/_subrouter/cutover-challenge`, by which a new worker proves itself before it takes over | `sr update`. The supervisor tries a new build on real turns and takes it back by itself ([Worker upgrade](#worker-upgrade)) |
-| `SUBROUTER_SHADOW_HEALTH_KEY_FILE`, and the header `X-Subrouter-Shadow-Challenge` on `/_subrouter/health` | Nothing reads them. The log says so at the start when the variable is set |
-| The build tag `subrouter_bakefault`, a build that fails on purpose | `EDGE_FAULT`, which plants a fault of yours and plays the net on it (`internal/edge/README.md`) |
-| `persistent_retries`, and the counters of Claude, in `recovery_counters` on `/_subrouter/health` | Nothing. The way of trying again that they counted is gone, and they stood at 0 |
-| `/etc/subrouter-version`, which `install.sh` writes as root without being asked | `subrouter version`. The file is written where `SUBROUTER_VERSION_FILE` names it |
-| `claude-credential-last-ok.state`, when each Claude login last worked | `last_ok_at` in `claude-credential-deaths.jsonl`, as far as the running daemon knows it. The file made turns wait for the disk |
-| `reset_advice` on the usage page, and the rule by which `--reset-credit-autospend spend` uses a credit | `spend` means `claim_resets` in `config.json`, whose rule also knows Claude's resets. `auto_reset` on the usage page says what it did or would do |
-| A bare `sr reset`, and `sr reset --min-wait D`, which use a saved reset on the account that it helps most | `sr reset --best`, with `--min-wait D` beside it. A bare `sr reset` lists the saved resets and uses none |
-| `--stack-legacy-key-grace` of 30 days without being asked | The flag, off unless you name it. With `--stack-legacy-key-grace 720h` a key that a Stack team got before such keys named their rights opens everything of that team for 30 days from the first start with it, and no later start puts that off |

@@ -97,7 +97,7 @@ func (r srRunner) showConfig(ctx context.Context) error {
 func (r srRunner) printSettings(report proxy.SettingsReport) error {
 	table := tabwriter.NewWriter(r.out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(table, "SETTING\tVALUE\tFROM")
-	values, defaults := map[string]string{}, map[string]string{}
+	values, defaults, set := map[string]string{}, map[string]string{}, config.Differ(config.Default(), report.Settings)
 	for _, line := range configLines(config.Default()) {
 		defaults[line[0]] = line[1]
 	}
@@ -108,9 +108,11 @@ func (r srRunner) printSettings(report proxy.SettingsReport) error {
 		if values[line[0]] = line[1]; isNumber(line[0]) {
 			continue
 		}
-		from := "default"
-		if line[1] != defaults[line[0]] {
+		from, group := "default", strings.Split(line[0], ".")[0]
+		if slices.Contains(set, group) {
 			from = config.FileName
+		} else if group == "claim_resets" && report.ClaimsByFlag {
+			line[1], from = "true", "--reset-credit-autospend"
 		}
 		fmt.Fprintf(table, "%s\t%s\t%s\n", line[0], cmp.Or(line[1], "-"), from)
 	}
@@ -160,6 +162,8 @@ func configLines(settings config.Settings) (lines [][2]string) {
 			lines = append(lines, [2]string{key, strings.Join(append(slices.Clone(field.Users), field.Tags...), ", ")})
 		case bool:
 			lines = append(lines, [2]string{key, strconv.FormatBool(field)})
+		case *bool:
+			lines = append(lines, [2]string{key, strconv.FormatBool(field != nil && *field)})
 		default:
 			value := ""
 			if !reflect.ValueOf(field).IsZero() {
@@ -260,6 +264,9 @@ func settingsNotes(report proxy.SettingsReport, program string) (lines []string)
 	if report.Untold != "" {
 		lines = append(lines, "The address that the supervisor opens cannot be told, so no other is opened beside it: "+report.Untold)
 	}
+	if report.ClaimsByFlag {
+		lines = append(lines, claimsByFlag(program))
+	}
 	if report.TokenGone {
 		lines = append(lines, tokenGone)
 	}
@@ -307,6 +314,11 @@ func untilActed(report proxy.SettingsReport) proxy.SettingsReport {
 		report.Begun = nil
 	}
 	return report
+}
+
+// claimsByFlag is said until config.json decides: a reset that is used is gone, and who once wrote the flag may not know that it counts.
+func claimsByFlag(program string) string {
+	return fmt.Sprintf("Saved resets are used by themselves here, since the service starts with --reset-credit-autospend spend and config.json does not have claim_resets. To keep it so: `%[1]s config set claim_resets true`. To turn it off: `%[1]s config set claim_resets false`.", program)
 }
 
 const tokenGone = "config.json has no token any more, and that counts at once: every program on this machine gets turns without a token."
