@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -475,6 +476,7 @@ func TestATurnThatIsStillComingOpensNothingAtTheProvider(t *testing.T) {
 func TestALeavingWorkersFrontLetsItsTurnsGo(t *testing.T) {
 	p := newPair(t, map[string]string{"ann": boxUsage(100)}, map[string]string{"bee": boxUsage(0)}, nil, nil)
 	p.a.server.Front, p.a.server.FrontPin = p.a.server.NewFront(t.Context()), p.a.pin
+	p.a.server.Front.Elsewhere = func(context.Context) error { return nil }
 	server := p.a.server
 	go server.Front.Run()
 	turn := func() *httptest.ResponseRecorder {
