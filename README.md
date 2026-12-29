@@ -443,9 +443,10 @@ With `SUBROUTER_CODEX_SERVER=<box>`, `add`, `list`, `usage`, `pick` and `remove`
 act on that box's pool. `switch` with an account and `import` refuse, and
 `switch` with no account shows that box's status. `status` shows this machine's pool and then each box its daemon reaches.
 `sr codex reset <account>` is not routed: it finds the one daemon that holds
-the account by its exact name, and `--server <server>` names one. Bare
-`sr reset` is another command, the redeem of a Codex account that is out, and
-it follows `SUBROUTER_CODEX_SERVER` (`ops/PATCHES.md` §22, §46, §136).
+the account by its exact name, and `--server <server>` names one.
+`sr reset --list` shows every saved reset and uses none. `sr reset <email>` is
+the redeem of a Codex account that is out. Both follow
+`SUBROUTER_CODEX_SERVER` (`ops/PATCHES.md` §22, §46, §136).
 
 | Command | What it does |
 |---|---|

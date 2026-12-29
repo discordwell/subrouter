@@ -866,8 +866,8 @@ func strconvQuote(value string) string {
 // /_subrouter/rate-limit-reset route `sr reset <email>` uses: one redeem of
 // that one account in one call, or with --dry-run the route's dry run.
 func (r srRunner) codexResetAt(ctx context.Context, opts providerResetOptions, holder resetHolder) error {
-	// An empty email on rate-limit-reset is the route's smart pick: never
-	// send one from here.
+	// A redeem names its account, or an older daemon could take one of its own
+	// choice.
 	account := strings.TrimSpace(holder.row.ID)
 	if account == "" {
 		return errors.New("not redeemed: the holding daemon's row has no account id")

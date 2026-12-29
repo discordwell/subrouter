@@ -426,7 +426,7 @@ Fixed by [PATCHES.md §136](PATCHES.md). It affects every build before it. `sr c
 
 ## Before §142: a saved reset the pool did not reach in time expired unused
 
-An automatic claim needed under 1% left on the meter, so a reset on an account the pool did not empty before the expiry was lost, with nothing in the log. `sr reset` shows each expiry. On an older build, claim by hand with `sr claude reset <name>` before then.
+An automatic claim needed under 1% left on the meter, so a reset on an account the pool did not empty before the expiry was lost, with nothing in the log. `sr status` shows the first expiry of each account. On an older build, claim by hand with `sr claude reset <name>` before then.
 
 ## Residual gaps §142 leaves open
 
