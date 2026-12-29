@@ -633,9 +633,12 @@ func TestWhetherTheStandInTakesThePath(t *testing.T) {
 			_, unlocked := os.Lstat(f.socket + ".lock")
 			f.startStandby(t)
 			f.becomes(t, test.becomes)
-			if test.becomes == "holding" {
+			sends := func() {
 				f.clock.advance(standbyHold)
 				f.answeredBy(t, box.name)
+			}
+			if test.becomes == "holding" {
+				sends()
 				return
 			}
 			time.Sleep(10 * f.config().LockPoll)
@@ -650,6 +653,7 @@ func TestWhetherTheStandInTakesThePath(t *testing.T) {
 				requireClaudeSocketLockFree(t, f.socket, "beside a stand-in that has not taken the path")
 				test.then(t, f, supervisor)
 				f.becomes(t, "holding")
+				sends()
 			}
 		}) {
 			return
@@ -700,6 +704,29 @@ func TestTheCheckOfTheStandInAsAScriptRunsIt(t *testing.T) {
 	case <-time.After(standbyTestPatience):
 		t.Fatal("it did not end: it ran as a stand-in")
 	}
+}
+
+// The state file is for `install-standby.sh status` and the status line, which go by the names of its fields and not by this program's.
+func TestTheStateOfTheStandInAsAScriptReadsIt(t *testing.T) {
+	f := newStandbyFixture(t, startStandbyBox(t, "box-one"))
+	supervisor := startFakeSupervisor(t, f, "serving")
+	startPolicyDaemon(t, f)
+	f.startStandby(t)
+	has := func(lines ...string) {
+		t.Helper()
+		var raw []byte
+		f.until(t, fmt.Sprintf("the file has %q", lines), func() bool {
+			raw, _ = os.ReadFile(filepath.Join(f.stateDir, "standby-state.json"))
+			return !slices.ContainsFunc(lines, func(line string) bool { return !bytes.Contains(raw, []byte(line)) })
+		})
+	}
+	now := f.clock.Now().Format(time.RFC3339)
+	has("\n  \"state\": \"armed\"", `"since": "`+now, fmt.Sprintf(`"pid": %d`, os.Getpid()), `"claude_socket": "serving"`, `"claude_socket_waits_for_lock": true`, `"supervisor_answering": true`,
+		`"peers_file": "ok"`, `"name": "box-one"`, `"token": "ok"`, `"at": "`, `"held": true`, `"saved_at": "`+now)
+	supervisor.say("older serving")
+	has(`"state": "disarmed"`, `"reason": "supervisor_without_marker"`)
+	supervisor.gone()
+	has(`"supervisor_answering": false`)
 }
 
 // When the path goes back: once the supervisor asks for it and the daemon has said three times in a row that it is ready. To a daemon
@@ -767,7 +794,10 @@ func TestThePathStaysWhereTheSupervisorWouldNotTakeIt(t *testing.T) {
 	f.clock.advance(standbyHold)
 	f.answeredBy(t, box.name)
 	fake.say("older waiting")
-	f.until(t, "it warns", func() bool { view, _ := f.view(); return view.Warning == "supervisor_without_marker" })
+	f.until(t, "it warns, by the name that scripts read", func() bool {
+		raw, _ := os.ReadFile(filepath.Join(f.stateDir, standbyStateFile))
+		return bytes.Contains(raw, []byte(`"warning": "supervisor_without_marker"`))
+	})
 	time.Sleep(10 * f.config().StatusEveryBusy)
 	if answer := f.turn("{}"); answer.from != box.name {
 		t.Errorf("a turn gets %s", answer)
