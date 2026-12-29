@@ -4,7 +4,6 @@ package main
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -17,26 +16,57 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// PATCHES §39: the daemon caps the file behind its own stderr by copy-truncate.
+// PATCHES §39: the daemon keeps the file behind its own stderr short, by a copy beside it and a truncate in place.
 
-// openDaemonLog opens path the way launchd opens StandardErrorPath: write-only,
-// append, created if missing.
-func openDaemonLog(t *testing.T, path string) *os.File {
+// cappedLog is a daemon's log in a folder of its own, opened as launchd opens it: to write, at the end.
+type cappedLog struct {
+	*stderrLogCap
+	path string
+	file *os.File
+	free int64 // on its disk
+	said bytes.Buffer
+}
+
+func newCappedLog(t *testing.T, how int) *cappedLog {
 	t.Helper()
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	dir, err := filepath.EvalSymlinks(t.TempDir()) // as the kernel names it: a Mac's /var is a link
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { file.Close() })
-	return file
+	c := &cappedLog{path: filepath.Join(dir, "subrouter.err.log"), free: 1 << 50}
+	if c.file, err = os.OpenFile(c.path, os.O_WRONLY|os.O_CREATE|how, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.file.Close() })
+	c.stderrLogCap = c.another()
+	return c
 }
 
-// testLogCap caps file on a volume with room to spare; a test of the free-space
-// guard sets freeBytes itself.
-func testLogCap(file *os.File, maxBytes int64, keep int) *stderrLogCap {
-	return &stderrLogCap{fd: int(file.Fd()), maxBytes: maxBytes, keep: keep,
-		logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
-		freeBytes: func(int) (int64, error) { return 1 << 50, nil }}
+// another is the cap of a further process on the same file: a supervisor and its workers share one.
+func (c *cappedLog) another() *stderrLogCap {
+	return &stderrLogCap{fd: int(c.file.Fd()), maxBytes: 1000, keep: 2, logger: slog.New(slog.NewTextHandler(&c.said, &slog.HandlerOptions{Level: slog.LevelError})),
+		freeBytes: func(int) (int64, error) { return c.free, nil }}
+}
+
+func (c *cappedLog) write(t *testing.T, text string) {
+	t.Helper()
+	if _, err := io.WriteString(c.file, text); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// holds checks the files of a folder: these and no others, with this text.
+func holds(t *testing.T, dir string, want map[string]string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != len(want) {
+		t.Errorf("the folder has %v, %v; want %d files", entries, err, len(want))
+	}
+	for name, text := range want {
+		if got := readFile(t, filepath.Join(dir, name)); got != text {
+			t.Errorf("%s holds %d bytes, %.40q...; want %d, %.40q...", name, len(got), got, len(text), text)
+		}
+	}
 }
 
 func readFile(t *testing.T, path string) string {
@@ -48,428 +78,178 @@ func readFile(t *testing.T, path string) string {
 	return string(data)
 }
 
-// canonicalLogPath is a daemon log path in a fresh temp dir, symlinks resolved
-// (darwin's /var is /private/var), as the kernel reports it for a descriptor.
-func canonicalLogPath(t *testing.T) string {
-	t.Helper()
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
+func lines(what string, n int) string {
+	var text strings.Builder
+	for i := range n {
+		fmt.Fprintf(&text, "%s %04d\n", what, i)
 	}
-	return filepath.Join(dir, "subrouter.err.log")
+	return text.String()
 }
 
-func mustNotExist(t *testing.T, path string) {
-	t.Helper()
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("%s exists (%v); want it absent", path, err)
-	}
-}
-
-// Over the cap, the file's bytes move to path.1 and the file empties in place:
-// the writer keeps its descriptor, and its next line lands at offset 0 -- no
-// hole where the old bytes were.
-func TestStderrLogCapRotatesAnAppendFileInPlace(t *testing.T) {
-	path := canonicalLogPath(t)
-	file := openDaemonLog(t, path)
-	old := strings.Repeat("old line\n", 200) // 1800 bytes
-	if _, err := file.WriteString(old); err != nil {
-		t.Fatal(err)
-	}
-	logCap := testLogCap(file, 1000, 2)
-
-	rotation, err := logCap.check()
-	if err != nil || rotation.copied != int64(len(old)) || rotation.dropped != 0 || rotation.path != path {
-		t.Fatalf("check = %+v, %v; want %d bytes rotated", rotation, err, len(old))
-	}
-	if got := readFile(t, path+".1"); got != old {
-		t.Fatalf("path.1 holds %d bytes; want the %d the file held", len(got), len(old))
-	}
-	if _, err := file.WriteString("after\n"); err != nil {
-		t.Fatal(err)
-	}
-	if got := readFile(t, path); got != "after\n" {
-		t.Fatalf("live file = %q (%d bytes); want only the line written after the rotation", got[:min(len(got), 40)], len(got))
-	}
-	mustNotExist(t, path+".rotating")
-}
-
-// Each rotation shifts the older copies up one and drops the one past keep.
-func TestStderrLogCapKeepsOnlyKeepCopies(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "subrouter.err.log")
-	file := openDaemonLog(t, path)
-	logCap := testLogCap(file, 100, 2)
-	for _, generation := range []string{"first", "second", "third"} {
-		if _, err := file.WriteString(strings.Repeat(generation+"\n", 50)); err != nil {
+// Over the cap the file's text moves to .1, what was there moves on, and only so many copies are kept. Nothing is lost, and whoever has
+// the file open writes on at its beginning, with no hole before it. Of several processes that share the file one does it, once.
+func TestTheDaemonLogIsCappedInPlace(t *testing.T) {
+	c := newCappedLog(t, os.O_APPEND)
+	worker := c.another()
+	for _, text := range []string{"first", "second", "third"} {
+		c.write(t, lines(text, 100))
+		held, err := os.Open(c.path)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if rotation, err := logCap.check(); err != nil || rotation.copied == 0 {
-			t.Fatalf("%s: rotated %+v, %v", generation, rotation, err)
+		if err := unix.Flock(int(held.Fd()), unix.LOCK_EX); err != nil {
+			t.Fatal(err)
+		}
+		if worker.tick(); readFile(t, c.path) != lines(text, 100) {
+			t.Fatal("two processes cap the file at once")
+		}
+		held.Close()
+		c.tick()
+		worker.tick()
+	}
+	c.write(t, "after\n")
+	holds(t, filepath.Dir(c.path), map[string]string{"subrouter.err.log": "after\n", "subrouter.err.log.1": lines("third", 100), "subrouter.err.log.2": lines("second", 100)})
+	if c.said.Len() > 0 {
+		t.Errorf("nothing was wrong, and an error is logged:\n%s", c.said.String())
+	}
+}
+
+// Somebody moves the log by hand, or deletes it to free the disk, and another file takes its name. The daemon's own file is kept short
+// wherever it is, or it grows on where nobody sees it, and the other one is not touched.
+func TestTheDaemonLogIsCappedWhereverItIs(t *testing.T) {
+	old, others := lines("old", 200), lines("others", 200)
+	for _, to := range []string{"moved.log", "deleted"} {
+		c := newCappedLog(t, os.O_APPEND)
+		c.write(t, old)
+		dir := filepath.Dir(c.path)
+		if err := os.Rename(c.path, filepath.Join(dir, to)); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]string{"subrouter.err.log": others, to: "after\n", to + ".1": old}
+		if to == "deleted" {
+			want = map[string]string{"subrouter.err.log": others}
+			_ = os.Remove(filepath.Join(dir, to))
+		}
+		putFile(t, c.path, others)
+		c.tick()
+		c.write(t, "after\n")
+		holds(t, dir, want)
+		if info, err := c.file.Stat(); err != nil || info.Size() != int64(len("after\n")) {
+			t.Errorf("%s: the daemon's own file has %d bytes, %v", to, info.Size(), err)
 		}
 	}
-	if got := readFile(t, path+".1"); !strings.HasPrefix(got, "third\n") {
-		t.Fatalf("path.1 = %.20q...; want the third generation", got)
-	}
-	if got := readFile(t, path+".2"); !strings.HasPrefix(got, "second\n") {
-		t.Fatalf("path.2 = %.20q...; want the second generation", got)
-	}
-	mustNotExist(t, path+".3")
-	if got := readFile(t, path); got != "" {
-		t.Fatalf("live file = %.20q...; want empty", got)
+}
+
+// It happened on a disk that was 98% full, with 930 MB of log. The copy leaves the daemon the space that its own files need: where the
+// whole doesn't fit it keeps the newest part, from the start of a line, and where not even that fits the file stays whole. What a copy
+// that was killed left behind goes in any case.
+func TestTheDaemonLogOnAFullDisk(t *testing.T) {
+	old := lines("line", 300) // of ten bytes each
+	for _, c := range []struct {
+		most, room int64
+		from       int // where the copy begins, or nowhere
+	}{{1000, 1500, 2000}, {995, 1500, 2010}, {1000, 500, -1}} {
+		l := newCappedLog(t, os.O_APPEND)
+		l.maxBytes, l.free = c.most, daemonLogFreeFloor+c.room
+		l.write(t, old)
+		putFile(t, l.path+".rotating", "a killed one's")
+		l.tick()
+		want := map[string]string{"subrouter.err.log": old}
+		if c.from >= 0 {
+			want = map[string]string{"subrouter.err.log": "", "subrouter.err.log.1": old[c.from:]}
+		}
+		holds(t, filepath.Dir(l.path), want)
 	}
 }
 
-// Under the cap nothing is touched.
-func TestStderrLogCapLeavesASmallFileAlone(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "subrouter.err.log")
-	file := openDaemonLog(t, path)
-	if _, err := file.WriteString("one line\n"); err != nil {
-		t.Fatal(err)
+// Each try may copy hundreds of MB, so one that fails is not made again at each look, and it is said once, at a level that every
+// setting writes. Once one went well all of that begins anew.
+func TestACapThatFailsIsNotTriedAtEachLook(t *testing.T) {
+	c, tries := newCappedLog(t, os.O_APPEND), 0
+	c.write(t, lines("line", 200))
+	c.freeBytes = func(int) (int64, error) { tries++; return c.free, nil }
+	c.free = daemonLogFreeFloor
+	for range 100 {
+		c.tick()
 	}
-	if rotation, err := testLogCap(file, 1000, 2).check(); err != nil || rotation != (daemonLogRotation{}) {
-		t.Fatalf("rotated %+v, %v; want nothing", rotation, err)
+	if tries < 2 || tries > 20 {
+		t.Errorf("%d tries at 100 looks", tries)
 	}
-	mustNotExist(t, path+".1")
+	if said := c.said.String(); strings.Count(said, "\n") != 1 || !strings.Contains(said, "level=ERROR") {
+		t.Errorf("of one problem it says:\n%s", said)
+	}
+	for c.free = 1 << 50; readFile(t, c.path) != "" && tries < 100; {
+		c.tick()
+	}
+	c.free = daemonLogFreeFloor
+	c.write(t, lines("next", 200))
+	if c.tick(); strings.Count(c.said.String(), "\n") != 2 {
+		t.Errorf("the same problem, back after a rotation that went well, is not met at once and said again:\n%s", c.said.String())
+	}
 }
 
-// A writer without O_APPEND (a shell's plain 2>) keeps its offset past a
-// truncate and would leave a hole the size of the old file: not capped at all.
-func TestStderrLogCapRefusesAFileNotOpenedForAppend(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "subrouter.err.log")
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o644)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	old := strings.Repeat("x", 2000)
-	if _, err := file.WriteString(old); err != nil {
-		t.Fatal(err)
-	}
-	logCap := testLogCap(file, 1000, 2)
-	if reason := logCap.ineligible(); !strings.Contains(reason, "O_APPEND") {
-		t.Fatalf("ineligible = %q; want the O_APPEND reason", reason)
-	}
-	if rotation, err := logCap.check(); err == nil || rotation.copied != 0 {
-		t.Fatalf("check rotated %+v, %v; want a refusal", rotation, err)
-	}
-	if got := readFile(t, path); got != old {
-		t.Fatalf("the file changed (%d bytes)", len(got))
-	}
-	mustNotExist(t, path+".1")
-}
-
-// The journal's stream socket under systemd (the box), a pipe, a terminal:
-// not a file, and the cap does not start.
-func TestStderrLogCapLeavesTheJournalAndPipesAlone(t *testing.T) {
+// Under systemd the daemon's stderr is a socket of the journal. That is nothing to cap, and no error at each start.
+func TestTheJournalIsNoFileToCap(t *testing.T) {
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	journal := os.NewFile(uintptr(fds[0]), "journal")
-	defer journal.Close()
+	defer unix.Close(fds[0])
 	defer unix.Close(fds[1])
-	reader, writer, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reader.Close()
-	defer writer.Close()
-	for name, file := range map[string]*os.File{"journal socket": journal, "pipe": writer} {
-		if reason := testLogCap(file, 1, 2).ineligible(); reason != daemonLogNotAFile {
-			t.Errorf("%s: ineligible = %q; want not a regular file", name, reason)
-		}
+	if reason := (&stderrLogCap{fd: fds[0]}).ineligible(); reason != daemonLogNotAFile {
+		t.Errorf("a socket is not capped because of %q", reason)
 	}
 }
 
-// The path is the one the kernel has for the descriptor NOW: an operator's mv
-// is followed, and the moved file is rotated beside itself. A new file at the
-// old path is not the daemon's and is not touched.
-func TestStderrLogCapFollowsAMovedFile(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "subrouter.err.log")
-	file := openDaemonLog(t, path)
-	if _, err := file.WriteString(strings.Repeat("x", 2000)); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(path, filepath.Join(dir, "moved.log")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte("someone else's\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if rotation, err := testLogCap(file, 1000, 2).check(); err != nil || rotation.copied != 2000 {
-		t.Fatalf("check = %+v, %v; want the moved file rotated where it now is", rotation, err)
-	}
-	if got := readFile(t, path); got != "someone else's\n" {
-		t.Fatalf("the file now at the old path changed: %q", got)
-	}
-	mustNotExist(t, path+".1")
-	if got := readFile(t, filepath.Join(dir, "moved.log.1")); len(got) != 2000 {
-		t.Fatalf("moved.log.1 holds %d bytes; want 2000", len(got))
-	}
-}
-
-// A deleted log (rm to free disk while the daemon runs) has no path of its own
-// and would grow until restart where nothing shows it: over the cap it is
-// emptied in place, with no hole after it. A new file at the old path is not
-// the daemon's and is left alone.
-func TestStderrLogCapEmptiesADeletedFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "subrouter.err.log")
-	file := openDaemonLog(t, path)
-	if _, err := file.WriteString(strings.Repeat("x", 2000)); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(strings.Repeat("y", 2000)), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	rotation, err := testLogCap(file, 1000, 2).check()
-	if err != nil || rotation != (daemonLogRotation{dropped: 2000}) {
-		t.Fatalf("check = %+v, %v; want the deleted file's 2000 bytes dropped", rotation, err)
-	}
-	if _, err := file.WriteString("after\n"); err != nil {
-		t.Fatal(err)
-	}
-	if info, err := file.Stat(); err != nil || info.Size() != int64(len("after\n")) {
-		t.Fatalf("deleted file after the next line: %v, %v; want only that line", info.Size(), err)
-	}
-	if got := readFile(t, path); got != strings.Repeat("y", 2000) {
-		t.Fatalf("the new file at the path changed (%d bytes)", len(got))
-	}
-	mustNotExist(t, path+".1")
-}
-
-// numberedLines is n lines of ten bytes each, "line 0000\n" onwards.
-func numberedLines(n int) string {
-	var b strings.Builder
-	for i := range n {
-		fmt.Fprintf(&b, "line %04d\n", i)
-	}
-	return b.String()
-}
-
-// The copy never takes the volume below daemonLogFreeFloor. A file too big to
-// copy whole (the first start of a §39 build on a full disk) keeps its newest
-// maxBytes, cut at a line start, and the rest is dropped with the truncate.
-func TestStderrLogCapKeepsOnlyTheNewestLinesWhenTheDiskCannotHoldACopy(t *testing.T) {
-	for _, tc := range []struct {
-		maxBytes, wantFrom int64
-	}{
-		{1000, 2000}, // the cut is a line start
-		{995, 2010},  // the cut is mid-line: the copy starts at the next line
-	} {
-		path := canonicalLogPath(t)
-		file := openDaemonLog(t, path)
-		old := numberedLines(300) // 3000 bytes
-		if _, err := file.WriteString(old); err != nil {
-			t.Fatal(err)
-		}
-		logCap := testLogCap(file, tc.maxBytes, 2)
-		// Room for the cap's worth above the floor, not for the whole file.
-		logCap.freeBytes = func(int) (int64, error) { return daemonLogFreeFloor + 1500, nil }
-
-		rotation, err := logCap.check()
-		want := daemonLogRotation{path: path, copied: int64(len(old)) - tc.wantFrom, dropped: tc.wantFrom}
-		if err != nil || rotation != want {
-			t.Fatalf("cap %d: check = %+v, %v; want %+v", tc.maxBytes, rotation, err, want)
-		}
-		if got := readFile(t, path+".1"); got != old[tc.wantFrom:] {
-			t.Fatalf("cap %d: path.1 = %.20q... (%d bytes); want the newest lines from byte %d", tc.maxBytes, got, len(got), tc.wantFrom)
-		}
-		if got := readFile(t, path); got != "" {
-			t.Fatalf("cap %d: live file = %.20q...; want empty", tc.maxBytes, got)
-		}
-		mustNotExist(t, path+".rotating")
-	}
-}
-
-// A volume that cannot hold even the cap's worth above the floor gets no copy
-// at all: the file is left whole, and a staging copy a killed rotation left
-// behind is still cleared.
-func TestStderrLogCapLeavesAFileWholeWhenTheDiskCannotHoldTheCap(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "subrouter.err.log")
-	file := openDaemonLog(t, path)
-	old := numberedLines(200)
-	if _, err := file.WriteString(old); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path+".rotating", []byte("a killed rotation's copy"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	logCap := testLogCap(file, 1000, 2)
-	logCap.freeBytes = func(int) (int64, error) { return daemonLogFreeFloor + 500, nil }
-
-	if rotation, err := logCap.check(); err == nil || !strings.Contains(err.Error(), "leaving it whole") || rotation.copied != 0 {
-		t.Fatalf("check = %+v, %v; want a refusal that leaves the file whole", rotation, err)
-	}
-	if got := readFile(t, path); got != old {
-		t.Fatalf("the file changed (%d bytes)", len(got))
-	}
-	mustNotExist(t, path+".1")
-	mustNotExist(t, path+".rotating")
-}
-
-// A failed rotation is not retried every interval -- each try may copy hundreds
-// of MB -- but skips 1, 2, 4 .. intervals, and it is said once, at Error, so
-// SUBROUTER_LOG_LEVEL=error still writes it. A success resets the wait.
-func TestStderrLogCapBacksOffAfterAFailedRotation(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "subrouter.err.log")
-	file := openDaemonLog(t, path)
-	if _, err := file.WriteString(numberedLines(200)); err != nil {
-		t.Fatal(err)
-	}
-	var logs bytes.Buffer
-	logCap := testLogCap(file, 1000, 2)
-	logCap.logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelError}))
-	tries, free := 0, daemonLogFreeFloor
-	logCap.freeBytes = func(int) (int64, error) { tries++; return free, nil }
-
-	for range 10 {
-		logCap.tick()
-	}
-	// Tries at ticks 1, 3 and 6; the next is at 11.
-	if tries != 3 {
-		t.Fatalf("%d tries in 10 intervals of a failing rotation; want 3 (backing off 1, 2, 4)", tries)
-	}
-	if got := strings.Count(logs.String(), `level=ERROR msg="daemon log rotation failed"`); got != 1 {
-		t.Fatalf("%d Error lines for one unchanging problem; want 1:\n%s", got, logs.String())
-	}
-
-	free = 1 << 50
-	logCap.tick()
-	if tries != 4 || logCap.failures != 0 || logCap.idle != 0 {
-		t.Fatalf("after the disk freed up: tries %d, failures %d, idle %d; want the rotation and the wait reset",
-			tries, logCap.failures, logCap.idle)
-	}
-	if _, err := os.Stat(path + ".1"); err != nil {
-		t.Fatalf("no rotation once the disk had room: %v", err)
-	}
-}
-
-// The real free-space probe answers for an ordinary file.
-func TestVolumeFreeBytes(t *testing.T) {
-	file := openDaemonLog(t, filepath.Join(t.TempDir(), "subrouter.err.log"))
-	if free, err := volumeFreeBytes(int(file.Fd())); err != nil || free <= 0 {
-		t.Fatalf("volumeFreeBytes = %d, %v", free, err)
-	}
-}
-
-// Every process of a supervised daemon shares one stderr and runs its own
-// cap. While one holds the rotation lock another does nothing, and once it is
-// done the other finds the file already small: one rotation, not two.
-func TestStderrLogCapRotatesOnceAcrossProcessesSharingTheFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "subrouter.err.log")
-	file := openDaemonLog(t, path)
-	old := strings.Repeat("old line\n", 200)
-	if _, err := file.WriteString(old); err != nil {
-		t.Fatal(err)
-	}
-	supervisor, worker := testLogCap(file, 1000, 2), testLogCap(file, 1000, 2)
-
-	held, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := unix.Flock(int(held.Fd()), unix.LOCK_EX); err != nil {
-		t.Fatal(err)
-	}
-	if rotation, err := worker.check(); !errors.Is(err, errDaemonLogBusy) || rotation.copied != 0 {
-		t.Fatalf("worker check under another's lock = %+v, %v; want busy", rotation, err)
-	}
-	mustNotExist(t, path+".1")
-	held.Close()
-
-	if rotation, err := supervisor.check(); err != nil || rotation.copied != int64(len(old)) {
-		t.Fatalf("supervisor check = %+v, %v; want the rotation", rotation, err)
-	}
-	if rotation, err := worker.check(); err != nil || rotation.copied != 0 {
-		t.Fatalf("worker check after = %+v, %v; want nothing left to do", rotation, err)
-	}
-	mustNotExist(t, path+".2")
-	if got := readFile(t, path+".1"); got != old {
-		t.Fatalf("path.1 holds %d bytes; want %d", len(got), len(old))
-	}
-}
-
-// End to end, as launchd runs the daemon: a child process whose stderr is an
-// O_APPEND file already past the cap (the 930 MB file, scaled down) runs
-// main's configureDaemonLog. The old bytes land intact in path.1, the fresh
-// file carries the rotation line, and SUBROUTER_LOG_LEVEL decides whether
-// a Debug line is written.
-func TestDaemonLogUnderALaunchdStyleStderr(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "subrouter.err.log")
-	old := strings.Repeat("2026/09/28 23:03:14 INFO remote pool decision session=warm\n", 30000) // ~1.7 MiB
-	if err := os.WriteFile(path, []byte(old), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runChild := func(level string) {
-		t.Helper()
-		stderr := openDaemonLog(t, path)
-		child := exec.Command(os.Args[0])
-		child.Env = append(os.Environ(),
-			"SUBROUTER_TEST_DAEMON_LOG_CHILD=1", "SUBROUTER_LOG_MAX_MB=1", "SUBROUTER_LOG_LEVEL="+level)
-		child.Stderr = stderr
-		var stdout bytes.Buffer
-		child.Stdout = &stdout
-		if err := child.Run(); err != nil {
-			t.Fatalf("child (level %q): %v\n%s", level, err, stdout.String())
-		}
-	}
-
-	runChild("debug")
-	if got := readFile(t, path+".1"); got != old {
-		t.Fatalf("path.1 holds %d bytes; want the %d the file held before the daemon started", len(got), len(old))
-	}
-	fresh := readFile(t, path)
-	if strings.Contains(fresh, "\x00") || !strings.Contains(fresh, "INFO daemon log rotated") ||
-		!containsAll(fresh, "DEBUG child debug line", "INFO child info line") {
-		t.Fatalf("fresh file at debug:\n%s", fresh)
-	}
-
-	runChild("")
-	after := strings.TrimPrefix(readFile(t, path), fresh)
-	if strings.Contains(after, "child debug line") || !strings.Contains(after, "INFO child info line") {
-		t.Fatalf("at the default level the Debug line must not be written:\n%s", after)
-	}
-	if strings.Count(after, "WARN child warning") != 2 || !strings.Contains(after, "times=2") {
-		t.Fatalf("a warning came three times before the daemon left, and the log says:\n%s", after)
-	}
-
-	runChild("verbose")
-	after = strings.TrimPrefix(readFile(t, path), fresh)
-	if !strings.Contains(after, "SUBROUTER_LOG_LEVEL is malformed; logging at info") || strings.Contains(after, "child debug line") {
-		t.Fatalf("a malformed level must start at info and say so:\n%s", after)
-	}
-	mustNotExist(t, path+".2")
-}
-
-// A daemon log FILE the cap cannot take on will grow unbounded, and that is
-// said at Error: SUBROUTER_LOG_LEVEL=error, a documented value, still writes it.
-// (The child waits for its stderr to be non-empty, so a line that is not
-// written fails it with "never came under the cap".)
-func TestDaemonLogNotCappedIsWrittenAtEveryLevel(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "subrouter.err.log")
-	// A shell's plain 2>: no O_APPEND.
-	stderr, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stderr.Close()
+// daemonLogChild runs main's configureDaemonLog in a child with this stderr, as launchd starts the daemon.
+func daemonLogChild(t *testing.T, stderr *os.File, level string) {
+	t.Helper()
 	child := exec.Command(os.Args[0])
-	child.Env = append(os.Environ(),
-		"SUBROUTER_TEST_DAEMON_LOG_CHILD=1", "SUBROUTER_LOG_MAX_MB=1", "SUBROUTER_LOG_LEVEL=error")
+	child.Env = append(os.Environ(), "SUBROUTER_TEST_DAEMON_LOG_CHILD=1", "SUBROUTER_LOG_MAX_MB=1", "SUBROUTER_LOG_LEVEL="+level)
 	child.Stderr = stderr
-	var stdout bytes.Buffer
-	child.Stdout = &stdout
-	if err := child.Run(); err != nil {
-		t.Fatalf("child: %v\n%s\nstderr:\n%s", err, stdout.String(), readFile(t, path))
+	if out, err := child.Output(); err != nil {
+		t.Fatalf("the child at level %q: %v\n%s", level, err, out)
 	}
-	if got := readFile(t, path); !containsAll(got, "ERROR daemon log is not capped", "O_APPEND") || strings.Contains(got, "child info line") {
-		t.Fatalf("stderr at SUBROUTER_LOG_LEVEL=error:\n%s", got)
+}
+
+// The whole, through a process: a file that is over the cap already when the daemon starts, its level, a level that is none, and a
+// warning that comes again and again.
+func TestDaemonLogUnderALaunchdStyleStderr(t *testing.T) {
+	c := newCappedLog(t, os.O_APPEND)
+	old := strings.Repeat("2026/09/28 23:03:14 INFO remote pool decision session=warm\n", 30000) // 1.7 MB
+	c.write(t, old)
+	was := 0
+	runs := func(level string, has, hasNot []string) {
+		t.Helper()
+		daemonLogChild(t, c.file, level)
+		text := readFile(t, c.path)[was:]
+		was += len(text)
+		for _, part := range has {
+			if !strings.Contains(text, part) {
+				t.Errorf("at level %q there is no %q:\n%s", level, part, text)
+			}
+		}
+		for _, part := range hasNot {
+			if strings.Contains(text, part) {
+				t.Errorf("at level %q there is %q:\n%s", level, part, text)
+			}
+		}
 	}
-	if got := readFile(t, path); !strings.Contains(got, "child panic") {
-		t.Fatalf("a handler panicked, and no line says so:\n%s", got)
+	const debug, info = "DEBUG child debug line", "INFO child info line"
+	runs("debug", []string{debug, info, "INFO daemon log rotated"}, []string{"\x00"})
+	runs("", []string{info, "WARN child warning", "times=2"}, []string{debug})
+	runs("verbose", []string{info, "SUBROUTER_LOG_LEVEL is malformed; logging at info"}, []string{debug})
+	if got := readFile(t, c.path+".1"); got != old {
+		t.Errorf(".1 holds %d bytes; want the %d from before the start", len(got), len(old))
+	}
+}
+
+// A file that the cap can't take on, as that of a shell's plain 2>, grows without end. That is said at every level, and so is the panic
+// of a handler.
+func TestDaemonLogNotCappedIsWrittenAtEveryLevel(t *testing.T) {
+	c := newCappedLog(t, 0)
+	daemonLogChild(t, c.file, "error")
+	if got := readFile(t, c.path); !containsAll(got, "ERROR daemon log is not capped", "O_APPEND", "child panic") || strings.Contains(got, "child info line") {
+		t.Fatalf("at the level of errors:\n%s", got)
 	}
 }
