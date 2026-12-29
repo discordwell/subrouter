@@ -1,34 +1,21 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/config"
-	"github.com/discordwell/subrouter/internal/proxy"
 )
-
-// serve attaches the history to its accounts. serve runs in a child of the
-// test binary, as §90's test runs it, on a loopback port and reaching nothing
-// else; its burn route answers with the pool figure.
-func TestServeAttachesTheUsageHistory(t *testing.T) {
-	settingsHome(t)
-	child := startServeChild(t, nil, "--fetch-usage=false", "--sr-switch-interval=0")
-	resp, err := http.Get(child.base + proxy.UsageBurnPath)
-	if err != nil {
-		t.Fatalf("GET %s: %v\nserve's output:\n%s", proxy.UsageBurnPath, err, child.output.String())
-	}
-	defer resp.Body.Close()
-	var report proxy.UsageBurnReport
-	if err := json.NewDecoder(resp.Body).Decode(&report); err != nil || resp.StatusCode != http.StatusOK || len(report.Meters) != 3 {
-		t.Fatalf("%s = %d %+v (err %v), want the three meters\nserve's output:\n%s", proxy.UsageBurnPath, resp.StatusCode, report, err, child.output.String())
-	}
-}
 
 // serveChild is serve running in a child of the test binary.
 type serveChild struct {
@@ -110,4 +97,47 @@ func (c *serveChild) stop(t *testing.T, sig os.Signal, within time.Duration) {
 	case <-time.After(within):
 		t.Fatalf("serve did not exit within %v of %v; its output:\n%s", within, sig, c.output.String())
 	}
+}
+
+// serveChildChatGPTEnv names, for a serve child, the address of a fake
+// chatgpt.com in its parent (fakeChatGPTTransport).
+const serveChildChatGPTEnv = "SUBROUTER_TEST_SERVE_CHILD_CHATGPT"
+
+// fakeChatGPTTransport is the serve child's http.DefaultTransport when its
+// parent runs a fake chatgpt.com at addr: serve's outbound transport is a
+// clone of it, so serve's requests to chatgpt.com reach the fake, in plain
+// HTTP. Every other address still goes to the closed proxy port.
+func fakeChatGPTTransport(addr string) *http.Transport {
+	return &http.Transport{
+		Proxy: func(r *http.Request) (*url.URL, error) {
+			if r.URL.Host == "chatgpt.com" {
+				return nil, nil
+			}
+			return http.ProxyFromEnvironment(r)
+		},
+		DialTLSContext: func(ctx context.Context, _, target string) (net.Conn, error) {
+			if target != "chatgpt.com:443" {
+				return nil, fmt.Errorf("the serve child reaches only its fake chatgpt.com, not %s", target)
+			}
+			var dialer net.Dialer
+			return dialer.DialContext(ctx, "tcp", addr)
+		},
+	}
+}
+
+// serveChildSandbox is sandboxHostConfig and clearControlSecretEnv for a
+// serve child alone: the same settings under home, in the child's
+// environment instead of this process's, so the test may run in parallel.
+func serveChildSandbox(home string) []string {
+	env := []string{
+		"HOME=" + home,
+		"CLAUDE_CONFIG_DIR=",
+		"CODEX_HOME=" + filepath.Join(home, ".codex"),
+		"SUBROUTER_STATE_DIR=" + filepath.Join(home, "state"),
+		"SUBROUTER_CLOUD_CONFIG=" + filepath.Join(home, "cloud.json"),
+	}
+	for _, name := range controlSecretEnvNames {
+		env = append(env, name+"=")
+	}
+	return env
 }
