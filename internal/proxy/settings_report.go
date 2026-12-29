@@ -25,6 +25,8 @@ type SettingsReport struct {
 	TokenGone bool `json:"token_gone,omitempty"`
 	// OldTokenGood: a token that the file named since this worker started, and names no more, is good until the next one.
 	OldTokenGood bool `json:"old_token_good,omitempty"`
+	// TokensEnd is each access token that ends within two weeks, and when.
+	TokensEnd []string `json:"tokens_end,omitempty"`
 	// Begun is there for a week after config.json was begun from the places before it.
 	Begun *Begun `json:"begun,omitempty"`
 	// Untold is why the address that the supervisor opens cannot be told, where it can't.
@@ -54,6 +56,7 @@ type Begun struct {
 	Taken []string  `json:"taken,omitempty"`     // each setting and its place
 	Left  []string  `json:"not_taken,omitempty"` // what a person has to look at, a sentence each
 	Gone  []string  `json:"gone,omitempty"`      // what has nothing to do any more
+	Until string    `json:"until,omitempty"`     // the day on which its tokens end
 	Acted bool      `json:"acted,omitempty"`     // somebody has changed the settings or the tokens since
 }
 

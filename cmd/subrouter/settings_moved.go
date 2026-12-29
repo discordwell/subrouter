@@ -181,6 +181,7 @@ type begun struct {
 	Taken []string  `json:"taken,omitempty"`     // each setting and its place
 	Left  []string  `json:"not_taken,omitempty"` // what a person has to look at, a sentence each
 	Gone  []string  `json:"gone,omitempty"`      // what has nothing to do any more
+	Until string    `json:"until,omitempty"`     // the day on which its tokens end
 	rows  []accesstoken.Token
 }
 
@@ -288,7 +289,8 @@ func (o oldPlaces) take(settings *config.Settings, b *begun, name, key, value st
 		if key == "token" {
 			name = sharedProxy
 		}
-		b.rows = append(b.rows, o.tokens().Shared(name, role, value, b.At.Add(defaultTokenExpiry)))
+		row := o.tokens().Shared(name, role, value, b.At.Add(defaultTokenExpiry))
+		b.rows, b.Until = append(b.rows, row), row.ExpiresAt.Local().Format("Jan 2")
 	}
 	switch key {
 	case sharedAdmin, sharedImport:
@@ -389,6 +391,9 @@ func (o oldPlaces) beginSaying() bool {
 		return false
 	}
 	level, words := slog.LevelInfo, []any{"taken", strings.Join(b.Taken, ", ")}
+	if b.Until != "" {
+		words = append(words, "its tokens end", b.Until)
+	}
 	if len(b.Gone) > 0 {
 		words = append(words, "gone", strings.Join(b.Gone, ", "))
 	}
@@ -433,7 +438,7 @@ func begunIn(stateDir, tokens string) *proxy.Begun {
 		last, errLast := os.Stat(changed)
 		return err == nil && errLast == nil && last.ModTime().After(since.ModTime())
 	})
-	return &proxy.Begun{At: b.At, Taken: b.Taken, Left: b.Left, Gone: b.Gone, Acted: acted}
+	return &proxy.Begun{At: b.At, Taken: b.Taken, Left: b.Left, Gone: b.Gone, Until: b.Until, Acted: acted}
 }
 
 // flagWord is a flag as a command line has it.

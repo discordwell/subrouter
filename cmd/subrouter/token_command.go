@@ -252,7 +252,7 @@ func serveAccessTokens(stateDir string, logger *slog.Logger) *accesstoken.Checke
 			// (accesstoken.Checker); this one is for a token nobody has used
 			// since the restart.
 			logger.Warn("access tokens expire within 14 days; mint replacements and hand them over",
-				"path", checker.Path(), "callers", strings.Join(counts.ExpiringSoon, ","))
+				"path", checker.Path(), "callers", strings.Join(counts.ExpiringSoon, ", "))
 		}
 	}
 	return checker

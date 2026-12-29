@@ -232,6 +232,8 @@ func (w *worker) keptShares() map[string]float64 {
 func (w *worker) settingsReport() proxy.SettingsReport {
 	report := proxy.SettingsReport{Settings: w.settings.Masked(), Supervisor: w.supervisorSocket, Untold: w.untold, Program: w.program, SupervisorFile: w.supervisorFile, PID: os.Getpid(), Version: buildversion.Version()}
 	report.Begun = begunIn(storepath.StateDir(), w.server.AccessTokens.Path())
+	tokens, _ := w.server.AccessTokens.Summary()
+	report.TokensEnd = tokens.ExpiringSoon
 	now, problems, broken, err := w.takeSettings()
 	if err != nil {
 		report.Broken = err.Error()
