@@ -671,6 +671,41 @@ func TestTheBoardKnowsAChatOnABox(t *testing.T) {
 	}
 }
 
+// Found in the check of 2026-12-29: once a box was off the list its chats went on here, and the board still named the box and
+// refused to move or release them. One chat has had a turn since, and one has not.
+func TestTheBoardLetsGoOfABoxThatIsOffTheList(t *testing.T) {
+	p := newPair(t, map[string]string{"ann": usageRolling(0, 150*time.Hour), "abe": usageRolling(0, 150*time.Hour)}, map[string]string{"bee": usageRolling(0, 20*time.Hour)}, nil, nil)
+	ask := p.laptop(t)
+	turn := func(chat string) string {
+		t.Helper()
+		if got := ask(chat, ownToken(p.a), strings.NewReader(claudeBody(10)), nil); got.Code != http.StatusOK {
+			t.Fatalf("a turn of %s is answered with %d", chat, got.Code)
+		}
+		return strings.TrimPrefix(p.provider.last(t).Token, "tok-")
+	}
+	if went, rested := turn("goes-on"), turn("rests"); went != "bee" || rested != "bee" {
+		t.Fatalf("calibration: served by %s and %s, want the box's bee", went, rested)
+	}
+	writeBoxes(t, p.a.dir)
+	here := turn("goes-on")
+	for _, chat := range boardShows(t, p.a.server).Sessions {
+		if chat.On != "" || chat.SessionID == "goes-on" && chat.AccountID != here {
+			t.Errorf("b is off the list, %s serves goes-on, and the board says %+v", here, chat)
+		}
+	}
+	const goesOn, rests = `{"agent_type":"claude","session_id":"goes-on"}`, `{"agent_type":"claude","session_id":"rests"}`
+	other := map[string]string{"ann": "abe", "abe": "ann"}[here]
+	if out, status := boardAsks(t, p.a.server, "/_subrouter/pool/pin", `{"account_id":"`+other+`","sessions":[`+goesOn+`]}`); status != http.StatusOK || out.OK != 1 {
+		t.Errorf("a move to %s answers %d %+v", other, status, out)
+	}
+	if got := turn("goes-on"); got != other {
+		t.Errorf("moved from %s to %s, the next turn is on %s", here, other, got)
+	}
+	if out, status := boardAsks(t, p.a.server, "/_subrouter/pool/unpin", `{"sessions":[`+goesOn+`,`+rests+`]}`); status != http.StatusOK || out.OK != 2 {
+		t.Errorf("the release of both answers %d %+v", status, out)
+	}
+}
+
 // A move that would not hold is refused, and one that holds is made: the next turn is on the account that the board was asked for.
 func TestTheBoardMovesAChatOnlyWhereItStays(t *testing.T) {
 	setAutoResetForTest(t, AutoResetOff, true)

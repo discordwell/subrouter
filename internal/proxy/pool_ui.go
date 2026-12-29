@@ -447,13 +447,15 @@ func (s Server) handlePoolPin(w http.ResponseWriter, r *http.Request) {
 
 // placeOf is where a chat of this daemon is, by its record: the box that serves
 // it, as its front or its hold knows, else where it was sent last. For a chat on
-// a box the record's own account is a placeholder.
+// a box the record's own account is a placeholder. Once the box is off the list
+// the chat goes on here, on that account, and nothing else writes that down.
 func (s Server) placeOf(chat session.Assignment) session.Place {
+	on := chat.Chosen.Place
 	if at := s.recordLivesAt(chat.AgentType, chat.SessionID, chat); at.Box != "" && at.Account != "" {
-		return session.Place{Account: at.Account, On: at.Box}
+		on = session.Place{Account: at.Account, On: at.Box}
 	}
-	if chat.Chosen.On != "" {
-		return chat.Chosen.Place
+	if on.On != "" && slices.ContainsFunc(s.peers(), func(p *RemotePool) bool { return p.name() == on.On }) {
+		return on
 	}
 	return session.Place{Account: chat.AccountID}
 }
