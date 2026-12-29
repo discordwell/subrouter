@@ -19,6 +19,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	agentkimi "github.com/discordwell/subrouter/internal/agents/kimi"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 var secretLogin = accounts.StoredCodexAccount{Email: "ann@example.com", Auth: accounts.CodexAuthFile{AuthMode: "chatgpt", OpenAIAPIKey: "sk-access-secret",
@@ -159,20 +160,26 @@ func TestNoSignInForAServerThatCannotTakeIt(t *testing.T) {
 	}
 }
 
-// Kimi binds a login to the device that signed in, so the device goes along. A removal carries no login.
+// Kimi binds a login to the device that signed in, so the device goes along. The daemon of the server has types of its own for what it
+// is sent, and refuses a field that it does not know, so it is the real one here.
 func TestAKimiLoginTakesItsDeviceAlong(t *testing.T) {
-	server := newImportServer(t, httptest.NewServer)
-	runner := srRunner{client: server.client}
-	login := agentkimi.CredentialInfo{AccessToken: "a", RefreshToken: "refresh-secret", ExpiresAt: time.Now().Add(time.Hour), OAuthDeviceID: "authorized-device"}
-	if err := runner.uploadServerKimiAccount(t.Context(), server.srServerConfig, "work", login); err != nil {
+	sandboxHostConfig(t)
+	offline := &http.Client{Transport: srRoundTripFunc(func(*http.Request) (*http.Response, error) { return nil, errors.New("no network in this test") })}
+	server := httptest.NewServer(proxy.Server{AccountRef: proxy.NewAccountRef(accounts.DefaultCodexStore(), nil, offline), AccountImportToken: "t"}.Handler())
+	defer server.Close()
+	runner, target := srRunner{client: server.Client()}, srServerConfig{Name: "home", URL: server.URL, AccountImportToken: "t"}
+	login := agentkimi.CredentialInfo{AccessToken: "access-secret", RefreshToken: "refresh-secret", ExpiresAt: time.Now().Add(time.Hour), OAuthDeviceID: "0123456789abcdef"}
+	if err := runner.uploadServerKimiAccount(t.Context(), target, "work", login); err != nil {
 		t.Fatal(err)
 	}
-	if err := runner.removeServerKimiAccount(t.Context(), server.srServerConfig, "work"); err != nil {
+	if there, _, err := agentkimi.DefaultStore().ReadManagedCredential("work", time.Now()); err != nil || there.RefreshToken != login.RefreshToken || there.OAuthDeviceID != login.OAuthDeviceID {
+		t.Errorf("the server has %+v, %v", there, err)
+	}
+	if err := runner.removeServerKimiAccount(t.Context(), target, "work"); err != nil {
 		t.Fatal(err)
 	}
-	if sent, removed := fmt.Sprint(server.imports[0]), fmt.Sprint(server.imports[1]); !strings.Contains(sent, "refresh-secret") || !strings.Contains(sent, "authorized-device") ||
-		!strings.Contains(removed, "remove:true") || strings.Contains(removed, "secret") {
-		t.Errorf("sent %s, and then %s", sent, removed)
+	if _, still, err := agentkimi.DefaultStore().ReadManagedCredential("work", time.Now()); still || err != nil {
+		t.Errorf("the server has it still, %v", err)
 	}
 }
 
