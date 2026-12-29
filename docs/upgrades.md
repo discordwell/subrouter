@@ -337,3 +337,4 @@ What you could type, set, call or read in manaflow-ai/subrouter (up to its commi
 | `/etc/subrouter-version`, which `install.sh` wrote as root without being asked | `subrouter version`. The file is written where `SUBROUTER_VERSION_FILE` names it |
 | `claude-credential-last-ok.state`, when each Claude login last worked | `last_ok_at` in `claude-credential-deaths.jsonl`, as far as the running daemon knows it. The file made turns wait for the disk |
 | `--reset-credit-autospend`: `reset_advice` on the usage page, and the rule by which `spend` used a credit | `spend` means `claim_resets` in `config.json`, whose rule also knows Claude's resets. `auto_reset` on the usage page says what it did or would do |
+| A bare `sr reset`, and `sr reset --min-wait D`, which used a saved reset on the account that it helps most | `sr reset --best`, with `--min-wait D` beside it. A bare `sr reset` lists the saved resets and uses none |

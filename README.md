@@ -447,7 +447,8 @@ act on that box's pool. `switch` with an account and `import` refuse, and
 `sr codex reset <account>` is not routed: it finds the one daemon that holds
 the account by its exact name, and `--server <server>` names one.
 `sr reset --list` shows every saved reset and uses none. `sr reset <email>` is
-the redeem of a Codex account that is out. Both follow
+the redeem of a Codex account that is out, and `sr reset --best` chooses that
+account itself, as upstream's bare `sr reset` does. All follow
 `SUBROUTER_CODEX_SERVER` (`ops/PATCHES.md` §22, §46, §136).
 
 | Command | What it does |

@@ -23,12 +23,14 @@ import (
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
-// reset implements `sr reset`. Alone or with --list it lists every saved reset and uses none. With an account, --all or --gto it uses
-// a saved Codex reset on an account whose week is spent. server is the daemon that holds the accounts, and the daemon alone redeems:
+// reset implements `sr reset`. Alone or with --list it lists every saved reset and uses none. With an account, --best, --all or --gto it
+// uses a saved Codex reset on an account whose week is spent. server is the daemon that holds the accounts, and the daemon alone redeems:
 // it knows which claim is under way, keeps a record of each, and serves the account again at once.
-// The pages name --list and never the bare command, on which an older sr uses one up. No sr ever did that on --list.
+// The pages name --list and never the bare command, on which an older sr, and upstream's, uses one up, as --best does here. No sr ever
+// did that on --list.
 func (r srRunner) reset(ctx context.Context, args []string, server srServerConfig) error {
 	flags := optionsOf("reset")
+	best := flags.Bool("best", false, "")
 	all := flags.Bool("all", false, "")
 	gto := flags.Bool("gto", false, "")
 	count := flags.Int("n", 1, "")
@@ -52,6 +54,9 @@ func (r srRunner) reset(ctx context.Context, args []string, server srServerConfi
 	if email != "" && *all {
 		return fmt.Errorf("pass either an email or --all, not both")
 	}
+	if *best && (email != "" || *all || *gto || *list || *listCandidates) {
+		return fmt.Errorf("--best chooses the one account itself; do not combine it with an email, --all, --gto, --candidates, or --list")
+	}
 	if *list && (email != "" || *all || *gto) {
 		return fmt.Errorf("--list only reports credits; do not combine it with an email, --all, or --gto")
 	}
@@ -65,8 +70,8 @@ func (r srRunner) reset(ctx context.Context, args []string, server srServerConfi
 	if *listCandidates && (email != "" || *all || *gto || *list) {
 		return fmt.Errorf("--candidates lists accounts itself; do not combine it with an email, --all, --gto, or --list")
 	}
-	if minWait > 0 && !*all && !*listCandidates {
-		return fmt.Errorf("--min-wait applies to --all and --candidates")
+	if minWait > 0 && !*best && !*all && !*listCandidates {
+		return fmt.Errorf("--min-wait applies to --best, --all and --candidates")
 	}
 	if !*gto && *count != 1 {
 		return fmt.Errorf("-n only applies with --gto")
@@ -83,13 +88,13 @@ func (r srRunner) reset(ctx context.Context, args []string, server srServerConfi
 		return r.resetGTO(ctx, server, *count, *dryRun)
 	case *listCandidates, *all:
 		return r.resetAll(ctx, server, minWait, *listCandidates || *dryRun, *yes)
-	case email == "":
+	case email == "" && !*best:
 		if server.box == nil && server.TenantKey == "" { // this machine's daemon knows the accounts of the boxes too
 			return r.savedResets(ctx, nil)
 		}
 		return r.savedResets(ctx, &server)
 	}
-	answer, err := r.askReset(ctx, server, resetQuery{email: email, dryRun: *dryRun})
+	answer, err := r.askReset(ctx, server, resetQuery{email: email, best: *best, dryRun: *dryRun, minWait: minWait})
 	if err != nil {
 		return err
 	}
@@ -229,11 +234,12 @@ type resetAnswer struct {
 	Results []proxy.RateLimitResetResult `json:"results"`
 }
 
-// resetQuery is one rate-limit-reset request: one account (email) or
-// every cooked one (all).
+// resetQuery is one rate-limit-reset request: one account (email), every
+// cooked one (all), or the one of them that a reset helps most (best).
 type resetQuery struct {
 	email   string
 	all     bool
+	best    bool
 	dryRun  bool
 	minWait int64
 	// anytime redeems the named account whether or not it is at its weekly
@@ -272,6 +278,9 @@ func (r srRunner) postReset(ctx context.Context, server srServerConfig, query re
 	q := url.Values{}
 	if query.all {
 		q.Set("all", "true")
+	}
+	if query.best {
+		q.Set("best", "true")
 	}
 	if query.email != "" {
 		q.Set("email", query.email)
