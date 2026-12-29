@@ -263,7 +263,8 @@ either names its target or previews first.
   skips accounts whose weekly window resets on its own within `D`.
 - `--candidates` lists what `--all` would redeem, without redeeming.
 - `--local` is this machine's accounts, also when the environment names a box.
-- The command exits non-zero when any redemption fails.
+- `--all` and `--candidates` name the accounts whose usage could not be read, with why.
+- The command exits non-zero when any redemption fails, and when no account's usage could be read.
 
 ## Other machines
 
