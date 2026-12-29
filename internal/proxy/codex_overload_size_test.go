@@ -134,7 +134,7 @@ func TestCodexOverloadFailoverLargeConversationExhaustsSameAccountLadder(t *test
 // whole prefix, and pins the session for azureCodexStickyTTL, so the NEXT
 // turn went to Azure too. The small conversation is the control: it takes
 // the failover's quick retry. The large one now takes the stay ladder, which
-// a configured fallback caps at ~10s (codexStayBudget) -- still ahead of
+// a configured fallback caps at ~10s (codexCapacityBudget) -- still ahead of
 // Azure. The fork has no Azure configured; this pins the order for the day
 // it does.
 func TestCodexOverloadFailoverLargeConversationRetriesBeforeAzure(t *testing.T) {

@@ -211,19 +211,9 @@ func (t codexEgressFallbackTransport) tryEgress(req *http.Request, addressed acc
 	}
 	health := t.server.codexRegions
 	model := t.attempt.poolModel
-	failedAt := func(index int, status int, why error) {
+	failedAt := func(index int) {
 		health.note(model, index+1, true)
-		t.attempt.noteCodexRegionResult(index+1, true, why == nil)
-		event := CodexCapacityEvent{
-			Transport: "http", Region: health.name(index + 1), Account: addressed.ID, Model: model,
-			Reason: reason, Agent: t.attempt.agent, Session: t.attempt.session, Outcome: codexCapacityOutcomeAttempt,
-		}
-		if why != nil {
-			event.Reason = "egress_transport_error"
-		} else if status != 0 {
-			event.Reason = fmt.Sprintf("status_%d", status)
-		}
-		t.server.recordCodexCapacityEvent(event)
+		t.attempt.noteCodexRegionResult(index+1, true)
 	}
 	used := 0
 	var lastResponse *http.Response
@@ -253,13 +243,13 @@ func (t codexEgressFallbackTransport) tryEgress(req *http.Request, addressed acc
 			// A client that went away is not the region's fault, and an
 			// account paused by admission is the account's.
 			if req.Context().Err() == nil && !errors.Is(err, errAdmissionPaused) {
-				failedAt(index, 0, err)
+				failedAt(index)
 			}
 			t.server.logCodexEgress("codex egress attempt failed", reason, egress, 0, err)
 			continue
 		}
 		if codexEgressPoolFailed(response.StatusCode) {
-			failedAt(index, response.StatusCode, nil)
+			failedAt(index)
 			t.server.logCodexEgress("codex egress attempt failed", reason, egress, response.StatusCode, nil)
 			continue
 		}
@@ -267,7 +257,7 @@ func (t codexEgressFallbackTransport) tryEgress(req *http.Request, addressed acc
 			class, replaced := azureCodexStreamFailure(response)
 			lastResponse = replaced
 			if class == codexFailureServer {
-				failedAt(index, 0, nil)
+				failedAt(index)
 				t.server.logCodexEgress("codex egress attempt failed", reason, egress, response.StatusCode, nil)
 				continue
 			}
@@ -281,7 +271,7 @@ func (t codexEgressFallbackTransport) tryEgress(req *http.Request, addressed acc
 		}
 		if capacity, replaced := codexCapacityBody(lastResponse); capacity {
 			lastResponse = replaced
-			failedAt(index, 0, nil)
+			failedAt(index)
 			t.server.logCodexEgress("codex egress attempt failed", reason, egress, response.StatusCode, nil)
 			continue
 		}
@@ -291,7 +281,7 @@ func (t codexEgressFallbackTransport) tryEgress(req *http.Request, addressed acc
 			return response, nil, true, used
 		}
 		health.note(model, index+1, false)
-		t.attempt.noteCodexRegionResult(index+1, false, false)
+		t.attempt.noteCodexRegionResult(index+1, false)
 		t.server.codexEgressSessions.pin(t.sessionKey, index)
 		t.server.logCodexEgress("serving codex via regional egress", reason, egress, lastResponse.StatusCode, nil)
 		return lastResponse, nil, true, used

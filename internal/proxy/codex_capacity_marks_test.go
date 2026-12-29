@@ -298,8 +298,6 @@ func TestCodexWebSocketCapacityMarkKeepsSessionOnAccount(t *testing.T) {
 	server := codexEgressServer(t, upstreamURL, nil, 2)
 	server.CodexOverloadFailover = &CodexOverloadFailoverConfig{Enabled: true}
 	server.SchedulerRef = selectacct.NewSchedulerRef(server.Scheduler)
-	counters := &codexCapacityCounterStore{}
-	server.codexCapacityCounters = counters
 	if _, err := server.Sessions.Put("codex", "ws-capacity", "codex-account-0", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -343,11 +341,6 @@ func TestCodexWebSocketCapacityMarkKeepsSessionOnAccount(t *testing.T) {
 	}
 	if server.SchedulerRef.CapacityMarks(accounts.ProviderCodex, "gpt-6-astra", "priority")[selectacct.ScoreKey(accounts.ProviderCodex, "codex-account-0")] > 0 {
 		t.Fatal("websocket success did not clear the capacity mark")
-	}
-	// Fork: the reconnect stayed on the account, so the 1012 counts as a
-	// same-account retry, not as upstream #620's account switch (§27).
-	if got := counters.snapshot(); got.SameAccountRetries != 1 || got.AccountSwitches != 0 {
-		t.Fatalf("capacity counters = %+v, want one same-account retry and no switch", got)
 	}
 }
 

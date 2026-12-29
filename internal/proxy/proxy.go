@@ -1132,11 +1132,10 @@ func (s Server) proxyHandler() http.Handler {
 			}
 			codexEgressReady := !noRetry && s.CodexEgress.configured() &&
 				requestProvider == accounts.ProviderCodex && azureCodexRequest(r.Method, r.URL.Path)
-			// Region rotation and the capacity outcome record cover every
-			// Codex Responses request, with or without a fixed account.
+			// Region rotation covers every Codex Responses request, with or
+			// without a fixed account.
 			layers.codexRegional = !noRetry && s.CodexEgress.configured() && requestProvider == accounts.ProviderCodex &&
 				azureCodexRequest(r.Method, r.URL.Path) && s.CredentialBroker == nil
-			layers.codexOutcome = layers.codexRegional
 			if codexEgressReady {
 				layers.codexEgress = &codexEgressFallbackTransport{
 					sessionKey: azureCodexSessionKeyFor(sessionAgentType, sessionID),
@@ -1166,9 +1165,6 @@ func (s Server) proxyHandler() http.Handler {
 					pool:    requestPoolModel,
 					budget:  requestRetryBudget,
 				}
-			}
-			if layers.codexOutcome {
-				transport = codexCapacityOutcomeTransport{base: transport, attempt: attempt}
 			}
 		} else if (s.SchedulerRef != nil || s.admission != nil) && s.CredentialBroker == nil {
 			// Non-replayable requests bypass the retry stack, so give their

@@ -105,7 +105,6 @@ func (c *socketRelay) toClient() {
 			if codexWebSocketTurnFinished(body, head) {
 				over = c.turns.complete()
 				c.turnOver()
-				c.link.takeTurnCapacityFailures()
 			}
 			return nil
 		})
@@ -136,9 +135,6 @@ func (c *socketRelay) toClient() {
 		case <-c.link.done: // the client has gone
 			return
 		default:
-		}
-		if failures := c.link.takeTurnCapacityFailures(); failures > 0 {
-			c.capacityEvent(codexCapacityOutcomeClientVisible, "reconnect_1012", failures)
 		}
 		forwardWebSocketClose(c.client, err)
 		return
@@ -210,9 +206,6 @@ func (c *socketRelay) hear(body []byte) error {
 func (c *socketRelay) served() {
 	region := c.link.currentRegion()
 	c.codexRegions.note(c.model(), region, false)
-	if failures := c.link.takeTurnCapacityFailures(); failures > 0 {
-		c.capacityEvent(codexCapacityOutcomeAbsorbed, "", failures)
-	}
 	if c.link.regional && region == codexRegionLocalSlot {
 		// At home again: a pin that is left on an exit would only keep the next socket away from here.
 		c.codexEgressSessions.unpin(azureCodexSessionKeyFor(c.agent, c.session))
@@ -339,17 +332,13 @@ func (c *socketRelay) noRoom(body []byte) error {
 		}
 	}
 	c.codexRegions.note(model, c.link.currentRegion(), true)
-	c.capacityEvent(codexCapacityOutcomeAttempt, reason, 0)
-	c.link.noteTurnCapacityFailure()
 	switch {
 	case c.turns.hasForwardedOutput():
 		mark()
-		c.capacityEvent(codexCapacityOutcomeClientVisible, reason, c.link.takeTurnCapacityFailures())
 		c.warn("codex websocket turn failed after output was forwarded; passing the failure through")
 		return nil
 	case c.turns.turnRetryable():
 		mark()
-		c.codexCapacityCounters.add(codexCapacityCounterSameAccountRetry)
 		c.warn("codex websocket turn hit a capacity error; retrying in another region behind the open client socket")
 		return errCodexWebSocketTurnRetry
 	case kept:
@@ -363,7 +352,6 @@ func (c *socketRelay) noRoom(body []byte) error {
 	if c.divert != nil && c.divert(model) {
 		return reopen(websocket.CloseServiceRestart, "codex pool is at capacity; reconnect")
 	}
-	c.capacityEvent(codexCapacityOutcomeClientVisible, reason, c.link.takeTurnCapacityFailures())
 	return nil
 }
 
@@ -375,23 +363,14 @@ func (c *socketRelay) stays(body []byte, reason string, size int64) (after time.
 	if c.tries == 0 {
 		c.logFailoverKeptAccount("websocket", c.agent, c.session, c.account.ID, size)
 	}
-	if !codexSocketPoolFailed(body) || time.Since(c.turns.turnSent())+after > c.codexStayBudget() {
+	if !codexSocketPoolFailed(body) || time.Since(c.turns.turnSent())+after > c.codexCapacityBudget(true) {
 		return 0, false
 	}
 	if c.unhold == nil {
 		c.unhold = c.enterOverloadHold()
 	}
-	c.codexCapacityCounters.add(codexCapacityCounterSameAccountRetry)
 	c.warn("retrying codex request after capacity failure", "transport", "websocket", "reason", reason, "attempt", c.tries+2, "gap", after.String())
 	return after, true
-}
-
-func (c *socketRelay) capacityEvent(outcome, reason string, attempts int) {
-	c.recordCodexCapacityEvent(CodexCapacityEvent{
-		Transport: "websocket", Region: c.codexRegions.name(c.link.currentRegion()), Account: c.account.ID,
-		Model: c.model(), Tier: c.turns.currentTier(), Reason: reason, Agent: c.agent, Session: c.session,
-		Outcome: outcome, Attempts: attempts,
-	})
 }
 
 // forwardWebSocketMessage relays one message from src into the writer that openWriter

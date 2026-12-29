@@ -8,78 +8,54 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// Codex capacity retry policy and the websocket reconnect's capacity model
-// (PATCHES section 27).
+// How Codex turns are tried again when the model is at capacity (PATCHES section 27).
 //
-// OpenAI's "Selected model is at capacity" is probabilistic load shedding:
-// pressing retry a few times usually gets the same request through, often on
-// the same account. So the proxy retries capacity failures transparently, but
-// only before any output reached the client (#373's stream peek guarantees a
-// failure it classifies is pre-output). Upstream manaflow-ai/subrouter #389
-// (fb575d1) and #382 (862a5a5), as at c9303d3, ported as written bar the
-// pieces named below.
+// OpenAI's "Selected model is at capacity" is probabilistic load shedding: pressing
+// retry a few times usually gets the same request through, often on the same account.
+// So the proxy does that, but only before any output reached the client.
 //
-// The session's prompt cache lives on its account, and moving a turn to
-// another account re-bills the whole conversation as uncached input. So the
-// capacity layer is installed on every replayable Codex POST, and:
+// The session's prompt cache lives on its account, and moving a turn to another one
+// re-bills the whole conversation as uncached input. So there are two ladders:
 //
-//   - the stay ladder (failover off, or a conversation above the failover's
-//     size cap with it on): wait it out on the same account with jittered
-//     gaps of about 0.5s, 1s, 2s, 4s, 8s, then a steady ~9s (8-10s), for up to
-//     4m of wall-clock time from the first attempt, inside Codex CLI's 5-minute
-//     stream idle timeout. With an egress or Azure fallback configured it is
-//     ~10s, so the fallback takes over sooner. The account is not
-//     marked and the attempt budget is not drawn on: the ladder is bounded by
-//     time and cancellation only. Then the failure goes back to the client
-//     (or on to the egress and Azure fallbacks when configured).
-//   - the failover ladder (Enabled, a conversation
-//     within the size cap): one same-account retry after a 250-750ms jittered
-//     gap, then the overload failover to other accounts (100-400ms gaps), all
-//     inside a ~10s budget and the request's attempt budget. Failed accounts
-//     are marked at capacity for the model pool.
-//
-// The quick same-account retry is also what makes the capacity rule hold for
-// the session that hit the error: it leaves only after its account shed it
-// twice in a row -- the same CapacityStickyEvictFailures that releases every
-// other sticky session there.
-//
-// Not ported: persist mode (SUBROUTER_CODEX_CAPACITY_RETRY=persist and the
-// X-Subrouter-Capacity-Retry header), the X-Subrouter-Retry header, which would
-// put every size-kept conversation's hold in the client's hands, and the
-// shedding tracker that shortens the failover budget to ~3s while a pool sheds.
-// Client cancellation ends either ladder immediately.
+//   - A conversation above the failover's size cap waits on its own account, over HTTP
+//     and on a socket alike: jittered gaps of about 0.5, 1, 2, 4 and 8 seconds, then
+//     about 9. The account is not marked, and only time and the client end the wait.
+//   - A shorter one is tried once more on its account, and then on others. Accounts
+//     that failed are marked at capacity for the model. So it leaves only after its
+//     account refused it twice in a row, as every other session there does
+//     (CapacityStickyEvictFailures).
 const (
-	// codexCapacityDefaultRetryBudget bounds the failover ladder.
-	codexCapacityDefaultRetryBudget = 10 * time.Second
-	// codexCapacityStayMaxWait bounds the same-account ladder, so that the client
-	// gets a clean capacity error before its own stream idle timeout.
+	// codexCapacityQuickBudget bounds the second ladder, and the first one where a
+	// regional egress or Azure takes over after it.
+	codexCapacityQuickBudget = 10 * time.Second
+	// codexCapacityStayMaxWait bounds the first one otherwise: inside Codex CLI's
+	// 5-minute stream idle timeout, so that the client gets a clean refusal.
 	codexCapacityStayMaxWait = 4 * time.Minute
-	// codexCapacityFallbackStayRetryBudget bounds it when a regional egress or
-	// Azure fallback is configured: the operator set those up to take over from
-	// a shedding pool, so they get their turn sooner.
-	codexCapacityFallbackStayRetryBudget = 10 * time.Second
 	// codexCapacitySameAccountRetries is how many times the failover ladder
 	// retries on the account that just shed the request before moving on.
 	codexCapacitySameAccountRetries = 1
-	// codexCapacityStayFirstGap and codexCapacityStayMaxGap shape the ramp
-	// of the same-account ladder: the gap doubles from the first to the max,
-	// then holds at the interval.
+	// codexCapacityStayFirstGap and codexCapacityStayMaxGap shape the ramp of the
+	// wait on the same account: the gap doubles from the first to the max.
 	codexCapacityStayFirstGap = 500 * time.Millisecond
 	codexCapacityStayMaxGap   = 8 * time.Second
 	codexCapacityStayInterval = 9 * time.Second
 )
 
-// failoverBudget is the failover ladder's time budget.
-func (c *CodexOverloadFailoverConfig) failoverBudget() time.Duration {
-	if c != nil && c.RetryBudget > 0 {
-		return c.RetryBudget
+// codexCapacityBudget is how long a turn may take from its first try to its last one.
+// stays is for one that keeps its account.
+func (s *Server) codexCapacityBudget(stays bool) time.Duration {
+	if c := s.CodexOverloadFailover; c != nil && c.budget > 0 {
+		return c.budget
 	}
-	return codexCapacityDefaultRetryBudget
+	if stays && !s.CodexEgress.configured() && !s.AzureCodex.configured() {
+		return codexCapacityStayMaxWait
+	}
+	return codexCapacityQuickBudget
 }
 
-// stayDelay is the gap before same-account retry number retry (0-based) on
-// the stay ladder: 0.5s doubling to 8s, jittered by +-20%, then 8-10s, so a
-// burst of shed requests does not come back in lockstep.
+// stayDelay is the gap before retry number retry (0-based) of a conversation that
+// keeps its account. The jitter keeps a burst of shed requests from coming back in
+// lockstep.
 func (c *CodexOverloadFailoverConfig) stayDelay(retry int) time.Duration {
 	if c != nil && c.sameAccountGap != nil {
 		return c.sameAccountGap()
@@ -109,24 +85,6 @@ func (c *CodexOverloadFailoverConfig) switchDelay() time.Duration {
 		return c.switchGap()
 	}
 	return codexOverloadSwitchDelay()
-}
-
-// codexFallbackConfigured reports whether an egress or Azure fallback runs
-// after the capacity retry gives up.
-func (s *Server) codexFallbackConfigured() bool {
-	return s.CodexEgress.configured() || s.AzureCodex.configured()
-}
-
-// codexStayBudget is the same-account ladder's wall-clock budget: ~10s when an
-// egress or Azure fallback is configured to take over after it, else 4m.
-func (s *Server) codexStayBudget() time.Duration {
-	switch c := s.CodexOverloadFailover; {
-	case c != nil && c.RetryBudget > 0:
-		return c.RetryBudget
-	case s.codexFallbackConfigured():
-		return codexCapacityFallbackStayRetryBudget
-	}
-	return codexCapacityStayMaxWait
 }
 
 // enterOverloadHold counts a request that waits out an overload on its own

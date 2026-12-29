@@ -1,14 +1,12 @@
 package proxy
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"testing"
 	"time"
 )
-
-// Bounds on the Codex stay-on-account capacity ladder.
 
 func codexOverloadedResponse() *http.Response {
 	recorder := httptest.NewRecorder()
@@ -20,7 +18,7 @@ func codexOverloadedResponse() *http.Response {
 // attempts count against it, not only the waits between them.
 func TestCodexCapacityStayBudgetIsWallClock(t *testing.T) {
 	clock := newFakeOverloadClock()
-	transport, _, calls := codexStayTransport(&CodexOverloadFailoverConfig{RetryBudget: time.Minute}, clock, nil)
+	transport, _, calls := codexStayTransport(&CodexOverloadFailoverConfig{budget: time.Minute}, clock, nil)
 	ask := transport.base
 	transport.base = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		clock.now = clock.now.Add(25 * time.Second)
@@ -31,19 +29,18 @@ func TestCodexCapacityStayBudgetIsWallClock(t *testing.T) {
 	}
 }
 
-// An egress or Azure fallback is the operator's deliberate next step for a
-// shedding pool, so a turn waits seconds for its own account and not minutes.
-func TestCodexWaitsLessWhereAFallbackIsConfigured(t *testing.T) {
-	clock := newFakeOverloadClock()
-	began := clock.now
-	transport, server, _ := codexStayTransport(&CodexOverloadFailoverConfig{}, clock, nil)
-	server.CodexEgress = &CodexEgressConfig{Proxies: []*url.URL{mustParseURL(t, "http://egress.example:3128")}}
-	response, err := transport.RoundTrip(codexStayRequest(t.Context()))
-	if err != nil {
-		t.Fatal(err)
+// A client that leaves while its turn waits for room ends the wait, and is
+// no longer counted among those that wait.
+func TestAClientThatLeavesEndsTheWaitForRoom(t *testing.T) {
+	ctx, leaves := context.WithCancel(t.Context())
+	transport, server, tries := codexStayTransport(&CodexOverloadFailoverConfig{}, newFakeOverloadClock(), func(ctx context.Context, _ time.Duration) bool {
+		leaves()
+		return ctx.Err() == nil
+	})
+	if response, _ := transport.RoundTrip(codexStayRequest(ctx)); response != nil {
+		response.Body.Close()
 	}
-	response.Body.Close()
-	if waited := clock.now.Sub(began); waited == 0 || waited > codexCapacityFallbackStayRetryBudget {
-		t.Fatalf("it waited %v, want up to %v", waited, codexCapacityFallbackStayRetryBudget)
+	if held := server.overloadHeld.Load(); *tries != 1 || held != 0 {
+		t.Fatalf("%d tries and %d turns that wait after the client left, want 1 and 0", *tries, held)
 	}
 }

@@ -1,18 +1,13 @@
 package proxy
 
 import (
-	"bufio"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"math/rand"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -162,40 +157,7 @@ func newRegionRig(t *testing.T, local *regionPool, regions ...*regionPool) *regi
 	}
 	rig.server = codexEgressServer(t, local.url, proxies, 1)
 	rig.server.CodexEgress.PinStorePath = ""
-	rig.server.CodexCapacityEventsPath = filepath.Join(t.TempDir(), "codex-capacity-events.jsonl")
 	return rig
-}
-
-func readCapacityEvents(t *testing.T, path string) []CodexCapacityEvent {
-	t.Helper()
-	file, err := os.Open(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	var events []CodexCapacityEvent
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		var event CodexCapacityEvent
-		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
-			t.Fatalf("event line %q: %v", scanner.Text(), err)
-		}
-		events = append(events, event)
-	}
-	return events
-}
-
-func countEvents(events []CodexCapacityEvent, outcome, region string) int {
-	n := 0
-	for _, event := range events {
-		if event.Outcome == outcome && (region == "" || event.Region == region) {
-			n++
-		}
-	}
-	return n
 }
 
 // The same-account capacity ladder replays out of another region: the
@@ -215,11 +177,6 @@ func TestCodexRegionsLadderRotatesRegion(t *testing.T) {
 	}
 	if local.http.Load() != 1 || fra.http.Load() != 1 {
 		t.Fatalf("local=%d fra=%d, want one attempt each", local.http.Load(), fra.http.Load())
-	}
-	events := readCapacityEvents(t, rig.server.CodexCapacityEventsPath)
-	if countEvents(events, codexCapacityOutcomeAttempt, "local") != 1 || countEvents(events, codexCapacityOutcomeAbsorbed, "") != 1 ||
-		countEvents(events, codexCapacityOutcomeClientVisible, "") != 0 {
-		t.Fatalf("events=%+v, want one local attempt failure and one absorbed request", events)
 	}
 }
 
@@ -241,31 +198,6 @@ func TestCodexRegionsNewSessionSkipsCoolingLocal(t *testing.T) {
 	}
 	if local.http.Load() != 1 {
 		t.Fatalf("local attempts=%d, want only the first", local.http.Load())
-	}
-}
-
-// Every region refusing reaches the client, and that is recorded once as
-// client_visible next to the per-region attempt failures; the admin
-// endpoint reports both.
-func TestCodexRegionsRecordsClientVisibleFailure(t *testing.T) {
-	local := newRegionPool(t, "local", always(true))
-	fra := newRegionPool(t, "fra", always(true))
-	rig := newRegionRig(t, local, fra)
-	proxy := httptest.NewServer(rig.server.Handler())
-	defer proxy.Close()
-
-	// The client gets the pool's own failure, passed through: upstream's
-	// retryable 503 (#491) is not ported (PATCHES §27).
-	if status, body := codexEgressPost(t, proxy.URL, "visible-1"); status != http.StatusOK || !strings.Contains(body, "server_is_overloaded") {
-		t.Fatalf("status=%d body=%s, want the capacity failure passed through", status, body)
-	}
-	events := readCapacityEvents(t, rig.server.CodexCapacityEventsPath)
-	if countEvents(events, codexCapacityOutcomeClientVisible, "") != 1 {
-		t.Fatalf("events=%+v, want exactly one client_visible", events)
-	}
-	if countEvents(events, codexCapacityOutcomeAttempt, "local") < 1 ||
-		countEvents(events, codexCapacityOutcomeAttempt, rig.server.CodexEgress.Proxies[0].Host) < 1 {
-		t.Fatalf("events=%+v, want attempt failures in both regions", events)
 	}
 }
 
@@ -313,46 +245,6 @@ func TestCodexRegionsFaultInjection(t *testing.T) {
 	}
 	if local.sawTest.Load() || fra.sawTest.Load() {
 		t.Fatalf("the test fault header reached upstream")
-	}
-}
-
-// Load simulation through the real handler: the local pool sheds 90% of
-// requests and each of four regions sheds 50%, independently. With region
-// rotation nearly every request is served; the local pool alone would fail
-// about nine in ten.
-func TestCodexRegionsSimulatedSheddingRarelyReachesClient(t *testing.T) {
-	rng := rand.New(rand.NewSource(7))
-	var mu sync.Mutex
-	shed := func(p float64) func() bool {
-		return func() bool { mu.Lock(); defer mu.Unlock(); return rng.Float64() < p }
-	}
-	local := newRegionPool(t, "local", shed(0.9))
-	regions := []*regionPool{
-		newRegionPool(t, "fra", shed(0.5)), newRegionPool(t, "tyo", shed(0.5)),
-		newRegionPool(t, "iad", shed(0.5)), newRegionPool(t, "sin", shed(0.5)),
-	}
-	rig := newRegionRig(t, local, regions...)
-	proxy := httptest.NewServer(rig.server.Handler())
-	defer proxy.Close()
-
-	const requests = 200
-	failed := 0
-	for index := range requests {
-		// A failure reaches the client as the pool's own 200 stream with
-		// server_is_overloaded (upstream's retryable 503, #491, is not
-		// ported), so a request counts as served only by its body.
-		if status, body := codexEgressPost(t, proxy.URL, fmt.Sprintf("sim-%d", index)); status != http.StatusOK || !strings.Contains(body, "served-from-") {
-			failed++
-		}
-	}
-	rate := float64(failed) / requests
-	t.Logf("client-visible capacity failures: %d of %d (%.1f%%)", failed, requests, rate*100)
-	if rate > 0.03 {
-		t.Fatalf("client-visible rate %.1f%%, want under 3%%", rate*100)
-	}
-	events := readCapacityEvents(t, rig.server.CodexCapacityEventsPath)
-	if got := countEvents(events, codexCapacityOutcomeClientVisible, ""); got != failed {
-		t.Fatalf("client_visible events=%d, want %d (one per failed request)", got, failed)
 	}
 }
 
@@ -462,7 +354,6 @@ func TestCodexRegionsRegionRetryRedialSkipsDeadEgress(t *testing.T) {
 	tyo := newRegionPool(t, "tyo", always(false))
 	var tyoCalls atomic.Int32
 	server := codexEgressServer(t, local.url, []*url.URL{mustURL(t, "http://127.0.0.1:1"), regionProxy(t, "tyo", tyo.url, &tyoCalls)}, 1)
-	server.CodexCapacityEventsPath = filepath.Join(t.TempDir(), "events.jsonl")
 	server.codexWebSocketTurnRetryDelay = noTurnRetryDelay
 	proxy := newProxyTestServer(t, server.Handler())
 
@@ -567,10 +458,6 @@ func TestCodexRegionsNonAutonomousTurnServedFromNextRegion(t *testing.T) {
 	turn, code := readWebSocketUntilCloseOrTurn(t, conn)
 	if code != 0 || !strings.Contains(turn, "served-from-fra") || strings.Contains(turn, "response.failed") {
 		t.Fatalf("turn=%q close=%d, want Frankfurt on the open socket", turn, code)
-	}
-	events := readCapacityEvents(t, rig.server.CodexCapacityEventsPath)
-	if countEvents(events, codexCapacityOutcomeAbsorbed, "") != 1 || countEvents(events, codexCapacityOutcomeClientVisible, "") != 0 {
-		t.Fatalf("events=%+v, want the turn absorbed", events)
 	}
 }
 

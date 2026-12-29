@@ -64,11 +64,10 @@ type webSocketUpstreamLink struct {
 	redial func(context.Context) (*websocket.Conn, error)
 	// region is the slot the current connection went out of; regional says
 	// the dial could have gone elsewhere (codex_websocket_regions.go).
-	region               int
-	regional             bool
-	rotate               bool
-	regionTried          map[int]struct{}
-	turnCapacityFailures int
+	region      int
+	regional    bool
+	rotate      bool
+	regionTried map[int]struct{}
 }
 
 func newWebSocketUpstreamLink(conn *websocket.Conn) *webSocketUpstreamLink {

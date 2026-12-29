@@ -55,23 +55,6 @@ func codexVisibilityPost(t *testing.T, proxyURL string) *http.Response {
 	return response
 }
 
-// /_subrouter/traffic needs no admin token, so its capacity marks carry an
-// account hash, never the account's email.
-func TestCodexCapacityTrafficShowsLiveMarksWithoutEmails(t *testing.T) {
-	_, proxy := codexVisibilityServer(t, func(token string) bool { return token == "oauth-token-0" }, true)
-	codexVisibilityPost(t, proxy.URL)
-	response, err := http.Get(proxy.URL + "/_subrouter/traffic")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	raw, _ := io.ReadAll(response.Body)
-	body := string(raw)
-	if !strings.Contains(body, admissionAccountHash("alice@example.com")) || strings.Contains(body, "example.com") || strings.Contains(body, "alice") {
-		t.Fatalf("traffic has no mark on the failing account, or names its address: %s", body)
-	}
-}
-
 // A capacity failure that outlasts every retry reaches the client labeled, and
 // tells it to come back within a minute, with the failover on or off.
 func TestCodexCapacityExhaustionIsLabeled(t *testing.T) {

@@ -91,14 +91,13 @@ func (w *worker) buildServer(activeGenerationCtx context.Context) {
 		// With the Claude socket configured, Claude Code's policy call has no
 		// credential of its own, so its identity must be the named one or a
 		// loud 503, never a fallback account.
-		IdentityPinRequired:     w.claudeSock != nil,
-		AzureCodex:              w.azureCodexConfig,
-		CodexEgress:             w.codexEgressConfig,
-		CodexCapacityEventsPath: filepath.Join(filepath.Dir(*w.sessionPath), "codex-capacity-events.jsonl"),
-		CodexFaultInjection:     envTrue("SUBROUTER_CODEX_FAULT_INJECTION"),
-		CodexOverloadFailover:   w.codexOverloadConfig,
-		FableBedrockPrimary:     w.fableBedrockEnabled,
-		Transcripts:             w.transcriptRecorder,
+		IdentityPinRequired:   w.claudeSock != nil,
+		AzureCodex:            w.azureCodexConfig,
+		CodexEgress:           w.codexEgressConfig,
+		CodexFaultInjection:   envTrue("SUBROUTER_CODEX_FAULT_INJECTION"),
+		CodexOverloadFailover: w.codexOverloadConfig,
+		FableBedrockPrimary:   w.fableBedrockEnabled,
+		Transcripts:           w.transcriptRecorder,
 		// Named access tokens (PATCHES §43), from the same state dir as the
 		// session store and the box identity. No file means none.
 		AccessTokens:  serveAccessTokens(filepath.Dir(*w.sessionPath), slog.Default()),

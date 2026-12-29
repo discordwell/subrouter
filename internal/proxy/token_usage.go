@@ -2069,7 +2069,7 @@ func (s Server) recordWebSocketTokenUsage(provider accounts.Provider, accountID,
 	}
 	record := s.TokenUsage != nil && modelState.usageClient != nil
 	// The failover's size cap reads the turn's input tokens too.
-	track := s.CodexOverloadFailover.enabled() && s.CodexOverloadFailover.failoverMaxInput() > 0
+	track := s.CodexOverloadFailover.enabled()
 	if !record && (!track || !codexWebSocketUsageCandidate(body)) {
 		return
 	}

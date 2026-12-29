@@ -234,9 +234,6 @@ type Server struct {
 	// azureCodexSessions holds those pins.
 	azureCodexSessions *azureCodexSticky
 	CodexEgress        *CodexEgressConfig
-	// CodexCapacityEventsPath is the JSONL file of Codex capacity events
-	// (codex_capacity_events.go). Empty keeps them in memory only.
-	CodexCapacityEventsPath string
 	// AutoResetStateDir is the state directory where each account's last
 	// claim is kept for the next worker generation (§93.2). Empty
 	// keeps it in memory only.
@@ -250,7 +247,6 @@ type Server struct {
 	// codexEgressWebSocketDialers are outboundWebSocketDialer through each
 	// egress, by proxy index.
 	codexEgressWebSocketDialers []*websocket.Dialer
-	codexCapacityEvents         *codexCapacityEventLog
 	// Upstream's capacity history and per-session bans (#599, #622), its
 	// shedding tracker and persist mode (#382, #486), its autonomous retry
 	// (#505) and its Claude 8-minute overload ladder (#389) are not part of
@@ -261,11 +257,8 @@ type Server struct {
 	CodexOverloadFailover *CodexOverloadFailoverConfig
 	// overloadHeld counts Codex requests currently waiting out an overload on
 	// their own account.
-	overloadHeld     *atomic.Int64
-	recoveryCounters *recoveryCounterStore
-	// codexCapacityCounters counts what the Codex capacity retry did
-	// (same-account retries, switches, exhaustion, marks) for traffic.
-	codexCapacityCounters      *codexCapacityCounterStore
+	overloadHeld               *atomic.Int64
+	recoveryCounters           *recoveryCounterStore
 	codexOverloadRerouteCounts *codexOverloadReroutes
 	// codexWebSocketTurnRetryDelay overrides the websocket region retry's
 	// backoff (upstream #666); a test seam, nil in production.
@@ -373,9 +366,6 @@ func (s Server) normalized() Server {
 	if s.codexEgressWebSocketDialers == nil {
 		s.codexEgressWebSocketDialers = codexEgressWebSocketDialers(s.CodexEgress)
 	}
-	if s.codexCapacityEvents == nil {
-		s.codexCapacityEvents = newCodexCapacityEventLog(s.CodexCapacityEventsPath)
-	}
 	if s.codexOverloadRerouteCounts == nil {
 		s.codexOverloadRerouteCounts = newCodexOverloadReroutes()
 	}
@@ -384,9 +374,6 @@ func (s Server) normalized() Server {
 	}
 	if s.recoveryCounters == nil {
 		s.recoveryCounters = &recoveryCounterStore{}
-	}
-	if s.codexCapacityCounters == nil {
-		s.codexCapacityCounters = &codexCapacityCounterStore{}
 	}
 	if s.claudeCosts == nil && s.AccountRef != nil {
 		s.claudeCosts = s.AccountRef.claudeCostStore()

@@ -221,19 +221,3 @@ func (l *webSocketUpstreamLink) markRegionTried(slot int) {
 	l.rotate = true
 	l.mu.Unlock()
 }
-
-func (l *webSocketUpstreamLink) noteTurnCapacityFailure() int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.turnCapacityFailures++
-	return l.turnCapacityFailures
-}
-
-// takeTurnCapacityFailures returns and resets the finished turn's count.
-func (l *webSocketUpstreamLink) takeTurnCapacityFailures() int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	n := l.turnCapacityFailures
-	l.turnCapacityFailures = 0
-	return n
-}

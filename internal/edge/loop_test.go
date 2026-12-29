@@ -75,7 +75,7 @@ func (s *Stage) comesOf(n int, how string, codex, socket, anew bool, a said, tim
 		took := "at once"
 		for _, d := range []time.Duration{10 * time.Second, time.Minute, 3 * time.Minute, 8*time.Minute + 30*time.Second} {
 			if got.Took > d {
-				took = "after more than " + strings.Replace(d.String(), "m0s", "m", 1)
+				took = "after more than " + strings.TrimSuffix(d.String(), "0s")
 			}
 		}
 		if times > 1 && got.By != "" && asked["a"] > 3 && asked["b"] > 3 { // both were asked until they were well again, and chance decides who was first

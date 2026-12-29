@@ -6,91 +6,15 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
-	"sync/atomic"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
-// Live Codex capacity visibility: the view in /_subrouter/traffic (accounts
-// hashed, never emails) plus process-lifetime counters of what the capacity retry did, and the per-account marks in
-// usage-status.
-
-// Counter kinds for codexCapacityCounterStore.add.
-const (
-	codexCapacityCounterSameAccountRetry = "same_account_retry"
-	codexCapacityCounterAccountSwitch    = "account_switch"
-	codexCapacityCounterExhausted        = "exhausted"
-	codexCapacityCounterMark             = "mark"
-)
-
-// codexCapacityTrafficMaxMarks bounds the marks listed in the traffic payload.
-const codexCapacityTrafficMaxMarks = 64
-
 // codexCapacityReasonModelCapacity is the X-Subrouter-Reason and traffic
 // error class of a capacity failure returned to the client.
 const codexCapacityReasonModelCapacity = "model_capacity"
-
-// codexCapacityCounterStore counts capacity retry actions for this process.
-// Nil-safe; one per Server, shared by every copy of it.
-type codexCapacityCounterStore struct {
-	sameAccountRetries atomic.Uint64
-	accountSwitches    atomic.Uint64
-	exhausted          atomic.Uint64
-	marks              atomic.Uint64
-}
-
-// add counts one action of the given kind (codexCapacityCounter*).
-func (c *codexCapacityCounterStore) add(kind string) {
-	if c == nil {
-		return
-	}
-	switch kind {
-	case codexCapacityCounterSameAccountRetry:
-		c.sameAccountRetries.Add(1)
-	case codexCapacityCounterAccountSwitch:
-		c.accountSwitches.Add(1)
-	case codexCapacityCounterExhausted:
-		c.exhausted.Add(1)
-	case codexCapacityCounterMark:
-		c.marks.Add(1)
-	}
-}
-
-type codexCapacityCounters struct {
-	SameAccountRetries uint64 `json:"same_account_retries"`
-	AccountSwitches    uint64 `json:"account_switches"`
-	Exhausted          uint64 `json:"exhausted"`
-	Marks              uint64 `json:"marks"`
-}
-
-func (c *codexCapacityCounterStore) snapshot() codexCapacityCounters {
-	if c == nil {
-		return codexCapacityCounters{}
-	}
-	return codexCapacityCounters{
-		SameAccountRetries: c.sameAccountRetries.Load(),
-		AccountSwitches:    c.accountSwitches.Load(),
-		Exhausted:          c.exhausted.Load(),
-		Marks:              c.marks.Load(),
-	}
-}
-
-// codexCapacityTrafficMark is one live mark with the account hashed.
-type codexCapacityTrafficMark struct {
-	AccountHash string `json:"account_hash"`
-	Pool        string `json:"pool"`
-	Failures    int    `json:"failures"`
-	ExpiresAt   string `json:"expires_at"`
-	Reason      string `json:"reason,omitempty"`
-}
-
-// codexCapacityTraffic is the codex_capacity object of /_subrouter/traffic.
-type codexCapacityTraffic struct {
-	Marks    []codexCapacityTrafficMark `json:"marks"`
-	Counters codexCapacityCounters      `json:"counters"`
-}
 
 // codexCapacityMarks is every live Codex capacity mark.
 func (s Server) codexCapacityMarks() []selectacct.CapacityMarkInfo {
@@ -103,36 +27,6 @@ func (s Server) codexCapacityMarks() []selectacct.CapacityMarkInfo {
 		if accountProviderFor(mark.Provider) == accounts.ProviderCodex {
 			out = append(out, mark)
 		}
-	}
-	return out
-}
-
-// codexCapacityTrafficSnapshot builds the traffic view: marks sorted by pool
-// then expiry, at most codexCapacityTrafficMaxMarks of them.
-func (s Server) codexCapacityTrafficSnapshot() *codexCapacityTraffic {
-	marks := s.codexCapacityMarks()
-	out := &codexCapacityTraffic{Marks: make([]codexCapacityTrafficMark, 0, len(marks)), Counters: s.codexCapacityCounters.snapshot()}
-	sort.Slice(marks, func(i, j int) bool {
-		left, right := selectacct.CapacityPoolKey(marks[i].Model, marks[i].Tier), selectacct.CapacityPoolKey(marks[j].Model, marks[j].Tier)
-		if left != right {
-			return left < right
-		}
-		if !marks[i].Until.Equal(marks[j].Until) {
-			return marks[i].Until.Before(marks[j].Until)
-		}
-		return marks[i].AccountID < marks[j].AccountID
-	})
-	for _, mark := range marks {
-		if len(out.Marks) == codexCapacityTrafficMaxMarks {
-			break
-		}
-		out.Marks = append(out.Marks, codexCapacityTrafficMark{
-			AccountHash: admissionAccountHash(mark.AccountID),
-			Pool:        selectacct.CapacityPoolKey(mark.Model, mark.Tier),
-			Failures:    mark.Failures,
-			ExpiresAt:   mark.Until.UTC().Format(time.RFC3339),
-			Reason:      mark.Reason,
-		})
 	}
 	return out
 }
@@ -209,13 +103,11 @@ func codexCapacityRetryAfterSeconds(until, now time.Time) int {
 
 // labelCodexCapacityExhausted marks a capacity failure the retry ladder is
 // returning to the client: X-Subrouter-Reason, a Retry-After from the
-// pool's marks, the traffic error class, and the exhausted counter. Status
-// and body are unchanged.
+// pool's marks, and the traffic error class. Status and body are unchanged.
 func (s *Server) labelCodexCapacityExhausted(ctx context.Context, response *http.Response, model, tier string) {
 	if s == nil {
 		return
 	}
-	s.codexCapacityCounters.add(codexCapacityCounterExhausted)
 	markTrafficErrorClass(ctx, codexCapacityReasonModelCapacity)
 	if response == nil {
 		return

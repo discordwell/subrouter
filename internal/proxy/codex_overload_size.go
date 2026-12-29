@@ -14,15 +14,12 @@ import (
 // its account: a switch re-bills the whole conversation as uncached input.
 // Re-billing 32k tokens costs about one quick turn; past that the cache a
 // switch throws away costs more than waiting the shedding out. So, with the
-// failover on, a conversation estimated above FailoverMaxInput (default 32k
-// input tokens) is treated as if the failover were off, at all three points
-// where the failover would move it:
+// failover on, a conversation estimated above codexOverloadMaxInput stays at all
+// three points where the failover would move it:
 //
 //   - the HTTP transport neither marks its account nor retries it elsewhere:
-//     it waits on its account, the failover-off stay ladder (#389,
-//     codexOverloadFailoverTransport.RoundTrip);
-//   - the websocket neither marks nor closes 1012 on its capacity failure
-//     (codexOverloadWebSocketReroute);
+//     it waits on its account (codexOverloadFailoverTransport.RoundTrip);
+//   - the websocket does the same behind the open socket (socketRelay.stays);
 //   - at placement, marks OTHER sessions left on its account do not evict it
 //     (codexStickyScheduler): reuse and the capacity keep check see a
 //     mark-free scheduler, while any account picked for it is still ranked
@@ -36,9 +33,9 @@ import (
 // the input tokens its finished turns reported, and uses the larger.
 
 const (
-	// codexOverloadDefaultFailoverMaxInput is the default size, in input
-	// tokens, above which a capacity failure stays on the session's account.
-	codexOverloadDefaultFailoverMaxInput = 32_000
+	// codexOverloadMaxInput is the size, in input tokens, above which a capacity
+	// failure leaves a conversation on its account.
+	codexOverloadMaxInput = 32_000
 	// codexInputBytesPerToken turns a body length into a token estimate.
 	// About 4 bytes per token for English text and JSON; code and base64
 	// reasoning payloads run somewhat off that, which is close enough for a
@@ -46,20 +43,11 @@ const (
 	codexInputBytesPerToken = 4
 )
 
-// failoverMaxInput is the input-token cap on a failover switch.
-func (c *CodexOverloadFailoverConfig) failoverMaxInput() int64 {
-	if c != nil && c.FailoverMaxInput > 0 {
-		return c.FailoverMaxInput
-	}
-	return codexOverloadDefaultFailoverMaxInput
-}
-
 // failoverKeepsAccount reports whether the failover is on but a
-// conversation of about estimate input tokens is too large to move: its
-// capacity failures then take the failover-off path, keeping its prompt
-// cache. An unknown estimate (zero) may switch, as before the cap existed.
+// conversation of about estimate input tokens is too large to move. An
+// unknown estimate (zero) may switch.
 func (c *CodexOverloadFailoverConfig) failoverKeepsAccount(estimate int64) bool {
-	return c.enabled() && estimate > c.failoverMaxInput()
+	return c.enabled() && estimate > codexOverloadMaxInput
 }
 
 // codexInputTokensFromBytes estimates input tokens from a decoded request
@@ -79,7 +67,7 @@ func (s *Server) logFailoverKeptAccount(transport, agent, sessionID, accountID s
 	}
 	s.Logger.Warn("codex overload failover skipped for a large conversation; keeping its account",
 		"transport", transport, "agent", agent, "session", sessionID, "account", accountID,
-		"estimated_input_tokens", estimate, "max_input_tokens", s.CodexOverloadFailover.failoverMaxInput())
+		"estimated_input_tokens", estimate, "max_input_tokens", codexOverloadMaxInput)
 }
 
 // codexStickyScheduler is the scheduler that decides whether a sticky Codex

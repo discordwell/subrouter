@@ -95,7 +95,7 @@ func codexEgressServer(t *testing.T, poolURL *url.URL, proxies []*url.URL, accou
 // withoutCapacityRetry leaves the capacity layer installed but with no time
 // to retry, so a capacity failure goes straight on to the fallbacks.
 func withoutCapacityRetry() *CodexOverloadFailoverConfig {
-	return &CodexOverloadFailoverConfig{RetryBudget: time.Nanosecond}
+	return &CodexOverloadFailoverConfig{budget: time.Nanosecond}
 }
 
 func codexEgressWriteOverloaded(w http.ResponseWriter) {
