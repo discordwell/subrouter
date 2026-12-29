@@ -128,12 +128,6 @@ func ratePrincipals(r *http.Request) []ratePrincipalKey {
 	return principals
 }
 
-// allow charges one request against the principal's bucket.
-func (l *rateLimiter) allow(key string) bool {
-	_, ok := l.allowAll([]string{key})
-	return ok
-}
-
 // allowAll charges one request against every one of its principals' buckets,
 // and only if each has a token: a request is as limited as the most limited
 // principal it presents. It returns the index of a principal that refused it.
