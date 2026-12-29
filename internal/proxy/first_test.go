@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +39,7 @@ func putFirst(t *testing.T, s Server, token string, request FirstRequest) (entry
 
 // The owner, 2026-12-23: a wish lasts to the roll of the week, to a time, or until
 // the week is spent, and then the account is one of the pool again, also when it has
-// a new week.
+// a new week. An update does not end it.
 func TestAWishEndsByItself(t *testing.T) {
 	usage := map[string]string{"ann": weekOf(40, 30*time.Hour), "bee": weekOf(10, 100*time.Hour)}
 	s, _, _, _ := e2eMeasuredServer(t, usage)
@@ -48,6 +50,9 @@ func TestAWishEndsByItself(t *testing.T) {
 	entry, _, said := putFirst(t, s, "admin", FirstRequest{Account: "ann", By: "laptop\x1b[2J"})
 	if entry.First == nil || entry.First.By != "laptop[2J" || !on(29*time.Hour) || on(31*time.Hour) {
 		t.Errorf("to the end of the week: %+v: %s", entry.First, said)
+	}
+	if _, err := os.Stat(filepath.Join(s.AutoResetStateDir, "first.json")); err != nil {
+		t.Errorf("the wish is not where the next build looks for it: %v", err)
 	}
 	if putFirst(t, s, "admin", FirstRequest{Account: "ann", Until: now.Add(3 * time.Hour)}); !on(2*time.Hour) || on(4*time.Hour) {
 		t.Error("it does not end at the time that was asked for")
