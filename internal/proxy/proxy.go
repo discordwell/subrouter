@@ -717,6 +717,11 @@ func (s Server) proxyHandler() http.Handler {
 				// for the 503 (#614). writeAccountSelectionUnavailable carries a
 				// broker's Retry-After, and a spent pool's next reset (#530).
 				reason := accountSelectionFailureReason(err)
+				if forcedAccountID == "" && s.comesBack(requestProvider, sessionAgentType, sessionID) {
+					// The claim may end any moment.
+					noteHoldable(r.Context(), holdMark{status: http.StatusServiceUnavailable, reason: "reset_under_way",
+						agent: sessionAgentType, session: sessionID, until: time.Now().Add(2 * time.Second)})
+				}
 				if s.Logger != nil {
 					s.Logger.Warn("account selection failed",
 						"agent", sessionAgentType,

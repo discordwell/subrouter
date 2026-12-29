@@ -442,9 +442,12 @@ var resets = []Scenario{
 		}
 		comes, ends := evening("the last hour of a reset that comes in that evening", 25, one(100)), evening("the last hour of a credit", 20, codexOne(100, reset("credit", 2.5)))
 		comes.idle, ends.idle = true, true
+		between := evening("the week is used up, and the claim takes 20 seconds more", 25, one(100, reset("week_reset", 500)))
+		between.hold[0].NextClaims = []ClaimAnswer{{Slow: 20 * time.Second}}
 		s.fates([]fate{
 			evening("the week is used up", 12, one(100, reset("week_reset", 500))),
 			evening("the week is used up", 20, codexOne(100, reset("credit", 500))),
+			between, // two chats come while the reset is being used, and wait for it
 			comes,
 			ends,
 		})
