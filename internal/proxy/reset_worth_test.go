@@ -62,9 +62,14 @@ func TestWhatAClaimGivesBack(t *testing.T) {
 		"it was at its limit half of the day":          {keeps, 1, 0.5, Pressure{}, 28 * time.Hour, 1. / 3},
 		"the pool is faster":                           {keeps, 0.5, 0, measured(1.5), 28 * time.Hour, 0.25},
 		"the pool is spent":                            {keeps, 0.5, 0, spent, 28 * time.Hour, 1},
+		"nobody knows how fast":                        {keeps, -1, 0, Pressure{}, 28 * time.Hour, 1. / 6},
 		"the seven days start anew":                    {anew, 3, 0, spent, 42 * time.Hour, 0.25},
 	} {
-		rate := claimRateOf(UsageMeterBurn{"24h": {Burn: figure(c.burns), Covered: 1, AtLimit: c.limited}}, c.pool)
+		own := UsageMeterBurn{"24h": {Burn: figure(c.burns), Covered: 1, AtLimit: c.limited}}
+		if c.burns < 0 {
+			own = nil
+		}
+		rate := claimRateOf(own, c.pool)
 		if got := claimValueOf(c.clock, c.rolls, rate); !got.known || math.Abs(got.value-c.want) > 0.001 {
 			t.Errorf("%s: %.3f of a week, want %.3f: %s", name, got.value, c.want, got.why)
 		}
@@ -129,7 +134,14 @@ func TestFromWhenAResetGoesAtTheNextLimit(t *testing.T) {
 			t.Errorf("%s: %v before it ends, want between %v and %v", name, c.got, c.more, c.less)
 		}
 	}
-	if ends = now.Add(-time.Hour); before(1, holds(50, 1)) != 0 {
-		t.Error("a reset that has ended has a time to use it")
+	for name, change := range map[string]func(*accounts.HeldReset){
+		"has ended":    func(h *accounts.HeldReset) { h.ExpiresAt = now.Add(-time.Hour).Format(time.RFC3339) },
+		"nobody knows": func(h *accounts.HeldReset) { h.Kind = accounts.ResetKindUnknown },
+		"is used":      func(h *accounts.HeldReset) { h.Count = 0 },
+	} {
+		row := holds(50, 1)
+		if change(&row.Resets[0]); before(1, row) != 0 {
+			t.Errorf("a reset that %s has a time to use it", name)
+		}
 	}
 }

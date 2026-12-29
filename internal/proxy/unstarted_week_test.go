@@ -183,7 +183,7 @@ func TestTheDaemonBeginsAWeekWithOneRequest(t *testing.T) {
 	if err := json.Unmarshal(sent.body, &asked); err != nil || asked.Model != startsWeek || !asked.Stream || asked.Store || len(asked.Input) != 1 || asked.Input[0].Role != "user" {
 		t.Errorf("OpenAI got %s (%v)", sent.body, err)
 	}
-	if sent.header.Get("Originator") != "codex_exec" || sent.header.Get("Chatgpt-Account-Id") != "workspace:"+freshAccount ||
+	if sent.header.Get("Originator") != "codex_exec" || sent.header.Get("Content-Type") != "application/json" || sent.header.Get("Accept") != "text/event-stream" || sent.header.Get("Chatgpt-Account-Id") != "workspace:"+freshAccount ||
 		sent.header.Get("Session-Id") == "" || sent.header.Get("Session-Id") != sent.header.Get("Thread-Id") {
 		t.Errorf("OpenAI got the headers %v", sent.header)
 	}
@@ -228,6 +228,7 @@ func TestHowOftenTheDaemonAsksForAWeekThatDoesNotBegin(t *testing.T) {
 				t.Error("the daemon waits for an answer that does not come")
 			}
 		}, 1},
+		"it says no":    {gone(`{"detail":"Bad request"}`), 1},
 		"no such model": {gone(`{"error":{"message":"The model is not supported when using Codex with a ChatGPT account."}}`), len(models.Versions(models.ForWeek))},
 		"nor this way":  {gone(`{"detail":"The model is not supported when using Codex with a ChatGPT account."}`), len(models.Versions(models.ForWeek))},
 	} {
