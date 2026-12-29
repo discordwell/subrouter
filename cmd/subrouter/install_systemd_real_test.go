@@ -42,7 +42,7 @@ func newNewcomer(t *testing.T) newcomer {
 	}
 	putFile(t, config.PathIn(filepath.Join(n.home, ".subrouter")), `{"listen":"`+n.listen+`"}`)
 	// The one thing that differs from a person's machine: this home is in /tmp, of which the service would have a folder of its own.
-	putFile(t, userSystemdUnitPath(n.home, defaultSystemdServiceName)+".d/test.conf", "[Service]\nPrivateTmp=false\nReadWritePaths=/tmp\n")
+	putFile(t, userSystemdUnitPath(n.home)+".d/test.conf", "[Service]\nPrivateTmp=false\nReadWritePaths=/tmp\n")
 	n.program = buildOf(t, filepath.Join(folder, "subrouter"), "v9.9.1", "", "")
 	n.env = []string{"HOME=" + n.home, "XDG_RUNTIME_DIR=" + run, "PATH=" + os.Getenv("PATH"),
 		"HTTPS_PROXY=http://127.0.0.1:1", "HTTP_PROXY=http://127.0.0.1:1"} // no provider is asked
@@ -74,7 +74,7 @@ func TestSystemdStartsWhatSetupInstalls(t *testing.T) {
 			t.Parallel()
 			n := newNewcomer(t)
 			if before != "" {
-				putFile(t, userSystemdUnitPath(n.home, defaultSystemdServiceName), before)
+				putFile(t, userSystemdUnitPath(n.home), before)
 			}
 			began := time.Now()
 			said, err := n.run(n.program, "setup", "--yes", "--no-config")

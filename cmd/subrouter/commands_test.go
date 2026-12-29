@@ -169,7 +169,7 @@ func TestNoCommandActsAfterTheLoginHasEnded(t *testing.T) {
 		t.Run(c.words, func(t *testing.T) {
 			home := seedEndedSessionHome(t)
 			endLoginSession(t)
-			putFile(t, userSystemdUnitPath(home, defaultSystemdServiceName), "")
+			putFile(t, userSystemdUnitPath(home), "")
 			putFile(t, launchAgentPath(home, defaultDaemonLabel), "")
 			for _, program := range []string{"systemctl", "launchctl", "claude", "codex", "open", "xdg-open"} {
 				path := filepath.Join(os.Getenv("PATH"), program)

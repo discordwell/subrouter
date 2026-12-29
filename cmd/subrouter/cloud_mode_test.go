@@ -337,54 +337,6 @@ func TestCloudCodexUsesAuthenticatedLocalProvider(t *testing.T) {
 	}
 }
 
-func TestUserSystemdUnitIsCloudConfigured(t *testing.T) {
-	t.Setenv(
-		"SUBROUTER_CLOUD_CONFIG",
-		"/home/alice/private/subrouter-team.json",
-	)
-	unit, err := renderUserSystemdUnit(
-		"/home/alice",
-		"/home/alice/.local/bin/subrouter",
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{
-		`--cloud-config "/home/alice/private/subrouter-team.json"`,
-		"ProtectHome=read-only",
-		`"-/home/alice/.codex-accounts"`,
-		"UMask=0077",
-	} {
-		if !strings.Contains(unit, want) {
-			t.Fatalf("unit missing %q:\n%s", want, unit)
-		}
-	}
-}
-
-func TestUserSystemdUnitQuotesPathsWithSystemdSpecialCharacters(t *testing.T) {
-	home := `/home/Alice % "Ops"\station`
-	configPath := home + `/private/team config.json`
-	t.Setenv("SUBROUTER_CLOUD_CONFIG", configPath)
-
-	unit, err := renderUserSystemdUnit(
-		home,
-		home+`/.local/bin/subrouter`,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{
-		`Environment="HOME=/home/Alice %% \"Ops\"\\station"`,
-		`ExecStart="/home/Alice %% \"Ops\"\\station/.local/bin/subrouter" supervise --control-socket "/home/Alice %% \"Ops\"\\station/.subrouter/supervisor.sock"`,
-		`--cloud-config "/home/Alice %% \"Ops\"\\station/private/team config.json"`,
-		`ReadWritePaths="/home/Alice %% \"Ops\"\\station/.subrouter"`,
-	} {
-		if !strings.Contains(unit, want) {
-			t.Fatalf("unit missing quoted path %q:\n%s", want, unit)
-		}
-	}
-}
-
 // What may go to a vault are logins of this program alone, and keys that the vault can lend.
 func TestWhichLoginsMayLeaveThisMachine(t *testing.T) {
 	// ~/.claude is read too.

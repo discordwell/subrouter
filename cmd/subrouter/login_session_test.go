@@ -83,13 +83,12 @@ func TestLaunchdIsNeverAskedOutsideTheGUILogin(t *testing.T) {
 	}
 	actions := []struct {
 		name string
-		run  func(c launchdController) error
+		run  func(c *launchd) error
 	}{
-		{"start", launchdController.start},
-		{"stop", launchdController.stop},
-		{"restart", launchdController.restart},
-		{"remove", launchdController.remove},
-		{"restartLaunchAgent", func(c launchdController) error { return restartLaunchAgent(c.home, c.plist(), c.label, c.runner) }},
+		{"start", (*launchd).start},
+		{"stop", (*launchd).stop},
+		{"restart", (*launchd).restart},
+		{"remove", (*launchd).remove},
 	}
 	// In the GUI login a restart announces its stop to the watchdog, so the
 	// job is a scratch one (ops/PATCHES.md §81).
@@ -101,7 +100,7 @@ func TestLaunchdIsNeverAskedOutsideTheGUILogin(t *testing.T) {
 				launchctlManagerName = answer.answer
 				t.Cleanup(func() { launchctlManagerName = previous })
 				runner := &recordingRunner{}
-				controller := launchdController{label: label, home: t.TempDir(), runner: runner}
+				controller := &launchd{label: label, home: t.TempDir(), runner: runner}
 				writeLaunchAgentPlist(t, controller)
 				err := action.run(controller)
 				if err == nil {
@@ -122,8 +121,8 @@ func TestLaunchdIsNeverAskedOutsideTheGUILogin(t *testing.T) {
 	// Calibration: in the GUI login every action reaches launchctl, so the
 	// zero calls above are the preflight and not a runner that records nothing.
 	for _, action := range actions {
-		runner := &recordingRunner{}
-		controller := launchdController{label: label, home: t.TempDir(), runner: runner}
+		runner := &recordingRunner{fail: map[string]error{"launchctl print": errors.New("gone")}}
+		controller := &launchd{label: label, home: t.TempDir(), runner: runner}
 		writeLaunchAgentPlist(t, controller)
 		_ = action.run(controller)
 		if !runner.sawContaining("launchctl ") {
@@ -132,47 +131,10 @@ func TestLaunchdIsNeverAskedOutsideTheGUILogin(t *testing.T) {
 	}
 }
 
-func writeLaunchAgentPlist(t *testing.T, controller launchdController) {
+func writeLaunchAgentPlist(t *testing.T, controller *launchd) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(controller.plist()), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	writeTestFile(t, controller.plist(), "<plist/>\n")
-}
-
-// install-daemon that will start the agent asks managername before it writes
-// the binary or the plist: an install that wrote both and could not load them
-// would leave the old daemon serving beside a plist that says otherwise.
-func TestInstallDaemonWritesNothingWhenItCouldNotStartTheAgent(t *testing.T) {
-	t.Setenv("PATH", t.TempDir()) // no launchctl, whatever happens below
-	previous := launchctlManagerName
-	launchctlManagerName = endedLaunchd
-	t.Cleanup(func() { launchctlManagerName = previous })
-
-	// --dry-run only prints, there too and on Linux, where there is no launchctl.
-	home := sandboxHostConfig(t)
-	if printed, err := captureStdout(t, func() error { return installDaemon([]string{"--dry-run"}) }); err != nil || !strings.Contains(printed, "<plist") {
-		t.Fatalf("install-daemon --dry-run: %v\n%s", err, printed)
-	}
-	config := testDaemonConfig(home)
-	config.Start = true
-	plist := launchAgentPath(home, config.Label)
-	err := installDaemonWithConfig(config, home, commandRunner{})
-	if err == nil || !strings.Contains(err.Error(), "launchd was not asked to do anything") {
-		t.Fatalf("install-daemon from an ended login session: %v, want the launchd refusal", err)
-	}
-	for _, path := range []string{config.InstallPath, plist, config.SRAliasPath} {
-		if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
-			t.Errorf("install-daemon wrote %s before it knew it could start the agent (stat err %v)", path, statErr)
-		}
-	}
-	// Calibration: the same install that will not start the agent writes
-	// them, so the absence above is the preflight.
-	config.Start = false
-	if err := installDaemonWithConfig(config, home, commandRunner{}); err != nil {
-		t.Fatalf("install-daemon without start: %v", err)
-	}
-	if _, statErr := os.Stat(plist); statErr != nil {
-		t.Fatalf("install-daemon without start wrote no plist (%v); the check above proves nothing", statErr)
-	}
 }

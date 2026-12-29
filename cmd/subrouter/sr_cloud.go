@@ -1735,15 +1735,11 @@ func openBrowser(target string) {
 }
 
 func restartInstalledDaemon() error {
-	controller, err := newServiceController()
-	return restartInstalledDaemonWith(controller, err)
-}
-
-func restartInstalledDaemonWith(controller serviceController, controllerErr error) error {
-	if controllerErr != nil || controller == nil || !controller.installed() {
+	s, err := thisService()
+	if err != nil || !s.installed() {
 		return nil
 	}
-	if err := controller.restart(); err != nil {
+	if err := s.restart(); err != nil {
 		return fmt.Errorf("restart local daemon: %w", err)
 	}
 	return nil

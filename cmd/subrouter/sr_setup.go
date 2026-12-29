@@ -32,7 +32,7 @@ func runCleanup(store accounts.CodexStore, args []string, out io.Writer) error {
 	if err := parseFlagsNoPositionals(flags, args); err != nil {
 		return err
 	}
-	controller, err := newServiceController()
+	controller, err := thisService()
 	if err != nil { // no service manager here, and so no service
 		controller = nil
 	}
@@ -41,7 +41,7 @@ func runCleanup(store accounts.CodexStore, args []string, out io.Writer) error {
 
 // runCleanupWith is runCleanup with an injected controller so tests do not
 // depend on what this machine happens to have installed.
-func runCleanupWith(controller serviceController, store accounts.CodexStore, yes, purge bool, out io.Writer) error {
+func runCleanupWith(controller service, store accounts.CodexStore, yes, purge bool, out io.Writer) error {
 	plan := []string{}
 	if names := clientsHere(); len(names) > 0 {
 		plan = append(plan, "have "+strings.Join(names, " and ")+" go their own way again, on the login of their own")
@@ -183,13 +183,13 @@ type doctorCheck struct {
 // accounts present. It exits non-zero when something is broken so it can gate
 // scripts.
 func runDoctor(ctx context.Context, store accounts.CodexStore, out io.Writer) error {
-	controller, err := newServiceController()
+	controller, err := thisService()
 	return runDoctorWith(ctx, controller, err, store, out)
 }
 
 // runDoctorWith is runDoctor with an injected controller, so tests exercise the
 // reporting logic rather than this machine's launchd state.
-func runDoctorWith(ctx context.Context, controller serviceController, controllerErr error, store accounts.CodexStore, out io.Writer) error {
+func runDoctorWith(ctx context.Context, controller service, controllerErr error, store accounts.CodexStore, out io.Writer) error {
 	checks := []doctorCheck{}
 	// First, because it explains every other line here (PATCHES §47): from a
 	// shell whose macOS login session has ended the daemon still answers, so

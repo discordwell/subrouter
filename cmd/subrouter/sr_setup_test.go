@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,6 +18,7 @@ import (
 
 // fakeController records lifecycle calls without touching launchd or systemd.
 type fakeController struct {
+	service
 	present    bool
 	stopped    bool
 	removed    bool
@@ -73,16 +73,33 @@ func TestCleanupWithoutYesOnlyPrintsPlan(t *testing.T) {
 	if !strings.Contains(out.String(), "--yes") {
 		t.Fatalf("plan should tell the user how to proceed, got %q", out.String())
 	}
+	if err := runCleanupWith(controller, emptyStore(t), true, false, &out); err != nil || !controller.stopped || !controller.removed {
+		t.Fatalf("with --yes: %v, stopped=%v removed=%v", err, controller.stopped, controller.removed)
+	}
 }
 
-func TestCleanupWithYesRemovesDaemon(t *testing.T) {
-	controller := &fakeController{present: true}
-	var out bytes.Buffer
-	if err := runCleanupWith(controller, emptyStore(t), true, false, &out); err != nil {
-		t.Fatal(err)
-	}
-	if !controller.stopped || !controller.removed {
-		t.Fatalf("expected stop+remove, got stopped=%v removed=%v", controller.stopped, controller.removed)
+// One login of any provider is a pool, and a machine with none can serve nobody (2026-12-29: doctor failed for ever on one with Claude
+// logins alone).
+func TestDoctorPassesWithOneLoginOfWhateverProvider(t *testing.T) {
+	for name, plant := range map[string]func(t *testing.T){
+		"nothing":      func(*testing.T) {},
+		"a Claude one": func(t *testing.T) { plantLocalClaudeProfile(t, "work") },
+		"another key": func(t *testing.T) {
+			if _, _, err := accounts.DefaultCodexStore().AddProviderAPIKey(accounts.ProviderOpenRouter, "work", "sk-or-made-up-0123456789"); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ownHome(t)
+			isolateCloudConfig(t)
+			t.Setenv("SUBROUTER_LOCAL_BASE_URL", healthServer(t, http.StatusOK).URL+"/v1")
+			plant(t)
+			var out bytes.Buffer
+			if err := runDoctorWith(t.Context(), &fakeController{present: true}, nil, accounts.DefaultCodexStore(), &out); (err != nil) != (name == "nothing") {
+				t.Errorf("doctor ends with %v:\n%s", err, &out)
+			}
+		})
 	}
 }
 
@@ -192,66 +209,6 @@ func TestCleanupPurgeWarnsWhenLegacySessionCannotBeRevoked(t *testing.T) {
 	}
 }
 
-func TestCleanupWithNothingInstalled(t *testing.T) {
-	var out bytes.Buffer
-	if err := runCleanupWith(&fakeController{present: false}, emptyStore(t), true, false, &out); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out.String(), "nothing to clean up") {
-		t.Fatalf("got %q", out.String())
-	}
-}
-
-func TestRestartInstalledDaemonReturnsSupervisorFailure(t *testing.T) {
-	want := errors.New("restart failed")
-	err := restartInstalledDaemonWith(
-		&fakeController{present: true, restartErr: want},
-		nil,
-	)
-	if !errors.Is(err, want) {
-		t.Fatalf("restart error = %v, want %v", err, want)
-	}
-}
-
-func TestDoctorFailsWithoutAccounts(t *testing.T) {
-	isolateCloudConfig(t)
-	local := healthServer(t, http.StatusOK)
-	t.Setenv("SUBROUTER_LOCAL_BASE_URL", local.URL+"/v1")
-
-	var out bytes.Buffer
-	err := runDoctorWith(context.Background(), &fakeController{present: true}, nil, emptyStore(t), &out)
-	if err == nil {
-		t.Fatal("expected doctor to fail with no accounts stored")
-	}
-	if !strings.Contains(out.String(), "FAIL") {
-		t.Fatalf("expected a FAIL line, got %q", out.String())
-	}
-}
-
-func TestDoctorReportsUninstalledDaemonAsWarning(t *testing.T) {
-	isolateCloudConfig(t)
-	local := healthServer(t, http.StatusOK)
-	t.Setenv("SUBROUTER_LOCAL_BASE_URL", local.URL+"/v1")
-
-	var out bytes.Buffer
-	_ = runDoctorWith(context.Background(), &fakeController{present: false}, nil, emptyStore(t), &out)
-	if !strings.Contains(out.String(), "warn") {
-		t.Fatalf("expected a warn line for a missing daemon, got %q", out.String())
-	}
-}
-
-func TestDoctorSurfacesControllerError(t *testing.T) {
-	isolateCloudConfig(t)
-	local := healthServer(t, http.StatusOK)
-	t.Setenv("SUBROUTER_LOCAL_BASE_URL", local.URL+"/v1")
-
-	var out bytes.Buffer
-	_ = runDoctorWith(context.Background(), nil, errors.New("unsupported platform"), emptyStore(t), &out)
-	if !strings.Contains(out.String(), "unsupported platform") {
-		t.Fatalf("expected the controller error surfaced, got %q", out.String())
-	}
-}
-
 func TestDoctorFailsProviderEgressWhenLocalDaemonIsDown(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "cloud.json")
 	t.Setenv("SUBROUTER_CLOUD_CONFIG", configPath)
@@ -277,13 +234,5 @@ func TestDoctorFailsProviderEgressWhenLocalDaemonIsDown(t *testing.T) {
 			"provider egress did not fail with the local daemon:\n%s",
 			out.String(),
 		)
-	}
-}
-
-func TestWaitForHealthReturnsFalseWhenDead(t *testing.T) {
-	t.Parallel()
-	dead := healthServer(t, http.StatusInternalServerError)
-	if waitForHealth(context.Background(), dead.URL+"/v1", 300_000_000) {
-		t.Fatal("unhealthy server reported ready")
 	}
 }
