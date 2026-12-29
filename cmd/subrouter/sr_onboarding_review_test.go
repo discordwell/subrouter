@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -88,7 +89,8 @@ func TestACommandThatFailsKeepsTheRenewedLogin(t *testing.T) {
 }
 
 // A logout renews its session to end it, since the token that is stored may have run out. The login goes from this machine once the
-// session is over, and with it the team's key from Codex's settings. It stays, in its newest form, while that is not known.
+// session is over, and with it the team's key from Codex's settings. It stays, in its newest form, while that is not known, and while
+// Codex's settings could not be changed, or no second logout would finish that.
 func TestWhatALogoutLeavesHere(t *testing.T) {
 	const renewed = `{"access_token":"fresh-access","refresh_token":"fresh-refresh"}`
 	for _, row := range []struct {
@@ -97,12 +99,14 @@ func TestWhatALogoutLeavesHere(t *testing.T) {
 		renewalSays, endSays string
 		says                 string
 		left                 string // the refresh token
+		stuck                bool   // whether Codex's settings cannot be written
 	}{
 		{name: "it ends", renewal: http.StatusOK, renewalSays: renewed, end: http.StatusNoContent, says: "Logged out of cmux.com"},
 		{name: "it had run out", renewal: http.StatusBadRequest, renewalSays: `{"code":"REFRESH_TOKEN_EXPIRED"}`, says: "already expired or revoked"},
 		{name: "it was ended elsewhere", renewal: http.StatusOK, renewalSays: renewed, end: http.StatusNotFound, endSays: `{"code":"SESSION_NOT_FOUND"}`, says: "already expired or revoked"},
 		{name: "the client is refused", renewal: http.StatusBadRequest, renewalSays: `{"code":"INVALID_CLIENT"}`, says: "kept so logout can be retried", left: "refresh"},
 		{name: "no answer to the renewal", renewal: http.StatusServiceUnavailable, says: "kept so logout can be retried", left: "refresh"},
+		{name: "Codex's settings are stuck", renewal: http.StatusOK, renewalSays: renewed, end: http.StatusNoContent, says: "rerun 'sr logout'", left: "fresh-refresh", stuck: true},
 		{name: "no answer to the end", renewal: http.StatusOK, renewalSays: renewed, end: http.StatusServiceUnavailable, says: "refreshed local credentials were kept", left: "fresh-refresh"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -128,6 +132,12 @@ func TestWhatALogoutLeavesHere(t *testing.T) {
 			codex, err := writeCodexConfigForServer(hostedServer(signedInAs(t)))
 			if err != nil {
 				t.Fatal(err)
+			}
+			if row.stuck {
+				if err := errors.Join(os.Rename(codex, codex+".kept"), os.Mkdir(codex, 0o700)); err != nil {
+					t.Fatal(err)
+				}
+				codex += ".kept"
 			}
 			err = runner.cloudLogout(t.Context())
 			if there := strings.Contains(readFile(t, codex), hostedTestKey); there != (row.left != "") {
