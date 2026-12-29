@@ -449,6 +449,7 @@ const (
 	generationReplacement
 )
 
+// startWorkerGeneration returns the worker with the error where that still runs, and the caller has to end it.
 func startWorkerGeneration(ctx context.Context, config supervisorConfig, role generationRole, sockets []heldSocket) (*workerGeneration, error) {
 	launchArgs, launchEnv, err := resolveWorkerLaunch(config)
 	if err != nil {
@@ -528,6 +529,9 @@ func startWorkerGeneration(ctx context.Context, config supervisorConfig, role ge
 		// hiding a hard failure. Only an unready-but-answering worker is worth
 		// serving with.
 		refuse := ctx.Err() != nil || role == generationReplacement && (config.incumbentReady == nil || config.incumbentReady())
+		if role == generationReplacement && refuse && answered && !workerAlreadyExited(generation) {
+			return generation, err // it works, and may be renewing a login, so whoever asked for it lets it end that
+		}
 		if refuse || workerAlreadyExited(generation) || !answered {
 			terminateWorker(generation, time.Second)
 			return nil, err
@@ -897,11 +901,11 @@ func (s *supervisor) changeWorker(start string, asked bool) error {
 		}
 	}
 	next, err := startWorkerGeneration(s.running, config, role, sockets)
-	if err != nil {
+	if next == nil {
 		s.closeNew(sockets)
 		return err
 	}
-	if asked {
+	if err == nil && asked {
 		err = s.look(next)
 	}
 	if err == nil {

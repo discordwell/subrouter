@@ -263,6 +263,10 @@ func runFakeWorker() {
 			retiredOnce.Do(func() { close(retired) })
 			if sig == syscall.SIGTERM {
 				_ = server.Shutdown(context.Background())
+				if path := os.Getenv("SUBROUTER_TEST_FAKE_WORKER_RENEWS"); path != "" { // a login, and the provider takes its time
+					time.Sleep(2 * time.Second)
+					_ = os.WriteFile(path, nil, 0o600)
+				}
 				os.Exit(0)
 			}
 			for _, listener := range handed {
