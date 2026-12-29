@@ -259,13 +259,13 @@ subrouter serve \
   --transcript-max-local-bytes 2GiB
 ```
 
-Google works on Google's own machines alone, since the daemon signs in there as the machine. Azure takes the storage account's key, or a SAS that may read, add, create and write.
+Google works on Google's own machines alone, since the daemon signs in there as the machine. The machine's service account needs `storage.objects.get`, `.list`, `.create` and `.delete` on the bucket, which the role Storage Object User has. Azure takes the storage account's key, or a SAS of the container that may read, add, create and write (`sp=racw`). A server with tenants also has to list and delete there (`sp=racwdl`), or the copies of a deleted tenant's transcripts stay.
 
 - The copy runs every 5 minutes (`--transcript-gcs-sync-interval`), never on the path of a request, and leaves out a file that was written to in the last 2 minutes. A pass that takes longer than 30 minutes (`--transcript-gcs-sync-timeout`) ends, and the next goes on where it stopped. One file that is refused holds up no other.
 - `--transcript-local-retention` and `--transcript-max-local-bytes` delete the oldest files here. A file goes only once every destination that is set has all of it.
 - Nothing in the cloud is written over by another file. A chat that goes on after its file was deleted here begins a new file, and its copy gets a name of its own beside the first: `<session>.<mark>.jsonl`.
 - Azure gets each byte once, as an append blob, at 2 MiB/s at most (`--transcript-azure-max-bytes-per-second`, `0` for no cap), since the turns share the line. Google gets a file whole each time that it has grown.
-- When a tenant is deleted, the copies of their transcripts are deleted too. The credential has to allow it.
+- When a tenant is deleted, their keys, their logins and their files here go first, and then the copies. The log names a cloud that does not answer or refuses, and it is asked again until they are gone.
 
 For best cache behavior, clients should send a stable header per conversation:
 
