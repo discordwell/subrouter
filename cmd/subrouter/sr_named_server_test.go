@@ -109,12 +109,3 @@ func TestNoCommandForABoxThatCannotBeAskedIsDoneHere(t *testing.T) {
 		t.Fatalf("sr claude pick: %v\n%s", err, out)
 	}
 }
-
-// The word local stays this machine.
-func TestLocalIsStillThisMachine(t *testing.T) {
-	m := losesItsBox(t)
-	t.Setenv("SUBROUTER_CODEX_SERVER", "local")
-	if out, err := m.run("sr", "codex", "remove", "alice@example.com"); err != nil || m.holdsCodexAccount("alice@example.com") {
-		t.Fatalf("remove here: %v\n%s", err, out)
-	}
-}

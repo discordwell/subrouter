@@ -26,7 +26,7 @@ func TestACodexCommandSaysWhatItDidToThePool(t *testing.T) {
 	const alice, bob = "alice@example.com", "bob@example.com"
 	for _, command := range []string{"switch " + bob, "pick", "", "import", "codex add " + bob} {
 		for _, origin := range []accounts.CodexOAuthCredentialOrigin{accounts.CodexOAuthOriginIsolatedServerLogin, accounts.CodexOAuthOriginInteractiveImport, ""} {
-			for _, inCodex := range []string{"nothing", alice, bob, "the pool's login of " + bob} {
+			for _, inCodex := range []string{"nothing", alice, bob, "the pool's login of " + alice, "the pool's login of " + bob} {
 				if nobodys := inCodex == "nothing"; command == "import" && nobodys || (command == "pick" || command == "") && (!nobodys || origin == "") {
 					continue
 				}
@@ -47,6 +47,8 @@ func TestACodexCommandSaysWhatItDidToThePool(t *testing.T) {
 					case "nothing":
 					case alice, bob:
 						writeActiveCodex(t, login(inCodex, "own-", 3*time.Hour))
+					case "the pool's login of " + alice: // and Codex has renewed it
+						writeActiveCodex(t, login(alice, "pool-", 3*time.Hour))
 					default: // it runs out sooner, so the switch keeps the pool's copy at first
 						writeActiveCodex(t, login(bob, "pool-", time.Hour))
 					}
