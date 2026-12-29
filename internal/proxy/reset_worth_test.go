@@ -109,8 +109,8 @@ func TestFromWhenAResetGoesAtTheNextLimit(t *testing.T) {
 	same.ID = "0"
 	both := holds(50, 1)
 	both.Resets = append(both.Resets, accounts.HeldReset{Kind: accounts.ResetKindClaudeFable, Count: 1, ExpiresAt: ends.Format(time.RFC3339), Expiry: accounts.ResetExpiryRead})
-	if half != 126*time.Hour {
-		t.Errorf("half a week is left, and goes in half a week: %v before it ends, want half as much again", half)
+	if want := time.Duration(resetWindowMargin * float64(oneWeek/2)); half != want {
+		t.Errorf("half a week is left, and goes in half a week: %v before it ends, want %v", half, want)
 	}
 	for name, c := range map[string]struct{ got, more, less time.Duration }{
 		"most is spent":            {before(1, holds(95, 1)), 24*time.Hour - 1, 24*time.Hour + 1},

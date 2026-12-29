@@ -3,7 +3,6 @@ package proxy
 import (
 	"cmp"
 	"encoding/json"
-	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -15,9 +14,6 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/config"
 )
-
-// PATCHES §92.2: burn per account, the pool figure and its trend, and the
-// route that serves them.
 
 const burnDay = 24 * time.Hour
 
@@ -57,31 +53,15 @@ func burnHistory(t *testing.T, now time.Time) *UsageHistory {
 	return h
 }
 
-// burnReport is the route as a loopback reader gets it.
-func burnReport(t *testing.T, server Server) UsageBurnReport {
+// burnReport is the route as a program on this machine gets it.
+func burnReport(t *testing.T, server Server) (report UsageBurnReport) {
 	t.Helper()
-	status, body := burnRoute(t, server)
-	if status != http.StatusOK {
-		t.Fatalf("%s = %d: %s", UsageBurnPath, status, body)
-	}
-	var report UsageBurnReport
-	if err := json.Unmarshal(body, &report); err != nil {
-		t.Fatalf("%s did not decode: %v\n%s", UsageBurnPath, err, body)
+	page := httptest.NewRecorder()
+	server.Handler().ServeHTTP(page, loopbackRequest(http.MethodGet, UsageBurnPath, ""))
+	if err := json.Unmarshal(page.Body.Bytes(), &report); page.Code != http.StatusOK || err != nil {
+		t.Fatalf("%s = %d (%v): %s", UsageBurnPath, page.Code, err, page.Body)
 	}
 	return report
-}
-
-func burnRoute(t *testing.T, server Server) (int, []byte) {
-	t.Helper()
-	srv := httptest.NewServer(server.Handler())
-	defer srv.Close()
-	resp, err := http.Get(srv.URL + UsageBurnPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	return resp.StatusCode, body
 }
 
 func poolMeter(t *testing.T, report UsageBurnReport, provider, meter string) UsagePoolMeter {
