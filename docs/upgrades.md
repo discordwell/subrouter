@@ -328,14 +328,18 @@ There is intentionally no drain timeout. A routine upgrade never terminates a wo
 
 ## Coming from upstream's program
 
-What you could type, set, call or read in manaflow-ai/subrouter (up to its commit ec86e8cb) works here and says what it said, but for this:
+What manaflow-ai/subrouter takes and answers, up to its commit ec86e8cb, this program takes and answers too. These are the exceptions that we know of:
 
-| Gone | What there is now |
+| Upstream | What there is now |
 |---|---|
-| `failures` on `/_subrouter/traffic`, the last 32 requests that failed | `sr errors`, and `error-events.jsonl` in the state folder. They have more of each, and outlive a restart |
-| `recovery_counters.*.persistent_retries` and the counters for Claude on `/_subrouter/health` | Nothing. The ways of trying again that they counted are gone, and they stood at 0 |
-| `/etc/subrouter-version`, which `install.sh` wrote as root without being asked | `subrouter version`. The file is written where `SUBROUTER_VERSION_FILE` names it |
+| `failures` on `/_subrouter/traffic`, the last 32 requests that failed | `sr errors`, and `error-events.jsonl` in the state folder. They have more of each, and outlive a restart. The daemon's own refusals are in its log |
+| `/_subrouter/cutover-challenge`, by which a new worker proves itself before it takes over | `sr update`. The supervisor tries a new build on real turns and takes it back by itself ([Worker upgrade](#worker-upgrade)) |
+| `SUBROUTER_SHADOW_HEALTH_KEY_FILE`, and the header `X-Subrouter-Shadow-Challenge` on `/_subrouter/health` | Nothing reads them. The log says so at the start when the variable is set |
+| The build tag `subrouter_bakefault`, a build that fails on purpose | `EDGE_FAULT`, which plants a fault of yours and plays the net on it (`internal/edge/README.md`) |
+| `persistent_retries`, and the counters of Claude, in `recovery_counters` on `/_subrouter/health` | Nothing. The way of trying again that they counted is gone, and they stood at 0 |
+| `/etc/subrouter-version`, which `install.sh` writes as root without being asked | `subrouter version`. The file is written where `SUBROUTER_VERSION_FILE` names it |
 | `claude-credential-last-ok.state`, when each Claude login last worked | `last_ok_at` in `claude-credential-deaths.jsonl`, as far as the running daemon knows it. The file made turns wait for the disk |
-| `--reset-credit-autospend`: `reset_advice` on the usage page, and the rule by which `spend` used a credit | `spend` means `claim_resets` in `config.json`, whose rule also knows Claude's resets. `auto_reset` on the usage page says what it did or would do |
-| A bare `sr reset`, and `sr reset --min-wait D`, which used a saved reset on the account that it helps most | `sr reset --best`, with `--min-wait D` beside it. A bare `sr reset` lists the saved resets and uses none |
-| `--stack-legacy-key-grace` by itself for 30 days | The flag, off unless you name it. With `--stack-legacy-key-grace 720h` a key that a Stack team got before such keys named their rights opens everything of that team for 30 days from the first start with it, and no later start puts that off |
+| `reset_advice` on the usage page, and the rule by which `--reset-credit-autospend spend` uses a credit | `spend` means `claim_resets` in `config.json`, whose rule also knows Claude's resets. `auto_reset` on the usage page says what it did or would do |
+| A bare `sr reset`, and `sr reset --min-wait D`, which use a saved reset on the account that it helps most | `sr reset --best`, with `--min-wait D` beside it. A bare `sr reset` lists the saved resets and uses none |
+| `--stack-legacy-key-grace` of 30 days without being asked | The flag, off unless you name it. With `--stack-legacy-key-grace 720h` a key that a Stack team got before such keys named their rights opens everything of that team for 30 days from the first start with it, and no later start puts that off |
+| Settings for the waits and moves at a model without room (`SUBROUTER_CODEX_OVERLOAD_*`, `SUBROUTER_CODEX_CAPACITY_RETRY_*`) and a few more | They are constants. The log names each one that is still set |
