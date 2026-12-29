@@ -749,54 +749,6 @@ func TestMembershipCallerRelayedFromAPeerNeverLearnsTheAccount(t *testing.T) {
 	}
 }
 
-// While a cutover challenge is armed, the challenged turn logs the
-// privacy-safe line instead of the ordinary one. It still names the caller: a
-// token name says which credential, never which account.
-func TestCutoverCanaryLineNamesTheCaller(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"ok":true}`))
-	}))
-	defer upstream.Close()
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server, tokens := membershipPoolServer(t, upstreamURL)
-	var logs syncBuffer
-	server.Logger = slog.New(slog.NewTextHandler(&logs, nil))
-	prompt := "Reply with exactly " + testCutoverMarker
-	server.cutoverChallenges = armedCutoverRegistry(prompt, "selected")
-	server.ActiveSessions = NewActiveSessions()
-	front := httptest.NewServer(server.Handler())
-	defer front.Close()
-
-	req, err := http.NewRequest(http.MethodPost, front.URL+"/v1/responses", strings.NewReader(`{"model":"gpt-5","input":"`+prompt+`"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+tokens.membership)
-	req.Header.Set("X-Subrouter-Agent", "codex")
-	req.Header.Set("X-Subrouter-Session", "selected")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	var canary string
-	for _, line := range strings.Split(logs.String(), "\n") {
-		if strings.Contains(line, `msg="proxy request"`) && strings.Contains(line, "cutover_marker_hash=") {
-			canary = line
-		}
-	}
-	if canary == "" {
-		t.Fatalf("calibration: no canary proxy request line (status %d).\nlog:\n%s", resp.StatusCode, logs.String())
-	}
-	if !strings.Contains(canary, "caller=alice") {
-		t.Fatalf("the canary line does not name the caller: %s", canary)
-	}
-}
-
 // The relayed websocket: a Codex turn this daemon sends to its peer comes back
 // with the peer's account stamp on the upgrade, and this daemon adds the
 // peer's name. Neither reaches a membership caller.

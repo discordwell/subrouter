@@ -352,7 +352,7 @@ func TestPublicAdminMountsOnlyTheMarkedRoutes(t *testing.T) {
 	// possession or relay a peer's roster stay off the public listener.
 	for _, path := range []string{
 		"/internal/v1/session-leases", "/_subrouter/stream-stats",
-		"/_subrouter/reload-accounts", "/_subrouter/cutover-challenge",
+		"/_subrouter/reload-accounts",
 		"/_subrouter/pool", "/_subrouter/pool.json", "/_subrouter/pool/pin", "/_subrouter/dashboard",
 		PeersUsageStatusPath,
 	} {

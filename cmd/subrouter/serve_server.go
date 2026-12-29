@@ -69,7 +69,6 @@ func (w *worker) buildServer(activeGenerationCtx context.Context) {
 		Lifecycle:                proxy.NewLifecycle(),
 		ClientRetryAfterMax:      proxy.DefaultClientRetryAfterMax,
 		AdminToken:               *w.adminToken,
-		ShadowHealthKey:          w.shadowHealthKey,
 		AccountImportToken:       *w.accountImportToken,
 		PublicURL:                *w.publicURL,
 		TailnetAuth:              w.tailnetAuthorizer,

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -61,38 +60,9 @@ func secretValue(explicit, valueName, fileName string) (string, error) {
 	return secretFromEnvironment(valueName, fileName)
 }
 
-func shadowHealthKeyFromEnvironment() ([]byte, error) {
-	const fileName = "SUBROUTER_SHADOW_HEALTH_KEY_FILE"
-	path := strings.TrimSpace(os.Getenv(fileName))
-	if path == "" {
-		return nil, nil
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", fileName, err)
-	}
-	defer file.Close()
-	body, err := io.ReadAll(io.LimitReader(file, maxSecretFileBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", fileName, err)
-	}
-	if len(body) > maxSecretFileBytes {
-		return nil, fmt.Errorf("read %s: key exceeds %d bytes", fileName, maxSecretFileBytes)
-	}
-	value := strings.TrimSpace(string(body))
-	key, err := hex.DecodeString(value)
-	if err != nil || len(key) != 32 {
-		return nil, fmt.Errorf("read %s: key must be exactly 32 bytes encoded as hexadecimal", fileName)
-	}
-	return key, nil
-}
-
-// readSecrets reads the key of the shadow rehearsal, and the two shared tokens of a server of tenants. On every other daemon each
-// administrator has a token of their own (access-tokens.json).
+// readSecrets reads the two shared tokens of a server of tenants. On every other daemon each administrator has a token of their own
+// (access-tokens.json).
 func (w *worker) readSecrets() (err error) {
-	if w.shadowHealthKey, err = shadowHealthKeyFromEnvironment(); err != nil {
-		return err
-	}
 	if !*w.multiTenant {
 		if *w.adminToken+*w.accountImportToken != "" && !accesstoken.NewChecker(accesstoken.PathIn(filepath.Dir(*w.sessionPath)), nil).EverHadAdmin() {
 			// Without a word it would take each caller of its private address as its administrator (administrationIsOpen).

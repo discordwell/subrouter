@@ -1,9 +1,6 @@
 package proxy
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"net/http"
 	"os"
 	"strings"
@@ -18,13 +15,6 @@ import (
 const (
 	AccountImportEnabled  = "enabled"
 	AccountImportDisabled = "disabled"
-
-	// ShadowHealthChallengeHeader is an opt-in challenge used by the disposable
-	// shadow rehearsal helper to prove that it reached the candidate it started.
-	// Ordinary health clients do not send it and see no shadow-only fields.
-	ShadowHealthChallengeHeader = "X-Subrouter-Shadow-Challenge"
-	ShadowHealthProofField      = "shadow_candidate_proof"
-	shadowHealthDomain          = "subrouter-shadow-health-v1\x00"
 )
 
 // handleHealth is upstream's health body, served on both listeners (owner
@@ -45,9 +35,6 @@ func (s Server) handleHealth(w http.ResponseWriter, request *http.Request) {
 		if id, proof, err := accounts.StoreAuthorityProof(s.AccountRef.store.Dir, challenge); err == nil {
 			payload["account_store_id"], payload["account_store_proof"] = id, proof
 		}
-	}
-	if proof, ok := s.shadowHealthProof(request.Header.Get(ShadowHealthChallengeHeader)); ok {
-		payload[ShadowHealthProofField] = proof
 	}
 	payload["codex_provider_selection"] = true
 	// Automatic resets (PATCHES §93.3, §94.3): the mode, the owner's condition
@@ -102,20 +89,6 @@ func (s Server) handleHealth(w http.ResponseWriter, request *http.Request) {
 	}
 	payload["recovery_counters"] = map[string]RecoveryCounters{"codex": s.recoveryCounters.snapshot(time.Now())}
 	writeJSON(w, payload)
-}
-
-func (s Server) shadowHealthProof(challengeHex string) (string, bool) {
-	if len(s.ShadowHealthKey) != sha256.Size || len(challengeHex) != hex.EncodedLen(sha256.Size) {
-		return "", false
-	}
-	challenge, err := hex.DecodeString(challengeHex)
-	if err != nil || len(challenge) != sha256.Size {
-		return "", false
-	}
-	mac := hmac.New(sha256.New, s.ShadowHealthKey)
-	_, _ = mac.Write([]byte(shadowHealthDomain))
-	_, _ = mac.Write(challenge)
-	return hex.EncodeToString(mac.Sum(nil)), true
 }
 
 // AccountImportState reports whether this server can accept `sr add` uploads.

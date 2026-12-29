@@ -9,7 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -60,42 +60,24 @@ func TestPublicAdminNeverMountsTranscripts(t *testing.T) {
 			}
 		}
 	}
-	for _, path := range paths {
-		if PublicAdminPath(path) {
-			t.Errorf("PublicAdminPath(%q) = true; transcripts are private", path)
-		}
-	}
 }
 
-// The client-side copy of the allowlist (PublicAdminPath, which `sr` reads to
-// decide whether a box's public admin path could answer a route) is exactly
-// the set of routes routeTable marks publicAdmin.
+// What the internet may command, with an administrator's token and public_admin. A mark in routeTable alone would open one more route
+// without anybody seeing it: every other test takes the marks for right.
 func TestPublicAdminPathsAreTheMarkedRoutes(t *testing.T) {
-	server, _ := rolePoolServer(t, okUpstream(t))
+	want := []string{"/_subrouter/drain", "/_subrouter/drain-status", "/_subrouter/resume", "/_subrouter/accounts", "/_subrouter/account-status",
+		"/_subrouter/usage-status", AccountLedgerPath, "/_subrouter/qwen-console", "/_subrouter/rate-limit-reset", "/_subrouter/reset-credits",
+		ClaudeResetPath, FirstPath, "/_subrouter/account-import", "/_subrouter/sessions", "/_subrouter/bedrock-cost", "/_subrouter/azure-codex-cost"}
 	var marked []string
-	for _, route := range server.normalized().routeTable() {
+	for _, route := range (Server{}).normalized().routeTable() {
 		if route.publicAdmin {
 			marked = append(marked, route.pattern)
-			path := route.pattern
-			if strings.HasSuffix(path, "/") {
-				path += "probe"
-			}
-			if !PublicAdminPath(path + "?x=1") {
-				t.Errorf("PublicAdminPath(%q) = false for a marked route", path)
-			}
 		}
 	}
-	listed := append([]string(nil), publicAdminPatterns...)
-	sort.Strings(marked)
-	sort.Strings(listed)
-	if strings.Join(marked, "\n") != strings.Join(listed, "\n") {
-		t.Fatalf("publicAdminPatterns drifted from routeTable:\nmarked:\n  %s\nlisted:\n  %s",
-			strings.Join(marked, "\n  "), strings.Join(listed, "\n  "))
-	}
-	for _, path := range []string{"/_subrouter/tenants", PeersUsageStatusPath, "/_subrouter/usage-status/x"} {
-		if PublicAdminPath(path) {
-			t.Errorf("PublicAdminPath(%q) = true; it is private", path)
-		}
+	slices.Sort(want)
+	slices.Sort(marked)
+	if !slices.Equal(marked, want) {
+		t.Fatalf("open to an administrator from the internet:\n%q\nwant\n%q", marked, want)
 	}
 }
 
