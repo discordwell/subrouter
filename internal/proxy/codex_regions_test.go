@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -81,8 +81,7 @@ func regionProxy(t *testing.T, name string, pool *url.URL, calls *atomic.Int32) 
 		_, _ = io.Copy(w, response.Body)
 	}))
 	t.Cleanup(server.Close)
-	parsed, _ := url.Parse(server.URL)
-	return parsed
+	return mustURL(t, server.URL)
 }
 
 // regionPool is one region's Codex backend: it serves HTTP turns and
@@ -92,18 +91,16 @@ type regionPool struct {
 	fail    func() bool
 	http    atomic.Int32
 	creates atomic.Int32
-	server  *httptest.Server
 	url     *url.URL
-	sawTest atomic.Bool
 }
 
 func newRegionPool(t *testing.T, name string, fail func() bool) *regionPool {
 	t.Helper()
 	pool := &regionPool{name: name, fail: fail}
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	pool.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get(codexFaultHeader) != "" {
-			pool.sawTest.Store(true)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if told := internalHeaders(r.Header); len(told) > 0 && !slices.Equal(told, []string{codexEgressHeader}) { // which regionProxy puts on
+			t.Errorf("OpenAI is told %v", told)
 		}
 		if websocket.IsWebSocketUpgrade(r) {
 			conn, err := upgrader.Upgrade(w, r, nil)
@@ -132,8 +129,8 @@ func newRegionPool(t *testing.T, name string, fail func() bool) *regionPool {
 		}
 		codexEgressWriteCompleted(w, name)
 	}))
-	t.Cleanup(pool.server.Close)
-	pool.url, _ = url.Parse(pool.server.URL)
+	t.Cleanup(server.Close)
+	pool.url = mustURL(t, server.URL)
 	return pool
 }
 
@@ -160,75 +157,54 @@ func newRegionRig(t *testing.T, local *regionPool, regions ...*regionPool) *regi
 	return rig
 }
 
-// The same-account capacity ladder replays out of another region: the
-// local pool refuses, the very next attempt leaves through an egress, and
-// the request is absorbed without the egress fallback layer ever running.
-func TestCodexRegionsLadderRotatesRegion(t *testing.T) {
-	for _, path := range []string{"/responses", "/backend-api/codex/responses"} {
-		local := newRegionPool(t, "local", always(true))
-		fra := newRegionPool(t, "fra", always(false))
-		rig := newRegionRig(t, local, fra)
-		rig.server.CodexOverloadFailover = &CodexOverloadFailoverConfig{}
-		status, body, _ := postRegionTurn(t, newProxyTestServer(t, rig.server.Handler()).URL+path, "")
-		if status != http.StatusOK || !strings.Contains(body, "served-from-fra") || local.http.Load() != 1 || fra.http.Load() != 1 {
-			t.Errorf("%s: status=%d body=%s after local=%d fra=%d, want the Frankfurt stream after one attempt each", path, status, body, local.http.Load(), fra.http.Load())
-		}
-	}
-}
-
-// postRegionTurn sends a turn, with a test fault unless it is "", and says which region answered.
-func postRegionTurn(t *testing.T, at, fault string) (status int, body, region string) {
-	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, at, strings.NewReader(`{"model":"gpt-6-astra","session_id":"region-turn","input":[]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if fault != "" {
-		req.Header.Set(codexFaultHeader, fault)
-	}
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	got, _ := io.ReadAll(response.Body)
-	return response.StatusCode, string(got), response.Header.Get(codexRegionHeader)
-}
-
-// The test fault is honored only when enabled, and only from loopback; it
-// never reaches upstream either way.
-func TestCodexRegionsFaultInjection(t *testing.T) {
-	local := newRegionPool(t, "local", always(false))
-	fra := newRegionPool(t, "fra", always(false))
-	off, on := newRegionRig(t, local, fra), newRegionRig(t, local, fra)
-	on.server.CodexFaultInjection = true
-	frankfurt := on.server.CodexEgress.Proxies[0].Host
-	for _, c := range []struct {
-		name, fault, body string
-		rig               *regionRig
-		local, fra        int32 // turns that each has had by then
+// Codex has room by region. A turn that the one here has none for goes out at once through the next, on the same account and by
+// either address that Codex uses. X-Subrouter-Test-Fault plays that, but only where it is switched on, and only for this
+// machine. Neither OpenAI nor the region is told of it.
+func TestARegionWithoutRoomPassesATurnOn(t *testing.T) {
+	for _, row := range []struct {
+		name, path string
+		full       bool // the region here has no room
+		on         bool
+		fault      string
+		want       string // who serves. "": nobody
+		local, fra int32  // turns that each has had
 	}{
-		{"off", "capacity=local", "served-from-local", off, 1, 0},
-		{"on", "capacity=local", "served-from-fra", on, 1, 1},
-		{"on, every region", "capacity=local," + frankfurt, "", on, 1, 1},
+		{"no room here", "/responses", true, false, "", "fra", 1, 1},
+		{"no room here, and the other address", "/backend-api/codex/responses", true, false, "", "fra", 1, 1},
+		{"a fault, switched off", "/responses", false, false, "capacity=local", "local", 1, 0},
+		{"a fault here", "/responses", false, true, "capacity=local", "fra", 0, 1},
+		{"a fault everywhere", "/responses", false, true, "capacity=local,FRA", "", 0, 0},
 	} {
-		status, body, region := postRegionTurn(t, newProxyTestServer(t, c.rig.server.Handler()).URL+"/responses", c.fault)
-		if (status == http.StatusOK) != (c.body != "") || !strings.Contains(body, c.body) || local.http.Load() != c.local || fra.http.Load() != c.fra {
-			t.Errorf("%s: status=%d body=%s after local=%d fra=%d, want %q after %d and %d", c.name, status, body, local.http.Load(), fra.http.Load(), c.body, c.local, c.fra)
+		local, fra := newRegionPool(t, "local", always(row.full)), newRegionPool(t, "fra", always(false))
+		rig := newRegionRig(t, local, fra)
+		rig.server.CodexOverloadFailover, rig.server.CodexFaultInjection = &CodexOverloadFailoverConfig{}, row.on
+		exit := rig.server.CodexEgress.Proxies[0].Host
+		r, err := http.NewRequest(http.MethodPost, newProxyTestServer(t, rig.server.Handler()).URL+row.path, strings.NewReader(`{"model":"gpt-6-astra","session_id":"s","input":[]}`))
+		if err != nil {
+			t.Fatal(err)
 		}
-		if c.body == "served-from-fra" && region != frankfurt {
-			t.Errorf("%s=%q, want the Frankfurt proxy", codexRegionHeader, region)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Subrouter-Retry-Policy", "autonomous") // as some clients still say
+		if row.fault != "" {
+			r.Header.Set(codexFaultHeader, strings.Replace(row.fault, "FRA", exit, 1))
 		}
-	}
-	if local.sawTest.Load() || fra.sawTest.Load() {
-		t.Error("the test fault header reached upstream")
+		response, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		served := row.want != ""
+		if (response.StatusCode == http.StatusOK) != served || served && !strings.Contains(string(got), "served-from-"+row.want) || local.http.Load() != row.local || fra.http.Load() != row.fra {
+			t.Errorf("%s: %d %s after %d turns here and %d there, want %q after %d and %d", row.name, response.StatusCode, got, local.http.Load(), fra.http.Load(), row.want, row.local, row.fra)
+		}
+		if region := response.Header.Get(codexRegionHeader); row.want == "fra" && region != exit {
+			t.Errorf("%s: %s is %q, want %s", row.name, codexRegionHeader, region, exit)
+		}
 	}
 }
 
-// noTurnRetryDelay removes the region retry's backoff. It and the turn
-// fixtures below are upstream's, from its codex_websocket_turn_retry_test.go,
-// whose autonomous tests (#505) this fork does not carry.
+// noTurnRetryDelay removes the region retry's backoff.
 func noTurnRetryDelay(int) time.Duration { return 0 }
 
 const (
@@ -238,195 +214,92 @@ const (
 
 func dialRegionWebSocket(t *testing.T, proxyURL, session string) *websocket.Conn {
 	t.Helper()
-	header := http.Header{"X-Subrouter-Session": []string{session}}
-	conn, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(proxyURL, "http")+"/responses", header)
+	conn, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(proxyURL, "http")+"/responses", http.Header{"X-Subrouter-Session": {session}})
 	if err != nil {
-		status := 0
-		if response != nil {
-			status = response.StatusCode
-		}
-		t.Fatalf("dial: %v (status %d)", err, status)
+		t.Fatalf("dial: %v (%+v)", err, response)
 	}
 	_ = response.Body.Close()
 	t.Cleanup(func() { _ = conn.Close() })
 	return conn
 }
 
-func readRegionTurn(t *testing.T, conn *websocket.Conn) string {
-	t.Helper()
-	var got []string
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-	for {
-		_, body, err := conn.ReadMessage()
-		if err != nil {
-			t.Fatalf("client read after %q: %v", got, err)
-		}
-		got = append(got, string(body))
-		if strings.Contains(string(body), "response.failed") {
-			t.Fatalf("client received failure event %q", body)
-		}
-		if strings.Contains(string(body), "response.completed") {
-			return strings.Join(got, "\n")
-		}
-	}
-}
-
-// A session the HTTP path pinned to an egress used to be refused with 426;
-// its websocket now dials through that egress.
-func TestCodexRegionsPinnedSessionWebSocketDialsThroughEgress(t *testing.T) {
-	local := newRegionPool(t, "local", always(true))
-	fra := newRegionPool(t, "fra", always(false))
-	rig := newRegionRig(t, local, fra)
-	proxy := newProxyTestServer(t, rig.server.Handler())
-
-	if status, body := codexEgressPost(t, proxy.URL, "pinned-ws"); status != http.StatusOK || !strings.Contains(body, "served-from-fra") {
-		t.Fatalf("http turn status=%d body=%s, want Frankfurt", status, body)
-	}
-	conn := dialRegionWebSocket(t, proxy.URL, "pinned-ws")
-	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-6-astra","input":[]}`)); err != nil {
-		t.Fatal(err)
-	}
-	if turn := readRegionTurn(t, conn); !strings.Contains(turn, "served-from-fra") {
-		t.Fatalf("turn=%s, want it served from Frankfurt", turn)
-	}
-	if local.creates.Load() != 0 {
-		t.Fatalf("local websocket creates=%d, want none", local.creates.Load())
-	}
-}
-
-// A session that left local only because local was cooling is not pinned:
-// once local recovers, its next turn is served at home again.
-func TestCodexRegionsSessionReturnsHomeAfterCooldown(t *testing.T) {
-	var localDown atomic.Bool
-	localDown.Store(true)
-	local := newRegionPool(t, "local", localDown.Load)
-	fra := newRegionPool(t, "fra", always(false))
-	rig := newRegionRig(t, local, fra)
-	var mu sync.Mutex
-	now := time.Now()
-	rig.server.codexRegions = newCodexRegionHealth(rig.server.CodexEgress)
-	rig.server.codexRegions.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
-	proxy := httptest.NewServer(rig.server.Handler())
-	defer proxy.Close()
-
-	// Another session's failure puts local in cooldown.
-	_, _ = codexEgressPost(t, proxy.URL, "other-session")
-	if status, body := codexEgressPost(t, proxy.URL, "home-1"); status != http.StatusOK || !strings.Contains(body, "served-from-fra") {
-		t.Fatalf("while cooling: status=%d body=%s, want Frankfurt", status, body)
-	}
-	localDown.Store(false)
-	mu.Lock()
-	now = now.Add(codexRegionCooldown + time.Second)
-	mu.Unlock()
-	if status, body := codexEgressPost(t, proxy.URL, "home-1"); status != http.StatusOK || !strings.Contains(body, "served-from-local") {
-		t.Fatalf("after cooldown: status=%d body=%s, want the local uplink", status, body)
-	}
-}
-
-// A turn's region-retry redial skips an egress whose proxy is down instead
-// of retrying it in a loop, and lands on the next region. (Upstream's test
-// ran this on an autonomous connection, #505, which this fork does not port;
-// the region retry, #666, redials the same way within its budget.)
-func TestCodexRegionsRegionRetryRedialSkipsDeadEgress(t *testing.T) {
-	local := newRegionPool(t, "local", always(true))
-	tyo := newRegionPool(t, "tyo", always(false))
-	var tyoCalls atomic.Int32
-	server := codexEgressServer(t, local.url, []*url.URL{mustURL(t, "http://127.0.0.1:1"), regionProxy(t, "tyo", tyo.url, &tyoCalls)}, 1)
-	server.codexWebSocketTurnRetryDelay = noTurnRetryDelay
-	proxy := newProxyTestServer(t, server.Handler())
-
-	for index := range 4 {
-		conn := dialRegionWebSocket(t, proxy.URL, fmt.Sprintf("dead-egress-%d", index))
-		if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-6-astra","input":[]}`)); err != nil {
-			t.Fatal(err)
-		}
-		if turn := readRegionTurn(t, conn); !strings.Contains(turn, "served-from-tyo") {
-			t.Fatalf("session %d turn=%s, want Tokyo", index, turn)
-		}
-	}
-}
-
-func readWebSocketUntilCloseOrTurn(t *testing.T, conn *websocket.Conn) (string, int) {
-	t.Helper()
-	var got []string
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-	for {
-		_, body, err := conn.ReadMessage()
-		if err != nil {
-			var closeErr *websocket.CloseError
-			if errors.As(err, &closeErr) {
-				return strings.Join(got, "\n"), closeErr.Code
+// On a socket the turn moves to the next region too, and the socket to the client stays open: Codex Desktop was told to
+// connect anew each time. A region whose exit is dead is passed over, a chat that has moved by HTTP opens its socket there, and
+// when no region has room there is an end to it. A turn that is chained to the one before lives in its connection alone and
+// cannot move.
+func TestATurnOnASocketMovesToTheNextRegion(t *testing.T) {
+	const most = 1 + codexWebSocketRegionRetries
+	for _, row := range []struct {
+		name    string
+		fra     string // has room, is full, or its exit is dead
+		tyo     bool   // has room
+		moved   bool   // the chat has had a turn by HTTP, which went out there
+		chained string
+		want    string // who serves
+		turns   int32  // that OpenAI has on sockets for it, at most
+	}{
+		{"the next one has room", "room", false, false, "", "fra", most},
+		{"the exit of the next one is dead", "dead", true, false, "", "tyo", most},
+		{"the chat has moved before", "room", false, true, "", "fra", 1},
+		{"no region has room", "full", false, false, "", "", most},
+		{"the turn is chained", "room", false, false, `"previous_response_id":"r",`, "", 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			local, fra, tyo := newRegionPool(t, "local", always(true)), newRegionPool(t, "fra", always(row.fra == "full")), newRegionPool(t, "tyo", always(!row.tyo))
+			rig := newRegionRig(t, local, fra, tyo)
+			if row.fra == "dead" {
+				rig.server.CodexEgress.Proxies[0] = mustURL(t, "http://127.0.0.1:1")
 			}
-			t.Fatalf("read after %q: %v", got, err)
-		}
-		got = append(got, string(body))
-		if strings.Contains(string(body), "response.completed") || strings.Contains(string(body), "response.failed") {
-			return strings.Join(got, "\n"), 0
-		}
+			rig.server.codexWebSocketTurnRetryDelay = noTurnRetryDelay
+			daemon := newProxyTestServer(t, rig.server.Handler())
+			for chat := range map[bool]int{false: 4, true: 1}[row.moved] { // which begin with different regions
+				name := fmt.Sprint("chat-", chat)
+				if row.moved {
+					if _, got := codexEgressPost(t, daemon.URL, name); !strings.Contains(got, "served-from-") {
+						t.Fatalf("by HTTP: %s", got)
+					}
+				}
+				before := local.creates.Load() + fra.creates.Load() + tyo.creates.Load()
+				conn := dialRegionWebSocket(t, daemon.URL, name)
+				if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create",`+row.chained+`"model":"gpt-6-astra","input":[]}`)); err != nil {
+					t.Fatal(err)
+				}
+				_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+				said := ""
+				for !strings.Contains(said, "response.completed") && !strings.Contains(said, "response.failed") {
+					_, body, err := conn.ReadMessage()
+					if said += string(body); err != nil {
+						if !errors.As(err, new(*websocket.CloseError)) {
+							t.Fatalf("read after %q: %v", said, err)
+						}
+						break
+					}
+				}
+				served, turns := strings.Contains(said, "served-from-"), local.creates.Load()+fra.creates.Load()+tyo.creates.Load()-before
+				if served != (row.want != "") || !strings.Contains(said, "served-from-"+row.want) && served || served && strings.Contains(said, "response.failed") || turns > row.turns || !served && turns != row.turns {
+					t.Errorf("chat %d gets %q after %d turns, want %q after %d", chat, said, turns, row.want, row.turns)
+				}
+			}
+		})
 	}
 }
 
-// A non-autonomous client (Codex Desktop) used to get a 1012 reconnect on
-// its first capacity failure; a self-contained turn is now served from the
-// next region behind the open socket.
-func TestCodexRegionsNonAutonomousTurnServedFromNextRegion(t *testing.T) {
-	local := newRegionPool(t, "local", always(true))
-	fra := newRegionPool(t, "fra", always(false))
+// A chat that left the region here only because that was at rest comes home once it has rested.
+func TestCodexRegionsSessionReturnsHomeAfterCooldown(t *testing.T) {
+	var full atomic.Bool
+	full.Store(true)
+	local, fra := newRegionPool(t, "local", full.Load), newRegionPool(t, "fra", always(false))
 	rig := newRegionRig(t, local, fra)
-	rig.server.codexWebSocketTurnRetryDelay = noTurnRetryDelay
-	proxy := newProxyTestServer(t, rig.server.Handler())
-
-	conn := dialRegionWebSocket(t, proxy.URL, "desktop-1")
-	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-6-astra","input":[]}`)); err != nil {
-		t.Fatal(err)
-	}
-	turn, code := readWebSocketUntilCloseOrTurn(t, conn)
-	if code != 0 || !strings.Contains(turn, "served-from-fra") || strings.Contains(turn, "response.failed") {
-		t.Fatalf("turn=%q close=%d, want Frankfurt on the open socket", turn, code)
-	}
-}
-
-// A turn chained on previous_response_id cannot leave its connection, so a
-// non-autonomous client keeps the old behavior.
-func TestCodexRegionsNonAutonomousChainedTurnKeepsOldPath(t *testing.T) {
-	local := newRegionPool(t, "local", always(true))
-	fra := newRegionPool(t, "fra", always(false))
-	rig := newRegionRig(t, local, fra)
-	rig.server.codexWebSocketTurnRetryDelay = noTurnRetryDelay
-	proxy := httptest.NewServer(rig.server.Handler())
-	defer proxy.Close()
-
-	conn := dialRegionWebSocket(t, proxy.URL, "desktop-chained")
-	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-6-astra","previous_response_id":"resp_prev","input":[]}`)); err != nil {
-		t.Fatal(err)
-	}
-	turn, code := readWebSocketUntilCloseOrTurn(t, conn)
-	if strings.Contains(turn, "served-from-fra") || fra.creates.Load() != 0 {
-		t.Fatalf("turn=%q close=%d fra=%d, want no move to Frankfurt", turn, code, fra.creates.Load())
-	}
-}
-
-// When every region refuses, a non-autonomous turn stops after the bounded
-// region retries instead of waiting without end.
-func TestCodexRegionsNonAutonomousRetriesAreBounded(t *testing.T) {
-	local := newRegionPool(t, "local", always(true))
-	fra := newRegionPool(t, "fra", always(true))
-	tyo := newRegionPool(t, "tyo", always(true))
-	rig := newRegionRig(t, local, fra, tyo)
-	rig.server.codexWebSocketTurnRetryDelay = noTurnRetryDelay
-	proxy := httptest.NewServer(rig.server.Handler())
-	defer proxy.Close()
-
-	conn := dialRegionWebSocket(t, proxy.URL, "desktop-bounded")
-	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-6-astra","input":[]}`)); err != nil {
-		t.Fatal(err)
-	}
-	turn, code := readWebSocketUntilCloseOrTurn(t, conn)
-	creates := local.creates.Load() + fra.creates.Load() + tyo.creates.Load()
-	if creates != 1+codexWebSocketRegionRetries {
-		t.Fatalf("creates=%d (turn=%q close=%d), want the first attempt plus %d region retries", creates, turn, code, codexWebSocketRegionRetries)
-	}
-	if code == 0 && !strings.Contains(turn, "response.failed") {
-		t.Fatalf("turn=%q, want the failure or a close after the budget", turn)
+	var later atomic.Int64
+	rig.server.codexRegions = newCodexRegionHealth(rig.server.CodexEgress)
+	rig.server.codexRegions.now = func() time.Time { return time.Now().Add(time.Duration(later.Load())) }
+	daemon := newProxyTestServer(t, rig.server.Handler())
+	_, _ = codexEgressPost(t, daemon.URL, "another") // which finds out
+	for _, want := range []string{"fra", "local"} {
+		if status, got := codexEgressPost(t, daemon.URL, "chat"); status != http.StatusOK || !strings.Contains(got, "served-from-"+want) {
+			t.Fatalf("%d %s, want %s", status, got, want)
+		}
+		full.Store(false)
+		later.Store(int64(codexRegionCooldown + time.Second))
 	}
 }
