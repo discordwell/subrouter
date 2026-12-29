@@ -323,10 +323,10 @@ func (t *turn) next() (ask *Box, wait []*Box) {
 				other = box
 			}
 		case later, silent:
-			worthIt = true // it may have room for the turn
+			worthIt = !t.refusal.stands() // it may have room for the turn
 			wait = append(wait, box)
 			// It comes before this machine, unless it answers and still takes no turn.
-			first = first || box != t.home && (t.said[box].ending == silent || time.Since(t.lost) < lasts)
+			first = first || worthIt && box != t.home && (t.said[box].ending == silent || time.Since(t.lost) < lasts)
 		case gone:
 			wait = append(wait, box) // nobody waits for it alone
 		}
@@ -482,7 +482,7 @@ func (f *Front) refuse(w http.ResponseWriter, t *turn, outcome string) {
 		return
 	}
 	r := t.refusal
-	if message := f.shutOut(t); message != "" && (r == nil || r.box.Here == nil) {
+	if message := f.shutOut(t); message != "" && (r == nil || r.box.Here == nil && !r.stands()) {
 		if r != nil {
 			message += " Another box says: " + strings.TrimSpace(string(r.body[:min(len(r.body), 4<<10)]))
 		}

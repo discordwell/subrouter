@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -195,31 +196,21 @@ func TestClaudeTransient429AlternateBudgetSurvivesOuterReplay(t *testing.T) {
 	}
 }
 
-// A refusal that ends by itself, or is about one request alone, moves no chat to
-// another box or model and takes no account from the others. Found in the review
-// of 2026-12-28: with one account of its own a machine gave a warm chat to the box
-// at the first short 429, and a plain 403 shut the account for ten minutes.
+// A refusal that ends by itself moves no chat to another box or model and takes no
+// account from the others. Found in the review of 2026-12-28: with one account of its
+// own a machine gave a warm chat to the box at the first short 429.
 func TestARefusalThatPassesMovesNoChat(t *testing.T) {
-	const (
-		burst   = `{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}`
-		refused = `{"type":"error","error":{"type":"forbidden","message":"Request not allowed"}}`
-		opus    = "claude-opus-5-6"
-	)
+	const opus = "claude-opus-5-6"
 	one := map[string]string{"ann": usageRolling(0, 40*time.Hour)}
 	for _, row := range []struct {
 		name, model string
 		own         map[string]string
-		status      int
-		body        string
 		times       int32
-		want        int
 	}{
-		{"a short burst", opus, one, http.StatusTooManyRequests, burst, 1, http.StatusOK},
-		{"a longer one", opus, one, http.StatusTooManyRequests, burst, 3, http.StatusOK},
-		{"a longer one, and the other account is spent", opus, map[string]string{"ann": usageRolling(0, 40*time.Hour), "abe": boxUsage(100)},
-			http.StatusTooManyRequests, burst, 3, http.StatusOK},
-		{"a longer one under a Fable chat", "claude-fable-5-2", one, http.StatusTooManyRequests, burst, 3, http.StatusOK},
-		{"one request that is not allowed", opus, one, http.StatusForbidden, refused, 9, http.StatusForbidden},
+		{"a short burst", opus, one, 1},
+		{"a longer one", opus, one, 3},
+		{"a longer one, and the other account is spent", opus, map[string]string{"ann": usageRolling(0, 40*time.Hour), "abe": boxUsage(100)}, 3},
+		{"a longer one under a Fable chat", "claude-fable-5-2", one, 3},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			l := newLaptopAndBox(t, row.own, map[string]string{"bee": usageRolling(0, 150*time.Hour)}, nil, nil)
@@ -245,17 +236,99 @@ func TestARefusalThatPassesMovesNoChat(t *testing.T) {
 					return false
 				}
 				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(row.status)
-				_, _ = io.WriteString(w, row.body)
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}`)
 				return true
 			})
-			if status, on := turn("s1"); status != row.want || on != "tok-ann" {
-				t.Errorf("the refused turn: %d on %s, want %d on its own account", status, on, row.want)
+			if status, on := turn("s1"); status != http.StatusOK || on != "tok-ann" {
+				t.Errorf("the refused turn: %d on %s, want its own account", status, on)
 			}
 			l.provider.setAnswer(nil)
 			for _, chat := range []string{"s2", "s1"} {
 				if status, on := turn(chat); status != http.StatusOK || on != "tok-ann" {
 					t.Errorf("%s after it: %d on %s, want its own account\n%s", chat, status, on, l.logged())
+				}
+			}
+		})
+	}
+}
+
+// A plain 403 is about one request, or about an account that nobody lets in. So the
+// other box is asked too, and the chat goes there only when that one serves it. A machine
+// whose only account answered so gave its chat each 403, while a box had room (found by a
+// check, 2026-12-29).
+func TestAPlainRefusalIsTakenToTheOtherBox(t *testing.T) {
+	soon, late := usageRolling(0, 40*time.Hour), usageRolling(0, 150*time.Hour)
+	noFable := strings.Replace(late, "{", fmt.Sprintf(`{"seven_day_oauth_apps":{"utilization":100,"resets_at":%q},`, time.Now().Add(100*time.Hour).Format(time.RFC3339)), 1)
+	for _, row := range []struct {
+		name, model string
+		ann, bee    string // the laptop's account, and the box's. The chat begins on the one that rolls soon
+		page        bool
+		refuse      string // the tokens that refuse
+		status      int
+		asked, then string // for the refused turn in this order, and for the next one, once nobody refuses
+	}{
+		{"its account refuses each turn, and the box has room", "claude-opus-5-6", soon, late, false, "tok-ann", 200, "tok-ann tok-bee", "tok-bee"},
+		{"the same with a web page", "claude-opus-5-6", soon, late, true, "tok-ann", 200, "tok-ann tok-bee", "tok-bee"},
+		{"the same with Fable", "claude-fable-5-2", soon, late, false, "tok-ann", 200, "tok-ann tok-bee", "tok-bee"},
+		{"the same with Fable, of which the box has none", "claude-fable-5-2", soon, noFable, false, "tok-ann", 403, "tok-ann", "tok-ann"},
+		{"it lives on the box, and the laptop has room", "claude-opus-5-6", late, soon, false, "tok-bee", 200, "tok-bee tok-ann", "tok-ann"},
+		{"the request is refused everywhere", "claude-opus-5-6", soon, late, false, "tok-ann tok-bee", 403, "tok-ann tok-bee", "tok-ann"},
+		{"the same, and it lives on the box", "claude-opus-5-6", late, soon, false, "tok-ann tok-bee", 403, "tok-bee tok-ann", "tok-bee"},
+		{"the same, and the box has nothing left", "claude-opus-5-6", soon, boxUsage(100), false, "tok-ann", 403, "tok-ann", "tok-ann"},
+		{"the same on the box, and the laptop has nothing left", "claude-opus-5-6", boxUsage(100), soon, false, "tok-bee", 403, "tok-bee", "tok-bee"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			l := newLaptopAndBox(t, map[string]string{"ann": row.ann}, map[string]string{"bee": row.bee}, nil, nil)
+			turn := func(chat string) (got turnResult, asked string) {
+				t.Helper()
+				l.provider.mu.Lock()
+				before := len(l.provider.got)
+				l.provider.mu.Unlock()
+				header := claudeCodeHeaders()
+				header.Set("X-Claude-Code-Session-Id", chat)
+				got = l.post(t, l.home, "/v1/messages?beta=true", strings.Replace(claudeBody(100), "claude-opus-5-6", row.model, 1), header)
+				l.provider.mu.Lock()
+				defer l.provider.mu.Unlock()
+				var on []string
+				for _, request := range l.provider.got[before:] {
+					on = append(on, request.Token)
+				}
+				return got, strings.Join(on, " ")
+			}
+			first, _, _ := strings.Cut(row.asked, " ")
+			for _, chat := range []string{"s1", "s2"} {
+				if got, on := turn(chat); got.status != http.StatusOK || on != first {
+					t.Fatalf("the first turn of %s: %d on %s", chat, got.status, on)
+				}
+			}
+			l.provider.setAnswer(func(r providerRequest, w http.ResponseWriter) bool {
+				if !strings.Contains(row.refuse, r.Token) {
+					return false
+				}
+				w.Header().Set("Content-Type", "application/json")
+				said := `{"type":"error","error":{"type":"forbidden","message":"Request not allowed, says ` + r.Token + `"}}`
+				if row.page {
+					w.Header().Set("Content-Type", "text/html")
+					said = "<html>Just a moment...</html>"
+				}
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, said)
+				return true
+			})
+			for _, chat := range []string{"s1", "one that begins now"} {
+				got, asked := turn(chat)
+				if got.status != row.status || asked != row.asked {
+					t.Errorf("the refused turn of %s: %d, asked %s, want %d and %s\n%s", chat, got.status, asked, row.status, row.asked, l.logged())
+				}
+				if got.status != http.StatusOK && !strings.Contains(got.body, "says "+first) || got.header.Get(relay.ReasonHeader) != "" {
+					t.Errorf("the client of %s reads %q and %q, want what its own account said", chat, got.body, got.header.Get(relay.ReasonHeader))
+				}
+			}
+			l.provider.setAnswer(nil)
+			for chat, want := range map[string]string{"s1": row.then, "s2": first, "new": first} {
+				if got, on := turn(chat); got.status != http.StatusOK || on != want {
+					t.Errorf("%s after it: %d on %s, want %s\n%s", chat, got.status, on, want, l.logged())
 				}
 			}
 		})
