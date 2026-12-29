@@ -9,9 +9,9 @@ import (
 	"github.com/discordwell/subrouter/internal/accesstoken"
 )
 
-// Named access tokens (PATCHES §43): each caller has a secret of his own, with
-// a role fixed at mint, an expiry and a revoked flag, and his name is on every
-// request that he makes. What each role opens where stands in
+// Named access tokens (PATCHES §43): each caller has their own secret, with a
+// role fixed at mint, an expiry and a revoked flag, and their name is on every
+// request that they make. What each role opens where stands in
 // testdata/callers.txt. An administrator's never pays for a turn at the public
 // address, where the more powerful secret must not travel. A peer's is what a
 // box needs of another (§43.1): it spends, and reads the usage-status that the

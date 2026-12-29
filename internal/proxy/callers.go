@@ -52,12 +52,12 @@ func (s Server) placeOfCaller(r *http.Request) place {
 	return elsewhere
 }
 
-// requestCaller is who sent a request: his name, his role, where he stands, and what his credential is here.
+// requestCaller is who sent a request: their name, their role, where they stand, and what their credential is here.
 type requestCaller struct {
 	// label is an access token's name, or else one of the fixed words below, which no token can have for its name
 	// (accesstoken.ValidateName).
 	label string
-	// role is that of a named token that is good, whether or not it is taken where he stands.
+	// role is that of a named token that is good, whether or not it is taken at that place.
 	role  accesstoken.Role
 	place place
 	by    sharedToken
@@ -110,7 +110,7 @@ func (s Server) who(r *http.Request, shown string) requestCaller {
 	return s.withName(r, c, s.namedToken(shown))
 }
 
-// withName is c by what the store says of his token. The public address takes an administrator's over the tailnet, as the private
+// withName is c by what the store says of the token. The public address takes an administrator's over the tailnet, as the private
 // one does, and from the internet with public_admin (PATCHES §43.1).
 func (s Server) withName(r *http.Request, c requestCaller, named accesstoken.Result) requestCaller {
 	if c.named = named; named.Verdict == accesstoken.VerdictValid {

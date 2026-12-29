@@ -403,7 +403,7 @@ func (s Server) adminGranted(r *http.Request) bool {
 	c := s.pageCaller(r)
 	switch {
 	case c.place == atPublic:
-		// Nobody commands there for where he stands, and not by the fallback at
+		// Nobody commands there for where they stand, and not by the fallback at
 		// the end (PATCHES §43.1).
 		return c.admin && adminBrowserSignalsAllowed(r)
 	case s.adminRequestRejection(r) != "":
