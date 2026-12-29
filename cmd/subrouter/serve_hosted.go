@@ -2,8 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
-	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -96,18 +94,6 @@ func (w *worker) openTenants() error {
 		w.multiTenantHandler.StackProjectID = *w.stackProjectID
 		w.multiTenantHandler.StackTenantKeySecret = []byte(*w.stackTenantKeySecret)
 		w.multiTenantHandler.StackTenantDeleteToken = []byte(*w.stackTenantDeleteToken)
-		cutoff, err := w.tenantRegistry.EnsureLegacyCredentialCutoff(
-			time.Now(),
-			*w.stackLegacyKeyGrace,
-		)
-		if err != nil {
-			return fmt.Errorf("initialize legacy Stack credential cutoff: %w", err)
-		}
-		w.multiTenantHandler.StackLegacyKeyCutoff = cutoff
-		slog.Info(
-			"legacy Stack tenant credentials have a fixed migration cutoff",
-			"cutoff", cutoff.Format(time.RFC3339),
-		)
 	}
 	return nil
 }

@@ -6,6 +6,7 @@
 package tenant
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -26,9 +27,6 @@ import (
 const KeyPrefix = "srt_"
 const keyRandomBytes = 16
 const keyDisplayPrefixLen = len(KeyPrefix) + 8
-const legacyCredentialCutoffFile = "stack-legacy-key-cutoff"
-
-const MaxLegacyCredentialGrace = 90 * 24 * time.Hour
 
 type Key struct {
 	Hash         string       `json:"hash"`
@@ -67,8 +65,7 @@ type registryFile struct {
 // Registry reads and writes tenants.json under a server state dir. Reads are
 // cached on file modtime+size so the per-request key resolution is one stat.
 type Registry struct {
-	stateDir     string
-	syncStateDir func() error
+	stateDir string
 
 	mu       sync.Mutex
 	cached   registryFile
@@ -80,12 +77,7 @@ type Registry struct {
 var ErrTenantRetired = errors.New("tenant is retired")
 
 func NewRegistry(stateDir string) *Registry {
-	return &Registry{
-		stateDir: stateDir,
-		syncStateDir: func() error {
-			return fsutil.SyncDir(stateDir)
-		},
-	}
+	return &Registry{stateDir: stateDir}
 }
 
 func (r *Registry) Path() string {
@@ -96,79 +88,41 @@ func (r *Registry) TenantsDir() string {
 	return filepath.Join(r.stateDir, "tenants")
 }
 
-// EnsureLegacyCredentialCutoff creates one durable deadline for credentials
-// issued by the pre-broker Stack exchange. Repeated starts and overlapping
-// worker generations read the original deadline instead of extending it.
-func (r *Registry) EnsureLegacyCredentialCutoff(
-	now time.Time,
-	grace time.Duration,
-) (time.Time, error) {
-	if now.IsZero() {
-		return time.Time{}, errors.New("legacy credential cutoff requires the current time")
-	}
-	if grace <= 0 || grace > MaxLegacyCredentialGrace {
-		return time.Time{}, fmt.Errorf(
-			"legacy credential grace must be positive and at most %s",
-			MaxLegacyCredentialGrace,
-		)
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	lock, err := r.lockRegistry()
-	if err != nil {
-		return time.Time{}, err
-	}
-	defer lock.Close()
-	path := filepath.Join(r.stateDir, legacyCredentialCutoffFile)
-	if info, statErr := os.Lstat(path); statErr == nil {
-		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
-			return time.Time{}, errors.New("legacy credential cutoff is not a regular file")
-		}
-		body, readErr := os.ReadFile(path)
-		if readErr != nil {
-			return time.Time{}, readErr
-		}
-		cutoff, parseErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(body)))
-		if parseErr != nil {
-			return time.Time{}, fmt.Errorf("parse legacy credential cutoff: %w", parseErr)
-		}
-		if err := r.syncStateDir(); err != nil {
-			return time.Time{}, fmt.Errorf("sync legacy credential cutoff directory: %w", err)
-		}
-		return cutoff.UTC(), nil
-	} else if !errors.Is(statErr, os.ErrNotExist) {
-		return time.Time{}, statErr
-	}
+// lockRegistry holds the list against every other process that writes it: the
+// server's admin pages and sr tenant on the same machine.
+func (r *Registry) lockRegistry() (*fsutil.Lock, error) {
+	return fsutil.LockFile(context.Background(), r.Path()+".lock")
+}
 
-	cutoff := now.UTC().Add(grace)
-	temporary, err := os.CreateTemp(r.stateDir, ".stack-legacy-key-cutoff-*")
+func (r *Registry) useLockPath(id string) (string, error) {
+	if !ValidExternalID(id) {
+		return "", errors.New("invalid tenant ID")
+	}
+	return filepath.Join(r.stateDir, "tenant-use-locks", id+".lock"), nil
+}
+
+// AcquireUse keeps the tenant from being deleted, here and in the worker beside
+// this one, until the lock is given back.
+func (r *Registry) AcquireUse(ctx context.Context, id string) (*fsutil.Lock, error) {
+	path, err := r.useLockPath(id)
 	if err != nil {
-		return time.Time{}, err
+		return nil, err
 	}
-	temporaryPath := temporary.Name()
-	defer func() { _ = os.Remove(temporaryPath) }()
-	if err := temporary.Chmod(0o600); err != nil {
-		_ = temporary.Close()
-		return time.Time{}, err
+	return fsutil.ShareLockFile(ctx, path)
+}
+
+// TryAcquireExclusiveUse is the lock for a deletion. It is not free while a
+// request of the tenant runs.
+func (r *Registry) TryAcquireExclusiveUse(id string) (lock *fsutil.Lock, free bool, err error) {
+	path, err := r.useLockPath(id)
+	if err != nil {
+		return nil, false, err
 	}
-	if _, err := fmt.Fprintf(temporary, "%s\n", cutoff.Format(time.RFC3339Nano)); err != nil {
-		_ = temporary.Close()
-		return time.Time{}, err
+	lock, err = fsutil.TryLockFile(path)
+	if errors.Is(err, fsutil.ErrLockHeld) {
+		return nil, false, nil
 	}
-	if err := temporary.Sync(); err != nil {
-		_ = temporary.Close()
-		return time.Time{}, err
-	}
-	if err := temporary.Close(); err != nil {
-		return time.Time{}, err
-	}
-	if err := os.Rename(temporaryPath, path); err != nil {
-		return time.Time{}, err
-	}
-	if err := r.syncStateDir(); err != nil {
-		return time.Time{}, fmt.Errorf("sync legacy credential cutoff directory: %w", err)
-	}
-	return cutoff, nil
+	return lock, err == nil, err
 }
 
 // Dir returns the tenant's isolated state dir.
@@ -348,7 +302,7 @@ func (r *Registry) save(file registryFile) error {
 	if err := fsutil.ReplaceFile(r.Path(), body, 0o600); err != nil {
 		return err
 	}
-	if err := r.syncStateDir(); err != nil {
+	if err := fsutil.SyncDir(r.stateDir); err != nil {
 		return fmt.Errorf("sync tenants.json directory: %w", err)
 	}
 	r.cached = copyRegistryFile(file)
@@ -425,43 +379,20 @@ func (r *Registry) Create(name string) (Tenant, string, error) {
 	return created, plaintext, nil
 }
 
-// EnsureExternal creates or updates the tenant owned by an external identity
-// provider. plaintextKey must be a deterministic key derived by the caller, so
-// repeated logins return the same client configuration without accumulating
-// registry keys.
-func (r *Registry) EnsureExternal(id, name, plaintextKey string) (Tenant, error) {
-	return r.ensureExternal(id, name, plaintextKey, nil, false)
-}
-
-// EnsureExternalRestricted creates or updates an externally owned tenant key
-// whose authority is limited to the supplied capabilities.
-func (r *Registry) EnsureExternalRestricted(
-	id,
-	name,
-	plaintextKey string,
-	capabilities []Capability,
-) (Tenant, error) {
+// EnsureExternal creates or updates a tenant that an external identity
+// provider owns, with a key that has these rights. plaintextKey must be a
+// deterministic key derived by the caller, so repeated logins return the same
+// client configuration without accumulating registry keys.
+func (r *Registry) EnsureExternal(id, name, plaintextKey string, capabilities []Capability) (Tenant, error) {
+	capabilities = slices.Compact(slices.Sorted(slices.Values(capabilities)))
 	if len(capabilities) == 0 {
-		return Tenant{}, errors.New("restricted external tenant key requires capabilities")
+		return Tenant{}, errors.New("external tenant key requires capabilities")
 	}
-	canonical := append([]Capability(nil), capabilities...)
-	slices.Sort(canonical)
-	canonical = slices.Compact(canonical)
-	for _, capability := range canonical {
+	for _, capability := range capabilities {
 		if capability != CapabilityUse && capability != CapabilityManageAccounts {
 			return Tenant{}, fmt.Errorf("invalid tenant key capability %q", capability)
 		}
 	}
-	return r.ensureExternal(id, name, plaintextKey, canonical, true)
-}
-
-func (r *Registry) ensureExternal(
-	id,
-	name,
-	plaintextKey string,
-	capabilities []Capability,
-	restricted bool,
-) (Tenant, error) {
 	id = strings.TrimSpace(id)
 	name = strings.TrimSpace(name)
 	if !ValidExternalID(id) {
@@ -509,10 +440,10 @@ func (r *Registry) ensureExternal(
 			key := &file.Tenants[i].Keys[keyIndex]
 			if key.Hash == hash {
 				found = true
-				if key.Restricted != restricted ||
+				if !key.Restricted ||
 					!slices.Equal(key.Capabilities, capabilities) {
-					key.Restricted = restricted
-					key.Capabilities = append([]Capability(nil), capabilities...)
+					key.Restricted = true
+					key.Capabilities = slices.Clone(capabilities)
 					changed = true
 				}
 				break
@@ -521,8 +452,8 @@ func (r *Registry) ensureExternal(
 		if !found {
 			file.Tenants[i].Keys = append(file.Tenants[i].Keys, Key{
 				Hash: hash, Prefix: plaintextKey[:keyDisplayPrefixLen],
-				CreatedAt: time.Now().UTC(), Restricted: restricted,
-				Capabilities: append([]Capability(nil), capabilities...),
+				CreatedAt: time.Now().UTC(), Restricted: true,
+				Capabilities: slices.Clone(capabilities),
 			})
 			changed = true
 		}
@@ -540,8 +471,8 @@ func (r *Registry) ensureExternal(
 		ID: id, Name: name, CreatedAt: time.Now().UTC(),
 		Keys: []Key{{
 			Hash: hash, Prefix: plaintextKey[:keyDisplayPrefixLen],
-			CreatedAt: time.Now().UTC(), Restricted: restricted,
-			Capabilities: append([]Capability(nil), capabilities...),
+			CreatedAt: time.Now().UTC(), Restricted: true,
+			Capabilities: slices.Clone(capabilities),
 		}},
 	}
 	if err := os.MkdirAll(filepath.Join(r.Dir(id), "codex", "accounts"), 0o700); err != nil {
@@ -845,13 +776,6 @@ func (r *Registry) RevokeKey(tenantID, keyRef string) (int, error) {
 		return revoked, nil
 	}
 	return 0, fmt.Errorf("tenant %q not found", tenantID)
-}
-
-// Resolve maps a plaintext tenant key to its tenant. A revoked or unknown key
-// returns ok=false.
-func (r *Registry) Resolve(key string) (Tenant, bool, error) {
-	t, _, ok, err := r.ResolveCredential(key)
-	return t, ok, err
 }
 
 func (r *Registry) ResolveCredential(key string) (Tenant, Key, bool, error) {

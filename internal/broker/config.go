@@ -101,10 +101,6 @@ func (c Config) HostedTenantReady() bool {
 		tenant.ValidKeyFormat(strings.TrimSpace(c.TenantKey))
 }
 
-func (c Config) UsesLegacyServer() bool {
-	return c.EffectiveCredentialSource() == CredentialSourceLegacy
-}
-
 func (c Config) Normalized() Config {
 	out := c
 	if out.Version == 0 {

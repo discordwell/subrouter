@@ -1,11 +1,14 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -50,22 +53,28 @@ type MultiTenant struct {
 	StackProjectID         string
 	StackTenantKeySecret   []byte
 	StackTenantDeleteToken []byte
-	StackLegacyKeyCutoff   time.Time
 	PublicURL              string
-	Now                    func() time.Time
 
 	mu    sync.Mutex
 	sites map[string]*tenantSite
 
-	deletionMu   sync.Mutex
-	deletions    map[string]struct{}
 	resumeDelete sync.Once
+	deleting     sync.Mutex // one tenant at a time
+	deletionMu   sync.Mutex
+	deletions    map[string]bool // the tenants that finishDeletions is after, nil while it does not run
 }
 
 // Handler wraps the legacy single-tenant handler with tenant routing and the
 // admin tenant CRUD endpoints.
 func (m *MultiTenant) Handler(fallback http.Handler) http.Handler {
-	m.resumeDelete.Do(m.resumeTenantDeletions)
+	m.resumeDelete.Do(func() {
+		if m.Registry == nil {
+			return
+		}
+		if left, err := m.Registry.PendingDeletionIDs(); err != nil || len(left) > 0 {
+			m.deleteInTime(left...)
+		}
+	})
 	commands := m.commands(m.Base, fallback)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if m.servesTenants() {
@@ -182,7 +191,7 @@ func (m *MultiTenant) serveResolvedTenant(
 	path string,
 	key string,
 ) {
-	useLock, err := m.Registry.AcquireUse(t.ID)
+	useLock, err := m.Registry.AcquireUse(r.Context(), t.ID)
 	if err != nil {
 		http.Error(w, "tenant unavailable", http.StatusServiceUnavailable)
 		return
@@ -197,7 +206,7 @@ func (m *MultiTenant) serveResolvedTenant(
 		http.Error(w, "unknown tenant key", http.StatusUnauthorized)
 		return
 	}
-	if m.legacyStackCredentialExpired(fresh.ID, key) {
+	if m.stackKeyWithoutRights(fresh.ID, key) {
 		http.Error(w, "unknown tenant key", http.StatusUnauthorized)
 		return
 	}
@@ -232,24 +241,14 @@ func (m *MultiTenant) serveResolvedTenant(
 	site.pages[route.path].ServeHTTP(w, scoped)
 }
 
-func (m *MultiTenant) legacyStackCredentialExpired(tenantID, key string) bool {
+// stackKeyWithoutRights is whether key is one that a team got before such a key named its rights. Those may still stand in
+// tenants.json, and open nothing: a team that signs in again gets another.
+func (m *MultiTenant) stackKeyWithoutRights(tenantID, key string) bool {
 	if strings.TrimSpace(m.StackProjectID) == "" || len(m.StackTenantKeySecret) < 32 {
 		return false
 	}
-	legacy, err := tenant.DeriveKey(
-		m.StackTenantKeySecret,
-		m.StackProjectID,
-		tenantID,
-	)
-	if err != nil || subtle.ConstantTimeCompare([]byte(legacy), []byte(key)) != 1 {
-		return false
-	}
-	now := time.Now()
-	if m.Now != nil {
-		now = m.Now()
-	}
-	return m.StackLegacyKeyCutoff.IsZero() ||
-		!now.Before(m.StackLegacyKeyCutoff)
+	old, err := tenant.DeriveKey(m.StackTenantKeySecret, m.StackProjectID, tenantID)
+	return err == nil && subtle.ConstantTimeCompare([]byte(old), []byte(key)) == 1
 }
 
 // tenantRoute is one thing that a tenant's key can ask for.
@@ -466,80 +465,85 @@ func tenantFallbackScores(available []accounts.Account) []selectacct.Score {
 	return scores
 }
 
+// stackRequest is what the service of a Stack project asks about a team.
+type stackRequest struct {
+	TeamID       string   `json:"teamId"`
+	TeamName     string   `json:"teamName"`
+	Capabilities []string `json:"capabilities"`
+	projectID    string
+}
+
+// stackTeam reads a request about a team: from the service that holds the control token, for a person who is in that team. It
+// answers any other itself.
+func (m *MultiTenant) stackTeam(w http.ResponseWriter, r *http.Request, controlHeader string) (input stackRequest, ok bool) {
+	if m.StackVerifier == nil || len(m.StackTenantKeySecret) < 32 || len(m.StackTenantDeleteToken) < 32 {
+		http.NotFound(w, r)
+		return input, false
+	}
+	if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(r.Header.Get(controlHeader))), m.StackTenantDeleteToken) != 1 {
+		http.Error(w, "trusted service credential required", http.StatusUnauthorized)
+		return input, false
+	}
+	token := bearerToken(r.Header.Get("Authorization"))
+	if token == "" {
+		http.Error(w, "Stack access token required", http.StatusUnauthorized)
+		return input, false
+	}
+	claims, err := m.StackVerifier.Verify(r.Context(), token)
+	if err != nil {
+		if m.Base.Logger != nil {
+			m.Base.Logger.Warn("a Stack access token was refused", "path", r.URL.Path, "error", err)
+		}
+		http.Error(w, "invalid Stack access token", http.StatusUnauthorized)
+		return input, false
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, tenantAdminMaxBodyBytes)).Decode(&input); err != nil && !errors.Is(err, io.EOF) {
+		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		return input, false
+	}
+	input.projectID = claims.ProjectID
+	input.TeamID = cmp.Or(strings.TrimSpace(input.TeamID), claims.SelectedTeamID)
+	input.TeamName = strings.TrimSpace(input.TeamName)
+	if !tenant.ValidExternalID(input.TeamID) {
+		http.Error(w, "team ID is invalid", http.StatusBadRequest)
+		return input, false
+	}
+	if input.TeamID == claims.SelectedTeamID || input.TeamID == claims.Subject {
+		return input, true
+	}
+	if m.StackTeams == nil {
+		http.Error(w, "Stack team membership cannot be verified", http.StatusServiceUnavailable)
+		return input, false
+	}
+	teams, err := m.StackTeams.ListTeams(r.Context(), token)
+	if err != nil {
+		if m.Base.Logger != nil {
+			m.Base.Logger.Warn("the teams of a person could not be read at Stack", "path", r.URL.Path, "error", err)
+		}
+		http.Error(w, "Stack team membership unavailable", http.StatusServiceUnavailable)
+		return input, false
+	}
+	at := slices.IndexFunc(teams, func(team stackauth.Team) bool { return team.ID == input.TeamID })
+	if at < 0 {
+		http.Error(w, "Stack access token does not belong to that team", http.StatusForbidden)
+		return input, false
+	}
+	input.TeamName = cmp.Or(input.TeamName, strings.TrimSpace(teams[at].DisplayName))
+	return input, true
+}
+
 func (m *MultiTenant) handleStackAuth(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if m.StackVerifier == nil || len(m.StackTenantKeySecret) < 32 {
-		http.NotFound(w, r)
+	input, ok := m.stackTeam(w, r, "X-Subrouter-Stack-Control-Token")
+	if !ok {
 		return
 	}
-	token := bearerToken(r.Header.Get("Authorization"))
-	if token == "" {
-		http.Error(w, "Stack access token required", http.StatusUnauthorized)
-		return
-	}
-	claims, err := m.StackVerifier.Verify(r.Context(), token)
-	if err != nil {
-		if m.Base.Logger != nil {
-			m.Base.Logger.Warn("Stack tenant exchange rejected", "error", err)
-		}
-		http.Error(w, "invalid Stack access token", http.StatusUnauthorized)
-		return
-	}
-	var input struct {
-		TeamID       string   `json:"teamId"`
-		TeamName     string   `json:"teamName"`
-		Capabilities []string `json:"capabilities"`
-	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, tenantAdminMaxBodyBytes)).Decode(&input); err != nil && !errors.Is(err, io.EOF) {
-		http.Error(w, "invalid JSON body", http.StatusBadRequest)
-		return
-	}
-	teamID := strings.TrimSpace(input.TeamID)
-	teamName := strings.TrimSpace(input.TeamName)
-	if !validStackTeamName(teamName) {
+	name := cmp.Or(input.TeamName, input.TeamID)
+	if !validStackTeamName(name) {
 		http.Error(w, "team name is invalid", http.StatusBadRequest)
-		return
-	}
-	if teamID == "" {
-		teamID = claims.SelectedTeamID
-	}
-	if subtle.ConstantTimeCompare([]byte(teamID), []byte(claims.SelectedTeamID)) != 1 &&
-		subtle.ConstantTimeCompare([]byte(teamID), []byte(claims.Subject)) != 1 {
-		if m.StackTeams == nil {
-			http.Error(w, "Stack team membership cannot be verified", http.StatusServiceUnavailable)
-			return
-		}
-		teams, err := m.StackTeams.ListTeams(r.Context(), token)
-		if err != nil {
-			if m.Base.Logger != nil {
-				m.Base.Logger.Warn("Stack team membership lookup failed", "error", err)
-			}
-			http.Error(w, "Stack team membership unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		matched := false
-		for _, team := range teams {
-			if subtle.ConstantTimeCompare([]byte(team.ID), []byte(teamID)) != 1 {
-				continue
-			}
-			matched = true
-			if teamName == "" {
-				teamName = strings.TrimSpace(team.DisplayName)
-			}
-			break
-		}
-		if !matched {
-			http.Error(w, "Stack access token does not belong to that team", http.StatusForbidden)
-			return
-		}
-	}
-	controlToken := strings.TrimSpace(r.Header.Get("X-Subrouter-Stack-Control-Token"))
-	if len(m.StackTenantDeleteToken) < 32 ||
-		subtle.ConstantTimeCompare([]byte(controlToken), m.StackTenantDeleteToken) != 1 {
-		http.Error(w, "trusted service credential required", http.StatusUnauthorized)
 		return
 	}
 	capabilities, err := stackTenantCapabilities(input.Capabilities)
@@ -552,41 +556,24 @@ func (m *MultiTenant) handleStackAuth(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "hosted proxy URL is not configured", http.StatusInternalServerError)
 		return
 	}
-	key, err := tenant.DeriveKey(
-		m.StackTenantKeySecret,
-		stackTenantKeyNamespace(claims.ProjectID, capabilities),
-		teamID,
-	)
+	key, err := tenant.DeriveKey(m.StackTenantKeySecret, stackTenantKeyNamespace(input.projectID, capabilities), input.TeamID)
 	if err != nil {
 		http.Error(w, "tenant key unavailable", http.StatusInternalServerError)
 		return
 	}
-	if teamName == "" {
-		teamName = teamID
-	}
-	if !validStackTeamName(teamName) {
-		http.Error(w, "team name is invalid", http.StatusBadRequest)
+	created, err := m.Registry.EnsureExternal(input.TeamID, name, key, capabilities)
+	if errors.Is(err, tenant.ErrTenantRetired) {
+		http.Error(w, "tenant is retired", http.StatusGone)
 		return
 	}
-	created, err := m.Registry.EnsureExternalRestricted(
-		teamID,
-		teamName,
-		key,
-		capabilities,
-	)
 	if err != nil {
-		if errors.Is(err, tenant.ErrTenantRetired) {
-			http.Error(w, "tenant is retired", http.StatusGone)
-			return
-		}
 		http.Error(w, "tenant unavailable", http.StatusInternalServerError)
 		return
 	}
-	proxyURL := base + "/t/" + key
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, map[string]any{
 		"tenantId": created.ID, "tenantName": created.Name,
-		"tenantKey": key, "proxyUrl": proxyURL,
+		"tenantKey": key, "proxyUrl": base + "/t/" + key,
 		"capabilities": capabilities,
 	})
 }
@@ -637,206 +624,40 @@ func (m *MultiTenant) handleStackTenantDelete(w http.ResponseWriter, r *http.Req
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if m.StackVerifier == nil || len(m.StackTenantKeySecret) < 32 || len(m.StackTenantDeleteToken) < 32 {
-		http.NotFound(w, r)
+	input, ok := m.stackTeam(w, r, "X-Subrouter-Tenant-Delete-Token")
+	if !ok {
 		return
 	}
-	deleteToken := strings.TrimSpace(r.Header.Get("X-Subrouter-Tenant-Delete-Token"))
-	if subtle.ConstantTimeCompare([]byte(deleteToken), m.StackTenantDeleteToken) != 1 {
-		http.Error(w, "trusted tenant deletion credential required", http.StatusUnauthorized)
-		return
-	}
-	token := bearerToken(r.Header.Get("Authorization"))
-	if token == "" {
-		http.Error(w, "Stack access token required", http.StatusUnauthorized)
-		return
-	}
-	claims, err := m.StackVerifier.Verify(r.Context(), token)
-	if err != nil {
-		if m.Base.Logger != nil {
-			m.Base.Logger.Warn("Stack tenant deletion rejected", "error", err)
-		}
-		http.Error(w, "invalid Stack access token", http.StatusUnauthorized)
-		return
-	}
-	var input struct {
-		TeamID string `json:"teamId"`
-	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, tenantAdminMaxBodyBytes)).Decode(&input); err != nil && !errors.Is(err, io.EOF) {
-		http.Error(w, "invalid JSON body", http.StatusBadRequest)
-		return
-	}
-	teamID := strings.TrimSpace(input.TeamID)
-	if teamID == "" {
-		teamID = claims.SelectedTeamID
-	}
-	if !tenant.ValidExternalID(teamID) {
-		http.Error(w, "team ID is invalid", http.StatusBadRequest)
-		return
-	}
-	authorized := subtle.ConstantTimeCompare([]byte(teamID), []byte(claims.SelectedTeamID)) == 1 ||
-		subtle.ConstantTimeCompare([]byte(teamID), []byte(claims.Subject)) == 1
-	if !authorized {
-		if m.StackTeams == nil {
-			http.Error(w, "Stack team membership cannot be verified", http.StatusServiceUnavailable)
-			return
-		}
-		teams, err := m.StackTeams.ListTeams(r.Context(), token)
-		if err != nil {
-			if m.Base.Logger != nil {
-				m.Base.Logger.Warn("Stack tenant deletion membership lookup failed", "error", err)
-			}
-			http.Error(w, "Stack team membership unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		for _, candidate := range teams {
-			if subtle.ConstantTimeCompare([]byte(candidate.ID), []byte(teamID)) == 1 {
-				authorized = true
-				break
-			}
-		}
-	}
-	if !authorized {
-		http.Error(w, "Stack access token does not belong to that team", http.StatusForbidden)
-		return
-	}
-	retired, err := m.Registry.RetireExternal(teamID)
-	if err != nil {
-		m.scheduleTenantDeletion(teamID)
-		http.Error(w, "tenant retirement failed", http.StatusInternalServerError)
-		return
-	}
-	useLock, acquired, err := m.Registry.TryAcquireExclusiveUse(teamID)
-	if err != nil {
-		m.scheduleTenantDeletion(teamID)
-		http.Error(w, "tenant retirement failed", http.StatusInternalServerError)
-		return
+	existed, gone, err := m.deleteTenant(input.TeamID)
+	if !gone {
+		m.deleteInTime(input.TeamID)
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	if !acquired {
-		m.scheduleTenantDeletion(teamID)
+	switch {
+	case err != nil:
+		http.Error(w, "tenant deletion failed", http.StatusInternalServerError)
+	case !gone:
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusAccepted)
 		writeJSON(w, map[string]any{"ok": false, "deletionPending": true})
-		return
+	default:
+		writeJSON(w, map[string]any{"ok": true, "deleted": existed})
 	}
-	defer useLock.Close()
-	deleted, err := m.deleteRetiredTenant(teamID)
+}
+
+// deleteTenant takes a tenant's keys at once, and deletes what it had unless a turn of it still runs.
+func (m *MultiTenant) deleteTenant(id string) (existed, gone bool, err error) {
+	m.deleting.Lock()
+	defer m.deleting.Unlock()
+	existed, err = m.Registry.RetireExternal(id)
 	if err != nil {
-		m.scheduleTenantDeletion(teamID)
-		http.Error(w, "tenant deletion failed", http.StatusInternalServerError)
-		return
+		return existed, false, err
 	}
-	m.forgetTenant(teamID)
-	writeJSON(w, map[string]any{"ok": true, "deleted": retired || deleted})
-}
-
-func (m *MultiTenant) resumeTenantDeletions() {
-	if m.Registry == nil {
-		return
+	use, free, err := m.Registry.TryAcquireExclusiveUse(id)
+	if err != nil || !free {
+		return existed, false, err
 	}
-	if err := m.scanPendingTenantDeletions(); err == nil {
-		return
-	} else {
-		m.logTenantDeletionRecoveryFailure(err)
-	}
-	go m.retryTenantDeletionRecovery()
-}
-
-func (m *MultiTenant) scanPendingTenantDeletions() error {
-	ids, err := m.Registry.PendingDeletionIDs()
-	if err != nil {
-		return err
-	}
-	for _, id := range ids {
-		m.scheduleTenantDeletion(id)
-	}
-	return nil
-}
-
-func (m *MultiTenant) retryTenantDeletionRecovery() {
-	backoff := 100 * time.Millisecond
-	for {
-		if m.Base.Lifecycle != nil && m.Base.Lifecycle.Draining() {
-			return
-		}
-		timer := time.NewTimer(backoff)
-		<-timer.C
-		if err := m.scanPendingTenantDeletions(); err == nil {
-			return
-		} else {
-			m.logTenantDeletionRecoveryFailure(err)
-		}
-		if backoff < 30*time.Second {
-			backoff *= 2
-			if backoff > 30*time.Second {
-				backoff = 30 * time.Second
-			}
-		}
-	}
-}
-
-func (m *MultiTenant) logTenantDeletionRecoveryFailure(err error) {
-	if m.Base.Logger != nil {
-		m.Base.Logger.Error("tenant deletion recovery scan failed", "error", err)
-	}
-}
-
-func (m *MultiTenant) scheduleTenantDeletion(id string) {
-	m.deletionMu.Lock()
-	if m.deletions == nil {
-		m.deletions = map[string]struct{}{}
-	}
-	if _, exists := m.deletions[id]; exists {
-		m.deletionMu.Unlock()
-		return
-	}
-	m.deletions[id] = struct{}{}
-	m.deletionMu.Unlock()
-
-	go func() {
-		defer func() {
-			m.deletionMu.Lock()
-			delete(m.deletions, id)
-			m.deletionMu.Unlock()
-		}()
-		backoff := 100 * time.Millisecond
-		for {
-			_, err := m.Registry.RetireExternal(id)
-			if err == nil {
-				var deletionLock *tenant.UseLock
-				deletionLock, err = m.Registry.AcquireExclusiveUse(id)
-				if err == nil {
-					_, err = m.deleteRetiredTenant(id)
-					closeErr := deletionLock.Close()
-					if err == nil {
-						err = closeErr
-					}
-				}
-			}
-			if err == nil {
-				m.forgetTenant(id)
-				return
-			}
-			if m.Base.Logger != nil {
-				m.Base.Logger.Error("background tenant deletion failed", "tenant", id, "error", err)
-			}
-			if m.Base.Lifecycle != nil && m.Base.Lifecycle.Draining() {
-				return
-			}
-			timer := time.NewTimer(backoff)
-			<-timer.C
-			if backoff < 30*time.Second {
-				backoff *= 2
-				if backoff > 30*time.Second {
-					backoff = 30 * time.Second
-				}
-			}
-		}
-	}()
-}
-
-func (m *MultiTenant) deleteRetiredTenant(id string) (bool, error) {
+	defer use.Close()
 	if m.Base.Transcripts.Enabled() {
 		// Write out the tenant's buffered transcript events first, so none
 		// land after the directory is removed.
@@ -848,16 +669,76 @@ func (m *MultiTenant) deleteRetiredTenant(id string) (bool, error) {
 		}
 		if dir := m.Base.Transcripts.Dir(); dir != "" {
 			if err := os.RemoveAll(filepath.Join(dir, transcriptsOf(id))); err != nil {
-				return false, err
+				return existed, false, err
 			}
 		}
 		if m.ForgetTranscripts != nil {
 			if err := m.ForgetTranscripts(context.Background(), transcriptsOf(id)); err != nil {
-				return false, err
+				return existed, false, err
 			}
 		}
 	}
-	return m.Registry.DeleteRetired(id)
+	had, err := m.Registry.DeleteRetired(id)
+	if err != nil {
+		return existed, false, err
+	}
+	m.mu.Lock()
+	delete(m.sites, id)
+	m.mu.Unlock()
+	return existed || had, true, nil
+}
+
+// deleteInTime sees to it that these tenants go, and any that the registry has as retired.
+func (m *MultiTenant) deleteInTime(ids ...string) {
+	m.deletionMu.Lock()
+	defer m.deletionMu.Unlock()
+	runs := m.deletions != nil
+	if !runs {
+		m.deletions = map[string]bool{}
+	}
+	for _, id := range ids {
+		m.deletions[id] = true
+	}
+	if !runs {
+		go m.finishDeletions()
+	}
+}
+
+func (m *MultiTenant) finishDeletions() {
+	for wait := 100 * time.Millisecond; ; wait = min(2*wait, 5*time.Second) {
+		retired, err := m.Registry.PendingDeletionIDs()
+		m.deletionMu.Lock()
+		for _, id := range retired {
+			m.deletions[id] = true
+		}
+		all := slices.Sorted(maps.Keys(m.deletions))
+		m.deletionMu.Unlock()
+		for _, id := range all {
+			_, gone, failed := m.deleteTenant(id)
+			if failed != nil {
+				err = errors.Join(err, fmt.Errorf("%s: %w", id, failed))
+			}
+			if gone {
+				m.deletionMu.Lock()
+				delete(m.deletions, id)
+				m.deletionMu.Unlock()
+			}
+		}
+		if err != nil && m.Base.Logger != nil {
+			m.Base.Logger.Error("a tenant is not deleted yet", "error", err)
+		}
+		m.deletionMu.Lock()
+		if err == nil && len(m.deletions) == 0 {
+			m.deletions = nil
+			m.deletionMu.Unlock()
+			return
+		}
+		m.deletionMu.Unlock()
+		if m.Base.Lifecycle != nil && m.Base.Lifecycle.Draining() {
+			return
+		}
+		time.Sleep(wait)
+	}
 }
 
 // CloseTranscripts flushes and closes every instantiated tenant's transcript
@@ -868,12 +749,6 @@ func (m *MultiTenant) CloseTranscripts() error {
 		errs = append(errs, server.Transcripts.Close())
 	}
 	return errors.Join(errs...)
-}
-
-func (m *MultiTenant) forgetTenant(id string) {
-	m.mu.Lock()
-	delete(m.sites, id)
-	m.mu.Unlock()
 }
 
 // servers are those of the tenants that have asked for something since the start.
@@ -991,7 +866,11 @@ func handleTenantAccountUpload(server *Server, w http.ResponseWriter, r *http.Re
 				}
 				account.Email = resolved.Email
 			}
-			existing, found, err := server.AccountRef.store.FindStored(account.Email)
+			find := server.AccountRef.store.FindStoredKey
+			if input.TargetAccountID != "" {
+				find = server.AccountRef.store.FindStoredByName
+			}
+			existing, found, err := find(account.Email)
 			if err != nil {
 				return "", nil, err
 			}

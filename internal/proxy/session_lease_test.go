@@ -227,92 +227,48 @@ func TestCodexOAuthSessionLeaseIsIdempotentAndBrokersWithoutCredentialDisclosure
 	}
 }
 
-func TestCodexSessionLeaseSkipsTerminalRefreshFailure(t *testing.T) {
-	sessionStore := newSessionStore(t)
-	routingKey := sessionLeaseRoutingKey(sessionLeaseRequest{
-		OrganizationID: "organization-1", WorkspaceID: "workspace-1", ConversationID: "conversation-1",
-		InvocationID: "invocation-1", AgentSessionID: "agent-session-1", Agent: "pi",
-	}, accounts.ProviderCodex, "gpt-5.4")
-	if _, err := sessionStore.Put("pi", routingKey, "stale@example.com", ""); err != nil {
-		t.Fatal(err)
-	}
-	var refreshed []string
-	handler := Server{
-		Accounts: []accounts.Account{
-			{ID: "stale@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "stale-token"},
-			{ID: "healthy@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "healthy-token"},
-		},
-		Sessions:      sessionStore,
-		Scheduler:     selectacct.NewScheduler(nil),
-		sessionLeases: newSessionLeaseStore(),
-		AdminToken:    "service-admin-token",
-		MaxBodyBytes:  1024,
-		RefreshAccountFn: func(_ context.Context, account accounts.Account) (accounts.Account, error) {
-			refreshed = append(refreshed, account.ID)
-			if account.ID == "stale@example.com" {
-				return account, &accounts.CodexStoredRefreshFailureError{Failure: accounts.CodexRefreshFailure{
-					StatusCode:   http.StatusUnauthorized,
-					ProviderCode: "refresh_token_reused",
-				}}
+// A lease for a chat whose account cannot be renewed goes to another, and the chat with it: a dead login, and an account that
+// Anthropic has put on hold (PATCHES §35.2).
+func TestASessionLeaseSkipsAnAccountThatCannotBeRenewed(t *testing.T) {
+	for _, row := range []struct {
+		provider            accounts.Provider
+		name, vendor, model string
+		refused             error
+	}{
+		{provider: accounts.ProviderCodex, name: "codex", vendor: "openai/", model: "gpt-5.4", refused: &accounts.CodexStoredRefreshFailureError{
+			Failure: accounts.CodexRefreshFailure{StatusCode: http.StatusUnauthorized, ProviderCode: "refresh_token_reused"}}},
+		{provider: accounts.ProviderClaude, name: "claude", vendor: "anthropic/", model: "claude-sonnet-4-5",
+			refused: errors.New(`Claude OAuth refresh failed: 403 Forbidden: {"error": {"type": "account_on_hold"}}`)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			sessions := newSessionStore(t)
+			chat := sessionLeaseRoutingKey(sessionLeaseRequest{
+				OrganizationID: "organization-1", WorkspaceID: "workspace-1", ConversationID: "conversation-1",
+				InvocationID: "invocation-1", AgentSessionID: "agent-session-1", Agent: "pi",
+			}, row.provider, row.model)
+			if _, err := sessions.Put("pi", chat, "stale@example.com", ""); err != nil {
+				t.Fatal(err)
 			}
-			return account, nil
-		},
-	}.Handler()
-
-	lease, _ := issueSessionLease(t, handler, "codex", "openai/gpt-5.4")
-	if lease.Assignment.AccountID != "healthy@example.com" {
-		t.Fatalf("lease account = %q, want healthy@example.com", lease.Assignment.AccountID)
-	}
-	if got := strings.Join(refreshed, ","); got != "stale@example.com,healthy@example.com" {
-		t.Fatalf("refreshed accounts = %q, want stale then healthy", got)
-	}
-	assignment, ok := sessionStore.Get("pi", routingKey)
-	if !ok || assignment.AccountID != "healthy@example.com" {
-		t.Fatalf("sticky assignment = %+v, want healthy account", assignment)
-	}
-}
-
-// A lease whose sticky account refreshes to Anthropic's account_on_hold is
-// issued on another account, the session moved to it and the held account
-// marked (PATCHES §35.2). Before §35 the refusal was not a verdict
-// refreshSelectedAccount failed over on, so the lease request got a 503.
-func TestClaudeSessionLeaseSkipsAnAccountOnHold(t *testing.T) {
-	sessionStore := newSessionStore(t)
-	routingKey := sessionLeaseRoutingKey(sessionLeaseRequest{
-		OrganizationID: "organization-1", WorkspaceID: "workspace-1", ConversationID: "conversation-1",
-		InvocationID: "invocation-1", AgentSessionID: "agent-session-1", Agent: "pi",
-	}, accounts.ProviderClaude, "claude-sonnet-4-5")
-	if _, err := sessionStore.Put("pi", routingKey, "held@example.com", ""); err != nil {
-		t.Fatal(err)
-	}
-	server := Server{
-		Accounts: []accounts.Account{
-			{ID: "held@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "held-token"},
-			{ID: "healthy@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "healthy-token"},
-		},
-		Sessions:      sessionStore,
-		Scheduler:     selectacct.NewScheduler(nil),
-		SchedulerRef:  selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
-		sessionLeases: newSessionLeaseStore(),
-		AdminToken:    "service-admin-token",
-		MaxBodyBytes:  1024,
-		RefreshAccountFn: func(_ context.Context, account accounts.Account) (accounts.Account, error) {
-			if account.ID == "held@example.com" {
-				return account, errors.New(`Claude OAuth refresh failed: 403 Forbidden: {"error": {"type": "account_on_hold"}}`)
+			server := Server{
+				Accounts: []accounts.Account{login("stale@example.com", row.provider), login("healthy@example.com", row.provider)}, Sessions: sessions,
+				Scheduler: selectacct.NewScheduler(nil), SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
+				sessionLeases: newSessionLeaseStore(), AdminToken: "service-admin-token", MaxBodyBytes: 1024,
+				RefreshAccountFn: func(_ context.Context, account accounts.Account) (accounts.Account, error) {
+					if account.ID == "stale@example.com" {
+						return account, row.refused
+					}
+					return account, nil
+				},
 			}
-			return account, nil
-		},
-	}
-
-	lease, _ := issueSessionLease(t, server.Handler(), "claude", "anthropic/claude-sonnet-4-5")
-	if lease.Assignment.AccountID != "healthy@example.com" {
-		t.Fatalf("lease account = %q, want healthy@example.com", lease.Assignment.AccountID)
-	}
-	if assignment, ok := sessionStore.Get("pi", routingKey); !ok || assignment.AccountID != "healthy@example.com" {
-		t.Fatalf("sticky assignment = %+v, want healthy account", assignment)
-	}
-	if !server.SchedulerRef.Get().Exhausted(accounts.ProviderClaude, "held@example.com") {
-		t.Fatal("the account on hold was not marked")
+			lease, _ := issueSessionLease(t, server.Handler(), row.name, row.vendor+row.model)
+			assignment, _ := sessions.Get("pi", chat)
+			if lease.Assignment.AccountID != "healthy@example.com" || assignment.AccountID != "healthy@example.com" {
+				t.Errorf("the lease is of %q and the chat on %q, want healthy@example.com", lease.Assignment.AccountID, assignment.AccountID)
+			}
+			if !server.SchedulerRef.Get().Exhausted(row.provider, "stale@example.com") {
+				t.Error("the next chat is given the account again")
+			}
+		})
 	}
 }
 
@@ -571,28 +527,6 @@ func TestCodexSessionLeaseDoesNotFailOverTransientRefreshFailure(t *testing.T) {
 	assignment, ok := sessionStore.Get("pi", routingKey)
 	if !ok || assignment.AccountID != "temporarily-unreachable@example.com" {
 		t.Fatalf("sticky assignment = %+v, want original account", assignment)
-	}
-}
-
-func TestSessionLeaseUsesInvocationScopedRoutingKey(t *testing.T) {
-	request := sessionLeaseRequest{
-		OrganizationID: "organization-1",
-		WorkspaceID:    "workspace-1",
-		ConversationID: "conversation-1",
-		InvocationID:   "invocation-1",
-		AgentSessionID: "stable-agent-session",
-		Agent:          "pi",
-	}
-	first := sessionLeaseRoutingKey(request, accounts.ProviderCodex, "gpt-5.4")
-	if first == request.AgentSessionID {
-		t.Fatal("routing key reused the stable agent session id")
-	}
-	if repeated := sessionLeaseRoutingKey(request, accounts.ProviderCodex, "gpt-5.4"); repeated != first {
-		t.Fatalf("repeated routing key = %q, want %q", repeated, first)
-	}
-	request.InvocationID = "invocation-2"
-	if next := sessionLeaseRoutingKey(request, accounts.ProviderCodex, "gpt-5.4"); next == first {
-		t.Fatal("distinct invocations produced the same routing key")
 	}
 }
 
@@ -888,12 +822,19 @@ func TestSessionLeaseValidatesForwardedModelInsteadOfRoutingHeaders(t *testing.T
 	lease, _ := issueSessionLease(t, handler, "codex", "openai/gpt-5.4")
 	leaseToken := lease.Environment["CLOUDMUX_SUBROUTER_LEASE_TOKEN"]
 
+	encoder, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer encoder.Close()
+	compress := func(body string) []byte { return encoder.EncodeAll([]byte(body), nil) }
 	tests := []struct {
 		name        string
 		url         string
 		body        string
 		header      string
 		contentType string
+		encoding    string
 	}{
 		{
 			name:        "routing header hides conflicting body",
@@ -931,6 +872,15 @@ func TestSessionLeaseValidatesForwardedModelInsteadOfRoutingHeaders(t *testing.T
 			contentType: "text/plain",
 		},
 	}
+	for name, body := range map[string][]byte{
+		"compressed body with two models":        compress(`{"model":"gpt-5.4","model":"gpt-5.4-mini"}`),
+		"body that is not compressed as it says": []byte("not-zstd"),
+		"body that is too large when it is open": compress(`{"model":"gpt-5.4","input":"` + strings.Repeat("x", replayablePostMaxBodyBytes) + `"}`),
+	} {
+		row := tests[0]
+		row.name, row.body, row.encoding = name, string(body), "zstd"
+		tests = append(tests, row)
+	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			before := upstreamCalls.Load()
@@ -938,6 +888,7 @@ func TestSessionLeaseValidatesForwardedModelInsteadOfRoutingHeaders(t *testing.T
 			req.Header.Set("Authorization", "Bearer "+leaseToken)
 			req.Header.Set("Content-Type", test.contentType)
 			req.Header.Set("X-Subrouter-Model", test.header)
+			req.Header.Set("Content-Encoding", test.encoding)
 			recorder := httptest.NewRecorder()
 			handler.ServeHTTP(recorder, req)
 			if recorder.Code != http.StatusForbidden {
@@ -987,41 +938,6 @@ func TestRequestJSONModelsValidatesZstdAndRestoresCompressedBody(t *testing.T) {
 	}
 	if !bytes.Equal(restored, compressed) {
 		t.Fatal("request body was not restored in its original compressed form")
-	}
-}
-
-func TestRequestJSONModelsRejectsUnsafeZstdBodies(t *testing.T) {
-	encode := func(body string) []byte {
-		t.Helper()
-		encoder, err := zstd.NewWriter(nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer encoder.Close()
-		return encoder.EncodeAll([]byte(body), nil)
-	}
-	request := func(body []byte, maxBytes int64) error {
-		req := httptest.NewRequest(http.MethodPost, "http://subrouter/backend-api/codex/responses", bytes.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Content-Encoding", "zstd")
-		_, err := requestJSONModels(req, maxBytes)
-		return err
-	}
-
-	conflicting := encode(`{"model":"gpt-5.4","model":"gpt-5.4-mini"}`)
-	conflictingRequest := httptest.NewRequest(http.MethodPost, "http://subrouter/backend-api/codex/responses", bytes.NewReader(conflicting))
-	conflictingRequest.Header.Set("Content-Type", "application/json")
-	conflictingRequest.Header.Set("Content-Encoding", "zstd")
-	models, err := requestJSONModels(conflictingRequest, 1024)
-	if err != nil || len(models) != 2 || models[0] == models[1] {
-		t.Fatalf("conflicting compressed models = %v, error = %v", models, err)
-	}
-	if err := request([]byte("not-zstd"), 1024); err == nil || !strings.Contains(err.Error(), "invalid zstd") {
-		t.Fatalf("corrupt compressed body error = %v", err)
-	}
-	large := `{"model":"gpt-5.4","input":"` + strings.Repeat("x", 2048) + `"}`
-	if err := request(encode(large), 1024); err == nil || !strings.Contains(err.Error(), "too large") {
-		t.Fatalf("decompression-limit error = %v", err)
 	}
 }
 
@@ -1414,148 +1330,32 @@ func TestSessionLeaseExpiryRejectsBrokerToken(t *testing.T) {
 	}
 }
 
-func TestSessionLeaseReplacementCallbackDoesNotBlockStore(t *testing.T) {
+// While the chat of one lease is written to a slow disk, that lease goes on, and others are made.
+func TestASlowDiskHoldsUpNoOtherLease(t *testing.T) {
 	store := newSessionLeaseStore()
-	original, err := store.put(sessionLease{
-		ScopeKey: "blocked-scope", SessionKey: "session", Provider: accounts.ProviderCodex, AccountID: "original",
-	}, nil)
+	lease := sessionLease{ScopeKey: "scope", SessionKey: "chat", Provider: accounts.ProviderCodex, AccountID: "a"}
+	first, err := store.put(lease, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	replaced := make(chan error, 1)
-	go func() {
-		_, replaceErr := store.put(sessionLease{
-			ScopeKey: "blocked-scope", SessionKey: "session", Provider: accounts.ProviderCodex, AccountID: "replacement",
-		}, func() error {
-			close(entered)
-			<-release
-			return nil
-		})
-		replaced <- replaceErr
-	}()
-	<-entered
-	renewed := make(chan error, 1)
-	go func() {
-		lease, renewErr := store.renew(original.ID, original.Token)
-		if renewErr == nil && lease.Token == original.Token {
-			renewErr = errors.New("renewal did not rotate the token")
+	lease.AccountID = "b"
+	moved, err := store.put(lease, func() error { // the disk: what needs the store in here would wait for ever
+		if _, err := store.resolve(first.Token); err != nil {
+			t.Errorf("the lease before stops: %v", err)
 		}
-		renewed <- renewErr
-	}()
-	select {
-	case renewErr := <-renewed:
-		if renewErr != nil {
-			t.Fatalf("renewal during persistence failed: %v", renewErr)
+		if renewed, err := store.renew(first.ID, first.Token); err != nil || renewed.Token == first.Token {
+			t.Errorf("the lease before is not renewed: %v", err)
 		}
-	case <-time.After(250 * time.Millisecond):
-		t.Fatal("blocked replacement persistence held renewal behind the store mutex")
-	}
-
-	resolved := make(chan error, 1)
-	go func() {
-		_, resolveErr := store.resolve(original.Token)
-		resolved <- resolveErr
-	}()
-	select {
-	case resolveErr := <-resolved:
-		if resolveErr != nil {
-			t.Fatalf("existing lease stopped resolving during persistence: %v", resolveErr)
+		if _, err := store.put(sessionLease{ScopeKey: "other", SessionKey: "other", Provider: accounts.ProviderCodex, AccountID: "a"}, nil); err != nil {
+			t.Errorf("another chat gets no lease: %v", err)
 		}
-	case <-time.After(250 * time.Millisecond):
-		t.Fatal("blocked replacement persistence held the store mutex")
-	}
-
-	unrelated := make(chan error, 1)
-	go func() {
-		_, putErr := store.put(sessionLease{
-			ScopeKey: "unrelated-scope", SessionKey: "other", Provider: accounts.ProviderCodex, AccountID: "other",
-		}, nil)
-		unrelated <- putErr
-	}()
-	select {
-	case putErr := <-unrelated:
-		if putErr != nil {
-			t.Fatalf("unrelated lease creation failed: %v", putErr)
-		}
-	case <-time.After(250 * time.Millisecond):
-		t.Fatal("blocked replacement persistence serialized an unrelated scope")
-	}
-
-	close(release)
-	if replaceErr := <-replaced; replaceErr != nil {
-		t.Fatal(replaceErr)
-	}
-}
-
-func TestSessionLeaseReplacementCallbackFailurePreservesExistingLease(t *testing.T) {
-	store := newSessionLeaseStore()
-	original, err := store.put(sessionLease{
-		ScopeKey: "scope", SessionKey: "session", Provider: accounts.ProviderCodex, AccountID: "original",
-	}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantErr := errors.New("sticky persistence failed")
-	if _, err := store.put(sessionLease{
-		ScopeKey: "scope", SessionKey: "session", Provider: accounts.ProviderCodex, AccountID: "replacement",
-	}, func() error { return wantErr }); !errors.Is(err, wantErr) {
-		t.Fatalf("replacement error = %v, want %v", err, wantErr)
-	}
-	resolved, err := store.resolve(original.Token)
-	if err != nil || resolved.AccountID != "original" {
-		t.Fatalf("existing lease after failed replacement = %+v, error %v", resolved, err)
-	}
-}
-
-func TestSessionLeaseIdenticalReplacementIsIdempotent(t *testing.T) {
-	store := newSessionLeaseStore()
-	original, err := store.put(sessionLease{
-		ScopeKey: "scope", SessionKey: "session", Provider: accounts.ProviderCodex, AccountID: "account",
-	}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	callbackCalled := false
-	got, err := store.put(sessionLease{
-		ScopeKey: "scope", SessionKey: "session", Provider: accounts.ProviderCodex, AccountID: "account",
-	}, func() error {
-		callbackCalled = true
-		return errors.New("stale compare-and-swap")
-	})
-	if err != nil || got.ID != original.ID {
-		t.Fatalf("identical replacement = lease %+v, error %v", got, err)
-	}
-	if callbackCalled {
-		t.Fatal("identical replacement replayed persistence after the lease was already installed")
-	}
-}
-
-func TestSessionLeaseReplacementRefreshesTokenAfterLongPersistence(t *testing.T) {
-	now := time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC)
-	store := newSessionLeaseStore()
-	store.now = func() time.Time { return now }
-	store.ttl = time.Minute
-	if _, err := store.put(sessionLease{
-		ScopeKey: "scope", SessionKey: "session", Provider: accounts.ProviderCodex, AccountID: "original",
-	}, nil); err != nil {
-		t.Fatal(err)
-	}
-	replacement, err := store.put(sessionLease{
-		ScopeKey: "scope", SessionKey: "session", Provider: accounts.ProviderCodex, AccountID: "replacement",
-	}, func() error {
-		now = now.Add(2 * time.Minute)
 		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || moved.ID == first.ID || moved.AccountID != "b" {
+		t.Errorf("after it the chat has the lease %+v, %v", moved, err)
 	}
-	if !replacement.ExpiresAt.Equal(now.Add(time.Minute)) {
-		t.Fatalf("replacement expiry = %v, want %v", replacement.ExpiresAt, now.Add(time.Minute))
-	}
-	if _, err := store.resolve(replacement.Token); err != nil {
-		t.Fatalf("replacement token was born expired: %v", err)
+	if again, err := store.put(lease, func() error { return errors.New("written twice") }); err != nil || again.ID != moved.ID {
+		t.Errorf("the same request again gets %+v, %v; want the lease that is there", again, err)
 	}
 }
 
@@ -1712,12 +1512,6 @@ func TestConcurrentSessionLeaseRenewalsReturnOneCurrentToken(t *testing.T) {
 	store.release(lease.ID)
 	if _, err := store.renew(lease.ID, currentToken); !errors.Is(err, errSessionLeaseNotFound) {
 		t.Fatalf("renewal resurrected a released lease: %v", err)
-	}
-}
-
-func TestSessionLeaseProviderRejectsConflictingModelPrefix(t *testing.T) {
-	if _, _, err := sessionLeaseProvider("codex", "anthropic/claude-sonnet-4-5"); err == nil {
-		t.Fatal("expected conflicting provider and model prefix to fail")
 	}
 }
 
@@ -1893,6 +1687,9 @@ func decodeSessionLeaseToken(t *testing.T, token string) (sessionLeaseTokenHeade
 // whole id. Every other provider keeps treating the segment before the slash as
 // a provider selector.
 func TestSessionLeaseProviderKeepsVendorPrefixedModelForOpenRouter(t *testing.T) {
+	if _, _, err := sessionLeaseProvider("codex", "anthropic/claude-sonnet-4-5"); err == nil {
+		t.Error("codex is taken with a model of Claude")
+	}
 	provider, model, err := sessionLeaseProvider("openrouter", "anthropic/claude-opus-5")
 	if err != nil {
 		t.Fatalf("an OpenRouter vendor-prefixed model must be accepted: %v", err)

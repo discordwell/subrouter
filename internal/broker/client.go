@@ -16,29 +16,6 @@ import (
 	"github.com/discordwell/subrouter/account"
 )
 
-type Team struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	Personal       bool   `json:"personal"`
-	Use            bool   `json:"-"`
-	ManageAccounts bool   `json:"-"`
-}
-
-type teamWire struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Personal    bool   `json:"personal"`
-	Permissions struct {
-		Use            bool `json:"use"`
-		ManageAccounts bool `json:"manageAccounts"`
-	} `json:"permissions"`
-}
-
-type teamsEnvelope struct {
-	SelectedTeamID string     `json:"selectedTeamId"`
-	Teams          []teamWire `json:"teams"`
-}
-
 type SharedAccount struct {
 	ID        string `json:"id"`
 	Kind      string `json:"kind"`
@@ -203,24 +180,6 @@ func NewClient(config Config) *Client {
 	}
 }
 
-func (c *Client) ListTeams(ctx context.Context) ([]Team, string, error) {
-	var response teamsEnvelope
-	if err := c.doJSON(ctx, http.MethodGet, "/api/subrouter/teams", nil, true, &response); err != nil {
-		return nil, "", err
-	}
-	teams := make([]Team, 0, len(response.Teams))
-	for _, item := range response.Teams {
-		teams = append(teams, Team{
-			ID:             item.ID,
-			Name:           item.Name,
-			Personal:       item.Personal,
-			Use:            item.Permissions.Use,
-			ManageAccounts: item.Permissions.ManageAccounts,
-		})
-	}
-	return teams, response.SelectedTeamID, nil
-}
-
 func (c *Client) ListAccounts(ctx context.Context) ([]SharedAccount, error) {
 	if c.Config.HostedReady() {
 		var items []struct {
@@ -246,10 +205,6 @@ func (c *Client) ListAccounts(ctx context.Context) ([]SharedAccount, error) {
 					kind = "anthropic-apikey"
 				case "codex":
 					kind = "openai-apikey"
-				case "qwen-token":
-					kind = item.Provider
-				default:
-					return nil, fmt.Errorf("unsupported hosted account provider %q", item.Provider)
 				}
 			}
 			label := item.Label

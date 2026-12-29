@@ -175,6 +175,13 @@ func TestImportAllUploadsAndHandsOverEveryCredential(t *testing.T) {
 	vault := &fakeVault{}
 	client := vault.start(t)
 
+	if err := runner.cloudAccountImport(context.Background(), client, []string{"--all", "--dry-run"}); err != nil {
+		t.Fatalf("dry run: %v", err)
+	}
+	if uploaded, active := vault.uploadedLabels(), activeLabels(t, store); len(uploaded) != 0 || len(active) != 3 || !strings.Contains(out.String(), "would be uploaded") {
+		t.Fatalf("a dry run uploaded %v, left %v here, and says:\n%s", uploaded, active, out.String())
+	}
+
 	if err := runner.cloudAccountImport(
 		context.Background(), client, []string{"--all", "--yes"},
 	); err != nil {
@@ -278,25 +285,6 @@ func TestImportMovesAClaudeLoginAndLeavesThePersonsOwn(t *testing.T) {
 	})
 }
 
-func TestHostedOpenAIAPIKeyRejectsAnthropicPrefix(t *testing.T) {
-	vault := &fakeVault{}
-	client := vault.start(t)
-	var output bytes.Buffer
-	runner := srRunner{
-		program: "sr",
-		in:      strings.NewReader("work\nsk-ant-secret\n"),
-		out:     &output,
-		errOut:  &output,
-	}
-	err := runner.hostedAPIKeyAdd(context.Background(), client, "openai-key")
-	if err == nil || !strings.Contains(err.Error(), "Anthropic") {
-		t.Fatalf("OpenAI add error = %v, want Anthropic-prefix rejection", err)
-	}
-	if labels := vault.uploadedLabels(); len(labels) != 0 {
-		t.Fatalf("uploaded mislabeled Anthropic key as OpenAI: %v", labels)
-	}
-}
-
 // A bulk import without --yes must refuse rather than uploading everything on a
 // typo, and must change nothing.
 func TestImportAllRequiresConfirmation(t *testing.T) {
@@ -314,27 +302,6 @@ func TestImportAllRequiresConfirmation(t *testing.T) {
 	}
 	if active := activeLabels(t, store); len(active) != 2 {
 		t.Fatalf("active store = %v, want both credentials untouched", active)
-	}
-}
-
-func TestImportDryRunChangesNothing(t *testing.T) {
-	runner, out, store := importRunner(t, "one@example.com", "two@example.com")
-	vault := &fakeVault{}
-	client := vault.start(t)
-
-	if err := runner.cloudAccountImport(
-		context.Background(), client, []string{"--all", "--dry-run"},
-	); err != nil {
-		t.Fatalf("dry run: %v", err)
-	}
-	if labels := vault.uploadedLabels(); len(labels) != 0 {
-		t.Fatalf("dry run uploaded %v", labels)
-	}
-	if active := activeLabels(t, store); len(active) != 2 {
-		t.Fatalf("dry run changed the store: %v", active)
-	}
-	if !strings.Contains(out.String(), "would be uploaded") {
-		t.Errorf("dry run did not preview the change:\n%s", out.String())
 	}
 }
 

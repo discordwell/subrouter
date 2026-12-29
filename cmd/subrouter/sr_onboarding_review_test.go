@@ -54,29 +54,6 @@ func TestHostedStorageRejectsIncompleteConfigBeforeSaving(t *testing.T) {
 	}
 }
 
-func TestTeamCurrentUsesPersistedSelectionOffline(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "cloud.json")
-	t.Setenv("SUBROUTER_CLOUD_CONFIG", configPath)
-	saveHostedTestConfig(t, configPath, broker.Config{
-		TeamID: "team-a", TeamName: "Alpha",
-		StackAPIURL: "https://stack.invalid",
-	})
-	var out bytes.Buffer
-	runner := srRunner{
-		program: "sr", store: accounts.CodexStore{Dir: t.TempDir()},
-		out: &out, errOut: &out,
-		client: &http.Client{Transport: srRoundTripFunc(func(*http.Request) (*http.Response, error) {
-			return nil, errors.New("offline")
-		})},
-	}
-	if err := runner.cloudTeam(context.Background(), []string{"current"}); err != nil {
-		t.Fatal(err)
-	}
-	if got := out.String(); !strings.Contains(got, "Alpha (team-a)") {
-		t.Fatalf("output = %q", got)
-	}
-}
-
 func TestTeamListPersistsRotatedRefreshTokenWhenListingFails(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -112,163 +89,63 @@ func TestTeamListPersistsRotatedRefreshTokenWhenListingFails(t *testing.T) {
 	}
 }
 
-func TestLogoutRefreshesExpiredAccessTokenBeforeRevokingSession(t *testing.T) {
-	var revoked bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/auth/oauth/token":
-			_, _ = io.WriteString(w, `{"access_token":"fresh-access","refresh_token":"fresh-refresh"}`)
-		case "/auth/sessions/current":
-			if r.Header.Get("X-Stack-Access-Token") != "fresh-access" ||
-				r.Header.Get("X-Stack-Refresh-Token") != "fresh-refresh" {
-				http.Error(w, "stale session tokens", http.StatusUnauthorized)
+// A logout renews its session to end it, since the token that is stored may have run out. The login goes from this machine once the
+// session is over, and stays, in its newest form, while that is not known.
+func TestWhatALogoutLeavesHere(t *testing.T) {
+	const renewed = `{"access_token":"fresh-access","refresh_token":"fresh-refresh"}`
+	for _, row := range []struct {
+		name                 string
+		renewal, end         int
+		renewalSays, endSays string
+		says                 string
+		left                 string // the refresh token
+	}{
+		{name: "it ends", renewal: http.StatusOK, renewalSays: renewed, end: http.StatusNoContent, says: "Logged out of cmux.com"},
+		{name: "it had run out", renewal: http.StatusBadRequest, renewalSays: `{"code":"REFRESH_TOKEN_EXPIRED"}`, says: "already expired or revoked"},
+		{name: "it was ended elsewhere", renewal: http.StatusOK, renewalSays: renewed, end: http.StatusNotFound, endSays: `{"code":"SESSION_NOT_FOUND"}`, says: "already expired or revoked"},
+		{name: "the client is refused", renewal: http.StatusBadRequest, renewalSays: `{"code":"INVALID_CLIENT"}`, says: "kept so logout can be retried", left: "refresh"},
+		{name: "no answer to the renewal", renewal: http.StatusServiceUnavailable, says: "kept so logout can be retried", left: "refresh"},
+		{name: "no answer to the end", renewal: http.StatusOK, renewalSays: renewed, end: http.StatusServiceUnavailable, says: "refreshed local credentials were kept", left: "fresh-refresh"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ends := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/auth/oauth/token":
+					w.WriteHeader(row.renewal)
+					_, _ = io.WriteString(w, row.renewalSays)
+				case "/auth/sessions/current":
+					ends++
+					if r.Header.Get("X-Stack-Access-Token") != "fresh-access" || r.Header.Get("X-Stack-Refresh-Token") != "fresh-refresh" {
+						t.Error("the end of the session is asked for with its old tokens")
+					}
+					w.WriteHeader(row.end)
+					_, _ = io.WriteString(w, row.endSays)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			runner, configPath, output := newLogoutTestRunner(t, server)
+			err := runner.cloudLogout(t.Context())
+			said := output.String()
+			if err != nil {
+				said += err.Error()
+			}
+			if (err != nil) != (row.left != "") || !strings.Contains(said, row.says) || (ends > 0) != (row.end != 0) {
+				t.Errorf("it ends with %v, asked for the end %d times, and says %q; want %q", err, ends, said, row.says)
+			}
+			if row.left == "" {
+				assertLoggedOutConfig(t, configPath)
 				return
 			}
-			revoked = true
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-
-	runner, configPath, output := newLogoutTestRunner(t, server)
-	if err := runner.cloudLogout(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if !revoked {
-		t.Fatal("fresh Stack session was not revoked")
-	}
-	assertLoggedOutConfig(t, configPath)
-	if !strings.Contains(output.String(), "Logged out of cmux.com") {
-		t.Fatalf("output = %q", output.String())
-	}
-}
-
-func TestLogoutClearsLocallyWhenRefreshTokenIsAlreadyInvalid(t *testing.T) {
-	var signOutCalls int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/auth/oauth/token":
-			http.Error(w, `{"code":"REFRESH_TOKEN_EXPIRED"}`, http.StatusBadRequest)
-		case "/auth/sessions/current":
-			signOutCalls++
-			http.Error(w, "unexpected", http.StatusInternalServerError)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-
-	runner, configPath, output := newLogoutTestRunner(t, server)
-	if err := runner.cloudLogout(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if signOutCalls != 0 {
-		t.Fatalf("sign-out calls = %d, want 0", signOutCalls)
-	}
-	assertLoggedOutConfig(t, configPath)
-	if !strings.Contains(output.String(), "already expired or revoked") {
-		t.Fatalf("output = %q", output.String())
-	}
-}
-
-func TestLogoutKeepsCredentialsForNonTerminalRefreshRejection(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, `{"code":"INVALID_CLIENT"}`, http.StatusBadRequest)
-	}))
-	defer server.Close()
-
-	runner, configPath, _ := newLogoutTestRunner(t, server)
-	err := runner.cloudLogout(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "kept so logout can be retried") {
-		t.Fatalf("error = %v", err)
-	}
-	config, loadErr := broker.LoadConfig(configPath)
-	if loadErr != nil {
-		t.Fatal(loadErr)
-	}
-	if config.AccessToken != "access" || config.RefreshToken != "refresh" ||
-		config.TenantKey == "" {
-		t.Fatalf("credentials changed after nonterminal rejection: %#v", config)
-	}
-}
-
-func TestLogoutKeepsCredentialsWhenStackRefreshIsTransientlyUnavailable(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
-	}))
-	defer server.Close()
-
-	runner, configPath, output := newLogoutTestRunner(t, server)
-	err := runner.cloudLogout(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "kept so logout can be retried") {
-		t.Fatalf("error = %v", err)
-	}
-	config, loadErr := broker.LoadConfig(configPath)
-	if loadErr != nil {
-		t.Fatal(loadErr)
-	}
-	if config.AccessToken != "access" || config.RefreshToken != "refresh" ||
-		config.TenantKey == "" {
-		t.Fatalf("credentials changed after transient refresh failure: %#v", config)
-	}
-	if strings.Contains(output.String(), "Logged out of cmux.com") {
-		t.Fatalf("logout incorrectly reported success: %q", output.String())
-	}
-}
-
-func TestLogoutPersistsRotatedTokensWhenSignOutIsTransientlyUnavailable(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/auth/oauth/token":
-			_, _ = io.WriteString(w, `{"access_token":"fresh-access","refresh_token":"fresh-refresh"}`)
-		case "/auth/sessions/current":
-			http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-
-	runner, configPath, output := newLogoutTestRunner(t, server)
-	err := runner.cloudLogout(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "refreshed local credentials were kept") {
-		t.Fatalf("error = %v", err)
-	}
-	config, loadErr := broker.LoadConfig(configPath)
-	if loadErr != nil {
-		t.Fatal(loadErr)
-	}
-	if config.AccessToken != "fresh-access" ||
-		config.RefreshToken != "fresh-refresh" || config.TenantKey == "" {
-		t.Fatalf("rotated credentials were not retained: %#v", config)
-	}
-	if strings.Contains(output.String(), "Logged out of cmux.com") {
-		t.Fatalf("logout incorrectly reported success: %q", output.String())
-	}
-}
-
-func TestLogoutClearsLocallyWhenFreshSessionIsAlreadyGone(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/auth/oauth/token":
-			_, _ = io.WriteString(w, `{"access_token":"fresh-access","refresh_token":"fresh-refresh"}`)
-		case "/auth/sessions/current":
-			http.Error(w, `{"code":"SESSION_NOT_FOUND"}`, http.StatusNotFound)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-
-	runner, configPath, output := newLogoutTestRunner(t, server)
-	if err := runner.cloudLogout(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	assertLoggedOutConfig(t, configPath)
-	if !strings.Contains(output.String(), "already expired or revoked") {
-		t.Fatalf("output = %q", output.String())
+			if config, err := broker.LoadConfig(configPath); err != nil || config.RefreshToken != row.left || config.TenantKey == "" {
+				t.Errorf("left here: %#v, %v; want the refresh token %q and the key", config, err, row.left)
+			}
+			if strings.Contains(said, "Logged out of cmux.com") {
+				t.Errorf("it says that it is done: %q", said)
+			}
+		})
 	}
 }
 
@@ -308,20 +185,16 @@ func assertLoggedOutConfig(t *testing.T, path string) {
 	}
 }
 
-func TestHostedClaudeUploadGuidanceNamesHostedCMUX(t *testing.T) {
+// With hosted storage a login is pushed to no box, whether one is named or not: its place is the store.
+func TestWithHostedStorageNoLoginIsPushedToABox(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "cloud.json")
 	t.Setenv("SUBROUTER_CLOUD_CONFIG", configPath)
 	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 	saveHostedTestConfig(t, configPath, broker.Config{})
-	runner := srRunner{
-		program: "sr", store: accounts.CodexStore{Dir: t.TempDir()},
-		out: io.Discard, errOut: io.Discard,
-	}
-	// Named server or not: the storage, not the target, refuses the push.
+	runner := srRunner{program: "sr", store: accounts.CodexStore{Dir: t.TempDir()}, out: io.Discard, errOut: io.Discard}
 	for _, server := range []string{"", "home"} {
-		err := runner.pushClaudeProfileToServer(context.Background(), "work", server, false)
-		if err == nil || !strings.Contains(err.Error(), "hosted cmux uses") {
-			t.Fatalf("push to %q: error = %v", server, err)
+		if err := runner.pushClaudeProfileToServer(t.Context(), "work", server, false); err == nil || !strings.Contains(err.Error(), "hosted cmux") {
+			t.Errorf("a push to %q ends with %v", server, err)
 		}
 	}
 }

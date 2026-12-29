@@ -12,7 +12,7 @@ import (
 
 var retiredFlags = []string{
 	"hold-deadline", "hold-max-requests", "hold-max-bytes", "reset-credit-interval", "reset-credit-autospend", "cx-switch-interval", "local-data-socket",
-	"release-state",
+	"release-state", "stack-legacy-key-grace",
 }
 
 var retiredBoolFlags = []string{"allow-unauthenticated-admin"}

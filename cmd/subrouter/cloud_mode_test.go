@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -49,26 +50,12 @@ func TestUsageRowsFromHostedStatusesShowsAPIKeyEmail(t *testing.T) {
 	}
 }
 
-func TestCloudCodexAlwaysUsesLocalProxy(t *testing.T) {
-	saveReadyCloudConfig(t)
-	local := healthServer(t, 200)
-	t.Setenv("SUBROUTER_LOCAL_BASE_URL", local.URL+"/v1")
-
-	var warnings bytes.Buffer
-	got, own, err := codexTarget(&warnings)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != local.URL+"/v1" || !own {
-		t.Fatalf("base URL = %q (own %v), want local proxy", got, own)
-	}
-}
-
 // A Codex launch goes to this machine's daemon, which takes the chat to its box, or to the hosted cmux, or where it is told.
 func TestWhereACodexLaunchGoes(t *testing.T) {
 	local := healthServer(t, 200).URL + "/v1"
 	for name, c := range map[string]struct {
 		hosted     bool
+		team       bool
 		env        map[string]string
 		want, says string
 		own        bool
@@ -79,6 +66,8 @@ func TestWhereACodexLaunchGoes(t *testing.T) {
 		"hosted":                             {hosted: true, want: "https://hosted.example/t/" + testTenantKey + "/v1"},
 		"hosted, and here for once":          {hosted: true, env: map[string]string{"SUBROUTER_CODEX_SERVER": "local"}, want: local, own: true},
 		"a URL":                              {env: map[string]string{"SUBROUTER_CODEX_BASE_URL": "https://other.example/v1"}, want: "https://other.example/v1"},
+		"a team's logins":                    {team: true, want: local, own: true},
+		"a team's logins, and a URL":         {team: true, env: map[string]string{"SUBROUTER_CODEX_BASE_URL": "https://other.example/v1"}, says: "team credentials"},
 		"a URL in the clear":                 {env: map[string]string{"SUBROUTER_CODEX_BASE_URL": "http://203.0.113.5:1/v1"}, says: "must use HTTPS"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -91,22 +80,14 @@ func TestWhereACodexLaunchGoes(t *testing.T) {
 			if c.hosted {
 				launchOnHosted(t, "https://hosted.example")
 			}
+			if c.team {
+				saveReadyCloudConfig(t)
+			}
 			got, own, err := codexTarget(io.Discard)
 			if got != c.want || own != c.own || (err == nil) != (c.says == "") || err != nil && !strings.Contains(err.Error(), c.says) {
 				t.Errorf("%q (own %v), %v; want %q (own %v) %q", got, own, err, c.want, c.own, c.says)
 			}
 		})
-	}
-}
-
-func TestATeamLaunchGoesNowhereElse(t *testing.T) {
-	saveReadyCloudConfig(t)
-	t.Setenv("SUBROUTER_CODEX_BASE_URL", "https://remote.example/v1")
-	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
-
-	if _, _, err := codexTarget(nil); err == nil ||
-		!strings.Contains(err.Error(), "team credentials") {
-		t.Fatalf("remote team pin error = %v, want a local-only rejection", err)
 	}
 }
 
@@ -276,20 +257,20 @@ func TestDirectCloudAPIKeyCanBeRepairedWithoutLocalCredential(t *testing.T) {
 	}
 }
 
-func TestDirectOpenAIAPIKeyRepairRejectsAnthropicPrefix(t *testing.T) {
-	target := broker.SharedAccount{
-		ID:    "openai-key-a",
-		Kind:  "openai-apikey",
-		Label: "shared production key",
+// A key of Anthropic that is given as one of OpenAI goes nowhere, whether an account is added or repaired.
+func TestAKeyOfTheOtherProviderGoesNowhere(t *testing.T) {
+	vault := &fakeVault{}
+	runner := srRunner{program: "sr", in: strings.NewReader("work\nsk-ant-secret\n"), out: io.Discard, errOut: io.Discard}
+	added := runner.hostedAPIKeyAdd(t.Context(), vault.start(t), "openai-key")
+	_, repaired := replacementUploadForSharedAccount(
+		&broker.SharedAccount{ID: "openai-key-a", Kind: "openai-apikey", Label: "production"}, nil, strings.NewReader("sk-ant-secret\n"), io.Discard)
+	for what, err := range map[string]error{"add": added, "repair": repaired} {
+		if err == nil || !strings.Contains(err.Error(), "Anthropic") {
+			t.Errorf("%s: %v, want it to say that the key is Anthropic's", what, err)
+		}
 	}
-	_, err := replacementUploadForSharedAccount(
-		&target,
-		nil,
-		strings.NewReader("sk-ant-wrong-provider\n"),
-		io.Discard,
-	)
-	if err == nil || !strings.Contains(err.Error(), "Anthropic") {
-		t.Fatalf("OpenAI repair error = %v, want Anthropic-prefix rejection", err)
+	if labels := vault.uploadedLabels(); len(labels) != 0 {
+		t.Errorf("uploaded %v", labels)
 	}
 }
 
@@ -406,103 +387,41 @@ func TestUserSystemdUnitQuotesPathsWithSystemdSpecialCharacters(t *testing.T) {
 	}
 }
 
-func TestLocalAccountUploadsPreserveSupportedAPIKeyProviders(t *testing.T) {
-	// localAccountUploads also reads ~/.claude; a real login there would count.
+// What may go to a vault are logins of this program alone, and keys that the vault can lend.
+func TestWhichLoginsMayLeaveThisMachine(t *testing.T) {
+	// ~/.claude is read too, and on a Mac the keychain through `security`, which is not on this PATH.
 	t.Setenv("HOME", t.TempDir())
-	// On macOS that read also asks the login keychain through `security`. With
-	// nothing on PATH it cannot, and localAccountUploads skips a login it could
-	// not read just as it skips a missing one.
 	t.Setenv("PATH", t.TempDir())
-	stateDir := t.TempDir()
-	t.Setenv("SUBROUTER_STATE_DIR", stateDir)
-	store := accounts.CodexStore{Dir: filepath.Join(stateDir, "codex", "accounts")}
+	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
+	store := accounts.CodexStore{Dir: t.TempDir()}
+	key := func(value string) accounts.CodexAuthFile {
+		return accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: value}
+	}
 	for _, account := range []accounts.StoredCodexAccount{
-		{
-			Email:    "apikey:openai",
-			Provider: accounts.ProviderCodex,
-			Auth: accounts.CodexAuthFile{
-				AuthMode:     "apikey",
-				OpenAIAPIKey: "sk-openai",
-			},
-		},
-		{
-			Email:    "claude:anthropic",
-			Provider: accounts.ProviderClaude,
-			Auth: accounts.CodexAuthFile{
-				AuthMode:     "apikey",
-				OpenAIAPIKey: "sk-ant-anthropic",
-			},
-		},
-		{
-			Email:    "kimi:unsupported",
-			Provider: accounts.ProviderKimi,
-			Auth: accounts.CodexAuthFile{
-				AuthMode:     "apikey",
-				OpenAIAPIKey: "sk-kimi",
-			},
-		},
-		{
-			Email:    "zai:unsupported",
-			Provider: accounts.ProviderZAI,
-			Auth: accounts.CodexAuthFile{
-				AuthMode:     "apikey",
-				OpenAIAPIKey: "sk-zai",
-			},
-		},
+		{Email: "shared@example.com", OAuthCredentialOrigin: accounts.CodexOAuthOriginInteractiveImport, Auth: testCodexAuth("shared@example.com", "shared")},
+		{Email: "isolated@example.com", OAuthCredentialOrigin: accounts.CodexOAuthOriginIsolatedServerLogin, Auth: testCodexAuth("isolated@example.com", "isolated")},
+		{Email: "apikey:openai", Provider: accounts.ProviderCodex, Auth: key("sk-openai")},
+		{Email: "claude:anthropic", Provider: accounts.ProviderClaude, Auth: key("sk-ant-anthropic")},
+		{Email: "kimi:work", Provider: accounts.ProviderKimi, Auth: key("sk-kimi")},
+		{Email: "zai:work", Provider: accounts.ProviderZAI, Auth: key("sk-zai")},
 	} {
 		if err := store.SaveStored(account); err != nil {
 			t.Fatal(err)
 		}
 	}
-
-	uploads, err := localAccountUploads(context.Background(), store)
+	uploads, err := localAccountUploads(t.Context(), store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(uploads) != 2 {
-		t.Fatalf("upload count = %d, want 2 supported providers", len(uploads))
-	}
-	providers := map[string]string{}
+	got := map[string]any{}
 	for _, upload := range uploads {
-		providers[upload.label], _ = upload.body["provider"].(string)
-	}
-	if providers["apikey:openai"] != "openai-apikey" {
-		t.Fatalf("OpenAI provider = %q", providers["apikey:openai"])
-	}
-	if providers["claude:anthropic"] != "anthropic-apikey" {
-		t.Fatalf("Anthropic provider = %q", providers["claude:anthropic"])
-	}
-}
-
-func TestLocalAccountUploadsExcludeInteractiveCodexOAuthChains(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
-	store := accounts.CodexStore{Dir: t.TempDir()}
-	interactive := accounts.StoredCodexAccount{
-		Email:                 "interactive@example.com",
-		OAuthCredentialOrigin: accounts.CodexOAuthOriginInteractiveImport,
-		Auth:                  testCodexAuth("interactive@example.com", "interactive"),
-	}
-	isolated := accounts.StoredCodexAccount{
-		Email:                 "isolated@example.com",
-		OAuthCredentialOrigin: accounts.CodexOAuthOriginIsolatedServerLogin,
-		Auth:                  testCodexAuth("isolated@example.com", "isolated"),
-	}
-	for _, account := range []accounts.StoredCodexAccount{interactive, isolated} {
-		if err := store.SaveStored(account); err != nil {
-			t.Fatal(err)
+		got[upload.label] = upload.body["provider"]
+		if origin := upload.body["oauthCredentialOrigin"]; upload.label == "isolated@example.com" && origin != string(accounts.CodexOAuthOriginIsolatedServerLogin) {
+			t.Errorf("the vault is told that the login comes from %v", origin)
 		}
 	}
-
-	uploads, err := localAccountUploads(context.Background(), store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(uploads) != 1 || uploads[0].label != "isolated@example.com" {
-		t.Fatalf("uploads = %#v, want only isolated OAuth", uploads)
-	}
-	if uploads[0].body["oauthCredentialOrigin"] != string(accounts.CodexOAuthOriginIsolatedServerLogin) {
-		t.Fatalf("OAuth origin = %#v", uploads[0].body["oauthCredentialOrigin"])
+	if want := map[string]any{"isolated@example.com": "codex", "apikey:openai": "openai-apikey", "claude:anthropic": "anthropic-apikey"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("what may go is %v, want %v", got, want)
 	}
 }
 

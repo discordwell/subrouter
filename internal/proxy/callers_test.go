@@ -431,7 +431,7 @@ func everyDoor(t *testing.T) string {
 		t.Fatal(err)
 	}
 	const ofNobody = tenant.KeyPrefix + "00000000000000000000000000000000"
-	if _, err := registry.EnsureExternalRestricted("two", "two", mayUse, []tenant.Capability{tenant.CapabilityUse}); err != nil {
+	if _, err := registry.EnsureExternal("two", "two", mayUse, []tenant.Capability{tenant.CapabilityUse}); err != nil {
 		t.Fatal(err)
 	}
 	multi := &MultiTenant{Base: base, Registry: registry, StackTenantKeySecret: []byte(strings.Repeat("k", 32)), StackTenantDeleteToken: []byte(testStackTenantDeleteToken),
