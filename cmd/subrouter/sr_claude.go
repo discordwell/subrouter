@@ -1118,18 +1118,51 @@ func (r claudeRunner) run(ctx context.Context, args []string) error {
 			server = positional[1]
 		}
 		if name == "" {
-			// The active profile is the daemon's choice of a moment, and a push
-			// can take the login off this machine: only the one there is.
-			profiles := r.store.ListProfiles()
-			if len(profiles) != 1 {
-				return fmt.Errorf("sr claude push needs the name of a profile: this machine has %d (sr claude list)\n%s", len(profiles), usage)
+			var err error
+			if name, err = r.loginToPush(readerIsTerminal(r.in)); err != nil || name == "" {
+				return err
 			}
-			name = profiles[0].Name
 		}
 		return r.pushToServer(ctx, name, server, copyOnly)
 	default:
 		return unknownCommand("sr", index["claude"], args[0])
 	}
+}
+
+// loginToPush is the login that `sr claude push` without a name sends: the only one there is,
+// or the one that a person at a terminal chooses, "" for none. The active one is the daemon's
+// choice of a moment, and a login that has left this machine cannot be called back (the owner's
+// session, 2026-12-29), so without a terminal nothing is sent.
+func (r claudeRunner) loginToPush(terminal bool) (string, error) {
+	var names []string
+	for _, profile := range r.store.ListProfiles() {
+		names = append(names, profile.Name)
+	}
+	switch {
+	case len(names) == 0:
+		return "", errors.New("no Claude login on this machine (sr add claude)")
+	case len(names) == 1:
+		return names[0], nil
+	case !terminal:
+		return "", fmt.Errorf("nothing was sent, since this machine has %d Claude logins: %s. Name one: sr claude push <name>", len(names), strings.Join(names, ", "))
+	}
+	for i, name := range names {
+		fmt.Fprintf(r.out, "  %d) %s\n", i+1, name)
+	}
+	answer, err := promptLine(r.out, bufio.NewReader(r.in), "Which login goes to the server? (# or name, Enter for none): ")
+	if err != nil {
+		return "", err
+	}
+	answer = strings.TrimSpace(answer)
+	if at, isNumber, err := parsePickerNumber(answer, len(names)); err != nil {
+		return "", err
+	} else if isNumber {
+		return names[at], nil
+	}
+	if answer == "" {
+		fmt.Fprintln(r.out, "Nothing was sent.")
+	}
+	return answer, nil
 }
 
 // takeClaudeServerFlag reads `--server <server>` / `--server=<server>` out of a
