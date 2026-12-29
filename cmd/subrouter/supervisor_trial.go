@@ -52,7 +52,7 @@ func (t *onTrial) unsure() string {
 func (s *supervisor) try(before proxy.SettingsReport) {
 	worker := s.activeWorker()
 	t := &onTrial{trial: trial{before: before, served: s.known.Served, began: time.Now()}, file: worker.file}
-	t.saw = proxy.Judge(before, t.served, proxy.SettingsReport{}) // nothing so far
+	t.saw = proxy.Judge(before, t.served, proxy.SettingsReport{}, 0) // nothing so far
 	if s.trial = t; !slices.Contains(s.known.Unproven, t.file) {
 		s.known.Unproven = append(s.known.Unproven, t.file)
 	}

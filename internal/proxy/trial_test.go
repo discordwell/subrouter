@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -84,6 +85,12 @@ func boxAnswers(wait time.Duration, takes bool) madeUpTurn {
 	}
 }
 
+// noBoxHasRoom is what a machine says that has no account of its own, once its boxes have said no.
+func noBoxHasRoom(w http.ResponseWriter, r *http.Request) {
+	(Server{}).NewFront(r.Context()).Held(r)
+	refuses(http.StatusServiceUnavailable, relay.ReasonNoAccount)(w, r)
+}
+
 // onASocket is a turn on a Codex socket: whether it is answered, and why the socket ends then, by which side of it.
 func onASocket(answers, client bool, ends error) madeUpTurn {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -126,7 +133,7 @@ func TestWhatABuildIsJudgedBy(t *testing.T) {
 	const claude, codex = "/v1/messages", "/backend-api/codex/responses"
 	const hang = 24 * time.Hour
 	serves := asks(200*time.Millisecond, http.StatusOK, "hi")
-	served := []string{"a", "b", "c", "d"}
+	served, burst := []string{"a", "b", "c", "d"}, []string{"u", "v", "w", "x", "y"}
 	type worker struct {
 		path    string
 		callers []string // each with a turn every few seconds
@@ -144,7 +151,8 @@ func TestWhatABuildIsJudgedBy(t *testing.T) {
 		before, now []worker // nil before is whoever is in served
 		unsaid      bool     // the build before says nothing of its callers
 		gone        bool     // a person takes an account away
-		want        string   // "" for a build that serves and stays, else what a person reads
+		lasted      time.Duration
+		want        string // "" for a build that serves and stays, else what a person reads
 	}{
 		// What the build does itself.
 		"it refuses everybody":                    {now: []worker{{callers: served, turn: refuses(503, "")}}, want: fails("4", "4") + `refused \d+ itself\)$`},
@@ -214,6 +222,13 @@ func TestWhatABuildIsJudgedBy(t *testing.T) {
 		"a key has no money left":          {now: []worker{{callers: served, turn: asks(time.Second, 402, "")}}, want: nobody},
 		"a key's plan has ended":           {now: []worker{{callers: served, turn: asks(time.Second, 412, "")}}, want: nobody},
 		"a person ends the callers' token": {now: []worker{{callers: served, turn: tokenHasEnded(t)}}, want: nobody},
+
+		// Bursts of new chats that undid good builds (2026-12-29).
+		"new chats ask wrongly, and no other came":                 {now: []worker{{callers: burst, turn: asks(time.Second, 400, "")}}, want: nobody},
+		"new chats send more at once than the memory takes":        {now: []worker{{callers: served}, {callers: burst, turn: refuses(503, bodyMemoryReason)}}},
+		"nobody here has an account, and no box has room":          {now: []worker{{callers: served, turn: noBoxHasRoom}}, want: nobody},
+		"the first of its kind, and at once new chats ask wrongly": {unsaid: true, lasted: 5 * time.Second, now: []worker{{callers: burst, turn: asks(time.Second, 400, "")}}, want: nobody},
+		"the first of its kind, and it spoils what it passes on":   {unsaid: true, now: []worker{{callers: served, turn: asks(time.Second, 400, "")}}, want: `^nobody gets an answer, and 4 callers fare alike`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -275,7 +290,7 @@ func TestWhatABuildIsJudgedBy(t *testing.T) {
 				if row.gone {
 					is.Logins = is.Logins[1:]
 				}
-				verdict := Judge(was, ServedBy(was.Callers, nil), is)
+				verdict := Judge(was, ServedBy(was.Callers, nil), is, cmp.Or(row.lasted, 100*time.Second))
 				says := ""
 				switch {
 				case verdict.Fault != nil:
