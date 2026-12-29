@@ -54,7 +54,13 @@ Bootstrap mints two tokens for the laptop, `laptop` for turns and `laptop-comman
 
 Once the tailnet path works, you can delete the SSH (22) rule in the Lightsail console, under Networking. You keep access as `ssh ubuntu@box` over Tailscale SSH. Do this before Tailscale works, and you are locked out of a box that holds your credentials. Then tell `box.py` the way in: add `"ssh": "ubuntu@box"` to `~/.config/subrouter/boxes/box.json`. A move opens port 22 on the new machine while it needs it, and closes it again.
 
-## Deploy an upgrade
+## Update it
+
+`sudo sr update` on the box takes the newest release, and `sr update --on <ssh name> <build>` sends a build of yours ([GUIDE.md](GUIDE.md#update-it)). Neither closes a connection.
+
+## The script of before
+
+`deploy-box.sh` did this until `sr update` came, on 2026-12-27.
 
 ```bash
 ops/deploy/lightsail/push-box.sh deploy /tmp/subrouter-linux --host ubuntu@box

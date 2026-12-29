@@ -5,8 +5,8 @@
 #   bash ops/deploy/tests/rehearse-lightsail-move.sh <linux-build>
 #
 # <linux-build> is a build of this tree for Docker's own architecture. Three containers share a
-# private network: `box` and `box-2` are Ubuntu 24.04 with systemd, and `laptop` runs box.py and
-# push-box.sh. Only AWS and Tailscale are stand-ins: `aws` is lightsail_world.py's, which moves the
+# private network: `box` and `box-2` are Ubuntu 24.04 with systemd, and `laptop` runs box.py,
+# push-box.sh and sr update. Only AWS and Tailscale are stand-ins: `aws` is lightsail_world.py's, which moves the
 # static address between the containers, and `tailscaled` puts the address in its state file on the
 # loopback interface.
 #
@@ -117,16 +117,14 @@ laptop "SUBROUTER_PUBLIC_PORT=31416 ops/deploy/lightsail/push-box.sh bootstrap /
 check "bootstrap" [ $? = 0 ] || on laptop 'tail -20 /tmp/bootstrap.log'
 laptop 'aws lightsail open-instance-public-ports --region us-east-1 --instance-name box --port-info fromPort=31416,toPort=31416,protocol=TCP' >/dev/null
 check "it serves at the static address" answers
-laptop "READY_WAIT_SECS=5 ops/deploy/lightsail/push-box.sh deploy /repo/subrouter --host box-public > /tmp/deploy.log 2>&1"
-check "a deploy moves it under the supervisor" on box 'systemctl cat subrouter.service | grep -q "supervise --addr"' || on laptop 'tail -30 /tmp/deploy.log'
-on laptop 'grep TRACE /tmp/deploy.log'
-check "and finds the provider route on both listeners" on laptop '[ "$(grep -c "TRACE /v1/messages -> 405" /tmp/deploy.log)" = 2 ]'
+# Another build, by one byte more: the worker that serves is then a process named subrouter.new.
+laptop '{ cat subrouter; echo; } > other && chmod 755 other && ./subrouter update --on box-public other'; check "sr update brings another build" [ $? = 0 ]
 check "it serves at the static address" answers
 on box 'mkdir -p /var/lib/subrouter/deep; echo first > /var/lib/subrouter/deep/file; echo gone > /var/lib/subrouter/deep/later; chown -R subrouter: /var/lib/subrouter/deep'
 echo "== prepare"
 laptop "$BOX resize box --plan medium_3_0 --prepare"; check "prepare" [ $? = 0 ]
 check "the old daemon still serves" answers
-check "the new daemon is off, and systemd will not start it" on box-2 'systemctl start subrouter.service tailscaled.service; sleep 1; ! pgrep -x subrouter && ! systemctl is-active -q tailscaled' 2>/dev/null
+check "the new daemon is off, and systemd will not start it" on box-2 'systemctl start subrouter.service tailscaled.service; sleep 1; ! pgrep -x "subrouter(\\..*)?" && ! systemctl is-active -q tailscaled' 2>/dev/null
 on box 'echo second > /var/lib/subrouter/deep/file; rm /var/lib/subrouter/deep/later'
 echo "== resize"
 docker exec -d "$NET-laptop" bash -c 'while :; do printf "%s %s\n" "$(date +%s.%N)" "$('"$health"')"; sleep 0.2; done > /tmp/clients'
@@ -146,15 +144,15 @@ check "its daemon runs as a service, and starts at boot" on box-2 'systemctl is-
 check "ssh knows the box by the same host key" laptop 'ssh -o BatchMode=yes box-public hostname | grep -x box-2'
 check "the key of the move is gone" on box-2 '! ls /root/.ssh/subrouter-move*' 2>/dev/null
 check "and it opens nothing on the old one" on box '! grep subrouter-move /home/ubuntu/.ssh/authorized_keys'
-check "the old daemon is off, and systemd will not start it" on box 'systemctl start subrouter.socket subrouter.service tailscaled.service; sleep 1; ! pgrep -x subrouter && ! systemctl is-active -q tailscaled' 2>/dev/null
+check "the old daemon is off, and systemd will not start it" on box 'systemctl start subrouter.socket subrouter.service tailscaled.service; sleep 1; ! pgrep -x "subrouter(\\..*)?" && ! systemctl is-active -q tailscaled' 2>/dev/null
 docker restart "$NET-box" >/dev/null; until_true 90 on box 'systemctl is-active ssh'; sleep 3
-check "nor at its next boot" on box '! pgrep -x subrouter && ! systemctl is-active -q tailscaled'
+check "nor at its next boot" on box '! pgrep -x "subrouter(\\..*)?" && ! systemctl is-active -q tailscaled'
 docker restart "$NET-box-2" >/dev/null; until_true 90 on box-2 'systemctl is-active ssh'; on box-2 'ip addr replace 172.26.0.100/24 dev eth0'
 check "the new one serves after its next boot" until_true 60 answers
 echo "== back"
 on box-2 'echo third > /var/lib/subrouter/deep/file'
 laptop "$BOX back box"; check "back" [ $? = 0 ]
 check "it serves at the static address" answers
-check "with the state as it was by then" on box '[ "$(cat /var/lib/subrouter/deep/file)" = third ] && pgrep -x subrouter >/dev/null'
-check "and the other daemon is off" on box-2 '! pgrep -x subrouter'
+check "with the state as it was by then" on box '[ "$(cat /var/lib/subrouter/deep/file)" = third ] && pgrep -x "subrouter(\\..*)?" >/dev/null'
+check "and the other daemon is off" on box-2 '! pgrep -x "subrouter(\\..*)?"'
 [ "$FAILS" = 0 ] && echo "REHEARSAL ok" || { echo "REHEARSAL failed: $FAILS"; exit 1; }
