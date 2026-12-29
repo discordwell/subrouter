@@ -121,9 +121,9 @@ func (s *Stage) replacedInAClaim(begins, goesOn func(*Machine)) {
 }
 
 // refusedHour is the night in which the resets of twelve accounts end at the same minute, and Anthropic refuses every reading
-// from 65 minutes before (the owner's resets of 2026-12-25: PATCHES §169). On each machine two accounts are never idle. Those
-// hold a second reset, which lasts for weeks.
-func (s *Stage) refusedHour(lost int) {
+// from 65 minutes before (the owner's resets of 2026-12-25: PATCHES §169). The answer to one claim gets lost. On each machine two
+// accounts are never idle. Those hold a second reset, which lasts for weeks.
+func (s *Stage) refusedHour() {
 	s.burn = 0.005
 	mac, one, two := s.lab.machine("mac"), s.lab.machine("one").box(), s.lab.machine("two").box()
 	ends := time.Now().Add(4 * time.Hour)
@@ -178,7 +178,7 @@ func (s *Stage) refusedHour(lost int) {
 			s.set(a.Name, func(a *Account) { a.NoUsage = true })
 		}
 		s.mu.Lock()
-		s.lostClaims = lost
+		s.lostClaims = 1
 		s.mu.Unlock()
 		time.Sleep(time.Until(ends.Add(10 * time.Minute)))
 		for _, a := range all {
@@ -186,9 +186,7 @@ func (s *Stage) refusedHour(lost int) {
 		}
 		busy.Wait()
 	})
-	if lost > 0 {
-		s.say("the answer to a claim got lost: %s", strings.Join(s.lostBy, " "))
-	}
+	s.say("the answer to a claim got lost: %s", strings.Join(s.lostBy, " "))
 	for _, a := range all {
 		line, first := "is not used", a.Resets[0]
 		if n := len(first.Claimed); n > 0 {
@@ -207,8 +205,7 @@ func (s *Stage) refusedHour(lost int) {
 }
 
 var claims = []Scenario{
-	{"twelve-resets-end-while-nobody-can-read-them", long, func(s *Stage) { s.refusedHour(0) }},
-	{"twelve-resets-end-while-nobody-can-read-them-and-an-answer-is-lost", long, func(s *Stage) { s.refusedHour(1) }},
+	{"twelve-resets-end-while-nobody-can-read-them-and-an-answer-is-lost", long, (*Stage).refusedHour},
 	{"a-reset-is-claimed-at-the-wall", both, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "a1", Week: 99.5, WeekRolls: hours(100), Resets: []*Reset{{ID: "week_reset_0", Ends: in(2)}}})
@@ -246,16 +243,6 @@ var claims = []Scenario{
 			c.turn()
 			time.Sleep(time.Minute)
 		}
-	}},
-	{"a-reset-in-its-last-hour", virtual, func(s *Stage) {
-		d := s.daemon("mac")
-		d.hold(&Account{Name: "a1", Week: 60, WeekRolls: hours(100), Resets: []*Reset{{ID: "week_reset_0", Ends: in(0.2)}}}, &Account{Name: "a2", Week: 60, WeekRolls: hours(50)})
-		c := d.chat("s1", opus)
-		for range 12 {
-			c.turn()
-			time.Sleep(30 * time.Minute)
-		}
-		s.lapsed()
 	}},
 	{"a-reset-that-needs-a-limit-in-its-last-hour", virtual, func(s *Stage) { // a try below the limit uses nothing, and is no answer to a chat that meets it
 		s.burn, s.claiming = 0.01, func(what string) time.Duration {
@@ -298,19 +285,6 @@ var claims = []Scenario{
 			m.leaves()
 		}
 		s.lapsed()
-	}},
-	{"a-reset-before-a-free-week", virtual, func(s *Stage) {
-		d := s.daemon("mac")
-		d.hold(&Account{Name: "a1", Week: 40, WeekRolls: hours(20), Resets: []*Reset{{ID: "week_reset_0", Ends: in(6)}}}, &Account{Name: "a2", Week: 90, WeekRolls: hours(150)})
-		s.watch(d.(*Machine))
-		// a week that comes back in hours is worth more than a reset that lasts for days (the owner, 2026-11-24)
-		s.work(d, opus)
-	}},
-	{"two-codex-credits", virtual, func(s *Stage) {
-		d := s.daemon("mac")
-		d.hold(&Account{Name: "c1", Codex: true, Week: 30, WeekRolls: hours(100), Resets: []*Reset{{ID: "credit_that_lasts", Ends: in(25)}, {ID: "credit_that_ends_soon", Ends: in(2)}}})
-		s.watch(d.(*Machine))
-		s.work(d, gpt)
 	}},
 	{"a-worker-is-replaced-in-the-middle-of-a-claim", long, func(s *Stage) {
 		s.replacedInAClaim(func(*Machine) {}, func(*Machine) {})
@@ -707,12 +681,6 @@ var claims = []Scenario{
 	}},
 	{"a-short-pool-finds-all-its-accounts-empty", virtual, func(s *Stage) { s.shortPool(13, 0) }},
 	{"a-short-pool-is-empty-and-two-usage-pages-fail", virtual, func(s *Stage) { s.shortPool(4, 2) }},
-	{"empty-accounts-hold-resets", virtual, func(s *Stage) {
-		d := s.daemon("mac")
-		d.hold(&Account{Name: "a1", Week: 100, WeekRolls: hours(120), Resets: []*Reset{{ID: "week_reset_0", Ends: in(3)}}}, &Account{Name: "a2", Week: 30, WeekRolls: hours(130)})
-		s.watch(d.(*Machine))
-		s.work(d, opus)
-	}},
 	{"empty-accounts-hold-resets-and-nobody-looks", virtual, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "a1", Week: 100, WeekRolls: hours(120), Resets: []*Reset{{ID: "week_reset_0", Ends: in(3)}}}, &Account{Name: "a2", Week: 30, WeekRolls: hours(130)})

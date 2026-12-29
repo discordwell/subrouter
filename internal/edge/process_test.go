@@ -22,16 +22,15 @@ import (
 
 // Proc is a machine that runs the program as people do: the built binary, in a home of its own, in real time.
 type Proc struct {
-	w        *World
-	name     string
-	home     string
-	port     int
-	env      []string
-	args     []string
-	cmd      *exec.Cmd
-	log      *os.File
-	doorURL  string
-	security string
+	w       *World
+	name    string
+	home    string
+	port    int
+	env     []string
+	args    []string
+	cmd     *exec.Cmd
+	log     *os.File
+	doorURL string
 }
 
 var portsTaken atomic.Int32

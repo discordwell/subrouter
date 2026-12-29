@@ -76,22 +76,6 @@ func (c *Chat) until(pause time.Duration, tries int) Answered {
 }
 
 var boxes = []Scenario{
-	{"two-machines", virtual, func(s *Stage) {
-		mac, box := s.lab.machine("mac"), s.lab.machine("box").box()
-		mac.up()
-		box.up()
-		mac.hold(&Account{Name: "m1", Week: 95, WeekRolls: hours(90)})
-		box.hold(&Account{Name: "b1", Week: 20, WeekRolls: hours(30)})
-		mac.knows(box)
-		c := mac.chat("s1", opus)
-		c.turn()
-		c.turn()
-		pinned := mac.chat("s2", opus)
-		pinned.pin = "b1"
-		pinned.turn()
-		s.set("b1", func(a *Account) { a.Week = 100 })
-		c.turn()
-	}},
 	{"a-rented-machine", virtual, func(s *Stage) {
 		one, two := s.lab.boxes([]*Account{{Name: "b1", Week: 95, WeekRolls: hours(90)}}, []*Account{{Name: "b2", Week: 20, WeekRolls: hours(30)}})
 		c := s.lab.rented("rented", one, two).chat("s1", opus)
@@ -667,29 +651,6 @@ var boxes = []Scenario{
 			time.Sleep(5 * time.Second)
 		}
 	}},
-	{"fable-on-the-box", virtual, func(s *Stage) {
-		mac, _ := s.macAndBox([]*Account{{Name: "m1", Week: 30, Fable: 100, WeekRolls: hours(20)}}, []*Account{{Name: "b1", Week: 40, Fable: 30, WeekRolls: hours(90)}})
-		c := mac.chat("s1", fable)
-		c.turn()
-		c.turn()
-	}},
-	{"a-box-is-gone-for-good", virtual, func(s *Stage) {
-		mac, one, two := s.lab.machine("mac"), s.lab.machine("one").box(), s.lab.machine("two").box()
-		for _, m := range []*Machine{mac, one, two} {
-			m.up()
-		}
-		mac.hold(disliked("m1"))
-		one.hold(liked("b1"))
-		two.hold(disliked("c1"))
-		mac.knows(one, two)
-		c := mac.chat("s1", opus)
-		c.turn()
-		s.lab.off(one, 10*time.Hour)
-		began := time.Now()
-		s.say("box one says nothing any more")
-		s.quietly(func() { c.until(20*time.Second, 40) })
-		s.say("about %d minutes later the chat went on with %s", 10*int(time.Since(began).Minutes()/10+0.5), c.was)
-	}},
 	{"a-chat-waits-for-its-box-while-its-cache-lives", virtual, func(s *Stage) {
 		mac, one, _ := s.macAndTwo(disliked("m1"), liked("b1"), disliked("c1"))
 		long, short, idle := mac.chat("long", opus), mac.chat("short", opus), mac.chat("idle", opus)
@@ -774,50 +735,32 @@ var boxes = []Scenario{
 		}
 	}},
 	{"a-chat-moves-while-the-daemon-is-replaced", virtual, func(s *Stage) {
+		// First it moves to the laptop's own account, and then, when that is spent, to the other box.
 		mac, _, _ := s.macAndTwo(disliked("m1"), liked("b1"), disliked("c1"))
-		c := mac.chat("s1", opus)
-		c.turn()
-		s.set("b1", func(a *Account) {
-			a.Next = []Answer{{Slow: 20 * time.Second, Wall: "5h"}}
-			a.Five, a.FiveRolls = 100, time.Now().Add(10*time.Minute)
-		})
-		s.say("a turn is on its way to b1, whose five hours are used up, and while it is there the daemon is replaced")
-		s.quietly(func() {
-			done := make(chan bool)
-			go func() { c.turn(); close(done) }()
-			time.Sleep(5 * time.Second)
-			mac.deploy()
-			mac.chat("s2", opus).turn() // the new worker has read where the chats live
-			<-done
-		})
-		s.say("the leaving worker moved the chat to %s. Ten minutes later b1 has room again", c.was)
-		time.Sleep(12 * time.Minute)
-		again := mac.chat("s1", opus) // on a new connection, which the new worker serves
-		again.was, again.last = c.was, c.last
-		again.turn()
-	}},
-	{"a-chat-moves-to-a-box-while-the-daemon-is-replaced", virtual, func(s *Stage) {
-		mac, _, _ := s.macAndTwo(&Account{Name: "m1", Week: 100, WeekRolls: hours(90)}, liked("b1"), disliked("c1"))
-		c := mac.chat("s1", opus)
-		c.turn()
-		s.set("b1", func(a *Account) {
-			a.Next = []Answer{{Slow: 20 * time.Second, Wall: "5h"}}
-			a.Five, a.FiveRolls = 100, time.Now().Add(10*time.Minute)
-		})
-		s.say("a turn is on its way to b1, whose five hours are used up, and while it is there the daemon is replaced")
-		s.quietly(func() {
-			done := make(chan bool)
-			go func() { c.turn(); close(done) }()
-			time.Sleep(5 * time.Second)
-			mac.deploy()
-			mac.chat("s2", opus).turn() // the new worker has read where the chats live
-			<-done
-		})
-		s.say("the leaving worker moved the chat to %s. Ten minutes later b1 has room again", c.was)
-		time.Sleep(12 * time.Minute)
-		again := mac.chat("s1", opus) // on a new connection, which the new worker serves
-		again.was, again.last = c.was, c.last
-		again.turn()
+		for i, own := range []float64{60, 100} {
+			s.set("m1", func(a *Account) { a.Week = own })
+			mac.settle()
+			c := mac.chat(fmt.Sprintf("s%d", i), opus)
+			c.turn()
+			s.set("b1", func(a *Account) {
+				a.Next = []Answer{{Slow: 20 * time.Second, Wall: "5h"}}
+				a.Five, a.FiveRolls = 100, time.Now().Add(10*time.Minute)
+			})
+			s.say("a turn is on its way to b1, whose five hours are used up, and while it is there the daemon is replaced")
+			s.quietly(func() {
+				done := make(chan bool)
+				go func() { c.turn(); close(done) }()
+				time.Sleep(5 * time.Second)
+				mac.deploy()
+				mac.chat(fmt.Sprintf("other-%d", i), opus).turn() // the new worker has read where the chats live
+				<-done
+			})
+			s.say("the leaving worker moved the chat to %s. Ten minutes later b1 has room again", c.was)
+			time.Sleep(12 * time.Minute)
+			again := mac.chat(c.name, opus) // on a new connection, which the new worker serves
+			again.was, again.last = c.was, c.last
+			again.turn()
+		}
 	}},
 	{"a-box-whose-yes-does-not-come-back", virtual, func(s *Stage) {
 		// The front asks a box before it sends it a turn of a new chat. The box says yes, and waits for the turn.

@@ -4,6 +4,7 @@ package edge
 
 import (
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -28,6 +29,11 @@ func TestThePageAndTheTestsAgree(t *testing.T) {
 	names := map[string]bool{}
 	for _, s := range scenarios {
 		names[s.name] = true
+	}
+	for _, tape := range must1(filepath.Glob("testdata/*.tape")) {
+		if name := strings.TrimSuffix(filepath.Base(tape), ".tape"); !names[name] {
+			t.Errorf("no story has the tape of %s any more", name)
+		}
 	}
 	for _, k := range kinds {
 		names[k.name] = true

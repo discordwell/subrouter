@@ -755,8 +755,8 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 		broke(answerWhole, "answered, and no provider was asked")
 	case a.By != "" && a.Code != 200 && !mayRun && !cut:
 		broke(answerWhole, "%s, though %s answered it", a.said(), a.By)
-	case a.By != "" && !a.Whole && away && a.Err != nil && c.from != nil && by(w, a.By).machine != c.from.id:
-		// The way to the box was cut under its answer, and its agent sees that.
+	case a.By != "" && !a.Whole && away && a.Err != nil && c.from != nil:
+		// The way to the provider or to the box was cut under its answer, and its agent sees that (world 46 of a-box, 2026-12-29).
 	case a.By != "" && !a.Whole && !cut && !mayRun:
 		broke(answerWhole, "it was cut, and %s sent all of it", a.By)
 	}

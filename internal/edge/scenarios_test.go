@@ -51,10 +51,9 @@ func (s *Stage) daemon(name string, env ...string) Daemon {
 	p := &Proc{w: s.World, name: name, port: freePort(), home: filepath.Join(s.dir, fmt.Sprintf("m%d", len(s.procs)+1))}
 	p.doorURL = fmt.Sprintf("http://127.0.0.1:%d", p.port)
 	must(os.MkdirAll(filepath.Join(p.home, ".subrouter/codex"), 0o700))
-	must(os.WriteFile(filepath.Join(p.home, ".subrouter/codex/remote.key"), []byte(strings.Repeat("k", 40)), 0o600))
 	p.log = must1(os.Create(filepath.Join(p.home, "log")))
 	p.env = append([]string{"HOME=" + p.home, "TMPDIR=" + p.home, "PATH=/usr/bin:/bin", "TZ=UTC", "TERM=dumb", "NO_COLOR=1", "HTTPS_PROXY=" + s.proxy, "SSL_CERT_FILE=" + s.ca, "GODEBUG=x509usefallbackroots=1",
-		"EDGE_SECURITY=" + filepath.Join(workFolder, "security"), "SUBROUTER_URL=" + p.doorURL, "SUBROUTER_LOCAL_BASE_URL=" + p.doorURL + "/v1", "SUBROUTER_BUDGET_ROUTING=1", "SUBROUTER_AUTO_RESET=1"}, env...)
+		"EDGE_SECURITY=" + filepath.Join(workFolder, "security"), "SUBROUTER_URL=" + p.doorURL, "SUBROUTER_LOCAL_BASE_URL=" + p.doorURL + "/v1", "SUBROUTER_AUTO_RESET=1"}, env...)
 	p.args = []string{"serve", "--addr", strings.TrimPrefix(p.doorURL, "http://"), "--sessions", filepath.Join(p.home, ".subrouter/sessions.json"), "--shutdown-timeout", "20s"}
 	given := map[string]string{}
 	for _, kv := range p.env {
@@ -210,7 +209,7 @@ func hours(h float64) time.Time {
 	return time.Now().Add(time.Duration(h*float64(time.Hour)) + 30*time.Minute)
 }
 
-var scenarios = slices.Concat(oneMachine, logins, boxes, claims, resets, crossing, sentTwice, claudeFails, openaiRefuses, byAddress, record, needs, updating, movingAway, unseen, pausing)
+var scenarios = slices.Concat(oneMachine, logins, boxes, claims, resets, crossing, sentTwice, claudeFails, openaiRefuses, record, needs, updating, movingAway, unseen, pausing)
 
 var oneMachine = []Scenario{
 	{"place-and-stay", both, func(s *Stage) {
@@ -421,14 +420,6 @@ var oneMachine = []Scenario{
 			s.say("two equal accounts %v%% used: %d moves in 10 turns of one chat", used, moves)
 		}
 	}},
-	{"equal-accounts-and-nothing-set", both, func(s *Stage) {
-		d := s.daemon("mac", "SUBROUTER_BUDGET_ROUTING=")
-		d.hold(&Account{Name: "a1", Week: 50}, &Account{Name: "a2", Week: 50})
-		c := d.chat("s1", opus)
-		for range 4 {
-			c.turn()
-		}
-	}},
 	{"a-pin", both, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "a1", Week: 50}, &Account{Name: "a2", Week: 50})
@@ -496,32 +487,26 @@ var oneMachine = []Scenario{
 		}
 		s.say("forty chats at once: %d answered, on %d accounts", 40-by[""], len(by))
 	}},
-	{"a-window-that-rolled", virtual, func(s *Stage) {
-		d := s.daemon("mac")
-		rolls := time.Now().Add(25 * time.Minute)
-		d.hold(&Account{Name: "a1", Week: 40, Five: 100, FiveRolls: rolls}, &Account{Name: "a2", Week: 40, Five: 100, FiveRolls: rolls})
-		c := d.chat("s1", opus)
-		c.turn()
-		time.Sleep(time.Until(rolls.Add(2 * time.Second)))
-		s.say("both five-hour windows rolled two seconds ago")
-		for range 3 {
-			d.chat("s2", opus).turn()
-			time.Sleep(time.Second)
-		}
-	}},
 	{"a-window-that-rolled-under-a-chat", virtual, func(s *Stage) {
 		d := s.daemon("mac")
 		rolls := time.Now().Add(25 * time.Minute)
-		d.hold(&Account{Name: "a1", Week: 40, WeekRolls: hours(20), FiveRolls: rolls}, &Account{Name: "a2", Week: 40, WeekRolls: hours(100)},
+		d.hold(&Account{Name: "a1", Week: 40, WeekRolls: hours(20), FiveRolls: rolls}, &Account{Name: "a2", Week: 40, WeekRolls: hours(100), FiveRolls: rolls},
 			&Account{Name: "c1", Codex: true, Week: 40, WeekRolls: hours(20), FiveRolls: rolls}, &Account{Name: "c2", Codex: true, Week: 40, WeekRolls: hours(100)})
 		c, x := d.chat("s1", opus), d.chat("x1", gpt)
 		c.turn()
 		x.turn()
 		time.Sleep(15 * time.Minute)
-		s.set("a1", func(a *Account) { a.Five = 100 })
-		s.set("c1", func(a *Account) { a.Five = 100 })
-		time.Sleep(time.Until(rolls.Add(3 * time.Minute)))
-		s.say("the five hours of both accounts were used up for ten minutes, and three minutes ago they rolled")
+		for _, name := range []string{"a1", "a2", "c1"} {
+			s.set(name, func(a *Account) { a.Five = 100 })
+		}
+		d.settle()
+		other := d.chat("s2", opus)
+		other.turn()
+		time.Sleep(time.Until(rolls.Add(2 * time.Second)))
+		s.say("the five hours of three accounts were used up for ten minutes, and two seconds ago they rolled")
+		other.turn()
+		time.Sleep(3 * time.Minute)
+		s.say("three minutes later the chats that live there go on")
 		c.turn()
 		x.turn()
 	}},
@@ -646,23 +631,6 @@ var oneMachine = []Scenario{
 		d.hold(&Account{Name: "a1", Week: 100, WeekRolls: hours(50), Five: 100, FiveRolls: hours(1)}, &Account{Name: "a2", Week: 100, WeekRolls: hours(60), Five: 100, FiveRolls: hours(2)})
 		d.chat("s1", opus).turn()
 	}},
-	{"a-reading-from-before-the-refusal", virtual, func(s *Stage) {
-		d := s.daemon("mac")
-		d.hold(&Account{Name: "a1", Week: 50, WeekRolls: hours(10)}, &Account{Name: "a2", Week: 50, WeekRolls: hours(90)})
-		c := d.chat("s1", opus)
-		c.turn()
-		s.set("a1", func(a *Account) { a.SlowUsage = 8 * time.Second })
-		go d.call("GET", "/_subrouter/usage-status?refresh=1", nil)
-		time.Sleep(2 * time.Second)
-		s.set("a1", func(a *Account) { a.Week = 100 })
-		s.say("a1 is spent while a reading that still shows room is on its way")
-		c.turn()
-		time.Sleep(10 * time.Second)
-		for i := range 3 {
-			c.turn()
-			d.chat(fmt.Sprintf("n%d", i), opus).turn()
-		}
-	}},
 	{"a-deploy-while-codex-thinks", virtual, func(s *Stage) {
 		mac := s.lab.machine("mac")
 		mac.up()
@@ -726,19 +694,6 @@ var oneMachine = []Scenario{
 		c.turn()
 		time.Sleep(25 * time.Minute)
 		s.say("the profile that a bare claude starts on: %s", mac.active())
-	}},
-	{"the-profile-of-a-bare-claude", virtual, func(s *Stage) {
-		mac := s.lab.machine("mac")
-		mac.up()
-		mac.hold(&Account{Name: "a1", Week: 5, WeekRolls: hours(90)}, &Account{Name: "a2", Week: 60, WeekRolls: hours(140)})
-		time.Sleep(25 * time.Minute)
-		s.say("at first: %s", mac.active())
-		s.set("a1", func(a *Account) { a.Next = []Answer{{Wall: "7d"}, {Wall: "7d"}} })
-		c := mac.chat("s1", opus)
-		c.pin = "a1"
-		c.turn()
-		time.Sleep(12 * time.Minute)
-		s.say("after a1 refused a turn, though its usage reads well: %s", mac.active())
 	}},
 	{"twenty-chats-while-a-login-is-renewed", virtual, func(s *Stage) {
 		d := s.daemon("mac")

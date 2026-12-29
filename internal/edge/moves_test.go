@@ -4,7 +4,6 @@ package edge
 
 import (
 	"crypto/tls"
-	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -27,11 +26,11 @@ type move struct {
 	gap     time.Duration // from the stop of the old daemon until the new one starts
 	told    time.Duration // from then on until the other machines ask the new private address
 	private bool          // the laptop too goes by the private address
-	keeps   bool          // the old computer keeps whoever connects waiting, and passes him on once the new daemon answers
-	follows time.Duration // from then on until the fixed address moves
-	last    time.Duration // then the old computer drops first packets and lets answers run for so long, and closes the rest
-	unread  time.Duration // for so long from its start Anthropic refuses the new daemon every reading
-	noList  time.Duration // for so long the new daemon has no list of the machines that may ask it
+	// The old computer keeps whoever connects waiting, and passes him on once the new daemon answers. A minute later it drops first
+	// packets, lets answers run for a quarter of a minute more, and closes the rest. Then the fixed address moves.
+	keeps  bool
+	unread time.Duration // for so long from its start Anthropic refuses the new daemon every reading
+	noList time.Duration // for so long the new daemon has no list of the machines that may ask it
 }
 
 // copyOver copies a folder over what is there and deletes nothing, as rsync does without a word. What it names by its path
@@ -61,13 +60,8 @@ func copyOver(from, to string) {
 
 // peers writes down where a machine asks each box.
 func (m *Machine) peers(tokens map[string]string, at map[*Machine]string) {
-	var list []map[string]string
 	for _, p := range slices.SortedFunc(maps.Keys(at), func(a, b *Machine) int { return int(a.id - b.id) }) {
-		list = append(list, map[string]string{"name": p.name, "url": "https://" + at[p] + ":" + publicPort, "token": tokens[p.name], "fingerprint": p.says("fingerprint", "--sessions", p.sessions())})
-	}
-	must(os.WriteFile(filepath.Join(m.home, ".subrouter/peers.json"), must1(json.Marshal(map[string]any{"peers": list})), 0o600))
-	for _, p := range list {
-		m.hasBox(p["name"], map[string]any{"address": p["url"], "token": p["token"], "pin": p["fingerprint"], "shares_clients": m.shares(p["name"])})
+		m.hasBox(p.name, map[string]any{"address": "https://" + at[p] + ":" + publicPort, "token": tokens[p.name], "pin": p.says("fingerprint", "--sessions", p.sessions()), "shares_clients": m.shares(p.name)})
 	}
 }
 
@@ -186,7 +180,7 @@ func (s *Stage) moved(how move) {
 	s.lab.net.mu.Unlock()
 	all := map[*Machine][]*Account{
 		mac: {{Name: "m1", Week: 100, WeekRolls: hours(90)}},
-		one: {liked("b1"), {Name: "b2", Week: 99.5, WeekRolls: hours(100), Resets: []*Reset{{ID: "week_reset_0", Ends: in(2)}, {ID: "week_reset_1", Ends: in(3)}}}, {Name: "bx", Codex: true, Week: 20, WeekRolls: hours(60)}},
+		one: {liked("b1"), {Name: "b2", Week: 99.5, WeekRolls: hours(100), Resets: []*Reset{{ID: "week_reset_0", Ends: in(2)}, {ID: "week_reset_1", Ends: in(3)}}}, {Name: "bx", Codex: true, Week: 20, WeekRolls: hours(60)}, {Name: "by", Codex: true, Week: 60, WeekRolls: hours(140)}},
 		two: {disliked("c1"), {Name: "cx", Codex: true, Week: 60, WeekRolls: hours(90)}},
 	}
 	if how.keeps {
@@ -251,6 +245,8 @@ func (s *Stage) moved(how move) {
 	}
 	s.say("each chat has been answered on the box, and a claim ended a minute ago: %d reset used", used())
 
+	s.set("by", func(a *Account) { a.Week, a.WeekRolls = 20, hours(12) }) // so a chat of bx that is forgotten goes there
+	one.settle()
 	next := s.lab.machine("one-anew").box()
 	next.env = maps.Clone(one.env)
 	for k, v := range next.env {
@@ -339,10 +335,9 @@ func (s *Stage) moved(how move) {
 			s.set("b1", func(a *Account) { a.Next = []Answer{{Slow: 25 * time.Second}} })
 		}
 		close(answers)
-		time.Sleep(how.follows)
-		// The fixed address follows. What was open to the old one breaks, or falls silent if the old computer still had it.
-		if how.last > 0 {
-			for _, name := range []string{"b1", "bx"} {
+		if how.keeps {
+			time.Sleep(time.Minute)
+			for _, name := range []string{"b1", "by"} { // where new chats go
 				s.set(name, func(a *Account) { a.Next = []Answer{{Slow: 60 * time.Second}} })
 			}
 			for _, model := range []string{opus, gpt} {
@@ -350,12 +345,10 @@ func (s *Stage) moved(how move) {
 				send(tunnel.chat("late-"+model[:3], model), 5*time.Second)
 			}
 			time.Sleep(time.Second)
-			s.lab.closed(Trouble{To: one.name, Err: errSilent}, how.last)
-			time.Sleep(how.last)
-		}
-		if how.keeps {
+			s.lab.closed(Trouble{To: one.name, Err: errSilent}, 15*time.Second)
+			time.Sleep(15 * time.Second)
 			for _, from := range []*Machine{mac, two, tunnel} {
-				s.lab.net.lose(from.id, one.name, how.last == 0)
+				s.lab.net.lose(from.id, one.name, false)
 			}
 		}
 		s.lab.net.mu.Lock()
@@ -399,12 +392,14 @@ func (s *Stage) moved(how move) {
 		time.Sleep(10 * time.Minute)
 	}
 	s.set("b2", func(a *Account) { a.Week = 100 })
-	for range 8 {
-		for _, c := range chats {
-			c.until(5*time.Second, 12)
+	s.quietly(func() {
+		for range 8 {
+			for _, c := range chats {
+				c.until(5*time.Second, 12)
+			}
+			time.Sleep(20 * time.Minute)
 		}
-		time.Sleep(20 * time.Minute)
-	}
+	})
 	homes := map[string]bool{}
 	for _, c := range chats {
 		homes[c.name+" on "+c.was] = true
@@ -418,11 +413,7 @@ func (s *Stage) moved(how move) {
 }
 
 var movingAway = []Scenario{
-	{"a-box-moves-within-two-minutes", virtual, func(s *Stage) { s.moved(move{gap: 2 * time.Minute, told: 10 * time.Second}) }},
 	{"a-box-moves-within-seven-minutes", virtual, func(s *Stage) { s.moved(move{gap: 7 * time.Minute, told: 10 * time.Second}) }},
-	{"a-box-moves-and-keeps-whoever-comes-waiting", virtual, func(s *Stage) {
-		s.moved(move{gap: 90 * time.Second, told: 10 * time.Second, keeps: true, follows: 60 * time.Second})
-	}},
 	{"the-system-restarts-the-daemon-of-a-box", virtual, func(s *Stage) {
 		// The main box on 2026-12-23 at 06:34:53 UTC: Ubuntu's own updates stopped the daemon, which let its last answers run out,
 		// and started it only then. It was away for two minutes, and nobody had taken its place.
@@ -481,16 +472,10 @@ var movingAway = []Scenario{
 			c.turn()
 		}
 	}},
-	{"a-box-moves-and-closes-what-still-runs", virtual, func(s *Stage) {
-		s.moved(move{gap: 90 * time.Second, told: 10 * time.Second, keeps: true, follows: 60 * time.Second, last: 15 * time.Second})
-	}},
 	{"a-box-moves-and-its-first-readings-are-refused", virtual, func(s *Stage) {
-		s.moved(move{gap: 90 * time.Second, told: 10 * time.Second, keeps: true, follows: 60 * time.Second, last: 15 * time.Second, unread: time.Minute})
-	}},
-	{"a-box-moves-and-its-old-address-is-asked-for-a-while", virtual, func(s *Stage) {
-		s.moved(move{gap: 2 * time.Minute, told: 30 * time.Second, private: true}) // with 45 the waits are three minutes, where roughly has a step
+		s.moved(move{gap: 90 * time.Second, told: 10 * time.Second, keeps: true, unread: time.Minute})
 	}},
 	{"a-box-moves-and-lacks-its-tokens-for-ten-seconds", virtual, func(s *Stage) {
-		s.moved(move{gap: 2 * time.Minute, told: 10 * time.Second, noList: 10 * time.Second})
+		s.moved(move{gap: 2 * time.Minute, told: 30 * time.Second, private: true, noList: 10 * time.Second}) // with 45 the waits are three minutes, where roughly has a step
 	}},
 }

@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -554,8 +552,7 @@ func (l *Lab) crowds(draw *rand.Rand) {
 	machine := func(name, accounts string) (*Machine, []*Account) {
 		mine, keeps := some(accounts)
 		m := l.machine(name, keeps, "SUBROUTER_AUTO_RESET="+claims, "SUBROUTER_SHARED_CLIENTS="+map[string]string{"one": "two", "two": "one"}[name])
-		must(os.WriteFile(filepath.Join(m.home, ".subrouter/admission.json"), []byte(`{"limit":64}`), 0o600)) // else turns wait for each other: the boxes have a larger one too
-		m.writes(func(set map[string]any) { set["turns"] = 64 })
+		m.writes(func(set map[string]any) { set["turns"] = 64 }) // else turns wait for each other: the boxes have a larger one too
 		all = append(all, mine...)
 		return m, mine
 	}

@@ -7485,7 +7485,7 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - A login that the daemon renews stays the same login, so what it read before still counts. A token lasts eight hours. Until now a renewal while no reading could be had left nothing to go by, for a claim by hand too. A new sign-in still starts with nothing.
 - Knobs: none. The time is `autoResetLastMinutes`.
 - Code: `internal/proxy/auto_reset_expiry.go` (`inLastMinutes`, `checkBeforeExpiry`), `internal/proxy/auto_reset_claim.go` (`autoResetLatch.rests`, `backUsedAfter`, `noteClaimGoesBy`), `internal/proxy/claude_reset.go` (`ClaudeResetRequest.lastMinutes`, `keepClaudeResetBlocks`), `internal/agents/claude/store.go` (`refreshProfileCredential`)
-- Tests: `TestTwelveResetsAreUsedOnceWhenEveryReadingIsRefused`, `TestOnlyASentClaimHoldsOffTheLastMinutes`, `TestALostAnswerInTheLastHourIsNeverFollowedByASecondClaim`, `TestAnOldReadingDoesNotSayWhatAClaimAdds`, `TestAClaimOnAnOldReadingIsSettledByALaterOne` and `TestTheLastMinutesGoByAReadingOfThisLoginOnly`. Before the change the twelve resets lapsed, and the lost answer was followed by a second claim. The net plays the same night as `twelve-resets-end-while-nobody-can-read-them`, and once more with a lost answer.
+- Tests: `TestTwelveResetsAreUsedOnceWhenEveryReadingIsRefused`, `TestOnlyASentClaimHoldsOffTheLastMinutes`, `TestALostAnswerInTheLastHourIsNeverFollowedByASecondClaim`, `TestAnOldReadingDoesNotSayWhatAClaimAdds`, `TestAClaimOnAnOldReadingIsSettledByALaterOne` and `TestTheLastMinutesGoByAReadingOfThisLoginOnly`. Before the change the twelve resets lapsed, and the lost answer was followed by a second claim. The net plays the same night, in which one answer gets lost, as `twelve-resets-end-while-nobody-can-read-them-and-an-answer-is-lost`.
 - Amends: §142 (the live read before a claim), §46.7 (whose block a claim may go by), §93.2 (never twice), §160.2 (what holds off the next try)
 
 ## 170. One wrong answer neither loses a saved reset nor uses two
@@ -7529,7 +7529,7 @@ The net's builder played claims whose answers go wrong, on 2026-12-23. None of t
 - Not changed: `SUBROUTER_PIN_ONLY_ACCOUNTS` goes by ids alone. Reserves go by address and label too.
 - Knobs: none.
 - Code: `cmd/subrouter/sr_provider_reset.go` (`matchResetRow`, `otherRowNames`), `cmd/subrouter/sr_reset.go` (`resetLocal`), `internal/proxy/account_ref.go` (`ResolvedAccount`), `selectacct/scheduler.go` (`OtherNames`)
-- Tests: `TestProviderResetFindsAnAccountByTheNameAListShows`, `TestResetLocalFindsAnOwnerKeyedAccountByItsAddress`, `TestARedeemByNameFindsAnOwnerKeyedRecord` and the net's `he-names-a-codex-account-by-its-address`. All four failed before the change.
+- Tests: `TestProviderResetFindsAnAccountByTheNameAListShows`, `TestResetLocalFindsAnOwnerKeyedAccountByItsAddress`, `TestARedeemByNameFindsAnOwnerKeyedRecord` and the last row of the net's `he-uses-a-saved-reset-himself`. All four failed before the change.
 - Amends: §46.7, §46.11 (which names a reset takes)
 
 ### 170.4. In the last hour, a claim whose answer got lost is asked after, and sent again when it used nothing

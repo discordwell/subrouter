@@ -263,6 +263,7 @@ var resets = []Scenario{
 			{words: "it is used up on a machine that nobody told to use resets", uses: "0", why: "nothing is spent unasked", hold: only(one(100, reset("week_reset", 500))), env: []string{"SUBROUTER_AUTO_RESET="}, pace: 5, lasts: 5},
 			{words: "the same for Codex", uses: "0", why: "nothing is spent unasked", hold: only(codexOne(100, reset("credit", 500))), model: gpt, env: []string{"SUBROUTER_AUTO_RESET="}, pace: 5, lasts: 5},
 			{words: "it is used up 20 hours before it rolls, the reset ends 61 hours after that, and little is used", uses: "0", why: "then there are two days to use the whole thing and not half a day (2026-12-21)", hold: only(one(22, reset("week_reset", 83))), pace: 2, lasts: 6},
+			{words: "Codex, and of its two credits the one that is named last ends first", uses: "0 1", hold: only(codexOne(100, reset("lasts", 600), reset("ends", 48))), model: gpt, pace: 5, lasts: 4},
 		})
 	}},
 	{"the-last-hour-of-a-saved-reset", long, func(s *Stage) {
@@ -420,6 +421,7 @@ var resets = []Scenario{
 			{words: "he uses both, and means to", commands: "a; a --yes", uses: "1 1", hold: &Account{Week: 100}},
 			{words: "Codex, and the week is used up", commands: "a", hold: &Account{Week: 100, Codex: true}},
 			{words: "Codex, and half the week is left", commands: "a; a --yes", hold: &Account{Week: 50, Codex: true}},
+			{words: "Codex, and he names the account by its address, as sr codex list shows it", commands: "a@example.com", hold: &Account{Week: 100, Codex: true}},
 		})
 	}},
 	{"he-uses-the-resets-of-all-codex-accounts", virtual, func(s *Stage) {
