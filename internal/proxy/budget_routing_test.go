@@ -126,6 +126,29 @@ func TestTheFirstSessionAfterARestartIsPlacedAsBeforeIt(t *testing.T) {
 	}
 }
 
+// A new worker goes by the pages that the last one saved, and such a page says two things of an account past its week: that it is
+// spent, and that it has credits. By the first alone it would be out until the week rolls, since nobody reads a spent account.
+func TestAfterARestartAnAccountStillGoesOnWithItsCredits(t *testing.T) {
+	const other = "other@example.com"
+	f := newCodexClaimFake(t, map[string]*codexClaimAccount{heldCodex: {used: 100, goesOn: true}, other: {used: 20}})
+	ref, err := OpenAccountRef(f.server.AccountRef.store, f.server.AccountRef.claudeStore, f.server.AccountRef.client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.server.AccountRef, f.server.SchedulerRef = ref, selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
+	f.server.ScoreAccounts = func(context.Context, []accounts.Account) ([]selectacct.Score, int) { return nil, 0 }
+	if seeded := f.server.SeedScoresFromRestoredUsage(time.Now()); seeded != 2 {
+		t.Fatalf("calibration: %d accounts seeded from disk, want 2", seeded)
+	}
+	f.set(heldCodex, func(a *codexClaimAccount) { a.used = 99 }) // the provider answers it, on credits
+	f.set(other, func(a *codexClaimAccount) { a.used = 100 })
+	front := httptest.NewServer(f.server.Handler())
+	defer front.Close()
+	if status, body := codexEgressPost(t, front.URL, "new"); status != http.StatusOK {
+		t.Errorf("the plan of one account ran out, and the chat did not go on to the one with credits: %d %.200s", status, body)
+	}
+}
+
 // Until 2026-12-28 the pool page went by a rule of its own: it refused an account that the router went on placing chats on,
 // after sixty turns between two readings and with the last 4% of a Codex week.
 func TestThePoolPageRefusesWhatTheRouterRefusesAndNothingElse(t *testing.T) {

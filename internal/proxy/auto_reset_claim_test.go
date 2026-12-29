@@ -670,6 +670,8 @@ type codexClaimAccount struct {
 	resetAfter int64
 	// window is the length of its long window in seconds; 0 is a week.
 	window int64
+	// goesOn is whether its page says that it has credits beside the plan.
+	goesOn bool
 	// shown is the account before its last consume, for pages that are behind.
 	shown *codexClaimAccount
 }
@@ -839,7 +841,7 @@ func (f *codexClaimFake) chatgpt(req *http.Request) (*http.Response, error) {
 			}
 		}
 		resetAfter := cmp.Or(account.resetAfter, 518400)
-		body, _ := json.Marshal(map[string]any{"plan_type": "pro",
+		body, _ := json.Marshal(map[string]any{"plan_type": "pro", "credits": map[string]any{"has_credits": account.goesOn, "unlimited": account.goesOn},
 			"rate_limit": map[string]any{"limit_reached": account.used >= 100, "primary_window": map[string]any{
 				"used_percent": account.used, "limit_window_seconds": cmp.Or(account.window, 604800), "reset_after_seconds": resetAfter}},
 			"rate_limit_reset_credits": map[string]any{"available_count": available}})
