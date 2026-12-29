@@ -37,21 +37,21 @@ func TestAnAnswerInPiecesIsReadAsOne(t *testing.T) {
 	const answer = "data: {\"response\":{\"model\":\"m\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"total_tokens\":12}}}\n\ndata: [DONE]\n"
 	dir := t.TempDir()
 	recorder := NewRecorder(dir)
-	recorder.RecordPayloadChunk("codex", "chat", "http_body", "upstream_to_client", "one", 0, 0, []byte(answer[:40]), nil)
-	recorder.RecordPayload("codex", "chat", "http_body", "client_to_upstream", []byte("between them"), nil)
-	recorder.RecordPayloadChunk("codex", "chat", "http_body", "upstream_to_client", "one", 1, 40, []byte(answer[40:]), nil)
-	recorder.RecordPayloadSummary("codex", "chat", "http_body", "upstream_to_client", "one", int64(len(answer)), "sha", 2, nil)
+	recorder.RecordPayloadChunk("Claude", "chat:7", "http_body", "upstream_to_client", "one", 0, 0, []byte(answer[:40]), nil)
+	recorder.RecordPayload("Claude", "chat:7", "http_body", "client_to_upstream", []byte("between them"), nil)
+	recorder.RecordPayloadChunk("Claude", "chat:7", "http_body", "upstream_to_client", "one", 1, 40, []byte(answer[40:]), nil)
+	recorder.RecordPayloadSummary("Claude", "chat:7", "http_body", "upstream_to_client", "one", int64(len(answer)), "sha", 2, nil)
 	if err := recorder.Close(); err != nil {
 		t.Fatal(err)
 	}
-	events, err := ReadRawSession(dir, "codex", "chat")
+	events, err := ReadRawSession(dir, "claude", "chat")
 	if err != nil || events[len(events)-1].BodyText != answer {
 		t.Errorf("read as %+v (%v)", events, err)
 	}
 	if got, err := Analyze(dir); err != nil || got.Totals.TotalTokens != 12 || got.Totals.Requests != 1 {
 		t.Errorf("counted as %+v (%v), want one request of 12 tokens", got.Totals, err)
 	}
-	if got, err := ListSummaries(dir); err != nil || len(got) != 1 || got[0].Usage.TotalTokens != 12 || !got[0].HasBodies {
-		t.Errorf("listed as %+v (%v), want one session of 12 tokens", got, err)
+	if got, err := ListSummaries(dir); err != nil || len(got) != 1 || got[0].Usage.TotalTokens != 12 || !got[0].HasBodies || got[0].AgentType != "claude" || got[0].SessionID != "chat" {
+		t.Errorf("listed as %+v (%v), want one session of Claude's, with 12 tokens", got, err)
 	}
 }
