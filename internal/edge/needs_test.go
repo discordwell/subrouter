@@ -155,7 +155,7 @@ var needs = []Scenario{
 		s.stands(mac)
 	}},
 	// Nobody signs in for hours and weeks. The line stays, and the login that ends next comes before the one that was given up.
-	{"a-login-is-refused-and-nobody-signs-in", virtual, func(s *Stage) {
+	{"a-login-is-refused-and-nobody-signs-in", long, func(s *Stage) {
 		mac := s.lab.machine("mac")
 		mac.up()
 		mac.hold(liked("harbor"), &Account{Name: "copper", Codex: true, Week: 40})

@@ -332,7 +332,7 @@ func (s *Stage) lessons(all []lesson) {
 }
 
 var record = []Scenario{
-	{"what-a-refusal-teaches", virtual, func(s *Stage) {
+	{"what-a-refusal-teaches", long, func(s *Stage) {
 		in := func(minutes float64) time.Time { return time.Now().Add(time.Duration(minutes * float64(time.Minute))) }
 		week := func(a *Account) { a.Week = 100 }
 		hours := func(a *Account) { a.Five = 100 }
@@ -378,7 +378,7 @@ var record = []Scenario{
 			{words: "Codex: the model with a limit of its own is used up", first: Account{Codex: true, Spark: 60}, hits: func(a *Account) { a.Spark = 100 }, models: []string{spark, gpt}},
 		})
 	}},
-	{"what-a-refusal-on-a-box-teaches", virtual, func(s *Stage) {
+	{"what-a-refusal-on-a-box-teaches", long, func(s *Stage) {
 		in := func(minutes float64) time.Time { return time.Now().Add(time.Duration(minutes * float64(time.Minute))) }
 		week := func(a *Account) { a.Week = 100 }
 		unread := func(a *Account) { a.Week, a.NoUsage = 100, true }
@@ -502,7 +502,7 @@ var record = []Scenario{
 			chat.turn()
 		}
 	}},
-	{"a-chat-asks-another-model-in-between", virtual, func(s *Stage) {
+	{"a-chat-asks-another-model-in-between", long, func(s *Stage) {
 		// Claude Code sends one turn of an Opus chat to Sonnet now and then. On 2026-12-24 a chat came back from that to another
 		// account 95 times in a day, and was written anew there. Each model has a Chat of its own here, so the judge holds both.
 		for n, where := range []string{"both accounts are the laptop's", "both are a box's", "the second is a box's", "the first is a box's", "each is another box's, and the chat a rented machine's"} {
@@ -812,7 +812,7 @@ var record = []Scenario{
 			})
 		}
 	}},
-	{"what-the-page-says", virtual, func(s *Stage) {
+	{"what-the-page-says", long, func(s *Stage) {
 		m := s.lab.machine("mac")
 		m.up()
 		a1, a2 := &Account{Name: "a1", Week: 41, Five: 12, Fable: 23, WeekRolls: hours(30), FiveRolls: hours(1)}, &Account{Name: "a2", Week: 100, Five: 3, Fable: 55, WeekRolls: hours(100), Resets: []*Reset{reset("ran_out", -5), reset("week_reset", 60), {ID: "fable_reset", Fable: true, Ends: in(50)}}}

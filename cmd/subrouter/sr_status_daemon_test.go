@@ -323,9 +323,9 @@ func assertPage(t *testing.T, got, want string) {
 // Without the daemon's page there is no table. The command says why in plain
 // words and what to do, exits 1, starts nothing, and never shows old figures.
 func TestStatusWithoutTheDaemonsPageSaysWhatToDo(t *testing.T) {
-	previous := usagePageBudget
-	usagePageBudget = 100 * time.Millisecond
-	t.Cleanup(func() { usagePageBudget = previous })
+	page, last := usagePageBudget, lastFiguresBudget
+	usagePageBudget, lastFiguresBudget = 100*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { usagePageBudget, lastFiguresBudget = page, last })
 	silent := func(_ http.ResponseWriter, req *http.Request) { <-req.Context().Done() }
 	says := func(code int, body string) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {

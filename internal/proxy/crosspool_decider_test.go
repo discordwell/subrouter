@@ -806,6 +806,7 @@ func TestForcedLocalFailoverConsultsPeers(t *testing.T) {
 // spent window is transient; local failover runs exactly as before and no peer
 // is consulted.
 func TestTransientLocalFailoverNeverConsultsPeers(t *testing.T) {
+	t.Parallel()
 	peer := crossPoolClaudeScore("acct-a", 1, 30*time.Hour)
 	peer.ShortHeadroom = 1
 	box := newContractBox(t, boxAccount{Score: peer})

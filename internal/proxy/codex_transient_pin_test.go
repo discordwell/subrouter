@@ -83,6 +83,7 @@ func codexPinnedTo(t *testing.T, server Server, sessionID string) string {
 // usage-limit layer as in production: that layer's commit is what moved the
 // pin after a burst.
 func TestCodexTransient429KeepsThePinAndASpentWindowMovesIt(t *testing.T) {
+	t.Parallel()
 	refusal429 := func(body string) func(http.ResponseWriter) {
 		return func(w http.ResponseWriter) {
 			w.Header().Set("Content-Type", "application/json")
@@ -335,6 +336,7 @@ func TestCodexPendingMoveIsNotReportedKeptAfterATransientFailover(t *testing.T) 
 // where a capacity mark's second failure would have released it. Account 0
 // is the roomier account, so only the mark keeps session b off it.
 func TestCodexBurst429RanksTheAccountLastWithoutEvicting(t *testing.T) {
+	t.Parallel()
 	poolURL, seen := codexPinPool(t, func(w http.ResponseWriter, token string, index int) bool {
 		if token == "oauth-token-0" && index < 2 {
 			codexWriteBurst429(w)

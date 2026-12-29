@@ -111,6 +111,7 @@ func TestAnthropicProtocolRequestsReachClaudeUpstream(t *testing.T) {
 // before) and never to a peer. A request known only by anthropic-beta never
 // reaches Codex either; if the peer serves it, it is told the agent is Claude.
 func TestClaudeCodeHelloUsesThePinnedClaudeIdentity(t *testing.T) {
+	t.Parallel()
 	claude, claudeURL := newIdentityUpstream(t)
 	var mu sync.Mutex
 	var codexHits, peerHits []string
@@ -126,8 +127,7 @@ func TestClaudeCodeHelloUsesThePinnedClaudeIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/_subrouter/") {
-			http.NotFound(w, r)
+		if answeredHealth(w, r) {
 			return
 		}
 		mu.Lock()

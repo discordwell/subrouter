@@ -909,13 +909,14 @@ func TestTurnsThatCannotWaitLongGetTodaysAnswerAndTheClaimStillRuns(t *testing.T
 		{"a turn a peer forwarded, and the claim is slow", true, []string{"held 429", "spare 200"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			f := newClaudeClaimFake(t, heldWeek())
+			f, answered := newClaudeClaimFake(t, heldWeek()), func() {}
 			if c.slow {
 				was := forwardedClaimWait
 				forwardedClaimWait = 200 * time.Millisecond
 				t.Cleanup(func() { forwardedClaimWait = was })
 				f.hold = make(chan struct{})
-				time.AfterFunc(5*time.Second, func() { close(f.hold) })
+				answered = sync.OnceFunc(func() { close(f.hold) })
+				time.AfterFunc(5*time.Second, answered)
 			}
 			d := f.daemon(t, "")
 			d.pinSession("forwarded", "held")
@@ -925,6 +926,7 @@ func TestTurnsThatCannotWaitLongGetTodaysAnswerAndTheClaimStillRuns(t *testing.T
 			if took := time.Since(asked); took > 4*time.Second {
 				t.Errorf("the forwarded turn was answered after %v, too late for the daemon that sent it", took)
 			}
+			answered()
 			settle(t, d.server)
 			if claims, served := f.counts(); answer.status != http.StatusOK || !reflect.DeepEqual(served, c.served) || claims != 1 {
 				t.Fatalf("the forwarded turn got %+v; served %v and %d claims; want %v and one claim", answer, served, claims, c.served)

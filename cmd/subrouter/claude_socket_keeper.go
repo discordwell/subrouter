@@ -14,11 +14,10 @@ import (
 // claudeSocketLockPoll, so it has the lock within that time of a holder
 // letting go. It polls because a goroutine blocked in flock(2) cannot be told
 // to stop at shutdown. With the lock it checks the path every
-// claudeSocketPathCheck.
-const (
-	claudeSocketLockPoll  = 250 * time.Millisecond
-	claudeSocketPathCheck = 2 * time.Second
-)
+// claudeSocketPathCheck, which is a variable for a test.
+const claudeSocketLockPoll = 250 * time.Millisecond
+
+var claudeSocketPathCheck = 2 * time.Second
 
 // socketPathState is what a leasedListener finds at the path it was bound at.
 type socketPathState int

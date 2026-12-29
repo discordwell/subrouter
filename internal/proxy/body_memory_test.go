@@ -127,6 +127,9 @@ func peerInFront(t *testing.T, box *contractBox, turns http.Handler) *RemotePool
 // keeps its body once while it may still have to be sent again, and not at all
 // once the client's answer has started.
 func TestATurnKeepsItsBodyOnceAndOnlyUntilItsAnswerStarts(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: eight times it fills the memory and measures it")
+	}
 	throttled := func(w http.ResponseWriter) {
 		w.Header().Set("Retry-After", "3")
 		http.Error(w, `{"type":"error","error":{"type":"rate_limit_error","message":"Rate limit exceeded"}}`, http.StatusTooManyRequests)

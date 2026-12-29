@@ -35,7 +35,7 @@ func TestFindTailscaleBinaryHonorsExecutableOverride(t *testing.T) {
 // A slow `tailscale status` is started again once, and no more than that.
 func TestDefaultTailscaleStatusLoaderTriesASlowStatusTwice(t *testing.T) {
 	bound := tailscaleStatusTimeout
-	tailscaleStatusTimeout = time.Second
+	tailscaleStatusTimeout = 500 * time.Millisecond
 	t.Cleanup(func() { tailscaleStatusTimeout = bound })
 	for _, tc := range []struct {
 		slow, runs int

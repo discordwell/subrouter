@@ -31,6 +31,11 @@ const (
 // entry per variable is sufficient.
 var ambientProxyEnvKeys = []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}
 
+// notifyWait is how long a launch that has ended waits for Codex's notify hook, which
+// runs beside it: a one-turn `codex exec` can exit before its hook has linked the session.
+// A variable for a test.
+var notifyWait = 1500 * time.Millisecond
+
 func codex(args []string) error {
 	bin := envOrDefault("SUBROUTER_CODEX_BIN", "codex")
 	// --account comes first so launcher flags after its `--` still apply.
@@ -169,9 +174,7 @@ func codex(args []string) error {
 	runErr := runCodexCommand(bin, childArgs, childEnv)
 	if launchID != "" {
 		ledger := newSessionLedger(accounts.DefaultCodexStore().StoreDir())
-		// Codex runs notify asynchronously, so a one-turn `codex exec` can
-		// exit before its hook has linked the session. Give it a moment.
-		for wait := 0; wait < 15; wait++ {
+		for ended := time.Now(); time.Since(ended) < notifyWait; {
 			if launch, ok, _ := ledger.loadLaunch(launchID); !ok || len(launch.Sessions) > 0 {
 				break
 			}

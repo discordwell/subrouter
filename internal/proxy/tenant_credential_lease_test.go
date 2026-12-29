@@ -1451,6 +1451,9 @@ func TestTenantCredentialLeaseAvoidanceCapacityIsBounded(t *testing.T) {
 }
 
 func TestTenantCredentialLeaseTenThousandDistinctSessionsRemainAvailableAndBounded(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: ten thousand sessions")
+	}
 	t.Parallel()
 	now := time.Now()
 	store := newTenantCredentialLeaseStore()
@@ -1554,6 +1557,9 @@ func TestTenantCredentialLeaseCapacityWithOnlyActiveLeasesStillIssues(t *testing
 }
 
 func TestTenantCredentialLeaseConcurrentCapacityFloodDoesNotBlockVictimOrScheduler(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: ten thousand sessions")
+	}
 	t.Parallel()
 	now := time.Now()
 	accountA := tenantLeaseTestAccount("account-a", accounts.ProviderCodex)

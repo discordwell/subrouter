@@ -46,6 +46,9 @@ func runServeChild(args string) {
 // score snapshot, which says the week has not started. The child can reach
 // nothing but loopback, so no provider is ever asked.
 func TestServeStartsAnUnstartedCodexWeekByItself(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: the daemon looks ten seconds after its start")
+	}
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

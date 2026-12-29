@@ -207,6 +207,7 @@ func TestCrossPoolUpstream503OnHeldTurnKeepsTheHold(t *testing.T) {
 // overload and passed through to the client -- never served elsewhere, never
 // read as the box's pool being spent -- and the hold on chip-5 survives.
 func TestCrossPoolPersistentUpstream503OnHeldTurnPassesThroughAndKeepsTheHold(t *testing.T) {
+	t.Parallel()
 	box := e2eIncidentBox(t)
 	laptop := newE2ELaptop(t, e2eIncidentLocal(), box.newPool())
 	e2ePrime(t, laptop.server.RemotePool)

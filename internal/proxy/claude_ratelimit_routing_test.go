@@ -298,6 +298,7 @@ func TestClaudeForcedAccount429DoesNotFailOver(t *testing.T) {
 }
 
 func TestReplayablePostTransient429StopsBeforeWalkingPool(t *testing.T) {
+	t.Parallel()
 	const accountCount = replayablePostMaxAttempts * 2
 	var upstreamMu sync.Mutex
 	var auths []string

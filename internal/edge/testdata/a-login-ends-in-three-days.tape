@@ -1,53 +1,45 @@
-0 days later
+he has signed in, and that ends in 28 days
+  provider renews harbor
   provider messages as harbor (model claude-opus-5-6)
 turn s1 claude-opus-5-6 -> 200 hello from harbor (x-subrouter-account harbor; x-subrouter-pool local)
 sr status says, <nil>:
 Claude · Max · % left                     
 Account  Week  Fable    5h  Rolls   Status
 ───────  ────  ─────  ────  ──────  ──────
-harbor    70%   100%  100%  20h29m  active
+harbor    70%   100%  100%  11h29m  active
+he has signed in, and that ends in 8 days
   provider renews harbor
-  provider renews harbor
-  provider renews harbor
-  provider renews harbor (and on)
-20 days later
   provider messages as harbor (model claude-opus-5-6)
 turn s1 claude-opus-5-6 -> 200 hello from harbor (x-subrouter-account harbor; x-subrouter-pool local)
 sr status says, <nil>:
 Claude · Max · % left                    
 Account  Week  Fable    5h  Rolls  Status
 ───────  ────  ─────  ────  ─────  ──────
-harbor   100%   100%  100%  1d20h  active
+harbor    70%   100%  100%  2h29m  active
 
   harbor [claude]: login ends between DATE and DATE (re-auth with: sr claude addr harbor)
+he has signed in, and that ends in 4 days
   provider renews harbor
-  provider renews harbor
-  provider renews harbor
-  provider renews harbor (and on)
-4 days later
   provider messages as harbor (model claude-opus-5-6)
 turn s1 claude-opus-5-6 -> 200 hello from harbor (x-subrouter-account harbor; x-subrouter-pool local)
 sr status says, <nil>:
 Claude · Max · % left                    
 Account  Week  Fable    5h  Rolls  Status
 ───────  ────  ─────  ────  ─────  ──────
-harbor   100%   100%  100%  4d20h  active
+harbor   100%   100%  100%  6d17h  active
 
   harbor [claude]: login ends between DATE and DATE (re-auth with: sr claude addr harbor)
 
 sr claude addr harbor: its login ends between DATE and DATE
+he has signed in, and that ends in 2 days
   provider renews harbor
-  provider renews harbor
-  provider renews harbor
-  provider renews harbor (and on)
-2 days later
   provider messages as harbor (model claude-opus-5-6)
 turn s1 claude-opus-5-6 -> 200 hello from harbor (x-subrouter-account harbor; x-subrouter-pool local)
 sr status says, <nil>:
 Claude · Max · % left                    
 Account  Week  Fable    5h  Rolls  Status
 ───────  ────  ─────  ────  ─────  ──────
-harbor   100%   100%  100%  2d20h  active
+harbor   100%   100%  100%  6d8h   active
 
   harbor [claude]: login ends between DATE and DATE (re-auth with: sr claude addr harbor)
 
@@ -61,5 +53,5 @@ sr status says, <nil>:
 Claude · Max · % left                    
 Account  Week  Fable    5h  Rolls  Status
 ───────  ────  ─────  ────  ─────  ──────
-harbor   100%   100%  100%  2d20h  active
+harbor   100%   100%  100%  6d8h   active
 read usage: harbor

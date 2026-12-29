@@ -731,6 +731,7 @@ func TestAClientGoesOnWithTheOtherBox(t *testing.T) {
 
 // A box that restarts keeps its warm sessions: their turns wait for it.
 func TestAWarmSessionWaitsForItsBoxToRestart(t *testing.T) {
+	t.Parallel()
 	p := newPair(t, map[string]string{"ann": usageRolling(0, 150*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
 	p.claude(t, p.address, "s1", nil)
 	address := p.b.clients.Addr().String()
@@ -750,6 +751,7 @@ func TestAWarmSessionWaitsForItsBoxToRestart(t *testing.T) {
 // it is back. The chat goes on where its cache is. Each box handed it to the
 // other, and it stayed where it was when the provider returned.
 func TestAnOutageMovesNoRelayedSession(t *testing.T) {
+	t.Parallel()
 	p := newPair(t, map[string]string{"ann": usageRolling(0, 45*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
 	at := p.provider.srv.Listener.Addr().String()
 	for i := range 4 {
@@ -1230,6 +1232,9 @@ func TestTheNextWorkerKnowsWhatTheRetiredOnePlaced(t *testing.T) {
 
 // Turns that go on while a box reloads: none fails, and none is served twice.
 func TestNoTurnFailsWhileABoxReloads(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: eight clients at full speed through eight reloads")
+	}
 	p, a, b := newSupervisedPair(t, map[string]string{"ann": usageRolling(0, 60*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
 	stop := make(chan struct{})
 	var turns sync.WaitGroup

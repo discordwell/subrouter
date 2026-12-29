@@ -6,7 +6,7 @@ import "time"
 
 // Found on 2026-12-23: OpenAI refuses one claim of a credit in its last hour, and no other followed.
 var openaiRefuses = []Scenario{
-	{"openai-refuses-in-the-last-hour-of-a-credit", virtual, func(s *Stage) {
+	{"openai-refuses-in-the-last-hour-of-a-credit", long, func(s *Stage) {
 		busy := ClaimAnswer{Status: 429}
 		restarted := answered(true, true, "429, and a minute later the daemon is restarted", "1 0", busy)
 		restarted.meanwhile = func(m *Machine) { m.claimed(func() { m.restart(); m.settle() }) }

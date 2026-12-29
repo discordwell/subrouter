@@ -206,8 +206,8 @@ func (s *Stage) refusedHour(lost int) {
 }
 
 var claims = []Scenario{
-	{"twelve-resets-end-while-nobody-can-read-them", virtual, func(s *Stage) { s.refusedHour(0) }},
-	{"twelve-resets-end-while-nobody-can-read-them-and-an-answer-is-lost", virtual, func(s *Stage) { s.refusedHour(1) }},
+	{"twelve-resets-end-while-nobody-can-read-them", long, func(s *Stage) { s.refusedHour(0) }},
+	{"twelve-resets-end-while-nobody-can-read-them-and-an-answer-is-lost", long, func(s *Stage) { s.refusedHour(1) }},
 	{"a-reset-is-claimed-at-the-wall", both, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "a1", Week: 99.5, WeekRolls: hours(100), Resets: []*Reset{{ID: "week_reset_0", Ends: in(2)}}})
@@ -279,7 +279,7 @@ var claims = []Scenario{
 		s.watch(d.(*Machine))
 		s.work(d, gpt)
 	}},
-	{"a-worker-is-replaced-in-the-middle-of-a-claim", virtual, func(s *Stage) {
+	{"a-worker-is-replaced-in-the-middle-of-a-claim", long, func(s *Stage) {
 		s.replacedInAClaim(func(*Machine) {}, func(*Machine) {})
 	}},
 	{"a-machine-starts-in-the-last-hour-of-a-reset", virtual, func(s *Stage) {
@@ -322,7 +322,7 @@ var claims = []Scenario{
 			}
 		}
 	}},
-	{"an-account-that-is-never-idle-holds-a-reset", virtual, func(s *Stage) { // the owner's boxes on 2026-12-23: PATCHES §167
+	{"an-account-that-is-never-idle-holds-a-reset", long, func(s *Stage) { // the owner's boxes on 2026-12-23: PATCHES §167
 		s.burn = 0.005
 		for n := range 2 * 3 {
 			change, asks := []string{"a handover", "a restart"}[n/3], []string{"nobody asks", "somebody asks every minute", "somebody asks every minute and Anthropic answers one reading in six"}[n%3]
@@ -403,7 +403,7 @@ var claims = []Scenario{
 		}
 		s.fates(all)
 	}},
-	{"something-happens-to-a-busy-account-before-the-last-hour-of-its-reset", virtual, func(s *Stage) {
+	{"something-happens-to-a-busy-account-before-the-last-hour-of-its-reset", long, func(s *Stage) {
 		// Turns come every ten seconds, so their answers alone keep the figures fresh. The laptop's own account was like that on
 		// 2026-12-23: after an outage at 09:41 UTC its page knew no reset for 78 minutes, with fresh figures all the time.
 		s.burn = 0.005
@@ -484,7 +484,7 @@ var claims = []Scenario{
 		}
 		s.say("the reset is used %d times", len(s.account("m1").Resets[0].Claimed))
 	}},
-	{"a-week-refills-before-its-reset-ends", virtual, func(s *Stage) {
+	{"a-week-refills-before-its-reset-ends", long, func(s *Stage) {
 		// The laptop's own account of 2026-12-23: 6% left, a free week in 18 hours, and a reset good for 19 hours after that. Six
 		// agents work on there, each starting a new chat every half hour, and a box has room for all of them.
 		mac, _ := s.macAndBox([]*Account{{Name: "m1", Week: 94, WeekRolls: hours(18), Resets: []*Reset{{ID: "week_reset", Ends: time.Now().Add(37 * time.Hour)}}}},
@@ -525,7 +525,7 @@ var claims = []Scenario{
 		}
 		s.say("the reset is used in hour %d, an hour before the refill %.0f0%% of its week is spent, and %d chats changed their account", int(a.Resets[0].Claimed[0].Sub(began).Hours())+1, a.Week/10, moved)
 	}},
-	{"chats-of-long-ago-are-no-work-on-an-account", virtual, func(s *Stage) {
+	{"chats-of-long-ago-are-no-work-on-an-account", long, func(s *Stage) {
 		// Three accounts are spent and hold resets that last for weeks. On each there was one chat, four hours ago. Three chats work
 		// on a fourth account, so the pool needs one more week and not three.
 		for n, change := range []string{"nothing", "a handover", "a restart"} {

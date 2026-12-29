@@ -15,6 +15,9 @@ import (
 // macos/install-standby.sh (PATCHES §79.5), one Go subtest per case. On macOS
 // it runs only in a sandbox, as the deploy cases do (requireFence).
 func TestStandbyInstall(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: whole installs on stand-ins")
+	}
 	requireFence(t)
 	wd, err := os.Getwd()
 	if err != nil {

@@ -53,7 +53,11 @@ func TestADaemonSavesManyChangesTogether(t *testing.T) {
 // Two daemons that both save behind lose nothing of each other's: the file
 // ends as one store that writes each change at once leaves it.
 func TestDaemonsThatSaveBehindLoseNothingOfEachOthers(t *testing.T) {
-	for seed := range uint64(8) {
+	worlds := uint64(8)
+	if testing.Short() {
+		worlds = 2
+	}
+	for seed := range worlds {
 		synctest.Test(t, func(t *testing.T) {
 			rng := rand.New(rand.NewPCG(seed, 154))
 			dir := t.TempDir()

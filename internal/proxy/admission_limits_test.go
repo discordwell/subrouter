@@ -359,6 +359,7 @@ func TestAdmissionLimitsChangesUnderLiveLoadDropNothing(t *testing.T) {
 // handler: raising the limit in the file lets the turns already queued behind
 // it reach upstream, and traffic shows the new limit, with no restart.
 func TestTheTurnsOfConfigJSONReachTheServingGate(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	const id = "a@example.com"
 	release := make(chan struct{})

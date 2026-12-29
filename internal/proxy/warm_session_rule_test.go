@@ -50,6 +50,7 @@ func postClaudeTurn(t *testing.T, handler http.Handler, sessionID string) *http.
 // --- a failover response is attributed to the account that answered it ---
 
 func TestFailoverResponseIsNotBlamedOnTheSessionsAccount(t *testing.T) {
+	t.Parallel()
 	reset := strconv.FormatInt(time.Now().Add(72*time.Hour).Unix(), 10)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {

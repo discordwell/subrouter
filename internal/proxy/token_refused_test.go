@@ -59,6 +59,7 @@ func (l laptopAndBox) lastOn(t *testing.T) string { return l.provider.last(t).To
 // written anew, refuses with a 401. The agent read that as its own login's and
 // changed to another. Its chat waits for the box now, and a new one goes on.
 func TestABoxThatForgetsTheTokenForAMomentMovesNoChat(t *testing.T) {
+	t.Parallel()
 	l := newLaptopAndBox(t, map[string]string{"ann": usageRolling(0, 150*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)},
 		nil, []string{"cody@example.com"})
 	if got := l.claude(t, l.home, "s1", nil); got.status != http.StatusOK || l.lastOn(t) != "tok-bee" {

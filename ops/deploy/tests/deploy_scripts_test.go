@@ -702,6 +702,9 @@ func TestDocsNameTheSafeDeployTestCommands(t *testing.T) {
 }
 
 func TestDeployScripts(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: minutes of whole deploys on stand-ins")
+	}
 	requireFence(t)
 	for _, tool := range []string{"bash", "python3", "shasum"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -772,6 +775,9 @@ func TestDeployScripts(t *testing.T) {
 // removes the dir. DEPLOY_TESTS_HOLD=1 parks laptop-ok's detached run in its
 // kickstart, which writes its process group to <test dir>/hold.held.
 func TestStoppedHarnessKillsItsDetachedRuns(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: it waits in real time")
+	}
 	requireFence(t)
 	wd, err := os.Getwd()
 	if err != nil {

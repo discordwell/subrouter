@@ -109,6 +109,13 @@ func startForeignSocket(t *testing.T, path string) *foreignSocket {
 	return foreign
 }
 
+// looksOften has a supervisor that starts after it look at its socket's path five times a second.
+func looksOften(t *testing.T) {
+	was := claudeSocketPathCheck
+	claudeSocketPathCheck = 200 * time.Millisecond
+	t.Cleanup(func() { claudeSocketPathCheck = was })
+}
+
 func (f *foreignSocket) die() { _ = f.server.Close() }
 
 func requireForeignAnswer(t *testing.T, socket, when string) {
@@ -204,6 +211,7 @@ func requireClaudeSocketLockFree(t *testing.T, socket, when string) {
 // restarted: every new connection got ENOENT while the supervisor reported
 // "serving".
 func TestSupervisorRecreatesDeletedClaudeSocket(t *testing.T) {
+	looksOften(t)
 	dir := claudeSocketTestDir(t)
 	socket := filepath.Join(dir, "claude.sock")
 	t.Setenv(claudeSocketEnv, socket)
@@ -255,6 +263,7 @@ func TestSupervisorRecreatesDeletedClaudeSocket(t *testing.T) {
 
 // A crash can leave a dead socket file at the path instead of nothing.
 func TestSupervisorReplacesADeadSocketAtTheClaudeSocketPath(t *testing.T) {
+	looksOften(t)
 	dir := claudeSocketTestDir(t)
 	socket := filepath.Join(dir, "claude.sock")
 	t.Setenv(claudeSocketEnv, socket)
@@ -416,6 +425,7 @@ func TestSupervisorNeverTriesAClaudeSocketInAnUnsafeFolder(t *testing.T) {
 }
 
 func TestSupervisorDoesNotStealALiveForeignSocket(t *testing.T) {
+	looksOften(t)
 	dir := claudeSocketTestDir(t)
 	socket := filepath.Join(dir, "claude.sock")
 	t.Setenv(claudeSocketEnv, socket)
@@ -456,6 +466,7 @@ func TestSupervisorDoesNotStealALiveForeignSocket(t *testing.T) {
 // later: only a private socket of this user is ever unlinked. The supervisor
 // keeps trying, so removing the entry is enough to get the socket back.
 func TestSupervisorLeavesAnUnsafeEntryAtTheClaudeSocketPathAlone(t *testing.T) {
+	looksOften(t)
 	dir := claudeSocketTestDir(t)
 	socket := filepath.Join(dir, "claude.sock")
 	t.Setenv(claudeSocketEnv, socket)
@@ -487,6 +498,7 @@ func TestSupervisorLeavesAnUnsafeEntryAtTheClaudeSocketPathAlone(t *testing.T) {
 // a new one made at its path, the lock the supervisor holds guards a socket no
 // client can dial, and another process can take the new folder's lock.
 func TestSupervisorTakesTheClaudeSocketAgainWhenItsFolderIsReplaced(t *testing.T) {
+	looksOften(t)
 	dir := claudeSocketTestDir(t)
 	folder := filepath.Join(dir, "served")
 	if err := os.Mkdir(folder, 0o700); err != nil {
@@ -596,6 +608,7 @@ func TestSupervisorShutsDownCleanlyWhileWaitingForTheClaudeSocket(t *testing.T) 
 }
 
 func TestSupervisorShutsDownCleanlyWhileDisplacedFromTheClaudeSocket(t *testing.T) {
+	looksOften(t)
 	dir := claudeSocketTestDir(t)
 	socket := filepath.Join(dir, "claude.sock")
 	t.Setenv(claudeSocketEnv, socket)

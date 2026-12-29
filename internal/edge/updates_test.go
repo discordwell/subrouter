@@ -26,7 +26,7 @@ func (m *Machine) goes(version int) *Machine {
 	return m
 }
 
-// versionNames are what a tape calls the versions of EDGE_OLD, so that no commit stands in it: net.yml alone names them.
+// versionNames are what a tape calls the versions of EDGE_OLD, so that no commit stands in it: big.yml alone names them.
 var versionNames = []string{"this version", "the build that runs now", "a third build"}
 
 func exists(file string) bool { _, err := os.Stat(file); return err == nil }

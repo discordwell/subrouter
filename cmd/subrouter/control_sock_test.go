@@ -381,6 +381,9 @@ func TestControlSockOfServe(t *testing.T) {
 // five seconds, with no answer, when the claim may have been sent. Until 2026-12-26 it cut one that had been silent for as long as a
 // turn may be then, which is five minutes. The command here asks a provider that does not answer until the test says so.
 func TestACommandOverControlSockEndsBeforeTheDaemon(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: three daemons that wait for a slow provider")
+	}
 	program := serveProgram(t)
 	// machine is a daemon whose way to the provider is shut, and ask starts the command. answered has what came back.
 	machine := func(t *testing.T) (home, proxyURL string, ask func() (answered chan string), let func()) {

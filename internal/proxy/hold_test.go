@@ -455,6 +455,7 @@ func answerOK(w http.ResponseWriter, r *http.Request) {
 // The 10/20 outage, second half: the gateway refused connections, which
 // reached clients as "502 upstream request failed".
 func TestHoldRidesOutRefusedConnections(t *testing.T) {
+	t.Parallel()
 	rig := newHoldRig(t, holdRigOptions{
 		hold:     waitsFor(5 * time.Second),
 		upstream: answerOK,
@@ -483,6 +484,7 @@ func TestHoldRidesOutRefusedConnections(t *testing.T) {
 // are context.DeadlineExceeded to errors.Is, and both are held. A request
 // that never left gives back its debit.
 func TestHoldRidesOutDialTimeouts(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		err    error
@@ -531,6 +533,7 @@ func TestHoldRidesOutDialTimeouts(t *testing.T) {
 // Post "https://platform.claude.com/v1/oauth/token": dial tcp4: lookup
 // platform.claude.com: no such host` -- the refresh, not the turn, hit DNS.
 func TestHoldRidesOutTokenRefreshNetworkFailure(t *testing.T) {
+	t.Parallel()
 	var refreshes atomic.Int64
 	rig := newHoldRig(t, holdRigOptions{
 		hold:     waitsFor(5 * time.Second),
@@ -651,6 +654,7 @@ func TestHoldEndsWhenTheDaemonDrains(t *testing.T) {
 // account, the overload retries for 529, and then the client gets the
 // answer. The hold never starts, and the upstream sees what it saw before.
 func TestHoldLeaves429And529Alone(t *testing.T) {
+	t.Parallel()
 	twoAccounts := []accounts.Account{
 		{ID: "cooked@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-cooked"},
 		{ID: "fresh@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-fresh"},

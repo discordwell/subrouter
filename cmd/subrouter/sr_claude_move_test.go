@@ -246,7 +246,7 @@ func (m *grammarMachine) requireOneLiveChain(name string, endpoint *fakeClaudeTo
 // raceWindow is how long a box's hook gives the racing refresh to run before
 // the move goes on. A refresh the move does not hold off finishes, or reaches
 // the token endpoint, well inside it.
-const raceWindow = 2 * time.Second
+const raceWindow = 300 * time.Millisecond
 
 // A refresh on this machine in the middle of a move never loses the chain.
 // Before the move held the profile's refresh lock, one finishing during the

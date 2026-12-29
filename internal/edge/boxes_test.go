@@ -765,7 +765,7 @@ var boxes = []Scenario{
 		})
 		rented.chat("s1", opus).turn()
 	}},
-	{"a-chat-says-where-it-is-and-why", virtual, func(s *Stage) {
+	{"a-chat-says-where-it-is-and-why", long, func(s *Stage) {
 		mac, one, _ := s.macAndTwo(disliked("m1"), liked("b1"), &Account{Name: "c1", Week: 40, WeekRolls: hours(60)})
 		c := mac.chat("5f3c1a20-0000-4000-8000-000000000001", opus)
 		asked := func(m *Machine) {
