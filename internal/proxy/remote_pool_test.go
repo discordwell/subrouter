@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
+	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/selectacct"
 )
 
 func mustURL(t testing.TB, raw string) *url.URL {
@@ -71,6 +73,29 @@ func TestWhatABoxIsToldOfATurn(t *testing.T) {
 		}
 		if got := (Server{}).questionFor(withRequestCaller(r, c.caller), "claude", "s", "", nil).Header.Get(ClientNameHeader); got != c.want {
 			t.Errorf("a turn of %+v that calls itself %q: the box reads the client %q, want %q", c.caller, c.own, got, c.want)
+		}
+	}
+}
+
+// A machine that takes only turns with a lease has lent an account of its own to each. When that one is spent the turn goes to no
+// box, which knows nothing of the lease and would serve it from the owner's accounts. The other machine here shows that the box
+// would.
+func TestALeasedTurnGoesToNoBox(t *testing.T) {
+	for _, onlyLeases := range []bool{true, false} {
+		box, leases := newContractBox(t, eligibleBoxAccount("theirs")), newSessionLeaseStore()
+		lease, err := leases.put(sessionLease{ScopeKey: "s", SessionKey: "chat", Agent: "claude", Provider: accounts.ProviderClaude, AccountID: "one@example.com", AuthMode: accounts.AuthModeOAuth, Model: "claude-opus-5-5"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server, _, _ := opusPoolServer(t, 1, 1)
+		server.sessionLeases, server.RequireSessionLease, server.PeerSet = leases, onlyLeases, boxes(box.pool)
+		server.SchedulerRef.Set(selectacct.NewScheduler([]selectacct.Score{{AccountID: "one@example.com", Provider: accounts.ProviderClaude}, {AccountID: "two@example.com", Provider: accounts.ProviderClaude}}))
+		server.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) { return opusRejected429(), nil })
+		r, client := opusHandlerRequest(t, "chat", `{"model":"claude-opus-5-5","messages":[]}`), httptest.NewRecorder()
+		r.Header = http.Header{"Content-Type": {"application/json"}, "Authorization": {"Bearer " + lease.Token}}
+		server.Handler().ServeHTTP(client, r)
+		if served := client.Code == http.StatusOK; served == onlyLeases || (len(box.seen()) > 0) == onlyLeases {
+			t.Errorf("only leases: %v. %d %s, and the box saw %+v", onlyLeases, client.Code, client.Body, box.seen())
 		}
 	}
 }

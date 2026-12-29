@@ -31,6 +31,7 @@ func TestALongCodexChatWaitsForRoomWhereItsCacheIs(t *testing.T) {
 		packed      bool // by zstd, as Codex sends
 		full        int  // so often its account has no room
 		othersMet   bool // no room there
+		everywhere  bool // no account has room
 		azure, stay bool // there is an Azure; no chat may change its account for this
 		asked       string
 		room        bool
@@ -43,10 +44,13 @@ func TestALongCodexChatWaitsForRoomWhereItsCacheIs(t *testing.T) {
 		{name: "a short one", tokens: 2_000, full: 4, asked: "001", room: true},
 		{name: "a short one, and there is an Azure", tokens: 2_000, full: 1, azure: true, asked: "00", room: true},
 		{name: "a short one, where others met none", tokens: 2_000, othersMet: true, asked: "1", room: true},
+		{name: "a short one, and no account has room", tokens: 2_000, full: never, everywhere: true, asked: "001"},
 		{name: "a short one that may not move", tokens: 2_000, full: never, stay: true, asked: strings.Repeat("0", 1+codexTestStayRetries)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			pool, seen := codexCapacityPool(t, func(token, _ string, index int) bool { return token == "oauth-token-0" && index < row.full })
+			pool, seen := codexCapacityPool(t, func(token, _ string, index int) bool {
+				return (row.everywhere || token == "oauth-token-0") && index < row.full
+			})
 			server := codexOverloadServer(t, pool, 2, !row.stay)
 			if row.azure {
 				_, azure := azureCodexTestServer(t, func(http.ResponseWriter, *http.Request) { t.Error("Azure is asked") })
@@ -81,8 +85,12 @@ func TestALongCodexChatWaitsForRoomWhereItsCacheIs(t *testing.T) {
 			if asked != row.asked || served != row.room {
 				t.Fatalf("asked the accounts %s, want %s; the client gets %d %.200s", asked, row.asked, client.Code, client.Body)
 			}
-			if home := codexPinnedTo(t, server, "chat"); home != "codex-account-"+row.asked[len(row.asked)-1:] {
-				t.Errorf("the chat lives on %s", home)
+			home := "0" // where it stays, unless another account has answered
+			if row.room {
+				home = row.asked[len(row.asked)-1:]
+			}
+			if got := codexPinnedTo(t, server, "chat"); got != "codex-account-"+home {
+				t.Errorf("the chat lives on %s, want account %s", got, home)
 			}
 			if row.tokens > 32_000 && marks() > 0 {
 				t.Error("its account is held back for it")

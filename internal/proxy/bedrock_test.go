@@ -76,8 +76,8 @@ func TestTheBedrockGatewaySignsAndGoesRoundRobin(t *testing.T) {
 			if by == nil || r.URL.String() != "https://bedrock-runtime."+by[2]+".amazonaws.com/model/m/invoke" || r.Host != r.URL.Host || r.Header.Get("X-Amz-Date") == "" {
 				t.Fatalf("%s at %s is signed %v", r.URL, r.Host, r.Header)
 			}
-			if told := internalHeaders(r.Header); len(told) > 0 {
-				t.Errorf("Bedrock is told %v", told)
+			if told := internalHeaders(r.Header); len(told) > 0 || r.Header.Get("X-Claude-Code-Session-Id") != "said" {
+				t.Errorf("Bedrock is told %v in %v", told, r.Header)
 			}
 			if sent, _ := io.ReadAll(r.Body); string(sent) != turn {
 				t.Errorf("Bedrock is sent %s", sent)

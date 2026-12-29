@@ -65,8 +65,8 @@ func TestTwoReadingsRenewALoginOnce(t *testing.T) {
 		if score, ok := selectacct.NewScheduler(<-scores).LookupScore(accounts.ProviderCodex, email); !ok || !score.Fresh || score.Headroom < 0.79 || score.Headroom > 0.81 {
 			t.Errorf("the choice goes by %+v, want 80%% left", score)
 		}
-		if n := renewals.Load(); n != 1 {
-			t.Errorf("OpenAI was sent the refresh token %d times", n)
+		if n, turnsGoBy := renewals.Load(), server.AccountRef.All()[0].Token; n != 1 || turnsGoBy != renewed.AccessToken {
+			t.Errorf("OpenAI was sent the refresh token %d times, and turns go out with the new login: %v", n, turnsGoBy == renewed.AccessToken)
 		}
 	})
 }
