@@ -44,6 +44,10 @@ var deadCredentials = map[string]func(t *testing.T, ref *AccountRef){
 // account is judged at: the sweep of stale scores, and the turn's own refresh
 // of the pinned account. The session moves once, to b, and stays there; new
 // sessions go to b; a is out.
+//
+// The proxy knows such a login by the words "has no access token" of
+// internal/agents/claude. Only here does a chat stay behind with a 503 when
+// either side changes them (2026-12-29).
 func TestAGenuinelyDeadCredentialStillMovesItsSessionsOnce(t *testing.T) {
 	for name, arrange := range deadCredentials {
 		for _, stale := range []bool{true, false} {
