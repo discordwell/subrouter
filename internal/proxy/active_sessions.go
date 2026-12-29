@@ -64,17 +64,25 @@ func (a *ActiveSessions) markForcedRerank(agentType, sessionID string) {
 	a.forcedRerank[session.ScopedSessionKey(agentType, sessionID)] = now
 }
 
-// takeForcedRerank reports and clears a live markForcedRerank.
-func (a *ActiveSessions) takeForcedRerank(agentType, sessionID string) bool {
-	if a == nil || sessionID == "" {
+// forcedRerankDue is whether a live markForcedRerank waits for the session's next turn.
+func (a *ActiveSessions) forcedRerankDue(agentType, sessionID string) bool {
+	if a == nil {
 		return false
 	}
-	key := session.ScopedSessionKey(agentType, sessionID)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	at, ok := a.forcedRerank[key]
-	delete(a.forcedRerank, key)
-	return ok && time.Since(at) <= forcedRerankTTL
+	return time.Since(a.forcedRerank[session.ScopedSessionKey(agentType, sessionID)]) <= forcedRerankTTL
+}
+
+// takeForcedRerank reports and clears a live markForcedRerank.
+func (a *ActiveSessions) takeForcedRerank(agentType, sessionID string) bool {
+	if !a.forcedRerankDue(agentType, sessionID) {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.forcedRerank, session.ScopedSessionKey(agentType, sessionID))
+	return true
 }
 
 func NewActiveSessions() *ActiveSessions {

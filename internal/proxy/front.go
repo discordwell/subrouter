@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -58,6 +59,7 @@ func (s Server) NewFront(life context.Context) *relay.Front {
 		f.Draining = s.Lifecycle.Draining
 	}
 	s.Front = f // whoever carries a socket asks the boxes over it
+	s.ActiveSessions = cmp.Or(s.ActiveSessions, s.AccountRef.sharedActiveSessions())
 	f.Socket = s.carrySocket
 	f.Moved = func(in *http.Request, bytes int) { progressOf(in.Context()).moved(bytes, nil) }
 	f.Stamp = func(in *http.Request, box string, header http.Header) {
@@ -162,6 +164,9 @@ func (s Server) startOf(r *http.Request) relay.Start {
 		}
 	}
 	key := session.ScopedSessionKey(agent, id)
+	if s.ActiveSessions.forcedRerankDue(agent, id) {
+		return relay.Anew // its box would keep it, if it is of an older build
+	}
 	changes, last := s.changesMainModel(r, provider, agent, id, session.ExtractModel(r, s.MaxBodyBytes)), s.Front.Place(key)
 	if !changes && last.As == "" && !s.remembersModels(agent, id) {
 		return relay.AtHome
@@ -433,6 +438,7 @@ func (s Server) relayPeerSocket(r *http.Request, clientConn, peerConn *websocket
 				// daemon sees more of them, and gives the chat its place when it comes back.
 				e := readCodexEvent(m)
 				if !began && e.refusal() == refusedSpent && s.anotherTakes(r, agentType, sessionID, asks.Load().(string)) {
+					s.ActiveSessions.markForcedRerank(agentType, sessionID)
 					return reopen(websocket.CloseTryAgainLater, "account quota exhausted; reconnecting with available account")
 				}
 				began = began || codexStreamVisibleOutput(e.body)
