@@ -39,7 +39,7 @@ func TestE2ETwoPeersTheBestRefusesAndTheRankDecides(t *testing.T) {
 		want   string
 	}{
 		{"box B outranks local", map[string]string{"b2d": e2eUsage(now, 0, 4*time.Hour, 0, 48*time.Hour)}, "b2d"},
-		{"local outranks box B", map[string]string{"b3d": e2eUsage(now, 0, 4*time.Hour, 0, 72*time.Hour)}, "loc5d"},
+		{"local outranks box B", map[string]string{"b6d": e2eUsage(now, 0, 4*time.Hour, 0, 144*time.Hour)}, "loc5d"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newE2EBox(t, map[string]string{"a-burn": e2eUsage(now, 10, 150*time.Minute, 96, 16*time.Hour)})
@@ -136,17 +136,17 @@ func TestE2EOnePeerUnreachableDoesNotBlockTheOther(t *testing.T) {
 }
 
 // P8 with every pool: a spent window on the local pin is a FORCED switch, and
-// the recompute is one ranking over local and EVERY peer. fourteen (100%/5d,
-// 280) wins the first turn; once its window is spent, the local failover
-// candidate fifteen (50%/6.25d, 112) is weighed against box A's a4d (100%/4d,
-// 175) and box B's b3d (100%/3d, 233): b3d, on the second peer, wins -- and
-// the session is held there.
+// the recompute is one ranking over local and EVERY peer. fourteen, whose week
+// rolls in two days, wins the first turn; once its window is spent, the local
+// failover candidate fifteen (6.25 days) is weighed against box A's a4d (4 days)
+// and box B's b3d (3 days): b3d, on the second peer, wins -- and the session is
+// held there.
 func TestE2EForcedSwitchRecomputesAcrossLocalAndEveryPeer(t *testing.T) {
 	now := time.Now()
 	a := newE2EBox(t, map[string]string{"a4d": e2eUsage(now, 0, 4*time.Hour, 0, 96*time.Hour)})
 	b := newE2EBox(t, map[string]string{"b3d": e2eUsage(now, 0, 4*time.Hour, 0, 72*time.Hour)})
 	laptop := newE2ELaptop(t, map[string]string{
-		"fourteen": e2eUsage(now, 0, 4*time.Hour, 0, 120*time.Hour),
+		"fourteen": e2eUsage(now, 0, 4*time.Hour, 0, 48*time.Hour),
 		"fifteen":  e2eUsage(now, 0, 4*time.Hour, 50, 150*time.Hour),
 	}, nil)
 	_, bPool := e2eTwoPeers(t, laptop, a, b, true)

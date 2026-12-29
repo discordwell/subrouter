@@ -128,14 +128,14 @@ func knownTo(daemon string, p *Pool, all []proxy.DeskAccount) []proxy.DeskAccoun
 }
 
 // Place implements Policy: every daemon offers its accounts, as internal/proxy has them do, and
-// home takes the best, with its own counting double.
+// home takes the best.
 func (t *Today) Place(p *Pool, model string) string {
 	t.observe(p)
 	provider, best := ProviderOf(model), budget.Offer{Standing: budget.Spent}
 	for _, name := range t.order {
 		own := t.scheduler(p, name).ForModel(model)
 		for _, a := range candidatesOf(p, provider, name) {
-			offer := own.Offer(a, p.Now).SeenHere(name == home)
+			offer := own.Offer(a, p.Now).SeenHere()
 			if verdict := own.NewSessionVerdict(provider, a.ID, p.Now); !verdict.Eligible && verdict.Reason != selectacct.VerdictAtCap {
 				continue
 			}

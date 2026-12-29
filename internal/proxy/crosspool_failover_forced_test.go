@@ -134,7 +134,7 @@ func TestCrossPoolForcedFailoverRefusalDoesNotPreferALowerPeerOverLocal(t *testi
 // never asked (P2/P8; the ranking includes next, not the peers alone).
 func TestCrossPoolForcedSwitchStaysLocalWhenTheLocalFailoverOutranksEveryPeer(t *testing.T) {
 	now := time.Now()
-	box := newE2EBox(t, map[string]string{"b5d": e2eUsage(now, 0, 4*time.Hour, 0, 110*time.Hour)})
+	box := newE2EBox(t, map[string]string{"b6d": e2eUsage(now, 0, 4*time.Hour, 0, 144*time.Hour)})
 	laptop := newE2ELaptop(t, map[string]string{
 		"fourteen": e2eUsage(now, 0, 4*time.Hour, 0, 120*time.Hour),
 		"fifteen":  e2eUsage(now, 0, 4*time.Hour, 0, 125*time.Hour),
@@ -154,7 +154,7 @@ func TestCrossPoolForcedSwitchStaysLocalWhenTheLocalFailoverOutranksEveryPeer(t 
 	})
 	got := laptop.turn(t, "s1")
 	if got.Status != http.StatusOK || got.ServedBy != other {
-		t.Fatalf("turn 2: status %d served by %q; forced off %s, the local %s (x2) outranks the box's b5d", got.Status, got.ServedBy, first, other)
+		t.Fatalf("turn 2: status %d served by %q; forced off %s, the local %s outranks the box's b6d", got.Status, got.ServedBy, first, other)
 	}
 	if turns := box.seen(); len(turns) != 0 {
 		t.Fatalf("box turns %+v; the box's account ranks below the local failover", turns)

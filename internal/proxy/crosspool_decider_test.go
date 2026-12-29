@@ -455,40 +455,6 @@ func TestCrossPoolBurndownPeerOutranksSteadyLocal(t *testing.T) {
 	}
 }
 
-// P2's arithmetic: remaining% x 7 / days, local doubled. 100%/5d local is 140,
-// or 280 with the 2x; a peer at 100%/2d is 350 and wins, one at 100%/3d is 233
-// and loses.
-func TestCrossPoolLocalPreferenceIsTwoXOnPace(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		peerRoll time.Duration
-		wantPeer bool
-	}{
-		{"peer 100%/2d = 350 beats local 140x2 = 280", 48 * time.Hour, true},
-		{"peer 100%/3d = 233 loses to local 280", 72 * time.Hour, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			peer := crossPoolClaudeScore("p1", 1, tc.peerRoll)
-			peer.ShortHeadroom = 1
-			box := newContractBox(t, boxAccount{Score: peer})
-			local := crossPoolClaudeScore("loc", 1, 120*time.Hour)
-			local.ShortHeadroom = 1
-			laptop := newCrossPoolLaptop(t, []selectacct.Score{local}, box.pool)
-			_, servedBy := laptop.turn(t, "s1")
-			turns := box.seen()
-			if tc.wantPeer {
-				if servedBy != "p1" || len(turns) != 1 || turns[0].Target != "p1" {
-					t.Fatalf("served by %q, box turns %+v; want p1, targeted", servedBy, turns)
-				}
-				return
-			}
-			if servedBy != "loc" || len(turns) != 0 {
-				t.Fatalf("served by %q, box turns %+v; want local", servedBy, turns)
-			}
-		})
-	}
-}
-
 // P3: only ELIGIBLE box accounts compete, by the box's own verdict. The box's
 // best-looking account has its number of sessions, which only the box can count;
 // the laptop targets the next one instead of the one it would re-derive.
@@ -532,7 +498,7 @@ func TestCrossPoolRanksLocalLessWhatItsOwnerKeeps(t *testing.T) {
 // asked where a new session would go, names the peer account it would target.
 func TestCrossPoolDecisionReportsTheRealRanking(t *testing.T) {
 	t.Run("cold session, local wins: the line says cold and names the runner-up", func(t *testing.T) {
-		weak := crossPoolClaudeScore("p1", 0.2, 150*time.Hour)
+		weak := crossPoolClaudeScore("p1", 0.2, 165*time.Hour)
 		weak.ShortHeadroom = 1
 		box := newContractBox(t, boxAccount{Score: weak})
 		laptop := newCrossPoolLaptop(t, []selectacct.Score{crossPoolClaudeScore("fifteen", 0.98, 159*time.Hour)}, box.pool)
