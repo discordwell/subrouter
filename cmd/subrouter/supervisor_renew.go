@@ -127,7 +127,7 @@ func (s *supervisor) renew() {
 		}
 	}
 	if s.accepting() && !errors.Is(err, errStopping) {
-		s.stays, s.staysOutOf = fmt.Sprintf("The part that holds the sockets is still %s, since the new build does not take them over: %v", buildversion.Version(), err), file
+		s.stays, s.staysOutOf = fmt.Sprintf("The part that holds the sockets is still %s, since the new build does not take them over (%v). %s", buildversion.Version(), err, startsAnew()), file
 		slog.Error("this supervisor stays in its build", "do", "nothing, or restart the service when nobody works", "error", err)
 	}
 }

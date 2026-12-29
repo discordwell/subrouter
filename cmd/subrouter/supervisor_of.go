@@ -23,5 +23,6 @@ func supervisorOf(args func() ([]string, error)) (supervisorConfig, error) {
 	if err != nil {
 		return supervisorConfig{}, err
 	}
+	config.file = line[0]
 	return config, nil
 }

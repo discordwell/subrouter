@@ -381,6 +381,7 @@ type machineOf struct {
 	provider, releases string
 	fault              string // of the build v9.9.1 that it runs
 	ready              string // how long its supervisor waits for a worker; 30s
+	supervisor         string // the name of the file beside the program that its supervisor is started from; the program
 	env, args          []string
 }
 
@@ -399,9 +400,13 @@ func updatable(t *testing.T, of machineOf) *updatedMachine {
 	}
 	m := &updatedMachine{folder: folder, home: home, address: private, claude: claude, releases: of.releases}
 	m.program = buildOf(t, filepath.Join(folder, "bin", "subrouter"), "v9.9.1", of.fault, of.releases)
+	supervisor := m.program
+	if of.supervisor != "" {
+		supervisor = buildOf(t, filepath.Join(folder, "bin", of.supervisor), "v9.9.1", of.fault, of.releases)
+	}
 	m.start = func() (stopped bool) {
 		t.Helper()
-		m.supervisedChild, stopped = superviseWith(t, cmp.Or(of.ready, "30s"), m.program, home, of.provider, private, of.env, append([]string{"--public-addr", public}, of.args...)...)
+		m.supervisedChild, stopped = superviseWith(t, cmp.Or(of.ready, "30s"), supervisor, m.program, home, of.provider, private, of.env, append([]string{"--public-addr", public}, of.args...)...)
 		return stopped
 	}
 	if m.start() {
@@ -1062,6 +1067,42 @@ func TestUpdateUnderASupervisorFromBefore(t *testing.T) {
 	update.Env = m.command().Env
 	again, err := update.CombinedOutput()
 	m.says(t, string(again), err, false, "this machine's daemon is of a build from before sr update. .*")
+}
+
+// A supervisor from before 2026-12-27 judges no build and stays what it is, so sr update says that nobody goes on looking, and sr status
+// what brings it to the build that serves. Here it was started from a file of its own, as activate-laptop-supervisor.sh does on a Mac,
+// where a login alone would bring the old one again: doing what the line says is enough.
+func TestASupervisorFromBeforeIsNamed(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: a real update")
+	}
+	t.Parallel()
+	environment := []string{supervisorBefore}
+	m := updatable(t, machineOf{provider: friendlyProvider(t).URL, env: environment, supervisor: "holds-the-sockets"})
+	own := filepath.Join(filepath.Dir(m.program), "holds-the-sockets")
+	const alone = `(In its first \d+ seconds|Since \d\d:\d\d|Since it began) it was asked for nothing\. So nothing shows yet that it serves\. Its supervisor is of an older build, which judges none, so nobody goes on looking, and a bad build stays until somebody goes back`
+	m.good(t, `v9.9.2 serves now, [^\n]*\nBack to v9.9.1: sr update previous\n`+alone, m.build(t, "v9.9.2", ""))
+	m.good(t, `v9.9.2 serves already\. Nothing changed\n`+alone, m.build(t, "v9.9.2", ""))
+	m.serves(t, "after the update")
+	m.good(t, `v9.9.2 serves already\. Nothing changed`, m.build(t, "v9.9.2", ""))
+
+	anew := map[bool]string{true: "Logging out and in", false: "When nobody works, `sr daemon restart`"}[runtime.GOOS == "darwin"] + " makes it the build that serves"
+	const still = `The part that holds the sockets is still devel\+0ddba11, from before 2026-12-27, which can't change its own build\. `
+	replace := fmt.Sprintf("cp %s %[2]s.new && mv %[2]s.new %[2]s", m.program, own)
+	m.statusSays(t, still+regexp.QuoteMeta("It was started from "+own+", which sr update leaves as it is, so first: `"+replace+"`. "+anew))
+	runCommand(t, "/bin/sh", "-c", replace)
+	m.statusSays(t, still+anew)
+
+	environment[0] = "NOW=1" // from here on its file is another build
+	_ = m.cmd.Process.Signal(syscall.SIGTERM)
+	<-m.exited
+	if m.start() {
+		t.Fatalf("the service does not start again:\n%s", m.output.String())
+	}
+	m.supervisedBy(t, m.program)
+	if said, err := m.command("status").CombinedOutput(); err != nil || strings.Contains(string(said), "holds the sockets") {
+		t.Errorf("after the start anew sr status says: %v %s", err, said)
+	}
 }
 
 // What a killed update, a hand or a double failure left is known to the next one: which build serves, which one is the program, and

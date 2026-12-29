@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -108,9 +109,9 @@ func TestABuildThatIsNoSupervisor(t *testing.T) {
 	first, tried := m.program+".previous", 0
 	for fault, why := range map[string]string{"sup-refuses": "exit status 1: no socket came over", "sup-unaware": "it knows no handover"} {
 		m.good(t, "v9.9.2 serves now, .*", m.build(t, "v9.9.2", fault))
-		stays := "The part that holds the sockets is still devel, since the new build does not take them over: " + why
+		stays := "The part that holds the sockets is still devel, since the new build does not take them over (" + why + "). " + startsAnew()
 		m.until(t, "told why it stays", func(now supervisorControlStatus) bool { return len(now.Says) == 1 && now.Says[0] == stays })
-		m.statusSays(t, stays)
+		m.statusSays(t, regexp.QuoteMeta(stays))
 		putFile(t, filepath.Join(m.home, "state", "an-hour-later"), "")
 		time.Sleep(3 * time.Second)
 		if tried++; strings.Count(m.output.String(), "stays in its build") != tried {

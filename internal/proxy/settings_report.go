@@ -30,6 +30,8 @@ type SettingsReport struct {
 	Ways map[string]BoxWays `json:"ways,omitempty"`
 	// Supervisor is the socket where a new worker can be asked for, on a machine that has a supervisor.
 	Supervisor string `json:"supervisor,omitempty"`
+	// SupervisorFile is what a supervisor from before 2026-12-27 was started from. Each later one changes its build by itself.
+	SupervisorFile string `json:"supervisor_file,omitempty"`
 	// What sr update asks of a daemon, before and after. The build that asks may be older than the one that answers, so these keep
 	// their names: the file that its supervisor starts, its process, its build, and how many accounts it has. That file and not the one
 	// that this worker runs, which somebody may have moved: Linux knows a program by the name that its file has now.

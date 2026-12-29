@@ -67,6 +67,8 @@ type supervisorConfig struct {
 	Check bool
 	// flags are its own, for a build that could be the next one.
 	flags []string
+	// file is what it was started from, for a worker that asks who started it (supervisorOf).
+	file string
 }
 
 type workerGeneration struct {
