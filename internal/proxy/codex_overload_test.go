@@ -146,6 +146,7 @@ func TestCodexOverloadFailoverFallsThroughToEgress(t *testing.T) {
 // body, as an SSE error on a non-2xx status, and as a 2xx JSON error body. All
 // of them are capacity failures; client errors and quota codes never are, even
 // when their message happens to mention capacity.
+// No other test sees one of the rarer codes or words for it go: the client then gets the refusal, and nothing tries again.
 func TestCodexCapacityClassifierRecognizesBodiesOnAnyStatus(t *testing.T) {
 	cases := []struct {
 		name        string

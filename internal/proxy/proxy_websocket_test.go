@@ -2685,6 +2685,7 @@ func TestHandlerRefreshesNeverScoredUsageScoresBeforeReusingStickySession(t *tes
 	}
 }
 
+// For Codex no other test sees a plan that lacks one model rest its account for all of them.
 func TestHandlerRetriesCodexModelCompatibilityErrorOnAlternateOAuthAccount(t *testing.T) {
 	var auths []string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3664,6 +3665,7 @@ func TestHandlerForcedCodexWebSocketServerErrorDoesNotDivertToAzure(t *testing.T
 
 // An overloaded event for a model the fallback does not serve is forwarded
 // unchanged: absorbing it without an alternative would strand the turn.
+// No other test sees a socket closed for an Azure that is not to serve the model.
 func TestHandlerForwardsOverloadedEventWhenModelNotServed(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
 	failed := `{"type":"response.failed","response":{"error":{"code":"server_is_overloaded"}}}`

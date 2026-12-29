@@ -241,6 +241,8 @@ func TestCodexModelCatalogDoesNotFallBackToAPIKeyAfterOAuthRefreshFailure(t *tes
 	}
 }
 
+// Only this and TestCodexModelListWithoutClientVersionReachesChatGPTWithOne see a list without client_version, as an SDK
+// asks for it, taken for Codex's own: that needs a login, and a pool with a key alone answers 503.
 func TestOpenAIModelListWithoutClientVersionKeepsForcedAPIKey(t *testing.T) {
 	const modelList = `{"object":"list","data":[{"id":"gpt-5.6-sol"}]}`
 	var codexHits atomic.Int32

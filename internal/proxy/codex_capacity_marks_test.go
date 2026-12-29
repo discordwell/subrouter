@@ -149,6 +149,7 @@ func TestCodexCapacityMarkIsNotQuotaAndClearsOnSuccess(t *testing.T) {
 
 // Failures are marked in the request's (model, service tier) pool: the
 // first failure and the quick retry's, before the switch. Upstream's test.
+// No other test sees a refusal written down for every tier: the account then comes last for chats that it has room for.
 func TestCodexCapacityMarkCarriesServiceTier(t *testing.T) {
 	poolURL, _ := codexCapacityPool(t, func(token, _ string, _ int) bool { return token == "oauth-token-0" })
 	server := codexOverloadServer(t, poolURL, 2, true)
@@ -174,6 +175,7 @@ func TestCodexCapacityMarkCarriesServiceTier(t *testing.T) {
 
 // A mark on an account lasts as long as the provider says, in a header or in each form of its body. The body
 // has to live through the look that tells a failure from an answer.
+// No other test sees the body's word on it go unread: the account is then asked again too early, or rests too long.
 func TestCodexOverloadMarkTTLHonorsRetryHints(t *testing.T) {
 	for name, c := range map[string]struct {
 		header, body string

@@ -206,6 +206,7 @@ func TestAnExitWithAPasswordNeedsTLS(t *testing.T) {
 // A pinned session whose egress answers a usage limit must not get that 429:
 // quota follows the account, so the pin is dropped and the account failover
 // beneath it moves the request to another account.
+// Only this and TestUpstreamStackPinnedEgressDropsPinOnAccountFailure see a chat stay at an exit whose account is spent.
 func TestCodexEgressPinDropsOnUsageLimitAndFailsOverAccount(t *testing.T) {
 	var mu sync.Mutex
 	var seen []string
