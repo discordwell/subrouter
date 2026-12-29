@@ -33,7 +33,7 @@ const (
 )
 
 // ClaudeCostOrder is the human form of the order above, for status output.
-const ClaudeCostOrder = "plan > API key, with pay_when_plans_are_spent on > 503 (paid extra usage is never used)"
+const ClaudeCostOrder = "plan > API key (pay_when_plans_are_spent) > 503 (paid extra usage is never used)"
 
 // claudeCreditExhaustionHold is how long a key whose credit balance is spent
 // stays out of routing before one request probes it again. Anthropic does not
