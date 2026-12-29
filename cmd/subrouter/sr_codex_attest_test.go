@@ -33,7 +33,6 @@ func TestCodexAttestLegacyRenewsEachOldLoginOnce(t *testing.T) {
 	}
 	saveCodexRecord(t, store, gamma, accounts.CodexOAuthOriginIsolatedServerLogin, login(gamma, "good"))
 	saveCodexRecord(t, store, own, accounts.CodexOAuthOriginServerAttested, login(own, "in-codex"))
-	writeActiveCodex(t, login(own, "in-codex"))
 	client := &http.Client{Transport: attestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		var sent struct {
 			RefreshToken string `json:"refresh_token"`
@@ -51,8 +50,11 @@ func TestCodexAttestLegacyRenewsEachOldLoginOnce(t *testing.T) {
 		{"--dry-run", "2 stored", "old-", "old-"},
 		{"--only " + beta, "Attested 1", "old-", "new-"},
 		{"", "Attested 1", "new-", "new-"},
-		{"", "same login as your own Codex login", "new-", "new-"},
+		{"", "same login as your own Codex login (~/.codex)", "new-", "new-"},
 	} {
+		if strings.Contains(step.says, "~/.codex") { // until then this machine has no login of its own
+			writeActiveCodex(t, login(own, "in-codex"))
+		}
 		var out bytes.Buffer
 		runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out, client: client, cmd: signIn}
 		if err := runner.run(t.Context(), append([]string{"codex", "attest-legacy", "--state-dir", stateRoot}, strings.Fields(step.options)...)); err != nil {

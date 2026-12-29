@@ -527,9 +527,10 @@ func TestWhoseLoginASwitchLeavesInCodex(t *testing.T) {
 		"by number to one with its week out":             {"", "2\n", page(codexRow(alice, true, 0, 0), codexRow(bob, false, 0, 100)), alice, alice, "account is cooked", ""},
 		"by number to one with its 5h out":               {"", "2\n", page(codexRow(alice, true, 0, 0), codexRow(bob, false, 100, 20)), alice, alice, "temporarily cooked", ""},
 		"a number that is not in the list, but in names": {"", "12\n", page(codexRow(alice, true, 0, 20), codexRow(bob, false, 0, 20)), alice, alice, "out of range", ""},
-		"nought":   {"", "0\n", page(codexRow(alice, true, 0, 20), codexRow(bob, false, 0, 5)), alice, alice, "out of range", lacks},
-		"a key":    {"switch paid", "", nil, alice, key, "Switched to", ""},
-		"one more": {"", "3\n", page(codexRow(alice, true, 0, 20), codexRow(bob, false, 0, 20)), alice, alice, "out of range", ""},
+		"nought":     {"", "0\n", page(codexRow(alice, true, 0, 20), codexRow(bob, false, 0, 5)), alice, alice, "out of range", lacks},
+		"a key":      {"switch paid", "", nil, alice, key, "Switched to", ""},
+		"from a key": {"switch " + bob, "", page(codexRow(bob, false, 0, 1)), key, bob, "Switched to", ""},
+		"one more":   {"", "3\n", page(codexRow(alice, true, 0, 20), codexRow(bob, false, 0, 20)), alice, alice, "out of range", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home := sandboxHostConfig(t)
@@ -540,7 +541,9 @@ func TestWhoseLoginASwitchLeavesInCodex(t *testing.T) {
 				saveCodexRecord(t, store, email, accounts.CodexOAuthOriginIsolatedServerLogin, testCodexAuth(email, "pool-"+email))
 			}
 			saveCodexRecord(t, store, key, "", accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-test", Tokens: &accounts.CodexTokens{}})
-			writeActiveCodex(t, testCodexAuth(test.own, "own-"+test.own))
+			if writeActiveCodex(t, testCodexAuth(test.own, "own-"+test.own)); test.own == key {
+				writeActiveCodex(t, accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-own"})
+			}
 			own, pool := codexFile(t), snapshotTree(t, store.Dir)
 			serveLocalDaemonUsage(t, test.page, true, nil)
 			var out bytes.Buffer
@@ -562,6 +565,10 @@ func TestWhoseLoginASwitchLeavesInCodex(t *testing.T) {
 				}
 			case active.Tokens == nil || active.Tokens.RefreshToken != "refresh-pool-"+test.then:
 				t.Errorf("~/.codex has\n%s", now)
+			default: // for good: once ~/.codex has another, the pool does not take back a login that Codex may have renewed
+				if record, _, err := store.FindStored(test.then); err != nil || record.OAuthCredentialOrigin != accounts.CodexOAuthOriginInteractiveImport {
+					t.Errorf("the pool still calls it a login of its own: %q (%v)", record.OAuthCredentialOrigin, err)
+				}
 			}
 			for path := range snapshotTree(t, home) {
 				if filepath.Base(path) == "auth.json" && path != ".codex/auth.json" {
