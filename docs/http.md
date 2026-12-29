@@ -25,7 +25,7 @@ On this machine they need no token, until the server has [tenants](hosting.md#te
 | Route | What it answers |
 |---|---|
 | `/_subrouter/health` | whether it runs, and which build. Needs no token from anywhere |
-| `/_subrouter/ready` | 503 while it stops, and with Codex accounts also until their limits were read once after a start. Needs no token either |
+| `/_subrouter/ready` | 503 while it stops, and after a start until the limits have been read once, for ten seconds at most. Needs no token either |
 | `/_subrouter/usage-status` | each account: what is left, and whether it takes new chats |
 | `/_subrouter/peers/usage-status` | the same for each box |
 | `/_subrouter/pool`, `/_subrouter/pool.json` | the accounts in their order, as a page and as data |

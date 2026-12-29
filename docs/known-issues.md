@@ -28,6 +28,8 @@ What is wrong or surprising today, and what to do about it. The list was held ag
 
 **Some seconds pass after a move** until `sr status` shows the account on its new machine.
 
+**A new chat can wait for a box that has just gone silent, up to a minute.** That happens only while every account on this machine runs low, since the box may have more. After about two minutes the box counts as away, if this machine itself is online, and nobody waits for it. Somebody who does not want to wait: `sr config set wait_for_boxes 5s`.
+
 ## Saved resets
 
 **A machine that sleeps through the last hour of a reset loses it.** Use the reset by hand before that.
@@ -37,6 +39,8 @@ What is wrong or surprising today, and what to do about it. The list was held ag
 **The way in which resets are used is not public.** Both providers can change it on any day. If Anthropic refuses, use the reset on claude.ai.
 
 ## Figures
+
+**After a restart or an update `sr status` can show figures that are up to ten minutes old,** until somebody looks again. The new process goes on from what the last one read, so that the providers are asked no more often.
 
 **Prices and names of plans are a table in the program,** as they were in December 2026. A plan that it does not know is shown under the provider's name for it. The names of the three larger Codex plans rest on reports and one account. Higher prices for very long prompts are not counted.
 
