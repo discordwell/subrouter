@@ -236,8 +236,8 @@ func TestABurstTakesOnlyWhatAnAccountHasRoomFor(t *testing.T) {
 
 // A chat counts once, on the account that serves its turn, and for as long as that turn lasts: neither again when its request is
 // under way, nor when a box says that it has it, which on a slow line comes late (until 2026-12-28 it counted twice meanwhile),
-// and not where it was placed first, when that account refuses it. So burn, with three chats or with two again, has room for a
-// fourth, and a chat that lives there comes back to it though it is full.
+// and not where it was placed first, when that account refuses it or too many turns wait there. So burn, with three chats or
+// with two again, has room for a fourth, and a chat that lives there comes back to it though it is full.
 func TestAChatCountsOnceWhereItsTurnIs(t *testing.T) {
 	begins := func(p *placing, chat string) (answer <-chan e2eResult, leave func()) {
 		ctx, leave := context.WithCancel(p.t.Context())
@@ -320,27 +320,32 @@ func TestAChatCountsOnceWhereItsTurnIs(t *testing.T) {
 	}
 	now := time.Now()
 	usage := func(week float64, rolls time.Duration) string { return e2eUsage(now, 5, 3*time.Hour, week, rolls) }
-	t.Run("its first account is spent", func(t *testing.T) {
-		p := newPlacing(t, map[string]string{"burn": usage(20, 100*time.Hour), "s1": usage(30, 140*time.Hour)}, 0)
-		gate := make(chan struct{})
-		p.said.setAnswer(func(account string, w http.ResponseWriter) bool {
-			if account == "burn" {
-				e2eRejected(w)
-				return true
+	for why, spent := range map[string]bool{"its first account is spent": true, "too many wait for its first account": false} {
+		t.Run(why, func(t *testing.T) {
+			p := newPlacing(t, map[string]string{"burn": usage(20, 100*time.Hour), "s1": usage(30, 140*time.Hour)}, 0)
+			if gate := p.counts.AccountRef.sharedAdmission(); !spent {
+				(&admissionSpillFixture{control: gate}).saturate("burn", gate.limits.SpillQueue)
 			}
-			<-gate
-			return false
+			gate := make(chan struct{})
+			p.said.setAnswer(func(account string, w http.ResponseWriter) bool {
+				if account == "burn" {
+					e2eRejected(w)
+					return true
+				}
+				<-gate
+				return false
+			})
+			answer, _ := begins(p, "moves")
+			waitFor(t, "s1 to be asked", func() bool { return slices.Contains(p.said.accounts(), "s1") })
+			if on := p.live(); !maps.Equal(on, map[string]int{"s1": 1}) || slices.Contains(p.said.accounts(), "burn") != spent {
+				t.Errorf("it is counted on %v, and %v were asked", on, p.said.accounts())
+			}
+			close(gate)
+			if got := <-answer; got.ServedBy != "s1" {
+				t.Errorf("served by %+v", got)
+			}
 		})
-		answer, _ := begins(p, "moves")
-		waitFor(t, "s1 to be asked", func() bool { return slices.Contains(p.said.accounts(), "s1") })
-		if on := p.live(); !maps.Equal(on, map[string]int{"s1": 1}) {
-			t.Errorf("it is counted on %v", on)
-		}
-		close(gate)
-		if got := <-answer; got.ServedBy != "s1" {
-			t.Errorf("served by %+v", got)
-		}
-	})
+	}
 	for refused, serves := range map[string]string{"burn": "s1", "burn s1 s2": "own"} {
 		t.Run("a box refuses it on "+refused, func(t *testing.T) {
 			offers := map[string]string{"s1": usage(20, 100*time.Hour)}
