@@ -1,14 +1,16 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 )
 
-// naked runs a coding agent directly, preserving every argument and removing
-// subrouter routing variables so users can select any installed agent.
+// naked runs a coding agent without subrouter, preserving every argument. Claude
+// Code can be sent to the pool by its settings.json and by the claude-route shim
+// too, so it takes the way of claude-direct.
 func naked(args []string) error {
 	agent := "codex"
 	if len(args) > 0 {
@@ -16,6 +18,9 @@ func naked(args []string) error {
 		case "claude", "codex", "opencode", "pi", "qwen", "kimi", "agy":
 			agent, args = args[0], args[1:]
 		}
+	}
+	if agent == "claude" {
+		return srRunner{in: os.Stdin, out: os.Stdout, errOut: os.Stderr}.claudeDirect(context.Background(), args, false)
 	}
 	path, err := exec.LookPath(agent)
 	if err != nil {

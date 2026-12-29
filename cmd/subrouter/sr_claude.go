@@ -2576,7 +2576,11 @@ func claudeAWSChildEnvironment(environ []string, baseURL, region, model, gateway
 // then passes all flags through unchanged. Direct mode leaves both config
 // selectors absent, which is Claude's only login-preserving spelling of the
 // normal config/Keychain identity on macOS.
-func (r srRunner) claudeDirect(ctx context.Context, args []string) error {
+//
+// isolated, for `sr claude-direct`, also has it read no settings file, so that
+// no credential helper in one is used. `sr naked claude` keeps the files: the
+// person's hooks and permissions, with the route in them overruled.
+func (r srRunner) claudeDirect(ctx context.Context, args []string, isolated bool) error {
 	claudePath, ok := claude.DetectCLI()
 	if !ok {
 		return fmt.Errorf("Claude CLI not found. Install from https://claude.ai/download")
@@ -2599,9 +2603,10 @@ func (r srRunner) claudeDirect(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	launchArgs, err = isolatedClaudeSettingSourcesArgs(launchArgs)
-	if err != nil {
-		return err
+	if isolated {
+		if launchArgs, err = isolatedClaudeSettingSourcesArgs(launchArgs); err != nil {
+			return err
+		}
 	}
 	cmd.Args = append([]string{claudePath}, launchArgs...)
 	cmd.Stdin = r.in
