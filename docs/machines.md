@@ -68,7 +68,7 @@ With Tailscale on both machines, add `--near <its Tailscale address>`. It is tri
 
 ### Commands for a box
 
-`sr status` shows the accounts of every box. `sr claude reset`, `sr status <account>` and `sr claude first` find the box that has the account by themselves. A command that adds or removes needs its name: `SUBROUTER_SERVER=server sr claude remove home`, or `SUBROUTER_CODEX_SERVER=server sr codex remove you@example.com`.
+`sr status` shows the accounts of every box. `sr claude reset`, `sr status <account>` and `sr claude first` find the box that has the account by themselves. A command that adds or removes needs its name: `sr claude remove home --server server`, or `SUBROUTER_CODEX_SERVER=server sr codex remove you@example.com`.
 
 From the internet a box takes such commands only after `sr config set public_admin true` on the box. Over Tailscale it always does. Think about that: whoever has the token for commands can then use up every saved reset on the box, from anywhere, until you take the token back.
 
