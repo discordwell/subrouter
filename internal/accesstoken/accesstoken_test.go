@@ -89,6 +89,9 @@ func TestATokenEndsForARunningDaemon(t *testing.T) {
 	if _, err := store.Revoke("alice"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := store.Revoke("alicia"); err == nil {
+		t.Error("a name that nobody has was revoked, so whoever mistypes one believes that the token is shut")
+	}
 	expect(t, checker, "revoked", alice, VerdictRevoked, "alice")
 	expect(t, checker, "beside a revoked one", bob, VerdictValid, "bob")
 	again := mint(t, store, "alice", RoleMembership, time.Hour)
@@ -190,6 +193,11 @@ func TestTokensMadeAtOnceAreAllKept(t *testing.T) {
 	store, checker, _ := testStore(t)
 	secrets := make([]string, 16)
 	var all sync.WaitGroup
+	first, err := Lock(store.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(50*time.Millisecond, func() { _ = first.Close() })
 	for i := range secrets {
 		all.Go(func() {
 			secrets[i], _, _ = store.Mint("caller-"+string(rune('a'+i)), RoleMembership, testNow.Add(time.Hour))

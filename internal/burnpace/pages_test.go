@@ -59,14 +59,14 @@ func pages() map[string]Snapshot {
 			Row{Provider: "codex", ID: "key-row", AuthMode: "apikey"},
 			Row{Provider: "kimi", ID: "kimi", SweepCut: true},
 			unread("codex", "shared-codex"),
-		), Boxes: []Box{BoxCurrent("home", time.Time{}, claude("b-one", 60, 30), claude("b-two", 20, 120), codex("shared-codex", 10, 90))}},
+		), Boxes: []Box{BoxCurrent("home", time.Time{}, claude("b-one", 60, 30), claude("b-two", 20, 120), codex("shared-codex", 90, 150))}},
 		"how-each-box-stands": {Local: Answered(claude("l-one", 50, 40), cut(claude("l-two", 30, 100)), codex("shared-codex", 10, 90)), Boxes: []Box{
 			BoxLastGood("home", ago(5*time.Second), timeout, claude("b-one", 60, 30), codex("shared-codex", 10, 90)),
 			BoxLastGood("attic", ago(6*time.Hour), timeout, claude("a-one", 95, 1)),
 			BoxCurrent("cellar", ago(10*time.Minute), claude("c-one", 60, 0.1), claude("c-two", 20, 3), claude("l-one", 90, 40)),
 			BoxBodiless("barn", "dial tcp: connection refused"),
 		}},
-		"no-signal":        {Local: Answered(claude("a", 3, 100), claude("b", 2, 100))},
+		"no-signal":        {Local: Answered(claude("a", 3, 100), claude("b", 2, 100), claude("just-begun", 0, 167))},
 		"no-accounts":      {Local: Answered()},
 		"nothing-measured": {Local: Answered(nobody...), BoxesUnread: "HTTP 500"},
 		"nothing-read":     {Local: Unread("timeout after 65s"), BoxesUnread: "timeout after 15s"},
@@ -88,7 +88,14 @@ var updatePages = flag.Bool("update-pages", false, "write the pages in testdata/
 func TestThePagesAreAsRecorded(t *testing.T) {
 	for name, snapshot := range pages() {
 		file := "testdata/ref/" + name + ".txt"
-		got := render(t, snapshot, Page{Cols: 100, Lines: 40})
+		frame := Page{Cols: 100, Lines: 40}
+		switch name {
+		case "how-each-box-stands":
+			frame = Page{} // a file or a pipe, of which nobody knows the size
+		case "who-is-left-out":
+			frame.Lines = 24
+		}
+		got := render(t, snapshot, frame)
 		if *updatePages {
 			if err := os.WriteFile(file, []byte(got), 0o644); err != nil {
 				t.Fatal(err)

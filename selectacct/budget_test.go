@@ -19,7 +19,9 @@ func TestWhatAnAccountIsGoodFor(t *testing.T) {
 	const h = time.Hour
 	fresh, week := limit{10, h}, limit{40, 100 * h}
 	key := ScoreKey(account.ProviderClaude, "first")
-	keeps := func(s Scheduler) Scheduler { return s.WithReserves(map[string]float64{"first": 0.05}) }
+	keeps := func(name string) func(Scheduler) Scheduler {
+		return func(s Scheduler) Scheduler { return s.WithReserves(map[string]float64{name: 0.05}) }
+	}
 	held := func(resetNext bool) func(Scheduler) Scheduler {
 		return func(s Scheduler) Scheduler {
 			holds := *s.budgets[key]
@@ -44,8 +46,10 @@ func TestWhatAnAccountIsGoodFor(t *testing.T) {
 		// 98 minutes to its roll.
 		{"the last percent of a week", fresh, limit{99, 98 * time.Minute}, week, nil, VerdictEligible, false},
 		{"the same with no five hours on its page", limit{}, limit{99, 98 * time.Minute}, week, nil, VerdictEligible, false},
-		{"its owner keeps what is left", fresh, limit{96, 25 * h}, limit{0, 10 * h}, keeps, VerdictHoldout, true},
-		{"its owner keeps more than is left, and the week ends today", fresh, limit{96, 23 * h}, limit{0, 72 * h}, keeps, VerdictEligible, false},
+		// What an owner keeps is of the account's week, and given free in its last day (PATCHES §60), whenever its Fable rolls.
+		{"its owner keeps what is left", fresh, limit{96, 25 * h}, limit{98, 10 * h}, keeps("first"), VerdictHoldout, true},
+		{"the same, by the account's whole key", fresh, limit{96, 25 * h}, limit{98, 10 * h}, keeps(key), VerdictHoldout, true},
+		{"its owner keeps more than is left, and the week ends today", fresh, limit{96, 23 * h}, limit{98, 72 * h}, keeps("first"), VerdictEligible, false},
 		{"its queue is closed", fresh, week, week, func(s Scheduler) Scheduler { return s.WithClosedAccounts(map[string]bool{key: true}) }, VerdictQueueClosed, false},
 		{"it is for pins", fresh, week, week, func(s Scheduler) Scheduler { return s.WithPinOnlyAccounts(map[string]bool{"first": true}) }, VerdictPinOnly, false},
 		{"it has as many chats as Anthropic serves", fresh, week, week, func(s Scheduler) Scheduler {

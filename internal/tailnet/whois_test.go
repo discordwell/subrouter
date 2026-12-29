@@ -24,6 +24,8 @@ func TestWhoIsLetInByTheTailnet(t *testing.T) {
 		{person, nil, nil, "laptop.example.ts.net (alice@example.com)"},
 		{person, alice, nil, "laptop.example.ts.net (alice@example.com)"},
 		{person, bob, dev, ""},
+		{person, bob, nil, ""},
+		{person, nil, ci, ""},
 		{tagged, nil, dev, "box.example.ts.net (tag:dev)"},
 		{tagged, nil, []string{"tag:dev"}, "box.example.ts.net (tag:dev)"},
 		{tagged, alice, ci, ""},

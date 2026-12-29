@@ -11,7 +11,11 @@ import (
 // A plan is paid for already and an API key costs money by the token, so a key serves only when no plan can.
 func TestAPlanGoesBeforeAKey(t *testing.T) {
 	plan, key := oauth(account.ProviderCodex, "plan"), account.Account{ID: "apikey:flush", Provider: account.ProviderCodex, AuthMode: account.AuthModeAPIKey}
-	for used, want := range map[float64]string{0: plan.ID, 95: plan.ID, 100: key.ID} {
+	if got := pickID(t, NewScheduler(nil), key, plan); got != plan.ID {
+		t.Errorf("with nothing read yet: %s, want the plan", got)
+	}
+	// The five percent under which an account gets no new chat are of five hours, and Codex has a week alone.
+	for used, want := range map[float64]string{0: plan.ID, 97: plan.ID, 100: key.ID} {
 		score := ScoreFromLimitWindowsAt(plan.ID, 9, codexWindows(used, 300000), time.Now())
 		score.Provider = account.ProviderCodex
 		if got := pickID(t, onBudget(score), key, plan); got != want {
@@ -80,7 +84,7 @@ func TestWhichWindowIsTheWeek(t *testing.T) {
 	w := func(used float64, length, left int64) LimitWindow {
 		return LimitWindow{Name: "primary", UsedPercent: used, LimitWindowSeconds: length, ResetAfterSeconds: left}
 	}
-	rolled, spend := w(0, weekSeconds, weekSeconds), w(0, 30*day, 30*day)
+	rolled, spend := w(0, weekSeconds, weekSeconds), w(97, 30*day, 30*day)
 	rolled.ResetAt, spend.SpendCap = now.Add(-time.Minute), true
 	for _, c := range []struct {
 		name    string
@@ -106,8 +110,8 @@ func TestWhichWindowIsTheWeek(t *testing.T) {
 		if !score.WeeklyResetAt.IsZero() {
 			rolls = int64(score.WeeklyResetAt.Sub(now) / time.Second)
 		}
-		if s := NewScheduler([]Score{score}); rolls != c.rolls || score.WeeklyUnstarted != c.unbegun || s.Exhausted("", "seat") != c.spent {
-			t.Errorf("%s: a week that rolls in %d s, unbegun %v, spent %v; want %d, %v and %v", c.name, rolls, score.WeeklyUnstarted, s.Exhausted("", "seat"), c.rolls, c.unbegun, c.spent)
+		if takes := score.UsableForNewSession(); rolls != c.rolls || score.WeeklyUnstarted != c.unbegun || takes == c.spent {
+			t.Errorf("%s: a week that rolls in %d s, unbegun %v, takes a chat %v; want %d, %v and %v", c.name, rolls, score.WeeklyUnstarted, takes, c.rolls, c.unbegun, !c.spent)
 		}
 	}
 }
