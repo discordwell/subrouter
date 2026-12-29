@@ -29,6 +29,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/relay"
+	"github.com/discordwell/subrouter/internal/testenv"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 	"github.com/gorilla/websocket"
@@ -60,9 +61,21 @@ type providerRequest struct {
 
 func newFakeProvider(t *testing.T) *fakeProvider {
 	p := &fakeProvider{}
-	p.srv = httptest.NewServer(http.HandlerFunc(p.serve))
-	t.Cleanup(p.srv.Close)
+	if err := p.listen(testenv.ReserveAddress(t)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p.srv.Close() })
 	return p
+}
+
+func (p *fakeProvider) listen(address string) error {
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return err
+	}
+	p.srv = &httptest.Server{Listener: listener, Config: &http.Server{Handler: http.HandlerFunc(p.serve)}}
+	p.srv.Start()
+	return nil
 }
 
 func (p *fakeProvider) serve(w http.ResponseWriter, r *http.Request) {
@@ -301,8 +314,8 @@ func newPairBox(t *testing.T, name, provider string, claude map[string]string, c
 		srv, link := box.listen(t, identity, address)
 		return srv, link
 	}
-	box.front, box.clients = listen("127.0.0.1:0")
-	box.back, box.peers = listen("127.0.0.1:0")
+	box.front, box.clients = listen(testenv.ReserveAddress(t))
+	box.back, box.peers = listen(testenv.ReserveAddress(t))
 	return box
 }
 
@@ -391,6 +404,7 @@ func (p *pair) measure(t *testing.T) {
 type carrier struct {
 	*relay.Front
 	keepWarm func(context.Context)
+	boxes    []*relay.Box
 }
 
 // newRelay is a client machine's carrier, started afresh.
@@ -741,6 +755,10 @@ func TestAWarmSessionWaitsForItsBoxToRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A turn that goes out on a connection that is just closing may have reached the box.
+	b := p.relay.boxes[1]
+	p.relay.Doubt(b)
+	waitFor(t, "the relay to find the box silent", func() bool { return !b.Silence().Began.IsZero() })
 	time.AfterFunc(2500*time.Millisecond, func() { p.b.listen(t, identity, address) })
 	if got := p.claude(t, p.address, "s1", nil); got.status != http.StatusOK || p.provider.last(t).Token != "tok-bee" {
 		t.Fatalf("status %d on %s; want 200 on its own account", got.status, p.provider.last(t).Token)
@@ -761,13 +779,9 @@ func TestAnOutageMovesNoRelayedSession(t *testing.T) {
 		p.provider.srv.CloseClientConnections()
 		p.provider.srv.Close()
 		time.AfterFunc(300*time.Millisecond, func() {
-			listener, err := net.Listen("tcp", at)
-			if err != nil {
+			if err := p.provider.listen(at); err != nil {
 				t.Error(err)
-				return
 			}
-			p.provider.srv = &httptest.Server{Listener: listener, Config: &http.Server{Handler: http.HandlerFunc(p.provider.serve)}}
-			p.provider.srv.Start()
 		})
 		got := turnResult{status: http.StatusBadGateway}
 		for until := time.Now().Add(20 * time.Second); got.status == http.StatusBadGateway && time.Now().Before(until); time.Sleep(30 * time.Millisecond) {
