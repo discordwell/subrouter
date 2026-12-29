@@ -11,13 +11,13 @@ import (
 	"github.com/discordwell/subrouter/selectacct"
 )
 
-// internalHeaders are those in h that only a subrouter reads. None may reach a provider (docs/design/promises.md). The net
-// holds each request of its stories against that, and the tests of the ways that it does not go ask here: the paid key of
-// Fable, Bedrock, and the other regions of Codex.
+// internalHeaders are those in h that only a subrouter reads, or that a machine on the way adds. None may reach a provider
+// (docs/design/promises.md). The net holds each request of its stories against that, and the tests of the ways that it does
+// not go ask here: the paid key of Fable, Bedrock, and the other regions of Codex.
 func internalHeaders(h http.Header) []string {
 	var found []string
 	for name := range h {
-		if name = http.CanonicalHeaderKey(name); strings.HasPrefix(name, "X-Subrouter-") || slices.Contains([]string{"X-Pool-Hop", "X-Model", "X-User-Email"}, name) {
+		if name = http.CanonicalHeaderKey(name); strings.HasPrefix(name, "X-Subrouter-") || slices.Contains([]string{"X-Pool-Hop", "X-Model", "X-User-Email", "X-Forwarded-For", "Forwarded", "X-Real-Ip"}, name) {
 			found = append(found, name)
 		}
 	}
