@@ -56,19 +56,20 @@ type remotePoolTurn struct {
 	// ranking of the turn records where it placed the session. Nil for a turn
 	// that places nothing.
 	placement *turnPlacement
-	// heard is what the boxes have offered the turn, by the model that they were asked
-	// for. until is how long it waits for one that is slow or away (asking.go).
+	// heard is what the boxes have offered the turn, and waited how long it has waited for
+	// them, both by the model that they were asked for: for another one nobody has been asked
+	// yet. until is how long it waits for one that is slow or away (asking.go).
 	heard  map[string][]heardBox
+	waited map[string]time.Duration
 	until  time.Time
-	waited time.Duration // for them so far
 }
 
 type remotePoolTargetKey struct{ Peer, Account string }
 
 func newRemotePoolTurn(ctx context.Context) *remotePoolTurn {
-	t := &remotePoolTurn{failed: map[remotePoolTargetKey]string{}, downPeers: map[string]bool{}, heard: map[string][]heardBox{}}
+	t := &remotePoolTurn{failed: map[remotePoolTargetKey]string{}, downPeers: map[string]bool{}, heard: map[string][]heardBox{}, waited: map[string]time.Duration{}}
 	if brought := relayTurnOf(ctx); brought != nil {
-		t.heard[brought.heardModel], t.waited, t.until = brought.heard, brought.waited, brought.came.Add(relay.AskFor)
+		t.heard[brought.heardModel], t.waited[brought.heardModel], t.until = brought.heard, brought.waited, brought.came.Add(relay.AskFor)
 	}
 	return t
 }
@@ -567,7 +568,7 @@ func (s Server) logCrossPoolDecision(agentType, sessionID string, local crossPoo
 		"target_placed", targetPlaced,
 		"candidates", ranking.candidates,
 		"peers", ranking.considered,
-		"waited", ranking.turn.waited.Round(time.Millisecond).String(),
+		"waited", ranking.turn.waited[ranking.model()].Round(time.Millisecond).String(),
 		"boxes", strings.Join(boxes, ", "),
 		"recompute", recompute,
 		"refused_peer", refusedPeer,

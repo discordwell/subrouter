@@ -70,6 +70,23 @@ var fables = []Scenario{
 		c.turn()
 		c.turn()
 	}},
+	{"no-fable-is-left-and-one-box-is-slow-to-say-so", virtual, func(s *Stage) {
+		// The two seconds that a turn has for slow boxes were over once all had answered for Fable. Then no box was asked for Opus,
+		// not even the one that answers at once, and the chat stayed on the laptop's own account (found on 2026-12-29).
+		one, two := s.lab.boxes([]*Account{{Name: "b1", Week: 10, Fable: 100, WeekRolls: hours(50)}}, []*Account{{Name: "c1", Week: 50, Fable: 100, WeekRolls: hours(60)}})
+		mac := s.lab.machine("mac")
+		mac.up()
+		mac.hold(&Account{Name: "m1", Week: 30, Fable: 100, WeekRolls: hours(160)})
+		mac.knows(one, two)
+		time.Sleep(time.Minute)
+		s.lab.net.crawls(mac.id, "two", 1500*time.Millisecond)
+		s.lab.closed(Trouble{From: mac.id, To: "two", Slow: 1500 * time.Millisecond}, time.Hour) // new connections crawl too
+		c := mac.chat("s1", fable)
+		s.say("one box takes some seconds for each answer, and the other one, whose week is lost first, answers at once")
+		c.turn()
+		time.Sleep(5 * time.Minute)
+		c.turn()
+	}},
 	{"a-title-and-a-subagent-while-fable-goes-on-as-opus-on-a-box", virtual, func(s *Stage) {
 		// A title by Haiku says nothing of the model as which the chat goes on, so the chat stays with its cache. A subagent that
 		// went on as Opus goes back to Fable as its chat would.

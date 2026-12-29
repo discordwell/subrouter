@@ -19,7 +19,7 @@ A daemon that asks chooses as one daemon with all the accounts would. `TestWhoAs
 
 | The turn | waits for the other boxes |
 |---|---|
-| has a place with room, here or on a box that answered | 2 seconds in all, however often it has to choose |
+| has a place with room, here or on a box that answered | 2 seconds in all, however often it has to choose. A turn of Fable that becomes Opus asks something new, and has 2 seconds for that |
 | has none | until each box has answered, or is known to be down, for a minute at most |
 
 - The front says whether a box is there (`docs/design/front.md`). A box that a look does not find is silent. Most silences last seconds, so a turn without a place waits for a silent box as well, until the front has known it as down for two minutes.
