@@ -46,8 +46,9 @@ type Rules struct {
 	// needs: "auto", as far as that model runs short, "on", always, "off", never.
 	SpareScarceModels string `json:"spare_scarce_models,omitempty"`
 	// PayWhenPlansAreSpent is whether a turn may cost money by use: "on", once no plan and no credit of any machine has room, "off",
-	// never, and "" is never too, but sr status says what is set up and not used. A way is Azure, Bedrock, the key for Fable, or an
-	// API key of Anthropic or OpenAI. The owner, 2026-12-29: off by default, for everybody, also where a key is set up already.
+	// never, and "", only where no machine has a plan of that provider. Beside a plan "" is never too, and sr status says what is set
+	// up and not used. A way is Azure, Bedrock, the key for Fable, or an API key of Anthropic or OpenAI. The owner, 2026-12-29: off by
+	// default, for everybody, also where a key is set up already. That a key alone goes on was the review's reading, and is asked.
 	PayWhenPlansAreSpent string `json:"pay_when_plans_are_spent,omitempty"`
 	// The numbers.
 	ChatsPerAccount     int     `json:"chats_per_account,omitempty"`
@@ -60,8 +61,10 @@ type Rules struct {
 	ClaimBeforeExpiry   Span    `json:"claim_before_expiry,omitzero"`
 }
 
-// Pays is whether a turn may cost money by use once nothing else has room.
-func (r *Rules) Pays() bool { return r.PayWhenPlansAreSpent == "on" }
+// Pays is whether a turn may cost money by use once nothing else has room. hasPlan says whether any machine has a plan of its provider.
+func (r *Rules) Pays(hasPlan func() bool) bool {
+	return r.PayWhenPlansAreSpent == "on" || r.PayWhenPlansAreSpent == "" && !hasPlan()
+}
 
 // MostChats is as many as an account takes at most, which is never fewer than it takes as a rule.
 func (r *Rules) MostChats() int { return max(r.ChatsPerAccount, r.MostChatsPerAccount) }

@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/session"
 )
@@ -17,7 +17,7 @@ import (
 // routing order is subscription pool first, then Bedrock, then the API key;
 // this only gates the fallback stages, never the pool.
 func (s Server) claudeFableEnabled() bool {
-	return config.InForce().Pays() && (s.ClaudeFableAPIKey != "" || s.Bedrock.configured())
+	return (s.ClaudeFableAPIKey != "" || s.Bedrock.configured()) && s.pays(accounts.ProviderClaude)
 }
 
 // claudeFableRequest reports whether this is a Claude Messages call for a model

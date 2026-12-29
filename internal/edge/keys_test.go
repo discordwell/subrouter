@@ -235,13 +235,18 @@ func (w *World) costsMoney(key, id, says string) {
 func (m *Machine) pays(said string, keys ...string) {
 	m.writes(func(set map[string]any) { set["pay_when_plans_are_spent"] = said })
 	time.Sleep(5 * time.Second) // until the daemon goes by it
-	m.lab.mu.Lock()
-	defer m.lab.mu.Unlock()
-	if m.lab.keys.may == nil {
-		m.lab.keys.may = map[string]bool{}
+	m.lab.mayPay(said == "on", keys...)
+}
+
+// mayPay tells the judge whether these keys may cost money from now on.
+func (l *Lab) mayPay(may bool, keys ...string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.keys.may == nil {
+		l.keys.may = map[string]bool{}
 	}
 	for _, key := range keys {
-		m.lab.keys.may[key] = said == "on"
+		l.keys.may[key] = may
 	}
 }
 
@@ -604,6 +609,32 @@ var keys = []Scenario{
 		s.say("the two others say so too: %s", pro.asksByKey(v, "z1"))
 	}},
 	// Nobody pays without having said so, also where a key has been set up for long, and is told what lies there.
+	// Whoever comes with keys alone has nothing else to serve with, and needs no word (2026-12-29).
+	{"a-key-alone-serves", virtual, func(s *Stage) {
+		m := s.lab.machine("mac", azure("azure-key")...)
+		m.up()
+		m.key(vendor{name: "claude"}, "sk-ant-own")
+		m.key(vendor{name: "codex"}, "sk-own")
+		m.restart()
+		openai, anthropic := vendor{door: "v1/responses", model: gpt}, vendor{door: "v1/messages", model: opus}
+		turns := func(when string) {
+			s.say("%s: sr status names keys that are not used: %v", when, strings.Contains(m.says("status"), "Set up here and not used"))
+			s.say("  a turn of Codex: %s", m.asksByKey(openai, "x1"))
+			s.say("  one of Claude Code: %s", m.asksByKey(anthropic, "y1"))
+		}
+		s.lab.mayPay(true, "azure-key", "sk-ant-own", "sk-own")
+		turns("keys and no plan")
+		s.lab.mayPay(false, "sk-ant-own")
+		m.hold(&Account{Name: "a1", Week: 100})
+		m.settle()
+		turns("a plan of Claude beside them, and it is spent")
+		s.set("a1", func(a *Account) { a.Week = 10 })
+		m.settle()
+		turns("it has room again")
+		m.pays("off", "azure-key", "sk-ant-own", "sk-own")
+		turns("he said off")
+	}},
+
 	{"nothing-costs-money-until-somebody-says-so", virtual, func(s *Stage) {
 		m := s.lab.machine("mac", append(azure("azure-key"), "SUBROUTER_CLAUDE_FABLE_API_KEY=fable-key")...)
 		m.up()

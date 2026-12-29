@@ -47,7 +47,7 @@ nothing any more, and what is left for you to do. `sr status` names only the las
 
 ## Keys that cost money are off until you say so
 
-From the build of 2026-12-29 on, no turn costs money by use unless you allow it, also where a key has been set up for long. This is about Azure, Bedrock as a way out for Fable, the key for Fable (`SUBROUTER_CLAUDE_FABLE_API_KEY`), and API keys of Anthropic and OpenAI among the accounts. To allow it, on each machine that has such a key:
+From the build of 2026-12-29 on, a key that costs money by use and stands beside a plan serves no turn unless you allow it, also where it has been set up for long. This is about Azure, Bedrock as a way out for Fable, the key for Fable (`SUBROUTER_CLAUDE_FABLE_API_KEY`), and API keys of Anthropic and OpenAI among the accounts. To allow it, on each machine that has such a key:
 
 ```bash
 sr config set pay_when_plans_are_spent on
@@ -55,9 +55,9 @@ sr config set pay_when_plans_are_spent on
 
 - **What you see at the first start.** The log and `sr status` each have one line that names what is set up and not used, with that command. A turn that ends in a 503 for want of a plan says it too. `off` in place of `on` keeps it off and ends the line. Nothing is written into your `config.json` by itself.
 - **What it does.** Such a key serves a turn once no plan and no Codex credit of this machine or of a box has room, and the chat is back on a plan as soon as one has.
-- **A machine whose only Claude or OpenAI account is an API key** serves nothing until you say it. So does a hosted team whose accounts are such keys: the machine's setting counts for its teams.
+- **A key that stands alone serves as before.** Where neither this machine nor a box has a plan of Claude, or of OpenAI, there is nothing else that could serve, so the keys for it need no word. The same holds for a hosted team by its own accounts. `off` ends that too. A box that has never answered yet counts as one that may have a plan.
 - **What needs no word.** A key of OpenRouter, Z.AI, Kimi, Qwen and every other provider that a key opens: whoever starts `sr qwen` has chosen it. A session that names its key (`SUBROUTER_CODEX_ACCOUNT_ID`), `sr az codex`, `sr oai codex` and `sr claude-aws`. And a seat of a Codex workspace that is billed by use, which is no key: it serves after every plan and every credit, as before.
-- **`--fable-bedrock-primary`** does what it says, Bedrock before the plans, once the setting is on.
+- **`--fable-bedrock-primary`** on the line of a service does what it says, Bedrock before the plans, once the setting is on. Without it Bedrock serves no turn beside a plan of Claude.
 
 Codex accounts with credits need nothing. Past a limit they go on with them, after every plan and before any key, and `sr status` says `on credits`.
 

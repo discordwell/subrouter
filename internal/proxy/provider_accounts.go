@@ -53,10 +53,30 @@ func providerForPath(path string) (accounts.Provider, bool) {
 // somebody has said so, and then it stands after every plan and every credit (budget.Paid).
 func (s Server) mayServe(ctx context.Context, provider accounts.Provider) []accounts.Account {
 	all := filterAccountsForProvider(s.accountListContext(ctx), provider)
-	if config.InForce().Pays() {
+	if s.pays(provider) {
 		return all
 	}
 	return slices.DeleteFunc(all, providers.PaidKey)
+}
+
+// pays is whether a turn of provider may cost money by use. Whoever has a key and no plan of it has nothing else to serve with.
+func (s Server) pays(provider accounts.Provider) bool {
+	return config.InForce().Pays(func() bool { return s.hasPlan(provider) })
+}
+
+// hasPlan is whether a machine has a plan of provider. A box that has not said yet what it has may have one, and money that is spent
+// does not come back.
+func (s Server) hasPlan(provider accounts.Provider) bool {
+	isPlan := func(account accounts.Account) bool { return !providers.PaidKey(account) }
+	if slices.ContainsFunc(filterAccountsForProvider(s.accountList(), provider), isPlan) {
+		return true
+	}
+	return slices.ContainsFunc(s.peers(), func(p *RemotePool) bool {
+		page := p.cachedUsage()
+		return page.At.IsZero() || slices.ContainsFunc(page.Rows, func(row AccountUsageStatus) bool {
+			return accountProviderFor(row.Provider) == accountProviderFor(provider) && row.AuthMode != accounts.AuthModeAPIKey
+		})
+	})
 }
 
 func filterAccountsForProvider(all []accounts.Account, provider accounts.Provider) []accounts.Account {
