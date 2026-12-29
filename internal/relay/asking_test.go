@@ -294,7 +294,7 @@ func TestWhatABoxIsTold(t *testing.T) {
 			w.livesOn("s", "a")
 			w.ask("s", "Authorization", "Bearer mine", "X-Api-Key", "mine", "Idempotency-Key", "7")
 			a := w.box("a")
-			first, last := a.seen[len(a.seen)-2].head, a.seen[len(a.seen)-1].head
+			first, last := a.seen[0].head, a.latest()
 			for name, want := range map[string]string{"Authorization": "Bearer tok", "X-Api-Key": "", FrontHeader: front, "Idempotency-Key": "7", "Expect": ""} {
 				if got := last.Get(name); got != want {
 					t.Errorf("%s: it reads %s %q, want %q", boxes, name, got, want)
@@ -322,7 +322,7 @@ func TestAnUnnamedTurnKeepsItsMadeUpID(t *testing.T) {
 				sendTo(a.Pin, ReasonPlaced)(rw, r)
 			})
 			w.wants("a script's turn", w.ask("", headers...), "a", 0, 0)
-			if there := a.seen[len(a.seen)-1].head.Get("X-Subrouter-Session"); there != here || session.Unnamed(here) != (headers == nil) {
+			if there := a.latest().Get("X-Subrouter-Session"); there != here || session.Unnamed(here) != (headers == nil) {
 				t.Errorf("%v: a knows it as %q, and the daemon here as %q", headers, there, here)
 			}
 		}
@@ -346,11 +346,11 @@ func TestABoxIsToldThatAChatHasLeft(t *testing.T) {
 				w.likes.Store("s", "")
 				leaves(w.box("a"))
 				w.wants("the chat", w.ask("s"), "b", 0, 0)
-				if got, want := b.seen[len(b.seen)-1].head.Get(LeftHeader), map[bool]string{true: LeftSilent, false: ReasonExhausted}[strings.Contains(name, "silent")]; got != want {
+				if got, want := b.latest().Get(LeftHeader), map[bool]string{true: LeftSilent, false: ReasonExhausted}[strings.Contains(name, "silent")]; got != want {
 					t.Errorf("b is told that the chat has left because of %q, want %q", got, want)
 				}
 				w.wants("then it lives on b", w.ask("s"), "b", 0, 0)
-				if got := b.seen[len(b.seen)-1].head.Get(LeftHeader); got != "" {
+				if got := b.latest().Get(LeftHeader); got != "" {
 					t.Error("b is told that the chat has left it")
 				}
 			})
@@ -364,7 +364,7 @@ func TestABoxIsToldThatAChatHasLeft(t *testing.T) {
 		w.box("a").away(errSilent)
 		time.Sleep(61 * minute)
 		w.wants("the chat", w.ask("s"), "b", 0, 0)
-		if b := w.box("b"); b.seen[len(b.seen)-1].head.Get(LeftHeader) != "" {
+		if b := w.box("b"); b.latest().Get(LeftHeader) != "" {
 			t.Error("b is told that the chat has left, and it was just given to b")
 		}
 	})

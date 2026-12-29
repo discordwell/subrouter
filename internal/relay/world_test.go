@@ -439,6 +439,17 @@ func reaches(r *http.Request) []string {
 
 func (b *fakeBox) turns() int { b.mu.Lock(); defer b.mu.Unlock(); return len(b.seen) }
 
+// latest is the head of the latest turn that came to the box.
+func (b *fakeBox) latest() http.Header {
+	b.w.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.seen) == 0 {
+		b.w.Fatal("no turn came to ", b.name)
+	}
+	return b.seen[len(b.seen)-1].head
+}
+
 func (b *fakeBox) dialed() int { b.mu.Lock(); defer b.mu.Unlock(); return b.dials }
 
 func (b *fakeBox) says(reply http.HandlerFunc) {
