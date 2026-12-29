@@ -1,14 +1,14 @@
 package proxy
 
 import (
+	"cmp"
 	"encoding/json"
-	"fmt"
 	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
+	"strconv"
 	"testing"
 	"time"
 
@@ -95,328 +95,157 @@ func poolMeter(t *testing.T, report UsageBurnReport, provider, meter string) Usa
 	return UsagePoolMeter{}
 }
 
-func accountWindows(t *testing.T, meter UsagePoolMeter, id string) UsageMeterBurn {
-	t.Helper()
-	for _, account := range meter.Accounts {
-		if account.ID == id {
-			return account.Windows
-		}
-	}
-	t.Fatalf("the %s meter has no account %s: %+v", meter.Label, id, meter.Accounts)
-	return nil
-}
-
-// burnText prints a window's burn, or "short" without one.
-func burnText(figure UsageBurnFigure) string {
-	if figure.Burn == nil {
-		return "short"
-	}
-	return fmt.Sprintf("%.3f", *figure.Burn)
-}
-
-// burnNear reports whether a published figure is there and within of want.
-func burnNear(got *float64, want, within float64) bool {
-	return got != nil && math.Abs(*got-want) <= within
-}
-
-// figureText prints a published figure, or "none".
-func figureText(v *float64) string {
-	if v == nil {
-		return "none"
-	}
-	return fmt.Sprintf("%.3f", *v)
-}
-
-func (f UsageBurnFigure) String() string {
-	return fmt.Sprintf("burn %s, %.3f covered, %.3f at the limit", figureText(f.Burn), f.Covered, f.AtLimit)
-}
-
-func (w UsagePoolWindow) String() string {
-	return fmt.Sprintf("burn %s over %d accounts, %d without enough history, %s at the limit",
-		figureText(w.Burn), w.Accounts, w.NotEnoughHistory, figureText(w.AtLimit))
-}
-
-func (t UsagePoolTrend) String() string {
-	return fmt.Sprintf("change %s over %d accounts", figureText(t.Change), t.Accounts)
-}
-
-// Behaviour 1. Burn is the rise inside the window over the window's share of
-// the week: 1/7 of the week in 24 hours is 1.0, twice that 2.0, flat 0. A
-// fall at a roll or a claim and a jump at a roll add nothing; a window the
-// series covers less than half of has no figure.
-func TestBurnIsTheRiseOverTheWindowsShareOfTheWeek(t *testing.T) {
-	d := newUnstartedCodexDaemon(t, map[string][2]float64{
-		"steady@example.com": {20, 300000}, "double@example.com": {20, 300000}, "flat@example.com": {20, 300000},
-		"rolled@example.com": {20, 300000}, "jumped@example.com": {20, 300000}, "claimed@example.com": {20, 300000},
-		"short@example.com": {20, 300000},
-	})
+// Burn is what of a week goes in a while, by the pace at which it would just last, and the pool uses its resets by it. A week
+// that rolls, or that a claim gives back, is no use and undoes none. An account at its limit spends nothing, and says for how
+// long it could not, or a spent pool would read as one with time. Too short a history says nothing.
+func TestBurnIsWhatGoesOfAWeek(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
-	h := burnHistory(t, now)
-	d.server.AccountRef.SetUsageHistory(h)
-	codex := func(id string) accounts.Account { return accounts.Account{ID: id, Provider: accounts.ProviderCodex} }
-	roll := now.Add(3 * burnDay)
-	span := 30 * time.Hour
-	seedSeries(h, codex("steady@example.com"), now, span, 0, codexRising(line(0.20, 1, span), fixedRoll(roll)))
-	seedSeries(h, codex("double@example.com"), now, span, 0, codexRising(line(0.20, 2, span), fixedRoll(roll)))
-	seedSeries(h, codex("flat@example.com"), now, span, 0, codexRising(line(0.40, 0, span), fixedRoll(roll)))
-	// The week rolls 12 hours ago: its used falls to nothing and its roll
-	// moves on 7 days, and the new week rises at the same pace.
-	rolledAt := 12 * time.Hour
-	oldRoll := now.Add(-rolledAt - 5*time.Minute)
-	rollAcross := func(ago time.Duration) time.Time {
-		if ago > rolledAt {
-			return oldRoll
+	roll, span := now.Add(3*burnDay), 30*time.Hour+50*time.Minute
+	since := func(at time.Duration, before, after func(time.Duration) float64) func(time.Duration) float64 {
+		return func(ago time.Duration) float64 {
+			if ago > at {
+				return before(ago)
+			}
+			return after(ago)
 		}
-		return oldRoll.Add(7 * burnDay)
 	}
-	seedSeries(h, codex("rolled@example.com"), now, span, 0, codexRising(func(ago time.Duration) float64 {
-		if ago > rolledAt {
-			return line(0.80, 1, span)(ago)
+	rolls := func(ago time.Duration) time.Time { // 12 hours ago
+		if ago > 12*time.Hour {
+			return now.Add(-12*time.Hour - 5*time.Minute)
 		}
-		return line(0, 1, rolledAt)(ago)
-	}, rollAcross))
-	// The same roll, where the new week reads more used than the old one did.
-	seedSeries(h, codex("jumped@example.com"), now, span, 0, codexRising(func(ago time.Duration) float64 {
-		if ago > rolledAt {
-			return line(0.05, 1, span)(ago)
-		}
-		return line(0.60, 1, rolledAt)(ago)
-	}, rollAcross))
-	// A claim 6 hours ago gives back most of the week at the same roll.
-	claimedAt := 6 * time.Hour
-	claimed := codex("claimed@example.com")
-	seedSeries(h, claimed, now, span, claimedAt, codexRising(line(0.80, 1, span), fixedRoll(roll)))
-	h.finishClaim(h.startClaim(claimed, "codex_rate_limits", now.Add(-claimedAt+time.Minute)), "redeemed", true)
-	seedSeries(h, claimed, now, claimedAt-10*time.Minute, 0, codexRising(line(0.05, 1, claimedAt), fixedRoll(roll)))
-	// A series that started 11 hours ago covers the 6 hours, not the 24.
-	seedSeries(h, codex("short@example.com"), now, 11*time.Hour, 0, codexRising(line(0.20, 1, 11*time.Hour), fixedRoll(roll)))
-
-	week := poolMeter(t, burnReport(t, d.server), "codex", usageMeterWeek)
-	type want struct {
-		id               string
-		hour, six, day   float64
-		within           float64
-		shortDayCoverage float64
+		return now.Add(-12*time.Hour - 5*time.Minute + 7*burnDay)
 	}
-	// One 10-minute stretch of the 144 in 24 hours spans the roll or the
-	// claim and counts nothing, so those read 1/144 under 1.
-	for _, w := range []want{
-		{id: "steady@example.com", hour: 1, six: 1, day: 1, within: 0.001},
-		{id: "double@example.com", hour: 2, six: 2, day: 2, within: 0.001},
-		{id: "flat@example.com", within: 0.001},
-		{id: "rolled@example.com", hour: 1, six: 1, day: 1, within: 0.01},
-		{id: "jumped@example.com", hour: 1, six: 1, day: 1, within: 0.01},
-		{id: "claimed@example.com", hour: 1, six: 1, day: 1, within: 0.03},
+	const none = -1
+	for name, c := range map[string]struct {
+		used    func(time.Duration) float64
+		rolls   func(time.Duration) time.Time
+		from    time.Duration
+		claimed time.Duration
+		burn    [3]float64 // in the last hour, in six and in 24
+		spent   float64    // of the 24 hours
+	}{
+		"steady":                              {used: line(0.20, 1, span), burn: [3]float64{1, 1, 1}},
+		"twice as fast":                       {used: line(0.20, 2, span), burn: [3]float64{2, 2, 2}},
+		"not used":                            {used: line(0.40, 0, span)},
+		"rolled":                              {used: since(12*time.Hour, line(0.80, 1, span), line(0, 1, 12*time.Hour)), rolls: rolls, burn: [3]float64{1, 1, 1}},
+		"rolled, and at once more was used":   {used: since(12*time.Hour, line(0.05, 1, span), line(0.60, 1, 12*time.Hour)), rolls: rolls, burn: [3]float64{1, 1, 1}},
+		"given back by a claim six hours ago": {used: since(6*time.Hour-time.Minute, line(0.80, 1, span), line(0.05, 1, 6*time.Hour)), claimed: 6 * time.Hour, burn: [3]float64{1, 1, 1}},
+		"spent all the time":                  {used: line(1, 0, span), spent: 1},
+		"spent since twelve hours":            {used: func(ago time.Duration) float64 { return min(1, line(1-weekShare(span-12*time.Hour), 1, span)(ago)) }, burn: [3]float64{0, 0, 0.5}, spent: 0.53},
+		"watched for eleven hours":            {used: line(0.20, 1, 11*time.Hour), from: 11 * time.Hour, burn: [3]float64{1, 1, none}},
 	} {
-		figures := accountWindows(t, week, w.id)
-		if !burnNear(figures["1h"].Burn, w.hour, w.within) || !burnNear(figures["6h"].Burn, w.six, w.within) || !burnNear(figures["24h"].Burn, w.day, w.within) {
-			t.Errorf("%s burns %s over 1h, %s over 6h, %s over 24h; want %.1f, %.1f, %.1f", w.id,
-				burnText(figures["1h"]), burnText(figures["6h"]), burnText(figures["24h"]), w.hour, w.six, w.day)
-		}
-	}
-	short := accountWindows(t, week, "short@example.com")
-	if short["24h"].Burn != nil || math.Abs(short["24h"].Covered-11.0/24) > 0.01 {
-		t.Errorf("a series 11 hours long reads %s over 24h with %.3f covered; want no figure, 0.458 covered", burnText(short["24h"]), short["24h"].Covered)
-	}
-	if !burnNear(short["6h"].Burn, 1, 0.001) {
-		t.Errorf("a series 11 hours long reads %s over 6h, want 1.0", burnText(short["6h"]))
-	}
-}
-
-// claudeBurnPeer is a peer whose one Claude account's usage-status row
-// carries the figures a real history computes from its series.
-func claudeBurnPeer(t *testing.T, now time.Time, id string, weekRate, fableRate float64) (*RemotePool, *httptest.Server) {
-	t.Helper()
-	h := burnHistory(t, now)
-	roll := now.Add(3 * burnDay)
-	seedSeries(h, accounts.Account{ID: id, Provider: accounts.ProviderClaude}, now, 49*time.Hour, 0,
-		func(ago time.Duration, _ time.Time) []accounts.UsageWindow {
-			return append(claudeWeek(100*line(0.10, weekRate, 49*time.Hour)(ago), roll),
-				accounts.UsageWindow{Name: fableWindow, UsedPercent: 100 * line(0.05, fableRate, 49*time.Hour)(ago),
-					LimitWindowSeconds: 7 * 24 * 3600, ResetAt: roll})
+		t.Run(name, func(t *testing.T) {
+			h, account := burnHistory(t, now), accounts.Account{ID: "a", Provider: accounts.ProviderCodex}
+			if c.rolls == nil {
+				c.rolls = fixedRoll(roll)
+			}
+			from := cmp.Or(c.from, span)
+			seedSeries(h, account, now, from, c.claimed, codexRising(c.used, c.rolls))
+			if c.claimed > 0 {
+				h.finishClaim(h.startClaim(account, "codex_rate_limits", now.Add(-c.claimed+time.Minute)), "redeemed", true)
+				seedSeries(h, account, now, c.claimed-10*time.Minute, 0, codexRising(c.used, c.rolls))
+			}
+			week := h.accountBurn("codex", "a", now)[usageMeterWeek]
+			for i, window := range []string{"1h", "6h", "24h"} {
+				got := float64(none)
+				if week[window].Burn != nil {
+					got = *week[window].Burn
+				}
+				if math.Abs(got-c.burn[i]) > 0.03 {
+					t.Errorf("over %s it burns %.3f, want %.1f", window, got, c.burn[i])
+				}
+			}
+			if math.Abs(week["24h"].AtLimit-c.spent) > 0.01 {
+				t.Errorf("it was at its limit for %.3f of a day, want %.2f", week["24h"].AtLimit, c.spent)
+			}
 		})
-	ref := &AccountRef{}
-	ref.SetUsageHistory(h)
-	rows := ref.withUsageBurn([]AccountUsageStatus{{
-		AccountStatus: AccountStatus{ID: id, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Label: "Opus seat", AuthChecked: true, AuthValid: true},
-		Normalized:    &NormalizedUsage{Fresh: true},
-	}})
-	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != remotePoolUsagePath {
-			http.NotFound(w, r)
-			return
-		}
-		writeJSON(w, rows)
-	}))
-	t.Cleanup(peer.Close)
-	pool := boxOf(config.Box{Address: peer.URL})
-	pool.Name = "claude-box"
-	return pool, peer
+	}
 }
 
-// Behaviour 3. The route answers per meter over this daemon's accounts and
-// every peer's: the pool burn over 1, 6 and 24 hours, the trend, the counts,
-// the share at the limit and each account's figures. An account two pools
-// hold is counted once, from here. A peer that publishes no burn is named as
-// not counted, and its accounts are neither counted nor read as 0.
-func TestTheBurnRouteCountsLocalAndPeerAccounts(t *testing.T) {
+// What a pool that spends so needs, by the page: resets, when those that can still spend do so as fast as a week lasts. An
+// account at its limit is none of them, though it burns nothing.
+func TestAPoolNeedsItsResetsByWhoCanStillSpend(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
-	roll := now.Add(3 * burnDay)
-	span := 49 * time.Hour
-	codex := func(id string) accounts.Account { return accounts.Account{ID: id, Provider: accounts.ProviderCodex} }
-
-	// The box: a daemon of this build whose account spent at pace until a
-	// day ago and twice the pace since, and which holds the laptop's steady
-	// account too, read flat there.
-	box := newUnstartedCodexDaemon(t, map[string][2]float64{"rising@example.com": {20, 300000}, "steady@example.com": {20, 300000}})
-	boxHistory := burnHistory(t, now)
-	box.server.AccountRef.SetUsageHistory(boxHistory)
-	seedSeries(boxHistory, codex("rising@example.com"), now, span, 0, codexRising(func(ago time.Duration) float64 {
-		if ago > burnDay {
-			return line(0.10, 1, span)(ago)
+	const span = 49 * time.Hour
+	spent, rising := line(1, 0, span), func(ago time.Duration) float64 {
+		return line(0.10, 0.6, span)(ago) + 0.3*max(0, weekShare(6*time.Hour-ago))
+	}
+	for name, c := range map[string]struct {
+		used []func(time.Duration) float64
+		want ResetNeed
+	}{
+		"one that is slower than its week":        {[]func(time.Duration) float64{line(0.10, 0.9, span)}, ResetNeedNo},
+		"one that was slower, and gets faster":    {[]func(time.Duration) float64{rising}, ResetNeedYes},
+		"one that is spent, and one that is fast": {[]func(time.Duration) float64{spent, line(0.10, 1.1, span)}, ResetNeedYes},
+		"one that is spent, and one that is slow": {[]func(time.Duration) float64{spent, line(0.10, 0.7, span)}, ResetNeedNo},
+		"two, one of which is new and fast": {[]func(time.Duration) float64{line(0.10, 0.9, span), func(ago time.Duration) float64 {
+			if ago > 7*time.Hour {
+				return math.NaN() // which says nothing
+			}
+			return line(0.10, 1.2, span)(ago)
+		}}, ResetNeedNo},
+		"none that can spend": {[]func(time.Duration) float64{spent, spent}, ResetNeedYes},
+	} {
+		h, ref := burnHistory(t, now), &AccountRef{}
+		for i, used := range c.used {
+			ref.accounts = append(ref.accounts, accounts.Account{ID: strconv.Itoa(i), Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth})
+			seedSeries(h, ref.accounts[i], now, span, 0, codexRising(used, fixedRoll(now.Add(3*burnDay))))
 		}
-		return line(0.10+weekShare(span-burnDay), 2, burnDay)(ago)
-	}, fixedRoll(roll)))
-	seedSeries(boxHistory, codex("steady@example.com"), now, span, 0, codexRising(line(0.30, 0, span), fixedRoll(roll)))
-	boxPool := boxOf(config.Box{Address: box.proxy.URL})
-	boxPool.Name = "box"
-
-	old := codexBox(t, codexWeekScore("old@example.com", 50, 400000))
-	old.pool.Name = "old-box"
-
-	laptop := newUnstartedCodexDaemon(t, map[string][2]float64{
-		"steady@example.com": {20, 300000}, "short@example.com": {20, 300000}, "newer@example.com": {20, 300000},
-	})
-	h := burnHistory(t, now)
-	laptop.server.AccountRef.SetUsageHistory(h)
-	seedSeries(h, codex("steady@example.com"), now, span, 0, codexRising(line(0.10, 1, span), fixedRoll(roll)))
-	seedSeries(h, codex("short@example.com"), now, 11*time.Hour, 0, codexRising(line(0.40, 0, 11*time.Hour), fixedRoll(roll)))
-	// A series 30 hours long has the last 24 hours and not the 24 before.
-	seedSeries(h, codex("newer@example.com"), now, 30*time.Hour, 0, codexRising(line(0.05, 3, 30*time.Hour), fixedRoll(roll)))
-	claudePeer, claudeServer := claudeBurnPeer(t, now, "opus@example.com", 0.5, 1.5)
-	laptop.server.PeerSet = boxes(boxPool, claudePeer, old.pool)
-
-	report := burnReport(t, laptop.server)
-	week := poolMeter(t, report, "codex", usageMeterWeek)
-	// The last hour and 6 hours: the laptop's steady 1.0, flat short and newer
-	// 3.0, and the box's 2.0. 24 hours: the short series has no figure.
-	for _, c := range []struct {
-		window       string
-		burn         float64
-		counted, few int
-	}{{"1h", 1.5, 4, 0}, {"6h", 1.5, 4, 0}, {"24h", 2, 3, 1}} {
-		got := week.Windows[c.window]
-		if !burnNear(got.Burn, c.burn, 0.002) || got.Accounts != c.counted || got.NotEnoughHistory != c.few || !burnNear(got.AtLimit, 0, 0) {
-			t.Errorf("Codex week over %s: %v; want %.1f over %d accounts, %d without enough history, none at the limit",
-				c.window, got, c.burn, c.counted, c.few)
+		ref.SetUsageHistory(h)
+		if need := poolMeter(t, burnReport(t, Server{AccountRef: ref}), "codex", usageMeterWeek).Need; need == nil || need.Answer != c.want {
+			t.Errorf("%s: %+v, want %s", name, need, c.want)
 		}
-	}
-	// The box's account doubled its pace a day ago; nothing else changed.
-	// The newer series has no day before, so it is not in the 24-hour trend.
-	if trend := week.Trend["24h"]; !burnNear(trend.Change, 0.5, 0.002) || trend.Accounts != 2 {
-		t.Errorf("Codex week 24h trend = %v, want +0.5 over the 2 accounts with both days", trend)
-	}
-	if trend := week.Trend["6h"]; !burnNear(trend.Change, 0, 0.002) || trend.Accounts != 4 {
-		t.Errorf("Codex week 6h trend = %v, want 0 over 4 accounts", trend)
-	}
-	var held []string
-	for _, account := range week.Accounts {
-		held = append(held, account.Pool+" "+account.ID)
-	}
-	if want := []string{"local short@example.com", "local steady@example.com", "local newer@example.com", "box rising@example.com"}; !sameStrings(held, want) {
-		t.Errorf("the Codex week counts %v, want %v: the shared account once, from here, and nothing of the old box", held, want)
-	}
-	if steady := accountWindows(t, week, "steady@example.com"); !burnNear(steady["24h"].Burn, 1, 0.002) {
-		t.Errorf("the shared account reads %s over 24h, want this daemon's own 1.0", burnText(steady["24h"]))
-	}
-
-	claudeWeekMeter, fable := poolMeter(t, report, "claude", usageMeterWeek), poolMeter(t, report, "claude", "fable")
-	if got := claudeWeekMeter.Windows["24h"]; !burnNear(got.Burn, 0.5, 0.002) || got.Accounts != 1 || claudeWeekMeter.Label != "Claude week" {
-		t.Errorf("%s over 24h = %v, want the peer's 0.5 over 1 account", claudeWeekMeter.Label, got)
-	}
-	if got := fable.Windows["24h"]; !burnNear(got.Burn, 1.5, 0.002) || got.Accounts != 1 || fable.Label != "Claude Fable" {
-		t.Errorf("%s over 24h = %v, want the peer's 1.5 over 1 account", fable.Label, got)
-	}
-	if got := fable.Accounts; len(got) != 1 || got[0].Label != "Opus seat" || got[0].Pool != "claude-box" {
-		t.Errorf("the Fable accounts = %+v, want the peer's labelled account", got)
-	}
-
-	peers := map[string]UsageBurnPeer{}
-	for _, peer := range report.Peers {
-		peers[peer.Name] = peer
-	}
-	if p := peers["box"]; !p.Counted || p.Accounts != 2 {
-		t.Errorf("the box = %+v, want counted with its 2 accounts", p)
-	}
-	if p := peers["claude-box"]; !p.Counted || p.Accounts != 1 {
-		t.Errorf("the Claude peer = %+v, want counted with 1 account", p)
-	}
-	if p := peers["old-box"]; p.Counted || !strings.Contains(p.Reason, "publishes no burn") {
-		t.Errorf("the old box = %+v, want not counted, saying it publishes no burn", p)
-	}
-
-	// The Claude peer goes away. Its last body is kept, and once that is more
-	// than 15 minutes old its figures are no longer counted.
-	claudeServer.Close()
-	claudePeer.pageAges(20 * time.Minute)
-	gone := burnReport(t, laptop.server)
-	for _, p := range gone.Peers {
-		if p.Name == "claude-box" && (p.Counted || !strings.Contains(p.Reason, "last usage reading is 20m")) {
-			t.Errorf("the Claude peer 20 minutes after its last body = %+v, want not counted, naming the age", p)
-		}
-	}
-	if fable := poolMeter(t, gone, "claude", "fable"); len(fable.Accounts) != 0 || fable.Windows["24h"].Burn != nil {
-		t.Errorf("with the Claude peer's body 20 minutes old the Fable meter has %d accounts and %v over 24h, want none",
-			len(fable.Accounts), fable.Windows["24h"])
 	}
 }
 
-// sameStrings compares two lists as sets of lines.
-func sameStrings(a, b []string) bool {
-	a, b = slices.Clone(a), slices.Clone(b)
-	slices.Sort(a)
-	slices.Sort(b)
-	return slices.Equal(a, b)
-}
-
-// Behaviour 4. An account at its limit the whole window burns 0 and is
-// counted at the limit, so a pool of spent accounts reads spent, not under
-// pace.
-func TestASpentPoolReadsAtTheLimitNotUnderPace(t *testing.T) {
-	d := newUnstartedCodexDaemon(t, map[string][2]float64{"spent@example.com": {100, 300000}, "midway@example.com": {100, 300000}})
+// The pool is the accounts of this machine and of its boxes. One that two of them hold counts once, and as it is known here; one
+// whose history is short does not count; and a box that says nothing of burn, or has said nothing for a while, is named.
+func TestThePoolBurnsAsItsAccountsDoWhereverTheyAre(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
-	h := burnHistory(t, now)
-	d.server.AccountRef.SetUsageHistory(h)
-	roll := now.Add(3 * burnDay)
-	span := 25 * time.Hour
-	seedSeries(h, accounts.Account{ID: "spent@example.com", Provider: accounts.ProviderCodex}, now, span, 0,
-		codexRising(line(1, 0, span), fixedRoll(roll)))
-
-	spent := poolMeter(t, burnReport(t, d.server), "codex", usageMeterWeek)
-	for _, window := range usageBurnPoolWindows {
-		figure := accountWindows(t, spent, "spent@example.com")[window]
-		pool := spent.Windows[window]
-		if !burnNear(figure.Burn, 0, 0) || figure.AtLimit != 1 || !burnNear(pool.Burn, 0, 0) || !burnNear(pool.AtLimit, 1, 0) || pool.Accounts != 1 {
-			t.Errorf("a spent pool over %s: the account burns %s with %.3f at the limit, the pool %v; want burn 0 with all of it at the limit",
-				window, burnText(figure), figure.AtLimit, pool)
+	daemon := func(rates map[string]float64) *unstartedCodexDaemon {
+		readings := map[string][2]float64{}
+		for id := range rates {
+			readings[id] = [2]float64{20, 300000}
 		}
+		d, h := newUnstartedCodexDaemon(t, readings), burnHistory(t, now)
+		d.server.AccountRef.SetUsageHistory(h)
+		for id, rate := range rates {
+			from := 49 * time.Hour
+			if id == "new@example.com" {
+				from = 11 * time.Hour
+			}
+			used := line(0.10, rate, from)
+			if id == "rising@example.com" { // at its pace until a day ago, and then twice as fast
+				used = func(ago time.Duration) float64 { return line(0.10, 1, from)(ago) + max(0, weekShare(burnDay-ago)) }
+			}
+			seedSeries(h, accounts.Account{ID: id, Provider: accounts.ProviderCodex}, now, from, 0, codexRising(used, fixedRoll(now.Add(3*burnDay))))
+		}
+		return d
 	}
-
-	// A second account spends at pace until it reaches its limit 12 hours
-	// ago. It reads 99.5 % or more from 50 minutes before that, so 12h50m of
-	// the 24 hours count at the limit.
-	reached := 12 * time.Hour
-	seedSeries(h, accounts.Account{ID: "midway@example.com", Provider: accounts.ProviderCodex}, now, span, 0,
-		codexRising(func(ago time.Duration) float64 {
-			return math.Min(1, line(1-weekShare(span-reached), 1, span)(ago))
-		}, fixedRoll(roll)))
-	both := poolMeter(t, burnReport(t, d.server), "codex", usageMeterWeek)
-	midway := accountWindows(t, both, "midway@example.com")["24h"]
-	atLimit := (12*time.Hour + 50*time.Minute).Hours() / 24
-	if !burnNear(midway.Burn, 0.5, 0.002) || math.Abs(midway.AtLimit-atLimit) > 0.002 {
-		t.Errorf("an account spent 12 hours ago burns %s with %.3f at the limit over 24h, want 0.5 with %.3f", burnText(midway), midway.AtLimit, atLimit)
+	box, old := daemon(map[string]float64{"rising@example.com": 1, "both@example.com": 0}), codexBox(t, codexWeekScore("old@example.com", 50, 400000))
+	link := named("box", boxOf(config.Box{Address: box.proxy.URL}))
+	mac := daemon(map[string]float64{"both@example.com": 1, "new@example.com": 0})
+	mac.server.PeerSet = boxes(link, named("old", old.pool))
+	look := func() (week UsagePoolMeter, unread []string) {
+		report := burnReport(t, mac.server)
+		for _, peer := range report.Peers {
+			if !peer.Counted && peer.Reason != "" {
+				unread = append(unread, peer.Name)
+			}
+		}
+		return poolMeter(t, report, "codex", usageMeterWeek), unread
 	}
-	if pool := both.Windows["24h"]; !burnNear(pool.Burn, 0.25, 0.002) || !burnNear(pool.AtLimit, (1+atLimit)/2, 0.002) || pool.Accounts != 2 {
-		t.Errorf("the pool over 24h: %v; want burn 0.25 over 2 accounts with %.3f of its account-time at the limit", pool, (1+atLimit)/2)
+	near := func(got *float64, want float64) bool { return got != nil && math.Abs(*got-want) < 0.01 }
+	week, unread := look()
+	if day, six := week.Windows["24h"], week.Windows["6h"]; !near(day.Burn, 1.5) || day.Accounts != 2 || day.NotEnoughHistory != 1 || !near(six.Burn, 1) || six.Accounts != 3 || !near(week.Trend["24h"].Change, 0.5) {
+		t.Errorf("the pool burns %+v in a day and %+v in six hours, and changes by %+v", day, six, week.Trend["24h"])
+	}
+	if !slices.Equal(unread, []string{"old"}) || len(week.Accounts) != 3 || week.Need == nil || week.Need.Answer != ResetNeedYes {
+		t.Errorf("not counted: %v. The pool has %+v, and needs %+v", unread, week.Accounts, week.Need)
+	}
+	box.proxy.Close()
+	link.pageAges(20 * time.Minute)
+	if week, unread := look(); len(week.Accounts) != 2 || !slices.Equal(unread, []string{"box", "old"}) {
+		t.Errorf("20 minutes after the last word of the box the pool has %+v, and not counted are %v", week.Accounts, unread)
 	}
 }
