@@ -640,7 +640,7 @@ connections, and Codex runs its turns over a websocket.
 Serve waits on turns, not sockets: an idle Codex socket stays open between turns, so waiting for
 `ActiveProxyRequests()` to reach 0 would hold every restart to the full 10 minutes.
 `Lifecycle.websocketTurns` counts a `response.create` until its finishing event is delivered, and
-`releaseTurns` frees a dead socket's turns. With the 256 MiB `webSocketInspectBudget` spent,
+`webSocketModelState.ends` frees a dead socket's turns. With the 256 MiB `webSocketBudget` spent,
 `webSocketEventType` reads `type` from the first 4 KiB. `Lifecycle.Stop()` (`Drain` plus a terminal
 `stopping` flag) runs only once both listeners drain. Until then established sockets keep starting
 turns, because a refused client would reconnect to a closed listener. After `Stop` a new turn gets
@@ -7638,7 +7638,7 @@ The net's builder and the coordinator found ten faults in claims and in what a d
 - A turn that is refused again went out after the claim, so that refusal counts.
 - Not covered: a request too large to be kept is not sent again, and its refusal marks the account as before.
 - Knobs: none.
-- Code: `internal/proxy/reset_from_claim.go` (`afterClaimTransport`, `claimedReset.over`), `internal/proxy/upstream_attempt.go` (`inflightAttemptTransport`), `internal/proxy/websocket_copy.go` (`copyWebSocketMessages`)
+- Code: `internal/proxy/reset_from_claim.go` (`afterClaimTransport`, `claimedReset.over`), `internal/proxy/upstream_attempt.go` (`inflightAttemptTransport`), `internal/proxy/websocket_copy.go` (`socketRelay.spent`)
 - Tests: `TestARefusalFromBeforeTheClaimMovesNobody` and the net's `what-was-said-before-a-claim`. Its Codex rows named the pinned account by its address, which a daemon does not know, so no turn of theirs had crossed a claim before.
 - Amends: §93.2 (what a refusal at the wall does), §102.1 (what is measured before a claim)
 

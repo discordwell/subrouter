@@ -388,11 +388,8 @@ func (s Server) carrySocket(w http.ResponseWriter, r *http.Request, box string, 
 // that serves it, until one of them closes it or this worker retires. used hears of its
 // traffic now and then.
 func (s Server) relayPeerSocket(r *http.Request, clientConn, peerConn *websocket.Conn, agentType, sessionID string, used func()) {
-	// A dumb relay on purpose. copyWebSocketMessages is the POLICY layer --
-	// exhaustion marking, model rerouting, lease reporting -- and all of that
-	// belongs to whoever owns the credential. That is the peer, which runs its
-	// own copy against its own account. Duplicating it here would mark OUR
-	// accounts exhausted based on a turn one of the PEER's accounts served.
+	// What a refusal means for the account is decided at the box that has it (socketRelay). Here it would mark
+	// an account of this daemon. Only where a chat may go from there is this daemon's to say.
 	turns := &webSocketTurnGate{lifecycle: s.Lifecycle}
 	defer turns.releaseAll()
 	countTurns := providerForRequest(agentType, r.URL.Path) == accounts.ProviderCodex && !codexLivePath(r.URL.Path)

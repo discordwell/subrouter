@@ -69,6 +69,28 @@ func TestALocalWebSocketUpgradeNamesItsAccount(t *testing.T) {
 	}
 }
 
+// A chat that is pinned to an account of a box may go nowhere else, so its client hears of the limit there. The
+// laptop closed the socket for a new start each time, since an account of its own had room (found by the
+// review of 2026-12-29).
+func TestAPinnedChatHearsOfTheLimitOfItsAccountOnABox(t *testing.T) {
+	const limit = `{"type":"error","error":{"type":"usage_limit_reached","message":"The usage limit has been reached"}}`
+	provider := onSockets(func(string) []string { return []string{limit} })
+	box := newPooled(t, provider, []accounts.Account{login("theirs")}, scored("theirs", 0.8))
+	laptop := newProxyTestServer(t, Server{
+		CodexUpstream: mustURL(t, "http://127.0.0.1:1"), Accounts: []accounts.Account{login("mine")}, Sessions: newSessionStore(t),
+		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{scored("mine", 0.8)})),
+		RemotePool:   NewRemotePool(box.url, "", ""), MaxBodyBytes: 1 << 20,
+	}.Handler())
+	for _, header := range []string{"X-Subrouter-Account-ID", "X-Subrouter-Account"} {
+		client := &pooled{t: t, url: laptop.URL}
+		conn := client.socket("/v1/responses", "X-Subrouter-Session", "pinned", header, "theirs")
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-5.6-sol"}`))
+		if _, body, err := conn.ReadMessage(); string(body) != limit {
+			t.Errorf("%s: the client got %q, %v, want the limit", header, body, err)
+		}
+	}
+}
+
 func waitUntil(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(20 * time.Second)

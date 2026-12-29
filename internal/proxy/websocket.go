@@ -377,9 +377,9 @@ func (s Server) redialOtherRegion(r *http.Request, up socketUpgrade, opened *ope
 }
 
 // anotherTakes is whether an account of this daemon or of another box would take the chat of a socket
-// whose own account has met its limit.
+// whose own account has met its limit. None takes a chat that is pinned.
 func (s Server) anotherTakes(r *http.Request, agent, sessionID, model string) bool {
-	if s.Front == nil || !s.peerForwardingAllowed(r) {
+	if _, pinned, _ := session.ExtractAccountIDWithPresence(r); pinned || s.Front == nil || !s.peerForwardingAllowed(r) {
 		return false
 	}
 	r = r.Clone(r.Context())
