@@ -131,7 +131,7 @@ func runSetup(ctx context.Context, store accounts.CodexStore, args []string, sou
 
 	local := localBaseURL()
 	if !waitForHealth(ctx, local, setupWaitTimeout) {
-		return fmt.Errorf("daemon did not become healthy at %s within %s; check '%s server logs'", local, setupWaitTimeout, programBase())
+		return fmt.Errorf("daemon did not become healthy at %s within %s; check '%s daemon logs'", local, setupWaitTimeout, programBase())
 	}
 	fmt.Fprintf(out, "daemon healthy at %s\n", local)
 
