@@ -84,7 +84,7 @@ func TestWhichCodexLoginsTheDaemonServes(t *testing.T) {
 	}
 	kimi := storedOAuthAccount("carol@example.com", "kimi", time.Now().Add(time.Hour))
 	kimi.Provider = ProviderKimi
-	for _, record := range []StoredCodexAccount{kimi, {Email: "apikey:work", Auth: CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-test"}}} {
+	for _, record := range []StoredCodexAccount{kimi, {Email: "apikey:work", Auth: CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-test"}}, {Email: "nobody@example.com"}} {
 		if got := ReadCodexServingCheck().Refusal(record); got != "" {
 			t.Errorf("%s, which nobody renews as a Codex login, is refused: %q", record.Email, got)
 		}
