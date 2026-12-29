@@ -192,6 +192,11 @@ func TestAChatLeavesABoxOnlyWhenItsCacheIsGone(t *testing.T) {
 		{"it is there and reaches no provider", "here a b", func(w *world) { w.box("a").says(again("dns")) }, "b", hour, nil},
 		{"b has no room", "here a b", func(w *world) { silent(w); w.box("b").fills() }, "here", hour, nil},
 		{"b is gone with it", "here a b", is(errSilent, "a", "b"), "here", hour, nil},
+		{"b has room, and a third one falls silent just before", "here a b c", func(w *world) {
+			silent(w)
+			w.box("c").fills()
+			time.AfterFunc(55*minute, func() { w.box("c").away(errSilent) })
+		}, "b", hour, nil},
 		{"b falls silent just before", "here a b", func(w *world) { silent(w); time.AfterFunc(55*minute, func() { w.box("b").away(errSilent) }) }, "here", 70 * minute, nil},
 		{"b reloads just then", "here a b", func(w *world) {
 			silent(w)
