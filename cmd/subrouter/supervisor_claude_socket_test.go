@@ -237,8 +237,13 @@ func requireServing(t *testing.T, status supervisorControlStatus, when string) {
 // killActiveWorker returns once another worker serves. What the exit led to for the socket was decided before that one started.
 func killActiveWorker(t *testing.T, control *http.Client) (status supervisorControlStatus) {
 	t.Helper()
+	return endActiveWorker(t, control, syscall.SIGKILL)
+}
+
+func endActiveWorker(t *testing.T, control *http.Client, by syscall.Signal) (status supervisorControlStatus) {
+	t.Helper()
 	before := getSupervisorStatus(t, control)
-	if err := syscall.Kill(before.Worker.PID, syscall.SIGKILL); err != nil {
+	if err := syscall.Kill(before.Worker.PID, by); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "another worker serves", func() bool {
