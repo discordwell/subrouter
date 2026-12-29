@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -618,7 +619,11 @@ func (s Server) peersAlone(r *http.Request, chat leavingChat, left string) (*htt
 // remotePoolStageAcrossPeers is servePeersAlone at the transport level: local failover burned
 // through every account.
 func (s Server) remotePoolStageAcrossPeers(r *http.Request, provider accounts.Provider, poolModel, agentType, sessionID, clientPath, rawQuery, reason string, turn *remotePoolTurn) (*http.Response, bool) {
-	return s.peersAlone(r, leavingChat{ranking: s.newCrossPoolRanking(r, provider, poolModel, turn), agent: agentType, session: sessionID, path: clientPath, query: rawQuery,
+	// The boxes are asked about the address that the client asked for. r has the
+	// provider's by now, which does not say whose it is.
+	asked := r.WithContext(r.Context())
+	asked.URL = &url.URL{Path: clientPath, RawQuery: rawQuery}
+	return s.peersAlone(r, leavingChat{ranking: s.newCrossPoolRanking(asked, provider, poolModel, turn), agent: agentType, session: sessionID, path: clientPath, query: rawQuery,
 		alone: "local failover exhausted; best eligible peer account"}, leftBecause(reason))
 }
 
