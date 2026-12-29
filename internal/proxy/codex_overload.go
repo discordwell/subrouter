@@ -707,22 +707,13 @@ func (r *codexOverloadReroutes) allow(key string, limit int) bool {
 // after one failure the mark only ranks, so a warm session reconnects onto the
 // SAME account (its cache is there); after CapacityStickyEvictFailures in a row
 // it moves if the pool has an account that is not shedding. False once the
-// session has used its reroute budget. False, unmarked, for a conversation of
-// more than the failover's size cap (inputTokens): it stays on its account
-// like with the failover off (upstream c9303d3, #457).
+// session has used its reroute budget.
 //
 // It also records the marked model against the session (noteCapacityModel):
 // the reconnect's upgrade usually names no model, and without it the
 // reconnect would read no marks and never be capacity-evicted (PATCHES
 // section 27, fork plumbing).
-func (s Server) codexOverloadWebSocketReroute(agentType, sessionID, accountID, model, tier string, body []byte, inputTokens int64) bool {
-	if !s.CodexOverloadFailover.enabled() {
-		return false
-	}
-	if s.CodexOverloadFailover.failoverKeepsAccount(inputTokens) {
-		s.logFailoverKeptAccount("websocket", agentType, sessionID, accountID, inputTokens)
-		return false
-	}
+func (s Server) codexOverloadWebSocketReroute(agentType, sessionID, accountID, model, tier string, body []byte) bool {
 	key := azureCodexSessionKeyFor(agentType, sessionID)
 	if !s.codexOverloadRerouteCounts.allow(key, codexOverloadMaxWebSocketReroutes) {
 		return false

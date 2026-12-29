@@ -105,15 +105,18 @@ func (g *webSocketTurnGate) releaseAll() {
 	}
 }
 
-func (g *webSocketTurnGate) closeWhenRetired(closeIdle func()) (stop func()) {
+// closeWhenRetired has closeIdle end the socket between two turns once this process
+// retires. One that has retired before, or a socket for one turn, still serves the first.
+func (g *webSocketTurnGate) closeWhenRetired(oneTurn bool, closeIdle func()) (stop func()) {
 	g.closeIdle = closeIdle
 	select {
 	case <-g.lifecycle.Retired():
-		g.mu.Lock()
-		g.retired, g.firstTurnOwed = true, true
-		g.mu.Unlock()
+		oneTurn = true
 	default:
 	}
+	g.mu.Lock()
+	g.retired, g.firstTurnOwed = oneTurn, oneTurn
+	g.mu.Unlock()
 	done := make(chan struct{})
 	go func() {
 		select {

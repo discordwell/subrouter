@@ -75,14 +75,16 @@ func (s *Stage) comesOf(n int, how string, codex, socket, anew bool, a said, tim
 		took := "at once"
 		for _, d := range []time.Duration{10 * time.Second, time.Minute, 3 * time.Minute, 8*time.Minute + 30*time.Second} {
 			if got.Took > d {
-				took = "after more than " + strings.TrimSuffix(d.String(), "0s")
+				took = "after more than " + strings.Replace(d.String(), "m0s", "m", 1)
 			}
 		}
 		if times > 1 && got.By != "" && asked["a"] > 3 && asked["b"] > 3 { // both were asked until they were well again, and chance decides who was first
 			if then == strings.Repeat(" "+got.By[:min(1, len(got.By))], 2) {
 				then = " it stays there"
 			}
-			got.Body = strings.ReplaceAll(got.Body, got.By, "a or b")
+			if got.By != "" {
+				got.Body = strings.ReplaceAll(got.Body, got.By, "a or b")
+			}
 		}
 		out = fmt.Sprintf("%s, %s. Asked: a %s, b %s. Then%s", strings.ReplaceAll(strings.ReplaceAll(got.said(), first.Name, "a"), second.Name, "b"), took, tries(asked["a"]), tries(asked["b"]), then)
 	})
@@ -296,15 +298,19 @@ var loop = []Scenario{
 		}
 	}},
 	{"codex-is-throttled-for-a-moment-on-its-socket", virtual, func(s *Stage) {
-		// 429 route_rate_limit_exceeded, 31 times in 30 minutes on 2026-12-22. Over HTTP one turn is lent, and the chat stays.
+		// 429 route_rate_limit_exceeded, 31 times in 30 minutes on 2026-12-22, for 20 to 45 seconds. A turn on a socket waits
+		// the pause out, and the chat stays with its cache.
 		m := s.lab.machine("mac")
 		m.up()
 		m.hold(&Account{Name: "a", Codex: true, Week: 30, WeekRolls: hours(20)}, &Account{Name: "b", Codex: true, Week: 60, WeekRolls: hours(140)})
 		c := m.chat("x1", gpt)
 		c.SocketTurn()
-		s.set("a", func(a *Account) { a.Next = []Answer{{Shed: true, Wait: 30 * time.Second}} })
+		s.set("a", func(a *Account) { a.Next = []Answer{{Shed: true, Wait: 10 * time.Second}} })
 		c.SocketTurn()
-		for range 3 {
+		time.Sleep(2 * time.Minute)
+		s.set("a", func(a *Account) { a.Pauses = time.Now().Add(40 * time.Second) })
+		c.SocketTurn()
+		for range 2 {
 			time.Sleep(2 * time.Minute)
 			c.SocketTurn()
 		}

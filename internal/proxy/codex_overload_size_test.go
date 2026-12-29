@@ -3,11 +3,13 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -189,54 +191,63 @@ func TestCodexOverloadFailoverLargeConversationRetriesBeforeAzure(t *testing.T) 
 	}
 }
 
-// On a socket too a long conversation stays where its cache is when its account
-// is at capacity (the owner kept the 32k cap, PATCHES section 27). A chained
-// turn carries only its new input, so the size is learnt from the input tokens
-// that the turn before reported.
-func TestCodexWebSocketOverloadRerouteRespectsConversationSize(t *testing.T) {
-	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		for _, answer := range []string{
-			`{"type":"response.completed","response":{"id":"r","usage":{"input_tokens":200000,"output_tokens":5}}}`,
-			`{"type":"response.failed","response":{"error":{"code":"server_is_overloaded","message":"Selected model is at capacity."}}}`,
-		} {
-			if _, _, err := conn.ReadMessage(); err != nil {
-				return
+// docs/codex.md promises a long chat the wait for room on its own account. On a socket it got the refusal at
+// once (found by the review of 2026-12-28). A chained turn carries only its new input, so the size is learnt
+// from the input tokens that the turn before reported. OpenAI forgets what a refused turn was chained to, so
+// that one has to come whole on another socket.
+func TestALongCodexChatOnASocketWaitsForRoom(t *testing.T) {
+	const full = `{"type":"response.failed","response":{"error":{"code":"server_is_overloaded","message":"Selected model is at capacity."}}}`
+	const long = `{"type":"response.completed","response":{"id":"r","usage":{"input_tokens":200000,"output_tokens":5}}}`
+	for name, c := range map[string]struct {
+		turn string // the second one
+		want string
+		sent int
+	}{
+		"whole":   {`{"type":"response.create","model":"gpt-6-astra","input":[]}`, "response.completed", 4},
+		"chained": {`{"type":"response.create","model":"gpt-6-astra","previous_response_id":"r","input":[]}`, "close 1012", 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+			var sent atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := upgrader.Upgrade(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				for _, answer := range []string{long, full, full, long} {
+					if _, _, err := conn.ReadMessage(); err != nil {
+						return
+					}
+					sent.Add(1)
+					_ = conn.WriteMessage(websocket.TextMessage, []byte(answer))
+				}
+				_, _, _ = conn.ReadMessage()
+			}))
+			defer upstream.Close()
+			server := codexEgressServer(t, mustParseURL(t, upstream.URL), nil, 2)
+			server.CodexOverloadFailover = &CodexOverloadFailoverConfig{Enabled: true}
+			fastCapacityGaps(server.CodexOverloadFailover, time.Millisecond)
+			server.SchedulerRef = selectacct.NewSchedulerRef(server.Scheduler)
+			if _, err := server.Sessions.Put("codex", "long", "codex-account-0", ""); err != nil {
+				t.Fatal(err)
 			}
-			_ = conn.WriteMessage(websocket.TextMessage, []byte(answer))
-		}
-		_, _, _ = conn.ReadMessage()
-	}))
-	defer upstream.Close()
-	server := codexEgressServer(t, mustParseURL(t, upstream.URL), nil, 2)
-	server.CodexOverloadFailover = &CodexOverloadFailoverConfig{Enabled: true}
-	server.SchedulerRef = selectacct.NewSchedulerRef(server.Scheduler)
-	if _, err := server.Sessions.Put("codex", "ws-size", "codex-account-0", ""); err != nil {
-		t.Fatal(err)
-	}
-	proxy := newProxyTestServer(t, server.Handler())
-	conn, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(proxy.URL, "http")+"/backend-api/codex/responses", http.Header{"Session-Id": {"ws-size"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	defer conn.Close()
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	for _, want := range []string{"response.completed", "server_is_overloaded"} {
-		if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-6-astra","input":[]}`)); err != nil {
-			t.Fatal(err)
-		}
-		if _, body, err := conn.ReadMessage(); err != nil || !strings.Contains(string(body), want) {
-			t.Fatalf("the socket got %q (err %v), want %s on the same connection", body, err, want)
-		}
-	}
-	if server.SchedulerRef.CapacityMarks(accounts.ProviderCodex, "gpt-6-astra", "")[selectacct.ScoreKey(accounts.ProviderCodex, "codex-account-0")] > 0 {
-		t.Fatal("a conversation that stays marked its account at capacity")
+			conn := dialRegionWebSocket(t, newProxyTestServer(t, server.Handler()).URL, "long")
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			for turn, want := range []string{"response.completed", c.want} {
+				if err := conn.WriteMessage(websocket.TextMessage, []byte([]string{`{"type":"response.create","model":"gpt-6-astra","input":[]}`, c.turn}[turn])); err != nil {
+					t.Fatal(err)
+				}
+				if _, body, err := conn.ReadMessage(); !strings.Contains(fmt.Sprint(string(body), err), want) {
+					t.Fatalf("turn %d got %q (%v), want %s", turn, body, err, want)
+				}
+			}
+			chat, _ := server.Sessions.Get("codex", "long")
+			marked := server.SchedulerRef.CapacityMarks(accounts.ProviderCodex, "gpt-6-astra", "")[selectacct.ScoreKey(accounts.ProviderCodex, "codex-account-0")] > 0
+			if int(sent.Load()) != c.sent || chat.AccountID != "codex-account-0" || marked {
+				t.Fatalf("sent %d times, want %d. The chat is on %s, marked %v", sent.Load(), c.sent, chat.AccountID, marked)
+			}
+		})
 	}
 }
 

@@ -861,7 +861,9 @@ func (s Server) proxyHandler() http.Handler {
 			if !realtimeSocket && !forcedAccountSelection && !noRetry && boundLease == nil && s.CredentialBroker == nil {
 				tried = map[string]struct{}{}
 			}
-			s.proxyWebSocket(w, r, account, credentialLease, sessionAgentType, sessionID, userEmail, requestPoolModel, retryPoolModel, upstream, azureDivert, pendingSessionCommit, pendingSessionExpectedAccount, pendingSessionMoveReason, tried)
+			s.proxyWebSocket(w, r, socketUpgrade{account: account, lease: credentialLease, agent: sessionAgentType, session: sessionID, user: userEmail,
+				poolModel: requestPoolModel, model: retryPoolModel, moves: pendingSessionCommit, from: pendingSessionExpectedAccount, why: pendingSessionMoveReason,
+				tried: tried, divert: azureDivert})
 			return
 		}
 		proxyRequest := r.Clone(r.Context())

@@ -16,9 +16,22 @@ socket x13 opens
 socket turn x13 -> 200 hello from m1
 on its socket, the laptop's account meets its limit
   provider socket turn as m1
-socket turn x13 -> 429 usage_limit_reached: The usage limit has been reached
+socket x13 closes: websocket: close 1013: account quota exhausted; reconnecting with available account
+  provider opens a socket as b1
+socket x13 opens
+  provider socket turn as b1
+socket turn x13 -> 200 hello from b1
+  provider socket turn as b1
+socket turn x13 -> 200 hello from b1
+  provider socket turn as b1
+socket turn x13 -> 200 hello from b1
+on its socket, the box's account meets its limit, and the laptop's has room again
+  provider socket turn as b1
+socket x13 closes: websocket: close 1013: account quota exhausted; reconnecting with available account
+  provider opens a socket as m1
+socket x13 opens
   provider socket turn as m1
-socket turn x13 -> 429 usage_limit_reached: The usage limit has been reached
+socket turn x13 -> 200 hello from m1
   provider socket turn as m1
-socket turn x13 -> 429 usage_limit_reached: The usage limit has been reached
+socket turn x13 -> 200 hello from m1
 read usage: b1 m1

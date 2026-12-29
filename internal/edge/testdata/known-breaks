@@ -1,24 +1,13 @@
 # Promises that today's program breaks, and the step of the rebuild that ends each. This list only gets shorter.
 # step | promise | world or scenario | words of the break
-step 19 | served-while-anyone-can | codex-at-its-limit-and-room-on-the-box | usage_limit_reached
-step 19 | served-while-anyone-can | a-box | usage_limit_reached
-step 19 | served-while-anyone-can | rented | usage_limit_reached
-step 19 | served-while-anyone-can | two-boxes | usage_limit_reached
 step 16 | outage-waited-out | two-boxes | is paused after a rate limit
-step 19 | served-while-anyone-can | late-answers | usage_limit_reached
 step 18 | outage-waited-out | a-box-moves-and-lacks-its-tokens-for-ten-seconds | 401 "unauthorized"
-step 19 | served-while-anyone-can | tunnels | usage_limit_reached
-step 19 | served-while-anyone-can | shared-resets | usage_limit_reached
 step 19 | shown-as-told | what-a-refusal-teaches | says that the chat lives on
-step 19 | warm-chat-stays | codex-is-throttled-for-a-moment-on-its-socket | went from a to b
 step 19 | warm-chat-stays | a-new-chat-is-put-off | went from
-step 19 | warm-chat-stays | a-codex-agent-leaves-in-the-middle | went from a to b
 step 19 | served-while-anyone-can | hearsay | usage_limit_reached
 step 19 | warm-chat-stays | hearsay | gpt-5.6-codex
 step 16 | shown-as-told | hearsay | of its Fable are used by the page
 step 19 | served-while-anyone-can | hearsay | rate_limit_exceeded
-step 19 | served-while-anyone-can | codex | rate_limit_exceeded
-step 19 | warm-chat-stays | codex | gpt-5.6-codex
 step 19 | served-while-anyone-can | a-hundred-chats-and-one-account | no non-exhausted claude accounts available
 step 16 | shown-as-told | hearsay | the page calls it used up until
 step 19 | warm-chat-stays | codex | which had put it off before
@@ -27,10 +16,7 @@ step 19 | warm-chat-stays | hearsay | the next one that it is lent to while its 
 step 19 | served-while-anyone-can | hearsay | is paused after a rate limit
 step 16 | served-while-anyone-can | hearsay | claude refused the login of account
 step 16 | shown-as-told | hearsay | of its five hours are used by the page
-step 19 | served-while-anyone-can | codex | no non-exhausted codex accounts available
-step 19 | served-while-anyone-can | codex | usage_limit_reached
 step 16 | shown-as-told | hearsay | the page shows no limit at all
 step 16 | shown-as-told | hearsay | of its week are used by the page
 step 19 | shown-as-told | hearsay | says that the chat lives on
 step 5 | shown-as-told | crowds | , and its owner keeps a share of it
-step 19 | served-while-anyone-can | crowds | usage_limit_reached

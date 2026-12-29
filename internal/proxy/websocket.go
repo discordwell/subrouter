@@ -5,192 +5,239 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/session"
 	"github.com/gorilla/websocket"
 )
 
-// proxyWebSocket opens the client's socket on account. When the provider refuses
-// it for that account, the next one opens it. tried is the accounts refused so
-// far, nil for a socket that no other account may open.
-func (s Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, account accounts.Account, credentialLease *broker.Lease, agentType, sessionID, userEmail, poolModel, compatibilityModel string, upstream *url.URL, azureDivert func(model string) bool, pendingSessionCommit bool, pendingSessionExpectedAccount string, pendingSessionMoveReason accountMoveReason, tried map[string]struct{}) {
+// socketUpgrade is a client's request for a socket, and the account that it opens on.
+type socketUpgrade struct {
+	account              accounts.Account
+	lease                *broker.Lease // where the account is a lent one
+	agent, session, user string
+	// poolModel is what the account is chosen for, and model what the turns are taken for that name none.
+	poolModel, model string
+	// moves: the chat leaves the account from for account, which is written down once the socket is open.
+	moves bool
+	from  string
+	why   accountMoveReason
+	// tried is the accounts that have refused the socket, nil where no other one may open it.
+	tried map[string]struct{}
+	// lent: account serves one turn for the chat's own, which pauses. The chat stays there, and the
+	// socket ends after the turn, or the next ones would find no cache.
+	lent bool
+	// divert is the paid way out for a turn that the pool has no room for, or nil.
+	divert func(model string) bool
+}
+
+// openedSocket is a socket that the provider has opened.
+type openedSocket struct {
+	conn     *websocket.Conn
+	response *http.Response
+	url      string
+	host     string
+	headers  http.Header
+	region   int
+	plan     *codexWebSocketRegionPlan
+	// ends has the account count this socket no longer.
+	ends func()
+}
+
+// proxyWebSocket opens the client's socket at the provider and carries it.
+func (s Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, up socketUpgrade) {
 	if !webSocketOriginAllowed(r) {
 		http.Error(w, "websocket origin not allowed", http.StatusForbidden)
 		return
 	}
-
-	// A WebSocket is one long-lived physical attempt on the selected account.
-	// Keep it in the same live-load signal as streaming HTTP until the
-	// connection ends. Broker leases are centrally selected and do not use the
-	// local SchedulerRef, so they stay outside this accounting.
-	//
-	// It takes no admission slot. Upstream #589 held one of an account's six
-	// for the socket's whole life, but a Codex socket stays open, idle,
-	// between turns (PATCHES §33, §38: turns are counted, not sockets), and
-	// this fork's placement neither reads free slots nor spills Codex: the
-	// seventh session pinned to an account hung on its upgrade, and every
-	// model-less Codex request on that account queued behind it, until some
-	// other socket on the account closed.
-	releaseInflight := func() {}
-	if s.SchedulerRef != nil && s.CredentialBroker == nil {
-		releaseInflight = s.SchedulerRef.BeginInflight(schedulerAccountProvider(account.Provider), account.ID)
+	if up.tried != nil && s.pausesLong(up.account, up.poolModel) {
+		if next, err := s.nextForSocket(r, up, true); err == nil {
+			s.opensOn(r, &up, next, "")
+		}
 	}
-	defer releaseInflight()
+	for {
+		// Recorded for each try, under an id of its own.
+		r := r.WithContext(withTranscriptRequestID(r.Context(), nextTranscriptRequestID()))
+		opened, next := s.openSocket(w, r, &up)
+		if next {
+			continue
+		}
+		if opened != nil {
+			defer opened.ends()
+			s.carryOpenSocket(w, r, up, opened)
+		}
+		return
+	}
+}
 
-	upstreamURL := cloneURL(r.URL)
-	upstreamURL.Scheme = websocketScheme(upstream.Scheme)
-	upstreamURL.Host = upstream.Host
-	upstreamURL.Path = joinURLPath(upstream.Path, s.pathForUpstream(upstreamURL.Path, account))
-	upstreamURL.RawPath = ""
+// pausesLong is whether the account pauses for longer than a turn on a socket would wait.
+func (s Server) pausesLong(account accounts.Account, poolModel string) bool {
+	_, long := s.admissionGate().pauses(schedulerAccountProvider(account.Provider), poolModel, time.Now().Add(socketWaits))[account.ID]
+	return long
+}
+
+// nextForSocket is another account that may open the socket. passing: its own one only pauses.
+func (s Server) nextForSocket(r *http.Request, up socketUpgrade, passing bool) (accounts.Account, error) {
+	up.tried[up.account.ID] = struct{}{}
+	return s.oauthRetryCandidate(r.Context(), up.account.Provider, up.agent, up.session, up.user, up.poolModel, up.tried, codexOAuthRequiredPath(r.URL.Path), passing)
+}
+
+// opensOn has the socket open on another account. why is the reason for which the chat leaves its own, and ""
+// where that one only pauses. Then the chat stays, but for one that nobody has answered yet: that one has
+// no cache there, and lives where it is served.
+func (s Server) opensOn(r *http.Request, up *socketUpgrade, account accounts.Account, why accountMoveReason) {
+	markTrafficAccount(r.Context(), account.ID)
+	if s.Sessions != nil && why == "" && !up.moves {
+		if chat, known := s.Sessions.Get(up.agent, up.session); known && chat.AnsweredAt.IsZero() {
+			why = accountMovePlacement
+		}
+	}
+	if up.lent = why == "" && !up.moves; why != "" {
+		if !up.moves {
+			up.from = up.account.ID
+		}
+		up.moves, up.why = true, why
+	}
+	up.account = account
+}
+
+// openSocket dials the provider. Where it refuses the account, next is true once up names another one.
+// With neither a socket nor a next account the client has its answer.
+func (s Server) openSocket(w http.ResponseWriter, r *http.Request, up *socketUpgrade) (opened *openedSocket, next bool) {
+	account := up.account
+	upstream := s.upstreamForRequest(r.URL.Path, account)
+	at := cloneURL(r.URL)
+	at.Scheme = websocketScheme(upstream.Scheme)
+	at.Host = upstream.Host
+	at.Path = joinURLPath(upstream.Path, s.pathForUpstream(at.Path, account))
+	at.RawPath = ""
 
 	headers := r.Header.Clone()
 	stripWebSocketDialHeaders(headers)
 	session.StripSubrouterHeaders(headers)
-	s.setDelegatedSessionHeaders(headers, agentType, sessionID)
+	s.setDelegatedSessionHeaders(headers, up.agent, up.session)
 	stripOutboundForwardingHeaders(headers)
 	if !s.upstreamIsSubrouter() {
 		// 2026-11-23: no subrouter-internal header reaches a provider (PATCHES 101).
 		stripInternalHeaders(headers)
 	}
-	setAccountAuthHeaders(headers, account, compatibilityModel)
-	transcriptRequestID := nextTranscriptRequestID()
-	r = r.WithContext(withTranscriptRequestID(r.Context(), transcriptRequestID))
-	s.recordWebSocketMeta(r, transcriptRequestID, upstreamURL, headers, agentType, sessionID, userEmail, account, upstream)
+	setAccountAuthHeaders(headers, account, up.model)
+	s.recordWebSocketMeta(r, transcriptRequestIDFrom(r.Context()), at, headers, up.agent, up.session, up.user, account, upstream)
 
-	regionPlan := codexWebSocketRegionPlanFrom(r.Context())
-	if regionPlan != nil && regionPlan.allFaulted {
+	plan := codexWebSocketRegionPlanFrom(r.Context())
+	if plan != nil && plan.allFaulted {
 		http.Error(w, errCodexRegionsFaulted.Error(), http.StatusServiceUnavailable)
-		return
+		return nil, false
+	}
+	// The socket counts among what runs on its account until it ends. It takes no place in the
+	// account's queue: Codex keeps it open between turns, and seven idle ones would have held up
+	// every other chat of the account (PATCHES §33, §38).
+	ends := func() {}
+	if s.SchedulerRef != nil && s.CredentialBroker == nil {
+		ends = s.SchedulerRef.BeginInflight(schedulerAccountProvider(account.Provider), account.ID)
 	}
 	dialed := time.Now()
-	upstreamConn, response, upstreamSlot, err := s.dialCodexWebSocket(r.Context(), regionPlan, upstreamURL.String(), headers)
-	if err != nil {
-		status := 502
-		if response != nil {
-			status = response.StatusCode
-		}
-		// Log it. A failed dial previously produced no log line at all, so a
-		// client seeing "Connection reset without closing handshake" left
-		// nothing behind to explain it: the whole log had zero websocket
-		// entries despite every attempt failing. The upstream's status and the
-		// first bytes of its body are what distinguish an edge challenge from
-		// an origin rejection, and they are discarded once this returns.
-		if s.Logger != nil {
-			s.Logger.Warn("websocket upstream dial failed",
-				"agent", agentType,
-				"session", sessionID,
-				"account", account.ID,
-				"upstream", upstreamURL.Host,
-				"region", s.codexRegions.name(upstreamSlot),
-				"path", upstreamURL.Path,
-				"status", status,
-				"error", err,
-				"upstream_server", websocketResponseHeader(response, "Server"),
-				"cf_mitigated", websocketResponseHeader(response, "Cf-Mitigated"),
-				"cf_ray", websocketResponseHeader(response, "Cf-Ray"),
-				"content_type", websocketResponseHeader(response, "Content-Type"))
-		}
-		message := err.Error()
-		if credentialLease != nil {
-			var responseHeader http.Header
-			if response != nil {
-				responseHeader = response.Header
-			}
-			s.reportCredentialLease(
-				credentialLease.ID,
-				account.Provider,
-				account.AuthMode,
-				status,
-				responseHeader,
-			)
-		} else if refused, reason := s.markRefusedSocket(account, poolModel, response); refused {
-			pickErr := errors.New("no other account may open this socket")
-			var next accounts.Account
-			if tried != nil {
-				tried[account.ID] = struct{}{}
-				next, pickErr = s.oauthRetryCandidate(r.Context(), account.Provider, agentType, sessionID, userEmail, poolModel, tried, codexOAuthRequiredPath(r.URL.Path), false)
-			}
-			if pickErr == nil && reason != "" && handsBack(w, r, string(reason)) {
-				return
-			}
-			if pickErr == nil {
-				releaseInflight()
-				markTrafficAccount(r.Context(), next.ID)
-				if reason != "" {
-					if !pendingSessionCommit {
-						pendingSessionExpectedAccount = account.ID
-					}
-					pendingSessionCommit, pendingSessionMoveReason = true, reason
-				}
-				s.proxyWebSocket(w, r, next, nil, agentType, sessionID, userEmail, poolModel, compatibilityModel, s.upstreamForRequest(r.URL.Path, next), azureDivert,
-					pendingSessionCommit, pendingSessionExpectedAccount, pendingSessionMoveReason, tried)
-				return
-			}
-			if reason == accountMoveCredential {
-				var others []accounts.Account // that may open the socket too
-				if tried != nil {
-					others = filterAccountsForProvider(s.accountListContext(r.Context()), accounts.ProviderCodex)
-				}
-				pickErr = s.loginRefusedError(account, others, poolModel)
-			}
-			if reason == accountMoveCredential || reason == accountMoveUsageLimit && tried != nil {
-				w.Header().Set(subrouterReasonHeader, accountSelectionFailureReason(pickErr))
-				s.writeAccountSelectionUnavailable(w, r, pickErr)
-				return
-			}
-		}
-		if status == http.StatusTooManyRequests {
-			// Codex ends a turn whose 429 names no time.
-			w.Header().Set("Retry-After", strconv.FormatInt(s.clientRetryAfter(r, ceilSeconds(time.Until(s.pauseEnds(account.Provider, poolModel, "", time.Now())))), 10))
-		}
-		http.Error(w, message, status)
-		return
+	conn, response, region, err := s.dialCodexWebSocket(r.Context(), plan, at.String(), headers)
+	if err == nil {
+		s.hearLogin(account, nil, dialed)
+		return &openedSocket{conn: conn, response: response, url: at.String(), host: at.Host, headers: headers, region: region, plan: plan, ends: ends}, false
 	}
-	s.hearLogin(account, nil, dialed)
-	link := newWebSocketUpstreamLink(upstreamConn)
-	link.setRegion(upstreamSlot)
-	link.regional = regionPlan != nil
+	ends()
+	status, answered := http.StatusBadGateway, http.Header(nil)
+	if response != nil {
+		status, answered = response.StatusCode, response.Header
+	}
+	// The provider's status and headers tell a challenge of its edge from a refusal of its own,
+	// and they are gone once this returns.
+	if s.Logger != nil {
+		s.Logger.Warn("websocket upstream dial failed",
+			"agent", up.agent,
+			"session", up.session,
+			"account", account.ID,
+			"upstream", at.Host,
+			"region", s.codexRegions.name(region),
+			"path", at.Path,
+			"status", status,
+			"error", err,
+			"upstream_server", answered.Get("Server"),
+			"cf_mitigated", answered.Get("Cf-Mitigated"),
+			"cf_ray", answered.Get("Cf-Ray"),
+			"content_type", answered.Get("Content-Type"))
+	}
+	if up.lease != nil {
+		s.reportCredentialLease(up.lease.ID, account.Provider, account.AuthMode, status, answered)
+	} else if refused, reason := s.markRefusedSocket(account, up.poolModel, response); refused {
+		other, pickErr := accounts.Account{}, errors.New("no other account may open this socket")
+		if up.tried != nil {
+			other, pickErr = s.nextForSocket(r, *up, false)
+		}
+		if pickErr == nil {
+			if reason != "" && handsBack(w, r, string(reason)) {
+				return nil, false
+			}
+			s.opensOn(r, up, other, reason)
+			return nil, true
+		}
+		if reason == accountMoveCredential {
+			var others []accounts.Account // that may open the socket too
+			if up.tried != nil {
+				others = filterAccountsForProvider(s.accountListContext(r.Context()), accounts.ProviderCodex)
+			}
+			pickErr = s.loginRefusedError(account, others, up.poolModel)
+		}
+		if reason == accountMoveCredential || reason == accountMoveUsageLimit && up.tried != nil {
+			w.Header().Set(subrouterReasonHeader, accountSelectionFailureReason(pickErr))
+			s.writeAccountSelectionUnavailable(w, r, pickErr)
+			return nil, false
+		}
+	}
+	if status == http.StatusTooManyRequests {
+		// Codex ends a turn whose 429 names no time.
+		w.Header().Set("Retry-After", strconv.FormatInt(s.clientRetryAfter(r, ceilSeconds(time.Until(s.pauseEnds(account.Provider, up.poolModel, "", time.Now())))), 10))
+	}
+	http.Error(w, err.Error(), status)
+	return nil, false
+}
+
+// carryOpenSocket answers the client's upgrade and carries the socket until one side ends it.
+func (s Server) carryOpenSocket(w http.ResponseWriter, r *http.Request, up socketUpgrade, opened *openedSocket) {
+	account := up.account
+	link := newWebSocketUpstreamLink(opened.conn)
+	link.setRegion(opened.region)
+	link.regional = opened.plan != nil
 	defer link.close()
-	if response != nil && response.Body != nil {
-		defer response.Body.Close()
+	responseHeader := http.Header{}
+	if opened.response != nil {
+		if opened.response.Body != nil {
+			defer opened.response.Body.Close()
+		}
+		responseHeader = cloneWebSocketResponseHeaders(opened.response.Header)
 	}
 
-	// A SUCCESSFUL upgrade used to log nothing at all. Only the dial failure
-	// above had a log line, so a working pool produced an empty log while a
-	// broken one was loud -- exactly backwards. Codex opens every model turn as
-	// a websocket, so on a daemon serving Codex this was every turn: the account
-	// that spent the quota appeared nowhere.
-	//
-	// Same message as the HTTP path on purpose, with the same fields in the same
-	// order, so existing greps and log tooling pick both up and `transport`
-	// tells them apart.
+	// The line of a turn over HTTP, with the same fields in the same order. transport tells
+	// them apart.
 	if s.Logger != nil {
 		s.Logger.Info("proxy request",
-			"agent", agentType,
-			"session", sessionID,
-			"user_hash", userEmailHash(userEmail),
+			"agent", up.agent,
+			"session", up.session,
+			"user_hash", userEmailHash(up.user),
 			"account", account.ID,
 			"method", r.Method,
 			"path", r.URL.Path,
-			"upstream", upstreamURL.Host,
+			"upstream", opened.host,
 			"transport", "websocket",
 			"remote_addr", clientRemoteIP(r),
 			"user_agent", r.UserAgent(),
 			"caller", requestCallerLabel(r))
 	}
 
-	upgrader := websocket.Upgrader{}
-	responseHeader := http.Header{}
-	if response != nil {
-		responseHeader = cloneWebSocketResponseHeaders(response.Header)
-	}
 	// Name the account, as HTTP responses do: when this daemon is the peer,
 	// the forwarding side records it on the session's hold, which otherwise
 	// could only say "somewhere on the peer".
@@ -198,35 +245,40 @@ func (s Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, account a
 		responseHeader.Set(subrouterAccountHeader, account.ID)
 	}
 	hideServingAccount(r, responseHeader)
-	if regionPlan != nil {
-		responseHeader.Set(codexRegionHeader, s.codexRegions.name(upstreamSlot))
+	if link.regional {
+		responseHeader.Set(codexRegionHeader, s.codexRegions.name(opened.region))
 	}
-	clientConn, err := upgrader.Upgrade(w, r, responseHeader)
+	clientConn, err := (&websocket.Upgrader{}).Upgrade(w, r, responseHeader)
 	if err != nil {
 		return
 	}
 	markWebSocketUpgraded(r.Context())
 	defer clientConn.Close()
-	if pendingSessionCommit {
-		if err := s.commitSuccessfulHTTPResponseWithReason(nil, agentType, sessionID, pendingSessionExpectedAccount, account.ID, userEmail, pendingSessionMoveReason); err != nil {
+	if up.moves {
+		if err := s.commitSuccessfulHTTPResponseWithReason(nil, up.agent, up.session, up.from, account.ID, up.user, up.why); err != nil {
 			if s.Logger != nil {
-				s.Logger.Warn("closing websocket after session reassignment persistence failed", "agent", agentType, "session", sessionID, "account", account.ID, "error", err)
+				s.Logger.Warn("closing websocket after session reassignment persistence failed", "agent", up.agent, "session", up.session, "account", account.ID, "error", err)
 			}
 			return
 		}
 	}
 	clientConn.SetReadLimit(maxWebSocketMessageBytes)
-	upstreamConn.SetReadLimit(maxWebSocketMessageBytes)
+	opened.conn.SetReadLimit(maxWebSocketMessageBytes)
 
-	modelState := &webSocketModelState{
-		model:    compatibilityModel,
+	turns := &webSocketModelState{
+		model:    up.model,
 		turns:    webSocketTurnGate{lifecycle: s.Lifecycle},
 		realtime: codexLivePath(r.URL.Path),
 	}
-	defer modelState.turns.releaseAll()
-	if account.Provider == accounts.ProviderCodex && !modelState.realtime {
-		stopWatching := modelState.turns.closeWhenRetired(func() {
-			closeWebSocketWithServiceRestart(clientConn, "subrouter is restarting; reconnect")
+	defer turns.turns.releaseAll()
+	codexTurns := account.Provider == accounts.ProviderCodex && !turns.realtime
+	if codexTurns {
+		why := "subrouter is restarting; reconnect"
+		if up.lent {
+			why = "this was one turn on another account; reconnect"
+		}
+		stopWatching := turns.turns.closeWhenRetired(up.lent, func() {
+			closeWebSocketWithServiceRestart(clientConn, why)
 			link.close()
 		})
 		defer stopWatching()
@@ -235,83 +287,102 @@ func (s Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, account a
 	// turn there behind the open socket, a few times, before falling back
 	// to the 1012 reconnect (upstream #666). Dormant without egress regions
 	// (SUBROUTER_CODEX_EGRESS_PROXIES): link.regional is false.
-	modelState.regionRetry = link.regional && !modelState.realtime &&
-		account.Provider == accounts.ProviderCodex
-	if modelState.regionRetry {
-		regionKey := azureCodexSessionKeyFor(agentType, sessionID)
-		link.redial = func(ctx context.Context) (*websocket.Conn, error) {
-			slot := link.nextRedialSlot(s.codexRegions, webSocketTurnModel(modelState, compatibilityModel), codexFaultFrom(r.Context()), regionKey)
-			conn, response, err := s.codexWebSocketDialer(slot).DialContext(ctx, upstreamURL.String(), headers)
-			if err == nil {
-				link.setRegion(slot)
-			} else if response == nil && slot != codexRegionLocalSlot && ctx.Err() == nil {
-				s.codexRegions.note(webSocketTurnModel(modelState, compatibilityModel), slot, true)
-				link.markRegionTried(slot)
-			}
-			if response != nil && response.Body != nil {
-				_ = response.Body.Close()
-			}
-			if err != nil {
-				if response != nil && response.StatusCode == http.StatusUnauthorized {
-					// A dead credential does not recover by waiting. Retire it
-					// like any other 401 so the 1012 reconnect the retry falls
-					// back to lands on another account.
-					s.markAccountExhaustedCredentialForAccount(account)
-					if credentialLease != nil {
-						s.reportCredentialLease(credentialLease.ID, account.Provider, account.AuthMode, response.StatusCode, response.Header)
-					}
-					return nil, webSocketRedialCredentialError{err: err}
-				}
-				return nil, err
-			}
-			conn.SetReadLimit(maxWebSocketMessageBytes)
-			return conn, nil
-		}
+	if turns.regionRetry = link.regional && codexTurns; turns.regionRetry {
+		link.redial = s.redialOtherRegion(r, up, opened, link, turns)
 	}
 	if s.TokenUsage != nil {
-		modelState.usageClient, modelState.usageClientBlocking = s.TokenUsage.tokenUsageClient(r, userEmail)
-		if tokenUsageTrackedSession(r, sessionID) {
-			modelState.usageSessionKey = tokenUsageSessionKey(account.Provider, agentType, sessionID)
+		turns.usageClient, turns.usageClientBlocking = s.TokenUsage.tokenUsageClient(r, up.user)
+		if tokenUsageTrackedSession(r, up.session) {
+			turns.usageSessionKey = tokenUsageSessionKey(account.Provider, up.agent, up.session)
 		}
 	}
-	var leaseFailureReported atomic.Bool
-	reportLeaseFailure := func(statusCode int) {
-		if credentialLease == nil ||
-			!leaseFailureReported.CompareAndSwap(false, true) {
-			return
+	var reported sync.Once // a lease hears of one outcome
+	report := func(status int) {
+		if up.lease != nil {
+			reported.Do(func() { s.reportCredentialLease(up.lease.ID, account.Provider, account.AuthMode, status, nil) })
 		}
-		s.reportCredentialLease(
-			credentialLease.ID,
-			account.Provider,
-			account.AuthMode,
-			statusCode,
-			nil,
-		)
 	}
+	carried := &socketRelay{Server: s, r: r, account: account, agent: up.agent, session: up.session, user: up.user, poolModel: up.poolModel,
+		turns: turns, client: clientConn, link: link, refused: report, mayMove: up.tried != nil || up.lease != nil, divert: up.divert}
 	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		s.copyWebSocketMessages(r.Context(), account.Provider, agentType, sessionID, userEmail, account.ID, poolModel, modelState, "client_to_upstream", clientConn, link, nil, nil, false)
+	wg.Go(func() {
+		carried.toProvider()
 		link.close()
-	}()
-	go func() {
-		defer wg.Done()
-		s.copyWebSocketMessages(r.Context(), account.Provider, agentType, sessionID, userEmail, account.ID, poolModel, modelState, "upstream_to_client", clientConn, link, reportLeaseFailure, azureDivert,
-			credentialLease == nil && s.CredentialBroker == nil && (s.peerForwardingAllowed(r) || decidedBehind(r)))
+	})
+	wg.Go(func() {
+		carried.toClient()
 		_ = clientConn.Close()
-	}()
+	})
 	wg.Wait()
-	if credentialLease != nil &&
-		leaseFailureReported.CompareAndSwap(false, true) {
-		s.reportCredentialLease(
-			credentialLease.ID,
-			account.Provider,
-			account.AuthMode,
-			http.StatusSwitchingProtocols,
-			nil,
-		)
+	report(http.StatusSwitchingProtocols)
+}
+
+// redialOtherRegion opens the socket anew for a turn that its region has no room for.
+func (s Server) redialOtherRegion(r *http.Request, up socketUpgrade, opened *openedSocket, link *webSocketUpstreamLink, turns *webSocketModelState) func(context.Context) (*websocket.Conn, error) {
+	account, key := up.account, azureCodexSessionKeyFor(up.agent, up.session)
+	return func(ctx context.Context) (*websocket.Conn, error) {
+		slot := link.nextRedialSlot(s.codexRegions, webSocketTurnModel(turns, up.model), codexFaultFrom(r.Context()), key)
+		conn, response, err := s.codexWebSocketDialer(slot).DialContext(ctx, opened.url, opened.headers)
+		if err == nil {
+			link.setRegion(slot)
+		} else if response == nil && slot != codexRegionLocalSlot && ctx.Err() == nil {
+			s.codexRegions.note(webSocketTurnModel(turns, up.model), slot, true)
+			link.markRegionTried(slot)
+		}
+		if response != nil && response.Body != nil {
+			_ = response.Body.Close()
+		}
+		if err != nil {
+			if response != nil && response.StatusCode == http.StatusUnauthorized {
+				// A dead credential does not recover by waiting. Retire it
+				// like any other 401 so the 1012 reconnect the retry falls
+				// back to lands on another account.
+				s.markAccountExhaustedCredentialForAccount(account)
+				if up.lease != nil {
+					s.reportCredentialLease(up.lease.ID, account.Provider, account.AuthMode, response.StatusCode, response.Header)
+				}
+				return nil, webSocketRedialCredentialError{err: err}
+			}
+			return nil, err
+		}
+		conn.SetReadLimit(maxWebSocketMessageBytes)
+		return conn, nil
 	}
+}
+
+// anotherTakes is whether an account of this daemon or of another box would take the chat of a socket
+// whose own account has met its limit.
+func (s Server) anotherTakes(r *http.Request, agent, sessionID, model string) bool {
+	if s.Front == nil || !s.peerForwardingAllowed(r) {
+		return false
+	}
+	r = r.Clone(r.Context())
+	r.Header.Del("ChatGPT-Account-ID") // the spent account's, which is no box's business
+	question := s.questionFor(r, agent, sessionID, model, nil)
+	takes := func(offers []accountOffer) bool { return slices.ContainsFunc(offers, accountOffer.takes) }
+	asked := []string{"this machine"}
+	var here []accountOffer
+	if own, err := question.request(r.Context(), ""); err == nil {
+		here, _ = s.offersFor(own)
+	}
+	found := takes(here)
+	if !found {
+		// The next socket is a new request of this daemon's own front, which reaches every box that is there
+		// by then, and not only those that were when this one opened. Another machine's front has said which
+		// it reaches.
+		turn := relayTurnOf(r.Context())
+		boxes := slices.DeleteFunc(slices.Clone(s.peers()), func(p *RemotePool) bool {
+			return !p.allows(clientRemoteIP(r)) || turn != nil && !turn.here && !p.handsTo(r.Context())
+		})
+		for _, h := range s.askBoxes(r.Context(), 0, time.Now().Add(relay.AskFor), boxes, question, func() bool { return false }, heardBox.hasRoom) {
+			asked, found = append(asked, h.String()), found || takes(h.Offers)
+		}
+		progressOf(r.Context()).at(phaseWebSocketOpen, "") // askBoxes leaves a request that still chooses
+	}
+	if s.Logger != nil {
+		s.Logger.Info("a chat on a socket met its account's limit", "agent", agent, "session", sessionID, "another_takes_it", found, "asked", strings.Join(asked, ", "))
+	}
+	return found
 }
 
 func webSocketOriginAllowed(r *http.Request) bool {
