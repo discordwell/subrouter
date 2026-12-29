@@ -9,45 +9,35 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
-// Run as root, `subrouter token` hands everything it creates in the state dir
-// to the dir's owner: the token file, and the lock beside it. A root-owned
-// 0600 lock refused the daemon's user every later mint and revoke -- the
-// documented `sudo -u subrouter subrouter token revoke` included -- until
-// someone reran it as root.
-func TestRootRunHandsTheLockAndTheFileToTheStateDirOwner(t *testing.T) {
-	store, _ := testStore(t)
+// What a run as root makes in the state folder belongs to the folder's owner. A lock that stayed root's refused the
+// daemon's user every later mint and revoke.
+func TestWhatRootMakesBelongsToTheOwnerOfTheFolder(t *testing.T) {
+	store, _, _ := testStore(t)
 	info, err := os.Stat(filepath.Dir(store.Path))
 	if err != nil {
 		t.Fatal(err)
 	}
-	owner := info.Sys().(*syscall.Stat_t)
-	if owner.Uid == 0 {
+	owner := int(info.Sys().(*syscall.Stat_t).Uid)
+	if owner == 0 {
 		t.Skip("the state dir is root's own; there is no other owner to hand files to")
 	}
 	var mu sync.Mutex
-	chowned := map[string]int{}
+	given := map[string]int{}
 	fsutil.ActAsRootForTest(t, func(name string, uid int) {
 		mu.Lock()
 		defer mu.Unlock()
-		chowned[filepath.Base(name)] = uid
+		name, _, _ = strings.Cut(filepath.Base(name), ".tmp-")
+		given[strings.TrimPrefix(name, ".")] = uid
 	})
-
-	mint(t, store, "alice", RoleMembership)
-
-	if uid, ok := chowned[FileName+".lock"]; !ok || uid != int(owner.Uid) {
-		t.Fatalf("lock file not handed to the state dir owner %d: %v", owner.Uid, chowned)
-	}
-	handed := false
-	for name, uid := range chowned {
-		if strings.HasPrefix(name, "."+FileName+".tmp-") && uid == int(owner.Uid) {
-			handed = true
+	mint(t, store, "alice", RoleMembership, time.Hour)
+	for _, name := range []string{FileName, FileName + ".lock"} {
+		if uid, ok := given[name]; !ok || uid != owner {
+			t.Errorf("%s was given to nobody or to another than %d: %v", name, owner, given)
 		}
-	}
-	if !handed {
-		t.Fatalf("token file not handed to the state dir owner %d: %v", owner.Uid, chowned)
 	}
 }
