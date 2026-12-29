@@ -463,17 +463,17 @@ func TestAddingAnAccountWaitsForNoUsagePage(t *testing.T) {
 		if err := store.SaveStored(proxyStoredOAuthAccount("ann@example.com", "ann", time.Now().Add(time.Hour))); err != nil {
 			t.Fatal(err)
 		}
-		asked := false
+		var asked atomic.Bool
 		ref := NewAccountRef(store, nil, &http.Client{Transport: proxyRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-			asked = true
+			asked.Store(true)
 			<-r.Context().Done()
 			return nil, r.Context().Err()
 		})})
 		ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
 		began := time.Now()
 		got := serveProtectedAccountImport(Server{AccountRef: ref, SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)), AdminToken: "secret"}.Handler(), keyImport("apikey:new", "sk-new"))
-		if waited := time.Since(began); got.Code != http.StatusOK || !asked || waited > ScoreSweepTimeout {
-			t.Errorf("%d %s after %s, and the page was asked for: %v", got.Code, got.Body, waited, asked)
+		if waited := time.Since(began); got.Code != http.StatusOK || !asked.Load() || waited > ScoreSweepTimeout {
+			t.Errorf("%d %s after %s, and the page was asked for: %v", got.Code, got.Body, waited, asked.Load())
 		}
 		time.Sleep(3 * time.Minute) // longer than the front of a test lives
 	})

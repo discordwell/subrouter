@@ -157,6 +157,7 @@ func (s Server) proxyCaller(r *http.Request) (requestCaller, bool) {
 	return requestCaller{}, false
 }
 
+// turnCaller is proxyCaller without a word in the log. Of a caller who may not, it says whose token was shown.
 func (s Server) turnCaller(r *http.Request) (requestCaller, bool) {
 	shown := bearerToken(r.Header.Get("Authorization"))
 	c := s.who(r, shown)
