@@ -16,6 +16,7 @@ Tools and docs for running this fork on your own Mac and, optionally, your own L
 | `skills/subrouter/` | A Claude Code skill for agents that inspect or operate a subrouter install. `skills/README.md` says how to install it. |
 | `skills/revive-workflow-agents/` | A Claude Code skill and `wf_revive.py`: continues workflow agents that died in an outage from their saved transcripts, and starts their runs again without redoing finished stages. The skill also holds the standard prefix for workflow scripts. |
 | `hooks/` | Privacy hooks. `pre-commit`, `commit-msg` and `pre-push` refuse a value they find on your machine (account names, tailnet addresses, your email). Install with `git config core.hooksPath ops/hooks`; `hooks/README.md` has the details. |
+| `askcheck/` | Fails when the program makes a request in a place that is not on its list, which says for each whom it asks and why. |
 | `docscheck/` | Fails when a page here, the front page or `AGENTS.md` names a path, link, setting or route that the tree does not have. |
 | `plant/` | Says by machine which test is needed: it plants thousands of small mistakes in a copy of the program and looks who notices each. Linux only. |
 | `publiccheck/` | Fails CI on a tailnet address outside the placeholder blocks. It holds no private values. |
