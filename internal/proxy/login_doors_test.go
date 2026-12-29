@@ -59,6 +59,9 @@ func newLoginDoors(t *testing.T) *loginDoors {
 			status, body = d.turn()
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if strings.HasPrefix(body, "event:") {
+			w.Header().Set("Content-Type", "text/event-stream")
+		}
 		w.WriteHeader(status)
 		_, _ = io.WriteString(w, body)
 	}))
@@ -174,6 +177,21 @@ func TestEveryDoorSaysTheSameOfALogin(t *testing.T) {
 		}
 		d.turn = works
 		d.all("taken again", true)
+	})
+	t.Run("a later turn is refused inside a stream that began with 200", func(t *testing.T) {
+		for status, words := range map[int]string{http.StatusUnauthorized: anthropicRevokedBodyWithID, http.StatusForbidden: anthropicOrgOAuthOffBody} {
+			d, tried := newLoginDoors(t), 0
+			for _, answer := range []func() (int, string){refused(status, words), refused(http.StatusOK, "event: error\ndata: "+words+"\n\n")} {
+				d.turn = answer
+				d.asks(http.MethodPost, "/v1/messages", http.Header{"X-Subrouter-Agent": {"claude"}, "X-Subrouter-Session": {"pinned"}, "X-Subrouter-Account-Id": {"a"}})
+			}
+			state := d.server.ControlPlaneIdentityStatus(t.Context()).State
+			d.turn = func() (int, string) { tried++; return status, words }
+			d.asks(http.MethodPost, "/v1/messages", http.Header{"X-Subrouter-Agent": {"claude"}, "X-Subrouter-Session": {"new"}})
+			if state != identityDead || tried != 0 {
+				t.Errorf("after a %d health says %q, and a new chat was tried on it %d times", status, state, tried)
+			}
+		}
 	})
 	t.Run("Claude Code signs in beside the daemon", func(t *testing.T) {
 		d := newLoginDoors(t)

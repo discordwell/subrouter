@@ -541,7 +541,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 		streamRefusal := ""
 		if t.provider == accounts.ProviderClaude {
 			streamRefusal = claudeStreamRefusal(response)
-			if t.server != nil && streamRefusal != "" {
+			if t.server != nil && streamRefusal != "" && streamRefusal != claudeStreamFailed {
 				t.server.recordStreamFailure(attemptReq, a, addressed, streamRefusal)
 			}
 		}
