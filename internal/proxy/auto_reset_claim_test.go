@@ -599,6 +599,9 @@ func TestTheOperatorsSettingClaimsNoResetOfATenant(t *testing.T) {
 	}
 	_ = read.Body.Close()
 	f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
+	// A pinned turn waits for no claim: one that its limit asks for is made after it was answered.
+	d.ask("pinned", opusModel, http.Header{"X-Subrouter-Account-Id": {"held"}})
+	settle(t, d.server)
 	answer := d.turn("conversation", opusModel)
 	if claims, served := f.counts(); claims != 0 || !slices.Contains(served, "held 429") {
 		t.Fatalf("%d claims for the tenant, whose turn was served %v and got %+v", claims, served, answer)
