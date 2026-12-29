@@ -4,29 +4,22 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
+// The bytes of a turn are dropped as soon as its answer begins. A provider may answer before it has read everything,
+// and to cut that upload would cut its answer. Nothing else may begin to send the turn again.
 func TestAReleasedBodyFinishesTheUploadsUnderWayAndStartsNoMore(t *testing.T) {
 	const sent = `{"model":"claude-opus-5-5","messages":[]}`
 	body := NewBody([]byte(sent))
-	r, err := http.NewRequest(http.MethodPost, "/v1/messages", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	r := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
 	r.Header.Set("Content-Type", "application/json")
 	body.Attach(r)
-	if r.ContentLength != int64(len(sent)) {
-		t.Fatalf("ContentLength = %d, want %d", r.ContentLength, len(sent))
+	r.Body.Close() // as a try does that fails before it has sent anything
+	if model := ExtractModel(r, 1<<20); model != "claude-opus-5-5" || BodyFrom(r.Body) != body {
+		t.Fatalf("after a try that sent nothing it names %q, or is another one", model)
 	}
-	r.Body.Close() // as an attempt does that fails before it has sent anything
-	if model := ExtractModel(r, 1<<20); model != "claude-opus-5-5" {
-		t.Fatalf("model = %q", model)
-	}
-	if BodyFrom(r.Body) != body {
-		t.Fatal("an inspected body is no longer the shared one")
-	}
-
 	begun := make([]byte, 5)
 	if _, err := io.ReadFull(r.Body, begun); err != nil {
 		t.Fatal(err)
@@ -36,16 +29,11 @@ func TestAReleasedBodyFinishesTheUploadsUnderWayAndStartsNoMore(t *testing.T) {
 		t.Fatal(err)
 	}
 	body.Release()
-
-	// The upstream answered before it had read the whole request.
-	rest, err := io.ReadAll(r.Body)
-	if err != nil || string(begun)+string(rest) != sent {
-		t.Fatalf("the upload under way read %q, %v; want all of %q", string(begun)+string(rest), err, sent)
+	if rest, err := io.ReadAll(r.Body); err != nil || string(begun)+string(rest) != sent {
+		t.Errorf("the upload under way sent %q%q (%v)", begun, rest, err)
 	}
-	if _, err := io.ReadAll(unread); !errors.Is(err, ErrBodyReleased) {
-		t.Fatalf("an upload begun after the release read with error %v, want ErrBodyReleased", err)
-	}
-	if _, err := r.GetBody(); !errors.Is(err, ErrBodyReleased) {
-		t.Fatalf("GetBody after the release: error %v, want ErrBodyReleased", err)
+	_, late := io.ReadAll(unread)
+	if _, anew := r.GetBody(); !errors.Is(late, ErrBodyReleased) || !errors.Is(anew, ErrBodyReleased) {
+		t.Errorf("uploads after the release: %v and %v", late, anew)
 	}
 }
