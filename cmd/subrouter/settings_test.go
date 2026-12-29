@@ -149,8 +149,8 @@ func TestServeRunsWithEachSettingOfTheFile(t *testing.T) {
 			}},
 		{key: "identity", file: `{"identity":"me"}`, want: "me",
 			runs: func(w *worker) any { return w.server.IdentityAccountID }},
-		{key: "claim_resets", file: `{"claim_resets":true}`, want: "real true",
-			runs: func(*worker) any { mode, nearEmpty := proxy.AutoReset(); return fmt.Sprint(mode, " ", nearEmpty) }},
+		{key: "claim_resets", file: `{"claim_resets":true}`, want: "real",
+			runs: func(*worker) any { return proxy.AutoReset().String() }},
 		{key: "start_codex_weeks", file: `{"start_codex_weeks":true}`, want: true,
 			runs: func(*worker) any { return proxy.SelfStartWeek() }},
 		{key: "spare_scarce_models", file: `{"spare_scarce_models":"off"}`, want: "off",
@@ -247,14 +247,14 @@ func settingKeys(of reflect.Type, at string) (keys []string) {
 // restoreRules puts back what serve sets for the whole process.
 func restoreRules(t *testing.T) {
 	worth, start := proxy.AutoResetWorth(), proxy.SelfStartWeek()
-	mode, nearEmpty := proxy.AutoReset()
+	mode := proxy.AutoReset()
 	agent, limit, level := agentclaude.ResetClientUserAgent, debug.SetMemoryLimit(-1), daemonLevel.Level()
 	t.Cleanup(func() {
 		config.Enforce(config.Default().Rules)
 		daemonLevel.Set(level)
 		proxy.SetAutoResetWorth(worth)
 		proxy.SetSelfStartWeek(start)
-		proxy.SetAutoReset(mode, nearEmpty)
+		proxy.SetAutoReset(mode)
 		agentclaude.ResetClientUserAgent = agent
 		debug.SetMemoryLimit(limit)
 	})

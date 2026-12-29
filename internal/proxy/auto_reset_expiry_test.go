@@ -26,7 +26,7 @@ func expiringWeek(used float64, ends time.Duration) *claudeClaimProfile {
 // up: the owner's under-1-percent condition and §94's worth rule.
 func expiryDaemon(t *testing.T, mode AutoResetMode, profiles map[string]*claudeClaimProfile) (*claudeClaimFake, *claudeClaimDaemon) {
 	t.Helper()
-	setAutoResetForTest(t, mode, true)
+	setAutoResetForTest(t, mode)
 	setAutoResetWorthForTest(t, true)
 	f := newClaudeClaimFake(t, profiles)
 	return f, f.daemon(t, t.TempDir())
@@ -314,7 +314,7 @@ func TestARefusalAtTheWallDaysBeforeDoesNotBlockTheLastHour(t *testing.T) {
 // expiringCodex is a daemon over one Codex account, its credit list read.
 func expiringCodex(t *testing.T, account *codexClaimAccount) *codexClaimFake {
 	t.Helper()
-	setAutoResetForTest(t, AutoResetReal, true)
+	setAutoResetForTest(t, AutoResetReal)
 	setAutoResetWorthForTest(t, true)
 	f := newCodexClaimFake(t, map[string]*codexClaimAccount{heldCodex: account})
 	memory := f.server.AccountRef.sharedHeldResets()

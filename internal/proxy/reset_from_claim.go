@@ -524,7 +524,7 @@ func attemptSent(response *http.Response, asked time.Time) time.Time {
 func (t afterClaimTransport) claims(ctx context.Context, response *http.Response) bool {
 	server := t.attempt.server
 	wall, ok := autoResetWallOf(t.account, response, time.Now())
-	if mode, _ := AutoReset(); !ok || mode != AutoResetReal || server.AccountRef == nil || server.CredentialBroker != nil {
+	if !ok || AutoReset() != AutoResetReal || server.AccountRef == nil || server.CredentialBroker != nil {
 		return false
 	}
 	wait, stop := context.WithTimeout(ctx, forwardedClaimWait) // the decision counts

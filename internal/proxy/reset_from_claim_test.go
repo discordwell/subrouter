@@ -88,7 +88,7 @@ func withReplyHeaders(t *testing.T, d *claudeClaimDaemon, f *claudeClaimFake, he
 // back: the turn goes on where it was, and the row does not go back to it. Nor does anything settle
 // the claim but a reading, so no second one follows.
 func TestAFigureOfFableFromBeforeTheClaimSaysNothingAfterIt(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
+	setAutoResetForTest(t, AutoResetReal)
 	f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{"held": {week: 20, fable: 95, grants: []bool{true}}, "spare": {week: 40, fable: 10}})
 	d := f.daemon(t, "")
 	d.server.AccountRef.client = &http.Client{Transport: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {

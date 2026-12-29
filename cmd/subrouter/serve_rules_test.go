@@ -58,14 +58,14 @@ func TestServeStartsOnFlagsThatItDoesNotKnow(t *testing.T) {
 	}
 }
 
-// A machine whose config.json says nothing of it claims no reset, only notes what it would claim (PATCHES §93.1), under the owner's
-// under-1-percent condition too, and starts no Codex week (§90).
+// A machine whose config.json says nothing of it claims no reset, only notes what it would claim (PATCHES §93.1), and
+// starts no Codex week (§90).
 func TestServeClaimsAndStartsNothingUnasked(t *testing.T) {
 	restoreRules(t)
-	proxy.SetAutoReset(proxy.AutoResetReal, false)
+	proxy.SetAutoReset(proxy.AutoResetReal)
 	proxy.SetSelfStartWeek(true)
 	serveUntilTheCloudConfig(t)
-	if mode, nearEmpty := proxy.AutoReset(); mode != proxy.AutoResetShadow || !nearEmpty || proxy.SelfStartWeek() {
-		t.Errorf("mode %v, condition %v, weeks %v", mode, nearEmpty, proxy.SelfStartWeek())
+	if mode := proxy.AutoReset(); mode != proxy.AutoResetShadow || proxy.SelfStartWeek() {
+		t.Errorf("mode %v, weeks %v", mode, proxy.SelfStartWeek())
 	}
 }

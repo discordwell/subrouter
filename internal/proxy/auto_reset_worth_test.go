@@ -48,19 +48,16 @@ type worthFixture struct {
 	weekUnread bool
 }
 
-// facts are the fixture's facts; with rule, §94.2's too.
-func (w worthFixture) facts(rule bool) autoResetFacts {
+// facts are the fixture's facts.
+func (w worthFixture) facts() autoResetFacts {
 	meter := w.kind.meter()
-	f := autoResetFacts{moment: autoResetOnAReading, readingMeter: meter, demand: true, nearEmpty: true, now: worthNow,
+	f := autoResetFacts{moment: autoResetOnAReading, readingMeter: meter, demand: true, now: worthNow,
 		next: autoResetNext{kind: w.kind, id: "the_reset", expiresAt: worthNow.Add(w.expires).Format(time.RFC3339)},
 		readings: map[autoResetMeter]autoResetReading{
 			meter: {left: w.left, at: worthNow.Add(-time.Minute), roll: worthNow.Add(w.toRoll)},
 		}}
 	if meter == autoResetFable && !w.weekUnread {
 		f.readings[autoResetWeek] = autoResetReading{left: w.week, at: worthNow.Add(-time.Minute), roll: worthNow.Add(w.toRoll)}
-	}
-	if !rule {
-		return f
 	}
 	provider := accounts.ProviderClaude
 	if w.kind == autoResetKindCodexCredit {
@@ -112,7 +109,7 @@ type worthCase struct {
 func checkWorth(t *testing.T, cases []worthCase) {
 	t.Helper()
 	for _, c := range cases {
-		got := decideAutoReset(c.fixture.facts(true))
+		got := decideAutoReset(c.fixture.facts())
 		if got.Verdict != c.verdict {
 			t.Errorf("%s: %s, want %s: %s", c.name, got.Verdict, c.verdict, got.Reason)
 			continue
@@ -197,26 +194,6 @@ func TestTheOwnersConditionStillComesFirst(t *testing.T) {
 	checkWorth(t, cases)
 }
 
-// 7. With the rule off every fixture decides exactly as §93.1 decided it.
-func TestWithTheRuleOffEveryFixtureDecidesAsSection93(t *testing.T) {
-	for _, w := range []worthFixture{weekAt07, weekAt12, weekNearRoll, weekFarRoll, weekNoFigure, creditFarRoll, creditNear,
-		windowOpen(weekAt07), expiring(weekNearRoll, 5*time.Hour), withLeft(weekAt12, 0.02), withLeft(creditNear, 0.02)} {
-		got := decideAutoReset(w.facts(false))
-		want := AutoResetDecision{Moment: "reading", Verdict: AutoResetWouldClaim, Kind: string(w.kind), Reset: "the_reset",
-			ResetExpiresAt: worthNow.Add(w.expires).Format(time.RFC3339), Left: "0.4%"}
-		meter := "the week"
-		want.Reason = "a reading says the week is 99.6% used; the next reset is " + w.kind.words() + ", which gives back " + meter
-		if w.left >= 0.01 {
-			want.Verdict, want.Left = AutoResetRefusedByCondition, "2.0%"
-			want.Reason = "a reading says the week is 98.0% used; the next reset is " + w.kind.words() + ", which gives back " + meter +
-				"; refused by claim_under: the week has 2.0% left"
-		}
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("%+v with the rule off: %+v, want §93's %+v", w, got, want)
-		}
-	}
-}
-
 // A window whose lead is capped at the time left is open from now, whatever
 // fraction of a second the clock reads: a rounded lead must not put it
 // ahead of the decision that reads it.
@@ -239,7 +216,7 @@ func TestAWindowCappedAtTheTimeLeftIsOpenNow(t *testing.T) {
 // nothing to its windows. With no burns the daemon keeps no history.
 func worthClaude(t *testing.T, mode AutoResetMode, burns map[string]float64, profiles map[string]*autoResetProfile) *autoResetClaude {
 	t.Helper()
-	setAutoResetForTest(t, mode, true)
+	setAutoResetForTest(t, mode)
 	d := newAutoResetClaude(t, profiles)
 	if len(burns) > 0 {
 		d.server.AccountRef.SetUsageHistory(claudeWeekBurns(t, burns))
@@ -393,7 +370,7 @@ func switchedHistory(t *testing.T) (*UsageHistory, func(later bool)) {
 // readings, the second claims.
 func TestRealModeHoldsNothingForAHeldBackDecisionAndDecidesAgainAtTheNextReading(t *testing.T) {
 	setAutoResetWorthForTest(t, true)
-	setAutoResetForTest(t, AutoResetReal, true)
+	setAutoResetForTest(t, AutoResetReal)
 	for _, c := range []struct {
 		later  bool
 		claims int
@@ -450,10 +427,9 @@ func TestRealModeHoldsNothingForAHeldBackDecisionAndDecidesAgainAtTheNextReading
 }
 
 // At a reading moment the account is read live before the claim: a week that
-// rolled since the daemon's reading is not claimed on. The owner's
-// under-1-percent condition, which would refuse it too, is off here.
+// rolled since the daemon's reading is not claimed on.
 func TestARealClaudeClaimAtAReadingReadsTheMeterLiveFirst(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, false)
+	setAutoResetForTest(t, AutoResetReal)
 	f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{"held": {week: 99.6, fable: 20, grants: []bool{false}, usableEarly: true}})
 	d := f.daemon(t, "")
 	d.pinSession("conversation", "held")

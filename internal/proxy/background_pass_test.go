@@ -41,7 +41,7 @@ func usageRows(t *testing.T, server Server) map[string]map[string]json.RawMessag
 // The daemon that looks after saved resets reads a box's page anew once that is ten minutes old, and nothing else that only looks
 // does: neither the usage page nor a turn on a full account. Else two boxes that look at each other would ask in a circle.
 func TestTheBackgroundPassReadsAStalePeerAndNothingElseDoes(t *testing.T) {
-	setAutoResetForTest(t, AutoResetOff, true)
+	setAutoResetForTest(t, AutoResetOff)
 	d := newAutoResetClaude(t, map[string]*autoResetProfile{"full": {week: 60, turn: claudeWall("7d")}, "spare": {week: 40}})
 	page := `[{"id":"box-account","provider":"claude","auth_mode":"oauth","normalized":{"fresh":true}}]`
 	var asked atomic.Int32
@@ -65,7 +65,7 @@ func TestTheBackgroundPassReadsAStalePeerAndNothingElseDoes(t *testing.T) {
 		{"somebody read the usage page", func() { usageRows(t, d.server) }, 0},
 		{"a turn met a full account", func() { d.turn("pinned", opusModel, "full") }, 0},
 		{"a pass with nothing to look after", d.pass, 0},
-		{"a pass", func() { setAutoResetForTest(t, AutoResetShadow, true); d.pass() }, 1},
+		{"a pass", func() { setAutoResetForTest(t, AutoResetShadow); d.pass() }, 1},
 		{"a pass on a page that is not old yet", func() { pool.shows(page, resetPeerRefreshAge-time.Minute); d.pass() }, 1},
 	} {
 		if c.does(); asked.Load() != c.asked {

@@ -199,7 +199,7 @@ func TestAnAccountWhoseResetIsUsedNextTakesTheUsualSessions(t *testing.T) {
 		chats int
 		uses  bool
 	}{{AutoResetReal, 4, true}, {AutoResetReal, 0, false}, {AutoResetShadow, 4, false}} {
-		setAutoResetForTest(t, c.mode, true)
+		setAutoResetForTest(t, c.mode)
 		s := Server{SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)), ActiveSessions: NewActiveSessions(), Sessions: newTestSessionStore(t)}
 		for i := range 2 * c.chats { // two turns of one chat side by side are one agent
 			defer s.openPlacement("claude", fmt.Sprint("s", i/2)).end()

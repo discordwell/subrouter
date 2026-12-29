@@ -27,11 +27,11 @@ import (
 // condition, which reset, the decision and shadow mode. Every fake here fails
 // the test on a claim: no test sends one.
 
-func setAutoResetForTest(t *testing.T, mode AutoResetMode, nearEmpty bool) {
+func setAutoResetForTest(t *testing.T, mode AutoResetMode) {
 	t.Helper()
-	prev := autoResetConfig.Load()
-	SetAutoReset(mode, nearEmpty)
-	t.Cleanup(func() { autoResetConfig.Store(prev) })
+	prev := AutoReset()
+	SetAutoReset(mode)
+	t.Cleanup(func() { SetAutoReset(prev) })
 }
 
 // settle waits for the decisions the daemon started in the background.
@@ -290,7 +290,7 @@ func heldAndSpare(heldTurn http.HandlerFunc) map[string]*autoResetProfile {
 func TestShadowLogsAWouldClaimAtTheClaudeWeekWallAndTheTurnIsUnchanged(t *testing.T) {
 	answers := map[AutoResetMode]claudeAnswer{}
 	for _, mode := range []AutoResetMode{AutoResetOff, AutoResetShadow} {
-		setAutoResetForTest(t, mode, true)
+		setAutoResetForTest(t, mode)
 		d := newAutoResetClaude(t, heldAndSpare(claudeWall("7d")))
 		d.pinSession("conversation", "held")
 		answers[mode] = d.turn("conversation", opusModel, "")
@@ -341,7 +341,7 @@ func TestShadowLogsAWouldClaimAtTheClaudeWeekWallAndTheTurnIsUnchanged(t *testin
 // A pinned turn has no failover: the refusal reaches the client, and the wall
 // is seen there.
 func TestShadowSeesTheWallOfAPinnedTurn(t *testing.T) {
-	setAutoResetForTest(t, AutoResetShadow, true)
+	setAutoResetForTest(t, AutoResetShadow)
 	d := newAutoResetClaude(t, heldAndSpare(claudeWall("7d")))
 	answer := d.turn("pinned", opusModel, "held")
 	if answer.status != http.StatusTooManyRequests {
@@ -361,7 +361,7 @@ func TestShadowSeesTheWallOfAPinnedTurn(t *testing.T) {
 // is none. A moment with no warm session on the account is no demand. The
 // pass looks at each reading once.
 func TestShadowLogsAWouldClaimOnAReadingAtTheLimit(t *testing.T) {
-	setAutoResetForTest(t, AutoResetShadow, true)
+	setAutoResetForTest(t, AutoResetShadow)
 	for _, c := range []struct {
 		name      string
 		week      float64
@@ -421,17 +421,16 @@ func TestShadowLogsAWouldClaimOnAReadingAtTheLimit(t *testing.T) {
 // autoResetFactsFor is a moment on an account with demand, a live credential
 // and next as its next reset.
 func autoResetFactsFor(moment autoResetMoment, wall autoResetMeter, next autoResetNext, readings map[autoResetMeter]autoResetReading) autoResetFacts {
-	return autoResetFacts{moment: moment, wallMeter: wall, demand: true, next: next, readings: readings, nearEmpty: true, now: time.Now()}
+	return autoResetFacts{moment: moment, wallMeter: wall, demand: true, next: next, readings: readings, now: time.Now()}
 }
 
 func readingOf(left float64, age time.Duration) autoResetReading {
 	return autoResetReading{left: left, at: time.Now().Add(-age)}
 }
 
-// 4. The owner's condition: while it is on, the meter the next reset gives
-// back must have under 1% left, known from the wall's own refusal or from a
-// reading at most five minutes old. 2% left, unread, or read six minutes ago
-// is refused by the condition; with the condition off each is a would-claim.
+// 4. The owner's condition: the meter the next reset gives back must have under
+// 1% left, known from the wall's own refusal or from a reading at most five
+// minutes old. 2% left, unread, or read six minutes ago is refused by it.
 func TestTheUnderOnePercentCondition(t *testing.T) {
 	week := autoResetNext{kind: autoResetKindWeek, id: "week_reset"}
 	for _, c := range []struct {
@@ -450,10 +449,6 @@ func TestTheUnderOnePercentCondition(t *testing.T) {
 			if got.Verdict != AutoResetRefusedByCondition || !strings.HasSuffix(got.Reason, "refused by claim_under: "+c.want) {
 				t.Fatalf("decision %+v, want refused by the condition: %s", got, c.want)
 			}
-			f.nearEmpty = false
-			if got := decideAutoReset(f); got.Verdict != AutoResetWouldClaim {
-				t.Fatalf("condition off: decision %+v, want a would-claim", got)
-			}
 		})
 	}
 	// Under 1% by a fresh reading, and the wall's own meter, pass.
@@ -467,28 +462,24 @@ func TestTheUnderOnePercentCondition(t *testing.T) {
 
 	// The same through the daemon: a refusal at Fable's limit, and one that names no limit, a week
 	// reset next, and the week read at 98% used.
-	for _, c := range []struct {
-		limit     string
-		nearEmpty bool
-		want      AutoResetVerdict
-	}{{"7d_oi", true, AutoResetRefusedByCondition}, {"", true, AutoResetRefusedByCondition}, {"7d_oi", false, AutoResetWouldClaim}} {
-		setAutoResetForTest(t, AutoResetShadow, c.nearEmpty)
+	for _, limit := range []string{"7d_oi", ""} {
+		setAutoResetForTest(t, AutoResetShadow)
 		d := newAutoResetClaude(t, map[string]*autoResetProfile{
-			"held": {week: 98, fable: 99, block: cedarBlock(autoResetWeekGrant("week_reset", 1, true)), turn: claudeWall(c.limit)},
+			"held": {week: 98, fable: 99, block: cedarBlock(autoResetWeekGrant("week_reset", 1, true)), turn: claudeWall(limit)},
 		})
 		d.turn("pinned", "claude-fable-5-2", "held")
-		if decision, _ := d.decision("held"); decision.Verdict != c.want || decision.Kind != "week" {
-			t.Errorf("the refusal names %q, condition on %v: decision %+v, want %s on the week reset", c.limit, c.nearEmpty, decision, c.want)
+		if decision, _ := d.decision("held"); decision.Verdict != AutoResetRefusedByCondition || decision.Kind != "week" {
+			t.Errorf("the refusal names %q: decision %+v, want the week reset refused by the condition", limit, decision)
 		}
-		if lines := wouldClaimLines(d.logs); (len(lines) == 1) != (c.want == AutoResetWouldClaim) {
-			t.Errorf("the refusal names %q, condition on %v: %d would-claim lines", c.limit, c.nearEmpty, len(lines))
+		if lines := wouldClaimLines(d.logs); len(lines) != 0 {
+			t.Errorf("the refusal names %q: %d would-claim lines", limit, len(lines))
 		}
 	}
 }
 
 // 5. Kinds. The condition is judged for the kind of the next reset.
 func TestTheNextResetsKindDecides(t *testing.T) {
-	setAutoResetForTest(t, AutoResetShadow, true)
+	setAutoResetForTest(t, AutoResetShadow)
 	for _, c := range []struct {
 		name        string
 		week, fable float64
@@ -692,7 +683,7 @@ const (
 // it does today. The line names both accounts by their labels (§87). A credit
 // of a type the daemon does not know is never claimed.
 func TestShadowNamesTheCodexCreditThatExpiresSoonest(t *testing.T) {
-	setAutoResetForTest(t, AutoResetShadow, true)
+	setAutoResetForTest(t, AutoResetShadow)
 	d := newAutoResetCodex(t, map[string]*autoResetCodexAccount{
 		heldCodex: {used: 90, reset: 518400, turn: codexWall, label: "Held workspace",
 			credits: []accounts.RateLimitResetCredit{autoResetTestCredit("credit-late", 20*24*time.Hour), autoResetTestCredit("credit-soon", 5*24*time.Hour)}},
@@ -736,7 +727,7 @@ func TestShadowNamesTheCodexCreditThatExpiresSoonest(t *testing.T) {
 // same reading after the account's credential refresh was refused is no
 // claim.
 func TestNeverForAnAccountWithADeadCredential(t *testing.T) {
-	setAutoResetForTest(t, AutoResetShadow, true)
+	setAutoResetForTest(t, AutoResetShadow)
 	for _, dead := range []bool{false, true} {
 		d := newAutoResetCodex(t, map[string]*autoResetCodexAccount{
 			heldCodex: {used: 100, reset: 518400, credits: []accounts.RateLimitResetCredit{autoResetTestCredit("credit", 5*24*time.Hour)}},
@@ -763,7 +754,7 @@ func TestNeverForAnAccountWithADeadCredential(t *testing.T) {
 // 6. Never for an account with no reset left: the same Claude wall with the
 // week reset already used, against one reset left.
 func TestNeverForAnAccountWithNoResetLeft(t *testing.T) {
-	setAutoResetForTest(t, AutoResetShadow, true)
+	setAutoResetForTest(t, AutoResetShadow)
 	for _, left := range []int{1, 0} {
 		d := newAutoResetClaude(t, map[string]*autoResetProfile{
 			"held": {week: 95, block: cedarBlock(autoResetWeekGrant("week_reset", left, false)), turn: claudeWall("7d")},
@@ -786,7 +777,7 @@ func TestNeverForAnAccountWithNoResetLeft(t *testing.T) {
 // 6. Never for the daemon's own tiny request of §90: it is not demand. A
 // client's turn meeting the same refusal is a would-claim (the calibration).
 func TestNeverForTheDaemonsOwnSelfStartRequest(t *testing.T) {
-	setAutoResetForTest(t, AutoResetShadow, true)
+	setAutoResetForTest(t, AutoResetShadow)
 	d := newAutoResetCodex(t, map[string]*autoResetCodexAccount{
 		heldCodex: {used: 0, reset: 604800, turn: codexWall, credits: []accounts.RateLimitResetCredit{autoResetTestCredit("credit", 5*24*time.Hour)}},
 	})
@@ -812,7 +803,7 @@ func TestNeverForTheDaemonsOwnSelfStartRequest(t *testing.T) {
 // autoResetAtTheWall, decides nothing; the same wall naming the laptop's own
 // account is a would-claim.
 func TestNeverForAPeersAccount(t *testing.T) {
-	setAutoResetForTest(t, AutoResetShadow, true)
+	setAutoResetForTest(t, AutoResetShadow)
 	const boxAccount, laptopAccount = "box-held@example.com", "laptop-held@example.com"
 	spent := func() *autoResetCodexAccount {
 		return &autoResetCodexAccount{used: 100, reset: 518400, credits: []accounts.RateLimitResetCredit{autoResetTestCredit("credit", 5*24*time.Hour)}}
@@ -865,7 +856,7 @@ func TestNeverForAPeersAccount(t *testing.T) {
 // however many requests meet the wall; each one is still the account's last
 // decision. Another kind gets its own line.
 func TestOneWouldClaimLinePerAccountAndKindInTenMinutes(t *testing.T) {
-	setAutoResetForTest(t, AutoResetShadow, true)
+	setAutoResetForTest(t, AutoResetShadow)
 	d := newAutoResetClaude(t, map[string]*autoResetProfile{
 		"held": {week: 95, fable: 99, block: cedarBlock(autoResetWeekGrant("week_reset", 1, false)), turn: claudeWall("7d")},
 	})
@@ -922,7 +913,7 @@ func TestOneWouldClaimLinePerAccountAndKindInTenMinutes(t *testing.T) {
 
 // 8. Mode 0: a reading at the limit decides nothing and logs nothing.
 func TestModeOffDecidesNothingOnAReading(t *testing.T) {
-	setAutoResetForTest(t, AutoResetOff, true)
+	setAutoResetForTest(t, AutoResetOff)
 	d := newAutoResetClaude(t, map[string]*autoResetProfile{
 		"held": {week: 100, block: cedarBlock(autoResetWeekGrant("week_reset", 1, true))},
 	})
@@ -931,7 +922,7 @@ func TestModeOffDecidesNothingOnAReading(t *testing.T) {
 	if decision, decided := d.decision("held"); decided || len(wouldClaimLines(d.logs)) != 0 {
 		t.Fatalf("mode off decided %+v", decision)
 	}
-	setAutoResetForTest(t, AutoResetShadow, true)
+	setAutoResetForTest(t, AutoResetShadow)
 	d.server.autoResetReadings(context.Background())
 	if decision, _ := d.decision("held"); decision.Verdict != AutoResetWouldClaim {
 		t.Fatalf("calibration: shadow decided %+v, want a would-claim", decision)
@@ -959,7 +950,7 @@ func codexWebSocketWall(w http.ResponseWriter, r *http.Request) {
 // moment. With another account the relay closes the socket for a reconnect,
 // without one it delivers the refusal, as today, and the decision says which.
 func TestShadowSeesTheWallOfACodexWebSocketTurn(t *testing.T) {
-	setAutoResetForTest(t, AutoResetShadow, true)
+	setAutoResetForTest(t, AutoResetShadow)
 	for _, c := range []struct {
 		name  string
 		spare bool
