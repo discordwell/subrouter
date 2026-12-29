@@ -17,6 +17,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/models"
+	"github.com/discordwell/subrouter/internal/providers"
 	"github.com/discordwell/subrouter/session"
 	"github.com/klauspost/compress/zstd"
 )
@@ -688,10 +689,8 @@ func (lease sessionLease) allowsRequest(r *http.Request) bool {
 	case accounts.ProviderClaude:
 		return r.URL.Path == "/v1/messages"
 	default:
-		if entry, ok := keyedProviderFor(lease.Provider); ok {
-			return r.URL.Path == entry.LeasePath
-		}
-		return false
+		_, door, ok := providers.Find(lease.Provider)
+		return ok && r.URL.Path == door.Turns()
 	}
 }
 
@@ -1005,8 +1004,8 @@ func sessionLeaseProvider(providerValue, modelValue string) (accounts.Provider, 
 			providerName = "codex"
 			if family, _ := models.Of(model); family.Name != "" {
 				providerName = "claude"
-			} else if entry, ok := keyedProviderForModelPrefix(strings.ToLower(model)); ok {
-				providerName = string(entry.Provider)
+			} else if p, ok := providers.ForModel(model); ok {
+				providerName = string(p.Name)
 			}
 		}
 	}
@@ -1016,7 +1015,7 @@ func sessionLeaseProvider(providerValue, modelValue string) (accounts.Provider, 
 	}
 	// A provider that addresses models as vendor/model owns the whole id: the
 	// segment before the slash belongs to the model, not to a provider name.
-	if entry, ok := keyedProviderFor(provider); ok && entry.VendorPrefixedModels {
+	if p, _, _ := providers.Find(provider); p.Slash {
 		return provider, originalModel, nil
 	}
 	if modelProvider, modelID, hasProvider := strings.Cut(model, "/"); hasProvider {
@@ -1071,8 +1070,8 @@ func parseSessionLeaseProvider(providerName string) (accounts.Provider, error) {
 	case "claude", "anthropic":
 		return accounts.ProviderClaude, nil
 	default:
-		if entry, ok := keyedProviderForName(providerName); ok {
-			return entry.Provider, nil
+		if provider, ok := APIKeyProviderForName(providerName); ok {
+			return provider, nil
 		}
 		return "", fmt.Errorf("unsupported provider %q", providerName)
 	}
@@ -1124,6 +1123,7 @@ func sessionLeaseResponseFor(lease sessionLease) sessionLeaseResponse {
 	baseURL := strings.TrimRight(lease.ProxyBaseURL, "/")
 	piBaseURL := baseURL
 	api := "openai-codex-responses"
+	_, door, _ := providers.Find(lease.Provider)
 	switch lease.Provider {
 	case accounts.ProviderCodex:
 		baseURL += "/backend-api/codex"
@@ -1134,17 +1134,14 @@ func sessionLeaseResponseFor(lease sessionLease) sessionLeaseResponse {
 	case accounts.ProviderClaude:
 		api = "anthropic-messages"
 	default:
-		if entry, ok := keyedProviderFor(lease.Provider); ok {
-			api = entry.LeaseAPI
-			baseURL += "/" + entry.PathPrefix
-			piBaseURL += "/" + entry.PathPrefix
-		}
+		api = map[providers.Speech]string{providers.Chat: "openai-completions", providers.Messages: "anthropic-messages"}[door.Speaks]
+		baseURL += "/" + door.Path
+		piBaseURL += "/" + door.Path
 	}
 	environment := map[string]string{
 		"CLOUDMUX_SUBROUTER_LEASE_TOKEN": lease.Token,
 	}
-	entry, isKeyed := keyedProviderFor(lease.Provider)
-	if lease.Provider == accounts.ProviderCodex || (isKeyed && entry.LeaseEnv == leaseEnvOpenAI) {
+	if lease.Provider != accounts.ProviderClaude && door.Speaks == providers.Chat {
 		environment["OPENAI_API_KEY"] = lease.Token
 		environment["OPENAI_BASE_URL"] = baseURL
 	} else {

@@ -18,6 +18,7 @@ import (
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	agentgrok "github.com/discordwell/subrouter/internal/agents/grok"
 	agentkimi "github.com/discordwell/subrouter/internal/agents/kimi"
+	"github.com/discordwell/subrouter/internal/providers"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -545,11 +546,11 @@ func TestHandlerCommitsRefreshFailoverOnlyAfterUpstreamSuccess(t *testing.T) {
 				t.Fatal(err)
 			}
 			server := Server{
-				Accounts:     []accounts.Account{dead, healthy},
-				Sessions:     sessions,
-				SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
-				KimiUpstream: mustParseURL(t, upstream.URL+"/coding/v1"),
-				MaxBodyBytes: 1024,
+				Accounts:          []accounts.Account{dead, healthy},
+				Sessions:          sessions,
+				SchedulerRef:      selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
+				ProviderUpstreams: providers.Set{"kimi": mustParseURL(t, upstream.URL+"/coding/v1")},
+				MaxBodyBytes:      1024,
 				RefreshAccountFn: func(_ context.Context, acct accounts.Account) (accounts.Account, error) {
 					if acct.ID == dead.ID {
 						return acct, errors.New("Kimi OAuth refresh failed: invalid_grant")
@@ -615,8 +616,8 @@ func TestNonReplayableStreamingRefreshFailoverWaitsForTerminalSuccess(t *testing
 			}
 			server := Server{
 				Accounts: []accounts.Account{dead, healthy}, Sessions: store,
-				SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
-				KimiUpstream: mustParseURL(t, upstream.URL+"/coding/v1"), MaxBodyBytes: 1024,
+				SchedulerRef:      selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
+				ProviderUpstreams: providers.Set{"kimi": mustParseURL(t, upstream.URL+"/coding/v1")}, MaxBodyBytes: 1024,
 				RefreshAccountFn: func(_ context.Context, acct accounts.Account) (accounts.Account, error) {
 					if acct.ID == dead.ID {
 						return acct, errors.New("Kimi OAuth refresh failed: invalid_grant")
@@ -674,11 +675,11 @@ func TestReplayableRefreshFailoverRejectsSuccessWhenStickyAssignmentCannotPersis
 		t.Fatal(err)
 	}
 	server := Server{
-		Accounts:     []accounts.Account{dead, healthy},
-		Sessions:     sessions,
-		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
-		KimiUpstream: mustParseURL(t, upstream.URL+"/coding/v1"),
-		MaxBodyBytes: 1024,
+		Accounts:          []accounts.Account{dead, healthy},
+		Sessions:          sessions,
+		SchedulerRef:      selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
+		ProviderUpstreams: providers.Set{"kimi": mustParseURL(t, upstream.URL+"/coding/v1")},
+		MaxBodyBytes:      1024,
 		RefreshAccountFn: func(_ context.Context, acct accounts.Account) (accounts.Account, error) {
 			if acct.ID == dead.ID {
 				return acct, errors.New("Kimi OAuth refresh failed: invalid_grant")
@@ -761,9 +762,7 @@ func TestUsageStatusesSharesOneConcurrencyBudgetAcrossKeyedAndOAuthSources(t *te
 	}
 	ref := NewAccountRef(store, nil, &http.Client{Transport: transport})
 	ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
-	ref.apiKeyUpstreams = map[accounts.Provider]string{
-		accounts.ProviderOpenRouter: "https://openrouter.test/api/v1",
-	}
+	ref.providerUpstreams = providers.Set{"openrouter": mustParseURL(t, "https://openrouter.test/api/v1")}
 	ref.oauthSources = []OAuthAccountSource{&mixedOAuthStatusSource{gate: gate, accounts: oauthAccounts}}
 
 	result := make(chan []AccountUsageStatus, 1)
@@ -828,7 +827,7 @@ func TestUsageStatusesKeepsKimiAPIKeyHealthWhenQuotaIsForbidden(t *testing.T) {
 	})}
 	ref := NewAccountRef(store, nil, client)
 	ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
-	_ = (Server{AccountRef: ref, KimiUpstream: mustParseURL(t, kimiUpstream)}).Handler()
+	_ = (Server{AccountRef: ref, ProviderUpstreams: providers.Set{"kimi": mustParseURL(t, kimiUpstream)}}).Handler()
 
 	statuses := ref.UsageStatuses(context.Background())
 	if len(statuses) != 1 {
@@ -865,7 +864,7 @@ func TestUsageStatusesIncludesOpenRouterKeyQuota(t *testing.T) {
 
 	ref := NewAccountRef(store, nil, upstream.Client())
 	ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
-	_ = (Server{AccountRef: ref, OpenRouterUpstream: mustParseURL(t, upstream.URL+"/api/v1")}).Handler()
+	_ = (Server{AccountRef: ref, ProviderUpstreams: providers.Set{"openrouter": mustParseURL(t, upstream.URL+"/api/v1")}}).Handler()
 	statuses := ref.UsageStatuses(context.Background())
 	if len(statuses) != 1 {
 		t.Fatalf("statuses = %+v, want one OpenRouter row", statuses)

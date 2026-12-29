@@ -932,7 +932,7 @@ func (s Server) proxyHandler() http.Handler {
 			transport = sniffContentTypeTransport{base: transport}
 		}
 		azureCodexFallbackReady := !noRetry && azureCodexConfigured && retryPost && postReplayable
-		_, keyedRequestProvider := keyedProviderFor(requestProvider)
+		keyedRequestProvider := isKeyedProvider(requestProvider)
 		localUsageFailover := account.AuthMode == accounts.AuthModeOAuth &&
 			(requestProvider == accounts.ProviderCodex || requestProvider == accounts.ProviderClaude ||
 				keyedRequestProvider)

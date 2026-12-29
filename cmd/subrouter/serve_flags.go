@@ -4,8 +4,6 @@ import (
 	"flag"
 	"time"
 
-	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -29,11 +27,9 @@ type serveFlags struct {
 	usageScoreTTL    *time.Duration
 
 	// Where each provider is.
-	upstreamRaw, codexUpstreamRaw, apiUpstreamRaw, claudeUpstreamRaw, kimiUpstreamRaw, zaiUpstreamRaw *string
-	openRouterUpstreamRaw, deepSeekUpstreamRaw, togetherUpstreamRaw, fireworksUpstreamRaw             *string
-	openCodeZenUpstreamRaw, grokUpstreamRaw, grokSubscriptionUpstreamRaw                              *string
-	qwenAnthropicUpstreamRaw, qwenTokenUpstreamRaw, qwenUpstreamRaw                                   *string
-	openAICompatibleRaw                                                                               stringList
+	upstreamRaw, codexUpstreamRaw, apiUpstreamRaw, claudeUpstreamRaw *string
+	providerUpstreamsRaw                                             map[string]*string
+	openAICompatibleRaw                                              stringList
 
 	// Transcripts.
 	transcriptDir, transcriptGCSURI, transcriptMaxLocalBytesRaw, transcriptAzureRate *string
@@ -87,19 +83,8 @@ func (w *worker) readFlags(args []string) error {
 	w.codexUpstreamRaw = flags.String("codex-upstream", "https://chatgpt.com/backend-api/codex", "Codex subscription upstream base URL")
 	w.apiUpstreamRaw = flags.String("api-upstream", "https://api.openai.com", "OpenAI API-key upstream base URL")
 	w.claudeUpstreamRaw = flags.String("claude-upstream", "https://api.anthropic.com", "Claude subscription upstream base URL")
-	w.kimiUpstreamRaw = flags.String("kimi-upstream", proxy.ProviderDefaultUpstream(accounts.ProviderKimi), "Kimi For Coding upstream base URL")
-	w.zaiUpstreamRaw = flags.String("zai-upstream", proxy.ProviderDefaultUpstream(accounts.ProviderZAI), "Z.AI coding upstream base URL")
-	w.openRouterUpstreamRaw = flags.String("openrouter-upstream", proxy.ProviderDefaultUpstream(accounts.ProviderOpenRouter), "OpenRouter upstream base URL")
-	w.deepSeekUpstreamRaw = flags.String("deepseek-upstream", proxy.ProviderDefaultUpstream(accounts.ProviderDeepSeek), "DeepSeek upstream base URL")
-	w.togetherUpstreamRaw = flags.String("together-upstream", proxy.ProviderDefaultUpstream(accounts.ProviderTogether), "Together AI upstream base URL")
-	w.fireworksUpstreamRaw = flags.String("fireworks-upstream", proxy.ProviderDefaultUpstream(accounts.ProviderFireworks), "Fireworks AI upstream base URL")
-	w.openCodeZenUpstreamRaw = flags.String("opencode-zen-upstream", proxy.ProviderDefaultUpstream(accounts.ProviderOpenCodeZen), "OpenCode Zen upstream base URL")
-	w.grokUpstreamRaw = flags.String("grok-upstream", proxy.ProviderDefaultUpstream(accounts.ProviderGrok), "xAI Grok upstream base URL")
-	w.grokSubscriptionUpstreamRaw = flags.String("grok-subscription-upstream", "https://cli-chat-proxy.grok.com/v1", "Grok subscription (OAuth) upstream base URL")
+	w.providerUpstreamsRaw = providerFlags(flags)
 	flags.Var(&w.openAICompatibleRaw, "openai-compatible", "declare an OpenAI-compatible provider as name=BASE_URL (repeatable); aliases may follow the name as name|alias=BASE_URL")
-	w.qwenAnthropicUpstreamRaw = flags.String("qwen-anthropic-upstream", proxy.ProviderDefaultUpstream(accounts.ProviderQwenAnthropic), "Alibaba Model Studio Token Plan Anthropic-protocol upstream base URL (Beijing: https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic)")
-	w.qwenTokenUpstreamRaw = flags.String("qwen-token-upstream", proxy.ProviderDefaultUpstream(accounts.ProviderQwenToken), "Alibaba Model Studio Token Plan upstream base URL (Beijing: https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1)")
-	w.qwenUpstreamRaw = flags.String("qwen-upstream", proxy.ProviderDefaultUpstream(accounts.ProviderQwen), "Alibaba Model Studio Coding Plan upstream base URL (Beijing: https://coding.dashscope.aliyuncs.com/v1)")
 	w.sessionPath = flags.String("sessions", session.DefaultStorePath(), "session assignment store")
 	w.transcriptDir = flags.String("transcripts", "", "directory for raw Subrouter transcript JSONL files")
 	w.transcriptGCSURI = flags.String("transcript-gcs-uri", "", "optional gs:// bucket/prefix for background transcript sync")

@@ -13,6 +13,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/providers"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/internal/transcript"
 	"github.com/discordwell/subrouter/selectacct"
@@ -26,24 +27,13 @@ type CredentialBroker interface {
 }
 
 type Server struct {
-	Upstream            *url.URL
-	CodexUpstream       *url.URL
-	APIUpstream         *url.URL
-	ClaudeUpstream      *url.URL
-	KimiUpstream        *url.URL
-	ZAIUpstream         *url.URL
-	OpenRouterUpstream  *url.URL
-	DeepSeekUpstream    *url.URL
-	TogetherUpstream    *url.URL
-	FireworksUpstream   *url.URL
-	OpenCodeZenUpstream *url.URL
-	GrokUpstream        *url.URL
-	// GrokSubscriptionUpstream is where a Grok subscription (device-code
-	// OAuth) terminates; API-key accounts keep GrokUpstream.
-	GrokSubscriptionUpstream *url.URL
-	QwenUpstream             *url.URL
-	QwenTokenUpstream        *url.URL
-	QwenAnthropicUpstream    *url.URL
+	Upstream       *url.URL
+	CodexUpstream  *url.URL
+	APIUpstream    *url.URL
+	ClaudeUpstream *url.URL
+	// ProviderUpstreams are the addresses of the other providers where they are
+	// not the table's (internal/providers).
+	ProviderUpstreams providers.Set
 	// ClaudeSocketStatus reports serve's opt-in Claude Code Unix socket
 	// (SUBROUTER_CLAUDE_SOCKET, PATCHES section 29) as `claude_socket` in
 	// health. nil when the socket is not configured, and health is unchanged.
@@ -308,7 +298,7 @@ type Server struct {
 // normalized fills the lazily-constructed collaborators. Both handlers need it,
 // and it must run exactly once per handler build rather than per route.
 func (s Server) normalized() Server {
-	FreezeOpenAICompatibleProviders()
+	providers.Freeze()
 	if s.AccountRef != nil {
 		s.AccountRef.configureAPIKeyUpstreams(s)
 	}

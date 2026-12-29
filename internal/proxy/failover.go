@@ -11,6 +11,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/providers"
 )
 
 type usageLimitRetryTransport struct {
@@ -181,23 +182,10 @@ func (t usageLimitRetryTransport) responseUsageLimited(response *http.Response) 
 		return limited, limited && claudeAccountExhaustedByResponseForPool(response.StatusCode, response.Header, t.poolModel),
 			response.StatusCode == http.StatusUnauthorized
 	}
-	_, keyedProvider := keyedProviderFor(t.provider)
-	if keyedProvider {
-		if t.provider != accounts.ProviderKimi && keyOutOfMoney(response.StatusCode, peekResponseBodyPrefix(response)) {
-			return true, true, false
-		}
-		if responseKeyedCredentialFailure(response) {
-			return true, true, true
-		}
+	if r, ok := readAnswer(t.provider, response); ok {
+		return rests(r) || r.Says == providers.Burst, rests(r), r.Says == providers.LoginEnded
 	}
 	switch t.provider {
-	case accounts.ProviderDeepSeek:
-		// DeepSeek documents 429 as a transient request-rate limit. It may use an
-		// alternate key for this replay, and does not poison later routing.
-		return response.StatusCode == http.StatusTooManyRequests, false, false
-	case accounts.ProviderKimi:
-		limited, exhausted = responseKimiUsageLimit(response)
-		return limited, exhausted, false
 	case accounts.ProviderCodex:
 		// A Codex 429 without a word of why is a short burst: another account
 		// takes this one request, and nothing is marked. One whose body names a
@@ -212,12 +200,7 @@ func (t usageLimitRetryTransport) responseUsageLimited(response *http.Response) 
 			return true, true, true
 		}
 	}
-	// API-key providers commonly use a plain 429 for either account credit
-	// exhaustion or a temporary key-specific allocation throttle. In both cases
-	// another separately funded key may still work, so fail over immediately.
-	// The scheduler mark uses Retry-After when present and otherwise self-expires
-	// after its short default TTL.
-	limited = keyedProvider && response.StatusCode == http.StatusTooManyRequests || responseUsageLimit(response)
+	limited = responseUsageLimit(response)
 	return limited, limited, false
 }
 
@@ -548,8 +531,8 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 		}
 		claudeOverload := t.provider == accounts.ProviderClaude && !claudeResponseRejectedForPool(response.Header, t.poolModel) &&
 			(claudeOverloadStatus(response.StatusCode) || streamRefusal == claudeStreamOverloaded)
-		kimiOverload := t.provider == accounts.ProviderKimi && response.StatusCode == http.StatusTooManyRequests
-		if claudeOverload || kimiOverload {
+		reading, inTable := readAnswer(t.provider, response)
+		if claudeOverload || reading.Says == providers.Overloaded {
 			if overloadRetries >= providerOverloadMaxRetries {
 				if fallback, ok := t.fableFallbackResponse(response, accountID, "overload", true); ok {
 					return fallback, nil
@@ -603,12 +586,9 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 				continue
 			}
 		}
-		modelUnsupported := false
-		switch t.provider {
-		case accounts.ProviderCodex:
+		modelUnsupported := reading.Says == providers.WrongModel
+		if t.provider == accounts.ProviderCodex {
 			modelUnsupported = responseCodexChatGPTModelUnsupported(response)
-		case accounts.ProviderKimi:
-			modelUnsupported = responseKimiModelCapabilityFailure(response)
 		}
 		if t.provider == accounts.ProviderClaude && !modelUnsupported && t.server != nil &&
 			t.server.claudeAuthMode(accounts.Account{ID: accountID}) != accounts.AuthModeAPIKey {
@@ -773,7 +753,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			// below remain scoped to the rejected model.
 			exhaustionPool = ""
 		}
-		if _, keyedProvider := keyedProviderFor(t.provider); keyedProvider && exhausted {
+		if inTable && exhausted {
 			// Provider-plan and API-key quota errors apply to the credential,
 			// regardless of which request model happened to observe them.
 			exhaustionPool = ""

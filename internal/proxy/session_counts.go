@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"github.com/discordwell/subrouter/account"
+	"github.com/discordwell/subrouter/internal/providers"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -39,8 +40,8 @@ func SchedulerActiveSessionCounts(store *session.Store, active *ActiveSessions) 
 
 func providerForStoredSession(agentType string) account.Provider {
 	normalized := session.NormalizeAgentType(agentType)
-	if entry, ok := keyedProviderForName(normalized); ok {
-		return accountProviderFor(entry.Provider)
+	if owner, _, ok := providers.Find(normalized); ok {
+		return owner.Name
 	}
 	return providerForAgent(normalized)
 }

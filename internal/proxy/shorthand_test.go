@@ -6,10 +6,12 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"testing"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/providers"
 )
 
 // What tests call by a shorter name than the program does.
@@ -189,4 +191,10 @@ func azureCodexBody(body []byte, deployment, cacheKey string) ([]byte, error) {
 
 func transcodeBedrock(w io.Writer, src io.Reader, logger *slog.Logger, source, region string) bedrockStreamResult {
 	return transcodeBedrockToSSE(w, src, logger, source, region, time.Now(), "", 0)
+}
+
+// declaresNothing lets a test declare providers of its own, whatever ran before it in this process.
+func declaresNothing(t *testing.T) {
+	providers.ResetForTest()
+	t.Cleanup(providers.ResetForTest)
 }

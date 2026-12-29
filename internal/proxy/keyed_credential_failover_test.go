@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/providers"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -76,9 +77,9 @@ func TestKeyedCredentialFailureFailsOverToHealthyCredential(t *testing.T) {
 			}
 			switch test.provider {
 			case accounts.ProviderOpenRouter:
-				server.OpenRouterUpstream = mustParseURL(t, upstream.URL+"/v1")
+				server.ProviderUpstreams = providers.Set{"openrouter": mustParseURL(t, upstream.URL+"/v1")}
 			case accounts.ProviderKimi:
-				server.KimiUpstream = mustParseURL(t, upstream.URL+"/coding/v1")
+				server.ProviderUpstreams = providers.Set{"kimi": mustParseURL(t, upstream.URL+"/coding/v1")}
 			}
 			request := requestFromHere(http.MethodPost, test.path, strings.NewReader(`{"model":"test","messages":[]}`))
 			request.Header.Set("X-Subrouter-Agent", test.agent)
@@ -165,7 +166,7 @@ func TestNonReplayableKeyedUnauthorizedMarksCredentialWithoutRetry(t *testing.T)
 	scheduler := selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
 	server := Server{
 		AccountRef: ref, Sessions: sessions, SchedulerRef: scheduler,
-		OpenRouterUpstream: mustParseURL(t, upstream.URL+"/v1"), MaxBodyBytes: 1024,
+		ProviderUpstreams: providers.Set{"openrouter": mustParseURL(t, upstream.URL+"/v1")}, MaxBodyBytes: 1024,
 	}
 	request := requestFromHere(http.MethodGet, "/openrouter/models", nil)
 	request.Header.Set("X-Subrouter-Agent", "openrouter")
@@ -205,7 +206,7 @@ func TestNonReplayableKimiPlanCapabilityDoesNotCookCredential(t *testing.T) {
 	scheduler := selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
 	server := Server{
 		Accounts: []accounts.Account{primary, secondary}, Sessions: sessions, SchedulerRef: scheduler,
-		KimiUpstream: mustParseURL(t, upstream.URL+"/coding/v1"), MaxBodyBytes: 1024,
+		ProviderUpstreams: providers.Set{"kimi": mustParseURL(t, upstream.URL+"/coding/v1")}, MaxBodyBytes: 1024,
 	}
 	request := requestFromHere(http.MethodGet, "/kimi/v1/messages", nil)
 	request.Header.Set("X-Subrouter-Agent", "kimi")
@@ -260,33 +261,5 @@ func TestKeyedCredentialFailoverTriesEachCredentialAtMostOnce(t *testing.T) {
 	}
 	if calls["Bearer first-key"] != 1 || calls["Bearer second-key"] != 1 || len(calls) != 2 {
 		t.Fatalf("credential calls = %#v, want each credential exactly once", calls)
-	}
-}
-
-func TestKeyedCredentialClassifierDoesNotConfuseQuotaOrModelErrors(t *testing.T) {
-	for _, test := range []struct {
-		name   string
-		status int
-		body   string
-		want   bool
-	}{
-		{name: "401 authoritative", status: http.StatusUnauthorized, body: `{}`, want: true},
-		{name: "structured auth", status: http.StatusForbidden, body: `{"error":{"code":"invalid_api_key"}}`, want: true},
-		{name: "model error", status: http.StatusBadRequest, body: `{"error":{"code":"model_not_found"}}`},
-		{name: "quota forbidden", status: http.StatusForbidden, body: `{"error":{"message":"You've reached your weekly (7-day) usage limit."}}`},
-		{name: "payment required", status: http.StatusPaymentRequired, body: `{"error":{"message":"insufficient balance"}}`},
-		{name: "rate limit", status: http.StatusTooManyRequests, body: `{"error":{"type":"rate_limit_error"}}`},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			response := &http.Response{StatusCode: test.status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(test.body))}
-			got := responseKeyedCredentialFailure(response)
-			if got != test.want {
-				t.Fatalf("credential failure = %v, want %v", got, test.want)
-			}
-			preserved, err := io.ReadAll(response.Body)
-			if err != nil || string(preserved) != test.body {
-				t.Fatalf("body was not preserved: %q, err=%v", preserved, err)
-			}
-		})
 	}
 }

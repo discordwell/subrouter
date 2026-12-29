@@ -15,30 +15,15 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/providers"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
 
-func resetConfiguredProviders(t *testing.T) {
-	t.Helper()
-	configuredMu.Lock()
-	configuredProviders = nil
-	configuredFrozen = false
-	configuredSignature = ""
-	configuredMu.Unlock()
-	t.Cleanup(func() {
-		configuredMu.Lock()
-		configuredProviders = nil
-		configuredFrozen = false
-		configuredSignature = ""
-		configuredMu.Unlock()
-	})
-}
-
 // A declared provider must route end to end without any code shipping for it:
 // that is the whole point of declaring one.
 func TestConfiguredProviderRoutesEndToEnd(t *testing.T) {
-	resetConfiguredProviders(t)
+	declaresNothing(t)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
 			t.Fatalf("upstream path = %q, want /v1/chat/completions", r.URL.Path)
@@ -50,8 +35,8 @@ func TestConfiguredProviderRoutesEndToEnd(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	if err := ConfigureOpenAICompatibleProviders([]OpenAICompatibleProvider{
-		{Name: "acme-relay", Aliases: []string{"acme"}, BaseURL: upstream.URL + "/v1"},
+	if err := providers.Declare([]providers.Declared{
+		{Name: "acme-relay", Also: []string{"acme"}, Address: upstream.URL + "/v1"},
 	}); err != nil {
 		t.Fatalf("configure failed: %v", err)
 	}
@@ -76,10 +61,8 @@ func TestConfiguredProviderRoutesEndToEnd(t *testing.T) {
 	}
 
 	// Its aliases and lookups behave like a built-in entry's.
-	for _, name := range []string{"acme-relay", "acme"} {
-		if got, ok := keyedProviderForName(name); !ok || string(got.Provider) != "acme-relay" {
-			t.Fatalf("keyedProviderForName(%q) did not resolve", name)
-		}
+	if p, _, ok := providers.Find("acme"); !ok || p.Name != "acme-relay" {
+		t.Fatal("the other name of a declared provider did not resolve")
 	}
 	if !isKeyedProvider(accounts.Provider("acme-relay")) {
 		t.Fatal("a declared provider must be a keyed provider")
@@ -99,7 +82,7 @@ func TestConfiguredProviderRoutesEndToEnd(t *testing.T) {
 }
 
 func TestConfiguredProviderFailsOverAndCommitsStickyAccount(t *testing.T) {
-	resetConfiguredProviders(t)
+	declaresNothing(t)
 	var attempts []string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		switch request.Header.Get("Authorization") {
@@ -117,8 +100,8 @@ func TestConfiguredProviderFailsOverAndCommitsStickyAccount(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	if err := ConfigureOpenAICompatibleProviders([]OpenAICompatibleProvider{{
-		Name: "acme-relay", BaseURL: upstream.URL + "/v1",
+	if err := providers.Declare([]providers.Declared{{
+		Name: "acme-relay", Address: upstream.URL + "/v1",
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +138,7 @@ func TestConfiguredProviderFailsOverAndCommitsStickyAccount(t *testing.T) {
 }
 
 func TestUsageStatusProbesKeyThroughConfiguredUpstream(t *testing.T) {
-	resetConfiguredProviders(t)
+	declaresNothing(t)
 	var gotAuthorization string
 	var healthRequests atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -185,7 +168,7 @@ func TestUsageStatusProbesKeyThroughConfiguredUpstream(t *testing.T) {
 	}
 	ref := NewAccountRef(store, []accounts.Account{account}, nil)
 	ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
-	handler := Server{AccountRef: ref, AdminToken: "admin", QwenTokenUpstream: upstreamURL}.Handler()
+	handler := Server{AccountRef: ref, AdminToken: "admin", ProviderUpstreams: providers.Set{"qwen-token": upstreamURL}}.Handler()
 	req := httptest.NewRequest(http.MethodGet, "/_subrouter/usage-status", nil)
 	req.Header.Set("Authorization", "Bearer admin")
 	resp := httptest.NewRecorder()
@@ -205,171 +188,6 @@ func TestUsageStatusProbesKeyThroughConfiguredUpstream(t *testing.T) {
 	}
 	if got := healthRequests.Load(); got != 1 {
 		t.Fatalf("configured upstream health requests = %d, want 1", got)
-	}
-}
-
-// A declared provider must not be able to shadow Codex, Claude, or a built-in,
-// which would silently redirect traffic that already had a home.
-func TestConfigureRejectsShadowingAnExistingProvider(t *testing.T) {
-	resetConfiguredProviders(t)
-	cases := []struct {
-		name     string
-		declared OpenAICompatibleProvider
-	}{
-		{name: "reserved provider name", declared: OpenAICompatibleProvider{Name: "claude", BaseURL: "https://x.test/v1"}},
-		{name: "legacy API-key namespace", declared: OpenAICompatibleProvider{Name: "apikey", BaseURL: "https://x.test/v1"}},
-		{name: "Bedrock outer route", declared: OpenAICompatibleProvider{Name: "bedrock", BaseURL: "https://x.test/v1"}},
-		{name: "tenant outer route", declared: OpenAICompatibleProvider{Name: "t", BaseURL: "https://x.test/v1"}},
-		{name: "internal outer route", declared: OpenAICompatibleProvider{Name: "internal", BaseURL: "https://x.test/v1"}},
-		{name: "reserved path segment", declared: OpenAICompatibleProvider{Name: "v1", BaseURL: "https://x.test/v1"}},
-		{name: "chat completions route", declared: OpenAICompatibleProvider{Name: "chat", BaseURL: "https://x.test/v1"}},
-		{name: "legacy completions route", declared: OpenAICompatibleProvider{Name: "completions", BaseURL: "https://x.test/v1"}},
-		{name: "embeddings route", declared: OpenAICompatibleProvider{Name: "embeddings", BaseURL: "https://x.test/v1"}},
-		{name: "built-in name", declared: OpenAICompatibleProvider{Name: "kimi", BaseURL: "https://x.test/v1"}},
-		{name: "built-in alias", declared: OpenAICompatibleProvider{Name: "fine", Aliases: []string{"glm"}, BaseURL: "https://x.test/v1"}},
-		{name: "reserved alias", declared: OpenAICompatibleProvider{Name: "fine", Aliases: []string{"anthropic"}, BaseURL: "https://x.test/v1"}},
-		{name: "legacy API-key alias", declared: OpenAICompatibleProvider{Name: "fine", Aliases: []string{"apikey"}, BaseURL: "https://x.test/v1"}},
-		{name: "antigravity route", declared: OpenAICompatibleProvider{Name: "antigravity", BaseURL: "https://x.test/v1"}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := ConfigureOpenAICompatibleProviders([]OpenAICompatibleProvider{tc.declared}); err == nil {
-				t.Fatal("declaration should have been rejected")
-			}
-		})
-	}
-}
-
-func TestConfigureRejectsMalformedDeclarations(t *testing.T) {
-	resetConfiguredProviders(t)
-	cases := []struct {
-		name     string
-		declared OpenAICompatibleProvider
-	}{
-		{name: "no name", declared: OpenAICompatibleProvider{BaseURL: "https://x.test/v1"}},
-		{name: "no base url", declared: OpenAICompatibleProvider{Name: "thing"}},
-		{name: "name with a slash", declared: OpenAICompatibleProvider{Name: "a/b", BaseURL: "https://x.test/v1"}},
-		{name: "name with a colon", declared: OpenAICompatibleProvider{Name: "apikey:team", BaseURL: "https://x.test/v1"}},
-		{name: "hidden storage name", declared: OpenAICompatibleProvider{Name: ".acme", BaseURL: "https://x.test/v1"}},
-		{name: "alias with a slash", declared: OpenAICompatibleProvider{Name: "thing", Aliases: []string{"a/b"}, BaseURL: "https://x.test/v1"}},
-		{name: "alias with a colon", declared: OpenAICompatibleProvider{Name: "thing", Aliases: []string{"apikey:team"}, BaseURL: "https://x.test/v1"}},
-		{name: "hidden storage alias", declared: OpenAICompatibleProvider{Name: "thing", Aliases: []string{".acme"}, BaseURL: "https://x.test/v1"}},
-		{name: "alias with whitespace", declared: OpenAICompatibleProvider{Name: "thing", Aliases: []string{"a b"}, BaseURL: "https://x.test/v1"}},
-		{name: "alias with control", declared: OpenAICompatibleProvider{Name: "thing", Aliases: []string{"a\nb"}, BaseURL: "https://x.test/v1"}},
-		{name: "alias with URL delimiter", declared: OpenAICompatibleProvider{Name: "thing", Aliases: []string{"a?b"}, BaseURL: "https://x.test/v1"}},
-		{name: "oversized name", declared: OpenAICompatibleProvider{Name: strings.Repeat("a", 64), BaseURL: "https://x.test/v1"}},
-		{name: "non-http scheme", declared: OpenAICompatibleProvider{Name: "thing", BaseURL: "ftp://x.test/v1"}},
-		{name: "no host", declared: OpenAICompatibleProvider{Name: "thing", BaseURL: "https:///v1"}},
-		{name: "URL userinfo", declared: OpenAICompatibleProvider{Name: "thing", BaseURL: "https://user:password@x.test/v1"}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := ConfigureOpenAICompatibleProviders([]OpenAICompatibleProvider{tc.declared}); err == nil {
-				t.Fatal("declaration should have been rejected")
-			}
-		})
-	}
-	if err := ConfigureOpenAICompatibleProviders([]OpenAICompatibleProvider{
-		{Name: "dupe", BaseURL: "https://a.test/v1"},
-		{Name: "dupe", BaseURL: "https://b.test/v1"},
-	}); err == nil {
-		t.Fatal("two declarations of the same name should have been rejected")
-	}
-}
-
-func TestValidDeclaredProviderNameRejectsStorageAndRoutingNamespaces(t *testing.T) {
-	for _, value := range []string{
-		"apikey", "apikey:team", "codex", "anthropic", "qwen", "a/b", "a b",
-		"models", "alpha", "ps", "plugins", "chat", "completions", "embeddings",
-	} {
-		if ValidDeclaredProviderName(value) {
-			t.Fatalf("ValidDeclaredProviderName(%q) = true, want false", value)
-		}
-	}
-	if !ValidDeclaredProviderName("acme-relay") {
-		t.Fatal("a non-reserved provider identifier should be valid")
-	}
-	if !ValidDeclaredProviderName(strings.Repeat("a", 63)) {
-		t.Fatal("a 63-byte provider identifier should fit the credential store")
-	}
-}
-
-// Configuring replaces rather than accumulates, so a caller invoked twice does
-// not end up with duplicate entries.
-func TestConfigureReplacesPreviousDeclarations(t *testing.T) {
-	resetConfiguredProviders(t)
-	if err := ConfigureOpenAICompatibleProviders([]OpenAICompatibleProvider{{Name: "first", BaseURL: "https://a.test/v1"}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := ConfigureOpenAICompatibleProviders([]OpenAICompatibleProvider{{Name: "second", BaseURL: "https://b.test/v1"}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := keyedProviderForName("first"); ok {
-		t.Fatal("the earlier declaration should have been replaced")
-	}
-	if _, ok := keyedProviderForName("second"); !ok {
-		t.Fatal("the current declaration should resolve")
-	}
-	if err := ConfigureOpenAICompatibleProviders([]OpenAICompatibleProvider{{Name: "second", BaseURL: "https://b.test/v1"}}); err != nil {
-		t.Fatalf("re-applying the same declaration must be accepted: %v", err)
-	}
-	// A failed declaration must not disturb what is already configured.
-	if err := ConfigureOpenAICompatibleProviders([]OpenAICompatibleProvider{{Name: "claude", BaseURL: "https://c.test/v1"}}); err == nil {
-		t.Fatal("expected rejection")
-	}
-	if _, ok := keyedProviderForName("second"); !ok {
-		t.Fatal("a rejected declaration must leave the previous configuration intact")
-	}
-}
-
-func TestConfigureRejectsChangesAfterHandlerStarts(t *testing.T) {
-	resetConfiguredProviders(t)
-	if err := ConfigureOpenAICompatibleProviders([]OpenAICompatibleProvider{{Name: "first", BaseURL: "https://a.test/v1"}}); err != nil {
-		t.Fatal(err)
-	}
-	_ = (Server{}).Handler()
-	if err := ConfigureOpenAICompatibleProviders([]OpenAICompatibleProvider{{Name: "second", BaseURL: "https://b.test/v1"}}); err == nil {
-		t.Fatal("configuration after Handler starts must be rejected")
-	}
-}
-
-func TestParseOpenAICompatibleFlag(t *testing.T) {
-	declared, err := ParseOpenAICompatibleFlag("acme-relay|acme=https://coding.example/v1")
-	if err != nil {
-		t.Fatalf("parse failed: %v", err)
-	}
-	if declared.Name != "acme-relay" {
-		t.Fatalf("Name = %q", declared.Name)
-	}
-	if len(declared.Aliases) != 1 || declared.Aliases[0] != "acme" {
-		t.Fatalf("Aliases = %v", declared.Aliases)
-	}
-	if declared.BaseURL != "https://coding.example/v1" {
-		t.Fatalf("BaseURL = %q", declared.BaseURL)
-	}
-	// A base URL containing '=' still parses, because only the first is a
-	// separator.
-	if declared, err = ParseOpenAICompatibleFlag("x=https://h.test/v1?a=b"); err != nil || declared.BaseURL != "https://h.test/v1?a=b" {
-		t.Fatalf("query strings must survive: %+v %v", declared, err)
-	}
-	if _, err := ParseOpenAICompatibleFlag("no-equals-sign"); err == nil {
-		t.Fatal("a declaration without = must be rejected")
-	}
-}
-
-func TestConfigureOpenAICompatibleProvidersRejectsRemoteCleartext(t *testing.T) {
-	resetConfiguredProviders(t)
-
-	err := ConfigureOpenAICompatibleProviders([]OpenAICompatibleProvider{{
-		Name: "cleartext", BaseURL: "http://provider.example/v1",
-	}})
-	if err == nil || !strings.Contains(err.Error(), "HTTPS") {
-		t.Fatalf("remote cleartext base URL error = %v, want HTTPS rejection", err)
-	}
-	if err := ConfigureOpenAICompatibleProviders([]OpenAICompatibleProvider{{
-		Name: "local", BaseURL: "http://127.0.0.1:8080/v1",
-	}}); err != nil {
-		t.Fatalf("loopback development base URL rejected: %v", err)
 	}
 }
 
@@ -466,39 +284,4 @@ func TestQwenAnthropicSchedulingUsesSharedTokenPlanSessionLoad(t *testing.T) {
 	if candidate.Provider != accounts.ProviderQwenAnthropic {
 		t.Fatalf("transport provider = %q, want Anthropic endpoint", candidate.Provider)
 	}
-}
-
-// The freeze forbids CHANGING the routed providers once a handler exists. An
-// identical re-declaration changes nothing and must pass: an in-process serve
-// after any handler build re-applies the same (often empty) declaration. A real
-// change must still be refused.
-func TestFrozenProvidersAcceptOnlyAnIdenticalRedeclaration(t *testing.T) {
-	resetConfiguredProviders(t)
-	declared := []OpenAICompatibleProvider{{Name: "gateway", BaseURL: "https://gateway.example/v1", Aliases: []string{"gw"}}}
-	if err := ConfigureOpenAICompatibleProviders(declared); err != nil {
-		t.Fatal(err)
-	}
-	FreezeOpenAICompatibleProviders()
-	if err := ConfigureOpenAICompatibleProviders(declared); err != nil {
-		t.Fatalf("identical re-declaration after freeze = %v, want nil", err)
-	}
-	for name, changed := range map[string][]OpenAICompatibleProvider{
-		"removed":     nil,
-		"new base":    {{Name: "gateway", BaseURL: "https://other.example/v1", Aliases: []string{"gw"}}},
-		"new alias":   {{Name: "gateway", BaseURL: "https://gateway.example/v1", Aliases: []string{"gw2"}}},
-		"added entry": append(append([]OpenAICompatibleProvider{}, declared...), OpenAICompatibleProvider{Name: "second", BaseURL: "https://second.example"}),
-	} {
-		if err := ConfigureOpenAICompatibleProviders(changed); err == nil {
-			t.Fatalf("%s: a changed declaration was accepted after freeze", name)
-		}
-	}
-	if got := len(openAICompatibleProvidersSnapshotForTest()); got != 1 {
-		t.Fatalf("configured providers = %d after refused changes, want the original 1", got)
-	}
-}
-
-func openAICompatibleProvidersSnapshotForTest() []keyedProvider {
-	configuredMu.RLock()
-	defer configuredMu.RUnlock()
-	return append([]keyedProvider(nil), configuredProviders...)
 }

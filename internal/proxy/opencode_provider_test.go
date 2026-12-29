@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/providers"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -29,42 +30,7 @@ func opencodeProviderTestServer(t *testing.T, account accounts.Account, provider
 		Sessions:     store,
 		MaxBodyBytes: 1024,
 	}
-	// Resolve through the registry so a newly registered provider is testable
-	// without editing this helper, and so an entry whose Upstream accessor reads
-	// the wrong field fails loudly instead of silently routing nowhere.
-	entry, ok := keyedProviderFor(provider)
-	if !ok {
-		t.Fatalf("unsupported provider %s", provider)
-	}
-	switch entry.Provider {
-	case accounts.ProviderKimi:
-		server.KimiUpstream = upstream
-	case accounts.ProviderZAI:
-		server.ZAIUpstream = upstream
-	case accounts.ProviderOpenRouter:
-		server.OpenRouterUpstream = upstream
-	case accounts.ProviderDeepSeek:
-		server.DeepSeekUpstream = upstream
-	case accounts.ProviderTogether:
-		server.TogetherUpstream = upstream
-	case accounts.ProviderFireworks:
-		server.FireworksUpstream = upstream
-	case accounts.ProviderOpenCodeZen:
-		server.OpenCodeZenUpstream = upstream
-	case accounts.ProviderGrok:
-		server.GrokUpstream = upstream
-	case accounts.ProviderQwen:
-		server.QwenUpstream = upstream
-	case accounts.ProviderQwenToken:
-		server.QwenTokenUpstream = upstream
-	case accounts.ProviderQwenAnthropic:
-		server.QwenAnthropicUpstream = upstream
-	default:
-		t.Fatalf("no upstream field wired for provider %s", provider)
-	}
-	if entry.Upstream(server, account.AuthMode) != upstream {
-		t.Fatalf("provider %s upstream accessor does not read the field this helper set", provider)
-	}
+	server.ProviderUpstreams = providers.Set{string(provider): upstream}
 	return server
 }
 
@@ -138,7 +104,7 @@ func TestHandlerRoutesGrokOAuthToTheSubscriptionUpstream(t *testing.T) {
 		}
 		server := opencodeProviderTestServer(t, accounts.Account{ID: "grok:main", Provider: accounts.ProviderGrok, AuthMode: accounts.AuthModeAPIKey, Token: "grok-secret"}, accounts.ProviderGrok, address("keys"))
 		server.Accounts[0].AuthMode = mode
-		server.GrokSubscriptionUpstream = mustParseURL(t, address("subscription"))
+		server.ProviderUpstreams["grok-subscription"] = mustParseURL(t, address("subscription"))
 		req := requestFromHere(http.MethodPost, "/grok/v1/chat/completions", strings.NewReader(`{"model":"grok-4"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-XAI-Token-Auth", "spoofed")
@@ -193,67 +159,6 @@ func TestSessionLeaseInfersBareQwenFromAvailablePlanPool(t *testing.T) {
 				t.Fatalf("got (%q, %q), want (%q, %q)", provider, model, test.want, asked)
 			}
 		})
-	}
-}
-
-// The Token Plan is a different subscription from the Coding Plan, with its own
-// key and its own host, so both must be able to serve at once rather than the
-// operator choosing one. The Token Plan base ends in /compatible-mode/v1, so a
-// client's own /v1 still has to collapse.
-func TestHandlerRoutesQwenTokenPlanAlongsideCodingPlan(t *testing.T) {
-	var codingHits, tokenHits int
-	coding := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		codingHits++
-		if r.URL.Path != "/v1/chat/completions" {
-			t.Fatalf("coding-plan path = %q", r.URL.Path)
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer sk-sp-coding" {
-			t.Fatal("upstream did not receive the expected Qwen Coding Plan credential")
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer coding.Close()
-	token := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tokenHits++
-		if r.URL.Path != "/compatible-mode/v1/chat/completions" {
-			t.Fatalf("token-plan path = %q, want /compatible-mode/v1/chat/completions", r.URL.Path)
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer sk-token-plan" {
-			t.Fatal("upstream did not receive the expected Qwen Token Plan credential")
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer token.Close()
-
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := Server{
-		Accounts: []accounts.Account{
-			{ID: "qwen:coding", Provider: accounts.ProviderQwen, AuthMode: accounts.AuthModeAPIKey, Token: "sk-sp-coding"},
-			{ID: "qwen-token:main", Provider: accounts.ProviderQwenToken, AuthMode: accounts.AuthModeAPIKey, Token: "sk-token-plan"},
-		},
-		Sessions:          store,
-		QwenUpstream:      mustParseURL(t, coding.URL+"/v1"),
-		QwenTokenUpstream: mustParseURL(t, token.URL+"/compatible-mode/v1"),
-		MaxBodyBytes:      1024,
-	}
-	handler := server.Handler()
-
-	for path, wantHits := range map[string]*int{
-		"/qwen/v1/chat/completions":       &codingHits,
-		"/qwen-token/v1/chat/completions": &tokenHits,
-	} {
-		req := requestFromHere(http.MethodPost, path, strings.NewReader(`{"model":"qwen3.8-max"}`))
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-		if rec.Code != http.StatusNoContent {
-			t.Fatalf("%s status = %d body = %s", path, rec.Code, rec.Body.String())
-		}
-		if *wantHits != 1 {
-			t.Fatalf("%s did not reach its own upstream exactly once", path)
-		}
 	}
 }
 

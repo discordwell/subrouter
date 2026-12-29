@@ -15,6 +15,7 @@ import (
 	agentgrok "github.com/discordwell/subrouter/internal/agents/grok"
 	agentkimi "github.com/discordwell/subrouter/internal/agents/kimi"
 	agentqwen "github.com/discordwell/subrouter/internal/agents/qwen"
+	"github.com/discordwell/subrouter/internal/providers"
 )
 
 type AccountRef struct {
@@ -36,7 +37,7 @@ type AccountRef struct {
 	oauthSources                       []OAuthAccountSource
 	client                             *http.Client
 	qwenConsoleRoot                    string
-	apiKeyUpstreams                    map[accounts.Provider]string
+	providerUpstreams                  providers.Set
 
 	renewalsMu sync.Mutex
 	renewals   map[string]*renewal
@@ -161,27 +162,22 @@ func (r *AccountRef) configureAPIKeyUpstreams(server Server) {
 	if r == nil {
 		return
 	}
-	upstreams := make(map[accounts.Provider]string)
-	for _, entry := range keyedProviders() {
-		if entry.Upstream == nil {
-			continue
-		}
-		if upstream := entry.Upstream(server, accounts.AuthModeAPIKey); upstream != nil {
-			upstreams[entry.Provider] = upstream.String()
-		}
-	}
 	r.mu.Lock()
-	r.apiKeyUpstreams = upstreams
+	r.providerUpstreams = server.ProviderUpstreams
 	r.mu.Unlock()
 }
 
 func (r *AccountRef) apiKeyUpstream(provider accounts.Provider) string {
-	if r == nil {
+	_, door, ok := providers.Find(provider)
+	if r == nil || !ok {
 		return ""
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.apiKeyUpstreams[provider]
+	if at := door.Address(r.providerUpstreams, false); at != nil {
+		return at.String()
+	}
+	return ""
 }
 
 // OAuthAccountSource is one provider's OAuth credential store. Claude and

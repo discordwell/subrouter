@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/providers"
 )
 
 // stripClientAcceptEncoding removes the client's Accept-Encoding from an
@@ -63,8 +64,8 @@ const claudeOAuthBetaHeader = "oauth-2025-04-20"
 func setAccountAuthHeaders(headers http.Header, account accounts.Account, model string) {
 	headers.Set("Authorization", account.AuthorizationHeader())
 	headers.Del("ChatGPT-Account-ID")
-	if entry, ok := keyedProviderFor(account.Provider); ok {
-		applyKeyedProviderAuth(headers, account, entry, model)
+	if p, _, ok := providers.Find(account.Provider); ok {
+		p.Authorize(headers, account, model)
 		return
 	}
 	switch account.Provider {
@@ -141,8 +142,8 @@ func (s Server) upstreamForRequest(path string, account accounts.Account) *url.U
 	if account.Provider == accounts.ProviderClaude {
 		return s.ClaudeUpstream
 	}
-	if entry, ok := keyedProviderFor(account.Provider); ok {
-		return entry.Upstream(s, account.AuthMode)
+	if _, door, ok := providers.Find(account.Provider); ok {
+		return door.Address(s.ProviderUpstreams, account.AuthMode == accounts.AuthModeOAuth)
 	}
 	if account.AuthMode == accounts.AuthModeAPIKey {
 		return s.APIUpstream
@@ -166,9 +167,8 @@ func (s Server) pathForUpstream(path string, account accounts.Account) string {
 	if account.Provider == accounts.ProviderClaude {
 		return path
 	}
-	if entry, ok := keyedProviderFor(account.Provider); ok {
-		path = stripProviderPathPrefix(path, entry.PathPrefix)
-		return collapseDuplicateVersionSegment(path, entry.Upstream(s, account.AuthMode))
+	if _, door, ok := providers.Find(account.Provider); ok {
+		return door.Behind(path, door.Address(s.ProviderUpstreams, account.AuthMode == accounts.AuthModeOAuth))
 	}
 	if account.AuthMode == accounts.AuthModeOAuth {
 		if codexLivePath(path) {
