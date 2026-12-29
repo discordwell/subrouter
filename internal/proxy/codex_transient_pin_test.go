@@ -193,7 +193,7 @@ func TestCodexEgressTriesNextRegionOnUnlabelledStreamOverload(t *testing.T) {
 	}
 	daemon := httptest.NewServer(codexEgressServer(t, mustURL(t, pool.URL), []*url.URL{region("first"), region("second")}, 1).Handler())
 	defer daemon.Close()
-	// session-3 begins with the first region (TestCodexEgressTriesNextRegion).
+	// session-3 begins with the first region.
 	if status, got := codexEgressPost(t, daemon.URL, "session-3"); status != http.StatusOK || !strings.Contains(got, "from the second region") {
 		t.Fatalf("%d %s", status, got)
 	}
