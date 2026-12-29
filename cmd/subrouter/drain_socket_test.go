@@ -87,7 +87,7 @@ func TestWhereTheDrainSocketIs(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			state := claudeSocketTestDir(t)
 			t.Setenv("SUBROUTER_STATE_DIR", state)
-			path := filepath.Join(state, drainSocketName)
+			path := filepath.Join(state, "drain.sock") // the scripts know it by this name
 			if set := test.set[drainSocketEnv]; set != "" && set != "OFF" && !strings.HasPrefix(set, ".") {
 				path = filepath.Join(state, set)
 				test.set[drainSocketEnv] = path

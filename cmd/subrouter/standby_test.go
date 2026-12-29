@@ -68,7 +68,7 @@ func (c *standbyTestClock) advance(by time.Duration) {
 
 type standbyTurn struct {
 	Method, Path, Authorization, Agent, Session, Body string
-	connection                                        int // the how manieth that was made
+	connection                                        int // 1 for the first that was made to the box
 }
 
 // standbyBox is a box with a certificate of its own. It answers a request that carries its stand-in token, and 401 to any other.
@@ -560,9 +560,9 @@ func TestWhetherTheStandInTakesThePath(t *testing.T) {
 		return func(t *testing.T, f *standbyFixture) { putFile(t, configfile.PathIn(f.stateDir), text) }
 	}
 	for name, test := range map[string]struct {
-		says    string        // the supervisor, "" when it is gone
-		said    string        // it to the stand-in's run before this, up to so long ago
-		ago     time.Duration //
+		says    string        // what the supervisor says, "" when it is gone
+		said    string        // what it said to an earlier run of the stand-in, "" when there was none
+		ago     time.Duration // how long ago that run ended
 		prepare func(*testing.T, *standbyFixture)
 		becomes string
 		check   string // where that is something else: it goes by the supervisor alone, and takes nothing

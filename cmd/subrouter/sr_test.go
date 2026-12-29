@@ -422,6 +422,7 @@ func TestUsageSaysWhatAKeyCost(t *testing.T) {
 	}
 }
 
+// Two teams of one server keep their sign-ins at Alibaba apart on this machine, in folders whose names tell nobody their keys.
 func TestRemoteQwenConsoleRootIsTenantScopedWithoutExposingTenantKey(t *testing.T) {
 	serverA := srServerConfig{Name: "shared", URL: "https://router.example", TenantKey: "srt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
 	serverB := srServerConfig{Name: "shared", URL: "https://router.example", TenantKey: "srt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
@@ -570,7 +571,7 @@ func TestWhoseLoginASwitchLeavesInCodex(t *testing.T) {
 	}
 	fresh := spent(false)
 	fresh.Windows = claudeWindows(0, 1)
-	const lacks = "exhausted; recommended"
+	const recommends = "exhausted; recommended"
 	half := codexRow("half@example.com", false, 50, 50) // which stands above bob in the table: its week ends later
 	half.Windows[1].ResetAfterSeconds++
 	page := func(rows ...proxy.AccountUsageStatus) []proxy.AccountUsageStatus { return rows }
@@ -583,17 +584,17 @@ func TestWhoseLoginASwitchLeavesInCodex(t *testing.T) {
 		"pick takes the one that the daemon recommends": {"pick", "", page(codexRow(alice, true, 0, 80), codexRow(bob, false, 0, 1)), alice, bob, bob, alice},
 		"pick stays on it":                               {"pick", "", page(codexRow(bob, true, 20, 20)), bob, bob, "Already", ""},
 		"pick finds none with anything left":             {"pick", "", page(codexRow(bob, true, 100, 100)), bob, bob, "no recommended account has quota", ""},
-		"to look at a spent login":                       {"", "", page(codexRow(alice, true, 100, 100), half, codexRow(bob, false, 1, 1)), alice, alice, lacks + ": " + bob, "Switched to"},
+		"to look at a spent login":                       {"", "", page(codexRow(alice, true, 100, 100), half, codexRow(bob, false, 1, 1)), alice, alice, recommends + ": " + bob, "Switched to"},
 		"a name is the answer to the question":           {"", bob + "\n", page(codexRow(alice, true, 100, 100), codexRow(bob, false, 1, 1)), alice, bob, "Switched to " + bob, ""},
-		"the active login of another vendor is spent":    {"", "", page(spent(true), codexRow(bob, false, 0, 1)), alice, alice, "Switch to", lacks},
-		"a key and another vendor are left":              {"", "", page(fresh, codexRow(alice, true, 0, 100), proxy.AccountUsageStatus{AccountStatus: proxy.AccountStatus{ID: key, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeAPIKey}}), alice, alice, "Switch to", lacks},
+		"the active login of another vendor is spent":    {"", "", page(spent(true), codexRow(bob, false, 0, 1)), alice, alice, "Switch to", recommends},
+		"a key and another vendor are left":              {"", "", page(fresh, codexRow(alice, true, 0, 100), proxy.AccountUsageStatus{AccountStatus: proxy.AccountStatus{ID: key, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeAPIKey}}), alice, alice, "Switch to", recommends},
 		"one login here, with its week out":              {"", "", page(codexRow(alice, true, 0, 100)), alice, alice, "week out", "Switch to (#)"},
 		"one login here, with its 5h out":                {"", "", page(codexRow(alice, true, 100, 55)), alice, alice, "5h out, back ", "Switch to (#)"},
 		"by name to one with its week out":               {"switch " + bob, "", page(codexRow(alice, true, 0, 0), codexRow(bob, false, 0, 100)), alice, alice, "account is cooked", ""},
 		"by number to one with its week out":             {"", "2\n", page(codexRow(alice, true, 0, 0), codexRow(bob, false, 0, 100)), alice, alice, "account is cooked", ""},
 		"by number to one with its 5h out":               {"", "2\n", page(codexRow(alice, true, 0, 0), codexRow(bob, false, 100, 20)), alice, alice, "temporarily cooked", ""},
 		"a number that is not in the list, but in names": {"", "12\n", page(codexRow(alice, true, 0, 20), codexRow(bob, false, 0, 20)), alice, alice, "out of range", ""},
-		"nought":                {"", "0\n", page(codexRow(alice, true, 0, 20), codexRow(bob, false, 0, 5)), alice, alice, "out of range", lacks},
+		"nought":                {"", "0\n", page(codexRow(alice, true, 0, 20), codexRow(bob, false, 0, 5)), alice, alice, "out of range", recommends},
 		"a key":                 {"switch paid", "", nil, alice, key, "Switched to", ""},
 		"by a part of its name": {"switch user1", "", page(codexRow(bob, false, 0, 1)), alice, bob, "Switched to", ""},
 		"from a key":            {"switch " + bob, "", page(codexRow(bob, false, 0, 1)), key, bob, "Switched to", ""},
@@ -861,6 +862,8 @@ func requireListedInOrder(t *testing.T, text string, names ...string) {
 
 var recStateMarker = regexp.MustCompile(`\brec\b`)
 
+// Each heading lists the account whose week ends last at the top, and those that do not work at the bottom. Which one is recommended has
+// nothing to do with that: here it is the last of its heading.
 func TestSRStatusListsEachHeadingByWeeklyRollLongestFirst(t *testing.T) {
 	day := 24 * time.Hour
 	rows := []srUsageRow{
