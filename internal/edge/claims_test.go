@@ -645,12 +645,14 @@ var claims = []Scenario{
 	}},
 	{"accounts-that-run-out-in-the-same-second", virtual, func(s *Stage) { // one week is enough for their chats, so one reset is used
 		for n, c := range []struct {
-			words, model string
-			refused      int
+			words, model  string
+			refused, lost int
 		}{
-			{"four of Claude", opus, 0},
-			{"four of Codex", gpt, 0},
-			{"four of Claude whose first claim is turned down", opus, 1},
+			{"four of Claude", opus, 0, 0},
+			{"four of Codex", gpt, 0, 0},
+			{"four of Claude whose first claim is turned down", opus, 1, 0},
+			{"four of Claude, where the answer to the claim gets lost,", opus, 0, 1},
+			{"four of Codex, where the answer to the claim gets lost,", gpt, 0, 1},
 		} {
 			m := s.lab.machine(fmt.Sprintf("m%d", n))
 			m.up()
@@ -660,7 +662,7 @@ var claims = []Scenario{
 			}
 			m.hold(all...)
 			s.mu.Lock()
-			s.burn, s.five, s.refusedClaims = 0.01, 5, c.refused
+			s.burn, s.five, s.refusedClaims, s.lostClaims = 0.01, 5, c.refused, c.lost
 			s.mu.Unlock()
 			var refused atomic.Int32
 			s.quietly(func() {
@@ -703,6 +705,8 @@ var claims = []Scenario{
 			m.leaves()
 		}
 	}},
+	{"a-short-pool-finds-all-its-accounts-empty", virtual, func(s *Stage) { s.shortPool(13, 0) }},
+	{"a-short-pool-is-empty-and-two-usage-pages-fail", virtual, func(s *Stage) { s.shortPool(4, 2) }},
 	{"empty-accounts-hold-resets", virtual, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "a1", Week: 100, WeekRolls: hours(120), Resets: []*Reset{{ID: "week_reset_0", Ends: in(3)}}}, &Account{Name: "a2", Week: 30, WeekRolls: hours(130)})
@@ -714,6 +718,76 @@ var claims = []Scenario{
 		d.hold(&Account{Name: "a1", Week: 100, WeekRolls: hours(120), Resets: []*Reset{{ID: "week_reset_0", Ends: in(3)}}}, &Account{Name: "a2", Week: 30, WeekRolls: hours(130)})
 		s.work(d, opus)
 	}},
+}
+
+// shortPool has accounts with three busy chats each, which burn more than their weeks hold, run out between two turns. The
+// daemon learns it from the usage pages, and then the pages of the first failing ones answer no more. Such a pool needs every
+// week that it can get: the resets of all others are used in the same minute, and no chat is refused for want of them.
+func (s *Stage) shortPool(n, failing int) {
+	m := s.lab.machine("mac")
+	m.up()
+	s.burn, s.five = 1, 5
+	var all []*Account
+	var chats []*Chat
+	for i := range n {
+		a := &Account{Name: fmt.Sprintf("a%02d", i), Week: 30, WeekRolls: hours(100 + float64(i)), Resets: []*Reset{reset(fmt.Sprintf("week_reset_%d", i), 500)}}
+		all = append(all, a)
+		for k := range 3 {
+			chat := m.chat(fmt.Sprintf("s%d-%d", i, k), opus)
+			chat.pin = a.Name
+			chats = append(chats, chat)
+		}
+	}
+	m.hold(all...)
+	var refused atomic.Int32
+	turns := func() {
+		var busy sync.WaitGroup
+		for _, chat := range chats {
+			busy.Go(func() {
+				if chat.turn().Code != 200 {
+					refused.Add(1)
+				}
+			})
+		}
+		busy.Wait()
+	}
+	var empty time.Time
+	s.quietly(func() {
+		for range 15 {
+			turns()
+			time.Sleep(5 * time.Minute)
+		}
+		s.mu.Lock()
+		s.burn = 0.05
+		s.mu.Unlock()
+		for _, a := range all {
+			s.set(a.Name, func(a *Account) { a.Week = 100 })
+		}
+		empty = time.Now()
+		refused.Store(0)
+		m.settle()
+		for _, a := range all[:failing] {
+			s.set(a.Name, func(a *Account) { a.NoUsage = true })
+		}
+		for _, chat := range chats {
+			chat.pin = ""
+		}
+		time.Sleep(90 * time.Second)
+		for range 5 {
+			turns()
+			time.Sleep(2 * time.Minute)
+		}
+	})
+	soon := 0
+	for _, a := range all {
+		if c := a.Resets[0].Claimed; len(c) == 1 && c[0].Sub(empty) < time.Minute {
+			soon++
+		}
+	}
+	if soon != n-failing || refused.Load() > 0 {
+		s.judge.broke(resetOnceNeverLapses, "%d accounts of a short pool are empty: %d resets are used in the first minute, and %d turns are refused", n, soon, refused.Load())
+	}
+	s.say("%d accounts of a short pool are empty, and the usage pages of %d fail: %d resets used in the first minute, %d of %d turns refused", n, failing, soon, refused.Load(), 5*len(chats))
 }
 
 // knowsTheResetOf asks the daemon, as a status line does, whether it knows the reset of an account: 1 or 0.

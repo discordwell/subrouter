@@ -775,13 +775,21 @@ func (s Server) afterClaudeReset(ctx context.Context, account accounts.Account) 
 }
 
 // claudeResetFoundUsed answers a claim with state, a reading after it that shows
-// its reset used. That reading stands for the one that follows a landed claim.
+// its reset used. That reading stands for the one that follows a landed claim, and
+// routing and the pool learn of the claim as from an answer (noteResetClaimed).
 func (s Server) claudeResetFoundUsed(account accounts.Account, state claudeResetState, response *ClaudeResetResponse) {
 	response.Result, response.FoundUsed, response.Unconfirmed = agentclaude.ResetResultReset, true, false
 	response.WindowsAfter, response.readAfter = state.windows, resetReadAfter{asked: state.at, measuredAt: state.at}
-	if info := agentclaude.ResetInfo(state.status, time.Now()); info != nil {
+	info := agentclaude.ResetInfo(state.status, time.Now())
+	if info != nil {
 		response.ResetsLeftAfter = info.Remaining
 	}
+	kind := s.autoResetLatchNow(autoResetKey(account), nil).Kind
+	var clears []string // the week, when it names nothing
+	if kind == string(autoResetKindFable) {
+		clears = []string{"seven_day_overage_included"}
+	}
+	s.noteResetClaimed(account, resetClaimed{kind: kind, block: info, before: state.windows, beforeAt: state.at, meters: claudeGivenBack(nil, clears, state.windows, state.at)})
 	s.releaseAfterReset(account)
 }
 
