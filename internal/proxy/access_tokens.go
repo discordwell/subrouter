@@ -142,12 +142,15 @@ func (s Server) logAdminCredentialUse(r *http.Request) {
 func (s Server) proxyCaller(r *http.Request) (requestCaller, bool) {
 	shown := bearerToken(r.Header.Get("Authorization"))
 	c := s.who(r, shown)
-	if c.named.Verdict == accesstoken.VerdictUnknown {
+	switch {
+	case c.by&(proxyToken|adminToken) != 0:
+		return c, true
+	case s.showsMachineToken(r, shown):
+		return requestCaller{label: callerThisMachine, place: c.place}, true
+	case c.named.Verdict == accesstoken.VerdictUnknown:
 		c = s.withName(r, c, s.clientOfAnotherBox(r.Context(), shown))
 	}
 	switch {
-	case c.by&(proxyToken|adminToken|machineToken) != 0:
-		return c, true
 	// An administrator's token is refused at the public address, with
 	// public_admin too: that opens the admin routes to it (pageCaller), and one
 	// in a client's config must not work there quietly.

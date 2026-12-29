@@ -394,6 +394,9 @@ func everyDoor(t *testing.T) string {
 	asked.Bedrock.GatewayToken = "the-gateway-token"
 	daemon("a token in config.json, and one for Bedrock", asked)
 	daemon(plainBox, box())
+	named := box()
+	named.MachineTokens = func() (bool, []string) { return true, []string{tokens.admin, tokens.peer, tokens.membership} }
+	daemon("a box whose config.json has named an administrator's, a box's and a client's token as its own", named)
 	open := box()
 	open.PublicAdmin = true
 	daemon("a box with public_admin", open)

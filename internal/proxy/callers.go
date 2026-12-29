@@ -74,14 +74,13 @@ const (
 	callerOpen        = "open"
 )
 
-// sharedToken is which of the tokens without a name a credential is. The same secret may be several.
+// sharedToken is which of the tokens without a name a credential is, on a server of tenants. The same secret may be several.
 type sharedToken uint8
 
 const (
-	proxyToken sharedToken = 1 << iota // these three are a server of tenants' alone
+	proxyToken sharedToken = 1 << iota
 	adminToken
 	importToken
-	machineToken // that of config.json, on this machine
 )
 
 // who says who shows the credential shown with r. Every gate asks it, and then says itself what that caller may do. A request can
@@ -97,9 +96,6 @@ func (s Server) who(r *http.Request, shown string) requestCaller {
 	}
 	if bearerMatches(shown, strings.TrimSpace(s.AdminToken)) {
 		c.by, c.label, c.admin = c.by|adminToken, callerStaticAdmin, true
-	}
-	if s.showsMachineToken(r, shown) {
-		c.by, c.label = c.by|machineToken, callerThisMachine
 	}
 	if bearerMatches(shown, strings.TrimSpace(s.LocalProxyToken)) {
 		c.by, c.label = c.by|proxyToken, callerStaticProxy
@@ -235,7 +231,8 @@ func (s Server) refuseTurn(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "unauthorized", http.StatusUnauthorized)
 }
 
-// showsMachineToken reports whether a caller on this machine shows a token of the machine's own.
+// showsMachineToken reports whether a caller on this machine shows a token of the machine's own, that of config.json. It opens
+// turns and nothing else, so proxyCaller alone asks. It may be a named token too, and for a command that name counts.
 func (s Server) showsMachineToken(r *http.Request, bearer string) bool {
 	if !s.here(r) || s.MachineTokens == nil {
 		return false
