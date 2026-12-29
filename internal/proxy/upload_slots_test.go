@@ -79,8 +79,6 @@ func TestAnUploadSlotComesBackHoweverTheAttemptEnds(t *testing.T) {
 		http.Error(w, "slow down", http.StatusTooManyRequests)
 	}))
 	defer refuses.Close()
-	gone := httptest.NewServer(http.NotFoundHandler())
-	gone.Close()
 	stalled := make(chan struct{})
 	stalls := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-stalled }))
 	defer stalls.Close()
@@ -118,7 +116,7 @@ func TestAnUploadSlotComesBackHoweverTheAttemptEnds(t *testing.T) {
 		t.Logf("the refusal reached the client as %v", err)
 	}
 	comesBack("a 429 before the body was read")
-	if err := send(gone.URL, 10*time.Second); err == nil {
+	if err := send("http://127.0.0.1:1", 10*time.Second); err == nil {
 		t.Fatal("calibration: a dial to a closed port succeeded")
 	}
 	comesBack("a failed dial")

@@ -70,12 +70,8 @@ func TestServerHealthy(t *testing.T) {
 		t.Fatal("500 reported healthy")
 	}
 
-	// A closed listener stands in for an unreachable host.
-	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	deadURL := dead.URL
-	dead.Close()
-	if serverHealthy(context.Background(), fallbackHTTPClient(), deadURL+"/v1") {
-		t.Fatal("closed server reported healthy")
+	if serverHealthy(context.Background(), fallbackHTTPClient(), deadServerURL+"/v1") {
+		t.Fatal("a server that is not there reported healthy")
 	}
 }
 

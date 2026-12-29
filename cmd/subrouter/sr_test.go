@@ -1589,16 +1589,13 @@ func TestQwenConsoleCredentialSyncRedactsTenantKeyFromTransportError(t *testing.
 	}); err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	client := server.Client()
-	server.Close()
 	const tenantKey = "srt_tenant_secret"
-	runner := srRunner{client: client, out: io.Discard}
+	runner := srRunner{client: &http.Client{}, out: io.Discard}
 	err := runner.syncQwenConsoleToServer(t.Context(), root, srServerConfig{
-		Name: "tenant", URL: server.URL, TenantKey: tenantKey,
+		Name: "tenant", URL: deadServerURL, TenantKey: tenantKey,
 	}, "qwen-token:work")
 	if err == nil {
-		t.Fatal("sync unexpectedly succeeded against a closed server")
+		t.Fatal("sync unexpectedly succeeded against a server that is not there")
 	}
 	if strings.Contains(err.Error(), tenantKey) || !strings.Contains(err.Error(), "[redacted]") {
 		t.Fatalf("sync transport error exposed tenant credential: %v", err)
