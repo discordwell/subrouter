@@ -33,8 +33,8 @@ func (a StoredCodexAccount) InWorkspace(full bool) string {
 // views print for them (DisplayName), or their login email with their
 // workspace (InWorkspace, short or whole). A fragment of any of those names
 // none. FindStoredByName lets a stored key win, so every record keeps one
-// name that selects it alone; attest-legacy's and enroll-isolated's --only
-// refuse a name that byKey and byName both answer.
+// name that selects it alone; attest-legacy's --only
+// refuses a name that byKey and byName both answer.
 func CodexRecordsNamed(records []StoredCodexAccount, name string) (byKey, byName []int) {
 	needle := strings.TrimSpace(name)
 	if needle == "" {

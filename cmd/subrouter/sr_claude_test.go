@@ -892,14 +892,19 @@ func TestSRClaudeProxyUsesHealthySelectedLocalRoute(t *testing.T) {
 // The relay of `sr claude proxy` drops every session that a client names and sets
 // its own, so the caller's SUBROUTER_SESSION_KEY, with which many short
 // `claude -p` runs are one conversation on one account, has to be the relay's.
-func TestSRClaudeProxyCarriesTheCallersSessionKeyToTheDaemon(t *testing.T) {
+// The account that --account pins goes the same way.
+func TestSRClaudeProxyCarriesTheSessionAndThePinToTheDaemon(t *testing.T) {
 	if _, err := exec.LookPath("curl"); err != nil {
 		t.Skip("the made-up Claude Code sends its turn with curl")
 	}
 	home, sessions := sandboxHostConfig(t), make(chan string, 1)
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if request.URL.Path == "/v1/messages" {
-			sessions <- request.Header.Get("X-Subrouter-Session")
+		switch request.URL.Path {
+		case "/v1/messages":
+			sessions <- request.Header.Get("X-Subrouter-Session") + " on " + request.Header.Get("X-Subrouter-Account-ID")
+		case "/_subrouter/accounts":
+			_ = json.NewEncoder(w).Encode([]proxy.AccountStatus{{ID: "claude-work", Label: "work", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}})
+			return
 		}
 		_, _ = io.WriteString(w, `{"ok":true}`)
 	}))
@@ -917,13 +922,13 @@ curl -s -X POST -H "Authorization: Bearer $(value ANTHROPIC_AUTH_TOKEN)" -H 'X-S
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
-	if err := runner.claude(t.Context(), []string{"proxy", "-p", "hello"}); err != nil {
+	if err := runner.claude(t.Context(), []string{"proxy", "--account", "work", "-p", "hello"}); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case got := <-sessions:
-		if got != "optchat-c0eb90ed-turn" {
-			t.Fatalf("the daemon heard of session %q", got)
+		if got != "optchat-c0eb90ed-turn on claude-work" {
+			t.Fatalf("the daemon hears of session %q", got)
 		}
 	default:
 		t.Fatal("no turn reached the daemon")
