@@ -45,6 +45,7 @@ var rules = []struct {
 	{"double, even weeks", Rule{Double: true, Load: Load{Gate: 33, Even: always, Weeks: true}}},
 	{"double, near 6 weeks", Rule{Double: true, Load: Load{Gate: 33, Even: 6, Weeks: true}}},
 	{"double, near 6 plain", Rule{Double: true, Load: Load{Gate: 33, Even: 6, Plain: true}}},
+	{"double, near 12, 64", Rule{Double: true, Load: Load{Gate: 64, Even: 12}}},
 	{"double, near 6 twice", Rule{Double: true, Load: Load{Gate: 33, Even: 6, Times: 2}}},
 	{"none, no expiry, near 6 twice", Rule{NoExpiry: true, Load: Load{Gate: 33, Even: 6, Times: 2}}},
 	{"none, group even", Rule{Load: Load{Gate: 64, Group: true, Even: always}}},
@@ -81,6 +82,9 @@ func pools(t *testing.T, name string, load float64, share func(int) float64, off
 	// nine tenths. One that runs at any moment goes on for 1.7 hours in the middle and 3.2 on
 	// average.
 	burns, lengths := []float64{0.0055}, Lengths{24 * time.Minute, 1.6, 20 * time.Hour}
+	if kind == "many" || kind == "many, night" { // as on that evening, with 87 at once
+		burns[0], kind = 0.002, strings.TrimPrefix(kind, "many, ")
+	}
 	if name == "recorded" {
 		sc := named(t, "recorded")
 		sc.Demand = sc.Demand.scaled(func(string, int) float64 { return load })

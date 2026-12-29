@@ -24,19 +24,24 @@ jobs:
     timeout-minutes: 300
     strategy:
       fail-fast: false
-      max-parallel: 10
+      max-parallel: 15
       matrix:
         plan:
-          - "live|1.5|gone 24|6|4@100|"
-          - "live|1.5|plain|1|12@100|"
-          - "live|1|gone 24|6|4@100|"
-          - "live|1|plain|1|12@100|"
-          - "live|2|gone 24|6|4@100|"
-          - "live|2|plain|1|12@100|"
-          - "live, night|1.5|plain|1|10@100|;live, night|1.5|gone 24|4|3@100|"
-          - "live, night|1|plain|1|10@100|;live, night|1|gone 24|4|3@100|"
-          - "recorded|1|plain|1|6@100|;recorded|1|gone 24|3|3@100|"
-          - "live no resets|1.5|plain|1|8@100|;live no resets|1|plain|1|8@100|"
+          - "live, many|1.5|plain|1|4@100|;live, many|1.5|gone 24|4|1@100|"
+          - "live, many|1.5|plain|1|4@104|;live, many|1.5|gone 24|4|1@104|"
+          - "live, many|1.5|plain|1|4@108|;live, many|1.5|gone 24|4|1@108|"
+          - "live, many|1|plain|1|4@100|;live, many|1|gone 24|4|1@100|"
+          - "live, many|1|plain|1|4@104|;live, many|1|gone 24|4|1@104|"
+          - "live, many|1|plain|1|4@108|;live, many|1|gone 24|4|1@108|"
+          - "live, many|2|plain|1|4@100|;live, many|2|gone 24|4|1@100|"
+          - "live, many|2|plain|1|4@104|;live, many|2|gone 24|4|1@104|"
+          - "live, many|2|plain|1|4@108|;live, many|2|gone 24|4|1@108|"
+          - "live, many, night|1.5|plain|1|4@100|"
+          - "live, many, night|1.5|plain|1|4@104|"
+          - "live, many, night|1.5|plain|1|4@108|"
+          - "live, many, night|1|plain|1|4@100|"
+          - "live, many, night|1|plain|1|4@104|"
+          - "live, many, night|1|plain|1|4@108|"
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
@@ -48,7 +53,7 @@ jobs:
           echo "name=$(echo "$PLAN" | md5sum | cut -c1-8)" >> "$GITHUB_ENV"
         env:
           PLAN: ${{ matrix.plan }}
-          QUIET_RULES: "double|double, before|double, twice|double, four times|double, near 3|double, near 6|double, near 12|double, even|double, even weeks|double, near 6 weeks|double, near 6 plain|double, near 6 twice|none, no expiry, near 6 twice"
+          QUIET_RULES: "double|double, before|double, 64|double, near 12|double, near 12, 64|double, group"
       - uses: actions/upload-artifact@v4
         with:
           name: quiet-${{ env.name }}
