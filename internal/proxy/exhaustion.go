@@ -28,14 +28,15 @@ func (s Server) markAccountExhaustedFromResponseForAccount(account accounts.Acco
 	if s.SchedulerRef == nil {
 		return
 	}
-	if status == http.StatusUnauthorized {
+	// The caller has read what the answer of a provider in the table means
+	// (readAnswer): its plan or its money is spent, whatever the status.
+	inTable := isKeyedProvider(account.Provider)
+	if status == http.StatusUnauthorized && !inTable {
 		// A dead/expired credential is repaired by replacing its OAuth chain.
 		s.markAccountExhaustedCredentialForAccount(account)
 		return
 	}
-	// Of a provider by key the caller has read in the words of the 403 that no
-	// money or plan is left (keyOutOfMoney, responseKimiUsageLimit).
-	if _, keyed := keyedProviderFor(account.Provider); status == http.StatusForbidden && !keyed && account.Provider != accounts.ProviderClaude {
+	if status == http.StatusForbidden && !inTable && account.Provider != accounts.ProviderClaude {
 		s.SchedulerRef.MarkAccountUnavailableUntil(
 			schedulerAccountProvider(account.Provider), account.ID, time.Now().Add(credentialExhaustionTTL),
 		)

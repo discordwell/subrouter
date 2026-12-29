@@ -15,7 +15,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
-	"github.com/discordwell/subrouter/internal/proxy"
+	"github.com/discordwell/subrouter/internal/providers"
 )
 
 func TestStandaloneUsageFetchOnlyRunsWhenAutoSwitchIsDisabled(t *testing.T) {
@@ -204,17 +204,17 @@ func TestNormalizePublicSubrouterURLTrimsFlagValues(t *testing.T) {
 	}
 }
 
-// resetOpenAICompatibleProviders lets a test call serve after an earlier test,
+// declaresNothing lets a test call serve after an earlier test,
 // or an earlier -count iteration, started a handler and froze the process-wide
 // openai-compatible provider declarations.
-func resetOpenAICompatibleProviders(t *testing.T) {
+func declaresNothing(t *testing.T) {
 	t.Helper()
-	proxy.ResetOpenAICompatibleProvidersForTest()
-	t.Cleanup(proxy.ResetOpenAICompatibleProvidersForTest)
+	providers.ResetForTest()
+	t.Cleanup(providers.ResetForTest)
 }
 
 func TestServeKeepsHostedLoginCompatibleWithoutTenantDeleteToken(t *testing.T) {
-	resetOpenAICompatibleProviders(t)
+	declaresNothing(t)
 	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 	// DefaultCodexStore performs one-time legacy migration. Isolate HOME so a
 	// unit test never walks or copies the developer's real account archive.
@@ -233,7 +233,7 @@ func TestServeKeepsHostedLoginCompatibleWithoutTenantDeleteToken(t *testing.T) {
 }
 
 func TestServeDoesNotMigrateLegacyCodexOAuthOnStartup(t *testing.T) {
-	resetOpenAICompatibleProviders(t)
+	declaresNothing(t)
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	stateDir := filepath.Join(root, "state")
@@ -312,7 +312,7 @@ func TestSystemdListenFDsRejectsInvalidEnv(t *testing.T) {
 }
 
 func TestTeamModeRejectsBedrockCredentialFallback(t *testing.T) {
-	resetOpenAICompatibleProviders(t)
+	declaresNothing(t)
 	configPath := filepath.Join(t.TempDir(), "cloud.json")
 	if err := broker.SaveConfig(configPath, broker.Config{
 		BaseURL:          "https://cmux.com",
@@ -333,7 +333,7 @@ func TestTeamModeRejectsBedrockCredentialFallback(t *testing.T) {
 }
 
 func TestTeamModeRejectsPersonalFableKeyFallback(t *testing.T) {
-	resetOpenAICompatibleProviders(t)
+	declaresNothing(t)
 	configPath := filepath.Join(t.TempDir(), "cloud.json")
 	if err := broker.SaveConfig(configPath, broker.Config{
 		BaseURL:          "https://cmux.com",
@@ -358,7 +358,7 @@ func TestTeamModeRejectsPersonalFableKeyFallback(t *testing.T) {
 // the container must explicitly select team storage and the hosted API without
 // rewriting the read-only credential secret.
 func TestServeCloudOverridesUpgradeCopiedLegacyConfigForTeamContainer(t *testing.T) {
-	resetOpenAICompatibleProviders(t)
+	declaresNothing(t)
 	configPath := filepath.Join(t.TempDir(), "cloud.json")
 	if err := broker.SaveConfig(configPath, broker.Config{
 		BaseURL:          "http://127.0.0.1:3928",

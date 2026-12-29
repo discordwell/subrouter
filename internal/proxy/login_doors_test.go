@@ -24,6 +24,7 @@ import (
 	agentgrok "github.com/discordwell/subrouter/internal/agents/grok"
 	"github.com/discordwell/subrouter/internal/agents/kimi"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/providers"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -398,7 +399,7 @@ func TestEveryProvidersLoginIsRefusedOnce(t *testing.T) {
 					t.Fatal(err)
 				}
 				daemon = httptest.NewServer(Server{AccountRef: ref, Sessions: sessions, MaxBodyBytes: 1 << 20, SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
-					Upstream: at, KimiUpstream: at, GrokUpstream: at, GrokSubscriptionUpstream: at, QwenTokenUpstream: at}.Handler())
+					Upstream: at, ProviderUpstreams: providers.Set{"kimi": at, "grok": at, "grok-subscription": at, "qwen-token": at}}.Handler())
 			}
 			asks := func(method, path string) (*http.Response, string) {
 				t.Helper()

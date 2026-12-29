@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/providers"
 )
 
 // Codex and Claude are not registry providers, and the registry lookup sits
@@ -13,11 +14,10 @@ import (
 // request, whatever gets added to the table later.
 func TestRegistryDoesNotCaptureCodexOrClaudeRouting(t *testing.T) {
 	server := Server{
-		CodexUpstream:  mustURL(t, "https://chatgpt.test/backend-api"),
-		APIUpstream:    mustURL(t, "https://api.openai.test"),
-		ClaudeUpstream: mustURL(t, "https://api.anthropic.test"),
-		KimiUpstream:   mustURL(t, "https://kimi.test/coding/v1"),
-		ZAIUpstream:    mustURL(t, "https://zai.test/api/coding/paas/v4"),
+		CodexUpstream:     mustURL(t, "https://chatgpt.test/backend-api"),
+		APIUpstream:       mustURL(t, "https://api.openai.test"),
+		ClaudeUpstream:    mustURL(t, "https://api.anthropic.test"),
+		ProviderUpstreams: providers.Set{"kimi": mustURL(t, "https://kimi.test/coding/v1"), "zai": mustURL(t, "https://zai.test/api/coding/paas/v4")},
 	}
 
 	upstreams := []struct {
@@ -48,14 +48,11 @@ func TestRegistryDoesNotCaptureCodexOrClaudeRouting(t *testing.T) {
 		}
 	}
 
-	// Session agent type and plan label fall through for the non-registry
+	// The session agent type falls through for the non-registry
 	// providers rather than being replaced by a provider name.
 	for _, provider := range []accounts.Provider{accounts.ProviderCodex, accounts.ProviderClaude, ""} {
 		if got := agentTypeForProviderSession("claude", provider); got != "claude" {
 			t.Fatalf("agentTypeForProviderSession(%q) = %q, want the caller's agent type", provider, got)
-		}
-		if got := apiKeyPlanType(provider); got != "api key" {
-			t.Fatalf("apiKeyPlanType(%q) = %q, want the generic label", provider, got)
 		}
 	}
 
@@ -67,22 +64,9 @@ func TestRegistryDoesNotCaptureCodexOrClaudeRouting(t *testing.T) {
 			t.Fatalf("filterAccountsForProvider(%q) dropped the legacy account", provider)
 		}
 	}
-	for _, entry := range keyedProviders() {
-		if got := filterAccountsForProvider(legacy, entry.Provider); len(got) != 0 {
-			t.Fatalf("registry provider %q must not inherit provider-less legacy accounts", entry.Provider)
-		}
-	}
-
-	// No registry entry may claim a path prefix that a non-registry provider
-	// already routes on.
-	for _, reserved := range []string{"v1", "backend-api", "messages", "responses"} {
-		if _, ok := keyedProviderForPathPrefix(reserved); ok {
-			t.Fatalf("a registry entry claims the reserved path segment %q", reserved)
-		}
-	}
-	for _, reserved := range []string{"codex", "openai", "openai-codex", "claude", "anthropic"} {
-		if _, ok := keyedProviderForName(reserved); ok {
-			t.Fatalf("a registry entry claims the reserved provider name %q", reserved)
+	for _, p := range providers.Table {
+		if got := filterAccountsForProvider(legacy, p.Name); len(got) != 0 {
+			t.Fatalf("registry provider %q must not inherit provider-less legacy accounts", p.Name)
 		}
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentqwen "github.com/discordwell/subrouter/internal/agents/qwen"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/providers"
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
@@ -320,7 +321,8 @@ func (r srRunner) qwenLoginStored(ctx context.Context, root string, stored accou
 			_ = os.RemoveAll(stageRoot)
 		}
 	}()
-	if err := agentqwen.PrepareConsoleLoginIn(stageRoot, stored.Email, stored.Auth.OpenAIAPIKey, proxy.ProviderDefaultUpstream(accounts.ProviderQwenToken)); err != nil {
+	_, door, _ := providers.Find(accounts.ProviderQwenToken)
+	if err := agentqwen.PrepareConsoleLoginIn(stageRoot, stored.Email, stored.Auth.OpenAIAPIKey, door.Key); err != nil {
 		return err
 	}
 

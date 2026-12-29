@@ -14,6 +14,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/providers"
 	"github.com/discordwell/subrouter/internal/transcript"
 )
 
@@ -49,19 +50,23 @@ func (s Server) captureResponseBodyForRequest(response *http.Response, clientCtx
 	if provider == "" {
 		provider = accounts.ProviderCodex
 	}
-	_, keyedProvider := keyedProviderFor(provider)
-	inspectKimiUnauthorized := s.SchedulerRef != nil && provider == accounts.ProviderKimi &&
-		accountID != "" && response.StatusCode == http.StatusUnauthorized && response.Body != nil
-	outOfMoney := keyedProvider && accountID != "" && s.SchedulerRef != nil && provider != accounts.ProviderKimi && keyOutOfMoney(response.StatusCode, peekResponseBodyPrefix(response))
-	if outOfMoney {
-		s.markAccountExhaustedFromResponseForAccount(account, "", response.StatusCode, response.Header)
-	} else if keyedProvider && accountID != "" && response.StatusCode == http.StatusUnauthorized && !inspectKimiUnauthorized {
-		// Non-replayable requests cannot rotate accounts safely, but the rejected
-		// credential must still leave the routing pool immediately. Scope the mark
-		// to the exact response credential so a concurrent repair is not poisoned.
-		// Kimi also uses 401 for plan/model capability errors, so its body must be
-		// inspected before deciding whether the credential itself is bad.
+	responseCtx := context.Background()
+	if response.Request != nil {
+		responseCtx = response.Request.Context()
+	}
+	// A request that could not be sent again reaches this point alone, and the
+	// account has to rest all the same.
+	reading, inTable := readAnswer(provider, response)
+	switch {
+	case !inTable || accountID == "":
+	case reading.Says == providers.LoginEnded:
 		s.markAccountExhaustedCredentialForAccount(account)
+	case rests(reading):
+		s.markAccountExhaustedFromResponseForAccount(account, "", response.StatusCode, response.Header)
+	case reading.Says == providers.WrongModel && compatibilityModel != "":
+		if err := s.rerouteModelIncompatibilityForReconnect(responseCtx, provider, agentType, sessionID, "", accountID, compatibilityModel); err != nil && s.Logger != nil {
+			s.Logger.Warn("http model reroute could not persist next account", "agent", agentType, "session", sessionID, "account", accountID, "model", compatibilityModel, "error", err)
+		}
 	}
 	// Anthropic signals subscription exhaustion with a plain 429 and a dead or
 	// expired OAuth token with a plain 401, neither with a codex-style
@@ -129,12 +134,10 @@ func (s Server) captureResponseBodyForRequest(response *http.Response, clientCtx
 				"status", response.StatusCode,
 			}, claudeRateLimitHeaderFields(response.Header)...)...)
 	}
-	inspectUsageLimit := s.SchedulerRef != nil && accountID != "" && responseStatusCanExhaust(response.StatusCode) && !claudeControlPlane
-	inspectCredentialFailure := s.SchedulerRef != nil && keyedProvider && accountID != "" &&
-		(response.StatusCode == http.StatusBadRequest || response.StatusCode == http.StatusForbidden)
+	inspectUsageLimit := s.SchedulerRef != nil && !inTable && accountID != "" && responseStatusCanExhaust(response.StatusCode) && !claudeControlPlane
 	inspectModelCompatibility := s.SchedulerRef != nil && accountID != "" && compatibilityModel != "" &&
 		provider == accounts.ProviderCodex && response.StatusCode == http.StatusBadRequest
-	if response.Body == nil || (s.Transcripts == nil && s.Logger == nil && !inspectUsageLimit && !inspectCredentialFailure && !inspectModelCompatibility && !inspectKimiUnauthorized && !claudeUnusable && !inspectClaudeCredit) {
+	if response.Body == nil || (s.Transcripts == nil && s.Logger == nil && !inspectUsageLimit && !inspectModelCompatibility && !claudeUnusable && !inspectClaudeCredit) {
 		return
 	}
 	payload := map[string]any{"status": response.StatusCode}
@@ -149,12 +152,8 @@ func (s Server) captureResponseBodyForRequest(response *http.Response, clientCtx
 		payload["provider"] = string(provider)
 		payload["response_headers"] = transcript.RedactedHeaders(response.Header)
 	}
-	responseCtx := context.Background()
-	if response.Request != nil {
-		responseCtx = response.Request.Context()
-	}
 	var inspect func([]byte)
-	if inspectUsageLimit || inspectCredentialFailure || inspectModelCompatibility || inspectKimiUnauthorized || claudeUnusable || inspectClaudeCredit {
+	if inspectUsageLimit || inspectModelCompatibility || claudeUnusable || inspectClaudeCredit {
 		loggedBody := false
 		inspect = func(body []byte) {
 			decoded := body
@@ -169,20 +168,6 @@ func (s Server) captureResponseBodyForRequest(response *http.Response, clientCtx
 			}
 			if inspectClaudeCredit && claudeCreditExhaustedMessage(body) {
 				s.markClaudeCreditExhausted(accountID)
-			}
-			if inspectKimiUnauthorized {
-				if kimiModelCapabilityErrorJSON(body) {
-					if compatibilityModel != "" {
-						if err := s.rerouteModelIncompatibilityForReconnect(responseCtx, provider, agentType, sessionID, "", accountID, compatibilityModel); err != nil && s.Logger != nil {
-							s.Logger.Warn("http model reroute could not persist next account", "agent", agentType, "session", sessionID, "account", accountID, "model", compatibilityModel, "error", err)
-						}
-					}
-				} else {
-					s.markAccountExhaustedCredentialForAccount(account)
-				}
-			}
-			if inspectCredentialFailure && credentialUnauthorizedJSON(body) {
-				s.markAccountExhaustedCredentialForAccount(account)
 			}
 			if inspectUsageLimit && usageLimitJSON(body) {
 				// Use the response's headers so a header-derived reset expiry set

@@ -1,110 +1,63 @@
 package main
 
 import (
+	"cmp"
+	"flag"
 	"net/url"
 
-	"github.com/discordwell/subrouter/internal/proxy"
+	"github.com/discordwell/subrouter/internal/providers"
 )
 
 // serveUpstreams is the address of each provider.
 type serveUpstreams struct {
-	upstream                 *url.URL // for all of them, when it is set
-	codexUpstream            *url.URL
-	apiUpstream              *url.URL
-	claudeUpstream           *url.URL
-	kimiUpstream             *url.URL
-	zaiUpstream              *url.URL
-	openRouterUpstream       *url.URL
-	deepSeekUpstream         *url.URL
-	togetherUpstream         *url.URL
-	fireworksUpstream        *url.URL
-	openCodeZenUpstream      *url.URL
-	grokUpstream             *url.URL
-	grokSubscriptionUpstream *url.URL
-	qwenUpstream             *url.URL
-	qwenTokenUpstream        *url.URL
-	qwenAnthropicUpstream    *url.URL
+	upstream          *url.URL // for all of them, when it is set
+	codexUpstream     *url.URL
+	apiUpstream       *url.URL
+	claudeUpstream    *url.URL
+	providerUpstreams providers.Set // the others', each by the name of its flag
+}
+
+// providerFlags defines a flag for the address behind each door of the table.
+func providerFlags(flags *flag.FlagSet) map[string]*string {
+	raw := map[string]*string{}
+	for _, p := range providers.Table {
+		for _, door := range p.Doors {
+			raw[door.Path] = flags.String(door.Path+"-upstream", door.Key, "upstream base URL behind /"+door.Path)
+			if name := door.Setting(true); door.Login != "" {
+				raw[name] = flags.String(name+"-upstream", door.Login, "upstream base URL behind /"+door.Path+" for somebody who signed in")
+			}
+		}
+	}
+	return raw
 }
 
 // readUpstreams reads the address of each provider.
 func (w *worker) readUpstreams() (err error) {
 	if *w.upstreamRaw != "" {
-		var err error
-		w.upstream, err = url.Parse(*w.upstreamRaw)
-		if err != nil {
+		if w.upstream, err = url.Parse(*w.upstreamRaw); err != nil {
 			return err
 		}
 	}
-	w.codexUpstream, err = url.Parse(*w.codexUpstreamRaw)
-	if err != nil {
-		return err
-	}
-	w.apiUpstream, err = url.Parse(*w.apiUpstreamRaw)
-	if err != nil {
-		return err
-	}
-	w.claudeUpstream, err = url.Parse(*w.claudeUpstreamRaw)
-	if err != nil {
-		return err
-	}
-	w.kimiUpstream, err = url.Parse(*w.kimiUpstreamRaw)
-	if err != nil {
-		return err
-	}
-	w.zaiUpstream, err = url.Parse(*w.zaiUpstreamRaw)
-	if err != nil {
-		return err
-	}
-	w.openRouterUpstream, err = url.Parse(*w.openRouterUpstreamRaw)
-	if err != nil {
-		return err
-	}
-	w.deepSeekUpstream, err = url.Parse(*w.deepSeekUpstreamRaw)
-	if err != nil {
-		return err
-	}
-	w.togetherUpstream, err = url.Parse(*w.togetherUpstreamRaw)
-	if err != nil {
-		return err
-	}
-	w.fireworksUpstream, err = url.Parse(*w.fireworksUpstreamRaw)
-	if err != nil {
-		return err
-	}
-	w.openCodeZenUpstream, err = url.Parse(*w.openCodeZenUpstreamRaw)
-	if err != nil {
-		return err
-	}
-	w.grokUpstream, err = url.Parse(*w.grokUpstreamRaw)
-	if err != nil {
-		return err
-	}
-	w.grokSubscriptionUpstream, err = url.Parse(*w.grokSubscriptionUpstreamRaw)
-	if err != nil {
-		return err
-	}
-	w.qwenUpstream, err = url.Parse(*w.qwenUpstreamRaw)
-	if err != nil {
-		return err
-	}
-	w.qwenTokenUpstream, err = url.Parse(*w.qwenTokenUpstreamRaw)
-	if err != nil {
-		return err
-	}
-	w.qwenAnthropicUpstream, err = url.Parse(*w.qwenAnthropicUpstreamRaw)
-	if err != nil {
-		return err
-	}
-	declaredProviders := make([]proxy.OpenAICompatibleProvider, 0, len(w.openAICompatibleRaw))
-	for _, raw := range w.openAICompatibleRaw {
-		declared, parseErr := proxy.ParseOpenAICompatibleFlag(raw)
-		if parseErr != nil {
-			return parseErr
+	w.providerUpstreams = providers.Set{}
+	for name, raw := range w.providerUpstreamsRaw {
+		if w.providerUpstreams[name], err = url.Parse(*raw); err != nil {
+			return err
 		}
-		declaredProviders = append(declaredProviders, declared)
 	}
-	if err := proxy.ConfigureOpenAICompatibleProviders(declaredProviders); err != nil {
+	var failed [3]error
+	w.codexUpstream, failed[0] = url.Parse(*w.codexUpstreamRaw)
+	w.apiUpstream, failed[1] = url.Parse(*w.apiUpstreamRaw)
+	w.claudeUpstream, failed[2] = url.Parse(*w.claudeUpstreamRaw)
+	if err := cmp.Or(failed[:]...); err != nil {
 		return err
 	}
-	return nil
+	var declared []providers.Declared
+	for _, raw := range w.openAICompatibleRaw {
+		one, err := providers.ParseDeclared(raw)
+		if err != nil {
+			return err
+		}
+		declared = append(declared, one)
+	}
+	return providers.Declare(declared)
 }

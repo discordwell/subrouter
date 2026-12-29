@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/providers"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -49,7 +50,7 @@ func TestFrequentUsageStatusReadsDoNotMultiplyUpstreamUsageFetches(t *testing.T)
 				if _, _, err := ref.store.AddAPIKeyForProvider("key", "secret", accounts.ProviderOpenRouter); err != nil {
 					t.Fatal(err)
 				}
-				ref.apiKeyUpstreams = map[accounts.Provider]string{accounts.ProviderOpenRouter: "https://openrouter.test/api/v1"}
+				ref.providerUpstreams = providers.Set{"openrouter": mustParseURL(t, "https://openrouter.test/api/v1")}
 				loaded, err := loadAccountRefAccounts(ref.store, ref.claudeStore, nil)
 				if err != nil {
 					t.Fatal(err)

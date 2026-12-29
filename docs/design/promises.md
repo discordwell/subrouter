@@ -24,7 +24,7 @@ Held by `a-closed-lid`, `an-outage-of-an-hour`, `the-lid-closes-on-a-box`, `the-
 
 A turn is served while any account on any reachable box can serve it, except the turn of a warm chat that waits for its silent box.
 
-Held by every turn of every scenario and world, by `a-box-has-room-again-while-the-laptop-is-quiet`, `a-box-takes-turns-and-shows-no-page`, by the stories `new-chats-begin-...` for a line that is slow or gone for a moment, by `an-account-puts-a-chat-off-without-a-word-of-when` for a chat that waits for its account for a minute, by `TestAPlainRefusalIsTakenToTheOtherBox` for an account that refuses with a 403, and for a claude that somebody starts without Subrouter by `where-a-bare-claude-starts`.
+Held by every turn of every scenario and world, by `a-box-has-room-again-while-the-laptop-is-quiet`, `a-box-takes-turns-and-shows-no-page`, by the stories `new-chats-begin-...` for a line that is slow or gone for a moment, by `an-account-puts-a-chat-off-without-a-word-of-when` for a chat that waits for its account for a minute, by `TestAPlainRefusalIsTakenToTheOtherBox` for an account that refuses with a 403, and for a claude that somebody starts without Subrouter by `where-a-bare-claude-starts`. For the providers that take a key, on this machine or on a box, by `what-each-answer-does-to-a-turn-by-key` and `a-key-that-lies-on-the-box`, and for Codex with nothing but Azure left by `azure-goes-on-when-no-codex-account-can`.
 
 ### Outage waited out
 
@@ -42,7 +42,7 @@ Held by `a-turn-arrives-long-after-it-was-sent`, `a-box-is-updated-while-it-thin
 
 A refresh token is presented once, by one machine, by Subrouter or by Claude Code but not both, and its successor is kept whoever leaves.
 
-Held by `a-login-is-renewed-once`, `a-login-is-kept-though-its-asker-left`, `a-renewal-that-takes-forty-seconds`, `claude-code-renews-first`, `claude-code-keeps-a-login-in-a-locked-keychain`, `an-account-on-hold`, `a-codex-token-ends-early` and the worlds `logins`, where each login runs out within the hour.
+Held by `a-login-is-renewed-once`, `a-login-is-kept-though-its-asker-left`, `a-renewal-that-takes-forty-seconds`, `claude-code-renews-first`, `claude-code-keeps-a-login-in-a-locked-keychain`, `an-account-on-hold`, `a-codex-token-ends-early` and the worlds `logins`, where each login runs out within the hour. For Kimi and Grok by `kimi-and-grok-stay-signed-in`.
 
 ### Login survives commands
 

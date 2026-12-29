@@ -71,7 +71,7 @@ func retryableUpstreamPostRequest(provider accounts.Provider, r *http.Request) b
 		}
 		return claudeMessagesPath(r.URL.Path)
 	}
-	if _, keyed := keyedProviderFor(provider); keyed {
+	if isKeyedProvider(provider) {
 		if r == nil || r.Method != http.MethodPost {
 			return false
 		}

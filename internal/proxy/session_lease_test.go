@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/providers"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 	"github.com/klauspost/compress/zstd"
@@ -726,7 +727,7 @@ func TestAPIKeyProviderLeasePiRoutesMatchProviderUpstreams(t *testing.T) {
 				AuthMode: accounts.AuthModeAPIKey, Token: "kimi-secret",
 			},
 			configure: func(server *Server, upstream *url.URL) {
-				server.KimiUpstream = upstream
+				server.ProviderUpstreams = providers.Set{"kimi": upstream}
 			},
 			upstreamPath:  "/coding/v1",
 			wantAPI:       "anthropic-messages",
@@ -743,7 +744,7 @@ func TestAPIKeyProviderLeasePiRoutesMatchProviderUpstreams(t *testing.T) {
 				AuthMode: accounts.AuthModeAPIKey, Token: "zai-secret",
 			},
 			configure: func(server *Server, upstream *url.URL) {
-				server.ZAIUpstream = upstream
+				server.ProviderUpstreams = providers.Set{"zai": upstream}
 			},
 			upstreamPath:  "/api/coding/paas/v4",
 			wantAPI:       "openai-completions",
@@ -759,7 +760,7 @@ func TestAPIKeyProviderLeasePiRoutesMatchProviderUpstreams(t *testing.T) {
 				AuthMode: accounts.AuthModeAPIKey, Token: "sk-or-v1-secret",
 			},
 			configure: func(server *Server, upstream *url.URL) {
-				server.OpenRouterUpstream = upstream
+				server.ProviderUpstreams = providers.Set{"openrouter": upstream}
 			},
 			upstreamPath:  "/api/v1",
 			wantAPI:       "openai-completions",

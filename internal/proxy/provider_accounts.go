@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/providers"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -42,34 +43,8 @@ func agentTypeForProviderSession(agentType string, provider accounts.Provider) s
 }
 
 func providerForPath(path string) (accounts.Provider, bool) {
-	entry, ok := keyedProviderForPathPrefix(firstPathSegment(path))
-	if !ok {
-		return "", false
-	}
-	return entry.Provider, true
-}
-
-func firstPathSegment(path string) string {
-	path = strings.TrimPrefix(path, "/")
-	if path == "" {
-		return ""
-	}
-	segment, _, _ := strings.Cut(path, "/")
-	return segment
-}
-
-func stripProviderPathPrefix(path, provider string) string {
-	if path == "" || path == "/" {
-		return "/"
-	}
-	prefix := "/" + provider
-	if path == prefix {
-		return "/"
-	}
-	if strings.HasPrefix(path, prefix+"/") {
-		return strings.TrimPrefix(path, prefix)
-	}
-	return path
+	_, door, ok := providers.Behind(path)
+	return accounts.Provider(door.Path), ok
 }
 
 func filterAccountsForProvider(all []accounts.Account, provider accounts.Provider) []accounts.Account {

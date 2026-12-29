@@ -19,6 +19,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	agentkimi "github.com/discordwell/subrouter/internal/agents/kimi"
+	"github.com/discordwell/subrouter/internal/providers"
 )
 
 func TestAccountImportCodexPersistsAndHotLoadsWithoutReturningSecrets(t *testing.T) {
@@ -117,9 +118,9 @@ func TestAccountImportSeparatesCodexWorkspacesWithOneEmail(t *testing.T) {
 // An account that is sent under another name of its provider is stored under the provider's own, a declared one's and that of the
 // two protocols that share one Qwen plan.
 func TestAccountImportCanonicalizesDeclaredProviderAlias(t *testing.T) {
-	resetConfiguredProviders(t)
-	if err := ConfigureOpenAICompatibleProviders([]OpenAICompatibleProvider{{
-		Name: "acme-relay", Aliases: []string{"acme"}, BaseURL: "https://relay.example/v1",
+	declaresNothing(t)
+	if err := providers.Declare([]providers.Declared{{
+		Name: "acme-relay", Also: []string{"acme"}, Address: "https://relay.example/v1",
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -216,13 +217,12 @@ func TestAccountImportSupportsEveryAPIKeyProvider(t *testing.T) {
 		{provider: accounts.ProviderCodex, email: "apikey:openai", key: "sk-openai-test"},
 		{provider: accounts.ProviderClaude, email: "claude:anthropic", key: "anthropic-test"},
 	}
-	for _, entry := range builtinKeyedProviders {
-		name := string(entry.Provider)
+	for _, name := range keyedProviderNames() {
 		providers = append(providers, struct {
 			provider accounts.Provider
 			email    string
 			key      string
-		}{provider: entry.Provider, email: name + ":" + name, key: name + "-test"})
+		}{provider: accounts.Provider(name), email: name + ":" + name, key: name + "-test"})
 	}
 
 	for _, tc := range providers {

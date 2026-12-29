@@ -10,7 +10,10 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"testing"
 	"time"
+
+	providerTable "github.com/discordwell/subrouter/internal/providers"
 )
 
 func init() { scenarios = append(scenarios, keys...) }
@@ -25,7 +28,7 @@ type vendor struct {
 	own   string   // the same for a request that is at fault itself, where that could be taken for it. "": a plain 400
 }
 
-// The words are from the vendors' pages on errors, read on 2026-12-28, but for those of Kimi, whose page says none (they are what
+// The words are from the vendors' pages on errors, read on 2026-12-29, but for those of Kimi, whose page says none (they are what
 // the program has always looked for), and of Grok and OpenCode Zen, which are from memory.
 var vendors = []vendor{
 	{"openrouter", "openrouter/v1/chat/completions", "openrouter.ai/api/v1/chat/completions", "anthropic/claude-opus-5",
@@ -51,6 +54,16 @@ var vendors = []vendor{
 
 // theirs is the flag for the last one, which only its owner knows.
 var theirs = []string{"--openai-compatible", "mine=https://gateway.example/v1"}
+
+func TestEachDoorOfTheTableHasALine(t *testing.T) {
+	for _, p := range providerTable.Table {
+		for _, d := range p.Doors {
+			if !slices.ContainsFunc(vendors, func(v vendor) bool { return strings.HasPrefix(v.door, d.Path+"/") }) {
+				t.Errorf("nobody plays /%s of %s: it wants a line in vendors", d.Path, p.Name)
+			}
+		}
+	}
+}
 
 const azureAt = "made-up.openai.azure.com"
 
@@ -220,8 +233,8 @@ func (m *Machine) asksByKey(v vendor, session string) string {
 }
 
 // passes plays one turn on the first of two keys that a new machine has, which is answered with says, and another one a minute
-// later. It is who answered.
-func (s *Stage) passes(n int, v vendor, says string) string {
+// later. It is who answered. both: the other key is answered so too.
+func (s *Stage) passes(n int, v vendor, says string, both bool) string {
 	m := s.lab.machine(fmt.Sprintf("m%d", n))
 	m.args = append(m.args, theirs...)
 	m.up()
@@ -233,6 +246,9 @@ func (s *Stage) passes(n int, v vendor, says string) string {
 	s.mu.Lock()
 	from := len(s.keys.asked)
 	s.keys.next = map[string]string{home: says}
+	if both {
+		s.keys.next = map[string]string{a: says, b: says}
+	}
 	s.mu.Unlock()
 	got := m.asksByKey(v, "s")
 	s.mu.Lock()
@@ -253,6 +269,8 @@ func (s *Stage) passes(n int, v vendor, says string) string {
 	return fmt.Sprintf("%s, asked %d times, and then %s%s", named(got), len(asked), named(m.asksByKey(v, "s")), wrong)
 }
 
+const noMoney = "neither key has money or a plan left"
+
 var keys = []Scenario{
 	{"what-each-answer-does-to-a-turn-by-key", virtual, func(s *Stage) {
 		n := 0
@@ -262,6 +280,7 @@ var keys = []Scenario{
 		}{
 			{"a turn", func(vendor) []string { return []string{""} }},
 			{"no money or plan is left", func(v vendor) []string { return v.spent }},
+			{noMoney, func(v vendor) []string { return v.spent[:1] }},
 			{"the key is refused", func(vendor) []string {
 				return []string{`401 {"error":{"type":"authentication_error","message":"invalid api key"}}`}
 			}},
@@ -285,7 +304,7 @@ var keys = []Scenario{
 				for _, says := range c.says(v) {
 					n++
 					status, _, _ := strings.Cut(says, " ")
-					got := s.passes(n, v, says)
+					got := s.passes(n, v, says, c.what == noMoney)
 					if who[got] == nil {
 						order = append(order, got)
 					}

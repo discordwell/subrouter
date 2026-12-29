@@ -448,14 +448,15 @@ func TestGenericReloadPreservesUnchangedTerminalCredentialState(t *testing.T) {
 	}
 }
 
+// A Token Plan key has two doors, and a refusal at one of them rests it at both.
 func TestQwenAnthropicUnauthorizedMarksSharedTokenPlanCredential(t *testing.T) {
 	for _, tc := range []struct {
 		storedProvider accounts.Provider
-		status         int
+		spent          bool
 	}{
-		{accounts.ProviderQwenToken, http.StatusUnauthorized}, {accounts.ProviderQwenAnthropic, http.StatusUnauthorized}, {accounts.ProviderQwenToken, http.StatusForbidden},
+		{accounts.ProviderQwenToken, false}, {accounts.ProviderQwenAnthropic, false}, {accounts.ProviderQwenToken, true},
 	} {
-		t.Run(fmt.Sprint(tc.storedProvider, " ", tc.status), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s spent=%v", tc.storedProvider, tc.spent), func(t *testing.T) {
 			stored := accounts.Account{
 				ID: "qwen-token:work", Provider: tc.storedProvider,
 				AuthMode: accounts.AuthModeAPIKey, Token: "shared-key",
@@ -468,10 +469,16 @@ func TestQwenAnthropicUnauthorizedMarksSharedTokenPlanCredential(t *testing.T) {
 			}}))
 			server := Server{AccountRef: ref, SchedulerRef: scheduler}.normalized()
 
-			server.markAccountExhaustedFromResponseForAccount(requestAccount, "", tc.status, http.Header{})
+			least := time.Duration(0)
+			if tc.spent {
+				server.markAccountExhaustedFromResponseForAccount(requestAccount, "", http.StatusForbidden, http.Header{})
+			} else {
+				server.markAccountExhaustedCredentialForAccount(requestAccount)
+				least = 50 * time.Minute
+			}
 			until, blocked := scheduler.ExhaustedUntilFor(accounts.ProviderQwenToken, stored.ID, "")
-			if !blocked || time.Until(until) < 50*time.Minute {
-				t.Fatalf("the shared key is not left out after a %d on the other protocol: blocked=%v until=%v", tc.status, blocked, until)
+			if !blocked || time.Until(until) < least {
+				t.Fatalf("the shared key is not left out after a refusal at the other door: blocked=%v until=%v", blocked, until)
 			}
 		})
 	}

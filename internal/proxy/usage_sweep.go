@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/providers"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -678,14 +680,12 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 		if stored.IsAPIKey() {
 			status.AuthMode = accounts.AuthModeAPIKey
 			status.KeyFingerprint = accounts.APIKeyFingerprint(stored.Auth.OpenAIAPIKey)
-			status.PlanType = apiKeyPlanType(provider)
-			if metering := ProviderMetering(provider); metering != "" {
-				status.PlanType = metering
-			}
-			requestedEntry, keyedProvider := keyedProviderForName(string(provider))
+			status.PlanType = "api key"
+			owner, _, keyedProvider := providers.Find(provider)
 			if keyedProvider {
-				status.Provider = accountProviderFor(requestedEntry.Provider)
-				status.ProviderEndpoints = ProviderEndpoints(requestedEntry.Provider)
+				status.PlanType = cmp.Or(owner.Pays, string(owner.Name)+" api key")
+				status.Provider = owner.Name
+				status.ProviderEndpoints = ProviderEndpoints(owner.Name)
 			}
 			out[i] = status
 			if keyedProvider {

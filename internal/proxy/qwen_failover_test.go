@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/providers"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -204,9 +205,8 @@ func TestGrokFailoverRetargetsBetweenAPIAndSubscriptionUpstreams(t *testing.T) {
 			{ID: "grok:z-subscription", Provider: accounts.ProviderGrok, AuthMode: accounts.AuthModeOAuth, Token: "oauth-token"},
 		},
 		Sessions: store, SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
-		GrokUpstream:             mustParseURL(t, apiUpstream.URL+"/v1"),
-		GrokSubscriptionUpstream: mustParseURL(t, subscriptionUpstream.URL+"/v1"),
-		MaxBodyBytes:             1024,
+		ProviderUpstreams: providers.Set{"grok": mustParseURL(t, apiUpstream.URL+"/v1"), "grok-subscription": mustParseURL(t, subscriptionUpstream.URL+"/v1")},
+		MaxBodyBytes:      1024,
 	}
 	req := requestFromHere(http.MethodPost, "/grok/chat/completions", strings.NewReader(`{"model":"grok-4","messages":[]}`))
 	req.Header.Set("X-Subrouter-Session", "grok-mixed-auth")
@@ -267,9 +267,8 @@ func TestGrokFailoverRetargetsFromSubscriptionToAPIUpstream(t *testing.T) {
 			{ID: "grok:z-api", Provider: accounts.ProviderGrok, AuthMode: accounts.AuthModeAPIKey, Token: "api-key"},
 		},
 		Sessions: store, SchedulerRef: schedulerRef,
-		GrokUpstream:             mustParseURL(t, apiUpstream.URL+"/v1"),
-		GrokSubscriptionUpstream: mustParseURL(t, subscriptionUpstream.URL+"/v1"),
-		MaxBodyBytes:             1024,
+		ProviderUpstreams: providers.Set{"grok": mustParseURL(t, apiUpstream.URL+"/v1"), "grok-subscription": mustParseURL(t, subscriptionUpstream.URL+"/v1")},
+		MaxBodyBytes:      1024,
 	}
 	req := requestFromHere(http.MethodPost, "/grok/chat/completions", strings.NewReader(`{"model":"grok-4","messages":[]}`))
 	req.Header.Set("X-Subrouter-Session", "grok-subscription-first")
@@ -280,9 +279,6 @@ func TestGrokFailoverRetargetsFromSubscriptionToAPIUpstream(t *testing.T) {
 	}
 	if subscriptionCalls != 1 || apiCalls != 1 {
 		t.Fatalf("upstream calls subscription=%d api=%d, want one each", subscriptionCalls, apiCalls)
-	}
-	if !schedulerRef.Get().Exhausted(accounts.ProviderGrok, "grok:a-subscription") {
-		t.Fatal("rate-limited Grok subscription was not exhausted")
 	}
 	assignment, ok := store.Get("grok", "grok-subscription-first")
 	if !ok || assignment.AccountID != "grok:z-api" {
@@ -320,7 +316,7 @@ func TestHandlerFailsOverBetweenDeepSeekAPIKeys(t *testing.T) {
 			{ID: "deepseek:z-secondary", Provider: accounts.ProviderDeepSeek, AuthMode: accounts.AuthModeAPIKey, Token: "key-secondary"},
 		},
 		Sessions: store, SchedulerRef: schedulerRef,
-		DeepSeekUpstream: mustParseURL(t, upstream.URL+"/v1"), MaxBodyBytes: 1024,
+		ProviderUpstreams: providers.Set{"deepseek": mustParseURL(t, upstream.URL+"/v1")}, MaxBodyBytes: 1024,
 	}
 	req := requestFromHere(http.MethodPost, "/deepseek/chat/completions", strings.NewReader(`{"model":"deepseek-v4-flash","messages":[]}`))
 	req.Header.Set("X-Subrouter-Session", "deepseek-failover")
@@ -338,46 +334,6 @@ func TestHandlerFailsOverBetweenDeepSeekAPIKeys(t *testing.T) {
 	assignment, ok := store.Get("deepseek", "deepseek-failover")
 	if !ok || assignment.AccountID != "deepseek:z-secondary" {
 		t.Fatalf("sticky assignment = %+v, want secondary key", assignment)
-	}
-}
-
-func TestDeepSeek429FailsOverWithoutCookingTheKey(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		switch request.Header.Get("Authorization") {
-		case "Bearer key-primary":
-			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = io.WriteString(w, `{"error":{"message":"Rate Limit Reached"}}`)
-		case "Bearer key-secondary":
-			_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
-		default:
-			t.Error("upstream received an unexpected DeepSeek credential")
-			w.WriteHeader(http.StatusUnauthorized)
-		}
-	}))
-	defer upstream.Close()
-
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	schedulerRef := selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
-	server := Server{
-		Accounts: []accounts.Account{
-			{ID: "deepseek:a-primary", Provider: accounts.ProviderDeepSeek, AuthMode: accounts.AuthModeAPIKey, Token: "key-primary"},
-			{ID: "deepseek:z-secondary", Provider: accounts.ProviderDeepSeek, AuthMode: accounts.AuthModeAPIKey, Token: "key-secondary"},
-		},
-		Sessions: store, SchedulerRef: schedulerRef,
-		DeepSeekUpstream: mustParseURL(t, upstream.URL+"/v1"), MaxBodyBytes: 1024,
-	}
-	req := requestFromHere(http.MethodPost, "/deepseek/chat/completions", strings.NewReader(`{"model":"deepseek-v4-flash","messages":[]}`))
-	req.Header.Set("X-Subrouter-Session", "deepseek-transient")
-	rec := httptest.NewRecorder()
-	server.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want successful alternate", rec.Code)
-	}
-	if schedulerRef.Get().Exhausted(accounts.ProviderDeepSeek, "deepseek:a-primary") {
-		t.Fatal("DeepSeek transient 429 cooked the primary key")
 	}
 }
 
@@ -435,9 +391,10 @@ func TestAdditionalKeyedProvidersFailOverOn429AndCommitStickyAccount(t *testing.
 			if !ok || assignment.AccountID != secondaryID {
 				t.Fatalf("sticky assignment = %+v, want %s", assignment, secondaryID)
 			}
-			wantExhausted := provider != accounts.ProviderDeepSeek
-			if got := server.SchedulerRef.Get().Exhausted(provider, primaryID); got != wantExhausted {
-				t.Fatalf("primary exhausted = %v, want %v", got, wantExhausted)
+			// Each vendor's own page calls a plain 429 a rate limit, so the key is
+			// good for the next chat.
+			if server.SchedulerRef.Get().Exhausted(provider, primaryID) {
+				t.Fatal("a burst put the key aside")
 			}
 		})
 	}
@@ -472,7 +429,7 @@ func TestKimiAPIKeysFailOverOnAuthoritativeQuotaAndCommitStickyAccount(t *testin
 			{ID: "kimi:z-secondary", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeAPIKey, Token: "secondary-key"},
 		},
 		Sessions: store, SchedulerRef: schedulerRef,
-		KimiUpstream: mustParseURL(t, upstream.URL+"/coding/v1"), MaxBodyBytes: 1024,
+		ProviderUpstreams: providers.Set{"kimi": mustParseURL(t, upstream.URL+"/coding/v1")}, MaxBodyBytes: 1024,
 	}
 	req := requestFromHere(http.MethodPost, "/kimi/v1/messages", strings.NewReader(`{"model":"kimi-for-coding","messages":[]}`))
 	req.Header.Set("X-Subrouter-Session", "kimi-api-key-failover")
@@ -568,7 +525,7 @@ func TestHandlerFailsOverBetweenQwenTokenPlanAccounts(t *testing.T) {
 		},
 		Sessions:          store,
 		SchedulerRef:      schedulerRef,
-		QwenTokenUpstream: mustParseURL(t, upstream.URL+"/compatible-mode/v1"),
+		ProviderUpstreams: providers.Set{"qwen-token": mustParseURL(t, upstream.URL+"/compatible-mode/v1")},
 		MaxBodyBytes:      1024,
 	}
 
@@ -624,7 +581,7 @@ func TestQwenAnthropicFailoverSharesExhaustionWithTokenPlan(t *testing.T) {
 			{ID: "qwen-token:z-secondary", Provider: accounts.ProviderQwenToken, AuthMode: accounts.AuthModeAPIKey, Token: "token-secondary"},
 		},
 		Sessions: store, SchedulerRef: schedulerRef,
-		QwenAnthropicUpstream: mustParseURL(t, upstream.URL+"/apps/anthropic"), MaxBodyBytes: 1024,
+		ProviderUpstreams: providers.Set{"qwen-anthropic": mustParseURL(t, upstream.URL+"/apps/anthropic")}, MaxBodyBytes: 1024,
 	}
 	req := requestFromHere(http.MethodPost, "/qwen-anthropic/v1/messages", strings.NewReader(`{"model":"qwen3.7-plus","messages":[]}`))
 	req.Header.Set("X-Subrouter-Session", "qwen-anthropic-failover")
@@ -654,7 +611,7 @@ func TestQwenAnthropicFailoverSharesExhaustionWithTokenPlan(t *testing.T) {
 	req = requestFromHere(http.MethodPost, "/qwen-token/v1/chat/completions", strings.NewReader(`{"model":"qwen3.8-max","messages":[]}`))
 	req.Header.Set("X-Subrouter-Session", "qwen-openai-after-anthropic-limit")
 	rec = httptest.NewRecorder()
-	server.QwenTokenUpstream = mustParseURL(t, upstream.URL+"/compatible-mode/v1")
+	server.ProviderUpstreams["qwen-token"] = mustParseURL(t, upstream.URL+"/compatible-mode/v1")
 	server.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("cross-protocol status = %d body = %s", rec.Code, rec.Body.String())
@@ -698,8 +655,7 @@ func TestQwenProtocolsShareSchedulerLiveLoadThroughHandler(t *testing.T) {
 			{AccountID: "qwen-token:a-busy", Provider: accounts.ProviderQwenToken, Headroom: 0.41, ShortHeadroom: 0.41},
 			{AccountID: "qwen-token:z-idle", Provider: accounts.ProviderQwenToken, Headroom: 0.41, ShortHeadroom: 0.41},
 		})),
-		QwenTokenUpstream:     mustParseURL(t, upstream.URL+"/compatible-mode/v1"),
-		QwenAnthropicUpstream: mustParseURL(t, upstream.URL+"/apps/anthropic"), MaxBodyBytes: 1024,
+		ProviderUpstreams: providers.Set{"qwen-token": mustParseURL(t, upstream.URL+"/compatible-mode/v1"), "qwen-anthropic": mustParseURL(t, upstream.URL+"/apps/anthropic")}, MaxBodyBytes: 1024,
 	}
 
 	// Route one Anthropic-protocol turn to the first key. Its session counts
@@ -768,7 +724,7 @@ func TestForcedQwenAccountOverridesStickyAndDoesNotFailOver(t *testing.T) {
 			{AccountID: "qwen-token:forced", Provider: accounts.ProviderQwenToken, Headroom: 1, ShortHeadroom: 1},
 			{AccountID: "qwen-token:alternate", Provider: accounts.ProviderQwenToken, Headroom: 1, ShortHeadroom: 1},
 		})),
-		QwenTokenUpstream: mustParseURL(t, upstream.URL+"/compatible-mode/v1"),
+		ProviderUpstreams: providers.Set{"qwen-token": mustParseURL(t, upstream.URL+"/compatible-mode/v1")},
 		MaxBodyBytes:      1024,
 	}
 	request := requestFromHere(http.MethodPost, "/qwen-token/v1/chat/completions", strings.NewReader(`{"model":"qwen3.7-plus","messages":[]}`))
@@ -815,7 +771,7 @@ func TestFailedQwenAlternateKeepsOriginalStickyAssignment(t *testing.T) {
 			{ID: "qwen-token:z-secondary", Provider: accounts.ProviderQwenToken, AuthMode: accounts.AuthModeAPIKey, Token: "token-secondary"},
 		},
 		Sessions: store, SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
-		QwenTokenUpstream: mustParseURL(t, upstream.URL+"/compatible-mode/v1"), MaxBodyBytes: 1024,
+		ProviderUpstreams: providers.Set{"qwen-token": mustParseURL(t, upstream.URL+"/compatible-mode/v1")}, MaxBodyBytes: 1024,
 	}
 	req := requestFromHere(http.MethodPost, "/qwen-token/v1/chat/completions", strings.NewReader(`{"model":"qwen3.8-max","messages":[]}`))
 	req.Header.Set("X-Subrouter-Session", "qwen-failed-alternate")
@@ -1078,7 +1034,7 @@ func TestHandlerFailsOverBetweenKimiSubscriptionAccounts(t *testing.T) {
 			{ID: "kimi:z-secondary", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeOAuth, Token: "kimi-secondary"},
 		},
 		Sessions: store, SchedulerRef: schedulerRef,
-		KimiUpstream: mustParseURL(t, upstream.URL+"/coding/v1"), MaxBodyBytes: 1024,
+		ProviderUpstreams: providers.Set{"kimi": mustParseURL(t, upstream.URL+"/coding/v1")}, MaxBodyBytes: 1024,
 	}
 	req := requestFromHere(http.MethodPost, "/kimi/v1/messages", strings.NewReader(`{"model":"kimi-for-coding","messages":[]}`))
 	req.Header.Set("X-Subrouter-Agent", "kimi")
@@ -1133,8 +1089,8 @@ func TestKimiStickySessionOnFormerCLIAccountHealsToManagedProfile(t *testing.T) 
 	}
 	server := Server{
 		Accounts: []accounts.Account{managed}, Sessions: sessions,
-		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
-		KimiUpstream: mustParseURL(t, upstream.URL+"/coding/v1"), MaxBodyBytes: 1024,
+		SchedulerRef:      selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
+		ProviderUpstreams: providers.Set{"kimi": mustParseURL(t, upstream.URL+"/coding/v1")}, MaxBodyBytes: 1024,
 		ScoreAccounts: func(context.Context, []accounts.Account) ([]selectacct.Score, int) {
 			return []selectacct.Score{{
 				AccountID: managed.ID, Provider: accounts.ProviderKimi,
@@ -1156,84 +1112,6 @@ func TestKimiStickySessionOnFormerCLIAccountHealsToManagedProfile(t *testing.T) 
 	assignment, ok := sessions.Get("kimi", sessionID)
 	if !ok || assignment.AccountID != managed.ID {
 		t.Fatalf("sticky assignment = %+v, want managed profile", assignment)
-	}
-}
-
-func TestKimiUsageLimitClassificationMatchesOfficialErrors(t *testing.T) {
-	tests := []struct {
-		name      string
-		status    int
-		body      string
-		limited   bool
-		exhausted bool
-	}{
-		{name: "five hour", status: 403, body: `{"error":{"message":"You've reached your 5-hour usage limit. Your quota will reset when the current 5-hour window ends. To continue now, purchase extra usage or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota"}}`, limited: true, exhausted: true},
-		{name: "weekly", status: 403, body: `{"message":"You've reached your weekly (7-day) usage limit. Your quota will reset when the current 7-day window ends. To continue now, purchase extra usage or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota"}`, limited: true, exhausted: true},
-		{name: "monthly", status: 403, body: `{"error":{"message":"You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota"}}`, limited: true, exhausted: true},
-		{name: "credits", status: 403, body: `{"error":"Your credit balance is insufficient. To continue, purchase extra usage or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota"}`, limited: true, exhausted: true},
-		{name: "billing cycle", status: 403, body: `{"error":{"message":"You've reached your usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota"}}`, limited: true, exhausted: true},
-		{name: "concurrency", status: 403, body: `{"error":{"message":"You've reached your concurrent request limit. Please wait for your ongoing requests to finish and try again."}}`, limited: true, exhausted: false},
-		{name: "unrelated forbidden", status: 403, body: `{"error":{"message":"access denied"}}`},
-		{name: "membership verification", status: 402, body: `{"error":{"message":"unable to verify your membership benefits"}}`},
-		{name: "overload", status: 429, body: `{"error":{"message":"The engine is currently overloaded"}}`},
-	}
-	transport := usageLimitRetryTransport{provider: accounts.ProviderKimi}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			response := &http.Response{StatusCode: test.status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(test.body))}
-			limited, exhausted, credentialFailure := transport.responseUsageLimited(response)
-			if limited != test.limited || exhausted != test.exhausted || credentialFailure {
-				t.Fatalf("classification = limited:%v exhausted:%v credential:%v", limited, exhausted, credentialFailure)
-			}
-			preserved, err := io.ReadAll(response.Body)
-			if err != nil || string(preserved) != test.body {
-				t.Fatal("classification did not preserve the response body")
-			}
-		})
-	}
-}
-
-func TestKimiModelCapabilityClassificationMatchesOfficialErrors(t *testing.T) {
-	tests := []struct {
-		name string
-		body string
-		want bool
-	}{
-		{
-			name: "subscription has no k3 access",
-			body: `{"error":{"message":"Your current subscription does not have access to k3. Upgrade to an Moderato plan or above. Upgrade: https://www.kimi.com/membership/pricing?from=server_k3_error"}}`,
-			want: true,
-		},
-		{
-			name: "plan supports only 256k",
-			body: `{"error":"Your current plan supports only kimi-k3 up to 256K context. 1M context is available on higher-tier plans. Upgrade: https://www.kimi.com/membership/pricing?from=server_k3_error"}`,
-			want: true,
-		},
-		{
-			name: "true invalid key",
-			body: `{"error":{"code":"invalid_api_key","message":"invalid authentication"}}`,
-		},
-		{
-			name: "similar but unofficial plan message",
-			body: `{"error":{"message":"Your current plan does not have access to k3."}}`,
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			response := &http.Response{
-				StatusCode: http.StatusUnauthorized,
-				Header:     make(http.Header),
-				Body:       io.NopCloser(strings.NewReader(test.body)),
-			}
-			got := responseKimiModelCapabilityFailure(response)
-			if got != test.want {
-				t.Fatalf("model capability failure = %v, want %v", got, test.want)
-			}
-			preserved, err := io.ReadAll(response.Body)
-			if err != nil || string(preserved) != test.body {
-				t.Fatalf("body was not preserved: %q, err=%v", preserved, err)
-			}
-		})
 	}
 }
 
@@ -1284,7 +1162,7 @@ func TestKimiPlanCapability401IsModelScoped(t *testing.T) {
 					{ID: "kimi:z-secondary", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeOAuth, Token: "kimi-secondary"},
 				},
 				Sessions: store, SchedulerRef: schedulerRef,
-				KimiUpstream: mustParseURL(t, upstream.URL+"/coding/v1"), MaxBodyBytes: 1024,
+				ProviderUpstreams: providers.Set{"kimi": mustParseURL(t, upstream.URL+"/coding/v1")}, MaxBodyBytes: 1024,
 			}
 			request := requestFromHere(http.MethodPost, "/kimi/v1/messages", strings.NewReader(`{"model":"kimi-k3","messages":[]}`))
 			request.Header.Set("Content-Type", "application/json")
@@ -1373,7 +1251,7 @@ func TestKimiConcurrencyLimitFailsOverWithoutCookingAccount(t *testing.T) {
 			{ID: "kimi:z-secondary", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeOAuth, Token: "kimi-secondary"},
 		},
 		Sessions: store, SchedulerRef: schedulerRef,
-		KimiUpstream: mustParseURL(t, upstream.URL+"/coding/v1"), MaxBodyBytes: 1024,
+		ProviderUpstreams: providers.Set{"kimi": mustParseURL(t, upstream.URL+"/coding/v1")}, MaxBodyBytes: 1024,
 	}
 	req := requestFromHere(http.MethodPost, "/kimi/v1/messages", strings.NewReader(`{"model":"kimi-for-coding","messages":[]}`))
 	req.Header.Set("X-Subrouter-Agent", "kimi")
@@ -1416,7 +1294,7 @@ func TestFailedKimiAlternateKeepsOriginalStickyAssignment(t *testing.T) {
 			{ID: "kimi:z-secondary", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeOAuth, Token: "kimi-secondary"},
 		},
 		Sessions: store, SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
-		KimiUpstream: mustParseURL(t, upstream.URL+"/coding/v1"), MaxBodyBytes: 1024,
+		ProviderUpstreams: providers.Set{"kimi": mustParseURL(t, upstream.URL+"/coding/v1")}, MaxBodyBytes: 1024,
 	}
 	req := requestFromHere(http.MethodPost, "/kimi/v1/messages", strings.NewReader(`{"model":"kimi-for-coding","messages":[]}`))
 	req.Header.Set("X-Subrouter-Agent", "kimi")

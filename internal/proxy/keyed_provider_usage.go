@@ -2,23 +2,15 @@ package proxy
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentqwen "github.com/discordwell/subrouter/internal/agents/qwen"
+	"github.com/discordwell/subrouter/internal/providers"
 )
-
-func apiKeyPlanType(provider accounts.Provider) string {
-	if entry, ok := keyedProviderForName(string(provider)); ok {
-		return entry.PlanLabel
-	}
-	return "api key"
-}
 
 func (r *AccountRef) keyedAPIUsageStatus(ctx context.Context, stored accounts.StoredCodexAccount, status AccountUsageStatus) AccountUsageStatus {
 	provider := accountProviderFor(stored.ProviderOrDefault())
@@ -109,45 +101,24 @@ func (r *AccountRef) keyedAPIUsageStatus(ctx context.Context, stored accounts.St
 	return status
 }
 
-// keyOutOfMoney is whether the vendor says with an error that a key has no money
-// or no plan left. The vendors share no status for it: OpenRouter, Together and
-// DeepSeek say 402, OpenRouter 403 where the key has a limit of its own,
-// Fireworks 412 for an account that it suspended, OpenCode Zen 401, and Z.AI and
-// Qwen 429. All but 402 have other meanings too, so there the words count.
-func keyOutOfMoney(status int, body []byte) bool {
-	switch status {
-	case http.StatusPaymentRequired:
-		return true
-	case http.StatusUnauthorized, http.StatusForbidden, http.StatusPreconditionFailed, http.StatusTooManyRequests:
-	default:
-		return false
+// readAnswer is what an answer of a provider in the table says, and false for
+// Claude and Codex. The body stays whole for whoever reads it next.
+func readAnswer(provider accounts.Provider, response *http.Response) (providers.Reading, bool) {
+	p, _, ok := providers.Find(provider)
+	if !ok || response == nil {
+		return providers.Reading{}, false
 	}
-	var event map[string]any
-	if json.Unmarshal(body, &event) != nil {
-		return false
+	answer := providers.Answer{Status: response.StatusCode, Header: response.Header, Now: time.Now()}
+	if answer.Status >= 400 {
+		answer.Body = peekResponseBodyPrefix(response)
 	}
-	words := strings.ToLower(providerErrorMessage(event))
-	return slices.ContainsFunc([]string{"credits", "credit balance", "credit limit", "insufficient balance", "quota exceeded", "usage limit", "spending limit", "budget limit",
-		"key limit", "monthly limit", "suspended", "package has expired"}, func(said string) bool { return strings.Contains(words, said) })
+	return p.What(answer), true
 }
 
-// responseKeyedCredentialFailure identifies an upstream rejection of the exact
-// API credential used for this attempt. A 401 is authoritative by status.
-// Some OpenAI-compatible gateways instead return a structured auth error with
-// 400 or 403, so inspect only those statuses and preserve the body for either a
-// retry decision or the final client response. Quota/payment/model errors do
-// not match credentialUnauthorizedJSON and remain in their own classifiers.
-func responseKeyedCredentialFailure(response *http.Response) bool {
-	if response == nil {
-		return false
-	}
-	switch response.StatusCode {
-	case http.StatusUnauthorized:
-		return true
-	case http.StatusBadRequest, http.StatusForbidden:
-		return credentialUnauthorizedJSON(peekResponseBodyPrefix(response))
-	}
-	return false
+// rests is whether an account takes no turn for a while after such an answer. A
+// burst is over in a moment, unless the provider names a time.
+func rests(r providers.Reading) bool {
+	return r.Says == providers.Spent || r.Says == providers.LoginEnded || r.Says == providers.Burst && !r.Until.IsZero()
 }
 
 func providerErrorMessage(payload map[string]any) string {

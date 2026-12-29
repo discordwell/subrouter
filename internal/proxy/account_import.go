@@ -17,6 +17,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	agentkimi "github.com/discordwell/subrouter/internal/agents/kimi"
+	"github.com/discordwell/subrouter/internal/providers"
 )
 
 const (
@@ -166,14 +167,11 @@ func canonicalizeAccountImportProvider(input *accountImportRequest) {
 		return
 	}
 	original := input.Provider
-	canonical, ok := canonicalKeyedProvider(original)
-	if !ok {
+	owner, _, ok := providers.Find(original)
+	if !ok || owner.Name == original {
 		return
 	}
-	canonical = accountProviderFor(canonical)
-	if canonical == original {
-		return
-	}
+	canonical := owner.Name
 	if input.Codex != nil {
 		originalPrefix := string(original) + ":"
 		if strings.HasPrefix(input.Codex.Email, originalPrefix) {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/providers"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"golang.org/x/term"
 )
@@ -227,10 +228,10 @@ func parseAPIKeyProvider(value string) (accounts.Provider, error) {
 	case string(accounts.ProviderClaude), "anthropic":
 		return accounts.ProviderClaude, nil
 	default:
-		if provider, ok := proxy.APIKeyProviderForName(normalized); ok {
-			return proxy.APIKeyAccountProvider(provider), nil
+		if owner, _, ok := providers.Find(normalized); ok {
+			return owner.Name, nil
 		}
-		if proxy.ValidDeclaredProviderName(normalized) {
+		if providers.MayDeclare(normalized) {
 			return accounts.Provider(normalized), nil
 		}
 		return "", fmt.Errorf("unsupported API-key provider %q, expected %s", value, proxy.APIKeyProviderList())
