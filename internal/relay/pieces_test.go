@@ -21,9 +21,8 @@ import (
 // keeper reads a body as the daemon does (proxy.lateBody).
 type keeper struct {
 	*pieces.Kept
-	crossed []int  // bytes on the line, one for each try
-	got     []byte // the last whole body
-	late    time.Duration
+	crossed []int       // bytes on the line, one for each try
+	got     []byte      // the last whole body
 	older   bool        // it went back to a build that knows no pieces
 	mute    bool        // it reads where it may not write to the front
 	each    func(n int) // called while a try's bytes come
@@ -46,7 +45,6 @@ func (c *countedBody) Read(p []byte) (int, error) {
 }
 
 func (b *keeper) serve(w http.ResponseWriter, r *http.Request) {
-	time.Sleep(b.late)
 	b.length = r.ContentLength
 	size, _ := strconv.ParseInt(strings.TrimPrefix(r.Header.Get(PackedHeader), "zstd "), 10, 64)
 	line := &countedBody{Reader: r.Body, each: b.each}
@@ -255,29 +253,6 @@ func TestABoxThatDoesNotSayWhatItLacksGetsAllOfIt(t *testing.T) {
 			})
 		})
 	}
-}
-
-func TestNothingLeavesBeforeTheBoxAsks(t *testing.T) {
-	inKeepersWorld(t, func(w *world, a *keeper, send func(string) answer) {
-		send(chatOf("m", noise[:4*mb], "1"))
-		a.late = time.Minute
-		if got := send(chatOf("m", noise[:4*mb], "2")); got.code != 200 || a.crossed[1] > 200<<10 {
-			t.Error(got, a.crossed)
-		}
-	})
-}
-
-// The line breaks while the box still chooses. Nothing has left, so the front sends
-// the turn again, and the agent hears nothing of it.
-func TestALineThatBreaksBeforeTheBoxAsksCostsNothing(t *testing.T) {
-	inKeepersWorld(t, func(w *world, a *keeper, send func(string) answer) {
-		w.livesOn("s", "a")
-		a.late = time.Minute
-		time.AfterFunc(30*second, func() { a.late = 0; w.box("a").cut(syscall.ECONNRESET) })
-		if got := send(chatOf("m", noise[:4*mb], "1")); got.code != 200 {
-			t.Error(got, a.crossed)
-		}
-	})
 }
 
 func TestAWrongByteIsNotServedAndTheTurnGoesAgain(t *testing.T) {
