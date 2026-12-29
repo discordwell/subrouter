@@ -151,6 +151,13 @@ func (r srRunner) updateEverywhere(ctx context.Context, wanted wantedBuild) erro
 				names = append(names, one.name)
 			}
 			r.printRunning(ctx, names)
+			// One that was no good there would be tried once more, but where only something came between.
+			if said := err.Error(); strings.Contains(said, stillServes) && !strings.Contains(said, errStartedAnew.Error()) {
+				again = fmt.Sprintf("That build is no good there. When it is mended: %s update --everywhere <a build>", r.programOrSubrouter())
+				if wanted.from != "previous" && len(left)+size < len(all) { // others took it before
+					again += fmt.Sprintf(". Until then all go back with: %s update --everywhere previous", r.programOrSubrouter())
+				}
+			}
 			return fmt.Errorf("it stopped there, and %d of %d machines were not asked. %s:\n%w", len(left), len(all), again, err)
 		}
 	}

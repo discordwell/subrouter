@@ -1519,7 +1519,7 @@ func otherMachines(t *testing.T) {
 }
 
 // otherBuild is one that says what it was told, and whether what it was told of is itself. It fails on the machine that FAILS names.
-const otherBuild = "#!/bin/sh\ncmp -s \"$0\" \"$2\" && echo \"$1\" itself\n[ \"$HOST\" != \"$FAILS\" ] || { echo 'nothing changed' >&2; exit 1; }\n"
+const otherBuild = "#!/bin/sh\ncmp -s \"$0\" \"$2\" && echo \"$1\" itself\n[ \"$HOST\" != \"$FAILS\" ] || { echo \"${SAYS:-nothing changed}\" >&2; exit 1; }\n"
 
 // Over ssh the build runs its own update on the other machine, as root on a server and as the person on a Mac. One that arrives cut
 // short is not run. A line that breaks is tried again.
@@ -1597,6 +1597,13 @@ func TestUpdateEverywhere(t *testing.T) {
 		at := map[bool]string{true: "this machine: ", false: fails + ": nothing changed"}[fails == ""]
 		if asked != want || err == nil || !strings.Contains(err.Error(), at) || !strings.Contains(err.Error(), fmt.Sprintf("%d of 8 machines were not asked", 8-len(want)-map[bool]int{true: 1}[len(want) > 4])) {
 			t.Errorf("%q fails: asked %s, want %s: %v", fails, asked, want, err)
+		}
+	}
+	// A build that is no good is not to be tried once more, and the machines that have it need a way back.
+	t.Setenv("SAYS", "nothing changed, v9.9.1"+stillServes+errRefuses.Error())
+	for fails, back := range map[string]bool{"a": false, "c": true} {
+		if _, err := everywhere(fails); err == nil || strings.Contains(err.Error(), "same command") || strings.Contains(err.Error(), "--everywhere previous") != back {
+			t.Errorf("%q says that the build is no good, and the advice is: %v", fails, err)
 		}
 	}
 	served = otherBuild + "# and something more\n"
