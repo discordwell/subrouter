@@ -883,10 +883,10 @@ with an API key. Each one owns a path prefix, so a client picks a provider by
 the URL it calls and Subrouter replaces the outbound credential with whichever
 account it selects:
 
-The [provider adapter matrix](docs/provider-adapters.md) distinguishes a server
-route from a dedicated native-CLI launcher and records which paths have live
-account validation. A server adapter does not by itself change how the vendor's
-CLI is launched.
+[Providers beside Claude and Codex](docs/provider-adapters.md) says how to add
+one, what each answer of a provider does to a turn, and which of them have been
+shown to work, and by what. A route here does not by itself change how the
+vendor's own program is started.
 
 | Prefix | Provider | Default upstream |
 |---|---|---|
@@ -911,13 +911,17 @@ OpenAI:
 sr add-key --provider qwen-token
 ```
 
+A Grok subscription is added with `sr add grok`, and serves `/grok` beside the
+keys.
+
 Aliases are accepted where a provider is named: `glm` for Z.AI, `xai` for Grok,
 `dashscope` for the Coding Plan, `tokenplan` for the Token Plan, `together-ai`
 for Together, `fireworks-ai` for Fireworks, and `zen` for OpenCode Zen.
 
 DeepSeek, Together, Fireworks, and OpenCode Zen use the same account lifecycle
-as the other API-key providers. Add more than one key under the same provider
-to enable sticky-session failover when a key returns 429:
+as the other API-key providers. Add more than one key under the same provider,
+and a chat goes on with the next one when a key has no money left, is refused
+or is asked too fast:
 
 ```bash
 sr add-key --provider deepseek
