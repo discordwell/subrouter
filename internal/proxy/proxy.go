@@ -136,6 +136,7 @@ func (s Server) proxyHandler() http.Handler {
 			r.Header.Set("X-Subrouter-Agent", lease.Agent)
 			r.Header.Set("X-Subrouter-Session", lease.SessionKey)
 			r.Header.Set("X-Subrouter-Account-ID", lease.AccountID)
+			r.Header.Del("X-Api-Key") // the lease may stand there, and a turn of Codex takes that header along to OpenAI
 			if lease.Model != "" {
 				r.Header.Set("X-Subrouter-Model", lease.Model)
 			}

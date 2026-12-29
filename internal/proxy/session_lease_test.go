@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +24,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/providers"
+	"github.com/discordwell/subrouter/internal/tenant"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 	"github.com/klauspost/compress/zstd"
@@ -148,7 +150,7 @@ func TestALeaseOpensTheTurnsOfItsProvider(t *testing.T) {
 			var arrived []string
 			token := "not given yet"
 			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				arrived = append(arrived, r.URL.Path+" "+cmp.Or(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), r.Header.Get("X-Api-Key")))
+				arrived = append(arrived, r.URL.Path+" "+cmp.Or(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), r.Header.Get("X-Api-Key"))+" "+r.Header.Get("ChatGPT-Account-ID"))
 				for name, value := range r.Header {
 					if strings.HasPrefix(name, "X-Subrouter") || strings.Contains(strings.Join(value, ""), token) {
 						t.Errorf("the provider sees %s: %s", name, value)
@@ -180,7 +182,7 @@ func TestALeaseOpensTheTurnsOfItsProvider(t *testing.T) {
 				t.Errorf("got %+v and %+v", lease.Assignment, lease.Pi)
 			}
 			body := `{"model":"` + lease.Pi.Model + `"}`
-			asPi := turnByLease(handler, token, lease.Pi.BaseURL+row.pi, body)
+			asPi := turnByLease(handler, token, lease.Pi.BaseURL+row.pi, body, "ChatGPT-Account-ID", syntheticChatGPTAccountID) // which it reads in the token
 			shown := []string{"Authorization", "Bearer " + lease.Environment["OPENAI_API_KEY"]}
 			if row.cli == "ANTHROPIC" {
 				shown = []string{"Authorization", "", "X-Api-Key", lease.Environment["ANTHROPIC_API_KEY"]}
@@ -189,7 +191,7 @@ func TestALeaseOpensTheTurnsOfItsProvider(t *testing.T) {
 				}
 			}
 			asCLI := turnByLease(handler, "", lease.Environment[row.cli+"_BASE_URL"]+row.behind, body, shown...)
-			if want := row.arrives + " " + row.with; !slices.Equal(arrived, []string{want, want}) {
+			if want := row.arrives + " " + row.with + " " + account.AccountID; !slices.Equal(arrived, []string{want, want}) {
 				t.Errorf("Pi's turn = %d %s, another's = %d %s, and %q arrived, want twice %s", asPi.Code, asPi.Body, asCLI.Code, asCLI.Body, arrived, want)
 			}
 			if got := turnByLease(handler, token, "http://subrouter:31415"+row.closed, body); got.Code != http.StatusForbidden || len(arrived) != 2 {
@@ -204,6 +206,66 @@ func TestALeaseOpensTheTurnsOfItsProvider(t *testing.T) {
 	}
 	if code, _, body := askForLease(t, leases(t, Server{}, apiKey("apikey:openai", codex)).Handler(), newSessionLeaseRequest(t, "codex", "gpt-5.4")); code != http.StatusServiceUnavailable {
 		t.Errorf("Codex where there is nothing but a key = %d %s, and Pi speaks to ChatGPT alone", code, body)
+	}
+}
+
+// What opens this server is no provider's business: neither a lease nor a team's key goes on to one, in whichever header it came. A turn of
+// Codex takes X-Api-Key along, and until 2026-12-29 a lease went to OpenAI in it. A provider that somebody adds to the table is asked too.
+func TestNoProviderSeesWhatOpensThisServer(t *testing.T) {
+	const codex, claude = accounts.ProviderCodex, accounts.ProviderClaude
+	pool := []accounts.Account{login("codex", codex), apiKey("apikey:codex", codex), login("claude", claude), apiKey("claude:key", claude)}
+	doors, models, addresses := map[accounts.Provider]string{codex: "/v1/responses", claude: "/v1/messages"}, map[accounts.Provider]string{codex: "gpt-5.4", claude: "claude-opus-4-8"}, providers.Set{}
+	for _, p := range providers.All() {
+		pool = append(pool, apiKey(string(p.Name)+":key", p.Name))
+		doors[p.Name], models[p.Name], addresses[p.Doors[0].Setting(false)] = p.Doors[0].Turns(), "a-model", mustParseURL(t, "https://provider.test")
+	}
+	for _, account := range pool {
+		var arrived []http.Header
+		at := mustParseURL(t, "https://provider.test")
+		base := Server{CodexUpstream: at, APIUpstream: at, ClaudeUpstream: at, ProviderUpstreams: addresses, MaxBodyBytes: 1 << 20, Transport: proxyRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(r.URL.Path, "/usage") {
+				return usageOKResponse(), nil
+			}
+			arrived = append(arrived, r.Header.Clone())
+			return &http.Response{StatusCode: http.StatusNoContent, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+		})}
+		turns := func(whose string, handler http.Handler, path, secret string, places ...[]string) {
+			for _, headers := range places {
+				arrived = nil
+				r := httptest.NewRequest(http.MethodPost, path+doors[account.Provider], strings.NewReader(`{"model":"`+models[account.Provider]+`","messages":[]}`))
+				r.Header.Set("Content-Type", "application/json")
+				for _, name := range headers {
+					r.Header.Set(name, map[bool]string{true: "Bearer "}[name == "Authorization"]+secret)
+				}
+				w := httptest.NewRecorder()
+				if handler.ServeHTTP(w, r); len(arrived) != 1 || strings.Contains(fmt.Sprint(arrived), secret) {
+					t.Errorf("%s for %s, in %q: %d %s, and the provider got %v", whose, account.ID, headers, w.Code, w.Body, arrived)
+				}
+			}
+		}
+		if account.ID != "apikey:codex" { // Pi speaks to ChatGPT alone
+			handler := leases(t, base, account).Handler()
+			lease, _ := issueSessionLease(t, handler, string(account.Provider), models[account.Provider])
+			turns("a lease", handler, "", tokenOf(lease), []string{"Authorization"}, []string{"X-Api-Key"}, []string{"X-Subrouter-Lease"}, []string{"Authorization", "X-Api-Key", "X-Subrouter-Lease"})
+		}
+		registry := tenant.NewRegistry(t.TempDir())
+		team, key, err := registry.Create("team")
+		folder := filepath.Join(registry.Dir(team.ID), "codex")
+		stored := proxyStoredOAuthAccount("ann@example.com", "ann", time.Now().Add(time.Hour))
+		if account.AuthMode == accounts.AuthModeAPIKey {
+			stored = accounts.StoredCodexAccount{Email: account.ID, Provider: account.Provider, Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: account.Token}}
+		}
+		if account.ID == "claude" {
+			err = errors.Join(err, agentclaude.Store{Dir: folder}.ImportProfileCredential("ann", agentclaude.CredentialInfo{AccessToken: "a", RefreshToken: "r", ExpiresAt: time.Now().Add(time.Hour).UnixMilli()}))
+		} else {
+			err = errors.Join(err, accounts.CodexStore{Dir: filepath.Join(folder, "accounts")}.SaveStored(stored))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		handler := (&MultiTenant{Base: base, Registry: registry}).Handler(base.Handler())
+		turns("a team's key", handler, "", key, []string{"Authorization"}, []string{"X-Api-Key"}, []string{"Authorization", "X-Api-Key"})
+		turns("a team's key in the address too", handler, "/t/"+key, key, nil, []string{"Authorization", "X-Api-Key"})
 	}
 }
 

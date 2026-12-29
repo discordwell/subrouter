@@ -195,21 +195,28 @@ func TestWhoMayDoWhat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantLines, gotLines := strings.Split(string(want), "\n"), strings.Split(got.String(), "\n")
-	section := ""
-	for i := range max(len(wantLines), len(gotLines)) {
-		var w, g string
-		if i < len(wantLines) {
-			w = wantLines[i]
+	// Each line with where it stands, so that one more or one less makes no other look changed.
+	placed := func(text string) (all []string) {
+		section, place := "", ""
+		for line := range strings.SplitSeq(text, "\n") {
+			if strings.HasPrefix(line, "==") {
+				section, place = line, ""
+			} else if !strings.HasPrefix(line, " ") {
+				place = line
+			}
+			all = append(all, section+"\n "+place+"\n "+line)
 		}
-		if i < len(gotLines) {
-			g = gotLines[i]
+		return all
+	}
+	before, now := placed(string(want)), placed(got.String())
+	for _, line := range before {
+		if !slices.Contains(now, line) {
+			t.Errorf("it is not so any more: %s", line)
 		}
-		if strings.HasPrefix(g, "==") {
-			section = g
-		}
-		if w != g {
-			t.Errorf("%s\n want %s\n  got %s", section, w, g)
+	}
+	for _, line := range now {
+		if !slices.Contains(before, line) {
+			t.Errorf("it is so now: %s", line)
 		}
 	}
 }

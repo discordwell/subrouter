@@ -250,8 +250,8 @@ func (s Server) needsNoToken(r *http.Request) bool {
 	case s.tenantControlAuthorized:
 		return true
 	}
-	if _, leased, err := s.resolveSessionLease(r); leased && err == nil {
-		return true // the lease that an administrator gave a sandbox is its token
+	if _, leased, err := s.resolveSessionLease(r); leased && err == nil && !strings.HasPrefix(r.URL.Path, "/bedrock/") && !strings.HasPrefix(r.URL.Path, "/_subrouter/") {
+		return true // the lease that an administrator gave a sandbox is its token, for turns on the account of the lease and nothing else
 	}
 	switch {
 	case s.mayBeAWebPage(r):
