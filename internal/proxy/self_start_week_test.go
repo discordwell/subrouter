@@ -870,7 +870,7 @@ func TestAPeersOwnStartIsShownAndRanksNothing(t *testing.T) {
 	}
 
 	before := read(t)
-	if row := rowOf(t, before); !reflect.DeepEqual(row.Pools, []string{poolNameBox}) || row.State != poolStatePristine || row.SelfStart != nil {
+	if row := rowOf(t, before); !reflect.DeepEqual(row.Pools, []string{before.Boxes[0].Name}) || row.State != poolStatePristine || row.SelfStart != nil {
 		t.Fatalf("the box's row before its send: %+v; want a pristine box row with no self_start", row)
 	}
 	ranked := codexSpill(t, before)

@@ -194,8 +194,13 @@ func (s Server) livesOn(agent, id string) (session.Place, bool) {
 // one moved the chat. The front only knows where a chat was answered last, on whichever model,
 // so for one that goes on with several what this daemon chose last for it counts.
 func (s Server) livesAt(agent, id string) relay.Place {
-	key := session.ScopedSessionKey(agent, id)
 	chat, _ := s.Sessions.Get(agent, id)
+	return s.recordLivesAt(agent, id, chat)
+}
+
+// recordLivesAt is livesAt by a record that the caller has read already. To ask the store for a chat counts as use of it.
+func (s Server) recordLivesAt(agent, id string, chat session.Assignment) relay.Place {
+	key := session.ScopedSessionKey(agent, id)
 	var last relay.Place
 	if s.Front != nil {
 		last = s.Front.Place(key)

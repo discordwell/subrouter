@@ -31,18 +31,21 @@ package proxy
 // trap is unreachable from the front end by construction.
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -55,10 +58,8 @@ import (
 //go:embed pool_ui.html
 var poolPageHTML string
 
-const (
-	poolNameLocal = "local"
-	poolNameBox   = "box"
-)
+// poolNameLocal is this daemon among the pools of a row. A box goes by its name.
+const poolNameLocal = "local"
 
 // Row states. Ordered here roughly worst-to-best for the legend's sake.
 const (
@@ -100,12 +101,11 @@ const (
 type poolBoard struct {
 	GeneratedAt time.Time     `json:"generated_at"`
 	Local       poolPanel     `json:"local"`
-	Box         poolPanel     `json:"box"`
+	Boxes       []poolPanel   `json:"boxes"`
 	Rows        []poolRow     `json:"rows"`
 	Spill       []poolSpill   `json:"spill"`
 	Rollup      poolRollup    `json:"rollup"`
 	Sessions    []poolSession `json:"sessions"`
-	Notes       []string      `json:"notes,omitempty"`
 	// ScopedModel names the model pool this board's ORDERING was computed
 	// against, empty for the account-wide view. It is published because the
 	// rank column is only interpretable next to it: with a model pool active,
@@ -118,52 +118,38 @@ type poolBoard struct {
 
 // poolRollup counts DISTINCT accounts, not loaded instances.
 //
-// An account loaded on both daemons is ONE upstream meter seen twice: both
-// daemons read the same weekly clock from the same provider, so summing or
-// averaging them reports capacity that does not exist. Accounts is therefore
-// the deduped figure and Instances is the raw one, and every aggregate below is
-// computed off the deduped rows.
+// An account loaded on two daemons is ONE upstream meter seen twice: both
+// read the same weekly clock from the same provider, so summing or averaging
+// them reports capacity that does not exist. Accounts is therefore the deduped
+// figure and Instances is the raw one.
 type poolRollup struct {
-	Accounts  int `json:"accounts"`
-	Instances int `json:"instances"`
-	Shared    int `json:"shared"`
-	Claude    int `json:"claude"`
-	Codex     int `json:"codex"`
-	// ReadyLocal/ReadyBox count rows the scheduler would accept for a NEW
-	// session on that daemon, which is the number that decides whether the next
-	// agent launch works.
-	ReadyLocal   int `json:"ready_local"`
-	TotalLocal   int `json:"total_local"`
-	ReadyBox     int `json:"ready_box"`
-	TotalBox     int `json:"total_box"`
+	Accounts     int `json:"accounts"`
+	Instances    int `json:"instances"`
+	Shared       int `json:"shared"`
 	OrphanedPins int `json:"orphaned_pins"`
 }
 
-// poolPanel is one daemon's header.
+// poolPanel is one daemon's header: this one's, or a box's.
 type poolPanel struct {
 	Name string `json:"name"`
 	// Label is the host as configured, never a token or a full URL with
 	// credentials in it.
 	Label     string `json:"label"`
-	Present   bool   `json:"present"`
 	Reachable bool   `json:"reachable"`
 	// AsOf is when this panel's data was actually measured. On a failed peer
 	// read it keeps the ORIGINAL timestamp of the retained payload, so the
 	// board can say "40s old" instead of implying it is current.
-	AsOf     time.Time `json:"as_of"`
-	Draining bool      `json:"draining"`
-	// ActiveProxyRequests is nil for a box, which tells it to nobody but an
-	// administrator.
-	ActiveProxyRequests *int64 `json:"active_proxy_requests"`
-	// LiveKnown is false for the peer: per-account concurrency is not on any
-	// HTTP surface that this machine may read. The tempting substitute -- the
-	// peer's /_subrouter/sessions -- is LIFETIME assignments and must never be
-	// shown as load.
-	LiveKnown bool   `json:"live_known"`
-	StartedAt string `json:"started_at,omitempty"`
-	Error     string `json:"error,omitempty"`
-	// Pins is lifetime sticky assignments on this daemon. Local only, and
-	// labelled as lifetime everywhere it is rendered.
+	AsOf time.Time `json:"as_of"`
+	// Draining, ActiveProxyRequests and StartedAt are this daemon's own alone.
+	Draining            bool   `json:"draining,omitempty"`
+	ActiveProxyRequests *int64 `json:"active_proxy_requests,omitempty"`
+	StartedAt           string `json:"started_at,omitempty"`
+	Error               string `json:"error,omitempty"`
+	// Ready counts the accounts that the scheduler would give a NEW session on
+	// that daemon, of Total.
+	Ready int `json:"ready"`
+	Total int `json:"total"`
+	// Pins is this daemon's chats that are on an account there.
 	Pins int `json:"pins"`
 }
 
@@ -214,8 +200,9 @@ type poolRow struct {
 	ID       string `json:"id"`
 	Label    string `json:"label,omitempty"`
 	Email    string `json:"email,omitempty"`
-	// Pools lists the daemons holding this account. Two entries means one
-	// subscription loaded twice, NOT two subscriptions.
+	// Pools lists the daemons holding this account, "local" and the boxes by
+	// name. Two entries means one subscription loaded twice, NOT two
+	// subscriptions.
 	Pools  []string `json:"pools"`
 	Shared bool     `json:"shared"`
 
@@ -265,8 +252,8 @@ type poolRow struct {
 	// number is unavailable, which must render as "-" and never as 0.
 	Live      int  `json:"live"`
 	LiveKnown bool `json:"live_known"`
-	// Pins is LIFETIME sticky assignments. Never presented as load: nothing
-	// prunes the session store, so this only grows.
+	// Pins is this daemon's chats whose place is this account. Never presented
+	// as load: most of them are at rest.
 	Pins int `json:"pins"`
 
 	// Rank/Reason come from Scheduler.Explain on the LOCAL pool, so they are
@@ -274,8 +261,7 @@ type poolRow struct {
 	Rank   int    `json:"rank,omitempty"`
 	Reason string `json:"reason,omitempty"`
 
-	// Pinnable is the single gate the switch palette reads. A row that is not
-	// in the local pool, not measured, or exhausted cannot hold a pin.
+	// Pinnable is the single gate the switch palette reads (decidePinnable).
 	Pinnable   bool   `json:"pinnable"`
 	PinRefusal string `json:"pin_refusal,omitempty"`
 
@@ -303,33 +289,26 @@ type poolSpill struct {
 	Reason     string            `json:"reason"`
 }
 
-// poolSession is one LOCAL sticky assignment.
+// poolSession is one chat that this daemon has a record of, and where it is.
 //
-// There is deliberately no "idle" or "last turn" column. Neither available
-// source supports one: ActiveSessions.lastSeen is in-memory, swept at 24h, and
-// only populated since process start, while Assignment.UpdatedAt is written
-// solely by Sessions.Put and so reports last ASSIGNMENT, not last turn -- a
-// session in daily use for three days still carries a three-day-old stamp.
-// Showing either as recency would be a fabricated number, and pruning on it
-// would delete the pins of the most-used long-lived sessions. Live is the only
-// honest activity signal here, and it is observed, not inferred.
+// There is deliberately no "idle" or "last turn" column: UpdatedAt is when the
+// chat was given its place, and a chat in daily use for three days still
+// carries a three-day-old stamp.
 type poolSession struct {
 	AgentType string `json:"agent_type"`
 	SessionID string `json:"session_id"`
+	Provider  string `json:"provider"`
+	// AccountID is the account that serves the chat, and On the box that has it,
+	// empty for an account of this daemon.
 	AccountID string `json:"account_id"`
-	// AccountLabel is the account row's label, when this daemon or its peer
-	// holds the account. The page names the account by it; pins take the ID.
+	On        string `json:"on,omitempty"`
+	// AccountLabel is the account row's label, when this daemon or a box holds
+	// the account. The page names the account by it; pins take the ID.
 	AccountLabel string `json:"account_label,omitempty"`
 	Live         bool   `json:"live"`
-	// Orphaned means this daemon holds no such account, so the pin is inert:
-	// findAccount misses, the scheduler picks locally anyway, and the sticky
-	// write at the end of selection overwrites the row on that same turn.
-	// Inert but not free -- CountByAccount still counts it, and that map feeds
-	// the new-session spread signal.
-	Orphaned bool `json:"orphaned"`
-	// OnPeer distinguishes the two orphan shapes: pinned to a real account that
-	// lives on the BOX, versus pinned to an ID that exists nowhere.
-	OnPeer    bool   `json:"on_peer"`
+	// Orphaned means the chat is on no box and this daemon holds no such
+	// account. Its next turn is placed anew.
+	Orphaned  bool   `json:"orphaned"`
 	State     string `json:"state,omitempty"`
 	UpdatedAt string `json:"updated_at,omitempty"`
 }
@@ -418,7 +397,12 @@ func (s Server) handlePoolPin(w http.ResponseWriter, r *http.Request) {
 	localAccounts := s.accountListContext(r.Context())
 	account, ok := findAccount(localAccounts, req.AccountID)
 	if !ok {
-		http.Error(w, "account is not loaded on this daemon; box capacity is reached by remote-pool spill, not by pins", http.StatusConflict)
+		http.Error(w, "account is not loaded on this daemon; a chat gets to a box's account by itself, not by a pin", http.StatusConflict)
+		return
+	}
+	// The next turn of a chat that does not name this account leaves it again.
+	if s.pinOnlyAccount(account.ID) {
+		http.Error(w, "account takes only chats that ask for it by name (pinned_only)", http.StatusConflict)
 		return
 	}
 	// Exhausted targets are refused because a pin to one is self-erasing:
@@ -444,6 +428,14 @@ func (s Server) handlePoolPin(w http.ResponseWriter, r *http.Request) {
 			out.Skipped++
 			continue
 		}
+		refusal := s.chatIsElsewhere(ref)
+		if of := providerForStoredSession(ref.AgentType); refusal == "" && of != accountProviderFor(account.Provider) {
+			refusal = ref.SessionID + " is a chat with " + string(of) + ", and " + account.ID + " is an account of " + string(account.Provider)
+		}
+		if refusal != "" {
+			out.Skipped, out.Errors = out.Skipped+1, append(out.Errors, refusal)
+			continue
+		}
 		if _, err := s.Sessions.Put(ref.AgentType, ref.SessionID, account.ID, ""); err != nil {
 			out.Errors = append(out.Errors, err.Error())
 			continue
@@ -453,10 +445,35 @@ func (s Server) handlePoolPin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out)
 }
 
-// handlePoolUnpin releases sessions back to scheduler routing. This needs
-// Store.Delete, which did not exist: without removal, "unpin" could only mean
-// "pin somewhere else", which is a different thing and leaves the account it
-// pointed at still counted in the spread signal.
+// placeOf is where a chat of this daemon is, by its record: the box that serves
+// it, as its front or its hold knows, else where it was sent last. For a chat on
+// a box the record's own account is a placeholder.
+func (s Server) placeOf(chat session.Assignment) session.Place {
+	if at := s.recordLivesAt(chat.AgentType, chat.SessionID, chat); at.Box != "" && at.Account != "" {
+		return session.Place{Account: at.Account, On: at.Box}
+	}
+	if chat.Chosen.On != "" {
+		return chat.Chosen.Place
+	}
+	return session.Place{Account: chat.AccountID}
+}
+
+// chatIsElsewhere is why the board can neither move nor release a chat that a
+// box serves: this daemon's record of it is not what sends its turns there.
+// "" for a chat that is here.
+func (s Server) chatIsElsewhere(ref session.Ref) string {
+	chat, ok := s.Sessions.Get(ref.AgentType, ref.SessionID)
+	if !ok {
+		chat = session.Assignment{AgentType: ref.AgentType, SessionID: ref.SessionID}
+	}
+	if at := s.placeOf(chat); at.On != "" {
+		return ref.SessionID + " is on " + at.On + ", and only chats on this machine are moved or released here"
+	}
+	return ""
+}
+
+// handlePoolUnpin forgets the place of chats that are here, so that their next
+// turn is placed anew.
 func (s Server) handlePoolUnpin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -475,26 +492,26 @@ func (s Server) handlePoolUnpin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "at least one session is required", http.StatusBadRequest)
 		return
 	}
-	removed, err := s.Sessions.DeleteMany(req.Sessions)
+	out, here := poolMutationResponse{}, []session.Ref{}
+	for _, ref := range req.Sessions {
+		if refusal := s.chatIsElsewhere(ref); refusal != "" {
+			out.Errors = append(out.Errors, refusal)
+			continue
+		}
+		here = append(here, ref)
+	}
+	removed, err := s.Sessions.DeleteMany(here)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, poolMutationResponse{OK: removed, Skipped: len(req.Sessions) - removed})
+	out.OK, out.Skipped = removed, len(req.Sessions)-removed
+	writeJSON(w, out)
 }
 
-// handlePoolPrune deletes ORPHANED assignments only: rows pinned to an account
-// this daemon does not hold.
-//
-// Scope is deliberately this narrow. An earlier cut also pruned "stale" rows on
-// an idle threshold, and there is no recency signal in this process that
-// supports one -- ActiveSessions.lastSeen is in-memory and only covers this
-// process's uptime, and Assignment.UpdatedAt is written solely by Sessions.Put,
-// so it records the last ASSIGNMENT and not the last turn. Pruning on it would
-// delete the pins of exactly the long-lived sessions that are used most, which
-// then silently fall back to scheduler routing and re-pay cold prompt-cache
-// cost. Orphan-ness is separately verifiable against the live account list, so
-// that half ships and the staleness half does not.
+// handlePoolPrune deletes ORPHANED assignments only: chats that are on no box
+// and name an account this daemon does not hold. That is checked against the
+// live account list. Nothing is pruned on age, which no record here tells.
 func (s Server) handlePoolPrune(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -512,23 +529,17 @@ func (s Server) handlePoolPrune(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	localAccounts := s.accountListContext(r.Context())
-	live := s.liveSessionKeys()
 	var doomed []session.Ref
 	var labels []string
-	for _, assignment := range s.Sessions.All() {
-		// A record that names no account (a wait's, a main model's) is no pin.
-		if _, ok := findAccount(localAccounts, assignment.AccountID); ok || assignment.AccountID == "" {
-			continue
-		}
+	for _, chat := range s.poolSessions(s.accountListContext(r.Context()), nil) {
 		// Never prune a row with in-flight work, however orphaned it looks: the
 		// turn resolved its account before this ran and the row may be about to
 		// be rewritten underneath us.
-		if live[session.ScopedSessionKey(assignment.AgentType, assignment.SessionID)] {
+		if !chat.Orphaned || chat.Live {
 			continue
 		}
-		doomed = append(doomed, session.Ref{AgentType: assignment.AgentType, SessionID: assignment.SessionID})
-		labels = append(labels, assignment.AgentType+" "+assignment.SessionID+" -> "+assignment.AccountID)
+		doomed = append(doomed, session.Ref{AgentType: chat.AgentType, SessionID: chat.SessionID})
+		labels = append(labels, chat.AgentType+" "+chat.SessionID+" -> "+chat.AccountID)
 	}
 	sort.Strings(labels)
 
@@ -581,13 +592,13 @@ func (s Server) poolScheduler(poolModel, machineID string) selectacct.Scheduler 
 	return s.selectionScheduler(poolModel, machineID)
 }
 
+// liveSessionKeys is each chat with a turn under way: on this daemon's accounts,
+// or in its front, which carries those of a chat on a box.
 func (s Server) liveSessionKeys() map[string]bool {
-	if s.ActiveSessions == nil {
-		return map[string]bool{}
-	}
-	keys := s.ActiveSessions.ActiveKeys()
-	if keys == nil {
-		return map[string]bool{}
+	keys := map[string]bool{}
+	maps.Copy(keys, s.ActiveSessions.ActiveKeys())
+	if s.Front != nil {
+		maps.Copy(keys, s.Front.Running())
 	}
 	return keys
 }
@@ -629,10 +640,8 @@ func (s Server) poolBoard(ctx context.Context, boardModel, machineID string) poo
 	board.Local = poolPanel{
 		Name:      poolNameLocal,
 		Label:     "127.0.0.1",
-		Present:   true,
 		Reachable: true,
 		AsOf:      now.Add(-ago),
-		LiveKnown: true,
 	}
 	if s.Lifecycle != nil {
 		status := s.Lifecycle.Status()
@@ -647,43 +656,30 @@ func (s Server) poolBoard(ctx context.Context, boardModel, machineID string) poo
 		}
 	}
 
-	// Peer, server-side. A failure keeps the previous payload and its original
-	// timestamp rather than rendering an empty pool.
-	var boxStatuses []AccountUsageStatus
-	board.Box = poolPanel{Name: poolNameBox}
-	// The box panel is the FIRST configured peer, unchanged in shape; further
-	// peers (PATCHES §31, D0) rank in the spill below but get no panel yet.
-	if box := s.firstPeer(); box != nil {
-		board.Box.Present = true
-		board.Box.Label = box.URL.Host
-		usage := box.usageForDecision(time.Time{})
-		if usage.At.IsZero() && usage.Err == "" {
-			usage = box.usageForDecision(now.Add(peerViewReadWait))
-		}
-		board.Box.Reachable = usage.Reachable
-		board.Box.AsOf = usage.At
-		board.Box.Error = usage.Err
-		if len(usage.Body) > 0 {
-			if err := json.Unmarshal(usage.Body, &boxStatuses); err != nil {
-				board.Box.Reachable = false
-				if board.Box.Error == "" {
-					board.Box.Error = "peer snapshot did not decode"
-				}
-				boxStatuses = nil
+	// The boxes, server-side and side by side. A failure keeps the previous
+	// payload and its original timestamp rather than rendering an empty pool.
+	peers := s.peers()
+	board.Boxes = make([]poolPanel, len(peers))
+	boxStatuses := make([][]AccountUsageStatus, len(peers))
+	var reads sync.WaitGroup
+	for i, box := range peers {
+		reads.Go(func() {
+			// What is known, and read anew behind the answer. Only one that nobody has read yet is waited for.
+			usage := box.usageForDecision(time.Time{})
+			if usage.At.IsZero() && usage.Err == "" {
+				usage = box.usageForDecision(now.Add(peerViewReadWait))
 			}
-		}
+			panel := poolPanel{Name: box.name(), Label: box.URL.Host, Reachable: usage.Reachable, AsOf: usage.At, Error: usage.Err}
+			if len(usage.Body) > 0 && json.Unmarshal(usage.Body, &boxStatuses[i]) != nil {
+				panel.Reachable, panel.Error = false, cmp.Or(panel.Error, "its accounts did not decode")
+				boxStatuses[i] = nil
+			}
+			board.Boxes[i] = panel
+		})
 	}
-	// The peer publishes windows and a normalized block, but not its internal
-	// marks, so its scores are rebuilt from the windows it did publish -- with
-	// the same scoreFromUsageWindows the local daemon uses on its own fetch.
-	// Both sides then answer to the identical exported scheduler predicates.
-	boxScheduler := schedulerFromStatuses(boxStatuses)
+	reads.Wait()
 
 	liveCounts := s.activeSessionCountsByAccount()
-	pinCounts := map[string]int{}
-	if s.Sessions != nil {
-		pinCounts = s.Sessions.CountByAccount()
-	}
 
 	rows := map[string]*poolRow{}
 	order := []string{}
@@ -720,7 +716,6 @@ func (s Server) poolBoard(ctx context.Context, boardModel, machineID string) poo
 		if pool == poolNameLocal {
 			row.LiveKnown = true
 			row.Live = liveCounts[status.ID]
-			row.Pins = pinCounts[status.ID]
 		}
 	}
 
@@ -749,17 +744,50 @@ func (s Server) poolBoard(ctx context.Context, boardModel, machineID string) poo
 			},
 		}, poolNameLocal, localScheduler, true)
 	}
-	for _, status := range boxStatuses {
-		add(status, poolNameBox, boxScheduler, true)
+	for i, statuses := range boxStatuses {
+		// A box publishes windows and a normalized block, but not its internal
+		// marks, so its scores are rebuilt from the windows it did publish -- with
+		// the same scoreFromUsageWindows the local daemon uses on its own fetch.
+		// Both sides then answer to the identical exported scheduler predicates.
+		scheduler := schedulerFromStatuses(statuses)
+		for _, status := range statuses {
+			add(status, board.Boxes[i].Name, scheduler, true)
+		}
 	}
 
 	// Ordering column, from the router's own comparator.
 	explained := s.poolExplanations(localAccounts, rankScheduler)
 
+	board.Sessions = s.poolSessions(localAccounts, rows)
+	panels := map[string]*poolPanel{"": &board.Local, poolNameLocal: &board.Local}
+	for i := range board.Boxes {
+		panels[board.Boxes[i].Name] = &board.Boxes[i]
+	}
+	for _, chat := range board.Sessions {
+		if panel := panels[chat.On]; panel != nil {
+			panel.Pins++
+		}
+		if chat.Orphaned {
+			board.Rollup.OrphanedPins++
+		} else if row := rows[chat.Provider+"\x00"+chat.AccountID]; row != nil {
+			row.Pins++
+		}
+	}
+
 	board.Rows = make([]poolRow, 0, len(order))
 	for _, key := range order {
 		row := rows[key]
-		row.Shared = len(row.Pools) > 1
+		board.Rollup.Accounts++
+		board.Rollup.Instances += len(row.Pools)
+		for _, pool := range row.Pools {
+			panels[pool].Total++
+			if row.State == poolStateOK || row.State == poolStatePristine {
+				panels[pool].Ready++
+			}
+		}
+		if row.Shared = len(row.Pools) > 1; row.Shared {
+			board.Rollup.Shared++
+		}
 		if hint, ok := explained[key]; ok {
 			row.Rank = hint.rank
 			row.Reason = hint.reason
@@ -781,16 +809,7 @@ func (s Server) poolBoard(ctx context.Context, boardModel, machineID string) poo
 		return board.Rows[i].ID < board.Rows[j].ID
 	})
 
-	board.Rollup = poolRollupFrom(board.Rows)
 	board.Spill = s.poolSpills(time.Now())
-	board.Sessions, board.Rollup.OrphanedPins = s.poolSessions(localAccounts, boxStatuses, rows)
-	board.Local.Pins = len(board.Sessions)
-
-	if !board.Box.Present {
-		board.Notes = append(board.Notes, "no box takes turns from here (sr box add); showing the local pool only")
-	} else if !board.Box.Reachable {
-		board.Notes = append(board.Notes, "peer unreachable; its rows are the last good reading, not a current one")
-	}
 	return board
 }
 
@@ -904,7 +923,7 @@ func classifyPoolState(score selectacct.Score, verdict selectacct.NewSessionVerd
 		}
 		return poolStateWeek, "weekly window at zero; the router will not route here and a pin would be dropped"
 	case selectacct.VerdictPinOnly:
-		return poolStateBurn, "takes pinned sessions only (pinned_only): no new session or failover is placed here, and a pin by name is served"
+		return poolStateBurn, "takes pinned sessions only (pinned_only): no new session or failover is placed here, and a chat that asks for it by name is served"
 	case selectacct.VerdictHoldout:
 		return poolStateBurn, "down to the owner's weekly reserve, and its owner keeps that"
 	case selectacct.VerdictAtCap:
@@ -1114,47 +1133,34 @@ func (s Server) poolSpills(now time.Time) (out []poolSpill) {
 	return out
 }
 
-func (s Server) poolSessions(localAccounts []accounts.Account, boxStatuses []AccountUsageStatus, rows map[string]*poolRow) ([]poolSession, int) {
+// poolSessions is each chat that this daemon has a record of, those with a turn
+// under way first. A record that names no account (a wait's, a main model's) is
+// no place, unless a box has the chat.
+func (s Server) poolSessions(localAccounts []accounts.Account, rows map[string]*poolRow) (out []poolSession) {
 	if s.Sessions == nil {
-		return nil, 0
-	}
-	onPeer := map[string]bool{}
-	for _, status := range boxStatuses {
-		onPeer[status.ID] = true
+		return nil
 	}
 	live := s.liveSessionKeys()
-	assignments := s.Sessions.All()
-	out := make([]poolSession, 0, len(assignments))
-	orphans := 0
-	for _, assignment := range assignments {
-		if assignment.AccountID == "" {
-			// No pin: a wait's or a main model's record.
+	for _, assignment := range s.Sessions.All() {
+		at := s.placeOf(assignment)
+		if at.Account == "" {
 			continue
 		}
-		_, held := findAccount(localAccounts, assignment.AccountID)
+		_, held := findAccount(localAccounts, at.Account)
 		entry := poolSession{
 			AgentType: assignment.AgentType,
 			SessionID: assignment.SessionID,
-			AccountID: assignment.AccountID,
+			Provider:  string(providerForStoredSession(assignment.AgentType)),
+			AccountID: at.Account,
+			On:        at.On,
 			Live:      live[session.ScopedSessionKey(assignment.AgentType, assignment.SessionID)],
-			Orphaned:  !held,
-			OnPeer:    !held && onPeer[assignment.AccountID],
+			Orphaned:  at.On == "" && !held,
 		}
 		if !assignment.UpdatedAt.IsZero() {
-			// Labelled last-ASSIGNED in the UI, never last-used: only
-			// Sessions.Put writes it, and the sticky-reuse path does not
-			// re-Put, so a session in daily use carries an old stamp.
 			entry.UpdatedAt = assignment.UpdatedAt.UTC().Format(time.RFC3339)
 		}
-		key := string(providerForAgent(assignment.AgentType)) + "\x00" + assignment.AccountID
-		if row, ok := rows[key]; ok {
-			entry.AccountLabel = row.Label
-			if held {
-				entry.State = row.State
-			}
-		}
-		if !held {
-			orphans++
+		if row, ok := rows[entry.Provider+"\x00"+at.Account]; ok && !entry.Orphaned {
+			entry.AccountLabel, entry.State = row.Label, row.State
 		}
 		out = append(out, entry)
 	}
@@ -1170,21 +1176,17 @@ func (s Server) poolSessions(localAccounts []accounts.Account, boxStatuses []Acc
 		}
 		return out[i].SessionID < out[j].SessionID
 	})
-	return out, orphans
+	return out
 }
 
 // decidePinnable is the single gate the switch palette reads, so the refusal
 // and its explanation cannot drift apart from each other.
 func decidePinnable(row *poolRow) {
-	inLocal := false
-	for _, pool := range row.Pools {
-		if pool == poolNameLocal {
-			inLocal = true
-		}
-	}
 	switch {
-	case !inLocal:
-		row.PinRefusal = "lives on the box only. A local session pinned here writes a dead row: the account cannot be resolved locally, the scheduler picks a local account anyway, and that write overwrites the pin on the same turn. Box capacity is reached by remote-pool spill, which is automatic."
+	case !slices.Contains(row.Pools, poolNameLocal):
+		row.PinRefusal = "lives on a box. A chat gets there by itself, when this machine places it, and not by a pin."
+	case row.PinOnly:
+		row.PinRefusal = "takes only chats that ask for it by name (pinned_only). One that is moved there leaves it again at its next turn."
 	case !row.Measured || !row.Fresh:
 		row.PinRefusal = "unmeasured. Pinning to an account whose capacity nobody has read is a guess, and absence of a measurement is not evidence of headroom."
 	case row.State == poolStateWeek || row.State == poolStateShort:
@@ -1192,43 +1194,4 @@ func decidePinnable(row *poolRow) {
 	default:
 		row.Pinnable = true
 	}
-}
-
-func poolRollupFrom(rows []poolRow) poolRollup {
-	rollup := poolRollup{}
-	for _, row := range rows {
-		// Distinct accounts, deduped by construction: rows are keyed by
-		// (provider, id) across BOTH daemons, so an account loaded twice is one
-		// row here and two instances below. Any future aggregate must be
-		// computed off this loop and not off instance counts, or the three
-		// double-loaded Codex accounts get counted as six account-weeks of
-		// budget that do not exist.
-		rollup.Accounts++
-		rollup.Instances += len(row.Pools)
-		if row.Shared {
-			rollup.Shared++
-		}
-		switch row.Provider {
-		case string(accounts.ProviderClaude):
-			rollup.Claude++
-		case string(accounts.ProviderCodex):
-			rollup.Codex++
-		}
-		ready := row.State == poolStateOK || row.State == poolStatePristine
-		for _, pool := range row.Pools {
-			switch pool {
-			case poolNameLocal:
-				rollup.TotalLocal++
-				if ready {
-					rollup.ReadyLocal++
-				}
-			case poolNameBox:
-				rollup.TotalBox++
-				if ready {
-					rollup.ReadyBox++
-				}
-			}
-		}
-	}
-	return rollup
 }

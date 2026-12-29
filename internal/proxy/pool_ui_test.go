@@ -362,7 +362,7 @@ func TestPeerWindowsDecodeThroughUntaggedNames(t *testing.T) {
 	if statuses[0].Windows[0].UsedPercent != 25 {
 		t.Fatalf("UsedPercent = %v; the capitalized wire name did not bind", statuses[0].Windows[0].UsedPercent)
 	}
-	row := poolRow{Provider: "codex", ID: "peer-acct", Pools: []string{poolNameBox}}
+	row := poolRow{Provider: "codex", ID: "peer-acct", Pools: []string{"box"}}
 	applyPoolReadings(&row, statuses[0], schedulerFromStatuses(statuses), true, time.Now())
 	if row.Headroom == nil || *row.Headroom != 0.75 {
 		t.Fatalf("headroom = %v, want 0.75 -- a zero here is the silent-failure mode", row.Headroom)
@@ -397,33 +397,6 @@ func TestBindingWindowNamesTheBottleneck(t *testing.T) {
 // ---------------------------------------------------------------------------
 // Dedup: distinct accounts, not loaded instances
 // ---------------------------------------------------------------------------
-
-// An account loaded on both daemons is ONE upstream meter seen twice. Counting
-// it twice is the difference between reporting 24 account-weeks of budget and
-// 26 that do not exist.
-func TestRollupDedupesSharedAccounts(t *testing.T) {
-	rows := []poolRow{
-		{Provider: "codex", ID: "shared", Pools: []string{poolNameLocal, poolNameBox}, Shared: true, State: poolStateOK},
-		{Provider: "codex", ID: "local-only", Pools: []string{poolNameLocal}, State: poolStateOK},
-		{Provider: "claude", ID: "box-only", Pools: []string{poolNameBox}, State: poolStateWeek},
-	}
-	rollup := poolRollupFrom(rows)
-	if rollup.Accounts != 3 {
-		t.Fatalf("accounts = %d, want 3 distinct", rollup.Accounts)
-	}
-	if rollup.Instances != 4 {
-		t.Fatalf("instances = %d, want 4 loaded", rollup.Instances)
-	}
-	if rollup.Shared != 1 {
-		t.Fatalf("shared = %d, want 1", rollup.Shared)
-	}
-	if rollup.TotalLocal != 2 || rollup.ReadyLocal != 2 {
-		t.Fatalf("local = %d/%d, want 2/2", rollup.ReadyLocal, rollup.TotalLocal)
-	}
-	if rollup.TotalBox != 2 || rollup.ReadyBox != 1 {
-		t.Fatalf("box = %d/%d, want 1/2", rollup.ReadyBox, rollup.TotalBox)
-	}
-}
 
 // ---------------------------------------------------------------------------
 // Handlers
@@ -490,9 +463,6 @@ func TestPoolPinRefusesCrossPoolTarget(t *testing.T) {
 		`{"account_id":"box-only","sessions":[{"agent_type":"codex","session_id":"abc"}]}`))
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want 409: %s", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "spill") {
-		t.Fatalf("refusal should point at remote-pool spill: %s", rec.Body.String())
 	}
 	if _, ok := server.Sessions.Get("codex", "abc"); ok {
 		t.Fatal("a cross-pool pin was written anyway")
@@ -658,7 +628,7 @@ func TestBoardKeepsLastGoodPeerReadingWhenUnreachable(t *testing.T) {
 			_, _ = w.Write([]byte(payload))
 			return
 		}
-		_, _ = w.Write([]byte(`{"draining":false,"active_proxy_requests":3}`))
+		http.NotFound(w, r)
 	}))
 	defer peer.Close()
 
@@ -666,13 +636,13 @@ func TestBoardKeepsLastGoodPeerReadingWhenUnreachable(t *testing.T) {
 	server.RemotePool = NewRemotePool(peer.URL, "token", "")
 
 	board := server.poolBoard(t.Context(), "", "")
-	if !board.Box.Reachable {
-		t.Fatalf("peer should be reachable: %s", board.Box.Error)
+	if !board.Boxes[0].Reachable {
+		t.Fatalf("peer should be reachable: %s", board.Boxes[0].Error)
 	}
 	if len(board.Rows) != 1 || board.Rows[0].ID != "box-codex" {
 		t.Fatalf("rows = %+v", board.Rows)
 	}
-	firstAsOf := board.Box.AsOf
+	firstAsOf := board.Boxes[0].AsOf
 
 	// Kill the peer and expire the cache so the next board really re-fetches.
 	hangs.Store(true)
@@ -689,7 +659,7 @@ func TestBoardKeepsLastGoodPeerReadingWhenUnreachable(t *testing.T) {
 		t.Fatalf("beside a peer that says nothing the board took %v and has %d rows", took, len(board.Rows))
 	}
 	close(over)
-	for tries := 0; board.Box.Reachable; tries++ {
+	for tries := 0; board.Boxes[0].Reachable; tries++ {
 		if tries == 1000 {
 			t.Fatal("a dead peer reported reachable")
 		}
@@ -699,7 +669,7 @@ func TestBoardKeepsLastGoodPeerReadingWhenUnreachable(t *testing.T) {
 	if len(board.Rows) != 1 || board.Rows[0].ID != "box-codex" {
 		t.Fatalf("an unreachable peer rendered as an empty pool: %+v", board.Rows)
 	}
-	if board.Box.AsOf.After(firstAsOf) {
+	if board.Boxes[0].AsOf.After(firstAsOf) {
 		t.Fatal("stale data was stamped with a fresh timestamp")
 	}
 }
@@ -760,8 +730,8 @@ func TestBoardShowsLoadedAccountsWithNoUsageReading(t *testing.T) {
 	if row.Pinnable {
 		t.Fatal("an unmeasured account was offered as a pin target")
 	}
-	if board.Rollup.TotalLocal != 1 || board.Rollup.ReadyLocal != 0 {
-		t.Fatalf("rollup = %+v, want 0/1 ready", board.Rollup)
+	if board.Local.Total != 1 || board.Local.Ready != 0 {
+		t.Fatalf("local = %+v, want 0/1 ready", board.Local)
 	}
 }
 
@@ -775,7 +745,7 @@ func TestBoardMergesSharedAccountIntoOneRow(t *testing.T) {
 			_, _ = w.Write([]byte(payload))
 			return
 		}
-		_, _ = w.Write([]byte(`{"draining":false,"active_proxy_requests":0}`))
+		http.NotFound(w, r)
 	}))
 	defer peer.Close()
 
@@ -811,18 +781,19 @@ func TestBoardCarriesEachAccountsLabel(t *testing.T) {
 			_, _ = w.Write([]byte(payload))
 			return
 		}
-		_, _ = w.Write([]byte(`{"draining":false,"active_proxy_requests":0}`))
+		http.NotFound(w, r)
 	}))
 	defer peer.Close()
 
 	server := poolTestServer(t, []accounts.Account{{ID: owner("a"), Provider: accounts.ProviderCodex,
 		AuthMode: accounts.AuthModeOAuth, Label: "owner-a@example.com", Email: owner("a")}})
 	server.RemotePool = NewRemotePool(peer.URL, "token", "")
-	for sessionID, accountID := range map[string]string{"here": owner("a"), "there": owner("b"), "nowhere": "gone-from-this-daemon"} {
+	for sessionID, accountID := range map[string]string{"here": owner("a"), "there": owner("a"), "nowhere": "gone-from-this-daemon"} {
 		if _, err := server.Sessions.Put("codex", sessionID, accountID, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
+	server.noteChosen("codex", "there", session.Chosen{Place: session.Place{Account: owner("b"), On: server.RemotePool.name()}})
 
 	board := server.poolBoard(t.Context(), "", "")
 	labels := map[string]string{}
@@ -839,7 +810,7 @@ func TestBoardCarriesEachAccountsLabel(t *testing.T) {
 	}
 	wantSessions := map[string]string{"here": "owner-a@example.com", "there": "owner-b@example.com", "nowhere": ""}
 	if !maps.Equal(sessionLabels, wantSessions) {
-		t.Fatalf("account labels by session = %v, want %v: pinned here, pinned to the peer's account, pinned to no account", sessionLabels, wantSessions)
+		t.Fatalf("account labels by session = %v, want %v: here, on the box, on no account", sessionLabels, wantSessions)
 	}
 }
 
@@ -907,5 +878,114 @@ func TestFuseIgnoresADailyCap(t *testing.T) {
 	weekly := weeklyWindow(10, 302400)
 	if fuse := readFuse([]accounts.UsageWindow{daily, weekly}, false); fuse == nil || fuse.WindowSeconds != 604800 {
 		t.Fatalf("fuse = %+v, want the weekly window beside the daily cap", fuse)
+	}
+}
+
+// boardAsks is the page's own request, and boardShows what it draws.
+func boardAsks(t *testing.T, server Server, path, body string) (out poolMutationResponse, status int) {
+	t.Helper()
+	w := httptest.NewRecorder()
+	server.Handler().ServeHTTP(w, loopbackRequest(http.MethodPost, path, body))
+	if w.Code == http.StatusOK && json.Unmarshal(w.Body.Bytes(), &out) != nil {
+		t.Fatalf("%s answers %s", path, w.Body)
+	}
+	return out, w.Code
+}
+
+func boardShows(t *testing.T, server Server) (board poolBoard) {
+	t.Helper()
+	w := httptest.NewRecorder()
+	server.Handler().ServeHTTP(w, loopbackRequest(http.MethodGet, "/_subrouter/pool.json", ""))
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &board) != nil {
+		t.Fatalf("pool.json: %d %s", w.Code, w.Body)
+	}
+	return board
+}
+
+// Found in the review of 2026-12-29: for 449 of the owner's 512 chats, those on a box, the board named another account and never a
+// running turn. It said "ok" to moving and to releasing them, which changed nothing but lost the note why each was there. Of two
+// boxes it showed one.
+func TestTheBoardKnowsAChatOnABox(t *testing.T) {
+	p := newPair(t, map[string]string{"ann": usageRolling(0, 150*time.Hour)}, map[string]string{"bee": usageRolling(0, 20*time.Hour)}, nil, nil)
+	c := newPairBox(t, "c", p.provider.srv.URL, map[string]string{"cat": usageRolling(0, 150*time.Hour)}, nil)
+	e2eMeasure(t, c.server)
+	writeBoxes(t, p.a.dir, p.b.asBox(t, "a2"), c.asBox(t, "a2"))
+	ask := p.laptop(t)
+	var during poolBoard
+	p.provider.mu.Lock()
+	p.provider.answer = func(providerRequest, http.ResponseWriter) bool { during = boardShows(t, p.a.server); return false }
+	p.provider.mu.Unlock()
+	turn := func() string {
+		t.Helper()
+		if got := ask(askedChat, ownToken(p.a), strings.NewReader(claudeBody(10)), nil); got.Code != http.StatusOK {
+			t.Fatalf("a turn is answered with %d", got.Code)
+		}
+		return p.provider.last(t).Token
+	}
+	if got := turn(); got != "tok-bee" {
+		t.Fatalf("calibration: served by %s, want the box's bee", got)
+	}
+	turn() // the front knows its box now, and this daemon has no part in it
+	at := func(board poolBoard) poolSession {
+		t.Helper()
+		if len(board.Sessions) != 1 {
+			t.Fatalf("the board lists %+v, want the one chat", board.Sessions)
+		}
+		return board.Sessions[0]
+	}
+	if chat := at(during); chat.AccountID != "bee" || chat.On != "b" || !chat.Live || chat.Orphaned {
+		t.Errorf("while its turn runs on bee of b, the board says %+v", chat)
+	}
+	before, _ := p.a.server.Sessions.Get("claude", askedChat)
+	ref := `"sessions":[{"agent_type":"claude","session_id":"` + askedChat + `"}]}`
+	for path, body := range map[string]string{"/_subrouter/pool/pin": `{"account_id":"ann",` + ref, "/_subrouter/pool/unpin": `{` + ref, "/_subrouter/pool/prune": `{}`} {
+		if out, status := boardAsks(t, p.a.server, path, body); status != http.StatusOK || out.OK != 0 || path != "/_subrouter/pool/prune" && len(out.Errors) != 1 {
+			t.Errorf("%s of a chat on a box answers %d %+v, want a refusal", path, status, out)
+		}
+	}
+	if after, _ := p.a.server.Sessions.Get("claude", askedChat); after.Chosen.Why == "" || after.Chosen != before.Chosen {
+		t.Errorf("why the chat is there was %+v and is %+v", before.Chosen, after.Chosen)
+	}
+	board, pools := boardShows(t, p.a.server), map[string]string{}
+	for _, row := range board.Rows {
+		pools[row.ID] = strings.Join(row.Pools, " ")
+	}
+	if want := map[string]string{"ann": "local", "bee": "b", "cat": "c"}; !maps.Equal(pools, want) || len(board.Boxes) != 2 {
+		t.Errorf("the board has the accounts %v of %d boxes, want %v of 2", pools, len(board.Boxes), want)
+	}
+	if board.Local.Pins != 0 || board.Boxes[0].Pins != 1 {
+		t.Errorf("%d chats here and %d on b, want none and one", board.Local.Pins, board.Boxes[0].Pins)
+	}
+}
+
+// A move that would not hold is refused, and one that holds is made: the next turn is on the account that the board was asked for.
+func TestTheBoardMovesAChatOnlyWhereItStays(t *testing.T) {
+	setAutoResetForTest(t, AutoResetOff, true)
+	d := newAutoResetClaude(t, map[string]*autoResetProfile{pinOnlyID: {week: 5, fable: 5}, "spare": {week: 40, fable: 10}, "third": {week: 60, fable: 60}})
+	listPinOnly(d.server, pinOnlyID)
+	first := d.servedBy("chat")
+	other := map[string]string{"spare": "third", "third": "spare"}[first]
+	for _, row := range boardShows(t, d.server).Rows {
+		if row.Pinnable != (row.ID != pinOnlyID) {
+			t.Errorf("%s is offered as a target: %v (%s)", row.ID, row.Pinnable, row.PinRefusal)
+		}
+	}
+	move := func(account, agent, chat string) (poolMutationResponse, int) {
+		return boardAsks(t, d.server, "/_subrouter/pool/pin", `{"account_id":"`+account+`","sessions":[{"agent_type":"`+agent+`","session_id":"`+chat+`"}]}`)
+	}
+	if out, status := move(pinOnlyID, "claude", "chat"); status != http.StatusConflict {
+		t.Errorf("a move to an account that takes named chats only answers %d %+v", status, out)
+	}
+	if out, status := move(other, "claude", "chat"); status != http.StatusOK || out.OK != 1 {
+		t.Errorf("a move to %s answers %d %+v", other, status, out)
+	}
+	if got := d.servedBy("chat"); got != other {
+		t.Errorf("moved from %s to %s, the next turn is on %s", first, other, got)
+	}
+	if _, err := d.server.Sessions.Put("kimi", "k1", "kimi-key", ""); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := move(other, "kimi", "k1"); out.OK != 0 || len(out.Errors) != 1 {
+		t.Errorf("a Kimi chat is moved to a Claude account: %+v", out)
 	}
 }

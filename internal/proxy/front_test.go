@@ -26,8 +26,8 @@ import (
 // sends it a turn from that machine, or with a client's token from another one.
 func (p *pair) laptop(t *testing.T) (ask func(sessionID, token string, body io.Reader, extra http.Header) *httptest.ResponseRecorder) {
 	t.Helper()
+	p.a.server.Front, p.a.server.FrontPin = p.a.server.NewFront(t.Context()), p.a.pin
 	server := p.a.server
-	server.Front, server.FrontPin = server.NewFront(t.Context()), p.a.pin
 	go server.Front.Run()
 	private, public := server.Handler(), server.PublicHandler()
 	return func(sessionID, token string, body io.Reader, extra http.Header) *httptest.ResponseRecorder {
@@ -474,8 +474,8 @@ func TestATurnThatIsStillComingOpensNothingAtTheProvider(t *testing.T) {
 // there.
 func TestALeavingWorkersFrontLetsItsTurnsGo(t *testing.T) {
 	p := newPair(t, map[string]string{"ann": boxUsage(100)}, map[string]string{"bee": boxUsage(0)}, nil, nil)
+	p.a.server.Front, p.a.server.FrontPin = p.a.server.NewFront(t.Context()), p.a.pin
 	server := p.a.server
-	server.Front, server.FrontPin = server.NewFront(t.Context()), p.a.pin
 	go server.Front.Run()
 	turn := func() *httptest.ResponseRecorder {
 		request := requestFromHere(http.MethodPost, "/v1/messages", strings.NewReader(claudeBody(10)))

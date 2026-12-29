@@ -51,6 +51,7 @@ kbd{
 }
 
 /* ---- daemon cards + spill -------------------------------------------- */
+.box-line{font-size:11.5px;color:var(--dim);padding:2px 0} .box-line b{color:var(--ink)} .box-line .bad:not(.dot){color:var(--dead)} .box-line .dot{display:inline-block}
 .strip{display:grid;grid-template-columns:1fr 1fr 1.35fr;gap:10px;margin-bottom:10px}
 .card{
   background:var(--panel);border:1px solid var(--edge);border-radius:14px;
@@ -204,17 +205,13 @@ input.filter:focus{border-color:rgba(59,233,199,.5)}
     <div class="row">
       <div><div class="lbl">in flight</div><div class="big" id="local-active">—</div></div>
       <div><div class="lbl">ready</div><div class="big" id="local-ready">—</div></div>
-      <div><div class="lbl">pins (lifetime)</div><div class="big" id="local-pins">—</div></div>
+      <div><div class="lbl">chats here</div><div class="big" id="local-pins">—</div></div>
       <div><div class="lbl">orphaned</div><div class="big warn" id="local-orph">—</div></div>
     </div>
   </div>
-  <div class="card" id="card-box">
-    <h3><span class="dot" id="d-box"></span> BOX <span id="l-box" style="color:var(--faint)"></span></h3>
-    <div class="row">
-      <div><div class="lbl">ready</div><div class="big" id="box-ready">—</div></div>
-      <div><div class="lbl">as of</div><div class="big" id="box-age">—</div></div>
-    </div>
-    <div class="reason" id="box-note" style="margin-top:4px"></div>
+  <div class="card" id="card-boxes">
+    <h3>BOXES</h3>
+    <div id="boxes"></div>
   </div>
   <div class="card">
     <h3>SPILL &mdash; where the next request goes</h3>
@@ -238,11 +235,11 @@ input.filter:focus{border-color:rgba(59,233,199,.5)}
   <span><b class="st week">○</b> exhausted</span>
   <span><b class="st unknown">?</b> unmeasured &mdash; not measured, which is not the same as healthy</span>
   <span><b>◆</b> currently selected</span>
-  <span><b class="pool both">L·B</b> one subscription loaded on both daemons &mdash; one budget, seen twice</span>
+  <span><b class="pool both">L·box</b> one subscription loaded on two daemons &mdash; one budget, seen twice</span>
 </div>
 <div class="legend">
-  <span><b>LIVE</b> current concurrency, local only. <b>·</b> on box rows: per-account load is not on the peer's HTTP surface.</span>
-  <span><b>PINS</b> lifetime sticky assignments &mdash; never load; nothing prunes them.</span>
+  <span><b>LIVE</b> chats with a turn on this machine's account now. <b>·</b> on box rows: a box does not say how many each of its accounts has.</span>
+  <span><b>CHATS</b> chats of this machine that are on the account, most of them at rest &mdash; never load. Only some hundred of the latest are remembered.</span>
   <span><b>&#9474;</b> on a codex meter: where an even-pace spender would be now. The hatched span is budget the clock already put out of reach.</span>
 </div>
 
@@ -310,26 +307,24 @@ function renderHeader(){
   const b=BOARD, ru=b.rollup;
   $("c-accts").innerHTML = "<b>"+ru.accounts+"</b>&nbsp;accounts";
   $("c-inst").innerHTML  = "<b>"+ru.instances+"</b>&nbsp;instances";
-  $("c-shared").innerHTML= "<b>"+ru.shared+"</b>&nbsp;on both";
-  $("c-ready").innerHTML = "claude <b>"+ru.claude+"</b> &middot; codex <b>"+ru.codex+"</b>";
+  $("c-shared").innerHTML= "<b>"+ru.shared+"</b>&nbsp;on two machines";
+  $("c-ready").innerHTML = providers(b.rows).map(p=>esc(p)+" <b>"+b.rows.filter(r=>r.provider===p).length+"</b>").join(" &middot; ");
 
   $("l-local").textContent = b.local.label||"";
   $("local-active").textContent = b.local.active_proxy_requests ?? "–";
-  $("local-ready").textContent  = ru.ready_local+"/"+ru.total_local;
+  $("local-ready").textContent  = b.local.ready+"/"+b.local.total;
   $("local-pins").textContent   = b.local.pins;
   $("local-orph").textContent   = ru.orphaned_pins;
   $("d-local").className = "dot"+(b.local.draining?" warn":"");
 
-  const box=b.box;
-  $("l-box").textContent = box.present ? (box.label||"") : "not configured";
-  $("box-ready").textContent  = box.present ? (ru.ready_box+"/"+ru.total_box) : "–";
-  const ageS = box.as_of ? (Date.now()-new Date(box.as_of).getTime())/1000 : null;
-  $("box-age").textContent = box.present && ageS!==null ? dur(ageS)+" ago" : "–";
-  $("d-box").className = "dot"+(!box.present?" warn":(box.reachable?"":" bad"));
-  $("box-note").textContent = !box.present ? "no peer configured"
-    : (box.reachable ? "read server-side; the browser never talks to the box"
-                     : "UNREACHABLE — rows below are the last good reading" + (box.error?" ("+box.error+")":""));
-  $("card-box").classList.toggle("stale", box.present && !box.reachable);
+  $("boxes").innerHTML = (b.boxes||[]).map(x => {
+    const age = dur((Date.now()-new Date(x.as_of).getTime())/1000);
+    return '<div class="box-line"><span class="dot'+(x.reachable?"":" bad")+'"></span> <b>'+esc(x.name)+'</b> '
+      + x.ready+'/'+x.total+' ready · '+x.pins+' of this machine’s chats'
+      + (x.reachable ? ' · '+age+' ago'
+          : ' <span class="bad">UNREACHABLE'+(x.total?' — its rows are the last good reading, '+age+' ago':'')+(x.error?' ('+esc(x.error)+')':'')+'</span>')
+      + '</div>';
+  }).join("") || '<div class="reason">no box takes turns from here (sr box add)</div>';
 
   $("spill").innerHTML = (b.spill&&b.spill.length) ? b.spill.map(s =>
     '<div class="spill-line"><span class="who" style="color:var(--'+esc(s.provider)+')">'+esc(s.provider)+'</span>'+
@@ -396,21 +391,19 @@ function resetMarks(r){
 
 function renderBoard(){
   const rows = visibleRows();
-  const groups = [["claude","CLAUDE"],["codex","CODEX"]];
   let html = "";
   let flat = [];
-  for(const [prov,label] of groups){
+  for(const prov of providers(rows)){
     const sub = rows.filter(r=>r.provider===prov);
-    if(!sub.length) continue;
     const ready = sub.filter(r=>["ok","pristine"].includes(r.state)).length;
-    html += '<div class="grouphead '+prov+'"><span class="tag">'+label+'</span>'
+    html += '<div class="grouphead '+esc(prov)+'"><span class="tag">'+esc(prov.toUpperCase())+'</span>'
          +  '<span>'+ready+'/'+sub.length+' ready for a new session</span><span class="rule"></span></div>';
     html += '<table><thead><tr>'
       + '<th></th><th>account</th><th>pool</th>'
-      + (prov==="claude"
+      + (prov!=="codex"
           ? '<th class="r">5h</th><th></th><th class="r">reset</th><th class="r">week</th><th></th><th class="r">roll</th><th class="r">resets</th>'
           : '<th class="r">week</th><th></th><th class="r">roll</th><th>fuse</th><th class="r">forfeit</th>')
-      + '<th class="r">live</th><th class="r">pins</th><th>binding</th><th>why it ranks here</th>'
+      + '<th class="r">live</th><th class="r">chats</th><th>binding</th><th>why it ranks here</th>'
       + '</tr></thead><tbody>';
     for(const r of sub){
       const idx = flat.length; flat.push(r);
@@ -418,20 +411,20 @@ function renderBoard(){
       const act = (r.active_on&&r.active_on.length) ? " active" : "";
       const glyph = act ? "◆" : (GLYPH[r.state]||"?");
       const both = r.pools.length>1;
-      const poolTag = '<span class="pool'+(both?" both":"")+'">'+(both?"L·B":(r.pools[0]==="local"?"L":"B"))+'</span>';
-      html += '<tr class="row '+r.provider+sel+(r.state==="unknown"?" unmeasured":"")+'" data-i="'+idx+'">'
+      const poolTag = '<span class="pool'+(both?" both":"")+'">'+esc(r.pools.map(p=>p==="local"?"L":p).join("·"))+'</span>';
+      html += '<tr class="row '+esc(r.provider)+sel+(r.state==="unknown"?" unmeasured":"")+'" data-i="'+idx+'">'
         + '<td><span class="st '+r.state+act+'">'+glyph+'</span></td>'
         + '<td><span class="acct" title="'+esc(r.email||r.id)+'">'+esc(nameOf(r))+'</span></td>'
         + '<td>'+poolTag+'</td>'
-        + (r.provider==="claude" ? claudeCells(r) : codexCells(r))
+        + (r.provider==="codex" ? codexCells(r) : claudeCells(r))
         + '<td class="num">'+(r.live_known?r.live:"·")+'</td>'
-        + '<td class="num" style="color:var(--faint)">'+(r.live_known?r.pins:"·")+'</td>'
+        + '<td class="num" style="color:var(--faint)">'+r.pins+'</td>'
         + '<td class="lbl">'+esc(r.binding_window||"–")+'</td>'
-        + '<td><span class="rk">'+(r.rank?("#"+r.rank+" "):"")+'</span><span class="why" title="'+esc(r.reason)+'">'+esc(r.reason||"peer-only; not ranked locally")+'</span></td>'
+        + '<td><span class="rk">'+(r.rank?("#"+r.rank+" "):"")+'</span><span class="why" title="'+esc(r.reason)+'">'+esc(r.reason||(r.pools.includes("local")?"not ranked":"on a box; not ranked here"))+'</span></td>'
         + '</tr>';
       if(idx===CUR){
         let note = esc(r.state_note);
-        if(both) note += ' <span class="bad">· loaded on both daemons: benching it here protects nothing, the box keeps spending the same meter and the same fuse keeps burning at 1s/s.</span>';
+        if(both) note += ' <span class="bad">· loaded on two machines: benching it here protects nothing, the other keeps spending the same meter.</span>';
         if(!r.pinnable) note += ' <span class="bad">· not a pin target: '+esc(r.pin_refusal)+'</span>';
         html += '<tr class="note-row"><td colspan="14">'+note+'</td></tr>';
       }
@@ -451,11 +444,11 @@ function render(){ if(!BOARD) return; renderHeader(); if(VIEW==="pool") renderBo
 function renderSessions(){
   const s = BOARD.sessions||[];
   const f = FILTER.trim().toLowerCase();
-  const rows = s.filter(x=>!f||x.session_id.toLowerCase().includes(f)||x.account_id.toLowerCase().includes(f)||(x.account_label||"").toLowerCase().includes(f));
+  const rows = s.filter(x=>!f||x.session_id.toLowerCase().includes(f)||x.account_id.toLowerCase().includes(f)||(x.account_label||"").toLowerCase().includes(f)||(x.on||"").toLowerCase().includes(f));
   let html = '<div class="grouphead"><span class="tag">SESSIONS</span><span>'
-    + s.length+' sticky assignments · '+s.filter(x=>x.live).length+' live · '
+    + s.length+' chats · '+s.filter(x=>x.live).length+' live · '+s.filter(x=>x.on).length+' on a box · '
     + s.filter(x=>x.orphaned).length+' orphaned</span><span class="rule"></span></div>';
-  html += '<table><thead><tr><th></th><th>agent</th><th>session</th><th>account</th><th>state</th><th>last assigned</th></tr></thead><tbody>';
+  html += '<table><thead><tr><th></th><th>agent</th><th>session</th><th>account</th><th>on</th><th>state</th><th>last assigned</th></tr></thead><tbody>';
   rows.forEach((x,i)=>{
     const sel = i===CUR ? " sel" : "";
     html += '<tr class="row'+sel+'" data-i="'+i+'">'
@@ -463,14 +456,16 @@ function renderSessions(){
       + '<td class="lbl">'+esc(x.agent_type)+'</td>'
       + '<td><span class="acct">'+esc(x.session_id)+'</span></td>'
       + '<td><span class="acct" title="'+esc(x.account_id)+'">'+esc(x.account_label||x.account_id)+'</span></td>'
-      + '<td>'+(x.orphaned ? '<span class="fuse none warn">'+(x.on_peer?"ON BOX — INERT":"NO SUCH ACCOUNT")+'</span>'
+      + '<td><span class="pool">'+esc(x.on||"L")+'</span></td>'
+      + '<td>'+(x.orphaned ? '<span class="fuse none warn">NO SUCH ACCOUNT</span>'
                            : '<span class="st '+(x.state||"unknown")+'">'+(GLYPH[x.state]||"?")+'</span> '+esc(x.state||""))+'</td>'
       + '<td class="num" style="color:var(--faint)">'+esc((x.updated_at||"").replace("T"," ").replace("Z",""))+'</td>'
       + '</tr>';
   });
   html += '</tbody></table><div class="legend">'
-    + '<span><b>ON BOX — INERT</b> pinned to a real account this daemon does not hold. The pin cannot resolve, so selection picks locally and overwrites it on the same turn — but CountByAccount still counts it, skewing new-session spread toward accounts that cannot serve. <kbd>⇧P</kbd> prunes these.</span>'
-    + '<span><b>LAST ASSIGNED</b> is written only by the sticky write. It is NOT last use: a session in daily use for a week still shows the day it was first assigned. There is no last-turn stamp in this process, so nothing here is pruned on age.</span>'
+    + '<span><b>ON</b> the machine whose account serves the chat, <b>L</b> for this one. A chat on a box is neither moved nor released here.</span>'
+    + '<span><b>NO SUCH ACCOUNT</b> the chat names an account that this machine no longer has. Its next turn is placed anew. <kbd>⇧P</kbd> drops these.</span>'
+    + '<span><b>LAST ASSIGNED</b> is when the chat was given its place. It is NOT last use: a chat in daily use for a week still shows the day it was first assigned.</span>'
     + '</div>';
   $("board").innerHTML = html;
   window._flat = rows;
@@ -498,14 +493,14 @@ function openSwitch(){
   if(VIEW!=="pool") return;
   const r = window._flat[CUR]; if(!r) return;
   const target = nameOf(r);
-  const liveSessions = (BOARD.sessions||[]).filter(x=>x.live && providerOf(x.agent_type)===r.provider);
+  const liveSessions = (BOARD.sessions||[]).filter(x=>x.live && !x.on && x.provider===r.provider);
   const onOther = liveSessions.filter(x=>x.account_id!==r.id);
 
   if(!r.pinnable){
     const alts = BOARD.rows.filter(x=>x.provider===r.provider && x.pinnable);
     showModal(
       '<h2>Move sessions &rarr; '+esc(target)+'</h2>'
-      + '<div class="sub">'+esc(r.pools.join(" + ").toUpperCase())+' &middot; '+esc(r.provider)+'</div>'
+      + '<div class="sub">'+esc(r.pools.join(" + "))+' &middot; '+esc(r.provider)+'</div>'
       + '<div class="blocked"><b>PIN REFUSED.</b> '+esc(r.pin_refusal)+'</div>'
       + '<section><h4>Accounts in the local pool that can hold a pin</h4>'
       + (alts.length ? alts.map(a=>'<div class="opt"><span class="mark"></span><span class="acct">'+esc(nameOf(a))+'</span>'
@@ -542,7 +537,7 @@ function openSwitch(){
       try{
         const res = await post("/_subrouter/pool/pin",{account_id:r.id,
           sessions:onOther.map(x=>({agent_type:x.agent_type,session_id:x.session_id}))});
-        flash("pinned "+res.ok+" session"+(res.ok===1?"":"s")+" to "+target);
+        flash("pinned "+res.ok+" session"+(res.ok===1?"":"s")+" to "+target+refused(res), !!res.errors);
       }catch(e){ flash(String(e.message||e), true); }
       closeModal(); refresh();
     }});
@@ -550,7 +545,9 @@ function openSwitch(){
 
 // An owner-keyed Codex account's id is an opaque hash; its label is its login email.
 function nameOf(r){ return r.label || r.id; }
-function providerOf(agent){ return agent==="claude" ? "claude" : "codex"; }
+// Each provider that has a row, Claude and Codex first.
+function providers(rows){ return [...new Set(["claude","codex",...rows.map(r=>r.provider).sort()])].filter(p=>rows.some(r=>r.provider===p)); }
+function refused(res){ return res.errors ? "; "+res.errors.join("; ") : ""; }
 
 async function openPrune(){
   let preview;
@@ -561,11 +558,11 @@ async function openPrune(){
     '<h2>Prune orphaned pins</h2>'
     + '<div class="sub">'+n+' assignment'+(n===1?"":"s")+' point at accounts this daemon does not hold</div>'
     + (n===0 ? '<div class="willdo">Nothing to prune.</div>' :
-      '<section><h4>Why these are not free</h4><div class="willdo">'
-      + 'An orphaned pin cannot resolve, so selection picks locally and overwrites it — inert. But CountByAccount still counts every one, and that map feeds the new-session spread signal, so the router is currently spreading load toward accounts that cannot serve a single request.'
+      '<section><h4>What they are</h4><div class="willdo">'
+      + 'The chat names an account that this machine does not have, so its next turn is placed anew. Until then it is counted among the chats of an account that serves nobody.'
       + '</div></section>'
       + '<section><h4>Scope — orphans only</h4><div class="willdo">'
-      + 'Rows are selected by checking each account ID against the live local account list, which is verifiable right now. Nothing is pruned on age: the only two candidate recency signals in this process are an in-memory map that starts empty at boot and a timestamp written solely by the sticky write, so "stale" here would mean "assigned a while ago" and would delete the pins of the longest-lived, most-used sessions. Live sessions are excluded outright.'
+      + 'Each account is looked up in the list of this machine now. Chats on a box and chats with a turn under way are left alone, and nothing is dropped for its age.'
       + '</div></section>'
       + '<section><h4>Rows</h4><div class="willdo" style="max-height:150px;overflow:auto;font-family:var(--mono);font-size:10.5px">'
       + (preview.refs||[]).slice(0,60).map(x=>esc(x)).join("<br>")
@@ -583,10 +580,11 @@ async function openPrune(){
 async function unpinCurrent(){
   if(VIEW!=="sessions"){ flash("switch to sessions (g) to unpin a specific session"); return; }
   const x = window._flat[CUR]; if(!x) return;
+  if(x.on){ flash("that chat is on "+x.on+"; only chats on this machine are released here", true); return; }
   if(x.live){ flash("that session has work in flight; not touching it", true); return; }
   try{
     const res = await post("/_subrouter/pool/unpin",{sessions:[{agent_type:x.agent_type,session_id:x.session_id}]});
-    flash(res.ok ? "released "+x.session_id.slice(0,8)+" back to scheduler routing" : "no such assignment");
+    flash(res.ok ? "released "+x.session_id.slice(0,8)+" back to scheduler routing" : "nothing released"+refused(res), !res.ok);
   }catch(e){ flash(String(e.message||e),true); }
   refresh();
 }
@@ -601,10 +599,9 @@ function openHelp(){
     + 'It writes the same sticky assignment the <b>X-Subrouter-Account-ID</b> header writes — the identical Sessions.Put call. It is not header injection: this page cannot add a header to another agent’s request, it performs the write that header would have performed, and the next turn reads it because the store re-reads the file on every lookup. No restart, no reload, no signal.'
     + '</div></section>'
     + '<section><h4>What is deliberately not here</h4><div class="willdo">'
-    + '<b>drain</b> is a one-way, unpersisted, loopback-only whole-daemon trapdoor with no undo anywhere in the tree, so it is not a button on a board you navigate with arrow keys.<br>'
+    + '<b>drain</b> stops new work on the whole daemon until <b>sr resume</b>, so it is not a button on a board you navigate with arrow keys.<br>'
     + '<b>rate-limit-reset</b> redeems a finite, real upstream credit and cannot be taken back.<br>'
-    + '<b>sr auto-switch</b> rotates the local CLI default profile, not pool routing — showing its choice as “the active account” would be a straight lie.<br>'
-    + '<b>/_subrouter/switch</b> swaps the backend process for binary upgrades. Nothing to do with accounts.'
+    + '<b>sr auto-switch</b> rotates the local CLI default profile, not pool routing — showing its choice as “the active account” would be a straight lie.'
     + '</div></section>'
     + '<div class="actions"><kbd>esc</kbd> close</div>', {});
 }

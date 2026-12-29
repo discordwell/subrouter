@@ -59,8 +59,7 @@ type PeersUsageStatus struct {
 // read that finishes in time is never missed.
 const peerViewReadWait = remotePoolAdminTimeout + 250*time.Millisecond
 
-// handlePeersUsageStatus serves every configured peer (P7), not just the one
-// the board has a panel for. Each is read the way a routing decision reads it
+// handlePeersUsageStatus serves every configured peer (P7). Each is read the way a routing decision reads it
 // (usageForDecision): the same cache, one fetch in flight per peer, and a
 // peer whose read just failed is not dialled again until remotePoolAdminTTL
 // has passed. So however often `sr` runs, a box costs at most one read per
