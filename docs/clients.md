@@ -47,7 +47,7 @@ sr claude --retry-max-wait 20m
 sr codex --retry-max-wait 10m
 ```
 
-`--retry-interval 2s` sets the pause between the tries, and `sr codex --persist-capacity` tries each second for 4 minutes. `sr config set overload_wait 20m` does it for every Claude turn. Claude Code itself ends a request after some minutes and sends it again, and then a new wait begins.
+`--retry-interval 2s` sets the pause between the tries, and `sr codex --persist-capacity` tries each second for 4 minutes. `sr config set overload_wait 20m` does it for every Claude turn on this machine's accounts that is not held to one. Type it on a box for the accounts there. On [somebody's server](hosting.md#work-on-somebodys-server) the options count only if that has `clients_choose_waits on`. Claude Code itself ends a request after some minutes and sends it again, and then a new wait begins.
 
 ### The account below the prompt
 

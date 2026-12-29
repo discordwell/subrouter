@@ -42,7 +42,9 @@ sr server add team --url https://sr.example.com --tenant-key <file>
 sr server use team
 ```
 
-`sr codex`, `sr claude`, `sr status` and the commands for accounts then work in their place on that server. `sr server use local` ends it. What only a daemon on this machine knows is not to be had there: `sr plot`, `sr stats`, `sr errors` and `sr status --why`.
+`sr codex`, `sr claude`, `sr status`, `sr list`, `sr add-key`, and `sr codex add` and `remove` then work in their place on that server. A Claude login is made here with `sr claude addr work` and goes there with `sr claude move work team`. `sr claude remove work --server team` removes it. `sr server use local` ends all that.
+
+Not to be had there: `sr plot`, `sr stats`, `sr errors`, `sr status --why`, and `first` and `reset` with an account.
 
 ### Members who bring their own machine
 

@@ -46,6 +46,8 @@ What does not work, surprises, or has not been shown, and what to do about it. T
 
 **Prices and names of plans are a table in the program,** as they were in December 2026. A plan that it does not know is shown under the provider's name for it. The names of the three larger Codex plans rest on reports and one account. Higher prices for very long prompts are not counted. (`internal/models/table.go`, `cmd/subrouter/sr_status_table.go`)
 
+**After you allow extra usage, a Haiku chat that has just met the week's limit is refused once more.** Some seconds later it is answered.
+
 **`sr spend` and `sr az cost` are sums of list prices.** The bill of the provider is what counts.
 
 ## Providers other than Claude and Codex plans

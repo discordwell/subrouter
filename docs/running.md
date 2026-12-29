@@ -87,7 +87,7 @@ A chat that moves loses its cache, and an error can end an agent's work. So Subr
 |---|---|
 | Your network is gone, or the provider does not answer (500, 502, 503, 504) | It holds the request and tries again after 1, 2, 4 and then up to 30 seconds, for 8 minutes. Then the agent gets an error that it tries again. On Codex's socket it holds nothing, and Codex tries again by itself |
 | Name lookups fail | It uses the last address that worked, for up to a week |
-| The provider is overloaded (529) | Two more tries on the same account. Then the agent gets the 529 and tries again. With `overload_wait` the turn waits here instead, for as long as you say |
+| The provider is overloaded (529) | Two more tries on the same account, or none for a chat that is held to one. Then the agent gets the 529 and tries again. With `overload_wait` the turn waits here instead, for as long as you say |
 | "Too many requests", for a moment | The chat keeps its account and waits for up to a minute |
 | A limit is spent, or a login is refused | Another account answers, and the chat stays there |
 | Claude refuses a request with a 403 that says nothing of the account | Another account answers this one request, and the chat keeps its own. If all here refuse, the next box is asked, and the chat goes there only if that one answers |
@@ -135,7 +135,7 @@ All settings are in one file, `config.json` in the folder. `sr config` prints ea
 | `chat_stays_warm` | 1 hour | how long after its last answer a chat stays on its account |
 | `wait_for_boxes` | 1 minute | how long a chat without a place waits for boxes that do not answer |
 | `claim_under`, `claim_before_expiry` | 1%, 1 hour | when a saved reset is used |
-| `overload_wait`, `overload_pause` | none, 15 seconds | how long a Claude turn waits at its account while Anthropic is overloaded, and how often it is tried |
+| `overload_wait`, `overload_pause` | none, 15 seconds | how long a Claude turn on this machine's accounts waits while Anthropic is overloaded, and how often it is tried. Not for a chat that is held to one account |
 | `codex_moves_at_capacity`, and the `capacity_` numbers | `on` | what a Codex turn does while OpenAI [has no room](codex.md#when-openai-has-no-room) |
 | `clients_choose_waits` | this machine's | whose word counts on [how long a turn waits](clients.md#wait-longer-for-room): `on`, everybody's, `off`, nobody's |
 | `memory` | 60% on Linux, no limit on a Mac | how much memory the program may take, such as `2500MiB` |

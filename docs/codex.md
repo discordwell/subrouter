@@ -60,7 +60,7 @@ A login that two programs hold ends for one of them ([why](logins.md#one-login-o
 
 ## When OpenAI has no room
 
-"Selected model is at capacity" means that OpenAI has no room for one model just then. Subrouter tries again for you, as long as no part of the answer has reached Codex:
+"Selected model is at capacity" means that OpenAI has no room for one model just then. Subrouter tries again for you, as long as no part of the answer has reached Codex and you have not pinned the account:
 
 - It asks the same account once more after a quarter to three quarters of a second. Then it tries up to three others (`capacity_accounts`), for about 10 seconds in all. With `sr config set codex_moves_at_capacity off` every turn waits on its own account instead.
 - A chat of more than about 32,000 tokens (`capacity_keeps_over`) stays on its account, for its cache. It is asked again after growing pauses, up to every 9 seconds (`capacity_pause`), for up to 4 minutes (`capacity_wait`), or for about 10 seconds where an exit in another region is set up or Azure may be used.
@@ -105,7 +105,7 @@ Start or fork a new chat, which is placed anew. Or pin one start with `SUBROUTER
 | `SUBROUTER_CODEX_ACCOUNT_ID` | the one account for this start. For an API key its name |
 | `SUBROUTER_CODEX_USER_EMAIL` | who is working, for the figures. Nobody checks it |
 | `SUBROUTER_CODEX_BASE_URL` | another address than this machine's daemon |
-| `SUBROUTER_CODEX_SERVER`, `SUBROUTER_SERVER` | the box that one command for accounts is for. `sr codex` refuses the first and ignores the second |
+| `SUBROUTER_CODEX_SERVER`, `SUBROUTER_SERVER` | the box that one command for accounts is for. `sr codex` refuses a box in the first, goes to [somebody's server](hosting.md#work-on-somebodys-server) that it names, and ignores the second |
 | `SUBROUTER_CODEX_BIN` | the Codex program, if it is not `codex` |
 
 ## Try it with a real Codex
