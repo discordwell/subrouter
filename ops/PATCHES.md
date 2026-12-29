@@ -319,7 +319,9 @@ crash-loop under KeepAlive. Socket failures are soft (logged; TCP keeps serving)
 `--local-data-socket` opener would have made a socket problem a respawn loop with every TCP client down. Health
 reports `claude_socket` as `serving`, `unavailable`, `stopped` or `ignored_under_supervise` (fixed words, since
 health is also served on `--public-addr` and an error string carries the path). §77.1 adds `waiting` and
-`displaced`, and the socket is no longer opened only once. §77.3 adds `yielded`, in supervisor-status only. A socket peer reports `127.0.0.1`, so loopback gates treat it as
+`displaced`, and the socket is no longer opened only once. §77.3 adds `yielded`, in
+supervisor-status only: a page on the supervisor's socket, and no command
+(`curl -s --unix-socket ~/.subrouter/supervisor.sock http://supervisor/_subrouter/supervisor-status`). A socket peer reports `127.0.0.1`, so loopback gates treat it as
 loopback TCP and it gains nothing more. Without this, a token-enforcing daemon would 401 the placeholder and
 machine policy would count the socket as a second machine. The socket is 0600. The
 proxy replaces the placeholder `Authorization` with the pooled credential. The socket is bound as
