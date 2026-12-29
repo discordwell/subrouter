@@ -28,7 +28,7 @@ Weeks that end in the same half of their last day are one group. Their accounts 
 
 An account whose saved reset is lost first counts double, unless something is lost within a day. An account that nobody has a current reading of comes after those that are known to have room.
 
-After every plan come the credits of a Codex account, then a Codex seat that is billed by use, then API keys of Claude and OpenAI, and last Azure. Fable goes to Bedrock before any key. The seat costs money too, and needs no word. [What comes after it](providers.md#a-paid-way-out) is not used beside a plan before you have said so. A chat that went past the plans goes back to one once it has room.
+After every plan come the credits of a Codex account, then a Codex seat that is billed by use, then API keys of Claude and OpenAI and the extra usage of a Claude account, and last Azure. Fable goes to Bedrock before any key. The seat costs money too, and needs no word. [What comes after it](providers.md#a-paid-way-out) is not used beside a plan before you have said so. A chat that went past the plans goes back to one once it has room.
 
 ### How many chats an account takes
 

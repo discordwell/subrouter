@@ -2,7 +2,7 @@
 
 Sometimes a provider gives an account a saved reset. It is a one-time refill: use it, and a spent limit is full again. It cannot be taken back, and it ends on a date if nobody uses it.
 
-Subrouter shows every saved reset with its date. It can use them by itself. **That is off until you turn it on.** (A service that still starts with upstream's `--reset-credit-autospend spend` has it on, and `sr status` says so.) Until then it writes into its log what it would have done.
+Subrouter shows every saved reset with its date. It can use them by itself. **That is off until you turn it on.** (A service that still starts with upstream's `--reset-credit-autospend spend` has it on for Codex's alone, and `sr status` says so.) Until then it writes into its log what it would have done.
 
 ## The kinds
 

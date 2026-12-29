@@ -33,6 +33,17 @@ sr.example.com {
 
 `sr tenant key create` and `sr tenant key revoke` give a tenant another key and end one. With `--stack-legacy-key-grace 720h` a key that a Stack team got before such keys named their rights opens everything of that team, for 30 days from the first start with it.
 
+### Work on somebody's server
+
+Whoever has a tenant's key and `sr` types two lines, and needs no daemon of their own:
+
+```bash
+sr server add team --url https://sr.example.com --tenant-key <file>
+sr server use team
+```
+
+`sr codex`, `sr claude`, `sr status` and the commands for accounts then work in their place on that server. `sr server use local` ends it. What only a daemon on this machine knows is not to be had there: `sr plot`, `sr stats`, `sr errors` and `sr status --why`.
+
 ### Members who bring their own machine
 
 `--sharing-policy` is for a server that lends a team's logins to the daemons of its members, which then call the provider themselves. It says how many of them may share one account: six addresses in 30 days, and one at a time, until ten minutes after its last request. It refuses nobody until you start the server with `--multi-tenant --sharing-policy enforce`. With `--multi-tenant` alone it is `observe`, which only logs `machine sharing decision` with what it would have refused. `off` does not even count. Each team has a record of its own, `machine-bindings.json` in its folder. A laptop that moves to another network counts as another machine, as it does for the provider.

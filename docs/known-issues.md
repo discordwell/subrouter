@@ -26,6 +26,8 @@ What does not work, surprises, or has not been shown, and what to do about it. T
 
 ## Several machines
 
+**`SUBROUTER_SERVER=<box>` before `sr claude remove` is not heard.** The command looks for the login on this machine. Name the box with `--server <box>`. (`cmd/subrouter/sr_claude.go`)
+
 **Some seconds pass after a move** until `sr status` shows the account on its new machine.
 
 **A new chat can wait for a box that has just gone silent, up to a minute.** That happens only while every account on this machine runs low, since the box may have more. After about two minutes the box counts as away, if this machine itself is online, and nobody waits for it. Somebody who does not want to wait: `sr config set wait_for_boxes 5s`. (`internal/proxy/asking.go`)

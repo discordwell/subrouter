@@ -16,6 +16,7 @@ supports_websockets = true
 ```
 
 - It hands that over as `-c` flags, at every start. Codex runs in your own home, so sessions, settings, skills and plugins are the same.
+- Where the pool is [somebody's server](hosting.md#work-on-somebodys-server) or cmux.com, `sr codex`, `sr codex resume` and `sr codex fork` use one background server of Codex, with a home of its own in `~/.subrouter/codex-home`. `sr config set codex_shared_daemon off` ends that. `codex_chatgpt_auth on` shows your own ChatGPT login to a server on this machine or on Tailscale, when the start names its account.
 - It does not need your own Codex login. One that has ended stops nothing.
 - Go on with a chat of the pool by `sr codex resume`, and not by `codex resume`, unless `sr setup` has sent plain Codex to the pool too.
 - Do not set a dummy `OPENAI_API_KEY`.
@@ -61,11 +62,12 @@ A login that two programs hold ends for one of them ([why](logins.md#one-login-o
 
 "Selected model is at capacity" means that OpenAI has no room for one model just then. Subrouter tries again for you, as long as no part of the answer has reached Codex:
 
-- It asks the same account once more after a quarter to three quarters of a second. Then it tries up to three others, for about 10 seconds in all.
-- A chat of more than about 32,000 tokens stays on its account, for its cache. It is asked again after growing pauses, up to every 9 seconds, for up to 4 minutes, or for about 10 seconds where an exit in another region is set up or Azure may be used.
+- It asks the same account once more after a quarter to three quarters of a second. Then it tries up to three others (`capacity_accounts`), for about 10 seconds in all. With `sr config set codex_moves_at_capacity off` every turn waits on its own account instead.
+- A chat of more than about 32,000 tokens (`capacity_keeps_over`) stays on its account, for its cache. It is asked again after growing pauses, up to every 9 seconds (`capacity_pause`), for up to 4 minutes (`capacity_wait`), or for about 10 seconds where an exit in another region is set up or Azure may be used.
 - On a WebSocket the turn is sent again behind the open socket, for as long. A turn that names an earlier response is closed for a new start (code 1012), because OpenAI forgets that response when the turn fails.
 - With `SUBROUTER_CODEX_EGRESS_PROXIES` in the daemon's environment, a list of HTTP CONNECT proxies in other regions with commas between them, the turn then goes out again through one of those, on the same account. [deploy/fly-egress](../deploy/fly-egress/README.md) sets such exits up.
-- An account that had no room comes after the others for a few minutes. Its chats stay, unless it fails twice in a row. This never counts as a spent limit. `overload_retry_held` in `/_subrouter/health` says how many requests wait for room.
+- `sr codex --retry-max-wait 10m` has the turns of one start [wait longer](clients.md#wait-longer-for-room), each on its own account.
+- An account that had no room comes after the others for a few minutes (`capacity_mark`). Its chats stay, unless it fails twice in a row. This never counts as a spent limit. `overload_retry_held` in `/_subrouter/health` says how many requests wait for room.
 
 ## "Too many requests" and limits on a WebSocket
 

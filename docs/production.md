@@ -56,6 +56,16 @@ Its settings and logins lie in `/var/lib/second` (`--home` names another folder)
 
 `sudo sr cleanup --service second --yes` takes it away and leaves the first alone, and `--purge` deletes its folder too.
 
+## Who renews a Codex login
+
+OpenAI takes each renewal of a login once. When a state folder is copied to a second server that runs too, both try, and the login ends. A name for each server guards against that:
+
+```bash
+sudo sr config set host_id team-east-1
+```
+
+The daemon writes the name into the record of each Codex login that it holds. A daemon with another name, or with none, renews no such login and sends its chats to other accounts, and `sr status` says which host has the login. The name counts on the machine where you set it, also when `config.json` is copied. So keep it, and type it again when the whole folder moves to a new machine. To move one account, sign it in on the new host with `sr codex add <email>`.
+
 ## Stop it with care
 
 An update cuts nothing ([Updates](upgrades.md#how-an-update-goes)). Before you stop the machine for another reason, have the daemon take no new chats, and look what still runs:

@@ -13,6 +13,7 @@ For programs that talk to the daemon. A path under `/_subrouter/` asks the daemo
 | `X-Subrouter-User-Email` | who is working, for the figures. Nobody checks it. It is kept with the chat for up to 30 days, and the log has a hash of it |
 | `X-Subrouter-Client` | a name for the machine, for the figures. `SUBROUTER_CLIENT_NAME` sets what `sr` sends |
 | `X-Subrouter-No-Retry` | the first failure comes back at once |
+| `X-Subrouter-Retry` | `interval=2s,max-wait=20m`, either alone too: how a turn waits at its account while the provider has no room, for an hour at most. From another machine it counts after `sr config set clients_choose_waits on` |
 
 None of them reaches a provider. The login that the client sends does not either.
 
@@ -33,6 +34,9 @@ On this machine they need no token, until the server has [tenants](hosting.md#te
 | `/_subrouter/burn.json` | how fast the limits are being used |
 | `/_subrouter/token-usage?since=24h` | tokens by hour, account, model and client, 30 days back at most. With `by=client` the hours are added up, and `/_subrouter/device-usage` is another name for that |
 | `/_subrouter/account-ledger?weeks=12` | what each account gave and what was used |
+| `/_subrouter/metrics` | for Prometheus: requests, answers, chats, failovers and what is left of each account. A new process begins at 0 |
+| `/_subrouter/account-state` | how each Claude and Codex account counts now, and until when one is held out |
+| `/_subrouter/claude-credential-deaths`, `/_subrouter/codex-capacity` | which Claude logins ended, and how often OpenAI had no room |
 | `POST /_subrouter/reload-accounts` | reads the logins again |
 | `POST /_subrouter/drain`, `/_subrouter/resume` | takes no new chats, and takes them again |
 
