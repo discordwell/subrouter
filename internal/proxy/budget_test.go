@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"embed"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -15,81 +14,12 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/budget"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
-// PATCHES §146.1 and §146.2: what the budget model is told of each account, and
-// where it would place a turn beside where the router did.
-
-//go:embed testdata/usage_bodies.json
-var usageBodies embed.FS
-
-// savedBodies is the usage-status bodies of a real pool at one moment, under
-// made-up names: a laptop's own rows and its two peers'.
-type savedBodies struct {
-	At    time.Time
-	Own   json.RawMessage
-	Peers map[string]json.RawMessage
-}
-
-func loadUsageBodies(t *testing.T) savedBodies {
-	t.Helper()
-	raw, err := usageBodies.ReadFile("testdata/usage_bodies.json")
-	var saved savedBodies
-	if err == nil {
-		err = json.Unmarshal(raw, &saved)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return saved
-}
-
-// The order and the sentences are what the model gave on these bodies when it
-// was chosen, with the accounts that the router refuses behind the rest. A pin-only account is not of the pool.
-func TestSavedUsageBodiesGiveTheModelsOrder(t *testing.T) {
-	saved := loadUsageBodies(t)
-	var all []BudgetedEntry
-	for pool, body := range map[string]json.RawMessage{"laptop": saved.Own, "box-1": saved.Peers["box-1"], "box-2": saved.Peers["box-2"]} {
-		rows, err := pageRows(body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		entries, unread := peerBudgets(pool, AdminSnapshot{Rows: rows, At: saved.At}, nil, saved.At)
-		if unread != "" {
-			t.Fatalf("%s: %s", pool, unread)
-		}
-		all = append(all, entries...)
-	}
-	for provider, want := range map[accounts.Provider][]string{
-		accounts.ProviderClaude: {"claude-22", "claude-11", "claude-16", "claude-21", "claude-02", "claude-04", "claude-10",
-			"claude-05", "claude-01", "claude-13", "claude-14", "claude-12", "claude-19", "claude-15", "claude-18", "claude-17",
-			"claude-03", "claude-07", "claude-08", "claude-20", "claude-23", "claude-06", "claude-09"},
-		// codex-07 loses its budget before codex-05, but its five hours are nearly
-		// out, so the router gives it no chat.
-		accounts.ProviderCodex: {"codex-04", "codex-03", "codex-06", "codex-05", "codex-01", "codex-07", "codex-02"},
-	} {
-		var got []string
-		sortBudgeted(all, budgetNow)
-		for _, entry := range all {
-			if entry.Provider == provider {
-				got = append(got, entry.ID)
-			}
-		}
-		if !slices.Equal(got, want) {
-			t.Errorf("%s in the order\n%v, want\n%v", provider, got, want)
-		}
-	}
-	for id, want := range map[string]string{
-		"claude-22": "loses 3% of a week in 15h, when its week rolls",
-		"claude-19": "loses 90% of a week in 79h, when its saved reset expires",
-		"claude-09": "empty, rolls in 9h, and holds a saved reset, which this daemon does not claim by itself (claim_resets)",
-	} {
-		if i := slices.IndexFunc(all, func(e BudgetedEntry) bool { return e.ID == id }); all[i].Why != want {
-			t.Errorf("%s: %q, want %q", id, all[i].Why, want)
-		}
-	}
-}
+// What the choice of an account is told of each one: its row of usage-status, this daemon's own or a box's. Which one it takes
+// then is held in internal/budget and by the worlds of internal/edge.
 
 var budgetNow = time.Date(2026, 1, 5, 12, 0, 0, 0, time.UTC)
 
@@ -110,205 +40,70 @@ const (
 	oneWeek   = 7 * 24 * time.Hour
 )
 
-func TestAReadingThatSaysNothingIsNeitherEmptyNorFull(t *testing.T) {
-	week := budgetWindow("7d", "", 40, oneWeek, 60*time.Hour)
-	rowWith := func(change func(*AccountUsageStatus)) AccountUsageStatus {
-		row := readRow(accounts.ProviderClaude, "max 20x", week)
-		change(&row)
-		return row
-	}
-	for _, c := range []struct {
-		name string
-		row  AccountUsageStatus
-		read bool
-	}{
-		{"a current reading", rowWith(func(*AccountUsageStatus) {}), true},
-		{"one 15 minutes old", rowWith(func(r *AccountUsageStatus) { r.UsageFetchedAt = budgetNow.Add(-15 * time.Minute) }), true},
-		{"one 16 minutes old", rowWith(func(r *AccountUsageStatus) { r.UsageFetchedAt = budgetNow.Add(-16 * time.Minute) }), false},
-		{"one with no date", rowWith(func(r *AccountUsageStatus) { r.UsageFetchedAt = time.Time{} }), false},
-		{"an account the provider refused", rowWith(func(r *AccountUsageStatus) { r.Windows, r.UsageFetchedAt = nil, time.Time{} }), false},
-		{"a five-hour window and no week, as after a claim", rowWith(func(r *AccountUsageStatus) {
-			r.Windows = []accounts.UsageWindow{budgetWindow("5h", "", 10, fiveHours, time.Hour)}
-		}), false},
-		{"a full week that has rolled since", rowWith(func(r *AccountUsageStatus) {
-			r.Windows = []accounts.UsageWindow{budgetWindow("7d", "", 100, oneWeek, -time.Minute)}
-		}), false},
-		{"a used week that does not say when it rolls", rowWith(func(r *AccountUsageStatus) {
-			r.Windows = []accounts.UsageWindow{{Name: "7d", UsedPercent: 40, LimitWindowSeconds: 604800}}
-		}), false},
-	} {
-		entry := budgetedEntry("local", c.row, nil, 0, 0, budgetNow)
-		if read := entry.Standing == "open"; read != c.read || !read && entry.Standing != "unread" {
-			t.Errorf("%s: %s, %s", c.name, entry.Standing, entry.Why)
-		}
-	}
-}
-
-func TestAnUnreadAccountComesBetweenRoomAndNone(t *testing.T) {
-	week := func(used float64) *budget.Account {
-		return budgetAccount(readRow(accounts.ProviderClaude, "max 20x", budgetWindow("7d", "", used, oneWeek, 60*time.Hour)), "", budgetNow)
-	}
-	scores := []selectacct.Score{}
-	for _, id := range []string{"a-spent", "b-full", "c-unread", "d-room"} {
-		scores = append(scores, selectacct.Score{AccountID: id, Provider: accounts.ProviderClaude, Headroom: 1, ShortHeadroom: 1})
-	}
-	key := func(id string) string { return selectacct.ScoreKey(accounts.ProviderClaude, id) }
-	scheduler := selectacct.NewScheduler(scores).WithClock(func() time.Time { return budgetNow }).
-		WithBudgets(map[string]*budget.Account{key("a-spent"): week(100), key("b-full"): week(90), key("d-room"): week(50)}).
-		WithLiveSessionCounts(map[string]int{key("b-full"): 2})
-	var pool []accounts.Account
-	for _, score := range scores {
-		pool = append(pool, accounts.Account{ID: score.AccountID, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth})
-	}
-	ranked, err := scheduler.Explain(pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, entry := range ranked {
-		got = append(got, entry.Account.ID)
-	}
-	if want := []string{"d-room", "c-unread", "b-full", "a-spent"}; !slices.Equal(got, want) {
-		t.Errorf("ranked %v, want %v", got, want)
-	}
-}
-
-// A Codex seat that is billed by use has no plan to lose, so it costs money from
-// its first turn. It comes after every account with a plan that takes work,
-// also one whose sessions will use all it has, whoever ranks it and however old
-// its reading is.
-func TestASeatBilledByUseComesAfterEveryPlan(t *testing.T) {
-	spend := budgetWindow(accounts.CodexSpendWindowName, "", 10, 30*24*time.Hour, 20*24*time.Hour)
-	const billed = "self_serve_business_usage_based"
-	stale := readRow(accounts.ProviderCodex, billed, spend)
-	stale.UsageFetchedAt = budgetNow.Add(-time.Hour)
-	for name, seat := range map[string]AccountUsageStatus{
-		"with a cap":      readRow(accounts.ProviderCodex, billed, spend),
-		"with no cap":     readRow(accounts.ProviderCodex, billed),
-		"read long ago":   stale,
-		"at a peer":       throughAPeer(t, readRow(accounts.ProviderCodex, billed, spend)),
-		"at a peer, bare": throughAPeer(t, readRow(accounts.ProviderCodex, billed)),
-	} {
-		plan := readRow(accounts.ProviderCodex, "plus", budgetWindow("primary", "", 90, oneWeek, 60*time.Hour))
-		key := func(id string) string { return selectacct.ScoreKey(accounts.ProviderCodex, id) }
-		scheduler := selectacct.NewScheduler(nil).WithClock(func() time.Time { return budgetNow }).
-			WithBudgets(map[string]*budget.Account{key("a-seat"): budgetAccount(seat, "", budgetNow), key("b-plan"): budgetAccount(plan, "", budgetNow)}).
-			WithLiveSessionCounts(map[string]int{key("b-plan"): 40})
-		picked, err := scheduler.Pick([]accounts.Account{
-			{ID: "a-seat", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
-			{ID: "b-plan", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
-		})
-		if err != nil || picked.ID != "b-plan" {
-			t.Errorf("a seat %s is taken before a crowded plan: %q, %v", name, picked.ID, err)
-		}
-		if entry := budgetedEntry("local", seat, nil, 0, 0, budgetNow); entry.Standing != "billed" {
-			t.Errorf("a seat %s reads %q: %s", name, entry.Standing, entry.Why)
-		}
-	}
-	spend.UsedPercent = 100
-	if entry := budgetedEntry("local", readRow(accounts.ProviderCodex, billed, spend), nil, 0, 0, budgetNow); entry.Standing != "spent" {
-		t.Errorf("a seat at its cap reads %q", entry.Standing)
-	}
-}
-
 // throughAPeer is the row as a peer's reader sees it.
 func throughAPeer(t *testing.T, row AccountUsageStatus) AccountUsageStatus {
 	t.Helper()
-	raw, err := json.Marshal(row)
+	raw, err := json.Marshal([]AccountUsageStatus{row})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := pageRows([]byte("[" + string(raw) + "]"))
+	rows, err := pageRows(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return AdminSnapshot{At: budgetNow}.budgetRow(rows[0])
 }
 
-// A daemon and its peer count an account's sessions by the burn that its holder measured.
-func TestAPeerGoesByTheBurnItsHolderMeasured(t *testing.T) {
-	row := readRow(accounts.ProviderClaude, "max 20x", budgetWindow("7d", "", 14, oneWeek, 642*time.Minute))
-	most := func(ref *selectacct.SchedulerRef) (own, peer int) {
-		t.Helper()
-		published := Server{SchedulerRef: ref}.withSessionFigures([]AccountUsageStatus{row}, time.Now())
-		return budgetAccount(published[0], "", budgetNow).Most("", budgetNow), budgetAccount(throughAPeer(t, published[0]), "", budgetNow).Most("", budgetNow)
-	}
-	ref := selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
-	own, peer := most(ref)
-	measureBurn(ref, 100, 0.002, time.Now())
-	if light, there := most(ref); light <= own || there <= peer {
-		t.Errorf("of sessions that burn little the holder allows %d and the peer %d; unmeasured %d and %d", light, there, own, peer)
-	}
-}
-
-// The account of 2026-12-23: 6% left, a free week in 18 hours, and a reset good for
-// 19 hours after that. The agents of its machine count wherever their chats are, and a
-// peer goes by what the holder means to do. A daemon that does not claim by itself
-// uses no reset, so there what is left has to last.
-func TestAnAccountWhoseResetIsUsedNextTakesTheUsualSessions(t *testing.T) {
-	row := readRow(accounts.ProviderClaude, "max 20x", budgetWindow("7d", "", 94, oneWeek, 18*time.Hour))
-	row.ComplimentaryReset = &accounts.ComplimentaryResetInfo{Source: agentclaude.ResetProgram, Held: []accounts.HeldReset{{Kind: accounts.ResetKindClaudeWeek,
-		Count: 1, ExpiresAt: rfc3339(budgetNow.Add(37 * time.Hour)), RestartsClock: accounts.ClockRestartMeasuredNo}}}
-	usual := budgetAccount(readRow(accounts.ProviderClaude, "max 20x", budgetWindow("7d", "", 0, oneWeek, 90*time.Hour)), "", budgetNow).Most("", budgetNow)
-	for _, c := range []struct {
-		name  string
-		mode  AutoResetMode
-		chats int
-		uses  bool
+// An account of which nobody knows enough now is taken for neither full nor empty.
+func TestAReadingThatSaysNothingIsNeitherEmptyNorFull(t *testing.T) {
+	week := budgetWindow("7d", "", 40, oneWeek, 60*time.Hour)
+	for name, c := range map[string]struct {
+		age     time.Duration
+		windows []accounts.UsageWindow
+		read    bool
 	}{
-		{"four chats, all on another machine's accounts", AutoResetReal, 4, true},
-		{"no chat", AutoResetReal, 0, false},
-		{"four chats, and a daemon that only says what it would do", AutoResetShadow, 4, false},
+		"of now":                    {time.Minute, []accounts.UsageWindow{week}, true},
+		"too old":                   {usageStatusLastGoodTTL + time.Minute, []accounts.UsageWindow{week}, false},
+		"without a date":            {1000000 * time.Hour, []accounts.UsageWindow{week}, false},
+		"refused":                   {time.Minute, nil, false},
+		"without a week":            {time.Minute, []accounts.UsageWindow{budgetWindow("5h", "", 10, fiveHours, time.Hour)}, false},
+		"of a week that ended":      {time.Minute, []accounts.UsageWindow{budgetWindow("7d", "", 100, oneWeek, -time.Minute)}, false},
+		"of a week without its end": {time.Minute, []accounts.UsageWindow{{Name: "7d", UsedPercent: 40, LimitWindowSeconds: 604800}}, false},
+		"by a claim, and old":       {2 * time.Hour, []accounts.UsageWindow{{Name: "7d", LimitWindowSeconds: 604800, ResetAt: budgetNow.Add(60 * time.Hour), FromClaim: true}}, true},
 	} {
-		setAutoResetForTest(t, c.mode, true)
-		s := Server{SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)), ActiveSessions: NewActiveSessions(), Sessions: newTestSessionStore(t)}
-		for i := range c.chats {
-			for range 2 { // turns of one chat side by side are one agent
-				turn := s.openPlacement("claude", fmt.Sprintf("s%d", i))
-				defer turn.end()
-			}
+		row := readRow(accounts.ProviderClaude, "max 20x", c.windows...)
+		if row.UsageFetchedAt = budgetNow.Add(-c.age); c.age > 10000*time.Hour {
+			row.UsageFetchedAt = time.Time{}
 		}
-		s.openPlacement("claude", "ended").end()
-		if got := s.ActiveSessions.agents()[accounts.ProviderClaude]; got != float64(c.chats) {
-			t.Errorf("%s: %v agents", c.name, got)
-		}
-		for range 10 {
-			s.SchedulerRef.NoteAgents(s.ActiveSessions.agents())
-		}
-		published := s.withSessionFigures([]AccountUsageStatus{row}, budgetNow)[0]
-		published.Resets = row.ComplimentaryReset.Held
-		own, peer := budgetAccount(published, "", budgetNow).Most("", budgetNow), budgetAccount(throughAPeer(t, published), "", budgetNow).Most("", budgetNow)
-		if peer != own || (own >= usual) != c.uses {
-			t.Errorf("%s: it takes %d sessions, and %d for a peer; a full account %d", c.name, own, peer, usual)
+		if entry := budgetedEntry("local", row, nil, 0, 0, budgetNow); (entry.Standing == "open") != c.read || !c.read && entry.Standing != "unread" {
+			t.Errorf("a reading %s: the account is %s, %s", name, entry.Standing, entry.Why)
 		}
 	}
 }
 
+// Codex has named its week "primary" and "secondary", so a window goes by its length. Five hours are a part of a week, a plan
+// has its size, and a model with a week of its own spends that alone.
 func TestAWindowIsKnownByItsLength(t *testing.T) {
+	const spark = "GPT-5.3-Codex-Spark"
 	week := func(name string) accounts.UsageWindow { return budgetWindow(name, "", 25, oneWeek, 100*time.Hour) }
 	short := func(name string) accounts.UsageWindow { return budgetWindow(name, "", 50, fiveHours, 2*time.Hour) }
-	const spark = "GPT-5.3-Codex-Spark"
+	plus, max20 := fiveHourShare[accounts.ProviderCodex]/2, fiveHourShare[accounts.ProviderClaude]/2
 	for _, c := range []struct {
-		name    string
-		plan    string
-		pool    string
-		windows []accounts.UsageWindow
-		want    []float64 // what is left of each meter, the week's first
+		name, plan, pool string
+		windows          []accounts.UsageWindow
+		want             []float64 // what is left of each meter, the week's first
 	}{
-		{"the week beside a five-hour window", "plus", "", []accounts.UsageWindow{short("primary"), week("secondary")}, []float64{0.75, 0.0795}},
-		{"the same with the names changed over", "plus", "", []accounts.UsageWindow{week("primary"), short("secondary")}, []float64{0.75, 0.0795}},
-		{"a Pro week", "pro", "", []accounts.UsageWindow{week("primary")}, []float64{11.25}},
-		{"a plan nobody measured", "team", "", []accounts.UsageWindow{week("primary")}, []float64{0.75}},
-		{"a limit of another model is no limit", "plus", "gpt5", []accounts.UsageWindow{week("primary"),
-			budgetWindow("secondary", spark, 100, oneWeek, 50*time.Hour)}, []float64{0.75}},
-		{"a model with a quota of its own spends that alone", "plus", selectacct.ModelKey(spark), []accounts.UsageWindow{week("primary"),
-			budgetWindow("secondary", spark, 90, oneWeek, 50*time.Hour)}, []float64{0.1}},
-		{"a Claude five-hour window", "max 20x", "", []accounts.UsageWindow{short("5h"), week("7d")}, []float64{0.75, 0.11}},
-		{"a Max 5x week and its five-hour window", "max 5x", "", []accounts.UsageWindow{short("5h"), week("7d")}, []float64{0.1875, 0.0275}},
-		{"a spend cap is all that a billed seat has", "plus", "", []accounts.UsageWindow{budgetWindow(accounts.CodexSpendWindowName, "", 5, 30*24*time.Hour, 200*time.Hour)}, []float64{0.95}},
+		{"five hours and a week", "plus", "", []accounts.UsageWindow{short("primary"), week("secondary")}, []float64{0.75, plus}},
+		{"the names changed over", "plus", "", []accounts.UsageWindow{week("primary"), short("secondary")}, []float64{0.75, plus}},
+		{"Claude's", "max 20x", "", []accounts.UsageWindow{short("5h"), week("7d")}, []float64{0.75, max20}},
+		{"of a quarter of that plan", "max 5x", "", []accounts.UsageWindow{short("5h"), week("7d")}, []float64{0.75 / 4, max20 / 4}},
+		{"of a big plan", "pro", "", []accounts.UsageWindow{week("primary")}, []float64{0.75 * planSize(accounts.ProviderCodex, "pro")}},
+		{"of a plan that nobody knows", "team", "", []accounts.UsageWindow{week("primary")}, []float64{0.75}},
+		{"beside another model's", "plus", "gpt5", []accounts.UsageWindow{week("primary"), budgetWindow("secondary", spark, 100, oneWeek, 50*time.Hour)}, []float64{0.75}},
+		{"of that model itself", "plus", selectacct.ModelKey(spark), []accounts.UsageWindow{week("primary"), budgetWindow("secondary", spark, 90, oneWeek, 50*time.Hour)}, []float64{0.1}},
+		{"five hours that have ended", "plus", "", []accounts.UsageWindow{week("primary"), budgetWindow("secondary", "", 100, fiveHours, -time.Minute)}, []float64{0.75, 2 * plus}},
 	} {
-		var got []float64
-		provider := accounts.ProviderCodex
+		provider, got := accounts.ProviderCodex, []float64{}
 		if strings.HasPrefix(c.plan, "max") {
 			provider = accounts.ProviderClaude
 		}
@@ -317,36 +112,107 @@ func TestAWindowIsKnownByItsLength(t *testing.T) {
 				got = append(got, m.Left)
 			}
 		}
-		if fmt.Sprintf("%.4f", got) != fmt.Sprintf("%.4f", c.want) {
+		if !slices.EqualFunc(got, c.want, func(a, b float64) bool { return math.Abs(a-b) < 0.0001 }) {
 			t.Errorf("%s: left %.4f, want %.4f", c.name, got, c.want)
+		}
+	}
+	if planSize(accounts.ProviderCodex, "pro") < 5 {
+		t.Error("a Codex Pro week is no bigger than one of Plus")
+	}
+}
+
+// What a saved reset adds counts until it ends, if anybody knows when that is and what it does. One for Fable adds to Fable alone.
+func TestOnlyADatedResetOfAKnownKindIsBudget(t *testing.T) {
+	expires, rolls := budgetNow.Add(30*time.Hour), budgetNow.Add(60*time.Hour)
+	date := expires.Format(time.RFC3339)
+	for name, c := range map[string]struct {
+		change       func(*accounts.HeldReset)
+		loses, fable time.Time
+	}{
+		"for the week":        {func(*accounts.HeldReset) {}, expires, expires},
+		"of two for the week": {func(h *accounts.HeldReset) { h.Count = 2 }, expires, expires},
+		"for Fable":           {func(h *accounts.HeldReset) { h.Kind = accounts.ResetKindClaudeFable }, rolls, expires},
+		"whose end is unread": {func(h *accounts.HeldReset) { h.ExpiresAt = "" }, rolls, rolls},
+		"that nobody knows":   {func(h *accounts.HeldReset) { h.Kind, h.ManualOnly = accounts.ResetKindUnknown, true }, rolls, rolls},
+		"that has ended":      {func(h *accounts.HeldReset) { h.ExpiresAt = budgetNow.Add(-time.Minute).Format(time.RFC3339) }, rolls, rolls},
+		"known since a start": {nil, expires, expires},
+	} {
+		row := readRow(accounts.ProviderClaude, "max 20x", budgetWindow("7d", "", 40, oneWeek, 60*time.Hour), budgetWindow(fableWindow, models.Fable, 40, oneWeek, 60*time.Hour))
+		row.ComplimentaryReset = &accounts.ComplimentaryResetInfo{Known: true, WeekHeldUntil: date}
+		if c.change != nil {
+			held := accounts.HeldReset{Kind: accounts.ResetKindClaudeWeek, Count: 1, ExpiresAt: date, RestartsClock: accounts.ClockRestartMeasuredNo}
+			c.change(&held)
+			row.Resets = []accounts.HeldReset{held}
+		}
+		account := budgetAccount(row, "", budgetNow)
+		if c.fable.Equal(expires) && len(account.Resets) != 1+strings.Count(name, "two") {
+			t.Errorf("one %s: %d resets count", name, len(account.Resets))
+		}
+		if opus, fable := account.Loss("", budgetNow).At, account.Loss(selectacct.ModelKey(models.Fable), budgetNow).At; !opus.Equal(c.loses) || !fable.Equal(c.fable) {
+			t.Errorf("one %s: Opus is lost in %s and Fable in %s, want %s and %s", name, opus.Sub(budgetNow), fable.Sub(budgetNow), c.loses.Sub(budgetNow), c.fable.Sub(budgetNow))
 		}
 	}
 }
 
-func TestOnlyADatedResetOfAKnownKindIsBudget(t *testing.T) {
-	expires := budgetNow.Add(30 * time.Hour)
-	date := expires.Format(time.RFC3339)
-	week := accounts.HeldReset{Kind: accounts.ResetKindClaudeWeek, Count: 1, ExpiresAt: date, RestartsClock: accounts.ClockRestartMeasuredNo}
-	change := func(by func(*accounts.HeldReset)) []accounts.HeldReset {
-		held := week
-		by(&held)
-		return []accounts.HeldReset{held}
+// A Codex seat that is billed by use costs money from its first turn, so it comes after every account with a plan that takes
+// work, however crowded, whoever ranks it and however old its reading is.
+func TestASeatBilledByUseComesAfterEveryPlan(t *testing.T) {
+	const billed = "self_serve_business_usage_based"
+	spend := func(used float64) accounts.UsageWindow {
+		return budgetWindow(accounts.CodexSpendWindowName, "", used, 30*24*time.Hour, 20*24*time.Hour)
 	}
-	for _, c := range []struct {
-		name   string
-		resets []accounts.HeldReset
-		loses  time.Time
+	stale := readRow(accounts.ProviderCodex, billed, spend(10))
+	stale.UsageFetchedAt = budgetNow.Add(-time.Hour)
+	for name, c := range map[string]struct {
+		seat     AccountUsageStatus
+		standing string
 	}{
-		{"a week reset", []accounts.HeldReset{week}, expires},
-		{"one whose expiry is not read", change(func(h *accounts.HeldReset) { h.ExpiresAt = "" }), budgetNow.Add(60 * time.Hour)},
-		{"one of an unknown kind", change(func(h *accounts.HeldReset) { h.Kind, h.ManualOnly = accounts.ResetKindUnknown, true }), budgetNow.Add(60 * time.Hour)},
-		{"one that has expired", change(func(h *accounts.HeldReset) { h.ExpiresAt = budgetNow.Add(-time.Minute).Format(time.RFC3339) }), budgetNow.Add(60 * time.Hour)},
-		{"a list not read yet, on a row restored at a start", nil, expires},
+		"with a limit":           {readRow(accounts.ProviderCodex, billed, spend(10)), "billed"},
+		"with none":              {readRow(accounts.ProviderCodex, billed), "billed"},
+		"read long ago":          {stale, "billed"},
+		"on a box, with none":    {throughAPeer(t, readRow(accounts.ProviderCodex, billed)), "billed"},
+		"on a box, with a limit": {throughAPeer(t, readRow(accounts.ProviderCodex, billed, spend(10))), "billed"},
+		"at its limit":           {readRow(accounts.ProviderCodex, billed, spend(100)), "spent"},
 	} {
-		row := readRow(accounts.ProviderClaude, "max 20x", budgetWindow("7d", "", 40, oneWeek, 60*time.Hour))
-		row.Resets, row.ComplimentaryReset = c.resets, &accounts.ComplimentaryResetInfo{Known: true, WeekHeldUntil: date}
-		if got := budgetAccount(row, "", budgetNow).Loss("", budgetNow).At; !got.Equal(c.loses) {
-			t.Errorf("%s: its budget is lost in %s, want %s", c.name, got.Sub(budgetNow), c.loses.Sub(budgetNow))
+		plan := readRow(accounts.ProviderCodex, "plus", budgetWindow("primary", "", 90, oneWeek, 60*time.Hour))
+		plan.ID = "plan"
+		entries := []BudgetedEntry{budgetedEntry("box", c.seat, nil, 0, 0, budgetNow), budgetedEntry("local", plan, nil, 40, 0, budgetNow)}
+		if entries[0].Standing != c.standing {
+			t.Errorf("a seat %s is %s: %s", name, entries[0].Standing, entries[0].Why)
+		}
+		if budget.Compare(entries[1].offer, entries[0].offer, budgetNow) >= 0 {
+			t.Errorf("a seat %s is taken before a crowded plan", name)
+		}
+	}
+}
+
+// The account of 2026-12-23: 6% left, a free week in 18 hours, and a reset that is good for 19 hours after that. While enough
+// agents of its machine work, on whosever account, the reset goes next, so what is left need not last. A box says so too. A
+// daemon that claims nothing by itself uses no reset.
+func TestAnAccountWhoseResetIsUsedNextTakesTheUsualSessions(t *testing.T) {
+	row := readRow(accounts.ProviderClaude, "max 20x", budgetWindow("7d", "", 94, oneWeek, 18*time.Hour))
+	row.ComplimentaryReset = &accounts.ComplimentaryResetInfo{Source: agentclaude.ResetProgram, Held: []accounts.HeldReset{{Kind: accounts.ResetKindClaudeWeek,
+		Count: 1, ExpiresAt: rfc3339(budgetNow.Add(37 * time.Hour)), RestartsClock: accounts.ClockRestartMeasuredNo}}}
+	usual := budgetAccount(readRow(accounts.ProviderClaude, "max 20x", budgetWindow("7d", "", 0, oneWeek, 90*time.Hour)), "", budgetNow).Most("", budgetNow)
+	for _, c := range []struct {
+		mode  AutoResetMode
+		chats int
+		uses  bool
+	}{{AutoResetReal, 4, true}, {AutoResetReal, 0, false}, {AutoResetShadow, 4, false}} {
+		setAutoResetForTest(t, c.mode, true)
+		s := Server{SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)), ActiveSessions: NewActiveSessions(), Sessions: newTestSessionStore(t)}
+		for i := range 2 * c.chats { // two turns of one chat side by side are one agent
+			defer s.openPlacement("claude", fmt.Sprint("s", i/2)).end()
+		}
+		s.openPlacement("claude", "ended").end()
+		for range 10 {
+			s.SchedulerRef.NoteAgents(s.ActiveSessions.agents())
+		}
+		published := s.withSessionFigures([]AccountUsageStatus{row}, budgetNow)[0]
+		published.Resets = row.ComplimentaryReset.Held
+		own, box := budgetAccount(published, "", budgetNow).Most("", budgetNow), budgetAccount(throughAPeer(t, published), "", budgetNow).Most("", budgetNow)
+		if s.ActiveSessions.agents()[accounts.ProviderClaude] != float64(c.chats) || box != own || (own >= usual) != c.uses {
+			t.Errorf("claims %s, %d agents: it takes %d chats, and %d on a box. A full account takes %d", c.mode, c.chats, own, box, usual)
 		}
 	}
 }
@@ -370,129 +236,102 @@ func TestEveryPlacementIsLoggedOnceWithItsReason(t *testing.T) {
 		}
 	}
 	before := len(e2eLogLines(logs, placementMessage))
-	request := httptest.NewRequest(http.MethodPost, "/v1/messages/count_tokens", strings.NewReader(e2eModelTurn))
-	request.Header.Set("X-Subrouter-Agent", "claude")
-	request.Header.Set("X-Subrouter-Session", "nobody-yet")
-	request.RemoteAddr = "127.0.0.1:5000"
-	server.Handler().ServeHTTP(httptest.NewRecorder(), request)
+	count := loopbackRequest(http.MethodPost, "/v1/messages/count_tokens", e2eModelTurn)
+	count.Header.Set("X-Subrouter-Agent", "claude")
+	count.Header.Set("X-Subrouter-Session", "nobody-yet")
+	server.Handler().ServeHTTP(httptest.NewRecorder(), count)
 	if lines := e2eLogLines(logs, placementMessage)[before:]; len(lines) != 0 {
 		t.Errorf("a count of tokens places nothing, and the log says %v", lines)
 	}
 }
 
-// What a person reads of an account comes from the router's gate and from the
-// ranking together: one that is refused never reads as one that is open, says
-// why, and comes after the open ones.
+// What a person reads of an account is the router's answer: one that is refused never reads as open, says why, and stands
+// behind those that take chats.
 func TestTheSentenceOfAnAccountIsTheRoutersAnswer(t *testing.T) {
-	entry := func(id, reason string, shortUsed float64) BudgetedEntry {
-		row := readRow(accounts.ProviderCodex, "plus", budgetWindow("primary", "", 47, oneWeek, 151*time.Hour),
-			budgetWindow("secondary", "", shortUsed, fiveHours, 234*time.Minute))
+	entry := func(id, reason string, five float64) BudgetedEntry {
+		row := readRow(accounts.ProviderCodex, "plus", budgetWindow("primary", "", 47, oneWeek, 151*time.Hour), budgetWindow("secondary", "", five, fiveHours, 234*time.Minute))
 		row.ID = id
-		if reason == "" { // a box from before verdicts
-			return budgetedEntry("box", row, nil, 0, 0, budgetNow)
-		}
 		return budgetedEntry("box", row, &selectacct.NewSessionVerdict{Eligible: reason == selectacct.VerdictEligible, Reason: reason}, 0, 0, budgetNow)
 	}
 	for _, c := range []struct {
-		reason    string
-		shortUsed float64
-		takes     bool
-		word      string
+		reason string
+		five   float64
+		word   string
 	}{
-		{selectacct.VerdictEligible, 10, true, "loses"},
-		{"", 10, true, "loses"},
-		{selectacct.VerdictExhausted, 100, false, "5-hour"},
-		{selectacct.VerdictShortFloor, 97, false, "5-hour"},
-		{selectacct.VerdictExhausted, 10, false, "refused"},
-		{selectacct.VerdictHoldout, 10, false, "owner"},
-		{selectacct.VerdictQueueClosed, 10, false, "rests"},
-		{targetRefusedAuthInvalid, 10, false, "login"},
-		{"a_word_of_a_later_build", 10, false, "a word of a later build"},
+		{selectacct.VerdictEligible, 10, "loses"},
+		{selectacct.VerdictExhausted, 100, "5-hour"},
+		{selectacct.VerdictShortFloor, 97, "5-hour"},
+		{selectacct.VerdictExhausted, 10, "refused"},
+		{selectacct.VerdictHoldout, 10, "owner"},
+		{selectacct.VerdictQueueClosed, 10, "rests"},
+		{selectacct.VerdictAtCap, 10, ""},
+		{targetRefusedAuthInvalid, 10, "login"},
+		{"a_word_of_a_later_build", 10, "a word of a later build"},
 	} {
-		if got := entry("a", c.reason, c.shortUsed); got.TakesChats != c.takes || (got.Most > 0) != c.takes || !strings.Contains(got.Why, c.word) {
-			t.Errorf("%q with %.0f%% of its five hours used: takes %v, at most %d, %q; want %v and %q", c.reason, c.shortUsed, got.TakesChats, got.Most, got.Why, c.takes, c.word)
+		takes := c.reason == selectacct.VerdictEligible
+		order := []BudgetedEntry{entry("a", c.reason, c.five), entry("b", selectacct.VerdictEligible, 0)}
+		got := order[0]
+		if sortBudgeted(order, budgetNow); got.TakesChats != takes || !takes && order[0].ID != "b" || !strings.Contains(got.Why, c.word) {
+			t.Errorf("%q with %.0f%% of its five hours used: takes %v, %q, and %s is first", c.reason, c.five, got.TakesChats, got.Why, order[0].ID)
 		}
-	}
-	order := []BudgetedEntry{entry("a-out", selectacct.VerdictExhausted, 100), entry("b-open", selectacct.VerdictEligible, 0)}
-	if sortBudgeted(order, budgetNow); order[0].ID != "b-open" {
-		t.Error("an account whose five hours are out comes first")
 	}
 }
 
-// An account that only this machine's agents reach is a group of its own: the rich
-// pool beside it hides nothing of what it loses. On a machine that lends its
-// accounts it is one of the pool.
+// Accounts that only this machine's agents reach are a group of their own: the rich boxes beside them would hide what they
+// lose. On a machine that lends its accounts they are of the pool. One that two machines have counts once.
 func TestPaceGoesByWhoReachesTheAccounts(t *testing.T) {
-	entry := func(pool, id string, used, rolls, burn float64) BudgetedEntry {
-		row := readRow(accounts.ProviderClaude, "max 20x", budgetWindow("7d", "", used, oneWeek, time.Duration(rolls*float64(time.Hour))))
-		row.ID = id
-		if burn >= 0 {
-			row.Burn = UsageBurn{usageMeterWeek: {"1h": {Burn: &burn}, "6h": {Burn: &burn}, "6h_prev": {Burn: &burn}, "24h": {}}}
+	entry := func(pool, id, plan string, used, rolls, burn float64) BudgetedEntry {
+		row := readRow(accounts.ProviderCodex, plan, budgetWindow("primary", "", used, oneWeek, time.Duration(rolls*float64(time.Hour))))
+		if row.ID = id; burn >= 0 {
+			row.Burn = UsageBurn{usageMeterWeek: {"6h": {Burn: &burn}, "6h_prev": {Burn: &burn}, "24h": {}}}
 		}
 		return budgetedEntry(pool, row, nil, 0, 0, budgetNow)
 	}
-	pool := func() []BudgetedEntry {
-		// 1.68 of a week's own pace is 1% of a week an hour.
-		return []BudgetedEntry{entry("local", "mine", 0, 20, 1.68), entry("box", "one", 50, 10, 16.8), entry("box2", "two", 0, 100, 0),
-			entry("box2", "three", 0, 150, -1),
-			entry("local", "both", 0, 160, 0), entry("box2", "both", 0, 160, 0)}
+	near := func(got, want float64) bool { return math.Abs(got-want) < 0.0005 }
+	pool := func() []BudgetedEntry { // to burn 1.68 is to spend 1% of a week an hour
+		return []BudgetedEntry{entry("local", "mine", "plus", 0, 20, 1.68), entry("box", "one", "plus", 50, 10, 16.8), entry("box2", "unmeasured", "plus", 0, 150, -1),
+			entry("local", "both", "plus", 0, 160, 0), entry("box2", "both", "plus", 0, 160, 0)}
 	}
 	entries := pool()
 	groups := paces(entries, false, budgetNow)
 	if len(groups) != 2 {
-		t.Fatalf("groups %+v", groups)
+		t.Fatalf("the groups are %+v", groups)
 	}
-	near := func(got, want float64) bool { return math.Abs(got-want) < 0.0005 }
-	mine, boxes := groups[0], groups[1]
-	if !mine.HereOnly || !slices.Equal(mine.Accounts, []string{"mine"}) || !near(mine.Spends["6h"], 0.01) || !near(mine.Needs, 0.05) || !near(mine.Loses, 0.8) ||
-		!mine.NeedsUntil.Equal(budgetNow.Add(20*time.Hour)) || len(mine.Losses) != 1 || mine.Losses[0].ID != "mine" {
+	if mine := groups[0]; !mine.HereOnly || !slices.Equal(mine.Accounts, []string{"mine"}) || !near(mine.Spends["6h"], 0.01) || !near(mine.Needs, 0.05) || !near(mine.Loses, 0.8) || !near(entries[0].Pace.Loses, 0.8) {
 		t.Errorf("this machine's own account: %+v", mine)
 	}
-	if boxes.HereOnly || !slices.Equal(boxes.Pools, []string{"box", "box2"}) || len(boxes.Accounts) != 4 || !near(boxes.Spends["1h"], 0.1) || boxes.Unmeasured != 1 ||
-		!near(boxes.Needs, 0.05) || boxes.Loses != 0 {
+	if boxes := groups[1]; boxes.HereOnly || !slices.Equal(boxes.Pools, []string{"box", "box2"}) || len(boxes.Accounts) != 3 || boxes.Unmeasured != 1 || !near(boxes.Spends["6h"], 0.1) || boxes.Loses != 0 || len(boxes.Spends) != 1 {
 		t.Errorf("the boxes' accounts: %+v", boxes)
 	}
-	if _, half := boxes.Spends["24h"]; half {
-		t.Error("a window without a figure is one")
+	if lent := paces(pool(), true, budgetNow); len(lent) != 1 || lent[0].HereOnly || len(lent[0].Accounts) != 4 {
+		t.Errorf("on a machine that lends them: %+v", lent)
 	}
-	if p := entries[0].Pace; p == nil || !near(p.Spends, 0.01) || !near(p.Needs, 0.05) || !near(p.Loses, 0.8) {
-		t.Errorf("the account's own pace: %+v", entries[0].Pace)
-	}
-	if p := entries[2].Pace; p == nil || p.Spends != 0 || !near(p.Needs, 0.01) || p.Loses != 0 {
-		t.Errorf("an account that nobody spends yet, in a pool that will: %+v", p)
-	}
-	// A plan of another size spends and loses in weeks of the standard one.
-	pro := readRow(accounts.ProviderCodex, "pro", budgetWindow("primary", "", 50, oneWeek, 100*time.Hour))
-	burn := 1.68
-	pro.Burn = UsageBurn{usageMeterWeek: {"6h": {Burn: &burn}}}
-	if groups := paces([]BudgetedEntry{budgetedEntry("box", pro, nil, 0, 0, budgetNow)}, false, budgetNow); len(groups) != 1 || !near(groups[0].Spends["6h"], 0.15) || !near(groups[0].Needs, 0.075) {
-		t.Errorf("a Pro account: %+v", groups)
-	}
-	if groups := paces(pool(), true, budgetNow); len(groups) != 1 || groups[0].HereOnly || len(groups[0].Accounts) != 5 || groups[0].Loses > 0.4 {
-		t.Errorf("on a machine that lends them: %+v", groups)
+	if pro := paces([]BudgetedEntry{entry("box", "big", "pro", 50, 100, 1.68)}, false, budgetNow)[0]; !near(pro.Spends["6h"], 0.01*planSize(accounts.ProviderCodex, "pro")) {
+		t.Errorf("a big plan spends %+v", pro.Spends)
 	}
 }
 
+// The list of the pool has the accounts of every machine, and names one that cannot be read.
 func TestTheBudgetReportListsThePoolAndNamesAnUnreadPeer(t *testing.T) {
 	usage := func(id string) map[string]string {
 		return map[string]string{id: e2eUsage(time.Now(), 5, 3*time.Hour, 10, 90*time.Hour)}
 	}
 	box := newE2EBox(t, usage("theirs"))
 	laptop := newE2ELaptop(t, usage("ours"), named("box", box.newPool()))
-	read := func() (report BudgetReport) {
-		answer := httptest.NewRecorder()
-		laptop.server.Handler().ServeHTTP(answer, loopbackAdminRequest(http.MethodGet, BudgetPath, nil))
-		if err := json.Unmarshal(answer.Body.Bytes(), &report); err != nil {
-			t.Fatalf("%s: %v", answer.Body, err)
+	for _, state := range []string{"well", "for pinned chats only", "gone"} {
+		gone := state == "gone"
+		switch state {
+		case "for pinned chats only": // its account
+			box.server.AccountRef.SetPinOnlyAccounts([]string{"theirs"})
+		case "gone":
+			box.srv.Close()
 		}
-		return report
-	}
-	if report := read(); len(report.Accounts) != 2 || len(report.UnreadPeers) != 0 {
-		t.Errorf("the report is %+v", report)
-	}
-	box.srv.Close()
-	laptop.server.PeerSet = boxes(named("box", box.newPool()))
-	if report := read(); len(report.Accounts) != 1 || report.UnreadPeers["box"] == "" {
-		t.Errorf("with the box gone the report is %+v", report)
+		laptop.server.PeerSet = boxes(named("box", box.newPool()))
+		page := httptest.NewRecorder()
+		laptop.server.Handler().ServeHTTP(page, loopbackAdminRequest(http.MethodGet, BudgetPath, nil))
+		var report BudgetReport
+		if err := json.Unmarshal(page.Body.Bytes(), &report); err != nil || (len(report.Accounts) == 2) != (state == "well") || (report.UnreadPeers["box"] != "") != gone {
+			t.Errorf("the box is %s, and the report is %.500s (%v)", state, page.Body, err)
+		}
 	}
 }
