@@ -37,12 +37,18 @@ func read(name string) (id, suffix string, fast bool) {
 		own, foundry := strings.CutSuffix(strings.ReplaceAll(id, ".", "-"), "-fast")
 		id, fast = own, fast || foundry
 	}
-	id = snapshot.ReplaceAllString(id, "")
+	if listed[id] == "" {
+		id = snapshot.ReplaceAllString(id, "")
+	}
+	id = cmp.Or(listed[id], id)
 	if inUse := Versions(id); len(inUse) > 0 {
 		id = inUse[0].ID
 	}
 	return id, suffix, fast
 }
+
+// listed is the ID of each row, by itself and without the date of a snapshot.
+var listed map[string]string
 
 // familyOf is the family that an ID names: claude-opus of claude-opus-5-6, gpt-sol of gpt-6.2-sol. Of a Claude name the first
 // word counts, and of any other all that is no version.
@@ -139,8 +145,13 @@ func init() { use(table, families) }
 
 // use takes the rows of the table.
 func use(rows []Model, named []Family) {
-	table, versions, families = rows, map[string][]Model{}, nil
+	table, versions, families, listed = rows, map[string][]Model{}, nil, map[string]string{}
 	for _, row := range rows {
+		listed[row.ID] = row.ID
+	}
+	for _, row := range rows {
+		undated := snapshot.ReplaceAllString(row.ID, "")
+		listed[undated] = cmp.Or(listed[undated], row.ID)
 		family := familyOf(row.ID)
 		if !slices.ContainsFunc(versions[family], func(m Model) bool { return m.ID == row.ID }) {
 			versions[family] = append(versions[family], row)
