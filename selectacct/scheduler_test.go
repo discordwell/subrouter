@@ -40,13 +40,14 @@ func TestTwoProvidersMayShareAnID(t *testing.T) {
 
 // Which limit a model spends. One that has a limit of its own goes by that alone, by its whole name: "gpt-5.3-codex" is the
 // beginning of Spark's. Where another account shows such a limit and this one does not, Claude's still serves the model (PATCHES
-// §24) and Codex's does not. When nobody shows it, the provider has renamed it, and the account's own limit counts.
+// §24) and Codex's does not. When nobody shows it, the provider has renamed it, and the account's own limit counts. Where a model's
+// limit says nothing of its roll, the account's week still rolls: whoever forgot that took the week off every account.
 func TestWhichLimitAModelSpends(t *testing.T) {
 	const spark = "GPT-5.3-Codex-Spark"
 	page := func(provider account.Provider, id, model string, own, models float64) Score {
 		windows := []LimitWindow{{Name: "primary", UsedPercent: own, LimitWindowSeconds: weekSeconds, ResetAfterSeconds: 300000}}
 		if models >= 0 {
-			windows = append(windows, LimitWindow{Name: "model", Feature: model, UsedPercent: models, LimitWindowSeconds: weekSeconds, ResetAfterSeconds: 300000})
+			windows = append(windows, LimitWindow{Name: "model", Feature: model, UsedPercent: models, LimitWindowSeconds: weekSeconds}) // which often says no hour
 		}
 		score := ScoreFromLimitWindowsAt(id, 0, windows, time.Now())
 		score.Provider = provider
@@ -72,6 +73,10 @@ func TestWhichLimitAModelSpends(t *testing.T) {
 		s := onBudget(page(c.provider, "a", c.model, c.own, c.models), page(c.provider, "b", c.model, 10, c.beside)).ForModel(c.asks)
 		if got := !s.Exhausted(c.provider, "a"); got != c.serves {
 			t.Errorf("%s: it serves the model: %v, want %v", c.name, got, c.serves)
+		}
+		score, _ := s.KnownScore(c.provider, "a")
+		if _, known := score.SecondsToWeeklyReset(time.Now()); !known {
+			t.Errorf("%s: nobody knows when its week rolls", c.name)
 		}
 	}
 }
