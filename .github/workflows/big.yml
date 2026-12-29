@@ -69,8 +69,8 @@ jobs:
           # old is the build that the machines run now: the stories of updates go from it to this one, and back. This is the
           # only place that names it: change it in the commit after each deploy. While the laptop and the boxes run two
           # builds, name both with a comma, the boxes' first. upstream is the last commit that was merged from there: somebody comes
-          # from it to this build, and goes back.
-          - { name: "Every story of the net", test: "-skip TestWorlds", old: "ff158b35c706c18dcecff7b7ba55aadf6ac0785b", upstream: "ec86e8cb70df0007d83a477bec1c9d38f476f060" }
+          # from it to this build, and goes back. release is the commit of the last release before 0.3.0, for the same.
+          - { name: "Every story of the net", test: "-skip TestWorlds", old: "ff158b35c706c18dcecff7b7ba55aadf6ac0785b", upstream: "ec86e8cb70df0007d83a477bec1c9d38f476f060", release: "0e9722d170d062580e808c0f75e0b115917c1e91" }
           - { name: "Worlds of boxes", test: "-run 'TestWorlds/(a-box|two-boxes|tunnels)$'" }
           - { name: "Worlds of rented machines, late answers, shared resets", test: "-run 'TestWorlds/(rented|late-answers|shared-resets)$'" }
           # Every kind that the two before do not name, so a new one is played as well.
@@ -84,9 +84,10 @@ jobs:
       - name: Fetch the builds that the machines run now
         if: ${{ matrix.part.old }}
         run: |
-          git fetch --quiet --depth=1 origin $(echo "${{ matrix.part.old }}" | tr , ' ') ${{ matrix.part.upstream }}
+          git fetch --quiet --depth=1 origin $(echo "${{ matrix.part.old }}" | tr , ' ') ${{ matrix.part.upstream }} ${{ matrix.part.release }}
           echo "EDGE_OLD=${{ matrix.part.old }}" >> "$GITHUB_ENV"
           echo "EDGE_UPSTREAM=${{ matrix.part.upstream }}" >> "$GITHUB_ENV"
+          echo "EDGE_RELEASE=${{ matrix.part.release }}" >> "$GITHUB_ENV"
       - name: Let a program make a network of its own
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Play
@@ -137,8 +138,11 @@ jobs:
           git fetch --quiet --depth=1 origin "${upstream}"
           git worktree add --quiet --detach "$RUNNER_TEMP/from" "${upstream}"
           (cd "$RUNNER_TEMP/from" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/upstream" ./cmd/subrouter)
+          for file in subrouter_0.2.0_linux_amd64 install.sh SHA256SUMS; do # as it was published: new-linux.sh asks the checksums
+            curl -fsSL --retry 5 --create-dirs -o "$RUNNER_TEMP/release/$file" "https://github.com/discordwell/subrouter/releases/download/v0.2.0/$file"
+          done
           go build -o "$RUNNER_TEMP/subrouter" ./cmd/subrouter
-          deploy/docker/new-linux.sh "$RUNNER_TEMP/subrouter" "$RUNNER_TEMP/upstream"
+          deploy/docker/new-linux.sh "$RUNNER_TEMP/subrouter" "$RUNNER_TEMP/upstream" "$RUNNER_TEMP/release"
       - name: Build as a release does
         if: ${{ !cancelled() }}
         run: scripts/build-release.sh 0.0.0

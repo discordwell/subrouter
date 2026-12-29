@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """What rehearse-box-handover.sh runs inside its container.
 
-  upstream            the provider: answers, streams, or says nothing, as each turn asks
-  account <store>     write one Codex account that is good for a month
+  upstream            the provider: answers, streams, or says nothing, as each turn asks. An answer's id says whose login paid, and
+                      /tmp/asked has a line for each request
+  names               a name server on this machine that knows no name, and writes each that it is asked for to /tmp/names
+  account <store> [<name>]  write one Codex account that is good for a month
   load <out> <stop>   ask both listeners on new connections until <stop> exists
   hold <out> <stop>   open one silent and one streaming turn on each listener.
                       Once <stop> exists the streams end, and a silent turn
                       nobody has cut is given up
 """
-import base64, http.client, json, os, socket, ssl, sys, threading, time
+import base64, http.client, json, os, socket, socketserver, ssl, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = "Bearer " + (open("/tmp/turns-token").read().strip() if os.path.exists("/tmp/turns-token") else "")
@@ -22,6 +24,9 @@ class Upstream(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode("utf-8", "replace")
+        payer = "by-" + (self.headers.get("ChatGPT-Account-ID") or self.headers.get("Authorization") or "nobody").replace("-", "_").split("_")[-1]
+        with open("/tmp/asked", "a") as asked:
+            asked.write("%s %s %s\n" % (self.command, self.path.split("?")[0], payer))
         if "turn-stuck" in body:
             while self.connection.recv(1):  # until the daemon hangs up
                 pass
@@ -36,7 +41,12 @@ class Upstream(BaseHTTPRequestHandler):
                 n += 1
                 self.event({"type": "response.output_text.delta", "delta": str(n)})
                 time.sleep(0.5)
-        self.event({"type": "response.completed", "response": {"id": "r", "status": "completed"}})
+        if "/messages" in self.path:
+            self.event({"type": "message_start", "message": {"id": payer, "type": "message", "role": "assistant", "model": "claude", "content": [], "usage": {"input_tokens": 1, "output_tokens": 1}}})
+            self.event({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}})
+            self.event({"type": "message_stop"})
+        else:
+            self.event({"type": "response.completed", "response": {"id": payer, "status": "completed"}})
         self.close_connection = True
 
     def event(self, data):
@@ -45,6 +55,18 @@ class Upstream(BaseHTTPRequestHandler):
 
     def log_message(self, *_):
         pass
+
+
+class Names(socketserver.BaseRequestHandler):
+    def handle(self):
+        query, sock = self.request
+        at, name = 12, []
+        while query[at]:
+            name.append(query[at + 1:at + 1 + query[at]].decode("ascii", "replace"))
+            at += 1 + query[at]
+        with open("/tmp/names", "a") as asked:
+            asked.write(".".join(name) + "\n")
+        sock.sendto(query[:2] + b"\x81\x83" + query[4:6] + bytes(6) + query[12:at + 5], self.client_address)
 
 
 def connect(port, timeout):
@@ -135,23 +157,25 @@ def hold(out, stop):
         json.dump(results, f)
 
 
-def account(store):
+def account(store, name="worker"):
     def jwt(claims):
         part = lambda v: base64.urlsafe_b64encode(json.dumps(v).encode()).rstrip(b"=").decode()
         return "%s.%s.sig" % (part({"alg": "none"}), part(claims))
-    email, exp = "worker@example.com", int(time.time()) + 30 * 86400
-    auth = {"chatgpt_user_id": "user:" + email, "chatgpt_account_id": "acct_worker"}
+    email, exp = name + "@example.com", int(time.time()) + 30 * 86400
+    auth = {"chatgpt_user_id": "user:" + email, "chatgpt_account_id": "acct_" + name}
     os.makedirs(store, exist_ok=True)
     with open(os.path.join(store, email + ".json"), "w") as f:
         json.dump({"email": email, "oauthCredentialOrigin": "isolated-server-login", "addedAt": "2026-01-01T00:00:00Z",
                    "auth": {"auth_mode": "chatgpt", "tokens": {
                        "access_token": jwt({"exp": exp, "https://api.openai.com/auth": auth, "https://api.openai.com/profile": {"email": email}}),
                        "id_token": jwt({"exp": exp, "email": email, "https://api.openai.com/auth": auth}),
-                       "refresh_token": "made-up", "account_id": "acct_worker"}}}, f)
+                       "refresh_token": "made-up-" + name, "account_id": "acct_" + name}}}, f)
 
 
 if __name__ == "__main__":
     verb, args = sys.argv[1], sys.argv[2:]
     if verb == "upstream":
         ThreadingHTTPServer(("127.0.0.1", 9000), Upstream).serve_forever()
+    if verb == "names":
+        socketserver.ThreadingUDPServer(("127.0.0.1", 53), Names).serve_forever()
     {"account": account, "load": load, "hold": hold}[verb](*args)
