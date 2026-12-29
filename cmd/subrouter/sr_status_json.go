@@ -394,9 +394,9 @@ func (r srRunner) cloudStatusJSON(ctx context.Context) error {
 	if !config.HostedTenantReady() {
 		return fmt.Errorf("%s status --json needs usage data, which this credential storage does not provide; use %s status", r.programOrSubrouter(), r.programOrSubrouter())
 	}
-	statuses, err := client.UsageStatuses(ctx)
+	rows, err := hostedUsageRows(ctx, client)
 	if err != nil {
 		return err
 	}
-	return writeSRStatusJSON(r.out, usageRowsFromHostedStatuses(statuses), "", time.Now())
+	return writeSRStatusJSON(r.out, rows, "", time.Now())
 }

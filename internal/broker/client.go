@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/account"
-	"github.com/discordwell/subrouter/internal/accounts"
 )
 
 type Team struct {
@@ -164,34 +163,6 @@ type Client struct {
 	sessionFlights map[string]chan struct{}
 }
 
-type UsageStatus struct {
-	ID                 string                           `json:"id"`
-	Provider           accounts.Provider                `json:"provider"`
-	AuthMode           accounts.AuthMode                `json:"auth_mode"`
-	Email              string                           `json:"email,omitempty"`
-	Source             string                           `json:"source"`
-	AuthChecked        bool                             `json:"auth_checked"`
-	AuthValid          bool                             `json:"auth_valid"`
-	Refreshed          bool                             `json:"refreshed,omitempty"`
-	Error              string                           `json:"error,omitempty"`
-	Active             bool                             `json:"active,omitempty"`
-	KeyFingerprint     string                           `json:"key_fingerprint,omitempty"`
-	AssignedSessions   int                              `json:"assigned_sessions,omitempty"`
-	SessionsKnown      bool                             `json:"sessions_known,omitempty"`
-	PlanType           string                           `json:"plan_type,omitempty"`
-	QuotaStatus        string                           `json:"quota_status,omitempty"`
-	AccountIdentity    string                           `json:"account_identity,omitempty"`
-	QuotaUsageKnown    bool                             `json:"quota_usage_known,omitempty"`
-	ProviderHealth     string                           `json:"provider_health,omitempty"`
-	ProviderModels     *int                             `json:"provider_models,omitempty"`
-	ProviderEndpoints  []string                         `json:"provider_endpoints,omitempty"`
-	Windows            []accounts.UsageWindow           `json:"windows,omitempty"`
-	Credits            *accounts.CreditsInfo            `json:"credits,omitempty"`
-	ComplimentaryReset *accounts.ComplimentaryResetInfo `json:"complimentary_reset,omitempty"`
-	ExtraUsage         *accounts.ExtraUsageInfo         `json:"extra_usage,omitempty"`
-	UsageFetchedAt     time.Time                        `json:"usage_fetched_at,omitzero"`
-}
-
 type leaseRef struct {
 	AccountID            string
 	CredentialGeneration int
@@ -301,25 +272,13 @@ func (c *Client) ListAccounts(ctx context.Context) ([]SharedAccount, error) {
 	return response.Accounts, nil
 }
 
-func (c *Client) UsageStatuses(ctx context.Context) ([]UsageStatus, error) {
+// UsageStatus reads the tenant's page of its accounts (proxy.AccountUsageStatus, which this package cannot import) into rows.
+// Never with ?refresh=1, which has every account read anew and its token renewed.
+func (c *Client) UsageStatus(ctx context.Context, rows any) error {
 	if !c.Config.HostedTenantReady() {
-		return nil, errors.New("hosted usage status requires a hosted tenant")
+		return errors.New("hosted usage status requires a hosted tenant")
 	}
-	var statuses []UsageStatus
-	// The plain cached read, not upstream #497's ?refresh=1: against a
-	// subrouter tenant that forces a live sweep, and every sweep refreshes
-	// every account's token (ops/PATCHES.md §44). The CLI sends
-	// it nowhere in this fork.
-	if err := c.doHostedJSON(
-		ctx,
-		http.MethodGet,
-		"/_subrouter/usage-status",
-		nil,
-		&statuses,
-	); err != nil {
-		return nil, err
-	}
-	return statuses, nil
+	return c.doHostedJSON(ctx, http.MethodGet, "/_subrouter/usage-status", nil, rows)
 }
 
 // UploadQwenConsoleCredential copies an account-scoped Alibaba console

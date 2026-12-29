@@ -28,7 +28,6 @@ import (
 	agentgrok "github.com/discordwell/subrouter/internal/agents/grok"
 	agentkimi "github.com/discordwell/subrouter/internal/agents/kimi"
 	agentqwen "github.com/discordwell/subrouter/internal/agents/qwen"
-	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/selectacct"
@@ -1372,9 +1371,9 @@ func TestStatusHelpCoversEveryConfiguredProvider(t *testing.T) {
 }
 
 func TestRemoteQwenKeyFingerprintRequiresSelectedAccount(t *testing.T) {
-	statuses := []remoteServerUsageStatus{
-		{ID: "qwen-token:other", KeyFingerprint: "key:1111111111"},
-		{ID: "qwen-token:work", KeyFingerprint: "key:2222222222"},
+	statuses := []proxy.AccountUsageStatus{
+		{AccountStatus: proxy.AccountStatus{ID: "qwen-token:other"}, KeyFingerprint: "key:1111111111"},
+		{AccountStatus: proxy.AccountStatus{ID: "qwen-token:work"}, KeyFingerprint: "key:2222222222"},
 	}
 	got, err := remoteQwenKeyFingerprint(statuses, "qwen-token:work")
 	if err != nil || got != "key:2222222222" {
@@ -1383,7 +1382,7 @@ func TestRemoteQwenKeyFingerprintRequiresSelectedAccount(t *testing.T) {
 	if _, err := remoteQwenKeyFingerprint(statuses, "qwen-token:missing"); err == nil {
 		t.Fatal("missing selected remote Qwen account was accepted")
 	}
-	if _, err := remoteQwenKeyFingerprint([]remoteServerUsageStatus{{ID: "qwen-token:work"}}, "qwen-token:work"); err == nil {
+	if _, err := remoteQwenKeyFingerprint([]proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{ID: "qwen-token:work"}}}, "qwen-token:work"); err == nil {
 		t.Fatal("empty remote Qwen fingerprint was accepted")
 	}
 }
@@ -2321,7 +2320,7 @@ func TestSRRecommendsButDoesNotSwitchWhenActiveCodexLoginIsExhausted(t *testing.
 		before[i] = read(path)
 	}
 
-	serveLocalDaemonUsage(t, []remoteServerUsageStatus{
+	serveLocalDaemonUsage(t, []proxy.AccountUsageStatus{
 		codexRow("alice@example.com", true, 100, 100),
 		codexRow("bob@example.com", false, 1, 1),
 	}, true, nil)
@@ -2502,7 +2501,7 @@ func TestSRPickSwitchesToRecommendedAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	serveLocalDaemonUsage(t, []remoteServerUsageStatus{
+	serveLocalDaemonUsage(t, []proxy.AccountUsageStatus{
 		codexRow("alice@example.com", true, 0, 80),
 		codexRow("bob@example.com", false, 0, 1),
 	}, true, nil)
@@ -2557,7 +2556,7 @@ func TestSRPickSucceedsWhenRecommendedActiveHasQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	serveLocalDaemonUsage(t, []remoteServerUsageStatus{codexRow("alice@example.com", true, 20, 20)}, true, nil)
+	serveLocalDaemonUsage(t, []proxy.AccountUsageStatus{codexRow("alice@example.com", true, 20, 20)}, true, nil)
 	var out bytes.Buffer
 	runner := srRunner{
 		store:  store,
@@ -2591,7 +2590,7 @@ func TestSRPickFailsWhenNoRecommendedAccountHasQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	serveLocalDaemonUsage(t, []remoteServerUsageStatus{codexRow("alice@example.com", true, 100, 100)}, true, nil)
+	serveLocalDaemonUsage(t, []proxy.AccountUsageStatus{codexRow("alice@example.com", true, 100, 100)}, true, nil)
 	var out bytes.Buffer
 	runner := srRunner{
 		store:  store,
@@ -2637,7 +2636,7 @@ func TestSRDefaultShowsCookedAccountAndDoesNotPromptWhenAllCooked(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	serveLocalDaemonUsage(t, []remoteServerUsageStatus{codexRow("alice@example.com", true, 0, 100)}, true, nil)
+	serveLocalDaemonUsage(t, []proxy.AccountUsageStatus{codexRow("alice@example.com", true, 0, 100)}, true, nil)
 	var out bytes.Buffer
 	runner := srRunner{
 		store:  store,
@@ -2683,7 +2682,7 @@ func TestSRDefaultShowsTemporarilyCookedAccountWhenShortWindowConsumed(t *testin
 		t.Fatal(err)
 	}
 
-	serveLocalDaemonUsage(t, []remoteServerUsageStatus{codexRow("alice@example.com", true, 100, 55)}, true, nil)
+	serveLocalDaemonUsage(t, []proxy.AccountUsageStatus{codexRow("alice@example.com", true, 100, 55)}, true, nil)
 	var out bytes.Buffer
 	runner := srRunner{
 		store:  store,
@@ -2761,7 +2760,7 @@ func TestSRInteractiveRefusesTemporarilyCookedSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	serveLocalDaemonUsage(t, []remoteServerUsageStatus{
+	serveLocalDaemonUsage(t, []proxy.AccountUsageStatus{
 		codexRow("active@example.com", true, 0, 20),
 		codexRow("temp@example.com", false, 100, 20),
 	}, true, nil)
@@ -2817,7 +2816,7 @@ func TestSRInteractiveRefusesCookedSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	serveLocalDaemonUsage(t, []remoteServerUsageStatus{
+	serveLocalDaemonUsage(t, []proxy.AccountUsageStatus{
 		codexRow("active@example.com", true, 0, 0),
 		codexRow("cooked@example.com", false, 0, 100),
 	}, true, nil)
@@ -2873,7 +2872,7 @@ func TestSRSwitchRefusesCookedAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	serveLocalDaemonUsage(t, []remoteServerUsageStatus{
+	serveLocalDaemonUsage(t, []proxy.AccountUsageStatus{
 		codexRow("active@example.com", true, 0, 0),
 		codexRow("cooked@example.com", false, 0, 100),
 	}, true, nil)
@@ -3969,9 +3968,10 @@ func usageResponseWindows(primaryUsedPercent, secondaryUsedPercent float64) *htt
 // §36). A revoked OAuth row says re-auth and names the command.
 func TestRevokedClaudeServerRowNamesTheReauthCommand(t *testing.T) {
 	t.Setenv("COLUMNS", "200")
-	rows := usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{{
-		ID: "chip-6", Email: "chip-6@corp.example", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth,
-		RevokedSince: time.Date(2026, 10, 9, 1, 0, 0, 0, time.UTC), RevokedKind: "revoked",
+	rows := usageRowsFromServerUsageStatuses([]proxy.AccountUsageStatus{{
+		AccountStatus: proxy.AccountStatus{ID: "chip-6", Email: "chip-6@corp.example", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
+		RevokedSince:  time.Date(2026, 10, 9, 1, 0, 0, 0, time.UTC),
+		RevokedKind:   "revoked",
 	}})
 	if len(rows) != 1 || rows[0].err != nil {
 		t.Fatalf("rows = %+v, want one revoked row without an error", rows)
@@ -3994,17 +3994,11 @@ func TestUsageErrorFootnoteShowsProviderAndReaddCommand(t *testing.T) {
 	// as its email, and the row shows that; the hint must name the profile ID,
 	// or `sr claude addr <email>` on the server signs in a new profile beside
 	// the dead one.
-	serverRows := usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{
+	serverRows := usageRowsFromServerUsageStatuses([]proxy.AccountUsageStatus{
+		{AccountStatus: proxy.AccountStatus{ID: "chip-5", Email: "user@corp.example", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Error: "Claude OAuth refresh failed: 400 Bad Request: invalid_grant"}},
+		{AccountStatus: proxy.AccountStatus{ID: "old-token", Email: "old@corp.example", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Error: `Claude profile "old-token" has no usable credential: setup token expired 2026-09-01; re-add with 'sr claude add old-token'`}},
 		{
-			ID: "chip-5", Email: "user@corp.example", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth,
-			Error: "Claude OAuth refresh failed: 400 Bad Request: invalid_grant",
-		},
-		{
-			ID: "old-token", Email: "old@corp.example", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth,
-			Error: `Claude profile "old-token" has no usable credential: setup token expired 2026-09-01; re-add with 'sr claude add old-token'`,
-		},
-		{
-			ID: "codex-owner-1a", Label: "tin@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth,
+			AccountStatus: proxy.AccountStatus{ID: "codex-owner-1a", Label: "tin@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
 			LoginUnusable: "the provider answered 401 Unauthorized to a turn",
 		},
 	}, "box")
@@ -4071,10 +4065,10 @@ func TestUsageErrorFootnoteShowsProviderAndReaddCommand(t *testing.T) {
 	}
 	// Hosted cmux storage is the exception: there `sr add claude` is that
 	// storage's own add, the only way back in.
-	hosted := usageRowsFromHostedStatuses([]broker.UsageStatus{{
+	hosted := usageRowsFromHostedStatuses([]proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{
 		ID: "team-claude", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth,
 		Error: "Claude OAuth refresh failed: 400 Bad Request: invalid_grant",
-	}})
+	}}})
 	out.Reset()
 	displayUsageRows(&out, "sr", hosted, false)
 	if !strings.Contains(out.String(), "invalid_grant (re-add with: sr add claude)") {
@@ -4493,10 +4487,9 @@ func TestQwenValidatedKeyWithoutTelemetryIsReadyButKnownExhaustionBlocks(t *test
 }
 
 func TestRemoteQwenValidatedKeyKeepsTelemetryFailureSeparate(t *testing.T) {
-	rows := usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{{
-		ID: "qwen-token:work", Provider: accounts.ProviderQwenToken, AuthMode: accounts.AuthModeAPIKey,
-		AuthChecked: true, AuthValid: true, QuotaStatus: "login needed",
-		Error: "Qwen console login needed",
+	rows := usageRowsFromServerUsageStatuses([]proxy.AccountUsageStatus{{
+		AccountStatus: proxy.AccountStatus{ID: "qwen-token:work", Provider: accounts.ProviderQwenToken, AuthMode: accounts.AuthModeAPIKey, AuthChecked: true, AuthValid: true, Error: "Qwen console login needed"},
+		QuotaStatus:   "login needed",
 	}})
 	if len(rows) != 1 {
 		t.Fatalf("rows = %+v", rows)
@@ -4509,10 +4502,8 @@ func TestRemoteQwenValidatedKeyKeepsTelemetryFailureSeparate(t *testing.T) {
 }
 
 func TestUsageRowsFromServerPreserveKeyIdentityAndSessions(t *testing.T) {
-	rows := usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{{
-		ID:               "qwen-token:large-plan",
-		Provider:         accounts.ProviderQwenToken,
-		AuthMode:         accounts.AuthModeAPIKey,
+	rows := usageRowsFromServerUsageStatuses([]proxy.AccountUsageStatus{{
+		AccountStatus:    proxy.AccountStatus{ID: "qwen-token:large-plan", Provider: accounts.ProviderQwenToken, AuthMode: accounts.AuthModeAPIKey},
 		KeyFingerprint:   "key:1234567890",
 		AssignedSessions: 3,
 		SessionsKnown:    true,
@@ -4523,9 +4514,9 @@ func TestUsageRowsFromServerPreserveKeyIdentityAndSessions(t *testing.T) {
 }
 
 func TestUsageRowsFromServerApplyKimiAPIKeyQuota(t *testing.T) {
-	rows := usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{{
-		ID: "kimi:work-key", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeAPIKey,
-		AuthChecked: true, AuthValid: true, QuotaUsageKnown: true,
+	rows := usageRowsFromServerUsageStatuses([]proxy.AccountUsageStatus{{
+		AccountStatus:   proxy.AccountStatus{ID: "kimi:work-key", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeAPIKey, AuthChecked: true, AuthValid: true},
+		QuotaUsageKnown: true,
 		Windows: []accounts.UsageWindow{
 			{Name: "5h", UsedPercent: 100, LimitWindowSeconds: int64((5 * time.Hour) / time.Second), ResetAfterSeconds: 900},
 			{Name: "weekly", UsedPercent: 20, LimitWindowSeconds: int64((7 * 24 * time.Hour) / time.Second)},
@@ -4537,9 +4528,9 @@ func TestUsageRowsFromServerApplyKimiAPIKeyQuota(t *testing.T) {
 }
 
 func TestUsageRowsFromServerRecommendAValidatedKimiAPIKey(t *testing.T) {
-	rows := usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{{
-		ID: "kimi:healthy", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeAPIKey,
-		AuthChecked: true, AuthValid: true, QuotaUsageKnown: true,
+	rows := usageRowsFromServerUsageStatuses([]proxy.AccountUsageStatus{{
+		AccountStatus:   proxy.AccountStatus{ID: "kimi:healthy", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeAPIKey, AuthChecked: true, AuthValid: true},
+		QuotaUsageKnown: true,
 		Windows: []accounts.UsageWindow{
 			{Name: "5h", UsedPercent: 10, LimitWindowSeconds: int64((5 * time.Hour) / time.Second)},
 			{Name: "weekly", UsedPercent: 20, LimitWindowSeconds: int64((7 * 24 * time.Hour) / time.Second)},

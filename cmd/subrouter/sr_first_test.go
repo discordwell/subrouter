@@ -17,7 +17,7 @@ import (
 // and answers with status and entry.
 func askFirst(t *testing.T, status int, entry proxy.BudgetedEntry, args ...string) (out string, exit int, asked []proxy.FirstRequest) {
 	t.Helper()
-	daemon := &resetDaemonFake{t: t, statuses: []remoteServerUsageStatus{{ID: "held", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Windows: claudeWindows(0, 90)}}}
+	daemon := &resetDaemonFake{t: t, statuses: []proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{ID: "held", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}, Windows: claudeWindows(0, 90)}}}
 	store := resetMachine(t, daemon)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != proxy.FirstPath {
@@ -95,7 +95,7 @@ func TestEveryPageSaysWhoIsFirst(t *testing.T) {
 	row := boxAccounts()[0]
 	row.ID, row.First = "chip-4", &proxy.First{Until: time.Date(2030, 1, 5, 23, 0, 0, 0, time.Local), By: "laptop"}
 	row.Normalized.NewSession = &selectacct.NewSessionVerdict{Eligible: true, Reason: selectacct.VerdictEligible, LiveSessions: 5, AllowedSessions: 64}
-	rows := usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{row})
+	rows := usageRowsFromServerUsageStatuses([]proxy.AccountUsageStatus{row})
 	var out strings.Builder
 	displayUsageRows(&out, "sr", rows, false)
 	printRowNotes(&out, "sr", rows)

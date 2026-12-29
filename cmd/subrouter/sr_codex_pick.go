@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/proxy"
 	"golang.org/x/term"
 )
 
@@ -79,7 +80,7 @@ func resolveCodexLaunchAccount(ctx context.Context, server srServerConfig, optio
 	if err != nil {
 		return "", false, fmt.Errorf("load Codex accounts from server %s: %w", server.Name, err)
 	}
-	var eligible []remoteServerAccount
+	var eligible []proxy.AccountStatus
 	for _, account := range inventory {
 		if account.Provider == accounts.ProviderCodex && strings.TrimSpace(account.ID) != "" {
 			eligible = append(eligible, account)
@@ -88,7 +89,7 @@ func resolveCodexLaunchAccount(ctx context.Context, server srServerConfig, optio
 	if len(eligible) == 0 {
 		return "", false, fmt.Errorf("no Codex accounts are available on server %s", server.Name)
 	}
-	var statuses []remoteServerUsageStatus
+	var statuses []proxy.AccountUsageStatus
 	if options.selector != "" {
 		// A named account is refused when broken, so judge it on live usage,
 		// never on a cached copy from before it recovered.

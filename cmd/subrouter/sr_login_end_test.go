@@ -12,19 +12,20 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 func TestStatusSaysALoginIsAboutToEnd(t *testing.T) {
 	now := time.Now()
-	row := func(id string, days int, message string) remoteServerUsageStatus {
-		status := remoteServerUsageStatus{ID: id, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: message == "", Error: message}
+	row := func(id string, days int, message string) proxy.AccountUsageStatus {
+		status := proxy.AccountUsageStatus{AccountStatus: proxy.AccountStatus{ID: id, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: message == "", Error: message}}
 		if days != 0 {
 			status.LoginEndsAt = now.Add(time.Duration(days) * 24 * time.Hour)
 		}
 		return status
 	}
 	var out bytes.Buffer
-	displayUsageRows(&out, "sr", usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{
+	displayUsageRows(&out, "sr", usageRowsFromServerUsageStatuses([]proxy.AccountUsageStatus{
 		row("soon", 6, ""), row("later", 20, ""), row("unknown", 0, ""),
 		row("ended", 1, "Claude OAuth refresh failed: 400 Bad Request: invalid_grant"),
 	}), false)

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -218,13 +219,13 @@ steady       60%    80%      3d     ?
 // plan is the string that a row carries, never the table's label, and a field
 // that nobody knows is null and not left out.
 func TestStatusJSONOfTheTableFixtureIsUnchanged(t *testing.T) {
-	var statuses []remoteServerUsageStatus
+	var statuses []proxy.AccountUsageStatus
 	for _, path := range []string{"testdata/sr_status_grid_usage_status.json", srStatusUsageFixture} {
 		body, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var pool []remoteServerUsageStatus
+		var pool []proxy.AccountUsageStatus
 		if err := json.Unmarshal(body, &pool); err != nil {
 			t.Fatal(err)
 		}
@@ -253,7 +254,7 @@ func TestASpendCapWithoutFiguresIsSpent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	row := usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{{ID: "capped@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Windows: read.Windows}})[0]
+	row := usageRowsFromServerUsageStatuses([]proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{ID: "capped@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth}, Windows: read.Windows}})[0]
 	if err := ensureUsageRowSwitchable("sr", row); err == nil || !strings.Contains(err.Error(), "spend cap reached") {
 		t.Errorf("a switch to it is refused with %v, want the spend cap", err)
 	}

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // The refresh token the stub `claude` writes for every browser login.
@@ -235,7 +236,7 @@ func TestOAuthAddKeepsTheLoginWhenTheMoveFails(t *testing.T) {
 func TestOAuthAddDoesNotCountACodexRowWithItsName(t *testing.T) {
 	m := noDefaultMachine(t, "home", "box2")
 	armBox(m.boxes["box2"], func(b *grammarBox) {
-		b.others = []remoteServerAccount{{ID: grammarLoginEmail, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth}}
+		b.others = []proxy.AccountStatus{{ID: grammarLoginEmail, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth}}
 	})
 	out, err := m.run("sr", "claude", "addr")
 	if err != nil {

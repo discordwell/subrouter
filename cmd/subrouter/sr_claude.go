@@ -457,7 +457,7 @@ func (r srRunner) pickClaudeProxyAccount(ctx context.Context, route claudeProxyR
 	// Usage is display-only and can be slow; fetch it alongside the inventory
 	// so its bounded wait overlaps the account listing.
 	type pickerUsage struct {
-		statuses []remoteServerUsageStatus
+		statuses []proxy.AccountUsageStatus
 		notice   string
 	}
 	usage := make(chan pickerUsage, 1)
@@ -469,7 +469,7 @@ func (r srRunner) pickClaudeProxyAccount(ctx context.Context, route claudeProxyR
 	if err != nil {
 		return "", "", false, fmt.Errorf("load Claude accounts from server %s: %w", server.Name, err)
 	}
-	eligible := make([]remoteServerAccount, 0, len(inventory))
+	eligible := make([]proxy.AccountStatus, 0, len(inventory))
 	for _, account := range inventory {
 		if account.Provider == accounts.ProviderClaude && account.AuthMode == accounts.AuthModeOAuth && validClaudeProxyAccountID(strings.TrimSpace(account.ID)) {
 			eligible = append(eligible, account)
@@ -535,7 +535,7 @@ const accountPickerUsageMaxAge = 15 * time.Minute
 // line's short-lived cache, waits at most accountPickerUsageWait for a fresh
 // copy, and otherwise returns a recent cached copy (with a notice for the
 // caller to print) or none (the picker then orders by name).
-func (r srRunner) accountPickerUsage(ctx context.Context, server srServerConfig) ([]remoteServerUsageStatus, string) {
+func (r srRunner) accountPickerUsage(ctx context.Context, server srServerConfig) ([]proxy.AccountUsageStatus, string) {
 	ledger := newSessionLedger(r.store.StoreDir())
 	fetchCtx, cancel := context.WithTimeout(ctx, accountPickerUsageWait)
 	defer cancel()
@@ -692,7 +692,7 @@ func (r srRunner) claudeAccountUnusableForResume(ctx context.Context, server srS
 	if err != nil || !available {
 		return false
 	}
-	picker := newClaudeAccountPicker([]remoteServerAccount{{ID: accountID, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}}, statuses)
+	picker := newClaudeAccountPicker([]proxy.AccountStatus{{ID: accountID, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}}, statuses)
 	if len(picker.entries) != 1 || !picker.entries[0].hasRow {
 		return false
 	}
@@ -739,16 +739,16 @@ func (r srRunner) resolveClaudeProxyAccount(ctx context.Context, server srServer
 	return accountID, nil
 }
 
-func resolveClaudeProxyAccountSelector(inventory []remoteServerAccount, selector string) (string, error) {
+func resolveClaudeProxyAccountSelector(inventory []proxy.AccountStatus, selector string) (string, error) {
 	selector = strings.TrimSpace(selector)
 	if selector == "" {
 		return "", fmt.Errorf("Claude account/profile selector cannot be empty")
 	}
 	type match struct {
-		account remoteServerAccount
+		account proxy.AccountStatus
 		exact   bool
 	}
-	findMatches := func(candidates []remoteServerAccount) []match {
+	findMatches := func(candidates []proxy.AccountStatus) []match {
 		matches := make([]match, 0)
 		for _, account := range candidates {
 			id := strings.TrimSpace(account.ID)
@@ -762,7 +762,7 @@ func resolveClaudeProxyAccountSelector(inventory []remoteServerAccount, selector
 		}
 		return matches
 	}
-	eligible := make([]remoteServerAccount, 0, len(inventory))
+	eligible := make([]proxy.AccountStatus, 0, len(inventory))
 	for _, account := range inventory {
 		if account.Provider == accounts.ProviderClaude && account.AuthMode == accounts.AuthModeOAuth {
 			eligible = append(eligible, account)
@@ -793,7 +793,7 @@ func resolveClaudeProxyAccountSelector(inventory []remoteServerAccount, selector
 	if len(matches) == 0 {
 		return "", fmt.Errorf("Claude account/profile %q was not found in the current account inventory", selector)
 	}
-	unique := make(map[string]remoteServerAccount, len(matches))
+	unique := make(map[string]proxy.AccountStatus, len(matches))
 	for _, candidate := range matches {
 		key := strings.ToLower(string(candidate.account.Provider)) + "\x00" +
 			strings.ToLower(string(candidate.account.AuthMode)) + "\x00" +
@@ -803,7 +803,7 @@ func resolveClaudeProxyAccountSelector(inventory []remoteServerAccount, selector
 	if len(unique) != 1 {
 		return "", fmt.Errorf("account/profile selector %q is ambiguous; use the exact Claude account ID or profile label", selector)
 	}
-	var account remoteServerAccount
+	var account proxy.AccountStatus
 	for _, candidate := range unique {
 		account = candidate
 	}

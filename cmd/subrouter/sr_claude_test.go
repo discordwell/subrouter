@@ -1212,7 +1212,7 @@ func launchOnHosted(t *testing.T, url string) {
 }
 
 func TestResolveClaudeProxyAccountSelectorFailsClosed(t *testing.T) {
-	inventory := []remoteServerAccount{
+	inventory := []proxy.AccountStatus{
 		{ID: "claude-profile-1", Label: "account-one", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
 		{ID: "claude-profile-2", Label: "account-two", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
 		{ID: "claude-profile-1", Label: "same-id-codex", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
@@ -1267,7 +1267,7 @@ func TestSRClaudeProxyPinnedAccountsLaunchInParallelWithoutSharedMutation(t *tes
 		requestMu.Lock()
 		accountRequests++
 		requestMu.Unlock()
-		_ = json.NewEncoder(w).Encode([]remoteServerAccount{
+		_ = json.NewEncoder(w).Encode([]proxy.AccountStatus{
 			{ID: "claude-profile-1", Label: "account-one", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
 			{ID: "claude-profile-2", Label: "account-two", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
 		})
@@ -1388,7 +1388,7 @@ printf '%s\n' "$CLAUDE_CONFIG_DIR" > "$RECORD_DIR/$marker.config"
 func TestSRClaudeProxyPinnedAccountValidationFailsBeforeLaunch(t *testing.T) {
 	home := t.TempDir()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		_ = json.NewEncoder(w).Encode([]remoteServerAccount{
+		_ = json.NewEncoder(w).Encode([]proxy.AccountStatus{
 			{ID: "claude-profile-1", Label: "account-one", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
 		})
 	}))
@@ -1650,7 +1650,7 @@ func TestSRClaudeProxyAccountPickerPinsTheChosenAccount(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		_ = json.NewEncoder(w).Encode([]remoteServerAccount{
+		_ = json.NewEncoder(w).Encode([]proxy.AccountStatus{
 			{ID: "claude-one", Label: "Same ID Codex", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
 			{ID: "claude-one", Label: "Account One", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
 			{ID: "claude-two", Label: "Account Two", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},

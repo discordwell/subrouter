@@ -17,6 +17,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agentrun"
+	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
 
@@ -264,7 +265,7 @@ func (r srRunner) agentAccount(ctx context.Context, cli agentrun.CLI, conversati
 	case names[id] != "":
 		return names[id]
 	}
-	var statuses []remoteServerUsageStatus
+	var statuses []proxy.AccountUsageStatus
 	if on == "" {
 		statuses, _, _ = r.fetchServerUsageStatusesAt(ctx, local, usageStatusSnapshotRoute)
 	} else if peers, _, err := fetchLocalPeerView(r, ctx); err == nil {

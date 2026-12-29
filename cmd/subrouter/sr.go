@@ -4183,30 +4183,6 @@ func formatAge(value string) string {
 	}
 }
 
-func fmtUSD(n float64) string {
-	switch {
-	case n == 0:
-		return "$0"
-	case n < 0.01:
-		return fmt.Sprintf("$%.4f", n)
-	case n < 1:
-		return fmt.Sprintf("$%.3f", n)
-	default:
-		return fmt.Sprintf("$%.2f", n)
-	}
-}
-
-func fmtTokens(n int64) string {
-	switch {
-	case n >= 1_000_000:
-		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
-	case n >= 1_000:
-		return fmt.Sprintf("%.1fK", float64(n)/1_000)
-	default:
-		return strconv.FormatInt(n, 10)
-	}
-}
-
 func maskSecret(value string) string {
 	if len(value) <= 18 {
 		return value

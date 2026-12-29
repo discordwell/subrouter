@@ -17,6 +17,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
 
@@ -229,7 +230,7 @@ func TestAccountPickerUsageDoesNotWaitOnSlowServer(t *testing.T) {
 	runner := srRunner{store: accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}, out: io.Discard, errOut: io.Discard, client: http.DefaultClient}
 	config := srServerConfig{Name: "team", URL: server.URL}
 	ledger := newSessionLedger(runner.store.StoreDir())
-	cached := []remoteServerUsageStatus{{ID: "cached-account"}}
+	cached := []proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{ID: "cached-account"}}}
 	if err := ledger.writeJSON(sessionUsageCachePath(ledger, config.Name), sessionUsageCache{FetchedAt: time.Now().Add(-time.Minute), Statuses: cached}); err != nil {
 		t.Fatal(err)
 	}

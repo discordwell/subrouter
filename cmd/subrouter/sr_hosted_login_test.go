@@ -674,10 +674,10 @@ func TestHostedDefaultOutputUsesUsageDashboard(t *testing.T) {
 			http.Error(w, "unexpected request", http.StatusBadRequest)
 			return
 		}
-		_ = json.NewEncoder(w).Encode([]broker.UsageStatus{{
-			ID: "hosted@example.com", Provider: accounts.ProviderCodex,
-			AuthMode: accounts.AuthModeOAuth, Email: "hosted@example.com",
-			AuthChecked: true, AuthValid: true, PlanType: "pro",
+		_ = json.NewEncoder(w).Encode([]proxy.AccountUsageStatus{{
+			AccountStatus: proxy.AccountStatus{ID: "hosted@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth,
+				Email: "hosted@example.com", AuthChecked: true, AuthValid: true},
+			PlanType: "pro",
 			Windows: []accounts.UsageWindow{{
 				Name: "weekly", UsedPercent: 25,
 				LimitWindowSeconds: int64((7 * 24 * time.Hour) / time.Second),
@@ -732,7 +732,7 @@ func TestHostedDefaultOutputWithoutAccountsSaysHowToAdd(t *testing.T) {
 	}
 	tenantKey := "srt_0123456789abcdef0123456789abcdef"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode([]broker.UsageStatus{})
+		_ = json.NewEncoder(w).Encode([]proxy.AccountUsageStatus{})
 	}))
 	defer server.Close()
 	configPath := filepath.Join(t.TempDir(), "cloud.json")
@@ -773,7 +773,7 @@ func TestHostedDefaultOutputHonorsExplicitLocalServer(t *testing.T) {
 			var requests int
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests++
-				_ = json.NewEncoder(w).Encode([]broker.UsageStatus{})
+				_ = json.NewEncoder(w).Encode([]proxy.AccountUsageStatus{})
 			}))
 			defer server.Close()
 			configPath := filepath.Join(t.TempDir(), "cloud.json")

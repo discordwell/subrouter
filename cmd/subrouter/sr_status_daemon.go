@@ -51,8 +51,8 @@ var (
 
 // localDaemonUsageStatuses is the daemon's page of its own accounts. available
 // is false for a daemon from before the route.
-func (r srRunner) localDaemonUsageStatuses(ctx context.Context) ([]remoteServerUsageStatus, bool, error) {
-	var statuses []remoteServerUsageStatus
+func (r srRunner) localDaemonUsageStatuses(ctx context.Context) ([]proxy.AccountUsageStatus, bool, error) {
+	var statuses []proxy.AccountUsageStatus
 	available, err := r.daemonPage(ctx, usageStatusRoute, &statuses)
 	return statuses, available, err
 }
@@ -218,7 +218,7 @@ func (r srRunner) localRows(ctx context.Context) (rows []srUsageRow, notice stri
 		// It is reading them, and that takes long: it has the last reading.
 		lastCtx, cancel := context.WithTimeout(ctx, lastFiguresBudget)
 		defer cancel()
-		var last []remoteServerUsageStatus
+		var last []proxy.AccountUsageStatus
 		if ok, lastErr := r.daemonPage(lastCtx, usageStatusSnapshotRoute, &last); ok && lastErr == nil {
 			return localRowsFromDaemonUsage(last), lastFiguresNotice(last, time.Now()), nil
 		}
@@ -231,7 +231,7 @@ func (r srRunner) localRows(ctx context.Context) (rows []srUsageRow, notice stri
 
 // lastFiguresNotice says that a new reading was not to be had, and how old the
 // oldest of the figures below it is.
-func lastFiguresNotice(statuses []remoteServerUsageStatus, now time.Time) string {
+func lastFiguresNotice(statuses []proxy.AccountUsageStatus, now time.Time) string {
 	var oldest time.Time
 	for _, status := range statuses {
 		if at := status.UsageFetchedAt; !at.IsZero() && (oldest.IsZero() || at.Before(oldest)) {
@@ -248,7 +248,7 @@ func lastFiguresNotice(statuses []remoteServerUsageStatus, now time.Time) string
 // localRowsFromDaemonUsage is usageRowsFromServerUsageStatuses for the accounts
 // of this machine: a Claude account goes by its profile's name, which every
 // command here takes, and a repair is run here.
-func localRowsFromDaemonUsage(statuses []remoteServerUsageStatus) []srUsageRow {
+func localRowsFromDaemonUsage(statuses []proxy.AccountUsageStatus) []srUsageRow {
 	statuses = slices.Clone(statuses)
 	for i := range statuses {
 		if statuses[i].Provider == accounts.ProviderClaude && strings.TrimSpace(statuses[i].ID) != "" {

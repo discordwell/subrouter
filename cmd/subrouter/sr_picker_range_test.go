@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // A number outside the listed rows is a typo, not an account name. Before,
@@ -36,7 +37,7 @@ func TestSRInteractiveRejectsOutOfRangeNumber(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	serveLocalDaemonUsage(t, []remoteServerUsageStatus{
+	serveLocalDaemonUsage(t, []proxy.AccountUsageStatus{
 		codexRow("active@example.com", true, 0, 20),
 		codexRow("user12@example.com", false, 0, 20),
 	}, true, nil)

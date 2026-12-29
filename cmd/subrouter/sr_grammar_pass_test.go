@@ -72,7 +72,7 @@ type grammarBox struct {
 	onPreflight   func()
 	// others are non-Claude accounts the registry and usage-status list
 	// beside what it holds.
-	others []remoteServerAccount
+	others []proxy.AccountStatus
 	// codex is the box's stored-credential store, which its DELETE searches
 	// as the real route does (plantCodex fills it). olderBuild makes the
 	// DELETE a build before PATCHES §136: it ignores provider, takes only the
@@ -137,19 +137,15 @@ func (b *grammarBox) serve(w http.ResponseWriter, r *http.Request) {
 		if b.onUsageStatus != nil {
 			b.onUsageStatus()
 		}
-		statuses := []remoteServerUsageStatus{}
+		statuses := []proxy.AccountUsageStatus{}
 		for name, credential := range b.held {
-			statuses = append(statuses, remoteServerUsageStatus{
-				ID: name, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth,
-				AuthChecked: !b.unchecked, AuthValid: !b.unusable && !b.unchecked && b.failing[name] == "", LoginEndsAt: credential.LoginEndsAt(),
-				Error: b.failing[name],
+			statuses = append(statuses, proxy.AccountUsageStatus{
+				AccountStatus: proxy.AccountStatus{ID: name, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, AuthChecked: !b.unchecked, AuthValid: !b.unusable && !b.unchecked && b.failing[name] == "", Error: b.failing[name]},
+				LoginEndsAt:   credential.LoginEndsAt(),
 			})
 		}
 		for _, other := range b.others {
-			statuses = append(statuses, remoteServerUsageStatus{
-				ID: other.ID, Provider: other.Provider, AuthMode: other.AuthMode,
-				AuthChecked: true, AuthValid: true,
-			})
+			statuses = append(statuses, proxy.AccountUsageStatus{AccountStatus: proxy.AccountStatus{ID: other.ID, Provider: other.Provider, AuthMode: other.AuthMode, AuthChecked: true, AuthValid: true}})
 		}
 		_ = json.NewEncoder(w).Encode(statuses)
 	case r.URL.Path == proxy.PeerAccountNamesPath && r.Method == http.MethodGet && b.peerNames != nil:
@@ -157,13 +153,13 @@ func (b *grammarBox) serve(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/_subrouter/accounts" && r.Method == http.MethodGet && b.noList:
 		http.Error(w, "boom", http.StatusInternalServerError)
 	case r.URL.Path == "/_subrouter/accounts" && r.Method == http.MethodGet:
-		held := append([]remoteServerAccount{}, b.others...)
+		held := append([]proxy.AccountStatus{}, b.others...)
 		for name := range b.held {
-			held = append(held, remoteServerAccount{ID: name, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth})
+			held = append(held, proxy.AccountStatus{ID: name, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth})
 		}
 		stored, _ := b.codex.ListStored()
 		for _, account := range stored {
-			held = append(held, remoteServerAccount{ID: account.Email, Provider: accounts.ProviderCodex,
+			held = append(held, proxy.AccountStatus{ID: account.Email, Provider: accounts.ProviderCodex,
 				AuthMode: accounts.AuthModeOAuth, Email: account.LoginEmail(), Label: account.DisplayName()})
 		}
 		_ = json.NewEncoder(w).Encode(held)

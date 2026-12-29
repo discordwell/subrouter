@@ -212,31 +212,31 @@ func (p *bedrockStreamUsageWriter) Usage() (bedrockUsage, bool) {
 	return p.usage, p.got && !p.usage.empty()
 }
 
-// bedrockCostSummary aggregates the cost log for reporting.
-type bedrockCostSummary struct {
-	Requests         int                        `json:"requests"`
-	TotalUSD         float64                    `json:"total_usd"`
-	TodayUSD         float64                    `json:"today_usd"`
-	Week7dUSD        float64                    `json:"week_7d_usd"`
-	Month30dUSD      float64                    `json:"month_30d_usd"`
-	InputTokens      int64                      `json:"input_tokens"`
-	OutputTokens     int64                      `json:"output_tokens"`
-	CacheReadTokens  int64                      `json:"cache_read_tokens"`
-	CacheWriteTokens int64                      `json:"cache_write_tokens"`
-	Throttled        int                        `json:"throttled"`
-	LastThrottle     string                     `json:"last_throttle,omitempty"`
-	ByModel          map[string]bedrockModelAgg `json:"by_model"`
+// BedrockCostSummary aggregates the cost log for reporting.
+type BedrockCostSummary struct {
+	Requests         int                         `json:"requests"`
+	TotalUSD         float64                     `json:"total_usd"`
+	TodayUSD         float64                     `json:"today_usd"`
+	Week7dUSD        float64                     `json:"week_7d_usd"`
+	Month30dUSD      float64                     `json:"month_30d_usd"`
+	InputTokens      int64                       `json:"input_tokens"`
+	OutputTokens     int64                       `json:"output_tokens"`
+	CacheReadTokens  int64                       `json:"cache_read_tokens"`
+	CacheWriteTokens int64                       `json:"cache_write_tokens"`
+	Throttled        int                         `json:"throttled"`
+	LastThrottle     string                      `json:"last_throttle,omitempty"`
+	ByModel          map[string]BedrockModelCost `json:"by_model"`
 }
 
-type bedrockModelAgg struct {
+type BedrockModelCost struct {
 	Requests     int     `json:"requests"`
 	TotalUSD     float64 `json:"total_usd"`
 	InputTokens  int64   `json:"input_tokens"`
 	OutputTokens int64   `json:"output_tokens"`
 }
 
-func summarizeBedrockCost(path string) bedrockCostSummary {
-	summary := bedrockCostSummary{ByModel: map[string]bedrockModelAgg{}}
+func summarizeBedrockCost(path string) BedrockCostSummary {
+	summary := BedrockCostSummary{ByModel: map[string]BedrockModelCost{}}
 	bedrockCostMu.Lock()
 	body, err := os.ReadFile(path)
 	bedrockCostMu.Unlock()
@@ -298,7 +298,7 @@ func bedrockModelShortName(model string) string {
 
 // sortedBedrockModels returns model keys sorted by descending spend for stable
 // display.
-func sortedBedrockModels(byModel map[string]bedrockModelAgg) []string {
+func sortedBedrockModels(byModel map[string]BedrockModelCost) []string {
 	keys := make([]string, 0, len(byModel))
 	for k := range byModel {
 		keys = append(keys, k)

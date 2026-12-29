@@ -268,7 +268,7 @@ func (b *azureCodexCostBody) finish() {
 	})
 }
 
-type azureCodexModelAgg struct {
+type AzureCodexModelCost struct {
 	Requests     int     `json:"requests"`
 	TotalUSD     float64 `json:"total_usd"`
 	InputTokens  int64   `json:"input_tokens"`
@@ -276,22 +276,22 @@ type azureCodexModelAgg struct {
 	OutputTokens int64   `json:"output_tokens"`
 }
 
-type azureCodexCostSummary struct {
-	Requests     int                           `json:"requests"`
-	TotalUSD     float64                       `json:"total_usd"`
-	TodayUSD     float64                       `json:"today_usd"`
-	Week7dUSD    float64                       `json:"week_7d_usd"`
-	Month30dUSD  float64                       `json:"month_30d_usd"`
-	InputTokens  int64                         `json:"input_tokens"`
-	CachedTokens int64                         `json:"cached_tokens"`
-	OutputTokens int64                         `json:"output_tokens"`
-	ByModel      map[string]azureCodexModelAgg `json:"by_model"`
-	ByReason     map[string]int                `json:"by_reason"`
+type AzureCodexCostSummary struct {
+	Requests     int                            `json:"requests"`
+	TotalUSD     float64                        `json:"total_usd"`
+	TodayUSD     float64                        `json:"today_usd"`
+	Week7dUSD    float64                        `json:"week_7d_usd"`
+	Month30dUSD  float64                        `json:"month_30d_usd"`
+	InputTokens  int64                          `json:"input_tokens"`
+	CachedTokens int64                          `json:"cached_tokens"`
+	OutputTokens int64                          `json:"output_tokens"`
+	ByModel      map[string]AzureCodexModelCost `json:"by_model"`
+	ByReason     map[string]int                 `json:"by_reason"`
 }
 
-func summarizeAzureCodexCost(path string) azureCodexCostSummary {
-	summary := azureCodexCostSummary{
-		ByModel:  map[string]azureCodexModelAgg{},
+func summarizeAzureCodexCost(path string) AzureCodexCostSummary {
+	summary := AzureCodexCostSummary{
+		ByModel:  map[string]AzureCodexModelCost{},
 		ByReason: map[string]int{},
 	}
 	azureCodexCostMu.Lock()

@@ -154,22 +154,7 @@ func TestHostedClientUsesTenantScopedUsageStatus(t *testing.T) {
 			http.Error(w, "unexpected query "+r.URL.RawQuery, http.StatusBadRequest)
 			return
 		}
-		_ = json.NewEncoder(w).Encode([]map[string]any{{
-			"id":                "user@example.com",
-			"provider":          "codex",
-			"auth_mode":         "oauth",
-			"email":             "user@example.com",
-			"auth_valid":        true,
-			"key_fingerprint":   "key:1234567890",
-			"assigned_sessions": 3,
-			"sessions_known":    true,
-			"extra_usage": map[string]any{
-				"is_enabled": true, "monthly_limit": 20.0, "used_credits": 3.0,
-			},
-			"windows": []map[string]any{{
-				"Name": "weekly", "UsedPercent": 25.0,
-			}},
-		}})
+		_, _ = w.Write([]byte(`[{"id":"user@example.com"}]`))
 	}))
 	defer server.Close()
 	client := NewClient(Config{
@@ -179,17 +164,9 @@ func TestHostedClientUsesTenantScopedUsageStatus(t *testing.T) {
 		HostedURL: server.URL, TenantKey: key,
 	})
 	client.HTTPClient = server.Client()
-	statuses, err := client.UsageStatuses(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(statuses) != 1 || statuses[0].Email != "user@example.com" ||
-		len(statuses[0].Windows) != 1 ||
-		statuses[0].Windows[0].UsedPercent != 25 ||
-		statuses[0].KeyFingerprint != "key:1234567890" ||
-		statuses[0].AssignedSessions != 3 || !statuses[0].SessionsKnown ||
-		statuses[0].ExtraUsage == nil || !statuses[0].ExtraUsage.IsEnabled {
-		t.Fatalf("usage statuses = %#v", statuses)
+	var rows []struct{ ID string }
+	if err := client.UsageStatus(t.Context(), &rows); err != nil || len(rows) != 1 || rows[0].ID != "user@example.com" {
+		t.Fatalf("usage status = %+v, %v", rows, err)
 	}
 }
 

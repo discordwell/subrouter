@@ -80,8 +80,8 @@ type serverSessionAssignment struct {
 }
 
 type sessionUsageCache struct {
-	FetchedAt time.Time                 `json:"fetched_at"`
-	Statuses  []remoteServerUsageStatus `json:"statuses"`
+	FetchedAt time.Time                  `json:"fetched_at"`
+	Statuses  []proxy.AccountUsageStatus `json:"statuses"`
 }
 
 // ledgerServer resolves the server a launch was routed through. An empty
@@ -212,7 +212,7 @@ func leaseHeld(path string, ttl time.Duration) bool {
 // fetches at a time: while another holds the usage lease, or when the fetch
 // fails, it returns the last good copy and reports it as not fresh. A failed
 // fetch keeps the lease, which spaces out retries against a down server.
-func (r srRunner) cachedServerUsage(ctx context.Context, ledger sessionLedger, server srServerConfig) ([]remoteServerUsageStatus, time.Time, bool) {
+func (r srRunner) cachedServerUsage(ctx context.Context, ledger sessionLedger, server srServerConfig) ([]proxy.AccountUsageStatus, time.Time, bool) {
 	path := sessionUsageCachePath(ledger, server.Name)
 	var cache sessionUsageCache
 	haveCache, _ := readLedgerJSON(path, &cache)
@@ -256,7 +256,7 @@ func savedNeeds(ledger sessionLedger) (needs []proxy.Need) {
 	return needs
 }
 
-func usageStatusForAccount(statuses []remoteServerUsageStatus, provider accounts.Provider, accountID string) (remoteServerUsageStatus, bool) {
+func usageStatusForAccount(statuses []proxy.AccountUsageStatus, provider accounts.Provider, accountID string) (proxy.AccountUsageStatus, bool) {
 	for _, status := range statuses {
 		if status.ID == accountID && (provider == "" || status.Provider == provider) {
 			return status, true
@@ -267,10 +267,10 @@ func usageStatusForAccount(statuses []remoteServerUsageStatus, provider accounts
 			return status, true
 		}
 	}
-	return remoteServerUsageStatus{}, false
+	return proxy.AccountUsageStatus{}, false
 }
 
-func accountDisplayLabel(status remoteServerUsageStatus, accountID string) string {
+func accountDisplayLabel(status proxy.AccountUsageStatus, accountID string) string {
 	if label := serverUsageDisplayAccount(status); label != "" {
 		return label
 	}
@@ -484,7 +484,7 @@ func (r srRunner) observeSession(ctx context.Context, ledger sessionLedger, laun
 		Counters:  counters,
 	}
 	stale, denied := false, false
-	var statuses []remoteServerUsageStatus
+	var statuses []proxy.AccountUsageStatus
 	var fetchedAt time.Time
 	server, err := r.ledgerServer(ctx, launch.Server)
 	if err != nil {

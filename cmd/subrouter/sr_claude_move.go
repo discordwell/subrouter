@@ -435,7 +435,7 @@ const (
 // a renewal, not the move (PATCHES §159). The name proves nothing, since a
 // move usually replaces an older login of the same name (§161). row is what the
 // server says of its login, empty when it says nothing.
-func (r srRunner) loginOnServer(ctx context.Context, server srServerConfig, name string, here *agentclaude.CredentialInfo) (there loginThere, row remoteServerUsageStatus, why error) {
+func (r srRunner) loginOnServer(ctx context.Context, server srServerConfig, name string, here *agentclaude.CredentialInfo) (there loginThere, row proxy.AccountUsageStatus, why error) {
 	listed, err := r.serverListsClaudeAccount(ctx, server, name)
 	if err != nil {
 		return loginUnclear, row, fmt.Errorf("could not read %s's accounts: %w", server.Name, err)
@@ -447,7 +447,7 @@ func (r srRunner) loginOnServer(ctx context.Context, server srServerConfig, name
 	if err != nil {
 		return loginUnclear, row, fmt.Errorf("read %s usage-status: %w", server.Name, err)
 	}
-	at := slices.IndexFunc(statuses, func(status remoteServerUsageStatus) bool {
+	at := slices.IndexFunc(statuses, func(status proxy.AccountUsageStatus) bool {
 		return status.Provider == accounts.ProviderClaude && strings.EqualFold(status.ID, name)
 	})
 	if at < 0 {
@@ -624,11 +624,11 @@ func (r srRunner) serverListsClaudeAccount(ctx context.Context, server srServerC
 	if res.StatusCode != http.StatusOK {
 		return false, fmt.Errorf("HTTP %d", res.StatusCode)
 	}
-	var listed []remoteServerAccount
+	var listed []proxy.AccountStatus
 	if err := json.NewDecoder(res.Body).Decode(&listed); err != nil {
 		return false, err
 	}
-	return slices.ContainsFunc(listed, func(account remoteServerAccount) bool {
+	return slices.ContainsFunc(listed, func(account proxy.AccountStatus) bool {
 		return account.Provider == accounts.ProviderClaude && strings.EqualFold(account.ID, name)
 	}), nil
 }

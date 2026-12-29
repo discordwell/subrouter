@@ -182,7 +182,7 @@ func (r srRunner) qwenRemote(ctx context.Context, server srServerConfig, args []
 	})
 }
 
-func remoteQwenKeyFingerprint(statuses []remoteServerUsageStatus, accountID string) (string, error) {
+func remoteQwenKeyFingerprint(statuses []proxy.AccountUsageStatus, accountID string) (string, error) {
 	for _, status := range statuses {
 		if status.ID != accountID {
 			continue
@@ -196,7 +196,7 @@ func remoteQwenKeyFingerprint(statuses []remoteServerUsageStatus, accountID stri
 	return "", fmt.Errorf("remote Qwen account %s is missing from usage status", accountID)
 }
 
-func matchRemoteQwenAccount(all []remoteServerAccount, selector string) (string, error) {
+func matchRemoteQwenAccount(all []proxy.AccountStatus, selector string) (string, error) {
 	selector = strings.TrimSpace(selector)
 	matches := make([]string, 0, 1)
 	for _, item := range all {

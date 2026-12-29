@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/burnpace"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // `sr plot` holds no rule of the read-out here: every rule, and every word of
@@ -75,7 +76,7 @@ func (r srRunner) readPlotSnapshot(ctx context.Context) (burnpace.Snapshot, erro
 		defer note.done(0)
 		usageCtx, cancel := context.WithTimeout(ctx, plotUsageBudget)
 		defer cancel()
-		var statuses []remoteServerUsageStatus
+		var statuses []proxy.AccountUsageStatus
 		var available bool
 		statuses, available, usageErr = fetchLocalDaemonUsage(r, usageCtx)
 		switch {
@@ -108,7 +109,7 @@ func (r srRunner) readPlotSnapshot(ctx context.Context) (burnpace.Snapshot, erro
 // plotRows is the only wire-to-Row mapping. It leaves reset_at alone: the
 // read-out takes a direct read's resets as relative to now, and rebases a
 // peer body by its age itself.
-func plotRows(statuses []remoteServerUsageStatus) []burnpace.Row {
+func plotRows(statuses []proxy.AccountUsageStatus) []burnpace.Row {
 	rows := make([]burnpace.Row, 0, len(statuses))
 	for _, status := range statuses {
 		windows := make([]burnpace.Window, 0, len(status.Windows))

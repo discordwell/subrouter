@@ -2,72 +2,30 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"sort"
 	"strings"
-	"time"
+
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
-type bedrockModelAggView struct {
-	Requests     int     `json:"requests"`
-	TotalUSD     float64 `json:"total_usd"`
-	InputTokens  int64   `json:"input_tokens"`
-	OutputTokens int64   `json:"output_tokens"`
-}
-
-type bedrockCostSummaryView struct {
-	Requests         int                            `json:"requests"`
-	TotalUSD         float64                        `json:"total_usd"`
-	TodayUSD         float64                        `json:"today_usd"`
-	Week7dUSD        float64                        `json:"week_7d_usd"`
-	Month30dUSD      float64                        `json:"month_30d_usd"`
-	InputTokens      int64                          `json:"input_tokens"`
-	OutputTokens     int64                          `json:"output_tokens"`
-	CacheReadTokens  int64                          `json:"cache_read_tokens"`
-	CacheWriteTokens int64                          `json:"cache_write_tokens"`
-	Throttled        int                            `json:"throttled"`
-	LastThrottle     string                         `json:"last_throttle,omitempty"`
-	ByModel          map[string]bedrockModelAggView `json:"by_model"`
-}
-
-// fetchBedrockSummary pulls the server's AWS Bedrock cost/throttle summary.
-func (r srRunner) fetchBedrockSummary(ctx context.Context, server srServerConfig) (bedrockCostSummaryView, error) {
-	var summary bedrockCostSummaryView
-	res, err := r.doServerAdmin(ctx, server, serverAdminCall{
-		method:  http.MethodGet,
-		path:    "/_subrouter/bedrock-cost",
-		timeout: 15 * time.Second,
-	})
-	if err != nil {
-		return summary, err
-	}
-	defer res.Body.Close()
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return summary, fmt.Errorf("bedrock cost fetch failed: %s", res.Status)
-	}
-	if err := json.NewDecoder(res.Body).Decode(&summary); err != nil {
-		return summary, err
-	}
-	return summary, nil
-}
+const (
+	bedrockCostRoute    = "/_subrouter/bedrock-cost"
+	azureCodexCostRoute = "/_subrouter/azure-codex-cost"
+)
 
 // printBedrockStatus appends a compact AWS Bedrock spend + rate-limit block to
 // `sr` status. It stays silent on servers with no Bedrock activity (or old
 // servers missing the endpoint) so it never clutters non-Bedrock status output.
 func (r srRunner) printBedrockStatus(ctx context.Context, server srServerConfig) {
-	summary, err := r.fetchBedrockSummary(ctx, server)
-	if err != nil {
-		return
-	}
-	if summary.Requests == 0 && summary.Throttled == 0 {
+	var summary proxy.BedrockCostSummary
+	if r.readServer(ctx, server, bedrockCostRoute, &summary) != nil || summary.Requests == 0 && summary.Throttled == 0 {
 		return
 	}
 	fmt.Fprintln(r.out)
-	fmt.Fprintf(r.out, "AWS Bedrock spend     today $%s · 7d $%s · 30d $%s · all-time $%s (%d req)\n",
-		fmtUSD4(summary.TodayUSD), fmtUSD4(summary.Week7dUSD), fmtUSD4(summary.Month30dUSD),
-		fmtUSD4(summary.TotalUSD), summary.Requests)
+	fmt.Fprintf(r.out, "AWS Bedrock spend     today %s · 7d %s · 30d %s · all-time %s (%d req)\n",
+		fmtUSD(summary.TodayUSD), fmtUSD(summary.Week7dUSD), fmtUSD(summary.Month30dUSD),
+		fmtUSD(summary.TotalUSD), summary.Requests)
 	limits := fmt.Sprintf("throttled(429) %d", summary.Throttled)
 	if summary.Throttled > 0 && summary.LastThrottle != "" {
 		limits += " · last " + summary.LastThrottle
@@ -84,19 +42,19 @@ func (r srRunner) spend(ctx context.Context) error {
 	if !ok {
 		server = localDaemon()
 	}
-	summary, err := r.fetchBedrockSummary(ctx, server)
-	if err != nil {
+	var summary proxy.BedrockCostSummary
+	if err := r.readServer(ctx, server, bedrockCostRoute, &summary); err != nil {
 		return err
 	}
 
 	fmt.Fprintf(r.out, "AWS Bedrock spend (server %s)\n", server.Name)
-	fmt.Fprintf(r.out, "  today     $%s\n", fmtUSD4(summary.TodayUSD))
-	fmt.Fprintf(r.out, "  last 7d   $%s\n", fmtUSD4(summary.Week7dUSD))
-	fmt.Fprintf(r.out, "  last 30d  $%s\n", fmtUSD4(summary.Month30dUSD))
-	fmt.Fprintf(r.out, "  all-time  $%s   (%d requests)\n", fmtUSD4(summary.TotalUSD), summary.Requests)
+	fmt.Fprintf(r.out, "  today     %s\n", fmtUSD(summary.TodayUSD))
+	fmt.Fprintf(r.out, "  last 7d   %s\n", fmtUSD(summary.Week7dUSD))
+	fmt.Fprintf(r.out, "  last 30d  %s\n", fmtUSD(summary.Month30dUSD))
+	fmt.Fprintf(r.out, "  all-time  %s   (%d requests)\n", fmtUSD(summary.TotalUSD), summary.Requests)
 	fmt.Fprintf(r.out, "  tokens    %s in / %s out / %s cache-write / %s cache-read\n",
-		fmtTokens(summary.InputTokens), fmtTokens(summary.OutputTokens),
-		fmtTokens(summary.CacheWriteTokens), fmtTokens(summary.CacheReadTokens))
+		tokenFigure(summary.InputTokens), tokenFigure(summary.OutputTokens),
+		tokenFigure(summary.CacheWriteTokens), tokenFigure(summary.CacheReadTokens))
 	if len(summary.ByModel) > 0 {
 		fmt.Fprintln(r.out, "  by model:")
 		models := make([]string, 0, len(summary.ByModel))
@@ -111,7 +69,7 @@ func (r srRunner) spend(ctx context.Context) error {
 		})
 		for _, m := range models {
 			agg := summary.ByModel[m]
-			fmt.Fprintf(r.out, "    %-26s $%s  (%d req)\n", m, fmtUSD4(agg.TotalUSD), agg.Requests)
+			fmt.Fprintf(r.out, "    %-26s %s  (%d req)\n", m, fmtUSD(agg.TotalUSD), agg.Requests)
 		}
 	}
 	if summary.Throttled > 0 {
@@ -124,72 +82,23 @@ func (r srRunner) spend(ctx context.Context) error {
 	return nil
 }
 
-func fmtUSD4(v float64) string {
-	if v > 0 && v < 0.01 {
-		return fmt.Sprintf("%.4f", v)
-	}
-	return fmt.Sprintf("%.2f", v)
-}
-
-type azureCodexModelAggView struct {
-	Requests     int     `json:"requests"`
-	TotalUSD     float64 `json:"total_usd"`
-	InputTokens  int64   `json:"input_tokens"`
-	CachedTokens int64   `json:"cached_tokens"`
-	OutputTokens int64   `json:"output_tokens"`
-}
-
-type azureCodexCostSummaryView struct {
-	Requests     int                               `json:"requests"`
-	TotalUSD     float64                           `json:"total_usd"`
-	TodayUSD     float64                           `json:"today_usd"`
-	Week7dUSD    float64                           `json:"week_7d_usd"`
-	Month30dUSD  float64                           `json:"month_30d_usd"`
-	InputTokens  int64                             `json:"input_tokens"`
-	CachedTokens int64                             `json:"cached_tokens"`
-	OutputTokens int64                             `json:"output_tokens"`
-	ByModel      map[string]azureCodexModelAggView `json:"by_model"`
-	ByReason     map[string]int                    `json:"by_reason"`
-}
-
-// fetchAzureCodexSummary pulls the server's Azure Codex spend summary.
-func (r srRunner) fetchAzureCodexSummary(ctx context.Context, server srServerConfig) (azureCodexCostSummaryView, error) {
-	var summary azureCodexCostSummaryView
-	res, err := r.doServerAdmin(ctx, server, serverAdminCall{
-		method:  http.MethodGet,
-		path:    "/_subrouter/azure-codex-cost",
-		timeout: 15 * time.Second,
-	})
-	if err != nil {
-		return summary, err
-	}
-	defer res.Body.Close()
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return summary, fmt.Errorf("azure codex cost fetch failed: %s", res.Status)
-	}
-	if err := json.NewDecoder(res.Body).Decode(&summary); err != nil {
-		return summary, err
-	}
-	return summary, nil
-}
-
 // printAzureCodexStatus appends the Azure fallback's metered spend to `sr`
 // status. The subscription pool is a flat cost and the Azure route is not, so
 // the number that matters is what the fallback spent, and why it ran.
 func (r srRunner) printAzureCodexStatus(ctx context.Context, server srServerConfig) {
-	summary, err := r.fetchAzureCodexSummary(ctx, server)
-	if err != nil || summary.Requests == 0 {
+	var summary proxy.AzureCodexCostSummary
+	if r.readServer(ctx, server, azureCodexCostRoute, &summary) != nil || summary.Requests == 0 {
 		return
 	}
 	fmt.Fprintln(r.out)
-	fmt.Fprintf(r.out, "Azure Codex spend     today $%s · 7d $%s · 30d $%s · all-time $%s (%d req)\n",
-		fmtUSD4(summary.TodayUSD), fmtUSD4(summary.Week7dUSD), fmtUSD4(summary.Month30dUSD),
-		fmtUSD4(summary.TotalUSD), summary.Requests)
+	fmt.Fprintf(r.out, "Azure Codex spend     today %s · 7d %s · 30d %s · all-time %s (%d req)\n",
+		fmtUSD(summary.TodayUSD), fmtUSD(summary.Week7dUSD), fmtUSD(summary.Month30dUSD),
+		fmtUSD(summary.TotalUSD), summary.Requests)
 	cached := ""
 	if summary.InputTokens > 0 {
 		cached = fmt.Sprintf(" · cached %d%%", summary.CachedTokens*100/summary.InputTokens)
 	}
-	fmt.Fprintf(r.out, "Azure Codex tokens    in %d · out %d%s\n", summary.InputTokens, summary.OutputTokens, cached)
+	fmt.Fprintf(r.out, "Azure Codex tokens    in %s · out %s%s\n", tokenFigure(summary.InputTokens), tokenFigure(summary.OutputTokens), cached)
 	if len(summary.ByReason) > 0 {
 		reasons := make([]string, 0, len(summary.ByReason))
 		for reason, count := range summary.ByReason {
@@ -198,4 +107,12 @@ func (r srRunner) printAzureCodexStatus(ctx context.Context, server srServerConf
 		sort.Strings(reasons)
 		fmt.Fprintf(r.out, "Azure Codex reasons   %s\n", strings.Join(reasons, " · "))
 	}
+}
+
+// fmtUSD is money that was spent, to the cent. A turn at Bedrock or Azure can cost less than one.
+func fmtUSD(usd float64) string {
+	if usd > 0 && usd < 0.01 {
+		return fmt.Sprintf("$%.4f", usd)
+	}
+	return fmt.Sprintf("$%.2f", usd)
 }
