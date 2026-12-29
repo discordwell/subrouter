@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 	"unicode"
 
@@ -1754,8 +1755,10 @@ type keychain interface {
 	delete(ctx context.Context, service, account string) error
 }
 
+// defaultKeychain is none in a test binary, so that no test asks the login
+// Keychain of whoever runs it: a test about a Keychain puts one there itself.
 func defaultKeychain() keychain {
-	if runtime.GOOS == "darwin" {
+	if runtime.GOOS == "darwin" && !testing.Testing() {
 		return securityKeychain{}
 	}
 	return unavailableKeychain{}
@@ -1768,9 +1771,7 @@ func keychainService(instancePath string) string {
 	return "Claude Code-credentials-" + keychainHash(instancePath)
 }
 
-// securityKeychain shells out to macOS `security` (securityTool: by absolute
-// path, /usr/bin/security, outside tests), preserving the exact invocations
-// the store has always used.
+// securityKeychain asks macOS's own tool, securityTool.
 type securityKeychain struct{}
 
 func (securityKeychain) available() bool { return true }

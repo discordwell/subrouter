@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 )
 
 // The other half of P8. ErrCredentialUnchecked keeps an account through a
@@ -22,9 +21,7 @@ import (
 // Logins that the provider refuses are stories: no-login-is-left and
 // a-login-is-barred-and-can-be-renewed.
 var deadCredentials = map[string]func(t *testing.T, ref *AccountRef){
-	// On a Mac the store asks the keychain next, which has no item either.
 	"no credentials file": func(t *testing.T, ref *AccountRef) {
-		agentclaude.KeychainWithNoItemsForTest(t)
 		if err := os.Remove(filepath.Join(ref.claudeStore.ClaudeConfigDir("a"), ".credentials.json")); err != nil {
 			t.Fatal(err)
 		}

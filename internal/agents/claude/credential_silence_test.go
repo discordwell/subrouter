@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -24,18 +23,6 @@ import (
 // can NEVER answer was transient forever: every turn on the account was a 502,
 // its seed was carried, new sessions were still placed on it, and nothing but
 // a Warn line said so.
-//
-// Keychain safety: every test here swaps the vault seam for a fake AND pins
-// PATH to an empty directory, asserting `security` does not resolve, so even
-// a darwin run with the seam swap edited out cannot reach the login keychain.
-
-func noSecurityOnPath(t *testing.T) {
-	t.Helper()
-	t.Setenv("PATH", t.TempDir())
-	if resolved, err := exec.LookPath("security"); err == nil {
-		t.Fatalf("security still resolves to %s; these tests must never reach the real keychain", resolved)
-	}
-}
 
 // credentialsFileThatDoesNotAnswer replaces path with a symlink to a Unix
 // socket. open(2) on a socket fails -- ENXIO on Linux, EOPNOTSUPP on darwin --
@@ -110,7 +97,6 @@ func (k *cutKeychain) answerAgain() {
 // read) is doubted at first and then believed, and the first read that answers
 // ends it.
 func TestACredentialStoreThatStaysSilentBecomesAVerdict(t *testing.T) {
-	noSecurityOnPath(t)
 	kc := &cutKeychain{fakeKeychain: newFakeKeychain(), cut: errors.New("exit status 36")}
 	swapKeychain(t, kc)
 	store, profile := keychainOnlyProfile(t, kc, "work",
@@ -226,7 +212,6 @@ func TestSilenceMustBeSustainedNotFailuresFarApart(t *testing.T) {
 // loaded host keeps cutting them, they never add up to a verdict: a cut says
 // the host was slow, not that the store refused.
 func TestReadsCutByADeadlineNeverAddUpToAVerdict(t *testing.T) {
-	noSecurityOnPath(t)
 	kc := &cutKeychain{fakeKeychain: newFakeKeychain(),
 		cut: errors.Join(errors.New("security find-generic-password"), context.DeadlineExceeded, errors.New("signal: killed"))}
 	swapKeychain(t, kc)
@@ -267,7 +252,7 @@ func TestReadsCutByADeadlineNeverAddUpToAVerdict(t *testing.T) {
 // in, where a refusing store would already be a verdict, and a verdict at
 // the hour.
 func TestAKeychainThatHangsOnEveryReadBecomesAVerdictAtTheHour(t *testing.T) {
-	never := neverAnswers(t)
+	never := neverAnswers
 	swapKeychain(t, securityKeychain{})
 	store, profile := keychainOnlyProfile(t, securityKeychain{}, "work", nil)
 	securityShim(t, never)
@@ -314,7 +299,7 @@ func TestAKeychainThatHangsOnEveryReadBecomesAVerdictAtTheHour(t *testing.T) {
 // read is held to the quarter hour, however many hangs came first -- a
 // quarter hour of refusals, dated from the first one (review r4, R4-3).
 func TestAHangingKeychainThatAlsoRefusesGetsTheQuarterHour(t *testing.T) {
-	never := neverAnswers(t)
+	never := neverAnswers
 	swapKeychain(t, securityKeychain{})
 	store, profile := keychainOnlyProfile(t, securityKeychain{}, "work", nil)
 	refuse := filepath.Join(t.TempDir(), "refuse")
@@ -460,7 +445,6 @@ func TestACredentialsFileTheFileSystemRefusesIsAVerdict(t *testing.T) {
 // root-run write that lands during the exchange leaves an EACCES file; the
 // rename that persists replaces it with one the daemon owns.
 func TestRefreshPersistsTheRotationWhenTheReReadIsRefused(t *testing.T) {
-	noSecurityOnPath(t)
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("root reads a 0000 file; run as a user to exercise EACCES")
 	}

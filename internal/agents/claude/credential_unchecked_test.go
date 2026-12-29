@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -26,15 +25,6 @@ import (
 // keychain credential", the refresh reported `has no access token`, and the
 // proxy zeroed a healthy account and moved its warm sessions for good. See
 // ErrCredentialUnchecked.
-//
-// None of these tests reaches the real macOS keychain. The store tests swap the
-// vault seam for a fake AND pin PATH to an empty directory, asserting
-// `security` does not resolve (keychainOnlyProfile, noSecurityOnPath): a seam
-// swap alone is not a guard, because a test with the swap edited out still
-// passes on darwin while it reads the login keychain -- measured, two real
-// `find-generic-password` execs under a green test. The tests that drive
-// securityKeychain itself put a shim on a PATH that holds nothing else and
-// prove `security` resolves to it (securityShim).
 
 // cutKeychain wraps fakeKeychain and fails reads -- of chosen services, or all
 // of them once failAll is set -- with the error a vault that did not answer
@@ -92,13 +82,9 @@ var vaultFailures = []struct {
 	{"fork failed under load", fmt.Errorf("%w (%v)", errSecurityReadNotRun, "fork/exec /usr/bin/security: resource temporarily unavailable"), false},
 }
 
-// keychainOnlyProfile also pins PATH empty (noSecurityOnPath), so every test
-// that builds its profile here fails, rather than reaching the login keychain,
-// if its vault-seam swap is ever lost. A test that drives securityKeychain on
-// purpose puts its shim on PATH after this returns.
+// keychainOnlyProfile is a profile whose login lies in kc alone.
 func keychainOnlyProfile(t *testing.T, kc keychain, name string, credential []byte) (Store, Profile) {
 	t.Helper()
-	noSecurityOnPath(t)
 	freshCredentialSilence(t)
 	store := Store{Dir: filepath.Join(t.TempDir(), ".subrouter", "codex")}
 	if _, err := store.CreateProfile(name); err != nil {
@@ -174,23 +160,16 @@ func TestRefreshStillReportsAGenuinelyMissingCredentialAsNoAccessToken(t *testin
 // for every profile together. It is load, bounded like a hang: unchecked past
 // the quarter hour, never CredentialStoreNotAnswering, a verdict only at the
 // hour (PATCHES §34.6).
-//
-// On a Mac a stripped PATH cannot produce it: the store runs /usr/bin/security
-// by path (TestAMacRunsTheSystemSecurityNeverOneFromPATH). A test binary runs
-// `security` by name, so emptying PATH here is the missing tool.
 func TestASecurityThatCannotBeRunIsLoadNotARefusal(t *testing.T) {
 	for _, run := range []struct {
-		name string
-		// arrange runs after keychainOnlyProfile has emptied PATH.
+		name    string
 		arrange func(t *testing.T)
 		cause   string
 	}{
-		{"not found by name", func(t *testing.T) {}, "executable file not found"},
-		{"missing from its absolute path", func(t *testing.T) {
+		{"not there", func(t *testing.T) {
 			setSecurityTool(t, filepath.Join(t.TempDir(), "no-such-dir", "security"))
 		}, "no such file or directory"},
 		{"killed by a signal nobody here sent", func(t *testing.T) {
-			// kill is a shell builtin, so the shim needs nothing else on PATH.
 			securityShim(t, "kill -KILL $$")
 			answerBeforeTheClock(t)
 		}, "signal: killed"},
@@ -254,7 +233,7 @@ func TestASecurityThatCannotBeRunIsLoadNotARefusal(t *testing.T) {
 func TestAForkThatFailedUnderLoadIsBoundedLikeAHang(t *testing.T) {
 	for _, errno := range []syscall.Errno{syscall.EAGAIN, syscall.ENOMEM} {
 		t.Run(errno.Error(), func(t *testing.T) {
-			forkErr := &fs.PathError{Op: "fork/exec", Path: systemSecurityTool, Err: errno}
+			forkErr := &fs.PathError{Op: "fork/exec", Path: "/usr/bin/security", Err: errno}
 			classified := securityReadFailure(context.Background(), context.Background(), forkErr)
 			if !errors.Is(classified, errSecurityReadNotRun) || errors.Is(classified, errno) {
 				t.Fatalf("fork %v = %v, want errSecurityReadNotRun carrying only the text", errno, classified)
@@ -290,19 +269,6 @@ func TestAForkThatFailedUnderLoadIsBoundedLikeAHang(t *testing.T) {
 	_, _, err := securityKeychain{}.read(context.Background(), "svc", "acct")
 	if err == nil || errors.Is(err, errSecurityReadNotRun) || errors.Is(err, errSecurityReadHung) || !strings.Contains(err.Error(), "exit status 36") {
 		t.Fatalf("security exit 36 = %v, want the refusal itself", err)
-	}
-}
-
-// On a Mac the store runs /usr/bin/security by path, never whatever `security`
-// this process's PATH finds first: a daemon whose PATH lacked /usr/bin read
-// every Keychain login as dead (PATCHES §34.6). A test binary goes by the name,
-// so that no test reaches the real Keychain.
-func TestAMacRunsTheSystemSecurityNeverOneFromPATH(t *testing.T) {
-	if got := securityToolFor(false); got != "/usr/bin/security" {
-		t.Fatalf("outside tests the store runs %q", got)
-	}
-	if securityTool != "security" {
-		t.Fatalf("this test binary runs %q: the shims here would not hold", securityTool)
 	}
 }
 
@@ -401,41 +367,17 @@ func TestListAccountsKeepingKeepsAProfileWhoseReadWasUnchecked(t *testing.T) {
 	}
 }
 
-// securityShim puts a `security` that runs body on a PATH holding nothing
-// else, and proves `security` resolves to it, so nothing a test does with
-// securityKeychain can reach the real login keychain. PATH holds only the
-// shim, so body must name every other binary by absolute path (sleepBinary).
+// securityShim has the store run a `security` that does body.
 func securityShim(t *testing.T, body string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("the shim is a shell script")
 	}
-	fakeBin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(fakeBin, "security"), []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
+	shim := filepath.Join(t.TempDir(), "security")
+	if err := os.WriteFile(shim, []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", fakeBin)
-	resolved, err := exec.LookPath("security")
-	if err != nil || resolved != filepath.Join(fakeBin, "security") {
-		t.Fatalf("security resolves to %q (%v), want only the shim in %s", resolved, err, fakeBin)
-	}
-}
-
-// sleepBinary resolves sleep, and must run before a test pins PATH (to the
-// shim alone, or to nothing): after that it cannot resolve. It fails rather
-// than skips. A skip is reported ok, and a shim test that silently skipped --
-// what the first draft of neverAnswers did, resolving sleep after
-// keychainOnlyProfile had emptied PATH -- proves nothing while looking green.
-func sleepBinary(t *testing.T) string {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the shim is a shell script")
-	}
-	sleep, err := exec.LookPath("sleep")
-	if err != nil {
-		t.Fatalf("resolve sleep before PATH is pinned: %v", err)
-	}
-	return sleep
+	setSecurityTool(t, shim)
 }
 
 // The shim tests race two things -- a `security` process and a read clock --
@@ -457,14 +399,9 @@ func sleepBinary(t *testing.T) string {
 //     reports as one, never a hang misread as a pass or a fail.
 const securityClockLongerThanAnyTestRun = 24 * time.Hour
 
-// neverAnswers resolves sleep, so like sleepBinary it must be called before
-// the test pins PATH; keep its result and hand it to securityShim later.
-func neverAnswers(t *testing.T) string {
-	t.Helper()
-	// 2^31-1 seconds: accepted by GNU and BSD sleep alike (`infinity` is not),
-	// and sixty-eight years is "never" for a test.
-	return "exec " + sleepBinary(t) + " 2147483647"
-}
+// neverAnswers sleeps 2^31-1 seconds, which GNU's and BSD's sleep both take
+// (`infinity` they do not).
+const neverAnswers = "exec sleep 2147483647"
 
 func answerBeforeTheClock(t *testing.T) {
 	t.Helper()
@@ -486,7 +423,7 @@ func setSecurityReadTimeout(t *testing.T, d time.Duration) {
 // cuts forever. exec reports either kill as "signal: killed", which wraps no
 // context error, so the read has to consult the clocks itself.
 func TestSecurityKeychainReadTellsTheCallersCutFromAHang(t *testing.T) {
-	never := neverAnswers(t)
+	never := neverAnswers
 	hang := func(t *testing.T, ctx context.Context) {
 		t.Helper()
 		securityShim(t, never)

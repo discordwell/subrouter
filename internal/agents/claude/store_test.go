@@ -207,7 +207,6 @@ func TestRemoveProfileRemovesPreferredRealLegacyPath(t *testing.T) {
 
 func TestImportProfileCredentialReportsVisibleCommitOnRegistrySyncFailure(t *testing.T) {
 	store := Store{Dir: filepath.Join(t.TempDir(), "claude-store")}
-	installSuccessfulSecurityCommand(t)
 	want := errors.New("registry directory sync unavailable")
 	store.syncDirectoryForTest = func(string) error { return want }
 	err := store.ImportProfileCredential("work", CredentialInfo{
@@ -279,7 +278,6 @@ func TestProfileRegistryMutationsReportVisibleCommitOnDirectorySyncFailure(t *te
 
 func TestRemoveProfileRollsForwardOnRegistrySyncFailure(t *testing.T) {
 	store := Store{Dir: filepath.Join(t.TempDir(), "claude-store")}
-	installSuccessfulSecurityCommand(t)
 	if err := store.ImportProfileCredential("work", CredentialInfo{
 		AccessToken: "access", RefreshToken: "refresh",
 	}); err != nil {
@@ -302,18 +300,6 @@ func TestRemoveProfileRollsForwardOnRegistrySyncFailure(t *testing.T) {
 	if _, err := os.Lstat(instancePath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("sync-uncertain removal retained canonical credential: %v", err)
 	}
-}
-
-func installSuccessfulSecurityCommand(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS != "darwin" {
-		return
-	}
-	fakeBin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(fakeBin, "security"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 func TestRemoveProfileRejectsRegistryPathsOutsideInstanceRoots(t *testing.T) {

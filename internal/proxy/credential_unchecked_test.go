@@ -12,7 +12,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -38,16 +37,7 @@ import (
 // the portable stand-in for a keychain that did not answer: the same
 // "the store did not answer" error class, reachable from this package with no
 // vault at all. (A directory is not: EISDIR is a refusal the file system
-// repeats, agentclaude.ErrCredentialUnavailable, a verdict.) isolateFromSecurityBinary keeps even a darwin run of these
-// tests away from the real `security` and the login keychain.
-
-func isolateFromSecurityBinary(t *testing.T) {
-	t.Helper()
-	t.Setenv("PATH", t.TempDir())
-	if resolved, err := exec.LookPath("security"); err == nil {
-		t.Fatalf("security still resolves to %s; these tests must never reach the real keychain", resolved)
-	}
-}
+// repeats, agentclaude.ErrCredentialUnavailable, a verdict.)
 
 const uncheckedUsageBody = `{"five_hour":{"utilization":20.0,"resets_at":"2030-01-01T00:00:00+00:00"},` +
 	`"seven_day":{"utilization":30.0,"resets_at":"2030-01-02T00:00:00+00:00"},` +
@@ -184,7 +174,6 @@ func warmClaudeSession(t *testing.T, accountID string) (*session.Store, *ActiveS
 // scoreAccounts, the account whose read does not answer used to be zeroed as
 // `has no access token`, and the warm session on it was rerouted.
 func TestUncheckedCredentialReadDoesNotEvictOrMoveAWarmSession(t *testing.T) {
-	isolateFromSecurityBinary(t)
 	ref := uncheckedCredentialPool(t)
 	makeCredentialUnreadable(t, ref, "a")
 	sessions, active := warmClaudeSession(t, "a")
@@ -233,7 +222,6 @@ func TestUncheckedCredentialReadPublishesACutNotADeadAccount(t *testing.T) {
 	stores["no answer"] = func(t *testing.T, ref *AccountRef) { makeCredentialUnreadable(t, ref, "a") }
 	for name, arrange := range stores {
 		t.Run(name, func(t *testing.T) {
-			isolateFromSecurityBinary(t)
 			ref := uncheckedCredentialPool(t)
 			arrange(t, ref)
 			rows := ref.UsageStatuses(t.Context())

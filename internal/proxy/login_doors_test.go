@@ -42,7 +42,6 @@ type loginDoors struct {
 }
 
 func newLoginDoors(t *testing.T) *loginDoors {
-	isolateFromSecurityBinary(t)
 	d := &loginDoors{t: t, ref: uncheckedCredentialPoolOf(t, "a", "b")}
 	works := func() (int, string) { return http.StatusOK, `{"id":"msg","type":"message","content":[]}` }
 	d.turn = works
@@ -459,7 +458,6 @@ func TestEveryProvidersLoginIsRefusedOnce(t *testing.T) {
 // A person has a login of Claude and one of Codex under one address, and both are refused for good. Each is refused for itself:
 // both rows go on saying so, and neither refresh token goes out again however often somebody looks.
 func TestTwoLoginsOfOneAddressAreRefusedEachForItself(t *testing.T) {
-	isolateFromSecurityBinary(t)
 	t.Setenv("CODEX_HOME", t.TempDir())
 	const address = "work@example.com"
 	codex, claude := accounts.CodexStore{Dir: t.TempDir(), DisableActiveAuthSync: true}, agentclaude.Store{Dir: t.TempDir()}

@@ -389,9 +389,8 @@ func TestUserSystemdUnitQuotesPathsWithSystemdSpecialCharacters(t *testing.T) {
 
 // What may go to a vault are logins of this program alone, and keys that the vault can lend.
 func TestWhichLoginsMayLeaveThisMachine(t *testing.T) {
-	// ~/.claude is read too, and on a Mac the keychain through `security`, which is not on this PATH.
+	// ~/.claude is read too.
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("PATH", t.TempDir())
 	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 	store := accounts.CodexStore{Dir: t.TempDir()}
 	key := func(value string) accounts.CodexAuthFile {

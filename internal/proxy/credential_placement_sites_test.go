@@ -47,7 +47,6 @@ func claudeScore(id string, headroom, short float64) selectacct.Score {
 
 func newPlacementRig(t *testing.T, names []string, scores ...selectacct.Score) placementRig {
 	t.Helper()
-	isolateFromSecurityBinary(t)
 	ref := uncheckedCredentialPoolOf(t, names...)
 	served := &[]string{}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

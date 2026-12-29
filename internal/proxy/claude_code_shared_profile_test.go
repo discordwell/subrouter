@@ -19,7 +19,6 @@ import (
 // token Claude Code wrote, without a refresh of its own: after a rotation it
 // saw nothing of, and after one that killed the token a turn was using.
 func TestTheDaemonServesTheLoginClaudeCodeRotated(t *testing.T) {
-	isolateFromSecurityBinary(t)
 	ref := uncheckedCredentialPoolOf(t, "a")
 	configDir := ref.claudeStore.ClaudeConfigDir("a")
 	var tokenPosts atomic.Int32

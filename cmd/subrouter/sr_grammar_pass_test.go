@@ -6,7 +6,7 @@ package main
 // a refresh-token credential is never left in two places.
 //
 // Every test here drives runForProgram, the entry point `sr` and `subrouter`
-// share, on a sandboxed machine whose `claude`, `codex`, `security`,
+// share, on a sandboxed machine whose `claude`, `codex`,
 // `launchctl` and `open` are stubs first on PATH. A real login can never run:
 // the stub `claude` completes an OAuth login by writing a credential file, the
 // stub `codex` writes a canned auth.json, and Anthropic's setup-token probe is
@@ -391,8 +391,7 @@ func startGrammarBox(t *testing.T, name string) *grammarBox {
 }
 
 // installStubs puts the fake binaries first on PATH. /usr/bin:/bin follow for
-// the shell utilities the scripts use -- which is why security, launchctl and
-// open MUST be stubbed here: /usr/bin/security is the real login keychain.
+// the shell utilities the scripts use, so launchctl and open are stubbed too.
 func (m *grammarMachine) installStubs(t *testing.T) {
 	t.Helper()
 	bin := filepath.Join(m.home, "grammar-bin")
@@ -435,25 +434,6 @@ func (m *grammarMachine) installStubs(t *testing.T) {
 			"  mkdir -p \"$CODEX_HOME\" && cp '" + authPath + "' \"$CODEX_HOME/auth.json\"\n" +
 			"fi\n" +
 			"exit 0\n",
-		"security": "#!/bin/sh\n" +
-			"dir=\"$HOME/.grammar-fake-keychain\"\n" +
-			"cmd=\"$1\"; [ $# -gt 0 ] && shift\n" +
-			"service=\"\"; account=\"\"; password=\"\"\n" +
-			"while [ $# -gt 0 ]; do\n" +
-			"  case \"$1\" in\n" +
-			"    -s) service=\"$2\"; shift 2 ;;\n" +
-			"    -a) account=\"$2\"; shift 2 ;;\n" +
-			"    -w) if [ \"$cmd\" = add-generic-password ] && [ $# -ge 2 ]; then password=\"$2\"; shift 2; else shift; fi ;;\n" +
-			"    *) shift ;;\n" +
-			"  esac\n" +
-			"done\n" +
-			"key=$(printf '%s|%s' \"$service\" \"$account\" | /usr/bin/shasum -a 256 | /usr/bin/cut -c1-64)\n" +
-			"case \"$cmd\" in\n" +
-			"  find-generic-password) if [ -f \"$dir/$key\" ]; then cat \"$dir/$key\"; echo; exit 0; fi; echo 'could not be found' >&2; exit 44 ;;\n" +
-			"  add-generic-password) mkdir -p \"$dir\" && printf '%s' \"$password\" > \"$dir/$key\" ;;\n" +
-			"  delete-generic-password) if [ -f \"$dir/$key\" ]; then rm -f \"$dir/$key\"; exit 0; fi; echo 'could not be found'; exit 44 ;;\n" +
-			"  *) exit 1 ;;\n" +
-			"esac\n",
 		"launchctl": "#!/bin/sh\necho 'grammar test: launchctl refused' >&2\nexit 1\n",
 		"open":      "#!/bin/sh\necho 'grammar test: open refused' >&2\nexit 1\n",
 	}
