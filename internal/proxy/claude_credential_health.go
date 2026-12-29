@@ -31,15 +31,6 @@ const (
 	claudeErrorBodyMax          = 64 << 10
 )
 
-// barredProbeInterval is how long an organization that lets its logins in no more is left alone between two small questions: a
-// quarter of an hour, and an hour once that has lasted for half a day. It may stay so for good.
-func barredProbeInterval(refusal loginRefusal, now time.Time) time.Duration {
-	if now.Sub(refusal.FirstSeen) > 12*time.Hour {
-		return time.Hour
-	}
-	return claudeLivenessProbeInterval
-}
-
 func writeFileAtomic(path string, value any) error {
 	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
