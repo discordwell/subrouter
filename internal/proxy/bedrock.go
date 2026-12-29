@@ -105,19 +105,6 @@ func (s Server) bedrockHandler() http.Handler {
 			return
 		}
 		s.recordBedrockGatewayResponse(resp, transcriptAgent, transcriptSession, transcriptRequestID, sourceName, region)
-		defer resp.Body.Close()
-
-		for key, values := range resp.Header {
-			if isHopByHopHeader(key) {
-				continue
-			}
-			for _, value := range values {
-				w.Header().Add(key, value)
-			}
-		}
-		markUpstreamResponse(r.Context(), true)
-		w.WriteHeader(resp.StatusCode)
-
 		model := bedrockModelFromPath(upstreamPath)
 		if resp.StatusCode == http.StatusTooManyRequests {
 			if s.Logger != nil {
@@ -125,8 +112,17 @@ func (s Server) bedrockHandler() http.Handler {
 			}
 			cfg.onThrottle(sourceName, region, model)
 		}
-		usage, haveUsage := s.streamBedrockResponse(w, resp)
-		if cfg.CostLogPath != "" && model != "" {
+		var plain bytes.Buffer
+		usageOf, sink := func() (bedrockUsage, bool) { return parseBedrockInvokeUsage(plain.Bytes()) }, io.Writer(&plain)
+		if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "eventstream") {
+			events := newBedrockStreamUsageWriter()
+			usageOf, sink = events.Usage, events
+		}
+		// Deferred: an answer that breaks off was paid for too.
+		defer func() {
+			if cfg.CostLogPath == "" || model == "" {
+				return
+			}
 			record := bedrockCostRecord{
 				Timestamp:  started.UTC().Format(time.RFC3339),
 				Model:      model,
@@ -134,12 +130,13 @@ func (s Server) bedrockHandler() http.Handler {
 				Status:     resp.StatusCode,
 				DurationMs: time.Since(started).Milliseconds(),
 			}
-			if haveUsage {
+			if usage, ok := usageOf(); ok {
 				record.Usage = usage
 				record.CostUSD = usage.costUSD(model)
 			}
 			appendBedrockCostRecord(cfg.CostLogPath, record)
-		}
+		}()
+		s.relayAnswer(w, r, resp, sink)
 	})
 }
 
@@ -404,7 +401,7 @@ func (s Server) claudeFableBedrockResponse(ctx context.Context, body []byte) (*h
 		}, nil
 	}
 	// Non-stream success or any error status: Bedrock answers Anthropic-format JSON.
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, replayablePostMaxBodyBytes))
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, replayablePostMaxBodyBytes))
 	_ = resp.Body.Close()
 	if (resp.StatusCode < 200 || resp.StatusCode >= 300) && s.Logger != nil {
 		// Error bodies only (no user content): without this the concrete
@@ -418,6 +415,9 @@ func (s Server) claudeFableBedrockResponse(ctx context.Context, body []byte) (*h
 	}
 	usage, haveUsage := parseBedrockInvokeUsage(respBody)
 	s.recordClaudeFableBedrockCost(modelID, started, region, resp.StatusCode, usage, haveUsage)
+	if err != nil {
+		return nil, err
+	}
 	return &http.Response{
 		Status:        resp.Status,
 		StatusCode:    resp.StatusCode,
@@ -1464,62 +1464,6 @@ func bedrockModelFromPath(path string) string {
 		return parts[1]
 	}
 	return ""
-}
-
-// streamBedrockResponse forwards the upstream response to the client while
-// extracting token usage. Event-stream responses are parsed frame-by-frame as
-// they flow; non-streaming JSON responses are buffered (they are small) and
-// parsed directly. Usage extraction never blocks or corrupts the forwarded
-// bytes.
-func (s Server) streamBedrockResponse(w http.ResponseWriter, resp *http.Response) (bedrockUsage, bool) {
-	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
-	if strings.Contains(contentType, "eventstream") {
-		parser := newBedrockStreamUsageWriter()
-		flushingCopy(w, resp.Body, parser)
-		return parser.Usage()
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, replayablePostMaxBodyBytes))
-	if err == nil && len(body) > 0 {
-		_, _ = w.Write(body)
-	}
-	if flusher, ok := w.(http.Flusher); ok {
-		flusher.Flush()
-	}
-	return parseBedrockInvokeUsage(body)
-}
-
-// flushingCopy streams src to the client, flushing after each chunk, and
-// mirrors the bytes to sink (used for usage parsing) when sink is non-nil.
-//
-// It returns src's read error when that is what ended the copy early: never
-// io.EOF, the normal end, and nil when the client write failed -- a client
-// that went away is not a broken source. Callers that ignore it lose the only
-// sign that the client got a truncated body: the Bedrock, Azure Codex and
-// Fable relays still do, and end a broken stream cleanly and unlogged
-// (PATCHES §33, residual risks).
-func flushingCopy(w http.ResponseWriter, src io.Reader, sink io.Writer) error {
-	flusher, _ := w.(http.Flusher)
-	buf := make([]byte, 32*1024)
-	for {
-		n, readErr := src.Read(buf)
-		if n > 0 {
-			if sink != nil {
-				_, _ = sink.Write(buf[:n])
-			}
-			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
-				return nil
-			}
-			if flusher != nil {
-				flusher.Flush()
-			}
-		}
-		if readErr == io.EOF {
-			return nil
-		}
-		if readErr != nil {
-			return readErr
-		}
-	}
 }
 
 func isHopByHopHeader(key string) bool {

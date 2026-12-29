@@ -57,6 +57,45 @@ func normalizedProviderErrorMessage(body []byte) string {
 	return strings.ToLower(strings.Join(strings.Fields(message), " "))
 }
 
+// relayAnswer hands a provider's answer to the client as it comes, and a copy to
+// sink if there is one. When the provider breaks off in the middle, it breaks the
+// client's connection too, so that half an answer never looks whole.
+func (s Server) relayAnswer(w http.ResponseWriter, r *http.Request, response *http.Response, sink io.Writer) {
+	defer response.Body.Close()
+	for key, values := range response.Header {
+		if !isHopByHopHeader(key) {
+			w.Header()[key] = append(w.Header()[key], values...)
+		}
+	}
+	markUpstreamResponse(r.Context(), true)
+	w.WriteHeader(response.StatusCode)
+	flusher, _ := w.(http.Flusher)
+	buf := make([]byte, 32*1024)
+	for {
+		n, err := response.Body.Read(buf)
+		if n > 0 {
+			if sink != nil {
+				_, _ = sink.Write(buf[:n])
+			}
+			if _, gone := w.Write(buf[:n]); gone != nil {
+				return
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		if err == io.EOF {
+			return
+		}
+		if err != nil {
+			if s.Logger != nil && r.Context().Err() == nil {
+				s.Logger.Warn("the provider broke off in the middle of an answer", "path", r.URL.Path, "error", err)
+			}
+			panic(http.ErrAbortHandler)
+		}
+	}
+}
+
 // peekResponseBodyPrefix returns up to usageLimitInspectMaxBytes of the
 // response body without consuming it, restoring the remainder for the caller.
 func peekResponseBodyPrefix(response *http.Response) []byte {
