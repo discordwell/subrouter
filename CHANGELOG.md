@@ -41,7 +41,7 @@ Not released yet.
 ### Several machines
 
 - A chat goes from your machine straight to the one that has its account. Of a long one only the new part crosses.
-- When a machine is silent, its chats wait for it as long as their cache lives. Then they go on elsewhere.
+- When a machine is silent, its chats wait for it as long as their cache lives. Then they go on elsewhere. A new chat goes elsewhere within seconds.
 - Before a chat is placed, every machine is asked at that moment what it would give it.
 - `sr box` adds, lists and removes another machine. It takes the place of `sr server` and `sr remote`.
 - `subrouter relay` serves a machine that has no accounts.
@@ -51,6 +51,7 @@ Not released yet.
 
 - `sr update` brings another build and cuts no answer. A build that does not serve its clients in its first ten minutes is taken back by itself, and `sr update previous` goes back by hand.
 - `sr update --everywhere` does that on all your machines, one after the other, and stops where one fails. It asks before it leaves out one that cannot be reached.
+- After an update or a restart the daemon goes on from what it knew, and asks the providers nothing anew.
 
 ### Commands and figures
 

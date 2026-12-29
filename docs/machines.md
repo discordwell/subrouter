@@ -12,7 +12,7 @@ An account lives on one machine only ([why](logins.md#one-login-one-place)). An 
 
 - All accounts are ranked together. A new chat goes to the best one, wherever it is.
 - A server goes on when the laptop is closed.
-- When a box is away, its chats wait for it as long as their cache lives, an hour at most. Then they go on with an account of another machine. New ones go elsewhere at once.
+- When a box is away, its chats wait for it as long as their cache lives, an hour at most. Then they go on with an account of another machine. New ones go elsewhere within seconds.
 - Only the new part of a long chat crosses the line.
 
 ## Add a box
