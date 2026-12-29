@@ -34,7 +34,7 @@ func TestWhoseModelsCodexIsShown(t *testing.T) {
 		{name: "its login is in the pool", query: version, from: "of max", want: "max /codex/models" + version},
 		{name: "its workspace has two logins", query: version, from: "of a team", want: "shared /codex/models" + version},
 		{name: "one login has an old record and a new one", query: version, from: "of both", want: "codex-owner-1 /codex/models" + version},
-		{name: "its account is spent", query: version, from: "of spent", want: "shared /codex/models" + version},
+		{name: "its account is spent, and the best has it", query: version, from: "of spent", want: "max /codex/models" + version},
 		{name: "the shared login has ended", query: version, names: "key", without: "shared", want: "max /codex/models" + version},
 		{name: "nobody has asked yet", query: version, only: "max key", want: "max /codex/models" + version},
 		{name: "every login has ended", query: version, without: "shared max mate old codex-owner-1 spent"},
@@ -57,7 +57,7 @@ func TestWhoseModelsCodexIsShown(t *testing.T) {
 			for _, a := range []struct {
 				id, workspace string
 				left          float64
-			}{{"shared", "of a team", 0.7}, {"mate", "of a team", 0.3}, {"max", "of max", 0.6}, {"old", "of both", 0.3}, {"codex-owner-1", "of both", 0.3}, {"spent", "of spent", 0}} {
+			}{{"shared", "of a team", 0.5}, {"mate", "of a team", 0.3}, {"max", "of max", 0.6}, {"old", "of both", 0.3}, {"codex-owner-1", "of both", 0.3}, {"spent", "of spent", 0}} {
 				if row.only != "" && !strings.Contains(row.only, a.id) {
 					continue
 				}

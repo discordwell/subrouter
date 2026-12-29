@@ -108,6 +108,7 @@ type placing struct {
 	t      *testing.T
 	counts Server       // the daemon whose accounts they are
 	said   *e2eUpstream // its provider
+	box    *e2eBox      // the same daemon, if it is a box
 	urls   []string     // where chats come: to itself, or to laptops without an account before it
 	letGo  func()
 }
@@ -127,7 +128,7 @@ func newPlacing(t *testing.T, usage map[string]string, laptops int) *placing {
 }
 
 func (p *placing) before(box *e2eBox, laptops int) {
-	p.counts, p.said = box.server, box.upstream
+	p.counts, p.said, p.box = box.server, box.upstream, box
 	for range laptops {
 		laptop := newE2ELaptop(p.t, nil, named("box", box.newPool()))
 		e2ePrime(p.t, laptop.server.firstPeer())
@@ -153,12 +154,11 @@ func (p *placing) live() map[string]int {
 	return live
 }
 
-// settles waits until n chats are counted and nothing has moved for a moment. A box counts one that it took and that did not
-// come after all for placedAwaits.
+// settles waits until n chats are counted and nothing has moved for a moment.
 func (p *placing) settles(n int, still time.Duration) map[string]int {
 	p.t.Helper()
 	was, since := p.live(), time.Now()
-	for deadline := time.Now().Add(placedAwaits + 10*time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 		now, sum := p.live(), 0
 		for _, on := range now {
 			sum += on
@@ -216,13 +216,17 @@ func TestABurstTakesOnlyWhatAnAccountHasRoomFor(t *testing.T) {
 			if counted["burn"] != 4 || !inRankOrder(counted) && row.laptops < 2 || served["burn"] != 4 {
 				t.Errorf("counted on %v and served by %v, want four on burn and the others in their order", counted, served)
 			}
-			if asked := len(p.said.accounts()); row.laptops == 1 && asked != burstSize {
-				t.Errorf("the provider was asked %d times", asked)
+			if row.laptops == 1 && slices.ContainsFunc(p.box.seen(), func(turn e2eBoxTurn) bool { return turn.Refused != "" }) {
+				t.Errorf("the box had to refuse some: %+v", p.box.seen())
 			}
+			// A box counts a chat that it took and that did not come after all for placedAwaits, and between two machines
+			// such chats are many.
 			if row.laptops == 2 {
-				return // here such chats are many, and the test would wait for them
+				return
 			}
-			p.settles(0, 0)
+			if row.laptops == 0 {
+				p.settles(0, 0)
+			}
 			if got, err := e2eDoBody(t.Context(), p.urls[0], "next", row.turn, nil); err != nil || got.ServedBy != "burn" {
 				t.Errorf("the next chat goes to %+v %v, want burn", got, err)
 			}

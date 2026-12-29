@@ -257,8 +257,8 @@ func TestWhatBedrockIsAskedForAFableTurn(t *testing.T) {
 // A Bedrock stream that breaks off before the client has read anything that it shows is sent again, unseen. Thinking and a
 // tool's input are kept back for a moment for that, and so is whatever a later model sends that nobody knows. After the
 // first text, or once that moment is over, the client gets the error, since a second try would double what it has shown.
-// A stream that says nothing is given up, but not the last try: a long prompt is silent for minutes, and until 2026-08-26
-// such a turn was never served. Each try goes to the next region. A stream that has begun and then stands still, breaks off or
+// A stream that says nothing is given up, sooner once it has begun, but not the last try: a long prompt is silent for minutes,
+// and until 2026-08-26 such a turn was never served. Each try goes to the next region. A stream that has begun and then stands still, breaks off or
 // is throttled ends with an error that Claude Code tries again after, and never looks whole.
 func TestABedrockStreamThatShedsBeforeContentIsSentAgain(t *testing.T) {
 	const (
@@ -282,15 +282,20 @@ func TestABedrockStreamThatShedsBeforeContentIsSentAgain(t *testing.T) {
 	)
 	type stream []any // events, and pauses between them
 	good := stream{start, writes, second, stop}
+	slow := claudeFableBedrockStreamIdleTimeout - time.Second
+	kept := claudeFableBedrockCommitWindow + time.Second // for longer than thinking is kept back, and a tool's input is kept longer
 	var pings, flood stream
 	for range 60 {
 		pings = append(pings, ping, long/60)
 	}
+	toolLong := stream{start, calls, input}
+	for waited := time.Duration(0); waited <= claudeFableBedrockToolJSONCommitWindow; waited += kept {
+		toolLong = append(toolLong, kept, input)
+	}
+	toolLong = append(toolLong, shed)
 	for range 9 {
 		flood = append(flood, `{"type":"ping","x":"`+strings.Repeat("x", 1<<20)+`"}`)
 	}
-	slow := claudeFableBedrockStreamIdleTimeout - time.Second
-	kept := claudeFableBedrockCommitWindow + time.Second // for longer than thinking is kept back, and a tool's input is kept longer
 	for _, row := range []struct {
 		name   string
 		first  stream
@@ -301,6 +306,7 @@ func TestABedrockStreamThatShedsBeforeContentIsSentAgain(t *testing.T) {
 	}{
 		{"late: the thinking that came is out", stream{start, thinks, thought, kept, thought, shed}, false, 1, 200, []string{"hmm", "overloaded_error"}},
 		{"late: so is a piece that nobody knows", stream{start, thinks, unknown, kept, unknown, shed}, false, 1, 200, []string{"redacted_thinking_delta", "overloaded_error"}},
+		{"late: so is a tool's input after a longer time", toolLong, false, 1, 200, []string{"toolu_y", "overloaded_error"}},
 		{"late, but nothing was thought yet", stream{start, thinks, kept, shed}, false, 2, 200, []string{"second"}},
 		{"at once", stream{shed}, false, 2, 200, []string{"second"}},
 		{"at once, each time", stream{shed}, true, claudeFableBedrockStreamAttempts, 503, []string{"overloaded_error"}},
@@ -357,7 +363,8 @@ func TestABedrockStreamThatShedsBeforeContentIsSentAgain(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer resp.Body.Close()
-				if took := time.Since(began); row.tries == 1 && took >= long/2 {
+				took := time.Since(began)
+				if row.tries == 1 && took >= long/2 || len(row.first) == 2 && row.first[0] == start && took > claudeFableBedrockPeekIdleTimeout+10*time.Second {
 					t.Errorf("the client had no word for %s", took)
 				}
 				got, err := io.ReadAll(resp.Body)
