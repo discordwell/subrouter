@@ -1561,10 +1561,11 @@ func (r srRunner) cloudAccountImport(
 
 // moveClaudeToVault hands a Claude login with a refresh token to the vault. Such a token is good once, so one place alone may hold
 // it. As in `sr claude move`, the profile is marked before anything is sent, and from then on this machine does not renew it. An
-// import that broke off is finished by the next one.
+// import that broke off is finished by the next one. By then the vault may have a login of that name from somebody else, so the
+// copy here goes only if the vault answers the upload, or shows this very login (loginOnServer).
 func (r srRunner) moveClaudeToVault(ctx context.Context, client *broker.Client, upload localAccountUpload) error {
-	store, name := agentclaude.DefaultStore(), upload.label
-	again := fmt.Sprintf("it is marked as moving, so nothing here renews it; run `%s account import --only claude:%s` again", r.programOrSubrouter(), name)
+	store, name, program := agentclaude.DefaultStore(), upload.label, r.programOrSubrouter()
+	again := fmt.Sprintf("it is marked as moving, so nothing here renews it; run `%s account import --only claude:%s` again", program, name)
 	return proxy.WithAccountDiskMutationPublication(ctx, store.Dir, func(publish func() error) error {
 		return store.HoldProfileRefresh(ctx, name, func() error {
 			if err := errors.Join(store.TakeLogin(ctx, name), publish()); err != nil {
@@ -1581,8 +1582,19 @@ func (r srRunner) moveClaudeToVault(ctx context.Context, client *broker.Client, 
 			if err := store.MarkProfileMoving(name, hostedServerName, ""); err != nil {
 				return fmt.Errorf("move Claude %s: nothing was uploaded: %w", name, err)
 			}
-			if !upload.there {
-				if _, err := client.UploadAccount(ctx, current.body); err != nil {
+			there := loginNone
+			if upload.there {
+				var why error
+				switch there, _, why = r.loginOnServer(ctx, hostedServer(client.Config), name, login); there {
+				case loginSame, loginNone:
+				case loginOlder, loginNewer:
+					return errors.Join(fmt.Errorf("the vault has another Claude login named %[1]s, so the one here was not sent, and stays here. Give it another name and import that: `%[2]s claude rename %[1]s <name>`, then `%[2]s account import --only claude:<name>`", name, program), store.ClearProfileMoving(name))
+				default:
+					return fmt.Errorf("nothing was sent and nothing was removed: the vault has a Claude login named %[1]s, and it cannot be told whether it is the one here (%[3]w). Run this again in a minute. If that ends here too and the login is yours: `%[2]s claude remove %[1]s`; if it is somebody else's, `%[2]s claude move %[1]s --cancel --force` keeps the one here", name, program, why)
+				}
+			}
+			if there == loginNone {
+				if err := uploadClaudeLogin(ctx, client, current.body, login); err != nil {
 					if held, listErr := client.ListAccounts(ctx); listErr == nil && !slices.ContainsFunc(held, func(a broker.SharedAccount) bool {
 						return sharedAccountKey(a.Kind, a.Label) == sharedAccountKey("claude", name)
 					}) {
@@ -1600,6 +1612,22 @@ func (r srRunner) moveClaudeToVault(ctx context.Context, client *broker.Client, 
 			return nil
 		})
 	})
+}
+
+// uploadClaudeLogin sends a login with its end date, by which the vault can show later that it has this very one. A server that
+// does not know the date refuses the whole login, and gets it without.
+func uploadClaudeLogin(ctx context.Context, client *broker.Client, body broker.AccountUpload, login *agentclaude.CredentialInfo) error {
+	fields, _ := body["claudeAiOauth"].(map[string]any)
+	if login.RefreshTokenExpiresAt > 0 && client.Config.HostedReady() {
+		fields["refreshTokenExpiresAt"] = login.RefreshTokenExpiresAt
+	}
+	_, err := client.UploadAccount(ctx, body)
+	var refused *broker.HTTPStatusError
+	if _, dated := fields["refreshTokenExpiresAt"]; dated && errors.As(err, &refused) && refused.StatusCode == http.StatusBadRequest {
+		delete(fields, "refreshTokenExpiresAt")
+		_, err = client.UploadAccount(ctx, body)
+	}
+	return err
 }
 
 // routeClaudeConfigDirThroughHosted points a profile's own settings at the hosted cmux.
