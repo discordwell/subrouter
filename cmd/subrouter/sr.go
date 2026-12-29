@@ -739,7 +739,11 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 		}
 		budget.tell(localPool, rows)
 		<-boxes.done
-		return writeSRStatusJSON(r.out, rows, time.Now(), boxes.boxes...)
+		var supervisor *oldSupervisor
+		if report, available, err := fetchSettings(r, ctx, true); err == nil && available {
+			supervisor = supervisorNow(ctx, report).old(report)
+		}
+		return writeSRStatusJSON(r.out, rows, time.Now(), supervisor, boxes.boxes...)
 	}
 	boxes := r.startBoxReads(ctx)
 	rows, notice, err := r.localRows(ctx)

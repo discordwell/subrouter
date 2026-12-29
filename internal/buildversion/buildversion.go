@@ -12,9 +12,11 @@ package buildversion
 
 import (
 	"fmt"
+	"regexp"
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"time"
 )
 
 // Link-time stamped values. Empty means "not stamped".
@@ -24,6 +26,17 @@ var (
 	buildDate = ""
 	mainline  = ""
 )
+
+var goMadeAt = regexp.MustCompile(`[-.](\d{14})-[0-9a-f]{12}(?:\+.*)?$`)
+
+// MadeAt is when the commit of a version was made, zero for one that does not say it. Go writes it into v0.1.168-0.20261122223258-24c12612c893.
+func MadeAt(version string) time.Time {
+	if m := goMadeAt.FindStringSubmatch(version); m != nil {
+		at, _ := time.Parse("20060102150405", m[1])
+		return at
+	}
+	return time.Time{}
+}
 
 // Info is the resolved identity of the running binary.
 type Info struct {

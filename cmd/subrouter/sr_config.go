@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -17,6 +16,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
+	"github.com/discordwell/subrouter/internal/buildversion"
 	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
 )
@@ -162,31 +162,55 @@ func (r srRunner) printSettingsNotes(ctx context.Context) {
 	if notes := settingsNotes(report, r.programOrSubrouter()); len(notes) > 0 {
 		fmt.Fprintf(r.out, "\nSettings of this machine:\n  %s\n", strings.Join(notes, "\n  "))
 	}
-	if report.Supervisor == "" {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, lastFiguresBudget)
-	defer cancel()
-	var now supervisorStatus // it says nothing while all is well, and nothing to a user who may not ask it
-	if askSupervisor(ctx, report.Supervisor, http.MethodGet, "supervisor-status", nil, &now) != nil {
-		return
-	}
-	if now.Starts == "" && report.Callers != nil { // it is from before 2026-12-27, and the daemon is not
-		now.Says = append(now.Says, oldSupervisor(report, now.Version))
+	now := supervisorNow(ctx, report)
+	if old := now.old(report); old != nil && old.NeedsRenewal {
+		now.Says = append(now.Says, old.Note)
 	}
 	if len(now.Says) > 0 {
 		fmt.Fprintf(r.out, "\n%s\n", strings.Join(now.Says, "\n"))
 	}
 }
 
-// oldSupervisor says how a supervisor that can't change its own build comes to the one that serves: its process has to start anew. A
-// file of its own, as activate-laptop-supervisor.sh gives it on a Mac, would be the old build then too, so that is replaced first.
-func oldSupervisor(report proxy.SettingsReport, version string) string {
-	said := "The part that holds the sockets is still " + cmp.Or(version, "a build") + ", from before 2026-12-27, which can't change its own build. "
-	if file, program := report.SupervisorFile, report.Program; filepath.IsAbs(file) && identityOfFile(file) != identityOfFile(program) {
-		said += fmt.Sprintf("It was started from %[2]s, which sr update leaves as it is, so first: `cp %[1]s %[2]s.new && mv %[2]s.new %[2]s`. ", program, file)
+// supervisorNow is what the supervisor of this machine says of itself, and nothing to a user who may not ask it.
+func supervisorNow(ctx context.Context, report proxy.SettingsReport) (now supervisorStatus) {
+	ctx, cancel := context.WithTimeout(ctx, lastFiguresBudget)
+	defer cancel()
+	if report.Supervisor == "" || askSupervisor(ctx, report.Supervisor, http.MethodGet, "supervisor-status", nil, &now) != nil {
+		return supervisorStatus{}
 	}
-	return said + startsAnew()
+	return now
+}
+
+// oldSupervisor is a supervisor from before 2026-12-27, which can't change its own build: its process has to start anew for that.
+type oldSupervisor struct {
+	Version      string `json:"version"`
+	NeedsRenewal bool   `json:"needs_renewal"`
+	Note         string `json:"note"`
+}
+
+// old is nil for a supervisor that changes its build by itself. One that works is told in sr doctor and sr status --json, and sr status
+// speaks of it only when it has to be renewed: by the owner's words of 2026-12-29, "only have that message show up if there's something
+// wrong", "like if that part actually needs updating".
+func (now supervisorStatus) old(report proxy.SettingsReport) *oldSupervisor {
+	if now.Version == "" || now.Starts != "" || report.Callers == nil { // the last is a daemon of before, too
+		return nil
+	}
+	here, how := "on this machine", "`sr daemon restart` does that, once nobody works"
+	if runtime.GOOS == "darwin" {
+		here, how = "on this Mac", "logging out and in does that"
+	}
+	if file, program := report.SupervisorFile, report.Program; filepath.IsAbs(file) && identityOfFile(file) != identityOfFile(program) {
+		// As activate-laptop-supervisor.sh gives it on a Mac. sr update leaves that file as it is, so a start alone brings the old build again.
+		how = fmt.Sprintf("first `cp %[1]s %[2]s.new && mv %[2]s.new %[2]s`, and then %[3]s", program, file, how)
+	}
+	from, made := "of an older build", buildversion.MadeAt(now.Version)
+	if !made.IsZero() {
+		from = "from " + made.Format("Jan 2")
+	}
+	if !made.IsZero() && made.Before(oldestGoodSupervisor) {
+		return &oldSupervisor{now.Version, true, fmt.Sprintf("One part of subrouter %s is %s and has to be renewed: %s. To renew it, %s", here, from, olderSupervisorsLack, how)}
+	}
+	return &oldSupervisor{now.Version, false, fmt.Sprintf("One part of subrouter %s is %s. It works, and is renewed when it next starts: %s", here, from, how)}
 }
 
 // startsAnew is how a person has the supervisor's process start anew, which ends what runs through it.
