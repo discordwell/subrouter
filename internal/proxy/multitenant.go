@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -439,6 +440,13 @@ func (m *MultiTenant) newTenantServer(ctx context.Context, t tenant.Tenant) (*Se
 	if err != nil {
 		return nil, err
 	}
+	ref.holdTeam = func() func() {
+		use, err := m.Registry.AcquireUse(context.Background(), t.ID)
+		if err != nil {
+			return func() {}
+		}
+		return func() { _ = use.Close() }
+	}
 	initial, accountGeneration := ref.Snapshot()
 
 	server := m.Base.forTenant(dir)
@@ -738,20 +746,17 @@ func (m *MultiTenant) untilDeleted(try func() (done bool, err error), about ...a
 // recorder. Shutdown calls it after the HTTP server has drained.
 func (m *MultiTenant) CloseTranscripts() error {
 	var errs []error
-	for _, server := range m.servers() {
-		errs = append(errs, server.Transcripts.Close())
+	for _, site := range m.opened() {
+		errs = append(errs, site.server.Transcripts.Close())
 	}
 	return errors.Join(errs...)
 }
 
-// servers are those of the tenants that have asked for something since the start.
-func (m *MultiTenant) servers() (all []*Server) {
+// opened are the tenants that have asked for something since the start.
+func (m *MultiTenant) opened() []*tenantSite {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, site := range m.sites {
-		all = append(all, site.server)
-	}
-	return all
+	return slices.Collect(maps.Values(m.sites))
 }
 
 func validStackTeamName(name string) bool {
@@ -1044,13 +1049,35 @@ func handleTenantAccountDelete(server *Server, w http.ResponseWriter, r *http.Re
 }
 
 func (m *MultiTenant) reloadTenantAccounts(ctx context.Context) {
-	for _, server := range m.servers() {
-		if _, _, err := server.reloadAccounts(ctx); err != nil && m.Base.Logger != nil {
+	for _, site := range m.opened() {
+		if err := m.reloadTenant(ctx, site); err != nil && m.Base.Logger != nil {
 			m.Base.Logger.Warn("tenant account reload failed", "error", err)
-		} else if server.AccountRef != nil {
-			server.AccountRef.InvalidateUsageStatusCache()
 		}
 	}
+}
+
+// reloadTenant holds the tenant as a request of its own does. One that is being deleted, or was while others were reloaded, is let go.
+func (m *MultiTenant) reloadTenant(ctx context.Context, site *tenantSite) error {
+	goes := func() bool {
+		all, err := m.Registry.List()
+		return err == nil && !slices.ContainsFunc(all, func(t tenant.Tenant) bool { return t.ID == site.tenant.ID && !t.Retired })
+	}
+	if goes() {
+		return nil
+	}
+	use, err := m.Registry.AcquireUse(ctx, site.tenant.ID)
+	if err != nil {
+		return err
+	}
+	defer use.Close()
+	if goes() {
+		return nil
+	}
+	if _, _, err := site.server.reloadAccounts(ctx); err != nil {
+		return err
+	}
+	site.server.AccountRef.InvalidateUsageStatusCache()
+	return nil
 }
 
 type tenantKeyView struct {

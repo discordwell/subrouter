@@ -30,6 +30,24 @@ type renewal struct {
 	err     error
 }
 
+// startBackground is process.StartBackground for work on these accounts. A deletion of their team waits for it, as for a request:
+// what it learns or renews it writes into the team's folder. The caller holds the team itself, by its request or its own work.
+func (r *AccountRef) startBackground(process *Lifecycle, work func()) bool {
+	done := r.hold()
+	started := process.StartBackground(func() { defer done(); work() })
+	if !started {
+		done()
+	}
+	return started
+}
+
+func (r *AccountRef) hold() (done func()) {
+	if r == nil || r.holdTeam == nil {
+		return func() {}
+	}
+	return r.holdTeam()
+}
+
 // Refresh returns account with a login that serves. A turn that has waited long
 // enough gets an error that says nothing about the account.
 func (r *AccountRef) Refresh(ctx context.Context, account accounts.Account) (accounts.Account, error) {
@@ -64,7 +82,7 @@ func (r *AccountRef) refreshIn(ctx context.Context, process *Lifecycle, account 
 		}
 	}
 	r.renewalsMu.Unlock()
-	if renew != nil && !process.StartBackground(renew) {
+	if renew != nil && !r.startBackground(process, renew) {
 		renew()
 	}
 	patience := time.NewTimer(time.Until(running.started.Add(renewalPatience)))

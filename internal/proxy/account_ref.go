@@ -35,6 +35,8 @@ type AccountRef struct {
 	client                   *http.Client
 	qwenConsoleRoot          string
 	providerUpstreams        providers.Set
+	// holdTeam keeps the team whose accounts these are from being deleted until done is called. The operator's own have none.
+	holdTeam func() (done func())
 
 	renewalsMu sync.Mutex
 	renewals   map[string]*renewal

@@ -349,7 +349,9 @@ func (r *AccountRef) fetchUsageWindowsShared(ctx context.Context, client *http.C
 		}
 		r.usageWindowsLatest[cacheKey] = flightKey
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), usagePageTimeout)
+		done := r.hold()
 		go func() {
+			defer done()
 			defer cancel()
 			defer func() {
 				if recovered := recover(); recovered != nil {

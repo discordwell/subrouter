@@ -382,7 +382,7 @@ func (s Server) refreshUsageScoresForRequest(ctx context.Context) {
 		s.startBackgroundScoreRefresh(run)
 		return
 	}
-	if !s.Lifecycle.StartBackground(run) {
+	if !s.AccountRef.startBackground(s.Lifecycle, run) {
 		// The drain began after the check above. The claim is taken: run it
 		// here, in the handler graceful shutdown already waits for.
 		run()
