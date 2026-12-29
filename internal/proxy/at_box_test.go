@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +16,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/discordwell/subrouter/internal/config"
 )
@@ -232,12 +232,11 @@ func TestACommandStaysWithTheRecordThatItBeganWith(t *testing.T) {
 	}
 }
 
-// Each way is asked by itself, so that a hole shows while the other way still works.
+// Each way is asked by itself, so that a hole shows while the other way still works. That is done once a minute at most, and at once
+// when the record of a box has changed.
 func TestTheWaysToABoxAreAskedOneByOne(t *testing.T) {
 	onTailnetForTest(t, true)
 	var address, near atomic.Int32
-	address.Store(http.StatusOK)
-	near.Store(http.StatusOK)
 	box := newBox(t, func(w http.ResponseWriter, r *http.Request) {
 		code := &near
 		if strings.HasPrefix(r.Context().Value(http.LocalAddrContextKey).(net.Addr).String(), "127.0.0.1:") {
@@ -245,61 +244,58 @@ func TestTheWaysToABoxAreAskedOneByOne(t *testing.T) {
 		}
 		w.WriteHeader(int(code.Load()))
 	})
-	ask := func(boxes ...config.Box) map[string]BoxWays {
+	first := box.record
+	first.AdminToken = "first"
+	known, ways := []config.Box{first}, &boxWays{}
+	control := Server{ways: ways, Boxes: func() []config.Box { return known }, Settings: func() SettingsReport { return SettingsReport{} }}.ControlHandler()
+	looks := func(ctx context.Context) map[string]BoxWays {
 		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "http://subrouter"+SettingsPath+"?ways=1", nil).WithContext(ctx)
+		r.RemoteAddr = "control.sock uid=0 pid=7"
+		w := httptest.NewRecorder()
+		control.ServeHTTP(w, r)
 		var report SettingsReport
-		w := commands(boxes...)(http.MethodGet, SettingsPath+"?ways=1", "")
 		if err := json.Unmarshal(w.Body.Bytes(), &report); err != nil {
 			t.Fatal(err, w.Body)
 		}
 		return report.Ways
 	}
-	if got := ask(box.record); got["one"] != (BoxWays{}) || len(got) != 1 {
-		t.Errorf("both ways work, and the daemon says %+v", got)
+	gone, leaves := context.WithCancel(t.Context())
+	leaves()
+	looks(gone) // whoever did not wait for the answer leaves none behind
+	for n, c := range []struct {
+		near, address int
+		how, token    string
+		wantNear      string
+		wantAddress   string
+	}{
+		{http.StatusOK, http.StatusOK, "", "first", "", ""},
+		{http.StatusUnauthorized, http.StatusNotFound, "", "second", TokenRefused, NoPublic},
+		{http.StatusOK, http.StatusOK, "hangs up", "third", "does not answer", ""},
+	} {
+		near.Store(int32(c.near))
+		address.Store(int32(c.address))
+		box.ways["near"].how.Store(c.how)
+		renewed := box.record
+		renewed.AdminToken = config.Secret(c.token)
+		known = []config.Box{renewed}
+		box.was()
+		got := looks(t.Context())["one"]
+		if got.Address != c.wantAddress || c.wantNear == "" && got.Near != "" || !strings.Contains(got.Near, c.wantNear) {
+			t.Errorf("%d: the daemon says %+v", n, got)
+		}
+		asked := box.was()
+		if again := looks(t.Context())["one"]; again != got || len(box.was()) > 0 || !strings.Contains(strings.Join(asked, " "), c.token) {
+			t.Errorf("%d: asked again at once the daemon says %+v, and the box was asked %q before", n, again, asked)
+		}
 	}
-	address.Store(http.StatusNotFound)
-	near.Store(http.StatusUnauthorized)
-	if got := ask(box.record)["one"]; got != (BoxWays{Near: TokenRefused, Address: NoPublic}) {
-		t.Errorf("the daemon says %+v", got)
-	}
-	box.ways["near"].how.Store("hangs up")
-	address.Store(http.StatusOK)
-	if got := ask(box.record)["one"]; got.Address != "" || !strings.Contains(got.Near, "does not answer") {
-		t.Errorf("without the first way the daemon says %+v", got)
+	ways.at = ways.at.Add(-waysKept)
+	if looks(t.Context()); len(box.was()) == 0 {
+		t.Error("a minute later the box is not asked")
 	}
 	alone, spends := box.record, box.record
-	alone.Near = ""
-	spends.Name, spends.Address, spends.AdminToken = "two", "https://203.0.113.5:31416", ""
-	if got := ask(alone, spends); len(got) != 1 || got["one"] != (BoxWays{Near: NoNear}) {
-		t.Errorf("of one box with one way and one that takes no commands from here the daemon says %+v", got)
-	}
-	// It is asked once a minute, and again at once when the record changes.
-	box.was()
-	kept := &boxWays{}
-	for range 3 {
-		kept.look(t.Context(), []config.Box{alone})
-	}
-	if asked := box.was(); len(asked) != 1 {
-		t.Errorf("looked at three times in a row, the box was asked %d times", len(asked))
-	}
-	kept.at = time.Now().Add(-2 * waysKept)
-	kept.look(t.Context(), []config.Box{alone})
-	kept.look(t.Context(), []config.Box{box.record})
-	if asked := box.was(); len(asked) != 2 {
-		t.Errorf("a minute later and after a change the box was asked %d times, want 2", len(asked))
-	}
-	renewed := box.record
-	renewed.AdminToken = "srk_another"
-	kept.look(t.Context(), []config.Box{renewed})
-	if asked := box.was(); len(asked) != 1 || !strings.Contains(asked[0], "srk_another") {
-		t.Errorf("with a new admin token the box was asked %q", asked)
-	}
-	// A look that whoever asked for it did not wait for says nothing, and is not kept.
-	gone, leave := context.WithCancel(t.Context())
-	leave()
-	kept = &boxWays{}
-	kept.look(gone, []config.Box{alone})
-	if got := kept.look(t.Context(), []config.Box{alone})["one"]; got != (BoxWays{Near: NoNear}) {
-		t.Errorf("after a look that was cut the daemon says %+v", got)
+	alone.Near, spends.Name, spends.AdminToken = "", "two", ""
+	if known = []config.Box{alone, spends}; !maps.Equal(looks(t.Context()), map[string]BoxWays{"one": {Near: NoNear}}) {
+		t.Errorf("of a box with one way and one that takes no commands from here the daemon says %+v", looks(t.Context()))
 	}
 }
