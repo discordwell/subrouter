@@ -14,7 +14,7 @@ import (
 // laptop that worked it out from published numbers: it read an account of the box as open,
 // sent it about 23 sessions, and the box, which knew it was full, spread them onto accounts
 // with nothing left in their 5h windows. The refusal of a chat (selectTargetedAccount) and
-// the offer to another box say the same, and the usage page shows it to `srq`.
+// the offer to another box say the same, and the usage page shows it.
 
 // Verdict reasons. One vocabulary for the page (usage-status
 // normalized.new_session.reason), an offer's refusal and the refusal of a chat

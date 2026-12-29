@@ -565,6 +565,15 @@ else
         body="${body%,}]"
       fi ;;
     /api/eval-authed/*) if [ -n "${FAKE_FLAGS:-}" ] && [ "${lpath##*/}" = "${FAKE_FLAGS_KEY:-${lpath##*/}}" ]; then code=${FAKE_FLAGS_CODE:-200}; body=$(cat "$FAKE_FLAGS"); [ -z "${FAKE_FLAGS_SLOW:-}" ] || /bin/sleep "$FAKE_FLAGS_SLOW"; else code=404; fi ;;
+    # A line of $HOME/served is a session and its account, the later line of one session the newer.
+    /_subrouter/sessions)
+      if [ -n "${FAKE_SESSIONS_DOWN:-}" ]; then code=503; body="starting"
+      elif [ -n "${FAKE_NO_SESSIONS:-}" ] || [ ! -s "$HOME/served" ]; then body=null
+      else
+        body=""; i=1000
+        while read -r sid acct; do i=$((i+1)); body="$body, {\"session_id\": \"$sid\", \"account_id\": \"$acct\", \"updated_at\": \"$i\"}"; done < "$HOME/served"
+        body="[${body#, }]"
+      fi ;;
     *) code=404 ;;
   esac
 fi
@@ -3358,27 +3367,27 @@ tgit() {
   HOME="$C/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c user.name=test \
     -c user.email=test@example.com -c commit.gpgsign=false -c init.defaultBranch=main "$@"
 }
-# A throwaway repo shaped like this one -- srq at v1, then v2 on origin/main --
+# A throwaway repo shaped like this one -- the skill at v1, then v2 on origin/main --
 # with this deploy-laptop.sh inside it and the new build at bin/subrouter, run
-# from the repo (v2). The links point into a second checkout, "live", at v1: a
+# from the repo (v2). The link points into a second checkout, "live", at v1: a
 # worktree (shares the objects and the refs, so it holds v2) or, with "clone",
 # a clone taken before v2 existed.
 ops_setup() { # [clone]
   G="$C/repo"
-  mkdir -p "$G/ops/deploy/macos" "$G/ops/bin" "$G/deploy/macos"
+  mkdir -p "$G/ops/deploy/macos" "$G/ops/skills/subrouter" "$G/deploy/macos" "$H/.claude/skills"
   cp "$LAPTOP_SH" "$DEPLOY/macos/laptop-deploy-lib.sh" "$G/ops/deploy/macos/"
   cp "$LEASE_LIB" "$G/deploy/macos/"
-  echo "srq v1" > "$G/ops/bin/srq"
+  echo "skill v1" > "$G/ops/skills/subrouter/SKILL.md"
   tgit -C "$G" init -q && tgit -C "$G" add -A && tgit -C "$G" commit -qm v1
   V1=$(tgit -C "$G" rev-parse HEAD)
   [ "${1:-}" = clone ] && tgit clone -q "$G" "$C/live" && tgit -C "$C/live" checkout -q --detach "$V1"
-  echo "srq v2" > "$G/ops/bin/srq"
+  echo "skill v2" > "$G/ops/skills/subrouter/SKILL.md"
   tgit -C "$G" commit -qam v2
   V2=$(tgit -C "$G" rev-parse HEAD)
   # Merged: origin/main as a fetch would have left it.
   tgit -C "$G" update-ref refs/remotes/origin/main "$V2"
   [ "${1:-}" = clone ] || tgit -C "$G" worktree add -q --detach "$C/live" "$V1"
-  ln -s "$C/live/ops/bin/srq" "$H/bin/srq"
+  ln -s "$C/live/ops/skills/subrouter" "$H/.claude/skills/subrouter"
   # The build is part of the tree it came from, as `make build` leaves it.
   mkdir -p "$G/bin"; mv "$NEWBIN" "$G/bin/subrouter"; NEWBIN="$G/bin/subrouter"
   LAPTOP_UNDER_TEST="$G/ops/deploy/macos/deploy-laptop.sh"
@@ -3486,25 +3495,10 @@ fi
 if begin laptop-refreshes-stale-ops-checkout; then
   laptop_setup post post; ops_setup; run_laptop
   expect_rc 0; expect_out "DEPLOY OK"
-  expect_out "$H/bin/srq: STALE -- runs from $C/live at ${V1:0:9}; this deploy is ${V2:0:9}"
+  expect_out "$H/.claude/skills/subrouter: STALE -- runs from $C/live at ${V1:0:9}; this deploy is ${V2:0:9}"
   expect_out "refreshed: $C/live ${V1:0:9} -> ${V2:0:9}"
   [ "$(live_head)" = "$V2" ] && ok || bad "live is at $(live_head), want $V2"
-  grep -qx "srq v2" "$H/bin/srq" && ok || bad "srq did not refresh"
-  finish
-fi
-
-if begin laptop-refreshes-a-stale-skill; then
-  # srq is the same in both commits, and the agents' instructions are not.
-  laptop_setup post post; ops_setup; mkdir -p "$G/ops/skills/subrouter" "$H/.claude/skills"
-  echo "skill v3" > "$G/ops/skills/subrouter/SKILL"; tgit -C "$G" add ops/skills; tgit -C "$G" commit -qm v3
-  tgit -C "$C/live" checkout -q --detach "$(tgit -C "$G" rev-parse HEAD)"
-  echo "skill v4" > "$G/ops/skills/subrouter/SKILL"; tgit -C "$G" commit -qam v4; V4=$(tgit -C "$G" rev-parse HEAD)
-  tgit -C "$G" update-ref refs/remotes/origin/main "$V4"
-  ln -s "$C/live/ops/skills/subrouter" "$H/.claude/skills/subrouter"
-  run_laptop
-  expect_rc 0; expect_out "$H/bin/srq: current"; expect_out "$H/.claude/skills/subrouter: STALE"
-  [ "$(live_head)" = "$V4" ] && ok || bad "live is at $(live_head), want $V4"
-  grep -qx "skill v4" "$H/.claude/skills/subrouter/SKILL" && ok || bad "the skill did not refresh"
+  grep -qx "skill v2" "$H/.claude/skills/subrouter/SKILL.md" && ok || bad "the skill did not refresh"
   finish
 fi
 
@@ -3519,11 +3513,11 @@ if begin laptop-ops-checkout-on-branch-not-moved; then
 fi
 
 if begin laptop-ops-checkout-dirty-not-moved; then
-  laptop_setup post post; ops_setup; echo "local edit" >> "$C/live/ops/bin/srq"
+  laptop_setup post post; ops_setup; echo "local edit" >> "$C/live/ops/skills/subrouter/SKILL.md"
   run_laptop
   expect_rc 0; expect_out "not refreshed ($C/live has local changes)"
   [ "$(live_head)" = "$V1" ] && ok || bad "a dirty checkout was moved"
-  grep -q "local edit" "$C/live/ops/bin/srq" && ok || bad "the local edit was lost"
+  grep -q "local edit" "$C/live/ops/skills/subrouter/SKILL.md" && ok || bad "the local edit was lost"
   finish
 fi
 
@@ -3539,7 +3533,7 @@ if begin laptop-ops-local-commit-not-orphaned; then
   # Committed local work on the detached HEAD: clean to `status`, and a
   # checkout would leave the commit on no branch.
   laptop_setup post post; ops_setup
-  echo "tools fix" >> "$C/live/ops/bin/srq"; tgit -C "$C/live" commit -qam local
+  echo "tools fix" >> "$C/live/ops/skills/subrouter/SKILL.md"; tgit -C "$C/live" commit -qam local
   L=$(live_head)
   run_laptop
   expect_rc 0; expect_out "not refreshed (its HEAD is not an ancestor of ${V2:0:9}"
@@ -3552,7 +3546,7 @@ if begin laptop-ops-never-moves-backwards; then
   laptop_setup post post; ops_setup
   tgit -C "$C/live" checkout -q --detach "$V2"; tgit -C "$G" checkout -q --detach "$V1"
   run_laptop
-  expect_rc 0; expect_out "$H/bin/srq: STALE -- runs from $C/live at ${V2:0:9}; this deploy is ${V1:0:9}"
+  expect_rc 0; expect_out "$H/.claude/skills/subrouter: STALE -- runs from $C/live at ${V2:0:9}; this deploy is ${V1:0:9}"
   expect_out "that would move it backwards"
   [ "$(live_head)" = "$V2" ] && ok || bad "live moved backwards to $(live_head)"
   finish
@@ -3561,7 +3555,7 @@ fi
 if begin laptop-ops-unmerged-commit-not-moved; then
   # A lane's own commit: the shared worktree holds it, origin/main does not.
   laptop_setup post post; ops_setup
-  echo "srq v3" > "$G/ops/bin/srq"; tgit -C "$G" commit -qam v3
+  echo "skill v3" > "$G/ops/skills/subrouter/SKILL.md"; tgit -C "$G" commit -qam v3
   V3=$(tgit -C "$G" rev-parse HEAD)
   run_laptop
   expect_rc 0; expect_out "not refreshed (${V3:0:9} is not on origin/main"
@@ -3575,8 +3569,8 @@ if begin laptop-ops-compares-with-the-binarys-tree; then
   laptop_setup post post; ops_setup
   LAPTOP_UNDER_TEST="$C/live/ops/deploy/macos/deploy-laptop.sh"
   run_laptop
-  expect_rc 0; expect_no_out "$H/bin/srq: current"
-  expect_out "$H/bin/srq: STALE -- runs from $C/live at ${V1:0:9}; this deploy is ${V2:0:9}"
+  expect_rc 0; expect_no_out "$H/.claude/skills/subrouter: current"
+  expect_out "$H/.claude/skills/subrouter: STALE -- runs from $C/live at ${V1:0:9}; this deploy is ${V2:0:9}"
   expect_out "not refreshed (this script is running from $C/live)"
   [ "$(live_head)" = "$V1" ] && ok || bad "moved the checkout the script was running from"
   finish
@@ -3594,7 +3588,7 @@ fi
 
 if begin laptop-ops-check-reports-only; then
   laptop_setup post post; ops_setup; run_laptop -- "$NEWBIN" --check
-  expect_rc 0; expect_out "CHECK OK"; expect_out "$H/bin/srq: STALE"
+  expect_rc 0; expect_out "CHECK OK"; expect_out "$H/.claude/skills/subrouter: STALE"
   expect_out "not refreshed (--check touches nothing)"
   [ "$(live_head)" = "$V1" ] && ok || bad "--check moved a checkout"
   finish
@@ -3603,54 +3597,45 @@ fi
 if begin laptop-ops-current-and-broken; then
   laptop_setup post post; ops_setup; tgit -C "$C/live" checkout -q --detach "$V2"
   run_laptop
-  expect_rc 0; expect_out "$H/bin/srq: current"; expect_no_out "STALE"
-  rm "$H/bin/srq"; ln -s "$C/nowhere/bin/srq" "$H/bin/srq"
+  expect_rc 0; expect_out "$H/.claude/skills/subrouter: current"; expect_no_out "STALE"
+  rm "$H/.claude/skills/subrouter"; ln -s "$C/nowhere/subrouter" "$H/.claude/skills/subrouter"
   run_laptop
-  expect_rc 0; expect_out "$H/bin/srq: BROKEN link"; expect_no_out "STALE"
+  expect_rc 0; expect_out "$H/.claude/skills/subrouter: BROKEN link"; expect_no_out "STALE"
   finish
 fi
 
-if begin laptop-ops-copied-srq; then
+if begin laptop-ops-copied-skill; then
   # A copy is in no checkout, so no deploy can move it.
   laptop_setup post post; ops_setup
-  rm "$H/bin/srq"; cp "$C/live/ops/bin/srq" "$H/bin/srq"
+  rm "$H/.claude/skills/subrouter"; cp -R "$C/live/ops/skills/subrouter" "$H/.claude/skills/subrouter"
   run_laptop
-  expect_rc 0; expect_out "$H/bin/srq: STALE, and not in a git checkout"
-  expect_line "      ln -sfn <a checkout you keep current>/ops/bin/srq $H/bin/srq"
-  finish
-fi
-
-if begin laptop-ops-srq-on-path; then
-  # The srq that runs is the one on PATH, wherever that is.
-  laptop_setup post post; ops_setup; ln -s "$C/live/ops/bin/srq" "$C/bin/srq"
-  run_laptop
-  expect_rc 0; expect_out "refreshed: $C/live ${V1:0:9} -> ${V2:0:9}"
-  expect_out "$C/bin/srq: current"
+  expect_rc 0; expect_out "$H/.claude/skills/subrouter: STALE, and not in a git checkout"
+  expect_line "      ln -sfn <a checkout you keep current>/ops/skills/subrouter $H/.claude/skills/subrouter"
   finish
 fi
 
 if begin laptop-ops-link-into-another-repo; then
-  # srq from a checkout of another repository. That checkout never holds
-  # this repo's commits.
-  other_repo() { # dir path-of-srq-in-it
-    mkdir -p "$(dirname "$1/$2")"; echo "srq from $1" > "$1/$2"
+  # The skill from a checkout of another repository. That checkout never
+  # holds this repo's commits.
+  other_repo() { # dir path-of-the-skill-in-it
+    mkdir -p "$1/$2"; echo "skill from $1" > "$1/$2/SKILL.md"
     tgit -C "$1" init -q && tgit -C "$1" add -A && tgit -C "$1" commit -qm other
     tgit -C "$1" checkout -q --detach
   }
   expect_relinked() { # dir
-    expect_out "$C/bin/srq: STALE -- runs from another repository, $1"
-    expect_line "      ln -sfn $G/ops/bin/srq $C/bin/srq"
+    expect_out "$H/.claude/skills/subrouter: STALE -- runs from another repository, $1"
+    expect_line "      ln -sfn $G/ops/skills/subrouter $H/.claude/skills/subrouter"
     expect_no_out "fetch origin"; expect_no_out "checkout --detach"
     [ "$(tgit -C "$1" rev-parse HEAD)" = "$A" ] && ok || bad "moved $1"
   }
-  laptop_setup post post; ops_setup; rm "$H/bin/srq"
-  other_repo "$C/archive" tools/bin/srq; A=$(tgit -C "$C/archive" rev-parse HEAD)
-  ln -s "$C/archive/tools/bin/srq" "$C/bin/srq"
+  laptop_setup post post; ops_setup; rm "$H/.claude/skills/subrouter"
+  other_repo "$C/archive" tools/subrouter; A=$(tgit -C "$C/archive" rev-parse HEAD)
+  ln -s "$C/archive/tools/subrouter" "$H/.claude/skills/subrouter"
   run_laptop
   expect_rc 0; expect_out "DEPLOY OK"; expect_relinked "$C/archive"
   # The same path as here is not enough: this repo has more under ops/.
-  other_repo "$C/lookalike" ops/bin/srq; A=$(tgit -C "$C/lookalike" rev-parse HEAD)
-  ln -sfn "$C/lookalike/ops/bin/srq" "$C/bin/srq"
+  other_repo "$C/lookalike" ops/skills/subrouter; A=$(tgit -C "$C/lookalike" rev-parse HEAD)
+  ln -sfn "$C/lookalike/ops/skills/subrouter" "$H/.claude/skills/subrouter"
   run_laptop
   expect_rc 0; expect_relinked "$C/lookalike"
   finish
@@ -3660,7 +3645,7 @@ if begin laptop-ops-binary-in-another-repo; then
   # A repo with an ops/ of its own is not this repo, so the tools are
   # compared with this script's tree, as for a binary outside any checkout.
   laptop_setup post post; ops_setup
-  mkdir -p "$C/other/ops/bin" "$C/other/bin"; echo "srq from other" > "$C/other/ops/bin/srq"
+  mkdir -p "$C/other/ops/skills/subrouter" "$C/other/bin"; echo "skill from other" > "$C/other/ops/skills/subrouter/SKILL.md"
   tgit -C "$C/other" init -q && tgit -C "$C/other" add -A && tgit -C "$C/other" commit -qm other
   mv "$NEWBIN" "$C/other/bin/subrouter"; NEWBIN="$C/other/bin/subrouter"
   run_laptop
@@ -5706,7 +5691,7 @@ fi
 # route_paradev adds its wrappers. Both shims as install writes them, the
 # socket serving, pool mode. The Claude Code and Codex answer the word their
 # prompt asks for, and a launch the shim routed to the daemon is a session in
-# $H/served, which srq serving reads (FAKE_NO_SESSIONS=1: the daemon has none).
+# $H/served, which the daemon's list of sessions says (FAKE_NO_SESSIONS=1: it has none; FAKE_SESSIONS_DOWN=1: it gives no list).
 # A pinned Claude turn under FAKE_SPENT_PIN goes as route_spent_setup says.
 route_launch_setup() {
   route_setup SUBROUTER_CLAUDE_SOCKET="$C/home/.subrouter/claude.sock"
@@ -5756,17 +5741,6 @@ sid="cx-$$-$RANDOM"; echo "session id: $sid"
 [ -n "$out" ] && echo "$word" > "$out"
 exit 0'
   stub uuidgen 'printf "%08x-%04x-4%03x-8%03x-%012x\n" "$$" "$RANDOM" "$((RANDOM % 4096))" "$((RANDOM % 4096))" "$RANDOM$RANDOM"'
-  # srq serving answers as ops/bin/srq does: the account (0), its line for a
-  # session the daemon does not list (1), or, FAKE_SRQ_DOWN=1, its error (2).
-  cat > "$C/srq" <<'SH'
-#!/bin/bash
-[ "$1" = serving ] || exit 2
-[ -z "${FAKE_SRQ_DOWN:-}" ] || { echo "srq: cannot reach subrouter at http://127.0.0.1:31415/_subrouter/sessions: <urlopen error [Errno 111] Connection refused>" >&2; exit 2; }
-[ -z "${FAKE_NO_SESSIONS:-}" ] && a=$(awk -v s="$2" '$1 == s { a = $2 } END { print a }' "$HOME/served" 2>/dev/null) && [ -n "$a" ] && { echo "$a"; exit 0; }
-echo "unassigned (session $2): not listed by the daemon (no local assignment; a §49+ daemon also lists live peer holds)"
-exit 1
-SH
-  chmod 755 "$C/srq"
 }
 # Paradev's wrappers in ~/${1:-.paradev}/bin: each runs the first other one on
 # PATH (the shim), Codex's with Paradev's hooks prefix, and logs the launch.
@@ -5790,7 +5764,7 @@ SH
   done
   stub paradev 'echo "[{\"presetId\": \"claude\", \"args\": [\"--dangerously-skip-permissions\"]}, {\"presetId\": \"codex\", \"promptArgs\": [\"--\"]}]"'
 }
-run_route_launch() { run_route_as "$ROUTE_SH" CLAUDE_ROUTE_SRQ="$C/srq" "$@"; }
+run_route_launch() { run_route_as "$ROUTE_SH" "$@"; }
 pass_today() { echo "PASS $(date +%Y-%m-%d) 00:00:00 (1 checks)" > "$1"; }
 # test's cases about Paradev's wrapper itself: skipped on a Mac without one.
 ROUTE_PARADEV_CASES=("HOME with a trailing slash never picks Paradev's wrapper" "Paradev's wrapper execs the shim"
@@ -5995,9 +5969,9 @@ if begin route-test-spent-pin-that-never-reached-the-daemon-fails; then
   finish
 fi
 
-if begin route-test-spent-pin-with-srq-failing-fails; then
-  route_spent_setup; run_spent_test FAKE_SPENT_PIN=refused FAKE_SRQ_DOWN=1
-  expect_spent FAIL; expect_spent_said "srq: cannot reach subrouter"
+if begin route-test-spent-pin-with-a-silent-daemon-fails; then
+  route_spent_setup; run_spent_test FAKE_SPENT_PIN=refused FAKE_SESSIONS_DOWN=1
+  expect_spent FAIL; expect_spent_said "the daemon gave no list of its sessions"
   finish
 fi
 

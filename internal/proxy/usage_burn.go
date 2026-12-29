@@ -16,7 +16,7 @@ import (
 
 // Burn (PATCHES §92.2): how fast each account spends each meter, read from
 // its usage history, and the pool's figure across this daemon's accounts and
-// its peers'. Shown in usage-status, at UsageBurnPath and by `srq burn`.
+// its peers'. Shown in usage-status and at UsageBurnPath.
 // Nothing ranks or routes on it.
 
 // UsageBurnPath is the pool figure's route.

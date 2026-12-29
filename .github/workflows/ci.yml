@@ -100,9 +100,6 @@ jobs:
       - name: Test the tools in ops/
         if: ${{ !cancelled() }}
         run: cd ops && go test -short ./...
-      - name: Test srq
-        if: ${{ !cancelled() }}
-        run: python3 ops/bin/srq selftest
       - name: Vet for a Mac, build for Windows
         if: ${{ !cancelled() }}
         run: GOOS=darwin GOARCH=arm64 go vet ./... && GOOS=windows GOARCH=amd64 go build ./...

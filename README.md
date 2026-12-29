@@ -793,7 +793,7 @@ live while one of its requests is admitted and in flight; a request that waits
 in the admission queue does not count. An idle account with
 a full week is not kept for its last day: two days from its roll it takes its
 number already (§110). A session on an account stays when its number falls.
-`srq pool --why` prints the order and the reason for each account.
+`sr status --why` prints the order and the reason for each account.
 
 A new session counts as live on the account it is placed on from the moment
 the daemon chooses that account, not only once its request is under way
@@ -870,8 +870,7 @@ and not spent holds back the share of its week that meter still needs, and an
 Opus or Sonnet turn goes to an account at or under that line only when every
 account that can take it is. A warm session there moves once when another
 account can take the turn. It is never refused for the line alone, the line
-lifts in the last 24 hours before the weekly roll, and `srq pool` flags such
-an account `FABLE-HELD` (`ops/PATCHES.md` §118).
+lifts in the last 24 hours before the weekly roll (`ops/PATCHES.md` §118).
 
 Prompt caching does need one client setting. `ANTHROPIC_AUTH_TOKEN` makes Claude Code behave as an API-key client, and an API-key client asks for the 5-minute prompt cache on the main thread; a signed-in subscriber gets the 1-hour cache by default. Without `CLAUDE_CODE_PROMPT_CACHE_TTL=1h`, every pause longer than five minutes re-writes the whole conversation prefix (measured 2026-09-24: zero 1-hour cache tokens through Subrouter until the variable was set). So every Subrouter writer and launcher (`sr setup`, `sr claude`, `sr claude push`, the storage/server switches) sets `CLAUDE_CODE_PROMPT_CACHE_TTL=1h`, unless you already chose a TTL: an existing `CLAUDE_CODE_PROMPT_CACHE_TTL` (any value, even empty), `FORCE_PROMPT_CACHING_5M`, or a top-level `promptCacheTtl` in the same settings file is left alone. Nothing is written either while the environment a writer runs in holds your own export, `FORCE_PROMPT_CACHING_5M` (any value) or `CLAUDE_CODE_PROMPT_CACHE_TTL` with a value other than `1h`: for a terminal launch Claude Code applies settings.json `env` over the environment it started with, so a written `1h` would beat the export. Such an export reaches only launches from a shell that has it; the desktop app and GUI-launched IDEs never see it and get the 5-minute default. An exported `1h` is no conflict, so it is written anyway and reaches every launch. A writer run inside a Claude Code session (`CLAUDECODE` set) ignores exported values altogether: that environment carries every settings file's `env` and the `1h` that `sr claude` injects, and cannot be told from your shell. (`sr claude` itself only adds the key to the environment of the Claude Code it launches, and never over a value already there.) Subagents are not changed (`CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL` stays unset, so they keep 5m: a 1-hour cache write costs 2x base input, a 5-minute one 1.25x). A `promptCacheTtl` in a project or managed settings file is invisible to these writers, and the env value they write beats it; to override, set `env.CLAUDE_CODE_PROMPT_CACHE_TTL` in the user `settings.json` the writer wrote (`~/.claude/settings.json`, or the profile's `settings.json`) to the value you want (every writer keeps an existing value, even an empty one).
 

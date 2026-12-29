@@ -6,7 +6,6 @@ Tools and docs for running this fork on your own Mac and, optionally, your own L
 |---|---|
 | `GETTING-STARTED.md` | The tutorial: from a fresh Mac to a working pool, and adding a box. |
 | `OPERATING.md` | Day-to-day operation: status and meters, dangerous commands, deploys, peers, held turns, saved resets, troubleshooting. |
-| `bin/srq` | Answers questions about the local daemon without its traps: `srq serving`, `srq pool`, `srq resets`, `srq burn`, `srq selftest`. |
 | `bin/sr-times` | Says from the log where the time to the first byte of a turn goes: to subrouter, the line or the provider. |
 | `bin/sr-triage` | Explains, read-only, why `sr` does nothing. |
 | `bin/sr-local-ci` | Runs the Go suite locally, isolated from the live pool, logins, and keychain. |
@@ -51,7 +50,6 @@ bash ops/deploy/tests/rehearse-box-handover.sh <old-linux-build> <new-linux-buil
 bash ops/deploy/tests/rehearse-standby.sh <scratch-dir> <subrouter binary> <token-dir> <config.json>   # the stand-in on real launchd, scratch jobs
 docker run --rm --init --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/tmp/go-cache -e GOPATH=/tmp/go \
   -v "$PWD:/src" -w /src/ops golang:1.26-bookworm go test -count=1 ./...   # the whole ops module on Linux, as CI runs it
-python3 ops/bin/srq selftest
 python3 ops/skills/revive-workflow-agents/test_wf_revive.py
 node --test ops/skills/revive-workflow-agents/test_wf_prefix.mjs
 node --test internal/proxy/pool_ui_page_test.mjs   # the pool board page; go test ./internal/proxy runs it too

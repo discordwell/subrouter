@@ -17,11 +17,10 @@ import (
 // a peer. Selection has no account to pin, so the session store never gets a
 // row; the only record of where the session lives is the peer hold. Before
 // §49, /_subrouter/sessions listed only the store, so the session had no row
-// at all and `srq serving` printed "unassigned" and exited 1 on a setup that
-// was working.
+// at all on a setup that was working.
 
-// e2eSessionRows reads the daemon's /_subrouter/sessions as JSON, the way srq
-// reads it: as untyped rows.
+// e2eSessionRows reads the daemon's /_subrouter/sessions as JSON, the way
+// claude-route reads it: as untyped rows.
 func e2eSessionRows(t *testing.T, server Server) []map[string]any {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "/_subrouter/sessions", nil)
@@ -124,7 +123,7 @@ func TestSessionsWithALocalAssignmentAreListedOnceAsBefore(t *testing.T) {
 }
 
 // A hold that has lapsed is not listed: once the idle window has passed, the
-// session is no longer held anywhere, and srq's "unassigned" for it is true.
+// session is no longer held anywhere.
 // The live hold beside it calibrates that this peer's holds are read at all.
 func TestSessionsDoNotListALapsedPeerHold(t *testing.T) {
 	server, _, _, _ := e2eMeasuredServer(t, map[string]string{})

@@ -130,7 +130,7 @@ func TestABoxCountsATurnForTheClientBehindTheFront(t *testing.T) {
 	}
 }
 
-// The daemon's list of sessions is what the status line and srq read. A chat
+// The daemon's list of sessions is what the status line and claude-route read. A chat
 // that the front takes to a box never comes by the handler again.
 func TestTheListSaysWhichBoxServesAChat(t *testing.T) {
 	p := newPair(t, map[string]string{"ann": boxUsage(100)}, map[string]string{"bee": boxUsage(0)}, nil, nil)

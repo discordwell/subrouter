@@ -502,7 +502,6 @@ type remotePoolDelegations struct {
 // it landed. Without the account, the only answer this daemon could give about
 // a delegated session was its local sticky assignment -- the account selection
 // picked before the request left -- which is not the account that served it.
-// `srq serving` reported that placeholder as fact.
 type remotePoolDelegation struct {
 	Until time.Time
 	// Account is the PEER's account, as named by its X-Subrouter-Account

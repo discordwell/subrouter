@@ -110,7 +110,7 @@ def daemon():
     """The pool's account ids, labels and emails, and each peer's name, host and accounts."""
     import urllib.parse
     base = os.environ.get("SUBROUTER_ADDR", "127.0.0.1:31415").rstrip("/")
-    # The systemd environment file and ops/deploy/macos use host:port, and srq reads a URL.
+    # The systemd environment file and ops/deploy/macos use host:port, and some set a URL.
     base = base if "://" in base else "http://" + base
 
     def fetch():

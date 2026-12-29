@@ -64,10 +64,10 @@ echo "export PATH=\"\$HOME/bin:$PWD/ops/bin:\$PATH\"" >> ~/.zshrc
 Open a new Terminal window, `cd` back into the clone, and check:
 
 ```bash
-command -v sr srq claude-route
+command -v sr claude-route
 ```
 
-The first path is `~/bin/sr`. The other two are in this clone's `ops/bin`.
+The first path is `~/bin/sr`. The other is in this clone's `ops/bin`.
 
 Run `sr` only with a subcommand. Bare `sr` ends at an interactive `Switch to (#):` prompt, and a stray digit and Enter switch your active account.
 
@@ -121,27 +121,25 @@ Type `addr`, not `add`. `sr claude add <name>` stores a one-year setup token wit
 Now ask the daemon what it holds:
 
 ```bash
-srq pool
+sr status
 ```
 
-You see one section per provider, a legend under each header, and one line per account, soonest roll first. The names here are placeholders:
+You see a table for each provider, with what each account has left. The names here are placeholders:
 
 ```
-=== claude @ local (2 accounts): 2/2 preferred for a new session (the daemon's verdict); Fable 2/2
-      (5h = short window, refills within hours; 7d = the WEEK, what actually runs out)
-      (fable = the Fable/oauth-apps week, its own meter; new = the verdict this daemon publishes for a peer: yes is preferred;
-       fallback = still takes a new session here when nothing preferred is left; NO = evicted)
-  personal                           5h=   -%  7d=  40%  fable=  10%  rolls    20h  new=yes
-  work                               5h=   -%  7d=  12%  fable=   3%  rolls    96h  new=yes
+Codex · Pro 200 · % left
+Account          Week  Rolls
+───────────────  ────  ─────
+you@example.com   92%  4d14h
 
-=== codex @ local (1 accounts): 1/1 preferred for a new session (the daemon's verdict)
-      (5h = short window, refills within hours; 7d = the WEEK, what actually runs out)
-      (new = the verdict this daemon publishes for a peer: yes is preferred;
-       fallback = still takes a new session here when nothing preferred is left; NO = evicted)
-  you@example.com                    5h=   -%  7d=   8%  rolls   110h  new=yes
+Claude · Max · % left
+Account   Week  Fable  Rolls
+────────  ────  ─────  ─────
+work       88%    97%  4d
+personal   60%    90%  20h
 ```
 
-`7d` is the share of the week used, and `new=` is the daemon's own verdict for a new session. `personal` rolls within a day, so new sessions go there first. If an account is missing a minute after you add it, reload the pool:
+`sr status --why` says in which order new chats take the accounts. `personal` rolls within a day, so it goes first. If an account is missing a minute after you add it, reload the pool:
 
 ```bash
 curl -fsS -X POST http://127.0.0.1:31415/_subrouter/reload-accounts
@@ -209,10 +207,10 @@ Start a one-line Claude session with a known session ID, and ask the daemon whic
 ```bash
 sid=$(uuidgen | tr '[:upper:]' '[:lower:]')
 claude -p "Reply with one word: ready" --model haiku --session-id "$sid"
-srq serving "$sid"
+sr status "$sid"
 ```
 
-Claude answers `ready`, and `srq serving` prints one of your Claude profile names. Inside a Claude Code session, `srq serving` with no argument reads the session's own `CLAUDE_CODE_SESSION_ID`.
+Claude answers `ready`, and `sr status` names the Claude profile that the chat is on, and why. Inside a Claude Code session, `sr status --chat` says it of the session itself.
 
 Do the same for Codex:
 
@@ -220,7 +218,7 @@ Do the same for Codex:
 codex exec --skip-git-repo-check "Reply with one word: ready"
 ```
 
-Codex prints `session id: <id>` near the top. `srq serving <id>` prints one of your ChatGPT accounts.
+Codex prints `session id: <id>` near the top. `sr status <id>` names one of your ChatGPT accounts.
 
 Watch requests arrive in the daemon's log:
 
@@ -251,7 +249,7 @@ A box is a cheap Linux machine on your tailnet that runs a second daemon. The la
 1. Create the box and install subrouter on it with [ops/deploy/lightsail/GUIDE.md](deploy/lightsail/GUIDE.md). You can give that guide to your coding agent. It also covers steps 2 and 3.
 2. Give the laptop the box with `sr box add`, as "Give the laptop a box" in [OPERATING.md](OPERATING.md#give-the-laptop-a-box) shows. Turns and `sr` commands go there by that one record.
 3. Move Claude accounts to the box one at a time with `sr claude move <name> box`. Keep the profile that `identity` in `config.json` names on the laptop. If it moves, socket sessions' account calls get 503, and Claude Code withholds WebFetch. Add Codex accounts to the box with `SUBROUTER_CODEX_SERVER=box sr codex add <email>`. Each one prints `✓ Added Codex account <email> (<plan>) to server box.`
-4. Run `srq pool` again. It now prints a section for the box's accounts as well.
+4. Run `sr status` again. It now prints a section for the box's accounts as well.
 
 Never keep one account on both daemons. Each login refresh rotates the refresh token, and the daemon that did not refresh holds a dead copy for good. `sr claude move` uploads the login, checks that the box can use it, and only then removes the local copy.
 

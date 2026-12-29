@@ -13,7 +13,7 @@
 #   KEEP_BACKUPS=<n> ...                 backups to keep once the routes verify (default 5)
 #
 # Once the routes verify it also prunes old backups and refreshes the checkout
-# that srq and the agents' subrouter skill come from (step 7, PATCHES §40).
+# that the agents' subrouter skill comes from (step 7, PATCHES §40).
 #
 # Paths (env): SUBROUTER_LABEL (ai.manaflow.subrouter), SUBROUTER_PLIST
 # (~/Library/LaunchAgents/<label>.plist), SUBROUTER_ADDR (127.0.0.1:31415),
@@ -399,13 +399,11 @@ name_pre_isolation_binaries() {
     echo "      rollback boundary (upstream docs/upgrades.md). Nothing should; move them out of $(dirname "$CUR")."
 }
 
-# OPS TOOLS. srq runs from whatever checkout its links point into -- not from
-# the tree this deploy came from -- and nothing moved that checkout. On
-# 2026-09-28 srq ran from a worktree pinned seven merges behind main, and it
-# rendered a daemon that old. So each link is compared with the copy in the
-# tree the deployed binary was built in (ops_reference).
+# OPS TOOLS. The agents' skill is read from whatever checkout its link points
+# into -- not from the tree this deploy came from. So the link is compared with
+# the copy in the tree the deployed binary was built in (ops_reference).
 #
-# That checkout is SHARED -- every session's srq -- and a worktree of
+# That checkout is SHARED -- every session's skill -- and a worktree of
 # the same clone holds every lane's commits. So a stale one is moved only
 # forward, only to a merged commit, and only when nothing can be lost: clean,
 # on a detached HEAD (a pinned tools checkout, never someone's branch), not the
@@ -417,10 +415,6 @@ OPS_DIR=$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd -P)
 OPS_MAIN="refs/remotes/origin/main"
 
 ops_tool_links() { # "<path under ops> <link>" per line; the link may hold spaces
-    local on_path
-    echo "bin/srq $HOME/bin/srq"
-    on_path=$(command -v srq 2>/dev/null)
-    case "$on_path" in /*) [ "$on_path" = "$HOME/bin/srq" ] || echo "bin/srq $on_path" ;; esac
     echo "skills/subrouter $HOME/.claude/skills/subrouter"
 }
 
@@ -565,7 +559,7 @@ if [ "$MODE" = "--check" ]; then
     verify_routes; rc=$?
     echo "== Codex credential isolation =="
     iso=0; isolation_gate || iso=1
-    echo "== ops tools (srq) =="
+    echo "== ops tools =="
     refresh_ops_tools report
     if LAUNCHD_WHY=$(launchd_blocker "$LAUNCHD_NEEDS"); then
         echo "== launchd =="

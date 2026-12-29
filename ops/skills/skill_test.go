@@ -58,7 +58,6 @@ type tree struct {
 	cli      string // non-test Go under cmd/subrouter
 	sr       string // the program, which says itself whether it has a command
 	patches  string
-	srq      string
 	makefile string
 	sections map[string]bool
 	guessed  map[string]bool
@@ -110,7 +109,6 @@ func loadTree(t *testing.T) *tree {
 		cli:      cli.String(),
 		sr:       filepath.Join(t.TempDir(), "sr"),
 		patches:  read("ops/PATCHES.md"),
-		srq:      read("ops/bin/srq"),
 		makefile: read("Makefile"),
 		sections: map[string]bool{},
 		guessed:  guessedRoutes,
@@ -160,7 +158,7 @@ func (tr *tree) check(name, text string) []string {
 		if inCode {
 			command, _, _ := strings.Cut(line, " #")
 			for _, flag := range tr.missingFlags(command) {
-				add(n, "flag --%s is not defined in %s", flag, flagOwner(command))
+				add(n, "flag --%s is not defined in cmd/subrouter", flag)
 			}
 			if fields := strings.Fields(command); len(fields) > 0 && isTreeCommand(fields[0]) {
 				if p := tr.spanProblem(command); p != "" {
@@ -176,7 +174,7 @@ func (tr *tree) check(name, text string) []string {
 		}
 		for _, m := range spanRE.FindAllStringSubmatch(line, -1) {
 			for _, flag := range tr.missingFlags(m[1]) {
-				add(n, "`%s`: flag --%s is not defined in %s", m[1], flag, flagOwner(m[1]))
+				add(n, "`%s`: flag --%s is not defined in cmd/subrouter", m[1], flag)
 			}
 			if p := tr.spanProblem(m[1]); p != "" {
 				add(n, "`%s`: %s", m[1], p)
@@ -255,11 +253,6 @@ func (tr *tree) spanProblem(span string) string {
 			}
 		}
 		return ""
-	case head == "srq":
-		if len(fields) > 1 && !tr.hasSrqCommand(fields[1]) {
-			return fmt.Sprintf("srq has no %q subcommand", fields[1])
-		}
-		return ""
 	case head == "make":
 		if len(fields) < 2 || !strings.Contains("\n"+tr.makefile, "\n"+fields[1]+":") {
 			return "no such Makefile target"
@@ -277,14 +270,7 @@ func (tr *tree) spanProblem(span string) string {
 }
 
 func isTreeCommand(word string) bool {
-	return word == "sr" || word == "subrouter" || word == "srq"
-}
-
-func flagOwner(text string) string {
-	if fields := strings.Fields(text); len(fields) > 0 && fields[0] == "srq" {
-		return "ops/bin/srq"
-	}
-	return "cmd/subrouter"
+	return word == "sr" || word == "subrouter"
 }
 
 func isRepoPath(word string) bool {
@@ -322,25 +308,15 @@ func (tr *tree) hasEnv(name string) bool {
 	return strings.Contains(tr.source, `"`+name+`"`)
 }
 
-// missingFlags skips another program's command, whose flags are its own, and
-// checks an srq command's flags against srq. A flag that stands alone may be
-// either program's, since the sentence around it names the command.
+// missingFlags skips another program's command, whose flags are its own.
 func (tr *tree) missingFlags(text string) []string {
 	fields := strings.Fields(text)
 	if len(fields) == 0 || externalCommands[fields[0]] {
 		return nil
 	}
-	srqHas := func(name string) bool { return strings.Contains(tr.srq, `"--`+name+`"`) }
-	defined := tr.hasFlag
-	switch {
-	case fields[0] == "srq":
-		defined = srqHas
-	case strings.HasPrefix(fields[0], "--"):
-		defined = func(name string) bool { return tr.hasFlag(name) || srqHas(name) }
-	}
 	var missing []string
 	for _, m := range flagRE.FindAllStringSubmatch(text, -1) {
-		if !defined(m[1]) {
+		if !tr.hasFlag(m[1]) {
 			missing = append(missing, m[1])
 		}
 	}
@@ -352,10 +328,6 @@ func (tr *tree) hasFlag(name string) bool {
 		return strings.Contains(tr.cli, `"`+prefix)
 	}
 	return strings.Contains(tr.cli, `"`+name+`"`) || strings.Contains(tr.cli, `"--`+name+`"`)
-}
-
-func (tr *tree) hasSrqCommand(name string) bool {
-	return strings.Contains(tr.srq, `"`+name+`": cmd_`)
 }
 
 // Only the subrouter skill: the check knows subrouter's names, and the other
@@ -393,9 +365,6 @@ func TestCheckCatchesEachKindOfMissingName(t *testing.T) {
 		{"sr verb path in a generated header", "Run `sr codex from <dir>`."},
 		{"sr line in a code block", "```bash\nsr no-such-verb --json\n```"},
 		{"sr verb path in a code block", "```bash\nsr daemon reset   # demo\n```"},
-		{"srq subcommand", "Run `srq no-such-sub`."},
-		{"srq line in a code block", "```bash\nsrq no-such-sub   # demo\n```"},
-		{"srq flag that only sr has", "Run `srq pool --plan`."},
 		{"make target", "Run `make no-such-target`."},
 		{"flag", "Pass `--no-such-flag`."},
 		{"flag in a code block", "```bash\nsr status --no-such-flag\n```"},
@@ -430,8 +399,8 @@ func TestCheckCatchesEachKindOfMissingName(t *testing.T) {
 		})
 	}
 
-	valid := header + "Read `ops/PATCHES.md` §46.8, set `SUBROUTER_LOG_LEVEL=debug`, run `sr status --json`, `sr claude reset <name>`, and `srq pool --json`, pass `sr stats` a `--weeks 4`, read the `Use` column, and grep for `proxy hold started`.\n" +
-		"```bash\nsr daemon restart   # demo\nsrq serving --json\n```\n"
+	valid := header + "Read `ops/PATCHES.md` §46.8, set `SUBROUTER_LOG_LEVEL=debug`, run `sr status --json`, `sr claude reset <name>`, pass `sr stats` a `--weeks 4`, read the `Use` column, and grep for `proxy hold started`.\n" +
+		"```bash\nsr daemon restart   # demo\nsr status --json\n```\n"
 	if got := tr.check("demo", valid); len(got) != 0 {
 		t.Errorf("check found problems in names that exist: %q", got)
 	}

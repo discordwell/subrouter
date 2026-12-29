@@ -368,7 +368,7 @@ var seldom = []Scenario{
 		c.SocketTurn()
 	}},
 	{"what-other-programs-read", virtual, func(s *Stage) {
-		// A status line, claude-route, srq and the scripts of a deploy read these. A field that is gone leaves them blind.
+		// A status line, claude-route and the scripts of a deploy read these. A field that is gone leaves them blind.
 		mac, box := s.macAndBox([]*Account{liked("m1"), {Name: "x1", Codex: true, Week: 40}}, []*Account{disliked("b1")})
 		mac.chat("s1", opus).turn()
 		pinned := mac.chat("s2", opus)

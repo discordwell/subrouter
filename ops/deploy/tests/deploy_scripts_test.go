@@ -286,7 +286,7 @@ var requiredCases = []string{
 	"act-rollback-tells-a-stand-in-from-the-daemon",
 	// deploy-laptop.sh step 7: old backups go only after the routes verify,
 	// this run's never; pre-isolation leftovers are named once a record is
-	// migrated; the checkout srq runs from is compared with the
+	// migrated; the checkout the skill is read from is compared with the
 	// deployed binary's tree and moved only forward, to a merged commit, when
 	// clean, detached and holding it (PATCHES §40).
 	"laptop-prunes-old-backups",
@@ -308,8 +308,7 @@ var requiredCases = []string{
 	"laptop-ops-binary-outside-a-checkout",
 	"laptop-ops-check-reports-only",
 	"laptop-ops-current-and-broken",
-	"laptop-ops-copied-srq",
-	"laptop-ops-srq-on-path",
+	"laptop-ops-copied-skill",
 	"laptop-ops-link-into-another-repo",
 	"laptop-ops-binary-in-another-repo",
 	// deploy-laptop.sh on a job launchd runs under supervise (PATCHES §69).
@@ -484,14 +483,14 @@ var requiredCases = []string{
 	// test's check on a pin to a spent laptop Claude account: the daemon's
 	// refusal before assignment (PATCHES §89) or a row on exactly that account
 	// passes; a row on another account, a launch that answers or fails slowly,
-	// or srq failing, fails.
+	// or a daemon that gives no list of its sessions, fails.
 	"route-test-spent-pin-refused-before-assignment-passes",
 	"route-test-spent-pin-on-exactly-that-account-passes",
 	"route-test-spent-pin-on-another-account-fails",
 	"route-test-spent-pin-that-answers-fails",
 	"route-test-spent-pin-that-fails-slowly-fails",
 	"route-test-spent-pin-that-never-reached-the-daemon-fails",
-	"route-test-spent-pin-with-srq-failing-fails",
+	"route-test-spent-pin-with-a-silent-daemon-fails",
 	// sr-triage: rc-file exports by name only, probes bounded without
 	// timeout(1), the install found off PATH (§48).
 	"triage-rc-exports-names-only",
@@ -1205,6 +1204,9 @@ func TestOpsToolsCiteOnlyFilesThatExist(t *testing.T) {
 	cited := 0
 	for _, dir := range []string{"bin", "deploy"} {
 		err := filepath.WalkDir(filepath.Join(ops, dir), func(path string, d fs.DirEntry, err error) error {
+			if d != nil && d.Name() == "tests" { // which make up files
+				return fs.SkipDir
+			}
 			if err != nil || d.IsDir() {
 				return err
 			}
