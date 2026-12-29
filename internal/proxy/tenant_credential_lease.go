@@ -275,9 +275,7 @@ func (s *tenantCredentialLeaseStore) handleIssue(
 			leaseID, lease, issuedAt, server.SchedulerRef,
 		); avoided {
 			done()
-			if retryAt.IsZero() || until.Before(retryAt) {
-				retryAt = until
-			}
+			retryAt = soonestRetry(retryAt, until)
 			leaseID = ""
 			continue
 		}
@@ -451,10 +449,7 @@ func selectTenantCredentialLeaseAccount(
 		if err != nil {
 			var allAvoided *tenantCredentialLeaseAllAvoidedError
 			if errors.As(err, &allAvoided) && !retryAt.IsZero() {
-				if allAvoided.retryAt.Before(retryAt) {
-					retryAt = allAvoided.retryAt
-				}
-				return accounts.Account{}, 0, func() {}, &tenantCredentialLeaseAllAvoidedError{retryAt: retryAt}
+				return accounts.Account{}, 0, func() {}, &tenantCredentialLeaseAllAvoidedError{retryAt: soonestRetry(retryAt, allAvoided.retryAt)}
 			}
 			return accounts.Account{}, 0, func() {}, err
 		}
@@ -471,8 +466,8 @@ func selectTenantCredentialLeaseAccount(
 			}
 			if until, blocked := tenantCredentialLeaseTrustedBlockedUntil(
 				server, account, tenantCredentialLeasePoolModel(provider, input.Model, server.scheduler()), time.Now(),
-			); blocked && (retryAt.IsZero() || until.Before(retryAt)) {
-				retryAt = until
+			); blocked {
+				retryAt = soonestRetry(retryAt, until)
 			}
 			continue
 		}
@@ -481,8 +476,8 @@ func selectTenantCredentialLeaseAccount(
 			server.markAccountExhaustedCredentialForAccount(account)
 			if until, blocked := tenantCredentialLeaseTrustedBlockedUntil(
 				server, account, tenantCredentialLeasePoolModel(provider, input.Model, server.scheduler()), time.Now(),
-			); blocked && (retryAt.IsZero() || until.Before(retryAt)) {
-				retryAt = until
+			); blocked {
+				retryAt = soonestRetry(retryAt, until)
 			}
 			continue
 		}
@@ -494,9 +489,7 @@ func selectTenantCredentialLeaseAccount(
 			model := tenantCredentialLeasePoolModel(provider, input.Model, server.scheduler())
 			if until, avoided := store.avoidanceUntil(input, refreshed, model, time.Now()); avoided {
 				done()
-				if retryAt.IsZero() || until.Before(retryAt) {
-					retryAt = until
-				}
+				retryAt = soonestRetry(retryAt, until)
 				continue
 			}
 		}
@@ -546,6 +539,9 @@ func pickTenantCredentialLeaseAccount(
 		if until, blocked := tenantCredentialLeaseTrustedBlockedUntil(
 			server, candidate, model, now,
 		); blocked {
+			if until.IsZero() {
+				continue
+			}
 			blockedUntil = until
 		}
 		if store != nil {
@@ -557,9 +553,7 @@ func pickTenantCredentialLeaseAccount(
 			eligible = append(eligible, candidate)
 			continue
 		}
-		if retryAt.IsZero() || blockedUntil.Before(retryAt) {
-			retryAt = blockedUntil
-		}
+		retryAt = soonestRetry(retryAt, blockedUntil)
 	}
 	if len(eligible) == 0 {
 		if retryAt.IsZero() {
@@ -596,6 +590,18 @@ func pickTenantCredentialLeaseAccount(
 	return reserve(candidates)
 }
 
+// soonestRetry is the earlier of two times at which an account may be asked
+// again, where zero is no such time.
+func soonestRetry(a, b time.Time) time.Time {
+	if a.IsZero() || !b.IsZero() && b.Before(a) {
+		return b
+	}
+	return a
+}
+
+// tenantCredentialLeaseTrustedBlockedUntil reports that an account may not be
+// lent now, and until when. A zero time is an account that no time brings back:
+// its login was refused for good.
 func tenantCredentialLeaseTrustedBlockedUntil(
 	server *Server,
 	account accounts.Account,

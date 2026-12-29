@@ -23,6 +23,7 @@ import (
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	agentgrok "github.com/discordwell/subrouter/internal/agents/grok"
 	"github.com/discordwell/subrouter/internal/agents/kimi"
+	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -227,6 +228,40 @@ func TestEveryDoorSaysTheSameOfALogin(t *testing.T) {
 		d.start()
 		d.all("signed in anew, after a restart", true)
 	})
+}
+
+// A chat of a team has an account whose login ends for good. Its next lease is of the account that is free: it was offered the
+// dead one on every try and got a 503 each time, since no time at which a login works again was taken for no refusal.
+func TestATeamsChatLeavesALoginThatEnded(t *testing.T) {
+	for _, ended := range []struct {
+		how    string
+		status int
+		body   string
+	}{
+		{"it is revoked", http.StatusUnauthorized, anthropicRevokedBodyWithID},
+		{"its organization is barred", http.StatusForbidden, anthropicOrgOAuthOffBody},
+	} {
+		t.Run(ended.how, func(t *testing.T) {
+			d := newLoginDoors(t)
+			leased := func() string {
+				t.Helper()
+				lease, err := tenantLeaseTestBrokerClient(t, &d.server, newTenantCredentialLeaseStore()).Lease(t.Context(),
+					broker.LeaseRequest{Provider: accounts.ProviderClaude, AgentType: "claude", SessionID: "chat", PreferAccountID: "a", Model: "claude-opus-5"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return lease.Account.ID
+			}
+			if account := leased(); account != "a" {
+				t.Fatalf("the chat began on %s, want a", account)
+			}
+			d.turn = func() (int, string) { return ended.status, ended.body }
+			d.asks(http.MethodPost, "/v1/messages", http.Header{"X-Subrouter-Agent": {"claude"}, "X-Subrouter-Session": {"other"}, "X-Subrouter-Account-Id": {"a"}})
+			if account := leased(); account != "b" {
+				t.Errorf("the chat was lent %s, want b", account)
+			}
+		})
+	}
 }
 
 // The provider refuses a turn in words that are not final. The account is tried again after an hour, and that says nothing about
