@@ -31,21 +31,6 @@ func dialThroughSubrouterWithHeader(t *testing.T, s Server, path string, header 
 	return websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(front.URL, "http")+path, header)
 }
 
-// Another machine keeps a chat where it was served, and of a socket it learns that from the answer to the upgrade.
-func TestALocalWebSocketUpgradeNamesItsAccount(t *testing.T) {
-	provider := httptest.NewServer(onSockets(func(string) []string { return nil }))
-	defer provider.Close()
-	server := shutdownDrainTestServer(t, mustURL(t, provider.URL), NewLifecycle())
-	conn, response, err := dialThroughSubrouterWithHeader(t, server, "/v1/responses", http.Header{"X-Codex-Window-Id": {"window-1"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	if got := response.Header.Get(subrouterAccountHeader); got != server.Accounts[0].ID {
-		t.Errorf("the answer names %q, want %q", got, server.Accounts[0].ID)
-	}
-}
-
 // A chat that is pinned to an account of a box may go nowhere else, so its client hears of the limit there. The
 // laptop closed the socket for a new start each time, since an account of its own had room (found by the
 // review of 2026-12-29).

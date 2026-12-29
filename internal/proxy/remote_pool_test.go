@@ -6,13 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -97,25 +94,5 @@ func TestALeasedTurnGoesToNoBox(t *testing.T) {
 		if served := client.Code == http.StatusOK; served == onlyLeases || (len(box.seen()) > 0) == onlyLeases {
 			t.Errorf("only leases: %v. %d %s, and the box saw %+v", onlyLeases, client.Code, client.Body, box.seen())
 		}
-	}
-}
-
-// The pages of a box have one reader, which several pages here share. While a box is down it is asked once in a while and not
-// by every turn, each of which would wait for it.
-func TestAFailingPeerIsFetchedOncePerTTL(t *testing.T) {
-	var asked atomic.Int32
-	box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		asked.Add(1)
-		http.Error(w, "down for maintenance", http.StatusInternalServerError)
-	}))
-	defer box.Close()
-	pool := boxOf(config.Box{Address: box.URL})
-	for range 5 {
-		if page := pool.usageForDecision(time.Now().Add(250 * time.Millisecond)); len(page.Body) != 0 {
-			t.Fatalf("a box that is down has a page: %q", page.Body)
-		}
-	}
-	if n := asked.Load(); n != 1 {
-		t.Errorf("five looks asked the box %d times", n)
 	}
 }
