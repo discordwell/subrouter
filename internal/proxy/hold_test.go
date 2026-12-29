@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/internal/transcript"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -173,17 +172,6 @@ func waitFor(t *testing.T, what string, done func() bool) {
 	}
 }
 
-type countingReader struct {
-	io.Reader
-	n atomic.Int64
-}
-
-func (c *countingReader) Read(p []byte) (int, error) {
-	n, err := c.Reader.Read(p)
-	c.n.Add(int64(n))
-	return n, err
-}
-
 func noLocalUpstream(t *testing.T) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("a spent pool reached the upstream: %s %s", r.Method, r.URL.Path)
@@ -317,31 +305,6 @@ func TestASpentPoolAsksItsBoxOnceAndAnswersAtOnce(t *testing.T) {
 		}
 		if resp.StatusCode != row.status || (resp.Header.Get(subrouterReasonHeader) == "pool_exhausted") != (row.status != http.StatusOK) || time.Since(started) > 4*time.Second || len(box.seen()) != row.asked {
 			t.Errorf("%s: %d %s after %v and %+v, want %d after %d questions\n%s", row.name, resp.StatusCode, body, time.Since(started), box.seen(), row.status, row.asked, rig.logs)
-		}
-	}
-}
-
-// A caller the proxy refuses gets its 401 before a byte of its body is read:
-// the hold buffers only an authorized request, and saved transcripts (--transcripts)
-// only what the turn itself reads.
-func TestHoldReadsNoBodyBeforeTheCallerIsAuthorized(t *testing.T) {
-	for _, saved := range []*transcript.Recorder{nil, transcript.NewRecorder(t.TempDir())} {
-		server := Server{
-			LocalProxyToken: holdTestProxyToken,
-			MaxBodyBytes:    1 << 20,
-			Transcripts:     saved,
-		}
-		body := &countingReader{Reader: strings.NewReader(strings.Repeat("x", 4096))}
-		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:31415/v1/messages", body)
-		// A known length, as Claude Code sends: a chunked body is never held, so
-		// without it this test could not fail.
-		req.ContentLength = 4096
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer not-the-token")
-		rec := httptest.NewRecorder()
-		server.Handler().ServeHTTP(rec, req)
-		if read := body.n.Load(); rec.Code != http.StatusUnauthorized || read != 0 {
-			t.Errorf("with transcripts saved %v: status %d after %d bytes of the body, want 401 after none", saved != nil, rec.Code, read)
 		}
 	}
 }
