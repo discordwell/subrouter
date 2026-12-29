@@ -835,8 +835,6 @@ When a claim's record has a reading before and after it, the daemon compares it 
 
 **A script says launchd refused to answer, or `sr` fails on the Keychain or TLS in an old terminal.** The terminal outlived a logout (§47). Open a new Terminal.app window.
 
-**`/_subrouter/ready` stays 503 while `/_subrouter/health` is 200.** No Codex record can be scored yet. Run `sr codex isolation-check`. It names each record the daemon refuses, with its reason and the `sr codex add <email>` that fixes it, and `--json` lists them as `accounts_to_migrate`. Sign those in again, or remove the dead record ([KNOWN-ISSUES.md](KNOWN-ISSUES.md)).
-
 **A command answers `Did you mean: …` and does nothing.** A mistyped command gets the one command it was likely meant to be, and nothing runs (§136). If it is the command you meant, type it. Read it first: `sr go`, `sr gs` and `sr gh` suggest `sr g`, which switches your active account ([Avoid the dangerous commands](#avoid-the-dangerous-commands)). A word is near a command when it is the same word in another letter case, one edit from it, or two edits for a word of six letters or more, and a blank or one-letter word is near nothing. Only a command the help on this machine shows is suggested, never an alias. Not every mistyped word is caught:
 
 - The first word after `sr`, `subrouter` or `cx`. A word near exactly one command gets `Did you mean`. Any other unknown word gets the unknown-command answer and no suggestion. Nothing runs either way, except for a provider word before or after the verb, as in `sr codex list` for `sr list`: the first two words of such a spelling can be read in any letter case, so `sr Remove claude work` removes the Claude profile `work`, and `sr Pick codex` and `sr Codex List` run.
@@ -896,7 +894,7 @@ All are on `127.0.0.1:31415`, where they answer loopback with no token, and on `
 | Route | Answer |
 |---|---|
 | `GET /_subrouter/health` | Liveness, `claude_socket`, `control_plane_identity`, and the build. |
-| `GET /_subrouter/ready` | 503 while draining. With Codex accounts in the pool, also 503 until their first scores load. |
+| `GET /_subrouter/ready` | 503 while draining. With Codex accounts in the pool, also 503 for the first seconds, until a new worker has the last one's scores or has asked for its own once. |
 | `GET /_subrouter/usage-status` | Each account's `windows` and `normalized` block, with `new_session`, and on this daemon's own accounts `burn` (§92.2). `?detail=1` adds `tokenomics` (§119). |
 | `GET /_subrouter/sessions` | Each session's account, with `served_by` and, for a peer, `served_peer` and `served_account`. A subagent placed on its own has its own row, with `parent_session_id` and `agent_id` (§115). |
 | `GET /_subrouter/accounts` | The pool: ID, provider, and auth mode. |

@@ -20,11 +20,11 @@ type serveScores struct {
 // prepareScores decides whether readiness waits for the first sweep.
 func (w *worker) prepareScores() {
 	w.autoSwitchScoresEnabled = w.srSwitchInterval > 0 && *w.fetchUsage && w.credentialBroker == nil
-	// /_subrouter/ready answers 503 until the first fresh Codex score sweep
-	// lands (upstream 9cec8bc), and forever while every Codex account fails
-	// the serving isolation gate. The box's deploy script probes /ready about
-	// 5 s after a restart; it has to tolerate a 503 {"startup_ready":false}
-	// while the sweep runs.
+	// /_subrouter/ready answers 503 until the first Codex score sweep has
+	// ended (upstream 9cec8bc), whatever it brought: it has five seconds, and
+	// an update waits for no provider. The box's deploy script probes /ready
+	// about 5 s after a restart; it has to tolerate a 503
+	// {"startup_ready":false} while the sweep runs.
 	w.startupScores = &startupScoreReadiness{
 		required: w.autoSwitchScoresEnabled && requiresStartupScoreReadiness(w.initialAccounts),
 	}
@@ -99,13 +99,11 @@ func (w *worker) startScores(activeGenerationCtx context.Context) {
 						)
 						return nil
 					},
-					SchedulerRef:     w.schedulerRef,
-					FetchScores:      fetchScores,
-					Store:            w.sharedScoreStore,
-					RetryFailedSweep: true,
+					SchedulerRef: w.schedulerRef,
+					FetchScores:  fetchScores,
+					Store:        w.sharedScoreStore,
 				}); err != nil && activeGenerationCtx.Err() == nil {
-					slog.Warn("startup Codex usage scores unavailable", "error", err)
-					return
+					slog.Warn("startup Codex usage scores unavailable; serving on what the last worker knew", "error", err)
 				}
 				if activeGenerationCtx.Err() == nil {
 					w.startupScores.ready.Store(true)

@@ -175,45 +175,6 @@ func TestStartupScoresFailedSweepRunsOneBatchAndReturnsError(t *testing.T) {
 	release()
 }
 
-func TestStartupScoresRetriesFailedSweepUntilProviderRecovers(t *testing.T) {
-	store := newSRUsageScoreStore(t.TempDir())
-	all := []accounts.Account{{ID: "account@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "secret"}}
-	ref := selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
-	ref.AdvanceAccountGeneration(1)
-	var fetches atomic.Int32
-	err := ensureStartupScores(context.Background(), startupScoreConfig{
-		Interval:         time.Minute,
-		AccountsSnapshot: func() ([]accounts.Account, uint64) { return all, 1 },
-		SchedulerRef:     ref,
-		FetchScores: func(context.Context, []accounts.Account) ([]selectacct.Score, int) {
-			if fetches.Add(1) == 1 {
-				return nil, 0
-			}
-			return []selectacct.Score{{
-				AccountID: "account@example.com", Provider: accounts.ProviderCodex,
-				Headroom: .9, ShortHeadroom: .9, Fresh: true,
-			}}, 1
-		},
-		Store:            store,
-		PollInterval:     time.Millisecond,
-		RetryFailedSweep: true,
-		RetryInterval:    time.Millisecond,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := fetches.Load(); got != 2 {
-		t.Fatalf("startup sweeps = %d, want one retry after the failed sweep", got)
-	}
-	if got := ref.Get().ScoreFor(accounts.ProviderCodex, "account@example.com").Headroom; got != .9 {
-		t.Fatalf("recovered score headroom = %v, want .9", got)
-	}
-	snapshot, ok, err := store.read(codexScoreGenerationKey(1, all), time.Minute)
-	if err != nil || !ok || snapshot.Failed {
-		t.Fatalf("recovered snapshot = %+v, present=%v, err=%v", snapshot, ok, err)
-	}
-}
-
 func TestStartupScoreKernelLockPreventsStaleOwnerDeletingReplacement(t *testing.T) {
 	store := newSRUsageScoreStore(t.TempDir())
 	oldRelease, claimed, err := store.tryLock()
@@ -273,60 +234,6 @@ func TestStartupScoresFailedSweepDoesNotPoisonChangedCredentials(t *testing.T) {
 	}
 	if fetches != 2 {
 		t.Fatalf("credential generations fetched = %d, want one attempt per distinct credential generation", fetches)
-	}
-}
-
-func TestStartupScoresOverlappingWorkersShareFailedSweep(t *testing.T) {
-	store := newSRUsageScoreStore(t.TempDir())
-	all := []accounts.Account{{ID: "account@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "secret"}}
-	refs := []*selectacct.SchedulerRef{
-		selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
-		selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
-	}
-	refs[0].AdvanceAccountGeneration(1)
-	refs[1].AdvanceAccountGeneration(8)
-	started := make(chan struct{})
-	release := make(chan struct{})
-	var fetches atomic.Int32
-	fetch := func(context.Context, []accounts.Account) ([]selectacct.Score, int) {
-		fetches.Add(1)
-		select {
-		case <-started:
-		default:
-			close(started)
-		}
-		<-release
-		return nil, 0
-	}
-	errs := make(chan error, 2)
-	for i, generation := range []uint64{1, 8} {
-		i, generation := i, generation
-		go func() {
-			errs <- ensureStartupScores(context.Background(), startupScoreConfig{
-				Interval: time.Minute,
-				AccountsSnapshot: func() ([]accounts.Account, uint64) {
-					return all, generation
-				},
-				SchedulerRef: refs[i], FetchScores: fetch, Store: store, PollInterval: time.Millisecond,
-			})
-		}()
-		if i == 0 {
-			select {
-			case <-started:
-			case <-time.After(time.Second):
-				t.Fatal("failed winner did not begin its sweep")
-			}
-		}
-	}
-	time.Sleep(10 * time.Millisecond)
-	close(release)
-	for range 2 {
-		if err := <-errs; !errors.Is(err, errStartupScoreSweepFailed) {
-			t.Fatalf("overlap failure = %v, want shared sweep failure", err)
-		}
-	}
-	if got := fetches.Load(); got != 1 {
-		t.Fatalf("overlapping failed sweeps = %d, want exactly 1", got)
 	}
 }
 

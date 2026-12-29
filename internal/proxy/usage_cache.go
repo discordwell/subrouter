@@ -191,7 +191,10 @@ func (r *AccountRef) readUsageWindowsCached(ctx context.Context, client *http.Cl
 	entryMatchesCredential := ok && (entry.credentialKey == "" || entry.credentialKey == credentialKey)
 	failure, throttled := r.usageWindowsFailures[failureKey]
 	r.usageWindowsMu.Unlock()
-	if entryMatchesCredential && now.Sub(entry.at) < usageWindowsTTL {
+	// What a start took from the disk is not fresh, and only a new reading helps. Claude's stands: its reply headers leave
+	// such an entry too, and its pages refuse whoever asks for all of them at once.
+	reading := entry.supplementalFresh || account.Provider == accounts.ProviderClaude
+	if entryMatchesCredential && now.Sub(entry.at) < usageWindowsTTL && reading {
 		windows := append([]accounts.UsageWindow(nil), entry.windows...)
 		supplementalFresh := entry.supplementalFresh
 		if account.Provider == accounts.ProviderClaude && account.AuthMode == accounts.AuthModeOAuth {
