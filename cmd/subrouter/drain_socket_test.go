@@ -15,7 +15,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -54,257 +53,133 @@ func drainSocketRequest(socket, method, path string) (int, string, error) {
 	return response.StatusCode, string(body), err
 }
 
-// Where serve puts the socket: <state dir>/drain.sock by default, anywhere
-// absolute with SUBROUTER_DRAIN_SOCKET, nowhere with =off or in a supervised
-// worker.
-func TestDrainSocketPathDefaultsToTheStateDir(t *testing.T) {
-	state := claudeSocketTestDir(t)
-	t.Setenv("SUBROUTER_STATE_DIR", state)
-	env := func(values map[string]string) func(string) string {
-		return func(key string) string { return values[key] }
+// serveDrainAt serves the drain socket as a daemon with this environment does, and ends it with the test.
+func serveDrainAt(t *testing.T, env map[string]string) (sock *drainSocket, logged string) {
+	t.Helper()
+	var logs bytes.Buffer
+	if sock = startDrainSocket(func(key string) string { return env[key] }, drainSocketTestServer(nil).DrainSocketHandler(nil), slog.New(slog.NewTextHandler(&logs, nil))); sock != nil {
+		t.Cleanup(sock.close)
 	}
-
-	for name, tc := range map[string]struct {
-		values map[string]string
-		// Off and a supervised worker are choices, and quiet; a relative path
-		// is a mistake, and says so.
-		logged string
-	}{
-		"off":               {values: map[string]string{drainSocketEnv: "OFF"}},
-		"supervised worker": {values: map[string]string{inheritedListenerFDEnv: "3"}},
-		"relative path":     {values: map[string]string{drainSocketEnv: "drain.sock"}, logged: "must be an absolute path"},
-	} {
-		var logs bytes.Buffer
-		if sock := startDrainSocket(env(tc.values), drainSocketTestServer(nil).DrainSocketHandler(nil), slog.New(slog.NewTextHandler(&logs, nil))); sock != nil {
-			sock.close()
-			t.Fatalf("%s: drain socket served at %s, want none", name, sock.path)
-		}
-		if tc.logged == "" && strings.Contains(logs.String(), "level=ERROR") {
-			t.Fatalf("%s: logged an error:\n%s", name, logs.String())
-		}
-		if tc.logged != "" && !strings.Contains(logs.String(), tc.logged) {
-			t.Fatalf("%s: log lacks %q:\n%s", name, tc.logged, logs.String())
-		}
-	}
-	if entries, _ := os.ReadDir(state); len(entries) != 0 {
-		t.Fatalf("state dir holds %v after the refused starts, want nothing", entries)
-	}
-
-	sock := startDrainSocket(env(nil), drainSocketTestServer(nil).DrainSocketHandler(nil), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if sock == nil || sock.path != filepath.Join(state, drainSocketName) {
-		t.Fatalf("default drain socket = %+v, want %s", sock, filepath.Join(state, drainSocketName))
-	}
-	sock.close()
-
-	moved := filepath.Join(claudeSocketTestDir(t), "elsewhere.sock")
-	sock = startDrainSocket(env(map[string]string{drainSocketEnv: moved}), drainSocketTestServer(nil).DrainSocketHandler(nil), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if sock == nil || sock.path != moved {
-		t.Fatalf("SUBROUTER_DRAIN_SOCKET=%s served %+v", moved, sock)
-	}
-	sock.close()
+	return sock, logs.String()
 }
 
-// The kernel-reported peer is checked before a byte is read: a peer the check
-// refuses gets its connection closed and changes nothing. The real check
-// admits root and this user, and reads this process's own uid and pid.
-//
-// Watched red: with peerListener.Accept returning every connection
-// unchecked, the refused client drains the daemon.
-func TestDrainSocketRefusesAPeerTheCredentialCheckRejects(t *testing.T) {
-	// The listener's Accept runs on the server's goroutine.
-	var seenMu sync.Mutex
-	var seen []unixPeer
-	server := drainSocketTestServer(nil)
+// Where serve puts the socket, for the scripts that deploy: in the state folder, or where somebody says, or nowhere. It takes the
+// place of one that a killed daemon left there, and never of one that answers, whoever's it is. A path that does not fit is refused
+// before anything on the disk changes. The refusal is an error where somebody made a mistake, and quiet where it was a choice.
+func TestWhereTheDrainSocketIs(t *testing.T) {
+	const theirs, first = "somebody else's", "of the first daemon"
+	for name, test := range map[string]struct {
+		set    map[string]string
+		before string // what is at the path: "dead", theirs or first
+		serves bool
+		says   string
+	}{
+		"the state folder":                {nil, "", true, ""},
+		"another folder":                  {map[string]string{drainSocketEnv: "elsewhere.sock"}, "", true, ""},
+		"none, by choice":                 {map[string]string{drainSocketEnv: "OFF"}, "", false, ""},
+		"none, under a supervisor":        {map[string]string{inheritedListenerFDEnv: "3"}, "", false, ""},
+		"a path that is not absolute":     {map[string]string{drainSocketEnv: "./drain.sock"}, "", false, "must be an absolute path"},
+		"a path that is too long":         {map[string]string{drainSocketEnv: strings.Repeat("d", maxUnixSocketPath)}, "", false, "byte limit"},
+		"one of a daemon that was killed": {nil, "dead", true, ""},
+		"one of another program":          {nil, theirs, false, "level="},
+		"one of another daemon":           {nil, first, false, "level="},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := claudeSocketTestDir(t)
+			t.Setenv("SUBROUTER_STATE_DIR", state)
+			path := filepath.Join(state, drainSocketName)
+			if set := test.set[drainSocketEnv]; set != "" && set != "OFF" && !strings.HasPrefix(set, ".") {
+				path = filepath.Join(state, set)
+				test.set[drainSocketEnv] = path
+			}
+			switch test.before {
+			case "dead", theirs:
+				left, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+				if err = errors.Join(err, os.Chmod(path, 0o600)); err != nil {
+					t.Fatal(err)
+				}
+				if left.SetUnlinkOnClose(false); test.before == theirs {
+					go func() { _ = http.Serve(left, http.NotFoundHandler()) }()
+					defer left.Close()
+				} else {
+					_ = left.Close()
+				}
+			case first:
+				if sock, _ := serveDrainAt(t, nil); sock == nil {
+					t.Fatal("the first daemon has none")
+				}
+			}
+			before, _ := os.ReadDir(state)
+			sock, logged := serveDrainAt(t, test.set)
+			if (sock != nil) != test.serves || !strings.Contains(logged, test.says) || test.says == "" && strings.Contains(logged, "level=ERROR") {
+				t.Fatalf("it serves: %t, and says\n%s", sock != nil, logged)
+			}
+			code, _, err := drainSocketRequest(path, http.MethodGet, "/_subrouter/drain-status")
+			if ours := err == nil && code == http.StatusOK; ours != (test.serves || test.before == first) || test.before == theirs && code != http.StatusNotFound {
+				t.Errorf("at the path %d answers, %v", code, err)
+			}
+			if after, _ := os.ReadDir(state); !test.serves && test.before == "" && len(after) != len(before) {
+				t.Errorf("a refused start left %v", after)
+			}
+		})
+	}
+}
+
+// Whoever may open the socket may stop the daemon, so the kernel says who calls, before a byte is read: root and the daemon's own
+// user are let in, and nobody else.
+func TestTheDrainSocketLetsNobodyElseIn(t *testing.T) {
+	server, callers := drainSocketTestServer(nil), make(chan unixPeer, 8)
 	socket := filepath.Join(claudeSocketTestDir(t), drainSocketName)
-	listener, err := openPrivateDrainSocketListener(socket, func(peer unixPeer) bool {
-		seenMu.Lock()
-		defer seenMu.Unlock()
-		seen = append(seen, peer)
-		return false
-	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	listener, err := openPrivateDrainSocketListener(socket, func(peer unixPeer) bool { callers <- peer; return false }, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
 	httpServer := &http.Server{Handler: server.DrainSocketHandler(nil), ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = httpServer.Serve(listener) }()
 	t.Cleanup(func() { _ = httpServer.Close() })
-
-	if code, body, err := drainSocketRequest(socket, http.MethodPost, "/_subrouter/drain"); err == nil {
-		t.Fatalf("a refused peer got HTTP %d %s, want the connection closed", code, body)
+	if code, body, err := drainSocketRequest(socket, http.MethodPost, "/_subrouter/drain"); err == nil || server.Lifecycle.Draining() {
+		t.Fatalf("somebody who is refused gets %d %s, and drains the daemon: %t", code, body, server.Lifecycle.Draining())
 	}
-	if server.Lifecycle.Draining() {
-		t.Fatal("a refused peer drained the daemon")
+	if caller := <-callers; (runtime.GOOS == "linux" || runtime.GOOS == "darwin") && (caller.UID != os.Getuid() || caller.PID != os.Getpid()) {
+		t.Errorf("the caller is %+v", caller)
 	}
-	switch runtime.GOOS {
-	case "linux", "darwin":
-		seenMu.Lock()
-		first := append([]unixPeer(nil), seen...)
-		seenMu.Unlock()
-		if len(first) == 0 || first[0].UID != os.Getuid() || first[0].PID != os.Getpid() {
-			t.Fatalf("peer credentials = %+v, want uid %d pid %d", first, os.Getuid(), os.Getpid())
-		}
-	}
-
-	if !daemonsOwn(unixPeer{UID: 0}) || !daemonsOwn(unixPeer{UID: os.Geteuid()}) {
-		t.Fatal("root or the daemon's own user refused")
-	}
-	if os.Geteuid() != 12345 && daemonsOwn(unixPeer{UID: 12345}) {
-		t.Fatal("another user admitted")
+	if other := os.Geteuid() + 12345; !daemonsOwn(unixPeer{UID: 0}) || !daemonsOwn(unixPeer{UID: os.Geteuid()}) || daemonsOwn(unixPeer{UID: other}) {
+		t.Error("root or the daemon's user is refused, or somebody else is not")
 	}
 }
 
-// The Claude socket's rules (PATCHES §30, and its later path-length fix) hold for
-// the drain socket: a dead socket left by a SIGKILL is replaced; a live one is
-// never unlinked, whether a foreign process or another daemon holds it; a path
-// too long to bind is refused before anything on disk is touched.
-func TestDrainSocketKeepsTheClaudeSocketsStaleAndLeaseRules(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	handler := drainSocketTestServer(nil).DrainSocketHandler(nil)
-	answers := func(socket string) bool {
-		_, _, err := drainSocketRequest(socket, http.MethodGet, "/_subrouter/drain-status")
-		return err == nil
-	}
-
-	t.Run("a dead socket is replaced", func(t *testing.T) {
-		socket := filepath.Join(claudeSocketTestDir(t), drainSocketName)
-		dead, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		dead.SetUnlinkOnClose(false)
-		_ = os.Chmod(socket, 0o600)
-		_ = dead.Close()
-		sock := serveDrainSocket(socket, handler, logger)
-		if sock == nil || !answers(socket) {
-			t.Fatal("a dead socket at the path was not replaced")
-		}
-		sock.close()
-	})
-	t.Run("a live foreign listener is left serving", func(t *testing.T) {
-		socket := filepath.Join(claudeSocketTestDir(t), drainSocketName)
-		foreign, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = os.Chmod(socket, 0o600)
-		defer foreign.Close()
-		go func() {
-			for {
-				conn, err := foreign.Accept()
-				if err != nil {
-					return
-				}
-				_ = conn.Close()
-			}
-		}()
-		if sock := serveDrainSocket(socket, handler, logger); sock != nil {
-			sock.close()
-			t.Fatal("served over a live foreign socket")
-		}
-		conn, err := net.Dial("unix", socket)
-		if err != nil {
-			t.Fatalf("the foreign listener lost its path: %v", err)
-		}
-		_ = conn.Close()
-	})
-	t.Run("a second daemon does not take a live drain socket", func(t *testing.T) {
-		socket := filepath.Join(claudeSocketTestDir(t), drainSocketName)
-		first := serveDrainSocket(socket, handler, logger)
-		if first == nil {
-			t.Fatal("first drain socket not served")
-		}
-		defer first.close()
-		if second := serveDrainSocket(socket, handler, logger); second != nil {
-			second.close()
-			t.Fatal("a second drain socket was served at a live one's path")
-		}
-		if !answers(socket) {
-			t.Fatal("the first drain socket stopped answering when a second tried its path")
-		}
-	})
-	t.Run("a path too long is refused before anything is touched", func(t *testing.T) {
-		dir := claudeSocketTestDir(t)
-		limit := maxUnixSocketPath - len(".bind")
-		socket := filepath.Join(dir, strings.Repeat("d", limit+1-len(dir)-1))
-		var logged bytes.Buffer
-		if sock := serveDrainSocket(socket, handler, slog.New(slog.NewTextHandler(&logged, nil))); sock != nil {
-			sock.close()
-			t.Fatalf("served a %d-byte path, over the %d-byte limit", len(socket), limit)
-		}
-		if !strings.Contains(logged.String(), "byte limit") {
-			t.Fatalf("the refusal does not name the limit:\n%s", logged.String())
-		}
-		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
-			t.Fatalf("the refused path left %v on disk", entries)
-		}
-	})
-}
-
-// The drain socket outlives the listeners: during the SIGTERM drain it still
-// answers drain-status, which says shutting_down, and refuses a resume that
-// would make a leaving process look ready.
-//
-// Watched red: with shutdownOnSignal back to lifecycle.Drain(), drain-status
-// never says shutting_down and the resume is accepted.
-func TestDrainSocketAnswersThroughTheSIGTERMDrain(t *testing.T) {
+// A script that deploys goes on asking while the daemon waits for its last answers. It hears that the daemon stops, and no resume
+// makes one that leaves look ready again.
+func TestTheDrainSocketAnswersWhileTheDaemonStops(t *testing.T) {
 	server := drainSocketTestServer(nil)
 	socket := filepath.Join(claudeSocketTestDir(t), drainSocketName)
-	sock := serveDrainSocket(socket, server.DrainSocketHandler(drainSocketCaller), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	sock := serveDrainSocket(socket, server.DrainSocketHandler(drainSocketCaller), slog.New(slog.DiscardHandler))
 	if sock == nil {
-		t.Fatal("drain socket not served")
+		t.Fatal("no drain socket")
 	}
 	t.Cleanup(sock.close)
-
-	started := make(chan struct{})
-	release := make(chan struct{})
-	private, privateAddr, privateErr := startDrainTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		w.(http.Flusher).Flush()
-		close(started)
-		<-release
-	}))
+	started, release := make(chan struct{}), make(chan struct{})
+	private, address, privateErr := startDrainTestServer(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { close(started); <-release }))
 	go func() {
-		if response, err := (&http.Client{Timeout: 30 * time.Second}).Get("http://" + privateAddr); err == nil {
-			_, _ = io.Copy(io.Discard, response.Body)
+		if response, err := http.Get("http://" + address); err == nil {
 			_ = response.Body.Close()
 		}
 	}()
 	<-started
-	sigCh := make(chan os.Signal, 1)
-	served := serveUntilSignalForTest(private, nil, server.Lifecycle, 30*time.Second, privateErr, sigCh)
-	sigCh <- syscall.SIGTERM
-
-	var status map[string]any
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	signals := make(chan os.Signal, 1)
+	served := serveUntilSignalForTest(private, nil, server.Lifecycle, 30*time.Second, privateErr, signals)
+	signals <- syscall.SIGTERM
+	eventually(t, "drain-status says that the daemon stops", func() bool {
+		var status struct{ Draining, Shutting_down bool }
 		_, said, err := drainSocketRequest(socket, http.MethodGet, "/_subrouter/drain-status")
-		if err != nil {
-			t.Fatalf("drain-status during the SIGTERM drain: %v", err)
-		}
-		status = nil
-		_ = json.Unmarshal([]byte(said), &status)
-		if status["shutting_down"] == true {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("drain-status during the SIGTERM drain = %v, want shutting_down", status)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if status["draining"] != true {
-		t.Fatalf("drain-status during the SIGTERM drain = %v, want draining", status)
-	}
+		return err == nil && json.Unmarshal([]byte(said), &status) == nil && status.Draining && status.Shutting_down
+	})
 	if code, _, err := drainSocketRequest(socket, http.MethodPost, "/_subrouter/resume"); err != nil || code != http.StatusConflict || !server.Lifecycle.Draining() {
-		t.Fatalf("resume during the SIGTERM drain = %d %v (draining=%v), want HTTP 409 and still draining", code, err, server.Lifecycle.Draining())
+		t.Errorf("a resume then is answered %d (%v), and the daemon is draining: %t", code, err, server.Lifecycle.Draining())
 	}
 	close(release)
-	select {
-	case err := <-served:
-		if err != nil {
-			t.Fatalf("serve returned %v", err)
-		}
-	case <-time.After(15 * time.Second):
-		t.Fatal("serve did not return after the stream finished")
+	if err := <-served; err != nil {
+		t.Error(err)
 	}
 }
 
