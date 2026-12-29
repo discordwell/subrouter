@@ -742,9 +742,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 		if t.server != nil && t.provider == accounts.ProviderClaude && !modelUnsupported &&
 			(response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden) {
 			// Record the credential this attempt used: a concurrent re-login
-			// must not be marked dead by a late response. The body is decoded
-			// first, so a compressed error envelope is still classified
-			// (upstream #625's death ledger).
+			// must not be marked dead by a late response.
 			deathCredential := accountCredential
 			if current := a.current(); deathCredential == "" && current.ID == accountID {
 				deathCredential = current.CredentialIdentity()
@@ -827,9 +825,10 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			// regardless of which request model happened to observe them.
 			exhaustionPool = ""
 		}
-		// passing: the refusal ends by itself or is about this request alone, so
-		// the chat stays where its cache is, however the tries ran out (P8).
-		passing := false
+		// stays: the refusal is about this request alone, or passes within the time
+		// that a turn waits for its account, and the chat has its cache here. So it
+		// stays, however the tries ran out (P8).
+		stays := claudeThirdPartyKeyOnly
 		if claudeCreditExhausted {
 			exhaustionPool = ""
 		} else if t.provider == accounts.ProviderClaude {
@@ -841,7 +840,8 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			// Only poison the score on genuine quota exhaustion; a transient
 			// "allowed"/"allowed_warning" 429 still fails over for this request.
 			exhausted = persistentAuthorizationDenial || claudeAccountExhaustedByResponseForPool(response.StatusCode, response.Header, t.poolModel)
-			passing = !exhausted
+			stays = stays || !exhausted && transientWait <= DefaultClientRetryAfterMax &&
+				!t.commitFirstSuccess && firstLeave.Kind != switchForced && !t.placement.ranked()
 			if exhausted && claudeRejectionIsExplicitlyAccountWide(response.StatusCode, response.Header) {
 				// Account-wide Claude windows apply across every model pool. The
 				// direct retry path sees the headers before passive response
@@ -952,7 +952,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			case budgetExhausted:
 				reason = "retry_budget"
 			}
-			if fallback, ok := t.fableFallbackResponse(response, accountID, reason, passing || claudeThirdPartyKeyOnly); ok {
+			if fallback, ok := t.fableFallbackResponse(response, accountID, reason, stays); ok {
 				return fallback, nil
 			}
 			t.logClaudeFailoverExhausted(response, accountID, reason, attempt, maxAttempts, len(tried))
@@ -1006,7 +1006,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 				// A transient key throttle passes through as retryable below.
 				return claudeThirdPartyExtraUsageResponse(response, attemptReq), nil
 			}
-			if fallback, ok := t.fableFallbackResponse(response, accountID, "no_alternate_account", passing || claudeThirdPartyKeyOnly); ok {
+			if fallback, ok := t.fableFallbackResponse(response, accountID, "no_alternate_account", stays); ok {
 				return fallback, nil
 			}
 			// Last, after every stage above declined (the Fable chain, Opus,

@@ -420,7 +420,7 @@ var seldom = []Scenario{
 		s.set("m2", func(a *Account) { a.Week = 100 })
 		where("so is that of m2")
 		box.deploy()
-		s.set("b1", func(a *Account) { a.Next = []Answer{{Shed: true}, {Shed: true}} })
+		s.set("b1", func(a *Account) { a.Next = slices.Repeat([]Answer{{Shed: true}}, 6) }) // each is tried three times
 		where("the box is updated, and b1 puts two turns off")
 		time.Sleep(50 * time.Minute)
 		where("fifty minutes later")

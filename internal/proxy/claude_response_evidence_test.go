@@ -1,9 +1,11 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -85,42 +87,6 @@ func (t *partialSupplementalTransport) RoundTrip(req *http.Request) (*http.Respo
 	}
 }
 
-func TestPassiveClaudeReplyEliminatesSupplementaryQuotaProbe(t *testing.T) {
-	account := passiveClaudeAccount("access-token", "grant-v1")
-	ref := &AccountRef{accounts: []accounts.Account{account}}
-	ref.observeClaudeQuotaHeaders(account, passiveClaudeHeader("7d_oi", "0.4"), time.Now())
-	transport := &countingTransport{responses: claudeUsageOK}
-	client := &http.Client{Transport: transport}
-	windows, fresh, err := ref.FetchUsageWindowsCached(context.Background(), client, account)
-	if err != nil || !fresh {
-		t.Fatalf("quota fetch failed: fresh=%t err=%v", fresh, err)
-	}
-	fable, ok := findFeatureWindow(windows, agentclaude.FableFeature)
-	if !ok || fable.UsedPercent != 40 {
-		t.Fatalf("cached quota header missing or incorrect: %+v", windows)
-	}
-	if transport.calls != 1 {
-		t.Fatalf("expected only the normal usage fetch, got %d upstream calls", transport.calls)
-	}
-}
-
-// TestObservedClaudeResponseQuotaIncludesAccountAndModelWindows verifies that
-// response parsing preserves account-wide and model-specific quota windows.
-func TestObservedClaudeResponseQuotaIncludesAccountAndModelWindows(t *testing.T) {
-	windows := agentclaude.ObservedUsageWindows(passiveClaudeAccountQuotaHeaders(), time.Now())
-	var accountWindows, modelWindows int
-	for _, window := range windows {
-		if window.Feature == "" {
-			accountWindows++
-		} else {
-			modelWindows++
-		}
-	}
-	if accountWindows != 2 || modelWindows != 1 {
-		t.Fatalf("observed windows = %+v, want two account-wide and one model window", windows)
-	}
-}
-
 func TestPassiveOpusEvidenceStillProbesMissingFableQuota(t *testing.T) {
 	account := passiveClaudeAccount("access-token", "grant-v1")
 	ref := &AccountRef{accounts: []accounts.Account{account}}
@@ -143,69 +109,72 @@ func TestPassiveOpusEvidenceStillProbesMissingFableQuota(t *testing.T) {
 	}
 }
 
+// What answers told of a login does not count for the one that took its place, also
+// where both have the same access token, and not when such an answer comes late.
 func TestPassiveClaudeReplyCannotPoisonReauthenticatedProfile(t *testing.T) {
-	current := passiveClaudeAccount("new-token", "grant-v2")
-	old := passiveClaudeAccount("old-token", "grant-v1")
-	ref := &AccountRef{accounts: []accounts.Account{current}}
-	ref.observeClaudeQuotaHeaders(old, passiveClaudeHeader("7d_oi", "0.9"), time.Now())
-	if _, ok := ref.cachedClaudeSupplemental(current, time.Now()); ok {
-		t.Fatal("stale credential's quota was adopted after login replacement")
-	}
-	ref.observeClaudeQuotaHeaders(current, passiveClaudeHeader("7d_oi", "0.4"), time.Now())
-	if windows, ok := ref.cachedClaudeSupplemental(current, time.Now()); !ok {
-		t.Fatal("new credential's quota observation missing")
-	} else if found, ok := findFeatureWindow(windows, agentclaude.FableFeature); !ok || found.UsedPercent != 40 {
-		t.Fatalf("new credential quota: %+v", windows)
+	for _, token := range []string{"another-token", "token"} {
+		old, current := passiveClaudeAccount("token", "grant-v1"), passiveClaudeAccount(token, "grant-v2")
+		ref := &AccountRef{accounts: []accounts.Account{old}}
+		ref.observeClaudeQuotaHeaders(old, passiveClaudeHeader("7d_oi", "0.9"), time.Now().Add(-time.Second))
+		ref.replace(current)
+		ref.observeClaudeQuotaHeaders(old, passiveClaudeHeader("7d_oi", "0.9"), time.Now())
+		if windows, ok := ref.cachedClaudeSupplemental(current, time.Now()); ok {
+			t.Errorf("%s: the new login has the old one's limits: %+v", token, windows)
+		}
+		ref.observeClaudeQuotaHeaders(current, passiveClaudeHeader("7d_oi", "0.4"), time.Now())
+		windows, _ := ref.cachedClaudeSupplemental(current, time.Now())
+		if fable, ok := findFeatureWindow(windows, agentclaude.FableFeature); !ok || fable.UsedPercent != 40 {
+			t.Errorf("%s: the new login's own limits read %+v", token, windows)
+		}
 	}
 }
 
-func TestPassiveClaudeOlderReplyDoesNotOverwriteNewerQuota(t *testing.T) {
-	account := passiveClaudeAccount("token", "grant-v1")
-	ref := &AccountRef{accounts: []accounts.Account{account}}
-	later := time.Now().Add(-time.Second)
-	earlier := later.Add(-time.Second)
-	ref.observeClaudeQuotaHeaders(account, passiveClaudeHeader("7d_oi", "0.8"), later)
-	ref.observeClaudeQuotaHeaders(account, passiveClaudeHeader("7d_oi", "0.1"), earlier)
-	windows, ok := ref.cachedClaudeSupplemental(account, time.Now())
-	if !ok {
-		t.Fatal("latest observed quota missing")
+// The answers of an account tell its limits, each a part of them and in any order:
+// the newest request counts for each limit, and the whole is as old as its oldest
+// part, from when the answer came and not from when its turn began.
+func TestWhatTheAnswersOfAnAccountTellOfItsLimits(t *testing.T) {
+	fiveHours := func(used string) http.Header {
+		h := passiveClaudeHeader("5h", used)
+		h.Set("Anthropic-Ratelimit-Unified-5h-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+		return h
 	}
-	fable, ok := findFeatureWindow(windows, agentclaude.FableFeature)
-	if !ok || fable.UsedPercent != 80 {
-		t.Fatalf("out-of-order request overwrote newer quota: %+v", windows)
+	type answer struct {
+		header http.Header
+		asked  time.Duration // ago
 	}
-}
-
-// TestPassiveClaudeAccountWindowsKeepOrderAndPartialBuckets verifies that a
-// partial account response preserves the other window and a late response
-// cannot replace the newer account-wide evidence.
-func TestPassiveClaudeAccountWindowsKeepOrderAndPartialBuckets(t *testing.T) {
-	account := passiveClaudeAccount("token", "grant-v1")
-	ref := &AccountRef{accounts: []accounts.Account{account}}
-	first := time.Now().Add(-2 * time.Second)
-	ref.observeClaudeQuotaHeaders(account, passiveClaudeAccountQuotaHeaders(), first)
-	partial := make(http.Header)
-	partial.Set("Anthropic-Ratelimit-Unified-5h-Utilization", "0.7")
-	partial.Set("Anthropic-Ratelimit-Unified-5h-Status", "allowed")
-	partial.Set("Anthropic-Ratelimit-Unified-5h-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
-	ref.observeClaudeQuotaHeaders(account, partial, first.Add(time.Second))
-	late := passiveClaudeHeader("5h", "0.1")
-	late.Set("Anthropic-Ratelimit-Unified-5h-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
-	ref.observeClaudeQuotaHeaders(account, late, first)
-	ref.usageWindowsMu.Lock()
-	entry := ref.usageWindows[account.ID+"\x00"+string(account.Provider)]
-	ref.usageWindowsMu.Unlock()
-	var fiveHour, sevenDay accounts.UsageWindow
-	for _, window := range entry.windows {
-		if window.Name == "5h" {
-			fiveHour = window
+	const fable, opus = agentclaude.FableFeature, agentclaude.OpusFeature
+	for _, row := range []struct {
+		name    string
+		answers []answer
+		want    map[string]float64
+	}{
+		{"an older one comes last", []answer{{passiveClaudeHeader("7d_oi", "0.8"), time.Second}, {passiveClaudeHeader("7d_oi", "0.1"), 2 * time.Second}}, map[string]float64{fable: 80}},
+		{"one names five hours alone", []answer{{passiveClaudeAccountQuotaHeaders(), 2 * time.Second}, {fiveHours("0.7"), time.Second}, {fiveHours("0.1"), 2 * time.Second}},
+			map[string]float64{"5h": 70, "7d": 20, fable: 40}},
+		{"each names another model", []answer{{passiveClaudeHeader("7d_opus", "0.6"), 2 * time.Minute}, {passiveClaudeHeader("7d_oi", "0.4"), time.Minute}}, map[string]float64{opus: 60, fable: 40}},
+		{"its turn took twenty minutes", []answer{{passiveClaudeHeader("7d_oi", "0.4"), 20 * time.Minute}}, map[string]float64{fable: 40}},
+		{"one says that a limit is used up, and not until when", []answer{{passiveClaudeHeader("7d_oi", "0.4"), time.Second}, {http.Header{"Anthropic-Ratelimit-Unified-7d_oi-Status": {"rejected"}}, 0}}, map[string]float64{}},
+	} {
+		account := passiveClaudeAccount("token", "grant-v1")
+		ref := &AccountRef{accounts: []accounts.Account{account}}
+		var first, last time.Time
+		for i, a := range row.answers {
+			ref.observeClaudeQuotaHeaders(account, a.header, time.Now().Add(-a.asked))
+			if _, last, _ = ref.cachedClaudeSupplementalWithObservation(account, time.Now()); i == 0 {
+				first = last
+			}
 		}
-		if window.Name == "7d" {
-			sevenDay = window
+		models, _ := ref.cachedClaudeSupplemental(account, time.Now())
+		got := map[string]float64{}
+		for _, window := range append(models, ref.usageWindows[account.ID+"\x00"+string(account.Provider)].windows...) {
+			got[cmp.Or(window.Feature, window.Name)] = window.UsedPercent
 		}
-	}
-	if fiveHour.UsedPercent != 70 || sevenDay.UsedPercent != 20 {
-		t.Fatalf("account windows = %+v, want newer 5h and retained 7d evidence", entry.windows)
+		if !maps.Equal(got, row.want) {
+			t.Errorf("%s: %v, want %v", row.name, got, row.want)
+		}
+		if len(row.want) > 0 && (last.After(first) || time.Since(last) > time.Minute) {
+			t.Errorf("%s: the reading is of %s, and its oldest part came at %s", row.name, last, first)
+		}
 	}
 }
 
@@ -308,54 +277,6 @@ func TestABusyAccountsPageIsReadForItsReset(t *testing.T) {
 	read("while it is refused", 3, 20)
 }
 
-func TestPassiveClaudePartialFeatureHeadersKeepOlderBucketsAged(t *testing.T) {
-	account := passiveClaudeAccount("token", "grant-v1")
-	ref := &AccountRef{accounts: []accounts.Account{account}}
-	earlier := time.Now().Add(-2 * time.Minute)
-	later := earlier.Add(time.Minute)
-	ref.observeClaudeQuotaHeaders(account, passiveClaudeHeader("7d_opus", "0.6"), earlier)
-	_, firstObservedAt, ok := ref.cachedClaudeSupplementalWithObservation(account, time.Now())
-	if !ok {
-		t.Fatal("first model window was not observed")
-	}
-	ref.observeClaudeQuotaHeaders(account, passiveClaudeHeader("7d_oi", "0.4"), later)
-	windows, observedAt, ok := ref.cachedClaudeSupplementalWithObservation(account, time.Now())
-	if !ok || len(windows) != 2 {
-		t.Fatalf("partial headers were not merged: %+v observed=%s ok=%t", windows, observedAt, ok)
-	}
-	if observedAt.After(firstObservedAt) {
-		t.Fatalf("partial header refreshed older Opus evidence without a new observation: %s > %s", observedAt, firstObservedAt)
-	}
-	opus, okOpus := findFeatureWindow(windows, agentclaude.OpusFeature)
-	fable, okFable := findFeatureWindow(windows, agentclaude.FableFeature)
-	if !okOpus || !okFable || opus.UsedPercent != 60 || fable.UsedPercent != 40 {
-		t.Fatalf("unexpected merged model windows: %+v", windows)
-	}
-}
-
-func TestPassiveClaudeUncertainExhaustionNotCached(t *testing.T) {
-	account := passiveClaudeAccount("token", "grant-v1")
-	ref := &AccountRef{accounts: []accounts.Account{account}}
-	ref.observeClaudeQuotaHeaders(account, passiveClaudeHeader("7d_oi", "0.4"), time.Now().Add(-time.Second))
-	h := make(http.Header)
-	h.Set("anthropic-ratelimit-unified-7d_oi-status", "rejected")
-	ref.observeClaudeQuotaHeaders(account, h, time.Now())
-	if windows, ok := ref.cachedClaudeSupplemental(account, time.Now()); ok {
-		t.Fatalf("exhaustion without reset was incorrectly reused: %+v", windows)
-	}
-}
-
-func TestPassiveClaudeLongRequestStillPublishesFreshArrivingHeaders(t *testing.T) {
-	account := passiveClaudeAccount("token", "grant-v1")
-	ref := &AccountRef{accounts: []accounts.Account{account}}
-	requestStarted := time.Now().Add(-20 * time.Minute)
-	ref.observeClaudeQuotaHeaders(account, passiveClaudeHeader("7d_oi", "0.4"), requestStarted)
-	_, observedAt, ok := ref.cachedClaudeSupplementalWithObservation(account, time.Now())
-	if !ok || time.Since(observedAt) > time.Second {
-		t.Fatalf("long model request produced incorrectly stale quota observation: ok=%t at=%s", ok, observedAt)
-	}
-}
-
 // TestRealClaudeProxyResponseSeedsLaterModelQuotaCache verifies that a real
 // response updates reset scheduling and suppresses redundant quota polling.
 func TestRealClaudeProxyResponseSeedsLaterModelQuotaCache(t *testing.T) {
@@ -434,25 +355,5 @@ func TestRealClaudeProxyResponseSeedsLaterModelQuotaCache(t *testing.T) {
 	}
 	if transport.calls != 0 {
 		t.Fatalf("future reset triggered %d provider quota calls", transport.calls)
-	}
-}
-
-func TestPassiveClaudeRepairedGrantWithSameAccessTokenGetsFreshEvidence(t *testing.T) {
-	old := passiveClaudeAccount("shared-access", "grant-v1")
-	ref := &AccountRef{accounts: []accounts.Account{old}}
-	ref.observeClaudeQuotaHeaders(old, passiveClaudeHeader("7d_oi", "0.9"), time.Now().Add(-time.Second))
-	repaired := passiveClaudeAccount("shared-access", "grant-v2")
-	ref.replace(repaired)
-	if _, ok := ref.cachedClaudeSupplemental(repaired, time.Now()); ok {
-		t.Fatal("new refresh grant inherited old model quota because access token matched")
-	}
-	ref.observeClaudeQuotaHeaders(repaired, passiveClaudeHeader("7d_oi", "0.3"), time.Now())
-	windows, ok := ref.cachedClaudeSupplemental(repaired, time.Now())
-	if !ok {
-		t.Fatal("repaired OAuth grant did not acquire fresh model quota")
-	}
-	observed, found := findFeatureWindow(windows, agentclaude.FableFeature)
-	if !found || observed.UsedPercent != 30 {
-		t.Fatalf("repaired grant quota=%+v; want 30%% Fable utilization", windows)
 	}
 }

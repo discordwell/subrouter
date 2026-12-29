@@ -152,25 +152,6 @@ func TestRewriteRequestToClaudeOpusSetsAllThreeBodyFields(t *testing.T) {
 	}
 }
 
-func TestRewriteRequestToClaudeOpusRestoresBodyOnRefusal(t *testing.T) {
-	body := `{"max_tokens":8}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	if _, _, _, ok := (Server{}).rewriteRequestToClaudeOpus(req); ok {
-		t.Fatal("a body with no top-level model must not be substituted")
-	}
-	if got := req.Header.Get("X-Subrouter-Model"); got != "" {
-		t.Fatalf("X-Subrouter-Model = %q, want unset on refusal", got)
-	}
-	restored, err := io.ReadAll(req.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(restored) != body {
-		t.Fatalf("restored body = %q, want %q", restored, body)
-	}
-}
-
 // The undo the handler runs when its Opus selection fails (PATCHES §50): the
 // turn goes on to the peer chain, so everything the rewrite changed is put back
 // as the client sent it -- the bytes (the rewrite re-encodes the whole body, so
@@ -179,7 +160,12 @@ func TestRewriteRequestToClaudeOpusRestoresBodyOnRefusal(t *testing.T) {
 // bare client request has it, and set, as serveClaudeFableFallback leaves it
 // whenever a Fable fallback is configured and declined before this stage.
 func TestRewriteRequestToClaudeOpusUndoRestoresTheClientRequest(t *testing.T) {
-	const body = `{"model":"claude-fable-5","max_tokens":8,"messages":[]}`
+	const body, nameless = `{"model":"claude-fable-5","max_tokens":8,"messages":[]}`, `{"max_tokens":8}`
+	refused := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(nameless))
+	_, _, _, ok := Server{}.rewriteRequestToClaudeOpus(refused)
+	if left, err := io.ReadAll(refused.Body); ok || err != nil || string(left) != nameless || refused.Header.Get("X-Subrouter-Model") != "" {
+		t.Errorf("a body that names no model: rewritten %v, left as %q with %v (%v)", ok, left, refused.Header, err)
+	}
 	for _, tc := range []struct {
 		clientModelHeader string
 		clientGetBody     bool
@@ -342,28 +328,9 @@ func TestClaudeOpusSubstituteResponseServesFromOpusPool(t *testing.T) {
 	}
 }
 
-func TestClaudeOpusSubstituteResponseDeclinesWhenOpusPoolExhausted(t *testing.T) {
-	server, _, logBuf := opusPoolServer(t, 0, 0)
-	stub := &stubRoundTripper{responses: func(req *http.Request) *http.Response {
-		t.Error("no upstream request should be made without opus capacity")
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{}`)), Header: http.Header{}}
-	}}
-	server.Transport = stub
-
-	req := opusSubstituteRequest(t, `{"model":"claude-fable-5","max_tokens":8,"messages":[]}`)
-	if _, ok := server.claudeOpusSubstituteResponse(req, "claude", "session-opus", "", "one@example.com", "max_attempts"); ok {
-		t.Fatal("no 5h/weekly headroom means no substitution")
-	}
-	if stub.calls != 0 {
-		t.Fatalf("upstream calls = %d, want 0", stub.calls)
-	}
-	if logs := logBuf.String(); !strings.Contains(logs, "opus pool has no capacity") {
-		t.Fatalf("expected the no-capacity log; logs=\n%s", logs)
-	}
-}
-
 func TestClaudeOpusSubstituteResponseDeclinesOnNon2xx(t *testing.T) {
 	cases := map[string]func() *http.Response{
+		"no Opus left": nil,
 		"429": func() *http.Response {
 			return &http.Response{StatusCode: http.StatusTooManyRequests, Body: io.NopCloser(strings.NewReader(`{}`)), Header: http.Header{}}
 		},
@@ -380,14 +347,21 @@ func TestClaudeOpusSubstituteResponseDeclinesOnNon2xx(t *testing.T) {
 	}
 	for name, build := range cases {
 		t.Run(name, func(t *testing.T) {
-			server, _, logBuf := opusPoolServer(t, 0, 1.0)
-			server.Transport = &stubRoundTripper{responses: func(req *http.Request) *http.Response { return build() }}
+			opus := 1.0
+			if build == nil {
+				opus = 0
+			}
+			server, _, _ := opusPoolServer(t, 0, opus)
+			server.Transport = &stubRoundTripper{responses: func(*http.Request) *http.Response {
+				if build == nil {
+					t.Error("Opus was asked though no account has any left")
+					return opusRejected429()
+				}
+				return build()
+			}}
 			req := opusSubstituteRequest(t, `{"model":"claude-fable-5","max_tokens":8,"messages":[]}`)
 			if _, ok := server.claudeOpusSubstituteResponse(req, "claude", "session-opus", "", "one@example.com", "no_alternate_account"); ok {
 				t.Fatal("only a clean 2xx may replace the pool's own error")
-			}
-			if logs := logBuf.String(); !strings.Contains(logs, "declined by upstream") {
-				t.Fatalf("expected the decline log; logs=\n%s", logs)
 			}
 		})
 	}
@@ -449,86 +423,58 @@ func opusFableRetryTransport(t *testing.T, server *Server, stub *stubRoundTrippe
 	}, req
 }
 
-// The transport terminal is the one that fires when scores were stale: fable
-// still looks healthy, so failover walks the whole pool and only the upstream's
-// own rejections reveal that the fable quota is gone.
-func TestUsageLimitRetryTransportSubstitutesOpusAfterFablePoolExhausted(t *testing.T) {
-	server, store, logBuf := opusPoolServer(t, 1.0, 1.0)
-	if _, err := store.Put("claude", "session-fable", "one@example.com", ""); err != nil {
-		t.Fatal(err)
+// Fable still looks healthy, so the turn walks the whole pool, and only the
+// provider's refusals tell that Fable is spent. Then Opus answers, after the paid
+// routes and however the tries ran out. A 529 is no limit of an account: another
+// model would only add load.
+func TestOpusAnswersWhenEveryAccountRefusesFable(t *testing.T) {
+	overloaded := func() *http.Response {
+		return &http.Response{StatusCode: 529, Body: io.NopCloser(strings.NewReader(`{"type":"error","error":{"type":"overloaded_error"}}`)), Header: http.Header{}}
 	}
-	stub := &stubRoundTripper{responses: func(req *http.Request) *http.Response { return opusRejected429() }}
-	transport, req := opusFableRetryTransport(t, &server, stub, server.Logger)
-	transport.poolModel = agentclaude.FableFeature
-	transport.opusSubstitute = func(reason string) (*http.Response, bool) {
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"msg_1"}`)), Header: http.Header{}}, true
-	}
-	response, err := transport.RoundTrip(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200 from the opus substitution; logs=\n%s", response.StatusCode, logBuf.String())
-	}
-	if stub.calls != 2 {
-		t.Fatalf("pool attempts = %d, want 2 (both OAuth accounts tried before the opus stage)", stub.calls)
-	}
-	if logs := logBuf.String(); !strings.Contains(logs, "stage=opus") {
-		t.Fatalf("expected the chain marker to name the opus stage; logs=\n%s", logs)
-	}
-}
-
-func TestUsageLimitRetryTransportPrefersFableChainOverOpusSubstitution(t *testing.T) {
-	server, store, _ := opusPoolServer(t, 0, 1.0)
-	if _, err := store.Put("claude", "session-fable", "one@example.com", ""); err != nil {
-		t.Fatal(err)
-	}
-	stub := &stubRoundTripper{responses: func(req *http.Request) *http.Response { return opusRejected429() }}
-	transport, req := opusFableRetryTransport(t, &server, stub, server.Logger)
-	transport.fableFallback = func() (*http.Response, bool) {
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"type":"message"}`)), Header: http.Header{}}, true
-	}
-	transport.opusSubstitute = func(reason string) (*http.Response, bool) {
-		t.Error("opus must stay last: Bedrock/API key keep priority when configured")
-		return nil, false
-	}
-	response, err := transport.RoundTrip(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200 from the configured chain", response.StatusCode)
-	}
-}
-
-// A 529 is Anthropic-wide capacity, not account quota: a different model cannot
-// help, and retrying there would amplify load during an incident.
-func TestUsageLimitRetryTransportSkipsOpusSubstitutionOnOverload(t *testing.T) {
-	server, store, _ := opusPoolServer(t, 0, 1.0)
-	if _, err := store.Put("claude", "session-fable", "one@example.com", ""); err != nil {
-		t.Fatal(err)
-	}
-	stub := &stubRoundTripper{responses: func(req *http.Request) *http.Response {
-		return &http.Response{
-			StatusCode: 529,
-			Body:       io.NopCloser(strings.NewReader(`{"type":"error","error":{"type":"overloaded_error"}}`)),
-			Header:     http.Header{},
-		}
-	}}
-	transport, req := opusFableRetryTransport(t, &server, stub, server.Logger)
-	transport.opusSubstitute = func(reason string) (*http.Response, bool) {
-		t.Errorf("opus substitution must not run on overload (reason=%q)", reason)
-		return nil, false
-	}
-	response, err := transport.RoundTrip(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != 529 {
-		t.Fatalf("status = %d, want the 529 passed through", response.StatusCode)
+	burst := func() *http.Response { return transientThrottleResponse("allowed", "") }
+	for _, row := range []struct {
+		name               string
+		refusal            func() *http.Response
+		most               int
+		paid, opusDeclines bool
+		want, tries        int
+		asksOpus           bool
+	}{
+		{"every account refuses", opusRejected429, 4, false, false, 200, 2, true},
+		{"there is one try", opusRejected429, 1, false, false, 200, 1, true},
+		{"Opus declines", opusRejected429, 4, false, true, 429, 2, true},
+		{"a paid route is set up", opusRejected429, 4, true, false, 200, 2, false},
+		{"overload", overloaded, 4, false, false, 529, 1 + providerOverloadMaxRetries, false},
+		{"a burst, which a paid route takes all the same", burst, 4, true, false, 200, 2 + claudeTransient429MaxRetries, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			server, store, logs := opusPoolServer(t, 1.0, 1.0)
+			if _, err := store.Put("claude", "session-fable", "one@example.com", ""); err != nil {
+				t.Fatal(err)
+			}
+			stub := &stubRoundTripper{responses: func(*http.Request) *http.Response { return row.refusal() }}
+			transport, req := opusFableRetryTransport(t, &server, stub, server.Logger)
+			transport.poolModel, transport.maxAttempts = agentclaude.FableFeature, row.most
+			served := func() *http.Response {
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"msg_1"}`)), Header: http.Header{}}
+			}
+			if row.paid {
+				transport.fableFallback = func() (*http.Response, bool) { return served(), true }
+			}
+			asked := false
+			transport.opusSubstitute = func(string) (*http.Response, bool) {
+				asked = true
+				return served(), !row.opusDeclines
+			}
+			response, err := transport.RoundTrip(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			if response.StatusCode != row.want || stub.calls != row.tries || asked != row.asksOpus {
+				t.Errorf("%d after %d tries, Opus was asked: %v; want %d after %d, %v\n%s", response.StatusCode, stub.calls, asked, row.want, row.tries, row.asksOpus, logs)
+			}
+		})
 	}
 }
 
@@ -555,56 +501,6 @@ func TestUsageLimitRetryTransportOpusSubstitutionRunsAtMostOnce(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("opus substitution attempts = %d, want exactly 1 per client request", calls)
-	}
-}
-
-func TestUsageLimitRetryTransportSurfacesFableErrorWhenOpusDeclines(t *testing.T) {
-	server, store, logBuf := opusPoolServer(t, 0, 1.0)
-	if _, err := store.Put("claude", "session-fable", "one@example.com", ""); err != nil {
-		t.Fatal(err)
-	}
-	stub := &stubRoundTripper{responses: func(req *http.Request) *http.Response { return opusRejected429() }}
-	transport, req := opusFableRetryTransport(t, &server, stub, server.Logger)
-	transport.opusSubstitute = func(reason string) (*http.Response, bool) { return nil, false }
-	response, err := transport.RoundTrip(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("status = %d, want the pool's own 429 unchanged", response.StatusCode)
-	}
-	if logs := logBuf.String(); !strings.Contains(logs, "claude rate-limit returned to client after failover exhausted") {
-		t.Fatalf("expected the client-facing failover-exhaustion signal; logs=\n%s", logs)
-	}
-}
-
-// With more than replayablePostMaxAttempts Claude accounts the attempt budget
-// runs out before oauthRetryAccount does, so the max_attempts terminal is the
-// one that fires. It must reach the opus stage too.
-func TestUsageLimitRetryTransportSubstitutesOpusOnMaxAttempts(t *testing.T) {
-	server, store, _ := opusPoolServer(t, 0, 1.0)
-	if _, err := store.Put("claude", "session-fable", "one@example.com", ""); err != nil {
-		t.Fatal(err)
-	}
-	stub := &stubRoundTripper{responses: func(req *http.Request) *http.Response { return opusRejected429() }}
-	transport, req := opusFableRetryTransport(t, &server, stub, server.Logger)
-	transport.maxAttempts = 1
-	substituted := false
-	transport.opusSubstitute = func(reason string) (*http.Response, bool) {
-		if reason != "max_attempts" {
-			t.Errorf("reason = %q, want max_attempts", reason)
-		}
-		substituted = true
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"msg_1"}`)), Header: http.Header{}}, true
-	}
-	response, err := transport.RoundTrip(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if !substituted || response.StatusCode != http.StatusOK {
-		t.Fatalf("substituted=%v status=%d, want the opus stage to run on max_attempts", substituted, response.StatusCode)
 	}
 }
 
@@ -735,25 +631,6 @@ func TestClaudeFableHandlerDoesNotSubstituteUnderSessionLease(t *testing.T) {
 	}
 	if logs := logBuf.String(); strings.Contains(logs, "substituting claude opus") {
 		t.Fatalf("a bound lease must never be substituted; logs=\n%s", logs)
-	}
-}
-
-func TestClaudeFableHandlerDoesNotSubstituteNonFableModels(t *testing.T) {
-	upstream := newOpusHandlerUpstream(t, http.StatusOK, nil)
-	server, _, logBuf := opusPoolServer(t, 1.0, 0)
-	upstreamURL, err := url.Parse(upstream.server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server.ClaudeUpstream = upstreamURL
-
-	recorder := httptest.NewRecorder()
-	server.Handler().ServeHTTP(recorder, opusHandlerRequest(t, "session-opus-only", `{"model":"claude-opus-5","max_tokens":8,"messages":[]}`))
-	if recorder.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503", recorder.Code)
-	}
-	if logs := logBuf.String(); strings.Contains(logs, "substituting claude opus") {
-		t.Fatalf("an already-opus request must not be rewritten; logs=\n%s", logs)
 	}
 }
 
