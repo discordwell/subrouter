@@ -770,7 +770,7 @@ func (r *SchedulerRef) PublishWithoutRefreshForAccountGenerationAtScoreRevision(
 
 // MergeScoresForAccountGeneration atomically overlays measured scores onto the
 // current shared scheduler when they were computed from the current account
-// snapshot. Unlike SetForAccountGeneration, a partial provider refresh cannot
+// snapshot. Unlike SetForAccountGenerationAtScoreRevision, a partial provider refresh cannot
 // replace scores published concurrently for other providers, and it does not
 // cancel a full refresh already in progress for the same generation.
 func (r *SchedulerRef) MergeScoresForAccountGeneration(scores []Score, generation uint64) (Scheduler, bool) {
