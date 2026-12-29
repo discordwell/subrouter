@@ -439,14 +439,14 @@ func TestALimitInsideAnAnswerRestsTheAccountThatSentIt(t *testing.T) {
 			fromPool(w, call, nth)
 		}
 	}, fromAzure, startsOnTheFirst)
-	_, got, _, spent := stage.turn(t, "/responses", azureTurn)
-	if len(spent) != 3 || spent[2].key != "azure-key" {
-		t.Fatalf("%s after asking %v, want two accounts and Azure", got, keys(spent))
+	_, got, _, asked := stage.turn(t, "/responses", azureTurn)
+	if len(asked) != 3 || !strings.Contains(got, "from the pool") {
+		t.Fatalf("%s after asking %v, want the third account", got, keys(asked))
 	}
 	for n := range 8 {
 		_, _, _, calls := stage.turn(t, "/responses", strings.Replace(azureTurn, `"s"`, fmt.Sprintf(`"%d"`, n), 1))
-		if len(calls) != 1 || slices.Contains(keys(spent), calls[0].key) {
-			t.Errorf("new chat %d asked %v, want the account that is left: %v are spent", n, keys(calls), keys(spent[:2]))
+		if len(calls) != 1 || calls[0].key != asked[2].key {
+			t.Errorf("new chat %d asked %v, want the account that is left: %v are spent", n, keys(calls), keys(asked[:2]))
 		}
 	}
 }

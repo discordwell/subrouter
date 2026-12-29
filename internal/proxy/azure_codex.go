@@ -693,10 +693,6 @@ type azureCodexFallbackTransport struct {
 	base       http.RoundTripper
 	server     *Server
 	sessionKey string
-	// accountID and poolModel let a quota failure that arrives inside a 200
-	// stream mark the account exhausted, the way a 429 status would have.
-	accountID string
-	poolModel string
 	// attempt is the request's shared state; see replayablePostRetryTransport.
 	// Its buffered body feeds the Azure call: the pool's retry layers have
 	// already consumed the reader by this point.
@@ -740,35 +736,14 @@ func (t azureCodexFallbackTransport) RoundTrip(req *http.Request) (*http.Respons
 	}
 	reason := "transport_error"
 	if err == nil {
-		if !azureCodexPoolFailed(response.StatusCode) {
-			class, replaced := azureCodexStreamFailure(response)
-			response = replaced
-			switch class {
-			case codexFailureQuota:
-				// The stream form of a 429: mark the account so the next pick
-				// avoids it, then let the fallback finish this turn. The retry
-				// transport beneath us may have routed the response through a
-				// different account than the request's initial pick.
-				accountID := t.accountID
-				if routed, ok := routedResponseAccount(response); ok && routed.ID != "" {
-					accountID = routed.ID
-				}
-				t.server.markAccountExhausted(accounts.ProviderCodex, accountID, t.poolModel)
-				reason = "pool_stream_quota"
-			case codexFailureServer:
-				reason = "pool_stream_failed"
-			default:
-				// A 400 or 2xx JSON body can still name model capacity
-				// (upstream #373).
-				capacity, replaced := codexCapacityBody(response)
-				response = replaced
-				if !capacity {
-					return response, nil
-				}
-				reason = "pool_capacity_body"
-			}
-		} else {
+		if azureCodexPoolFailed(response.StatusCode) {
 			reason = fmt.Sprintf("pool_status_%d", response.StatusCode)
+		} else {
+			failed, why, replaced := codexOverloadFailure(response)
+			if response = replaced; !failed {
+				return response, nil
+			}
+			reason = why
 		}
 	}
 	body, ok := t.attempt.body(req.Context())

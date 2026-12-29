@@ -434,5 +434,20 @@ var keys = []Scenario{
 		s.say("the box's has nothing left either. Codex opens a socket, which Azure does not have, and by a 426 it asks again without one:")
 		air.chat("y2", gpt).socketTry("")
 		s.say("it is answered by %s", air.asksByKey(v, "y2"))
+
+		// Until 2026-12-29 the first of these went to Azure, and the chat stayed there, though two accounts had room.
+		pro := s.lab.machine("pro", azure...)
+		pro.up()
+		pro.hold(&Account{Name: "c3", Codex: true, Week: 40, WeekRolls: hours(30)}, &Account{Name: "c4", Codex: true, Week: 40, WeekRolls: hours(120)})
+		s.set("c2", func(a *Account) { a.Week = 40 })
+		box.settle()
+		pro.knows(box)
+		s.say("a laptop with two accounts, and its box has room again: %s", pro.asksByKey(v, "z1"))
+		spent := func(a *Account) { a.Week, a.Next = 100, []Answer{{Inside: "usage_limit_reached"}} }
+		s.set("c3", spent)
+		s.say("its account says inside a 200 that it has nothing left: %s", pro.asksByKey(v, "z1"))
+		s.set("c2", spent)
+		s.set("c4", spent)
+		s.say("the two others say so too: %s", pro.asksByKey(v, "z1"))
 	}},
 }

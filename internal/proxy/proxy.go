@@ -922,7 +922,7 @@ func (s Server) proxyHandler() http.Handler {
 			// call, and Codex is the provider whose streams arrive unlabelled.
 			// It waits only for the first body bytes and leaves the body byte
 			// for byte. Fork, PATCHES section 27, fix-up 389-2.
-			transport = sniffContentTypeTransport{base: transport}
+			transport = codexLimitTransport{base: sniffContentTypeTransport{base: transport}}
 		}
 		azureCodexFallbackReady := !noRetry && azureCodexConfigured && retryPost && postReplayable
 		keyedRequestProvider := isKeyedProvider(requestProvider)
@@ -1132,12 +1132,7 @@ func (s Server) proxyHandler() http.Handler {
 				}
 			}
 			if azureCodexFallbackReady {
-				layers.azureCodex = &azureCodexFallbackTransport{
-					sessionKey: azureCodexSessionKey,
-					// requestPoolModel, not retryPoolModel: a Codex usage limit is
-					// account-wide, so the mark must not be scoped to one model.
-					poolModel: requestPoolModel,
-				}
+				layers.azureCodex = &azureCodexFallbackTransport{sessionKey: azureCodexSessionKey}
 			}
 			transport = layers.build(transport, attempt)
 			// A targeted turn (PATCHES §31) has no usage failover -- it would

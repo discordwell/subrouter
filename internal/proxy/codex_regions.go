@@ -248,9 +248,8 @@ func (a *upstreamAttempt) noteCodexRegionResult(slot int, rotate bool) {
 // nextCodexRegion picks. It sits at the bottom of the retry stack, so every
 // retry above it (same-account ladder, account failover, transport replay)
 // rotates regions on its own after a capacity failure. It wraps the in-flight
-// accounting itself, so its stream peek is the outermost body wrapper and the
-// layers above reuse its verdict instead of peeking again. It never pins a
-// session: a region only steers while the local uplink is cooling, and the
+// accounting itself, since each region has a transport of its own. It never pins
+// a session: a region only steers while the local uplink is cooling, and the
 // egress fallback layer keeps its own pin rule.
 type codexRegionalTransport struct {
 	base    http.RoundTripper // the local uplink

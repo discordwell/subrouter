@@ -412,7 +412,7 @@ func (l upstreamLayers) build(base http.RoundTripper, a *upstreamAttempt) http.R
 	if l.azureCodex != nil {
 		layer := *l.azureCodex
 		layer.base, layer.attempt = transport, a
-		layer.server, layer.accountID = a.server, a.account.ID
+		layer.server = a.server
 		transport = layer
 	}
 	return transport

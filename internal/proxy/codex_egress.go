@@ -106,7 +106,7 @@ func codexEgressTransports(config *CodexEgressConfig) []http.RoundTripper {
 		// server_is_overloaded stream was its "success". They bypass
 		// Server.transport(), so they strip the internal headers themselves.
 		// 2026-11-23: no subrouter-internal header reaches a provider (PATCHES 101).
-		transports = append(transports, sniffContentTypeTransport{base: providerTransport{base: transport}})
+		transports = append(transports, codexLimitTransport{base: sniffContentTypeTransport{base: providerTransport{base: transport}}})
 	}
 	return transports
 }
@@ -262,13 +262,6 @@ func (t codexEgressFallbackTransport) tryEgress(req *http.Request, addressed acc
 				t.server.logCodexEgress("codex egress attempt failed", reason, egress, response.StatusCode, nil)
 				continue
 			}
-			if class == codexFailureQuota {
-				// The account is out, not the region. Hand it back as a
-				// 429-shaped account failure so the caller drops the pin
-				// and the usage-limit layers reroute it.
-				lastResponse = codexEgressQuotaAsStatus(replaced)
-				return lastResponse, nil, true, used
-			}
 		}
 		if capacity, replaced := codexCapacityBody(lastResponse); capacity {
 			lastResponse = replaced
@@ -337,8 +330,7 @@ func (s Server) codexEgressWebSocketDivert(agentType, sessionID, model string) b
 
 // codexEgressAccountFailure reports whether a response served through an
 // egress is an account-level refusal (quota, auth) that the pool's own
-// failover layers must see. 429 usage limits arrive both as a status and as
-// an in-stream usage_limit_reached event.
+// failover layers must see.
 func codexEgressAccountFailure(response *http.Response) bool {
 	if response == nil {
 		return false
@@ -355,16 +347,4 @@ func statusOf(response *http.Response) int {
 		return 0
 	}
 	return response.StatusCode
-}
-
-// codexEgressQuotaAsStatus rewraps a 2xx stream that opened with a usage
-// limit as a 429 carrying the same body, which is the shape the account
-// failover layers already understand.
-func codexEgressQuotaAsStatus(response *http.Response) *http.Response {
-	if response == nil {
-		return nil
-	}
-	response.StatusCode = http.StatusTooManyRequests
-	response.Status = "429 Too Many Requests"
-	return response
 }

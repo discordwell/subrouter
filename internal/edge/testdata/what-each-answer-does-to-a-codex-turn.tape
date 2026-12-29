@@ -252,10 +252,10 @@ socket, the model has no room, before the first word. Once: 200 hello from a, at
     From everybody for two minutes: 500 "{\"type\":\"response.failed\",\"response\":{\"id\":\"resp_1\",\"error\":{\"code\":\"server_is_overloaded\",\"message\":\"Selected model is at capacity. Please try a different model.\"}}}", at once. Asked: a 2, b 2. Then b b
   provider renews a-HTTP-one18
   provider renews b-HTTP-one18
-HTTP, a limit, before the first word. Once: 200 "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n\nevent: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_1\",\"error\":{\"code\":\"usage_limit_reached\",\"message\":\"The provider failed\"}}}", at once. Asked: a 1, b 0. Then a a
+HTTP, a limit, before the first word. Once: 200 hello from b, at once. Asked: a 1, b 1. Then b b
   provider renews a-HTTP-all18
   provider renews b-HTTP-all18
-    From everybody for two minutes: 200 "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n\nevent: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_1\",\"error\":{\"code\":\"usage_limit_reached\",\"message\":\"The provider failed\"}}}", at once. Asked: a 1, b 0. Then a a
+    From everybody for two minutes: 429 usage_limit_reached: The provider failed, at once. Asked: a 1, b 1. Then b b
   provider renews a-socket-one18
   provider renews b-socket-one18
 socket, a limit, before the first word. Once: 200 hello from b, at once. Asked: a 1, b 1. Then b b
@@ -264,10 +264,10 @@ socket, a limit, before the first word. Once: 200 hello from b, at once. Asked: 
     From everybody for two minutes: 500 "{\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n{\"type\":\"response.failed\",\"response\":{\"id\":\"resp_1\",\"error\":{\"code\":\"usage_limit_reached\",\"message\":\"The provider failed\"}}}", at once. Asked: a 1, b 1. Then b b
   provider renews a-HTTP-one19
   provider renews b-HTTP-one19
-HTTP, too many requests, before the first word. Once: 200 "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n\nevent: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_1\",\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"The provider failed\"}}}", at once. Asked: a 1, b 0. Then a a
+HTTP, too many requests, before the first word. Once: 200 hello from b, at once. Asked: a 1, b 1. Then a a
   provider renews a-HTTP-all19
   provider renews b-HTTP-all19
-    From everybody for two minutes: 200 "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n\nevent: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_1\",\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"The provider failed\"}}}", at once. Asked: a 1, b 0. Then a a
+    From everybody for two minutes: 429 rate_limit_exceeded: The provider failed, after more than 1m. Asked: a over 3, b over 3. Then a a
   provider renews a-socket-one19
   provider renews b-socket-one19
 socket, too many requests, before the first word. Once: 200 hello from a, at once. Asked: a 2, b 0. Then a a
