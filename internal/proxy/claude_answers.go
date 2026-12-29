@@ -159,15 +159,14 @@ func claudeResponseRejectedForPool(header http.Header, poolModel string) bool {
 // routing score on that is wrong. Such a 429 still fails over
 // (claudeAccountUnusableStatus is status-based), but genuine quota exhaustion is
 // detected by the rejected header and the periodic usage-score refresh, not by a
-// bare 429. A 401 is always a dead/expired token.
+// bare 429. A 401 is always a dead/expired token. A 403 is about the request
+// unless its body names the organization (persistentAuthorizationDenialJSON),
+// which the callers ask.
 //
 // A model-specific 429 quarantines the affected model pool until its actual
 // reset, without exhausting unrelated Claude model families.
 func claudeAccountExhaustedByResponseForPool(status int, header http.Header, poolModel string) bool {
-	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		return true
-	}
-	return claudeResponseRejectedForPool(header, poolModel)
+	return status == http.StatusUnauthorized || claudeResponseRejectedForPool(header, poolModel)
 }
 
 func claudeHeaderGet(header http.Header, key string) string {

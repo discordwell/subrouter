@@ -15,43 +15,25 @@ import (
 // this request or every stage declined, in which case the caller returns its
 // original response.
 //
-// The Opus and peer stages are this fork's terminal stages: they move the
-// turn (and, on a 2xx, the session's pin or a peer hold) to another
-// subscription account, so they run only where the local pool is spent
-// (localPoolStagesAllowed). Upstream's version of this function is the Fable
-// chain alone, and its transient-throttle give-up (#645) relies on that.
-//
-// keyOnly: Anthropic refused this client on a subscription credential
-// (upstream #671), so the request stays on per-token keys -- the Fable
-// chain's Bedrock and dedicated key -- and never reaches an OAuth account,
-// here or on a peer.
-func (t usageLimitRetryTransport) fableFallbackResponse(giveUp *http.Response, accountID, reason string, keyOnly bool) (*http.Response, bool) {
+// The Opus and peer stages move the chat. stays keeps it here: the refusal
+// passes by itself (a short 429, or a 529, which every account and box would
+// meet), or Anthropic takes this client on per-token keys alone.
+func (t usageLimitRetryTransport) fableFallbackResponse(giveUp *http.Response, accountID, reason string, stays bool) (*http.Response, bool) {
 	var fallback *http.Response
 	ok := false
 	stage := "chain"
 	if t.fableFallback != nil {
 		fallback, ok = t.fableFallback()
 	}
-	terminal := localPoolStagesAllowed(reason) && !keyOnly
-	if !ok && t.fablePeers != nil && terminal {
+	if !ok && t.fablePeers != nil && !stays {
 		fallback, ok = t.fablePeers(reason)
 		stage = "remote_fable"
 	}
-	if !ok && t.opusSubstitute != nil && terminal {
-		// Opus is the chain's last stage: Bedrock and the dedicated API key keep
-		// priority when configured. Overload is excluded on purpose - a 529 is an
-		// Anthropic-wide capacity problem, not an account quota problem, so a
-		// different model cannot help and retrying there would only amplify load
-		// during an incident.
+	if !ok && t.opusSubstitute != nil && !stays {
 		fallback, ok = t.opusSubstitute(reason)
 		stage = "opus"
 	}
-	if !ok && t.remotePool != nil && terminal {
-		// Terminal stage: every local account is spent, so hand the request to
-		// the peer pool. Overload is excluded for the same reason Opus excludes
-		// it -- a 529 is an Anthropic-wide capacity event, and the peer dials
-		// the same api.anthropic.com with different accounts, so forwarding
-		// cannot help and would amplify load during an incident.
+	if !ok && t.remotePool != nil && !stays {
 		fallback, ok = t.remotePool(reason)
 		stage = "remote"
 	}
@@ -86,18 +68,6 @@ func (t usageLimitRetryTransport) fableFallbackResponse(giveUp *http.Response, a
 	// rejected response, so prevent passive response capture from attributing
 	// the fallback result to that account.
 	return tagRoutedResponseAccount(fallback, accounts.Account{Provider: t.provider}), true
-}
-
-// localPoolStagesAllowed reports whether a give-up reason may run the Opus
-// substitution and the peer pool. Not on "overload": a 529 is an
-// Anthropic-wide capacity event, so another model or another daemon's
-// accounts cannot help and would only add load during an incident. Not on
-// "transient_throttle": a limited-not-spent 429 on two accounts is a
-// request-scoped burst (upstream #582/#645 hands it back to the client's
-// backoff); the session keeps its account (P8, PATCHES §20, §31), and the
-// Opus stage commits a forced move while the peer stage sets a hold.
-func localPoolStagesAllowed(reason string) bool {
-	return reason != "overload" && reason != "transient_throttle"
 }
 
 // forcedSwitchToPeer is owner rule P8 inside local failover: the account this

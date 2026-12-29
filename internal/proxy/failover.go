@@ -653,7 +653,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 		kimiOverload := t.provider == accounts.ProviderKimi && response.StatusCode == http.StatusTooManyRequests
 		if claudeOverload || kimiOverload {
 			if overloadRetries >= providerOverloadMaxRetries {
-				if fallback, ok := t.fableFallbackResponse(response, accountID, "overload", claudeThirdPartyKeyOnly); ok {
+				if fallback, ok := t.fableFallbackResponse(response, accountID, "overload", true); ok {
 					return fallback, nil
 				}
 				return response, nil
@@ -880,7 +880,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 		}
 		if claudeTransient429 && !claudeTransient429Rerouted &&
 			transientWait <= admissionPauseWaitMax &&
-			claudeTransient429Retries < claudeTransient429MaxRetries && attempt < maxAttempts && a.consume() {
+			claudeTransient429Retries < claudeTransient429MaxRetries && a.consume() {
 			markTrafficRetryPath(attemptReq.Context(), "same_account_transient_429")
 			claudeTransient429Retries++
 			if response.Body != nil {
@@ -933,6 +933,9 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			// regardless of which request model happened to observe them.
 			exhaustionPool = ""
 		}
+		// passing: the refusal ends by itself or is about this request alone, so
+		// the chat stays where its cache is, however the tries ran out (P8).
+		passing := false
 		if claudeCreditExhausted {
 			exhaustionPool = ""
 		} else if t.provider == accounts.ProviderClaude {
@@ -943,12 +946,8 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			t.logClaudeUnusableResponse(response, accountID)
 			// Only poison the score on genuine quota exhaustion; a transient
 			// "allowed"/"allowed_warning" 429 still fails over for this request.
-			exhausted = claudeAccountExhaustedByResponseForPool(response.StatusCode, response.Header, t.poolModel)
-			if response.StatusCode == http.StatusForbidden && !persistentAuthorizationDenial {
-				// A plain Claude 403 is request-scoped unless its structured body
-				// proves the organization entitlement denial.
-				exhausted = false
-			}
+			exhausted = persistentAuthorizationDenial || claudeAccountExhaustedByResponseForPool(response.StatusCode, response.Header, t.poolModel)
+			passing = !exhausted
 			if exhausted && claudeRejectionIsExplicitlyAccountWide(response.StatusCode, response.Header) {
 				// Account-wide Claude windows apply across every model pool. The
 				// direct retry path sees the headers before passive response
@@ -956,14 +955,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 				exhaustionPool = ""
 			}
 		}
-		// A Claude rejection by a model-pool window alone (Fable's weekly
-		// bucket) leaves exhausted false -- the account still serves every
-		// other model -- but it is a spent window for THIS model: forced
-		// (classifyAccountSwitch's pool_exhausted row), so the replacement is
-		// committed and the switch is ranked across every pool.
-		poolRejected := t.provider == accounts.ProviderClaude && !exhausted &&
-			claudeResponseRejected(response.Header) && claudeRejectionIsModelPoolScoped(response.Header)
-		if (exhausted || poolRejected) && !credentialFailure && !modelUnsupported && t.server != nil && autoResetOn() {
+		if exhausted && !credentialFailure && !modelUnsupported && t.server != nil && autoResetOn() {
 			if wall, ok := autoResetWallOf(accounts.Account{ID: accountID, Provider: t.provider}, response, t.clock()); ok {
 				// Real mode (§93.2): the turn waits here, before the marks and
 				// the failover, for the claim. When the provider says it used
@@ -995,8 +987,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 				*walls = append(*walls, wall)
 			}
 		}
-		leaveEvidence := accountSwitchEvidence{UsageLimited: usageLimited, Exhausted: exhausted, CredentialFailure: credentialFailure,
-			PoolRejected: poolRejected, ModelUnsupported: modelUnsupported}
+		leaveEvidence := accountSwitchEvidence{UsageLimited: usageLimited, Exhausted: exhausted, CredentialFailure: credentialFailure, ModelUnsupported: modelUnsupported}
 		// A spent credit balance walks the pool on the quota budget like a
 		// confirmed quota 429 (upstream #560, #598). Upstream then answers
 		// the give-up with its own pool-exhausted 503; here the pool's own
@@ -1041,7 +1032,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			// One alternate is enough for a request-scoped throttle. Returning
 			// here lets the client/upstream retry policy provide the next backoff
 			// instead of fanning this burst through every account.
-			if fallback, ok := t.fableFallbackResponse(response, accountID, "transient_throttle", claudeThirdPartyKeyOnly); ok {
+			if fallback, ok := t.fableFallbackResponse(response, accountID, "transient_throttle", true); ok {
 				return fallback, nil
 			}
 			return response, nil
@@ -1067,7 +1058,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			case budgetExhausted:
 				reason = "retry_budget"
 			}
-			if fallback, ok := t.fableFallbackResponse(response, accountID, reason, claudeThirdPartyKeyOnly); ok {
+			if fallback, ok := t.fableFallbackResponse(response, accountID, reason, passing || claudeThirdPartyKeyOnly); ok {
 				return fallback, nil
 			}
 			t.logClaudeFailoverExhausted(response, accountID, reason, attempt, maxAttempts, len(tried))
@@ -1121,7 +1112,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 				// A transient key throttle passes through as retryable below.
 				return claudeThirdPartyExtraUsageResponse(response, attemptReq), nil
 			}
-			if fallback, ok := t.fableFallbackResponse(response, accountID, "no_alternate_account", claudeThirdPartyKeyOnly); ok {
+			if fallback, ok := t.fableFallbackResponse(response, accountID, "no_alternate_account", passing || claudeThirdPartyKeyOnly); ok {
 				return fallback, nil
 			}
 			// Last, after every stage above declined (the Fable chain, Opus,

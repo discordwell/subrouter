@@ -59,7 +59,6 @@ func TestClassifyAccountSwitchTable(t *testing.T) {
 		{18, "the same, wrapped by the request path", accountSwitchEvidence{RefreshErr: fmt.Errorf("%w: %w", errRefreshTransient, agentclaude.ErrCredentialUnchecked)}, switchTransient, "credential_unchecked"},
 		{18, "a silent credential store", accountSwitchEvidence{StoreSilent: true}, switchTransient, "credential_unchecked"},
 		{18, "a store that refuses is a verdict", accountSwitchEvidence{RefreshErr: fmt.Errorf("read: %w", agentclaude.ErrCredentialUnavailable)}, switchForced, "auth_invalid"},
-		{19, "rejected by a model-pool window alone: forced for that model", accountSwitchEvidence{PoolRejected: true, UsageLimited: true}, switchForced, "pool_exhausted"},
 	} {
 		t.Run(fmt.Sprintf("row %d %s", tc.row, tc.name), func(t *testing.T) {
 			got := classifyAccountSwitch(tc.e)
