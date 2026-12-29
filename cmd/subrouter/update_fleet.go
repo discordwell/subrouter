@@ -113,7 +113,7 @@ type going struct {
 	who        []*fleetMachine
 	left       []*fleetMachine
 	others     string // the question about them, and what a command without a terminal calls it
-	regardless bool   // --others: nobody is asked
+	regardless bool   // --yes: nobody is asked
 }
 
 // round asks each machine that can't go yet, all at the same time.

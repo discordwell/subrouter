@@ -1557,7 +1557,9 @@ func TestUpdateToARelease(t *testing.T) {
 	m.says(t, said.String(), err, false, ".*: no byte came for 3s")
 	m.has(t, "subrouter v9.9.2, subrouter.previous v9.9.1")
 
-	m.good(t, "v9.9.5 serves now, .*", "9.9.5")
+	// The words of upstream's sr.
+	m.good(t, "install    .*/subrouter\ninstalled  v9.9.2\nrunning    devel.*\navailable  v9.9.5\nupdate available. To run it: sr update v9.9.5", "--check")
+	m.good(t, "v9.9.5 serves now, .*", "--version", "9.9.5", "--yes")
 	m.has(t, "subrouter v9.9.5, subrouter.previous v9.9.2, subrouter.proven v9.9.1")
 
 	// A commit of main, by any part of its name. The newest has just landed, and GitHub is still testing and building it.
@@ -1658,7 +1660,7 @@ func TestUpdateEverywhere(t *testing.T) {
 		t.Helper()
 		t.Setenv("FAILS", fails)
 		var out bytes.Buffer
-		err = srRunner{out: &out, errOut: &out}.update(t.Context(), []string{"--everywhere", "--others", "v9.9.5"})
+		err = srRunner{out: &out, errOut: &out}.update(t.Context(), []string{"--everywhere", "--yes", "v9.9.5"})
 		for _, box := range boxes {
 			if strings.Contains(out.String(), string(box)+": update itself\n") {
 				asked += string(box)
@@ -1826,7 +1828,7 @@ func TestPreviousNeverGoesForward(t *testing.T) {
 
 	// Now all are to go to v9.9.2 again, and the second box is not there at first. So nobody goes.
 	putFile(t, filepath.Join(bin, "two.silent"), "")
-	if said = previous(false); !strings.Contains(said, "\nCan't reach two\n") || !strings.Contains(said, "Roll back the others all the same: sr update --everywhere --others previous v9.9.2@") {
+	if said = previous(false); !strings.Contains(said, "\nCan't reach two\n") || !strings.Contains(said, "Roll back the others all the same: sr update --everywhere --yes previous v9.9.2@") {
 		t.Errorf("it does not say whom it can't reach, and how to go on: %s", said)
 	}
 	all(back, "one", "two", "here")
@@ -1869,7 +1871,7 @@ func TestUpdateSaysWhyItCannot(t *testing.T) {
 			t.Errorf("%q, want %q", err, want)
 		}
 	}
-	for _, args := range [][]string{{"--force"}, {"./x", "./y"}, {"on", "box", "./x"}, {"--on", "box"}, {"--everywhere", "main", "x"}} {
+	for _, args := range [][]string{{"--force"}, {"./x", "./y"}, {"on", "box", "./x"}, {"--on", "box"}, {"--everywhere", "main", "x"}, {"--check", "./x"}, {"--check", "--everywhere"}, {"--version"}} {
 		if err := (srRunner{}).update(t.Context(), args); err == nil || !strings.HasPrefix(err.Error(), "usage: subrouter update ") {
 			t.Errorf("sr update %q: %v, want how it is used", args, err)
 		}
