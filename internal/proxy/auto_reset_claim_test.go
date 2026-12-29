@@ -20,6 +20,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/tenant"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/gorilla/websocket"
@@ -476,6 +477,10 @@ func TestAResetIsUsedWhenNobodyHasAnythingLeft(t *testing.T) {
 		}},
 		"the next reset gives back Fable, which no chat uses": {burns: quiet, model: opusModel, reading: true, other: func(f *claudeClaimFake, _ *claudeClaimDaemon) {
 			f.set("held", func(p *claudeClaimProfile) { p.fable, p.grants = 100, []bool{true} })
+		}},
+		"a box has room": {burns: quiet, model: opusModel, reading: true, other: func(_ *claudeClaimFake, d *claudeClaimDaemon) {
+			box := newClaudeClaimFake(d.t, map[string]*claudeClaimProfile{"elsewhere": {week: 60}}).daemon(d.t, "")
+			d.server.PeerSet = boxes(boxOf(config.Box{Address: box.proxy.URL}))
 		}},
 		"installed today":                      {model: opusModel, claims: 1},
 		"a quiet day":                          {burns: quiet, model: opusModel, claims: 1},
