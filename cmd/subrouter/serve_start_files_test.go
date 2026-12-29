@@ -373,7 +373,12 @@ func serveProgram(t *testing.T) string {
 }
 
 func startFilesHome(t *testing.T) string {
-	home := openTempDir(t)
+	// A daemon binds control.sock.<pid> in its state folder, and a socket's path has 107 characters at most. In t.TempDir the name of
+	// the test, TMPDIR and the digits of a random number decided whether it could: it looks again only after a minute.
+	home := claudeSocketTestDir(t)
+	if err := os.Chmod(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	state := filepath.Join(home, "state")
 	for _, name := range []string{"copper", "tin"} {
 		auth := codexAuthValidFor(name+"@example.com", "acct_"+name, 30*24*time.Hour)
