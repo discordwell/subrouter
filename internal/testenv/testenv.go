@@ -4,6 +4,8 @@ package testenv
 
 import (
 	"context"
+	"encoding/binary"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
@@ -40,9 +43,9 @@ var HomeOverrides = []string{"SUBROUTER_STATE_DIR", "SUBROUTER_CLOUD_CONFIG", "C
 // internal/proxy builds an AccountRef on agentclaude.DefaultStore(), so a test
 // that set no HOME listed the live Claude profiles, and its failure message
 // printed their refresh tokens (PATCHES.md §61). A test that wants HOME or an
-// override still sets it with t.Setenv. It closes the network too (stayHere).
+// override still sets it with t.Setenv. It closes the network too (StayHere).
 func IsolateHome() (remove func()) {
-	stayHere(http.DefaultTransport.(*http.Transport))
+	StayHere()
 	for _, key := range HomeOverrides {
 		_ = os.Unsetenv(key)
 	}
@@ -56,11 +59,38 @@ func IsolateHome() (remove func()) {
 	return func() { _ = os.RemoveAll(home) }
 }
 
-// stayHere has transport, and each copy of it, find nobody at an address outside this
-// machine, nor where the machine's own daemon listens. `sr claude list` in a test asked
+// StayHere has this process find nobody outside the machine. No name but those of the
+// machine itself leads anywhere, whoever dials it: the daemon has dialers of its own,
+// and its front looked for Anthropic and OpenAI in thirty tests of internal/proxy (2026-12-29). A TestMain
+// that is also a daemon which its tests start calls this first.
+//
+// The default transport, and each copy of it, reaches no address by number either, nor
+// the one where the machine's own daemon listens. `sr claude list` in a test asked
 // Anthropic with a made-up login, and on a rented machine, which has a relay at that
 // address, a test read the relay's answer for its own daemon's (2026-12-28).
-func stayHere(transport *http.Transport) {
+var StayHere = sync.OnceFunc(func() {
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
+		asks, knowsNobody := net.Pipe()
+		go func() {
+			defer knowsNobody.Close()
+			size := make([]byte, 2)
+			for {
+				if _, err := io.ReadFull(knowsNobody, size); err != nil {
+					return
+				}
+				message := make([]byte, binary.BigEndian.Uint16(size))
+				if _, err := io.ReadFull(knowsNobody, message); err != nil || len(message) < 4 {
+					return
+				}
+				message[2], message[3] = message[2]|0x80, 0x83 // the question again, as the answer that there is no such name
+				if _, err := knowsNobody.Write(append(size, message...)); err != nil {
+					return
+				}
+			}
+		}()
+		return asks, nil
+	}}
+	transport := http.DefaultTransport.(*http.Transport)
 	dial := transport.DialContext
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, _, _ := net.SplitHostPort(address)
@@ -69,7 +99,7 @@ func stayHere(transport *http.Transport) {
 		}
 		return dial(ctx, network, address)
 	}
-}
+})
 
 const (
 	probeEnv     = "SUBROUTER_TESTENV_HOME_OVERRIDE_PROBE"

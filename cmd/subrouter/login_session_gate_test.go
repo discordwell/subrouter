@@ -581,7 +581,7 @@ func seedEndedSessionHome(t *testing.T) string {
 	if err := claude.SetActiveProfile("work"); err != nil {
 		t.Fatal(err)
 	}
-	boxesHere(t, config.Box{Name: "box", Address: "http://100.64.0.9:31415", AdminToken: "t"})
+	boxesHere(t, config.Box{Name: "box", Address: "http://127.0.0.1:1", AdminToken: "t"})
 	return home
 }
 
