@@ -28,7 +28,7 @@ Subrouter is designed for individual power users and is not intended to circumve
 
 ## Quick start
 
-You need a Mac or a Linux machine, and Claude Code, Codex or both. It takes about twenty minutes, most of them in the browser.
+You need a Mac or a Linux machine, and Claude Code, Codex or both. The program's own part takes under a minute. The rest is three sign-ins in the browser.
 
 1. Install the program. The script checks the download against the release's checksums, says where it put the program, and starts nothing. The second line has your shell find it. Put it into `~/.zshrc` or `~/.bashrc` too.
 
