@@ -313,7 +313,7 @@ func (s Server) rateLimitResetCandidates(ctx context.Context, minWait int64) (ra
 				return
 			}
 			account.Label = names[stored.Email]
-			details, err := accounts.FetchCodexUsageDetails(ctx, s.AccountRef.client, account)
+			details, err := s.AccountRef.fetchCodexPage(ctx, s.AccountRef.client, account)
 			mu.Lock()
 			total++
 			if err != nil {

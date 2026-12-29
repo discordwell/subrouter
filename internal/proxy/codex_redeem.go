@@ -86,7 +86,7 @@ func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask
 	}
 	history := ref.history()
 	beforeAt := time.Now()
-	before, err := accounts.FetchCodexUsageDetails(ctx, ref.client, account)
+	before, err := ref.fetchCodexPage(ctx, ref.client, account)
 	if err == nil {
 		history.observe(account, before.Windows, beforeAt)
 		result.WindowsBefore = before.Windows
