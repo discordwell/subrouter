@@ -76,8 +76,8 @@ type srRunner struct {
 	// detail asks the daemon for the token figures of each account too, which
 	// only the page of one shows (statusOne).
 	detail bool
-	// launchID names a launch whose chat gets sr's status line (chatNote).
-	launchID string
+	// launch is one whose chat gets sr's status line and that is remembered.
+	launch launchNote
 	// beginsOn is the account that this launch's chats begin on, "" for whichever the pool chooses (claudeWish).
 	beginsOn string
 	// cloudLoginPollInterval spaces cmux.com approval polls. Zero uses

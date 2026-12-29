@@ -145,31 +145,32 @@ func codex(args []string) error {
 		childArgs = sanitizeCodexRoutingArgs(args)
 	}
 	// Only Codex's notify hook knows the id of the chat. A launch on the shared home has the hook from the home's config.
-	launchID, storeDir, hooked := "", accounts.DefaultCodexStore().StoreDir(), false
-	switch runsChat := codexInvocationRunsChat(args); {
-	case runsChat && sharedHome != "":
-		launchID = sharedLaunchID(codexCdArg(args))
-	case runsChat:
-		launchID = newLaunchID(storeDir)
-		if notifyArgs := codexSessionNotifyConfigArgs(args, launchID, storeDir); notifyArgs != nil {
-			childArgs, hooked = appendCodexConfigBeforeTerminator(childArgs, notifyArgs), true
-		}
+	runsChat, storeDir, hooked := codexInvocationRunsChat(args), accounts.DefaultCodexStore().StoreDir(), false
+	launch := launchNote{ID: newLaunchID(), Agent: "codex", Pinned: accountID != "", AccountID: accountID, Cwd: codexCdArg(args)}
+	if localTarget {
+		launch.Server = "local"
+	}
+	if sharedHome != "" {
+		launch.ID = sharedLaunchID(launch.Cwd) + "-" + launch.ID
+	} else if notifyArgs := codexSessionNotifyConfigArgs(args, launch.ID, storeDir); runsChat && notifyArgs != nil {
+		childArgs, hooked = appendCodexConfigBeforeTerminator(childArgs, notifyArgs), true
 	}
 	childEnv := directPlainHTTPEnvironment(codexChildEnv(os.Environ(), childProxyToken, programBase()), childBaseURL)
 	if sharedHome != "" {
 		childEnv = upsertEnv(childEnv, "CODEX_HOME", sharedHome)
 	}
-	began := time.Now()
-	runErr := runCodexCommand(bin, childArgs, childEnv)
-	if launchID != "" {
-		note, launcher := chatNoteFile(storeDir, launchID), trustedCodexLauncher(programBase())
-		// Codex does not wait for its hook, so an `exec` of one turn can end before it.
-		command := codexSubcommand(args)
-		for wait := 0; wait < 10 && hooked && runErr == nil && (command == "exec" || command == "e") && readChatNote(note).At.Before(began); wait++ {
-			time.Sleep(100 * time.Millisecond)
-		}
-		srRunner{program: launcher}.sayChatEnded(os.Stderr, note, "codex", began, launcher+" codex resume")
+	if !runsChat {
+		return runCodexCommand(bin, childArgs, childEnv)
 	}
+	running := launch.begin(storeDir)
+	runErr := runCodexCommand(bin, childArgs, childEnv)
+	// Codex does not wait for its hook, so an `exec` of one turn can end before it.
+	command := codexSubcommand(args)
+	for wait := 0; wait < 10 && hooked && runErr == nil && (command == "exec" || command == "e") && readChatNote(chatNoteFile(storeDir, launch.ID)).Chat == ""; wait++ {
+		time.Sleep(100 * time.Millisecond)
+	}
+	launcher := trustedCodexLauncher(programBase())
+	srRunner{program: launcher}.sayChatEnded(os.Stderr, running, runErr, launcher+" codex resume")
 	return runErr
 }
 

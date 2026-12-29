@@ -3,9 +3,14 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -58,7 +63,7 @@ func TestTheLineUnderThePrompt(t *testing.T) {
 }
 
 // When the agent has ended, sr says who served its chat and how to go on with it. Claude Code tells the chat to the status line and Codex to
-// its notify hook, both with SUBROUTER_* taken out of the environment. Nothing of the chat stays on disk.
+// its notify hook, both with SUBROUTER_* taken out of the environment.
 func TestAChatThatHasEndedSaysWhoServedIt(t *testing.T) {
 	for _, agent := range []string{"claude", "codex"} {
 		sandboxHostConfig(t)
@@ -68,9 +73,9 @@ func TestAChatThatHasEndedSaysWhoServedIt(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(proxy.ChatLine{Chosen: session.Chosen{Place: session.Place{Account: "bob"}, At: time.Now(), From: session.Place{Account: "alice", On: "box"}}})
 		})
-		store, began := t.TempDir(), time.Now()
-		launch := newLaunchID(store)
-		args := []string{"--launch", launch, "--store-dir", store}
+		store := t.TempDir()
+		launch := launchNote{ID: newLaunchID(), Agent: agent}.begin(store)
+		args := []string{"--launch", launch.ID, "--store-dir", store}
 		daemon := os.Getenv("SUBROUTER_LOCAL_BASE_URL")
 		t.Setenv("SUBROUTER_LOCAL_BASE_URL", "")
 		if agent == "claude" {
@@ -83,7 +88,7 @@ func TestAChatThatHasEndedSaysWhoServedIt(t *testing.T) {
 		}
 		t.Setenv("SUBROUTER_LOCAL_BASE_URL", daemon) // as the command that started the agent has it
 		var out bytes.Buffer
-		srRunner{program: "sr"}.sayChatEnded(&out, chatNoteFile(store, launch), agent, began, "sr "+agent+" resume")
+		srRunner{program: "sr"}.sayChatEnded(&out, launch, nil, "sr "+agent+" resume")
 		if got := out.String(); !strings.Contains(got, "session chat-1 served by bob since ") || !strings.Contains(got, "before that by alice on box") || !strings.Contains(got, "resume with: sr "+agent+" resume chat-1") {
 			t.Errorf("%s: %s", agent, got)
 		}
@@ -93,24 +98,34 @@ func TestAChatThatHasEndedSaysWhoServedIt(t *testing.T) {
 	}
 }
 
-// Launches of `sr codex` in one folder share a Codex daemon, whose hook knows the folder and not the launch. A chat of an earlier launch is
-// not taken for this one's.
+// The launches of `sr codex` share a Codex daemon, whose hook knows the folder of a turn and not the launch. A chat goes to the launch
+// that has it, and a new one to the launch that began last in its folder. One that has ended gets none.
 func TestACodexHookOfTheSharedDaemonFindsTheLaunchByItsFolder(t *testing.T) {
 	store, folder, link := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(folder, link); err != nil {
 		t.Fatal(err)
 	}
-	note := chatNoteFile(store, sharedLaunchID(link))
-	if err := runSessionNotify([]string{"--shared", "--store-dir", store, `{"thread-id":"chat-1","cwd":` + strconv.Quote(folder) + `}`}); err != nil {
-		t.Fatal(err)
+	begin := func() *runningLaunch {
+		return launchNote{ID: sharedLaunchID(link) + "-" + newLaunchID(), Agent: "codex"}.begin(store)
 	}
-	if got := readChatNote(note).Chat; got != "chat-1" {
-		t.Fatalf("the launch finds the chat %q", got)
+	turn := func(chat string) {
+		if err := runSessionNotify([]string{"--shared", "--store-dir", store, `{"thread-id":"` + chat + `","cwd":` + strconv.Quote(folder) + `}`}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	var out bytes.Buffer
-	srRunner{program: "sr"}.sayChatEnded(&out, note, "codex", time.Now().Add(time.Second), "sr codex resume")
-	if out.Len() != 0 {
-		t.Errorf("a launch without a turn says %s", &out)
+	first := begin()
+	turn("chat-1")
+	second := begin()
+	turn("chat-2")
+	turn("chat-1")
+	for launch, want := range map[*runningLaunch]string{first: "chat-1", second: "chat-2"} {
+		if launch.ended(nil); !slices.Equal(launch.Sessions, []string{want}) {
+			t.Errorf("a launch has the chats %q, want %s", launch.Sessions, want)
+		}
+	}
+	turn("chat-3")
+	if left, _ := filepath.Glob(chatNoteFile(store, "*")); len(left) != 0 {
+		t.Errorf("a chat after both had ended left %q", left)
 	}
 }
 
@@ -147,6 +162,84 @@ func TestSessionsAreTheDaemonsChats(t *testing.T) {
 	}
 }
 
+// Upstream's `sr sessions` said of each chat in which folder it runs, as which process, since when, and whether its launcher crashed, with
+// no daemon too, and scripts read that as launch, running and crashed. Whether it runs is a lock and no process number, which the next
+// process may get.
+func TestSessionsSayWhatBecameOfEachLaunch(t *testing.T) {
+	runner, out := statusMachine(t)
+	store := runner.store.StoreDir()
+	launched := func(chat string) *runningLaunch {
+		launch := launchNote{ID: newLaunchID(), Agent: "claude", Server: "local", Cwd: "/work/" + chat}.begin(store)
+		chatNote{Chat: chat, Chats: []string{chat}, At: time.Now(), Line: proxy.ChatLine{Chosen: session.Chosen{Place: session.Place{Account: "bob", On: "box"}}}}.write(chatNoteFile(store, launch.ID))
+		return launch
+	}
+	runs := launched("runs")
+	defer runs.ended(nil)
+	_ = launched("died").held.Close() // as the system does for a process that is killed
+	serveLocalPeerView(t, func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
+	runner.sayChatEnded(io.Discard, launched("ended"), errors.New("exit status 3"), "sr claude proxy --resume")
+	// A launch as upstream's sr wrote it, which had crashed or still runs.
+	old := launchNote{ID: "00ff", Agent: "claude", PID: 1, Cwd: "/work/theirs", StartedAt: time.Now(), Sessions: []string{"theirs"}}
+	old.write(store)
+
+	var warned bytes.Buffer
+	runner.errOut = &warned
+	t.Setenv("SUBROUTER_LOCAL_BASE_URL", "http://127.0.0.1:1") // no daemon
+	if err := runner.run(t.Context(), []string{"sessions", "--json"}); err != nil || !strings.Contains(warned.String(), "sr daemon start") {
+		t.Fatalf("%v, and it says %q", err, &warned)
+	}
+	var rows []struct {
+		Session struct {
+			ID       string `json:"session_id"`
+			Accounts []struct{ Label string }
+		}
+		Running *bool
+		Crashed bool
+		Launch  struct {
+			Cwd     string
+			PID     int
+			Started string `json:"started_at"`
+			Ended   string `json:"ended_at"`
+			Exit    string `json:"exit_error"`
+		}
+	}
+	if err := json.Unmarshal(out.Bytes(), &rows); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	said := map[string]string{}
+	for _, row := range rows {
+		running := "unknown"
+		if row.Running != nil {
+			running = strconv.FormatBool(*row.Running)
+		}
+		account := ""
+		if len(row.Session.Accounts) > 0 {
+			account = row.Session.Accounts[0].Label
+		}
+		if row.Launch.Cwd != "/work/"+row.Session.ID || row.Launch.PID == 0 || row.Launch.Started == "" || (row.Launch.Ended != "") != (row.Session.ID == "ended") {
+			t.Errorf("the launch of %s: %+v", row.Session.ID, row.Launch)
+		}
+		said[row.Session.ID] = strings.TrimSpace(fmt.Sprintln("running", running, "crashed", row.Crashed, account, row.Launch.Exit))
+	}
+	if want := map[string]string{
+		"runs":   "running true crashed false bob on box",
+		"died":   "running false crashed true bob on box",
+		"ended":  "running false crashed false bob on box exit status 3",
+		"theirs": "running unknown crashed false",
+	}; !maps.Equal(said, want) {
+		t.Errorf("sr sessions --json says\n%q, want\n%q", said, want)
+	}
+	out.Reset()
+	if err := runner.run(t.Context(), []string{"sessions"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"running (pid ", "in /work/runs", "(crashed?)", "in /work/theirs, and its end is not known"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("sr sessions does not say %q:\n%s", want, out)
+		}
+	}
+}
+
 func TestClaudeResumeSessionID(t *testing.T) {
 	cases := map[string][]string{
 		"abc": {"--resume", "abc"},
@@ -172,7 +265,7 @@ func TestWithClaudeSessionStatusLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	launchID := newLaunchID(t.TempDir())
+	launchID := newLaunchID()
 	withStatus, err := withClaudeSessionStatusLine(body, launchID, "/tmp/store dir", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -245,7 +338,7 @@ func TestSessionStatusLineChainsOnlyTheLaunchsSettingSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	launchID := newLaunchID(t.TempDir())
+	launchID := newLaunchID()
 	sources := "project,local"
 	withStatus, err := withClaudeSessionStatusLine(body, launchID, "/tmp/store", &sources)
 	if err != nil {

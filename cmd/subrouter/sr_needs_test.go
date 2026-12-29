@@ -45,7 +45,7 @@ func needsChat(t *testing.T) (d *needsDaemon, line func(ago time.Duration) strin
 	d = &needsDaemon{needs: signInAgain}
 	serveLocalPeerView(t, d.ServeHTTP)
 	store := t.TempDir()
-	launch := newLaunchID(store)
+	launch := launchNote{ID: newLaunchID(), Agent: "claude"}.begin(store).ID
 	return d, func(ago time.Duration) string {
 		note := readChatNote(chatNoteFile(store, launch))
 		note.At, note.NeedsAt = note.At.Add(-ago), note.NeedsAt.Add(-ago)
