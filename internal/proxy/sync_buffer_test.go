@@ -5,9 +5,7 @@ import (
 	"sync"
 )
 
-// syncBuffer is a bytes.Buffer that tolerates being written by the code under
-// test while a test goroutine reads it. Handing an unsynchronised buffer to a
-// logger the proxy writes from another goroutine is a data race.
+// syncBuffer is a bytes.Buffer that a test reads while the daemon still logs into it.
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer

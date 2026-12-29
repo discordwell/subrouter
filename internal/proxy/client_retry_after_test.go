@@ -13,13 +13,6 @@ import (
 	"github.com/discordwell/subrouter/internal/models"
 )
 
-// PATCHES §78. A Claude Code session with CLAUDE_CODE_RETRY_WATCHDOG sleeps
-// the whole Retry-After of a 503 before it tries again, so the daemon tells
-// an end client to wait at most ClientRetryAfterMax in its own 503s: the
-// spent pool's answer and the stranded give-up. The body keeps the real wait
-// ("(retry after Ns)", which cmux parses), and a peer daemon's forward
-// (X-Pool-Hop) gets the header as before.
-
 // retryAfterBodySeconds is the N of the body's "(retry after Ns)".
 func retryAfterBodySeconds(t *testing.T, body string) int64 {
 	t.Helper()
@@ -42,9 +35,9 @@ func near(t *testing.T, what string, got int64, want time.Duration) {
 	}
 }
 
-// The last account's own refusal is capped the same way: on 2026-12-22
-// Anthropic's 429 told the client to wait for the roll of the week, days away.
-// The real wait is in the message, and the account is held for all of it.
+// Claude Code with CLAUDE_CODE_RETRY_WATCHDOG sleeps for the whole Retry-After before it asks again, and another account may be free
+// long before (PATCHES §78). On 2026-12-22 the last account's own refusal told it to wait for the roll of the week, days away. A client
+// is told a minute at most, the message has the real wait, which cmux reads, and the account rests for all of it.
 func TestTheLastAccountsOwnLimitTellsAnEndClientToWaitAtMostTheCap(t *testing.T) {
 	const days = 3 * 24 * 3600
 	limit := answerError(http.StatusTooManyRequests, "rate_limit_error", "Please try again later.")
