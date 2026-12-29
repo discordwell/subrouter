@@ -57,6 +57,8 @@ type World struct {
 	// judgesChoice, when set, says why a chat should not have gone to an account that it was not on before. w.mu is held.
 	judgesChoice func(c *Chat, got *Account, able []string, at time.Time) (promise, what string)
 	startedAt    func(machine int32) time.Time // when the program of a machine started last
+	// single is whether one program of the newest version has run on a machine alone since then. w.mu is held.
+	single func(machine int32, since time.Time) bool
 	// lost is whether an answer to a machine may have got lost since then, because its way to the providers was cut. w.mu is held.
 	lost func(machine int32, since time.Time) bool
 	// comesNow is whether a connection to a machine went on just now that had stood still since then. What was on it comes, and
@@ -202,15 +204,17 @@ type asking struct {
 }
 
 // waitsFor writes down that a daemon asks for such a page, and holds that it does not wait for the same one already: a
-// provider that is slow because it is in trouble is asked once. A new worker does not know what the last one asked for.
-// w.mu is held, and is not when over is called.
+// provider that is slow because it is in trouble is asked once. A new worker does not know what the last one asks for,
+// and the older versions did not hold to it. w.mu is held, and is not when over is called.
 func (w *World) waitsFor(a *Account, path string, r *http.Request, now time.Time) (over func()) {
-	if r.Method != "GET" || !strings.HasSuffix(path, "/usage") && !strings.HasSuffix(path, "/rate-limit-reset-credits") {
+	if w.single == nil || r.Method != "GET" || !strings.HasSuffix(path, "/usage") && !strings.HasSuffix(path, "/rate-limit-reset-credits") {
 		return func() {}
 	}
 	a.asking = slices.DeleteFunc(a.asking, func(o asking) bool { return *o.over || o.r.Context().Err() != nil })
 	for _, o := range a.asking {
-		if o.page == path && !o.began.Before(w.started(a.machine)) {
+		from, _, _ := net.SplitHostPort(r.RemoteAddr)
+		other, _, _ := net.SplitHostPort(o.r.RemoteAddr)
+		if o.page == path && from == other && w.single(a.machine, o.began) { // an account can lie on two machines
 			w.judge.broke(nothingSpentUnasked, "the daemon asks for %s of %s at %s, and has waited for it since %s", path, a.Name, now.UTC().Format("15:04:05"), o.began.UTC().Format("15:04:05"))
 		}
 	}

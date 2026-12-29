@@ -499,6 +499,7 @@ func (w *World) started(machine int32) time.Time {
 func (l *Lab) crowds(draw *rand.Rand) {
 	codex, c := draw.IntN(2) == 0, &crowd{w: l.World}
 	l.judgesChoice = c.placed
+	l.startedAt = func(machine int32) time.Time { return l.machines[machine-1].since }
 	l.burn, l.plans = 0.02+0.03*draw.Float64(), true
 	claims := []string{"1", "1", "1", "1", "0", "", ""}[draw.IntN(7)] // nobody uses a saved reset by himself, where that is not said
 	minutes := func(from, to int) time.Duration { return time.Duration(from*60+draw.IntN((to-from)*60)) * time.Second }
