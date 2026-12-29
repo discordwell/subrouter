@@ -36,7 +36,11 @@ type launchNote struct {
 	Sessions  []string  `json:"sessions,omitempty"`
 	// Served is what the daemon said of its chats when it had ended, by chat. The daemon forgets a chat, and this does not.
 	Served map[string][]chatAccount `json:"served,omitempty"`
+	resume string                   // the command that goes on with a chat of it, "" for sr claude --resume
 }
+
+// hosted is a launch whose chats this machine's daemon does not see, since credentials are stored in the hosted cmux.
+func (n launchNote) hosted() bool { return n.Server != "" && n.Server != "local" }
 
 // chatAccount is an account that served a chat, in the words of upstream's sr.
 type chatAccount struct {
@@ -130,8 +134,8 @@ func (n launchNote) begin(storeDir string) *runningLaunch {
 	if n.PID, n.StartedAt = os.Getpid(), time.Now().UTC(); n.Cwd == "" {
 		n.Cwd, _ = os.Getwd()
 	}
-	if daemon := strings.TrimSpace(os.Getenv("SUBROUTER_LOCAL_BASE_URL")); daemon != "" {
-		chatNote{Daemon: daemon}.write(chatNoteFile(storeDir, n.ID))
+	if daemon := strings.TrimSpace(os.Getenv("SUBROUTER_LOCAL_BASE_URL")); daemon != "" || n.hosted() {
+		chatNote{Daemon: daemon, Server: n.Server}.write(chatNoteFile(storeDir, n.ID))
 	}
 	held, _ := fsutil.TryLockFile(launchHeld(storeDir, n.ID)) // first: without an end or a lock the launch would count as crashed
 	n.write(storeDir)

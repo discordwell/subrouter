@@ -28,7 +28,8 @@ import (
 )
 
 // What a chat shows of its account: the line under Claude Code's prompt, what is said when the agent has ended, and `sr sessions`.
-// This machine's daemon knows where each chat is and how its account stands, and sr asks it. Its own are only its launches (launchNote).
+// This machine's daemon knows where each chat is and how its account stands, and sr asks it, or the hosted cmux of a chat there. Its
+// own are only its launches (launchNote).
 
 const (
 	// sr puts these two into the agents that it starts: Claude Code's status line and Codex's notify hook. They work under any
@@ -66,6 +67,8 @@ type chatNote struct {
 	NeedsAt time.Time `json:"needs_at,omitzero"`
 	// Daemon is SUBROUTER_LOCAL_BASE_URL of the launch. The agent gets no such variable, nor do its hooks.
 	Daemon string `json:"daemon,omitempty"`
+	// Server is where the launch went (launchNote).
+	Server string `json:"server,omitempty"`
 }
 
 func chatNoteFile(storeDir, launch string) string {
@@ -105,8 +108,23 @@ func (n chatNote) write(path string) {
 // fetchChatLine is a variable so that no test reaches the machine's real daemon.
 var fetchChatLine = srRunner.chatLine
 
+// chatServer is who knows the chats of this launch.
+func (r srRunner) chatServer() (srServerConfig, error) {
+	if !r.launch.hosted() {
+		return localDaemon(), nil
+	}
+	server, ok, err := r.selectedRemoteServer()
+	if err == nil && (!ok || server.Name != r.launch.Server) {
+		err = fmt.Errorf("credentials are not stored on %s any more", r.launch.Server)
+	}
+	return server, err
+}
+
 // chatLine asks this machine's daemon for the line of a chat, or without one for what only the person can do.
 func (r srRunner) chatLine(ctx context.Context, agent, chat string) (line proxy.ChatLine, err error) {
+	if r.launch.hosted() {
+		return r.hostedLine(ctx, agent, chat)
+	}
 	ctx, cancel := context.WithTimeout(ctx, chatLineBudget)
 	defer cancel()
 	available, err := r.daemonPage(ctx, proxy.ChatLinePath+"?"+url.Values{"agent": {agent}, "id": {chat}}.Encode(), &line)
@@ -114,6 +132,29 @@ func (r srRunner) chatLine(ctx context.Context, agent, chat string) (line proxy.
 		err = errors.New("the daemon is of an older build")
 	}
 	return line, err
+}
+
+// hostedLine is the same from the two pages that a team's key opens there: this one chat, and the accounts as they were read last.
+func (r srRunner) hostedLine(ctx context.Context, agent, chat string) (line proxy.ChatLine, err error) {
+	ctx, cancel := context.WithTimeout(ctx, chatSpentBudget)
+	defer cancel()
+	server, err := r.chatServer()
+	if err != nil {
+		return line, err
+	}
+	known, err := r.serverChats(ctx, server, url.Values{"agent_type": {agent}, "session_id": {chat}})
+	if len(known) == 0 {
+		return line, err
+	}
+	line.Chosen = known[0].Chosen
+	line.Account = cmp.Or(line.Account, known[0].AccountID)
+	rows, _, _ := r.fetchServerUsageStatusesAt(ctx, server, usageStatusSnapshotRoute)
+	for i := range rows {
+		if rows[i].ID == line.Account {
+			line.Row = &rows[i]
+		}
+	}
+	return line, nil
 }
 
 // chatNow is the note at path brought up to date for chat.
@@ -129,6 +170,7 @@ func (r srRunner) chatNow(ctx context.Context, path, agent, chat string) chatNot
 	if note.Daemon != "" {
 		_ = os.Setenv("SUBROUTER_LOCAL_BASE_URL", note.Daemon)
 	}
+	r.launch.Server = note.Server
 	needs := note.Line.Needs
 	line, err := fetchChatLine(r, ctx, agent, chat)
 	switch {
@@ -152,6 +194,9 @@ func (n chatNote) words(now time.Time) string {
 	line := n.Line
 	switch {
 	case n.At.IsZero():
+		if (launchNote{Server: n.Server}).hosted() {
+			return "sr: " + n.Server + " does not answer"
+		}
 		return "sr: the daemon does not answer"
 	case line.Account == "":
 		return "sr: waiting for first request"
@@ -380,15 +425,20 @@ func (r srRunner) sayChatEnded(out io.Writer, launch *runningLaunch, ran error, 
 func (r srRunner) noteSpent(launch *runningLaunch) {
 	ctx, cancel := context.WithTimeout(context.Background(), chatSpentBudget)
 	defer cancel()
+	defer func() { launch.write(launch.storeDir) }()
+	server, err := r.chatServer()
+	if err != nil {
+		return
+	}
 	var names map[[2]string]string
 	for _, chat := range launch.Sessions {
-		known, _ := r.serverChats(ctx, localDaemon(), url.Values{"agent_type": {launch.Agent}, "session_id": {chat}, "spent": {"1"}})
+		known, _ := r.serverChats(ctx, server, url.Values{"agent_type": {launch.Agent}, "session_id": {chat}, "spent": {"1"}})
 		for _, chat := range known {
 			if len(chat.Spent) == 0 {
 				continue
 			}
 			if names == nil {
-				names = r.accountNames(ctx, localDaemon())
+				names = r.accountNames(ctx, server)
 			}
 			if launch.Served == nil {
 				launch.Served = map[string][]chatAccount{}
@@ -396,7 +446,6 @@ func (r srRunner) noteSpent(launch *runningLaunch) {
 			launch.Served[chat.SessionID] = spentBy(chat.Spent, names)
 		}
 	}
-	launch.write(launch.storeDir)
 }
 
 // userClaudeStatusLineSettings lists the settings files that can define the
@@ -539,7 +588,7 @@ func claudeStatusLineSetting(launch, storeDir string, settingSources *string) ma
 		return nil
 	}
 	executable, err := sessionHookExecutable()
-	if err != nil || launch == "" {
+	if err != nil {
 		return nil
 	}
 	command := hookCommandQuote(executable) + " " + sessionStatusLineCommand + " --launch " + launch + " --store-dir " + hookCommandQuote(storeDir)
@@ -669,9 +718,9 @@ func (r srRunner) sessions(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	launches := map[[2]string]lookedAt{}
+	launches := launchesByChat(r.store.StoreDir())
 	if !elsewhere {
-		server, launches = localDaemon(), launchesByChat(r.store.StoreDir())
+		server = localDaemon()
 	}
 	known, err := r.serverChats(ctx, server, url.Values{"spent": {"1"}})
 	silent := err != nil && !elsewhere && nothingListens(err)
@@ -710,6 +759,9 @@ func (r srRunner) sessions(ctx context.Context, args []string) error {
 		add(row, at)
 	}
 	for key, at := range launches { // the daemon has forgotten these, or is not asked
+		if elsewhere && at.Server != server.Name {
+			continue
+		}
 		row := chatRow{Account: "account not known"}
 		row.AgentType, row.SessionID, row.CreatedAt, row.UpdatedAt = key[0], key[1], at.StartedAt, cmp.Or(at.EndedAt, at.StartedAt)
 		if served := at.Served[key[1]]; len(served) > 0 {

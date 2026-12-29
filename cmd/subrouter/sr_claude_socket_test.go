@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
@@ -49,7 +50,7 @@ func recordedSocketLaunch(t *testing.T, socket, proxyToken string) (env []string
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:9")
 	recordDir := writeRecordingClaudeCLI(t)
 	var errOut bytes.Buffer
-	runner := srRunner{program: "sr", in: strings.NewReader(""), out: io.Discard, errOut: &errOut}
+	runner := srRunner{store: accounts.DefaultCodexStore(), program: "sr", in: strings.NewReader(""), out: io.Discard, errOut: &errOut}
 	if err := runner.launchLocalClaudeMaybeSocket(t.Context(), nil, socket, "http://127.0.0.1:31415", proxyToken, ""); err != nil {
 		t.Fatal(err)
 	}

@@ -96,7 +96,7 @@ func TestEveryClaudeLaunchKeepsCLISettings(t *testing.T) {
 	if err := os.WriteFile(path, []byte(cliSettingsHookBody), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	runner := srRunner{in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
+	runner := srRunner{store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
 	pooled := func(home string, args []string) error {
 		return runner.launchProxyClaude(t.Context(), args, "http://127.0.0.1:31415", "subrouter", filepath.Join(home, "proxy"), "")
 	}

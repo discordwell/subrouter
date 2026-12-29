@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
@@ -49,7 +50,7 @@ func TestSRClaudeStartsOnTheLocalPool(t *testing.T) {
 				}
 				emptyClaudeProfile(t, claude.DefaultStore(), "work")
 				recorded := writeRecordingClaudeCLI(t)
-				runner := srRunner{program: "sr", in: strings.NewReader("\n"), out: io.Discard, errOut: io.Discard}
+				runner := srRunner{store: accounts.DefaultCodexStore(), program: "sr", in: strings.NewReader("\n"), out: io.Discard, errOut: io.Discard}
 				if err := runner.claude(t.Context(), args); err != nil {
 					t.Fatal(err)
 				}
@@ -84,7 +85,7 @@ func TestSRClaudeNamesAnAccountThatThePoolDoesNotHave(t *testing.T) {
 	launchTargetEnv(t, daemon.URL)
 	emptyClaudeProfile(t, claude.DefaultStore(), "work")
 	recorded, said := writeRecordingClaudeCLI(t), new(strings.Builder)
-	if err := (srRunner{program: "sr", in: strings.NewReader(""), out: io.Discard, errOut: said}).claude(t.Context(), []string{"work"}); err != nil {
+	if err := (srRunner{store: accounts.DefaultCodexStore(), program: "sr", in: strings.NewReader(""), out: io.Discard, errOut: said}).claude(t.Context(), []string{"work"}); err != nil {
 		t.Fatal(err)
 	}
 	_, env := readRecordedLaunchSettings(t, filepath.Join(recorded, "settings.json"))
@@ -212,7 +213,7 @@ func TestALaunchSharesEveryChatThatCanMove(t *testing.T) {
 	launch := func() string {
 		t.Helper()
 		var said strings.Builder
-		runner := srRunner{program: "sr", in: strings.NewReader(""), out: io.Discard, errOut: &said}
+		runner := srRunner{store: accounts.DefaultCodexStore(), program: "sr", in: strings.NewReader(""), out: io.Discard, errOut: &said}
 		if err := runner.claude(t.Context(), []string{"work"}); err != nil {
 			t.Fatalf("%v\n%s", err, said.String())
 		}
@@ -263,7 +264,7 @@ func TestAPooledLaunchLeavesClaudesOwnWordsAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	own := []string{"-p", "--unix-socket", "--", "--managed-settings", "words"}
-	runner := srRunner{program: "sr", in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
+	runner := srRunner{store: accounts.DefaultCodexStore(), program: "sr", in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
 	if err := runner.claude(t.Context(), append([]string{"--managed-settings", managed}, own...)); err != nil {
 		t.Fatal(err)
 	}
