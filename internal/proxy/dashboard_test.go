@@ -2,82 +2,83 @@ package proxy
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/transcript"
-	"github.com/discordwell/subrouter/session"
+	"github.com/discordwell/subrouter/selectacct"
 )
 
-func TestDashboardAndTranscriptEndpoints(t *testing.T) {
-	transcripts := transcript.NewRecorder(filepath.Join(t.TempDir(), "transcripts"))
-	transcripts.RecordMeta("codex", "session-1:0", map[string]any{
-		"user":    "user@example.com",
-		"account": "carol@example.com",
-	})
-	transcripts.RecordPayload("codex", "session-1:0", "http_body", "client_to_upstream", []byte("secret body"), nil)
-	transcripts.RecordPayload("codex", "session-1:0", "http_body", "upstream_to_client", []byte(`{"response":{"model":"gpt-5.5","usage":{"input_tokens":100,"output_tokens":7,"total_tokens":107}}}`), nil)
-
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
+// What a daemon that keeps transcripts shows of them, from two people's turns on. It writes who asked as a hash, and for weeks its
+// pages read another field, so everybody was one "(unknown)" (from 684e1ea, 2026-08-27, on): a test that wrote the file by hand had
+// hidden it. No address stands among them, no page has a key that stands in the provider's URL, and what was said is only where it is asked for.
+func TestDashboardGroupsProxiedTrafficByTheRequesterTheProxyRecorded(t *testing.T) {
+	asked := make(chan string, 2)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		asked <- r.URL.Query().Get("api_key")
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, `data: {"type":"response.completed","response":{"model":"gpt-5.5","usage":{"input_tokens":100,"output_tokens":7,"total_tokens":107}}}`+"\n\ndata: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+	handler := Server{
+		Upstream:     mustParseURL(t, upstream.URL+"/?api_key=SECRET-KEY"),
+		Accounts:     []accounts.Account{{ID: "a@example.com", AuthMode: accounts.AuthModeOAuth, Token: "a-token"}},
+		Sessions:     newSessionStore(t),
+		Scheduler:    selectacct.NewScheduler(nil),
+		MaxBodyBytes: 1024,
+		Transcripts:  transcript.NewRecorder(filepath.Join(t.TempDir(), "transcripts")),
+	}.Handler()
+	people := map[string]string{"alice-session": "alice@example.com", "bob-session": "bob@example.com"}
+	for session, address := range people {
+		r, w := requestFromHere(http.MethodPost, "/v1/responses", strings.NewReader(`{"session_id":"`+session+`:0","input":"what they said"}`)), httptest.NewRecorder()
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Subrouter-User-Email", address)
+		if handler.ServeHTTP(w, r); w.Code != http.StatusOK || <-asked != "SECRET-KEY" {
+			t.Fatalf("the turn of %s is answered %d %s, or went out without the key", address, w.Code, w.Body)
+		}
 	}
-	if _, err := store.Put("codex", "session-1:0", "carol@example.com", "user@example.com"); err != nil {
-		t.Fatal(err)
+	page := func(path string, private ...string) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, loopbackAdminRequest(http.MethodGet, "/_subrouter/"+path, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s is answered %d", path, w.Code)
+		}
+		for _, word := range append(private, "SECRET-KEY") {
+			if strings.Contains(w.Body.String(), word) {
+				t.Errorf("%s shows %s", path, word)
+			}
+		}
+		return w.Body.String()
 	}
-
-	server := Server{Sessions: store, Transcripts: transcripts}
-	handler := server.Handler()
-
-	dashboard := httptest.NewRecorder()
-	handler.ServeHTTP(dashboard, loopbackAdminRequest(http.MethodGet, "/_subrouter/dashboard", nil))
-	if dashboard.Code != http.StatusOK {
-		t.Fatalf("dashboard status = %d", dashboard.Code)
+	dashboard := page("dashboard", "what they said", "(unknown)")
+	var list []transcript.Summary
+	if err := json.Unmarshal([]byte(page("transcripts", "what they said")), &list); err != nil || len(list) != 2 {
+		t.Fatalf("the list has %+v, %v", list, err)
 	}
-	if !strings.Contains(dashboard.Body.String(), "session-1") {
-		t.Fatal("dashboard did not include transcript session")
-	}
-	if !strings.Contains(dashboard.Body.String(), "Total Tokens") || !strings.Contains(dashboard.Body.String(), "107") {
-		t.Fatal("dashboard did not include token usage")
-	}
-
-	list := httptest.NewRecorder()
-	handler.ServeHTTP(list, loopbackAdminRequest(http.MethodGet, "/_subrouter/transcripts", nil))
-	if list.Code != http.StatusOK {
-		t.Fatalf("list status = %d", list.Code)
-	}
-	var summaries []transcript.Summary
-	if err := json.Unmarshal(list.Body.Bytes(), &summaries); err != nil {
-		t.Fatal(err)
-	}
-	if len(summaries) != 1 || summaries[0].SessionID != "session-1" {
-		t.Fatalf("unexpected summaries: %+v", summaries)
-	}
-	if summaries[0].Usage.TotalTokens != 107 {
-		t.Fatalf("summary usage = %+v", summaries[0].Usage)
-	}
-
-	detail := httptest.NewRecorder()
-	handler.ServeHTTP(detail, loopbackAdminRequest(http.MethodGet, "/_subrouter/transcripts/codex/session-1", nil))
-	if detail.Code != http.StatusOK {
-		t.Fatalf("detail status = %d", detail.Code)
-	}
-	if strings.Contains(detail.Body.String(), "body_base64\"") {
-		t.Fatal("detail response exposed body_base64")
-	}
-	if !strings.Contains(detail.Body.String(), "body_base64_redacted") {
-		t.Fatal("detail response did not mark redacted body")
-	}
-
-	raw := httptest.NewRecorder()
-	handler.ServeHTTP(raw, loopbackAdminRequest(http.MethodGet, "/_subrouter/transcripts/codex/session-1/raw", nil))
-	if raw.Code != http.StatusOK {
-		t.Fatalf("raw status = %d", raw.Code)
-	}
-	if !strings.Contains(raw.Body.String(), "secret body") {
-		t.Fatal("raw response did not include decoded body text")
+	for _, one := range list {
+		who := "user:" + userEmailHash(people[one.SessionID])
+		if one.User != who || one.Usage.TotalTokens != 107 {
+			t.Errorf("the list has %+v, want %s and 107 tokens", one, who)
+		}
+		_, users, _ := strings.Cut(dashboard, "<h2>Users</h2>")
+		users, _, _ = strings.Cut(users, "<h2>Accounts</h2>")
+		if !strings.Contains(users, "<code>"+who+"</code>") || strings.Contains(users, "@") ||
+			!strings.Contains(dashboard, one.SessionID) || !strings.Contains(dashboard, "214") {
+			t.Errorf("the dashboard lacks %s of %s, or that 214 tokens were used:\n%s", who, one.SessionID, dashboard)
+		}
+		detail := page("transcripts/codex/"+one.SessionID, "what they said", `"body_base64"`)
+		if !strings.Contains(detail, "body_base64_redacted") || !strings.Contains(detail, upstream.URL) {
+			t.Errorf("a transcript does not say which provider it was, or that something is left out: %s", detail)
+		}
+		if raw := page("transcripts/codex/" + one.SessionID + "/raw"); !strings.Contains(raw, "what they said") {
+			t.Errorf("the whole transcript lacks what was said: %s", raw)
+		}
 	}
 }
