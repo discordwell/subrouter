@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -43,9 +44,10 @@ type systemd struct {
 type serverUnit struct {
 	User, Group, program                         string
 	addr, sessions, transcripts, interval, extra string
-	addrGiven                                    bool     // on this command line, and so what config.json shall say
-	moves                                        bool     // to another address than the one that systemd has open
-	legacy                                       []string // services from before Subrouter had its name, which make way for this one
+	addrGiven                                    bool              // on this command line, and so what config.json shall say
+	tokens                                       map[string]string // that this command line gives, each by its name in the environment file
+	moves                                        bool              // to another address than the one that systemd has open
+	legacy                                       []string          // services from before Subrouter had its name, which make way for this one
 }
 
 // systemdEtcDir is /etc, and in a test a folder of its own.
@@ -262,6 +264,7 @@ func (s *systemd) places() oldPlaces {
 	}
 	if s.server != nil {
 		words = append([]string{"--"}, strings.Fields(was.env["SUBROUTER_EXTRA_ARGS"])...)
+		maps.Copy(was.env, s.server.tokens)
 		if addr := was.env["SUBROUTER_ADDR"]; addr != "" {
 			words = append(words, "--addr", addr)
 		}
@@ -408,6 +411,10 @@ func (s *systemd) serverFiles() ([]serviceFile, error) {
 	if u.transcripts != "" {
 		transcripts = "--transcripts=" + u.transcripts
 	}
+	given, hides := "", secretsIn(strings.Fields(u.extra))
+	for _, name := range slices.Sorted(maps.Keys(u.tokens)) { // where they always stood, for the build before
+		given, hides = given+name+"="+quoteSystemdEnvironmentValue(u.tokens[name])+"\n", append(hides, u.tokens[name])
+	}
 	defaults, kept := keepSystemdEnvironment(fmt.Sprintf(`SUBROUTER_ADDR=%s
 SUBROUTER_STATE_DIR=%s
 SUBROUTER_SESSIONS=%s
@@ -415,14 +422,14 @@ SUBROUTER_TRANSCRIPTS=%s
 SUBROUTER_TRANSCRIPT_ARGS=%s
 SUBROUTER_SR_SWITCH_INTERVAL=%s
 SUBROUTER_EXTRA_ARGS=%s
-`, u.addr, s.home, u.sessions, u.transcripts, quoteSystemdEnvironmentValue(transcripts), u.interval, quoteSystemdEnvironmentValue(u.extra)), string(before))
+`, u.addr, s.home, u.sessions, u.transcripts, quoteSystemdEnvironmentValue(transcripts), u.interval, quoteSystemdEnvironmentValue(u.extra))+given, string(before))
 	mode := os.FileMode(0o644)
-	if slices.ContainsFunc(slices.Collect(maps.Values(kept)), func(name string) bool { return strings.HasSuffix(name, "_TOKEN") }) {
+	if given != "" || slices.ContainsFunc(slices.Collect(maps.Values(kept)), func(name string) bool { return strings.HasSuffix(name, "_TOKEN") }) {
 		mode = 0o600
 	}
 	unit, err := s.render("--sessions ${SUBROUTER_SESSIONS} $SUBROUTER_TRANSCRIPT_ARGS --sr-switch-interval ${SUBROUTER_SR_SWITCH_INTERVAL} $SUBROUTER_EXTRA_ARGS", "")
 	return []serviceFile{
-		{path: systemdDefaultPath(s.name), body: defaults, mode: noWiderThanExisting(mode, systemdDefaultPath(s.name)), kept: kept, hides: secretsIn(strings.Fields(u.extra))},
+		{path: systemdDefaultPath(s.name), body: defaults, mode: noWiderThanExisting(mode, systemdDefaultPath(s.name)), kept: kept, hides: hides},
 		{path: s.unit(), body: unit, mode: 0o644},
 		{path: serverUnitPath(s.name, "socket"), body: fmt.Sprintf(systemdSocketUnit, u.addr, s.name), mode: 0o644},
 	}, err
@@ -476,6 +483,9 @@ func (s *systemd) prepare() error {
 		}
 	}
 	if err := s.runner.Run("chown", append([]string{u.User + ":" + u.Group}, folders...)...); err != nil {
+		return err
+	}
+	if err := s.places().keepGiven(u.tokens); err != nil {
 		return err
 	}
 	// The daemon could not read a config.json and the tokens that root began before the folder had its owner. -h, since the service may have made a link of it.
@@ -641,13 +651,9 @@ func slipsIn(extra string) (slips []string) {
 	return append(slips, w.notKnown()...)
 }
 
-// parseInstallSystemd reads the line for the name of the service, and with another than the usual one again, over what that service says.
+// parseInstallSystemd reads the line over what the service that it names says.
 func parseInstallSystemd(args []string) (*systemd, *installation, error) {
-	s, how, err := parseInstallOf(defaultSystemdServiceName, args)
-	if err == nil && s.name != defaultSystemdServiceName {
-		return parseInstallOf(s.name, args)
-	}
-	return s, how, err
+	return parseInstallOf(cmp.Or(flagsIn(args)["service"], defaultSystemdServiceName), args)
 }
 
 func parseInstallOf(service string, args []string) (*systemd, *installation, error) {
@@ -667,6 +673,15 @@ func parseInstallOf(service string, args []string) (*systemd, *installation, err
 	flags.StringVar(&u.transcripts, "transcripts", "", "folder for transcripts, which nobody keeps by default")
 	flags.StringVar(&u.interval, "sr-switch-interval", "10m", "how often the accounts' limits are read; 0 is never")
 	flags.StringVar(&u.interval, "cx-switch-interval", "10m", "the older name of --sr-switch-interval")
+	type secret struct {
+		name, value string
+		typed       bool // on standard input, a line for each in this order
+	}
+	secrets := []*secret{{name: "admin"}, {name: "account-import"}, {name: "proxy"}}
+	for i, what := range []string{"an administrator's token that you made up", "one that adds and removes accounts alone", "one for turns"} {
+		flags.StringVar(&secrets[i].value, secrets[i].name+"-token", "", what+". Each becomes an access token (subrouter token list), and one of its own for each caller is better: subrouter token mint")
+		flags.BoolVar(&secrets[i].typed, secrets[i].name+"-token-stdin", false, "the same, read from standard input: a line for each that is asked for so, in the order of admin, account-import, proxy")
+	}
 	names := flags.Bool("install-aliases", true, "install sr and cx, links to the program, beside it")
 	replace := flags.Bool("replace-legacy", true, "end a service called switchboard or gateway, as Subrouter was before it had its name, and take over its accounts and its extra words. "+
 		"Without this word that is done only where its environment file shows that it is one")
@@ -677,6 +692,21 @@ func parseInstallOf(service string, args []string) (*systemd, *installation, err
 	}
 	if !systemdName.MatchString(s.name) {
 		return nil, nil, fmt.Errorf("--service %q: a name has letters, digits, dots and dashes alone. Nothing was changed", s.name)
+	}
+	u.tokens = map[string]string{}
+	for _, one := range secrets {
+		if one.typed {
+			if one.value != "" {
+				return nil, nil, fmt.Errorf("--%[1]s-token and --%[1]s-token-stdin cannot be used together", one.name)
+			}
+			line, _ := systemdTokenLines.ReadString('\n')
+			if one.value = strings.TrimSpace(line); one.value == "" {
+				return nil, nil, fmt.Errorf("--%s-token-stdin: there is no line for it on standard input. Nothing was changed", one.name)
+			}
+		}
+		if one.value != "" {
+			u.tokens["SUBROUTER_"+strings.ToUpper(strings.ReplaceAll(one.name, "-", "_"))+"_TOKEN"] = one.value
+		}
 	}
 	given := map[string]bool{}
 	flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
@@ -716,6 +746,9 @@ func parseInstallOf(service string, args []string) (*systemd, *installation, err
 	}
 	return s, how, nil
 }
+
+// systemdTokenLines is where the installer reads its tokens. A variable for tests.
+var systemdTokenLines = bufio.NewReader(os.Stdin)
 
 var systemdName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
