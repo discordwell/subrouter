@@ -122,12 +122,7 @@ type SchedulerRef struct {
 	// routedSinceRefresh it is instantaneous and is never cleared by a usage
 	// refresh. Diagnostics only: ranking does not read it (InflightCounts).
 	inflight map[string]int
-	// lastDemand is when a request for each provider was last routed or
-	// turned away for lack of a usable account (upstream #392). Unlike
-	// routedSinceRefresh it survives refreshes, so it answers "is anyone
-	// asking right now?".
-	lastDemand map[account.Provider]time.Time
-	burn       burnTracker
+	burn     burnTracker
 }
 
 func NewSchedulerRef(scheduler Scheduler) *SchedulerRef {
@@ -305,7 +300,6 @@ func (r *SchedulerRef) commitPlacementReservation(key string, provider account.P
 		r.routedSinceRefresh = make(map[string]int)
 	}
 	r.routedSinceRefresh[key]++
-	r.noteDemandLocked(provider, time.Now())
 	r.mu.Unlock()
 }
 
@@ -1905,8 +1899,7 @@ func (r *SchedulerRef) finishRefreshLocked(scheduler Scheduler, update bool) {
 }
 
 // NoteRouted records that one request was routed to the account, debiting its
-// live score until the next successful usage refresh. It also feeds the
-// provider's demand clock (LastDemand).
+// live score until the next successful usage refresh.
 func (r *SchedulerRef) NoteRouted(provider account.Provider, accountID string) {
 	if r == nil || accountID == "" {
 		return
@@ -1916,37 +1909,7 @@ func (r *SchedulerRef) NoteRouted(provider account.Provider, accountID string) {
 		r.routedSinceRefresh = make(map[string]int)
 	}
 	r.routedSinceRefresh[ScoreKey(provider, accountID)]++
-	r.noteDemandLocked(provider, time.Now())
 	r.mu.Unlock()
-}
-
-// NoteUnserved records a request for provider that no account could take.
-// It counts as demand (LastDemand) without debiting any account.
-func (r *SchedulerRef) NoteUnserved(provider account.Provider) {
-	if r == nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.noteDemandLocked(provider, time.Now())
-}
-
-func (r *SchedulerRef) noteDemandLocked(provider account.Provider, now time.Time) {
-	if r.lastDemand == nil {
-		r.lastDemand = make(map[account.Provider]time.Time)
-	}
-	r.lastDemand[provider] = now
-}
-
-// LastDemand is when a request for provider was last routed (NoteRouted) or
-// turned away (NoteUnserved) by this process; zero if never.
-func (r *SchedulerRef) LastDemand(provider account.Provider) time.Time {
-	if r == nil {
-		return time.Time{}
-	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.lastDemand[provider]
 }
 
 // BeginInflight records one physical upstream attempt against an account and

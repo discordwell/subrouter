@@ -37,4 +37,4 @@ yours@example.com   unknown  not serving
 
 Total: 2 Codex (2 accounts)
 is your own Codex still signed in: true
-read usage: copper yours
+read usage: copper

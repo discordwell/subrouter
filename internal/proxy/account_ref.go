@@ -93,11 +93,6 @@ type AccountRef struct {
 	claudeResetStatuses      map[string]claudeResetStatusEntry
 	claudeResetFallbackEvery time.Duration
 
-	// resetAdvice holds the reset-credit spender's latest unexecuted
-	// decisions (warn mode) by account ID, for /_subrouter/usage-status.
-	resetAdviceMu sync.Mutex
-	resetAdvice   map[string]ResetCreditAdvice
-
 	// claudeCosts is the Claude cost store shared by every Server copy over
 	// this ref (see claudeCostStore), so background sweeps can skip
 	// credentials Anthropic has revoked whether or not Handler ran first.

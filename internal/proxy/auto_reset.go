@@ -126,15 +126,6 @@ func SetAutoResetWorth(on bool) { autoResetWorthOn.Store(on) }
 // AutoResetWorth reports whether §94.2's rule decides.
 func AutoResetWorth() bool { return autoResetWorthOn.Load() }
 
-// autoResetFoldsOlderSpenders reports real mode, in which the one decision
-// spends Codex credits and the two older automatic paths spend none
-// (§94.2): the failover redeem (AutoRedeemRateLimitReset), and
-// the background spender in its spending mode, which then only advises.
-func autoResetFoldsOlderSpenders() bool {
-	mode, _ := AutoReset()
-	return mode == AutoResetReal
-}
-
 // autoResetMoment is when a claim is considered: at the wall, on a reading, or
 // before the reset expires (autoResetBeforeExpiry).
 type autoResetMoment string

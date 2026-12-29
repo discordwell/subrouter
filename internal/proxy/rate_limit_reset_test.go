@@ -7,12 +7,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/session"
 )
 
 // emailFromTestJWT extracts the embedded email from a test "alg:none" JWT so a
@@ -81,6 +83,96 @@ func whamResponder(t *testing.T, consumeCounter *int, cookedBeforeReset bool) pr
 		}
 		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(bytes.NewReader(body)), Request: req}, nil
 	})
+}
+
+// storedPoolAccounts resolves saved accounts the way the daemon does at
+// startup, so the Server under test routes over the same pool shape.
+func storedPoolAccounts(t *testing.T, store accounts.CodexStore) []accounts.Account {
+	t.Helper()
+	stored, err := store.ListStored()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make([]accounts.Account, 0, len(stored))
+	for i := range stored {
+		account, ok := stored[i].Account(stored[i].SourcePath(store))
+		if !ok {
+			t.Fatalf("could not resolve stored account %q", stored[i].Email)
+		}
+		out = append(out, account)
+	}
+	return out
+}
+
+func newTestSessionStore(t *testing.T) *session.Store {
+	t.Helper()
+	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+// Two redeems racing on one cooked account (the daemon and somebody
+// by hand) must spend one credit, not one each.
+func TestConcurrentRedeemsSpendOneCredit(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	store := accounts.CodexStore{Dir: t.TempDir()}
+	const email = "racing@example.com"
+	stored := proxyStoredOAuthAccount(email, email, time.Now().Add(time.Hour))
+	if err := store.SaveStored(stored); err != nil {
+		t.Fatal(err)
+	}
+	account, ok := stored.Account(stored.SourcePath(store))
+	if !ok {
+		t.Fatal("stored account has no routing account")
+	}
+	var mu sync.Mutex
+	consumed := 0
+	client := &http.Client{Transport: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		mu.Lock()
+		spent := consumed > 0
+		mu.Unlock()
+		var body []byte
+		switch req.URL.Path {
+		case "/backend-api/wham/usage":
+			used, wait := 100, 5*24*3600
+			if spent {
+				used, wait = 0, 7*24*3600
+			}
+			body, _ = json.Marshal(map[string]any{
+				"plan_type": "pro",
+				"rate_limit": map[string]any{"primary_window": map[string]any{
+					"used_percent": used, "limit_window_seconds": 7 * 24 * 3600, "reset_after_seconds": wait}},
+				"rate_limit_reset_credits": map[string]any{"available_count": 2},
+			})
+		case "/backend-api/wham/rate-limit-reset-credits":
+			body = []byte(`{"credits":[{"id":"c1","status":"available"},{"id":"c2","status":"available"}]}`)
+		case "/backend-api/wham/rate-limit-reset-credits/consume":
+			time.Sleep(20 * time.Millisecond)
+			mu.Lock()
+			consumed++
+			mu.Unlock()
+			body = []byte(`{"code":"reset","credit":{"id":"x","status":"redeemed"}}`)
+		default:
+			return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: io.NopCloser(nil), Request: req}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(body)), Request: req}, nil
+	})}
+	server := Server{AccountRef: NewAccountRef(store, nil, client), MaxBodyBytes: 1024}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			server.redeemAccount(t.Context(), account, redeemAsk{})
+		}()
+	}
+	wg.Wait()
+	if consumed != 1 {
+		t.Fatalf("consumed %d credits for one reset, want 1", consumed)
+	}
 }
 
 func TestResetCreditsListsStableRoutingIdentifier(t *testing.T) {

@@ -143,7 +143,6 @@ func serve(args []string) error {
 	// every account's token and fetch its usage around the clock.
 
 	w.tenantRegistry = tenant.NewRegistry(storepath.StateDir())
-	w.startResetCreditSpender(activeGenerationCtx)
 
 	if err := w.openTenants(); err != nil {
 		return err

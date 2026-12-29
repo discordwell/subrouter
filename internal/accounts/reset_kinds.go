@@ -151,8 +151,8 @@ var defaultResetKinds = []ResetKindSpec{
 		Matches: func(r ResetReading) bool {
 			return r.Type == "codex_rate_limits" || (r.Type == "" && r.Source == CodexResetCountSource)
 		},
-		// What the redeem code and its fakes assume (reset_autospend.go): the
-		// weekly window refills.
+		// After each of five redeems in December 2026 the page showed an unused
+		// week with seven days to its roll.
 		GivesBack:     []string{"weekly"},
 		Meter:         ResetMeterWeek,
 		RestartsClock: ClockRestartAssumedYes,

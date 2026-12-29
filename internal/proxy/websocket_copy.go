@@ -322,28 +322,16 @@ func (s Server) copyWebSocketMessages(ctx context.Context, provider accounts.Pro
 					userEmail, modelState.current(), map[string]struct{}{accountID: {}}, true)
 			}
 			if err != nil || next.ID == "" || next.ID == accountID {
-				// Every account is cooked. Before surrendering the turn to the
-				// upstream's quota error, try to BUY an alternate: a cooked
-				// account may still hold a rate-limit-reset credit. Gated and
-				// off by default -- see codex_quota_reset_failover.go.
-				revived, ok := s.redeemForFailover(ctx, provider, agentType, sessionID, userEmail,
-					map[string]struct{}{accountID: {}})
-				if !ok {
-					if s.Logger != nil && !s.failoverRedeems() {
-						// The silent give-up is the failure mode this whole
-						// path exists to prevent: the client sees "usage limit
-						// reached" and the daemon's log shows nothing tried.
-						s.Logger.Warn("codex quota failover found no alternate account",
-							"session", sessionID, "account", accountID,
-							"model", modelState.current(), "error", err)
-					}
-					// No usable alternate: deliver the actual upstream error, and
-					// tell the observer not to swallow it behind a 1012.
-					autoResetWallOnRelay(body, autoResetTurnRefusalDelivered)
-					filterHandledQuota = true
-					return nil
+				if s.Logger != nil {
+					s.Logger.Warn("codex quota failover found no alternate account",
+						"session", sessionID, "account", accountID,
+						"model", modelState.current(), "error", err)
 				}
-				next = revived
+				// Every account is spent: deliver the actual upstream error, and
+				// tell the observer not to swallow it behind a 1012.
+				autoResetWallOnRelay(body, autoResetTurnRefusalDelivered)
+				filterHandledQuota = true
+				return nil
 			}
 			autoResetWallOnRelay(body, autoResetTurnReconnect)
 			// The quota event is a spent window, a FORCED switch (P8), and
