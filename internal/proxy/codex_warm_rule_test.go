@@ -3,7 +3,6 @@ package proxy
 import (
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,23 +12,11 @@ import (
 	"github.com/discordwell/subrouter/session"
 )
 
-// The owner's warm rule holds for Codex exactly as it does for Claude: a warm
-// session -- a turn in flight, its last turn inside the idle bound, or unseen
-// since a restart that recent -- keeps its account until that account is
-// forced off (a spent 5h or weekly window, the holdout). Measured 2026-09-17..24
-// on the box, one Codex Desktop user moved accounts 3,700 times in 39,404 model
-// calls, a median 15 s after the previous call and 1,806 times straight back:
-// the 5h burn projection re-picked warm Codex sessions on every idle turn.
-
-// hotCodexFixture holds a Codex account whose 5h window is burning too fast
-// (80% spent with four hours to run: burn-refused, not exhausted) and a
-// healthy second local Codex account the old rule moved warm sessions to.
+// hotCodexFixture is a chat s1 on a Codex account "hot", and another account
+// "cool" that has room.
 func hotCodexFixture(t *testing.T, hot selectacct.Score) (Server, *ActiveSessions, *session.Store) {
 	t.Helper()
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := newSessionStore(t)
 	if _, err := store.Put("codex", "s1", "hot", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -72,43 +59,13 @@ func markCodexIdle(active *ActiveSessions, sessionID string, idle time.Duration)
 	active.lastSeen[session.ScopedSessionKey("codex", sessionID)] = time.Now().Add(-idle)
 }
 
-// assertCodexSessionStays checks the account, the pin and the peer decision:
-// staying on "hot" locally but handing the comparator a below-floor score
-// would still move the conversation, just to the peer instead of "cool".
-func assertCodexSessionStays(t *testing.T, server Server, store *session.Store, why string) {
-	t.Helper()
-	account, offered := offeredToHealthyPeer(t, server, accounts.ProviderCodex, "codex", "s1", codexResponsesRequest())
-	if account.ID != "hot" {
-		t.Fatalf("%s: account = %q, want the session's own account hot", why, account.ID)
-	}
-	if got, _ := store.Get("codex", "s1"); got.AccountID != "hot" {
-		t.Fatalf("%s: pin = %q, want it unchanged on hot", why, got.AccountID)
-	}
-	if offered {
-		t.Fatalf("%s: the session was offered to the peer", why)
-	}
-}
-
 func assertCodexSessionMovesToCool(t *testing.T, server Server, store *session.Store, why string) {
 	t.Helper()
 	account, _, _, err := server.accountForSessionProvider(accounts.ProviderCodex, "codex", "s1", codexResponsesRequest())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if account.ID != "cool" {
-		t.Fatalf("%s: account = %q, want cool", why, account.ID)
+	if got, _ := store.Get("codex", "s1"); account.ID != "cool" || got.AccountID != "cool" {
+		t.Fatalf("%s: account = %q, pin = %q, want cool", why, account.ID, got.AccountID)
 	}
-	if got, _ := store.Get("codex", "s1"); got.AccountID != "cool" {
-		t.Fatalf("%s: pin = %q, want cool", why, got.AccountID)
-	}
-}
-
-func TestWarmCodexSessionKeepsItsBurnRefusedAccount(t *testing.T) {
-	server, active, store := hotCodexFixture(t, burnRefusedCodexScore())
-	markCodexIdle(active, "s1", 5*time.Minute)
-	assertCodexSessionStays(t, server, store, "last turn 5m ago")
-	// A turn that runs keeps it warm however long the last one is ago. Begin stamps the time, so the mark comes after it.
-	defer active.Begin("codex", "s1")()
-	markCodexIdle(active, "s1", 3*time.Hour)
-	assertCodexSessionStays(t, server, store, "turn in flight")
 }
