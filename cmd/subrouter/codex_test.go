@@ -195,6 +195,7 @@ func TestTheServerThatRemoteControlLeavesReachesThePool(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("SUBROUTER_CODEX_BIN", bin)
+	t.Setenv("SUBROUTER_CODEX_ACCOUNT_ID", "codex-work")
 	if err := codex([]string{"remote-control", "start"}); err != nil {
 		t.Fatal(err)
 	}
@@ -204,8 +205,8 @@ func TestTheServerThatRemoteControlLeavesReachesThePool(t *testing.T) {
 	}
 	_, address, _ := strings.Cut(string(words), "model_providers.subrouter.base_url=\"")
 	address, _, given := strings.Cut(address, "/v1\"")
-	if !given {
-		t.Fatalf("the server was given no address: %s", words)
+	if !given || !strings.Contains(string(words), `"X-Subrouter-Account-ID"="codex-work"`) {
+		t.Fatalf("the server was given no address, or not the account that is pinned: %s", words)
 	}
 	answer, err := http.Get(address + "/_subrouter/health")
 	if err != nil {
