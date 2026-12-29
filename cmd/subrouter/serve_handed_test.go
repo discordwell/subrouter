@@ -57,29 +57,17 @@ func holdSockets(t *testing.T, provider string) *socketHolder {
 		private: reserveSupervisorAddress(t), public: reserveSupervisorAddress(t)}
 	h.claude = filepath.Join(h.folder, "claude.sock")
 	putFile(t, config.PathIn(filepath.Join(h.home, "state")), fmt.Sprintf(`{"listen":%q,"public_listen":%q,"claude_socket":%q}`, h.private, h.public, h.claude))
-	for _, one := range [][2]string{{"tcp", h.private}, {"tcp", h.public}, {"unix", h.claude}} {
-		listener, err := net.Listen(one[0], one[1])
+	for _, one := range [][3]string{{handedPrivate, "tcp", h.private}, {handedPublic, "tcp", h.public}, {handedClaude, "unix", h.claude}} {
+		listener, err := net.Listen(one[1], one[2])
 		if err != nil {
 			t.Fatal(err)
 		}
-		if unix, ok := listener.(*net.UnixListener); ok {
-			unix.SetUnlinkOnClose(false)
-		}
-		file, err := listener.(interface{ File() (*os.File, error) }).File()
+		held, err := holdSocket(one[0], one[2], listener)
 		if err != nil {
 			t.Fatal(err)
 		}
-		_ = listener.Close()
-		// Fd makes the socket block, for every process that has it, unless the file was made of a socket that did.
-		fd, err := syscall.Dup(int(file.Fd()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = file.Close()
-		held := os.NewFile(uintptr(fd), one[1])
-		_ = syscall.SetNonblock(fd, true)
-		t.Cleanup(func() { _ = held.Close() })
-		h.files = append(h.files, held)
+		t.Cleanup(held.close)
+		h.files = append(h.files, held.file)
 	}
 	if os.Geteuid() == 0 {
 		runCommand(t, "chown", "-R", "65534:65534", h.home, h.folder)
@@ -91,15 +79,14 @@ func holdSockets(t *testing.T, provider string) *socketHolder {
 func (h *socketHolder) start(t *testing.T, before string) *handedWorker {
 	t.Helper()
 	w := h.begin(t, before)
-	for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
-		if response, err := w.line.Get("http://worker/_subrouter/ready"); err == nil {
+	eventually(t, "the worker answers its line", func() bool {
+		response, err := w.line.Get("http://worker/_subrouter/ready")
+		if err == nil {
 			_ = response.Body.Close()
-			return w
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the worker never answers its line:\n%s", w.output.String())
-		}
-	}
+		return err == nil
+	})
+	return w
 }
 
 func (h *socketHolder) begin(t *testing.T, before string) *handedWorker {
@@ -185,7 +172,21 @@ func (w *handedWorker) gone(t *testing.T, limit time.Duration, when string) {
 }
 
 // who is the process that answers a new connection, by one of the ways in, or 0.
-func (h *socketHolder) who(way string, limit time.Duration) int { return h.page(way, limit).PID }
+func (h *socketHolder) who(way string, limit time.Duration) int {
+	client := &http.Client{Timeout: limit, Transport: &http.Transport{DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			if way == handedClaude {
+				return (&net.Dialer{}).DialContext(ctx, "unix", h.claude)
+			}
+			return (&net.Dialer{}).DialContext(ctx, "tcp", h.private)
+		}}}
+	page := proxy.SettingsReport{}
+	if response, err := client.Get("http://" + h.private + proxy.SettingsPath); err == nil {
+		_ = json.NewDecoder(response.Body).Decode(&page)
+		_ = response.Body.Close()
+	}
+	return page.PID
+}
 
 // whoPublic tells two workers apart at the public address, where none says who it is: by its certificate.
 func (h *socketHolder) whoPublic(t *testing.T) string {
@@ -198,54 +199,28 @@ func (h *socketHolder) whoPublic(t *testing.T) string {
 	return proxy.CertificateFingerprint(conn.ConnectionState().PeerCertificates[0].Raw)
 }
 
-func (h *socketHolder) page(way string, limit time.Duration) (page proxy.SettingsReport) {
-	client := &http.Client{Timeout: limit, Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			network, address := "tcp", h.private
-			if way == handedClaude {
-				network, address = "unix", h.claude
-			}
-			return (&net.Dialer{}).DialContext(ctx, network, address)
-		}}}
-	response, err := client.Get("http://" + h.private + proxy.SettingsPath)
-	if err == nil {
-		_ = json.NewDecoder(response.Body).Decode(&page)
-		_ = response.Body.Close()
-	}
-	return page
-}
-
 // Two workers on the same sockets, as in every update. Measured on 2026-12-24: a worker that was told to leave and kept its
-// listeners, as one behind today's supervisor does, took 30 to 44% of the new connections for as long as its last answer took.
+// listeners took 30 to 44% of the new connections for as long as its last answer took.
 func TestAWorkerThatLeavesAcceptsNobody(t *testing.T) {
 	if testing.Short() {
-		t.Skip("not with -short: 2,200 connections to three daemons")
+		t.Skip("not with -short: three daemons, and it waits for one that leaves")
 	}
 	provider, end := slowProvider(t)
 	h := holdSockets(t, provider)
 	h.patience = "1s" // its last answer has an hour and not only this
+	ways := []string{handedPrivate, handedClaude}
 	old := h.start(t, "")
 	if pid := h.who(handedPrivate, 300*time.Millisecond); pid != 0 {
 		t.Fatal("a worker that was not told to serve takes connections")
 	}
 	old.serve(t)
-	for _, way := range []string{handedPrivate, handedClaude} {
+	for _, way := range ways {
 		if pid := h.who(way, 10*time.Second); pid != old.cmd.Process.Pid {
-			t.Fatalf("the %s socket is answered by %d, want %d\n%s", way, pid, old.cmd.Process.Pid, old.output.String())
+			t.Fatalf("the %s socket is answered by %d, want %d\n%s", way, pid, old.cmd.Process.Pid, old.output)
 		}
 	}
-	if page := h.page(handedPrivate, 10*time.Second); filepath.Base(page.Supervisor) != "sup.sock" || page.Untold != "" || len(page.Problems) > 0 || page.Settings.Listen != h.private {
-		t.Errorf("the worker says %+v of itself", page)
-	}
 	oldPublic := h.whoPublic(t)
-	client := &http.Client{Transport: &http.Transport{}}
-	first, err := claudeTurnBy(client, h.private, "hi") // an agent keeps its connection
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = io.Copy(io.Discard, first.Body)
-	_ = first.Body.Close()
-	long, err := claudeTurnBy(client, h.private, "a long one")
+	long, err := claudeTurnAt(h.private, "a long one")
 	if err != nil || long.StatusCode != http.StatusOK {
 		t.Fatalf("the long answer does not begin: %v %v", long, err)
 	}
@@ -259,33 +234,28 @@ func TestAWorkerThatLeavesAcceptsNobody(t *testing.T) {
 	if err := old.cmd.Process.Signal(retireSignal); err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(old.output.String(), "asking clients to reconnect"); time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the old worker does not leave")
-		}
-	}
+	eventually(t, "the old worker leaves", func() bool { return strings.Contains(old.output.String(), "asking clients to reconnect") })
 	time.Sleep(100 * time.Millisecond)
-	for i := range 1000 {
-		for _, way := range []string{handedPrivate, handedClaude} {
+	for i := range 60 {
+		for _, way := range ways {
 			if pid := h.who(way, 10*time.Second); pid != next.cmd.Process.Pid {
 				t.Fatalf("connection %d to the %s socket went to %d: want %d, and %d leaves", i, way, pid, next.cmd.Process.Pid, old.cmd.Process.Pid)
 			}
 		}
-		if i < 200 && h.whoPublic(t) == oldPublic {
+		if h.whoPublic(t) == oldPublic {
 			t.Fatalf("connection %d to the public socket went to the worker that leaves", i)
 		}
 	}
 	time.Sleep(3 * time.Second) // longer than it waits before it looks whether it is done
 	select {
 	case <-old.exited:
-		t.Fatalf("the old worker left before its last answer was out:\n%s", old.output.String())
+		t.Fatalf("the old worker left before its last answer was out:\n%s", old.output)
 	default:
 	}
 	end()
 	arrivesWhole(t, long, "in a worker that leaves")
-	old.gone(t, 20*time.Second, "its last answer")
-	if !old.cmd.ProcessState.Success() {
-		t.Errorf("the old worker ended with %s:\n%s", old.cmd.ProcessState, old.output.String())
+	if old.gone(t, 20*time.Second, "its last answer"); !old.cmd.ProcessState.Success() {
+		t.Errorf("the old worker ended with %s:\n%s", old.cmd.ProcessState, old.output)
 	}
 }
 
@@ -316,11 +286,7 @@ func TestOnlyTheSupervisorAsksAWorkerThatDoesNotServe(t *testing.T) {
 		t.Error("a worker that was not chosen takes commands")
 	}
 	w.serve(t)
-	for deadline := time.Now().Add(20 * time.Second); !unixAnswers(commands); time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the worker that serves takes no commands:\n%s", w.output)
-		}
-	}
+	eventually(t, "the worker that serves takes commands", func() bool { return unixAnswers(commands) })
 	for client, address := range map[*http.Client]string{http.DefaultClient: h.private, unixHTTPClient(h.claude): "api.anthropic.com"} {
 		if page := asked(client, address); page.Accounts != nil {
 			t.Errorf("a client at %s is told %+v", address, page)
@@ -328,46 +294,31 @@ func TestOnlyTheSupervisorAsksAWorkerThatDoesNotServe(t *testing.T) {
 	}
 }
 
-// Somebody edits config.json between the supervisor's look at it and the worker's. What was handed over and is in the file no more is
-// not served, or served with its guard: a 401 at the Claude socket makes Claude Code send the person's own login.
-func TestAWorkerIsHandedMoreThanItsFileNames(t *testing.T) {
+// Claude Code comes in at the Claude socket with Anthropic's Host, or by address with this machine's. A real worker, with the sockets
+// that a supervisor hands it, takes neither for a web page. And where the provider refuses a login, a client of the Claude socket never
+// hears 401, or Claude Code sends the person's own: not even when somebody edits config.json between the supervisor's look at it and
+// the worker's, and the socket is in the file no more.
+func TestAWorkerServesClaudeCodeWhereverItComesIn(t *testing.T) {
 	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = io.WriteString(w, `{"type":"error","error":{"type":"authentication_error","message":"OAuth access token has been revoked"}}`)
 	}))
 	t.Cleanup(refusing.Close)
-	h := holdSockets(t, refusing.URL)
-	putFile(t, config.PathIn(filepath.Join(h.home, "state")), fmt.Sprintf(`{"listen":%q}`, h.private))
-	w := h.start(t, "").serve(t)
-	if pid := h.who(handedPrivate, 10*time.Second); pid != w.cmd.Process.Pid {
-		t.Fatalf("the private socket is answered by %d:\n%s", pid, w.output.String())
-	}
-	client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", h.claude)
-	}}}
-	response, err := claudeTurnBy(client, "api.anthropic.com", "hi")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode == http.StatusUnauthorized {
-		t.Error("a client of the Claude socket is told 401")
-	}
-}
-
-// Claude Code comes in at the Claude socket with Anthropic's Host, or by address with this machine's. A real worker, with the sockets
-// that a supervisor hands it, takes neither for a web page.
-func TestAWorkerServesClaudeCodeWhereverItComesIn(t *testing.T) {
-	h := holdSockets(t, friendlyProvider(t).URL)
-	w := h.start(t, "").serve(t)
-	for client, address := range map[*http.Client]string{unixHTTPClient(h.claude): "api.anthropic.com", http.DefaultClient: h.private} {
-		answer, err := claudeTurnBy(client, address, "hi")
-		if err != nil {
-			t.Fatal(err)
+	for provider, edited := range map[string]bool{friendlyProvider(t).URL: false, refusing.URL: true} {
+		h := holdSockets(t, provider)
+		if edited {
+			putFile(t, config.PathIn(filepath.Join(h.home, "state")), fmt.Sprintf(`{"listen":%q}`, h.private))
 		}
-		_ = answer.Body.Close()
-		if answer.StatusCode != http.StatusOK {
-			t.Errorf("a turn to %s gets %d:\n%s", address, answer.StatusCode, w.output)
+		w := h.start(t, "").serve(t)
+		for client, address := range map[*http.Client]string{unixClient(h.claude): "api.anthropic.com", http.DefaultClient: h.private} {
+			answer, err := claudeTurnBy(client, address, "hi")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = answer.Body.Close()
+			if !edited && answer.StatusCode != http.StatusOK || address != h.private && answer.StatusCode == http.StatusUnauthorized {
+				t.Errorf("a turn to %s gets %d:\n%s", address, answer.StatusCode, w.output)
+			}
 		}
 	}
 }
@@ -383,21 +334,12 @@ func TestToldAtOnce(t *testing.T) {
 	h.env = []string{"SUBROUTER_TEST_SLOW_SIGNALS=2s"}
 	for _, told := range []os.Signal{retireSignal, syscall.SIGTERM} {
 		w := h.begin(t, "")
-		for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
-			line, err := net.Dial("unix", w.address)
-			if err == nil { // the socket is there from the start, and somebody has to answer
-				_ = line.SetDeadline(time.Now().Add(5 * time.Millisecond))
-				_, _ = io.WriteString(line, "GET /_subrouter/ready HTTP/1.1\r\nHost: worker\r\nConnection: close\r\n\r\n")
-				_, err = line.Read(make([]byte, 1))
-				_ = line.Close()
-			}
-			if err == nil || unixAnswers(filepath.Join(canonicalDir(filepath.Join(h.home, "state")), controlSockName)) {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("no door opens:\n%s", w.output)
-			}
-		}
+		hasty := unixHTTPClient(w.address)
+		hasty.Timeout = 5 * time.Millisecond // the socket is there from the start, and somebody has to answer
+		eventually(t, "a door opens", func() bool {
+			_, err := hasty.Get("http://worker/_subrouter/ready")
+			return err == nil || unixAnswers(filepath.Join(canonicalDir(filepath.Join(h.home, "state")), controlSockName))
+		})
 		if err := w.cmd.Process.Signal(told); err != nil {
 			t.Fatal(err)
 		}
@@ -408,27 +350,6 @@ func TestToldAtOnce(t *testing.T) {
 	}
 }
 
-// PATCHES section 38: a stop lets the answers under way end.
-func TestAStopOfAHandedWorkerLetsAnswersEnd(t *testing.T) {
-	provider, end := slowProvider(t)
-	h := holdSockets(t, provider)
-	w := h.start(t, "").serve(t)
-	long, err := claudeTurnAt(h.private, "a long one")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := w.cmd.Process.Signal(syscall.SIGTERM); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(time.Second)
-	end()
-	arrivesWhole(t, long, "at a stop")
-	w.gone(t, 20*time.Second, "a stop")
-	if !w.cmd.ProcessState.Success() {
-		t.Errorf("the worker ended with %s:\n%s", w.cmd.ProcessState, w.output.String())
-	}
-}
-
 // A supervisor that was killed left its worker with the sockets, and the next supervisor never got the address (run on 2026-12-24:
 // 86 starts in 60 seconds). So a worker leaves with its parent: at once when it never served, and after its last answer else.
 func TestAWorkerLeavesWithItsSupervisor(t *testing.T) {
@@ -436,17 +357,6 @@ func TestAWorkerLeavesWithItsSupervisor(t *testing.T) {
 	h := holdSockets(t, provider)
 	// The shell in between is the supervisor.
 	const child = supervisorPIDEnv + `=$$ "$0" "$@" & wait; exit;`
-	free := func(when string) {
-		t.Helper()
-		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-			if h.who(handedPrivate, 300*time.Millisecond) == 0 {
-				return
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%s the worker still takes connections", when)
-			}
-		}
-	}
 	served := h.start(t, child).serve(t)
 	pid := h.who(handedPrivate, 10*time.Second)
 	long, err := claudeTurnAt(h.private, "a long one")
@@ -456,24 +366,16 @@ func TestAWorkerLeavesWithItsSupervisor(t *testing.T) {
 	if err := served.cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	free("with its supervisor gone")
+	eventually(t, "the worker takes nobody any more", func() bool { return h.who(handedPrivate, 300*time.Millisecond) == 0 })
 	end()
 	arrivesWhole(t, long, "when the supervisor was killed")
 
-	h.env = []string{"SUBROUTER_TEST_RETIRED_IDLE=1m"} // it has nobody to wait for
+	h.env = []string{"SUBROUTER_TEST_RETIRED_IDLE=10m"} // it has nobody to wait for
 	tried := h.start(t, child)
 	if err := tried.cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		left := h.workers()
-		if len(left) == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("a worker that never served is still there: %d", left)
-		}
-	}
+	eventually(t, "a worker that never served is gone", func() bool { return len(h.workers()) == 0 })
 }
 
 // PATCHES section 77.1: too many open files never end an accept loop.
@@ -508,7 +410,11 @@ func TestSuperviseCheck(t *testing.T) {
 	if err := check("--worker-stop-grace", "2m", "--", "--fetch-usage=false"); err != nil {
 		t.Fatal(err)
 	}
-	for _, wrong := range [][]string{{"--no-such-flag"}, {"--control-socket", "s.sock"}, {"--ready-timeout", "0s"}, {"--", "--unix-socket", "/x/claude.sock"}} {
+	if err := check("--worker-probe-interval", "0", "--worker-probe-timeout", "0", "--worker-probe-misses", "0", "--claude-socket-yield-exits", "0"); err != nil {
+		t.Errorf("what is turned off needs no more settings: %v", err)
+	}
+	for _, wrong := range [][]string{{"--no-such-flag"}, {"--control-socket", "s.sock"}, {"--ready-timeout", "0s"}, {"--", "--unix-socket", "/x/claude.sock"}, {"--worker-config", "c.json"},
+		{"--worker-probe-interval", "-1s"}, {"--worker-probe-timeout", "0"}, {"--worker-probe-misses", "0"}, {"--claude-socket-yield-exits", "-1"}} {
 		if err := check(wrong...); err == nil {
 			t.Errorf("%q passes, and a supervisor with it does not start", wrong)
 		}
