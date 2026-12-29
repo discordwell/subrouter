@@ -18,7 +18,9 @@ import (
 // RateLimitResetResult is the per-account outcome of a rate-limit reset
 // request, whether the account was a single target or part of an --all sweep.
 type RateLimitResetResult struct {
+	// Email is the id that a request takes, often a codex-owner-<hash>, and Name what a person reads for it, as in `sr status`.
 	Email         string                         `json:"email"`
+	Name          string                         `json:"name,omitempty"`
 	Eligible      bool                           `json:"eligible"`
 	Reset         bool                           `json:"reset"`
 	DryRun        bool                           `json:"dry_run,omitempty"`
@@ -305,6 +307,7 @@ func (s Server) scanRateLimitReset(ctx context.Context, minWait int64) (rateLimi
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
 	candidates := make([]rateLimitResetCandidate, 0, len(storedAccounts))
+	names := accounts.CodexRecordNames(storedAccounts, accounts.StoredCodexAccount.DisplayName)
 	var mu sync.Mutex
 	for i := range storedAccounts {
 		stored := storedAccounts[i]
@@ -320,6 +323,7 @@ func (s Server) scanRateLimitReset(ctx context.Context, minWait int64) (rateLimi
 			if !ok || account.Token == "" {
 				return
 			}
+			account.Label = names[stored.Email]
 			details, err := accounts.FetchCodexUsageDetails(ctx, s.AccountRef.client, account)
 			if err != nil {
 				// Skipped, as before #366 (not taken); counted as serving so

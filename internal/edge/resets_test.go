@@ -422,6 +422,25 @@ var resets = []Scenario{
 			{words: "Codex, and half the week is left", commands: "a; a --yes", hold: &Account{Week: 50, Codex: true}},
 		})
 	}},
+	{"he-uses-the-resets-of-all-codex-accounts", virtual, func(s *Stage) {
+		// The daemon keeps each account under a hash. Before he uses up a reset he reads whose it is.
+		s.World.byHand = true
+		m := s.lab.machine("m", "SUBROUTER_AUTO_RESET=")
+		m.up()
+		all := []*Account{{Name: "a", WeekRolls: hours(100)}, {Name: "b", WeekRolls: hours(60)}}
+		for _, a := range all {
+			a.Codex, a.Week, a.Resets = true, 100, []*Reset{reset("reset_0", 200), reset("reset_1", 300)}
+		}
+		m.hold(all...)
+		s.types(m, "reset", "--candidates")
+		s.types(m, "reset", "--all")
+		s.types(m, "reset", "--all", "--yes")
+		for _, a := range all {
+			if a.used() != "1 0" {
+				s.judge.broke(resetOnceNeverLapses, "%s: used %s, and not 1 0", a.Name, a.used())
+			}
+		}
+	}},
 	{"he-uses-a-reset-while-only-the-answers-tell-his-limits", virtual, func(s *Stage) {
 		// Nobody may read the usage page any more, and a chat goes on. Its answers say that more of Fable is used than the page did.
 		s.World.byHand = true
@@ -897,12 +916,7 @@ func (s *Stage) byHand(all []hand) {
 				who = m.inside(a)
 			}
 			args := append([]string{map[bool]string{false: "claude", true: "codex"}[a.Codex], "reset", who}, strings.Fields(flags)...)
-			said, err := m.tries(args...)
-			if err != nil {
-				said = strings.TrimSpace(said + "\n" + err.Error())
-			}
-			s.say("$ sr %s\n    %s", strings.Join(args, " "), strings.ReplaceAll(said, "\n", "\n    "))
-			time.Sleep(time.Minute)
+			s.types(m, args...)
 		}
 		m.leaves()
 		if h.uses == "" {
@@ -912,6 +926,16 @@ func (s *Stage) byHand(all []hand) {
 			s.judge.broke(resetOnceNeverLapses, "%s: used %s, and not %s", h.words, got, h.uses)
 		}
 	}
+}
+
+// types is a command of sr that he gives, what it says, and a minute.
+func (s *Stage) types(m *Machine, args ...string) {
+	said, err := m.tries(args...)
+	if err != nil {
+		said = strings.TrimSpace(said + "\n" + err.Error())
+	}
+	s.say("$ sr %s\n    %s", strings.Join(args, " "), strings.ReplaceAll(said, "\n", "\n    "))
+	time.Sleep(time.Minute)
 }
 
 // claimed does something a minute after the first request for a reset of the machine's first account.

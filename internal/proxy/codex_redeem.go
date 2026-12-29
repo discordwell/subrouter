@@ -70,7 +70,7 @@ const (
 // what became of it (last_claim.go).
 func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask redeemAsk) RateLimitResetResult {
 	ref, key := s.AccountRef, autoResetKey(account)
-	result := RateLimitResetResult{Email: account.ID, DryRun: ask.dryRun}
+	result := RateLimitResetResult{Email: account.ID, Name: account.Label, DryRun: ask.dryRun}
 	var earlier autoResetLatch
 	asks := false
 	if !ask.dryRun {
