@@ -517,7 +517,8 @@ func TestTheTraceOfALoginShowsNoToken(t *testing.T) {
 
 // Whose login ~/.codex has after sr, sr pick and sr switch. To look changes nothing: a switch takes the account out of the pool, so
 // it needs a word for it, typed or chosen. None goes to an account that is spent, nor to one whose address has the digits of a number
-// that is not in the list. Your own login lies in one place alone, since a refresh token works once.
+// that is not in the list. OpenCode and pi are here too, and get no login: a refresh token works once, and the first of three that
+// renewed it signed the others out. A key they get, unless they have a login of their own.
 func TestWhoseLoginASwitchLeavesInCodex(t *testing.T) {
 	const alice, bob, key = "alice@example.com", "user12@example.com", "apikey:paid"
 	spent := func(active bool) proxy.AccountUsageStatus {
@@ -526,6 +527,8 @@ func TestWhoseLoginASwitchLeavesInCodex(t *testing.T) {
 	fresh := spent(false)
 	fresh.Windows = claudeWindows(0, 1)
 	const lacks = "exhausted; recommended"
+	half := codexRow("half@example.com", false, 50, 50) // which stands above bob in the table: its week ends later
+	half.Windows[1].ResetAfterSeconds++
 	page := func(rows ...proxy.AccountUsageStatus) []proxy.AccountUsageStatus { return rows }
 	for name, test := range map[string]struct {
 		line, typed string
@@ -536,7 +539,7 @@ func TestWhoseLoginASwitchLeavesInCodex(t *testing.T) {
 		"pick takes the one that the daemon recommends": {"pick", "", page(codexRow(alice, true, 0, 80), codexRow(bob, false, 0, 1)), alice, bob, bob, alice},
 		"pick stays on it":                               {"pick", "", page(codexRow(bob, true, 20, 20)), bob, bob, "Already", ""},
 		"pick finds none with anything left":             {"pick", "", page(codexRow(bob, true, 100, 100)), bob, bob, "no recommended account has quota", ""},
-		"to look at a spent login":                       {"", "", page(codexRow(alice, true, 100, 100), codexRow(bob, false, 1, 1)), alice, alice, lacks + ": " + bob, "Switched to"},
+		"to look at a spent login":                       {"", "", page(codexRow(alice, true, 100, 100), half, codexRow(bob, false, 1, 1)), alice, alice, lacks + ": " + bob, "Switched to"},
 		"a name is the answer to the question":           {"", bob + "\n", page(codexRow(alice, true, 100, 100), codexRow(bob, false, 1, 1)), alice, bob, "Switched to " + bob, ""},
 		"the active login of another vendor is spent":    {"", "", page(spent(true), codexRow(bob, false, 0, 1)), alice, alice, "Switch to", lacks},
 		"a key and another vendor are left":              {"", "", page(fresh, codexRow(alice, true, 0, 100), proxy.AccountUsageStatus{AccountStatus: proxy.AccountStatus{ID: key, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeAPIKey}}), alice, alice, "Switch to", lacks},
@@ -555,6 +558,10 @@ func TestWhoseLoginASwitchLeavesInCodex(t *testing.T) {
 			home := sandboxHostConfig(t)
 			t.Setenv("XDG_DATA_HOME", "")
 			t.Setenv("PI_CODING_AGENT_DIR", "")
+			openCode, pi := filepath.Join(home, ".local/share/opencode/auth.json"), filepath.Join(home, ".pi/agent/auth.json")
+			putFile(t, openCode, `{"anthropic":{"key":"theirs"}}`)
+			putFile(t, pi, `{"openai":{"type":"oauth","refresh":"theirs"}}`)
+			others := []string{readFile(t, openCode), readFile(t, pi)}
 			store := accounts.DefaultCodexStore()
 			for _, email := range []string{alice, bob} {
 				saveCodexRecord(t, store, email, accounts.CodexOAuthOriginIsolatedServerLogin, testCodexAuth(email, "pool-"+email))
@@ -589,10 +596,13 @@ func TestWhoseLoginASwitchLeavesInCodex(t *testing.T) {
 					t.Errorf("the pool still calls it a login of its own: %q (%v)", record.OAuthCredentialOrigin, err)
 				}
 			}
-			for path := range snapshotTree(t, home) {
-				if filepath.Base(path) == "auth.json" && path != ".codex/auth.json" {
-					t.Errorf("a login lies at %s too", path)
-				}
+			var has struct{ OpenAI, Anthropic struct{ Type, Key string } }
+			if body := readFile(t, openCode); test.then != key && body != others[0] || test.then == key &&
+				(json.Unmarshal([]byte(body), &has) != nil || has.OpenAI.Type != "api" || has.OpenAI.Key != "sk-test" || has.Anthropic.Key != "theirs") {
+				t.Errorf("OpenCode has %s", body)
+			}
+			if body := readFile(t, pi); body != others[1] {
+				t.Errorf("pi, which has a login of its own, has %s", body)
 			}
 		})
 	}
