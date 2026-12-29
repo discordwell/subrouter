@@ -152,7 +152,7 @@ func weigh(tests map[string]*verdict, all []seenBy, most float64) {
 			v.word = notAsked
 		case v.all < 5:
 			v.word = blind
-		case v.risk > most:
+		case v.risk > most || v.met < min(10, v.all):
 			v.word = undecided
 		default:
 			v.word = needless
