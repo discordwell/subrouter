@@ -167,6 +167,9 @@ func playForReal(t *testing.T, s Scenario, dir string) (p Played) {
 	realRuns <- true
 	defer func() { <-realRuns }()
 	must(os.MkdirAll(dir, 0o700))
+	if *seed == 0 {
+		defer os.RemoveAll(dir) // with -count=2 it is played again there
+	}
 	ca := newAuthority(filepath.Join(dir, "ca.pem"))
 	w := newWorld()
 	proxy, stop := w.serveAsProxy(ca)
@@ -178,6 +181,7 @@ func playForReal(t *testing.T, s Scenario, dir string) (p Played) {
 				_ = d.cmd.Process.Kill()
 				_ = d.cmd.Wait()
 			}
+			portsLeft() <- d.port
 			if t.Failed() {
 				log, _ := os.ReadFile(d.log.Name())
 				t.Logf("the end of %s's log:\n%s", d.name, log[max(0, len(log)-3000):])
