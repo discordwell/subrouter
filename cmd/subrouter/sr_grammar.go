@@ -59,8 +59,9 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 		}
 	}
 	// The environment names the machine for this one command, before the storage that this machine is set to: a box takes what it
-	// can do, and "local" keeps every command here.
-	if c.box != nil && explicitServerTarget() != "" && !explicitLocalServerTarget() {
+	// can do, and "local" keeps every command here. A shared server where this user works takes them without being named.
+	_, shared := sharedServer(explicitServerTarget())
+	if c.box != nil && (shared || explicitServerTarget() != "" && !explicitLocalServerTarget()) {
 		server, ok, err := r.selectedRemoteServer()
 		if err != nil {
 			// A name that is no box ends the command: the accounts here are not the ones that it is for.
@@ -70,7 +71,7 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 			return c.box(r, ctx, server, args)
 		}
 	}
-	if c.team != nil && !explicitLocalServerTarget() {
+	if c.team != nil && !shared && !explicitLocalServerTarget() {
 		stored, err := cloudModeConfig()
 		if err != nil {
 			return fmt.Errorf("load credential storage: %w", err)

@@ -126,7 +126,7 @@ func TestCompleteOffersWhatEachPositionTakes(t *testing.T) {
 		// No argument there, no such place, or a line that the command refuses. The names here are not another box's, and none is a new one.
 		{"plot _", "-", ""}, {"remove alice@example.com _", "-", ""}, {"claude rename work _", "-", ""}, {"claude remove --server box _", "-", ""},
 		{"codex add --token _", "-", ""}, {"codex remove claude _", "-", ""}, {"claude remove codex w", "-", ""}, {"zzzz _", "-", ""},
-		{"claude REMOVE _", "-", ""}, {"Completion _", "-", ""}, {"claude addr --new w", "-", ""}, {"server _", "-", ""},
+		{"claude REMOVE _", "-", ""}, {"Completion _", "-", ""}, {"claude addr --new w", "-", ""}, {"server _", "use", ""},
 		// Behind --, or an option that stands before the verb, all is the agent's.
 		{"codex -- li", "-", ""}, {"claude -- remove _", "-", ""}, {"codex -m _", "-", ""}, {"codex -m o3 li", "-", ""}, {"claude --account _", "-", ""},
 		{"claude --new re", "-", ""}, {"claude --server _", "-", ""}, {"codex --email x _", "-", ""},
@@ -150,7 +150,7 @@ func TestCompleteOffersWhatEachPositionTakes(t *testing.T) {
 
 	// Another name for a command is taken and not offered, and of the real Codex's own commands none is.
 	m := completionMachine(t, true)
-	for typed, hidden := range map[string]string{"": "__complete ls rm use breadcrumbs why server cx", "claude": "ls rm use upload", "codex": "ls rm use login logout exec completion"} {
+	for typed, hidden := range map[string]string{"": "__complete ls rm use breadcrumbs why cx", "claude": "ls rm use upload", "codex": "ls rm use login logout exec completion"} {
 		offered := m.complete(append(strings.Fields(typed), "")...)
 		for _, word := range strings.Fields(hidden) {
 			if slices.Contains(offered, word) || len(offered) == 0 {

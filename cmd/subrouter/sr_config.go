@@ -158,6 +158,10 @@ func configLines(settings config.Settings) (lines [][2]string) {
 				slices.Sort(said[1:])
 				lines = append(lines, [2]string{key + "." + box.Name, strings.Join(said, ", ")})
 			}
+		case []config.SharedServer:
+			for _, one := range field {
+				lines = append(lines, [2]string{key + "." + one.Name, redactedURL(one.Address)})
+			}
 		case config.Access:
 			lines = append(lines, [2]string{key, strings.Join(append(slices.Clone(field.Users), field.Tags...), ", ")})
 		case bool:

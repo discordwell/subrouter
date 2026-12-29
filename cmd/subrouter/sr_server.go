@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -268,6 +269,39 @@ func (r srRunner) pickRemoteAccount(ctx context.Context, server srServerConfig) 
 	}
 	displayUsageRows(r.out, r.programOrSubrouter(), []srUsageRow{*target}, false)
 	fmt.Fprintf(r.out, "Server %s recommended for new sessions: %s\n", server.Name, displayUsageAccountName(*target))
+	return nil
+}
+
+// statusShared shows the accounts of a tenant's place on a shared server: no daemon here knows them.
+func (r srRunner) statusShared(ctx context.Context, server srServerConfig, opts srStatusOptions) error {
+	switch {
+	case opts.why || chatIDPattern.MatchString(opts.account):
+		return fmt.Errorf("%s says neither why an account takes chats nor where a chat is: only whoever runs it can ask that there", server.Name)
+	case opts.account != "" && !opts.json:
+		return r.statusOneRemote(ctx, server, opts.account)
+	}
+	usage, available, err := r.fetchServerUsageStatuses(ctx, server)
+	if err != nil {
+		return err
+	}
+	if !available {
+		return r.listServerAccounts(ctx, server, nil)
+	}
+	rows := usageRowsFromServerUsageStatuses(usage, server.Name)
+	if opts.json {
+		rows = slices.DeleteFunc(rows, func(row srUsageRow) bool {
+			return !strings.Contains(strings.ToLower(row.email), strings.ToLower(opts.account))
+		})
+		return writeSRStatusJSON(r.out, rows, time.Now(), nil, "")
+	}
+	fmt.Fprintln(r.out, r.serverHeading(server))
+	if len(rows) == 0 {
+		fmt.Fprintf(r.out, "No accounts at your place there. To add one: %s add\n", r.programOrSubrouter())
+		return nil
+	}
+	displayUsageRows(r.out, r.programOrSubrouter(), rows, false)
+	printRowNotes(r.out, r.programOrSubrouter(), rows)
+	printAccountCountSummary(r.out, rows)
 	return nil
 }
 

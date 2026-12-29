@@ -44,7 +44,18 @@ func (r srRunner) boxStatus(ctx context.Context, args []string) error {
 }
 
 func (r srRunner) listBoxes(ctx context.Context) error {
+	settings, _, _, _ := config.Load(daemonFolder())
+	for _, one := range settings.SharedServers {
+		next := "To work there: %s server use " + one.Name
+		if strings.EqualFold(one.Name, settings.WorksOn) {
+			next = "You work there. To end that: %s server use local"
+		}
+		fmt.Fprintf(r.out, "%s at %s is a shared server where you have a tenant's key. "+next+"\n", one.Name, redactedURL(one.Address), r.programOrSubrouter())
+	}
 	report, available, err := fetchSettings(r, ctx, true)
+	if len(settings.SharedServers) > 0 && (err != nil || !available || len(report.Settings.Boxes) == 0) {
+		return nil
+	}
 	if err != nil || !available {
 		return r.noDaemonPage(err)
 	}
@@ -111,6 +122,7 @@ func (r srRunner) addBox(ctx context.Context, args []string) error {
 	ssh := flags.String("ssh", "", "")
 	shares := flags.Bool("shares-clients", false, "")
 	keep := flags.Bool("keep-tokens", false, "")
+	tenant := flags.String("tenant-key", "", "")
 	if len(args) > 1 && strings.Contains(args[1], "://") { // sr remote add <name> <url>
 		args = slices.Insert(slices.Clone(args), 1, "--url")
 	}
@@ -124,6 +136,9 @@ func (r srRunner) addBox(ctx context.Context, args []string) error {
 		return usage
 	}
 	given["address"] = given["address"] || given["url"]
+	if given["tenant-key"] {
+		return r.addSharedServer(name, *address, *tenant)
+	}
 	if *token == "-" && *admin == "-" {
 		return errors.New("standard input holds one token: give the other in a file")
 	}
@@ -180,6 +195,51 @@ func (r srRunner) addBox(ctx context.Context, args []string) error {
 	return nil
 }
 
+// addSharedServer keeps the key of a tenant's place (config.SharedServer): the key itself, or a file that has it.
+func (r srRunner) addSharedServer(name, address, key string) error {
+	if !strings.HasPrefix(key, "srt_") {
+		var err error
+		if key, err = r.readTokenFile(key); err != nil {
+			return err
+		}
+	}
+	one := config.SharedServer{Name: name, Address: strings.TrimRight(strings.TrimSpace(address), "/"), Key: config.Secret(key)}
+	return r.changeSharedServers(fmt.Sprintf("%s is kept, with your key for it. To work there and not on this machine: %[2]s server use %[1]s", name, r.programOrSubrouter()), func(settings *config.Settings) {
+		if i := slices.IndexFunc(settings.SharedServers, func(o config.SharedServer) bool { return strings.EqualFold(o.Name, name) }); i >= 0 {
+			if one.Address == "" {
+				one.Address = settings.SharedServers[i].Address
+			}
+			settings.SharedServers[i] = one
+			return
+		}
+		settings.SharedServers = append(settings.SharedServers, one)
+	})
+}
+
+func (r srRunner) useSharedServer(_ context.Context, args []string) error {
+	if len(args) != 1 {
+		return r.usageError("server use")
+	}
+	server, shared := sharedServer(args[0])
+	if !shared && !isLocalServerName(args[0]) {
+		return fmt.Errorf("there is no shared server %q. A box needs no such word: this machine's daemon takes each chat to the box that serves it. For a server where you have a tenant's key: %s server add <name> --url <url> --tenant-key <key>", args[0], r.programOrSubrouter())
+	}
+	program := r.programOrSubrouter()
+	done := fmt.Sprintf("%[1]s codex, %[1]s claude and the commands for accounts work on this machine.", program)
+	if shared {
+		done = fmt.Sprintf("%[1]s codex, %[1]s claude and the commands for accounts work on %[2]s from now on, with the accounts of your place there. To end that: %[1]s server use local", program, server.Name)
+	}
+	return r.changeSharedServers(done, func(settings *config.Settings) { settings.WorksOn = server.Name })
+}
+
+func (r srRunner) changeSharedServers(done string, change func(*config.Settings)) error {
+	err := changeSettings("", func(settings *config.Settings) error { change(settings); return nil })
+	if err == nil {
+		fmt.Fprintln(r.out, done)
+	}
+	return err
+}
+
 func waysOf(report proxy.SettingsReport, name string) map[string]proxy.BoxWays {
 	for known, ways := range report.Ways {
 		if strings.EqualFold(known, name) {
@@ -194,6 +254,14 @@ func (r srRunner) removeBox(ctx context.Context, args []string) error {
 		return r.usageError("box remove")
 	}
 	name := args[0]
+	if _, shared := sharedServer(name); shared {
+		return r.changeSharedServers("Removed "+name+". Your key for it is gone from this machine.", func(settings *config.Settings) {
+			settings.SharedServers = slices.DeleteFunc(settings.SharedServers, func(o config.SharedServer) bool { return strings.EqualFold(o.Name, name) })
+			if strings.EqualFold(settings.WorksOn, name) {
+				settings.WorksOn = ""
+			}
+		})
+	}
 	if err := changeSettings("boxes."+name, func(settings *config.Settings) error {
 		before := len(settings.Boxes)
 		settings.Boxes = slices.DeleteFunc(settings.Boxes, func(b config.Box) bool { return strings.EqualFold(b.Name, name) })

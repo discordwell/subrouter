@@ -21,6 +21,9 @@ import (
 // Set changes one setting by its key, as the file spells it: listen, tailscale_access.users, accounts.<name>.keep. Without a
 // value the key goes back to its default. What it leaves is good: a value that would not count is refused.
 func Set(settings *Settings, key string, value *string) error {
+	if key == "shared_servers" {
+		return errors.New("a shared server is not set here: sr server add <name> --url <url> --tenant-key <key>")
+	}
 	if key == "boxes" || strings.HasPrefix(key, "boxes.") {
 		return errors.New("a box is not set here: sr box add and sr box remove")
 	}
@@ -154,7 +157,7 @@ func unknownKey(key string) error {
 		known = append(known, number.Key)
 	}
 	for name := range Default().Fields() {
-		if name != "boxes" && name != "accounts" && name != "tailscale_access" && !slices.Contains(known, name) {
+		if name != "boxes" && name != "shared_servers" && name != "accounts" && name != "tailscale_access" && !slices.Contains(known, name) {
 			known = append(known, name)
 		}
 	}

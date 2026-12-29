@@ -340,6 +340,10 @@ func codexHomeConfiguresNotify() bool {
 // takes each chat to the box that serves it. SUBROUTER_CODEX_SERVER can name this machine. SUBROUTER_SERVER is for account
 // commands and changes no Codex launch (PATCHES §29.5).
 func codexTarget(warn io.Writer) (baseURL string, own bool, err error) {
+	if shared, ok := sharedServer(strings.TrimSpace(os.Getenv("SUBROUTER_CODEX_SERVER"))); ok && strings.TrimSpace(os.Getenv("SUBROUTER_CODEX_BASE_URL")) == "" {
+		baseURL, err = codexBaseURLForServer(shared)
+		return baseURL, false, err
+	}
 	stored, err := cloudModeConfig()
 	if err != nil {
 		return "", false, fmt.Errorf("load cmux.com login: %w", err)
