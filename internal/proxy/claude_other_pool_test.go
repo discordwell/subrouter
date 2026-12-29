@@ -4,149 +4,111 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 )
 
-// PATCHES §130. On a Claude account whose week the usage endpoint reads as
-// 100%, Anthropic answered Haiku 200 ("allowed_warning", 7d utilization 0.99)
-// and Opus and Sonnet 429. A model outside the Fable, Opus and Sonnet families
-// is the other pool: ranked on the same windows, a full one read as all but
-// spent, so it is served there; the families' turns are still refused before
-// any request reaches Anthropic, in the same session, after Haiku's answer
-// reported the week at 0.99.
-func TestAModelOutsideTheFamiliesIsServedOnASpentWeek(t *testing.T) {
-	now := time.Now()
-	spent := []accounts.UsageWindow{
-		sevenDay(100, now.Add(72*time.Hour)),
-		{Name: fableWindow, UsedPercent: 31, LimitWindowSeconds: 7 * 24 * 3600, Feature: models.Fable,
-			ResetAt: now.Add(72 * time.Hour), ResetAfterSeconds: 72 * 3600},
-	}
-	var upstreamModels []string
-	var calls atomic.Int64
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		body := make([]byte, 4096)
-		n, _ := r.Body.Read(body)
-		upstreamModels = append(upstreamModels, string(body[:n]))
-		// What Anthropic sent with Haiku's 200, measured: the week at 0.99.
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Anthropic-Ratelimit-Unified-Status", "allowed_warning")
-		w.Header().Set("Anthropic-Ratelimit-Unified-7d-Status", "allowed_warning")
-		w.Header().Set("Anthropic-Ratelimit-Unified-7d-Utilization", "0.99")
-		w.Header().Set("Anthropic-Ratelimit-Unified-7d-Reset", strconv.FormatInt(now.Add(72*time.Hour).Unix(), 10))
-		w.Write([]byte(`{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"model":"claude-haiku-4-5","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`))
-	}))
-	defer upstream.Close()
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	account := accounts.Account{ID: "work", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-work", CredentialVersion: "v1"}
-	handler := Server{
-		Sessions:       store,
-		ClaudeUpstream: mustParseURL(t, upstream.URL),
-		// An AccountRef, so an answer's quota headers are learned, as on a daemon.
-		AccountRef:   &AccountRef{accounts: []accounts.Account{account}, store: accounts.CodexStore{Dir: t.TempDir()}},
-		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{scoreFromUsageWindows(accounts.ProviderClaude, "work", spent)})),
-		MaxBodyBytes: 1 << 20,
-		RefreshAccountFn: func(_ context.Context, candidate accounts.Account) (accounts.Account, error) {
-			return candidate, nil
-		},
-	}.Handler()
-	turn := func(model, session string) *httptest.ResponseRecorder {
-		req := requestFromHere(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"`+model+`","max_tokens":5,"messages":[{"role":"user","content":"ok"}]}`))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Subrouter-Agent", "claude")
-		req.Header.Set("X-Subrouter-Session", session)
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, req)
-		return response
-	}
-
-	haiku := turn("claude-haiku-4-5", "session-haiku")
-	if haiku.Code != http.StatusOK || haiku.Header().Get("X-Subrouter-Account") != "work" {
-		t.Fatalf("haiku: status %d account %q body %s, want 200 from work", haiku.Code, haiku.Header().Get("X-Subrouter-Account"), haiku.Body.String())
-	}
-	before := calls.Load()
-	for _, model := range []string{"claude-opus-4-8", "claude-sonnet-4-5", "claude-fable-5"} {
-		refused := turn(model, "session-haiku")
-		if refused.Code != http.StatusServiceUnavailable || !strings.Contains(refused.Body.String(), "no non-exhausted claude accounts available") {
-			t.Fatalf("%s: status %d body %q, want the spent pool's 503", model, refused.Code, refused.Body.String())
-		}
-	}
-	if got := calls.Load() - before; got != 0 {
-		t.Fatalf("the families' refused turns sent %d requests to Anthropic, want none", got)
-	}
-}
-
-// The same, where there is a choice. Until 2026-12-28 the budget read a spent week as nothing left for Haiku too, so Haiku went
-// by the names of the accounts, a paid key came first, and a daemon called a box that would have served it full.
+// Anthropic serves Haiku on a week that is spent for the large models. Until 2026-12-28 the budget read such a week as
+// nothing left for Haiku too, so Haiku went by the names of the accounts, a paid key came first, and a daemon called a box
+// that would have served it full.
 func TestHaikuOnSpentWeeksGoesWhereItsFiveHoursHaveRoom(t *testing.T) {
-	const haiku = `{"model":"claude-haiku-5","messages":[{"role":"user","content":"hi"}]}`
 	now := time.Now()
 	spent := func(five, week float64) string { return e2eUsage(now, five, 3*time.Hour, week, 60*time.Hour) }
 	box := newE2EBox(t, map[string]string{"theirs": spent(5, 100)})
-	for name, c := range map[string]struct {
-		own  map[string]string
-		want string
-	}{
-		"another of its own": {map[string]string{"a-full": spent(97, 100), "b": spent(5, 100)}, "b"},
-		"a box":              {map[string]string{"a-full": spent(97, 100)}, "theirs"},
-		"one with a week":    {map[string]string{"a": spent(5, 100), "b": spent(5, 60)}, "b"},
+	for want, own := range map[string]map[string]string{
+		"b":      {"a-full": spent(97, 100), "b": spent(5, 100)},
+		"theirs": {"a-full": spent(97, 100)},
+		"c":      {"a": spent(5, 100), "c": spent(5, 60)}, // the one with a week
 	} {
-		t.Run(name, func(t *testing.T) {
-			laptop := newE2ELaptop(t, c.own, named("box", box.newPool()))
-			laptop.server.Accounts = append(laptop.server.Accounts, accounts.Account{ID: "a-key", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeAPIKey, Token: "tok-a-key"})
-			e2ePrime(t, laptop.server.firstPeer())
-			got, err := e2eDoBody(t.Context(), newProxyTestServer(t, laptop.server.Handler()).URL, "for "+c.want, haiku, nil)
-			if err != nil || got.ServedBy != c.want {
-				t.Errorf("it was served by %+v %v, want %s", got, err, c.want)
-			}
-		})
+		laptop := newE2ELaptop(t, own, named("box", box.newPool()))
+		laptop.server.Accounts = append(laptop.server.Accounts, accounts.Account{ID: "a-key", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeAPIKey, Token: "tok-a-key"})
+		e2ePrime(t, laptop.server.firstPeer())
+		got, err := e2eDoBody(t.Context(), newProxyTestServer(t, laptop.server.Handler()).URL, "for "+want, `{"model":"claude-haiku-5","messages":[{"role":"user","content":"hi"}]}`, nil)
+		if err != nil || got.ServedBy != want {
+			t.Errorf("it was served by %+v %v, want %s", got, err, want)
+		}
 	}
 }
 
-// A family's rejection marks the account as a whole until its reset. That mark
-// holds every family but not the other pool, which Anthropic still admits; a
-// rejection of an other-pool turn holds it.
-func TestAnAccountWideMarkHoldsTheFamiliesButNotTheOtherPool(t *testing.T) {
-	now := time.Now()
-	server := Server{SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-		scoreFromUsageWindows(accounts.ProviderClaude, "work", []accounts.UsageWindow{sevenDay(60, now.Add(72*time.Hour))}),
-	}))}
-	account := accounts.Account{ID: "work", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}
-	rejected := http.Header{}
-	rejected.Set("Anthropic-Ratelimit-Unified-Status", "rejected")
-	rejected.Set("Anthropic-Ratelimit-Unified-7d-Status", "rejected")
-	rejected.Set("Anthropic-Ratelimit-Unified-7d-Reset", "4102444800")
-	held := func(pool string) bool {
-		scheduler := server.SchedulerRef.Get().ForModel(pool)
-		_, blocked := server.SchedulerRef.ExplicitBlockedUntilFor(accounts.ProviderClaude, "work", pool, now)
-		return scheduler.Exhausted(accounts.ProviderClaude, "work") || blocked
-	}
-
-	server.markAccountExhaustedFromResponseForAccount(account, models.Opus, http.StatusTooManyRequests, rejected)
-	for _, pool := range []string{models.Opus, models.Sonnet, models.Fable, ""} {
-		if !held(pool) {
-			t.Errorf("after Opus's rejection, %q is not held", pool)
+// So a large model that is refused for the week says nothing of Haiku, and a Haiku that is refused holds the account back
+// from all (PATCHES §130). Whoever is held back is told so, and Anthropic is not asked.
+func TestARefusalForTheWeekSaysNothingOfHaiku(t *testing.T) {
+	server, _, _ := opusPoolServer(t, 1, 1)
+	server.Accounts = server.Accounts[:1]
+	server.SchedulerRef.Set(selectacct.NewScheduler([]selectacct.Score{scoreFromUsageWindows(accounts.ProviderClaude, "one@example.com", []accounts.UsageWindow{sevenDay(60, time.Now().Add(72*time.Hour))})}))
+	refuses, asked := false, 0
+	server.Transport = bedrockRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		if asked++; !refuses {
+			return paidAnswer(200, "application/json", []byte(`{"type":"message"}`)), nil
+		}
+		refusal := opusRejected429()
+		refusal.Header.Set("Anthropic-Ratelimit-Unified-7d-Status", "rejected")
+		refusal.Header.Set("Anthropic-Ratelimit-Unified-7d-Reset", strconv.FormatInt(time.Now().Add(72*time.Hour).Unix(), 10))
+		return refusal, nil
+	})
+	const haiku = "claude-haiku-5"
+	for n, turn := range []struct {
+		model         string
+		refuses       bool
+		status, asked int
+	}{{models.Opus, true, 429, 1}, {models.Sonnet, false, 503, 0}, {haiku, false, 200, 1}, {models.Opus, false, 503, 0}, {haiku, true, 429, 1}, {haiku, false, 503, 0}} {
+		refuses, asked = turn.refuses, 0
+		client := httptest.NewRecorder()
+		server.Handler().ServeHTTP(client, opusHandlerRequest(t, "s", `{"model":"`+turn.model+`","messages":[]}`))
+		if client.Code != turn.status || asked != turn.asked {
+			t.Errorf("turn %d, of %s: %d, and Anthropic was asked %d times, want %d and %d: %s", n, turn.model, client.Code, asked, turn.status, turn.asked, client.Body)
 		}
 	}
-	if held(models.SmallPool) {
-		t.Errorf("after Opus's rejection, the other pool is held")
-	}
+}
 
-	server.markAccountExhaustedFromResponseForAccount(account, models.SmallPool, http.StatusTooManyRequests, rejected)
-	if !held(models.SmallPool) {
-		t.Errorf("after the other pool's own rejection, it is not held")
+// What an answer says of its account counts for the next chat, and not only once somebody reads the usage page: a chat that
+// begins goes past the account whose five hours the last answer used up. Haiku's answer is none for the large models. It
+// calls a spent week 99% used (measured), and an Opus turn that believed it would run into a refusal.
+func TestWhatAnAnswerSaysCountsForTheNextChat(t *testing.T) {
+	const haiku = "claude-haiku-5"
+	for _, row := range []struct {
+		first     string
+		week      float64 // what is used of it on each account
+		says      limits
+		next      string
+		status    int
+		wantAsked string
+	}{
+		{models.Opus, 20, "5h 20, 7d 20", models.Opus, 200, "one one"}, // whose week is lost first
+		{models.Opus, 20, "5h 100, 7d 20", models.Opus, 200, "one two"},
+		{haiku, 100, "5h 10, 7d 99", models.Opus, 503, "one"},
+	} {
+		server, _, _ := opusPoolServer(t, 1, 1)
+		var scores []selectacct.Score
+		for i := range server.Accounts {
+			server.Accounts[i].CredentialVersion = "v1"
+			scores = append(scores, scoreFromUsageWindows(accounts.ProviderClaude, server.Accounts[i].ID, []accounts.UsageWindow{fiveHour(10, time.Now().Add(time.Hour)), sevenDay(row.week, time.Now().Add([]time.Duration{20, 160}[i]*time.Hour))}))
+		}
+		server.AccountRef = &AccountRef{accounts: server.Accounts, store: accounts.CodexStore{Dir: t.TempDir()}}
+		server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) { return account, nil }
+		server.SchedulerRef.Set(selectacct.NewScheduler(scores))
+		var asked []string
+		server.Transport = bedrockRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			asked = append(asked, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer tok-"))
+			answer := paidAnswer(200, "application/json", []byte(`{"type":"message"}`))
+			for name, value := range row.says.headers() {
+				answer.Header[name] = []string{strings.Replace(value[0], "rejected", "allowed_warning", 1)}
+			}
+			return answer, nil
+		})
+		var client *httptest.ResponseRecorder
+		for chat, model := range []string{row.first, row.next} {
+			client = httptest.NewRecorder()
+			server.Handler().ServeHTTP(client, opusHandlerRequest(t, strconv.Itoa(chat), `{"model":"`+model+`","messages":[]}`))
+		}
+		if got := strings.Join(asked, " "); client.Code != row.status || got != row.wantAsked {
+			t.Errorf("%s and then %s, after an answer that says %s: %d from %q, want %d from %q: %s", row.first, row.next, row.says, client.Code, got, row.status, row.wantAsked, client.Body)
+		}
 	}
 }
