@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/providers"
 )
 
@@ -26,8 +25,6 @@ func withUsageHistoryMaxBytes(limit int64) usageHistoryOption {
 func keeping(shares map[string]float64) func() map[string]float64 {
 	return func() map[string]float64 { return shares }
 }
-
-func (l *tokenUsageLRU[V]) len() int { return l.order.Len() }
 
 // WithTokenUsageClock sets the recorder's clock, including for the
 // compaction the constructor runs.
@@ -55,10 +52,6 @@ const fableWindow = "oauth-apps-weekly"
 func (r *AccountRef) fetchAccountUsageWindowsLive(ctx context.Context, client *http.Client, account accounts.Account) ([]accounts.UsageWindow, error) {
 	windows, _, _, _, err := r.fetchAccountUsageLive(ctx, client, account)
 	return windows, err
-}
-
-func OpenAccountRefContext(ctx context.Context, store accounts.CodexStore, claudeStore agentclaude.Store, client *http.Client) (*AccountRef, error) {
-	return OpenAccountRefWithSources(ctx, store, claudeStore, client, nil)
 }
 
 func (r *AccountRef) UsageStatusesFresh(ctx context.Context) []AccountUsageStatus {
@@ -132,27 +125,6 @@ func (s *singleFlight) waiting() int {
 func (d *remotePoolDelegations) active(key string, now time.Time) bool {
 	_, ok := d.lookup(key, now)
 	return ok
-}
-
-// principal identifies who to charge, and never returns the raw bearer: the
-// first of ratePrincipals.
-func ratePrincipal(r *http.Request) (key, kind string) {
-	principals := ratePrincipals(r)
-	return principals[0].key, principals[0].kind
-}
-
-func codexUsageLimitExpiry(body []byte, now time.Time) (time.Time, bool) {
-	until, _, ok := codexUsageLimitHold(body, now)
-	return until, ok
-}
-
-func (r *AccountRef) cachedClaudeSupplemental(account accounts.Account, now time.Time) ([]accounts.UsageWindow, bool) {
-	windows, _, ok := r.cachedClaudeSupplementalWithObservation(account, now)
-	return windows, ok
-}
-
-func (s Server) claudeOpusSubstituteResponse(r *http.Request, agentType, sessionID, userEmail, fableAccountID, reason string) (*http.Response, bool) {
-	return s.claudeOpusSubstituteResponseAcross(r, agentType, sessionID, userEmail, fableAccountID, fableAccountID, reason, nil)
 }
 
 // closed reports whether key's bucket has so many requests waiting (the

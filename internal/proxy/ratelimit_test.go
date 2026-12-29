@@ -78,10 +78,10 @@ func TestIdleBucketsAreEvicted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		limiter := newRateLimiter(RateLimitEnforce, nil)
 		for i := range 100 {
-			limiter.allow(fmt.Sprint(i))
+			limiter.allowAll([]string{fmt.Sprint(i)})
 		}
 		time.Sleep(publicRateIdleEviction + time.Minute)
-		if limiter.allow("fresh"); len(limiter.buckets) != 1 {
+		if limiter.allowAll([]string{"fresh"}); len(limiter.buckets) != 1 {
 			t.Errorf("%d callers are remembered, of whom one has asked lately", len(limiter.buckets))
 		}
 	})
