@@ -117,7 +117,7 @@ type layout struct {
 	bar     int // cells of the pace bar
 	chart   int // columns of the ceiling chart
 	wrap    int // wrap limit of a status line
-	maxRows int // a soft cap on the chart's rows
+	maxRows int // of the ceiling chart
 }
 
 func layoutFor(p Page) layout {
@@ -316,9 +316,9 @@ func leftOutNotes(m Model) []Note {
 	return notes
 }
 
-// chart draws the next 168 h of p's ceiling at this terminal's resolution.
-// Its row cap is soft: a peak too high for the cap at half-steps still draws
-// every half-step.
+// chart draws the next 168 h of p's ceiling at this terminal's resolution. A
+// peak that has no room at half-steps is cut off, and the top tick says so: the
+// ceiling of a single account is 168× an hour after its roll.
 func chart(p Provider, now time.Time, l layout, c paint) []string {
 	sw := l.chart
 	values := make([]float64, sw)
@@ -329,7 +329,8 @@ func chart(p Provider, now time.Time, l layout, c paint) []string {
 			peak = max(peak, v)
 		}
 	}
-	hi := max(2.0, math.Ceil(peak/0.5)*0.5)
+	top := 1.0 + 0.5*float64(l.maxRows)
+	hi := min(top, max(2.0, math.Ceil(peak/0.5)*0.5))
 	rows := int(math.RoundToEven((hi - 1.0) / 0.25))
 	if rows > l.maxRows {
 		rows = int(math.RoundToEven((hi - 1.0) / 0.5))
@@ -345,14 +346,14 @@ func chart(p Provider, now time.Time, l layout, c paint) []string {
 	for r := rows - 1; r >= 0; r-- {
 		var cells strings.Builder
 		for _, h := range heights {
-			top := -1
+			last := -1
 			if h > 0 {
-				top = max(0, int(math.Ceil(h))-1)
+				last = max(0, int(math.Ceil(h))-1)
 			}
 			switch {
-			case r < top:
+			case r < last:
 				cells.WriteString(c.span(sgrDeep, "░"))
-			case r == top:
+			case r == last:
 				cells.WriteString(c.span(sgrBlue, chartEighths[min(7, int((h-float64(r))*8))]))
 			default:
 				cells.WriteByte(' ')
@@ -362,6 +363,9 @@ func chart(p Provider, now time.Time, l layout, c paint) []string {
 		tick, edge := "", "│"
 		if math.Abs(val*2-math.RoundToEven(val*2)) < 1e-9 {
 			tick, edge = fmt.Sprintf("%.1f×", val), "┤"
+		}
+		if r == rows-1 && peak > top {
+			tick = "≥" + tick
 		}
 		lines = append(lines, c.span(sgrDim, padLeft(tick, 6))+c.span(sgrDim, edge)+" "+cells.String())
 	}
