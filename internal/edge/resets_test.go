@@ -423,6 +423,32 @@ var resets = []Scenario{
 		fails := slices.Repeat([]ClaimAnswer{{Status: 500}}, 4)
 		s.fates([]fate{answered(false, true, "500 four times", "1 0", fails...), answered(true, true, "500 four times", "1 0", fails...)})
 	}},
+	{"the-usage-pages-get-slow-in-the-evening", virtual, func(s *Stage) {
+		// A slow reading is a reading: what is used with a quick page is used with this one, and at the same time.
+		evening := func(words string, takes int, a *Account) fate {
+			f := fate{words: fmt.Sprintf("Claude, %s, and a page takes %d seconds", words, takes), uses: "1", hold: only(a), pace: 10, lasts: 3}
+			if a.Codex {
+				f.words, f.model = "Codex"+f.words[len("Claude"):], gpt
+			}
+			f.meanwhile = func(m *Machine) {
+				time.Sleep(20 * time.Minute)
+				m.lab.set(m.accounts()[0].Name, func(a *Account) {
+					if a.SlowUsage = time.Duration(takes) * time.Second; a.Resets == nil {
+						a.Week, a.Resets = 95, []*Reset{reset("week_reset", 2)} // which only the page tells, since nobody works
+					}
+				})
+			}
+			return f
+		}
+		comes, ends := evening("the last hour of a reset that comes in that evening", 25, one(100)), evening("the last hour of a credit", 20, codexOne(100, reset("credit", 2.5)))
+		comes.idle, ends.idle = true, true
+		s.fates([]fate{
+			evening("the week is used up", 12, one(100, reset("week_reset", 500))),
+			evening("the week is used up", 20, codexOne(100, reset("credit", 500))),
+			comes,
+			ends,
+		})
+	}},
 	{"he-uses-a-saved-reset-himself", virtual, func(s *Stage) {
 		s.byHand([]hand{
 			{words: "the week is used up", commands: "a", hold: &Account{Week: 100}},

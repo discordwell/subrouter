@@ -64,7 +64,6 @@ const (
 	oauthProfilePath = "/api/oauth/profile"
 	// resetClaimTimeout is Claude Code's claim timeout.
 	resetClaimTimeout  = 25 * time.Second
-	resetReadTimeout   = 10 * time.Second
 	resetResponseLimit = 1 << 20
 )
 
@@ -545,13 +544,13 @@ func FetchResetStatus(ctx context.Context, client *http.Client, accessToken stri
 	if client == nil {
 		return nil, nil, errNoResetClient
 	}
-	ctx, cancel := context.WithTimeout(ctx, resetReadTimeout)
+	ctx, cancel := context.WithTimeout(ctx, accounts.UsagePageTimeout)
 	defer cancel()
 	req, err := newResetRequest(ctx, http.MethodGet, resetStatusPath, accessToken, nil)
 	if err != nil {
 		return nil, nil, err
 	}
-	res, err := client.Do(req)
+	res, err := accounts.Patient(client).Do(req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -587,7 +586,7 @@ func FetchResetProfile(ctx context.Context, client *http.Client, accessToken str
 	if client == nil {
 		return ResetProfile{}, errNoResetClient
 	}
-	ctx, cancel := context.WithTimeout(ctx, resetReadTimeout)
+	ctx, cancel := context.WithTimeout(ctx, accounts.UsagePageTimeout)
 	defer cancel()
 	req, err := newResetRequest(ctx, http.MethodGet, oauthProfilePath, accessToken, nil)
 	if err != nil {
@@ -595,7 +594,7 @@ func FetchResetProfile(ctx context.Context, client *http.Client, accessToken str
 	}
 	req.Header.Del("anthropic-beta")
 	req.Header.Set("Cache-Control", "no-cache")
-	res, err := client.Do(req)
+	res, err := accounts.Patient(client).Do(req)
 	if err != nil {
 		return ResetProfile{}, err
 	}
@@ -726,7 +725,7 @@ func ClaimReset(ctx context.Context, client *http.Client, accessToken, organizat
 	if err != nil {
 		return ResetClaim{Result: ResetResultError}, err
 	}
-	res, err := client.Do(req)
+	res, err := accounts.Patient(client).Do(req)
 	if err != nil {
 		return ResetClaim{Result: ResetResultError}, fmt.Errorf("claim not answered: %w", err)
 	}

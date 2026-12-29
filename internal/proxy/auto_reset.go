@@ -79,7 +79,7 @@ const (
 	autoResetCreditListEvery = 10 * time.Minute
 	// autoResetConsiderTimeout bounds one decision at the wall: a Codex
 	// decision may read the credit list once.
-	autoResetConsiderTimeout = 20 * time.Second
+	autoResetConsiderTimeout = accounts.UsagePageTimeout + 5*time.Second
 	// codexFiveHourWindow: a Codex usage limit whose reset is further away
 	// than this cannot be the five-hour window, so it is the week's.
 	codexFiveHourWindow = 5 * time.Hour

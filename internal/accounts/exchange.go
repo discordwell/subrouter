@@ -36,13 +36,27 @@ func Exchange(ctx context.Context, client *http.Client, req *http.Request) (*htt
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		WroteHeaders: func() { clock.Reset(exchangeAnswer) },
 	})
-	patient := *client
-	patient.Timeout = 0
-	res, err := patient.Do(req.WithContext(ctx))
+	res, err := Patient(client).Do(req.WithContext(ctx))
 	if err != nil {
 		return nil, nil, err
 	}
 	defer res.Body.Close()
 	body, err := io.ReadAll(res.Body)
 	return res, body, err
+}
+
+// UsagePageTimeout is how long a provider may take over a page about an account's usage or
+// saved resets, whoever asks. It outlasts a slow evening: nobody goes by a page that was given
+// up, and a saved reset can then end unused. Who waits for one may leave earlier.
+const UsagePageTimeout = 30 * time.Second
+
+// Patient is client without a limit of its own, for a request whose context has the one that
+// counts.
+func Patient(client *http.Client) *http.Client {
+	if client == nil {
+		return nil
+	}
+	patient := *client
+	patient.Timeout = 0
+	return &patient
 }

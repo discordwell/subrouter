@@ -207,6 +207,28 @@ func TestARefreshThatFailsMakesNoReadingYounger(t *testing.T) {
 	})
 }
 
+// A provider takes 20 seconds over its page. Whoever looks gets the last figures before that, and
+// the next look has the new ones.
+func TestWhoLooksWaitsNoLongerThanBeforeForASlowPage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const a, pageTakes = "a@example.com", 20 * time.Second
+		pages := &openAIPages{used: map[string]float64{a: 40}, slow: map[string]time.Duration{}}
+		s := codexDaemon(t, pages)
+		s.AccountRef.client.Timeout = 15 * time.Second // as serve has it
+		s.usagePage(t, "")
+		time.Sleep(usageWindowsTTL)
+		pages.change(func() { pages.used[a], pages.slow[a] = 70, pageTakes })
+		for look, used := range []float64{40, 70} {
+			asked := time.Now()
+			row := s.usagePage(t, "")[a]
+			if waited := time.Since(asked); waited >= pageTakes || len(row.Windows) != 1 || row.Windows[0].UsedPercent != used {
+				t.Errorf("look %d has %+v after %s, want %v%% used", look+1, row.Windows, waited, used)
+			}
+			time.Sleep(usageStatusCacheTTL)
+		}
+	})
+}
+
 // A round that places chats read the account since somebody last looked, and now the page fails.
 // What is shown is the newer reading.
 func TestThePageShowsTheNewestReadingWhileTheProviderFails(t *testing.T) {

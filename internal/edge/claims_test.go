@@ -236,7 +236,10 @@ var claims = []Scenario{
 		d.hold(&Account{Name: "a1", Week: 50, WeekRolls: hours(100), Resets: []*Reset{{ID: "week_reset_0", Ends: in(2)}}}, &Account{Name: "a2", Week: 97, WeekRolls: hours(150)})
 		c := d.chat("s1", opus)
 		c.turn()
-		s.set("a1", func(a *Account) { a.Week, a.ShyAfterClaim = 100, true })
+		// Nor can a reading tell what became of a claim that is given up before its answer, which takes long.
+		s.set("a1", func(a *Account) {
+			a.Week, a.ShyAfterClaim, a.NextClaims = 100, true, []ClaimAnswer{{Slow: 20 * time.Second}}
+		})
 		c.until(10*time.Second, 5)
 		s.say("the usage page refuses every question after the claim")
 		for range 3 {

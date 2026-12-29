@@ -20,8 +20,9 @@ type usageStatusSnapshot struct {
 }
 
 const (
-	// usagePageTimeout is how long a provider's usage page may take, whoever asked for it.
-	usagePageTimeout = 15 * time.Second
+	// usagePagePatience is how long a sweep that somebody looks at waits for one page. A slower
+	// one is read to its end (accounts.UsagePageTimeout), and the next sweep has it.
+	usagePagePatience = 15 * time.Second
 	// ScoreSweepTimeout is how long a round that scores the accounts waits for their pages in
 	// all when a chat, a command or a new worker waits for it. A slower page is read to its end,
 	// and the next round has it. A round that nobody waits for has usageScoreRefreshTimeout, or
@@ -656,6 +657,11 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 	// carries.)
 	sweepCtx, cancelSweep := context.WithTimeout(ctx, usageSweepTimeout)
 	defer cancelSweep()
+	readPage := func(account accounts.Account) usageWindowsRead {
+		pageCtx, cancel := context.WithTimeout(sweepCtx, usagePagePatience)
+		defer cancel()
+		return r.readUsageWindowsCached(pageCtx, r.client, account)
+	}
 	var wg sync.WaitGroup
 	width := accountFetchConcurrencyFor(len(storedAccounts) + len(claudeProfiles))
 	window := newOrderedFetchWindow(width)
@@ -751,7 +757,7 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 				return
 			}
 			r.replace(account)
-			if next.showRead(r.readUsageWindowsCached(sweepCtx, r.client, account)) {
+			if next.showRead(readPage(account)) {
 				r.showUsageBeside(&next, account)
 			}
 			// The read renews a login that OpenAI calls expired.
@@ -822,7 +828,7 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 				next.ComplimentaryReset = agentclaude.UnreadableResetInfo()
 			}
 			r.replace(account)
-			read := r.readUsageWindowsCached(sweepCtx, r.client, account)
+			read := readPage(account)
 			// The saved resets stand until an answer says otherwise, whatever became
 			// of this read (PATCHES §171.1).
 			if next.ComplimentaryReset == nil {
@@ -917,7 +923,7 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 						batch[accountIndex] = status
 						return
 					}
-					if status.showRead(r.readUsageWindowsCached(sweepCtx, r.client, refreshed)) {
+					if status.showRead(readPage(refreshed)) {
 						r.showUsageBeside(&status, refreshed)
 					}
 					status.QuotaUsageKnown = len(status.Windows) > 0

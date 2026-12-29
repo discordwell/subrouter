@@ -60,8 +60,10 @@ func ListRateLimitResetCredits(ctx context.Context, client *http.Client, account
 		return nil, fmt.Errorf("account has no access token")
 	}
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = &http.Client{}
 	}
+	ctx, cancel := context.WithTimeout(ctx, UsagePageTimeout)
+	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, codexRateLimitResetCreditsURL, nil)
 	if err != nil {
@@ -69,7 +71,7 @@ func ListRateLimitResetCredits(ctx context.Context, client *http.Client, account
 	}
 	applyCodexWhamHeaders(req, account)
 
-	res, err := client.Do(req)
+	res, err := Patient(client).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -103,8 +105,10 @@ func ConsumeRateLimitResetCredit(ctx context.Context, client *http.Client, accou
 		return RateLimitResetCredit{}, fmt.Errorf("account has no access token")
 	}
 	if client == nil {
-		client = &http.Client{Timeout: 20 * time.Second}
+		client = &http.Client{}
 	}
+	ctx, cancel := context.WithTimeout(ctx, UsagePageTimeout)
+	defer cancel()
 
 	body, err := json.Marshal(map[string]string{
 		"credit_id":         credit.ID,
@@ -121,7 +125,7 @@ func ConsumeRateLimitResetCredit(ctx context.Context, client *http.Client, accou
 	applyCodexWhamHeaders(req, account)
 	req.Header.Set("Content-Type", "application/json")
 
-	res, err := client.Do(req)
+	res, err := Patient(client).Do(req)
 	if err != nil {
 		return RateLimitResetCredit{}, err
 	}

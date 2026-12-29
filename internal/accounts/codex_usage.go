@@ -509,8 +509,10 @@ func FetchCodexUsageDetails(ctx context.Context, client *http.Client, account Ac
 		return CodexUsageDetails{}, fmt.Errorf("account has no access token")
 	}
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = &http.Client{}
 	}
+	ctx, cancel := context.WithTimeout(ctx, UsagePageTimeout)
+	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, codexUsageURL, nil)
 	if err != nil {
@@ -521,7 +523,7 @@ func FetchCodexUsageDetails(ctx context.Context, client *http.Client, account Ac
 		req.Header.Set("ChatGPT-Account-ID", account.AccountID)
 	}
 
-	res, err := client.Do(req)
+	res, err := Patient(client).Do(req)
 	if err != nil {
 		return CodexUsageDetails{}, err
 	}
