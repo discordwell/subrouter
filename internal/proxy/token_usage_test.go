@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -85,9 +86,11 @@ func newTestTokenUsageRecorder(path string) (*TokenUsageRecorder, *testTokenUsag
 func TestTokenUsageRecorderPersistsAndPrunes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "token-usage.jsonl")
 	now := time.Date(2026, 9, 26, 10, 30, 0, 0, time.UTC)
+	const besides = `"cache_write_5m_input_tokens":2,"cache_write_1h_input_tokens":2,"cache_rebuilds":{"first":2},"cache_rebuild_write_tokens":{"first":2},"account_switches":2,"account_switch_input_tokens":2,` +
+		`"account_switches_in_request":2,"ttfb_count":2,"ttfb_ms_sum":2,"ttfb_ms_max":2,"ttfb_ms_buckets":[2],"duration_count":2,"duration_ms_sum":2,"duration_ms_max":2,"duration_ms_buckets":[2],"stop_reasons":{"stop":2},"upstream_errors":{"500":2}`
 	line := func(at time.Time, account string) string {
 		return `{"hour":"` + at.Truncate(time.Hour).Format(time.RFC3339) + `","provider":"codex","account_id":"` + account + `","model":"gpt-5","client":"a","requests":2,"requests_without_usage":0,` +
-			`"input_tokens":10,"cached_input_tokens":4,"cache_write_input_tokens":0,"output_tokens":3,"reasoning_output_tokens":1}` + "\n"
+			`"input_tokens":10,"cached_input_tokens":4,"cache_write_input_tokens":0,"output_tokens":3,"reasoning_output_tokens":1,` + besides + `}` + "\n"
 	}
 	earlier := line(now.Add(-time.Hour), "acct-1")
 	if err := os.WriteFile(path, []byte(line(now.AddDate(0, 0, -31), "old")+earlier+earlier+"not json\n"), 0o600); err != nil {
@@ -111,6 +114,16 @@ func TestTokenUsageRecorderPersistsAndPrunes(t *testing.T) {
 	rows, err := open().Rows(now.AddDate(0, 0, -40))
 	if err != nil || len(rows) != 2 || rows[0].Hour != "2026-09-26T09:00:00Z" || rows[0].Requests != 4 || rows[0].InputTokens != 20 || rows[0].CachedInputTokens != 8 || rows[0].OutputTokens != 6 || rows[1].Requests != 1 || rows[1].InputTokens != 5 {
 		t.Fatalf("rows = %+v (%v), want four turns of the hour before, one of this hour, and none of a month ago", rows, err)
+	}
+	var had, has map[string]any
+	kept, _ := json.Marshal(rows[0])
+	if err := errors.Join(json.Unmarshal([]byte(earlier), &had), json.Unmarshal(kept, &has)); err != nil {
+		t.Fatal(err)
+	}
+	for name := range had {
+		if has[name] == nil {
+			t.Errorf("after an update %s of the days before is gone: %s", name, kept)
+		}
 	}
 	if body, _ := os.ReadFile(path); strings.Contains(string(body), `"old"`) {
 		t.Fatalf("the file still holds a row of 31 days ago:\n%s", body)
