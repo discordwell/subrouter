@@ -202,9 +202,6 @@ func (r *SchedulerRef) ExplicitBlockedUntilFor(
 	r.pruneExpired(now)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	if r.loginAlwaysOutLocked(provider, accountID) {
-		return time.Time{}, true
-	}
 	return r.explicitBlockedUntilLocked(provider, accountID, model, now)
 }
 
@@ -214,6 +211,9 @@ func (r *SchedulerRef) explicitBlockedUntilLocked(
 	model string,
 	now time.Time,
 ) (time.Time, bool) {
+	if r.loginAlwaysOutLocked(provider, accountID) {
+		return time.Time{}, true
+	}
 	marks := r.expiryMarksLocked(now)
 	var until time.Time
 	for _, key := range explicitMarkKeys(provider, accountID, model) {
@@ -1034,7 +1034,7 @@ func (r *SchedulerRef) expiryMarksLocked(now time.Time) map[string]time.Time {
 }
 
 // applyLoginsAlwaysOut zeroes every account that stays out for as long as it
-// has its login. The far reset keeps failover from trying it as a last resort.
+// has its login. BlockedUntilFor keeps failover from trying it as a last resort.
 func applyLoginsAlwaysOut(base Scheduler, blocked map[string]struct{}) Scheduler {
 	if len(blocked) == 0 {
 		return base
@@ -1063,7 +1063,7 @@ func applyLoginsAlwaysOut(base Scheduler, blocked map[string]struct{}) Scheduler
 		score.Headroom = 0
 		score.ShortHeadroom = 0
 		score.ModelScores = nil
-		score.ExhaustedResetAt, score.ExhaustedResetUnknown = time.Now().Add(365*24*time.Hour), false
+		score.ExhaustedResetAt, score.ExhaustedResetUnknown = time.Time{}, true
 		next.scores[scoreKey] = score
 	}
 	return next

@@ -447,6 +447,40 @@ func TestEveryProvidersLoginIsRefusedOnce(t *testing.T) {
 	}
 }
 
+// A person has a login of Claude and one of Codex under one address, and both are refused for good. Each is refused for itself:
+// both rows go on saying so, and neither refresh token goes out again however often somebody looks.
+func TestTwoLoginsOfOneAddressAreRefusedEachForItself(t *testing.T) {
+	isolateFromSecurityBinary(t)
+	t.Setenv("CODEX_HOME", t.TempDir())
+	const address = "work@example.com"
+	codex, claude := accounts.CodexStore{Dir: t.TempDir(), DisableActiveAuthSync: true}, agentclaude.Store{Dir: t.TempDir()}
+	ended := time.Now().Add(-time.Hour)
+	if err := errors.Join(codex.SaveStored(proxyStoredOAuthAccount(address, "codex", ended)),
+		claude.ImportProfileCredential(address, agentclaude.CredentialInfo{AccessToken: "claude", RefreshToken: "claude-refresh", ExpiresAt: ended.UnixMilli()})); err != nil {
+		t.Fatal(err)
+	}
+	var sent atomic.Int32
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		sent.Add(1)
+		return &http.Response{StatusCode: http.StatusBadRequest, Status: "400 Bad Request", Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":"invalid_grant"}`)), Request: r}, nil
+	})}
+	ref, err := OpenAccountRef(codex, claude, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := 0
+	for look := range 3 {
+		for _, row := range ref.UsageStatusesFresh(t.Context()) {
+			if look == 2 && !row.AuthValid && row.LoginUnusable != "" {
+				refused++
+			}
+		}
+	}
+	if refused != 2 || sent.Load() != 2 {
+		t.Errorf("%d of 2 logins count as refused, and their refresh tokens went out %d times, want 2", refused, sent.Load())
+	}
+}
+
 // A renewal that somebody forces is refused, and the access token is good for days more. The account is left alone for an hour,
 // and then it serves until its token ends. Its refresh token does not go out again.
 func TestALoginServesUntilItsAccessTokenEnds(t *testing.T) {
