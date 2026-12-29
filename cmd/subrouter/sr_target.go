@@ -96,10 +96,13 @@ func (r srRunner) noBox(name string, boxes []srServerConfig) error {
 	return fmt.Errorf("there is no box %q. There are: %s", name, strings.Join(names, ", "))
 }
 
-// resolveServer is the box of that name. A blank name is refused, since `--server ""` is what an unset shell variable gives.
+// resolveServer is the box or the shared server of that name. A blank name is refused, since `--server ""` is what an unset shell variable gives.
 func (r srRunner) resolveServer(name string) (srServerConfig, error) {
 	if strings.TrimSpace(name) == "" {
 		return srServerConfig{}, errors.New("--server needs the name of a box")
+	}
+	if shared, ok := sharedServer(name); ok {
+		return shared, nil
 	}
 	boxes, err := r.boxes(context.Background())
 	if err != nil {
