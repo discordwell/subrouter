@@ -140,7 +140,7 @@ charlie  Pro ($20)        10%    50%  20h    ?
 			row("bravo", "max 20x", 30, 20, 2*day+3*time.Hour),
 			{email: "key-one", provider: accounts.ProviderClaude, authMode: accounts.AuthModeAPIKey, planType: "api key",
 				costTier: "api-credits", costTierRank: 2, creditsExhaustedUntil: time.Now().Add(3*time.Hour + 5*time.Minute + 30*time.Second)},
-		}, `Claude · % left · spend order: plan > API key (pay_when_plans_are_spent) > 503 (paid extra usage is never used)
+		}, `Claude · % left · spend order: plan > API key, extra usage (pay_when_plans_are_spent) > 503
 Account  Plan            Week  Fable  Rolls  Resets  Status                       Spend          Extra usage
 ───────  ──────────────  ────  ─────  ─────  ──────  ───────────────────────────  ─────────────  ─────────────
 alpha    Max 20x ($200)   90%   100%  6d1h   ?                                    1 plan         $12.50/$50.00
