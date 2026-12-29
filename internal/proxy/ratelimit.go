@@ -23,13 +23,10 @@ import (
 // that another user also sits behind. A request presenting more than one
 // credential is charged to each (ratePrincipals).
 //
-// DEFAULTS ARE DELIBERATELY GENEROUS, and the default MODE is observe. A
-// limiter tuned too tight throttles our own fleet: a single fan-out session was
-// measured at ~1000 requests in 20 minutes (~0.8/s sustained, burstier in
-// peaks), and every one of those is real work. The same reasoning MachinePolicy
-// documents applies -- arming enforcement before reading real traffic is how a
-// guess becomes an outage -- so observe logs the decision it WOULD have made and
-// refuses nothing.
+// The limits are generous, because a limiter tuned too tight throttles our own
+// fleet: a single fan-out session was measured at ~1000 requests in 20 minutes
+// (~0.8/s sustained, burstier in peaks), and every one of those is real work.
+// serve enforces them unless --public-rate-limit says otherwise.
 const (
 	// publicRatePerSecond is ~25x the measured sustained rate of a heavy
 	// fan-out session. It is meant to stop a scanner or a runaway loop, not to
@@ -44,15 +41,14 @@ const (
 	publicRateIdleEviction = 10 * time.Minute
 )
 
-// RateLimitMode mirrors MachinePolicyMode: the same observe-then-enforce
-// discipline, for the same reason.
+// RateLimitMode is what --public-rate-limit says.
 type RateLimitMode string
 
 const (
 	// RateLimitOff disables the limiter entirely.
 	RateLimitOff RateLimitMode = "off"
-	// RateLimitObserve logs what it would have refused and refuses nothing.
-	// The default.
+	// RateLimitObserve logs what it would have refused and refuses nothing. A
+	// Server without a mode does this.
 	RateLimitObserve RateLimitMode = "observe"
 	// RateLimitEnforce returns 429.
 	RateLimitEnforce RateLimitMode = "enforce"
