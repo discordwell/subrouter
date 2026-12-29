@@ -52,18 +52,18 @@ what it sends, and in whose name
       a connection to api.anthropic.com
 how often: in an hour in which chats work | a night of eight hours | a quarter of an hour in which somebody looks | half an hour with three starts, once Anthropic refuses the two newest versions of Fable | half an hour in which the two machines know each other | ten minutes in which one is silent
 Claude, a plan
-  GET api.anthropic.com/api/oauth/usage?cedar_ember=1: every 3 min | 48 | every 2 min | 6 | every 5 min | 2
+  GET api.anthropic.com/api/oauth/usage?cedar_ember=1: every 3 min | 48 | every 2 min | 3 | every 5 min | 2
   POST platform.claude.com/v1/oauth/token: 0 | 1 | 0 | 0 | 0 | 0
 Claude, a saved reset ends in the night
   GET api.anthropic.com/api/oauth/profile: 0 | 1 | 0 | 0 | 0 | 0
-  GET api.anthropic.com/api/oauth/usage?cedar_ember=1: every 3 min | 49 | every 2 min | 6 | every 5 min | 2
+  GET api.anthropic.com/api/oauth/usage?cedar_ember=1: every 3 min | 49 | every 2 min | 3 | every 5 min | 2
   GET api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1: 0 | 2 | 0 | 0 | 0 | 0
   POST api.anthropic.com/api/organizations/org-c-reset-0001/reset_rate_limits: 0 | 1 | 0 | 0 | 0 | 0
   POST platform.claude.com/v1/oauth/token: 0 | 1 | 0 | 0 | 0 | 0
 Claude, a token that is good for a year
-  GET api.anthropic.com/api/oauth/usage?cedar_ember=1: every 3 min | 48 | every 2 min | 5 | every 5 min | 2
+  GET api.anthropic.com/api/oauth/usage?cedar_ember=1: every 3 min | 48 | every 2 min | 3 | every 5 min | 2
   GET api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1: 0 | 0 | every 15 min | 0 | every 30 min | 0
-  POST api.anthropic.com/v1/messages, asks any Fable: every 3 min | 48 | every 2 min | 5 | every 5 min | 2
+  POST api.anthropic.com/v1/messages, asks any Fable: every 3 min | 48 | every 2 min | 3 | every 5 min | 2
 Claude, its login has ended
   GET api.anthropic.com/api/oauth/usage?cedar_ember=1: every 2 min | 23 | 0 | 0 | 0 | 0
   POST api.anthropic.com/v1/messages, asks any Fable: every 2 min | 23 | 0 | 0 | 0 | 0
@@ -72,20 +72,20 @@ Claude, its organization is barred
   GET api.anthropic.com/api/oauth/usage?cedar_ember=1: 1 | 0 | 0 | 0 | 0 | 0
   POST api.anthropic.com/v1/messages, asks any Fable: 1 | 0 | 0 | 0 | 0 | 0
 Claude, its usage page fails
-  GET api.anthropic.com/api/oauth/usage?cedar_ember=1: every 3 min | 48 | every 2 min | 5 | every 5 min | 2
+  GET api.anthropic.com/api/oauth/usage?cedar_ember=1: every 3 min | 48 | every 2 min | 3 | every 5 min | 2
   GET api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1: 0 | 0 | every 15 min | 0 | every 30 min | 0
-  POST api.anthropic.com/v1/messages, asks any Fable: every 3 min | 48 | every 2 min | 5 | every 5 min | 2
+  POST api.anthropic.com/v1/messages, asks any Fable: every 3 min | 48 | every 2 min | 3 | every 5 min | 2
   POST platform.claude.com/v1/oauth/token: 0 | 1 | 0 | 0 | 0 | 0
 Claude, its usage page names no limit of Fable
-  GET api.anthropic.com/api/oauth/usage?cedar_ember=1: every 3 min | 48 | every 2 min | 6 | every 5 min | 2
-  POST api.anthropic.com/v1/messages, asks any Fable: every 3 min | 48 | every 2 min | 6 | every 5 min | 2
+  GET api.anthropic.com/api/oauth/usage?cedar_ember=1: every 3 min | 48 | every 2 min | 3 | every 5 min | 2
+  POST api.anthropic.com/v1/messages, asks any Fable: every 3 min | 48 | every 2 min | 3 | every 5 min | 2
   POST platform.claude.com/v1/oauth/token: 0 | 1 | 0 | 0 | 0 | 0
 Claude, its usage page puts everybody off with a 429
-  GET api.anthropic.com/api/oauth/usage?cedar_ember=1: every 5 min | 48 | every 10 min | 4 | every 5 min | 2
+  GET api.anthropic.com/api/oauth/usage?cedar_ember=1: every 5 min | 48 | every 10 min | 3 | every 5 min | 2
   POST platform.claude.com/v1/oauth/token: 0 | 1 | 0 | 0 | 0 | 0
 Claude, its week is used up until tomorrow
   GET api.anthropic.com/api/oauth/usage?cedar_ember=1: 0 | 24 | every 2 min | 0 | every 5 min | 2
-  POST api.anthropic.com/v1/messages, asks any Fable: every 15 min | 12 | 0 | 3 | every 15 min | 0
+  POST api.anthropic.com/v1/messages, asks any Fable: every 20 min | 12 | 0 | 1 | 0 | 0
   POST platform.claude.com/v1/oauth/token: 0 | 1 | 0 | 0 | 0 | 0
 Codex, a credit ends in the night
   GET chatgpt.com/backend-api/wham/rate-limit-reset-credits: 0 | 1 | 0 | 0 | 0 | 0
