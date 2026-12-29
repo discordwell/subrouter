@@ -618,6 +618,26 @@ func TestATurnThatMayRunStaysWithItsBoxUntilThatHasDecided(t *testing.T) {
 	})
 }
 
+// A provider may be running the turn of a chat that was only just given to its box. When the turn is sent again, the
+// daemon here may know a better place for the chat, and still no other box gets it, or it is paid for twice.
+func TestATurnThatMayRunIsPlacedNowhereElse(t *testing.T) {
+	inWorld(t, "here a b", func(w *world) {
+		w.likes.Store("s", "a")
+		breaks := time.Now().Add(30 * second)
+		w.box("a").says(func(rw http.ResponseWriter, r *http.Request) {
+			if w.likes.Store("s", "b"); time.Now().After(breaks) {
+				_, _ = io.WriteString(rw, "a")
+				return
+			}
+			rw.Header().Set(AgainOnlyHereHeader, "1")
+			again("the answer broke off")(rw, r)
+		})
+		if w.wants("the turn", w.ask("s"), "a", 30*second, 62*second); w.box("b").turns() > 0 {
+			t.Error("b had it while a provider may have been running it for a")
+		}
+	})
+}
+
 // What must have its failure at once: Codex goes over to HTTPS when a socket is refused, and a request can ask not to
 // be tried again. The first box that takes such a request has the last word on it.
 func TestWhatNeverWaits(t *testing.T) {
