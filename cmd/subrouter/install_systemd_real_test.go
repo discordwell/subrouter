@@ -294,3 +294,15 @@ func TestAServersInstallRefusesASlipInWhatServeIsTold(t *testing.T) {
 		t.Errorf("an install over a build before: %v\n%s", err, said)
 	}
 }
+
+// 2026-12-29, found in the review: over the environment file of a build before, with no state folder yet, config.json belonged to root,
+// and the daemon that could not read it was started again for ever.
+func TestAServersFirstConfigBelongsToItsService(t *testing.T) {
+	t.Parallel()
+	server := newServerMachine(t)
+	putFile(t, filepath.Join(server.folder, "etc", "default", "subrouter"), "SUBROUTER_IDENTITY_ACCOUNT=me\n")
+	said, asked, err := server.root("install-systemd")
+	if err != nil || !slices.Contains(asked, "chown -h subrouter:subrouter /var/lib/subrouter/config.json") {
+		t.Errorf("%v\n%s\nthe machine was asked for\n%s", err, said, strings.Join(asked, "\n"))
+	}
+}
