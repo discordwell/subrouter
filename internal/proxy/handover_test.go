@@ -1233,8 +1233,11 @@ func TestNoTurnFailsWhileABoxReloads(t *testing.T) {
 	p, a, b := newSupervisedPair(t, map[string]string{"ann": usageRolling(0, 60*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
 	stop := make(chan struct{})
 	var turns sync.WaitGroup
+	end := sync.OnceFunc(func() { close(stop); turns.Wait() })
+	t.Cleanup(end)
 	var sent atomic.Int64
-	for i := range 8 {
+	var answered [8]atomic.Int64
+	for i := range answered {
 		turns.Go(func() {
 			for n := 0; ; n++ {
 				select {
@@ -1246,18 +1249,34 @@ func TestNoTurnFailsWhileABoxReloads(t *testing.T) {
 				if got := p.claude(t, p.address, "s"+strconv.Itoa(i), nil); got.status != http.StatusOK {
 					t.Errorf("session %d, turn %d: status %d %.200s", i, n, got.status, got.body)
 				}
+				answered[i].Add(1)
 			}
 		})
 	}
+	// Each turn opens connections of its own. When the reloads went by the clock there were
+	// thousands of turns, and for a minute the tests after this one found no free port.
+	someTurns := func() {
+		var before [8]int64
+		for i := range answered {
+			before[i] = answered[i].Load()
+		}
+		waitFor(t, "each session to have five more turns", func() bool {
+			for i := range answered {
+				if answered[i].Load() < before[i]+5 {
+					return false
+				}
+			}
+			return true
+		})
+	}
 	for range 4 {
-		time.Sleep(300 * time.Millisecond)
+		someTurns()
 		b.reload(t, nil)
-		time.Sleep(300 * time.Millisecond)
+		someTurns()
 		a.reload(t, nil)
 	}
-	time.Sleep(300 * time.Millisecond)
-	close(stop)
-	turns.Wait()
+	someTurns()
+	end()
 	if served := int64(len(p.provider.requests())); served != sent.Load() {
 		t.Errorf("%d turns sent, %d reached the provider", sent.Load(), served)
 	}
