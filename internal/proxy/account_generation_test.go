@@ -33,24 +33,6 @@ func TestPublishAccountDiskMutationPublishesBeforeMutation(t *testing.T) {
 	}
 }
 
-func TestPublishAccountDiskMutationAcceptsCommittedClaudeRemoval(t *testing.T) {
-	committedErr := fmt.Errorf("%w: injected directory sync failure", agentclaude.ErrProfileRegistryWriteCommitted)
-	err := publishAccountDiskMutation(
-		context.Background(), conventionalAccountStore(t.TempDir()), advanceAccountDiskGeneration,
-		func() (bool, error) { return true, committedErr },
-	)
-	if err != nil {
-		t.Fatalf("committed ordinary Claude removal = %v", err)
-	}
-	err = publishAccountDiskMutation(
-		context.Background(), conventionalAccountStore(t.TempDir()), advanceAccountDiskGeneration,
-		func() (bool, error) { return false, committedErr },
-	)
-	if !errors.Is(err, agentclaude.ErrProfileRegistryWriteCommitted) {
-		t.Fatalf("uncommitted Claude removal error = %v", err)
-	}
-}
-
 func TestAccountRefKeepsServingCompleteSnapshotDuringPublishedMutation(t *testing.T) {
 	store := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}
 	seed := accounts.StoredCodexAccount{

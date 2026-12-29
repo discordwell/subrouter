@@ -1606,7 +1606,7 @@ func (r srRunner) moveClaudeToVault(ctx context.Context, client *broker.Client, 
 			// On its own clock: the vault has the login, and a Ctrl-C must not leave two holders.
 			removing, cancel := context.WithTimeout(context.WithoutCancel(ctx), claudeProfileReconcileTimeout)
 			defer cancel()
-			if _, err := store.RemoveProfileIfCredentialContext(removing, name, *login); err != nil && !errors.Is(err, agentclaude.ErrProfileRegistryWriteCommitted) {
+			if _, err := store.RemoveProfileIfCredentialContext(removing, name, *login); err != nil {
 				return fmt.Errorf("Claude %s is uploaded, and the copy here could not be removed: %w; %s", name, err, again)
 			}
 			return nil

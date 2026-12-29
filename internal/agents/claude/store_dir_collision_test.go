@@ -108,7 +108,7 @@ func TestARemovalNeverTakesTheLoginOfAnotherName(t *testing.T) {
 	if err := os.Symlink(dir, filepath.Join(store.InstancesDir(), "alias")); err != nil {
 		t.Skipf("symlink creation unavailable: %v", err)
 	}
-	if err := store.changeProfiles(t.Context(), "test", func(data *profilesFile) error {
+	if err := store.changeProfiles(t.Context(), func(data *profilesFile) error {
 		data.Profiles["home"] = Profile{Name: "home", Dir: "alias"}
 		return nil
 	}); err != nil {

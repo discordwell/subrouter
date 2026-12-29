@@ -173,7 +173,7 @@ func TestNoChangeOfTheListLosesAnother(t *testing.T) {
 				}
 			}
 			changed := make(chan error, 1)
-			err := store.changeProfiles(t.Context(), "test", func(data *profilesFile) error {
+			err := store.changeProfiles(t.Context(), func(data *profilesFile) error {
 				go func() { changed <- change(store) }()
 				time.Sleep(200 * time.Millisecond) // it waits for the list
 				other := data.Profiles["other"]

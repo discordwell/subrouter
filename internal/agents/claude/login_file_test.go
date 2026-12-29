@@ -637,7 +637,7 @@ func TestNoLoginIsWrittenOrDeletedOutsideItsFolder(t *testing.T) {
 			t.Fatalf("cleaning up %q deleted a login", dir)
 		}
 	}
-	if err := w.store.changeProfiles(t.Context(), "test", func(data *profilesFile) error {
+	if err := w.store.changeProfiles(t.Context(), func(data *profilesFile) error {
 		data.Profiles["lost"] = Profile{Name: "lost", Dir: "../outside"}
 		return nil
 	}); err != nil {
