@@ -7,10 +7,8 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -295,31 +293,37 @@ func TestOnlyTheSupervisorAsksAWorkerThatDoesNotServe(t *testing.T) {
 }
 
 // Claude Code comes in at the Claude socket with Anthropic's Host, or by address with this machine's. A real worker, with the sockets
-// that a supervisor hands it, takes neither for a web page. And where the provider refuses a login, a client of the Claude socket never
-// hears 401, or Claude Code sends the person's own: not even when somebody edits config.json between the supervisor's look at it and
+// that a supervisor hands it, takes neither for a web page. Where it refuses one by address with a 401, it never does so at the Claude
+// socket, or Claude Code sends the person's own login: not even when somebody edits config.json between the supervisor's look at it and
 // the worker's, and the socket is in the file no more.
 func TestAWorkerServesClaudeCodeWhereverItComesIn(t *testing.T) {
-	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = io.WriteString(w, `{"type":"error","error":{"type":"authentication_error","message":"OAuth access token has been revoked"}}`)
-	}))
-	t.Cleanup(refusing.Close)
-	for provider, edited := range map[string]bool{friendlyProvider(t).URL: false, refusing.URL: true} {
+	provider := friendlyProvider(t).URL
+	for _, c := range []struct {
+		asks, named  bool // config.json asks for a token that this client has not, and names the Claude socket
+		here, socket int
+	}{{false, true, http.StatusOK, http.StatusOK}, {true, true, http.StatusUnauthorized, http.StatusServiceUnavailable}, {true, false, http.StatusUnauthorized, http.StatusServiceUnavailable}} {
 		h := holdSockets(t, provider)
-		if edited {
-			putFile(t, config.PathIn(filepath.Join(h.home, "state")), fmt.Sprintf(`{"listen":%q}`, h.private))
+		settings := fmt.Sprintf(`"listen":%q`, h.private)
+		if c.asks {
+			settings += `,"token":"another"`
 		}
+		if c.named {
+			settings += fmt.Sprintf(`,"claude_socket":%q`, h.claude)
+		}
+		putFile(t, config.PathIn(filepath.Join(h.home, "state")), "{"+settings+"}")
 		w := h.start(t, "").serve(t)
-		for client, address := range map[*http.Client]string{unixClient(h.claude): "api.anthropic.com", http.DefaultClient: h.private} {
+		turn := func(client *http.Client, address string, want int) {
+			t.Helper()
 			answer, err := claudeTurnBy(client, address, "hi")
 			if err != nil {
 				t.Fatal(err)
 			}
-			_ = answer.Body.Close()
-			if !edited && answer.StatusCode != http.StatusOK || address != h.private && answer.StatusCode == http.StatusUnauthorized {
-				t.Errorf("a turn to %s gets %d:\n%s", address, answer.StatusCode, w.output)
+			if _ = answer.Body.Close(); answer.StatusCode != want {
+				t.Errorf("with {%s} a turn to %s gets %d, want %d:\n%s", settings, address, answer.StatusCode, want, w.output)
 			}
 		}
+		turn(http.DefaultClient, h.private, c.here)
+		turn(unixClient(h.claude), "api.anthropic.com", c.socket)
 	}
 }
 
