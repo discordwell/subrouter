@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -32,6 +33,439 @@ import (
 	"github.com/discordwell/subrouter/session"
 	"github.com/gorilla/websocket"
 )
+
+// pooled is a daemon with some accounts before one made-up provider, which answers all of them.
+type pooled struct {
+	t     *testing.T
+	url   string
+	store *session.Store
+	marks *selectacct.SchedulerRef
+
+	mu   sync.Mutex
+	sent []string // the login of each request that the provider got, in order
+}
+
+// login is an account of Codex, and scored one with that much of its week left.
+func login(id string) accounts.Account {
+	return accounts.Account{ID: id, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: id + "-token"}
+}
+
+func scored(id string, left float64) selectacct.Score {
+	return selectacct.Score{AccountID: id, Headroom: left, ShortHeadroom: 0.8}
+}
+
+// newPooled has the chat "chat" live on the first of the accounts.
+func newPooled(t *testing.T, provider http.HandlerFunc, pool []accounts.Account, scores ...selectacct.Score) *pooled {
+	t.Helper()
+	p := &pooled{t: t, marks: selectacct.NewSchedulerRef(selectacct.NewScheduler(scores))}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.mu.Lock()
+		p.sent = append(p.sent, strings.TrimSuffix(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), "-token"))
+		p.mu.Unlock()
+		provider(w, r)
+	}))
+	t.Cleanup(upstream.Close)
+	at := mustParseURL(t, upstream.URL)
+	codex := *at
+	codex.Path = "/backend-api/codex"
+	var err error
+	if p.store, err = session.NewStore(filepath.Join(t.TempDir(), "sessions.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.store.Put("codex", "chat", pool[0].ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	p.url = newProxyTestServer(t, Server{CodexUpstream: &codex, ClaudeUpstream: at, APIUpstream: at, Accounts: pool, Sessions: p.store, SchedulerRef: p.marks,
+		CodexOverloadFailover: &CodexOverloadFailoverConfig{Enabled: true}, MaxBodyBytes: 1 << 20}.Handler()).URL
+	return p
+}
+
+// ask sends a request with these headers, given as name and value, and returns the whole answer.
+func (p *pooled) ask(method, path, body string, header ...string) (int, string) {
+	p.t.Helper()
+	r, err := http.NewRequest(method, p.url+path, strings.NewReader(body))
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	for i := 0; i < len(header); i += 2 {
+		r.Header.Set(header[i], header[i+1])
+	}
+	response, err := http.DefaultClient.Do(r)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return response.StatusCode, string(answer)
+}
+
+func (p *pooled) socket(path string, header ...string) *websocket.Conn {
+	p.t.Helper()
+	h := http.Header{}
+	for i := 0; i < len(header); i += 2 {
+		h.Set(header[i], header[i+1])
+	}
+	conn, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(p.url, "http")+path, h)
+	if err != nil {
+		p.t.Fatalf("dial %s: %v", path, err)
+	}
+	_ = response.Body.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	p.t.Cleanup(func() { _ = conn.Close() })
+	return conn
+}
+
+// wants holds the logins that the provider saw, and the account where the chat lives, against these.
+func (p *pooled) wants(sent, lives string) {
+	p.t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	chat, _ := p.store.Get("codex", "chat")
+	if got := strings.Join(p.sent, " "); got != sent || chat.AccountID != lives {
+		p.t.Errorf("sent as %q and the chat lives on %q, want %q and %q", got, chat.AccountID, sent, lives)
+	}
+}
+
+// onSockets is a provider that upgrades, and answers each message of a login with the next of its answers.
+func onSockets(answers func(login string) []string) http.HandlerFunc {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !websocket.IsWebSocketUpgrade(r) {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for _, answer := range answers(strings.TrimSuffix(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), "-token")) {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+			_ = conn.WriteMessage(websocket.TextMessage, []byte(answer))
+		}
+		_, _, _ = conn.ReadMessage()
+	}
+}
+
+// Each address that a client uses, and what the provider gets for it. A paid key never stands in where a
+// login is needed.
+func TestEachPathReachesItsProvider(t *testing.T) {
+	codex, key := login("codex"), accounts.Account{ID: "key", AuthMode: accounts.AuthModeAPIKey, Token: "key-token"}
+	codex.AccountID = "workspace"
+	claude := accounts.Account{ID: "claude", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "claude-token"}
+	logins, keys := []accounts.Account{codex, claude}, []accounts.Account{key}
+	for _, c := range []struct {
+		how, path string
+		pool      []accounts.Account
+		want      string // path, login and workspace, "" for a 503 with nothing sent
+	}{
+		{"POST", "/v1/responses", logins, "/backend-api/codex/responses codex workspace"},
+		{"POST", "/backend-api/codex/remote/control/client/enroll/start", logins, "/backend-api/codex/remote/control/client/enroll/start codex workspace"},
+		{"GET", "/backend-api/wham/usage", logins, "/backend-api/wham/usage codex workspace"},
+		{"claude", "/v1/messages", logins, "/v1/messages claude "},
+		{"POST", "/responses", keys, "/v1/responses key "},
+		{"socket", "/v1/responses", logins, "/backend-api/codex/responses codex workspace"},
+		{"socket", "/v1/realtime?intent=quicksilver&model=snapshot", logins, "/backend-api/codex/realtime?intent=quicksilver&model=snapshot codex workspace"},
+		{"socket", "/backend-api/codex/realtime", logins, "/backend-api/codex/realtime codex workspace"},
+		{"POST", "/backend-api/codex/remote/control/client/enroll/start", keys, ""},
+		{"GET", "/backend-api/wham/usage", keys, ""},
+	} {
+		t.Run(c.how+c.path, func(t *testing.T) {
+			got := ""
+			p := newPooled(t, func(w http.ResponseWriter, r *http.Request) {
+				who := strings.TrimSuffix(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), "-token")
+				got = r.URL.RequestURI() + " " + who + " " + r.Header.Get("ChatGPT-Account-ID")
+				onSockets(func(string) []string { return nil })(w, r)
+			}, c.pool)
+			status := http.StatusNoContent
+			switch c.how {
+			case "socket":
+				p.socket(c.path)
+			case "claude":
+				status, _ = p.ask("POST", c.path, `{}`, "X-Claude-Code-Session-Id", "chat")
+			default:
+				status, _ = p.ask(c.how, c.path, `{}`)
+			}
+			if got != c.want || (c.want == "") != (status == http.StatusServiceUnavailable) {
+				t.Errorf("the provider got %q, want %q. The client got %d", got, c.want, status)
+			}
+		})
+	}
+}
+
+// Codex numbers the turns of a chat behind its name, and Claude Code does not.
+func TestTheTurnsOfAChatStayOnOneAccount(t *testing.T) {
+	served := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+	p := newPooled(t, served, []accounts.Account{login("a"), login("b")}, scored("a", 0.8), scored("b", 0.8))
+	for _, turn := range []string{"talk:4", "talk:7"} {
+		p.ask("POST", "/v1/responses/compact", `{}`, "X-Subrouter-Session", turn)
+	}
+	if chat, _ := p.store.Get("codex", "talk:9"); chat.SessionID != "talk" || p.sent[0] != p.sent[1] || p.sent[0] != chat.AccountID {
+		t.Errorf("Codex: %+v, sent as %v", chat, p.sent)
+	}
+	claude := func(id string) accounts.Account {
+		return accounts.Account{ID: id, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: id + "-token"}
+	}
+	p = newPooled(t, served, []accounts.Account{claude("a"), claude("b")})
+	for range 2 {
+		p.ask("POST", "/v1/messages", `{}`, "User-Agent", "claude-cli/2.1.150 (external, sdk-cli)", "X-Claude-Code-Session-Id", "talk")
+	}
+	if p.sent[0] != p.sent[1] {
+		t.Errorf("Claude: sent as %v", p.sent)
+	}
+}
+
+// Reading a chat's name must not change a byte of the request, or its cache is lost. Nor is one of the
+// answer changed.
+func TestBodiesPassUnchanged(t *testing.T) {
+	const request = "{\n  \"input\": \"keep bytes: \\u2603\",\n  \"metadata\": {\"session_id\": \"json\"},\n  \"array\": [1, true, null]\n}"
+	const answer = "event: response.output_text.delta\ndata: {\"delta\":\"hello\"}\n\nevent: response.completed\ndata: {}\n\n"
+	p := newPooled(t, func(w http.ResponseWriter, r *http.Request) {
+		if got, _ := io.ReadAll(r.Body); string(got) != request || r.ContentLength != int64(len(request)) || r.Header.Get("X-Client-Trace-Id") != "kept" {
+			t.Errorf("the provider got %q of %d bytes, traced %q", got, r.ContentLength, r.Header.Get("X-Client-Trace-Id"))
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, answer)
+	}, []accounts.Account{login("a")})
+	if status, got := p.ask("POST", "/v1/responses", request, "Content-Type", "application/json", "X-Client-Trace-ID", "kept"); status != http.StatusAccepted || got != answer {
+		t.Errorf("the client got %d %q", status, got)
+	}
+	if chat, _ := p.store.Get("codex", "json"); chat.AccountID != "a" {
+		t.Errorf("the chat that the body names lives on %q", chat.AccountID)
+	}
+}
+
+// A limit moves the chat to the next account, by HTTP within the turn, and on a socket with a new one. The
+// client hears of it only where nobody else can go on.
+func TestAUsageLimitMovesTheChat(t *testing.T) {
+	const limit = `{"type":"usage_limit_reached","message":"The usage limit has been reached"}`
+	const cap = `{"code":"workspace_usage_limit_reached","message":"You hit your spend cap set by the owner of your workspace. Ask an owner to increase your spend cap to continue."}`
+	for name, c := range map[string]struct {
+		failure string
+		alone   bool
+		left    float64 // of the other account's week
+	}{
+		"a limit":                               {limit, false, 0.8},
+		"a spend cap":                           {cap, false, 0.8},
+		"a limit, and little is left elsewhere": {limit, false, 0.01},
+		"a spend cap, and nobody else":          {`{"message":"You hit your spend cap set by the owner of your workspace."}`, true, 0},
+	} {
+		pool := []accounts.Account{login("a"), login("b")}
+		if c.alone {
+			pool = pool[:1]
+		}
+		t.Run(name+", by HTTP", func(t *testing.T) {
+			p := newPooled(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") == "Bearer a-token" {
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = io.WriteString(w, `{"error":`+c.failure+`}`)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}, pool, scored("a", 0.8), scored("b", c.left))
+			status, _ := p.ask("POST", "/v1/responses", `{}`, "X-Subrouter-Session", "chat")
+			if c.alone {
+				p.wants("a", "a")
+				if status != http.StatusTooManyRequests {
+					t.Errorf("status %d, want the provider's 429", status)
+				}
+				return
+			}
+			p.wants("a b", "b")
+			if status != http.StatusNoContent {
+				t.Errorf("status %d", status)
+			}
+		})
+		t.Run(name+", on a socket", func(t *testing.T) {
+			failure := `{"type":"error","error":` + c.failure + `}`
+			p := newPooled(t, onSockets(func(string) []string { return []string{failure} }), pool, scored("a", 0.8), scored("b", c.left))
+			conn := p.socket("/v1/responses", "X-Subrouter-Session", "chat", "X-Subrouter-Model", "gpt-5.6-sol")
+			_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-5.6-sol"}`))
+			_, body, err := conn.ReadMessage()
+			if c.alone {
+				p.wants("a", "a")
+				if string(body) != failure {
+					t.Errorf("the client got %q, %v, want the provider's refusal", body, err)
+				}
+				return
+			}
+			if !websocket.IsCloseError(err, websocket.CloseTryAgainLater) {
+				t.Errorf("the client got %q, %v, want a close that Codex tries again after", body, err)
+			}
+			if _, spent := p.marks.ExhaustedUntilFor(accounts.ProviderCodex, "a", ""); !spent {
+				t.Error("the limit holds for one model only, want the whole account")
+			}
+			p.ask("POST", "/v1/responses", `{}`, "X-Subrouter-Session", "chat")
+			p.wants("a b", "b")
+		})
+	}
+}
+
+// A model that one account lacks is closed there, and the account is not. Two turns that go out one behind
+// the other each keep their own model: only the second is refused. The chat's next socket opens where the
+// model is served.
+func TestAModelThatAnAccountLacksIsClosedThereAlone(t *testing.T) {
+	const lacks = `{"type":"error","error":{"type":"invalid_request_error","message":"The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account."}}`
+	const done = `{"type":"response.completed","response":{"id":"r"}}`
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	p := newPooled(t, func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for range 2 {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(done))
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(lacks))
+		_, _, _ = conn.ReadMessage()
+	}, []accounts.Account{login("a"), login("b")}, scored("a", 0.8), scored("b", 0.8))
+	conn := p.socket("/v1/responses", "X-Subrouter-Session", "chat")
+	for _, model := range []string{"gpt-5.6-luna", "gpt-5.6-sol"} {
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"`+model+`"}`))
+	}
+	for _, want := range []string{done, lacks} {
+		if _, body, err := conn.ReadMessage(); string(body) != want {
+			t.Fatalf("the client got %q, %v, want %q", body, err, want)
+		}
+	}
+	p.socket("/v1/responses", "X-Subrouter-Session", "chat")
+	p.wants("a b", "b")
+	_, luna := p.marks.ExplicitBlockedUntilFor(accounts.ProviderCodex, "a", "gpt-5.6-luna", time.Now())
+	_, sol := p.marks.ExplicitBlockedUntilFor(accounts.ProviderCodex, "a", "gpt-5.6-sol", time.Now())
+	_, all := p.marks.ExhaustedUntilFor(accounts.ProviderCodex, "a", "")
+	if luna || !sol || all {
+		t.Errorf("closed on a: the served model %v, the refused one %v, the account %v; want the refused one alone", luna, sol, all)
+	}
+}
+
+// Codex sees how the provider ended a socket, and a lost connection as an end too. One that has other
+// regions passes the provider's own close on as well, and does not ask again.
+func TestASocketsEndReachesTheClient(t *testing.T) {
+	for name, c := range map[string]struct {
+		how  func(*websocket.Conn)
+		code int
+		exit bool
+	}{
+		"complete": {func(conn *websocket.Conn) {
+			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "complete"), time.Now().Add(time.Second))
+		}, websocket.CloseNormalClosure, false},
+		"lost": {func(conn *websocket.Conn) { _ = conn.NetConn().Close() }, websocket.CloseInternalServerErr, false},
+		"refused, with an exit": {func(conn *websocket.Conn) {
+			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "policy"), time.Now().Add(time.Second))
+		}, websocket.ClosePolicyViolation, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var turns atomic.Int32
+			upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := upgrader.Upgrade(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				if _, _, err := conn.ReadMessage(); err == nil {
+					turns.Add(1)
+					c.how(conn)
+				}
+			}))
+			defer upstream.Close()
+			server, exit := codexEgressServer(t, mustParseURL(t, upstream.URL), nil, 1), newRegionPool(t, "fra", always(false))
+			if c.exit {
+				server = newRegionRig(t, &regionPool{name: "local", url: mustParseURL(t, upstream.URL)}, exit).server
+			}
+			server.codexWebSocketTurnRetryDelay = noTurnRetryDelay
+			conn := dialRegionWebSocket(t, newProxyTestServer(t, server.Handler()).URL, "ends")
+			_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-6-astra","input":[]}`))
+			_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+			_, _, err := conn.ReadMessage()
+			if !websocket.IsCloseError(err, c.code) || turns.Load() != 1 || exit.creates.Load() != 0 {
+				t.Errorf("the client sees %v after %d turns, want close %d after one", err, turns.Load(), c.code)
+			}
+		})
+	}
+}
+
+// A message goes through as it is, a short one and one with pictures (a real limit of 8 MB cut those).
+func TestASocketsMessagesPassUnchanged(t *testing.T) {
+	t.Parallel()
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	p := newPooled(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Codex-Window-Id") != "window" {
+			t.Errorf("the client's header came as %q", r.Header.Get("X-Codex-Window-Id"))
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			kind, body, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			_ = conn.WriteMessage(kind, body)
+		}
+	}, []accounts.Account{login("a")})
+	conn := p.socket("/v1/responses", "X-Codex-Window-ID", "window")
+	for _, size := range []int{9, 12 << 20, 9} {
+		sent := make([]byte, size)
+		if _, err := rand.Read(sent); err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.WriteMessage(websocket.BinaryMessage, sent)
+		if kind, got, err := conn.ReadMessage(); kind != websocket.BinaryMessage || !bytes.Equal(got, sent) {
+			t.Fatalf("%d bytes came back as %d of kind %d: %v", size, len(got), kind, err)
+		}
+	}
+}
+
+// A broken connection or a 408 is not seen: the turn goes out whole once more.
+func TestABrokenConnectionIsNotSeen(t *testing.T) {
+	t.Parallel()
+	const body = `{"model":"gpt-5.5","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}]}`
+	for name, fails := range map[string]func(*http.Request) (*http.Response, error){
+		"it breaks": func(*http.Request) (*http.Response, error) {
+			return nil, &net.OpError{Op: "write", Net: "tcp", Err: syscall.EPIPE}
+		},
+		"a 408": func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusRequestTimeout, Header: http.Header{}, Request: r,
+				Body: io.NopCloser(strings.NewReader(`{"detail":"Request body read timed out"}`))}, nil
+		},
+	} {
+		for _, path := range []string{"/v1/responses", "/v1/responses/compact"} {
+			t.Run(name+path, func(t *testing.T) {
+				var sent []string
+				server := codexEgressServer(t, mustParseURL(t, "https://chatgpt.com/backend-api/codex"), nil, 1)
+				server.CodexOverloadFailover = nil
+				server.Transport = proxyRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+					got, _ := io.ReadAll(r.Body)
+					if sent = append(sent, string(got)); len(sent) == 1 {
+						return fails(r)
+					}
+					return &http.Response{StatusCode: http.StatusAccepted, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("ok")), Request: r}, nil
+				})
+				response, err := http.Post(newProxyTestServer(t, server.Handler()).URL+path, "application/json", strings.NewReader(body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer response.Body.Close()
+				if got, _ := io.ReadAll(response.Body); response.StatusCode != http.StatusAccepted || string(got) != "ok" || !slices.Equal(sent, []string{body, body}) {
+					t.Errorf("the client got %d %q, the provider %q", response.StatusCode, got, sent)
+				}
+			})
+		}
+	}
+}
 
 func TestHandlerProxiesWebSocketWithSelectedAccountAuth(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
@@ -412,72 +846,6 @@ func TestHandlerRejectsOversizedWebSocketMessage(t *testing.T) {
 	}
 }
 
-// Image-heavy Codex sessions legitimately exceed the old 8 MiB cap; a message
-// under maxWebSocketMessageBytes must be forwarded intact in both directions.
-func TestHandlerForwardsLargeWebSocketMessage(t *testing.T) {
-	t.Parallel()
-	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		messageType, body, err := conn.ReadMessage()
-		if err != nil {
-			return
-		}
-		_ = conn.WriteMessage(messageType, body)
-	}))
-	defer upstream.Close()
-
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := Server{
-		Upstream: upstreamURL,
-		Accounts: []accounts.Account{{
-			ID:       "a@example.com",
-			AuthMode: accounts.AuthModeOAuth,
-			Token:    "selected-token",
-		}},
-		Sessions:  store,
-		Scheduler: selectacct.NewScheduler(nil),
-	}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-	defer subrouter.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(subrouter.URL, "http") + "/v1/responses"
-	conn, response, err := websocket.DefaultDialer.Dial(wsURL, nil)
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	defer response.Body.Close()
-	defer conn.Close()
-
-	// 12 MiB: over the historical 8 MiB cap, well under the current one, and
-	// non-repeating so a truncated or shifted echo cannot pass accidentally.
-	payload := make([]byte, 12<<20)
-	if _, err := rand.Read(payload); err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.WriteMessage(websocket.BinaryMessage, payload); err != nil {
-		t.Fatalf("write large message: %v", err)
-	}
-	_, echo, err := conn.ReadMessage()
-	if err != nil {
-		t.Fatalf("read echo: %v", err)
-	}
-	if !bytes.Equal(echo, payload) {
-		t.Fatalf("echo = %d bytes, want %d intact", len(echo), len(payload))
-	}
-}
-
 func TestHandlerDoesNotNegotiateWebSocketCompression(t *testing.T) {
 	var upstreamExtensions atomic.Value
 	upstreamExtensions.Store("")
@@ -531,141 +899,6 @@ func TestHandlerDoesNotNegotiateWebSocketCompression(t *testing.T) {
 	}
 	if got := upstreamExtensions.Load().(string); got != "" {
 		t.Fatalf("upstream compression negotiated: %q", got)
-	}
-}
-
-func TestHandlerForwardsUpstreamWebSocketCloseHandshake(t *testing.T) {
-	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			t.Fatalf("upgrade: %v", err)
-		}
-		defer conn.Close()
-		if err := conn.WriteControl(
-			websocket.CloseMessage,
-			websocket.FormatCloseMessage(websocket.CloseNormalClosure, "complete"),
-			time.Now().Add(time.Second),
-		); err != nil {
-			t.Fatalf("write close: %v", err)
-		}
-	}))
-	defer upstream.Close()
-
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := Server{
-		Upstream: upstreamURL,
-		Accounts: []accounts.Account{{
-			ID:       "a@example.com",
-			AuthMode: accounts.AuthModeOAuth,
-			Token:    "selected-token",
-		}},
-		Sessions:     store,
-		Scheduler:    selectacct.NewScheduler(nil),
-		MaxBodyBytes: 1024,
-	}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-	defer subrouter.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(subrouter.URL, "http") + "/v1/responses"
-	conn, response, err := websocket.DefaultDialer.Dial(wsURL, nil)
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	defer response.Body.Close()
-	defer conn.Close()
-
-	_, _, err = conn.ReadMessage()
-	var closeErr *websocket.CloseError
-	if !errors.As(err, &closeErr) {
-		t.Fatalf("read error = %v, want WebSocket close frame", err)
-	}
-	if closeErr.Code != websocket.CloseNormalClosure || closeErr.Text != "complete" {
-		t.Fatalf("close = (%d, %q), want (%d, %q)", closeErr.Code, closeErr.Text, websocket.CloseNormalClosure, "complete")
-	}
-}
-
-func TestForwardWebSocketCloseTranslatesTransportReset(t *testing.T) {
-	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			t.Fatalf("upgrade: %v", err)
-		}
-		defer conn.Close()
-		forwardWebSocketClose(conn, io.ErrUnexpectedEOF)
-	}))
-	defer server.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
-	conn, response, err := websocket.DefaultDialer.Dial(wsURL, nil)
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	defer response.Body.Close()
-	defer conn.Close()
-
-	_, _, err = conn.ReadMessage()
-	var closeErr *websocket.CloseError
-	if !errors.As(err, &closeErr) {
-		t.Fatalf("read error = %v, want WebSocket close frame", err)
-	}
-	if closeErr.Code != websocket.CloseInternalServerErr {
-		t.Fatalf("close code = %d, want %d", closeErr.Code, websocket.CloseInternalServerErr)
-	}
-}
-
-func TestHandlerMapsV1RequestsToCodexBackendPaths(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.URL.Path; got != "/backend-api/codex/responses" {
-			t.Fatalf("path = %q, want /backend-api/codex/responses", got)
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer oauth-token" {
-			t.Fatalf("Authorization = %q, want oauth token", got)
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer upstream.Close()
-
-	codexUpstream, err := url.Parse(upstream.URL + "/backend-api/codex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := Server{
-		CodexUpstream: codexUpstream,
-		Accounts: []accounts.Account{{
-			ID:       "codex-account",
-			AuthMode: accounts.AuthModeOAuth,
-			Token:    "oauth-token",
-		}},
-		Sessions:     store,
-		Scheduler:    selectacct.NewScheduler(nil),
-		MaxBodyBytes: 1024,
-	}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-	defer subrouter.Close()
-
-	response, err := http.Post(subrouter.URL+"/v1/responses", "application/json", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if _, err := io.Copy(io.Discard, response.Body); err != nil {
-		t.Fatal(err)
-	}
-	if response.StatusCode != http.StatusNoContent {
-		t.Fatalf("status = %d, want 204", response.StatusCode)
 	}
 }
 
@@ -778,79 +1011,6 @@ func TestHandlerProxiesClaudeOAuthSubscriptionRequest(t *testing.T) {
 	}
 }
 
-func TestHandlerKeepsClaudeConversationOnSameAccount(t *testing.T) {
-	seen := make(chan string, 3)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.URL.Path; got != "/v1/messages" {
-			t.Fatalf("path = %q, want /v1/messages", got)
-		}
-		seen <- r.Header.Get("Authorization")
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer upstream.Close()
-
-	claudeUpstream, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := Server{
-		ClaudeUpstream: claudeUpstream,
-		Accounts: []accounts.Account{
-			{ID: "claude-a", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "claude-a-token"},
-			{ID: "claude-b", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "claude-b-token"},
-		},
-		Sessions:     store,
-		Scheduler:    selectacct.NewScheduler(nil),
-		MaxBodyBytes: 1024,
-	}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-	defer subrouter.Close()
-
-	postClaudeMessage := func(sessionID string) {
-		t.Helper()
-		req, err := http.NewRequest(http.MethodPost, subrouter.URL+"/v1/messages", strings.NewReader(`{}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("User-Agent", "claude-cli/2.1.150 (external, sdk-cli)")
-		req.Header.Set("X-Claude-Code-Session-Id", sessionID)
-		response, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer response.Body.Close()
-		if _, err := io.Copy(io.Discard, response.Body); err != nil {
-			t.Fatal(err)
-		}
-		if response.StatusCode != http.StatusNoContent {
-			t.Fatalf("status = %d, want 204", response.StatusCode)
-		}
-	}
-
-	postClaudeMessage("claude-session")
-	postClaudeMessage("claude-session")
-	postClaudeMessage("other-claude-session")
-
-	first := <-seen
-	second := <-seen
-	third := <-seen
-	// Placement across the two equally-scored accounts spreads, so which
-	// account the first session lands on is not deterministic. The sticky
-	// guarantee under test: the same session keeps its account, and every
-	// request carries one of the pool's real credentials.
-	valid := map[string]bool{"Bearer claude-a-token": true, "Bearer claude-b-token": true}
-	if !valid[first] || !valid[third] {
-		t.Fatalf("unexpected Authorization values: first %q, third %q", first, third)
-	}
-	if second != first {
-		t.Fatalf("same Claude session switched accounts: first %q, second %q", first, second)
-	}
-}
-
 func TestHandlerReroutesClaudeWhenStickyAccountRefreshFails(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Authorization"); got != "Bearer good-token" {
@@ -948,97 +1108,6 @@ func TestHandlerReroutesClaudeWhenStickyAccountRefreshFails(t *testing.T) {
 	}
 }
 
-func TestHandlerRoutesCodexAndClaudeProvidersSeparately(t *testing.T) {
-	seen := make(chan string, 2)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/backend-api/codex/responses":
-			if got := r.Header.Get("Authorization"); got != "Bearer codex-token" {
-				t.Fatalf("Codex Authorization = %q, want codex token", got)
-			}
-			seen <- "codex"
-		case "/v1/messages":
-			if got := r.Header.Get("Authorization"); got != "Bearer claude-token" {
-				t.Fatalf("Claude Authorization = %q, want claude token", got)
-			}
-			if got := r.Header.Get("ChatGPT-Account-ID"); got != "" {
-				t.Fatalf("Claude ChatGPT-Account-ID = %q, want empty", got)
-			}
-			seen <- "claude"
-		default:
-			t.Fatalf("unexpected path %q", r.URL.Path)
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer upstream.Close()
-
-	codexUpstream, err := url.Parse(upstream.URL + "/backend-api/codex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	claudeUpstream, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := Server{
-		CodexUpstream:  codexUpstream,
-		ClaudeUpstream: claudeUpstream,
-		Accounts: []accounts.Account{
-			{ID: "codex-account", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "codex-token"},
-			{ID: "claude-account", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "claude-token"},
-		},
-		Sessions:     store,
-		Scheduler:    selectacct.NewScheduler(nil),
-		MaxBodyBytes: 1024,
-	}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-	defer subrouter.Close()
-
-	codexReq, err := http.NewRequest(http.MethodPost, subrouter.URL+"/v1/responses", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	codexReq.Header.Set("X-Codex-Session-ID", "codex-session")
-	codexResp, err := http.DefaultClient.Do(codexReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer codexResp.Body.Close()
-	if _, err := io.Copy(io.Discard, codexResp.Body); err != nil {
-		t.Fatal(err)
-	}
-	if codexResp.StatusCode != http.StatusNoContent {
-		t.Fatalf("Codex status = %d, want 204", codexResp.StatusCode)
-	}
-
-	claudeReq, err := http.NewRequest(http.MethodPost, subrouter.URL+"/v1/messages", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	claudeReq.Header.Set("X-Claude-Code-Session-Id", "claude-session")
-	claudeResp, err := http.DefaultClient.Do(claudeReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer claudeResp.Body.Close()
-	if _, err := io.Copy(io.Discard, claudeResp.Body); err != nil {
-		t.Fatal(err)
-	}
-	if claudeResp.StatusCode != http.StatusNoContent {
-		t.Fatalf("Claude status = %d, want 204", claudeResp.StatusCode)
-	}
-
-	got := []string{<-seen, <-seen}
-	sort.Strings(got)
-	if strings.Join(got, ",") != "claude,codex" {
-		t.Fatalf("seen = %v, want claude and codex", got)
-	}
-}
-
 func TestHandlerHandlesBaseURLHeadProbeLocally(t *testing.T) {
 	upstreamCalled := false
 	codexUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1094,238 +1163,6 @@ func TestHandlerHandlesBaseURLHeadProbeLocally(t *testing.T) {
 	}
 	if upstreamCalled {
 		t.Fatal("base URL HEAD probe was proxied upstream")
-	}
-}
-
-func TestHandlerRejectsUnsafeProxyMethods(t *testing.T) {
-	upstreamCalled := false
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		upstreamCalled = true
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer upstream.Close()
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := Server{
-		Upstream: upstreamURL,
-		Accounts: []accounts.Account{{
-			ID:       "apikey:test",
-			Provider: accounts.ProviderCodex,
-			AuthMode: accounts.AuthModeAPIKey,
-			Token:    "sk-test",
-		}},
-		Sessions:     store,
-		Scheduler:    selectacct.NewScheduler(nil),
-		MaxBodyBytes: 1024,
-	}.Handler()
-	request := httptest.NewRequest(http.MethodConnect, "/v1/responses", nil)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-
-	if response.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("status = %d, want 405", response.Code)
-	}
-	if got := response.Header().Get("Allow"); got != "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS" {
-		t.Fatalf("Allow = %q, want GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS", got)
-	}
-	if upstreamCalled {
-		t.Fatal("unsupported proxy method reached the upstream")
-	}
-}
-
-func TestHandlerMapsDesktopCodexBackendPathsWithoutDuplicatingPrefix(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.URL.Path; got != "/backend-api/codex/remote/control/client/enroll/start" {
-			t.Fatalf("path = %q, want /backend-api/codex/remote/control/client/enroll/start", got)
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer oauth-token" {
-			t.Fatalf("Authorization = %q, want oauth token", got)
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer upstream.Close()
-
-	codexUpstream, err := url.Parse(upstream.URL + "/backend-api/codex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := Server{
-		CodexUpstream: codexUpstream,
-		Accounts: []accounts.Account{{
-			ID:       "codex-account",
-			AuthMode: accounts.AuthModeOAuth,
-			Token:    "oauth-token",
-		}},
-		Sessions:     store,
-		Scheduler:    selectacct.NewScheduler(nil),
-		MaxBodyBytes: 1024,
-	}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-	defer subrouter.Close()
-
-	response, err := http.Post(subrouter.URL+"/backend-api/codex/remote/control/client/enroll/start", "application/json", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if _, err := io.Copy(io.Discard, response.Body); err != nil {
-		t.Fatal(err)
-	}
-	if response.StatusCode != http.StatusNoContent {
-		t.Fatalf("status = %d, want 204", response.StatusCode)
-	}
-}
-
-func TestHandlerMapsChatGPTBackendUsagePathsWithoutDuplicatingPrefix(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.URL.Path; got != "/backend-api/wham/usage" {
-			t.Fatalf("path = %q, want /backend-api/wham/usage", got)
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer oauth-token" {
-			t.Fatalf("Authorization = %q, want oauth token", got)
-		}
-		if got := r.Header.Get("ChatGPT-Account-ID"); got != "acct-1" {
-			t.Fatalf("ChatGPT-Account-ID = %q, want acct-1", got)
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer upstream.Close()
-
-	codexUpstream, err := url.Parse(upstream.URL + "/backend-api/codex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := Server{
-		CodexUpstream: codexUpstream,
-		Accounts: []accounts.Account{{
-			ID:        "codex-account",
-			AuthMode:  accounts.AuthModeOAuth,
-			Token:     "oauth-token",
-			AccountID: "acct-1",
-		}},
-		Sessions:     store,
-		Scheduler:    selectacct.NewScheduler(nil),
-		MaxBodyBytes: 1024,
-	}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-	defer subrouter.Close()
-
-	response, err := http.Get(subrouter.URL + "/backend-api/wham/usage")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if _, err := io.Copy(io.Discard, response.Body); err != nil {
-		t.Fatal(err)
-	}
-	if response.StatusCode != http.StatusNoContent {
-		t.Fatalf("status = %d, want 204", response.StatusCode)
-	}
-}
-
-func TestHandlerDoesNotUseAPIKeyAccountsForDesktopCodexBackendPaths(t *testing.T) {
-	upstreamCalled := false
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upstreamCalled = true
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer upstream.Close()
-
-	codexUpstream, err := url.Parse(upstream.URL + "/backend-api/codex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := Server{
-		CodexUpstream: codexUpstream,
-		Accounts: []accounts.Account{{
-			ID:       "apikey:team",
-			AuthMode: accounts.AuthModeAPIKey,
-			Token:    "api-token",
-		}},
-		Sessions:     store,
-		Scheduler:    selectacct.NewScheduler(nil),
-		MaxBodyBytes: 1024,
-	}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-	defer subrouter.Close()
-
-	response, err := http.Post(subrouter.URL+"/backend-api/codex/remote/control/client/enroll/start", "application/json", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if _, err := io.Copy(io.Discard, response.Body); err != nil {
-		t.Fatal(err)
-	}
-	if response.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503", response.StatusCode)
-	}
-	if upstreamCalled {
-		t.Fatal("API-key account was used for a Codex backend path")
-	}
-}
-
-func TestHandlerDoesNotUseAPIKeyAccountsForChatGPTBackendUsagePaths(t *testing.T) {
-	upstreamCalled := false
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upstreamCalled = true
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer upstream.Close()
-
-	codexUpstream, err := url.Parse(upstream.URL + "/backend-api/codex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := Server{
-		CodexUpstream: codexUpstream,
-		Accounts: []accounts.Account{{
-			ID:       "apikey:team",
-			AuthMode: accounts.AuthModeAPIKey,
-			Token:    "api-token",
-		}},
-		Sessions:     store,
-		Scheduler:    selectacct.NewScheduler(nil),
-		MaxBodyBytes: 1024,
-	}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-	defer subrouter.Close()
-
-	response, err := http.Get(subrouter.URL + "/backend-api/wham/usage")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if _, err := io.Copy(io.Discard, response.Body); err != nil {
-		t.Fatal(err)
-	}
-	if response.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503", response.StatusCode)
-	}
-	if upstreamCalled {
-		t.Fatal("API-key account was used for a ChatGPT backend path")
 	}
 }
 
@@ -1699,310 +1536,40 @@ func TestReloadAccountsHotLoadsNewAccountWithoutRestart(t *testing.T) {
 	}
 }
 
-func TestHandlerMapsV1WebSocketRequestsToCodexBackendPaths(t *testing.T) {
-	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !websocket.IsWebSocketUpgrade(r) {
-			t.Fatalf("expected websocket upgrade")
-		}
-		if got := r.URL.Path; got != "/backend-api/codex/responses" {
-			t.Fatalf("path = %q, want /backend-api/codex/responses", got)
-		}
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			t.Fatalf("upgrade: %v", err)
-		}
-		defer conn.Close()
-		if err := conn.WriteMessage(websocket.TextMessage, []byte("ok")); err != nil {
-			t.Fatalf("write message: %v", err)
-		}
-	}))
-	defer upstream.Close()
-
-	codexUpstream, err := url.Parse(upstream.URL + "/backend-api/codex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := Server{
-		CodexUpstream: codexUpstream,
-		Accounts: []accounts.Account{{
-			ID:       "codex-account",
-			AuthMode: accounts.AuthModeOAuth,
-			Token:    "oauth-token",
-		}},
-		Sessions:     store,
-		Scheduler:    selectacct.NewScheduler(nil),
-		MaxBodyBytes: 1024,
-	}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-	defer subrouter.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(subrouter.URL, "http") + "/v1/responses"
-	conn, response, err := websocket.DefaultDialer.Dial(wsURL, nil)
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	defer response.Body.Close()
-	defer conn.Close()
-	_, body, err := conn.ReadMessage()
-	if err != nil {
-		t.Fatalf("read message: %v", err)
-	}
-	if string(body) != "ok" {
-		t.Fatalf("message = %q, want ok", string(body))
-	}
-}
-
-func TestHandlerMapsRealtimeWebSocketRequestsToCodexBackendPaths(t *testing.T) {
-	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !websocket.IsWebSocketUpgrade(r) {
-			t.Fatalf("expected websocket upgrade")
-		}
-		if got := r.URL.Path; got != "/backend-api/codex/realtime" {
-			t.Fatalf("path = %q, want /backend-api/codex/realtime", got)
-		}
-		if got := r.URL.Query().Get("intent"); got != "quicksilver" {
-			t.Fatalf("intent = %q, want quicksilver", got)
-		}
-		if got := r.URL.Query().Get("model"); got != "snapshot" {
-			t.Fatalf("model = %q, want snapshot", got)
-		}
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			t.Fatalf("upgrade: %v", err)
-		}
-		defer conn.Close()
-		if err := conn.WriteMessage(websocket.TextMessage, []byte("ok")); err != nil {
-			t.Fatalf("write message: %v", err)
-		}
-	}))
-	defer upstream.Close()
-
-	codexUpstream, err := url.Parse(upstream.URL + "/backend-api/codex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := Server{
-		CodexUpstream: codexUpstream,
-		Accounts: []accounts.Account{{
-			ID:       "codex-account",
-			AuthMode: accounts.AuthModeOAuth,
-			Token:    "oauth-token",
-		}},
-		Sessions:     store,
-		Scheduler:    selectacct.NewScheduler(nil),
-		MaxBodyBytes: 1024,
-	}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-	defer subrouter.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(subrouter.URL, "http") + "/v1/realtime?intent=quicksilver&model=snapshot"
-	conn, response, err := websocket.DefaultDialer.Dial(wsURL, nil)
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	defer response.Body.Close()
-	defer conn.Close()
-	_, body, err := conn.ReadMessage()
-	if err != nil {
-		t.Fatalf("read message: %v", err)
-	}
-	if string(body) != "ok" {
-		t.Fatalf("message = %q, want ok", string(body))
-	}
-}
-
-func TestHandlerMapsAPIShapedRealtimeCallToChatGPTOAuthBackend(t *testing.T) {
-	var gotAuth, gotPath, gotContentType, gotIntent, gotArchitecture string
-	var gotBody map[string]json.RawMessage
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotAuth = r.Header.Get("Authorization")
-		gotPath = r.URL.Path
-		gotContentType = r.Header.Get("Content-Type")
-		gotIntent = r.URL.Query().Get("intent")
-		gotArchitecture = r.URL.Query().Get("architecture")
-		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
-			t.Fatalf("decode backend body: %v", err)
-		}
-		w.Header().Set("Location", "/backend-api/codex/realtime/calls/rtc_test")
-		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte("v=0\r\n"))
-	}))
-	defer upstream.Close()
-
-	codexUpstream, err := url.Parse(upstream.URL + "/backend-api/codex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := Server{
-		CodexUpstream: codexUpstream,
-		Accounts: []accounts.Account{{
-			ID:       "chatgpt-oauth",
-			Provider: accounts.ProviderCodex,
-			AuthMode: accounts.AuthModeOAuth,
-			Token:    "oauth-token",
-		}},
-		Sessions:     store,
-		Scheduler:    selectacct.NewScheduler(nil),
-		MaxBodyBytes: 1024 * 1024,
-	}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-	defer subrouter.Close()
-
-	const boundary = "codex-realtime-call-boundary"
-	body := "--" + boundary + "\r\n" +
-		"Content-Disposition: form-data; name=\"sdp\"\r\n" +
-		"Content-Type: application/sdp\r\n\r\n" +
-		"v=offer\r\n" +
-		"--" + boundary + "\r\n" +
-		"Content-Disposition: form-data; name=\"session\"\r\n" +
-		"Content-Type: application/json\r\n\r\n" +
-		`{"type":"realtime","id":"client-session"}` + "\r\n" +
-		"--" + boundary + "--\r\n"
-	req, err := http.NewRequest(http.MethodPost, subrouter.URL+"/v1/live", strings.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
-	req.Header.Set("X-Subrouter-Session", "voice-session")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("status = %d, want 201", resp.StatusCode)
-	}
-	if gotPath != "/backend-api/codex/realtime/calls" {
-		t.Fatalf("path = %q, want /backend-api/codex/realtime/calls", gotPath)
-	}
-	if got := resp.Request.URL.Path; got != "/v1/live" {
-		t.Fatalf("client path = %q, want /v1/live", got)
-	}
-	if gotContentType != "application/json" {
-		t.Fatalf("content type = %q, want application/json", gotContentType)
-	}
-	if gotIntent != "quicksilver" || gotArchitecture != "avas" {
-		t.Fatalf("realtime query = intent %q architecture %q", gotIntent, gotArchitecture)
-	}
-	if gotAuth != "Bearer oauth-token" {
-		t.Fatalf("authorization = %q, want OAuth account", gotAuth)
-	}
-	var sdp string
-	if err := json.Unmarshal(gotBody["sdp"], &sdp); err != nil || sdp != "v=offer" {
-		t.Fatalf("backend sdp = %q, want offer", sdp)
-	}
-	if got := string(gotBody["session"]); got != `{"type":"realtime","id":"client-session"}` {
-		t.Fatalf("backend session = %s", got)
-	}
-}
-
-func TestHandlerMapsAPIShapedRealtimeCallAndSidebandToSameOAuthAccount(t *testing.T) {
-	var setupAuth, sidebandAuth string
-	var setupCalls, sidebandCalls atomic.Int32
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// A voice call begins with a form that ChatGPT gets as JSON, and is joined by a socket to OpenAI's API,
+// which has to come from the same account.
+func TestAVoiceCallAndItsSocketUseOneAccount(t *testing.T) {
+	first, second := login("a"), login("b")
+	first.AccountID, second.AccountID = "workspace-a", "workspace-b"
+	var workspaces []string
+	p := newPooled(t, func(w http.ResponseWriter, r *http.Request) {
+		workspaces = append(workspaces, r.Header.Get("ChatGPT-Account-ID"))
 		if websocket.IsWebSocketUpgrade(r) {
-			t.Fatalf("ChatGPT backend must not receive the sideband websocket")
+			if r.URL.Path != "/v1/live/rtc_test" {
+				t.Errorf("the socket went to %s", r.URL.Path)
+			}
+			onSockets(func(string) []string { return nil })(w, r)
+			return
 		}
-		setupCalls.Add(1)
-		setupAuth = r.Header.Get("Authorization")
-		if r.URL.Path != "/backend-api/codex/realtime/calls" {
-			t.Fatalf("setup path = %q", r.URL.Path)
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || string(body["sdp"]) != `"v=offer"` || string(body["session"]) != `{"type":"realtime","id":"client-session"}` {
+			t.Errorf("the call came as %s, %v", body, err)
 		}
-		if r.Header.Get("Content-Type") != "application/json" {
-			t.Fatalf("setup content type = %q", r.Header.Get("Content-Type"))
+		if at := r.URL.Path + "?" + r.URL.Query().Get("intent") + "," + r.URL.Query().Get("architecture"); at != "/backend-api/codex/realtime/calls?quicksilver,avas" || r.Header.Get("Content-Type") != "application/json" {
+			t.Errorf("the call came to %s as %s", at, r.Header.Get("Content-Type"))
 		}
 		w.Header().Set("Location", "/backend-api/codex/realtime/calls/rtc_test")
 		w.WriteHeader(http.StatusCreated)
-		_, _ = io.WriteString(w, "v=0\\r\\n")
-	}))
-	defer backend.Close()
-
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !websocket.IsWebSocketUpgrade(r) {
-			t.Fatalf("expected sideband websocket")
-		}
-		sidebandCalls.Add(1)
-		sidebandAuth = r.Header.Get("Authorization")
-		if r.URL.Path != "/v1/live/rtc_test" {
-			t.Fatalf("sideband path = %q, want /v1/live/rtc_test", r.URL.Path)
-		}
-		if r.Header.Get("ChatGPT-Account-ID") != "acct-oauth" {
-			t.Fatalf("sideband account id = %q", r.Header.Get("ChatGPT-Account-ID"))
-		}
-		conn, err := (&websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}).Upgrade(w, r, nil)
-		if err != nil {
-			t.Fatalf("upgrade: %v", err)
-		}
-		defer conn.Close()
-		if err := conn.WriteMessage(websocket.TextMessage, []byte("ok")); err != nil {
-			t.Fatalf("write: %v", err)
-		}
-	}))
-	defer api.Close()
-	backendURL, _ := url.Parse(backend.URL + "/backend-api/codex")
-	apiURL, _ := url.Parse(api.URL)
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
+		_, _ = io.WriteString(w, "v=0\r\n")
+	}, []accounts.Account{first, second}, scored("a", 0.8), scored("b", 0.8))
+	const form = "--edge\r\nContent-Disposition: form-data; name=\"sdp\"\r\nContent-Type: application/sdp\r\n\r\nv=offer\r\n" +
+		"--edge\r\nContent-Disposition: form-data; name=\"session\"\r\nContent-Type: application/json\r\n\r\n" + `{"type":"realtime","id":"client-session"}` + "\r\n--edge--\r\n"
+	if status, _ := p.ask("POST", "/v1/live", form, "Content-Type", "multipart/form-data; boundary=edge", "X-Subrouter-Session", "voice"); status != http.StatusCreated {
+		t.Fatalf("the call got %d, want 201", status)
 	}
-	primary := accounts.Account{ID: "oauth", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "oauth-token", AccountID: "acct-oauth"}
-	handler := Server{CodexUpstream: backendURL, APIUpstream: apiURL, Accounts: []accounts.Account{primary}, Sessions: store, Scheduler: selectacct.NewScheduler(nil), MaxBodyBytes: 1024 * 1024}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-	defer subrouter.Close()
-	const boundary = "codex-realtime-call-boundary"
-	body := "--" + boundary + "\r\nContent-Disposition: form-data; name=\"sdp\"\r\n\r\nv=offer\r\n--" + boundary + "\r\nContent-Disposition: form-data; name=\"session\"\r\nContent-Type: application/json\r\n\r\n{\"type\":\"realtime\"}\r\n--" + boundary + "--\r\n"
-	req, err := http.NewRequest(http.MethodPost, subrouter.URL+"/v1/live", strings.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
-	req.Header.Set("X-Subrouter-Session", "voice-session")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("setup status = %d", resp.StatusCode)
-	}
-	wsURL := "ws" + strings.TrimPrefix(subrouter.URL, "http") + "/v1/live/rtc_test"
-	wsHeaders := http.Header{"X-Subrouter-Session": []string{"voice-session"}}
-	conn, response, err := websocket.DefaultDialer.Dial(wsURL, wsHeaders)
-	if err != nil {
-		if response != nil {
-			b, _ := io.ReadAll(response.Body)
-			t.Logf("handshake status=%s body=%q", response.Status, b)
-		}
-		t.Fatalf("dial: %v", err)
-	}
-	defer response.Body.Close()
-	defer conn.Close()
-	_, msg, err := conn.ReadMessage()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(msg) != "ok" {
-		t.Fatalf("message = %q", msg)
-	}
-	if setupCalls.Load() != 1 || sidebandCalls.Load() != 1 {
-		t.Fatalf("setup=%d sideband=%d", setupCalls.Load(), sidebandCalls.Load())
-	}
-	if setupAuth != primary.AuthorizationHeader() || sidebandAuth != primary.AuthorizationHeader() {
-		t.Fatalf("OAuth identity changed: setup=%q sideband=%q", setupAuth, sidebandAuth)
+	p.socket("/v1/live/rtc_test", "X-Subrouter-Session", "voice")
+	if len(p.sent) != 2 || p.sent[0] != p.sent[1] || workspaces[0] != workspaces[1] {
+		t.Errorf("sent as %v of %v, want both from one account", p.sent, workspaces)
 	}
 }
 
@@ -2030,64 +1597,6 @@ func TestHandlerRejectsUnknownOrInvalidRealtimeSidebandBeforeUpstream(t *testing
 	}
 	if calls.Load() != 0 {
 		t.Fatalf("upstream calls = %d", calls.Load())
-	}
-}
-
-func TestHandlerMapsDesktopCodexBackendWebSocketPathsWithoutDuplicatingPrefix(t *testing.T) {
-	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !websocket.IsWebSocketUpgrade(r) {
-			t.Fatalf("expected websocket upgrade")
-		}
-		if got := r.URL.Path; got != "/backend-api/codex/realtime" {
-			t.Fatalf("path = %q, want /backend-api/codex/realtime", got)
-		}
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			t.Fatalf("upgrade: %v", err)
-		}
-		defer conn.Close()
-		if err := conn.WriteMessage(websocket.TextMessage, []byte("ok")); err != nil {
-			t.Fatalf("write message: %v", err)
-		}
-	}))
-	defer upstream.Close()
-
-	codexUpstream, err := url.Parse(upstream.URL + "/backend-api/codex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := Server{
-		CodexUpstream: codexUpstream,
-		Accounts: []accounts.Account{{
-			ID:       "codex-account",
-			AuthMode: accounts.AuthModeOAuth,
-			Token:    "oauth-token",
-		}},
-		Sessions:     store,
-		Scheduler:    selectacct.NewScheduler(nil),
-		MaxBodyBytes: 1024,
-	}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-	defer subrouter.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(subrouter.URL, "http") + "/backend-api/codex/realtime"
-	conn, response, err := websocket.DefaultDialer.Dial(wsURL, nil)
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	defer response.Body.Close()
-	defer conn.Close()
-	_, body, err := conn.ReadMessage()
-	if err != nil {
-		t.Fatalf("read message: %v", err)
-	}
-	if string(body) != "ok" {
-		t.Fatalf("message = %q, want ok", string(body))
 	}
 }
 
@@ -2134,53 +1643,6 @@ func proxyTestCodexJWT(email, jwtID string, exp time.Time) string {
 		},
 	})
 	return base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(payload) + ".sig"
-}
-
-func TestHandlerMapsBareRequestsToOpenAIV1Paths(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.URL.Path; got != "/v1/responses" {
-			t.Fatalf("path = %q, want /v1/responses", got)
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer api-token" {
-			t.Fatalf("Authorization = %q, want API token", got)
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer upstream.Close()
-
-	apiUpstream, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := Server{
-		APIUpstream: apiUpstream,
-		Accounts: []accounts.Account{{
-			ID:       "api-account",
-			AuthMode: accounts.AuthModeAPIKey,
-			Token:    "api-token",
-		}},
-		Sessions:     store,
-		Scheduler:    selectacct.NewScheduler(nil),
-		MaxBodyBytes: 1024,
-	}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-	defer subrouter.Close()
-
-	response, err := http.Post(subrouter.URL+"/responses", "application/json", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if _, err := io.Copy(io.Discard, response.Body); err != nil {
-		t.Fatal(err)
-	}
-	if response.StatusCode != http.StatusNoContent {
-		t.Fatalf("status = %d, want 204", response.StatusCode)
-	}
 }
 
 func TestHandlerUsesExplicitSubrouterAccountID(t *testing.T) {
@@ -2309,130 +1771,6 @@ func TestHandlerUsesClaudeAPIKeyHeaders(t *testing.T) {
 	}
 }
 
-func TestHandlerPreservesRequestBodyBytesAfterJSONSessionExtraction(t *testing.T) {
-	body := []byte("{\n  \"input\": \"keep bytes: \\u2603\",\n  \"metadata\": {\"session_id\": \"json-session\"},\n  \"array\": [1, true, null]\n}")
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(got, body) {
-			t.Fatalf("body changed:\n got: %q\nwant: %q", got, body)
-		}
-		if r.ContentLength != int64(len(body)) {
-			t.Fatalf("ContentLength = %d, want %d", r.ContentLength, len(body))
-		}
-		if got := r.Header.Get("X-Client-Trace-ID"); got != "trace-preserved" {
-			t.Fatalf("X-Client-Trace-ID = %q, want trace-preserved", got)
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer upstream.Close()
-
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := Server{
-		Upstream: upstreamURL,
-		Accounts: []accounts.Account{{
-			ID:       "a@example.com",
-			AuthMode: accounts.AuthModeOAuth,
-			Token:    "a-token",
-		}},
-		Sessions:     store,
-		Scheduler:    selectacct.NewScheduler(nil),
-		MaxBodyBytes: 1024,
-	}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-	defer subrouter.Close()
-
-	req, err := http.NewRequest(http.MethodPost, subrouter.URL+"/v1/responses", bytes.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Client-Trace-ID", "trace-preserved")
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if _, err := io.Copy(io.Discard, response.Body); err != nil {
-		t.Fatal(err)
-	}
-	if response.StatusCode != http.StatusNoContent {
-		t.Fatalf("status = %d, want 204", response.StatusCode)
-	}
-
-	assignment, ok := store.Get("codex", "json-session")
-	if !ok {
-		t.Fatal("missing json-session assignment")
-	}
-	if assignment.AccountID != "a@example.com" {
-		t.Fatalf("AccountID = %q, want a@example.com", assignment.AccountID)
-	}
-}
-
-func TestHandlerPreservesResponseBodyBytes(t *testing.T) {
-	body := []byte("event: response.output_text.delta\ndata: {\"delta\":\"hello\"}\n\nevent: response.completed\ndata: {}\n\n")
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusAccepted)
-		if _, err := w.Write(body); err != nil {
-			t.Fatal(err)
-		}
-	}))
-	defer upstream.Close()
-
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := Server{
-		Upstream: upstreamURL,
-		Accounts: []accounts.Account{{
-			ID:       "a@example.com",
-			AuthMode: accounts.AuthModeOAuth,
-			Token:    "a-token",
-		}},
-		Sessions:     store,
-		Scheduler:    selectacct.NewScheduler(nil),
-		MaxBodyBytes: 1024,
-	}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-	defer subrouter.Close()
-
-	req, err := http.NewRequest(http.MethodPost, subrouter.URL+"/v1/responses", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("X-Subrouter-Session", "response-session")
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	got, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if response.StatusCode != http.StatusAccepted {
-		t.Fatalf("status = %d, want 202", response.StatusCode)
-	}
-	if !bytes.Equal(got, body) {
-		t.Fatalf("body changed:\n got: %q\nwant: %q", got, body)
-	}
-}
-
 func TestNewOutboundTransportUsesPinnedAddressFamiliesAndPooledHTTP1(t *testing.T) {
 	transport := NewOutboundTransport()
 	if transport.DisableKeepAlives {
@@ -2455,194 +1793,6 @@ func TestNewOutboundTransportUsesPinnedAddressFamiliesAndPooledHTTP1(t *testing.
 	}
 	if got := strings.Join(transport.TLSClientConfig.NextProtos, ","); got != "http/1.1" {
 		t.Fatalf("NextProtos = %q, want http/1.1", got)
-	}
-}
-
-func TestNewOutboundTransportDialsIPv4(t *testing.T) {
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	accepted := make(chan net.Conn, 1)
-	go func() {
-		conn, err := listener.Accept()
-		if err == nil {
-			accepted <- conn
-		}
-		close(accepted)
-	}()
-
-	transport := NewOutboundTransport()
-	conn, err := transport.DialContext(context.Background(), "tcp", listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	if got := conn.RemoteAddr().(*net.TCPAddr).IP.String(); got != "127.0.0.1" {
-		t.Fatalf("remote IP = %q, want 127.0.0.1", got)
-	}
-	if acceptedConn := <-accepted; acceptedConn != nil {
-		_ = acceptedConn.Close()
-	}
-}
-
-func TestHandlerRetriesReplayableResponsesPostOnTransientTransportError(t *testing.T) {
-	t.Parallel()
-	for _, path := range []string{"/v1/responses", "/v1/responses/compact"} {
-		t.Run(path, func(t *testing.T) {
-			upstreamURL, err := url.Parse("https://chatgpt.com/backend-api/codex")
-			if err != nil {
-				t.Fatal(err)
-			}
-			store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			attempts := 0
-			var bodies []string
-			transport := proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-				attempts++
-				body, err := io.ReadAll(req.Body)
-				if err != nil {
-					t.Fatal(err)
-				}
-				bodies = append(bodies, string(body))
-				if attempts == 1 {
-					return nil, &net.OpError{Op: "write", Net: "tcp", Err: syscall.EPIPE}
-				}
-				return &http.Response{
-					StatusCode: http.StatusAccepted,
-					Header:     make(http.Header),
-					Body:       io.NopCloser(strings.NewReader("ok")),
-					Request:    req,
-				}, nil
-			})
-			handler := Server{
-				CodexUpstream: upstreamURL,
-				Accounts: []accounts.Account{{
-					ID:       "codex-account",
-					AuthMode: accounts.AuthModeOAuth,
-					Token:    "oauth-token",
-				}},
-				Sessions:     store,
-				Scheduler:    selectacct.NewScheduler(nil),
-				Transport:    transport,
-				MaxBodyBytes: 1024,
-			}.Handler()
-			subrouter := newProxyTestServer(t, handler)
-			defer subrouter.Close()
-
-			body := `{"model":"gpt-5.5","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}]}`
-			response, err := http.Post(subrouter.URL+path, "application/json", strings.NewReader(body))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer response.Body.Close()
-			responseBody, err := io.ReadAll(response.Body)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if response.StatusCode != http.StatusAccepted {
-				t.Fatalf("status = %d, want 202", response.StatusCode)
-			}
-			if string(responseBody) != "ok" {
-				t.Fatalf("body = %q, want ok", string(responseBody))
-			}
-			if attempts != 2 {
-				t.Fatalf("attempts = %d, want 2", attempts)
-			}
-			if strings.Join(bodies, "\x00") != body+"\x00"+body {
-				t.Fatalf("bodies = %#v, want replayed body", bodies)
-			}
-		})
-	}
-}
-
-func TestHandlerRetriesReplayableResponsesPostOnUpstreamRequestTimeout(t *testing.T) {
-	t.Parallel()
-	for _, path := range []string{"/v1/responses", "/v1/responses/compact"} {
-		t.Run(path, func(t *testing.T) {
-			upstreamURL, err := url.Parse("https://chatgpt.com/backend-api/codex")
-			if err != nil {
-				t.Fatal(err)
-			}
-			store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			attempts := 0
-			var bodies []string
-			transport := proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-				attempts++
-				body, err := io.ReadAll(req.Body)
-				if err != nil {
-					t.Fatal(err)
-				}
-				bodies = append(bodies, string(body))
-				if attempts == 1 {
-					return &http.Response{
-						StatusCode: http.StatusRequestTimeout,
-						Header: http.Header{
-							"Cf-Ray":       []string{"a01b6497ca8ddad6-DFW"},
-							"X-Request-ID": []string{"034a8436-31b9-49b4-9308-fcd5e751cb91"},
-						},
-						Body:    io.NopCloser(strings.NewReader(`{"detail":"Request body read timed out"}`)),
-						Request: req,
-					}, nil
-				}
-				return &http.Response{
-					StatusCode: http.StatusAccepted,
-					Header:     make(http.Header),
-					Body:       io.NopCloser(strings.NewReader("ok")),
-					Request:    req,
-				}, nil
-			})
-			handler := Server{
-				CodexUpstream: upstreamURL,
-				Accounts: []accounts.Account{{
-					ID:       "codex-account",
-					AuthMode: accounts.AuthModeOAuth,
-					Token:    "oauth-token",
-				}},
-				Sessions:     store,
-				Scheduler:    selectacct.NewScheduler(nil),
-				Transport:    transport,
-				MaxBodyBytes: 1024,
-			}.Handler()
-			subrouter := newProxyTestServer(t, handler)
-			defer subrouter.Close()
-
-			body := `{"model":"gpt-5.5","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}]}`
-			response, err := http.Post(subrouter.URL+path, "application/json", strings.NewReader(body))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer response.Body.Close()
-			responseBody, err := io.ReadAll(response.Body)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if response.StatusCode != http.StatusAccepted {
-				t.Fatalf("status = %d, want 202", response.StatusCode)
-			}
-			if string(responseBody) != "ok" {
-				t.Fatalf("body = %q, want ok", string(responseBody))
-			}
-			if attempts != 2 {
-				t.Fatalf("attempts = %d, want 2", attempts)
-			}
-			if strings.Join(bodies, "\x00") != body+"\x00"+body {
-				t.Fatalf("bodies = %#v, want replayed body", bodies)
-			}
-		})
-	}
-}
-
-func TestReplayablePostMaxBodyBytesCoversLargeDesktopCompacts(t *testing.T) {
-	const desktopCompactBytes = 45_994_179
-	if replayablePostMaxBodyBytes < desktopCompactBytes {
-		t.Fatalf("replayablePostMaxBodyBytes = %d, want at least %d", replayablePostMaxBodyBytes, desktopCompactBytes)
 	}
 }
 
@@ -2719,79 +1869,6 @@ func TestHandlerLogsUpstreamResponseStreamReadErrors(t *testing.T) {
 	}
 	if strings.Contains(gotLogs, "a-token") {
 		t.Fatalf("logs leaked token:\n%s", gotLogs)
-	}
-}
-
-func TestHandlerPreservesWebSocketMessageBytes(t *testing.T) {
-	payload := []byte{0x00, 0x01, 0x02, 0xfe, 0xff, 'c', 'm', 'u', 'x'}
-	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			t.Fatalf("upgrade: %v", err)
-		}
-		defer conn.Close()
-		messageType, got, err := conn.ReadMessage()
-		if err != nil {
-			t.Fatalf("read message: %v", err)
-		}
-		if messageType != websocket.BinaryMessage {
-			t.Fatalf("message type = %d, want binary", messageType)
-		}
-		if !bytes.Equal(got, payload) {
-			t.Fatalf("websocket payload changed:\n got: %x\nwant: %x", got, payload)
-		}
-		if got := r.Header.Get("X-Codex-Window-ID"); got != "ws-window" {
-			t.Fatalf("X-Codex-Window-ID = %q, want ws-window", got)
-		}
-		if err := conn.WriteMessage(websocket.BinaryMessage, got); err != nil {
-			t.Fatalf("write message: %v", err)
-		}
-	}))
-	defer upstream.Close()
-
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := Server{
-		Upstream: upstreamURL,
-		Accounts: []accounts.Account{{
-			ID:       "a@example.com",
-			AuthMode: accounts.AuthModeOAuth,
-			Token:    "a-token",
-		}},
-		Sessions:     store,
-		Scheduler:    selectacct.NewScheduler(nil),
-		MaxBodyBytes: 1024,
-	}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-	defer subrouter.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(subrouter.URL, "http") + "/v1/responses"
-	header := http.Header{"X-Codex-Window-ID": []string{"ws-window"}}
-	conn, response, err := websocket.DefaultDialer.Dial(wsURL, header)
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	defer response.Body.Close()
-	defer conn.Close()
-	if err := conn.WriteMessage(websocket.BinaryMessage, payload); err != nil {
-		t.Fatalf("write message: %v", err)
-	}
-	messageType, got, err := conn.ReadMessage()
-	if err != nil {
-		t.Fatalf("read message: %v", err)
-	}
-	if messageType != websocket.BinaryMessage {
-		t.Fatalf("message type = %d, want binary", messageType)
-	}
-	if !bytes.Equal(got, payload) {
-		t.Fatalf("websocket echo changed:\n got: %x\nwant: %x", got, payload)
 	}
 }
 
@@ -3039,147 +2116,6 @@ func TestHandlerStoresUserEmailAndStripsSubrouterHeaders(t *testing.T) {
 	}
 	if !strings.Contains(string(encoded), userEmailHash("alice@example.com")) {
 		t.Fatalf("transcript metadata omitted the user hash: %s", encoded)
-	}
-}
-
-func TestHandlerReroutesStickySessionWhenAssignedAccountExhausted(t *testing.T) {
-	var auths []string
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		auths = append(auths, r.Header.Get("Authorization"))
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer upstream.Close()
-
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Put("codex", "session-1", "empty@example.com", ""); err != nil {
-		t.Fatal(err)
-	}
-	handler := Server{
-		Upstream: upstreamURL,
-		Accounts: []accounts.Account{
-			{ID: "empty@example.com", AuthMode: accounts.AuthModeOAuth, Token: "empty-token"},
-			{ID: "healthy@example.com", AuthMode: accounts.AuthModeOAuth, Token: "healthy-token"},
-		},
-		Sessions: store,
-		Scheduler: selectacct.NewScheduler([]selectacct.Score{
-			{AccountID: "empty@example.com", Headroom: 0, ShortHeadroom: 0},
-			{AccountID: "healthy@example.com", Headroom: 0.90, ShortHeadroom: 0.90},
-		}),
-		MaxBodyBytes: 1024,
-	}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-	defer subrouter.Close()
-
-	req, err := http.NewRequest(http.MethodPost, subrouter.URL+"/v1/responses", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("X-Subrouter-Session", "session-1")
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if _, err := io.Copy(io.Discard, response.Body); err != nil {
-		t.Fatal(err)
-	}
-	if response.StatusCode != http.StatusNoContent {
-		t.Fatalf("status = %d, want 204", response.StatusCode)
-	}
-
-	if strings.Join(auths, "\x00") != "Bearer healthy-token" {
-		t.Fatalf("auths = %#v, want healthy account", auths)
-	}
-	assignment, ok := store.Get("codex", "session-1")
-	if !ok {
-		t.Fatal("missing session-1 assignment")
-	}
-	if assignment.AccountID != "healthy@example.com" {
-		t.Fatalf("AccountID = %q, want healthy@example.com", assignment.AccountID)
-	}
-}
-
-func TestHandlerReroutesColdStickySessionWhenAssignedAccountBelowRetentionHeadroom(t *testing.T) {
-	var auths []string
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		auths = append(auths, r.Header.Get("Authorization"))
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer upstream.Close()
-
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Put("codex", "session-1", "low@example.com", ""); err != nil {
-		t.Fatal(err)
-	}
-	// Explicitly COLD: this process has run for a full idle bound without
-	// seeing a turn from session-1. A fresh tracker would read the unseen
-	// session as possibly-warm, and a warm session keeps its account.
-	active := NewActiveSessions()
-	active.startedAt = time.Now().Add(-(warmSessionIdleTTL + time.Minute))
-	handler := Server{
-		Upstream: upstreamURL,
-		Accounts: []accounts.Account{
-			{ID: "low@example.com", AuthMode: accounts.AuthModeOAuth, Token: "low-token"},
-			{ID: "healthy@example.com", AuthMode: accounts.AuthModeOAuth, Token: "healthy-token"},
-		},
-		Sessions:       store,
-		ActiveSessions: active,
-		Scheduler: selectacct.NewScheduler([]selectacct.Score{
-			// "Constrained" is a burn RATE, not a level: 80% of the 5h window
-			// spent with four hours still to run. A bare 0.10 headroom no
-			// longer refuses anything -- eligibility stopped being a flat
-			// floor -- so stating it as a level would make this test pass
-			// vacuously against the rule it exists to check.
-			{AccountID: "low@example.com", Headroom: 0.20, ShortHeadroom: 0.20,
-				ShortWindowSeconds: 5 * 60 * 60, ShortResetAfterSeconds: 4 * 60 * 60},
-			{AccountID: "healthy@example.com", Headroom: 0.90, ShortHeadroom: 0.90,
-				ShortWindowSeconds: 5 * 60 * 60, ShortResetAfterSeconds: 4 * 60 * 60},
-		}),
-		MaxBodyBytes: 1024,
-	}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-	defer subrouter.Close()
-
-	req, err := http.NewRequest(http.MethodPost, subrouter.URL+"/v1/responses", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("X-Subrouter-Session", "session-1")
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if _, err := io.Copy(io.Discard, response.Body); err != nil {
-		t.Fatal(err)
-	}
-	if response.StatusCode != http.StatusNoContent {
-		t.Fatalf("status = %d, want 204", response.StatusCode)
-	}
-
-	if strings.Join(auths, "\x00") != "Bearer healthy-token" {
-		t.Fatalf("auths = %#v, want healthy account", auths)
-	}
-	assignment, ok := store.Get("codex", "session-1")
-	if !ok {
-		t.Fatal("missing session-1 assignment")
-	}
-	if assignment.AccountID != "healthy@example.com" {
-		t.Fatalf("AccountID = %q, want healthy@example.com", assignment.AccountID)
 	}
 }
 
@@ -3641,211 +2577,6 @@ func TestHandlerRefreshesNeverScoredUsageScoresBeforeReusingStickySession(t *tes
 	}
 }
 
-func TestHandlerMarksWebSocketUsageLimitAccountExhausted(t *testing.T) {
-	testWebSocketQuotaReconnect(t, `{"type":"error","error":{"type":"usage_limit_reached","message":"The usage limit has been reached"}}`, true)
-}
-
-func TestHandlerReconnectsWebSocketSpendCapOnHealthyAccount(t *testing.T) {
-	testWebSocketQuotaReconnect(t, `{"type":"error","error":{"code":"workspace_usage_limit_reached","message":"You hit your spend cap set by the owner of your workspace. Ask an owner to increase your spend cap to continue."}}`, true)
-}
-
-func TestHandlerPreservesSpendCapWithoutAlternate(t *testing.T) {
-	testWebSocketQuotaReconnect(t, `{"type":"error","error":{"message":"You hit your spend cap set by the owner of your workspace."}}`, false)
-}
-
-func testWebSocketQuotaReconnect(t *testing.T, payload string, expectReconnect bool) {
-	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
-	var auths []string
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		auths = append(auths, r.Header.Get("Authorization"))
-		if !websocket.IsWebSocketUpgrade(r) {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			t.Fatalf("upgrade: %v", err)
-		}
-		defer conn.Close()
-		if _, _, err := conn.ReadMessage(); err != nil {
-			t.Fatalf("read client message: %v", err)
-		}
-		if err := conn.WriteMessage(websocket.TextMessage, []byte(payload)); err != nil {
-			t.Fatalf("write usage error: %v", err)
-		}
-	}))
-	defer upstream.Close()
-
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Put("codex", "session-1", "empty@example.com", ""); err != nil {
-		t.Fatal(err)
-	}
-	schedulerRef := selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-		{AccountID: "empty@example.com", Headroom: 0.80, ShortHeadroom: 0.80},
-		{AccountID: "healthy@example.com", Headroom: 0.80, ShortHeadroom: 0.80},
-	}))
-	server := Server{
-		Upstream: upstreamURL,
-		Accounts: []accounts.Account{
-			{ID: "empty@example.com", AuthMode: accounts.AuthModeOAuth, Token: "empty-token"},
-			{ID: "healthy@example.com", AuthMode: accounts.AuthModeOAuth, Token: "healthy-token"},
-		},
-		Sessions:     store,
-		SchedulerRef: schedulerRef,
-		MaxBodyBytes: 1024,
-	}
-	if !expectReconnect {
-		server.Accounts = server.Accounts[:1]
-	}
-	subrouter := newProxyTestServer(t, server.Handler())
-	defer subrouter.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(subrouter.URL, "http") + "/v1/responses"
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{
-		"X-Subrouter-Session": []string{"session-1"},
-		"X-Subrouter-Model":   []string{"gpt-5.6-sol"},
-	})
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create"}`)); err != nil {
-		t.Fatalf("write create: %v", err)
-	}
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	_, body, err := conn.ReadMessage()
-	if !expectReconnect {
-		defer conn.Close()
-		if err != nil || string(body) != payload {
-			t.Fatalf("without alternate: body=%q err=%v", body, err)
-		}
-		return
-	}
-	if !websocket.IsCloseError(err, websocket.CloseTryAgainLater) {
-		t.Fatalf("got body %q, error %v; want retryable reconnect without a terminal quota error", body, err)
-	}
-	_ = conn.Close()
-	if _, accountMarked := schedulerRef.ExhaustedUntilFor(accounts.ProviderCodex, "empty@example.com", ""); !accountMarked {
-		t.Fatal("Codex usage limit must mark the whole account exhausted")
-	}
-	if _, modelMarked := schedulerRef.ExhaustedUntilFor(accounts.ProviderCodex, "empty@example.com", "gpt-5.6-sol"); modelMarked {
-		t.Fatal("Codex usage limit must not be scoped to the request model")
-	}
-
-	req, err := http.NewRequest(http.MethodPost, subrouter.URL+"/v1/responses", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("X-Subrouter-Session", "session-1")
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if _, err := io.Copy(io.Discard, response.Body); err != nil {
-		t.Fatal(err)
-	}
-	if response.StatusCode != http.StatusNoContent {
-		t.Fatalf("status = %d, want 204", response.StatusCode)
-	}
-	want := []string{"Bearer empty-token", "Bearer healthy-token"}
-	if strings.Join(auths, "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("auths = %#v, want %#v", auths, want)
-	}
-	assignment, ok := store.Get("codex", "session-1")
-	if !ok {
-		t.Fatal("missing session-1 assignment")
-	}
-	if assignment.AccountID != "healthy@example.com" {
-		t.Fatalf("AccountID = %q, want healthy@example.com", assignment.AccountID)
-	}
-}
-
-func TestHandlerRetriesHTTPUsageLimitOnAlternateOAuthAccount(t *testing.T) {
-	testHTTPQuotaFailover(t, `{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached"}}`)
-}
-func TestHandlerRetriesHTTPSpendCapOnAlternateOAuthAccount(t *testing.T) {
-	testHTTPQuotaFailover(t, `{"error":{"message":"You hit your spend cap set by the owner of your workspace. Ask an owner to increase your spend cap to continue."}}`)
-}
-func testHTTPQuotaFailover(t *testing.T, payload string) {
-	var auths []string
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		auth := r.Header.Get("Authorization")
-		auths = append(auths, auth)
-		if auth == "Bearer empty-token" {
-			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = w.Write([]byte(payload))
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer upstream.Close()
-
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Put("codex", "session-1", "empty@example.com", ""); err != nil {
-		t.Fatal(err)
-	}
-	schedulerRef := selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-		{AccountID: "empty@example.com", Headroom: 0.80, ShortHeadroom: 0.80},
-		{AccountID: "healthy@example.com", Headroom: 0.80, ShortHeadroom: 0.80},
-	}))
-	handler := Server{
-		Upstream: upstreamURL,
-		Accounts: []accounts.Account{
-			{ID: "empty@example.com", AuthMode: accounts.AuthModeOAuth, Token: "empty-token"},
-			{ID: "healthy@example.com", AuthMode: accounts.AuthModeOAuth, Token: "healthy-token"},
-		},
-		Sessions:     store,
-		SchedulerRef: schedulerRef,
-		MaxBodyBytes: 1024,
-	}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-	defer subrouter.Close()
-
-	firstReq, err := http.NewRequest(http.MethodPost, subrouter.URL+"/v1/responses/compact", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	firstReq.Header.Set("X-Subrouter-Session", "session-1")
-	firstResp, err := http.DefaultClient.Do(firstReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.Copy(io.Discard, firstResp.Body); err != nil {
-		t.Fatal(err)
-	}
-	if err := firstResp.Body.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if firstResp.StatusCode != http.StatusNoContent {
-		t.Fatalf("first status = %d, want 204", firstResp.StatusCode)
-	}
-	want := []string{"Bearer empty-token", "Bearer healthy-token"}
-	if strings.Join(auths, "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("auths = %#v, want %#v", auths, want)
-	}
-	assignment, ok := store.Get("codex", "session-1")
-	if !ok {
-		t.Fatal("missing session-1 assignment")
-	}
-	if assignment.AccountID != "healthy@example.com" {
-		t.Fatalf("AccountID = %q, want healthy@example.com", assignment.AccountID)
-	}
-}
-
 func TestHandlerRetriesCodexModelCompatibilityErrorOnAlternateOAuthAccount(t *testing.T) {
 	var auths []string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -4155,170 +2886,6 @@ func TestCaptureResponseBodyMarksCodexModelCompatibility(t *testing.T) {
 	}
 }
 
-func TestHandlerMarksWebSocketModelCompatibilityAndReroutesReconnect(t *testing.T) {
-	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
-	var auths []string
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		auth := r.Header.Get("Authorization")
-		auths = append(auths, auth)
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			t.Fatalf("upgrade: %v", err)
-		}
-		defer conn.Close()
-		if _, _, err := conn.ReadMessage(); err != nil {
-			t.Fatalf("read client message: %v", err)
-		}
-		if auth == "Bearer incompatible-token" {
-			if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"error","error":{"message":"The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account."}}`)); err != nil {
-				t.Fatalf("write compatibility error: %v", err)
-			}
-			return
-		}
-		if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.done"}`)); err != nil {
-			t.Fatalf("write success: %v", err)
-		}
-	}))
-	defer upstream.Close()
-
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Put("codex", "session-1", "incompatible@example.com", ""); err != nil {
-		t.Fatal(err)
-	}
-	schedulerRef := selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-		{AccountID: "incompatible@example.com", Headroom: 0.80, ShortHeadroom: 0.80},
-		{AccountID: "compatible@example.com", Headroom: 0.80, ShortHeadroom: 0.80},
-	}))
-	handler := Server{
-		Upstream: upstreamURL,
-		Accounts: []accounts.Account{
-			{ID: "incompatible@example.com", AuthMode: accounts.AuthModeOAuth, Token: "incompatible-token"},
-			{ID: "compatible@example.com", AuthMode: accounts.AuthModeOAuth, Token: "compatible-token"},
-		},
-		Sessions:     store,
-		SchedulerRef: schedulerRef,
-		MaxBodyBytes: 1024,
-	}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-	defer subrouter.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(subrouter.URL, "http") + "/v1/responses"
-	header := http.Header{
-		"X-Subrouter-Session": []string{"session-1"},
-	}
-	for attempt := 0; attempt < 2; attempt++ {
-		conn, _, err := websocket.DefaultDialer.Dial(wsURL, header)
-		if err != nil {
-			t.Fatalf("dial attempt %d: %v", attempt+1, err)
-		}
-		if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","response":{"model":"gpt-5.6-sol"}}`)); err != nil {
-			t.Fatalf("write create attempt %d: %v", attempt+1, err)
-		}
-		_, body, err := conn.ReadMessage()
-		if err != nil {
-			t.Fatalf("read attempt %d: %v", attempt+1, err)
-		}
-		_ = conn.Close()
-		if attempt == 0 && !strings.Contains(string(body), "not supported") {
-			t.Fatalf("first body = %q, want compatibility error", body)
-		}
-		if attempt == 1 && !strings.Contains(string(body), "response.done") {
-			t.Fatalf("second body = %q, want success", body)
-		}
-	}
-
-	want := []string{"Bearer incompatible-token", "Bearer compatible-token"}
-	if strings.Join(auths, "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("auths = %#v, want %#v", auths, want)
-	}
-	if _, modelMarked := schedulerRef.ExplicitBlockedUntilFor(accounts.ProviderCodex, "incompatible@example.com", "gpt-5.6-sol", time.Now()); !modelMarked {
-		t.Fatal("WebSocket compatibility error must mark the rejected model")
-	}
-	if _, accountMarked := schedulerRef.ExhaustedUntilFor(accounts.ProviderCodex, "incompatible@example.com", ""); accountMarked {
-		t.Fatal("WebSocket compatibility error must not mark the whole account")
-	}
-}
-
-func TestHandlerRetriesHTTPUsageLimitToBelowThresholdFallback(t *testing.T) {
-	var auths []string
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		auth := r.Header.Get("Authorization")
-		auths = append(auths, auth)
-		if auth == "Bearer empty-token" {
-			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = w.Write([]byte(`{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached"}}`))
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer upstream.Close()
-
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Put("codex", "session-1", "empty@example.com", ""); err != nil {
-		t.Fatal(err)
-	}
-	schedulerRef := selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-		{AccountID: "empty@example.com", Headroom: 0.80, ShortHeadroom: 0.80},
-		{AccountID: "fallback@example.com", Headroom: 0.01, ShortHeadroom: 0.80},
-	}))
-	handler := Server{
-		Upstream: upstreamURL,
-		Accounts: []accounts.Account{
-			{ID: "empty@example.com", AuthMode: accounts.AuthModeOAuth, Token: "empty-token"},
-			{ID: "fallback@example.com", AuthMode: accounts.AuthModeOAuth, Token: "fallback-token"},
-		},
-		Sessions:     store,
-		SchedulerRef: schedulerRef,
-		MaxBodyBytes: 1024,
-	}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-	defer subrouter.Close()
-
-	req, err := http.NewRequest(http.MethodPost, subrouter.URL+"/v1/responses", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("X-Subrouter-Session", "session-1")
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.Copy(io.Discard, response.Body); err != nil {
-		t.Fatal(err)
-	}
-	if err := response.Body.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if response.StatusCode != http.StatusNoContent {
-		t.Fatalf("status = %d, want 204", response.StatusCode)
-	}
-	want := []string{"Bearer empty-token", "Bearer fallback-token"}
-	if strings.Join(auths, "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("auths = %#v, want %#v", auths, want)
-	}
-	assignment, ok := store.Get("codex", "session-1")
-	if !ok {
-		t.Fatal("missing session-1 assignment")
-	}
-	if assignment.AccountID != "fallback@example.com" {
-		t.Fatalf("AccountID = %q, want fallback@example.com", assignment.AccountID)
-	}
-}
-
 // When every OAuth account is scored exhausted, the router must still route
 // optimistically and let the upstream decide, rather than refusing with a 503.
 // Scores can be stale (cached usage behind a rate-limited upstream), and a hard
@@ -4509,75 +3076,6 @@ func TestHandlerScopesStickySessionsByAgentType(t *testing.T) {
 	}
 	if _, ok := store.Get("claude", "same-session"); !ok {
 		t.Fatal("missing claude assignment")
-	}
-}
-
-func TestHandlerKeepsCodexTurnIDsOnSameAccount(t *testing.T) {
-	var auths []string
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		auths = append(auths, r.Header.Get("Authorization"))
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer upstream.Close()
-
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := Server{
-		Upstream: upstreamURL,
-		Accounts: []accounts.Account{
-			{ID: "a@example.com", AuthMode: accounts.AuthModeOAuth, Token: "a-token"},
-			{ID: "b@example.com", AuthMode: accounts.AuthModeOAuth, Token: "b-token"},
-		},
-		Sessions: store,
-		Scheduler: selectacct.NewScheduler([]selectacct.Score{
-			{AccountID: "a@example.com", Headroom: 0.80, ShortHeadroom: 0.80},
-			{AccountID: "b@example.com", Headroom: 0.80, ShortHeadroom: 0.80},
-		}),
-		MaxBodyBytes: 1024,
-	}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-	defer subrouter.Close()
-
-	for _, sessionID := range []string{"codex-session:4", "codex-session:7"} {
-		req, err := http.NewRequest(http.MethodPost, subrouter.URL+"/v1/responses/compact", strings.NewReader(`{}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("X-Subrouter-Session", sessionID)
-		response, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := io.Copy(io.Discard, response.Body); err != nil {
-			t.Fatal(err)
-		}
-		if err := response.Body.Close(); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	// Placement across the two equally-scored accounts is randomized; the
-	// sticky guarantee is that both turn IDs share whichever account the
-	// first turn landed on.
-	if len(auths) != 2 || auths[0] != auths[1] {
-		t.Fatalf("auths = %#v, want both turns on one account", auths)
-	}
-	assignment, ok := store.Get("codex", "codex-session:9")
-	if !ok {
-		t.Fatal("missing base codex assignment")
-	}
-	if assignment.SessionID != "codex-session" {
-		t.Fatalf("SessionID = %q, want codex-session", assignment.SessionID)
-	}
-	wantToken := "Bearer " + map[string]string{"a@example.com": "a-token", "b@example.com": "b-token"}[assignment.AccountID]
-	if wantToken != auths[0] {
-		t.Fatalf("AccountID = %q, want the account that served %q", assignment.AccountID, auths[0])
 	}
 }
 
@@ -4777,84 +3275,45 @@ func TestHandlerBalancesEquivalentNewSessionsByStoredCounts(t *testing.T) {
 	}
 }
 
+// A socket that names its account never goes to another provider: not where nobody has that account, nor
+// where the name is none.
+func TestHandlerForcedCodexWebSocketSelectionErrorDoesNotOfferAzure(t *testing.T) {
+	azure := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("a socket with a named account reached Azure")
+	}))
+	defer azure.Close()
+	azureURL := mustParseURL(t, azure.URL+"/openai/v1")
+	at := "ws" + strings.TrimPrefix(newProxyTestServer(t, azureCodexFallbackServer(t, azureURL, azureURL, 0).Handler()).URL, "http") + "/backend-api/codex/responses"
+	for _, c := range []struct {
+		header, name string
+		want         int // never Azure's 426
+	}{
+		{"X-Subrouter-Account-ID", "missing-account", http.StatusServiceUnavailable},
+		{"X-Subrouter-Account-ID", strings.Repeat("a", 257), http.StatusBadRequest},
+		{"X-Subrouter-Account", strings.Repeat("a", 257), http.StatusBadRequest},
+	} {
+		_, response, err := websocket.DefaultDialer.Dial(at, http.Header{"Session-Id": {"named"}, c.header: {c.name}})
+		if err == nil || response == nil || response.StatusCode != c.want {
+			t.Errorf("%s of %d letters: %v, %v, want %d", c.header, len(c.name), response, err, c.want)
+		}
+	}
+}
+
 // An in-stream server_is_overloaded is terminal for Codex ("Selected model is
 // at capacity. Please try a different model."), so the relay must absorb the
 // event, pin the session to the Azure fallback, close with 1012 so the client
 // reconnects, refuse the reconnect's upgrade with 426 so the client switches
 // to the HTTP transport, and then serve the HTTP turn from Azure.
-func TestHandlerForcedCodexWebSocketSelectionErrorDoesNotOfferAzure(t *testing.T) {
-	azure := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		t.Error("forced websocket selection failure reached Azure")
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer azure.Close()
-	azureURL, err := url.Parse(azure.URL + "/openai/v1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := azureCodexFallbackServer(t, azureURL, azureURL, 0)
-	proxy := newProxyTestServer(t, server.Handler())
-	defer proxy.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(proxy.URL, "http") + "/backend-api/codex/responses"
-	header := http.Header{
-		"Session-Id":             []string{"forced-ws-missing"},
-		"X-Subrouter-Account-ID": []string{"missing-account"},
-	}
-	_, response, err := websocket.DefaultDialer.Dial(wsURL, header)
-	if err == nil {
-		t.Fatal("forced websocket selection unexpectedly upgraded")
-	}
-	if response == nil {
-		t.Fatalf("forced websocket selection error had no HTTP response: %v", err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("forced websocket selection status = %d, want 503 (never Azure 426)", response.StatusCode)
-	}
-}
-
-func TestHandlerInvalidForcedCodexWebSocketSelectorDoesNotOfferAzure(t *testing.T) {
-	var azureHits atomic.Int32
-	azure := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		azureHits.Add(1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer azure.Close()
-	azureURL, err := url.Parse(azure.URL + "/openai/v1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := azureCodexFallbackServer(t, azureURL, azureURL, 0)
-	proxy := newProxyTestServer(t, server.Handler())
-	defer proxy.Close()
-
-	for _, headerName := range []string{"X-Subrouter-Account-ID", "X-Subrouter-Account"} {
-		t.Run(headerName, func(t *testing.T) {
-			wsURL := "ws" + strings.TrimPrefix(proxy.URL, "http") + "/backend-api/codex/responses"
-			header := http.Header{
-				"Session-Id": []string{"invalid-forced-ws"},
-				headerName:   []string{strings.Repeat("a", 257)},
-			}
-			_, response, err := websocket.DefaultDialer.Dial(wsURL, header)
-			if err == nil {
-				t.Fatal("invalid forced websocket selector unexpectedly upgraded")
-			}
-			if response == nil {
-				t.Fatalf("invalid forced websocket selector had no HTTP response: %v", err)
-			}
-			defer response.Body.Close()
-			if response.StatusCode != http.StatusBadRequest {
-				t.Fatalf("status = %d, want 400", response.StatusCode)
-			}
-		})
-	}
-	if got := azureHits.Load(); got != 0 {
-		t.Fatalf("Azure hits = %d, want 0", got)
-	}
-}
-
 func TestHandlerDivertsOverloadedCodexWebSocketToAzure(t *testing.T) {
+	for name, failed := range map[string]string{
+		"at capacity":  `{"type":"response.failed","response":{"error":{"code":"server_is_overloaded","message":"capacity"}}}`,
+		"unknown code": `{"type":"response.failed","response":{"error":{"code":"a_code_from_the_future","message":"novel failure"}}}`,
+	} {
+		t.Run(name, func(t *testing.T) { testSocketGoesToAzure(t, failed) })
+	}
+}
+
+func testSocketGoesToAzure(t *testing.T, failed string) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := upgrader.Upgrade(w, r, nil)
@@ -4867,7 +3326,6 @@ func TestHandlerDivertsOverloadedCodexWebSocketToAzure(t *testing.T) {
 			t.Errorf("upstream read: %v", err)
 			return
 		}
-		failed := `{"type":"response.failed","response":{"error":{"code":"server_is_overloaded","message":"capacity"}}}`
 		if err := conn.WriteMessage(websocket.TextMessage, []byte(failed)); err != nil {
 			t.Errorf("upstream write: %v", err)
 		}
@@ -5164,92 +3622,6 @@ func TestHandlerForwardsOverloadedEventWhenModelNotServed(t *testing.T) {
 	}
 	if string(body) != failed {
 		t.Fatalf("body = %q, want the upstream event verbatim", body)
-	}
-}
-
-// A failure code the proxy has never seen is provider-side by default: the
-// event is absorbed, the session pins to Azure, and the reconnect is pushed
-// onto the HTTP transport with 426.
-func TestHandlerDivertsUnknownCodexWebSocketFailureToAzure(t *testing.T) {
-	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		_, _, _ = conn.ReadMessage()
-		failed := `{"type":"response.failed","response":{"error":{"code":"a_code_from_the_future","message":"novel failure"}}}`
-		_ = conn.WriteMessage(websocket.TextMessage, []byte(failed))
-		_, _, _ = conn.ReadMessage()
-	}))
-	defer upstream.Close()
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	azureURL, err := url.Parse("https://unused.example.com/openai/v1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := Server{
-		CodexUpstream: upstreamURL,
-		Accounts: []accounts.Account{{
-			ID:       "codex-account",
-			AuthMode: accounts.AuthModeOAuth,
-			Token:    "oauth-token",
-		}},
-		Sessions:     store,
-		Scheduler:    selectacct.NewScheduler(nil),
-		MaxBodyBytes: 1 << 20,
-		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
-		AzureCodex: &AzureCodexConfig{
-			Models: []string{"gpt-5.6*"},
-			Endpoints: []AzureCodexEndpoint{{
-				Name:    "test-azure",
-				BaseURL: azureURL,
-				APIKey:  "azure-key",
-			}},
-		},
-	}
-	proxy := newProxyTestServer(t, server.Handler())
-	defer proxy.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(proxy.URL, "http") + "/backend-api/codex/responses"
-	header := http.Header{"Session-Id": []string{"ws-unknown-code"}}
-	conn, response, err := websocket.DefaultDialer.Dial(wsURL, header)
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	defer response.Body.Close()
-	defer conn.Close()
-	create := `{"type":"response.create","response":{"model":"gpt-5.6-sol"}}`
-	if err := conn.WriteMessage(websocket.TextMessage, []byte(create)); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if _, body, err := conn.ReadMessage(); err == nil {
-		t.Fatalf("client received %q, want the failure absorbed", body)
-	} else {
-		var closeErr *websocket.CloseError
-		if !errors.As(err, &closeErr) || closeErr.Code != websocket.CloseServiceRestart {
-			t.Fatalf("close = %v, want 1012", err)
-		}
-	}
-	_, retryResponse, err := websocket.DefaultDialer.Dial(wsURL, header)
-	if err == nil {
-		t.Fatal("second upgrade succeeded, want 426 for the pinned session")
-	}
-	if retryResponse == nil || retryResponse.StatusCode != http.StatusUpgradeRequired {
-		status := 0
-		if retryResponse != nil {
-			status = retryResponse.StatusCode
-		}
-		t.Fatalf("second upgrade status = %d, want 426", status)
 	}
 }
 

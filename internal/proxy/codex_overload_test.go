@@ -263,29 +263,6 @@ func TestCodexStreamPeekIsTimeBounded(t *testing.T) {
 	})
 }
 
-// The regional egress treats a 2xx JSON capacity body like an in-stream one.
-func TestCodexEgressReplaysJSONCapacityBody(t *testing.T) {
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if region := r.Header.Get(codexEgressHeader); region != "" {
-			codexEgressWriteCompleted(w, region)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"error":{"code":"server_is_overloaded","message":"busy"}}`)
-	}))
-	defer pool.Close()
-	poolURL, _ := url.Parse(pool.URL)
-	var calls atomic.Int32
-	fra := codexEgressTestProxy(t, "fra", &calls)
-	proxy := httptest.NewServer(codexEgressServer(t, poolURL, []*url.URL{fra}, 1).Handler())
-	defer proxy.Close()
-
-	status, body := codexEgressPost(t, proxy.URL, "session-json")
-	if status != http.StatusOK || !strings.Contains(body, "served-from-fra") {
-		t.Fatalf("status=%d body=%s, want the egress to serve after a JSON capacity body", status, body)
-	}
-}
-
 // --- upstream #371 (a794582), the prerequisite of #389's same-account replay ---
 
 // The capacity layer moves a turn from account 0, which is overloaded, to
