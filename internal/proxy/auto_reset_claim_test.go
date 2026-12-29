@@ -1218,25 +1218,34 @@ func TestTurnsThatCannotWaitLong(t *testing.T) {
 
 	was := forwardedClaimWait
 	t.Cleanup(func() { forwardedClaimWait = was })
-	for by, slow := range map[string]bool{"held": false, "spare": true} {
+	for _, c := range []struct {
+		forwarded, slow bool
+		by              string
+	}{{true, false, "held"}, {true, true, "spare"}, {false, true, "held"}} {
 		f := newClaudeClaimFake(t, heldWeek())
-		if slow {
+		header, ends := http.Header{}, func() {}
+		if c.forwarded {
+			header[remotePoolHopHeader] = []string{"1"}
+		}
+		if c.slow {
 			forwardedClaimWait, f.hold = 200*time.Millisecond, make(chan struct{})
+			ends = sync.OnceFunc(func() { close(f.hold) })
 		}
 		d := f.daemon(t, "")
 		d.pinSession("chat", "held")
 		f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
 		answers := make(chan claudeAnswer, 1)
-		go func() { answers <- d.ask("chat", opusModel, http.Header{remotePoolHopHeader: {"1"}}) }()
-		if answer := inTime(t, answers); !strings.Contains(answer.body, "msg_"+by) {
-			t.Errorf("a slow claim: %v. The forwarded turn got %+v, want the answer of %s", slow, answer, by)
+		go func() { answers <- d.ask("chat", opusModel, header) }()
+		if !c.forwarded {
+			time.AfterFunc(500*time.Millisecond, ends)
 		}
-		if slow {
-			close(f.hold)
+		if answer := inTime(t, answers); !strings.Contains(answer.body, "msg_"+c.by) {
+			t.Errorf("forwarded: %v, and a slow claim: %v. The turn got %+v, want the answer of %s", c.forwarded, c.slow, answer, c.by)
 		}
+		ends()
 		settle(t, d.server)
 		if claims, _ := f.counts(); claims != 1 {
-			t.Errorf("a slow claim: %v. %d claims for a forwarded turn", slow, claims)
+			t.Errorf("forwarded: %v, and a slow claim: %v. %d claims", c.forwarded, c.slow, claims)
 		}
 		forwardedClaimWait = was
 	}

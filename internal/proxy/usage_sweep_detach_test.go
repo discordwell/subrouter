@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -92,9 +93,11 @@ func TestUsageStatusesSweepOutlivesCallerCancellation(t *testing.T) {
 	left, leave := context.WithCancel(t.Context())
 	leave()
 	for _, who := range []context.Context{left, t.Context()} {
-		rows := ref.UsageStatuses(who)
-		if len(rows) != 1 || !rows[0].AuthChecked || !rows[0].AuthValid || !rows[0].Refreshed || rows[0].Error != "" || len(rows[0].Windows) == 0 {
-			t.Fatalf("the page says %+v, want a renewed login with its figures", rows)
+		page := httptest.NewRecorder()
+		Server{AccountRef: ref}.handleUsageStatus(page, loopbackRequest(http.MethodGet, "/_subrouter/usage-status", "").WithContext(who))
+		var rows []AccountUsageStatus
+		if err := json.Unmarshal(page.Body.Bytes(), &rows); err != nil || len(rows) != 1 || !rows[0].AuthChecked || !rows[0].AuthValid || !rows[0].Refreshed || rows[0].Error != "" || len(rows[0].Windows) == 0 {
+			t.Fatalf("the page says %s (%v), want a renewed login with its figures", page.Body, err)
 		}
 	}
 }
