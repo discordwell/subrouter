@@ -88,14 +88,13 @@ Claude, its week is used up until tomorrow
   POST api.anthropic.com/v1/messages, asks any Fable: every 15 min | 12 | 0 | 3 | every 15 min | 0
   POST platform.claude.com/v1/oauth/token: 0 | 1 | 0 | 0 | 0 | 0
 Codex, a credit ends in the night
-  GET chatgpt.com/backend-api/wham/rate-limit-reset-credits: 1 | 4 | 0 | 0 | 0 | 0
+  GET chatgpt.com/backend-api/wham/rate-limit-reset-credits: 0 | 1 | 0 | 0 | 0 | 0
   GET chatgpt.com/backend-api/wham/usage: every 3 min | 49 | every 2 min | 3 | every 5 min | 1
   POST chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume: 0 | 1 | 0 | 0 | 0 | 0
 Codex, a plan
   GET chatgpt.com/backend-api/wham/usage: every 3 min | 48 | every 2 min | 3 | every 5 min | 1
   POST auth.openai.com/oauth/token: 0 | 1 | 0 | 0 | 0 | 0
 Codex, it holds a credit
-  GET chatgpt.com/backend-api/wham/rate-limit-reset-credits: 1 | 8 | 0 | 3 | 0 | 0
   GET chatgpt.com/backend-api/wham/usage: every 3 min | 48 | every 2 min | 3 | every 5 min | 1
 Codex, its login has ended
   GET chatgpt.com/backend-api/wham/usage: 1 | 4 | 0 | 0 | 0 | 0
@@ -106,7 +105,6 @@ Codex, its week begins with its first turn
 Codex, its week is used up until tomorrow
   GET chatgpt.com/backend-api/wham/usage: 0 | 24 | every 2 min | 0 | every 5 min | 0
 Codex, its week is used up until tomorrow, and it keeps a credit
-  GET chatgpt.com/backend-api/wham/rate-limit-reset-credits: every 10 min | 48 | every 15 min | 3 | every 10 min | 1
   GET chatgpt.com/backend-api/wham/usage: 0 | 24 | every 2 min | 0 | every 5 min | 0
 a key of deepseek
   GET api.deepseek.com/models: 0 | 0 | every 0.5 min | 0 | every 5 min | 0

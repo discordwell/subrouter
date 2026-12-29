@@ -10,10 +10,12 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -140,6 +142,22 @@ func newCreditDaemon(t *testing.T, counts map[string]int, lists map[string][]map
 		}
 		return respond(http.StatusNotFound, nil)
 	})}
+	d.server = Server{
+		AccountRef:            NewAccountRef(store, stored, backend),
+		Sessions:              newTestSessionStore(t),
+		SchedulerRef:          selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
+		UsageScoreTTL:         time.Hour,
+		MaxBodyBytes:          1 << 20,
+		CodexOverloadFailover: withoutCapacityRetry(),
+		Logger:                slog.New(slog.NewJSONHandler(d.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	}.normalized()
+	d.read(t)
+	return d
+}
+
+// serves opens the daemon to clients and other daemons.
+func (d *creditDaemon) serves(t *testing.T) {
+	t.Helper()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		d.mu.Lock()
@@ -149,20 +167,9 @@ func newCreditDaemon(t *testing.T, counts map[string]int, lists map[string][]map
 		codexEgressWriteCompleted(w, account)
 	}))
 	t.Cleanup(upstream.Close)
-	d.server = Server{
-		AccountRef:            NewAccountRef(store, stored, backend),
-		CodexUpstream:         mustURL(t, upstream.URL),
-		Sessions:              newTestSessionStore(t),
-		SchedulerRef:          selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
-		UsageScoreTTL:         time.Hour,
-		MaxBodyBytes:          1 << 20,
-		CodexOverloadFailover: withoutCapacityRetry(),
-		Logger:                slog.New(slog.NewJSONHandler(d.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-	}.normalized()
+	d.server.CodexUpstream = mustURL(t, upstream.URL)
 	d.proxy = httptest.NewServer(d.server.Handler())
 	t.Cleanup(d.proxy.Close)
-	d.read(t)
-	return d
 }
 
 // read makes the daemon read every account's usage again now, as its sweep
@@ -203,7 +210,8 @@ func (d *creditDaemon) memory() *heldResets {
 // pass runs one pass of the reader at now, as its loop does, and waits for
 // the reads it started.
 func (d *creditDaemon) pass(now time.Time) {
-	d.server.readCodexResetExpiries(context.Background(), d.memory(), now)
+	d.memory().now = func() time.Time { return now }
+	d.server.readDueCodexCredits(context.Background(), now)
 	d.memory().reads.Wait()
 }
 
@@ -444,164 +452,94 @@ func TestUsageStatusListsEachCodexCreditByItsExpiry(t *testing.T) {
 	}
 }
 
-// The daemon's own loop reads the list, with no client request.
-func TestTheDaemonReadsTheCreditListByItself(t *testing.T) {
-	base := time.Now().UTC().Truncate(time.Second)
-	d := newCreditDaemon(t, map[string]int{creditAccount: 3}, map[string][]map[string]any{creditAccount: threeCredits(base)})
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		d.server.RunCodexResetExpiryReader(ctx, 10*time.Millisecond)
-	}()
-	deadline := time.Now().Add(30 * time.Second)
-	for d.listReads()[creditAccount] == 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	cancel()
-	<-done
-	if got := d.listReads()[creditAccount]; got != 1 {
-		t.Fatalf("the loop read the list %d times, want once (the next is an hour away)", got)
-	}
-}
-
-// 3a. An account whose count does not change is read at most once an hour.
-func TestTheCreditListIsReadAtMostOnceAnHour(t *testing.T) {
-	base := time.Now().UTC().Truncate(time.Second)
-	d := newCreditDaemon(t, map[string]int{creditAccount: 3}, map[string][]map[string]any{creditAccount: threeCredits(base)})
-	for _, step := range []struct {
-		at    time.Duration
-		reads int
-	}{{0, 1}, {time.Minute, 1}, {30 * time.Minute, 1}, {time.Hour - time.Second, 1}, {time.Hour, 2}, {time.Hour + time.Minute, 2}, {2 * time.Hour, 3}} {
-		d.pass(base.Add(step.at))
-		if got := d.listReads()[creditAccount]; got != step.reads {
-			t.Fatalf("after a pass %v in: %d reads, want %d", step.at, got, step.reads)
+// 3. The list goes out in Codex's name, so it is asked for when the usage page counts what the last one
+// does not explain, and else once a day. What one worker knows the next one knows, and a claim would be
+// an error (newCreditDaemon).
+func TestWhenTheListOfCreditsIsAskedFor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		in := func(days float64) time.Time { return time.Now().Add(time.Duration(days * 24 * float64(time.Hour))) }
+		credit := func(id string, days float64) map[string]any { return codexCredit(id, "available", in(days)) }
+		a, b, c := credit("a", 5), credit("b", 12), credit("c", 20)
+		d := newCreditDaemon(t, map[string]int{creditAccount: 3}, map[string][]map[string]any{creditAccount: {c, a, b}})
+		store, client, folder := d.server.AccountRef.store, d.server.AccountRef.client, t.TempDir()
+		signsIn := func(workspace string) {
+			login := proxyStoredOAuthAccount(creditAccount, workspace, time.Now().Add(1000*time.Hour))
+			login.Auth.Tokens.AccountID = workspace
+			_ = os.Remove(login.SourcePath(store))
+			if err := store.SaveStored(login); err != nil {
+				t.Fatal(err)
+			}
+			for _, account := range storedPoolAccounts(t, store) {
+				d.byAuth[account.AuthorizationHeader()] = account.ID
+			}
 		}
-	}
-}
-
-// 3b. A count that changes is read again at once, inside the hour.
-func TestTheCreditListIsReadAgainAtOnceWhenTheCountChanges(t *testing.T) {
-	base := time.Now().UTC().Truncate(time.Second)
-	credits := threeCredits(base)
-	d := newCreditDaemon(t, map[string]int{creditAccount: 3}, map[string][]map[string]any{creditAccount: credits})
-	d.pass(base)
-	d.pass(base.Add(time.Minute))
-	if got := d.listReads()[creditAccount]; got != 1 {
-		t.Fatalf("calibration: %d reads before the count changed, want 1", got)
-	}
-	redeemed := codexCredit("RateLimitResetCredit_a", "redeemed", base.Add(5*24*time.Hour))
-	d.setCredits(creditAccount, 2, []map[string]any{credits[0], redeemed, credits[4]})
-	d.read(t)
-	d.pass(base.Add(2 * time.Minute))
-	if got := d.listReads()[creditAccount]; got != 2 {
-		t.Fatalf("the count went 3 -> 2 and the list was read %d times, want again at once (2)", got)
-	}
-	at := base.Add(3 * time.Minute)
-	wantResets(t, "after the change", d.publish(t, at)[creditAccount],
-		codexHeld(1, base.Add(12*24*time.Hour), base.Add(2*time.Minute), at, accounts.ResetExpiryRead, 1),
-		codexHeld(1, base.Add(20*24*time.Hour), base.Add(2*time.Minute), at, accounts.ResetExpiryRead, 2))
-	d.pass(base.Add(4 * time.Minute))
-	if got := d.listReads()[creditAccount]; got != 2 {
-		t.Fatalf("with the count steady again the list was read %d times, want 2", got)
-	}
-}
-
-// 3c. A reading of 0 credits, or of none at all, is never read; an account
-// beside them with a credit is.
-func TestTheCreditListIsNeverReadForACountOfZero(t *testing.T) {
-	base := time.Now().UTC().Truncate(time.Second)
-	const holder = "holder@example.com"
-	d := newCreditDaemon(t, map[string]int{creditAccount: 0, otherCreditAccount: -1, holder: 1}, map[string][]map[string]any{
-		creditAccount: threeCredits(base), otherCreditAccount: threeCredits(base), holder: threeCredits(base)[:1],
+		signsIn("workspace")
+		stop := func() {}
+		starts := func() {
+			stop()
+			d.server.AccountRef, d.server.AutoResetStateDir = NewAccountRef(store, storedPoolAccounts(t, store), client), folder
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() { defer close(done); d.server.RunCodexCreditReader(ctx, time.Minute) }()
+			stop = func() { cancel(); <-done }
+		}
+		defer func() { stop() }()
+		says := func(count int, list ...map[string]any) func() {
+			return func() { d.setCredits(creditAccount, count, list) }
+		}
+		for _, step := range []struct {
+			what  string
+			do    func()
+			hours float64 // in which somebody reads the usage page every ten minutes
+			asks  int
+		}{
+			{"nothing is known", starts, 1, 1},
+			{"the count stands", func() {}, 22, 0},
+			{"a new worker", starts, 0.5, 0},
+			{"a day has passed since it was read", func() {}, 1, 1},
+			{"one has gone", says(2, b, c), 3, 1},
+			{"the page counts one that the list never shows", says(3, b, c), 3, 1},
+			{"and no longer", says(2, b, c), 3, 1},
+			{"one more comes, and the list fails", func() {
+				says(3, b, c, credit("e", 9))()
+				d.answer(creditAccount, creditAnswer{status: http.StatusInternalServerError})
+			}, 2.9, 3},
+			{"a new worker, and it fails still", starts, 0.5, 1},
+			{"it answers again", func() { d.answer(creditAccount, creditAnswer{}) }, 3, 1},
+			{"the worker is replaced while it asks", func() {
+				time.Sleep(30 * time.Second) // between two looks of the reader
+				says(2, b, c)()
+				d.answer(creditAccount, creditAnswer{delay: 10 * time.Second})
+				d.read(t)
+				time.Sleep(31 * time.Second)
+				d.answer(creditAccount, creditAnswer{})
+				starts()
+			}, 0.5, 2},
+			{"none is left", says(0), 3, 0},
+			{"as many come as there were", says(3, credit("f", 30), credit("g", 30), credit("h", 30)), 3, 1},
+			{"another login takes the account's name", func() { signsIn("another"); starts() }, 3, 1},
+			{"a team's vault lends the logins", func() {
+				stop()
+				d.server.CredentialBroker = &fakeCredentialBroker{}
+				starts()
+			}, 30, 0},
+		} {
+			before := d.listReads()[creditAccount]
+			step.do()
+			for range int(step.hours * 6) {
+				d.read(t)
+				time.Sleep(10 * time.Minute)
+			}
+			if asks := d.listReads()[creditAccount] - before; asks != step.asks {
+				t.Errorf("%s: the list was asked for %d times in %v hours, want %d", step.what, asks, step.hours, step.asks)
+			}
+		}
 	})
-	for _, at := range []time.Duration{0, time.Minute, 2 * time.Hour, 4 * time.Hour} {
-		d.pass(base.Add(at))
-	}
-	reads := d.listReads()
-	if reads[creditAccount] != 0 || reads[otherCreditAccount] != 0 {
-		t.Fatalf("list reads %v: an account with no credit was read", reads)
-	}
-	if reads[holder] != 3 {
-		t.Fatalf("calibration: the holder was read %d times over four hours, want 3", reads[holder])
-	}
-	rows := d.publish(t, base.Add(4*time.Hour))
-	wantResets(t, "a reading of 0 credits", rows[creditAccount])
-	if rows[otherCreditAccount].present {
-		t.Fatalf("a reading with no credit count lists %s, want no resets at all", rows[otherCreditAccount].resets)
-	}
-
-	// A count that falls to 0 is not read again, and the credits its last
-	// list held are not shown.
-	d.setCredits(holder, 0, nil)
-	d.read(t)
-	d.pass(base.Add(6 * time.Hour))
-	if got := d.listReads()[holder]; got != 3 {
-		t.Fatalf("the holder's count fell to 0 and its list was read again (%d reads)", got)
-	}
-	wantResets(t, "a count fallen to 0", d.publish(t, base.Add(6*time.Hour))[holder])
-}
-
-// 3d. A peer's account is never read, though the peer publishes credits for
-// it: only the peer holds its credential.
-func TestTheCreditListIsNeverReadForAPeersAccount(t *testing.T) {
-	base := time.Now().UTC().Truncate(time.Second)
-	var peerMu sync.Mutex
-	var peerPaths []string
-	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		peerMu.Lock()
-		peerPaths = append(peerPaths, r.URL.Path)
-		peerMu.Unlock()
-		if r.URL.Path != remotePoolUsagePath {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `[{"id":"peer@example.com","provider":"codex","auth_mode":"oauth","source":"peer","auth_checked":true,"auth_valid":true,`+
-			`"complimentary_reset":`+codexCreditCount+`,`+
-			`"resets":[{"kind":"codex_rate_limits","count":3,"expiry":"not_read","restarts_clock":"assumed_yes","order":1}]}]`)
-	}))
-	t.Cleanup(peer.Close)
-	d := newCreditDaemon(t, map[string]int{creditAccount: 1}, map[string][]map[string]any{creditAccount: threeCredits(base)[:1]})
-	d.server.PeerSet = boxes(boxOf(config.Box{Address: peer.URL}))
-	if snapshot := d.server.firstPeer().usageForDecision(time.Now().Add(peerViewReadWait)); !strings.Contains(string(snapshot.Body), "peer@example.com") {
-		t.Fatalf("calibration: the daemon did not read the peer's credits: %+v", snapshot)
-	}
-	d.pass(base)
-	d.pass(base.Add(2 * time.Hour))
-	if reads := d.listReads(); len(reads) != 1 || reads[creditAccount] != 2 {
-		t.Fatalf("list reads %v, want only this daemon's own account's, twice", reads)
-	}
-	peerMu.Lock()
-	defer peerMu.Unlock()
-	for _, path := range peerPaths {
-		if path != remotePoolUsagePath {
-			t.Fatalf("the peer was asked for %s; it is asked for nothing but its usage", path)
-		}
-	}
-}
-
-// 3e. A daemon that does not hold the credentials (team mode, where a broker
-// lends them) reads no list, though its sweep counted credits.
-func TestTheCreditListIsNeverReadWithoutTheCredential(t *testing.T) {
-	base := time.Now().UTC().Truncate(time.Second)
-	d := newCreditDaemon(t, map[string]int{creditAccount: 3}, map[string][]map[string]any{creditAccount: threeCredits(base)})
-	d.server.CredentialBroker = &fakeCredentialBroker{}
-	d.pass(base)
-	d.pass(base.Add(2 * time.Hour))
-	if reads := d.listReads(); len(reads) != 0 {
-		t.Fatalf("with a credential broker the list was read: %v", reads)
-	}
-	d.server.CredentialBroker = nil
-	d.pass(base.Add(4 * time.Hour))
-	if got := d.listReads()[creditAccount]; got != 1 {
-		t.Fatalf("calibration: without the broker the list was read %d times, want 1", got)
-	}
 }
 
 // 4. A failed read -- a 500, a 401, a timeout -- keeps the last good dates and
-// publishes their age, is tried again an hour later, and marks nothing: the
-// account is not exhausted or dead, and its session stays on it. Before any
+// publishes their age, and marks nothing: the account is not exhausted or
+// dead, and its session stays on it. Before any
 // good read the count says its expiry was not read.
 func TestAFailedCreditListReadKeepsTheLastGoodDates(t *testing.T) {
 	base := time.Now().UTC().Truncate(time.Second)
@@ -617,6 +555,7 @@ func TestAFailedCreditListReadKeepsTheLastGoodDates(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			d := newCreditDaemon(t, map[string]int{creditAccount: 3, otherCreditAccount: 0},
 				map[string][]map[string]any{creditAccount: threeCredits(base)})
+			d.serves(t)
 			if served := d.turn(t, "kept-session"); served != creditAccount {
 				t.Fatalf("calibration: the session went to %s, want %s", served, creditAccount)
 			}
@@ -628,13 +567,13 @@ func TestAFailedCreditListReadKeepsTheLastGoodDates(t *testing.T) {
 				d.memory().timeout = tc.timeout
 			}
 			d.answer(creditAccount, tc.answer)
-			d.pass(base.Add(time.Hour))
+			d.pass(base.Add(24 * time.Hour))
 			if got := d.listReads()[creditAccount]; got != 2 {
 				t.Fatalf("calibration: %d reads, want the good one and the failed one", got)
 			}
-			at := base.Add(time.Hour + 2*time.Minute)
+			at := base.Add(24*time.Hour + 2*time.Minute)
 			wantResets(t, "after the failed read", d.publish(t, at)[creditAccount], threeHeld(base, base, at, accounts.ResetExpiryLastGood)...)
-			if lines := jsonLogLines(d.logs, codexResetExpiryFailedMessage); len(lines) != 1 || lines[0]["account"] != creditAccount {
+			if lines := jsonLogLines(d.logs, codexCreditsFailedMessage); len(lines) != 1 || lines[0]["account"] != creditAccount {
 				t.Fatalf("failure lines %v, want one naming the account", lines)
 			}
 
@@ -658,14 +597,10 @@ func TestAFailedCreditListReadKeepsTheLastGoodDates(t *testing.T) {
 			}
 
 			d.answer(creditAccount, creditAnswer{})
-			d.pass(base.Add(time.Hour + 30*time.Minute))
-			if got := d.listReads()[creditAccount]; got != 2 {
-				t.Fatalf("the failed read was retried inside the hour (%d reads)", got)
-			}
 			time.Sleep(tc.answer.delay) // until the list that nobody waited for has come
-			d.pass(base.Add(2 * time.Hour))
-			at = base.Add(2*time.Hour + time.Minute)
-			wantResets(t, "after the next good read", d.publish(t, at)[creditAccount], threeHeld(base, base.Add(2*time.Hour), at, accounts.ResetExpiryRead)...)
+			d.pass(base.Add(25 * time.Hour))
+			at = base.Add(25*time.Hour + time.Minute)
+			wantResets(t, "after the next good read", d.publish(t, at)[creditAccount], threeHeld(base, base.Add(25*time.Hour), at, accounts.ResetExpiryRead)...)
 		})
 	}
 	t.Run("before any good read", func(t *testing.T) {
@@ -675,34 +610,6 @@ func TestAFailedCreditListReadKeepsTheLastGoodDates(t *testing.T) {
 		wantResets(t, "a list never read well", d.publish(t, base.Add(time.Minute))[creditAccount],
 			codexHeld(3, time.Time{}, time.Time{}, base, accounts.ResetExpiryNotRead, 1))
 	})
-}
-
-// 5. The reader only reads: across reads, changed counts and failures, every
-// request it sends about a credit is a GET of the list. The backend fails the
-// test on a request to redeem.
-func TestTheCreditListReaderNeverRedeems(t *testing.T) {
-	base := time.Now().UTC().Truncate(time.Second)
-	d := newCreditDaemon(t, map[string]int{creditAccount: 3, otherCreditAccount: 1},
-		map[string][]map[string]any{creditAccount: threeCredits(base), otherCreditAccount: threeCredits(base)[:1]})
-	d.pass(base)
-	d.setCredits(creditAccount, 2, threeCredits(base)[:2])
-	d.read(t)
-	d.pass(base.Add(time.Minute))
-	d.answer(otherCreditAccount, creditAnswer{status: http.StatusBadGateway})
-	d.pass(base.Add(time.Hour))
-	d.answer(otherCreditAccount, creditAnswer{})
-	d.pass(base.Add(2 * time.Hour))
-	d.publish(t, base.Add(2*time.Hour))
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if len(d.requests) < 5 {
-		t.Fatalf("calibration: %d credit requests, want the reads above", len(d.requests))
-	}
-	for _, request := range d.requests {
-		if request.method != http.MethodGet || request.path != creditListPath {
-			t.Errorf("the reader sent %s %s for %s", request.method, request.path, request.account)
-		}
-	}
 }
 
 // 6. A kind the table does not know -- a Claude grant that clears neither the

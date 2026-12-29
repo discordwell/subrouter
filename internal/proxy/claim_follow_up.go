@@ -339,7 +339,6 @@ func (s Server) followUpClaim(ctx context.Context, account accounts.Account, cla
 	follow.tries += tries
 	follow.blockless = blockless
 	taken := claim.block == nil
-	read := claim.read
 	if taken {
 		if claim.followUp == follow {
 			claim.followUp = nil
@@ -356,9 +355,6 @@ func (s Server) followUpClaim(ctx context.Context, account accounts.Account, cla
 	}
 	// The next usage-status read sweeps, and shows the reading.
 	ref.InvalidateUsageStatusCache()
-	if accountProviderOrCodex(account) == accounts.ProviderCodex {
-		s.readCodexCreditsNow(ctx, account, read)
-	}
 }
 
 // readClaudeResetNow reads account's block with Claude Code's own query now,
@@ -390,25 +386,4 @@ func (r *AccountRef) readClaudeResetNow(ctx context.Context, account accounts.Ac
 	throttle := &agentclaude.UsageThrottleError{Status: refused.Status, RetryAt: time.Now().Add(wait)}
 	r.holdUsageReads(account, throttle, throttle.RetryAt)
 	return throttle
-}
-
-// readCodexCreditsNow reads account's credit list at once after a reading of
-// its count, with §91.1's reader, not at its hourly cadence.
-func (s Server) readCodexCreditsNow(ctx context.Context, account accounts.Account, read *accounts.ComplimentaryResetInfo) {
-	if read == nil || read.Remaining == nil || *read.Remaining <= 0 || ctx.Err() != nil {
-		return
-	}
-	memory := s.AccountRef.sharedHeldResets()
-	memory.mu.Lock()
-	defer memory.mu.Unlock()
-	entry := memory.codex[account.ID]
-	if entry != nil && entry.inflight {
-		return
-	}
-	if entry == nil {
-		entry = &codexResetExpiry{}
-		memory.codex[account.ID] = entry
-	}
-	entry.triedAt, entry.count, entry.inflight = memory.clock(), *read.Remaining, true
-	s.startCodexResetExpiryRead(ctx, memory, entry, account)
 }

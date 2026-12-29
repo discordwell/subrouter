@@ -196,7 +196,7 @@ func (s Server) handleResetCredits(w http.ResponseWriter, r *http.Request) {
 			// endpoint, so expose the stable routing ID rather than the OAuth
 			// identity email decoded from the token.
 			entry := ResetCreditsAccount{Email: account.ID}
-			credits, _, err := s.AccountRef.readCodexCredits(ctx, account)
+			credits, _, err := s.listCodexCredits(ctx, account)
 			if err != nil {
 				entry.Error = err.Error()
 			} else {
@@ -328,7 +328,7 @@ func (s Server) rateLimitResetCandidates(ctx context.Context, minWait int64) (ra
 			candidate := rateLimitResetCandidate{account: account, before: details.Windows, wait: wait}
 			// Expiry only orders candidates; a failed list leaves it unknown
 			// rather than dropping an otherwise eligible account.
-			if credits, _, err := s.AccountRef.readCodexCredits(ctx, account); err == nil {
+			if credits, _, err := s.listCodexCredits(ctx, account); err == nil {
 				candidate.creditExpires = soonestAvailableCreditExpiry(credits)
 			}
 			mu.Lock()

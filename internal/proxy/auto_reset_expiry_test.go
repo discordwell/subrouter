@@ -316,7 +316,7 @@ func expiringCodex(t *testing.T, account *codexClaimAccount) *codexClaimFake {
 	setAutoResetWorthForTest(t, true)
 	f := newCodexClaimFake(t, map[string]*codexClaimAccount{heldCodex: account})
 	memory := f.server.AccountRef.sharedHeldResets()
-	f.server.readCodexResetExpiries(context.Background(), memory, time.Now())
+	f.server.readDueCodexCredits(context.Background(), time.Now())
 	memory.reads.Wait()
 	return f
 }
@@ -386,6 +386,23 @@ func TestTheLastHourUsesNoOtherCreditThanTheOneThatEnds(t *testing.T) {
 	f.wantConsumes("after somebody else used the credit that ends", 0)
 	if reason := f.decision(heldCodex).Reason; !strings.Contains(reason, "not in the next") {
 		t.Errorf("the claim was not held back by the credit's end: %s", reason)
+	}
+}
+
+// Nor does an account that is out 40 hours before its week rolls: the credit that ends tomorrow was worth that, and
+// the one that lasts is not. The daemon decides by the list that it knows, which can be a day old.
+func TestAClaimAtTheLimitIsDecidedForTheCreditThatItUses(t *testing.T) {
+	for _, gone := range []bool{false, true} {
+		f := expiringCodex(t, &codexClaimAccount{used: 60, resetAfter: 40 * 3600, credits: []accounts.RateLimitResetCredit{
+			autoResetTestCredit("credit-soon", 20*time.Hour), autoResetTestCredit("credit-late", 20*24*time.Hour)}})
+		f.set(heldCodex, func(a *codexClaimAccount) {
+			if a.used = 100; gone {
+				a.credits[0].Status = "redeemed"
+			}
+		})
+		f.post("conversation")
+		settle(t, f.server)
+		f.wantConsumes(fmt.Sprintf("with the credit that ends tomorrow gone: %v", gone), map[bool]int{false: 1, true: 0}[gone])
 	}
 }
 

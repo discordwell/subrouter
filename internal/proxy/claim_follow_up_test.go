@@ -582,9 +582,9 @@ func (r *codexFollowUpFake) count() int {
 }
 
 // 6. Codex: after a redeem whose read was refused, the account's usage is
-// read one pass after the provider's deadline, and its credit list at once
-// after that reading, not at the list's hourly cadence.
-func TestACodexFollowUpReadsTheUsageAndTheCreditListAtOnce(t *testing.T) {
+// read one pass after the provider's deadline. Its list of credits is not asked
+// for again: the redeem read it, and what is left keeps its date.
+func TestACodexFollowUpReadsTheUsageAlone(t *testing.T) {
 	setAutoResetForTest(t, AutoResetShadow, true)
 	credits := heldCodexCredits("credit-soon", "credit-late")
 	late := credits[1].ExpiresAt
@@ -593,7 +593,7 @@ func TestACodexFollowUpReadsTheUsageAndTheCreditListAtOnce(t *testing.T) {
 		spareCodex: {used: 30},
 	})
 	memory := f.server.AccountRef.sharedHeldResets()
-	f.server.readCodexResetExpiries(context.Background(), memory, time.Now())
+	f.server.readDueCodexCredits(context.Background(), time.Now())
 	memory.reads.Wait()
 	reads := &codexFollowUpFake{f: f, refuse: true}
 	f.server.AccountRef.client = &http.Client{Transport: reads}
@@ -614,11 +614,13 @@ func TestACodexFollowUpReadsTheUsageAndTheCreditListAtOnce(t *testing.T) {
 	reads.refuse = false
 	reads.mu.Unlock()
 	followUpPassAt(t, f.server, 100*time.Second)
+	f.server.readDueCodexCredits(context.Background(), time.Now())
+	memory.reads.Wait()
 	f.mu.Lock()
 	listed := f.creditLists
 	f.mu.Unlock()
-	if reads.count() != 2 || listed != lists+1 {
-		t.Fatalf("one pass after the deadline: %d usage reads and %d credit list reads since the redeem, want one of each",
+	if reads.count() != 2 || listed != lists {
+		t.Fatalf("one pass after the deadline: %d usage reads and %d credit list reads since the redeem, want one and none",
 			reads.count()-1, listed-lists)
 	}
 	row := claimRows(t, f.server)[heldCodex]
@@ -665,7 +667,7 @@ func TestACodexRedeemsOwnReadAfterIsTheReading(t *testing.T) {
 		spareCodex: {used: 30},
 	})
 	memory := f.server.AccountRef.sharedHeldResets()
-	f.server.readCodexResetExpiries(context.Background(), memory, time.Now())
+	f.server.readDueCodexCredits(context.Background(), time.Now())
 	memory.reads.Wait()
 	reads := &codexFollowUpFake{f: f}
 	f.server.AccountRef.client = &http.Client{Transport: reads}

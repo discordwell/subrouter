@@ -718,6 +718,15 @@ func (s Server) autoResetClaimCodex(account accounts.Account, running *autoReset
 		if f.nearEmpty && (!read || week.left >= autoResetNearEmptyLeft) {
 			return errors.New("refused by the under-1-percent condition on the live reading before the consume")
 		}
+		if credit.ID != f.next.id && f.worth != nil {
+			// The credit that the decision went by is gone, and this one may last for weeks.
+			worth := *f.worth
+			worth.expires, _ = accounts.HeldReset{ExpiresAt: credit.ExpiresAt}.Expires()
+			worth.window, worth.next, f.next, f.worth = nil, false, autoResetNextCredit(credit), &worth
+			if d := decideAutoReset(f); d.Verdict != AutoResetWouldClaim {
+				return errors.New("the credit it was decided for is no longer held, and for the next one " + d.Reason)
+			}
+		}
 		if err := f.holdBeforeSend(readings, memory.clock()); err != nil {
 			return err
 		}

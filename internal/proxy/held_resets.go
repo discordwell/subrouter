@@ -2,7 +2,12 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"log/slog"
+	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -10,61 +15,107 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
 // Every saved reset an account holds is shown, with its kind and expiry
 // (PATCHES §91.1). A Claude row lists the grants its cedar_ember block
-// carries. A Codex usage reading carries only a count, so the daemon that
-// holds the account reads the dates from the credit list Codex.app reads
-// (GET wham/rate-limit-reset-credits): in the background, at most once an
-// hour per account and at once when the count changes, never for a count of
-// 0. It only reads. Nothing here ranks, routes or claims.
+// carries. A Codex usage page carries only a count, and when each credit ends
+// stands in a list of its own (GET wham/rate-limit-reset-credits), in Codex's
+// name. A date does not change. So the list that somebody last read is kept,
+// for the next worker too, and is asked for again when the count contradicts
+// it (codexCredits.due). A claim reads it once more before it uses a credit.
 
 const (
-	// codexResetExpiryEvery is the most often the list is read for an account
-	// whose count has not changed.
-	codexResetExpiryEvery = time.Hour
+	// codexCreditsGoOld is when the list is read again though the count stands:
+	// one credit may have gone unseen as another came, which may end sooner.
+	codexCreditsGoOld = 24 * time.Hour
+	// codexCreditsRetry is how long a list that could not be read is left alone
+	// while the count stands. A decision about an account with no known credit
+	// waits no longer than codexCreditsRest, and only after a list that took too long.
+	codexCreditsRetry = time.Hour
+	codexCreditsRest  = 10 * time.Minute
 	// unknownResetWarnEvery bounds the unknown-kind line to one per account
 	// and kind an hour: every usage-status read lists the resets.
 	unknownResetWarnEvery = time.Hour
 )
 
 const (
-	codexResetExpiryFailedMessage = "codex reset credit list read failed; the last good expiry dates stand"
-	unknownResetMessage           = "saved reset of a kind this daemon does not know; shown, never claimed automatically"
+	codexCreditsFailedMessage = "codex reset credit list read failed; the last good expiry dates stand"
+	unknownResetMessage       = "saved reset of a kind this daemon does not know; shown, never claimed automatically"
 )
 
 // heldResets is the daemon's memory for the resets list: the Codex credit
-// lists as last read, and when each unknown kind was last logged.
+// lists, and when each unknown kind was last logged.
 type heldResets struct {
 	mu    sync.Mutex
-	codex map[string]*codexResetExpiry
+	codex map[string]*codexCredits
 	// counts is each Codex account's credits as its usage page last counted them,
 	// whoever read it.
-	counts  map[string]*accounts.ComplimentaryResetInfo
+	counts  map[string]codexCount
 	warned  map[string]time.Time
 	timeout time.Duration
 	// now nil is time.Now: the clock the list is published by.
 	now   func() time.Time
 	reads sync.WaitGroup
+	// file keeps codex for the next worker, "" without a state directory.
+	file   string
+	loaded sync.Once
 }
 
-// codexResetExpiry is one account's credit list reads.
-type codexResetExpiry struct {
-	// triedAt is when the last read was sent, and count the usage reading's
-	// count it was sent for.
-	triedAt  time.Time
-	count    int
-	inflight bool
-	// failed is the last read's outcome; the dates stay those of goodAt.
-	failed bool
-	// goodAt is when the last good read was sent, and credits its list.
-	goodAt  time.Time
-	credits []accounts.RateLimitResetCredit
+type codexCount struct {
+	read *accounts.ComplimentaryResetInfo
+	at   time.Time
+}
+
+// codexCredits is what is known of one Codex account's saved credits.
+type codexCredits struct {
+	// Organization is whose they are: another login may take the account's name.
+	Organization string `json:"organization,omitempty"`
+	// Credits is the list as read at ReadAt, less the credits used here since, the last one at UsedAt.
+	Credits []accounts.RateLimitResetCredit `json:"credits,omitempty"`
+	ReadAt  time.Time                       `json:"read_at,omitzero"`
+	UsedAt  time.Time                       `json:"used_at,omitzero"`
+	// Beyond is how many more than the list the usage page counts.
+	Beyond int `json:"beyond,omitempty"`
+	// Failed is that a read at TriedAt, for a page that counted Count, failed since.
+	Failed  bool      `json:"failed,omitempty"`
+	TriedAt time.Time `json:"tried_at,omitzero"`
+	Count   int       `json:"count,omitempty"`
+
+	asking bool
+	slow   bool // it ran out of its time
+}
+
+// held is how many credits of the list the account had at a time.
+func (c *codexCredits) held(at time.Time) (n int) {
+	for _, credit := range c.Credits {
+		if accounts.CreditHeldAt(credit, at) {
+			n++
+		}
+	}
+	return n
+}
+
+// contradicts reports a usage page, read at, whose count the list does not explain, with
+// the credits that have ended or were used here since.
+func (c *codexCredits) contradicts(count int, at time.Time) bool {
+	return at.After(c.ReadAt) && at.After(c.UsedAt) && count != c.held(at)+c.Beyond
+}
+
+// due reports whether the list is read now, when the usage page counted count at a time.
+func (c *codexCredits) due(count int, at, now time.Time) bool {
+	switch {
+	case count <= 0 || c.asking:
+		return false
+	case c.Failed && count == c.Count:
+		return now.Sub(c.TriedAt).Abs() >= codexCreditsRetry // a clock that was wrong may have written a time to come
+	}
+	return c.Failed || now.Sub(c.ReadAt).Abs() >= codexCreditsGoOld || c.contradicts(count, at)
 }
 
 func newHeldResets() *heldResets {
-	return &heldResets{codex: map[string]*codexResetExpiry{}, counts: map[string]*accounts.ComplimentaryResetInfo{}, warned: map[string]time.Time{}, timeout: accounts.UsagePageTimeout}
+	return &heldResets{codex: map[string]*codexCredits{}, counts: map[string]codexCount{}, warned: map[string]time.Time{}, timeout: accounts.UsagePageTimeout}
 }
 
 // sharedHeldResets returns the daemon's memory, created on first use.
@@ -81,16 +132,59 @@ func (r *AccountRef) sharedHeldResets() *heldResets {
 	return r.heldResetMemory.Load()
 }
 
-func (h *heldResets) count(id string, read *accounts.ComplimentaryResetInfo) {
+// heldResets is that memory with what the last worker knew of the credits.
+func (s Server) heldResets() *heldResets {
+	memory := s.AccountRef.sharedHeldResets()
+	if s.AccountRef == nil || s.AutoResetStateDir == "" {
+		return memory
+	}
+	memory.loaded.Do(func() {
+		memory.mu.Lock()
+		defer memory.mu.Unlock()
+		memory.file = filepath.Join(s.AutoResetStateDir, "codex-credits.json")
+		known := map[string]*codexCredits{}
+		if raw, err := os.ReadFile(memory.file); err == nil && json.Unmarshal(raw, &known) == nil { // without it each list is read once more
+			maps.DeleteFunc(known, func(_ string, c *codexCredits) bool { return c == nil })
+			maps.Copy(memory.codex, known)
+		}
+	})
+	return memory
+}
+
+// keep writes what is known of the credits down for the next worker. h.mu is held.
+func (h *heldResets) keep() {
+	if h.file == "" {
+		return
+	}
+	raw, err := json.Marshal(h.codex)
+	if err == nil {
+		err = fsutil.WriteFileAtomic(h.file, raw, 0o600)
+	}
+	if err != nil {
+		slog.Warn("could not keep the lists of Codex credits, so the next worker reads them once more", "path", h.file, "error", err)
+	}
+}
+
+// of is what is known of account's credits, nothing at first. h.mu is held.
+func (h *heldResets) of(account accounts.Account) *codexCredits {
+	c := h.codex[account.ID]
+	if c == nil || c.Organization != account.AccountID {
+		c = &codexCredits{Organization: account.AccountID}
+		h.codex[account.ID] = c
+	}
+	return c
+}
+
+func (h *heldResets) count(id string, read *accounts.ComplimentaryResetInfo, at time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.counts[id] = cloneResetInfo(read)
+	h.counts[id] = codexCount{cloneResetInfo(read), at}
 }
 
 func (h *heldResets) counted(id string) *accounts.ComplimentaryResetInfo {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return cloneResetInfo(h.counts[id])
+	return cloneResetInfo(h.counts[id].read)
 }
 
 func (h *heldResets) clock() time.Time {
@@ -100,18 +194,18 @@ func (h *heldResets) clock() time.Time {
 	return time.Now()
 }
 
-// RunCodexResetExpiryReader reads this daemon's Codex credit lists every
-// interval until ctx ends, and returns once its reads have ended with it.
-func (s Server) RunCodexResetExpiryReader(ctx context.Context, every time.Duration) {
+// RunCodexCreditReader looks every interval, until ctx ends, whether a list of Codex
+// credits is due, and returns once its reads have ended with it.
+func (s Server) RunCodexCreditReader(ctx context.Context, every time.Duration) {
 	if s.AccountRef == nil || every <= 0 {
 		return
 	}
-	memory := s.AccountRef.sharedHeldResets()
+	memory := s.heldResets()
 	defer memory.reads.Wait()
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
-		s.readCodexResetExpiries(ctx, memory, time.Now())
+		s.readDueCodexCredits(ctx, memory.clock())
 		select {
 		case <-ctx.Done():
 			return
@@ -120,16 +214,16 @@ func (s Server) RunCodexResetExpiryReader(ctx context.Context, every time.Durati
 	}
 }
 
-// readCodexResetExpiries is one pass at now. It goes by the last count of each
+// readDueCodexCredits is one pass at now. It goes by the last count of each
 // account (autoResetRows), so it adds no usage read, and starts a list read for
 // each account due. Only an account this daemon holds a credential for is
 // read: a peer's account is never in its sweep, and in team mode the daemon
 // holds no credential of its own.
-func (s Server) readCodexResetExpiries(ctx context.Context, memory *heldResets, now time.Time) {
+func (s Server) readDueCodexCredits(ctx context.Context, now time.Time) {
 	if ctx.Err() != nil || s.AccountRef == nil || s.CredentialBroker != nil || s.Lifecycle.Draining() {
 		return
 	}
-	rows := s.autoResetRows()
+	memory, rows := s.heldResets(), s.autoResetRows()
 	held := map[string]accounts.Account{}
 	for _, account := range oauthAccounts(filterAccountsForProvider(s.accountList(), accounts.ProviderCodex)) {
 		if account.Token != "" {
@@ -144,68 +238,74 @@ func (s Server) readCodexResetExpiries(ctx context.Context, memory *heldResets, 
 		if !ok || !holds {
 			continue
 		}
-		entry := memory.codex[row.ID]
-		if !codexResetExpiryDue(entry, count, now) {
-			continue
+		at := row.UsageMeasuredAt
+		if counted, ok := memory.counts[row.ID]; ok {
+			at = counted.at
 		}
-		if entry == nil {
-			entry = &codexResetExpiry{}
-			memory.codex[row.ID] = entry
+		c := memory.of(account)
+		if count <= 0 && !c.asking && (c.Failed || c.contradicts(count, at)) { // its credits are gone, and the next one is new
+			delete(memory.codex, row.ID)
+			memory.keep()
 		}
-		entry.triedAt, entry.count, entry.inflight = now, count, true
-		s.startCodexResetExpiryRead(ctx, memory, entry, account)
+		if c.due(count, at, now) {
+			s.startCodexCreditsRead(ctx, account, c, count, at)
+		}
 	}
 }
 
-// codexResetExpiryDue reports whether an account whose usage reading says
-// count credits is read now: never for 0, first for an account never read,
-// at once when the count is not the one the last read was for, else an hour
-// after the last read, whatever it answered.
-func codexResetExpiryDue(entry *codexResetExpiry, count int, now time.Time) bool {
-	switch {
-	case count <= 0:
-		return false
-	case entry == nil:
-		return true
-	case entry.inflight:
-		return false
-	case entry.count != count:
-		return true
-	}
-	return now.Sub(entry.triedAt) >= codexResetExpiryEvery
-}
-
-// startCodexResetExpiryRead reads account's list in the background. The
-// caller holds memory.mu. A failed read keeps the last good list, and is
-// only logged: it marks nothing and moves no session.
-func (s Server) startCodexResetExpiryRead(ctx context.Context, memory *heldResets, entry *codexResetExpiry, account accounts.Account) {
-	sentAt, timeout := entry.triedAt, memory.timeout
+// startCodexCreditsRead reads account's list in the background, since its usage page
+// counted count at a time. The caller holds the memory's lock. A read that fails is only
+// logged: it marks nothing and moves no session.
+func (s Server) startCodexCreditsRead(ctx context.Context, account accounts.Account, c *codexCredits, count int, at time.Time) {
+	memory := s.heldResets()
+	contradicted := !c.ReadAt.IsZero() && c.contradicts(count, at)
+	c.asking, c.Count = true, count
 	memory.reads.Add(1)
-	started := s.AccountRef.startBackground(s.Lifecycle, func() {
+	if s.AccountRef.startBackground(s.Lifecycle, func() {
 		defer memory.reads.Done()
-		readCtx, cancel := context.WithTimeout(ctx, timeout)
+		readCtx, cancel := context.WithTimeout(ctx, memory.timeout)
 		defer cancel()
-		credits, _, err := s.AccountRef.readCodexCredits(readCtx, account)
+		_, _, err := s.listCodexCredits(readCtx, account)
 		memory.mu.Lock()
-		entry.inflight = false
-		entry.failed = err != nil
-		if err == nil {
-			entry.goodAt, entry.credits = sentAt, credits
+		c.asking = false
+		if beyond := count - c.held(at); err == nil && contradicted && beyond != 0 {
+			// The page counts what the list does not show. Said once, that is no reason to ask again.
+			c.Beyond = beyond
+			memory.keep()
 		}
-		goodAt := entry.goodAt
+		readAt := c.ReadAt
 		memory.mu.Unlock()
 		if err != nil {
 			fields := []any{"account", account.ID, "error", err.Error()}
-			if !goodAt.IsZero() {
-				fields = append(fields, "dates_read_at", goodAt.UTC().Format(time.RFC3339))
+			if !readAt.IsZero() {
+				fields = append(fields, "dates_read_at", readAt.UTC().Format(time.RFC3339))
 			}
-			s.heldResetLogger().Warn(codexResetExpiryFailedMessage, fields...)
+			s.heldResetLogger().Warn(codexCreditsFailedMessage, fields...)
 		}
-	})
-	if !started {
-		memory.reads.Done()
-		entry.inflight = false
+	}) {
+		return
 	}
+	memory.reads.Done()
+	c.asking = false
+}
+
+// listCodexCredits reads the list of account's credits, for whoever asks, and says when it
+// was asked for. It is then what is known of them. A read that fails leaves the last good list.
+func (s Server) listCodexCredits(ctx context.Context, account accounts.Account) ([]accounts.RateLimitResetCredit, time.Time, error) {
+	memory := s.heldResets()
+	now := memory.clock().UTC()
+	credits, askedAt, err := s.AccountRef.readCodexCredits(ctx, account)
+	if errors.Is(err, context.Canceled) {
+		return credits, askedAt, err // who asked has left, which says nothing of the list
+	}
+	memory.mu.Lock()
+	defer memory.mu.Unlock()
+	c := memory.of(account)
+	if c.TriedAt, c.Failed, c.slow = now, err != nil, ranOut(err); err == nil && !askedAt.Before(c.UsedAt) {
+		c.ReadAt, c.Credits, c.Beyond = now, slices.Clone(credits), 0
+	}
+	memory.keep()
+	return credits, askedAt, err
 }
 
 func (s Server) heldResetLogger() *slog.Logger {
@@ -232,7 +332,7 @@ func codexResetCount(row AccountUsageStatus) (int, string, bool) {
 // It logs each unknown kind. The input may be the shared cached snapshot, so
 // it is copied, not mutated.
 func (s Server) withHeldResets(statuses []AccountUsageStatus) []AccountUsageStatus {
-	memory := s.AccountRef.sharedHeldResets()
+	memory := s.heldResets()
 	now := memory.clock()
 	out := append([]AccountUsageStatus(nil), statuses...)
 	s.withResetsFromClaims(out)
@@ -260,13 +360,12 @@ func (h *heldResets) codexHeld(id string, count int, source string, now time.Tim
 	var readings []accounts.HeldResetReading
 	listed := 0
 	h.mu.Lock()
-	entry := h.codex[id]
-	if entry != nil && !entry.goodAt.IsZero() {
+	if c := h.codex[id]; c != nil {
 		state := accounts.ResetExpiryRead
-		if entry.failed {
+		if c.Failed {
 			state = accounts.ResetExpiryLastGood
 		}
-		for _, credit := range entry.credits {
+		for _, credit := range c.Credits {
 			if !accounts.CreditHeldAt(credit, now) {
 				continue
 			}
@@ -279,7 +378,7 @@ func (h *heldResets) codexHeld(id string, count int, source string, now time.Tim
 				Count:        1,
 				ExpiresAt:    credit.ExpiresAt,
 				Expiry:       expiry,
-				ExpiryReadAt: entry.goodAt,
+				ExpiryReadAt: c.ReadAt,
 			})
 			listed++
 		}
@@ -295,34 +394,39 @@ func (h *heldResets) codexHeld(id string, count int, source string, now time.Tim
 	return accounts.HeldResets(readings, now)
 }
 
-// nextCredit is the credit a redeem on Codex account id would spend, from the
-// list as last read: the one that expires soonest.
-func (h *heldResets) nextCredit(id string, now time.Time) autoResetNext {
+// nextCredit is the credit that a redeem on account would use, by the list that is known:
+// the one that expires soonest. asks is that none is known, and that a decision which needs
+// one may ask for the list.
+func (h *heldResets) nextCredit(account accounts.Account, now time.Time) (next autoResetNext, asks bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	next, soonest := autoResetNext{none: "the account's reset credits have not been listed"}, time.Time{}
-	entry := h.codex[id]
-	if entry == nil {
-		return next
+	c := h.codex[account.ID]
+	if c == nil || c.Organization != account.AccountID {
+		return autoResetNext{none: "the account's reset credits have not been listed"}, true
 	}
-	for _, credit := range entry.credits {
-		expires, dated := accounts.HeldReset{ExpiresAt: credit.ExpiresAt}.Expires()
-		if dated && accounts.CreditHeldAt(credit, now) && (soonest.IsZero() || expires.Before(soonest)) {
-			next, soonest = autoResetNextCredit(credit), expires
-		}
+	if credit, ok := accounts.FirstAvailableRateLimitResetCredit(c.Credits, now); ok {
+		return autoResetNextCredit(credit), false
 	}
-	return next
+	switch {
+	case c.slow && now.Sub(c.TriedAt) < codexCreditsRest:
+		return autoResetNext{none: "the account's reset credits could not be listed: OpenAI took too long"}, false
+	case c.ReadAt.IsZero():
+		return autoResetNext{none: "the account's reset credits have not been listed"}, true
+	}
+	return autoResetNext{none: "the account holds no reset credit that can be redeemed now"}, now.Sub(c.ReadAt) >= codexCreditsRetry
 }
 
-// forgetCredit drops a credit redeemed on account id from the list as last
-// read: it is spent at the provider (§102.1).
+// forgetCredit drops a credit redeemed on account id from the list that is known: it is
+// spent at the provider (§102.1).
 func (h *heldResets) forgetCredit(id, creditID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if entry := h.codex[id]; entry != nil {
-		entry.credits = slices.DeleteFunc(slices.Clone(entry.credits), func(credit accounts.RateLimitResetCredit) bool {
+	if c := h.codex[id]; c != nil {
+		c.Credits = slices.DeleteFunc(slices.Clone(c.Credits), func(credit accounts.RateLimitResetCredit) bool {
 			return credit.ID == creditID
 		})
+		c.UsedAt = h.clock().UTC()
+		h.keep()
 	}
 }
 
