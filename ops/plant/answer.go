@@ -51,6 +51,8 @@ type seenBy struct {
 	net   []string
 	tests []string
 	r     round
+	met   []string // the tests of packages that met it when it was played
+	left  []string // and those that it would have met, but nobody asked them
 }
 
 // weigh is the smallest set of tests that together with the net sees whatever anybody saw, and what is left of the others.
@@ -61,15 +63,11 @@ func weigh(tests map[string]*verdict, all []seenBy, least int) {
 	open := map[string][]string{} // fault -> the tests that see it, for one that the net doesn't
 	net := map[string]string{}
 	for _, s := range all {
-		for _, v := range tests {
-			if !v.meets(s.f) {
-				continue
-			}
-			if slices.Contains(s.r.Left, v.name) {
-				v.left++
-			} else {
-				v.met++
-			}
+		for _, name := range s.met {
+			tests[name].met++
+		}
+		for _, name := range s.left {
+			tests[name].left++
 		}
 		for _, t := range s.tests {
 			if v := tests[t]; v != nil {
@@ -104,27 +102,21 @@ func weigh(tests map[string]*verdict, all []seenBy, least int) {
 			keep(name, needed)
 		}
 	}
-	for {
-		best, worth := "", 0.0
-		for _, name := range names {
-			if stays[name] {
-				continue
-			}
-			more := 0
-			for f := range tests[name].seen {
-				if len(open[f]) > 0 && covered[f] == 0 {
-					more++
-				}
-			}
-			if w := float64(more) / tests[name].price(); w > worth {
-				best, worth = name, w
-			}
+	var rest []string
+	for _, name := range names {
+		if !stays[name] && tests[name].sees > 0 {
+			rest = append(rest, name)
 		}
-		if best == "" {
-			break
-		}
-		keep(best, oneOf)
 	}
+	more := func(name string) (n int) {
+		for f := range tests[name].seen {
+			if len(open[f]) > 0 && covered[f] == 0 {
+				n++
+			}
+		}
+		return n
+	}
+	bestFirst(tests, rest, more, func(name string) bool { keep(name, oneOf); return true })
 	// The first that were taken may be needless next to those that came later.
 	slices.SortStableFunc(names, func(a, b string) int { return cmp.Compare(tests[b].price(), tests[a].price()) })
 	for _, name := range names {
@@ -200,6 +192,37 @@ func weigh(tests map[string]*verdict, all []seenBy, least int) {
 	}
 }
 
+// bestFirst takes one test after the other, each time the one that brings the most for its price, until none brings
+// anything. What a test brings only falls while others are taken, so most need not be counted again each time.
+func bestFirst(tests map[string]*verdict, names []string, brings func(string) int, take func(string) bool) {
+	type offer struct {
+		name  string
+		worth float64
+	}
+	worth := func(name string) float64 { return float64(brings(name)) / tests[name].price() }
+	better := func(a, b offer) int { return cmp.Or(cmp.Compare(b.worth, a.worth), cmp.Compare(a.name, b.name)) }
+	var offers []offer
+	for _, name := range names {
+		offers = append(offers, offer{name, worth(name)})
+	}
+	slices.SortFunc(offers, better)
+	for len(offers) > 0 {
+		now := offer{offers[0].name, worth(offers[0].name)}
+		offers = offers[1:]
+		if now.worth == 0 {
+			continue
+		}
+		if len(offers) > 0 && better(now, offers[0]) > 0 {
+			at, _ := slices.BinarySearchFunc(offers, now, better)
+			offers = slices.Insert(offers, at, now)
+			continue
+		}
+		if !take(now.name) {
+			return
+		}
+	}
+}
+
 // curve is how much of what only tests see is still seen when fewer lines of them stay, the best value first.
 func curve(tests map[string]*verdict, all []seenBy, folder string) (rows [][]any) {
 	left, lines, kept, seen, total := map[string]*verdict{}, 0, 0, map[string]bool{}, 0
@@ -216,36 +239,27 @@ func curve(tests map[string]*verdict, all []seenBy, folder string) (rows [][]any
 		}
 	}
 	shares := []float64{0.5, 0.7, 0.8, 0.9, 0.95, 0.98, 1}
-	for len(shares) > 0 && total > 0 {
-		best, worth := "", 0.0
-		for name, v := range left {
-			more := 0
-			for f := range v.seen {
-				if only[f] && !seen[f] {
-					more++
-				}
-			}
-			if more == 0 {
-				delete(left, name) // nor will it ever see one more
-			} else if w := float64(more) / v.price(); w > worth || w == worth && name < best {
-				best, worth = name, w
+	more := func(name string) (n int) {
+		for f := range tests[name].seen {
+			if only[f] && !seen[f] {
+				n++
 			}
 		}
-		if best == "" {
-			break
-		}
-		for f := range left[best].seen {
+		return n
+	}
+	bestFirst(tests, slices.Sorted(maps.Keys(left)), more, func(name string) bool {
+		for f := range tests[name].seen {
 			if only[f] {
 				seen[f] = true
 			}
 		}
-		kept, lines = kept+1, lines+left[best].lines
-		delete(left, best)
+		kept, lines = kept+1, lines+tests[name].lines
 		for len(shares) > 0 && float64(len(seen)) >= shares[0]*float64(total) {
 			rows = append(rows, []any{folder, fmt.Sprintf("%.0f%%", 100*shares[0]), kept, lines})
 			shares = shares[1:]
 		}
-	}
+		return len(shares) > 0
+	})
 	return rows
 }
 
@@ -358,6 +372,18 @@ func (l *lab) answer(least int, without string) error {
 		for _, f := range l.faults {
 			if f.kind != shift && !f.doesNotBuild && v.meets(f) {
 				v.all++
+			}
+		}
+	}
+	for i := range all {
+		s := &all[i]
+		for name, v := range tests {
+			switch {
+			case !v.meets(s.f):
+			case slices.Contains(s.r.Left, name):
+				s.left = append(s.left, name)
+			default:
+				s.met = append(s.met, name)
 			}
 		}
 	}
