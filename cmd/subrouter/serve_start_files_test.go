@@ -63,8 +63,6 @@ var startFiles = []startFile{
 	{path: "state/codex/.usage-status-snapshot.json"},
 	{path: "state/codex/.usage-throttle/x.json", whole: `{"schema_version":1}`},
 	{path: "state/codex/accounts/claude-cost-state.json", whole: `{"keys":{},"revoked":{}}`},
-	{path: "state/codex/accounts/claude-credential-last-ok.state"},
-	{path: "state/codex/accounts/claude-credential-deaths.jsonl", whole: "{}\n"},
 	{path: "state/codex/accounts/.migration-batches", whole: "-"},
 	{path: "state/codex-usage-scores.json", whole: `{}`},
 	{path: "state/auto-reset/2a8452b4ea1b0199.json", whole: `{}`, kept: true},

@@ -27,7 +27,6 @@ func daemonShaped(t *testing.T, box *targetBox) {
 		}
 	}
 	box.server.AccountRef.claudeStore = claudeStore
-	awaitLastOKWrite(t, box.server.AccountRef)
 	box.server.ActiveSessions = nil
 	box.server.admission = nil
 	box.active = nil
