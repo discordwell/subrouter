@@ -116,7 +116,7 @@ func TestMain(m *testing.M) {
 	}
 	code := m.Run()
 	skipped := flag.Lookup("test.skip").Value.String()
-	whole := *inside == "" && *kind == "" && *seed == 0 && flag.Lookup("test.run").Value.String() == "" && (skipped == "" || skipped == "TestWorlds")
+	whole := !testing.Short() && *inside == "" && *kind == "" && *seed == 0 && flag.Lookup("test.run").Value.String() == "" && (skipped == "" || skipped == "TestWorlds")
 	if code == 0 && whole {
 		for _, k := range knownBreaks {
 			if slices.ContainsFunc(kinds, func(kind Kind) bool { return kind.name == k.where }) {

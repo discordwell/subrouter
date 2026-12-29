@@ -15,6 +15,9 @@ import (
 // and macos/install-watchdog.sh (PATCHES §81), one Go subtest per case. On
 // macOS it runs only in a sandbox, as the deploy cases do (requireFence).
 func TestWatchdog(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: it waits in real time")
+	}
 	requireFence(t)
 	wd, err := os.Getwd()
 	if err != nil {

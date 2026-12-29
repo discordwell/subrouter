@@ -218,6 +218,9 @@ func (h *socketHolder) page(way string, limit time.Duration) (page proxy.Setting
 // Two workers on the same sockets, as in every update. Measured on 2026-12-24: a worker that was told to leave and kept its
 // listeners, as one behind today's supervisor does, took 30 to 44% of the new connections for as long as its last answer took.
 func TestAWorkerThatLeavesAcceptsNobody(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: 2,200 connections to three daemons")
+	}
 	provider, end := slowProvider(t)
 	h := holdSockets(t, provider)
 	h.patience = "1s" // its last answer has an hour and not only this
@@ -289,6 +292,9 @@ func TestAWorkerThatLeavesAcceptsNobody(t *testing.T) {
 // What a worker has is for its supervisor alone to read before it serves: nobody else is answered, not over control.sock either, and
 // later the page is at no address where a client comes in.
 func TestOnlyTheSupervisorAsksAWorkerThatDoesNotServe(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: real daemons that wait for each other")
+	}
 	h := holdSockets(t, friendlyProvider(t).URL)
 	asked := func(client *http.Client, address string) (page proxy.SettingsReport) {
 		t.Helper()
@@ -370,6 +376,9 @@ func TestAWorkerServesClaudeCodeWhereverItComesIn(t *testing.T) {
 // heard that they had to leave, and on sockets that they were handed they would have accepted beside the next one for good. Two that
 // were told to stop died on the spot. Here it is slow to ask, and is told as soon as any door is answered.
 func TestToldAtOnce(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: it waits for slow workers in real time")
+	}
 	h := holdSockets(t, friendlyProvider(t).URL)
 	h.env = []string{"SUBROUTER_TEST_SLOW_SIGNALS=2s"}
 	for _, told := range []os.Signal{retireSignal, syscall.SIGTERM} {

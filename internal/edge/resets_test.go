@@ -216,7 +216,7 @@ func answered(codex, last bool, words, uses string, answers ...ClaimAnswer) fate
 func only(accounts ...*Account) []*Account { return accounts }
 
 var resets = []Scenario{
-	{"what-uses-up-a-saved-reset", virtual, func(s *Stage) {
+	{"what-uses-up-a-saved-reset", long, func(s *Stage) {
 		fableOne := func(held ...*Reset) *Account {
 			a := one(100, held...)
 			a.Week, a.Fable = 60, 80
@@ -265,7 +265,7 @@ var resets = []Scenario{
 			{words: "it is used up 20 hours before it rolls, the reset ends 61 hours after that, and little is used", uses: "0", why: "then there are two days to use the whole thing and not half a day (2026-12-21)", hold: only(one(22, reset("week_reset", 83))), pace: 2, lasts: 6},
 		})
 	}},
-	{"the-last-hour-of-a-saved-reset", virtual, func(s *Stage) {
+	{"the-last-hour-of-a-saved-reset", long, func(s *Stage) {
 		at := func(week, rolls float64, codex bool, held ...*Reset) *Account {
 			return &Account{Name: "a", Codex: codex, Week: week, WeekRolls: hours(rolls), Resets: held}
 		}
@@ -331,7 +331,7 @@ var resets = []Scenario{
 			}(), pace: 0.6, lasts: 5},
 		})
 	}},
-	{"what-a-claim-is-answered", virtual, func(s *Stage) {
+	{"what-a-claim-is-answered", long, func(s *Stage) {
 		var all []fate
 		for _, codex := range []bool{false, true} {
 			for _, last := range []bool{false, true} {
@@ -367,7 +367,7 @@ var resets = []Scenario{
 		}
 		s.fates(all)
 	}},
-	{"a-claim-without-an-answer-holds-back-no-other-reset", virtual, func(s *Stage) {
+	{"a-claim-without-an-answer-holds-back-no-other-reset", long, func(s *Stage) {
 		// Every claim in the last hour of the first reset fails, until it has ended. The second one is good for longer.
 		var all []fate
 		for _, codex := range []bool{false, true} {
@@ -624,7 +624,7 @@ var resets = []Scenario{
 			}
 		}
 	}},
-	{"two-boxes-and-one-need", virtual, func(s *Stage) {
+	{"two-boxes-and-one-need", long, func(s *Stage) {
 		// Each daemon claims for its own accounts, and the need is that of all of them together.
 		for n, c := range []struct {
 			words    string

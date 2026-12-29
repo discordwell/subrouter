@@ -533,6 +533,9 @@ func (m *updatedMachine) agentBy(t *testing.T, client *http.Client) (rest func()
 // An agent works on all the while and none of its turns fails, and one long answer arrives whole. The supervisor and each good
 // build are the real ones.
 func TestUpdate(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: a dozen real updates one after the other")
+	}
 	t.Parallel()
 	provider, end := slowProvider(t)
 	m := updatable(t, machineOf{provider: provider})
@@ -614,6 +617,9 @@ func TestUpdate(t *testing.T) {
 
 // The same under a supervisor from before 2026-12-27, which starts what has the program's name and nothing else.
 func TestUpdateUnderASupervisorFromBefore(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: several real updates")
+	}
 	t.Parallel()
 	provider, end := slowProvider(t)
 	m := updatable(t, machineOf{provider: provider, env: []string{supervisorBefore}})
@@ -659,6 +665,9 @@ func TestUpdateUnderASupervisorFromBefore(t *testing.T) {
 // What a killed update, a hand or a double failure left is known to the next one: which build serves, which one is the program, and
 // which one to go back to. (PATCHES section 69.2: a build that never came up stood in the program's place.)
 func TestUpdateAfterOneThatWasLeftHalfway(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: a dozen real updates one after the other")
+	}
 	t.Parallel()
 	provider, _ := slowProvider(t)
 	m := updatable(t, machineOf{provider: provider})
@@ -716,6 +725,9 @@ func TestUpdateAfterOneThatWasLeftHalfway(t *testing.T) {
 // over makes way for it by itself, as a worker and as the supervisor, and is not started again: not by the next exit, and not by the
 // next start of the service. (step-14-must-read.md: a worker that starts and dies again and again never brought in anything else.)
 func TestABuildThatKeepsDyingMakesWay(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: fifteen real starts")
+	}
 	t.Parallel()
 	m := updatable(t, machineOf{provider: friendlyProvider(t).URL})
 	previous := m.program + ".previous"
@@ -812,6 +824,9 @@ func TestUpdateOfADaemonThatIsNeverReady(t *testing.T) {
 
 // What was wrong before is no reason to refuse a build, and no excuse for another wrong: here nobody answers at the public address.
 func TestUpdateOfAMachineWithASilentPublicAddress(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: it waits for an address that never answers")
+	}
 	t.Parallel()
 	m := updatable(t, machineOf{provider: friendlyProvider(t).URL, fault: "silent"})
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) { // its control.sock comes a moment later
@@ -872,6 +887,9 @@ func TestUpdateWaitsForTheSupervisor(t *testing.T) {
 
 // The releases: 9.9.5 is the newest and comes slowly, 9.9.6 came with other checksums, nothing comes of 9.9.7, and 9.9.8 is none.
 func TestUpdateToARelease(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: several real updates")
+	}
 	t.Parallel()
 	files, asked := t.TempDir(), make(chan struct{}, 10)
 	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

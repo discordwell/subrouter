@@ -16,7 +16,11 @@ import (
 // removals, a write by another process, and the idle limit past which the
 // store drops a session (PATCHES §154). Wrong counts would fill one account.
 func TestKeptCountsEqualARecountWhateverHappens(t *testing.T) {
-	for seed := range uint64(6) {
+	worlds := uint64(6)
+	if testing.Short() {
+		worlds = 2
+	}
+	for seed := range worlds {
 		synctest.Test(t, func(t *testing.T) {
 			rng := rand.New(rand.NewPCG(seed, 154))
 			path := filepath.Join(t.TempDir(), "sessions.json")

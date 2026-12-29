@@ -7,7 +7,7 @@ import "time"
 // Found on 2026-12-23: a claim in a reset's last hour that Anthropic answers with a 500 was never tried again, though each
 // reading after it still showed the reset.
 var claudeFails = []Scenario{
-	{"anthropic-fails-in-the-last-hour-of-a-reset", virtual, func(s *Stage) {
+	{"anthropic-fails-in-the-last-hour-of-a-reset", long, func(s *Stage) {
 		fails := ClaimAnswer{Status: 500}
 		replaced := answered(false, true, "500, and a minute later the daemon is updated", "1 0", fails)
 		replaced.meanwhile = func(m *Machine) { m.claimed(func() { m.deploy() }) }

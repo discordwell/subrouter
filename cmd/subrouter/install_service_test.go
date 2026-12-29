@@ -21,6 +21,9 @@ import (
 // setup gives it, although no Codex login works there and it is never ready, and that takes a new build without a word to the service
 // manager. That of a server is reloaded too.
 func TestTheServiceThatAnInstallWrites(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: three real installs and their updates")
+	}
 	line := func(unit, key string) string {
 		return regexp.MustCompile("(?m)^" + key + "=(.*)$").FindStringSubmatch(unit)[1]
 	}

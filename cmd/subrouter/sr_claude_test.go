@@ -2326,7 +2326,7 @@ func TestClaudeReauthThroughTheTUIWaitsForTheNewLogin(t *testing.T) {
 		"trap 'exit 130' INT TERM\n"+
 			"sleep 3 & wait $!\n"+
 			"printf '{\"claudeAiOauth\":{\"accessToken\":\"tui-login\",\"refreshToken\":\"r2\"}}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\n"+
-			"sleep 30 & wait $!")
+			"sleep 30 >/dev/null 2>&1 & wait $!")
 	store := claude.Store{Dir: filepath.Join(home, ".subrouter", "codex")}
 	if _, err := store.CreateProfile("work"); err != nil {
 		t.Fatal(err)

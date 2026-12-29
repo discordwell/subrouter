@@ -10,6 +10,7 @@ import (
 )
 
 func TestRetiringClosesACodexWebSocketForwardedToAPeer(t *testing.T) {
+	t.Parallel()
 	var creates atomic.Int64
 	release := make(chan struct{})
 	peerURL := startTurnHoldingCodexUpstream(t, &creates, release)
@@ -84,6 +85,7 @@ func TestStoppingWaitsForATurnForwardedToAPeer(t *testing.T) {
 }
 
 func TestASocketForwardedToAPeerAfterRetireServesItsFirstTurnThenCloses1012(t *testing.T) {
+	t.Parallel()
 	var creates atomic.Int64
 	release := make(chan struct{})
 	close(release)
@@ -110,6 +112,7 @@ func TestASocketForwardedToAPeerAfterRetireServesItsFirstTurnThenCloses1012(t *t
 }
 
 func TestRetiringAfterAnErrorThatDidNotEndATurnForwardedToAPeerLetsItFinish(t *testing.T) {
+	t.Parallel()
 	sendRest := make(chan struct{})
 	pool := NewRemotePool(daemonBefore(t, startErrorMidTurnCodexUpstream(t, sendRest)), "peer-token", "")
 	if pool == nil {

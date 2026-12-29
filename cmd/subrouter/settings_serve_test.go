@@ -209,6 +209,9 @@ func TestSupervisorOf(t *testing.T) {
 // those of config.json are served beside them, its token is asked of this machine and taken from nobody else, turns count while it
 // runs, and a torn file costs nothing.
 func TestServeOnConfigJSONUnderASupervisorFromBeforeIt(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: nine real daemons")
+	}
 	provider, program, home := friendlyProvider(t), serveProgram(t), startFilesHome(t)
 	state := filepath.Join(home, "state")
 	at := map[string]string{}

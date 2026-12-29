@@ -113,6 +113,7 @@ type e2eBoxTurn struct {
 
 type e2eBox struct {
 	server   Server
+	handler  func() http.Handler // one for all requests, as a daemon has it: each starts a front that looks at the peers
 	store    *session.Store
 	active   *ActiveSessions
 	upstream *e2eUpstream
@@ -212,6 +213,7 @@ func newE2EBox(t *testing.T, usage map[string]string) *e2eBox {
 	server, store, up, logs := e2eMeasuredServer(t, usage)
 	box := &e2eBox{server: server, store: store, upstream: up, logs: logs}
 	box.active = box.server.ActiveSessions
+	box.handler = sync.OnceValue(func() http.Handler { return box.server.Handler() })
 	box.srv = httptest.NewServer(http.HandlerFunc(box.serve))
 	t.Cleanup(box.srv.Close)
 	return box
@@ -221,7 +223,7 @@ func (b *e2eBox) serve(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	delay := b.usageDelay
 	b.mu.Unlock()
-	handler := b.server.Handler()
+	handler := b.handler()
 	// The daemon answers its own health check; it is not a turn.
 	if r.URL.Path == offerPath {
 		handler.ServeHTTP(w, r)
@@ -1014,6 +1016,7 @@ func TestE2EColdSessionIsRerankedAcrossEveryPoolAndAWarmOneIsNot(t *testing.T) {
 // A request that arrived from a peer is served on its target or refused, never
 // forwarded again: at most one hop, whatever either pool holds.
 func TestE2EMutualPeersNeverLoop(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	spent := e2eUsage(now, 100, 2*time.Hour, 50, 100*time.Hour)
 	for _, tc := range []struct {
@@ -1032,10 +1035,6 @@ func TestE2EMutualPeersNeverLoop(t *testing.T) {
 			b := newE2EBox(t, map[string]string{"b1": tc.bUsage})
 			a.server.RemotePool = b.newPool()
 			b.server.RemotePool = a.newPool()
-			// One front for each daemon, as serve has it. A box here makes a handler for
-			// every request, and each would bring a front that looks at the other box.
-			(&frontWait{}).on(&a.server)
-			(&frontWait{}).on(&b.server)
 			e2ePrime(t, b.server.RemotePool) // A measures itself (its own scheduler)
 			e2ePrime(t, a.server.RemotePool) // and B, as A's peer
 

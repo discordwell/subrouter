@@ -150,6 +150,7 @@ func TestTheGateFindsACapAndPublishesIt(t *testing.T) {
 // started a moment ago: its gate lets few turns of one account run side by side. Each subagent goes on where it began. One that
 // is sent to another account for a turn writes its cache again there, and again at home.
 func TestSubagentsStayWhereTheyBeganOnAnAccountsLastDay(t *testing.T) {
+	t.Parallel()
 	week := func(used int, rolls time.Duration) string {
 		return fmt.Sprintf(`{"seven_day":{"utilization":%d,"resets_at":%q}}`, used, time.Now().Add(rolls).UTC().Format(time.RFC3339))
 	}

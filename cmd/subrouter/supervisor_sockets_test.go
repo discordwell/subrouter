@@ -99,6 +99,7 @@ func TestTheSharedSocketsNeverBlock(t *testing.T) {
 
 // Somebody clears the folder: the Claude socket's path and the name that the supervisor has for it. Clients get a new one.
 func TestTheClaudeSocketComesBackWhenBothItsNamesAreGone(t *testing.T) {
+	looksOften(t)
 	socket := filepath.Join(claudeSocketTestDir(t), "claude.sock")
 	t.Setenv(claudeSocketEnv, socket)
 	p := startProbedSupervisor(t, nil)
@@ -235,6 +236,9 @@ func TestASupervisorToldAtOnce(t *testing.T) {
 
 // Nobody waits for a worker that leaves, so one that hangs with an answer open is ended in the end, and not before.
 func TestALeaverThatFallsSilentIsEnded(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: it waits for a silent worker in real time")
+	}
 	was := hungLeaver
 	hungLeaver = 4 * time.Second
 	t.Cleanup(func() { hungLeaver = was })

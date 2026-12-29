@@ -140,6 +140,9 @@ func TestSetupToolsRefuseAMacOutsideTheirSandbox(t *testing.T) {
 //	cd ops && go test -count=1 -run TestSetupTools ./deploy/tests
 //	cd ops && go test -count=1 -run 'TestSetupTools/quickstart-a-box-is-a-pool$' ./deploy/tests
 func TestSetupTools(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: whole installs on stand-ins")
+	}
 	if why := setupToolsFenceRefusal(runtime.GOOS, os.Getenv, exec.LookPath); why != "" {
 		t.Fatal(why)
 	}

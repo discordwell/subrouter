@@ -16,6 +16,9 @@ func (withoutClaims) Claim(*Pool, *Reading) bool { return false }
 // Saved resets are used before they lapse, so that the pool is fuller just after
 // than it would be without them, whatever the demand is.
 func TestThePoolIsFullWhenItsResetsLapse(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: four made-up weeks of a large pool")
+	}
 	for _, name := range []string{"live 1x", "live 3x"} {
 		sc := named(t, name)
 		used, unused := play(t, sc, NewBudget())[claude], play(t, sc, withoutClaims{NewBudget()})[claude]
@@ -46,6 +49,9 @@ func TestTheLastDayIsSpentWhateverASessionBurns(t *testing.T) {
 }
 
 func TestNoGameBreaksTheBooks(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: sixty made-up weeks")
+	}
 	for _, sc := range Games(60, 3) {
 		best := Best(sc)
 		for provider, tally := range play(t, sc, NewBudget()) {
@@ -92,6 +98,9 @@ func (w withoutShares) Observe(p *Pool) {
 // preservation code kicks in!" So more of Fable's work is served as Fable where it
 // runs short, for no work of Opus and no budget, and nothing changes where it does not.
 func TestFableIsSparedWhereItRunsShort(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: twenty-six made-up weeks")
+	}
 	const draws = 4
 	for name, more := range map[string]float64{"fable half spent": 0.15, "fable from nothing": 0.2, "fable fades": 0} {
 		sc, with, without := named(t, name), Tally{}, Tally{}

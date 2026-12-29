@@ -29,6 +29,9 @@ func (m *updatedMachine) supervisedBy(t *testing.T, path string) supervisorContr
 // each way in, the long answer of the worker before arrives whole, and the lock of the Claude socket, which a process stands by for, is
 // free at no moment.
 func TestTheSupervisorGoesOnInTheNewBuild(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: several real updates")
+	}
 	t.Parallel()
 	provider, end := slowProvider(t)
 	m := updatable(t, machineOf{provider: provider})
@@ -96,6 +99,9 @@ func waitForSocketAnswer(t *testing.T, socket string) {
 // A build that serves well and is no supervisor. One that says so itself, or that is from before supervisors changed their build, never
 // becomes it: the old one stays, asks it once, and says why. Nor is it ever one to go back to, since the next start would need it as both.
 func TestABuildThatIsNoSupervisor(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: several real updates")
+	}
 	t.Parallel()
 	m := updatable(t, machineOf{provider: friendlyProvider(t).URL})
 	m.agent(t)
@@ -122,6 +128,9 @@ func TestABuildThatIsNoSupervisor(t *testing.T) {
 
 // One that only shows it when it is the supervisor takes the service along, and at its third start there the build before runs.
 func TestABuildThatDiesAsTheSupervisorMakesWay(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: several real updates")
+	}
 	t.Parallel()
 	m := updatable(t, machineOf{provider: friendlyProvider(t).URL})
 	m.good(t, "v9.9.2 serves now, .*", m.build(t, "v9.9.2", "sup-dies"))

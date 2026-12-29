@@ -791,7 +791,7 @@ func TestAnUnreadyReplacementIsTakenOnlyForAnUnreadyWorker(t *testing.T) {
 				t.Setenv("SUBROUTER_TEST_FAKE_WORKER_NEVER_READY", "1")
 			}
 			config := testSupervisorConfig(t, claudeSocketTestDir(t))
-			config.ReadyTimeout = 2 * time.Second
+			config.ReadyTimeout = time.Second
 			ts := startTestSupervisor(t, config)
 			before := ts.activeWorker()
 			t.Setenv("SUBROUTER_TEST_FAKE_WORKER_NEVER_READY", "1")

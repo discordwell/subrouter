@@ -29,9 +29,10 @@ import (
 // that a test need not wait it out.
 var usagePageBudget = 15 * time.Second
 
+// lastFiguresBudget is the wait for the reading that it has already. A variable as well.
+var lastFiguresBudget = 3 * time.Second
+
 const (
-	// lastFiguresBudget is the wait for the reading that it has already.
-	lastFiguresBudget = 3 * time.Second
 	// waysBudget is the wait for a look at the boxes, which the daemon ends after three seconds, or twice that behind another one.
 	waysBudget = 8 * time.Second
 	// boxesPageBudget is the wait for its page of the boxes, which it answers

@@ -27,7 +27,7 @@ import (
 // slow, so the waits below allow far more than they need.
 const (
 	probeTestPatience = 60 * time.Second
-	probeTestTimeout  = time.Second
+	probeTestTimeout  = 500 * time.Millisecond
 )
 
 // workerProbeView is supervisor-status's worker_probe as another program
@@ -360,6 +360,9 @@ func TestSupervisorReplacesAWorkerThatTakesEachProbesWholeTime(t *testing.T) {
 // A stopped process is the plainest silent worker. The kernel still takes
 // connections for it, nothing reads them, and no signal that asks reaches it.
 func TestSupervisorReplacesAndEndsAStoppedWorker(t *testing.T) {
+	was := hungLeaver
+	hungLeaver = 2 * time.Second // or it looks at the one that leaves every ten seconds
+	t.Cleanup(func() { hungLeaver = was })
 	p := startProbedSupervisor(t, nil)
 	stopped := getSupervisorStatus(t, p.control)
 	if err := syscall.Kill(stopped.Worker.PID, syscall.SIGSTOP); err != nil {
@@ -489,7 +492,7 @@ func TestSupervisorSkipsAProbeRound(t *testing.T) {
 // was given up, and the silent one stayed for good. One failed try costs it nothing. After the second it is killed.
 func TestASilentWorkerThatHoldsALockIsReplaced(t *testing.T) {
 	t.Setenv("SUBROUTER_TEST_FAKE_WORKER_LOCK", filepath.Join(t.TempDir(), "sessions.json.lock"))
-	p := startProbedSupervisor(t, nil)
+	p := startProbedSupervisor(t, func(config *supervisorConfig) { config.ReadyTimeout = 2 * time.Second })
 	silent := p.silenceActiveWorker(t)
 	p.round(t, 0)
 	p.round(t, 0)

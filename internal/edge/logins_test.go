@@ -438,7 +438,7 @@ func (m *Machine) goesBy(a *Account) string {
 }
 
 var logins = []Scenario{
-	{"a-sign-in-for-a-box-is-cut-short", virtual, func(s *Stage) {
+	{"a-sign-in-for-a-box-is-cut-short", long, func(s *Stage) {
 		// The way to the box breaks at the first packet of a sign-in, then at the second one of the next, and so on, until
 		// one gets through whole. It breaks for a moment, and he runs the last command that he is told, or for a minute, and
 		// he runs the first. A fresh login was once lost so (2026-12-22).
@@ -841,14 +841,15 @@ var logins = []Scenario{
 		mac.up()
 		harbor := liked("harbor")
 		mac.hold(harbor)
-		mac.runs("claude addr harbor", true)
-		for _, days := range []int{0, 20, 4, 2} {
-			time.Sleep(time.Duration(days) * day)
-			s.say("%d days later", days)
+		for _, days := range []int{28, 8, 4, 2} {
+			s.set("harbor", func(a *Account) { a.SignInFor = time.Duration(days) * day })
+			mac.runs("claude addr harbor", true)
+			s.say("he has signed in, and that ends in %d days", days)
+			time.Sleep(9 * time.Hour) // its access token is renewed once
 			mac.chat("s1", opus).turn()
 			s.say("%s", mac.states())
 		}
-		s.set("harbor", func(a *Account) { a.Dead = true })
+		s.set("harbor", func(a *Account) { a.Dead, a.SignInFor = true, 0 })
 		mac.chat("s2", opus).turn()
 		s.say("he runs %s", mac.runs("claude addr harbor", true))
 		mac.chat("s2", opus).turn()

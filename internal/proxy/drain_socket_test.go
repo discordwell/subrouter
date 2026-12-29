@@ -138,7 +138,11 @@ func TestDrainSocketResumeCannotLandInsideAShutdown(t *testing.T) {
 // mark, so a resume that took the gate in between cleared the drain. Here a
 // resume spins on the gate for the whole of BeginShutdown.
 func TestShutdownDrainSurvivesAConcurrentResume(t *testing.T) {
-	for i := 0; i < 1000; i++ {
+	tries := 1000
+	if testing.Short() {
+		tries = 200
+	}
+	for i := range tries {
 		lifecycle := NewLifecycle()
 		stop := make(chan struct{})
 		spinning := make(chan struct{})

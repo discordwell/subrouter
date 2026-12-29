@@ -82,6 +82,7 @@ type Account struct {
 	WeekRolls, FiveRolls time.Time
 	FableRolls           time.Time     // when that is not with the week
 	LoginFor             time.Duration // how long its access tokens last, 0 for as long as usual
+	SignInFor            time.Duration // how long a sign-in in the browser lasts, four weeks if not given
 	Resets               []*Reset
 	Next                 []Answer      // each replaces the answer to one turn
 	Waits                bool          // its week begins with the first turn after the last one rolled, as Codex's do
@@ -379,7 +380,7 @@ func (a *Account) signIn(now time.Time) {
 	before := *a
 	before.older, before.Name = nil, a.Name+", its older login"
 	a.older, a.Dead, a.told, a.spent = append(a.older, &before), false, false, map[string]bool{}
-	a.ends = now.Add(4 * week)
+	a.ends = now.Add(cmp.Or(a.SignInFor, 4*week))
 	a.issue(now)
 }
 

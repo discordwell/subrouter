@@ -387,6 +387,9 @@ func (p *pair) comesToB(length int64, body io.Reader, headers ...string) *httpte
 // If it comes after all, it does not run, and the front is told so once more: it
 // may never have heard the "no". One that comes slowly is still coming.
 func TestATurnThatComesLateOrSlowly(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: a turn that comes slowly takes thirteen seconds")
+	}
 	p := newPair(t, map[string]string{"ann": boxUsage(0)}, map[string]string{"bee": boxUsage(0)}, nil, nil)
 	body, turns := claudeBody(100), p.b.server.Lifecycle.turns
 	has := func(number string) string { return turns.Has(turns.Worker() + " " + number + " 5000") }

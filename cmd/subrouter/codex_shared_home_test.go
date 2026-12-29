@@ -451,6 +451,7 @@ func TestPrepareCodexSharedHomeLinksAndRefreshes(t *testing.T) {
 }
 
 func TestCodexBareLaunchUsesSharedHomeWithRecoveryOverrides(t *testing.T) {
+	launchesEndAtOnce(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("SUBROUTER_STATE_DIR", filepath.Join(home, ".subrouter"))

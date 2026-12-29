@@ -89,6 +89,7 @@ const (
 	both    = "both"     // as real processes and in the lab, with one tape
 	real    = "real"     // needs the command line, or what the lab leaves out
 	virtual = "virtual"  // takes minutes of time
+	long    = "long"     // the same, and over ten seconds to play. Not with -short
 	onAMac  = "on a Mac" // the same, and needs its Keychain
 	updates = "updates"  // the same, and needs an older version of the program: EDGE_OLD=<commit>
 )
@@ -105,7 +106,7 @@ type Scenario struct {
 }
 
 func (s Scenario) playedAs() string {
-	if s.runs == onAMac && runtime.GOOS == "darwin" || s.runs == updates && older.Commit != "" {
+	if s.runs == long || s.runs == onAMac && runtime.GOOS == "darwin" || s.runs == updates && older.Commit != "" {
 		return virtual
 	}
 	return s.runs
@@ -123,6 +124,9 @@ func TestScenarios(t *testing.T) {
 				continue
 			}
 			t.Run(s.name+"/"+runner, func(t *testing.T) {
+				if s.runs == long && testing.Short() {
+					t.Skip("not with -short: over ten seconds")
+				}
 				t.Parallel()
 				p, err := Played{}, error(nil)
 				if runner == virtual {

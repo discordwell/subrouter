@@ -106,6 +106,7 @@ func runTurn(t *testing.T, conn *websocket.Conn, events <-chan socketEvent) {
 }
 
 func TestRetiringClosesAnIdleCodexWebSocketWith1012(t *testing.T) {
+	t.Parallel()
 	var creates atomic.Int64
 	release := make(chan struct{})
 	close(release)
@@ -129,6 +130,7 @@ func TestRetiringClosesAnIdleCodexWebSocketWith1012(t *testing.T) {
 }
 
 func TestATurnQueuedBehindOneInFlightAtRetireIsServed(t *testing.T) {
+	t.Parallel()
 	var creates atomic.Int64
 	release := make(chan struct{})
 	upstreamURL := startTurnHoldingCodexUpstream(t, &creates, release)
@@ -164,6 +166,9 @@ func TestATurnQueuedBehindOneInFlightAtRetireIsServed(t *testing.T) {
 }
 
 func TestATurnRacingRetireIsServedWholeOrNeverForwarded(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: it plays a race many times")
+	}
 	var creates atomic.Int64
 	release := make(chan struct{})
 	close(release)
@@ -221,6 +226,7 @@ func TestATurnRacingRetireIsServedWholeOrNeverForwarded(t *testing.T) {
 }
 
 func TestASocketOpenedAfterRetireServesItsFirstTurnThenCloses1012(t *testing.T) {
+	t.Parallel()
 	var creates atomic.Int64
 	release := make(chan struct{})
 	close(release)
@@ -313,6 +319,7 @@ func expectErrorMidTurnSurvivesRetire(t *testing.T, conn *websocket.Conn, lifecy
 }
 
 func TestRetiringAfterAnErrorThatDidNotEndTheTurnLetsTheTurnFinish(t *testing.T) {
+	t.Parallel()
 	sendRest := make(chan struct{})
 	upstreamURL := startErrorMidTurnCodexUpstream(t, sendRest)
 	lifecycle := NewLifecycle()

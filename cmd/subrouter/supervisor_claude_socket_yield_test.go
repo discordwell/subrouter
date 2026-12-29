@@ -558,6 +558,7 @@ func TestSupervisorDoublesTheWaitAfterAReturnThatFailed(t *testing.T) {
 // On a Mac with no stand-in installed, letting go of the socket leaves its
 // sessions with nothing. The supervisor finds out in 5 s and stops doing it.
 func TestSupervisorTakesTheClaudeSocketBackWhenNobodyStandsBy(t *testing.T) {
+	looksOften(t)
 	p, socket := startYieldTestSupervisor(t, nil)
 
 	status := killActiveWorkers(t, p.control, 3)

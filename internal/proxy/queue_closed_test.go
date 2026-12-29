@@ -526,6 +526,7 @@ func TestAPlainSpillMayLandOnAClosedQueue(t *testing.T) {
 }
 
 func TestASpillAfterATransientFailoverThatKeepsThePinMayLandOnAClosedQueue(t *testing.T) {
+	t.Parallel()
 	box, gate := gatedTargetBox(t, "roomy", "steady", "chip-5")
 	box.pin(t, "warm", "steady")
 	box.upstream.respond = func(account string, w http.ResponseWriter) {

@@ -635,6 +635,9 @@ func (r *silentRelay) pipe(dst, src net.Conn) {
 // 20 s, not after the 150 s header bound, so its sessions get an answer they
 // can retry.
 func TestAConnectionThatFallsSilentIsGivenUpBeforeTheHeaderBound(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: it waits twenty seconds on a silent connection")
+	}
 	box := startBox(t, okBox)
 	relay := startSilentRelay(t, box.server.Listener.Addr().String())
 	through, err := standby.NewBox("a", "https://"+relay.listener.Addr().String(), box.token, box.pin)

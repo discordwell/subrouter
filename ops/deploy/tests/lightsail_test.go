@@ -13,6 +13,9 @@ import (
 // per case. AWS, ssh and the boxes are lightsail_world.py's stand-ins, which
 // reach nothing outside the case's own folder.
 func TestLightsail(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: minutes of whole moves on stand-ins")
+	}
 	names, err := exec.Command("python3", "lightsail_test.py", "--names").Output()
 	if err != nil {
 		t.Fatalf("list the cases: %v", err)

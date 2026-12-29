@@ -40,7 +40,7 @@ func (s *Stage) starts(m *Machine, name string) string {
 
 // What a daemon knows of its accounts, in situations in which the providers' last word is old, or comes from somebody else.
 var knows = []Scenario{
-	{"what-lies-on-another-day-than-the-week", virtual, func(s *Stage) {
+	{"what-lies-on-another-day-than-the-week", long, func(s *Stage) {
 		in := func(minutes float64) time.Time { return time.Now().Add(time.Duration(minutes * float64(time.Minute))) }
 		spent := func(a *Account) { a.Fable = 100 }
 		unread := func(a *Account) { a.Fable, a.NoUsage = 100, true }
@@ -462,7 +462,7 @@ var knows = []Scenario{
 			m.leaves()
 		}
 	}},
-	{"the-last-hour-and-one-thing-more", virtual, func(s *Stage) {
+	{"the-last-hour-and-one-thing-more", long, func(s *Stage) {
 		at := func(name string, codex bool, held ...*Reset) *Account {
 			a := &Account{Name: name, Codex: codex, Week: 30, WeekRolls: hours(100), Resets: held}
 			if codex {
