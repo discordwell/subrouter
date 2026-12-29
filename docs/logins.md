@@ -20,7 +20,7 @@ For a plan take the browser login. `sr setup` makes the first one for each progr
 
 Each account in the pool has a sign-in of its own. Subrouter does not use or change the login that Claude Code has for itself, nor the one in `~/.codex`. It looks at the second only to see whether the pool has the same one. You can add the plan that you use yourself: it then has two sign-ins, and both use the same week.
 
-Three commands do change `~/.codex`: `sr switch`, `sr g` and `sr pick`. They make a pool account your own Codex login. From then on the pool does not serve that account. You need them only if you want just that. Bare `sr` with no word ends in a question that does it too: Enter alone changes nothing.
+Three commands do change the login in `~/.codex`: `sr switch`, `sr g` and `sr pick`. They make a pool account your own Codex login. From then on the pool does not serve that account. You need them only if you want just that. Bare `sr` with no word ends in a question that does it too: Enter alone changes nothing.
 
 ## One login, one place
 
@@ -37,7 +37,7 @@ Claude Code may work with the same login, when you start it with `CLAUDE_CONFIG_
 
 ## When a login ends
 
-A Claude login ends some weeks after the browser sign-in, however much it is used. From eight days before that, `sr status` says so below the table, with the command that signs in again. In the last two days the line stands at the end of the page, among the things that only you can do:
+A Claude login ends some weeks after the browser sign-in, however much it is used. From eight days before that, `sr status` says so below the table, with the command that signs in again. From two days before the first date the line stands at the end of the page, among the things that only you can do:
 
 ```text
 sr claude addr home: its login ends between 2026-12-30 and 2027-01-02
@@ -71,7 +71,7 @@ Stop every Claude Code that runs on the login itself before you move it. If a mo
 
 `sr claude push <name> <box>` moves a browser login too, and copies a one-year token. Without a name it asks which login goes when there are several.
 
-`sr claude addr <name>` for an account that lives on one box signs in here and moves the new login there. For Codex you name the box: `SUBROUTER_CODEX_SERVER=<box> sr codex add <email>`. A Claude login goes only to a box with an `https` address and its pin.
+`sr claude addr <name>` for an account that lives on one box signs in here and moves the new login there. For Codex you name the box: `SUBROUTER_CODEX_SERVER=<box> sr codex add <email>`. A Claude login goes only to a box with an `https` address.
 
 ## Where they lie
 

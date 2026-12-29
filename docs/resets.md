@@ -52,7 +52,7 @@ The chats stay on the account. A request that met the limit waits for up to 3 mi
 
 ### A reset is about to end
 
-In its last hour a reset is used, whatever is left of the week, if it gives back at least 1% and the provider allows it (`claim_before_expiry`). Codex does. Anthropic has so far allowed it only at a spent limit. An hour is enough for six tries, ten minutes apart. A machine that is off or asleep for that hour loses the reset. So use it by hand before you close a laptop.
+In its last hour a reset is used, whatever is left of the week, if you gain at least 1% by it and the provider allows it (`claim_before_expiry`). A Codex reset throws away what is left, and that is counted. Codex does. Anthropic has so far allowed it only at a spent limit. An hour is enough for six tries, ten minutes apart. A machine that is off or asleep for that hour loses the reset. So use it by hand before you close a laptop.
 
 ### Never two for one
 

@@ -36,7 +36,7 @@ What you type behind that goes to the agent: `sr claude --resume <id>`, `sr code
 | To send Codex a word that `sr` knows itself, such as `list` | `sr codex -- list` |
 | An agent past Subrouter, on your own login | `sr naked claude`, `sr naked codex` |
 
-**Your settings come along.** Hooks, permissions, status line, output styles, skills, commands and trusted folders of your own Claude Code count in a pooled one too. They are handed over for that start, and your files are only read. What names another address or login is left out. `SUBROUTER_CLAUDE_USER_SETTINGS=0` leaves your settings out.
+**Your settings come along.** Hooks, permissions and status line of your own Claude Code count in a pooled one too. Skills, commands, output styles, `CLAUDE.md` and trusted folders do so in `sr claude proxy` alone, since `sr claude` runs in the folder of an account. Plain `claude` after `sr setup` has all of them. They are handed over for that start, and your files are only read. What names another address or login is left out. `SUBROUTER_CLAUDE_USER_SETTINGS=0` leaves your settings out.
 
 ### The account below the prompt
 

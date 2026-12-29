@@ -43,7 +43,7 @@ You need a Mac or a Linux machine, and Claude Code, Codex or both. It takes abou
    sr setup
    ```
 
-3. Add your second Claude plan. `work` is a name that you choose. If your browser is signed in to the first plan, sign out there before. The command ends with the email address that it added.
+3. Add your second Claude plan. `work` is a name that you choose. If your browser is signed in to the first plan, sign out there before. The line `Added Claude profile` names the email address that it added.
 
    ```bash
    sr claude addr work

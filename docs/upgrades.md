@@ -12,11 +12,18 @@
 
 **Install this program over it and run its setup. It goes on with your accounts, your chats, your addresses and your tokens.**
 
-1. On your own machine:
+1. On your own machine, install it, and then type the command that the install prints at its end. On a Mac that is:
 
    ```bash
    curl -fsSL https://github.com/discordwell/subrouter/releases/latest/download/install.sh | sh
    sr setup
+   ```
+
+   On Linux the program goes to another folder than upstream's, so give its whole name. `sr` alone would still start the old one:
+
+   ```bash
+   curl -fsSL https://github.com/discordwell/subrouter/releases/latest/download/install.sh | sh
+   ~/.local/bin/sr setup
    ```
 
    On a server:
@@ -35,7 +42,7 @@
 
 3. Read what `sr status` says under "Settings of this machine", if it says anything. That is [what you have to do](#what-you-have-to-do).
 
-If the install line says that another program comes first on your `PATH`, that is the old one: take it away, or type the whole name that was printed. The packages on npm and PyPI are upstream's, so remove those with the tool that installed them.
+If the install says that another program comes first on your `PATH`, that is the old one. Once setup is through, delete `subrouter`, `sr` and `cx` in that folder, and open a new terminal. The packages on npm and PyPI are upstream's, so remove those with the tool that installed them.
 
 Setup is one way. A daemon that you start in your own way goes on as well: put the program in the place of the old one, and start it again.
 
@@ -119,18 +126,25 @@ Put upstream's program back, and start the service again. It finds its settings 
 
 ## From an older build of this fork
 
-**From 0.2.0:** the same two commands. 0.2.0 has no `sr update`.
+**From 0.2.0:** 0.2.0 has no `sr update`, so install it as if it were new. On a Mac:
 
 ```bash
 curl -fsSL https://github.com/discordwell/subrouter/releases/latest/download/install.sh | sh
 sr setup
 ```
 
+On Linux, where `sr` alone would still start the old one in `~/bin`:
+
+```bash
+curl -fsSL https://github.com/discordwell/subrouter/releases/latest/download/install.sh | sh
+~/.local/bin/sr setup
+```
+
 On a server it is `| sudo sh` and `sudo sr install-systemd`. The daemon is started anew once: answers that are under way end first, and until then nobody is served, some minutes at most. After that an update cuts nothing.
 
-On Linux the program now lies in `~/.local/bin`, where the daemon has it. If the first command names another one in `~/bin`, delete `sr`, `cx` and `subrouter` there, or you go on typing the old one.
+On Linux the program now lies in `~/.local/bin`, where the daemon has it. Once setup is through, delete `sr`, `cx` and `subrouter` in `~/bin` and open a new terminal, or you go on typing the old one.
 
-**From a `main` since 27 December 2026:** `sr update`. A `main` from before that takes the same two commands as 0.2.0.
+**From a `main` since 27 December 2026:** `sr update`. A `main` from before that takes the same commands as 0.2.0.
 
 ### What moved
 
