@@ -78,6 +78,8 @@ type Machine struct {
 	busyKeychain time.Duration     // how long it takes to answer
 	locked       bool              // it answers with an error
 	release      int               // which version of the program: 0 for the newest, 1 and 2 for those of EDGE_OLD=<commit>,<commit>
+	single       time.Time         // since when one program of the newest version runs on it alone, zero while that is not so
+	running      int               // how many do
 	since        time.Time         // its program's last start, which knows nothing of what was silent before
 	forgot       time.Time         // what it had written down of its accounts was lost then
 	full         atomic.Bool       // its disk has no room
@@ -111,7 +113,9 @@ func newLab(dir string, ca authority) *Lab {
 			return machine > 0 && t.To == l.machines[machine-1].name && !t.At.After(since) && now.Sub(t.Ends).Abs() < 2*time.Second
 		})
 	}
-	l.startedAt = func(machine int32) time.Time { return l.machines[machine-1].since }
+	l.single = func(machine int32, since time.Time) bool {
+		return machine > 0 && !l.machines[machine-1].single.IsZero() && !since.Before(l.machines[machine-1].single)
+	}
 	l.versions = func() string { return strings.TrimRight(" "+l.whoRuns(), " ") }
 	for i, name := range providers {
 		l.net.names[name] = fmt.Sprintf("192.0.2.%d", i+1)
@@ -367,6 +371,12 @@ func (m *Machine) up() {
 	m.lab.readingsFail(m)
 	m.lab.mu.Lock()
 	m.since = time.Now()
+	newest := m.release == 0
+	if m.running++; m.running == 1 && newest {
+		m.single = m.since
+	} else {
+		m.single = time.Time{}
+	}
 	m.lab.mu.Unlock()
 	w, run := &worker{ended: make(chan error, 1)}, m.version()
 	m.worker = w
@@ -376,6 +386,13 @@ func (m *Machine) up() {
 		if err != nil {
 			slog.Error("the worker ended", "error", err)
 		}
+		m.lab.mu.Lock()
+		if m.running--; m.running == 1 && m.worker != w && m.release == 0 {
+			m.single = time.Now()
+		} else {
+			m.single = time.Time{}
+		}
+		m.lab.mu.Unlock()
 		w.ended <- err
 		close(w.ended) // whoever asks later is not kept waiting
 	}()
