@@ -30,6 +30,9 @@ type builds struct {
 	Exits []time.Time `json:"exits"`
 	// Held is the file that was worker and supervisor for heldFor without a break.
 	Held string `json:"held"`
+	// Proven is the last file whose trial ended well, or that was held: the build before for sr update. One that was refused since, or
+	// that does not take the sockets over, is none.
+	Proven string `json:"proven"`
 	// Refused is the program that is not started again by itself.
 	Refused refusedBuild `json:"refused"`
 	// TakenBack is a build that failed its trial before it had the program's name. The next update that comes to serve empties it.
@@ -40,12 +43,18 @@ type builds struct {
 	Unproven []string        `json:"unproven"`
 }
 
+func (b *builds) disprove(file string) {
+	if b.Proven == file {
+		b.Proven = ""
+	}
+}
+
 func (b *builds) refused(file string) bool {
 	return file != "" && (file == b.Refused.File || file == b.TakenBack.File)
 }
 
-// heldFor makes a build the one to go back to. Before that its third failure in ten minutes brings the one before, and while it is on
-// trial its first. A variable for tests.
+// heldFor is how long a build has to serve until it is started again however often it fails. Before that its third failure in ten
+// minutes brings the one before, and while it is on trial its first. A variable for tests.
 var heldFor = func() time.Duration { return time.Hour }
 
 func buildsPath() string { return filepath.Join(storepath.StateDir(), buildsFile) }
@@ -105,6 +114,7 @@ func (b *builds) failing(program string, times []time.Time, why string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	b.Refused = refusedBuild{File: file, Version: versionOf(ctx, program), Why: why, At: time.Now()}
+	b.disprove(file)
 	b.Exits, b.Starts = nil, nil // those of the other one count from here
 	b.write()
 	slog.Error("the program is refused, and the build before runs", "do", "when it is mended: sr update", "refused", b.Refused.Version, "why", why)
@@ -164,7 +174,7 @@ func (s *supervisor) hold() {
 	defer s.unlock()
 	worker := s.activeWorker()
 	if s.accepting() && !workerAlreadyExited(worker) && worker.file == s.startedFrom && worker.file != s.known.Held && s.now().Sub(s.since) >= heldFor() {
-		s.known.Held = worker.file
+		s.known.Held, s.known.Proven = worker.file, worker.file
 		s.known.write()
 	}
 }

@@ -1108,6 +1108,7 @@ func (s *supervisor) controlHandler() http.Handler {
 			"accepting":     s.accepting(),
 			"starts":        s.config.WorkerBin, // whichever build runs; a supervisor that does not say it can start no other file
 			"held":          s.told.Load().known.Held,
+			"proven":        s.told.Load().known.Proven,
 			"says":          s.told.Load().says(s.config.WorkerBin),
 			"active_worker": s.activeWorkerProcessStatus(),
 			"workers":       s.countWorkers(),
