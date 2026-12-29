@@ -52,7 +52,10 @@ func (s Server) captureResponseBodyForRequest(response *http.Response, clientCtx
 	_, keyedProvider := keyedProviderFor(provider)
 	inspectKimiUnauthorized := s.SchedulerRef != nil && provider == accounts.ProviderKimi &&
 		accountID != "" && response.StatusCode == http.StatusUnauthorized && response.Body != nil
-	if keyedProvider && accountID != "" && response.StatusCode == http.StatusUnauthorized && !inspectKimiUnauthorized {
+	outOfMoney := keyedProvider && accountID != "" && s.SchedulerRef != nil && provider != accounts.ProviderKimi && keyOutOfMoney(response.StatusCode, peekResponseBodyPrefix(response))
+	if outOfMoney {
+		s.markAccountExhaustedFromResponseForAccount(account, "", response.StatusCode, response.Header)
+	} else if keyedProvider && accountID != "" && response.StatusCode == http.StatusUnauthorized && !inspectKimiUnauthorized {
 		// Non-replayable requests cannot rotate accounts safely, but the rejected
 		// credential must still leave the routing pool immediately. Scope the mark
 		// to the exact response credential so a concurrent repair is not poisoned.

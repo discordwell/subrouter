@@ -1,10 +1,7 @@
 a turn
   its key, asked 1 times, and then its key: openrouter, deepseek, together, fireworks, opencode-zen, zai, kimi, grok, qwen, qwen-token, qwen-anthropic, mine
 no money or plan is left
-  the client gets the 402, asked 1 times, and then its key: openrouter 402, together 402, mine 402
-  the client gets the 403, asked 1 times, and then its key: openrouter 403, grok 403
-  the other key, asked 2 times, and then the other key: deepseek 402, fireworks 402, opencode-zen 401, zai 429, zai 429, kimi 403, qwen 429, qwen-token 429, qwen-anthropic 429
-  the client gets the 412, asked 1 times, and then its key: fireworks 412
+  the other key, asked 2 times, and then the other key: openrouter 402, openrouter 403, deepseek 402, together 402, fireworks 402, fireworks 412, opencode-zen 401, zai 429, zai 429, kimi 403, grok 403, qwen 429, qwen-token 429, qwen-anthropic 429, mine 402
 the key is refused
   the other key, asked 2 times, and then the other key: openrouter 401, deepseek 401, together 401, fireworks 401, opencode-zen 401, zai 401, kimi 401, grok 401, qwen 401, qwen-token 401, qwen-anthropic 401, mine 401
 too many turns at once

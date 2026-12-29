@@ -182,16 +182,19 @@ func (t usageLimitRetryTransport) responseUsageLimited(response *http.Response) 
 			response.StatusCode == http.StatusUnauthorized
 	}
 	_, keyedProvider := keyedProviderFor(t.provider)
-	if keyedProvider && responseKeyedCredentialFailure(response) {
-		return true, true, true
+	if keyedProvider {
+		if t.provider != accounts.ProviderKimi && keyOutOfMoney(response.StatusCode, peekResponseBodyPrefix(response)) {
+			return true, true, false
+		}
+		if responseKeyedCredentialFailure(response) {
+			return true, true, true
+		}
 	}
 	switch t.provider {
 	case accounts.ProviderDeepSeek:
-		// DeepSeek documents 402 as exhausted balance and 429 as a transient
-		// request-rate limit. Both may use an alternate key for this replay, but
-		// only 402 should poison later routing.
-		spent := response.StatusCode == http.StatusPaymentRequired
-		return spent || response.StatusCode == http.StatusTooManyRequests, spent, false
+		// DeepSeek documents 429 as a transient request-rate limit. It may use an
+		// alternate key for this replay, and does not poison later routing.
+		return response.StatusCode == http.StatusTooManyRequests, false, false
 	case accounts.ProviderKimi:
 		limited, exhausted = responseKimiUsageLimit(response)
 		return limited, exhausted, false
