@@ -1134,7 +1134,6 @@ func (s Server) proxyHandler() http.Handler {
 				upstream:    upstream.Host,
 				maxAttempts: postMaxAttempts,
 			}
-			attempt.uploads = largeUploads
 			// Installed by default (upstream #389): without the failover it only
 			// retries capacity failures on the session's own account (its prompt
 			// cache lives there); the failover adds account switching.

@@ -440,36 +440,29 @@ func TestATurnThatComesLateOrSlowly(t *testing.T) {
 
 // 2026-12-27: chats of 5 to 25 MB came over a thin line. The box opened the request to the
 // provider when a chat began to come, and the provider closes a connection on which nothing
-// follows the head for 15 seconds. So 83 turns in two hours failed there and went again. Four
-// of them held every place for a large upload, and 18 other turns waited 30 seconds for one.
+// follows the head for 15 seconds. So 83 turns in two hours failed there and went again.
 func TestATurnThatIsStillComingOpensNothingAtTheProvider(t *testing.T) {
 	p := newPair(t, map[string]string{"ann": boxUsage(100)}, map[string]string{"bee": boxUsage(0)}, nil, nil)
-	body := claudeBody(largeUploadMinBytes)
+	body := claudeBody(60_000)
 	comes := func(sessionID string, from io.Reader) {
 		got := p.comesToB(int64(len(body)), from, "Expect", "100-continue", "X-Subrouter-Session", sessionID, "X-Subrouter-Model", "claude-opus-5-6")
 		if got.Code != http.StatusOK {
 			t.Errorf("the turn of %s: status %d %s", sessionID, got.Code, got.Body)
 		}
 	}
-	var coming, turns sync.WaitGroup
-	rest := make(chan struct{})
-	for i := range maxLargeUploads {
-		coming.Add(1)
-		stops := readerFunc(func([]byte) (int, error) { coming.Done(); <-rest; return 0, io.EOF })
-		turns.Go(func() {
-			comes(fmt.Sprint("slow-", i), io.MultiReader(strings.NewReader(body[:len(body)-1]), stops, strings.NewReader(body[len(body)-1:])))
-		})
-	}
-	coming.Wait()
-	began := time.Now()
-	if comes("quick", strings.NewReader(body)); time.Since(began) > largeUploadMaxWait/2 {
-		t.Errorf("a turn that had come waited %v for those that had not", time.Since(began))
-	}
+	coming, rest := make(chan struct{}), make(chan struct{})
+	stops := readerFunc(func([]byte) (int, error) { close(coming); <-rest; return 0, io.EOF })
+	var slow sync.WaitGroup
+	slow.Go(func() {
+		comes("slow", io.MultiReader(strings.NewReader(body[:len(body)-1]), stops, strings.NewReader(body[len(body)-1:])))
+	})
+	<-coming
+	comes("quick", strings.NewReader(body))
 	if opened := p.provider.opened.Load(); opened != 1 {
-		t.Errorf("one turn has come and %d are still coming, and the provider has %d requests", maxLargeUploads, opened)
+		t.Errorf("one turn has come and another is still coming, and the provider has %d requests", opened)
 	}
 	close(rest)
-	turns.Wait()
+	slow.Wait()
 	for _, r := range p.provider.requests() {
 		if r.Body != body {
 			t.Errorf("the provider got %d bytes of %d, or others", len(r.Body), len(body))

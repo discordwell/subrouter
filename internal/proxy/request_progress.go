@@ -62,7 +62,6 @@ const (
 	phaseRouting       requestPhase = "choosing an account"
 	phaseHeld          requestPhase = "held for a retry"
 	phaseAdmission     requestPhase = "waiting for a place on the account"
-	phaseUploadSlot    requestPhase = "waiting for an upload slot"
 	phaseProvider      requestPhase = "waiting for the provider's answer"
 	phasePeer          requestPhase = "waiting for a peer's answer"
 	phaseAnswering     requestPhase = "being answered"
