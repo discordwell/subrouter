@@ -72,6 +72,12 @@ func TestSRClaudeStartsOnTheLocalPool(t *testing.T) {
 // gateway of their own (all of those went too on 2026-12-29, without a word).
 func TestNakedClaudeIsThePersonsOwn(t *testing.T) {
 	home := sandboxHostConfig(t)
+	for _, item := range os.Environ() { // whoever runs this may sit in a Claude Code that goes through the pool
+		if name, _, _ := strings.Cut(item, "="); strings.HasPrefix(name, "ANTHROPIC_") || strings.HasPrefix(name, "CLAUDE") {
+			t.Setenv(name, "") // which puts it back at the end
+			_ = os.Unsetenv(name)
+		}
+	}
 	const pool, theirs = "http://127.0.0.1:31415", "https://gateway.example.com"
 	dark := filepath.Join(home, "dark.json")
 	putFile(t, dark, `{"theme":"dark"}`)
