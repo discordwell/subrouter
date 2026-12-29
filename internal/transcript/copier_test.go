@@ -375,8 +375,8 @@ func TestAzureGetsEachByteOnce(t *testing.T) {
 		if fake.holds("") != content || fake.sent != len(content) {
 			t.Errorf("Azure holds %d bytes and was sent %d, want %d", len(fake.holds("")), fake.sent, len(content))
 		}
-		if took := time.Since(began); took < time.Duration(len(content)/pace/3)*time.Second {
-			t.Errorf("%d bytes went up in %s, faster than %d in a second", len(content), took, pace)
+		if took, at := time.Since(began).Seconds(), float64(len(content))/pace; took < at/3 || took > at*3/2 {
+			t.Errorf("%d bytes went up in %.1f seconds, and at %d in a second they take %.1f", len(content), took, pace, at)
 		}
 	})
 }

@@ -89,6 +89,9 @@ func TestTheLinesOfAChatKeepTheirOrder(t *testing.T) {
 				t.Errorf("chat %s has %v lines of its turns, want %d of each and two more of the first", name(chat), next, lines)
 			}
 		}
+		if err := recorder.Close(); err != nil { // whoever ends the daemon may do so twice
+			t.Error(err)
+		}
 	}
 }
 

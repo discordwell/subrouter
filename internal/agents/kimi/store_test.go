@@ -46,6 +46,10 @@ func TestThePersonsOwnKimiLoginIsLeftAlone(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("KIMI_CODE_HOME", home)
 	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
+	pool, all := kimi.ServingStore(), kimi.DefaultStore()
+	if got, err := tokens(t, all); got != "" || err != nil {
+		t.Errorf("on a machine without Kimi there is %q (%v)", got, err)
+	}
 	own := filepath.Join(home, "credentials", "kimi-code.json")
 	const ended = `{"access_token":"own","refresh_token":"r-own","expires_at":1787144400,"token_type":"Bearer","expires_in":900}`
 	if err := os.MkdirAll(filepath.Dir(own), 0o700); err != nil {
@@ -54,7 +58,6 @@ func TestThePersonsOwnKimiLoginIsLeftAlone(t *testing.T) {
 	if err := os.WriteFile(own, []byte(ended), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	pool, all := kimi.ServingStore(), kimi.DefaultStore()
 	for _, name := range []string{"work", "home"} {
 		if _, err := pool.SaveManagedCredential(name, login(name)); err != nil {
 			t.Fatal(err)
