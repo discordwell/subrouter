@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -117,8 +116,8 @@ func TestARefusalForMoneyGoesToAKeyThatPays(t *testing.T) {
 				if client.Code != row.status || !strings.Contains(client.Body.String(), row.body) || first != row.asked {
 					t.Errorf("%d %s from %q, want %d %s from %q\n%s", client.Code, client.Body, first, row.status, row.body, row.asked, logs)
 				}
-				if wait, _ := strconv.Atoi(client.Header().Get("Retry-After")); strings.HasSuffix(row.has, "z") && (wait < 1 || wait > 60) { // though it is two hours (PATCHES §78)
-					t.Errorf("the client is to come back after %d seconds", wait)
+				if wait := client.Header().Get("Retry-After"); strings.HasSuffix(row.has, "z") && (wait != "60" || !strings.Contains(client.Body.String(), "retry after 7200s")) { // PATCHES §78
+					t.Errorf("the client is to come back after %s seconds, and reads %s, want a minute, and that z needs two hours", wait, client.Body)
 				}
 				if again := client.Header().Get("X-Should-Retry"); (again == "false") != (row.body == "isn't Claude Code") {
 					t.Errorf("X-Should-Retry: %q", again)
