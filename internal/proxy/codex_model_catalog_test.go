@@ -441,6 +441,7 @@ func TestCodexModelCatalogBoundLeaseRequiresOAuth(t *testing.T) {
 	}
 }
 
+// Nothing else hears it when Codex is shown the models of another account than the one that it was told to use.
 func TestCodexModelCatalogHonorsOAuthAccountPin(t *testing.T) {
 	codexUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

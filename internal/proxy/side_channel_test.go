@@ -269,6 +269,7 @@ func TestCodexSideRequestFollowsAPeerHoldWithoutWritingIt(t *testing.T) {
 	}
 }
 
+// Nothing else hears it when a chat without a name, or a file that goes up for a turn, is taken for something beside the chat.
 func TestSideChannelRequestClassifier(t *testing.T) {
 	post := func(path string) *http.Request {
 		return httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
