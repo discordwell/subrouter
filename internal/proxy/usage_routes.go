@@ -179,8 +179,7 @@ func (s Server) outdateReadings(now time.Time) {
 				rolled := w.ResetTime(entry.at).Add(time.Second) // providers name the second
 				return rolled.After(asked) && !rolled.After(now)
 			}) {
-			entry.at = now.Add(-usageWindowsTTL)
-			r.usageWindows[key] = entry
+			r.outdateUsageLocked(key, now)
 		}
 	}
 }

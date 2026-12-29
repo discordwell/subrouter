@@ -162,12 +162,10 @@ func (r *AccountRef) UsageStatusesFreshAvailable(ctx context.Context) ([]Account
 	// The status lock is held while clearing the per-account observation so
 	// the sweep cannot start between invalidation and the live request.
 	r.usageWindowsMu.Lock()
-	staleAt := time.Now().Add(-usageWindowsTTL - time.Second)
-	for key, entry := range r.usageWindows {
+	for key := range r.usageWindows {
 		// Force the next read to contact the provider, but retain the last
 		// windows so a transient 429 can still render reset metadata.
-		entry.at = staleAt
-		r.usageWindows[key] = entry
+		r.outdateUsageLocked(key, time.Now())
 	}
 	r.usageWindowsLatest = nil
 	// Keep provider Retry-After failures across an explicit refresh. The
@@ -179,6 +177,16 @@ func (r *AccountRef) UsageStatusesFreshAvailable(ctx context.Context) ([]Account
 	r.usageStatusSweep = sweep
 	r.usageStatusMu.Unlock()
 	return r.runUsageStatusSweep(ctx, sweep), true
+}
+
+// outdateUsageLocked has the next read of key go to its provider. The reading stays for the
+// case that this fails, and gets no younger. The caller holds usageWindowsMu.
+func (r *AccountRef) outdateUsageLocked(key string, now time.Time) {
+	entry := r.usageWindows[key]
+	if stale := now.Add(-usageWindowsTTL - time.Second); entry.at.After(stale) {
+		entry.at = stale
+		r.usageWindows[key] = entry
+	}
 }
 
 // UsageStatusSnapshot returns the most recent usage sweep without starting a
@@ -442,6 +450,9 @@ func (r *AccountRef) mergeUsageStatusesLocked(out []AccountUsageStatus, epoch ui
 			continue
 		}
 		snapshot, ok := r.lastGoodUsage[key]
+		if len(status.Windows) > 0 && status.UsageFetchedAt.After(snapshot.at) {
+			continue // the scoring has read it since the last sweep
+		}
 		if !ok || now.Sub(snapshot.at) > usageStatusLastGoodTTL {
 			// A cut row is not a usage endpoint's 429: a refresh the token
 			// endpoint answered 429 is published as a cut (sweep_cut,
