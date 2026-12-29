@@ -314,6 +314,10 @@ var loop = []Scenario{
 			time.Sleep(2 * time.Minute)
 			c.SocketTurn()
 		}
+		s.say("a pauses for forty seconds, and a new chat has no cache to wait for")
+		s.set("a", func(a *Account) { a.Pauses = time.Now().Add(40 * time.Second) })
+		m.chat("x2", gpt).SocketTurn()
+		time.Sleep(2 * time.Minute)
 		s.say("a and b take nothing for eight minutes, and c is free")
 		for _, name := range []string{"a", "b"} {
 			s.set(name, func(a *Account) { a.Pauses = time.Now().Add(8 * time.Minute) })

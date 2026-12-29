@@ -297,24 +297,25 @@ func (c *socketRelay) next() (string, error) {
 
 // pausing is a turn that came while its account took no more for a moment. That spends nothing and moves
 // nobody (the owner, 2026-09-28): the turn waits the pause out, with its cache. One that would wait for longer
-// than socketWaits goes on at another account that is free: there its next socket opens (proxyWebSocket).
+// than socketWaits, or has no cache here, goes on at another account that is free: there its next socket
+// opens (proxyWebSocket).
 func (c *socketRelay) pausing(e codexEvent) error {
 	named, began := e.pause(), c.turns.hasForwardedOutput()
 	pause := max(named, time.Second<<min(c.tries, 6))
 	pause += rand.N(pause/8 + 1) // those that were refused together do not come back together
 	waits := !began && time.Since(c.turns.turnSent())+pause < socketWaits
-	elsewhere := false
-	if !began && c.mayMove && c.CredentialBroker == nil && !waits {
+	warm, elsewhere := c.cacheAt(c.agent, c.session) == c.account.ID, false
+	if !began && c.mayMove && c.CredentialBroker == nil && !(waits && warm) {
 		_, err := c.freeForSocket(c.r, socketUpgrade{account: c.account, agent: c.agent, session: c.session, user: c.user,
-			poolModel: c.model(), tried: map[string]struct{}{}})
+			poolModel: c.model(), tried: map[string]struct{}{}}, !waits)
 		elsewhere = err == nil
 	}
-	if elsewhere {
+	if elsewhere && warm {
 		pause = max(pause, 2*socketWaits) // or the next socket would open here again
 	}
 	c.admissionGate().pauseWithRecovery(admissionKeyFor(accounts.ProviderCodex, c.account.ID, c.model()), time.Now().Add(pause), false)
 	// Nobody has recorded yet how OpenAI says on a socket that an account pauses, nor whether it says for how long.
-	c.warn("codex rate limit on a socket", "event", e.kind, "named", named, "waits", waits, "elsewhere", elsewhere)
+	c.warn("codex rate limit on a socket", "event", e.kind, "named", named, "waits", waits && !elsewhere, "elsewhere", elsewhere)
 	switch {
 	case elsewhere:
 		return reopen(websocket.CloseTryAgainLater, "the account pauses; reconnecting with another one")
