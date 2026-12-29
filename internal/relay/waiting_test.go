@@ -62,7 +62,8 @@ func TestADrainBeginsNoWait(t *testing.T) {
 	})
 }
 
-// A client that gives up gives its place back, however many do.
+// A turn that is answered gives its place back, and so does one whose client gives up, however many do. Its body is gone
+// by the time that its bytes are given back (session.Body.Size).
 func TestThereIsRoomForSoManyWaits(t *testing.T) {
 	inWorld(t, "here a", func(w *world) {
 		w.livesOn("s", "a")
@@ -91,8 +92,11 @@ func TestThereIsRoomForSoManyWaits(t *testing.T) {
 		fill()
 		w.f.Room.Turns, w.f.Room.Bytes = 2*places, places*int64(len(`{"model":"m"}`))
 		fill()
+		waits := w.sends("s")
 		w.box("a").back()
-		w.wants("after all that", w.ask("s"), "a", 0, lookEvery+second)
+		w.wants("one that has waited", <-waits, "a", 0, lookEvery+second)
+		w.box("a").away(syscall.ECONNREFUSED)
+		fill()
 	})
 }
 
