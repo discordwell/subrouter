@@ -2,7 +2,7 @@
 
 Sometimes a provider gives an account a saved reset. It is a one-time refill: use it, and a spent limit is full again. It cannot be taken back, and it ends on a date if nobody uses it.
 
-Subrouter shows every saved reset with its date. It can use them by itself. **That is off until you turn it on.** Until then it writes into its log what it would have done.
+Subrouter shows every saved reset with its date. It can use them by itself. **That is off until you turn it on.** (A service that still starts with upstream's `--reset-credit-autospend spend` has it on, and `sr status` says so.) Until then it writes into its log what it would have done.
 
 ## The kinds
 
@@ -27,7 +27,7 @@ Each uses one reset of the account that you name. It asks first when more than 1
 
 Anthropic can tie a reset to a spent limit. All that we have seen were. Below the limit the command then says so, and uses nothing.
 
-`sr reset` lists the resets of all accounts, the first to end first, and uses none. [For several accounts at once](codex.md#use-saved-resets-of-several-accounts) it has options, which are for Codex. In a script write `sr reset --list`: at upstream and in builds before 0.3.0 the bare word uses a reset.
+`sr reset` lists the resets of all accounts, the first to end first, and uses none. [For several accounts at once](codex.md#use-saved-resets-of-several-accounts) it has options, which are for Codex. In a script write `sr reset --list`: at upstream and in builds before 0.3.0 the bare word uses a reset, as `sr reset --best` does here.
 
 ## Let it use them
 

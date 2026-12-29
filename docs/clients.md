@@ -32,11 +32,21 @@ What you type behind that goes to the agent: `sr claude --resume <id>`, `sr code
 |---|---|
 | Chats that begin on one account, with its folder and settings | `sr claude work`. Once `work` has run out they go on in the pool |
 | One certain account, and no other | `sr claude proxy --account work`, or `SUBROUTER_CODEX_ACCOUNT_ID=<email> sr codex` |
-| The account and its limits in Claude Code's status line, and a folder for the pool alone | `sr claude proxy` |
+| A folder for the pool alone, apart from your own `~/.claude` | `sr claude proxy` |
 | To send Codex a word that `sr` knows itself, such as `list` | `sr codex -- list` |
 | Claude Code past Subrouter, on your own login | `sr naked claude` |
 
-**Your settings come along.** Hooks, permissions, status line, skills, commands and trusted folders of your own Claude Code count in a pooled one too. They are handed over for that start, and your files are only read. What names another address or login is left out. `SUBROUTER_CLAUDE_STATUSLINE=0` takes the account out of the status line, and `SUBROUTER_CLAUDE_USER_SETTINGS=0` leaves your settings out.
+**Your settings come along.** Hooks, permissions, status line, skills, commands and trusted folders of your own Claude Code count in a pooled one too. They are handed over for that start, and your files are only read. What names another address or login is left out. `SUBROUTER_CLAUDE_USER_SETTINGS=0` leaves your settings out.
+
+### The account below the prompt
+
+In a chat of `sr claude proxy`, a line under your own status line says which account serves it and what is left of that. `sr sessions` then knows the chat's folder too, and whether it still runs. To have both for each chat that `sr claude` starts:
+
+```bash
+sr config set status_line on
+```
+
+`off` ends it for all. `SUBROUTER_CLAUDE_STATUSLINE=0` leaves the line out of one start.
 
 `sr codex` gives Codex the address of the pool for that one start. Your `config.toml` stays as it is. [Codex in detail](codex.md) has the rest.
 

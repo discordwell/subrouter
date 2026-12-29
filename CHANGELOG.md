@@ -36,7 +36,8 @@ Not released yet.
 - The daemon uses one only when the other accounts cannot carry the work, and not shortly before the week refills by itself. Somebody with one account gets theirs used at the limit. The switch is `sr config set claim_resets true`.
 - A reset that would end unused is used in its last hour, where the provider allows it.
 - No reset is used twice for one need, also when an answer got lost.
-- `sr reset` lists all of them and uses none. In 0.2.0 it used one.
+- `sr reset` lists all of them and uses none. In 0.2.0 it used one, as `sr reset --best` does now.
+- A service that still has upstream's `--reset-credit-autospend spend` uses them by itself, until `config.json` has `claim_resets`.
 
 ### Several machines
 
@@ -57,7 +58,8 @@ Not released yet.
 
 - `sr status` says each thing once, names the plan with its price, and ends with what only you can do.
 - `sr status --why` says why each account gets chats or not, and `sr status <chat>` where one lives and why.
-- `sr stats` says what each account gave, what was used and lost, and what that would have cost at API prices.
+- `sr stats` says what each account gave, what was used and lost, and what that would have cost at API prices. `sr sessions` says what each chat used, and by which accounts.
+- `sr config set status_line on` puts a line below the prompt of each chat that `sr claude` starts, with its account and what is left of that. The chats of `sr claude proxy` have it anyway.
 - `sr agent` lets Claude start Codex, and Codex start Claude.
 - `sr help` shows the commands of every day, and `sr help all` each one. A mistyped command says what it may have meant, and runs nothing. Tab completes names.
 
