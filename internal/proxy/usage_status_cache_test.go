@@ -335,8 +335,7 @@ func TestUsageStatusSnapshotRejectsCredentialRotation(t *testing.T) {
 // Upstream's version started from no snapshot at all and expected the score
 // refresh to create one. In this fork the refresh only updates rows a sweep
 // published (RefreshUsageStatusSnapshotFromWindows): the sweep row comes
-// first here, and TestUsageStatusWindowRefreshNeverStandsInForASweep pins
-// the no-snapshot case.
+// first here, and TestAnAnswerIsNoReadingOfAllAccounts has the case without one.
 func TestRefreshUsageStatusSnapshotFromWindowsPublishesResetWindows(t *testing.T) {
 	ref := cacheTestAccountRef(t, &usageRoundTripper{})
 	ref.accounts = []accounts.Account{{

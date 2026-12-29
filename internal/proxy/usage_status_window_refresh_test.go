@@ -1,8 +1,9 @@
 package proxy
 
 import (
-	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strconv"
 	"testing"
@@ -12,117 +13,162 @@ import (
 	"github.com/discordwell/subrouter/selectacct"
 )
 
-// A score refresh or a Claude reply republishes fresher windows into the rows
-// the last sweep published. It never stands in for the sweep itself:
-//   - after an invalidation (or before the first sweep) there is no snapshot,
-//     and a one-row snapshot built from one fresh score read, to a peer, as
-//     every other account gone from a measured body (cachedHoldVerdict);
-//   - the cache keeps the sweep's age, or a reply landing every few seconds
-//     kept the 30 s cache young forever and the sweep -- credential verdicts,
-//     sweep_cut, error rows, the §46 fallback read -- never ran again;
-//   - an account the sweep did not publish gets no made-up row.
-func TestUsageStatusWindowRefreshNeverStandsInForASweep(t *testing.T) {
-	newRef := func(t *testing.T) *AccountRef {
-		ref := cacheTestAccountRef(t, &usageRoundTripper{})
-		ref.accounts = []accounts.Account{
-			{ID: "a@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Email: "a@example.com"},
-			{ID: "b@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Email: "b@example.com"},
-		}
-		observedAt := time.Now().Add(-time.Second)
-		ref.usageWindows = map[string]usageWindowsEntry{
-			"a@example.com\x00claude": {windows: []accounts.UsageWindow{{Name: "5h", UsedPercent: 40, LimitWindowSeconds: 18000}}, at: observedAt},
-			"b@example.com\x00claude": {windows: []accounts.UsageWindow{{Name: "5h", UsedPercent: 60, LimitWindowSeconds: 18000}}, at: observedAt},
-		}
-		return ref
+// statusRows is what usage-status says of each account.
+func statusRows(t *testing.T, server Server) map[string]AccountUsageStatus {
+	t.Helper()
+	w := httptest.NewRecorder()
+	server.Handler().ServeHTTP(w, loopbackAdminRequest(http.MethodGet, "/_subrouter/usage-status", nil))
+	var rows []AccountUsageStatus
+	if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil {
+		t.Fatalf("usage-status = %d %s", w.Code, w.Body)
 	}
-	fresh := selectacct.Score{AccountID: "a@example.com", Provider: accounts.ProviderClaude, Fresh: true}
-
-	t.Run("no snapshot after an invalidation", func(t *testing.T) {
-		ref := newRef(t)
-		ref.usageStatusCache = []AccountUsageStatus{{AccountStatus: AccountStatus{ID: "a@example.com", Provider: accounts.ProviderClaude}}}
-		ref.usageStatusAt = time.Now()
-		ref.InvalidateUsageStatusCache()
-		ref.RefreshUsageStatusSnapshotFromWindows(fresh)
-		if statuses, ok := ref.UsageStatusSnapshot(); ok {
-			t.Fatalf("snapshot = %+v; a window refresh must leave an invalidated cache for the sweep", statuses)
-		}
-	})
-
-	t.Run("keeps the sweep's age and adds no row", func(t *testing.T) {
-		ref := newRef(t)
-		sweptAt := time.Now().Add(-25 * time.Second)
-		ref.usageStatusCache = []AccountUsageStatus{{
-			AccountStatus:  AccountStatus{ID: "a@example.com", Provider: accounts.ProviderClaude, AuthChecked: true, AuthValid: true},
-			UsageFetchedAt: sweptAt,
-		}}
-		ref.usageStatusAt = sweptAt
-		ref.RefreshUsageStatusSnapshotFromWindows(fresh, selectacct.Score{AccountID: "b@example.com", Provider: accounts.ProviderClaude, Fresh: true})
-		ref.usageStatusMu.Lock()
-		at, rows := ref.usageStatusAt, append([]AccountUsageStatus(nil), ref.usageStatusCache...)
-		ref.usageStatusMu.Unlock()
-		if !at.Equal(sweptAt) {
-			t.Fatalf("usage-status cache restamped to %s; it must keep the sweep's %s", at, sweptAt)
-		}
-		if len(rows) != 1 || rows[0].ID != "a@example.com" || rows[0].Windows[0].UsedPercent != 40 {
-			t.Fatalf("rows = %+v; want the swept row with fresher windows and no new row", rows)
-		}
-	})
-
-	t.Run("a reply's refresh does not touch the disk", func(t *testing.T) {
-		ref := newRef(t)
-		ref.usageStatusCache = []AccountUsageStatus{{AccountStatus: AccountStatus{ID: "a@example.com", Provider: accounts.ProviderClaude}}}
-		ref.usageStatusAt = time.Now()
-		ref.refreshUsageStatusRowsFromWindows(false, fresh)
-		if _, err := os.Stat(usageStatusSnapshotPath(ref.store)); !os.IsNotExist(err) {
-			t.Fatalf("snapshot file stat = %v; the reply path must not persist", err)
-		}
-	})
+	byID := map[string]AccountUsageStatus{}
+	for _, row := range rows {
+		byID[row.ID] = row
+	}
+	return byID
 }
 
-// The passive score built from a reply's quota headers is ordered by when the
-// request started (PATCHES §29.3b), not by when the headers arrived. A 429
-// another request set while this one was in flight is newer evidence: the
-// reply's "allowed" headers used to clear it, and routing went straight back
-// to the account Anthropic had just refused.
-//
-// Nothing else hears it when an answer's figures count from its arrival, in the
-// score or in the cache, or drop what is known of a saved reset (2026-12-29).
-func TestPassiveClaudeReplyKeepsA429MarkedWhileItWasInFlight(t *testing.T) {
-	account := passiveClaudeAccount("token", "grant-v1")
-	ref := &AccountRef{accounts: []accounts.Account{account}}
-	provider := schedulerAccountProvider(account.Provider)
-	scheduler := selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{{
-		AccountID: account.ID, Provider: provider, Headroom: 0.5, ShortHeadroom: 0.5, Fresh: true,
-		ResetHeldUntil: time.Now().Add(24 * time.Hour),
-	}}))
-	server := Server{AccountRef: ref, SchedulerRef: scheduler}
-
-	requestStarted := time.Now().Add(-10 * time.Second)
-	// Another request on the account is refused while this one is in flight.
-	scheduler.MarkExhaustedUntil(provider, account.ID, "", time.Now().Add(2*time.Hour))
-
-	header := make(http.Header)
-	header.Set("Anthropic-Ratelimit-Unified-5h-Utilization", "0.97")
-	header.Set("Anthropic-Ratelimit-Unified-5h-Status", "allowed")
-	header.Set("Anthropic-Ratelimit-Unified-5h-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
-	header.Set("Anthropic-Ratelimit-Unified-7d-Utilization", "0.2")
-	header.Set("Anthropic-Ratelimit-Unified-7d-Status", "allowed")
-	header.Set("Anthropic-Ratelimit-Unified-7d-Reset", strconv.FormatInt(time.Now().Add(72*time.Hour).Unix(), 10))
-	observed, ok, generation, orderAt := ref.observeClaudeQuotaHeaders(account, header, requestStarted)
-	if !ok {
-		t.Fatal("reply headers were not observed")
+func saysItsLimits(w http.ResponseWriter, fiveHours string) {
+	h := w.Header()
+	for window, used := range map[string]string{"5h": fiveHours, "7d": "0.2"} {
+		h.Set("Anthropic-Ratelimit-Unified-"+window+"-Utilization", used)
+		h.Set("Anthropic-Ratelimit-Unified-"+window+"-Status", "allowed")
+		h.Set("Anthropic-Ratelimit-Unified-"+window+"-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
 	}
-	server.mergeClaudeResponseQuotaScore(account, observed, generation, account.CredentialIdentity(), orderAt)
+}
 
-	if _, marked := scheduler.ExhaustedUntilFor(provider, account.ID, ""); !marked {
-		t.Fatal("the reply's headers cleared a 429 mark set after its request started")
+// An answer brings the limits of its account and of no other. While no reading of all stands, as after a login came in, it must not
+// pass for one: a page of one row told the other boxes that every other account was gone. Nor does it write to the disk each time.
+func TestAnAnswerIsNoReadingOfAllAccounts(t *testing.T) {
+	server, _, upstream, _ := e2eMeasuredServer(t, map[string]string{"ann": weekOf(40, 30*time.Hour), "bee": weekOf(10, 100*time.Hour)})
+	upstream.setAnswer(func(_ string, w http.ResponseWriter) bool { saysItsLimits(w, "0.5"); return false })
+	e2eMeasure(t, server)
+	page := usageStatusSnapshotPath(server.AccountRef.store)
+	if err := os.Remove(page); err != nil {
+		t.Fatal(err)
 	}
-	if score, _ := scheduler.Get().LookupScore(provider, account.ID); score.ResetHeldUntil.IsZero() {
-		t.Fatal("the reply's score dropped the account's §56 reset hold")
+	answers := func() {
+		if got := e2eTurn(t, server.Handler(), "chat", nil); got.Status != http.StatusOK {
+			t.Fatalf("a turn is answered %d", got.Status)
+		}
 	}
-	// A later read of the same cached evidence is just as old.
-	read := ref.readUsageWindowsCached(context.Background(), nil, account)
-	if read.err != nil || !read.measuredAt.Equal(requestStarted) {
-		t.Fatalf("cached read measured at %s (err %v), want the request start %s", read.measuredAt, read.err, requestStarted)
+	answers()
+	if _, err := os.Stat(page); !os.IsNotExist(err) {
+		t.Errorf("an answer wrote the page to the disk: %v", err)
+	}
+	server.AccountRef.InvalidateUsageStatusCache()
+	answers()
+	if rows := statusRows(t, server); len(rows) != 2 || !rows["ann"].AuthValid || !rows["bee"].AuthValid {
+		t.Errorf("the page has %+v, want both accounts", rows)
+	}
+}
+
+// The limits in an answer are from when its question went out. An account that refused another chat meanwhile is still shut: the
+// answer opened it once, and routing went straight back to it.
+func TestAnAnswerOlderThanARefusalOpensNothing(t *testing.T) {
+	server, store, upstream, _ := e2eMeasuredServer(t, map[string]string{"ann": weekOf(40, 30*time.Hour), "bee": weekOf(10, 100*time.Hour)})
+	e2eMeasure(t, server)
+	for _, chat := range []string{"slow", "refused"} {
+		if _, err := store.Put("claude", chat, "ann", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler, asked, refused := server.Handler(), make(chan struct{}), make(chan struct{})
+	first := true
+	upstream.setAnswer(func(account string, w http.ResponseWriter) bool {
+		switch {
+		case account != "ann":
+			return false
+		case first:
+			first = false
+			close(asked)
+			<-refused
+			saysItsLimits(w, "0.3")
+			return false
+		}
+		w.Header().Set("Anthropic-Ratelimit-Unified-5h-Status", "rejected")
+		e2eRejected(w)
+		return true
+	})
+	slow := make(chan e2eResult, 1)
+	go func() { slow <- e2eTurn(t, handler, "slow", nil) }()
+	<-asked
+	if got := e2eTurn(t, handler, "refused", nil); got.ServedBy != "bee" {
+		t.Errorf("the refused turn is served by %q (%d)", got.ServedBy, got.Status)
+	}
+	close(refused)
+	if got := <-slow; got.ServedBy != "ann" {
+		t.Errorf("the slow turn is served by %q (%d)", got.ServedBy, got.Status)
+	}
+	if ann := statusRows(t, server)["ann"].Normalized; ann == nil || ann.Usable || ann.NewSession.Reason != selectacct.VerdictExhausted {
+		t.Errorf("after both the account that refused is published as %+v", ann)
+	}
+}
+
+// The account that a bare claude starts on is marked, and when it cannot serve the best one that can: not one whose login is refused,
+// nor one whose five hours are spent.
+func TestTheActiveAccountIsOneThatCanServe(t *testing.T) {
+	now := time.Now()
+	server, _, _ := claudeUsageBox(t, map[string]string{
+		"dead":   claudeUsageJSON(now, 0, 3*time.Hour, 0, 100*time.Hour, ""),
+		"full":   claudeUsageJSON(now, 100, 3*time.Hour, 10, 100*time.Hour, ""),
+		"usable": claudeUsageJSON(now, 30, 3*time.Hour, 20, 100*time.Hour, ""),
+	}, map[string]bool{"dead": true})
+	if err := server.AccountRef.claudeStore.SetActiveProfile("dead"); err != nil {
+		t.Fatal(err)
+	}
+	for id, row := range statusRows(t, server) {
+		if row.Active != (id == "usable") {
+			t.Errorf("%s: active %v, %s", id, row.Active, row.Error)
+		}
+	}
+}
+
+// What another box, the laptop and scripts read of an account is subrouter's own view and not the provider's windows: a reader that
+// looked for "7d" took five untouched Codex accounts for spent. The week of Fable stands apart, an account that nobody has measured
+// has no such block, and one whose login is refused takes no chat, whatever its last score was. A reading that was cut short refuses
+// nobody.
+func TestWhatIsPublishedOfAnAccount(t *testing.T) {
+	now := time.Now()
+	window := func(name, feature string, used float64, seconds int64) selectacct.LimitWindow {
+		return selectacct.LimitWindow{Name: name, Feature: feature, UsedPercent: used, LimitWindowSeconds: seconds, ResetAfterSeconds: 8667}
+	}
+	claude := selectacct.ScoreFromLimitWindowsAt("claude", 0, []selectacct.LimitWindow{window("5h", "", 0, 18000), window("7d", "", 10, 604800),
+		window("oauth-apps-weekly", "claude-fable", 100, 604800)}, now)
+	claude.Provider, claude.Fresh = accounts.ProviderClaude, true
+	codex := selectacct.Score{AccountID: "codex", Provider: accounts.ProviderCodex, Headroom: 1, ShortHeadroom: 1, Fresh: true}
+	server := Server{Scheduler: selectacct.NewScheduler([]selectacct.Score{claude, codex})}
+	publishes := func(id string, provider accounts.Provider, change func(*AccountUsageStatus)) *NormalizedUsage {
+		row := AccountUsageStatus{AccountStatus: AccountStatus{ID: id, Provider: provider, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true}}
+		if change != nil {
+			change(&row)
+		}
+		return server.withNewSessionVerdicts(server.withNormalizedUsage([]AccountUsageStatus{row}))[0].Normalized
+	}
+	if got := publishes("codex", accounts.ProviderCodex, nil); got == nil || got.Headroom != 1 || !got.Usable {
+		t.Errorf("an untouched Codex account: %+v", got)
+	}
+	if got := publishes("claude", accounts.ProviderClaude, nil); got == nil || !got.Usable || got.Pools["claudefable"] == nil || got.Pools["claudefable"].Usable {
+		t.Errorf("an account whose week of Fable is spent: %+v", got)
+	}
+	if got := publishes("nobody has measured it", accounts.ProviderCodex, nil); got != nil {
+		t.Errorf("an account that nobody has measured: %+v", got)
+	}
+	if got := publishes("codex", accounts.ProviderCodex, func(s *AccountUsageStatus) { s.AuthMode = accounts.AuthModeAPIKey }); got != nil && got.NewSession != nil {
+		t.Errorf("an API key, which no other machine may choose: %+v", got)
+	}
+	for name, c := range map[string]struct {
+		change func(*AccountUsageStatus)
+		takes  bool
+	}{
+		"its login is refused":     {func(s *AccountUsageStatus) { s.AuthValid, s.Error = false, `{"error":"invalid_grant"}` }, false},
+		"nobody came to look":      {func(s *AccountUsageStatus) { s.AuthValid, s.AuthChecked, s.SweepCut = false, false, true }, true},
+		"the look ran out of time": {func(s *AccountUsageStatus) { s.AuthValid, s.Error = false, "context deadline exceeded" }, true},
+	} {
+		got := publishes("codex", accounts.ProviderCodex, c.change)
+		if got == nil || got.NewSession == nil || got.NewSession.Eligible != c.takes || got.NewSession.Evicted == c.takes {
+			t.Errorf("%s: %+v", name, got)
+		}
 	}
 }

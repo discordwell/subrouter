@@ -1,158 +1,72 @@
 package proxy
 
 import (
-	"context"
-	"io"
 	"net/http"
-	"strings"
-	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 )
 
-func usageCredentialForTest(token, version string) accounts.Account {
-	return accounts.Account{
-		ID:                "same-profile",
-		Provider:          accounts.ProviderCodex,
-		AuthMode:          accounts.AuthModeOAuth,
-		Token:             token,
-		CredentialVersion: version,
+// Somebody signs in anew to an account whose old login still has a question open at the usage page. Whatever that brings, a reading or
+// a refusal, and however late, it is of the old login: the new one's reading stands, and it may ask again when that is old.
+// Nor does the new login take over what was read for the old one when its own question is refused.
+func TestWhatAnOldLoginReadsIsNotTheNewOnes(t *testing.T) {
+	login := func(token, version string) accounts.Account {
+		return accounts.Account{ID: "one", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: token, CredentialVersion: version}
 	}
-}
+	old := login("access", "old")
+	for name, c := range map[string]struct {
+		late  *http.Response // to the old one, after the new one has its answer
+		newer accounts.Account
+	}{
+		"a reading comes late":                  {codexUsageResponseForTest(10), login("another", "new")},
+		"a refusal comes late":                  {claudeUsage429(), login("another", "new")},
+		"a refusal of the token that both have": {claudeUsage429(), login("access", "new")},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			asked, answers := 0, []*http.Response{c.late, codexUsageResponseForTest(20), codexUsageResponseForTest(30)}
+			first := make(chan struct{})
+			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				n := asked
+				if asked++; n == 0 {
+					<-first
+				}
+				return answers[n], nil
+			})}
+			ref := &AccountRef{}
+			reads := func(when string, want float64, questions int) {
+				t.Helper()
+				got, _, err := ref.FetchUsageWindowsCached(t.Context(), client, c.newer)
+				if err != nil || len(got) != 1 || got[0].UsedPercent != want || asked != questions {
+					t.Errorf("%s: %s it reads %+v, %v after %d questions, want %v after %d", name, when, got, err, asked, want, questions)
+				}
+			}
+			go func() { _, _, _ = ref.FetchUsageWindowsCached(t.Context(), client, old) }()
+			synctest.Wait()
+			ref.invalidateReplacedAccountUsage([]accounts.Account{old}, []accounts.Account{c.newer})
+			reads("at first", 20, 2)
+			time.Sleep(usageWindowsTTL - time.Second)
+			close(first)
+			synctest.Wait()
+			reads("after that", 20, 2)
+			time.Sleep(2 * time.Second)
+			reads("when its reading is old", 30, 3)
+		})
+	}
 
-func TestUsageWindowCacheOldFlightCannotReplaceNewCredential(t *testing.T) {
-	transport := &invalidationRaceTransport{
-		firstStarted:  make(chan struct{}),
-		releaseFirst:  make(chan struct{}),
-		secondStarted: make(chan struct{}),
-	}
+	answers := []*http.Response{codexUsageResponseForTest(10), claudeUsage429()}
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		answer := answers[0]
+		answers = answers[1:]
+		return answer, nil
+	})}
 	ref := &AccountRef{}
-	client := &http.Client{Transport: transport}
-	old := usageCredentialForTest("old-access", "old-grant")
-	newer := usageCredentialForTest("new-access", "new-grant")
-	type result struct {
-		windows []accounts.UsageWindow
-		err     error
-	}
-	oldResult := make(chan result, 1)
-	go func() {
-		w, _, err := ref.FetchUsageWindowsCached(context.Background(), client, old)
-		oldResult <- result{windows: w, err: err}
-	}()
-	<-transport.firstStarted
-
-	newResult := make(chan result, 1)
-	ref.invalidateReplacedAccountUsage([]accounts.Account{old}, []accounts.Account{newer}) // somebody signs in
-	go func() {
-		w, _, err := ref.FetchUsageWindowsCached(context.Background(), client, newer)
-		newResult <- result{windows: w, err: err}
-	}()
-	<-transport.secondStarted
-	latest := <-newResult
-	close(transport.releaseFirst)
-	previous := <-oldResult
-	if previous.err != nil || latest.err != nil {
-		t.Fatalf("fetch errors: old=%v new=%v", previous.err, latest.err)
-	}
-	if len(previous.windows) != 1 || previous.windows[0].UsedPercent != 10 ||
-		len(latest.windows) != 1 || latest.windows[0].UsedPercent != 20 {
-		t.Fatalf("in-flight request results old=%+v new=%+v", previous.windows, latest.windows)
-	}
-	key := newer.ID + "\x00" + string(newer.Provider)
-	ref.usageWindowsMu.Lock()
-	entry := ref.usageWindows[key]
-	ref.usageWindowsMu.Unlock()
-	if len(entry.windows) != 1 || entry.windows[0].UsedPercent != 20 ||
-		entry.credentialKey != usageWindowsCredentialKey(newer) {
-		t.Fatalf("superseded credential replaced latest cache: %+v", entry)
-	}
-	// The successful newer fetch is reused; a late older completion cannot
-	// force another upstream quota read.
-	again, _, err := ref.FetchUsageWindowsCached(context.Background(), client, newer)
-	if err != nil || len(again) != 1 || again[0].UsedPercent != 20 {
-		t.Fatalf("newer credential not cached after race: %+v err=%v", again, err)
-	}
-}
-
-func TestUsageWindowCacheDoesNotFallbackToPreviousCredentialOnThrottle(t *testing.T) {
-	transport := &countingTransport{}
-	transport.responses = func() *http.Response {
-		if transport.calls == 1 {
-			return codexUsageResponseForTest(10)
-		}
-		return &http.Response{
-			StatusCode: http.StatusTooManyRequests,
-			Status:     "429 Too Many Requests",
-			Header:     http.Header{},
-			Body:       io.NopCloser(strings.NewReader("{}")),
-		}
-	}
-	ref := &AccountRef{}
-	client := &http.Client{Transport: transport}
-	old := usageCredentialForTest("old-access", "old-grant")
-	newer := usageCredentialForTest("new-access", "new-grant")
-	if _, _, err := ref.FetchUsageWindowsCached(context.Background(), client, old); err != nil {
+	if _, _, err := ref.FetchUsageWindowsCached(t.Context(), client, old); err != nil {
 		t.Fatal(err)
 	}
-	result, fresh, err := ref.FetchUsageWindowsCached(context.Background(), client, newer)
-	if err == nil || fresh || len(result) != 0 {
-		t.Fatalf("new credential inherited stale previous-account quota: %+v fresh=%t err=%v", result, fresh, err)
-	}
-	if transport.calls != 2 {
-		t.Fatalf("upstream calls=%d, want one fresh check for new credential", transport.calls)
-	}
-}
-
-func TestSupersededUsage429CannotThrottleRepairedCredential(t *testing.T) {
-	var calls atomic.Int32
-	firstStarted := make(chan struct{})
-	releaseFirst := make(chan struct{})
-	transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
-		n := calls.Add(1)
-		if n == 1 {
-			close(firstStarted)
-			<-releaseFirst
-			return claudeUsage429(), nil
-		}
-		return codexUsageResponseForTest(float64(n * 10)), nil
-	})
-	ref := &AccountRef{}
-	client := &http.Client{Transport: transport}
-	// Two refresh-grant versions may briefly share the same access token.
-	// Their provider throttle cache keys are equal, but the older flight
-	// must never overwrite the newer credential's throttle state.
-	old := usageCredentialForTest("same-access", "old-grant")
-	newer := usageCredentialForTest("same-access", "new-grant")
-	oldDone := make(chan error, 1)
-	go func() {
-		_, _, err := ref.FetchUsageWindowsCached(context.Background(), client, old)
-		oldDone <- err
-	}()
-	<-firstStarted
-	ref.invalidateReplacedAccountUsage([]accounts.Account{old}, []accounts.Account{newer}) // somebody signs in
-	result, fresh, err := ref.FetchUsageWindowsCached(context.Background(), client, newer)
-	if err != nil || !fresh || len(result) != 1 || result[0].UsedPercent != 20 {
-		t.Fatalf("newer credential fetch: windows=%+v fresh=%t err=%v", result, fresh, err)
-	}
-	close(releaseFirst)
-	if err := <-oldDone; err == nil {
-		t.Fatal("older 429 request unexpectedly succeeded")
-	}
-	// Expire the successful cache reading. The old flight's 429 must not
-	// suppress another live fetch for the repaired credential.
-	key := newer.ID + "\x00" + string(newer.Provider)
-	ref.usageWindowsMu.Lock()
-	entry := ref.usageWindows[key]
-	entry.at = time.Now().Add(-usageWindowsTTL - time.Second)
-	ref.usageWindows[key] = entry
-	ref.usageWindowsMu.Unlock()
-	result, fresh, err = ref.FetchUsageWindowsCached(context.Background(), client, newer)
-	if err != nil || !fresh || len(result) != 1 || result[0].UsedPercent != 30 {
-		t.Fatalf("older 429 poisoned repaired credential: windows=%+v fresh=%t err=%v", result, fresh, err)
-	}
-	if got := calls.Load(); got != 3 {
-		t.Fatalf("provider calls=%d, want 3 without spurious retries", got)
+	if got, fresh, err := ref.FetchUsageWindowsCached(t.Context(), client, login("another", "new")); err == nil || fresh || len(got) > 0 {
+		t.Errorf("a new login whose own question is refused reads %+v, fresh %v, %v", got, fresh, err)
 	}
 }
