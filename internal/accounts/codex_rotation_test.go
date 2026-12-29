@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // rotatingOAuthServer gives a new refresh token for the one that it gave last, and refuses every other, as OpenAI does.
@@ -249,5 +251,66 @@ func TestASignInRepairsARecordThatCannotBeRead(t *testing.T) {
 	}
 	if body, _ := os.ReadFile(kept[0]); string(body) != string(torn) {
 		t.Error("the kept file is not the old one")
+	}
+}
+
+// Upstream's guard for a state folder that was copied to a second server that runs too (its #129): both would show OpenAI the same
+// refresh token, and the login ends. With host_id only the host that has the login renews it, or gives it to Codex, and config.json,
+// which lies in the folder and is copied with it, names no other machine.
+func TestACopiedFolderRenewsNoClaimedLogin(t *testing.T) {
+	const email = "chain@example.com"
+	state := t.TempDir()
+	t.Setenv("SUBROUTER_STATE_DIR", state)
+	t.Setenv("CODEX_HOME", t.TempDir())
+	is := func(file string) {
+		if err := os.WriteFile(filepath.Join(state, "config.json"), []byte(file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	openAI := newRotatingOAuthServer("refresh-gen-0")
+	openAI.start(t)
+	store := CodexStore{Dir: t.TempDir()}
+	is(`{}`)
+	seedChainAccount(t, store, email, "refresh-gen-0") // from before the setting
+	name := "one"
+	if err := config.Change(state, "", func(set *config.Settings) error { return config.Set(set, "host_id", &name) }); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := store.ClaimLogins(); claimed != 1 || err != nil {
+		t.Fatalf("%d logins are claimed (%v), want the one that there is", claimed, err)
+	}
+	here, err := os.ReadFile(filepath.Join(state, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for machine, c := range map[string]struct {
+		file   string
+		renews bool
+	}{
+		"this one":                      {string(here), true},
+		"a copy of the folder":          {`{"host_id":"one@00000000"}`, false},
+		"another name":                  {`{"host_id":"two"}`, false},
+		"no name":                       {`{}`, false},
+		"the name, in a file by itself": {`{"host_id":"ONE"}`, true},
+	} {
+		is(c.file)
+		account, _, _ := store.FindStored(email)
+		asked := openAI.exchanges.Load() + openAI.reuseAttempts.Load()
+		_, renewed, err := store.RefreshStored(t.Context(), nil, account)
+		if renewed != c.renews || errors.As(err, new(*CodexForeignHostClaimError)) == c.renews || (openAI.exchanges.Load()+openAI.reuseAttempts.Load() > asked) != c.renews {
+			t.Errorf("%s: renewed %t, %v", machine, renewed, err)
+		}
+		if _, _, err := store.SwitchActiveStored(email); (err == nil) != c.renews {
+			t.Errorf("%s: a switch gives the login to Codex: %v", machine, err)
+		}
+	}
+	// Whoever signs in again has a login of its own.
+	is(`{"host_id":"two"}`)
+	fresh := testJWT(email, time.Now().Add(time.Hour))
+	if err := store.SaveStored(StoredCodexAccount{Email: email, Provider: ProviderCodex, Auth: CodexAuthFile{Tokens: &CodexTokens{AccessToken: fresh, RefreshToken: "of-its-own", IDToken: fresh}}}); err != nil {
+		t.Fatal(err)
+	}
+	if account, _, _ := store.FindStored(email); account.HostClaim == nil || account.HostClaim.Host != "two" {
+		t.Errorf("after a sign-in there the login is claimed by %+v", account.HostClaim)
 	}
 }

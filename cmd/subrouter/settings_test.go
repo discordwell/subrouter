@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
+	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
@@ -149,6 +150,19 @@ func TestServeRunsWithEachSettingOfTheFile(t *testing.T) {
 			}},
 		{key: "identity", file: `{"identity":"me"}`, want: "me",
 			runs: func(w *worker) any { return w.server.IdentityAccountID }},
+		{key: "host_id", file: `{"host_id":"here"}`, want: "here", runs: func(w *worker) any {
+			path := filepath.Join(accounts.DefaultCodexStoreForReadOnlyInspection().Dir, "me@example.com.json")
+			if _, err := os.Stat(path); err != nil {
+				putFile(t, path, `{"email":"me@example.com","auth":{"tokens":{"refresh_token":"r"}}}`)
+				w.apply(*w.inForce.Load())
+			}
+			w.takeSettings()
+			body, _ := os.ReadFile(path)
+			_, host, _ := strings.Cut(string(body), `"host": "`)
+			host, _, _ = strings.Cut(host, `"`)
+			_ = os.Remove(path)
+			return host
+		}},
 		{key: "claim_resets", file: `{"claim_resets":true}`, want: "real",
 			runs: func(*worker) any { return proxy.AutoReset().String() }},
 		{key: "start_codex_weeks", file: `{"start_codex_weeks":true}`, want: true,
