@@ -37,10 +37,10 @@ DROP_IN = """# Written by ops/deploy/lightsail/box.py. Only the machine that %s 
 ExecCondition=/bin/sh -c 'test "$$(cat %s 2>/dev/null || cat %s)" = "$$(cat %s)"'
 """ % (LOCK, LOCK, MACHINE_ID, MACHINE_ID)
 
-# What a box is: the program, its settings and units, the state, and the Tailscale identity, whose
-# address the daemon listens on. The host keys come last, since they change who the machine is to ssh.
-PROGRAM = ["/usr/local/bin/subrouter", "/usr/local/bin/sr", ENV_FILE, "/etc/subrouter-bootstrap-tokens",
-           "/etc/systemd/system/subrouter.service", "/etc/systemd/system/subrouter.socket",
+# What a box is: the program and the one to go back to, its settings and units, the word to Ubuntu's own
+# updates that leaves it running, the state, and the Tailscale identity, whose address the daemon listens on. The host keys come last, since they change who the machine is to ssh.
+PROGRAM = ["/usr/local/bin/subrouter", "/usr/local/bin/subrouter.previous", "/usr/local/bin/sr", ENV_FILE,
+           "/etc/needrestart/conf.d/50-subrouter.conf", "/etc/systemd/system/subrouter.service", "/etc/systemd/system/subrouter.socket",
            "/etc/systemd/system/subrouter.service.d/"]
 STATES = [STATE + "/", "/var/log/subrouter/", "/var/lib/tailscale/"]
 HOST_KEYS = ["/etc/ssh/ssh_host_*"]
@@ -87,9 +87,19 @@ def setting(name):
     return m.group(1) if m else ""
 
 
+def address():
+    """Where the daemon listens for this tailnet. `sr config set listen` writes it into config.json alone."""
+    m = re.search(r'"listen": *"([^"]+)"', read(STATE + "/config.json"))
+    return m.group(1) if m else setting("SUBROUTER_ADDR")
+
+
+# A process keeps the name of the file that it was started by, and `sr update` starts a worker from subrouter.new.
+OURS = r"subrouter(\..*)?"
+
+
 def daemons():
-    """Every process of the program: the service, a supervisor's workers, a bridge."""
-    return [int(p) for p in sh("pgrep", "-x", "subrouter", check=False).split()]
+    """Every process of the program: the supervisor and its workers."""
+    return [int(p) for p in sh("pgrep", "-x", OURS, check=False).split()]
 
 
 def machine_id():
@@ -109,7 +119,7 @@ def set_lock(named):
 
 
 def healthy():
-    return '"ok"' in sh("curl", "-fsS", "-m", "3", "http://%s/_subrouter/health" % setting("SUBROUTER_ADDR"), check=False)
+    return '"ok"' in sh("curl", "-fsS", "-m", "3", "http://%s/_subrouter/health" % address(), check=False)
 
 
 def public_port():
@@ -130,11 +140,11 @@ def disk_used_gb():
 # --- operations -----------------------------------------------------------------------------------------
 
 def look():
-    ours = {"sshd", "tailscaled", "subrouter", "systemd-resolve", "systemd", "systemd-network", "chronyd"}
+    system = {"sshd", "tailscaled", "systemd-resolve", "systemd", "systemd-network", "chronyd"}
     listeners = set(re.findall(r'\(\("([^"]+)"', sh("ss", "-Hltnp", check=False)))
     return {"lock": lock_state(), "machine_id": machine_id(), "running": bool(daemons()), "healthy": healthy(),
-            "listens": setting("SUBROUTER_ADDR"), "public_port": public_port(), "memory": memory(),
-            "disk_used_gb": disk_used_gb(), "others": sorted(listeners - ours),
+            "listens": address(), "public_port": public_port(), "memory": memory(),
+            "disk_used_gb": disk_used_gb(), "others": sorted(n for n in listeners - system if not re.fullmatch(OURS, n)),
             "host_keys": [" ".join(open(p).read().split()[:2]) for p in sorted(glob.glob(ROOT + "/etc/ssh/ssh_host_*_key.pub"))]}
 
 
@@ -269,7 +279,7 @@ def start():
     set_lock(machine_id())
     sh("systemctl", "enable", *UNITS, check=False)
     sh("systemctl", "reset-failed", *UNITS, check=False)
-    host = setting("SUBROUTER_ADDR").rsplit(":", 1)[0]
+    host = address().rsplit(":", 1)[0]
     sh("systemctl", "start", "tailscaled.service")
     for _ in range(60):
         if not host.startswith("100.") or host in sh("tailscale", "ip", "-4", check=False).split():
@@ -282,7 +292,7 @@ def start():
         if healthy():
             return {}
         pause(1)
-    fail("the daemon does not answer on %s: sudo journalctl -u subrouter -n 50" % setting("SUBROUTER_ADDR"))
+    fail("the daemon does not answer on %s: sudo journalctl -u subrouter -n 50" % address())
 
 
 def readdress(old, new):
@@ -349,9 +359,7 @@ def measure(seconds):
     d = {k: b[k] - a[k] for k in a}
     t, ticks = max(d["at"], 1e-9), max(d["total"], 1)
     log = sh("journalctl", "-u", "subrouter", "--since", "-%s sec" % seconds, "--no-pager", "-o", "cat", check=False)
-    # A turn is one line: the first when an account here serves it, the second when it goes on to another box.
-    served, passed = log.count('msg="proxy request" '), log.count('msg="serving from remote pool" ')
-    return {"seconds": round(t), "requests_per_second": round((served + passed) / t, 1), "passed_per_second": round(passed / t, 1),
+    return {"seconds": round(t), "requests_per_second": round(log.count('msg="proxy request" ') / t, 1),
             "busy": round((d["total"] - d["idle"] - d["steal"]) / ticks, 3), "stolen": round(d["steal"] / ticks, 3),
             "mbit_in": round(d["in"] * 8 / t / 1e6, 1), "mbit_out": round(d["out"] * 8 / t / 1e6, 1),
             "held_in": d["held_in"], "held_out": d["held_out"], "held_pps": d["held_pps"],

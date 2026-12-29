@@ -140,6 +140,22 @@ class Kit(unittest.TestCase):
         self.box("back", "box")
         self.ends_on("box-2", off="box")
 
+    def test_a_box_that_was_updated_and_given_another_port_can_be_moved(self):
+        """sr update has the new worker started as subrouter.new, and a process keeps the name that it was started by. A new
+        port stands in config.json alone. Both made resize refuse a box that was well."""
+        self.a_box()
+        w = self.world()
+        root = w.root("box")
+        w.set_m(dict(w.m("box"), worker="subrouter.new"), "box")
+        settings = slurp(root + "/var/lib/subrouter/config.json")
+        spew(root + "/var/lib/subrouter/config.json", settings.replace("{", '{\n  "listen": "100.64.0.10:31500",', 1))
+        spew(root + "/usr/local/bin/subrouter.previous", "the build of before")
+        spew(root + "/etc/needrestart/conf.d/50-subrouter.conf", "not the router")
+        self.box("resize", "box", "--plan", "medium_3_0")
+        self.ends_on("box-2", off="box")
+        for left_behind in ("/usr/local/bin/subrouter.previous", "/etc/needrestart/conf.d/50-subrouter.conf"):
+            self.assertEqual(slurp(w.root("box-2") + left_behind), slurp(root + left_behind))
+
     def test_resize_to_the_plan_of_the_earlier_machine_makes_no_third(self):
         self.a_box()
         self.box("resize", "box", "--plan", "medium_3_0")
@@ -440,13 +456,6 @@ class Kit(unittest.TestCase):
             self.assertRegex(text, r"\* %s .* fits" % plan)
             self.assertIn("is right. Nothing to do" if plan == "small_3_0" else "next: box.py resize box --plan %s --check" % plan, text)
         self.assertTrue(self.answers())
-
-    def test_measure_counts_the_turns_a_box_passes_on(self):
-        self.a_box()
-        subprocess.run([sys.executable, WORLD, "load", self.dir, "box", "10"], check=True)
-        w = self.world()
-        w.set_m(dict(w.m("box"), passed=6), "box")
-        self.assertIn("requests    10.0 a second, 6.0 of them passed on to another box", self.box("measure", "box"))
 
     def test_choose_goes_smaller_only_on_a_day_of_readings(self):
         self.a_box(plan="large_3_0")

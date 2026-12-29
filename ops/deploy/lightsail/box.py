@@ -450,7 +450,7 @@ def measure(args):
              memory_gb=round((mem["total_mb"] - mem["available_mb"] + mem["swap_used_mb"]) / 1024, 1))
     write_private(path_of(box["name"], "measured.json"), json.dumps(m, indent=2) + "\n")
     say("on %s, $%d a month, with %d hours of AWS's readings" % (on["name"], on["price"], m["hours"]))
-    say("  requests    %s a second%s" % (m["requests_per_second"], ", %s of them passed on to another box" % m["passed_per_second"] if m["passed_per_second"] else ""))
+    say("  requests    %s a second" % m["requests_per_second"])
     say("  processor   %s cores now, %s over the busiest day. The plan sustains %s" % (m["cores"], m["cores_day"], on["cores"]))
     if credit:
         over = m["cores"] - on["cores"]  # the credit holds a day of what the plan sustains

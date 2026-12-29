@@ -201,11 +201,16 @@ class World:
         up = self.m(name)["units"].get("tailscaled.service") == "active"
         return json.loads(slurp(self.root(name) + "/var/lib/tailscale/tailscaled.state", "null")) if up else None
 
+    def listens(self, name):
+        """The address its settings name: config.json's before the service's."""
+        said = re.search(r'"listen": "(.*)"', slurp(self.root(name) + "/var/lib/subrouter/config.json"))
+        said = said or re.search(r"^SUBROUTER_ADDR=(.*)$", slurp(self.root(name) + "/etc/default/subrouter"), re.M)
+        return said.group(1) if said else ""
+
     def serves(self, name):
         """Whether the daemon there answers, at the address its settings name."""
-        listens = re.search(r"^SUBROUTER_ADDR=(.*):", slurp(self.root(name) + "/etc/default/subrouter"), re.M)
         tailnet = self.tailnet(name)
-        return self.m(name)["units"].get("subrouter.service") == "active" and listens and tailnet and tailnet["ip"] == listens.group(1)
+        return self.m(name)["units"].get("subrouter.service") == "active" and tailnet and tailnet["ip"] == self.listens(name).rsplit(":", 1)[0]
 
     def at(self, address, port=22):
         """The running machine that has an address, as seen from here."""
@@ -518,9 +523,10 @@ class World:
             address, port, path = re.match(r"https?://([^:/]+):(\d+)/_subrouter/(.*)", url).groups()
             name = self.at(address, int(port))
             settings = slurp(self.root(name) + "/var/lib/subrouter/config.json") if name else ""
-            if name and self.serves(name) and (port == "31415" or "public_listen" in settings):
+            private = name and port == self.listens(name).rsplit(":", 1)[-1]
+            if name and self.serves(name) and (private or '"public_listen"' in settings and port == "31416"):
                 code, body = ("200", '{\n  "ok": true\n}') if path == "health" else ("404", "404 page not found")
-                if port == "31415" and path == "accounts":
+                if private and path == "accounts":
                     admin = "Authorization: Bearer " + (re.search(r"^laptop-commands (\S+)$", slurp(self.root(name) + "/var/lib/subrouter/access-tokens"), re.M) or [0, "none"])[1]
                     given = sys.stdin.read().strip() if "@-" in args else args[args.index("-H") + 1] if "-H" in args else ""
                     code, body = ("200", json.dumps([{"id": "work", "provider": "claude", "label": "work"}] if self.login(name)[1] else [])) if given == admin else ("401", "unauthorized")
@@ -571,7 +577,8 @@ class World:
         return 0
 
     def pgrep(self, args):
-        if self.m()["units"].get("subrouter.service") in ("active", "deactivating"):
+        m = self.m()
+        if m["units"].get("subrouter.service") in ("active", "deactivating") and re.fullmatch(args[-1], m.get("worker", "subrouter")):
             out("4242")
             return 0
         return 1
@@ -590,9 +597,9 @@ class World:
     def ss(self, args):
         lines = [("0.0.0.0:22", "sshd")]
         if self.serves(self.here):
-            settings = slurp(self.root() + "/etc/default/subrouter")
-            lines.append((re.search(r"^SUBROUTER_ADDR=(.*)$", settings, re.M).group(1), "subrouter"))
-            lines += [("*:" + p, "subrouter") for p in re.findall(r'"public_listen": "[^"]*:(\d+)"', slurp(self.root() + "/var/lib/subrouter/config.json"))]
+            worker = self.m().get("worker", "subrouter")
+            lines.append((self.listens(self.here), worker))
+            lines += [("*:" + p, worker) for p in re.findall(r'"public_listen": "[^"]*:(\d+)"', slurp(self.root() + "/var/lib/subrouter/config.json"))]
         if os.path.isdir(self.root() + "/etc/nginx"):
             lines.append(("0.0.0.0:443", "nginx"))
         for address, who in lines:
@@ -607,9 +614,8 @@ class World:
 
     def journalctl(self, args):
         seconds = re.search(r"-(\d+) sec", " ".join(args))
-        turns, passed = [int(self.m().get(k, 0) * int(seconds.group(1))) if seconds else 0 for k in ("rps", "passed")]
-        for i in range(turns):
-            out('time=2026-12-22T00:00:00Z level=INFO msg="%s" agent=claude' % ("serving from remote pool" if i < passed else "proxy request"))
+        for _ in range(int(self.m().get("rps", 0) * int(seconds.group(1))) if seconds else 0):
+            out('time=2026-12-22T00:00:00Z level=INFO msg="proxy request" agent=claude')
         return 0
 
     def swapon(self, args):
