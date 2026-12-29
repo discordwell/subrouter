@@ -461,7 +461,7 @@ var resets = []Scenario{
 			m.up()
 			a.Name, a.Codex = fmt.Sprintf("a%d", n), n >= 2
 			m.hold(a)
-			model, whose, words := opus, "Anthropic", "takes 25 seconds"
+			model, whose, words, told := opus, "Anthropic", "takes 25 seconds", false
 			if a.Codex {
 				model, whose = gpt, "OpenAI"
 			}
@@ -487,13 +487,15 @@ var resets = []Scenario{
 				}
 				for ; time.Now().Before(end); time.Sleep(10 * time.Second) {
 					all.Go(func() { m.call("GET", "/_subrouter/usage-status?refresh=1", nil) })
+					_, page := m.call("GET", "/_subrouter/usage-status?snapshot=1", nil)
+					told = told || strings.Contains(string(page), "a claim waits for a page of its provider since")
 				}
 				all.Wait()
 			})
 			if takes == time.Hour && a.asked > 17 { // a page that comes at once is read every two minutes
 				s.judge.broke(nothingSpentUnasked, "the usage page of %s never comes, and it is asked for %d times in half an hour", whose, a.asked)
 			}
-			s.say("the usage page of %s %s, and the reset is used %s times", whose, words, a.used())
+			s.say("the usage page of %s %s, and the reset is used %s times. sr status says that a claim waits for a page: %v", whose, words, a.used(), told)
 			s.waited(m)
 			m.leaves()
 		}

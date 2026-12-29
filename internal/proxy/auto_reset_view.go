@@ -63,6 +63,9 @@ func (s Server) withAutoResets(statuses []AccountUsageStatus) []AccountUsageStat
 		}
 		status := &AutoResetStatus{Mode: mode.String(), NearEmpty: nearEmpty, Worth: worth, Claiming: memory.running[key] != nil}
 		if last, ok := memory.last[key]; ok {
+			if wait := memory.waits[key]; wait != nil {
+				last.Reason += "; a claim waits for a page of its provider since " + rfc3339(wait.since)
+			}
 			status.Last = &last
 		}
 		out[i].AutoReset = status

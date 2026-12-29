@@ -223,8 +223,8 @@ func (s Server) notAsSeen(account accounts.Account, last autoResetLatch, changed
 }
 
 const (
-	claimWaitsMessage  = "saved resets: a claim waits for a page of its provider, which is slow"
-	claimGoesOnMessage = "saved resets: the page has come, and the claim goes on"
+	claimWaitsMessage  = "saved resets: a claim waits for a page of its provider"
+	claimGoesOnMessage = "saved resets: the claim that waited for the page goes on"
 	claimGaveUpMessage = "saved resets: the claim that waited for the page is given up, and nothing was sent"
 )
 
@@ -245,7 +245,8 @@ type claimWait struct {
 
 // claimWaits has the log name an account whose claim waits for a page of its provider for longer than claimWaitSaid, and
 // say when that is over, which is when over is called first: the claim goes on, or ends unsent for the reason that over
-// is given. reset is the one that it is about to use, "" for the account's next one. A look that sends nothing in the end (dry) is no claim.
+// is given. reset is the one that it is about to use, "" for the account's next one. A look that sends nothing in the
+// end (dry) is no claim.
 func (s Server) claimWaits(dry bool, account accounts.Account, reset string) (over func(why string)) {
 	if dry {
 		return func(string) {}
@@ -265,10 +266,6 @@ func (s Server) claimWaits(dry bool, account accounts.Account, reset string) (ov
 			line, now := key+"\x00waits", memory.now()
 			if last, before := memory.lines[line]; !before || now.Sub(last) >= claimWaitAgain {
 				wait.said, memory.lines[line] = true, now
-			}
-			if d := memory.last[key]; memory.running[key] != nil { // for sr status
-				d.Reason += "; it waits for a slow page of its provider since " + rfc3339(now.Add(-claimWaitSaid))
-				memory.last[key] = d
 			}
 			said := wait.said
 			memory.mu.Unlock()
