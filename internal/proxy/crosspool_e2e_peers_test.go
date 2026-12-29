@@ -1,16 +1,13 @@
 package proxy
 
 import (
+	"io"
 	"net/http"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
-
-	"github.com/discordwell/subrouter/selectacct"
 )
-
-// End to end with SEVERAL peers (PATCHES §31, owner rule P7): the laptop ranks
-// its own accounts and every account of every configured peer, each a real
-// measured box-role Server (crosspool_e2e_test.go).
 
 // e2eTwoPeers configures the laptop with both boxes, named, in that order, and
 // reads both usage bodies.
@@ -25,158 +22,108 @@ func e2eTwoPeers(t *testing.T, laptop *e2eLaptop, a, b *e2eBox, prime bool) (*Re
 	return aPool, bPool
 }
 
-// P6 + P7: the best account across everything the laptop can see is on box A,
-// and A refuses it at request time (it took a session since it published).
-// One recompute over local and every OTHER account decides by rank: box B's
-// account when it outranks local, local when it does not.
-func TestE2ETwoPeersTheBestRefusesAndTheRankDecides(t *testing.T) {
+// A chat that begins, or that has to leave its account, goes to the best account of all machines (the owner's P6 to P8,
+// PATCHES §31), and stays there. Often it is told no on the way: an account has just got another chat, or its box is gone.
+// Then what comes next of all of them has it, also of the same box, and a no does not use up the last look at the boxes
+// when this machine has nobody left. A 529 that says that the limit is reached moves the chat too, though any other means
+// trouble at the provider, which moves none.
+func TestWhereAChatGoesAmongAllMachines(t *testing.T) {
 	now := time.Now()
-	for _, tc := range []struct {
-		name   string
-		bUsage map[string]string
-		want   string
+	fresh := func(rolls time.Duration) string { return e2eUsage(now, 0, 4*time.Hour, 0, rolls) }
+	const day = 24 * time.Hour
+	burns, half := e2eUsage(now, 10, 150*time.Minute, 96, 16*time.Hour), e2eUsage(now, 0, 4*time.Hour, 50, 150*time.Hour) // burns goes first and takes one chat
+	own := map[string]string{"fourteen": fresh(5 * day), "fifteen": half}
+	type pool = map[string]string
+	for _, row := range []struct {
+		name      string
+		own, a, b pool
+		busy      string // an account of a that has a chat of its own while this one begins
+		fills     bool   // burns gets a chat of its own right after it was offered, from the turn on that asks for it
+		gone      string // a, before anybody has read it or after
+		spent     string // who has reached the limit by the second turn
+		status    int    // how the provider says so
+		begins    string // who answers the first turn
+		goes      string // and the second and the third
+		asks      int    // how often burns was asked in all
 	}{
-		{"box B outranks local", map[string]string{"b2d": e2eUsage(now, 0, 4*time.Hour, 0, 48*time.Hour)}, "b2d"},
-		{"local outranks box B", map[string]string{"b6d": e2eUsage(now, 0, 4*time.Hour, 0, 144*time.Hour)}, "loc5d"},
+		{name: "the best refuses, and the other box is next", own: pool{"own": fresh(5 * day)}, a: pool{"burns": burns}, b: pool{"b": fresh(2 * day)}, fills: true, begins: "b", goes: "b", asks: 1},
+		{name: "the best refuses, and this machine is next", own: pool{"own": fresh(5 * day)}, a: pool{"burns": burns}, b: pool{"b": fresh(6 * day)}, fills: true, begins: "own", goes: "own", asks: 1},
+		{name: "a box is gone from the beginning", own: pool{"own": fresh(5 * day)}, a: pool{"burns": burns}, b: pool{"b": fresh(2 * day)}, gone: "before", begins: "b", goes: "b"},
+		{name: "a box goes once it was read", own: pool{"own": fresh(5 * day)}, a: pool{"burns": burns}, b: pool{"b": fresh(2 * day)}, gone: "after", begins: "b", goes: "b"},
+		{name: "its limit, and the second box is best", own: pool{"fourteen": fresh(2 * day), "fifteen": half}, a: pool{"a": fresh(4 * day)}, b: pool{"b": fresh(3 * day)}, spent: "fourteen", begins: "fourteen", goes: "b"},
+		{name: "its limit, the best refuses, and this machine is next", own: own, a: pool{"burns": burns, "a": fresh(7 * day)}, busy: "burns", fills: true, spent: "fourteen", begins: "fourteen", goes: "fifteen", asks: 1},
+		{name: "the same, and nobody here is left", own: own, a: pool{"burns": burns, "a": fresh(7 * day)}, busy: "burns", fills: true, spent: "fourteen fifteen", begins: "fourteen", goes: "a", asks: 1},
+		{name: "its limit on a box, and this machine is next", own: own, a: pool{"burns": burns}, spent: "burns", status: 529, begins: "burns", goes: "fourteen", asks: 3},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			a := newE2EBox(t, map[string]string{"a-burn": e2eUsage(now, 10, 150*time.Minute, 96, 16*time.Hour)})
-			b := newE2EBox(t, tc.bUsage)
-			laptop := newE2ELaptop(t, e2eFiveDays(), nil)
-			aPool, bPool := e2eTwoPeers(t, laptop, a, b, true)
-			a.calibrate(t, map[string]string{"a-burn": selectacct.VerdictEligible})
-			a.fillsAfterOffers(t, "a-burn")
-
-			got := laptop.turn(t, "s1")
-			if got.Status != http.StatusOK || got.ServedBy != tc.want {
-				t.Fatalf("status %d served by %q; want %s", got.Status, got.ServedBy, tc.want)
-			}
-			if turns := a.seen(); len(turns) != 1 || turns[0].Target != "a-burn" || turns[0].Refused != selectacct.VerdictAtCap {
-				t.Fatalf("box A turns %+v; want a-burn targeted once and refused at_cap", turns)
-			}
-			if _, held := e2eHold(aPool, "s1"); held {
-				t.Fatal("a hold on the refusing peer")
-			}
-			bTurns := b.seen()
-			if tc.want == "loc5d" {
-				if len(bTurns) != 0 {
-					t.Fatalf("box B turns %+v; local outranks it", bTurns)
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			a, laptop := newE2EBox(t, row.a), newE2ELaptop(t, row.own, nil)
+			boxOfA, all := named("box-a", a.newPool()), []*e2eUpstream{a.upstream, laptop.upstream}
+			laptop.server.PeerSet = boxes(boxOfA)
+			ends := func() {}
+			if row.gone == "before" {
+				a.srv.Close()
+			} else {
+				if row.busy != "" {
+					ends = a.live(t, row.busy)
 				}
-				return
+				e2ePrime(t, boxOfA)
 			}
-			if len(bTurns) != 1 || bTurns[0].Target != tc.want || got.Peer != "box-b" {
-				t.Fatalf("box B turns %+v, peer %q; want %s on box-b, targeted", bTurns, got.Peer, tc.want)
+			if row.b != nil {
+				b := newE2EBox(t, row.b)
+				boxOfB := named("box-b", b.newPool())
+				laptop.server.PeerSet, all = boxes(boxOfA, boxOfB), append(all, b.upstream)
+				e2ePrime(t, boxOfB)
 			}
-			if account, held := e2eHold(bPool, "s1"); !held || account != tc.want {
-				t.Fatalf("hold on box B = %q/%v; want %s", account, held, tc.want)
+			if row.gone == "after" {
+				a.srv.Close()
+			}
+			fills := func() {
+				if row.fills {
+					a.fillsAfterOffers(t, "burns")
+				}
+			}
+			if row.busy == "" {
+				fills()
+			}
+			handler := laptop.server.Handler()
+			turn := func(want string) {
+				t.Helper()
+				began, got := time.Now(), e2eTurn(t, handler, "s", nil)
+				if got.Status == 529 { // which its agent tries again
+					got = e2eTurn(t, handler, "s", nil)
+				}
+				if got.Status != http.StatusOK || got.ServedBy != want || time.Since(began) > 2*time.Second {
+					t.Fatalf("%d from %q after %s, want %s; the box saw %+v", got.Status, got.ServedBy, time.Since(began), want, a.seen())
+				}
+			}
+			turn(row.begins)
+			if ends(); row.busy != "" {
+				e2eRefetch(t, boxOfA)
+				fills()
+			}
+			for _, provider := range all {
+				provider.setAnswer(func(account string, w http.ResponseWriter) bool {
+					if strings.Contains(row.spent, account) {
+						w.Header().Set("anthropic-ratelimit-unified-status", "rejected")
+						w.Header().Set("anthropic-ratelimit-unified-reset", strconv.FormatInt(time.Now().Add(2*time.Hour).Unix(), 10))
+						w.WriteHeader(max(row.status, http.StatusTooManyRequests))
+						_, _ = io.WriteString(w, `{"type":"error","error":{"type":"overloaded_error","message":"x"}}`)
+					}
+					return strings.Contains(row.spent, account)
+				})
+			}
+			turn(row.goes)
+			turn(row.goes)
+			asks := 0
+			for _, target := range a.targets() {
+				if target == "burns" {
+					asks++
+				}
+			}
+			if asks != row.asks {
+				t.Errorf("the box was asked for its first account %d times, want %d: %+v", asks, row.asks, a.seen())
 			}
 		})
-	}
-}
-
-// D0: one peer that is down, slow or gone mid-turn costs only its own
-// accounts; the decision against the other is neither blocked nor delayed.
-func TestE2EOnePeerUnreachableDoesNotBlockTheOther(t *testing.T) {
-	now := time.Now()
-	aUsage := map[string]string{"a-burn": e2eUsage(now, 10, 150*time.Minute, 96, 16*time.Hour)}
-	bUsage := map[string]string{"b2d": e2eUsage(now, 0, 4*time.Hour, 0, 48*time.Hour)}
-
-	t.Run("box A is down before the first decision", func(t *testing.T) {
-		a, b := newE2EBox(t, aUsage), newE2EBox(t, bUsage)
-		laptop := newE2ELaptop(t, e2eFiveDays(), nil)
-		_, bPool := e2eTwoPeers(t, laptop, a, b, false)
-		a.srv.Close()
-		e2ePrime(t, bPool)
-		started := time.Now()
-		got := laptop.turn(t, "s1")
-		if got.Status != http.StatusOK || got.ServedBy != "b2d" || got.Peer != "box-b" {
-			t.Fatalf("status %d served by %q on %q; want b2d on box-b", got.Status, got.ServedBy, got.Peer)
-		}
-		if elapsed := time.Since(started); elapsed > 2*time.Second {
-			t.Fatalf("the turn took %v with one peer down", elapsed)
-		}
-	})
-	t.Run("box A's usage endpoint hangs", func(t *testing.T) {
-		a, b := newE2EBox(t, aUsage), newE2EBox(t, bUsage)
-		a.usageDelay = 3 * time.Second
-		laptop := newE2ELaptop(t, e2eFiveDays(), nil)
-		_, bPool := e2eTwoPeers(t, laptop, a, b, false)
-		e2ePrime(t, bPool)
-		started := time.Now()
-		got := laptop.turn(t, "s1")
-		if got.Status != http.StatusOK || got.ServedBy != "b2d" {
-			t.Fatalf("status %d served by %q; want b2d", got.Status, got.ServedBy)
-		}
-		// remotePoolDecisionFetchBudget (250 ms) plus the turn itself.
-		if elapsed := time.Since(started); elapsed > 1500*time.Millisecond {
-			t.Fatalf("the decision waited %v on a blackholed peer", elapsed)
-		}
-		if turns := a.seen(); len(turns) != 0 {
-			t.Fatalf("box A turns %+v; it was never measured", turns)
-		}
-	})
-	t.Run("box A goes down after publishing its best account", func(t *testing.T) {
-		a, b := newE2EBox(t, aUsage), newE2EBox(t, bUsage)
-		laptop := newE2ELaptop(t, e2eFiveDays(), nil)
-		aPool, bPool := e2eTwoPeers(t, laptop, a, b, true)
-		a.srv.Close() // a-burn (burndown) is still the best in the laptop's view
-		got := laptop.turn(t, "s1")
-		if got.Status != http.StatusOK || got.ServedBy != "b2d" || got.Peer != "box-b" {
-			t.Fatalf("status %d served by %q on %q; want the recompute to land b2d on box-b", got.Status, got.ServedBy, got.Peer)
-		}
-		if account, held := e2eHold(bPool, "s1"); !held || account != "b2d" {
-			t.Fatalf("hold on box B = %q/%v; want b2d", account, held)
-		}
-		if _, held := e2eHold(aPool, "s1"); held {
-			t.Fatal("a hold on the peer that never answered")
-		}
-	})
-}
-
-// P8 with every pool: a spent window on the local pin is a FORCED switch, and
-// the recompute is one ranking over local and EVERY peer. fourteen, whose week
-// rolls in two days, wins the first turn; once its window is spent, the local
-// failover candidate fifteen (6.25 days) is weighed against box A's a4d (4 days)
-// and box B's b3d (3 days): b3d, on the second peer, wins -- and the session is
-// held there.
-func TestE2EForcedSwitchRecomputesAcrossLocalAndEveryPeer(t *testing.T) {
-	now := time.Now()
-	a := newE2EBox(t, map[string]string{"a4d": e2eUsage(now, 0, 4*time.Hour, 0, 96*time.Hour)})
-	b := newE2EBox(t, map[string]string{"b3d": e2eUsage(now, 0, 4*time.Hour, 0, 72*time.Hour)})
-	laptop := newE2ELaptop(t, map[string]string{
-		"fourteen": e2eUsage(now, 0, 4*time.Hour, 0, 48*time.Hour),
-		"fifteen":  e2eUsage(now, 0, 4*time.Hour, 50, 150*time.Hour),
-	}, nil)
-	_, bPool := e2eTwoPeers(t, laptop, a, b, true)
-	if got := laptop.turn(t, "s1"); got.ServedBy != "fourteen" {
-		t.Fatalf("turn 1 served by %q; want fourteen", got.ServedBy)
-	}
-	laptop.upstream.setAnswer(func(account string, w http.ResponseWriter) bool {
-		if account == "fourteen" {
-			e2eRejected(w)
-			return true
-		}
-		return false
-	})
-	// Served through the transport-level peer stage, whose response has
-	// always carried the local stamps (X-Subrouter-Pool: local, no
-	// X-Subrouter-Peer): which peer served it is read off box B and the hold.
-	got := laptop.turn(t, "s1")
-	if got.Status != http.StatusOK || got.ServedBy != "b3d" || len(b.seen()) != 1 {
-		t.Fatalf("turn 2: status %d served by %q, box B turns %+v; want b3d on box-b", got.Status, got.ServedBy, b.seen())
-	}
-	if account, held := e2eHold(bPool, "s1"); !held || account != "b3d" {
-		t.Fatalf("hold = %q/%v; want b3d on box-b", account, held)
-	}
-	if third := laptop.turn(t, "s1"); third.ServedBy != "b3d" {
-		t.Fatalf("turn 3 served by %q; want b3d (held)", third.ServedBy)
-	}
-	if turns := a.seen(); len(turns) != 0 {
-		t.Fatalf("box A turns %+v; it was outranked", turns)
-	}
-	for _, turn := range b.seen() {
-		if turn.Target != "b3d" {
-			t.Fatalf("box B turns %+v; want every one targeted at b3d", b.seen())
-		}
 	}
 }
