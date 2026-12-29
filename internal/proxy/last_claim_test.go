@@ -270,7 +270,19 @@ func TestALostAnswerCountsForItsOwnLoginOnly(t *testing.T) {
 	fake.claimStatus, fake.claimBody = http.StatusOK, `{"result":"reset","resets_left":0}`
 	_, second := postClaudeReset(t, server.Handler(), oneCallClaim)
 	if second.Result != "reset" || second.FoundUsed || second.Lost != nil || second.RequestID == first.RequestID {
-		t.Fatalf("a claim by another login: %+v, want a claim of its own", second)
+		t.Errorf("a claim by another login: %+v, want a claim of its own", second)
+	}
+
+	f := expiringCodex(t, &codexClaimAccount{used: 100, credits: heldCodexCredits("credit-0")})
+	f.consumeStatus = http.StatusBadGateway
+	f.byHand(nil)
+	key = autoResetKey(accounts.Account{ID: heldCodex, Provider: accounts.ProviderCodex})
+	record = f.server.autoResetLatchNow(key, nil)
+	record.Organization, record.Reset = "another-workspace", "a-credit-of-that-one"
+	f.server.claimEnds(key, record, claimAnswer{})
+	f.consumeStatus = 0
+	if redeemed := f.byHand(nil); !redeemed.Reset || redeemed.FoundUsed || redeemed.Lost != nil {
+		t.Errorf("a redeem by another workspace's login: %+v, want one of its own", redeemed)
 	}
 }
 
