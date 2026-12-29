@@ -7,8 +7,7 @@ import (
 )
 
 // A socket sends the limit under response.error, and some name the reset by its
-// date. TestCodexUsageLimit429OverHTTPHoldsTheAccountOutAfterFailover has the
-// other forms.
+// date.
 func TestCodexUsageLimitExpiryReadsADateUnderResponseError(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	reset := now.Add(48 * time.Hour)
