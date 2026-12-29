@@ -69,6 +69,12 @@ type webSocketModelState struct {
 	// its latency for token usage.
 	headFirstByte time.Time
 	turns         webSocketTurnGate
+	// answer is what OpenAI calls the answer under way, "" until it has begun, and past the one before it.
+	// heard: the client knows how past ended. If not, past refused the turn in flight, which went out again.
+	answer, past string
+	heard        bool
+	// refusedBy is the kind of message that did so, until the turn's next answer begins.
+	refusedBy string
 }
 
 // head is the turn in flight, zero with none.
@@ -165,13 +171,46 @@ func (s *webSocketModelState) current() string {
 	return s.model
 }
 
-// complete dequeues the finished turn and returns its release (finish).
-func (s *webSocketModelState) complete() func() {
+// An answerOwner is the turn that a message of OpenAI is for.
+type answerOwner int
+
+const (
+	turnInFlight answerOwner = iota // or no turn at all
+	turnBefore                      // which its client takes for ended
+	refusedTry                      // the turn in flight, before it went out again
+	unknownTurn                     // one of these two
+)
+
+// whose tells the answers of a connection apart. They come one after another. Each begins with
+// response.created, which names it, and its end names it too, though an "error" seldom does. An answer can
+// have two ends, an "error" and then another one, but never two of a kind. response.metadata is about the turn.
+func (s *webSocketModelState) whose(e codexEvent) answerOwner {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch part := strings.HasPrefix(e.kind, "response.") && e.kind != "response.metadata"; {
+	case e.answer != "" && e.answer == s.past && s.heard:
+		return turnBefore
+	case e.answer != "" && e.answer == s.past:
+		return refusedTry
+	case e.kind == "response.created":
+		s.answer, s.refusedBy = e.answer, ""
+	case s.refusedBy == "", s.refusedBy == e.kind, !part && !e.ends():
+	case !e.ends(): // the next answer has not begun
+		return refusedTry
+	case e.answer == "", s.past == "":
+		return unknownTurn
+	}
+	return turnInFlight
+}
+
+// complete dequeues the turn that e ends and returns its release (finish).
+func (s *webSocketModelState) complete(e codexEvent) func() {
 	s.mu.Lock()
 	if len(s.pending) > 0 {
 		s.pending[0].drop()
 		s.pending = s.pending[1:]
 	}
+	s.past, s.answer, s.heard, s.refusedBy = cmp.Or(e.answer, s.answer), "", true, ""
 	s.headFirstByte = time.Time{}
 	s.outputForwarded = false
 	s.regionRetriesUsed = 0
@@ -189,12 +228,17 @@ func (s *webSocketModelState) ends() {
 	s.turns.releaseAll()
 }
 
-// again is the turn in flight, to go out once more.
-func (s *webSocketModelState) again() socketTurn {
+// again is the turn in flight, to go out once more after e refused it. only: no other turn is under way, whose
+// answer would come first.
+func (s *webSocketModelState) again(e codexEvent) (turn socketTurn, only bool) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.past, s.answer, s.heard, s.refusedBy = cmp.Or(e.answer, s.answer), "", false, e.kind
 	s.headFirstByte = time.Time{}
-	s.mu.Unlock()
-	return s.head()
+	if len(s.pending) > 0 {
+		turn = s.pending[0]
+	}
+	return turn, len(s.pending) == 1
 }
 
 // turnRetryable reports a region-retry turn in flight whose client has seen
@@ -250,8 +294,9 @@ func codexTurnStart(m *webSocketMessage) (turn socketTurn, ok bool) {
 
 // codexEvent is a message of OpenAI on a socket, read once for all who ask about it.
 type codexEvent struct {
-	body []byte // nil for one that is not held whole
-	kind string // its type, in lower case
+	body   []byte // nil for one that is not held whole
+	kind   string // its type, in lower case
+	answer string // the id of the answer that it is of, "" where it names none
 	// fields is all of it, for one that may speak of a failure. The many pieces of an answer have none.
 	fields map[string]any
 }
@@ -261,10 +306,14 @@ func readCodexEvent(m *webSocketMessage) codexEvent {
 		return codexEvent{kind: strings.ToLower(webSocketEventType(m.head))}
 	}
 	var event struct {
-		Type string `json:"type"`
+		Type     string `json:"type"`
+		Of       string `json:"response_id"`
+		Response struct {
+			ID string `json:"id"`
+		} `json:"response"`
 	}
 	_ = json.Unmarshal(m.body, &event)
-	e := codexEvent{body: m.body, kind: strings.ToLower(event.Type)}
+	e := codexEvent{body: m.body, kind: strings.ToLower(event.Type), answer: cmp.Or(event.Response.ID, event.Of)}
 	if piece := strings.HasPrefix(e.kind, "response.") && !e.ends(); !piece && !e.completes() {
 		_ = json.Unmarshal(m.body, &e.fields)
 	}

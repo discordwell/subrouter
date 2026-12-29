@@ -152,7 +152,7 @@ func (l *webSocketUpstreamLink) wait(ctx context.Context, d time.Duration) bool 
 // self-contained response.create survives. False means the turn cannot be
 // retried here and the caller falls back to closing 1012.
 func (s Server) retryCodexWebSocketTurn(ctx context.Context, link *webSocketUpstreamLink, modelState *webSocketModelState, agentType, sessionID, accountID string, connAlive bool) bool {
-	turn := modelState.again()
+	turn, _ := modelState.again(codexEvent{}) // on another connection, which has nothing of the refused answer
 	if turn.create == nil || link.redial == nil {
 		return false
 	}
