@@ -184,12 +184,11 @@ func TestAForcedSwitchOffASpentFableAccountGoesWhereFableIsLeft(t *testing.T) {
 // transport stage then sends it to the box account with Fable left, as Fable,
 // before its Opus substitution. Before §116 that substitution ranked own
 // against b-spent on the Opus pool and served the turn on b-spent as Opus.
-// own, which counts double as the laptop's, comes before b-fable on the Fable pool and
-// after b-spent on the Opus pool.
+// own comes before b-fable on the Fable pool and after b-spent on the Opus pool.
 func TestAFableTurnALocalAccountRefusesGoesToAPeerWithFableBeforeOpus(t *testing.T) {
 	now := time.Now()
 	box := newE2EBox(t, map[string]string{"b-spent": fableRankUsage(now, [3]float64{10, 100, 50}), "b-fable": fableRankUsage(now, [3]float64{50, 20, 100})})
-	laptop := newE2ELaptop(t, map[string]string{"own": fableRankUsage(now, [3]float64{50, 50, 150})}, box.newPool().WithName("box"))
+	laptop := newE2ELaptop(t, map[string]string{"own": fableRankUsage(now, [3]float64{50, 50, 90})}, box.newPool().WithName("box"))
 	e2ePrime(t, laptop.server.RemotePool)
 	r := fableRankRig{laptop: laptop, box: box, pool: laptop.server.RemotePool, front: newProxyTestServer(t, laptop.server.Handler()).URL}
 	r.requireOpusLeadsOnTheBox(t, "calibration")

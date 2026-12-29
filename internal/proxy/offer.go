@@ -199,18 +199,18 @@ func (o accountOffer) takes() bool { return o.Refused == "" && o.Standing < budg
 func (o accountOffer) room() bool  { return o.Refused == "" && o.Standing == budget.Open }
 
 // seenFrom is the offer as whoever chooses sees it. For an agent on its own machine the
-// accounts of that machine count double and go first of two that are as good.
+// accounts of that machine go first of two that are as good.
 func (o accountOffer) seenFrom(agentHere, own bool) accountOffer {
 	if agentHere {
-		o.Offer, o.away = o.Offer.SeenHere(own), !own
+		o.Offer, o.away = o.Offer.SeenHere(), !own
 	}
 	return o
 }
 
 // compareOffers orders two offers, the better first, by one rule whoever makes them: what
 // takes the chat, then where the provider has capacity, then the budget that is lost first,
-// then fewer chats. So whoever asks every box chooses as one daemon with all the accounts
-// would.
+// then the agent's own machine, then fewer chats. So whoever asks every box chooses as one
+// daemon with all the accounts would.
 func compareOffers(x, y accountOffer, now time.Time) int {
 	last := func(yes bool) int {
 		if yes {

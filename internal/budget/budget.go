@@ -506,14 +506,14 @@ type Offer struct {
 	First bool    `json:"first,omitempty"`
 }
 
-// SeenHere is the offer to an agent on the machine that chooses. An account of
-// that machine's own counts double there. The owner, 2026-12-22: "The 2x
-// priority is only for local system accounts ... all box accounts are
-// considered the same." So does one whose saved reset expires first, wherever
-// it is. The owner, 2026-10-15: "whether they're remote or on-laptop they're 2x
-// the on-laptop".
-func (o Offer) SeenHere(own bool) Offer {
-	if own || o.Loss.Expiry {
+// SeenHere is the offer to an agent on the machine that chooses. An account whose
+// saved reset expires first counts double there, wherever it is. The owner,
+// 2026-10-15: "whether they're remote or on-laptop they're 2x the on-laptop".
+// That machine's own accounts did too until 2026-12-28. Played over three weeks of
+// the owner's demand it changed nothing, and the owner said: "yes, agreed with the
+// double rule".
+func (o Offer) SeenHere() Offer {
+	if o.Loss.Expiry {
 		o.Times = 2 * cmp.Or(o.Times, 1)
 	}
 	return o

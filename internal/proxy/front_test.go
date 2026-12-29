@@ -75,14 +75,14 @@ func TestAStrangersBodyIsNotReadForTheFront(t *testing.T) {
 	}
 }
 
-// The owner, 2026-12-22: "The 2x priority is only for local system accounts".
-// An agent on this machine has it through the front too, though the front marks
-// its turns as a relay does.
-func TestAnAgentHereKeepsItsPreferenceBehindTheFront(t *testing.T) {
-	// The other box's account is better, and not twice as good.
-	p := newPair(t, map[string]string{"ann": usageRolling(20, 100*time.Hour)}, map[string]string{"bee": usageRolling(0, 90*time.Hour)}, nil, nil)
+// Of two accounts that are as good, an agent on this machine gets the one here, through the
+// front too, though the front marks its turns as a relay does. The owner, 2026-12-22, of the
+// others: "all box accounts are considered the same."
+func TestOfTwoAsGoodAnAgentHereGetsItsOwnMachines(t *testing.T) {
+	usage := usageRolling(10, 120*time.Hour)
+	p := newPair(t, map[string]string{"zoe": usage}, map[string]string{"bee": usage}, nil, nil)
 	ask := p.laptop(t)
-	for sessionID, want := range map[string]struct{ token, account string }{"of an agent here": {ownToken(p.a), "tok-ann"}, "from elsewhere": {p.token, "tok-bee"}} {
+	for sessionID, want := range map[string]struct{ token, account string }{"of an agent here": {ownToken(p.a), "tok-zoe"}, "from elsewhere": {p.token, "tok-bee"}} {
 		if got := ask(sessionID, want.token, strings.NewReader(claudeBody(10)), nil); got.Code != http.StatusOK || p.provider.last(t).Token != want.account {
 			t.Errorf("a chat %s: status %d on %s, want %s\n%s", sessionID, got.Code, p.provider.last(t).Token, want.account, p.logged())
 		}

@@ -226,24 +226,17 @@ func (w *World) overrun(a *Account, at time.Time, comes string, wished bool) str
 
 // sooner is whether an account surely loses its week before another one, by when it rolls and by the last moment to begin with
 // it: a whole week takes a day to spend, since five hours hold only a part of it.
-func (w *World) sooner(a, got *Account, c *Chat, at time.Time) bool {
+func (w *World) sooner(a, got *Account, at time.Time) bool {
 	mine, theirs := w.toldBy(a, at), w.toldBy(got, at)
 	if len(mine) == 0 || len(theirs) == 0 {
 		return false
-	}
-	// To an agent on this machine its own accounts count double. So a box's account has to be lost in half the time.
-	half := func(hours float64) float64 {
-		if c.from != nil && !c.from.relays && got.machine == c.from.id && a.machine != c.from.id && hours > 24 {
-			return max(24, hours/2)
-		}
-		return hours
 	}
 	for _, x := range mine {
 		for _, y := range theirs {
 			begin := func(t Told, takes float64) float64 {
 				return t.weekRolls.Sub(at).Hours() - takes*float64(100-t.week)/100
 			}
-			if y.weekRolls.Before(at) || x.weekRolls.Before(at) || x.weekRolls.Sub(at).Hours()+3 > half(y.weekRolls.Sub(at).Hours()) || begin(x, 20)+3 > half(begin(y, 34)) {
+			if y.weekRolls.Before(at) || x.weekRolls.Before(at) || x.weekRolls.Sub(at).Hours()+3 > y.weekRolls.Sub(at).Hours() || begin(x, 20)+3 > begin(y, 34) {
 				return false
 			}
 		}
@@ -316,7 +309,7 @@ func (c *crowd) placed(chat *Chat, got *Account, able []string, at time.Time) (p
 		case wished, len(got.held(at)) > 0: // a reset that ends sooner may bring it to the front
 		case surely:
 			return weekSpentToTheEnd, fmt.Sprintf("though somebody has put %s first%s. %s", name, refusing(chat, a, at), room)
-		case !perhaps && w.sooner(a, got, chat, at) && !w.leftToFable(chat, a, at):
+		case !perhaps && w.sooner(a, got, at) && !w.leftToFable(chat, a, at):
 			t := got.lately(at)
 			return weekSpentToTheEnd, fmt.Sprintf("whose week rolls at %s, and %s is lost sooner%s. %s", t[len(t)-1].weekRolls.UTC().Format("Mon 15:04"), name, refusing(chat, a, at), room)
 		}
