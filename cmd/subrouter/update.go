@@ -407,6 +407,9 @@ func (u update) verdict(ctx context.Context, build, serves string) (said string,
 	return "", why
 }
 
+// stillServes is in goBack's words, by which --everywhere knows them from another machine.
+const stillServes = " still serves: "
+
 // goBack has the build that ran serve again, where another one does, and says how all that went. A program that does not even run as a
 // command would be the end of the next start of the service, so then the new build has its name, no good as it is.
 func (u update) goBack(ctx context.Context, why error, old string) (err error) {
@@ -422,7 +425,7 @@ func (u update) goBack(ctx context.Context, why error, old string) (err error) {
 		return fmt.Errorf("the new build is no good (%w), and going back to %s failed too: %w. To try that again: %s update %s",
 			why, u.before.Version, err, u.r.programOrSubrouter(), u.program)
 	}
-	return fmt.Errorf("nothing changed, %s still serves: %w", u.before.Version, why)
+	return fmt.Errorf("nothing changed, %s"+stillServes+"%w", u.before.Version, why)
 }
 
 // replaceByName is for a supervisor from before 2026-12-27, which starts what has the program's name and nothing else. So the staged
