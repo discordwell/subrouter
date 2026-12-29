@@ -80,10 +80,13 @@ asset="subrouter_${version}_${goos}_${goarch}"
 base_url="${SUBROUTER_DOWNLOAD_BASE:-https://github.com/$repo/releases/download/v$version}"
 
 if [ -z "$install_dir" ]; then
+  # Where the daemon of this system has its program, so that there is one and not two.
   if [ "$(id -u)" = "0" ]; then
     install_dir="/usr/local/bin"
-  else
+  elif [ "$goos" = "darwin" ]; then
     install_dir="$HOME/bin"
+  else
+    install_dir="$HOME/.local/bin"
   fi
 fi
 
@@ -131,8 +134,6 @@ install -m 0755 "$tmp_dir/subrouter" "$staged_binary"
 mv -f "$staged_binary" "$binary_path"
 staged_binary=""
 
-echo "Installed Subrouter $version to $binary_path"
-
 # A program of the person's own that has the name of an alias stays, as it does with `subrouter install-daemon`.
 is_ours() {
   if [ -L "$1" ]; then
@@ -142,13 +143,38 @@ is_ours() {
   fi
   [ -f "$1" ] && grep -Eq 'github.com/(discordwell|manaflow-ai)/subrouter/cmd/subrouter' "$1"
 }
+names="" others=""
 if [ "$install_aliases" = "1" ]; then
   for name in sr cx; do
     if is_ours "$install_dir/$name"; then
       ln -sf "$binary_path" "$install_dir/$name"
-      echo "Installed alias: $install_dir/$name"
+      names="$names${names:+ and }$name"
     else
-      echo "left $install_dir/$name alone: it is not Subrouter's. Type subrouter in place of $name, or move that file aside and run this again" >&2
+      others="$others $name"
     fi
   done
+fi
+
+echo "Subrouter $version is installed:"
+echo "  $binary_path"
+[ -z "$names" ] || echo "  $names beside it, two short names for the same program"
+for name in $others; do
+  echo "$install_dir/$name is another program, and stays as it is. Say subrouter where a guide says $name."
+done
+
+# The word that this person's shell finds the new program by.
+word="$binary_path"
+found="$(command -v subrouter 2>/dev/null || true)"
+if [ "$found" = "$binary_path" ]; then
+  word=subrouter
+elif [ -n "$found" ]; then
+  echo "On your PATH another one comes first: $found"
+else
+  echo "$install_dir is not on your PATH, so type the whole name, or add it there."
+fi
+echo "Nothing runs yet, and nothing else was changed. Next:"
+if [ "$(id -u)" = "0" ]; then
+  echo "  $word install-systemd    for a server of its own"
+else
+  echo "  $word setup"
 fi

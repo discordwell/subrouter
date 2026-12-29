@@ -44,7 +44,12 @@ func newNewcomer(t *testing.T) newcomer {
 	// The one thing that differs from a person's machine: this home is in /tmp, of which the service would have a folder of its own.
 	putFile(t, userSystemdUnitPath(n.home)+".d/test.conf", "[Service]\nPrivateTmp=false\nReadWritePaths=/tmp\n")
 	n.program = buildOf(t, filepath.Join(folder, "subrouter"), "v9.9.1", "", "")
-	n.env = []string{"HOME=" + n.home, "XDG_RUNTIME_DIR=" + run, "PATH=" + os.Getenv("PATH"),
+	// loginctl would change the account of whoever runs this.
+	putFile(t, filepath.Join(folder, "bin", "loginctl"), "#!/bin/sh\necho \"$*\" >> '"+filepath.Join(folder, "asked-loginctl")+"'\n")
+	if err := os.Chmod(filepath.Join(folder, "bin", "loginctl"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	n.env = []string{"HOME=" + n.home, "XDG_RUNTIME_DIR=" + run, "PATH=" + filepath.Join(folder, "bin") + ":" + os.Getenv("PATH"),
 		"HTTPS_PROXY=http://127.0.0.1:1", "HTTP_PROXY=http://127.0.0.1:1"} // no provider is asked
 	unit := "subrouter-test-" + filepath.Base(folder)
 	begin := append([]string{"--user", "--quiet", "--collect", "--unit", unit, "-p", "Delegate=yes", "-p", "Type=notify", "-p", "NotifyAccess=all",
@@ -81,6 +86,9 @@ func TestSystemdStartsWhatSetupInstalls(t *testing.T) {
 			if err != nil || !serverHealthy(t.Context(), http.DefaultClient, "http://"+n.listen) {
 				state, _ := n.run("systemctl", "--user", "show", defaultSystemdServiceName, "-p", "ActiveState,Result,ExecMainStatus,NRestarts")
 				t.Errorf("after %s: %v\n%s\n%s", time.Since(began).Round(time.Second), err, said, state)
+			}
+			if asked, _ := os.ReadFile(filepath.Join(filepath.Dir(n.home), "asked-loginctl")); string(asked) != "enable-linger\n" {
+				t.Errorf("the daemon ends with the last login of its person: loginctl was asked %q", asked)
 			}
 		})
 	}

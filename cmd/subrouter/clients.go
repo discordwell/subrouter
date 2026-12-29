@@ -113,6 +113,11 @@ func (s *setup) lookAtClient(c *client) {
 		s.notes = append(s.notes, c.name+" stays as it is: "+c.why)
 		return
 	}
+	how := s.word() + " " + strings.Join(c.signIn, " ")
+	if c.accounts == 0 && s.o.yes {
+		s.notes = append(s.notes, fmt.Sprintf("%s stays as it is: no account of it is here yet. First: %s. Then: %s setup %s", c.name, how, s.word(), c.cli))
+		return
+	}
 	if token := tokenHere(); token != "" && c.cli == agentrun.Codex {
 		cloud, _ := broker.LoadConfigRaw("")
 		if token != cloud.LocalProxyToken {
@@ -125,11 +130,6 @@ func (s *setup) lookAtClient(c *client) {
 		})
 	}
 	if c.accounts == 0 {
-		how := s.word() + " " + strings.Join(c.signIn, " ")
-		if s.person == nil && !s.o.planOnly && s.o.yes {
-			s.notes = append(s.notes, fmt.Sprintf("%s stays as it is: no account of it is here yet. First: %s. Then: %s setup %s", c.name, how, s.word(), c.cli))
-			return
-		}
 		s.add("open your browser to sign in to "+c.name+"; the login that it has stays as it is", func(ctx context.Context) error {
 			runner := s.r
 			runner.store = accounts.DefaultCodexStore()
