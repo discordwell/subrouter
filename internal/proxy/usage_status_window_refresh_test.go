@@ -84,6 +84,9 @@ func TestUsageStatusWindowRefreshNeverStandsInForASweep(t *testing.T) {
 // another request set while this one was in flight is newer evidence: the
 // reply's "allowed" headers used to clear it, and routing went straight back
 // to the account Anthropic had just refused.
+//
+// Nothing else hears it when an answer's figures count from its arrival, in the
+// score or in the cache, or drop what is known of a saved reset (2026-12-29).
 func TestPassiveClaudeReplyKeepsA429MarkedWhileItWasInFlight(t *testing.T) {
 	account := passiveClaudeAccount("token", "grant-v1")
 	ref := &AccountRef{accounts: []accounts.Account{account}}
