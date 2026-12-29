@@ -293,7 +293,7 @@ func TestAnOlderReadingOpensNoRefusedLogin(t *testing.T) {
 		}
 		time.Sleep(usageWindowsTTL - time.Second)
 		s.AccountRef.forgetUsageWindows(s.AccountRef.credentialSnapshot(accounts.ProviderCodex, slow))
-		pages.change(func() { pages.slow[slow] = 2 * scoreSweepTimeout })
+		pages.change(func() { pages.slow[slow] = 2 * ScoreSweepTimeout })
 		look := make(chan struct{})
 		go func() {
 			defer close(look)

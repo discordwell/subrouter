@@ -22,9 +22,11 @@ type usageStatusSnapshot struct {
 const (
 	// usagePageTimeout is how long a provider's usage page may take, whoever asked for it.
 	usagePageTimeout = 15 * time.Second
-	// scoreSweepTimeout is how long a round that scores the accounts waits for their pages in
-	// all: a chat may wait for it. A slower page is read to its end, and the next round has it.
-	scoreSweepTimeout = 5 * time.Second
+	// ScoreSweepTimeout is how long a round that scores the accounts waits for their pages in
+	// all when a chat, a command or a new worker waits for it. A slower page is read to its end,
+	// and the next round has it. A round that nobody waits for has usageScoreRefreshTimeout, or
+	// it would only ever reach the first accounts of a pool whose pages are slow.
+	ScoreSweepTimeout = 5 * time.Second
 	// accountFetchConcurrency is the floor for parallel usage fetches in one
 	// sweep; accountFetchConcurrencyFor raises it for larger pools.
 	accountFetchConcurrency = 4
@@ -516,7 +518,7 @@ func usageStatusThrottleError(message string) bool {
 }
 
 // accountFetchConcurrencyFor sizes a sweep's semaphore so a pool of n
-// fetchable accounts fits inside scoreSweepTimeout in about
+// fetchable accounts fits inside ScoreSweepTimeout in about
 // accountFetchBatchesPerSweep batches. Small pools keep the historical floor;
 // the cap bounds concurrent upstream connections from one host.
 func accountFetchConcurrencyFor(n int) int {

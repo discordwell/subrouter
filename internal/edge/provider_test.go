@@ -106,7 +106,7 @@ type Account struct {
 	OnHold               bool          // the provider renews no login of it, and serves what it has
 	Keeps                float64       // percent of its week that its owner keeps back
 	PinnedOnly           bool          // its owner keeps it for sessions that name it
-	SlowUsage            time.Duration // between looking up its limits and answering
+	SlowUsage            time.Duration // between looking up its limits or its credits and answering
 	ShyAfterClaim        bool          // from its next claim on, NoUsage
 	MuteAfterClaim       time.Duration // for so long its usage page names no resets
 	Seldom               int           // its usage page answers one question in so many
@@ -601,17 +601,6 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		}
 		reply(429, map[string]any{"error": map[string]string{"type": "rate_limit_error", "message": "Too many usage requests"}})
 		return
-	} else if usage && a.SlowUsage > 0 {
-		seen, wait := any(nil), a.SlowUsage
-		if seen = a.claudeUsage(now); a.Codex {
-			seen = a.codexUsage(now)
-		}
-		a.tells(now, true)
-		w.mu.Unlock()
-		time.Sleep(wait)
-		w.mu.Lock()
-		reply(200, seen)
-		return
 	}
 	switch usage := strings.HasSuffix(path, "/usage"); {
 	case usage && a.Silent == "an error":
@@ -627,7 +616,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		w.tape.read("usage", a.Name)
 		seen := a.claudeUsage(now)
 		a.tells(now, true)
-		w.lingers("a reading")
+		w.lingers("a reading", a)
 		reply(200, seen)
 	case path == "api.anthropic.com/api/oauth/profile":
 		w.tape.read("profile", a.Name)
@@ -635,7 +624,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	case r.Method == "POST" && strings.HasSuffix(path, "/reset_rate_limits"), path == "chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume":
 		if w.refusedClaims > 0 {
 			w.refusedClaims--
-			w.lingers("a claim")
+			w.lingers("a claim", a)
 			reply(200, map[string]any{"result": "cooldown", "resets_left": 1})
 			return
 		}
@@ -650,7 +639,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			said = w.claim(a, body, now)
 			a.unheard = said
 		}
-		w.lingers("a claim")
+		w.lingers("a claim", a)
 		if a.before == nil && (answer.Lost || answer.Slow >= unheard) { // until somebody reads the usage page
 			a.catchesUp = later(a.catchesUp, now.Add(day))
 		}
@@ -688,7 +677,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		w.tape.read("usage", a.Name)
 		seen := a.codexUsage(now)
 		a.tells(now, true)
-		w.lingers("a reading")
+		w.lingers("a reading", a)
 		reply(200, seen)
 	case path == "chatgpt.com/backend-api/wham/rate-limit-reset-credits" && a.FailedLists > 0:
 		a.FailedLists--
@@ -699,7 +688,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			a.gaveBack(a.unheard)
 			a.unheard = nil
 		}
-		w.lingers("a list")
+		w.lingers("a list", a)
 		reply(200, map[string]any{"credits": seen})
 	case path == "api.anthropic.com/api/claude_code/policy_limits":
 		w.tape.call("policy_limits", a.Name, r, nil)
@@ -1025,13 +1014,21 @@ func (a *Account) claimed(r *Reset, now time.Time) any {
 	return map[string]any{"result": "reset", "cleared": r.clears(), "resets_left": len(a.held(now)), "weekly_resets_at": at(a.WeekRolls), "code": "reset", "credit": map[string]any{"id": r.ID, "status": "redeemed", "redeemed_at": at(now)}}
 }
 
-// lingers takes the time that claiming says, with the world unlocked.
-func (w *World) lingers(over string) {
-	if hears := w.claiming; hears != nil {
-		w.mu.Unlock()
-		time.Sleep(hears(over))
-		w.mu.Lock()
+// lingers takes the time that claiming says, and over a page that of the page, with the world unlocked.
+func (w *World) lingers(over string, a *Account) {
+	hears, takes := w.claiming, a.SlowUsage
+	if over == "a claim" {
+		takes = 0
 	}
+	if hears == nil && takes == 0 {
+		return
+	}
+	w.mu.Unlock()
+	if hears != nil {
+		takes += hears(over)
+	}
+	time.Sleep(takes)
+	w.mu.Lock()
 }
 
 // next is what the provider makes of a turn: its answer, and the line in its books.
