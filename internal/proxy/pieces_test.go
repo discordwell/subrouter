@@ -136,6 +136,23 @@ func TestATurnWithoutRoomIsNotAskedForItsBody(t *testing.T) {
 	}
 }
 
+// On 2026-12-27 a box without memory for one more turn had its refusal handed to the agent, which
+// lost a try, though the front is there to wait.
+func TestAFrontWaitsForABoxThatHasNoRoom(t *testing.T) {
+	p, _ := pausing(t)
+	budget := p.b.server.bodyBudget()
+	if !budget.take(budget.limit) {
+		t.Fatal("the room is taken already")
+	}
+	answer := make(chan turnResult, 1)
+	go func() { answer <- p.post(t, p.address, "/v1/messages", chatOf(pictures(1, mb)), claudeCodeHeaders()) }()
+	waitUntil(t, "the box to refuse the turn", func() bool { return strings.Contains(p.b.logs.String(), "turn refused") })
+	budget.add(-budget.limit, -1)
+	if got := <-answer; got.status != http.StatusOK {
+		t.Errorf("the agent reads %d %s", got.status, got.body)
+	}
+}
+
 // Beside the next worker there is no room for what the last one kept, and no chat comes
 // back to it.
 func TestAWorkerThatLeavesKeepsNoChat(t *testing.T) {

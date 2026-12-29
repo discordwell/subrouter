@@ -235,9 +235,6 @@ func TestATurnKeepsItsBodyOnceAndOnlyUntilItsAnswerStarts(t *testing.T) {
 	}
 }
 
-// Turns that wait for an answer may keep so much and no more. One past the
-// limit is told to come back, and a peer daemon is told in a way that does not end
-// the chat's hold. Room comes back as answers start.
 func TestATurnGivesBackWhatEachOfItsBodiesTook(t *testing.T) {
 	budget := &bodyBudget{limit: 1 << 20}
 	for _, stated := range []bool{true, false} { // whether the client said how long its body is
@@ -254,6 +251,8 @@ func TestATurnGivesBackWhatEachOfItsBodiesTook(t *testing.T) {
 	}
 }
 
+// Turns that wait for an answer may keep so much and no more. One past the
+// limit is told to come back. Room comes back as answers start.
 func TestWaitingTurnsKeepNoMoreThanTheLimit(t *testing.T) {
 	const size = 1 << 20
 	upstream := newStagedUpstream()
@@ -287,14 +286,6 @@ func TestWaitingTurnsKeepNoMoreThanTheLimit(t *testing.T) {
 		resp.Header.Get(subrouterReasonHeader) != "request_memory_full" || !strings.Contains(answer, "send it again") {
 		t.Fatalf("over the limit: status %d, headers %v, body %q; want a 503 that says when to send it again", resp.StatusCode, resp.Header, answer)
 	}
-	resp, _, err = rig.send(t, context.Background(), "/v1/messages", body, http.Header{remotePoolHopHeader: {"1"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get(remotePoolTransientHeader) == "" {
-		t.Fatalf("a daemon that passes a turn on is told %d %v, want that this passes", resp.StatusCode, resp.Header)
-	}
-
 	upstream.startAnswers()
 	waitFor(t, "the answers to start", func() bool { return budget.status()["kept_bytes"] == 0 })
 	send("third")

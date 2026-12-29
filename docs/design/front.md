@@ -17,7 +17,7 @@ The front runs inside the daemon on a machine with accounts, and alone on a mach
    | names another box (421) | goes there, three times at most |
    | says that the chat has to leave its account, whose limit is reached (421) | has the daemon on this machine place it, which also sees this machine's accounts |
    | has no account for the turn | asks the next box |
-   | says "later": it restarts, reaches no provider, or its account rests for up to a minute | waits if the chat's cache is there, and else asks the next one |
+   | says "later": it restarts, reaches no provider, has no memory free for one more turn, meets too many requests from this machine at once, or its account rests for up to a minute | waits if the chat's cache is there, and else asks the next one |
    | says "later, and only here": a provider may be running the turn | waits, and asks no other box |
    | does not know this machine's token (401) | treats that as "later" for a minute, and then as "no account" |
    | is silent | waits if the chat's cache is there, and else asks the next one |

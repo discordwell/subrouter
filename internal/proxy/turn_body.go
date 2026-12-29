@@ -391,11 +391,10 @@ func (s Server) keepTurnBody(next http.Handler) http.Handler {
 	})
 }
 
-// refuseForBodyMemory answers a turn there is no room for. Its body is read
-// and dropped first: net/http resets a connection whose upload it did not take,
-// and the client would see the reset and not the answer. Claude Code and Codex send a 503 again. A peer daemon would read a 503 as a
-// spent pool and move the chat, so it gets the transient 429 of a busy account
-// (writeTargetedAdmissionRejected), which serves only this turn elsewhere.
+// refuseForBodyMemory answers a turn there is no room for. A front brings it again, and
+// Claude Code and Codex send a 503 again themselves. A body that is on its way is read and
+// dropped first: net/http resets a connection whose upload it did not take, and the client
+// would see the reset and not the answer.
 func (s Server) refuseForBodyMemory(w http.ResponseWriter, r *http.Request) {
 	if s.Logger != nil {
 		status := s.bodyBudget().status()
@@ -405,17 +404,15 @@ func (s Server) refuseForBodyMemory(w http.ResponseWriter, r *http.Request) {
 	}
 	if relayed := relayTurnOf(r.Context()); relayed == nil {
 		_, _ = io.Copy(io.Discard, r.Body)
-	} else if !relayed.keptBack {
-		_, _ = io.Copy(io.Discard, relayed.body.from)
-	}
-	status := http.StatusServiceUnavailable
-	if remotePoolInboundHop(r) > 0 {
-		status = http.StatusTooManyRequests
-		w.Header().Set(remotePoolTransientHeader, "1")
+	} else {
+		w.Header().Set(relay.AgainHeader, bodyMemoryReason)
+		if !relayed.keptBack {
+			_, _ = io.Copy(io.Discard, relayed.body.from)
+		}
 	}
 	w.Header().Set("Retry-After", bodyMemoryRetryAfter)
 	w.Header().Set(subrouterReasonHeader, bodyMemoryReason)
-	http.Error(w, "subrouter: too many requests are waiting for an answer to keep this one in memory as well; send it again in a few seconds", status)
+	http.Error(w, "subrouter: too many requests are waiting for an answer to keep this one in memory as well; send it again in a few seconds", http.StatusServiceUnavailable)
 }
 
 // answerWriter lets the turn's bodies go when the answer to the client starts.
