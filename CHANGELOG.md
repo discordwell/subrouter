@@ -50,7 +50,7 @@ Not released yet.
 ### Updating
 
 - `sr update` brings another build and cuts no answer. A build that does not serve its clients in its first ten minutes is taken back by itself, and `sr update previous` goes back by hand.
-- `sr update --everywhere` does that on all your machines, one after the other, and stops where one fails.
+- `sr update --everywhere` does that on all your machines, one after the other, and stops where one fails. It asks before it leaves out one that cannot be reached.
 
 ### Commands and figures
 

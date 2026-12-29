@@ -179,7 +179,7 @@ If nobody asked for anything in that minute, the command says that nothing shows
 
 A command that was cut off can be given again, and goes on. It asks neither launchd nor systemd for anything, so it works over ssh.
 
-**`sr update --everywhere`** goes through the boxes of `config.json` over ssh, with this machine last: the first alone, then the rest, and with more than five machines three before the rest. It stops at the first that did not take the build, and says why and which build runs on each. The ssh user has to be root there, or to have `sudo` without a password. If ssh calls a box by another name: `sr box add <name> --ssh <destination>`.
+**`sr update --everywhere`** goes through the boxes of `config.json` over ssh, with this machine last: the first alone, then the rest, and with more than five machines three before the rest. It stops at the first that did not take the build, and says why and which build runs on each. When a machine cannot be reached, the command names it and asks `Update the others Y/N?`, or `Roll back the others Y/N?` on the way back. Until you answer it goes on trying. In a script, `--yes` says that the others go without it. The ssh user has to be root there, or to have `sudo` without a password. If ssh calls a box by another name: `sr box add <name> --ssh <destination>`.
 
 **A service that runs `subrouter serve` itself,** without `supervise`, can't do any of this. `sr setup`, or `sudo sr install-systemd` on a server, gives it a supervisor.
 
@@ -193,7 +193,7 @@ A command that was cut off can be given again, and goes on. It asks neither laun
 sr update previous
 ```
 
-That goes back by one build, and cuts nothing either. `sr update previous --name` says which one that is. `sr update --everywhere previous` takes all machines to the build that the first one had before.
+That goes back by one build, and cuts nothing either. A build that was seen to fail is never the one that it goes back to. `sr update previous --name` says which one it is. `sr update --everywhere previous` takes all machines to the build that the first one had before.
 
 **Back to 0.2.0** it goes by hand, with a new start, since that build cannot take over the sockets:
 
