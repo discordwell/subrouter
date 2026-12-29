@@ -82,6 +82,10 @@ func TestACodexCommandSaysWhatItDidToThePool(t *testing.T) {
 						if came := !before[bob]; !serves(bob) || came != strings.Contains(out, "now it is") || !bytes.Equal(own, codexFile(t)) {
 							t.Errorf("an add leaves ~/.codex alone, and %s came back to the pool: %v. It says\n%s", bob, came, out)
 						}
+					case "import": // the pool never serves it, and whoever ran this may have meant it to
+						if whose := inCodex[strings.LastIndex(inCodex, " ")+1:]; serves(whose) || !strings.Contains(out, "sr codex add "+whose+"\n") {
+							t.Errorf("it does not say how the pool gets a login of %s:\n%s", whose, out)
+						}
 					case "switch " + bob:
 						active, _, _ := accounts.ReadActiveCodexAuth()
 						if now, _ := accounts.CodexOAuthIdentifier(active); serves(bob) || now != keys[bob] {
