@@ -145,7 +145,8 @@ func TestConcurrentCatalogRequestsShareOneCompleteWalk(t *testing.T) {
 	}
 }
 
-// Whoever asks something else at the same moment, or by another account of the pool, gets an answer of his own.
+// Whoever asks something else at the same moment, or by another account of the pool, gets an answer of his own. Until 2026-12-29 two
+// people in one workspace shared one, and so did two accounts whose records name no workspace, when their clients named one user.
 func TestWhoAsksSomethingElseSharesNoAnswer(t *testing.T) {
 	by := func(account, user string) http.Header {
 		return http.Header{"X-Subrouter-Account": {account}, "Chatgpt-User-Id": {user}}
