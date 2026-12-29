@@ -60,8 +60,10 @@ func TestAYesHoldsForAllWhoGoByIt(t *testing.T) {
 		if got := weekNeedOf(t, d.server); got.Answer != want {
 			t.Errorf("%s read the pool at 1.02. At 0.95 the page says %s, want %s: %s", who, got.Answer, want, got.Why)
 		}
-		if pace(d, 0.85); weekNeedOf(t, d.server).Answer != ResetNeedNo {
-			t.Errorf("%s read the pool at 1.02, and at 0.85 the page still says yes", who)
+		for _, rate := range []float64{0.85, 0.95} { // once it is over it does not come back by itself
+			if pace(d, rate); weekNeedOf(t, d.server).Answer != ResetNeedNo {
+				t.Errorf("%s read the pool at 1.02, and at %v the page still says yes", who, rate)
+			}
 		}
 	}
 }
