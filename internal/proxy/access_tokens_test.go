@@ -181,7 +181,7 @@ func TestTheLogNamesWhoCame(t *testing.T) {
 		r.Header.Set("Authorization", "Bearer "+row.token)
 		answer := httptest.NewRecorder()
 		handler.ServeHTTP(answer, r)
-		if text := log.String(); !strings.Contains(text, row.want) || row.not != "" && (strings.Contains(text, row.not) || answer.Code != http.StatusOK) {
+		if text := log.String(); !strings.Contains(text, row.want) || strings.Count(text, "refused") > 1 || row.not != "" && (strings.Contains(text, row.not) || answer.Code != http.StatusOK) {
 			t.Errorf("%s: answered with %d, and the log says\n%swant %q and not %q", row.name, answer.Code, text, row.want, row.not)
 		} else if strings.Contains(text, strings.TrimPrefix(row.token, accesstoken.Prefix)) {
 			t.Errorf("%s: the token is in the log", row.name)

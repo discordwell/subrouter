@@ -139,7 +139,25 @@ func (s Server) logAdminCredentialUse(r *http.Request) {
 // An administrator may do what a client may. A named token is identified before
 // the place is asked, so that the log names it: where no token is needed
 // (needsNoToken), a bad one changes nothing.
+//
+// Whoever refuses the request on its word asks this, since it names the caller in the log. One that passes the request on asks turnCaller.
 func (s Server) proxyCaller(r *http.Request) (requestCaller, bool) {
+	c, ok := s.turnCaller(r)
+	switch {
+	case ok:
+		return c, true
+	case c.role == accesstoken.RoleAdmin && s.PublicAdmin:
+		s.logTokenRefused(c.named.Token, "admin_token_spends_privately_only")
+	default:
+		s.logNamedTokenRefusal(c.named)
+	}
+	if c.named.Verdict == accesstoken.VerdictRevoked || c.named.Verdict == accesstoken.VerdictExpired {
+		progressOf(r.Context()).isLetDown() // by the person who ended the token, which another build refuses too
+	}
+	return requestCaller{}, false
+}
+
+func (s Server) turnCaller(r *http.Request) (requestCaller, bool) {
 	shown := bearerToken(r.Header.Get("Authorization"))
 	c := s.who(r, shown)
 	switch {
@@ -159,16 +177,7 @@ func (s Server) proxyCaller(r *http.Request) (requestCaller, bool) {
 	case s.needsNoToken(r):
 		return requestCaller{label: callerOpen, place: c.place}, true
 	}
-	// Every caller of this gate refuses the request (refuseTurn).
-	if c.role == accesstoken.RoleAdmin && s.PublicAdmin {
-		s.logTokenRefused(c.named.Token, "admin_token_spends_privately_only")
-	} else {
-		s.logNamedTokenRefusal(c.named)
-	}
-	if c.named.Verdict == accesstoken.VerdictRevoked || c.named.Verdict == accesstoken.VerdictExpired {
-		progressOf(r.Context()).isLetDown() // by the person who ended the token, which another build refuses too
-	}
-	return requestCaller{}, false
+	return c, false
 }
 
 // accountSelectorHeaders are the request headers that pin a turn to a named

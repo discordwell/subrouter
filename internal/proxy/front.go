@@ -104,7 +104,7 @@ func (s Server) fronted(next http.Handler) http.Handler {
 	}
 	here := &relay.Box{Name: relay.ThisMachine, Pin: s.FrontPin, Here: s.answersFronts(s.proxyHandler()), Used: s.lastServedHere}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		caller, authorized := s.proxyCaller(r)
+		caller, authorized := s.turnCaller(r)
 		if !authorized || relayTurnOf(r.Context()) != nil || remotePoolInboundHop(r) != 0 || s.RequireSessionLease || s.CredentialBroker != nil ||
 			!proxyMethodAllowed(r.Method) || rootHealthProbeRequest(r) || websocket.IsWebSocketUpgrade(r) && !webSocketOriginAllowed(r) {
 			next.ServeHTTP(w, r)

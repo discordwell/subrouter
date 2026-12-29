@@ -98,7 +98,7 @@ func (s Server) handleReady(w http.ResponseWriter, r *http.Request) {
 	if s.Lifecycle != nil {
 		w.Header().Set(relay.WorkerHeader, s.Lifecycle.turns.Worker())
 		if question := r.Header.Get(relay.HasHeader); question != "" {
-			if _, authorized := s.proxyCaller(r); authorized {
+			if _, authorized := s.turnCaller(r); authorized {
 				w.Header().Set(relay.HasHeader, s.Lifecycle.turns.Has(question))
 			}
 		}
