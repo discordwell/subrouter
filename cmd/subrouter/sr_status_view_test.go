@@ -26,7 +26,7 @@ func TestUsageViewsShowLocalAndServerTogether(t *testing.T) {
 
 	serveLocalPeerView(t, peerViewHandler(t, livePeer(t, "box", nil)))
 
-	boxesHere(t, config.Box{Name: "box", Address: "https://203.0.113.7:31415", AdminToken: "t"})
+	boxesHere(t, config.Box{Name: "box", Address: "https://127.0.0.1:1", AdminToken: "t"})
 
 	// The credential source here is Legacy -- the default for a machine with no
 	// usable cloud.json, which is exactly the machine that lost its local view.

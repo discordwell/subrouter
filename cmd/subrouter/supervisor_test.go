@@ -44,6 +44,7 @@ func privateSocketTempRoot(t *testing.T) string {
 // first clears the exported store overrides, so a test's own HOME decides
 // where every store lives (test_env_isolation_test.go).
 func TestMain(m *testing.M) {
+	testenv.StayHere() // the daemons below are this program too
 	if runBuild() {
 		return
 	}
