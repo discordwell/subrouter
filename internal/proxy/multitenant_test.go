@@ -1062,6 +1062,73 @@ func TestATenantGoesOnceNothingIsInTheWay(t *testing.T) {
 	}
 }
 
+// teamsToDelete is a server with two teams, ann and bob, that each have a login and a key, and the request that deletes one.
+func teamsToDelete(t *testing.T, base Server, forget func(context.Context, string) error) (registry *tenant.Registry, whoami func(team string) int, remove func(team string) *httptest.ResponseRecorder) {
+	t.Helper()
+	registry = tenant.NewRegistry(t.TempDir())
+	keys, teams := map[string]string{}, []stackauth.Team{}
+	for _, team := range []string{"ann", "bob"} {
+		keys[team] = "srt_" + strings.Repeat(team[:1], 32)
+		if _, err := registry.EnsureExternal(team, team, keys[team], []tenant.Capability{tenant.CapabilityUse}); err != nil {
+			t.Fatal(err)
+		}
+		writeTenantAPIKeyAccount(t, registry, team, "apikey:openai-apikey:work", "sk-test")
+		teams = append(teams, stackauth.Team{ID: team})
+	}
+	base.MaxBodyBytes = 1024
+	handler := (&MultiTenant{
+		Base: base, Registry: registry, ForgetTranscripts: forget,
+		StackVerifier: fakeStackVerifier{claims: stackauth.Claims{Subject: "cid", ProjectID: "project"}}, StackTeams: fakeStackTeams{teams: teams},
+		StackTenantKeySecret: []byte(testStackKeySecret), StackTenantDeleteToken: []byte(testStackTenantDeleteToken),
+	}).Handler(base.Handler())
+	ask := func(method, path, body string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(method, path, strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer stack-access")
+		request.Header.Set("X-Subrouter-Tenant-Delete-Token", testStackTenantDeleteToken)
+		answer := httptest.NewRecorder()
+		handler.ServeHTTP(answer, request)
+		return answer
+	}
+	return registry, func(team string) int {
+			return ask(http.MethodGet, "/t/"+keys[team]+"/_subrouter/whoami", "").Code
+		}, func(team string) *httptest.ResponseRecorder {
+			return ask(http.MethodDelete, "/_subrouter/auth/stack/tenant", `{"teamId":"`+team+`"}`)
+		}
+}
+
+// eventually waits for what another goroutine does.
+func eventually(t *testing.T, what string, is func() bool) {
+	t.Helper()
+	for until := time.Now().Add(10 * time.Second); !is(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatalf("after ten seconds it is still not so that %s", what)
+		}
+	}
+}
+
+// Until 2026-12-29 one team was deleted at a time, keys and all, and a cloud can take half an hour over the copies of one.
+func TestADeletedTeamsKeyEndsWhileAnotherDeletionWaits(t *testing.T) {
+	waiting, cloud := make(chan struct{}, 2), make(chan struct{})
+	registry, whoami, remove := teamsToDelete(t, Server{Transcripts: transcript.NewRecorder(t.TempDir())}, func(context.Context, string) error {
+		waiting <- struct{}{}
+		<-cloud
+		return nil
+	})
+	var deletions sync.WaitGroup
+	defer deletions.Wait()
+	defer close(cloud)
+	deletions.Go(func() { remove("ann") })
+	<-waiting
+	if code := whoami("bob"); code != http.StatusOK {
+		t.Fatalf("before the deletion bob's key is answered with %d", code)
+	}
+	deletions.Go(func() { remove("bob") })
+	eventually(t, "bob's key opens nothing", func() bool { return whoami("bob") == http.StatusUnauthorized })
+	if _, there, err := registry.Find("ann"); !there || err != nil {
+		t.Errorf("ann's deletion did not wait for the cloud: %v", err)
+	}
+}
+
 func TestStackUseCredentialCannotManageTenantAccounts(t *testing.T) {
 	registry := tenant.NewRegistry(t.TempDir())
 	base := Server{MaxBodyBytes: 1024}
