@@ -1,10 +1,6 @@
 package proxy
 
-// The peers' usage, as this daemon already reads it (PATCHES §32).
-//
-// This daemon reads each box's usage-status over its link for every routing
-// decision and for the pool board. Handing the CLI that body lets it show the
-// box as this daemon last saw it, without a read of its own.
+// The boxes' usage pages for `sr` (PATCHES §32), as this daemon has read them.
 
 import (
 	"bytes"
@@ -52,18 +48,12 @@ type PeersUsageStatus struct {
 	Needs []Need `json:"needs,omitzero"`
 }
 
-// peerViewReadWait is how long the route waits on a peer read it had to
-// start: the read's own bound, plus slack for its goroutine to begin, so a
-// read that finishes in time is never missed.
+// peerViewReadWait is how long whoever looks waits for a box: a little longer than for its
+// token figures, so that a read which takes just as long is not missed.
 const peerViewReadWait = remotePoolAdminTimeout + 250*time.Millisecond
 
-// handlePeersUsageStatus serves every configured peer (P7). Each is read the way a routing decision reads it
-// (usageForDecision): the same cache, one fetch in flight per peer, and a
-// peer whose read just failed is not dialled again until remotePoolAdminTTL
-// has passed. So however often `sr` runs, a box costs at most one read per
-// TTL, and a dead one does not make every `sr` wait out the read timeout.
-// The fetch runs on its own context, so `sr status` hanging up after 5 s
-// cannot cut it short and have it stored as a failed read of the peer.
+// handlePeersUsageStatus is the page of each box. However often `sr` runs, a box is read once
+// in remotePoolAdminTTL, a dead one too (usageForDecision).
 //
 // With ?detail=1 a peer that answers is asked for its token figures too
 // (withTokenomics). How it stands is what that reading says, with or without them.

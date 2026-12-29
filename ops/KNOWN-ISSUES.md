@@ -371,7 +371,6 @@ Fixed by [PATCHES.md §118](PATCHES.md). It affects every build before it. An Op
 
 - **The list prices leave some spend out.** Haiku 5.5's price above 100K prompt tokens ($0.50 and $2.50 per million) is not applied, because tokenomics prices hourly sums, not prompts. Bedrock and Azure answers count under the `fallback` account, which no row shows, and have cost routes of their own.
 - **A warm session moved between daemons still reads `first` on the daemon it lands on.** Each daemon remembers only the threads it served. The move is subrouter's, but its rebuild counts as the client's.
-- **A turn a peer from before §119 rewrote to Opus reads `model` where it is served.** Such a peer sends no `X-Subrouter-Client-Model`, so the serving daemon takes the Opus in the body as the model the client asked for. A forward from a §119 peer carries the client's model, and the rebuild reads `substitution`.
 - **A main thread's Haiku requests make the next rebuild read `model`.** Claude Code's titles and summaries are turns of the main thread, so the thread's latest turn is a Haiku one, and a rebuild after it compares against Haiku. A substitution that begins just after one counts as the client's.
 - **The first rebuild of each thread after a restart reads `first`.** The thread memory is process memory, as the switch counter's is.
 

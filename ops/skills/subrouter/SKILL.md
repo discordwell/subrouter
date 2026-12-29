@@ -173,7 +173,7 @@ A turn at its limit waits for the claim on the same account, with no headers unt
 
 - The source is the `tokenomics` block, keyed `24h` and `7d`, on each own row of `/_subrouter/usage-status`, and for the boxes of `/_subrouter/peers/usage-status`, when either is asked with `?detail=1`. A row without it is a daemon from before §119, one with its token recorder off, or a box that was too slow to answer just then.
 - The dollars are list prices, not the subscription's cost. A `<model>:fast` label is fast mode at twice the price. A model without a list price is named as such.
-- Each daemon remembers only the threads it served, so a warm session that moves between daemons reads `first` on the one it lands on, which undercounts subrouter's share. A turn the laptop rewrote to Opus before forwarding it reads `substitution` on the box, because the forward carries the client's model in `X-Subrouter-Client-Model`.
+- Each daemon remembers only the threads it served, so a warm session that moves between daemons reads `first` on the one it lands on, which undercounts subrouter's share.
 - A meter's `covered` under 1 means part of the window had no readings. Its rise sums every increase, and a claimed reset or a roll takes nothing off it, so with claims it can pass 100 points.
 - Each daemon computes the block at most once a minute. Nothing ranks or routes on it.
 

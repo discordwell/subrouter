@@ -496,11 +496,6 @@ func (s Server) headerForPeer(r *http.Request, agentType, sessionID string) http
 		// what keeps a conversation on one of its accounts across turns.
 		header.Set("X-Subrouter-Session", sessionID)
 	}
-	// The model the client asked for, which a rewrite to Opus takes out of
-	// the body; the peer's token recorder reads it (PATCHES §119).
-	if model := clientModel(r); model != "" {
-		header.Set(clientModelHeader, model)
-	}
 	header.Set(remotePoolHopHeader, strconv.Itoa(remotePoolInboundHop(r)+1))
 	if name := statedClient(r); name != "" {
 		header.Set(ClientNameHeader, name)

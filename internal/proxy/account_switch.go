@@ -13,8 +13,7 @@ import (
 // being able to serve it: a spent window, the holdout, a dead credential, its owner
 // refusing a targeted turn, or a peer that is down.
 // Everything else -- overload, a 429 that is not a spent window, a network
-// blip, a token refresh with no verdict, a breaker blip, a breaker that opened
-// on an outage not attributed to the peer (PATCHES §54) -- is TRANSIENT: the
+// blip, a token refresh with no verdict -- is TRANSIENT: the
 // session keeps its account (its local pin, or its hold on a peer) and at most
 // that one turn is served elsewhere.
 //
