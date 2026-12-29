@@ -296,6 +296,28 @@ func TestASilentWorkerThatHoldsALockIsReplaced(t *testing.T) {
 	}
 }
 
+// docs/upgrades.md: 0 turns the probe off, and the yield for workers that fail. It is not what a supervisor has that was told nothing.
+func TestWhatIsTurnedOffStaysOff(t *testing.T) {
+	t.Setenv(claudeSocketEnv, filepath.Join(claudeSocketTestDir(t), "claude.sock"))
+	config, _ := probeTestConfig(t)
+	off, err := parseSupervisorConfig([]string{"--worker-probe-interval", "0", "--claude-socket-yield-exits", "0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.WorkerProbeInterval, config.ClaudeSocketYieldExits = off.WorkerProbeInterval, off.ClaudeSocketYieldExits
+	clock := &probeTestClock{now: time.Now(), armed: make(chan probeTestWait, 4)}
+	startTestSupervisorWith(t, config, func(s *supervisor) { s.clock = clock })
+	control := unixHTTPClient(config.ControlSocket)
+	for range 4 { // one more than it takes by default
+		requireServing(t, killActiveWorker(t, control), "after an exit that is not counted")
+	}
+	select {
+	case wait := <-clock.armed:
+		t.Errorf("the worker is asked every %s", wait.length)
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
 // A build is one to go back to after an hour without a break, and each worker that ends begins that hour anew.
 func TestAnHourWithoutABreakMakesABuildGood(t *testing.T) {
 	p := startProbedSupervisor(t, nil)
