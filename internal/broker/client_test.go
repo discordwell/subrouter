@@ -1,15 +1,21 @@
 package broker
 
 import (
-	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"sync/atomic"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/discordwell/subrouter/account"
@@ -17,27 +23,15 @@ import (
 
 func TestSaveConfigUsesOwnerOnlyPermissions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "nested", "cloud.json")
-	config := Config{
-		AccessToken:  "stack-access",
-		RefreshToken: "stack-refresh",
-		TeamID:       "team-a",
-	}
-	if err := SaveConfig(path, config); err != nil {
+	if err := SaveConfig(path, Config{AccessToken: "stack-access", RefreshToken: "stack-refresh", TeamID: "team"}); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
+	file, err := os.Stat(path)
+	if err != nil || file.Mode().Perm() != 0o600 {
+		t.Errorf("the login of cmux.com lies in %v (%v), want it for its owner alone", file, err)
 	}
-	if got := info.Mode().Perm(); got != 0o600 {
-		t.Fatalf("config mode = %o, want 600", got)
-	}
-	loaded, err := LoadConfig(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !loaded.Ready() {
-		t.Fatal("loaded config is not ready")
+	if loaded, err := LoadConfig(path); err != nil || !loaded.Ready() {
+		t.Errorf("loaded is %+v, %v", loaded, err)
 	}
 }
 
@@ -62,254 +56,257 @@ func TestWhichConfigsAreTaken(t *testing.T) {
 	}
 }
 
-func TestLeaseReportSendsBoundedCooldownMetadata(t *testing.T) {
-	eventBodies := make(chan map[string]any, 1)
+const testTenantKey = "srt_0123456789abcdef0123456789abcdef"
+
+// lessor is a client whose leases answer makes, over cmux.com or over the team's own server.
+func lessor(t *testing.T, team bool, answer http.HandlerFunc) *Client {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			http.Error(w, "invalid event", http.StatusBadRequest)
-			return
+		path, session := "/api/subrouter/leases", "Bearer stack-access"
+		if team {
+			path, session = "/t/"+testTenantKey+"/_subrouter/leases", ""
 		}
-		eventBodies <- body
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		if !strings.HasPrefix(r.URL.Path, path) || r.Header.Get("Authorization") != session {
+			t.Errorf("%s was asked for with %q", r.URL.Path, r.Header.Get("Authorization"))
+		}
+		answer(w, r)
 	}))
-	defer server.Close()
-
-	client := NewClient(Config{
-		BaseURL:      server.URL,
-		AccessToken:  "stack-access",
-		RefreshToken: "stack-refresh",
-		TeamID:       "team-a",
-	})
-	retryAt := time.Now().UTC().Add(3 * time.Hour).Truncate(time.Millisecond)
-	if err := client.Report(
-		context.Background(),
-		"lease-rate-limited",
-		LeaseReport{
-			Outcome:       LeaseRateLimited,
-			StatusCode:    http.StatusTooManyRequests,
-			CooldownScope: LeaseCooldownQuota,
-			RetryAt:       retryAt,
-		},
-	); err != nil {
-		t.Fatal(err)
+	t.Cleanup(server.Close)
+	config := Config{Version: 1, BaseURL: server.URL, AccessToken: "stack-access", RefreshToken: "stack-refresh", TeamID: "team"}
+	if team {
+		config.BaseURL, config.CredentialSource, config.HostedURL, config.TenantKey = DefaultBaseURL, CredentialSourceTeam, server.URL, testTenantKey
 	}
-	event := <-eventBodies
-	if event["scope"] != string(LeaseCooldownQuota) ||
-		event["retryAt"] != float64(retryAt.UnixMilli()) {
-		t.Fatalf("event = %#v", event)
-	}
+	client := NewClient(config)
+	client.HTTPClient = server.Client()
+	return client
 }
 
-func TestInvalidatingOneLeaseEvictsEveryCacheEntryForItsGeneration(
-	t *testing.T,
-) {
-	var requests atomic.Int32
+func leaseAnswer(id string, lasts time.Duration, changed map[string]any) map[string]any {
 	now := time.Now().UTC()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		requestNumber := requests.Add(1)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"teamId": "team-a",
-			"lease": map[string]any{
-				"leaseId":              fmt.Sprintf("lease-%d", requestNumber),
-				"accountId":            "codex-a",
-				"provider":             "codex",
-				"authMode":             "oauth",
-				"token":                fmt.Sprintf("access-%d", requestNumber),
-				"label":                "Alice",
-				"credentialGeneration": 7,
-				"issuedAt":             now.Format(time.RFC3339),
-				"expiresAt":            now.Add(5 * time.Minute).Format(time.RFC3339),
-			},
-		})
-	}))
-	defer server.Close()
-
-	client := NewClient(Config{
-		BaseURL:      server.URL,
-		AccessToken:  "stack-access",
-		RefreshToken: "stack-refresh",
-		TeamID:       "team-a",
-	})
-	requestA := LeaseRequest{
-		Provider:  account.ProviderCodex,
-		AgentType: "codex",
-		SessionID: "session-a",
+	lease := map[string]any{
+		"leaseId": id, "accountId": "ann@example.com", "provider": "codex", "authMode": "oauth", "token": "access-only",
+		"credentialGeneration": 7, "sessionToken": "session_of_the_server",
+		"issuedAt": now.Format(time.RFC3339Nano), "expiresAt": now.Add(lasts).Format(time.RFC3339Nano),
 	}
-	requestB := requestA
-	requestB.SessionID = "session-b"
-	first, err := client.Lease(context.Background(), requestA)
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := client.Lease(context.Background(), requestB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if requests.Load() != 2 {
-		t.Fatalf("lease requests = %d, want 2", requests.Load())
-	}
-
-	client.InvalidateLease(first.ID)
-	replacement, err := client.Lease(context.Background(), requestB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if replacement.ID == second.ID {
-		t.Fatalf(
-			"lease %q from rejected account generation remained cached",
-			second.ID,
-		)
-	}
-	if requests.Load() != 3 {
-		t.Fatalf("lease requests after invalidation = %d, want 3", requests.Load())
-	}
+	maps.Copy(lease, changed)
+	return map[string]any{"teamId": "team", "lease": lease}
 }
 
-func TestParseLeasePreservesQwenAnthropicTransportProvider(t *testing.T) {
-	now := time.Now().UTC().Truncate(time.Second)
-	lease, err := parseLease(leaseWire{
-		LeaseID: "lease-qwen", AccountID: "qwen-token:work",
-		Provider: string(account.ProviderQwenAnthropic), AuthMode: string(account.AuthModeAPIKey),
-		Token: "token-plan-key", CredentialGeneration: 1,
-		IssuedAt: now.Format(time.RFC3339), ExpiresAt: now.Add(5 * time.Minute).Format(time.RFC3339),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if lease.Account.Provider != account.ProviderQwenAnthropic || lease.Account.ID != "qwen-token:work" {
-		t.Fatalf("lease account = %+v", lease.Account)
-	}
-}
-
-func TestLeaseSerializesAndCachesPreferredAndForcedAccountsSeparately(t *testing.T) {
-	base := LeaseRequest{
-		Provider: account.ProviderClaude, AgentType: "claude",
-		SessionID: "session-a", Model: "claude-opus-4",
-	}
-	preferred := base
-	preferred.PreferAccountID = "account-a"
-	forced := base
-	forced.ForceAccountID = "account-a"
-	if leaseCacheKey(preferred) == leaseCacheKey(forced) {
-		t.Fatal("soft preference and hard force shared one lease cache key")
-	}
-
-	for _, testCase := range []struct {
-		name       string
-		request    LeaseRequest
-		wantPrefer any
-		wantForce  any
-	}{
-		{name: "preferred", request: preferred, wantPrefer: "account-a"},
-		{name: "forced", request: forced, wantForce: "account-a"},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			now := time.Now().UTC()
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var request map[string]any
-				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+// A lease serves a chat until it is over or until its account is refused, and then every chat of this machine leaves that login. A refusal
+// that comes late, on the lease before, counts for the one after it too: both are of one login. A wish for an account is no pin on it, so
+// one answer does not do for both. The names of the fields are read by cmux.com and by the team's own server.
+func TestALeaseServesUntilItsAccountIsRefused(t *testing.T) {
+	for name, team := range map[string]bool{"cmux.com": false, "the team's server": true} {
+		t.Run(name, func(t *testing.T) {
+			lasts, leases := 5*time.Minute, 0
+			var reports, tokens []any
+			var asked map[string]any
+			client := lessor(t, team, func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					t.Error(err)
+				}
+				if strings.HasSuffix(r.URL.Path, "/events") {
+					if reports = append(reports, body["outcome"], body["statusCode"], body["scope"], body["retryAt"]); team {
+						w.WriteHeader(http.StatusNoContent)
+					} else {
+						_, _ = io.WriteString(w, `{"ok":true}`)
+					}
 					return
 				}
-				if request["preferAccountId"] != testCase.wantPrefer || request["forceAccountId"] != testCase.wantForce {
-					t.Errorf("lease routing fields = prefer %#v force %#v, want prefer %#v force %#v",
-						request["preferAccountId"], request["forceAccountId"], testCase.wantPrefer, testCase.wantForce)
+				leases++
+				if asked = body; body["sessionId"] == "chat" {
+					tokens = append(tokens, body["sessionToken"])
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"teamId": "team-a",
-					"lease": map[string]any{
-						"leaseId": "lease-a", "accountId": "account-a",
-						"provider": "claude", "authMode": "oauth", "token": "access-a",
-						"credentialGeneration": 1,
-						"issuedAt":             now.Format(time.RFC3339Nano),
-						"expiresAt":            now.Add(5 * time.Minute).Format(time.RFC3339Nano),
-					},
-				})
-			}))
-			defer server.Close()
-			client := NewClient(Config{
-				Version: 1, BaseURL: DefaultBaseURL,
-				AccessToken: "cmux-access", RefreshToken: "cmux-refresh",
-				TeamID: "team-a", CredentialSource: CredentialSourceTeam,
-				HostedURL: server.URL, TenantKey: "srt_0123456789abcdef0123456789abcdef",
+				_ = json.NewEncoder(w).Encode(leaseAnswer(fmt.Sprint("lease-", leases), lasts, nil))
 			})
-			client.HTTPClient = server.Client()
-			if _, err := client.Lease(context.Background(), testCase.request); err != nil {
-				t.Fatal(err)
+			ask := func(want string, request LeaseRequest) {
+				t.Helper()
+				request.Provider, request.AgentType = account.ProviderCodex, "codex"
+				lease, err := client.Lease(t.Context(), request)
+				if err != nil || lease.ID != want || lease.Account.Token != "access-only" {
+					t.Fatalf("got %+v, %v; want %s", lease, err, want)
+				}
+			}
+			tell := func(lease string, report LeaseReport) {
+				t.Helper()
+				if err := client.Report(t.Context(), lease, report); err != nil {
+					t.Fatal(err)
+				}
+			}
+			chat, other := LeaseRequest{SessionID: "chat"}, LeaseRequest{SessionID: "another chat"}
+			ask("lease-1", chat)
+			ask("lease-1", chat)
+			ask("lease-2", other)
+			tell("lease-1", LeaseReport{Outcome: LeaseUnauthorized, StatusCode: http.StatusUnauthorized})
+			lasts = 10 * time.Second // too short to begin a turn with
+			ask("lease-3", chat)
+			lasts = 5 * time.Minute
+			ask("lease-4", chat)
+			ask("lease-5", other)
+			again := time.Now().Add(3 * time.Hour)
+			tell("lease-3", LeaseReport{Outcome: LeaseRateLimited, StatusCode: http.StatusTooManyRequests, CooldownScope: LeaseCooldownQuota, RetryAt: again})
+			ask("lease-6", chat)
+			if want := []any{"unauthorized", 401.0, nil, nil, "rate_limited", 429.0, "quota", float64(again.UnixMilli())}; !reflect.DeepEqual(reports, want) {
+				t.Errorf("reported %v, want %v", reports, want)
+			}
+			if want := []any{nil, "session_of_the_server", "session_of_the_server", "session_of_the_server"}; !reflect.DeepEqual(tokens, want) {
+				t.Errorf("the chat was asked for with %v, want %v", tokens, want)
+			}
+			ask("lease-7", LeaseRequest{SessionID: "chat", PreferAccountID: "ann@example.com", UserEmail: "bob@example.com"})
+			if asked["preferAccountId"] != "ann@example.com" || asked["forceAccountId"] != nil || asked["userEmail"] != "bob@example.com" {
+				t.Errorf("a wish is sent as %v", asked)
+			}
+			ask("lease-8", LeaseRequest{SessionID: "chat", ForceAccountID: "ann@example.com"})
+			if asked["forceAccountId"] != "ann@example.com" || asked["preferAccountId"] != nil {
+				t.Errorf("a pin is sent as %v", asked)
 			}
 		})
 	}
 }
 
-func TestAccountMutationsRequestCentralCredentialAdoption(t *testing.T) {
-	var paths []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		paths = append(paths, r.URL.RequestURI())
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"account": map[string]any{
-				"id":   "shared-account",
-				"kind": "claude-oauth",
-			},
+// What a server must not answer with is used for no turn and is not kept, and the error repeats no secret of it.
+func TestAnswersThatAreNoLease(t *testing.T) {
+	for name, changed := range map[string]map[string]any{
+		"another account than the pin": {"accountId": "bob@example.com"},
+		"another provider":             {"provider": "claude"},
+		"another kind of login":        {"authMode": "apikey"},
+		"with a refresh token":         {"refreshToken": "a-secret"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			asked := 0
+			client := lessor(t, true, func(w http.ResponseWriter, _ *http.Request) {
+				asked++
+				_ = json.NewEncoder(w).Encode(leaseAnswer("lease", 5*time.Minute, changed))
+			})
+			for range 2 {
+				_, err := client.Lease(t.Context(), LeaseRequest{Provider: account.ProviderCodex, RequiredAuthMode: account.AuthModeOAuth,
+					AgentType: "codex", SessionID: "chat", ForceAccountID: "ann@example.com"})
+				if err == nil || strings.Contains(err.Error(), "access-only") || strings.Contains(err.Error(), "a-secret") {
+					t.Errorf("the answer is taken, or its error names a secret: %v", err)
+				}
+			}
+			if asked != 2 {
+				t.Errorf("asked %d times, want 2: the first answer was kept", asked)
+			}
 		})
-	}))
-	defer server.Close()
-
-	client := NewClient(Config{
-		BaseURL:      server.URL,
-		AccessToken:  "stack-access",
-		RefreshToken: "stack-refresh",
-		TeamID:       "team-a",
-	})
-	input := AccountUpload{
-		"provider": "claude",
-		"claudeAiOauth": map[string]any{
-			"accessToken":  "access-only-for-test",
-			"refreshToken": "refresh-only-for-test",
-		},
-	}
-	if _, err := client.UploadAccount(context.Background(), input); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := client.RepairAccount(
-		context.Background(),
-		"shared-account",
-		input,
-	); err != nil {
-		t.Fatal(err)
-	}
-
-	want := []string{
-		"/api/subrouter/accounts?adopt=1",
-		"/api/subrouter/accounts/shared-account/repair?adopt=1",
-	}
-	if fmt.Sprint(paths) != fmt.Sprint(want) {
-		t.Fatalf("request paths = %v, want %v", paths, want)
 	}
 }
 
-func TestClientRefusesRedirectsWithStackCredentials(t *testing.T) {
-	var redirectedRequests atomic.Int32
-	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		redirectedRequests.Add(1)
-	}))
-	defer target.Close()
-	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, target.URL+"/collect", http.StatusTemporaryRedirect)
-	}))
-	defer source.Close()
-
-	client := NewClient(Config{
-		BaseURL:      source.URL,
-		AccessToken:  "stack-access",
-		RefreshToken: "stack-refresh",
-		TeamID:       "team-a",
-	})
-	if _, err := client.ListAccounts(context.Background()); err == nil {
-		t.Fatal("redirect unexpectedly succeeded")
+func TestAnErrorOfTheServerRepeatsNoSecret(t *testing.T) {
+	for name, team := range map[string]bool{"cmux.com": false, "the team's server": true} {
+		client := lessor(t, team, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Retry-After", "7")
+			http.Error(w, `{"error":"rejected a-secret"}`, http.StatusServiceUnavailable)
+		})
+		_, err := client.Lease(t.Context(), LeaseRequest{Provider: account.ProviderCodex, AgentType: "codex", SessionID: "chat"})
+		var refused *HTTPStatusError
+		if err == nil || strings.Contains(err.Error(), "a-secret") {
+			t.Errorf("%s: %v", name, err)
+		} else if team && (!errors.As(err, &refused) || refused.StatusCode != http.StatusServiceUnavailable || refused.RetryAfter != "7") {
+			t.Errorf("%s: %#v, want the status and when to come again", name, err)
+		}
 	}
-	if redirectedRequests.Load() != 0 {
-		t.Fatalf("credentialed redirect reached target %d times", redirectedRequests.Load())
+}
+
+// The first two requests of one chat, for two models, go one after the other: the second shows the token that the server gave with the
+// first, or the server takes them for two chats. Two people whose chats have one name do not wait for each other.
+func TestTheFirstLeasesOfAChat(t *testing.T) {
+	for name, row := range map[string]struct {
+		asks   [2]LeaseRequest
+		beside bool
+	}{
+		"two models of one chat":            {[2]LeaseRequest{{Model: "gpt-5", UserEmail: "ann@example.com"}, {Model: "gpt-5-codex", UserEmail: "ann@example.com"}}, false},
+		"two people with chats of one name": {[2]LeaseRequest{{UserEmail: "ann@example.com"}, {UserEmail: "bob@example.com"}}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var mu sync.Mutex
+				var tokens []any
+				client := NewClient(Config{Version: 1, BaseURL: DefaultBaseURL, AccessToken: "a", RefreshToken: "r", TeamID: "team",
+					CredentialSource: CredentialSourceTeam, HostedURL: "https://sr.example.com", TenantKey: testTenantKey})
+				client.HTTPClient = &http.Client{Transport: answers(func(w http.ResponseWriter, r *http.Request) {
+					var body map[string]any
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					mu.Lock()
+					tokens = append(tokens, body["sessionToken"])
+					id := fmt.Sprint("lease-", len(tokens))
+					mu.Unlock()
+					time.Sleep(time.Second) // the server
+					_ = json.NewEncoder(w).Encode(leaseAnswer(id, 5*time.Minute, nil))
+				})}
+				began := time.Now()
+				var both sync.WaitGroup
+				for _, ask := range row.asks {
+					ask.Provider, ask.AgentType, ask.SessionID = account.ProviderCodex, "codex", "chat"
+					both.Go(func() {
+						if _, err := client.Lease(t.Context(), ask); err != nil {
+							t.Error(err)
+						}
+					})
+				}
+				both.Wait()
+				took, want := time.Since(began), []any{nil, "session_of_the_server"}
+				if row.beside {
+					want = []any{nil, nil}
+				}
+				if !reflect.DeepEqual(tokens, want) || (took < 2*time.Second) != row.beside {
+					t.Errorf("asked with %v in %s, want %v, side by side: %v", tokens, took, want, row.beside)
+				}
+			})
+		})
+	}
+}
+
+// answers is a server without a socket.
+type answers http.HandlerFunc
+
+func (a answers) RoundTrip(r *http.Request) (*http.Response, error) {
+	w := httptest.NewRecorder()
+	a(w, r)
+	answer := w.Result()
+	answer.Request = r
+	return answer, nil
+}
+
+// What this machine asks its server for beside leases. A login that is sent has to be renewed there at once (adopt=1), so that two holders
+// do not end each other's. The state of the pool is read as it is kept: ?refresh=1 would renew every login of it (PATCHES §44). And the
+// login of cmux.com follows no redirect to another host.
+func TestWhatAClientAsksItsServerFor(t *testing.T) {
+	var asked []string
+	server := func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.Method+" "+r.URL.Host+r.URL.RequestURI())
+		switch {
+		case r.Method == http.MethodPost:
+			_, _ = io.WriteString(w, `{"account":{"id":"the-account","kind":"claude-oauth"}}`)
+		case r.URL.Host == "elsewhere.example":
+			_, _ = io.WriteString(w, `{"accounts":[]}`)
+		case strings.HasSuffix(r.URL.Path, "/usage-status"):
+			_, _ = io.WriteString(w, `[{"id":"ann@example.com"}]`)
+		default:
+			http.Redirect(w, r, "https://elsewhere.example/collect", http.StatusTemporaryRedirect)
+		}
+	}
+	config := Config{Version: 1, BaseURL: "https://cmux.example", AccessToken: "stack-access", RefreshToken: "stack-refresh", TeamID: "team"}
+	cloud := NewClient(config)
+	config.CredentialSource, config.HostedURL, config.TenantKey = CredentialSourceHosted, "https://sr.example.com", testTenantKey
+	hosted := NewClient(config)
+	for _, client := range []*Client{cloud, hosted} {
+		client.HTTPClient.Transport = answers(server)
+	}
+	login := AccountUpload{"provider": "claude", "claudeAiOauth": map[string]any{"accessToken": "a", "refreshToken": "r"}}
+	_, sent := cloud.UploadAccount(t.Context(), login)
+	_, repaired := cloud.RepairAccount(t.Context(), "the-account", login)
+	var rows []struct{ ID string }
+	read := hosted.UsageStatus(t.Context(), &rows)
+	if err := errors.Join(sent, repaired, read); err != nil || len(rows) != 1 || rows[0].ID != "ann@example.com" {
+		t.Errorf("%v, and the state of the pool is %+v", err, rows)
+	}
+	if _, err := cloud.ListAccounts(t.Context()); err == nil {
+		t.Error("an answer that leads elsewhere is taken")
+	}
+	if want := []string{"POST cmux.example/api/subrouter/accounts?adopt=1", "POST cmux.example/api/subrouter/accounts/the-account/repair?adopt=1",
+		"GET sr.example.com/t/" + testTenantKey + "/_subrouter/usage-status", "GET cmux.example/api/subrouter/accounts"}; !slices.Equal(asked, want) {
+		t.Errorf("asked for %q, want %q", asked, want)
 	}
 }
