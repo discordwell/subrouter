@@ -225,8 +225,8 @@ func TestARefusedCommandChangesNoAccount(t *testing.T) {
 	}
 }
 
-// Each name that sr list prints selects its account, or says that it takes --ids: two workspaces of one address have names of their
-// own, and the stable keys are shown to nobody who did not ask.
+// Each name that sr list prints selects its account for a removal, or the list says that it takes --ids: two workspaces of one address
+// have names of their own, and the stable keys are shown to nobody who did not ask.
 func TestTheListNamesEachAccountSoThatItCanBeChosen(t *testing.T) {
 	sandboxHostConfig(t)
 	store := accounts.DefaultCodexStore()
@@ -253,6 +253,9 @@ func TestTheListNamesEachAccountSoThatItCanBeChosen(t *testing.T) {
 	}
 	if strings.Contains(text, "codex-owner") || strings.Count(withIDs, "[codex-owner-") != 5 {
 		t.Errorf("without --ids:\n%s\nwith it:\n%s", text, withIDs)
+	}
+	if found, ok, err := store.FindStoredByName("owner@example.com (workspace two)"); err != nil || !ok || found.Email != "codex-owner-2" {
+		t.Errorf("the name of a workspace selects %q (%t, %v)", found.Email, ok, err)
 	}
 	if found, ok, err := store.FindStored("alone@example.com"); err != nil || !ok || found.Email != "codex-owner-5" {
 		t.Errorf("the name from the list selects %q (%t, %v)", found.Email, ok, err)
