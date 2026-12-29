@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,9 +14,12 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/proxy"
+	"github.com/discordwell/subrouter/selectacct"
 )
 
 // An update is through once the next worker says that it is ready. From ten
@@ -138,4 +142,37 @@ func TestTheNextWorkerIsReadyWithinSeconds(t *testing.T) {
 	twentyMinutesLater()
 	refused.Store(true)
 	start("while the pages are refused, after a worker whose page nobody looked at", "copper", false)
+}
+
+// A login that can't be renewed, or a Keychain that says nothing, can hold the
+// first reading for as long as it likes. The supervisor gives a new worker half a
+// minute, so an update that waited for the reading would never go through.
+func TestAnUpdateWaitsForNoReadingThatDoesNotEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		account := accounts.Account{ID: "tin", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "token"}
+		fetch, never := true, make(chan struct{})
+		w := &worker{}
+		w.fetchUsage = &fetch
+		w.accountRef = proxy.NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, []accounts.Account{account}, nil)
+		w.server = proxy.Server{ReadyCheck: w.firstReading.check, ScoreAccounts: func(context.Context, []accounts.Account) ([]selectacct.Score, int) {
+			<-never
+			return nil, 0
+		}}
+		w.prepareScores()
+		w.startScores(t.Context())
+		ready := func() int {
+			answer := httptest.NewRecorder()
+			w.server.Handler().ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/_subrouter/ready", nil))
+			return answer.Code
+		}
+		synctest.Wait()
+		if code := ready(); code != http.StatusServiceUnavailable {
+			t.Errorf("before the reading has ended /_subrouter/ready answers %d", code)
+		}
+		time.Sleep(30 * time.Second)
+		if code := ready(); code != http.StatusOK {
+			t.Errorf("after half a minute of a reading that does not end /_subrouter/ready still answers %d", code)
+		}
+		close(never)
+	})
 }
