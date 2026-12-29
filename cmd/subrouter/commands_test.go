@@ -74,7 +74,7 @@ func TestTheTableOfCommands(t *testing.T) {
 					var gone goneWordError
 					switch {
 					case c.gone != "":
-						if !errors.As(err, &gone) || !strings.Contains(err.Error(), c.gone) || commandExit(io.Discard, "", err) != 2 {
+						if !errors.As(err, &gone) || !strings.HasPrefix(err.Error(), "`sr "+typed+"` is gone") || !strings.Contains(err.Error(), c.gone) || commandExit(io.Discard, "", err) != 2 {
 							t.Errorf("sr %s: %v", typed, err)
 						}
 					case c.words == "help":

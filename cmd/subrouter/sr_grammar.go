@@ -89,7 +89,7 @@ func readLine(program string, typed []string) (*command, []string, error) {
 	case c == nil:
 		return nil, nil, unknownCommand(program, nil, typed[0])
 	case c.gone != "":
-		return nil, nil, goneError(program+" "+typed[0], c)
+		return nil, nil, goneError(strings.Join(append([]string{program}, typed[:len(typed)-len(args)]...), " "), c)
 	}
 	if err := namesBothProviders(program, typed, c, args); err != nil {
 		return nil, nil, err
