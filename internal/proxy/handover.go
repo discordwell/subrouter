@@ -311,8 +311,8 @@ type placement struct {
 	Method string      `json:"method"`
 	URL    string      `json:"url"`
 	Header http.Header `json:"header"`
-	// Crowded: the box that chose knows that the account has its number of chats, and
-	// nobody has an account with room.
+	// Crowded: the box that chose knows that the account has its number of chats or runs
+	// low, and nobody has an account with room.
 	Crowded bool `json:"crowded,omitempty"`
 }
 

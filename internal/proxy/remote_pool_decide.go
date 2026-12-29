@@ -234,7 +234,7 @@ type crossPoolRanking struct {
 	poolModel string
 	turn      *remotePoolTurn
 
-	// roomOnly leaves out a box's account that has its number of chats: one here may
+	// roomOnly leaves out a box's account that has its number of chats or runs low: one here may
 	// have room yet, and takes the chat after this. It is set for a chat that lost its box.
 	roomOnly bool
 

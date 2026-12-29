@@ -14,7 +14,6 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/internal/budget"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/selectacct"
@@ -285,7 +284,7 @@ func (c *crossPoolRanking) offered(heard []heardBox) (places []crossPoolCandidat
 			continue
 		}
 		for _, offer := range h.Offers {
-			if !offer.takes() || c.turn.excluded(h.peer.name(), offer.ID) {
+			if !offer.serves() || c.turn.excluded(h.peer.name(), offer.ID) {
 				continue
 			}
 			placed := c.turn.placedSince(h.peer.name(), string(c.provider), offer.ID, h.at, h.Arrivals)
@@ -311,7 +310,7 @@ func (c *crossPoolRanking) place(scheduler selectacct.Scheduler, local []account
 	}
 	places := c.offered(heard)
 	if c.roomOnly {
-		places = slices.DeleteFunc(places, func(place crossPoolCandidate) bool { return place.Offer.Standing == budget.Crowded })
+		places = slices.DeleteFunc(places, func(place crossPoolCandidate) bool { return place.Offer.last() })
 	}
 	slices.SortStableFunc(places, func(x, y crossPoolCandidate) int { return compareOffers(x.Offer, y.Offer, now) })
 	out, err := placeHere(scheduler, local)
@@ -343,7 +342,7 @@ func (c *crossPoolRanking) place(scheduler selectacct.Scheduler, local []account
 
 // attempted is what the attempt on a place has to know of the choice.
 type attempted struct {
-	// crowded: for want of a place with room it has its number of chats (placement.Crowded).
+	// crowded: for want of a place with room it has its number of chats, or runs low (placement.Crowded).
 	crowded bool
 	// elsewhere: another place has room, so its box is not waited for as long.
 	elsewhere bool
@@ -358,7 +357,7 @@ func attemptedOf(ctx context.Context) attempted {
 
 func attemptOn(r *http.Request, place crossPoolCandidate) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), attemptedKey{},
-		attempted{crowded: place.Offer.Standing == budget.Crowded, elsewhere: place.RoomElsewhere}))
+		attempted{crowded: place.Offer.last(), elsewhere: place.RoomElsewhere}))
 }
 
 // hasRoom is whether this daemon has a place with room for the turn itself.
