@@ -24,6 +24,7 @@ import (
 
 	baseaccount "github.com/discordwell/subrouter/account"
 	"github.com/discordwell/subrouter/internal/accounts"
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	agentgrok "github.com/discordwell/subrouter/internal/agents/grok"
 	agentkimi "github.com/discordwell/subrouter/internal/agents/kimi"
 	agentqwen "github.com/discordwell/subrouter/internal/agents/qwen"
@@ -339,6 +340,35 @@ func TestAKeyTypedHereIsStoredHere(t *testing.T) {
 		if stored, ok, err := store.FindStored("openrouter:work"); err != nil || !ok || stored.Provider != accounts.ProviderOpenRouter || stored.Auth.OpenAIAPIKey != "sk-or-v1-test" {
 			t.Fatalf("with %s storage the key is not in this machine's store: %t, %v", storage, ok, err)
 		}
+	}
+}
+
+// A key for a box lands there, under the provider that was named and no other, or the box would show it to OpenAI. The box is the real one.
+func TestAKeyForABoxLandsThereUnderItsProvider(t *testing.T) {
+	sandboxHostConfig(t)
+	there := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "codex", "accounts")}
+	ref, err := proxy.OpenAccountRef(there, agentclaude.Store{Dir: filepath.Join(t.TempDir(), "claude")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	box := httptest.NewServer((proxy.Server{AccountRef: ref, AdminToken: "admin-secret"}).Handler())
+	defer box.Close()
+	boxesHere(t, config.Box{Name: "home", Address: box.URL, AdminToken: "admin-secret"})
+	t.Setenv("SUBROUTER_CODEX_SERVER", "home")
+	for line, want := range map[string]accounts.StoredCodexAccount{
+		"add-key":                       {Email: "apikey:work", Provider: accounts.ProviderCodex},
+		"add-key --provider openrouter": {Email: "openrouter:work", Provider: accounts.ProviderOpenRouter},
+	} {
+		runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader("work\nsk-or-v1-test\n"), out: io.Discard, errOut: io.Discard, client: box.Client()}
+		if err := runner.run(t.Context(), strings.Fields(line)); err != nil {
+			t.Fatalf("sr %s: %v", line, err)
+		}
+		if has, ok, err := there.FindStoredKey(want.Email); err != nil || !ok || has.ProviderOrDefault() != want.Provider || has.Auth.OpenAIAPIKey != "sk-or-v1-test" {
+			t.Errorf("after sr %s the box has %s of %q: %t (%v)", line, want.Email, has.ProviderOrDefault(), ok, err)
+		}
+	}
+	if here, err := accounts.DefaultCodexStore().ListStored(); err != nil || len(here) > 0 {
+		t.Errorf("this machine kept %d (%v)", len(here), err)
 	}
 }
 
