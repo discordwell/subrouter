@@ -69,7 +69,7 @@ jobs:
           # old is the build that the machines run now: the stories of updates go from it to this one, and back. This is the
           # only place that names it: change it in the commit after each deploy. While the laptop and the boxes run two
           # builds, name both with a comma, the boxes' first.
-          - { name: "Every story of the net", test: "-skip TestWorlds", old: "20916a10632a99a336eb8461ca995acd86f8b84b" }
+          - { name: "Every story of the net", test: "-skip TestWorlds", old: "3945414081e8b8ebdad32914c127815f0150b9cf" }
           - { name: "Worlds of boxes", test: "-run 'TestWorlds/(a-box|two-boxes|tunnels)$'" }
           - { name: "Worlds of rented machines, late answers, shared resets", test: "-run 'TestWorlds/(rented|late-answers|shared-resets)$'" }
           # Every kind that the two before do not name, so a new one is played as well.
