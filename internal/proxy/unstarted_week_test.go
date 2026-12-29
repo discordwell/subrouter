@@ -5,14 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -56,117 +52,22 @@ func jsonLogLines(logs *syncBuffer, message string) []map[string]any {
 	return out
 }
 
-// unstartedCodexDaemon is a Codex daemon over stored accounts, measured
-// through its real usage read: the fake usage endpoint answers each account
-// with the weekly reading set for it, and the fake upstream names the account
-// each turn spent.
-type unstartedCodexDaemon struct {
-	server   Server
-	proxy    *httptest.Server
-	upstream *httptest.Server
-	logs     *syncBuffer
-
-	mu       sync.Mutex
-	readings map[string][2]float64 // account -> used percent, reset seconds
-	byAuth   map[string]string     // Authorization header -> account
-	// requests is every request the fake upstream received, in order.
-	requests []upstreamRequest
-	// answer, when set, answers the upstream's requests in place of a
-	// completed turn.
-	answer http.HandlerFunc
-}
-
-// upstreamRequest is one request as the fake upstream received it.
-type upstreamRequest struct {
-	account string
-	path    string
-	header  http.Header
-	body    []byte
-}
+// unstartedCodexDaemon is a Codex daemon by what is used of each account's week, and how many seconds that still lasts.
+type unstartedCodexDaemon struct{ *codexClaimFake }
 
 func newUnstartedCodexDaemon(t *testing.T, readings map[string][2]float64) *unstartedCodexDaemon {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
-	store := accounts.CodexStore{Dir: t.TempDir()}
-	for id := range readings {
-		if err := store.SaveStored(proxyStoredOAuthAccount(id, strings.Split(id, "@")[0], time.Now().Add(time.Hour))); err != nil {
-			t.Fatal(err)
-		}
+	held := map[string]*codexClaimAccount{}
+	for id, reading := range readings {
+		held[id] = &codexClaimAccount{used: reading[0], resetAfter: int64(reading[1])}
 	}
-	d := &unstartedCodexDaemon{readings: readings, byAuth: map[string]string{}, logs: &syncBuffer{}}
-	stored := storedPoolAccounts(t, store)
-	for _, account := range stored {
-		d.byAuth[account.AuthorizationHeader()] = account.ID
-	}
-	usage := &http.Client{Transport: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		header := http.Header{"Content-Type": {"application/json"}}
-		if req.URL.Path != "/backend-api/wham/usage" {
-			return &http.Response{StatusCode: http.StatusNotFound, Header: header, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
-		}
-		d.mu.Lock()
-		reading, ok := d.readings[d.byAuth[req.Header.Get("Authorization")]]
-		d.mu.Unlock()
-		if !ok {
-			t.Errorf("usage read for an unknown credential")
-		}
-		body, _ := json.Marshal(map[string]any{
-			"plan_type": "pro",
-			"rate_limit": map[string]any{
-				"limit_reached": false,
-				"primary_window": map[string]any{
-					"used_percent": reading[0], "limit_window_seconds": 604800, "reset_after_seconds": int64(reading[1]),
-				},
-			},
-		})
-		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(bytes.NewReader(body)), Request: req}, nil
-	})}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		d.mu.Lock()
-		account := d.byAuth[r.Header.Get("Authorization")]
-		d.requests = append(d.requests, upstreamRequest{account: account, path: r.URL.Path, header: r.Header.Clone(), body: body})
-		answer := d.answer
-		d.mu.Unlock()
-		if answer != nil {
-			answer(w, r)
-			return
-		}
-		codexEgressWriteCompleted(w, account)
-	}))
-	t.Cleanup(upstream.Close)
-	d.upstream = upstream
-	upstreamURL, _ := url.Parse(upstream.URL)
-	d.server = Server{
-		AccountRef:    NewAccountRef(store, stored, usage),
-		CodexUpstream: upstreamURL,
-		Sessions:      newTestSessionStore(t),
-		SchedulerRef:  selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
-		// Scores change only when the test reads usage again (read).
-		UsageScoreTTL:         time.Hour,
-		MaxBodyBytes:          1 << 20,
-		CodexOverloadFailover: withoutCapacityRetry(),
-		Logger:                slog.New(slog.NewJSONHandler(d.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-	}.normalized()
-	d.proxy = httptest.NewServer(d.server.Handler())
-	t.Cleanup(d.proxy.Close)
-	d.read(t)
-	return d
+	return &unstartedCodexDaemon{newCodexClaimFake(t, held)}
 }
 
-// read makes the daemon read every account's usage again now, as its sweep
-// does once the 2-minute window cache has expired.
-func (d *unstartedCodexDaemon) read(t *testing.T) {
-	t.Helper()
-	d.server.AccountRef.InvalidateUsageWindowsCache()
-	d.server.AccountRef.InvalidateUsageStatusCache()
-	ctx := context.Background()
-	d.server.updateSchedulerFromUsageStatusesContext(ctx, d.server.AccountRef.UsageStatuses(ctx))
-}
-
-func (d *unstartedCodexDaemon) setReading(account string, used float64, reset int64) {
-	d.mu.Lock()
-	d.readings[account] = [2]float64{used, float64(reset)}
-	d.mu.Unlock()
+// reads has OpenAI say so of the account from now on, and the daemon read it.
+func (d *unstartedCodexDaemon) reads(account string, used float64, reset int64) {
+	d.set(account, func(a *codexClaimAccount) { a.used, a.resetAfter = used, reset })
+	d.measure()
 }
 
 // newSession sends a new session's first turn and returns the account that
@@ -301,8 +202,7 @@ func TestTheDaemonBeginsAWeekWithOneRequest(t *testing.T) {
 	if by := d.newSession(t, "new"); by != freshAccount {
 		t.Errorf("a new chat goes to %s", by)
 	}
-	d.setReading(freshAccount, 1, 604000)
-	d.read(t)
+	d.reads(freshAccount, 1, 604000)
 	if row := poolRowsOf(t, d.server)[freshAccount]; row.SelfStart != nil || d.usageStatus(t)[freshAccount]["self_start"] != nil {
 		t.Errorf("once the week runs the page still says %+v", row.SelfStart)
 	}
@@ -383,8 +283,7 @@ func TestForWhichWeekTheDaemonAsks(t *testing.T) {
 	}
 	boxFirst := func(t *testing.T, d *unstartedCodexDaemon, box *contractBox) {
 		d.server.PeerSet = boxes(box.pool)
-		d.setReading(midweekAccount, 100, 300000)
-		d.read(t)
+		d.reads(midweekAccount, 100, 300000)
 		rest(d)
 	}
 	chat := func(t *testing.T, d *unstartedCodexDaemon, id string) (by string) {
@@ -454,8 +353,7 @@ func TestForWhichWeekTheDaemonAsks(t *testing.T) {
 		"the week runs, and one on a box does not": {before: func(t *testing.T, d *unstartedCodexDaemon, _ *contractBox) string {
 			box := codexBox(t, codexWeekScore("elsewhere", 0, 604800))
 			d.server.PeerSet = boxes(box.pool)
-			d.setReading(freshAccount, 10, 300000)
-			d.read(t)
+			d.reads(freshAccount, 10, 300000)
 			box.pool.usageForDecision(time.Now().Add(5 * time.Second))
 			return ""
 		}},
@@ -493,8 +391,7 @@ func TestThePagesSayWhichWeekHasNotBegun(t *testing.T) {
 		unbegun bool
 		fuse    string
 	}{{0, 604800, true, poolFusePristine}, {1, 604000, false, poolFuseRunning}} {
-		d.setReading(freshAccount, week.used, week.left)
-		d.read(t)
+		d.reads(freshAccount, week.used, week.left)
 		row, usage := poolRowsOf(t, d.server)[freshAccount], d.usageStatus(t)
 		if got := usage[freshAccount]["weekly_unstarted"] == true; got != week.unbegun || row.WeeklyUnstarted != got || (row.State == poolStatePristine) != got || row.Fuse == nil || row.Fuse.State != week.fuse {
 			t.Errorf("a week of which %v%% is used: the usage page says %v, the pool page %+v", week.used, usage[freshAccount], row)
