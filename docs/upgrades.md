@@ -192,6 +192,18 @@ not keep established connections alive: those descriptors belong to the worker
 being replaced. For agent traffic, where one turn is one long streaming
 response, that difference is a cancelled turn.
 
+## A web server or a tunnel in front
+
+From the end of December 2026 a request that says that it was made for another machine needs a token, on a server without tenants too. It says so by `X-Forwarded-For`, `X-Real-IP` or `Forwarded`, which web servers and tunnels write. Until then it counted as this machine's own, so whoever reached the web server could spend the accounts. Without a token it now gets `401 unauthorized`, which Claude Code takes for the end of its own login.
+
+If agents reach your Subrouter that way, make a token for each of them before you upgrade. The older build takes them too.
+
+```bash
+subrouter token mint <name> --role membership   # shown once
+```
+
+Claude Code sends it when it stands in `ANTHROPIC_AUTH_TOKEN`; any other client sends `Authorization: Bearer <token>`. Pages and commands need a token with `--role admin`. Nothing changes for programs on the machine itself that call its loopback address.
+
 ## Rules
 
 - Keep the public URL stable. Codex desktop and long-running CLI processes do not reliably adopt a new base URL mid-session.
