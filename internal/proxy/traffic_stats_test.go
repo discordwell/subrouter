@@ -55,7 +55,7 @@ func TestTheTrafficPageCountsTurnsAndWhoseFailuresTheyAre(t *testing.T) {
 		t.Fatalf("%d %s", page.Code, page.Body)
 	}
 	counts := fmt.Sprintf("%d turns %+v, failed by the provider %d and here %d, streams cut here %d", got.Requests, got.Responses, got.Upstream5xx, got.Proxy5xx, got.Streams.Proxy)
-	if want := "6 turns {Class2xx:1 Class4xx:2 Class5xx:3 Other:0}, failed by the provider 2 and here 1, streams cut here 1"; counts != want {
+	if want := "6 turns {Class2xx:1 Class4xx:2 Class5xx:3 Other:0 SentOn:0}, failed by the provider 2 and here 1, streams cut here 1"; counts != want {
 		t.Errorf("the page counts %s, want %s", counts, want)
 	}
 	if got.UptimeSeconds < 59 || got.StartedAt == "" || got.Version == "" {
@@ -77,6 +77,7 @@ func TestAClientThatLeavesIsNoFailureOfTheDaemon(t *testing.T) {
 	}{
 		"its own, to a client that left":   {fails, true, TrafficSnapshot{ClientAborts: 1}},
 		"the provider's, to one that left": {passesOn, true, TrafficSnapshot{Upstream5xx: 1, Responses: broken}},
+		"its front goes to another box":    {sendsOn, false, TrafficSnapshot{Responses: TrafficByClass{SentOn: 1}}},
 		"a panic":                          {panics, false, TrafficSnapshot{Proxy5xx: 1, Responses: broken}},
 		"a panic on a socket that was open": {func(w http.ResponseWriter, r *http.Request) { markWebSocketUpgraded(r.Context()); panics(w, r) }, false,
 			TrafficSnapshot{Responses: TrafficByClass{Other: 1}}},

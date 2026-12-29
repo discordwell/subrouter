@@ -36,6 +36,7 @@ const (
 	turnBroken    outcome = "broken"     // it ended an answer, or a socket under a turn, that nobody else had ended
 	turnWrong     outcome = "wrong"      // the request was called wrong, by the provider or by this daemon: any other 4xx
 	turnElsewhere outcome = "elsewhere"  // a provider or a box said no, or nothing, or nobody had room
+	turnSentOn    outcome = "sent_on"    // the front that brought it was told which box answers it, and goes there
 )
 
 // Caller is a chat at one path, or an address where a request names no chat, and what became of its turns.
@@ -60,7 +61,7 @@ func (c *Caller) count(what outcome, now time.Time) {
 	c.Turns[what]++
 	c.Seen = now
 	switch what {
-	case turnElsewhere:
+	case turnElsewhere, turnSentOn:
 		return
 	case turnServed:
 		c.InARow = 0
@@ -229,6 +230,8 @@ func (r *trafficRecord) outcome(status int, header http.Header) outcome {
 	switch {
 	case status < http.StatusBadRequest:
 		return turnServed
+	case sentOn(status, header):
+		return turnSentOn
 	case status == http.StatusTooManyRequests, slices.Contains(nobodyHasRoom, reason),
 		header.Get(relay.AgainHeader) != "",                               // the front of another machine waits, and brings it again
 		reason == relay.ReasonNoAccount && status == http.StatusForbidden: // what is left of the week of a pinned account is its owner's
@@ -442,8 +445,8 @@ func turnWords(total map[outcome]int, strangers int) string {
 		said += " and failed none itself"
 	}
 	was := map[bool]string{true: "was", false: "were"}[total[turnWrong] == 1]
-	others := list(map[outcome]string{turnWrong: "%d " + was + " refused as a wrong request", turnElsewhere: "%d got no answer or no room from a provider or a box"},
-		turnWrong, turnElsewhere)
+	others := list(map[outcome]string{turnWrong: "%d " + was + " refused as a wrong request", turnElsewhere: "%d got no answer or no room from a provider or a box",
+		turnSentOn: "%d went on to another box"}, turnWrong, turnElsewhere, turnSentOn)
 	if strangers > 0 {
 		others = append(others, fmt.Sprintf("%d came from strangers", strangers))
 	}

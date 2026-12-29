@@ -411,6 +411,11 @@ func (s Server) handTo(p *RemotePool, r *http.Request, agentType, sessionID, pat
 	return handing{answer: answer}
 }
 
+// sentOn is an answer of goTo. Its front goes on elsewhere, so nobody was refused anything.
+func sentOn(status int, header http.Header) bool {
+	return status == http.StatusMisdirectedRequest && header.Get(relay.GoToHeader) != ""
+}
+
 // goTo sends the front of a turn to another box, or back to the daemon behind it.
 func goTo(r *http.Request, to, reason, account string) *http.Response {
 	const message = "this session's account is on another box: " + relay.GoToHeader + " names it\n"
