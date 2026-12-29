@@ -6,12 +6,14 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -162,4 +164,36 @@ func CheckHomeIsolated(t *testing.T, resolve func() (map[string]string, error)) 
 	if entries, err := os.ReadDir(decoy); err != nil || len(entries) != 0 {
 		t.Fatalf("the probe run wrote into the decoy: entries=%v err=%v", entries, err)
 	}
+}
+
+// reservedAddresses are those that a test of this run has already. Two workers
+// may serve one address (setReusePort in cmd/subrouter), so of two tests with
+// the same one neither would be refused it, and each would hear the other's
+// worker.
+var reservedAddresses sync.Map
+
+// ReserveAddress returns a loopback address that nothing listens on, for a
+// listener that a test opens later, or closes and opens again. The port is
+// below the ones that the kernel gives to a socket that asks for any port
+// (32768 and up on Linux, 49152 and up on macOS), so neither another listener
+// nor an outgoing connection can be given it in between.
+func ReserveAddress(t testing.TB) string {
+	t.Helper()
+	const lowest, ports = 20000, 10000
+	for range 100 {
+		address := net.JoinHostPort("127.0.0.1", strconv.Itoa(lowest+rand.IntN(ports)))
+		listener, err := net.Listen("tcp", address)
+		if err != nil {
+			continue
+		}
+		if err := listener.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, taken := reservedAddresses.LoadOrStore(address, true); taken {
+			continue
+		}
+		return address
+	}
+	t.Fatalf("found no free loopback port from %d to %d", lowest, lowest+ports-1)
+	return ""
 }
