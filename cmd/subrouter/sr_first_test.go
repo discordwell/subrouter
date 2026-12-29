@@ -99,7 +99,7 @@ func TestEveryPageSaysWhoIsFirst(t *testing.T) {
 	var out strings.Builder
 	displayUsageRows(&out, "sr", rows, false)
 	printRowNotes(&out, "sr", rows)
-	if got := out.String(); !strings.Contains(got, "first 5/64") || !strings.Contains(got, "chip-4 comes first for new Claude chats until 2030-01-05 23:00") {
+	if got := out.String(); !strings.Contains(got, "first 5/64") || strings.Contains(got, "comes first") { // his own wish, which the cell says already
 		t.Errorf("the table:\n%s", got)
 	}
 	rows[0].budget = &proxy.BudgetedEntry{First: row.First}

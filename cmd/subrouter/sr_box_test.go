@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -282,7 +283,8 @@ func TestWhatARefusalOfABoxMeans(t *testing.T) {
 	}
 }
 
-// The list says which way each box takes commands, and `sr status` names a way that takes none.
+// The list says which way each box takes commands. `sr status` speaks when none does: with one way in everything works (the owner,
+// 2026-12-29, "only have that message show up if there's something wrong").
 func TestSrBoxShowsTheWaysIn(t *testing.T) {
 	m := configMachine(t, "")
 	settings := config.Default()
@@ -307,7 +309,7 @@ func TestSrBoxShowsTheWaysIn(t *testing.T) {
 			t.Errorf("%s:\n%s", c.name, said)
 		}
 		status := m.mustRun("", "status")
-		if c.note == "" && strings.Contains(status, "Settings of this machine") || !strings.Contains(status, c.note) {
+		if cut := strings.HasPrefix(c.note, "No command"); strings.Contains(status, "Settings of this machine") != cut || strings.Contains(status, cmp.Or(c.note, "one way in")) != cut {
 			t.Errorf("%s, sr status:\n%s", c.name, status)
 		}
 	}

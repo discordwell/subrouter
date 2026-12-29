@@ -49,7 +49,6 @@ func (r srRunner) serverStatusFor(ctx context.Context, server srServerConfig) er
 			printRowNotes(r.out, r.programOrSubrouter(), rows)
 		}
 		printAccountCountSummary(r.out, rows)
-		printKimiCLIOnlyStatusHint(r.out, rows)
 		for _, section := range sections {
 			<-section.done
 			_, _ = r.out.Write(section.out.Bytes())

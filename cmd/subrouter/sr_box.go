@@ -70,6 +70,9 @@ func (r srRunner) listBoxes(ctx context.Context) error {
 	return nil
 }
 
+// oneWayIn stands in the line on a box that takes commands by one of its two ways.
+const oneWayIn = " has no second way in: "
+
 // boxNotes names each way to a box that takes no command, when one that the record has should. While this machine is off the
 // tailnet nobody can say of a Tailscale address whether it works.
 func boxNotes(report proxy.SettingsReport) (lines []string) {
@@ -83,9 +86,9 @@ func boxNotes(report proxy.SettingsReport) (lines []string) {
 		case near == "" && ways.Address == "":
 			continue
 		case ways.Near == "":
-			lines = append(lines, fmt.Sprintf("%s has no second way in: over Tailscale it takes commands, and at its address %s.", name, ways.Address))
+			lines = append(lines, fmt.Sprintf("%s"+oneWayIn+"over Tailscale it takes commands, and at its address %s.", name, ways.Address))
 		case ways.Address == "":
-			lines = append(lines, fmt.Sprintf("%s has no second way in: at its address it takes commands, and over Tailscale %s.", name, ways.Near))
+			lines = append(lines, fmt.Sprintf("%s"+oneWayIn+"at its address it takes commands, and over Tailscale %s.", name, ways.Near))
 		default:
 			lines = append(lines, fmt.Sprintf("No command reaches %s: at its address %s, and over Tailscale %s.", name, ways.Address, ways.Near))
 		}

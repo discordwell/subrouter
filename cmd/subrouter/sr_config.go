@@ -175,7 +175,9 @@ func (r srRunner) printSettingsNotes(ctx context.Context) {
 	if err != nil || !available {
 		return // the table came from the same daemon, so it is one from before the page
 	}
-	if notes := settingsNotes(report, r.programOrSubrouter()); len(notes) > 0 {
+	// A box with one way in works, so sr doctor and sr box say that.
+	works := func(note string) bool { return strings.Contains(note, oneWayIn) }
+	if notes := slices.DeleteFunc(settingsNotes(report, r.programOrSubrouter()), works); len(notes) > 0 {
 		fmt.Fprintf(r.out, "\nSettings of this machine:\n  %s\n", strings.Join(notes, "\n  "))
 	}
 	now := supervisorNow(ctx, report)
@@ -195,6 +197,14 @@ func supervisorNow(ctx context.Context, report proxy.SettingsReport) (now superv
 		return supervisorStatus{}
 	}
 	return now
+}
+
+// onTrial is what the trial of a new build shows, "" when none goes on.
+func (now supervisorStatus) onTrial() string {
+	if now.Trial == nil || now.Trial.Good {
+		return ""
+	}
+	return now.Trial.Says
 }
 
 // oldSupervisor is a supervisor from before 2026-12-27, which can't change its own build: its process has to start anew for that.
