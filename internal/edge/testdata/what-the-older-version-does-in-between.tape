@@ -6,8 +6,8 @@ turn x1 gpt-5.6-codex -> 200 hello from copper (x-subrouter-account codex-owner-
 the laptop goes back to the older version. There meadow is removed, lantern signs in, and every login is renewed
 Removed Claude profile: meadow
 he runs [claude addr lantern --new]
-  provider renews harbor
   provider renews copper
+  provider renews harbor
   provider messages as harbor (model claude-opus-5-6)
 turn s1 claude-opus-5-6 -> 200 hello from harbor (x-subrouter-account harbor; x-subrouter-pool local)
   provider responses as copper (model gpt-5.6-codex)

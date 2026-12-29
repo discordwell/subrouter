@@ -2,7 +2,6 @@
   provider renews bx
   provider messages as m1 (model claude-opus-5-6)
 turn home claude-opus-5-6 -> 200 hello from m1 (x-subrouter-account m1; x-subrouter-pool local)
-  provider messages as spent-two (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider messages as b1 (model claude-opus-5-6)
 turn s0 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
   provider messages as b1 (model claude-fable-5-2)
@@ -15,24 +14,9 @@ turn s3 claude-haiku-5 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter
 turn s4 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
   provider messages as m1 (model claude-opus-5-6)
 turn home claude-opus-5-6 -> 200 hello from m1 (x-subrouter-account m1; x-subrouter-pool local)
-  provider messages as spent-one (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider messages as spent-mac (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as spent-two (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
 box one is updated
   provider messages as b1 (model claude-opus-5-6)
-  provider messages as spent-one (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
-turn s0 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
-  provider messages as b1 (model claude-fable-5-2)
-turn s1 claude-fable-5-2 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
-  provider responses as bx (model gpt-5.6-codex)
-turn s2 gpt-5.6-codex -> 200 hello from bx (x-subrouter-account codex-owner-HASH; x-subrouter-peer one; x-subrouter-pool remote)
-  provider messages as b1 (model claude-haiku-5)
-turn s3 claude-haiku-5 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
-  provider messages as b1 (model claude-opus-5-6)
-turn s4 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
-  provider messages as m1 (model claude-opus-5-6)
-turn home claude-opus-5-6 -> 200 hello from m1 (x-subrouter-account m1; x-subrouter-pool local)
-  provider messages as b1 (model claude-opus-5-6)
 turn s0 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
   provider messages as b1 (model claude-fable-5-2)
 turn s1 claude-fable-5-2 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
@@ -45,6 +29,18 @@ turn s4 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subroute
   provider messages as m1 (model claude-opus-5-6)
 turn home claude-opus-5-6 -> 200 hello from m1 (x-subrouter-account m1; x-subrouter-pool local)
   provider messages as spent-mac (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
+  provider messages as b1 (model claude-opus-5-6)
+turn s0 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
+  provider messages as b1 (model claude-fable-5-2)
+turn s1 claude-fable-5-2 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
+  provider responses as bx (model gpt-5.6-codex)
+turn s2 gpt-5.6-codex -> 200 hello from bx (x-subrouter-account codex-owner-HASH; x-subrouter-peer one; x-subrouter-pool remote)
+  provider messages as b1 (model claude-haiku-5)
+turn s3 claude-haiku-5 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
+  provider messages as b1 (model claude-opus-5-6)
+turn s4 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
+  provider messages as m1 (model claude-opus-5-6)
+turn home claude-opus-5-6 -> 200 hello from m1 (x-subrouter-account m1; x-subrouter-pool local)
 mac: 1 resets claimed, the ended login serves by no login, a revoked token gets it has none
 one: 1 resets claimed, the ended login serves by no login, a revoked token gets 401
 two: 1 resets claimed, the ended login serves by no login, a revoked token gets 401
@@ -53,9 +49,7 @@ two: 1 resets claimed, the ended login serves by no login, a revoked token gets 
   provider renews c1
   provider renews m1
   provider renews mx
-  provider messages as spent-two (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider messages as spent-mac (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as spent-two (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
 box two is updated
   provider messages as b1 (model claude-opus-5-6)
 turn s0 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
@@ -81,6 +75,7 @@ turn s3 claude-haiku-5 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter
 turn s4 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
   provider messages as m1 (model claude-opus-5-6)
 turn home claude-opus-5-6 -> 200 hello from m1 (x-subrouter-account m1; x-subrouter-pool local)
+  provider messages as spent-mac (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
 mac: 1 resets claimed, the ended login serves by no login, a revoked token gets it has none
 one: 1 resets claimed, the ended login serves by no login, a revoked token gets 401
 two: 1 resets claimed, the ended login serves by no login, a revoked token gets 401
@@ -114,7 +109,6 @@ mac: 1 resets claimed, the ended login serves by no login, a revoked token gets 
 one: 1 resets claimed, the ended login serves by no login, a revoked token gets 401
 two: 1 resets claimed, the ended login serves by no login, a revoked token gets 401
   provider messages as spent-mac (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as spent-mac (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
 the laptop goes back
   provider messages as b1 (model claude-opus-5-6)
 turn s0 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
@@ -140,6 +134,7 @@ turn s3 claude-haiku-5 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter
 turn s4 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
   provider messages as m1 (model claude-opus-5-6)
 turn home claude-opus-5-6 -> 200 hello from m1 (x-subrouter-account m1; x-subrouter-pool local)
+  provider messages as spent-mac (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
 mac: 1 resets claimed, the ended login serves by no login, a revoked token gets it has none
 one: 1 resets claimed, the ended login serves by no login, a revoked token gets 401
   provider refuses to renew ended-two
@@ -149,9 +144,9 @@ two: 1 resets claimed, the ended login serves by no login, a revoked token gets 
   provider renews b1
   provider renews bx
   provider renews c1
-  provider renews mx
   provider renews m1
-  provider messages as spent-one (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
+  provider renews mx
+  provider messages as spent-mac (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
 box one goes back
   provider messages as b1 (model claude-opus-5-6)
 turn s0 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
@@ -177,11 +172,9 @@ turn s3 claude-haiku-5 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter
 turn s4 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
   provider messages as m1 (model claude-opus-5-6)
 turn home claude-opus-5-6 -> 200 hello from m1 (x-subrouter-account m1; x-subrouter-pool local)
-  provider messages as spent-mac (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
 mac: 1 resets claimed, the ended login serves by no login, a revoked token gets it has none
 one: 1 resets claimed, the ended login serves by no login, a revoked token gets 401
 two: 1 resets claimed, the ended login serves by no login, a revoked token gets 401
-  provider messages as spent-one (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider messages as spent-mac (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
 the laptop is updated again
   provider messages as b1 (model claude-opus-5-6)
@@ -197,7 +190,6 @@ turn s4 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subroute
   provider messages as m1 (model claude-opus-5-6)
 turn home claude-opus-5-6 -> 200 hello from m1 (x-subrouter-account m1; x-subrouter-pool local)
   provider messages as b1 (model claude-opus-5-6)
-  provider messages as spent-one (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
 turn s0 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
   provider messages as b1 (model claude-fable-5-2)
 turn s1 claude-fable-5-2 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
@@ -209,11 +201,11 @@ turn s3 claude-haiku-5 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter
 turn s4 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
   provider messages as m1 (model claude-opus-5-6)
 turn home claude-opus-5-6 -> 200 hello from m1 (x-subrouter-account m1; x-subrouter-pool local)
+  provider messages as spent-mac (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
 mac: 1 resets claimed, the ended login serves by no login, a revoked token gets it has none
 one: 1 resets claimed, the ended login serves by no login, a revoked token gets 401
 two: 1 resets claimed, the ended login serves by no login, a revoked token gets 401
   provider messages as spent-mac (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as spent-one (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
 box one is updated again
   provider messages as b1 (model claude-opus-5-6)
 turn s0 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
@@ -239,7 +231,6 @@ turn s3 claude-haiku-5 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter
 turn s4 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
   provider messages as m1 (model claude-opus-5-6)
 turn home claude-opus-5-6 -> 200 hello from m1 (x-subrouter-account m1; x-subrouter-pool local)
-  provider messages as spent-mac (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
 mac: 1 resets claimed, the ended login serves by no login, a revoked token gets it has none
 one: 1 resets claimed, the ended login serves by no login, a revoked token gets 401
 two: 1 resets claimed, the ended login serves by no login, a revoked token gets 401
