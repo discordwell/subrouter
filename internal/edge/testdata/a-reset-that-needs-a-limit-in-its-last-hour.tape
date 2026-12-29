@@ -1,27 +1,5 @@
-  provider messages as a1 (model claude-opus-5-6)
-turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subrouter-pool local)
-  provider messages as a1 (model claude-opus-5-6)
-turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subrouter-pool local)
-  provider messages as a1 (model claude-opus-5-6)
-turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subrouter-pool local)
-  provider messages as a1 (model claude-opus-5-6)
-turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subrouter-pool local)
-  provider messages as a1 (model claude-opus-5-6)
-turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subrouter-pool local)
-  provider messages as a1 (model claude-opus-5-6)
-turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subrouter-pool local)
-  provider messages as a1 (model claude-opus-5-6)
-turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subrouter-pool local)
-  provider messages as a1 (model claude-opus-5-6)
-turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subrouter-pool local)
-  provider claims week_reset_0 of a1, whose week was 60% used
-  provider messages as a1 (model claude-opus-5-6)
-turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subrouter-pool local)
-  provider messages as a1 (model claude-opus-5-6)
-turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subrouter-pool local)
-  provider messages as a1 (model claude-opus-5-6)
-turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subrouter-pool local)
-  provider messages as a1 (model claude-opus-5-6)
-turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subrouter-pool local)
-read profile: a1
-read usage: a1
+a chat meets the limit 34 minutes before the reset ends: a0 was asked 4 times: not_limited to request 1 after 0 seconds, not_limited to request 2 after 600 seconds, not_limited to request 3 after 1200 seconds, carried out to request 4 after 1560 seconds; 0 of its next 10 turns refused
+a chat meets the limit 4 minutes before the reset ends: a1 was asked 7 times: not_limited to request 1 after 0 seconds, not_limited to request 2 after 600 seconds, not_limited to request 3 after 1200 seconds, not_limited to request 4 after 1800 seconds, not_limited to request 5 after 2400 seconds, not_limited to request 6 after 3000 seconds, carried out to request 7 after 3360 seconds; 0 of its next 10 turns refused
+a chat meets the limit while Anthropic still thinks about a try: a2 was asked 4 times: not_limited to request 1 after 0 seconds, not_limited to request 2 after 600 seconds, not_limited to request 3 after 1200 seconds, carried out to request 4 after 1205 seconds; 0 of its next 10 turns refused
+read profile: a0 a1 a2
+read usage: a0 a1 a2

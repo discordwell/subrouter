@@ -865,10 +865,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 				// have.
 				if t.autoResetWaitsInPlace(req) && a.replayable() {
 					wall.decided = true
-					considerCtx, cancel := context.WithTimeout(context.WithoutCancel(req.Context()), autoResetConsiderTimeout)
-					claim := t.server.autoResetDecideAtTheWall(considerCtx, wall, autoResetTurnWaits)
-					cancel()
-					if result, answered := claim.waitFor(req.Context(), t.server.Lifecycle); answered && result.servesInPlace() {
+					if t.server.claimsAtTheWall(req.Context(), wall) {
 						if current, own := t.server.autoResetOwnAccount(t.provider, accountID); own {
 							if nextReq, replayErr := a.replay(replayReq, &current); replayErr == nil {
 								if response.Body != nil {

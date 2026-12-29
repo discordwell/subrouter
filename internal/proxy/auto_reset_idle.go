@@ -41,7 +41,7 @@ func unusedWords(meter autoResetMeter, label string) string {
 // goesBefore says why another account of the pool goes before account, which is
 // empty with no session on it, or "" when none does. An automatic claim of this
 // daemon under autoResetClaimFloor ago does, since a reading may not show it
-// yet, unless it sent nothing: such a claim is tried again every
+// yet, unless it sent nothing or is over (isOver): such a claim is tried again every
 // autoResetClaimFloor, and would keep the others waiting for good. So does an
 // account that takes new sessions, here or on a peer, with all of meter left.
 func (s Server) goesBefore(account accounts.Account, meter autoResetMeter, now time.Time) string {
@@ -51,7 +51,7 @@ func (s Server) goesBefore(account accounts.Account, meter autoResetMeter, now t
 			continue
 		}
 		last := s.autoResetLatchNow(autoResetKey(other), nil)
-		if (last.Sent || !last.Finished) && now.Sub(last.StartedAt) < autoResetClaimFloor {
+		if (last.Sent && !last.isOver() || !last.Finished) && now.Sub(last.StartedAt) < autoResetClaimFloor {
 			return fmt.Sprintf("the claim on %s started at %s, under %s ago", autoResetLabel(s.autoResetRow(other), other.ID), rfc3339(last.StartedAt), autoResetClaimFloor)
 		}
 	}

@@ -256,13 +256,45 @@ var claims = []Scenario{
 		}
 		s.lapsed()
 	}},
-	{"a-reset-that-needs-a-limit-in-its-last-hour", virtual, func(s *Stage) {
-		d := s.daemon("mac")
-		d.hold(&Account{Name: "a1", Week: 60, WeekRolls: hours(100), Resets: []*Reset{{ID: "week_reset_0", NeedsLimit: true, Ends: in(0.2)}}})
-		c := d.chat("s1", opus)
-		for range 12 {
-			c.turn()
-			time.Sleep(30 * time.Minute)
+	{"a-reset-that-needs-a-limit-in-its-last-hour", virtual, func(s *Stage) { // a try below the limit uses nothing, and is no answer to a chat that meets it
+		s.burn, s.claiming = 0.01, func(what string) time.Duration {
+			if what == "a claim" {
+				return 5 * time.Second
+			}
+			return 0
+		}
+		for n, c := range []struct {
+			words string
+			meets func(*Account) bool
+		}{
+			{"34 minutes before the reset ends", func(a *Account) bool { return time.Until(a.Resets[0].Ends) <= 34*time.Minute }},
+			{"4 minutes before the reset ends", func(a *Account) bool { return time.Until(a.Resets[0].Ends) <= 4*time.Minute }},
+			{"while Anthropic still thinks about a try", func(a *Account) bool { return len(a.claims) == 3 }},
+		} {
+			a := &Account{Name: fmt.Sprintf("a%d", n), Week: 60, WeekRolls: hours(100), Resets: []*Reset{{ID: "week_reset_0", NeedsLimit: true, Ends: time.Now().Add(3 * time.Hour)}}}
+			m := s.lab.machine(fmt.Sprintf("m%d", n))
+			m.up()
+			m.hold(a)
+			refused := 0
+			s.quietly(func() {
+				chat := m.chat(fmt.Sprintf("s%d", n), opus)
+				for range 12 {
+					chat.turn()
+					time.Sleep(10 * time.Minute)
+				}
+				for !c.meets(a) && time.Now().Before(a.Resets[0].Ends) {
+					time.Sleep(3 * time.Second) // less than a claim takes here
+				}
+				s.set(a.Name, func(a *Account) { a.Week = 100 })
+				for range 10 {
+					if chat.turn().Code != 200 {
+						refused++
+					}
+					time.Sleep(30 * time.Second)
+				}
+			})
+			s.say("a chat meets the limit %s: %s; %d of its next 10 turns refused", c.words, a.requests(), refused)
+			m.leaves()
 		}
 		s.lapsed()
 	}},

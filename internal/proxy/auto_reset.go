@@ -309,6 +309,9 @@ type autoResetNext struct {
 	what string
 	// none says why no reset can be claimed now; "" when one can.
 	none string
+	// belowLimit is a reset that needs a limit, on an account that was at none when its
+	// resets were last read (claudeGrantWaitsOnlyForALimit).
+	belowLimit bool
 }
 
 // autoResetReading is one meter as a usage reading measured it.
@@ -825,6 +828,22 @@ func (s Server) autoResetDecideAtTheWall(ctx context.Context, wall autoResetWall
 	return s.actOnAutoReset(account, f, d)
 }
 
+// claimsAtTheWall has the reset used of the account that refused a turn at wall, by the
+// rules of every wall (§93.1), while the turn waits, and reports that the turn may go
+// again on the same account. A try below the limit that was still under way is no answer
+// to this wall, so it is decided anew after one.
+func (s Server) claimsAtTheWall(ctx context.Context, wall autoResetWall) bool {
+	for {
+		consider, cancel := context.WithTimeout(context.WithoutCancel(ctx), autoResetConsiderTimeout)
+		claim := s.autoResetDecideAtTheWall(consider, wall, autoResetTurnWaits)
+		cancel()
+		result, answered := claim.waitFor(ctx, s.Lifecycle)
+		if !answered || !claim.latch.BelowLimit || result.landed || result.unsure {
+			return answered && result.servesInPlace()
+		}
+	}
+}
+
 // RunAutoReset runs a background pass every interval (autoResetPass): each
 // new usage reading of this daemon's own accounts is looked at for the
 // reading moment. It reads the rows the usage reads already published, so it
@@ -1234,7 +1253,8 @@ func (s Server) autoResetNextFor(account accounts.Account, row *AccountUsageStat
 	}
 	first := agentclaude.ResetInfo(state.status, now)
 	grant, refusal := chooseClaudeResetGrant(state.status, "", now)
-	if refusal != "" && !(moment != autoResetOnAReading && claudeGrantWaitsOnlyForALimit(state.status, grant, now)) {
+	belowLimit := claudeGrantWaitsOnlyForALimit(state.status, grant, now)
+	if refusal != "" && !(moment != autoResetOnAReading && belowLimit) {
 		if first.NotUsableWhy != "" {
 			refusal += " (its block says " + first.NotUsableWhy + ")"
 		}
@@ -1244,7 +1264,7 @@ func (s Server) autoResetNextFor(account accounts.Account, row *AccountUsageStat
 	if _, soon := aboutToExpire(grant.EndsAt, now); moment == autoResetBeforeExpiry && firstSoon && !soon {
 		return autoResetNext{none: "the reset about to expire is not the one Anthropic offers next, and only that one can be claimed", expiresAt: first.ExpiresAt}
 	}
-	return autoResetNext{kind: claudeKind(*grant), id: grant.ID, expiresAt: grant.EndsAt, left: grant.ResetsLeft, what: "clears " + strings.Join(grant.Clears, ", ")}
+	return autoResetNext{kind: claudeKind(*grant), id: grant.ID, expiresAt: grant.EndsAt, left: grant.ResetsLeft, what: "clears " + strings.Join(grant.Clears, ", "), belowLimit: belowLimit}
 }
 
 // claimAgain is the reset of the account's last claim when that is about to expire
@@ -1254,7 +1274,7 @@ func (s Server) autoResetNextFor(account accounts.Account, row *AccountUsageStat
 func (s Server) claimAgain(account accounts.Account, now time.Time) (autoResetNext, bool) {
 	last := s.autoResetLatchNow(autoResetKey(account), nil)
 	_, soon := aboutToExpire(last.ExpiresAt, now)
-	return autoResetNext{kind: autoResetKind(last.Kind), id: last.Reset, expiresAt: last.ExpiresAt}, soon && (last.usedNothing() || last.open(now))
+	return autoResetNext{kind: autoResetKind(last.Kind), id: last.Reset, expiresAt: last.ExpiresAt, belowLimit: last.BelowLimit}, soon && (last.usedNothing() || last.open(now))
 }
 
 // claudeGrantWaitsOnlyForALimit reports a next grant whose block says it

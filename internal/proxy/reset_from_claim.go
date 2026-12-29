@@ -520,12 +520,8 @@ func (t afterClaimTransport) claims(ctx context.Context, response *http.Response
 	}
 	wait, stop := context.WithTimeout(ctx, forwardedClaimWait) // the decision counts
 	defer stop()
-	consider, cancel := context.WithTimeout(context.WithoutCancel(ctx), autoResetConsiderTimeout)
-	defer cancel()
-	claim := server.autoResetDecideAtTheWall(consider, wall, autoResetTurnWaits)
 	markAutoResetWallsSeen(response)
-	result, answered := claim.waitFor(wait, server.Lifecycle)
-	return answered && result.servesInPlace()
+	return server.claimsAtTheWall(wait, wall)
 }
 
 // refusedForALimit reports an answer that says a limit of account for poolModel is used up. A turn
