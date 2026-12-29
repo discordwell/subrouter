@@ -2,123 +2,87 @@ package proxy
 
 import (
 	"bytes"
+	"fmt"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
-// Whoever reaches the public listener could spend the pooled accounts as fast as
-// he can open connections. It refuses such a flood when it is told to, and says so
-// in the log. Told to observe it refuses nothing, and the private listener, where
-// this machine's own agents come, never does.
+// Whoever reaches the public listener could spend the pooled accounts as fast as he can open connections. It refuses such a flood when
+// it is told to, by the token and not by the address, which many people may share. Told to observe it refuses nothing, and the private
+// listener, where this machine's own agents come, never does.
 func TestThePublicListenerRefusesAFloodWhenAsked(t *testing.T) {
+	as := func(headers ...string) func(int) (string, map[string]string) {
+		return func(i int) (string, map[string]string) {
+			from, all := publicRemote, map[string]string{}
+			for n := 0; n < len(headers); n += 2 {
+				if value := strings.ReplaceAll(headers[n+1], "#", fmt.Sprint(i)); headers[n] == "from" {
+					from = value
+				} else {
+					all[headers[n]] = value
+				}
+			}
+			return from, all
+		}
+	}
 	for _, row := range []struct {
 		name    string
 		mode    RateLimitMode
 		private bool
+		caller  func(i int) (from string, headers map[string]string)
 		refuses bool
 	}{
-		{"public, enforcing", RateLimitEnforce, false, true},
-		{"public, observing", RateLimitObserve, false, false},
-		{"private", RateLimitEnforce, true, false},
+		{"public, enforcing", RateLimitEnforce, false, as(), true},
+		{"public, observing", RateLimitObserve, false, as(), false},
+		{"private", RateLimitEnforce, true, as(), false},
+		{"one token from many addresses", RateLimitEnforce, false, as("from", "203.0.113.9:#", "Authorization", "Bearer one"), true},
+		{"many tokens from one address", RateLimitEnforce, false, as("Authorization", "Bearer #"), false},
+		// Found in review: the administrator's header is read first, so a new junk token beside it must not begin a new count.
+		{"one administrator with a new junk token each time", RateLimitEnforce, false, as(adminTokenHeader, "admin", "Authorization", "Bearer #"), true},
 	} {
 		var logs bytes.Buffer
-		server := Server{LocalProxyToken: "spend-token", PublicRateLimit: row.mode, Sessions: newSessionStore(t),
-			Logger: slog.New(slog.NewTextHandler(&logs, nil))}
-		listener, from := server.PublicHandler(), "203.0.113.9:5555"
+		server := Server{LocalProxyToken: "spend-token", PublicRateLimit: row.mode, Sessions: newSessionStore(t), Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+		listener := server.PublicHandler()
 		if row.private {
-			listener, from = server.Handler(), "127.0.0.1:5555"
+			listener = server.Handler()
+		}
+		isRefused := func(i int) bool { // liveness needs no token, so the limiter alone decides
+			from, headers := row.caller(i)
+			return roleRequest(listener, http.MethodGet, "/_subrouter/health", from, headers).Code == http.StatusTooManyRequests
 		}
 		refused := false
-		for range int(publicRateBurst) + 50 {
-			// Liveness needs no token, so the limiter alone decides.
-			request := httptest.NewRequest(http.MethodGet, "/_subrouter/health", nil)
-			request.RemoteAddr = from
-			answer := httptest.NewRecorder()
-			listener.ServeHTTP(answer, request)
-			refused = refused || answer.Code == http.StatusTooManyRequests
+		for i := range int(publicRateBurst) + 50 {
+			refused = isRefused(i) || refused
 		}
 		if refused != row.refuses {
 			t.Errorf("%s: refused = %v, want %v", row.name, refused, row.refuses)
 		}
+		if !row.refuses {
+			continue
+		}
 		// Nobody has asked him for a token yet, so what he sends is not written down.
-		if said := logs.String(); row.refuses && (!strings.Contains(said, "203.0.113.9") || strings.Contains(said, "/_subrouter/health")) {
+		if said := logs.String(); !strings.Contains(said, "public rate limit") || strings.Contains(said, "/_subrouter/health") || strings.Contains(said, "Bearer") {
 			t.Errorf("%s: the log says of him:\n%s", row.name, said)
+		}
+		if time.Sleep(4 * time.Second / publicRatePerSecond); isRefused(0) {
+			t.Errorf("%s: a moment later he is still refused", row.name)
 		}
 	}
 }
 
-func limiterFor(t *testing.T) (*rateLimiter, *time.Time) {
-	t.Helper()
-	clock := time.Now()
-	limiter := newRateLimiter(RateLimitEnforce, nil)
-	limiter.now = func() time.Time { return clock }
-	return limiter, &clock
-}
-
-// Whoever has used up his burst is let in again a second later, and nobody else
-// is refused for him.
-func TestABurstLocksOutNobodyForGood(t *testing.T) {
-	limiter, clock := limiterFor(t)
-	for limiter.allow("t:busy") {
-	}
-	if !limiter.allow("t:quiet") {
-		t.Error("another caller is refused for the first one's burst")
-	}
-	*clock = clock.Add(time.Second)
-	if !limiter.allow("t:busy") {
-		t.Error("a second later the first one is still refused")
-	}
-}
-
-// The token is the principal; the address is only a fallback. Keying primarily
-// on IP would let one laptop exhaust a bucket shared by everyone behind a NAT.
-func TestRatePrincipalPrefersTheTokenOverTheAddress(t *testing.T) {
-	withToken := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
-	withToken.RemoteAddr = "203.0.113.9:5555"
-	withToken.Header.Set("Authorization", "Bearer secret-value")
-
-	key, kind := ratePrincipal(withToken)
-	if kind != "token" {
-		t.Fatalf("principal kind = %q, want token", kind)
-	}
-	if strings.Contains(key, "secret-value") {
-		t.Fatalf("the raw bearer is in the bucket key (%q); a heap dump or a log line would "+
-			"leak a live credential", key)
-	}
-
-	sameTokenDifferentHost := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
-	sameTokenDifferentHost.RemoteAddr = "198.51.100.4:5555"
-	sameTokenDifferentHost.Header.Set("Authorization", "Bearer secret-value")
-	if otherKey, _ := ratePrincipal(sameTokenDifferentHost); otherKey != key {
-		t.Error("one token from two addresses got two buckets; the limit is per-connection " +
-			"rather than per-principal")
-	}
-
-	anonymous := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
-	anonymous.RemoteAddr = "203.0.113.9:5555"
-	if _, kind := ratePrincipal(anonymous); kind != "addr" {
-		t.Errorf("credential-free request keyed as %q, want the address fallback", kind)
-	}
-}
-
-// Buckets must not accumulate forever on a public endpoint, where the set of
-// source addresses is unbounded.
+// A scanner comes from any number of addresses, and what is remembered of each has an end.
 func TestIdleBucketsAreEvicted(t *testing.T) {
-	limiter, clock := limiterFor(t)
-	for i := 0; i < 100; i++ {
-		limiter.allow(string(rune('a'+i%26)) + string(rune('0'+i/26)))
-	}
-	before := len(limiter.buckets)
-
-	*clock = clock.Add(publicRateIdleEviction + time.Minute)
-	limiter.allow("t:fresh")
-
-	if len(limiter.buckets) >= before {
-		t.Fatalf("buckets grew from %d to %d after the idle window; the map is unbounded on a "+
-			"public endpoint", before, len(limiter.buckets))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		limiter := newRateLimiter(RateLimitEnforce, nil)
+		for i := range 100 {
+			limiter.allow(fmt.Sprint(i))
+		}
+		time.Sleep(publicRateIdleEviction + time.Minute)
+		if limiter.allow("fresh"); len(limiter.buckets) != 1 {
+			t.Errorf("%d callers are remembered, of whom one has asked lately", len(limiter.buckets))
+		}
+	})
 }
