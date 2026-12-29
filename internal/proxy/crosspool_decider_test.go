@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -449,26 +450,25 @@ func TestCrossPoolDecisionReportsTheRealRanking(t *testing.T) {
 			t.Fatalf("decision %v; want a cold, ranked decision: local fifteen won, the peer account measured as runner-up", d)
 		}
 	})
-	t.Run("board spill names the peer account the ranking would target", func(t *testing.T) {
-		box := incidentBox(t, 0)
-		laptop := newCrossPoolLaptop(t, incidentLocal(), box.pool)
-		board := laptop.server.poolBoard(t.Context(), "", "")
-		// Through JSON, as the board is served, so the field names are the
-		// wire's.
-		raw, err := json.Marshal(board.Spill)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var spills []map[string]any
-		if err := json.Unmarshal(raw, &spills); err != nil {
-			t.Fatal(err)
-		}
-		if len(spills) != 1 {
-			t.Fatalf("spills %s; want one (claude)", raw)
-		}
-		s := spills[0]
-		if s["prefer_peer"] != true || s["account"] != "chip-5" {
-			t.Fatalf("spill %v; want the box's burndown chip-5 as the target, with the ranking's reason", s)
+	t.Run("the board names who gets the next new chat, and on which side", func(t *testing.T) {
+		for want, box := range map[string]*contractBox{
+			"PEER chip-5":    incidentBox(t, 0),
+			"LOCAL fourteen": newContractBox(t, boxAccount{Score: crossPoolClaudeScore("p1", 0.2, 165*time.Hour)}),
+		} {
+			laptop := newCrossPoolLaptop(t, incidentLocal(), box.pool)
+			// Through JSON, whose names the page reads.
+			raw, err := json.Marshal(laptop.server.poolBoard(t.Context(), "", "").Spill)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var spills []map[string]any
+			if err := json.Unmarshal(raw, &spills); err != nil || len(spills) != 1 {
+				t.Fatalf("spills %s, %v; want one, for Claude", raw, err)
+			}
+			side := map[any]string{true: "PEER", false: "LOCAL"}[spills[0]["prefer_peer"]]
+			if got := fmt.Sprint(side, " ", spills[0]["account"]); got != want {
+				t.Errorf("the board says %s, want %s: %s", got, want, raw)
+			}
 		}
 	})
 }
