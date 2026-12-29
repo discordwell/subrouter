@@ -308,7 +308,7 @@ does not come up, or has lost accounts, changes nothing.`, run: srRunner.update}
 				printVersion(versionOut, r.programOrSubrouter())
 				return nil
 			}},
-		{words: "help", also: "-h|--help", args: "[all|<command>]", about: "Show the commands of every day, all of them, or one", marks: daily | loggedOut, run: srRunner.help},
+		{words: "help", also: "-h|-help|--help", args: "[all|<command>]", about: "Show the commands of every day, all of them, or one", marks: daily | loggedOut, run: srRunner.help},
 	}}, {"Other machines", []command{
 		{words: "box", also: "boxes|box list|box ls", about: "Show the other machines that this one's daemon knows", marks: loggedOut,
 			run: func(r srRunner, ctx context.Context, _ []string) error { return r.listBoxes(ctx) }},
