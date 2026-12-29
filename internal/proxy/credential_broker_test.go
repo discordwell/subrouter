@@ -627,166 +627,44 @@ func TestCredentialUnauthorizedJSONRecognizesWebSocketAuthFailures(t *testing.T)
 	}
 }
 
-func TestCredentialLeaseOutcomeTreatsForbiddenAsProviderScopedFailure(t *testing.T) {
-	if got := credentialLeaseOutcome(
-		accounts.ProviderCodex,
-		http.StatusForbidden,
-		nil,
-	); got != broker.LeaseProviderError {
-		t.Fatalf("403 outcome = %q, want %q", got, broker.LeaseProviderError)
-	}
-}
-
-func TestCredentialLeaseReportScopesForbiddenWithoutQuarantiningAccount(t *testing.T) {
-	report := credentialLeaseReport(
-		accounts.ProviderCodex,
-		accounts.AuthModeOAuth,
-		http.StatusForbidden,
-		nil,
-	)
-	if report.Outcome != broker.LeaseForbidden ||
-		report.CooldownScope != broker.LeaseCooldownQuota {
-		t.Fatalf("forbidden report = %+v", report)
-	}
-}
-
-func TestCredentialLeaseReportScopesClaudeOrganizationForbiddenToAccount(t *testing.T) {
-	report := credentialLeaseReport(
-		accounts.ProviderClaude,
-		accounts.AuthModeOAuth,
-		http.StatusForbidden,
-		nil,
-	)
-	if report.Outcome != broker.LeaseForbidden ||
-		report.CooldownScope != broker.LeaseCooldownAccount {
-		t.Fatalf("Claude organization forbidden report = %+v", report)
-	}
-}
-
-func TestCredentialLeaseReportScopesClaudeAPIKeyForbiddenToQuota(t *testing.T) {
-	report := credentialLeaseReport(
-		accounts.ProviderClaude,
-		accounts.AuthModeAPIKey,
-		http.StatusForbidden,
-		nil,
-	)
-	if report.Outcome != broker.LeaseForbidden ||
-		report.CooldownScope != broker.LeaseCooldownQuota {
-		t.Fatalf("Claude API-key forbidden report = %+v", report)
-	}
-}
-
-func TestCredentialLeaseReportPreservesClaudeForbiddenQuotaMetadata(t *testing.T) {
-	reset := time.Now().Add(90 * time.Minute).Truncate(time.Second)
-	modelScoped := make(http.Header)
-	modelScoped.Set("anthropic-ratelimit-unified-status", "rejected")
-	modelScoped.Set("anthropic-ratelimit-unified-7d_oi-status", "rejected")
-	modelScoped.Set("anthropic-ratelimit-unified-5h-status", "allowed")
-	modelScoped.Set("anthropic-ratelimit-unified-7d-status", "allowed")
-	modelScoped.Set(
-		"anthropic-ratelimit-unified-reset",
-		strconv.FormatInt(reset.Unix(), 10),
-	)
-
-	report := credentialLeaseReport(
-		accounts.ProviderClaude,
-		accounts.AuthModeOAuth,
-		http.StatusForbidden,
-		modelScoped,
-	)
-	if report.Outcome != broker.LeaseRateLimited ||
-		report.CooldownScope != broker.LeaseCooldownQuota ||
-		!report.RetryAt.Equal(reset) {
-		t.Fatalf("Claude quota forbidden report = %+v", report)
-	}
-}
-
-func TestCredentialLeaseReportDoesNotCoolCloudflareChallenge(t *testing.T) {
-	challenge := make(http.Header)
-	challenge.Set("Server", "cloudflare")
-	challenge.Set("Cf-Mitigated", "challenge")
-
-	report := credentialLeaseReport(
-		accounts.ProviderCodex,
-		accounts.AuthModeOAuth,
-		http.StatusForbidden,
-		challenge,
-	)
-	if report.Outcome != broker.LeaseProviderError ||
-		report.CooldownScope != "" ||
-		!report.RetryAt.IsZero() {
-		t.Fatalf("Cloudflare challenge report = %+v", report)
-	}
-}
-
-func TestCredentialLeaseReportPreservesClaudeResetAndScope(t *testing.T) {
+// What a provider's answer to a lent login means for a team's vault: how it ended, what rests, and until when. A wrong scope
+// takes a whole account from everybody for one request's refusal.
+func TestCredentialLeaseReport(t *testing.T) {
+	const claude, codex, oauth, key = accounts.ProviderClaude, accounts.ProviderCodex, accounts.AuthModeOAuth, accounts.AuthModeAPIKey
 	reset := time.Now().Add(2 * time.Hour).Truncate(time.Second)
-	modelScoped := make(http.Header)
-	modelScoped.Set("anthropic-ratelimit-unified-status", "rejected")
-	modelScoped.Set("anthropic-ratelimit-unified-7d_oi-status", "rejected")
-	modelScoped.Set("anthropic-ratelimit-unified-5h-status", "allowed")
-	modelScoped.Set("anthropic-ratelimit-unified-7d-status", "allowed")
-	modelScoped.Set(
-		"anthropic-ratelimit-unified-reset",
-		strconv.FormatInt(reset.Unix(), 10),
-	)
-	report := credentialLeaseReport(
-		accounts.ProviderClaude,
-		accounts.AuthModeOAuth,
-		http.StatusOK,
-		modelScoped,
-	)
-	if report.Outcome != broker.LeaseRateLimited ||
-		report.CooldownScope != broker.LeaseCooldownQuota ||
-		!report.RetryAt.Equal(reset) {
-		t.Fatalf("model-scoped report = %+v", report)
+	header := func(pairs ...string) http.Header {
+		h := http.Header{}
+		for i := 0; i < len(pairs); i += 2 {
+			h.Set(pairs[i], pairs[i+1])
+		}
+		return h
 	}
-
-	headerless := credentialLeaseReport(
-		accounts.ProviderClaude,
-		accounts.AuthModeOAuth,
-		http.StatusTooManyRequests,
-		nil,
-	)
-	if headerless.Outcome != broker.LeaseRateLimited ||
-		headerless.CooldownScope != broker.LeaseCooldownQuota ||
-		headerless.RetryAt.IsZero() {
-		t.Fatalf("headerless 429 report = %+v", headerless)
-	}
-}
-
-func TestCredentialLeaseReportUsesNonClaudeRetryAfter(t *testing.T) {
-	header := make(http.Header)
-	header.Set("Retry-After", "120")
-	before := time.Now()
-
-	report := credentialLeaseReport(
-		accounts.ProviderCodex,
-		accounts.AuthModeOAuth,
-		http.StatusTooManyRequests,
-		header,
-	)
-	if report.Outcome != broker.LeaseRateLimited ||
-		report.CooldownScope != broker.LeaseCooldownAccount {
-		t.Fatalf("Codex rate-limit report = %+v", report)
-	}
-	if report.RetryAt.Before(before.Add(119*time.Second)) ||
-		report.RetryAt.After(time.Now().Add(121*time.Second)) {
-		t.Fatalf("Codex retry deadline = %v, want Retry-After deadline", report.RetryAt)
-	}
-}
-
-func TestCredentialLeaseReportLeavesNonClaudeHeaderlessRetryUnset(t *testing.T) {
-	report := credentialLeaseReport(
-		accounts.ProviderCodex,
-		accounts.AuthModeOAuth,
-		http.StatusTooManyRequests,
-		nil,
-	)
-	if report.Outcome != broker.LeaseRateLimited ||
-		report.CooldownScope != broker.LeaseCooldownAccount ||
-		!report.RetryAt.IsZero() {
-		t.Fatalf("headerless Codex rate-limit report = %+v", report)
+	fableSpent := header("anthropic-ratelimit-unified-status", "rejected", "anthropic-ratelimit-unified-7d_oi-status", "rejected", "anthropic-ratelimit-unified-5h-status", "allowed",
+		"anthropic-ratelimit-unified-7d-status", "allowed", "anthropic-ratelimit-unified-reset", strconv.FormatInt(reset.Unix(), 10))
+	for name, tc := range map[string]struct {
+		provider accounts.Provider
+		mode     accounts.AuthMode
+		status   int
+		header   http.Header
+		outcome  broker.LeaseOutcome
+		scope    broker.LeaseCooldownScope
+		retry    time.Duration // 0 for no time, -1 for any
+	}{
+		"Codex forbids one request":          {codex, oauth, 403, nil, broker.LeaseForbidden, broker.LeaseCooldownQuota, -1},
+		"Claude forbids the organization":    {claude, oauth, 403, nil, broker.LeaseForbidden, broker.LeaseCooldownAccount, -1},
+		"Claude forbids a key":               {claude, key, 403, nil, broker.LeaseForbidden, broker.LeaseCooldownQuota, -1},
+		"a 403 that says Fable is spent":     {claude, oauth, 403, fableSpent, broker.LeaseRateLimited, broker.LeaseCooldownQuota, 2 * time.Hour},
+		"a 200 that says Fable is spent":     {claude, oauth, 200, fableSpent, broker.LeaseRateLimited, broker.LeaseCooldownQuota, 2 * time.Hour},
+		"a 403 of Cloudflare":                {codex, oauth, 403, header("Server", "cloudflare", "Cf-Mitigated", "challenge"), broker.LeaseProviderError, "", 0},
+		"a 429 of Claude that names no time": {claude, oauth, 429, nil, broker.LeaseRateLimited, broker.LeaseCooldownQuota, -1},
+		"a 429 of Codex with a time":         {codex, oauth, 429, header("Retry-After", "120"), broker.LeaseRateLimited, broker.LeaseCooldownAccount, 2 * time.Minute},
+		"a 429 of Codex that names no time":  {codex, oauth, 429, nil, broker.LeaseRateLimited, broker.LeaseCooldownAccount, 0},
+	} {
+		report := credentialLeaseReport(tc.provider, tc.mode, tc.status, tc.header)
+		timed := tc.retry < 0 || tc.retry == 0 && report.RetryAt.IsZero() || tc.retry > 0 && time.Until(report.RetryAt).Round(time.Minute) == tc.retry
+		if report.Outcome != tc.outcome || report.CooldownScope != tc.scope || !timed {
+			t.Errorf("%s: %+v", name, report)
+		}
 	}
 }
 
