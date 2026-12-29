@@ -85,8 +85,8 @@ func (w *worker) readSecrets() (err error) {
 	// fallback in authorizeAdmin instead, and upstream starts such a bind. A
 	// startup refusal would leave that fallback unreachable -- the daemon it
 	// governs would never run -- so upstream's startup behaviour is taken with
-	// it. What stays: a wide bind still needs a PROXY token (readProxyToken), the public
+	// it (TestAnAddressOfOtherMachinesNeedsAToken). What stays: a wide bind still needs a PROXY token (readProxyToken), the public
 	// listener needs one too (publicListenerRefusal), and admin routes are never
-	// mounted on the public listener (TestServeStartsTokenlessAdminOnAWideBind).
+	// mounted on the public listener.
 	return nil
 }
