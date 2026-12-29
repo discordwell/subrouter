@@ -685,6 +685,7 @@ func TestHandlerProxiesWebSocketWithSelectedAccountAuth(t *testing.T) {
 	}
 }
 
+// Nothing else hears it when an open Codex socket does not count among what runs on its account.
 func TestWebSocketTracksInflightUntilConnectionCloses(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
 	upstreamStarted := make(chan struct{})
@@ -2068,6 +2069,7 @@ func TestHandlerRecordsHTTPTranscriptBodies(t *testing.T) {
 	}
 }
 
+// Nothing else hears it when a transcript lacks what a message of a socket said, or which side said it.
 func TestHandlerRecordsWebSocketTranscriptMessages(t *testing.T) {
 	t.Parallel()
 	clientPayload := []byte(`{"encrypted_content":"client-ciphertext","prompt_cache_key":"cache-key"}`)

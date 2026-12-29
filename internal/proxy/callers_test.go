@@ -130,6 +130,7 @@ var callerStands = []struct {
 
 // TestWhoMayDoWhat asks the gate everything: each set of tokens, each place, each credential, each thing to ask for. What it
 // answered on 2026-12-23 stands in testdata/callers.txt, a letter for each thing that is granted.
+// Nothing else hears it when a person whom Tailscale names may no longer bring in a login.
 func TestWhoMayDoWhat(t *testing.T) {
 	onTailnetForTest(t, true)
 	names, pools, secrets := callerPools(t)

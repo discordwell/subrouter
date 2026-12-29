@@ -864,6 +864,8 @@ func TestASubagentHasItsOwnPlace(t *testing.T) {
 
 // One token for a client machine: minted at one box it is good at both, and
 // withdrawn at either it is good at neither. It opens turns and nothing else.
+// Beside the lists of who may ask what (TestWhoMayDoWhat, TestTheInternetReachesOnlyWhatIsListedHere) nothing else hears it when a
+// box shows its clients, or where a chat is, to whoever asks.
 func TestAClientsTokenIsGoodAtEveryBoxAndForTurnsOnly(t *testing.T) {
 	p := newPair(t, map[string]string{"ann": boxUsage(0)}, map[string]string{"bee": boxUsage(0)}, nil, nil)
 	for _, box := range []*pairBox{p.a, p.b} {

@@ -484,6 +484,7 @@ func startsOnTheFirst(s *Server) {
 
 // A turn that lost its sealed items and then meets a limit goes to the next account as it is now. It was made anew from
 // what the client had sent, and the client got a 400 although an account had room.
+// Nothing else hears it when what another provider sealed stays in the turn, here or at the next account.
 func TestARepairedTurnStaysRepairedOnTheNextAccount(t *testing.T) {
 	stage := newAzureStage(t, 2, func(w http.ResponseWriter, call azureCall, nth int) {
 		switch {

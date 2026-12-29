@@ -424,6 +424,7 @@ func TestCrossPoolRanksLocalLessWhatItsOwnerKeeps(t *testing.T) {
 // produce. A cold session whose own account still outranks every eligible peer
 // account says cold, names the peer runner-up, and stays; the board's spill,
 // asked where a new session would go, names the peer account it would target.
+// Only this and TestAPeersOwnStartIsShownAndRanksNothing hear it when the board asks no other box who gets the next new chat.
 func TestCrossPoolDecisionReportsTheRealRanking(t *testing.T) {
 	t.Run("cold session, local wins: the line says cold and names the runner-up", func(t *testing.T) {
 		weak := crossPoolClaudeScore("p1", 0.2, 165*time.Hour)

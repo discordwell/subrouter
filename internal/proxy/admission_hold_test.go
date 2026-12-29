@@ -63,6 +63,7 @@ func gateHolds(gate *admissionControl, active, queued int) bool {
 
 // The only account has six turns in flight and 64 queued. The 71st turn gets no answer while the queue is full, and is
 // served once the six finish and the queue drains. Every turn is a 200.
+// Nothing else in this package hears it when a turn that never waited gives back a place among those that wait.
 func TestTheTurnAFullAdmissionQueueTurnsAwayIsHeldUntilASlotFrees(t *testing.T) {
 	gate := testAdmissionControl(fewTurns, defaultAdmissionQueue)
 	release := make(chan struct{})
