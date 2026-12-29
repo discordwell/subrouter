@@ -6,6 +6,8 @@ package main
 // newer one, and nobody was told.
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"io"
 	"net/http"
@@ -272,15 +274,22 @@ func TestARevokedSetupTokenIsNotPushed(t *testing.T) {
 
 // The daemon makes another profile the active one every few minutes, and a push
 // takes a login that renews itself off this machine. So with two profiles it
-// asks for the name (found 2026-12-29).
+// asks for the name, and a script is told the names and stops (found 2026-12-29).
 func TestAPushWithoutANameTakesNoneOfTwoProfiles(t *testing.T) {
 	m := noDefaultMachine(t, "home")
 	m.addOAuthProfile("work")
 	m.addOAuthProfile("play")
 	out, err := m.run("sr", "claude", "push")
-	if err == nil || m.boxes["home"].importsSeen() != 0 {
+	if err == nil || !strings.Contains(err.Error(), "play, work") || m.boxes["home"].importsSeen() != 0 {
 		t.Fatalf("%d logins were sent (%v)\n%s", m.boxes["home"].importsSeen(), err, out)
 	}
 	m.requireRefreshToken("work")
 	m.requireRefreshToken("play")
+	for typed, want := range map[string]string{"2\n": "work", "play\n": "play", "\n": "", "3\n": "out of range"} {
+		var asked bytes.Buffer
+		name, err := claudeRunner{store: agentclaude.DefaultStore(), in: strings.NewReader(typed), out: &asked}.loginToPush(true)
+		if err != nil && !strings.Contains(err.Error(), cmp.Or(want, "no error")) || err == nil && name != want || !strings.Contains(asked.String(), "1) play\n  2) work\n") {
+			t.Errorf("%q chooses %q (%v), want %q\n%s", typed, name, err, want, asked.String())
+		}
+	}
 }

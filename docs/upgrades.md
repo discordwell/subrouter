@@ -233,6 +233,12 @@ subrouter token mint <name> --role membership   # shown once
 
 Claude Code sends it when it stands in `ANTHROPIC_AUTH_TOKEN`; any other client sends `Authorization: Bearer <token>`. Pages and commands need a token with `--role admin`. Nothing changes for programs on the machine itself that call its loopback address.
 
+## Commands that answer differently
+
+- `sr claude push` without a name asks which login goes when there are several. It took the active one, which the daemon changes every few minutes. Without a terminal it sends nothing, names the logins and ends with an error, so a script has to say `sr claude push <name>`. The only login of a machine goes without a question, as before.
+- `sr claude` starts on this machine's pool and asks nothing, also where a box is known. `sr claude <name>` begins its chats on that login while it takes chats, and they go on in the pool when it has run out.
+- `sr naked claude` runs on your own login, also where your shell or `settings.json` leads Claude Code to Subrouter.
+
 ## Rules
 
 - Keep the public URL stable. Codex desktop and long-running CLI processes do not reliably adopt a new base URL mid-session.
