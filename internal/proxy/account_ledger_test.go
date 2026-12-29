@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/internal/ledger"
 	"github.com/discordwell/subrouter/internal/tokencount"
@@ -223,6 +224,12 @@ func TestEachBudgetIsCountedByWhatEndedIt(t *testing.T) {
 	}
 }
 
+// writtenBefore is a week and a day as the build of 2026-12-29 wrote them. The ledger is kept for ever, so each later build reads
+// these names, or `sr stats` begins anew.
+const writtenBefore = `{"p":"codex","a":"alpha@example.com","from":1795478400,"to":1796083200,"given":1,"used":0.5,"end":"rolled","roll":1796083200,"did":{"gpt-6.3-astra":{"i":14000000}}}
+{"p":"codex","a":"alpha@example.com","d":"2026-11-30","m":"gpt-6.3-astra","n":2,"i":2000000}
+`
+
 // Behaviours of the ledger's file: it outlives the records that it is made from, and holds each thing once, whenever the
 // daemon stops, and with two workers at it.
 func TestTheLedgerKeepsWhatTheRecordsForgetAndHoldsItOnce(t *testing.T) {
@@ -257,11 +264,11 @@ func TestTheLedgerKeepsWhatTheRecordsForgetAndHoldsItOnce(t *testing.T) {
 		t.Errorf("the ledger holds something twice:\n%s", strings.Join(sorted, "\n"))
 	}
 	// Two workers that looked at the same moment write the same lines, and one may die in the middle of its own.
-	if err := os.WriteFile(filepath.Join(world.folder, ledger.File), []byte(strings.Repeat(written(), 2)+`{"p":"codex","a":"al`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(world.folder, ledger.File), []byte(writtenBefore+strings.Repeat(written(), 2)+`{"p":"codex","a":"al`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	budgets, worked := world.ask(world.daemon(1675))
-	var want []string
+	want := []string{"-168-0 rolled 0.5 of 1.0 did 14"}
 	for week := range 9 {
 		want = append(want, fmt.Sprintf("%d-%d rolled 0.5 of 1.0 did 14", week*168, week*168+168))
 	}
@@ -269,8 +276,8 @@ func TestTheLedgerKeepsWhatTheRecordsForgetAndHoldsItOnce(t *testing.T) {
 	if !slices.Equal(budgets, want) {
 		t.Errorf("after ten weeks the page has\n%s, want\n%s", strings.Join(budgets, "\n"), strings.Join(want, "\n"))
 	}
-	if worked != 2*69 { // the 70th day still runs
-		t.Errorf("the page counts %d half days of work, want those of the 69 whole days", worked)
+	if worked != 2*70 { // the day before, and of these 70 the last still runs
+		t.Errorf("the page counts %d half days of work, want those of the 70 whole days", worked)
 	}
 	// Two days after a reset nothing is written of the week that it cut off, since the page may go back to it.
 	if err := os.Remove(filepath.Join(world.folder, ledger.File)); err != nil {
@@ -288,5 +295,29 @@ func TestTheLedgerKeepsWhatTheRecordsForgetAndHoldsItOnce(t *testing.T) {
 	}
 	if budgets, _ := world.ask(world.daemon(200)); budgets[0] != "0-130 surprise 0.4 of 1.0" || strings.Count(written(), "\n") != 1 {
 		t.Errorf("a week that came back is %q, and the ledger has\n%s", budgets, written())
+	}
+}
+
+// `sr stats` has the ledgers of the boxes beside that of this machine, each under its box's name. A box that gives none is named
+// too, or its accounts would be missing without a word.
+func TestTheLedgersOfTheBoxesAreOnThePage(t *testing.T) {
+	here, there := newLedgerWorld(t, accounts.ProviderCodex), newLedgerWorld(t, accounts.ProviderCodex)
+	there.read(0, 50, 0, 0.4, 168)
+	its := there.daemon(50).Handler()
+	box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.RemoteAddr, r.Host = "127.0.0.1:1234", "127.0.0.1"
+		its.ServeHTTP(w, r)
+	}))
+	defer box.Close()
+	server := here.daemon(50)
+	server.PeerSet = boxes(boxOf(config.Box{Name: "attic", Address: box.URL, Token: "token"}), boxOf(config.Box{Name: "gone", Address: "http://127.0.0.1:1", Token: "token"}))
+	answer := httptest.NewRecorder()
+	server.Handler().ServeHTTP(answer, loopbackRequest(http.MethodGet, AccountLedgerPath+"?boxes=1", ""))
+	var page ledger.Page
+	if err := json.Unmarshal(answer.Body.Bytes(), &page); err != nil || len(page.Boxes) != 2 {
+		t.Fatalf("%v: %s", err, answer.Body)
+	}
+	if attic, gone := page.Boxes[0], page.Boxes[1]; attic.Box != "attic" || attic.Unread != "" || len(attic.Lines) != 1 || gone.Box != "gone" || gone.Unread == "" {
+		t.Errorf("of a box that answers the page has %+v, and of one that does not %+v", attic, gone)
 	}
 }
