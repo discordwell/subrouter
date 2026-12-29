@@ -69,6 +69,10 @@ var Policies = map[string]func() Policy{
 type Pool struct {
 	Now      time.Time
 	Accounts []*Reading
+	// From is where the session comes from that is to be placed (Session.From), and
+	// Came the work that came from each source by the hour, the last one not yet full.
+	From string
+	Came map[string][]float64
 }
 
 // Reading is an account as last read: shares used in whole percents, as the
@@ -106,7 +110,10 @@ func (r *Reading) keepsBack(now time.Time) bool {
 // Length has passed, on one account while that account can pay. Width is how
 // many conversations it is, each with a prompt cache of its own.
 type Session struct {
-	Model  string
+	Model string
+	// From is where its agent runs: home, or elsewhere. Work from elsewhere comes in
+	// at a box and never reaches an account of home's own. Empty is home.
+	From   string
 	Width  int
 	Start  time.Time
 	Length time.Duration

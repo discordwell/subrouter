@@ -103,6 +103,9 @@ func (w *world) refill(a *Account, m *Meter) {
 	if m == a.Week() {
 		book := w.books[a.Provider]
 		book.Lost += m.Left()
+		if a.Daemon == home {
+			book.LostHome += m.Left()
+		}
 		book.Rolled += m.Used
 		book.Rolls++
 		if since, empty := w.dry[a]; empty {

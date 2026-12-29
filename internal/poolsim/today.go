@@ -16,6 +16,10 @@ import (
 // against the ones its peers publish. The peers know of each other, not of home.
 const home = "laptop"
 
+// elsewhere is where agents on other machines are. They come in at a box, so they
+// reach the boxes' accounts and none of home's, and none counts double for them.
+const elsewhere = "elsewhere"
+
 // Today is the router as it runs. The ranking is selectacct's comparator on
 // internal/budget, and when a reset is claimed is internal/proxy's rule
 // (proxy.ResetDesk), each daemon deciding for its own accounts. Only the glue
@@ -32,6 +36,8 @@ type Today struct {
 	// budget says what an account holds, and on which side of a refill a reset is
 	// used.
 	budget *Budget
+	// rule is how home counts its own accounts, nil as the router does.
+	rule *Rule
 }
 
 type daemon struct {
@@ -128,14 +134,21 @@ func knownTo(daemon string, p *Pool, all []proxy.DeskAccount) []proxy.DeskAccoun
 }
 
 // Place implements Policy: every daemon offers its accounts, as internal/proxy has them do, and
-// home takes the best, with its own counting double.
+// home takes the best, with its own counting double. For work from elsewhere the boxes
+// alone are asked, and nothing counts double.
 func (t *Today) Place(p *Pool, model string) string {
 	t.observe(p)
 	provider, best := ProviderOf(model), budget.Offer{Standing: budget.Spent}
 	for _, name := range t.order {
+		if p.From == elsewhere && name == home {
+			continue
+		}
 		own := t.scheduler(p, name).ForModel(model)
 		for _, a := range candidatesOf(p, provider, name) {
-			offer := own.Offer(a, p.Now).SeenHere(name == home)
+			offer := own.Offer(a, p.Now)
+			if p.From != elsewhere {
+				offer = t.rule.seen(offer, name == home, provider, p)
+			}
 			if verdict := own.NewSessionVerdict(provider, a.ID, p.Now); !verdict.Eligible && verdict.Reason != selectacct.VerdictAtCap {
 				continue
 			}
@@ -163,7 +176,10 @@ func (t *Today) scheduler(p *Pool, name string) selectacct.Scheduler {
 	}
 	budgets := map[string]*budget.Account{}
 	for _, a := range p.Accounts {
-		if holds := t.budget.read(p, a); a.Daemon == name && holds != nil {
+		if a.Daemon != name {
+			continue
+		}
+		if holds := t.budget.read(p, a); holds != nil {
 			budgets[selectacct.ScoreKey(a.Provider, a.ID)] = holds
 		}
 	}

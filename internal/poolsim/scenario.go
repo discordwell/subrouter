@@ -17,6 +17,14 @@ type Scenario struct {
 	Length      time.Duration
 	Accounts    []Account
 	Demand      Curve
+	// Elsewhere is the demand of agents on other machines, which reach the boxes'
+	// accounts only. Empty, all work comes from home.
+	Elsewhere Curve
+	// Shut is when the laptop is off, in order: its agents stop, and nobody reaches
+	// its accounts.
+	Shut []Spell
+	// came is the work by the hour before the start.
+	came map[string][]float64
 	// Seed draws other sessions for the same demand.
 	Seed   uint64
 	Events []Event
@@ -35,7 +43,28 @@ type past struct{ week, fable []float64 }
 
 func (sc Scenario) ticks() int { return int(sc.Length / step) }
 
+// A Spell is a stretch of a run, in hours from its start.
+type Spell struct{ From, To int }
+
 func (sc Scenario) sessions() []Session {
+	if sc.Elsewhere != nil {
+		here, there := sc, sc
+		here.Elsewhere, there.Elsewhere, there.Demand, there.Seed = nil, nil, sc.Elsewhere, sc.Seed+1<<40
+		out := here.sessions()
+		for i := range out {
+			for _, off := range sc.Shut {
+				if left := sc.Start.Add(time.Duration(off.From) * time.Hour).Sub(out[i].Start); left > 0 {
+					out[i].Length = min(out[i].Length, left)
+				}
+			}
+		}
+		for _, s := range there.sessions() {
+			s.From = elsewhere
+			out = append(out, s)
+		}
+		slices.SortStableFunc(out, func(a, b Session) int { return a.Start.Compare(b.Start) })
+		return out
+	}
 	if len(sc.Burns) == 0 {
 		return sc.Demand.sessions(sc.Start, sc.ticks(), sc.Seed, sc.Fanned, meanRate)
 	}

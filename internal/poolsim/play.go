@@ -3,6 +3,7 @@ package poolsim
 import (
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -41,6 +42,9 @@ type Tally struct {
 	// Lost is budget still unspent when a week refilled for free; Rolled is
 	// what those refills returned.
 	Lost, Rolled float64
+	// LostHome is the part of Lost on home's own accounts, EndHome the part of AtEnd,
+	// and RefusedHome the part of Refused that home's agents asked for.
+	LostHome, EndHome, RefusedHome float64
 	// Rolls counts those refills, and Dry the hours before each in which the
 	// account was already empty, under 1% of its week.
 	Rolls int
@@ -83,6 +87,8 @@ type job struct {
 	stuck time.Time
 }
 
+type asked struct{ from, model string }
+
 // run is one policy playing one scenario.
 type run struct {
 	*world
@@ -92,8 +98,8 @@ type run struct {
 	// lapse is the tick of each provider's last expiry.
 	lapse map[accounts.Provider]int
 	// full names the models the policy has refused since the last sweep or
-	// claim: asking again would get the same answer.
-	full map[string]bool
+	// claim, by where the session came from: asking again would get the same answer.
+	full map[asked]bool
 	// ages is how old the sessions were that ran (selectacct's NoteAges).
 	ages budget.Burned
 }
@@ -112,7 +118,10 @@ func Play(sc Scenario, policy Policy) (map[accounts.Provider]*Tally, error) {
 }
 
 func newRun(sc Scenario, policy Policy) *run {
-	r := &run{world: newWorld(sc), policy: policy, pool: &Pool{}}
+	r := &run{world: newWorld(sc), policy: policy, pool: &Pool{Came: map[string][]float64{}}}
+	for at, hours := range sc.came {
+		r.pool.Came[at] = slices.Clone(hours)
+	}
 	_, r.lapse = sc.idle()
 	for _, a := range r.accounts {
 		r.pool.Accounts = append(r.pool.Accounts, &Reading{Account: Account{ID: a.ID, Provider: a.Provider, Daemon: a.Daemon, Reserve: a.Reserve}})
@@ -135,6 +144,9 @@ func (r *run) close() (map[accounts.Provider]*Tally, error) {
 	for _, a := range r.accounts {
 		w := a.Week()
 		r.books[a.Provider].AtEnd += w.Left()
+		if a.Daemon == home {
+			r.books[a.Provider].EndHome += w.Left()
+		}
 		r.books[a.Provider].Earned += w.Size * (1 - w.Rolls.Sub(r.now).Hours()/w.Window.Hours())
 	}
 	for provider, book := range r.books {
@@ -147,6 +159,14 @@ func (r *run) close() (map[accounts.Provider]*Tally, error) {
 
 func (r *run) tick(tick int) error {
 	r.advance(tick)
+	if tick%int(time.Hour/step) == 0 {
+		for _, from := range []string{home, elsewhere} {
+			for provider := range r.books {
+				at := workOf(from, provider)
+				r.pool.Came[at] = append(r.pool.Came[at], 0)
+			}
+		}
+	}
 	for provider, book := range r.books {
 		if tick == r.lapse[provider] {
 			book.AfterExpiry = r.held(provider)
@@ -215,7 +235,7 @@ func (r *run) sweep() {
 		f.Forget()
 	}
 	r.forgotten = false
-	r.pool.Now, r.full = r.now, map[string]bool{}
+	r.pool.Now, r.full = r.now, map[asked]bool{}
 	for i, a := range r.accounts {
 		r.pool.Accounts[i].Down = r.isDown(a)
 		if !r.stale.After(r.now) {
@@ -260,7 +280,7 @@ func (r *run) claim(i int) bool {
 	book.Claims++
 	book.GivenBack += a.claim(r.now)
 	r.read(i)
-	r.full = map[string]bool{}
+	r.full = map[asked]bool{}
 	return true
 }
 
@@ -270,6 +290,8 @@ func (r *run) work(j *job) error {
 	book := r.books[ProviderOf(j.Model)]
 	want := j.Rate * step.Hours()
 	book.Asked += want
+	hours := r.pool.Came[workOf(j.From, ProviderOf(j.Model))]
+	hours[len(hours)-1] += want
 	if j.Model == Fable {
 		book.FableAsked += want
 	}
@@ -321,6 +343,9 @@ func (r *run) work(j *job) error {
 		r.leave(j)
 	}
 	book.Refused += max(0, want)
+	if j.From != elsewhere {
+		book.RefusedHome += max(0, want)
+	}
 	return nil
 }
 
@@ -334,12 +359,13 @@ func (r *run) leave(j *job) {
 // place asks the policy for an account. It takes no for an answer, and a
 // second try at an account the session already met the limit of in this step.
 func (r *run) place(j *job, tried map[int]bool) (bool, error) {
-	if r.full[j.Model] {
+	if r.full[asked{j.From, j.Model}] {
 		return false, nil
 	}
+	r.pool.From = j.From
 	id := r.policy.Place(r.pool, j.Model)
 	if id == "" {
-		r.full[j.Model] = true
+		r.full[asked{j.From, j.Model}] = true
 		return false, nil
 	}
 	for i, a := range r.accounts {
