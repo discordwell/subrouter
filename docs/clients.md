@@ -38,6 +38,17 @@ What you type behind that goes to the agent: `sr claude --resume <id>`, `sr code
 
 **Your settings come along.** Hooks, permissions and status line of your own Claude Code count in a pooled one too. Skills, commands, output styles, `CLAUDE.md` and trusted folders do so in `sr claude proxy` alone, since `sr claude` runs in the folder of an account. Plain `claude` after `sr setup` has all of them. They are handed over for that start, and your files are only read. What names another address or login is left out. `SUBROUTER_CLAUDE_USER_SETTINGS=0` leaves your settings out.
 
+### Wait longer for room
+
+When a provider has no room for a model, a turn is tried again for some seconds, or some minutes for a long Codex chat, and then the agent hears of it. To have the turns of one start wait at their account for longer:
+
+```bash
+sr claude --retry-max-wait 20m
+sr codex --retry-max-wait 10m
+```
+
+`--retry-interval 2s` sets the pause between the tries, and `sr codex --persist-capacity` tries each second for 4 minutes. `sr config set overload_wait 20m` does it for every Claude turn. Claude Code itself ends a request after some minutes and sends it again, and then a new wait begins.
+
 ### The account below the prompt
 
 In a chat of `sr claude proxy`, a line under your own status line says which account serves it and what is left of that. `sr sessions` then knows the chat's folder too, and whether it still runs. To have both for each chat that `sr claude` starts:

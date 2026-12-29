@@ -69,6 +69,8 @@ sr config set pay_when_plans_are_spent on
 - Where no machine has a plan of Claude, its keys serve without a word, and so do those of OpenAI where none has a Codex plan. `off` ends that too.
 - What you start by its name needs no word: a chat that names its key, `sr az codex`, `sr oai codex` and `sr claude-aws`. Nor do the other providers on this page, which have nothing but keys.
 
+**Extra usage at Claude** needs its own word, wherever it is on: `sr config set pay_when_plans_are_spent extra_usage`. That is `on`, and has a Claude account that is past a limit go on with the extra usage that you turned on at claude.ai, after every plan and after a saved reset that may be used. `sr status` says `on extra usage` then. A request that meets the limit on its way is billed by Anthropic whatever stands here.
+
 **The credits of a Codex account** are no such case. An account that has some goes on with them after its limit, once no plan has room, and `sr status` says `on credits`. Nobody has seen yet what OpenAI answers there: what the program does rests on OpenAI's usage page.
 
 **Codex.** Set these for the daemon:

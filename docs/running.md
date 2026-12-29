@@ -87,7 +87,7 @@ A chat that moves loses its cache, and an error can end an agent's work. So Subr
 |---|---|
 | Your network is gone, or the provider does not answer (500, 502, 503, 504) | It holds the request and tries again after 1, 2, 4 and then up to 30 seconds, for 8 minutes. Then the agent gets an error that it tries again. On Codex's socket it holds nothing, and Codex tries again by itself |
 | Name lookups fail | It uses the last address that worked, for up to a week |
-| The provider is overloaded (529) | Two more tries on the same account. Then the agent gets the 529 and tries again |
+| The provider is overloaded (529) | Two more tries on the same account. Then the agent gets the 529 and tries again. With `overload_wait` the turn waits here instead, for as long as you say |
 | "Too many requests", for a moment | The chat keeps its account and waits for up to a minute |
 | A limit is spent, or a login is refused | Another account answers, and the chat stays there |
 | Claude refuses a request with a 403 that says nothing of the account | Another account answers this one request, and the chat keeps its own. If all here refuse, the next box is asked, and the chat goes there only if that one answers |
@@ -102,7 +102,7 @@ With Claude Code, set `CLAUDE_CODE_RETRY_WATCHDOG=1` if your machine sleeps or l
 | Command | What it says |
 |---|---|
 | `sr status` | the accounts, and below them what only you can do |
-| `sr sessions` | the chats of the last day, each with the account that serves it, its folder, whether it runs, and its tokens with what they would cost. Folder and state are known for [the chats that `sr` remembers](clients.md#the-account-below-the-prompt) |
+| `sr sessions` | the chats of the last day, each with the account that serves it, its folder, whether it runs, and its tokens with what they would cost. `counted since` stands at a chat that is older than the counting. Folder and state are known for [the chats that `sr` remembers](clients.md#the-account-below-the-prompt) |
 | `sr errors` | what the providers refused lately, and what every account had left then |
 | `sr doctor` | whether requests can flow, what stands in the way, and whether the command and the daemon are of one build |
 | `sr daemon`, `sr daemon logs` | whether it runs, and its log |
@@ -126,20 +126,26 @@ All settings are in one file, `config.json` in the folder. `sr config` prints ea
 | `public_admin` | `false` | whether commands are taken there from the internet |
 | `token` | none | if it is set, programs on this machine have to send it too. `sr claude` and `sr codex` do. Plain `codex` cannot |
 | `tailscale_access.users`, `tailscale_access.tags` | nobody | people or tags of your tailnet who may give commands |
-| `claim_resets` | `false` | whether [saved resets](resets.md) are used by themselves. While it is not set, upstream's `--reset-credit-autospend spend` on the service counts as `true` |
+| `claim_resets` | `false` | whether [saved resets](resets.md) are used by themselves. While it is not set, upstream's `--reset-credit-autospend spend` on the service has Codex's used, and Claude's not |
 | `start_codex_weeks` | `false` | whether the daemon begins a Codex week that has not begun |
-| `pay_when_plans_are_spent` | not set | `on` lets [what costs money by use](providers.md#a-paid-way-out) answer once no plan has room. Not set, that is so only where no machine has a plan of that provider. `off` is never |
+| `pay_when_plans_are_spent` | not set | `on` lets [what costs money by use](providers.md#a-paid-way-out) answer once no plan has room. Not set, that is so only where no machine has a plan of that provider. `extra_usage` is `on`, and lets the extra usage of a Claude plan serve too. `off` is never |
 | `spare_scarce_models` | `auto` | whether other chats leave room for [Fable](accounts.md#fable-opus-and-haiku) |
 | `chats_per_account`, `most_chats_per_account`, `turns_per_account` | 16, 64, 64 | how much one account takes at once ([How an account is chosen](accounts.md#how-many-chats-an-account-takes)) |
 | `last_day` | 24 hours | the end of a week, when an account goes first and keeps nothing back |
 | `chat_stays_warm` | 1 hour | how long after its last answer a chat stays on its account |
 | `wait_for_boxes` | 1 minute | how long a chat without a place waits for boxes that do not answer |
 | `claim_under`, `claim_before_expiry` | 1%, 1 hour | when a saved reset is used |
+| `overload_wait`, `overload_pause` | none, 15 seconds | how long a Claude turn waits at its account while Anthropic is overloaded, and how often it is tried |
+| `codex_moves_at_capacity`, and the `capacity_` numbers | `on` | what a Codex turn does while OpenAI [has no room](codex.md#when-openai-has-no-room) |
+| `clients_choose_waits` | this machine's | whose word counts on [how long a turn waits](clients.md#wait-longer-for-room): `on`, everybody's, `off`, nobody's |
 | `memory` | 60% on Linux, no limit on a Mac | how much memory the program may take, such as `2500MiB` |
 | `accounts.<name>.keep` | 0 | the part of the week that you [keep for yourself](accounts.md#keep-a-part-for-yourself) |
 | `accounts.<name>.pinned_only` | `false` | the account serves only chats that name it |
 | `accounts.<name>.turns` | `turns_per_account` | the same number for one account |
 | `claude_socket`, `identity` | none | for [Claude Code over a socket](clients.md#claude-code-over-a-socket) |
+| `host_id` | none | the name under which this machine [renews its Codex logins](production.md#who-renews-a-codex-login) |
+| `works_on`, `shared_servers` | none | [somebody's server](hosting.md#work-on-somebodys-server) where `sr` works in place of this machine |
+| `codex_shared_daemon`, `codex_chatgpt_auth`, `bedrock_hour_cache` | none, none, `on` | details of `sr codex` away from this machine ([Codex](codex.md#what-sr-codex-does)), and of the cache at Bedrock |
 | `status_line` | `sr claude proxy` alone | which chats of Claude Code have [their account below the prompt](clients.md#the-account-below-the-prompt): `on`, each that `sr claude` starts, `off`, none |
 | `claude_code_version` | built in | the version that readings of Claude's limits and requests about saved resets name |
 | `log_level` | `info` | `debug`, `info`, `warn` or `error` |
