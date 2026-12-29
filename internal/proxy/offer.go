@@ -89,9 +89,10 @@ func (s Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 		}
 		answer.Arrivals = s.ActiveSessions.arrivals() // before the offers: one that comes in between counts twice and not never
 		answer.Offers, err = s.offersFor(turn)
-		if s.AccountRef != nil && slices.ContainsFunc(answer.Offers, func(o accountOffer) bool { return o.Standing == budget.Unread && o.Refused == "" }) {
+		if s.AccountRef != nil && slices.ContainsFunc(answer.Offers, func(o accountOffer) bool { return o.Standing == budget.Unread }) {
 			// If nobody has looked at this box for a while, its accounts are read first, if that is
-			// soon done, or a chat that they are best for goes elsewhere. An account that a newer
+			// soon done, or a chat that they are best for goes elsewhere. That goes for one that the
+			// old reading refuses too: its five hours may last by now. An account that a newer
 			// reading has left unread would stay so, and no chat waits for it.
 			if _, read := s.readBehind(usageStatusLastGoodTTL); read != nil {
 				select {
