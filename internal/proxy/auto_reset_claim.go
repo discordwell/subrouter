@@ -50,11 +50,12 @@ const (
 // How long a turn waits on the same account for a claim, counted from when
 // the claim started. Past it the turn gets today's answer and the claim goes
 // on. Claude Code waits 600 s for an answer's headers (§58). Codex's redeem takes
-// seconds, and with slow pages the time of four requests: the usage, the credits, the
-// redeem and the usage after it. Vars only so tests do not sit through them.
+// seconds, and with slow pages the time of four requests, the usage, the credits, the
+// redeem and the usage after it, and of the end of what somebody else asked before
+// (readPage). Vars only so tests do not sit through them.
 var (
 	autoResetClaudeWait = autoResetClaudeTime
-	autoResetCodexWait  = 2 * time.Minute
+	autoResetCodexWait  = CodexRedeemBudget
 )
 
 func autoResetWaitFor(provider accounts.Provider) time.Duration {
@@ -635,7 +636,7 @@ func (s Server) autoResetClaimClaude(account accounts.Account, running *autoRese
 	defer cancelCaller()
 	claim, asked := false, time.Now()
 	memory := s.AccountRef.sharedAutoResets()
-	request := ClaudeResetRequest{Account: account.ID, ConfirmAccount: account.ID, DryRun: &claim, GrantID: grant, auto: running,
+	request := ClaudeResetRequest{Account: account.ID, ConfirmAccount: account.ID, DryRun: &claim, GrantID: grant, auto: running, since: f.spentSince(),
 		readLive: f.moment != autoResetAtTheWall, lastHour: f.moment == autoResetBeforeExpiry, lastMinutes: f.moment == autoResetBeforeExpiry && inLastMinutes(f.next.expiresAt, memory.clock())}
 	request.check = func(windows []accounts.UsageWindow, at time.Time) error {
 		live := autoResetReadingsIn(accounts.ProviderClaude, windows, at)
@@ -723,7 +724,7 @@ func (s Server) autoResetClaimCodex(account accounts.Account, running *autoReset
 		sent = true
 		return nil
 	}
-	result := s.redeemAccount(ctx, account, redeemAsk{anytime: f.moment != autoResetAtTheWall, patient: true, approve: approve, auto: running})
+	result := s.redeemAccount(ctx, account, redeemAsk{anytime: f.moment != autoResetAtTheWall, patient: true, approve: approve, auto: running, since: f.spentSince()})
 	switch {
 	case result.Reset:
 		credit := ""

@@ -68,7 +68,7 @@ func TestUsageReadOfARemovedCodexRecordNeverReadsAnotherRecord(t *testing.T) {
 		}
 		return answer.Result(), nil
 	})}
-	details, _, err := NewAccountRef(store, []accounts.Account{removed, other}, client).fetchCodexUsageDetails(t.Context(), client, removed)
+	details, _, _, err := NewAccountRef(store, []accounts.Account{removed, other}, client).fetchCodexUsageDetails(t.Context(), client, removed)
 	if len(details.Windows) > 0 || !accounts.CodexAccessTokenRejectedAsExpired(err) {
 		t.Fatalf("the usage read of the removed account = %+v, %v, want no meters and its own token_expired refusal", details.Windows, err)
 	}

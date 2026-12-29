@@ -44,6 +44,7 @@ func TestUsageWindowCacheOldFlightCannotReplaceNewCredential(t *testing.T) {
 	<-transport.firstStarted
 
 	newResult := make(chan result, 1)
+	ref.invalidateReplacedAccountUsage([]accounts.Account{old}, []accounts.Account{newer}) // somebody signs in
 	go func() {
 		w, _, err := ref.FetchUsageWindowsCached(context.Background(), client, newer)
 		newResult <- result{windows: w, err: err}
@@ -130,6 +131,7 @@ func TestSupersededUsage429CannotThrottleRepairedCredential(t *testing.T) {
 		oldDone <- err
 	}()
 	<-firstStarted
+	ref.invalidateReplacedAccountUsage([]accounts.Account{old}, []accounts.Account{newer}) // somebody signs in
 	result, fresh, err := ref.FetchUsageWindowsCached(context.Background(), client, newer)
 	if err != nil || !fresh || len(result) != 1 || result[0].UsedPercent != 20 {
 		t.Fatalf("newer credential fetch: windows=%+v fresh=%t err=%v", result, fresh, err)

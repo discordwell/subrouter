@@ -47,6 +47,8 @@ type redeemAsk struct {
 	byHand bool
 	// seen is what he saw of it (§170.6).
 	seen *SeenReset
+	// since is when the account was found at its limit (autoResetFacts.spentSince).
+	since time.Time
 }
 
 const (
@@ -85,8 +87,7 @@ func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask
 		}
 	}
 	history := ref.history()
-	beforeAt := time.Now()
-	before, err := ref.fetchCodexPage(ctx, ref.client, account)
+	before, beforeAt, err := ref.fetchCodexPage(ctx, ref.client, account, ask.since)
 	if err == nil {
 		history.observe(account, before.Windows, beforeAt)
 		result.WindowsBefore = before.Windows
@@ -97,8 +98,7 @@ func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask
 	var credit accounts.RateLimitResetCredit
 	proven := false
 	if asks {
-		listedAt := time.Now()
-		credits, err := accounts.ListRateLimitResetCredits(ctx, ref.client, account)
+		credits, listedAt, err := ref.readCodexCredits(ctx, account)
 		if err != nil {
 			result.Lost.Why = "the account's credits cannot be read, " + err.Error()
 			result.Error = earlier.notKnown(result.Lost.Why)
@@ -159,9 +159,12 @@ func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask
 		return result
 	}
 	if credit.ID == "" {
-		var ok bool
-		if credit, ok, err = accounts.FirstAvailableRateLimitResetCredit(ctx, ref.client, account); err == nil && !ok {
-			err = accounts.NoRateLimitResetCredit(account)
+		var credits []accounts.RateLimitResetCredit
+		if credits, _, err = ref.readCodexCredits(ctx, account); err == nil {
+			var ok bool
+			if credit, ok = accounts.FirstAvailableRateLimitResetCredit(credits); !ok {
+				err = accounts.NoRateLimitResetCredit(account)
+			}
 		}
 	}
 	if err == nil && ask.approve != nil {
@@ -218,11 +221,11 @@ func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask
 		stands := asks && !proven && result.usedNothing
 		if result.Unconfirmed = !result.usedNothing || stands; !result.usedNothing {
 			// One look at the credits now may tell what the answer did not.
-			listedAt, sent := time.Now(), s.autoResetLatchNow(key, nil)
+			sent := s.autoResetLatchNow(key, nil)
 			result.Lost = sent.lost(false)
-			if credits, listErr := accounts.ListRateLimitResetCredits(work, ref.client, account); listErr == nil {
+			if credits, listedAt, listErr := ref.readCodexCredits(work, account); listErr == nil {
 				if listing, listed := sent.codexListing(credits, nil, ref.sharedAutoResets().askedAt(listedAt)); sent.fate(listing) == claimUsed {
-					after, afterErr := accounts.FetchCodexUsageDetails(work, ref.client, account)
+					after, _, afterErr := ref.fetchCodexPage(work, ref.client, account, time.Time{})
 					s.codexResetFoundUsed(account, listed, after.Windows, listedAt, afterErr, &result)
 				}
 			}
@@ -253,9 +256,9 @@ func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask
 	// The 429 that cooked the account also paused its admission gate; every
 	// redeem path comes through here, so the reset ends the pause here.
 	s.admissionGate().clearAccount(schedulerAccountProvider(accounts.ProviderCodex), account.ID)
-	afterAt := time.Now()
-	result.readAfter = resetReadAfter{asked: afterAt, measuredAt: afterAt}
-	after, err := ref.fetchCodexPage(work, ref.client, account)
+	result.readAfter.asked = time.Now()
+	after, afterAt, err := ref.fetchCodexPage(work, ref.client, account, time.Time{})
+	result.readAfter.measuredAt = afterAt
 	if err != nil {
 		result.readAfter.err = err
 		s.armClaimFollowUp(account, result.readAfter)

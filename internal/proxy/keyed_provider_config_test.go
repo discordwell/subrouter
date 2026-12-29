@@ -319,7 +319,7 @@ func TestAProviderWithoutAnAddressIsAskedNothing(t *testing.T) {
 		}
 		switch p.Name {
 		case accounts.ProviderKimi:
-			acts = append(acts, act{"a reading of a login", func(m machine) { _, _, _, _ = m.ref.fetchAccountUsageLive(t.Context(), m.ref.client, m.login) }})
+			acts = append(acts, act{"a reading of a login", func(m machine) { _, _, _, _, _ = m.ref.fetchAccountUsageLive(t.Context(), m.ref.client, m.login) }})
 			fallthrough
 		case accounts.ProviderGrok:
 			acts = append(acts, act{"a renewal", func(m machine) { _, _ = m.ref.Refresh(t.Context(), m.login) }})

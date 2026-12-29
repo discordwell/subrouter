@@ -314,7 +314,7 @@ func TestWhatAUsageReadIsToldCountsForTheRefusal(t *testing.T) {
 			server.SchedulerRef.MarkExhaustedUntil(provider, "one", "", time.Now().Add(47*time.Minute))
 			for _, over := range []bool{false, true, false} {
 				ended.Store(over)
-				_, _, _, _ = server.AccountRef.fetchAccountUsageLive(context.Background(), client, pool[0])
+				_, _, _, _, _ = server.AccountRef.fetchAccountUsageLive(context.Background(), client, pool[0])
 				refusal := server.poolExhaustedError(provider, pool, "")
 				if named := len(refusal.refused) == 1; named != over || (refusal.retryAfterSeconds == 0) != over {
 					t.Errorf("login ended %t: %s", over, refusal.tell(httptest.NewRequest(http.MethodPost, "/", nil), refusal))

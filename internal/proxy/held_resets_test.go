@@ -612,7 +612,7 @@ func TestAFailedCreditListReadKeepsTheLastGoodDates(t *testing.T) {
 	}{
 		{"500", creditAnswer{status: http.StatusInternalServerError}, 0},
 		{"401", creditAnswer{status: http.StatusUnauthorized}, 0},
-		{"timeout", creditAnswer{delay: 10 * time.Second}, 50 * time.Millisecond},
+		{"timeout", creditAnswer{delay: 500 * time.Millisecond}, 50 * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := newCreditDaemon(t, map[string]int{creditAccount: 3, otherCreditAccount: 0},
@@ -662,6 +662,7 @@ func TestAFailedCreditListReadKeepsTheLastGoodDates(t *testing.T) {
 			if got := d.listReads()[creditAccount]; got != 2 {
 				t.Fatalf("the failed read was retried inside the hour (%d reads)", got)
 			}
+			time.Sleep(tc.answer.delay) // until the list that nobody waited for has come
 			d.pass(base.Add(2 * time.Hour))
 			at = base.Add(2*time.Hour + time.Minute)
 			wantResets(t, "after the next good read", d.publish(t, at)[creditAccount], threeHeld(base, base.Add(2*time.Hour), at, accounts.ResetExpiryRead)...)

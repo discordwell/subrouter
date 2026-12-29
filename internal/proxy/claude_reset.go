@@ -121,8 +121,10 @@ type ClaudeResetRequest struct {
 	readLive    bool
 	lastMinutes bool
 	lastHour    bool
-	// auto is the automatic claim that asks, nil for one by hand.
-	auto *autoResetClaim
+	// auto is the automatic claim that asks, nil for one by hand, and since is when
+	// it found the account at its limit (autoResetFacts.spentSince).
+	auto  *autoResetClaim
+	since time.Time
 }
 
 // ClaudeResetResponse is what one call found and, for a claim, what came
@@ -331,14 +333,14 @@ type claudeResetState struct {
 // readClaudeResetStatus reads account's block live with Claude Code's own
 // query, waiting out 429s through pacer. A 401/403 comes back at once as
 // *agentclaude.ResetHTTPError, never refreshed or retried.
-func (s Server) readClaudeResetStatus(work, caller context.Context, account accounts.Account, pacer *resetPacer) (claudeResetState, error) {
+func (s Server) readClaudeResetStatus(work, caller context.Context, account accounts.Account, since time.Time, pacer *resetPacer) (claudeResetState, error) {
 	ref := s.AccountRef
 	for {
 		// A block is as old as the read that asked for it: stamped when it
 		// was sent, so a read begun before a claim never passes for one
 		// after it.
-		started := time.Now()
-		usage, status, err := agentclaude.FetchResetStatus(work, ref.client, account.Token)
+		page, started, err := ref.readClaudeResets(work, account, since)
+		usage, status := page.usage, page.resets
 		if err == nil {
 			windows := displayClaudeWindows(claudeUsageWindows(usage))
 			ref.noteClaudeResetStatus(account.ID, account.Token, status, windows, started)
@@ -469,7 +471,7 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 		if request.lastMinutes && cached.status != nil {
 			reads = &resetPacer{}
 		}
-		live, err := s.readClaudeResetStatus(work, caller, account, reads)
+		live, err := s.readClaudeResetStatus(work, caller, account, request.since, reads)
 		// A page that says nothing of the resets is no answer about them (§170.7).
 		silent := err == nil && (live.status == nil || agentclaude.ResetStatusUnread(live.status)) && (!request.readLive || request.lastMinutes)
 		var httpErr *agentclaude.ResetHTTPError
@@ -713,7 +715,7 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 			response.WindowsAfter, response.readAfter = s.afterClaudeReset(work, account)
 			after = ref.cachedClaudeResetState(account.ID, account.Token)
 		} else {
-			after, _ = s.readClaudeResetStatus(work, caller, account, &resetPacer{})
+			after, _ = s.readClaudeResetStatus(work, caller, account, time.Time{}, &resetPacer{})
 		}
 		if after.status != nil && sent.fate(sent.claudeListing(ref.sharedAutoResets(), after)) == claimUsed {
 			s.claudeResetFoundUsed(account, after, &response)
@@ -1117,11 +1119,10 @@ func (r *AccountRef) finishClaudeResetFallback(id, token string, started time.Ti
 // own query, which the caller marked in flight: the answer is stored for the
 // sweep, and a block read after a claim is a reading of it.
 func (r *AccountRef) fetchClaudeResetFallback(ctx context.Context, account accounts.Account) error {
-	started := time.Now()
-	usage, status, err := agentclaude.FetchResetStatus(ctx, r.client, account.Token)
-	r.finishClaudeResetFallback(account.ID, account.Token, started, usage, status, err)
+	page, started, err := r.readClaudeResets(ctx, account, time.Time{})
+	r.finishClaudeResetFallback(account.ID, account.Token, started, page.usage, page.resets, err)
 	if err == nil {
-		r.noteResetBlockRead(accounts.ProviderClaude, account.ID, agentclaude.ResetInfo(status, started), started, blockReadPathOf(ctx))
+		r.noteResetBlockRead(accounts.ProviderClaude, account.ID, agentclaude.ResetInfo(page.resets, started), started, blockReadPathOf(ctx))
 	}
 	return err
 }

@@ -357,6 +357,18 @@ type autoResetFacts struct {
 	worth *autoResetWorth
 }
 
+// spentSince is when a request or a reading found the account at its limit, zero for a claim that needs none. A page that
+// was asked for before then does not show it.
+func (f autoResetFacts) spentSince() time.Time {
+	switch f.moment {
+	case autoResetAtTheWall:
+		return f.now
+	case autoResetOnAReading:
+		return f.readings[f.readingMeter].at
+	}
+	return time.Time{}
+}
+
 // autoResetWorth is what §94.2's rule reads about a claim of the next reset.
 type autoResetWorth struct {
 	// label names the meter the reset is claimed on: Claude week, Claude
@@ -601,6 +613,7 @@ type autoResetCreditList struct {
 	credit accounts.RateLimitResetCredit
 	found  bool
 	at     time.Time
+	err    error // of a list that ran out of its time
 }
 
 func newAutoResets() *autoResets {
@@ -1333,21 +1346,23 @@ func claudeGrantWaitsOnlyForALimit(status *agentclaude.ResetStatus, next *agentc
 // autoResetCodexCredit names the credit a claim on account would spend: the
 // available one that expires soonest, as the claim itself picks it
 // (accounts.FirstAvailableRateLimitResetCredit). The list is read at most
-// once per autoResetCreditListEvery per account.
+// once per autoResetCreditListEvery per account, also when it runs out of its time.
 func (s Server) autoResetCodexCredit(ctx context.Context, memory *autoResets, account accounts.Account, now time.Time) autoResetNext {
 	key := selectacct.ScoreKey(schedulerAccountProvider(accounts.ProviderCodex), account.ID)
 	memory.mu.Lock()
 	cached, ok := memory.credits[key]
 	memory.mu.Unlock()
 	if !ok || now.Sub(cached.at) >= autoResetCreditListEvery {
-		credit, found, err := accounts.FirstAvailableRateLimitResetCredit(ctx, s.AccountRef.client, account)
-		if err != nil {
-			return autoResetNext{none: "the account's reset credits could not be listed: " + err.Error()}
+		credits, _, err := s.AccountRef.readCodexCredits(ctx, account)
+		cached = autoResetCreditList{at: now, err: err}
+		if cached.credit, cached.found = accounts.FirstAvailableRateLimitResetCredit(credits); err == nil || ranOut(err) && ctx.Err() == nil {
+			memory.mu.Lock()
+			memory.credits[key] = cached
+			memory.mu.Unlock()
 		}
-		cached = autoResetCreditList{credit: credit, found: found, at: now}
-		memory.mu.Lock()
-		memory.credits[key] = cached
-		memory.mu.Unlock()
+	}
+	if cached.err != nil {
+		return autoResetNext{none: "the account's reset credits could not be listed: " + cached.err.Error()}
 	}
 	if !cached.found {
 		return autoResetNext{none: "the account holds no reset credit that can be redeemed now"}

@@ -14,21 +14,170 @@ import (
 
 var errOAuthUsageUnavailable = errors.New("OAuth usage unavailable")
 
+// The pages about an account that a daemon asks its provider for (readPage).
+const (
+	limitsPage  = "usage"   // at Anthropic its saved resets too
+	creditsPage = "credits" // OpenAI's list of its saved resets
+)
+
+// pageRead is the last request for one of them.
+type pageRead struct {
+	began      time.Time
+	over       chan struct{} // closed when it has ended
+	credential string
+	said       any
+	err        error
+}
+
+func (p *pageRead) underWay() bool {
+	select {
+	case <-p.over:
+		return false
+	default:
+		return true
+	}
+}
+
+// ranOut reports a page that took longer than accounts.UsagePageTimeout.
+func ranOut(err error) bool { return errors.Is(err, context.DeadlineExceeded) }
+
+func pageKey(account accounts.Account, page string) string {
+	return account.ID + "\x00" + string(accountProviderOrCodex(account)) + "\x00" + page
+}
+
+// readPage has a page about account from its provider by way of ask, and says when it was asked for. One that is slow
+// because its provider is in trouble is not asked for by several at once: whoever wants it while a request is under way
+// waits for that one and has its answer, if serves says that it is what he needs. One that was asked for before since is
+// not, nor one that is outdated (outdatePages) or another login's, and he asks anew once it is over. A request lasts
+// until its page has come or has run out of its time, whoever leaves meanwhile.
+func readPage[T any](ctx context.Context, r *AccountRef, account accounts.Account, page string, since time.Time, serves func(T) bool, ask func(context.Context) (T, error)) (T, time.Time, error) {
+	key, credential, mine := pageKey(account, page), usageWindowsCredentialKey(account), false
+	for {
+		r.usageWindowsMu.Lock()
+		read := r.pages[key]
+		if read == nil || !read.underWay() {
+			read, mine = &pageRead{began: time.Now(), over: make(chan struct{}), credential: credential}, true
+			if r.pages == nil {
+				r.pages = map[string]*pageRead{}
+			}
+			r.pages[key] = read
+			go func() {
+				defer close(read.over)
+				defer func() {
+					if recovered := recover(); recovered != nil {
+						read.err = fmt.Errorf("the reading of a page panicked: %v", recovered)
+					}
+				}()
+				asking, cancel := context.WithTimeout(context.WithoutCancel(ctx), accounts.UsagePageTimeout)
+				defer cancel()
+				read.said, read.err = ask(asking)
+			}()
+		}
+		r.usageWindowsMu.Unlock()
+		select {
+		case <-read.over:
+		case <-ctx.Done():
+			var none T
+			return none, read.began, ctx.Err()
+		}
+		said, _ := read.said.(T)
+		if mine || read.credential == credential && !read.began.Before(since) && !r.outdated(account, read.began) && (ranOut(read.err) || serves == nil || serves(said)) {
+			return said, read.began, read.err
+		}
+	}
+}
+
+// outdatePages has nobody go by a page about account that was asked for before now: a request for a reset goes out, or
+// its answer has come.
+func (r *AccountRef) outdatePages(account accounts.Account) {
+	r.usageWindowsMu.Lock()
+	defer r.usageWindowsMu.Unlock()
+	if r.pagesOutdated == nil {
+		r.pagesOutdated = map[string]time.Time{}
+	}
+	r.pagesOutdated[pageKey(account, "")] = time.Now()
+}
+
+func (r *AccountRef) outdated(account accounts.Account, asked time.Time) bool {
+	r.usageWindowsMu.Lock()
+	defer r.usageWindowsMu.Unlock()
+	return asked.Before(r.pagesOutdated[pageKey(account, "")])
+}
+
+// usagePageRests is the error of account's usage page when it ran out of its time, for as long as a reading would have
+// lasted: the next request goes to a provider in trouble when it would have gone anyway.
+func (r *AccountRef) usagePageRests(account accounts.Account) error {
+	r.usageWindowsMu.Lock()
+	last := r.pages[pageKey(account, limitsPage)]
+	r.usageWindowsMu.Unlock()
+	if last == nil || last.underWay() || !ranOut(last.err) || time.Since(last.began) >= usageWindowsTTL ||
+		last.credential != usageWindowsCredentialKey(account) || r.outdated(account, last.began) {
+		return nil
+	}
+	return last.err
+}
+
+// claudePage is Anthropic's page about an account's usage and its saved resets.
+type claudePage struct {
+	usage  *agentclaude.UsageResponse
+	resets *agentclaude.ResetStatus // nil without an answer about them
+	// own is Claude Code's own look at the resets, which leaves out what was paid for.
+	own bool
+}
+
+// readClaudeUsage is the page as the daemon looks at an account's usage.
+func (r *AccountRef) readClaudeUsage(ctx context.Context, client *http.Client, account accounts.Account) (claudePage, time.Time, error) {
+	return readPage(ctx, r, account, limitsPage, time.Time{}, func(p claudePage) bool { return !p.own }, func(ctx context.Context) (claudePage, error) {
+		usage, err := agentclaude.FetchUsage(ctx, client, account.Token)
+		page := claudePage{usage: usage}
+		if err == nil && usage != nil {
+			// A malformed block is not read, never "none".
+			page.resets, _ = usage.ResetStatus()
+		}
+		return page, err
+	})
+}
+
+// readClaudeResets is Claude Code's own look at the saved resets, or the page as it is being read already when that names
+// them too and was asked for since then.
+func (r *AccountRef) readClaudeResets(ctx context.Context, account accounts.Account, since time.Time) (claudePage, time.Time, error) {
+	return readPage(ctx, r, account, limitsPage, since, func(p claudePage) bool { return p.own || p.resets != nil }, func(ctx context.Context) (claudePage, error) {
+		usage, resets, err := agentclaude.FetchResetStatus(ctx, r.client, account.Token)
+		return claudePage{usage: usage, resets: resets, own: true}, err
+	})
+}
+
+// readCodexCredits is OpenAI's list of an account's saved resets.
+func (r *AccountRef) readCodexCredits(ctx context.Context, account accounts.Account) ([]accounts.RateLimitResetCredit, time.Time, error) {
+	return readPage(ctx, r, account, creditsPage, time.Time{}, nil, func(ctx context.Context) ([]accounts.RateLimitResetCredit, error) {
+		return accounts.ListRateLimitResetCredits(ctx, r.client, account)
+	})
+}
+
 // fetchAccountUsageLive dispatches subscription usage through the same
 // provider source that owns the OAuth credential. Without this dispatch, a
 // newer OAuth provider such as Kimi fell through to the legacy Codex endpoint,
 // which could incorrectly zero a healthy account's routing score on reload.
 //
 // It also returns the saved reset a Claude usage read carries (PATCHES §46),
-// decoded, and whether the windows are fresh as a whole. The reset rides on the
-// same request as the windows; no provider makes a second one for it.
-func (r *AccountRef) fetchAccountUsageLive(ctx context.Context, client *http.Client, account accounts.Account) ([]accounts.UsageWindow, *agentclaude.ResetStatus, bool, error) {
+// decoded, whether the windows are fresh as a whole, and when the page was asked
+// for. The reset rides on the same request as the windows; no provider makes a
+// second one for it.
+func (r *AccountRef) fetchAccountUsageLive(ctx context.Context, client *http.Client, account accounts.Account) ([]accounts.UsageWindow, *agentclaude.ResetStatus, bool, time.Time, error) {
 	if account.Provider == accounts.ProviderClaude && account.AuthMode == accounts.AuthModeOAuth {
 		// The reading is as old as its read's start (PATCHES §29); every
 		// live read of this daemon's own Claude account is recorded here,
 		// and its Codex reads in fetchCodexUsageDetails (§92.1).
-		started := time.Now()
-		windows, reset, err := r.fetchClaudeOAuthUsageLive(ctx, client, account)
+		started, page, err := time.Now(), claudePage{}, error(nil)
+		if r.claudeUsageScopeDeniedFor(ctx, account) {
+			// This credential cannot read the usage endpoint. Asking again only
+			// earns a 429 that would mark a healthy account throttled, so go
+			// straight to the Messages probe, whose headers are its usage source.
+			err = &agentclaude.UsageScopeError{Status: "403 Forbidden"}
+		} else if page, started, err = r.readClaudeUsage(ctx, client, account); ranOut(err) {
+			return nil, nil, true, started, err
+		}
+		windows, reset, err := r.fetchClaudeOAuthUsageLive(ctx, client, account, page, err)
 		// A 429 from the usage endpoint can carry Anthropic's own unified
 		// figures (used and roll, per meter): each is a reading of its meter
 		// (§99). An answer with none records nothing.
@@ -39,7 +188,7 @@ func (r *AccountRef) fetchAccountUsageLive(ctx context.Context, client *http.Cli
 		if err == nil {
 			r.hearLogin(account, nil, started)
 		}
-		return windows, reset, true, err
+		return windows, reset, true, started, err
 	}
 	if account.AuthMode == accounts.AuthModeOAuth {
 		for _, source := range r.oauthSources {
@@ -48,27 +197,30 @@ func (r *AccountRef) fetchAccountUsageLive(ctx context.Context, client *http.Cli
 			}
 			usageSource, ok := source.(OAuthUsageSource)
 			if !ok {
-				return nil, nil, true, fmt.Errorf("%w for provider %q", errOAuthUsageUnavailable, account.Provider)
+				return nil, nil, true, time.Now(), fmt.Errorf("%w for provider %q", errOAuthUsageUnavailable, account.Provider)
 			}
-			started := time.Now()
-			plan, windows, err := usageSource.FetchUsage(ctx, r.asks(source.Provider(), client), account)
+			page, started, err := readPage(ctx, r, account, limitsPage, time.Time{}, nil, func(ctx context.Context) (page accounts.CodexUsageDetails, err error) {
+				page.PlanType, page.Windows, err = usageSource.FetchUsage(ctx, r.asks(source.Provider(), client), account)
+				return page, err
+			})
 			r.hearLogin(account, err, started)
 			if err == nil {
-				r.keepUsageBeside(account, usageBeside{at: started, plan: plan})
+				r.keepUsageBeside(account, usageBeside{at: started, plan: page.PlanType})
 			}
-			return windows, nil, true, err
+			return page.Windows, nil, true, started, err
 		}
 	}
 	if account.AuthMode == accounts.AuthModeOAuth && (account.Provider == "" || account.Provider == accounts.ProviderCodex) {
-		details, _, err := r.fetchCodexUsageDetails(ctx, client, account)
-		return details.Windows, nil, true, err
+		details, _, started, err := r.fetchCodexUsageDetails(ctx, client, account)
+		return details.Windows, nil, true, started, err
 	}
+	started := time.Now()
 	windows, err := fetchAccountUsageWindowsLive(ctx, client, account)
-	return windows, nil, true, err
+	return windows, nil, true, started, err
 }
 
-// fetchClaudeOAuthUsageLive reads one Claude OAuth account's windows and the
-// saved reset its usage answer carries (PATCHES §46). It is upstream's
+// fetchClaudeOAuthUsageLive makes one Claude OAuth account's windows and its saved
+// reset (PATCHES §46) from its usage page, or from what err says of it. It is upstream's
 // fetchClaudeUsageWindowsReusingSupplementalWithFreshness (#535, #541, #625)
 // with two fork rules:
 //
@@ -85,22 +237,12 @@ func (r *AccountRef) fetchAccountUsageLive(ctx context.Context, client *http.Cli
 //
 // A limit that each account has for a model alone (Fable's) and that no answer
 // names counts as unused.
-func (r *AccountRef) fetchClaudeOAuthUsageLive(ctx context.Context, client *http.Client, account accounts.Account) ([]accounts.UsageWindow, *agentclaude.ResetStatus, error) {
-	var usage *agentclaude.UsageResponse
-	var err error
-	if r.claudeUsageScopeDeniedFor(ctx, account) {
-		// This credential cannot read the usage endpoint. Asking again only
-		// earns a 429 that would mark a healthy account throttled, so go
-		// straight to the Messages probe, whose headers are its usage source.
-		err = &agentclaude.UsageScopeError{Status: "403 Forbidden"}
-	} else {
-		usage, err = agentclaude.FetchUsage(ctx, client, account.Token)
-		var scope *agentclaude.UsageScopeError
-		if errors.As(err, &scope) {
-			r.rememberClaudeUsageScopeDenied(account)
-		}
+func (r *AccountRef) fetchClaudeOAuthUsageLive(ctx context.Context, client *http.Client, account accounts.Account, page claudePage, err error) ([]accounts.UsageWindow, *agentclaude.ResetStatus, error) {
+	var denied *agentclaude.UsageScopeError
+	if errors.As(err, &denied) {
+		r.rememberClaudeUsageScopeDenied(account)
 	}
-	windows := claudeUsageWindows(usage)
+	windows, reset := claudeUsageWindows(page.usage), page.resets
 	var throttle *agentclaude.UsageThrottleError
 	if errors.As(err, &throttle) {
 		// The provider's usage endpoint supplied an explicit retry deadline.
@@ -108,13 +250,6 @@ func (r *AccountRef) fetchClaudeOAuthUsageLive(ctx context.Context, client *http
 		// that would double traffic while the account is already throttled.
 		// Keep any unified reset headers from that same response for status.
 		return append([]accounts.UsageWindow(nil), throttle.Windows...), nil, err
-	}
-	var reset *agentclaude.ResetStatus
-	if err == nil && usage != nil {
-		// A malformed block is not read, never "none": reset stays nil.
-		if status, statusErr := usage.ResetStatus(); statusErr == nil {
-			reset = status
-		}
 	}
 	if len(agentclaude.WithoutLimit(windows)) == 0 {
 		// The ordinary endpoint's model bucket is newer than our probe cache.
@@ -175,15 +310,16 @@ func (r *AccountRef) fetchClaudeOAuthUsageLive(ctx context.Context, client *http
 	return agentclaude.WithUnusedLimits(windows), reset, nil
 }
 
-// fetchCodexPage reads the usage page of account at OpenAI. One that
+// fetchCodexPage reads the usage page of account at OpenAI, as it was since then or is now. One that
 // still shows the week which a claim ended is no reading (pageBeforeClaim).
-func (r *AccountRef) fetchCodexPage(ctx context.Context, client *http.Client, account accounts.Account) (accounts.CodexUsageDetails, error) {
-	started := time.Now()
-	details, err := accounts.FetchCodexUsageDetails(ctx, client, account)
+func (r *AccountRef) fetchCodexPage(ctx context.Context, client *http.Client, account accounts.Account, since time.Time) (accounts.CodexUsageDetails, time.Time, error) {
+	details, started, err := readPage(ctx, r, account, limitsPage, since, nil, func(ctx context.Context) (accounts.CodexUsageDetails, error) {
+		return accounts.FetchCodexUsageDetails(ctx, client, account)
+	})
 	if err == nil {
 		err = r.sharedAutoResets().pageBeforeClaim(account, details.Windows, started)
 	}
-	return details, err
+	return details, started, err
 }
 
 // usageBeside is what an account's last usage answer said beside its meters, which the
@@ -221,8 +357,8 @@ func (r *AccountRef) showUsageBeside(row *AccountUsageStatus, account accounts.A
 // usage. When OpenAI refuses it with token_expired, which it does days before
 // the JWT exp after a ChatGPT plan change, it renews that account's stored
 // chain and reads once more with the new token. The bool reports whether this
-// call renewed the chain.
-func (r *AccountRef) fetchCodexUsageDetails(ctx context.Context, client *http.Client, account accounts.Account) (accounts.CodexUsageDetails, bool, error) {
+// call renewed the chain, and the time is when the page was asked for.
+func (r *AccountRef) fetchCodexUsageDetails(ctx context.Context, client *http.Client, account accounts.Account) (accounts.CodexUsageDetails, bool, time.Time, error) {
 	// Every live read of this daemon's own Codex account passes here, and
 	// is recorded as old as its read's start (PATCHES §29, §92.1). Its count
 	// is a reading of the account's credits (§102.1).
@@ -238,37 +374,35 @@ func (r *AccountRef) fetchCodexUsageDetails(ctx context.Context, client *http.Cl
 			r.noteResetBlockRead(accounts.ProviderCodex, account.ID, details.ComplimentaryReset, started, blockReadPathOf(ctx))
 		}
 	}
-	started := time.Now()
 	// OpenAI said when it answers again: whoever asks before that is only put off for
 	// longer (PATCHES §171.8).
 	if refused, held := r.usageHold(account); held {
-		return accounts.CodexUsageDetails{}, false, refused
+		return accounts.CodexUsageDetails{}, false, time.Now(), refused
 	}
-	details, err := r.fetchCodexPage(ctx, client, account)
+	details, started, err := r.fetchCodexPage(ctx, client, account, time.Time{})
 	if !accounts.CodexAccessTokenRejectedAsExpired(err) {
 		record(account, started, details, err)
-		return details, false, err
+		return details, false, started, err
 	}
 
 	stored, ok, findErr := r.store.FindStoredKey(account.ID)
 	if findErr != nil || !ok {
-		return details, false, err
+		return details, false, started, err
 	}
 	refreshCtx := accounts.WithCodexRefreshReason(ctx, "usage.token-expired")
 	refreshed, didRefresh, refreshErr := r.store.RefreshStoredIfRejected(refreshCtx, r.client, stored, account.Token)
 	r.noteCredResult(account, refreshErr)
 	if refreshErr != nil {
-		return accounts.CodexUsageDetails{}, false, refreshErr
+		return accounts.CodexUsageDetails{}, false, started, refreshErr
 	}
 	next, ok := refreshed.Account(refreshed.SourcePath(r.store))
 	if !ok {
-		return details, false, err
+		return details, false, started, err
 	}
 	r.replace(next)
-	started = time.Now()
-	details, err = r.fetchCodexPage(ctx, client, next)
+	details, started, err = r.fetchCodexPage(ctx, client, next, time.Time{})
 	record(next, started, details, err)
-	return details, didRefresh, err
+	return details, didRefresh, started, err
 }
 
 func fetchAccountUsageWindowsLive(ctx context.Context, client *http.Client, account accounts.Account) ([]accounts.UsageWindow, error) {
