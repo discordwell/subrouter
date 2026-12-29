@@ -146,6 +146,8 @@ func (p Pressure) MarshalJSON() ([]byte, error) {
 	return []byte("null"), nil
 }
 
+// UnmarshalJSON is for `sr status` and for a machine that reads a box: the row of an account on either page has the
+// pressure that its last decision went by, and one figure that does not decode loses the page.
 func (p *Pressure) UnmarshalJSON(raw []byte) error {
 	var value any
 	if err := json.Unmarshal(raw, &value); err != nil {
