@@ -6,18 +6,6 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 )
 
-func TestAccountMatchesDoesNotUseNonUniqueOAuthDisplayEmail(t *testing.T) {
-	account := accounts.Account{
-		ID: "stable-routing-id", Label: "Production Codex", Email: "owner@example.com",
-	}
-	if !accountMatches(account, account.ID) || !accountMatches(account, account.Label) {
-		t.Fatal("stable routing selectors did not match")
-	}
-	if accountMatches(account, account.Email) {
-		t.Fatal("non-unique OAuth display identity was accepted as a routing selector")
-	}
-}
-
 // An owner-keyed Codex record is labeled with its bare login email, which is
 // also the ID of a legacy record for that email. Selecting or replacing the
 // legacy record by ID must reach the legacy record, not the owner-keyed one
@@ -41,6 +29,14 @@ func TestAccountLookupPrefersIDOverOwnerKeyedEmailLabel(t *testing.T) {
 	}
 	if found, ok := findAccount([]accounts.Account{owner}, "lawrence@example.com"); !ok || found.ID != owner.ID {
 		t.Fatalf("label selector without an ID match = %q ok=%v, want owner-keyed record", found.ID, ok)
+	}
+
+	// Two accounts may have one address, so an address alone names none.
+	labelled := accounts.Account{ID: "stable-routing-id", Label: "Production Codex", Email: "owner@example.com"}
+	for name, want := range map[string]bool{labelled.ID: true, labelled.Label: true, labelled.Email: false} {
+		if _, ok := findAccount([]accounts.Account{labelled}, name); ok != want {
+			t.Errorf("%q names the account: %v, want %v", name, ok, want)
+		}
 	}
 
 	ref := &AccountRef{accounts: []accounts.Account{owner, legacy}}

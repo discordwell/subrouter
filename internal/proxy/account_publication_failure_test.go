@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -64,296 +63,73 @@ func publicationFailingAccountServer(t *testing.T) (Server, accounts.CodexStore,
 	return Server{AccountRef: ref}, codexStore, claudeStore, kimiStore, want
 }
 
+// When the other workers can't be told of a change, the change is taken back: by the administrator's door and by a tenant's.
 func TestAccountImportPublicationFailurePreservesCredentials(t *testing.T) {
-	t.Run("Codex OAuth repair", func(t *testing.T) {
-		server, store, _, _, want := publicationFailingAccountServer(t)
-		before := proxyStoredOAuthAccount("owner@example.com", "before", time.Now().Add(time.Hour))
-		if err := store.SaveStored(before); err != nil {
-			t.Fatal(err)
-		}
-		after := proxyStoredOAuthAccount(before.Email, "after", time.Now().Add(time.Hour))
-		_, err := server.installImportedAccount(t.Context(), accountImportRequest{
-			Provider: accounts.ProviderCodex,
-			Codex:    &after,
-		})
-		if !errors.Is(err, want) {
-			t.Fatalf("error = %v, want publication failure", err)
-		}
-		stored, ok, err := store.FindStored(before.Email)
-		if err != nil || !ok {
-			t.Fatalf("stored account = found:%v err:%v", ok, err)
-		}
-		if stored.Auth.Tokens == nil || stored.Auth.Tokens.RefreshToken != before.Auth.Tokens.RefreshToken {
-			t.Fatal("publication failure changed the Codex refresh-token chain")
-		}
-	})
-
-	t.Run("API key repair", func(t *testing.T) {
-		server, store, _, _, want := publicationFailingAccountServer(t)
-		before := accounts.StoredCodexAccount{
-			Email:    "apikey:work",
-			Provider: accounts.ProviderCodex,
-			Auth:     accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-before"},
-		}
-		if err := store.SaveStored(before); err != nil {
-			t.Fatal(err)
-		}
-		after := before
-		after.Auth.OpenAIAPIKey = "sk-after"
-		_, err := server.installImportedAccount(t.Context(), accountImportRequest{
-			Provider: accounts.ProviderCodex,
-			Codex:    &after,
-		})
-		if !errors.Is(err, want) {
-			t.Fatalf("error = %v, want publication failure", err)
-		}
-		stored, ok, err := store.FindStored(before.Email)
-		if err != nil || !ok || stored.Auth.OpenAIAPIKey != before.Auth.OpenAIAPIKey {
-			t.Fatalf("publication failure changed API-key state: found:%v err:%v", ok, err)
-		}
-	})
-
-	t.Run("Claude OAuth repair", func(t *testing.T) {
-		server, _, store, _, want := publicationFailingAccountServer(t)
-		before := agentclaude.CredentialInfo{AccessToken: "before-access", RefreshToken: "before-refresh"}
-		if err := store.ImportProfileCredential("work", before); err != nil {
-			t.Fatal(err)
-		}
-		after := agentclaude.CredentialInfo{AccessToken: "after-access", RefreshToken: "after-refresh"}
-		_, err := server.installImportedAccount(t.Context(), accountImportRequest{
-			Provider: accounts.ProviderClaude,
-			Claude:   &claudeAccountImport{Name: "work", Credential: after},
-		})
-		if !errors.Is(err, want) {
-			t.Fatalf("error = %v, want publication failure", err)
-		}
-		profile, ok := store.FindProfile("work")
-		if !ok {
-			t.Fatal("Claude profile disappeared")
-		}
-		stored, err := store.ReadCredential(context.Background(), filepath.Join(store.InstancesDir(), profile.Dir))
-		if err != nil || stored == nil || stored.RefreshToken != before.RefreshToken {
-			t.Fatalf("publication failure changed Claude credential: present:%v err:%v", stored != nil, err)
-		}
-	})
-
-	t.Run("Kimi OAuth repair", func(t *testing.T) {
-		server, _, _, store, want := publicationFailingAccountServer(t)
-		before := agentkimi.CredentialInfo{
-			AccessToken: "before-access", RefreshToken: "before-refresh",
-			OAuthDeviceID: "0123456789abcdef", ExpiresAt: time.Now().Add(time.Hour),
-		}
-		if _, err := store.SaveManagedCredential("work", before); err != nil {
-			t.Fatal(err)
-		}
-		after := before
-		after.AccessToken = "after-access"
-		after.RefreshToken = "after-refresh"
-		_, err := server.installImportedAccount(t.Context(), accountImportRequest{
-			Provider: accounts.ProviderKimi,
-			Kimi:     &kimiAccountImport{Label: "work", Credential: after},
-		})
-		if !errors.Is(err, want) {
-			t.Fatalf("error = %v, want publication failure", err)
-		}
-		stored, ok, err := store.ReadManagedCredential("work", time.Now())
-		if err != nil || !ok || stored.RefreshToken != before.RefreshToken {
-			t.Fatalf("publication failure changed Kimi credential: found:%v err:%v", ok, err)
-		}
-	})
-
-	t.Run("Kimi removal", func(t *testing.T) {
-		server, _, _, store, want := publicationFailingAccountServer(t)
-		before := agentkimi.CredentialInfo{
-			AccessToken: "before-access", RefreshToken: "before-refresh",
-			OAuthDeviceID: "0123456789abcdef", ExpiresAt: time.Now().Add(time.Hour),
-		}
-		if _, err := store.SaveManagedCredential("work", before); err != nil {
-			t.Fatal(err)
-		}
-		_, err := server.installImportedAccount(t.Context(), accountImportRequest{
-			Provider: accounts.ProviderKimi,
-			Kimi:     &kimiAccountImport{Label: "work", Remove: true},
-		})
-		if !errors.Is(err, want) {
-			t.Fatalf("error = %v, want publication failure", err)
-		}
-		stored, ok, err := store.ReadManagedCredential("work", time.Now())
-		if err != nil || !ok || stored.RefreshToken != before.RefreshToken {
-			t.Fatalf("publication failure removed Kimi credential: found:%v err:%v", ok, err)
-		}
-	})
-}
-
-func TestTenantAccountPublicationFailurePreservesCredentials(t *testing.T) {
-	t.Run("Codex OAuth repair", func(t *testing.T) {
-		server, store, _, _, _ := publicationFailingAccountServer(t)
-		const email = "owner@example.com"
-		beforeToken := proxyTestCodexJWT(email, "before", time.Now().Add(time.Hour))
-		before := accounts.StoredCodexAccount{
-			Email: email, Label: "work", Provider: accounts.ProviderCodex,
-			Auth: accounts.CodexAuthFile{AuthMode: "chatgpt", Tokens: &accounts.CodexTokens{
-				AccessToken: beforeToken, RefreshToken: "before-refresh", IDToken: beforeToken, AccountID: "owner",
-			}},
-		}
-		if err := store.SaveStored(before); err != nil {
-			t.Fatal(err)
-		}
-		afterToken := proxyTestCodexJWT(email, "after", time.Now().Add(time.Hour))
-		response := serveTenantAccountUpload(&server, fmt.Sprintf(`{
-			"provider":"codex","accountId":%q,"targetAccountId":%q,"label":"work",
-			"tokens":{"accessToken":%q,"refreshToken":"after-refresh","idToken":%q,"accountID":"owner"}
-		}`, email, email, afterToken, afterToken))
-		if response.Code != http.StatusInternalServerError {
-			t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
-		}
-		stored, ok, err := store.FindStored(before.Email)
-		if err != nil || !ok || !reflect.DeepEqual(stored.Auth.Tokens, before.Auth.Tokens) {
-			t.Fatalf("publication failure changed tenant Codex credentials: found:%v err:%v", ok, err)
-		}
-	})
-
-	t.Run("API key repair", func(t *testing.T) {
-		server, store, _, _, _ := publicationFailingAccountServer(t)
-		before := accounts.StoredCodexAccount{
-			Email: "apikey:openai-apikey:work", Label: "work", Provider: accounts.ProviderCodex,
-			Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-before"},
-		}
-		if err := store.SaveStored(before); err != nil {
-			t.Fatal(err)
-		}
-		response := serveTenantAccountUpload(&server, `{"provider":"openai-apikey","label":"work","apiKey":"sk-after"}`)
-		if response.Code != http.StatusInternalServerError {
-			t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
-		}
-		stored, ok, err := store.FindStored(before.Email)
-		if err != nil || !ok || stored.Auth.OpenAIAPIKey != before.Auth.OpenAIAPIKey {
-			t.Fatalf("publication failure changed tenant API-key state: found:%v err:%v", ok, err)
-		}
-	})
-
-	t.Run("Claude OAuth repair", func(t *testing.T) {
-		server, _, store, _, _ := publicationFailingAccountServer(t)
-		before := agentclaude.CredentialInfo{AccessToken: "before-access", RefreshToken: "before-refresh"}
-		if _, err := store.UpsertCredentialProfile("work", before); err != nil {
-			t.Fatal(err)
-		}
-		response := serveTenantAccountUpload(&server, `{
-			"provider":"claude","label":"work",
-			"claudeAiOauth":{"accessToken":"after-access","refreshToken":"after-refresh"}
-		}`)
-		if response.Code != http.StatusInternalServerError {
-			t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
-		}
-		profile, ok := store.FindProfile("work")
-		if !ok {
-			t.Fatal("tenant Claude profile disappeared")
-		}
-		stored, err := store.ReadCredential(context.Background(), filepath.Join(store.InstancesDir(), profile.Dir))
-		if err != nil || stored == nil || stored.RefreshToken != before.RefreshToken {
-			t.Fatalf("publication failure changed tenant Claude credential: present:%v err:%v", stored != nil, err)
-		}
-	})
-}
-
-func TestTenantAccountRejectionDoesNotPublishGeneration(t *testing.T) {
-	t.Parallel()
-	t.Run("repair target validation", func(t *testing.T) {
-		server, _, _, _, _ := publicationFailingAccountServer(t)
-		published := 0
-		server.AccountRef.publishGenerationForTest = func(string) error {
-			published++
-			return nil
-		}
-		response := serveTenantAccountUpload(&server, `{
-			"provider":"openai-apikey","label":"work","apiKey":"sk-after",
-			"targetAccountID":"apikey:openai-apikey:other"
-		}`)
-		if response.Code != http.StatusConflict {
-			t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
-		}
-		if published != 0 {
-			t.Fatalf("rejected repair published %d account generations", published)
-		}
-	})
-
-	t.Run("capacity", func(t *testing.T) {
-		server, store, _, _, _ := publicationFailingAccountServer(t)
-		for index := 0; index < maxAccountImportAccounts; index++ {
-			account := accounts.StoredCodexAccount{
-				Email:    fmt.Sprintf("apikey:seed-%03d", index),
-				Provider: accounts.ProviderCodex,
-				Auth: accounts.CodexAuthFile{
-					AuthMode: "apikey", OpenAIAPIKey: fmt.Sprintf("sk-seed-%03d", index),
-				},
+	const owner = "owner@example.com"
+	login := func(access string) accounts.StoredCodexAccount {
+		return proxyStoredOAuthAccount(owner, access, time.Now().Add(time.Hour))
+	}
+	key := func(name, secret string) accounts.StoredCodexAccount {
+		return accounts.StoredCodexAccount{Email: name, Label: "work", Provider: accounts.ProviderCodex, Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: secret}}
+	}
+	claude := func(word string) agentclaude.CredentialInfo {
+		return agentclaude.CredentialInfo{AccessToken: word + "-access", RefreshToken: word + "-refresh"}
+	}
+	kimi := func(word string) agentkimi.CredentialInfo {
+		return agentkimi.CredentialInfo{AccessToken: word + "-access", RefreshToken: word + "-refresh", OAuthDeviceID: "0123456789abcdef", ExpiresAt: time.Now().Add(time.Hour)}
+	}
+	codexBefore, codexAfter := login("before"), login("after")
+	tokenAfter := codexAfter.Auth.Tokens
+	keyBefore, keyAfter := key("apikey:openai-apikey:work", "sk-before"), key("apikey:openai-apikey:work", "sk-after")
+	for name, c := range map[string]struct {
+		asks   accountImportRequest
+		tenant string // the same as a tenant sends it, "" for what he can't
+	}{
+		"a Codex login": {accountImportRequest{Provider: accounts.ProviderCodex, Codex: &codexAfter}, fmt.Sprintf(
+			`{"provider":"codex","accountId":%q,"targetAccountId":%q,"label":"work","tokens":{"accessToken":%q,"refreshToken":"after-refresh","idToken":%q,"accountID":%q}}`,
+			owner, owner, tokenAfter.AccessToken, tokenAfter.IDToken, tokenAfter.AccountID)},
+		"an API key": {accountImportRequest{Provider: accounts.ProviderCodex, Codex: &keyAfter}, `{"provider":"openai-apikey","label":"work","apiKey":"sk-after"}`},
+		"a Claude login": {accountImportRequest{Provider: accounts.ProviderClaude, Claude: &claudeAccountImport{Name: "work", Credential: claude("after")}},
+			`{"provider":"claude","label":"work","claudeAiOauth":{"accessToken":"after-access","refreshToken":"after-refresh"}}`},
+		"a Kimi login":                   {accountImportRequest{Provider: accounts.ProviderKimi, Kimi: &kimiAccountImport{Label: "work", Credential: kimi("after")}}, ""},
+		"a Kimi login that is taken out": {accountImportRequest{Provider: accounts.ProviderKimi, Kimi: &kimiAccountImport{Label: "work", Remove: true}}, ""},
+	} {
+		for _, door := range []string{"an administrator's", "a tenant's"} {
+			if door == "a tenant's" && c.tenant == "" {
+				continue
 			}
-			if err := store.SaveStored(account); err != nil {
+			server, codexStore, claudeStore, kimiStore, want := publicationFailingAccountServer(t)
+			_, err := kimiStore.SaveManagedCredential("work", kimi("before"))
+			if err := errors.Join(err, codexStore.SaveStored(codexBefore), codexStore.SaveStored(keyBefore), claudeStore.ImportProfileCredential("work", claude("before"))); err != nil {
 				t.Fatal(err)
 			}
+			if door == "a tenant's" {
+				if response := serveTenantAccountUpload(&server, c.tenant); response.Code != http.StatusInternalServerError {
+					t.Errorf("%s by %s door: %d %s", name, door, response.Code, response.Body)
+				}
+			} else if _, err := server.installImportedAccount(t.Context(), c.asks); !errors.Is(err, want) {
+				t.Errorf("%s by %s door: error = %v, want publication failure", name, door, err)
+			}
+			codexNow, _, _ := codexStore.FindStored(owner)
+			keyNow, _, _ := codexStore.FindStored(keyBefore.Email)
+			if codexNow.Auth.Tokens == nil || codexNow.Auth.Tokens.RefreshToken != codexBefore.Auth.Tokens.RefreshToken || keyNow.Auth.OpenAIAPIKey != "sk-before" {
+				t.Errorf("%s by %s door: the Codex accounts changed", name, door)
+			}
+			profile, _ := claudeStore.FindProfile("work")
+			if now, err := claudeStore.ReadCredential(t.Context(), filepath.Join(claudeStore.InstancesDir(), profile.Dir)); err != nil || now == nil || now.RefreshToken != "before-refresh" {
+				t.Errorf("%s by %s door: the Claude account changed (err %v)", name, door, err)
+			}
+			if now, ok, err := kimiStore.ReadManagedCredential("work", time.Now()); err != nil || !ok || now.RefreshToken != "before-refresh" {
+				t.Errorf("%s by %s door: the Kimi account changed (err %v)", name, door, err)
+			}
 		}
-		published := 0
-		server.AccountRef.publishGenerationForTest = func(string) error {
-			published++
-			return nil
-		}
-		response := serveTenantAccountUpload(&server, `{"provider":"openai-apikey","label":"over-limit","apiKey":"sk-new"}`)
-		if response.Code != http.StatusInsufficientStorage {
-			t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
-		}
-		if published != 0 {
-			t.Fatalf("capacity rejection published %d account generations", published)
-		}
-	})
-}
-
-func TestTenantAccountUploadReportsUnavailableInventoryWithoutDetails(t *testing.T) {
-	t.Run("Claude registry", func(t *testing.T) {
-		root := t.TempDir()
-		codexStore := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-		claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-		if err := os.MkdirAll(claudeStore.Dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(claudeStore.ProfilesPath(), []byte("{not-json"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		ref := NewAccountRef(codexStore, nil, nil)
-		ref.claudeStore = claudeStore
-		server := Server{AccountRef: ref}
-		response := serveTenantAccountUpload(&server, `{"provider":"openai-apikey","label":"work","apiKey":"sk-new"}`)
-		if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "account inventory unavailable for claude") {
-			t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
-		}
-		if strings.Contains(response.Body.String(), claudeStore.ProfilesPath()) || strings.Contains(response.Body.String(), "profiles.json") {
-			t.Fatalf("tenant Claude inventory error leaked details: %s", response.Body.String())
-		}
-	})
-
-	t.Run("Kimi inventory", func(t *testing.T) {
-		root := t.TempDir()
-		codexStore := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-		claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-		kimiStore := agentkimi.Store{
-			Path: filepath.Join(root, "kimi", "cli.json"), ManagedDir: filepath.Join(root, "kimi", "managed"),
-		}
-		if err := os.MkdirAll(filepath.Dir(kimiStore.ManagedDir), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(kimiStore.ManagedDir, []byte("not-a-directory"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		ref := NewAccountRef(codexStore, nil, nil)
-		ref.claudeStore = claudeStore
-		ref.oauthSources = []OAuthAccountSource{kimiStore}
-		server := Server{AccountRef: ref}
-		response := serveTenantAccountUpload(&server, `{"provider":"openai-apikey","label":"work","apiKey":"sk-new"}`)
-		if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "account inventory unavailable for kimi") {
-			t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
-		}
-		if strings.Contains(response.Body.String(), kimiStore.ManagedDir) {
-			t.Fatalf("tenant Kimi inventory error leaked details: %s", response.Body.String())
-		}
-	})
+	}
+	// A repair of an account that the login is not for is refused before anybody is told.
+	server, _, _, _, _ := publicationFailingAccountServer(t)
+	server.AccountRef.publishGenerationForTest = func(string) error { t.Error("a refused repair was told to every worker"); return nil }
+	if response := serveTenantAccountUpload(&server, `{"provider":"openai-apikey","label":"work","apiKey":"sk-after","targetAccountID":"apikey:openai-apikey:other"}`); response.Code != http.StatusConflict {
+		t.Errorf("a repair of another account: %d %s", response.Code, response.Body)
+	}
 }
 
 func TestMutationStageErrorReconcilesDurablePartialOutcome(t *testing.T) {

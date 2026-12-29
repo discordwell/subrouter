@@ -13,20 +13,6 @@ import (
 
 const testSetupToken = "sk-ant-oat01-TESTTOKENTESTTOKENTESTTOKENTESTTOKENTESTTOKENTESTTOKENTESTTOKENTESTTOKENTESTTOKENTESTTOK-FAKEFAKEAA"
 
-// A login that is over, or only half of one, is refused. The story
-// a-setup-token-on-two-machines sends good ones.
-func TestValidateClaudeAccountImportRefusesHalfALogin(t *testing.T) {
-	for label, credential := range map[string]agentclaude.CredentialInfo{
-		"no refresh token and no expiry": {AccessToken: "access"},
-		"no access token":                {RefreshToken: "refresh", ExpiresAt: time.Now().Add(time.Hour).UnixMilli()},
-		"expired setup token":            agentclaude.SetupTokenCredential(testSetupToken, time.Now().Add(-agentclaude.SetupTokenLifetime-time.Hour)),
-	} {
-		if _, _, err := validateClaudeAccountImport(claudeAccountImport{Name: "bad", Credential: credential}); err == nil || !strings.Contains(err.Error(), "incomplete") {
-			t.Errorf("%s: err = %v, want it refused as incomplete", label, err)
-		}
-	}
-}
-
 func TestTenantAccountUploadAcceptsSetupTokenWithoutRefreshToken(t *testing.T) {
 	t.Parallel()
 	registry, handler, _ := newMultiTenantFixture(t)
@@ -52,6 +38,7 @@ func TestTenantAccountUploadAcceptsSetupTokenWithoutRefreshToken(t *testing.T) {
 	past := time.Now().Add(-time.Hour).UnixMilli()
 	for name, body := range map[string]string{
 		"expired setup token":  fmt.Sprintf(`{"provider":"claude","label":"stale","claudeAiOauth":{"accessToken":%q,"expiresAt":%d}}`, testSetupToken, past),
+		"no access token":      fmt.Sprintf(`{"provider":"claude","label":"half","claudeAiOauth":{"refreshToken":"refresh","expiresAt":%d}}`, future),
 		"no refresh no expiry": fmt.Sprintf(`{"provider":"claude","label":"bare","claudeAiOauth":{"accessToken":%q}}`, testSetupToken),
 	} {
 		response := post(body)

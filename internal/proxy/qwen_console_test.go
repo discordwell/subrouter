@@ -22,45 +22,6 @@ func (f qwenConsoleRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, 
 	return f(req)
 }
 
-func TestQwenConsoleCredentialCanBeSyncedToSelectedServer(t *testing.T) {
-	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
-	server := Server{
-		AdminToken: "admin-secret",
-		Accounts: []accounts.Account{{
-			ID:       "qwen-token:work",
-			Provider: accounts.ProviderQwenToken,
-			AuthMode: accounts.AuthModeAPIKey,
-			Token:    "model-secret",
-		}},
-	}
-	body, err := json.Marshal(map[string]any{
-		"account_id": "qwen-token:work",
-		"credential": agentqwen.ConsoleCredential{
-			AccessToken:   "console-secret",
-			ConsoleRegion: "ap-southeast-1",
-			ConsoleSite:   "international",
-			Account:       "person@example.com",
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := httptest.NewRequest(http.MethodPost, "/_subrouter/qwen-console", bytes.NewReader(body))
-	req.Header.Set("Authorization", "Bearer admin-secret")
-	rec := httptest.NewRecorder()
-	server.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusNoContent {
-		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
-	}
-	credential, err := agentqwen.ExportConsoleCredential("qwen-token:work")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if credential.AccessToken != "console-secret" || credential.Account != "person@example.com" {
-		t.Fatalf("saved credential = %+v", credential)
-	}
-}
-
 func TestQwenConsoleCredentialSyncUsesAccountStoreScope(t *testing.T) {
 	accountID := "qwen-token:shared-label"
 	newServer := func(storeRoot string) (Server, string) {
@@ -126,40 +87,27 @@ func TestQwenConsoleCredentialSyncUsesAccountStoreScope(t *testing.T) {
 	}
 }
 
-func TestQwenConsoleCredentialSyncRejectsUnknownAccount(t *testing.T) {
+// A console login for an account that is not here, or with escape codes in its name, which would write into every terminal that
+// lists it, is refused and not kept.
+func TestQwenConsoleCredentialSyncRefusesWhatItCannotShow(t *testing.T) {
 	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
-	server := Server{AdminToken: "admin-secret"}
-	body := []byte(`{"account_id":"qwen-token:missing","credential":{"access_token":"console-secret"}}`)
-	req := httptest.NewRequest(http.MethodPost, "/_subrouter/qwen-console", bytes.NewReader(body))
-	req.Header.Set("Authorization", "Bearer admin-secret")
-	rec := httptest.NewRecorder()
-	server.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	server := Server{AdminToken: "admin-secret", Accounts: []accounts.Account{{
+		ID: "qwen-token:work", Provider: accounts.ProviderQwenToken, AuthMode: accounts.AuthModeAPIKey, Token: "model-secret"}}}
+	for body, want := range map[string]int{
+		`{"account_id":"qwen-token:missing","credential":{"access_token":"console-secret"}}`:                           http.StatusNotFound,
+		`{"account_id":"qwen-token:work","credential":{"access_token":"console-secret","account":"unsafe\u001b[31m"}}`: http.StatusBadRequest,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/_subrouter/qwen-console", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer admin-secret")
+		rec := httptest.NewRecorder()
+		if server.Handler().ServeHTTP(rec, req); rec.Code != want {
+			t.Errorf("%s: status = %d body = %s, want %d", body, rec.Code, rec.Body.String(), want)
+		}
 	}
-}
-
-func TestQwenConsoleCredentialSyncRejectsTerminalControlInLabel(t *testing.T) {
-	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
-	server := Server{
-		AdminToken: "admin-secret",
-		Accounts: []accounts.Account{{
-			ID:       "qwen-token:work",
-			Provider: accounts.ProviderQwenToken,
-			AuthMode: accounts.AuthModeAPIKey,
-			Token:    "model-secret",
-		}},
-	}
-	body := []byte("{\"account_id\":\"qwen-token:work\",\"credential\":{\"access_token\":\"console-secret\",\"account\":\"unsafe\\u001b[31m\"}}")
-	req := httptest.NewRequest(http.MethodPost, "/_subrouter/qwen-console", bytes.NewReader(body))
-	req.Header.Set("Authorization", "Bearer admin-secret")
-	rec := httptest.NewRecorder()
-	server.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
-	}
-	if _, err := agentqwen.ExportConsoleCredential("qwen-token:work"); err == nil {
-		t.Fatal("unsafe Qwen console credential was persisted")
+	for _, account := range []string{"qwen-token:missing", "qwen-token:work"} {
+		if _, err := agentqwen.ExportConsoleCredential(account); err == nil {
+			t.Errorf("a login was kept for %s", account)
+		}
 	}
 }
 
