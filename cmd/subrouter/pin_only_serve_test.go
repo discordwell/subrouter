@@ -5,13 +5,16 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -141,5 +144,12 @@ func TestServeKeepsTheAccountsItsFileListsForPinnedSessions(t *testing.T) {
 			t.Fatalf("serve's sr auto-switch logged no pick within 60s; its output:\n%s", child.output.String())
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+
+	// What it knows of the accounts' spending lies beside --sessions, as on a box, where that is not the folder of the accounts. The
+	// next build looks for it there (PATCHES §92.1).
+	child.stop(t, syscall.SIGTERM, time.Minute)
+	if kept, err := os.ReadFile(filepath.Join(home, "sessions", proxy.UsageHistoryFile)); err != nil || !strings.Contains(string(kept), spare) {
+		t.Errorf("beside its sessions serve left %q, %v", kept, err)
 	}
 }
