@@ -297,7 +297,10 @@ func (r *AccountRef) restoreAsked(file durableUsageStatusSnapshot, now time.Time
 		}
 		if a.Resets != nil {
 			known := r.claudeResetStatuses[account.ID]
-			known.triedAt = lastOf(known.triedAt, past(a.Resets.Tried))
+			// A claim has them asked for again at once.
+			if at := past(a.Resets.Tried); !at.Before(outdated) {
+				known.triedAt = lastOf(known.triedAt, at)
+			}
 			if status, at := a.Resets.Status, past(a.Resets.At); status != nil && len(a.Resets.Grants) == len(status.Grants) && at.After(known.at) && !at.Before(outdated) {
 				for i, grant := range a.Resets.Grants {
 					of := &status.Grants[i]

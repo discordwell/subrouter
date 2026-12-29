@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -57,6 +58,9 @@ func TestWhereANewChatGoesWhenASeatIsBilledByUse(t *testing.T) {
 				UsageScoreTTL:    time.Nanosecond,
 				RefreshAccountFn: func(_ context.Context, account accounts.Account) (accounts.Account, error) { return account, nil },
 			}
+			var sweeps sync.WaitGroup // they write into its folder
+			t.Cleanup(sweeps.Wait)
+			server.startBackgroundScoreRefresh = func(run func()) { sweeps.Go(run) }
 			server.SchedulerRef.SetUpdatedAt(time.Time{})
 			server.refreshUsageScoresIfStale(t.Context())
 			for n := range 5 {

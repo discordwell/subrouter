@@ -217,6 +217,36 @@ var claims = []Scenario{
 		s.set("a1", func(a *Account) { a.Week = 100 })
 		c.turn()
 	}},
+	{"a-restart-right-after-a-claim", virtual, func(s *Stage) {
+		// What the last worker saved of the account is from before the claim: its week was spent. The next one may not go by that, or the
+		// week that the claim gave back is not used before its old roll, since an account that waits is not read again.
+		s.World.byHand = true
+		for n, codex := range []bool{false, false, true, true} {
+			name := func(a string) string { return fmt.Sprintf("%s%d", a, n) }
+			m := s.lab.machine(name("m"), "SUBROUTER_AUTO_RESET=")
+			m.up()
+			a := &Account{Name: name("back"), Codex: codex, Week: 95, WeekRolls: hours(100), Resets: []*Reset{{ID: name("reset_"), Ends: in(20)}}}
+			s.quietly(func() { m.hold(a, &Account{Name: name("other"), Codex: codex, Week: 90, WeekRolls: hours(150)}) })
+			model, command := opus, []string{"claude", "reset", a.Name, "--yes"}
+			if codex {
+				model, command = gpt, []string{"codex", "reset", a.Name + "@example.com", "--yes"}
+			}
+			how := []string{"restart", "handover"}[n%2]
+			var went []string
+			s.quietly(func() {
+				s.set(a.Name, func(a *Account) { a.Week = 100 })
+				m.settle()
+				m.says(command...)
+				[]func(){m.restart, m.deploy}[n%2]()
+				time.Sleep(5 * time.Second)
+				for i := range 3 {
+					went = append(went, m.chat(fmt.Sprintf("%s-%d", name("new"), i), model).turn().By)
+				}
+			})
+			s.say("%s, a %s a second after the claim: %d used, and three new chats go to %s", map[bool]string{false: "Claude", true: "Codex"}[codex], how, len(a.Resets[0].Claimed), strings.Join(went, ", "))
+			m.leaves()
+		}
+	}},
 	{"the-answer-to-a-claim-is-lost", virtual, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "a1", Week: 99.5, WeekRolls: hours(100), Resets: []*Reset{{ID: "week_reset_0", Ends: in(2)}, {ID: "week_reset_1", Ends: in(3)}}})
