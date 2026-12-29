@@ -474,6 +474,29 @@ func Change(stateDir, mends string, change func(*Settings) error) error {
 	return nil
 }
 
+// atStart are the keys that a worker takes at its start and not later: what it opens then, and who it is to whom.
+var atStart = []string{"listen", "public_listen", "public_admin", "token", "tailscale_access", "claude_socket", "identity", "claude_code_version"}
+
+// AtOnce reports whether a change of key counts in a worker that runs.
+func AtOnce(key string) bool {
+	key, _, _ = strings.Cut(key, ".")
+	return !slices.Contains(atStart, key)
+}
+
+// Taking is what a worker that started on s goes by once the file says now. A token that is gone counts at once: whoever is on this
+// machine is served without one.
+func (s Settings) Taking(now Settings) Settings {
+	for _, key := range atStart {
+		if key == "token" && now.Token == "" {
+			continue
+		}
+		into, _ := fieldOf(reflect.ValueOf(&now).Elem(), key)
+		from, _ := fieldOf(reflect.ValueOf(s), key)
+		into.Set(from)
+	}
+	return now
+}
+
 // Differ names the keys in which two settings are not the same. None and an empty list are.
 func Differ(a, b Settings) (keys []string) {
 	for key, one := range fields(reflect.ValueOf(a)) {

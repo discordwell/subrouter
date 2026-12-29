@@ -1,16 +1,20 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"maps"
 	"math"
 	"net"
 	"os"
+	"reflect"
 	"runtime"
-	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/buildversion"
 	"github.com/discordwell/subrouter/internal/config"
@@ -20,7 +24,14 @@ import (
 
 // serveSettings is what the owner of this machine decided.
 type serveSettings struct {
-	settings config.Settings
+	settings config.Settings // as they stood when this worker started
+	// inForce is what this worker goes by now. A change of the file gets there by takeSettings alone, and to everybody who holds a
+	// value by apply.
+	inForce atomic.Pointer[config.Settings]
+	taking  sync.Mutex
+	file    config.Settings // what takeSettings read last
+	said    []string        // what it found wrong there, and what waits there for the next worker
+	waits   string
 	// opened are the two addresses that the service file opens. Until the supervisor reads config.json itself, they are served
 	// beside those that the file names. Under a supervisor listen is its address, or "" when that cannot be told.
 	opened           struct{ listen, public string }
@@ -61,7 +72,7 @@ func (w *worker) readSettings() error {
 	if err != nil {
 		return fmt.Errorf("%w. Correct it. To begin anew, remove both", err)
 	}
-	w.settings = settings
+	w.settings, w.said = settings, problems
 	if w.handed != nil { // its supervisor opened what this file says
 		w.opened.listen, w.opened.public = settings.Listen, settings.PublicListen
 	}
@@ -86,11 +97,115 @@ func (w *worker) readSettings() error {
 	if *w.publicAddr == "" && w.publicHanded {
 		*w.publicAddr = w.opened.public
 	}
-	level, _ := daemonLogLevel(settings.LogLevel)
-	slog.SetLogLoggerLevel(level)
-	debug.SetMemoryLimit(memoryLimit(settings.Memory))
-	config.Enforce(settings.Rules)
+	w.apply(settings)
 	return nil
+}
+
+// apply has this worker go by settings. serve calls it as soon as it has read the file, again once there is a server, and after
+// each change of the file (takeSettings).
+func (w *worker) apply(settings config.Settings) {
+	config.Enforce(settings.Rules)
+	level, _ := daemonLogLevel(settings.LogLevel)
+	daemonLevel.Set(level)
+	mode := proxy.AutoResetShadow
+	if settings.ClaimResets {
+		mode = proxy.AutoResetReal
+	}
+	// Always under claim_under: the owner's ruling of 2026-11-23, at autoResetNearEmptyLeft.
+	proxy.SetAutoReset(mode, true)
+	proxy.SetSelfStartWeek(settings.StartCodexWeeks)
+	w.server.Lifecycle.LimitMemory(memoryLimit(settings.Memory))
+	w.server.PeerSet.Take(settings)
+	turns, pinnedOnly := map[string]int{}, []string{}
+	for name, account := range settings.Accounts {
+		if account.Turns > 0 {
+			turns[name] = account.Turns
+		}
+		if account.PinnedOnly {
+			pinnedOnly = append(pinnedOnly, name)
+		}
+	}
+	w.accountRef.SetTurns(settings.TurnsPerAccount, turns)
+	w.accountRef.SetPinOnlyAccounts(pinnedOnly)
+	w.inForce.Store(&settings)
+}
+
+// settingsEvery is how soon a change of config.json counts when nobody asks this worker for its settings before.
+const settingsEvery = 2 * time.Second
+
+// followSettings has this worker go by config.json for as long as it serves.
+func (w *worker) followSettings(ctx context.Context) {
+	ticker := time.NewTicker(settingsEvery)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			w.takeSettings()
+		}
+	}
+}
+
+// takeSettings reads the file if it changed, goes by what it says, and logs each change once. It returns what counts of the file now.
+func (w *worker) takeSettings() (now config.Settings, problems []string, broken, err error) {
+	w.taking.Lock()
+	defer w.taking.Unlock()
+	if now, problems, broken, err = config.Now(storepath.StateDir()); err != nil {
+		return now, nil, broken, err
+	}
+	says := slices.Clone(problems)
+	if broken != nil {
+		says = []string{"it cannot be used, and what counted before goes on counting: " + broken.Error()}
+	}
+	if slices.Equal(says, w.said) && reflect.DeepEqual(now, w.file) {
+		return now, problems, broken, nil // as each two seconds but for a few in a year
+	}
+	for _, word := range says {
+		if !slices.Contains(w.said, word) {
+			slog.Warn("config.json: " + word)
+		}
+	}
+	w.file, w.said = now, says
+	was, taken := *w.inForce.Load(), w.settings.Taking(now)
+	if waits := strings.Join(config.Differ(taken, now), " "); waits != w.waits {
+		if w.waits = waits; waits != "" {
+			slog.Info("changed in config.json, and counts with the next worker", "settings", waits)
+		}
+	}
+	if len(config.Differ(was, taken)) == 0 {
+		return now, problems, broken, nil
+	}
+	w.apply(taken)
+	values := map[string][2]string{}
+	for i, settings := range []config.Settings{was, taken} {
+		for _, line := range configLines(settings.Masked()) {
+			value := values[line[0]]
+			value[i] = line[1]
+			values[line[0]] = value
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(values)) {
+		if value := values[key]; value[0] != value[1] {
+			slog.Info("a setting changed", "setting", key, "from", value[0], "to", value[1])
+		}
+	}
+	for _, box := range taken.Boxes { // of these the lines above say only whether there is one
+		i := slices.IndexFunc(was.Boxes, func(b config.Box) bool { return b.Name == box.Name })
+		if i < 0 {
+			continue
+		}
+		var anew []string
+		for _, one := range [][3]string{{"token", string(was.Boxes[i].Token), string(box.Token)}, {"admin token", string(was.Boxes[i].AdminToken), string(box.AdminToken)}, {"pin", was.Boxes[i].Pin, box.Pin}} {
+			if one[1] != one[2] && one[1] != "" && one[2] != "" {
+				anew = append(anew, one[0])
+			}
+		}
+		if len(anew) > 0 {
+			slog.Info("a setting changed", "setting", "boxes."+box.Name, "new", strings.Join(anew, ", "))
+		}
+	}
+	return now, problems, broken, nil
 }
 
 // memoryLimit is Go's limit for this process: the setting, else 60% of a Linux machine's memory. A Mac gets none.
@@ -106,7 +221,7 @@ func memoryLimit(set config.Size) int64 {
 
 func (w *worker) keptShares() map[string]float64 {
 	kept := map[string]float64{}
-	for name, account := range w.settings.Accounts {
+	for name, account := range w.inForce.Load().Accounts {
 		if account.Keep > 0 {
 			kept[name] = account.Keep
 		}
@@ -114,21 +229,11 @@ func (w *worker) keptShares() map[string]float64 {
 	return kept
 }
 
-func (w *worker) pinnedOnly() (names []string) {
-	for _, name := range slices.Sorted(maps.Keys(w.settings.Accounts)) {
-		if w.settings.Accounts[name].PinnedOnly {
-			names = append(names, name)
-		}
-	}
-	return names
-}
-
 // settingsReport is what `sr config`, `sr status`, `sr doctor` and the health body say about the settings, as they stand now:
 // the file may have changed since this worker read it. No token is in it.
 func (w *worker) settingsReport() proxy.SettingsReport {
 	report := proxy.SettingsReport{Settings: w.settings.Masked(), Supervisor: w.supervisorSocket, Untold: w.untold, Program: w.program, SupervisorFile: w.supervisorFile, PID: os.Getpid(), Version: buildversion.Version()}
-	stateDir := storepath.StateDir()
-	now, problems, broken, err := config.Now(stateDir)
+	now, problems, broken, err := w.takeSettings()
 	if err != nil {
 		report.Broken = err.Error()
 		return report
@@ -136,15 +241,10 @@ func (w *worker) settingsReport() proxy.SettingsReport {
 	if report.Problems = append(slices.Clone(problems), w.besideTheFile(now)...); broken != nil {
 		report.Broken = broken.Error()
 	}
-	// The boxes and the turns count at once, and all else with the next worker.
-	runs := w.settings
-	runs.Boxes, runs.TurnsPerAccount = now.Boxes, now.TurnsPerAccount
-	if runs.Token != "" && now.Token == "" { // so does this: whoever is here is served without one
-		runs.Token, report.TokenGone = "", true
-	} else if _, good := w.machineTokens(); len(good) > 1 {
-		report.OldTokenGood = true
-	}
-	runs.Accounts, now.Accounts = withTurnsOf(runs.Accounts, now.Accounts), withTurnsOf(now.Accounts, now.Accounts)
+	runs := *w.inForce.Load()
+	_, good := w.machineTokens()
+	report.TokenGone = w.settings.Token != "" && runs.Token == ""
+	report.OldTokenGood = !report.TokenGone && len(good) > 1
 	report.Waiting = config.Differ(runs, now)
 	report.Settings = runs.Masked()
 	return report
@@ -159,25 +259,8 @@ func boxNames(boxes []config.Box) (names []string) {
 
 // boxes are the machines that this one knows, as they stand now.
 func (w *worker) boxes() []config.Box {
-	settings, _, _, _ := config.Now(storepath.StateDir())
-	return settings.Boxes
-}
-
-// withTurnsOf is accounts with the turns that now gives each of them, and without those of which nothing is said.
-func withTurnsOf(accounts, now map[string]config.Account) map[string]config.Account {
-	with := map[string]config.Account{}
-	for name, account := range accounts {
-		account.Turns = 0
-		with[name] = account
-	}
-	for name, account := range now {
-		if runs := with[name]; account.Turns > 0 {
-			runs.Turns = account.Turns
-			with[name] = runs
-		}
-	}
-	maps.DeleteFunc(with, func(_ string, account config.Account) bool { return account == config.Account{} })
-	return with
+	_, _, _, _ = w.takeSettings()
+	return w.inForce.Load().Boxes
 }
 
 // clientToken is what this machine's own programs show their daemon, "" when none is asked.

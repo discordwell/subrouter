@@ -81,7 +81,7 @@ type Server struct {
 	// ForwardSessionHeaders preserves the selected session identity across an
 	// explicitly configured Subrouter-to-Subrouter delegation hop.
 	ForwardSessionHeaders bool
-	// PeerSet is the boxes of config.json that turns may go to, nil for none.
+	// PeerSet is the boxes of config.json that turns may go to, as they stand now, nil for none.
 	PeerSet *PeerSet
 	// Front takes the turns of this daemon's clients to the boxes of their chats
 	// and does the waiting (front.go). FrontPin is this daemon's own certificate,
@@ -117,7 +117,7 @@ type Server struct {
 	// what is left to diagnose the pool with. Empty means everything is fully
 	// poolable, which is the previous behaviour. The holdout is lifted in the
 	// last day before the account's weekly roll (PATCHES §60).
-	AccountReserves map[string]float64
+	AccountReserves func() map[string]float64
 	// TailnetAuth authenticates callers with the tailnet itself instead of a
 	// token, for self-hosted servers whose port is already restricted to a
 	// tailnet by ACL. Identity comes from this machine's tailscaled, so it is
@@ -297,6 +297,7 @@ func (s Server) normalized() Server {
 	}
 	if s.admission == nil {
 		s.admission = s.AccountRef.sharedAdmission()
+		s.admission.setLogger(s.Logger)
 	}
 	if s.Lifecycle == nil {
 		s.Lifecycle = NewLifecycle()

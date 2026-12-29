@@ -412,7 +412,7 @@ func TestCrossPoolRanksLocalLessWhatItsOwnerKeeps(t *testing.T) {
 	for reserve, want := range map[float64]string{0: "loc", 0.6: "p1"} {
 		box := newContractBox(t, boxAccount{Score: crossPoolClaudeScore("p1", 0.5, 100*time.Hour)})
 		laptop := newCrossPoolLaptop(t, []selectacct.Score{crossPoolClaudeScore("loc", 0.5, 100*time.Hour)}, box.pool)
-		laptop.server.AccountReserves = map[string]float64{"loc": reserve}
+		laptop.server.AccountReserves = keeping(map[string]float64{"loc": reserve})
 		if status, servedBy := laptop.turn(t, "s1"); status != http.StatusOK || servedBy != want {
 			t.Errorf("with %v of loc's week kept: status %d served by %q, want %s", reserve, status, servedBy, want)
 		}

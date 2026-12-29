@@ -308,8 +308,7 @@ func TestTheBoardKnowsAChatOnABox(t *testing.T) {
 	p := newPair(t, map[string]string{"ann": usageRolling(0, 150*time.Hour)}, map[string]string{"bee": usageRolling(0, 20*time.Hour)}, nil, nil)
 	c := newPairBox(t, "c", p.provider.srv.URL, map[string]string{"cat": usageRolling(0, 150*time.Hour)}, nil)
 	e2eMeasure(t, c.server)
-	writeBoxes(t, p.a.dir, p.b.asBox(t, "a2"), c.asBox(t, "a2"))
-	p.a.server.PeerSet.lookAgain()
+	p.a.server.PeerSet.Take(config.Settings{Boxes: []config.Box{p.b.asBox(t, "a2"), c.asBox(t, "a2")}})
 	ask := p.laptop(t)
 	var during poolBoard
 	p.provider.mu.Lock()
@@ -373,8 +372,7 @@ func TestTheBoardLetsGoOfABoxThatIsOffTheList(t *testing.T) {
 	if went, rested := turn("goes-on"), turn("rests"); went != "bee" || rested != "bee" {
 		t.Fatalf("calibration: served by %s and %s, want the box's bee", went, rested)
 	}
-	writeBoxes(t, p.a.dir)
-	p.a.server.PeerSet.lookAgain()
+	p.a.server.PeerSet.Take(config.Settings{})
 	here := turn("goes-on")
 	for _, chat := range boardShows(t, p.a.server).Sessions {
 		if chat.On != "" || chat.SessionID == "goes-on" && chat.AccountID != here {
@@ -399,7 +397,7 @@ func TestTheBoardMovesAChatOnlyWhereItStays(t *testing.T) {
 	setAutoResetForTest(t, AutoResetOff, true)
 	d := newAutoResetClaude(t, map[string]*autoResetProfile{pinOnlyID: {week: 5, fable: 5}, "spare": {week: 40, fable: 10}, "third": {week: 60, fable: 60}, "kept": {week: 97, fable: 10, roll: 160 * time.Hour}})
 	listPinOnly(d.server, pinOnlyID)
-	d.server.AccountReserves = map[string]float64{"kept": 0.2}
+	d.server.AccountReserves = func() map[string]float64 { return map[string]float64{"kept": 0.2} }
 	first := d.servedBy("chat")
 	other := map[string]string{"spare": "third", "third": "spare"}[first]
 	for _, row := range boardShows(t, d.server).Rows {

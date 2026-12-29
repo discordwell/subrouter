@@ -1,9 +1,6 @@
 package proxy
 
 import (
-	"context"
-	"fmt"
-	"log/slog"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/config"
@@ -51,22 +48,6 @@ func (l admissionLimits) limitFor(key admissionKey) int {
 	return l.Limit
 }
 
-// configLimits is the limits with the turns of config.json.
-func configLimits(stateDir string) (admissionLimits, error) {
-	settings, _, _, err := config.Now(stateDir)
-	limits := defaultAdmissionLimits()
-	limits.Limit = settings.TurnsPerAccount
-	for name, account := range settings.Accounts {
-		if account.Turns > 0 {
-			if limits.PerAccount == nil {
-				limits.PerAccount = map[string]int{}
-			}
-			limits.PerAccount[name] = account.Turns
-		}
-	}
-	return limits, err
-}
-
 // setLimits puts next in force. A bucket whose limit changed starts again from it. A raise
 // grants queued requests in FIFO order at once; a lower limit only stops new
 // grants until the bucket's active count falls under it. Nothing already
@@ -100,56 +81,4 @@ func (r *AccountRef) SetTurns(most int, ofAccount map[string]int) {
 	limits := defaultAdmissionLimits()
 	limits.Limit, limits.PerAccount = most, ofAccount
 	r.sharedAdmission().setLimits(limits)
-}
-
-// turnsPoll is how often the turns of config.json are read again.
-const turnsPoll = 2 * time.Second
-
-// turnsFile keeps a gate's limits in step with config.json. What was in force stays while the file cannot be read (config.Now).
-type turnsFile struct {
-	stateDir string
-	control  *admissionControl
-	logger   *slog.Logger
-	inForce  string
-}
-
-func (f *turnsFile) poll() {
-	next, err := configLimits(f.stateDir)
-	said := fmt.Sprint(next.Limit, " ", next.PerAccount)
-	if err != nil || said == f.inForce {
-		return
-	}
-	if f.control.setLimits(next); f.inForce != "" {
-		f.logger.Info("the turns at once changed", "old", f.inForce, "new", said)
-	}
-	f.inForce = said
-}
-
-func (f *turnsFile) watch(ctx context.Context) {
-	ticker := time.NewTicker(turnsPoll)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			f.poll()
-		}
-	}
-}
-
-// StartAdmission puts the turns of config.json in force, then, while ctx lives, re-reads them, so a change takes effect with no
-// restart.
-func (r *AccountRef) StartAdmission(ctx context.Context, stateDir string, logger *slog.Logger) {
-	if r == nil {
-		return
-	}
-	if logger == nil {
-		logger = slog.Default()
-	}
-	control := r.sharedAdmission()
-	control.setLogger(logger)
-	turns := &turnsFile{stateDir: stateDir, control: control, logger: logger}
-	turns.poll()
-	go turns.watch(ctx)
 }

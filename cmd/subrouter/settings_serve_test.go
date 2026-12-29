@@ -316,15 +316,14 @@ func TestServeOnConfigJSONUnderASupervisorFromBeforeIt(t *testing.T) {
 	}
 
 	putFile(t, config.PathIn(state), settings(17))
+	const taken = "setting=turns_per_account from=12 to=17"
+	for deadline := time.Now().Add(20 * time.Second); !strings.Contains(child.output.String(), taken) && time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	}
+	if said := child.output.String(); strings.Count(said, taken) != 1 {
+		t.Errorf("a daemon that nobody asks does not say once that it takes 17 turns:\n%s", said)
+	}
 	if got := report(); got.Settings.TurnsPerAccount != 17 || len(got.Waiting) > 0 {
 		t.Errorf("turns were changed, and the daemon says %+v", got)
-	}
-	limited := time.Now().Add(20 * time.Second)
-	for !strings.Contains(child.output.String(), `new="17 map[]"`) && time.Now().Before(limited) {
-		time.Sleep(100 * time.Millisecond)
-	}
-	if !strings.Contains(child.output.String(), `new="17 map[]"`) {
-		t.Errorf("the running daemon does not take 17 turns:\n%s", child.output.String())
 	}
 
 	// Another token: sr gives it to new agents at once, and those that run have the old one until the next worker.

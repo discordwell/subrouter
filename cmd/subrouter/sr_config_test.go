@@ -127,9 +127,23 @@ func TestSrConfigSetWritesTheFileAndNothingElse(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	daemonSays(t, proxy.SettingsReport{}, true, nil)
-	if said := m.mustRun("", "config", "set", "turns_per_account", "12"); !strings.Contains(said, "within two seconds") {
+	const now = "goes by it now"
+	runsWith12 := config.Default()
+	runsWith12.TurnsPerAccount = 12
+	daemonSays(t, proxy.SettingsReport{Settings: runsWith12}, true, nil)
+	if said := m.mustRun("", "config", "set", "turns_per_account", "12"); !strings.Contains(said, now) {
 		t.Errorf("turns count at once, and sr says %q", said)
+	}
+	if said := m.mustRun("", "config", "set", "turns_per_account", "13"); strings.Contains(said, now) {
+		t.Errorf("the daemon, of an older build, still runs with 12, and sr says %q", said)
+	}
+	daemonSays(t, proxy.SettingsReport{}, false, os.ErrDeadlineExceeded)
+	if said := m.mustRun("", "config", "set", "turns_per_account", "12"); strings.Contains(said, now) {
+		t.Errorf("no daemon runs, and sr says %q", said)
+	}
+	daemonSays(t, proxy.SettingsReport{}, true, nil)
+	if said := m.mustRun("", "config", "set", "identity", "me"); !strings.Contains(said, "daemon restart") {
+		t.Errorf("identity waits for the next start, and sr says %q", said)
 	}
 	m.mustRun("", "config", "set", "accounts.me@example.com.keep", "0.1")
 	daemonSays(t, proxy.SettingsReport{Supervisor: "/x/supervisor.sock"}, true, nil)

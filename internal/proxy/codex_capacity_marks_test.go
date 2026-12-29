@@ -385,7 +385,7 @@ func TestCapacityEvictedCodexSessionInHoldoutIsNotKept(t *testing.T) {
 		{AccountID: "codex-account-1", Provider: accounts.ProviderCodex, Fresh: true, Headroom: 0.9, ShortHeadroom: 0.9,
 			WeeklyHeadroom: 0.3, WeeklyRemaining: 0.3, WeeklyResetAt: time.Now().Add(100 * time.Hour)},
 	}))
-	server.AccountReserves = map[string]float64{"codex-account-0": 0.05}
+	server.AccountReserves = keeping(map[string]float64{"codex-account-0": 0.05})
 	until := time.Now().Add(time.Minute)
 	server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", "", until)
 	server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", "", until)

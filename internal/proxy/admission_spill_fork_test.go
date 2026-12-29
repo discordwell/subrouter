@@ -46,7 +46,7 @@ func newAdmissionSpillFixtureScored(t *testing.T, ids []string, windows map[stri
 		ClaudeUpstream:  mustParseURL(t, upstream.URL),
 		Accounts:        accountList,
 		SchedulerRef:    selectacct.NewSchedulerRef(selectacct.NewScheduler(scores)),
-		AccountReserves: reserves,
+		AccountReserves: keeping(reserves),
 		MaxBodyBytes:    1 << 20,
 		admission:       f.control,
 	}

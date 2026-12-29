@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"log"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -17,7 +16,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/config"
@@ -125,7 +123,9 @@ func boxesHere(t *testing.T, boxes ...config.Box) {
 func TestSrBoxKeepsOneRecordForABox(t *testing.T) {
 	m := configMachine(t, `{"turns_per_account":12,"boxes":[{"name":"one","address":"https://203.0.113.5:31416","pin":"`+testPin+`","near":"100.64.0.7","token":"srk_old","admin_token":"srk_admin","shares_clients":true}]}`)
 	daemonSays(t, proxy.SettingsReport{}, true, nil)
-	peers := proxy.NewPeerSet(proxy.PeerSetConfig{StateDir: m.stateDir, Logger: slog.Default()})
+	restoreRules(t)
+	w := &worker{server: proxy.Server{PeerSet: &proxy.PeerSet{}}}
+	w.apply(config.Default())
 	read := func() config.Settings {
 		t.Helper()
 		settings, problems, err := config.Read(m.stateDir)
@@ -136,17 +136,14 @@ func TestSrBoxKeepsOneRecordForABox(t *testing.T) {
 	}
 	turnsGoTo := func(want string) {
 		t.Helper()
-		var names string
-		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-			names = ""
-			for _, peer := range peers.Peers() {
-				names += peer.Name + " "
-			}
-			if strings.TrimSpace(names) == want {
-				return
-			}
+		w.takeSettings()
+		var names []string
+		for _, peer := range w.server.PeerSet.Peers() {
+			names = append(names, peer.Name)
 		}
-		t.Fatalf("the running daemon sends turns to %q, want %q", names, want)
+		if strings.Join(names, " ") != want {
+			t.Fatalf("the running daemon sends turns to %q, want %q", names, want)
+		}
 	}
 	one := config.Box{Name: "one", Address: "https://203.0.113.5:31416", Pin: testPin, Near: "100.64.0.7", Token: "srk_old", AdminToken: "srk_admin", SharesClients: true}
 	token := m.file("token", "  "+boxTestToken+"\n", 0o600)

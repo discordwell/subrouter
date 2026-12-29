@@ -60,7 +60,7 @@ func TestAccountSelectionFailedNamesEachAccountAndItsVerdict(t *testing.T) {
 		MaxBodyBytes:   1 << 20,
 		Logger:         slog.New(slog.NewTextHandler(&logs, nil)),
 
-		AccountReserves: map[string]float64{"kept": 0.10},
+		AccountReserves: keeping(map[string]float64{"kept": 0.10}),
 	}.Handler()
 	req := requestFromHere(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
 	req.Header.Set("Content-Type", "application/json")

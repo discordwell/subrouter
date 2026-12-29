@@ -120,7 +120,7 @@ func (r srRunner) printSettings(report proxy.SettingsReport) error {
 	for _, number := range config.Numbers {
 		fmt.Fprintf(table, "%s\t%s\t%s\t%v\t%v\t%s\n", number.Key, cmp.Or(values[number.Key], "-"), cmp.Or(defaults[number.Key], "-"), number.Low, number.High, number.Says)
 	}
-	fmt.Fprintf(table, "\n`%[1]s config set <key> <value>` changes one, and `%[1]s config unset <key>` puts it back.\n", r.programOrSubrouter())
+	fmt.Fprintf(table, "\n`%[1]s config set <key> <value>` changes one, and `%[1]s config unset <key>` puts it back. A daemon that runs takes that within two seconds.\n", r.programOrSubrouter())
 	return table.Flush()
 }
 
@@ -307,20 +307,25 @@ func (r srRunner) changeConfig(ctx context.Context, key string, value *string) e
 		fmt.Fprintf(r.out, "%s is gone from %s. It was no setting.\n", key, config.PathIn(stateDir))
 		return nil
 	}
+	var now config.Settings
 	if err := changeSettings(key, func(settings *config.Settings) error {
 		before := *settings
 		if err := config.Set(settings, key, value); err != nil {
 			return err
 		}
+		now = settings.Masked()
 		return reachable(stateDir, before, *settings)
 	}); err != nil {
 		return err
 	}
-	report, _, _ := fetchSettings(r, ctx, false)
+	report, _, err := fetchSettings(r, ctx, false)
 	when := nextWorker(report, r.programOrSubrouter())
+	group, _, _ := strings.Cut(key, ".")
 	switch {
-	case key == "turns_per_account" || strings.HasSuffix(key, ".turns"):
-		when = "The running daemon takes it within two seconds."
+	case err != nil:
+		when = "No daemon answers here. It counts once one runs."
+	case config.AtOnce(key) && !slices.Contains(config.Differ(report.Settings, now), group): // a daemon of an older build waits
+		when = "The running daemon goes by it now."
 	case key == "listen" && localBaseURL() != agentsGoTo:
 		when += " Until then no new agent starts here, since sr goes to the address of the file."
 	case key == "token" && report.TokenGone:
