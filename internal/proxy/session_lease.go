@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/session"
 	"github.com/klauspost/compress/zstd"
 )
@@ -1001,15 +1002,11 @@ func sessionLeaseProvider(providerValue, modelValue string) (accounts.Provider, 
 			providerName = strings.ToLower(strings.TrimSpace(modelProvider))
 			model = strings.TrimSpace(modelID)
 		} else {
-			lowerModel := strings.ToLower(model)
-			switch {
-			case strings.HasPrefix(lowerModel, "claude-"):
+			providerName = "codex"
+			if family, _ := models.Of(model); family.Name != "" {
 				providerName = "claude"
-			default:
-				providerName = "codex"
-				if entry, ok := keyedProviderForModelPrefix(lowerModel); ok {
-					providerName = string(entry.Provider)
-				}
+			} else if entry, ok := keyedProviderForModelPrefix(strings.ToLower(model)); ok {
+				providerName = string(entry.Provider)
 			}
 		}
 	}

@@ -42,73 +42,26 @@ func ScoreFromLimitWindowsAt(accountID string, sessions int, windows []LimitWind
 		modelScores[key] = scoreFromLimitWindows(accountID, sessions, filterWindowsByModelKey(windows, key), claude, now)
 	}
 	base.ModelScores = modelScores
-	base.FableSpent = claudeFableMeterSpent(windows, now)
 	return base
 }
-
-// claudeFableMeterSpent is Score.FableSpent: the used fraction of the
-// account's own Fable weekly meter. The Fable pool's window set also holds a
-// copy of every account-wide window (the proxy and sr duplicate them into each
-// feature, so the pool's headroom sees the general budget); a copy is not the
-// meter and is skipped, so a spent general week never reads as spent Fable.
-// No Fable window reads 0, and so does the unused placeholder (0% used): an
-// unknown meter reads like an untouched one. So does a meter whose reported
-// reset (ResetAt) has passed: that reading is from before the roll, and the
-// meter has refilled since (liveWindow, upstream 4e80ede7), as the Fable pool's
-// own score already reads it.
-func claudeFableMeterSpent(windows []LimitWindow, now time.Time) float64 {
-	spent := 0.0
-	for _, window := range windows {
-		if limitWindowModelKey(window) != claudeFablePoolKey || !isWeeklyWindow(window) || !liveWindow(window, now) ||
-			copiesAccountWindow(window, windows) {
-			continue
-		}
-		if used := clampPercent(window.UsedPercent) / 100; used > spent {
-			spent = used
-		}
-	}
-	return spent
-}
-
-// copiesAccountWindow reports whether window is an account-wide window
-// duplicated into a feature: the same reading under the same name.
-func copiesAccountWindow(window LimitWindow, windows []LimitWindow) bool {
-	for _, base := range windows {
-		if limitWindowModelKey(base) == "" && base.Name == window.Name && base.UsedPercent == window.UsedPercent &&
-			base.LimitWindowSeconds == window.LimitWindowSeconds && base.ResetAfterSeconds == window.ResetAfterSeconds {
-			return true
-		}
-	}
-	return false
-}
-
-const claudeFablePoolKey = "claudefable"
 
 // claudeFinalDay is the last day of a week, in which an owner's reserve is lifted
 // (reserveReleased).
 const claudeFinalDay = 24 * time.Hour
 
 // claudeOtherPoolKey is the pool of every Claude model outside the families
-// (the proxy's agentclaude.OtherFeature; Haiku today). Anthropic meters it on
+// (models.SmallPool; Haiku today). Anthropic meters it on
 // the account-wide windows but admits it where it refuses the families: with
 // the week read as spent it answered Haiku "allowed_warning" and Opus and
 // Sonnet 429 (PATCHES §130). So an account-wide exhaustion mark, which a
 // family's rejection sets, does not hold it; a mark for the pool itself does.
 const claudeOtherPoolKey = "claudeother"
 
-var claudeFamilyPoolKeys = map[string]bool{
-	claudeFablePoolKey: true,
-	"claudeopus":       true,
-	"claudesonnet":     true,
-}
-
-// claudeFamily reports whether windows are a Claude subscription's: it reports a
-// weekly quota pool of one of its families. In practice that is the Fable window:
-// Opus and Sonnet buckets come back null and publish no window (PATCHES §24), and
-// the proxy always carries a Fable window, reported, probed, or its unused fallback.
+// claudeFamily reports whether windows are a Claude subscription's: each of them
+// is counted for the pools of Claude's models too, which are named after them.
 func claudeFamily(windows []LimitWindow) bool {
 	return slices.ContainsFunc(windows, func(window LimitWindow) bool {
-		return claudeFamilyPoolKeys[limitWindowModelKey(window)] && isWeeklyWindow(window)
+		return strings.HasPrefix(limitWindowModelKey(window), "claude") && isWeeklyWindow(window)
 	})
 }
 

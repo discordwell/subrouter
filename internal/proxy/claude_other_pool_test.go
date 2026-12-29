@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -28,7 +28,7 @@ func TestAModelOutsideTheFamiliesIsServedOnASpentWeek(t *testing.T) {
 	now := time.Now()
 	spent := []accounts.UsageWindow{
 		sevenDay(100, now.Add(72*time.Hour)),
-		{Name: agentclaude.FableWindowName, UsedPercent: 31, LimitWindowSeconds: 7 * 24 * 3600, Feature: agentclaude.FableFeature,
+		{Name: fableWindow, UsedPercent: 31, LimitWindowSeconds: 7 * 24 * 3600, Feature: models.Fable,
 			ResetAt: now.Add(72 * time.Hour), ResetAfterSeconds: 72 * 3600},
 	}
 	var upstreamModels []string
@@ -135,18 +135,18 @@ func TestAnAccountWideMarkHoldsTheFamiliesButNotTheOtherPool(t *testing.T) {
 		return scheduler.Exhausted(accounts.ProviderClaude, "work") || blocked
 	}
 
-	server.markAccountExhaustedFromResponseForAccount(account, agentclaude.OpusFeature, http.StatusTooManyRequests, rejected)
-	for _, pool := range []string{agentclaude.OpusFeature, agentclaude.SonnetFeature, agentclaude.FableFeature, ""} {
+	server.markAccountExhaustedFromResponseForAccount(account, models.Opus, http.StatusTooManyRequests, rejected)
+	for _, pool := range []string{models.Opus, models.Sonnet, models.Fable, ""} {
 		if !held(pool) {
 			t.Errorf("after Opus's rejection, %q is not held", pool)
 		}
 	}
-	if held(agentclaude.OtherFeature) {
+	if held(models.SmallPool) {
 		t.Errorf("after Opus's rejection, the other pool is held")
 	}
 
-	server.markAccountExhaustedFromResponseForAccount(account, agentclaude.OtherFeature, http.StatusTooManyRequests, rejected)
-	if !held(agentclaude.OtherFeature) {
+	server.markAccountExhaustedFromResponseForAccount(account, models.SmallPool, http.StatusTooManyRequests, rejected)
+	if !held(models.SmallPool) {
 		t.Errorf("after the other pool's own rejection, it is not held")
 	}
 }

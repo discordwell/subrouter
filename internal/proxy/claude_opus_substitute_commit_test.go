@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -18,7 +18,7 @@ func opusMovePoolServer(t *testing.T, sessionID string) (Server, *session.Store)
 	t.Helper()
 	server, store, _ := opusPoolServer(t, 0, 1.0)
 	scores := opusPoolScores(0, 1.0, "one@example.com", "two@example.com")
-	scores[0].ModelScores[selectacct.ModelKey(agentclaude.OpusFeature)] = selectacct.Score{
+	scores[0].ModelScores[selectacct.ModelKey(models.Opus)] = selectacct.Score{
 		AccountID: "one@example.com", Provider: accounts.ProviderClaude,
 	}
 	server.SchedulerRef.Set(selectacct.NewScheduler(scores))
@@ -73,7 +73,7 @@ func TestClaudeFableHandlerOpusSelectionDoesNotMoveThePinBeforeAnAnswer(t *testi
 		if recorder.Code != status {
 			t.Fatalf("status = %d, want the Opus account's %d; body=%s", recorder.Code, status, recorder.Body.String())
 		}
-		if len(upstream.models) == 0 || upstream.models[0] != "claude-opus-5-6" {
+		if len(upstream.models) == 0 || upstream.models[0] != standIn {
 			t.Fatalf("upstream models = %v, want the Opus substitution sent", upstream.models)
 		}
 		if got := pinnedAccount(t, store, "session-opus-select"); got != wantPin {

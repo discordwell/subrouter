@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/models"
 )
 
 // Report is what `sr stats` shows: the ledgers of all daemons laid together.
@@ -240,9 +242,9 @@ func ReportOf(page Page, only func(name string) bool) Report {
 }
 
 func spendOf(model, date string, t Tokens) (Spend, bool) {
-	price, _, ok := PriceOf(model, date)
+	price, _, ok := models.PriceOn(model, date)
 	return Spend{New: float64(t.New), Read: float64(t.Read), Write: float64(t.Write5m + t.Write1h + t.WriteUnsplit), Output: float64(t.Output),
-		USD: price.Cost(t), Switched: price.Again(t, t.Switched, t.SwitchedShort), Expired: price.Again(t, t.Expired, t.ExpiredShort)}, ok || t == Tokens{}
+		USD: t.Cost(price), Switched: t.Again(price, t.Switched, t.SwitchedShort), Expired: t.Again(price, t.Expired, t.ExpiredShort)}, ok || t == Tokens{}
 }
 
 // Whole says that a budget was seen from its beginning to its end.

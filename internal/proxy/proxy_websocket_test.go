@@ -26,6 +26,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/transcript"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
@@ -1857,12 +1858,12 @@ func TestUsageStatusEndpointIncludesClaudeRequestTimeExhaustion(t *testing.T) {
 		t.Fatalf("statuses = %+v, want one", statuses)
 	}
 	for _, window := range statuses[0].Windows {
-		if window.Name == agentclaude.FableWindowName {
+		if window.Name == fableWindow {
 			if window.UsedPercent != 100 || window.ResetAfterSeconds <= 0 {
 				t.Fatalf("Fable window = %+v, want saturated with reset", window)
 			}
-			if window.Feature != agentclaude.FableModel {
-				t.Fatalf("Fable Feature = %q, want %q", window.Feature, agentclaude.FableModel)
+			if window.Feature != models.Fable {
+				t.Fatalf("Fable Feature = %q, want %q", window.Feature, models.Fable)
 			}
 			return
 		}

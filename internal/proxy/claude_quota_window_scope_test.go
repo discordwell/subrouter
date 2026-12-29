@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -32,21 +32,21 @@ func TestClaudeQuotaExpiryUsesLatestBindingWindowReset(t *testing.T) {
 	// The aggregate reset belongs to a healthy window, not the exhausted
 	// Fable-only bucket; it must not extend Fable's real recovery clock.
 	fable.Set("Anthropic-Ratelimit-Unified-Reset", strconv.FormatInt(now.Add(7*time.Hour).Unix(), 10))
-	if got := claudeExhaustionExpiryForPool(fable, now, agentclaude.FableFeature); !got.Equal(now.Add(3 * time.Hour)) {
+	if got := claudeExhaustionExpiryForPool(fable, now, models.Fable); !got.Equal(now.Add(3 * time.Hour)) {
 		t.Fatalf("Fable-specific reset = %v, want +3h", got)
 	}
-	if got := claudeExhaustionExpiryForPool(fable, now, agentclaude.OpusFeature); !got.Equal(now.Add(selectacct.DefaultExhaustedTTL)) {
+	if got := claudeExhaustionExpiryForPool(fable, now, models.Opus); !got.Equal(now.Add(selectacct.DefaultExhaustedTTL)) {
 		t.Fatalf("unrelated Fable deadline affected Opus: %v", got)
 	}
 
 	opus := http.Header{}
 	opus.Set("Anthropic-Ratelimit-Unified-7d_Opus-Status", "rejected")
 	opus.Set("Anthropic-Ratelimit-Unified-7d_Opus-Reset", strconv.FormatInt(now.Add(5*time.Hour).Unix(), 10))
-	if got := claudeExhaustionExpiryForPool(opus, now, agentclaude.OpusFeature); !got.Equal(now.Add(5 * time.Hour)) {
+	if got := claudeExhaustionExpiryForPool(opus, now, models.Opus); !got.Equal(now.Add(5 * time.Hour)) {
 		t.Fatalf("Opus-specific reset = %v, want +5h", got)
 	}
 	opus.Set("Retry-After", "21600")
-	if got := claudeExhaustionExpiryForPool(opus, now, agentclaude.OpusFeature); !got.Equal(now.Add(6 * time.Hour)) {
+	if got := claudeExhaustionExpiryForPool(opus, now, models.Opus); !got.Equal(now.Add(6 * time.Hour)) {
 		t.Fatalf("longer provider Retry-After was ignored: %v", got)
 	}
 }
@@ -63,7 +63,7 @@ func TestHealthyOpusResponseDoesNotFailOverOnFableRejection(t *testing.T) {
 	}}
 	response, err := usageLimitRetryTransport{
 		base: stub, server: &server, provider: accounts.ProviderClaude, agent: "claude", session: "healthy-opus", account: "cooked@example.com",
-		method: http.MethodPost, path: "/v1/messages", poolModel: agentclaude.OpusFeature, maxAttempts: 3,
+		method: http.MethodPost, path: "/v1/messages", poolModel: models.Opus, maxAttempts: 3,
 	}.RoundTrip(claudeCostTierRequest(t, ""))
 	if err != nil {
 		t.Fatal(err)

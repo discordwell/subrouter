@@ -17,6 +17,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/tenant"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
@@ -630,7 +631,7 @@ func tenantCredentialLeasePoolModel(provider accounts.Provider, model string, sc
 		return tenantCredentialLeaseUnspecifiedModelPool
 	}
 	if provider == accounts.ProviderClaude {
-		model = claudePoolModel(model)
+		model = models.Pool(model)
 	}
 	if key := selectacct.ModelKey(model); key != "" {
 		return key

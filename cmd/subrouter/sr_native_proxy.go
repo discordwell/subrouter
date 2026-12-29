@@ -27,6 +27,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
@@ -1274,11 +1275,11 @@ func nativeProxyEnvironment(spec nativeProxySpec, relayRoot string, environ, arg
 			"KIMI_CODE_HOME":                         overlay.home,
 			"KIMI_CODE_NO_AUTO_UPDATE":               "1",
 			"KIMI_CODE_EXPERIMENTAL_SECONDARY_MODEL": "1",
-			"KIMI_MODEL_NAME":                        "kimi-for-coding",
+			"KIMI_MODEL_NAME":                        models.ForKimi,
 			"KIMI_MODEL_API_KEY":                     "subrouter",
 			"KIMI_MODEL_BASE_URL":                    providerURL + "/v1",
 			"KIMI_MODEL_PROVIDER_TYPE":               "kimi",
-			"KIMI_MODEL_MAX_CONTEXT_SIZE":            "262144",
+			"KIMI_MODEL_MAX_CONTEXT_SIZE":            models.KimiContext,
 			"KIMI_SECONDARY_MODEL":                   "__kimi_env_model__",
 			"KIMI_WEB_SEARCH_BASE_URL":               providerURL + "/v1/search",
 			"KIMI_WEB_SEARCH_API_KEY":                "subrouter",
@@ -1541,10 +1542,8 @@ func kimiNativeProxyArgs(args []string) []string {
 	return append(out, "--model", "__kimi_env_model__")
 }
 
-const defaultQwenProxyModel = "qwen3.7-plus"
-
 func qwenProxyModel(args []string) (string, error) {
-	model := defaultQwenProxyModel
+	model := models.ForQwen
 	for i := 0; i < len(args); i++ {
 		if args[i] == "--" {
 			break

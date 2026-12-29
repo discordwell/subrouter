@@ -9,6 +9,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -153,7 +154,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 	if provider == accounts.ProviderCodex && codexOAuthRequiredPath(r.URL.Path) {
 		availableAccounts = oauthAccounts(availableAccounts)
 	}
-	if provider == accounts.ProviderClaude && !options.allowFableAPIKeyPool && s.claudeFableEnabled() && claudeFableModel(model) {
+	if _, standsIn := models.StandIn(model); standsIn && provider == accounts.ProviderClaude && !options.allowFableAPIKeyPool && s.claudeFableEnabled() {
 		// Fable order is subscription pool -> Bedrock -> dedicated API key, so
 		// metered API-key pool accounts never preempt the Bedrock stage. With no
 		// OAuth account usable, selection fails and the handler serves the
@@ -169,7 +170,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 	base := s.scheduler()
 	poolModel := model
 	if provider == accounts.ProviderClaude {
-		poolModel = claudePoolModel(model)
+		poolModel = models.Pool(model)
 	}
 	if poolModel != "" && s.Logger != nil && base.HasModelPool(poolModel) {
 		s.Logger.Debug("model quota pool matched", "agent", agentType, "model", model, "pool", selectacct.ModelKey(poolModel))

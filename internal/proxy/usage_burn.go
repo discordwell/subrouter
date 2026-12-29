@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -400,11 +401,11 @@ func readPeerBurn(name string, usage AdminSnapshot) usageBurnPeerRead {
 // pools is counted once, from the first: this daemon's own reading first.
 func usagePoolMeters(rows []usageBurnAccount) []UsagePoolMeter {
 	type meterKey struct{ provider, meter string }
-	keys := []meterKey{
-		{string(accounts.ProviderClaude), usageMeterWeek},
-		{string(accounts.ProviderClaude), usageMeterFable},
-		{string(accounts.ProviderCodex), usageMeterWeek},
+	keys := []meterKey{{string(accounts.ProviderClaude), usageMeterWeek}}
+	for _, family := range models.WithOwnLimit() {
+		keys = append(keys, meterKey{string(accounts.ProviderClaude), family.Word})
 	}
+	keys = append(keys, meterKey{string(accounts.ProviderCodex), usageMeterWeek})
 	byMeter := map[meterKey][]UsageAccountBurn{}
 	for _, key := range keys {
 		byMeter[key] = []UsageAccountBurn{}
@@ -508,8 +509,8 @@ func usageMeterLabel(provider, meter string) string {
 	switch {
 	case meter == usageMeterWeek:
 		return name + " week"
-	case meter == usageMeterFable:
-		return name + " Fable"
+	case provider == string(accounts.ProviderClaude) && meter != "":
+		return name + " " + strings.ToUpper(meter[:1]) + meter[1:]
 	case strings.HasPrefix(meter, usageMeterPoolPrefix):
 		return name + " " + strings.TrimPrefix(meter, usageMeterPoolPrefix) + " week"
 	}

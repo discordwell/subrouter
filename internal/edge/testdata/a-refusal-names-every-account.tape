@@ -1,8 +1,8 @@
 turn s1 claude-opus-5-6 -> 503 "no non-exhausted claude accounts available; next account frees up in 2h30m (retry after Ns); claude refused the login of account \"ended\" (re-auth it with 'sr claude addr ended')" (retry-after 60; x-subrouter-reason pool_exhausted)
 turn s1 claude-opus-5-6 -> 503 "no non-exhausted claude accounts available; next account frees up in 2h29m (retry after Ns); claude refused the login of account \"ended\" (re-auth it with 'sr claude addr ended')" (retry-after 60; x-subrouter-reason pool_exhausted)
-  provider messages as hours (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as fable (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as spent (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
+  provider messages as hours (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
+  provider messages as fable (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
+  provider messages as spent (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
 $ sr status
     Claude · Max 20x ($200) · % left                     
     Account  Week  Fable    5h  Rolls  Status            

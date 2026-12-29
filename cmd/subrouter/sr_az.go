@@ -11,11 +11,13 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
@@ -34,11 +36,6 @@ for an outage.
 
 // azureForceHeader is the request header the daemon reads to skip the pool.
 const azureForceHeader = "X-Subrouter-Azure"
-
-// gpt-5.6-sol: the gpt-5.3-codex Azure deployment was deleted on 2026-08-20
-// (no gpt-5.3 usage is allowed via Azure), and the live fallback gate only
-// serves the gpt-5.6 family anyway.
-const defaultAzureTestModel = "gpt-5.6-sol"
 
 func (r srRunner) az(ctx context.Context, args []string) error {
 	if len(args) == 0 {
@@ -86,6 +83,7 @@ func (r srRunner) azStatus(ctx context.Context) error {
 
 type azHealthResponse struct {
 	AzureCodex             []string `json:"azure_codex"`
+	AzureCodexModels       []string `json:"azure_codex_models"`
 	CodexProviderSelection bool     `json:"codex_provider_selection"`
 }
 
@@ -117,13 +115,21 @@ func azHealth(ctx context.Context, baseURL string) (azHealthResponse, error) {
 // what happened, including the cached-token counts that show whether the prompt
 // cache is being reused across turns.
 func (r srRunner) azTest(ctx context.Context, args []string) error {
-	model := defaultAzureTestModel
-	if len(args) > 0 && strings.TrimSpace(args[0]) != "" {
-		model = strings.TrimSpace(args[0])
-	}
 	baseURL, err := azBaseURL()
 	if err != nil {
 		return err
+	}
+	model := ""
+	if len(args) > 0 {
+		model = strings.TrimSpace(args[0])
+	}
+	if model == "" { // the newest that its owner lets Azure serve
+		health, err := azHealth(ctx, baseURL)
+		if err != nil {
+			return err
+		}
+		versions, azure := models.Versions(models.ForAzure), &proxy.AzureCodexConfig{Models: health.AzureCodexModels}
+		model = versions[max(0, slices.IndexFunc(versions, func(m models.Model) bool { return azure.Serves(m.ID) }))].ID
 	}
 	payload, err := json.Marshal(map[string]any{
 		"model":             model,

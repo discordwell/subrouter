@@ -11,6 +11,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -87,12 +88,20 @@ func (c *claimedReset) withoutMeters(windows []accounts.UsageWindow) []accounts.
 	return out
 }
 
-// claudeClearedMeters maps what a Claude grant clears to the window that
-// meters it.
-var claudeClearedMeters = map[string]accounts.UsageWindow{
-	"five_hour":                  {Name: "5h", LimitWindowSeconds: 5 * 60 * 60},
-	"seven_day":                  {Name: "7d", LimitWindowSeconds: 7 * 24 * 60 * 60},
-	"seven_day_overage_included": {Name: agentclaude.FableWindowName, Feature: agentclaude.FableFeature, LimitWindowSeconds: 7 * 24 * 60 * 60},
+// claudeClearedMeter is the window that meters what a Claude grant clears.
+func claudeClearedMeter(name string) (accounts.UsageWindow, bool) {
+	switch name {
+	case "five_hour":
+		return accounts.UsageWindow{Name: "5h", LimitWindowSeconds: 5 * 60 * 60}, true
+	case "seven_day":
+		return accounts.UsageWindow{Name: "7d", LimitWindowSeconds: 7 * 24 * 60 * 60}, true
+	}
+	for _, family := range models.WithOwnLimit() {
+		if name == family.Clears {
+			return accounts.UsageWindow{Name: family.Window, Feature: family.Name, LimitWindowSeconds: 7 * 24 * 60 * 60}, true
+		}
+	}
+	return accounts.UsageWindow{}, false
 }
 
 // claudeGivenBack is the meters a Claude claim gave back: what Anthropic
@@ -108,7 +117,7 @@ func claudeGivenBack(cleared, clears []string, before []accounts.UsageWindow, at
 	}
 	var meters []accounts.UsageWindow
 	for _, name := range names {
-		meter, ok := claudeClearedMeters[name]
+		meter, ok := claudeClearedMeter(name)
 		if !ok || slices.ContainsFunc(meters, sameMeter(meter)) {
 			continue
 		}

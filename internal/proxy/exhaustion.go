@@ -9,6 +9,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -61,7 +62,7 @@ func (s Server) markAccountExhaustedFromResponseForAccount(account accounts.Acco
 		// An account-wide mark does not hold the other pool, which Anthropic
 		// admits where it refuses the families (PATCHES §130). Its own
 		// rejection holds it, as long as the account's.
-		if claudePoolModel(poolKey) == agentclaude.OtherFeature && !poolResetAt.After(accountResetAt) {
+		if models.Pool(poolKey) == models.SmallPool && !poolResetAt.After(accountResetAt) {
 			s.SchedulerRef.MarkExhaustedUntil(
 				schedulerAccountProvider(account.Provider), account.ID, poolKey, accountResetAt,
 			)

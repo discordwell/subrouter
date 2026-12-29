@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -24,8 +24,8 @@ import (
 func modelChangeScore(id string, fable, opus float64) selectacct.Score {
 	score := crossPoolClaudeScore(id, 0.9, 50*time.Hour)
 	score.ModelScores = map[string]selectacct.Score{
-		selectacct.ModelKey(agentclaude.FableFeature): crossPoolClaudeScore(id, fable, 50*time.Hour),
-		selectacct.ModelKey(agentclaude.OpusFeature):  crossPoolClaudeScore(id, opus, 50*time.Hour),
+		selectacct.ModelKey(models.Fable): crossPoolClaudeScore(id, fable, 50*time.Hour),
+		selectacct.ModelKey(models.Opus):  crossPoolClaudeScore(id, opus, 50*time.Hour),
 	}
 	return score
 }

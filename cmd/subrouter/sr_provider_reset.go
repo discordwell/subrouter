@@ -32,6 +32,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
 	"github.com/discordwell/subrouter/selectacct"
@@ -652,7 +653,11 @@ func usageWindowPercent(windows []accounts.UsageWindow, name string) (float64, b
 // each meter after the claim, with where it stood before when that differs.
 func claudeResetBeforeAfter(before, after []accounts.UsageWindow) string {
 	var parts []string
-	for _, meter := range []struct{ name, label string }{{"7d", "7d"}, {"5h", "5h"}, {agentclaude.FableWindowName, "Fable"}} {
+	meters := []struct{ name, label string }{{"7d", "7d"}, {"5h", "5h"}}
+	for _, family := range models.Families() {
+		meters = append(meters, struct{ name, label string }{family.Window, family.Title})
+	}
+	for _, meter := range meters {
 		now, ok := usageWindowPercent(after, meter.name)
 		if !ok {
 			continue

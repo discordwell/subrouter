@@ -8,7 +8,7 @@ Symptom: `no non-exhausted claude accounts available` while `sr claude list` sho
 
 Cause: the usage sweep (default 10m, `GET https://api.anthropic.com/api/oauth/usage`) returned `401 Unauthorized` for every Claude OAuth account on every cycle. The sweep was codex-shaped: the auto-switch loop's default `FetchScores` and the startup fetch looked accounts up in the Codex store and hit the Codex endpoint, where Claude tokens are invalid. With no usage data the scheduler scored every Claude account exhausted, and the pick-then-refuse check in `accountForSessionProviderWithOptions` returned a 503.
 
-`sr claude list` and `/_subrouter/usage-status` read rate-limit headers from real proxied responses (`usageWindowsFromFableHeaders`), a separate path. A healthy `sr claude list` is not evidence the scheduler can see anything.
+`sr claude list` and `/_subrouter/usage-status` read rate-limit headers from real proxied responses (`usageWindowsFromHeaders`), a separate path. A healthy `sr claude list` is not evidence the scheduler can see anything.
 
 Pick-then-refuse is kept on purpose: it is correct once scores are honest. The code refuses to reject on the softer `UsableForNewSession` signal, because stale scores there caused bogus 503s. Fable has a real fallback instead of a refusal (§11). If the error returns, ask what the sweep is failing at, and look for `account score` lines reading zero (restored for this diagnosis). Workaround on unpatched upstream: `subrouter serve --fetch-usage=false` (cost: no headroom-aware selection and no auto-switch).
 
@@ -365,18 +365,17 @@ Fixed by [PATCHES.md §118](PATCHES.md). It affects every build before it. An Op
 ## Residual gaps of keeping week for Fable
 
 - **A pool short of week still loses Fable.** Nothing refuses an Opus turn for Fable, so where all accounts run out of week the rule changes little.
-- **The share is a constant, half a week.** If Anthropic changes what a full Fable meter costs of the week, `fableWeekShare` in `internal/proxy/budget.go` has to follow. Read the ratio of the week's burn to the Fable meter's on accounts that serve mostly Fable in `srq burn` (0.48 to 0.57 on 2026-11-30).
+- **The share is a constant, half a week.** If Anthropic changes what a full Fable meter costs of the week, `WeekShare` in `internal/models/table.go` has to follow. Read the ratio of the week's burn to the Fable meter's on accounts that serve mostly Fable in `srq burn` (0.48 to 0.57 on 2026-11-30).
 - **A daemon that has just started measures nothing for half an hour**, unless its history covers the last hour, and keeps nothing back for Fable until then.
-- **A model family of another name than Fable is not known.** A new Fable model needs no change. A new family with a weekly limit of its own is served from the week alone until `claudePoolModel` and `FableLimitRow` know its name.
+- **A family of Claude that nobody knows is taken for a small one.** Its turns go to accounts whose week is spent, as Haiku's do, until Anthropic's usage page shows a weekly limit under its name or somebody gives it a row in `internal/models/table.go`.
 
 ## Residual gaps §119 leaves open
 
-- **The list prices leave some spend out.** Haiku 5.5's price above 100K prompt tokens ($0.50 and $2.50 per million) is not applied, because tokenomics prices hourly sums, not prompts. Codex models are not priced at all. Bedrock and Azure answers count under the `fallback` account, which no row shows, and have cost routes of their own.
+- **The list prices leave some spend out.** Haiku 5.5's price above 100K prompt tokens ($0.50 and $2.50 per million) is not applied, because tokenomics prices hourly sums, not prompts. Bedrock and Azure answers count under the `fallback` account, which no row shows, and have cost routes of their own.
 - **A warm session moved between daemons still reads `first` on the daemon it lands on.** Each daemon remembers only the threads it served. The move is subrouter's, but its rebuild counts as the client's.
 - **A turn a peer from before §119 rewrote to Opus reads `model` where it is served.** Such a peer sends no `X-Subrouter-Client-Model`, so the serving daemon takes the Opus in the body as the model the client asked for. A forward from a §119 peer carries the client's model, and the rebuild reads `substitution`.
 - **A main thread's Haiku requests make the next rebuild read `model`.** Claude Code's titles and summaries are turns of the main thread, so the thread's latest turn is a Haiku one, and a rebuild after it compares against Haiku. A substitution that begins just after one counts as the client's.
 - **The first rebuild of each thread after a restart reads `first`.** The thread memory is process memory, as the switch counter's is.
-- **The Claude API key credit meter misprices newer models.** `claudeAPIListCostUSD` prices by family through `bedrockPriceFor`, so Opus 5.5 counts at $5 per million input tokens instead of $4, Sonnet 5.5 at $3 instead of $2, and Haiku 5.5 at $1 instead of $0.10, and it prices every cache write at the 5-minute rate. §119's table is exact, but §119 leaves the meter on its own prices.
 
 ## Before §134: a pool session reads whatever feature flags another process saved
 

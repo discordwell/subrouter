@@ -1,6 +1,8 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+)
 
 func usage(program string) {
 	fmt.Print(visibleUsageText(program))
@@ -141,7 +143,7 @@ Usage:
 
   %[1]s claude             Interactively launch pooled Claude through Subrouter
   %[1]s claude-aws [--model fable] [claude args...]
-                           Launch Claude Code on AWS Bedrock via the server (Fable 5)
+                           Launch Claude Code on AWS Bedrock via the server
   %[1]s claude-direct [claude args...]
                            Launch Claude Code directly on Anthropic (bypass subrouter)
   %[1]s spend              Show AWS Bedrock spend tracked by the server

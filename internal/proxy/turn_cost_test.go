@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -166,7 +167,7 @@ func turnCostServer(t testing.TB, stored int) Server {
 		at := now.Add(-time.Duration(120+i%300) * time.Second)
 		id := turnCostSession(i)
 		assignments[session.ScopedSessionKey("claude", id)] = session.Assignment{
-			AgentType: "claude", SessionID: id, AccountID: pool[i%len(pool)].ID, MainModel: claudeMainPoolModel("claude-opus-4-8"),
+			AgentType: "claude", SessionID: id, AccountID: pool[i%len(pool)].ID, MainModel: models.Main("claude-opus-4-8"),
 			CreatedAt: at, UpdatedAt: at, AnsweredAt: at,
 		}
 	}

@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/discordwell/subrouter/internal/models"
 )
 
 // What a provider gets is held against what the agent sent (bytes-as-sent): the body to the byte, its length, and the headers
@@ -31,7 +33,7 @@ type sentTurn struct {
 func (w *World) sends(turn string, c *Chat, r *http.Request, body string) {
 	sent := sentTurn{turn: turn, size: len(body), sum: sha256.Sum256([]byte(body)),
 		kind: r.Method + " " + r.URL.RequestURI() + " " + strings.Join(slices.Sorted(maps.Keys(r.Header)), " ")}
-	if c.model == fable {
+	if _, ok := models.StandIn(c.model); ok {
 		sent.fields = withoutModel([]byte(body))
 	}
 	if c.from != nil {

@@ -3,43 +3,34 @@ package proxy
 import (
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/session"
 	"github.com/gorilla/websocket"
 )
 
-// claudePoolModel canonicalizes a Claude request model to the quota-pool
-// family stamped on usage windows, so "claude-opus-4-8" and
-// "claude-opus-4-8[1m]" both resolve to the opus weekly pool. Non-Claude and
-// unrecognized models pass through unchanged (strict generic matching).
-func claudePoolModel(model string) string {
-	lower := strings.ToLower(strings.TrimSpace(model))
-	// Claude's model IDs are either one of the known aliases (for example,
-	// "opus") or versioned IDs beginning with the canonical family prefix.
-	// Do not use substring matching: a third-party model such as
-	// "third-party-fable-preview" must not consume the Fable quota pool.
-	for _, family := range []struct {
-		feature   string
-		behavesAs string
-	}{
-		{agentclaude.FableFeature, "fable"},
-		{agentclaude.OpusFeature, "opus"},
-		{agentclaude.SonnetFeature, "sonnet"},
-	} {
-		if lower == family.feature || lower == family.behavesAs || strings.HasPrefix(lower, family.feature+"-") {
-			return family.feature
-		}
+// nameUnknownModel says once of each model that is not in the table (internal/models) what it is taken for. A client chooses
+// the name, so no more than a few are kept.
+func (s Server) nameUnknownModel(provider accounts.Provider, model string) {
+	if provider != accounts.ProviderClaude && provider != accounts.ProviderCodex || model == "" || len(model) > 100 || models.Listed(model) || s.Logger == nil {
+		return
 	}
-	// Any other Claude model (Haiku, and a family Anthropic adds before this
-	// learns its name) is the other pool, ranked on what Anthropic admits it
-	// to rather than refused with the families' spent week (PATCHES §130).
-	if lower == "haiku" || strings.HasPrefix(lower, "claude-") {
-		return agentclaude.OtherFeature
+	unknownModels.Lock()
+	defer unknownModels.Unlock()
+	if unknownModels.said[model] || len(unknownModels.said) >= 64 {
+		return
 	}
-	return model
+	unknownModels.said[model] = true
+	s.Logger.Warn("a model that internal/models/table.go does not have: it works by its family, and its tokens have no price",
+		"provider", string(provider), "model", model, "pool", models.Pool(model))
 }
+
+var unknownModels = struct {
+	sync.Mutex
+	said map[string]bool
+}{said: map[string]bool{}}
 
 // sideChannelRequest reports a request that carries a conversation's key but is
 // not one of its model turns: Codex analytics-events and MCP posts, Claude

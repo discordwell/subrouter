@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -90,7 +91,7 @@ func (s Server) refreshSelectedAccount(ctx context.Context, provider accounts.Pr
 	// A week that is spent for the big models still takes Haiku (PATCHES §130).
 	poolModel := ""
 	if provider == accounts.ProviderClaude {
-		poolModel = claudePoolModel(session.ExtractModel(r, s.MaxBodyBytes))
+		poolModel = models.Pool(session.ExtractModel(r, s.MaxBodyBytes))
 	}
 	for {
 		next, pickErr := s.retryAccount(ctx, provider, poolModel, tried, oauthOnly)

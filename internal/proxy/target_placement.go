@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -226,7 +226,7 @@ func (s Server) selectTargetedAccount(provider accounts.Provider, agentType, ses
 		}
 	}
 	// The chat comes back to the account that has its cache for this model.
-	back := stored.Warm(time.Now())[claudeMainPoolModel(model)]
+	back := stored.Warm(time.Now())[models.Main(model)]
 	continuing := pinned && (options.sideChannel || warm) || back.On == "" && accountMatches(target, back.Account)
 	var verdict selectacct.NewSessionVerdict
 	if continuing {
@@ -526,7 +526,7 @@ func (t targetedOverloadRetryTransport) RoundTrip(req *http.Request) (*http.Resp
 		}
 		// A 5xx that carries the rejected unified-status is the account out of
 		// quota, not overload: it passes through and is stamped refused.
-		if !claudeOverloadStatus(response.StatusCode) || claudeResponseRejectedForPool(response.Header, agentclaude.FableFeature) ||
+		if !claudeOverloadStatus(response.StatusCode) || claudeResponseRejectedForPool(response.Header, models.Fable) ||
 			retries >= providerOverloadMaxRetries || !t.budget.consume() {
 			return response, nil
 		}

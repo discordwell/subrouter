@@ -20,6 +20,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 	"github.com/gorilla/websocket"
@@ -312,7 +313,7 @@ func TestTargetedNewPlacementRefusalReasons(t *testing.T) {
 		{name: "holdout", target: "held", want: selectacct.VerdictHoldout},
 		{name: "exhausted", target: "spent", want: selectacct.VerdictExhausted},
 		{name: "unknown account", target: "nobody", want: targetRefusedUnknownAccount},
-		{name: "not oauth", target: "key", want: targetRefusedNotOAuth, model: agentclaude.FableModel,
+		{name: "not oauth", target: "key", want: targetRefusedNotOAuth, model: models.Fable,
 			setup: func(t *testing.T, box *targetBox) {
 				// The Fable pool is OAuth-only once a Fable fallback exists.
 				box.server.ClaudeFableAPIKey = "sk-fable"
@@ -936,7 +937,7 @@ func TestUsageStatusPublishesPerPoolVerdicts(t *testing.T) {
 	if fable.NewSession.Eligible || fable.NewSession.Reason != selectacct.VerdictExhausted {
 		t.Fatalf("fable pool verdict %+v, want exhausted", *fable.NewSession)
 	}
-	direct := server.selectionScheduler(agentclaude.FableFeature, "").NewSessionVerdict(accounts.ProviderClaude, "acct", time.Now())
+	direct := server.selectionScheduler(models.Fable, "").NewSessionVerdict(accounts.ProviderClaude, "acct", time.Now())
 	if *fable.NewSession != direct {
 		t.Fatalf("fable pool published %+v, the pool's selection scheduler says %+v", *fable.NewSession, direct)
 	}

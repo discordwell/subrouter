@@ -6,28 +6,13 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/session"
 )
 
 // A session's main model is the pool model the client asked for on its last
 // main-thread model turn (session.Assignment.MainModel), kept with the
 // session's record so it outlives a restart, a deploy and a handover.
-
-// claudeMainPoolModel is the pool a Claude model counts as when it is a
-// session's main model: Fable, Opus or Sonnet, as selection names their
-// pools (claudePoolModel). Any other model, Haiku included, is none. Claude
-// Code sends small Haiku requests on the main thread between turns (titles,
-// summaries), and nothing but the model tells them from a main-thread turn:
-// no subagent header (claudeSubagentRequest), the same endpoint and the same
-// session.
-func claudeMainPoolModel(model string) string {
-	switch pool := claudePoolModel(model); pool {
-	case agentclaude.FableFeature, agentclaude.OpusFeature, agentclaude.SonnetFeature:
-		return pool
-	}
-	return ""
-}
 
 // mainModelOfTurn is the main model a request sets for its session, or "" for
 // a request that sets none. Only a main-thread model turn sets one: a Claude
@@ -40,7 +25,7 @@ func (s Server) mainModelOfTurn(r *http.Request, provider accounts.Provider, ses
 		!poolModelTurnRequest(provider, r) || claudeSubagentRequest(r) {
 		return ""
 	}
-	return claudeMainPoolModel(model)
+	return models.Main(model)
 }
 
 // noteMainModel records model as the session's main model and returns the

@@ -14,6 +14,7 @@ import (
 
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/fsutil"
+	"github.com/discordwell/subrouter/internal/ledger"
 )
 
 // Claude API-credit and revocation state.
@@ -479,13 +480,6 @@ func (s *claudeCostStore) views(now time.Time) map[string]claudeCreditView {
 // prices. Cache writes are priced at the 5-minute rate because the normalized
 // usage does not keep the TTL split, so 1-hour writes are under-metered.
 func claudeAPIListCostUSD(model string, usage tokenUsage) float64 {
-	price := bedrockPriceFor(model)
-	uncached := usage.InputTokens - usage.CachedInputTokens - usage.CacheWriteInputTokens
-	if uncached < 0 {
-		uncached = 0
-	}
-	return (float64(uncached)*price.input +
-		float64(usage.CachedInputTokens)*price.cacheRead +
-		float64(usage.CacheWriteInputTokens)*price.cacheWrite +
-		float64(usage.OutputTokens)*price.output) / 1_000_000
+	return estimatedUSD(model, ledger.Tokens{New: max(usage.InputTokens-usage.CachedInputTokens-usage.CacheWriteInputTokens, 0),
+		Read: usage.CachedInputTokens, Write5m: usage.CacheWriteInputTokens, Output: usage.OutputTokens})
 }

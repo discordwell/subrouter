@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/pieces"
 	"github.com/gorilla/websocket"
 
@@ -140,7 +141,8 @@ func (f *Front) newTurn(in *http.Request, boxes []*Box, body *session.Body, from
 	} else {
 		t.model = model
 	}
-	t.small = strings.Contains(model, "haiku")
+	family, known := models.Of(model)
+	t.small = known && family.Small
 	if id == "" {
 		// A box has to know the turn by the ID under which the daemon here has kept a place
 		// there for it.

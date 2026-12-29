@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 	"github.com/gorilla/websocket"
@@ -481,11 +481,11 @@ func opusPeer(t *testing.T) *verdictPeer {
 	peer := newVerdictPeer(t, accounts.ProviderClaude, verdictPeerAccount{
 		Score: healthy,
 		Pools: map[string]selectacct.Score{
-			selectacct.ModelKey(agentclaude.FableFeature): spent,
-			selectacct.ModelKey(agentclaude.OpusFeature):  healthy,
+			selectacct.ModelKey(models.Fable): spent,
+			selectacct.ModelKey(models.Opus):  healthy,
 		},
 	})
-	for key, eligible := range map[string]bool{selectacct.ModelKey(agentclaude.FableFeature): false, selectacct.ModelKey(agentclaude.OpusFeature): true} {
+	for key, eligible := range map[string]bool{selectacct.ModelKey(models.Fable): false, selectacct.ModelKey(models.Opus): true} {
 		var rows []publishedRow
 		if err := json.Unmarshal(peer.usageBody(), &rows); err != nil {
 			t.Fatal(err)

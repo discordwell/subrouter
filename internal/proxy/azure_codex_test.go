@@ -1071,11 +1071,11 @@ func TestAzureCodexDropsAnUnknownKeyInsideAnInputItem(t *testing.T) {
 
 func TestAzureCodexModelAllowed(t *testing.T) {
 	unrestricted := &AzureCodexConfig{}
-	if !unrestricted.modelAllowed("gpt-5.3-codex") {
+	if !unrestricted.Serves("gpt-5.3-codex") {
 		t.Fatal("empty allow list must serve every model")
 	}
 	var nilConfig *AzureCodexConfig
-	if nilConfig.modelAllowed("gpt-5.6-sol") {
+	if nilConfig.Serves("gpt-5.6-sol") {
 		t.Fatal("nil config must not serve anything")
 	}
 	gated := &AzureCodexConfig{Models: []string{"gpt-5.6*", "gpt-5.3-codex"}}
@@ -1088,8 +1088,8 @@ func TestAzureCodexModelAllowed(t *testing.T) {
 		"gpt-5":         false,
 		"":              false,
 	} {
-		if got := gated.modelAllowed(model); got != want {
-			t.Fatalf("modelAllowed(%q) = %v, want %v", model, got, want)
+		if got := gated.Serves(model); got != want {
+			t.Fatalf("Serves(%q) = %v, want %v", model, got, want)
 		}
 	}
 }

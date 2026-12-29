@@ -86,6 +86,9 @@ func (s Server) handleHealth(w http.ResponseWriter, request *http.Request) {
 	// misconfigured. Endpoint names only; keys never leave the process.
 	if names := s.AzureCodex.endpointNames(); len(names) > 0 {
 		payload["azure_codex"] = names
+		if len(s.AzureCodex.Models) > 0 {
+			payload["azure_codex_models"] = s.AzureCodex.Models
+		}
 	}
 	if names := s.CodexEgress.names(); len(names) > 0 {
 		payload["codex_egress"] = names

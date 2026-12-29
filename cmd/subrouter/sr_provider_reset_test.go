@@ -22,6 +22,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
@@ -51,7 +52,7 @@ func claudeResetStatuses() []proxy.AccountUsageStatus {
 		return []accounts.UsageWindow{
 			{Name: "5h", UsedPercent: 34, LimitWindowSeconds: 5 * 3600, ResetAfterSeconds: 7200},
 			{Name: "7d", UsedPercent: 95, LimitWindowSeconds: 7 * 86400, ResetAfterSeconds: week},
-			{Name: agentclaude.FableWindowName, UsedPercent: 10, LimitWindowSeconds: 7 * 86400, ResetAfterSeconds: week, Feature: agentclaude.FableFeature},
+			{Name: "oauth-apps-weekly", UsedPercent: 10, LimitWindowSeconds: 7 * 86400, ResetAfterSeconds: week, Feature: models.Fable},
 		}
 	}
 	extra := &accounts.ExtraUsageInfo{IsEnabled: true}
@@ -642,8 +643,8 @@ func TestClaudeResetOutcomeLines(t *testing.T) {
 	fable := claimedResponse()
 	fable.Grant = &agentclaude.ResetGrant{ID: "fable_5_2_launch", ResetsTotal: 2, ResetsLeft: 2, EndsAt: resetUseBy.Format(time.RFC3339), Clears: []string{"seven_day_overage_included"}, GivesBackWeekly: true}
 	fable.Cleared = []string{"seven_day_overage_included"}
-	fable.Windows = []accounts.UsageWindow{{Name: "7d", UsedPercent: 100}, {Name: agentclaude.FableWindowName, UsedPercent: 116}}
-	fable.WindowsAfter = []accounts.UsageWindow{{Name: "7d", UsedPercent: 42}, {Name: agentclaude.FableWindowName, UsedPercent: 0}}
+	fable.Windows = []accounts.UsageWindow{{Name: "7d", UsedPercent: 100}, {Name: "oauth-apps-weekly", UsedPercent: 116}}
+	fable.WindowsAfter = []accounts.UsageWindow{{Name: "7d", UsedPercent: 42}, {Name: "oauth-apps-weekly", UsedPercent: 0}}
 	if line, claimed := claudeResetOutcome(fable, "held", "local", opts, time.Now()); !claimed || !strings.Contains(line, "Fable reset claimed") || !strings.Contains(line, "7d 100% -> 42% used, Fable 116% -> 0%") {
 		t.Fatalf("a Fable reset: %v %q", claimed, line)
 	}
@@ -892,7 +893,7 @@ func TestResetWasteReasons(t *testing.T) {
 		return accounts.UsageWindow{Name: name, UsedPercent: used, LimitWindowSeconds: 604800, ResetAfterSeconds: int64(roll / time.Second)}
 	}
 	fiveHour := accounts.UsageWindow{Name: "5h", UsedPercent: 100, LimitWindowSeconds: 5 * 3600, ResetAfterSeconds: 3600}
-	fable := accounts.UsageWindow{Name: agentclaude.FableWindowName, UsedPercent: 100, LimitWindowSeconds: 604800, ResetAfterSeconds: 3600, Feature: agentclaude.FableFeature}
+	fable := accounts.UsageWindow{Name: "oauth-apps-weekly", UsedPercent: 100, LimitWindowSeconds: 604800, ResetAfterSeconds: 3600, Feature: models.Fable}
 	for _, tc := range []struct {
 		name     string
 		provider accounts.Provider

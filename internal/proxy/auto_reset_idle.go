@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -116,7 +116,7 @@ func (s Server) poolSpent(account accounts.Account, f autoResetFacts) bool {
 	needs := func(chat session.Assignment) bool {
 		switch f.next.kind {
 		case autoResetKindFable:
-			return chat.MainModel == agentclaude.FableFeature
+			return chat.MainModel == models.Fable
 		case autoResetKindWeek:
 			return chat.MainModel != "" // Haiku goes on without a week, and is no main model
 		}

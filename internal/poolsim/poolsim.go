@@ -17,15 +17,15 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 )
 
 const claude, codex = accounts.ProviderClaude, accounts.ProviderCodex
 
 // The models sessions run, named as the router names their quota pools.
 const (
-	Fable = agentclaude.FableFeature
-	Opus  = agentclaude.OpusFeature
+	Fable = models.Fable
+	Opus  = models.Opus
 	Codex = "codex"
 )
 

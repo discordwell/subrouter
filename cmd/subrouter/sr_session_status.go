@@ -210,7 +210,7 @@ func chatPlaceName(row *proxy.AccountUsageStatus, account, on string) string {
 func accountQuotaWindows(windows []accounts.UsageWindow) (short, weekly *accounts.UsageWindow) {
 	for i := range windows {
 		window := &windows[i]
-		if window.Feature != "" || window.ExtraUsage != nil || strings.Contains(window.Name, "/") || window.Name == agentclaude.FableWindowName {
+		if _, limited := limitOf(*window); limited || window.Feature != "" || window.ExtraUsage != nil || strings.Contains(window.Name, "/") {
 			continue
 		}
 		if accounts.IsLongQuotaWindow(*window) {

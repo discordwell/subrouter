@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/models"
 )
 
 func TestCredentialPlanTypeUsesOnlyCredentialMetadata(t *testing.T) {
@@ -403,7 +405,7 @@ func TestUsageReadSurvivesDriftedLimitsRows(t *testing.T) {
 		if usage.SevenDay == nil {
 			t.Fatalf("%s: lost the seven_day window", tc.name)
 		}
-		if fable := usage.FableLimit(); fable == nil || fable.Utilization == nil || *fable.Utilization != tc.want {
+		if fable := usage.ModelLimits()[models.Fable]; fable == nil || fable.Utilization == nil || *fable.Utilization != tc.want {
 			t.Fatalf("%s: Fable meter = %+v, want %v", tc.name, fable, tc.want)
 		}
 	}
@@ -414,7 +416,7 @@ func TestUsageReadSurvivesDriftedLimitsRows(t *testing.T) {
 // 2026-07-04 on a fresh Max 20x account). The probe must carry the Claude Code
 // system prompt, beta tag, and client identity, or every account's fable pool
 // reads as exhausted.
-func TestFableProbeSendsClaudeCodeShape(t *testing.T) {
+func TestTheDaemonsQuestionHasTheShapeOfClaudeCode(t *testing.T) {
 	var gotBody string
 	var gotBeta, gotUA, gotXApp string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -433,7 +435,7 @@ func TestFableProbeSendsClaudeCodeShape(t *testing.T) {
 	messagesURL = server.URL + "/v1/messages"
 	defer func() { messagesURL = restore }()
 
-	probe, err := FableProbe(context.Background(), server.Client(), "tok")
+	answer, err := Ask(context.Background(), server.Client(), "tok", models.Fable)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +448,7 @@ func TestFableProbeSendsClaudeCodeShape(t *testing.T) {
 	if !strings.Contains(gotUA, "claude-cli") || gotXApp != "cli" {
 		t.Fatalf("probe client identity = UA %q x-app %q, want claude-cli/cli", gotUA, gotXApp)
 	}
-	if windows := probe.Windows; len(windows) != 1 || windows[0].Feature != FableFeature || windows[0].UsedPercent != 0 {
+	if windows := answer.Windows; len(windows) != 1 || windows[0].Feature != models.Fable || windows[0].UsedPercent != 0 {
 		t.Fatalf("windows = %+v, want one fresh fable window", windows)
 	}
 }
@@ -464,7 +466,7 @@ func TestFableUtilizationHeadersRejectUnknownValues(t *testing.T) {
 			header := http.Header{}
 			header.Set("Anthropic-Ratelimit-Unified-7d_Oi-Status", "allowed")
 			header.Set("Anthropic-Ratelimit-Unified-7d_Oi-Utilization", raw)
-			if got := usageWindowsFromFableHeaders(header, now); len(got) != 0 {
+			if got := usageWindowsFromHeaders(header, now); len(got) != 0 {
 				t.Fatalf("windows = %+v, want no quota observation", got)
 			}
 		})
@@ -476,7 +478,7 @@ func TestFableUtilizationHeadersAcceptFractionAndPercent(t *testing.T) {
 		header := http.Header{}
 		header.Set("Anthropic-Ratelimit-Unified-7d_Oi-Status", "allowed")
 		header.Set("Anthropic-Ratelimit-Unified-7d_Oi-Utilization", raw)
-		got := usageWindowsFromFableHeaders(header, time.Now())
+		got := usageWindowsFromHeaders(header, time.Now())
 		if len(got) != 1 || got[0].UsedPercent != want {
 			t.Fatalf("utilization %q = %+v, want %.0f%%", raw, got, want)
 		}
@@ -484,7 +486,7 @@ func TestFableUtilizationHeadersAcceptFractionAndPercent(t *testing.T) {
 	header := http.Header{}
 	header.Set("Anthropic-Ratelimit-Unified-7d_opus-Status", "rejected")
 	header.Set("Anthropic-Ratelimit-Unified-7d_opus-Utilization", "1.0")
-	if got := usageWindowsFromFableHeaders(header, time.Now()); len(got) != 1 || got[0].Name != "opus-weekly" || got[0].UsedPercent != 100 {
+	if got := usageWindowsFromHeaders(header, time.Now()); len(got) != 1 || got[0].Name != "opus-weekly" || got[0].UsedPercent != 100 {
 		t.Fatalf("a used-up Opus week reads as %+v", got)
 	}
 }
@@ -492,7 +494,7 @@ func TestFableUtilizationHeadersAcceptFractionAndPercent(t *testing.T) {
 func TestFableRejectedStatusWithoutUtilizationIsExhausted(t *testing.T) {
 	header := http.Header{}
 	header.Set("Anthropic-Ratelimit-Unified-7d_Oi-Status", "rejected")
-	got := usageWindowsFromFableHeaders(header, time.Now())
+	got := usageWindowsFromHeaders(header, time.Now())
 	if len(got) != 1 || got[0].UsedPercent != 100 {
 		t.Fatalf("rejected header = %+v, want one exhausted window", got)
 	}

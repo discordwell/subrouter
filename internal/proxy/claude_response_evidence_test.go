@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -99,11 +99,11 @@ func TestPassiveOpusEvidenceStillProbesMissingFableQuota(t *testing.T) {
 	if transport.usageCalls != 1 || transport.fableCalls != 1 {
 		t.Fatalf("quota calls = usage %d fable %d, want one of each", transport.usageCalls, transport.fableCalls)
 	}
-	opus, ok := findFeatureWindow(windows, agentclaude.OpusFeature)
+	opus, ok := findFeatureWindow(windows, models.Opus)
 	if !ok || opus.UsedPercent != 60 {
 		t.Fatalf("passive Opus evidence was lost: %+v", windows)
 	}
-	fable, ok := findFeatureWindow(windows, agentclaude.FableFeature)
+	fable, ok := findFeatureWindow(windows, models.Fable)
 	if !ok || fable.UsedPercent != 40 {
 		t.Fatalf("Fable probe evidence missing: %+v", windows)
 	}
@@ -123,7 +123,7 @@ func TestPassiveClaudeReplyCannotPoisonReauthenticatedProfile(t *testing.T) {
 		}
 		ref.observeClaudeQuotaHeaders(current, passiveClaudeHeader("7d_oi", "0.4"), time.Now())
 		windows, _ := ref.cachedClaudeSupplemental(current, time.Now())
-		if fable, ok := findFeatureWindow(windows, agentclaude.FableFeature); !ok || fable.UsedPercent != 40 {
+		if fable, ok := findFeatureWindow(windows, models.Fable); !ok || fable.UsedPercent != 40 {
 			t.Errorf("%s: the new login's own limits read %+v", token, windows)
 		}
 	}
@@ -142,7 +142,7 @@ func TestWhatTheAnswersOfAnAccountTellOfItsLimits(t *testing.T) {
 		header http.Header
 		asked  time.Duration // ago
 	}
-	const fable, opus = agentclaude.FableFeature, agentclaude.OpusFeature
+	const fable, opus = models.Fable, models.Opus
 	for _, row := range []struct {
 		name    string
 		answers []answer
@@ -323,7 +323,7 @@ func TestRealClaudeProxyResponseSeedsLaterModelQuotaCache(t *testing.T) {
 	}
 	if observed, ok := ref.cachedClaudeSupplemental(account, time.Now()); !ok {
 		t.Fatal("real upstream response did not seed supplementary quota")
-	} else if fable, ok := findFeatureWindow(observed, agentclaude.FableFeature); !ok || fable.UsedPercent != 40 {
+	} else if fable, ok := findFeatureWindow(observed, models.Fable); !ok || fable.UsedPercent != 40 {
 		t.Fatalf("incorrect passive quota evidence: %+v", observed)
 	}
 	score := s.SchedulerRef.RefreshSeed().ScoreFor(accounts.ProviderClaude, account.ID)
@@ -335,7 +335,7 @@ func TestRealClaudeProxyResponseSeedsLaterModelQuotaCache(t *testing.T) {
 	if err != nil || len(windows) == 0 || transport.calls != 0 {
 		t.Fatalf("real response did not prevent quota polling: windows=%+v calls=%d err=%v", windows, transport.calls, err)
 	}
-	if fable, ok := findFeatureWindow(windows, agentclaude.FableFeature); !ok || fable.UsedPercent != 40 {
+	if fable, ok := findFeatureWindow(windows, models.Fable); !ok || fable.UsedPercent != 40 {
 		t.Fatalf("real response did not retain model quota alongside account windows: %+v", windows)
 	}
 	var account7d bool

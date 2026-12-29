@@ -10,6 +10,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -287,8 +288,8 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 			if reverifyClaudeQuota {
 				// The probe's reading is as old as its start (PATCHES §29).
 				measuredAt = time.Now()
-				windows, err = s.AccountRef.claudeFableProbe(sweepCtx, client, refreshed)
-				fresh = err == nil && fableProbeHasPrimaryWindows(windows)
+				windows, err = s.AccountRef.askClaudeLimits(sweepCtx, client, refreshed, models.WithOwnLimit())
+				fresh = err == nil && hasAccountWindows(windows)
 				if err == nil && !fresh {
 					return
 				}

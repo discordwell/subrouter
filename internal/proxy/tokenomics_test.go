@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 )
 
 // PATCHES §119: the tokenomics block on each own usage-status row.
@@ -101,7 +100,7 @@ func TestTokenomicsSumsAnAccountsTokensAtListPrices(t *testing.T) {
 	// The Fable meter stands still, and its readings stop from 12 hours ago
 	// to 6 hours ago.
 	fableAt := func(time.Duration, time.Time) []accounts.UsageWindow {
-		return []accounts.UsageWindow{{Name: agentclaude.FableWindowName, UsedPercent: 50, LimitWindowSeconds: 7 * 24 * 3600, ResetAt: roll}}
+		return []accounts.UsageWindow{{Name: fableWindow, UsedPercent: 50, LimitWindowSeconds: 7 * 24 * 3600, ResetAt: roll}}
 	}
 	seedSeries(h, acctA, now, 30*time.Hour, 12*time.Hour, fableAt)
 	seedSeries(h, acctA, now, 6*time.Hour, 0, fableAt)

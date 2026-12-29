@@ -18,7 +18,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/pieces"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/session"
@@ -450,7 +450,7 @@ func (s Server) serveHeldTurn(w http.ResponseWriter, r *http.Request, agentType,
 	case side:
 		writeResponse(w, goTo(r, p.forFront().Pin, livesOnAnotherBox, hold.Account))
 		return true
-	case s.Front != nil && s.Front.Place(key).As != "" && claudePoolModel(session.ExtractModel(r, s.MaxBodyBytes)) == agentclaude.FableFeature:
+	case s.Front != nil && s.Front.Place(key).As != "" && s.claudeFableRequest(r):
 		if s.fableIsBack(r, agentType, sessionID, turn) {
 			s.clearHoldElsewhere(key, nil)
 			turn.leaves(leftForFable)
@@ -681,7 +681,7 @@ func (s Server) sendToItsBox(w http.ResponseWriter, r *http.Request, provider ac
 	var ask []*RemotePool
 	hereFor := time.Duration(-1) // since the session was used here, if it was
 	chat, _ := s.Sessions.Get(agent, sessionID)
-	if _, known := chat.Warm(time.Now())[claudeMainPoolModel(session.ExtractModel(r, s.MaxBodyBytes))]; known ||
+	if _, known := chat.Warm(time.Now())[models.Main(session.ExtractModel(r, s.MaxBodyBytes))]; known ||
 		turn.here && s.Front.Place(session.ScopedSessionKey(agent, sessions[0])).As != "" {
 		return false // this daemon knows where the chat has its cache for this model (serveHeldTurn)
 	}

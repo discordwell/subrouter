@@ -22,6 +22,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/fsutil"
+	"github.com/discordwell/subrouter/internal/models"
 )
 
 // Claude credential death tracking.
@@ -247,47 +248,55 @@ func (s Server) noteClaudeProxySuccess(account accounts.Account) {
 	}, claudeDeathSourceProxy)
 }
 
-// claudeFableProbe runs the Messages probe for a Claude OAuth account and
-// records what it proves: a credential death, or a live credential. An answer
-// without limits is an error or nothing, never a used-up meter: a bare 429 is a
-// burst, or a probe that does not look like Claude Code.
+// askClaudeLimits asks a model of each family, with one token, for the limit
+// that only its own answers name, and records what the answer proves: a
+// credential death, or a live credential. An answer without limits is an error
+// or nothing, never a used-up meter: a bare 429 is a burst, or a question that
+// does not look like Claude Code.
 //
-// A setup token cannot read the usage endpoint. When its plan has no Fable
-// either, the probe says nothing about the rest of the plan, and the account
-// got no turns at all. A probe on another model then reads its limits, and its
-// Fable meter counts as spent.
-func (r *AccountRef) claudeFableProbe(ctx context.Context, client *http.Client, account accounts.Account) ([]accounts.UsageWindow, error) {
+// A setup token cannot read the usage endpoint. When it can't have the model
+// either, the answer says nothing about the rest of the plan, and the account
+// got no turns at all. A model that every plan has then names its limits, and the
+// family's own counts as spent.
+func (r *AccountRef) askClaudeLimits(ctx context.Context, client *http.Client, account accounts.Account, families []models.Family) (windows []accounts.UsageWindow, err error) {
 	if r.PinOnlyAccount(account.ID) {
 		// A Messages call spends the quota of an account that only its pinned
 		// sessions spend (§98). No windows and no error: the usage read stands
-		// alone, as when the probe has nothing to add.
+		// alone, as when the question has nothing to add.
 		return nil, nil
 	}
-	asked := time.Now()
-	result, err := agentclaude.FableProbe(ctx, client, account.Token)
-	if err != nil {
-		return nil, err
+	ask := func(family string) (agentclaude.Answer, error) {
+		asked := time.Now()
+		answer, err := agentclaude.Ask(ctx, client, account.Token, family)
+		if err == nil {
+			r.noteClaudeProbeResult(account, answer, asked)
+		}
+		return answer, err
 	}
-	r.noteClaudeProbeResult(account, result, asked)
-	if result.CreditsRequired && !fableProbeHasPrimaryWindows(result.Windows) && r.claudeUsageScopeDeniedFor(ctx, account) {
-		if result, err = agentclaude.PrimaryUsageProbe(ctx, client, account.Token); err != nil {
+	for _, family := range families {
+		answer, err := ask(family.Name)
+		if err != nil {
 			return nil, err
 		}
-		r.noteClaudeProbeResult(account, result, asked)
-		if fableProbeHasPrimaryWindows(result.Windows) {
-			result.Windows = append(result.Windows, accounts.UsageWindow{Name: agentclaude.FableWindowName, Feature: agentclaude.FableFeature, UsedPercent: 100, LimitWindowSeconds: 7 * 24 * 60 * 60})
+		if answer.Refused && !hasAccountWindows(answer.Windows) && r.claudeUsageScopeDeniedFor(ctx, account) {
+			if !hasAccountWindows(windows) {
+				if answer, err = ask(models.ForLimits); err != nil {
+					return nil, err
+				}
+			}
+			if hasAccountWindows(windows) || hasAccountWindows(answer.Windows) {
+				answer.Windows = append(answer.Windows, accounts.UsageWindow{Name: family.Window, Feature: family.Name, UsedPercent: 100, LimitWindowSeconds: 7 * 24 * 60 * 60})
+			}
 		}
+		if len(answer.Windows) == 0 && answer.Failure != nil {
+			return nil, answer.Failure
+		}
+		windows = mergeUsageWindows(windows, answer.Windows)
 	}
-	if len(result.Windows) > 0 {
-		return result.Windows, nil
-	}
-	if result.Failure != nil {
-		return nil, result.Failure
-	}
-	return nil, nil
+	return windows, nil
 }
 
-func (r *AccountRef) noteClaudeProbeResult(account accounts.Account, result agentclaude.FableProbeResult, asked time.Time) {
+func (r *AccountRef) noteClaudeProbeResult(account accounts.Account, result agentclaude.Answer, asked time.Time) {
 	if r == nil || account.ID == "" || account.AuthMode == accounts.AuthModeAPIKey {
 		return
 	}
@@ -321,7 +330,7 @@ func (r *AccountRef) probeClaudeLiveness(ctx context.Context, client *http.Clien
 		return
 	}
 	asked := time.Now()
-	result, err := agentclaude.FableProbe(ctx, client, account.Token)
+	result, err := agentclaude.Ask(ctx, client, account.Token, models.ForLogin)
 	if err != nil {
 		return
 	}

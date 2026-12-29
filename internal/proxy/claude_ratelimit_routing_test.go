@@ -19,6 +19,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -120,7 +121,7 @@ func TestClaude429FailoverEndToEndAndCaptured(t *testing.T) {
 		t.Fatalf("fresh upstream hits = %d, want 1 (served after failover)", freshHits)
 	}
 	scheduler := schedulerRef.Get()
-	if !scheduler.ForModel(agentclaude.OpusFeature).Exhausted(accounts.ProviderClaude, "cooked@example.com") {
+	if !scheduler.ForModel(models.Opus).Exhausted(accounts.ProviderClaude, "cooked@example.com") {
 		t.Fatal("cooked account should be marked exhausted for the Opus pool by the 429")
 	}
 	if scheduler.Exhausted(accounts.ProviderClaude, "cooked@example.com") {
@@ -808,14 +809,14 @@ func TestClaudeUsageWindowsIncludeOAuthAppsWeekly(t *testing.T) {
 	if oauthApps.LimitWindowSeconds != 7*24*60*60 {
 		t.Fatalf("oauth apps LimitWindowSeconds = %d, want %d", oauthApps.LimitWindowSeconds, 7*24*60*60)
 	}
-	if oauthApps.Feature != agentclaude.FableFeature {
-		t.Fatalf("oauth apps Feature = %q, want %q", oauthApps.Feature, agentclaude.FableFeature)
+	if oauthApps.Feature != models.Fable {
+		t.Fatalf("oauth apps Feature = %q, want %q", oauthApps.Feature, models.Fable)
 	}
 	score := scoreFromUsageWindows(accounts.ProviderClaude, "acct", windows)
 	if score.Headroom == 0 {
 		t.Fatalf("base Headroom = %.3f, hidden Fable bucket should not exhaust non-Fable Claude models", score.Headroom)
 	}
-	fableScore, ok := score.ModelScores[selectacct.ModelKey(agentclaude.FableFeature)]
+	fableScore, ok := score.ModelScores[selectacct.ModelKey(models.Fable)]
 	if !ok {
 		t.Fatalf("missing Fable model score: %+v", score.ModelScores)
 	}
@@ -857,14 +858,14 @@ func TestClaudeFableWindowComesFromTheLimitsRow(t *testing.T) {
 	}
 	var fable []accounts.UsageWindow
 	for _, window := range windows {
-		if window.Name == agentclaude.FableWindowName {
+		if window.Name == fableWindow {
 			fable = append(fable, window)
 		}
 	}
 	if calls != 1 || len(fable) != 1 {
 		t.Fatalf("calls = %d, Fable windows = %+v; want one usage read and one Fable window", calls, fable)
 	}
-	if fable[0].UsedPercent != 72.5 || fable[0].Feature != agentclaude.FableFeature {
+	if fable[0].UsedPercent != 72.5 || fable[0].Feature != models.Fable {
 		t.Fatalf("Fable window = %+v, want 72.5%% used from the Fable row (not 10 from seven_day_oauth_apps, 95 from Sonnet's)", fable[0])
 	}
 	want := int64(3 * 24 * 60 * 60)
@@ -906,7 +907,7 @@ func TestClaudeFableWindowIsAWeeklyScopedRowNamedFableInAnyCase(t *testing.T) {
 		}
 		var fable []accounts.UsageWindow
 		for _, window := range windows {
-			if window.Name == agentclaude.FableWindowName {
+			if window.Name == fableWindow {
 				fable = append(fable, window)
 			}
 		}
@@ -966,8 +967,8 @@ func TestClaudeFableProbeAddsHiddenOAuthAppsWindow(t *testing.T) {
 	if fable.UsedPercent != 100 {
 		t.Fatalf("Fable UsedPercent = %.1f, want 100", fable.UsedPercent)
 	}
-	if fable.Feature != agentclaude.FableFeature {
-		t.Fatalf("Fable Feature = %q, want %q", fable.Feature, agentclaude.FableFeature)
+	if fable.Feature != models.Fable {
+		t.Fatalf("Fable Feature = %q, want %q", fable.Feature, models.Fable)
 	}
 }
 
@@ -1005,7 +1006,7 @@ func TestClaudeFableProbeIgnoresHeaderless429(t *testing.T) {
 	if score.Headroom == 0 {
 		t.Fatalf("base Headroom = %.3f, a headerless probe 429 must not exhaust the account", score.Headroom)
 	}
-	fablePool, ok := score.ModelScores[selectacct.ModelKey(agentclaude.FableFeature)]
+	fablePool, ok := score.ModelScores[selectacct.ModelKey(models.Fable)]
 	if !ok {
 		t.Fatalf("null fable bucket must fall back to an unused fable window, got pools %+v", score.ModelScores)
 	}
@@ -1039,7 +1040,7 @@ func TestUsageStatusFreshFableWindowUpdatesSchedulerModelPool(t *testing.T) {
 		Windows: []accounts.UsageWindow{
 			{Name: "5h", UsedPercent: 10, LimitWindowSeconds: 5 * 60 * 60},
 			{Name: "7d", UsedPercent: 40, LimitWindowSeconds: 7 * 24 * 60 * 60},
-			{Name: agentclaude.FableWindowName, Feature: agentclaude.FableFeature, UsedPercent: 100, LimitWindowSeconds: 7 * 24 * 60 * 60},
+			{Name: fableWindow, Feature: models.Fable, UsedPercent: 100, LimitWindowSeconds: 7 * 24 * 60 * 60},
 		},
 	}})
 	base := schedulerRef.Get()
@@ -1047,7 +1048,7 @@ func TestUsageStatusFreshFableWindowUpdatesSchedulerModelPool(t *testing.T) {
 		t.Fatalf("base Claude score should remain usable when only Fable is exhausted")
 	}
 	// The request path canonicalizes the model to its pool family first.
-	fable := base.ForModel(claudePoolModel(agentclaude.FableModel))
+	fable := base.ForModel(models.Pool(models.Fable))
 	if !fable.Exhausted(accounts.ProviderClaude, "acct") {
 		t.Fatalf("Fable model score should be exhausted after fresh status update")
 	}
@@ -1112,7 +1113,7 @@ func TestClaudeAccountExhaustedByResponse(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := claudeAccountExhaustedByResponseForPool(tc.status, tc.header, agentclaude.OpusFeature); got != tc.want {
+			if got := claudeAccountExhaustedByResponseForPool(tc.status, tc.header, models.Opus); got != tc.want {
 				t.Fatalf("claudeAccountExhaustedByResponseForPool(%d, %v) = %v, want %v", tc.status, tc.header, got, tc.want)
 			}
 		})
@@ -1218,7 +1219,7 @@ func TestClaudeRetrySkipsControllerCooldown(t *testing.T) {
 	// The fork's mark reads as exhausted in the scheduler itself, so the
 	// candidate is gone before upstream's explicit-block filter would name
 	// it a "controller cooldown"; either way nothing is offered.
-	next, err := server.oauthRetryCandidate(context.Background(), accounts.ProviderClaude, "claude", "session-cooldown", "", agentclaude.OpusFeature, map[string]struct{}{"cooked@example.com": {}}, false, false)
+	next, err := server.oauthRetryCandidate(context.Background(), accounts.ProviderClaude, "claude", "session-cooldown", "", models.Opus, map[string]struct{}{"cooked@example.com": {}}, false, false)
 	if err == nil {
 		t.Fatalf("oauthRetryCandidate = %q, want no candidate while fresh@ is under a live mark", next.ID)
 	}
@@ -1260,8 +1261,8 @@ func TestClaudeBareRejectedFableMarksOnlyFablePool(t *testing.T) {
 		fableAccount = "a@example.com"
 		otherAccount = "z@example.com"
 	)
-	fableKey := selectacct.ModelKey(agentclaude.FableFeature)
-	opusKey := selectacct.ModelKey(agentclaude.OpusFeature)
+	fableKey := selectacct.ModelKey(models.Fable)
+	opusKey := selectacct.ModelKey(models.Opus)
 	server := Server{
 		Accounts: []accounts.Account{
 			{ID: fableAccount, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-a"},
@@ -1298,7 +1299,7 @@ func TestClaudeBareRejectedFableMarksOnlyFablePool(t *testing.T) {
 		base: stub, server: &server, provider: accounts.ProviderClaude,
 		agent: "claude", session: "session-fable", account: fableAccount,
 		method: http.MethodPost, path: "/v1/messages", maxAttempts: 1,
-		poolModel: agentclaude.FableFeature,
+		poolModel: models.Fable,
 	}
 	req, err := http.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages", bytes.NewReader([]byte(`{"model":"claude-fable-5"}`)))
 	if err != nil {
@@ -1315,19 +1316,19 @@ func TestClaudeBareRejectedFableMarksOnlyFablePool(t *testing.T) {
 	}
 
 	scheduler := server.SchedulerRef.Get()
-	if !scheduler.ForModel(agentclaude.FableFeature).Exhausted(accounts.ProviderClaude, fableAccount) {
+	if !scheduler.ForModel(models.Fable).Exhausted(accounts.ProviderClaude, fableAccount) {
 		t.Fatal("bare rejected fable response should mark only the fable pool")
 	}
 	if scheduler.Exhausted(accounts.ProviderClaude, fableAccount) {
 		t.Fatal("bare rejected fable response must not mark the base account exhausted")
 	}
-	if scheduler.ForModel(agentclaude.OpusFeature).Exhausted(accounts.ProviderClaude, fableAccount) {
+	if scheduler.ForModel(models.Opus).Exhausted(accounts.ProviderClaude, fableAccount) {
 		t.Fatal("bare rejected fable response must not mark opus exhausted")
 	}
 	// Placement spreads within equal-pressure bands, so an exact-pick
 	// assertion is a coin flip; the intent is that the fable-pool mark left
 	// the account fully eligible for opus placement.
-	if !scheduler.ForModel(agentclaude.OpusFeature).UsableForNewSession(accounts.ProviderClaude, fableAccount) {
+	if !scheduler.ForModel(models.Opus).UsableForNewSession(accounts.ProviderClaude, fableAccount) {
 		t.Fatalf("account %q is not usable for opus after a fable-only rejection", fableAccount)
 	}
 }
@@ -2204,29 +2205,6 @@ func TestMarkTTLSelection(t *testing.T) {
 	}
 }
 
-func TestClaudePoolModelAliasesVersionedModels(t *testing.T) {
-	cases := map[string]string{
-		"claude-fable-5":            agentclaude.FableFeature,
-		"claude-fable-5[1m]":        agentclaude.FableFeature,
-		"claude-opus-4-8":           agentclaude.OpusFeature,
-		"claude-opus-4-8[1m]":       agentclaude.OpusFeature,
-		"claude-sonnet-5":           agentclaude.SonnetFeature,
-		"claude-haiku-4-5":          agentclaude.OtherFeature,
-		"haiku":                     agentclaude.OtherFeature,
-		"fable":                     agentclaude.FableFeature,
-		"opus":                      agentclaude.OpusFeature,
-		"sonnet":                    agentclaude.SonnetFeature,
-		"third-party-fable-preview": "third-party-fable-preview",
-		"third-party-opus-preview":  "third-party-opus-preview",
-		"gpt-5.3-codex-spark":       "gpt-5.3-codex-spark",
-	}
-	for model, want := range cases {
-		if got := claudePoolModel(model); got != want {
-			t.Fatalf("claudePoolModel(%q) = %q, want %q", model, got, want)
-		}
-	}
-}
-
 // A Fable-only rejection (7d_oi rejected, account windows allowed) must not
 // cook the whole account: opus/sonnet can still use it. Before this a wave of
 // Fable traffic marked every account exhausted and starved opus routing.
@@ -2318,10 +2296,10 @@ func TestClaudeModelPoolScoresIncludeBaseWindows(t *testing.T) {
 	windows := []accounts.UsageWindow{
 		{Name: "5h", UsedPercent: 100, LimitWindowSeconds: 5 * 60 * 60},
 		{Name: "7d", UsedPercent: 10, LimitWindowSeconds: 7 * 24 * 60 * 60},
-		{Name: agentclaude.FableWindowName, Feature: agentclaude.FableFeature, UsedPercent: 0, LimitWindowSeconds: 7 * 24 * 60 * 60},
+		{Name: fableWindow, Feature: models.Fable, UsedPercent: 0, LimitWindowSeconds: 7 * 24 * 60 * 60},
 	}
 	score := scoreFromUsageWindows(accounts.ProviderClaude, "acct", windows)
-	fableScore, ok := score.ModelScores[selectacct.ModelKey(agentclaude.FableFeature)]
+	fableScore, ok := score.ModelScores[selectacct.ModelKey(models.Fable)]
 	if !ok {
 		t.Fatalf("missing fable pool: %+v", score.ModelScores)
 	}

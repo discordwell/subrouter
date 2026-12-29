@@ -1,6 +1,10 @@
 package ledger
 
-import "time"
+import (
+	"time"
+
+	"github.com/discordwell/subrouter/internal/models"
+)
 
 const (
 	day  = int64(24 * 3600)
@@ -56,7 +60,7 @@ func PageOf(lines []Line, weeks int, now time.Time) Page {
 		if at < page.From || at >= to {
 			continue
 		}
-		_, price, _ := PriceOf(line.Model, line.Date)
+		_, price, _ := models.PriceOn(line.Model, line.Date)
 		in := key{line.Of(), line.Model, price, (at - page.From) / week}
 		sum := sums[in]
 		if sum == nil {

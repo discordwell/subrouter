@@ -27,6 +27,7 @@ import (
 	agentkimi "github.com/discordwell/subrouter/internal/agents/kimi"
 	agentqwen "github.com/discordwell/subrouter/internal/agents/qwen"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
 	"github.com/discordwell/subrouter/selectacct"
@@ -210,7 +211,7 @@ Running agents:
 
   sr claude             Interactively launch pooled Claude through Subrouter
   sr claude-aws [--model fable] [claude args...]
-                        Launch Claude Code on AWS Bedrock via the server (Fable 5)
+                        Launch Claude Code on AWS Bedrock via the server
   sr claude-direct [claude args...]
                         Launch Claude Code directly on Anthropic (bypass subrouter)
   sr spend              Show AWS Bedrock spend tracked by the server
@@ -2223,17 +2224,16 @@ func isClaudeWeeklyWindow(window accounts.UsageWindow) bool {
 	return name == "7d" || name == "weekly"
 }
 
-func isClaudeOAuthAppsWeeklyWindow(window accounts.UsageWindow) bool {
-	name := strings.ToLower(window.Name)
-	return strings.Contains(name, "oauth-apps") || strings.Contains(name, "7d_oi")
-}
-
-func isClaudeOpusWeeklyWindow(window accounts.UsageWindow) bool {
-	return strings.Contains(strings.ToLower(window.Name), "opus")
-}
-
-func isClaudeSonnetWeeklyWindow(window accounts.UsageWindow) bool {
-	return strings.Contains(strings.ToLower(window.Name), "sonnet")
+// limitOf is the family of models that has the window for itself. A daemon may
+// know of one that this program's table does not have.
+func limitOf(window accounts.UsageWindow) (models.Family, bool) {
+	if family, ok := models.WithWindow(window.Name); ok {
+		return family, true
+	}
+	if word, ok := strings.CutPrefix(window.Feature, "claude-"); ok {
+		return models.Limited(word)
+	}
+	return models.Family{}, false
 }
 
 func clampUsagePercent(value float64) float64 {
@@ -2617,7 +2617,7 @@ func displayUsageRowsGrid(out io.Writer, program string, rows []srUsageRow, numb
 			if col.Key == "#" {
 				return usageGridCell{Text: rowIndex, Style: ansiDim}
 			}
-			return usageGridCells[col.Key](row)
+			return usageGridCellOf(row, col.Key)
 		}, colored, usageGridRowStyle(accountRowIndex))
 		accountRowIndex++
 		groupRowIndex++
@@ -2993,7 +2993,7 @@ func shrinkUsageGridColumnsToFit(columns []usageGridColumn, termWidth int, prior
 func usageGridDesiredWidth(rows []srUsageRow, key, title string, capWidth int) int {
 	desired := runewidth.StringWidth(title)
 	for _, row := range rows {
-		desired = max(desired, runewidth.StringWidth(usageGridCells[key](row).Text))
+		desired = max(desired, runewidth.StringWidth(usageGridCellOf(row, key).Text))
 	}
 	if capWidth <= 0 {
 		return desired
@@ -3003,7 +3003,7 @@ func usageGridDesiredWidth(rows []srUsageRow, key, title string, capWidth int) i
 
 func usageGridRowsHaveValue(rows []srUsageRow, key string) bool {
 	for _, row := range rows {
-		if usageGridCells[key](row).Text != "" {
+		if usageGridCellOf(row, key).Text != "" {
 			return true
 		}
 	}
@@ -3013,13 +3013,24 @@ func usageGridRowsHaveValue(rows []srUsageRow, key string) bool {
 func widenUsageGridColumnForRows(columns []usageGridColumn, rows []srUsageRow, key string, extra, capWidth int) int {
 	desired := 0
 	for _, row := range rows {
-		desired = max(desired, runewidth.StringWidth(usageGridCells[key](row).Text))
+		desired = max(desired, runewidth.StringWidth(usageGridCellOf(row, key).Text))
 	}
 	desired = min(desired, capWidth)
 	return widenUsageGridColumn(columns, key, extra, desired)
 }
 
-// usageGridCells is what a column shows of a row, by the column's key.
+// usageGridCellOf is what a column shows of a row. A limit that a family of models has for itself stands under the family's title.
+func usageGridCellOf(row srUsageRow, key string) usageGridCell {
+	if cell, ok := usageGridCells[key]; ok {
+		return cell(row)
+	}
+	return meterCell(row, func(window accounts.UsageWindow) bool {
+		family, ok := limitOf(window)
+		return ok && family.Title == key
+	})
+}
+
+// usageGridCells are the other columns, by their keys.
 var usageGridCells = map[string]func(srUsageRow) usageGridCell{
 	"Account": func(row srUsageRow) usageGridCell {
 		return usageGridCell{Text: displayUsageAccountName(row), Style: ansiBold + ansiWhite}
@@ -3041,9 +3052,6 @@ var usageGridCells = map[string]func(srUsageRow) usageGridCell{
 	"Detail":          usageGridClaudeDetailCell,
 	"Week":            percentCell(accountWideWindow(isLongQuotaWindow)),
 	"Short":           percentCell(accountWideWindow(isShortQuotaWindow)),
-	"Fable":           meterCell(isClaudeOAuthAppsWeeklyWindow),
-	"Opus":            meterCell(isClaudeOpusWeeklyWindow),
-	"Sonnet":          meterCell(isClaudeSonnetWeeklyWindow),
 	"Rolls":           usageTableRollsCell,
 	"Spend":           usageTableSpendCell,
 	"Extra":           usageGridClaudeExtraCell,
@@ -3675,22 +3683,6 @@ func hasAccountWideQuotaEvidence(windows []accounts.UsageWindow) bool {
 func qwenTelemetryOnlyFailure(row srUsageRow) bool {
 	return usageProvider(row) == accounts.ProviderQwenToken &&
 		row.authMode == accounts.AuthModeAPIKey && row.providerHealth == "auth ok" && row.err != nil
-}
-
-func modelScopedWindowLabel(window accounts.UsageWindow) string {
-	f := strings.ToLower(window.Feature)
-	switch {
-	case strings.Contains(f, "fable"):
-		return "Fable"
-	case strings.Contains(f, "opus"):
-		return "Opus"
-	case strings.Contains(f, "sonnet"):
-		return "Sonnet"
-	case strings.Contains(f, "haiku"):
-		return "Haiku"
-	default:
-		return window.Feature
-	}
 }
 
 func accountWideWindow(match func(accounts.UsageWindow) bool) func(accounts.UsageWindow) bool {

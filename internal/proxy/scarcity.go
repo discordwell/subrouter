@@ -3,13 +3,13 @@ package proxy
 import (
 	"time"
 
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/budget"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
 // How far a model with a limit of its own runs short (budget.Scarcity), which is
-// Fable today. It is measured, and no setting and no name of a Fable model turns it on.
+// Fable today. It is measured, and no setting and no name of a model turns it on.
 
 // scarcityWindows are the hours that the spending is taken from, the highest of
 // them: the last hour sees a model that has just come out, and the longer ones keep
@@ -22,14 +22,11 @@ type MeteredAccount struct {
 	Burn  UsageBurn
 }
 
-// scarcitySeries is the series of the usage history that each such meter has, by the
-// model that budgetMeter gives it. A meter without one is never found short.
-var scarcitySeries = map[string]string{selectacct.ModelKey(agentclaude.FableFeature): usageMeterFable}
-
 // Scarcity is budget.Scarcity of each such model on the accounts of a pool.
 func Scarcity(pool []MeteredAccount, now time.Time) map[string]float64 {
 	out := map[string]float64{}
-	for model, series := range scarcitySeries {
+	for _, family := range models.Families() {
+		model, series := selectacct.ModelKey(family.Name), family.Word // as budgetMeter and the usage history call it
 		var dues []budget.Due
 		spends := map[string]float64{}
 		for _, a := range pool {

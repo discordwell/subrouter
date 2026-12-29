@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -20,6 +21,8 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+
+	"github.com/discordwell/subrouter/internal/models"
 )
 
 // BedrockConfig configures the Bedrock signing gateway. When enabled, requests
@@ -140,55 +143,23 @@ func (s Server) bedrockHandler() http.Handler {
 	})
 }
 
-// bedrockFableModelID serves a Fable request whose model names no Fable
-// version (the "fable" alias, or no model at all).
-const bedrockFableModelID = "us.anthropic.claude-fable-5"
-
-// bedrockFableModelIDFor maps the client's model to its Bedrock inference
-// profile, so each Fable version is served, metered and priced as itself on
-// Bedrock rather than as Fable 5. "[1m]" is Claude Code's context-window
-// marker, not part of the id; an id already qualified for Bedrock passes
-// through.
-func bedrockFableModelIDFor(model string) string {
-	m := strings.ToLower(strings.TrimSpace(model))
-	if i := strings.IndexByte(m, '['); i >= 0 {
-		m = m[:i]
-	}
-	switch {
-	case strings.Contains(m, "anthropic."):
-		return m
-	case strings.HasPrefix(m, "claude-fable-"):
-		return "us.anthropic." + m
-	default:
-		return bedrockFableModelID
-	}
-}
-
-const (
-	claudeCodeAutoClassifierSelectorPrefix = "/model/us.anthropic.claude-opus-5[1m]/"
-	claudeCodeAutoClassifierResolvedPrefix = "/model/us.anthropic.claude-opus-5/"
-	claudeCodeAutoClassifierSystemMarker   = "You are a security monitor for autonomous AI coding agents."
-)
+const claudeCodeAutoClassifierSystemMarker = "You are a security monitor for autonomous AI coding agents."
 
 // rewriteClaudeCodeAutoClassifierRequest routes Claude Code's auto-mode
 // classifier to the Fable inference profile, because Bedrock rejects Opus on
-// the team route. Claude Code labels the classifier opus-5[1m], which is a
-// selector rather than a Bedrock model ID, and sometimes resolves it to plain
-// opus-5 before sending; the resolved form is recognized by the classifier's
+// the team route. Claude Code labels the classifier with an Opus and [1m], which
+// is a selector rather than a Bedrock model ID, and sometimes resolves it to the
+// plain Opus before sending; the resolved form is recognized by the classifier's
 // system prompt so genuine Opus requests are left alone. Fable defaults to
 // adaptive thinking and rejects the disabled thinking shape emitted for Opus,
 // so only that field is removed.
 func rewriteClaudeCodeAutoClassifierRequest(path string, body []byte) (string, []byte) {
-	var endpoint string
-	switch {
-	case strings.HasPrefix(path, claudeCodeAutoClassifierSelectorPrefix):
-		endpoint = strings.TrimPrefix(path, claudeCodeAutoClassifierSelectorPrefix)
-	case strings.HasPrefix(path, claudeCodeAutoClassifierResolvedPrefix) && isClaudeCodeAutoClassifierBody(body):
-		endpoint = strings.TrimPrefix(path, claudeCodeAutoClassifierResolvedPrefix)
-	default:
+	model := bedrockModelFromPath(path)
+	if models.Pool(model) != models.Opus || !strings.HasSuffix(model, "[1m]") && !isClaudeCodeAutoClassifierBody(body) {
 		return path, body
 	}
-	return "/model/" + bedrockFableModelID + "/" + endpoint, withoutDisabledThinking(body)
+	fable, _ := models.Bedrock(models.Fable)
+	return strings.Replace(path, model, fable, 1), withoutDisabledThinking(body)
 }
 
 func isClaudeCodeAutoClassifierBody(body []byte) bool {
@@ -246,7 +217,7 @@ func (s Server) claudeFableBedrockResponse(ctx context.Context, body []byte) (*h
 	if raw, ok := payload["model"]; ok {
 		_ = json.Unmarshal(raw, &requestedModel)
 	}
-	modelID := bedrockFableModelIDFor(requestedModel)
+	modelID, _ := models.Bedrock(cmp.Or(requestedModel, models.Fable))
 	// Bedrock takes the model in the URL and streaming via the endpoint; the body
 	// must carry anthropic_version and must not carry model/stream.
 	delete(payload, "model")

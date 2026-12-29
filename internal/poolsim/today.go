@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/budget"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/selectacct"
@@ -244,7 +243,7 @@ func windows(a *Reading) []accounts.UsageWindow {
 			case FiveHourMeter:
 				w.Name = "5h"
 			case FableMeter:
-				w.Name = agentclaude.FableWindowName
+				w.Name = fableWindow
 			}
 		}
 		out = append(out, w)

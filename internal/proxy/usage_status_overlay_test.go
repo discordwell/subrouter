@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -19,7 +19,7 @@ func TestRequestTimeExhaustionOverlayLeavesTheCachedWindowsAlone(t *testing.T) {
 	ref.MarkExhaustedUntil(accounts.ProviderClaude, "claude@example.com", "", time.Now().Add(2*time.Hour))
 	measured := []accounts.UsageWindow{
 		{Name: "5h", UsedPercent: 10, LimitWindowSeconds: 5 * 60 * 60},
-		{Name: agentclaude.FableWindowName, Feature: agentclaude.FableFeature, UsedPercent: 20, LimitWindowSeconds: 7 * 24 * 60 * 60},
+		{Name: fableWindow, Feature: models.Fable, UsedPercent: 20, LimitWindowSeconds: 7 * 24 * 60 * 60},
 	}
 	cached := []AccountUsageStatus{{
 		AccountStatus: AccountStatus{ID: "claude@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
@@ -30,14 +30,14 @@ func TestRequestTimeExhaustionOverlayLeavesTheCachedWindowsAlone(t *testing.T) {
 
 	var overlaid accounts.UsageWindow
 	for _, window := range out[0].Windows {
-		if window.Name == agentclaude.FableWindowName {
+		if window.Name == fableWindow {
 			overlaid = window
 		}
 	}
-	if overlaid.UsedPercent != 100 || overlaid.Feature != agentclaude.FableModel {
+	if overlaid.UsedPercent != 100 || overlaid.Feature != models.Fable {
 		t.Fatalf("overlay window = %+v, want the saturated request-time window", overlaid)
 	}
-	if got := cached[0].Windows[1]; got.UsedPercent != 20 || got.Feature != agentclaude.FableFeature {
+	if got := cached[0].Windows[1]; got.UsedPercent != 20 || got.Feature != models.Fable {
 		t.Fatalf("cached Fable window = %+v; the overlay wrote into the caller's array", got)
 	}
 	if got := measured[1]; got.UsedPercent != 20 {

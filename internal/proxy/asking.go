@@ -14,8 +14,8 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/budget"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
@@ -259,7 +259,7 @@ func (t *remotePoolTurn) mayHaveFable(r *http.Request) bool {
 		return false
 	}
 	for model, heard := range t.heard {
-		if claudePoolModel(model) == agentclaude.FableFeature && slices.ContainsFunc(heard, func(h heardBox) bool { return h.is == noWord || h.is == silent }) {
+		if _, standsIn := models.StandIn(model); standsIn && slices.ContainsFunc(heard, func(h heardBox) bool { return h.is == noWord || h.is == silent }) {
 			return true
 		}
 	}
@@ -270,7 +270,7 @@ func (t *remotePoolTurn) mayHaveFable(r *http.Request) bool {
 // daemon has changed that.
 func (c *crossPoolRanking) model() string {
 	model := session.ExtractModel(c.request, c.server.MaxBodyBytes)
-	if c.provider == accounts.ProviderClaude && claudePoolModel(model) != c.poolModel {
+	if c.provider == accounts.ProviderClaude && models.Pool(model) != c.poolModel {
 		return c.poolModel
 	}
 	return model

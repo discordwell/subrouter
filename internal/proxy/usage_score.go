@@ -5,6 +5,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -20,7 +21,7 @@ func claudeUsageWindows(usage *agentclaude.UsageResponse) []accounts.UsageWindow
 	// as short, so ShortHeadroom/ShortResetAfterSeconds/ExpiryPressure stay
 	// dead for every Claude account and the GTO routing calculation ignores the
 	// 5h rate limit (the one that actually bites mid-session).
-	add := func(name string, windowSeconds int64, limit *agentclaude.RateLimit) {
+	add := func(name, feature string, windowSeconds int64, limit *agentclaude.RateLimit) {
 		if limit == nil || limit.Utilization == nil {
 			return
 		}
@@ -28,14 +29,7 @@ func claudeUsageWindows(usage *agentclaude.UsageResponse) []accounts.UsageWindow
 			Name:               name,
 			UsedPercent:        *limit.Utilization,
 			LimitWindowSeconds: windowSeconds,
-		}
-		switch name {
-		case agentclaude.FableWindowName:
-			window.Feature = agentclaude.FableFeature
-		case "opus-weekly":
-			window.Feature = agentclaude.OpusFeature
-		case "sonnet-weekly":
-			window.Feature = agentclaude.SonnetFeature
+			Feature:            feature,
 		}
 		if reset, err := time.Parse(time.RFC3339, limit.ResetsAt); err == nil {
 			window.ResetAt = reset
@@ -51,22 +45,20 @@ func claudeUsageWindows(usage *agentclaude.UsageResponse) []accounts.UsageWindow
 		fiveHourSeconds = int64(5 * 60 * 60)
 		sevenDaySeconds = int64(7 * 24 * 60 * 60)
 	)
-	add("5h", fiveHourSeconds, usage.FiveHour)
-	add("7d", sevenDaySeconds, usage.SevenDay)
-	add(agentclaude.FableWindowName, sevenDaySeconds, usage.FableLimit())
-	// Opus and Sonnet have no limit of their own -- they spend the general
-	// 5h/7d budget -- and the usage endpoint reports their buckets as null. A
-	// bucket is published only when Anthropic reports one; a null bucket gets
-	// no window, because a 0%-used placeholder reads as a meter that does not
-	// exist. ForModel routes a model pool an account does not publish on the
-	// account-wide windows (absentPoolInheritsAccountScore), so no placeholder
-	// is needed to keep the account in Opus/Sonnet routing.
-	add("opus-weekly", sevenDaySeconds, usage.SevenDayOpus)
-	add("sonnet-weekly", sevenDaySeconds, usage.SevenDaySonnet)
-	// The fable weekly meter deliberately gets NO fallback here: its absence
-	// is what triggers the fable probe in fetchAccountUsageWindowsLive, which
-	// fetches the real meter. The null-means-unused fallback for fable is
-	// appended there, after the probe has had its chance.
+	add("5h", "", fiveHourSeconds, usage.FiveHour)
+	add("7d", "", sevenDaySeconds, usage.SevenDay)
+	// A family has a window only when Anthropic reports a limit for it. Opus and
+	// Sonnet have none of their own -- they spend the general 5h/7d budget -- and
+	// the usage endpoint reports their buckets as null; a 0%-used placeholder
+	// would read as a meter that does not exist. ForModel routes a model pool an
+	// account does not publish on the account-wide windows
+	// (absentPoolInheritsAccountScore), so none is needed to keep the account in
+	// Opus/Sonnet routing. That Fable's is missing is what has a Fable model asked
+	// for it (fetchClaudeOAuthUsageLive).
+	limits := usage.ModelLimits()
+	for _, family := range models.Families() {
+		add(family.Window, family.Name, sevenDaySeconds, limits[family.Name])
+	}
 	//
 	// The "extra" window is paid-usage REPORTING only. It carries ExtraUsage,
 	// which scoreFromUsageWindows skips, so it never becomes a routing window.
@@ -162,7 +154,7 @@ func ScoreFromUsageWindowsAt(provider accounts.Provider, accountID string, windo
 					LimitWindowSeconds: window.LimitWindowSeconds,
 					ResetAfterSeconds:  window.ResetAfterSeconds,
 					ResetAt:            window.ResetAt,
-					Feature:            agentclaude.OtherFeature,
+					Feature:            models.SmallPool,
 				})
 			}
 		}

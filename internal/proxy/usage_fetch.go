@@ -69,8 +69,8 @@ func (r *AccountRef) fetchAccountUsageLive(ctx context.Context, client *http.Cli
 //
 //   - The saved reset is decoded from the same usage answer, so no second
 //     request is made for it.
-//   - Cached model-specific (supplemental) windows stand in for the Fable
-//     probe only while they are younger than usageWindowsTTL, so every read
+//   - Cached model-specific (supplemental) windows stand in for asking the
+//     models only while they are younger than usageWindowsTTL, so every read
 //     this returns is fresh. Upstream also reuses them up to
 //     claudeSupplementalProbeTTL old and reports such a read as not fresh;
 //     here a non-fresh score is dropped by a peer (remote_pool.go, PATCHES
@@ -78,8 +78,8 @@ func (r *AccountRef) fetchAccountUsageLive(ctx context.Context, client *http.Cli
 //     ranking most of the time. Under traffic the passive reply headers keep
 //     the supplemental cache younger than that, so the probe is still saved.
 //
-// The null-means-unused Fable window (agentclaude.WithUnusedFableWindow) is
-// appended after the probe has had its chance.
+// A limit that each account has for a model alone (Fable's) and that no answer
+// names counts as unused.
 func (r *AccountRef) fetchClaudeOAuthUsageLive(ctx context.Context, client *http.Client, account accounts.Account) ([]accounts.UsageWindow, *agentclaude.ResetStatus, error) {
 	var usage *agentclaude.UsageResponse
 	var err error
@@ -111,7 +111,7 @@ func (r *AccountRef) fetchClaudeOAuthUsageLive(ctx context.Context, client *http
 			reset = status
 		}
 	}
-	if usageWindowNamed(windows, agentclaude.FableWindowName) {
+	if len(agentclaude.WithoutLimit(windows)) == 0 {
 		// The ordinary endpoint's model bucket is newer than our probe cache.
 		// Save it so a later ordinary response that omits the bucket does not
 		// resurrect older supplemental evidence.
@@ -133,27 +133,27 @@ func (r *AccountRef) fetchClaudeOAuthUsageLive(ctx context.Context, client *http
 			(len(supplemental) == 0 || time.Since(observedAt) < usageWindowsTTL) {
 			windows = mergeUsageWindows(windows, supplemental)
 			// Passive replies can supply only one model family's bucket. Keep
-			// that evidence, but still probe the missing Fable/OAuth-app bucket;
-			// otherwise a fresh Opus-only observation makes Fable look unsupported
-			// and suppresses the only probe that can discover its quota.
-			if len(supplemental) == 0 || usageWindowNamed(windows, agentclaude.FableWindowName) {
-				return agentclaude.WithUnusedFableWindow(windows), reset, nil
+			// that evidence, but still ask for the missing bucket; otherwise a
+			// fresh Opus-only observation makes Fable look unsupported and
+			// suppresses the only question that can discover its quota.
+			if len(supplemental) == 0 || len(agentclaude.WithoutLimit(windows)) == 0 {
+				return agentclaude.WithUnusedLimits(windows), reset, nil
 			}
 		}
 	}
 
-	fableWindows, probeErr := r.claudeFableProbe(ctx, client, account)
+	answered, probeErr := r.askClaudeLimits(ctx, client, account, agentclaude.WithoutLimit(windows))
 	if probeErr == nil {
 		if err == nil {
-			r.rememberClaudeSupplemental(account, fableWindows)
+			r.rememberClaudeSupplemental(account, answered)
 		}
 		if err == nil {
 			// The usage endpoint is authoritative for account-wide 5h/7d. A
 			// probe rejection can carry exhausted 5h/7d headers for a healthy
 			// account, so only its model-scoped buckets may be merged.
-			windows = mergeUsageWindows(windows, supplementalClaudeWindows(fableWindows))
-		} else if fableProbeHasPrimaryWindows(fableWindows) {
-			windows = mergeUsageWindows(windows, fableWindows)
+			windows = mergeUsageWindows(windows, supplementalClaudeWindows(answered))
+		} else if hasAccountWindows(answered) {
+			windows = mergeUsageWindows(windows, answered)
 		}
 	} else if err != nil {
 		return nil, nil, probeErr
@@ -167,7 +167,7 @@ func (r *AccountRef) fetchClaudeOAuthUsageLive(ctx context.Context, client *http
 		}
 		return nil, nil, err
 	}
-	return agentclaude.WithUnusedFableWindow(windows), reset, nil
+	return agentclaude.WithUnusedLimits(windows), reset, nil
 }
 
 // fetchCodexPage reads the usage page of account at OpenAI. One that
@@ -250,7 +250,8 @@ func fetchAccountUsageWindowsLive(ctx context.Context, client *http.Client, acco
 	return accounts.FetchCodexUsage(ctx, client, account)
 }
 
-func fableProbeHasPrimaryWindows(windows []accounts.UsageWindow) bool {
+// hasAccountWindows: windows name a limit that every model spends.
+func hasAccountWindows(windows []accounts.UsageWindow) bool {
 	for _, window := range windows {
 		if window.Name == "5h" || window.Name == "7d" {
 			return true

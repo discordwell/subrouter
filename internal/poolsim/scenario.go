@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/models"
 )
 
 // A Scenario is a pool, the demand on it, and what happens to it on the way.
@@ -122,10 +123,8 @@ type savedPool struct {
 	} `json:"accounts"`
 }
 
-const (
-	// fableShare is the week a full Fable meter costs, measured on 22 claims.
-	fableShare = 0.5
-)
+// Of Fable's own limit: the week that a full one costs, and its name in a reading.
+var fableShare, fableWindow = func() (float64, string) { fable, _ := models.Of(Fable); return fable.WeekShare, fable.Window }()
 
 // fiveHourShare is the share of its week an account's full five-hour window
 // holds, measured on Codex Plus and Claude Max 20x.

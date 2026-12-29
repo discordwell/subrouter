@@ -80,9 +80,9 @@ func (c *AzureCodexConfig) configured() bool {
 	return false
 }
 
-// modelAllowed reports whether the fallback serves a requested model. An
+// Serves reports whether the fallback serves a requested model. An
 // empty allow list keeps the historical behaviour of serving everything.
-func (c *AzureCodexConfig) modelAllowed(model string) bool {
+func (c *AzureCodexConfig) Serves(model string) bool {
 	if c == nil {
 		return false
 	}
@@ -654,7 +654,7 @@ func (s Server) azureCodexResponse(
 	if model == "" {
 		return nil, 0, false
 	}
-	if !s.AzureCodex.modelAllowed(model) {
+	if !s.AzureCodex.Serves(model) {
 		if s.Logger != nil {
 			s.Logger.Info("azure codex fallback does not serve this model", "model", model, "reason", reason)
 		}
@@ -941,7 +941,7 @@ func (s Server) azureCodexWebSocketDivert(agentType, sessionID, model string) bo
 	if !s.AzureCodex.configured() {
 		return false
 	}
-	if model == "" || !s.AzureCodex.modelAllowed(model) {
+	if model == "" || !s.AzureCodex.Serves(model) {
 		return false
 	}
 	key := azureCodexSessionKeyFor(agentType, sessionID)
