@@ -1161,6 +1161,7 @@ func (s Server) proxyHandler() http.Handler {
 					agent:   sessionAgentType,
 					session: sessionID,
 					account: account.ID,
+					pool:    requestPoolModel,
 					budget:  requestRetryBudget,
 				}
 			}
