@@ -582,6 +582,9 @@ func (o Offer) With(more int) Offer {
 	return o
 }
 
+// Lasts is whether there is enough for a chat that comes from elsewhere: what one is expected to spend, as nobody measures it.
+func (o Offer) Lasts() bool { return o.Room >= sessionHours*DefaultBurn }
+
 // Compare orders two offers, the better place first, and is 0 for two that are
 // as good. What is lost first goes first however far off that is, so an idle account
 // with a full week takes work two days before its roll too. The owner, 2026-11-27, asked

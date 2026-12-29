@@ -734,8 +734,9 @@ func (t azureCodexFallbackTransport) RoundTrip(req *http.Request) (*http.Respons
 	if req.Context().Err() != nil {
 		return response, err
 	}
-	if admissionRejected(err) || err == nil && passes(req, response) {
-		return response, err // the turn's front waits, and a plan serves it then
+	if _, neverSent, _ := transientNetworkCause(err); neverSent || admissionRejected(err) || err == nil && passes(req, response) {
+		// The turn's front waits, and a plan serves it then. One that has not left this machine says nothing of the plans.
+		return response, err
 	}
 	reason := "transport_error"
 	if err == nil {

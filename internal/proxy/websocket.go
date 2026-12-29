@@ -406,7 +406,10 @@ func (s Server) takesForLess(r *http.Request, agent, sessionID, model string, th
 	if own, err := question.request(r.Context(), ""); err == nil {
 		here, _ = s.offersFor(own)
 	}
-	less := func(o accountOffer) bool { return o.way() < than }
+	less := func(o accountOffer) bool {
+		// A chat gives up its cache on an account with credits only for a plan with room for all of it, or it would soon move again.
+		return o.way() < than && (than != budget.Credits || o.room() && o.Lasts())
+	}
 	found := slices.ContainsFunc(here, less)
 	if !found && s.Front != nil && s.peerForwardingAllowed(r) {
 		// The next socket is a new request of this daemon's own front, which reaches every box that is there
