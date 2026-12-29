@@ -96,8 +96,10 @@ func (s Server) relayAnswer(w http.ResponseWriter, r *http.Request, response *ht
 	}
 }
 
-// peekResponseBodyPrefix returns up to usageLimitInspectMaxBytes of the
-// response body without consuming it, restoring the remainder for the caller.
+// peekResponseBodyPrefix is the one look into an error answer: its first
+// usageLimitInspectMaxBytes, without any compression. The answer stays whole for
+// whoever reads it next. One that is longer or breaks off is no JSON, so nobody
+// takes it for a refusal that he knows.
 func peekResponseBodyPrefix(response *http.Response) []byte {
 	if response == nil || response.Body == nil {
 		return nil
@@ -105,5 +107,5 @@ func peekResponseBodyPrefix(response *http.Response) []byte {
 	body := response.Body
 	prefix, _ := io.ReadAll(io.LimitReader(body, usageLimitInspectMaxBytes))
 	response.Body = prefixReadCloser{Reader: io.MultiReader(bytes.NewReader(prefix), body), Closer: body}
-	return prefix
+	return decodedUpstreamBody(prefix, response.Header)
 }

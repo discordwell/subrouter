@@ -45,20 +45,16 @@ func (s Server) capProviderWait(r *http.Request, response *http.Response) {
 	if told >= wait {
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, claudeErrorBodyMax+1))
-	if err != nil || len(body) > claudeErrorBodyMax {
-		response.Body = prefixReadCloser{Reader: io.MultiReader(bytes.NewReader(body), response.Body), Closer: response.Body}
+	said := withWait(peekResponseBodyPrefix(response), wait)
+	response.Header = response.Header.Clone()
+	response.Header.Set("Retry-After", strconv.FormatInt(told, 10))
+	if said == nil {
 		return
 	}
 	_ = response.Body.Close()
-	header := response.Header.Clone()
-	header.Set("Retry-After", strconv.FormatInt(told, 10))
-	if said := withWait(decodedUpstreamBody(body, header), wait); said != nil {
-		body = said
-		header.Del("Content-Encoding")
-	}
-	header.Set("Content-Length", strconv.Itoa(len(body)))
-	response.Header, response.Body, response.ContentLength = header, io.NopCloser(bytes.NewReader(body)), int64(len(body))
+	response.Header.Del("Content-Encoding")
+	response.Header.Set("Content-Length", strconv.Itoa(len(said)))
+	response.Body, response.ContentLength = io.NopCloser(bytes.NewReader(said)), int64(len(said))
 }
 
 // withWait is a provider's error body with "(retry after Ns)" at the end of its

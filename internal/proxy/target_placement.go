@@ -400,7 +400,7 @@ func (s Server) stampTargetedResponse(response *http.Response, account accounts.
 	// 400 handed to the client. responseCodexChatGPTModelUnsupported restores
 	// what it reads.
 	if !claude {
-		if unsupported, _ := responseCodexChatGPTModelUnsupported(response); unsupported {
+		if responseCodexChatGPTModelUnsupported(response) {
 			response.Header.Set(remotePoolTargetRefusedHeader, targetRefusedModelUnsupported)
 			return
 		}

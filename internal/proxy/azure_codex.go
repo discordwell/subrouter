@@ -179,10 +179,6 @@ const (
 	// sides, pinning for much longer would keep a session off the subscription
 	// pool long after the incident that pushed it to Azure.
 	azureCodexStickyTTL = 30 * time.Minute
-	// azureCodexMaxErrorBodyBytes bounds how much of an Azure error body is
-	// read for a log line. Enough for the message field, small enough that a
-	// misbehaving endpoint cannot flood memory.
-	azureCodexMaxErrorBodyBytes = 512
 )
 
 // attemptBudget bounds the retries a single client request may spend across
@@ -717,7 +713,8 @@ func (s Server) azureCodexResponse(
 				"endpoint", endpoint.Name,
 				"model", model,
 				"status", response.StatusCode,
-				"body", azureCodexErrorSummary(response))
+				// Azure names a wrong deployment or parameter only here.
+				"body", truncateLogValue(strings.TrimSpace(string(peekResponseBodyPrefix(response)))))
 		}
 		_ = response.Body.Close()
 	}
@@ -786,15 +783,12 @@ func (s Server) azureCodexEndpointResponse(
 		// Azure names the field it does not know. Drop that one field and send
 		// the request again rather than failing the request the pool already
 		// refused.
-		errorBody, readErr := io.ReadAll(io.LimitReader(response.Body, azureCodexMaxErrorBodyBytes))
-		_ = response.Body.Close()
-		if readErr != nil {
-			return nil, readErr
-		}
+		errorBody := peekResponseBodyPrefix(response)
 		if azureCodexEncryptedContentRejected(errorBody) {
 			if !azureCodexStripEncryptedReasoning(payload) {
-				return azureCodexReplayedResponse(response, errorBody), nil
+				return response, nil
 			}
+			_ = response.Body.Close()
 			s.azureCodexRejects.remember(memoryKey, azureCodexSealedReasoningMemoryField)
 			if s.Logger != nil {
 				s.Logger.Warn("azure codex cannot decrypt reasoning from another provider; retrying without it",
@@ -804,8 +798,9 @@ func (s Server) azureCodexEndpointResponse(
 		}
 		rejected := azureCodexRejectedField(errorBody)
 		if rejected == "" || !azureCodexDropField(payload, rejected) {
-			return azureCodexReplayedResponse(response, errorBody), nil
+			return response, nil
 		}
+		_ = response.Body.Close()
 		s.azureCodexRejects.remember(memoryKey, rejected)
 		if s.Logger != nil {
 			s.Logger.Warn("azure codex rejected a field; retrying without it",
@@ -876,13 +871,6 @@ func (s Server) azureCodexRoundTrip(
 // few is not a drifting field name, it is the wrong endpoint.
 const azureCodexUnknownParamRetries = 3
 
-// azureCodexReplayedResponse puts an already-read error body back on the
-// response so the caller can log and close it like any other.
-func azureCodexReplayedResponse(response *http.Response, body []byte) *http.Response {
-	response.Body = io.NopCloser(bytes.NewReader(body))
-	return response
-}
-
 // azureCodexMaxBodyBytes bounds a decoded request body.
 //
 // It is deliberately NOT MaxBodyBytes, which defaults to 1 MiB and exists to
@@ -898,20 +886,6 @@ func (s Server) azureCodexMaxBodyBytes() int64 {
 		limit = s.MaxBodyBytes
 	}
 	return limit
-}
-
-// azureCodexErrorSummary reads a bounded prefix of an Azure error body for one
-// log line. Azure reports deployment and parameter mistakes only in the body,
-// so a status code alone leaves a misconfigured fallback undiagnosable.
-func azureCodexErrorSummary(response *http.Response) string {
-	if response == nil || response.Body == nil {
-		return ""
-	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, azureCodexMaxErrorBodyBytes))
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(body))
 }
 
 // serveAzureCodex answers a Codex request from Azure and pins the session on

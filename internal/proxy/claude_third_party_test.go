@@ -28,9 +28,9 @@ func TestResponseClaudeThirdPartyExtraUsage(t *testing.T) {
 		{http.StatusBadRequest, `{"error":{"message":"Your extra usage limit is reached."}}`, false},
 	} {
 		response := &http.Response{StatusCode: tc.status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tc.body))}
-		got, err := responseClaudeThirdPartyExtraUsage(response)
-		if left, readErr := io.ReadAll(response.Body); got != tc.want || err != nil || readErr != nil || string(left) != tc.body {
-			t.Errorf("%d %s reads as %v (err %v), want %v; left of the body: %q", tc.status, tc.body, got, err, tc.want, left)
+		got := responseClaudeThirdPartyExtraUsage(response)
+		if left, readErr := io.ReadAll(response.Body); got != tc.want || readErr != nil || string(left) != tc.body {
+			t.Errorf("%d %s reads as %v, want %v; left of the body: %q", tc.status, tc.body, got, tc.want, left)
 		}
 	}
 	if claudeCreditExhaustedMessage([]byte(anthropicThirdPartyExtraUsageBody)) {

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1737,5 +1738,29 @@ func TestFailoverAfterSealedRepairKeepsRepairedBody(t *testing.T) {
 		if !strings.Contains(a.body, "carry on") {
 			t.Fatalf("attempt %d lost what the user said: %s", i, a.body)
 		}
+	}
+}
+
+// OpenAI's 400 is read for the words about sealed reasoning, and the client got the
+// first 512 bytes of it alone (found in the review of 2026-12-28).
+func TestALongRefusalOfCodexArrivesWhole(t *testing.T) {
+	refusal := `{"error":{"type":"invalid_request_error","message":"Invalid schema for function: ` + strings.Repeat("x", 900) + `"}}`
+	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(refusal)))
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, refusal)
+	}))
+	defer pool.Close()
+	server := azureCodexFallbackServer(t, nil, mustURL(t, pool.URL), 1)
+	server.AzureCodex = nil
+	daemon := httptest.NewServer(server.Handler())
+	defer daemon.Close()
+	response, err := http.Post(daemon.URL+"/responses", "application/json", strings.NewReader(`{"model":"gpt-5.6-codex","input":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if got, err := io.ReadAll(response.Body); string(got) != refusal || err != nil {
+		t.Errorf("%d with %d of %d bytes, %v", response.StatusCode, len(got), len(refusal), err)
 	}
 }

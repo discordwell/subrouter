@@ -1,9 +1,7 @@
 package proxy
 
 import (
-	"bytes"
 	"encoding/json"
-	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -78,13 +76,7 @@ func (t usageLimitRetryTransport) logCodexUnusableResponse(response *http.Respon
 		"retry_after", response.Header.Get("Retry-After"),
 	}
 	fields = append(fields, codexRateLimitHeaderFields(response.Header)...)
-	if response.Body != nil {
-		prefix, err := io.ReadAll(io.LimitReader(response.Body, usageLimitInspectMaxBytes+1))
-		response.Body = prefixReadCloser{Reader: io.MultiReader(bytes.NewReader(prefix), response.Body), Closer: response.Body}
-		if err == nil {
-			fields = append(fields, codexErrorBodyFields(prefix)...)
-		}
-	}
+	fields = append(fields, codexErrorBodyFields(peekResponseBodyPrefix(response))...)
 	t.logger.Warn("codex account unusable upstream response", fields...)
 }
 

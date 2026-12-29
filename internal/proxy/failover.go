@@ -1,11 +1,9 @@
 package proxy
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -176,11 +174,8 @@ func (t usageLimitRetryTransport) sleepCtx(ctx context.Context, d time.Duration)
 // "hold this account out of later routing." Some providers reuse one status
 // for quota and transient capacity, so a single boolean silently cooks healthy
 // accounts.
-func (t usageLimitRetryTransport) responseUsageLimited(response *http.Response) (limited, exhausted, credentialFailure bool, err error) {
+func (t usageLimitRetryTransport) responseUsageLimited(response *http.Response) (limited, exhausted, credentialFailure bool) {
 	if t.provider == accounts.ProviderClaude {
-		if response == nil {
-			return false, false, false, nil
-		}
 		// Fail over on a hard status (429/401) OR on the authoritative
 		// out-of-quota header even when the upstream answered 200 via overage.
 		// Anthropic serves a "rejected" account through paid overage and returns
@@ -189,69 +184,34 @@ func (t usageLimitRetryTransport) responseUsageLimited(response *http.Response) 
 		// from the client's view and must be rerouted to a healthy account.
 		limited = claudeAccountUnusableStatus(response.StatusCode) || claudeResponseRejectedForPool(response.Header, t.poolModel)
 		return limited, limited && claudeAccountExhaustedByResponseForPool(response.StatusCode, response.Header, t.poolModel),
-			response.StatusCode == http.StatusUnauthorized, nil
+			response.StatusCode == http.StatusUnauthorized
 	}
-	if response == nil {
-		return false, false, false, nil
-	}
-	if _, keyedProvider := keyedProviderFor(t.provider); keyedProvider {
-		credentialFailure, err = responseKeyedCredentialFailure(response)
-		if err != nil || credentialFailure {
-			return credentialFailure, credentialFailure, credentialFailure, err
-		}
+	_, keyedProvider := keyedProviderFor(t.provider)
+	if keyedProvider && responseKeyedCredentialFailure(response) {
+		return true, true, true
 	}
 	switch t.provider {
 	case accounts.ProviderDeepSeek:
 		// DeepSeek documents 402 as exhausted balance and 429 as a transient
 		// request-rate limit. Both may use an alternate key for this replay, but
 		// only 402 should poison later routing.
-		switch response.StatusCode {
-		case http.StatusPaymentRequired:
-			return true, true, false, nil
-		case http.StatusTooManyRequests:
-			return true, false, false, nil
-		default:
-			return false, false, false, nil
-		}
+		spent := response.StatusCode == http.StatusPaymentRequired
+		return spent || response.StatusCode == http.StatusTooManyRequests, spent, false
 	case accounts.ProviderKimi:
-		limited, exhausted, err = responseKimiUsageLimit(response)
-		return limited, exhausted, false, err
+		limited, exhausted = responseKimiUsageLimit(response)
+		return limited, exhausted, false
 	case accounts.ProviderCodex:
-		// Codex can return a headerless 429 for a short request burst. Treat it
-		// as request-scoped failover, but do not poison the account scheduler;
-		// only an explicit usage_limit_reached payload (or an account refusal,
-		// below) marks exhaustion. After a burst the account only ranks last
-		// for a while (restingCodex, PATCHES §35.3). The body must be read HERE
-		// (upstream #399): when the failover succeeds, the passive response
-		// inspection only ever sees the replacement's 200, so this is the one
-		// place the refusal is visible. Without the exhaustion mark the
-		// account keeps taking new sessions, each paying a 429 and a failover
-		// until its reset -- days for a weekly window, and for a workspace
-		// spend cap or depleted credits indefinitely, since wham/usage reports
-		// the member's own windows as healthy and no sweep catches it.
-		//
-		// A body that cannot be read is no evidence either way. Upstream hands
-		// the read error back, which makes the transport return the 429 to the
-		// client instead of failing over; the status alone always earned a
-		// failover here, so it keeps that and simply does not mark it exhausted.
-		//
-		// A 429 whose code says the account itself cannot serve (a plan
-		// without Codex, no quota left: codexAccountRefusalJSON) is marked
-		// the same way (PATCHES §35). Unmarked, it read as a burst, and since
-		// §35 a burst keeps the session's account, so every turn of a session
-		// pinned to a lapsed account paid the 429 and a failover, for good.
+		// A Codex 429 without a word of why is a short burst: another account
+		// takes this one request, and nothing is marked. One whose body names a
+		// used-up limit, or a plan that cannot serve at all, marks the account
+		// here, since after the failover only the other account's 200 is seen;
+		// unmarked, each new chat on it paid a 429 until its reset (upstream #399,
+		// PATCHES §35).
 		if response.StatusCode == http.StatusTooManyRequests {
-			exhausted, err := responseUsageLimit(response)
-			if err != nil {
-				return true, false, false, nil
-			}
-			if !exhausted {
-				exhausted = codexAccountRefusalJSON(peekResponseBodyPrefix(response))
-			}
-			return true, exhausted, false, nil
+			return true, responseUsageLimit(response) || codexAccountRefusalJSON(peekResponseBodyPrefix(response)), false
 		}
 		if response.StatusCode == http.StatusUnauthorized {
-			return true, true, true, nil
+			return true, true, true
 		}
 	}
 	// API-key providers commonly use a plain 429 for either account credit
@@ -259,12 +219,8 @@ func (t usageLimitRetryTransport) responseUsageLimited(response *http.Response) 
 	// another separately funded key may still work, so fail over immediately.
 	// The scheduler mark uses Retry-After when present and otherwise self-expires
 	// after its short default TTL.
-	_, keyedProvider := keyedProviderFor(t.provider)
-	if keyedProvider && response.StatusCode == http.StatusTooManyRequests {
-		return true, true, false, nil
-	}
-	limited, err = responseUsageLimit(response)
-	return limited, limited, false, err
+	limited = keyedProvider && response.StatusCode == http.StatusTooManyRequests || responseUsageLimit(response)
+	return limited, limited, false
 }
 
 // RoundTrip is roundTrip, and then, for each wall a refusal on the way met
@@ -698,34 +654,20 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 		// slot. It still spends the request-wide retry budget.
 		if t.provider == accounts.ProviderCodex && !sealedStripped &&
 			response.StatusCode == http.StatusBadRequest && a.replayable() {
-			stripped, retryReq, handled := t.retryWithoutSealedReasoning(req, attemptReq, response)
-			if handled {
+			if unsealed := t.withoutSealedReasoning(req, attemptReq, response); unsealed != nil && a.consume() {
+				_ = response.Body.Close()
 				sealedStripped = true
-				if stripped {
-					if !a.consume() {
-						return response, nil
-					}
-					attemptReq = retryReq
-					replayReq = retryReq
-					attempt--
-					continue
-				}
-				return response, nil
+				attemptReq, replayReq = unsealed, unsealed
+				attempt--
+				continue
 			}
 		}
 		modelUnsupported := false
-		var inspectErr error
 		switch t.provider {
 		case accounts.ProviderCodex:
-			modelUnsupported, inspectErr = responseCodexChatGPTModelUnsupported(response)
+			modelUnsupported = responseCodexChatGPTModelUnsupported(response)
 		case accounts.ProviderKimi:
-			modelUnsupported, inspectErr = responseKimiModelCapabilityFailure(response)
-		}
-		if inspectErr != nil {
-			if t.logger != nil {
-				t.logger.Warn("model capability response inspection failed", "agent", t.agent, "session", t.session, "account", accountID, "method", t.method, "path", t.path, "upstream", t.upstream, "error", inspectErr)
-			}
-			return response, nil
+			modelUnsupported = responseKimiModelCapabilityFailure(response)
 		}
 		if t.provider == accounts.ProviderClaude && !modelUnsupported && t.server != nil &&
 			t.server.claudeAuthMode(accounts.Account{ID: accountID}) != accounts.AuthModeAPIKey {
@@ -734,14 +676,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			// account answers the same, and the account is fine, so neither
 			// retry another OAuth account nor mark this one: move to an API
 			// key or explain. Nothing here buys extra usage.
-			thirdParty, thirdPartyErr := responseClaudeThirdPartyExtraUsage(response)
-			if thirdPartyErr != nil {
-				if t.logger != nil {
-					t.logger.Warn("third-party extra-usage response inspection failed", "agent", t.agent, "session", t.session, "account", accountID, "method", t.method, "path", t.path, "upstream", t.upstream, "error", thirdPartyErr)
-				}
-				return response, nil
-			}
-			if thirdParty {
+			if responseClaudeThirdPartyExtraUsage(response) {
 				claudeThirdPartyKeyOnly = true
 				if a.budget != nil {
 					a.budget.claudeThirdPartyKeyOnly.Store(true)
@@ -784,39 +719,19 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 		}
 		usageLimited, exhausted, credentialFailure := false, false, false
 		persistentAuthorizationDenial := claudeStreamDenial
-		claudeCreditExhausted := claudeStreamCredit
-		if !claudeCreditExhausted && !modelUnsupported && t.provider == accounts.ProviderClaude {
-			claudeCreditExhausted, inspectErr = responseClaudeCreditExhausted(response)
-			if inspectErr != nil {
-				if t.logger != nil {
-					t.logger.Warn("credit-balance response inspection failed", "agent", t.agent, "session", t.session, "account", accountID, "method", t.method, "path", t.path, "upstream", t.upstream, "error", inspectErr)
-				}
-				return response, nil
-			}
-		}
+		claudeCreditExhausted := claudeStreamCredit ||
+			!modelUnsupported && t.provider == accounts.ProviderClaude && responseClaudeCreditExhausted(response)
 		if claudeCreditExhausted {
 			// A spent API credit balance is quota exhaustion for that key,
 			// reported as a 400 rather than a 429 (upstream #598).
 			usageLimited, exhausted = true, true
 		} else if !modelUnsupported {
-			usageLimited, exhausted, credentialFailure, inspectErr = t.responseUsageLimited(response)
-			if inspectErr != nil {
-				if t.logger != nil {
-					t.logger.Warn("usage-limit response inspection failed", "agent", t.agent, "session", t.session, "account", accountID, "method", t.method, "path", t.path, "upstream", t.upstream, "error", inspectErr)
-				}
-				return response, nil
-			}
+			usageLimited, exhausted, credentialFailure = t.responseUsageLimited(response)
 			if t.provider == accounts.ProviderCodex && usageLimited {
 				t.logCodexUnusableResponse(response, accountID)
 			}
-			if t.provider == accounts.ProviderClaude && response.StatusCode == http.StatusForbidden {
-				persistentAuthorizationDenial, inspectErr = responsePersistentAuthorizationDenial(response)
-				if inspectErr != nil {
-					if t.logger != nil {
-						t.logger.Warn("persistent authorization response inspection failed", "agent", t.agent, "session", t.session, "account", accountID, "method", t.method, "path", t.path, "upstream", t.upstream, "error", inspectErr)
-					}
-					return response, nil
-				}
+			if t.provider == accounts.ProviderClaude && responsePersistentAuthorizationDenial(response) {
+				persistentAuthorizationDenial = true
 			}
 			if persistentAuthorizationDenial {
 				// An OAuth entitlement the organization withdrew does not come
@@ -857,7 +772,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			}
 			kind := t.server.noteClaudeCredentialResponse(
 				accounts.Account{ID: accountID, Provider: t.provider, CredentialVersion: deathCredential},
-				response.StatusCode, response.Header, decodedUpstreamBody(peekResponseBodyPrefix(response), response.Header),
+				response.StatusCode, response.Header, peekResponseBodyPrefix(response),
 				t.session, t.path,
 			)
 			if kind == agentclaude.CredentialDeathOrgOAuthDisallowed && !persistentAuthorizationDenial {
@@ -1185,34 +1100,20 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 	return tagFailoverLeave(tagRoutedResponseAccount(response, addressed), firstLeave), err
 }
 
-// retryWithoutSealedReasoning inspects a 400 and, when the upstream refused
-// reasoning it cannot decrypt, rebuilds the request without those sealed items.
-//
-// handled reports whether the response was consumed here. stripped reports
-// whether a retry request was produced; a rejection with nothing to strip is
-// returned to the client untouched, because resending an identical body would
-// only fail again.
-func (t usageLimitRetryTransport) retryWithoutSealedReasoning(
-	req *http.Request,
-	attemptReq *http.Request,
-	response *http.Response,
-) (bool, *http.Request, bool) {
-	errorBody, err := io.ReadAll(io.LimitReader(response.Body, azureCodexMaxErrorBodyBytes))
-	_ = response.Body.Close()
-	if err != nil {
-		return false, nil, false
-	}
-	response.Body = io.NopCloser(bytes.NewReader(errorBody))
-	if !azureCodexEncryptedContentRejected(errorBody) {
-		return false, nil, false
+// withoutSealedReasoning rebuilds a request that the upstream refused for
+// reasoning it cannot decrypt, without those items. nil: the 400 says something
+// else, or there is nothing to leave out, and the same body would only fail again.
+func (t usageLimitRetryTransport) withoutSealedReasoning(req, attemptReq *http.Request, response *http.Response) *http.Request {
+	if !azureCodexEncryptedContentRejected(peekResponseBodyPrefix(response)) {
+		return nil
 	}
 	body, ok := replayedBody(req.Context(), req.GetBody)
 	if !ok {
-		return false, nil, true
+		return nil
 	}
 	wireBody, err := body.Bytes()
 	if err != nil {
-		return false, nil, true
+		return nil
 	}
 	maxBytes := int64(replayablePostMaxBodyBytes)
 	if t.server != nil && t.server.MaxBodyBytes > maxBytes {
@@ -1220,18 +1121,15 @@ func (t usageLimitRetryTransport) retryWithoutSealedReasoning(
 	}
 	decoded, err := decodedJSONRequestBody(wireBody, attemptReq.Header.Get("Content-Encoding"), maxBytes)
 	if err != nil {
-		return false, nil, true
+		return nil
 	}
 	var payload map[string]json.RawMessage
-	if json.Unmarshal(decoded, &payload) != nil || payload == nil {
-		return false, nil, true
-	}
-	if !azureCodexStripEncryptedReasoning(payload) {
-		return false, nil, true
+	if json.Unmarshal(decoded, &payload) != nil || payload == nil || !azureCodexStripEncryptedReasoning(payload) {
+		return nil
 	}
 	rebuilt, err := json.Marshal(payload)
 	if err != nil {
-		return false, nil, true
+		return nil
 	}
 	if t.logger != nil {
 		t.logger.Warn("upstream cannot decrypt reasoning from another provider; retrying without it",
@@ -1242,8 +1140,5 @@ func (t usageLimitRetryTransport) retryWithoutSealedReasoning(
 	turnBodiesFrom(req.Context()).keep(rebuilt).Attach(retryReq)
 	// The rebuilt body is plain JSON whatever the client sent.
 	retryReq.Header.Del("Content-Encoding")
-	if response.Body != nil {
-		_ = response.Body.Close()
-	}
-	return true, retryReq, true
+	return retryReq
 }

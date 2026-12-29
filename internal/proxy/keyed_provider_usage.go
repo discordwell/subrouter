@@ -1,10 +1,8 @@
 package proxy
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -176,32 +174,17 @@ func (s Server) withKeyedProviderHealth(ctx context.Context, statuses []AccountU
 // 400 or 403, so inspect only those statuses and preserve the body for either a
 // retry decision or the final client response. Quota/payment/model errors do
 // not match credentialUnauthorizedJSON and remain in their own classifiers.
-func responseKeyedCredentialFailure(response *http.Response) (bool, error) {
+func responseKeyedCredentialFailure(response *http.Response) bool {
 	if response == nil {
-		return false, nil
+		return false
 	}
-	if response.StatusCode == http.StatusUnauthorized {
-		return true, nil
+	switch response.StatusCode {
+	case http.StatusUnauthorized:
+		return true
+	case http.StatusBadRequest, http.StatusForbidden:
+		return credentialUnauthorizedJSON(peekResponseBodyPrefix(response))
 	}
-	if response.StatusCode != http.StatusBadRequest && response.StatusCode != http.StatusForbidden || response.Body == nil {
-		return false, nil
-	}
-	body := response.Body
-	prefix, err := io.ReadAll(io.LimitReader(body, usageLimitInspectMaxBytes+1))
-	if err != nil {
-		response.Body = prefixReadCloser{Reader: io.MultiReader(bytes.NewReader(prefix), body), Closer: body}
-		return false, err
-	}
-	if int64(len(prefix)) > usageLimitInspectMaxBytes {
-		response.Body = prefixReadCloser{Reader: io.MultiReader(bytes.NewReader(prefix), body), Closer: body}
-		return false, nil
-	}
-	closeErr := body.Close()
-	response.Body = io.NopCloser(bytes.NewReader(prefix))
-	if closeErr != nil {
-		return false, closeErr
-	}
-	return credentialUnauthorizedJSON(prefix), nil
+	return false
 }
 
 func providerErrorMessage(payload map[string]any) string {

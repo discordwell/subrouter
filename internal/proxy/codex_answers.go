@@ -1,9 +1,7 @@
 package proxy
 
 import (
-	"bytes"
 	"encoding/json"
-	"io"
 	"net/http"
 	"strings"
 )
@@ -206,26 +204,8 @@ func persistentAuthorizationDenialMap(event map[string]any) bool {
 	return false
 }
 
-func responsePersistentAuthorizationDenial(response *http.Response) (bool, error) {
-	if response == nil || response.StatusCode != http.StatusForbidden || response.Body == nil {
-		return false, nil
-	}
-	body := response.Body
-	prefix, err := io.ReadAll(io.LimitReader(body, usageLimitInspectMaxBytes+1))
-	if err != nil {
-		response.Body = prefixReadCloser{Reader: io.MultiReader(bytes.NewReader(prefix), body), Closer: body}
-		return false, err
-	}
-	if int64(len(prefix)) > usageLimitInspectMaxBytes {
-		response.Body = prefixReadCloser{Reader: io.MultiReader(bytes.NewReader(prefix), body), Closer: body}
-		return false, nil
-	}
-	closeErr := body.Close()
-	response.Body = io.NopCloser(bytes.NewReader(prefix))
-	if closeErr != nil {
-		return false, closeErr
-	}
-	return persistentAuthorizationDenialJSON(prefix), nil
+func responsePersistentAuthorizationDenial(response *http.Response) bool {
+	return response != nil && response.StatusCode == http.StatusForbidden && persistentAuthorizationDenialJSON(peekResponseBodyPrefix(response))
 }
 
 func credentialUnauthorizedMap(event map[string]any) bool {
@@ -325,58 +305,10 @@ func codexChatGPTModelUnsupportedMap(event map[string]any) bool {
 	return false
 }
 
-func responseUsageLimit(response *http.Response) (bool, error) {
-	if response == nil || response.Body == nil || !responseStatusCanExhaust(response.StatusCode) {
-		return false, nil
-	}
-	body := response.Body
-	prefix, err := io.ReadAll(io.LimitReader(body, usageLimitInspectMaxBytes+1))
-	if err != nil {
-		response.Body = prefixReadCloser{
-			Reader: io.MultiReader(bytes.NewReader(prefix), body),
-			Closer: body,
-		}
-		return false, err
-	}
-	if int64(len(prefix)) > usageLimitInspectMaxBytes {
-		response.Body = prefixReadCloser{
-			Reader: io.MultiReader(bytes.NewReader(prefix), body),
-			Closer: body,
-		}
-		return false, nil
-	}
-	closeErr := body.Close()
-	response.Body = io.NopCloser(bytes.NewReader(prefix))
-	if closeErr != nil {
-		return false, closeErr
-	}
-	return usageLimitJSON(prefix), nil
+func responseUsageLimit(response *http.Response) bool {
+	return response != nil && responseStatusCanExhaust(response.StatusCode) && usageLimitJSON(peekResponseBodyPrefix(response))
 }
 
-func responseCodexChatGPTModelUnsupported(response *http.Response) (bool, error) {
-	if response == nil || response.Body == nil || response.StatusCode != http.StatusBadRequest {
-		return false, nil
-	}
-	body := response.Body
-	prefix, err := io.ReadAll(io.LimitReader(body, usageLimitInspectMaxBytes+1))
-	if err != nil {
-		response.Body = prefixReadCloser{
-			Reader: io.MultiReader(bytes.NewReader(prefix), body),
-			Closer: body,
-		}
-		return false, err
-	}
-	if int64(len(prefix)) > usageLimitInspectMaxBytes {
-		response.Body = prefixReadCloser{
-			Reader: io.MultiReader(bytes.NewReader(prefix), body),
-			Closer: body,
-		}
-		return false, nil
-	}
-	closeErr := body.Close()
-	response.Body = io.NopCloser(bytes.NewReader(prefix))
-	if closeErr != nil {
-		return false, closeErr
-	}
-	return codexChatGPTModelUnsupportedJSON(prefix), nil
+func responseCodexChatGPTModelUnsupported(response *http.Response) bool {
+	return response != nil && response.StatusCode == http.StatusBadRequest && codexChatGPTModelUnsupportedJSON(peekResponseBodyPrefix(response))
 }

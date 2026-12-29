@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -100,25 +99,10 @@ func claudeCreditExhaustedStatus(code int) bool {
 }
 
 // responseClaudeCreditExhausted reports whether an Anthropic error response
-// says the organization's prepaid credit balance is spent. It reads at most
-// usageLimitInspectMaxBytes and always leaves the body readable for the
-// caller. Successful responses (including streams) are never read.
-func responseClaudeCreditExhausted(response *http.Response) (bool, error) {
-	if response == nil || response.Body == nil || !claudeCreditExhaustedStatus(response.StatusCode) {
-		return false, nil
-	}
-	body := response.Body
-	prefix, err := io.ReadAll(io.LimitReader(body, usageLimitInspectMaxBytes+1))
-	if err != nil || int64(len(prefix)) > usageLimitInspectMaxBytes {
-		response.Body = prefixReadCloser{Reader: io.MultiReader(bytes.NewReader(prefix), body), Closer: body}
-		return false, err
-	}
-	closeErr := body.Close()
-	response.Body = io.NopCloser(bytes.NewReader(prefix))
-	if closeErr != nil {
-		return false, closeErr
-	}
-	return claudeCreditExhaustedMessage(prefix), nil
+// says the organization's prepaid credit balance is spent. Successful responses
+// (including streams) are never read.
+func responseClaudeCreditExhausted(response *http.Response) bool {
+	return response != nil && claudeCreditExhaustedStatus(response.StatusCode) && claudeCreditExhaustedMessage(peekResponseBodyPrefix(response))
 }
 
 // markClaudeCreditExhausted holds a Claude API key whose balance Anthropic
