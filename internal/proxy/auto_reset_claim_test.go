@@ -446,6 +446,56 @@ func TestRealClaimsAtTheClaudeWeekWallAndServesTheTurnInPlace(t *testing.T) {
 	}
 }
 
+// Somebody with one account meets its weekly limit with a saved reset in hand, after a
+// quiet day or on the day that he installed the daemon, and got a 429: the rest of the
+// pool can carry the work, said the daemon. The reset is used when there is no such rest,
+// and by nobody whose chats go on without it.
+func TestAResetIsUsedWhenNobodyHasAnythingLeft(t *testing.T) {
+	quiet := map[string]float64{"held": 0.5, "spare": 0.5}
+	for name, c := range map[string]struct {
+		burns   map[string]float64
+		spare   float64 // how used the other account's week is, 0 for none
+		model   string  // what the chat runs on
+		reading bool    // the daemon reads the limit before a turn meets it
+		claims  int
+	}{
+		"installed today":                      {model: opusModel, claims: 1},
+		"a quiet day":                          {burns: quiet, model: opusModel, claims: 1},
+		"a quiet day, read before":             {burns: quiet, model: opusModel, reading: true, claims: 1},
+		"the other account is spent too":       {burns: quiet, spare: 100, model: opusModel, claims: 1},
+		"the other account has room":           {burns: quiet, spare: 60, model: opusModel},
+		"the only chat runs on Haiku":          {burns: quiet, model: "claude-haiku-5", reading: true},
+		"the other has room, read before that": {burns: quiet, spare: 60, model: opusModel, reading: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setAutoResetForTest(t, AutoResetReal, true)
+			setAutoResetWorthForTest(t, true)
+			profiles := map[string]*claudeClaimProfile{"held": {week: 95, grants: []bool{false}}}
+			if c.spare > 0 {
+				profiles["spare"] = &claudeClaimProfile{week: c.spare}
+			}
+			f := newClaudeClaimFake(t, profiles)
+			d := f.daemon(t, "")
+			if c.burns != nil {
+				d.server.AccountRef.SetUsageHistory(claudeWeekBurns(t, c.burns))
+			}
+			d.pinSession("conversation", "held")
+			d.turn("conversation", c.model)
+			f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
+			if c.reading {
+				d.measure()
+				d.server.autoResetPass(t.Context())
+				settle(t, d.server)
+			} else if answer := d.turn("conversation", c.model); answer.status != http.StatusOK {
+				t.Errorf("the turn got %d %.200s", answer.status, answer.body)
+			}
+			if claims, _ := f.counts(); claims != c.claims {
+				t.Errorf("%d claims, want %d: %s", claims, c.claims, d.decision("held").Reason)
+			}
+		})
+	}
+}
+
 // 2. Three more turns for the account arrive while the claim runs: two
 // sessions' and a new session's. Each waits before anything is sent, and all
 // four are served on the account after the claim, which is sent once.
