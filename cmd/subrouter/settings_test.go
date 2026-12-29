@@ -295,6 +295,7 @@ func TestAMachineFromBeforeGoesOnWithWhatItHad(t *testing.T) {
 		file  string // what config.json says then
 		rows  string // and access-tokens.json, each with its role
 		names string // what the log says of it
+		lacks string // and what not
 	}{
 		"the last release":             {args: "--addr 127.0.0.1:31415", put: inFile("cloud.json", `{"version":1,"localProxyToken":"s3cret","credentialSource":"local"}`), file: `{"token":"s3cret"}`, rows: "shared-proxy:membership"},
 		"a token that nobody asks for": {put: inFile("cloud.json", `{"version":1,"localProxyToken":"s3cret"}`)},
@@ -302,6 +303,8 @@ func TestAMachineFromBeforeGoesOnWithWhatItHad(t *testing.T) {
 		"others, and an administrator": {args: "--addr 0.0.0.0:4444", env: "SUBROUTER_ADMIN_TOKEN=s3cret", file: `{"listen":"0.0.0.0:4444"}`, rows: "shared-admin:admin", names: `mint\ <name>\ --role\ membership`},
 		"others, and no token at all":  {args: "--addr 0.0.0.0:4444", file: `{"listen":"0.0.0.0:4444"}`, rows: "nobody:admin:revoked", names: `mint\ <name>\ --role\ membership mint\ <name>\ --role\ admin`},
 		"others, and every token":      {args: "--addr 0.0.0.0:4444 --admin-token s3cret-a --account-import-token s3cret-i", env: "SUBROUTER_PROXY_TOKEN=s3cret", file: `{"listen":"0.0.0.0:4444","token":"s3cret"}`, rows: "shared-admin:admin shared-import:import shared-proxy:membership"},
+		"one secret for everything":    {args: "--admin-token s3cret --account-import-token s3cret", env: "SUBROUTER_PROXY_TOKEN=s3cret", file: `{"token":"s3cret"}`, rows: "shared-admin:admin"},
+		"others over Tailscale":        {args: "--addr 0.0.0.0:4444 --tailscale-auth --tailscale-auth-tags tag:ops --tailscale-cli /bin/false", file: `{"listen":"0.0.0.0:4444","tailscale_access":{"tags":["tag:ops"]}}`, rows: "nobody:admin:revoked", lacks: "nobody can now"},
 		"a server of tenants":          {args: "--multi-tenant --addr 0.0.0.0:4444 --admin-token s3cret", env: "SUBROUTER_PROXY_TOKEN=s3cret-p", file: `{"listen":"0.0.0.0:4444"}`},
 		"a public address":             {args: "--public-addr 0.0.0.0:31416", file: `{}`, names: "0.0.0.0:31416 public_listen"},
 		"a token's file":               {env: "SUBROUTER_PROXY_TOKEN_FILE=/nowhere", file: `{"token":"RANDOM"}`, rows: "nobody:membership:revoked", names: `SUBROUTER_PROXY_TOKEN_FILE sr\ config\ set\ token`},
@@ -352,6 +355,9 @@ func TestAMachineFromBeforeGoesOnWithWhatItHad(t *testing.T) {
 				if one = strings.ReplaceAll(one, "\x00", " "); !strings.Contains(log.String(), one) {
 					t.Errorf("the log does not say %q:\n%s", one, log)
 				}
+			}
+			if c.lacks != "" && strings.Contains(log.String(), c.lacks) {
+				t.Errorf("the log says %q:\n%s", c.lacks, log)
 			}
 			if notes := settingsNotes(w.settingsReport(), "sr"); strings.Contains(log.String()+strings.Join(notes, ""), "s3cret") {
 				t.Errorf("a token is said:\n%s\n%q", log, notes)

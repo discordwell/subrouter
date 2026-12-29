@@ -118,12 +118,12 @@ func (o oldPlaces) say() map[string]string {
 	if says["--addr"] == config.DefaultListen {
 		delete(says, "--addr")
 	}
-	if on := cmp.Or(says["--tailscale-auth"], o.env["SUBROUTER_TAILSCALE_AUTH"]); !truthy(on) {
-		delete(says, "--tailscale-auth")
+	delete(says, "--tailscale-auth")
+	if !o.overTailscale() {
 		delete(says, "--tailscale-auth-users")
 		delete(says, "--tailscale-auth-tags")
-	} else if says["--tailscale-auth"] = on; says["--tailscale-auth-users"]+says["--tailscale-auth-tags"] != "" {
-		delete(says, "--tailscale-auth")
+	} else if says["--tailscale-auth-users"]+says["--tailscale-auth-tags"] == "" {
+		says["--tailscale-auth"] = "for everybody"
 	}
 	for name, nothing := range map[string][]string{"--reset-credit-autospend": {"off", "warn"}, "--antigravity-local-credential": {"true", "false"}} {
 		if slices.Contains(nothing, says[name]) {
@@ -156,11 +156,16 @@ func (o oldPlaces) say() map[string]string {
 	return says
 }
 
+// overTailscale reports a daemon that knew its administrators by their Tailscale identity.
+func (o oldPlaces) overTailscale() bool {
+	return truthy(cmp.Or(o.flags["tailscale-auth"], o.env["SUBROUTER_TAILSCALE_AUTH"]))
+}
+
 func exists(path string) bool { _, err := os.Stat(path); return err == nil }
 
 // sessions is the file of the chats' places. The access tokens lie beside it.
 func (o oldPlaces) sessions() string {
-	return cmp.Or(o.flags["sessions"], o.env["SUBROUTER_SESSIONS"], filepath.Join(o.stateDir, "sessions.json"))
+	return cmp.Or(o.flags["sessions"], filepath.Join(o.stateDir, "sessions.json"))
 }
 
 func (o oldPlaces) tokens() accesstoken.Store {
@@ -214,6 +219,11 @@ func (o oldPlaces) into(settings *config.Settings) (b begun) {
 			}
 		}
 	}
+	// Who used one secret for several of them has all its rights in an administrator's. Of two rows with one secret the first stays (Keep).
+	slices.SortStableFunc(b.rows, func(one, other accesstoken.Token) int {
+		rank := []accesstoken.Role{accesstoken.RoleAdmin, accesstoken.RoleMembership, accesstoken.RoleImport}
+		return cmp.Compare(slices.Index(rank, one.Role), slices.Index(rank, other.Role))
+	})
 	return b
 }
 
@@ -325,7 +335,9 @@ func (o oldPlaces) forOthers(b *begun, name, address string) {
 	known := accesstoken.NewChecker(o.tokens().Path, nil)
 	if !b.has(accesstoken.RoleAdmin) && !b.has(accesstoken.RoleImport) && !known.EverHadAdmin() {
 		b.rows = append(b.rows, o.nobody(b.At, accesstoken.RoleAdmin))
-		b.Left = append(b.Left, name+": whoever reached "+address+" could command this daemon, and nobody can now. For an administrator on another machine: subrouter token mint <name> --role admin")
+		if !o.overTailscale() { // that mechanism let in whom it knew alone
+			b.Left = append(b.Left, name+": whoever reached "+address+" could command this daemon, and nobody can now. For an administrator on another machine: subrouter token mint <name> --role admin")
+		}
 	}
 	if counts, _ := known.Summary(); !b.has(accesstoken.RoleMembership) && counts.Active == 0 && !truthy(o.flags["allow-unauthenticated-proxy"]) {
 		b.Left = append(b.Left, name+": whoever reached "+address+" was served, and a caller from another machine shows a token now. For each: subrouter token mint <name> --role membership. To serve everybody there as before: --allow-unauthenticated-proxy")
@@ -356,8 +368,7 @@ func boxesFrom(path string) (boxes []config.Box, left []string) {
 		box := config.Box{Name: server.Name, Address: address, AdminToken: config.Secret(cmp.Or(strings.TrimSpace(server.AdminToken), strings.TrimSpace(server.AccountImportToken))), SSH: server.SSHHost}
 		with := config.Default()
 		if with.Boxes = append(slices.Clone(boxes), box); len(config.Check(with)) > 0 {
-			problems := config.Check(with)
-			left = append(left, is+" is no box yet: "+strings.Join(problems, "; "))
+			left = append(left, is+" is no box yet: "+strings.Join(config.Check(with), "; ")+". On Tailscale by its number: sr box add "+server.Name+" --address http://<100.x.y.z:port>")
 			continue
 		}
 		boxes = append(boxes, box)
@@ -511,6 +522,7 @@ func (w *worker) ownPlaces(stateDir string) oldPlaces {
 			own.flags[name] = value
 		}
 	}
+	own.flags["sessions"] = *w.sessionPath
 	if w.handed != nil {
 		delete(own.flags, "addr") // the supervisor's own line to it
 	} else if w.supervised {

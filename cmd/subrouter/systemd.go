@@ -253,6 +253,9 @@ func (s *systemd) places() oldPlaces {
 		if addr := was.env["SUBROUTER_ADDR"]; addr != "" {
 			words = append(words, "--addr", addr)
 		}
+		if sessions := was.env["SUBROUTER_SESSIONS"]; sessions != "" {
+			words = append(words, "--sessions", sessions)
+		}
 	}
 	was.flags, was.words = flagsIn(words), servesWith(words)
 	was.stateDir = cmp.Or(was.env["SUBROUTER_STATE_DIR"], was.stateDir)
