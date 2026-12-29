@@ -1267,7 +1267,7 @@ func TestNoTurnFailsWhileABoxReloads(t *testing.T) {
 // session may have lived on the other box since: the one that used it last has
 // its cache.
 func TestAStartedBoxClaimsNoSessionThatWentOnElsewhere(t *testing.T) {
-	p, a, _ := newSupervisedPair(t, map[string]string{"ann": usageRolling(0, 60*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
+	p, a, b := newSupervisedPair(t, map[string]string{"ann": usageRolling(0, 60*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
 	if _, err := a.worker.store.Put("claude", "s1", "ann", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -1278,6 +1278,10 @@ func TestAStartedBoxClaimsNoSessionThatWentOnElsewhere(t *testing.T) {
 		t.Fatalf("the turn at B: status %d %v\n%s", got.status, got.header, p.logged())
 	}
 	a.reload(t, nil)
+	// B's answer takes longer than the chat was at A before it went on at B.
+	line := &b.doors[1].mu
+	line.Lock()
+	time.AfterFunc(300*time.Millisecond, line.Unlock)
 	if got := p.claude(t, p.a.front.URL, "s1", http.Header{relay.ReachesHeader: {p.a.pin + "," + p.b.pin}}); got.status != http.StatusMisdirectedRequest || got.header.Get(relay.GoToHeader) != p.b.pin {
 		t.Fatalf("A, asked by a relay that lost its memory: status %d to %q; want it sent to B\n%s", got.status, got.header.Get(relay.GoToHeader), p.logged())
 	}
