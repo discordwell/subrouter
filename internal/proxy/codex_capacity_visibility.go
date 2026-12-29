@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -17,38 +17,32 @@ import (
 // failure returned to the client.
 const codexCapacityReasonModelCapacity = "model_capacity"
 
-// codexCapacityCounts is what was done about turns for which OpenAI had no room, since the start.
-type codexCapacityCounts struct {
-	SameAccountRetries uint64 `json:"same_account_retries"`
-	AccountSwitches    uint64 `json:"account_switches"`
-	Exhausted          uint64 `json:"exhausted"`
-	Marks              uint64 `json:"marks"`
-}
+// codexCapacitySteps is what was done about turns for which OpenAI had no room, by the names of the traffic page.
+var codexCapacitySteps = [...]string{triedThereAgain: "same_account_retries", triedElsewhere: "account_switches", givenUp: "exhausted", marked: "marks"}
 
-// codexCapacityRecord keeps them for every copy of a Server.
+const (
+	triedThereAgain = iota
+	triedElsewhere
+	givenUp
+	marked
+)
+
+// codexCapacityRecord counts them since the start, for every copy of a Server.
 type codexCapacityRecord struct {
-	mu     sync.Mutex
-	counts codexCapacityCounts
+	counts [len(codexCapacitySteps)]atomic.Uint64
 	events historyFile[CodexCapacityEvent]
 }
 
-func (c *codexCapacityRecord) count(what func(*codexCapacityCounts) *uint64) {
+func (c *codexCapacityRecord) count(step int) {
 	if c != nil {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		*what(&c.counts)++
+		c.counts[step].Add(1)
 	}
 }
-
-func triedThereAgain(c *codexCapacityCounts) *uint64 { return &c.SameAccountRetries }
-func triedElsewhere(c *codexCapacityCounts) *uint64  { return &c.AccountSwitches }
-func givenUp(c *codexCapacityCounts) *uint64         { return &c.Exhausted }
-func marked(c *codexCapacityCounts) *uint64          { return &c.Marks }
 
 // codexCapacityTraffic is what the traffic page says of it. It hides which account a mark is on.
 type codexCapacityTraffic struct {
 	Marks    []codexCapacityTrafficMark `json:"marks"`
-	Counters codexCapacityCounts        `json:"counters"`
+	Counters map[string]uint64          `json:"counters"`
 }
 
 type codexCapacityTrafficMark struct {
@@ -60,11 +54,11 @@ type codexCapacityTrafficMark struct {
 const codexCapacityMarksShown = 64
 
 func (s Server) codexCapacityTraffic() *codexCapacityTraffic {
-	out := &codexCapacityTraffic{Marks: []codexCapacityTrafficMark{}}
-	if s.codexCapacity != nil {
-		s.codexCapacity.mu.Lock()
-		out.Counters = s.codexCapacity.counts
-		s.codexCapacity.mu.Unlock()
+	out := &codexCapacityTraffic{Marks: []codexCapacityTrafficMark{}, Counters: map[string]uint64{}}
+	if c := s.codexCapacity; c != nil {
+		for step, name := range codexCapacitySteps {
+			out.Counters[name] = c.counts[step].Load()
+		}
 	}
 	for _, mark := range s.codexCapacityMarks() {
 		if len(out.Marks) < codexCapacityMarksShown {

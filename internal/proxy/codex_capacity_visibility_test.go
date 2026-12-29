@@ -82,7 +82,7 @@ func TestCodexCapacityExhaustionIsLabeled(t *testing.T) {
 			t.Fatalf("%v: %s", err, page)
 		}
 		did := traffic.Codex.Counters
-		if did.Exhausted != 1 || did.SameAccountRetries == 0 || (did.AccountSwitches > 0) != failover || (did.Marks > 0) != failover || (len(traffic.Codex.Marks) == 2) != failover {
+		if did["exhausted"] != 1 || did["same_account_retries"] == 0 || (did["account_switches"] > 0) != failover || (did["marks"] > 0) != failover || (len(traffic.Codex.Marks) == 2) != failover {
 			t.Errorf("failover %v: the page says %+v", failover, traffic.Codex)
 		}
 	}

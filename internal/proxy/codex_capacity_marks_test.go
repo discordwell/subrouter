@@ -480,8 +480,8 @@ func TestCodexWebSocketSessionLeavesPersistentlySheddingAccountWithoutModelHeade
 		lives       string
 		counted     string
 	}{
-		"one failure": {1, "1012 done done", "a a a", "a", `"same_account_retries":1,"account_switches":0,"exhausted":0,"marks":1`},
-		"each time":   {1000, "1012 1012 done done", "a a b b", "b", `"same_account_retries":1,"account_switches":1,"exhausted":0,"marks":2`},
+		"one failure": {1, "1012 done done", "a a a", "a", `"account_switches":0,"exhausted":0,"marks":1,"same_account_retries":1`},
+		"each time":   {1000, "1012 1012 done done", "a a b b", "b", `"account_switches":1,"exhausted":0,"marks":2,"same_account_retries":1`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			refusals := c.refusals
