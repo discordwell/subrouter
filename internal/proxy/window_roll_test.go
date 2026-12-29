@@ -24,7 +24,9 @@ func TestAWarmChatStaysOnceItsFiveHourWindowHasRolled(t *testing.T) {
 	served := make(chan string, 1)
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
-		served <- bearerToken(r.Header.Get("Authorization"))
+		if r.URL.Path == "/v1/messages" { // and not somebody whom another test has left behind
+			served <- bearerToken(r.Header.Get("Authorization"))
+		}
 		_, _ = io.WriteString(w, `{}`)
 	}))
 	defer provider.Close()
