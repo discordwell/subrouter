@@ -98,15 +98,6 @@ func FinishConsoleLoginIn(root, accountID string) error {
 	return nil
 }
 
-func StripTemporaryLoginKeyIn(root, accountID string) error {
-	lock, err := lockConsoleCredential(root, accountID)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	return stripTemporaryLoginKeyUnlockedIn(root, accountID)
-}
-
 func stripTemporaryLoginKeyUnlockedIn(root, accountID string) error {
 	config, err := readExistingRawConsoleConfigIn(root, accountID)
 	if errors.Is(err, os.ErrNotExist) {

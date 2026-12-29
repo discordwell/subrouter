@@ -102,14 +102,9 @@ func (s CodexStore) DetectActiveAccount() (string, error) {
 	return "", nil
 }
 
-func (s CodexStore) SyncActiveToStore() error {
-	_, _, err := s.SyncActiveToStoreBeforeSave(nil)
-	return err
-}
-
 // SyncActiveToStoreBeforeSave performs its final freshness check while holding
-// the stored-account lock, then calls beforeSave immediately before the first
-// durable credential mutation. A nil hook preserves the legacy call shape.
+// the stored-account lock, then calls beforeSave, if there is one, immediately
+// before the first durable credential mutation.
 //
 // It returns the stored record it re-stamped with ~/.codex's credential as an
 // interactive import, and false when it saved nothing, so a switch can say
@@ -186,17 +181,6 @@ func (s CodexStore) ImportActive() (StoredCodexAccount, bool, error) {
 		logCodexAuthStoreUpdated("codex oauth active auth imported", s, previous, account, "active_auth")
 	}
 	return account, existed, err
-}
-
-func (s CodexStore) AddAPIKey(label, key string) (StoredCodexAccount, bool, error) {
-	return s.AddProviderAPIKey(ProviderCodex, label, key)
-}
-
-// AddAPIKeyForProvider preserves the original provider-aware call shape for
-// callers on older stacked branches. New code should prefer AddProviderAPIKey,
-// whose provider-first order matches the account's routing identity.
-func (s CodexStore) AddAPIKeyForProvider(label, key string, provider Provider) (StoredCodexAccount, bool, error) {
-	return s.AddProviderAPIKey(provider, label, key)
 }
 
 // AddProviderAPIKey stores an API key under the provider-scoped identifier
