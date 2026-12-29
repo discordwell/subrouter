@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -13,45 +12,28 @@ import (
 
 type usage429Transport func(*http.Request) (*http.Response, error)
 
-func (f usage429Transport) RoundTrip(req *http.Request) (*http.Response, error) {
-	return f(req)
-}
+func (f usage429Transport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
-func TestUsageThrottleDeadlineFromProviderHeaders(t *testing.T) {
-	now := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
-	for raw, want := range map[string]time.Duration{"1800": 30 * time.Minute, now.Add(time.Hour).Format(http.TimeFormat): time.Hour} {
-		if got := usageThrottleRetryAt(raw, now).Sub(now); got != want {
-			t.Errorf("Retry-After %q: asked again after %s, want %s", raw, got, want)
+// A usage page that puts us off is asked again when it said, in either form of the header, and never at once. The limits that
+// stand in its headers count.
+func TestAUsagePageThatPutsUsOff(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	for after, want := range map[string]time.Duration{"1800": 30 * time.Minute, now.Add(time.Hour).UTC().Format(http.TimeFormat): time.Hour, "0": 0, "": 0, "oops": 0} {
+		client := &http.Client{Transport: usage429Transport(func(r *http.Request) (*http.Response, error) {
+			header := http.Header{}
+			for name, value := range map[string]string{"Retry-After": after, "Anthropic-Ratelimit-Unified-5h-Status": "allowed",
+				"Anthropic-Ratelimit-Unified-5h-Utilization": "0.42", "Anthropic-Ratelimit-Unified-5h-Reset": "1790812800"} {
+				header.Set(name, value)
+			}
+			return &http.Response{StatusCode: http.StatusTooManyRequests, Header: header, Body: io.NopCloser(strings.NewReader("{}")), Request: r}, nil
+		})}
+		_, err := FetchUsage(context.Background(), client, "fake-credential")
+		var off *UsageThrottleError
+		if !errors.As(err, &off) || len(off.Windows) != 1 || off.Windows[0].UsedPercent != 42 || off.Windows[0].ResetAt.Unix() != 1790812800 {
+			t.Fatalf("Retry-After %q: %#v, want the limit of five hours", after, err)
 		}
-	}
-	for _, raw := range []string{"0", "", "oops"} {
-		if !usageThrottleRetryAt(raw, now).After(now) {
-			t.Errorf("Retry-After %q: a throttled endpoint is asked again at once", raw)
+		if waits := off.RetryAt.Sub(now); waits <= 0 || want > 0 && (waits < want || waits > want+time.Minute) {
+			t.Errorf("Retry-After %q: asked again after %s, want %s", after, waits, want)
 		}
-	}
-}
-
-func TestFetchUsageKeepsQuotaWindowsFromThrottledResponse(t *testing.T) {
-	reset := time.Now().Add(2 * time.Hour).Unix()
-	client := &http.Client{Transport: usage429Transport(func(_ *http.Request) (*http.Response, error) {
-		return &http.Response{
-			StatusCode: http.StatusTooManyRequests,
-			Status:     "429 Too Many Requests",
-			Header: http.Header{
-				"Retry-After":                                []string{"60"},
-				"Anthropic-Ratelimit-Unified-5h-Status":      []string{"allowed"},
-				"Anthropic-Ratelimit-Unified-5h-Utilization": []string{"0.42"},
-				"Anthropic-Ratelimit-Unified-5h-Reset":       []string{strconv.FormatInt(reset, 10)},
-			},
-			Body: io.NopCloser(strings.NewReader("{}")),
-		}, nil
-	})}
-	_, err := FetchUsage(context.Background(), client, "fake-credential")
-	var throttled *UsageThrottleError
-	if !errors.As(err, &throttled) || len(throttled.Windows) != 1 {
-		t.Fatalf("error = %#v, want one reset window", err)
-	}
-	if throttled.Windows[0].UsedPercent != 42 || throttled.Windows[0].ResetAt.IsZero() {
-		t.Fatalf("windows = %+v, want utilization and reset", throttled.Windows)
 	}
 }
