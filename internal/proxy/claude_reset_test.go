@@ -10,7 +10,9 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -227,6 +229,19 @@ func signsIn(t *testing.T, server Server, token string) {
 	}
 }
 
+// signsInAs gives the profile name a login that is known by address.
+func signsInAs(t *testing.T, server Server, name, address string) {
+	t.Helper()
+	store := server.AccountRef.claudeStore
+	if err := store.ImportProfileCredential(name, agentclaude.CredentialInfo{AccessToken: name + "-access", RefreshToken: name + "-refresh", ExpiresAt: time.Now().Add(2 * time.Hour).UnixMilli()}); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(store.PreferredInstancePath(store.InstancePath(name)), ".claude.json")
+	if err := os.WriteFile(file, []byte(`{"oauthAccount":{"emailAddress":"`+address+`"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func postClaudeReset(t *testing.T, handler http.Handler, body string) (int, ClaudeResetResponse) {
 	t.Helper()
 	return postClaudeResetFrom(t.Context(), t, handler, body)
@@ -275,6 +290,7 @@ func TestAClaimGoesOutOnlyWhenItIsMeant(t *testing.T) {
 		{"it does not say", `{"account":"held"}`, t.Context(), http.StatusOK, 0},
 		{"the account is not named twice", `{"account":"held","dry_run":false}`, t.Context(), http.StatusBadRequest, 0},
 		{"another is named the second time", `{"account":"held","dry_run":false,"confirm_account":"other"}`, t.Context(), http.StatusBadRequest, 0},
+		{"two logins have the address that it names", `{"account":"both@example.com","dry_run":false,"confirm_account":"both@example.com"}`, t.Context(), http.StatusConflict, 0},
 		{"nobody has that name", `{"account":"nobody","dry_run":false,"confirm_account":"nobody"}`, t.Context(), http.StatusNotFound, 0},
 		{"Ctrl-C came first", oneCallClaim, gone, http.StatusOK, 0},
 		{"there is no time for the answer", oneCallClaim, hurried, http.StatusOK, 0},
@@ -282,6 +298,9 @@ func TestAClaimGoesOutOnlyWhenItIsMeant(t *testing.T) {
 	} {
 		fake := &anthropicFake{t: t, block: usable(), claimBody: `{"result":"reset","resets_left":0}`}
 		server, _ := resetDaemon(t, fake)
+		for _, name := range []string{"held", "twin"} {
+			signsInAs(t, server, name, "both@example.com")
+		}
 		status, response := postClaudeResetFrom(c.caller, t, server.Handler(), c.body)
 		if status != c.status || fake.claimCount() != c.claims || response.Claimed != (c.claims > 0) {
 			t.Errorf("%s: %d resets asked for, want %d: %d %+v", c.words, fake.claimCount(), c.claims, status, response)
