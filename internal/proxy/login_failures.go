@@ -607,7 +607,7 @@ func isTerminalCredentialError(err error) bool {
 		return true
 	}
 	var unisolatedCredential *accounts.CodexUnisolatedCredentialError
-	if errors.As(err, &unisolatedCredential) {
+	if errors.As(err, &unisolatedCredential) || errors.As(err, new(*accounts.CodexForeignHostClaimError)) {
 		return true
 	}
 	var codexRefreshFailure *accounts.CodexAuthRefreshError

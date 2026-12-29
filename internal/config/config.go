@@ -58,6 +58,10 @@ type Settings struct {
 	ClaudeSocket string `json:"claude_socket,omitempty"`
 	// Identity is the account that answers Claude Code's account calls.
 	Identity string `json:"identity,omitempty"`
+	// HostID is the name under which this machine renews the Codex logins that it holds. It stands in each of their records, and a machine
+	// with another name, or with none, renews no login that has one. So a state folder that was copied ends no login. This file is in the
+	// folder too, so `sr config set` puts a mark of the machine behind the name, and it counts nowhere else (Host).
+	HostID string `json:"host_id,omitempty"`
 	// ClaimResets has the daemon use saved resets by itself. Off, it only says what it would claim. While it is not set, serve's
 	// --reset-credit-autospend counts, for Codex's alone.
 	ClaimResets *bool `json:"claim_resets,omitempty"`
@@ -755,6 +759,9 @@ func settle(s *Settings) (problems []problem) {
 		if !slices.Contains([]string{"", "on", "off"}, one[1]) {
 			back(one[0], "is not on or off")
 		}
+	}
+	if name, _, _ := strings.Cut(s.HostID, "@"); s.HostID != "" && !boxNamePattern.MatchString(name) {
+		back("host_id", "is no name such as team-east-1")
 	}
 	if s.ClaudeCodeVersion != "" && !versionPattern.MatchString(s.ClaudeCodeVersion) {
 		back("claude_code_version", "is no version such as 2.1.300")

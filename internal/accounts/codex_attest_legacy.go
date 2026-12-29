@@ -104,6 +104,9 @@ func CheckAttestLegacy(account StoredCodexAccount) error {
 		}
 		return ErrCodexCredentialAlreadyIsolated
 	}
+	if err := refuseForeignClaim(account); err != nil {
+		return err
+	}
 	shared, err := storedCodexRefreshTokenSharesActive(account.Auth.Tokens.RefreshToken)
 	if err != nil {
 		// Fail closed: without a readable interactive file the chain cannot be

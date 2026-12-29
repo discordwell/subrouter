@@ -69,6 +69,8 @@ type StoredCodexAccount struct {
 	Breadcrumbs           []CodexAuthBreadcrumb      `json:"breadcrumbs,omitempty"`
 	// Batch is the migration that brought the account (codex_batch.go).
 	Batch string `json:"migrationBatchId,omitempty"`
+	// HostClaim is the host that renews its login (codex_host_claim.go).
+	HostClaim *CodexHostClaim `json:"hostClaim,omitempty"`
 }
 
 type CodexOAuthCredentialOrigin string
@@ -529,6 +531,7 @@ func (s CodexStore) saveStoredUnlocked(account StoredCodexAccount) (err error) {
 	if account.AddedAt == "" {
 		account.AddedAt = time.Now().UTC().Format(time.RFC3339)
 	}
+	account.settleClaim(existing)
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return err
 	}

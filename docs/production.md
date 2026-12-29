@@ -39,6 +39,21 @@ Its settings and logins lie in `/var/lib/second` (`--home` names another folder)
 
 `sudo sr cleanup --service second --yes` takes it away and leaves the first alone, and `--purge` deletes its folder too.
 
+## Who renews a Codex login
+
+OpenAI takes each refresh token once. If a state folder is copied to a second server that runs too, both show the same token, and the login ends until somebody signs in again. To guard against that, give each server a name of its own:
+
+```bash
+sr config set host_id team-east-1
+```
+
+The daemon writes that name into the record of each Codex login that it holds, and into each new one. A daemon or a command with another name, or with none, renews no such login and gives none to Codex with `sr switch`. Its turns go to other accounts, and `sr status` names the host that has the login. `sr config set` puts a mark of the machine behind the name, so a folder that is copied with its `config.json` counts as another host.
+
+- Keep the name. After another one, or none, no claimed login is renewed until the old name is back or the account is signed in again.
+- To move an account, stop serving it on the old host and sign it in on the new one with `sr codex add <email>`. That login is the new host's.
+- When the whole folder moves to a new machine and the old one is gone, type the same `sr config set host_id` there.
+- Without `host_id` nothing is claimed, and a claim that a login has still counts.
+
 ## Docker
 
 Use [`deploy/docker/compose.yaml`](../deploy/docker/compose.yaml) for local-account or cmux.com team mode. Both profiles run non-root on a read-only root filesystem, bind loopback by default, and enforce a 256 MiB memory limit. See [`deploy/docker/README.md`](../deploy/docker/README.md).

@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/buildversion"
 	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
@@ -116,6 +117,13 @@ func (w *worker) apply(settings config.Settings) {
 		}
 		if account.PinnedOnly {
 			pinnedOnly = append(pinnedOnly, name)
+		}
+	}
+	if settings.Host() != "" && w.accountRef != nil { // before the store is open there is nothing to claim
+		if claimed, err := accounts.DefaultCodexStoreForReadOnlyInspection().ClaimLogins(); err != nil {
+			slog.Error("a Codex login could not be claimed, so a copy of this folder can renew it too", "do", "look at the record that the error names", "host", settings.Host(), "error", err)
+		} else if claimed > 0 {
+			slog.Info("Codex logins are claimed for this host; no other one renews them", "host", settings.Host(), "logins", claimed)
 		}
 	}
 	w.accountRef.SetTurns(settings.TurnsPerAccount, turns)

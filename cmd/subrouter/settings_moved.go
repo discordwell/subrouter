@@ -49,6 +49,7 @@ var movedTo = map[string]string{
 	"SUBROUTER_CODEX_CAPACITY_RETRY": "capacity_pause", "SUBROUTER_CODEX_CAPACITY_RETRY_BUDGET": "capacity_wait",
 	"SUBROUTER_CLAUDE_OVERLOAD_MAX_WAIT": "overload_wait", "SUBROUTER_CLAUDE_OVERLOAD_RETRY_INTERVAL": "overload_pause",
 	"SUBROUTER_CODEX_CAPACITY_RETRY_HEADER": "clients_choose_waits", "SUBROUTER_CLAUDE_OVERLOAD_RETRY_HEADER": "clients_choose_waits",
+	"SUBROUTER_HOST_ID":            "host_id",
 	"SUBROUTER_FABLE_CACHE_1H_OFF": "bedrock_hour_cache", "SUBROUTER_CODEX_SHARED_DAEMON": "codex_shared_daemon", "SUBROUTER_CODEX_CHATGPT_AUTH": "codex_chatgpt_auth",
 }
 
@@ -97,7 +98,6 @@ var goneSince = map[string]string{
 	"--release-state":     itsTrial, "SUBROUTER_RELEASE_STATE": itsTrial,
 	"--upgrade-inhibit-file":            "no update comes by itself, so no file holds one back",
 	"SUBROUTER_SHADOW_HEALTH_KEY_FILE":  itsTrial,
-	"SUBROUTER_HOST_ID":                 "a login lies on one machine alone, and no name claims it",
 	"SUBROUTER_CLAUDE_OVERLOAD_REROUTE": "a turn stays at its account while Anthropic is overloaded, since every other one meets the same",
 }
 
@@ -830,6 +830,9 @@ func (w *worker) besideTheFile(file config.Settings) (problems []string) {
 	}
 	if raw := strings.TrimSpace(os.Getenv("SUBROUTER_AUTO_RESET")); raw != "" && (raw == "1") != (w.claimsResets(file) == proxy.AutoResetReal) {
 		problems = append(problems, fmt.Sprintf("claim_resets counts, which is %t: SUBROUTER_AUTO_RESET says something else, and nobody reads it any more", file.ClaimResets != nil && *file.ClaimResets))
+	}
+	if file.HostID != "" && file.Host() == "" {
+		problems = append(problems, "host_id was set on another machine, so it does not count here, and a Codex login that a host has claimed is not renewed. If this machine is that host now: sr config set host_id <name>")
 	}
 	return problems
 }

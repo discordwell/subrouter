@@ -60,6 +60,9 @@ func (s CodexStore) SwitchActiveStored(accountID string) (activated StoredCodexA
 	if !usable {
 		return StoredCodexAccount{}, false, fmt.Errorf("account %q is not usable", accountID)
 	}
+	if err := refuseForeignClaim(stored); err != nil {
+		return StoredCodexAccount{}, false, err
+	}
 	rawAuth, err := readRawAuth(stored.SourcePath(s))
 	if err != nil {
 		return StoredCodexAccount{}, false, err

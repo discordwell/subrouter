@@ -1,14 +1,21 @@
 package config
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"os/exec"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // Set changes one setting by its key, as the file spells it: listen, tailscale_access.users, accounts.<name>.keep. Without a
@@ -27,6 +34,10 @@ func Set(settings *Settings, key string, value *string) error {
 	if err := setField(into.of, key, value, at.of); err != nil {
 		return err
 	}
+	if mark := machineMark(); key == "host_id" && value != nil && mark != "" {
+		next.HostID, _, _ = strings.Cut(next.HostID, "@")
+		next.HostID += "@" + mark
+	}
 	into.set(into.get())
 	if problems := Check(next); len(problems) > 0 {
 		return errors.New(strings.Join(problems, "; "))
@@ -34,6 +45,28 @@ func Set(settings *Settings, key string, value *string) error {
 	*settings = next
 	return nil
 }
+
+// Host is the name that host_id gives this machine, "" where it has none, or was given it as another machine.
+func (s Settings) Host() string {
+	name, mark, _ := strings.Cut(s.HostID, "@")
+	if mark != "" && mark != machineMark() {
+		return ""
+	}
+	return name
+}
+
+// machineMark is eight letters that another machine does not have, "" where the system has no word for itself, as in most containers.
+var machineMark = sync.OnceValue(func() string {
+	id, err := os.ReadFile("/etc/machine-id")
+	if runtime.GOOS == "darwin" {
+		id, err = exec.Command("/usr/sbin/sysctl", "-n", "kern.uuid").Output()
+	}
+	if id = bytes.TrimSpace(id); err != nil || len(id) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256(append([]byte("subrouter "), id...))
+	return hex.EncodeToString(sum[:4])
+})
 
 // place is where a setting stands. That of an account stands in a copy, since a map gives none away: set puts it back.
 type place struct {
