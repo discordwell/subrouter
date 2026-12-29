@@ -34,7 +34,7 @@ What you type behind that goes to the agent: `sr claude --resume <id>`, `sr code
 | One certain account, and no other | `sr claude proxy --account work`, or `SUBROUTER_CODEX_ACCOUNT_ID=<email> sr codex` |
 | A folder for the pool alone, apart from your own `~/.claude` | `sr claude proxy` |
 | To send Codex a word that `sr` knows itself, such as `list` | `sr codex -- list` |
-| Claude Code past Subrouter, on your own login | `sr naked claude` |
+| An agent past Subrouter, on your own login | `sr naked claude`, `sr naked codex` |
 
 **Your settings come along.** Hooks, permissions, status line, output styles, skills, commands and trusted folders of your own Claude Code count in a pooled one too. They are handed over for that start, and your files are only read. What names another address or login is left out. `SUBROUTER_CLAUDE_USER_SETTINGS=0` leaves your settings out.
 
