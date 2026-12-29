@@ -1005,13 +1005,20 @@ func (r srRunner) switchAccount(ctx context.Context, selector string, opts srSwi
 	}
 	switched = true
 	fmt.Fprintf(r.out, "Switched to %s\n", activated.DisplayName())
+	given, err := activated.GiveKeyToOthers()
+	for _, one := range given {
+		fmt.Fprintf(r.out, "Synced %s\n", one)
+	}
+	if err != nil {
+		fmt.Fprintf(r.errOut, "Warning: %v\n", err)
+	}
 	if servingKnown {
 		r.printSwitchLeftServing(servedBefore, activated, demoted, restamped, didRestamp)
 	}
 	if opts.restartCodexGUI {
 		return r.reportCodexGUIRestart(ctx)
 	}
-	fmt.Fprintln(r.out, "Restart any running Codex sessions to use the new account.")
+	fmt.Fprintf(r.out, "Restart any running %s sessions to use the new account.\n", map[bool]string{true: "Codex", false: "Codex, OpenCode or pi"}[len(given) == 0])
 	return nil
 }
 

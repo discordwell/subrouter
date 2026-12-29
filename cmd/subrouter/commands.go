@@ -516,7 +516,8 @@ Without a name it says what is on. Exit status 3: the account takes no chats now
 	switchHelp = `--restart-codex-gui      start Codex.app again
 --no-restart-codex-gui   leave it alone
 
-If the pool was serving that login, it does no longer; an API key it goes on serving. Without an email it asks which.`
+If the pool was serving that login, it does no longer; an API key it goes on serving, and OpenCode and pi get it too, where they are
+installed. They never get a login, since a refresh token works once. Without an email it asks which.`
 	tenantHelp = `--server BOX   at that box, where it takes such commands. Without it, on this machine`
 	serveHelp  = `A client says which chat a request belongs to with X-Subrouter-Session, which agent it is, when it is not Codex, with
 X-Subrouter-Agent, who works there with X-Subrouter-User-Email, and forces an account with X-Subrouter-Account-ID. For sr codex

@@ -2,6 +2,7 @@ package accounts
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -202,4 +203,41 @@ func writeCodexActiveAuth(path string, rawAuth json.RawMessage) error {
 		return err
 	}
 	return writeFileAtomic(path, formatted.Bytes(), 0o600)
+}
+
+// GiveKeyToOthers writes an API key where OpenCode and pi read theirs, beside what else stands there, and says where. One that has no
+// folder on this machine gets none, and one with an OpenAI login of its own keeps that. It never writes a login: a refresh token works
+// once, so it has one place.
+func (a StoredCodexAccount) GiveKeyToOthers() (given []string, err error) {
+	home, _ := os.UserHomeDir()
+	for _, to := range []struct{ name, kind, folder string }{
+		{"OpenCode", "api", filepath.Join(cmp.Or(os.Getenv("XDG_DATA_HOME"), filepath.Join(home, ".local", "share")), "opencode")},
+		{"pi", "api_key", cmp.Or(os.Getenv("PI_CODING_AGENT_DIR"), filepath.Join(home, ".pi", "agent"))},
+	} {
+		if info, gone := os.Stat(to.folder); a.Auth.OpenAIAPIKey == "" || gone != nil || !info.IsDir() {
+			continue
+		}
+		file, all := filepath.Join(to.folder, "auth.json"), map[string]json.RawMessage{}
+		var own struct{ Type string }
+		body, wrong := os.ReadFile(file)
+		if errors.Is(wrong, os.ErrNotExist) {
+			wrong = nil
+		} else if wrong == nil {
+			wrong = json.Unmarshal(body, &all)
+		}
+		if all == nil { // the file says null
+			all = map[string]json.RawMessage{}
+		}
+		if _ = json.Unmarshal(all["openai"], &own); wrong == nil && own.Type != "oauth" {
+			all["openai"], _ = json.Marshal(map[string]string{"type": to.kind, "key": a.Auth.OpenAIAPIKey})
+			body, _ = json.MarshalIndent(all, "", "  ")
+			if wrong = writeFileAtomic(file, append(body, '\n'), 0o600); wrong == nil {
+				given = append(given, to.name+" auth: "+file)
+			}
+		}
+		if wrong != nil {
+			err = errors.Join(err, fmt.Errorf("%s did not get the key: %s: %w", to.name, file, wrong))
+		}
+	}
+	return given, err
 }
