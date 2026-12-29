@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -280,5 +281,30 @@ func TestProxyRecordsWebSocketTurnLatencyAndStop(t *testing.T) {
 	awaitTokenUsageRequests(t, recorder, 1)
 	if row := singleTokenUsageRow(t, recorder, nil); row.TTFBCount != 1 || row.DurationCount != 1 || row.TTFBMsSum < 20 || row.DurationMsSum < row.TTFBMsSum {
 		t.Fatalf("row = %+v", row)
+	}
+}
+
+// Long messages share one room, and each gives its part back. If it did not, every long answer would go uncounted
+// once that room was used up, until the next restart.
+func TestLongTurnsOnASocketAreCountedHoweverManyThereWere(t *testing.T) {
+	leaveOfWebSocketBudget(t, 8*webSocketOwnBytes)
+	var answers []string
+	for n := range 8 {
+		answers = append(answers, fmt.Sprintf(`{"type":"response.completed","response":{"id":"r%d","usage":{"input_tokens":11,"output_tokens":3}}%s`, n, longer))
+	}
+	upstream := httptest.NewServer(onSockets(func(string) []string { return answers }))
+	defer upstream.Close()
+	recorder, _ := newTestTokenUsageRecorder("")
+	client := &pooled{t: t, url: newProxyTestServer(t, Server{CodexUpstream: mustParseURL(t, upstream.URL), Accounts: []accounts.Account{login("a")},
+		Sessions: newSessionStore(t), Scheduler: selectacct.NewScheduler(nil), MaxBodyBytes: 1 << 20, TokenUsage: recorder}.Handler()).URL}
+	conn := client.socket("/v1/responses")
+	for n, answer := range answers {
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-5.6-sol"`+longer))
+		if _, body, err := conn.ReadMessage(); string(body) != answer {
+			t.Fatalf("turn %d: the client got %d bytes, %v", n, len(body), err)
+		}
+	}
+	if row := singleTokenUsageRow(t, recorder, nil); row.Requests != 8 || row.InputTokens != 8*11 {
+		t.Errorf("%d turns were counted, with %d input tokens, want 8 with 88", row.Requests, row.InputTokens)
 	}
 }
