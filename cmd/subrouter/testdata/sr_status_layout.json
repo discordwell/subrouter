@@ -6,5 +6,5 @@
    "extra_usage":{"is_enabled":true,"monthly_limit":5000,"used_credits":1250,"auto_reload":false}},
   {"id":"revoked.subscription@example.test","provider":"claude","auth_mode":"oauth","source":"server","cost_tier":"plan","cost_tier_rank":1,"revoked_since":"2026-10-09T01:00:00Z"},
   {"id":"credit-key","provider":"claude","auth_mode":"apikey","source":"server","auth_valid":true,"cost_tier":"api-credits","cost_tier_rank":2,
-   "credit":{"grant_usd":200,"spent_usd":12.80,"remaining_usd":187.20,"expires_at":"2026-10-24T00:00:00Z","pace":"behind","promoted":true}}
+   "credit":{"grant_usd":200,"spent_usd":12.80,"remaining_usd":187.20,"expires_at":"2026-10-24T00:00:00Z"}}
 ]

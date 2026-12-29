@@ -1,15 +1,14 @@
 package proxy
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
-	"sort"
 	"sync"
 	"time"
 
@@ -19,15 +18,10 @@ import (
 
 // Claude API-credit and revocation state.
 //
-// Both free Claude pools are use-it-or-lose-it: plan quota is lost at each
-// 5h/weekly reset, and a Console credit grant is lost at its expiry (the Max
-// billing renewal). The router therefore needs to know, per API key, how much
-// grant is left and when it expires, so it can pull a key ahead of plan
-// quota when the key would otherwise expire with credit unspent. Anthropic
-// exposes neither the balance nor the expiry of a key, so this file keeps
-// the router's own view: an operator-set (or defaulted) grant and expiry,
-// spend metered from response usage at API list prices, a decaying burn
-// rate, and a "credit balance is too low" hold that lasts until the period
+// Anthropic exposes neither the balance of an API key nor the day on which its
+// free grant ends, so this file keeps the router's own view: an operator-set (or
+// defaulted) grant and expiry, spend metered from response usage at API list
+// prices, and a "credit balance is too low" hold that lasts until the period
 // rolls over (with one re-probe a day).
 //
 // It also records Claude OAuth credentials that Anthropic has revoked, so
@@ -43,47 +37,32 @@ const (
 	// claudeCreditDefaultPeriod is the assumed grant period when the expiry
 	// is unknown: grant date + 30 days.
 	claudeCreditDefaultPeriod = 30 * 24 * time.Hour
-	// claudeCreditBurnTau is the time constant of the burn-rate EWMA.
-	claudeCreditBurnTau = 6 * time.Hour
-	// claudeCreditFinalWindow promotes a key with credit left unconditionally.
-	claudeCreditFinalWindow = 48 * time.Hour
-	// claudeCreditOnPaceFactor: the current burn must project at least this
-	// multiple of the remaining credit by expiry to count as on pace.
-	claudeCreditOnPaceFactor = 1.2
-	// claudeCreditBehindSlack is how far (as a fraction of the grant) metered
-	// spend may trail a linear schedule before the key is promoted. It keeps
-	// plan quota first early in a period, when a linear schedule expects
-	// almost nothing.
-	claudeCreditBehindSlack = 0.10
 	// claudeCreditReprobeInterval is how often a key held for a spent balance
 	// gets one probe request before its period rolls over.
 	claudeCreditReprobeInterval = 24 * time.Hour
 	// claudeCostStateFlushInterval bounds how long metered spend stays only
 	// in memory, and how stale another worker's writes can look.
 	claudeCostStateFlushInterval = 15 * time.Second
+	// claudeCostLockWait is how long a write waits for another worker's.
+	claudeCostLockWait = 2 * time.Second
 )
 
+// What sr says of a key that has nothing left.
 const (
-	claudeCreditPaceAhead    = "on schedule"
-	claudeCreditPaceOnPace   = "on pace"
-	claudeCreditPaceBehind   = "behind, promoted"
-	claudeCreditPaceFinal    = "final 48h, promoted"
-	claudeCreditPaceSpent    = "spent"
-	claudeCreditPaceReprobe  = "spent, re-probing"
-	claudeCreditPaceMetered0 = "metered out"
+	claudeCreditSpent      = "spent"
+	claudeCreditReprobe    = "spent, re-probing"
+	claudeCreditMeteredOut = "metered out"
 )
 
 type claudeCreditKeyState struct {
-	AmountUSD      float64   `json:"amount_usd"`
-	AmountSet      bool      `json:"amount_set,omitempty"`
-	PeriodStart    time.Time `json:"period_start"`
-	ExpiresAt      time.Time `json:"expires_at"`
-	ExpirySet      bool      `json:"expiry_set,omitempty"`
-	SpentUSD       float64   `json:"spent_usd"`
-	BurnUSDPerHour float64   `json:"burn_usd_per_hour"`
-	BurnUpdatedAt  time.Time `json:"burn_updated_at,omitzero"`
-	ExhaustedAt    time.Time `json:"exhausted_at,omitzero"`
-	ProbeAfter     time.Time `json:"probe_after,omitzero"`
+	AmountUSD   float64   `json:"amount_usd"`
+	AmountSet   bool      `json:"amount_set,omitempty"`
+	PeriodStart time.Time `json:"period_start"`
+	ExpiresAt   time.Time `json:"expires_at"`
+	ExpirySet   bool      `json:"expiry_set,omitempty"`
+	SpentUSD    float64   `json:"spent_usd"`
+	ExhaustedAt time.Time `json:"exhausted_at,omitzero"`
+	ProbeAfter  time.Time `json:"probe_after,omitzero"`
 }
 
 type claudeRevokedState struct {
@@ -202,8 +181,19 @@ func (s *claudeCostStore) mutate(change func(*claudeCostStateFile, time.Time)) e
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	unlock := lockClaudeCostState(s.path)
-	defer unlock()
+	return s.mutateLocked(change)
+}
+
+func (s *claudeCostStore) mutateLocked(change func(*claudeCostStateFile, time.Time)) error {
+	if s.path != "" {
+		// Without the lock where there is none to be had, as on a file system that
+		// knows no locks: metering goes on, and two workers may lose a few cents.
+		wait, cancel := context.WithTimeout(context.Background(), claudeCostLockWait)
+		defer cancel()
+		if lock, err := fsutil.LockFile(wait, s.path+".lock"); err == nil {
+			defer lock.Close()
+		}
+	}
 	now := s.clock()
 	file, err := s.readLocked()
 	if err != nil {
@@ -227,8 +217,6 @@ func (s *claudeCostStore) applyPendingLocked(file *claudeCostStateFile, now time
 		}
 		rollClaudeCreditPeriod(state, now)
 		state.SpentUSD += usd
-		state.BurnUSDPerHour = decayedClaudeCreditBurn(*state, now) + usd/claudeCreditBurnTau.Hours()
-		state.BurnUpdatedAt = now
 	}
 	for id := range s.successes {
 		if state := file.Keys[id]; state != nil {
@@ -247,45 +235,19 @@ func (s *claudeCostStore) snapshot() claudeCostStateFile {
 		return newClaudeCostStateFile()
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	now := s.clock()
-	stale := s.loadedAt.IsZero() || now.Sub(s.loadedAt) >= claudeCostStateFlushInterval
-	if !stale {
-		out := s.cache.clone()
-		s.mu.Unlock()
-		return out
-	}
-	s.mu.Unlock()
-	if len(s.pendingCopy()) > 0 || s.hasSuccesses() {
-		_ = s.mutate(nil)
-	} else {
-		s.mu.Lock()
-		unlock := lockClaudeCostState(s.path)
+	switch {
+	case !s.loadedAt.IsZero() && now.Sub(s.loadedAt) < claudeCostStateFlushInterval:
+	case len(s.pending) > 0 || len(s.successes) > 0:
+		_ = s.mutateLocked(nil)
+	default:
 		if file, err := s.readLocked(); err == nil {
 			s.cache = file
 		}
-		unlock()
 		s.loadedAt = now
-		s.mu.Unlock()
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	return s.cache.clone()
-}
-
-func (s *claudeCostStore) pendingCopy() map[string]float64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make(map[string]float64, len(s.pending))
-	for k, v := range s.pending {
-		out[k] = v
-	}
-	return out
-}
-
-func (s *claudeCostStore) hasSuccesses() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.successes) > 0
 }
 
 // ensureKeys creates default state for keys the store has not seen: a
@@ -468,99 +430,47 @@ func rollClaudeCreditPeriod(state *claudeCreditKeyState, now time.Time) {
 	}
 }
 
-func decayedClaudeCreditBurn(state claudeCreditKeyState, now time.Time) float64 {
-	if state.BurnUSDPerHour <= 0 || state.BurnUpdatedAt.IsZero() {
-		return math.Max(0, state.BurnUSDPerHour)
-	}
-	elapsed := now.Sub(state.BurnUpdatedAt)
-	if elapsed <= 0 {
-		return state.BurnUSDPerHour
-	}
-	return state.BurnUSDPerHour * math.Exp(-elapsed.Hours()/claudeCreditBurnTau.Hours())
-}
-
 // claudeCreditView is the evaluated state of one key at one instant.
 type claudeCreditView struct {
-	AccountID    string
 	AmountUSD    float64
 	SpentUSD     float64
 	RemainingUSD float64
-	BurnPerHour  float64
 	PeriodStart  time.Time
 	ExpiresAt    time.Time
 	Defaulted    bool
 	// HeldUntil is set while a spent-balance hold excludes the key.
 	HeldUntil time.Time
-	Pace      string
-	Promoted  bool
+	State     string
 }
 
-// evaluateClaudeCredit decides a key's pace. A key is promoted above plan
-// quota when its grant would otherwise expire with credit left: always in
-// the final 48 hours, and earlier when metered spend trails a linear
-// schedule by more than claudeCreditBehindSlack of the grant AND the current
-// burn rate would not drain the remainder by expiry.
-func evaluateClaudeCredit(accountID string, stored claudeCreditKeyState, now time.Time) claudeCreditView {
-	state := stored
+func evaluateClaudeCredit(state claudeCreditKeyState, now time.Time) claudeCreditView {
 	rollClaudeCreditPeriod(&state, now)
 	view := claudeCreditView{
-		AccountID:   accountID,
-		AmountUSD:   state.AmountUSD,
-		SpentUSD:    state.SpentUSD,
-		BurnPerHour: decayedClaudeCreditBurn(state, now),
-		PeriodStart: state.PeriodStart,
-		ExpiresAt:   state.ExpiresAt,
-		Defaulted:   !state.AmountSet || !state.ExpirySet,
+		AmountUSD:    state.AmountUSD,
+		SpentUSD:     state.SpentUSD,
+		RemainingUSD: max(0, state.AmountUSD-state.SpentUSD),
+		PeriodStart:  state.PeriodStart,
+		ExpiresAt:    state.ExpiresAt,
+		Defaulted:    !state.AmountSet || !state.ExpirySet,
 	}
-	view.RemainingUSD = math.Max(0, state.AmountUSD-state.SpentUSD)
-	if !state.ExhaustedAt.IsZero() {
-		if now.Before(state.ProbeAfter) {
-			view.HeldUntil = state.ProbeAfter
-			view.Pace = claudeCreditPaceSpent
-			return view
-		}
-		view.Pace = claudeCreditPaceReprobe
-		return view
+	switch {
+	case !state.ExhaustedAt.IsZero() && now.Before(state.ProbeAfter):
+		view.HeldUntil, view.State = state.ProbeAfter, claudeCreditSpent
+	case !state.ExhaustedAt.IsZero():
+		view.State = claudeCreditReprobe
+	case view.RemainingUSD <= 0:
+		// The meter is an estimate: the key is used until Anthropic itself
+		// reports the balance spent.
+		view.State = claudeCreditMeteredOut
 	}
-	if view.RemainingUSD <= 0 {
-		// The meter is an estimate; a key metered out still routes in its
-		// ordinary tier until Anthropic itself reports the balance spent.
-		view.Pace = claudeCreditPaceMetered0
-		return view
-	}
-	hoursLeft := state.ExpiresAt.Sub(now).Hours()
-	if hoursLeft <= claudeCreditFinalWindow.Hours() {
-		view.Pace, view.Promoted = claudeCreditPaceFinal, true
-		return view
-	}
-	if view.BurnPerHour*hoursLeft >= view.RemainingUSD*claudeCreditOnPaceFactor {
-		view.Pace = claudeCreditPaceOnPace
-		return view
-	}
-	period := state.ExpiresAt.Sub(state.PeriodStart)
-	expected := 0.0
-	if period > 0 {
-		elapsed := math.Max(0, now.Sub(state.PeriodStart).Hours())
-		expected = state.AmountUSD * math.Min(1, elapsed/period.Hours())
-	}
-	if state.SpentUSD+claudeCreditBehindSlack*state.AmountUSD < expected {
-		view.Pace, view.Promoted = claudeCreditPaceBehind, true
-		return view
-	}
-	view.Pace = claudeCreditPaceAhead
 	return view
 }
 
 func (s *claudeCostStore) views(now time.Time) map[string]claudeCreditView {
 	file := s.snapshot()
 	out := make(map[string]claudeCreditView, len(file.Keys))
-	ids := make([]string, 0, len(file.Keys))
-	for id := range file.Keys {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	for _, id := range ids {
-		out[id] = evaluateClaudeCredit(id, *file.Keys[id], now)
+	for id, state := range file.Keys {
+		out[id] = evaluateClaudeCredit(*state, now)
 	}
 	return out
 }

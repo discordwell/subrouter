@@ -3077,11 +3077,7 @@ func usageGridClaudeDetailCell(row srUsageRow) usageGridCell {
 	if credit.Defaulted {
 		text += "~"
 	}
-	style := ansiDim
-	if credit.Promoted {
-		style = ansiYellow
-	}
-	return usageGridCell{Text: text, Style: style}
+	return usageGridCell{Text: text, Style: ansiDim}
 }
 
 // claudeExtraUsageForRow finds the account's paid-usage metadata, whether the

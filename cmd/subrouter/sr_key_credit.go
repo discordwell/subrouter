@@ -20,8 +20,7 @@ const srKeyCreditUsage = `usage:
   sr key-credit set <label> [--amount USD] [--expires YYYY-MM-DD] [--spent USD]
                                     record a key's free credit grant and its expiry`
 
-// keyCredit reads or sets the server's Claude API-key credit grants. The
-// router paces each key so its grant is spent before it expires.
+// keyCredit reads or sets the server's Claude API-key credit grants.
 func (r srRunner) keyCredit(ctx context.Context, args []string) error {
 	server, ok, err := r.selectedRemoteServer()
 	if err != nil {
@@ -106,13 +105,16 @@ func parseKeyCreditExpiry(value string) (time.Time, error) {
 }
 
 func printKeyCredit(out io.Writer, id string, status proxy.ClaudeCreditStatus) {
-	defaulted := ""
-	if status.Defaulted {
-		defaulted = " (defaulted; set with sr key-credit set)"
+	more := ""
+	if status.State != "" {
+		more = ", " + status.State
 	}
-	fmt.Fprintf(out, "%s  $%.2f of $%.2f left, expires %s, burn $%.2f/h, %s%s\n",
+	if status.Defaulted {
+		more += " (defaulted; set with sr key-credit set)"
+	}
+	fmt.Fprintf(out, "%s  $%.2f of $%.2f left, expires %s%s\n",
 		strings.TrimPrefix(id, "claude:"), status.RemainingUSD, status.GrantUSD,
-		status.ExpiresAt.UTC().Format("2006-01-02 15:04Z"), status.BurnPerHour, status.Pace, defaulted)
+		status.ExpiresAt.UTC().Format("2006-01-02 15:04Z"), more)
 }
 
 func (r srRunner) keyCreditRequest(ctx context.Context, server srServerConfig, method string, payload any, out any) error {

@@ -21,14 +21,12 @@ import (
 //     Console organization funded by free monthly credits, so it costs no
 //     money until its balance is spent.
 //
-// With both spent the pool answers its own 503. Upstream's third tier, a
-// subscription's paid extra usage, is never selected or retried onto here
-// (PATCHES §23: nothing spends money), and its credit promotion (an API key
-// whose grant would lapse unspent ranked ahead of plans) is not taken
-// either: routing ranks on the fork's comparator (§10). What this file keeps
-// is the metering and display of an API key's credit, the hold that takes a
-// key with a spent balance out of routing until its re-probe or period end,
-// and the revoked-credential overlay (#576, #625).
+// With both spent the pool answers its own 503. A subscription's paid extra
+// usage is never selected or retried onto (nothing spends money unasked), and a
+// key never goes before a plan, also when its grant is about to end. What this
+// file keeps is the metering and display of an API key's credit, the hold that
+// takes a key with a spent balance out of routing until its re-probe or period
+// end, and the revoked-credential overlay (#576, #625).
 const (
 	claudeCostTierPlan       = "plan"
 	claudeCostTierAPICredits = "api-credits"
@@ -177,15 +175,11 @@ type ClaudeCreditStatus struct {
 	GrantUSD     float64   `json:"grant_usd"`
 	SpentUSD     float64   `json:"spent_usd"`
 	RemainingUSD float64   `json:"remaining_usd"`
-	BurnPerHour  float64   `json:"burn_usd_per_hour"`
 	PeriodStart  time.Time `json:"period_start"`
 	ExpiresAt    time.Time `json:"expires_at"`
 	Defaulted    bool      `json:"defaulted,omitempty"`
-	Pace         string    `json:"pace"`
-	// Promoted is upstream's credit promotion (#570). This fork's routing
-	// never promotes a key (see the tier comment above), so it never sets
-	// it; the field stays for the wire.
-	Promoted bool `json:"promoted,omitempty"`
+	// State says why nothing is left; "" while the key has credit.
+	State string `json:"pace,omitempty"`
 }
 
 func claudeCreditStatusFromView(view claudeCreditView) *ClaudeCreditStatus {
@@ -194,11 +188,10 @@ func claudeCreditStatusFromView(view claudeCreditView) *ClaudeCreditStatus {
 		GrantUSD:     round(view.AmountUSD),
 		SpentUSD:     round(view.SpentUSD),
 		RemainingUSD: round(view.RemainingUSD),
-		BurnPerHour:  round(view.BurnPerHour),
 		PeriodStart:  view.PeriodStart.UTC(),
 		ExpiresAt:    view.ExpiresAt.UTC(),
 		Defaulted:    view.Defaulted,
-		Pace:         view.Pace,
+		State:        view.State,
 	}
 }
 
@@ -242,7 +235,7 @@ func (s Server) claudeCredentialIdentity(accountID string) string {
 }
 
 // ensureClaudeCreditKeys gives every Claude API key a credit record, so a
-// newly added key is paced from its add date with the default grant.
+// newly added key is metered from its add date with the default grant.
 func (s Server) ensureClaudeCreditKeys(all []accounts.Account) {
 	if s.claudeCosts == nil {
 		return
@@ -256,7 +249,7 @@ func (s Server) ensureClaudeCreditKeys(all []accounts.Account) {
 	s.claudeCosts.ensureKeys(keys)
 }
 
-// withClaudeCostOverlay applies credit pacing and revocations to a routing
+// withClaudeCostOverlay applies spent-balance holds and revocations to a routing
 // view of the scheduler. It is never written back to SchedulerRef.
 func (s Server) withClaudeCostOverlay(base selectacct.Scheduler) selectacct.Scheduler {
 	if s.claudeCosts == nil {
@@ -269,10 +262,8 @@ func (s Server) withClaudeCostOverlay(base selectacct.Scheduler) selectacct.Sche
 	}
 	scores := make([]selectacct.Score, 0, len(file.Keys)+len(file.Revoked))
 	for id, state := range file.Keys {
-		view := evaluateClaudeCredit(id, *state, now)
+		view := evaluateClaudeCredit(*state, now)
 		if view.HeldUntil.IsZero() {
-			// Upstream also overlaid a funded key's credit expiry and
-			// promotion here (#570); routing does not promote (see above).
 			continue
 		}
 		score := base.ScoreFor(accounts.ProviderClaude, id)
