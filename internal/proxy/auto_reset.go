@@ -926,9 +926,7 @@ func (s Server) autoResetPass(ctx context.Context) {
 }
 
 // refreshStaleResetPeers reads again each peer whose last usage body is older
-// than resetPeerRefreshAge, or that has none, through the read every routing
-// decision and the board share (one fetch in flight per peer, a failed one
-// not retried inside remotePoolAdminTTL). Only the background pass calls it:
+// than resetPeerRefreshAge, or that has none. Only the background pass calls it:
 // never a turn at the wall, and never the usage-status handler, so two peers
 // cannot set off each other's reads.
 func (s Server) refreshStaleResetPeers() {

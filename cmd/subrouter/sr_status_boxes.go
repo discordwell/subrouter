@@ -17,8 +17,8 @@ import (
 
 // boxRead is a box as this machine's daemon has it. The daemon keeps a link to
 // each box, with its address, certificate and tailnet, and reads the box's page
-// of its accounts over it for every routing decision. So the box is on the
-// pages here whether or not this machine is on the tailnet.
+// over it. So the box is on the pages here whether or not this machine is on the
+// tailnet.
 type boxRead struct {
 	name, url string
 	// held says that the daemon has a reading of the box. Without one, statuses

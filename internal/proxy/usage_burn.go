@@ -285,7 +285,7 @@ type usageBurnAccount struct {
 }
 
 // handleUsageBurn serves the pool figure over this daemon's own accounts and
-// every peer's, each read as a routing decision reads it.
+// every peer's.
 func (s Server) handleUsageBurn(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
