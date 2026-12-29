@@ -263,7 +263,7 @@ func (s Server) spendResetCredits(ctx context.Context, now time.Time, mode Reset
 	plan := planResetCreditSpends(scan.candidates, pool, now)
 
 	if mode == ResetCreditAutospendWarn {
-		results := make([]RateLimitResetResult, 0, len(plan)+len(scan.failures))
+		results := make([]RateLimitResetResult, 0, len(plan))
 		advice := make(map[string]ResetCreditAdvice, len(plan))
 		for _, d := range plan {
 			res := RateLimitResetResult{Email: d.candidate.account.ID, Eligible: true, DryRun: true, WeeklyWaitSeconds: d.candidate.wait, Reason: d.reason}
@@ -274,11 +274,11 @@ func (s Server) spendResetCredits(ctx context.Context, now time.Time, mode Reset
 			advice[d.candidate.account.ID] = ResetCreditAdvice{Reason: d.reason, WSeconds: d.candidate.wait, CreditExpiresAt: res.CreditExpiresAt, EvaluatedAt: now.UTC()}
 		}
 		s.AccountRef.setResetAdvice(advice)
-		return append(results, scan.failures...)
+		return results
 	}
 
 	s.AccountRef.setResetAdvice(nil)
-	results := make([]RateLimitResetResult, 0, len(plan)+len(scan.failures))
+	results := make([]RateLimitResetResult, 0, len(plan))
 	for _, d := range plan {
 		res := s.redeemRateLimitResetCandidate(ctx, d.candidate, false, unlessPaused(paused, approveResetDecision(d.reason)))
 		res.Reason = d.reason
@@ -292,7 +292,7 @@ func (s Server) spendResetCredits(ctx context.Context, now time.Time, mode Reset
 			break
 		}
 	}
-	return append(results, scan.failures...)
+	return results
 }
 
 // unlessPaused declines every redeem while paused reports true, then defers

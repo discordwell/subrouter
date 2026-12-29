@@ -423,21 +423,31 @@ var resets = []Scenario{
 		})
 	}},
 	{"he-uses-the-resets-of-all-codex-accounts", virtual, func(s *Stage) {
-		// The daemon keeps each account under a hash. Before he uses up a reset he reads whose it is.
+		// The daemon keeps each account under a hash. Before he uses up a reset he reads whose it is, and which accounts nobody
+		// could read. When nobody can read any, that is no list without accounts.
 		s.World.byHand = true
 		m := s.lab.machine("m", "SUBROUTER_AUTO_RESET=")
 		m.up()
-		all := []*Account{{Name: "a", WeekRolls: hours(100)}, {Name: "b", WeekRolls: hours(60)}}
+		all := []*Account{{Name: "a", WeekRolls: hours(100)}, {Name: "b", WeekRolls: hours(60)}, {Name: "c", WeekRolls: hours(80)}}
 		for _, a := range all {
 			a.Codex, a.Week, a.Resets = true, 100, []*Reset{reset("reset_0", 200), reset("reset_1", 300)}
 		}
 		m.hold(all...)
-		s.types(m, "reset", "--candidates")
-		s.types(m, "reset", "--all")
-		s.types(m, "reset", "--all", "--yes")
+		s.set("c", func(a *Account) { a.NoUsage = true })
+		_ = s.types(m, "reset", "--candidates")
+		_ = s.types(m, "reset", "--all")
+		_ = s.types(m, "reset", "--all", "--yes")
 		for _, a := range all {
-			if a.used() != "1 0" {
-				s.judge.broke(resetOnceNeverLapses, "%s: used %s, and not 1 0", a.Name, a.used())
+			s.set(a.Name, func(a *Account) { a.Week, a.NoUsage = 100, true })
+		}
+		for _, flags := range [][]string{{"--candidates"}, {"--all", "--yes"}} {
+			if s.types(m, append([]string{"reset"}, flags...)...) == nil {
+				s.judge.broke(shownAsTold, "sr reset %s ends well, and nobody could read an account", flags)
+			}
+		}
+		for n, a := range all {
+			if want := []string{"1 0", "1 0", "0 0"}[n]; a.used() != want {
+				s.judge.broke(resetOnceNeverLapses, "%s: used %s, and not %s", a.Name, a.used(), want)
 			}
 		}
 	}},
@@ -916,7 +926,7 @@ func (s *Stage) byHand(all []hand) {
 				who = m.inside(a)
 			}
 			args := append([]string{map[bool]string{false: "claude", true: "codex"}[a.Codex], "reset", who}, strings.Fields(flags)...)
-			s.types(m, args...)
+			_ = s.types(m, args...)
 		}
 		m.leaves()
 		if h.uses == "" {
@@ -928,14 +938,15 @@ func (s *Stage) byHand(all []hand) {
 	}
 }
 
-// types is a command of sr that he gives, what it says, and a minute.
-func (s *Stage) types(m *Machine, args ...string) {
+// types is a command of sr that he gives, what it says, and a minute. The error is how it ends.
+func (s *Stage) types(m *Machine, args ...string) error {
 	said, err := m.tries(args...)
 	if err != nil {
 		said = strings.TrimSpace(said + "\n" + err.Error())
 	}
 	s.say("$ sr %s\n    %s", strings.Join(args, " "), strings.ReplaceAll(said, "\n", "\n    "))
 	time.Sleep(time.Minute)
+	return err
 }
 
 // claimed does something a minute after the first request for a reset of the machine's first account.

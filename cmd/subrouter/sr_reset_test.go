@@ -31,6 +31,7 @@ func TestResetHasTheDaemonRedeem(t *testing.T) {
 		{"reset --gto -n 5", []string{alice}, ""}, // bob is at his spend cap, which no credit lifts
 		{"reset --all --yes", []string{"all=true&dry_run=true", alice, bob}, ""},
 		{"reset --all", []string{"all=true&dry_run=true"}, "--yes"},
+		{"reset --all --dry-run", []string{"all=true&dry_run=true"}, ""},
 		{"reset --candidates", []string{"all=true&dry_run=true"}, ""},
 		{"reset carol@example.com", []string{"email=carol%40example.com"}, "1 of 1"}, // it fails there
 		{"reset alice@example.com --list", nil, "--list only reports"},
@@ -72,7 +73,7 @@ func TestResetHasTheDaemonRedeem(t *testing.T) {
 			if !slices.Equal(asked, test.want) {
 				t.Errorf("sr %s asked the daemon %q, want %q", test.args, asked, test.want)
 			}
-			if strings.Contains(out.String(), "codex-owner-") || len(asked) > 0 && !strings.Contains(out.String(), "@example.com") {
+			if strings.Contains(out.String(), "codex-owner-") || err == nil && !strings.Contains(out.String(), "@example.com") {
 				t.Errorf("sr %s does not say whose reset it is:\n%s", test.args, out)
 			}
 		})

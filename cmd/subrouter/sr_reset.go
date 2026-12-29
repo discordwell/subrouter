@@ -104,10 +104,10 @@ func (r srRunner) reset(ctx context.Context, args []string, server srServerConfi
 		return r.resetList(ctx, server)
 	case *gto:
 		return r.resetGTO(ctx, server, *count, *dryRun)
-	case *listCandidates, *all && !*dryRun:
-		return r.resetAll(ctx, server, minWait, *listCandidates, *yes)
+	case *listCandidates, *all:
+		return r.resetAll(ctx, server, minWait, *listCandidates || *dryRun, *yes)
 	}
-	answer, err := r.askReset(ctx, server, resetQuery{email: email, all: *all, dryRun: *dryRun, minWait: minWait})
+	answer, err := r.askReset(ctx, server, resetQuery{email: email, dryRun: *dryRun, minWait: minWait})
 	if err != nil {
 		return err
 	}

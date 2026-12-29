@@ -333,9 +333,9 @@ func TestAClaimThatNobodyHeardOfIsTold(t *testing.T) {
 // `sr reset`, which names no account, once said "redeemed" each time and redeemed
 // nothing, for as long as an earlier redeem was not told to whoever had asked.
 func TestThePickAfterARedeemThatNobodyHeardOfRedeemsAnother(t *testing.T) {
-	for name, pick := range map[string]func(Server) []RateLimitResetResult{
-		"the best": func(s Server) []RateLimitResetResult { return s.rateLimitResetBest(t.Context(), false, 0) },
-		"all":      func(s Server) []RateLimitResetResult { return s.rateLimitResetAllAccounts(t.Context(), false, 0) },
+	for name, pick := range map[string]func(Server, context.Context, bool, int64) ([]RateLimitResetResult, error){
+		"the best": Server.rateLimitResetBest,
+		"all":      Server.rateLimitResetAllAccounts,
 	} {
 		f := expiringCodex(t, &codexClaimAccount{used: 100, credits: heldCodexCredits("credit-0", "credit-1")})
 		hold, done := make(chan struct{}), make(chan struct{})
@@ -356,8 +356,8 @@ func TestThePickAfterARedeemThatNobodyHeardOfRedeemsAnother(t *testing.T) {
 		setAutoResetClock(f.server, later(48*time.Hour))
 		f.set(heldCodex, func(a *codexClaimAccount) { a.used = 100 })
 		f.measure()
-		if said := pick(f.server); len(said) != 1 || !said[0].Reset {
-			t.Errorf("%s: %+v, want a redeem", name, said)
+		if said, err := pick(f.server, t.Context(), false, 0); err != nil || len(said) != 1 || !said[0].Reset {
+			t.Errorf("%s: %+v, %v, want a redeem", name, said, err)
 		}
 		f.wantConsumes(name+", two days after the redeem that nobody heard of", 2)
 	}
