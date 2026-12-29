@@ -80,6 +80,9 @@ func (r srRunner) tenantCreate(ctx context.Context, args []string) error {
 		return err
 	}
 	r.printTenantKeyOnce("local", created.ID, created.Name, key)
+	if clientToken() == "" {
+		fmt.Fprintf(r.out, "Without a tenant's key this server now asks everybody for a token, agents on this machine too. To give them one: %s config set token --from <file>, and start them again\n", r.programOrSubrouter())
+	}
 	return nil
 }
 

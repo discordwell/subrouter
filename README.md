@@ -1158,9 +1158,19 @@ server is serving.
 
 ## Multi-tenant mode
 
-One hosted Subrouter can serve many isolated users, each with their own account pool under `<state-dir>/tenants/<id>/` (same layout as the single-tenant state dir). `sr tenant create <name>`, run on the server itself, registers a tenant in its state dir and prints an `srt_<32 hex>` key once; only its SHA-256 hash is stored in `tenants.json`.
+One Subrouter can serve many people, each with their own account pool under `<state-dir>/tenants/<id>/` (same layout as the state dir itself). `sr tenant create <name>`, run on the server, registers a tenant and prints an `srt_<32 hex>` key once; only its SHA-256 hash is stored in `tenants.json`. No flag is needed.
 
-Clients authenticate by base URL prefix, because agent CLIs can only override base URLs: point Codex at `https://host/t/<key>/v1` and Claude Code at `ANTHROPIC_BASE_URL=https://host/t/<key>`. The key is also accepted as a Bearer token or `x-api-key` header (Claude Code's `ANTHROPIC_AUTH_TOKEN` lands there). Account selection, sticky sessions, usage scoring, and transcripts are all scoped to the tenant's pool; an unknown or revoked key gets a 401. Requests without a tenant key keep the legacy single-tenant behavior.
+Clients authenticate by base URL prefix, because agent CLIs can only override base URLs: point Codex at `https://host/t/<key>/v1` and Claude Code at `ANTHROPIC_BASE_URL=https://host/t/<key>`. The key is also accepted as a Bearer token or `x-api-key` header (Claude Code's `ANTHROPIC_AUTH_TOKEN` lands there). Account selection, sticky sessions, usage scoring, and transcripts are all scoped to the tenant's pool; an unknown or revoked key gets a 401.
+
+The `https://` comes from a web server in front, which hands on to the private address. With Caddy that is the whole of it:
+
+```text
+sr.example.com {
+    reverse_proxy 127.0.0.1:31415
+}
+```
+
+From its first tenant on, a server gives nothing to a caller for the place that they come from, since whoever comes through a web server on the machine looks like the machine itself. So without a tenant's key each turn needs a token (`subrouter token mint <name>`), and administration needs an administrator's (`--role admin`). There is nothing to set for this. On the server itself `sr` needs no token, as it goes over `control.sock`, and neither does Claude Code on the Claude socket. Other agents there that spend the server's own accounts send the `token` of `config.json` (`sr config set token --from <file>`, then start them again). `--allow-unauthenticated-proxy` takes this protection away from turns, so leave it off here. A server that has no tenants asks for a token too when a request says that it was made for another machine (`X-Forwarded-For`, `X-Real-IP` or `Forwarded`).
 
 Tenant CRUD lives on the admin-gated `/_subrouter/tenants` endpoints; tenant-scoped reads and account import (`/t/<key>/_subrouter/{accounts,account-status,usage-status,sessions,account-import}`) are authorized by the tenant key itself.
 

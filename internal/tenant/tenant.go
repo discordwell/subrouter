@@ -372,10 +372,10 @@ func (r *Registry) List() ([]Tenant, error) {
 	return append([]Tenant(nil), file.Tenants...), nil
 }
 
-// HasTenants reports whether at least one tenant exists.
+// HasTenants reports whether a tenant exists, or may: a list that cannot be read is no empty one.
 func (r *Registry) HasTenants() bool {
 	tenants, err := r.List()
-	return err == nil && len(tenants) > 0
+	return err != nil || len(tenants) > 0
 }
 
 // Create registers a new tenant, provisions its state dir, and returns the

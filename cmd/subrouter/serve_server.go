@@ -59,7 +59,6 @@ func (w *worker) buildServer(activeGenerationCtx context.Context) {
 		ClientRetryAfterMax:   proxy.DefaultClientRetryAfterMax,
 		AdminToken:            *w.adminToken,
 		AccountImportToken:    *w.accountImportToken,
-		PublicURL:             *w.publicURL,
 		TailnetAuth:           w.tailnetAuthorizer,
 		RequireSessionLease:   *w.requireSessionLeases || envTrue("SUBROUTER_REQUIRE_SESSION_LEASES"),
 		ForwardSessionHeaders: envTrue("SUBROUTER_FORWARD_SESSION_HEADERS"),

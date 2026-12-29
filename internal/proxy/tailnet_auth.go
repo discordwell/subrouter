@@ -25,7 +25,7 @@ type TailnetAuthorizer interface {
 // this refuses it again at the gate, so a construction path that skips the
 // startup check fails closed instead of open.
 func (s Server) authorizeTailnet(r *http.Request) (tailnet.Identity, bool) {
-	if s.TailnetAuth == nil || r == nil {
+	if s.TailnetAuth == nil || r == nil || s.placeOfCaller(r) == perhapsRelayed { // a relay's identity says nothing of whom it brings
 		return tailnet.Identity{}, false
 	}
 	if authorizer, ok := s.TailnetAuth.(*tailnet.Authorizer); ok &&
@@ -37,13 +37,13 @@ func (s Server) authorizeTailnet(r *http.Request) (tailnet.Identity, bool) {
 
 // AuthMode describes how this server authenticates non-loopback callers, for
 // health output and startup logging.
-func (s Server) AuthMode() string {
+func (s Server) AuthMode(r *http.Request) string {
 	switch {
 	case s.tenantAccountImportAuthorized:
 		return "tenant"
 	case s.TailnetAuth != nil:
 		return "tailnet"
-	case !s.administrationIsOpen():
+	case !s.administrationIsOpen(r):
 		return "token"
 	default:
 		return "open"

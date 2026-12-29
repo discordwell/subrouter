@@ -54,13 +54,19 @@ func (s Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out)
 }
 
+// mayReloadAccounts: this machine alone, and a tenant for his own accounts. Among tenants nobody counts as here (mayBeRelayed), so
+// there it is for whoever may drain.
+func (s Server) mayReloadAccounts(r *http.Request) bool {
+	return s.loopbackPeer(r) || s.tenantControlAuthorized || servesTenants(r) && s.drainControlAuthorized(r)
+}
+
 func (s Server) handleReloadAccounts(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !s.loopbackPeer(r) {
-		http.Error(w, "reload-accounts is only available from loopback", http.StatusForbidden)
+	if !s.mayReloadAccounts(r) {
+		http.Error(w, "reload-accounts is only available from loopback, and on a server with tenants to an administrator's token", http.StatusForbidden)
 		return
 	}
 	loaded, scored, err := s.reloadAccounts(r.Context())

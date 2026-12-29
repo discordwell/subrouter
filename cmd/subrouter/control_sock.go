@@ -19,7 +19,7 @@ import (
 )
 
 // control.sock, in the state folder: how `sr` and the deploy scripts give this machine's daemon a command. Root and the daemon's
-// own user get in, with no token, whatever address the daemon listens on. It takes no turns (proxy.Server.ControlHandler).
+// own user get in, with no token, whatever address the daemon listens on. It takes no turns (proxy.MultiTenant.ControlHandler).
 //
 // The worker opens it, because the supervisor of a Mac may be older than it. Of several workers the newest that is ready has the
 // path: it binds a name of its own and renames that over the path, so there is no moment without a socket. A worker that stays
@@ -47,10 +47,10 @@ type controlSock struct {
 }
 
 func (w *worker) openControlSock() *controlSock {
-	if runtime.GOOS == "windows" || *w.multiTenant { // a server of tenants has commands that this door does not know
+	if runtime.GOOS == "windows" {
 		return nil
 	}
-	commands := w.server.Lifecycle.TrackCommands(w.server.ControlHandler())
+	commands := w.server.Lifecycle.TrackCommands(w.multiTenantHandler.ControlHandler())
 	if w.supervised && w.handed == nil && w.opened.listen != "" {
 		commands = w.holding(commands)
 	}

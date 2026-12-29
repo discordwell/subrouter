@@ -614,6 +614,8 @@ func TestHTTPProxyDoesNotForwardClientIPHeaders(t *testing.T) {
 		SchedulerRef:  schedulerRef,
 		UsageScoreTTL: 0,
 		MaxBodyBytes:  1 << 20,
+		// Whoever a relay names needs a token (mayBeRelayed).
+		LocalProxyToken: "proxy-token",
 	}.Handler()
 	subrouter := httptest.NewServer(handler)
 	defer subrouter.Close()
@@ -625,6 +627,7 @@ func TestHTTPProxyDoesNotForwardClientIPHeaders(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Subrouter-Agent", "claude")
 	req.Header.Set("X-Subrouter-Session", "session-forwarded")
+	req.Header.Set("Authorization", "Bearer proxy-token")
 	req.Header.Set("Forwarded", "for=203.0.113.7")
 	req.Header.Set("X-Forwarded-For", "203.0.113.7")
 	req.Header.Set("X-Forwarded-Host", "attacker.example")

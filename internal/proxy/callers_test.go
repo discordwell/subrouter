@@ -321,6 +321,7 @@ func everyDoor(t *testing.T) string {
 		marks                         map[string]string
 	}{
 		{"here", "private", "127.0.0.1:50000", "127.0.0.1:31415", "127.0.0.1:31415", nil},
+		{"here, by a relay that names its caller", "private", "127.0.0.1:50000", "127.0.0.1:31415", "127.0.0.1:31415", map[string]string{"X-Forwarded-For": "198.51.100.7"}},
 		{"here, on a Unix socket", "private", "@", "", "localhost", nil},
 		{"here, a page of another site", "private", "127.0.0.1:50000", "127.0.0.1:31415", "127.0.0.1:31415", map[string]string{"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}},
 		{"here, a page that took our address for its own name", "private", "127.0.0.1:50000", "127.0.0.1:31415", "evil.example:31415", nil},
@@ -436,7 +437,7 @@ func everyDoor(t *testing.T) string {
 	multi := &MultiTenant{Base: base, Registry: registry, StackTenantKeySecret: []byte(strings.Repeat("k", 32)), StackTenantDeleteToken: []byte(testStackTenantDeleteToken),
 		StackVerifier: fakeStackVerifier{claims: stackauth.Claims{ProjectID: "project", SelectedTeamID: "t", Email: "user@example.com"}}}
 	doors := map[string]http.Handler{"private": multi.Handler(base.Handler()), "public": base.PublicHandler()}
-	table("a server of tenants", doors, "TALURIXCDHWYSOKBNEF", 10, slices.Concat(callers[:1], callers[10:13], []testCaller{
+	table("a server of tenants", doors, "TALURIXCDHWYSOKBNEF", 11, slices.Concat(callers[:1], callers[10:13], []testCaller{
 		{name: "a tenant's key", header: bearer(key)},
 		{name: "a tenant's key as a key", header: in("X-Api-Key", key)},
 		{name: "a key that may use alone", header: bearer(mayUse)},
@@ -748,12 +749,10 @@ func TestControlSockTakesCommandsAndNoTurns(t *testing.T) {
 func TestAdministrationStaysClosedOnceThereWasAnAdministrator(t *testing.T) {
 	store := accesstoken.Store{Path: accesstoken.PathIn(t.TempDir())}
 	server := Server{AccessTokens: accesstoken.NewChecker(store.Path, nil)}
-	open := func() bool {
-		r := httptest.NewRequest(http.MethodGet, "http://100.64.0.1:31415/_subrouter/sessions", nil)
-		r.RemoteAddr = "100.64.0.9:5555"
-		return server.authorizeAdmin(r)
-	}
-	if !open() || server.AuthMode() != "open" {
+	asked := httptest.NewRequest(http.MethodGet, "http://100.64.0.1:31415/_subrouter/sessions", nil)
+	asked.RemoteAddr = "100.64.0.9:5555"
+	open := func() bool { return server.authorizeAdmin(asked.Clone(t.Context())) }
+	if !open() || server.AuthMode(asked) != "open" {
 		t.Fatal("a daemon that never had an administrator's token refused a caller of its private address (owner decision 8)")
 	}
 	if _, _, err := store.Mint("client", accesstoken.RoleMembership, time.Now().Add(time.Hour)); err != nil {
@@ -766,8 +765,8 @@ func TestAdministrationStaysClosedOnceThereWasAnAdministrator(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if open() || server.AuthMode() != "token" {
-		t.Fatalf("with an administrator's token made: open %v, mode %q", open(), server.AuthMode())
+	if open() || server.AuthMode(asked) != "token" {
+		t.Fatalf("with an administrator's token made: open %v, mode %q", open(), server.AuthMode(asked))
 	}
 	r := httptest.NewRequest(http.MethodGet, "http://100.64.0.1:31415/_subrouter/sessions", nil)
 	r.RemoteAddr = "100.64.0.9:5555"
