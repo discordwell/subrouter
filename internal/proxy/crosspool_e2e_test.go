@@ -1024,6 +1024,10 @@ func TestE2EMutualPeersNeverLoop(t *testing.T) {
 			b := newE2EBox(t, map[string]string{"b1": tc.bUsage})
 			a.server.RemotePool = b.newPool()
 			b.server.RemotePool = a.newPool()
+			// One front for each daemon, as serve has it. A box here makes a handler for
+			// every request, and each would bring a front that looks at the other box.
+			(&frontWait{}).on(&a.server)
+			(&frontWait{}).on(&b.server)
 			e2ePrime(t, b.server.RemotePool) // A measures itself (its own scheduler)
 			e2ePrime(t, a.server.RemotePool) // and B, as A's peer
 
