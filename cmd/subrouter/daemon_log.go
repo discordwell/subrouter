@@ -22,10 +22,11 @@ const (
 	defaultDaemonLogMaxMB = 64
 	defaultDaemonLogKeep  = 3
 	maxDaemonLogKeep      = 20
-	// How often the cap looks at the file. At the laptop's ~100 MB a day the
-	// file overshoots the cap by well under 100 KB between looks.
-	daemonLogCapInterval = time.Minute
 )
+
+// How often the cap looks at the file. At the laptop's ~100 MB a day the file
+// overshoots the cap by well under 100 KB between looks. A variable for a test.
+var daemonLogCapInterval = time.Minute
 
 // configureDaemonLog applies SUBROUTER_LOG_LEVEL and starts the stderr cap for
 // a daemon command. main calls it once, before the command runs; it changes

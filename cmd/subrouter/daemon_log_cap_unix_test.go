@@ -202,10 +202,10 @@ func TestTheJournalIsNoFileToCap(t *testing.T) {
 }
 
 // daemonLogChild runs main's configureDaemonLog in a child with this stderr, as launchd starts the daemon.
-func daemonLogChild(t *testing.T, stderr *os.File, level string) {
+func daemonLogChild(t *testing.T, stderr *os.File, level string, env ...string) {
 	t.Helper()
 	child := exec.Command(os.Args[0])
-	child.Env = append(os.Environ(), "SUBROUTER_TEST_DAEMON_LOG_CHILD=1", "SUBROUTER_LOG_MAX_MB=1", "SUBROUTER_LOG_LEVEL="+level)
+	child.Env = append(append(os.Environ(), "SUBROUTER_TEST_DAEMON_LOG_CHILD=1", "SUBROUTER_LOG_MAX_MB=1", "SUBROUTER_LOG_LEVEL="+level), env...)
 	child.Stderr = stderr
 	if out, err := child.Output(); err != nil {
 		t.Fatalf("the child at level %q: %v\n%s", level, err, out)
@@ -241,6 +241,24 @@ func TestDaemonLogUnderALaunchdStyleStderr(t *testing.T) {
 	runs("verbose", []string{info, "SUBROUTER_LOG_LEVEL is malformed; logging at info"}, []string{debug})
 	if got := readFile(t, c.path+".1"); got != old {
 		t.Errorf(".1 holds %d bytes; want the %d from before the start", len(got), len(old))
+	}
+}
+
+// The 930 MB came while the daemon ran, so one look at its start is not enough.
+func TestADaemonLogThatGrowsIsCappedAgain(t *testing.T) {
+	c := newCappedLog(t, os.O_APPEND)
+	c.write(t, "begun\n")
+	daemonLogChild(t, c.file, "", "SUBROUTER_TEST_DAEMON_LOG_GROWS=1")
+	if moved := readFile(t, c.path+".1"); !strings.Contains(moved, "a line of a busy day") {
+		t.Fatalf("what grew over the cap is not in .1: %.80q", moved)
+	}
+
+	// Whoever turns the cap off wants the whole log, and 0 is no size that every log is over.
+	whole := newCappedLog(t, os.O_APPEND)
+	whole.write(t, "begun\n")
+	daemonLogChild(t, whole.file, "", "SUBROUTER_LOG_MAX_MB=0")
+	if _, err := os.Stat(whole.path + ".1"); err == nil || !strings.HasPrefix(readFile(t, whole.path), "begun\n") {
+		t.Error("a log whose cap is turned off is moved away")
 	}
 }
 
