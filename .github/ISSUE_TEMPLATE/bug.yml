@@ -1,0 +1,36 @@
+name: Something is wrong
+description: Subrouter does not do what the documents or its help say.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Everybody can read this. Take email addresses, host names, addresses and tokens out of what you paste.
+        For a security problem see SECURITY.md.
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened, and what did you expect?
+      description: With the command that you typed and what it printed.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The line that `sr version` prints.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System, and which agent
+      placeholder: macOS 26.1, Claude Code 2.1.358
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: What `sr doctor` prints, and the lines of the log around it
+      description: "On a Mac: ~/Library/Logs/subrouter.err.log. On Linux: journalctl --user -u subrouter, or journalctl -u subrouter on a server."
+      render: text

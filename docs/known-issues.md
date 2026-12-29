@@ -58,4 +58,4 @@ Nobody here has had a real answer from any of them. [Providers](providers.md) sa
 
 ## Is it none of these?
 
-`sr doctor` looks for the usual causes. Whoever changes the program finds more in [ops/KNOWN-ISSUES.md](../ops/KNOWN-ISSUES.md#not-mended-today-for-the-one-who-builds).
+`sr doctor` looks for the usual causes. Then [open an issue](https://github.com/discordwell/subrouter/issues) with the line that `sr version` prints. Whoever changes the program finds more in [ops/KNOWN-ISSUES.md](../ops/KNOWN-ISSUES.md#not-mended-today-for-the-one-who-builds).

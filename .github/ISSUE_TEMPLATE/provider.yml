@@ -1,0 +1,24 @@
+name: I tried a provider
+description: What happened with a plan or a key that is not from Claude or Codex. Good news counts too.
+labels: [provider]
+body:
+  - type: input
+    id: provider
+    attributes:
+      label: Which provider, and a plan or a key?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Day, and version
+      description: The line that `sr version` prints.
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What did you do, and what came back?
+      description: Leave out keys and tokens.
+    validations:
+      required: true
