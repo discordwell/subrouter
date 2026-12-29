@@ -69,11 +69,14 @@ func TestTheLinesOfAChatKeepTheirOrder(t *testing.T) {
 		writers.Wait()
 		close(done)
 		reader.Wait()
+		for chat := range chats {
+			write(chat, lines) // nobody writes it out before the end
+		}
 		if err := recorder.Close(); err != nil {
 			t.Fatal(err)
 		}
 		for chat := range chats {
-			recorder.RecordMeta("codex", name(chat), map[string]any{"turn": 0, "n": lines})
+			write(chat, lines+1)
 			var next [beside]int
 			for _, event := range readEvents(t, recorder.PathForSession("codex", name(chat))) {
 				turn, n := int(event.Payload["turn"].(float64)), int(event.Payload["n"].(float64))
@@ -82,8 +85,8 @@ func TestTheLinesOfAChatKeepTheirOrder(t *testing.T) {
 				}
 				next[turn]++
 			}
-			if next != [beside]int{lines + 1, lines, lines, lines} {
-				t.Errorf("chat %s has %v lines of its turns, want %d of each and one more of the first", name(chat), next, lines)
+			if next != [beside]int{lines + 2, lines, lines, lines} {
+				t.Errorf("chat %s has %v lines of its turns, want %d of each and two more of the first", name(chat), next, lines)
 			}
 		}
 	}
