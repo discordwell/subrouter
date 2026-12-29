@@ -75,10 +75,14 @@ func TestWhatTheBoardSaysOfAnAccount(t *testing.T) {
 		"a cap on its first day": {codex, windows{of(accounts.CodexSpendWindowName, "", window(40, 30*86400, 2656800))}, poolStateOK, ""},
 	}
 	var rows []AccountUsageStatus
+	ready := 0
 	unread := accounts.Account{ID: "not on the page", Provider: codex, AuthMode: accounts.AuthModeOAuth}
 	for id, c := range cases {
 		rows = append(rows, AccountUsageStatus{AccountStatus: AccountStatus{ID: id, Provider: c.provider, AuthMode: accounts.AuthModeOAuth, AuthValid: true},
 			Windows: c.windows, Normalized: &NormalizedUsage{Fresh: true}})
+		if c.state == poolStateOK || c.state == poolStatePristine {
+			ready++
+		}
 	}
 	scheduler := schedulerFromStatuses(rows).WithScore(selectacct.Score{AccountID: "known from before a restart", Provider: codex, Headroom: 1, ShortHeadroom: 1})
 	box := poolTestServer(t, nil)
@@ -111,8 +115,8 @@ func TestWhatTheBoardSaysOfAnAccount(t *testing.T) {
 				t.Errorf("%s board, %s: five hours that nobody read are at %v", whose, id, *row.ShortLeft)
 			}
 		}
-		if row, own := shown[unread.ID], whose == "its own"; own && (row.State != poolStateUnknown || row.Pinnable) || board.Local.Total != map[bool]int{true: len(cases) + 1}[own] {
-			t.Errorf("%s board has %d accounts here, and of one that is loaded and on no page it says %+v", whose, board.Local.Total, row)
+		if row, own := shown[unread.ID], whose == "its own"; own && (row.State != poolStateUnknown || row.Pinnable) || board.Local.Total != map[bool]int{true: len(cases) + 1}[own] || board.Local.Ready != map[bool]int{true: ready}[own] {
+			t.Errorf("%s board has %d of %d accounts here ready, and of one that is loaded and on no page it says %+v", whose, board.Local.Ready, board.Local.Total, row)
 		}
 	}
 }

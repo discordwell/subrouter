@@ -33,8 +33,10 @@ func TestATurnWaitsForRoomAtCapacityAndNotForEver(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			began, tries, held := time.Now(), 0, new(atomic.Int64)
 			c.server.CodexOverloadFailover, c.server.overloadHeld = &CodexOverloadFailoverConfig{}, held
-			waits := codexOverloadFailoverTransport{server: &c.server, account: "a", poolModel: "gpt-6-astra", base: roundTripFunc(func(*http.Request) (*http.Response, error) {
-				tries++
+			waits := codexOverloadFailoverTransport{server: &c.server, account: "a", poolModel: "gpt-6-astra", base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if tries++; r.Context().Err() != nil {
+					t.Errorf("%s: OpenAI is asked for a client that has left", name)
+				}
 				time.Sleep(c.takes)
 				refusal := httptest.NewRecorder()
 				codexEgressWriteOverloaded(refusal)
