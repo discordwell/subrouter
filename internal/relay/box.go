@@ -148,14 +148,6 @@ func NewBox(at At, pinned func(fingerprint string) *tls.Config) (*Box, error) {
 	return b, nil
 }
 
-// Do sends the box a turn of a client that can reach this machine and not that
-// box, over the front's own connections. The answer has all the time that it
-// needs: a connection ends when the box's machine confirms nothing.
-func (b *Box) Do(request *http.Request) (*http.Response, error) {
-	request.GetBody = nil // with one net/http would send some turns again
-	return b.transport.RoundTrip(request)
-}
-
 // Know has the box take this machine by token.
 func (b *Box) Know(token string) { b.token = token }
 
@@ -168,33 +160,61 @@ func ParseBox(address string, pinned func(fingerprint string) *tls.Config) (*Box
 	return NewBox(At{Address: at, Pin: pin}, pinned)
 }
 
-// dial opens a connection to the box, over the tailnet first while this machine
-// is on it.
+// dial opens a connection to the box, over the tailnet first while this machine is on it. The
+// public way begins beside it once the tailnet has failed or has said nothing for nearTimeout,
+// and the first that is through counts: a tunnel can take a connection and stay silent, and a
+// box that is only slow gets through on either. After that the public way comes first for a while.
 func (b *Box) dial(ctx context.Context, network, address string, config *tls.Config) (net.Conn, error) {
-	public := func() (net.Conn, error) { return b.connect(ctx, network, address, dialTimeout, config, false) }
-	near := func() (net.Conn, error) { return b.connect(ctx, network, b.near, nearTimeout, config, true) }
 	if b.near == "" || !b.onTailnet() {
-		return public()
+		return b.connect(ctx, network, address, dialTimeout, config, false)
 	}
-	if time.Now().UnixNano() < b.nearLast.Load() {
-		conn, err := public()
-		if err == nil || ctx.Err() != nil {
-			return conn, err
+	ctx, over := context.WithCancel(ctx)
+	defer over()
+	type way struct {
+		conn net.Conn
+		err  error
+		near bool
+	}
+	var won atomic.Bool
+	ended := make(chan way, 2)
+	try := func(near bool) {
+		at, limit := address, dialTimeout
+		if near {
+			at, limit = b.near, nearTimeout
 		}
-		if conn, nearErr := near(); nearErr == nil {
-			b.nearLast.Store(0)
-			return conn, nil
+		conn, err := b.connect(ctx, network, at, limit, config, near)
+		if err == nil && !won.CompareAndSwap(false, true) {
+			_ = conn.Close()
+			return
 		}
-		return nil, err
+		ended <- way{conn, err, near}
 	}
-	if conn, err := near(); err == nil || ctx.Err() != nil {
-		return conn, err
+	nearFirst := time.Now().UnixNano() >= b.nearLast.Load()
+	go try(nearFirst)
+	late := time.After(nearTimeout)
+	var failure error
+	for tried, failed := 1, 0; failed < tried; {
+		select {
+		case <-late:
+		case w := <-ended:
+			if w.err == nil {
+				if w.near {
+					b.nearLast.Store(0)
+				} else if nearFirst {
+					b.nearLast.Store(time.Now().Add(nearAgain).UnixNano())
+				}
+				return w.conn, nil
+			}
+			if failed++; failure == nil || !w.near {
+				failure = w.err
+			}
+		}
+		if tried == 1 && ctx.Err() == nil {
+			tried = 2
+			go try(!nearFirst)
+		}
 	}
-	conn, err := public()
-	if err == nil {
-		b.nearLast.Store(time.Now().Add(nearAgain).UnixNano())
-	}
-	return conn, err
+	return nil, failure
 }
 
 func (b *Box) connect(ctx context.Context, network, address string, limit time.Duration, config *tls.Config, near bool) (net.Conn, error) {
