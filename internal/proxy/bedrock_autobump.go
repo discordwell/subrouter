@@ -9,20 +9,14 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/servicequotas"
+
+	"github.com/discordwell/subrouter/internal/models"
 )
 
 // serviceQuotasAPI is the subset of the Service Quotas client used for bumping.
 type serviceQuotasAPI interface {
 	GetServiceQuota(ctx context.Context, in *servicequotas.GetServiceQuotaInput, optFns ...func(*servicequotas.Options)) (*servicequotas.GetServiceQuotaOutput, error)
 	RequestServiceQuotaIncrease(ctx context.Context, in *servicequotas.RequestServiceQuotaIncreaseInput, optFns ...func(*servicequotas.Options)) (*servicequotas.RequestServiceQuotaIncreaseOutput, error)
-}
-
-// bedrockTPMQuotaByModel maps a model substring to its adjustable per-minute
-// token quota code for the us. cross-region inference profiles. These Service
-// Quotas codes are the same in every region.
-var bedrockTPMQuotaByModel = map[string]string{
-	"fable": "L-9B258944", // Cross-region model inference tokens per minute for Claude Fable 5
-	"opus":  "L-DB99DCDB", // Cross-region model inference tokens per minute for Claude Opus 4.8
 }
 
 // bedrockQuotaBumper requests Service Quotas increases when Bedrock throttles a
@@ -52,16 +46,6 @@ func NewBedrockQuotaBumper(cfg aws.Config, logger *slog.Logger) *bedrockQuotaBum
 	}
 }
 
-func bedrockQuotaCodeForModel(model string) (string, bool) {
-	m := strings.ToLower(model)
-	for key, code := range bedrockTPMQuotaByModel {
-		if strings.Contains(m, key) {
-			return code, true
-		}
-	}
-	return "", false
-}
-
 // onThrottle is invoked (in a goroutine) when Bedrock returns a throttling
 // response. It requests a quota increase for the model's TPM quota, subject to
 // the per-region, per-quota cooldown.
@@ -73,10 +57,7 @@ func (b *bedrockQuotaBumper) onThrottle(region, model string) {
 	if region == "" {
 		return
 	}
-	code, ok := bedrockQuotaCodeForModel(model)
-	if !ok {
-		return
-	}
+	code := models.BedrockQuota(model)
 	cooldownKey := region + "\x00" + code
 	b.mu.Lock()
 	if b.last == nil {
@@ -88,6 +69,12 @@ func (b *bedrockQuotaBumper) onThrottle(region, model string) {
 	}
 	b.last[cooldownKey] = time.Now()
 	b.mu.Unlock()
+	if code == "" {
+		if b.logger != nil {
+			b.logger.Warn("bedrock autobump: the table has no quota code for this model, so no increase is requested", "model", model, "region", region)
+		}
+		return
+	}
 
 	client := b.clientForRegion(region)
 	if client == nil {

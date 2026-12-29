@@ -15,6 +15,8 @@ type Model struct {
 	From string
 	Price
 	Bedrock string // its name there, where that is not "anthropic." and the ID
+	// Quota is the code of its tokens per minute there, over the regions of one continent, for a daemon that asks AWS for more.
+	Quota string
 }
 
 // table is every model that has a price, or that the program asks for by itself. The first row of a family is the one in use:
@@ -22,22 +24,23 @@ type Model struct {
 // yet stands below it. A name without a row works by its family and has no price.
 //
 // Read on 2026-12-28 from platform.claude.com/docs/en/about-claude/pricing and developers.openai.com/api/docs/pricing, the days
-// from the release notes and the changelog there, and the names at Bedrock from claude-on-amazon-bedrock-legacy. What OpenAI does
-// not list any more has the price from before. A short cache write is Claude's of 5 minutes and OpenAI's of 30, a long one
-// Claude's of an hour. OpenAI's of 12 hours is not told apart, so both columns of its models have the short price.
+// from the release notes and the changelog there, the names at Bedrock from claude-on-amazon-bedrock-legacy, and the quotas on
+// 2026-12-29 from docs.aws.amazon.com/general/latest/gr/bedrock.html. What OpenAI does not list any more has the price from
+// before. A short cache write is Claude's of 5 minutes and OpenAI's of 30, a long one Claude's of an hour. OpenAI's of 12 hours is
+// not told apart, so both columns of its models have the short price.
 //
 // Not applied, since the records are sums and no single prompts: the higher price of Claude Haiku 5.5 above 100,000 tokens of
 // prompt, and of OpenAI's models above 272,000. Bedrock and Azure are counted at the list price too, and bill their own.
 var table = []Model{
-	{ID: "claude-fable-5-2", From: "2026-11-09", Price: Price{8, 0.20, 10, 16, 40}},
-	{ID: "claude-fable-5-1", From: "2026-09-01", Price: Price{10, 0.25, 12.5, 20, 50}},
-	{ID: "claude-fable-5", Price: Price{10, 1.00, 12.5, 20, 50}},
-	{ID: "claude-opus-5-6", From: "2026-12-21", Price: Price{4, 0.20, 5, 8, 20}},
-	{ID: "claude-opus-5-5", From: "2026-09-22", Price: Price{4, 0.20, 5, 8, 20}},
-	{ID: "claude-opus-5", Price: Price{5, 0.50, 6.25, 10, 25}},
-	{ID: "claude-opus-4-8", Price: Price{5, 0.50, 6.25, 10, 25}},
-	{ID: "claude-opus-4-7", Price: Price{5, 0.50, 6.25, 10, 25}},
-	{ID: "claude-opus-4-6", Price: Price{5, 0.50, 6.25, 10, 25}, Bedrock: "anthropic.claude-opus-4-6-v1"},
+	{ID: "claude-fable-5-2", From: "2026-11-09", Price: Price{8, 0.20, 10, 16, 40}, Quota: "L-7358FD01"},
+	{ID: "claude-fable-5-1", From: "2026-09-01", Price: Price{10, 0.25, 12.5, 20, 50}, Quota: "L-E8940935"},
+	{ID: "claude-fable-5", Price: Price{10, 1.00, 12.5, 20, 50}, Quota: "L-9B258944"},
+	{ID: "claude-opus-5-6", From: "2026-12-21", Price: Price{4, 0.20, 5, 8, 20}, Quota: "L-F3DA8C84"},
+	{ID: "claude-opus-5-5", From: "2026-09-22", Price: Price{4, 0.20, 5, 8, 20}, Quota: "L-A4430697"},
+	{ID: "claude-opus-5", Price: Price{5, 0.50, 6.25, 10, 25}, Quota: "L-99296DCD"},
+	{ID: "claude-opus-4-8", Price: Price{5, 0.50, 6.25, 10, 25}, Quota: "L-DB99DCDB"},
+	{ID: "claude-opus-4-7", Price: Price{5, 0.50, 6.25, 10, 25}, Quota: "L-5DB28B7B"},
+	{ID: "claude-opus-4-6", Price: Price{5, 0.50, 6.25, 10, 25}, Bedrock: "anthropic.claude-opus-4-6-v1", Quota: "L-0AD9BBE8"},
 	{ID: "claude-sonnet-5-6", From: "2026-12-21", Price: Price{2, 0.10, 2.5, 4, 10}},
 	{ID: "claude-sonnet-5-5", From: "2026-10-07", Price: Price{2, 0.10, 2.5, 4, 10}},
 	{ID: "claude-sonnet-5-5", From: "2026-09-28", Price: Price{2, 0.20, 2.5, 4, 10}},

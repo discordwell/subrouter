@@ -152,11 +152,9 @@ func TestServeClaudeFableFallbackServesTheRequestedFableModel(t *testing.T) {
 	}
 }
 
-// A streamed Fable 5.2 request goes to Fable 5.2's streaming endpoint, and
-// Bedrock throttling a Fable 5.2 request is logged as Fable 5.2, and the quota
-// bump still asks for Fable 5's per-minute quota, the one every Fable id keys
-// to.
-func TestABedrockThrottleOnFable52NamesItAndBumpsFable5sQuota(t *testing.T) {
+// AWS has a quota for each version of a model. Until 2026-12-29 a throttled
+// Fable 5.2 raised that of Fable 5, and stayed throttled.
+func TestABedrockThrottleOnFable52NamesItAndRaisesItsOwnQuota(t *testing.T) {
 	quotas := &mockServiceQuotas{current: 200_000}
 	var logs bytes.Buffer
 	s := Server{
@@ -189,8 +187,8 @@ func TestABedrockThrottleOnFable52NamesItAndBumpsFable5sQuota(t *testing.T) {
 		quotas.mu.Unlock()
 		if len(codes) > 0 {
 			for _, code := range codes {
-				if code != "L-9B258944" {
-					t.Fatalf("quota codes = %v, want only Fable 5's L-9B258944", codes)
+				if code != "L-7358FD01" {
+					t.Fatalf("quota codes = %v, want only Fable 5.2's L-7358FD01", codes)
 				}
 			}
 			break
