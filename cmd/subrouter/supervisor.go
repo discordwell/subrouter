@@ -488,8 +488,11 @@ func startWorkerGeneration(ctx context.Context, config supervisorConfig, role ge
 	identity, err := executableIdentityForProcess(command.Process.Pid)
 	if err != nil {
 		_ = command.Process.Kill()
-		_, _ = command.Process.Wait()
+		ended, _ := command.Process.Wait()
 		_ = os.RemoveAll(socketDir)
+		if ended != nil && ended.Exited() { // by itself, before anybody could look at it
+			return nil, fmt.Errorf("worker exited before readiness: %s", ended)
+		}
 		return nil, fmt.Errorf("capture worker process identity: %w", err)
 	}
 
