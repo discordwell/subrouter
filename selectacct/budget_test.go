@@ -155,8 +155,8 @@ func budgetPool(r *rand.Rand, now time.Time, n int) (Scheduler, []account.Accoun
 }
 
 // A box is asked for its verdicts and a daemon goes by its ranking. In any pool the one that is picked is eligible if any account
-// is, but for one billed by use, which comes after a crowded plan. And the ranking is one order: a clause that breaks it, among
-// the gates, the machines and the budgets, puts the accounts now so and now so.
+// is, but for one billed by use, which comes after a crowded plan. And the ranking is one order: with a clause that breaks it,
+// among the gates and the budgets, who is first depends on who else is asked for.
 func TestTheVerdictAndTheRankingAgree(t *testing.T) {
 	now := time.Now()
 	r := rand.New(rand.NewSource(147))
@@ -164,12 +164,12 @@ func TestTheVerdictAndTheRankingAgree(t *testing.T) {
 	for round := range 2000 {
 		s, all := budgetPool(r, now, 7)
 		s = s.ForModel([]string{"", "claude-opus", "claude-fable"}[round%3])
-		first, _ := s.Explain(all)
-		for range 3 {
-			r.Shuffle(len(all), func(i, j int) { all[i], all[j] = all[j], all[i] })
-			again, _ := s.Explain(all)
-			if !slices.EqualFunc(first, again, func(a, b Explanation) bool { return a.Account.ID == b.Account.ID }) {
-				t.Fatalf("round %d: the same accounts in two orders:\n%+v\n%+v", round, first, again)
+		ranked, _ := s.Explain(all)
+		for i, a := range ranked {
+			for _, b := range ranked[i+1:] {
+				if two, _ := s.Explain([]account.Account{b.Account, a.Account}); two[0].Account.ID != a.Account.ID {
+					t.Fatalf("round %d: %s goes before %s among all, and after it among the two", round, a.Account.ID, b.Account.ID)
+				}
 			}
 		}
 		plans := slices.DeleteFunc(all, func(a account.Account) bool { return a.AuthMode != account.AuthModeOAuth })
