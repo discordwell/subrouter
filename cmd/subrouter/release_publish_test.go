@@ -54,7 +54,11 @@ case "$operation" in
     esac
     ;;
   "release delete") [ "$state" = draft ] && echo missing >"$FAKE_DIR/state" ;;
-  "release create") [ "$state" = missing ] && echo draft >"$FAKE_DIR/state" ;;
+  "release create")
+    while [ "$1" != --notes-file ]; do shift; done
+    cp "$2" "$FAKE_DIR/notes"
+    [ "$state" = missing ] && echo draft >"$FAKE_DIR/state"
+    ;;
   "release upload") [ "$state" = draft ] ;;
   "release edit") [ "$state" = draft ] && echo immutable >"$FAKE_DIR/state" ;;
   "release verify-asset")
@@ -72,25 +76,44 @@ case "$operation" in
   *) exit 2 ;;
 esac
 `)
+	// The scripts beside a changelog of their own.
+	repo := t.TempDir()
+	writeTestFile(t, filepath.Join(repo, "CHANGELOG.md"), "# Changelog\n\n## 0.4.0\n\nNot released yet.\n\n## 0.3.0\n\nWhat 0.3.0 brings.\n\n### Updating\n\nHow.\n\n## 0.2.0\n\nOld.\n")
+	for _, name := range []string{"publish-github-release.sh", "release-notes.sh"} {
+		script, err := os.ReadFile(filepath.Join("..", "..", "scripts", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(repo, "scripts"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeExecutableTestFile(t, filepath.Join(repo, "scripts", name), string(script))
+	}
+	const says = "What 0.3.0 brings.\n\n### Updating\n\nHow.\n"
 	for _, test := range []struct {
-		state   string
-		changes string // what is done to the release
-		ends    string // the state it is left in
+		tag, state string
+		changes    string // what is done to the release
+		ends       string // the state it is left in
+		says       string // the end of its text
 	}{
-		{"missing", "create upload edit", "immutable"},
-		{"draft", "delete create upload edit", "immutable"},
-		{"immutable", "", "immutable"},
-		{"mutable", "", "mutable"},
-		{"no access", "", "no access"},
+		{"v0.3.0", "missing", "create upload edit", "immutable", says},
+		{"v0.3.0", "draft", "delete create upload edit", "immutable", says},
+		{"v0.3.0", "immutable", "", "immutable", ""},
+		{"v0.3.0", "mutable", "", "mutable", ""},
+		{"v0.3.0", "no access", "", "no access", ""},
+		{"v0.3.0-rc.1", "missing", "create upload edit", "immutable", "`SUBROUTER_VERSION=0.3.0-rc.1` before install.sh does.\n\n" + says},
+		{"v0.5.0-rc.1", "missing", "create upload edit", "immutable", "`SUBROUTER_VERSION=0.5.0-rc.1` before install.sh does.\n"},
+		{"v0.4.0", "missing", "", "missing", ""}, // its section says that it is not out
+		{"v0.5.0", "missing", "", "missing", ""}, // and this one has none
 	} {
-		t.Run(test.state, func(t *testing.T) {
+		t.Run(test.tag+" "+test.state, func(t *testing.T) {
 			dir := t.TempDir()
 			writeTestFile(t, filepath.Join(dir, "state"), test.state+"\n")
 			writeTestFile(t, filepath.Join(dir, "late"), "")
-			command := exec.Command(mustLookPath(t, "bash"), filepath.Join("..", "..", "scripts", "publish-github-release.sh"), assetDir)
+			command := exec.Command(mustLookPath(t, "bash"), filepath.Join(repo, "scripts", "publish-github-release.sh"), assetDir)
 			command.Env = append(os.Environ(),
 				"PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"),
-				"GH_REPO=discordwell/subrouter", "TAG_NAME=v0.1.52", "SOURCE_COMMIT="+strings.Repeat("b", 40),
+				"GH_REPO=discordwell/subrouter", "TAG_NAME="+test.tag, "SOURCE_COMMIT="+strings.Repeat("b", 40),
 				"FAKE_DIR="+dir, "FAKE_ASSET_DIR="+assetDir, fmt.Sprintf("FAKE_DIGEST=%x", digest))
 			output, err := command.CombinedOutput()
 			calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
@@ -102,8 +125,11 @@ esac
 			}
 			state, _ := os.ReadFile(filepath.Join(dir, "state"))
 			if (err == nil) != (test.ends == "immutable") || strings.Join(changes, " ") != test.changes || strings.TrimSpace(string(state)) != test.ends ||
-				strings.Contains(string(calls), "--clobber") || err == nil && !strings.Contains(string(calls), "release verify-asset") {
+				strings.Contains(string(calls), "--clobber") || strings.Count(string(calls), "--prerelease --latest=false") != map[bool]int{true: 2}[strings.Contains(test.tag, "-")] || err == nil && !strings.Contains(string(calls), "release verify-asset") {
 				t.Fatalf("ended with %v, after %q the release is %s\n%s\ncalls:\n%s", err, changes, state, output, calls)
+			}
+			if notes, _ := os.ReadFile(filepath.Join(dir, "notes")); !strings.HasSuffix(string(notes), test.says) || test.tag == "v0.3.0" && string(notes) != test.says {
+				t.Errorf("the release says %q, want %q", notes, test.says)
 			}
 		})
 	}

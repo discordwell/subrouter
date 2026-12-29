@@ -1886,6 +1886,7 @@ func TestNewer(t *testing.T) {
 	for pair, want := range map[string]bool{
 		"v0.4.1 0.4.0": true, "v0.10.0 v0.9.9": true, "v1.0.0 0.99.99": true, "v0.4.0 0.4.0": false, "v0.4.0 v0.4.1": false,
 		"v0.4.0 devel+0123": false, "releases 0.4.0": false,
+		"v0.3.0 0.3.0-rc.1": true, "v0.3.1 0.3.0-rc.1": true, "v0.3.0 v0.4.0-rc.1": false, "v0.4.0-rc.1 v0.3.0": false,
 	} {
 		if release, than, _ := strings.Cut(pair, " "); newer(release, than) != want {
 			t.Errorf("newer(%s) = %t", pair, !want)

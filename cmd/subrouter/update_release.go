@@ -26,6 +26,9 @@ var quietDownload = time.Minute
 
 var releaseName = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)$`)
 
+// trialName is a release's number with a word behind it, such as v0.3.0-rc.1: what comes before that release (scripts/release-notes.sh).
+var trialName = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)-[0-9A-Za-z.-]+$`)
+
 func newestRelease(ctx context.Context) (string, error) {
 	page, err := get(ctx, http.MethodHead, releases+"latest")
 	if err != nil {
@@ -35,10 +38,13 @@ func newestRelease(ctx context.Context) (string, error) {
 	return path.Base(page.Request.URL.Path), nil // where GitHub sent this request on to
 }
 
-// newer is whether both are plain release numbers, and the first the higher one.
+// newer is whether the first is a plain release number, and higher than the other or the release that the other one was a trial of.
 func newer(release, than string) bool {
-	a, b := releaseName.FindStringSubmatch(release), releaseName.FindStringSubmatch(than)
-	if a == nil || b == nil {
+	a, b, trial := releaseName.FindStringSubmatch(release), releaseName.FindStringSubmatch(than), trialName.FindStringSubmatch(than)
+	switch {
+	case a != nil && trial != nil:
+		return slices.Equal(a[1:], trial[1:]) || newer(release, strings.Join(trial[1:], "."))
+	case a == nil || b == nil:
 		return false
 	}
 	return slices.CompareFunc(a[1:], b[1:], func(x, y string) int { return cmp.Or(cmp.Compare(len(x), len(y)), cmp.Compare(x, y)) }) > 0

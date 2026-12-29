@@ -56,7 +56,11 @@ func TestCodexClientRecoversRetryableQuotaClose(t *testing.T) {
 	server.Accounts = append(server.Accounts, accounts.Account{ID: "b@example.com", AuthMode: accounts.AuthModeOAuth, Token: "another-token"})
 	daemon := newProxyTestServer(t, server.Handler())
 
-	home := t.TempDir()
+	home, err := os.MkdirTemp("", "codex-home-") // not of the test, since a git that Codex started may still write there when it has ended
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
 	config := `model_provider = "stub"
 model = "gpt-5.6-sol"
 [model_providers.stub]
