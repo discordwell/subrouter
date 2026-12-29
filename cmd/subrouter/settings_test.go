@@ -293,22 +293,27 @@ func TestAMachineFromBeforeGoesOnWithWhatItHad(t *testing.T) {
 		env   string
 		put   func(t *testing.T, stateDir string)
 		file  string // what config.json says then
-		names string // what the log says of the rest
+		rows  string // and access-tokens.json, each with its role
+		names string // what the log says of it
 	}{
-		"the last release":            {args: "--addr 127.0.0.1:31415", put: inFile("cloud.json", `{"version":1,"localProxyToken":"s3cret","credentialSource":"local"}`), file: `{"token":"s3cret"}`},
-		"another port":                {args: "--addr 127.0.0.1:4444", file: `{"listen":"127.0.0.1:4444"}`},
-		"an address for others":       {args: "--addr 0.0.0.0:4444", env: "SUBROUTER_ADMIN_TOKEN=s3cret", file: `{"listen":"127.0.0.1:4444"}`, names: `SUBROUTER_ADMIN_TOKEN subrouter\ token\ mint sr\ config\ set\ listen\ 0.0.0.0:4444"`},
-		"a public address":            {args: "--public-addr 0.0.0.0:31416", file: `{}`, names: "0.0.0.0:31416 public_listen"},
-		"tokens as flags":             {args: "--admin-token s3cret --account-import-token s3cret", file: `{}`, names: "--admin-token --account-import-token"},
-		"a shared token for turns":    {env: "SUBROUTER_PROXY_TOKEN=s3cret", file: `{"token":"s3cret"}`},
-		"a token's file":              {env: "SUBROUTER_PROXY_TOKEN_FILE=/nowhere", file: `{}`, names: "SUBROUTER_PROXY_TOKEN_FILE"},
-		"who comes over Tailscale":    {args: "--tailscale-auth --tailscale-auth-users me@example.com --tailscale-cli /bin/false", file: `{"tailscale_access":{"users":["me@example.com"]}}`},
-		"Tailscale switched off":      {args: "--tailscale-auth=false --tailscale-auth-users me@example.com", file: ``},
-		"variables":                   {env: "GOMEMLIMIT=2500MiB SUBROUTER_IDENTITY_ACCOUNT=me SUBROUTER_AUTO_RESET=shadow", file: `{"identity":"me","memory":"2500MiB"}`},
-		"a value that is none":        {env: "GOMEMLIMIT=off", file: `{}`, names: "GOMEMLIMIT"},
-		"another machine":             {put: inFile("codex/servers.json", `{"servers":[]}`), file: `{}`, names: "servers.json sr\\ box\\ add"},
-		"behind a flag of upstream's": {args: "--antigravity-local-credential --unix-socket /tmp/x.sock", file: `{"claude_socket":"/tmp/x.sock"}`},
-		"a new machine":               {},
+		"the last release":             {args: "--addr 127.0.0.1:31415", put: inFile("cloud.json", `{"version":1,"localProxyToken":"s3cret","credentialSource":"local"}`), file: `{"token":"s3cret"}`, rows: "shared-proxy:membership"},
+		"a token that nobody asks for": {put: inFile("cloud.json", `{"version":1,"localProxyToken":"s3cret"}`)},
+		"another port":                 {args: "--addr 127.0.0.1:4444", file: `{"listen":"127.0.0.1:4444"}`},
+		"others, and an administrator": {args: "--addr 0.0.0.0:4444", env: "SUBROUTER_ADMIN_TOKEN=s3cret", file: `{"listen":"0.0.0.0:4444"}`, rows: "shared-admin:admin", names: `mint\ <name>\ --role\ membership`},
+		"others, and no token at all":  {args: "--addr 0.0.0.0:4444", file: `{"listen":"0.0.0.0:4444"}`, rows: "nobody:admin:revoked", names: `mint\ <name>\ --role\ membership mint\ <name>\ --role\ admin`},
+		"others, and every token":      {args: "--addr 0.0.0.0:4444 --admin-token s3cret-a --account-import-token s3cret-i", env: "SUBROUTER_PROXY_TOKEN=s3cret", file: `{"listen":"0.0.0.0:4444","token":"s3cret"}`, rows: "shared-admin:admin shared-import:import shared-proxy:membership"},
+		"a server of tenants":          {args: "--multi-tenant --addr 0.0.0.0:4444 --admin-token s3cret", env: "SUBROUTER_PROXY_TOKEN=s3cret-p", file: `{"listen":"0.0.0.0:4444"}`},
+		"a public address":             {args: "--public-addr 0.0.0.0:31416", file: `{}`, names: "0.0.0.0:31416 public_listen"},
+		"a token's file":               {env: "SUBROUTER_PROXY_TOKEN_FILE=/nowhere", file: `{"token":"RANDOM"}`, rows: "nobody:membership:revoked", names: `SUBROUTER_PROXY_TOKEN_FILE sr\ config\ set\ token`},
+		"who comes over Tailscale":     {args: "--tailscale-auth --tailscale-auth-users me@example.com --tailscale-cli /bin/false", file: `{"tailscale_access":{"users":["me@example.com"]}}`},
+		"everybody over Tailscale":     {env: "SUBROUTER_TAILSCALE_AUTH=1", file: `{}`, names: "tailscale_access.users"},
+		"Tailscale switched off":       {args: "--tailscale-auth=false --tailscale-auth-users me@example.com", file: ``},
+		"variables":                    {env: "GOMEMLIMIT=2500MiB SUBROUTER_IDENTITY_ACCOUNT=me SUBROUTER_AUTO_RESET=shadow", file: `{"identity":"me","memory":"2500MiB"}`},
+		"a value that is none":         {env: "GOMEMLIMIT=off", file: `{}`, names: "GOMEMLIMIT"},
+		"servers of before": {put: inFile("codex/servers.json", `{"servers":[{"name":"team","url":"http://100.64.0.9:31415/v1","adminToken":"s3cret"},{"name":"office","url":"http://192.168.1.9:31415"},{"name":"guests","url":"https://router.example.com","tenantKey":"s3cret"}],"default":"team"}`),
+			file: `{"boxes":[{"name":"team","address":"http://100.64.0.9:31415","admin_token":"s3cret"}]}`, names: `team office guests --role\ peer`},
+		"flags of upstream's": {args: "--antigravity-local-credential --unix-socket /tmp/x.sock --min-new-session-headroom 0.2", file: `{"claude_socket":"/tmp/x.sock"}`, names: "--min-new-session-headroom"},
+		"a new machine":       {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			restoreRules(t)
@@ -322,21 +327,37 @@ func TestAMachineFromBeforeGoesOnWithWhatItHad(t *testing.T) {
 			}
 			log := captureDefaultLog(t)
 			args := append([]string{"--sessions", filepath.Join(stateDir, "sessions.json"), "--cloud-config", filepath.Join(stateDir, "cloud.json")}, strings.Fields(c.args)...)
-			ranWith(t, args...)
+			w := ranWith(t, args...)
 			body, _ := os.ReadFile(config.PathIn(stateDir))
-			if got := strings.Join(strings.Fields(string(body)), ""); got != c.file {
+			got := strings.Join(strings.Fields(string(body)), "")
+			if strings.Contains(c.file, "RANDOM") && len(w.settings.Token) > 20 {
+				got = strings.ReplaceAll(got, string(w.settings.Token), "RANDOM")
+			}
+			if got != c.file {
 				t.Errorf("config.json says %s, want %s", got, c.file)
+			}
+			tokens, _ := (accesstoken.Store{Path: accesstoken.PathIn(stateDir)}).List()
+			var rows []string
+			for _, row := range tokens {
+				said := row.Name + ":" + string(row.Role)
+				if row.Revoked {
+					said += ":revoked"
+				}
+				rows = append(rows, said)
+			}
+			if strings.Join(rows, " ") != c.rows {
+				t.Errorf("the tokens are %q, want %q", rows, c.rows)
 			}
 			for one := range strings.FieldsSeq(strings.ReplaceAll(c.names, `\ `, "\x00")) {
 				if one = strings.ReplaceAll(one, "\x00", " "); !strings.Contains(log.String(), one) {
 					t.Errorf("the log does not say %q:\n%s", one, log)
 				}
 			}
-			if strings.Contains(log.String(), "s3cret") {
-				t.Errorf("the log says a token:\n%s", log)
+			if notes := settingsNotes(w.settingsReport(), "sr"); strings.Contains(log.String()+strings.Join(notes, ""), "s3cret") {
+				t.Errorf("a token is said:\n%s\n%q", log, notes)
 			}
 			log.Reset()
-			if ranWith(t, args...); strings.Contains(log.String(), "taken over") {
+			if ranWith(t, args...); strings.Contains(log.String(), "from before") {
 				t.Errorf("the next start says it again:\n%s", log)
 			}
 		})

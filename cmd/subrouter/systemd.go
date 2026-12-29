@@ -239,7 +239,10 @@ func (s *systemd) places() oldPlaces {
 		}
 	}
 	if s.server != nil {
-		defaults, _ := os.ReadFile(systemdDefaultPath(s.name))
+		defaults, err := os.ReadFile(systemdDefaultPath(s.name))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			was.unread = systemdDefaultPath(s.name)
+		}
 		for line := range strings.Lines(string(defaults)) {
 			if name := systemdEnvironmentKey(line); name != "" {
 				was.env[name] = readDefaultValue(systemdDefaultPath(s.name), name)
@@ -282,7 +285,7 @@ func (s *systemd) files() ([]serviceFile, error) {
 		return nil, err
 	}
 	previous, _ := os.ReadFile(s.unit())
-	unit, kept := keepUnitLines(unit, string(previous), "StartLimitIntervalSec=60", "StartLimitBurst=5", "BindReadOnlyPaths="+systemdQuote(was.cloudConfig),
+	unit, kept := keepUnitLines(unit, string(previous), was.isMoved, "StartLimitIntervalSec=60", "StartLimitBurst=5", "BindReadOnlyPaths="+systemdQuote(was.cloudConfig),
 		"ReadWritePaths="+systemdQuote(s.state)+" "+systemdQuote(filepath.Join(s.home, ".config", "subrouter"))+" "+systemdQuote("-"+filepath.Join(s.home, ".codex-accounts")))
 	return []serviceFile{{path: s.unit(), body: unit, mode: 0o600, kept: kept, hides: hides}}, nil
 }
@@ -307,7 +310,7 @@ func unitLines(body string) (lines []unitLine) {
 // the end of its section, where it counts beside ours or in place of it. gone are the lines that a build before this one wrote: one that
 // render writes no more has to stand there, or it is taken for a person's and stays for ever. A unit that has all of ours already stays as
 // it is, to the byte.
-func keepUnitLines(rendered, previous string, gone ...string) (whole string, kept map[string]string) {
+func keepUnitLines(rendered, previous string, moved func(name string) bool, gone ...string) (whole string, kept map[string]string) {
 	ours, found, asItIs := unitLines(rendered), 0, true
 	kept = map[string]string{}
 	added := map[string]string{}
@@ -324,7 +327,7 @@ func keepUnitLines(rendered, previous string, gone ...string) (whole string, kep
 		}
 		if key == "Environment" {
 			words := systemdWords(value)
-			stay := slices.DeleteFunc(slices.Clone(words), func(word string) bool { name, _, _ := strings.Cut(word, "="); return name == "HOME" || isMoved(name) })
+			stay := slices.DeleteFunc(slices.Clone(words), func(word string) bool { name, _, _ := strings.Cut(word, "="); return name == "HOME" || moved(name) })
 			if len(stay) < len(words) {
 				if asItIs = false; len(stay) == 0 {
 					continue
@@ -458,8 +461,9 @@ func (s *systemd) prepare() error {
 	if err := s.runner.Run("chown", append([]string{u.User + ":" + u.Group}, folders...)...); err != nil {
 		return err
 	}
-	// The daemon could not read a config.json that root began before the folder had its owner. -h, since the service may have made a link of it.
-	for _, file := range config.Files(s.home) {
+	// The daemon could not read a config.json and the tokens that root began before the folder had its owner. -h, since the service may have made a link of it.
+	tokens := s.places().tokens().Path
+	for _, file := range append(config.Files(s.home), config.PathIn(s.home)+".lock", filepath.Join(s.home, begunFile), tokens, tokens+".lock") {
 		if _, err := os.Lstat(file); err == nil {
 			if err := s.runner.Run("chown", "-h", u.User+":"+u.Group, file); err != nil {
 				return err

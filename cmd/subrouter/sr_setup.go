@@ -294,7 +294,10 @@ func runDoctorWith(ctx context.Context, controller service, controllerErr error,
 		}
 	}
 	if report, available, err := fetchSettings(srRunner{store: store, client: client}, ctx, true); err == nil && available {
-		for _, note := range settingsNotes(report, programBase()) {
+		if note := begunNote(report); note != "" {
+			checks = append(checks, doctorCheck{"ok", "settings", note})
+		}
+		for _, note := range settingsNotes(untilActed(report), programBase()) {
 			checks = append(checks, doctorCheck{"warn", "settings", note})
 		}
 		now := supervisorNow(ctx, report)

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/config"
 )
@@ -24,6 +25,8 @@ type SettingsReport struct {
 	TokenGone bool `json:"token_gone,omitempty"`
 	// OldTokenGood: a token that the file named since this worker started, and names no more, is good until the next one.
 	OldTokenGood bool `json:"old_token_good,omitempty"`
+	// Begun is there for a week after config.json was begun from the places before it.
+	Begun *Begun `json:"begun,omitempty"`
 	// Untold is why the address that the supervisor opens cannot be told, where it can't.
 	Untold string `json:"untold,omitempty"`
 	// Ways has each box that takes commands from here, when it was asked for (?ways=1).
@@ -43,6 +46,15 @@ type SettingsReport struct {
 	// (Judge). Both are null where the build does not say it.
 	Logins  []string `json:"logins"`
 	Callers []Caller `json:"callers"`
+}
+
+// Begun is what became of the settings of a machine that had them elsewhere before it had config.json.
+type Begun struct {
+	At    time.Time `json:"at"`
+	Taken []string  `json:"taken,omitempty"`     // each setting and its place
+	Left  []string  `json:"not_taken,omitempty"` // what a person has to look at, a sentence each
+	Gone  []string  `json:"gone,omitempty"`      // what has nothing to do any more
+	Acted bool      `json:"acted,omitempty"`     // somebody has changed the settings or the tokens since
 }
 
 // word is the report for the health body, which the public address serves too: that something is wrong, and not what.

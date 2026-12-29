@@ -165,8 +165,13 @@ func supervise(args []string) error {
 		return err
 	}
 	if given == nil { // the addresses are read from the file here, and not first by the worker
-		flags := flagsIn(args)
-		oldPlaces{flags: flags, env: environment(), stateDir: storepath.StateDir(), cloudConfig: flags["cloud-config"]}.beginSaying()
+		words, env := slices.Clone(args), environment()
+		if more, workers, err := resolveWorkerLaunch(config); err == nil && config.WorkerConfig != "" { // else the first worker's start says it
+			words = append(words, more...)
+			maps.Copy(env, workers)
+		}
+		flags := flagsIn(words)
+		oldPlaces{flags: flags, env: env, stateDir: storepath.StateDir(), cloudConfig: flags["cloud-config"]}.beginSaying()
 	}
 	// Asked for before the first address is open, as in a worker (askForSignals).
 	signals := make(chan os.Signal, 2)
@@ -262,7 +267,18 @@ func parseSupervisorConfig(args []string) (supervisorConfig, error) {
 	flags.StringVar(&config.ControlSocket, "control-socket", "/var/run/subrouter-supervisor.sock", "permissioned supervisor control socket")
 	flags.StringVar(&config.WorkerBin, "worker-bin", "", "replaceable subrouter worker binary")
 	flags.StringVar(&config.WorkerConfig, "worker-config", "", "absolute JSON file with worker args and env, re-read for every worker generation")
-	flags.Func("local-data-socket", "no longer read", func(string) error { return nil })
+	for _, name := range []string{"local-data-socket", "release-state", "upgrade-inhibit-file"} { // upstream's; the log says what became of each
+		flags.String(name, "", "no longer read")
+	}
+	// What these ask for changes what comes in at the address, so a supervisor that went on without would serve nobody.
+	flags.BoolFunc("expect-proxy-protocol", "gone", func(string) error {
+		return errors.New("subrouter front is gone, and nothing else writes that line before a connection. Take the word out, and have the supervisor listen where the front did")
+	})
+	for _, name := range []string{"takeover-listener-pid", "takeover-listener-fd"} {
+		flags.Func(name, "gone", func(string) error {
+			return errors.New("no address is taken out of a running process any more. Stop that one, and start this without the word")
+		})
+	}
 	flags.DurationVar(&config.ReadyTimeout, "ready-timeout", 30*time.Second, "maximum time for a new worker to become ready")
 	flags.DurationVar(&config.DrainTimeout, "drain-timeout", 10*time.Minute, "how long the workers may finish their answers when the supervisor stops")
 	flags.DurationVar(&config.WorkerStopGrace, "worker-stop-grace", 2*time.Minute, "how long they may take beyond that; a worker waits for a login that it renews (accounts.Exchange)")

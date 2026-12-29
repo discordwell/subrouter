@@ -90,8 +90,8 @@ func install(s service, how installation) error {
 	}
 	if how.dryRun {
 		if old := s.places(); !old.silent() {
-			_, left := old.into(&config.Settings{})
-			tellLeft(how.errOut, left)
+			first := config.Default()
+			tellLeft(how.errOut, old.into(&first).Left)
 		}
 		for _, file := range files {
 			for _, part := range slices.Sorted(maps.Keys(file.kept)) {
@@ -352,9 +352,10 @@ func serveWords(home string, before []string, asked map[string]string) ([]string
 	}
 	words, parser := []string{"--cloud-config", cloud}, (&worker{}).parser()
 	old, _ := splitWords(before, parser)
+	was := oldPlaces{flags: flagsIn(before)}
 	for _, flag := range old {
 		_, now := asked[flag.name]
-		if its := parser.Lookup(flag.name); now || its == nil || flag.name == "cloud-config" || movedTo["--"+flag.name] != "" || movedAway["--"+flag.name] != "" ||
+		if its := parser.Lookup(flag.name); now || its == nil || flag.name == "cloud-config" || was.isMoved("--"+flag.name) ||
 			its.Value.Set(flag.value) != nil || its.Value.String() == its.DefValue {
 			continue
 		}

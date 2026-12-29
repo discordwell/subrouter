@@ -75,7 +75,7 @@ func (r srRunner) showConfig(ctx context.Context) error {
 		if loadErr != nil {
 			return loadErr
 		}
-		report = proxy.SettingsReport{Settings: settings.Masked(), Problems: problems}
+		report = proxy.SettingsReport{Settings: settings.Masked(), Problems: problems, Begun: begunIn(stateDir, accesstoken.PathIn(stateDir))}
 		if broken != nil {
 			report.Broken = broken.Error()
 		}
@@ -84,8 +84,10 @@ func (r srRunner) showConfig(ctx context.Context) error {
 	if err := r.printSettings(report); err != nil {
 		return err
 	}
-	for _, line := range settingsNotes(report, r.programOrSubrouter()) {
-		fmt.Fprintln(r.out, line)
+	for _, line := range append([]string{begunNote(report)}, settingsNotes(report, r.programOrSubrouter())...) {
+		if line != "" {
+			fmt.Fprintln(r.out, line)
+		}
 	}
 	return nil
 }
@@ -177,7 +179,7 @@ func (r srRunner) printSettingsNotes(ctx context.Context) {
 	}
 	// A box with one way in works, so sr doctor and sr box say that.
 	works := func(note string) bool { return strings.Contains(note, oneWayIn) }
-	if notes := slices.DeleteFunc(settingsNotes(report, r.programOrSubrouter()), works); len(notes) > 0 {
+	if notes := slices.DeleteFunc(settingsNotes(untilActed(report), r.programOrSubrouter()), works); len(notes) > 0 {
 		fmt.Fprintf(r.out, "\nSettings of this machine:\n  %s\n", strings.Join(notes, "\n  "))
 	}
 	now := supervisorNow(ctx, report)
@@ -267,7 +269,33 @@ func settingsNotes(report proxy.SettingsReport, program string) (lines []string)
 	if len(report.Waiting) > 0 {
 		lines = append(lines, fmt.Sprintf("Changed since the daemon started: %s. %s", strings.Join(report.Waiting, ", "), nextWorker(report, program)))
 	}
+	if report.Begun != nil {
+		for _, left := range report.Begun.Left {
+			lines = append(lines, "From before config.json, "+left)
+		}
+	}
 	return append(lines, boxNotes(report)...)
+}
+
+// begunNote says what config.json has from the places before it, and what of them nothing sets any more. "" is a file that was not
+// begun so.
+func begunNote(report proxy.SettingsReport) string {
+	if report.Begun == nil {
+		return ""
+	}
+	note := "config.json was begun on " + report.Begun.At.Local().Format("Jan 2") + " with the settings from before: " + cmp.Or(strings.Join(report.Begun.Taken, ", "), "none") + "."
+	if len(report.Begun.Gone) > 0 {
+		note += " These set nothing any more: " + strings.Join(report.Begun.Gone, ", ") + "."
+	}
+	return note + " All of it stands where it stood, for the build before."
+}
+
+// untilActed is the report without what stood elsewhere before, once somebody has changed the settings or the tokens.
+func untilActed(report proxy.SettingsReport) proxy.SettingsReport {
+	if report.Begun != nil && report.Begun.Acted {
+		report.Begun = nil
+	}
+	return report
 }
 
 const tokenGone = "config.json has no token any more, and that counts at once: every program on this machine gets turns without a token."

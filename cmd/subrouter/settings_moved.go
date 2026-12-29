@@ -2,55 +2,98 @@ package main
 
 import (
 	"cmp"
+	"context"
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/fsutil"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // Until December 2026 the settings stood in the service's flags and environment, in cloud.json and in files beside it, and the last
 // release and upstream's program still write them there. A machine without config.json gets one from them, once, from whoever comes
-// first: serve, a supervisor, an installer or sr config (oldPlaces.begin). After that nobody goes by them.
+// first: serve, a supervisor, an installer or sr config (oldPlaces.begin). After that nobody goes by them, and they stay as they were,
+// so the build before finds all of it again.
 
-// movedTo is what each of them is called in config.json.
+// movedTo is what each of them is called in config.json, or whose row it is in access-tokens.json.
 var movedTo = map[string]string{
 	"--addr": "listen", "--public-addr": "public_listen", "--public-admin": "public_admin", "SUBROUTER_PUBLIC_ADMIN": "public_admin",
 	"--unix-socket": "claude_socket", "SUBROUTER_CLAUDE_SOCKET": "claude_socket",
 	"--tailscale-auth-users": "tailscale_access.users", "--tailscale-auth-tags": "tailscale_access.tags",
 	"SUBROUTER_PROXY_TOKEN": "token", "SUBROUTER_PROXY_TOKEN_FILE": "token", "cloud.json": "token",
+	"--admin-token": sharedAdmin, "SUBROUTER_ADMIN_TOKEN": sharedAdmin, "SUBROUTER_ADMIN_TOKEN_FILE": sharedAdmin,
+	"--account-import-token": sharedImport, "SUBROUTER_ACCOUNT_IMPORT_TOKEN": sharedImport, "SUBROUTER_ACCOUNT_IMPORT_TOKEN_FILE": sharedImport,
 	"SUBROUTER_IDENTITY_ACCOUNT": "identity", "SUBROUTER_CLAUDE_CODE_VERSION": "claude_code_version", "SUBROUTER_LOG_LEVEL": "log_level",
 	"SUBROUTER_AUTO_RESET": "claim_resets", "SUBROUTER_SELF_START_WEEK": "start_codex_weeks", "GOMEMLIMIT": "memory",
+	serversFile: "boxes", oldSessions: "sessions.json",
 }
 
+// A secret that several callers had becomes an access token with a name, an end and the right that it had.
 const (
-	eachItsOwn = "a shared token opens nothing any more. Each administrator gets a token of their own: subrouter token mint <name> --role admin"
-	asABox     = "another machine is a box now: sr box add"
+	sharedProxy, sharedAdmin, sharedImport = "shared-proxy", "shared-admin", "shared-import"
+
+	serversFile = "codex/servers.json"
+	oldSessions = "~/.subrouter/sessions.json"
+)
+
+const (
+	asABox    = "another machine is a box now: sr box add"
+	noGoogle  = "Google allows this login in its own program alone: sr naked agy"
+	fixedNow  = "it goes as it did by default, and nothing sets it any more"
+	theirWait = "how long a turn waits for a busy provider, and when it goes to another account, is no setting any more"
+	itsTrial  = "a new build is on trial with all turns, and the one before comes back by itself"
 )
 
 // movedAway is what a person does about the others.
 var movedAway = map[string]string{
-	"--admin-token": eachItsOwn, "SUBROUTER_ADMIN_TOKEN": eachItsOwn, "SUBROUTER_ADMIN_TOKEN_FILE": eachItsOwn,
-	"--account-import-token": eachItsOwn, "SUBROUTER_ACCOUNT_IMPORT_TOKEN": eachItsOwn, "SUBROUTER_ACCOUNT_IMPORT_TOKEN_FILE": eachItsOwn,
-	"SUBROUTER_REMOTE_POOL": asABox, "SUBROUTER_REMOTE_POOLS_FILE": asABox, "SUBROUTER_PEER_TAILNET": asABox, "SUBROUTER_SHARED_CLIENTS": asABox,
-	"peers.json": asABox, "codex/servers.json": asABox,
+	"--tailscale-auth":      "it let every machine of the tailnet command this one, and has to name somebody now: sr config set tailscale_access.users <login>",
+	"SUBROUTER_REMOTE_POOL": asABox, "SUBROUTER_REMOTE_POOLS_FILE": asABox, "SUBROUTER_PEER_TAILNET": asABox, "SUBROUTER_SHARED_CLIENTS": asABox, "peers.json": asABox,
 	"SUBROUTER_RESERVED_ACCOUNTS": "sr config set accounts.<name>.keep <share>", "SUBROUTER_PIN_ONLY_ACCOUNTS": "sr config set accounts.<name>.pinned_only true",
-	"admission.json": "sr config shows how many turns run at once on an account",
+	"--reset-credit-autospend": "sr config set claim_resets true has the daemon use saved resets by itself, Claude's too",
 }
 
-// isMoved reports a variable of a service that a build of now does not read, since config.json has its setting or nothing has.
-func isMoved(name string) bool {
-	return movedTo[name] != "" || movedAway[name] != "" || name == "SUBROUTER_TAILSCALE_AUTH"
+// goneSince is what holds in the place of those that nothing sets any more. Nobody has to do anything about them.
+var goneSince = map[string]string{
+	"admission.json": "sr config shows how many turns run at once on an account",
+	// Upstream's.
+	"--reset-credit-interval": fixedNow, "--stack-legacy-key-grace": fixedNow, "SUBROUTER_FABLE_CACHE_1H_OFF": fixedNow,
+	"--min-new-session-headroom": "each new chat goes where most of a week would be lost",
+	"--antigravity-upstream":     noGoogle, "--antigravity-local-credential": noGoogle, "SUBROUTER_ANTIGRAVITY_CLIENT_ID": noGoogle, "SUBROUTER_ANTIGRAVITY_CLIENT_SECRET": noGoogle,
+	"--local-data-socket": "commands go over control.sock in the state folder",
+	"--release-state":     itsTrial, "SUBROUTER_RELEASE_STATE": itsTrial,
+	"--upgrade-inhibit-file":            "no update comes by itself, so no file holds one back",
+	"SUBROUTER_HOST_ID":                 "a login lies on one machine alone, and no name claims it",
+	"SUBROUTER_CODEX_OVERLOAD_FAILOVER": theirWait, "SUBROUTER_CODEX_OVERLOAD_FAILOVER_MAX_INPUT": theirWait, "SUBROUTER_CODEX_OVERLOAD_MARK_TTL": theirWait, "SUBROUTER_CODEX_OVERLOAD_MAX_ACCOUNTS": theirWait,
+	"SUBROUTER_CODEX_CAPACITY_RETRY_MAX_WAIT": theirWait, "SUBROUTER_CODEX_CAPACITY_RETRY_INTERVAL": theirWait,
+	"SUBROUTER_CLAUDE_OVERLOAD_REROUTE": theirWait, "SUBROUTER_CLAUDE_OVERLOAD_MAX_WAIT": theirWait, "SUBROUTER_CLAUDE_OVERLOAD_RETRY_INTERVAL": theirWait,
 }
+
+// isMoved reports a flag or a variable of a service that a build of now does not read, since config.json has its setting or nothing has.
+// A server of tenants goes on reading its tokens there.
+func (o oldPlaces) isMoved(name string) bool {
+	return wasSetting(name) && !(o.tenants() && isToken(name))
+}
+
+func wasSetting(name string) bool {
+	return movedTo[name]+movedAway[name]+goneSince[name] != "" || name == "SUBROUTER_TAILSCALE_AUTH"
+}
+
+func isToken(name string) bool { return strings.Contains(strings.ToLower(name), "token") }
 
 // oldPlaces is where a daemon had its settings: the flags that it is started with, its environment, and the files beside it.
 type oldPlaces struct {
@@ -63,8 +106,7 @@ type oldPlaces struct {
 // say is each of them that still says something, by its name.
 func (o oldPlaces) say() map[string]string {
 	says := map[string]string{}
-	names := slices.Concat(slices.Collect(maps.Keys(movedTo)), slices.Collect(maps.Keys(movedAway)))
-	for _, name := range names {
+	for _, name := range slices.Concat(slices.Collect(maps.Keys(movedTo)), slices.Collect(maps.Keys(movedAway)), slices.Collect(maps.Keys(goneSince))) {
 		value := o.env[name]
 		if flag, isFlag := strings.CutPrefix(name, "--"); isFlag {
 			value = o.flags[flag]
@@ -76,26 +118,72 @@ func (o oldPlaces) say() map[string]string {
 	if says["--addr"] == config.DefaultListen {
 		delete(says, "--addr")
 	}
-	if !truthy(cmp.Or(o.flags["tailscale-auth"], o.env["SUBROUTER_TAILSCALE_AUTH"])) {
+	if on := cmp.Or(says["--tailscale-auth"], o.env["SUBROUTER_TAILSCALE_AUTH"]); !truthy(on) {
+		delete(says, "--tailscale-auth")
 		delete(says, "--tailscale-auth-users")
 		delete(says, "--tailscale-auth-tags")
+	} else if says["--tailscale-auth"] = on; says["--tailscale-auth-users"]+says["--tailscale-auth-tags"] != "" {
+		delete(says, "--tailscale-auth")
+	}
+	for name, nothing := range map[string][]string{"--reset-credit-autospend": {"off", "warn"}, "--antigravity-local-credential": {"true", "false"}} {
+		if slices.Contains(nothing, says[name]) {
+			delete(says, name)
+		}
 	}
 	if o.tenants() { // it has its tokens there (readSecrets)
-		maps.DeleteFunc(says, func(name, _ string) bool { return strings.Contains(strings.ToLower(name), "token") })
+		maps.DeleteFunc(says, func(name, _ string) bool { return isToken(name) })
 	}
-	if cloud, err := broker.LoadConfigRaw(o.cloudConfig); err == nil && cloud.LocalProxyToken != "" {
-		says["cloud.json"] = cloud.LocalProxyToken
+	if cloud, err := broker.LoadConfigRaw(o.cloudConfig); err == nil {
+		cloud.CredentialSource = broker.CredentialSource(cmp.Or(o.flags["cloud-credential-source"], string(cloud.CredentialSource)))
+		if cloud.EffectiveCredentialSource() == broker.CredentialSourceLocal || cloud.TeamModeReady() { // else it stood there and nobody was asked for it
+			says["cloud.json"] = cloud.LocalProxyToken
+		}
+		if says["cloud.json"] == "" {
+			delete(says, "cloud.json")
+		}
 	}
-	for _, name := range []string{"admission.json", "peers.json", "codex/servers.json"} {
-		if _, err := os.Stat(filepath.Join(o.stateDir, name)); err == nil {
-			says[name] = name
+	for _, name := range []string{"admission.json", "peers.json", serversFile} {
+		if exists(filepath.Join(o.stateDir, name)) {
+			says[name] = filepath.Join(o.stateDir, name)
+		}
+	}
+	// Until December 2026 the chats' places stood there whatever the state folder was, unless --sessions said otherwise.
+	if home, err := os.UserHomeDir(); err == nil && o.env["SUBROUTER_STATE_DIR"] != "" && o.sessions() == filepath.Join(o.stateDir, "sessions.json") {
+		if old := filepath.Join(home, ".subrouter", "sessions.json"); exists(old) && !exists(o.sessions()) {
+			says[oldSessions] = old
 		}
 	}
 	return says
 }
 
+func exists(path string) bool { _, err := os.Stat(path); return err == nil }
+
+// sessions is the file of the chats' places. The access tokens lie beside it.
+func (o oldPlaces) sessions() string {
+	return cmp.Or(o.flags["sessions"], o.env["SUBROUTER_SESSIONS"], filepath.Join(o.stateDir, "sessions.json"))
+}
+
+func (o oldPlaces) tokens() accesstoken.Store {
+	return accesstoken.Store{Path: accesstoken.PathIn(filepath.Dir(o.sessions()))}
+}
+
 // tenants reports a server that others have their own accounts on.
 func (o oldPlaces) tenants() bool { return truthy(o.flags["multi-tenant"]) }
+
+// begun is what became of the settings from before, as it stays beside config.json for sr status and sr config.
+type begun struct {
+	At    time.Time `json:"at"`
+	Taken []string  `json:"taken,omitempty"`     // each setting and its place
+	Left  []string  `json:"not_taken,omitempty"` // what a person has to look at, a sentence each
+	Gone  []string  `json:"gone,omitempty"`      // what has nothing to do any more
+	rows  []accesstoken.Token
+}
+
+func (b *begun) has(role accesstoken.Role) bool {
+	return slices.ContainsFunc(b.rows, func(row accesstoken.Token) bool { return row.Role == role })
+}
+
+const begunFile = "config.begun.json"
 
 var errBegun = errors.New("somebody else began it")
 
@@ -104,57 +192,101 @@ func (o oldPlaces) silent() bool {
 	return config.Exists(o.stateDir) || len(o.say()) == 0 && o.unread == ""
 }
 
-// into puts what the old places say into settings. taken are the keys that it has from them, and left is what a person has to look at,
-// a sentence each.
-func (o oldPlaces) into(settings *config.Settings) (taken, left []string) {
-	if o.unread != "" {
-		left = append(left, o.unread+" cannot be read, so nothing of it was taken over")
-	}
+// into puts what the old places say into settings, and writes nothing.
+func (o oldPlaces) into(settings *config.Settings) (b begun) {
+	b.At = time.Now().UTC()
 	says := o.say()
-	for _, name := range slices.Sorted(maps.Keys(says)) {
-		key, value := movedTo[name], says[name]
-		if key == "" {
-			left = append(left, name+": "+movedAway[name])
-			continue
-		}
-		if err := o.take(settings, name, key, value); err != nil {
-			left = append(left, fmt.Sprintf("%s: %v", name, err))
-		} else if !slices.Contains(taken, key) {
-			taken = append(taken, key)
+	names := slices.Sorted(maps.Keys(says))
+	isAddress := func(name string) bool { return movedTo[name] == "listen" || movedTo[name] == "public_listen" }
+	for _, addresses := range []bool{false, true} { // last, since the tokens decide who may reach them
+		for _, name := range names {
+			if isAddress(name) != addresses {
+				continue
+			}
+			if gone := goneSince[name]; gone != "" {
+				b.Gone = append(b.Gone, name+" ("+gone+")")
+			} else if movedTo[name] == "" {
+				b.Left = append(b.Left, name+": "+movedAway[name])
+			} else if err := o.take(settings, &b, name, movedTo[name], says[name]); err != nil {
+				b.Left = append(b.Left, fmt.Sprintf("%s: %v", name, err))
+			} else {
+				b.Taken = append(b.Taken, movedTo[name]+" from "+name)
+			}
 		}
 	}
-	return taken, left
+	return b
 }
 
-// begin writes a first config.json from what the old places say (into), where they say something and there is none.
-func (o oldPlaces) begin() (taken, left []string, err error) {
+// begin writes a first config.json from what the old places say (into), where they say something and there is none. The tokens and the
+// chats' places come first: whoever finds the file asks the old places no more.
+func (o oldPlaces) begin() (b begun, err error) {
 	if o.silent() {
-		return nil, nil, nil
+		return begun{}, nil
 	}
 	err = config.Change(o.stateDir, "", func(settings *config.Settings) error {
 		if config.Exists(o.stateDir) {
 			return errBegun
 		}
-		taken, left = o.into(settings)
-		return nil
-	})
-	if errors.Is(err, errBegun) {
-		return nil, nil, nil
-	}
-	return taken, left, err
-}
-
-// take puts one of them into settings. An error says no value, since that may be a token.
-func (o oldPlaces) take(settings *config.Settings, name, key, value string) error {
-	switch key {
-	case "token":
-		if strings.HasSuffix(name, "_FILE") {
-			secret, err := readSecretFile(value, name)
-			if err != nil {
+		if b = o.into(settings); len(b.rows) > 0 {
+			if err := os.MkdirAll(filepath.Dir(o.sessions()), 0o700); err != nil {
 				return err
 			}
-			value = secret
+			if err := o.tokens().Keep(b.rows); err != nil {
+				return err
+			}
 		}
+		if from := o.say()[oldSessions]; from != "" {
+			for _, name := range []string{"sessions.json", "token-usage.jsonl", "azure-codex-pins.json"} {
+				body, err := os.ReadFile(filepath.Join(filepath.Dir(from), name))
+				if err == nil {
+					err = fsutil.WriteFileAtomic(filepath.Join(filepath.Dir(o.sessions()), name), body, 0o600)
+				}
+				if err != nil && !errors.Is(err, fs.ErrNotExist) {
+					return err
+				}
+			}
+		}
+		body, _ := json.MarshalIndent(b, "", "  ")
+		return fsutil.WriteFileAtomic(filepath.Join(o.stateDir, begunFile), append(body, '\n'), 0o600)
+	})
+	if errors.Is(err, errBegun) {
+		return begun{}, nil
+	}
+	return b, err
+}
+
+// take puts one of them into settings, or into the rows. An error says no value, since that may be a token.
+func (o oldPlaces) take(settings *config.Settings, b *begun, name, key, value string) error {
+	role := map[string]accesstoken.Role{"token": accesstoken.RoleMembership, sharedAdmin: accesstoken.RoleAdmin, sharedImport: accesstoken.RoleImport}[key]
+	if strings.HasSuffix(name, "_FILE") {
+		secret, err := readSecretFile(value, name)
+		if err != nil { // what it closed stays closed
+			b.rows = append(b.rows, o.nobody(b.At, role))
+			if key != "token" {
+				return fmt.Errorf("%w. In its place: subrouter token mint <name> --role %s", err, role)
+			}
+			settings.Token = config.Secret(rand.Text())
+			return fmt.Errorf("%w. Until it is here, whoever shows it is refused: sr config set token --from <file>", err)
+		}
+		value = secret
+	}
+	if role != "" { // config.json's token is asked of this machine's programs alone, and others showed it too
+		name := key
+		if key == "token" {
+			name = sharedProxy
+		}
+		b.rows = append(b.rows, o.tokens().Shared(name, role, value, b.At.Add(defaultTokenExpiry)))
+	}
+	switch key {
+	case sharedAdmin, sharedImport:
+		return nil
+	case "boxes":
+		var left []string
+		settings.Boxes, left = boxesFrom(value)
+		b.Left = append(b.Left, left...)
+		return nil
+	case "sessions.json": // begin copies it
+		return nil
 	case "public_admin", "claim_resets", "start_codex_weeks": // a word such as shadow was no yes
 		value = fmt.Sprint(truthy(value))
 	}
@@ -162,40 +294,108 @@ func (o oldPlaces) take(settings *config.Settings, name, key, value string) erro
 	if err := config.Set(&next, key, &value); err != nil {
 		return err
 	}
-	if key == "listen" || key == "public_listen" {
-		if err := reachable(o.stateDir, *settings, next); err != nil && !(o.tenants() && key == "listen") {
-			if _, port, split := net.SplitHostPort(value); key == "listen" && split == nil {
-				settings.Listen = net.JoinHostPort("127.0.0.1", port)
-			}
-			return fmt.Errorf("only this machine is served, and not %s. %w. Then: sr config set %s %[1]s", value, err, key)
+	switch key {
+	case "listen":
+		o.forOthers(b, name, value)
+	case "public_listen":
+		if err := reachable(filepath.Dir(o.sessions()), *settings, next); err != nil && !b.has(accesstoken.RoleMembership) {
+			return fmt.Errorf("%s stays closed. %w. Then: sr config set %s %[1]s", value, err, key)
 		}
 	}
 	*settings = next
 	return nil
 }
 
-// beginSaying is begin for a daemon, which has its log to say it in.
-func (o oldPlaces) beginSaying() {
-	taken, left, err := o.begin()
-	if err != nil {
-		slog.Error("config.json cannot be written, so this start goes without the settings from before", "do", "mend that, and restart the daemon", "error", err)
+// nobody is a row that was never good. It says that there was a token of that role, so that nobody gets in for the lack of one.
+func (o oldPlaces) nobody(at time.Time, role accesstoken.Role) accesstoken.Token {
+	row := o.tokens().Shared("nobody", role, rand.Text(), at)
+	row.Revoked, row.RevokedAt = true, &at
+	return row
+}
+
+// forOthers says what an address that other machines reach asks of them now. Upstream gave turns there to everybody unless there was a
+// token for them, and without an administrator's token commands too. Here they show one, and commands are closed (administrationIsOpen).
+func (o oldPlaces) forOthers(b *begun, name, address string) {
+	if !bindAddrRequiresAdminToken(address) || o.tenants() {
 		return
 	}
-	if len(taken) > 0 {
-		slog.Info("config.json is begun with settings that stood elsewhere until now", "taken over", strings.Join(taken, " "))
+	known := accesstoken.NewChecker(o.tokens().Path, nil)
+	if !b.has(accesstoken.RoleAdmin) && !b.has(accesstoken.RoleImport) && !known.EverHadAdmin() {
+		b.rows = append(b.rows, o.nobody(b.At, accesstoken.RoleAdmin))
+		b.Left = append(b.Left, name+": whoever reached "+address+" could command this daemon, and nobody can now. For an administrator on another machine: subrouter token mint <name> --role admin")
 	}
-	for _, one := range left {
-		slog.Warn("a setting from before was not taken over", "do", one)
+	if counts, _ := known.Summary(); !b.has(accesstoken.RoleMembership) && counts.Active == 0 && !truthy(o.flags["allow-unauthenticated-proxy"]) {
+		b.Left = append(b.Left, name+": whoever reached "+address+" was served, and a caller from another machine shows a token now. For each: subrouter token mint <name> --role membership. To serve everybody there as before: --allow-unauthenticated-proxy")
 	}
 }
 
-// beginTelling is begin for a command, which a person reads.
-func (o oldPlaces) beginTelling(out io.Writer) error {
-	taken, left, err := o.begin()
-	if len(taken) > 0 {
-		fmt.Fprintf(out, "%s has these settings of before now: %s\n", config.PathIn(o.stateDir), strings.Join(taken, ", "))
+// boxesFrom are the servers that sr had on a list of its own. A command goes to one as to a box. For its turns a box needs a token of
+// this machine, which nobody had to have before.
+func boxesFrom(path string) (boxes []config.Box, left []string) {
+	var list struct {
+		Servers []struct{ Name, URL, AdminToken, AccountImportToken, TenantKey, SSHHost string }
+		Default string
 	}
-	tellLeft(out, left)
+	body, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(body, &list) != nil { // the decoder's words can quote a token
+		return nil, []string{serversFile + " cannot be read, so no box was made of what stands there: sr box add"}
+	}
+	for _, server := range list.Servers {
+		address := codexProxyRootURL(server.URL)
+		if strings.TrimSpace(server.URL) == "" || isLocalServerName(server.Name) {
+			continue
+		}
+		is := fmt.Sprintf("%s: %s (%s)", serversFile, server.Name, redactedURL(address))
+		if server.TenantKey != "" {
+			left = append(left, is+" is a tenant's place on somebody's server, and no box. Codex and Claude Code are pointed at it themselves: README, Multi-tenant mode")
+			continue
+		}
+		box := config.Box{Name: server.Name, Address: address, AdminToken: config.Secret(cmp.Or(strings.TrimSpace(server.AdminToken), strings.TrimSpace(server.AccountImportToken))), SSH: server.SSHHost}
+		with := config.Default()
+		if with.Boxes = append(slices.Clone(boxes), box); len(config.Check(with)) > 0 {
+			problems := config.Check(with)
+			left = append(left, is+" is no box yet: "+strings.Join(problems, "; "))
+			continue
+		}
+		boxes = append(boxes, box)
+		if strings.EqualFold(server.Name, list.Default) {
+			left = append(left, is+" served sr codex and sr claude here, and this machine's own daemon does now. It uses that one's accounts too once it has a token there: subrouter token mint <this machine> --role peer, there, and then sr box add "+server.Name+" --token-file <file|->")
+		}
+	}
+	return boxes, left
+}
+
+// beginSaying is begin for a daemon, which has its log to say it in, and whether it began the file.
+func (o oldPlaces) beginSaying() bool {
+	b, err := o.begin()
+	if err != nil {
+		slog.Error("config.json cannot be written, so this start goes without the settings from before", "do", "mend that, and restart the daemon", "error", err)
+	}
+	if b.At.IsZero() || err != nil {
+		return false
+	}
+	level, words := slog.LevelInfo, []any{"taken", strings.Join(b.Taken, ", ")}
+	if len(b.Gone) > 0 {
+		words = append(words, "gone", strings.Join(b.Gone, ", "))
+	}
+	if len(b.Left) > 0 {
+		level, words = slog.LevelWarn, append(words, "to do", strings.Join(b.Left, "; "))
+	}
+	slog.Log(context.Background(), level, "config.json is begun with the settings from before", words...)
+	return true
+}
+
+// beginTelling is begin for a command, which a person reads. A daemon that starts has its environment, and a command only the file that
+// it comes from: where nobody can read that, a first config.json would keep the daemon from ever looking there.
+func (o oldPlaces) beginTelling(out io.Writer) error {
+	if o.unread != "" && !config.Exists(o.stateDir) {
+		return fmt.Errorf("%s cannot be read, and the daemon's settings stand there. Nothing was changed: start the daemon first, which takes them over, or do this as root", o.unread)
+	}
+	b, err := o.begin()
+	if len(b.Taken) > 0 {
+		fmt.Fprintf(out, "%s has these settings of before now: %s\n", config.PathIn(o.stateDir), strings.Join(b.Taken, ", "))
+	}
+	tellLeft(out, b.Left)
 	return err
 }
 
@@ -204,6 +404,20 @@ func tellLeft(out io.Writer, left []string) {
 	for _, one := range left {
 		fmt.Fprintln(out, "Not taken over: "+one)
 	}
+}
+
+// begunIn is what became of the settings from before, for a week. Somebody who has changed the settings or the tokens since has acted.
+func begunIn(stateDir, tokens string) *proxy.Begun {
+	var b begun
+	body, err := os.ReadFile(filepath.Join(stateDir, begunFile))
+	if err != nil || json.Unmarshal(body, &b) != nil || time.Since(b.At) > 7*24*time.Hour {
+		return nil
+	}
+	acted := slices.ContainsFunc([]string{config.PathIn(stateDir), tokens}, func(path string) bool {
+		info, err := os.Stat(path)
+		return err == nil && info.ModTime().After(b.At.Add(5*time.Second))
+	})
+	return &proxy.Begun{At: b.At, Taken: b.Taken, Left: b.Left, Gone: b.Gone, Acted: acted}
 }
 
 // flagWord is a flag as a command line has it.
@@ -276,7 +490,7 @@ func servesWith(words []string) []string {
 // notKnown names what stands on this daemon's command line and is neither a flag of this build nor a setting from before.
 func (w *worker) notKnown() (words []string) {
 	for word := range w.unknown {
-		if movedTo[word] == "" && movedAway[word] == "" && word != "--tailscale-auth" {
+		if !wasSetting(word) {
 			words = append(words, word)
 		}
 	}

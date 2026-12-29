@@ -103,6 +103,7 @@ func (w *worker) parser() *flag.FlagSet {
 	w.transcriptAzureURL = flags.String("transcript-azure-url", "", "copy the files of --transcripts to this Azure blob container (https://<account>.blob.core.windows.net/<container>[/<prefix>]); defaults to SUBROUTER_TRANSCRIPT_AZURE_URL")
 	w.srSwitchInterval = defaultSRSwitchInterval
 	flags.DurationVar(&w.srSwitchInterval, "sr-switch-interval", defaultSRSwitchInterval, "interval for refreshing OAuth usage scores used by routing and rotating the active Claude profile; non-positive disables scheduled refresh")
+	flags.DurationVar(&w.srSwitchInterval, "cx-switch-interval", defaultSRSwitchInterval, "the older name of --sr-switch-interval")
 	w.usageScoreTTL = flags.Duration("usage-score-ttl", 30*time.Second, "maximum age for usage scores before account selection refreshes them; 0 disables")
 	w.shutdownTimeout = flags.Duration("shutdown-timeout", 10*time.Minute, "maximum time to drain in-flight proxy requests after SIGTERM/SIGINT")
 	w.adminToken = flags.String("admin-token", "", "a server of tenants: its administrator's token; defaults to SUBROUTER_ADMIN_TOKEN")
@@ -135,9 +136,8 @@ func (w *worker) parser() *flag.FlagSet {
 // line again for ever, so there it runs without what it does not know. A person at a terminal is told of the slip.
 func (w *worker) readFlags(args []string) error {
 	flags := w.parser()
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		var known []flagWord
-		known, w.unknown = splitWords(args, flags)
+	known, unknown := splitWords(args, flags)
+	if w.unknown = unknown; !term.IsTerminal(int(os.Stdin.Fd())) || len(w.notKnown()) == 0 { // or it knows what became of each
 		args = nil
 		for _, flag := range known {
 			args = append(args, flag.words...)

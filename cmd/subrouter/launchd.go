@@ -147,7 +147,7 @@ func (s *launchd) files() ([]serviceFile, error) {
 		return nil, err
 	}
 	added, kept := was.env, map[string]string{}
-	maps.DeleteFunc(added, func(name, _ string) bool { return name == "HOME" || name == "PATH" || isMoved(name) })
+	maps.DeleteFunc(added, func(name, _ string) bool { return name == "HOME" || name == "PATH" || was.isMoved(name) })
 	if added["SUBROUTER_TRANSCRIPT_AZURE_URL"] != "" && !slices.ContainsFunc(words, func(word string) bool { return strings.HasPrefix(word, "--transcripts") }) {
 		return nil, fmt.Errorf("SUBROUTER_TRANSCRIPT_AZURE_URL in %s sends transcripts to Azure, and serve ends at its start without a folder for them. Pass --transcripts, or take that name out", s.plist())
 	}
