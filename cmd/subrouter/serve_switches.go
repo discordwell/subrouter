@@ -49,21 +49,16 @@ const autoResetScanInterval = 10 * time.Second
 // (PATCHES §102.2).
 const claimFollowUpScanInterval = 10 * time.Second
 
-// setRules sets what the packages below keep for the whole process. Some of it is settings. The rest were switches that nobody
-// turned, and they go with the rules they belong to.
+// setRules sets what the packages below keep for the whole process and no change of the file reaches, and says at the start what
+// this daemon does by itself.
 func (w *worker) setRules() error {
 	proxy.SetAutoResetWorth(true)
-	proxy.SetSelfStartWeek(w.settings.StartCodexWeeks)
 	if !w.settings.StartCodexWeeks {
 		slog.Info("the daemon starts no Codex week by itself; an account whose weekly window has not started waits for a session to start it")
 	}
-	mode := proxy.AutoResetShadow
 	if w.settings.ClaimResets {
-		mode = proxy.AutoResetReal
 		slog.Warn("this daemon claims its accounts' saved resets by itself, when an account runs out or a reset is about to expire")
 	}
-	// Always under 1% left: the owner's ruling of 2026-11-23, at autoResetNearEmptyLeft.
-	proxy.SetAutoReset(mode, true)
 	agentclaude.NameClaudeCodeVersion(w.settings.ClaudeCodeVersion)
 	return nil
 }

@@ -170,7 +170,7 @@ func holdoutFixture(t *testing.T, heldWeekly float64) (Server, *ActiveSessions, 
 			{AccountID: "free", Provider: accounts.ProviderClaude, Fresh: true,
 				Headroom: 0.6, ShortHeadroom: 0.9, WeeklyHeadroom: 0.6, WeeklyRemaining: 0.6, WeeklyResetAt: roll},
 		}),
-		AccountReserves: map[string]float64{"held": 0.05},
+		AccountReserves: keeping(map[string]float64{"held": 0.05}),
 		MaxBodyBytes:    1024,
 	}
 	return server, active, store

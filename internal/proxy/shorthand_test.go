@@ -23,6 +23,10 @@ func withUsageHistoryMaxBytes(limit int64) usageHistoryOption {
 	return func(h *UsageHistory) { h.maxBytes = limit }
 }
 
+func keeping(shares map[string]float64) func() map[string]float64 {
+	return func() map[string]float64 { return shares }
+}
+
 func (l *tokenUsageLRU[V]) len() int { return l.order.Len() }
 
 // WithTokenUsageClock sets the recorder's clock, including for the

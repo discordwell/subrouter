@@ -9,7 +9,6 @@ import (
 
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/proxy"
-	"github.com/discordwell/subrouter/internal/storepath"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -47,7 +46,7 @@ func (w *worker) buildServer(activeGenerationCtx context.Context) {
 		CredentialBroker:      w.credentialBroker,
 		Sessions:              w.store,
 		MachinePolicy:         w.machinePolicy,
-		AccountReserves:       w.keptShares(),
+		AccountReserves:       w.keptShares,
 		SchedulerRef:          w.schedulerRef,
 		SessionBurnFile:       w.sessionBurnFile,
 		UsageScoreTTL:         usageScoreTTLForServe(*w.fetchUsage, *w.usageScoreTTL),
@@ -62,7 +61,7 @@ func (w *worker) buildServer(activeGenerationCtx context.Context) {
 		RequireSessionLease:   *w.requireSessionLeases || envTrue("SUBROUTER_REQUIRE_SESSION_LEASES"),
 		ForwardSessionHeaders: envTrue("SUBROUTER_FORWARD_SESSION_HEADERS"),
 		// With no HoldsPath: where chats live, the front writes down (startFront).
-		PeerSet:                   proxy.NewPeerSet(proxy.PeerSetConfig{StateDir: storepath.StateDir(), Logger: slog.Default()}),
+		PeerSet:                   &proxy.PeerSet{},
 		LocalProxyToken:           w.localProxyToken,
 		MachineTokens:             w.machineTokens,
 		Settings:                  w.settingsReport,
@@ -93,6 +92,7 @@ func (w *worker) buildServer(activeGenerationCtx context.Context) {
 		// next worker generation.
 		AutoResetStateDir: filepath.Dir(*w.sessionPath),
 	}
+	w.apply(w.settings)
 }
 
 // logListening says what is served, and with how many accounts.

@@ -135,7 +135,7 @@ func newTargetBox(t *testing.T) *targetBox {
 			Sessions:        store,
 			ActiveSessions:  NewActiveSessions(),
 			SchedulerRef:    selectacct.NewSchedulerRef(selectacct.NewScheduler(targetFixtureScores(now))),
-			AccountReserves: targetFixtureReserves,
+			AccountReserves: keeping(targetFixtureReserves),
 			Logger:          slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 			MaxBodyBytes:    1 << 20,
 		},
@@ -560,7 +560,7 @@ func TestUsageStatusPublishesNewSessionVerdictFromTheSelectionScheduler(t *testi
 		"reserved": claudeUsageJSON(now, 10, 150*time.Minute, 75, 100*time.Hour, ""),
 		"roomy":    claudeUsageJSON(now, 10, 150*time.Minute, 20, 100*time.Hour, ""),
 	}, nil)
-	server.AccountReserves = map[string]float64{"reserved": 0.3}
+	server.AccountReserves = keeping(map[string]float64{"reserved": 0.3})
 	if _, err := store.Put("claude", "busy", "chip-5", ""); err != nil {
 		t.Fatal(err)
 	}

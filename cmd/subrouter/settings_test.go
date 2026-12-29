@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -93,9 +96,21 @@ func TestServeRunsWithEachSettingOfTheFile(t *testing.T) {
 	box := func(more string) string {
 		return `{"boxes":[{"name":"one","address":"https://203.0.113.5:31416","token":"srk_peer","pin":"` + testPin + `"` + more + `}]}`
 	}
-	account := func(w *worker) config.Account { return w.settings.Accounts["work@example.com"] }
 	rows := map[string]bool{}
-	firstBox := func(w *worker) config.Box { return append(w.settings.Boxes, config.Box{})[0] }
+	firstBox := func(w *worker) config.Box { return append(w.boxes(), config.Box{})[0] }
+	gate := func(w *worker) (gate struct {
+		Limit      int            `json:"limit"`
+		PerAccount map[string]int `json:"per_account"`
+	}) {
+		page, ask := httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://127.0.0.1/_subrouter/traffic", nil)
+		ask.RemoteAddr = "127.0.0.1:4711"
+		w.server.Handler().ServeHTTP(page, ask)
+		var traffic map[string]json.RawMessage
+		if json.Unmarshal(page.Body.Bytes(), &traffic) != nil || json.Unmarshal(traffic["admission"], &gate) != nil {
+			t.Fatalf("the page of the traffic says %d %s", page.Code, page.Body)
+		}
+		return gate
+	}
 	for _, row := range []struct {
 		key  string
 		file string
@@ -139,7 +154,10 @@ func TestServeRunsWithEachSettingOfTheFile(t *testing.T) {
 		{key: "start_codex_weeks", file: `{"start_codex_weeks":true}`, want: true,
 			runs: func(*worker) any { return proxy.SelfStartWeek() }},
 		{key: "spare_scarce_models", file: `{"spare_scarce_models":"off"}`, want: "off",
-			runs: func(*worker) any { return config.InForce().SpareScarceModels }},
+			runs: func(w *worker) any { return config.InForce().SpareScarceModels }},
+		{key: "memory", file: `{"memory":"2500MiB"}`, want: config.Size(2500 << 20),
+			runs: func(*worker) any { return config.Size(debug.SetMemoryLimit(-1)) }},
+		{key: "turns_per_account", file: `{"turns_per_account":12}`, want: 12, runs: func(w *worker) any { return gate(w).Limit }},
 		{key: "chats_per_account", file: `{"chats_per_account":24}`, want: 24, runs: func(*worker) any { return config.InForce().ChatsPerAccount }},
 		{key: "most_chats_per_account", file: `{"most_chats_per_account":40}`, want: 40, runs: func(*worker) any { return config.InForce().MostChats() }},
 		{key: "last_day", file: `{"last_day":"36h"}`, want: 36.0, runs: func(*worker) any { return config.InForce().LastDay.Hours() }},
@@ -147,18 +165,15 @@ func TestServeRunsWithEachSettingOfTheFile(t *testing.T) {
 		{key: "wait_for_boxes", file: `{"wait_for_boxes":"3m"}`, want: 3 * time.Minute, runs: func(*worker) any { return relay.AskFor() }},
 		{key: "claim_under", file: `{"claim_under":0.05}`, want: 0.05, runs: func(*worker) any { return config.InForce().ClaimUnder }},
 		{key: "claim_before_expiry", file: `{"claim_before_expiry":"2h"}`, want: 2.0, runs: func(*worker) any { return config.InForce().ClaimBeforeExpiry.Hours() }},
-		{key: "memory", file: `{"memory":"2500MiB"}`, want: config.Size(2500 << 20),
-			runs: func(*worker) any { return config.Size(debug.SetMemoryLimit(-1)) }},
-		{key: "turns_per_account", file: `{"turns_per_account":12}`, want: 12, runs: func(w *worker) any { return w.settings.TurnsPerAccount }},
 		{key: "claude_code_version", file: `{"claude_code_version":"9.8.7"}`,
 			want: "claude-cli/9.8.7 (external, cli)", runs: func(*worker) any { return agentclaude.ResetClientUserAgent }},
-		{key: "log_level", file: `{"log_level":"debug"}`, want: "debug", runs: func(w *worker) any { return w.settings.LogLevel }},
+		{key: "log_level", file: `{"log_level":"debug"}`, want: slog.LevelDebug, runs: func(*worker) any { return daemonLevel.Level() }},
 		{key: "accounts.*.keep", file: `{"accounts":{"work@example.com":{"keep":0.1}}}`,
-			want: map[string]float64{"work@example.com": 0.1}, runs: func(w *worker) any { return w.server.AccountReserves }},
+			want: map[string]float64{"work@example.com": 0.1}, runs: func(w *worker) any { return w.server.AccountReserves() }},
 		{key: "accounts.*.pinned_only", file: `{"accounts":{"work@example.com":{"pinned_only":true}}}`,
 			want: true, runs: func(w *worker) any { return w.accountRef.PinOnlyAccount("work@example.com") }},
 		{key: "accounts.*.turns", file: `{"accounts":{"work@example.com":{"turns":30}}}`,
-			want: 30, runs: func(w *worker) any { return account(w).Turns }},
+			want: []int{30}, runs: func(w *worker) any { return slices.Collect(maps.Values(gate(w).PerAccount)) }},
 		{key: "boxes.*.name", file: box(""), want: "one", runs: func(w *worker) any { return onePeer(w).Name }},
 		{key: "boxes.*.address", file: box(""), want: "https://203.0.113.5:31416", runs: func(w *worker) any { return onePeer(w).Address }},
 		{key: "boxes.*.pin", file: box(""), want: testPin, runs: func(w *worker) any { return onePeer(w).Pin }},
@@ -180,18 +195,26 @@ func TestServeRunsWithEachSettingOfTheFile(t *testing.T) {
 				t.Fatal(err)
 			}
 			stateDir := settingsHome(t)
-			run := func(file string) any {
+			run := func(file string) *worker {
 				putFile(t, config.PathIn(stateDir), file)
-				return row.runs(ranWith(t, "--tailscale-cli", cli, "--sessions", filepath.Join(stateDir, "sessions.json")))
+				return ranWith(t, "--tailscale-cli", cli, "--sessions", filepath.Join(stateDir, "sessions.json"))
 			}
 			if _, _, err := (accesstoken.Store{Path: accesstoken.PathIn(stateDir)}).Mint("laptop", accesstoken.RolePeer, time.Now().Add(time.Hour)); err != nil {
 				t.Fatal(err) // a public address is of no use without one
 			}
-			if got := run(row.file); !reflect.DeepEqual(got, row.want) {
+			if got := row.runs(run(row.file)); !reflect.DeepEqual(got, row.want) {
 				t.Errorf("serve runs with %v, want %v", got, row.want)
 			}
-			if got := run(`{}`); reflect.DeepEqual(got, row.want) {
+			w := run(`{}`)
+			if got := row.runs(w); reflect.DeepEqual(got, row.want) {
 				t.Errorf("an empty file still runs with %v: the row proves nothing", got)
+			}
+			// The same change under a daemon that runs: it counts, or the daemon says that it waits for the next worker.
+			key, _, _ := strings.Cut(row.key, ".")
+			putFile(t, config.PathIn(stateDir), row.file)
+			waits := w.settingsReport().Waiting
+			if got := row.runs(w); reflect.DeepEqual(got, row.want) != config.AtOnce(key) || slices.Contains(waits, key) == config.AtOnce(key) {
+				t.Errorf("changed under a daemon that runs, it goes by %v, and says that %q wait", got, waits)
 			}
 		})
 	}
@@ -222,14 +245,40 @@ func settingKeys(of reflect.Type, at string) (keys []string) {
 func restoreRules(t *testing.T) {
 	worth, start := proxy.AutoResetWorth(), proxy.SelfStartWeek()
 	mode, nearEmpty := proxy.AutoReset()
-	agent, limit := agentclaude.ResetClientUserAgent, debug.SetMemoryLimit(-1)
+	agent, limit, level := agentclaude.ResetClientUserAgent, debug.SetMemoryLimit(-1), daemonLevel.Level()
 	t.Cleanup(func() {
+		config.Enforce(config.Default().Rules)
+		daemonLevel.Set(level)
 		proxy.SetAutoResetWorth(worth)
 		proxy.SetSelfStartWeek(start)
 		proxy.SetAutoReset(mode, nearEmpty)
 		agentclaude.ResetClientUserAgent = agent
 		debug.SetMemoryLimit(limit)
 	})
+}
+
+// Until 2026-12-28 log_level changed nothing: the daemon's log kept the level of the environment, which serve calls a setting that does
+// not count.
+func TestTheLogSaysAsMuchAsTheFileWants(t *testing.T) {
+	restoreRules(t)
+	stateDir := settingsHome(t)
+	logger, flags, out := slog.Default(), log.Flags(), log.Writer()
+	t.Cleanup(func() { slog.SetDefault(logger); log.SetFlags(flags); log.SetOutput(out) })
+	t.Setenv("SUBROUTER_LOG_MAX_MB", "0")
+	t.Setenv("SUBROUTER_LOG_LEVEL", "error")
+	leave := configureDaemonLog([]string{"serve"})
+	t.Cleanup(leave)
+	says := func(level slog.Level) bool { return slog.Default().Enabled(t.Context(), level) }
+
+	putFile(t, config.PathIn(stateDir), `{"log_level":"debug"}`)
+	w := ranWith(t, "--sessions", filepath.Join(stateDir, "sessions.json"))
+	if !says(slog.LevelDebug) {
+		t.Error("the file asks for debug, and the daemon writes no such line")
+	}
+	putFile(t, config.PathIn(stateDir), `{"log_level":"warn"}`)
+	if w.takeSettings(); says(slog.LevelInfo) || !says(slog.LevelWarn) {
+		t.Error("a change to warn does not reach the log of the daemon that runs")
+	}
 }
 
 // Each place where a setting stood before. One that still says something keeps serve from its start on a machine without
@@ -553,19 +602,20 @@ func TestTheDaemonSaysWhatItsFileDoes(t *testing.T) {
 		t.Fatalf("the daemon says %+v", report)
 	}
 
-	// Changed under the running daemon: turns count at once, the rest waits, and a broken file is said while the copy counts.
+	// Changed under the running daemon: the numbers count at once, who it is waits, and a broken file is said while the copy counts.
+	log := captureDefaultLog(t)
 	putFile(t, config.PathIn(stateDir), `{"identity":"you","turns_per_account":8}`)
 	if report = after.settingsReport(); !reflect.DeepEqual(report.Waiting, []string{"identity"}) || report.Settings.TurnsPerAccount != 8 || report.Settings.Identity != "me" {
 		t.Fatalf("after a change the daemon says %+v", report)
 	}
-	putFile(t, config.PathIn(stateDir), `{"identity":"me","turns_per_account":8,"accounts":{"a@example.com":{"turns":30}}}`)
-	if report = after.settingsReport(); len(report.Waiting) > 0 || report.Settings.Accounts["a@example.com"].Turns != 30 {
-		t.Fatalf("an account's own turns count at once, and the daemon says %+v", report)
+	for range 3 {
+		after.takeSettings()
 	}
-	putFile(t, config.PathIn(stateDir), `{"identity":"me","turns_per_account":8,"accounts":{"a@example.com":{"turns":30,"keep":0.1}}}`)
-	if report = after.settingsReport(); !reflect.DeepEqual(report.Waiting, []string{"accounts"}) || report.Settings.Accounts["a@example.com"].Keep != 0 {
-		t.Fatalf("what is kept of an account waits for the next worker, and the daemon says %+v", report)
+	if said := log.String(); strings.Count(said, `setting=turns_per_account from=7 to=8`) != 1 || strings.Count(said, "settings=identity") != 1 {
+		t.Fatalf("each change is said once in the log, which has:\n%s", said)
 	}
+	putFile(t, config.PathIn(stateDir), `{"identity":"me","turns_per_account":8}`)
+	after.takeSettings()
 	putFile(t, config.PathIn(stateDir), `{"identity":`)
 	if report = after.settingsReport(); !strings.Contains(report.Broken, "no JSON") || report.Settings.TurnsPerAccount != 8 {
 		t.Fatalf("of a torn file the daemon says %+v", report)

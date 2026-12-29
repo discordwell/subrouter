@@ -133,7 +133,7 @@ func TestThePoolPageRefusesWhatTheRouterRefusesAndNothingElse(t *testing.T) {
 	claude := func(week float64, keeps float64, turns int) func(*testing.T) (Server, func() int) {
 		return func(t *testing.T) (Server, func() int) {
 			server, _, _, _ := e2eMeasuredServer(t, map[string]string{"a": e2eUsage(now, 1, 3*time.Hour, week, 60*time.Hour)})
-			server.AccountReserves = map[string]float64{"a": keeps}
+			server.AccountReserves = keeping(map[string]float64{"a": keeps})
 			e2eMeasure(t, server)
 			for range turns {
 				e2eTurn(t, server.Handler(), "busy", nil)
@@ -170,7 +170,7 @@ func TestThePoolPageRefusesWhatTheRouterRefusesAndNothingElse(t *testing.T) {
 func TestAnAccountThatTakesNoChatsHidesNoneThatGoesOnWithCredits(t *testing.T) {
 	const other = "other@example.com"
 	for name, set := range map[string]func(*Server){
-		"kept by its owner":     func(s *Server) { s.AccountReserves = map[string]float64{other: 0.10} },
+		"kept by its owner":     func(s *Server) { s.AccountReserves = keeping(map[string]float64{other: 0.10}) },
 		"for pinned chats only": func(s *Server) { s.AccountRef.SetPinOnlyAccounts([]string{other}) },
 	} {
 		t.Run(name, func(t *testing.T) {

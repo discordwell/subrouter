@@ -118,7 +118,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		// starts or continues inside it, however it was asked for. Upstream's
 		// strict selector has no such check; this one is the fork's (PATCHES
 		// section 20).
-		if s.scheduler().WithReserves(s.AccountReserves).InHoldout(schedulerAccountProvider(account.Provider), account.ID) {
+		if s.scheduler().WithReserves(s.reserves()).InHoldout(schedulerAccountProvider(account.Provider), account.ID) {
 			return accounts.Account{}, sessionID, userEmail, pinnedAccountHeldOutError{accountID: forcedAccountID}
 		}
 		if options.sideChannel {
@@ -604,6 +604,14 @@ func credentialStoreNotAnswering(account accounts.Account) bool {
 		account.Source != "" && agentclaude.CredentialStoreNotAnswering(account.Source)
 }
 
+// reserves is what the accounts' owners hold back now (AccountReserves).
+func (s Server) reserves() map[string]float64 {
+	if s.AccountReserves == nil {
+		return nil
+	}
+	return s.AccountReserves()
+}
+
 func (s Server) scheduler() selectacct.Scheduler {
 	if s.SchedulerRef != nil {
 		// No WithInflightCounts: upstream #449's in-flight headroom penalty
@@ -648,7 +656,7 @@ func (s Server) selectionSchedulerFrom(base selectacct.Scheduler, poolModel, mac
 	}
 	return scheduler.
 		WithBudgets(s.budgets(poolModel, time.Now())).
-		WithReserves(s.AccountReserves).
+		WithReserves(s.reserves()).
 		WithMachine(machineID, s.MachinePolicy).
 		WithClosedAccounts(s.admissionGate().closedAccounts())
 }

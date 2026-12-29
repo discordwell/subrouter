@@ -922,7 +922,7 @@ The numbers that the daemon goes by, such as `chats_per_account`, `last_day` or 
 
 `most_chats_per_account` is how many chats live on an account at most, and `turns_per_account` how many answers it gives at once. All of those run right after a start, and the rest wait. After a refusal that names no limit, whoever the provider is, a quarter fewer run than ran then, and one more again each half minute. A Claude account whose week ends soon takes no more chats than `turns_per_account` either, though never fewer than `chats_per_account`: so for more than 64 raise both.
 
-Boxes and turns count within two seconds, the rest with the next worker: a deploy, or the command that `sr config set` prints. On a supervised machine do not run `sr daemon restart` for it: that cuts every agent.
+A change counts within two seconds and cuts nobody, and the log says it once. What a worker opens at its start waits for the next one, which is a deploy or the command that `sr config set` prints: `listen`, `public_listen`, `public_admin`, `token`, `tailscale_access`, `claude_socket`, `identity` and `claude_code_version`. On a supervised machine do not run `sr daemon restart` for it: that cuts every agent.
 
 A new `token` is taken at once. Each one before it stays good on this machine until the next worker starts, and then the agents that run with it are refused. So to end a token that leaked, ask for a new worker with the command that `sr config set token` prints. Without a `token` in the file, a misspelt key included, every program on this machine gets turns at once with none.
 

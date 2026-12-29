@@ -59,11 +59,30 @@ type machineMemory struct {
 	asked time.Time
 }
 
+// LimitMemory sets the limit of this process, which its bodies go by too. The most that an int64 holds is none.
+func (l *Lifecycle) LimitMemory(most int64) {
+	if l == nil {
+		debug.SetMemoryLimit(most)
+		return
+	}
+	b := l.bodies
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.machine != nil {
+		if b.machine.most == most {
+			return // the limit may be lower now, where the machine is short
+		}
+		b.machine.most = most
+	}
+	debug.SetMemoryLimit(most)
+	b.limit, b.help = bodyShares(most)
+}
+
 // FollowMemory has this process take less than its limit where the machine has less: it
 // keeps less for later turns, and collects its garbage sooner. A tenth of the machine
 // stays free. No turn is refused for it.
 func (l *Lifecycle) FollowMemory(total int64, left func() int64) {
-	if most := debug.SetMemoryLimit(-1); most != math.MaxInt64 && total > 0 {
+	if most := debug.SetMemoryLimit(-1); total > 0 {
 		l.bodies.mu.Lock()
 		l.bodies.machine = &machineMemory{most: most, spare: total / 10, left: left}
 		l.bodies.mu.Unlock()
@@ -74,7 +93,7 @@ func (l *Lifecycle) FollowMemory(total int64, left func() int64) {
 // them does this process grow by much. b.mu is held.
 func (b *bodyBudget) follow() {
 	m := b.machine
-	if m == nil || time.Since(m.asked) < time.Second {
+	if m == nil || m.most == math.MaxInt64 || time.Since(m.asked) < time.Second {
 		return
 	}
 	m.asked = time.Now()
@@ -92,15 +111,21 @@ func (b *bodyBudget) follow() {
 	}
 }
 
-// newBodyBudget goes by the limit that the process has now. Bodies get a third of
-// GOMEMLIMIT: the collector needs room for garbage beside them. With all of it full a
+// newBodyBudget goes by the limit that the process has now.
+func newBodyBudget() *bodyBudget {
+	limit, help := bodyShares(debug.SetMemoryLimit(-1))
+	return &bodyBudget{limit: limit, help: help}
+}
+
+// bodyShares is what the bodies of a process with that limit may take. They get a third of
+// it: the collector needs room for garbage beside them. With all of it full a
 // daemon with 0.5 GB of its own stayed at 2,483 MiB of 2,500 (2026-12-27). What is only a
 // help gets less where nobody has said what the machine can spare.
-func newBodyBudget() *bodyBudget {
-	if limit := debug.SetMemoryLimit(-1); limit != math.MaxInt64 {
-		return &bodyBudget{limit: limit / 3, help: limit / 3}
+func bodyShares(most int64) (limit, help int64) {
+	if most != math.MaxInt64 {
+		return most / 3, most / 3
 	}
-	return &bodyBudget{limit: bodyLimitWithoutMemoryLimit, help: helpWithoutMemoryLimit}
+	return bodyLimitWithoutMemoryLimit, helpWithoutMemoryLimit
 }
 
 // leaves drops what no turn needs, since each chat goes on at the next process, which

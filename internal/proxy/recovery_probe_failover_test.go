@@ -109,7 +109,7 @@ func TestUsageFailoverProbesAnAccountWhoseExhaustionMarkLapsed(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			f := newRecoveryProbeFixture(t, row.score, row.answer)
-			f.server.AccountReserves = map[string]float64{"fresh@example.com": 0.05}
+			f.server.AccountReserves = keeping(map[string]float64{"fresh@example.com": 0.05})
 			f.server.Accounts = append([]accounts.Account{{ID: "held@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-held"}}, f.server.Accounts...)
 			f.server.SchedulerRef.MarkExhaustedUntil(accounts.ProviderClaude, "held@example.com", "", live)
 			if !row.mark.IsZero() {

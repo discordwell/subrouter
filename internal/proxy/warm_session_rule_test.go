@@ -134,7 +134,7 @@ func TestPoolPinRefusesAHoldoutAccount(t *testing.T) {
 		{AccountID: "local-codex", Provider: accounts.ProviderCodex, Fresh: true, WeeklyOnly: true,
 			Headroom: 0.04, ShortHeadroom: 0.04, WeeklyHeadroom: 0.04, WeeklyRemaining: 0.04, WeeklyResetAt: time.Now().Add(50 * time.Hour)},
 	})
-	server.AccountReserves = map[string]float64{"local-codex": 0.05}
+	server.AccountReserves = keeping(map[string]float64{"local-codex": 0.05})
 	rec := httptest.NewRecorder()
 	server.handlePoolPin(rec, loopbackRequest(http.MethodPost, "/_subrouter/pool/pin",
 		`{"account_id":"local-codex","sessions":[{"agent_type":"codex","session_id":"abc"}]}`))
@@ -165,7 +165,7 @@ func TestFailoverPickSkipsAHoldoutAccount(t *testing.T) {
 			{AccountID: "other", Provider: accounts.ProviderClaude, Fresh: true, Headroom: 0.9, ShortHeadroom: 0.9,
 				WeeklyHeadroom: 0.15, WeeklyRemaining: 0.15, WeeklyResetAt: roll},
 		})),
-		AccountReserves: map[string]float64{"held": 0.05},
+		AccountReserves: keeping(map[string]float64{"held": 0.05}),
 	}
 	for _, pick := range []struct {
 		name string

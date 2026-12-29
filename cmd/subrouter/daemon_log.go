@@ -28,6 +28,10 @@ const (
 // overshoots the cap by well under 100 KB between looks. A variable for a test.
 var daemonLogCapInterval = time.Minute
 
+// daemonLevel is how much the daemon's log says. serve goes by log_level of config.json (worker.apply), and the other commands by
+// SUBROUTER_LOG_LEVEL.
+var daemonLevel slog.LevelVar
+
 // configureDaemonLog applies SUBROUTER_LOG_LEVEL and starts the stderr cap for
 // a daemon command. main calls it once, before the command runs; it changes
 // process-wide state (the default logger's level, a goroutine on fd 2), so
@@ -41,7 +45,8 @@ func configureDaemonLog(args []string) (leave func()) {
 		return func() {}
 	}
 	level, problem := daemonLogLevel(os.Getenv("SUBROUTER_LOG_LEVEL"))
-	handler := daemonlog.New(os.Stderr, level)
+	daemonLevel.Set(level)
+	handler := daemonlog.New(os.Stderr, &daemonLevel)
 	slog.SetDefault(slog.New(handler))
 	// What net/http says of a panic has no level, and is written at any.
 	log.SetOutput(os.Stderr)

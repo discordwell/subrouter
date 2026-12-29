@@ -247,15 +247,16 @@ func codexHeaders() http.Header {
 // pairBox is one of two equal boxes. It serves clients on one listener and its
 // peer on another, as over a private address, with one certificate.
 type pairBox struct {
-	name    string
-	server  Server
-	dir     string
-	logs    *syncBuffer
-	pin     string
-	clients *countedListener
-	peers   *countedListener
-	front   *httptest.Server
-	back    *httptest.Server
+	settings config.Settings // the boxes that it knows
+	name     string
+	server   Server
+	dir      string
+	logs     *syncBuffer
+	pin      string
+	clients  *countedListener
+	peers    *countedListener
+	front    *httptest.Server
+	back     *httptest.Server
 }
 
 const codexUsageBody = `{"plan_type":"pro","rate_limit":{"primary_window":{"used_percent":5,"limit_window_seconds":604800,"reset_after_seconds":300000}}}`
@@ -298,7 +299,7 @@ func newPairBox(t *testing.T, name, provider string, claude map[string]string, c
 	store := accesstoken.Store{Path: accesstoken.PathIn(box.dir)}
 	server.AccessTokens = accesstoken.NewChecker(store.Path, nil)
 	server.SharedClients = &SharedClients{Store: store}
-	server.PeerSet = NewPeerSet(PeerSetConfig{StateDir: box.dir, Logger: server.Logger})
+	server.PeerSet = &PeerSet{}
 	waitsFor(2 * time.Second).on(&server)
 	box.server = server.normalized()
 
@@ -353,8 +354,8 @@ func (b *pairBox) asBox(t testing.TB, there string) config.Box {
 
 func (b *pairBox) peerWith(t testing.TB, other *pairBox) {
 	t.Helper()
-	writeBoxes(t, b.dir, other.asBox(t, b.name))
-	b.server.PeerSet.lookAgain()
+	b.settings = config.Settings{Boxes: []config.Box{other.asBox(t, b.name)}}
+	b.server.PeerSet.Take(b.settings)
 }
 
 func (b *pairBox) peer() *RemotePool {
@@ -1082,7 +1083,8 @@ func (s *supervisedBox) start(t *testing.T) *worker {
 	next.SchedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
 	ref := s.server.AccountRef
 	next.AccountRef = &AccountRef{store: ref.store, claudeStore: ref.claudeStore, client: ref.client}
-	next.PeerSet = NewPeerSet(PeerSetConfig{StateDir: s.dir, Logger: next.Logger})
+	next.PeerSet = &PeerSet{}
+	next.PeerSet.Take(s.settings)
 	w.server = next.normalized()
 	return w
 }

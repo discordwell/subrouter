@@ -20,7 +20,7 @@ type Number struct {
 }
 
 // Numbers are the numbers that a person may want to turn, each with its default, its bounds and what it does, and `sr config` shows
-// them as they stand here. What follows from one of them is worked out where it
+// them as they stand here. A daemon that runs takes a change within two seconds. What follows from one of them is worked out where it
 // is used, and every other number of the program is a constant beside its rule. The owner, 2026-12-28: "settings, not code, is
 // absolutely a thing even if it's a formula", and about a dozen of them.
 var Numbers = []Number{

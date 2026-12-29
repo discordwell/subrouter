@@ -166,7 +166,7 @@ func assertNoStickyDecision(t *testing.T, logs *syncBuffer, why string) {
 // pin -- account and UpdatedAt -- is exactly what the last model turn left.
 func TestCodexSideRequestServedOnThePinWithoutRewritingIt(t *testing.T) {
 	server, store, rec, logs := coldCodexSideFixture(t, nil)
-	scheduler := server.scheduler().WithReserves(server.AccountReserves)
+	scheduler := server.scheduler().WithReserves(server.reserves())
 	if scheduler.UsableForNewSession(accounts.ProviderCodex, "hot") || scheduler.Evicted(accounts.ProviderCodex, "hot") {
 		t.Fatal("calibration: hot must be burn-refused and NOT evicted")
 	}

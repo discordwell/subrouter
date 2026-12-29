@@ -118,8 +118,7 @@ func serve(args []string) error {
 	if w.credentialBroker == nil {
 		w.server.WarnControlPlaneIdentity(context.Background())
 	}
-	// The turns at once on an account, re-read while this worker serves (PATCHES §70).
-	w.accountRef.StartAdmission(activeGenerationCtx, storepath.StateDir(), slog.Default())
+	go w.followSettings(activeGenerationCtx)
 	w.startTranscriptSync()
 	w.startScores(activeGenerationCtx)
 

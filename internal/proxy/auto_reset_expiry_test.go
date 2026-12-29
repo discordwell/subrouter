@@ -109,7 +109,7 @@ func TestTheExpiryMomentKeepsEverySafety(t *testing.T) {
 		claims int
 	}{
 		{"an owner's reserve", AutoResetReal, func(_ *testing.T, d *claudeClaimDaemon) {
-			d.server.AccountReserves = map[string]float64{"held": 0.05}
+			d.server.AccountReserves = keeping(map[string]float64{"held": 0.05})
 		}, 1},
 		{"shadow", AutoResetShadow, func(*testing.T, *claudeClaimDaemon) {}, 0},
 		{"an account kept for pinned chats", AutoResetReal, func(_ *testing.T, d *claudeClaimDaemon) { listPinOnly(d.server, "held") }, 0},
