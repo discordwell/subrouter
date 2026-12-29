@@ -846,7 +846,7 @@ func TestClaudeFableWindowComesFromTheLimitsRow(t *testing.T) {
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(usageBody)), Header: http.Header{}}, nil
 	})}
-	windows, err := fetchAccountUsageWindowsLive(context.Background(), client, accounts.Account{
+	windows, err := cacheTestAccountRef(t, nil).fetchAccountUsageWindowsLive(context.Background(), client, accounts.Account{
 		ID:       "acct-fable-row",
 		Provider: accounts.ProviderClaude,
 		AuthMode: accounts.AuthModeOAuth,
@@ -898,7 +898,7 @@ func TestClaudeFableWindowIsAWeeklyScopedRowNamedFableInAnyCase(t *testing.T) {
 			}
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}, nil
 		})}
-		windows, err := fetchAccountUsageWindowsLive(context.Background(), client, accounts.Account{
+		windows, err := cacheTestAccountRef(t, nil).fetchAccountUsageWindowsLive(context.Background(), client, accounts.Account{
 			ID: "acct-fable-kind", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok",
 		})
 		if err != nil {
@@ -941,7 +941,7 @@ func TestClaudeFableProbeAddsHiddenOAuthAppsWindow(t *testing.T) {
 			return nil, nil
 		}
 	})}
-	windows, err := fetchAccountUsageWindowsLive(context.Background(), client, accounts.Account{
+	windows, err := cacheTestAccountRef(t, nil).fetchAccountUsageWindowsLive(context.Background(), client, accounts.Account{
 		ID:       "acct",
 		Provider: accounts.ProviderClaude,
 		AuthMode: accounts.AuthModeOAuth,
@@ -992,7 +992,7 @@ func TestClaudeFableProbeIgnoresHeaderless429(t *testing.T) {
 			return nil, nil
 		}
 	})}
-	windows, err := fetchAccountUsageWindowsLive(context.Background(), client, accounts.Account{
+	windows, err := cacheTestAccountRef(t, nil).fetchAccountUsageWindowsLive(context.Background(), client, accounts.Account{
 		ID:       "acct",
 		Provider: accounts.ProviderClaude,
 		AuthMode: accounts.AuthModeOAuth,

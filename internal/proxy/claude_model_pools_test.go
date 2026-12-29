@@ -80,13 +80,13 @@ func TestSetupTokenAccountTakesOpusAndSonnetBesideOAuthAccounts(t *testing.T) {
 			oauthAccount := accounts.Account{ID: "oauth", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "oauth-token"}
 			setupAccount := accounts.Account{ID: "setup", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "sk-ant-oat01-setup"}
 
-			oauthWindows, err := fetchAccountUsageWindowsLive(context.Background(),
+			oauthWindows, err := cacheTestAccountRef(t, nil).fetchAccountUsageWindowsLive(context.Background(),
 				claudeUsageSweepClient(t, http.StatusOK, tc.oauthUsage, unifiedRateLimitHeader(0.1, 0.7, 0.2, weekReset)),
 				oauthAccount)
 			if err != nil {
 				t.Fatal(err)
 			}
-			setupWindows, err := fetchAccountUsageWindowsLive(context.Background(),
+			setupWindows, err := cacheTestAccountRef(t, nil).fetchAccountUsageWindowsLive(context.Background(),
 				claudeUsageSweepClient(t, http.StatusForbidden,
 					`{"type":"error","error":{"type":"permission_error","message":"OAuth token does not meet scope requirement user:profile"}}`,
 					unifiedRateLimitHeader(0, 0, 0, weekReset)),
