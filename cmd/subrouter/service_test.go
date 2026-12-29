@@ -76,7 +76,7 @@ func TestADryRunSaysWhatAnInstallWouldLeave(t *testing.T) {
 		}
 		return said.String()
 	}
-	if said := dry(); !strings.HasPrefix(said, "Not taken over: peers.json: ") || !strings.Contains(said, "sr box add") || config.Exists(state) {
+	if said := dry(); !strings.HasPrefix(said, "To do: peers.json: ") || !strings.Contains(said, "sr box add") || config.Exists(state) {
 		t.Errorf("a dry run says %q, and config.json is there: %v", said, config.Exists(state))
 	}
 	putFile(t, config.PathIn(state), "{}")
@@ -132,6 +132,13 @@ func TestAnInstallKeepsWhatWasAddedByHand(t *testing.T) {
 	}
 	if body := bodyOf(t, mac); !strings.Contains(body, "<string>/a &amp; b</string>") {
 		t.Errorf("the plist loses its CODEX_HOME:\n%s", body)
+	}
+	// A server of tenants goes on reading its shared tokens there, and no other place has them.
+	tenants := aMac(t)
+	putFile(t, tenants.plist(), `<?xml version="1.0"?><plist version="1.0"><dict><key>ProgramArguments</key><array><string>/x/subrouter</string><string>serve</string><string>--multi-tenant</string><string>--admin-token</string><string>s3cret-admin</string></array>`+
+		`<key>EnvironmentVariables</key><dict><key>SUBROUTER_PROXY_TOKEN</key><string>s3cret-proxy</string></dict></dict></plist>`)
+	if body := bodyOf(t, tenants); !strings.Contains(body, "s3cret-admin") || !strings.Contains(body, "s3cret-proxy") {
+		t.Errorf("a server of tenants loses its tokens:\n%s", body)
 	}
 	var out, errOut bytes.Buffer
 	if err := install(mac, installation{start: true, dryRun: true, out: &out, errOut: &errOut}); err != nil {

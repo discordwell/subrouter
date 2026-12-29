@@ -246,11 +246,14 @@ func (o oldPlaces) begin() (b begun, err error) {
 				}
 			}
 		}
-		body, _ := json.MarshalIndent(b, "", "  ")
-		return fsutil.WriteFileAtomic(filepath.Join(o.stateDir, begunFile), append(body, '\n'), 0o600)
+		return nil
 	})
 	if errors.Is(err, errBegun) {
 		return begun{}, nil
+	}
+	if err == nil { // last, so that whatever changes the settings or the tokens is newer (begunIn). Without it the log alone has the words
+		body, _ := json.MarshalIndent(b, "", "  ")
+		_ = fsutil.WriteFileAtomic(filepath.Join(o.stateDir, begunFile), append(body, '\n'), 0o600)
 	}
 	return b, err
 }
@@ -402,20 +405,22 @@ func (o oldPlaces) beginTelling(out io.Writer) error {
 // tellLeft is read by a script too: a deploy to a laptop refuses a build that would leave its boxes behind (laptop-deploy-lib.sh, not_moved).
 func tellLeft(out io.Writer, left []string) {
 	for _, one := range left {
-		fmt.Fprintln(out, "Not taken over: "+one)
+		fmt.Fprintln(out, "To do: "+one)
 	}
 }
 
 // begunIn is what became of the settings from before, for a week. Somebody who has changed the settings or the tokens since has acted.
 func begunIn(stateDir, tokens string) *proxy.Begun {
 	var b begun
-	body, err := os.ReadFile(filepath.Join(stateDir, begunFile))
+	path := filepath.Join(stateDir, begunFile)
+	body, err := os.ReadFile(path)
 	if err != nil || json.Unmarshal(body, &b) != nil || time.Since(b.At) > 7*24*time.Hour {
 		return nil
 	}
-	acted := slices.ContainsFunc([]string{config.PathIn(stateDir), tokens}, func(path string) bool {
-		info, err := os.Stat(path)
-		return err == nil && info.ModTime().After(b.At.Add(5*time.Second))
+	acted := slices.ContainsFunc([]string{config.PathIn(stateDir), tokens}, func(changed string) bool {
+		since, err := os.Stat(path)
+		last, errLast := os.Stat(changed)
+		return err == nil && errLast == nil && last.ModTime().After(since.ModTime())
 	})
 	return &proxy.Begun{At: b.At, Taken: b.Taken, Left: b.Left, Gone: b.Gone, Acted: acted}
 }

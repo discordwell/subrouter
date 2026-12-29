@@ -1070,7 +1070,7 @@ func TestUpdateUnderASupervisorFromBefore(t *testing.T) {
 	update := exec.Command(m.program+".previous", "update", "previous")
 	update.Env = m.command().Env
 	again, err := update.CombinedOutput()
-	m.says(t, string(again), err, false, "this machine's daemon is of a build from before sr update. .*")
+	m.says(t, string(again), err, false, "this machine's daemon is of a build that cannot be updated so. .*sr setup.*")
 }
 
 // A supervisor from before 2026-12-27 judges no build and stays what it is, so sr update says that nobody goes on looking, and sr status

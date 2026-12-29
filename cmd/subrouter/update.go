@@ -136,7 +136,7 @@ func (r srRunner) updatable(ctx context.Context) (before proxy.SettingsReport, e
 	case err != nil:
 		return before, r.noDaemonPage(err)
 	case !answers || before.Accounts == nil:
-		return before, errors.New("this machine's daemon is of a build from before sr update. Update it once more in the way that you did until now")
+		return before, errors.New("this machine's daemon is of a build that cannot be updated so. Have it run this one, with all that it has: sr setup, and on a server sudo sr install-systemd")
 	case before.Untold != "":
 		return before, errors.New("the supervisor of this daemon cannot be asked for anything: " + before.Untold)
 	case before.Supervisor == "":

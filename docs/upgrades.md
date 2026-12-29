@@ -12,6 +12,41 @@
 > [credential-origin rollback boundary](#credential-origin-rollback-boundary)
 > does apply here.
 
+## From upstream's Subrouter
+
+Put this program in the place of upstream's (`manaflow-ai/subrouter`) and start the service anew. That is all, for a systemd service, a
+LaunchAgent, `subrouter supervise` and a daemon that you start by hand. At its first start it writes `config.json` from the places where
+upstream keeps its settings, and never looks there again. It changes none of them, so upstream's program goes on where you put it back.
+Your logins, and the account that each chat has, stay as they are.
+
+| At upstream | Here |
+|---|---|
+| `--addr` | `listen` |
+| `SUBROUTER_PROXY_TOKEN`, its `_FILE`, `localProxyToken` in `cloud.json` | `token` for this machine's programs, and the access token `shared-proxy` for callers from other machines |
+| `--admin-token`, `SUBROUTER_ADMIN_TOKEN`, its `_FILE` | the access token `shared-admin`. It opens turns too, as each administrator's does here |
+| `--account-import-token`, `SUBROUTER_ACCOUNT_IMPORT_TOKEN`, its `_FILE` | the access token `shared-import`, which adds and removes accounts and nothing else |
+| `--tailscale-auth` with `-users` or `-tags` | `tailscale_access`. Without a list it let the whole tailnet in, and has to name somebody here |
+| `servers.json` | `boxes`, for commands. Turns go to a box once it gave this machine a token (`--role peer`). A server at plain `http` outside Tailscale, and a tenant's place on one, are named and not taken |
+| `sessions.json` in `~/.subrouter` while `SUBROUTER_STATE_DIR` names another folder | copied to that folder |
+| `SUBROUTER_LOG_LEVEL`, `GOMEMLIMIT` | `log_level`, `memory` |
+| the flags and variables of transcripts, tenants, Stack, Bedrock, Azure, Codex exits, providers and intervals | read where they stand, as before |
+| `--multi-tenant` | the shared tokens stay where they stand, and are read there |
+
+**What is asked of callers.** Upstream serves everybody who reaches an address without a token for turns, and takes commands from
+everybody without an administrator's token. Here a caller from another machine shows a token for either. This machine's own programs show
+none unless `token` is set. So where upstream had no token, other machines wait for one: `subrouter token mint <name> --role membership`.
+
+The shared tokens end after 90 days, as each access token does. Until then give each caller one of their own, and take the shared one
+back: `subrouter token list`, `subrouter token revoke shared-admin`. The log warns 14 days before the end.
+
+**Where you read it.** The log has one line at that start, and `sr config` and `sr doctor` say for a week what came from where, what sets
+nothing any more, and what is left for you to do. `sr status` names only the last, until you have changed a setting or a token.
+
+`subrouter supervise` ends with a sentence over three words of upstream's that change what arrives at the address:
+`--expect-proxy-protocol`, `--takeover-listener-pid` and `--takeover-listener-fd`.
+
+## A laptop on macOS
+
 Use this runbook for local macOS daemon upgrades when Codex is already pointed at `127.0.0.1:31415`.
 
 ## Replacing the binary in place on macOS

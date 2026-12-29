@@ -55,8 +55,8 @@ knows_supervised_socket() { LC_ALL=C grep -aq owned_by_supervisor "$1" 2>/dev/nu
 # says it itself, in a dry run, and one from before that is not asked.
 not_moved() {
     local left
-    LC_ALL=C grep -aq 'Not taken over: ' "$1" 2>/dev/null || return 1
-    left=$("$1" install-daemon --dry-run --label "${LABEL##*/}" 2>&1 >/dev/null | sed -n 's/^Not taken over: //p')
+    LC_ALL=C grep -aq 'To do: ' "$1" 2>/dev/null || return 1
+    left=$("$1" install-daemon --dry-run --label "${LABEL##*/}" 2>&1 >/dev/null | sed -n 's/^To do: //p')
     [ -n "$left" ] || return 1
     printf 'this machine has no config.json, and %s would leave behind:\n%s\nDo what each line says with %s in the place of sr, which begins config.json with all the rest, and deploy again' "$1" "$left" "$1"
 }

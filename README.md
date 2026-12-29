@@ -29,6 +29,8 @@ curl -fsSL https://github.com/discordwell/subrouter/releases/latest/download/ins
 
 The script downloads the latest release of this fork, checks it against the release's `SHA256SUMS`, and installs `subrouter` to `~/bin` (`/usr/local/bin` as root) with `sr` and `cx` linked to it. It installs no daemon. `SUBROUTER_VERSION=0.2.0` installs that release, and `SUBROUTER_INSTALL_DIR` changes the directory. Windows binaries are on the [releases page](https://github.com/discordwell/subrouter/releases).
 
+Do you run upstream's Subrouter? Put this one in its place and start the service anew: it goes on with your accounts, chats, addresses and tokens. [What becomes of each setting](docs/upgrades.md#from-upstreams-subrouter).
+
 ### Build from source
 
 On a Mac:
