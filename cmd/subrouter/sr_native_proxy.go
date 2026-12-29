@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -1361,13 +1362,7 @@ func prepareKimiProxyHome(environ []string) (kimiProxyOverlay, func() error, err
 	if err != nil {
 		return kimiProxyOverlay{}, func() error { return nil }, fmt.Errorf("create temporary Kimi proxy home: %w", err)
 	}
-	cleanup, err := preparePrivateProxyHomeCleanup(home)
-	if err != nil {
-		setupErr := fmt.Errorf("prepare temporary Kimi proxy home cleanup: %w", err)
-		return kimiProxyOverlay{}, func() error { return nil }, kimiProxySetupFailure(
-			func() error { return removePrivateProxyHome(home) }, setupErr,
-		)
-	}
+	cleanup := func() error { return removePrivateProxyHome(home) }
 	if err := os.Chmod(home, 0o700); err != nil {
 		return kimiProxyOverlay{}, func() error { return nil }, kimiProxySetupFailure(cleanup, fmt.Errorf("lock temporary Kimi proxy home: %w", err))
 	}
@@ -1410,6 +1405,19 @@ func kimiProxySetupFailure(cleanup func() error, setupErr error) error {
 		return errors.Join(setupErr, fmt.Errorf("clean up incomplete temporary Kimi proxy home: %w", cleanupErr))
 	}
 	return setupErr
+}
+
+// removePrivateProxyHome deletes an agent's temporary folder. The agent can have
+// closed folders in it. A link goes, and what is behind it stays, as the user's
+// own sessions do.
+func removePrivateProxyHome(home string) error {
+	_ = filepath.WalkDir(home, func(path string, entry fs.DirEntry, _ error) error {
+		if entry != nil && entry.IsDir() {
+			_ = os.Chmod(path, 0o700)
+		}
+		return nil
+	})
+	return os.RemoveAll(home)
 }
 
 func kimiProxySessionLinksSupported(goos string) error {
@@ -1622,13 +1630,7 @@ func prepareQwenProxyOverlay(baseURL, model string, environ []string) (qwenProxy
 	if err != nil {
 		return qwenProxyOverlay{}, func() error { return nil }, fmt.Errorf("create temporary Qwen proxy overlay: %w", err)
 	}
-	cleanup, err := preparePrivateProxyHomeCleanup(dir)
-	if err != nil {
-		return qwenProxyOverlay{}, func() error { return nil }, errors.Join(
-			fmt.Errorf("prepare temporary Qwen proxy cleanup: %w", err),
-			removePrivateProxyHome(dir),
-		)
-	}
+	cleanup := func() error { return removePrivateProxyHome(dir) }
 	routedModel := map[string]any{
 		"id":      model,
 		"name":    "Qwen Token Plan via Subrouter",
