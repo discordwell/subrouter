@@ -557,7 +557,7 @@ func TestABoxThatCouldNotBeReachedIsTriedLastByTheNextRequest(t *testing.T) {
 }
 
 // The tailnet address is tried first and the box's own second, both
-// against the pin. The test container has no route to a tailnet address, so
+// against the pin. There is no route to the tailnet addresses here, so
 // the request is answered over the URL. A box whose URL still works is never
 // shown unreachable for its tailnet address, and its URL goes first for a
 // while.
@@ -584,6 +584,11 @@ func TestTheTailnetAddressIsTriedFirstThenTheURL(t *testing.T) {
 	onA := sessionsFirstOn(t, set, "a/tailnet", 1)[0]
 	if got := names(set.Candidates(onA)); strings.Join(got, " ") != "a/tailnet a b/tailnet b" {
 		t.Fatalf("Candidates = %v, want each box's tailnet address before its URL", got)
+	}
+	for _, way := range set.Candidates(onA) {
+		if strings.HasSuffix(way.Name(), "/tailnet") {
+			way.NoRoute() // which a machine on a tailnet would have
+		}
 	}
 	front := standInOver(t, set, logs)
 	answered := make(chan int, 1)
