@@ -333,6 +333,7 @@ func (s Server) claudeFableBedrockResponse(ctx context.Context, body []byte) (*h
 				ContentLength: -1,
 			}, nil
 		}
+		progressOf(ctx).isLetDown()
 		retryable := bedrockPeekFailureRetryable(peek)
 		// Error bodies only (never message content): the failing frame is an
 		// exception or an Anthropic error event, so logging it is safe.
@@ -589,7 +590,7 @@ func (s Server) signAndForwardBedrockWithSource(ctx context.Context, source Bedr
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
-	return transport.RoundTrip(outReq)
+	return watched(ctx, transport).RoundTrip(outReq)
 }
 
 func (cfg *BedrockConfig) configured() bool {
@@ -1088,14 +1089,7 @@ func bedrockPeekFailureRetryable(peek bedrockStreamPeek) bool {
 // capacity burst is not hit three times within the same millisecond. Returns
 // false when the caller's context is done, in which case retrying is moot.
 func bedrockRetryBackoff(ctx context.Context, attempt int) bool {
-	timer := time.NewTimer(time.Duration(attempt) * 200 * time.Millisecond)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
+	return sleepUnlessDone(ctx, time.Duration(attempt)*200*time.Millisecond)
 }
 
 // transcodeBedrockToSSE converts a Bedrock invoke-with-response-stream body (AWS

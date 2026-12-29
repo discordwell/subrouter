@@ -165,6 +165,9 @@ func (s Server) proxyCaller(r *http.Request) (requestCaller, bool) {
 	} else {
 		s.logNamedTokenRefusal(c.named)
 	}
+	if c.named.Verdict == accesstoken.VerdictRevoked || c.named.Verdict == accesstoken.VerdictExpired {
+		progressOf(r.Context()).isLetDown() // by the person who ended the token, which another build refuses too
+	}
 	return requestCaller{}, false
 }
 

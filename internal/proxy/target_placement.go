@@ -534,12 +534,8 @@ func (t targetedOverloadRetryTransport) wait(ctx context.Context, d time.Duratio
 	if t.sleep != nil {
 		return t.sleep(ctx, d)
 	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
+	if !sleepUnlessDone(ctx, d) {
 		return ctx.Err()
-	case <-timer.C:
-		return nil
 	}
+	return nil
 }

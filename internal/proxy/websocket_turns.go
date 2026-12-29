@@ -215,7 +215,7 @@ func (s *webSocketModelState) complete(e codexEvent) func() {
 	s.outputForwarded = false
 	s.regionRetriesUsed = 0
 	s.mu.Unlock()
-	return s.turns.finish()
+	return s.turns.finish(e.became())
 }
 
 // ends lets go of every turn that is still under way when the socket closes.
@@ -358,6 +358,17 @@ func (e codexEvent) refusal() socketRefusal {
 		return refusedNoRoom
 	}
 	return notRefused
+}
+
+// became is what became of the turn that e ends, for a new build's trial (trial.go).
+func (e codexEvent) became() outcome {
+	switch {
+	case e.refusal() != notRefused, credentialUnauthorizedMap(e.fields), codexChatGPTModelUnsupportedMap(e.fields):
+		return turnElsewhere
+	case e.kind == "error", e.kind == "response.failed":
+		return turnWrong
+	}
+	return turnServed
 }
 
 // status is the HTTP status that an error on a socket carries, 0 without one.

@@ -220,7 +220,7 @@ func (s Server) claudeOpusSubstituteResponseAcross(r *http.Request, agentType, s
 	outReq.Host = target.Host
 	rebuilt.Attach(outReq)
 
-	resp, err := s.transport().RoundTrip(outReq)
+	resp, err := watched(outReq.Context(), s.transport()).RoundTrip(outReq)
 	if err != nil {
 		if s.Logger != nil && r.Context().Err() == nil {
 			s.Logger.Warn("claude opus substitution request failed",

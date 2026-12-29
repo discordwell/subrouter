@@ -1400,6 +1400,7 @@ func (s Server) proxyHandler() http.Handler {
 		// flight so a burst of cold clients costs one walk, not one each.
 		// Nothing is retained after the flight completes.
 		if r.Method == http.MethodGet && coalescablePath(r.URL.Path) {
+			progress.at(phaseProvider, "") // also for those who wait for somebody else's fetch
 			flight, _ := s.CacheFlight.do(flightKey(r), func() (result flightResult) {
 				// ReverseProxy panics with http.ErrAbortHandler when the
 				// upstream body breaks mid-copy: flightRequest below keeps

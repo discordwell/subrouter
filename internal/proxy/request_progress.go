@@ -120,6 +120,17 @@ type requestProgress struct {
 	spent    [phases]time.Duration // in each phase before it
 	reports  bool                  // to the front of another machine (relay.TookHeader)
 	hijacked net.Conn
+
+	// How long this daemon itself has kept the request (keeps), up to since. Whoever judges a new build asks for it (trial.go).
+	own     time.Duration
+	outside bool // somebody else was asked and has not begun to answer, or has not sent the rest that the request waits for
+	errands int  // of others that it waits for
+	letDown bool // a provider or a box has said no to it, or nothing
+	brokeIt bool // the provider broke its answer off
+	begun   bool // the client's answer
+	// Answers that nobody had spoiled, and that the client never got; the time that others took for them, and for the last one so far.
+	thrown         int
+	wasted, others time.Duration
 }
 
 type requestProgressKey struct{}
@@ -186,10 +197,82 @@ func (p *requestProgress) after(was, phase requestPhase) {
 func (p *requestProgress) turnTo(phase requestPhase) {
 	if p.phase == phaseAnswering && phase != phaseAnswering {
 		p.phase = phaseHeld // that answer was not the client's
+		if !p.letDown {
+			if p.thrown, p.wasted, p.others = p.thrown+1, p.wasted+p.others, 0; p.thrown > 1 { // it asks again and again for what it had
+				p.own, p.wasted = p.own+p.wasted, 0
+			}
+		}
 	}
 	now := time.Now()
 	p.spent[p.phase] += now.Sub(p.since)
+	if p.keeps() {
+		p.own += now.Sub(p.since)
+	} else {
+		p.others += now.Sub(p.since)
+	}
+	if phase == phaseConnecting {
+		p.others = 0
+	}
+	p.outside = p.outside && phase == p.phase
 	p.phase, p.since = phase, now
+}
+
+// keeps is whether the request waits for this daemon now and for nobody else. A box and a provider take their time, also a box that is
+// asked for an offer while nobody here has room, and so does an account that has none. Between two tries it waits for whoever said no.
+// It wants mu held.
+func (p *requestProgress) keeps() bool {
+	switch p.phase {
+	case phaseAsking, phasePeer, phaseAdmission, phaseConnecting, phaseSending, phaseProvider, phaseWebSocketOpen:
+		return false
+	case phaseHeld:
+		return !p.letDown
+	}
+	return !p.outside && p.errands == 0
+}
+
+// kept is how long this daemon itself has kept the request by now.
+func (p *requestProgress) kept(now time.Time) time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.keeps() {
+		return p.own + now.Sub(p.since)
+	}
+	return p.own
+}
+
+// asks says whether somebody else has the word. That counts until the client's answer begins.
+func (p *requestProgress) asks(outside bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.begun && p.outside != outside {
+		p.turnTo(p.phase)
+		p.outside = outside
+	}
+}
+
+// errand: the turn waits until a provider has renewed a login, used a saved reset or shown its accounts' usage, from its first word to
+// its last, whichever turn has asked for that.
+func (p *requestProgress) errand() (done func()) {
+	if p == nil {
+		return func() {}
+	}
+	add := func(waits int) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.turnTo(p.phase)
+		p.errands += waits
+	}
+	add(1)
+	return func() { add(-1) }
+}
+
+// isLetDown: a provider or a box has said no, or nothing, so what comes of the request is not this daemon's doing alone.
+func (p *requestProgress) isLetDown() {
+	if p != nil {
+		p.mu.Lock()
+		p.letDown = true
+		p.mu.Unlock()
+	}
 }
 
 // answers says where the time to the first byte went, as the answer to the client begins: to
@@ -200,6 +283,7 @@ func (p *requestProgress) answers(status int, header http.Header) {
 	defer p.mu.Unlock()
 	served := p.phase == phaseAnswering
 	p.turnTo(p.phase)
+	p.begun = true
 	switch {
 	case p.reports:
 		header.Set(relay.TookHeader, p.took())
@@ -478,13 +562,25 @@ type progressBody struct {
 	progress *requestProgress
 	total    *atomic.Int64
 	awaited  bool // it is the client's, for which the request waits (phaseReading)
+	answer   bool // it is a provider's
 }
 
 func (b *progressBody) Read(p []byte) (int, error) {
+	if b.answer || b.awaited { // some answers are held until their first content, for which the model may think for minutes
+		b.progress.asks(true)
+	}
 	n, err := b.ReadCloser.Read(p)
 	b.progress.moved(n, b.total)
-	if b.awaited && errors.Is(err, io.EOF) {
+	if b.answer || b.awaited {
+		b.progress.asks(false)
+	}
+	switch {
+	case b.awaited && errors.Is(err, io.EOF):
 		b.progress.after(phaseReading, phaseRouting)
+	case b.answer && err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded): // those two are this side's
+		b.progress.mu.Lock()
+		b.progress.brokeIt = true
+		b.progress.mu.Unlock()
 	}
 	return n, err
 }
@@ -627,14 +723,26 @@ func (t progressTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	response, err := t.base.RoundTrip(next)
 	if err != nil {
 		if req.Context().Err() == nil {
+			t.progress.isLetDown()
 			t.progress.at(phaseHeld, "")
 		}
 		return response, err
 	}
 	t.progress.at(phaseAnswering, "")
+	if response.StatusCode >= http.StatusBadRequest {
+		t.progress.isLetDown()
+	}
 	// The body of a 101 is the connection, and must stay one.
 	if response.Body != nil && response.Body != http.NoBody && response.StatusCode != http.StatusSwitchingProtocols {
-		response.Body = &progressBody{ReadCloser: response.Body, progress: t.progress}
+		response.Body = &progressBody{ReadCloser: response.Body, progress: t.progress, answer: true}
 	}
 	return response, nil
+}
+
+// watched is base with the request of ctx watched on it (progressTransport).
+func watched(ctx context.Context, base http.RoundTripper) http.RoundTripper {
+	if progress := progressOf(ctx); progress != nil {
+		return progressTransport{base: base, progress: progress}
+	}
+	return base
 }

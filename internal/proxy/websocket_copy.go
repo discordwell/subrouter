@@ -64,7 +64,15 @@ func (c *socketRelay) toProvider() {
 				return errWebSocketTurnRefused
 			}
 			return nil
-		}, c.link.write)
+		}, func(write func(*websocket.Conn) error) error {
+			return c.link.write(func(provider *websocket.Conn) error {
+				c.turns.turns.passesOn()
+				return write(provider)
+			})
+		})
+		if err != nil {
+			c.turns.turns.endedBy(true, err)
+		}
 		if errors.Is(err, errWebSocketTurnRefused) {
 			// The provider never had it. Codex sends it again to the process that comes after this one.
 			closeWebSocketWithServiceRestart(c.client, "subrouter is restarting; reconnect")
@@ -84,7 +92,7 @@ func (c *socketRelay) toClient() {
 	for {
 		var over func()
 		var e codexEvent
-		answered := false
+		answered, inFlight := false, false
 		err := side.carry(c.link.current(), func(m *webSocketMessage) error {
 			c.turns.turns.noteUpstream()
 			if m.kind != websocket.TextMessage || c.turns.realtime {
@@ -107,7 +115,8 @@ func (c *socketRelay) toClient() {
 			if err := c.hear(e); err != nil {
 				return err
 			}
-			if answered = e.completes(); e.ends() && whose == turnInFlight {
+			inFlight = whose == turnInFlight
+			if answered = e.completes(); e.ends() && inFlight {
 				over = c.turns.complete(e)
 				c.turnOver()
 			}
@@ -118,6 +127,8 @@ func (c *socketRelay) toClient() {
 			// used just now, and the store drops the ones that were not for a while.
 			over()
 			c.touchSessionBestEffort(c.agent, c.session)
+		} else if err == nil && inFlight {
+			c.turns.turns.answered()
 		}
 		if answered && err == nil {
 			c.noteAnswered(c.agent, c.session)
@@ -136,6 +147,7 @@ func (c *socketRelay) toClient() {
 		if err == nil {
 			continue
 		}
+		c.turns.turns.endedBy(false, err)
 		forwardWebSocketClose(c.client, err)
 		return
 	}

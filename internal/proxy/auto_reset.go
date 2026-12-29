@@ -873,6 +873,7 @@ func (s Server) claimAtLimit(ctx context.Context, account accounts.Account, row 
 // try below the limit that was still under way are no answer to this wall: it is decided
 // anew after one, while a turn waits at all.
 func (s Server) claimsAtTheWall(ctx context.Context, wall autoResetWall) bool {
+	defer progressOf(ctx).errand()()
 	for began := time.Now(); ; {
 		consider, cancel := context.WithTimeout(context.WithoutCancel(ctx), autoResetConsiderTimeout)
 		claim := s.autoResetDecideAtTheWall(consider, wall, autoResetTurnWaits)

@@ -81,6 +81,10 @@ type Front struct {
 	Socket func(w http.ResponseWriter, in *http.Request, box string, conn *websocket.Conn, answer *http.Response, used func())
 	// Stamp is what the client is to read in the head of another box's answer.
 	Stamp func(in *http.Request, box string, header http.Header)
+	// Asks hears that another box has the word on a turn now, and Held that none has taken it, or that it has to wait for one. So this
+	// machine's daemon knows how long it has kept a turn itself.
+	Asks func(in *http.Request, box string)
+	Held func(in *http.Request)
 	// Moved hears of the bytes of a turn's body as they leave for a box.
 	Moved func(in *http.Request, bytes int)
 
@@ -379,6 +383,7 @@ func (f *Front) askTheGone(ctx context.Context, t *turn) (back bool) {
 // wait keeps the turn until one of the boxes is back that it needs, or for a
 // while. It reports false once the client has its answer or has left.
 func (f *Front) wait(w http.ResponseWriter, in *http.Request, t *turn, awaited []*Box) bool {
+	f.held(t)
 	switch draining := f.Draining != nil && f.Draining(); {
 	case draining && t.seated:
 		f.say(w, t, "draining", http.StatusBadGateway, "subrouter is draining. Retry.")
@@ -465,6 +470,12 @@ func (f *Front) startWaiting(t *turn) bool {
 	return true
 }
 
+func (f *Front) held(t *turn) {
+	if f.Held != nil {
+		f.Held(t.in)
+	}
+}
+
 // stopWaiting is the end of every wait: the answer has begun, or there will be
 // none.
 func (f *Front) stopWaiting(t *turn, outcome string) {
@@ -504,6 +515,7 @@ func (f *Front) refuse(w http.ResponseWriter, t *turn, outcome string) {
 		_, _ = w.Write(r.body)
 		return
 	}
+	f.held(t)
 	status, message := http.StatusServiceUnavailable, "no box can be reached. Retry shortly."
 	if t.home != nil {
 		switch said := t.said[t.home]; {

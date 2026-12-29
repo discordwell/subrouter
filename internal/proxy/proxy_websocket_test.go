@@ -398,6 +398,7 @@ func TestASocketsEndReachesTheClient(t *testing.T) {
 // An answer goes to the turn that it was given for. OpenAI can end a refused turn twice, with an "error" and with
 // what its answer still had to say. The second end was taken for a refusal of the turn that had gone out again: it went
 // out once more, and from then on each turn got the answer to the one before (found by the review of 2026-12-29).
+// A supervisor that judges a new build reads of each turn once, however often it went out (trial.go).
 func TestAnAnswerReachesItsOwnTurn(t *testing.T) {
 	const burst = `{"type":"error","status":429,"error":{"code":"rate_limit_exceeded","message":"Please try again in 1s."}}`
 	const full = `{"type":"error","error":{"code":"server_is_overloaded","message":"Selected model is at capacity."}}`
@@ -410,15 +411,16 @@ func TestAnAnswerReachesItsOwnTurn(t *testing.T) {
 		client      []string // what it gets for each turn
 		provider    string   // the turns that it gets
 		asksOn      bool     // the client sends the third turn while the second one waits
+		counted     string   // what became of the turns. One that has to come again on another socket counts there anew
 	}{
-		"a pause, and its answer fails":              {[]string{created, burst, failed}, nil, served, "one two two three four", false},
-		"no room, and its answer fails":              {[]string{created, full, failed}, nil, served, "one two two three four", false},
-		"no room, and its answer goes on":            {[]string{created, full, piece, completed}, nil, served, "one two two three four", false},
-		"no room, and the end comes with the next":   {[]string{created, full}, []string{failed}, served, "one two two three four", false},
-		"no room, and nobody knows whose the end is": {[]string{full, failed}, nil, []string{"to one", "close 1012", "to three", "to four"}, "one two two three four", false},
-		"a pause, and its client asks on":            {[]string{burst}, nil, []string{"to one", "close 1012", "to three", "to four"}, "one two three three four", true},
+		"a pause, and its answer fails":              {[]string{created, burst, failed}, nil, served, "one two two three four", false, "map[served:4]"},
+		"no room, and its answer fails":              {[]string{created, full, failed}, nil, served, "one two two three four", false, "map[served:4]"},
+		"no room, and its answer goes on":            {[]string{created, full, piece, completed}, nil, served, "one two two three four", false, "map[served:4]"},
+		"no room, and the end comes with the next":   {[]string{created, full}, []string{failed}, served, "one two two three four", false, "map[served:4]"},
+		"no room, and nobody knows whose the end is": {[]string{full, failed}, nil, []string{"to one", "close 1012", "to three", "to four"}, "one two two three four", false, "map[elsewhere:1 served:3]"},
+		"a pause, and its client asks on":            {[]string{burst}, nil, []string{"to one", "close 1012", "to three", "to four"}, "one two three three four", true, "map[elsewhere:2 served:3]"},
 		"its client has a part, and asks the next": {[]string{created, piece, full}, []string{failed},
-			[]string{"to one", "to nobody error", "response.failed to three", "to four"}, "one two three four", false},
+			[]string{"to one", "to nobody error", "response.failed to three", "to four"}, "one two three four", false, "map[elsewhere:1 served:3]"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -462,6 +464,7 @@ func TestAnAnswerReachesItsOwnTurn(t *testing.T) {
 			server.CodexOverloadFailover = &CodexOverloadFailoverConfig{Enabled: true}
 			fastCapacityGaps(server.CodexOverloadFailover, time.Millisecond)
 			server.SchedulerRef = selectacct.NewSchedulerRef(server.Scheduler)
+			server.Traffic = NewTrafficStats(time.Now())
 			at := newProxyTestServer(t, server.Handler()).URL
 			var conn *websocket.Conn
 			var client []string
@@ -494,6 +497,17 @@ func TestAnAnswerReachesItsOwnTurn(t *testing.T) {
 				}
 				client = append(client, strings.Join(saw, " "))
 			}
+			waitUntil(t, "the turns count as "+c.counted, func() bool {
+				counted := map[outcome]int{}
+				for _, caller := range server.Traffic.Callers() {
+					for how, turns := range caller.Turns {
+						if turns > 0 {
+							counted[how] += turns
+						}
+					}
+				}
+				return fmt.Sprint(counted) == c.counted
+			})
 			mu.Lock()
 			defer mu.Unlock()
 			if sent := strings.Join(got, " "); !slices.Equal(client, c.client) || sent != c.provider {
