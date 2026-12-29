@@ -229,7 +229,7 @@ func hours(h float64) time.Time {
 	return time.Now().Add(time.Duration(h*float64(time.Hour)) + 30*time.Minute)
 }
 
-var scenarios = slices.Concat(oneMachine, logins, boxes, claims, resets, crossing, sentTwice, claudeFails, openaiRefuses, record, needs, updating, movingAway, unseen, pausing)
+var scenarios = slices.Concat(oneMachine, logins, boxes, claims, resets, crossing, sentTwice, claudeFails, openaiRefuses, record, needs, updating, movingAway, unseen, pausing, byItself)
 
 var oneMachine = []Scenario{
 	{"place-and-stay", both, func(s *Stage) {

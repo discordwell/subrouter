@@ -151,6 +151,7 @@ func newLab(dir string, ca authority) *Lab {
 		}
 		return 0
 	}
+	l.net.unknown = func(name string) { l.only("a look for " + name + ", which nobody here is") }
 	net.EdgeNet = l.net
 	os.EdgeAlone = true
 	os.EdgeFull = func(name string) bool {
@@ -236,7 +237,7 @@ func newLab(dir string, ca authority) *Lab {
 		}
 		s := &http.Server{Handler: l.World, ConnContext: withWire, ErrorLog: slog.NewLogLogger(slog.DiscardHandler, 0)}
 		l.servers = append(l.servers, s)
-		go s.Serve(wires{listener, &tls.Config{Certificates: []tls.Certificate{ca.cert}}})
+		go s.Serve(wires{listener, &tls.Config{Certificates: []tls.Certificate{ca.cert}}, l.World})
 	}
 	return l
 }

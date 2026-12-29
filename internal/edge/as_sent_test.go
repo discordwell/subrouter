@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/models"
 )
@@ -119,15 +120,23 @@ func headOf(r *http.Request) string {
 // wire is a connection to a provider that remembers how the request on it began: net/http gives all headers the same letters.
 type wire struct {
 	net.Conn
-	mu   sync.Mutex
-	came []byte
+	mu    sync.Mutex
+	came  []byte
+	asked bool // something came
+	since time.Time
+	world *World
 }
 
 func (c *wire) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	c.mu.Lock()
 	c.came = append(c.came, p[:min(n, max(0, 16<<10-len(c.came)))]...)
+	c.asked = c.asked || n > 0
+	unused := err != nil && !c.asked && time.Since(c.since) < time.Second // one that the program keeps for later stays open
 	c.mu.Unlock()
+	if unused {
+		c.world.only("a connection to " + c.Conn.(*tls.Conn).ConnectionState().ServerName)
+	}
 	return n, err
 }
 
@@ -141,6 +150,7 @@ func withWire(ctx context.Context, c net.Conn) context.Context {
 type wires struct {
 	net.Listener
 	config *tls.Config
+	world  *World
 }
 
 func (l wires) Accept() (net.Conn, error) {
@@ -148,5 +158,5 @@ func (l wires) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &wire{Conn: tls.Server(c, l.config)}, nil
+	return &wire{Conn: tls.Server(c, l.config), world: l.world, since: time.Now()}, nil
 }
