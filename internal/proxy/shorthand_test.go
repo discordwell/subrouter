@@ -163,17 +163,6 @@ func (a *admissionControl) closed(key admissionKey) bool {
 	return a.closedLocked(a.buckets[key])
 }
 
-func setAccountRollbackActive(storeDir string) error {
-	if _, found, err := readAccountRollbackJournal(storeDir); err != nil || found {
-		return err
-	}
-	return writeAccountRollbackJournal(storeDir, accountRollbackJournal{
-		Version:  accountRollbackJournalVersion,
-		Target:   accountRollbackTargetGeneric,
-		Progress: accountRollbackPrepared,
-	})
-}
-
 // markRevoked records a revoked credential.
 func (s *claudeCostStore) markRevoked(accountID, credentialIdentity string) {
 	(&loginBook{kept: s}).refuse(accounts.Account{ID: accountID, Provider: accounts.ProviderClaude, CredentialVersion: credentialIdentity}, loginRefusal{Kind: loginRevoked})

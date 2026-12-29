@@ -3,7 +3,6 @@ package claude
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -615,81 +614,6 @@ func (s Store) removeHeldProfile(ctx context.Context, name string) (removed bool
 		}
 	}
 	return true, nil
-}
-
-// ProfileRemovalSnapshot is one exact login of the list. A tenant's removal
-// names it in a journal first (internal/proxy/account_generation.go).
-type ProfileRemovalSnapshot struct {
-	InstanceDir       string
-	CredentialVersion string
-}
-
-// noLogin is the version of a name without a login, which a removal that was
-// cut short leaves. The journal takes a digest only.
-var noLogin = fmt.Sprintf("%x", sha256.Sum256(nil))
-
-// ErrProfileRemovalCredentialChanged is a login that is not the one that was to
-// be removed.
-var ErrProfileRemovalCredentialChanged = errors.New("Claude profile credential changed during removal")
-
-func (s Store) SnapshotProfileRemovalContext(ctx context.Context, name string) (snapshot ProfileRemovalSnapshot, found bool, err error) {
-	profile, err := s.Profile(name)
-	if errors.Is(err, ErrNoProfile) {
-		return snapshot, false, nil
-	}
-	if err != nil {
-		return snapshot, false, err
-	}
-	dir := s.claudeInstancePath(name)
-	snapshot = ProfileRemovalSnapshot{InstanceDir: resolvedClaudeProfileInstanceDir(name, profile), CredentialVersion: noLogin}
-	login, err := s.ReadCredential(ctx, dir)
-	if errors.Is(err, ErrCredentialUnavailable) {
-		// One that is torn is removed all the same.
-		if body, readErr := os.ReadFile(loginPath(dir)); readErr == nil {
-			snapshot.CredentialVersion, err = fmt.Sprintf("%x", sha256.Sum256(body)), nil
-		}
-	}
-	if login != nil {
-		snapshot.CredentialVersion = loginVersion(login)
-	}
-	return snapshot, err == nil, err
-}
-
-// PrepareExactProfileRemovalContext hands prepare the login that is to be
-// removed while nobody can change it.
-func (s Store) PrepareExactProfileRemovalContext(ctx context.Context, name string, prepare func(ProfileRemovalSnapshot) error) (found bool, err error) {
-	err = s.HoldProfileRefresh(ctx, name, func() error {
-		snapshot, _, err := s.SnapshotProfileRemovalContext(ctx, name)
-		if err != nil {
-			return err
-		}
-		found = true
-		return prepare(snapshot)
-	})
-	if errors.Is(err, ErrNoProfile) {
-		return false, nil
-	}
-	return found, err
-}
-
-// CompleteExactProfileRemovalContext removes the login that expected names, or
-// what a stop in the middle of that left. completed is true once it is gone.
-func (s Store) CompleteExactProfileRemovalContext(ctx context.Context, name string, expected ProfileRemovalSnapshot) (completed bool, err error) {
-	err = s.HoldProfileRefresh(ctx, name, func() error {
-		now, _, err := s.SnapshotProfileRemovalContext(ctx, name)
-		if err != nil {
-			return err
-		}
-		if now.InstanceDir != expected.InstanceDir || now.CredentialVersion != expected.CredentialVersion && now.CredentialVersion != noLogin {
-			return fmt.Errorf("%w: %q", ErrProfileRemovalCredentialChanged, name)
-		}
-		completed, err = s.removeHeldProfile(ctx, name)
-		return err
-	})
-	if errors.Is(err, ErrNoProfile) {
-		return true, nil
-	}
-	return completed, err
 }
 
 func (s Store) lockList(ctx context.Context) (*fsutil.Lock, error) {

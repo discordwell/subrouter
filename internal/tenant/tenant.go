@@ -875,13 +875,6 @@ func (r *Registry) ResolveCredential(key string) (Tenant, Key, bool, error) {
 	return Tenant{}, Key{}, false, nil
 }
 
-// ResolveFresh bypasses the metadata cache after a request has acquired its
-// shared use lock. This closes the cross-process race with tenant retirement.
-func (r *Registry) ResolveFresh(key string) (Tenant, bool, error) {
-	t, _, ok, err := r.ResolveFreshCredential(key)
-	return t, ok, err
-}
-
 func (r *Registry) ResolveFreshCredential(key string) (Tenant, Key, bool, error) {
 	if !ValidKeyFormat(key) {
 		return Tenant{}, Key{}, false, nil

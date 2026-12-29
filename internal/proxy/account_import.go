@@ -369,9 +369,6 @@ func (s Server) installAccountMutation(
 			}
 		}
 	}()
-	if _, err := reconcileCompletedAccountRollback(ctx, s.AccountRef.store, advanceAccountDiskGeneration); err != nil {
-		return "", err
-	}
 	accountID, mutate, err := prepare()
 	if err != nil {
 		return "", err

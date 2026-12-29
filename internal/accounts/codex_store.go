@@ -10,9 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -27,8 +25,6 @@ type CodexStore struct {
 	DisableActiveAuthSync bool
 	RequireIsolatedOAuth  bool
 }
-
-const migrationBatchControlLockID = ".subrouter-migration-batch-control"
 
 // waitForStoredAccount takes the lock of one login. Its name is an older
 // worker's too. A renewed login that could not be put in its record's place
@@ -48,61 +44,6 @@ func (s CodexStore) lockStoredAccount(email string) (*fsutil.Lock, error) {
 	return s.waitForStoredAccount(context.Background(), email)
 }
 
-// StoredAccountLease holds the same process and cross-process account lock used
-// by saves, refreshes, and exact removals. Callers coordinating a stored
-// credential with another provider store can keep one exact stored identity
-// stable across that larger transaction without re-entering the account lock.
-//
-// A lease is bound to one exact account identifier. Close must be called once.
-type StoredAccountLease struct {
-	store      CodexStore
-	identifier string
-	lock       *fsutil.Lock
-	closed     bool
-}
-
-// AcquireStoredAccountLease locks one exact stored-account identity. The
-// caller must already hold any broader transaction locks; the canonical order
-// is broader transaction -> stored-account lease -> provider-specific locks.
-func (s CodexStore) AcquireStoredAccountLease(identifier string) (*StoredAccountLease, error) {
-	identifier = strings.TrimSpace(identifier)
-	if err := validateStoredAccountIdentifier(identifier); err != nil {
-		return nil, err
-	}
-	lock, err := s.lockStoredAccount(identifier)
-	if err != nil {
-		return nil, err
-	}
-	return &StoredAccountLease{store: s, identifier: identifier, lock: lock}, nil
-}
-
-// Close releases the stored-account lease.
-func (l *StoredAccountLease) Close() error {
-	if l == nil || l.lock == nil || l.closed {
-		return nil
-	}
-	l.closed = true
-	return l.lock.Close()
-}
-
-func (l *StoredAccountLease) validFor(identifier string) error {
-	if l == nil || l.lock == nil || l.closed {
-		return errors.New("stored account lease is not active")
-	}
-	if !strings.EqualFold(strings.TrimSpace(identifier), l.identifier) {
-		return fmt.Errorf("stored account lease for %q cannot access %q", l.identifier, identifier)
-	}
-	return nil
-}
-
-// FindExact returns the exact account protected by this lease.
-func (l *StoredAccountLease) FindExact() (StoredCodexAccount, bool, error) {
-	if err := l.validFor(l.identifier); err != nil {
-		return StoredCodexAccount{}, false, err
-	}
-	return l.store.findStoredExact(l.identifier)
-}
-
 type StorageKeyCollisionError struct {
 	Identifier         string
 	ExistingIdentifier string
@@ -119,7 +60,6 @@ type StoredCodexAccount struct {
 	Label                 string                     `json:"label,omitempty"`
 	Provider              Provider                   `json:"provider,omitempty"`
 	OAuthCredentialOrigin CodexOAuthCredentialOrigin `json:"oauthCredentialOrigin,omitempty"`
-	MigrationBatchID      string                     `json:"migrationBatchId,omitempty"`
 	AddedAt               string                     `json:"addedAt"`
 	Auth                  CodexAuthFile              `json:"auth"`
 	ProjectID             string                     `json:"projectId,omitempty"`
@@ -234,27 +174,17 @@ func (s CodexStore) List() ([]Account, error) {
 	return accounts, nil
 }
 
+// ListStored reads the records without creating a lock file. Writers publish
+// each file atomically.
 func (s CodexStore) ListStored() ([]StoredCodexAccount, error) {
-	lock, err := s.lockStoredAccount(migrationBatchControlLockID)
-	if err != nil {
-		return nil, err
-	}
-	defer lock.Close()
-	return s.listStored(false)
+	stored, _, err := s.readStored()
+	return stored, err
 }
 
-// ListStoredReadOnly reads the durable snapshot without creating a lock file.
-// Writers publish account files atomically, so diagnostics can safely inspect
-// individual files; unlike ListStored, this does not promise one transactionally
-// locked view across a concurrent migration batch.
-func (s CodexStore) ListStoredReadOnly() ([]StoredCodexAccount, error) {
-	return s.listStored(false)
-}
-
-// ListStoredStrict is ListStoredReadOnly for a caller that compares or moves
+// ListStoredStrict is ListStored for a caller that compares or moves
 // a whole store: one record that cannot be read is an error.
 func (s CodexStore) ListStoredStrict() ([]StoredCodexAccount, error) {
-	stored, unreadable, err := s.readStored(false)
+	stored, unreadable, err := s.readStored()
 	for _, record := range unreadable {
 		err = errors.Join(err, record)
 	}
@@ -264,7 +194,7 @@ func (s CodexStore) ListStoredStrict() ([]StoredCodexAccount, error) {
 // Unreadable names the records that the listings leave out because they
 // cannot be read. Each costs its own account and no other.
 func (s CodexStore) Unreadable() []*UnreadableRecordError {
-	_, unreadable, _ := s.readStored(false)
+	_, unreadable, _ := s.readStored()
 	return unreadable
 }
 
@@ -339,16 +269,10 @@ func readRecord(path string) (stored StoredCodexAccount, err error) {
 	return stored, nil
 }
 
-func (s CodexStore) listStored(includeInactiveMigrations bool) ([]StoredCodexAccount, error) {
-	stored, _, err := s.readStored(includeInactiveMigrations)
-	return stored, err
-}
-
 // ClaudeCostStateFile lies among the records and is not one.
 const ClaudeCostStateFile = "claude-cost-state.json"
 
-func (s CodexStore) readStored(includeInactiveMigrations bool) (accounts []StoredCodexAccount, unreadable []*UnreadableRecordError, err error) {
-	activeMigrationBatches, batchErr := s.activeMigrationBatchSnapshot()
+func (s CodexStore) readStored() (accounts []StoredCodexAccount, unreadable []*UnreadableRecordError, err error) {
 	files, err := os.ReadDir(s.Dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil
@@ -363,16 +287,6 @@ func (s CodexStore) readStored(includeInactiveMigrations bool) (accounts []Store
 		}
 		path := filepath.Join(s.Dir, file.Name())
 		stored, err := readRecord(path)
-		if err == nil && !includeInactiveMigrations && stored.MigrationBatchID != "" {
-			if err = validateMigrationBatchID(stored.MigrationBatchID); err == nil {
-				err = batchErr
-			}
-			if err != nil {
-				err = unreadableRecord(path, nil, err)
-			} else if _, active := activeMigrationBatches[stored.MigrationBatchID]; !active {
-				continue
-			}
-		}
 		var bad *UnreadableRecordError
 		switch {
 		case errors.As(err, &bad):
@@ -505,13 +419,6 @@ func (s CodexStore) SaveStored(account StoredCodexAccount) error {
 	if err := validateStoredAccountIdentifier(account.Email); err != nil {
 		return err
 	}
-	if account.MigrationBatchID != "" {
-		batchLock, err := s.lockStoredAccount(migrationBatchControlLockID)
-		if err != nil {
-			return err
-		}
-		defer batchLock.Close()
-	}
 	lock, err := s.lockStoredAccount(account.Email)
 	if err != nil {
 		return err
@@ -608,19 +515,6 @@ func (s CodexStore) saveStoredUnlocked(account StoredCodexAccount) (err error) {
 			!existing.IsAPIKey() && !account.IsAPIKey() &&
 			(ownerErr != nil || incomingErr != nil || !codexOwnerTransitionAllowed(existingOwner, incomingOwner)) {
 			return fmt.Errorf("Codex workspace does not match stored account %q", account.Email)
-		}
-		if existing.MigrationBatchID != account.MigrationBatchID {
-			if account.MigrationBatchID != "" {
-				return fmt.Errorf("account %q belongs to a different migration state", account.Email)
-			}
-			active, activeErr := s.migrationBatchActive(existing.MigrationBatchID)
-			if activeErr != nil {
-				return activeErr
-			}
-			if existing.MigrationBatchID == "" || !active {
-				return fmt.Errorf("account %q belongs to a different migration state", account.Email)
-			}
-			account.MigrationBatchID = existing.MigrationBatchID
 		}
 	}
 	if account.AddedAt == "" {
@@ -781,15 +675,6 @@ func (s CodexStore) findStoredExact(identifier string) (StoredCodexAccount, bool
 	account, err := readRecord((StoredCodexAccount{Email: needle}).SourcePath(s))
 	if err == nil {
 		if strings.EqualFold(strings.TrimSpace(account.Email), needle) {
-			if account.MigrationBatchID != "" {
-				active, activeErr := s.migrationBatchActive(account.MigrationBatchID)
-				if activeErr != nil {
-					return StoredCodexAccount{}, false, activeErr
-				}
-				if !active {
-					return StoredCodexAccount{}, false, nil
-				}
-			}
 			return account, true, nil
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -799,273 +684,9 @@ func (s CodexStore) findStoredExact(identifier string) (StoredCodexAccount, bool
 	return StoredCodexAccount{}, false, nil
 }
 
-// StageMigrationBatch persists credentials outside every routing and refresh
-// path. A single activation marker later makes the complete batch visible.
-func (s CodexStore) StageMigrationBatch(batchID string, staged []StoredCodexAccount) error {
-	if err := validateMigrationBatchID(batchID); err != nil {
-		return err
-	}
-	lock, err := s.lockStoredAccount(migrationBatchControlLockID)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	if active, err := s.migrationBatchActive(batchID); err != nil {
-		return err
-	} else if active {
-		return errors.New("migration batch is already active")
-	}
-	desired := make(map[string]bool, len(staged))
-	accountIDs := make([]string, 0, len(staged))
-	for i := range staged {
-		if err := validateStoredAccountIdentifier(staged[i].Email); err != nil {
-			return err
-		}
-		key := strings.ToLower(strings.TrimSpace(staged[i].Email))
-		if desired[key] {
-			return fmt.Errorf("duplicate migration account %q", staged[i].Email)
-		}
-		desired[key] = true
-		staged[i].MigrationBatchID = batchID
-		accountIDs = append(accountIDs, staged[i].Email)
-	}
-	all, err := s.listStored(true)
-	if err != nil {
-		return err
-	}
-	for _, account := range all {
-		if account.MigrationBatchID == batchID {
-			accountIDs = append(accountIDs, account.Email)
-		}
-	}
-	accountLocks, err := s.lockStoredAccounts(accountIDs)
-	if err != nil {
-		return err
-	}
-	defer closeAccountFileLocks(accountLocks)
-	for i := range staged {
-		if err := s.saveStoredUnlocked(staged[i]); err != nil {
-			return err
-		}
-	}
-	all, err = s.listStored(true)
-	if err != nil {
-		return err
-	}
-	for _, account := range all {
-		if account.MigrationBatchID != batchID || desired[strings.ToLower(strings.TrimSpace(account.Email))] {
-			continue
-		}
-		if err := os.Remove(account.SourcePath(s)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-	return nil
-}
-
-// ActivateMigrationBatch atomically publishes a previously staged batch.
-func (s CodexStore) ActivateMigrationBatch(batchID string, expectedIDs []string) error {
-	if err := validateMigrationBatchID(batchID); err != nil {
-		return err
-	}
-	lock, err := s.lockStoredAccount(migrationBatchControlLockID)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	all, err := s.listStored(true)
-	if err != nil {
-		return err
-	}
-	actual := make([]string, 0, len(expectedIDs))
-	for _, account := range all {
-		if account.MigrationBatchID == batchID {
-			actual = append(actual, account.Email)
-		}
-	}
-	sort.Strings(actual)
-	expected := append([]string(nil), expectedIDs...)
-	for i := range expected {
-		expected[i] = strings.TrimSpace(expected[i])
-		if err := validateStoredAccountIdentifier(expected[i]); err != nil {
-			return err
-		}
-	}
-	sort.Strings(expected)
-	accountLocks, err := s.lockStoredAccounts(append(append([]string(nil), actual...), expected...))
-	if err != nil {
-		return err
-	}
-	defer closeAccountFileLocks(accountLocks)
-	all, err = s.listStored(true)
-	if err != nil {
-		return err
-	}
-	actual = actual[:0]
-	for _, account := range all {
-		if account.MigrationBatchID == batchID {
-			actual = append(actual, account.Email)
-		}
-	}
-	sort.Strings(actual)
-	if !slices.Equal(actual, expected) {
-		return errors.New("migration batch account set does not match staged credentials")
-	}
-	body, err := json.Marshal(map[string]any{"accountIds": expected})
-	if err != nil {
-		return err
-	}
-	return writeFileAtomic(s.migrationBatchMarker(batchID), append(body, '\n'), 0o600)
-}
-
-// RollbackMigrationBatch deactivates and removes only credentials owned by the
-// named batch. It is idempotent so callers can resolve an ambiguous activation.
-func (s CodexStore) RollbackMigrationBatch(batchID string) error {
-	if err := validateMigrationBatchID(batchID); err != nil {
-		return err
-	}
-	lock, err := s.lockStoredAccount(migrationBatchControlLockID)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	all, err := s.listStored(true)
-	if err != nil {
-		return err
-	}
-	accountIDs := make([]string, 0, len(all))
-	for _, account := range all {
-		if account.MigrationBatchID == batchID {
-			accountIDs = append(accountIDs, account.Email)
-		}
-	}
-	accountLocks, err := s.lockStoredAccounts(accountIDs)
-	if err != nil {
-		return err
-	}
-	defer closeAccountFileLocks(accountLocks)
-	if err := os.Remove(s.migrationBatchMarker(batchID)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	all, err = s.listStored(true)
-	if err != nil {
-		return err
-	}
-	for _, account := range all {
-		if account.MigrationBatchID != batchID {
-			continue
-		}
-		if err := os.Remove(account.SourcePath(s)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-	return nil
-}
-
-func validateMigrationBatchID(batchID string) error {
-	if batchID == "" || len(batchID) > 160 {
-		return errors.New("migration id is invalid")
-	}
-	for _, character := range batchID {
-		if (character >= 'a' && character <= 'z') ||
-			(character >= '0' && character <= '9') ||
-			character == '-' || character == '_' || character == '.' {
-			continue
-		}
-		return errors.New("migration id is invalid")
-	}
-	return nil
-}
-
-func (s CodexStore) lockStoredAccounts(identifiers []string) ([]*fsutil.Lock, error) {
-	unique := make(map[string]struct{}, len(identifiers))
-	canonical := make([]string, 0, len(identifiers))
-	for _, identifier := range identifiers {
-		key := strings.ToLower(strings.TrimSpace(identifier))
-		if key == "" {
-			continue
-		}
-		if _, exists := unique[key]; exists {
-			continue
-		}
-		unique[key] = struct{}{}
-		canonical = append(canonical, key)
-	}
-	sort.Strings(canonical)
-	locks := make([]*fsutil.Lock, 0, len(canonical))
-	for _, identifier := range canonical {
-		lock, err := s.lockStoredAccount(identifier)
-		if err != nil {
-			closeAccountFileLocks(locks)
-			return nil, err
-		}
-		locks = append(locks, lock)
-	}
-	return locks, nil
-}
-
-func closeAccountFileLocks(locks []*fsutil.Lock) {
-	for i := len(locks) - 1; i >= 0; i-- {
-		_ = locks[i].Close()
-	}
-}
-
-func (s CodexStore) migrationBatchMarker(batchID string) string {
-	return filepath.Join(s.Dir, ".migration-batches", batchID+".active.json")
-}
-
-func (s CodexStore) activeMigrationBatchSnapshot() (map[string]struct{}, error) {
-	active := make(map[string]struct{})
-	entries, err := os.ReadDir(filepath.Join(s.Dir, ".migration-batches"))
-	if errors.Is(err, os.ErrNotExist) {
-		return active, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	const suffix = ".active.json"
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), suffix) {
-			continue
-		}
-		batchID := strings.TrimSuffix(entry.Name(), suffix)
-		if err := validateMigrationBatchID(batchID); err != nil {
-			continue
-		}
-		active[batchID] = struct{}{}
-	}
-	return active, nil
-}
-
-func (s CodexStore) migrationBatchActive(batchID string) (bool, error) {
-	if batchID == "" {
-		return false, nil
-	}
-	if err := validateMigrationBatchID(batchID); err != nil {
-		return false, err
-	}
-	_, err := os.Stat(s.migrationBatchMarker(batchID))
-	if err == nil {
-		return true, nil
-	}
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	return false, err
-}
-
-func (s CodexStore) RemoveStored(identifier string) (StoredCodexAccount, bool, error) {
-	account, ok, err := s.FindStored(identifier)
-	if err != nil || !ok {
-		return account, ok, err
-	}
-	return s.RemoveStoredKey(account.Email)
-}
-
 // RemoveStoredKey removes the record stored under exactly key, re-read under
-// its lock, and nothing else: a key that is gone by then removes nothing, where
-// RemoveStored would fall back to a record whose email contains it. It is the
-// removal for a record FindStoredByName found.
+// its lock, and nothing else: a key that is gone by then removes nothing. It is
+// the removal for a record FindStoredByName found.
 func (s CodexStore) RemoveStoredKey(key string) (StoredCodexAccount, bool, error) {
 	if strings.TrimSpace(key) == "" {
 		return StoredCodexAccount{}, false, nil
@@ -1092,199 +713,6 @@ func (s CodexStore) RemoveStoredKey(key string) (StoredCodexAccount, bool, error
 // lookup for code that holds a loaded account's ID.
 func (s CodexStore) FindStoredKey(key string) (StoredCodexAccount, bool, error) {
 	return s.findStoredExact(key)
-}
-
-const storedRemovalStageSuffix = ".delete-staged"
-
-// RemoveStoredExactDurable stages the exact record out of the live namespace,
-// syncs that rename, and then removes the staged secret. A crash after the
-// rename is recoverable by ReconcileStoredRemovalStages and cannot resurrect a
-// stale live account.
-func (s CodexStore) RemoveStoredExactDurable(expected StoredCodexAccount, syncDir func(string) error) (StoredCodexAccount, bool, error) {
-	lease, err := s.AcquireStoredAccountLease(expected.Email)
-	if err != nil {
-		return StoredCodexAccount{}, false, err
-	}
-	defer lease.Close()
-	return lease.RemoveExactDurable(expected, syncDir)
-}
-
-// RemoveExactDurable performs an exact durable removal while retaining an
-// already-held lease. This avoids releasing or recursively acquiring the
-// account lock inside a composite provider transaction.
-func (l *StoredAccountLease) RemoveExactDurable(expected StoredCodexAccount, syncDir func(string) error) (StoredCodexAccount, bool, error) {
-	if err := l.validFor(expected.Email); err != nil {
-		return StoredCodexAccount{}, false, err
-	}
-	current, found, err := l.store.findStoredExact(expected.Email)
-	if err != nil || !found {
-		return current, found, err
-	}
-	if !reflect.DeepEqual(current, expected) {
-		return current, false, fmt.Errorf("stored account %q changed during removal", expected.Email)
-	}
-	path := current.SourcePath(l.store)
-	staged := path + storedRemovalStageSuffix
-	if err := os.Remove(staged); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return current, false, err
-	}
-	if err := os.Rename(path, staged); err != nil {
-		return current, false, err
-	}
-	if err := syncDir(l.store.Dir); err != nil {
-		renameErr := os.Rename(staged, path)
-		if renameErr != nil {
-			// The live record could not be restored, so the deletion remains
-			// logically committed even though its directory publication failed.
-			return current, true, errors.Join(err, renameErr)
-		}
-		// Once the reverse rename succeeds the record is live again. Report
-		// removed=false even if publishing that restoration fails so a caller
-		// coordinating another credential store restores its side as well.
-		return current, false, errors.Join(err, syncDir(l.store.Dir))
-	}
-	if err := os.Remove(staged); err != nil {
-		return current, true, err
-	}
-	// The first parent sync made the live-to-staged rename durable. Therefore a
-	// failure syncing the final staged unlink cannot resurrect the live record:
-	// either the unlink persists, or the staged record reappears and startup
-	// reconciliation removes it. The deletion is committed in both cases.
-	return current, true, syncDir(l.store.Dir)
-}
-
-// ReconcileStoredRemovalStages rolls forward exact deletions whose live record
-// was already staged away before a process crash. One that cannot be finished
-// keeps no other from it.
-func (s CodexStore) ReconcileStoredRemovalStages(syncDir func(string) error) error {
-	return s.reconcileStoredRemovalStages(syncDir, nil)
-}
-
-func (s CodexStore) reconcileStoredRemovalStages(syncDir func(string) error, beforeLease func(string)) (unfinished error) {
-	entries, err := os.ReadDir(s.Dir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".json"+storedRemovalStageSuffix) {
-			continue
-		}
-		unfinished = errors.Join(unfinished, s.finishRemoval(entry.Name(), syncDir, beforeLease))
-	}
-	return unfinished
-}
-
-func (s CodexStore) finishRemoval(name string, syncDir func(string) error, beforeLease func(string)) error {
-	path := filepath.Join(s.Dir, name)
-	staged, found, err := readStoredRemovalStage(path, name)
-	if err != nil || !found {
-		return err
-	}
-	if beforeLease != nil {
-		beforeLease(staged.Email)
-	}
-	lease, err := s.AcquireStoredAccountLease(staged.Email)
-	if err != nil {
-		return err
-	}
-	err = lease.reconcileRemovalStage(path, name, staged, syncDir)
-	return errors.Join(err, lease.Close())
-}
-
-func readStoredRemovalStage(path, name string) (StoredCodexAccount, bool, error) {
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return StoredCodexAccount{}, false, nil
-	}
-	if err != nil {
-		return StoredCodexAccount{}, false, err
-	}
-	if !info.Mode().IsRegular() {
-		return StoredCodexAccount{}, false, fmt.Errorf("stored removal stage %q is not a regular file", name)
-	}
-	body, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return StoredCodexAccount{}, false, nil
-	}
-	if err != nil {
-		return StoredCodexAccount{}, false, err
-	}
-	var staged StoredCodexAccount
-	if err := json.Unmarshal(body, &staged); err != nil {
-		return StoredCodexAccount{}, false, fmt.Errorf("parse stored removal stage %q: %w", name, err)
-	}
-	if err := validateStoredAccountIdentifier(staged.Email); err != nil {
-		return StoredCodexAccount{}, false, fmt.Errorf("stored removal stage %q has ambiguous identity: %w", name, err)
-	}
-	if name != emailToFilename(staged.Email)+storedRemovalStageSuffix && name != legacyEmailToFilename(staged.Email)+storedRemovalStageSuffix {
-		return StoredCodexAccount{}, false, fmt.Errorf("stored removal stage %q does not match its account identity", name)
-	}
-	return staged, true, nil
-}
-
-func (l *StoredAccountLease) reconcileRemovalStage(path, name string, observed StoredCodexAccount, syncDir func(string) error) error {
-	if err := l.validFor(observed.Email); err != nil {
-		return err
-	}
-	staged, found, err := readStoredRemovalStage(path, name)
-	if err != nil || !found {
-		return err
-	}
-	if !reflect.DeepEqual(staged, observed) {
-		return fmt.Errorf("stored removal stage %q changed while awaiting its account lease", name)
-	}
-
-	livePath := strings.TrimSuffix(path, storedRemovalStageSuffix)
-	liveAccount, live, err := readStoredRemovalLive(livePath, strings.TrimSuffix(name, storedRemovalStageSuffix))
-	if err != nil {
-		return err
-	}
-	if live {
-		if !strings.EqualFold(strings.TrimSpace(liveAccount.Email), strings.TrimSpace(staged.Email)) {
-			return fmt.Errorf("stored removal stage %q collides with live account identity", name)
-		}
-		// A live record is an authoritative replacement (or a restored failed
-		// deletion). The stage is stale, but only this identity's lease may
-		// remove it.
-	}
-	if err := os.Remove(path); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	return syncDir(l.store.Dir)
-}
-
-func readStoredRemovalLive(path, name string) (StoredCodexAccount, bool, error) {
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return StoredCodexAccount{}, false, nil
-	}
-	if err != nil {
-		return StoredCodexAccount{}, false, err
-	}
-	if !info.Mode().IsRegular() {
-		return StoredCodexAccount{}, false, fmt.Errorf("stored account %q is not a regular file", name)
-	}
-	body, err := os.ReadFile(path)
-	if err != nil {
-		return StoredCodexAccount{}, false, err
-	}
-	var live StoredCodexAccount
-	if err := json.Unmarshal(body, &live); err != nil {
-		return StoredCodexAccount{}, false, fmt.Errorf("parse stored account %q: %w", name, err)
-	}
-	if err := validateStoredAccountIdentifier(live.Email); err != nil {
-		return StoredCodexAccount{}, false, fmt.Errorf("stored account %q has ambiguous identity: %w", name, err)
-	}
-	if name != emailToFilename(live.Email) && name != legacyEmailToFilename(live.Email) {
-		return StoredCodexAccount{}, false, fmt.Errorf("stored account %q does not match its account identity", name)
-	}
-	return live, true, nil
 }
 
 // MigratedDirName holds credentials this machine has handed to the team vault.

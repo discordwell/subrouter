@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,10 +11,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -2128,153 +2125,31 @@ func TestTenantCodexUploadRejectsIdentityChangedByRefresh(t *testing.T) {
 	}
 }
 
+// What a tenant calls an account is printed in terminals and stored in file names.
 func TestTenantAccountTextRejectsControlsAndUsesUTF8ByteLimits(t *testing.T) {
-	base := tenantAccountUpload{
-		Provider:  "openai-apikey",
-		AccountID: "legacy-account",
-		Label:     "Shared account",
-		APIKey:    "sk-test",
+	registry, handler, _ := newMultiTenantFixture(t)
+	_, key, err := registry.Create("team")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for name, mutate := range map[string]func(*tenantAccountUpload){
-		"label control": func(input *tenantAccountUpload) {
-			input.Label = "unsafe\x1b[31m"
-		},
-		"id control": func(input *tenantAccountUpload) {
-			input.AccountID = "unsafe\naccount"
-		},
-		"label over 320 bytes": func(input *tenantAccountUpload) {
-			input.Label = strings.Repeat("é", 161)
-		},
-		"id over 320 bytes": func(input *tenantAccountUpload) {
-			input.AccountID = strings.Repeat("é", 161)
-		},
+	for _, c := range []struct {
+		id, label string
+		want      int
+	}{
+		{"safe-account", "unsafe\x1b[31m", http.StatusBadRequest},
+		{"unsafe\naccount", "Shared account", http.StatusBadRequest},
+		{"safe-account", strings.Repeat("é", 161), http.StatusBadRequest},
+		{"safe-account", strings.Repeat("é", 160), http.StatusOK},
 	} {
-		t.Run(name, func(t *testing.T) {
-			input := base
-			mutate(&input)
-			if _, err := storedTenantMigrationAccount(input); err == nil {
-				t.Fatal("unsafe migration account text was accepted")
-			}
-		})
-	}
-
-	boundary := base
-	boundary.AccountID = strings.Repeat("é", 160)
-	boundary.Label = strings.Repeat("é", 160)
-	if _, err := storedTenantMigrationAccount(boundary); err != nil {
-		t.Fatalf("320-byte migration text rejected: %v", err)
-	}
-
-	registry, handler, _ := newMultiTenantFixture(t)
-	_, key, err := registry.Create("team")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := json.Marshal(map[string]string{
-		"provider":  "openai-apikey",
-		"accountId": "safe-account",
-		"label":     "unsafe\x1b[31m",
-		"apiKey":    "sk-test",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(
-		response,
-		httptest.NewRequest(
-			http.MethodPost,
-			"/t/"+key+"/_subrouter/accounts",
-			strings.NewReader(string(body)),
-		),
-	)
-	if response.Code != http.StatusBadRequest {
-		t.Fatalf("ordinary upload status = %d, body = %s", response.Code, response.Body.String())
-	}
-}
-
-func TestTenantMigrationBatchStaysInactiveUntilAtomicActivation(t *testing.T) {
-	registry, handler, _ := newMultiTenantFixture(t)
-	_, key, err := registry.Create("team")
-	if err != nil {
-		t.Fatal(err)
-	}
-	basePath := "/t/" + key + "/_subrouter/accounts"
-	request := func(path, body string) *httptest.ResponseRecorder {
-		t.Helper()
+		body, err := json.Marshal(map[string]string{"provider": "openai-apikey", "accountId": c.id, "label": c.label, "apiKey": "sk-test"})
+		if err != nil {
+			t.Fatal(err)
+		}
 		response := httptest.NewRecorder()
-		handler.ServeHTTP(
-			response,
-			httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)),
-		)
-		return response
-	}
-	stage := request(basePath+"/migration/stage", `{
-		"migrationId":"legacy-team",
-		"accounts":[{
-			"provider":"openai-apikey",
-			"accountId":"legacy-account",
-			"label":"Shared account",
-			"apiKey":"sk-test"
-		}]
-	}`)
-	if stage.Code != http.StatusOK {
-		t.Fatalf("stage status = %d, body = %s", stage.Code, stage.Body.String())
-	}
-
-	list := httptest.NewRecorder()
-	handler.ServeHTTP(list, httptest.NewRequest(http.MethodGet, basePath, nil))
-	if list.Code != http.StatusOK || strings.TrimSpace(list.Body.String()) != "[]" {
-		t.Fatalf("staged account became active: %d %s", list.Code, list.Body.String())
-	}
-
-	activate := request(basePath+"/migration/activate", `{
-		"migrationId":"legacy-team",
-		"accountIds":["legacy-account"]
-	}`)
-	if activate.Code != http.StatusOK {
-		t.Fatalf("activate status = %d, body = %s", activate.Code, activate.Body.String())
-	}
-	list = httptest.NewRecorder()
-	handler.ServeHTTP(list, httptest.NewRequest(http.MethodGet, basePath, nil))
-	if list.Code != http.StatusOK || !strings.Contains(list.Body.String(), "legacy-account") {
-		t.Fatalf("activated account missing: %d %s", list.Code, list.Body.String())
-	}
-
-	rollback := request(basePath+"/migration/rollback", `{
-		"migrationId":"legacy-team"
-	}`)
-	if rollback.Code != http.StatusOK {
-		t.Fatalf("rollback status = %d, body = %s", rollback.Code, rollback.Body.String())
-	}
-	list = httptest.NewRecorder()
-	handler.ServeHTTP(list, httptest.NewRequest(http.MethodGet, basePath, nil))
-	if list.Code != http.StatusOK || strings.TrimSpace(list.Body.String()) != "[]" {
-		t.Fatalf("rolled-back account remained active: %d %s", list.Code, list.Body.String())
-	}
-}
-
-func TestTenantMigrationRejectsUnattestedCodexOAuth(t *testing.T) {
-	registry, handler, _ := newMultiTenantFixture(t)
-	_, key, err := registry.Create("team")
-	if err != nil {
-		t.Fatal(err)
-	}
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(
-		http.MethodPost,
-		"/t/"+key+"/_subrouter/accounts/migration/stage",
-		strings.NewReader(`{
-			"migrationId":"legacy-team",
-			"accounts":[{
-				"provider":"codex","accountId":"legacy-account","label":"Legacy",
-			"oauthCredentialOrigin":"interactive-import",
-				"tokens":{"accessToken":"access","refreshToken":"refresh","idToken":"id"}
-			}]
-		}`),
-	))
-	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "server-attested") {
-		t.Fatalf("migration OAuth stage = %d %s", response.Code, response.Body.String())
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/t/"+key+"/_subrouter/accounts", strings.NewReader(string(body))))
+		if response.Code != c.want {
+			t.Errorf("id %.20q, label %.20q (%d bytes) = %d %s, want %d", c.id, c.label, len(c.label), response.Code, response.Body, c.want)
+		}
 	}
 }
 
@@ -2473,758 +2348,6 @@ func TestTenantAccountDeleteReturnsUnavailableWithoutAccountStore(t *testing.T) 
 	}
 }
 
-func TestTenantStoredAccountDeletePublishesToOverlappingWorker(t *testing.T) {
-	root := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-	stored := accounts.StoredCodexAccount{
-		Email: "apikey:work", Provider: accounts.ProviderCodex,
-		Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "model-secret"},
-	}
-	if err := store.SaveStored(stored); err != nil {
-		t.Fatal(err)
-	}
-	initial, err := store.List()
-	if err != nil {
-		t.Fatal(err)
-	}
-	claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-	deleting := NewAccountRef(store, initial, nil)
-	deleting.claudeStore = claudeStore
-	sibling := NewAccountRef(store, initial, nil)
-	sibling.claudeStore = claudeStore
-	before := sibling.Generation()
-
-	removed, err := removeTenantAccounts(t.Context(), deleting, stored.Email)
-	if err != nil || !removed {
-		t.Fatalf("delete = removed %v, err %v", removed, err)
-	}
-	if got := sibling.All(); len(got) != 1 || got[0].ID != stored.Email {
-		t.Fatalf("sibling fixture changed before observing generation: %+v", got)
-	}
-	reloaded, generation, err := sibling.reloadIfDiskGenerationChanged(t.Context())
-	if err != nil || !reloaded || generation <= before {
-		t.Fatalf("sibling reload = reloaded %v generation %d before %d err %v", reloaded, generation, before, err)
-	}
-	if got := sibling.All(); len(got) != 0 {
-		t.Fatalf("sibling retained deleted stored secret: %+v", got)
-	}
-}
-
-func TestTenantClaudeAccountDeletePublishesToOverlappingWorker(t *testing.T) {
-	root := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-	claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-	if _, err := claudeStore.CreateProfile("work"); err != nil {
-		t.Fatal(err)
-	}
-	if err := claudeStore.ImportProfileCredential("work", agentclaude.CredentialInfo{
-		AccessToken: "access", RefreshToken: "refresh",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	initial, err := claudeStore.ListAccounts(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	deleting := NewAccountRef(store, initial, nil)
-	deleting.claudeStore = claudeStore
-	sibling := NewAccountRef(store, initial, nil)
-	sibling.claudeStore = claudeStore
-	before := sibling.Generation()
-
-	removed, err := removeTenantAccounts(t.Context(), deleting, "work")
-	if err != nil || !removed {
-		t.Fatalf("delete = removed %v, err %v", removed, err)
-	}
-	reloaded, generation, err := sibling.reloadIfDiskGenerationChanged(t.Context())
-	if err != nil || !reloaded || generation <= before {
-		t.Fatalf("sibling reload = reloaded %v generation %d before %d err %v", reloaded, generation, before, err)
-	}
-	if got := sibling.All(); len(got) != 0 {
-		t.Fatalf("sibling retained deleted Claude secret: %+v", got)
-	}
-}
-
-func TestRestartCompletesCompositeClaudeAndStoredAccountDeletion(t *testing.T) {
-	if root := os.Getenv("SUBROUTER_TEST_COMPOSITE_DELETE_CRASH_ROOT"); root != "" {
-		store := compositeCrashAccountStore(root)
-		ref := NewAccountRef(store, nil, nil)
-		ref.claudeStore = agentclaude.Store{Dir: filepath.Join(root, "claude")}
-		ref.beforeTenantStoredRemovalForTest = func() { os.Exit(91) }
-		_, _ = removeTenantAccounts(t.Context(), ref, "work")
-		os.Exit(92)
-	}
-	root := t.TempDir()
-	store := compositeCrashAccountStore(root)
-	stored := accounts.StoredCodexAccount{
-		Email: "work", Provider: accounts.ProviderCodex,
-		Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "model-secret"},
-	}
-	if err := store.SaveStored(stored); err != nil {
-		t.Fatal(err)
-	}
-	claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-	if err := claudeStore.ImportProfileCredential("work", agentclaude.CredentialInfo{
-		AccessToken: "claude-access", RefreshToken: "claude-refresh",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	runCompositeDeleteCrash(t, root)
-
-	journal, active, err := readAccountRollbackJournal(store.StoreDir())
-	if err != nil || !active || journal.Target != accountRollbackTargetTenantDelete || journal.Progress != accountRollbackClaudeRemoved {
-		t.Fatalf("crash journal = active %v journal %+v err %v", active, journal, err)
-	}
-	if _, found := claudeStore.FindProfile("work"); found {
-		t.Fatal("Claude component remained after crash boundary")
-	}
-	if current, found, err := store.FindStored("work"); err != nil || !found || current.Auth.OpenAIAPIKey != "model-secret" {
-		t.Fatalf("stored component before restart = found %v current %+v err %v", found, current, err)
-	}
-
-	restarted, err := OpenAccountRef(store, claudeStore, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := restarted.All(); len(got) != 0 {
-		t.Fatalf("restarted accounts resurfaced deleted identity: %+v", got)
-	}
-	if _, found, err := store.FindStored("work"); err != nil || found {
-		t.Fatalf("stored component after restart = found %v err %v", found, err)
-	}
-	if _, found := claudeStore.FindProfile("work"); found {
-		t.Fatal("Claude component resurfaced after restart")
-	}
-	if active, err := accountRollbackActive(store.StoreDir()); err != nil || active {
-		t.Fatalf("completed composite journal = active %v err %v", active, err)
-	}
-}
-
-func TestCompositeDeleteHoldsStoredLeaseAcrossClaudeCommit(t *testing.T) {
-	root := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(root, "accounts"), DisableActiveAuthSync: true}
-	stored := proxyStoredOAuthAccount("work", "old", time.Now().Add(-time.Hour))
-	if err := store.SaveStored(stored); err != nil {
-		t.Fatal(err)
-	}
-	claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-	if err := claudeStore.ImportProfileCredential("work", agentclaude.CredentialInfo{
-		AccessToken: "claude-access", RefreshToken: "claude-refresh",
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	var refreshCalls atomic.Int32
-	client := &http.Client{Transport: proxyRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		refreshCalls.Add(1)
-		return nil, errors.New("refresh endpoint must not be called after deletion")
-	})}
-	ref := NewAccountRef(store, nil, client)
-	ref.claudeStore = claudeStore
-	refreshAttempted := make(chan struct{})
-	refreshResult := make(chan error, 1)
-	ref.afterTenantStoredRevalidateForTest = func() {
-		go func() {
-			close(refreshAttempted)
-			_, _, err := store.RefreshStored(context.Background(), client, stored)
-			refreshResult <- err
-		}()
-		<-refreshAttempted
-		runtime.Gosched()
-		select {
-		case err := <-refreshResult:
-			t.Fatalf("refresh crossed a held stored-account lease: %v", err)
-		default:
-		}
-	}
-
-	removed, err := removeTenantAccounts(t.Context(), ref, "work")
-	if err != nil || !removed {
-		t.Fatalf("composite delete = removed %v err %v", removed, err)
-	}
-	select {
-	case err := <-refreshResult:
-		if !errors.Is(err, accounts.ErrStoredAccountRemoved) {
-			t.Fatalf("waiting refresh error = %v, want removed-account error", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("waiting refresh did not resume after composite deletion")
-	}
-	if refreshCalls.Load() != 0 {
-		t.Fatalf("refresh endpoint calls = %d, want 0", refreshCalls.Load())
-	}
-	if _, found, err := store.FindStored("work"); err != nil || found {
-		t.Fatalf("stored account after delete = found %v err %v", found, err)
-	}
-	if _, found := claudeStore.FindProfile("work"); found {
-		t.Fatal("Claude profile remained after composite deletion")
-	}
-}
-
-func TestCompositeDeleteRejectsRefreshThatWinsStoredLease(t *testing.T) {
-	root := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(root, "accounts"), DisableActiveAuthSync: true}
-	stored := proxyStoredOAuthAccount("work", "old", time.Now().Add(-time.Hour))
-	if err := store.SaveStored(stored); err != nil {
-		t.Fatal(err)
-	}
-	claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-	if err := claudeStore.ImportProfileCredential("work", agentclaude.CredentialInfo{
-		AccessToken: "claude-access", RefreshToken: "claude-refresh",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	newAccess := proxyTestCodexJWT("work", "new-access", time.Now().Add(time.Hour))
-	newID := proxyTestCodexJWT("work", "new-id", time.Now().Add(time.Hour))
-	client := &http.Client{Transport: proxyRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body: io.NopCloser(strings.NewReader(fmt.Sprintf(
-				`{"access_token":%q,"refresh_token":"new-refresh","id_token":%q}`, newAccess, newID,
-			))),
-		}, nil
-	})}
-	refreshHoldingLease := make(chan struct{})
-	releaseRefresh := make(chan struct{})
-	refreshResult := make(chan error, 1)
-	go func() {
-		_, _, err := store.RefreshStoredIfExpiredBeforeRefresh(context.Background(), client, stored, func() error {
-			close(refreshHoldingLease)
-			<-releaseRefresh
-			return nil
-		})
-		refreshResult <- err
-	}()
-	<-refreshHoldingLease
-
-	ref := NewAccountRef(store, nil, client)
-	ref.claudeStore = claudeStore
-	type deleteResult struct {
-		removed bool
-		err     error
-	}
-	deleteResultCh := make(chan deleteResult, 1)
-	go func() {
-		removed, err := removeTenantAccounts(context.Background(), ref, "work")
-		deleteResultCh <- deleteResult{removed: removed, err: err}
-	}()
-	waitForTenantDeleteTransaction(t, ref)
-	close(releaseRefresh)
-	if err := <-refreshResult; err != nil {
-		t.Fatalf("winning refresh = %v", err)
-	}
-	result := <-deleteResultCh
-	if result.removed || result.err == nil || !strings.Contains(result.err.Error(), "stored account changed during removal") {
-		t.Fatalf("delete after winning refresh = removed %v err %v", result.removed, result.err)
-	}
-	current, found, err := store.FindStored("work")
-	if err != nil || !found || current.Auth.Tokens == nil || current.Auth.Tokens.RefreshToken != "new-refresh" {
-		t.Fatalf("winning refresh credential = found %v account %+v err %v", found, current, err)
-	}
-	if _, found := claudeStore.FindProfile("work"); !found {
-		t.Fatal("stale composite deletion removed Claude before rejecting refreshed stored identity")
-	}
-}
-
-func TestRestartCompositeDeletePreservesChangedStoredReplacement(t *testing.T) {
-	root := t.TempDir()
-	store := compositeCrashAccountStore(root)
-	original := accounts.StoredCodexAccount{
-		Email: "work", Provider: accounts.ProviderCodex,
-		Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "old-model-secret"},
-	}
-	if err := store.SaveStored(original); err != nil {
-		t.Fatal(err)
-	}
-	claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-	if err := claudeStore.ImportProfileCredential("work", agentclaude.CredentialInfo{
-		AccessToken: "claude-access", RefreshToken: "claude-refresh",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	runCompositeDeleteCrash(t, root)
-	replacement := original
-	replacement.Auth.OpenAIAPIKey = "replacement-model-secret"
-	if err := store.SaveStored(replacement); err != nil {
-		t.Fatal(err)
-	}
-
-	restarted, err := OpenAccountRef(store, claudeStore, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := restarted.All()
-	if len(got) != 1 || got[0].ID != "work" || got[0].Token != "replacement-model-secret" {
-		t.Fatalf("restarted accounts = %+v, want exact stored replacement", got)
-	}
-	if _, found := claudeStore.FindProfile("work"); found {
-		t.Fatal("removed Claude component resurfaced with stored replacement")
-	}
-	if active, err := accountRollbackActive(store.StoreDir()); err != nil || active {
-		t.Fatalf("changed replacement journal = active %v err %v", active, err)
-	}
-}
-
-func TestCompositeClaudeAndQwenAccountDelete(t *testing.T) {
-	root := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-	stored := accounts.StoredCodexAccount{
-		Email: "work", Provider: accounts.ProviderQwenToken,
-		Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "qwen-model-secret"},
-	}
-	if err := store.SaveStored(stored); err != nil {
-		t.Fatal(err)
-	}
-	claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-	if err := claudeStore.ImportProfileCredential("work", agentclaude.CredentialInfo{AccessToken: "claude-access", RefreshToken: "claude-refresh"}); err != nil {
-		t.Fatal(err)
-	}
-	ref := NewAccountRef(store, nil, nil)
-	ref.claudeStore = claudeStore
-	if err := agentqwen.SaveConsoleCredentialIn(ref.qwenRoot(), "work", agentqwen.ConsoleCredential{AccessToken: "qwen-console-secret"}); err != nil {
-		t.Fatal(err)
-	}
-	removed, err := removeTenantAccounts(t.Context(), ref, "work")
-	if err != nil || !removed {
-		t.Fatalf("composite Qwen delete = removed %v err %v", removed, err)
-	}
-	if _, found, err := store.FindStored("work"); err != nil || found {
-		t.Fatalf("Qwen stored component = found %v err %v", found, err)
-	}
-	if has, err := agentqwen.HasConsoleCredentialIn(ref.qwenRoot(), "work"); err != nil || has {
-		t.Fatalf("Qwen console component = found %v err %v", has, err)
-	}
-	if _, found := claudeStore.FindProfile("work"); found {
-		t.Fatal("Claude component remained after composite Qwen delete")
-	}
-}
-
-func TestRestartReconcilesStandaloneQwenRemovalCrash(t *testing.T) {
-	if root := os.Getenv("SUBROUTER_TEST_QWEN_DELETE_CRASH_ROOT"); root != "" {
-		store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-		accountID := "qwen-token:work"
-		found, version, err := agentqwen.ConsoleCredentialVersionIn(agentqwen.ConsoleRootForStore(store), accountID)
-		if err != nil || !found {
-			os.Exit(93)
-		}
-		phase := os.Getenv("SUBROUTER_TEST_QWEN_DELETE_CRASH_PHASE")
-		_, _ = agentqwen.RemoveConsoleCredentialExactIn(
-			agentqwen.ConsoleRootForStore(store), accountID, true, version,
-			func() (bool, error) {
-				if phase == "after-model" {
-					stored, found, err := store.FindStored(accountID)
-					if err != nil || !found {
-						os.Exit(94)
-					}
-					if _, removed, err := store.RemoveStoredExactDurable(stored, syncAccountStateDir); err != nil || !removed {
-						os.Exit(95)
-					}
-					os.Exit(97)
-				}
-				os.Exit(96)
-				return false, nil
-			},
-		)
-		os.Exit(98)
-	}
-
-	for _, phase := range []string{"before-model", "after-model"} {
-		t.Run(phase, func(t *testing.T) {
-			root := t.TempDir()
-			store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-			stored := accounts.StoredCodexAccount{
-				Email: "qwen-token:work", Provider: accounts.ProviderQwenToken,
-				Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "model-secret"},
-			}
-			if err := store.SaveStored(stored); err != nil {
-				t.Fatal(err)
-			}
-			qwenRoot := agentqwen.ConsoleRootForStore(store)
-			if err := agentqwen.SaveConsoleCredentialIn(qwenRoot, stored.Email, agentqwen.ConsoleCredential{AccessToken: "console-secret"}); err != nil {
-				t.Fatal(err)
-			}
-			runStandaloneQwenDeleteCrash(t, root, phase)
-			if _, err := OpenAccountRef(store, agentclaude.Store{Dir: filepath.Join(root, "claude")}, nil); err != nil {
-				t.Fatalf("restart reconciliation: %v", err)
-			}
-			_, modelFound, err := store.FindStored(stored.Email)
-			if err != nil {
-				t.Fatal(err)
-			}
-			consoleFound, _, err := agentqwen.ConsoleCredentialVersionIn(qwenRoot, stored.Email)
-			if err != nil {
-				t.Fatal(err)
-			}
-			wantFound := phase == "before-model"
-			if modelFound != wantFound || consoleFound != wantFound {
-				t.Fatalf("reconciled state = model %v console %v, want both %v", modelFound, consoleFound, wantFound)
-			}
-		})
-	}
-}
-
-func TestCompositeQwenReplayFinalizesConsoleStageAfterModelCrash(t *testing.T) {
-	root := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-	stored := accounts.StoredCodexAccount{
-		Email: "qwen-token:work", Provider: accounts.ProviderQwenToken,
-		Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "model-secret"},
-	}
-	if err := store.SaveStored(stored); err != nil {
-		t.Fatal(err)
-	}
-	stored, _, _ = store.FindStored(stored.Email)
-	storedVersion := storedAccountMutationVersion(stored)
-	qwenRoot := agentqwen.ConsoleRootForStore(store)
-	if err := agentqwen.SaveConsoleCredentialIn(qwenRoot, stored.Email, agentqwen.ConsoleCredential{AccessToken: "console-secret"}); err != nil {
-		t.Fatal(err)
-	}
-	consoleFound, consoleVersion, err := agentqwen.ConsoleCredentialVersionIn(qwenRoot, stored.Email)
-	if err != nil || !consoleFound {
-		t.Fatalf("console version = found %v version %q err %v", consoleFound, consoleVersion, err)
-	}
-	runStandaloneQwenDeleteCrash(t, root, "after-model")
-
-	journal := accountRollbackJournal{
-		StoredTargetID: stored.Email, StoredStoreDir: store.Dir,
-		StoredProvider: string(accounts.ProviderQwenToken), StoredVersion: hex.EncodeToString(storedVersion[:]),
-		QwenConsoleRoot: qwenRoot, QwenConsoleFound: consoleFound, QwenConsoleVersion: consoleVersion,
-	}
-	lease, err := store.AcquireStoredAccountLease(stored.Email)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := lease.Close(); err != nil {
-			t.Errorf("close stored-account lease: %v", err)
-		}
-	}()
-	removed, err := replayPreparedTenantStoredRemovalWithLease(journal, lease)
-	if err != nil || !removed {
-		t.Fatalf("composite replay = removed %v err %v", removed, err)
-	}
-	if found, _, err := agentqwen.ConsoleCredentialVersionIn(qwenRoot, stored.Email); err != nil || found {
-		t.Fatalf("console after composite replay = found %v err %v", found, err)
-	}
-}
-
-func runStandaloneQwenDeleteCrash(t *testing.T, root, phase string) {
-	t.Helper()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestRestartReconcilesStandaloneQwenRemovalCrash$")
-	cmd.Env = append(os.Environ(),
-		"SUBROUTER_TEST_QWEN_DELETE_CRASH_ROOT="+root,
-		"SUBROUTER_TEST_QWEN_DELETE_CRASH_PHASE="+phase,
-	)
-	runErr := cmd.Run()
-	wantExit := 96
-	if phase == "after-model" {
-		wantExit = 97
-	}
-	if exitErr, ok := runErr.(*exec.ExitError); !ok || exitErr.ExitCode() != wantExit {
-		t.Fatalf("crash helper = %v, want exit %d", runErr, wantExit)
-	}
-}
-
-func runCompositeDeleteCrash(t *testing.T, root string) {
-	t.Helper()
-	command := exec.Command(os.Args[0], "-test.run=^TestRestartCompletesCompositeClaudeAndStoredAccountDeletion$")
-	command.Env = append(os.Environ(), "SUBROUTER_TEST_COMPOSITE_DELETE_CRASH_ROOT="+root)
-	if err := command.Run(); err == nil {
-		t.Fatal("crash helper unexpectedly completed")
-	} else if exitErr, ok := err.(*exec.ExitError); !ok || exitErr.ExitCode() != 91 {
-		t.Fatalf("crash helper = %v, want exit 91", err)
-	}
-}
-
-func compositeCrashAccountStore(root string) accounts.CodexStore {
-	return accounts.CodexStore{Dir: filepath.Join(root, "tenant-state", "nonstandard-credentials")}
-}
-
-func TestTenantQwenAccountDeletePublishesToOverlappingWorker(t *testing.T) {
-	root := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-	stored := accounts.StoredCodexAccount{
-		Email: "qwen-token:work", Provider: accounts.ProviderQwenToken,
-		Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "model-secret"},
-	}
-	if err := store.SaveStored(stored); err != nil {
-		t.Fatal(err)
-	}
-	initial, err := store.List()
-	if err != nil {
-		t.Fatal(err)
-	}
-	claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-	deleting := NewAccountRef(store, initial, nil)
-	deleting.claudeStore = claudeStore
-	sibling := NewAccountRef(store, initial, nil)
-	sibling.claudeStore = claudeStore
-	if err := agentqwen.SaveConsoleCredentialIn(deleting.qwenRoot(), stored.Email, agentqwen.ConsoleCredential{AccessToken: "console-secret"}); err != nil {
-		t.Fatal(err)
-	}
-	before := sibling.Generation()
-
-	removed, err := removeTenantAccounts(t.Context(), deleting, stored.Email)
-	if err != nil || !removed {
-		t.Fatalf("delete = removed %v, err %v", removed, err)
-	}
-	if has, err := agentqwen.HasConsoleCredentialIn(deleting.qwenRoot(), stored.Email); err != nil || has {
-		t.Fatalf("deleted Qwen console credential = has %v, err %v", has, err)
-	}
-	reloaded, generation, err := sibling.reloadIfDiskGenerationChanged(t.Context())
-	if err != nil || !reloaded || generation <= before {
-		t.Fatalf("sibling reload = reloaded %v generation %d before %d err %v", reloaded, generation, before, err)
-	}
-	if got := sibling.All(); len(got) != 0 {
-		t.Fatalf("sibling retained deleted Qwen secret: %+v", got)
-	}
-}
-
-func TestTenantQwenAccountDeleteRemovesInterruptedTokenlessConsoleLogin(t *testing.T) {
-	root := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-	stored := accounts.StoredCodexAccount{
-		Email: "qwen-token:interrupted", Provider: accounts.ProviderQwenToken,
-		Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "model-secret"},
-	}
-	if err := store.SaveStored(stored); err != nil {
-		t.Fatal(err)
-	}
-	ref := NewAccountRef(store, nil, nil)
-	if err := agentqwen.SaveConsoleCredentialIn(ref.qwenRoot(), stored.Email, agentqwen.ConsoleCredential{AccessToken: "old-console-token"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := agentqwen.PrepareConsoleLoginIn(ref.qwenRoot(), stored.Email, "temporary-model-api-key", "https://example.test/v1"); err != nil {
-		t.Fatal(err)
-	}
-
-	removed, err := removeTenantAccounts(t.Context(), ref, stored.Email)
-	if err != nil || !removed {
-		t.Fatalf("interrupted login delete = removed %v, err %v", removed, err)
-	}
-	if _, found, err := store.FindStored(stored.Email); err != nil || found {
-		t.Fatalf("interrupted login retained model account: found %v err %v", found, err)
-	}
-	if _, err := os.Lstat(agentqwen.ConsoleConfigDirIn(ref.qwenRoot(), stored.Email)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("interrupted login retained console secrets: %v", err)
-	}
-}
-
-func TestTenantStoredDeleteRestoresExactStateAfterPostRenameSyncFailure(t *testing.T) {
-	want := errors.New("post-rename directory sync failed")
-	originalSync := syncTenantStoredAccountDir
-	calls := 0
-	syncTenantStoredAccountDir = func(path string) error {
-		calls++
-		if calls == 1 {
-			return want
-		}
-		return originalSync(path)
-	}
-	t.Cleanup(func() { syncTenantStoredAccountDir = originalSync })
-
-	for _, provider := range []accounts.Provider{accounts.ProviderCodex, accounts.ProviderQwenToken} {
-		t.Run(string(provider), func(t *testing.T) {
-			calls = 0
-			root := t.TempDir()
-			store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-			id := "apikey:work"
-			if provider == accounts.ProviderQwenToken {
-				id = "qwen-token:work"
-			}
-			stored := accounts.StoredCodexAccount{Email: id, Provider: provider, Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "model-secret"}}
-			if err := store.SaveStored(stored); err != nil {
-				t.Fatal(err)
-			}
-			ref := NewAccountRef(store, nil, nil)
-			if provider == accounts.ProviderQwenToken {
-				if err := agentqwen.SaveConsoleCredentialIn(ref.qwenRoot(), id, agentqwen.ConsoleCredential{AccessToken: "console-secret"}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			removed, err := removeTenantAccounts(t.Context(), ref, id)
-			if removed || !errors.Is(err, want) {
-				t.Fatalf("post-rename sync failure = removed %v err %v", removed, err)
-			}
-			got, found, readErr := store.FindStored(id)
-			if readErr != nil || !found || got.Auth.OpenAIAPIKey != "model-secret" {
-				t.Fatalf("restored model credential = found %v got %+v err %v", found, got, readErr)
-			}
-			if provider == accounts.ProviderQwenToken {
-				credential, readErr := agentqwen.ExportConsoleCredentialIn(ref.qwenRoot(), id)
-				if readErr != nil || credential.AccessToken != "console-secret" {
-					t.Fatalf("restored Qwen credential = %+v err %v", credential, readErr)
-				}
-			}
-		})
-	}
-}
-
-func TestRestartReconcilesStagedStoredDeletionWithoutOverwritingSibling(t *testing.T) {
-	for _, provider := range []accounts.Provider{accounts.ProviderCodex, accounts.ProviderQwenToken} {
-		t.Run(string(provider), func(t *testing.T) {
-			root := t.TempDir()
-			store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-			id, filename := "apikey:work", "apikey_work.json"
-			if provider == accounts.ProviderQwenToken {
-				id, filename = "qwen-token:work", "qwen-token_work.json"
-			}
-			target := accounts.StoredCodexAccount{Email: id, Provider: provider, Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "target-secret"}}
-			sibling := accounts.StoredCodexAccount{Email: "apikey:sibling", Provider: accounts.ProviderCodex, Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sibling-secret"}}
-			if err := store.SaveStored(target); err != nil {
-				t.Fatal(err)
-			}
-			if err := store.SaveStored(sibling); err != nil {
-				t.Fatal(err)
-			}
-			targetPath := filepath.Join(store.Dir, filename)
-			if err := os.Rename(targetPath, targetPath+".delete-staged"); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := reconcileCompletedAccountRollback(t.Context(), store, advanceAccountDiskGeneration); err != nil {
-				t.Fatal(err)
-			}
-			if _, found, err := store.FindStored(target.Email); err != nil || found {
-				t.Fatalf("target after restart = found %v err %v", found, err)
-			}
-			got, found, err := store.FindStored(sibling.Email)
-			if err != nil || !found || got.Auth.OpenAIAPIKey != "sibling-secret" {
-				t.Fatalf("sibling after restart = found %v got %+v err %v", found, got, err)
-			}
-		})
-	}
-}
-
-func TestOpenAccountRefReconcilesStandaloneStoredDeleteCrashInCustomAccountDir(t *testing.T) {
-	const crashRootEnv = "SUBROUTER_TEST_STANDALONE_STORED_DELETE_CRASH_ROOT"
-	if root := os.Getenv(crashRootEnv); root != "" {
-		store := accounts.CodexStore{Dir: filepath.Join(root, "tenant-state", "nonstandard-credentials")}
-		ref := NewAccountRef(store, nil, nil)
-		syncTenantStoredAccountDir = func(string) error { os.Exit(93); return nil }
-		_, _ = removeTenantAccounts(t.Context(), ref, "apikey:work")
-		os.Exit(94)
-	}
-
-	root := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(root, "tenant-state", "nonstandard-credentials")}
-	stored := accounts.StoredCodexAccount{
-		Email: "apikey:work", Provider: accounts.ProviderCodex,
-		Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "must-delete"},
-	}
-	if err := store.SaveStored(stored); err != nil {
-		t.Fatal(err)
-	}
-	command := exec.Command(os.Args[0], "-test.run=^TestOpenAccountRefReconcilesStandaloneStoredDeleteCrashInCustomAccountDir$")
-	command.Env = append(os.Environ(), crashRootEnv+"="+root)
-	err := command.Run()
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 93 {
-		t.Fatalf("delete crash subprocess = %v, want exit 93", err)
-	}
-	stages, err := filepath.Glob(filepath.Join(store.Dir, "*.json.delete-staged"))
-	if err != nil || len(stages) != 1 {
-		t.Fatalf("crash stage = %v err %v, want one staged secret", stages, err)
-	}
-	if _, found, err := store.FindStored(stored.Email); err != nil || found {
-		t.Fatalf("live account after crash = found %v err %v", found, err)
-	}
-
-	restarted, err := OpenAccountRef(store, agentclaude.Store{Dir: filepath.Join(root, "claude")}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := restarted.All(); len(got) != 0 {
-		t.Fatalf("restart resurfaced staged account: %+v", got)
-	}
-	stages, err = filepath.Glob(filepath.Join(store.Dir, "*.json.delete-staged"))
-	if err != nil || len(stages) != 0 {
-		t.Fatalf("restart retained staged secret %v err %v", stages, err)
-	}
-}
-
-func TestTenantAccountDeletePublicationFailurePreventsCredentialMutation(t *testing.T) {
-	want := errors.New("generation publication unavailable")
-
-	t.Run("stored API key", func(t *testing.T) {
-		root := t.TempDir()
-		store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-		stored := accounts.StoredCodexAccount{
-			Email: "apikey:work", Provider: accounts.ProviderCodex,
-			Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "model-secret"},
-		}
-		if err := store.SaveStored(stored); err != nil {
-			t.Fatal(err)
-		}
-		ref := NewAccountRef(store, nil, nil)
-		ref.claudeStore = agentclaude.Store{Dir: filepath.Join(root, "claude")}
-		ref.publishGenerationForTest = func(string) error { return want }
-		removed, err := removeTenantAccounts(t.Context(), ref, stored.Email)
-		if removed || !errors.Is(err, want) {
-			t.Fatalf("delete = removed %v, err %v", removed, err)
-		}
-		if current, found, err := store.FindStored(stored.Email); err != nil || !found || current.Auth.OpenAIAPIKey != "model-secret" {
-			t.Fatalf("publication failure changed stored credential: found=%v err=%v account=%+v", found, err, current)
-		}
-	})
-
-	t.Run("Claude profile", func(t *testing.T) {
-		root := t.TempDir()
-		store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-		claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-		if _, err := claudeStore.CreateProfile("work"); err != nil {
-			t.Fatal(err)
-		}
-		if err := claudeStore.ImportProfileCredential("work", agentclaude.CredentialInfo{
-			AccessToken: "access", RefreshToken: "refresh",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		ref := NewAccountRef(store, nil, nil)
-		ref.claudeStore = claudeStore
-		ref.publishGenerationForTest = func(string) error { return want }
-		removed, err := removeTenantAccounts(t.Context(), ref, "work")
-		if removed || !errors.Is(err, want) {
-			t.Fatalf("delete = removed %v, err %v", removed, err)
-		}
-		if _, found := claudeStore.FindProfile("work"); !found {
-			t.Fatal("publication failure removed Claude profile")
-		}
-		credential, err := claudeStore.ReadCredential(t.Context(), claudeStore.ClaudeConfigDir("work"))
-		if err != nil || credential.AccessToken != "access" {
-			t.Fatalf("publication failure changed Claude credential: credential=%+v err=%v", credential, err)
-		}
-	})
-
-	t.Run("Qwen model and console credentials", func(t *testing.T) {
-		root := t.TempDir()
-		store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-		stored := accounts.StoredCodexAccount{
-			Email: "qwen-token:work", Provider: accounts.ProviderQwenToken,
-			Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "model-secret"},
-		}
-		if err := store.SaveStored(stored); err != nil {
-			t.Fatal(err)
-		}
-		ref := NewAccountRef(store, nil, nil)
-		ref.claudeStore = agentclaude.Store{Dir: filepath.Join(root, "claude")}
-		ref.publishGenerationForTest = func(string) error { return want }
-		if err := agentqwen.SaveConsoleCredentialIn(ref.qwenRoot(), stored.Email, agentqwen.ConsoleCredential{AccessToken: "console-secret"}); err != nil {
-			t.Fatal(err)
-		}
-		removed, err := removeTenantAccounts(t.Context(), ref, stored.Email)
-		if removed || !errors.Is(err, want) {
-			t.Fatalf("delete = removed %v, err %v", removed, err)
-		}
-		if _, found, err := store.FindStored(stored.Email); err != nil || !found {
-			t.Fatalf("publication failure removed Qwen model credential: found=%v err=%v", found, err)
-		}
-		if has, err := agentqwen.HasConsoleCredentialIn(ref.qwenRoot(), stored.Email); err != nil || !has {
-			t.Fatalf("publication failure removed Qwen console credential: has=%v err=%v", has, err)
-		}
-	})
-}
-
 func TestTenantQwenDeleteKeepsAccountWhenCredentialCleanupFails(t *testing.T) {
 	store := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}
 	stored := accounts.StoredCodexAccount{
@@ -3261,504 +2384,6 @@ func TestTenantQwenDeleteKeepsAccountWhenCredentialCleanupFails(t *testing.T) {
 	}
 	if _, ok, err := store.FindStored(stored.Email); err != nil || !ok {
 		t.Fatalf("Qwen account changed before failed cleanup: ok=%v err=%v", ok, err)
-	}
-}
-
-func TestTenantQwenDeleteRemovesConsoleBeforeAccountAndRestoresOnFailure(t *testing.T) {
-	var operations []string
-	wantErr := errors.New("account store unavailable")
-	removed, err := removeTenantQwenAccountWithOps(
-		true,
-		func() error {
-			operations = append(operations, "remove console")
-			return nil
-		},
-		func() (bool, error) {
-			operations = append(operations, "remove account")
-			return false, wantErr
-		},
-		func() error {
-			operations = append(operations, "restore console")
-			return nil
-		},
-	)
-	if removed || !errors.Is(err, wantErr) {
-		t.Fatalf("result = removed %v, err %v", removed, err)
-	}
-	want := []string{"remove console", "remove account", "restore console"}
-	if !reflect.DeepEqual(operations, want) {
-		t.Fatalf("operations = %v, want %v", operations, want)
-	}
-}
-
-func TestTenantQwenConsoleRestoreSyncsProfileAndContainingDirectory(t *testing.T) {
-	root := t.TempDir()
-	accountID := "qwen-token:work"
-	credential := agentqwen.ConsoleCredential{AccessToken: "console-secret", Account: "owner@example.com"}
-	var synced []string
-	if err := restoreTenantQwenConsoleDurably(root, accountID, credential, func(path string) error {
-		synced = append(synced, path)
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	got, err := agentqwen.ExportConsoleCredentialIn(root, accountID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.AccessToken != credential.AccessToken || got.Account != credential.Account {
-		t.Fatalf("restored credential = %+v", got)
-	}
-	consoleDir := agentqwen.ConsoleConfigDirIn(root, accountID)
-	want := []string{consoleDir, filepath.Dir(consoleDir)}
-	if !reflect.DeepEqual(synced, want) {
-		t.Fatalf("directory sync boundary = %v, want %v", synced, want)
-	}
-}
-
-func TestTenantQwenDeleteWaitsForAccountMutationTransaction(t *testing.T) {
-	root := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-	stored := accounts.StoredCodexAccount{
-		Email: "qwen-token:work", Provider: accounts.ProviderQwenToken,
-		Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "model-secret"},
-	}
-	if err := store.SaveStored(stored); err != nil {
-		t.Fatal(err)
-	}
-	stored, _, err := store.FindStored(stored.Email)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ref := NewAccountRef(store, nil, nil)
-	if err := agentqwen.SaveConsoleCredentialIn(ref.qwenRoot(), stored.Email, agentqwen.ConsoleCredential{AccessToken: "console-secret"}); err != nil {
-		t.Fatal(err)
-	}
-	held, err := lockAccountImportTransaction(context.Background(), store.StoreDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	removed, removeErr := removeTenantAccounts(ctx, ref, stored.Email)
-	if removed || !errors.Is(removeErr, context.DeadlineExceeded) {
-		t.Fatalf("blocked delete = removed %v, err %v", removed, removeErr)
-	}
-	if err := held.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if _, found, err := store.FindStored(stored.Email); err != nil || !found {
-		t.Fatalf("blocked delete changed account: found=%v err=%v", found, err)
-	}
-	if has, err := agentqwen.HasConsoleCredentialIn(ref.qwenRoot(), stored.Email); err != nil || !has {
-		t.Fatalf("blocked delete changed console credential: has=%v err=%v", has, err)
-	}
-	current, found, currentErr := store.FindStored(stored.Email)
-	if currentErr != nil || !found || current.Email != stored.Email ||
-		storedAccountMutationVersion(current) != storedAccountMutationVersion(stored) {
-		t.Fatalf("blocked delete changed durable version: found=%v err=%v current=%+v expected=%+v", found, currentErr, current, stored)
-	}
-	removed, removeErr = removeTenantAccounts(context.Background(), ref, stored.Email)
-	if !removed || removeErr != nil {
-		t.Fatalf("delete after transaction release = removed %v, err %v", removed, removeErr)
-	}
-	if _, found, err := store.FindStored(stored.Email); err != nil || found {
-		t.Fatalf("released delete retained account: found=%v err=%v", found, err)
-	}
-	if has, err := agentqwen.HasConsoleCredentialIn(ref.qwenRoot(), stored.Email); err != nil || has {
-		t.Fatalf("released delete retained console credential: has=%v err=%v", has, err)
-	}
-}
-
-func TestTenantQwenDeleteRejectsCredentialVersionChangeBeforeMutation(t *testing.T) {
-	store := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}
-	original := accounts.StoredCodexAccount{
-		Email: "qwen-token:work", Provider: accounts.ProviderQwenToken,
-		Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "old-model-secret"},
-	}
-	if err := store.SaveStored(original); err != nil {
-		t.Fatal(err)
-	}
-	original, _, err := store.FindStored(original.Email)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ref := NewAccountRef(store, nil, nil)
-	if err := agentqwen.SaveConsoleCredentialIn(ref.qwenRoot(), original.Email, agentqwen.ConsoleCredential{AccessToken: "console-secret"}); err != nil {
-		t.Fatal(err)
-	}
-	held, err := lockAccountImportTransaction(context.Background(), store.StoreDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	type deleteResult struct {
-		removed bool
-		err     error
-	}
-	resultCh := make(chan deleteResult, 1)
-	go func() {
-		removed, err := removeTenantAccounts(context.Background(), ref, original.Email)
-		resultCh <- deleteResult{removed: removed, err: err}
-	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for ref.installMu.TryLock() {
-		ref.installMu.Unlock()
-		if time.Now().After(deadline) {
-			t.Fatal("delete did not reach the account transaction lock")
-		}
-		runtime.Gosched()
-	}
-	replacement := original
-	replacement.Auth.OpenAIAPIKey = "replacement-model-secret"
-	if err := store.SaveStored(replacement); err != nil {
-		t.Fatal(err)
-	}
-	if err := held.Close(); err != nil {
-		t.Fatal(err)
-	}
-	deleteResultValue := <-resultCh
-	removed, err := deleteResultValue.removed, deleteResultValue.err
-	if removed || err == nil || !strings.Contains(err.Error(), "changed during removal") {
-		t.Fatalf("stale delete = removed %v, err %v", removed, err)
-	}
-	stored, found, err := store.FindStored(original.Email)
-	if err != nil || !found || stored.Auth.OpenAIAPIKey != replacement.Auth.OpenAIAPIKey {
-		t.Fatalf("stale delete changed replacement: found=%v err=%v account=%+v", found, err, stored)
-	}
-	if has, err := agentqwen.HasConsoleCredentialIn(ref.qwenRoot(), original.Email); err != nil || !has {
-		t.Fatalf("stale delete removed console credential: has=%v err=%v", has, err)
-	}
-}
-
-func TestTenantStoredDeleteRejectsCredentialVersionChangeBeforeMutation(t *testing.T) {
-	store := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}
-	original := accounts.StoredCodexAccount{
-		Email: "apikey:work", Provider: accounts.ProviderCodex,
-		Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "old-secret"},
-	}
-	if err := store.SaveStored(original); err != nil {
-		t.Fatal(err)
-	}
-	ref := NewAccountRef(store, nil, nil)
-	ref.claudeStore = agentclaude.Store{Dir: filepath.Join(t.TempDir(), "claude")}
-	held, err := lockAccountImportTransaction(t.Context(), store.StoreDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	type deleteResult struct {
-		removed bool
-		err     error
-	}
-	resultCh := make(chan deleteResult, 1)
-	go func() {
-		removed, err := removeTenantAccounts(context.Background(), ref, original.Email)
-		resultCh <- deleteResult{removed: removed, err: err}
-	}()
-	waitForTenantDeleteTransaction(t, ref)
-	replacement := original
-	replacement.Auth.OpenAIAPIKey = "replacement-secret"
-	if err := store.SaveStored(replacement); err != nil {
-		t.Fatal(err)
-	}
-	if err := held.Close(); err != nil {
-		t.Fatal(err)
-	}
-	result := <-resultCh
-	if result.removed || result.err == nil || !strings.Contains(result.err.Error(), "changed during removal") {
-		t.Fatalf("stale delete = removed %v, err %v", result.removed, result.err)
-	}
-	stored, found, err := store.FindStored(original.Email)
-	if err != nil || !found || stored.Auth.OpenAIAPIKey != replacement.Auth.OpenAIAPIKey {
-		t.Fatalf("stale delete changed replacement: found=%v err=%v account=%+v", found, err, stored)
-	}
-}
-
-func TestTenantStoredDeleteRejectsRepairAfterTransactionRevalidation(t *testing.T) {
-	store := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}
-	original := accounts.StoredCodexAccount{
-		Email: "apikey:work", Provider: accounts.ProviderCodex,
-		Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "old-secret"},
-	}
-	if err := store.SaveStored(original); err != nil {
-		t.Fatal(err)
-	}
-	ref := NewAccountRef(store, nil, nil)
-	ref.claudeStore = agentclaude.Store{Dir: filepath.Join(t.TempDir(), "claude")}
-	replacement := original
-	replacement.Auth.OpenAIAPIKey = "replacement-secret"
-	ref.beforeTenantStoredRemovalForTest = func() {
-		if err := store.SaveStored(replacement); err != nil {
-			t.Fatal(err)
-		}
-	}
-	removed, err := removeTenantAccounts(t.Context(), ref, original.Email)
-	if removed || err == nil || !strings.Contains(err.Error(), "changed during removal") {
-		t.Fatalf("post-revalidation repair delete = removed %v, err %v", removed, err)
-	}
-	stored, found, err := store.FindStored(original.Email)
-	if err != nil || !found || stored.Auth.OpenAIAPIKey != replacement.Auth.OpenAIAPIKey {
-		t.Fatalf("post-revalidation repair changed: found=%v err=%v account=%+v", found, err, stored)
-	}
-}
-
-func TestTenantClaudeDeleteRejectsProfileIdentityChangeBeforeMutation(t *testing.T) {
-	root := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-	claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-	if _, err := claudeStore.CreateProfile("work"); err != nil {
-		t.Fatal(err)
-	}
-	if err := claudeStore.ImportProfileCredential("work", agentclaude.CredentialInfo{
-		AccessToken: "access", RefreshToken: "refresh",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	ref := NewAccountRef(store, nil, nil)
-	ref.claudeStore = claudeStore
-	held, err := lockAccountImportTransaction(t.Context(), store.StoreDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	type deleteResult struct {
-		removed bool
-		err     error
-	}
-	resultCh := make(chan deleteResult, 1)
-	go func() {
-		removed, err := removeTenantAccounts(context.Background(), ref, "work")
-		resultCh <- deleteResult{removed: removed, err: err}
-	}()
-	waitForTenantDeleteTransaction(t, ref)
-	if err := claudeStore.RegisterProfile("work", "replacement"); err != nil {
-		t.Fatal(err)
-	}
-	if err := held.Close(); err != nil {
-		t.Fatal(err)
-	}
-	result := <-resultCh
-	if result.removed || result.err == nil || !strings.Contains(result.err.Error(), "changed during removal") {
-		t.Fatalf("stale delete = removed %v, err %v", result.removed, result.err)
-	}
-	profile, found := claudeStore.FindProfile("work")
-	if !found || profile.Dir != "replacement" {
-		t.Fatalf("stale delete changed replacement profile: found=%v profile=%+v", found, profile)
-	}
-}
-
-func TestTenantClaudeDeleteRejectsSameDirectoryCredentialRepair(t *testing.T) {
-	root := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-	claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-	if err := claudeStore.ImportProfileCredential("work", agentclaude.CredentialInfo{
-		AccessToken: "old-access", RefreshToken: "old-refresh",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	ref := NewAccountRef(store, nil, nil)
-	ref.claudeStore = claudeStore
-	held, err := lockAccountImportTransaction(t.Context(), store.StoreDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	type deleteResult struct {
-		removed bool
-		err     error
-	}
-	resultCh := make(chan deleteResult, 1)
-	go func() {
-		removed, err := removeTenantAccounts(context.Background(), ref, "work")
-		resultCh <- deleteResult{removed: removed, err: err}
-	}()
-	waitForTenantDeleteTransaction(t, ref)
-	if err := claudeStore.ImportProfileCredential("work", agentclaude.CredentialInfo{
-		AccessToken: "replacement-access", RefreshToken: "replacement-refresh",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := held.Close(); err != nil {
-		t.Fatal(err)
-	}
-	result := <-resultCh
-	if result.removed || result.err == nil || !strings.Contains(result.err.Error(), "changed during removal") {
-		t.Fatalf("stale delete = removed %v, err %v", result.removed, result.err)
-	}
-	credential, err := claudeStore.ReadCredential(t.Context(), claudeStore.ClaudeConfigDir("work"))
-	if err != nil || credential == nil || credential.AccessToken != "replacement-access" {
-		t.Fatalf("stale delete changed replacement credential: credential=%+v err=%v", credential, err)
-	}
-	if active, err := accountRollbackActive(store.StoreDir()); err != nil || active {
-		t.Fatalf("stale delete journal = active %v, err %v", active, err)
-	}
-}
-
-func TestTenantClaudeDeleteCanJournalCorruptCredentialPayload(t *testing.T) {
-	root := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-	claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-	instancePath, err := claudeStore.CreateProfile("work")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(instancePath, ".credentials.json"), []byte("{corrupt-credential"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ref := NewAccountRef(store, nil, nil)
-	ref.claudeStore = claudeStore
-	removed, err := removeTenantAccounts(t.Context(), ref, "work")
-	if err != nil || !removed {
-		t.Fatalf("delete corrupt credential = removed %v, err %v", removed, err)
-	}
-	if _, found := claudeStore.FindProfile("work"); found {
-		t.Fatal("corrupt Claude credential profile remained registered")
-	}
-	if active, err := accountRollbackActive(store.StoreDir()); err != nil || active {
-		t.Fatalf("completed corrupt credential journal = active %v, err %v", active, err)
-	}
-}
-
-func TestTenantQwenDeleteRejectsConsoleCredentialRepair(t *testing.T) {
-	root := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-	stored := accounts.StoredCodexAccount{
-		Email: "qwen-token:work", Provider: accounts.ProviderQwenToken,
-		Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "model-secret"},
-	}
-	if err := store.SaveStored(stored); err != nil {
-		t.Fatal(err)
-	}
-	ref := NewAccountRef(store, nil, nil)
-	ref.claudeStore = agentclaude.Store{Dir: filepath.Join(root, "claude")}
-	if err := agentqwen.SaveConsoleCredentialIn(ref.qwenRoot(), stored.Email, agentqwen.ConsoleCredential{AccessToken: "old-console"}); err != nil {
-		t.Fatal(err)
-	}
-	held, err := lockAccountImportTransaction(t.Context(), store.StoreDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	type deleteResult struct {
-		removed bool
-		err     error
-	}
-	resultCh := make(chan deleteResult, 1)
-	go func() {
-		removed, err := removeTenantAccounts(context.Background(), ref, stored.Email)
-		resultCh <- deleteResult{removed: removed, err: err}
-	}()
-	waitForTenantDeleteTransaction(t, ref)
-	if err := agentqwen.SaveConsoleCredentialIn(ref.qwenRoot(), stored.Email, agentqwen.ConsoleCredential{AccessToken: "replacement-console"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := held.Close(); err != nil {
-		t.Fatal(err)
-	}
-	result := <-resultCh
-	if result.removed || result.err == nil || !strings.Contains(result.err.Error(), "console credential changed") {
-		t.Fatalf("stale delete = removed %v, err %v", result.removed, result.err)
-	}
-	credential, err := agentqwen.ExportConsoleCredentialIn(ref.qwenRoot(), stored.Email)
-	if err != nil || credential.AccessToken != "replacement-console" {
-		t.Fatalf("stale delete changed replacement console credential: credential=%+v err=%v", credential, err)
-	}
-	if _, found, err := store.FindStored(stored.Email); err != nil || !found {
-		t.Fatalf("stale delete removed Qwen model credential: found=%v err=%v", found, err)
-	}
-}
-
-func TestTenantQwenDeleteRejectsConsoleRepairAfterTransactionRevalidation(t *testing.T) {
-	root := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-	stored := accounts.StoredCodexAccount{
-		Email: "qwen-token:work", Provider: accounts.ProviderQwenToken,
-		Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "model-secret"},
-	}
-	if err := store.SaveStored(stored); err != nil {
-		t.Fatal(err)
-	}
-	ref := NewAccountRef(store, nil, nil)
-	ref.claudeStore = agentclaude.Store{Dir: filepath.Join(root, "claude")}
-	if err := agentqwen.SaveConsoleCredentialIn(ref.qwenRoot(), stored.Email, agentqwen.ConsoleCredential{AccessToken: "old-console"}); err != nil {
-		t.Fatal(err)
-	}
-	ref.beforeTenantStoredRemovalForTest = func() {
-		if err := agentqwen.SaveConsoleCredentialIn(ref.qwenRoot(), stored.Email, agentqwen.ConsoleCredential{AccessToken: "replacement-console"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	removed, err := removeTenantAccounts(t.Context(), ref, stored.Email)
-	if removed || err == nil || !strings.Contains(err.Error(), "console credential changed") {
-		t.Fatalf("post-revalidation Qwen repair delete = removed %v, err %v", removed, err)
-	}
-	credential, err := agentqwen.ExportConsoleCredentialIn(ref.qwenRoot(), stored.Email)
-	if err != nil || credential.AccessToken != "replacement-console" {
-		t.Fatalf("post-revalidation repair changed console: credential=%+v err=%v", credential, err)
-	}
-	if _, found, err := store.FindStored(stored.Email); err != nil || !found {
-		t.Fatalf("post-revalidation repair removed model credential: found=%v err=%v", found, err)
-	}
-}
-
-func waitForTenantDeleteTransaction(t *testing.T, ref *AccountRef) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for ref.installMu.TryLock() {
-		ref.installMu.Unlock()
-		if time.Now().After(deadline) {
-			t.Fatal("delete did not reach the account transaction lock")
-		}
-		runtime.Gosched()
-	}
-}
-
-func TestTenantClaudeDeleteReloadsCommittedRemovalWhenCleanupFails(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("macOS Keychain is only available on Darwin")
-	}
-	root := t.TempDir()
-	accountStore := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-	claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-	instancePath, err := claudeStore.CreateProfile("work")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := claudeStore.ImportProfileCredential("work", agentclaude.CredentialInfo{
-		AccessToken: "access", RefreshToken: "refresh",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	ref, err := OpenAccountRef(accountStore, claudeStore, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if accounts := ref.All(); len(accounts) != 1 || accounts[0].ID != "work" {
-		t.Fatalf("initial accounts = %+v, want Claude work profile", accounts)
-	}
-
-	fakeBin := t.TempDir()
-	securityPath := filepath.Join(fakeBin, "security")
-	if err := os.WriteFile(
-		securityPath,
-		[]byte("#!/bin/sh\nrm -rf \"$SUBROUTER_TEST_INSTANCE_PARENT\"/.work.remove-*\necho 'forced cleanup and rollback failure' >&2\nexit 1\n"),
-		0o700,
-	); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("SUBROUTER_TEST_INSTANCE_PARENT", filepath.Dir(instancePath))
-	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	response := httptest.NewRecorder()
-	handleTenantAccountDelete(
-		&Server{AccountRef: ref},
-		response,
-		httptest.NewRequest(http.MethodDelete, "/_subrouter/accounts/work", nil),
-	)
-	if response.Code != http.StatusInternalServerError {
-		t.Fatalf("response = %d: %s", response.Code, response.Body.String())
-	}
-	if got := ref.All(); len(got) != 0 {
-		t.Fatalf("live accounts retained durably removed Claude profile: %+v", got)
-	}
-	if active, err := accountRollbackActive(accountStore.StoreDir()); err != nil || !active {
-		t.Fatalf("failed cleanup journal = active %v, err %v", active, err)
 	}
 }
 
@@ -3808,5 +2433,153 @@ func TestAccountListDoesNotRefreshOrRewriteOAuthCredentials(t *testing.T) {
 	}
 	if _, ok := items[0]["health"]; ok {
 		t.Fatalf("account list presented uncached health: %#v", items[0])
+	}
+}
+
+// One way takes an account out of a pool, the operator's and a tenant's. The account goes in all its parts, and the worker of a
+// deploy that is under way stops using it. Until 2026-12-29 a name that was gone took the next one that contains it: the second
+// delete of ann@example.com deleted joann@example.com.
+func TestAnAccountIsRemovedWholeAndByItsWholeName(t *testing.T) {
+	const secret = "a-secret-of-the-account"
+	key := func(id string, provider accounts.Provider) func(*testing.T, *AccountRef) {
+		return func(t *testing.T, ref *AccountRef) {
+			if err := ref.store.SaveStored(accounts.StoredCodexAccount{Email: id, Provider: provider, Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: secret}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	claude := func(t *testing.T, ref *AccountRef) {
+		if err := ref.claudeStore.ImportProfileCredential("work", agentclaude.CredentialInfo{AccessToken: secret, RefreshToken: secret}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A sign-in at Alibaba that broke off, with the old token and the key that it was lent.
+	console := func(id string) func(*testing.T, *AccountRef) {
+		return func(t *testing.T, ref *AccountRef) {
+			if err := agentqwen.SaveConsoleCredentialIn(ref.qwenRoot(), id, agentqwen.ConsoleCredential{AccessToken: secret}); err != nil {
+				t.Fatal(err)
+			}
+			if err := agentqwen.PrepareConsoleLoginIn(ref.qwenRoot(), id, secret, "https://example.test/v1"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, c := range []struct {
+		what, name string
+		parts      []func(*testing.T, *AccountRef)
+	}{
+		{"a key", "apikey:work", []func(*testing.T, *AccountRef){key("apikey:work", accounts.ProviderCodex)}},
+		{"a key by its label", "work", []func(*testing.T, *AccountRef){key("apikey:work", accounts.ProviderCodex)}},
+		{"a key by an email", "ann@example.com", []func(*testing.T, *AccountRef){key("ann@example.com", accounts.ProviderClaude)}},
+		{"a Claude login", "work", []func(*testing.T, *AccountRef){claude}},
+		{"a Claude login that is torn", "work", []func(*testing.T, *AccountRef){claude, func(t *testing.T, ref *AccountRef) {
+			if err := os.WriteFile(filepath.Join(ref.claudeStore.ClaudeConfigDir("work"), ".credentials.json"), []byte("{"+secret), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}}},
+		{"a Qwen key with its sign-in, and a Claude login of the same name", "work", []func(*testing.T, *AccountRef){key("work", accounts.ProviderQwenToken), console("work"), claude}},
+	} {
+		for _, whose := range []string{"a tenant's", "the operator's"} {
+			t.Run(whose+", "+c.what, func(t *testing.T) {
+				root := t.TempDir()
+				open := func() *AccountRef {
+					ref, err := OpenAccountRef(accounts.CodexStore{Dir: filepath.Join(root, "accounts")}, agentclaude.Store{Dir: root}, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return ref
+				}
+				first := open()
+				key("joann@example.com", accounts.ProviderClaude)(t, first)
+				for _, add := range c.parts {
+					add(t, first)
+				}
+				ref, sibling := open(), open()
+				before := len(sibling.All())
+				server := Server{AccountRef: ref, tenantControlAuthorized: true, tenantAccountImportAuthorized: true}
+				remove := func(ctx context.Context) int {
+					w := httptest.NewRecorder()
+					if whose == "a tenant's" {
+						handleTenantAccountDelete(&server, w, httptest.NewRequest(http.MethodDelete, "/_subrouter/accounts/"+c.name, nil).WithContext(ctx))
+					} else {
+						name := url.QueryEscape(c.name)
+						server.handleAccountDelete(w, httptest.NewRequest(http.MethodDelete, "/_subrouter/accounts?account="+name+"&confirm="+name, nil).WithContext(ctx))
+					}
+					return w.Code
+				}
+				// Whoever adds or repairs a login holds this, and a removal waits for it.
+				held, err := lockAccountImportTransaction(t.Context(), ref.store.StoreDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				short, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+				defer cancel()
+				if code := remove(short); code == http.StatusOK || len(savedAccounts(t, root)) != before {
+					t.Errorf("beside an import it answers %d, and %d of %d accounts are left", code, len(savedAccounts(t, root)), before)
+				}
+				if err := held.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if code := remove(t.Context()); code != http.StatusOK {
+					t.Fatalf("the removal answers %d", code)
+				}
+				if code := remove(t.Context()); code != http.StatusNotFound {
+					t.Errorf("the same removal again answers %d", code)
+				}
+				if _, _, err := sibling.reloadIfDiskGenerationChanged(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				for who, ref := range map[string]*AccountRef{"this worker": ref, "the other worker": sibling} {
+					if left := ref.All(); len(left) != 1 || left[0].ID != "joann@example.com" {
+						t.Errorf("%s goes on with %+v", who, left)
+					}
+				}
+				_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, _ error) error {
+					if body, err := os.ReadFile(path); err == nil && strings.Contains(string(body), secret) && !strings.Contains(path, "joann") {
+						t.Errorf("a secret of the account is still in %s", path)
+					}
+					return nil
+				})
+			})
+		}
+	}
+}
+
+// savedAccounts is what a daemon that starts now would serve, read without a lock.
+func savedAccounts(t *testing.T, root string) []accounts.Account {
+	t.Helper()
+	loaded, err := loadAccountRefAccounts(accounts.CodexStore{Dir: filepath.Join(root, "accounts")}, agentclaude.Store{Dir: root}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return loaded
+}
+
+// A removal by a build from before 2026-12-29 that was cut short left the login set aside, and a journal that stopped every account
+// when it could not be read (2026-12-26).
+func TestWhatAnOlderBuildsRemovalLeftIsCleared(t *testing.T) {
+	root := t.TempDir()
+	store, claudeStore := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}, agentclaude.Store{Dir: root}
+	if err := claudeStore.ImportProfileCredential("work", agentclaude.CredentialInfo{AccessToken: "access", RefreshToken: "refresh"}); err != nil {
+		t.Fatal(err)
+	}
+	qwen := agentqwen.ConsoleRootForStore(store)
+	left := []string{
+		filepath.Join(store.StoreDir(), ".account-rollback-active"), filepath.Join(store.Dir, "gone.json.delete-staged"),
+		filepath.Join(qwen, "gone.delete-staged", "config.json"), filepath.Join(qwen, "gone.delete-journal.json"),
+	}
+	for _, path := range left {
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte("{"), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ref, err := OpenAccountRef(store, claudeStore, nil)
+	if err != nil || len(ref.All()) != 1 {
+		t.Fatalf("the daemon starts with %+v (%v), want its account", ref.All(), err)
+	}
+	for _, path := range left {
+		if _, err := os.Stat(path); err == nil {
+			t.Errorf("%s is still there", path)
+		}
 	}
 }

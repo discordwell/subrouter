@@ -297,10 +297,6 @@ func TestRecordersShareProcessBufferBudget(t *testing.T) {
 	}
 }
 
-func relSessionPath(agentType, sessionID string) string {
-	return filepath.Join("by-agent", safeFilename(normalizeAgentType(agentType)), "by-session", safeFilename(BaseSessionID(sessionID))+".jsonl")
-}
-
 func readEvents(t *testing.T, path string) []Event {
 	t.Helper()
 	file, err := os.Open(path)

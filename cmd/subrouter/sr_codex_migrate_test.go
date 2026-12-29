@@ -62,7 +62,7 @@ func TestCodexEnrollIsolatedDispatchDoesNotImportLegacyStore(t *testing.T) {
 	if store.Dir != filepath.Join(candidateRoot, "codex", "accounts") {
 		t.Fatalf("candidate store = %q, want raw candidate root", store.Dir)
 	}
-	if stored, err := store.ListStoredReadOnly(); err != nil || len(stored) != 0 {
+	if stored, err := store.ListStored(); err != nil || len(stored) != 0 {
 		t.Fatalf("candidate store before enrollment = %d accounts, err=%v", len(stored), err)
 	}
 	if _, err := os.Stat(filepath.Join(candidateRoot, "migration.json")); !errors.Is(err, os.ErrNotExist) {
@@ -182,7 +182,7 @@ func TestCodexEnrollIsolatedOnlyBuildsExplicitPartialCandidate(t *testing.T) {
 	if got := fake.commandCount("codex", "login"); got != 1 {
 		t.Fatalf("login count = %d, want one", got)
 	}
-	stored, err := rawCodexStoreForStateRoot(candidateRoot).ListStoredReadOnly()
+	stored, err := rawCodexStoreForStateRoot(candidateRoot).ListStored()
 	if err != nil || len(stored) != 1 || stored[0].Email != "beta@example.com" {
 		t.Fatalf("candidate accounts = %#v, err=%v", stored, err)
 	}
@@ -341,7 +341,7 @@ func TestCodexEnrollIsolatedRejectsWrongImmutableIdentityBeforeSave(t *testing.T
 	if err == nil || !strings.Contains(err.Error(), "immutable account identity") {
 		t.Fatalf("error = %v, want immutable-identity rejection", err)
 	}
-	stored, findErr := rawCodexStoreForStateRoot(candidateRoot).ListStoredReadOnly()
+	stored, findErr := rawCodexStoreForStateRoot(candidateRoot).ListStored()
 	if findErr != nil || len(stored) != 0 {
 		t.Fatalf("candidate stored accounts = %d, err=%v", len(stored), findErr)
 	}
@@ -410,7 +410,7 @@ func TestCodexEnrollIsolatedRejectsRetiringAccountDriftBeforeSave(t *testing.T) 
 	if err == nil || !strings.Contains(err.Error(), "retiring Codex account store changed") {
 		t.Fatalf("error = %v, want retiring account drift rejection", err)
 	}
-	stored, findErr := rawCodexStoreForStateRoot(candidateRoot).ListStoredReadOnly()
+	stored, findErr := rawCodexStoreForStateRoot(candidateRoot).ListStored()
 	if findErr != nil || len(stored) != 0 {
 		t.Fatalf("candidate stored accounts = %d, err=%v", len(stored), findErr)
 	}

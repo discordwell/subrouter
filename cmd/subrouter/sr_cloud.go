@@ -315,7 +315,7 @@ func mendCloudConfig(path string, err error) error {
 	if err == nil {
 		return nil
 	}
-	return fmt.Errorf("%s: %w. `sr storage local` puts that file right and keeps the logins on this machine, and `sr login` signs in at cmux.com anew", path, err)
+	return fmt.Errorf("the cmux.com config %s: %w. `sr storage local` puts that file right and keeps the logins on this machine, and `sr login` signs in at cmux.com anew", path, err)
 }
 
 // saveCredentialSource writes cloud.json, but begins none that would only say what a machine without one does anyway: a build

@@ -57,7 +57,7 @@ func TestImportActiveKeepsSameEmailWorkspacesSeparate(t *testing.T) {
 	if active, err := store.DetectActiveAccount(); err != nil || active != team.Email {
 		t.Fatalf("active=%q, want %q, err=%v", active, team.Email, err)
 	}
-	if _, removed, err := store.RemoveStored(team.Email); err != nil || !removed {
+	if _, removed, err := store.RemoveStoredKey(team.Email); err != nil || !removed {
 		t.Fatalf("remove team: removed=%v err=%v", removed, err)
 	}
 	personal, found, err := store.FindStored(imported[0].Email)

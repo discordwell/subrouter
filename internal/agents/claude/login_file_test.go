@@ -687,34 +687,6 @@ func TestTheActiveLoginIsOneOfTheList(t *testing.T) {
 	want("new")
 }
 
-// A tenant's removal that was cut short is run again with what it noted, and
-// takes no other login for that one.
-func TestAnExactRemovalTakesOnlyTheLoginThatWasNoted(t *testing.T) {
-	w := newLoginWorld(t)
-	w.imports(w.login(time.Hour))
-	var noted ProfileRemovalSnapshot
-	if found, err := w.store.PrepareExactProfileRemovalContext(t.Context(), "work", func(s ProfileRemovalSnapshot) error { noted = s; return nil }); !found || err != nil {
-		t.Fatal(found, err)
-	}
-	for what, other := range map[string]ProfileRemovalSnapshot{
-		"another folder": {InstanceDir: "elsewhere", CredentialVersion: noted.CredentialVersion},
-		"another login":  {InstanceDir: noted.InstanceDir, CredentialVersion: "another"},
-	} {
-		if done, err := w.store.CompleteExactProfileRemovalContext(t.Context(), "work", other); done || !errors.Is(err, ErrProfileRemovalCredentialChanged) {
-			t.Fatalf("%s was noted: done %v (%v)", what, done, err)
-		}
-	}
-	w.serves("access-1")
-	for _, when := range []string{"the first time", "again"} {
-		if done, err := w.store.CompleteExactProfileRemovalContext(t.Context(), "work", noted); !done || err != nil {
-			t.Fatalf("%s: done %v (%v)", when, done, err)
-		}
-	}
-	if found, err := w.store.PrepareExactProfileRemovalContext(t.Context(), "work", nil); found || err != nil {
-		t.Fatalf("a name that is gone: found %v (%v)", found, err)
-	}
-}
-
 // The first change of a store writes the copy of the list before the list. Who
 // reads it then without the lock sees a damaged one.
 func TestTheListIsReadWhenAChangeOfItHasEnded(t *testing.T) {

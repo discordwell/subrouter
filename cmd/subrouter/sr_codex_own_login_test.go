@@ -23,7 +23,7 @@ func TestNoCommandRenewsYourOwnCodexLogin(t *testing.T) {
 	for _, command := range []string{"status", "", "bob@example.com", "pick", "list", "claude pick", "switch bob@example.com", "switch back to bob@example.com"} {
 		t.Run("sr "+command, func(t *testing.T) {
 			m := newCodexServingMachine(t)
-			if _, _, err := m.store.RemoveStored("carol@example.com"); err != nil {
+			if _, _, err := m.store.RemoveStoredKey("carol@example.com"); err != nil {
 				t.Fatal(err)
 			}
 			// Both copies here have run out. ~/.codex has a newer one of bob's.

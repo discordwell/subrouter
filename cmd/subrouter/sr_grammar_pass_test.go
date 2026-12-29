@@ -190,7 +190,7 @@ func (b *grammarBox) serve(w http.ResponseWriter, r *http.Request) {
 		removedFrom := []string{}
 		reply := map[string]any{"ok": true, "account": name}
 		if provider != "claude" {
-			remove := b.codex.RemoveStored
+			remove := b.codex.RemoveStoredKey
 			if provider == "codex" {
 				remove = func(name string) (accounts.StoredCodexAccount, bool, error) {
 					account, ok, err := b.codex.FindStoredByName(name)

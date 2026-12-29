@@ -46,7 +46,6 @@ var homeDirCallers = map[string]bool{
 	"cmd/subrouter/lifecycle.go":         true,
 	"cmd/subrouter/bedrock_sources.go":   true,
 	"cmd/subrouter/sr_claude_upload.go":  true,
-	"cmd/subrouter/sr_cloud.go":          true,
 	"cmd/subrouter/sr_daemon.go":         true,
 	// Upstream merge 2026-09. kimiSourceHome honours KIMI_CODE_HOME, then the
 	// launch environment's HOME, before os.UserHomeDir.

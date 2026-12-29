@@ -134,6 +134,9 @@ func TestNoCloudConfigIsBegunToSayNothing(t *testing.T) {
 			if text, err := os.ReadFile(path); err == nil {
 				t.Errorf("a cloud.json is begun: %s", text)
 			}
+			if name == "logout" { // where nobody is signed in it changes nothing at all
+				return
+			}
 			putFile(t, path, `{"version":1,"localProxyToken":"own-token"}`)
 			run()
 			if stored, err := broker.LoadConfigRaw(path); err != nil || stored.LocalProxyToken != "own-token" || stored.CredentialSource != broker.CredentialSourceLocal {
