@@ -389,9 +389,11 @@ func (r *AccountRef) fetchUsageWindowsShared(ctx context.Context, client *http.C
 						}
 						r.usageWindows[cacheKey] = entry
 						blockRead = r.keepClaudeResets(account.ID, account.Token, flight.resetStatus, flight.windows, flight.started)
-						delete(r.usageWindowsFailures, failureKey)
 						delete(r.claudeDoubts, cacheKey)
-						clearPersistedFailure = true
+						// None begins in a pause, so one that is there now was drawn
+						// after this question went out, and stands.
+						_, paused := r.usageWindowsFailures[failureKey]
+						clearPersistedFailure = !paused
 					}
 				} else if usageWindowsIsThrottle(flight.err) && flight.epoch == r.usageEpochLocked(cacheKey) && latest {
 					var throttle *agentclaude.UsageThrottleError

@@ -25,11 +25,12 @@ type pageAfterAClaim struct {
 	does    func(since time.Duration, asClaudeCode bool) string // "" answers
 	claimed time.Time
 
-	mu    sync.Mutex
-	until time.Time
-	reads int // at a time
-	asked []time.Duration
-	good  time.Duration // when it answered first, or notYet
+	mu      sync.Mutex
+	refused time.Time // a reader who waited for his turn asks in that moment, and nobody after it
+	until   time.Time
+	reads   int // at a time
+	asked   []time.Duration
+	good    time.Duration // when it answered first, or notYet
 }
 
 const notYet = 100 * time.Hour
@@ -43,7 +44,7 @@ func (p *pageAfterAClaim) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	since, asClaudeCode := time.Since(p.claimed), req.URL.Query().Get("skip_spend") == "1"
 	p.mu.Lock()
-	if time.Now().Before(p.until) || p.reads > 0 {
+	if time.Now().Before(p.until) && time.Now().After(p.refused) || p.reads > 0 {
 		p.t.Errorf("the page is asked %v after the claim, %v too early and beside %d other readers", since, time.Until(p.until), p.reads)
 	}
 	p.asked, p.reads = append(p.asked, since), p.reads+1
@@ -56,7 +57,7 @@ func (p *pageAfterAClaim) RoundTrip(req *http.Request) (*http.Response, error) {
 	case "gone":
 		return nil, errors.New("dial tcp: connection refused")
 	case "busy":
-		p.until = time.Now().Add(90 * time.Second)
+		p.refused, p.until = time.Now(), time.Now().Add(90*time.Second)
 		return &http.Response{StatusCode: http.StatusTooManyRequests, Status: "429 Too Many Requests", Header: http.Header{"Retry-After": {"90"}}, Body: io.NopCloser(strings.NewReader(`{}`)), Request: req}, nil
 	default:
 		response, err := p.next.RoundTrip(req)
@@ -94,7 +95,7 @@ func TestAfterAClaimTheAccountIsReadAsSoonAsItMayBe(t *testing.T) {
 	for name, c := range map[string]struct {
 		does        func(time.Duration, bool) string
 		looks       time.Duration // when somebody looks at the daemon's page, here while it reads again
-		refresh     time.Duration // when somebody has it ask anew
+		refresh     time.Duration // from when on somebody has it ask anew each second
 		first, last time.Duration
 		most        int // reads
 	}{
@@ -103,7 +104,7 @@ func TestAfterAClaimTheAccountIsReadAsSoonAsItMayBe(t *testing.T) {
 		"nobody answers for ten minutes":                                       {does: until(10*time.Minute, "gone"), first: 10 * time.Minute, last: 20 * time.Minute, most: 9},
 		"nobody answers any more":                                              {does: until(notYet, "gone"), first: notYet, last: notYet, most: 20},
 		"it cannot read them for ten minutes":                                  {does: until(10*time.Minute, "cannot read them"), first: 10 * time.Minute, last: 20 * time.Minute, most: 9},
-		"it names no resets, and is busy when it is asked as Claude Code asks": {does: ownBusy, refresh: 40 * time.Second, first: 90 * time.Second, last: 3 * time.Minute, most: 3},
+		"it names no resets, and is busy when it is asked as Claude Code asks": {does: ownBusy, refresh: time.Second, first: 90 * time.Second, last: 3 * time.Minute, most: 6},
 		"it names no resets, and is busy for somebody who looks": {refresh: 4 * time.Second, first: 90 * time.Second, last: 3 * time.Minute, most: 3, does: func(since time.Duration, _ bool) string {
 			if since < time.Second {
 				return "names no resets"
@@ -145,8 +146,8 @@ func TestAfterAClaimTheAccountIsReadAsSoonAsItMayBe(t *testing.T) {
 						switch since := time.Since(page.claimed).Truncate(time.Second); {
 						case c.looks > 0 && since == c.looks:
 							look("")
-						case c.refresh > 0 && since == c.refresh:
-							look("?refresh=1")
+						case c.refresh > 0 && since >= c.refresh && since < 80*time.Second:
+							go look("?refresh=1")
 						}
 					}
 					page.mu.Lock()
