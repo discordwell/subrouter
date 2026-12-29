@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/storepath"
 )
 
 // launchTargetEnv points localBaseURL at a test daemon.
@@ -63,32 +66,92 @@ func TestSRClaudeStartsOnTheLocalPool(t *testing.T) {
 	}
 }
 
-// `sr naked claude` is Claude Code without the pool, also where the shell, the
-// settings.json that sr setup wrote and the claude-route shim say the pool
-// (found 2026-12-29). Values in --settings go before those in settings.json,
-// and the shim leaves a launch alone whose --settings names a route.
-func TestNakedClaudeRunsWithoutThePool(t *testing.T) {
-	writeUserClaudeSettings(t, sandboxHostConfig(t)) // which names the pool, and a hook
-	recorded := writeRecordingClaudeCLIWithArgs(t)
-	pool := map[string]string{"ANTHROPIC_BASE_URL": "http://127.0.0.1:31415", "ANTHROPIC_AUTH_TOKEN": "subrouter", "ANTHROPIC_UNIX_SOCKET": "/made/up/claude.sock"}
-	for name, value := range pool {
-		t.Setenv(name, value)
-	}
-	if err := naked([]string{"claude", "hi"}); err != nil {
-		t.Fatal(err)
-	}
-	_, env := readRecordedLaunchSettings(t, filepath.Join(recorded, "settings.json"))
-	inherited, err := os.ReadFile(filepath.Join(recorded, "env"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name := range pool {
-		if value, overruled := env[name]; !overruled || value != "" || strings.Contains(string(inherited), name+"=") {
-			t.Errorf("%s: %q in --settings, or in the environment", name, value)
-		}
-	}
-	if args := readRecordedArgs(t, recorded); slices.Contains(args, "--setting-sources") || args[len(args)-1] != "hi" {
-		t.Errorf("claude %q: want the person's own settings read, and their words", args)
+// `sr naked claude` is Claude Code on the person's own login. What a setup of ours
+// put into the shell or into settings.json goes, wherever it leads to the pool,
+// and nothing that the person set: a folder, a key, a token, a provider or a
+// gateway of their own (all of those went too on 2026-12-29, without a word).
+func TestNakedClaudeIsThePersonsOwn(t *testing.T) {
+	home := sandboxHostConfig(t)
+	const pool, theirs = "http://127.0.0.1:31415", "https://gateway.example.com"
+	dark := filepath.Join(home, "dark.json")
+	putFile(t, dark, `{"theme":"dark"}`)
+	profile, folder := filepath.Join(storepath.StateDir(), "codex", "claude", "work"), filepath.Join(home, "my-claude")
+	for name, tc := range map[string]struct {
+		shell, settings, want map[string]string // want: what Claude Code goes by, and "" for nothing
+	}{
+		"a login of their own": {
+			shell: map[string]string{"CLAUDE_CONFIG_DIR": folder, "CLAUDE_CODE_OAUTH_TOKEN": "their-token", "ANTHROPIC_API_KEY": "their-key", "CLAUDE_CODE_USE_BEDROCK": "1"},
+			want:  map[string]string{"CLAUDE_CONFIG_DIR": folder, "CLAUDE_CODE_OAUTH_TOKEN": "their-token", "ANTHROPIC_API_KEY": "their-key", "CLAUDE_CODE_USE_BEDROCK": "1"},
+		},
+		"a gateway of their own": {
+			shell: map[string]string{"ANTHROPIC_BASE_URL": theirs, "ANTHROPIC_AUTH_TOKEN": "their-token", "ANTHROPIC_CUSTOM_HEADERS": "X-Team: a"},
+			want:  map[string]string{"ANTHROPIC_BASE_URL": theirs, "ANTHROPIC_AUTH_TOKEN": "their-token", "ANTHROPIC_CUSTOM_HEADERS": "X-Team: a"},
+		},
+		"the pool in the shell and in settings.json, beside their key": {
+			shell:    map[string]string{"ANTHROPIC_BASE_URL": pool, "ANTHROPIC_AUTH_TOKEN": "subrouter", "ANTHROPIC_API_KEY": "their-key"},
+			settings: map[string]string{"ANTHROPIC_BASE_URL": pool, "ANTHROPIC_AUTH_TOKEN": "subrouter", "ANTHROPIC_CUSTOM_HEADERS": "X-Subrouter-Agent: claude", "CLAUDE_CODE_USE_VERTEX": "1"},
+			want:     map[string]string{"ANTHROPIC_BASE_URL": "", "ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_CUSTOM_HEADERS": "", "ANTHROPIC_API_KEY": "their-key", "CLAUDE_CODE_USE_VERTEX": "1"},
+		},
+		"their gateway in the shell, and the pool in settings.json": {
+			shell:    map[string]string{"ANTHROPIC_BASE_URL": theirs, "ANTHROPIC_AUTH_TOKEN": "their-token"},
+			settings: map[string]string{"ANTHROPIC_BASE_URL": pool, "ANTHROPIC_AUTH_TOKEN": "subrouter"},
+			want:     map[string]string{"ANTHROPIC_BASE_URL": theirs, "ANTHROPIC_AUTH_TOKEN": "their-token"},
+		},
+		"inside a chat of sr claude": {
+			shell: map[string]string{"ANTHROPIC_BASE_URL": "http://127.0.0.1:50123/a-word", "ANTHROPIC_AUTH_TOKEN": "a-word", "ANTHROPIC_CUSTOM_HEADERS": "X-Team: a\nX-Subrouter-Agent: claude",
+				"CLAUDE_CONFIG_DIR": profile, "CLAUDE_SECURESTORAGE_CONFIG_DIR": profile},
+			want: map[string]string{"ANTHROPIC_BASE_URL": "", "ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_CUSTOM_HEADERS": "X-Team: a", "CLAUDE_CONFIG_DIR": "", "CLAUDE_SECURESTORAGE_CONFIG_DIR": ""},
+		},
+		"inside a chat of the claude-route shim": {
+			shell: map[string]string{"ANTHROPIC_BASE_URL": claudeFirstPartyBaseURL, "ANTHROPIC_UNIX_SOCKET": "/made/up/claude.sock", "CLAUDE_CODE_OAUTH_TOKEN": claudeSocketPlaceholderToken,
+				"CLAUDE_SECURESTORAGE_CONFIG_DIR": "/made/up/securestorage", "CLAUDE_CODE_SUBSCRIPTION_TYPE": "max", "CLAUDE_ROUTE_SET": "CLAUDE_SECURESTORAGE_CONFIG_DIR CLAUDE_CODE_SUBSCRIPTION_TYPE"},
+			want: map[string]string{"ANTHROPIC_BASE_URL": "", "ANTHROPIC_UNIX_SOCKET": "", "CLAUDE_CODE_OAUTH_TOKEN": "", "CLAUDE_SECURESTORAGE_CONFIG_DIR": "", "CLAUDE_CODE_SUBSCRIPTION_TYPE": "", "CLAUDE_ROUTE": "off"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := filepath.Join(home, ".claude", "settings.json")
+			body, err := json.Marshal(map[string]any{"env": tc.settings})
+			if err != nil {
+				t.Fatal(err)
+			}
+			putFile(t, file, string(body))
+			recorded := writeRecordingClaudeCLIWithArgs(t)
+			for name, value := range tc.shell {
+				t.Setenv(name, value)
+			}
+			if err := naked([]string{"claude", "--settings", dark, "hi"}); err != nil {
+				t.Fatal(err)
+			}
+			shell, err := os.ReadFile(filepath.Join(recorded, "env"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]string{}
+			for _, line := range strings.Split(string(shell), "\n") {
+				if name, value, ok := strings.Cut(line, "="); ok {
+					got[name] = value
+				}
+			}
+			maps.Copy(got, tc.settings) // as Claude Code lays them over each other
+			args := readRecordedArgs(t, recorded)
+			if len(tc.settings) == 0 && !slices.Equal(args, []string{"--settings", dark, "hi"}) {
+				t.Errorf("claude %q, want the person's words as they are", args)
+			}
+			if len(tc.settings) > 0 {
+				all, over := readRecordedLaunchSettings(t, filepath.Join(recorded, "settings.json"))
+				for name, value := range over {
+					got[name] = value.(string)
+				}
+				if all["theme"] != "dark" || len(args) != 3 || args[2] != "hi" {
+					t.Errorf("claude %q with %v, want the person's words and settings in it", args, all)
+				}
+			}
+			for name, want := range tc.want {
+				if got[name] != want {
+					t.Errorf("%s is %q, want %q", name, got[name], want)
+				}
+			}
+		})
 	}
 }
 

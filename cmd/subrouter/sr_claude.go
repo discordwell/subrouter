@@ -1851,33 +1851,33 @@ func setActiveForLaunch(store claude.Store, name string) error {
 }
 
 func managedClaudeLaunchArgs(args []string, settingsPath string) ([]string, error) {
-	clean := make([]string, 0, len(args)+2)
+	// Managed settings would go before the route. The caller's --settings are in
+	// the file already (withClaudeCLISettings).
+	return claudeLaunchArgs(args, settingsPath, "--settings", "--managed-settings")
+}
+
+// claudeLaunchArgs puts --settings in front of args, without the options in
+// dropped, each of which has a value. After `--` nothing is an option.
+func claudeLaunchArgs(args []string, settingsPath string, dropped ...string) ([]string, error) {
+	clean := []string{"--settings", settingsPath}
 	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" {
-			clean = append(clean, args[i:]...)
-			break
+		name, value, joined := strings.Cut(args[i], "=")
+		if name == "--" && !joined {
+			return append(clean, args[i:]...), nil
 		}
-		switch {
-		case arg == "--settings" || arg == "--managed-settings":
-			if i+1 >= len(args) || args[i+1] == "--" || strings.HasPrefix(args[i+1], "-") {
-				return nil, fmt.Errorf("%s requires a value", arg)
-			}
+		if !slices.Contains(dropped, name) {
+			clean = append(clean, args[i])
+			continue
+		}
+		if !joined && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
 			i++
-		case strings.HasPrefix(arg, "--settings=") || strings.HasPrefix(arg, "--managed-settings="):
-			_, value, _ := strings.Cut(arg, "=")
-			if strings.TrimSpace(value) == "" {
-				return nil, fmt.Errorf("%s requires a value", strings.SplitN(arg, "=", 2)[0])
-			}
-			// Drop user-provided settings and higher-precedence managed settings
-			// before the option terminator. The verified transport overlay is the
-			// only global settings source that can affect the launch; callers
-			// merge the --settings content into it with withClaudeCLISettings.
-		default:
-			clean = append(clean, arg)
+			value = args[i]
+		}
+		if strings.TrimSpace(value) == "" {
+			return nil, fmt.Errorf("%s requires a value", name)
 		}
 	}
-	return append([]string{"--settings", settingsPath}, clean...), nil
+	return clean, nil
 }
 
 func isolatedClaudeSettingSourcesArgs(args []string) ([]string, error) {
@@ -2114,11 +2114,7 @@ func claudeAWSChildEnvironment(environ []string, baseURL, region, model, gateway
 // then passes all flags through unchanged. Direct mode leaves both config
 // selectors absent, which is Claude's only login-preserving spelling of the
 // normal config/Keychain identity on macOS.
-//
-// isolated, for `sr claude-direct`, also has it read no settings file, so that
-// no credential helper in one is used. `sr naked claude` keeps the files: the
-// person's hooks and permissions, with the route in them overruled.
-func (r srRunner) claudeDirect(ctx context.Context, args []string, isolated bool) error {
+func (r srRunner) claudeDirect(ctx context.Context, args []string) error {
 	claudePath, ok := claude.DetectCLI()
 	if !ok {
 		return fmt.Errorf("Claude CLI not found. Install from https://claude.ai/download")
@@ -2141,10 +2137,8 @@ func (r srRunner) claudeDirect(ctx context.Context, args []string, isolated bool
 	if err != nil {
 		return err
 	}
-	if isolated {
-		if launchArgs, err = isolatedClaudeSettingSourcesArgs(launchArgs); err != nil {
-			return err
-		}
+	if launchArgs, err = isolatedClaudeSettingSourcesArgs(launchArgs); err != nil {
+		return err
 	}
 	cmd.Args = append([]string{claudePath}, launchArgs...)
 	cmd.Stdin = r.in

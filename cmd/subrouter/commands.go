@@ -161,8 +161,7 @@ review, channel-service and container modes: each can bring back a way past the 
 			run:  func(_ srRunner, ctx context.Context, args []string) error { return providerCodex(ctx, args, "openai") }},
 		{words: "claude-aws", args: "[<claude's own words>...]", about: "Start Claude Code on AWS Bedrock, with the daemon's AWS login", marks: launch,
 			more: `--model NAME   fable, opus, sonnet, haiku or an ID of Bedrock's. It comes first`, run: srRunner.claudeAWS},
-		{words: "claude-direct", args: "[<claude's own words>...]", about: "Start Claude Code on your own login, past the pool", marks: launch,
-			run: func(r srRunner, ctx context.Context, args []string) error { return r.claudeDirect(ctx, args, true) }},
+		{words: "claude-direct", args: "[<claude's own words>...]", about: "Start Claude Code on your own login, past the pool", marks: launch, run: srRunner.claudeDirect},
 		{words: "naked", also: "direct", args: "[<agent>] [<its own words>...]", about: "Start any agent without subrouter's settings", marks: launch,
 			run: func(_ srRunner, _ context.Context, args []string) error { return naked(args) }},
 	}}, {"Accounts in and out", []command{
