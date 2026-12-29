@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/relay"
+	"github.com/discordwell/subrouter/internal/transcript"
 )
 
 // laptop is box a with a front of its own, as a machine that people work on. ask
@@ -56,13 +57,16 @@ func (r *countedReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// The front would keep a whole body to send it on. A caller that is refused
-// must not have it keep 128 MiB (PATCHES §58).
-func TestAStrangersBodyIsNotReadForTheFront(t *testing.T) {
-	p := newPair(t, map[string]string{"ann": boxUsage(0)}, map[string]string{"bee": boxUsage(0)}, nil, nil)
-	body := &countedReader{Reader: strings.NewReader(claudeBody(1 << 20))}
-	if got := p.laptop(t)("s1", "somebody", body, nil); got.Code != http.StatusUnauthorized || body.read > 0 {
-		t.Errorf("status %d after %d bytes, want 401 after none", got.Code, body.read)
+// The front keeps a whole body to send it on, and saved transcripts (--transcripts) write one down. Neither reads that of a
+// caller who is refused, or anybody could have it keep 128 MiB (PATCHES §58).
+func TestAStrangersBodyIsNotRead(t *testing.T) {
+	for _, saved := range []*transcript.Recorder{nil, transcript.NewRecorder(t.TempDir())} {
+		p := newPair(t, map[string]string{"ann": boxUsage(0)}, map[string]string{"bee": boxUsage(0)}, nil, nil)
+		p.a.server.Transcripts = saved
+		body := &countedReader{Reader: strings.NewReader(claudeBody(1 << 20))}
+		if got := p.laptop(t)("s1", "somebody", body, nil); got.Code != http.StatusUnauthorized || body.read > 0 {
+			t.Errorf("transcripts are saved: %v. Status %d after %d bytes, want 401 after none", saved != nil, got.Code, body.read)
+		}
 	}
 }
 
