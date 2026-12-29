@@ -68,19 +68,28 @@ func installUserSystemd(
 	if err := runner.Run("systemctl", "--user", "daemon-reload"); err != nil {
 		return err
 	}
-	if err := runner.Run(
-		"systemctl",
-		"--user",
-		"enable",
-		"--now",
-		defaultSystemdServiceName,
-	); err != nil {
+	if err := runner.Run("systemctl", "--user", "enable", defaultSystemdServiceName); err != nil {
+		return err
+	}
+	// Not enable --now, which leaves a service that runs already on its old file and its old program.
+	if err := runner.Run("systemctl", "--user", "restart", defaultSystemdServiceName); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Installed %s\n", installPath)
 	fmt.Fprintf(out, "Installed %s\n", unitPath)
 	fmt.Fprintf(out, "Started %s.service (user)\n", defaultSystemdServiceName)
 	return nil
+}
+
+// userUnitIsOurs reports whether the service file is the one that this program would write. One from a build before may be the
+// reason that no daemon runs.
+func userUnitIsOurs(home string) bool {
+	want, err := renderUserSystemdUnit(home, filepath.Join(home, ".local", "bin", "subrouter"))
+	if err != nil {
+		return false
+	}
+	unit, err := os.ReadFile(userSystemdUnitPath(home, defaultSystemdServiceName))
+	return err == nil && string(unit) == want
 }
 
 func renderUserSystemdUnit(home, installPath string) (string, error) {
@@ -94,7 +103,6 @@ func renderUserSystemdUnit(home, installPath string) (string, error) {
 		ConfigPath       string
 		StateDir         string
 		ControlSocket    string
-		ConfigDir        string
 		CodexAccountsDir string
 	}{
 		HomeEnvironment:  systemdQuote("HOME=" + home),
@@ -102,7 +110,6 @@ func renderUserSystemdUnit(home, installPath string) (string, error) {
 		ConfigPath:       systemdQuote(configPath),
 		StateDir:         systemdQuote(filepath.Join(home, ".subrouter")),
 		ControlSocket:    systemdQuote(filepath.Join(home, ".subrouter", "supervisor.sock")),
-		ConfigDir:        systemdQuote(filepath.Join(home, ".config", "subrouter")),
 		CodexAccountsDir: systemdQuote("-" + filepath.Join(home, ".codex-accounts")),
 	}
 	var out bytes.Buffer
@@ -166,7 +173,7 @@ StartLimitIntervalSec=0
 [Service]
 Type=simple
 Environment={{.HomeEnvironment}}
-ExecStart={{.InstallPath}} supervise --control-socket {{.ControlSocket}} --worker-bin {{.InstallPath}} --drain-timeout 7m -- --cloud-config {{.ConfigPath}} --sr-switch-interval 0
+ExecStart={{.InstallPath}} supervise --control-socket {{.ControlSocket}} --worker-bin {{.InstallPath}} --drain-timeout 7m -- --cloud-config {{.ConfigPath}}
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=10min
@@ -177,8 +184,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths={{.StateDir}} {{.ConfigDir}} {{.CodexAccountsDir}}
-BindReadOnlyPaths={{.ConfigPath}}
+ReadWritePaths={{.StateDir}} {{.CodexAccountsDir}}
 RestrictSUIDSGID=true
 
 [Install]

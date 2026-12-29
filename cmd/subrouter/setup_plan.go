@@ -20,6 +20,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/buildversion"
 )
 
 // Setup asks for one confirmation covering the whole reviewed change set rather
@@ -1001,10 +1002,19 @@ func daemonArmedRemotePeers(ctx context.Context, store accounts.CodexStore) int 
 	return len(peers)
 }
 
+// servesThisBuild reports whether the daemon that answers on this machine is of the build that asks.
+func servesThisBuild(ctx context.Context, store accounts.CodexStore) bool {
+	report, available, err := fetchSettings(srRunner{store: store}, ctx, false)
+	return err == nil && available && report.Version == buildversion.Version()
+}
+
 // planForSetup observes the machine and builds the reviewable change set.
 func planForSetup(ctx context.Context, store accounts.CodexStore, opts setupPlanOptions) (setupPlan, error) {
 	controller, err := newServiceController()
 	installed := err == nil && controller.installed()
+	if user, linux := controller.(systemdController); linux && user.userInstalled() {
+		installed = userUnitIsOurs(user.home) && servesThisBuild(ctx, store)
+	}
 
 	local := localBaseURL()
 	codexPath, codexErr := defaultCodexConfigPath()

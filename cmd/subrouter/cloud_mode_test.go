@@ -351,7 +351,6 @@ func TestUserSystemdUnitIsCloudConfigured(t *testing.T) {
 	}
 	for _, want := range []string{
 		`--cloud-config "/home/alice/private/subrouter-team.json"`,
-		`BindReadOnlyPaths="/home/alice/private/subrouter-team.json"`,
 		"ProtectHome=read-only",
 		`"-/home/alice/.codex-accounts"`,
 		"UMask=0077",
@@ -379,7 +378,6 @@ func TestUserSystemdUnitQuotesPathsWithSystemdSpecialCharacters(t *testing.T) {
 		`ExecStart="/home/Alice %% \"Ops\"\\station/.local/bin/subrouter" supervise --control-socket "/home/Alice %% \"Ops\"\\station/.subrouter/supervisor.sock"`,
 		`--cloud-config "/home/Alice %% \"Ops\"\\station/private/team config.json"`,
 		`ReadWritePaths="/home/Alice %% \"Ops\"\\station/.subrouter"`,
-		`BindReadOnlyPaths="/home/Alice %% \"Ops\"\\station/private/team config.json"`,
 	} {
 		if !strings.Contains(unit, want) {
 			t.Fatalf("unit missing quoted path %q:\n%s", want, unit)
