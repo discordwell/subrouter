@@ -16,6 +16,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -59,7 +61,7 @@ func TestASignInWaitsAsTheProviderSays(t *testing.T) {
 	reset, dead := &net.OpError{Op: "read", Err: syscall.ECONNRESET}, errors.New("proxy settings rejected")
 	for _, c := range []struct {
 		name    string
-		answers []any // a status, with /seconds to wait, and a body, or an error; the last one stays
+		answers []any // a status, with /seconds to wait or /@ and the same as a date, and a body, or an error; the last one stays
 		waits   []int // in seconds before each question
 		want    any   // the token, the error, or a word of it
 	}{
@@ -68,6 +70,7 @@ func TestASignInWaitsAsTheProviderSays(t *testing.T) {
 		{"slower, by the clock", []any{"429/30 " + slower, in}, []int{5, 30}, "at"},
 		{"slower, and the clock says less", []any{"429/3 " + slower, in}, []int{5, 10}, "at"},
 		{"too many requests", []any{"429/30 busy", in}, []int{5, 30}, "at"},
+		{"too many requests, until a date", []any{"429/@30 busy", in}, []int{5, 30}, "at"},
 		{"what passes", []any{"503 busy", "200 <html>", reset, context.DeadlineExceeded, in}, []int{5, 5, 5, 5, 5}, "at"},
 		{"he never comes", []any{"429/300 busy"}, []int{5}, oauthdevice.ErrAuthorizationExpired},
 		{"he says no", []any{pending, `400 {"error":"access_denied"}`}, []int{5, 5}, oauthdevice.ErrAuthorizationDeclined},
@@ -91,6 +94,10 @@ func TestASignInWaitsAsTheProviderSays(t *testing.T) {
 					how, body, _ := strings.Cut(answer.(string), " ")
 					status, wait, _ := strings.Cut(how, "/")
 					code, _ := strconv.Atoi(status)
+					if after, date := strings.CutPrefix(wait, "@"); date {
+						seconds, _ := time.ParseDuration(after + "s")
+						wait = time.Now().Add(seconds).UTC().Format(http.TimeFormat)
+					}
 					return code, http.Header{"Retry-After": {wait}}, body, nil
 				})}
 				token, err := oauthdevice.Poll(t.Context(), client, oauthdevice.Config{TokenURL: "https://provider.example/token"},
@@ -212,10 +219,11 @@ func TestALoginLivesThroughEachRenewal(t *testing.T) {
 					return strings.Join(tokens, " ")
 				}
 
-				// A login that nobody could renew is none.
-				token = `{"access_token":"a0","expires_in":900}`
-				if err := s.signIn(t.Context(), client, io.Discard); err == nil || lists() != "" {
-					t.Errorf("a login without a refresh token: %v, and there is %q", err, lists())
+				// A login that nobody could renew is none, and neither is one of which nobody knows how long it serves.
+				for _, token = range []string{`{"access_token":"a0","expires_in":900}`, `{"access_token":"a0","refresh_token":"r0"}`} {
+					if err := s.signIn(t.Context(), client, io.Discard); err == nil || lists() != "" {
+						t.Errorf("a sign-in that is answered with %s: %v, and there is %q", token, err, lists())
+					}
 				}
 				token = `{"access_token":"a1","refresh_token":"r1","expires_in":900}`
 				var shown strings.Builder
@@ -294,6 +302,63 @@ func TestALoginLivesThroughEachRenewal(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// An update finds each login as the build before wrote it, or everybody has to sign in again. Ten turns find it over at once and one
+// renews it: a refresh token that comes for the second time ends the login. It keeps the name by which a person knows it, though the
+// answer does not say that.
+func TestALoginOfTheBuildBeforeIsRenewedOnce(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("SUBROUTER_STATE_DIR", state)
+	type store interface {
+		ListAccounts(context.Context) ([]account.Account, error)
+		RefreshAccount(context.Context, *http.Client, account.Account) (account.Account, error)
+	}
+	for file, c := range map[string]struct {
+		store        store
+		wrote, known string
+	}{
+		"kimi/d29yaw.json": {kimi.ServingStore(), `{"access_token":"a1","refresh_token":"r1","expires_at":1,"account_label":"Work","oauth_device_id":"its-device"}`, "kimi-subscription:work Work "},
+		"grok/oauth.json":  {grok.DefaultStore(), `{"access_token":"a1","refresh_token":"r1","expires_at":1,"email":"me@example.com"}`, "grok-subscription Grok (me@example.com) me@example.com"},
+	} {
+		if err := errors.Join(os.MkdirAll(filepath.Dir(filepath.Join(state, file)), 0o700), os.WriteFile(filepath.Join(state, file), []byte(c.wrote), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		finds := func(token string) account.Account {
+			t.Helper()
+			all, err := c.store.ListAccounts(t.Context())
+			if err != nil || len(all) != 1 || all[0].Token != token || all[0].ID+" "+all[0].Label+" "+all[0].Email != c.known {
+				t.Fatalf("%s: the daemon finds %+v (%v), want %s with %s", file, all, err, c.known, token)
+			}
+			return all[0]
+		}
+		login := finds("a1")
+		var renewals atomic.Int32
+		client := &http.Client{Transport: provider(func(r *http.Request, form url.Values) (int, http.Header, string, error) {
+			if r.Method == http.MethodGet {
+				return 200, nil, `{"device_authorization_endpoint":"https://auth.x.ai/device","token_endpoint":"https://auth.x.ai/token"}`, nil
+			}
+			renewals.Add(1)
+			if device := r.Header.Get("X-Msh-Device-Id"); form.Get("refresh_token") != "r1" || strings.HasPrefix(file, "kimi") && device != "its-device" {
+				t.Errorf("%s: renewed with %q for the device %q", file, form.Get("refresh_token"), device)
+			}
+			time.Sleep(50 * time.Millisecond) // the other turns are here by then
+			return 200, nil, `{"access_token":"a2","refresh_token":"r2","expires_in":900}`, nil
+		})}
+		var turns sync.WaitGroup
+		for range 10 {
+			turns.Go(func() {
+				if got, err := c.store.RefreshAccount(t.Context(), client, login); err != nil || got.Token != "a2" {
+					t.Errorf("%s: a turn has %q (%v), want a2", file, got.Token, err)
+				}
+			})
+		}
+		turns.Wait()
+		if n := renewals.Load(); n != 1 {
+			t.Errorf("%s: ten turns renewed it %d times, want once", file, n)
+		}
+		finds("a2")
 	}
 }
 
