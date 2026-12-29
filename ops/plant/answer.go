@@ -1,0 +1,611 @@
+//go:build linux
+
+package main
+
+import (
+	"cmp"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"maps"
+	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// What the machine says of a test.
+const (
+	needed    = "needed"    // it alone sees a fault
+	oneOf     = "one of"    // a fault is seen by few, and this is the cheapest of them
+	needless  = "needless"  // whatever it sees, the net or a test that stays sees too
+	tooFew    = "too few"   // it met too few faults for a word about it
+	notAsked  = "not asked" // it was red with nothing planted, or it plays nothing here
+	farAway   = "far away"  // it met no fault of the planted packages
+	costOfOne = 10.0        // lines that one second of a test is worth
+)
+
+type verdict struct {
+	*test
+	file      string
+	lines     int
+	mark      string
+	met, sees int
+	alone     int
+	word      string
+	coveredBy string
+	seen      map[string]bool
+	aloneOf   []string
+}
+
+type seenBy struct {
+	f     *fault
+	net   []string
+	tests []string
+	r     round
+}
+
+// weigh is the smallest set of tests that together with the net sees whatever anybody saw, and what is left of the others.
+func weigh(tests map[string]*verdict, all []seenBy, least int) {
+	for _, v := range tests {
+		v.met, v.sees, v.alone, v.word, v.coveredBy, v.seen, v.aloneOf = 0, 0, 0, "", "", map[string]bool{}, nil
+	}
+	open := map[string][]string{} // fault -> the tests that see it, for one that the net doesn't
+	net := map[string]string{}
+	for _, s := range all {
+		for _, v := range tests {
+			if v.meets(s.f) {
+				v.met++
+			}
+		}
+		for _, t := range s.tests {
+			if v := tests[t]; v != nil {
+				v.sees++
+				v.seen[s.f.name] = true
+			}
+		}
+		switch {
+		case len(s.net) > 0:
+			net[s.f.name] = s.net[0]
+		case len(s.tests) > 0:
+			open[s.f.name] = s.tests
+			if len(s.tests) == 1 && tests[s.tests[0]] != nil {
+				v := tests[s.tests[0]]
+				v.alone++
+				v.aloneOf = append(v.aloneOf, s.f.name)
+			}
+		}
+	}
+	price := func(v *verdict) float64 { return float64(v.lines) + costOfOne*v.seconds }
+	stays := map[string]bool{}
+	covered := map[string]int{}
+	keep := func(name, word string) {
+		tests[name].word = word
+		stays[name] = true
+		for f := range tests[name].seen {
+			covered[f]++
+		}
+	}
+	names := slices.Sorted(maps.Keys(tests))
+	for _, name := range names {
+		if tests[name].alone > 0 {
+			keep(name, needed)
+		}
+	}
+	for {
+		best, worth := "", 0.0
+		for _, name := range names {
+			if stays[name] {
+				continue
+			}
+			more := 0
+			for f := range tests[name].seen {
+				if len(open[f]) > 0 && covered[f] == 0 {
+					more++
+				}
+			}
+			if w := float64(more) / price(tests[name]); w > worth {
+				best, worth = name, w
+			}
+		}
+		if best == "" {
+			break
+		}
+		keep(best, oneOf)
+	}
+	// The first that were taken may be needless next to those that came later.
+	slices.SortStableFunc(names, func(a, b string) int { return cmp.Compare(price(tests[b]), price(tests[a])) })
+	for _, name := range names {
+		if v := tests[name]; v.word == oneOf {
+			spare := true
+			for f := range v.seen {
+				spare = spare && (len(open[f]) == 0 || covered[f] > 1)
+			}
+			if spare {
+				v.word = ""
+				delete(stays, name)
+				for f := range v.seen {
+					covered[f]--
+				}
+			}
+		}
+	}
+	for _, v := range tests {
+		switch {
+		case v.word != "":
+		case !v.trusted():
+			v.word = notAsked
+		case v.met == 0:
+			v.word = farAway
+		case v.met < least:
+			v.word = tooFew
+		default:
+			v.word = needless
+		}
+		if v.word == needed || v.word == oneOf || v.word == notAsked || v.sees == 0 {
+			continue
+		}
+		// Who sees what it sees: the net first, then the fewest of those that stay.
+		by, left := map[string]int{}, map[string]bool{}
+		for f := range v.seen {
+			if story := net[f]; story != "" {
+				by[story]++
+			} else {
+				left[f] = true
+			}
+		}
+		for len(left) > 0 {
+			best, most := "", 0
+			for name := range stays {
+				n := 0
+				for f := range left {
+					if tests[name].seen[f] {
+						n++
+					}
+				}
+				if n > most || n == most && n > 0 && name < best {
+					best, most = name, n
+				}
+			}
+			if best == "" {
+				break
+			}
+			by[best] += most
+			for f := range left {
+				if tests[best].seen[f] {
+					delete(left, f)
+				}
+			}
+		}
+		var who []string
+		for _, name := range slices.SortedFunc(maps.Keys(by), func(a, b string) int { return cmp.Or(cmp.Compare(by[b], by[a]), cmp.Compare(a, b)) }) {
+			who = append(who, fmt.Sprintf("%s (%d)", name, by[name]))
+		}
+		if len(who) > 6 {
+			who = append(who[:6], fmt.Sprintf("and %d more", len(who)-6))
+		}
+		v.coveredBy = strings.Join(who, ", ")
+	}
+}
+
+// answer reads what all parts wrote, and writes the tables.
+func (l *lab) answer(least int) error {
+	said, err := rows[control](l.in("controls-*.jsonl"))
+	if err != nil {
+		return err
+	}
+	l.forget()
+	l.learn(said)
+	played, err := rows[round](l.in("rounds-*.jsonl"))
+	if err != nil {
+		return err
+	}
+	by := map[string]*fault{}
+	for _, f := range l.faults {
+		by[f.name] = f
+	}
+	shifts, wobbly := 0, map[string]int{}
+	for _, r := range played {
+		if strings.HasSuffix(r.Fault, ":"+shift) {
+			shifts++
+			for _, s := range slices.Concat(r.Red, r.Unsure) {
+				wobbly[s.Test]++
+			}
+		}
+	}
+	var all []seenBy
+	rounds := map[string]round{}
+	for _, r := range played {
+		f := by[r.Fault]
+		if f == nil || f.kind == shift || rounds[r.Fault].Fault != "" {
+			continue
+		}
+		rounds[r.Fault] = r
+		s := seenBy{f: f, r: r}
+		for _, red := range r.Red {
+			switch t := l.named[red.Test]; {
+			case t == nil || !t.trusted() || wobbly[red.Test] > 0 && !red.Sure:
+			case t.ofTheNet():
+				s.net = append(s.net, red.Test)
+			default:
+				s.tests = append(s.tests, red.Test)
+			}
+		}
+		all = append(all, s)
+	}
+	slices.SortFunc(all, func(a, b seenBy) int {
+		return cmp.Or(cmp.Compare(a.f.order, b.f.order), cmp.Compare(a.f.name, b.f.name))
+	})
+	tests, spare, err := l.read()
+	if err != nil {
+		return err
+	}
+	if err := l.trust(tests, all, least); err != nil {
+		return err
+	}
+	weigh(tests, all, least)
+
+	table := func(name, head string, rows [][]any) error {
+		var out strings.Builder
+		out.WriteString(strings.ReplaceAll(head, ", ", "\t") + "\n")
+		for _, r := range rows {
+			for i, cell := range r {
+				if i > 0 {
+					out.WriteByte('\t')
+				}
+				text := fmt.Sprint(cell)
+				if f, ok := cell.(float64); ok {
+					text = fmt.Sprintf("%.2f", f)
+				}
+				out.WriteString(strings.Join(strings.Fields(text), " "))
+			}
+			out.WriteByte('\n')
+		}
+		return os.WriteFile(l.in(name), []byte(out.String()), 0o644)
+	}
+
+	// faults.tsv, seen.tsv and functions.tsv
+	met, passed := make([]int, len(l.faults)), make([]int, len(l.faults))
+	for _, t := range l.tests {
+		for _, f := range l.faults {
+			if t.trusted() && t.meets(f) {
+				met[f.n]++
+			}
+			if t.passes(f) {
+				passed[f.n]++
+			}
+		}
+	}
+	type fn struct{ net, small, nobody, unmet, unpassed, open int }
+	in := map[string]*fn{}
+	kinds := map[string]*fn{}
+	var faultRows, seenRows [][]any
+	sees := map[string]seenBy{}
+	for _, s := range all {
+		sees[s.f.name] = s
+	}
+	for _, f := range l.faults {
+		if f.kind == shift || f.doesNotBuild {
+			continue
+		}
+		key := f.file + "\t" + f.fn
+		if in[key] == nil {
+			in[key] = &fn{}
+		}
+		if kinds[f.kind] == nil {
+			kinds[f.kind] = &fn{}
+		}
+		s, was := sees[f.name]
+		state, count := "not played", func(of *fn) *int { return &of.open }
+		switch {
+		case !was && passed[f.n] == 0:
+			state, count = "nobody comes by", func(of *fn) *int { return &of.unpassed }
+		case !was && met[f.n] == 0:
+			state, count = "changes nothing for anybody", func(of *fn) *int { return &of.unmet }
+		case !was:
+		case len(s.net) > 0:
+			state, count = "seen by the net", func(of *fn) *int { return &of.net }
+		case len(s.tests) > 0:
+			state, count = "seen by tests alone", func(of *fn) *int { return &of.small }
+		default:
+			state, count = "seen by nobody", func(of *fn) *int { return &of.nobody }
+		}
+		*count(in[key])++
+		*count(kinds[f.kind])++
+		faultRows = append(faultRows, []any{f.name, f.fn, f.kind, f.was, state, strings.Join(s.net, " "), len(s.tests), met[f.n], s.r.Tests, s.r.Waived, s.r.Net, len(s.r.NetLeft), s.r.Seconds})
+		for _, red := range s.r.Red {
+			if slices.Contains(s.net, red.Test) || slices.Contains(s.tests, red.Test) {
+				seenRows = append(seenRows, []any{f.name, red.Test, red.How, strings.Join(red.Cases, " ")})
+			}
+		}
+	}
+	if err := table("faults.tsv", "fault, function, kind, line of the program, state, seen by the net, tests that see it, who meets it, tests that played it, tests spared, stories that played it, stories left, seconds", faultRows); err != nil {
+		return err
+	}
+	if err := table("seen.tsv", "fault, test, how, cases", seenRows); err != nil {
+		return err
+	}
+	var fnRows [][]any
+	for _, key := range slices.SortedFunc(maps.Keys(in), func(a, b string) int {
+		return cmp.Or(cmp.Compare(in[b].nobody, in[a].nobody), cmp.Compare(in[b].small, in[a].small), cmp.Compare(in[b].unpassed, in[a].unpassed), cmp.Compare(a, b))
+	}) {
+		file, name, _ := strings.Cut(key, "\t")
+		n := in[key]
+		fnRows = append(fnRows, []any{file, name, n.nobody, n.small, n.net, n.unpassed, n.unmet, n.open})
+	}
+	if err := table("functions.tsv", "file, function, seen by nobody, seen by tests alone, seen by the net, nobody comes by, changes nothing for anybody, not played", fnRows); err != nil {
+		return err
+	}
+
+	// tests.tsv and files.tsv
+	type inFile struct{ tests, lines, needless, needlessLines, marked, freed int }
+	files := map[string]*inFile{}
+	words, lines := map[string]int{}, map[string]int{}
+	var testRows [][]any
+	for _, name := range slices.Sorted(maps.Keys(tests)) {
+		v := tests[name]
+		if files[v.file] == nil {
+			files[v.file] = &inFile{}
+		}
+		n := files[v.file]
+		n.tests, n.lines = n.tests+1, n.lines+v.lines
+		if v.word == needless {
+			n.needless, n.needlessLines = n.needless+1, n.needlessLines+v.lines
+			if v.mark != "" {
+				n.marked += v.lines
+			}
+		}
+		words[v.folder+"\t"+v.word]++
+		lines[v.folder+"\t"+v.word] += v.lines
+		how := v.how
+		if wobbly[name] > 0 {
+			how = "wobbles"
+		}
+		testRows = append(testRows, []any{name, v.file, v.lines, v.seconds, v.sees, v.alone, v.coveredBy, v.mark, v.word, v.met, strings.Join(v.aloneOf[:min(3, len(v.aloneOf))], " "), how})
+	}
+	if err := table("tests.tsv", "test, file, lines, seconds, faults seen, seen alone, covered by, marked, verdict, faults met, what it alone sees, trouble", testRows); err != nil {
+		return err
+	}
+	for file, n := range spare(func(name string) bool { return tests[name] != nil && tests[name].word == needless }) {
+		if files[file] == nil {
+			files[file] = &inFile{}
+		}
+		files[file].freed = n
+	}
+	var fileRows [][]any
+	for _, file := range slices.SortedFunc(maps.Keys(files), func(a, b string) int {
+		return cmp.Or(cmp.Compare(files[b].needlessLines+files[b].freed, files[a].needlessLines+files[a].freed), cmp.Compare(a, b))
+	}) {
+		n := files[file]
+		fileRows = append(fileRows, []any{file, n.tests, n.lines, n.needless, n.needlessLines, n.marked, n.freed})
+	}
+	if err := table("files.tsv", "file, tests, their lines, needless, their lines, of them marked, lines of helpers that nobody else uses", fileRows); err != nil {
+		return err
+	}
+
+	say("%d faults were played, and %d shifts, which %d tests took for one", len(all), shifts, len(wobbly))
+	for _, kind := range slices.Sorted(maps.Keys(kinds)) {
+		n := kinds[kind]
+		say("  %-11s %5d seen by the net, %5d by tests alone, %5d by nobody; of the rest nobody comes by %d", kind, n.net, n.small, n.nobody, n.unpassed)
+	}
+	for _, key := range slices.Sorted(maps.Keys(words)) {
+		folder, word, _ := strings.Cut(key, "\t")
+		say("  %-24s %-10s %5d tests, %6d lines", folder, word, words[key], lines[key])
+	}
+	return nil
+}
+
+// trust says how often a word was taken back: what the first part of the faults called needless, and all of them do not.
+func (l *lab) trust(tests map[string]*verdict, all []seenBy, least int) error {
+	var out strings.Builder
+	out.WriteString("faults played\tfaults met by the test\ttests called needless\tof them alone with a fault in the end\tshare\n")
+	weigh(tests, all, 1)
+	alone := map[string]bool{}
+	for name, v := range tests {
+		alone[name] = v.alone > 0
+	}
+	steps := []int{1, 5, 10, 20, 40, 80, 160, math.MaxInt}
+	for _, part := range []int{8, 4, 2} {
+		first := all[:len(all)/part]
+		weigh(tests, first, 1)
+		for i, from := range steps[:len(steps)-1] {
+			called, wrong := 0, 0
+			for name, v := range tests {
+				if v.word == needless && v.met >= from && v.met < steps[i+1] {
+					called++
+					if alone[name] {
+						wrong++
+					}
+				}
+			}
+			if called > 0 {
+				to := fmt.Sprint("to ", steps[i+1]-1)
+				if i == len(steps)-2 {
+					to = "and more"
+				}
+				fmt.Fprintf(&out, "%d\t%d %s\t%d\t%d\t%.1f%%\n", len(first), from, to, called, wrong, 100*float64(wrong)/float64(called))
+			}
+		}
+	}
+	return os.WriteFile(l.in("trust.tsv"), []byte(out.String()), 0o644)
+}
+
+var (
+	aDate  = regexp.MustCompile(`\b20\d\d-\d\d-\d\d\b`)
+	aBug   = regexp.MustCompile(`(?i)\bthe owner\b|\breported\b|\bincidents?\b|\bbugs?\b|\bregression\b|PATCHES|§`)
+	aFixed = regexp.MustCompile(`(?i)\b(bugs?|fix|fixes|fixed|no longer|wrongly|lost|broke|broken|crash|crashed|hung|leaked|reported)\b`)
+	aTest  = regexp.MustCompile(`^\+func (Test\w+)\(`)
+)
+
+// read finds each test in the source, and what only a person can weigh: the bug or the promise that it is there for.
+// spare counts, for each file, the lines of helpers that only tests use of which go is true.
+func (l *lab) read() (map[string]*verdict, func(goes func(string) bool) map[string]int, error) {
+	promises, err := os.ReadFile(filepath.Join(l.root, "docs/design/promises.md"))
+	if err != nil {
+		return nil, nil, err
+	}
+	promised := map[string]bool{}
+	for _, name := range regexp.MustCompile(`\bTest\w+`).FindAllString(string(promises), -1) {
+		promised[name] = true
+	}
+	log, err := git(l.root, "log", "--reverse", "--no-renames", "-U0", "--format=commit %h %s", "-p", "--", "*_test.go")
+	if err != nil {
+		return nil, nil, err
+	}
+	came, commit := map[string]string{}, ""
+	for line := range strings.Lines(log) {
+		if c, ok := strings.CutPrefix(line, "commit "); ok {
+			commit = strings.TrimSpace(c)
+		} else if m := aTest.FindStringSubmatch(line); m != nil && came[m[1]] == "" {
+			came[m[1]] = commit
+		}
+	}
+	tests := map[string]*verdict{}
+	type decl struct {
+		file, name string
+		lines      int
+		uses       map[string]bool
+		root       bool // the test program itself calls it
+		test       string
+	}
+	packages := map[string][]decl{}
+	for _, t := range l.tests {
+		if !t.ofTheNet() {
+			tests[t.name] = &verdict{test: t}
+			packages[t.folder] = nil
+		}
+	}
+	for folder := range packages {
+		names, _ := filepath.Glob(filepath.Join(l.root, folder, "*_test.go"))
+		for _, name := range names {
+			fset := token.NewFileSet()
+			f, err := parser.ParseFile(fset, name, nil, parser.ParseComments|parser.SkipObjectResolution)
+			if err != nil {
+				return nil, nil, err
+			}
+			file, _ := filepath.Rel(l.root, name)
+			long := func(from, to token.Pos) int { return fset.Position(to).Line - fset.Position(from).Line + 1 }
+			uses := func(n ast.Node) map[string]bool {
+				all := map[string]bool{}
+				ast.Inspect(n, func(n ast.Node) bool {
+					if i, ok := n.(*ast.Ident); ok {
+						all[i.Name] = true
+					}
+					return true
+				})
+				return all
+			}
+			for _, d := range f.Decls {
+				switch d := d.(type) {
+				case *ast.FuncDecl:
+					from := d.Pos()
+					if d.Doc != nil {
+						from = d.Doc.Pos()
+					}
+					it := decl{file: file, name: d.Name.Name, lines: long(from, d.End()), uses: uses(d)}
+					v := tests[folder+"."+d.Name.Name]
+					switch {
+					case d.Recv != nil:
+						t := d.Recv.List[0].Type
+						if s, ok := t.(*ast.StarExpr); ok {
+							t = s.X
+						}
+						if i, ok := t.(*ast.Ident); ok {
+							it.name = i.Name // it goes with its type
+						}
+					case v != nil:
+						it.test = v.name
+						v.file, v.lines = file, it.lines
+						words := d.Doc.Text()
+						for _, c := range f.Comments {
+							if c.Pos() > d.Pos() && c.End() < d.End() {
+								words += c.Text()
+							}
+						}
+						var marks []string
+						if promised[d.Name.Name] {
+							marks = append(marks, "promise")
+						}
+						for sentence := range strings.SplitSeq(strings.Join(strings.Fields(words), " "), ". ") {
+							if aDate.MatchString(sentence) || aBug.MatchString(sentence) {
+								marks = append(marks, "comment: "+sentence[:min(len(sentence), 160)])
+								break
+							}
+						}
+						if aFixed.MatchString(came[d.Name.Name]) {
+							marks = append(marks, "commit: "+came[d.Name.Name][:min(len(came[d.Name.Name]), 160)])
+						}
+						v.mark = strings.Join(marks, "; ")
+					default:
+						it.root = d.Name.Name == "init" || d.Name.Name == "TestMain" || strings.HasPrefix(d.Name.Name, "Benchmark") || strings.HasPrefix(d.Name.Name, "Fuzz") || strings.HasPrefix(d.Name.Name, "Example") || strings.HasPrefix(d.Name.Name, "Test")
+					}
+					packages[folder] = append(packages[folder], it)
+				case *ast.GenDecl:
+					if d.Tok == token.IMPORT {
+						continue
+					}
+					for _, s := range d.Specs {
+						from, to := s.Pos(), s.End()
+						if len(d.Specs) == 1 {
+							from, to = d.Pos(), d.End()
+							if d.Doc != nil {
+								from = d.Doc.Pos()
+							}
+						}
+						switch s := s.(type) {
+						case *ast.TypeSpec:
+							packages[folder] = append(packages[folder], decl{file: file, name: s.Name.Name, lines: long(from, to), uses: uses(s)})
+						case *ast.ValueSpec:
+							for i, name := range s.Names {
+								it := decl{file: file, name: name.Name, uses: uses(s), root: name.Name == "_"}
+								if i == 0 {
+									it.lines = long(from, to)
+								}
+								packages[folder] = append(packages[folder], it)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	spare := func(goes func(string) bool) map[string]int {
+		freed := map[string]int{}
+		for _, all := range packages {
+			reach := func(without bool) map[string]bool {
+				names := map[string]bool{}
+				var queue []decl
+				for _, d := range all {
+					if d.root || d.test != "" && !(without && goes(d.test)) {
+						queue = append(queue, d)
+					}
+				}
+				for ; len(queue) > 0; queue = queue[1:] {
+					for name := range queue[0].uses {
+						if names[name] {
+							continue
+						}
+						names[name] = true
+						for _, d := range all {
+							if d.name == name && d.test == "" {
+								queue = append(queue, d)
+							}
+						}
+					}
+				}
+				return names
+			}
+			before, after := reach(false), reach(true)
+			for _, d := range all {
+				if d.test == "" && !d.root && before[d.name] && !after[d.name] {
+					freed[d.file] += d.lines
+				}
+			}
+		}
+		return freed
+	}
+	return tests, spare, nil
+}

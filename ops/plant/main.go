@@ -1,0 +1,99 @@
+//go:build linux
+
+// Command plant says by machine which test is needed. See README.md.
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+var began = time.Now()
+
+func say(format string, args ...any) {
+	fmt.Printf("%7s  %s\n", time.Since(began).Round(time.Second), fmt.Sprintf(format, args...))
+}
+
+func main() {
+	if len(os.Args) == 2 && os.Args[1] == "in-a-box" {
+		os.Exit(inABox())
+	}
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "plant:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	var (
+		packages = flag.String("package", "", "where to plant: folders of packages with commas between, such as internal/relay")
+		out      = flag.String("out", "", "the folder for the planted program, the journals and the answer")
+		part     = flag.String("part", "1/1", "which part of the faults to play here, such as 3/8")
+		minutes  = flag.Float64("minutes", 0, "stop planting after this long. The same command goes on later")
+		most     = flag.Int("faults", 0, "stop after this many faults, 0 for all")
+		workers  = flag.Int("workers", 6, "how many boxes run at a time")
+		net      = flag.Float64("net", 40, "seconds of stories for a fault that a test sees. One that no test sees gets a quarter")
+		least    = flag.Int("least", 20, "how many faults a test must have met before it can be called needless")
+		answer   = flag.Bool("answer", false, "play nothing: weigh what the journals in the folder say, from all parts")
+		show     = flag.String("show", "", "print one fault as a patch, by its name in faults.tsv")
+	)
+	flag.Parse()
+	root, err := git(".", "rev-parse", "--show-toplevel")
+	if err != nil {
+		return err
+	}
+	if *out == "" || *packages == "" {
+		return errors.New("name the packages and a folder: -package internal/relay -out ~/plant/relay")
+	}
+	var k, of int
+	if n, err := fmt.Sscanf(*part, "%d/%d", &k, &of); n != 2 || err != nil || k < 1 || k > of {
+		return fmt.Errorf("-part %s: say which of how many, such as 3/8", *part)
+	}
+	l := &lab{root: strings.TrimSpace(root), workers: *workers}
+	if l.out, err = filepath.Abs(*out); err != nil {
+		return err
+	}
+	if strings.HasPrefix(l.out, "/tmp/") {
+		return errors.New("-out: each box has a /tmp of its own and would not see yours, so name a folder elsewhere")
+	}
+	for f := range strings.SplitSeq(*packages, ",") {
+		l.folders = append(l.folders, strings.Trim(strings.TrimPrefix(f, "./"), "/"))
+	}
+	if err := l.prepare(); err != nil {
+		return err
+	}
+	if *show != "" {
+		i := slices.IndexFunc(l.faults, func(f *fault) bool { return f.name == *show })
+		if i < 0 {
+			return fmt.Errorf("no fault has the name %s", *show)
+		}
+		text, err := patch(l.root, l.faults[i])
+		fmt.Print(text)
+		return err
+	}
+	if err := l.whoMaySee(); err != nil {
+		return err
+	}
+	say("%d places to plant a fault, and %d tests, stories and worlds that may see one", len(l.faults), len(l.tests))
+	if !*answer {
+		name := fmt.Sprintf("%dof%d", k, of)
+		if err := l.controls(name); err != nil {
+			return err
+		}
+		say("each test has run with nothing planted")
+		var until time.Time
+		if *minutes > 0 {
+			until = time.Now().Add(time.Duration(*minutes * float64(time.Minute)))
+		}
+		if err := l.plant(name, k, of, until, *most, *net); err != nil {
+			return err
+		}
+	}
+	return l.answer(*least)
+}
