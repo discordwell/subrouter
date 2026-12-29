@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,6 +22,7 @@ import (
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
+	"github.com/gorilla/websocket"
 )
 
 // BenchmarkTurn is what one Claude turn with a small body costs the daemon:
@@ -39,6 +41,80 @@ func BenchmarkTurn(b *testing.B) {
 			daemon := httptest.NewServer(turnCostServer(b, stored).Handler())
 			b.Cleanup(daemon.Close)
 			benchmarkTurns(b, daemon.URL)
+		})
+	}
+}
+
+// BenchmarkALongAnswerOnASocket is what an answer of 2,000 pieces costs the daemon that carries it on a
+// Codex socket: the real handler between a client and a stub. "no proxy" is the share of those two.
+//
+//	go test ./internal/proxy -run '^$' -bench 'BenchmarkALongAnswerOnASocket' -benchtime 100x -benchmem
+func BenchmarkALongAnswerOnASocket(b *testing.B) {
+	const pieces = 2000
+	answer := []string{`{"type":"response.created","sequence_number":0,"response":{"id":"resp_1","status":"in_progress"}}`,
+		`{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"id":"msg_1","type":"message","status":"in_progress","content":[],"role":"assistant"}}`}
+	for i := range pieces {
+		answer = append(answer, fmt.Sprintf(`{"type":"response.output_text.delta","sequence_number":%d,"item_id":"msg_68c2f1a07d5481a2b9","output_index":0,"content_index":0,"delta":" piece","logprobs":[],"obfuscation":"x7Kq2mPd9"}`, i+2))
+	}
+	whole := strings.Repeat(" piece", pieces)
+	answer = append(answer,
+		fmt.Sprintf(`{"type":"response.output_text.done","item_id":"msg_1","output_index":0,"content_index":0,"text":%q}`, whole),
+		fmt.Sprintf(`{"type":"response.completed","response":{"id":"resp_1","model":"gpt-5.6-codex","status":"completed","output":[{"id":"msg_1","type":"message","content":[{"type":"output_text","text":%q}]}],"usage":{"input_tokens":90000,"output_tokens":%d}}}`, whole, pieces))
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+			for _, event := range answer {
+				if conn.WriteMessage(websocket.TextMessage, []byte(event)) != nil {
+					return
+				}
+			}
+		}
+	}))
+	b.Cleanup(stub.Close)
+	at, err := url.Parse(stub.URL)
+	if err != nil {
+		b.Fatal(err)
+	}
+	store, err := session.NewStore(filepath.Join(b.TempDir(), "sessions.json"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	daemon := httptest.NewServer(Server{
+		CodexUpstream: at, Sessions: store, MaxBodyBytes: 8 << 20, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Accounts:     []accounts.Account{{ID: "codex", AuthMode: accounts.AuthModeOAuth, Token: "tok"}},
+		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{{AccountID: "codex", Headroom: 1, ShortHeadroom: 1}})),
+		TokenUsage:   NewTokenUsageRecorder("", nil), CodexOverloadFailover: &CodexOverloadFailoverConfig{Enabled: true},
+	}.Handler())
+	b.Cleanup(daemon.Close)
+	for name, url := range map[string]string{"no proxy": stub.URL, "daemon": daemon.URL} {
+		b.Run(name, func(b *testing.B) {
+			conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(url, "http")+"/v1/responses", http.Header{"X-Subrouter-Agent": {"codex"}, "X-Subrouter-Session": {"long"}})
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer conn.Close()
+			b.ReportAllocs()
+			b.ResetTimer()
+			before := processCPU(b)
+			for range b.N {
+				if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-5.6-codex","input":[]}`)); err != nil {
+					b.Fatal(err)
+				}
+				for got := 0; got < len(answer); got++ {
+					if _, _, err := conn.ReadMessage(); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+			b.ReportMetric(float64((processCPU(b)-before).Microseconds())/float64(b.N)/float64(len(answer)), "cpu-us/piece")
 		})
 	}
 }

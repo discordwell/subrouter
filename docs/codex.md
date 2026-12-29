@@ -346,11 +346,18 @@ codex exec \
 
 That message is OpenAI shedding load for one model and service tier; pressing retry usually gets through. Subrouter retries it for you, but only before any output reached Codex, so nothing is ever duplicated (`ops/PATCHES.md` §27):
 
-- Capacity failover is enabled by default: Subrouter retries the same account once after 250-750ms, then tries other accounts 100-400ms apart, up to three of them, within a budget of about 10 seconds. A WebSocket turn that hits capacity before any output is closed with 1012 so Codex reconnects on another account.
-- A conversation estimated above 32000 input tokens never switches accounts, so its prompt cache is kept. It waits on its own account: gaps of about 0.5, 1, 2, 4 and 8 seconds, then about every 9 seconds, for up to 4 minutes from the first attempt, capped at about 10 seconds when an egress or Azure fallback is configured. Then the failure goes to that fallback, or to Codex. A long wait is logged on its first retry and then about once a minute, and `/_subrouter/health` counts requests currently waiting under `overload_retry_held`.
+- Capacity failover is enabled by default: Subrouter retries the same account once after 250-750ms, then tries other accounts 100-400ms apart, up to three of them, within a budget of about 10 seconds. A WebSocket turn that hits capacity before any output is closed with 1012 so Codex reconnects, on another account once its own has refused twice.
+- A conversation estimated above 32000 input tokens never switches accounts, so its prompt cache is kept. It waits on its own account: gaps of about 0.5, 1, 2, 4 and 8 seconds, then about every 9 seconds, for up to 4 minutes from the first attempt, capped at about 10 seconds when an egress or Azure fallback is configured. Then the failure goes to that fallback, or to Codex. On a WebSocket the turn is sent again behind the open socket, for as long. A turn that names a `previous_response_id` is closed with 1012 first, because OpenAI forgets that response when the turn fails, and Codex then sends the whole conversation. `/_subrouter/health` counts requests currently waiting under `overload_retry_held`.
 - Not carried from upstream: the autonomous `sr codex` retry policy (`X-Subrouter-Retry-Policy`, upstream #505), persist mode (`sr codex --persist-capacity`), the `X-Subrouter-Retry` header with `sr codex --retry-interval/--retry-max-wait`, and the per-session account bans and escalating marks of upstream #599/#622.
 
 With the failover on, an account that shed a request ranks below the others for that model and tier for a few minutes, but its sessions stay on it (their prompt cache is there) unless it fails twice in a row. Its first success clears the mark. Without the failover no account is marked. Capacity is never counted as quota.
+
+## "Too many requests" and usage limits on a WebSocket
+
+- A short 429 (`rate_limit_exceeded`) says that the account pauses, not that it is spent. The turn waits the pause out behind the open socket, for up to a minute, and the conversation keeps its account and its prompt cache. If the pause is longer and another account of the machine is free, that one turn is lent to it: the socket closes with 1013, Codex reconnects, and the conversation is back on its own account with the next turn after the pause.
+- A usage limit (`usage_limit_reached` and its kin) moves the conversation. The socket closes with 1013 and Codex reconnects on another account, of this machine or of another box. Codex hears of the limit only when no account anywhere can take the conversation, when you pinned the account, or when part of the answer is already on your screen.
+
+## Moving a conversation by hand
 
 If you really want to move one conversation, the recommended way is to start or fork a new Codex session (it is placed fresh); you can also pin a launch with `SUBROUTER_CODEX_ACCOUNT_ID`, or have an admin drop the session's assignment with `DELETE /_subrouter/sessions?agent_type=codex&session_id=ID`.
 

@@ -1,10 +1,11 @@
 package proxy
 
 import (
-	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"time"
 
@@ -13,454 +14,394 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// rerankAcrossPools: the daemon behind this connection's front has the say
-// (decidedBehind), or its turn could have gone to a peer (the
-// dial passed peerForwardingAllowed), so a quota failover marks the reconnect
-// as a forced re-rank across every pool (markForcedRerank).
-func (s Server) copyWebSocketMessages(ctx context.Context, provider accounts.Provider, agentType, sessionID, userEmail, accountID, poolModel string, modelState *webSocketModelState, direction string, client *websocket.Conn, link *webSocketUpstreamLink, reportLeaseFailure func(int), azureDivert func(model string) bool, rerankAcrossPools bool) {
-	// A Codex quota event on this relay goes through ONE of two paths, never
-	// both:
-	//
-	//   - the filter below (the fork's), for any quota event small
-	//     enough to inspect before delivery -- which is every real one. It marks
-	//     the account, looks for an alternate (holdout-filtered), may redeem a
-	//     rate-limit-reset credit when the whole pool is cooked, and either
-	//     closes 1013 so the client reconnects onto the alternate, or, when
-	//     nothing can take the turn, DELIVERS the provider's own error;
-	//   - upstream's 1012 reroute in observeMessage (cebc2c0), only for a quota
-	//     event the filter did not see.
-	//
-	// filterHandledQuota carries "the filter already acted on this message"
-	// from the filter to the observer of the same message (one goroutine per
-	// direction, so no lock), so a quota error the filter chose to deliver is
-	// neither swallowed behind a 1012 nor marked and reported twice.
-	filterHandledQuota := false
-	noteCodexQuota := func(body []byte) {
-		if said := bytes.ToLower(body); s.Logger != nil && bytes.Contains(said, []byte("rate_limit_exceeded")) {
-			// Nobody has recorded yet how OpenAI says on a socket that an account
-			// pauses, nor whether it says for how long.
-			s.Logger.Warn("codex rate limit on a socket", "account", accountID, "event", webSocketEventType(body),
-				"field_names_time", codexRetryHintJSON(body) > 0, "header_names_time", bytes.Contains(said, []byte(`"retry-after"`)),
-				"text_names_time", bytes.Contains(said, []byte("try again in")))
-		}
-		s.markCodexAccountExhaustedFromBody(provider, accountID, poolModel, body)
-		if reportLeaseFailure != nil {
-			reportLeaseFailure(http.StatusTooManyRequests)
-		}
+// socketRelay carries the messages of one open socket between its client and the provider. A socket gets
+// its account once, when it opens, so what a refusal means for the chat is decided here.
+type socketRelay struct {
+	Server
+	r                    *http.Request // the client's upgrade
+	account              accounts.Account
+	agent, session, user string
+	poolModel            string
+	turns                *webSocketModelState
+	client               *websocket.Conn
+	link                 *webSocketUpstreamLink
+	// refused tells a credential lease how the provider answered. mayMove is whether another account may
+	// serve the chat: not one that the caller has pinned. divert is the paid way out, or nil.
+	refused func(status int)
+	mayMove bool
+	divert  func(model string) bool
+	// tries is how often the turn in flight went out again behind the open socket, and unhold ends its
+	// count among those that wait for room. Only toClient uses them.
+	tries  int
+	unhold func()
+}
+
+// socketWaits is how long a turn on a socket waits in all for an account that pauses.
+const socketWaits = DefaultClientRetryAfterMax
+
+// sendAgain holds back the message that refused a turn: the turn goes out once more after a while, and
+// its client hears nothing of it.
+type sendAgain struct{ after time.Duration }
+
+func (sendAgain) Error() string { return "the turn is sent again behind the open socket" }
+
+// reopen closes the client's socket so that Codex opens another one and sends the whole turn there.
+func reopen(code int, why string) error { return &websocket.CloseError{Code: code, Text: why} }
+
+func (c *socketRelay) codex() bool { return c.account.Provider == accounts.ProviderCodex }
+
+func (c *socketRelay) model() string { return webSocketTurnModel(c.turns, c.poolModel) }
+
+func (c *socketRelay) warn(message string, more ...any) {
+	if c.Logger != nil {
+		c.Logger.Warn(message, append([]any{"agent", c.agent, "session", c.session, "account", c.account.ID}, more...)...)
 	}
-	// A quota event on this relay is a wall (PATCHES §93.1); turn is what the
-	// relay does with the turn.
-	autoResetWallOnRelay := func(body []byte, turn string) {
-		if provider != accounts.ProviderCodex || !autoResetOn() {
-			return
-		}
-		if meter, ok := codexAutoResetWallMeter(body, time.Now()); ok {
-			s.autoResetAtTheWall(autoResetWall{account: accounts.Account{ID: accountID, Provider: provider}, meter: meter}, turn)
-		}
-	}
-	codexQuotaEvent := func(body []byte) bool {
-		return !codexChatGPTModelUnsupportedJSON(body) &&
-			(usageLimitJSON(body) || codexTurnFailureClass(body) == codexFailureQuota)
-	}
-	// A websocket is selected ONCE, at the upgrade; after that nothing on
-	// this relay reaches the session store. Without a touch per turn, a socket
-	// that stays open longer than session.WarmAssignmentRetention while its
-	// turns keep finishing carries the upgrade's UpdatedAt, and the store's
-	// 512-entry prune reads that live session as idle and drops it -- the next
-	// reconnect then re-picks it cold, a move that is not an eviction
-	// (PATCHES sections 20 and 21). finishCodexTurn ends the turn's model
-	// state and asks for a touch; the loop below touches once the finishing
-	// frame has been delivered, so the client never waits on the store lock.
-	// Touch records in-memory use every call and rewrites UpdatedAt at most
-	// once per write interval, the cost the HTTP sticky path pays per turn.
-	// Only the upstream_to_client goroutine sets or reads touchPending.
-	touchPending := false
-	// A response.completed is a turn answered (noteAnswered), recorded like
-	// touchPending once it has been delivered.
-	answeredPending := false
-	// The finished turn's lifecycle release, held like touchPending until the
-	// finishing frame has been delivered (webSocketModelState.complete).
-	// Only the upstream_to_client goroutine sets or reads it.
-	endFinishedTurn := func() {}
-	finishCodexTurn := func() {
-		endFinishedTurn = modelState.complete()
-		touchPending = true
-	}
-	// body is nil for a message too large for the global inspect budget, and
-	// head is then its first bytes: every check below reads nothing from it,
-	// but a turn's start and end are still told from the head. A missed end
-	// would keep the turn counted while the socket idles and hold every later
-	// shutdown to its deadline (PATCHES §38).
-	observeMessage := func(messageType int, body, head []byte) error {
-		if modelState.realtime {
-			// Voice events are not Responses turns (upstream #603).
-			return nil
-		}
-		if messageType == websocket.TextMessage && direction == "client_to_upstream" && provider == accounts.ProviderCodex {
-			if !modelState.admitTurn(body, head) {
+}
+
+func (c *socketRelay) toProvider() {
+	for {
+		err := c.forwardWebSocketMessage(c.r.Context(), c.agent, c.session, "client_to_upstream", c.client, c.link.openWriter, func(kind int, body, head []byte) error {
+			if kind == websocket.TextMessage && c.codex() && !c.turns.realtime && !c.turns.admitTurn(body, head) {
 				return errWebSocketTurnRefused
 			}
+			return nil
+		})
+		if errors.Is(err, errWebSocketTurnRefused) {
+			// The provider never had it whole. Codex sends it again to the process that comes after this one.
+			closeWebSocketWithServiceRestart(c.client, "subrouter is restarting; reconnect")
+			return
 		}
-		if direction == "upstream_to_client" {
-			modelState.turns.noteUpstream()
+		if err != nil {
+			forwardWebSocketClose(c.link.current(), err)
+			return
 		}
-		if direction == "upstream_to_client" && messageType == websocket.TextMessage {
-			if filterHandledQuota {
-				filterHandledQuota = false
-				if provider == accounts.ProviderCodex && codexWebSocketTurnFinished(body, head) {
-					finishCodexTurn()
-					// A turn's capacity count ends with the turn.
-					link.takeTurnCapacityFailures()
-				}
+	}
+}
+
+func (c *socketRelay) toClient() {
+	defer func() { c.turnOver() }()
+	for {
+		// A message is held until it is known whether the client gets it: the socket goes on after one
+		// that it does not get.
+		held := func(kind int) (io.WriteCloser, error) {
+			return &bufferedWebSocketWriter{conn: c.client, messageType: kind}, nil
+		}
+		if !c.codex() || c.turns.realtime {
+			held = c.client.NextWriter
+		}
+		var over func()
+		answered := false
+		err := c.forwardWebSocketMessage(c.r.Context(), c.agent, c.session, "upstream_to_client", c.link.current(), held, func(kind int, body, head []byte) error {
+			c.turns.turns.noteUpstream()
+			if kind != websocket.TextMessage || c.turns.realtime {
 				return nil
 			}
-			failureClass := codexFailureNone
-			if provider == accounts.ProviderCodex && !codexChatGPTModelUnsupportedJSON(body) {
-				failureClass = codexTurnFailureClass(body)
+			if err := c.hear(body); err != nil || !c.codex() {
+				return err
 			}
-			capacityEvent := func(outcome string, attempts int) {
-				s.recordCodexCapacityEvent(CodexCapacityEvent{
-					Transport: "websocket", Region: s.codexRegions.name(link.currentRegion()), Account: accountID,
-					Model: webSocketTurnModel(modelState, poolModel), Tier: modelState.currentTier(),
-					Reason: codexCapacityReason(body, "websocket"), Agent: agentType, Session: sessionID,
-					Outcome: outcome, Attempts: attempts,
-				})
+			answered = codexWebSocketTurnCompleted(body, head)
+			// body is nil for a message that is too large to be read whole, and then its head tells whether
+			// the turn is over. One that is missed would hold up each later restart to its deadline.
+			if codexWebSocketTurnFinished(body, head) {
+				over = c.turns.complete()
+				c.turnOver()
+				c.link.takeTurnCapacityFailures()
 			}
-			// The failover's 32k size cap (owner, PATCHES §27): a conversation
-			// it keeps never marks its account and never switches.
-			keptForSize := s.CodexOverloadFailover.failoverKeepsAccount(modelState.inputTokenEstimate())
-			if failureClass == codexFailureServer {
-				s.codexRegions.note(webSocketTurnModel(modelState, poolModel), link.currentRegion(), true)
-				capacityEvent(codexCapacityOutcomeAttempt, 0)
-				link.noteTurnCapacityFailure()
+			return nil
+		})
+		if over != nil {
+			// The client has the end of the turn, so a restart need not wait for it any longer. The chat was
+			// used just now, and the store drops the ones that were not for a while.
+			over()
+			c.touchSessionBestEffort(c.agent, c.session)
+		}
+		if answered && err == nil {
+			c.noteAnswered(c.agent, c.session)
+		}
+		var again sendAgain
+		switch {
+		case err == nil:
+			continue
+		case errors.As(err, &again):
+			err = c.sendAgain(again.after)
+		case errors.Is(err, errCodexWebSocketTurnRetry):
+			if err = nil; !c.retryCodexWebSocketTurn(c.r.Context(), c.link, c.turns, c.agent, c.session, c.account.ID, true) {
+				err = reopen(websocket.CloseServiceRestart, "codex capacity retry; reconnect")
 			}
-			if failureClass != codexFailureNone && modelState.hasForwardedOutput() {
-				if failureClass == codexFailureServer {
-					capacityEvent(codexCapacityOutcomeClientVisible, link.takeTurnCapacityFailures())
-				}
-				// The client already has part of this response. Rerouting
-				// now would replay response.create elsewhere and duplicate
-				// that output, so the failure reaches the client as is. The
-				// account is still marked so the next turn avoids it (quota
-				// by the usage-limit case below). Upstream #373, with #454's
-				// size gate: a size-kept conversation never marks its account.
-				// (A quota event normally never gets here: the filter below
-				// applies the same rule to it before delivery.)
-				if failureClass == codexFailureServer && s.CodexOverloadFailover.enabled() && !keptForSize {
-					s.markAccountOverloadedReason(accountID, webSocketTurnModel(modelState, poolModel), modelState.currentTier(), codexCapacityReason(body, "websocket"), codexCapacityMarkTTL(codexRetryHintJSON(body)))
-				}
-				if s.Logger != nil {
-					s.Logger.Warn("codex websocket turn failed after output was forwarded; passing the failure through",
-						"agent", agentType, "session", sessionID, "account", accountID, "class", int(failureClass))
-				}
-				failureClass = codexFailureNone
-			}
-			if failureClass != codexFailureNone {
-				switch failureClass {
-				case codexFailureQuota:
-					// Reached only for a quota event the filter could not
-					// inspect. The event is terminal for Codex, so it must not
-					// be delivered: mark the account and close 1012, and the
-					// reconnect picks another account (or, with nothing left,
-					// reaches the handler's fallbacks).
-					noteCodexQuota(body)
-					autoResetWallOnRelay(body, autoResetTurnReconnect)
-					if s.Logger != nil {
-						s.Logger.Warn("codex websocket turn hit a usage limit; rerouting session to another account",
-							"agent", agentType, "session", sessionID, "account", accountID, "pool", poolModel)
-					}
-					return errCodexWebSocketReroute
-				case codexFailureServer:
-					if provider == accounts.ProviderCodex && modelState.turnRetryable() {
-						// A region retry in budget (upstream #666; only with
-						// egress regions) keeps the account and its prompt
-						// cache and moves only the region. The failure still
-						// marks the account as the 1012 reroute below would
-						// (§27): with the failover on, never a size-kept
-						// conversation.
-						if s.CodexOverloadFailover.enabled() && !keptForSize {
-							s.markAccountOverloadedReason(accountID, webSocketTurnModel(modelState, poolModel), modelState.currentTier(), codexCapacityReason(body, "websocket"), codexCapacityMarkTTL(codexRetryHintJSON(body)))
-						}
-						s.codexCapacityCounters.add(codexCapacityCounterSameAccountRetry)
-						if s.Logger != nil {
-							s.Logger.Warn("codex websocket turn hit a capacity error; retrying in another region behind the open client socket",
-								"agent", agentType, "session", sessionID, "account", accountID)
-						}
-						return errCodexWebSocketTurnRetry
-					}
-					if s.codexOverloadWebSocketReroute(agentType, sessionID, accountID, webSocketTurnModel(modelState, poolModel), modelState.currentTier(), body, modelState.inputTokenEstimate()) {
-						if reportLeaseFailure != nil {
-							reportLeaseFailure(http.StatusServiceUnavailable)
-						}
-						return errCodexWebSocketReroute
-					}
-					if azureDivert != nil {
-						model := modelState.current()
-						if model == "" {
-							model = poolModel
-						}
-						if azureDivert(model) {
-							return errAzureCodexWebSocketDivert
-						}
-					}
-					// No layer took the turn: the failure goes to the client.
-					capacityEvent(codexCapacityOutcomeClientVisible, link.takeTurnCapacityFailures())
-				}
-			}
-			switch {
-			case usageLimitJSON(body):
-				s.markCodexAccountExhaustedFromBody(provider, accountID, poolModel, body)
-				if reportLeaseFailure != nil {
-					reportLeaseFailure(http.StatusTooManyRequests)
-				}
-				autoResetWallOnRelay(body, autoResetTurnRefusalDelivered)
-			case credentialUnauthorizedJSON(body):
-				if reportLeaseFailure != nil {
-					reportLeaseFailure(http.StatusUnauthorized)
-				}
-			case provider == accounts.ProviderCodex && codexChatGPTModelUnsupportedJSON(body):
-				if model := modelState.current(); model != "" {
-					// A WebSocket cannot replay the rejected turn in-place. The
-					// selected account is therefore the destination for the next
-					// reconnect, unlike replayable HTTP where it stays provisional
-					// until a replacement response succeeds.
-					err := s.rerouteModelIncompatibilityForReconnect(ctx, provider, agentType, sessionID, userEmail, accountID, model)
-					if err != nil && s.Logger != nil {
-						s.Logger.Warn("websocket model reroute could not persist next account", "agent", agentType, "session", sessionID, "account", accountID, "model", model, "error", err)
-					}
-				}
-			}
-			if provider == accounts.ProviderCodex {
-				// Upstream #373: remember visible output, so a later failure
-				// in this response passes through instead of rerouting.
-				modelState.noteOutput(body)
-				modelState.noteUpstreamMessage(time.Now())
-				// Also the size cap's websocket estimate (§27): it notes the
-				// finished turn's input tokens with the failover's cap set.
-				s.recordWebSocketTokenUsage(provider, accountID, modelState.usageSessionKey, modelState, poolModel, body)
-				if codexWebSocketResponseCompleted(body) {
-					// Before finishCodexTurn: it dequeues the turn's model.
-					region := link.currentRegion()
-					s.codexRegions.note(webSocketTurnModel(modelState, poolModel), region, false)
-					if failures := link.takeTurnCapacityFailures(); failures > 0 {
-						s.recordCodexCapacityEvent(CodexCapacityEvent{
-							Transport: "websocket", Region: s.codexRegions.name(region), Account: accountID,
-							Model: webSocketTurnModel(modelState, poolModel), Tier: modelState.currentTier(),
-							Agent: agentType, Session: sessionID, Outcome: codexCapacityOutcomeAbsorbed, Attempts: failures,
-						})
-					}
-					if link.regional && region == codexRegionLocalSlot {
-						// Served at home again: a leftover egress pin would only
-						// keep the next reconnect away from the closest region.
-						key := azureCodexSessionKeyFor(agentType, sessionID)
-						if _, pinned := s.codexEgressSessions.lookup(key); pinned {
-							s.codexEgressSessions.unpin(key)
-						}
-					}
-					s.clearAccountCapacity(accountID, webSocketTurnModel(modelState, poolModel))
-				}
-				answeredPending = codexWebSocketTurnCompleted(body, head)
-				if codexWebSocketTurnFinished(body, head) {
-					finishCodexTurn()
-					// A turn's capacity count ends with the turn.
-					link.takeTurnCapacityFailures()
-				}
-			}
+		}
+		if err == nil {
+			continue
+		}
+		select {
+		case <-c.link.done: // the client has gone
+			return
+		default:
+		}
+		if failures := c.link.takeTurnCapacityFailures(); failures > 0 {
+			c.capacityEvent(codexCapacityOutcomeClientVisible, "reconnect_1012", failures)
+		}
+		forwardWebSocketClose(c.client, err)
+		return
+	}
+}
+
+func (c *socketRelay) turnOver() {
+	if c.unhold != nil {
+		c.unhold()
+	}
+	c.tries, c.unhold = 0, nil
+}
+
+// sendAgain sends the turn in flight once more. OpenAI forgets the answer that a refused turn went on from,
+// so such a turn is only whole at its client, which opens another socket for it.
+func (c *socketRelay) sendAgain(after time.Duration) error {
+	if !c.link.wait(c.r.Context(), after) {
+		return c.r.Context().Err()
+	}
+	c.tries++
+	if turn := c.turns.again(); turn != nil && !codexWebSocketCreateChained(turn) && c.link.send(turn) == nil {
+		return nil
+	}
+	return reopen(websocket.CloseServiceRestart, "the turn has to be sent again; reconnect")
+}
+
+// hear reads a message of the provider before its client gets it. An error holds it back.
+func (c *socketRelay) hear(body []byte) error {
+	if !c.codex() {
+		if usageLimitJSON(body) {
+			c.markCodexAccountExhaustedFromBody(c.account.Provider, c.account.ID, c.poolModel, body)
+			c.refused(http.StatusTooManyRequests)
+		} else if credentialUnauthorizedJSON(body) {
+			c.refused(http.StatusUnauthorized)
 		}
 		return nil
 	}
-	var filter func(int, []byte) error
-	if provider == accounts.ProviderCodex && direction == "upstream_to_client" {
-		filter = func(messageType int, body []byte) error {
-			if modelState.realtime || messageType != websocket.TextMessage || !codexQuotaEvent(body) {
-				return nil
-			}
-			if s.AccountRef.claimedBefore(accounts.Account{ID: accountID, Provider: provider}, modelState.turnSent()) {
-				// The limit came back since (PATCHES §171.3): the client sends the
-				// turn again on the same account, unless it has part of the answer.
-				if filterHandledQuota = modelState.hasForwardedOutput(); filterHandledQuota {
-					return nil
-				}
-				return &websocket.CloseError{Code: websocket.CloseTryAgainLater, Text: "the account's limit was reset since this turn was sent; reconnecting"}
-			}
-			if modelState.hasForwardedOutput() {
-				// Upstream #373's after-output rule, applied to the fork's
-				// quota path: the client already rendered part of this
-				// response, and a 1013 would make Codex replay
-				// response.create on the alternate and duplicate that
-				// output. Deliver the provider's error instead -- marked and
-				// reported once, exactly like the no-alternate branch below
-				// -- and let the next turn pick another account. Before any
-				// visible output the rotate-and-1013 below is unchanged.
-				noteCodexQuota(body)
-				autoResetWallOnRelay(body, autoResetTurnRefusalDelivered)
-				if s.Logger != nil {
-					s.Logger.Warn("codex websocket turn failed after output was forwarded; passing the failure through",
-						"agent", agentType, "session", sessionID, "account", accountID, "class", int(codexFailureQuota))
-				}
-				filterHandledQuota = true
-				return nil
-			}
-			// Report and rotate before the client can reconnect. A terminal quota
-			// event stops Codex's turn; a retryable close uses its native recovery,
-			// including rebuilding account-local previous_response_id state.
-			noteCodexQuota(body)
-			var next accounts.Account
-			var err error
-			if s.CredentialBroker != nil {
-				var lease broker.Lease
-				lease, err = s.CredentialBroker.Lease(ctx, broker.LeaseRequest{
-					Provider: provider, RequiredAuthMode: accounts.AuthModeOAuth,
-					AgentType: agentType, SessionID: sessionID, UserEmail: userEmail,
-					Model: modelState.current(),
-				})
-				next = lease.Account
-			} else {
-				// oauthRetryAccount commits the session to the alternate so the
-				// reconnect lands there; it never offers an evicted account.
-				next, err = s.oauthRetryAccount(ctx, provider, agentType, sessionID,
-					userEmail, modelState.current(), map[string]struct{}{accountID: {}}, true)
-			}
-			if err != nil || next.ID == "" || next.ID == accountID {
-				if s.Logger != nil {
-					s.Logger.Warn("codex quota failover found no alternate account",
-						"session", sessionID, "account", accountID,
-						"model", modelState.current(), "error", err)
-				}
-				// Every account is spent: deliver the actual upstream error, and
-				// tell the observer not to swallow it behind a 1012.
-				autoResetWallOnRelay(body, autoResetTurnRefusalDelivered)
-				filterHandledQuota = true
-				return nil
-			}
-			autoResetWallOnRelay(body, autoResetTurnReconnect)
-			// The quota event is a spent window, a FORCED switch (P8), and
-			// where the session goes is the one ranking across every pool
-			// (D7). It cannot run here -- mid-socket there is no turn to
-			// forward -- so the reconnect runs it: next is committed as the
-			// placeholder local failover always wrote, and the mark makes the
-			// reconnect a forced re-rank rather than a warm turn on next.
-			// Only where a peer could win; with none, the reconnect lands on
-			// next exactly as before.
-			if rerankAcrossPools {
-				s.ActiveSessions.markForcedRerank(agentType, sessionID)
-			}
-			if s.Logger != nil {
-				s.Logger.Warn("codex quota failover reconnect", "session", sessionID,
-					"account", accountID, "next_account", next.ID, "rerank_across_pools", rerankAcrossPools)
-			}
-			return &websocket.CloseError{Code: websocket.CloseTryAgainLater, Text: "account quota exhausted; reconnecting with available account"}
+	switch codexSocketRefusal(body) {
+	case refusedSpent:
+		return c.spent(body)
+	case refusedPausing:
+		return c.pausing(body)
+	case refusedNoRoom:
+		if err := c.noRoom(body); err != nil {
+			return err
 		}
 	}
-	toUpstream := direction == "client_to_upstream"
-	// reconnectVisible records a 1012 close that ends a turn which hit
-	// capacity: the client sees the turn fail and reconnects.
-	reconnectVisible := func() {
-		if failures := link.takeTurnCapacityFailures(); failures > 0 {
-			s.recordCodexCapacityEvent(CodexCapacityEvent{
-				Transport: "websocket", Region: s.codexRegions.name(link.currentRegion()), Account: accountID,
-				Model: webSocketTurnModel(modelState, poolModel), Tier: modelState.currentTier(),
-				Reason: "reconnect_1012", Agent: agentType, Session: sessionID,
-				Outcome: codexCapacityOutcomeClientVisible, Attempts: failures,
-			})
+	switch {
+	case credentialUnauthorizedJSON(body):
+		c.refused(http.StatusUnauthorized)
+	case codexChatGPTModelUnsupportedJSON(body):
+		if model := c.turns.current(); model != "" {
+			// The turn cannot go out again on this socket, so the chat's next one opens on the next account.
+			if err := c.rerouteModelIncompatibilityForReconnect(c.r.Context(), c.account.Provider, c.agent, c.session, c.user, c.account.ID, model); err != nil {
+				c.warn("websocket model reroute could not persist next account", "model", model, "error", err)
+			}
 		}
 	}
-	for {
-		src, dst := client, link.current()
-		openWriter := func(messageType int) (io.WriteCloser, error) { return link.openWriter(messageType) }
-		if !toUpstream {
-			src, dst = link.current(), client
-			openWriter = func(messageType int) (io.WriteCloser, error) {
-				if modelState.regionRetry {
-					return &bufferedWebSocketWriter{conn: client, messageType: messageType}, nil
-				}
-				return client.NextWriter(messageType)
-			}
-		}
-		err := s.forwardWebSocketMessageFiltered(ctx, agentType, sessionID, direction, src, openWriter, observeMessage, filter)
-		endFinishedTurn()
-		endFinishedTurn = func() {}
-		if touchPending {
-			touchPending = false
-			s.touchSessionBestEffort(agentType, sessionID)
-		}
-		if answeredPending && err == nil {
-			s.noteAnswered(agentType, sessionID)
-		}
-		answeredPending = false
-		if err != nil {
-			// A region retry covers capacity failures only: an upstream drop
-			// or refusal still reaches the client as before.
-			if !toUpstream && provider == accounts.ProviderCodex && errors.Is(err, errCodexWebSocketTurnRetry) {
-				// A failure event leaves the upstream socket usable.
-				if s.retryCodexWebSocketTurn(ctx, link, modelState, agentType, sessionID, accountID, true) {
-					continue
-				}
-				select {
-				case <-link.done:
-					return
-				default:
-				}
-				reconnectVisible()
-				closeWebSocketWithServiceRestart(dst, "codex capacity retry; reconnect")
-				return
-			}
-			if errors.Is(err, errAzureCodexWebSocketDivert) {
-				reconnectVisible()
-				closeWebSocketWithServiceRestart(dst, "codex pool is at capacity; reconnect")
-				return
-			}
-			if errors.Is(err, errCodexWebSocketReroute) {
-				reconnectVisible()
-				closeWebSocketWithServiceRestart(dst, "codex account exhausted; reconnect")
-				return
-			}
-			if errors.Is(err, errWebSocketTurnRefused) {
-				// The refused message came FROM the client (this direction's
-				// src) and never reached upstream whole; the 1012 makes Codex
-				// replay it on the process that replaces this one.
-				closeWebSocketWithServiceRestart(src, "subrouter is restarting; reconnect")
-				return
-			}
-			forwardWebSocketClose(dst, err)
-			return
-		}
+	c.turns.noteOutput(body)
+	c.turns.noteUpstreamMessage(time.Now())
+	c.recordWebSocketTokenUsage(c.account.Provider, c.account.ID, c.turns.usageSessionKey, c.turns, c.poolModel, body)
+	if codexWebSocketResponseCompleted(body) {
+		c.served()
 	}
+	return nil
 }
 
-// forwardWebSocketMessage relays one message from src to dst. The peer relay
-// (remote_pool.go) uses it as is; the local relay goes through
-// forwardWebSocketMessageFiltered with its own writer.
-func (s Server) forwardWebSocketMessage(ctx context.Context, agentType, sessionID, direction string, src, dst *websocket.Conn, observe func(int, []byte, []byte) error) error {
-	return s.forwardWebSocketMessageFiltered(ctx, agentType, sessionID, direction, src, dst.NextWriter, observe, nil)
+// served is a turn that the account has answered.
+func (c *socketRelay) served() {
+	region := c.link.currentRegion()
+	c.codexRegions.note(c.model(), region, false)
+	if failures := c.link.takeTurnCapacityFailures(); failures > 0 {
+		c.capacityEvent(codexCapacityOutcomeAbsorbed, "", failures)
+	}
+	if c.link.regional && region == codexRegionLocalSlot {
+		// At home again: a pin that is left on an exit would only keep the next socket away from here.
+		c.codexEgressSessions.unpin(azureCodexSessionKeyFor(c.agent, c.session))
+	}
+	c.clearAccountCapacity(c.account.ID, c.model())
 }
 
-// forwardWebSocketMessageFiltered is forwardWebSocketMessage with a filter that
-// sees a small text message BEFORE any of it reaches the writer, so it can end
-// the connection instead of delivering the message (the Codex quota failover),
-// and with the writer opened by openWriter (upstream #505: the upstream link's
-// current socket, or a buffered client writer that a retried turn can drop).
-// observe runs after the message is read and may still veto delivery. It gets
-// the whole message, or, for one too large to inspect, a nil body and the
-// message's head (webSocketMessageObserver.uninspectedHead).
-func (s Server) forwardWebSocketMessageFiltered(ctx context.Context, agentType, sessionID, direction string, src *websocket.Conn, openWriter func(messageType int) (io.WriteCloser, error), observe func(int, []byte, []byte) error, filter func(int, []byte) error) error {
+// spent is a turn whose account has met its limit. Codex ends a turn that hears of one. So where another
+// account can take the chat, here or on another box, the socket closes for a new start, and the client hears
+// of the limit only where none can. Nor does it start anew once it has part of the answer, which it would
+// print twice.
+func (c *socketRelay) spent(body []byte) error {
+	began := c.turns.hasForwardedOutput()
+	if c.AccountRef.claimedBefore(c.account, c.turns.turnSent()) {
+		if began {
+			return nil
+		}
+		return reopen(websocket.CloseTryAgainLater, "the account's limit was reset since this turn was sent; reconnecting")
+	}
+	c.markCodexAccountExhaustedFromBody(c.account.Provider, c.account.ID, c.poolModel, body)
+	c.refused(http.StatusTooManyRequests)
+	next, err := "", errors.New("the chat may not move")
+	if began {
+		err = errors.New("its client has part of the answer")
+	} else if c.mayMove {
+		next, err = c.next()
+	}
+	turn := autoResetTurnReconnect
+	if err != nil {
+		turn = autoResetTurnRefusalDelivered
+	}
+	if autoResetOn() {
+		if meter, ok := codexAutoResetWallMeter(body, time.Now()); ok {
+			c.autoResetAtTheWall(autoResetWall{account: c.account, meter: meter}, turn)
+		}
+	}
+	// The chat's next socket is a new request, and only that can go to another machine. So it is told to choose
+	// anew among all accounts, and next is where the chat stands meanwhile. A daemon behind this one sees more
+	// of them: it has the client start anew if it knows one that takes the chat (relayPeerSocket).
+	behind := decidedBehind(c.r)
+	across := behind || err == nil && c.CredentialBroker == nil && c.peerForwardingAllowed(c.r)
+	if across {
+		c.ActiveSessions.markForcedRerank(c.agent, c.session)
+	}
+	if err != nil {
+		c.warn("codex quota failover found no alternate account", "model", c.turns.current(), "behind", behind, "error", err)
+		return nil
+	}
+	c.warn("codex quota failover reconnect", "next_account", next, "rerank_across_pools", across)
+	return reopen(websocket.CloseTryAgainLater, "account quota exhausted; reconnecting with available account")
+}
+
+// next is the account that a spent one's chat goes on with, "" for one of another box.
+func (c *socketRelay) next() (string, error) {
+	ctx, tried := c.r.Context(), map[string]struct{}{c.account.ID: {}}
+	var next accounts.Account
+	var err error
+	if c.CredentialBroker != nil {
+		var lease broker.Lease
+		lease, err = c.CredentialBroker.Lease(ctx, broker.LeaseRequest{
+			Provider: c.account.Provider, RequiredAuthMode: accounts.AuthModeOAuth,
+			AgentType: c.agent, SessionID: c.session, UserEmail: c.user, Model: c.turns.current(),
+		})
+		next = lease.Account
+	} else {
+		next, err = c.oauthRetryAccount(ctx, c.account.Provider, c.agent, c.session, c.user, c.turns.current(), tried, true)
+	}
+	if err == nil && next.ID != "" && next.ID != c.account.ID {
+		return next.ID, nil
+	}
+	if !decidedBehind(c.r) && c.anotherTakes(c.r, c.agent, c.session, c.turns.current()) {
+		return "", nil
+	}
+	return "", cmp.Or(err, errors.New("no other account"))
+}
+
+// pausing is a turn that came while its account took no more for a moment. That spends nothing and moves
+// nobody (the owner, 2026-09-28): the turn waits the pause out, with its cache. Only one that would wait for
+// longer than socketWaits is lent to another account here, where its next socket opens (proxyWebSocket).
+func (c *socketRelay) pausing(body []byte) error {
+	named, began := codexPauseNamed(body), c.turns.hasForwardedOutput()
+	pause := max(named, time.Second<<c.tries)
+	pause += rand.N(pause/8 + 1) // those that were refused together do not come back together
+	waits := !began && time.Since(c.turns.turnSent())+pause < socketWaits
+	lent := false
+	if !began && !waits && c.mayMove && c.livesHere() {
+		_, err := c.oauthRetryCandidate(c.r.Context(), c.account.Provider, c.agent, c.session, c.user, c.model(), map[string]struct{}{c.account.ID: {}}, true, true)
+		lent = err == nil
+	}
+	if lent {
+		pause = max(pause, 2*socketWaits) // or the next socket would open here again
+	}
+	c.admissionGate().pauseWithRecovery(admissionKeyFor(accounts.ProviderCodex, c.account.ID, c.model()), time.Now().Add(pause), false)
+	// Nobody has recorded yet how OpenAI says on a socket that an account pauses, nor whether it says for how long.
+	c.warn("codex rate limit on a socket", "event", webSocketEventType(body), "named", named, "waits", waits, "lent", lent)
+	switch {
+	case waits:
+		return sendAgain{after: pause}
+	case lent:
+		return reopen(websocket.CloseTryAgainLater, "the account pauses; reconnecting with another one for this turn")
+	}
+	c.refused(http.StatusTooManyRequests)
+	return nil
+}
+
+// livesHere is whether the socket is on the chat's own account, and not on one that it is lent to.
+func (c *socketRelay) livesHere() bool {
+	if c.CredentialBroker != nil || c.Sessions == nil {
+		return false
+	}
+	chat, known := c.Sessions.Get(c.agent, c.session)
+	return known && chat.AccountID == c.account.ID
+}
+
+// noRoom is a turn that failed at the provider, most often since the model had no room.
+func (c *socketRelay) noRoom(body []byte) error {
+	model, tier, config := c.model(), c.turns.currentTier(), c.CodexOverloadFailover
+	size, reason := c.turns.inputTokenEstimate(), codexCapacityReason(body, "websocket")
+	kept := config.failoverKeepsAccount(size)
+	moves := config.enabled() && !kept
+	mark := func() {
+		if moves {
+			c.markAccountOverloadedReason(c.account.ID, model, tier, reason, codexCapacityMarkTTL(codexRetryHintJSON(body)))
+		}
+	}
+	c.codexRegions.note(model, c.link.currentRegion(), true)
+	c.capacityEvent(codexCapacityOutcomeAttempt, reason, 0)
+	c.link.noteTurnCapacityFailure()
+	switch {
+	case c.turns.hasForwardedOutput():
+		mark()
+		c.capacityEvent(codexCapacityOutcomeClientVisible, reason, c.link.takeTurnCapacityFailures())
+		c.warn("codex websocket turn failed after output was forwarded; passing the failure through")
+		return nil
+	case c.turns.turnRetryable():
+		mark()
+		c.codexCapacityCounters.add(codexCapacityCounterSameAccountRetry)
+		c.warn("codex websocket turn hit a capacity error; retrying in another region behind the open client socket")
+		return errCodexWebSocketTurnRetry
+	case kept:
+		if after, ok := c.stays(body, reason, size); ok {
+			return sendAgain{after: after}
+		}
+	case moves && c.codexOverloadWebSocketReroute(c.agent, c.session, c.account.ID, model, tier, body):
+		c.refused(http.StatusServiceUnavailable)
+		return reopen(websocket.CloseServiceRestart, "the model is at capacity; reconnect")
+	}
+	if c.divert != nil && c.divert(model) {
+		return reopen(websocket.CloseServiceRestart, "codex pool is at capacity; reconnect")
+	}
+	c.capacityEvent(codexCapacityOutcomeClientVisible, reason, c.link.takeTurnCapacityFailures())
+	return nil
+}
+
+// stays is when a chat that is too long to move asks its account once more, for as long as over HTTP
+// (codexOverloadFailoverTransport.planStayRetry).
+func (c *socketRelay) stays(body []byte, reason string, size int64) (after time.Duration, ok bool) {
+	config := c.CodexOverloadFailover
+	after = config.stayDelay(c.tries)
+	if c.tries == 0 {
+		c.logFailoverKeptAccount("websocket", c.agent, c.session, c.account.ID, size)
+	}
+	if !codexSocketPoolFailed(body) || time.Since(c.turns.turnSent())+after > c.codexStayBudget() {
+		return 0, false
+	}
+	if c.unhold == nil {
+		c.unhold = c.enterOverloadHold()
+	}
+	c.codexCapacityCounters.add(codexCapacityCounterSameAccountRetry)
+	c.warn("retrying codex request after capacity failure", "transport", "websocket", "reason", reason, "attempt", c.tries+2, "gap", after.String())
+	return after, true
+}
+
+func (c *socketRelay) capacityEvent(outcome, reason string, attempts int) {
+	c.recordCodexCapacityEvent(CodexCapacityEvent{
+		Transport: "websocket", Region: c.codexRegions.name(c.link.currentRegion()), Account: c.account.ID,
+		Model: c.model(), Tier: c.turns.currentTier(), Reason: reason, Agent: c.agent, Session: c.session,
+		Outcome: outcome, Attempts: attempts,
+	})
+}
+
+// forwardWebSocketMessage relays one message from src into the writer that openWriter
+// gives. observe runs once the message is read and may still hold it back. It gets the whole
+// message, or, for one too large to inspect, a nil body and the message's head
+// (webSocketMessageObserver.uninspectedHead).
+func (s Server) forwardWebSocketMessage(ctx context.Context, agentType, sessionID, direction string, src *websocket.Conn, openWriter func(messageType int) (io.WriteCloser, error), observe func(int, []byte, []byte) error) error {
 	messageType, reader, err := src.NextReader()
 	if err != nil {
 		return err
-	}
-	if filter != nil && messageType == websocket.TextMessage {
-		// Quota errors are small JSON envelopes. Bound lookahead so large
-		// output messages retain streaming and bounded memory behavior.
-		prefix, readErr := io.ReadAll(io.LimitReader(reader, 4097))
-		if readErr != nil {
-			return readErr
-		}
-		if len(prefix) <= 4096 {
-			if err := filter(messageType, prefix); err != nil {
-				return err
-			}
-		}
-		reader = io.MultiReader(bytes.NewReader(prefix), reader)
 	}
 	observer := newWebSocketMessageObserver(s.Transcripts, agentType, sessionID, direction, messageType)
 	observer.requestID = transcriptRequestIDFrom(ctx)
@@ -564,26 +505,6 @@ func streamWebSocketMessage(
 
 const webSocketCloseWriteTimeout = time.Second
 
-// forwardWebSocketClose preserves the close handshake across the proxy. A raw
-// TCP close makes the other peer report abnormal closure 1006 even when the
-// first peer sent a valid WebSocket close frame. Unexpected transport loss is
-// translated to 1011 so the proxy still terminates with a valid close frame.
-// errAzureCodexWebSocketDivert says an upstream Codex websocket message was a
-// capacity failure the Azure fallback will absorb: the message must not reach
-// the client (Codex treats it as terminal), the session is already pinned,
-// and both connections close so the client reconnects — its next upgrade is
-// refused with 426, which is the one status Codex answers by switching to the
-// HTTP transport, where the sticky pin serves the turn from Azure.
-var errAzureCodexWebSocketDivert = errors.New("codex websocket turn diverted to the azure fallback")
-
-// errCodexWebSocketReroute says an upstream Codex websocket message was an
-// account-level failure (quota): the account is already marked exhausted, the
-// message must not reach the client, and the connection closes with 1012 so
-// the client reconnects and the account pick lands somewhere usable. No pin:
-// the pool's other accounts are free and come first; the fallback catches the
-// reconnect only when nothing in the pool can start it.
-var errCodexWebSocketReroute = errors.New("codex websocket turn rerouted off an exhausted account")
-
 var errWebSocketTurnRefused = errors.New("websocket turn refused: this subrouter generation is going away")
 
 // closeWebSocketWithServiceRestart ends the client connection with 1012
@@ -597,6 +518,10 @@ func closeWebSocketWithServiceRestart(dst *websocket.Conn, reason string) {
 	)
 }
 
+// forwardWebSocketClose preserves the close handshake across the proxy. A raw
+// TCP close makes the other peer report abnormal closure 1006 even when the
+// first peer sent a valid WebSocket close frame. Unexpected transport loss is
+// translated to 1011 so the proxy still terminates with a valid close frame.
 func forwardWebSocketClose(dst *websocket.Conn, readErr error) {
 	code := websocket.CloseInternalServerErr
 	reason := "peer connection closed unexpectedly"

@@ -118,7 +118,7 @@ Fixed by PATCHES §33. Affects builds before it that forward to a peer (the lapt
 
 ## Residual gaps §35 leaves open
 
-The Codex websocket treats `rate_limit_exceeded` as a spent account, unlike HTTP, where that 429 keeps the session's account and only ranks it last. `codexTurnFailureClass` files it `codexFailureQuota`, `noteCodexQuota` marks the account exhausted for `DefaultExhaustedTTL` (10 min, Evicted, so every warm session moves), and `oauthRetryAccount` commits the session to the alternate. Read a websocket `codex quota failover reconnect` after a `rate_limit_exceeded` frame as this, not as a spent window. Changing it is an owner call (PATCHES 35.1, "Unchanged"). A Codex account that keeps bursting keeps its pinned sessions, each paying a 429 and a failover per turn while new sessions avoid the account; whether some number of bursts in a row should count as forced is 35.3's open question. The rate-limit mark is visible only in the log: `sr` explain calls it "the other is at capacity", and `CapacityMarkList` does not list it.
+A Codex account that keeps bursting keeps its pinned sessions. Over HTTP each of them pays a 429 and a failover per turn while new sessions avoid the account, and on a websocket its turns wait up to a minute. Whether some number of bursts in a row should count as forced is 35.3's open question. The rate-limit mark is visible only in the log: `sr` explain calls it "the other is at capacity", and `CapacityMarkList` does not list it.
 
 ## Residual gaps §34 leaves open
 

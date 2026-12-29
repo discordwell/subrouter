@@ -215,7 +215,7 @@ func codexWebSocketCreateChained(body []byte) bool {
 // self-contained response.create survives. False means the turn cannot be
 // retried here and the caller falls back to closing 1012.
 func (s Server) retryCodexWebSocketTurn(ctx context.Context, link *webSocketUpstreamLink, modelState *webSocketModelState, agentType, sessionID, accountID string, connAlive bool) bool {
-	body := modelState.pendingCreate()
+	body := modelState.again()
 	if body == nil || link.redial == nil {
 		return false
 	}

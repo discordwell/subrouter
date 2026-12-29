@@ -586,6 +586,15 @@ var boxes = []Scenario{
 				turn()
 				time.Sleep(5 * time.Second)
 			}
+			if how == "on its socket" { // and back, where only the laptop knows of the other account
+				s.set("m1", func(a *Account) { a.Week = 40 })
+				mac.settle()
+				time.Sleep(time.Minute)
+				s.set("b1", func(a *Account) { a.Week = 100 })
+				s.say("%s, the box's account meets its limit, and the laptop's has room again", how)
+				turn()
+				turn()
+			}
 		}
 	}},
 	{"a-chat-leaves-its-account-on-a-box-that-has-another", virtual, func(s *Stage) {

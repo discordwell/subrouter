@@ -120,10 +120,10 @@ HTTP, 429, too many requests. Once: 200 hello from b, at once. Asked: a 1, b 1. 
     From everybody for two minutes: 429 rate_limit_exceeded: Rate limit reached for requests. Please try again in Ns., after more than 1m. Asked: a over 3, b over 3. Then a a
   provider renews a-socket-one7
   provider renews b-socket-one7
-socket, 429, too many requests. Once: 200 hello from b, at once. Asked: a 1, b 1. Then b b
+socket, 429, too many requests. Once: 200 hello from a, at once. Asked: a 2, b 0. Then a a
   provider renews a-socket-all7
   provider renews b-socket-all7
-    From everybody for two minutes: 429 rate_limit_exceeded: Rate limit reached for requests. Please try again in Ns., at once. Asked: a 1, b 1. Then b b
+    From everybody for two minutes: 429 rate_limit_exceeded: Rate limit reached for requests. Please try again in Ns., after more than 1m. Asked: a over 3, b over 3. Then a a
   provider renews a-HTTP-one8
   provider renews b-HTTP-one8
 HTTP, 429, wait for thirty seconds. Once: 200 hello from b, at once. Asked: a 1, b 1. Then a a
@@ -132,10 +132,10 @@ HTTP, 429, wait for thirty seconds. Once: 200 hello from b, at once. Asked: a 1,
     From everybody for two minutes: 200 hello from a or b, after more than 1m. Asked: a over 3, b over 3. Then it stays there
   provider renews a-socket-one8
   provider renews b-socket-one8
-socket, 429, wait for thirty seconds. Once: 200 hello from b, at once. Asked: a 1, b 1. Then b b
+socket, 429, wait for thirty seconds. Once: 200 hello from a, after more than 1. Asked: a 2, b 0. Then a a
   provider renews a-socket-all8
   provider renews b-socket-all8
-    From everybody for two minutes: 429 rate_limit_exceeded: Rate limit reached for requests. Please try again in Ns., at once. Asked: a 1, b 1. Then b b
+    From everybody for two minutes: 429 rate_limit_exceeded: Rate limit reached for requests. Please try again in Ns., after more than 1m. Asked: a 2, b 2. Then a a
   provider renews a-HTTP-one9
   provider renews b-HTTP-one9
 HTTP, 429, wait for eight minutes. Once: 200 hello from b, at once. Asked: a 1, b 1. Then b b
@@ -174,7 +174,7 @@ socket, 429, its plan has no Codex. Once: 200 hello from b, at once. Asked: a 1,
     From everybody for two minutes: 429 "websocket: bad handshake", at once. Asked: a 1, b 0. Then b b
   provider renews a-upgrade-one11
   provider renews b-upgrade-one11
-upgrade, 429, its plan has no Codex. Once: 200 hello from b, at once. Asked: a 0, b 1. Then b b
+upgrade, 429, its plan has no Codex. Once: 200 hello from b, at once. Asked: a 0, b 1. Then a a
   provider renews a-upgrade-all11
   provider renews b-upgrade-all11
     From everybody for two minutes: 429 "websocket: bad handshake", at once. Asked: a 0, b 0. Then a a
@@ -270,10 +270,10 @@ HTTP, too many requests, before the first word. Once: 200 "event: response.creat
     From everybody for two minutes: 200 "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n\nevent: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_1\",\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"The provider failed\"}}}", at once. Asked: a 1, b 0. Then a a
   provider renews a-socket-one19
   provider renews b-socket-one19
-socket, too many requests, before the first word. Once: 200 hello from b, at once. Asked: a 1, b 1. Then b b
+socket, too many requests, before the first word. Once: 200 hello from a, at once. Asked: a 2, b 0. Then a a
   provider renews a-socket-all19
   provider renews b-socket-all19
-    From everybody for two minutes: 500 "{\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n{\"type\":\"response.failed\",\"response\":{\"id\":\"resp_1\",\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"The provider failed\"}}}", at once. Asked: a 1, b 1. Then b b
+    From everybody for two minutes: 500 "{\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n{\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n{\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n{\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n{\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n{\"type\":\"response.created", after more than 1m. Asked: a over 3, b over 3. Then a a
   provider renews a-HTTP-one20
   provider renews b-HTTP-one20
 HTTP, a failure, before the first word. Once: 200 hello from a, at once. Asked: a 2, b 0. Then a a

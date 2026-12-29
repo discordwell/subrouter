@@ -2,7 +2,9 @@ package proxy
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -31,9 +33,9 @@ type webSocketModelState struct {
 	// codexWebSocketRegionRetries times per turn (upstream #666).
 	regionRetry       bool
 	regionRetriesUsed int
-	// pendingBodies parallels pending with each response.create's body, kept
-	// only on region-retry connections so a failed turn can be resent
-	// upstream without the client reconnecting.
+	// pendingBodies parallels pending with each response.create's body, until
+	// its client has something of the answer, so that a refused turn can go out
+	// again without it. It is nil for one too large to be read whole.
 	pendingBodies [][]byte
 	// usageClient labels this connection's token usage rows; it is resolved
 	// once per connection at the upgrade.
@@ -97,6 +99,9 @@ func (s *webSocketModelState) noteOutput(body []byte) {
 	}
 	s.mu.Lock()
 	s.outputForwarded = true
+	if len(s.pendingBodies) > 0 {
+		s.pendingBodies[0] = nil
+	}
 	s.mu.Unlock()
 }
 
@@ -121,10 +126,7 @@ func (s *webSocketModelState) admitTurn(body, head []byte) bool {
 	}
 	s.pending = append(s.pending, model)
 	s.pendingTiers = append(s.pendingTiers, tier)
-	if s.regionRetry {
-		// The observed body is a pooled buffer released after forwarding.
-		s.pendingBodies = append(s.pendingBodies, bytes.Clone(body))
-	}
+	s.pendingBodies = append(s.pendingBodies, body)
 	s.pendingStarts = append(s.pendingStarts, time.Now())
 	s.requestBytes = max(s.requestBytes, int64(len(body)))
 	s.mu.Unlock()
@@ -172,11 +174,12 @@ func (s *webSocketModelState) complete() func() {
 	return s.turns.finish()
 }
 
-// pendingCreate is the response.create of the turn in flight, nil when none
-// is buffered (no region retry, or nothing in flight).
-func (s *webSocketModelState) pendingCreate() []byte {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+// again is the response.create of the turn in flight, to go out once more, or nil
+// where nothing has it whole.
+func (s *webSocketModelState) again() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.headFirstByte = time.Time{}
 	if len(s.pendingBodies) > 0 {
 		return s.pendingBodies[0]
 	}
@@ -189,8 +192,6 @@ func (s *webSocketModelState) pendingCreate() []byte {
 func (s *webSocketModelState) turnRetryable() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	// A nil body is a response.create too large to inspect (observe's
-	// head-only case): it was never buffered, so it cannot be replayed.
 	if len(s.pendingBodies) == 0 || s.pendingBodies[0] == nil || s.outputForwarded {
 		return false
 	}
@@ -243,8 +244,8 @@ func codexWebSocketFinishingEventType(eventType string) bool {
 	}
 }
 
-// codexWebSocketTurnFinished is codexWebSocketResponseFinished for a message
-// that may not have been inspected. A nil body is one too large for the global
+// codexWebSocketTurnStart is codexWebSocketRequestModelEvent for a message that
+// may not have been inspected. A nil body is one too large for the global
 // inspect budget (webSocketMessageObserver); head is then its first bytes,
 // which still name the event when its type comes early.
 func codexWebSocketTurnStart(body, head []byte) (model string, ok bool) {
@@ -254,6 +255,7 @@ func codexWebSocketTurnStart(body, head []byte) (model string, ok bool) {
 	return codexWebSocketRequestModelEvent(body)
 }
 
+// codexWebSocketTurnFinished is codexWebSocketResponseFinished in the same way.
 func codexWebSocketTurnFinished(body, head []byte) bool {
 	if body == nil {
 		return codexWebSocketFinishingEventType(webSocketEventType(head))
@@ -268,6 +270,70 @@ func codexWebSocketTurnCompleted(body, head []byte) bool {
 		return strings.EqualFold(webSocketEventType(head), "response.completed")
 	}
 	return codexWebSocketResponseCompleted(body)
+}
+
+// A socketRefusal is what a message on a socket of OpenAI says of the turn that it ends.
+type socketRefusal int
+
+const (
+	notRefused     socketRefusal = iota // or for the request's own fault, which the client has to hear
+	refusedSpent                        // the account has met a limit, or its plan has no Codex
+	refusedPausing                      // too many requests at once: the account serves again in a moment
+	refusedNoRoom                       // the model is at capacity, or the provider has trouble
+)
+
+func codexSocketRefusal(body []byte) socketRefusal {
+	var event map[string]any
+	if json.Unmarshal(body, &event) != nil || codexChatGPTModelUnsupportedMap(event) {
+		return notRefused
+	}
+	class, capacity := codexTurnFailure(body)
+	code, message := codexFailureCodeAndMessage(event)
+	passing := cmp.Or(code, codexFailureErrorType(event)) == "rate_limit_exceeded" && !usageLimitMessage(message)
+	status, _ := numberField(event, "status")
+	switch {
+	case usageLimitMap(event), class == codexFailureQuota && !passing:
+		return refusedSpent
+	case class == codexFailureQuota, class == codexFailureServer && status == http.StatusTooManyRequests && !capacity:
+		return refusedPausing
+	case class == codexFailureServer:
+		return refusedNoRoom
+	}
+	return notRefused
+}
+
+// codexSocketPoolFailed is codexOverloadFailure for a message on a socket: a status that is about the
+// request or the login says nothing of the model's room, unless the message names that.
+func codexSocketPoolFailed(body []byte) bool {
+	var event struct{ Status int }
+	_ = json.Unmarshal(body, &event)
+	_, capacity := codexTurnFailure(body)
+	return capacity || event.Status == 0 || codexEgressPoolFailed(event.Status)
+}
+
+// codexPauseNamed is how long the account pauses by the message that says so, 0 when it names no time. It is
+// in a field, in the headers beside the error, or in the words, where Codex itself looks for it.
+func codexPauseNamed(body []byte) time.Duration {
+	var event map[string]any
+	_ = json.Unmarshal(body, &event)
+	if named := codexRetryHintMap(event, 0); named > 0 {
+		return named
+	}
+	headers, _ := event["headers"].(map[string]any)
+	for name := range headers {
+		if seconds, ok := numberField(headers, name); ok && seconds > 0 && strings.EqualFold(name, "Retry-After") {
+			return time.Duration(seconds * float64(time.Second))
+		}
+	}
+	_, message := codexFailureCodeAndMessage(event)
+	_, words, _ := strings.Cut(strings.ToLower(message), "try again in ")
+	word, _, _ := strings.Cut(words, " ")
+	word = strings.TrimRight(word, ".,")
+	named, err := time.ParseDuration(word)
+	if err != nil {
+		named, _ = time.ParseDuration(word + "s") // "30 seconds"
+	}
+	return max(named, 0)
 }
 
 // webSocketEventType reads a JSON event's top-level "type" from the head of a

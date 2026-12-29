@@ -107,6 +107,9 @@ func TestARefusedCodexSocketIsOpenedOnTheNextAccount(t *testing.T) {
 			if _, err := store.Put("codex", "sess", "a", ""); err != nil {
 				t.Fatal(err)
 			}
+			if err := store.NoteAnswered("codex", "sess", time.Now()); err != nil { // it has its cache there
+				t.Fatal(err)
+			}
 			var pool []accounts.Account
 			var scores []selectacct.Score
 			for _, id := range []string{"a", "b"} {

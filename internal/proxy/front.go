@@ -57,6 +57,7 @@ func (s Server) NewFront(life context.Context) *relay.Front {
 		f.Leaving = s.Lifecycle.Leaving()
 		f.Draining = s.Lifecycle.Draining
 	}
+	s.Front = f // whoever carries a socket asks the boxes over it
 	f.Socket = s.carrySocket
 	f.Moved = func(in *http.Request, bytes int) { progressOf(in.Context()).moved(bytes, nil) }
 	f.Stamp = func(in *http.Request, box string, header http.Header) {
@@ -396,13 +397,16 @@ func (s Server) relayPeerSocket(r *http.Request, clientConn, peerConn *websocket
 	defer turns.releaseAll()
 	countTurns := providerForRequest(agentType, r.URL.Path) == accounts.ProviderCodex && !codexLivePath(r.URL.Path)
 	if countTurns {
-		stopWatching := turns.closeWhenRetired(func() {
+		stopWatching := turns.closeWhenRetired(false, func() {
 			closeWebSocketWithServiceRestart(clientConn, "subrouter is restarting; reconnect")
 			_ = peerConn.Close()
 		})
 		defer stopWatching()
 	}
 	var last atomic.Int64
+	var asks atomic.Value // the model of the last turn
+	asks.Store("")
+	began := false // the client has something of the answer
 	relay := func(direction string, src, dst *websocket.Conn) {
 		endFinishedTurn := func() {}
 		observeTurn := func(messageType int, body, head []byte) error {
@@ -418,18 +422,28 @@ func (s Server) relayPeerSocket(r *http.Request, clientConn, peerConn *websocket
 			}
 			switch direction {
 			case "client_to_upstream":
-				if _, start := codexWebSocketTurnStart(body, head); start && !turns.admit() {
+				model, start := codexWebSocketTurnStart(body, head)
+				if start && !turns.admit() {
 					return errWebSocketTurnRefused
 				}
+				if start && model != "" {
+					asks.Store(model)
+				}
 			case "upstream_to_client":
+				// The box has no other account for the chat, or its client would not hear of the limit. This
+				// daemon sees more of them, and gives the chat its place when it comes back.
+				if !began && codexSocketRefusal(body) == refusedSpent && s.anotherTakes(r, agentType, sessionID, asks.Load().(string)) {
+					return reopen(websocket.CloseTryAgainLater, "account quota exhausted; reconnecting with available account")
+				}
+				began = began || codexStreamVisibleOutput(body)
 				if codexWebSocketTurnFinished(body, head) {
-					endFinishedTurn = turns.finish()
+					began, endFinishedTurn = false, turns.finish()
 				}
 			}
 			return nil
 		}
 		for {
-			err := s.forwardWebSocketMessage(r.Context(), agentType, sessionID, direction, src, dst, observeTurn)
+			err := s.forwardWebSocketMessage(r.Context(), agentType, sessionID, direction, src, dst.NextWriter, observeTurn)
 			endFinishedTurn()
 			endFinishedTurn = func() {}
 			if errors.Is(err, errWebSocketTurnRefused) {
