@@ -410,7 +410,8 @@ func TestSetChangesOneSettingAndRefusesWhatWouldNotCount(t *testing.T) {
 		check func(Settings) bool
 	}{
 		{"listen", value("100.64.0.1:31415"), func(s Settings) bool { return s.Listen == "100.64.0.1:31415" }},
-		{"claim_resets", value("true"), func(s Settings) bool { return s.ClaimResets }},
+		{"claim_resets", value("true"), func(s Settings) bool { return *s.ClaimResets }},
+		{"claim_resets", value("false"), func(s Settings) bool { return !*s.ClaimResets }},
 		{"memory", value("2GiB"), func(s Settings) bool { return s.Memory == 2<<30 }},
 		{"last_day", value("36h"), func(s Settings) bool { return s.LastDay.Hours() == 36 }},
 		{"last_day", nil, func(s Settings) bool { return s.LastDay == Default().LastDay }},

@@ -551,6 +551,46 @@ func TestTheDaemonNamesWhatTheServiceStillSays(t *testing.T) {
 	}
 }
 
+// A service of upstream's may start with --reset-credit-autospend spend, which did nothing here for a while (2026-12-23 to 29). It uses
+// up what the person saved, so the log and `sr status` say so with both commands, until config.json decides, and that is stronger.
+func TestUpstreamsFlagUsesSavedResetsUntilConfigJSONDecides(t *testing.T) {
+	for _, row := range []struct {
+		flag, file string
+		uses       proxy.AutoResetMode
+		named      bool
+	}{
+		{"off", `{}`, proxy.AutoResetShadow, false},
+		{"warn", `{}`, proxy.AutoResetShadow, false},
+		{"spend", `{}`, proxy.AutoResetReal, true},
+		{"spend", `{"claim_resets":false}`, proxy.AutoResetShadow, false},
+		{"spend", `{"claim_resets":true}`, proxy.AutoResetReal, false},
+	} {
+		restoreRules(t)
+		stateDir := settingsHome(t)
+		putFile(t, config.PathIn(stateDir), row.file)
+		log := captureDefaultLog(t)
+		w := ranWith(t, "--sessions", filepath.Join(stateDir, "sessions.json"), "--reset-credit-autospend", row.flag)
+		is := func(when string, uses proxy.AutoResetMode, named bool) {
+			t.Helper()
+			said := strings.Join(settingsNotes(w.settingsReport(), "sr"), "\n")
+			if mode, _ := proxy.AutoReset(); mode != uses || strings.Contains(said, "sr config set claim_resets true`") != named || strings.Contains(said, "sr config set claim_resets false`") != named {
+				t.Errorf("--reset-credit-autospend %s, %s, %s: mode %v, want %v, and sr status says %q", row.flag, row.file, when, mode, uses, said)
+			}
+		}
+		is("at the start", row.uses, row.named)
+		if lines := strings.Count(log.String(), "--reset-credit-autospend"); lines != map[bool]int{true: 1}[row.named] {
+			t.Errorf("--reset-credit-autospend %s, %s: the start names it in %d lines:\n%s", row.flag, row.file, lines, log)
+		}
+		for value, uses := range map[string]proxy.AutoResetMode{"false": proxy.AutoResetShadow, "true": proxy.AutoResetReal} {
+			if err := config.Change(stateDir, "claim_resets", func(s *config.Settings) error { return config.Set(s, "claim_resets", &value) }); err != nil {
+				t.Fatal(err)
+			}
+			w.takeSettings()
+			is("after sr config set claim_resets "+value, uses, false)
+		}
+	}
+}
+
 // An address that the service file and config.json name alike is no setting that is left out.
 func TestAnAddressThatBothNameIsNoWarning(t *testing.T) {
 	restoreRules(t)
