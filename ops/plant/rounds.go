@@ -311,9 +311,8 @@ const (
 	enough = 5    // small tests that see a fault: with more, no one of them decides
 )
 
-// plant plays the faults of this part until the time is over or the number is reached. Two rows of them take turns, so
-// that each gets half of the time. The even one has a fault of each function before it has a second one of any. The keen
-// one begins with those that decide the most for the least time: few tests meet them, and no story.
+// plant plays the faults of this part until the time is over or the number is reached. Two rows of them take turns. The
+// even one has a fault of each function before it has a second one of any, and gets a quarter of the time. The keen one begins with those that decide the most for the least time: few tests meet them, and no story.
 func (l *lab) plant(part string, k, of int, until time.Time, most int, netSeconds float64) error {
 	j, err := open(l.in("rounds-" + part + ".jsonl"))
 	if err != nil {
@@ -381,7 +380,7 @@ func (l *lab) plant(part string, k, of int, until time.Time, most int, netSecond
 			f, shifts = shifts[0], shifts[1:]
 			return f, 0
 		}
-		if spent[1] < spent[0] {
+		if spent[1] < 3*spent[0] {
 			row = 1
 		}
 		rows := [2]*[]*fault{&even, &keenest}
