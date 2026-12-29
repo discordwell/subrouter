@@ -1,7 +1,7 @@
 package proxy
 
 import (
-	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,38 +12,18 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
 // clockUsageTransport answers the sweep's usage GET with windows whose resets
 // are relative to the CURRENT clock -- inside a synctest bubble that is the
 // fake clock.
-//
-// It records when it answers each upstream usage GET, so a test can hold the
-// refresh cadence to the upstream budget the shared window cache enforces.
-type clockUsageTransport struct {
-	fetches *usageFetchLog
-}
+type clockUsageTransport struct{}
 
-type usageFetchLog struct {
-	mu sync.Mutex
-	at []time.Time
-}
-
-func (l *usageFetchLog) times() []time.Time {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return append([]time.Time(nil), l.at...)
-}
-
-func (c clockUsageTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+func (clockUsageTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := req.Context().Err(); err != nil {
 		return nil, err
-	}
-	if c.fetches != nil && strings.HasSuffix(req.URL.Path, "/oauth/usage") {
-		c.fetches.mu.Lock()
-		c.fetches.at = append(c.fetches.at, time.Now())
-		c.fetches.mu.Unlock()
 	}
 	now := time.Now().UTC()
 	body := fmt.Sprintf(`{"five_hour":{"utilization":10.0,"resets_at":%q},"seven_day":{"utilization":5.0,"resets_at":%q}}`,
@@ -51,140 +31,98 @@ func (c clockUsageTransport) RoundTrip(req *http.Request) (*http.Response, error
 	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}, nil
 }
 
-// readsHarness is a daemon reduced to the three things that decide when a
-// provider's usage is read: selection (refresh-if-stale), usage-status reads, and
-// the clock. Everything runs inside a
-// synctest bubble, so the real constants -- a 30 s UsageScoreTTL, the 30 s
-// sweep cache, the 2 min usage-window cache -- run unscaled.
-type readsHarness struct {
-	t      *testing.T
-	server Server
-}
-
-func newReadsHarness(t *testing.T, transport http.RoundTripper) *readsHarness {
-	t.Helper()
-	ref := cacheTestAccountRef(t, transport)
-	loaded, err := loadAccountRefAccounts(ref.store, ref.claudeStore, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ref.accounts = loaded
-	return &readsHarness{
-		t: t,
-		server: Server{
-			AccountRef:    ref,
-			SchedulerRef:  selectacct.NewSchedulerRef(selectacct.Scheduler{}),
-			UsageScoreTTL: 30 * time.Second,
-		},
-	}
-}
-
-// readStatus is one GET /_subrouter/usage-status, the same handler the peer's
-// capacity probe reaches on the public listener. Safe off the test goroutine.
-func (h *readsHarness) readStatus() {
-	rec := httptest.NewRecorder()
-	h.server.handleUsageStatus(rec, httptest.NewRequest(http.MethodGet, "/_subrouter/usage-status", nil))
-	if rec.Code != http.StatusOK {
-		h.t.Errorf("usage-status = %d %q", rec.Code, rec.Body.String())
-	}
-}
-
-// run drives traffic (one request every requestEvery, each on its own
-// goroutine, so requests keep arriving while one of them is inside a slow
-// refresh, as they do in production) and, when readEvery > 0, a reader on its
-// own goroutine, for span of simulated time. It primes the daemon the way a
-// running one is: one status sweep and one completed scheduled refresh.
-func (h *readsHarness) run(requestEvery, readEvery, span time.Duration) {
-	h.readStatus()
-	h.server.SchedulerRef.SetUpdatedAt(time.Time{})
-	h.server.refreshUsageScoresIfStale(context.Background())
-
-	stop := make(chan struct{})
-	var readers sync.WaitGroup
-	if readEvery > 0 {
-		readers.Add(1)
-		go func() {
-			defer readers.Done()
-			for {
-				select {
-				case <-stop:
-					return
-				case <-time.After(readEvery):
-					h.readStatus()
-				}
-			}
-		}()
-	}
-	var requests sync.WaitGroup
-	for elapsed := requestEvery; elapsed <= span; elapsed += requestEvery {
-		time.Sleep(requestEvery)
-		requests.Add(1)
-		go func() {
-			defer requests.Done()
-			h.server.refreshUsageScoresIfStale(context.Background())
-		}()
-	}
-	close(stop)
-	readers.Wait()
-	requests.Wait()
-}
-
-// The usage endpoints rate-limit per IP, and a burst of 429s once zeroed healthy
-// scores. However often usage-status is read, by a page, a script or another box, and
-// while requests refresh the scores every 30 s, an account is fetched upstream only
-// when its entry in the window cache expires: at most once per usageWindowsTTL, and by
-// each of the two at that instant. The budget is not met by a refresh that never runs.
+// The providers limit how often their usage pages may be read. However often somebody
+// looks at this machine's page, and the status line of an open window looks every 30 s, each
+// login is asked once in usageWindowsTTL by the page and the scoring together, and a key once
+// in usageStatusCacheTTL. On 2026-12-28 a Codex login was asked 25 times in ten minutes. What
+// the answer says beside the meters reaches the page whoever asked.
 func TestFrequentUsageStatusReadsDoNotMultiplyUpstreamUsageFetches(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		readEvery time.Duration
-	}{
-		{name: "no status reader", readEvery: 0},
-		{name: "reads every 10s", readEvery: 10 * time.Second},
-		{name: "reads every second", readEvery: time.Second},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	const turnEvery, span = 2 * time.Second, 10 * time.Minute
+	for _, readEvery := range []time.Duration{0, 10 * time.Second, 40 * time.Second} {
+		t.Run(fmt.Sprintf("read every %s", readEvery), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				fetches := &usageFetchLog{}
-				h := newReadsHarness(t, clockUsageTransport{fetches: fetches})
+				asked := &askedByHost{}
+				ref := cacheTestAccountRef(t, asked)
+				if err := ref.store.SaveStored(proxyStoredOAuthAccount("codex@example.com", "live", time.Now().Add(240*time.Hour))); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := ref.store.AddAPIKeyForProvider("key", "secret", accounts.ProviderOpenRouter); err != nil {
+					t.Fatal(err)
+				}
+				ref.apiKeyUpstreams = map[accounts.Provider]string{accounts.ProviderOpenRouter: "https://openrouter.test/api/v1"}
+				loaded, err := loadAccountRefAccounts(ref.store, ref.claudeStore, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ref.accounts = loaded
+				server := Server{AccountRef: ref, SchedulerRef: selectacct.NewSchedulerRef(selectacct.Scheduler{}), UsageScoreTTL: 30 * time.Second}
 
-				const requestEvery, span = 2 * time.Second, 10 * time.Minute
-				h.run(requestEvery, tc.readEvery, span)
+				var page []AccountUsageStatus
+				for at := time.Duration(0); at < span; at += turnEvery {
+					server.refreshUsageScoresIfStale(t.Context())
+					if readEvery > 0 && at%readEvery == 0 {
+						rec := httptest.NewRecorder()
+						server.handleUsageStatus(rec, httptest.NewRequest(http.MethodGet, "/_subrouter/usage-status", nil))
+						if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+							t.Fatal(err)
+						}
+					}
+					time.Sleep(turnEvery)
+				}
 
-				// Group the upstream GETs into occasions: fetches at one
-				// instant are concurrent misses of one expired entry.
-				var occasions []time.Time
-				perOccasion := map[time.Time]int{}
-				for _, at := range fetches.times() {
-					if perOccasion[at] == 0 {
-						occasions = append(occasions, at)
-					}
-					perOccasion[at]++
-				}
-				for i := 1; i < len(occasions); i++ {
-					if gap := occasions[i].Sub(occasions[i-1]); gap < usageWindowsTTL {
-						t.Fatalf("upstream usage fetched again %s after the last fetch (window cache %s): "+
-							"a usage-status read or the scheduled refresh went around the shared window cache; "+
-							"fetch occasions %v", gap, usageWindowsTTL, occasions)
+				logins := int(span / usageWindowsTTL)
+				for _, host := range []string{"api.anthropic.com/api/oauth/usage", "chatgpt.com/backend-api/wham/usage"} {
+					if n := asked.count(host); n < logins-1 || n > logins+1 {
+						t.Errorf("%s was asked %d times in %s, want about %d", host, n, span, logins)
 					}
 				}
-				// Priming plus one per window-cache lifetime across the span.
-				if budget := int(span/usageWindowsTTL) + 1; len(occasions) > budget {
-					t.Fatalf("%d upstream usage fetch occasions for one account over %s (budget %d, one per %s)",
-						len(occasions), span, budget, usageWindowsTTL)
+				keys := 0
+				if readEvery > 0 {
+					keys = int(span/max(readEvery, usageStatusCacheTTL)) + 1
 				}
-				for at, n := range perOccasion {
-					// One per consumer that can miss an expired entry at once:
-					// the read's sweep and the scheduled refresh.
-					if n > 2 {
-						t.Fatalf("%d concurrent upstream usage fetches for one account at %s: more than one per consumer",
-							n, at.Format(time.TimeOnly))
+				if n := asked.count("openrouter.test/api/v1/key"); n > keys || readEvery > 0 && n == 0 {
+					t.Errorf("the key was asked for %d times in %s, want at most %d", n, span, keys)
+				}
+				for _, row := range page {
+					if row.ID == "codex@example.com" && (row.Credits == nil || row.Credits.Balance != fmt.Sprint(asked.count("chatgpt.com/backend-api/wham/usage")) ||
+						row.PlanType != "plus" || row.ComplimentaryReset == nil || *row.ComplimentaryReset.Remaining != 3) {
+						t.Errorf("the page lacks the credits, the plan or the resets of the last answer: %+v", row)
 					}
 				}
-				if least := int(span / usageWindowsTTL); len(occasions) < least {
-					t.Fatalf("usage was fetched %d times over %s, want it as fresh as the window cache allows (%d)", len(occasions), span, least)
+				if readEvery > 0 && len(page) != 3 {
+					t.Errorf("%d rows on the page, want 3", len(page))
 				}
 			})
 		})
 	}
+}
+
+// askedByHost answers each usage page with figures of the moment and counts its requests. The
+// balance on OpenAI's page is the number of the request.
+type askedByHost struct {
+	mu sync.Mutex
+	n  map[string]int
+}
+
+func (a *askedByHost) count(page string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.n[page]
+}
+
+func (a *askedByHost) RoundTrip(req *http.Request) (*http.Response, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.n == nil {
+		a.n = map[string]int{}
+	}
+	page := req.URL.Host + req.URL.Path
+	a.n[page]++
+	if page != "chatgpt.com/backend-api/wham/usage" {
+		return clockUsageTransport{}.RoundTrip(req)
+	}
+	body := fmt.Sprintf(`{"plan_type":"plus","credits":{"has_credits":true,"balance":"%d"},"rate_limit_reset_credits":{"available_count":3},
+		"rate_limit":{"allowed":true,"primary_window":{"used_percent":10,"limit_window_seconds":604800,"reset_after_seconds":300000,"reset_at":%d}}}`,
+		a.n[page], time.Now().Add(300000*time.Second).Unix())
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: req}, nil
 }

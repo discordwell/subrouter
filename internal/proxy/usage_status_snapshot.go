@@ -184,6 +184,11 @@ func (r *AccountRef) restoreUsageStatusSnapshot() {
 		}
 	}
 	r.usageWindowsMu.Unlock()
+	for _, status := range rows {
+		if account, ok := accountByKey[string(status.Provider)+"\x00"+status.ID]; ok && !status.UsageFetchedAt.IsZero() {
+			r.keepUsageBeside(account, usageBeside{at: status.UsageFetchedAt, plan: status.PlanType, credits: status.Credits, reset: status.ComplimentaryReset})
+		}
+	}
 }
 
 func (r *AccountRef) persistUsageStatusSnapshot(statuses []AccountUsageStatus) {

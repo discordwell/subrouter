@@ -349,10 +349,10 @@ func claimedLeft(block *accounts.ComplimentaryResetInfo, kind string) int {
 // blockOn is the block c sets on row, an account's usage row (nil when the
 // account has none), and whether it is the block from the claim: that block
 // until a reading replaces it, then, for Codex, the reading on a row that no
-// read since the claim measured. A Codex row's count comes only from the
-// sweep's own read, so the row of a sweep that was refused carries a count from
-// before the claim, while the redeem's own read after the consume holds the
-// count since (§102.2, part I). A Claude
+// read since the claim measured. A Codex row's count comes with its meters
+// from the usage page, so the row of a sweep that was refused carries a count
+// from before the claim, while the redeem's own read after the consume holds
+// the count since (§102.2, part I). A Claude
 // claim's read reaches the row through the usage cache the sweep serves. Nil
 // when the row's own block stands.
 func (c *claimedReset) blockOn(row *AccountUsageStatus) (*accounts.ComplimentaryResetInfo, bool) {

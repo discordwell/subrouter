@@ -155,23 +155,12 @@ func planChangeUsageStatusRow(t *testing.T, server Server, id string) AccountUsa
 	return AccountUsageStatus{}
 }
 
-// The scheduler's sweep and the usage-status sweep each read usage with the
-// rejected token before either renews it. OpenAI rotates the refresh token on
-// use, so the chain must be renewed once, and the scheduler scores the
-// account on the renewed token's usage.
+// The scheduler's sweep and the usage-status sweep meet the rejected token at the
+// same time. OpenAI rotates the refresh token on use, so the chain must be renewed
+// once, and both go by the renewed token's usage.
 func TestConcurrentSweepsRenewARejectedCodexTokenOnce(t *testing.T) {
 	openai := newPlanChangeOpenAI(t, codexTokenExpiredBody)
-	bothRejected := make(chan struct{})
-	openai.beforeRejecting = func(req *http.Request, rejections int) {
-		if rejections == 2 {
-			close(bothRejected)
-		}
-		select {
-		case <-bothRejected:
-		case <-req.Context().Done():
-		case <-time.After(5 * time.Second):
-		}
-	}
+	openai.beforeRejecting = func(*http.Request, int) { time.Sleep(100 * time.Millisecond) }
 	server, pool := newPlanChangeServer(t, openai)
 	email := openai.stored.Email
 
@@ -190,8 +179,8 @@ func TestConcurrentSweepsRenewARejectedCodexTokenOnce(t *testing.T) {
 		t.Fatalf("scheduler sweep score: known=%v fresh=%v headroom=%v, want fresh with headroom 0.80 (min of 1-0.10 and 1-0.20)",
 			ok, score.Fresh, score.Headroom)
 	}
-	if row.Error != "" {
-		t.Fatalf("usage-status row error = %q, want none", row.Error)
+	if row.Error != "" || !row.Refreshed || row.PlanType != "pro" {
+		t.Fatalf("usage-status row error = %q, refreshed %v, plan %q, want the renewed login's answer", row.Error, row.Refreshed, row.PlanType)
 	}
 	if tokenCalls, _ := openai.counts(); tokenCalls != 1 {
 		t.Fatalf("token endpoint calls = %d, want 1 across both sweeps", tokenCalls)

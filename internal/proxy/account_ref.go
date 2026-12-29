@@ -62,6 +62,7 @@ type AccountRef struct {
 	usageWindowsFlights  map[string]*usageWindowsFlight
 	usageWindowsLatest   map[string]string
 	usageWindowsFailures map[string]usageWindowsFailure
+	usageBesides         map[string]usageBeside
 	claudeSupplemental   map[string]claudeSupplementalUsage
 	// claudeQuotaProbeAt rate-limits forced Messages header probes used to
 	// reverify a weekly-cooked account while its usage endpoint is throttled.

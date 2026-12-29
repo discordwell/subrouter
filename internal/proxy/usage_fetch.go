@@ -51,8 +51,11 @@ func (r *AccountRef) fetchAccountUsageLive(ctx context.Context, client *http.Cli
 				return nil, nil, true, fmt.Errorf("%w for provider %q", errOAuthUsageUnavailable, account.Provider)
 			}
 			started := time.Now()
-			_, windows, err := usageSource.FetchUsage(ctx, client, account)
+			plan, windows, err := usageSource.FetchUsage(ctx, client, account)
 			r.hearLogin(account, err, started)
+			if err == nil {
+				r.keepUsageBeside(account, usageBeside{at: started, plan: plan})
+			}
 			return windows, nil, true, err
 		}
 	}
@@ -183,7 +186,40 @@ func (r *AccountRef) fetchCodexPage(ctx context.Context, client *http.Client, ac
 	return details, err
 }
 
-// fetchCodexUsageDetails is both sweeps' read of a Codex OAuth account's
+// usageBeside is what an account's last usage answer said beside its meters, which the
+// window cache does not keep. at is when that answer was asked for.
+type usageBeside struct {
+	at      time.Time
+	of      string // the provider's own id of the account: a login to another one shares nothing
+	plan    string
+	credits *accounts.CreditsInfo
+	reset   *accounts.ComplimentaryResetInfo
+}
+
+func (r *AccountRef) keepUsageBeside(account accounts.Account, said usageBeside) {
+	key := account.ID + "\x00" + string(accountProviderOrCodex(account))
+	said.of = account.AccountID
+	r.usageWindowsMu.Lock()
+	defer r.usageWindowsMu.Unlock()
+	if known := r.usageBesides[key]; known.of == said.of && known.at.After(said.at) {
+		return
+	}
+	if r.usageBesides == nil {
+		r.usageBesides = map[string]usageBeside{}
+	}
+	r.usageBesides[key] = said
+}
+
+// showUsageBeside puts what the account's last usage answer said beside its meters on row.
+func (r *AccountRef) showUsageBeside(row *AccountUsageStatus, account accounts.Account) {
+	r.usageWindowsMu.Lock()
+	defer r.usageWindowsMu.Unlock()
+	if said, ok := r.usageBesides[account.ID+"\x00"+string(accountProviderOrCodex(account))]; ok && said.of == account.AccountID {
+		row.PlanType, row.Credits, row.ComplimentaryReset = said.plan, said.credits, said.reset
+	}
+}
+
+// fetchCodexUsageDetails is the daemon's read of a Codex OAuth account's
 // usage. When OpenAI refuses it with token_expired, which it does days before
 // the JWT exp after a ChatGPT plan change, it renews that account's stored
 // chain and reads once more with the new token. The bool reports whether this
@@ -200,6 +236,7 @@ func (r *AccountRef) fetchCodexUsageDetails(ctx context.Context, client *http.Cl
 		}
 		if err == nil {
 			r.history().observe(account, details.Windows, started)
+			r.keepUsageBeside(account, usageBeside{at: started, plan: details.PlanType, credits: details.Credits, reset: details.ComplimentaryReset})
 			r.noteResetBlockRead(accounts.ProviderCodex, account.ID, details.ComplimentaryReset, started, blockReadPathOf(ctx))
 		}
 	}

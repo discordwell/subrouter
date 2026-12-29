@@ -259,7 +259,7 @@ func TestUsageStatusesLiveRotatesStarvedTailAcrossSweeps(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 			defer cancel()
 			for _, status := range ref.usageStatusesLive(ctx) {
-				if status.Provider == accounts.ProviderCodex && status.Error != "context deadline exceeded" {
+				if status.Provider == accounts.ProviderCodex && status.AuthValid {
 					out[status.ID] = true
 				}
 			}
