@@ -459,7 +459,7 @@ func (t afterClaimTransport) RoundTrip(req *http.Request) (*http.Response, error
 	sent := time.Now()
 	response, err := t.send(req)
 	server := t.attempt.server
-	if err != nil || !t.attempt.replayable() || !refusedForALimit(t.account, response) {
+	if err != nil || !t.attempt.replayable() || !refusedForALimit(t.account, t.attempt.poolModel, response) {
 		return response, err
 	}
 	if !server.AccountRef.claimedBefore(t.account, sent) && !(t.attempt.forwarded && t.claims(req.Context(), response)) {
@@ -525,14 +525,14 @@ func (t afterClaimTransport) claims(ctx context.Context, response *http.Response
 	return answered && result.servesInPlace()
 }
 
-// refusedForALimit reports an answer that says a limit of account is used up. A turn
+// refusedForALimit reports an answer that says a limit of account for poolModel is used up. A turn
 // that Anthropic served from paid usage says so too, and has been answered.
-func refusedForALimit(account accounts.Account, response *http.Response) bool {
+func refusedForALimit(account accounts.Account, poolModel string, response *http.Response) bool {
 	switch {
 	case response == nil || response.StatusCode != http.StatusTooManyRequests:
 		return false
 	case accountProviderOrCodex(account) == accounts.ProviderClaude:
-		return claudeResponseRejected(response.Header)
+		return claudeResponseRejectedForPool(response.Header, poolModel)
 	}
 	return usageLimitJSON(peekResponseBodyPrefix(response))
 }

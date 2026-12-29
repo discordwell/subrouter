@@ -95,23 +95,6 @@ func claudeUnifiedStatus(header http.Header) string {
 	return strings.ToLower(strings.TrimSpace(claudeHeaderGet(header, "anthropic-ratelimit-unified-status")))
 }
 
-// claudeResponseRejected reports whether Anthropic flagged the account as out of
-// quota for this response, even if it answered 200 via overage.
-func claudeResponseRejected(header http.Header) bool {
-	if claudeUnifiedStatus(header) == "rejected" {
-		return true
-	}
-	// Anthropic sometimes omits the aggregate status on a 429 while still
-	// reporting an authoritative rejected account window. Treat those headers
-	// as quota evidence too, so the controller can stop retrying a cooked pool.
-	for _, prefix := range []string{"5h", "7d", "7d_oi"} {
-		if strings.EqualFold(strings.TrimSpace(claudeHeaderGet(header, "anthropic-ratelimit-unified-"+prefix+"-status")), "rejected") {
-			return true
-		}
-	}
-	return false
-}
-
 // claudeQuotaWindowPrefixForPool maps the requested Claude model family to
 // exactly one optional weekly quota window. Versioned models, aliases and
 // extended-context names are normalized by the existing pool classifier.
@@ -128,9 +111,11 @@ func claudeQuotaWindowPrefixForPool(poolModel string) string {
 	}
 }
 
-// claudeResponseRejectedForPool never treats a *different model family's*
-// rejected weekly bucket as failure of this request. In contrast, the
-// account-wide windows and aggregate rejection always apply to the request.
+// claudeResponseRejectedForPool reports whether Anthropic flagged the account as
+// out of quota for a request of poolModel, even if it answered 200 via overage. A
+// *different model family's* rejected weekly bucket is no failure of this
+// request; the account-wide windows and the aggregate rejection always are, also
+// where a 429 names the window and leaves the aggregate out.
 // Provider status 429 is handled separately by claudeAccountUnusableStatus.
 func claudeResponseRejectedForPool(header http.Header, poolModel string) bool {
 	if claudeUnifiedStatus(header) == "rejected" {
