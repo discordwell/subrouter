@@ -2,8 +2,11 @@ package proxy
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -26,13 +29,17 @@ func twoResets(used float64, ends time.Duration) *claudeClaimProfile {
 // byHand is `sr claude reset held` at the daemon, by somebody who saw its row as
 // seen, if that is given.
 func (d *claudeClaimDaemon) byHand(seen ...*SeenReset) ClaudeResetResponse {
+	var saw *SeenReset
+	if len(seen) > 0 {
+		saw = seen[0]
+	}
+	return d.asksFor("held", saw)
+}
+
+func (d *claudeClaimDaemon) asksFor(account string, seen *SeenReset) ClaudeResetResponse {
 	d.t.Helper()
 	claim := false
-	request := ClaudeResetRequest{Account: "held", ConfirmAccount: "held", DryRun: &claim}
-	if len(seen) > 0 {
-		request.Seen = seen[0]
-	}
-	response, _ := d.server.claudeReset(d.t.Context(), d.t.Context(), request)
+	response, _ := d.server.claudeReset(d.t.Context(), d.t.Context(), ClaudeResetRequest{Account: account, ConfirmAccount: account, DryRun: &claim, Seen: seen})
 	return response
 }
 
@@ -100,11 +107,24 @@ func TestTheNextWhoAsksHearsWhatBecameOfAClaim(t *testing.T) {
 			ends()
 			return f.daemon(t, disk)
 		},
+		// The record as the build of 2026-12-29 leaves it. The next version finds it under this name and reads these fields.
+		"by hand, the answer got lost, and the daemon was updated": func(t *testing.T, f *claudeClaimFake, d *claudeClaimDaemon) *claudeClaimDaemon {
+			f.unheard(d, func() { d.byHand() })
+			disk := t.TempDir()
+			if err := errors.Join(os.Mkdir(filepath.Join(disk, "auto-reset"), 0o700), os.WriteFile(filepath.Join(disk, "auto-reset", "d7e41b7294d350a2.json"), fmt.Appendf(nil,
+				`{"provider":"claude","account":"held","kind":"week","reset":"week_reset_0","expires_at":%q,"meters":["week"],"started_at":%[2]q,"finished":true,"sent":true,
+				"request":%[3]q,"sent_at":%[2]q,"organization":"org-held-0001","left":1,"by_hand":true,"untold":true,"back_used":20}`,
+				rfc3339(f.profiles["held"].ends), rfc3339(time.Now()), f.requests[0]), 0o600)); err != nil {
+				t.Fatal(err)
+			}
+			return f.daemon(t, disk)
+		},
 	} {
 		t.Run(who, func(t *testing.T) {
 			f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": twoResets(40, 59*time.Minute)})
 			d = first(t, f, d)
-			if told := d.byHand(); told.Claimed || !told.FoundUsed || !told.Lost.Before || told.Lost.Automatic != strings.HasPrefix(who, "the daemon") {
+			// The record is the account's, also for somebody who calls it by its address.
+			if told := d.asksFor("held@example.com", nil); told.Claimed || !told.FoundUsed || !told.Lost.Before || told.Lost.Automatic != strings.HasPrefix(who, "the daemon") {
 				t.Errorf("the next who asks is told %+v, want that the reset is used, and by whom", told)
 			}
 			f.wantClaims("before somebody asks for the next one", 1)
