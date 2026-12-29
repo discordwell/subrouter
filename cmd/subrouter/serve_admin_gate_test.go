@@ -12,10 +12,11 @@ import (
 
 // On 2026-08-13 a box served every subscription to a whole tailnet for a day, since it had no token for turns and nothing said so. So a
 // daemon does not start on an address of other machines until there is a token for them, or somebody says that it needs none, and it
-// says what helps. This machine's own address needs none. That there is no administrator's token is no reason to refuse (owner
+// says what helps. One that has run out counts, or this machine's own agents had no daemon either after the next restart. This
+// machine's own address needs none. That there is no administrator's token is no reason to refuse (owner
 // decision 8, 2026-09-24). A setting that is none ends each start that gets past the gate, before it opens a door.
 func TestAnAddressOfOtherMachinesNeedsAToken(t *testing.T) {
-	const token, optOut = "a token", "--allow-unauthenticated-proxy"
+	const token, spent, optOut = "a token", "a token that was good once", "--allow-unauthenticated-proxy"
 	for _, c := range []struct {
 		listen, with string
 		starts       bool
@@ -32,6 +33,7 @@ func TestAnAddressOfOtherMachinesNeedsAToken(t *testing.T) {
 		{"[::1]:0", "", true},
 		{"100.64.0.5:0", token, true},
 		{"0.0.0.0:0", token, true},
+		{"100.64.0.5:0", spent, true},
 		{"100.64.0.5:0", optOut, true},
 	} {
 		t.Run(c.listen+" "+c.with, func(t *testing.T) {
@@ -42,8 +44,13 @@ func TestAnAddressOfOtherMachinesNeedsAToken(t *testing.T) {
 			t.Setenv("SUBROUTER_CLOUD_CONFIG", filepath.Join(dir, "cloud.json"))
 			putFile(t, config.PathIn(dir), `{"listen":"`+c.listen+`"}`)
 			switch c.with {
-			case token:
-				if _, _, err := (accesstoken.Store{Path: accesstoken.PathIn(dir)}).Mint("laptop", accesstoken.RolePeer, time.Now().Add(time.Hour)); err != nil {
+			case token, spent:
+				minted := time.Now()
+				if c.with == spent {
+					minted = minted.Add(-2 * time.Hour)
+				}
+				store := accesstoken.Store{Path: accesstoken.PathIn(dir), Now: func() time.Time { return minted }}
+				if _, _, err := store.Mint("laptop", accesstoken.RolePeer, minted.Add(time.Hour)); err != nil {
 					t.Fatal(err)
 				}
 			case optOut:
