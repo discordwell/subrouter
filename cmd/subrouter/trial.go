@@ -80,6 +80,9 @@ func (t *trial) good(now time.Time) bool {
 	return (t.mute || !t.shown.IsZero()) && (lasted >= trialMost || lasted >= trialLeast && t.saw.Turns >= trialEnough)
 }
 
+// nothingShows is in the words on a build that has served nobody yet, by which sr update knows it, also from another machine.
+const nothingShows = "nothing shows yet that it serves"
+
 // words is what sr update says of a build that stays.
 func (t *trial) words(now time.Time) string {
 	if t.mute {
@@ -91,7 +94,7 @@ func (t *trial) words(now time.Time) string {
 	}
 	said := since + " it " + t.saw.Says
 	if t.shown.IsZero() {
-		said += ". So nothing shows yet that it serves"
+		return said + t.few() + ". So " + nothingShows
 	} else if len(t.served) == 0 {
 		said += ". The build before does not say whom it had served, so only what befalls everybody counts"
 	}

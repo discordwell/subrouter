@@ -1147,8 +1147,8 @@ func TestABuildThatKeepsDyingMakesWay(t *testing.T) {
 		}
 	}
 	anHourLater()
-	m.good(t, "v9.9.2 serves now, .* Back to v9.9.1: .*", m.build(t, "v9.9.2", ""))
-	m.good(t, "v9.9.3 serves now, .* Back to v9.9.1: .*", m.build(t, "v9.9.3", ""))
+	m.good(t, "v9.9.2 serves now, .*\nBack to v9.9.1: .*", m.build(t, "v9.9.2", ""))
+	m.good(t, "v9.9.3 serves now, .*\nBack to v9.9.1: .*", m.build(t, "v9.9.3", ""))
 	m.has(t, "subrouter v9.9.3, subrouter.previous v9.9.1")
 	anHourLater()
 	for range 4 { // it served for its hour, so it is started again each time
@@ -1156,7 +1156,7 @@ func TestABuildThatKeepsDyingMakesWay(t *testing.T) {
 			t.Fatalf("a good build made way: %+v", now)
 		}
 	}
-	m.good(t, "v9.9.4 serves now, .* Back to v9.9.3: .*", m.build(t, "v9.9.4", ""))
+	m.good(t, "v9.9.4 serves now, .*\nBack to v9.9.3: .*", m.build(t, "v9.9.4", ""))
 	m.has(t, "subrouter v9.9.4, subrouter.previous v9.9.3")
 	m.serves(t, "on trial")
 	m.supervisedBy(t, m.program)
@@ -1184,7 +1184,7 @@ func TestABuildThatKeepsDyingMakesWay(t *testing.T) {
 	}
 
 	// The mended one gets the program's name, and the one that served is still there to go back to.
-	m.good(t, "v9.9.5 serves now, .* Back to v9.9.3: .*", m.build(t, "v9.9.5", ""))
+	m.good(t, "v9.9.5 serves now, .*\nBack to v9.9.3: .*", m.build(t, "v9.9.5", ""))
 	m.has(t, "subrouter v9.9.5, subrouter.previous v9.9.3")
 	m.serves(t, "on trial")
 	m.until(t, "with nothing to say after a good update", func(now supervisorControlStatus) bool { return len(now.Says) == 0 })
@@ -1266,16 +1266,16 @@ func TestABuildThatNobodyHasJudgedStaysOnTrial(t *testing.T) {
 		t.Skip("not with -short: several real updates")
 	}
 	t.Parallel()
-	const bad, unknown = `it does not serve its clients: it fails 1 of 1 callers who had been served \(it answered 0 turns, refused \d+ itself\)`, `it was asked for nothing\. So nothing shows yet that it serves, and its trial goes on \(sr status\)`
+	const bad, unknown = `it does not serve its clients: it fails 1 of 1 callers who had been served \(it answered 0 turns, refused \d+ itself\)`, "\n" + `(In its first \d+ seconds|Since \d\d:\d\d) it was asked for nothing\. So nothing shows yet that it serves\. Its supervisor goes on looking, and takes it back if it is no good\. Until somebody was served, .(sudo )?sr status. on the same machine says that nothing shows yet`
 	m := updatable(t, machineOf{provider: friendlyProvider(t).URL})
 	m.onTrial(t)
 	m.serves(t, "at first")
-	m.good(t, `(?s)v9.9.2 serves now, .*`+unknown+`\. Back to v9.9.1: .*`, m.build(t, "v9.9.2", "refuses"))
+	m.good(t, `v9.9.2 serves now, [^\n]*\nBack to v9.9.1: sr update previous`+unknown, m.build(t, "v9.9.2", "refuses"))
 	m.until(t, "saying that nothing shows yet", func(now supervisorControlStatus) bool {
 		return len(now.Says) == 1 && regexp.MustCompile(`^Nothing shows yet that v9\.9\.2 serves its clients\. Since \d\d:\d\d it was asked for nothing$`).MatchString(now.Says[0])
 	})
-	m.good(t, `v9.9.2 serves already\. Nothing changed\. .*`+unknown, m.build(t, "v9.9.2", "refuses"))
-	m.good(t, `(?s)v9.9.3 serves now, .*`+unknown+`\. Back to v9.9.1: .*`, m.build(t, "v9.9.3", "refuses")) // against whom v9.9.1 had served
+	m.good(t, `v9.9.2 serves already\. Nothing changed`+unknown, m.build(t, "v9.9.2", "refuses"))
+	m.good(t, `v9.9.3 serves now, [^\n]*\nBack to v9.9.1: sr update previous`+unknown, m.build(t, "v9.9.3", "refuses")) // against whom v9.9.1 had served
 	_ = m.cmd.Process.Signal(syscall.SIGTERM)
 	<-m.exited
 	if m.start() {
@@ -1318,7 +1318,7 @@ func TestAnUpdateAndAPersonBesideIt(t *testing.T) {
 			t.Errorf("a setting is not applied: %v %v", response, err)
 		}
 	})
-	m.says(t, said, err, true, "(?s)v9.9.2 serves now, .* Back to v9.9.1: sr update previous")
+	m.says(t, said, err, true, "(?s)v9.9.2 serves now, .*\nBack to v9.9.1: sr update previous\n.*")
 	m.has(t, "subrouter v9.9.2, subrouter.previous v9.9.1")
 	if now := getSupervisorStatus(t, m.control); now.Worker.File != fileID(m.program) {
 		t.Errorf("another build serves: %+v", now)
@@ -1494,7 +1494,7 @@ func TestUpdateToARelease(t *testing.T) {
 		"The build of fedcba987654 is not there yet \\(.*404 Not Found\\). This waits for it\nv9.9.10 serves now, .*", "main")
 	// The next one breaks the tests. Nobody watches what main puts on every machine, so that is not it.
 	heads.Store([3]string{broken, broken, newest})
-	m.good(t, "The tests of badbadbadbad, the newest commit, are red. So this takes fedcba987654, the newest whose tests are green\nv9.9.10 serves already. Nothing changed. .* it was asked for nothing. So nothing shows yet that it serves, and .*", "main")
+	m.good(t, "The tests of badbadbadbad, the newest commit, are red. So this takes fedcba987654, the newest whose tests are green\nv9.9.10 serves already. Nothing changed\n[^\n]* it was asked for nothing. So nothing shows yet that it serves. Its supervisor goes on looking, .*", "main")
 	m.refused(t, "GitHub has no build of abcdef0. .*", "abcdef0")
 	m.has(t, "subrouter v9.9.10, subrouter.previous v9.9.1")
 }
@@ -1701,10 +1701,22 @@ exec sh -c "$3"
 		}
 	}
 	const back, forth = "subrouter v9.9.1, subrouter.previous v9.9.2", "subrouter v9.9.2, subrouter.previous v9.9.1"
+	// Where nobody has asked the build for anything the command says so, once for each such machine and after all else.
+	unjudged := func(said string, names ...string) {
+		t.Helper()
+		var lines strings.Builder
+		for _, name := range names {
+			lines.WriteString(name + `: [^\n]* it was asked for nothing\. So nothing shows yet that it serves\. Its supervisor goes on looking, [^\n]*\n`)
+		}
+		if strings.Count(said, nothingShows) != len(names) || !regexp.MustCompile(`(?s)^[^\n]*\n.*\n`+lines.String()+`$`).MatchString(said) {
+			t.Errorf("nobody has judged the build on %q, and the command ends with: %s", names, said)
+		}
+	}
 
 	putFile(t, filepath.Join(bin, "one.breaks"), "")
 	said := previous(true)
 	all(back, "one", "two", "here")
+	unjudged(said, "one", "two", "this machine")
 
 	// Now all are to go to v9.9.2 again, and the second box is not there at first.
 	putFile(t, filepath.Join(bin, "two.silent"), "")
@@ -1719,8 +1731,11 @@ exec sh -c "$3"
 	}
 	previous(true)
 	all(forth, "one", "two", "here")
-	previous(true) // that one had ended, so this is another
+	rest := machines["two"].agent(t)
+	said = previous(true) // that one had ended, so this is another
 	all(back, "one", "two", "here")
+	rest()
+	unjudged(said, "one", "this machine")
 }
 
 // Where it cannot be done, the person reads why and what to do instead.
