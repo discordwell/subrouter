@@ -153,7 +153,7 @@ func TestPublicAdminKeepsTheBrowserChecks(t *testing.T) {
 	}
 }
 
-// Both addresses say the same of the daemon (owner decision 6 of the merge of 2026-09): the public one is served from a copy without
+// Both addresses say the same of the daemon, but for whether a login can be brought in there (owner decision 6 of the merge of 2026-09): the public one is served from a copy without
 // its tokens, which would call itself open. So do the paths at the root that agents try. OpenAI answered those with a page of
 // Cloudflare on an account of the pool (2026-10-14), and they take a token first.
 func TestHealthDescribesTheConfiguredDaemonAtEachAddress(t *testing.T) {
@@ -164,7 +164,12 @@ func TestHealthDescribesTheConfiguredDaemonAtEachAddress(t *testing.T) {
 			"/v1/health": "proxy-token", "/status": "proxy-token"} {
 			w := roleRequest(listener, http.MethodGet, path, publicRemote, bearer(token))
 			var got map[string]any
-			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || got["auth"] != "token" || want != nil && !reflect.DeepEqual(got, want) {
+			err := json.Unmarshal(w.Body.Bytes(), &got)
+			if got["account_import"] != map[string]any{"private": "enabled", "public": "disabled"}[name] { // the shared token does not count there
+				t.Errorf("%s %s says that a login can be brought in: %v", name, path, got["account_import"])
+			}
+			delete(got, "account_import")
+			if err != nil || w.Code != http.StatusOK || got["auth"] != "token" || want != nil && !reflect.DeepEqual(got, want) {
 				t.Errorf("%s %s is answered %d %s, and elsewhere %v", name, path, w.Code, w.Body, want)
 			}
 			want = got
