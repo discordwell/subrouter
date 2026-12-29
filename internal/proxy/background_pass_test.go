@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/config"
 )
 
@@ -39,70 +38,38 @@ func usageRows(t *testing.T, server Server) map[string]map[string]json.RawMessag
 	return out
 }
 
-// The background pass reads again a peer whose last body is 10 minutes old, and
-// then reads need from the whole pool: here the peer's fresh body takes the pool's
-// pressure from 0.6 to 1.5. Reading usage-status and a turn at the wall make no
-// peer request, and with the mode off no pass does; a new session's turn does,
-// which shows the turns can see the peer.
+// The daemon that looks after saved resets reads a box's page anew once that is ten minutes old, and nothing else that only looks
+// does: neither the usage page nor a turn on a full account. Else two boxes that look at each other would ask in a circle.
 func TestTheBackgroundPassReadsAStalePeerAndNothingElseDoes(t *testing.T) {
-	d := worthClaude(t, AutoResetShadow, map[string]float64{"held": 0.6}, map[string]*autoResetProfile{
-		"held":  {week: 60, fable: 20, block: cedarBlock(autoResetWeekGrant("week_reset", 1, false)), roll: 100 * time.Hour, turn: claudeWall("7d")},
-		"spare": {week: 40, fable: 10, roll: 100 * time.Hour},
-	})
-	peerBody := func(rate float64) string {
-		row := AccountUsageStatus{
-			AccountStatus: AccountStatus{ID: "box-account", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Label: "box"},
-			Normalized:    &NormalizedUsage{Fresh: true},
-			Burn:          UsageBurn{usageMeterWeek: {"24h": {Burn: figure(rate), Covered: 1}}},
+	setAutoResetForTest(t, AutoResetOff, true)
+	d := newAutoResetClaude(t, map[string]*autoResetProfile{"full": {week: 60, turn: claudeWall("7d")}, "spare": {week: 40}})
+	page := `[{"id":"box-account","provider":"claude","auth_mode":"oauth","normalized":{"fresh":true}}]`
+	var asked atomic.Int32
+	box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !answeredHealth(w, r) {
+			asked.Add(1)
+			_, _ = io.WriteString(w, page)
 		}
-		body, _ := json.Marshal([]AccountUsageStatus{row})
-		return string(body)
-	}
-	var requests atomic.Int32
-	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if answeredHealth(w, r) {
-			return
-		}
-		requests.Add(1)
-		_, _ = io.WriteString(w, peerBody(2.4))
 	}))
-	t.Cleanup(peer.Close)
-	pool := boxOf(config.Box{Address: peer.URL})
-	pool.shows(peerBody(0.6), 10*time.Minute)
+	t.Cleanup(box.Close)
+	pool := boxOf(config.Box{Address: box.URL})
+	pool.shows(page, 10*time.Minute)
 	d.server.PeerSet = boxes(pool)
-	// Handler copies the Server it is built from, so the turns below see the
-	// peer only through a handler built after RemotePool is set.
 	d.proxy = httptest.NewServer(d.server.Handler())
 	t.Cleanup(d.proxy.Close)
-
-	if usageRows(t, d.server); requests.Load() != 0 {
-		t.Fatalf("usage-status made %d peer requests", requests.Load())
-	}
-	d.turn("pinned", opusModel, "held")
-	if decision, ok := d.decision("held"); !ok || decision.Moment != "wall" {
-		t.Fatalf("calibration: no decision at the wall: %+v", decision)
-	}
-	if requests.Load() != 0 {
-		t.Fatalf("a turn at the wall made %d peer requests", requests.Load())
-	}
-	setAutoResetForTest(t, AutoResetOff, true)
-	d.pass()
-	if requests.Load() != 0 {
-		t.Fatalf("a pass with the mode off made %d peer requests", requests.Load())
-	}
-	setAutoResetForTest(t, AutoResetShadow, true)
-	d.pass()
-	if requests.Load() != 1 {
-		t.Fatalf("the pass made %d peer requests, want one", requests.Load())
-	}
-	wantNeed(t, "after the peer's fresh body", weekNeedOf(t, d.server), ResetNeedYes, false, "the 24-hour pressure is 1.50")
-	d.pass()
-	if requests.Load() != 1 {
-		t.Fatalf("a pass on a fresh body made %d peer requests in all, want one", requests.Load())
-	}
-	pool.shows(peerBody(2.4), 4*time.Minute)
-	d.pass()
-	if requests.Load() != 1 {
-		t.Fatalf("a pass on a body 4 minutes old made %d peer requests in all, want one", requests.Load())
+	for _, c := range []struct {
+		what  string
+		does  func()
+		asked int32
+	}{
+		{"somebody read the usage page", func() { usageRows(t, d.server) }, 0},
+		{"a turn met a full account", func() { d.turn("pinned", opusModel, "full") }, 0},
+		{"a pass with nothing to look after", d.pass, 0},
+		{"a pass", func() { setAutoResetForTest(t, AutoResetShadow, true); d.pass() }, 1},
+		{"a pass on a page that is not old yet", func() { pool.shows(page, resetPeerRefreshAge-time.Minute); d.pass() }, 1},
+	} {
+		if c.does(); asked.Load() != c.asked {
+			t.Errorf("after %s the box had been asked %d times, want %d", c.what, asked.Load(), c.asked)
+		}
 	}
 }
