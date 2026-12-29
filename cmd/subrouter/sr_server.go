@@ -117,6 +117,18 @@ func (r srRunner) addCodexToServer(ctx context.Context, server srServerConfig, a
 	return nil
 }
 
+// serverLogin is upstream's word for a Codex add at the box that it names.
+func (r srRunner) serverLogin(ctx context.Context, args []string) error {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return r.usageError("server login")
+	}
+	server, err := r.resolveServer(args[0])
+	if err != nil {
+		return err
+	}
+	return r.addCodexToServer(ctx, server, args[1:])
+}
+
 // addToServer is `sr add` at a box: a Codex add, as upstream's is, which takes no word but options.
 func (r srRunner) addToServer(ctx context.Context, server srServerConfig, args []string) error {
 	for i, word := range args {

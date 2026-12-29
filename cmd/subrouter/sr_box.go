@@ -30,6 +30,9 @@ import (
 // never from the command line, and are never printed.
 
 func (r srRunner) boxStatus(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return runServerHealth(ctx, r.out)
+	}
 	if len(args) != 1 {
 		return r.usageError("box status")
 	}
@@ -100,6 +103,7 @@ func (r srRunner) addBox(ctx context.Context, args []string) error {
 	usage := r.usageError("box add")
 	flags := optionsOf("box add")
 	address := flags.String("address", "", "")
+	flags.StringVar(address, "url", "", "")
 	pin := flags.String("pin", "", "")
 	near := flags.String("near", "", "")
 	token := flags.String("token-file", "", "")
@@ -107,6 +111,9 @@ func (r srRunner) addBox(ctx context.Context, args []string) error {
 	ssh := flags.String("ssh", "", "")
 	shares := flags.Bool("shares-clients", false, "")
 	keep := flags.Bool("keep-tokens", false, "")
+	if len(args) > 1 && strings.Contains(args[1], "://") { // sr remote add <name> <url>
+		args = slices.Insert(slices.Clone(args), 1, "--url")
+	}
 	name, err := parseFlagsOneName(flags, args, usage)
 	if err != nil {
 		return err
@@ -116,6 +123,7 @@ func (r srRunner) addBox(ctx context.Context, args []string) error {
 	if len(given) == 0 {
 		return usage
 	}
+	given["address"] = given["address"] || given["url"]
 	if *token == "-" && *admin == "-" {
 		return errors.New("standard input holds one token: give the other in a file")
 	}
