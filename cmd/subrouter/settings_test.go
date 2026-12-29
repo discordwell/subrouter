@@ -406,6 +406,7 @@ func TestAFirstFileHasWhatTheServiceSays(t *testing.T) {
 		"a variable of the worker's config": {plist: plist("<string>--worker-config</string><string>WORKER</string>", ""), workerConfig: `{"args":[],"env":{"SUBROUTER_IDENTITY_ACCOUNT":"me"}}`, want: config.Settings{Identity: "me"}},
 		"another daemon's plist":            {plist: plist("", me+"<key>SUBROUTER_STATE_DIR</key><string>/x/elsewhere</string>")},
 		"a variable of a unit":              {defaults: "SUBROUTER_IDENTITY_ACCOUNT=me\n", want: config.Settings{Identity: "me"}},
+		"a variable that a line below sets": {defaults: "SUBROUTER_IDENTITY_ACCOUNT=\nSUBROUTER_IDENTITY_ACCOUNT=me\n", want: config.Settings{Identity: "me"}},
 		"an address of others in a unit":    {defaults: "SUBROUTER_ADDR=0.0.0.0:31415\nSUBROUTER_ADMIN_TOKEN=\"s3cret\"\n", want: config.Settings{Listen: "0.0.0.0:31415"}},
 		"a flag of a unit":                  {defaults: "SUBROUTER_EXTRA_ARGS=\"--fetch-usage=false --unix-socket /tmp/x.sock\"\n", want: config.Settings{ClaudeSocket: "/tmp/x.sock"}},
 	} {
