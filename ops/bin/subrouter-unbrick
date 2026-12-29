@@ -34,7 +34,8 @@ dead and looking at a success message:
                                 to delete.
 
 Only the two Anthropic keys are removed, never the whole env block: people keep
-AWS_PROFILE and friends in there. Codex keys are commented, not deleted, so the
+AWS_PROFILE and friends in there. An address that is not subrouter's, such as a
+company's own gateway, is named and left alone. Codex keys are commented, not deleted, so the
 way back is uncommenting. Everything is backed up first, timestamped, and
 --restore reverses it. This is meant to be run by someone already having a bad
 day, so it must not be a one-way door.
@@ -54,6 +55,7 @@ import re
 import shutil
 import sys
 import time
+from urllib.parse import urlsplit
 
 
 def config_dir(variable: str, default: str) -> str:
@@ -74,8 +76,25 @@ CODEX_KEYS = (
 RC_FILES = ("~/.zshrc", "~/.bashrc", "~/.zprofile", "~/.bash_profile", "~/.profile")
 BAK = ".subrouter-bak-"
 
-codex_pattern = re.compile(rf"^([ \t]*(?:{'|'.join(CODEX_KEYS)})[ \t]*=)", re.M)
-export_pattern = re.compile(r"\s*export\s+ANTHROPIC_(BASE_URL|AUTH_TOKEN)")
+codex_pattern = re.compile(rf"""^[ \t]*(?:{'|'.join(CODEX_KEYS)})[ \t]*=[ \t]*["']?([^"'\n]*).*$""", re.M)
+export_pattern = re.compile(r"""\s*export\s+ANTHROPIC_(?:BASE_URL=["']?([^"'\s]*)|AUTH_TOKEN)""")
+
+
+def is_ours(url: str) -> bool:
+    """Whether an address is subrouter's: this machine, a box or a server in subrouter's own settings, or the
+    plain-http api.anthropic.com that goes with the daemon's Unix socket."""
+    at = urlsplit(url)
+    if at.hostname in ("localhost", "127.0.0.1", "::1") or (at.scheme, at.hostname) == ("http", "api.anthropic.com"):
+        return True
+    state = config_dir("SUBROUTER_STATE_DIR", "~/.subrouter")
+    cloud = os.environ.get("SUBROUTER_CLOUD_CONFIG", "").strip() or os.path.expanduser("~/.config/subrouter/cloud.json")
+    for path in (f"{state}/config.json", cloud):
+        try:
+            if at.hostname and re.search(rf"(?<![\w.-]){re.escape(at.hostname)}(?![\w-]|\.\w)", open(path).read()):
+                return True
+        except OSError:
+            pass
+    return False
 
 
 def backup(path: str, stamp: str) -> str:
@@ -122,6 +141,10 @@ def fix_claude(stamp: str, check: bool) -> bool:
     if not present:
         print("  claude:  already on its own login")
         return False
+    url = str(env.get("ANTHROPIC_BASE_URL") or "")
+    if url and not is_ours(url):
+        print(f"  claude:  goes to {url}, which is not subrouter's; left alone")
+        return False
     if check:
         print(f"  claude:  would remove {present} from {CLAUDE}")
         return True
@@ -145,7 +168,9 @@ def fix_codex(stamp: str, check: bool) -> bool:
         print(f"  codex:   no {CODEX}")
         return False
     text = open(CODEX).read()
-    hits = codex_pattern.findall(text)
+    for url in {m[1] for m in codex_pattern.finditer(text) if not is_ours(m[1])}:
+        print(f"  codex:   goes to {url}, which is not subrouter's; left alone")
+    hits = [m for m in codex_pattern.finditer(text) if is_ours(m[1])]
     if not hits:
         print("  codex:   nothing pointing at subrouter")
         return False
@@ -153,8 +178,8 @@ def fix_codex(stamp: str, check: bool) -> bool:
         print(f"  codex:   would disable {len(hits)} line(s) in {CODEX}")
         return True
     backup(CODEX, stamp)
-    open(CODEX, "w").write(codex_pattern.sub(r"# disabled-by-unbrick \1", text))
-    left = len(codex_pattern.findall(open(CODEX).read()))
+    open(CODEX, "w").write(codex_pattern.sub(lambda m: ("# disabled-by-unbrick " if is_ours(m[1]) else "") + m[0], text))
+    left = sum(is_ours(m[1]) for m in codex_pattern.finditer(open(CODEX).read()))
     print(f"  codex:   disabled {len(hits)} line(s)" + (f"; {left} STILL ACTIVE, check by hand" if left else ""))
     return True
 
@@ -166,7 +191,8 @@ def report_shell() -> bool:
         if not os.path.exists(path):
             continue
         for number, line in enumerate(open(path, errors="replace"), 1):
-            if export_pattern.match(line):
+            exported = export_pattern.match(line)
+            if exported and (not exported[1] or is_ours(exported[1])):
                 found.append(f"{name}:{number}: {line.strip()}")
     if not found:
         print("  shell:   clean")
