@@ -174,12 +174,24 @@ if [ -n "$version_file" ]; then
   staged_version=""
 fi
 
-if [ "$install_aliases" = "1" ]; then
-  ln -sf "$binary_path" "$install_dir/sr"
-  ln -sf "$binary_path" "$install_dir/cx"
-fi
-
 echo "Installed Subrouter $version to $binary_path"
+
+# A program of the person's own that has the name of an alias stays, as it does with `subrouter install-daemon`.
+is_ours() {
+  if [ -L "$1" ]; then
+    case "$(readlink "$1")" in subrouter|*/subrouter) return 0 ;; esac
+  elif [ ! -e "$1" ]; then
+    return 0
+  fi
+  [ -f "$1" ] && grep -Eq 'github.com/(discordwell|manaflow-ai)/subrouter/cmd/subrouter' "$1"
+}
 if [ "$install_aliases" = "1" ]; then
-  echo "Installed aliases: $install_dir/sr, $install_dir/cx"
+  for name in sr cx; do
+    if is_ours "$install_dir/$name"; then
+      ln -sf "$binary_path" "$install_dir/$name"
+      echo "Installed alias: $install_dir/$name"
+    else
+      echo "left $install_dir/$name alone: it is not Subrouter's. Type subrouter in place of $name, or move that file aside and run this again" >&2
+    fi
+  done
 fi
