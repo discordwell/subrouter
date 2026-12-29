@@ -234,7 +234,7 @@ func (r *trafficRecord) outcome(status int, header http.Header) outcome {
 		return turnElsewhere
 	case others && (status >= http.StatusInternalServerError || slices.Contains(aboutTheAccount, status)):
 		return turnElsewhere
-	case !others && (reason == relay.ReasonNoAccount || reason == relay.ReasonNotHeld):
+	case !others && !letDown && (reason == relay.ReasonNoAccount || reason == relay.ReasonNotHeld):
 		return turnUnplaced
 	case letDown && (status >= http.StatusInternalServerError || status == http.StatusForbidden || !others && status == http.StatusUnauthorized):
 		return turnElsewhere
@@ -250,9 +250,10 @@ func (r *trafficRecord) outcome(status int, header http.Header) outcome {
 // (internal/providers).
 var aboutTheAccount = []int{http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden, http.StatusPreconditionFailed}
 
-// nobodyHasRoom are the reasons of refusals that go by what a provider said of its accounts, which another build would have read too.
+// nobodyHasRoom are the reasons of refusals that go by what a provider said of its accounts, or by how much the callers send at once.
+// Another build would refuse them too.
 var nobodyHasRoom = []string{relay.ReasonExhausted, relay.ReasonPaused, relay.ReasonLoginRefused, relay.ReasonLoginUnusable, relay.ReasonAccountLimit,
-	admissionReasonQueueFull, codexCapacityReasonModelCapacity}
+	admissionReasonQueueFull, codexCapacityReasonModelCapacity, bodyMemoryReason}
 
 // ending is how the answer to a request ended, once its handler is done. torn: that gave up in the middle.
 func (r *trafficRecord) ending(torn, clientLeft bool) outcome {
@@ -327,13 +328,15 @@ const (
 
 // Judge says what the page of a build shows, against whom another one had served (ServedBy). It has to go when
 //   - it fails itself more than half of those whom that one had served with their last turn, at a path or at all of them, or
-//   - nobody at all gets an answer, and three callers or more are refused by it or called wrong by the provider, whose request it
-//     may have spoiled. Here new chats count too, whose login that build had served there, or
+//   - nobody at all gets an answer, and three callers or more are refused by it, or were served before and are called wrong by the
+//     provider now, whose request it may have spoiled. New chats that it refuses count here too, whose login that build had served
+//     there, or
 //   - it fails more than half of the new chats itself, and five of them at least.
 //
 // Whoever had failed before does not count, and nor does a stranger. Where that build said nothing of its callers (served is empty)
-// only the second rule holds, for everybody who was let in.
-func Judge(before SettingsReport, served map[string]bool, page SettingsReport) (is Verdict) {
+// only the second rule holds, for everybody who was let in. Then a wrong request may be the caller's own mistake, and says something
+// only once the build has lasted so long that others would have had an answer by now.
+func Judge(before SettingsReport, served map[string]bool, page SettingsReport, lasted time.Duration) (is Verdict) {
 	total, strangers := map[outcome]int{}, 0
 	at, whole := map[string]tally{}, LostSince(before, page) == nil
 	for _, c := range page.Callers {
@@ -368,7 +371,8 @@ func Judge(before SettingsReport, served map[string]bool, page SettingsReport) (
 		if len(served) == 0 {
 			may = c.Last != turnBarred
 		}
-		if may && (fails && (well || c.Last != turnUnplaced) || c.Last == turnWrong) {
+		wrong := c.Last == turnWrong && (well || itself || len(served) == 0 && lasted > LateAfter) // a new chat may have sent it wrong
+		if may && (fails && (well || c.Last != turnUnplaced) || wrong) {
 			its.alike, its.alikeInARow = 1, c.InARow
 		}
 		if !known && wellThere && c.Last != "" {

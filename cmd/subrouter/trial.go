@@ -61,7 +61,7 @@ var errRefuses = errors.New("it does not serve its clients")
 
 // judge says why the build is no good, by its page.
 func (t *trial) judge(page proxy.SettingsReport, now time.Time) error {
-	t.saw, t.mute = proxy.Judge(t.before, t.served, page), page.Callers == nil
+	t.saw, t.mute = proxy.Judge(t.before, t.served, page, now.Sub(t.began)), page.Callers == nil
 	if t.saw.Serves && t.shown.IsZero() {
 		t.shown = now
 	}

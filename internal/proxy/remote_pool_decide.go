@@ -613,6 +613,9 @@ func (s Server) peersAlone(r *http.Request, chat leavingChat, left string) (*htt
 	chat.ranking.turn.placement.leaves(left)
 	placement, err := chat.ranking.rankPeersOnly()
 	answer, _ := s.handAcrossPools(r, chat, placement, err)
+	if down := func(p *RemotePool) bool { return chat.ranking.turn.peerDown(p.name()) }; answer == nil && (chat.ranking.considered > 0 || slices.ContainsFunc(s.peers(), down)) {
+		progressOf(r.Context()).isLetDown() // by the boxes, which have no room or say nothing
+	}
 	return answer, answer != nil
 }
 

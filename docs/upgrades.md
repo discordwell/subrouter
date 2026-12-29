@@ -176,7 +176,8 @@ A supervisor from before 2026-12-27, as a Mac runs until its next login, starts 
 **A new build is on trial until it has served its clients for ten minutes.** The supervisor asks the new worker every second, and after its first minute every 15 seconds, what became of its callers. It judges the build by what the build did itself, and by nothing that somebody else did. A caller is a chat, or an address where a request names no chat, and counts once however often it asks. The measure is whom the last build that was judged had served with their last turn. The build before serves again by itself when
 
 - the new one fails more than half of those callers itself, at a path or at all paths together, with five turns in a row between them. To fail a turn is to refuse it (5xx of its own, a login that was good before, or an account that is there and that it does not find), to keep it for more than ten seconds that nobody else took, or to break its answer off. A turn of Codex on a socket counts as any other, once however often it goes out again, and the opening of a socket as none;
-- nobody at all gets an answer, and three callers or more are refused, or are told by the provider that their request is wrong. New chats count here too;
+- nobody at all gets an answer, and three callers or more are refused, or were served before and are now told by the provider that their request is wrong. New chats that are refused count here too;
+- it refuses more than half of the new chats itself, keeps them waiting or breaks them off, and five of them at least;
 - an account is gone or its login works no more, in the first minute;
 - the worker ends, or does not answer the supervisor three times in a row.
 
@@ -185,10 +186,10 @@ A supervisor from before 2026-12-27, as a Mac runs until its next login, starts 
 | The build refuses, keeps turns waiting, asks again and again for an answer that it had, breaks answers or sockets off, spoils requests, finds no account, loses one | its own | the build before serves again, within seconds, and `sr update` and `sr status` say why |
 | It refuses everybody from its fifth minute on | its own | the same, within 15 seconds |
 | It fails fewer than half of its callers | perhaps its own | it stays, and both say how many it fails |
-| A provider is slow, silent, says 401, 429 or 5xx, hangs up, breaks off, or takes its time over a login or a saved reset. A box is slow, stopped or away. Nobody has room | others | it stays |
-| A stranger asks with no login or a wrong one. One client loops on a wrong request. A chat is pinned to an account that is gone | the caller's | it stays |
+| A provider is slow, silent, says 401, 429 or 5xx, hangs up, breaks off, or takes its time over a login or a saved reset. A box is slow, stopped or away. Nobody has room. So many large requests come at once that the memory set aside for them is full | others | it stays |
+| A stranger asks with no login or a wrong one. One client loops on a wrong request, or many new chats begin with one. A chat is pinned to an account that is gone | the caller's | it stays |
 | Nobody asks, or only callers who say nothing about it | nobody's | it stays on trial until somebody has been served, and both say that nothing shows yet |
-| The build before is too old to say whom it served | | only what befalls everybody counts, for the first minute |
+| The build before is too old to say whom it served | | only what befalls everybody counts, for the first minute, and wrong requests only once nobody has had an answer for ten seconds |
 
 A build is called good only when it has served somebody. `sr update` waits for a hundred turns and 15 seconds, or for a minute, and then says what it saw. The trial goes on after that, also when the same command is given again, when somebody applies a setting and when the service starts anew: `builds.json` keeps the callers by whom it is judged, as hashes. A build that turns its clients away lets go of the sockets as soon as the build before answers, so they wait for that one and are not refused any longer. Answers under way end whole. The supervisor goes on in the new build only after the trial. Under a supervisor from before, `sr update` itself judges the first minute.
 
