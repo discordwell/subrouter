@@ -405,6 +405,7 @@ type carrier struct {
 	*relay.Front
 	keepWarm func(context.Context)
 	boxes    []*relay.Box
+	logs     *syncBuffer // its warnings
 }
 
 // newRelay is a client machine's carrier, started afresh.
@@ -496,7 +497,11 @@ func (p *pair) socket(t testing.TB, address, sessionID string) (reply string, er
 }
 
 func (p *pair) logged() string {
-	return "A:\n" + p.a.logs.String() + "\nB:\n" + p.b.logs.String()
+	said := "A:\n" + p.a.logs.String() + "\nB:\n" + p.b.logs.String()
+	if p.relay.logs != nil {
+		said += "\nthe relay:\n" + p.relay.logs.String()
+	}
+	return said
 }
 
 func usageRolling(used float64, rollsIn time.Duration) string {
@@ -1298,6 +1303,16 @@ func TestNoTurnFailsWhileABoxReloads(t *testing.T) {
 	end()
 	if served := int64(len(p.provider.requests())); served != sent.Load() {
 		t.Errorf("%d turns sent, %d reached the provider", sent.Load(), served)
+		for _, r := range p.provider.requests() {
+			if !strings.HasPrefix(r.Path, "/v1/messages") {
+				t.Errorf("one was no turn: %s %s %v", r.Method, r.Path, r.Header)
+			}
+		}
+		for line := range strings.Lines(p.logged()) {
+			if strings.Contains(line, "WARN") {
+				t.Error(line)
+			}
+		}
 	}
 }
 
