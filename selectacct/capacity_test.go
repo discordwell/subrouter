@@ -1,146 +1,71 @@
 package selectacct
 
 import (
-	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/discordwell/subrouter/account"
 )
 
-// Ported from upstream manaflow-ai/subrouter selectacct/capacity_test.go
-// (862a5a5, #382), adapted where the fork's Pick differs (PATCHES section 27):
-// the fork has no PickBest and no placement spread band (Pick is deterministic,
-// PATCHES section 10), so the spread assertions are replaced by their
-// deterministic equivalents. The last two tests are the fork's own.
-
-func capacityTestAccounts(n int) []account.Account {
-	out := make([]account.Account, n)
-	for i := range out {
-		out[i] = account.Account{ID: fmt.Sprintf("acct-%d", i), Provider: account.ProviderCodex, AuthMode: account.AuthModeOAuth}
-	}
-	return out
+// "Selected model is at capacity" is about one model in one tier, and moves a warm chat only the second time in a row
+// (the owner, 2026-09-28). A turn that is served ends the row for the model, in each tier. A socket, whose tier comes later, sees
+// all of them.
+func TestWhatAFailureForCapacitySays(t *testing.T) {
+	synctest.Test(t, whatAFailureForCapacitySays)
 }
 
-// Marks are scoped to (model, service tier): the priority tier shedding
-// says nothing about the default tier or another model. The wildcard tier
-// (a websocket upgrade, whose tier arrives later) sees every tier.
-func TestCapacityMarksAreScopedByModelAndTier(t *testing.T) {
+func whatAFailureForCapacitySays(t *testing.T) {
+	const codex = account.ProviderCodex
 	ref := NewSchedulerRef(NewScheduler(nil))
-	until := time.Now().Add(time.Minute)
-	ref.MarkCapacityReasonUntil(account.ProviderCodex, "acct-0", "gpt-6-astra", "priority", "", until)
-	if got := ref.CapacityMarks(account.ProviderCodex, "gpt-6-astra", "priority"); got[ScoreKey(account.ProviderCodex, "acct-0")] != 1 {
-		t.Fatalf("priority marks = %v, want acct-0 once", got)
+	fails := func(provider account.Provider, model, tier string) int {
+		return ref.MarkCapacityReasonUntil(provider, "a", model, tier, "", time.Now().Add(time.Minute))
 	}
-	if got := ref.CapacityMarks(account.ProviderCodex, "gpt-6-astra", ""); len(got) != 0 {
-		t.Fatalf("default-tier marks = %v, want none", got)
-	}
-	if got := ref.CapacityMarks(account.ProviderCodex, "gpt-6-other", "priority"); len(got) != 0 {
-		t.Fatalf("other-model marks = %v, want none", got)
-	}
-	if got := ref.CapacityMarks(account.ProviderCodex, "gpt-6-astra", CapacityAnyTier); got[ScoreKey(account.ProviderCodex, "acct-0")] != 1 {
-		t.Fatalf("any-tier marks = %v, want acct-0", got)
-	}
-	if CapacityPoolKey("GPT-6-Astra", "auto") != CapacityPoolKey("gpt-6-astra", "") {
-		t.Fatal("auto and empty tiers must share the default pool key")
-	}
-	// Fork addition: another provider's marks never leak into a Codex read
-	// (ScoreKey is provider-scoped; a Claude profile can share the ID).
-	ref.MarkCapacityReasonUntil(account.ProviderClaude, "acct-0", "gpt-6-astra", "", "", until)
-	if got := ref.CapacityMarks(account.ProviderCodex, "gpt-6-astra", ""); len(got) != 0 {
-		t.Fatalf("codex default-tier marks = %v after a claude mark, want none", got)
-	}
-}
-
-// Consecutive failures accumulate while the mark is live; the first success
-// on that account+model clears every tier's mark; an expired mark starts
-// over.
-func TestCapacityMarkCountsFailuresAndClearsOnSuccess(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler(nil))
-	until := time.Now().Add(time.Minute)
-	if n := ref.MarkCapacityReasonUntil(account.ProviderCodex, "acct-0", "m", "", "", until); n != 1 {
-		t.Fatalf("first failure count = %d", n)
-	}
-	if n := ref.MarkCapacityReasonUntil(account.ProviderCodex, "acct-0", "m", "", "", until); n != 2 {
-		t.Fatalf("second failure count = %d", n)
-	}
-	ref.MarkCapacityReasonUntil(account.ProviderCodex, "acct-0", "m", "priority", "", until)
-	ref.MarkCapacityReasonUntil(account.ProviderCodex, "acct-0", "other", "", "", until)
-	if !ref.ClearCapacity(account.ProviderCodex, "acct-0", "m") {
-		t.Fatal("clear reported nothing cleared")
-	}
-	for _, tier := range []string{"", "priority"} {
-		if ref.CapacityMarks(account.ProviderCodex, "m", tier)[ScoreKey(account.ProviderCodex, "acct-0")] > 0 {
-			t.Fatalf("tier %q mark survived a success", tier)
+	check := func(when string, want map[[2]string]int) {
+		t.Helper()
+		for at, n := range want {
+			if got := ref.CapacityMarks(codex, at[0], at[1])[ScoreKey(codex, "a")]; got != n {
+				t.Errorf("%s: %d failures of %s, want %d", when, got, at, n)
+			}
 		}
 	}
-	if ref.CapacityMarks(account.ProviderCodex, "other", "")[ScoreKey(account.ProviderCodex, "acct-0")] == 0 {
-		t.Fatal("success on one model cleared another model's mark")
+	fails(codex, "gpt-6", "priority")
+	time.Sleep(2 * time.Minute)                // and that one has passed
+	fails(account.ProviderClaude, "gpt-6", "") // one address may be an account of both
+	for i, model := range []string{"gpt-6", "GPT-6"} {
+		n := fails(codex, model, "priority")
+		moves := NewScheduler(nil).WithCapacityMarks(ref.CapacityMarks(codex, "gpt-6", "priority")).CapacityEvicting(codex, "a")
+		if n != i+1 || moves != (i == 1) {
+			t.Errorf("failure %d is counted as %d, and moves the chats: %v", i+1, n, moves)
+		}
 	}
-	ref.MarkCapacityReasonUntil(account.ProviderCodex, "acct-1", "m", "", "", time.Now().Add(-time.Second))
-	if n := ref.MarkCapacityReasonUntil(account.ProviderCodex, "acct-1", "m", "", "", until); n != 1 {
-		t.Fatalf("failure after an expired mark counted %d, want a fresh 1", n)
-	}
+	fails(codex, "gpt-6-mini", "")
+	check("after two", map[[2]string]int{{"gpt-6", "priority"}: 2, {"gpt-6", ""}: 0, {"gpt-6", CapacityAnyTier}: 2, {"gpt-6-mini", "auto"}: 1})
+	ref.ClearCapacity(codex, "a", "gpt-6")
+	check("after a turn that was served", map[[2]string]int{{"gpt-6", CapacityAnyTier}: 0, {"gpt-6-mini", ""}: 1})
 }
 
-// Fork: the capacity clause sits where upstream put it, right after the
-// selection tier -- which in the fork places it above the machine-binding and
-// budget clauses upstream does not have. A shedding account fails the
-// request that lands on it, so neither a machine slot nor an expiring budget
-// is worth sending the request there. Pins the position: moving the clause
-// below either one turns this red.
-func TestCapacityMarkOutranksMachineBindingAndExpiringBudget(t *testing.T) {
+// An account that has just failed a turn for that gets the next one after all others that can take it: before the week that rolls
+// first, which would have it, and before a place that a machine has there. One that is spent comes after it still.
+func TestAFullAccountComesAfterTheOthers(t *testing.T) {
 	now := time.Now()
-	// Machine binding: without marks the bound account wins.
-	bound := NewScheduler([]Score{
-		{AccountID: "bound", Provider: account.ProviderCodex, Headroom: 0.5, ShortHeadroom: 1, WeeklyHeadroom: 0.5,
-			WeeklyResetAt: now.Add(5 * 24 * time.Hour), Fresh: true},
-		{AccountID: "free", Provider: account.ProviderCodex, Headroom: 0.5, ShortHeadroom: 1, WeeklyHeadroom: 0.5,
-			WeeklyResetAt: now.Add(5 * 24 * time.Hour), Fresh: true},
-	}).WithMachine("mine", fakeMachines{bindings: map[string][]string{"bound": {"mine"}}})
-	pool := []account.Account{
-		{ID: "free", Provider: account.ProviderCodex, AuthMode: account.AuthModeOAuth},
-		{ID: "bound", Provider: account.ProviderCodex, AuthMode: account.AuthModeOAuth},
-	}
-	if picked, _ := bound.Pick(pool); picked.ID != "bound" {
-		t.Fatalf("fixture drift: unmarked pick %q, want the machine-bound account", picked.ID)
-	}
-	marked := bound.WithCapacityMarks(map[string]int{ScoreKey(account.ProviderCodex, "bound"): 1})
-	if picked, _ := marked.Pick(pool); picked.ID != "free" {
-		t.Fatalf("picked %q, want the unmarked account over the capacity-marked bound one", picked.ID)
-	}
-
-	// Budget: without marks the account that rolls first wins.
-	rolling := ScoreFromLimitWindowsAt("rolling", 0, codexWindows(50, 12*60*60), now)
-	healthy := ScoreFromLimitWindowsAt("healthy", 0, codexWindows(40, 6*24*60*60), now)
-	drain := onBudget(rolling, healthy)
-	pool = []account.Account{
-		{ID: "healthy", AuthMode: account.AuthModeOAuth},
-		{ID: "rolling", AuthMode: account.AuthModeOAuth},
-	}
-	if picked, _ := drain.Pick(pool); picked.ID != "rolling" {
-		t.Fatalf("fixture drift: unmarked pick %q, want the account that rolls first", picked.ID)
-	}
-	marked = drain.WithCapacityMarks(map[string]int{ScoreKey(account.ProviderCodex, "rolling"): 1})
-	if picked, _ := marked.Pick(pool); picked.ID != "healthy" {
-		t.Fatalf("picked %q, want the unmarked account over the capacity-marked one that rolls first", picked.ID)
-	}
-}
-
-// Fork: the clause never crosses a selection tier. A capacity-marked account
-// that can take the session still outranks an unmarked one that cannot (an
-// evicted or spent account), because the mark is a tie-break inside a tier,
-// not an exclusion -- the one thing upstream's position guarantees.
-func TestCapacityMarkDoesNotCrossSelectionTier(t *testing.T) {
-	scheduler := NewScheduler([]Score{
-		{AccountID: "marked", Provider: account.ProviderCodex, Headroom: 0.9, ShortHeadroom: 0.9},
-		{AccountID: "spent", Provider: account.ProviderCodex, Headroom: 0, ShortHeadroom: 0},
-	}).WithCapacityMarks(map[string]int{ScoreKey(account.ProviderCodex, "marked"): 3})
-	picked, err := scheduler.Pick([]account.Account{
-		{ID: "spent", Provider: account.ProviderCodex, AuthMode: account.AuthModeOAuth},
-		{ID: "marked", Provider: account.ProviderCodex, AuthMode: account.AuthModeOAuth},
-	})
-	if err != nil || picked.ID != "marked" {
-		t.Fatalf("picked %v (%v), want the marked account over a spent one", picked.ID, err)
+	for _, full := range []bool{false, true} {
+		for name, c := range map[string]struct {
+			s    Scheduler
+			with string // the account that gets the turn once the first is full
+		}{
+			"its week rolls first": {onBudget(ScoreFromLimitWindowsAt("first", 0, codexWindows(50, 12*3600), now), ScoreFromLimitWindowsAt("other", 0, codexWindows(40, 6*24*3600), now)), "other"},
+			"a machine has a place on it": {onBudget(ScoreFromLimitWindowsAt("first", 0, codexWindows(40, 6*24*3600), now), ScoreFromLimitWindowsAt("other", 0, codexWindows(50, 12*3600), now)).
+				WithMachine("me", fakeMachines{bindings: map[string][]string{"first": {"me"}}}), "other"},
+			"the other one is spent": {onBudget(ScoreFromLimitWindowsAt("first", 0, codexWindows(50, 12*3600), now), ScoreFromLimitWindowsAt("other", 0, codexWindows(100, 3600), now)), "first"},
+		} {
+			want := "first"
+			if full {
+				c.s, want = c.s.WithCapacityMarks(map[string]int{ScoreKey("", "first"): 1}), c.with
+			}
+			if got := pickID(t, c.s, accts("other", "first")...); got != want {
+				t.Errorf("%s, full %v: %s gets the turn, want %s", name, full, got, want)
+			}
+		}
 	}
 }
