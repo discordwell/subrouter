@@ -428,9 +428,9 @@ func TestTheTurnsOfConfigJSONReachTheServingGate(t *testing.T) {
 			statuses <- recorder.Code
 		})
 	}
-	waitFor(t, "one turn running and two queued at limit 1", func() bool {
+	waitFor(t, "one turn at upstream and two queued at limit 1", func() bool {
 		accounts := traffic().Accounts
-		return len(accounts) == 1 && accounts[0].Active == 1 && accounts[0].Queued == 2
+		return len(arrived) > 0 && len(accounts) == 1 && accounts[0].Active == 1 && accounts[0].Queued == 2
 	})
 	if got := len(arrived); got != 1 {
 		t.Fatalf("%d turns reached upstream at limit 1", got)
