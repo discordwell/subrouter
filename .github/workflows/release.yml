@@ -1,9 +1,9 @@
 name: Release
 
 # A pushed tag runs every test there is (big.yml), then builds and publishes the
-# immutable binaries that install.sh fetches. Its text is its section of
-# CHANGELOG.md. A tag such as v0.3.0-rc.1 goes the same way and never becomes the
-# latest release, so the way can be tried before the real one.
+# immutable binaries that install.sh fetches. Its text is
+# docs/releases/VERSION.md. A tag such as v0.3.0-rc.1 goes the same way and never
+# becomes the latest release, so the way can be tried before the real one.
 
 on:
   push:

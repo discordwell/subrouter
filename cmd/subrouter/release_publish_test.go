@@ -76,9 +76,21 @@ case "$operation" in
   *) exit 2 ;;
 esac
 `)
-	// The scripts beside a changelog of their own.
+	// The scripts beside a changelog and texts of their own.
+	const says = "What 0.3.0 brings.\n\n**Updating**\n\nHow.\n"
 	repo := t.TempDir()
-	writeTestFile(t, filepath.Join(repo, "CHANGELOG.md"), "# Changelog\n\n## 0.4.0\n\nNot released yet.\n\n## 0.3.0\n\nWhat 0.3.0 brings.\n\n### Updating\n\nHow.\n\n## 0.2.0\n\nOld.\n")
+	if err := os.MkdirAll(filepath.Join(repo, "docs", "releases"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{
+		"CHANGELOG.md":           "# Changelog\n\n## 0.7.0\n\nNot released yet.\n\n## 0.6.0\n\nAll of it.\n\n## 0.4.0\n\nAll of it.\n\n## 0.3.0, 29 December 2026\n\nAll of it.\n\n## 0.2.0\n\nOld.\n",
+		"docs/releases/0.3.0.md": says,
+		"docs/releases/0.4.0.md": "What 0.4.0 brings. Not released yet.\n",
+		"docs/releases/0.5.0.md": "What 0.5.0 brings.\n",
+		"docs/releases/0.7.0.md": "What 0.7.0 brings.\n",
+	} {
+		writeTestFile(t, filepath.Join(repo, name), text)
+	}
 	for _, name := range []string{"publish-github-release.sh", "release-notes.sh"} {
 		script, err := os.ReadFile(filepath.Join("..", "..", "scripts", name))
 		if err != nil {
@@ -89,7 +101,6 @@ esac
 		}
 		writeExecutableTestFile(t, filepath.Join(repo, "scripts", name), string(script))
 	}
-	const says = "What 0.3.0 brings.\n\n### Updating\n\nHow.\n"
 	for _, test := range []struct {
 		tag, state string
 		changes    string // what is done to the release
@@ -102,9 +113,11 @@ esac
 		{"v0.3.0", "mutable", "", "mutable", ""},
 		{"v0.3.0", "no access", "", "no access", ""},
 		{"v0.3.0-rc.1", "missing", "create upload edit", "immutable", "`SUBROUTER_VERSION=0.3.0-rc.1` before install.sh does.\n\n" + says},
-		{"v0.5.0-rc.1", "missing", "create upload edit", "immutable", "`SUBROUTER_VERSION=0.5.0-rc.1` before install.sh does.\n"},
-		{"v0.4.0", "missing", "", "missing", ""}, // its section says that it is not out
-		{"v0.5.0", "missing", "", "missing", ""}, // and this one has none
+		{"v0.6.0-rc.1", "missing", "create upload edit", "immutable", "`SUBROUTER_VERSION=0.6.0-rc.1` before install.sh does.\n"},
+		{"v0.4.0", "missing", "", "missing", ""}, // its text says that it is not out
+		{"v0.5.0", "missing", "", "missing", ""}, // the list of changes does not have it
+		{"v0.6.0", "missing", "", "missing", ""}, // it has no text
+		{"v0.7.0", "missing", "", "missing", ""}, // its section says that it is not out
 	} {
 		t.Run(test.tag+" "+test.state, func(t *testing.T) {
 			dir := t.TempDir()
