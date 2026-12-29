@@ -15,7 +15,7 @@ import (
 
 // A login that could not be renewed for a moment is not a login that ended: the page says that nobody could look at it (sweep_cut),
 // and another box keeps its chats. The reading renews at three places, each with this rule in code of its own: here are Codex and the
-// other providers, Kimi and Grok among them, and TestE2EABoxRefreshBlipWithNoLastGoodRowKeepsTheHold has Claude. A daemon that has
+// other providers, Kimi and Grok among them, and TestUncheckedCredentialReadPublishesACutNotADeadAccount has Claude. A daemon that has
 // just started has no older row to show, so what is read is what the box sees.
 func TestALoginThatCouldNotBeRenewedForAMomentIsNoDeadOne(t *testing.T) {
 	codex := func(status int) func(*testing.T) *AccountRef {
