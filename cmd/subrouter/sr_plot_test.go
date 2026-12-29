@@ -236,7 +236,7 @@ func TestPlotReadsEachAnswerForWhatItIs(t *testing.T) {
 		"a box that was read long ago":               {local, box(false, 6*time.Hour, "dial tcp: i/o timeout"), "HOME MISSING — this machine's peer link last read it 6h ago, too old to count (dial tcp: i/o timeout)", "local"},
 		"a reading of some minutes":                  {local, box(true, 5*time.Minute, ""), "", "local + home, as of 5m ago"},
 		"a daemon from before its page":              {plotStatus(404), home, noLocal + "(no usage-status route)", "home"},
-		"a daemon that is still reading":             {plotStatus(503), home, noLocal + "(HTTP 503)", "home"},
+		"a daemon that is still reading":             {plotStatus(503), home, "local unreachable — HTTP 503", "home"},
 		"a daemon that says nothing":                 {func(_ http.ResponseWriter, req *http.Request) { <-req.Context().Done() }, home, noLocal + "(timeout after 0.3s)", "home"},
 		"a daemon from before the page of boxes":     {local, plotStatus(404), "", "local"},
 		"a page of the boxes that failed":            {local, plotStatus(500), noBox + "(HTTP 500)", "local"},
