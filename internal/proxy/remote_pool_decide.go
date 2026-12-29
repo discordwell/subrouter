@@ -346,7 +346,7 @@ func (c *crossPoolRanking) rankPeersOnly() (crossPoolPlacement, error) {
 // Selection always needs a LOCAL account -- it is what serves the turn when no
 // peer does, and what the session is pinned to meanwhile -- so an empty local
 // pool is selection's ErrNoAccounts exactly as before, whatever the peers hold:
-// the handler's no-account chain then ranks the peers alone (serveAcrossPeers).
+// the handler's no-account chain then ranks the peers alone (servePeersAlone).
 //
 // placement is the turn's placement in flight (PATCHES §117), which a ranking
 // of this daemon's pool alone records into; a cross-pool ranking records into
@@ -382,59 +382,80 @@ type crossPoolLocal struct {
 	Cause string
 }
 
-// serveCrossPoolDecision acts on the placement selection made for this turn:
-// local wins -> false (serve locally); a peer wins -> its box takes the chat, and on
-// a failed attempt the SAME ranking recomputes without it, until one takes it,
-// local wins, or the bound is reached (then local).
+// serveCrossPoolDecision acts on the placement that selection made for this turn: a box takes
+// the chat, or for false this daemon serves it on selection's pick.
 func (s Server) serveCrossPoolDecision(w http.ResponseWriter, r *http.Request, agentType, sessionID string, local crossPoolLocal, ranking *crossPoolRanking) (handed bool) {
-	clientGone := false
-	defer func() {
-		// Every peer attempt failed and selection's pick serves the turn: it
-		// is a new session there after all.
-		if !handed && !clientGone {
-			s.noteDeferredLocalSession(ranking, agentType, sessionID)
-		}
-	}()
 	if !ranking.ranked {
 		s.logCrossPoolDecision(agentType, sessionID, local, ranking, crossPoolPlacement{Local: true}, cmp.Or(ranking.kept, crossPoolNotRanked), false)
 		return false
 	}
-	placement := ranking.placement
-	for recompute := ranking.turn.failedBefore(); ; recompute = true {
-		if placement.Local || placement.Peer == nil {
-			s.logCrossPoolDecision(agentType, sessionID, local, ranking, placement, crossPoolReason(placement, ranking), recompute)
-			return false
+	going := leavingChat{ranking: ranking, local: local, agent: agentType, session: sessionID, path: r.URL.Path, query: r.URL.RawQuery}
+	answer, clientLeft := s.handAcrossPools(r, going, ranking.placement, nil)
+	if answer != nil {
+		writeResponse(w, answer)
+	} else if !clientLeft {
+		s.noteDeferredLocalSession(ranking, agentType, sessionID) // it is a new session here after all
+	}
+	return answer != nil
+}
+
+// leavingChat is a turn whose chat a box may take.
+type leavingChat struct {
+	ranking        *crossPoolRanking
+	local          crossPoolLocal // for the decision line
+	agent, session string
+	// path and query are the client's own: at the transport stage the request has been
+	// rewritten for a provider.
+	path, query string
+	// alone says for the decision line why the boxes' accounts compete without one of this
+	// daemon. It is "" while one is in the choice, and that then has the turn when it wins.
+	alone string
+	// quiet: a choice that no box wins is not worth a line, unless one refused before.
+	quiet bool
+}
+
+// handAcrossPools has the box of the best place take the chat, and on a no the next best one:
+// the same ranking runs again without what refused. The answer sends the turn's front there. It
+// is nil when no box takes the chat, when an account here is the best place, after
+// remotePoolMaxTargetRefusals noes, or when the client has left.
+func (s Server) handAcrossPools(r *http.Request, chat leavingChat, placement crossPoolPlacement, err error) (answer *http.Response, clientLeft bool) {
+	turn := chat.ranking.turn
+	recompute := turn.failedBefore()
+	log := func(placement crossPoolPlacement, reason string) {
+		s.logCrossPoolDecision(chat.agent, chat.session, chat.local, chat.ranking, placement, reason, recompute)
+	}
+	for ; ; recompute = true {
+		switch {
+		case chat.alone != "" && (err != nil || placement.Peer == nil):
+			log(crossPoolPlacement{}, crossPoolReason(crossPoolPlacement{}, chat.ranking))
+			return nil, false
+		case err != nil:
+			return nil, false
+		case placement.Peer == nil:
+			if recompute || !chat.quiet {
+				log(placement, crossPoolReason(placement, chat.ranking))
+			}
+			return nil, false
+		case turn.boundReached():
+			log(crossPoolPlacement{Local: chat.alone == "", BestPeer: placement.Peer}, "refusal bound reached ("+strconv.Itoa(remotePoolMaxTargetRefusals)+" failed peer attempts)")
+			return nil, false
 		}
-		if ranking.turn.boundReached() {
-			s.logCrossPoolDecision(agentType, sessionID, local, ranking, crossPoolPlacement{Local: true, BestPeer: placement.Peer},
-				"refusal bound reached ("+strconv.Itoa(remotePoolMaxTargetRefusals)+" failed peer attempts); serving locally", recompute)
-			return false
+		log(placement, cmp.Or(chat.alone, crossPoolReason(placement, chat.ranking)))
+		out := s.attemptCandidate(r, chat, *placement.Peer)
+		if out.answer != nil || out.left {
+			return out.answer, out.left
 		}
-		s.logCrossPoolDecision(agentType, sessionID, local, ranking, placement, crossPoolReason(placement, ranking), recompute)
-		out := s.attemptCandidate(r, agentType, sessionID, r.URL.Path, r.URL.RawQuery, *placement.Peer, ranking)
-		if out.answer != nil {
-			writeResponse(w, out.answer)
-			return true
-		}
-		if out.left {
-			clientGone = true
-			return false
-		}
-		next, err := ranking.recompute()
-		if err != nil {
-			return false
-		}
-		placement = next
+		placement, err = chat.ranking.recompute()
 	}
 }
 
 // attemptCandidate has the box of a ranked candidate take the chat, and books a failure
 // against the turn.
-func (s Server) attemptCandidate(r *http.Request, agentType, sessionID, path, rawQuery string, candidate crossPoolCandidate, ranking *crossPoolRanking) handing {
+func (s Server) attemptCandidate(r *http.Request, chat leavingChat, candidate crossPoolCandidate) handing {
 	r = attemptOn(r, candidate)
-	out := s.handTo(candidate.Peer, r, agentType, sessionID, path, rawQuery, candidate.Account)
+	out := s.handTo(candidate.Peer, r, chat.agent, chat.session, chat.path, chat.query, candidate.Account)
 	if out.answer == nil && !out.left {
-		s.bookFailedAttempt(candidate.Peer, candidate.Account, out, ranking.turn, agentType, sessionID)
+		s.bookFailedAttempt(candidate.Peer, candidate.Account, out, chat.ranking.turn, chat.agent, chat.session)
 	}
 	return out
 }
@@ -572,34 +593,33 @@ func (s Server) logCrossPoolDecision(agentType, sessionID string, local crossPoo
 
 // --- local cannot serve ---------------------------------------------------------
 
-// serveAcrossPeers gives the chat of a turn LOCAL CANNOT SERVE to the best account that a
-// box offers: the same ranking with no local candidate, the same refusal loop and bound.
-// When none is offered the front asks the boxes itself, with the refusal of this one.
-//
-// A side request places nothing. Its front finds a box for it by itself, too.
-//
-// local is the cause, for the decision line.
-func (s Server) serveAcrossPeers(w http.ResponseWriter, r *http.Request, provider accounts.Provider, poolModel, agentType, sessionID string, turn *remotePoolTurn, local crossPoolLocal) bool {
-	return s.servePeersAlone(w, r, s.newCrossPoolRanking(r, provider, poolModel, turn), agentType, sessionID, local,
-		"local cannot serve; best eligible peer account")
-}
-
-// servePeersAlone is the refusal loop over a ranking of the peers alone.
+// servePeersAlone gives the chat of a turn that no account here can serve to the best one that
+// a box offers, and is false when there is none. why is for the decision line. For Fable it
+// runs before the turn becomes Opus: that happens only when no box has any left (PATCHES §116).
 func (s Server) servePeersAlone(w http.ResponseWriter, r *http.Request, ranking *crossPoolRanking, agentType, sessionID string, local crossPoolLocal, why string) bool {
-	out := s.handAcrossPools(r, ranking, ranking.rankPeersOnly, nil, local, agentType, sessionID, r.URL.Path, r.URL.RawQuery, "no account of its machine could take it", why)
-	if out == nil {
-		return false
+	answer, ok := s.peersAlone(r, leavingChat{ranking: ranking, local: local, agent: agentType, session: sessionID, path: r.URL.Path, query: r.URL.RawQuery, alone: why},
+		"no account of its machine could take it")
+	if ok {
+		writeResponse(w, answer)
 	}
-	writeResponse(w, out)
-	return true
+	return ok
 }
 
-// remotePoolStageAcrossPeers is serveAcrossPeers at the transport level: local failover
-// burned through every account.
+func (s Server) peersAlone(r *http.Request, chat leavingChat, left string) (*http.Response, bool) {
+	if !s.peerForwardingAllowed(r) {
+		return nil, false
+	}
+	chat.ranking.turn.placement.leaves(left)
+	placement, err := chat.ranking.rankPeersOnly()
+	answer, _ := s.handAcrossPools(r, chat, placement, err)
+	return answer, answer != nil
+}
+
+// remotePoolStageAcrossPeers is servePeersAlone at the transport level: local failover burned
+// through every account.
 func (s Server) remotePoolStageAcrossPeers(r *http.Request, provider accounts.Provider, poolModel, agentType, sessionID, clientPath, rawQuery, reason string, turn *remotePoolTurn) (*http.Response, bool) {
-	ranking := s.newCrossPoolRanking(r, provider, poolModel, turn)
-	out := s.handAcrossPools(r, ranking, ranking.rankPeersOnly, nil, crossPoolLocal{}, agentType, sessionID, clientPath, rawQuery, leftBecause(reason), "local failover exhausted; best eligible peer account")
-	return out, out != nil
+	return s.peersAlone(r, leavingChat{ranking: s.newCrossPoolRanking(r, provider, poolModel, turn), agent: agentType, session: sessionID, path: clientPath, query: rawQuery,
+		alone: "local failover exhausted; best eligible peer account"}, leftBecause(reason))
 }
 
 // forcedSwitchAcrossPools is owner rule P8 inside local failover: the account
@@ -611,55 +631,15 @@ func (s Server) remotePoolStageAcrossPeers(r *http.Request, provider accounts.Pr
 // peer account hands the turn back to next rather than to a lower peer
 // account. false means local failover continues on next.
 func (s Server) forcedSwitchAcrossPools(r *http.Request, ranking *crossPoolRanking, scheduler selectacct.Scheduler, next accounts.Account, agentType, sessionID, clientPath, rawQuery, reason string) (*http.Response, bool) {
-	if ranking == nil {
+	if ranking == nil || !s.peerForwardingAllowed(r) {
 		return nil, false
 	}
-	first := func() (crossPoolPlacement, error) { return ranking.forcedRerank(scheduler, next) }
-	local := crossPoolLocal{Account: next.ID}
-	out := s.handAcrossPools(r, ranking, first, &next, local, agentType, sessionID, clientPath, rawQuery, leftBecause(reason), "")
-	return out, out != nil
+	ranking.turn.placement.leaves(leftBecause(reason))
+	placement, err := ranking.forcedRerank(scheduler, next)
+	answer, _ := s.handAcrossPools(r, leavingChat{ranking: ranking, local: crossPoolLocal{Account: next.ID}, agent: agentType, session: sessionID, path: clientPath, query: rawQuery, quiet: true}, placement, err)
+	return answer, answer != nil
 }
 
 func leftBecause(reason string) string {
 	return cmp.Or(leftWords[reason], "the provider refused a turn there")
-}
-
-// handAcrossPools is the refusal loop of a turn that leaves its account, or has none here.
-// first is the entry's ranking. next is local failover's candidate on a forced switch: it is
-// in every recompute, and whenever it wins -- or no box offers anything, or the bound is
-// reached -- the answer is nil and local failover serves the turn on it. why is for the
-// decision line of a turn that has no next.
-func (s Server) handAcrossPools(r *http.Request, ranking *crossPoolRanking, first func() (crossPoolPlacement, error), next *accounts.Account, local crossPoolLocal, agentType, sessionID, clientPath, rawQuery, left, why string) *http.Response {
-	if !s.peerForwardingAllowed(r) {
-		return nil
-	}
-	turn := ranking.turn
-	turn.placement.leaves(left)
-	placement, err := first()
-	for recompute := turn.failedBefore(); ; recompute = true {
-		if next != nil {
-			why = crossPoolReason(placement, ranking)
-		}
-		if err != nil || placement.Peer == nil {
-			// A forced switch that no peer outranks is local failover as before §31, and
-			// is logged only once an attempt on a peer failed (D6).
-			if next == nil {
-				s.logCrossPoolDecision(agentType, sessionID, local, ranking, crossPoolPlacement{}, crossPoolReason(crossPoolPlacement{}, ranking), recompute)
-			} else if recompute && err == nil {
-				s.logCrossPoolDecision(agentType, sessionID, local, ranking, placement, why, recompute)
-			}
-			return nil
-		}
-		if turn.boundReached() {
-			s.logCrossPoolDecision(agentType, sessionID, local, ranking, crossPoolPlacement{Local: next != nil, BestPeer: placement.Peer},
-				"refusal bound reached ("+strconv.Itoa(remotePoolMaxTargetRefusals)+" failed peer attempts)", recompute)
-			return nil
-		}
-		s.logCrossPoolDecision(agentType, sessionID, local, ranking, placement, why, recompute)
-		out := s.attemptCandidate(r, agentType, sessionID, clientPath, rawQuery, *placement.Peer, ranking)
-		if out.answer != nil || out.left {
-			return out.answer
-		}
-		placement, err = ranking.recompute()
-	}
 }

@@ -587,7 +587,8 @@ func (s Server) proxyHandler() http.Handler {
 			// where an account whose Fable is spent goes first. After a §71
 			// rewrite this is already an Opus turn.
 			if opusSubstitutable && !opusSubstituted && crossPool != nil &&
-				s.serveAcrossPeers(w, r, requestProvider, requestPoolModel, sessionAgentType, sessionID, turn, crossPoolLocal{Cause: err.Error()}) {
+				s.servePeersAlone(w, r, s.newCrossPoolRanking(r, requestProvider, requestPoolModel, turn), sessionAgentType, sessionID, crossPoolLocal{Cause: err.Error()},
+					"local cannot serve; best eligible peer account") {
 				return
 			}
 			if opusSubstitutable && !opusSubstituted && turn.mayHaveFable(r) {
@@ -683,7 +684,8 @@ func (s Server) proxyHandler() http.Handler {
 			// remote-pool case: the retry transport is only installed once an
 			// account exists, so an empty pool never reaches the stage below.
 			// The peer is free, so it is asked before the paid Azure stage.
-			if err != nil && placesOnPeers && !sideChannel && s.serveAcrossPeers(w, r, requestProvider, requestPoolModel, sessionAgentType, sessionID, turn, crossPoolLocal{Cause: err.Error()}) {
+			if err != nil && placesOnPeers && !sideChannel && s.servePeersAlone(w, r, s.newCrossPoolRanking(r, requestProvider, requestPoolModel, turn), sessionAgentType, sessionID, crossPoolLocal{Cause: err.Error()},
+				"local cannot serve; best eligible peer account") {
 				return
 			}
 			if broughtByAFront(r) && !noRetry && pinnedAccountNotFound(err) && s.peerForwardingAllowed(r) {
