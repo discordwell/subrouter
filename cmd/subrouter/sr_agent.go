@@ -219,15 +219,20 @@ func printAgentRuns(out io.Writer, runs agentrun.Runner) error {
 	return table.Flush()
 }
 
-func (r srRunner) agentRunner() agentrun.Runner {
+// routeShims is where the claude and codex of claude-route are.
+func routeShims() string {
 	routeHome := os.Getenv("CLAUDE_ROUTE_HOME")
 	if routeHome == "" {
 		home, _ := os.UserHomeDir()
 		routeHome = filepath.Join(home, ".claude-route")
 	}
+	return filepath.Join(routeHome, "bin")
+}
+
+func (r srRunner) agentRunner() agentrun.Runner {
 	return agentrun.Runner{
 		Dir:   filepath.Join(storepath.StateDir(), "agents"),
-		Shims: filepath.Join(routeHome, "bin"),
+		Shims: routeShims(),
 		Healthy: func() bool {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()

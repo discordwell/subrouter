@@ -213,10 +213,10 @@ func (s *setup) lookAtDaemon(ctx context.Context) error {
 	}
 	report, says, _ := fetchSettings(s.r, ctx, false)
 	answers, ours := serverHealthy(ctx, fallbackHTTPClient(), local), says && report.Version == buildversion.Version()
-	controller, noService := newServiceController()
-	installed := noService == nil && controller.installed()
+	service, noService := thisService()
+	installed := noService == nil && service.installed()
 	switch {
-	case ours && (!installed || serviceIsOurs(controller)):
+	case ours && (!installed || service.describe() == serversService().describe() || isAsInstalled(service)):
 		return nil
 	case answers && !installed:
 		return fmt.Errorf("another Subrouter answers at %s, and no service of yours runs it. End it, or give this one a port of its own: %s config set listen 127.0.0.1:31500. Nothing was changed", listen, s.r.programOrSubrouter())
@@ -225,12 +225,16 @@ func (s *setup) lookAtDaemon(ctx context.Context) error {
 	}
 	why := errors.New("as you asked")
 	if !s.o.noBackground {
-		if why = serviceRefusal(); why == nil {
-			does := "run in the background from now on (" + serviceFile() + ")"
+		if why = noService; why == nil {
+			service, _ = personsService()
+			why = service.refusal()
+		}
+		if why == nil {
+			does := "run in the background from now on (" + service.describe() + ")"
 			if answers || installed {
 				does = "replace what runs in the background now, " + cmp.Or(report.Version, "an older build") + ", with " + buildversion.Version()
 			}
-			s.add(does, s.runService)
+			s.add(does, func(ctx context.Context) error { return s.runService(ctx, service) })
 			return nil
 		} else if s.person == nil {
 			return fmt.Errorf("nothing can run Subrouter in the background here: %w. Start it yourself and leave it running: subrouter serve. Then run this again. Nothing was changed", why)
@@ -240,27 +244,17 @@ func (s *setup) lookAtDaemon(ctx context.Context) error {
 	return nil
 }
 
-func (s *setup) runService(ctx context.Context) error {
+func (s *setup) runService(ctx context.Context, service service) error {
 	// A closed window or a Ctrl-C ends setup before this or after it, and not while no daemon runs.
 	signal.Ignore(syscall.SIGHUP)
 	defer signal.Reset(syscall.SIGHUP)
-	if err := placesIn(storepath.StateDir()).beginTelling(s.r.out); err != nil {
-		return err
-	}
-	controller, err := newServiceController()
-	if err != nil {
-		return err
-	}
-	if own, _ := os.Executable(); own != "" && controller.installed() && serviceIsOurs(controller) {
+	if own, _ := os.Executable(); own != "" && service.installed() && isAsInstalled(service) {
 		if report, says, _ := fetchSettings(s.r, ctx, false); says && report.Supervisor != "" {
 			return s.r.updateHere(ctx, wantedBuild{from: own}) // cuts no answer, as a restart would
 		}
 	}
-	if err := installService(s.r.out); err != nil {
-		return fmt.Errorf("install %s: %w", controller.describe(), err)
-	}
-	if err := controller.start(); err != nil {
-		return fmt.Errorf("start %s: %w", controller.describe(), err)
+	if err := install(service, installation{start: true, warnOfNames: true, out: s.r.out, errOut: s.r.errOut}); err != nil {
+		return err
 	}
 	return s.answers(ctx, "")
 }
@@ -311,11 +305,15 @@ func (s *setup) endHere() {
 // word is what a person types for sr here: the name alone where a shell finds this program by it.
 func (s *setup) word() string {
 	own, _ := os.Executable()
-	if path, err := exec.LookPath("sr"); err == nil && (sameFile(path, own) || isSubrouterBinary(symlinkTarget(path))) {
+	if path, err := exec.LookPath("sr"); err == nil && isSubrouterBinary(symlinkTarget(path)) {
 		return "sr"
 	}
-	for _, folder := range []string{filepath.Dir(own), filepath.Join(os.Getenv("HOME"), ".local", "bin"), filepath.Join(os.Getenv("HOME"), "bin")} {
-		if sr := filepath.Join(folder, "sr"); isSubrouterBinary(symlinkTarget(sr)) {
+	programs := []string{own}
+	if service, err := personsService(); err == nil {
+		programs = append(programs, service.program())
+	}
+	for _, program := range programs {
+		if sr := filepath.Join(filepath.Dir(program), "sr"); isSubrouterBinary(symlinkTarget(sr)) {
 			return sr
 		}
 	}

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
 // `sr claude proxy` runs Claude Code in its own config home
@@ -178,7 +180,7 @@ func mergeClaudeAcceptedProjectFlags(path string, accepted map[string][]string) 
 	if statErr == nil {
 		mode = info.Mode().Perm()
 	}
-	return writeFileAtomic(path, append(out, '\n'), mode)
+	return fsutil.WriteFileAtomic(path, append(out, '\n'), mode)
 }
 
 // lockClaudeConfig takes a <file>.lock directory lock, the proper-lockfile

@@ -28,6 +28,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/proxy"
 )
@@ -1313,7 +1314,7 @@ func prepareKimiProxyHome(environ []string) (kimiProxyOverlay, func() error, err
 		return kimiProxyOverlay{}, func() error { return nil }, kimiProxySetupFailure(cleanup, fmt.Errorf("lock temporary Kimi proxy home: %w", err))
 	}
 	configPath := filepath.Join(home, "config.toml")
-	if err := writeFileAtomic(configPath, []byte(kimiProxyConfig), 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(configPath, []byte(kimiProxyConfig), 0o600); err != nil {
 		return kimiProxyOverlay{}, func() error { return nil }, kimiProxySetupFailure(cleanup, fmt.Errorf("write temporary Kimi proxy config: %w", err))
 	}
 	if err := os.Chmod(configPath, 0o600); err != nil {
@@ -1634,10 +1635,10 @@ func prepareQwenProxyOverlay(baseURL, model string, environ []string) (qwenProxy
 	body = append(body, '\n')
 	settings := filepath.Join(dir, "settings.json")
 	defaults := filepath.Join(dir, "system-defaults.json")
-	if err := writeFileAtomic(settings, body, 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(settings, body, 0o600); err != nil {
 		return qwenProxyOverlay{}, func() error { return nil }, errors.Join(fmt.Errorf("write Qwen proxy overlay: %w", err), cleanup())
 	}
-	if err := writeFileAtomic(defaults, []byte("{}\n"), 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(defaults, []byte("{}\n"), 0o600); err != nil {
 		return qwenProxyOverlay{}, func() error { return nil }, errors.Join(fmt.Errorf("write Qwen proxy defaults: %w", err), cleanup())
 	}
 	return qwenProxyOverlay{settings: settings, defaults: defaults}, cleanup, nil

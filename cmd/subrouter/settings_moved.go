@@ -50,6 +50,7 @@ var movedAway = map[string]string{
 // oldPlaces is where a daemon had its settings: the flags that it is started with, its environment, and the files beside it.
 type oldPlaces struct {
 	flags, env            map[string]string
+	words                 []string // what a service has serve start with
 	stateDir, cloudConfig string
 	unread                string // a file of the service that nobody can read
 }
@@ -184,36 +185,46 @@ func (o oldPlaces) beginTelling(out io.Writer) error {
 	return err
 }
 
+// flagWord is a flag as a command line has it.
+type flagWord struct {
+	name, value string
+	words       []string // one, or two where the value stands behind it
+}
+
 // splitWords reads a command line for a parser that knows some of its flags. A build has other flags than the one before it, and a
 // service file goes on naming those of the build that wrote it. The parser would end at the first that it does not know, and stop
 // reading at the first word that belongs to none, so those are taken out: each unknown flag with what stands behind it.
-func splitWords(words []string, parser *flag.FlagSet) (known []string, unknown map[string]string) {
+func splitWords(words []string, parser *flag.FlagSet) (known []flagWord, unknown map[string]string) {
 	unknown = map[string]string{}
 	before := "the command"
 	for len(words) > 0 {
 		word := words[0]
 		words = words[1:]
-		name, value, joined := strings.Cut(strings.TrimLeft(word, "-"), "=")
-		its := parser.Lookup(name)
-		switch {
-		case word == "--":
-		case !strings.HasPrefix(word, "-"):
+		if word == "--" {
+			continue
+		}
+		if !strings.HasPrefix(word, "-") {
 			unknown["a word behind "+before] = "" // what it is may be a secret
-		case its != nil, name == "h", name == "help":
-			known, before = append(known, word), "--"+name
-			if its == nil || joined || len(words) == 0 {
-				break
+			continue
+		}
+		name, value, joined := strings.Cut(strings.TrimLeft(word, "-"), "=")
+		one, its := flagWord{name, value, []string{word}}, parser.Lookup(name)
+		before = "--" + name
+		if !joined {
+			one.value = "true"
+			alone := its == nil && (len(words) == 0 || strings.HasPrefix(words[0], "-")) || name == "h" || name == "help"
+			if its != nil {
+				toggle, is := its.Value.(interface{ IsBoolFlag() bool })
+				alone = is && toggle.IsBoolFlag()
 			}
-			if toggle, is := its.Value.(interface{ IsBoolFlag() bool }); !is || !toggle.IsBoolFlag() {
-				known, words = append(known, words[0]), words[1:]
+			if !alone && len(words) > 0 {
+				one.value, one.words, words = words[0], append(one.words, words[0]), words[1:]
 			}
-		default:
-			if before = "--" + name; !joined {
-				if value = "true"; len(words) > 0 && !strings.HasPrefix(words[0], "-") {
-					value, words = words[0], words[1:]
-				}
-			}
-			unknown[before] = value
+		}
+		if its != nil || name == "h" || name == "help" {
+			known = append(known, one)
+		} else {
+			unknown[before] = one.value
 		}
 	}
 	return known, unknown
@@ -229,6 +240,16 @@ func flagsIn(words []string) map[string]string {
 		}
 	}
 	return flags
+}
+
+// servesWith is the part of a service's command line that serve gets, itself or through a supervisor.
+func servesWith(words []string) []string {
+	for _, begins := range []string{"--", "serve"} {
+		if i := slices.Index(words, begins); i >= 0 {
+			return words[i+1:]
+		}
+	}
+	return nil
 }
 
 // notKnown names what stands on this daemon's command line and is neither a flag of this build nor a setting from before.
@@ -268,14 +289,11 @@ func environment() map[string]string {
 	return env
 }
 
-// placesIn are those of this machine's daemon that has its files in stateDir: its service's, if it has one.
+// placesIn are those of the daemon that has its files in stateDir: its service's, if one of this machine's does.
 func placesIn(stateDir string) oldPlaces {
-	unit := systemdPlaces(systemdConfig{ServiceName: defaultSystemdServiceName})
-	unit.stateDir = cmp.Or(unit.env["SUBROUTER_STATE_DIR"], systemdServiceHome)
-	unit.flags["addr"] = unit.env["SUBROUTER_ADDR"]
-	for _, service := range []oldPlaces{ownLaunchAgentPlaces(), unit} {
-		if filepath.Clean(service.stateDir) == filepath.Clean(stateDir) {
-			return service
+	for _, s := range servicesHere() {
+		if places := s.places(); filepath.Clean(places.stateDir) == filepath.Clean(stateDir) {
+			return places
 		}
 	}
 	return oldPlaces{stateDir: stateDir}

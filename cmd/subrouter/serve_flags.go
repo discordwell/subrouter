@@ -51,8 +51,8 @@ type serveFlags struct {
 	bedrockRegion, bedrockGatewayToken, bedrockProfiles *string
 }
 
-// readFlags reads the command line, and which of the flags were given.
-func (w *worker) readFlags(args []string) error {
+// parser is what serve knows of a command line. It fills w.
+func (w *worker) parser() *flag.FlagSet {
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	w.addr = flags.String("addr", "127.0.0.1:31415", "the address that the service opens; listen in config.json is the setting")
 	// The public listener serves PublicHandler(): provider traffic and liveness.
@@ -128,14 +128,22 @@ func (w *worker) readFlags(args []string) error {
 	w.cloudConfigPath = flags.String("cloud-config", "", "cmux.com team credential config; defaults to ~/.config/subrouter/cloud.json")
 	w.cloudBaseURL = flags.String("cloud-base-url", "", "override the cmux.com API origin loaded from the cloud config")
 	w.cloudCredentialSource = flags.String("cloud-credential-source", "", "override the credential source loaded from the cloud config: team, local, or legacy")
-	// A service manager starts a daemon that ends over its command line again for ever, so there it runs without what it does not
-	// know. A person at a terminal is told of the slip.
-	known, unknown := splitWords(args, flags)
-	if term.IsTerminal(int(os.Stdin.Fd())) {
-		known, unknown = args, nil
+	return flags
+}
+
+// readFlags reads the command line, and which of the flags were given. A service manager starts a daemon that ends over its command
+// line again for ever, so there it runs without what it does not know. A person at a terminal is told of the slip.
+func (w *worker) readFlags(args []string) error {
+	flags := w.parser()
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		var known []flagWord
+		known, w.unknown = splitWords(args, flags)
+		args = nil
+		for _, flag := range known {
+			args = append(args, flag.words...)
+		}
 	}
-	w.unknown = unknown
-	if err := flags.Parse(known); err != nil {
+	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() > 0 {

@@ -376,15 +376,15 @@ func TestAFirstFileHasWhatTheServiceSays(t *testing.T) {
 			}
 			if c.defaults != "" {
 				commands["install-systemd"] = func(_, stateDir string) error {
-					unit, err := parseInstallSystemdArgs([]string{"--home", stateDir})
+					unit, _, err := parseInstallSystemd([]string{"--home", stateDir})
 					if err != nil {
 						return err
 					}
-					return errors.Join(systemdListen(unit, true), systemdListen(unit, false))
+					return errors.Join(unit.places().beginTelling(io.Discard), unit.listen(false))
 				}
 			} else if !strings.HasPrefix(name, "another") { // it goes by that daemon's folder
 				commands["install-daemon"] = func(home, _ string) error {
-					return installDaemonWithConfig(testDaemonConfig(home), home, commandRunner{})
+					return install(&launchd{label: defaultDaemonLabel, home: home}, installation{out: io.Discard, errOut: io.Discard})
 				}
 			}
 			for command, run := range commands {

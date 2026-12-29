@@ -72,7 +72,7 @@ func daemonFolders(getenv func(string) string) (folders []string) {
 	if named := strings.TrimSpace(getenv("SUBROUTER_STATE_DIR")); named != "" {
 		return []string{named}
 	}
-	envFile := systemdDefaultPath(systemdConfig{ServiceName: defaultSystemdServiceName})
+	envFile := systemdDefaultPath()
 	for _, folder := range []string{storepath.StateDir(), readDefaultValue(envFile, "SUBROUTER_STATE_DIR"), systemdServiceHome} {
 		if folder = filepath.Clean(folder); filepath.IsAbs(folder) && !slices.Contains(folders, folder) {
 			folders = append(folders, folder)

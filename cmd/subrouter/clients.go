@@ -201,12 +201,11 @@ func findClients(ctx context.Context) (clients []*client, others map[accounts.Pr
 		}
 		x.route, x.why = codexRoute(x.file)
 	}
-	home, _ := os.UserHomeDir()
 	clients = []*client{c, x}
 	for _, one := range clients {
 		one.accounts = counts[one.provider]
 		delete(counts, one.provider)
-		if strings.HasPrefix(one.program, filepath.Join(home, ".claude-route")+string(filepath.Separator)) {
+		if filepath.Dir(one.program) == routeShims() {
 			one.route, one.why = elsewhere, "claude-route decides at each start where it goes"
 		}
 	}

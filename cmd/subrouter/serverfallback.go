@@ -143,14 +143,14 @@ const autostartTimeout = 10 * time.Second
 // defaultDaemonStarter starts the installed daemon, or reports why it cannot.
 func defaultDaemonStarter() daemonStarter {
 	return func() error {
-		controller, err := newServiceController()
+		s, err := thisService()
 		if err != nil {
 			return err
 		}
-		if !controller.installed() {
+		if !s.installed() {
 			return fmt.Errorf("no local daemon installed; run '%s setup'", programBase())
 		}
-		return controller.start()
+		return s.start()
 	}
 }
 

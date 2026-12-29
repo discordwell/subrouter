@@ -42,11 +42,9 @@ var homeDirCallers = map[string]bool{
 	// Upstream merge 2026-11 (#429). The status-line hook honours
 	// CLAUDE_CONFIG_DIR first and only reads settings.json.
 	"cmd/subrouter/sr_session_status.go": true,
-	"cmd/subrouter/install_daemon.go":    true,
-	"cmd/subrouter/lifecycle.go":         true,
+	"cmd/subrouter/service.go":           true,
 	"cmd/subrouter/bedrock_sources.go":   true,
 	"cmd/subrouter/sr_claude_upload.go":  true,
-	"cmd/subrouter/sr_daemon.go":         true,
 	// Upstream merge 2026-09. kimiSourceHome honours KIMI_CODE_HOME, then the
 	// launch environment's HOME, before os.UserHomeDir.
 	"cmd/subrouter/sr_native_proxy.go":  true,

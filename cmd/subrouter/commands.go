@@ -319,7 +319,7 @@ serves again, and sr status says why. A command that was cut off can be given ag
 		{words: "daemon stop", also: "down", about: "Stop the daemon", run: daemonDoes("stop")},
 		{words: "daemon restart", about: "Stop the daemon and start it again", run: daemonDoes("restart")},
 		{words: "daemon logs", also: "daemon logs -f|daemon logs --follow", about: "Follow the daemon's log", marks: loggedOut,
-			run: func(r srRunner, ctx context.Context, _ []string) error { return followDaemonLogs(ctx, r.out, r.errOut) }},
+			run: func(r srRunner, ctx context.Context, _ []string) error { return daemonLogs(ctx, r.out, r.errOut) }},
 		{words: "cleanup", about: "Take the daemon away. Without an option it only says what it would do",
 			more: `Claude Code and Codex go their own way again first, with their settings as they were.
 
@@ -428,8 +428,8 @@ With hosted or team, SUBROUTER_CODEX_SERVER=local before a command keeps that on
 		{words: "supervise", args: "--worker-bin <path> -- [<serve's options>...]", about: "Run the daemon, and change its build with no answer cut", marks: quiet | daemonLog | ownFlags, run: plain(supervise)},
 		{words: "standby", about: "Stand in on Claude Code's socket while no daemon does, and send its turns to a box", marks: quiet | daemonLog | ownFlags, run: plain(standbyCommand)},
 		{words: "relay", args: "--box <address> --token-file <file>", about: "All that a machine with no accounts needs: send each chat to the box that has its account", marks: quiet | ownFlags, run: plain(relayCommand)},
-		{words: "install-daemon", about: "Install the daemon as a LaunchAgent on a Mac", marks: ownFlags, run: plain(installDaemon)},
-		{words: "install-systemd", about: "Install the daemon as a service of systemd on Linux", marks: ownFlags, run: plain(installSystemd)},
+		{words: "install-daemon", about: "Put the daemon in the background as your own service: launchd, systemd or a scheduled task", marks: ownFlags, run: plain(installDaemon)},
+		{words: "install-systemd", about: "Put the daemon on a Linux server, for other machines, as a service with a user of its own", marks: ownFlags, run: plain(installSystemd)},
 		{words: "probe", about: "Ask whether a daemon answers, and say it by the exit status", marks: loggedOut | ownFlags, run: plain(probe)},
 		{words: "fingerprint", about: "Print the fingerprint of this machine's certificate, for sr box add --pin", marks: loggedOut | ownFlags, run: plain(fingerprintCommand)},
 		{words: "drain", about: "Take no new chats, until sr resume or the next start. On a box: sudo subrouter drain", marks: quiet, run: drains("drain")},
@@ -590,7 +590,13 @@ func daemonStatus(r srRunner, ctx context.Context, _ []string) error {
 }
 
 func daemonDoes(what string) action {
-	return func(r srRunner, _ context.Context, _ []string) error { return runServerLifecycle(what, r.out) }
+	return func(r srRunner, ctx context.Context, _ []string) error {
+		s, err := thisService()
+		if err != nil {
+			return err
+		}
+		return changeService(s, what, func() bool { return waitForHealth(ctx, localBaseURL(), autostartTimeout) }, r.out)
+	}
 }
 
 func drains(verb string) action {

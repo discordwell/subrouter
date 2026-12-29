@@ -4,7 +4,6 @@ package main
 
 import (
 	"cmp"
-	"encoding/xml"
 	"net"
 	"net/http"
 	"os"
@@ -26,32 +25,30 @@ func TestTheServiceThatAnInstallWrites(t *testing.T) {
 	if testing.Short() {
 		t.Skip("not with -short: three real installs and their updates")
 	}
+	useTempSystemdEtc(t)
 	line := func(unit, key string) string {
 		return regexp.MustCompile("(?m)^" + key + "=(.*)$").FindStringSubmatch(unit)[1]
 	}
 	for name, render := range map[string]func(t *testing.T, folder, program string) (start, reload string){
 		"launchd": func(t *testing.T, folder, program string) (string, string) {
-			written, err := launchAgentPlist(daemonConfig{Label: "test.subrouter", InstallPath: program, SRSwitchInterval: "10m"}, folder)
-			var plist struct {
-				Words []string `xml:"dict>array>string"`
+			mac := &launchd{label: "test.subrouter", home: folder}
+			putFile(t, mac.plist(), bodyOf(t, mac))
+			words, _, err := readPlist(mac.plist())
+			if err != nil {
+				t.Fatal(err)
 			}
-			if err != nil || xml.Unmarshal([]byte(written), &plist) != nil {
-				t.Fatal(err, written)
-			}
-			return "'" + strings.Join(plist.Words, "' '") + "'", ""
+			return strings.ReplaceAll("'"+strings.Join(words, "' '")+"'", mac.program(), program), ""
 		},
 		"systemd, a person's": func(t *testing.T, folder, program string) (string, string) {
-			unit, err := renderUserSystemdUnit(folder, program)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return line(unit, "ExecStart"), ""
+			person := &systemd{home: folder, state: folder}
+			return strings.ReplaceAll(line(bodyOf(t, person), "ExecStart"), person.program(), program), ""
 		},
 		"systemd, a server's": func(t *testing.T, folder, program string) (string, string) {
-			unit, err := systemdUnit(systemdConfig{ServiceName: "x", User: "x", Group: "x", Home: folder, InstallPath: program})
+			server, _, err := parseInstallSystemd([]string{"--home", folder, "--user", "x"})
 			if err != nil {
 				t.Fatal(err)
 			}
+			unit := strings.ReplaceAll(bodyOf(t, server), server.program(), program)
 			start, reload := line(unit, "ExecStart"), line(unit, "ExecReload")
 			_, its, _ := strings.Cut(start, " -- ")
 			if _, again, _ := strings.Cut(reload, " -- "); again != its { // each worker after a reload has these

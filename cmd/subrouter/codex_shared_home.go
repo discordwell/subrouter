@@ -15,6 +15,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
 
@@ -216,7 +217,7 @@ func prepareCodexSharedHome(source, target, baseURL string, notify []string) err
 		return err
 	}
 	defer unlock()
-	if err := writeFileAtomic(filepath.Join(target, codexSharedSourceFile), []byte(canonicalPath(source)+"\n"), 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(filepath.Join(target, codexSharedSourceFile), []byte(canonicalPath(source)+"\n"), 0o600); err != nil {
 		return err
 	}
 	for _, dir := range codexSharedHomeSourceDirs {
@@ -439,11 +440,11 @@ func mergeCodexSharedHomeConfig(source, target, baseURL string, notify []string)
 		return err
 	}
 	if !bytes.Equal(out.Bytes(), currentBody) {
-		if err := writeFileAtomic(currentPath, out.Bytes(), 0o600); err != nil {
+		if err := fsutil.WriteFileAtomic(currentPath, out.Bytes(), 0o600); err != nil {
 			return err
 		}
 	}
-	return writeFileAtomic(filepath.Join(target, codexSharedBaseFile), baseOut.Bytes(), 0o600)
+	return fsutil.WriteFileAtomic(filepath.Join(target, codexSharedBaseFile), baseOut.Bytes(), 0o600)
 }
 
 // codexSharedGeneratedConfig is the user's config routed through Subrouter.
