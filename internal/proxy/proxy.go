@@ -1281,7 +1281,7 @@ func (s Server) proxyHandler() http.Handler {
 			hideServingAccount(r, response.Header)
 			if requestProvider == accounts.ProviderClaude && s.AccountRef != nil && responseAccount.ID != "" &&
 				response.StatusCode >= 200 && response.StatusCode < 300 &&
-				!claudeResponseRejected(response.Header) && requestPoolModel != agentclaude.OtherFeature {
+				!claudeResponseRejectedForPool(response.Header, requestPoolModel) && requestPoolModel != agentclaude.OtherFeature {
 				// Learn usable model quota from an ordinary response. No
 				// additional upstream request is made at this boundary (#544).
 				// Only a pool account's answer: a fallback stage's headers
@@ -1350,7 +1350,7 @@ func (s Server) proxyHandler() http.Handler {
 				// about the request alone: that one is the client's to read.
 				if response.StatusCode == http.StatusTooManyRequests {
 					body := peekResponseBodyPrefix(response)
-					spent := claudeResponseRejected(response.Header) || usageLimitJSON(body) || codexAccountRefusalJSON(body)
+					spent := claudeResponseRejectedForPool(response.Header, requestPoolModel) || usageLimitJSON(body) || codexAccountRefusalJSON(body)
 					if response.Header.Get("Retry-After") != "" || spent && pinnedID == "" {
 						s.notePause(r, requestProvider, holdMark{agent: sessionAgentType, session: sessionID, account: responseAccount.ID},
 							s.pauseEnds(requestProvider, retryPoolModel, pinnedID, requestStarted))
@@ -1360,7 +1360,7 @@ func (s Server) proxyHandler() http.Handler {
 					// Another account may serve in a minute, but never a pin's.
 					s.capProviderWait(r, response)
 					if broughtByAFront(r) && response.StatusCode == http.StatusTooManyRequests &&
-						(claudeResponseRejected(response.Header) || usageLimitJSON(peekResponseBodyPrefix(response))) {
+						(claudeResponseRejectedForPool(response.Header, requestPoolModel) || usageLimitJSON(peekResponseBodyPrefix(response))) {
 						response.Header.Set(relay.ReasonHeader, relay.ReasonAccountLimit)
 					}
 				}

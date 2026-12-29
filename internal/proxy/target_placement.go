@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -384,7 +385,7 @@ func (s Server) stampTargetedResponse(response *http.Response, account accounts.
 		return
 	}
 	claude := accountProviderOrCodex(account) == accounts.ProviderClaude
-	rejected := claude && claudeResponseRejected(response.Header)
+	rejected := claude && claudeResponseRejectedForPool(response.Header, poolModel)
 	status := response.StatusCode
 	if status >= 200 && status < 300 && !rejected {
 		return
@@ -520,7 +521,7 @@ func (t targetedOverloadRetryTransport) RoundTrip(req *http.Request) (*http.Resp
 		}
 		// A 5xx that carries the rejected unified-status is the account out of
 		// quota, not overload: it passes through and is stamped refused.
-		if !claudeOverloadStatus(response.StatusCode) || claudeResponseRejected(response.Header) ||
+		if !claudeOverloadStatus(response.StatusCode) || claudeResponseRejectedForPool(response.Header, agentclaude.FableFeature) ||
 			retries >= providerOverloadMaxRetries || !t.budget.consume() {
 			return response, nil
 		}

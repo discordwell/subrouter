@@ -257,7 +257,7 @@ func (s Server) claudeOpusSubstituteResponseAcross(r *http.Request, agentType, s
 		}
 		return nil, false
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 || claudeResponseRejected(resp.Header) {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 || claudeResponseRejectedForPool(resp.Header, agentclaude.OpusFeature) {
 		// Anything other than a clean 2xx means the substitution did not help.
 		// Declining here surfaces the pool's original error unchanged, degrades a
 		// stale Opus model id to today's behavior instead of leaking a 404 to the
@@ -268,7 +268,7 @@ func (s Server) claudeOpusSubstituteResponseAcross(r *http.Request, agentType, s
 			s.Logger.Warn("claude opus substitution declined by upstream; returning the pool's own error",
 				"agent", agentType, "session", sessionID, "account", account.ID,
 				"to_model", to, "reason", reason,
-				"status", resp.StatusCode, "rejected", claudeResponseRejected(resp.Header))
+				"status", resp.StatusCode, "rejected", claudeResponseRejectedForPool(resp.Header, agentclaude.OpusFeature))
 		}
 		_ = resp.Body.Close()
 		return nil, false
