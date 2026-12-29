@@ -18,13 +18,14 @@ func TestEveryDoorTellsAndCommandsTheSameLifecycle(t *testing.T) {
 	const caller = "uid=0 pid=4242"
 	private, control := func(s Server) http.Handler { return s.Handler() }, func(s Server) http.Handler { return s.ControlHandler() }
 	for name, door := range map[string]struct {
-		open func(Server) http.Handler
-		from string
+		open  func(Server) http.Handler
+		from  string
+		token string // the others ask for none
 	}{
-		"here":         {private, "127.0.0.1:52000"},
-		"the tailnet":  {private, "100.64.10.3:51234"},
-		"control.sock": {control, "control.sock " + caller},
-		"drain.sock":   {func(s Server) http.Handler { return s.DrainSocketHandler(func(*http.Request) string { return caller }) }, "@"},
+		"here":         {private, "127.0.0.1:52000", ""},
+		"the tailnet":  {private, "100.64.10.3:51234", "Bearer admin-token"},
+		"control.sock": {control, "control.sock " + caller, ""},
+		"drain.sock":   {func(s Server) http.Handler { return s.DrainSocketHandler(func(*http.Request) string { return caller }) }, "@", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			starting, logs := errors.New("no scores yet"), &syncBuffer{}
@@ -32,7 +33,7 @@ func TestEveryDoorTellsAndCommandsTheSameLifecycle(t *testing.T) {
 			command, public := door.open(server), server.PublicHandler()
 			does := func(method, what string, code int, says ...string) {
 				t.Helper()
-				w := roleRequest(command, method, "/_subrouter/"+what, door.from, map[string]string{"Authorization": "Bearer admin-token"})
+				w := roleRequest(command, method, "http://127.0.0.1:31415/_subrouter/"+what, door.from, map[string]string{"Authorization": door.token})
 				for _, want := range says {
 					if !strings.Contains(strings.ReplaceAll(w.Body.String(), " ", ""), want) {
 						t.Errorf("%s says %s, want %s", what, w.Body, want)
