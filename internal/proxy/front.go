@@ -408,44 +408,43 @@ func (s Server) relayPeerSocket(r *http.Request, clientConn, peerConn *websocket
 	asks.Store("")
 	began := false // the client has something of the answer
 	relay := func(direction string, src, dst *websocket.Conn) {
-		endFinishedTurn := func() {}
-		observeTurn := func(messageType int, body, head []byte) error {
-			if direction == "upstream_to_client" {
-				turns.noteUpstream()
-			}
-			if now := time.Now().UnixNano(); now-last.Load() > int64(remotePoolWebSocketTouchInterval) {
-				last.Store(now) // both directions come through here, and an extra note costs nothing
-				used()
-			}
-			if !countTurns || messageType != websocket.TextMessage {
-				return nil
-			}
-			switch direction {
-			case "client_to_upstream":
-				model, start := codexWebSocketTurnStart(body, head)
-				if start && !turns.admit() {
-					return errWebSocketTurnRefused
+		side := s.webSocketSide(r.Context(), agentType, sessionID, direction)
+		for {
+			endFinishedTurn := func() {}
+			err := side.carry(src, func(m *webSocketMessage) error {
+				if direction == "upstream_to_client" {
+					turns.noteUpstream()
 				}
-				if start && model != "" {
-					asks.Store(model)
+				if now := time.Now().UnixNano(); now-last.Load() > int64(remotePoolWebSocketTouchInterval) {
+					last.Store(now) // both directions come through here, and an extra note costs nothing
+					used()
 				}
-			case "upstream_to_client":
+				if !countTurns || m.kind != websocket.TextMessage {
+					return nil
+				}
+				if direction == "client_to_upstream" {
+					turn, start := codexTurnStart(m)
+					if start && !turns.admit() {
+						return errWebSocketTurnRefused
+					}
+					if start && turn.model != "" {
+						asks.Store(turn.model)
+					}
+					return nil
+				}
 				// The box has no other account for the chat, or its client would not hear of the limit. This
 				// daemon sees more of them, and gives the chat its place when it comes back.
-				if !began && codexSocketRefusal(body) == refusedSpent && s.anotherTakes(r, agentType, sessionID, asks.Load().(string)) {
+				e := readCodexEvent(m)
+				if !began && e.refusal() == refusedSpent && s.anotherTakes(r, agentType, sessionID, asks.Load().(string)) {
 					return reopen(websocket.CloseTryAgainLater, "account quota exhausted; reconnecting with available account")
 				}
-				began = began || codexStreamVisibleOutput(body)
-				if codexWebSocketTurnFinished(body, head) {
+				began = began || codexStreamVisibleOutput(e.body)
+				if e.ends() {
 					began, endFinishedTurn = false, turns.finish()
 				}
-			}
-			return nil
-		}
-		for {
-			err := s.forwardWebSocketMessage(r.Context(), agentType, sessionID, direction, src, dst.NextWriter, observeTurn)
+				return nil
+			}, func(write func(*websocket.Conn) error) error { return write(dst) })
 			endFinishedTurn()
-			endFinishedTurn = func() {}
 			if errors.Is(err, errWebSocketTurnRefused) {
 				closeWebSocketWithServiceRestart(src, "subrouter is restarting; reconnect")
 				return

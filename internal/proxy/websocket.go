@@ -270,7 +270,7 @@ func (s Server) carryOpenSocket(w http.ResponseWriter, r *http.Request, up socke
 		turns:    webSocketTurnGate{lifecycle: s.Lifecycle},
 		realtime: codexLivePath(r.URL.Path),
 	}
-	defer turns.turns.releaseAll()
+	defer turns.ends()
 	codexTurns := account.Provider == accounts.ProviderCodex && !turns.realtime
 	if codexTurns {
 		why := "subrouter is restarting; reconnect"

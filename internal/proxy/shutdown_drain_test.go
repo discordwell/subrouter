@@ -169,7 +169,7 @@ func TestAResponseCreateTooLargeToInspectIsStillCountedOrRefused(t *testing.T) {
 	defer idle.Close()
 
 	exhaustWebSocketInspectBudget(t)
-	if err := busy.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-5.6-sol"}`)); err != nil {
+	if err := busy.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-5.6-sol"`+longer)); err != nil {
 		t.Fatal(err)
 	}
 	_ = busy.SetReadDeadline(time.Now().Add(10 * time.Second))
@@ -181,7 +181,7 @@ func TestAResponseCreateTooLargeToInspectIsStillCountedOrRefused(t *testing.T) {
 	}
 
 	lifecycle.Stop()
-	if err := idle.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-5.6-sol"}`)); err != nil {
+	if err := idle.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-5.6-sol"`+longer)); err != nil {
 		t.Fatal(err)
 	}
 	_ = idle.SetReadDeadline(time.Now().Add(10 * time.Second))
@@ -199,17 +199,17 @@ func TestAResponseCreateTooLargeToInspectIsStillCountedOrRefused(t *testing.T) {
 	}
 }
 
-// exhaustWebSocketInspectBudget takes every free byte of the global inspect
-// budget until the test ends, so the messages relayed meanwhile reach the
-// relay uninspected: the state several image-heavy sockets at once leave it in.
+// longer makes a message longer than what a socket holds without the global budget.
+var longer = `,"padding":"` + strings.Repeat("x", 2*webSocketOwnBytes) + `"}`
+
+// exhaustWebSocketInspectBudget takes every free byte of the global budget until
+// the test ends, so the long messages relayed meanwhile are not held whole: the
+// state several image-heavy sockets at once leave it in.
 func exhaustWebSocketInspectBudget(t *testing.T) {
 	t.Helper()
-	budget := webSocketInspectBudget
-	budget.mu.Lock()
-	taken := budget.limit - budget.used
-	budget.used = budget.limit
-	budget.mu.Unlock()
-	t.Cleanup(func() { budget.release(taken) })
+	taken := webSocketBudget.limit - webSocketBudget.used.Load()
+	webSocketBudget.used.Add(taken)
+	t.Cleanup(func() { webSocketBudget.free(taken) })
 }
 
 func waitForWebSocketTurns(t *testing.T, lifecycle *Lifecycle, want int64, when string) {
@@ -248,7 +248,7 @@ func startTurnHoldingCodexUpstream(t *testing.T, creates *atomic.Int64, release 
 				return
 			}
 			<-release
-			if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1}}}`)); err != nil {
+			if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1}}`+longer)); err != nil {
 				return
 			}
 		}

@@ -1,11 +1,8 @@
 package proxy
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"math/rand/v2"
 	"sync"
 	"time"
@@ -80,16 +77,21 @@ func (l *webSocketUpstreamLink) current() *websocket.Conn {
 	return l.conn
 }
 
-// openWriter holds the link until the returned writer closes, so a resend or
-// swap never interleaves with a forwarded client message.
-func (l *webSocketUpstreamLink) openWriter(messageType int) (io.WriteCloser, error) {
+// write runs a write of a client's message on the connection. It holds the link, so that a
+// turn that goes out again, or another connection, never comes in between. A message that broke
+// off ends the link: whatever is written after it would make it look whole.
+func (l *webSocketUpstreamLink) write(write func(*websocket.Conn) error) error {
 	l.mu.Lock()
-	writer, err := l.conn.NextWriter(messageType)
-	if err != nil {
-		l.mu.Unlock()
-		return nil, err
+	defer l.mu.Unlock()
+	if l.closed {
+		return websocket.ErrCloseSent
 	}
-	return &lockedWebSocketWriter{WriteCloser: writer, unlock: l.mu.Unlock, link: l}, nil
+	err := write(l.conn)
+	if err != nil {
+		l.closed = true
+		close(l.done)
+	}
+	return err
 }
 
 func (l *webSocketUpstreamLink) send(body []byte) error {
@@ -142,70 +144,6 @@ func (l *webSocketUpstreamLink) wait(ctx context.Context, d time.Duration) bool 
 	}
 }
 
-type lockedWebSocketWriter struct {
-	io.WriteCloser
-	once   sync.Once
-	unlock func()
-	link   *webSocketUpstreamLink
-}
-
-func (w *lockedWebSocketWriter) Close() error {
-	err := w.WriteCloser.Close()
-	w.once.Do(w.unlock)
-	return err
-}
-
-// abandon gives up a vetoed client message without finishing it and ends the
-// link. The fork's relay vetoes a client message that would start a turn on a
-// stopping process (errWebSocketTurnRefused, PATCHES §38); upstream's
-// relay never vetoes in that direction. Left open, this writer kept the link
-// locked, so link.close() blocked forever and the handler never returned. The
-// message's final frame is never written: gorilla flushes an open writer only
-// on the connection's next NextWriter, and once the link is marked closed
-// send and swap refuse, so nothing can call it before close() drops the
-// connection.
-func (w *lockedWebSocketWriter) abandon() {
-	w.once.Do(func() {
-		if w.link != nil && !w.link.closed {
-			w.link.closed = true
-			close(w.link.done)
-		}
-		w.unlock()
-	})
-}
-
-// bufferedWebSocketWriter writes its message to the client only on Close.
-// streamWebSocketMessage vetoes a message by never closing its writer, and a
-// gorilla writer left open is flushed by the connection's next NextWriter; a
-// region-retry connection keeps writing after a veto, so its client messages
-// are held until they are known to be deliverable.
-type bufferedWebSocketWriter struct {
-	conn        *websocket.Conn
-	messageType int
-	buffer      bytes.Buffer
-}
-
-func (w *bufferedWebSocketWriter) Write(p []byte) (int, error) { return w.buffer.Write(p) }
-
-func (w *bufferedWebSocketWriter) Close() error {
-	return w.conn.WriteMessage(w.messageType, w.buffer.Bytes())
-}
-
-// codexWebSocketCreateChained reports a response.create that continues from
-// previous_response_id. The upstream keeps that response on the connection,
-// so the turn can be resent on the same socket but not on a new one.
-func codexWebSocketCreateChained(body []byte) bool {
-	var event map[string]any
-	if err := json.Unmarshal(body, &event); err != nil {
-		return false
-	}
-	if stringField(event, "previous_response_id") != "" {
-		return true
-	}
-	response, _ := event["response"].(map[string]any)
-	return stringField(response, "previous_response_id") != ""
-}
-
 // retryCodexWebSocketTurn replays the turn in flight until it is accepted
 // upstream, the client goes away, or the request ends. There is no attempt
 // count. connAlive says the upstream connection survived the failure (it
@@ -214,11 +152,11 @@ func codexWebSocketCreateChained(body []byte) bool {
 // self-contained response.create survives. False means the turn cannot be
 // retried here and the caller falls back to closing 1012.
 func (s Server) retryCodexWebSocketTurn(ctx context.Context, link *webSocketUpstreamLink, modelState *webSocketModelState, agentType, sessionID, accountID string, connAlive bool) bool {
-	body := modelState.again()
-	if body == nil || link.redial == nil {
+	turn := modelState.again()
+	if turn.create == nil || link.redial == nil {
 		return false
 	}
-	chained := codexWebSocketCreateChained(body)
+	chained := turn.chained
 	if modelState.regionRetry && chained {
 		// Only the old connection holds the previous response, and the
 		// client did not opt into waiting on it.
@@ -261,7 +199,7 @@ func (s Server) retryCodexWebSocketTurn(ctx context.Context, link *webSocketUpst
 				return false
 			}
 		}
-		if err := link.send(body); err != nil {
+		if err := link.send(turn.create); err != nil {
 			connAlive = false
 			continue
 		}

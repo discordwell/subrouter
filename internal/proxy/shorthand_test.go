@@ -84,11 +84,6 @@ func (s Server) updateSchedulerFromUsageStatuses(statuses []AccountUsageStatus) 
 	s.updateSchedulerFromUsageStatusesContext(context.Background(), statuses)
 }
 
-func codexWebSocketRequestModel(body []byte) string {
-	model, _ := codexWebSocketRequestModelEvent(body)
-	return model
-}
-
 func (s Server) markAccountExhaustedFromResponse(provider accounts.Provider, accountID, poolKey string, status int, header http.Header) {
 	s.markAccountExhaustedFromResponseForAccount(
 		s.AccountRef.credentialSnapshot(provider, accountID), poolKey, status, header,
