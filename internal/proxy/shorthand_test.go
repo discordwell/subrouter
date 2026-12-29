@@ -126,10 +126,6 @@ func (d *remotePoolDelegations) active(key string, now time.Time) bool {
 	return ok
 }
 
-func (d *remotePoolDelegations) claim(key string, now time.Time, ttl time.Duration, peer string) uint64 {
-	return d.claimTarget(key, now, ttl, peer, "")
-}
-
 // principal identifies who to charge, and never returns the raw bearer: the
 // first of ratePrincipals.
 func ratePrincipal(r *http.Request) (key, kind string) {

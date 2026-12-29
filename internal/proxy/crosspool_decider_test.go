@@ -242,12 +242,6 @@ type localUpstream struct {
 	answer func(account string, w http.ResponseWriter) bool
 }
 
-func (u *localUpstream) accounts() []string {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	return append([]string(nil), u.served...)
-}
-
 type crossPoolLaptop struct {
 	server   Server
 	store    *session.Store

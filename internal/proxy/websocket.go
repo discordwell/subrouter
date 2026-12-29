@@ -60,7 +60,7 @@ func (s Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, up socket
 	}
 	if up.tried != nil {
 		ends := s.admissionGate().pauses(schedulerAccountProvider(up.account.Provider), up.poolModel, time.Now())[up.account.ID]
-		long := time.Until(ends) > socketWaits
+		long := time.Until(ends) > accountWaits
 		if long || !ends.IsZero() && s.cacheAt(up.agent, up.session) != up.account.ID {
 			if next, err := s.freeForSocket(r, up, long); err == nil {
 				s.opensOn(&up, next, "")
@@ -105,7 +105,7 @@ func (s Server) nextForSocket(r *http.Request, up socketUpgrade) (accounts.Accou
 // long: the own one pauses for longer than a turn waits, so one that pauses for less will do too.
 func (s Server) freeForSocket(r *http.Request, up socketUpgrade, long bool) (next accounts.Account, err error) {
 	up.tried[up.account.ID] = struct{}{}
-	for _, wait := range []time.Duration{0, socketWaits} {
+	for _, wait := range []time.Duration{0, accountWaits} {
 		tried := maps.Clone(up.tried)
 		for id := range s.admissionGate().pauses(schedulerAccountProvider(up.account.Provider), up.poolModel, time.Now().Add(wait)) {
 			tried[id] = struct{}{}

@@ -249,7 +249,7 @@ func broughtByAFront(r *http.Request) bool {
 
 // waitsForItsAccount: the turn's account has not put it off for as long as a turn waits for one.
 func (t *relayTurn) waitsForItsAccount() bool {
-	return t == nil || t.putOff.IsZero() || time.Since(t.putOff) < DefaultClientRetryAfterMax
+	return t == nil || t.putOff.IsZero() || time.Since(t.putOff) < accountWaits
 }
 
 // broughtFromAfar: another machine's front brings it.
