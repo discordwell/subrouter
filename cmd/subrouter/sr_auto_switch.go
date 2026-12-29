@@ -30,19 +30,19 @@ type srAutoSwitchConfig struct {
 	PinOnly func(accountID string) bool
 }
 
-// runSRAutoSwitch reads the accounts at each interval, and makes the Claude
-// account that a new session would go to the active profile. ctx ends when a new
+// runSRAutoSwitch reads the accounts at first and then at each interval, and makes the
+// Claude account that a new session would go to the active profile. ctx ends when a new
 // worker takes over, so one worker reads and not each that still has an answer
 // under way.
-func runSRAutoSwitch(ctx context.Context, cfg srAutoSwitchConfig, interval time.Duration) {
+func runSRAutoSwitch(ctx context.Context, cfg srAutoSwitchConfig, first <-chan time.Time, interval time.Duration) {
 	if interval <= 0 {
 		return
 	}
-	for {
+	for next := first; ; next = time.After(interval) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(interval):
+		case <-next:
 		}
 		switch picked, err := srAutoSwitchOnce(ctx, cfg); {
 		case ctx.Err() != nil:

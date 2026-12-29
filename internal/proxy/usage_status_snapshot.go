@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -39,6 +38,11 @@ type durableUsageStatusSnapshot struct {
 	DiskGeneration string                          `json:"disk_generation,omitempty"`
 	AccountKey     string                          `json:"account_key"`
 	Rows           []durableUsageStatusSnapshotRow `json:"rows"`
+	// Asked, ReadAt and ReadOf are what the next worker goes on from. A build that
+	// does not know them leaves them out, and then each account is asked once more.
+	Asked  []askedAccount `json:"asked,omitempty"`
+	ReadAt time.Time      `json:"read_at,omitzero"`
+	ReadOf string         `json:"read_of,omitempty"`
 }
 
 type durableUsageStatusSnapshotRow struct {
@@ -69,6 +73,11 @@ func usageStatusAccountKey(all []accounts.Account) string {
 	return hex.EncodeToString(hash.Sum(nil))
 }
 
+func readUsageStatusSnapshot(path string) (snapshot durableUsageStatusSnapshot, ok bool) {
+	body, err := os.ReadFile(path)
+	return snapshot, err == nil && json.Unmarshal(body, &snapshot) == nil && snapshot.SchemaVersion == usageStatusSnapshotSchemaVersion
+}
+
 func (r *AccountRef) restoreUsageStatusSnapshot() {
 	if r == nil {
 		return
@@ -77,17 +86,11 @@ func (r *AccountRef) restoreUsageStatusSnapshot() {
 	if path == "" {
 		return
 	}
-	body, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
+	snapshot, ok := readUsageStatusSnapshot(path)
+	if !ok {
 		return
 	}
-	if err != nil {
-		return
-	}
-	var snapshot durableUsageStatusSnapshot
-	if err := json.Unmarshal(body, &snapshot); err != nil || snapshot.SchemaVersion != usageStatusSnapshotSchemaVersion {
-		return
-	}
+	r.restoreAsked(snapshot, time.Now(), true)
 	if snapshot.SavedAt.IsZero() || snapshot.AccountKey == "" {
 		return
 	}
@@ -170,8 +173,8 @@ func (r *AccountRef) restoreUsageStatusSnapshot() {
 		}
 		key := status.ID + "\x00" + string(status.Provider)
 		account, ok := accountByKey[string(status.Provider)+"\x00"+status.ID]
-		if !ok {
-			continue
+		if !ok || !status.UsageFetchedAt.After(r.usageWindows[key].at) {
+			continue // restoreAsked knows more of such a reading than its row does
 		}
 		r.usageWindows[key] = usageWindowsEntry{
 			windows:       append([]accounts.UsageWindow(nil), status.Windows...),
@@ -187,8 +190,10 @@ func (r *AccountRef) restoreUsageStatusSnapshot() {
 	}
 }
 
+// persistUsageStatusSnapshot saves the rows, and beside them what the next worker goes on
+// from. Without rows, those that lie there stay.
 func (r *AccountRef) persistUsageStatusSnapshot(statuses []AccountUsageStatus) {
-	if r == nil || len(statuses) == 0 {
+	if r == nil {
 		return
 	}
 	path := usageStatusSnapshotPath(r.store)
@@ -224,13 +229,19 @@ func (r *AccountRef) persistUsageStatusSnapshot(statuses []AccountUsageStatus) {
 			Status:        status,
 		})
 	}
-	if len(rows) == 0 {
+	existing, exists := readUsageStatusSnapshot(path)
+	if exists {
+		r.restoreAsked(existing, time.Now(), false)
+	}
+	asked, readAt, readOf := r.askedAccounts(all)
+	if len(rows)+len(asked) == 0 {
 		return
 	}
 	r.mu.RLock()
 	diskGeneration := r.diskGeneration
 	r.mu.RUnlock()
 	snapshot := durableUsageStatusSnapshot{
+		Asked: asked, ReadAt: readAt, ReadOf: readOf,
 		SchemaVersion:  usageStatusSnapshotSchemaVersion,
 		SavedAt:        time.Now().UTC(),
 		DiskGeneration: diskGeneration,
@@ -239,32 +250,26 @@ func (r *AccountRef) persistUsageStatusSnapshot(statuses []AccountUsageStatus) {
 	}
 	// A score refresh and a live status sweep can finish out of order. Keep
 	// the newest persisted observation for each account when that happens.
-	if existingBody, readErr := os.ReadFile(path); readErr == nil {
-		var existing durableUsageStatusSnapshot
-		if json.Unmarshal(existingBody, &existing) == nil &&
-			existing.SchemaVersion == usageStatusSnapshotSchemaVersion &&
-			existing.AccountKey == snapshot.AccountKey &&
-			existing.DiskGeneration == snapshot.DiskGeneration {
-			if existing.SavedAt.After(snapshot.SavedAt) {
-				snapshot.SavedAt = existing.SavedAt
+	if exists && existing.AccountKey == snapshot.AccountKey && existing.DiskGeneration == snapshot.DiskGeneration {
+		if existing.SavedAt.After(snapshot.SavedAt) {
+			snapshot.SavedAt = existing.SavedAt
+		}
+		byKey := make(map[string]durableUsageStatusSnapshotRow, len(existing.Rows))
+		for _, row := range existing.Rows {
+			byKey[string(row.Provider)+"\x00"+row.ID] = row
+		}
+		seen := make(map[string]struct{}, len(snapshot.Rows))
+		for i, row := range snapshot.Rows {
+			key := string(row.Provider) + "\x00" + row.ID
+			seen[key] = struct{}{}
+			old, ok := byKey[key]
+			if ok && old.Status.UsageFetchedAt.After(row.Status.UsageFetchedAt) {
+				snapshot.Rows[i] = old
 			}
-			byKey := make(map[string]durableUsageStatusSnapshotRow, len(existing.Rows))
-			for _, row := range existing.Rows {
-				byKey[string(row.Provider)+"\x00"+row.ID] = row
-			}
-			seen := make(map[string]struct{}, len(snapshot.Rows))
-			for i, row := range snapshot.Rows {
-				key := string(row.Provider) + "\x00" + row.ID
-				seen[key] = struct{}{}
-				old, ok := byKey[key]
-				if ok && old.Status.UsageFetchedAt.After(row.Status.UsageFetchedAt) {
-					snapshot.Rows[i] = old
-				}
-			}
-			for key, row := range byKey {
-				if _, ok := seen[key]; !ok {
-					snapshot.Rows = append(snapshot.Rows, row)
-				}
+		}
+		for key, row := range byKey {
+			if _, ok := seen[key]; !ok {
+				snapshot.Rows = append(snapshot.Rows, row)
 			}
 		}
 	}
@@ -274,5 +279,8 @@ func (r *AccountRef) persistUsageStatusSnapshot(statuses []AccountUsageStatus) {
 	}
 	if os.MkdirAll(r.store.StoreDir(), 0o700) == nil {
 		_ = fsutil.WriteFileAtomic(path, body, 0o600)
+	}
+	if written, err := os.Stat(path); err == nil {
+		r.usageStatusWritten = written.ModTime()
 	}
 }

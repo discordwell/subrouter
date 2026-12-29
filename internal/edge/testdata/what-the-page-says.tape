@@ -28,7 +28,6 @@ somebody uses a1 and c1 elsewhere
     a1        48%    70%  40%  1d6h              active  
     
     Total: 2 Codex, 2 Claude profiles (4 accounts)
-  provider messages as a2 (model any Fable)
 Anthropic refuses the readings of a1
     Codex · Plus ($20) · % left                               
     Account         Week   5h  Rolls  Resets      Status      
@@ -63,7 +62,6 @@ a1 answers a turn, which says how much is used
       not a fresh reading (the daemon's latest read failed or its sweep was cut; these show its last good one, up to 15 min old): a1
     
     Total: 2 Codex, 2 Claude profiles (4 accounts)
-  provider messages as a2 (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
 the daemon is updated
     Codex · Plus ($20) · % left                               
     Account         Week   5h  Rolls  Resets      Status      
@@ -75,12 +73,11 @@ the daemon is updated
     Account  Week  Fable   5h  Rolls  Resets     Status  
     ───────  ────  ─────  ───  ─────  ─────────  ────────
     a2         0%    45%  97%  4d4h   1 +1F 1/3  week out
-    a1        45%    70%  40%  1d6h   ?          active  
+    a1        45%    70%  40%  1d6h              active  
     
       not a fresh reading (the daemon's latest read failed or its sweep was cut; these show its last good one, up to 15 min old): a1
     
     Total: 2 Codex, 2 Claude profiles (4 accounts)
-  provider messages as a2 (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
 the daemon is restarted
     Codex · Plus ($20) · % left                               
     Account         Week   5h  Rolls  Resets      Status      
@@ -92,7 +89,7 @@ the daemon is restarted
     Account  Week  Fable   5h  Rolls  Resets     Status  
     ───────  ────  ─────  ───  ─────  ─────────  ────────
     a2         0%    45%  97%  4d4h   1 +1F 1/3  week out
-    a1        45%    70%  40%  1d6h   ?          active  
+    a1        45%    70%  40%  1d6h              active  
     
       not a fresh reading (the daemon's latest read failed or its sweep was cut; these show its last good one, up to 15 min old): a1
     

@@ -280,6 +280,7 @@ func (s Server) startSelfStart(ctx context.Context, starts *selfStarts, run *sel
 		run.sending = false
 		run.lastStatus = outcome
 		starts.mu.Unlock()
+		s.AccountRef.persistUsageStatusSnapshot(nil) // the next worker sends none while the last reading is older than this
 		if s.Logger == nil {
 			return
 		}

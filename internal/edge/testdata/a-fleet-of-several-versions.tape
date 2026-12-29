@@ -9,7 +9,6 @@ an account on each box meets its limit: s0 on c1, s1 on c1, s2 on bx, s3 on c1, 
 mac: 1 resets claimed, the ended login serves by no login, a revoked token gets it has none
 one: 1 resets claimed, the ended login serves by no login, a revoked token gets 401
 two: 1 resets claimed, the ended login serves by no login, a revoked token gets 401
-  provider messages as spent-one (model any Fable; changed max_tokens; changed messages; changed model; changed system; without input; without instructions; without store; without stream)
 box one is updated too: s0 on c1, s1 on c1, s2 on bx, s3 on c1, s4 on c1, s5 on c1, s6 on bx
 mac: 1 resets claimed, the ended login serves by no login, a revoked token gets it has none
 one: 1 resets claimed, the ended login serves by no login, a revoked token gets 401

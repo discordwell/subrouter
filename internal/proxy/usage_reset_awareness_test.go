@@ -139,7 +139,9 @@ func TestKnownExhaustedQuotaNoticesReplacementCredential(t *testing.T) {
 		futureExhaustedQuota(account, time.Now().Add(3*time.Hour)),
 	}))
 	scheduler.SetUpdatedAt(time.Now().Add(-time.Hour))
-	server := Server{AccountRef: ref, SchedulerRef: scheduler, UsageScoreTTL: 10 * time.Millisecond}
+	var sweeps sync.WaitGroup
+	t.Cleanup(sweeps.Wait) // they write into its folder
+	server := Server{AccountRef: ref, SchedulerRef: scheduler, UsageScoreTTL: 10 * time.Millisecond, startBackgroundScoreRefresh: func(run func()) { sweeps.Go(run) }}
 	ctx := t.Context()
 
 	// Rechecks while the original credential is exhausted stay local and do

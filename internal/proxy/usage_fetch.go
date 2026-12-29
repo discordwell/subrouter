@@ -88,14 +88,15 @@ func readPage[T any](ctx context.Context, r *AccountRef, account accounts.Accoun
 }
 
 // outdatePages has nobody go by a page about account that was asked for before now: a request for a reset goes out, or
-// its answer has come.
+// its answer has come. It is written down, since the next worker would find that reset unused.
 func (r *AccountRef) outdatePages(account accounts.Account) {
 	r.usageWindowsMu.Lock()
-	defer r.usageWindowsMu.Unlock()
 	if r.pagesOutdated == nil {
 		r.pagesOutdated = map[string]time.Time{}
 	}
 	r.pagesOutdated[pageKey(account, "")] = time.Now()
+	r.usageWindowsMu.Unlock()
+	r.persistUsageStatusSnapshot(nil)
 }
 
 func (r *AccountRef) outdated(account accounts.Account, asked time.Time) bool {

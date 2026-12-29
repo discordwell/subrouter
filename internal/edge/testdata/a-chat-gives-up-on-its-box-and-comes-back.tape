@@ -3,9 +3,6 @@ turn s-0 claude-opus-5-6 -> 200 hello from b1-0 (x-subrouter-account b1-0; x-sub
 the chat's box is gone, and nobody else has room
 after 80 minutes its agent is told: 503 "no non-exhausted claude accounts available; next account frees up in 8h10m (retry after Ns)" (retry-after 60; x-subrouter-reason pool_exhausted)
   provider messages as m1-0 (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as c1-0 (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as m1-0 (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as c1-0 (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
 half an hour later somebody comes back to it, and nothing has changed
 turn s-0 claude-opus-5-6 -> 503 "no non-exhausted claude accounts available; next account frees up in 7h39m (retry after Ns)" (retry-after 60; x-subrouter-reason pool_exhausted)
 it takes less than a minute: true
@@ -18,9 +15,6 @@ turn s-1 claude-opus-5-6 -> 200 hello from b1-1 (x-subrouter-account b1-1; x-sub
 the chat's box is gone, and nobody else has room
 after 80 minutes its agent is told: 503 "no non-exhausted claude accounts available; next account frees up in 8h10m (retry after Ns)" (retry-after 60; x-subrouter-reason pool_exhausted)
   provider messages as m1-1 (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as c1-1 (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as m1-1 (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as c1-1 (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
 half an hour later somebody comes back to it, and the box is back
   provider messages as b1-1 (model claude-opus-5-6)
 turn s-1 claude-opus-5-6 -> 200 hello from b1-1 (x-subrouter-account b1-1; x-subrouter-peer one-1; x-subrouter-pool remote)
@@ -50,8 +44,6 @@ within half an hour it goes on on m1-2
 turn s-3 claude-opus-5-6 -> 200 hello from b1-3 (x-subrouter-account b1-3; x-subrouter-peer one-3; x-subrouter-pool remote)
 the chat's box is gone, and nobody else has room
 after 80 minutes its agent is told: 503 "no non-exhausted claude accounts available; next account frees up in 8h10m (retry after Ns)" (retry-after 60; x-subrouter-reason pool_exhausted)
-  provider messages as m1-3 (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as c1-3 (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider messages as m1-3 (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
 half an hour later somebody comes back to it, and an account on the other box has them back
   provider messages as c1-3 (model claude-opus-5-6)

@@ -227,7 +227,8 @@ func (r *AccountRef) UsageStatusSnapshot() ([]AccountUsageStatus, bool) {
 //     publishes auth_valid, sweep_cut and error rows, and starts the §46
 //     fallback read -- never ran again.
 //
-// It persists the snapshot (persistUsageStatusSnapshot: two fsyncs); the
+// It persists the snapshot (persistUsageStatusSnapshot: two fsyncs), also where it
+// had no row to publish: the next worker goes on from what this one asked. The
 // passive reply path uses refreshUsageStatusRowsFromWindows without it, so a
 // reply's headers never wait on the disk.
 func (r *AccountRef) RefreshUsageStatusSnapshotFromWindows(scores ...selectacct.Score) {
@@ -239,6 +240,10 @@ func (r *AccountRef) RefreshUsageStatusSnapshotFromWindows(scores ...selectacct.
 func (r *AccountRef) refreshUsageStatusRowsFromWindows(persist bool, scores ...selectacct.Score) {
 	if r == nil {
 		return
+	}
+	var rows []AccountUsageStatus
+	if persist {
+		defer func() { r.persistUsageStatusSnapshot(rows) }()
 	}
 	r.usageStatusMu.Lock()
 	publishEpoch := r.usageStatusEpoch
@@ -267,7 +272,7 @@ func (r *AccountRef) refreshUsageStatusRowsFromWindows(persist bool, scores ...s
 		r.usageStatusMu.Unlock()
 		return
 	}
-	rows := append([]AccountUsageStatus(nil), r.usageStatusCache...)
+	rows = append(rows, r.usageStatusCache...)
 	rowByKey := make(map[string]int, len(rows))
 	for i, row := range rows {
 		rowByKey[row.ID+"\x00"+string(accountProviderFor(row.Provider))] = i
@@ -342,9 +347,6 @@ func (r *AccountRef) refreshUsageStatusRowsFromWindows(persist bool, scores ...s
 	}
 	r.usageStatusCache = rows
 	r.usageStatusMu.Unlock()
-	if persist && len(rows) > 0 {
-		r.persistUsageStatusSnapshot(rows)
-	}
 }
 
 // usageStatusSweep is one live status sweep shared by concurrent callers.
@@ -639,6 +641,7 @@ func (row *AccountUsageStatus) showRead(read usageWindowsRead) bool {
 }
 
 func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus {
+	r.askedByOthers()
 	storedAccounts, _ := r.store.ListStored()
 	active, _ := r.store.DetectActiveAccount()
 	claudeProfiles := r.claudeStore.ListProfiles()
