@@ -717,7 +717,7 @@ func TestAClientGoesOnWithTheOtherBox(t *testing.T) {
 	if err := os.WriteFile(book, []byte(was), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := next.Save(book); err != nil {
+	if _, err := next.Save(book, true); err != nil {
 		t.Fatal(err)
 	}
 	for turn := range 2 {

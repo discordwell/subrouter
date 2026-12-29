@@ -181,13 +181,17 @@ func (f *Front) Keep(path string) (saved <-chan struct{}) {
 			b.mu.Unlock()
 		}
 	}
-	var seen string
-	save := func() (wrote bool) {
+	var seen, whole string // the latest stamp that was looked at, and with the times
+	var at time.Time       // when they were written
+	save := func(leaving bool) (wrote bool) {
 		var err error
-		if now := f.places.stamp(path); now != seen { // else nothing has changed, here or in the files
+		times := leaving || time.Since(at) >= timesEvery
+		if now := f.places.stamp(path); now != seen || times && now != whole { // else nothing has changed, here or in the files
 			seen = now
-			if wrote, err = f.Save(path); err != nil {
+			if wrote, err = f.Save(path, times); err != nil {
 				seen = ""
+			} else if times {
+				whole, at = now, time.Now()
 			}
 		}
 		counted := map[string]Silence{}
@@ -207,18 +211,18 @@ func (f *Front) Keep(path string) (saved <-chan struct{}) {
 		}
 		return wrote
 	}
-	save()
+	save(false)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for pause(f.life, saveEvery) {
-			save()
+			save(false)
 		}
 		// The next front may have read the files before this writes its last, and
 		// write them after. So this one looks again until its own stands. A lock
 		// would do too, and then a process that hangs would hold up the other.
 		for range lastSaves {
-			wrote := save()
+			wrote := save(true)
 			if time.Sleep(settles); !wrote {
 				return
 			}
@@ -228,9 +232,13 @@ func (f *Front) Keep(path string) (saved <-chan struct{}) {
 }
 
 const (
-	saveEvery = 5 * time.Second
-	settles   = 50 * time.Millisecond // more than a front needs from reading to writing
-	lastSaves = 10
+	// A chat that begins or moves is in the files after saveEvery, and when each was answered
+	// last after timesEvery: a crash loses no more than that. Each write has the disk of a Mac
+	// write out all that it holds, twice, and somebody is answered every few seconds.
+	saveEvery  = 5 * time.Second
+	timesEvery = time.Minute
+	settles    = 50 * time.Millisecond // more than a front needs from reading to writing
+	lastSaves  = 10
 )
 
 // stamp is another one after each change of the places or of their files.
@@ -253,13 +261,14 @@ func (p *places) stamp(path string) string {
 // and once they agree neither writes. Each box has a file, which is where the
 // build before looks for it: the first box's at path, any other's beside it under
 // its name. A file is read whatever it is called, and its places go by the box
-// that each names, since the list of boxes may have changed.
-func (f *Front) Save(path string) (wrote bool, err error) {
+// that each names, since the list of boxes may have changed. Without times a file stays as
+// it is if a front that starts from it finds every chat where it is.
+func (f *Front) Save(path string, times bool) (wrote bool, err error) {
 	ext := filepath.Ext(path)
 	beside := strings.TrimSuffix(path, ext)
 	files, err := filepath.Glob(beside + "*" + ext)
 	errs := []error{err}
-	was := map[string][]byte{}
+	was, chatsWere := map[string][]byte{}, map[string]map[string]hold{}
 	for _, file := range files {
 		raw, err := os.ReadFile(file)
 		var saved map[string]hold
@@ -267,7 +276,7 @@ func (f *Front) Save(path string) (wrote bool, err error) {
 			err = json.Unmarshal(raw, &saved)
 		}
 		if errs = append(errs, err); err == nil {
-			was[file] = raw
+			was[file], chatsWere[file] = raw, saved
 			f.places.learn(saved)
 		}
 	}
@@ -283,7 +292,7 @@ func (f *Front) Save(path string) (wrote bool, err error) {
 			file = path
 		}
 		raw, err := json.Marshal(chats)
-		if err == nil && bytes.Equal(raw, was[file]) {
+		if err == nil && (bytes.Equal(raw, was[file]) || !times && was[file] != nil && samePlaces(chatsWere[file], chats)) {
 			continue
 		}
 		if err == nil {
@@ -292,6 +301,22 @@ func (f *Front) Save(path string) (wrote bool, err error) {
 		errs, wrote = append(errs, err), true
 	}
 	return wrote, errors.Join(errs...)
+}
+
+// samePlaces: only the times differ, and chats that are cold by now are gone.
+func samePlaces(was, chats map[string]hold) bool {
+	for key, h := range was {
+		if _, still := chats[key]; !still && time.Now().Before(h.Until) {
+			return false
+		}
+	}
+	for key, h := range chats {
+		before, known := was[key]
+		if before.Until, before.AnsweredAt = h.Until, h.AnsweredAt; !known || before != h {
+			return false
+		}
+	}
+	return true
 }
 
 // learn takes in what a file says, where it is later than what is known.

@@ -94,12 +94,14 @@ What a box keeps for this is a help and never the only copy. It is in memory alo
 
 | What | Where | Who changes it |
 |---|---|---|
-| The home of each chat | `places`, and one file for each box | a turn that was answered, and every 5 seconds the files |
+| The home of each chat | `places`, and one file for each box | a turn that was answered. A chat that begins or moves is in the files within 5 seconds, and when each was answered last within a minute |
 | Whether a box is silent, since when, and the words for it | `Silence` in `Box`, and one file | looks |
 | How many turns wait | `Room` | a turn when it begins to wait and when that ends |
 | Which turns came to a box | `Numbers`, in the box | a turn when it comes, begins, and ends, and a question |
 | The pieces of long bodies | `Kept`, in the box | a turn when its pieces come and when it ends, the hour, and turns that need the room |
 | What the boxes said to a turn | `round` | that turn alone |
+
+So a crash can lose the place of a chat that began or moved in the last 5 seconds. Such a chat starts as a new one does, and the boxes are asked whose it is. It can also lose a minute of the hour for which a chat waits for its box. A process that ends by itself writes everything first.
 
 Each of the first five has a lock, and nobody holds one while waiting. During an update two processes write the same files. Each reads them before it writes, and the later use of a chat stands. So no lock on the files is needed, and a process that hangs holds up nobody.
 
