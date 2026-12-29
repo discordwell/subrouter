@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -25,8 +26,8 @@ func e2eTwoPeers(t *testing.T, laptop *e2eLaptop, a, b *e2eBox, prime bool) (*Re
 // A chat that begins, or that has to leave its account, goes to the best account of all machines (the owner's P6 to P8,
 // PATCHES §31), and stays there. Often it is told no on the way: an account has just got another chat, or its box is gone.
 // Then what comes next of all of them has it, also of the same box, and a no does not use up the last look at the boxes
-// when this machine has nobody left. A 529 that says that the limit is reached moves the chat too, though any other means
-// trouble at the provider, which moves none.
+// when this machine has nobody left. A 529 that says that the limit is reached moves the chat too. Any other means trouble at
+// the provider, which says nothing of the account: the chat stays, and its client hears of it.
 func TestWhereAChatGoesAmongAllMachines(t *testing.T) {
 	now := time.Now()
 	fresh := func(rolls time.Duration) string { return e2eUsage(now, 0, 4*time.Hour, 0, rolls) }
@@ -42,6 +43,7 @@ func TestWhereAChatGoesAmongAllMachines(t *testing.T) {
 		gone      string // a, before anybody has read it or after
 		spent     string // who has reached the limit by the second turn
 		status    int    // how the provider says so
+		trouble   bool   // it says no limit, and is well again after three tries
 		begins    string // who answers the first turn
 		goes      string // and the second and the third
 		asks      int    // how often burns was asked in all
@@ -54,6 +56,7 @@ func TestWhereAChatGoesAmongAllMachines(t *testing.T) {
 		{name: "its limit, the best refuses, and this machine is next", own: own, a: pool{"burns": burns, "a": fresh(7 * day)}, busy: "burns", fills: true, spent: "fourteen", begins: "fourteen", goes: "fifteen", asks: 1},
 		{name: "the same, and nobody here is left", own: own, a: pool{"burns": burns, "a": fresh(7 * day)}, busy: "burns", fills: true, spent: "fourteen fifteen", begins: "fourteen", goes: "a", asks: 1},
 		{name: "its limit on a box, and this machine is next", own: own, a: pool{"burns": burns}, spent: "burns", status: 529, begins: "burns", goes: "fourteen", asks: 2},
+		{name: "trouble at the provider of its box", own: own, a: pool{"burns": burns}, spent: "burns", status: 529, trouble: true, begins: "burns", goes: "burns", asks: 4},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -90,6 +93,9 @@ func TestWhereAChatGoesAmongAllMachines(t *testing.T) {
 			turn := func(want string) {
 				t.Helper()
 				began, got := time.Now(), e2eTurn(t, handler, "s", nil)
+				if row.trouble && got.Status == row.status { // which its agent tries again
+					got = e2eTurn(t, handler, "s", nil)
+				}
 				if got.Status != http.StatusOK || got.ServedBy != want || time.Since(began) > 5*time.Second {
 					t.Fatalf("%d from %q after %s, want %s; the box saw %+v", got.Status, got.ServedBy, time.Since(began), want, a.seen())
 				}
@@ -99,11 +105,19 @@ func TestWhereAChatGoesAmongAllMachines(t *testing.T) {
 				e2eRefetch(t, boxOfA)
 				fills()
 			}
+			var tries atomic.Int32
 			for _, provider := range all {
 				provider.setAnswer(func(account string, w http.ResponseWriter) bool {
+					if row.trouble && tries.Add(1) > 3 {
+						return false
+					}
 					if strings.Contains(row.spent, account) {
-						w.Header().Set("anthropic-ratelimit-unified-status", "rejected")
-						w.Header().Set("anthropic-ratelimit-unified-reset", strconv.FormatInt(time.Now().Add(2*time.Hour).Unix(), 10))
+						if row.trouble {
+							w.Header().Set("Retry-After", "1")
+						} else {
+							w.Header().Set("anthropic-ratelimit-unified-status", "rejected")
+							w.Header().Set("anthropic-ratelimit-unified-reset", strconv.FormatInt(time.Now().Add(2*time.Hour).Unix(), 10))
+						}
 						w.WriteHeader(max(row.status, http.StatusTooManyRequests))
 						_, _ = io.WriteString(w, `{"type":"error","error":{"type":"overloaded_error","message":"x"}}`)
 					}
