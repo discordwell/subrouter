@@ -519,18 +519,31 @@ func TestATurnGoesOverTheTailnetWhileThisMachineIsOnIt(t *testing.T) {
 		var on atomic.Bool
 		var mu sync.Mutex
 		var ways []string
-		var silent atomic.Bool // the tunnel
-		dial := a.dialTCP
+		type path func(ctx context.Context, network, address string) (net.Conn, error)
+		dial := path(a.dialTCP)
+		paths := map[string]path{"tailnet": dial, "public": dial}
+		is := func(way string, now path) { mu.Lock(); defer mu.Unlock(); paths[way] = now }
+		silent := func(ctx context.Context, _, _ string) (net.Conn, error) { <-ctx.Done(); return nil, ctx.Err() }
+		takes := func(context.Context, string, string) (net.Conn, error) { // in eleven days of December 2026 a handshake hung so 343 times
+			line, _ := newMemConn()
+			line.lose(nil)
+			return line, nil
+		}
+		slow := func(ctx context.Context, network, address string) (net.Conn, error) {
+			line, err := dial(ctx, network, address)
+			arrives := line.(*memConn).w
+			arrives.change(func() { arrives.stalled = true })
+			time.AfterFunc(4*second, func() { arrives.change(func() { arrives.stalled = false }) })
+			return line, err
+		}
+		refused := func(context.Context, string, string) (net.Conn, error) { return nil, syscall.ECONNREFUSED }
 		a.near, a.onTailnet = "100.64.0.9:443", on.Load
 		a.dialTCP = func(ctx context.Context, network, address string) (net.Conn, error) {
 			way := map[bool]string{true: "tailnet", false: "public"}[address == a.near]
 			mu.Lock()
 			ways = append(ways, way)
+			dial := paths[way]
 			mu.Unlock()
-			if way == "tailnet" && silent.Load() {
-				<-ctx.Done()
-				return nil, ctx.Err()
-			}
 			return dial(ctx, network, address)
 		}
 		w.likes.Store("s", "a")
@@ -551,12 +564,27 @@ func TestATurnGoesOverTheTailnetWhileThisMachineIsOnIt(t *testing.T) {
 		goes("not on the tailnet", 0, "public")
 		on.Store(true)
 		goes("on it", 0, "tailnet")
-		silent.Store(true)
-		goes("its tunnel is silent", nearTimeout, "tailnet", "public")
-		goes("and a moment later", 0, "public")
+		for when, tunnel := range map[string]path{"its tunnel is silent": silent, "its tunnel takes a connection and is silent": takes} {
+			is("tailnet", tunnel)
+			goes(when, nearTimeout, "tailnet", "public")
+			goes("and a moment later", 0, "public")
+			time.Sleep(nearAgain)
+			is("tailnet", dial)
+			goes("the tunnel is back", 0, "tailnet")
+		}
+		is("tailnet", slow)
+		is("public", refused)
+		goes("its tunnel is slow, and there is no other way", 4*second, "tailnet", "public")
+		is("public", dial)
+		is("tailnet", dial)
+		time.Sleep(nearAgain + quietAfter)
+		is("tailnet", takes)
+		a.transport.CloseIdleConnections()
+		w.likes.Store("new", "a")
+		w.wants("a new chat, for which the box is looked for first", w.ask("new"), "a", nearTimeout, nearTimeout+second)
 		time.Sleep(nearAgain)
-		silent.Store(false)
-		goes("the tunnel is back", 0, "tailnet")
+		is("tailnet", dial)
+		goes("the tunnel is back once more", 0, "tailnet")
 		// The tunnel still looks open when this machine has left the tailnet.
 		w.wants("one more", w.ask("s"), "a", 0, 0)
 		mu.Lock()
