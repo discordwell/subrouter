@@ -1,6 +1,7 @@
 package qwen
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -103,8 +104,10 @@ func TestOnlyAnEndedConsoleLoginAsksForAPerson(t *testing.T) {
 }
 
 // Alibaba's own program needs the key of the plan while somebody signs in in his browser. Its folder does not keep it, and when it
-// ends well without a login, since nobody went through with it, that is no sign-in.
+// ends well without a login, since nobody went through with it, that is no sign-in. One that somebody did finish goes into the pool and
+// to a box with the region and the site that the program chose, or another console is asked, which does not know it.
 func TestASignInThatNobodyFinishedIsNone(t *testing.T) {
+	const chosen = `"access_token":"secret","console_region":"eu","console_site":"domestic","console_switch_agent":7`
 	for _, finished := range []bool{true, false} {
 		root := t.TempDir()
 		file := ConsoleConfigPathIn(root, "a")
@@ -116,14 +119,22 @@ func TestASignInThatNobodyFinishedIsNone(t *testing.T) {
 			t.Errorf("the program finds %s", text)
 		}
 		if finished {
-			if err := os.WriteFile(file, []byte(strings.Replace(string(text), "{", `{"access_token":"secret",`, 1)), 0o600); err != nil {
+			if err := os.WriteFile(file, []byte(strings.Replace(string(text), "{", "{"+chosen+",", 1)), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
 		err := FinishConsoleLoginIn(root, "a")
 		login, missing := ExportConsoleCredentialIn(root, "a")
-		if text, _ := os.ReadFile(file); (err == nil) != finished || (missing == nil) != finished || finished && login.AccessToken != "secret" || strings.Contains(string(text), "plan") {
+		if text, _ := os.ReadFile(file); (err == nil) != finished || (missing == nil) != finished || strings.Contains(string(text), "plan") {
 			t.Errorf("he finished it: %v; it says %v and %v, and the folder keeps %s", finished, err, missing, text)
+		}
+		if finished {
+			pool := t.TempDir()
+			err := SaveConsoleCredentialIn(pool, "a", login)
+			there, _ := ExportConsoleCredentialIn(pool, "a")
+			if text, _ := json.Marshal(there); err != nil || string(text) != "{"+chosen+"}" {
+				t.Errorf("the pool gets %s (%v), want {%s}", text, err, chosen)
+			}
 		}
 	}
 }
