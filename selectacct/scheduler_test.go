@@ -97,6 +97,7 @@ func TestWhichWindowIsTheWeek(t *testing.T) {
 		{"by a clock that is a little behind", codexWindows(0, weekSeconds+3), weekSeconds + 3, true, false},
 		{"a second of it has gone", codexWindows(0, weekSeconds-1), weekSeconds - 1, false, false},
 		{"one that runs, beside one that nobody has begun", append(codexWindows(0, weekSeconds), w(0, weekSeconds, 400000)), 400000, false, false},
+		{"the one of which less is left", append(codexWindows(0, 300000), w(5, weekSeconds, 400000)), 400000, false, false},
 		{"a page from before the roll", []LimitWindow{rolled}, 0, false, false},
 		{"five hours", []LimitWindow{w(0, fiveHours, fiveHours)}, 0, false, false},
 		// Kimi has a day beside its week. A spent one bars the account, and is not the week.
