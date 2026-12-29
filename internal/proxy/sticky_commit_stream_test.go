@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -141,18 +140,4 @@ func readSSEEvent(t *testing.T, reader *bufio.Reader) string {
 			return event.String()
 		}
 	}
-}
-
-// claudeAcceptEncodingServer is a daemon with one Claude account.
-func claudeAcceptEncodingServer(t *testing.T, upstream *httptest.Server, recorder *TokenUsageRecorder) *httptest.Server {
-	t.Helper()
-	upstreamURL, _ := url.Parse(upstream.URL)
-	return newProxyTestServer(t, Server{
-		ClaudeUpstream: upstreamURL,
-		Accounts:       []accounts.Account{{ID: "claude-a@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-a"}},
-		Sessions:       newSessionStore(t),
-		Scheduler:      selectacct.NewScheduler([]selectacct.Score{{AccountID: "claude-a@example.com", Provider: accounts.ProviderClaude, Headroom: 1, ShortHeadroom: 1}}),
-		MaxBodyBytes:   1 << 20,
-		TokenUsage:     recorder,
-	}.Handler())
 }

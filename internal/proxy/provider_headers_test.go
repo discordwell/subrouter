@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -322,8 +323,10 @@ func TestA503MadeInsideTheTransportIsCappedToo(t *testing.T) {
 	if recorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status %d body %q; want the pool-exhausted 503", recorder.Code, recorder.Body.String())
 	}
-	bodySeconds := retryAfterBodySeconds(t, recorder.Body.String())
-	near(t, "the body's wait", bodySeconds, 2*time.Hour)
+	said := retryAfterToken.FindStringSubmatch(recorder.Body.String())
+	if seconds, err := strconv.Atoi(append(said, "", "")[1]); err != nil || seconds < 2*3600-5 || seconds > 2*3600 {
+		t.Errorf("%s: want the two hours that the account has to wait", recorder.Body)
+	}
 	if got := recorder.Header().Get("Retry-After"); got != "60" {
 		t.Fatalf("Retry-After = %q, want 60", got)
 	}
