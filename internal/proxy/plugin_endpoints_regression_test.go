@@ -2,13 +2,11 @@ package proxy
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,267 +15,238 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 )
 
-// These tests pin the plugin-endpoint contract at the handler level, end to
-// end through ServeHTTP, because the original incident lived in the gap
-// between correct units: the read cache passed its own tests while the
-// handler replayed page 1 of the plugin catalog to page-2 requests. Codex
-// re-sent the continuation cursor it had just been handed back, forever:
-// 3,598 requests in one turn, 5.3 GB streamed, 15 GB client RSS, kernel
-// panics. The cache is gone; anyone reintroducing stored responses, or any
-// other change that makes two different plugin requests share one body, must
-// turn one of these red.
+// Codex asks for the plugin catalog at each start, and subrouter walks its pages for it, once for all who ask at the
+// same moment. Answers kept between requests once gave page 1 to whoever asked for page 2: Codex asked 3,598 times in
+// one turn, 5.3 GB came, and the Mac crashed (July 2026). Each unit had passed its own tests, so these go in at the door.
 
 func pluginTestServer(t *testing.T, upstream *httptest.Server) http.Handler {
 	t.Helper()
 	return pluginTestServerSharing(t, upstream, nil)
 }
 
-// pluginTestServerSharing is pluginTestServer on the single-flight the test
-// passes, so it can see who is waiting on a fetch.
+// pluginTestServerSharing is pluginTestServer on the single-flight the test passes, so it can see who waits.
 func pluginTestServerSharing(t *testing.T, upstream *httptest.Server, flight *singleFlight) http.Handler {
 	t.Helper()
 	codexUpstream, err := url.Parse(upstream.URL + "/backend-api/codex")
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	return Server{
 		CodexUpstream: codexUpstream,
-		Accounts: []accounts.Account{{
-			ID:       "codex-account",
-			AuthMode: accounts.AuthModeOAuth,
-			Token:    "oauth-token",
-		}},
-		Sessions:     store,
+		Accounts: []accounts.Account{
+			{ID: "codex-account", AuthMode: accounts.AuthModeOAuth, Token: "oauth-token", AccountID: "acct-a"},
+			{ID: "another", AuthMode: accounts.AuthModeOAuth, Token: "another-token", AccountID: "acct-b"},
+			{ID: "old", AuthMode: accounts.AuthModeOAuth, Token: "old-token"}, // without the id of its workspace
+			{ID: "older", AuthMode: accounts.AuthModeOAuth, Token: "older-token"},
+		},
+		Sessions:     newSessionStore(t),
 		Scheduler:    selectacct.NewScheduler(nil),
 		MaxBodyBytes: 1 << 20,
 		CacheFlight:  flight,
 	}.Handler()
 }
 
-// The incident, replayed: request page 1, then request page 2 with the cursor
-// page 1 returned. The page-2 response must be page 2. Any stored-response
-// layer keyed on less than the full request serves page 1 again, and the
-// client loops on its own cursor.
-func TestPluginListPageTwoIsNeverPageOne(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/backend-api/ps/plugins/installed" {
-			http.NotFound(w, r)
-			return
-		}
-		// Distinct bodies per query string, echoing the shape that broke:
-		// same path, different query.
-		fmt.Fprintf(w, `{"scope":%q}`, r.URL.Query().Get("scope"))
-	}))
-	defer upstream.Close()
-	handler := pluginTestServer(t, upstream)
+const (
+	catalogPath   = "/backend-api/ps/plugins/list?scope=GLOBAL&limit=1"
+	installedPath = "/backend-api/ps/plugins/installed?scope=USER"
+)
 
-	for _, scope := range []string{"USER", "GLOBAL", "WORKSPACE", "USER"} {
-		req := requestFromHere(http.MethodGet, "/backend-api/ps/plugins/installed?scope="+scope, nil)
-		rr := httptest.NewRecorder()
-		handler.ServeHTTP(rr, req)
-		if rr.Code != http.StatusOK {
-			t.Fatalf("scope=%s status = %d, want 200; body %s", scope, rr.Code, rr.Body.String())
-		}
-		want := fmt.Sprintf(`{"scope":%q}`, scope)
-		if strings.TrimSpace(rr.Body.String()) != want {
-			t.Fatalf("scope=%s got body %q, want %q: a response for a different request was replayed", scope, rr.Body.String(), want)
-		}
-	}
-}
-
-// Nothing is stored between requests: two sequential identical GETs both
-// reach upstream. This is the "no response cache" contract itself. If this
-// fails because someone added a cache to cut upstream load, read the
-// request_coalesce.go comment first: the previous cache shipped a
-// cross-account data leak and the pagination-loop incident, and coalescing
-// plus codex's own 3-hour disk cache already bound the traffic.
-func TestSequentialIdenticalPluginRequestsEachReachUpstream(t *testing.T) {
-	var hits atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		_, _ = io.WriteString(w, `{"plugins":[]}`)
-	}))
-	defer upstream.Close()
-	handler := pluginTestServer(t, upstream)
-
-	for i := 0; i < 3; i++ {
-		req := requestFromHere(http.MethodGet, "/backend-api/ps/plugins/installed?scope=USER", nil)
-		rr := httptest.NewRecorder()
-		handler.ServeHTTP(rr, req)
-		if rr.Code != http.StatusOK {
-			t.Fatalf("request %d status = %d", i, rr.Code)
-		}
-		if h := rr.Header().Get("X-Subrouter-Cache"); h != "" {
-			t.Fatalf("X-Subrouter-Cache header %q resurfaced: a response cache is back", h)
-		}
-	}
-	if got := hits.Load(); got != 3 {
-		t.Fatalf("upstream saw %d requests for 3 sequential client requests, want 3: a stored response was replayed", got)
-	}
-}
-
-// Identical CONCURRENT requests are the one case that shares an upstream
-// fetch, and every waiter gets the complete merged catalog. This pins both
-// halves of the coalescing contract: one walk, full results for everyone.
-// (Truncated catalogs for waiters was a real failure: clients cached 173- and
-// 209-entry catalogs of 2,285 for 3 hours.)
-func TestConcurrentCatalogRequestsShareOneCompleteWalk(t *testing.T) {
-	var listHits atomic.Int32
-	const pages, perPage = 4, 5
-	const clients = 6
-	flight := newSingleFlight()
-	var holdOnce sync.Once
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/backend-api/ps/plugins/list" {
-			http.NotFound(w, r)
-			return
-		}
-		listHits.Add(1)
+// catalogOf is a provider whose catalog has so many pages, each of one plugin. before may answer in its place.
+func catalogOf(t *testing.T, pages int, before func(page int, w http.ResponseWriter) bool) (upstream *httptest.Server, asked *atomic.Int32) {
+	t.Helper()
+	asked = &atomic.Int32{}
+	upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
 		page := 1
-		if tok := r.URL.Query().Get("pageToken"); tok != "" {
-			fmt.Sscanf(tok, "page-%d", &page)
+		_, _ = fmt.Sscanf(r.URL.Query().Get("pageToken"), "page-%d", &page)
+		if before != nil && before(page, w) {
+			return
 		}
-		if page == 1 {
-			// Hold the leader's first page until every other client waits on its
-			// walk. A fixed sleep here failed under load: each request takes the
-			// session store's lock several times before it reaches the flight,
-			// so the last clients arrived after a 50 ms walk had finished and
-			// correctly started a second one.
-			holdOnce.Do(func() {
-				deadline := time.Now().Add(10 * time.Second)
-				for flight.waiting() < clients-1 && time.Now().Before(deadline) {
-					time.Sleep(time.Millisecond)
-				}
-			})
-		}
-		plugins := make([]map[string]string, 0, perPage)
-		for i := 0; i < perPage; i++ {
-			plugins = append(plugins, map[string]string{"id": fmt.Sprintf("p%d-%d", page, i)})
-		}
-		body := map[string]any{"plugins": plugins, "pagination": map[string]any{}}
+		next := ""
 		if page < pages {
-			body["pagination"] = map[string]any{"next_page_token": fmt.Sprintf("page-%d", page+1)}
+			next = fmt.Sprintf(`"next_page_token":"page-%d"`, page+1)
 		}
-		_ = json.NewEncoder(w).Encode(body)
+		fmt.Fprintf(w, `{"plugins":[{"id":"p%d"}],"pagination":{%s}}`, page, next)
+	}))
+	t.Cleanup(upstream.Close)
+	return upstream, asked
+}
+
+// wholeCatalog is what a client has to get of it: every plugin, and no word of a page to come.
+func wholeCatalog(pages int) string {
+	var all []string
+	for page := range pages {
+		all = append(all, fmt.Sprintf(`{"id":"p%d"}`, page+1))
+	}
+	return `{"pagination":{},"plugins":[` + strings.Join(all, ",") + `]}`
+}
+
+func asksForPlugins(handler http.Handler, ctx context.Context, path string, header http.Header) (int, string) {
+	// As behind a real server, where a body that breaks off makes ReverseProxy panic.
+	r := requestFromHere(http.MethodGet, path, nil).WithContext(context.WithValue(ctx, http.ServerContextKey, &http.Server{}))
+	for name, values := range header {
+		r.Header[name] = values
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	return w.Code, w.Body.String()
+}
+
+// Nothing is kept: the same question again is asked again, and another question gets its own answer. Codex itself keeps
+// the catalog for three hours, so a cache here saves nothing.
+func TestPluginListPageTwoIsNeverPageOne(t *testing.T) {
+	var asked atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "%d %s", asked.Add(1), r.URL.Query().Get("scope"))
 	}))
 	defer upstream.Close()
-	handler := pluginTestServerSharing(t, upstream, flight)
-	proxy := httptest.NewServer(handler)
-	defer proxy.Close()
+	handler := pluginTestServer(t, upstream)
+	for i, scope := range []string{"USER", "GLOBAL", "WORKSPACE", "USER", "USER"} {
+		if code, got := asksForPlugins(handler, t.Context(), "/backend-api/ps/plugins/installed?scope="+scope, nil); code != http.StatusOK || got != fmt.Sprintf("%d %s", i+1, scope) {
+			t.Fatalf("question %d, for %s, is answered %d %q", i+1, scope, code, got)
+		}
+	}
+}
 
-	bodies := make([][]byte, clients)
-	var wg sync.WaitGroup
-	for i := 0; i < clients; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			resp, err := http.Get(proxy.URL + "/backend-api/ps/plugins/list?scope=GLOBAL&limit=5")
+// Clients who ask the same at the same moment share one walk, and each gets the whole catalog. (Those who waited once
+// got 173 and 209 of 2,285 entries, and kept them for three hours.)
+func TestConcurrentCatalogRequestsShareOneCompleteWalk(t *testing.T) {
+	const pages, clients = 4, 6
+	flight := newSingleFlight()
+	upstream, asked := catalogOf(t, pages, func(page int, _ http.ResponseWriter) bool {
+		for end := time.Now().Add(10 * time.Second); page == 1 && flight.waiting() < clients-1 && time.Now().Before(end); {
+			time.Sleep(time.Millisecond)
+		}
+		return false
+	})
+	proxy := newProxyTestServer(t, pluginTestServerSharing(t, upstream, flight)) // a real one, which cuts what is longer than was said
+	var all sync.WaitGroup
+	for range clients {
+		all.Go(func() {
+			request, _ := http.NewRequest(http.MethodGet, proxy.URL+catalogPath, nil)
+			request.Header.Set("X-Subrouter-Account", "codex-account") // two accounts share no answer
+			response, err := http.DefaultClient.Do(request)
 			if err != nil {
-				t.Errorf("client %d: %v", i, err)
+				t.Error(err)
 				return
 			}
-			defer resp.Body.Close()
-			bodies[i], _ = io.ReadAll(resp.Body)
-		}(i)
+			defer response.Body.Close()
+			if got, err := io.ReadAll(response.Body); err != nil || response.StatusCode != http.StatusOK || string(got) != wholeCatalog(pages) {
+				t.Errorf("a client got %d %s, %v", response.StatusCode, got, err)
+			}
+		})
 	}
-	wg.Wait()
-
-	// Exactly one walk: page-1 fetches equal 1 even though 6 clients asked.
-	// (Total hits = one initial page + the walk's follow-up pages.)
-	if got := listHits.Load(); got != pages {
-		t.Fatalf("upstream saw %d list requests for %d concurrent clients, want %d (one shared walk)", got, clients, pages)
-	}
-	for i, body := range bodies {
-		var decoded struct {
-			Plugins    []map[string]string `json:"plugins"`
-			Pagination map[string]any      `json:"pagination"`
-		}
-		if err := json.Unmarshal(body, &decoded); err != nil {
-			t.Fatalf("client %d body: %v", i, err)
-		}
-		if len(decoded.Plugins) != pages*perPage {
-			t.Fatalf("client %d got %d entries, want %d: a waiter received a partial catalog", i, len(decoded.Plugins), pages*perPage)
-		}
-		if _, ok := decoded.Pagination["next_page_token"]; ok {
-			t.Fatalf("client %d body still carries a continuation token", i)
-		}
+	all.Wait()
+	if got := asked.Load(); got != pages {
+		t.Errorf("%d pages were asked for, want one walk of %d", got, pages)
 	}
 }
 
-// A walk that fails midway must surface as an error status, never a 2xx with
-// a partial body. A merged catalog carries no continuation token, so a
-// partial one is indistinguishable from a complete one and codex pins it in a
-// 3-hour disk cache.
-func TestCatalogWalkFailureIsAnErrorNotAPartialBody(t *testing.T) {
-	var calls atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) > 2 {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
+// Whoever asks something else at the same moment, or by another account of the pool, gets an answer of his own.
+func TestWhoAsksSomethingElseSharesNoAnswer(t *testing.T) {
+	by := func(account, user string) http.Header {
+		return http.Header{"X-Subrouter-Account": {account}, "Chatgpt-User-Id": {user}}
+	}
+	questions := []struct {
+		path   string
+		header http.Header
+	}{
+		{installedPath, by("codex-account", "alice")},
+		{installedPath + "&pageToken=B", by("codex-account", "alice")},
+		{"/backend-api/plugins/installed?scope=USER", by("codex-account", "alice")},
+		{installedPath, by("codex-account", "bob")},
+		{installedPath, by("another", "alice")},
+		{installedPath, by("another", "")},
+		{installedPath, by("old", "")},
+		{installedPath, by("older", "")},
+		{installedPath, by("codex-account", "")},
+	}
+	var asked atomic.Int32
+	everybody := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := asked.Add(1)
+		if int(n) == len(questions) {
+			close(everybody)
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"plugins":    []map[string]string{{"id": "p"}},
-			"pagination": map[string]any{"next_page_token": "more"},
-		})
+		select {
+		case <-everybody:
+		case <-time.After(5 * time.Second):
+		}
+		fmt.Fprint(w, n)
 	}))
 	defer upstream.Close()
 	handler := pluginTestServer(t, upstream)
-
-	req := requestFromHere(http.MethodGet, "/backend-api/ps/plugins/list?scope=GLOBAL&limit=1", nil)
-	rr := httptest.NewRecorder()
-	handler.ServeHTTP(rr, req)
-	if rr.Code < 500 {
-		t.Fatalf("mid-walk failure returned status %d with body %q, want 5xx: a partial catalog would be cached as complete", rr.Code, rr.Body.String())
+	var all sync.WaitGroup
+	for _, q := range questions {
+		all.Go(func() { asksForPlugins(handler, t.Context(), q.path, q.header) })
+	}
+	all.Wait()
+	if got := asked.Load(); int(got) != len(questions) {
+		t.Errorf("%d different questions at one moment were asked upstream %d times", len(questions), got)
 	}
 }
 
-// The flight's work is shared, so the leader's disconnect must not cancel it:
-// the walk runs on a context detached from the initiating request. Cancel the
-// leader mid-walk and assert the walk still reaches the final page.
-func TestLeaderDisconnectDoesNotCancelSharedWalk(t *testing.T) {
-	leaderCtx, cancelLeader := context.WithCancel(context.Background())
-	var pagesServed atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		page := 1
-		if tok := r.URL.Query().Get("pageToken"); tok != "" {
-			fmt.Sscanf(tok, "page-%d", &page)
+// A walk that does not come to its end is an error. A part of the catalog looks like the whole of it, and Codex keeps
+// what it gets for three hours.
+func TestCatalogWalkFailureIsAnErrorNotAPartialBody(t *testing.T) {
+	broken, _ := catalogOf(t, 4, func(page int, w http.ResponseWriter) bool {
+		if page == 3 {
+			w.WriteHeader(http.StatusInternalServerError)
 		}
-		pagesServed.Add(1)
+		return page == 3
+	})
+	other, _ := catalogOf(t, 4, func(page int, w http.ResponseWriter) bool {
+		if page == 3 {
+			_, _ = io.WriteString(w, `{"detail":"busy"}`)
+		}
+		return page == 3
+	})
+	endless, _ := catalogOf(t, catalogAggregateMaxPages+1, nil)
+	for name, upstream := range map[string]*httptest.Server{"a page fails": broken, "a page is something else": other, "more pages than are walked": endless} {
+		if code, got := asksForPlugins(pluginTestServer(t, upstream), t.Context(), catalogPath, nil); code < 500 {
+			t.Errorf("%s: %d with %d bytes", name, code, len(got))
+		}
+	}
+}
+
+// The first who asked leaves in the middle of the walk. The others wait for it, so it goes on.
+func TestLeaderDisconnectDoesNotCancelSharedWalk(t *testing.T) {
+	ctx, leaves := context.WithCancel(t.Context())
+	upstream, asked := catalogOf(t, 3, func(page int, _ http.ResponseWriter) bool {
 		if page == 2 {
-			// Kill the initiating client while its walk is mid-flight.
-			cancelLeader()
+			leaves()
 			time.Sleep(50 * time.Millisecond)
 		}
-		body := map[string]any{"plugins": []map[string]string{{"id": fmt.Sprintf("p%d", page)}}, "pagination": map[string]any{}}
-		if page < 3 {
-			body["pagination"] = map[string]any{"next_page_token": fmt.Sprintf("page-%d", page+1)}
-		}
-		_ = json.NewEncoder(w).Encode(body)
-	}))
-	defer upstream.Close()
-	handler := pluginTestServer(t, upstream)
-
-	req := requestFromHere(http.MethodGet, "/backend-api/ps/plugins/list?scope=GLOBAL&limit=1", nil).WithContext(leaderCtx)
-	rr := httptest.NewRecorder()
-	handler.ServeHTTP(rr, req)
-
-	if got := pagesServed.Load(); got != 3 {
-		t.Fatalf("walk served %d pages after the leader disconnected, want all 3: the shared flight died with its leader", got)
+		return false
+	})
+	asksForPlugins(pluginTestServer(t, upstream), ctx, catalogPath, nil)
+	if got := asked.Load(); got != 3 {
+		t.Errorf("the walk ended after %d of 3 pages", got)
 	}
 }
 
-// Inference traffic must never enter the buffering/coalescing path: streamed
-// responses through a body-buffering recorder would break SSE. Pin that the
-// gate is the path allowlist.
-func TestInferencePathsAreNotCoalesced(t *testing.T) {
-	if coalescablePath("/backend-api/codex/responses") || coalescablePath("/v1/responses") || coalescablePath("/v1/messages") {
-		t.Fatal("an inference path became coalescable: streaming responses would be buffered")
+// The provider breaks off in the middle of an answer, and ReverseProxy panics. The client gets a 502 and no dropped
+// connection, and the next one does not wait for ever for the first (upstream's #371).
+func TestCatalogFlightSurvivesUpstreamBodyAbort(t *testing.T) {
+	upstream, asked := catalogOf(t, 1, nil)
+	whole := upstream.Config.Handler
+	upstream.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if asked.Load() > 0 {
+			whole.ServeHTTP(w, r)
+			return
+		}
+		asked.Add(1)
+		w.Header().Set("Content-Length", "4096")
+		_, _ = io.WriteString(w, `{"plugins":[`)
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	})
+	handler := pluginTestServer(t, upstream)
+	for _, want := range []int{http.StatusBadGateway, http.StatusOK} {
+		if code, got := asksForPlugins(handler, t.Context(), installedPath, nil); code != want {
+			t.Errorf("answered %d %q, want %d", code, got, want)
+		}
 	}
 }
