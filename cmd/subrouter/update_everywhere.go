@@ -127,13 +127,23 @@ func (r srRunner) updateEverywhere(ctx context.Context, wanted wantedBuild) erro
 		return here.updateHere(ctx, wanted)
 	}})
 	var lines sync.Mutex
+	var said []*namedLines
+	// Last of all stand the machines on which nobody has judged the build yet, so that nobody takes silence for a good word.
+	unjudged := func() {
+		for _, one := range said {
+			if one.unjudged != "" {
+				fmt.Fprintf(r.out, "%s%s\n", one.name, one.unjudged)
+			}
+		}
+	}
 	left := all
 	for _, size := range rounds(len(all)) {
 		var running sync.WaitGroup
 		failed := make([]error, size)
 		for i, one := range left[:size] {
+			out := &namedLines{to: r.out, mu: &lines, name: one.name + ": "}
+			said = append(said, out)
 			running.Go(func() {
-				out := &namedLines{to: r.out, mu: &lines, name: one.name + ": "}
 				err := one.update(out)
 				if err != nil && !errors.As(err, new(*exec.ExitError)) { // else that machine has said it
 					fmt.Fprintln(out, err)
@@ -151,6 +161,7 @@ func (r srRunner) updateEverywhere(ctx context.Context, wanted wantedBuild) erro
 				names = append(names, one.name)
 			}
 			r.printRunning(ctx, names)
+			unjudged()
 			// One that was no good there would be tried once more, but where only something came between.
 			if said := err.Error(); strings.Contains(said, stillServes) && !strings.Contains(said, errStartedAnew.Error()) {
 				again = fmt.Sprintf("That build is no good there. When it is mended: %s update --everywhere <a build>", r.programOrSubrouter())
@@ -162,6 +173,7 @@ func (r srRunner) updateEverywhere(ctx context.Context, wanted wantedBuild) erro
 		}
 	}
 	_ = os.Remove(goingBack())
+	unjudged()
 	return nil
 }
 
@@ -223,13 +235,15 @@ func (r srRunner) printRunning(ctx context.Context, names []string) {
 	_ = table.Flush()
 }
 
-// namedLines writes whole lines, each with the name of the machine that said it.
+// namedLines writes whole lines, each with the name of the machine that said it. The one that says that nothing shows yet of its build
+// is kept for the end.
 type namedLines struct {
-	to   io.Writer
-	mu   *sync.Mutex
-	name string
-	rest []byte
-	last string
+	to       io.Writer
+	mu       *sync.Mutex
+	name     string
+	rest     []byte
+	last     string
+	unjudged string
 }
 
 func (l *namedLines) Write(p []byte) (int, error) {
@@ -241,9 +255,13 @@ func (l *namedLines) Write(p []byte) (int, error) {
 		if !whole {
 			return len(p), nil
 		}
+		if l.rest = rest; bytes.Contains(line, []byte(nothingShows)) {
+			l.unjudged = string(line)
+			continue
+		}
 		if _, err := fmt.Fprintf(l.to, "%s%s\n", l.name, line); err != nil {
 			return 0, err
 		}
-		l.rest, l.last = rest, string(line)
+		l.last = string(line)
 	}
 }

@@ -164,7 +164,7 @@ func (r srRunner) updateHere(ctx context.Context, wanted wantedBuild) error {
 	}
 	if wanted.kept.is(before.Version) && now.build == identityOfFile(u.program) {
 		u.now = now
-		u.nothingChanged(before.Version)
+		u.nothingChanged(ctx, before.Version)
 		return nil
 	}
 	dir, err := os.MkdirTemp("", "subrouter-build-")
@@ -216,7 +216,7 @@ func (u update) run(ctx context.Context, from string) error {
 	if u.named != "" {
 		switch {
 		case u.running == identityOfFile(u.program) && isNamed(ctx, u.named, u.program, u.previous()):
-			u.nothingChanged(versionOf(ctx, u.program))
+			u.nothingChanged(ctx, versionOf(ctx, u.program))
 			return nil
 		case !isNamed(ctx, u.named, u.previous(), u.program):
 			return fmt.Errorf("the build before is %s here, and not %s. Nothing changed", cmp.Or(nameOf(ctx, u.previous()), "gone"), u.named)
@@ -231,7 +231,7 @@ func (u update) run(ctx context.Context, from string) error {
 		return errors.New("that build does not run on this machine")
 	}
 	if build == u.running && build == identityOfFile(u.program) {
-		u.nothingChanged(version)
+		u.nothingChanged(ctx, version)
 		return nil
 	}
 	// From here on it ends by itself, whatever becomes of the shell or the connection that it was started from.
@@ -240,15 +240,47 @@ func (u update) run(ctx context.Context, from string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(u.r.out, "%s. Back to %s: %s update previous\n", said, versionOf(ctx, u.previous()), u.r.programOrSubrouter())
+	back := fmt.Sprintf("Back to %s: %s update previous", versionOf(ctx, u.previous()), u.r.programOrSubrouter())
+	if then := u.whatThen(said); then != "" {
+		fmt.Fprintf(u.r.out, "%s\n%s\n", back, then)
+	} else {
+		fmt.Fprintf(u.r.out, "%s. %s\n", said, back)
+	}
 	return nil
 }
 
+// whatThen is the last line where nothing shows yet that the build serves, with what becomes of it, and "" for one that was judged.
+func (u update) whatThen(said string) string {
+	seen, goesOn, nothing := strings.Cut(said, nothingShows)
+	if !nothing {
+		return ""
+	}
+	if goesOn == "" { // the supervisor would have said that its trial does
+		return seen + nothingShows + ". Its supervisor is of an older build, which judges none, so nobody goes on looking, and a bad build stays until somebody goes back"
+	}
+	status := u.r.programOrSubrouter() + " status"
+	if os.Geteuid() == 0 { // nobody else may ask the supervisor of a service
+		status = "sudo " + status
+	}
+	return seen + nothingShows + ". Its supervisor goes on looking, and takes it back if it is no good. Until somebody was served, `" + status + "` on the same machine says that nothing shows yet"
+}
+
 // nothingChanged is the answer for a build that serves already, with what its trial shows as long as that has shown nothing good.
-func (u update) nothingChanged(version string) {
-	said := version + " serves already. Nothing changed"
+// Under a supervisor that judges none, that is whether its daemon has given anybody an answer.
+func (u update) nothingChanged(ctx context.Context, version string) {
+	said, shows := version+" serves already. Nothing changed", ""
 	if on := u.now.Trial; on != nil && !on.Good {
-		said += ". " + on.Says
+		shows = on.Says
+	} else if u.now.Starts == "" {
+		page, _, err := fetchSettings(u.r, ctx, false)
+		if saw := proxy.Judge(page, nil, page, 0); err == nil && page.Callers != nil && !saw.Serves {
+			shows = "Since it began it " + saw.Says + ". So " + nothingShows
+		}
+	}
+	if then := u.whatThen(shows); then != "" {
+		said += "\n" + then
+	} else if shows != "" {
+		said += ". " + shows
 	}
 	fmt.Fprintln(u.r.out, said)
 }
