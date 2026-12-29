@@ -106,6 +106,9 @@ func TestThePaidRoutesOfFableInTheirOrder(t *testing.T) {
 				}
 				request := opusHandlerRequest(t, "s", body).WithContext(there)
 				request.Header.Set("Authorization", "Bearer of-the-client")
+				for _, name := range []string{"X-Forwarded-For", "Forwarded", "X-Real-Ip"} { // it came by a tunnel
+					request.Header.Set(name, "192.0.2.7")
+				}
 				saysInternal(request.Header, map[bool]string{false: models.Fable, true: models.Opus}[row.asks == "opus"])
 				switch row.asks {
 				case "pinned":
@@ -116,7 +119,7 @@ func TestThePaidRoutesOfFableInTheirOrder(t *testing.T) {
 					request.Header.Set("X-Claude-Code-Agent-Id", "a1")
 				}
 				server.Accounts = append(server.Accounts, accounts.Account{ID: "key", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeAPIKey, Token: "of-the-pool"})
-				server.FableBedrockPrimary, server.ClaudeFableAPIKey = row.first, row.key
+				server.FableBedrockPrimary, server.ClaudeFableAPIKey, server.LocalProxyToken = row.first, row.key, "of-the-client"
 				var asked []string
 				server.Bedrock = fableStreamTestServer(func(r *http.Request) (*http.Response, error) {
 					asked = append(asked, "bedrock")
