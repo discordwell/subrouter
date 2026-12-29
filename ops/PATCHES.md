@@ -7014,7 +7014,7 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
   | sent to a peer from the public listener, no answer yet | 1.04 | 1.02 |
   | either, answer under way | 2.06 and 1.06 | 0.03 |
 
-- A limit on all of it: turns with no answer yet, whatever they wait for, may keep a third of `GOMEMLIMIT` in bodies, or 1 GiB when it is unset. One past that gets a 503 with `X-Subrouter-Reason: request_memory_full` and `Retry-After: 5`, and its body is not kept. A peer daemon gets the transient 429 of a busy account instead, which keeps the chat's hold. A turn that finds nothing kept is always let in.
+- A limit on all of it: turns with no answer yet, whatever they wait for, may keep a third of `GOMEMLIMIT` in bodies, or 1 GiB when it is unset. One past that gets a 503 with `X-Subrouter-Reason: request_memory_full` and `Retry-After: 5`, and its body is not kept. A front waits and brings the turn again. A turn that finds nothing kept is always let in.
 - What the two older limits bound: `SUBROUTER_HOLD_MAX_BYTES` counts only turns in a §58 hold, which the public listener never has, and is now at most half of the new limit. `replayablePostMaxBodyBytes` is 128 MiB for one request and says nothing about the total.
 - Health reports `request_bodies`: the turns that keep one, the bytes, and the limit.
 - Not covered: a Codex turn on a websocket keeps a copy of its own until its output starts, and transcripts, when on, keep what they record.

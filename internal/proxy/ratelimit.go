@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/relay"
 )
 
 // Rate limiting for the PUBLIC listener.
@@ -223,6 +225,7 @@ func (l *rateLimiter) middleware(next http.Handler) http.Handler {
 			return
 		}
 		w.Header().Set("Retry-After", "1")
+		w.Header().Set(relay.AgainHeader, "rate_limited") // a front waits and brings the turn again
 		http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
 	})
 }
