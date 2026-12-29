@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -97,24 +96,35 @@ func TestTheSharedSocketsNeverBlock(t *testing.T) {
 	}
 }
 
-// Somebody clears the folder: the Claude socket's path and the name that the supervisor has for it. Clients get a new one.
-func TestTheClaudeSocketComesBackWhenBothItsNamesAreGone(t *testing.T) {
+// Somebody moves the folder of the Claude socket away and makes a new one: the path, the name that the supervisor has for the socket and
+// the lock are gone with it. The workers get a new socket there, by one new worker and not by one at each look, and nothing stays in
+// the old folder, whose lock would guard a socket that no client can reach.
+func TestTheClaudeSocketComesBackInANewFolder(t *testing.T) {
 	looksOften(t)
-	socket := filepath.Join(claudeSocketTestDir(t), "claude.sock")
-	t.Setenv(claudeSocketEnv, socket)
-	p := startProbedSupervisor(t, nil)
-	before := getSupervisorStatus(t, p.control)
-	if err := errors.Join(os.Remove(socket), os.Remove(ownClaudeSocket(socket))); err != nil {
+	folder := filepath.Join(claudeSocketTestDir(t), "served")
+	if err := os.Mkdir(folder, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if after := p.round(t, 0); after.Worker.PID == before.Worker.PID {
+	socket, moved := filepath.Join(folder, "claude.sock"), folder+"-moved"
+	t.Setenv(claudeSocketEnv, socket)
+	p := startProbedSupervisor(t, nil)
+	waitForWorkerThroughClaudeSocket(t, socket, p.control)
+	before := getSupervisorStatus(t, p.control)
+	if err := errors.Join(os.Rename(folder, moved), os.Mkdir(folder, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	next := p.round(t, 0)
+	if next.Worker.PID == before.Worker.PID {
 		t.Fatal("no new worker was given the new socket")
 	}
 	waitForWorkerThroughClaudeSocket(t, socket, p.control)
-	next := p.round(t, 0)
 	if again := p.round(t, 0); again.Worker.PID != next.Worker.PID {
 		t.Fatal("a new worker comes with each look")
 	}
+	if _, err := os.Lstat(filepath.Join(moved, "claude.sock")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the socket in the old folder is left behind: %v", err)
+	}
+	requireClaudeSocketLockFree(t, filepath.Join(moved, "claude.sock"), "in the old folder")
 }
 
 // A stop has an end also while a build is asked whether it could be the supervisor and never says it, and while a worker is tried
@@ -150,25 +160,19 @@ func TestAStopRefusesNewClientsAtOnce(t *testing.T) {
 	dir := claudeSocketTestDir(t)
 	socket := filepath.Join(dir, "claude.sock")
 	t.Setenv(claudeSocketEnv, socket)
-	config := testSupervisorConfig(t, dir)
-	ts := startTestSupervisor(t, config)
-	gate := filepath.Join(dir, "gate")
-	stream, err := http.Get("http://" + config.Addr + "/stream?gate=" + url.QueryEscape(gate))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stream.Body.Close()
+	ts := startTestSupervisor(t, testSupervisorConfig(t, dir))
+	pid, end := openStream(t, streamingUnixClient(socket), "http://api.anthropic.com")
 	ts.signals <- syscall.SIGTERM
-	waitForSupervisorListenerClosed(t, config.Addr)
+	waitForSupervisorListenerClosed(t, ts.config.Addr)
 	standByForClaudeSocketLock(t, socket).waitForLock(t, "at a stop, with an answer under way")
 	select {
 	case <-ts.exited:
 		t.Fatal("the supervisor did not wait for the answer")
 	default:
 	}
-	putFile(t, gate, "")
-	if err := ts.waitExit(t, 10*time.Second, "after its last answer"); err != nil {
-		t.Errorf("the supervisor ended with %v", err)
+	end("at a stop")
+	if err := ts.waitExit(t, 10*time.Second, "after its last answer"); err != nil || !processIsGone(pid) {
+		t.Errorf("the supervisor ended with %v, its worker is gone: %v", err, processIsGone(pid))
 	}
 }
 
@@ -203,33 +207,28 @@ func TestASupervisorToldAtOnce(t *testing.T) {
 					t.Fatalf("the address is never open:\n%s", output)
 				}
 			}
-			if err := command.Process.Signal(told); err != nil {
-				t.Fatal(err)
-			}
-			if told == syscall.SIGTERM {
+			_ = command.Process.Signal(told)
+			ended := func() bool {
 				select {
 				case <-exited:
-				case <-time.After(20 * time.Second):
-					t.Fatalf("the supervisor does not stop:\n%s", output)
+					return true
+				default:
+					return false
 				}
-				if !command.ProcessState.Success() {
+			}
+			if told == syscall.SIGTERM {
+				if eventually(t, "the supervisor stops", ended); !command.ProcessState.Success() {
 					t.Fatalf("the supervisor ended with %s:\n%s", command.ProcessState, output)
 				}
 				return
 			}
-			for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-				if pid, err := answeringWorkerPID(config.Addr); err == nil && pid > 0 {
-					break
-				}
-				select {
-				case <-exited:
+			eventually(t, "a worker serves after the reload", func() bool {
+				if ended() {
 					t.Fatalf("a reload ended the supervisor, %s:\n%s", command.ProcessState, output)
-				default:
 				}
-				if time.Now().After(deadline) {
-					t.Fatalf("nobody serves:\n%s", output)
-				}
-			}
+				pid, err := answeringWorkerPID(config.Addr)
+				return err == nil && pid > 0
+			})
 		})
 	}
 }
@@ -269,30 +268,21 @@ func TestALeaverThatFallsSilentIsEnded(t *testing.T) {
 	config := testSupervisorConfig(t, dir)
 	config.WorkerStopGrace = time.Minute
 	ts := startTestSupervisor(t, config)
-	stream, err := http.Get("http://" + config.Addr + "/stream?gate=" + url.QueryEscape(filepath.Join(dir, "gate")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stream.Body.Close()
-	old := ts.activeWorker().command.Process.Pid
+	old, _ := openStream(t, &http.Client{}, "http://"+config.Addr)
 	if err := ts.upgradeWith(nil); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(hungLeaver + 2*time.Second)
-	if err := syscall.Kill(old, 0); err != nil {
-		t.Fatalf("a worker that answers its supervisor was ended with an answer open: %v", err)
+	if processIsGone(old) {
+		t.Fatal("a worker that answers its supervisor was ended with an answer open")
 	}
 	silenceWorker(t, hangFile, old)
 	time.Sleep(hungLeaver / 2) // one look at it, or two, go unanswered
 	silenceWorker(t, hangFile, 0)
 	time.Sleep(hungLeaver / 2)
-	if err := syscall.Kill(old, 0); err != nil {
-		t.Fatalf("a worker that was silent for a moment was ended with an answer open: %v", err)
+	if processIsGone(old) {
+		t.Fatal("a worker that was silent for a moment was ended with an answer open")
 	}
 	silenceWorker(t, hangFile, old)
-	for deadline := time.Now().Add(30 * time.Second); syscall.Kill(old, 0) == nil; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("a worker that hangs stays for good")
-		}
-	}
+	eventually(t, "a worker that hangs is ended", func() bool { return processIsGone(old) })
 }

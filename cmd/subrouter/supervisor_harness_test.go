@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,9 +10,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -121,22 +125,6 @@ func workerPID(t *testing.T, response *http.Response) int {
 	return pid
 }
 
-func getThroughClaudeSocket(t *testing.T, socket, path string) (*http.Response, string) {
-	t.Helper()
-	client := unixHTTPClient(socket)
-	defer client.CloseIdleConnections()
-	response, err := client.Get("http://api.anthropic.com" + path)
-	if err != nil {
-		t.Fatalf("GET %s through the Claude socket: %v", path, err)
-	}
-	body, err := io.ReadAll(response.Body)
-	_ = response.Body.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return response, string(body)
-}
-
 func upgradeSupervisor(t *testing.T, control *http.Client) string {
 	t.Helper()
 	patient := *control // the supervisor waits for a silent worker before it goes without its word
@@ -157,4 +145,53 @@ func upgradeSupervisor(t *testing.T, control *http.Client) string {
 		t.Fatal(err)
 	}
 	return upgraded.Worker.ID
+}
+
+// openStream begins an answer that a fake worker goes on with until end is called, and then it has to arrive whole.
+func openStream(t *testing.T, client *http.Client, base string) (pid int, end func(when string)) {
+	t.Helper()
+	gate := filepath.Join(t.TempDir(), "gate")
+	response, err := client.Get(base + "/stream?gate=" + url.QueryEscape(gate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = response.Body.Close() })
+	body := bufio.NewReader(response.Body)
+	if line, err := body.ReadString('\n'); err != nil || line != "first\n" {
+		t.Fatalf("the answer begins with %q, %v", line, err)
+	}
+	return workerPID(t, response), func(when string) {
+		t.Helper()
+		putFile(t, gate, "")
+		if rest, err := io.ReadAll(body); err != nil || string(rest) != "second\n" {
+			t.Fatalf("an answer under way %s ended with %q, %v", when, rest, err)
+		}
+	}
+}
+
+// eventually waits until something is so. The limit is far longer than it needs, since a loaded machine is slow.
+func eventually(t *testing.T, what string, so func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(time.Minute); !so(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("it never came to this: %s", what)
+		}
+	}
+}
+
+type lockedLog struct {
+	mu   sync.Mutex
+	text bytes.Buffer
+}
+
+func (l *lockedLog) Write(line []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.Write(line)
+}
+
+func (l *lockedLog) has(part string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return bytes.Contains(l.text.Bytes(), []byte(part))
 }
