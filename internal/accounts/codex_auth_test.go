@@ -170,7 +170,7 @@ func TestAKeyIsItsVendorsAlone(t *testing.T) {
 		label, key, id string // the id is "" where the key is refused
 	}{
 		{ProviderCodex, "work-2", "sk-2", "apikey:work-2"},
-		{"", "work", "sk-1", "apikey:work"},
+		{"", " work", " sk-1\n", "apikey:work"}, // as somebody pastes it
 		{ProviderQwenToken, "work", "sk-sp-3", "qwen-token:work"},
 		{ProviderGrok, "work", "xai-4", "grok:work"},
 		{ProviderCodex, "other", "xai-5", ""},
@@ -183,7 +183,7 @@ func TestAKeyIsItsVendorsAlone(t *testing.T) {
 			t.Errorf("%s %q: stored as %q, was there %v (%v), want %q", c.provider, c.label, account.Email, existed, err, c.id)
 		}
 		if c.id != "" {
-			good[c.id] = StoredCodexAccount{Provider: c.provider, Auth: CodexAuthFile{OpenAIAPIKey: c.key}}
+			good[c.id] = StoredCodexAccount{Provider: c.provider, Auth: CodexAuthFile{OpenAIAPIKey: strings.TrimSpace(c.key)}}
 		}
 	}
 	for id, want := range good {

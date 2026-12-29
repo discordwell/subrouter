@@ -13,9 +13,12 @@ import (
 	"time"
 )
 
+// ownerAuth is a login with the address where OpenAI's access tokens have it. Its ID tokens have it at the top, as workspaceAuth does.
 func ownerAuth(email, user, workspace, generation string) CodexAuthFile {
 	auth := workspaceAuth(email, workspace, generation)
 	claims, _ := DecodeJWTClaims(auth.Tokens.IDToken)
+	delete(claims, "email")
+	claims["https://api.openai.com/profile"] = map[string]any{"email": email}
 	claims["https://api.openai.com/auth"].(map[string]any)["chatgpt_user_id"] = user
 	body, _ := json.Marshal(claims)
 	token := "header." + base64.RawURLEncoding.EncodeToString(body) + ".signature"
