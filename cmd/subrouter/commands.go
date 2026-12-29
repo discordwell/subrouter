@@ -141,10 +141,19 @@ as a prompt what would be read as a command.`,
 			}},
 		{words: "agent", args: "claude|codex|resume|wait|stop|list", about: "Start another agent and print its answer as JSON", marks: daily,
 			more: agentHelp, run: func(r srRunner, _ context.Context, args []string) error { return r.agent(args) }},
-		{words: "kimi", args: "[<kimi's own words>...]", about: "Start Kimi Code on the pool. Plain kimi stays direct", marks: launch, more: pinnedHelp, run: srRunner.launchKimiProxy},
+		{words: "kimi", args: "[<kimi's own words>...]", about: "Start Kimi Code on the pool. Plain kimi stays direct", marks: launch,
+			more: pinnedHelp + `
+
+It answers one prompt, -p TEXT, also in an old session: --session ID, --resume ID or --continue. A chat by hand stays with plain
+kimi, since Kimi can't be kept from its slash commands, and so do its login, update, ACP, web and server modes. New sessions,
+and --continue, stay on one account for each folder, and a session by its ID in every folder.`, run: srRunner.launchKimiProxy},
 		{words: "kimi proxy", args: "[<kimi's own words>...]", about: "The same as sr kimi", marks: launch, run: srRunner.launchKimiProxy},
 		{words: "qwen", args: "[<qwen's own words>...]", about: "Start Qwen Code on the pool. Plain qwen stays direct", marks: launch,
-			more: pinnedHelp + "\n\nQwen's serve, ACP, review, channel-service and container modes stay direct.", run: srRunner.launchQwenProxy},
+			more: pinnedHelp + `
+
+Qwen runs in its bare mode, so your saved settings, extensions, skills and MCP servers are not loaded. Its sessions stay where they
+are, and new ones stay on one account for each folder. Use plain qwen to resume or continue a session, and for its serve, ACP,
+review, channel-service and container modes: each can bring back a way past the pool.`, run: srRunner.launchQwenProxy},
 		{words: "qwen proxy", args: "[<qwen's own words>...]", about: "The same as sr qwen", marks: launch, run: srRunner.launchQwenProxy},
 		{words: "oai", also: "openai", about: "Codex on OpenAI API keys"},
 		{words: "oai codex", args: "[<codex's own words>...]", about: "Start Codex on the daemon's OpenAI API keys", marks: launch,
