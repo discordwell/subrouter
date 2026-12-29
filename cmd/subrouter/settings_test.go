@@ -155,6 +155,8 @@ func TestServeRunsWithEachSettingOfTheFile(t *testing.T) {
 			runs: func(*worker) any { return proxy.SelfStartWeek() }},
 		{key: "spare_scarce_models", file: `{"spare_scarce_models":"off"}`, want: "off",
 			runs: func(w *worker) any { return config.InForce().SpareScarceModels }},
+		{key: "pay_when_plans_are_spent", file: `{"pay_when_plans_are_spent":"on"}`, want: true,
+			runs: func(w *worker) any { return config.InForce().Pays() }},
 		{key: "memory", file: `{"memory":"2500MiB"}`, want: config.Size(2500 << 20),
 			runs: func(*worker) any { return config.Size(debug.SetMemoryLimit(-1)) }},
 		{key: "turns_per_account", file: `{"turns_per_account":12}`, want: 12, runs: func(w *worker) any { return gate(w).Limit }},
