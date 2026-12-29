@@ -816,7 +816,7 @@ func (a *Account) claudeUsage(now time.Time) any {
 	}
 	grants := []any{}
 	for _, g := range a.listed(now) {
-		grants = append(grants, map[string]any{"id": g.ID, "resets_total": max(1, g.Count), "resets_left": g.left(), "paused": g.Paused, "usable_now": !g.Paused && (!g.NeedsLimit || a.Week >= 100 || a.Fable >= 100), "use_requires_limit": g.NeedsLimit, "ends_at": g.end(), "clears": g.clears()})
+		grants = append(grants, map[string]any{"id": g.ID, "resets_total": max(1, g.Count), "resets_left": g.left(), "paused": g.Paused, "usable_now": g.usable(a), "use_requires_limit": g.NeedsLimit, "ends_at": g.end(), "clears": g.clears()})
 	}
 	exhausted := []string{}
 	if a.Week >= 100 {
@@ -850,6 +850,11 @@ func (a *Account) claudeUsage(now time.Time) any {
 }
 
 func (r *Reset) left() int { return max(1, r.Count) - len(r.Claimed) }
+
+// usable is what Anthropic's page says of it, and what a claim is answered by.
+func (r *Reset) usable(a *Account) bool { return !r.Paused && !r.belowLimit(a) }
+
+func (r *Reset) belowLimit(a *Account) bool { return r.NeedsLimit && a.Week < 100 && a.Fable < 100 }
 
 // gaveBack writes down what the answer to a claim says of the account.
 func (a *Account) gaveBack(answer any) {
@@ -963,6 +968,11 @@ func (w *World) claim(a *Account, body []byte, now time.Time) any {
 		return map[string]any{"result": "already_used", "resets_left": 0, "code": "nothing_to_reset"}
 	}
 	r, used := left[i], a.Week
+	if r.belowLimit(a) {
+		w.tape.line("  provider refuses the claim of %s of %s, which is not at a limit", r.ID, a.Name)
+		a.claims[len(a.claims)-1].what = "not_limited"
+		return map[string]any{"result": "not_limited", "reason": "not_limited"}
+	}
 	if why := w.squandered(a, r, now); why != "" && !w.byHand {
 		w.judge.broke(resetOnceNeverLapses, "%s of %s is used at %s, %s", r.ID, a.Name, now.UTC().Format("Mon 15:04:05"), why)
 	}

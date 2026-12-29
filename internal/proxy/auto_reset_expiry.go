@@ -160,7 +160,7 @@ func (s Server) autoResetExpiring(ctx context.Context) {
 		row := s.autoResetRow(account)
 		next := s.autoResetNextFor(account, row, autoResetBeforeExpiry, now)
 		if _, soon := aboutToExpire(next.expiresAt, now); !soon || s.autoResetRunningClaim(account) != nil ||
-			s.autoResetLatchNow(autoResetKey(account), autoResetReadingsOf(row)).rests(autoResetBeforeExpiry, next.expiresAt, now) {
+			s.autoResetLatchNow(autoResetKey(account), autoResetReadingsOf(row)).rests(autoResetBeforeExpiry, next, now) {
 			continue
 		}
 		d, f := s.considerAutoReset(ctx, account, row, autoResetFacts{moment: autoResetBeforeExpiry, demand: true}, "")

@@ -228,6 +228,10 @@ type autoResetLatch struct {
 	// build before §160.2, for Codex before §170.1, never says so, and counts as one
 	// that may have landed.
 	Refused bool `json:"refused,omitempty"`
+	// BelowLimit is a try in the last hour of a reset that needs a limit, on an account
+	// that was at none. One that used nothing holds back the next such try and no other
+	// claim: it says nothing of an account that is at its limit.
+	BelowLimit bool `json:"below_limit,omitempty"`
 	// Landed is a claim whose reset is used, by the provider's answer or by a
 	// reading after it. A record from before §170.4 never says so.
 	Landed bool `json:"landed,omitempty"`
@@ -265,10 +269,10 @@ func (l autoResetLatch) usedNothing() bool {
 // rests reports a claim that started, or was tried again, under autoResetClaimFloor
 // ago. One that was not answered counts from its last request, since a reading sooner
 // after that can't prove its reset unused (fate). A try that sent nothing, before the
-// last minutes of the reset that expires at expiresAt, does not hold off the first one
+// last minutes of the reset that expires next, does not hold off the first one
 // inside them (§169): it insisted on a fresh reading. A claim by hand that used
-// nothing holds off none.
-func (l autoResetLatch) rests(moment autoResetMoment, expiresAt string, now time.Time) bool {
+// nothing holds off none, and a try below the limit only the next one (BelowLimit).
+func (l autoResetLatch) rests(moment autoResetMoment, next autoResetNext, now time.Time) bool {
 	last, nothingSent := l.StartedAt, l.Finished && !l.Sent
 	if l.unanswered() {
 		last = l.sentAt()
@@ -276,7 +280,8 @@ func (l autoResetLatch) rests(moment autoResetMoment, expiresAt string, now time
 	if l.TriedAt.After(last) {
 		last, nothingSent = l.TriedAt, true
 	}
-	if l.ByHand && l.usedNothing() || moment == autoResetBeforeExpiry && nothingSent && inLastMinutes(expiresAt, now) && !inLastMinutes(expiresAt, last) {
+	if l.isOver() && !(l.BelowLimit && next.belowLimit && moment == autoResetBeforeExpiry) ||
+		moment == autoResetBeforeExpiry && nothingSent && inLastMinutes(next.expiresAt, now) && !inLastMinutes(next.expiresAt, last) {
 		return false
 	}
 	return now.Sub(last) < autoResetClaimFloor
@@ -292,7 +297,7 @@ func (l autoResetLatch) blocks(moment autoResetMoment, next autoResetNext, now t
 	switch {
 	case l.StartedAt.IsZero():
 		return ""
-	case l.rests(moment, next.expiresAt, now):
+	case l.rests(moment, next, now):
 		return fmt.Sprintf("never twice: the last %s on this account started at %s, and no other follows within %s",
 			l.words(), l.StartedAt.UTC().Format(time.RFC3339), autoResetClaimFloor)
 	case l.unsettled() && !(l.ended(now) && !l.Landed && !l.asksFor(next.id, next.expiresAt)) && !(moment == autoResetBeforeExpiry &&
@@ -332,11 +337,14 @@ func (l autoResetLatch) words() string {
 }
 
 // unsettled is a claim that may have reached the provider, or is still
-// running, that no reading since has shown back. One by hand that used nothing is
-// over.
+// running, that no reading since has shown back.
 func (l autoResetLatch) unsettled() bool {
-	return !l.StartedAt.IsZero() && (l.Sent || !l.Finished) && l.BackAt.IsZero() && !(l.ByHand && l.usedNothing())
+	return !l.StartedAt.IsZero() && (l.Sent || !l.Finished) && l.BackAt.IsZero() && !l.isOver()
 }
+
+// isOver is a claim by hand, or a try below the limit, that used nothing: it is no
+// answer to a claim at the limit.
+func (l autoResetLatch) isOver() bool { return (l.ByHand || l.BelowLimit) && l.usedNothing() }
 
 // currentLatch is key's latch as a decision reads it: this worker's, or the
 // one another worker stored if that claim started later, settled by readings.
@@ -476,6 +484,7 @@ func (s Server) startAutoResetClaim(account accounts.Account, f autoResetFacts, 
 		reading := f.readings[kind.meter()]
 		claim.early = reading.left >= autoResetNearEmptyLeft
 		claim.latch.BackUsed = backUsedAfter(reading, f.now)
+		claim.latch.BelowLimit = f.next.belowLimit
 	}
 	if latch.open(f.now) || latch.Untold || latch.unanswered() && latch.asksFor(d.Reset, d.ResetExpiresAt) {
 		// What somebody still has to ask about stays on record until a request
