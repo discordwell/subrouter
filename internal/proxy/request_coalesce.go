@@ -32,9 +32,9 @@ func coalescablePath(path string) bool {
 	return false
 }
 
-// flightKey is everything that a shared answer depends on. What is left out here gives somebody the
-// answer of somebody else. The account goes by its name in this pool: two of them may have the same
-// workspace, or no word of theirs, and a token is another one in each session.
+// flightKey is everything that a shared answer depends on: what is left out here gets somebody the
+// answer of somebody else. The account goes by its name in this pool. Two may be in one workspace, or
+// name none, and the token of one is another in each session.
 type flightKey struct {
 	path, query string
 	provider    accounts.Provider
