@@ -47,11 +47,11 @@ func TestWhatAnOldLoginReadsIsNotTheNewOnes(t *testing.T) {
 			synctest.Wait()
 			ref.invalidateReplacedAccountUsage([]accounts.Account{old}, []accounts.Account{c.newer})
 			reads("at first", 20, 2)
-			time.Sleep(usageWindowsTTL - time.Second)
+			time.Sleep(accounts.UsagePageTimeout - time.Second) // later than that it is no answer any more
 			close(first)
 			synctest.Wait()
 			reads("after that", 20, 2)
-			time.Sleep(2 * time.Second)
+			time.Sleep(usageWindowsTTL)
 			reads("when its reading is old", 30, 3)
 		})
 	}
