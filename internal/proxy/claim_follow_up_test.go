@@ -196,7 +196,7 @@ func claimedServer(t *testing.T, page *pageAfterAClaim, codex bool) (Server, str
 }
 
 // The reading that a Codex redeem makes itself counts, also while OpenAI answers none of the next, and so does the next one: the
-// row says what is left by it, and no more by the redeem.
+// row says what is left by it, and no more by the redeem. The redeem has read the list of credits too, so nobody asks for that again.
 func TestAfterARedeemTheRowGoesByTheNewestReading(t *testing.T) {
 	credits := heldCodexCredits("credit-0", "credit-1")
 	f := newCodexClaimFake(t, map[string]*codexClaimAccount{heldCodex: {used: 100, credits: credits}})
@@ -205,6 +205,11 @@ func TestAfterARedeemTheRowGoesByTheNewestReading(t *testing.T) {
 	list.reads.Wait()
 	if result := f.byHand(nil); !result.Reset {
 		t.Fatalf("the redeem came to %+v", result)
+	}
+	lists := f.creditLists
+	f.server.readDueCodexCredits(t.Context(), time.Now())
+	if list.reads.Wait(); f.creditLists != lists {
+		t.Errorf("OpenAI is asked for the list of credits %d times after the redeem that read it", f.creditLists-lists)
 	}
 	well := f.server.AccountRef.client
 	f.server.AccountRef.client = &http.Client{Transport: proxyRoundTripFunc(func(*http.Request) (*http.Response, error) { return nil, errors.New("connection refused") })}
