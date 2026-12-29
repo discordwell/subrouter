@@ -86,10 +86,18 @@ func (d *ResetDesk) Decide(all []DeskAccount, a DeskAccount, demand bool, now ti
 	spec, _ := accounts.ResetKindNamed(a.Provider, next.Kind)
 	f.worth = d.pool(all, now).worth(string(a.Provider), spec, f, a.Burn)
 	f.worth.next = a.ResetNext
+	room := false
 	for _, other := range all {
-		if other.Provider == a.Provider && other.ID != a.ID && unused(f.next.kind.meter(), autoResetReadingsIn(other.Provider, other.Windows, other.ReadAt)) {
+		if other.Provider != a.Provider || other.ID == a.ID {
+			continue
+		}
+		readings := autoResetReadingsIn(other.Provider, other.Windows, other.ReadAt)
+		if room = room || hasRoom(f.next.kind.meter(), readings, now); unused(f.next.kind.meter(), readings) {
 			f.worth.ahead = unusedWords(f.next.kind.meter(), other.ID)
 		}
+	}
+	if demand && !room {
+		f.worth.need = needOfASpentPool
 	}
 	return decideAutoReset(f)
 }

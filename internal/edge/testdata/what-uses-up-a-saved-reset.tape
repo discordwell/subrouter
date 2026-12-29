@@ -15,9 +15,9 @@ the reset gives back a limit that nobody knows: nothing used. 71 of 144 turns re
 Anthropic has paused the reset: nothing used. 71 of 144 turns refused, 0 moves, now on a14 a14 a14, none slower than 1 s
 Anthropic has paused the reset, and lets it go after three hours: week_reset of a15 after 3h00, 477h00 before it ends. 38 of 144 turns refused, 0 moves, now on a15 a15 a15, none slower than 1 s
 Anthropic lets resets cool down for three hours: week_reset of a16 after 3h00, 497h00 before it ends. 36 of 144 turns refused, 0 moves, now on a16 a16 a16, none slower than 1 s
-one reset is good for two, and the week is used up twice: week_reset of a17 after 0h30, 479h30 before it ends, week_reset of a17 after 5h30, 474h30 before it ends. 1 of 252 turns refused, 0 moves, now on a17 a17 a17, none slower than 1 s
+one reset is good for two, and the week is used up twice: week_reset of a17 after 0h25, 479h35 before it ends, week_reset of a17 after 5h25, 474h35 before it ends. 0 of 252 turns refused, 0 moves, now on a17 a17 a17, none slower than 1 s
 only the five hours are used up: nothing used. 54 of 72 turns refused, 0 moves, now on a18 a18 a18, none slower than 1 s
-the week is used up twice in a day: week_reset_0 of a19 after 0h30, 499h30 before it ends, week_reset_1 of a19 after 5h30, 594h30 before it ends. 1 of 252 turns refused, 0 moves, now on a19 a19 a19, none slower than 1 s
+the week is used up twice in a day: week_reset_0 of a19 after 0h25, 499h35 before it ends, week_reset_1 of a19 after 5h25, 594h35 before it ends. 0 of 252 turns refused, 0 moves, now on a19 a19 a19, none slower than 1 s
 Codex, and it is used up 33 hours before it rolls: nothing used. 71 of 144 turns refused, 0 moves, now on a20 a20 a20, none slower than 1 s
 Codex, and it is used up 50 hours before it rolls: credit of a21 after 2h00, 498h00 before it ends. 0 of 144 turns refused, 0 moves, now on a21 a21 a21, none slower than 2 s
 Codex, and the credit is of a kind that nobody knows: nothing used. 71 of 144 turns refused, 0 moves, now on a22 a22 a22, none slower than 1 s

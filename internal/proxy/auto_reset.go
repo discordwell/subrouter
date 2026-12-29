@@ -15,6 +15,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/selectacct"
+	"github.com/discordwell/subrouter/session"
 )
 
 // The daemon claims an account's next saved reset by itself when the account
@@ -1003,6 +1004,9 @@ func (s Server) autoResetWorthFor(account accounts.Account, f autoResetFacts) *a
 		}
 	}
 	worth := s.resetPoolOf(rows, f.now).worth(provider, spec, f, own)
+	if s.poolSpent(account, f) {
+		worth.need = needOfASpentPool
+	}
 	atLimit := account.ID
 	if !f.demand {
 		atLimit = ""
@@ -1148,12 +1152,18 @@ func (s Server) autoResetDeadCredential(account accounts.Account) string {
 // what stands here for it is only what the choice took before the turn left
 // (PATCHES §171.6).
 func (s Server) autoResetWarmSessionOn(account accounts.Account) bool {
+	return s.warmSession(accountProviderOrCodex(account), func(chat session.Assignment) bool { return chat.AccountID == account.ID })
+}
+
+// warmSession is the same for the chats of provider, on any of its accounts, that is
+// holds for.
+func (s Server) warmSession(provider accounts.Provider, is func(session.Assignment) bool) bool {
 	if s.Sessions == nil {
 		return false
 	}
-	provider, active := string(schedulerAccountProvider(accountProviderOrCodex(account))), s.AccountRef.sharedActiveSessions()
+	named, active := string(schedulerAccountProvider(provider)), s.AccountRef.sharedActiveSessions()
 	for _, assignment := range s.Sessions.All() {
-		if assignment.AccountID != account.ID || string(providerForStoredSession(assignment.AgentType)) != provider {
+		if string(providerForStoredSession(assignment.AgentType)) != named || !is(assignment) {
 			continue
 		}
 		warm := time.Since(assignment.UpdatedAt) < warmSessionIdleTTL || time.Since(assignment.AnsweredAt) < warmSessionIdleTTL ||
