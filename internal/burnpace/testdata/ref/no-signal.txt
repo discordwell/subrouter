@@ -1,0 +1,12 @@
+
+  subrouter · 7d burn pace · local                                                     Thu 07:01
+  ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  claude      –    no signal · 5% across 2 accounts, under meter resolution
+                   0×                 1×                                         3.5×
+                   2 accounts from local
+
+  unspent · expiring soonest
+  a                                97%  in 100.0h
+  b                                98%  in 100.0h
+

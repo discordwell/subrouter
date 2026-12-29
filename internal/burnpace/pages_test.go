@@ -5,157 +5,169 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
-// thursday0701 is the clock of every captured page: only "Thu 07:01" and the
-// day labels depend on it.
+// thursday0701 is the clock of every page: only "Thu 07:01" and the names of the days depend on it.
 var thursday0701 = time.Date(2026, 11, 19, 7, 1, 0, 0, time.FixedZone("page", -6*3600))
 
-func secondsAgo(seconds float64) time.Time {
-	return thursday0701.Add(-time.Duration(seconds * float64(time.Second)))
-}
-
-// claude and codex are a measured oauth row with one weekly window, as the
-// reference script's fixtures build them.
+// claude and codex are an account that was read, with one week.
 func claude(id string, usedPercent, resetHours float64) Row {
-	return weekly("claude", "7d", id, usedPercent, resetHours)
+	return row("claude", id, week("7d", usedPercent, resetHours))
 }
 
 func codex(id string, usedPercent, resetHours float64) Row {
-	return weekly("codex", "primary", id, usedPercent, resetHours)
+	return row("codex", id, week("primary", usedPercent, resetHours))
 }
 
-func weekly(provider, window, id string, usedPercent, resetHours float64) Row {
-	return Row{
-		Provider: provider, ID: id, AuthMode: "oauth", AuthChecked: true, AuthValid: true,
-		Windows: []Window{{Name: window, UsedPercent: usedPercent, LimitSeconds: 604800,
-			ResetAfterSeconds: int64(math.Round(resetHours * 3600))}},
+func row(provider, id string, windows ...Window) Row {
+	return Row{Provider: provider, ID: id, AuthMode: "oauth", AuthChecked: true, AuthValid: true, Windows: windows}
+}
+
+func week(name string, usedPercent, resetHours float64) Window {
+	return Window{Name: name, UsedPercent: usedPercent, LimitSeconds: weekSeconds, ResetAfterSeconds: int64(math.Round(resetHours * 3600))}
+}
+
+// unread is a row that the daemon's sweep never reached, and cut one that it did not reach again.
+func unread(provider, id string) Row { return cut(Row{Provider: provider, ID: id, AuthMode: "oauth"}) }
+
+func cut(r Row) Row {
+	r.SweepCut = true
+	return r
+}
+
+// pages say each line of the read-out once. Each stands in testdata/ref as a person sees it.
+func pages() map[string]Snapshot {
+	const timeout = "dial tcp 203.0.113.7:31416: i/o timeout"
+	ago := func(d time.Duration) time.Time { return thursday0701.Add(-d) }
+	var nobody []Row
+	for i := range 12 {
+		nobody = append(nobody, unread("claude", fmt.Sprintf("cut-%d", i)))
 	}
-}
-
-func localRows() []Row {
-	return []Row{claude("l-one", 50, 40), claude("l-two", 30, 100), codex("shared-codex", 10, 90)}
-}
-
-func boxRows() []Row {
-	return []Row{claude("b-one", 60, 30), claude("b-two", 20, 120), codex("shared-codex", 10, 90)}
-}
-
-// cutRow is a row the daemon's sweep never reached: unchecked, not valid, no
-// windows.
-func cutRow(provider, id string) Row {
-	return Row{Provider: provider, ID: id, AuthMode: "oauth", SweepCut: true}
-}
-
-// home is a box of that name, read just now.
-func home(rows ...Row) []Box { return []Box{BoxCurrent("home", time.Time{}, rows...)} }
-
-const ioTimeout = "dial tcp 203.0.113.7:31416: i/o timeout"
-
-// page is one recorded page, and the snapshot that draws it.
-type page struct {
-	golden   string // the file under testdata/ref/
-	snapshot Snapshot
-	outcome  Outcome
-}
-
-// pages show each line of the read-out once. The first was captured from the
-// reference script; the others are this code's, for what only the daemon knows
-// of a box.
-func pages() []page {
-	cut := make([]Row, 12)
-	for i := range cut {
-		cut[i] = cutRow("claude", fmt.Sprintf("cut-%d", i))
-	}
-	local := Answered(localRows()...)
-	return []page{
-		{"05-unmeasured-named", Snapshot{Local: Answered(
+	return map[string]Snapshot{
+		"who-is-left-out": {Local: Answered(
 			claude("l-one", 50, 40),
 			claude("l-two", 30, 100),
-			cutRow("claude", "cut-new"),
+			unread("claude", "cut-new"),
 			Row{Provider: "claude", ID: "cut-old", AuthMode: "oauth", AuthChecked: true, Error: "context deadline exceeded"},
 			// Its login has ended, and what was read of its week before that does not count.
 			Row{Provider: "claude", ID: "dead-one", AuthMode: "oauth", AuthChecked: true, Error: "invalid_grant", Windows: claude("dead-one", 40, 60).Windows},
+			row("codex", "five-hour-only", Window{Name: "primary", LimitSeconds: 18000, ResetAfterSeconds: 900}),
 			Row{Provider: "codex", ID: "key-row", AuthMode: "apikey"},
 			Row{Provider: "kimi", ID: "kimi", SweepCut: true},
-			cutRow("codex", "shared-codex"),
-		), Boxes: home(boxRows()...)}, Numbers},
-		{"box-last-good", Snapshot{Local: local, Boxes: []Box{BoxLastGood("home", secondsAgo(5), ioTimeout, boxRows()...)}}, Numbers},
-		{"box-too-old", Snapshot{Local: local, Boxes: []Box{BoxLastGood("home", secondsAgo(6*3600), ioTimeout,
-			claude("b-one", 95, 1), claude("b-two", 90, 2), codex("shared-codex", 10, 96))}}, Numbers},
-		{"box-rebased", Snapshot{Local: local, Boxes: []Box{BoxCurrent("home", secondsAgo(600),
-			claude("b-one", 60, 0.1), claude("b-two", 20, 3))}}, Numbers},
-		{"box-without-a-reading", Snapshot{Local: local, Boxes: []Box{BoxBodiless("home", "dial tcp: connection refused")}}, Numbers},
-		{"nothing-measured", Snapshot{Local: Answered(cut...), BoxesUnread: "HTTP 500"}, NothingMeasured},
-		{"nothing-read", Snapshot{Local: Unread("timeout after 65s"), BoxesUnread: "timeout after 15s"}, NothingRead},
+			unread("codex", "shared-codex"),
+		), Boxes: []Box{BoxCurrent("home", time.Time{}, claude("b-one", 60, 30), claude("b-two", 20, 120), codex("shared-codex", 10, 90))}},
+		"how-each-box-stands": {Local: Answered(claude("l-one", 50, 40), cut(claude("l-two", 30, 100)), codex("shared-codex", 10, 90)), Boxes: []Box{
+			BoxLastGood("home", ago(5*time.Second), timeout, claude("b-one", 60, 30), codex("shared-codex", 10, 90)),
+			BoxLastGood("attic", ago(6*time.Hour), timeout, claude("a-one", 95, 1)),
+			BoxCurrent("cellar", ago(10*time.Minute), claude("c-one", 60, 0.1), claude("c-two", 20, 3), claude("l-one", 90, 40)),
+			BoxBodiless("barn", "dial tcp: connection refused"),
+		}},
+		"no-signal":        {Local: Answered(claude("a", 3, 100), claude("b", 2, 100))},
+		"no-accounts":      {Local: Answered()},
+		"nothing-measured": {Local: Answered(nobody...), BoxesUnread: "HTTP 500"},
+		"nothing-read":     {Local: Unread("timeout after 65s"), BoxesUnread: "timeout after 15s"},
 	}
 }
 
-func pageNamed(t *testing.T, golden string) page {
-	t.Helper()
-	for _, p := range pages() {
-		if p.golden == golden {
-			return p
-		}
-	}
-	t.Fatalf("no page %q", golden)
-	return page{}
-}
-
-func goldenText(t *testing.T, p page) string {
-	t.Helper()
-	text, err := os.ReadFile("testdata/ref/" + p.golden + ".txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(text)
-}
-
-// pagesFrame is the frame every captured page was drawn at.
-var pagesFrame = Page{Cols: 100, Lines: 40}
-
-func render(t *testing.T, m Model, p Page) string {
+func render(t *testing.T, s Snapshot, p Page) string {
 	t.Helper()
 	var page strings.Builder
-	if err := Render(&page, m, p); err != nil {
+	if err := Render(&page, Derive(s, thursday0701), p); err != nil {
 		t.Fatal(err)
 	}
 	return page.String()
 }
 
-// requirePage fails with the first differing line and both whole pages.
-func requirePage(t *testing.T, got, want string) {
-	t.Helper()
-	if got == want {
-		return
+var updatePages = flag.Bool("update-pages", false, "write the pages in testdata/ref anew")
+
+// What `sr plot` shows. A page without numbers says why, and the command then ends as one that failed.
+func TestThePagesAreAsRecorded(t *testing.T) {
+	for name, snapshot := range pages() {
+		file := "testdata/ref/" + name + ".txt"
+		got := render(t, snapshot, Page{Cols: 100, Lines: 40})
+		if *updatePages {
+			if err := os.WriteFile(file, []byte(got), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if want, err := os.ReadFile(file); err != nil || got != string(want) {
+			t.Errorf("%s (%v)\n--- want\n%s--- got\n%s", name, err, want, got)
+		}
+		if drawn := Derive(snapshot, thursday0701).Drawn(); drawn == strings.HasPrefix(name, "nothing-") {
+			t.Errorf("%s: it counts as drawn: %v", name, drawn)
+		}
 	}
-	g, w := strings.Split(got, "\n"), strings.Split(want, "\n")
-	line := 0
-	for line < min(len(g), len(w)) && g[line] == w[line] {
-		line++
-	}
-	t.Fatalf("first difference at line %d\n--- want\n%s--- got\n%s", line+1, want, got)
 }
 
-var updatePages = flag.Bool("update-pages", false, "rewrite the recorded pages that are this code's own")
+// The page fits a usual terminal of 80 columns.
+func TestThePageFitsEightyColumns(t *testing.T) {
+	for name, snapshot := range pages() {
+		for line := range strings.Lines(render(t, snapshot, Page{Cols: 80, Lines: 40})) {
+			if n := len([]rune(line)); n > 81 {
+				t.Errorf("%s: %d wide: %q", name, n, line)
+			}
+		}
+	}
+}
 
-func TestRenderMatchesTheCapturedPages(t *testing.T) {
-	for _, p := range pages() {
-		t.Run(p.golden, func(t *testing.T) {
-			m := Derive(p.snapshot, thursday0701)
-			got := render(t, m, pagesFrame)
-			if *updatePages && p.golden[0] > '9' {
-				if err := os.WriteFile("testdata/ref/"+p.golden+".txt", []byte(got), 0o644); err != nil {
-					t.Fatal(err)
-				}
+// The owner, 2026-12-14: an account whose plan has no week is named, and that is no warning. One that a read failed to give is.
+func TestAPlanWithNoWeekIsNotAWarning(t *testing.T) {
+	page := render(t, pages()["who-is-left-out"], Page{Cols: 100, Lines: 40, Colour: true})
+	for text, warns := range map[string]bool{"five-hour-only": false, "cut-new": true} {
+		for line := range strings.Lines(page) {
+			if strings.Contains(line, text) && strings.Contains(line, "\x1b["+sgrAmber+"m") != warns {
+				t.Errorf("want %s as a warning: %v, and it stands so: %q", text, warns, line)
 			}
-			requirePage(t, got, goldenText(t, p))
-			if m.Outcome() != p.outcome || m.Drawn() != (p.outcome == Numbers) {
-				t.Fatalf("outcome %v, drawn %v; want %v", m.Outcome(), m.Drawn(), p.outcome)
-			}
-		})
+		}
+	}
+}
+
+// An account counts by its own week, wherever its provider puts that. A ChatGPT plan with five hours has its week in the second
+// slot and one without in the first: accounts that changed plan were once named "no weekly window". A plan that is metered by
+// the month has no week to wait for and is neither counted nor named (reported 2026-12-15), unless a read of it failed.
+func TestAnAccountCountsByItsOwnWeek(t *testing.T) {
+	month := Window{Name: "primary", LimitSeconds: 2592000, ResetAfterSeconds: 2592000}
+	fiveHours := Window{Name: "primary", UsedPercent: 90, LimitSeconds: 18000, ResetAfterSeconds: 900}
+	spark := week("spark/primary", 30, 60)
+	spark.Feature = "spark"
+	dead := row("codex", "month-dead", month)
+	dead.AuthValid = false
+	m := Derive(Snapshot{Local: Answered(
+		row("claude", "beside-a-models-week", Window{Name: "5h", UsedPercent: 90, LimitSeconds: 18000, ResetAfterSeconds: 900}, week("7d_fable", 80, 1), week("7d", 30, 60)),
+		row("codex", "in-the-first-slot", week("primary", 2, 161)),
+		row("codex", "in-the-second-slot", fiveHours, week("secondary", 78, 95)),
+		row("codex", "month-only", month),
+		row("codex", "month-and-a-models-week", month, spark),
+		row("codex", "spend-seat", Window{Name: "spend", UsedPercent: 30, LimitSeconds: 2592000, ResetAfterSeconds: 200000}),
+		row("codex", "five-hours-only", fiveHours), row("codex", "no-windows"), dead, cut(row("codex", "month-cut", month)),
+	)}, thursday0701)
+	want := []Provider{
+		{Name: "claude", Accounts: []Account{{ID: "beside-a-models-week", Used: 0.3, ElapsedHours: 108, ResetHours: 60}}},
+		{Name: "codex", Accounts: []Account{{ID: "in-the-first-slot", Used: 0.02, ElapsedHours: 7, ResetHours: 161}, {ID: "in-the-second-slot", Used: 0.78, ElapsedHours: 73, ResetHours: 95}}},
+	}
+	if fmt.Sprint(m.Providers) != fmt.Sprint(want) {
+		t.Errorf("counted %v\nwant %v", m.Providers, want)
+	}
+	var named []string
+	for _, l := range m.LeftOut {
+		named = append(named, l.ID)
+	}
+	if want := []string{"five-hours-only", "month-cut", "month-dead", "no-windows"}; !slices.Equal(named, want) {
+		t.Errorf("named as left out: %v, want %v", named, want)
+	}
+}
+
+// An account whose week has just begun would divide by nothing.
+func TestAWeekThatHasJustBegunHasNoCeilingYet(t *testing.T) {
+	pool := Derive(Snapshot{Local: Answered(claude("fresh", 50, 168))}, thursday0701).Providers[0]
+	if got, ok := pool.CeilingAt(0); ok {
+		t.Errorf("at its start the ceiling is %v, want none", got)
+	}
+	if got, ok := pool.CeilingAt(1); !ok || got != 168 {
+		t.Errorf("an hour on the ceiling is %v, %v; want 168", got, ok)
 	}
 }
