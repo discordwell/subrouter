@@ -1,0 +1,115 @@
+# Changelog
+
+What changes for somebody who uses Subrouter. Tags that begin with `v0.1.` are those of the [original project](https://github.com/manaflow-ai/subrouter).
+
+## 0.3.0
+
+Not released yet.
+
+**Coming from 0.2.0 or from upstream?** Run the install line, then `sr setup`, or `sudo sr install-systemd` on a server. Your accounts, chats, addresses and tokens come along. [What is taken over, and what you have to do](docs/upgrades.md).
+
+### Setting it up
+
+- `sr setup` goes from the bare program to a real answer. It lists what is missing, waits for one Enter, signs you in, and sends Claude Code and Codex to the pool only after each has answered through it. It makes no token any more, so plain `codex` works too.
+- `sr cleanup` gives both programs their settings back before it takes the service away.
+- One installer for a Mac, for Linux and for a server. It keeps what you added to the service. Two services can run on one server.
+- Settings are in one file. `sr config` shows and changes them, and most count at once in the running daemon.
+
+### Which account gets a chat
+
+- One rule in place of many: budget that would be lost first is spent first. The largest Claude plan and Codex Plus take 16 chats as a rule, and up to 64 when they have to be spent. A smaller plan takes its share. All of these are settings. [How it works](docs/accounts.md)
+- `sr claude <name>` begins its chats on that account, and they go on in the pool when it has run out. `sr claude first <name>` puts one account before all others for a time.
+- Subagents of Claude Code get accounts of their own, so a chat that starts many no longer empties one week.
+- Switch a chat to another model, and it may change its account. Switch back within the hour, and it returns to its cache.
+- A request for Fable looks for Fable on every machine before Opus answers it. Opus leaves Fable its share as soon as Fable runs short.
+- Haiku goes on after the week is spent.
+- Many chats that start at the same moment spread out.
+
+### When something goes wrong
+
+- A short "too many requests" is waited out, on Codex's WebSocket too, and the chat keeps its account and its cache.
+- An answer that breaks off looks broken, also from Azure, Bedrock and a paid key.
+- A login that the provider refuses is not tried again and again. `sr status` says how to sign in, for Kimi and Grok too.
+
+### Saved resets
+
+- The daemon uses one only when the other accounts cannot carry the work, and not shortly before the week refills by itself. Somebody with one account gets theirs used at the limit. The switch is `sr config set claim_resets true`.
+- A reset that would end unused is used in its last hour, where the provider allows it.
+- No reset is used twice for one need, also when an answer got lost.
+- `sr reset` lists all of them and uses none. In 0.2.0 it used one.
+
+### Several machines
+
+- A chat goes from your machine straight to the one that has its account. Of a long one only the new part crosses.
+- When a machine is silent, its chats wait for it as long as their cache lives. Then they go on elsewhere.
+- Before a chat is placed, every machine is asked at that moment what it would give it.
+- `sr box` adds, lists and removes another machine. It takes the place of `sr server` and `sr remote`.
+- `subrouter relay` serves a machine that has no accounts.
+- [A guide](ops/deploy/lightsail/GUIDE.md) for a small server on AWS, written for an agent too.
+
+### Updating
+
+- `sr update` brings another build and cuts no answer. A build that does not serve its clients in its first ten minutes is taken back by itself, and `sr update previous` goes back by hand.
+- `sr update --everywhere` does that on all your machines, one after the other, and stops where one fails.
+
+### Commands and figures
+
+- `sr status` says each thing once, names the plan with its price, and ends with what only you can do.
+- `sr status --why` says why each account gets chats or not, and `sr status <chat>` where one lives and why.
+- `sr stats` says what each account gave, what was used and lost, and what that would have cost at API prices.
+- `sr agent` lets Claude start Codex, and Codex start Claude.
+- `sr help` shows the commands of every day, and `sr help all` each one. A mistyped command says what it may have meant, and runs nothing. Tab completes names.
+
+### Logins
+
+- Subrouter and Claude Code can use the same login without ending it.
+- On a Mac, too, a login is a private file. A silent Keychain holds up nothing.
+- A login that is about to end is announced some days before.
+- A login that is being moved to another machine ends in one place, even if the move breaks off.
+
+### Other providers
+
+- A key that has no money left hands the chat to the next key, at every provider. A key on one machine serves the chats of the others.
+- Z.AI is reached at its real address. Kimi and Grok stay signed in through a slow renewal.
+- [What has been shown for each](docs/providers.md), and how.
+
+### For whoever serves others
+
+- From the first tenant on, a server trusts nobody for the place that they come from. A tenant gets nothing of the operator's: no account, no key, no saved reset.
+- A request that comes through a web server or a tunnel needs a token on every server. [What to do before you update](docs/production.md#a-web-server-or-a-tunnel-in-front)
+- A token can be for adding and removing accounts alone (`--role import`).
+- A saved chat is deleted here only once every cloud that is set has all of it.
+
+### Gone
+
+- Google logins, with `sr agy`, `sr antigravity` and `sr gemini`. Google allows them in its own programs alone.
+- `sr server`, `sr remote`, `sr peer`, `sr rollback` and `install-launchd`. Each says what does its work now.
+- Most `SUBROUTER_` variables about the choice of an account, resets and waiting. Each rule runs as it did without them, and `sr config` has the numbers that you can change.
+- The original project's own deployments, and its reader of browser cookies.
+
+## 0.2.0, 25 November 2026
+
+The first release of this fork.
+
+- New chats go by the pace of each week: what is left against the time until it starts again.
+- Two machines can use each other's accounts.
+- A request whose provider cannot be reached waits for up to 8 minutes.
+- `sr status` shows saved resets. `sr claude reset` and `sr codex reset` use one, and the daemon can.
+- You can keep back a share of an account for yourself, or keep an account for chats that name it.
+- `sr plot` shows how fast the week is spent.
+- Each caller from another machine has a token with a name, a role and an end.
+- A daemon that other machines can reach does not start without a token.
+
+## Since upstream v0.1.54
+
+What this fork does that [manaflow-ai/subrouter](https://github.com/manaflow-ai/subrouter) did not when the two parted on 3 August 2026, in nine lines. Upstream's work until 25 October 2026 is in here as well.
+
+1. **A chat stays on its account** for an hour after its last answer, on Claude and on Codex. Outages, restarts and updates no longer move it.
+2. **Several machines are one pool.** Each decides about its own accounts.
+3. **What would be lost first is spent first**, and you can keep back a share.
+4. **Saved resets** are shown, can be used with one command, and by the daemon.
+5. **A lost network is waited out**, for up to 8 minutes.
+6. **An update cuts no answer**, on a Mac and on Linux.
+7. **A token for each machine**, with a role and an end, that can be taken back alone.
+8. **Logins** are moved and never copied, and survive a full disk. Your own `~/.codex` and plain `claude` stay yours.
+9. **Different for those who come from upstream:** a first setup keeps the logins on this machine and not at cmux.com. `sr server` is `sr box`. Settings are in one `config.json`. `sr update` is another command than upstream's. [All of it](docs/upgrades.md#what-answers-differently)
