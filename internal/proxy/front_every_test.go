@@ -43,6 +43,9 @@ func (w *frontWait) on(s *Server) {
 	life, end := context.WithTimeout(context.Background(), 2*time.Minute)
 	front, boxes := s.NewFront(life), s.frontBoxes
 	front.Wait, front.Room.Turns = w.Deadline, w.MaxRequests
+	// It takes the machine to be online and looks up no provider to know it. Two fronts that
+	// look up one name at once, one of them in a synctest world, are a fatal error in net.
+	front.Elsewhere = func(context.Context) error { return nil }
 	s.Front = front
 	go front.Run()
 	go func() {
