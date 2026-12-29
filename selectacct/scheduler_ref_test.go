@@ -245,14 +245,13 @@ func TestSchedulerRefCodexOverlayDoesNotClobberConcurrentProviderRefresh(t *test
 	})
 }
 
-func TestSchedulerRefScoreMergePreservesLiveDebitsExhaustionAndStaleness(t *testing.T) {
+func TestSchedulerRefScoreMergePreservesExhaustionAndStaleness(t *testing.T) {
 	ref := NewSchedulerRef(NewScheduler([]Score{
 		{AccountID: "codex", Provider: account.ProviderCodex, Headroom: 0.5, ShortHeadroom: 0.5},
 		{AccountID: "claude", Provider: account.ProviderClaude, Headroom: 0.8, ShortHeadroom: 0.8},
 		{AccountID: "claude-recovery", Provider: account.ProviderClaude, Headroom: 0, ShortHeadroom: 0},
 	}))
 	ref.AdvanceAccountGeneration(1)
-	ref.NoteRouted(account.ProviderCodex, "codex")
 	expires := time.Now().Add(time.Hour)
 	ref.MarkExhaustedUntil(account.ProviderClaude, "claude", "", expires)
 	ref.MarkExhaustedUntil(account.ProviderClaude, "claude-recovery", "", time.Now().Add(-time.Second))
@@ -270,11 +269,8 @@ func TestSchedulerRefScoreMergePreservesLiveDebitsExhaustionAndStaleness(t *test
 	if !ok {
 		t.Fatal("score merge was rejected")
 	}
-	if got := merged.score(account.ProviderCodex, "codex").Headroom; got != 0.9-LiveDebitPerRequest {
-		t.Fatalf("live-debited Codex headroom = %v, want %v", got, 0.9-LiveDebitPerRequest)
-	}
-	if got := ref.LiveDebits()[ScoreKey(account.ProviderCodex, "codex")]; got != 1 {
-		t.Fatalf("live debit count = %d, want 1", got)
+	if got := merged.score(account.ProviderCodex, "codex").Headroom; got != 0.9 {
+		t.Fatalf("Codex headroom = %v, want 0.9", got)
 	}
 	if !ref.Get().Exhausted(account.ProviderClaude, "claude") {
 		t.Fatal("score merge cleared another provider's exhaustion overlay")
@@ -418,24 +414,19 @@ func TestPoolScopedRecoveredRefreshDropsExpiry(t *testing.T) {
 
 // A republication of the cached usage sweep (every usage-status and pool-board
 // read) is not the scheduled refresh, and must not act like one in either
-// direction: it may not make the snapshot look fresh -- that postponed the one
-// event that clears the live debits for as long as a peer kept reading -- and
-// it may not cancel a refresh already in flight, which discarded that event
-// whenever a read landed inside the sweep. Set keeps both behaviors (see
+// direction: it may not make the snapshot look fresh -- that postponed the
+// refresh for as long as somebody kept reading -- and it may not cancel a refresh
+// already in flight, or a fast reader does so each time. Set keeps both behaviors (see
 // "newer direct publication invalidates older full refresh"); this is the
 // publication the usage-status path uses instead. PATCHES.md §26.
 func TestSchedulerRefRepublicationNeitherPostponesNorCancelsTheRefresh(t *testing.T) {
 	scores := func(headroom float64) Scheduler {
 		return NewScheduler([]Score{{AccountID: "claude", Provider: account.ProviderClaude, Headroom: headroom, ShortHeadroom: headroom}})
 	}
-	debits := func(ref *SchedulerRef) int {
-		return ref.LiveDebits()[ScoreKey(account.ProviderClaude, "claude")]
-	}
 	ref := NewSchedulerRef(scores(0.9))
 	ref.AdvanceAccountGeneration(1)
 	stale := time.Now().Add(-time.Hour)
 	ref.SetUpdatedAt(stale)
-	ref.NoteRouted(account.ProviderClaude, "claude")
 
 	if !ref.PublishWithoutRefreshForAccountGenerationAtScoreRevision(scores(0.8), 1, ref.ScoreRevision()) {
 		t.Fatal("republication at the current generation and score revision was rejected")
@@ -444,24 +435,17 @@ func TestSchedulerRefRepublicationNeitherPostponesNorCancelsTheRefresh(t *testin
 		t.Fatalf("republished headroom = %v, want 0.8", got)
 	}
 	if !ref.Stale(time.Minute) {
-		t.Fatal("a republication made the snapshot look fresh, postponing the refresh that clears the debits")
-	}
-	if got := debits(ref); got != 1 {
-		t.Fatalf("live debits = %d after a republication, want 1: it republishes the same measurement, so it must not erase them", got)
+		t.Fatal("a republication made the snapshot look fresh, postponing the refresh")
 	}
 
 	if !ref.BeginRefreshIfStaleForAccountGeneration(time.Minute, 1) {
 		t.Fatal("the scheduled refresh did not begin after a republication")
 	}
-	ref.NoteRouted(account.ProviderClaude, "claude")
 	if !ref.PublishWithoutRefreshForAccountGenerationAtScoreRevision(scores(0.7), 1, ref.ScoreRevision()) {
 		t.Fatal("republication during a refresh was rejected")
 	}
 	if !ref.FinishRefreshForAccountGeneration(scores(0.85), true, 1) {
 		t.Fatal("a republication landing mid-sweep cancelled the scheduled refresh")
-	}
-	if got := debits(ref); got != 0 {
-		t.Fatalf("live debits = %d after the scheduled refresh landed, want 0", got)
 	}
 	if got := ref.Get().ScoreFor(account.ProviderClaude, "claude").Headroom; got != 0.85 {
 		t.Fatalf("headroom = %v after the refresh, want its 0.85", got)

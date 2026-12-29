@@ -67,8 +67,7 @@ type NewSessionVerdict struct {
 func (v NewSessionVerdict) Takes() bool { return v.Eligible || v.Reason == VerdictAtCap }
 
 // NewSessionVerdict is the account's offer behind the gates, on this scheduler's
-// working view of it (live debits, live session counts and reserves, as attached),
-// with the SAME predicates Pick ranks by (PATCHES §146.3).
+// working view of it (live session counts and reserves, as attached), with the SAME predicates Pick ranks by (PATCHES §146.3).
 func (s Scheduler) NewSessionVerdict(provider account.Provider, accountID string, now time.Time) NewSessionVerdict {
 	score := s.score(provider, accountID)
 	offer, most := score.offer(now)

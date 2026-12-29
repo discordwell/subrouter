@@ -210,11 +210,6 @@ func (s Server) claudeOpusSubstituteResponseAcross(r *http.Request, agentType, s
 			return resp, true
 		}
 	}
-	// Live debit: this stage sends a full completion to the picked Opus account,
-	// so the scheduler must see that traffic draining the snapshot until the next
-	// usage refresh. Debit keys are account-wide, so an unrecorded substitution
-	// leaves the account looking unloaded to every other pool as well.
-	s.SchedulerRef.NoteRouted(accounts.ProviderClaude, account.ID)
 	upstream := s.upstreamForRequest(r.URL.Path, account)
 	if upstream == nil {
 		return nil, false

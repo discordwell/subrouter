@@ -151,8 +151,6 @@ func TestClaudeRetryCandidateSkipsTransientPauseWithoutQuotaExhaustion(t *testin
 	s.admission = testAdmissionControl(1, 2)
 	key := admissionKeyFor(accounts.ProviderClaude, "account-1", "claude-opus")
 	s.admission.observe(key, http.StatusTooManyRequests, http.Header{}, time.Now())
-	// Upstream calls oauthRetryCandidateWithReservation (#644); the fork's
-	// failover keeps NoteRouted live debits and takes no reservation.
 	if _, err := s.oauthRetryCandidate(context.Background(), accounts.ProviderClaude, "claude", "s", "", "claude-opus", map[string]struct{}{"account-0": {}}, true, false); err == nil {
 		t.Fatal("retry selected a throttled account")
 	}

@@ -60,10 +60,10 @@ func TestWithSessionCountsSeparatesProvidersSharingAnAccountID(t *testing.T) {
 		ScoreKey(account.ProviderCodex, "same@example.com"):  2,
 		ScoreKey(account.ProviderClaude, "same@example.com"): 9,
 	})
-	if got := scheduler.measuredScore(account.ProviderCodex, "same@example.com").Sessions; got != 2 {
+	if got := scheduler.score(account.ProviderCodex, "same@example.com").Sessions; got != 2 {
 		t.Fatalf("Codex sessions = %d, want 2", got)
 	}
-	if got := scheduler.measuredScore(account.ProviderClaude, "same@example.com").Sessions; got != 9 {
+	if got := scheduler.score(account.ProviderClaude, "same@example.com").Sessions; got != 9 {
 		t.Fatalf("Claude sessions = %d, want 9", got)
 	}
 }
@@ -155,80 +155,10 @@ func TestScoresAreIsolatedPerProvider(t *testing.T) {
 	}
 }
 
-func TestLiveDebitsReorderPickWithoutExhausting(t *testing.T) {
-	accountA := account.Account{ID: "a", Provider: account.ProviderClaude, AuthMode: account.AuthModeOAuth, Token: "x"}
-	accountB := account.Account{ID: "b", Provider: account.ProviderClaude, AuthMode: account.AuthModeOAuth, Token: "x"}
-	scheduler := NewScheduler([]Score{
-		{AccountID: "a", Provider: account.ProviderClaude, Headroom: 1, ShortHeadroom: 1},
-		{AccountID: "b", Provider: account.ProviderClaude, Headroom: 1, ShortHeadroom: 1},
-	})
-
-	// Equal scores: deterministic tie falls to "a".
-	picked, err := scheduler.Pick([]account.Account{accountA, accountB})
-	if err != nil || picked.ID != "a" {
-		t.Fatalf("baseline pick = %v %v, want a", picked.ID, err)
-	}
-
-	// Five requests routed to "a" since the snapshot: the debit flips the pick.
-	debited := scheduler.WithLiveDebits(map[string]int{ScoreKey(account.ProviderClaude, "a"): 5})
-	picked, err = debited.Pick([]account.Account{accountA, accountB})
-	if err != nil || picked.ID != "b" {
-		t.Fatalf("debited pick = %v %v, want b", picked.ID, err)
-	}
-
-	// Even a huge debit never exhausts the account or resurrects an exhausted one.
-	heavy := scheduler.WithLiveDebits(map[string]int{ScoreKey(account.ProviderClaude, "a"): 1000})
-	if heavy.Exhausted(account.ProviderClaude, "a") {
-		t.Fatal("a live debit must never mark an account exhausted")
-	}
-	cooked := NewScheduler([]Score{{AccountID: "a", Provider: account.ProviderClaude, Headroom: 0, ShortHeadroom: 0}}).
-		WithLiveDebits(map[string]int{ScoreKey(account.ProviderClaude, "a"): 3})
-	if !cooked.Exhausted(account.ProviderClaude, "a") {
-		t.Fatal("a live debit must not resurrect an exhausted account")
-	}
-}
-
-func TestLiveDebitsSurviveForModelAndSessionCounts(t *testing.T) {
-	scheduler := NewScheduler([]Score{
-		{AccountID: "a", Provider: account.ProviderClaude, Headroom: 1, ShortHeadroom: 1,
-			ModelScores: map[string]Score{"claudefable": {AccountID: "a", Provider: account.ProviderClaude, Headroom: 1, ShortHeadroom: 1}}},
-		{AccountID: "b", Provider: account.ProviderClaude, Headroom: 1, ShortHeadroom: 1,
-			ModelScores: map[string]Score{"claudefable": {AccountID: "b", Provider: account.ProviderClaude, Headroom: 1, ShortHeadroom: 1}}},
-	}).WithLiveDebits(map[string]int{ScoreKey(account.ProviderClaude, "a"): 5}).
-		WithSessionCounts(map[string]int{})
-	accountA := account.Account{ID: "a", Provider: account.ProviderClaude, AuthMode: account.AuthModeOAuth, Token: "x"}
-	accountB := account.Account{ID: "b", Provider: account.ProviderClaude, AuthMode: account.AuthModeOAuth, Token: "x"}
-	picked, err := scheduler.ForModel("claude-fable").Pick([]account.Account{accountA, accountB})
-	if err != nil || picked.ID != "b" {
-		t.Fatalf("pool pick = %v %v, want b (debits must survive ForModel and WithSessionCounts)", picked.ID, err)
-	}
-}
-
 // Opus routing's weekly behavior is pinned in claude_pace_test.go
 // (TestOpusTrafficPrefersFableConsumedAccount and friends): opus now follows
 // weekly pace (with a fable reservation while PATCHES §57's switch is on)
 // rather than ignoring weekly drain.
-
-func TestSchedulerRefLiveDebitLifecycle(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler(nil))
-	ref.NoteRouted(account.ProviderClaude, "a")
-	ref.NoteRouted(account.ProviderClaude, "a")
-	ref.NoteRouted(account.ProviderCodex, "a")
-	debits := ref.LiveDebits()
-	if debits[ScoreKey(account.ProviderClaude, "a")] != 2 || debits[ScoreKey(account.ProviderCodex, "a")] != 1 {
-		t.Fatalf("debits = %v", debits)
-	}
-	// A failed refresh keeps the debits (the stale snapshot still applies)...
-	publishRefresh(t, ref, Scheduler{}, false)
-	if ref.LiveDebits() == nil {
-		t.Fatal("failed refresh must keep live debits")
-	}
-	// ...a successful one supersedes them.
-	publishRefresh(t, ref, NewScheduler(nil), true)
-	if ref.LiveDebits() != nil {
-		t.Fatal("fresh refresh must clear live debits")
-	}
-}
 
 // A long window is at least six days (upstream #379, adapted), the rule
 // internal/accounts and sr status share. A mid-length cap (OpenRouter

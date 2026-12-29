@@ -502,9 +502,6 @@ func (t codexOverloadFailoverTransport) RoundTrip(req *http.Request) (*http.Resp
 		if plan.next != nil {
 			accountID = plan.next.ID
 			tried[accountID] = struct{}{}
-			if t.server.SchedulerRef != nil {
-				t.server.SchedulerRef.NoteRouted(accounts.ProviderCodex, accountID)
-			}
 			addressed = moved
 		}
 		if t.server.Logger != nil {

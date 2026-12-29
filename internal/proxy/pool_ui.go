@@ -73,9 +73,9 @@ const (
 	// poolStateShort is the 5h window at zero. Claude-only in practice: a
 	// weekly-only Codex account aliases its short headroom to the weekly level.
 	poolStateShort = "short"
-	// poolStateBurn is not exhausted, but refused for new sessions: on the 5%
-	// floor, the owner's reserve, the live debit, or, where a 5h window was
-	// read, the 5h burn projection (burnNote says which). A routing preference,
+	// poolStateBurn is not exhausted, but takes no new session now: the 5% floor of
+	// the 5h window, its burn projection, the owner's reserve, a login that is
+	// refused, or as many sessions as it can pay for. A routing preference,
 	// NOT an exhaustion: a pin to a burn account holds unless the owner's hard
 	// holdout evicts it (Scheduler.Evicted); a pin to an exhausted one is
 	// erased on the next turn.
@@ -674,7 +674,7 @@ func (s Server) poolBoard(ctx context.Context, boardModel, machineID string) poo
 		}
 	}
 	// The peer publishes windows and a normalized block, but not its internal
-	// debits, so its scores are rebuilt from the windows it did publish -- with
+	// marks, so its scores are rebuilt from the windows it did publish -- with
 	// the same scoreFromUsageWindows the local daemon uses on its own fetch.
 	// Both sides then answer to the identical exported scheduler predicates.
 	boxScheduler := schedulerFromStatuses(boxStatuses)

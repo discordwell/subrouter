@@ -481,8 +481,7 @@ func TestHoldRidesOutRefusedConnections(t *testing.T) {
 // The other half of the 10/20 dial failures: `dial tcp4 160.79.104.10:443:
 // i/o timeout` (426 of them in the laptop log from 10/20 12:15, against 321
 // refused), and its DNS twin `lookup api.anthropic.com: i/o timeout`. Both
-// are context.DeadlineExceeded to errors.Is, and both are held. A request
-// that never left gives back its debit.
+// are context.DeadlineExceeded to errors.Is, and both are held.
 func TestHoldRidesOutDialTimeouts(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -517,13 +516,6 @@ func TestHoldRidesOutDialTimeouts(t *testing.T) {
 			logs := rig.logs.String()
 			if rig.countLog("proxy hold started") != 1 || !strings.Contains(logs, tc.reason) {
 				t.Fatalf("want one hold start with %s; logs:\n%s", tc.reason, logs)
-			}
-			total := 0
-			for _, n := range rig.sched.LiveDebits() {
-				total += n
-			}
-			if total != 1 {
-				t.Fatalf("live debits = %v, want 1 (the served attempt only)", rig.sched.LiveDebits())
 			}
 		})
 	}
@@ -780,32 +772,6 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	n, err := c.Reader.Read(p)
 	c.n.Add(int64(n))
 	return n, err
-}
-
-// An attempt that never left gives its live debit back: a held request that
-// failed twice and was then served debits its account once, not three times.
-func TestHoldRefundsTheDebitOfAttemptsThatNeverLeft(t *testing.T) {
-	rig := newHoldRig(t, holdRigOptions{
-		hold:     waitsFor(5 * time.Second),
-		upstream: answerOK,
-		failDials: func(n int64) error {
-			if n <= 2 {
-				return dnsFailure("api.anthropic.com")
-			}
-			return nil
-		},
-	})
-	resp, _, err := rig.turn(t, context.Background(), nil)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("turn: %v %v", resp, err)
-	}
-	total := 0
-	for _, n := range rig.sched.LiveDebits() {
-		total += n
-	}
-	if total != 1 {
-		t.Fatalf("live debits = %v, want 1 (the served attempt only)", rig.sched.LiveDebits())
-	}
 }
 
 func TestTransientNetworkCause(t *testing.T) {

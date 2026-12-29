@@ -659,41 +659,6 @@ func TestClaudeFableHandlerSubstitutionDisarmsTransportStage(t *testing.T) {
 	}
 }
 
-// The substitution sends a full completion to the picked Opus account, so the
-// scheduler has to see that traffic. Live debits are keyed account-wide, so an
-// unrecorded substitution would leave the account looking unloaded to every
-// pool and invite the balancer to pile more work onto it.
-func TestClaudeOpusSubstituteResponseDebitsThePickedAccount(t *testing.T) {
-	server, _, logBuf := opusPoolServer(t, 0, 1.0)
-	stub := &stubRoundTripper{responses: func(req *http.Request) *http.Response {
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(strings.NewReader(`{"id":"msg_1","type":"message"}`)),
-			Header:     http.Header{},
-		}
-	}}
-	server.Transport = stub
-
-	if debits := server.SchedulerRef.LiveDebits(); len(debits) != 0 {
-		t.Fatalf("live debits = %v, want none before the substitution", debits)
-	}
-	req := opusSubstituteRequest(t, `{"model":"claude-fable-5","max_tokens":8,"messages":[]}`)
-	resp, ok := server.claudeOpusSubstituteResponse(req, "claude", "session-debit", "", "one@example.com", "usage_limit")
-	if !ok {
-		t.Fatalf("expected the opus pool to serve the request; logs=\n%s", logBuf.String())
-	}
-	defer resp.Body.Close()
-
-	debits := server.SchedulerRef.LiveDebits()
-	total := 0
-	for _, count := range debits {
-		total += count
-	}
-	if total != 1 {
-		t.Fatalf("live debits = %v (total %d), want exactly one for the substituted request", debits, total)
-	}
-}
-
 // Delegated mode (Subrouter forwarding to another Subrouter) re-adds the
 // session headers after stripping them, so the far side can keep the request
 // sticky. A substituted request must carry them too, or stickiness would break

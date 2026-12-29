@@ -188,20 +188,6 @@ func TestEveryGateHoldsAgainstTheAccountThatLosesFirst(t *testing.T) {
 	}
 }
 
-// Turns this daemon routed since the last reading are a guess at what they
-// cost, and close no account the reading leaves open.
-func TestTheLiveDebitClosesNothingOnBudget(t *testing.T) {
-	now := time.Now()
-	key := ScoreKey(account.ProviderClaude, "a")
-	score := Score{AccountID: "a", Provider: account.ProviderClaude, Headroom: 0.5, ShortHeadroom: 0.9, ShortWindowSeconds: 18000, ShortResetAfterSeconds: 3600,
-		WeeklyHeadroom: 0.5, WeeklyRemaining: 0.5, WeeklyResetAt: now.Add(100 * time.Hour), Fresh: true}
-	s := NewScheduler([]Score{score}).WithLiveDebits(map[string]int{key: 60}).WithBudgets(map[string]*budget.Account{
-		key: {Meters: []budget.Meter{{Size: 1, Left: 0.5, Window: budgetWeek, Refills: now.Add(100 * time.Hour)}}}})
-	if v := s.NewSessionVerdict(account.ProviderClaude, "a", now); !v.Eligible || v.AllowedSessions != 16 {
-		t.Errorf("after 60 turns the verdict is %+v", v)
-	}
-}
-
 // The owner, 2026-12-23: a chat at the limit "shouldn't switch immediately if it was
 // going to do a reset". Once a refusal has marked the account, no reset came.
 func TestAChatStaysForAResetUntilItIsRefused(t *testing.T) {

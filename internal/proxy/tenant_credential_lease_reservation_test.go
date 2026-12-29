@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -19,9 +20,9 @@ import (
 	"github.com/discordwell/subrouter/session"
 )
 
-func tenantLeaseReservationDebits(server *Server) int {
-	total := 0
-	for _, count := range server.SchedulerRef.LiveDebits() {
+// tenantLoansUnderWay is how many sessions have a loan, or are about to get one.
+func tenantLoansUnderWay(store *tenantCredentialLeaseStore) (total int) {
+	for _, count := range store.underWay(tenantCredentialLease{}, time.Now()) {
 		total += count
 	}
 	return total
@@ -37,7 +38,7 @@ func TestTenantCredentialLeaseConcurrentBurstReservesBeforeRefresh(t *testing.T)
 				account := tenantLeaseTestAccount(fmt.Sprintf("account-%d", i), provider)
 				available = append(available, account)
 				// Constrained but not exhausted accounts exercise deterministic
-				// argmax routing. With a stale snapshot and no reservations all
+				// argmax routing. If a loan counted only once it was issued, all
 				// 50 requests would choose account-0 before any refresh finishes.
 				scores = append(scores, selectacct.Score{
 					AccountID: account.ID, Provider: provider,
@@ -86,9 +87,6 @@ func TestTenantCredentialLeaseConcurrentBurstReservesBeforeRefresh(t *testing.T)
 					t.Fatalf("only %d refreshes started", i)
 				}
 			}
-			if got := tenantLeaseReservationDebits(server); got != requests {
-				t.Fatalf("pending live debits = %d, want %d", got, requests)
-			}
 			for _, account := range available {
 				if got := counts[account.ID]; got < 7 || got > 8 {
 					t.Errorf("%s got %d/%d concurrent placements, want 7 or 8: %v", account.ID, got, requests, counts)
@@ -111,8 +109,26 @@ func TestTenantCredentialLeaseConcurrentBurstReservesBeforeRefresh(t *testing.T)
 			store.mu.Lock()
 			published := len(store.leases)
 			store.mu.Unlock()
-			if published != requests || tenantLeaseReservationDebits(server) != requests {
-				t.Fatalf("published=%d live debits=%d, want %d of each with no duplicate debit", published, tenantLeaseReservationDebits(server), requests)
+			if counted := tenantLoansUnderWay(store); published != requests || counted != requests {
+				t.Fatalf("published=%d counted=%d, want %d of each, none counted twice", published, counted, requests)
+			}
+			// Those that come one after the other spread as well.
+			for i := range 2 * accountCount {
+				response := httptest.NewRecorder()
+				store.handleIssue(server, tenant.Tenant{ID: "team"}, response, httptest.NewRequest(http.MethodPost, "/_subrouter/leases",
+					strings.NewReader(fmt.Sprintf(`{"provider":%q,"sessionId":"later-%d"}`, provider, i))))
+				var issued struct{ Lease struct{ AccountID string } }
+				if err := json.Unmarshal(response.Body.Bytes(), &issued); err != nil {
+					t.Fatalf("%v: %s", err, response.Body)
+				}
+				counts[issued.Lease.AccountID]++
+			}
+			most, least := 0, requests
+			for _, account := range available {
+				most, least = max(most, counts[account.ID]), min(least, counts[account.ID])
+			}
+			if most > least+1 {
+				t.Errorf("loans one after the other: %v", counts)
 			}
 		})
 	}
@@ -127,8 +143,8 @@ func TestTenantCredentialLeaseReservationFailureCleanup(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			server.RefreshAccountFn = func(_ context.Context, selected accounts.Account) (accounts.Account, error) {
-				if got := tenantLeaseReservationDebits(server); got != 1 {
-					t.Fatalf("pending debit during refresh = %d, want 1", got)
+				if got := tenantLoansUnderWay(store); got != 1 {
+					t.Fatalf("%d loans counted during the refresh, want 1", got)
 				}
 				switch failure {
 				case "refresh":
@@ -140,7 +156,7 @@ func TestTenantCredentialLeaseReservationFailureCleanup(t *testing.T) {
 					return accounts.Account{}, ctx.Err()
 				case "publication":
 					// A trusted hold arriving after selection must still win
-					// the publication guard without converting the reservation.
+					// the publication guard.
 					server.SchedulerRef.MarkAccountUnavailableUntil(account.Provider, account.ID, time.Now().Add(time.Minute))
 				}
 				return selected, nil
@@ -173,8 +189,8 @@ func TestTenantCredentialLeaseReservationFailureCleanup(t *testing.T) {
 			if response.Code != wantStatus {
 				t.Fatalf("status=%d, want %d", response.Code, wantStatus)
 			}
-			if len(store.leases) != 0 || tenantLeaseReservationDebits(server) != 0 {
-				t.Fatalf("failed issue published %d leases or leaked debits: %v", len(store.leases), server.SchedulerRef.LiveDebits())
+			if counted := tenantLoansUnderWay(store); len(store.leases) != 0 || counted != 0 {
+				t.Fatalf("failed issue published %d leases, and %d still count", len(store.leases), counted)
 			}
 			if failure == "cancel" && server.scheduler().Exhausted(account.Provider, account.ID) {
 				t.Fatal("request cancellation poisoned the account's quota state")

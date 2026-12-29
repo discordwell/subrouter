@@ -1239,11 +1239,10 @@ func (s Server) proxyHandler() http.Handler {
 					// A server failure from a pool account, after the same-
 					// account overload retries below gave up: nothing about
 					// the account, and nothing served. The front brings the
-					// turn again; the attempt's debit comes back.
+					// turn again.
 					noteHoldable(r.Context(), holdMark{status: response.StatusCode,
 						reason: fmt.Sprintf("upstream_status:%d", response.StatusCode),
 						agent:  sessionAgentType, session: sessionID, account: responseAccount.ID})
-					s.refundUnservedDebit(requestProvider, responseAccount.ID)
 				}
 			}
 			response.Header.Set(subrouterPoolHeader, "local")
@@ -1363,13 +1362,11 @@ func (s Server) proxyHandler() http.Handler {
 			if admissionRejected(err) {
 				// The gate turned the request away before anything was sent,
 				// on the account the error names (a failover may have moved
-				// it off the one placed here): that account gives its debit
-				// back, as every attempt that never left does (PATCHES §58).
+				// it off the one placed here).
 				rejected := account
 				if routed, ok := routedErrorAttempt(err); ok {
 					rejected = routed
 				}
-				s.refundUnservedDebit(requestProvider, rejected.ID)
 				if targetAccountID != "" {
 					s.writeTargetedAdmissionRejected(w, err, accounts.Account{ID: rejected.ID, Provider: requestProvider}, requestPoolModel)
 					return
@@ -1392,14 +1389,10 @@ func (s Server) proxyHandler() http.Handler {
 			}
 			// The upstream could not be reached at all -- DNS, a refused or
 			// timed-out dial, a reset -- and nothing has reached the client:
-			// the front waits it out. A request that never left also gives back
-			// the debit it took above.
+			// the front waits it out.
 			if cause, neverSent, transient := transientNetworkCause(err); transient && r.Context().Err() == nil {
 				mark := holdMark{status: http.StatusBadGateway, reason: "upstream_unreachable:" + cause,
 					agent: sessionAgentType, session: sessionID, account: account.ID, mayRun: !neverSent}
-				if neverSent {
-					s.refundUnservedDebit(requestProvider, account.ID)
-				}
 				noteHoldable(r.Context(), mark)
 			}
 			if credentialLease != nil {
@@ -1414,12 +1407,6 @@ func (s Server) proxyHandler() http.Handler {
 			http.Error(w, "upstream request failed", http.StatusBadGateway)
 		}
 
-		if s.SchedulerRef != nil && s.CredentialBroker == nil {
-			// Live debit: the scheduler sees its own routed traffic draining
-			// the usage snapshot between refreshes (sticky and fresh picks
-			// both consume quota).
-			s.SchedulerRef.NoteRouted(schedulerAccountProvider(requestProvider), account.ID)
-		}
 		if s.Logger != nil {
 			// remote_addr + user_agent attribute each request to a source (tailnet
 			// device / client type). Without them a concurrency spike is an

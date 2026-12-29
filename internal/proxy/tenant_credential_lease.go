@@ -44,6 +44,10 @@ type tenantCredentialLeaseStore struct {
 	leases     map[string]tenantCredentialLease
 	avoidances map[tenantCredentialLeaseAvoidanceKey]tenantCredentialLeaseAvoidance
 	sessions   map[string]tenantCredentialLeaseSession
+	// chosen is the loans whose account is chosen and that are not issued yet. choosing
+	// is held from a choice until its loan is in it.
+	chosen   map[*tenantCredentialLease]struct{}
+	choosing sync.Mutex
 }
 
 type tenantCredentialLease struct {
@@ -120,7 +124,61 @@ func newTenantCredentialLeaseStore() *tenantCredentialLeaseStore {
 		leases:     map[string]tenantCredentialLease{},
 		avoidances: map[tenantCredentialLeaseAvoidanceKey]tenantCredentialLeaseAvoidance{},
 		sessions:   map[string]tenantCredentialLeaseSession{},
+		chosen:     map[*tenantCredentialLease]struct{}{},
 	}
+}
+
+// lend chooses an account for a loan and counts the loan there in one step, or fifty that
+// are asked for at once all go to the same account. What a borrower sends never comes
+// through here, so a loan counts as a chat on its account until it ends. Those of the
+// session itself do not count. done ends the count of a loan that has been issued by now,
+// or never will be.
+func (s *tenantCredentialLeaseStore) lend(server *Server, scheduler selectacct.Scheduler, choices []accounts.Account, loan tenantCredentialLease) (picked accounts.Account, done func(), err error) {
+	s.choosing.Lock()
+	defer s.choosing.Unlock()
+	live := map[string]int{}
+	if server.ActiveSessions != nil {
+		live = SchedulerActiveSessionCounts(server.Sessions, server.ActiveSessions)
+	}
+	for account, chats := range s.underWay(loan, time.Now()) {
+		live[account] += chats
+	}
+	if picked, err = pickRoutingAccount(scheduler.WithLiveSessionCounts(live), choices); err != nil {
+		return accounts.Account{}, func() {}, err
+	}
+	loan.accountID = picked.ID
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.chosen[&loan] = struct{}{}
+	return picked, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.chosen, &loan)
+	}, nil
+}
+
+// underWay is how many sessions other than that of a loan have one on each account, by its
+// ScoreKey.
+func (s *tenantCredentialLeaseStore) underWay(but tenantCredentialLease, now time.Time) map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	counts, seen := map[string]int{}, map[[3]string]bool{}
+	count := func(loan tenantCredentialLease) {
+		at := selectacct.ScoreKey(loan.provider, loan.accountID)
+		if chat := [3]string{at, loan.agentType, loan.sessionID}; !seen[chat] && (loan.agentType != but.agentType || loan.sessionID != but.sessionID) {
+			seen[chat] = true
+			counts[at]++
+		}
+	}
+	for _, loan := range s.leases {
+		if now.Before(loan.expiresAt) {
+			count(loan)
+		}
+	}
+	for loan := range s.chosen {
+		count(*loan)
+	}
+	return counts
 }
 
 func (s *tenantCredentialLeaseStore) handleIssue(
@@ -170,11 +228,11 @@ func (s *tenantCredentialLeaseStore) handleIssue(
 	var issuedAt, expiresAt time.Time
 	var leaseID string
 	var retryAt time.Time
-	var placement *selectacct.PlacementReservation
-	defer func() { placement.Release() }()
+	done := func() {}
+	defer func() { done() }()
 	for attempts := 0; attempts < tenantCredentialLeaseIssueMaxAttempts; attempts++ {
 		var err error
-		account, generation, placement, err = selectTenantCredentialLeaseAccount(
+		account, generation, done, err = selectTenantCredentialLeaseAccount(
 			r.Context(), s, server, provider, authMode, input,
 		)
 		if err != nil {
@@ -215,18 +273,13 @@ func (s *tenantCredentialLeaseStore) handleIssue(
 		if until, avoided := s.putIfEligible(
 			leaseID, lease, issuedAt, server.SchedulerRef,
 		); avoided {
-			placement.Release()
-			placement = nil
+			done()
 			if retryAt.IsZero() || until.Before(retryAt) {
 				retryAt = until
 			}
 			leaseID = ""
 			continue
 		}
-		// A published credential lease is an offered placement, not measured
-		// token usage. Failed preparation and rejected publication debit none.
-		placement.Commit()
-		placement = nil
 		break
 	}
 	if leaseID == "" {
@@ -368,7 +421,7 @@ func selectTenantCredentialLeaseAccount(
 	provider accounts.Provider,
 	requiredAuthMode accounts.AuthMode,
 	input tenantCredentialLeaseRequest,
-) (accounts.Account, int, *selectacct.PlacementReservation, error) {
+) (accounts.Account, int, func(), error) {
 	available, generation := server.accountListSnapshotContext(ctx)
 	if generation == 0 {
 		generation = 1
@@ -384,34 +437,34 @@ func selectTenantCredentialLeaseAccount(
 		available = filtered
 	}
 	if len(available) == 0 {
-		return accounts.Account{}, 0, nil, fmt.Errorf("no %s accounts available", provider)
+		return accounts.Account{}, 0, func() {}, fmt.Errorf("no %s accounts available", provider)
 	}
 
 	tried := make(map[string]struct{}, len(available))
 	var retryAt time.Time
 	for len(tried) < len(available) {
 		if ctx.Err() != nil {
-			return accounts.Account{}, 0, nil, ctx.Err()
+			return accounts.Account{}, 0, func() {}, ctx.Err()
 		}
-		account, placement, err := pickTenantCredentialLeaseAccount(ctx, store, server, available, tried, input)
+		account, done, err := pickTenantCredentialLeaseAccount(store, server, available, tried, input)
 		if err != nil {
 			var allAvoided *tenantCredentialLeaseAllAvoidedError
 			if errors.As(err, &allAvoided) && !retryAt.IsZero() {
 				if allAvoided.retryAt.Before(retryAt) {
 					retryAt = allAvoided.retryAt
 				}
-				return accounts.Account{}, 0, nil, &tenantCredentialLeaseAllAvoidedError{retryAt: retryAt}
+				return accounts.Account{}, 0, func() {}, &tenantCredentialLeaseAllAvoidedError{retryAt: retryAt}
 			}
-			return accounts.Account{}, 0, nil, err
+			return accounts.Account{}, 0, func() {}, err
 		}
 		tried[account.ID] = struct{}{}
 		refreshed, err := server.refreshAccount(ctx, account)
 		if ctx.Err() != nil {
-			placement.Release()
-			return accounts.Account{}, 0, nil, ctx.Err()
+			done()
+			return accounts.Account{}, 0, func() {}, ctx.Err()
 		}
 		if err != nil {
-			placement.Release()
+			done()
 			if !refreshFailureCannotServe(err) || refreshFailureIsTransient(ctx, err) {
 				server.markAccountExhausted(account.Provider, account.ID, "")
 			}
@@ -423,7 +476,7 @@ func selectTenantCredentialLeaseAccount(
 			continue
 		}
 		if strings.TrimSpace(refreshed.Token) == "" {
-			placement.Release()
+			done()
 			server.markAccountExhaustedCredentialForAccount(account)
 			if until, blocked := tenantCredentialLeaseTrustedBlockedUntil(
 				server, account, tenantCredentialLeasePoolModel(provider, input.Model, server.scheduler()), time.Now(),
@@ -439,7 +492,7 @@ func selectTenantCredentialLeaseAccount(
 		if store != nil {
 			model := tenantCredentialLeasePoolModel(provider, input.Model, server.scheduler())
 			if until, avoided := store.avoidanceUntil(input, refreshed, model, time.Now()); avoided {
-				placement.Release()
+				done()
 				if retryAt.IsZero() || until.Before(retryAt) {
 					retryAt = until
 				}
@@ -449,26 +502,25 @@ func selectTenantCredentialLeaseAccount(
 		if server.Sessions != nil {
 			agentType := tenantCredentialLeaseAgentType(input, provider)
 			if _, err := server.Sessions.Put(agentType, input.SessionID, refreshed.ID, input.UserEmail); err != nil {
-				placement.Release()
-				return accounts.Account{}, 0, nil, &tenantCredentialLeasePersistenceError{err: err}
+				done()
+				return accounts.Account{}, 0, func() {}, &tenantCredentialLeasePersistenceError{err: err}
 			}
 		}
-		return refreshed, int(generation), placement, nil
+		return refreshed, int(generation), done, nil
 	}
 	if !retryAt.IsZero() {
-		return accounts.Account{}, 0, nil, &tenantCredentialLeaseAllAvoidedError{retryAt: retryAt}
+		return accounts.Account{}, 0, func() {}, &tenantCredentialLeaseAllAvoidedError{retryAt: retryAt}
 	}
-	return accounts.Account{}, 0, nil, fmt.Errorf("no usable %s credential", provider)
+	return accounts.Account{}, 0, func() {}, fmt.Errorf("no usable %s credential", provider)
 }
 
 func pickTenantCredentialLeaseAccount(
-	ctx context.Context,
 	store *tenantCredentialLeaseStore,
 	server *Server,
 	available []accounts.Account,
 	tried map[string]struct{},
 	input tenantCredentialLeaseRequest,
-) (accounts.Account, *selectacct.PlacementReservation, error) {
+) (accounts.Account, func(), error) {
 	candidates := make([]accounts.Account, 0, len(available))
 	for _, candidate := range available {
 		if _, seen := tried[candidate.ID]; !seen {
@@ -476,7 +528,7 @@ func pickTenantCredentialLeaseAccount(
 		}
 	}
 	if len(candidates) == 0 {
-		return accounts.Account{}, nil, errors.New("no untried credential accounts")
+		return accounts.Account{}, func() {}, errors.New("no untried credential accounts")
 	}
 	provider := accounts.Provider(input.Provider)
 	baseScheduler := server.scheduler()
@@ -512,30 +564,20 @@ func pickTenantCredentialLeaseAccount(
 		if retryAt.IsZero() {
 			retryAt = now.Add(tenantCredentialLeaseReportDefaultCooldown)
 		}
-		return accounts.Account{}, nil, &tenantCredentialLeaseAllAvoidedError{retryAt: retryAt}
+		return accounts.Account{}, func() {}, &tenantCredentialLeaseAllAvoidedError{retryAt: retryAt}
 	}
 	candidates = eligible
-	// Keep explicit affinity decisions exactly as before. Flexible placement
-	// reserves across the entire eligible set atomically, before refresh or
-	// session persistence can stall and expose the same stale best account.
-	reserve := func(choices []accounts.Account) (accounts.Account, *selectacct.PlacementReservation, error) {
-		picked, placement, err := server.SchedulerRef.PickAndReserveContext(ctx, scheduler, SchedulerAccounts(choices))
-		if err != nil {
-			return accounts.Account{}, nil, err
-		}
-		for _, candidate := range choices {
-			if candidate.ID == picked.ID && accountProviderFor(candidate.Provider) == picked.Provider {
-				return candidate, placement, nil
-			}
-		}
-		placement.Release()
-		return accounts.Account{}, nil, fmt.Errorf("scheduler returned unknown account %q", picked.ID)
+	// Explicit affinity decides first. Whatever is chosen counts before refresh or
+	// session persistence can stall.
+	reserve := func(choices []accounts.Account) (accounts.Account, func(), error) {
+		return store.lend(server, scheduler, choices, tenantCredentialLease{
+			provider: schedulerAccountProvider(provider), agentType: tenantCredentialLeaseAgentType(input, provider), sessionID: input.SessionID})
 	}
 	if input.ForceAccountID != "" {
 		if forced, ok := findAccount(candidates, input.ForceAccountID); ok {
 			return reserve([]accounts.Account{forced})
 		}
-		return accounts.Account{}, nil, fmt.Errorf("forced account %q is unavailable", input.ForceAccountID)
+		return accounts.Account{}, func() {}, fmt.Errorf("forced account %q is unavailable", input.ForceAccountID)
 	}
 	if server.Sessions != nil {
 		agentType := tenantCredentialLeaseAgentType(input, provider)

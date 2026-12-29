@@ -636,8 +636,7 @@ func (s Server) scheduler() selectacct.Scheduler {
 		// is not taken (an open session has spent nothing; LiveSessions
 		// carries concurrency, PATCHES §10). InflightCounts stays
 		// bookkeeping for diagnostics.
-		return s.withClaudeCostOverlay(s.SchedulerRef.Get().
-			WithLiveDebits(s.SchedulerRef.LiveDebits())).WithPinOnlyAccounts(s.AccountRef.pinOnlyAccounts())
+		return s.withClaudeCostOverlay(s.SchedulerRef.Get()).WithPinOnlyAccounts(s.AccountRef.pinOnlyAccounts())
 	}
 	return s.withClaudeCostOverlay(s.Scheduler).WithPinOnlyAccounts(s.AccountRef.pinOnlyAccounts())
 }

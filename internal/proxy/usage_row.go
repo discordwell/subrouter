@@ -221,7 +221,7 @@ type NormalizedUsage struct {
 	Usable bool `json:"usable"`
 	// NewSession is this daemon's own verdict on a PEER placing a new session
 	// on this account now (selectacct.NewSessionVerdict, PATCHES §31). Computed
-	// by the selection scheduler -- live session counts, reserves, live debits
+	// by the selection scheduler -- live session counts, reserves
 	// -- because those are exactly what a peer cannot see. A pointer so an old
 	// daemon's absence reads as "no verdict", never as "ineligible".
 	NewSession *selectacct.NewSessionVerdict `json:"new_session,omitempty"`

@@ -1,7 +1,6 @@
 package selectacct
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
@@ -93,11 +92,6 @@ type SchedulerRef struct {
 	// the measured snapshot still read zero. Routing may attempt exactly one
 	// optimistic probe; RunIfAccountNotBlocked consumes the allowance atomically.
 	recoveryProbeReady map[string]struct{}
-	// routedSinceRefresh counts requests the proxy routed per account (by
-	// ScoreKey) since the last successful usage refresh. Pick debits headroom
-	// by LiveDebitPerRequest per routed request so concurrent traffic spreads
-	// instead of herding onto the snapshot's best account until it cooks.
-	routedSinceRefresh map[string]int
 	// capacityUntil holds capacity (load-shedding) marks per account and
 	// (model, service tier). They are deliberately not an exhaustion overlay:
 	// see capacity.go. Living beside the snapshot, they survive Set() and
@@ -108,15 +102,8 @@ type SchedulerRef struct {
 	// of its own to start it (start_marks.go). Never cleared early and never
 	// persisted.
 	startSentUntil map[string]time.Time
-	// placementReservations counts picks that have been made but have not yet
-	// crossed the caller's upstream-success boundary (PickAndReserve, upstream
-	// #642). They steer concurrent placements immediately, then become
-	// routedSinceRefresh on Commit or are discarded on Release.
-	placementReservations map[string]int
 	// inflight counts physical upstream attempts whose response is still open,
-	// keyed by ScoreKey (BeginInflight, upstream #449). Unlike
-	// routedSinceRefresh it is instantaneous and is never cleared by a usage
-	// refresh. Diagnostics only: ranking does not read it (InflightCounts).
+	// keyed by ScoreKey (BeginInflight, upstream #449). Diagnostics only: ranking does not read it (InflightCounts).
 	inflight map[string]int
 	burn     burnTracker
 }
@@ -155,8 +142,8 @@ func (r *SchedulerRef) markedLocked(now time.Time) Scheduler {
 	return scheduler
 }
 
-// RefreshSeed returns the measured scheduler snapshot, including live routing
-// debits but excluding temporary exclusion overlays. A usage refresh carries
+// RefreshSeed returns the measured scheduler snapshot without the temporary
+// exclusion overlays. A usage refresh carries
 // stale scores forward when an account cannot be fetched; seeding that work
 // from Get would bake an overlay's zero into the replacement snapshot if the
 // overlay expired between scoring and the publish. Routing reads must use
@@ -167,173 +154,7 @@ func (r *SchedulerRef) RefreshSeed() Scheduler {
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.scheduler.WithLiveDebits(r.liveDebitsLocked())
-}
-
-// PlacementReservation is the live-load reservation returned by
-// PickAndReserve (upstream #642, #650). Commit turns the reservation into the
-// same routed-request debit recorded by NoteRouted. Release removes it when
-// account preparation fails before the request is routed. Either method is
-// idempotent.
-type PlacementReservation struct {
-	ref        *SchedulerRef
-	key        string
-	provider   account.Provider
-	accountID  string
-	once       sync.Once
-	cancelMu   sync.Mutex
-	cancelStop func() bool
-}
-
-// bindContext arranges for a request cancellation to release an uncommitted
-// reservation. The callback races safely with Commit and Release through the
-// same once gate; it only removes the pending placement and never records a
-// routed request.
-func (p *PlacementReservation) bindContext(ctx context.Context) {
-	if p == nil || p.ref == nil || ctx == nil {
-		return
-	}
-	stop := context.AfterFunc(ctx, func() { p.releaseOnce() })
-	p.cancelMu.Lock()
-	p.cancelStop = stop
-	p.cancelMu.Unlock()
-}
-
-func (p *PlacementReservation) finish(fn func()) {
-	if p == nil || p.ref == nil {
-		return
-	}
-	p.once.Do(func() {
-		p.cancelMu.Lock()
-		stop := p.cancelStop
-		p.cancelStop = nil
-		p.cancelMu.Unlock()
-		if stop != nil {
-			stop()
-		}
-		fn()
-	})
-}
-
-func (p *PlacementReservation) releaseOnce() {
-	p.finish(func() { p.ref.releasePlacementReservation(p.key) })
-}
-
-// Commit records the reserved request as routed. It is safe to call more than
-// once; only the first call changes scheduler state or placement statistics.
-func (p *PlacementReservation) Commit() {
-	p.finish(func() { p.ref.commitPlacementReservation(p.key, p.provider, p.accountID) })
-}
-
-// Release drops a reservation without recording a routed request. It is safe
-// to call more than once.
-func (p *PlacementReservation) Release() {
-	p.releaseOnce()
-}
-
-// PickAndReserve chooses an account and reserves its live placement load as
-// one atomic operation. The scheduler passed by the caller supplies the
-// immutable selection state (for example the model pool, session counts,
-// reserves, the machine view and capacity marks); its live debits are
-// replaced with the latest values held by this ref -- committed routes plus
-// pending reservations -- while its lock is held.
-//
-// Upstream also attaches its in-flight counts here (WithInflightCounts, #449),
-// a headroom penalty per open attempt. This fork does not: live concurrency
-// enters ranking as Score.LiveSessions.
-//
-// The caller must Commit or Release the returned reservation. A committed
-// reservation replaces the later NoteRouted call for that request.
-func (r *SchedulerRef) PickAndReserve(scheduler Scheduler, candidates []account.Account) (account.Account, *PlacementReservation, error) {
-	return r.pickAndReserve(scheduler, candidates)
-}
-
-// PickAndReserveContext is PickAndReserve with request-lifetime cleanup. If
-// ctx is canceled before the caller commits the upstream placement, the
-// pending reservation is released automatically. This closes the cancellation
-// gap between account selection and the upstream success boundary.
-func (r *SchedulerRef) PickAndReserveContext(ctx context.Context, scheduler Scheduler, candidates []account.Account) (account.Account, *PlacementReservation, error) {
-	picked, reservation, err := r.pickAndReserve(scheduler, candidates)
-	if err == nil && reservation != nil {
-		reservation.bindContext(ctx)
-	}
-	return picked, reservation, err
-}
-
-func (r *SchedulerRef) pickAndReserve(scheduler Scheduler, candidates []account.Account) (account.Account, *PlacementReservation, error) {
-	if r == nil {
-		picked, err := scheduler.Pick(candidates)
-		return picked, nil, err
-	}
-
-	r.mu.Lock()
-	scheduler = scheduler.WithLiveDebits(r.liveDebitsLocked())
-	picked, err := scheduler.Pick(candidates)
-	if err != nil {
-		r.mu.Unlock()
-		return account.Account{}, nil, err
-	}
-	if r.placementReservations == nil {
-		r.placementReservations = make(map[string]int)
-	}
-	key := ScoreKey(picked.Provider, picked.ID)
-	r.placementReservations[key]++
-	r.mu.Unlock()
-	return picked, &PlacementReservation{ref: r, key: key, provider: picked.Provider, accountID: picked.ID}, nil
-}
-
-// commitPlacementReservation converts one pending reservation into the
-// existing routed-request debit and placement statistic.
-func (r *SchedulerRef) commitPlacementReservation(key string, provider account.Provider, accountID string) {
-	if r == nil {
-		return
-	}
-	r.mu.Lock()
-	if count := r.placementReservations[key]; count <= 1 {
-		delete(r.placementReservations, key)
-	} else {
-		r.placementReservations[key] = count - 1
-	}
-	if accountID == "" {
-		r.mu.Unlock()
-		return
-	}
-	if r.routedSinceRefresh == nil {
-		r.routedSinceRefresh = make(map[string]int)
-	}
-	r.routedSinceRefresh[key]++
-	r.mu.Unlock()
-}
-
-// releasePlacementReservation removes one pending reservation without
-// recording a routed request.
-func (r *SchedulerRef) releasePlacementReservation(key string) {
-	if r == nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if count := r.placementReservations[key]; count <= 1 {
-		delete(r.placementReservations, key)
-	} else {
-		r.placementReservations[key] = count - 1
-	}
-}
-
-// liveDebitsLocked returns committed and pending placement load for callers
-// that already hold r.mu.
-func (r *SchedulerRef) liveDebitsLocked() map[string]int {
-	if len(r.routedSinceRefresh) == 0 && len(r.placementReservations) == 0 {
-		return nil
-	}
-	debits := make(map[string]int, len(r.routedSinceRefresh)+len(r.placementReservations))
-	for key, count := range r.routedSinceRefresh {
-		debits[key] = count
-	}
-	for key, count := range r.placementReservations {
-		debits[key] += count
-	}
-	return debits
+	return r.scheduler
 }
 
 // RunIfAccountNotBlocked executes publish while the current scheduler state
@@ -925,41 +746,11 @@ func (r *SchedulerRef) SetForAccountGenerationAtScoreRevision(
 // scheduler rebuilt from the CACHED usage sweep -- what every usage-status and
 // pool-board read does -- without counting as the scheduled usage refresh. It
 // has the same generation and score-revision guard as
-// SetForAccountGenerationAtScoreRevision, and differs in exactly the two ways
-// that let a reader starve the refresh:
-//
-//   - It leaves the refresh clock (updatedAt) alone. The live debits are
-//     cleared only by a finished refresh, which begins only when somebody
-//     finds updatedAt older than the usage-score TTL, and a republication does
-//     NOT clear them. Stamping updatedAt here meant any reader faster than the
-//     TTL -- a peer daemon's capacity probe re-reads usage-status every 10 s
-//     (remotePoolAdminTTL) while it has traffic, the pool board every 5 s --
-//     kept the scheduler looking fresh indefinitely: the refresh never fired,
-//     and every account this daemon routed to sank a further
-//     LiveDebitPerRequest per request until it failed the new-session gate on
-//     our own optimism alone. Measured scores kept updating underneath (the
-//     sweep cache expires on its own clock); only the debit on top grew.
-//     Observed on the box 2026-09-28 while the laptop probed it: debits held
-//     for minutes, not seconds, and a measured-healthy account read as below
-//     the new-session gate (ops/PATCHES.md §26).
-//   - It does not cancel a refresh already in flight. Set marks an in-flight
-//     refresh invalidated so its older view cannot overwrite a newer
-//     measurement, but this is a republication, drawn from the same
-//     cache of usage windows that the refresh itself reads. Invalidating on
-//     it discarded the refresh -- and with it the only debit clear -- whenever
-//     a read landed inside the sweep's few seconds, which a 10 s reader does
-//     often and a faster one does every time. The price of letting the
-//     refresh land instead: an account whose sweep row was newer than what the
-//     refresh saw (a window-cache entry that turned over mid-sweep, or the
-//     refresh's carried-forward seed when it could not fetch the account)
-//     reads the refresh's view until the next read republishes the sweep row.
-//
-// This is the rule MergeScoresForAccountGeneration already follows for the
-// clock (a partial provider refresh does not make the snapshot look fresh):
-// only the scheduled refresh, which also supersedes the debits, may postpone
-// the next one. It does not clear the debits itself on purpose: it republishes
-// the same cached measurement on every read, and clearing there would erase
-// real, not-yet-measured traffic every time a peer looked.
+// SetForAccountGenerationAtScoreRevision, and leaves two things alone, or a page that
+// somebody looks at often would starve the refresh: the refresh clock (updatedAt), and
+// a refresh in flight, which reads the same cache of usage windows. An account whose
+// sweep row was newer than what that refresh saw reads the refresh's view until the
+// next read republishes the row.
 func (r *SchedulerRef) PublishWithoutRefreshForAccountGenerationAtScoreRevision(
 	scheduler Scheduler,
 	generation uint64,
@@ -1015,7 +806,7 @@ func (r *SchedulerRef) MergeScoresForAccountGenerationAtScoreRevision(
 		// same account-generation identity and let the older one publish first.
 		r.refreshInvalidated = true
 	}
-	return r.markedLocked(time.Now()).WithLiveDebits(r.liveDebitsLocked()), true
+	return r.markedLocked(time.Now()), true
 }
 
 // retainExhaustedExpiriesLocked reconciles mark expiries with an incoming
@@ -1446,8 +1237,7 @@ func applyPersistentCredentialMarks(base Scheduler, blocked map[string]struct{})
 	}
 	// Copy-then-modify, like applyExhaustionMarks: an overlay replaces scores
 	// and nothing else, so it must not drop the counts, reserves, aliases or
-	// machine view it was handed. (Upstream's literal keeps only the counts,
-	// the debits and the capacity marks.)
+	// machine view it was handed.
 	next := base
 	next.scores = make(map[string]Score, len(base.scores)+len(blocked))
 	for key, score := range base.scores {
@@ -1770,10 +1560,6 @@ func (r *SchedulerRef) finishRefreshLocked(scheduler Scheduler, update bool) {
 		r.scheduler = scheduler
 		r.retainExhaustedExpiriesLocked(r.refreshMarkSeq)
 		r.scheduler = stripCarriedForwardExhaustionOverlays(r.scheduler, base, r.expiryMarksLocked(time.Now()))
-		// Fresh scores supersede the live debits accumulated against the old
-		// snapshot. A failed refresh (update=false) keeps them: the snapshot
-		// is still the old one, so its debits still apply.
-		r.routedSinceRefresh = nil
 		r.bumpScoreRevisionLocked()
 		r.burn.observeScores(r.scheduler)
 	}
@@ -1781,20 +1567,6 @@ func (r *SchedulerRef) finishRefreshLocked(scheduler Scheduler, update bool) {
 	r.scored = true
 	r.refreshing = false
 	r.refreshInvalidated = false
-}
-
-// NoteRouted records that one request was routed to the account, debiting its
-// live score until the next successful usage refresh.
-func (r *SchedulerRef) NoteRouted(provider account.Provider, accountID string) {
-	if r == nil || accountID == "" {
-		return
-	}
-	r.mu.Lock()
-	if r.routedSinceRefresh == nil {
-		r.routedSinceRefresh = make(map[string]int)
-	}
-	r.routedSinceRefresh[ScoreKey(provider, accountID)]++
-	r.mu.Unlock()
 }
 
 // BeginInflight records one physical upstream attempt against an account and
@@ -1846,39 +1618,6 @@ func (r *SchedulerRef) InflightCounts() map[string]int {
 		out[key] = count
 	}
 	return out
-}
-
-// RefundRouted takes back one NoteRouted for a request the upstream never
-// served (a DNS or dial failure, a server error). The proxy's hold retries
-// such a request many times (PATCHES §58), and an outage also stops the
-// usage refresh that would clear the debits, so without the refund a held
-// request alone would read its account as spent. Never below zero: a refresh
-// in between has already cleared the debit.
-func (r *SchedulerRef) RefundRouted(provider account.Provider, accountID string) {
-	if r == nil || accountID == "" {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	key := ScoreKey(provider, accountID)
-	switch count := r.routedSinceRefresh[key]; {
-	case count > 1:
-		r.routedSinceRefresh[key] = count - 1
-	case count == 1:
-		delete(r.routedSinceRefresh, key)
-	}
-}
-
-// LiveDebits returns the per-account routed-request counts since the last
-// successful refresh, plus placements reserved and not yet committed
-// (PickAndReserve), for Scheduler.WithLiveDebits.
-func (r *SchedulerRef) LiveDebits() map[string]int {
-	if r == nil {
-		return nil
-	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.liveDebitsLocked()
 }
 
 func (r *SchedulerRef) Touch() {

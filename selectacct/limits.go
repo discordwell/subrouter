@@ -341,10 +341,3 @@ func clampPercent(value float64) float64 {
 		return value
 	}
 }
-
-// LiveDebitPerRequest is the assumed cost of one routed request as a fraction
-// of an account's short window: a score is debited by it for every request that
-// the proxy itself routed to the account since the last usage refresh, so of
-// accounts that are as good the one just used comes last. Deliberately an
-// over-estimate (the real mean is about 0.3%).
-const LiveDebitPerRequest = 0.020
