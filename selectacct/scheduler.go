@@ -76,7 +76,7 @@ type Score struct {
 	// WeeklyRemaining is the account's MEASURED weekly budget left, with no live
 	// debit. The owner's holdout is a hard limit that evicts warm sessions, so it
 	// is judged on what was measured, never on an estimate. Zero means unmeasured
-	// and fails open, like belowWeeklyReserve.
+	// and fails open.
 	WeeklyRemaining float64
 	// WeeklyResetAt is the wall-clock instant the binding weekly window rolls
 	// over. An absolute time, not a captured duration: scores are carried
@@ -690,22 +690,16 @@ func (s Scheduler) Pick(candidates []account.Account) (account.Account, error) {
 	return sorted[0], nil
 }
 
+// UsableForNewSession is NewSessionVerdict in one word (Takes).
 func (s Scheduler) UsableForNewSession(provider account.Provider, accountID string) bool {
-	return s.score(provider, accountID).usableForNewSession()
+	return s.score(provider, accountID).routableForNewSession(s.clock())
 }
 
-// UsableForStickySession reports whether an IDLE session already assigned to
-// this account may stay on it. It is the same eligibility predicate as
-// UsableForNewSession -- one rule, not a second retention threshold -- read on
-// the MEASURED score instead of the live-debited one. The debit floors headroom
-// at 0.01, so on any busy account it sits below MinShortHeadroomFloor and would
-// evict the session the debit was only meant to steer new picks away from (a
-// Codex account at 30% moved every idle session after ~15 routed requests).
-//
-// Warm sessions never consult this: they move only when Evicted (PATCHES.md
-// section 20).
+// UsableForStickySession is the same for one turn, or for a chat that is on the
+// account already: a closed queue keeps new chats out and no others.
 func (s Scheduler) UsableForStickySession(provider account.Provider, accountID string) bool {
-	return s.measuredScore(provider, accountID).usableForNewSession()
+	reason := s.score(provider, accountID).gate()
+	return reason == "" || reason == VerdictQueueClosed
 }
 
 func (s Scheduler) Exhausted(provider account.Provider, accountID string) bool {
@@ -717,9 +711,7 @@ func (s Scheduler) Exhausted(provider account.Provider, accountID string) bool {
 //
 // The holdout is a HARD limit, the same as a spent 5h or weekly window: a
 // session already on the account is evicted when it gets there, and nothing
-// new is started on it. It is otherwise only a new-session refusal
-// (usableForNewSession), which a warm session never consults -- so a long
-// conversation would spend the holdout down to the real weekly limit.
+// new is started on it.
 //
 // Exhausted is kept separate on purpose: it also drives exhaustion-mark
 // lifecycles and "which window died" reporting, where a holdout is not a dead
@@ -770,16 +762,19 @@ func selectionTier(acct account.Account, score Score, now time.Time) int {
 	if acct.AuthMode == account.AuthModeAPIKey {
 		return 1
 	}
-	// A holdout account ranks with the exhausted ones: when nothing is
-	// routable, Pick falls back to this tier, and starting a session inside
-	// the owner's holdout is exactly what the holdout forbids.
-	if acct.AuthMode == account.AuthModeOAuth && !score.evicted() && !score.queueClosed && !score.pinOnly {
-		return 2
+	if acct.AuthMode != account.AuthModeOAuth {
+		return 5
 	}
-	if acct.AuthMode == account.AuthModeOAuth {
+	// Nobody has room. An account that only runs low goes before a spent one, and a
+	// spent one before those that take no chat at all, since Codex goes on there with
+	// its credits.
+	switch {
+	case score.inHoldout() || score.queueClosed || score.pinOnly:
+		return 4
+	case score.evicted():
 		return 3
 	}
-	return 4
+	return 2
 }
 
 // SecondsToWeeklyReset is how long until this account's weekly window rolls,
@@ -819,8 +814,7 @@ const SessionSpreadWeight = 0.15
 // spreadAdjusted discounts a headroom by the account's LIVE concurrency, where the
 // budget model has left two accounts tied. Live, not lifetime: Score.Sessions
 // counts every sticky assignment ever written to the session store, which is never
-// pruned. Ranking only: Headroom and ShortHeadroom gate usableForNewSession, and an
-// open session has spent nothing yet.
+// pruned. Ranking only: an open session has spent nothing yet.
 func (s Score) spreadAdjusted(value float64) float64 {
 	if s.LiveSessions <= 0 {
 		return value
@@ -861,8 +855,6 @@ func ApplyLiveDebit(score Score, count int) Score {
 		score.ShortHeadroom = math.Max(0.01, score.ShortHeadroom-debit)
 	}
 	if score.WeeklyHeadroom > 0.01 {
-		// Keeps belowWeeklyReserve responsive to our own routing between usage
-		// refreshes, same as the headroom debits.
 		score.WeeklyHeadroom = math.Max(0.01, score.WeeklyHeadroom-debit)
 	}
 	score.shortDebit += short - score.ShortHeadroom
@@ -924,29 +916,12 @@ func (s Score) reserveReleased(now time.Time) bool {
 	return !roll.IsZero() && roll.Sub(now) <= claudeFinalDay
 }
 
-// UsableForNewSession is the router's own eligibility answer for a single
-// score. Exported so callers stop keeping their own copy: cmd/subrouter and
-// internal/proxy each carried a private `Headroom >= 0.40 && ShortHeadroom >=
-// 0.40`, which meant the CLI's "usable" column, the status label, and the
-// account the proxy marked Active all disagreed with where traffic actually
-// went. One predicate, one answer.
-func (s Score) UsableForNewSession() bool {
-	return s.usableForNewSession()
-}
+// UsableForNewSession is the gate alone, for whoever has a reading and no
+// scheduler: what a budget pays for and an owner keeps is not in it.
+func (s Score) UsableForNewSession() bool { return s.gate() == "" }
 
-func (s Score) usableForNewSession() bool {
-	if s.exhausted() || s.ShortHeadroom < MinShortHeadroomFloor {
-		return false
-	}
-	if s.belowWeeklyReserve() {
-		return false
-	}
-	return s.shortBurnSustainable()
-}
-
-// shortBurnSustainable is usableForNewSession's rate clause on its own: false
-// when the burn already observed in the 5h window, carried to its reset, would
-// spend more than the window has left.
+// shortBurnSustainable is false when the burn already observed in the 5h window,
+// carried to its reset, would spend more than the window has left.
 func (s Score) shortBurnSustainable() bool {
 	// Weekly-only accounts are gated by exhaustion alone, checked by the
 	// caller.
@@ -955,12 +930,7 @@ func (s Score) shortBurnSustainable() bool {
 	// then counts down to zero at 1s/s whether or not anyone spends (measured
 	// on a live account reading used=0 while its reset fell 577390 -> 574981
 	// over 37 minutes). So budget on an opened account does not keep -- it
-	// expires at the roll. Applying a flat headroom floor here, as the fallback
-	// below used to, refused every account still holding 39% of
-	// its week and forfeited that budget outright: the exact stranding
-	// usableForNewSession's own comment claims to have removed, reintroduced for
-	// Codex because scoreFromLimitWindows aliases ShortHeadroom to the weekly
-	// level while dropping the timing that would have made the rate reachable.
+	// expires at the roll.
 	//
 	// No burn rate here either: the rate gate exists to stop a session
 	// starting on a window that will not survive it, which is a question about
@@ -1015,22 +985,6 @@ func (s Score) weeklyResetSecondsLeft(now time.Time) float64 {
 	return s.WeeklyResetAt.Sub(now).Seconds()
 }
 
-// belowWeeklyReserve reports whether spending this account would eat into the
-// holdout kept back for its owner.
-//
-// Fails OPEN when the weekly budget is unknown: a zero WeeklyHeadroom on a
-// non-exhausted score means "no weekly window was measured", not "the week is
-// gone" -- a genuinely spent week drives Headroom to zero and exhausted()
-// catches it first. Refusing traffic on missing bookkeeping would turn a
-// telemetry gap into an outage, which is the wrong direction for a mechanism
-// whose whole job is keeping a way back in.
-func (s Score) belowWeeklyReserve() bool {
-	if s.Reserve <= 0 || s.WeeklyHeadroom <= 0 {
-		return false
-	}
-	return s.WeeklyHeadroom <= s.Reserve
-}
-
 func (s Score) evicted() bool {
 	return s.exhausted() && !s.awaitsReset() || s.inHoldout()
 }
@@ -1044,9 +998,8 @@ func (s Score) awaitsReset() bool {
 }
 
 // inHoldout is the hard holdout: the MEASURED weekly remainder has reached the
-// owner's reserve. belowWeeklyReserve stays the soft new-session gate; it reads
-// WeeklyHeadroom, which is reduced by live debits: conservative for starting a
-// session, wrong for evicting one.
+// owner's reserve. An unmeasured one fails open: a gap in the readings is no
+// reason to refuse traffic.
 func (s Score) inHoldout() bool {
 	if s.Reserve <= 0 || s.WeeklyRemaining <= 0 {
 		return false

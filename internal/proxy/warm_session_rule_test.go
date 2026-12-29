@@ -102,6 +102,28 @@ func TestFailoverResponseIsNotBlamedOnTheSessionsAccount(t *testing.T) {
 	}
 }
 
+// The owner, 2026-12-23: "It shouldn't switch immediately if it was going to do a reset." The week of the chat's account reads
+// as spent, its saved reset is used at the next refusal, and a pause of a moment comes first. Until 2026-12-28 the chat left for good.
+func TestAPauseLeavesAChatWhoseResetIsNext(t *testing.T) {
+	setAutoResetForTest(t, AutoResetReal, true)
+	f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{
+		"held":  {week: 100, fable: 20, grants: []bool{false}, ends: time.Now().Add(48 * time.Hour), roll: 72 * time.Hour},
+		"spare": {week: 40, fable: 10},
+	})
+	d := f.daemon(t, "")
+	d.pinSession("conversation", "held")
+	for _, model := range []string{"", claudePoolModel(opusModel)} {
+		d.server.admissionGate().pause(admissionKeyFor(accounts.ProviderClaude, "held", model), time.Now().Add(time.Hour))
+	}
+	answer := d.turn("conversation", opusModel)
+	if _, served := f.counts(); answer.status != http.StatusOK || len(served) != 1 || served[0] != "spare 200" {
+		t.Fatalf("the turn got %d, served %v: the pause turned nothing away, so this shows nothing", answer.status, served)
+	}
+	if on := d.sessionAccount("conversation"); on != "held" {
+		t.Errorf("the chat has left for %s, over a pause", on)
+	}
+}
+
 // --- pins cannot start a session inside the holdout ---
 
 func TestPoolPinRefusesAHoldoutAccount(t *testing.T) {

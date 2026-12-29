@@ -9,8 +9,7 @@ import "github.com/discordwell/subrouter/internal/accounts"
 // decides, and the last decision carries what the rule used.
 
 // AutoResetStatus is one account's automatic resets as its usage-status row
-// publishes them. A peer's row carries the peer's own; nothing here ranks on
-// it (remotePoolAccountUsage has no such field).
+// publishes them. A peer's row carries the peer's own; nothing here ranks on it.
 type AutoResetStatus struct {
 	// Mode is claim_resets as this daemon runs it: off, shadow or
 	// real.
@@ -24,6 +23,11 @@ type AutoResetStatus struct {
 	Claiming bool `json:"claiming,omitempty"`
 	// Last is the last decision, absent before the first.
 	Last *AutoResetDecision `json:"last,omitempty"`
+}
+
+// claims is whether the daemon that holds the account claims its resets by itself.
+func (row AccountUsageStatus) claims() bool {
+	return row.AutoReset != nil && row.AutoReset.Mode == AutoResetReal.String()
 }
 
 // autoResetHealth is the mode, the condition and §94.2's rule, for the

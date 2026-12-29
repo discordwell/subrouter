@@ -215,15 +215,9 @@ type NormalizedUsage struct {
 	// carried forward as a seed after a failed fetch. A stale reading is still
 	// the scheduler's working belief, but it is not evidence.
 	Fresh bool `json:"fresh"`
-	// Usable is the ROUTER'S OWN verdict on whether it would start a new
-	// session here. Published so no consumer has to reconstruct it.
-	//
-	// Every tool that reconstructed it eventually disagreed with the router:
-	// cmd/subrouter and internal/proxy each kept a `>= 0.40` copy, two Python
-	// tools kept a third, and the dashboard printed "0/6 above
-	// floor" for a pool the daemon was routing to happily. Eligibility is a
-	// burn rate over a window whose length the consumer may not even receive,
-	// so reconstructing it is guesswork with extra steps.
+	// Usable is NewSession in one word: whether the router starts one more session
+	// here, if only because no other account has room. Without a verdict, as on an
+	// API key's row, it is what the reading alone says.
 	Usable bool `json:"usable"`
 	// NewSession is this daemon's own verdict on a PEER placing a new session
 	// on this account now (selectacct.NewSessionVerdict, PATCHES §31). Computed

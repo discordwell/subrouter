@@ -71,11 +71,8 @@ type AccountPoolSnapshot struct {
 	Provider  accounts.Provider `json:"provider"`
 	PoolModel string            `json:"pool_model,omitempty"`
 	Total     int               `json:"total"`
-	// UsableNew counts accounts whose measured quota has room for a new
-	// session and that carry no active block. Usable adds accounts below that
-	// floor that are not exhausted. Both read measured quota, not the
-	// placement score: the live-load debit that steers picks away from a busy
-	// account is not evidence that its quota is gone.
+	// UsableNew counts accounts that take one more session (the router's verdict)
+	// and that carry no active block. Usable adds those that serve what is on them.
 	UsableNew int            `json:"usable_new"`
 	Usable    int            `json:"usable"`
 	Accounts  []AccountState `json:"accounts"`
@@ -587,12 +584,12 @@ func boundedErrorText(text string) string {
 	return text[:cut] + "…"
 }
 
-// accountPoolSnapshot reads every account of provider through the same
-// scheduler view failover uses, with request-time marks layered on.
+// accountPoolSnapshot reads every account of provider through the scheduler that
+// selection builds, with request-time marks layered on.
 func (s Server) accountPoolSnapshot(ctx context.Context, provider accounts.Provider, poolModel string) AccountPoolSnapshot {
 	snapshot := AccountPoolSnapshot{At: time.Now().UTC(), Provider: provider, PoolModel: poolModel}
 	candidates := filterAccountsForProvider(s.accountListContext(ctx), provider)
-	scheduler := s.scheduler()
+	scheduler := s.selectionScheduler("", "")
 	active := map[string]int{}
 	sessions := map[string]int{}
 	if s.Sessions != nil {
@@ -601,7 +598,6 @@ func (s Server) accountPoolSnapshot(ctx context.Context, provider accounts.Provi
 		// count is not taken.
 		sessions = SchedulerSessionCounts(s.Sessions)
 		active = SchedulerActiveSessionCounts(s.Sessions, s.ActiveSessions)
-		scheduler = scheduler.WithSessionCounts(sessions).WithLiveSessionCounts(active)
 	}
 	scoreProvider := schedulerAccountProvider(provider)
 	inflight := map[string]int{}

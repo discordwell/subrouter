@@ -191,7 +191,7 @@ func budgetedEntry(pool string, row AccountUsageStatus, verdict *selectacct.NewS
 	holds := budgetAccount(row, "", now)
 	if holds != nil {
 		holds.Sessions, holds.Kept = sessions, reserve*holds.Meters[0].Size
-		out.offer, out.Most, out.Why = holds.Unclaimed("", now), holds.Most("", now), holds.Status(now)
+		out.offer, out.Most, out.Why = holds.Unclaimed("", now), holds.Most("", now), holds.Status(row.claims(), now)
 		out.rolls = holds.Meters[0].Refills
 		if verdict == nil || verdict.Reason != targetRefusedAuthInvalid {
 			out.dues, out.spends = holds.Dues(), map[string]float64{}
@@ -237,7 +237,7 @@ func refusedWords(reason string, row AccountUsageStatus, holds *budget.Account, 
 		return strings.ReplaceAll(reason, "_", " ")
 	}
 	if holds != nil && holds.Room("") == 0 && holds.Meters[0].Left == 0 {
-		return holds.Status(now)
+		return holds.Status(row.claims(), now)
 	}
 	windows, _ := budgetWindows(row, "")
 	for _, window := range windows {
@@ -258,7 +258,7 @@ func refusedWords(reason string, row AccountUsageStatus, holds *budget.Account, 
 // ownBudgets is this daemon's own accounts, without those for pinned chats.
 func (s Server) ownBudgets(now time.Time) (out []BudgetedEntry) {
 	scheduler := s.selectionScheduler("", "")
-	for _, row := range s.AccountRef.withUsageBurn(s.withRequestTimeExhaustionWindows(s.ownRows())) {
+	for _, row := range s.withAutoResets(s.AccountRef.withUsageBurn(s.withRequestTimeExhaustionWindows(s.ownRows()))) {
 		if s.pinOnlyAccount(row.ID) {
 			continue
 		}

@@ -82,12 +82,11 @@ func targetAccountFromRequest(r *http.Request) string {
 
 // withNewSessionVerdicts attaches this daemon's own NewSessionVerdict to every
 // measured OAuth row of usage-status, and to each of the row's quota pools
-// (PATCHES §31, D1).
+// (PATCHES §31, D1), with `usable` as the same in one word.
 //
 // Computed on the scheduler SELECTION builds (selectionSchedulerFrom: live
 // debits, parked and live session counts, the owner's reserves). `srq`, `sr` and
-// claude-route read it, and no placement does. `normalized.usable` is NOT that: it
-// is UsableForNewSession on the bare scheduler, with no reserve and no live count.
+// claude-route read it, and no placement does.
 //
 // No machine term: the enforcing machine policy is judged per caller at request time
 // (machine_policy). A row with no score gets no verdict, and neither does an API-key
@@ -118,7 +117,7 @@ func (s Server) withNewSessionVerdicts(statuses []AccountUsageStatus) []AccountU
 		}
 		provider := schedulerAccountProvider(row.Provider)
 		normalized := *row.Normalized
-		normalized.NewSession = newSessionVerdictForRow(schedulerFor(""), provider, row, now)
+		normalized.judged(newSessionVerdictForRow(schedulerFor(""), provider, row, now))
 		if score, known := schedulerFor("").KnownScore(provider, row.ID); known {
 			out[i].Keeps = score.Reserve
 		}
@@ -129,13 +128,19 @@ func (s Server) withNewSessionVerdicts(statuses []AccountUsageStatus) []AccountU
 					continue
 				}
 				entry := *pool
-				entry.NewSession = newSessionVerdictForRow(schedulerFor(key), provider, row, now)
+				entry.judged(newSessionVerdictForRow(schedulerFor(key), provider, row, now))
 				normalized.Pools[key] = &entry
 			}
 		}
 		out[i].Normalized = &normalized
 	}
 	return out
+}
+
+func (n *NormalizedUsage) judged(verdict *selectacct.NewSessionVerdict) {
+	if n.NewSession = verdict; verdict != nil {
+		n.Usable = verdict.Takes()
+	}
 }
 
 // newSessionVerdictForRow is the shared verdict plus the one clause only the

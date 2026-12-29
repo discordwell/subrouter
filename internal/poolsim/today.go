@@ -136,7 +136,7 @@ func (t *Today) Place(p *Pool, model string) string {
 		own := t.scheduler(p, name).ForModel(model)
 		for _, a := range candidatesOf(p, provider, name) {
 			offer := own.Offer(a, p.Now).SeenHere()
-			if verdict := own.NewSessionVerdict(provider, a.ID, p.Now); !verdict.Eligible && verdict.Reason != selectacct.VerdictAtCap {
+			if verdict := own.NewSessionVerdict(provider, a.ID, p.Now); !verdict.Takes() {
 				continue
 			}
 			if budget.Compare(offer, best, p.Now) < 0 {

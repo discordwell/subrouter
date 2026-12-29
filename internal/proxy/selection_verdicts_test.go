@@ -32,6 +32,7 @@ func TestAccountSelectionFailedNamesEachAccountAndItsVerdict(t *testing.T) {
 		{"short", []accounts.UsageWindow{fiveHour(100, fiveHours), sevenDay(30, week)}},
 		{"marked", []accounts.UsageWindow{fiveHour(10, now.Add(time.Hour)), sevenDay(30, week)}},
 		{email, []accounts.UsageWindow{fiveHour(10, now.Add(time.Hour)), sevenDay(100, week)}},
+		{"kept", []accounts.UsageWindow{fiveHour(10, now.Add(time.Hour)), sevenDay(95, week)}},
 	}
 	var list []accounts.Account
 	var scores []selectacct.Score
@@ -58,6 +59,8 @@ func TestAccountSelectionFailedNamesEachAccountAndItsVerdict(t *testing.T) {
 		SchedulerRef:   ref,
 		MaxBodyBytes:   1 << 20,
 		Logger:         slog.New(slog.NewTextHandler(&logs, nil)),
+
+		AccountReserves: map[string]float64{"kept": 0.10},
 	}.Handler()
 	req := requestFromHere(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -82,6 +85,7 @@ func TestAccountSelectionFailedNamesEachAccountAndItsVerdict(t *testing.T) {
 		"short: spent: its 5h window until " + fiveHours.UTC().Format(time.RFC3339),
 		"marked: marked unusable until " + marked.UTC().Format(time.RFC3339),
 		accountLabel(email) + ": spent: its week until ",
+		"kept: inside its owner's holdout",
 	} {
 		if !strings.Contains(line, want) {
 			t.Errorf("the line lacks %q:\n%s", want, line)

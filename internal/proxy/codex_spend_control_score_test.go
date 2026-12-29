@@ -122,8 +122,8 @@ func spendPoolUsage(t *testing.T, bodies map[string]string) proxyRoundTripFunc {
 // A usage-based seat has no windows but a spending cap. One at 99% of it read
 // as wholly free (§42), so every new session went to it and a peer was offered
 // it. The sweep's usage read makes it an account-wide window: new sessions go
-// to a seat with more left, and usage-status calls it unusable.
-func TestUsageSweepPublishesASpendCappedSeatAsUnusable(t *testing.T) {
+// to a seat with more left, and usage-status shows how little it has.
+func TestUsageSweepPublishesHowLittleASpendCappedSeatHas(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	// handleUsageStatus also sweeps the Claude profiles, and the profile store
 	// honours SUBROUTER_STATE_DIR before HOME.
@@ -136,7 +136,6 @@ func TestUsageSweepPublishesASpendCappedSeatAsUnusable(t *testing.T) {
 	}
 	client := &http.Client{Transport: spendPoolUsage(t, map[string]string{
 		"spend@example.com": codexSpendControlUsageFixture,
-		// Not usable either, with 4% of its week, but further from empty.
 		"low@example.com": `{"plan_type": "pro", "rate_limit": {"allowed": true, "limit_reached": false,
 			"primary_window": {"used_percent": 96, "limit_window_seconds": 604800, "reset_after_seconds": 200000}}}`,
 	})}
@@ -162,8 +161,8 @@ func TestUsageSweepPublishesASpendCappedSeatAsUnusable(t *testing.T) {
 	}) {
 		t.Errorf("usage-status windows = %+v, want an account-wide spend window at 99%%", row.Windows)
 	}
-	if norm := row.Normalized; norm == nil || !norm.Fresh || norm.Usable {
-		t.Errorf("usage-status says %+v of the seat, want a fresh reading, unusable", norm)
+	if norm := row.Normalized; norm == nil || !norm.Fresh || norm.Headroom > 0.02 {
+		t.Errorf("usage-status says %+v of the seat, want a fresh reading of 1%% left", norm)
 	}
 }
 

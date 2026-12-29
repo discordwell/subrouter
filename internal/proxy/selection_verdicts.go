@@ -27,7 +27,7 @@ import (
 // selectionVerdicts is the "considered" field: every account of provider, in
 // the account list's order, as "<id>: <verdict>", joined by "; ".
 func (s Server) selectionVerdicts(ctx context.Context, provider accounts.Provider, poolModel string) string {
-	scheduler := s.scheduler().ForModel(poolModel)
+	scheduler := s.selectionScheduler(poolModel, "")
 	now := time.Now()
 	var parts []string
 	for _, account := range s.accountListContext(ctx) {

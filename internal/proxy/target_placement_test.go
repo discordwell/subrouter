@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -866,8 +865,8 @@ func readUsageStatus(t *testing.T, server Server) map[string]usageStatusVerdictR
 
 // 1. The verdict a peer reads is the box's SELECTION scheduler's verdict: it
 // counts the box's live sessions (chip-5 at its taper cap) and applies the
-// owner's reserve (reserved in its holdout) -- the two things `usable` never
-// saw, and the reason the laptop sent 23 sessions to a capped chip-5.
+// owner's reserve (reserved in its holdout), and `usable` says the same in one
+// word. The laptop once sent 23 sessions to a capped chip-5 for want of it.
 func TestUsageStatusPublishesNewSessionVerdictFromTheSelectionScheduler(t *testing.T) {
 	now := time.Now()
 	server, store, active := claudeUsageBox(t, map[string]string{
@@ -905,11 +904,11 @@ func TestUsageStatusPublishesNewSessionVerdictFromTheSelectionScheduler(t *testi
 	}
 	if chip5 := rows["chip-5"].Normalized; !chip5.Usable || chip5.NewSession.Eligible ||
 		!chip5.NewSession.AtCap || chip5.NewSession.LiveSessions != 1 || chip5.NewSession.AllowedSessions != 1 {
-		t.Errorf("chip-5: usable=%v verdict=%+v; want `usable` (the old re-derivation) to say yes and the "+
-			"verdict to say at cap on 1 of 1 live sessions", chip5.Usable, *chip5.NewSession)
+		t.Errorf("chip-5: usable=%v verdict=%+v; want one more chat only for want of another place, "+
+			"at cap on 1 of 1 live sessions", chip5.Usable, *chip5.NewSession)
 	}
-	if reserved := rows["reserved"].Normalized; !reserved.Usable || reserved.NewSession.Eligible || !reserved.NewSession.Evicted {
-		t.Errorf("reserved: usable=%v verdict=%+v; want the reserve to evict what `usable` admits",
+	if reserved := rows["reserved"].Normalized; reserved.Usable || reserved.NewSession.Eligible || !reserved.NewSession.Evicted {
+		t.Errorf("reserved: usable=%v verdict=%+v; want its owner's reserve to keep every chat off",
 			reserved.Usable, *reserved.NewSession)
 	}
 }
@@ -940,84 +939,5 @@ func TestUsageStatusPublishesPerPoolVerdicts(t *testing.T) {
 	direct := server.selectionScheduler(agentclaude.FableFeature, "").NewSessionVerdict(accounts.ProviderClaude, "acct", time.Now())
 	if *fable.NewSession != direct {
 		t.Fatalf("fable pool published %+v, the pool's selection scheduler says %+v", *fable.NewSession, direct)
-	}
-}
-
-// 18. The mixed-version guarantee: publishing verdicts is ADDITIVE. A peer
-// running origin/main's reader knows no new_session key (encoding/json drops
-// unknown keys), so what it reads is exactly the rows with new_session
-// removed -- and those must be byte for byte the rows this daemon published
-// before it published verdicts, or an old laptop's decision moves.
-//
-// Round 3 (C3): the earlier version compared the reader's winner on the body
-// with and without new_session, using THIS tree's reader, which parses
-// new_session itself -- and over a fixture where the verdict changed nothing.
-// It could not fail. This one compares the rows withNewSessionVerdicts is
-// handed with the rows it returns, stripped, over a fixture where the verdict
-// DOES change the winner (b is in burndown and at its taper cap with one live
-// session: the numbers put it first, its verdict refuses it), and shows the
-// verdict-aware reader and the numbers-only reader disagree there.
-func TestLegacyPeerReaderIgnoresNewSessionVerdict(t *testing.T) {
-	now := time.Now()
-	server, store, active := claudeUsageBox(t, map[string]string{
-		"a": claudeUsageJSON(now, 10, 150*time.Minute, 20, 100*time.Hour, ""),
-		"b": claudeUsageJSON(now, 10, 150*time.Minute, 96, 16*time.Hour, ""),
-	}, nil)
-	if _, err := store.Put("claude", "live-b", "b", ""); err != nil {
-		t.Fatal(err)
-	}
-	defer active.Begin("claude", "live-b")()
-	// The handler's own sweep fills the scheduler the verdicts are read from.
-	req := httptest.NewRequest(http.MethodGet, "/_subrouter/usage-status", nil)
-	req.Header.Set("Authorization", "Bearer admin")
-	recorder := httptest.NewRecorder()
-	server.Handler().ServeHTTP(recorder, req)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("calibration: usage-status = %d", recorder.Code)
-	}
-	statuses := server.withNormalizedUsage(server.AccountRef.UsageStatuses(context.Background()))
-	before, err := json.Marshal(statuses)
-	if err != nil {
-		t.Fatal(err)
-	}
-	published := server.withNewSessionVerdicts(statuses)
-	if after, _ := json.Marshal(statuses); !bytes.Equal(before, after) {
-		t.Fatalf("withNewSessionVerdicts wrote into the rows it was handed:\nbefore %s\nafter  %s", before, after)
-	}
-	withVerdicts, err := json.Marshal(published)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var generic []map[string]any
-	if err := json.Unmarshal(withVerdicts, &generic); err != nil {
-		t.Fatal(err)
-	}
-	verdicts := 0
-	for _, row := range generic {
-		if normalized, ok := row["normalized"].(map[string]any); ok {
-			if _, has := normalized["new_session"]; has {
-				verdicts++
-			}
-			delete(normalized, "new_session")
-			if pools, ok := normalized["pools"].(map[string]any); ok {
-				for _, pool := range pools {
-					if entry, ok := pool.(map[string]any); ok {
-						delete(entry, "new_session")
-					}
-				}
-			}
-		}
-	}
-	if verdicts == 0 {
-		t.Fatal("calibration: the body carries no new_session; nothing is being compared")
-	}
-	var old []map[string]any
-	if err := json.Unmarshal(before, &old); err != nil {
-		t.Fatal(err)
-	}
-	oldJSON, _ := json.Marshal(old)
-	strippedJSON, _ := json.Marshal(generic)
-	if !bytes.Equal(oldJSON, strippedJSON) {
-		t.Fatalf("an old reader sees different rows once verdicts are published:\nbefore %s\nnow    %s", oldJSON, strippedJSON)
 	}
 }

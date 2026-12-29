@@ -47,7 +47,8 @@ func (s Score) offer(now time.Time) (offer budget.Offer, most int) {
 }
 
 // gate is why the account may take no new session whatever its budget, as a
-// Verdict reason, or "". It reads the five-hour window as measured: the live
+// Verdict reason, or "". A closed queue is the last, and the only one that stands
+// in no other's way (UsableForStickySession). It reads the five-hour window as measured: the live
 // debit is a guess at what the running sessions cost, and the model counts them
 // itself. A weekly-only account has no such window.
 func (s Score) gate() string {
@@ -59,12 +60,12 @@ func (s Score) gate() string {
 		return VerdictExhausted
 	case s.inHoldout():
 		return VerdictHoldout
-	case s.queueClosed:
-		return VerdictQueueClosed
 	case !s.WeeklyOnly && s.ShortHeadroom < MinShortHeadroomFloor:
 		return VerdictShortFloor
 	case !s.shortBurnSustainable():
 		return VerdictBurnProjection
+	case s.queueClosed:
+		return VerdictQueueClosed
 	}
 	return ""
 }

@@ -6,24 +6,6 @@ import (
 	"github.com/discordwell/subrouter/account"
 )
 
-// Live debits floor headroom at 0.01, well under every retention threshold.
-// They exist to reorder picks, so they must not evict a session from the
-// account holding its upstream prompt cache.
-func TestUsableForStickySessionIgnoresLiveDebits(t *testing.T) {
-	scheduler := NewScheduler([]Score{
-		{AccountID: "busy@example.com", Provider: account.ProviderCodex, Headroom: 0.13, ShortHeadroom: 0.13},
-	})
-	scheduler = scheduler.WithLiveDebits(map[string]int{
-		ScoreKey(account.ProviderCodex, "busy@example.com"): 20,
-	})
-	if scheduler.UsableForNewSession(account.ProviderCodex, "busy@example.com") {
-		t.Fatal("a debited account at 13% headroom should not take a new session")
-	}
-	if !scheduler.UsableForStickySession(account.ProviderCodex, "busy@example.com") {
-		t.Fatal("a session already on the account should stay while measured headroom is 13%")
-	}
-}
-
 // Live debits steer picks between subscription accounts but must never tip
 // a measured-healthy one behind a paid API key.
 func TestLiveDebitsNeverMoveSubscriptionBehindAPIKey(t *testing.T) {

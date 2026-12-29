@@ -35,6 +35,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -859,7 +860,12 @@ func applyPoolReadings(row *poolRow, status AccountUsageStatus, scheduler select
 		roll := int64(seconds)
 		row.WeeklyRollS = &roll
 	}
-	row.State, row.StateNote = classifyPoolState(status.Provider, status.ID, score, scheduler)
+	// A box's verdict comes with its row: it knows what runs there.
+	verdict := newSessionVerdictForRow(scheduler, status.Provider, status, now)
+	if status.Normalized != nil && status.Normalized.NewSession != nil {
+		verdict = status.Normalized.NewSession
+	}
+	row.State, row.StateNote = classifyPoolState(score, *verdict)
 }
 
 // noteUnstartedRow says, on a row whose week has not started, that its daemon sent
@@ -883,32 +889,20 @@ func noteUnstartedRow(row *poolRow, status AccountUsageStatus, pool string) {
 	row.StateNote = note + "; until a reading shows its clock running, the next new session goes here first"
 }
 
-// classifyPoolState is the one place a row's colour is decided.
-//
-// Every verdict below is asked of the scheduler rather than recomputed:
-// Exhausted and UsableForNewSession are the same predicates selection gates on,
-// and PRISTINE is the score's WeeklyUnstarted. A pristine account and a
-// freshly-rolled one both read 100% left, and only the first takes the next new
-// session.
-func classifyPoolState(
-	provider accounts.Provider,
-	accountID string,
-	score selectacct.Score,
-	scheduler selectacct.Scheduler,
-) (string, string) {
-	if scheduler.Exhausted(provider, accountID) {
-		// WHICH window died, not merely that one did. Score.Headroom is the
-		// minimum across ALL windows including the short one, so it reads zero
-		// whenever the 5h window is spent -- testing it first blamed the week
-		// for every Claude 5h exhaustion, which is the opposite operational
-		// fact: a 5h window refills by itself within hours, a weekly one does
-		// not. And ShortHeadroom cannot be tested first either, because a
-		// weekly-only account has no short window and aliases ShortHeadroom to
-		// the weekly level, so a spent Codex account would read as a 5h
-		// exhaustion it does not have. Shape first, then the window. A Claude
-		// account with no 5h reading has no 5h window to blame either, but an
-		// upstream 429's exhaustion mark zeroes its ShortHeadroom along with
-		// its Headroom, so the 5h verdict also needs a 5h window that was read.
+// classifyPoolState is the one place a row's colour is decided, by the verdict that the
+// router goes by. A pristine account and a freshly-rolled one both read 100% left, and only
+// the first takes the next new session.
+func classifyPoolState(score selectacct.Score, verdict selectacct.NewSessionVerdict) (string, string) {
+	switch verdict.Reason {
+	case selectacct.VerdictEligible:
+		if score.WeeklyUnstarted {
+			return poolStatePristine, "weekly window not started: the next new session goes here first, to start its clock"
+		}
+		return poolStateOK, "eligible for new sessions"
+	case selectacct.VerdictExhausted:
+		// WHICH window died: a 5h window refills by itself within hours, a week does
+		// not. Headroom is the least of all windows, and ShortHeadroom stands for the
+		// week on an account without a 5h window, so the shape comes first.
 		if score.WeeklyOnly {
 			return poolStateWeek, "weekly meter spent; nothing refills here until the roll"
 		}
@@ -916,31 +910,23 @@ func classifyPoolState(
 			return poolStateShort, "5h window at zero; it refills on its own within hours, but nothing routes here until it does"
 		}
 		return poolStateWeek, "weekly window at zero; the router will not route here and a pin would be dropped"
-	}
-	if scheduler.PinOnly(provider, accountID) {
+	case selectacct.VerdictPinOnly:
 		return poolStateBurn, "takes pinned sessions only (pinned_only): no new session or failover is placed here, and a pin by name is served"
-	}
-	if !scheduler.UsableForNewSession(provider, accountID) {
+	case selectacct.VerdictHoldout:
+		return poolStateBurn, "down to the owner's weekly reserve, and its owner keeps that"
+	case selectacct.VerdictAtCap:
+		return poolStateBurn, fmt.Sprintf("its %d sessions are as many as it can pay for now; one more comes only while no other account has room", verdict.LiveSessions)
+	case selectacct.VerdictShortFloor:
+		return poolStateBurn, "below the absolute short-window floor; the next few requests happen now, and the reset is only a promise"
+	case selectacct.VerdictBurnProjection:
 		return poolStateBurn, burnNote(score)
 	}
-	if score.WeeklyUnstarted {
-		return poolStatePristine, "weekly window not started: the next new session goes here first, to start its clock"
-	}
-	return poolStateOK, "eligible for new sessions"
+	return poolStateBurn, refusedWords(verdict.Reason, AccountUsageStatus{}, nil, time.Time{})
 }
 
 // burnNote spells out the projection, because "refused" without the arithmetic
 // is indistinguishable from "broken".
 func burnNote(score selectacct.Score) string {
-	if score.ShortHeadroom < selectacct.MinShortHeadroomFloor {
-		return "below the absolute short-window floor; the next few requests happen now, and the reset is only a promise"
-	}
-	if score.ShortWindowSeconds <= 0 || score.ShortResetAfterSeconds <= 0 {
-		// Without 5h timing usableForNewSession has no burn to project, and
-		// this score clears the floor, so what refused it is on the scheduler's
-		// working view: the owner's reserve or the live debit.
-		return "no 5h timing to project a burn from; refused on the owner's weekly reserve, or on the live debit for requests routed here since the last usage reading"
-	}
 	elapsed := float64(score.ShortWindowSeconds - score.ShortResetAfterSeconds)
 	if floor := float64(score.ShortWindowSeconds) * 0.2; elapsed < floor {
 		elapsed = floor
