@@ -950,18 +950,7 @@ func (s Server) serveAzureCodex(
 			"endpoint", s.AzureCodex.Endpoints[endpoint].Name,
 			"status", response.StatusCode)
 	}
-	defer response.Body.Close()
-	for key, values := range response.Header {
-		if isHopByHopHeader(key) {
-			continue
-		}
-		for _, value := range values {
-			w.Header().Add(key, value)
-		}
-	}
-	markUpstreamResponse(r.Context(), true)
-	w.WriteHeader(response.StatusCode)
-	flushingCopy(w, response.Body, nil)
+	s.relayAnswer(w, r, response, nil)
 	return true
 }
 

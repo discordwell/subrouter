@@ -68,18 +68,7 @@ func (s Server) serveClaudeFableBedrockPrimary(w http.ResponseWriter, r *http.Re
 	if s.Logger != nil {
 		s.Logger.Info("serving claude fable via bedrock-primary", "status", resp.StatusCode)
 	}
-	defer resp.Body.Close()
-	for key, values := range resp.Header {
-		if isHopByHopHeader(key) {
-			continue
-		}
-		for _, value := range values {
-			w.Header().Add(key, value)
-		}
-	}
-	markUpstreamResponse(r.Context(), true)
-	w.WriteHeader(resp.StatusCode)
-	flushingCopy(w, resp.Body, nil)
+	s.relayAnswer(w, r, resp, nil)
 	return true
 }
 
@@ -107,18 +96,7 @@ func (s Server) serveClaudeFableFallback(w http.ResponseWriter, r *http.Request)
 		// invisible and Bedrock activity cannot be attributed to the chain.
 		s.Logger.Warn("serving claude fable via fallback chain", "reason", "no_usable_account", "fallback_status", resp.StatusCode)
 	}
-	defer resp.Body.Close()
-	for key, values := range resp.Header {
-		if isHopByHopHeader(key) {
-			continue
-		}
-		for _, value := range values {
-			w.Header().Add(key, value)
-		}
-	}
-	markUpstreamResponse(r.Context(), true)
-	w.WriteHeader(resp.StatusCode)
-	flushingCopy(w, resp.Body, nil)
+	s.relayAnswer(w, r, resp, nil)
 	return true
 }
 

@@ -238,10 +238,13 @@ func (s Server) serveRecorded(w http.ResponseWriter, r *http.Request, agentType,
 	if clientExchangeFrom(r.Context()) != nil {
 		// The client-boundary transcript records the bytes (PATCHES §71);
 		// it only learns which route answered.
-		served := serve(w, r)
-		if served {
-			noteExchangeServed(r.Context(), exchangeServed{route: route})
-		}
+		served := true
+		defer func() { // also when the answer breaks off, which panics
+			if served {
+				noteExchangeServed(r.Context(), exchangeServed{route: route})
+			}
+		}()
+		served = serve(w, r)
 		return served
 	}
 	if !s.Transcripts.SegmentMode() || !transcriptWorthRecording(sessionID) || r.Body == nil {
@@ -280,10 +283,13 @@ func (s Server) serveRecorded(w http.ResponseWriter, r *http.Request, agentType,
 		agentType: agentType, sessionID: sessionID, requestID: nextTranscriptRequestID(),
 		streamID: nextTranscriptStreamID(), hasher: sha256.New(), started: time.Now(),
 	}
-	served := serve(capture, r)
-	if served || capture.began {
-		capture.finish()
-	}
+	served := false
+	defer func() { // also when the answer breaks off, which panics
+		if served || capture.began {
+			capture.finish()
+		}
+	}()
+	served = serve(capture, r)
 	return served
 }
 

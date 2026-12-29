@@ -12,7 +12,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/accounts"
 )
 
 type bedrockHeaderKV struct {
@@ -494,5 +497,54 @@ func TestBedrockToolJSONWindowOutlivesThinkingWindow(t *testing.T) {
 	decisive, failure, reason := bedrockFrameDecision(jsonFrame, claudeFableBedrockToolJSONCommitWindow)
 	if !decisive || failure || reason != "window_expired_input_json_delta" {
 		t.Fatalf("JSON window expiry: decisive=%v failure=%v reason=%q", decisive, failure, reason)
+	}
+}
+
+// A provider that is paid by use breaks off in the middle of an answer. Half an
+// answer looked like a whole one to the client, which went on with it (known since
+// 2026-09-28). Now it sees a failure, and sends the turn again.
+func TestAPaidAnswerThatBreaksOffLooksBroken(t *testing.T) {
+	const half = "half an answer"
+	breaksOff := func(contentType string) http.RoundTripper {
+		return bedrockRoundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {contentType}},
+				Body: io.NopCloser(io.MultiReader(strings.NewReader(half), iotest.ErrReader(io.ErrUnexpectedEOF)))}, nil
+		})
+	}
+	bedrock := func(contentType string) *BedrockConfig {
+		return &BedrockConfig{Regions: []string{"us-east-1"}, Credentials: staticBedrockCreds(), Transport: breaksOff(contentType)}
+	}
+	azure := azureCodexFallbackServer(t, mustURL(t, "https://azure.example.com/openai/v1"), mustURL(t, "https://chatgpt.example.com"), 0)
+	azure.Transport = breaksOff("text/event-stream")
+	for _, row := range []struct {
+		route, path, body string
+		server            Server
+		status            int
+	}{
+		{"Azure", "/responses", `{"model":"gpt-5.6-codex","session_id":"x","input":[]}`, azure, http.StatusOK},
+		{"Bedrock, a stream", "/bedrock/model/m/invoke-with-response-stream", `{}`, Server{Bedrock: bedrock("application/vnd.amazon.eventstream")}, http.StatusOK},
+		{"Bedrock, in one piece", "/bedrock/model/m/invoke", `{}`, Server{Bedrock: bedrock("application/json")}, http.StatusOK},
+		{"the Fable key", "/v1/messages", `{"model":"claude-fable-5-2","stream":true,"messages":[]}`,
+			Server{ClaudeFableAPIKey: "key", Transport: breaksOff("text/event-stream")}, http.StatusOK},
+		{"Fable on Bedrock, in one piece", "/v1/messages", `{"model":"claude-fable-5-2","messages":[]}`,
+			Server{Bedrock: bedrock("application/json")}, http.StatusServiceUnavailable}, // nothing has reached the client yet
+	} {
+		t.Run(row.route, func(t *testing.T) {
+			if row.path == "/v1/messages" {
+				row.server.Accounts = []accounts.Account{{ID: "a", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}}
+				row.server.MaxBodyBytes = 1 << 20
+			}
+			daemon := httptest.NewServer(row.server.Handler())
+			defer daemon.Close()
+			response, err := http.Post(daemon.URL+row.path, "application/json", strings.NewReader(row.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			got, err := io.ReadAll(response.Body)
+			if response.StatusCode != row.status || row.status == http.StatusOK && (err == nil || string(got) != half) {
+				t.Errorf("%d %q, %v: want %d, and after half an answer a broken connection", response.StatusCode, got, err, row.status)
+			}
+		})
 	}
 }
