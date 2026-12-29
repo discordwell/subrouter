@@ -50,7 +50,7 @@ func TestSrConfigShowsEachSettingAndWhereItComesFrom(t *testing.T) {
 	daemonSays(t, proxy.SettingsReport{Settings: before.Masked()}, true, nil)
 	said := m.mustRun("", "config")
 	for _, want := range []string{
-		"listen 127.0.0.1:31415 default", "public_listen 0.0.0.0:31416 config.json", "turns 12 config.json", "token [secret] config.json", "identity - default",
+		"listen 127.0.0.1:31415 default", "public_listen 0.0.0.0:31416 config.json", "turns 12 ", "token [secret] config.json", "identity - default",
 		"accounts.me@example.com keep 0.05, turns 30 config.json",
 		"boxes.one https://203.0.113.5:31416, near 100.64.0.7, no pin, shares clients config.json",
 	} {
@@ -63,7 +63,7 @@ func TestSrConfigShowsEachSettingAndWhereItComesFrom(t *testing.T) {
 	in.Turns = 7
 	daemonSays(t, proxy.SettingsReport{Settings: in, Problems: []string{"colour is no setting"}, Waiting: []string{"identity"}}, true, nil)
 	said = m.mustRun("", "config")
-	for _, want := range []string{"turns 7 config.json", "listen 127.0.0.1:31415 default", "colour is no setting", "Changed since the daemon started: identity."} {
+	for _, want := range []string{"turns 7 ", "listen 127.0.0.1:31415 default", "colour is no setting", "Changed since the daemon started: identity."} {
 		if !strings.Contains(strings.Join(strings.Fields(said), " "), want) {
 			t.Errorf("sr config lacks %q:\n%s", want, said)
 		}
@@ -131,11 +131,9 @@ func TestSrConfigSetWritesTheFileAndNothingElse(t *testing.T) {
 	if said := m.mustRun("", "config", "set", "turns", "12"); !strings.Contains(said, "within two seconds") {
 		t.Errorf("turns count at once, and sr says %q", said)
 	}
-	if said := m.mustRun("", "config", "set", "identity", "me"); !strings.Contains(said, "daemon restart") {
-		t.Errorf("identity waits for the next start, and sr says %q", said)
-	}
+	m.mustRun("", "config", "set", "accounts.me@example.com.keep", "0.1")
 	daemonSays(t, proxy.SettingsReport{Supervisor: "/x/supervisor.sock"}, true, nil)
-	if said := m.mustRun("", "config", "set", "accounts.me@example.com.keep", "0.1"); strings.Contains(said, "restart") || !strings.Contains(said, "--unix-socket /x/supervisor.sock") {
+	if said := m.mustRun("", "config", "set", "identity", "me"); strings.Contains(said, "restart") || !strings.Contains(said, "--unix-socket /x/supervisor.sock") {
 		t.Errorf("under a supervisor a restart would cut every agent, and sr says %q", said)
 	}
 	if said := m.mustRun("a-token\n", "config", "set", "token", "--from", "-"); !strings.Contains(said, "401") {
@@ -188,6 +186,10 @@ func TestSrConfigSetWritesTheFileAndNothingElse(t *testing.T) {
 	refused("boxes.two.pin", "box", "remove", "one")
 	putFile(t, config.PathIn(m.stateDir), `{"a_key_of_a_newer_build":1}`)
 	refused("a_key_of_a_newer_build", "config", "set", "log_level", "warn")
+	refused("a_key_of_a_newer_build", "config", "unset", "a_key_of_nobody")
+	if m.mustRun("", "config", "unset", "a_key_of_a_newer_build"); len(read().Boxes) > 0 {
+		t.Error("the key is gone, and something else is there")
+	}
 }
 
 // Of several changes at once each is in the file afterwards. On 2026-12-23 one of six was.

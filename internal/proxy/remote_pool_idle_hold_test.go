@@ -18,7 +18,7 @@ func heldSessionServer(t *testing.T, peerURL string) (Server, string) {
 	t.Helper()
 	server := Server{PeerSet: boxes(boxOf(config.Box{Address: peerURL}))}
 	key := session.ScopedSessionKey("claude", "s1")
-	server.firstPeer().delegations.set(key, time.Now(), PeerHoldIdleTTL, "peer-acct", "box")
+	server.firstPeer().delegations.set(key, time.Now(), warmSessionIdleTTL(), "peer-acct", "box")
 	return server, key
 }
 
@@ -70,8 +70,8 @@ func TestATurnWhoseClientLeftEndsThere(t *testing.T) {
 // after a night (PATCHES §54).
 func TestAHoldIsDatedOnTheWallClock(t *testing.T) {
 	var holds remotePoolDelegations
-	holds.set("s", time.Now(), PeerHoldIdleTTL, "a", "box")
-	holds.claimTarget("claimed", time.Now(), PeerHoldIdleTTL, "box", "a")
+	holds.set("s", time.Now(), warmSessionIdleTTL(), "a", "box")
+	holds.claimTarget("claimed", time.Now(), warmSessionIdleTTL(), "box", "a")
 	for _, key := range []string{"s", "claimed"} {
 		if hold, held := holds.lookup(key, time.Now()); !held || hold.Until != hold.Until.Round(0) {
 			t.Errorf("%s is held: %v, and carries the clock that stops: %v", key, held, hold.Until)

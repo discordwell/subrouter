@@ -171,7 +171,7 @@ func livesOnBox(t *testing.T, s *Server, sessionID, box, account string, ago tim
 	}
 	used := time.Now().Add(-ago)
 	path := filepath.Join(t.TempDir(), "peer-holds.json")
-	raw, _ := json.Marshal(map[string]any{session.ScopedSessionKey("claude", sessionID): map[string]any{"Until": used.Add(PeerHoldIdleTTL), "Account": account, "Peer": box, "AnsweredAt": used}})
+	raw, _ := json.Marshal(map[string]any{session.ScopedSessionKey("claude", sessionID): map[string]any{"Until": used.Add(warmSessionIdleTTL()), "Account": account, "Peer": box, "AnsweredAt": used}})
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}

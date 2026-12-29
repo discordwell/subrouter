@@ -150,7 +150,7 @@ func TestASubagentFableTurnPinnedToAFableSpentLocalAccountIsServedThereAsOpus(t 
 	} {
 		server, served, _ := fablePinLocalLaptop(t, nil, true)
 		if test.cold {
-			markIdle(server.ActiveSessions, fablePinSession, warmSessionIdleTTL+time.Minute)
+			markIdle(server.ActiveSessions, fablePinSession, warmSessionIdleTTL()+time.Minute)
 		}
 		status, _ := postFablePinTurn(t, server.Handler(), fablePinSession, "claude-fable-5", test.agent)
 		pinned, _ := server.Sessions.Get("claude", fablePinSession)

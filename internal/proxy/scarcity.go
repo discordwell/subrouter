@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/budget"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 )
@@ -87,7 +88,7 @@ func (s Server) noteScarcity(now time.Time) {
 		}
 	}
 	scarce := map[string]float64{}
-	switch s.SpareScarceModels {
+	switch config.InForce().SpareScarceModels {
 	case "off":
 	case "on":
 		for _, account := range pool {

@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/internal/budget"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -75,7 +75,7 @@ func TestAnAccountTakesMoreOfWhatEndsByItself(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := Server{SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)), ActiveSessions: NewActiveSessions(), Sessions: store, AccountRef: &AccountRef{},
-		admission: testAdmissionControl(budget.MostSessions, 64)} // which has climbed as far as it goes
+		admission: testAdmissionControl(config.InForce().MostChats(), 64)} // which has climbed as far as it goes
 	s.SchedulerRef.NotePoolBurn(0.0075, now)
 	rolls := 13*time.Hour + 30*time.Minute
 	row := AccountUsageStatus{PlanType: "max 20x", UsageFetchedAt: now, Windows: []accounts.UsageWindow{{Name: "7d", UsedPercent: 13,

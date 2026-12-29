@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 const week = 7 * 24 * time.Hour
@@ -90,7 +92,7 @@ func TestAnAccountTakesTheSessionsThatFinishItsWeek(t *testing.T) {
 		for hours := 10.7; hours > 0.1; hours -= 0.1 {
 			a.Meters[0].Refills = in(hours)
 			sessions := a.Most("opus", now)
-			if enough := a.Meters[0].Left / (hours * burn); float64(sessions) < min(enough, MostSessions) {
+			if enough := a.Meters[0].Left / (hours * burn); float64(sessions) < min(enough, float64(config.InForce().MostChats())) {
 				t.Fatalf("at %.3f of a week an hour each, with %.0f%% left and %.1fh to go, it takes %d sessions and needs %.1f",
 					burn, 100*a.Meters[0].Left, hours, sessions, enough)
 			}
@@ -162,6 +164,7 @@ func TestHowManySessionsAnAccountTakes(t *testing.T) {
 	usual := account("a", 1, 120).Most("opus", now)
 	windowed := account("a", 0.9, 5)
 	windowed.Meters = append(windowed.Meters, Meter{Size: 0.22, Left: 0.05, Window: 5 * time.Hour, Refills: in(2)})
+	utmost := config.InForce().MostChats()
 	first := account("a", 0.08, 48).running(usual - 1)
 	first.First = true
 	for name, c := range map[string]struct {
@@ -169,15 +172,15 @@ func TestHowManySessionsAnAccountTakes(t *testing.T) {
 		least, most int
 	}{
 		"the usual number with days to go":                    {account("a", 0.8, 90), usual, usual},
-		"more as its roll comes near":                         {account("a", 0.9, 5), usual + 1, MostSessions},
-		"more as its reset's expiry comes near":               {account("a", 0.9, 90).with(Reset{Expires: in(5)}), usual + 1, MostSessions},
-		"never more than the most":                            {account("a", 0.9, 0.5), MostSessions, MostSessions},
+		"more as its roll comes near":                         {account("a", 0.9, 5), usual + 1, utmost},
+		"more as its reset's expiry comes near":               {account("a", 0.9, 90).with(Reset{Expires: in(5)}), usual + 1, utmost},
+		"never more than the most":                            {account("a", 0.9, 0.5), utmost, utmost},
 		"fewer where they would empty it long before it ends": {account("a", 0.1, 20), 1, usual - 1},
 		"no more than the provider was found to serve":        {&Account{Cap: 11, Meters: account("a", 0.9, 5).Meters}, 11, 11},
 		"no more than its five-hour window holds":             {windowed, 1, usual - 1},
 		"more on a larger plan":                               {&Account{Meters: []Meter{{Size: 15, Left: 15, Window: week}}}, usual + 1, any},
 		"fewer on a smaller one":                              {&Account{Meters: []Meter{{Size: 0.25, Left: 0.25, Window: week}}}, 1, usual - 1},
-		"the most when it is put first":                       {first, MostSessions, MostSessions},
+		"the most when it is put first":                       {first, utmost, utmost},
 	} {
 		c.a.Burn = 0.005
 		if got := c.a.Most("opus", now); got < c.least || got > c.most {
@@ -590,7 +593,7 @@ func TestChatsOnTheirWayFillAnAccount(t *testing.T) {
 	now := time.Now()
 	a := &Account{ID: "a", Meters: []Meter{{Size: 1, Left: 0.9, Window: 7 * 24 * time.Hour, Refills: now.Add(100 * time.Hour)}}, Sessions: 3}
 	offer := a.Unclaimed("", now)
-	for more, want := range map[int]Standing{0: Open, UsualSessions - 4: Open, UsualSessions - 3: Crowded, 40: Crowded} {
+	for more, want := range map[int]Standing{0: Open, config.InForce().ChatsPerAccount - 4: Open, config.InForce().ChatsPerAccount - 3: Crowded, 40: Crowded} {
 		if got := offer.With(more); got.Standing != want || got.Sessions != 3+more {
 			t.Errorf("with %d more on their way: %v with %d chats, want %v", more, got.Standing, got.Sessions, want)
 		}

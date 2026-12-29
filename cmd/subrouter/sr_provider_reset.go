@@ -32,6 +32,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
@@ -420,10 +421,19 @@ func (r srRunner) providerReset(ctx context.Context, provider accounts.Provider,
 	return r.codexResetAt(ctx, opts, holder)
 }
 
+// lastDayHere is last_day in this machine's config.json.
+func lastDayHere() time.Duration {
+	settings, _, _, err := config.Load(daemonFolder())
+	if err != nil {
+		settings = config.Default()
+	}
+	return settings.LastDay.Duration
+}
+
 // resetWasteReasons says why a reset of this row now would be partly wasted
 // (the owner's rule, 2026-10-01, §46.11): its week has more than
 // providerResetAskHeadroom left, or rolls on its own within
-// proxy.ResetRollWaste (inside which no automatic claim is made either,
+// last_day of config.json (inside which no automatic claim is made either,
 // §103). An unread weekly meter is a reason too: nothing
 // says the reset is needed. Empty means just do it.
 func resetWasteReasons(provider accounts.Provider, windows []accounts.UsageWindow) []string {
@@ -447,7 +457,7 @@ func resetWasteReasons(provider accounts.Provider, windows []accounts.UsageWindo
 	if left := 100 - week.UsedPercent; left > providerResetAskHeadroom {
 		reasons = append(reasons, fmt.Sprintf("its week is %g%% used (%g%% left)", week.UsedPercent, left))
 	}
-	if roll := time.Duration(week.ResetAfterSeconds) * time.Second; roll > 0 && roll < proxy.ResetRollWaste {
+	if roll := time.Duration(week.ResetAfterSeconds) * time.Second; roll > 0 && roll < lastDayHere() {
 		reasons = append(reasons, "its week rolls on its own in "+formatDuration(week.ResetAfterSeconds))
 	}
 	return reasons

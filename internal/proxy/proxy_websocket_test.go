@@ -2465,7 +2465,7 @@ func TestHandlerKeepsActiveStickySessionWhenAssignedAccountBelowRetentionHeadroo
 		time.Sleep(5 * time.Millisecond)
 	}
 	active.mu.Lock()
-	active.lastSeen[key] = time.Now().Add(-(warmSessionIdleTTL + time.Minute))
+	active.lastSeen[key] = time.Now().Add(-(warmSessionIdleTTL() + time.Minute))
 	active.mu.Unlock()
 	compact("fourth")
 

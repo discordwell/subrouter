@@ -45,10 +45,6 @@ func ScoreFromLimitWindowsAt(accountID string, sessions int, windows []LimitWind
 	return base
 }
 
-// claudeFinalDay is the last day of a week, in which an owner's reserve is lifted
-// (reserveReleased).
-const claudeFinalDay = 24 * time.Hour
-
 // claudeOtherPoolKey is the pool of every Claude model outside the families
 // (models.SmallPool; Haiku today). Anthropic meters it on
 // the account-wide windows but admits it where it refuses the families: with

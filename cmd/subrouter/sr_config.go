@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -89,33 +90,44 @@ func (r srRunner) showConfig(ctx context.Context) error {
 	return nil
 }
 
-// printSettings is the table of the settings, each with its value and whether config.json says it.
+// printSettings is two tables: the settings, each with its value and whether config.json says it, and the numbers of the rules, each
+// with its bounds and what it does.
 func (r srRunner) printSettings(report proxy.SettingsReport) error {
 	table := tabwriter.NewWriter(r.out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(table, "SETTING\tVALUE\tFROM")
-	defaults := map[string]string{}
+	values, defaults := map[string]string{}, map[string]string{}
 	for _, line := range configLines(config.Default()) {
 		defaults[line[0]] = line[1]
 	}
-	for _, line := range configLines(report.Settings) {
-		from := "default"
-		switch {
-		case line[1] != defaults[line[0]]:
-			from = config.FileName
-		case line[1] == "":
-			line[1] = "-"
-		}
-		fmt.Fprintf(table, "%s\t%s\t%s\n", line[0], line[1], from)
+	isNumber := func(key string) bool {
+		return slices.ContainsFunc(config.Numbers, func(number config.Number) bool { return number.Key == key })
 	}
+	for _, line := range configLines(report.Settings) {
+		if values[line[0]] = line[1]; isNumber(line[0]) {
+			continue
+		}
+		from := "default"
+		if line[1] != defaults[line[0]] {
+			from = config.FileName
+		}
+		fmt.Fprintf(table, "%s\t%s\t%s\n", line[0], cmp.Or(line[1], "-"), from)
+	}
+	fmt.Fprintln(table)
+	if err := table.Flush(); err != nil {
+		return err
+	}
+	fmt.Fprintln(table, "NUMBER\tVALUE\tDEFAULT\tFROM\tTO\tWHAT IT IS")
+	for _, number := range config.Numbers {
+		fmt.Fprintf(table, "%s\t%s\t%s\t%v\t%v\t%s\n", number.Key, cmp.Or(values[number.Key], "-"), cmp.Or(defaults[number.Key], "-"), number.Low, number.High, number.Says)
+	}
+	fmt.Fprintf(table, "\n`%[1]s config set <key> <value>` changes one, and `%[1]s config unset <key>` puts it back.\n", r.programOrSubrouter())
 	return table.Flush()
 }
 
 // configLines is each setting and its value, as config.json names it.
 func configLines(settings config.Settings) (lines [][2]string) {
-	value := reflect.ValueOf(settings)
-	for i := range value.NumField() {
-		key, _, _ := strings.Cut(value.Type().Field(i).Tag.Get("json"), ",")
-		switch field := value.Field(i).Interface().(type) {
+	for key, field := range settings.Fields() {
+		switch field := field.(type) {
 		case map[string]config.Account:
 			for _, name := range slices.Sorted(maps.Keys(field)) {
 				var said []string
@@ -144,10 +156,14 @@ func configLines(settings config.Settings) (lines [][2]string) {
 			}
 		case config.Access:
 			lines = append(lines, [2]string{key, strings.Join(append(slices.Clone(field.Users), field.Tags...), ", ")})
+		case bool:
+			lines = append(lines, [2]string{key, strconv.FormatBool(field)})
 		default:
-			if key != "-" {
-				lines = append(lines, [2]string{key, fmt.Sprint(field)})
+			value := ""
+			if !reflect.ValueOf(field).IsZero() {
+				value = fmt.Sprint(field)
 			}
+			lines = append(lines, [2]string{key, value})
 		}
 	}
 	return lines
@@ -283,6 +299,14 @@ func beginWithToken() error {
 // changeConfig sets key, or with no value puts it back to its default.
 func (r srRunner) changeConfig(ctx context.Context, key string, value *string) error {
 	stateDir, agentsGoTo := daemonFolder(), localBaseURL()
+	if _, problems, _ := config.Read(stateDir); value == nil && slices.Contains(problems, key+" is no setting") {
+		// What is written anew holds nothing that is no setting.
+		if err := changeSettings(key, func(*config.Settings) error { return nil }); err != nil {
+			return err
+		}
+		fmt.Fprintf(r.out, "%s is gone from %s. It was no setting.\n", key, config.PathIn(stateDir))
+		return nil
+	}
 	if err := changeSettings(key, func(settings *config.Settings) error {
 		before := *settings
 		if err := config.Set(settings, key, value); err != nil {

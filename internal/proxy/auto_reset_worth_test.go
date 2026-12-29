@@ -192,7 +192,7 @@ func TestTheOwnersConditionStillComesFirst(t *testing.T) {
 	for _, w := range []worthFixture{weekAt07, weekAt12, weekNearRoll, weekFarRoll, weekNoFigure, creditFarRoll, creditNear,
 		windowOpen(weekAt07), expiring(weekNearRoll, 5*time.Hour), expiring(creditNear, 20*time.Hour)} {
 		cases = append(cases, worthCase{string(w.kind) + " at 2% left", withLeft(w, 0.02), AutoResetRefusedByCondition,
-			[]string{"refused by the under-1-percent condition", "has 2.0% left"}})
+			[]string{"refused by claim_under", "has 2.0% left"}})
 	}
 	checkWorth(t, cases)
 }
@@ -209,7 +209,7 @@ func TestWithTheRuleOffEveryFixtureDecidesAsSection93(t *testing.T) {
 		if w.left >= 0.01 {
 			want.Verdict, want.Left = AutoResetRefusedByCondition, "2.0%"
 			want.Reason = "a reading says the week is 98.0% used; the next reset is " + w.kind.words() + ", which gives back " + meter +
-				"; refused by the under-1-percent condition: the week has 2.0% left"
+				"; refused by claim_under: the week has 2.0% left"
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("%+v with the rule off: %+v, want §93's %+v", w, got, want)

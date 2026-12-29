@@ -22,6 +22,7 @@ import (
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
+	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/internal/tailnet"
 )
 
@@ -138,7 +139,14 @@ func TestServeRunsWithEachSettingOfTheFile(t *testing.T) {
 		{key: "start_codex_weeks", file: `{"start_codex_weeks":true}`, want: true,
 			runs: func(*worker) any { return proxy.SelfStartWeek() }},
 		{key: "spare_scarce_models", file: `{"spare_scarce_models":"off"}`, want: "off",
-			runs: func(w *worker) any { return w.server.SpareScarceModels }},
+			runs: func(*worker) any { return config.InForce().SpareScarceModels }},
+		{key: "chats_per_account", file: `{"chats_per_account":24}`, want: 24, runs: func(*worker) any { return config.InForce().ChatsPerAccount }},
+		{key: "most_chats_per_account", file: `{"most_chats_per_account":40}`, want: 40, runs: func(*worker) any { return config.InForce().MostChats() }},
+		{key: "last_day", file: `{"last_day":"36h"}`, want: 36.0, runs: func(*worker) any { return config.InForce().LastDay.Hours() }},
+		{key: "chat_stays_warm", file: `{"chat_stays_warm":"2h"}`, want: 2.0, runs: func(*worker) any { return config.InForce().ChatStaysWarm.Hours() }},
+		{key: "wait_for_boxes", file: `{"wait_for_boxes":"3m"}`, want: 3 * time.Minute, runs: func(*worker) any { return relay.AskFor() }},
+		{key: "claim_under", file: `{"claim_under":0.05}`, want: 0.05, runs: func(*worker) any { return config.InForce().ClaimUnder }},
+		{key: "claim_before_expiry", file: `{"claim_before_expiry":"2h"}`, want: 2.0, runs: func(*worker) any { return config.InForce().ClaimBeforeExpiry.Hours() }},
 		{key: "memory", file: `{"memory":"2500MiB"}`, want: config.Size(2500 << 20),
 			runs: func(*worker) any { return config.Size(debug.SetMemoryLimit(-1)) }},
 		{key: "turns", file: `{"turns":12}`, want: 12, runs: func(w *worker) any { return w.settings.Turns }},
@@ -198,7 +206,7 @@ func settingKeys(of reflect.Type, at string) (keys []string) {
 	for _, field := range reflect.VisibleFields(of) {
 		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 		switch {
-		case name == "-":
+		case field.Anonymous:
 		case field.Type == reflect.TypeFor[map[string]config.Account]():
 			keys = append(keys, settingKeys(reflect.TypeFor[config.Account](), name+".*.")...)
 		case field.Type == reflect.TypeFor[[]config.Box]():

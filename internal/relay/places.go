@@ -38,7 +38,7 @@ type place struct {
 	as      string    // the model as which it is served there, "" for the one that it asks for (AsHeader)
 }
 
-func (p place) warm() bool { return p.box != "" && time.Since(p.used) < cacheLasts }
+func (p place) warm() bool { return p.box != "" && time.Since(p.used) < cacheLasts() }
 
 // places is where each chat was last answered. A box still knows a warm one that
 // is forgotten here.
@@ -346,7 +346,7 @@ func (p *places) learn(saved map[string]hold) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for name, h := range saved {
-		key, at := placeKeyOf(name), place{box: h.Peer, account: h.Account, used: h.Until.Add(-cacheLasts), small: h.Small, as: h.As}
+		key, at := placeKeyOf(name), place{box: h.Peer, account: h.Account, used: h.Until.Add(-cacheLasts()), small: h.Small, as: h.As}
 		if at.warm() && at.used.After(p.at[key].used) {
 			p.keep(key, at)
 		}
@@ -366,7 +366,7 @@ func (p *places) warm() map[string]map[string]hold {
 		if held[at.box] == nil {
 			held[at.box] = map[string]hold{}
 		}
-		held[at.box][key.Key()] = hold{Until: at.used.Add(cacheLasts), Account: at.account, Peer: at.box, Targeted: at.account != "", AnsweredAt: at.used, Small: at.small, As: at.as}
+		held[at.box][key.Key()] = hold{Until: at.used.Add(cacheLasts()), Account: at.account, Peer: at.box, Targeted: at.account != "", AnsweredAt: at.used, Small: at.small, As: at.as}
 	}
 	return held
 }

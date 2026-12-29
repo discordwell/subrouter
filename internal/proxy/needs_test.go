@@ -69,7 +69,7 @@ func TestNeeds(t *testing.T) {
 		{"nothing is the matter", claude("a", .5), needsRow("b", "codex", .5, day, ""), ""},
 
 		{"a reset the daemon did not claim", needsRow("a", "claude", .5, day, week(minutes)), "", "reset: sr claude reset a --expiring"},
-		{"one it still has time for", needsRow("a", "claude", .5, day, week(autoResetExpiryLead)), "", ""},
+		{"one it still has time for", needsRow("a", "claude", .5, day, week(config.InForce().ClaimBeforeExpiry.Duration)), "", ""},
 		{"claims are off", off(needsRow("a", "claude", .5, 2*day, week(soon))), "", "reset: sr claude reset a --expiring"},
 		{"a pin-only account", with(needsRow("a", "claude", .5, 2*day, week(soon)), refuses("pin_only")), "", "reset: sr claude reset a --expiring"},
 		{"a kind that nobody knows", needsRow("a", "claude", .5, 2*day, needsReset("unknown", soon, "unknown")), "", "reset: sr claude reset a --expiring"},

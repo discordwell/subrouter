@@ -77,7 +77,7 @@ func (s Server) peerHolds() map[string]remotePoolDelegation {
 		return out
 	}
 	for key, at := range s.Front.Places() {
-		out[key] = remotePoolDelegation{Until: at.Used.Add(PeerHoldIdleTTL), Account: at.Account, Peer: at.Box, AnsweredAt: at.Used}
+		out[key] = remotePoolDelegation{Until: at.Used.Add(warmSessionIdleTTL()), Account: at.Account, Peer: at.Box, AnsweredAt: at.Used}
 	}
 	return out
 }

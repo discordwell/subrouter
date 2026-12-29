@@ -396,7 +396,7 @@ func (q *filledQueue) awaitBefore(t *testing.T, want int, answer <-chan queuedAn
 func TestAStaleSessionStaysOnItsClosedQueueWhenTheBestIsClosedToo(t *testing.T) {
 	box, gate := gatedTargetBox(t, "roomy", "steady")
 	box.pin(t, "stale", "steady")
-	markIdle(box.active, "stale", warmSessionIdleTTL+time.Minute)
+	markIdle(box.active, "stale", warmSessionIdleTTL()+time.Minute)
 	fillQueue(t, gate, opusKey("roomy"), closedQueue)
 	steady := fillQueue(t, gate, opusKey("steady"), closedQueue)
 	answer := box.turnAsync("stale", "")
@@ -413,7 +413,7 @@ func TestAStaleSessionStaysOnItsClosedQueueWhenTheBestIsClosedToo(t *testing.T) 
 func TestAStaleSessionOnAClosedQueueMovesToAnOpenAccount(t *testing.T) {
 	box, gate := gatedTargetBox(t, "roomy", "steady")
 	box.pin(t, "stale", "steady")
-	markIdle(box.active, "stale", warmSessionIdleTTL+time.Minute)
+	markIdle(box.active, "stale", warmSessionIdleTTL()+time.Minute)
 	fillQueue(t, gate, opusKey("steady"), closedQueue)
 	if got := box.answerWithin(t, box.turnAsync("stale", "")); got.err != nil || got.status != http.StatusOK || got.account != "roomy" {
 		t.Fatalf("stale answered %+v, want 200 on roomy; logs:\n%s", got, box.logs.String())
@@ -429,7 +429,7 @@ func TestASpentCodexAccountDoesNotAnswerForAClosedQueue(t *testing.T) {
 	const queued = "queued@example.com"
 	f := newCodexClaimFake(t, map[string]*codexClaimAccount{heldCodex: {used: 100}, queued: {used: 20}})
 	f.pinSession("cold", queued)
-	f.server.ActiveSessions.lastSeen[session.ScopedSessionKey("codex", "cold")] = time.Now().Add(-warmSessionIdleTTL - time.Minute)
+	f.server.ActiveSessions.lastSeen[session.ScopedSessionKey("codex", "cold")] = time.Now().Add(-warmSessionIdleTTL() - time.Minute)
 	f.server.admission = newAdmissionControl()
 	front := httptest.NewServer(f.server.Handler())
 	defer front.Close()
@@ -506,7 +506,7 @@ func TestAWarmSessionOnAQueueThatStandsStillSpillsAndKeepsItsPin(t *testing.T) {
 func TestASpillThatCarriesAMoveDoesNotLandOnAClosedQueue(t *testing.T) {
 	box, gate := gatedTargetBox(t, "roomy", "steady")
 	box.pin(t, "stale", "steady")
-	markIdle(box.active, "stale", warmSessionIdleTTL+time.Minute)
+	markIdle(box.active, "stale", warmSessionIdleTTL()+time.Minute)
 	fillQueue(t, gate, sonnetKey("steady"), closedQueue)
 	roomy := fillQueue(t, gate, opusKey("roomy"), gate.limits.SpillQueue)
 	if free, _ := gate.freeLoad(opusKey("steady")); !free || !gate.closedAccounts()[selectacct.ScoreKey(accounts.ProviderClaude, "steady")] {

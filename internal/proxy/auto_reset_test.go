@@ -447,7 +447,7 @@ func TestTheUnderOnePercentCondition(t *testing.T) {
 			// A Fable wall: the refusal says nothing about the week.
 			f := autoResetFactsFor(autoResetAtTheWall, autoResetFable, week, c.readings)
 			got := decideAutoReset(f)
-			if got.Verdict != AutoResetRefusedByCondition || !strings.HasSuffix(got.Reason, "refused by the under-1-percent condition: "+c.want) {
+			if got.Verdict != AutoResetRefusedByCondition || !strings.HasSuffix(got.Reason, "refused by claim_under: "+c.want) {
 				t.Fatalf("decision %+v, want refused by the condition: %s", got, c.want)
 			}
 			f.nearEmpty = false

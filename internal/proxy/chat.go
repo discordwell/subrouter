@@ -47,7 +47,7 @@ func (t *remotePoolTurn) leaves(why string) {
 }
 
 const (
-	leftIdle     = "the chat had been idle for over an hour"
+	leftIdle     = "the chat had been idle for longer than a chat stays warm"
 	leftForFable = "fable_is_back"
 )
 

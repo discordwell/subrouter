@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // When an automatic claim is worth making (PATCHES §94.1): each meter's pool
@@ -494,7 +495,7 @@ func lastChanceWords(meter autoResetMeter, expires, roll time.Time) string {
 		meter.words(), rfc3339(roll), rfc3339(expires))
 }
 
-// ResetRollWaste is how near its own roll a meter makes a reset of it mostly
+// resetRollWaste is how near its own roll a meter makes a reset of it mostly
 // wasted: the roll gives the meter back by itself that soon. `sr claude
 // reset` and `sr codex reset` ask first inside it (the owner's rule of
 // 2026-10-01, §46.11), and no automatic claim is made inside it but in a
@@ -509,7 +510,7 @@ func lastChanceWords(meter autoResetMeter, expires, roll time.Time) string {
 // 82: "we shouldn't be doing that by default ... then we have 2 days to use the
 // whole thing versus half a day". So last chance goes to the side of the roll on
 // which less is lost (budget.Choose).
-const ResetRollWaste = 24 * time.Hour
+func resetRollWaste() time.Duration { return config.InForce().LastDay.Duration }
 
 // resetHold is what §103's gate holds an automatic claim back by: the rule's
 // step, the verdict and why. by is "" when nothing holds the claim.
@@ -525,7 +526,7 @@ type resetHold struct {
 // false when the roll is not read; last is the reset's last chance. The expiry
 // window passes none of it. It holds, in order:
 //   - a roll not read: no claim, since nothing says the roll is a day away;
-//   - a roll under ResetRollWaste away, or none past the limit: held back,
+//   - a roll under resetRollWaste away, or none past the limit: held back,
 //     unless it is the reset's last chance.
 //
 // The account's week does not enter it (§105): a Fable reset is claimed on an
@@ -540,10 +541,10 @@ func resetHoldOf(meter autoResetMeter, toRoll time.Duration, rollRead, last bool
 	case toRoll <= 0 && !last:
 		return resetHold{by: AutoResetByRollGate, verdict: AutoResetHeldBack,
 			why: fmt.Sprintf("%s rolls no later than the account's limit, and gives itself back then", meter.words())}
-	case toRoll < ResetRollWaste && !last:
+	case toRoll < resetRollWaste() && !last:
 		return resetHold{by: AutoResetByRollGate, verdict: AutoResetHeldBack,
 			why: fmt.Sprintf("%s rolls in %s, under %s, and gives itself back then; that near the roll only a reset's last chance is claimed",
-				meter.words(), shortDuration(toRoll), shortDuration(ResetRollWaste))}
+				meter.words(), shortDuration(toRoll), shortDuration(resetRollWaste()))}
 	}
 	return resetHold{}
 }

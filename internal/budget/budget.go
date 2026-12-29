@@ -19,6 +19,8 @@ import (
 	"math"
 	"slices"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // Account is one subscription as last read.
@@ -93,29 +95,33 @@ const (
 	// sessionHours is how long a running session is still expected to run. Of the
 	// subagents running at any moment on 2026-12-23, 59% ended within it.
 	sessionHours = 2
-	// A standard account takes UsualSessions however far off its deadline is,
-	// and up to MostSessions as it burns down. Both go by plan size, and this is
-	// the one place to change them. The owner, 2026-12-21: "How about instead of 4 it could be 10
-	// or 16 and then let's just do 16 and 64 because why not?"
-	UsualSessions = 16
-	MostSessions  = 64
-	// nearlySpent is the share under which a meter counts as spent. A claim at
-	// the limit needs it (the owner, 2026-11-23).
-	nearlySpent = 0.01
-	// lastDay is what comes first wherever it is (the owner, 2026-09-28), and how
-	// near its refill a week gets no reset but one that goes before it by Choose
-	// (the owner, 2026-11-24: "it shouldn't be firing automatically for anything
-	// with under 24 hours left").
-	lastDay = 24 * time.Hour
-	// ClaimLead is how long before its expiry a reset is claimed whatever is
-	// left: time for six tries, ten minutes apart (PATCHES §142).
-	ClaimLead = time.Hour
+	// leastGain is the share of its meter that a claim right before a reset's end adds
+	// at least: one step of the meters.
+	leastGain = 0.01
+	// emptyUnder is the share of a meter under which it counts as spent (the owner, 2026-11-23: under 1%).
+	emptyUnder = 0.01
 )
+
+// lastDay is what comes first wherever it is (the owner, 2026-09-28), and how
+// near its refill a week gets no reset but one that goes before it by Choose
+// (the owner, 2026-11-24: "it shouldn't be firing automatically for anything
+// with under 24 hours left").
+func lastDay() time.Duration { return config.InForce().LastDay.Duration }
 
 func (a *Account) week() Meter { return a.Meters[0] }
 
-// Empty reports whether the week counts as spent.
-func (a *Account) Empty() bool { return a.week().Left < nearlySpent*a.week().Size }
+// Empty reports whether the week counts as spent. A saved reset may be used before that (claim_under).
+func (a *Account) Empty() bool { return a.week().empty() }
+
+func (m Meter) empty() bool { return m.Left < emptyUnder*m.Size }
+
+// low is what a meter is at that a saved reset may be used for.
+func (m Meter) low() string {
+	if m.empty() {
+		return "empty"
+	}
+	return "down to " + weeks(m.Left/m.Size)
+}
 
 func (m Meter) counts(model string) bool { return m.Model == "" || m.Model == model }
 
@@ -164,7 +170,7 @@ func (a *Account) Room(model string) float64 { return a.room(model, 0) }
 // It is nothing on the week's last day, on which the whole week is spent, nor with a
 // reset behind the week, which gives the other meter back too once the week is spent.
 func (a *Account) spared(model string, now time.Time) (weeks float64) {
-	if a.week().Refills.Sub(now) <= lastDay || len(a.Resets) > 0 && a.Resets[0].Model == "" {
+	if a.week().Refills.Sub(now) <= lastDay() || len(a.Resets) > 0 && a.Resets[0].Model == "" {
 		return 0
 	}
 	for _, m := range a.Meters {
@@ -201,7 +207,7 @@ func (a *Account) room(model string, spared float64) float64 {
 }
 
 // Most is how many sessions of model the account takes now, the running ones
-// included. It is the usual number, until the account burns down. Then it is a
+// included. It is the usual number (chats_per_account), until the account burns down. Then it is a
 // target, one at least: as many as spend what is left just by the time it is
 // lost. Sessions above the target stay where they are.
 //
@@ -225,6 +231,8 @@ func (a *Account) most(model string, spared float64, now time.Time) int {
 		return 0
 	}
 	w, target := a.week(), 0.0
+	// Both go by the size of the plan.
+	usual, utmost := float64(config.InForce().ChatsPerAccount)*w.Size, float64(config.InForce().MostChats())*w.Size
 	left, lost := w.Left-a.Kept-spared, a.Loss(model, now)
 	if lost.At.After(now) {
 		target = left / (a.burn() * lost.At.Sub(now).Hours())
@@ -232,20 +240,20 @@ func (a *Account) most(model string, spared float64, now time.Time) int {
 			target += w.Size / (a.burn() * lost.At.Sub(now).Hours())
 		}
 	}
-	most, hours := UsualSessions*w.Size, UsualSessions*w.Size*sessionHours
+	most, hours := usual, usual*sessionHours
 	if a.First {
-		most, hours = MostSessions*w.Size, float64(a.Sessions)
+		most, hours = utmost, float64(a.Sessions)
 	}
 	endless := Meter{}
-	if a.ResetNext && a.Kept == 0 && (a.Resets[0].Model == "" || a.Resets[0].Model == model) && (a.Resets[0].Expires.After(w.Refills) || a.Resets[0].Expires.Sub(now) < 2*lastDay) {
+	if a.ResetNext && a.Kept == 0 && (a.Resets[0].Model == "" || a.Resets[0].Model == model) && (a.Resets[0].Expires.After(w.Refills) || a.Resets[0].Expires.Sub(now) < 2*lastDay()) {
 		endless = a.given(a.Resets[0])
 	}
 	ends := w != endless && left < hours*a.burn()
 	if target > most || ends {
-		most = min(max(target, 1), MostSessions*w.Size)
+		most = min(max(target, 1), utmost)
 	}
-	if until := lost.At.Sub(now); a.Hours > 0 && until > 0 && until <= lastDay {
-		most = max(most, min(left/(a.burn()*a.Hours), MostSessions*w.Size))
+	if until := lost.At.Sub(now); a.Hours > 0 && until > 0 && until <= lastDay() {
+		most = max(most, min(left/(a.burn()*a.Hours), utmost))
 	}
 	for _, m := range a.Meters {
 		if m == endless || a.First && m == w && !ends || !m.counts(model) {
@@ -345,11 +353,11 @@ func (a *Account) claimable(now time.Time) bool {
 		return false
 	}
 	r, w, m := a.Resets[0], a.week(), a.given(a.Resets[0])
-	enough := max(lastDay, a.throttled(""))
+	enough := max(lastDay(), a.throttled(""))
 	if r.Restarts {
 		enough = w.Window - enough
 	}
-	return m.Left < nearlySpent*m.Size && a.Gain(now) > 0 &&
+	return m.Left < config.InForce().ClaimUnder*m.Size && a.Gain(now) > 0 &&
 		(a.ResetNext || r.Expires.Before(w.Refills) || w.Refills.Sub(now) >= enough)
 }
 
@@ -384,7 +392,7 @@ func Choose(pool []*Account, agents float64, now time.Time) {
 			continue
 		}
 		r := a.Resets[0]
-		each, window, until := a.hours(agents), w.Window.Hours(), w.Refills.Add(lastDay)
+		each, window, until := a.hours(agents), w.Window.Hours(), w.Refills.Add(lastDay())
 		without := spent(byDate, agents, now, until)
 		a.ResetNext = true
 		before := (spent(byDate, agents, now, until) - without) / w.Size
@@ -423,7 +431,7 @@ func spent(byDate []*Account, agents float64, now, until time.Time) (weeks float
 // 2026-12-22, of a five-hour window: it "limits how fast you can spend it down",
 // which "changes the 12 hour rule to a 25 hour one".
 func (a *Account) hours(agents float64) float64 {
-	most := UsualSessions * a.week().Size
+	most := float64(config.InForce().ChatsPerAccount) * a.week().Size
 	if a.Cap > 0 {
 		most = min(most, float64(a.Cap))
 	}
@@ -584,7 +592,7 @@ func Compare(x, y Offer, now time.Time) int {
 	// chats and one more, if it shares its turn with others.
 	counted := func(o Offer) (in time.Duration, share float64) {
 		switch in = hour(o); {
-		case in > 0 && in <= lastDay && !o.Claim && !o.Loss.Expiry && o.Loss.Share <= 1:
+		case in > 0 && in <= lastDay() && !o.Claim && !o.Loss.Expiry && o.Loss.Share <= 1:
 			// Weeks that end in the same half of the last day are one group, the first
 			// place in that half. The owner, 2026-12-28, of several that end together:
 			// "if we do have a lull and we do have a spike, there's more stuff that can
@@ -593,12 +601,12 @@ func Compare(x, y Offer, now time.Time) int {
 			// are in two groups for minutes. An account with a reset to use is in none:
 			// its chats stay on it when it is spent, and only then does its reset give
 			// anything back.
-			return (in - 1).Truncate(lastDay / 2), each(o)
-		case in > lastDay && o.Times > 1:
+			return (in - 1).Truncate(lastDay() / 2), each(o)
+		case in > lastDay() && o.Times > 1:
 			// To count twice is to lose the budget in half the time. What is lost
 			// within a day, which is what a week takes to spend, goes first wherever it
 			// is (the owner, 2026-09-28).
-			in = max(time.Duration(float64(in)/o.Times), lastDay)
+			in = max(time.Duration(float64(in)/o.Times), lastDay())
 		}
 		return in, 0
 	}
@@ -654,16 +662,16 @@ func Claim(pool []*Account, a *Account, models []string, now time.Time) (why str
 	r := a.Resets[0]
 	left, lapses := r.Expires.Sub(now), r.Expires.Before(a.week().Refills)
 	switch {
-	case lapses && left <= ClaimLead && a.Gain(now) >= nearlySpent:
+	case lapses && left <= config.InForce().ClaimBeforeExpiry.Duration && a.Gain(now) >= leastGain:
 		return fmt.Sprintf("its saved reset expires in %s and adds %s", hours(left), weeks(a.Gain(now))), true
 	case !a.claimable(now):
 		return "", false
 	case lapses && a.Sessions == 0:
-		return "it is empty, no session is on it, and its saved reset adds " + weeks(a.Gain(now)), true
+		return fmt.Sprintf("it is %s, no session is on it, and its saved reset adds %s", a.given(r).low(), weeks(a.Gain(now))), true
 	}
 	for _, model := range models {
 		if best, _ := Place(pool, model, now); best.Claim && best.ID == a.ID {
-			return fmt.Sprintf("it is empty, nothing else is lost sooner, and its saved reset adds %s", weeks(a.Gain(now))), true
+			return fmt.Sprintf("it is %s, nothing else is lost sooner, and its saved reset adds %s", a.given(r).low(), weeks(a.Gain(now))), true
 		}
 	}
 	return "", false
@@ -726,27 +734,30 @@ func (a *Account) Full(model string, now time.Time) string {
 // Status is the account in one line for a person who asks what becomes of it, on a daemon that
 // claims resets by itself or on one that leaves that to a person.
 func (a *Account) Status(claims bool, now time.Time) string {
-	w := a.week()
+	w, under := a.week(), emptyUnder
+	if claims && len(a.Resets) > 0 {
+		under = config.InForce().ClaimUnder
+	}
 	rolls := hours(w.Refills.Sub(now))
 	switch {
 	case a.Billed:
 		return "billed by use, so it comes after every plan"
 	case w.Refills.IsZero():
 		return "a full week that starts with its first session"
-	case w.Left >= nearlySpent*w.Size:
+	case w.Left >= under*w.Size:
 		return a.Loss("", now).Words(now)
 	case len(a.Resets) == 0:
 		return "empty, rolls in " + rolls
 	case !claims:
 		return "empty, rolls in " + rolls + ", and holds a saved reset, which this daemon does not claim by itself (claim_resets)"
 	case a.claimable(now) && a.Resets[0].Expires.Before(w.Refills):
-		return "empty, and its saved reset is claimed next"
+		return w.low() + ", and its saved reset is claimed next"
 	case a.claimable(now):
-		return fmt.Sprintf("empty, rolls in %s, and its saved reset is claimed before that if a session needs it", rolls)
+		return fmt.Sprintf("%s, rolls in %s, and its saved reset is claimed before that if a session needs it", w.low(), rolls)
 	case a.Resets[0].Expires.Before(w.Refills):
-		return "empty, rolls in " + rolls + ", and its saved reset gives nothing back"
+		return w.low() + ", rolls in " + rolls + ", and its saved reset gives nothing back"
 	}
-	return fmt.Sprintf("empty, rolls in %s, and its saved reset is kept for the week after", rolls)
+	return fmt.Sprintf("%s, rolls in %s, and its saved reset is kept for the week after", w.low(), rolls)
 }
 
 func weeks(share float64) string {

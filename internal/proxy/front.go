@@ -159,7 +159,7 @@ func (s Server) startOf(r *http.Request) relay.Start {
 	for _, p := range s.peers() {
 		if p.name() == at.Box {
 			s.clearHoldElsewhere(key, p)
-			p.delegations.set(key, at.Used, PeerHoldIdleTTL, at.Account, at.Box)
+			p.delegations.set(key, at.Used, warmSessionIdleTTL(), at.Account, at.Box)
 			_ = s.Sessions.NoteAnswered(agent, id, at.Used) // it says itself what it could not save
 		}
 	}
@@ -200,7 +200,7 @@ func (s Server) recordLivesAt(agent, id string, chat session.Assignment) relay.P
 	_, seen := s.ActiveSessions.IdleSince(agent, id)
 	switch p, hold, held := s.peerHold(key); {
 	case held:
-		at = relay.Place{Box: p.name(), Account: hold.Account, Used: hold.Until.Add(-PeerHoldIdleTTL)}
+		at = relay.Place{Box: p.name(), Account: hold.Account, Used: hold.Until.Add(-warmSessionIdleTTL())}
 	case len(chat.Warm(time.Now())) > 0 && chat.Chosen.Account != "":
 		at = relay.Place{Box: chat.Chosen.On, Account: chat.Chosen.Account, Used: chat.AnsweredAt}
 	case !seen && chat.Chosen.On != "" && chat.Chosen.At.After(chat.AnsweredAt) && chat.Chosen.At.After(last.Used):
@@ -211,7 +211,7 @@ func (s Server) recordLivesAt(agent, id string, chat session.Assignment) relay.P
 	if at.Box == last.Box && last.Used.After(at.Used) {
 		at.Used = last.Used
 	}
-	if time.Since(at.Used) >= PeerHoldIdleTTL {
+	if time.Since(at.Used) >= warmSessionIdleTTL() {
 		return relay.Place{}
 	}
 	return at
@@ -238,7 +238,7 @@ func countedByItsFront(r *http.Request) bool {
 func (hold remotePoolDelegation) cacheGone(r *http.Request) bool {
 	answered := hold.AnsweredAt
 	if answered.IsZero() {
-		answered = hold.Until.Add(-PeerHoldIdleTTL)
+		answered = hold.Until.Add(-warmSessionIdleTTL())
 	}
 	var raw []byte
 	if body := session.BodyFrom(r.Body); body != nil {

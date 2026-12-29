@@ -144,7 +144,7 @@ A window that is absent means the daemon has no reading. It never means unspent,
 
 ### New sessions go where budget is lost first
 
-A new session goes to the account whose budget is lost first: when its week rolls, or when its saved reset expires (§146). Accounts whose weeks end in the same half of their last day share the new sessions by what each has left. An account takes 16 sessions as a rule and up to 64 when it has to be spent (§156), fewer on a smaller plan. A warm session stays. An API key, and a Codex seat that is billed by use, take a session only when no plan can. `sr status --why` prints the order and the reason for each account. An idle account with a full week is not kept for its last day: two days from its roll it takes its number of sessions already (§110).
+A new session goes to the account whose budget is lost first: when its week rolls, or when its saved reset expires (§146). Accounts whose weeks end in the same half of their last day share the new sessions by what each has left. An account takes `chats_per_account` sessions as a rule and up to `most_chats_per_account` when it has to be spent ([Settings](#settings)), fewer on a smaller plan. A warm session stays. An API key, and a Codex seat that is billed by use, take a session only when no plan can. `sr status --why` prints the order and the reason for each account. An idle account with a full week is not kept for its last day: two days from its roll it takes its number of sessions already (§110).
 
 ### An unstarted week is started at once
 
@@ -914,11 +914,11 @@ Until December 2026 the settings stood in the environment and flags of the servi
 | `claim_resets` | `false` | Whether a saved reset is claimed, or only logged ([Automatic resets](#automatic-resets)). |
 | `start_codex_weeks` | `false` | Whether the daemon starts a Codex week that has not begun (§90). |
 | `spare_scarce_models` | `auto` | Whether chats on other models leave alone the week that a model with a limit of its own (Fable) still needs: `auto`, as far as it runs short, `on`, always, `off`, never. Fable becomes Opus when no account has any left, whatever this says. |
-| `memory` | 60% of a Linux machine's, no limit on a Mac | Go's limit for the process, such as `2500MiB`. |
-| `turns` | 6 | Turns at once on one account, before the daemon tunes it. |
 | `claude_code_version`, `log_level` | the built-in one, `info` | The version named in calls about resets. `debug` for more lines. |
 | `accounts.<name>` | | `keep`, a share of the week held back for you (§60). `pinned_only`, for pinned sessions only (§98). `turns`, its own number. |
 | `boxes` | none | Each with `name`, `address`, `pin`, `token` for turns, `admin_token` for commands, and if wanted `near` (its Tailscale address), `shares_clients` (§153) and `ssh` (what ssh calls it, for `sr update --everywhere`, where that is not its name). One of the two tokens is enough for its half. |
+
+The numbers that the daemon goes by, such as `chats_per_account`, `last_day` or `memory`, stand in a second table of `sr config`, each with its default, its bounds and what it does. That is `Numbers` in `internal/config/numbers.go`, and no other list of them exists. For example `sr config set chats_per_account 24`, or `sr config set last_day 36h`.
 
 Boxes and turns count within two seconds, the rest with the next worker: a deploy, or the command that `sr config set` prints. On a supervised machine do not run `sr daemon restart` for it: that cuts every agent.
 
@@ -926,7 +926,7 @@ A new `token` is taken at once. Each one before it stays good on this machine un
 
 To cut a box off, take its entry out of the file (`sr box remove <name>`) or blank its `token`. Nothing goes there from then on, and with a blank `token` `sr config set` and `sr box` write nothing until it has one again. That is the only way to take a machine off its boxes: `remote.key` is read no more, so a machine that lost its key uses the boxes of its file. A slip in its entry, such as a wrong pin, cuts nothing until the daemon starts again.
 
-An unknown key or a bad value is named, and its default counts. `sr config set` and `sr box` then write nothing until it is corrected, since they would drop it. Behind another program that writes the file they wait ten seconds and say so. While the file cannot be read at all, or is gone, the running daemon goes on with what it read last, and a new worker starts on the last good copy (`config.last-good.json`). A change while it is gone begins with that copy, so to begin anew remove both. `sr status`, `sr doctor` and `settings` in the health body say so. Without a copy, a file that cannot be read stops the start. Until the supervisor reads the file itself, an address that the service opens is served beside the file's, and it opens the Claude socket that its own environment names.
+An unknown key or a bad value is named, by `sr status` and `sr config` too. In place of a bad value the last good one counts, for the running daemon and for the next. `sr config unset <key>` takes out a key that is no setting. `sr config set` and `sr box` then write nothing until it is corrected, since they would drop it. Behind another program that writes the file they wait ten seconds and say so. While the file cannot be read at all, or is gone, the running daemon goes on with what it read last, and a new worker starts on the last good copy (`config.last-good.json`). A change while it is gone begins with that copy, so to begin anew remove both. `sr status`, `sr doctor` and `settings` in the health body say so. Without a copy, a file that cannot be read stops the start. Until the supervisor reads the file itself, an address that the service opens is served beside the file's, and it opens the Claude socket that its own environment names.
 
 Each caller from another machine has a named token of its own (`subrouter token mint`). There is no shared one. A web page on this machine, or an app that sends an `Origin`, needs one too, and so does whoever reaches the daemon here under a host name that it does not know.
 

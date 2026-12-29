@@ -56,12 +56,12 @@ func TestWhatABoxSaysWhenItIsToldToTakeAChat(t *testing.T) {
 			s := Server{PeerSet: boxes(pool, other), Logger: slog.New(slog.DiscardHandler)}
 			waitsFor(time.Second).on(&s)
 			r := forwardRequest(t, http.MethodPost, "/v1/messages", []byte(`{}`))
-			brought := &relayTurn{here: true, front: true, reaches: map[string]bool{pool.forFront().Pin: true}, came: time.Now().Add(-relay.AskFor)}
+			brought := &relayTurn{here: true, front: true, reaches: map[string]bool{pool.forFront().Pin: true}, came: time.Now().Add(-relay.AskFor())}
 			r = r.WithContext(context.WithValue(r.Context(), relayTurnKey{}, brought))
 			key := session.ScopedSessionKey("claude", "s")
-			other.delegations.set(key, time.Now(), PeerHoldIdleTTL, "b", "other") // from before
+			other.delegations.set(key, time.Now(), warmSessionIdleTTL(), "b", "other") // from before
 			if lives {
-				pool.delegations.set(key, time.Now(), PeerHoldIdleTTL, "a", pool.name())
+				pool.delegations.set(key, time.Now(), warmSessionIdleTTL(), "a", pool.name())
 			}
 
 			out := s.handTo(pool, r, "claude", "s", "/v1/messages", "", "a")

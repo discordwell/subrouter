@@ -159,7 +159,7 @@ func TestNoChatIsPlacedOnASilentStore(t *testing.T) {
 		"it leaves a spent account": {[]selectacct.Score{claudeScore("a", 0.9, 0.9), claudeScore("b", 0.3, 0.9), claudeScore("c", 0.6, 0)}, "c", 0, "", "b", "a"},
 		"its client prefers a":      {[]selectacct.Score{claudeScore("a", 0.3, 0.9), claudeScore("b", 0.9, 0.9)}, "", 0, "a", "b", "a"},
 		"it is cold, and goes where a new one would": {[]selectacct.Score{claudeScore("a", 0.95, 0.95), claudeScore("b", 0.9, 0.9), claudeScore("c", 0.1, 0.9)},
-			"c", warmSessionIdleTTL + time.Minute, "", "b", "a"},
+			"c", warmSessionIdleTTL() + time.Minute, "", "b", "a"},
 	} {
 		for _, silent := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, silent %v", name, silent), func(t *testing.T) {
@@ -193,7 +193,7 @@ func TestAColdChatStaysOnASilentStoreWhereNobodyIsBetter(t *testing.T) {
 	quiet := newPlacementRig(t, []string{"b", "c"}, claudeScore("b", 0.9, 0.9), claudeScore("c", 0.1, 0.9))
 	quiet.silence(t, "b", true)
 	quiet.pin(t, "s2", "b")
-	markIdle(quiet.active, "s2", warmSessionIdleTTL+time.Minute)
+	markIdle(quiet.active, "s2", warmSessionIdleTTL()+time.Minute)
 	quiet.wantServed(t, quiet.turn(t, "s2"), "s2", "b")
 	// Every store is silent, and c's has recovered since.
 	all := newPlacementRig(t, []string{"a", "b", "c"},
@@ -202,7 +202,7 @@ func TestAColdChatStaysOnASilentStoreWhereNobodyIsBetter(t *testing.T) {
 	all.silence(t, "b", false)
 	all.silence(t, "c", true)
 	all.pin(t, "s3", "c")
-	markIdle(all.active, "s3", warmSessionIdleTTL+time.Minute)
+	markIdle(all.active, "s3", warmSessionIdleTTL()+time.Minute)
 	all.wantServed(t, all.turn(t, "s3"), "s3", "c")
 }
 

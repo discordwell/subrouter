@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/discordwell/subrouter/internal/budget"
 	"github.com/discordwell/subrouter/internal/config"
 )
 
@@ -46,7 +45,7 @@ func defaultAdmissionLimits() admissionLimits {
 		Queue:       defaultAdmissionQueue,
 		SpillQueue:  defaultAdmissionSpillQueue,
 		ClosedQueue: defaultAdmissionQueue / 4,
-		Tune:        admissionTune{On: true, Min: 4, Max: budget.MostSessions},
+		Tune:        admissionTune{On: true, Min: 4, Max: config.InForce().MostChats()},
 	}
 }
 

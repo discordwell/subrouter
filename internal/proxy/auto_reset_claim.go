@@ -497,7 +497,7 @@ func (s Server) startAutoResetClaim(account accounts.Account, f autoResetFacts, 
 		Meters: autoResetClaimMeters(kind, f), StartedAt: f.now}
 	if f.moment == autoResetBeforeExpiry {
 		reading := f.readings[kind.meter()]
-		claim.early = reading.left >= autoResetNearEmptyLeft
+		claim.early = reading.left >= autoResetNearEmptyLeft()
 		claim.latch.BackUsed = backUsedAfter(reading, f.now)
 		claim.latch.BelowLimit = f.next.belowLimit
 	}
@@ -653,8 +653,8 @@ func (s Server) autoResetClaimClaude(account accounts.Account, running *autoRese
 				return fmt.Errorf("the live reading before the claim no longer says %s is at least 99.5%% used", f.readingMeter.words())
 			}
 			meter := f.next.kind.meter()
-			if left, read := live[meter]; f.nearEmpty && (!read || left.left >= autoResetNearEmptyLeft) {
-				return fmt.Errorf("refused by the under-1-percent condition on the live reading of %s before the claim", meter.words())
+			if left, read := live[meter]; f.nearEmpty && (!read || left.left >= autoResetNearEmptyLeft()) {
+				return fmt.Errorf("refused by claim_under on the live reading of %s before the claim", meter.words())
 			}
 		}
 		return f.holdBeforeSend(live, memory.clock())
@@ -715,8 +715,8 @@ func (s Server) autoResetClaimCodex(account accounts.Account, running *autoReset
 		if f.moment == autoResetOnAReading && (!read || (1-week.left)*100 < autoResetReadingUsed) {
 			return errors.New("the live reading before the consume no longer says the week is at least 99.5% used")
 		}
-		if f.nearEmpty && (!read || week.left >= autoResetNearEmptyLeft) {
-			return errors.New("refused by the under-1-percent condition on the live reading before the consume")
+		if f.nearEmpty && (!read || week.left >= autoResetNearEmptyLeft()) {
+			return errors.New("refused by claim_under on the live reading before the consume")
 		}
 		if credit.ID != f.next.id && f.worth != nil {
 			// The credit that the decision went by is gone, and this one may last for weeks.

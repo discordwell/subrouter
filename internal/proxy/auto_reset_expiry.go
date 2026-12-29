@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // No saved reset is lost to its expiry (PATCHES §142). An unused reset is gone
@@ -28,13 +29,6 @@ const autoResetBeforeExpiry autoResetMoment = "expiry"
 const autoResetNotClaimedMessage = "auto reset: a saved reset is about to expire and is not claimed"
 
 const (
-	// autoResetExpiryLead is how long before its expiry a reset is claimed. A
-	// claim that sent nothing, or that the provider refused (§160.2), is tried again
-	// after autoResetClaimFloor, so an hour holds six tries, and an outage of 50
-	// minutes leaves one. A longer lead costs budget: what the account burns
-	// after the claim is not given back, 0.6% of a week an hour on pace and 4.7%
-	// at the fastest seen.
-	autoResetExpiryLead = time.Hour
 	// autoResetLastMinutes is how long before its expiry a reset is claimed on
 	// the last answered reading when no fresh one can be had (§169). It holds two
 	// tries for each account.
@@ -45,10 +39,15 @@ const (
 )
 
 // aboutToExpire reads a reset's expiry, and reports whether it is still ahead
-// of now by autoResetExpiryLead at most. A reset with no date never is.
+// of now by claim_before_expiry at most. A reset with no date never is. A
+// claim that sent nothing, or that the provider refused (§160.2), is tried again
+// after autoResetClaimFloor, so an hour holds six tries, and an outage of 50
+// minutes leaves one. A longer lead costs budget: what the account burns
+// after the claim is not given back, 0.6% of a week an hour on pace and 4.7%
+// at the fastest seen.
 func aboutToExpire(expiresAt string, now time.Time) (time.Time, bool) {
 	expires, dated := accounts.HeldReset{ExpiresAt: expiresAt}.Expires()
-	return expires, dated && expires.After(now) && expires.Sub(now) <= autoResetExpiryLead
+	return expires, dated && expires.After(now) && expires.Sub(now) <= config.InForce().ClaimBeforeExpiry.Duration
 }
 
 // inLastMinutes reports a reset that expires in autoResetLastMinutes at most.
@@ -132,7 +131,7 @@ func (f autoResetFacts) checkBeforeExpiry(live map[autoResetMeter]autoResetReadi
 	restarts, known := f.next.kind.restartsClock().Restarts()
 	switch {
 	case !soon:
-		return fmt.Errorf("the reset it would spend expires at %q, not in the next %s", expiresAt, shortDuration(autoResetExpiryLead))
+		return fmt.Errorf("the reset it would spend expires at %q, not in the next %s", expiresAt, shortDuration(config.InForce().ClaimBeforeExpiry.Duration))
 	case old && known && !restarts:
 		return nil
 	case !read:

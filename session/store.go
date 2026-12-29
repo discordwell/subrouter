@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
@@ -33,21 +34,17 @@ const UserEmailRetention = 30 * 24 * time.Hour
 // yesterday, which the 512-entry prune then read as the oldest in the store.
 const sessionActivityWriteInterval = 10 * time.Minute
 
-// WarmSessionWindow is how long after its last turn a session is still warm:
-// the upstream prompt-cache lifetime (PATCHES.md sections 20, 21 and 67), for
-// Codex and Claude sessions alike. The proxy's warm rule reads it
-// (warmSessionIdleTTL).
-const WarmSessionWindow = 60 * time.Minute
-
-// WarmAssignmentRetention is the age below which the MaxRetainedAssignments
-// prune never drops an assignment. A warm session moves only when its account
+// warmAssignmentRetention is the age below which the MaxRetainedAssignments
+// prune never drops an assignment: for as long as its chat stays warm. A warm session moves only when its account
 // is evicted; losing its assignment to a size cap would re-pick it cold, which
 // is a move that is not an eviction. The write interval and timesSavedWithin
 // are added because a persisted UpdatedAt lags the last turn by up to that
 // much. If more than
 // MaxRetainedAssignments assignments are warm at once, the store keeps them
 // all: the bound yields to the warm rule, never the other way round.
-const WarmAssignmentRetention = WarmSessionWindow + sessionActivityWriteInterval + timesSavedWithin
+func warmAssignmentRetention() time.Duration {
+	return config.InForce().ChatStaysWarm.Duration + sessionActivityWriteInterval + timesSavedWithin
+}
 
 // answeredWriteInterval coalesces NoteAnswered's writes, as
 // sessionActivityWriteInterval does Touch's: a session answered every few
@@ -92,7 +89,7 @@ type Served struct {
 func (a Assignment) Warm(now time.Time) map[string]Served {
 	warm := map[string]Served{}
 	for model, served := range a.Models {
-		if now.Sub(served.At) < WarmSessionWindow {
+		if now.Sub(served.At) < config.InForce().ChatStaysWarm.Duration {
 			warm[model] = served
 		}
 	}
@@ -443,7 +440,7 @@ func (s *Store) sweepLocked() {
 	s.swept, s.crowded = time.Now(), false
 	now := time.Now().UTC()
 	for key, used := range s.lastUsed {
-		if now.Sub(used) >= WarmAssignmentRetention {
+		if now.Sub(used) >= warmAssignmentRetention() {
 			delete(s.lastUsed, key)
 		}
 	}
@@ -458,9 +455,9 @@ func (s *Store) sweepLocked() {
 
 // pruneLocked bounds the store to MaxRetainedAssignments, dropping the least
 // recently used first. It never drops an assignment used within
-// WarmAssignmentRetention -- by its persisted UpdatedAt or by this process's
+// warmAssignmentRetention -- by its persisted UpdatedAt or by this process's
 // in-memory lastUsed -- even when that leaves the store over the cap (see
-// WarmAssignmentRetention).
+// warmAssignmentRetention).
 func (s *Store) pruneLocked() {
 	if s.crowded || len(s.data.rows) <= MaxRetainedAssignments {
 		return
@@ -485,7 +482,7 @@ func (s *Store) pruneLocked() {
 		return entries[i].lastUsed.After(entries[j].lastUsed)
 	})
 	for _, stale := range entries[MaxRetainedAssignments:] {
-		if now.Sub(stale.lastUsed) < WarmAssignmentRetention {
+		if now.Sub(stale.lastUsed) < warmAssignmentRetention() {
 			// Warm. Everything ranked above it is at least as recent, so the
 			// warm set alone exceeds the cap; keep it rather than move a warm
 			// session cold.

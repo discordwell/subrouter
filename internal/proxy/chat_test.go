@@ -193,7 +193,7 @@ func TestATurnIsServedWithoutTheRecordOfItsChoice(t *testing.T) {
 	}
 	box.store, box.server.Sessions = store, store
 	box.pin(t, askedChat, "roomy")
-	markIdle(box.active, askedChat, warmSessionIdleTTL+time.Minute)
+	markIdle(box.active, askedChat, warmSessionIdleTTL()+time.Minute)
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
 	}

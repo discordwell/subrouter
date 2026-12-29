@@ -846,7 +846,7 @@ func TestE2EColdSessionIsRerankedAcrossEveryPoolAndAWarmOneIsNot(t *testing.T) {
 		if _, err := laptop.store.Put("claude", "s1", "fifteen", ""); err != nil {
 			t.Fatal(err)
 		}
-		markIdle(laptop.active, "s1", warmSessionIdleTTL+time.Minute)
+		markIdle(laptop.active, "s1", warmSessionIdleTTL()+time.Minute)
 		got := laptop.turn(t, "s1")
 		if got.Status != http.StatusOK || got.ServedBy != "chip-5" {
 			t.Fatalf("status %d served by %q; a cold session is ranked against the box", got.Status, got.ServedBy)
@@ -887,16 +887,16 @@ func TestE2EColdSessionIsRerankedAcrossEveryPoolAndAWarmOneIsNot(t *testing.T) {
 		box := e2eIncidentBox(t)
 		laptop := newE2ELaptop(t, e2eIncidentLocal(), box.newPool())
 		key := session.ScopedSessionKey("claude", "s1")
-		lapsed := time.Now().Add(-(warmSessionIdleTTL + 10*time.Minute))
-		laptop.server.firstPeer().delegations.set(key, lapsed, PeerHoldIdleTTL, "chip-5", laptop.server.firstPeer().name())
+		lapsed := time.Now().Add(-(warmSessionIdleTTL() + 10*time.Minute))
+		laptop.server.firstPeer().delegations.set(key, lapsed, warmSessionIdleTTL(), "chip-5", laptop.server.firstPeer().name())
 		if _, err := box.store.Put("claude", "s1", "chip-5", ""); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := laptop.store.Put("claude", "s1", "fifteen", ""); err != nil {
 			t.Fatal(err)
 		}
-		markIdle(laptop.active, "s1", warmSessionIdleTTL+10*time.Minute)
-		markIdle(box.active, "s1", warmSessionIdleTTL+10*time.Minute)
+		markIdle(laptop.active, "s1", warmSessionIdleTTL()+10*time.Minute)
+		markIdle(box.active, "s1", warmSessionIdleTTL()+10*time.Minute)
 		defer box.live(t, "chip-5")() // since then chip-5 took its one allowed session
 		e2ePrime(t, laptop.server.firstPeer())
 		if _, held := e2eHold(laptop.server.firstPeer(), "s1"); held {

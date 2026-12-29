@@ -103,7 +103,7 @@ var needOfASpentPool = MeterNeed{Answer: ResetNeedYes, Window: "1h", Pressure: m
 func hasRoom(meter autoResetMeter, readings map[autoResetMeter]autoResetReading, now time.Time) bool {
 	spent := func(meter autoResetMeter) bool {
 		reading, read := readings[meter]
-		return read && reading.left < autoResetNearEmptyLeft && reading.roll.Sub(now) > codexFiveHourWindow
+		return read && reading.left < autoResetNearEmptyLeft() && reading.roll.Sub(now) > codexFiveHourWindow
 	}
 	return !spent(autoResetWeek) && !spent(meter)
 }

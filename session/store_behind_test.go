@@ -124,7 +124,7 @@ func TestDaemonsThatSaveBehindLoseNothingOfEachOthers(t *testing.T) {
 				t.Fatalf("world %d: the two daemons left\n%s\nwriting at once leaves\n%s\nand its sessions encode as\n%s", world, got, want, plain)
 			}
 			seed(t, atOnce, MaxRetainedAssignments+20)
-			time.Sleep(WarmAssignmentRetention + time.Hour)
+			time.Sleep(warmAssignmentRetention() + time.Hour)
 			recount(atOnce) // of those that nobody used for so long, the oldest are dropped
 		})
 	}
