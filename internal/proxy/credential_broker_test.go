@@ -1,736 +1,244 @@
 package proxy
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
-	"github.com/discordwell/subrouter/account"
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
-	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 	"github.com/gorilla/websocket"
 )
+
+// A machine of a team has no logins of its own. It borrows one for a turn, sends the turn itself, and tells the team's server what the
+// provider answered.
 
 type fakeCredentialBroker struct {
 	lease       broker.Lease
 	leaseErr    error
-	leaseInputs chan broker.LeaseRequest
+	leaseInputs chan broker.LeaseRequest // if somebody waits for them
 	reports     chan broker.LeaseOutcome
-	reportBlock chan struct{}
-	invalidated chan string
+
+	mu      sync.Mutex
+	asked   []broker.LeaseRequest
+	told    []broker.LeaseReport
+	dropped []string
 }
 
-func (b *fakeCredentialBroker) Lease(
-	_ context.Context,
-	input broker.LeaseRequest,
-) (broker.Lease, error) {
+func (b *fakeCredentialBroker) Lease(_ context.Context, input broker.LeaseRequest) (broker.Lease, error) {
+	b.mu.Lock()
+	b.asked = append(b.asked, input)
+	b.mu.Unlock()
 	if b.leaseInputs != nil {
 		b.leaseInputs <- input
 	}
 	return b.lease, b.leaseErr
 }
 
-func (b *fakeCredentialBroker) Report(
-	ctx context.Context,
-	_ string,
-	report broker.LeaseReport,
-) error {
-	if b.reportBlock != nil {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-b.reportBlock:
-		}
+func (b *fakeCredentialBroker) Report(_ context.Context, _ string, report broker.LeaseReport) error {
+	b.mu.Lock()
+	b.told = append(b.told, report)
+	b.mu.Unlock()
+	if b.reports != nil {
+		b.reports <- report.Outcome
 	}
-	b.reports <- report.Outcome
 	return nil
 }
 
 func (b *fakeCredentialBroker) InvalidateLease(leaseID string) {
-	if b.invalidated != nil {
-		b.invalidated <- leaseID
-	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.dropped = append(b.dropped, leaseID)
 }
 
-func TestCredentialBrokerKeepsProviderTrafficOnLocalProxy(t *testing.T) {
-	const requestBody = `{"model":"gpt-5","input":"local egress"}`
-	upstreamBody := make(chan string, 1)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("Authorization"); got != "Bearer leased-access" {
-			t.Errorf("authorization = %q", got)
-		}
-		if got := r.Header.Get("ChatGPT-Account-ID"); got != "provider-account" {
-			t.Errorf("ChatGPT account = %q", got)
-		}
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Errorf("read upstream body: %v", err)
-		}
-		upstreamBody <- string(body)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ok":true}`))
-	}))
-	defer upstream.Close()
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	leased := &fakeCredentialBroker{
-		lease: broker.Lease{
-			ID: "lease-a",
-			Account: account.Account{
-				ID:        "shared-a",
-				Provider:  account.ProviderCodex,
-				AuthMode:  account.AuthModeOAuth,
-				Token:     "leased-access",
-				AccountID: "provider-account",
-			},
-			ExpiresAt: time.Now().Add(5 * time.Minute),
-		},
-		leaseInputs: make(chan broker.LeaseRequest, 1),
-		reports:     make(chan broker.LeaseOutcome, 1),
-	}
-	var localRefreshCalls atomic.Int32
-	handler := Server{
-		CodexUpstream:    upstreamURL,
-		APIUpstream:      upstreamURL,
-		CredentialBroker: leased,
-		RefreshAccountFn: func(
-			context.Context,
-			accounts.Account,
-		) (accounts.Account, error) {
-			localRefreshCalls.Add(1)
-			return accounts.Account{}, nil
-		},
-		MaxBodyBytes: 1 << 20,
-	}.Handler()
-
-	request := requestFromHere(
-		http.MethodPost,
-		"http://127.0.0.1:31415/v1/responses",
-		bytes.NewBufferString(requestBody),
-	)
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Subrouter-Agent", "codex")
-	request.Header.Set("X-Subrouter-Session", "session-local")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-
-	if response.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
-	}
-	if localRefreshCalls.Load() != 0 {
-		t.Fatalf("local refresh called %d times", localRefreshCalls.Load())
-	}
-	select {
-	case got := <-upstreamBody:
-		if got != requestBody {
-			t.Fatalf("upstream body = %q, want %q", got, requestBody)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("provider upstream did not receive the request")
-	}
-	select {
-	case input := <-leased.leaseInputs:
-		if input.SessionID != "session-local" ||
-			input.Provider != account.ProviderCodex {
-			t.Fatalf("lease input = %+v", input)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("central broker was not asked for an access lease")
-	}
-	select {
-	case outcome := <-leased.reports:
-		if outcome != broker.LeaseSuccess {
-			t.Fatalf("lease outcome = %q", outcome)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("lease outcome was not reported")
-	}
+func (b *fakeCredentialBroker) heard() (told []broker.LeaseReport, dropped []string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.told), slices.Clone(b.dropped)
 }
 
-func TestCredentialBrokerKeepsForcedAndPreferredAccountSignalsDistinct(t *testing.T) {
-	tests := []struct {
-		name       string
-		header     string
-		wantPrefer string
-		wantForce  string
+func borrowed(account accounts.Account) *fakeCredentialBroker {
+	return &fakeCredentialBroker{lease: broker.Lease{ID: "the-lease", Account: account, ExpiresAt: time.Now().Add(5 * time.Minute)}}
+}
+
+// What a turn asks for: a wish for an account is no pin, and a door of ChatGPT takes no key. Where the team's server lends nothing, no
+// key of this machine pays instead.
+func TestWhatATurnAsksTheTeamFor(t *testing.T) {
+	const codex, claude = accounts.ProviderCodex, accounts.ProviderClaude
+	for _, row := range []struct {
+		path, model, header string
+		want                broker.LeaseRequest
 	}{
-		{name: "preferred", header: "X-Subrouter-Preferred-Account-ID", wantPrefer: "claude-a"},
-		{name: "forced", header: "X-Subrouter-Account-ID", wantForce: "claude-a"},
-	}
-	for _, testCase := range tests {
-		t.Run(testCase.name, func(t *testing.T) {
-			leased := &fakeCredentialBroker{
-				leaseErr:    errors.New("selection stopped after capture"),
-				leaseInputs: make(chan broker.LeaseRequest, 1),
-				reports:     make(chan broker.LeaseOutcome, 1),
-			}
-			handler := Server{CredentialBroker: leased, MaxBodyBytes: 1 << 20}.Handler()
-			request := requestFromHere(
-				http.MethodPost,
-				"http://127.0.0.1:31415/v1/messages",
-				bytes.NewBufferString(`{"model":"claude-opus-4"}`),
-			)
-			request.Header.Set("X-Subrouter-Agent", "claude")
-			request.Header.Set("X-Subrouter-Session", "session-a")
-			request.Header.Set(testCase.header, "claude-a")
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			if response.Code != http.StatusServiceUnavailable {
-				t.Fatalf("status = %d, want 503", response.Code)
-			}
-			select {
-			case input := <-leased.leaseInputs:
-				if input.PreferAccountID != testCase.wantPrefer || input.ForceAccountID != testCase.wantForce {
-					t.Fatalf("lease routing signals = prefer %q force %q, want prefer %q force %q",
-						input.PreferAccountID, input.ForceAccountID, testCase.wantPrefer, testCase.wantForce)
-				}
-			case <-time.After(time.Second):
-				t.Fatal("central broker did not receive the lease request")
-			}
-		})
-	}
-}
-
-func TestTypedNilCredentialBrokerUsesLocalAccounts(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("Authorization"); got != "Bearer local-access" {
-			t.Fatalf("Authorization = %q, want local account token", got)
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer upstream.Close()
-
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var nilBroker *broker.Client
-	sessionStore, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := Server{
-		CodexUpstream: upstreamURL,
-		Accounts: []accounts.Account{{
-			ID:       "local-account",
-			Provider: accounts.ProviderCodex,
-			AuthMode: accounts.AuthModeOAuth,
-			Token:    "local-access",
-		}},
-		CredentialBroker: nilBroker,
-		Sessions:         sessionStore,
-		Scheduler:        selectacct.NewScheduler(nil),
-		MaxBodyBytes:     1 << 20,
-	}.Handler()
-	subrouter := httptest.NewServer(handler)
-	defer subrouter.Close()
-
-	response, err := http.Post(
-		subrouter.URL+"/v1/responses",
-		"application/json",
-		strings.NewReader(`{"model":"gpt-5.6-sol","input":"hello"}`),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusNoContent {
-		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusNoContent)
-	}
-}
-
-func TestClaudeLeaseOutcomesHonorUnifiedQuotaHeaders(t *testing.T) {
-	for _, test := range []struct {
-		name             string
-		status           int
-		unifiedStatus    string
-		wantOutcome      broker.LeaseOutcome
-		wantInvalidation bool
-	}{
-		{
-			name:             "rejected 200 is exhausted",
-			status:           http.StatusOK,
-			unifiedStatus:    "rejected",
-			wantOutcome:      broker.LeaseRateLimited,
-			wantInvalidation: true,
-		},
-		{
-			name:             "allowed warning 429 rotates within the model pool",
-			status:           http.StatusTooManyRequests,
-			unifiedStatus:    "allowed_warning",
-			wantOutcome:      broker.LeaseRateLimited,
-			wantInvalidation: true,
-		},
-		{
-			name:             "rejected server error remains quota exhaustion",
-			status:           http.StatusInternalServerError,
-			unifiedStatus:    "rejected",
-			wantOutcome:      broker.LeaseRateLimited,
-			wantInvalidation: true,
-		},
+		{"/v1/responses", "gpt-5", "", broker.LeaseRequest{Provider: codex}},
+		{"/backend-api/codex/responses", "gpt-5", "", broker.LeaseRequest{Provider: codex, RequiredAuthMode: accounts.AuthModeOAuth}},
+		{"/v1/messages", "claude-opus-4", "X-Subrouter-Preferred-Account-ID", broker.LeaseRequest{Provider: claude, PreferAccountID: "ann"}},
+		{"/v1/messages", "claude-opus-4", "X-Subrouter-Account-ID", broker.LeaseRequest{Provider: claude, ForceAccountID: "ann"}},
+		{"/v1/messages", "claude-fable-5", "", broker.LeaseRequest{Provider: claude}},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			upstream := httptest.NewServer(http.HandlerFunc(
-				func(w http.ResponseWriter, _ *http.Request) {
-					w.Header().Set(
-						"anthropic-ratelimit-unified-status",
-						test.unifiedStatus,
-					)
-					w.WriteHeader(test.status)
-				},
-			))
-			defer upstream.Close()
-			upstreamURL, err := url.Parse(upstream.URL)
-			if err != nil {
-				t.Fatal(err)
-			}
-			leased := &fakeCredentialBroker{
-				lease: broker.Lease{
-					ID: "lease-claude",
-					Account: account.Account{
-						ID:       "shared-claude",
-						Provider: account.ProviderClaude,
-						AuthMode: account.AuthModeOAuth,
-						Token:    "leased-access",
-					},
-					ExpiresAt: time.Now().Add(5 * time.Minute),
-				},
-				leaseInputs: make(chan broker.LeaseRequest, 1),
-				reports:     make(chan broker.LeaseOutcome, 1),
-				invalidated: make(chan string, 1),
-			}
-			handler := Server{
-				ClaudeUpstream:   upstreamURL,
-				CredentialBroker: leased,
-				MaxBodyBytes:     1 << 20,
-			}.Handler()
-			response := httptest.NewRecorder()
-			request := requestFromHere(
-				http.MethodPost,
-				"http://127.0.0.1:31415/v1/messages",
-				bytes.NewBufferString(`{"model":"claude-opus"}`),
-			)
-			request.Header.Set("X-Subrouter-Agent", "claude")
-			handler.ServeHTTP(response, request)
-
-			select {
-			case outcome := <-leased.reports:
-				if outcome != test.wantOutcome {
-					t.Fatalf(
-						"outcome = %q, want %q",
-						outcome,
-						test.wantOutcome,
-					)
-				}
-			case <-time.After(time.Second):
-				t.Fatal("lease outcome was not reported")
-			}
-			select {
-			case leaseID := <-leased.invalidated:
-				if !test.wantInvalidation {
-					t.Fatalf("transient response invalidated %q", leaseID)
-				}
-			default:
-				if test.wantInvalidation {
-					t.Fatal("exhausted Claude lease was not invalidated")
-				}
-			}
-		})
-	}
-}
-
-func TestChatGPTBackendRequestsRequireOAuthLease(t *testing.T) {
-	leased := &fakeCredentialBroker{
-		leaseErr:    errors.New("stop after lease selection"),
-		leaseInputs: make(chan broker.LeaseRequest, 1),
-		reports:     make(chan broker.LeaseOutcome, 1),
-	}
-	handler := Server{
-		CredentialBroker: leased,
-		MaxBodyBytes:     1 << 20,
-	}.Handler()
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(
-		response,
-		requestFromHere(
-			http.MethodPost,
-			"http://127.0.0.1:31415/backend-api/codex/responses",
-			bytes.NewBufferString(`{"model":"gpt-5"}`),
-		),
-	)
-
-	select {
-	case input := <-leased.leaseInputs:
-		if input.RequiredAuthMode != account.AuthModeOAuth {
-			t.Fatalf(
-				"required auth mode = %q, want oauth",
-				input.RequiredAuthMode,
-			)
+		team := &fakeCredentialBroker{leaseErr: errors.New("the team's server lends nothing")}
+		handler := Server{CredentialBroker: team, MaxBodyBytes: 1 << 20, ClaudeFableAPIKey: "of-this-machine", Transport: proxyRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			t.Errorf("%s %s went to %s without a loan", row.path, row.model, r.URL)
+			return nil, errors.New("not here")
+		})}.Handler()
+		r, w := requestFromHere(http.MethodPost, row.path, strings.NewReader(`{"model":"`+row.model+`","messages":[]}`)), httptest.NewRecorder()
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Subrouter-Session", "the-chat")
+		if row.header != "" {
+			r.Header.Set(row.header, "ann")
 		}
-	case <-time.After(time.Second):
-		t.Fatal("central broker was not asked for a credential lease")
+		handler.ServeHTTP(w, r)
+		if w.Code != http.StatusServiceUnavailable || len(team.asked) != 1 {
+			t.Errorf("%s = %d %s, and the team was asked %d times", row.path, w.Code, w.Body, len(team.asked))
+			continue
+		}
+		got := team.asked[0]
+		if got.SessionID != "the-chat" || !strings.HasPrefix(row.model, got.Model) || got.Provider != row.want.Provider ||
+			got.RequiredAuthMode != row.want.RequiredAuthMode || got.PreferAccountID != row.want.PreferAccountID || got.ForceAccountID != row.want.ForceAccountID {
+			t.Errorf("%s with %q asks for %+v, want %+v", row.path, row.header, got, row.want)
+		}
 	}
 }
 
-func TestCloudProxyRequiresTheSignedInUsersLocalToken(t *testing.T) {
-	var leaseCalls atomic.Int32
-	brokerClient := &fakeCredentialBroker{
-		leaseErr:    errors.New("must not be reached"),
-		reports:     make(chan broker.LeaseOutcome, 1),
-		leaseInputs: make(chan broker.LeaseRequest, 1),
-	}
-	handler := Server{
-		CredentialBroker: brokerClient,
-		LocalProxyToken:  "stack-local-token",
-		MaxBodyBytes:     1 << 20,
-	}.Handler()
-
-	for name, authorization := range map[string]string{
-		"missing": "",
-		"wrong":   "Bearer another-user",
+// What the provider's answer to a borrowed login means for a team: how it ended, what rests, and until when. A wrong scope takes a
+// whole account from everybody for one request's refusal. A refused login is given back, and the team told, before the agent has its
+// answer, or its next try would get the same login.
+func TestWhatTheTeamIsTold(t *testing.T) {
+	const claude, codex = accounts.ProviderClaude, accounts.ProviderCodex
+	const whole, quota = broker.LeaseCooldownAccount, broker.LeaseCooldownQuota
+	reset := strconv.FormatInt(time.Now().Add(2*time.Hour).Unix(), 10)
+	fableSpent := map[string]string{"Anthropic-Ratelimit-Unified-Status": "rejected", "Anthropic-Ratelimit-Unified-7d_oi-Status": "rejected", "Anthropic-Ratelimit-Unified-5h-Status": "allowed",
+		"Anthropic-Ratelimit-Unified-7d-Status": "allowed", "Anthropic-Ratelimit-Unified-Reset": reset}
+	for name, row := range map[string]struct {
+		login   accounts.Account
+		status  int
+		header  map[string]string
+		outcome broker.LeaseOutcome
+		scope   broker.LeaseCooldownScope
+		retry   time.Duration // 0 for no time
+	}{
+		"an answer":                           {login("a", codex), 200, nil, broker.LeaseSuccess, "", 0},
+		"a login that has ended":              {login("a", codex), 401, nil, broker.LeaseUnauthorized, "", 0},
+		"an error of the provider":            {login("a", codex), 500, nil, broker.LeaseProviderError, "", 0},
+		"Codex forbids one request":           {login("a", codex), 403, nil, broker.LeaseForbidden, quota, 0},
+		"Claude forbids the organization":     {login("a", claude), 403, nil, broker.LeaseForbidden, whole, 0},
+		"Claude forbids a key":                {apiKey("a", claude), 403, nil, broker.LeaseForbidden, quota, 0},
+		"a 403 that says Fable is spent":      {login("a", claude), 403, fableSpent, broker.LeaseRateLimited, quota, 2 * time.Hour},
+		"a 200 that says Fable is spent":      {login("a", claude), 200, fableSpent, broker.LeaseRateLimited, quota, 2 * time.Hour},
+		"a 500 that says all is spent":        {login("a", claude), 500, map[string]string{"Anthropic-Ratelimit-Unified-Status": "rejected"}, broker.LeaseRateLimited, whole, 0},
+		"a 403 of Cloudflare":                 {login("a", codex), 403, map[string]string{"Server": "cloudflare", "Cf-Mitigated": "challenge"}, broker.LeaseProviderError, "", 0},
+		"a 429 of Claude, for a moment":       {login("a", claude), 429, map[string]string{"Anthropic-Ratelimit-Unified-Status": "allowed_warning"}, broker.LeaseRateLimited, quota, 0},
+		"a 429 of Codex that names a time":    {login("a", codex), 429, map[string]string{"Retry-After": "120"}, broker.LeaseRateLimited, whole, 2 * time.Minute},
+		"a 429 of Codex that does not say it": {login("a", codex), 429, nil, broker.LeaseRateLimited, whole, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
-			request := httptest.NewRequest(
-				http.MethodPost,
-				"http://127.0.0.1:31415/v1/responses",
-				bytes.NewBufferString(`{"model":"gpt-5"}`),
-			)
-			if authorization != "" {
-				request.Header.Set("Authorization", authorization)
+			row.login.AccountID = "the-workspace"
+			sent := ""
+			team := borrowed(row.login)
+			handler := Server{
+				CodexUpstream: mustParseURL(t, "https://codex.test"), APIUpstream: mustParseURL(t, "https://codex.test"), ClaudeUpstream: mustParseURL(t, "https://claude.test"),
+				CredentialBroker: team, MaxBodyBytes: 1 << 20,
+				RefreshAccountFn: func(_ context.Context, account accounts.Account) (accounts.Account, error) {
+					t.Error("a borrowed login is renewed here")
+					return account, nil
+				},
+				Transport: proxyRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+					body, _ := io.ReadAll(r.Body)
+					sent = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ") + r.Header.Get("X-Api-Key") + " " + r.Header.Get("ChatGPT-Account-ID") + " " + string(body)
+					header := http.Header{"Content-Type": {"application/json"}}
+					for name, value := range row.header {
+						header.Set(name, value)
+					}
+					return &http.Response{StatusCode: row.status, Header: header, Body: io.NopCloser(strings.NewReader(`{}`)), Request: r}, nil
+				}),
+			}.Handler()
+			path, body, workspace := "/v1/responses", `{"model":"gpt-5","input":"hello"}`, "the-workspace"
+			if row.login.Provider == claude {
+				path, body, workspace = "/v1/messages", `{"model":"claude-opus-4-8","messages":[]}`, ""
 			}
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			if response.Code != http.StatusUnauthorized {
-				t.Fatalf("status = %d, want 401", response.Code)
+			r := requestFromHere(http.MethodPost, path, strings.NewReader(body))
+			r.Header.Set("Content-Type", "application/json")
+			handler.ServeHTTP(httptest.NewRecorder(), r)
+			if want := row.login.Token + " " + workspace + " " + body; sent != want {
+				t.Errorf("the provider got %q, want %q", sent, want)
 			}
-			select {
-			case <-brokerClient.leaseInputs:
-				leaseCalls.Add(1)
-			default:
+			refused := row.outcome != broker.LeaseSuccess && row.outcome != broker.LeaseProviderError
+			told, dropped := team.heard()
+			if refused && len(told) == 0 {
+				t.Fatal("the agent has its answer, and the team knows nothing yet")
+			}
+			eventually(t, "the team is told", func() bool { told, dropped = team.heard(); return len(told) > 0 })
+			if len(told) != 1 || told[0].Outcome != row.outcome || told[0].CooldownScope != row.scope || told[0].StatusCode != row.status || refused != slices.Equal(dropped, []string{"the-lease"}) {
+				t.Errorf("the team is told %+v, and %v is given back", told, dropped)
+			}
+			if wait := max(0, time.Until(told[0].RetryAt).Round(time.Minute)); row.retry != 0 && wait != row.retry || row.retry == 0 && row.outcome == broker.LeaseRateLimited && !told[0].RetryAt.IsZero() {
+				t.Errorf("the team is told that it rests until %s, want %s", told[0].RetryAt, row.retry)
 			}
 		})
 	}
-	if leaseCalls.Load() != 0 {
-		t.Fatalf("unauthorized callers reached broker %d times", leaseCalls.Load())
-	}
-
-	authorized := httptest.NewRequest(
-		http.MethodPost,
-		"http://127.0.0.1:31415/v1/responses",
-		bytes.NewBufferString(`{"model":"gpt-5"}`),
-	)
-	authorized.Header.Set("Authorization", "Bearer stack-local-token")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, authorized)
-	if response.Code != http.StatusServiceUnavailable {
-		t.Fatalf("authorized status = %d, want broker response 503", response.Code)
-	}
-	select {
-	case <-brokerClient.leaseInputs:
-	case <-time.After(time.Second):
-		t.Fatal("authorized caller did not reach broker")
-	}
 }
 
-func TestCredentialBrokerWaitsForCentralRefreshAfterUnauthorized(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "expired", http.StatusUnauthorized)
-	}))
-	defer upstream.Close()
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	reportBlock := make(chan struct{})
-	leased := &fakeCredentialBroker{
-		lease: broker.Lease{
-			ID: "lease-expired",
-			Account: account.Account{
-				ID:       "shared-a",
-				Provider: account.ProviderCodex,
-				AuthMode: account.AuthModeOAuth,
-				Token:    "expired-access",
-			},
-			ExpiresAt: time.Now().Add(5 * time.Minute),
-		},
-		leaseInputs: make(chan broker.LeaseRequest, 1),
-		reports:     make(chan broker.LeaseOutcome, 1),
-		reportBlock: reportBlock,
-		invalidated: make(chan string, 1),
-	}
-	handler := Server{
-		CodexUpstream:    upstreamURL,
-		APIUpstream:      upstreamURL,
-		CredentialBroker: leased,
-		MaxBodyBytes:     1 << 20,
-	}.Handler()
-	response := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		handler.ServeHTTP(
-			response,
-			requestFromHere(
-				http.MethodPost,
-				"http://127.0.0.1:31415/v1/responses",
-				bytes.NewBufferString(`{"model":"gpt-5"}`),
-			),
-		)
-	}()
-
-	select {
-	case leaseID := <-leased.invalidated:
-		if leaseID != "lease-expired" {
-			t.Fatalf("invalidated lease = %q", leaseID)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("failed lease was not invalidated")
-	}
-	select {
-	case <-done:
-		t.Fatal("proxy returned before central unauthorized handling completed")
-	case <-time.After(50 * time.Millisecond):
-	}
-
-	close(reportBlock)
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("proxy did not return after central handling completed")
-	}
-	if response.Code != http.StatusUnauthorized {
-		t.Fatalf("status = %d, want 401", response.Code)
-	}
-	select {
-	case outcome := <-leased.reports:
-		if outcome != broker.LeaseUnauthorized {
-			t.Fatalf("lease outcome = %q", outcome)
-		}
-	default:
-		t.Fatal("unauthorized outcome was not reported")
-	}
-}
-
-func TestCredentialBrokerReportsWebSocketUsageLimitBeforeClientReconnect(t *testing.T) {
-	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
+// On a socket the answer that says so is a message in the middle. The agent gets it as it is, since there is no other login to go on with.
+func TestTheTeamIsToldOfARefusalOnASocket(t *testing.T) {
+	for said, want := range map[string]broker.LeaseOutcome{
+		`{"type":"error","error":{"type":"usage_limit_reached","message":"The usage limit has been reached"}}`:                 broker.LeaseRateLimited,
+		`{"type":"error","error":{"type":"authentication_error","message":"Invalid authentication credentials"}}`:              broker.LeaseUnauthorized,
+		`{"type":"error","error":{"code":"invalid_token","message":"Invalid access token"}}`:                                   broker.LeaseUnauthorized,
+		`{"type":"response.completed","response":{"id":"r","status":"completed","usage":{"input_tokens":1,"total_tokens":1}}}`: "", // and nothing is given back
+	} {
+		upstream := httptest.NewServer(onSockets(func(string) []string { return []string{said} }))
+		defer upstream.Close()
+		team := borrowed(login("a", accounts.ProviderCodex))
+		daemon := httptest.NewServer(Server{Upstream: mustParseURL(t, upstream.URL), CredentialBroker: team, MaxBodyBytes: 1 << 20}.Handler())
+		defer daemon.Close()
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(daemon.URL, "http")+"/v1/responses", nil)
 		if err != nil {
-			t.Errorf("upgrade upstream: %v", err)
-			return
+			t.Fatal(err)
 		}
-		defer conn.Close()
-		if _, _, err := conn.ReadMessage(); err != nil {
-			t.Errorf("read upstream request: %v", err)
-			return
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-5"}`)); err != nil {
+			t.Fatal(err)
 		}
-		if err := conn.WriteMessage(
-			websocket.TextMessage,
-			[]byte(`{"type":"error","error":{"type":"usage_limit_reached","message":"The usage limit has been reached"}}`),
-		); err != nil {
-			t.Errorf("write upstream quota failure: %v", err)
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if _, got, err := conn.ReadMessage(); err != nil || string(got) != said {
+			t.Errorf("the agent gets %q, %v, want %q", got, err, said)
 		}
-	}))
-	defer upstream.Close()
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	leased := &fakeCredentialBroker{
-		lease: broker.Lease{
-			ID: "lease-websocket",
-			Account: account.Account{
-				ID:       "shared-codex",
-				Provider: account.ProviderCodex,
-				AuthMode: account.AuthModeOAuth,
-				Token:    "leased-access",
-			},
-			ExpiresAt: time.Now().Add(5 * time.Minute),
-		},
-		reports:     make(chan broker.LeaseOutcome, 2),
-		invalidated: make(chan string, 1),
-	}
-	subrouter := httptest.NewServer(Server{
-		Upstream:         upstreamURL,
-		CredentialBroker: leased,
-		MaxBodyBytes:     1 << 20,
-	}.Handler())
-	defer subrouter.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(subrouter.URL, "http") + "/v1/responses"
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create"}`)); err != nil {
-		t.Fatal(err)
-	}
-	// The broker hands back the same lease, so there is no alternate account:
-	// the quota filter delivers the upstream's own error rather than closing
-	// for a reconnect that would land on the same exhausted credential (the
-	// fork's WebSocket quota flow; upstream's unconditional 1012 is not taken).
-	// The lease outcome must be reported either way.
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if _, body, err := conn.ReadMessage(); err != nil {
-		t.Fatalf("read = %v, want the upstream quota error delivered when no alternate exists", err)
-	} else if !strings.Contains(string(body), "usage_limit_reached") {
-		t.Fatalf("client received %q, want the upstream quota error", body)
-	}
-
-	select {
-	case outcome := <-leased.reports:
-		if outcome != broker.LeaseRateLimited {
-			t.Fatalf("first websocket lease outcome = %q, want %q", outcome, broker.LeaseRateLimited)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("websocket quota failure was not reported")
-	}
-	select {
-	case leaseID := <-leased.invalidated:
-		if leaseID != "lease-websocket" {
-			t.Fatalf("invalidated lease = %q", leaseID)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("websocket quota failure did not invalidate the lease")
-	}
-}
-
-func TestCredentialUnauthorizedJSONRecognizesWebSocketAuthFailures(t *testing.T) {
-	for _, body := range []string{
-		`{"type":"error","error":{"type":"authentication_error","message":"Invalid authentication credentials"}}`,
-		`{"type":"error","error":{"code":"invalid_token","message":"Invalid access token"}}`,
-	} {
-		if !credentialUnauthorizedJSON([]byte(body)) {
-			t.Fatalf("websocket auth failure not recognized: %s", body)
-		}
-	}
-	if credentialUnauthorizedJSON([]byte(`{"type":"response.completed"}`)) {
-		t.Fatal("successful websocket response classified as an auth failure")
-	}
-}
-
-// What a provider's answer to a lent login means for a team's vault: how it ended, what rests, and until when. A wrong scope
-// takes a whole account from everybody for one request's refusal.
-func TestCredentialLeaseReport(t *testing.T) {
-	const claude, codex, oauth, key = accounts.ProviderClaude, accounts.ProviderCodex, accounts.AuthModeOAuth, accounts.AuthModeAPIKey
-	reset := time.Now().Add(2 * time.Hour).Truncate(time.Second)
-	header := func(pairs ...string) http.Header {
-		h := http.Header{}
-		for i := 0; i < len(pairs); i += 2 {
-			h.Set(pairs[i], pairs[i+1])
-		}
-		return h
-	}
-	fableSpent := header("anthropic-ratelimit-unified-status", "rejected", "anthropic-ratelimit-unified-7d_oi-status", "rejected", "anthropic-ratelimit-unified-5h-status", "allowed",
-		"anthropic-ratelimit-unified-7d-status", "allowed", "anthropic-ratelimit-unified-reset", strconv.FormatInt(reset.Unix(), 10))
-	for name, tc := range map[string]struct {
-		provider accounts.Provider
-		mode     accounts.AuthMode
-		status   int
-		header   http.Header
-		outcome  broker.LeaseOutcome
-		scope    broker.LeaseCooldownScope
-		retry    time.Duration // 0 for no time, -1 for any
-	}{
-		"Codex forbids one request":          {codex, oauth, 403, nil, broker.LeaseForbidden, broker.LeaseCooldownQuota, -1},
-		"Claude forbids the organization":    {claude, oauth, 403, nil, broker.LeaseForbidden, broker.LeaseCooldownAccount, -1},
-		"Claude forbids a key":               {claude, key, 403, nil, broker.LeaseForbidden, broker.LeaseCooldownQuota, -1},
-		"a 403 that says Fable is spent":     {claude, oauth, 403, fableSpent, broker.LeaseRateLimited, broker.LeaseCooldownQuota, 2 * time.Hour},
-		"a 200 that says Fable is spent":     {claude, oauth, 200, fableSpent, broker.LeaseRateLimited, broker.LeaseCooldownQuota, 2 * time.Hour},
-		"a 403 of Cloudflare":                {codex, oauth, 403, header("Server", "cloudflare", "Cf-Mitigated", "challenge"), broker.LeaseProviderError, "", 0},
-		"a 429 of Claude that names no time": {claude, oauth, 429, nil, broker.LeaseRateLimited, broker.LeaseCooldownQuota, 0},
-		"a 429 of Codex with a time":         {codex, oauth, 429, header("Retry-After", "120"), broker.LeaseRateLimited, broker.LeaseCooldownAccount, 2 * time.Minute},
-		"a 429 of Codex that names no time":  {codex, oauth, 429, nil, broker.LeaseRateLimited, broker.LeaseCooldownAccount, 0},
-	} {
-		report := credentialLeaseReport(tc.provider, tc.mode, tc.status, tc.header)
-		timed := tc.retry < 0 || tc.retry == 0 && report.RetryAt.IsZero() || tc.retry > 0 && time.Until(report.RetryAt).Round(time.Minute) == tc.retry
-		if report.Outcome != tc.outcome || report.CooldownScope != tc.scope || !timed {
-			t.Errorf("%s: %+v", name, report)
+		_ = conn.Close()
+		eventually(t, "the team is told of "+said, func() bool { told, _ := team.heard(); return len(told) > 0 })
+		if told, dropped := team.heard(); want != "" && told[0].Outcome != want || (len(dropped) > 0) != (want != "") {
+			t.Errorf("of %s the team is told %+v, and %v is given back", said, told, dropped)
 		}
 	}
 }
 
-func TestCredentialBrokerFailureNeverUsesLocalFableSecrets(t *testing.T) {
-	leased := &fakeCredentialBroker{
-		leaseErr: errors.New("team vault unavailable"),
-		reports:  make(chan broker.LeaseOutcome, 1),
-	}
-	var localFallbackCalls atomic.Int32
-	handler := Server{
-		CredentialBroker:  leased,
-		ClaudeFableAPIKey: "sk-ant-local-fallback",
-		Transport: proxyRoundTripFunc(func(*http.Request) (*http.Response, error) {
-			localFallbackCalls.Add(1)
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     make(http.Header),
-				Body:       io.NopCloser(bytes.NewBufferString(`{"ok":true}`)),
-			}, nil
-		}),
-		MaxBodyBytes: 1 << 20,
-	}.Handler()
-	request := requestFromHere(
-		http.MethodPost,
-		"http://127.0.0.1:31415/v1/messages",
-		bytes.NewBufferString(`{"model":"claude-fable-5","messages":[]}`),
-	)
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Subrouter-Agent", "claude")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-
-	if response.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want fail-closed 503", response.Code)
-	}
-	if localFallbackCalls.Load() != 0 {
-		t.Fatalf("local fallback used %d times in team-vault mode", localFallbackCalls.Load())
-	}
-}
-
-func TestCredentialBrokerPreservesHostedRetryAfterToLocalClient(t *testing.T) {
-	const tenantKey = "srt_0123456789abcdef0123456789abcdef"
-	hosted := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/t/"+tenantKey+"/_subrouter/leases" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Retry-After", "137")
+// When the team's server says when to come again, the agent hears it.
+func TestTheAgentHearsWhenTheTeamLendsAgain(t *testing.T) {
+	team := borrower(t, "srt_0123456789abcdef0123456789abcdef", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "37")
 		http.Error(w, "cooling down", http.StatusServiceUnavailable)
 	}))
-	defer hosted.Close()
-	client := broker.NewClient(broker.Config{
-		Version: 1, BaseURL: broker.DefaultBaseURL,
-		AccessToken: "access", RefreshToken: "refresh",
-		TeamID: "team", CredentialSource: broker.CredentialSourceTeam,
-		HostedURL: hosted.URL, TenantKey: tenantKey,
-	})
-	client.HTTPClient = hosted.Client()
-	handler := Server{CredentialBroker: client, MaxBodyBytes: 1 << 20}.Handler()
-	request := requestFromHere(
-		http.MethodPost, "http://127.0.0.1:31415/v1/responses",
-		bytes.NewBufferString(`{"model":"gpt-5"}`),
-	)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != "137" {
-		t.Fatalf("status=%d Retry-After=%q body=%s", response.Code, response.Header().Get("Retry-After"), response.Body.String())
+	w := httptest.NewRecorder()
+	Server{CredentialBroker: team, MaxBodyBytes: 1 << 20}.Handler().ServeHTTP(w, requestFromHere(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5"}`)))
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "37" {
+		t.Errorf("%d, Retry-After %q: %s", w.Code, w.Header().Get("Retry-After"), w.Body)
+	}
+}
+
+// Without a team serve hands over a client that is nil, and an interface around that is none itself.
+func TestNoTeamMeansTheLoginsHere(t *testing.T) {
+	var none *broker.Client
+	server := Server{CredentialBroker: none, Accounts: []accounts.Account{login("ann", accounts.ProviderCodex)}, Sessions: newSessionStore(t), MaxBodyBytes: 1 << 20, CodexUpstream: mustParseURL(t, "https://codex.test"),
+		Transport: proxyRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(r.Header.Get("Authorization"))), Request: r}, nil
+		})}
+	w := httptest.NewRecorder()
+	if server.Handler().ServeHTTP(w, requestFromHere(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5"}`))); w.Body.String() != "Bearer token-ann" {
+		t.Errorf("a turn = %d %s", w.Code, w.Body)
 	}
 }

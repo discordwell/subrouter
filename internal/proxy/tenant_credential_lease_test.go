@@ -15,9 +15,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/tenant"
@@ -405,6 +407,21 @@ func TestLoansAreCountedWhereTheyAreMade(t *testing.T) {
 	}
 }
 
+// A chat counts on its account for as long as the borrower may send its turns, and no longer, or a team that borrows all day would find
+// each account full.
+func TestALoanStopsCounting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := lends(t, login("a", accounts.ProviderClaude))
+		new(loanBook).handleIssue(server, tenant.Tenant{}, httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/_subrouter/leases", strings.NewReader(`{"provider":"claude","sessionId":"chat"}`)))
+		for after, want := range []int{1, 0} {
+			time.Sleep(time.Duration(after)*24*time.Hour + loanTTL - time.Second)
+			if live := liveSessionCounts(server.Sessions, server.ActiveSessions, "")[selectacct.ScoreKey(accounts.ProviderClaude, "a")]; live != want {
+				t.Errorf("%d days and nearly the time of a loan later the chat counts %d times, want %d", after, live, want)
+			}
+		}
+	})
+}
+
 // A team that only borrows sends no turn through the server. Its loans read how much the accounts have left (found 2026-12-28),
 // and a login that a borrower was refused with is lent again as soon as a new one is there.
 func TestATeamThatOnlyBorrows(t *testing.T) {
@@ -455,5 +472,80 @@ func TestATeamThatOnlyBorrows(t *testing.T) {
 	reload := doProxyRequest(t, handler, "/t/"+key+"/_subrouter/reload-accounts", "")
 	if lent, err = client.Lease(t.Context(), ask); err != nil || lent.Account.Token != "second" {
 		t.Errorf("after a new sign-in (%d %s) the loan is of %q, %v", reload.Code, reload.Body.String(), lent.Account.Token, err)
+	}
+}
+
+// What a borrower learns of a login: its token, of which workspace it is, and when it ends if that is known, since a guess gives up a
+// login that works. Nothing that renews it leaves this server, and a refusal says nothing of its disk.
+func TestWhatABorrowerIsTold(t *testing.T) {
+	const codex, claude = accounts.ProviderCodex, accounts.ProviderClaude
+	planKey := accounts.StoredCodexAccount{Email: "qwen-token:work", Provider: accounts.ProviderQwenToken, Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "plan-key"}}
+	ends := time.Now().Add(37 * time.Minute).UTC().Truncate(time.Second)
+	jwt := proxyTestCodexJWT("ann@example.com", "jti", ends)
+	stored := func(token string) accounts.StoredCodexAccount {
+		return accounts.StoredCodexAccount{Email: "ann@example.com", Provider: codex, OAuthCredentialOrigin: accounts.CodexOAuthOriginServerAttested, Auth: accounts.CodexAuthFile{AuthMode: "chatgpt",
+			Tokens: &accounts.CodexTokens{AccessToken: token, RefreshToken: "a-secret-that-renews", IDToken: "a-secret-of-the-person", AccountID: "the-workspace"}}}
+	}
+	for _, row := range []struct {
+		name      string
+		login     any
+		provider  accounts.Provider
+		token     string
+		ends      time.Time
+		workspace string
+	}{
+		{"a login of Codex, whose token says when it ends", stored(jwt), codex, jwt, ends, "the-workspace"},
+		{"one that does not say it", stored("opaque"), codex, "opaque", time.Time{}, "the-workspace"},
+		{"a login of Claude, whose file says it", agentclaude.CredentialInfo{AccessToken: "claude-access", RefreshToken: "a-secret-that-renews", ExpiresAt: ends.UnixMilli()}, claude, "claude-access", ends, ""},
+		{"a key of a plan with two protocols", planKey, accounts.ProviderQwenAnthropic, "plan-key", time.Time{}, ""},
+		{"the same by its other name", planKey, accounts.ProviderQwenToken, "plan-key", time.Time{}, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			registry := tenant.NewRegistry(t.TempDir())
+			team, key, err := registry.Create("team")
+			if err != nil {
+				t.Fatal(err)
+			}
+			folder := filepath.Join(registry.Dir(team.ID), "codex")
+			if stored, ok := row.login.(accounts.StoredCodexAccount); ok {
+				err = accounts.CodexStore{Dir: filepath.Join(folder, "accounts")}.SaveStored(stored)
+			} else {
+				err = agentclaude.Store{Dir: folder}.ImportProfileCredential("ann", row.login.(agentclaude.CredentialInfo))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			base := Server{Sessions: newSessionStore(t), MaxBodyBytes: 1024, RefreshAccountFn: func(_ context.Context, account accounts.Account) (accounts.Account, error) { return account, nil }}
+			handler, said := (&MultiTenant{Base: base, Registry: registry}).Handler(base.Handler()), ""
+			client := borrower(t, key, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				answer := httptest.NewRecorder()
+				handler.ServeHTTP(answer, r)
+				said = answer.Body.String()
+				maps.Copy(w.Header(), answer.Header())
+				w.WriteHeader(answer.Code)
+				_, _ = w.Write(answer.Body.Bytes())
+			}))
+			ask := broker.LeaseRequest{Provider: row.provider, SessionID: "chat"}
+			lent, err := client.Lease(t.Context(), ask)
+			if err != nil || lent.Account.Token != row.token || lent.Account.Provider != row.provider || lent.Account.AccountID != row.workspace || !lent.CredentialExpiresAt.Equal(row.ends) {
+				t.Fatalf("lent %+v, %v", lent, err)
+			}
+			if strings.Contains(said, "a-secret") || strings.Contains(said, "credentialExpiresAt") == row.ends.IsZero() || time.Until(lent.ExpiresAt) > loanTTL {
+				t.Errorf("the answer lends for longer than %s, or a secret with it, or says when the login ends though nobody knows: %s", loanTTL, said)
+			}
+			if err := client.Report(t.Context(), lent.ID, broker.LeaseReport{Outcome: broker.LeaseSuccess, StatusCode: http.StatusOK}); err != nil {
+				t.Errorf("a turn that went well cannot be reported: %v", err)
+			}
+			for _, file := range []string{"sessions.json", "sessions.json.lock"} { // whatever the disk has against it
+				path := filepath.Join(registry.Dir(team.ID), file)
+				if err := errors.Join(os.RemoveAll(path), os.Mkdir(path, 0o700)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ask.SessionID = "another chat"
+			if _, err := client.Lease(t.Context(), ask); err == nil || strings.Contains(said, registry.Dir(team.ID)) {
+				t.Errorf("with a disk that takes nothing: %v %s", err, said)
+			}
+		})
 	}
 }
