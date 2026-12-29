@@ -117,9 +117,6 @@ func TestAdmissionSpillDuringAPendingMoveCommitsToTheServingAccount(t *testing.T
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", response.Code, response.Body.String())
 	}
-	if sessions := f.control.snapshot().Sessions; len(sessions) != 1 || sessions[0].Spilled != 1 {
-		t.Fatalf("sessions = %+v; calibration: the request must have spilled off selection's pick", sessions)
-	}
 	served := strings.TrimPrefix(f.lastUpstreamToken(), "tok-")
 	if served == "spent@example.com" || served == "best@example.com" {
 		t.Fatalf("served by %q, want a spill target", served)

@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -62,6 +63,20 @@ type admissionLimitChange struct {
 
 func (c admissionLimitChange) attrs() []any {
 	return []any{"provider", c.key.provider, "account", c.key.account, "model", c.key.model, "from", c.from, "to", c.to}
+}
+
+// runTuning takes a step every admissionTuneStep until ctx ends.
+func (a *admissionControl) runTuning(ctx context.Context) {
+	step := time.NewTicker(admissionTuneStep)
+	defer step.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-step.C:
+			a.tune(time.Now())
+		}
+	}
 }
 
 // tune runs one step at now: each tuning bucket that had a request waiting at
