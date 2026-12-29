@@ -28,6 +28,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/proxy"
@@ -568,10 +569,12 @@ func (r srRunner) launchProxyClaude(ctx context.Context, args []string, baseURL,
 
 // launchPooledClaude starts Claude Code on the route that settingsBody and
 // environ name, over the daemon's address or its socket, with the caller's own
-// --settings and the person's hooks, permissions and status line. Each launch
-// gets sr's own line and a note (launchNote).
+// --settings and the person's hooks, permissions and status line. A launch that
+// wantsLine gets sr's own line and a note (launchNote).
 func (r srRunner) launchPooledClaude(ctx context.Context, args []string, configDir, baseURL string, settingsBody []byte, environ map[string]string) error {
-	r.launch.ID, r.launch.Agent, r.launch.Server, r.launch.Resumes = newLaunchID(), "claude", cmp.Or(r.launch.Server, "local"), claudeResumeSessionID(args)
+	if r.wantsLine() {
+		r.launch.ID, r.launch.Agent, r.launch.Server, r.launch.Resumes = newLaunchID(), "claude", cmp.Or(r.launch.Server, "local"), claudeResumeSessionID(args)
+	}
 	// managedClaudeLaunchArgs drops the caller's --settings; their content
 	// rides in the private file instead (upstream #502).
 	settingsBody, err := withClaudeCLISettings(settingsBody, args)
@@ -642,10 +645,19 @@ func (r srRunner) launchPooledClaude(ctx context.Context, args []string, configD
 		// (upstream #485).
 		cmd.Env = upsertEnv(cmd.Env, "CLAUDE_CODE_REMOTE_MEMORY_DIR", memoryRoot)
 	}
+	if r.launch.ID == "" {
+		return cmd.Run()
+	}
 	running := r.launch.begin(r.store.StoreDir())
 	runErr := cmd.Run()
 	r.sayChatEnded(r.errOut, running, runErr, r.programOrSubrouter()+" "+cmp.Or(r.launch.resume, "claude --resume"))
 	return runErr
+}
+
+// wantsLine is whether the chats of this launch get sr's line and are remembered (config.Settings.StatusLine).
+func (r srRunner) wantsLine() bool {
+	settings, _, _, _ := config.Load(daemonFolder())
+	return settings.StatusLine == "on" || settings.StatusLine == "" && r.launch.resume != "" && !r.launch.hosted()
 }
 
 // claudeLaunchMemoryRoot is the shared Claude home whose projects/ a launch's
@@ -673,7 +685,7 @@ func claudeLaunchMemoryRoot(storeDir, configDir string) string {
 // none (claudeStatusLineSetting).
 func withClaudeSessionStatusLine(settingsBody []byte, launchID, storeDir string, settingSources *string) ([]byte, error) {
 	statusLine := claudeStatusLineSetting(launchID, storeDir, settingSources)
-	if statusLine == nil {
+	if launchID == "" || statusLine == nil {
 		return settingsBody, nil
 	}
 	var settings map[string]any

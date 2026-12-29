@@ -67,6 +67,10 @@ type Settings struct {
 	// built-in.
 	ClaudeCodeVersion string `json:"claude_code_version,omitempty"`
 	LogLevel          string `json:"log_level,omitempty"`
+	// StatusLine is which chats of Claude Code get sr's line below the prompt, with the account that serves them and its limits, and
+	// are remembered with their folder and process: "" those of `sr claude proxy` alone, "on" each that `sr claude` starts too, "off"
+	// none. sr reads it at each launch. Which it is to be is asked (2026-12-29).
+	StatusLine string `json:"status_line,omitempty"`
 
 	// What the rules go by: what each number does stands in Numbers.
 	Rules
@@ -743,6 +747,9 @@ func settle(s *Settings) (problems []problem) {
 	}
 	if !slices.Contains([]string{"", "on", "off"}, s.PayWhenPlansAreSpent) {
 		back("pay_when_plans_are_spent", "is not on or off")
+	}
+	if !slices.Contains([]string{"", "on", "off"}, s.StatusLine) {
+		back("status_line", "is not on or off")
 	}
 	if s.ClaudeCodeVersion != "" && !versionPattern.MatchString(s.ClaudeCodeVersion) {
 		back("claude_code_version", "is no version such as 2.1.300")

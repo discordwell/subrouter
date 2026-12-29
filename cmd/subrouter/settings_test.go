@@ -169,6 +169,7 @@ func TestServeRunsWithEachSettingOfTheFile(t *testing.T) {
 		{key: "claim_before_expiry", file: `{"claim_before_expiry":"2h"}`, want: 2.0, runs: func(*worker) any { return config.InForce().ClaimBeforeExpiry.Hours() }},
 		{key: "claude_code_version", file: `{"claude_code_version":"9.8.7"}`,
 			want: "claude-cli/9.8.7 (external, cli)", runs: func(*worker) any { return agentclaude.ResetClientUserAgent }},
+		{key: "status_line", file: `{"status_line":"on"}`, want: "on", runs: func(w *worker) any { return w.settings.StatusLine }}, // sr itself goes by it
 		{key: "log_level", file: `{"log_level":"debug"}`, want: slog.LevelDebug, runs: func(*worker) any { return daemonLevel.Level() }},
 		{key: "accounts.*.keep", file: `{"accounts":{"work@example.com":{"keep":0.1}}}`,
 			want: map[string]float64{"work@example.com": 0.1}, runs: func(w *worker) any { return w.server.AccountReserves() }},

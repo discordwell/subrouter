@@ -731,9 +731,10 @@ one that `sr claude` alone takes.
 `sr claude proxy --account <profile>` pins one account with no failover. An
 account can be usable in `sr status` while `sr claude list` does not have it,
 because it is on a box. Claude arguments such as `--resume <session-id>` pass
-through unchanged. Below the prompt, under your own status line, sr says which
-account serves the chat and what is left of it (`SUBROUTER_CLAUDE_STATUSLINE=0`
-leaves that out), and `sr sessions` lists each chat with its folder and process.
+through unchanged. In a chat of `sr claude proxy` sr says below the prompt, under
+your own status line, which account serves it and what is left of that, and
+`sr sessions` lists it with its folder and process. `sr config set status_line on`
+gives that to each chat that `sr claude` starts, and `off` to none.
 
 Every one of those launches runs Claude Code with `CLAUDE_CONFIG_DIR` at a
 profile or proxy directory, which hides `~/.claude/settings.json`. Its hooks,

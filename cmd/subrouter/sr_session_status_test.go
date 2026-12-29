@@ -20,6 +20,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/session"
 )
@@ -284,6 +285,29 @@ func TestSessionsSayWhatBecameOfEachLaunch(t *testing.T) {
 	}
 }
 
+// Which chats have the line stands in one setting. Without it they are those that had it before 2026-12-29.
+func TestTheLineIsWhereTheSettingSays(t *testing.T) {
+	for said, want := range map[string]string{"": "[proxy]", "on": "[] [proxy]", "off": ""} {
+		sandboxHostConfig(t)
+		serveLocalPeerView(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"ok":true}`)) })
+		putFile(t, config.PathIn(daemonFolder()), `{"status_line":"`+said+`"}`)
+		recorded := writeRecordingClaudeCLI(t)
+		var have []string
+		for _, args := range [][]string{{}, {"proxy"}} {
+			runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), client: http.DefaultClient, in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
+			if err := runner.claude(t.Context(), args); err != nil {
+				t.Fatal(err)
+			}
+			if body, _ := os.ReadFile(filepath.Join(recorded, "settings.json")); strings.Contains(string(body), sessionStatusLineCommand) {
+				have = append(have, fmt.Sprint(args))
+			}
+		}
+		if got := strings.Join(have, " "); got != want {
+			t.Errorf("with status_line %q the line is in the chats of %q, want %q", said, got, want)
+		}
+	}
+}
+
 // Upstream's `sr claude` had the line and the record in each form. Here only `sr claude proxy` on this machine's daemon had kept them, so
 // `sr sessions` said of the others that sr had not started them (2026-12-29). On the hosted cmux the chat is one that no daemon here
 // knows, so its server is asked, for what a team's key may read.
@@ -301,6 +325,7 @@ func TestEveryLaunchOfClaudeCodeHasItsLineAndIsRemembered(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("%q hosted %v", row.args, row.hosted), func(t *testing.T) {
 			sandboxHostConfig(t)
+			putFile(t, config.PathIn(daemonFolder()), `{"status_line":"on"}`)
 			chosen := session.Chosen{Place: session.Place{Account: "b"}, At: time.Now()}
 			bob := proxy.AccountUsageStatus{AccountStatus: proxy.AccountStatus{ID: "b", Label: "bob@example.com", Provider: accounts.ProviderClaude}}
 			answer := func(w http.ResponseWriter, r *http.Request) {
