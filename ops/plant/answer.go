@@ -457,6 +457,8 @@ func (l *lab) answer(least int, without string) error {
 			state, count = "seen by the net", func(of *fn) *int { return &of.net }
 		case len(s.tests) > 0:
 			state, count = "seen by tests alone", func(of *fn) *int { return &of.small }
+		case s.r.Net == 0 && len(s.r.NetLeft) > 0:
+			state, count = "seen by no test, and the net was not asked", func(of *fn) *int { return &of.open }
 		default:
 			state, count = "seen by nobody", func(of *fn) *int { return &of.nobody }
 		}

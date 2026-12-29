@@ -402,7 +402,7 @@ func (l *lab) plant(part string, k, of int, until time.Time, most int, netSecond
 		if f == nil {
 			return nil
 		}
-		r, err := l.round(f, s, netSeconds)
+		r, err := l.round(f, s, netSeconds, row == 1)
 		if err != nil {
 			return fmt.Errorf("%s: %w", f.name, err)
 		}
@@ -451,7 +451,8 @@ func (s *seers) inOrder(f *fault, all []*test) []*test {
 	return all
 }
 
-func (l *lab) round(f *fault, s *seers, netSeconds float64) (round, error) {
+// round plays one fault. A keen one is there to decide about tests, so when none of them sees it the net is not asked.
+func (l *lab) round(f *fault, s *seers, netSeconds float64, keen bool) (round, error) {
 	began := time.Now()
 	r := round{Fault: f.name}
 	var near, far, net []*test // near are the tests of the package that the fault is in
@@ -536,6 +537,8 @@ func (l *lab) round(f *fault, s *seers, netSeconds float64) (round, error) {
 	some := netSeconds / 4
 	if len(r.Red) > 0 {
 		some = netSeconds
+	} else if keen && quick {
+		some = 0
 	}
 	if err := askNet(some); err != nil {
 		return r, err

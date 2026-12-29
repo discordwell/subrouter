@@ -38,7 +38,7 @@ func run() error {
 		minutes  = flag.Float64("minutes", 0, "stop planting after this long. The same command goes on later")
 		most     = flag.Int("faults", 0, "stop after this many faults, 0 for all")
 		workers  = flag.Int("workers", 6, "how many boxes run at a time")
-		net      = flag.Float64("net", 40, "seconds of stories for a fault that a test sees. One that no test sees gets a quarter")
+		net      = flag.Float64("net", 16, "seconds of stories for a fault that a test sees. One that no test sees gets a quarter. The first eight stories see nine tenths of what the net sees at all")
 		least    = flag.Int("least", 20, "how many faults a test must have met before it can be called needless")
 		answer   = flag.Bool("answer", false, "play nothing: weigh what the journals in the folder say, from all parts")
 		without  = flag.String("without", "", "with -answer: a file of tests, one on a line. Prints the faults that nobody sees any more when they go")
