@@ -291,20 +291,33 @@ func TestAnOutageIsWaitedOut(t *testing.T) {
 	}
 }
 
-// The pool here is spent, and the one box refuses first the account that it has just offered and then the turn. Nobody has
-// any room, so the client hears that at once and does not wait for minutes.
-func TestSpentPoolAnswersAtOnceWhenAPeerAnswered(t *testing.T) {
-	box := newContractBox(t, eligibleBoxAccount("acct-b"))
-	box.refuse["acct-b"] = selectacct.VerdictExhausted
-	box.declineUntargeted = true
-	rig := newHoldRig(t, holdRigOptions{hold: waitsFor(5 * time.Second), upstream: noLocalUpstream(t), exhausted: true, peers: []*RemotePool{box.pool}})
-	started := time.Now()
-	resp, body, err := rig.turn(t, t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get(subrouterReasonHeader) != "pool_exhausted" || time.Since(started) > 4*time.Second || len(box.seen()) != 2 {
-		t.Fatalf("%d %s after %v and %+v, want the pool's 503 at once\n%s", resp.StatusCode, body, time.Since(started), box.seen(), rig.logs)
+// The pool here is spent, and only a box has room. When it refuses first the account that it has just offered and then the turn,
+// nobody has any, so the client hears that at once and does not wait for minutes. A turn that another daemon sent here goes to
+// no box: two daemons that point at each other would pass it on for ever.
+func TestASpentPoolAsksItsBoxOnceAndAnswersAtOnce(t *testing.T) {
+	for _, row := range []struct {
+		name          string
+		refuses       bool
+		from          http.Header
+		status, asked int
+	}{
+		{"the box has room", false, nil, http.StatusOK, 1},
+		{"the box refuses", true, nil, http.StatusServiceUnavailable, 2},
+		{"another daemon asks", false, http.Header{remotePoolHopHeader: {"1"}}, http.StatusServiceUnavailable, 0},
+	} {
+		box := newContractBox(t, eligibleBoxAccount("acct-b"))
+		if row.refuses {
+			box.refuse["acct-b"], box.declineUntargeted = selectacct.VerdictExhausted, true
+		}
+		rig := newHoldRig(t, holdRigOptions{hold: waitsFor(5 * time.Second), upstream: noLocalUpstream(t), exhausted: true, peers: []*RemotePool{box.pool}})
+		started := time.Now()
+		resp, body, err := rig.turn(t, t.Context(), row.from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != row.status || (resp.Header.Get(subrouterReasonHeader) == "pool_exhausted") != (row.status != http.StatusOK) || time.Since(started) > 4*time.Second || len(box.seen()) != row.asked {
+			t.Errorf("%s: %d %s after %v and %+v, want %d after %d questions\n%s", row.name, resp.StatusCode, body, time.Since(started), box.seen(), row.status, row.asked, rig.logs)
+		}
 	}
 }
 

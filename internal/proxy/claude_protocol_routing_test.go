@@ -11,12 +11,13 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/providers"
 )
 
 // Claude Code sends some requests that name neither it nor a chat: a look whether the line is up, from Bun, and calls that only
 // Anthropic's own headers tell from others. They went to ChatGPT, which answered with a web page. They belong to Claude, and
 // what is about the account goes to Anthropic by the one login that the machine shows there, never to a box, which has another.
-// A provider that the path names comes first.
+// A provider that the path names comes first, and no login of another one goes there.
 func TestARequestOfClaudeCodeNeverGoesToCodex(t *testing.T) {
 	var mu sync.Mutex
 	asked := ""
@@ -35,7 +36,8 @@ func TestARequestOfClaudeCodeNeverGoesToCodex(t *testing.T) {
 	}
 	server := identityServer(t, mustURL(t, answers("claude")), "mid@example.com", true)
 	server.CodexUpstream = mustURL(t, answers("codex"))
-	server.Accounts = append(server.Accounts, accounts.Account{ID: "codex", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "tok-codex"})
+	server.ProviderUpstreams = providers.Set{"kimi": mustURL(t, answers("kimi"))}
+	server.Accounts = append(server.Accounts, accounts.Account{ID: "codex", AuthMode: accounts.AuthModeOAuth, Token: "tok-codex"}) // an old record, which names no provider
 	withBox := server
 	withBox.PeerSet = boxes(boxOf(config.Box{Address: answers("box")}))
 	for _, row := range []struct{ request, header, value, want string }{

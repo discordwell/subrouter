@@ -153,11 +153,12 @@ func (p *placing) live() map[string]int {
 	return live
 }
 
-// settles waits until n chats are counted and nothing has moved for a moment.
+// settles waits until n chats are counted and nothing has moved for a moment. A box counts one that it took and that did not
+// come after all for placedAwaits.
 func (p *placing) settles(n int, still time.Duration) map[string]int {
 	p.t.Helper()
 	was, since := p.live(), time.Now()
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(placedAwaits + 10*time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 		now, sum := p.live(), 0
 		for _, on := range now {
 			sum += on
@@ -170,7 +171,7 @@ func (p *placing) settles(n int, still time.Duration) map[string]int {
 		}
 	}
 	p.letGo()
-	p.t.Fatalf("after 10 s %v chats are counted, want %d", was, n)
+	p.t.Fatalf("in the end %v chats are counted, want %d", was, n)
 	return nil
 }
 
@@ -219,7 +220,7 @@ func TestABurstTakesOnlyWhatAnAccountHasRoomFor(t *testing.T) {
 				t.Errorf("the provider was asked %d times", asked)
 			}
 			if row.laptops == 2 {
-				return // a chat that the box took and that its machine then sent elsewhere is counted for a while yet
+				return // here such chats are many, and the test would wait for them
 			}
 			p.settles(0, 0)
 			if got, err := e2eDoBody(t.Context(), p.urls[0], "next", row.turn, nil); err != nil || got.ServedBy != "burn" {
