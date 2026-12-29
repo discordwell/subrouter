@@ -336,7 +336,7 @@ func TestAnOlderReadingOpensNoRefusedLogin(t *testing.T) {
 // scheduler asks for the logins that are out, and so for the accounts, while it holds itself, and a renewed login holds the
 // accounts while it takes over its reading. With one dead login on the machine the three could wait for each other for good.
 func TestALookARenewalAndATurnAtItsLimitDoNotWaitForEachOther(t *testing.T) {
-	ref := cacheTestAccountRef(t, clockUsageTransport{})
+	ref := cacheTestAccountRef(t, nil)
 	login := func(id string, n int) accounts.Account {
 		return accounts.Account{ID: id, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: fmt.Sprint(id, n), CredentialVersion: fmt.Sprint(id, n)}
 	}

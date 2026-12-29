@@ -1,200 +1,111 @@
 package proxy
 
 import (
-	"context"
-	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/selectacct"
 )
 
-func daemonShaped(t *testing.T, box *targetBox) {
-	t.Helper()
+// serve gives each part of a daemon a copy of the server: its two addresses, and the sampler that measures what a chat spends in an
+// hour. Copies that counted turns for themselves let the public address put a chat on an account that was full, and measured nothing
+// at all. And only a turn that has its place counts as one that spends: a burst that queues made each chat look cheap.
+func TestEveryPartOfTheDaemonCountsTheSameTurns(t *testing.T) {
+	box := newTargetBox(t)
 	claudeStore := agentclaude.Store{Dir: t.TempDir()}
 	for _, account := range box.accounts {
-		if err := claudeStore.ImportProfileCredential(account.ID, agentclaude.CredentialInfo{
-			AccessToken: account.Token, RefreshToken: "refresh-" + account.ID,
-			ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
-		}); err != nil {
+		if err := claudeStore.ImportProfileCredential(account.ID, agentclaude.CredentialInfo{AccessToken: account.Token, RefreshToken: "refresh-" + account.ID,
+			ExpiresAt: time.Now().Add(time.Hour).UnixMilli()}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	box.server.AccountRef.claudeStore = claudeStore
-	box.server.ActiveSessions = nil
-	box.server.admission = nil
-	box.active = nil
-}
+	box.server.AccountRef.claudeStore, box.server.LocalProxyToken = claudeStore, "the-proxy-token"
+	box.server.ActiveSessions, box.server.admission = nil, nil // as serve leaves them
 
-func TestThePaceSamplerReadsTheDaemonsSharedSessionsAndGate(t *testing.T) {
-	box := newTargetBox(t)
-	daemonShaped(t, box)
-	gate := box.server.AccountRef.sharedAdmission()
-	key := opusKey("roomy")
-	var leases []*admissionLease
-	for range gate.limits.Limit - 1 {
-		lease, err := gate.acquire(context.Background(), key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		leases = append(leases, lease)
-	}
-	entered, release := make(chan struct{}), make(chan struct{})
-	var held atomic.Bool
-	box.upstream.respond = func(account string, w http.ResponseWriter) {
-		if account == "roomy" && held.CompareAndSwap(false, true) {
-			close(entered)
-			<-release
-		}
+	entered, release := make(chan struct{}, 8), make(chan struct{})
+	box.upstream.respond = func(_ string, w http.ResponseWriter) {
+		entered <- struct{}{}
+		<-release
 		w.Header().Set("anthropic-ratelimit-unified-status", "allowed")
 		_, _ = w.Write([]byte(`{"id":"msg"}`))
 	}
-	handler := httptest.NewServer(box.server.Handler())
-	t.Cleanup(handler.Close)
+	private, public := newProxyTestServer(t, box.server.Handler()), newProxyTestServer(t, box.server.PublicHandler())
+	ask := func(address *httptest.Server, chat, target string) (*http.Response, error) {
+		request, _ := http.NewRequest(http.MethodPost, address.URL+"/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
+		request.Header = http.Header{"Content-Type": {"application/json"}, "Authorization": {"Bearer the-proxy-token"}, "X-Subrouter-Agent": {"claude"}, "X-Subrouter-Session": {chat}}
+		if target != "" {
+			request.Header.Set(remotePoolTargetAccountHeader, target)
+		}
+		return (&http.Client{Timeout: 20 * time.Second}).Do(request)
+	}
 	var turns sync.WaitGroup
-	send := func(sessionID string) {
-		box.pin(t, sessionID, "roomy")
-		turns.Add(1)
-		go func() {
-			defer turns.Done()
-			if response, err := http.DefaultClient.Do(targetTurnRequest(t, handler.URL, sessionID, "")); err == nil {
+	t.Cleanup(func() { close(release); turns.Wait() })
+	send := func(chat, account string) {
+		box.pin(t, chat, account)
+		turns.Go(func() {
+			if response, err := ask(private, chat, ""); err == nil {
 				response.Body.Close()
 			}
-		}()
+		})
 	}
-	// Each turn writes its pin when it ends; let both finish before TempDir
-	// cleanup.
-	defer func() {
-		close(release)
-		for _, lease := range leases {
-			lease.release()
-		}
-		turns.Wait()
-	}()
-	send("admitted")
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the admitted turn never reached roomy upstream")
-	}
-	send("queued-1")
-	send("queued-2")
-	waiting := &filledQueue{gate: gate, key: key}
-	waiting.await(t, 2)
-	box.pin(t, "parked", "roomy")
-
-	now := time.Now()
-	box.server.samplePace(now)
-	before, _ := box.server.SchedulerRef.LiveSessionHours(accounts.ProviderClaude, "roomy", now)
-	box.server.samplePace(now.Add(30 * time.Minute))
-	after, sampled := box.server.SchedulerRef.LiveSessionHours(accounts.ProviderClaude, "roomy", now.Add(30*time.Minute))
-	if hours := after - before; !sampled || hours < 0.499 || hours > 0.501 {
-		t.Fatalf("roomy gained %v live session-hours (sampled %v), want its one admitted turn for half an hour = 0.5", hours, sampled)
-	}
-}
-
-type heldTurns struct {
-	t       *testing.T
-	url     string
-	entered chan struct{}
-	release chan struct{}
-	done    sync.WaitGroup
-}
-
-func holdTurns(t *testing.T, box *targetBox) *heldTurns {
-	t.Helper()
-	turns := &heldTurns{t: t, entered: make(chan struct{}, 64), release: make(chan struct{})}
-	box.upstream.respond = func(account string, w http.ResponseWriter) {
-		turns.entered <- struct{}{}
-		<-turns.release
-		w.Header().Set("anthropic-ratelimit-unified-status", "allowed")
-		_, _ = w.Write([]byte(`{"id":"msg"}`))
-	}
-	handler := httptest.NewServer(box.server.Handler())
-	turns.url = handler.URL
-	t.Cleanup(func() {
-		close(turns.release)
-		turns.done.Wait()
-		handler.Close()
-	})
-	return turns
-}
-
-func (h *heldTurns) send(sessionID string) {
-	h.done.Add(1)
-	go func() {
-		defer h.done.Done()
-		if response, err := http.DefaultClient.Do(targetTurnRequest(h.t, h.url, sessionID, "")); err == nil {
-			response.Body.Close()
-		}
-	}()
-}
-
-func (h *heldTurns) awaitEntered(n int) {
-	h.t.Helper()
-	for range n {
+	enters := func(chat string) {
+		t.Helper()
 		select {
-		case <-h.entered:
+		case <-entered:
 		case <-time.After(5 * time.Second):
-			h.t.Fatal("a turn never reached upstream")
+			t.Fatalf("the turn of %s never reached the provider", chat)
 		}
 	}
-}
 
-func TestAQueuedBurstAddsNoLiveSessionHours(t *testing.T) {
-	box, gate := gatedTargetBox(t, "roomy")
-	ref := box.server.SchedulerRef
-	key := opusKey("roomy")
-	turns := holdTurns(t, box)
-	var leases []*admissionLease
-	for range gate.limits.Limit - 2 {
-		lease, err := gate.acquire(context.Background(), key)
+	gate, key := box.server.AccountRef.sharedAdmission(), opusKey("roomy")
+	var others []*admissionLease
+	for range gate.limits.Limit - 1 {
+		lease, err := gate.acquire(t.Context(), key)
 		if err != nil {
 			t.Fatal(err)
 		}
-		leases = append(leases, lease)
+		others = append(others, lease)
 	}
-	t.Cleanup(func() {
-		for _, lease := range leases {
+	defer func() {
+		for _, lease := range others[1:] {
 			lease.release()
 		}
-	})
-	for _, id := range []string{"admitted-1", "admitted-2", "queued-1", "queued-2", "queued-3", "queued-4"} {
-		box.pin(t, id, "roomy")
+	}()
+	send("admitted", "roomy")
+	enters("admitted")
+	send("queued-1", "roomy")
+	send("queued-2", "roomy")
+	(&filledQueue{gate: gate, key: key}).await(t, 2)
+	box.pin(t, "parked", "roomy")
+	now := time.Now()
+	measures := func(after time.Duration, want float64) {
+		t.Helper()
+		box.server.samplePace(now.Add(after))
+		if hours, sampled := box.server.SchedulerRef.LiveSessionHours(accounts.ProviderClaude, "roomy", now.Add(after)); !sampled || math.Abs(hours-want) > 1e-6 {
+			t.Errorf("after %v it has measured %v hours of a chat, want %v", after, hours, want)
+		}
 	}
-	turns.send("admitted-1")
-	turns.send("admitted-2")
-	turns.awaitEntered(2)
-	waiting := &filledQueue{gate: gate, key: key}
-	for i := range 4 {
-		turns.send(fmt.Sprintf("queued-%d", i+1))
-		waiting.await(t, i+1)
-	}
+	measures(0, 0)
+	others[0].release()
+	enters("a queued one")
+	measures(time.Hour, 1)
+	measures(90*time.Minute, 2)
 
-	hours := func(at time.Time) float64 {
-		h, _ := ref.LiveSessionHours(accounts.ProviderClaude, "roomy", at)
-		return h
+	send("busy", "chip-5")
+	enters("busy")
+	response, err := ask(public, "new", "chip-5")
+	if err != nil {
+		t.Fatal(err)
 	}
-	t0 := time.Now()
-	box.server.samplePace(t0)
-	leases[0].release()
-	leases = leases[1:]
-	turns.awaitEntered(1)
-	waiting.await(t, 3)
-	hour := t0.Add(time.Hour)
-	box.server.samplePace(hour)
-	if got := hours(hour); math.Abs(got-2) > 1e-6 {
-		t.Fatalf("an hour of 2 admitted and 4 queued turns counts %v session-hours, want 2", got)
-	}
-	later := hour.Add(30 * time.Minute)
-	box.server.samplePace(later)
-	if got := hours(later); math.Abs(got-3.5) > 1e-6 {
-		t.Fatalf("half an hour after a waiter was let in it counts %v session-hours, want 3.5", got)
+	defer response.Body.Close()
+	if v := readRefusal(t, response, selectacct.VerdictAtCap).Target.Verdict; v == nil || v.LiveSessions != 1 || v.AllowedSessions != 1 {
+		t.Errorf("at the public address the account has %+v, want one chat of one", v)
 	}
 }

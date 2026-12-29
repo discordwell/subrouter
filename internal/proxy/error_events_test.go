@@ -3,10 +3,11 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -14,183 +15,118 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 )
 
-const gatewayHTML406 = `<!doctype html><html><head><title>Only HTML requests are supported here</title></head><body><h1>406</h1></body></html>`
-
-// TestErrorEventsRecordFailedAttemptsWithPoolState drives real requests
-// through Server.Handler(): a 429 that fails over, then a gateway HTML 406.
-// /_subrouter/errors must name both failures with the account that answered
-// and the pool state at that moment, the client must still get the 406 page
-// intact, and a new worker reading the same file must report the same events.
+// /_subrouter/errors has each refusal of a provider, also those that a turn got past: which account it was, what the provider said, a
+// page of a gateway by its title, and what every account had at that moment. A busy account is not shown as a spent one. The client
+// gets the page as it came. The next process reads the same from the file.
 func TestErrorEventsRecordFailedAttemptsWithPoolState(t *testing.T) {
+	const page = `<!doctype html><html><head><title>Only HTML requests are supported here</title></head><body><h1>406</h1></body></html>`
 	var gateway atomic.Bool
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
-		auth := r.Header.Get("Authorization")
 		switch {
 		case gateway.Load():
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusNotAcceptable)
-			_, _ = w.Write([]byte(gatewayHTML406))
-		case strings.Contains(auth, "tok-cooked"):
+			_, _ = io.WriteString(w, page)
+		case strings.Contains(r.Header.Get("Authorization"), "tok-cooked"):
 			w.Header().Set("Retry-After", "3600")
 			w.Header().Set("Anthropic-Ratelimit-Unified-Status", "rejected")
-			w.Header().Set("Anthropic-Ratelimit-Unified-Reset", "1750000000")
 			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = w.Write([]byte(realisticAnthropic429Body))
+			_, _ = io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"Please try again later."}}`)
 		default:
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"id":"msg_ok","type":"message"}`))
+			_, _ = io.WriteString(w, `{"id":"msg_ok","type":"message"}`)
 		}
 	}))
 	defer upstream.Close()
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
+	account := func(name string) accounts.Account {
+		return accounts.Account{ID: name + "@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-" + name}
 	}
-	dir := t.TempDir()
-	store, err := session.NewStore(filepath.Join(dir, "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Put("claude", "session-errors", "cooked@example.com", ""); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	logPath := filepath.Join(dir, "error-events.jsonl")
-	events := NewErrorEventLog(logPath, nil)
-	done := make(chan struct{})
-	go func() {
-		events.Run(ctx)
-		close(done)
-	}()
-
-	schedulerRef := selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-		{AccountID: "cooked@example.com", Provider: accounts.ProviderClaude, Headroom: 1, ShortHeadroom: 1},
-		{AccountID: "fresh@example.com", Provider: accounts.ProviderClaude, Headroom: 0.6, ShortHeadroom: 0.6},
-	}))
 	server := Server{
-		ClaudeUpstream: upstreamURL,
-		Accounts: []accounts.Account{
-			{ID: "cooked@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-cooked"},
-			{ID: "fresh@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-fresh"},
-		},
-		Sessions:     store,
-		SchedulerRef: schedulerRef,
+		ClaudeUpstream: mustParseURL(t, upstream.URL),
+		Accounts:       []accounts.Account{account("cooked"), account("fresh")},
+		Sessions:       newSessionStore(t),
+		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
+			{AccountID: "cooked@example.com", Provider: accounts.ProviderClaude, Headroom: 1, ShortHeadroom: 1},
+			{AccountID: "fresh@example.com", Provider: accounts.ProviderClaude, Headroom: 0.6, ShortHeadroom: 0.6},
+		})),
 		MaxBodyBytes: 1 << 20,
-		ErrorEvents:  events,
 	}
-	handler := server.Handler()
-	subrouter := httptest.NewServer(handler)
-	defer subrouter.Close()
-
-	send := func() (int, string) {
-		t.Helper()
-		req, err := http.NewRequest(http.MethodPost, subrouter.URL+"/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Subrouter-Agent", "claude")
-		req.Header.Set("X-Subrouter-Session", "session-errors")
-		response, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer response.Body.Close()
-		body, _ := io.ReadAll(response.Body)
-		return response.StatusCode, string(body)
-	}
-	if status, body := send(); status != http.StatusOK {
-		t.Fatalf("first request status = %d, want 200 after failover; body=%s", status, body)
-	}
-	gateway.Store(true)
-	if status, body := send(); status != http.StatusNotAcceptable || body != gatewayHTML406 {
-		t.Fatalf("gateway request = %d %q, want the 406 page passed through intact", status, body)
-	}
-
-	response, err := http.Get(subrouter.URL + ErrorEventsPath + "?provider=claude&since=1h")
-	if err != nil {
+	if _, err := server.Sessions.Put("claude", "chat", "cooked@example.com", ""); err != nil {
 		t.Fatal(err)
 	}
-	var report ErrorEventReport
-	err = json.NewDecoder(response.Body).Decode(&report)
-	response.Body.Close()
-	if response.StatusCode != http.StatusOK || err != nil {
-		t.Fatalf("GET %s = %d, decode err %v", ErrorEventsPath, response.StatusCode, err)
+	for range 6 {
+		defer server.SchedulerRef.BeginInflight(accounts.ProviderClaude, "fresh@example.com")()
 	}
-	if len(report.Events) != 2 || report.Summary.Total != 2 {
-		t.Fatalf("events = %+v, want the 406 and the 429", report.Events)
+	file := filepath.Join(t.TempDir(), "error-events.jsonl")
+	// starts is a process of the daemon, up to the call of leaves.
+	starts := func() (handler http.Handler, leaves func()) {
+		ctx, end := context.WithCancel(t.Context())
+		gone := make(chan struct{})
+		server.ErrorEvents = NewErrorEventLog(file, nil)
+		go func() { server.ErrorEvents.Run(ctx); close(gone) }()
+		return server.Handler(), func() { end(); <-gone }
 	}
-	gatewayEvent, limitEvent := report.Events[0], report.Events[1]
-	if gatewayEvent.Status != http.StatusNotAcceptable || gatewayEvent.Account != "fresh@example.com" ||
-		gatewayEvent.ErrorType != "non_json" || gatewayEvent.Message != "Only HTML requests are supported here" {
-		t.Fatalf("gateway event = %+v, want the 406 on fresh@example.com named by its page title", gatewayEvent)
+	report := func(handler http.Handler) (report ErrorEventReport) {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, loopbackAdminRequest(http.MethodGet, ErrorEventsPath+"?provider=claude&since=1h", nil))
+		if err := json.Unmarshal(w.Body.Bytes(), &report); err != nil || w.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d %s", ErrorEventsPath, w.Code, w.Body)
+		}
+		return report
 	}
-	if limitEvent.Status != http.StatusTooManyRequests || limitEvent.Account != "cooked@example.com" ||
-		limitEvent.ErrorType != "rate_limit_error" || limitEvent.ErrorClass != "rate_limited" ||
-		limitEvent.RetryAfter != "3600" || limitEvent.RateLimit["anthropic-ratelimit-unified-status"] != "rejected" {
-		t.Fatalf("429 event = %+v, want cooked@example.com rate_limit_error with its reset headers", limitEvent)
-	}
-	snapshot, ok := report.Snapshots[jsonID(limitEvent.SnapshotID)]
-	if !ok || snapshot.Total != 2 || len(snapshot.Accounts) != 2 {
-		t.Fatalf("429 snapshot = %+v (found %v), want both Claude accounts", snapshot, ok)
-	}
-	states := map[string]AccountState{}
-	for _, state := range snapshot.Accounts {
-		states[state.Account] = state
-	}
-	if fresh := states["fresh@example.com"]; !fresh.Known || fresh.Headroom != 0.6 || !fresh.UsableNew || fresh.Blocked {
-		t.Fatalf("fresh state = %+v, want known 0.6 headroom with room for a new session", fresh)
-	}
-	if report.Summary.ByStatus["429"] != 1 || report.Summary.ByStatus["406"] != 1 {
-		t.Fatalf("summary = %+v, want one 429 and one 406", report.Summary)
+	turn := func(handler http.Handler) (int, string) {
+		r, w := requestFromHere(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`)), httptest.NewRecorder()
+		r.Header = http.Header{"Content-Type": {"application/json"}, "X-Subrouter-Agent": {"claude"}, "X-Subrouter-Session": {"chat"}}
+		handler.ServeHTTP(w, r)
+		return w.Code, w.Body.String()
 	}
 
-	// Live load lowers the placement score of a busy account; it must not
-	// make the snapshot report that the account's quota has no room.
-	for i := 0; i < 6; i++ {
-		defer schedulerRef.BeginInflight(accounts.ProviderClaude, "fresh@example.com")()
+	handler, leaves := starts()
+	if status, body := turn(handler); status != http.StatusOK {
+		t.Fatalf("the turn that finds another account is answered %d %s", status, body)
 	}
-	busy := server.accountPoolSnapshot(context.Background(), accounts.ProviderClaude, "")
-	if busy.Total != 2 {
-		t.Fatalf("snapshot = %+v, want one Claude pool of 2", busy)
+	lies := func(refusals int) {
+		t.Helper()
+		waitUntil(t, "the file to have them", func() bool { said, _ := os.ReadFile(file); return strings.Count(string(said), `"status":`) == refusals })
 	}
-	for _, state := range busy.Accounts {
-		if state.Account == "fresh@example.com" && (!state.UsableNew || state.Inflight != 6) {
-			t.Fatalf("busy fresh account state = %+v, want usable_new with 6 in flight", state)
+	lies(1)
+	gateway.Store(true)
+	for n := range 2 {
+		if status, body := turn(handler); status != http.StatusNotAcceptable || body != page {
+			t.Errorf("the page of the gateway reaches the client as %d %q", status, body)
+		}
+		lies(2 + n)
+	}
+	for _, process := range []string{"this process", "the next one"} {
+		waitUntil(t, process+" to have all", func() bool { return len(report(handler).Events) == 3 })
+		got := report(handler)
+		if e := got.Events[0]; e.Status != http.StatusNotAcceptable || e.Account != "fresh@example.com" ||
+			e.ErrorType != "non_json" || e.Message != "Only HTML requests are supported here" {
+			t.Errorf("%s has of the gateway %+v", process, e)
+		}
+		e := got.Events[2]
+		if e.Status != http.StatusTooManyRequests || e.Account != "cooked@example.com" || e.ErrorType != "rate_limit_error" || e.ErrorClass != "rate_limited" ||
+			e.RetryAfter != "3600" || e.RateLimit["anthropic-ratelimit-unified-status"] != "rejected" {
+			t.Errorf("%s has of the limit %+v", process, e)
+		}
+		if s := got.Summary; s.Total != 3 || s.ByStatus["429"] != 1 || s.ByStatus["406"] != 2 {
+			t.Errorf("%s counts %+v", process, s)
+		}
+		pool := got.Snapshots[fmt.Sprint(e.SnapshotID)]
+		if pool.Total != 2 || len(pool.Accounts) != 2 {
+			t.Fatalf("%s has of the pool then %+v", process, pool)
+		}
+		for _, state := range pool.Accounts {
+			if state.Account == "fresh@example.com" && (!state.Known || state.Headroom != 0.6 || !state.UsableNew || state.Blocked || state.Inflight != 6) {
+				t.Errorf("%s has of the busy account %+v", process, state)
+			}
+		}
+		if process == "this process" {
+			leaves()
+			handler, leaves = starts()
 		}
 	}
-
-	// Stop the writer, then read the file the way the next worker does.
-	cancel()
-	<-done
-	events.write(drainQueue(events))
-	restarted := NewErrorEventLog(logPath, nil)
-	restarted.load()
-	reloaded := restarted.Query(ErrorEventQuery{Provider: "claude"})
-	if len(reloaded.Events) != 2 || reloaded.Events[0].Status != http.StatusNotAcceptable ||
-		reloaded.Snapshots[jsonID(reloaded.Events[1].SnapshotID)].Total != 2 {
-		t.Fatalf("reloaded = %+v, want both events and their snapshot after a restart", reloaded)
-	}
-}
-
-func jsonID(id uint64) string {
-	data, _ := json.Marshal(id)
-	return string(data)
-}
-
-func drainQueue(l *ErrorEventLog) []errorEventRecord {
-	var out []errorEventRecord
-	for {
-		select {
-		case record := <-l.queue:
-			out = append(out, record)
-		default:
-			return out
-		}
-	}
+	leaves()
 }
