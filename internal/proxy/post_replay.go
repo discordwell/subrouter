@@ -13,6 +13,9 @@ import (
 )
 
 const replayablePostMaxBodyBytes = 128 << 20
+
+// replayablePostMaxAttempts bounds the sends of one turn over all layers, but for
+// a used-up Claude account, whose turn may ask the whole pool.
 const replayablePostMaxAttempts = 6
 
 const subrouterNoRetryHeader = "X-Subrouter-No-Retry"
@@ -99,16 +102,19 @@ type prefixReadCloser struct {
 	io.Closer
 }
 
+// replayablePostRetryTransport sends a turn a second time, at once, when its
+// connection broke under it or the provider says that it did not get all of it (408).
+// Whatever stands above this layer costs more: the front waits, a region or Azure
+// moves the chat.
 type replayablePostRetryTransport struct {
-	base        http.RoundTripper
-	logger      *slog.Logger
-	agent       string
-	session     string
-	account     string
-	method      string
-	path        string
-	upstream    string
-	maxAttempts int
+	base     http.RoundTripper
+	logger   *slog.Logger
+	agent    string
+	session  string
+	account  string
+	method   string
+	path     string
+	upstream string
 	// budget is the retry allowance when the layer is used standalone; in the
 	// request stack the attempt state carries the shared one. Nil is reserved
 	// for standalone/unbounded use.
@@ -118,33 +124,36 @@ type replayablePostRetryTransport struct {
 	attempt *upstreamAttempt
 }
 
+// replayPause lets a connection pool that has just lost a connection notice others.
+const replayPause = 100 * time.Millisecond
+
 func (t replayablePostRetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	maxAttempts := t.maxAttempts
-	if maxAttempts < 1 {
-		maxAttempts = 1
-	}
 	a := t.attempt
 	if a == nil {
 		a = standaloneUpstreamAttempt(req, nil, accounts.Account{ID: t.account}, t.budget)
 	}
-	// Every replay re-sends this layer's input, so it goes to the account the
+	// The replay re-sends this layer's input, so it goes to the account the
 	// input is addressed to, even after a layer below moved elsewhere.
 	addressed := a.current()
 	attemptReq := req
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
+	for again := false; ; again = true {
 		trace := newUploadAttemptTrace(attemptReq.ContentLength)
+		log := func(message string, response *http.Response, err error) {
+			fields := []any{"agent", t.agent, "session", t.session, "account", t.account,
+				"method", t.method, "path", t.path, "upstream", t.upstream}
+			if err != nil {
+				fields = append(append(fields, "error", err), trace.attrs()...)
+			} else {
+				fields = append(fields, "status", response.StatusCode, "cf_ray", response.Header.Get("Cf-Ray"), "request_id", response.Header.Get("X-Request-ID"))
+			}
+			t.logger.Warn(message, fields...)
+		}
 		response, err := a.send(t.base, trace.attach(attemptReq), addressed)
-		retryStatus := err == nil && retryablePostUpstreamStatus(response)
-		retryTransportErr := err != nil && retryablePostTransportError(err)
-		if (!retryStatus && !retryTransportErr) || !a.replayable() || req.Context().Err() != nil || attempt == maxAttempts || !a.consume() {
+		if again || !brokeUnderTheTurn(response, err) || !a.replayable() || req.Context().Err() != nil || !a.consume() {
 			// The last attempt's failure is what the client sees as a 502, so
 			// record how the transport got there before giving up.
 			if err != nil && t.logger != nil && !endedByClient(req.Context(), err) {
-				t.logger.Warn("replayable upstream request exhausted",
-					append([]any{"agent", t.agent, "session", t.session, "account", t.account,
-						"method", t.method, "path", t.path, "upstream", t.upstream,
-						"attempts", attempt, "max_attempts", maxAttempts, "error", err},
-						trace.attrs()...)...)
+				log("replayable upstream request exhausted", nil, err)
 			}
 			return response, tagRoutedAttemptError(err, attemptReq, a.current())
 		}
@@ -155,73 +164,30 @@ func (t replayablePostRetryTransport) RoundTrip(req *http.Request) (*http.Respon
 		if response != nil && response.Body != nil {
 			_ = response.Body.Close()
 		}
-		// Deliberately do NOT call CloseIdleConnections here.
-		//
-		// It used to run on every retry, to avoid handing the next attempt
-		// another connection the peer had already closed. But t.base is the one
-		// transport shared by every session, so a single retry discarded the
-		// entire pool for every host and every caller. Under failure that is a
-		// feedback loop: failures cause retries, retries empty the pool, every
-		// subsequent request has to dial, the extra dials exhaust the machine's
-		// ephemeral ports, and the resulting dial failures cause more retries.
-		// That is how a Mac mini worker ran out of ports a second time, with
-		// 33k sockets in TIME_WAIT against a 32k range.
-		//
-		// The staleness this guarded against is now prevented at the source:
-		// IdleConnTimeout is held below the upstream's measured 15s idle close,
-		// so a pooled connection is dropped by us before the peer drops it. Go's
-		// transport also retires the specific connection that just errored, so
-		// the next attempt will not reuse it.
-		attemptReq = nextReq
 		if t.logger != nil {
-			if retryStatus {
-				t.logger.Warn("retrying replayable upstream request after upstream timeout status", "agent", t.agent, "session", t.session, "account", t.account, "method", t.method, "path", t.path, "upstream", t.upstream, "attempt", attempt+1, "max_attempts", maxAttempts, "status", response.StatusCode, "cf_ray", response.Header.Get("Cf-Ray"), "request_id", response.Header.Get("X-Request-ID"))
-			} else {
-				t.logger.Warn("retrying replayable upstream request after transport failure",
-					append([]any{"agent", t.agent, "session", t.session, "account", t.account,
-						"method", t.method, "path", t.path, "upstream", t.upstream,
-						"attempt", attempt + 1, "max_attempts", maxAttempts, "error", err},
-						trace.attrs()...)...)
-			}
+			log("the connection to the provider broke under a turn; it goes out again", response, err)
 		}
-		if !sleepForRetry(req.Context(), retryBackoff(attempt)) {
+		// No CloseIdleConnections: every session shares the transport, and each
+		// would have to dial anew. Under failure that used up a machine's ports.
+		if !sleepUnlessDone(req.Context(), replayPause) {
 			return response, err
 		}
+		attemptReq = nextReq
 	}
-	return a.send(t.base, req, addressed)
 }
 
-// retryBackoff returns how long to wait before the attempt after n.
-//
-// Retries used to fire back to back, so all six attempts completed within
-// microseconds. That is the worst possible strategy against an upstream that is
-// briefly refusing connections: the whole retry budget burns before the far end
-// recovers, and the client gets a 502. Backing off gives it time to come back,
-// while the cap keeps the added latency bounded on a genuinely dead upstream.
-func retryBackoff(attempt int) time.Duration {
-	if attempt < 1 {
-		attempt = 1
+// brokeUnderTheTurn reports a connection that broke after the turn went out. One
+// that never left waits for the front: the network is down.
+func brokeUnderTheTurn(response *http.Response, err error) bool {
+	if err == nil {
+		return response != nil && response.StatusCode == http.StatusRequestTimeout
 	}
-	backoff := retryBaseBackoff << (attempt - 1)
-	if backoff > retryMaxBackoff {
-		backoff = retryMaxBackoff
-	}
-	return backoff
+	_, neverSent, transient := transientNetworkCause(err)
+	return transient && !neverSent
 }
 
-const (
-	retryBaseBackoff = 100 * time.Millisecond
-	// Bounds the worst case: with six attempts the added latency stays near a
-	// couple of seconds, far better than surfacing a 502 to the caller.
-	retryMaxBackoff = 800 * time.Millisecond
-)
-
-// sleepForRetry waits for the backoff, reporting false if the caller gave up
-// first so a client that has already hung up is not kept waiting.
-func sleepForRetry(ctx context.Context, d time.Duration) bool {
-	if d <= 0 {
-		return true
-	}
+// sleepUnlessDone waits d, returning false if the request ended first.
+func sleepUnlessDone(ctx context.Context, d time.Duration) bool {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
@@ -230,20 +196,4 @@ func sleepForRetry(ctx context.Context, d time.Duration) bool {
 	case <-ctx.Done():
 		return false
 	}
-}
-
-func retryablePostUpstreamStatus(response *http.Response) bool {
-	return response != nil && response.StatusCode == http.StatusRequestTimeout
-}
-
-func retryablePostTransportError(err error) bool {
-	if err == nil {
-		return false
-	}
-	message := err.Error()
-	return strings.Contains(message, "broken pipe") ||
-		strings.Contains(message, "use of closed network connection") ||
-		strings.Contains(message, "tls: bad record MAC") ||
-		strings.Contains(message, "connection reset by peer") ||
-		strings.Contains(message, "unexpected EOF")
 }

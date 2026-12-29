@@ -120,7 +120,7 @@ func TestProxyRequestFailedIsWarnWhenTheUpstreamFailed(t *testing.T) {
 // The replayable POST transport's last-attempt line follows the same rule.
 func TestReplayableExhaustedIsSilentWhenTheClientHungUp(t *testing.T) {
 	var logs bytes.Buffer
-	transport := replayablePostRetryTransport{base: &http.Transport{}, logger: slog.New(slog.NewTextHandler(&logs, nil)), maxAttempts: 1}
+	transport := replayablePostRetryTransport{base: &http.Transport{}, logger: slog.New(slog.NewTextHandler(&logs, nil))}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:1", strings.NewReader("body")).WithContext(ctx)

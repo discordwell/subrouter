@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -2839,7 +2840,7 @@ func TestHandlerRetriesReplayableResponsesPostOnTransientTransportError(t *testi
 				}
 				bodies = append(bodies, string(body))
 				if attempts == 1 {
-					return nil, errors.New("write tcp: broken pipe")
+					return nil, &net.OpError{Op: "write", Net: "tcp", Err: syscall.EPIPE}
 				}
 				return &http.Response{
 					StatusCode: http.StatusAccepted,

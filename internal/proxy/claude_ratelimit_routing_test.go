@@ -371,7 +371,7 @@ func TestForcedAccountTimeoutRetrySemantics(t *testing.T) {
 		noRetry      bool
 		wantAttempts int
 	}{
-		{name: "ordinary forced traffic keeps bounded replay", wantAttempts: replayablePostMaxAttempts},
+		{name: "ordinary forced traffic is sent once more", wantAttempts: 2},
 		{name: "explicit no-retry canary is exactly once", noRetry: true, wantAttempts: 1},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {

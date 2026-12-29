@@ -13,81 +13,37 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 )
 
-// The fork's short Claude overload retries (providerOverloadMaxRetries) draw
-// from the shared failover budget, so nested layers cannot multiply. Upstream
-// moved them onto its 8-minute ladder (#389), which this fork does not take
-// (PATCHES §27, §58); this keeps the fork's assertion.
-func TestAggregateRetryBudgetIncludesSameAccountOverloadRepairs(t *testing.T) {
-	t.Parallel()
-	budget := newAttemptBudget(replayablePostMaxAttempts - 1)
-	calls := 0
-	base := roundTripFunc(func(request *http.Request) (*http.Response, error) {
-		calls++
-		status := http.StatusInternalServerError
-		if calls%3 == 0 {
-			status = http.StatusRequestTimeout
+// The layers of a turn draw on one count of tries, so that they cannot multiply:
+// tries after an overload or without sealed reasoning count for the replay too.
+func TestTheLayersOfATurnShareOneCountOfTries(t *testing.T) {
+	for _, row := range []struct {
+		provider accounts.Provider
+		body     string
+		answers  []int // over and over
+		refusal  string
+	}{
+		{accounts.ProviderClaude, `{"model":"claude","messages":[]}`, []int{500, 500, 408}, `{"error":{"type":"overloaded_error"}}`},
+		{accounts.ProviderCodex, `{"model":"gpt-5.6-codex","input":[{"type":"reasoning","id":"rs_1","encrypted_content":"sealed","summary":[]}]}`,
+			[]int{400, 408}, `{"error":{"code":"invalid_encrypted_content","message":"The encrypted content could not be verified."}}`},
+	} {
+		budget, calls := newAttemptBudget(2), 0
+		inner := usageLimitRetryTransport{
+			base: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+				calls++
+				return &http.Response{StatusCode: row.answers[(calls-1)%len(row.answers)], Header: http.Header{"Content-Type": {"application/json"}},
+					Body: io.NopCloser(strings.NewReader(row.refusal)), Request: request}, nil
+			}),
+			provider: row.provider, maxAttempts: replayablePostMaxAttempts, budget: budget,
+			sleep: func(context.Context, time.Duration) error { return nil },
 		}
-		return &http.Response{
-			StatusCode: status,
-			Header:     make(http.Header),
-			Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"overloaded_error"}}`)),
-			Request:    request,
-		}, nil
-	})
-	inner := usageLimitRetryTransport{
-		base: base, provider: accounts.ProviderClaude, maxAttempts: replayablePostMaxAttempts,
-		budget: budget,
-		sleep:  func(context.Context, time.Duration) error { return nil },
-	}
-	outer := replayablePostRetryTransport{
-		base: inner, maxAttempts: replayablePostMaxAttempts, budget: budget,
-	}
-	request := retryBudgetRequest(t, []byte(`{"model":"claude","messages":[]}`))
-	response, err := outer.RoundTrip(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if calls != replayablePostMaxAttempts {
-		t.Fatalf("base calls = %d, want aggregate cap %d", calls, replayablePostMaxAttempts)
-	}
-}
-
-func TestAggregateRetryBudgetIncludesSealedReasoningRepair(t *testing.T) {
-	t.Parallel()
-	budget := newAttemptBudget(replayablePostMaxAttempts - 1)
-	calls := 0
-	base := roundTripFunc(func(request *http.Request) (*http.Response, error) {
-		calls++
-		status := http.StatusBadRequest
-		body := `{"error":{"code":"invalid_encrypted_content","message":"The encrypted content could not be verified."}}`
-		if calls%2 == 0 {
-			status = http.StatusRequestTimeout
-			body = `{"error":{"message":"timeout"}}`
+		response, err := replayablePostRetryTransport{base: inner, budget: budget}.RoundTrip(retryBudgetRequest(t, []byte(row.body)))
+		if err != nil {
+			t.Fatal(err)
 		}
-		return &http.Response{
-			StatusCode: status,
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       io.NopCloser(strings.NewReader(body)),
-			Request:    request,
-		}, nil
-	})
-	inner := usageLimitRetryTransport{
-		base: base, provider: accounts.ProviderCodex, maxAttempts: replayablePostMaxAttempts,
-		budget: budget,
-	}
-	outer := replayablePostRetryTransport{
-		base: inner, maxAttempts: replayablePostMaxAttempts, budget: budget,
-	}
-	body := []byte(`{"model":"gpt-5.6-codex","input":[{"type":"reasoning","id":"rs_1","encrypted_content":"sealed","summary":[]}]}`)
-	request := retryBudgetRequest(t, body)
-	response, err := outer.RoundTrip(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if calls != replayablePostMaxAttempts {
-		t.Fatalf("base calls = %d, want aggregate cap %d", calls, replayablePostMaxAttempts)
+		response.Body.Close()
+		if calls != 3 {
+			t.Errorf("%s: %d sends with two tries more, want 3", row.provider, calls)
+		}
 	}
 }
 

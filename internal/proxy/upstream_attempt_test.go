@@ -66,7 +66,7 @@ func TestUpstreamAttemptTracksPhysicalInflightThroughResponseBody(t *testing.T) 
 		getBody: req.GetBody,
 	}
 	transport := upstreamLayers{
-		replayablePost: &replayablePostRetryTransport{method: http.MethodPost, maxAttempts: 1},
+		replayablePost: &replayablePostRetryTransport{method: http.MethodPost},
 	}.build(base, attempt)
 
 	response, err := transport.RoundTrip(req)
@@ -172,7 +172,7 @@ func TestUpstreamStackSharesRetryBudgetAcrossLayers(t *testing.T) {
 	budget := newAttemptBudget(2)
 	transport := upstreamLayers{
 		usageLimit:     &usageLimitRetryTransport{method: http.MethodPost, maxAttempts: 3},
-		replayablePost: &replayablePostRetryTransport{method: http.MethodPost, maxAttempts: replayablePostMaxAttempts},
+		replayablePost: &replayablePostRetryTransport{method: http.MethodPost},
 		codexOverload:  &codexOverloadFailoverTransport{},
 	}.build(stub, &upstreamAttempt{
 		server:    &server,
@@ -322,7 +322,7 @@ func TestUpstreamStackAttributesResponseToServingAccount(t *testing.T) {
 			req.Header.Set("Authorization", "Bearer oauth-token-0")
 			transport := upstreamLayers{
 				usageLimit:     &usageLimitRetryTransport{method: http.MethodPost, maxAttempts: 3},
-				replayablePost: &replayablePostRetryTransport{method: http.MethodPost, maxAttempts: replayablePostMaxAttempts},
+				replayablePost: &replayablePostRetryTransport{method: http.MethodPost},
 				codexOverload:  &codexOverloadFailoverTransport{},
 			}.build(stub, &upstreamAttempt{
 				server:    &server,
