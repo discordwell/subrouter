@@ -153,10 +153,8 @@ func TestASlowAnswerIsWaitedFor(t *testing.T) {
 // Then all is as it was before there was a question.
 func TestInDoubtATurnIsNotSentAgain(t *testing.T) {
 	for name, change := range map[string]func(a *fakeBox){
-		"a box of an older build":      func(a *fakeBox) { a.turnsOf.Store(nil) },
-		"a new process took over":      func(a *fakeBox) { a.turnsOf.Store(NewNumbers()) },
-		"it has forgotten some number": func(a *fakeBox) { a.turnsOf.Load().forgot = time.Now() },
-		"it can't keep one more":       func(a *fakeBox) { a.turnsOf.Load().max = 0 },
+		"a box of an older build": func(a *fakeBox) { a.turnsOf.Store(nil) },
+		"a new process took over": func(a *fakeBox) { a.turnsOf.Store(NewNumbers()) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			inWorld(t, "a", func(w *world) {

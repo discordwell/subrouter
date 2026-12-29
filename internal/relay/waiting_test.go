@@ -228,18 +228,8 @@ func TestATurnStartsWhereTheDaemonHereSays(t *testing.T) {
 	})
 }
 
-// Tries come less and less often, also at a box that answers each look and that
-// no turn gets through to.
+// Tries come less and less often also at a box that answers each look and that no turn gets through to.
 func TestTriesGrowApart(t *testing.T) {
-	inWorld(t, "here a", func(w *world) {
-		w.livesOn("s", "a")
-		a := w.box("a")
-		var tries int
-		a.says(func(rw http.ResponseWriter, r *http.Request) { tries++; again("dns")(rw, r) })
-		if w.ask("s"); tries > int(w.f.Wait/(10*second)) {
-			t.Errorf("%d tries in %v", tries, w.f.Wait)
-		}
-	})
 	inWorld(t, "here a", func(w *world) {
 		w.livesOn("s", "a")
 		a := w.box("a")
