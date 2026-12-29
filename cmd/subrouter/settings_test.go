@@ -306,7 +306,7 @@ func TestAMachineFromBeforeGoesOnWithWhatItHad(t *testing.T) {
 			file: `{"identity":"d","accounts":{"a@example.com":{"keep":0.2},"b":{"keep":0.05},"c":{"pinned_only":true},"d":{"pinned_only":true}}}`, lacks: "to do"},
 		"a share that is none": {env: "SUBROUTER_RESERVED_ACCOUNTS=a=7,b=0.2", file: `{"accounts":{"b":{"keep":0.2}}}`, names: "accounts.a.keep"},
 		"its limits":           {put: inFile("admission.json", `{"limit":12,"per_account":{"a":30},"per_model":{"opus":9}}`), file: `{"turns_per_account":24,"accounts":{"a":{"turns":30}}}`, names: `no\ model\ has`},
-		"a limit that stood":   {put: inFile("admission.json", `{"limit":12,"tune":{"on":false}}`), file: `{"turns_per_account":12}`},
+		"a limit that stood":   {put: inFile("admission.json", `{"limit":12,"queue":9,"tune":{"on":false}}`), file: `{"turns_per_account":12}`, names: `its\ queues`, lacks: "to do"},
 		"resets at a failover": {env: "SUBROUTER_CODEX_AUTO_RATE_LIMIT_RESET=1", file: `{}`, names: `claim_resets\ true`},
 		"resets by themselves": {env: "SUBROUTER_CODEX_AUTO_RATE_LIMIT_RESET=1 SUBROUTER_AUTO_RESET=1", file: `{"claim_resets":true}`, lacks: "to do"},
 		"its boxes": {env: "SUBROUTER_PEER_TAILNET=box=100.64.0.9", put: func(t *testing.T, stateDir string) {
