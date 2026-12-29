@@ -1,12 +1,10 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"strings"
 	"testing"
 
-	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
@@ -18,25 +16,14 @@ const (
 // askChat is `sr status` with args under a daemon that knows these chats.
 func askChat(t *testing.T, views proxy.ChatViews, args ...string) (out, errOut string, exit int, asked string) {
 	t.Helper()
-	wasChat, wasBudget := fetchChat, fetchBudget
-	t.Cleanup(func() { fetchChat, fetchBudget = wasChat, wasBudget })
+	was := fetchChat
+	t.Cleanup(func() { fetchChat = was })
 	fetchChat = func(_ srRunner, _ context.Context, id string) (proxy.ChatViews, bool, error) {
 		asked = id
 		return views, true, nil
 	}
-	fetchBudget = func(srRunner, context.Context) (proxy.BudgetReport, bool, error) {
-		return proxy.BudgetReport{Accounts: []proxy.BudgetedEntry{{Provider: accounts.ProviderCodex, ID: "codex-owner-1", Label: "code-3 [plus]"}}}, true, nil
-	}
-	var stdout, stderr bytes.Buffer
-	runner := srRunner{program: "sr", in: strings.NewReader(""), out: &stdout, errOut: &stderr}
-	opts, err := runner.parseStatusArgs(args)
-	if err == nil {
-		err = runner.status(context.Background(), opts)
-	}
-	if err != nil {
-		exit = commandExit(&stderr, "sr", err)
-	}
-	return stdout.String(), stderr.String(), exit, asked
+	out, errOut, exit = answered(t, append([]string{"status"}, args...)...)
+	return out, errOut, exit, asked
 }
 
 // Every way that ends without an answer has a number of its own. --chat is the chat

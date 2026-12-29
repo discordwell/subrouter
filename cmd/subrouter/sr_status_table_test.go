@@ -15,10 +15,6 @@ import (
 	"github.com/discordwell/subrouter/selectacct"
 )
 
-// PATCHES §113: the Claude and Codex tables print each fact once, lead with
-// the week and the Fable week, put a plan every row shares in the title, and
-// say what matters now in one Status cell.
-
 // tableClaudeRow is a Claude account as a server's row carries it: its plan,
 // its week and Fable meters rolling together, paid usage off, its plan's cost
 // tier, and a verdict that takes new sessions.
@@ -34,15 +30,6 @@ func tableClaudeRow(id, plan string, weekUsed, fableUsed float64, roll time.Dura
 		costTier: "plan", costTierRank: 1, extraUsage: &accounts.ExtraUsageInfo{},
 		verdict: &selectacct.NewSessionVerdict{Eligible: true, Reason: selectacct.VerdictEligible},
 	}
-}
-
-func renderUsageTable(t *testing.T, width string, rows []srUsageRow) string {
-	t.Helper()
-	t.Setenv("COLUMNS", width)
-	t.Setenv("NO_COLOR", "1")
-	var out bytes.Buffer
-	displayUsageRows(&out, "sr", rows, false)
-	return out.String()
 }
 
 // usageTableBlock is the group of text whose title starts with title, up to
@@ -64,13 +51,6 @@ func usageTableBlock(t *testing.T, text, title string) string {
 		t.Fatalf("no group titled %q in:\n%s", title, text)
 	}
 	return strings.Join(block, "\n") + "\n"
-}
-
-func assertUsageTable(t *testing.T, where, got, want string) {
-	t.Helper()
-	if got != want {
-		t.Fatalf("%s:\n--- want\n%s--- got\n%s", where, want, got)
-	}
 }
 
 // The six accounts of the owner's 2026-11-28 table (renamed), as a server
@@ -108,105 +88,78 @@ foxtrot                7%    80%              1d1h   1 Fable
 			if err != nil {
 				t.Fatal(err)
 			}
-			assertUsageTable(t, "COLUMNS="+tc.width, usageTableBlock(t, got, "Claude · "), tc.want)
+			if block := usageTableBlock(t, got, "Claude · "); block != tc.want {
+				t.Errorf("--- want\n%s--- got\n%s", tc.want, block)
+			}
 			assertUsageGridLineWidths(t, got, mustAtoi(t, tc.width))
 		})
 	}
 }
 
-// Plans that differ get a Plan column, each named with its price, and the
-// title names none. The owner's table above has one plan for every row.
-func TestStatusTableNamesThePlanOnceOrPerRow(t *testing.T) {
-	day := 24 * time.Hour
-	rows := []srUsageRow{
-		tableClaudeRow("alpha", "max 20x", 10, 0, 6*day+time.Hour),
-		tableClaudeRow("bravo", "max 5x", 30, 20, 2*day+3*time.Hour),
-		tableClaudeRow("charlie", "pro", 90, 50, 20*time.Hour),
+// The owner's layout of 2026-11-28: a column is there only when it says something that the title does not. Plans that differ get one,
+// and so do the spend order and paid usage, when an account is not on its plan or has them on. "we do need a 5-hour occasionally just
+// to show": it comes with a reading. And Status is the first thing that matters now: a dead or unread login, a spent meter, active, and
+// then the router's refusal. A row on which the router gave no verdict says nothing.
+func TestStatusTableHasAColumnOnlyWhenItSaysSomething(t *testing.T) {
+	const day = 24 * time.Hour
+	row := func(id, plan string, week, fable float64, roll time.Duration, edit ...func(*srUsageRow)) srUsageRow {
+		r := tableClaudeRow(id, plan, week, fable, roll)
+		for _, e := range edit {
+			e(&r)
+		}
+		return r
 	}
-	assertUsageTable(t, "mixed", usageTableBlock(t, renderUsageTable(t, "120", rows), "Claude · "), `Claude · % left
+	refused := func(v selectacct.NewSessionVerdict) func(*srUsageRow) { return func(r *srUsageRow) { r.verdict = &v } }
+	fiveHours := func(used float64) func(*srUsageRow) {
+		return func(r *srUsageRow) {
+			r.windows = append(r.windows, accounts.UsageWindow{Name: "5h", UsedPercent: used, LimitWindowSeconds: 5 * 3600, ResetAfterSeconds: 3600})
+		}
+	}
+	for _, c := range []struct {
+		width string
+		rows  []srUsageRow
+		want  string
+	}{
+		{"120", []srUsageRow{row("alpha", "max 20x", 10, 0, 6*day+time.Hour), row("bravo", "max 20x", 30, 20, 2*day+3*time.Hour)}, `Claude · Max 20x ($200) · % left
+Account  Week  Fable  Rolls  Resets
+───────  ────  ─────  ─────  ──────
+alpha     90%   100%  6d1h   ?
+bravo     70%    80%  2d3h   ?
+`},
+		{"120", []srUsageRow{row("alpha", "max 20x", 10, 0, 6*day+time.Hour), row("bravo", "max 5x", 30, 20, 2*day+3*time.Hour), row("charlie", "pro", 90, 50, 20*time.Hour)}, `Claude · % left
 Account  Plan            Week  Fable  Rolls  Resets
 ───────  ──────────────  ────  ─────  ─────  ──────
 alpha    Max 20x ($200)   90%   100%  6d1h   ?
 bravo    Max 5x ($100)    70%    80%  2d3h   ?
 charlie  Pro ($20)        10%    50%  20h    ?
-`)
-}
-
-// The cost tier and the spend order say something only when an account is
-// not on its plan; paid usage only when an account has it on. The owner's table
-// above has neither.
-func TestStatusTableShowsSpendAndPaidUsageOnlyWhenTheyDiffer(t *testing.T) {
-	day := 24 * time.Hour
-	on := tableClaudeRow("alpha", "max 20x", 10, 0, 6*day+time.Hour)
-	on.extraUsage = &accounts.ExtraUsageInfo{IsEnabled: true, MonthlyLimit: srFloatPtr(5000), UsedCredits: srFloatPtr(1250)}
-	key := srUsageRow{email: "key-one", provider: accounts.ProviderClaude, authMode: accounts.AuthModeAPIKey, planType: "api key",
-		costTier: "api-credits", costTierRank: 2, creditsExhaustedUntil: time.Now().Add(3*time.Hour + 5*time.Minute + 30*time.Second)}
-	rows := []srUsageRow{on, tableClaudeRow("bravo", "max 20x", 30, 20, 2*day+3*time.Hour), key}
-	assertUsageTable(t, "an API key and paid usage", usageTableBlock(t, renderUsageTable(t, "160", rows), "Claude · "),
-		`Claude · % left · spend order: plan > API credits > 503 (paid extra usage is never used)
+`},
+		{"160", []srUsageRow{
+			row("alpha", "max 20x", 10, 0, 6*day+time.Hour, func(r *srUsageRow) {
+				r.extraUsage = &accounts.ExtraUsageInfo{IsEnabled: true, MonthlyLimit: srFloatPtr(5000), UsedCredits: srFloatPtr(1250)}
+			}),
+			row("bravo", "max 20x", 30, 20, 2*day+3*time.Hour),
+			{email: "key-one", provider: accounts.ProviderClaude, authMode: accounts.AuthModeAPIKey, planType: "api key",
+				costTier: "api-credits", costTierRank: 2, creditsExhaustedUntil: time.Now().Add(3*time.Hour + 5*time.Minute + 30*time.Second)},
+		}, `Claude · % left · spend order: plan > API credits > 503 (paid extra usage is never used)
 Account  Plan            Week  Fable  Rolls  Resets  Status                       Spend          Extra usage
 ───────  ──────────────  ────  ─────  ─────  ──────  ───────────────────────────  ─────────────  ─────────────
 alpha    Max 20x ($200)   90%   100%  6d1h   ?                                    1 plan         $12.50/$50.00
 bravo    Max 20x ($200)   70%    80%  2d3h   ?                                    1 plan         off
 key-one  API key                                     credit spent, probe in 3h5m  2 api credits
-`)
-}
-
-// "we do need a 5-hour occasionally just to show" (the owner, 2026-11-28):
-// no 5h reading, no 5h column; one row's reading brings it back.
-func TestStatusTableShowsThe5hOnlyWhenARowReadIt(t *testing.T) {
-	day := 24 * time.Hour
-	rows := []srUsageRow{
-		tableClaudeRow("alpha", "max 20x", 10, 0, 6*day+time.Hour),
-		tableClaudeRow("bravo", "max 20x", 30, 20, 2*day+3*time.Hour),
-	}
-	if got := renderUsageTable(t, "120", rows); strings.Contains(got, "5h") {
-		t.Fatalf("no row read its 5h, yet:\n%s", got)
-	}
-	rows[1].windows = append(rows[1].windows, accounts.UsageWindow{Name: "5h", UsedPercent: 35, LimitWindowSeconds: 5 * 3600, ResetAfterSeconds: 3600})
-	assertUsageTable(t, "one 5h reading", usageTableBlock(t, renderUsageTable(t, "120", rows), "Claude · "), `Claude · Max 20x ($200) · % left
-Account  Week  Fable   5h  Rolls  Resets
-───────  ────  ─────  ───  ─────  ──────
-alpha     90%   100%       6d1h   ?
-bravo     70%    80%  65%  2d3h   ?
-`)
-}
-
-// Status is the first thing that matters now: a dead or unread login, a
-// spent meter, active,
-// then the router's refusal in its own words. A row with no verdict says
-// nothing.
-func TestStatusTableStatusSaysWhatMattersNow(t *testing.T) {
-	day := 24 * time.Hour
-	row := func(id string, edit func(*srUsageRow)) srUsageRow {
-		r := tableClaudeRow(id, "max 20x", 40, 20, 3*day)
-		edit(&r)
-		return r
-	}
-	rows := []srUsageRow{
-		row("revoked", func(r *srUsageRow) { r.revokedSince = time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC) }),
-		row("failed", func(r *srUsageRow) { r.err = errors.New("Claude OAuth refresh failed: invalid_grant") }),
-		row("throttled", func(r *srUsageRow) { r.usageThrottled, r.windows = true, nil }),
-		row("models-out", func(r *srUsageRow) {
-			roll := r.windows[0].ResetAfterSeconds
-			r.windows[1].UsedPercent = 100
-			r.windows = append(r.windows, accounts.UsageWindow{Name: "opus-weekly", Feature: "claude-opus", UsedPercent: 100, LimitWindowSeconds: 7 * 86400, ResetAfterSeconds: roll})
-		}),
-		row("active", func(r *srUsageRow) { r.active = true }),
-		row("reserved", func(r *srUsageRow) {
-			r.verdict = &selectacct.NewSessionVerdict{Reason: selectacct.VerdictHoldout}
-		}),
-		row("full", func(r *srUsageRow) {
-			r.verdict = &selectacct.NewSessionVerdict{Reason: selectacct.VerdictAtCap, AtCap: true, LiveSessions: 2, AllowedSessions: 2}
-		}),
-		row("no-verdict", func(r *srUsageRow) {
-			// A 5h nearly spent. The router would refuse it, but it did not say so.
-			r.windows = append(r.windows, accounts.UsageWindow{Name: "5h", UsedPercent: 99, LimitWindowSeconds: 5 * 3600, ResetAfterSeconds: 3600})
-		}),
-		row("steady", func(*srUsageRow) {}),
-	}
-	got := renderUsageTable(t, "120", rows)
-	assertUsageTable(t, "statuses", usageTableBlock(t, got, "Claude · "), `Claude · Max 20x ($200) · % left
+`},
+		{"120", []srUsageRow{
+			row("revoked", "max 20x", 40, 20, 3*day, func(r *srUsageRow) { r.revokedSince = time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC) }),
+			row("failed", "max 20x", 40, 20, 3*day, func(r *srUsageRow) { r.err = errors.New("Claude OAuth refresh failed: invalid_grant") }),
+			row("throttled", "max 20x", 40, 20, 3*day, func(r *srUsageRow) { r.usageThrottled, r.windows = true, nil }),
+			row("models-out", "max 20x", 40, 100, 3*day, func(r *srUsageRow) {
+				r.windows = append(r.windows, accounts.UsageWindow{Name: "opus-weekly", Feature: "claude-opus", UsedPercent: 100, LimitWindowSeconds: 7 * 86400, ResetAfterSeconds: r.windows[0].ResetAfterSeconds})
+			}),
+			row("active", "max 20x", 40, 20, 3*day, func(r *srUsageRow) { r.active = true }),
+			row("reserved", "max 20x", 40, 20, 3*day, refused(selectacct.NewSessionVerdict{Reason: selectacct.VerdictHoldout})),
+			row("full", "max 20x", 40, 20, 3*day, refused(selectacct.NewSessionVerdict{Reason: selectacct.VerdictAtCap, AtCap: true, LiveSessions: 2, AllowedSessions: 2})),
+			row("no-verdict", "max 20x", 40, 20, 3*day, fiveHours(99)), // the router would refuse it, and did not say so
+			row("steady", "max 20x", 40, 20, 3*day),
+		}, `Claude · Max 20x ($200) · % left
 Account     Week  Fable  Opus  5h  Rolls  Resets  Status
 ──────────  ────  ─────  ────  ──  ─────  ──────  ───────────────
 revoked      60%    80%            3d     ?       revoked
@@ -218,7 +171,16 @@ reserved     60%    80%            3d     ?       holdout
 full         60%    80%            3d     ?       at cap 2/2
 no-verdict   60%    80%        1%  3d     ?
 steady       60%    80%            3d     ?
-`)
+`},
+	} {
+		t.Setenv("COLUMNS", c.width)
+		t.Setenv("NO_COLOR", "1")
+		var out bytes.Buffer
+		displayUsageRows(&out, "sr", c.rows, false)
+		if got := usageTableBlock(t, out.String(), "Claude · "); got != c.want {
+			t.Errorf("--- want\n%s--- got\n%s", c.want, got)
+		}
+	}
 }
 
 // Scripts read `sr status --json`: the two recorded pools give these bytes. Its
@@ -241,13 +203,7 @@ func TestStatusJSONOfTheTableFixtureIsUnchanged(t *testing.T) {
 	if err := writeSRStatusJSON(&out, usageRowsFromServerUsageStatuses(statuses), time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatal(err)
 	}
-	want, err := os.ReadFile("testdata/sr_status_grid_status.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out.String() != string(want) {
-		t.Fatalf("sr status --json changed.\n--- want\n%s--- got\n%s", want, out.String())
-	}
+	requireGolden(t, "sr_status_grid_status.json", out.String())
 }
 
 // A seat that is paid by use has one meter, its workspace's spend cap, and OpenAI may say "reached" with no figures. What

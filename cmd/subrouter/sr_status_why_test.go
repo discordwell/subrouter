@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +14,35 @@ import (
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/selectacct"
 )
+
+// answered is what an agent gets of `sr` with args: both streams and the exit number.
+func answered(t *testing.T, args ...string) (out, errOut string, exit int) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	if err := (srRunner{program: "sr", in: strings.NewReader(""), out: &stdout, errOut: &stderr}).run(t.Context(), args); err != nil {
+		exit = commandExit(&stderr, "sr", err)
+	}
+	return stdout.String(), stderr.String(), exit
+}
+
+// toldBudget is what the daemon says of its accounts in a test. A command that fails does not wait for the page of them, so a read may
+// still be under way as the next test begins: what reads stays the same function.
+var toldBudget atomic.Pointer[proxy.BudgetReport]
+
+func init() {
+	otherwise := fetchBudget
+	fetchBudget = func(r srRunner, ctx context.Context) (proxy.BudgetReport, bool, error) {
+		if told := toldBudget.Load(); told != nil {
+			return *told, true, nil
+		}
+		return otherwise(r, ctx)
+	}
+}
+
+func budgetOf(t *testing.T, report proxy.BudgetReport) {
+	toldBudget.Store(&report)
+	t.Cleanup(func() { toldBudget.Store(nil) })
+}
 
 // askStatus is `sr status` with args, on a machine with one account and a box with
 // two, under a daemon that says this of them.
@@ -30,29 +60,18 @@ func askStatus(t *testing.T, args ...string) (out, errOut string, exit int) {
 		return &accounts.ComplimentaryResetInfo{Known: true, Available: true, Remaining: &one, UsableNow: usable, NotUsableWhy: why}
 	}
 	serveLocalDaemonUsage(t, []proxy.AccountUsageStatus{claude("chip-1", held(&yes, ""))}, true, nil)
-	wasPeers, wasBudget := fetchLocalPeerView, fetchBudget
-	t.Cleanup(func() { fetchLocalPeerView, fetchBudget = wasPeers, wasBudget })
+	wasPeers := fetchLocalPeerView
+	t.Cleanup(func() { fetchLocalPeerView = wasPeers })
 	fetchLocalPeerView = func(srRunner, context.Context) ([]proxy.PeerUsageView, bool, error) {
 		return []proxy.PeerUsageView{livePeer(t, "box", []proxy.AccountUsageStatus{claude("chip-4", held(&no, "only_at_usage_limit")), claude("chip-5", nil)})}, true, nil
 	}
-	fetchBudget = func(srRunner, context.Context) (proxy.BudgetReport, bool, error) {
-		return proxy.BudgetReport{UnreadPeers: map[string]string{"box2": "timeout"}, Accounts: []proxy.BudgetedEntry{
-			{Pool: "local", Provider: accounts.ProviderClaude, ID: "chip-1", Sessions: 6, Most: 16, TakesChats: true, Why: "loses 99% of a week in 17h, when its week rolls"},
-			{Pool: "box", Provider: accounts.ProviderClaude, ID: "chip-4", Sessions: 5, Most: 1, Why: "its 5 chats are expected to use the 8% of a week it has left",
-				Pace: &proxy.AccountPace{Spends: 0.03, Needs: 0.002, NeedsUntil: time.Date(2025, 12, 26, 5, 0, 0, 0, time.Local)}},
-			{Pool: "box", Provider: accounts.ProviderCodex, ID: "codex-owner-1", Label: "code-3 [plus]", Why: "its 5-hour window is out, back in 3h54m"},
-		}}, true, nil
-	}
-	var stdout, stderr bytes.Buffer
-	runner := srRunner{program: "sr", in: strings.NewReader(""), out: &stdout, errOut: &stderr}
-	opts, err := runner.parseStatusArgs(args)
-	if err == nil {
-		err = runner.status(context.Background(), opts)
-	}
-	if err != nil {
-		exit = commandExit(&stderr, "sr", err)
-	}
-	return stdout.String(), stderr.String(), exit
+	budgetOf(t, proxy.BudgetReport{UnreadPeers: map[string]string{"box2": "timeout"}, Accounts: []proxy.BudgetedEntry{
+		{Pool: "local", Provider: accounts.ProviderClaude, ID: "chip-1", Sessions: 6, Most: 16, TakesChats: true, Why: "loses 99% of a week in 17h, when its week rolls"},
+		{Pool: "box", Provider: accounts.ProviderClaude, ID: "chip-4", Sessions: 5, Most: 1, Why: "its 5 chats are expected to use the 8% of a week it has left",
+			Pace: &proxy.AccountPace{Spends: 0.03, Needs: 0.002, NeedsUntil: time.Date(2025, 12, 26, 5, 0, 0, 0, time.Local)}},
+		{Pool: "box", Provider: accounts.ProviderCodex, ID: "codex-owner-1", Label: "code-3 [plus]", Why: "its 5-hour window is out, back in 3h54m"},
+	}})
+	return answered(t, append([]string{"status"}, args...)...)
 }
 
 // One line for each account, in the router's order, with its machine, its chats of
@@ -108,26 +127,17 @@ func TestStatusOfOneAccountAnswersFirst(t *testing.T) {
 
 // An account for pinned chats is not of the pool that the budget page lists, so its own verdict speaks for it.
 func TestStatusOfAnAccountForPinnedChats(t *testing.T) {
-	was := fetchBudget
-	t.Cleanup(func() { fetchBudget = was })
-	fetchBudget = func(srRunner, context.Context) (proxy.BudgetReport, bool, error) {
-		return proxy.BudgetReport{}, true, nil
-	}
+	budgetOf(t, proxy.BudgetReport{})
 	normalized := *fresh()
 	normalized.NewSession = &selectacct.NewSessionVerdict{Reason: selectacct.VerdictPinOnly}
 	serveLocalDaemonUsage(t, []proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{ID: "chip-2", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
 		PlanType: "max 20x", Windows: claudeWindows(10, 25), Normalized: &normalized}}, true, nil)
-	var out bytes.Buffer
-	runner := srRunner{program: "sr", out: &out, errOut: &out}
-	opts, err := runner.parseStatusArgs([]string{"chip-2"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = runner.status(context.Background(), opts); !strings.Contains(out.String(), "it is for pinned chats only") {
-		t.Errorf("%v\n%s", err, &out)
+	if out, errOut, exit := answered(t, "status", "chip-2"); !strings.Contains(out, "it is for pinned chats only") {
+		t.Errorf("exit %d\n%s%s", exit, out, errOut)
 	}
 }
 
+// What is asked wrongly is 2, and nothing is on the stream that a program reads.
 func TestStatusAskedWronglyIsTwo(t *testing.T) {
 	for _, args := range [][]string{{"nobody"}, {"chip", "--json"}, {"--why", "chip-1"}, {"--whyy"}, {"chip-1", "chip-4"}} {
 		if out, errOut, exit := askStatus(t, args...); exit != 2 || out != "" || errOut == "" {

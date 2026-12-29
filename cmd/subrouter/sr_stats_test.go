@@ -3,8 +3,6 @@ package main
 import (
 	"encoding/json"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -91,16 +89,7 @@ func TestStatsSayWhatEachAccountGave(t *testing.T) {
 		if weeks := map[bool]string{true: "weeks=6", false: "weeks=12"}[len(args) > 1]; !strings.Contains(strings.Join(daemon.asked, " "), "boxes=1&"+weeks) {
 			t.Errorf("sr asked %q, want the boxes too and %s", daemon.asked, weeks)
 		}
-		golden := filepath.Join("testdata", name)
-		if os.Getenv("UPDATE_GOLDEN") != "" {
-			if err := os.WriteFile(golden, out.Bytes(), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-		want, err := os.ReadFile(golden)
-		if err != nil || out.String() != string(want) {
-			t.Errorf("%v: %v, and it prints\n%s\nwant\n%s", args, err, out, want)
-		}
+		requireGolden(t, name, out.String())
 		for line := range strings.Lines(out.String()) {
 			if width := runewidth.StringWidth(strings.TrimSpace(line)); width > 98 {
 				t.Errorf("a line of %d columns: %s", width, line)
