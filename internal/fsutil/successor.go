@@ -89,6 +89,19 @@ func (s *Successor) Place() error {
 	return SyncDir(filepath.Dir(s.path))
 }
 
+// Save is Keep and then Place, tried for ten seconds: the login in body is the
+// only one that still works.
+func (s *Successor) Save(body []byte) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return Until(ctx, func() error {
+		if err := s.Keep(body); err != nil {
+			return err
+		}
+		return s.Place()
+	})
+}
+
 // Release gives the room back. A login that is kept in it stays.
 func (s *Successor) Release() {
 	if !s.kept {

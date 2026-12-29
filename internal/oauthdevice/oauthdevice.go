@@ -17,6 +17,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/accounts"
 )
 
 // Config identifies one provider's device-flow endpoints and client.
@@ -116,7 +118,7 @@ func RequestCode(ctx context.Context, client *http.Client, cfg Config, now time.
 	for key, value := range cfg.ExtraAuthParams {
 		form.Set(key, value)
 	}
-	body, err := postForm(ctx, client, cfg.DeviceAuthURL, form, cfg.Headers)
+	body, err := postForm(ctx, client, once, cfg.DeviceAuthURL, form, cfg.Headers)
 	if err != nil {
 		return Code{}, err
 	}
@@ -193,7 +195,7 @@ func Poll(ctx context.Context, client *http.Client, cfg Config, code Code, sleep
 		if cfg.ClientSecret != "" {
 			form.Set("client_secret", cfg.ClientSecret)
 		}
-		token, retry, err := exchange(ctx, client, cfg, form, now())
+		token, retry, err := exchange(ctx, client, once, cfg, form, now())
 		if err == nil {
 			return token, nil
 		}
@@ -219,7 +221,9 @@ func Poll(ctx context.Context, client *http.Client, cfg Config, code Code, sleep
 	}
 }
 
-// Refresh exchanges a refresh token for a new access token.
+// Refresh exchanges a refresh token for a new access token. The provider may
+// spend the old one on receipt, so the answer is waited for as Claude's and
+// Codex's is, whatever ctx or client allow.
 func Refresh(ctx context.Context, client *http.Client, cfg Config, refreshToken string, now time.Time) (Token, error) {
 	if strings.TrimSpace(refreshToken) == "" {
 		return Token{}, errors.New("no refresh token")
@@ -232,7 +236,7 @@ func Refresh(ctx context.Context, client *http.Client, cfg Config, refreshToken 
 	if cfg.ClientSecret != "" {
 		form.Set("client_secret", cfg.ClientSecret)
 	}
-	token, _, err := exchange(ctx, client, cfg, form, now)
+	token, _, err := exchange(ctx, client, accounts.Exchange, cfg, form, now)
 	if err != nil {
 		return Token{}, err
 	}
@@ -259,8 +263,8 @@ func (err *malformedTokenResponseError) Unwrap() error { return err.err }
 
 // exchange posts a token request and classifies the response. retry reports
 // whether Poll should keep waiting.
-func exchange(ctx context.Context, client *http.Client, cfg Config, form url.Values, now time.Time) (token Token, retry bool, err error) {
-	body, httpErr := postForm(ctx, client, cfg.TokenURL, form, cfg.Headers)
+func exchange(ctx context.Context, client *http.Client, send sender, cfg Config, form url.Values, now time.Time) (token Token, retry bool, err error) {
+	body, httpErr := postForm(ctx, client, send, cfg.TokenURL, form, cfg.Headers)
 	var parsed tokenResponse
 	parseErr := json.Unmarshal(body, &parsed)
 	if parseErr != nil {
@@ -441,7 +445,20 @@ func retryablePollingTransportError(err error) bool {
 	return false
 }
 
-func postForm(ctx context.Context, client *http.Client, endpoint string, form url.Values, headers map[string]string) ([]byte, error) {
+// sender sends a request and reads the whole answer.
+type sender func(context.Context, *http.Client, *http.Request) (*http.Response, []byte, error)
+
+func once(_ context.Context, client *http.Client, req *http.Request) (*http.Response, []byte, error) {
+	res, err := client.Do(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = res.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	return res, body, err
+}
+
+func postForm(ctx context.Context, client *http.Client, send sender, endpoint string, form url.Values, headers map[string]string) ([]byte, error) {
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
 	}
@@ -460,14 +477,9 @@ func postForm(ctx context.Context, client *http.Client, endpoint string, form ur
 	requestClient.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
-	res, err := requestClient.Do(req)
+	res, body, err := send(ctx, &requestClient, req)
 	if err != nil {
 		return nil, &endpointTransportError{err: err}
-	}
-	defer func() { _ = res.Body.Close() }()
-	body, readErr := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-	if readErr != nil {
-		return nil, &endpointTransportError{err: readErr}
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		// The body is returned alongside the error because RFC 8628 signals

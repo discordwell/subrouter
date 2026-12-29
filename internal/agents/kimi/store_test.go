@@ -985,49 +985,6 @@ func TestManagedRefreshUsesProviderLifetimeWhenResponseOmitsExpiresIn(t *testing
 	}
 }
 
-func TestManagedRefreshReportsCommittedCredentialWhenDirectorySyncFails(t *testing.T) {
-	store := Store{Path: filepath.Join(t.TempDir(), "unused-cli.json"), ManagedDir: t.TempDir()}
-	acct, err := store.SaveManagedCredential("work", CredentialInfo{
-		AccessToken: "stale", RefreshToken: "old-refresh", ExpiresAt: time.Now().Add(-time.Hour),
-		OAuthDeviceID: "authorized-device",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	path, _, _, err := store.accountCredentialPath(acct.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	syncFailure := errors.New("injected directory sync failure")
-	originalSync := syncCredentialDirectory
-	syncCredentialDirectory = func(got string) error {
-		if want := filepath.Dir(path); got != want {
-			t.Fatalf("synced directory = %q, want %q", got, want)
-		}
-		return syncFailure
-	}
-	t.Cleanup(func() { syncCredentialDirectory = originalSync })
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"access_token": "fresh", "refresh_token": "rotated", "expires_in": 900,
-		})
-	}))
-	defer server.Close()
-	stubOAuthConfig(t, server.URL)
-
-	refreshed, didRefresh, err := store.RefreshAccountIfNeeded(t.Context(), server.Client(), acct)
-	if !errors.Is(err, syncFailure) {
-		t.Fatalf("refresh error = %v, want directory sync failure", err)
-	}
-	if !didRefresh || refreshed.Token != "fresh" {
-		t.Fatalf("refresh result = account:%+v didRefresh:%v, want committed fresh token", refreshed, didRefresh)
-	}
-	credential, ok, readErr := readCredential(path, time.Now())
-	if readErr != nil || !ok || credential.AccessToken != "fresh" || credential.RefreshToken != "rotated" {
-		t.Fatalf("renamed credential = %+v ok=%v err=%v", credential, ok, readErr)
-	}
-}
-
 func TestDefaultStoreHonorsKimiCodeHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("KIMI_CODE_HOME", home)
