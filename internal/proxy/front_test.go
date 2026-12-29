@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,8 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/internal/transcript"
+	"github.com/discordwell/subrouter/session"
 )
 
 // laptop is box a with a front of its own, as a machine that people work on. ask
@@ -117,6 +120,22 @@ func TestTheListSaysWhichBoxServesAChat(t *testing.T) {
 	p.a.server.Handler().ServeHTTP(page, loopbackAdminRequest(http.MethodGet, "/_subrouter/sessions", nil))
 	if said := page.Body.String(); !strings.Contains(said, `"served_peer": "b"`) || !strings.Contains(said, `"served_account": "bee"`) {
 		t.Errorf("the list says %d %s", page.Code, said)
+	}
+}
+
+// A restart forgets where a chat is. Of one that goes on with two main models the record on the disk says where it was sent, so
+// it goes on there, where its cache is, though an account here is as good.
+func TestAChatWithTwoModelsKeepsItsBoxOverARestart(t *testing.T) {
+	p := newPair(t, map[string]string{"ann": boxUsage(0)}, map[string]string{"bee": boxUsage(0)}, nil, nil)
+	ask, record, b := p.laptop(t), p.a.server.Sessions, session.Place{Account: "bee", On: p.a.server.peers()[0].name()}
+	_, first := record.NoteMainModel("claude", "s1", models.Fable, session.Place{})
+	answered := record.NoteAnswered("claude", "s1", time.Now().Add(-20*time.Minute))
+	_, second := record.NoteMainModel("claude", "s1", models.Opus, session.Place{})
+	if err := errors.Join(first, answered, second, record.Choose("claude", "s1", session.Chosen{Place: b})); err != nil {
+		t.Fatal(err)
+	}
+	if got := ask("s1", ownToken(p.a), strings.NewReader(claudeBody(10)), nil); got.Code != http.StatusOK || p.provider.last(t).Token != "tok-bee" {
+		t.Errorf("status %d on %s, want b's account\n%s", got.Code, p.provider.last(t).Token, p.logged())
 	}
 }
 
