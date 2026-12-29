@@ -41,6 +41,7 @@ func run() error {
 		net      = flag.Float64("net", 40, "seconds of stories for a fault that a test sees. One that no test sees gets a quarter")
 		least    = flag.Int("least", 20, "how many faults a test must have met before it can be called needless")
 		answer   = flag.Bool("answer", false, "play nothing: weigh what the journals in the folder say, from all parts")
+		without  = flag.String("without", "", "with -answer: a file of tests, one on a line. Prints the faults that nobody sees any more when they go")
 		show     = flag.String("show", "", "print one fault as a patch, by its name in faults.tsv")
 	)
 	flag.Parse()
@@ -97,5 +98,5 @@ func run() error {
 			return err
 		}
 	}
-	return l.answer(*least)
+	return l.answer(*least, *without)
 }

@@ -250,7 +250,7 @@ func curve(tests map[string]*verdict, all []seenBy, folder string) (rows [][]any
 }
 
 // answer reads what all parts wrote, and writes the tables.
-func (l *lab) answer(least int) error {
+func (l *lab) answer(least int, without string) error {
 	said, err := rows[control](l.in("controls-*.jsonl"))
 	if err != nil {
 		return err
@@ -270,7 +270,10 @@ func (l *lab) answer(least int) error {
 		if strings.HasSuffix(r.Fault, ":"+shift) {
 			shifts++
 			for _, s := range slices.Concat(r.Red, r.Unsure) {
-				wobbly[s.Test]++
+				if t := l.named[s.Test]; t != nil {
+					wobbly[s.Test]++
+					t.reds, t.how = t.reds+1, s.How+" with nothing planted but "+r.Fault
+				}
 			}
 		}
 	}
@@ -289,7 +292,7 @@ func (l *lab) answer(least int) error {
 		s := seenBy{f: f, r: r}
 		for _, red := range r.Red {
 			switch t := l.named[red.Test]; {
-			case t == nil || !t.trusted() || wobbly[red.Test] > 0 && !red.Sure:
+			case t == nil || !t.trusted():
 			case t.ofTheNet():
 				s.net = append(s.net, red.Test)
 			default:
@@ -301,6 +304,9 @@ func (l *lab) answer(least int) error {
 	slices.SortFunc(all, func(a, b seenBy) int {
 		return cmp.Compare(chance("trust "+a.f.name), chance("trust "+b.f.name))
 	})
+	if without != "" {
+		return l.lost(without, all)
+	}
 	tests, spare, err := l.read()
 	if err != nil {
 		return err
@@ -464,11 +470,7 @@ func (l *lab) answer(least int) error {
 		}
 		words[v.folder+"\t"+v.word]++
 		lines[v.folder+"\t"+v.word] += v.lines
-		how := v.how
-		if wobbly[name] > 0 {
-			how = "wobbles"
-		}
-		testRows = append(testRows, []any{name, v.file, v.lines, v.seconds, v.sees, v.alone, v.coveredBy, v.mark, v.word, v.met, v.all, v.left, v.open, strings.Join(v.aloneOf[:min(3, len(v.aloneOf))], " "), how})
+		testRows = append(testRows, []any{name, v.file, v.lines, v.seconds, v.sees, v.alone, v.coveredBy, v.mark, v.word, v.met, v.all, v.left, v.open, strings.Join(v.aloneOf[:min(3, len(v.aloneOf))], " "), v.how})
 	}
 	if err := table("tests.tsv", "test, file, lines, seconds, faults seen, seen alone, covered by, marked, verdict, faults met, of so many, faults it was not asked about, faults still to play that few meet, what it alone sees, trouble", testRows); err != nil {
 		return err
@@ -509,6 +511,30 @@ func (l *lab) answer(least int) error {
 		folder, word, _ := strings.Cut(key, "\t")
 		say("  %-24s %-10s %5d tests, %6d lines", folder, word, words[key], lines[key])
 	}
+	return nil
+}
+
+// lost says what nobody would see any more without the tests that a file names, one on a line.
+func (l *lab) lost(file string, all []seenBy) error {
+	text, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	goes := map[string]bool{}
+	for _, name := range strings.Fields(string(text)) {
+		if l.named[name] == nil {
+			return fmt.Errorf("%s: there is no test %s, such as internal/relay.TestX", file, name)
+		}
+		goes[name] = true
+	}
+	lost := 0
+	for _, s := range all {
+		if len(s.net) == 0 && len(s.tests) > 0 && !slices.ContainsFunc(s.tests, func(t string) bool { return !goes[t] }) {
+			lost++
+			fmt.Printf("%s\t%s\t%s\t%s\n", s.f.name, s.f.fn, s.f.was, strings.Join(s.tests, " "))
+		}
+	}
+	say("without these %d tests nobody sees %d of %d faults any more", len(goes), lost, len(all))
 	return nil
 }
 
