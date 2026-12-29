@@ -140,7 +140,7 @@ func TestAzureCodexDefaultDeploymentFromEnvironment(t *testing.T) {
 }
 
 func TestAzCodexArgsCarryTheForceHeader(t *testing.T) {
-	args := azCodexArgs([]string{"exec", "hello"}, "http://127.0.0.1:31415/v1")
+	args := providerCodexArgs([]string{"exec", "hello"}, "http://127.0.0.1:31415/v1", "azure", false)
 	joined := strings.Join(args, " ")
 	if args[0] != "exec" {
 		t.Fatalf("codex subcommand lost: %v", args)

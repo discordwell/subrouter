@@ -363,7 +363,9 @@ To keep a box in config.json and send it nothing, make its token "" there. sr wr
 			more: `hosted   at cmux.com, for the team
 team     there too, and this machine sends the requests
 local    on this machine alone
-legacy   on this machine, and commands may go to a box`,
+legacy   on this machine, and commands may go to a box
+
+With hosted or team, SUBROUTER_CODEX_SERVER=local before a command keeps that one on this machine.`,
 			run: func(r srRunner, _ context.Context, args []string) error { return r.cloudStorage(args) }},
 		{words: "team", also: "team current", about: "Show the team that is chosen", run: srRunner.cloudTeam},
 		{words: "team list", also: "ls", about: "List the teams", run: says("list", srRunner.cloudTeam)},

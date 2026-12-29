@@ -8,7 +8,8 @@ import (
 	"github.com/discordwell/subrouter/internal/broker"
 )
 
-// readProxyToken reads the cloud config and the secret that a caller must show, and refuses an address that others reach without one.
+// readProxyToken reads where logins are kept and the secret that a caller must show, and refuses an address that others reach
+// without one.
 func (w *worker) readProxyToken() (err error) {
 	cloudConfigFile := strings.TrimSpace(*w.cloudConfigPath)
 	if cloudConfigFile == "" {
@@ -19,7 +20,7 @@ func (w *worker) readProxyToken() (err error) {
 	}
 	w.cloudConfig, err = broker.LoadConfig(*w.cloudConfigPath)
 	if err != nil {
-		return fmt.Errorf("load cmux.com config %s, which holds the proxy token: %w", cloudConfigFile, err)
+		return mendCloudConfig(cloudConfigFile, err)
 	}
 	if strings.TrimSpace(*w.cloudBaseURL) != "" {
 		w.cloudConfig.BaseURL = *w.cloudBaseURL
