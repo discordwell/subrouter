@@ -292,6 +292,54 @@ control.sock, a page of another site
 drain.sock
     D 404:TALURIXCHWYSOKB                    everybody
 
+== a box whose config.json has named an administrator's, a box's and a client's token as its own
+here
+    ALURCDHWYS 401:TIXB 404:OK               nothing; a wrong token; a revoked administrator; the shared proxy token; the shared administrator's token; the import token; the token of config.json; the token of the Bedrock gateway
+    TALURIXCDHWYSOB 404:K                    an administrator; a client who shows an administrator's token too
+    ALURIXCDHWYS 401:TB 404:OK               an administrator, in the header for it
+    TALURCDHWYSOKB 401:IX                    a box
+    TALURCDHWYSOB 401:IX 404:K               a client; an administrator who shows a wrong token in the header for it; a lease
+    TALURIXCDHWYSOKB                         a box that shows an administrator's token too
+here, on a Unix socket
+    401:TALURIXCDHWYSB 404:OK                nothing; a wrong token; a revoked administrator; the shared proxy token; the shared administrator's token; the import token; the token of config.json; the token of the Bedrock gateway
+    TALURIXCDSOB 403:HWY 404:K               an administrator; a client who shows an administrator's token too
+    ALURIXCDS 401:TB 403:HWY 404:OK          an administrator, in the header for it
+    TUOKB 401:ALRIXCDHWYS                    a box
+    TOB 401:ALURIXCDHWYS 404:K               a client; an administrator who shows a wrong token in the header for it; a lease
+    TALURIXCDSOKB 403:HWY                    a box that shows an administrator's token too
+here, a page of another site
+    401:IX 403:TALURCDHWYSB 404:OK           nothing; a wrong token; a revoked administrator; the shared proxy token; the shared administrator's token; the import token; the token of config.json; the token of the Bedrock gateway
+    TIXOB 403:ALURCDHWYS 404:K               an administrator; a client who shows an administrator's token too
+    IX 403:TALURCDHWYSB 404:OK               an administrator, in the header for it
+    TOKB 401:IX 403:ALURCDHWYS               a box
+    TOB 401:IX 403:ALURCDHWYS 404:K          a client; an administrator who shows a wrong token in the header for it; a lease
+    TIXOKB 403:ALURCDHWYS                    a box that shows an administrator's token too
+here, a page that took our address for its own name
+    401:IX 403:TALURCDHWYSB 404:OK           nothing; a wrong token; a revoked administrator; the shared proxy token; the shared administrator's token; the import token; the token of config.json; the token of the Bedrock gateway
+    TALURIXCDHWYSOB 404:K                    an administrator; a client who shows an administrator's token too
+    ALURIXCDHWYS 403:TB 404:OK               an administrator, in the header for it
+    TUOKB 401:IX 403:ALRCDHWYS               a box
+    TOB 401:IX 403:ALURCDHWYS 404:K          a client; an administrator who shows a wrong token in the header for it; a lease
+    TALURIXCDHWYSOKB                         a box that shows an administrator's token too
+tailnet, private
+    as at a box
+tailnet, private, a machine that tailscale_access does not name
+    as at a box
+tailnet, private, a page of another site
+    as at a box
+tailnet, public
+    as at a box
+internet, public
+    as at a box
+this machine, public
+    as at a box
+control.sock
+    as at a box
+control.sock, a page of another site
+    as at a box
+drain.sock
+    as at a box
+
 == a box with public_admin
 here
     as at a box
