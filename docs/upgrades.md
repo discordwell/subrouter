@@ -336,3 +336,4 @@ What you could type, set, call or read in manaflow-ai/subrouter (up to its commi
 | `recovery_counters.*.persistent_retries` and the counters for Claude on `/_subrouter/health` | Nothing. The ways of trying again that they counted are gone, and they stood at 0 |
 | `/etc/subrouter-version`, which `install.sh` wrote as root without being asked | `subrouter version`. The file is written where `SUBROUTER_VERSION_FILE` names it |
 | `claude-credential-last-ok.state`, when each Claude login last worked | `last_ok_at` in `claude-credential-deaths.jsonl`, as far as the running daemon knows it. The file made turns wait for the disk |
+| `--reset-credit-autospend`: `reset_advice` on the usage page, and the rule by which `spend` used a credit | `spend` means `claim_resets` in `config.json`, whose rule also knows Claude's resets. `auto_reset` on the usage page says what it did or would do |

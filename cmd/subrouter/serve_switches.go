@@ -56,7 +56,7 @@ func (w *worker) setRules() error {
 	if !w.settings.StartCodexWeeks {
 		slog.Info("the daemon starts no Codex week by itself; an account whose weekly window has not started waits for a session to start it")
 	}
-	if w.settings.ClaimResets {
+	if w.settings.ClaimResets || w.claims {
 		slog.Warn("this daemon claims its accounts' saved resets by itself, when an account runs out or a reset is about to expire")
 	}
 	agentclaude.NameClaudeCodeVersion(w.settings.ClaudeCodeVersion)

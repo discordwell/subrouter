@@ -64,7 +64,6 @@ var movedAway = map[string]string{
 	"--tailscale-auth":      "it let every machine of the tailnet command this one, and has to name somebody now: sr config set tailscale_access.users <login>",
 	"SUBROUTER_REMOTE_POOL": asABox, "SUBROUTER_REMOTE_POOLS_FILE": asABox, "SUBROUTER_PEER_TAILNET": asABox, "SUBROUTER_SHARED_CLIENTS": asABox, "peers.json": asABox,
 	"SUBROUTER_RESERVED_ACCOUNTS": "sr config set accounts.<name>.keep <share>", "SUBROUTER_PIN_ONLY_ACCOUNTS": "sr config set accounts.<name>.pinned_only true",
-	"--reset-credit-autospend": "sr config set claim_resets true has the daemon use saved resets by itself, Claude's too",
 }
 
 // goneSince is what holds in the place of those that nothing sets any more. Nobody has to do anything about them.
@@ -125,10 +124,8 @@ func (o oldPlaces) say() map[string]string {
 	} else if says["--tailscale-auth-users"]+says["--tailscale-auth-tags"] == "" {
 		says["--tailscale-auth"] = "for everybody"
 	}
-	for name, nothing := range map[string][]string{"--reset-credit-autospend": {"off", "warn"}, "--antigravity-local-credential": {"true", "false"}} {
-		if slices.Contains(nothing, says[name]) {
-			delete(says, name)
-		}
+	if name := "--antigravity-local-credential"; says[name] == "true" || says[name] == "false" {
+		delete(says, name)
 	}
 	if o.tenants() { // it has its tokens there (readSecrets)
 		maps.DeleteFunc(says, func(name, _ string) bool { return isToken(name) })

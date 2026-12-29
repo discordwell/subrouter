@@ -134,7 +134,6 @@ type loginBook struct {
 	older  func(accounts.Account) (string, bool) // the marks that a build from before 2026-12-29 left
 	mu     sync.Mutex
 	heard  map[string]loginRefusal
-	probed map[string]time.Time
 	served map[string]time.Time // when each Claude account last had a turn
 	ends   *historyFile[claudeLoginEvent]
 }
