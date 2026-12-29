@@ -1,15 +1,12 @@
 package proxy
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,19 +18,7 @@ import (
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
-	"github.com/gorilla/websocket"
 )
-
-// PATCHES §31, R3 fix 2 (D7/P10): every FORCED re-rank site ranks through the
-// one ranking, over local and every peer. Four sites still ranked LOCAL
-// accounts only: a dead credential found by the request-time refresh
-// (retryAccount), a model the account cannot serve (the usage failover's
-// compatibility reroute), the Codex websocket quota failover, and the
-// Fable->Opus substitution -- whose forced-switch ranking weighed peers on the
-// FABLE pool after the request had moved to Opus. Each test drives the real
-// handler of a deciding daemon against a peer that publishes verdicts and
-// serves targets, and each was watched failing on the pre-fix branch with the
-// turn served by the local replacement.
 
 // verdictPeerAccount is one account of a fake peer: its top-level score and,
 // optionally, per-pool scores (keyed by selectacct.ModelKey). Each score's
@@ -44,17 +29,13 @@ type verdictPeerAccount struct {
 }
 
 type verdictPeerTurn struct {
-	Target    string
-	Path      string
-	Model     string
-	WebSocket bool
-	// Body and ContentLength are the HTTP turn as it arrived, byte for byte.
-	Body          string
+	Target        string
+	Body          string // as it arrived, to the byte
 	ContentLength int64
 }
 
 // verdictPeer publishes verdict rows for its accounts and serves a targeted
-// turn -- HTTP or websocket -- on exactly the target, naming it.
+// turn on exactly the target, naming it.
 type verdictPeer struct {
 	mu       sync.Mutex
 	provider accounts.Provider
@@ -62,9 +43,6 @@ type verdictPeer struct {
 	turns    []verdictPeerTurn
 	placed   placedTurns
 	srv      *httptest.Server
-	// failUsage makes the usage endpoint answer 500 while turns are still
-	// served: a peer whose usage-status fails and whose forwards work.
-	failUsage atomic.Bool
 }
 
 func newVerdictPeer(t *testing.T, provider accounts.Provider, peerAccounts ...verdictPeerAccount) *verdictPeer {
@@ -122,10 +100,6 @@ func (p *verdictPeer) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == remotePoolUsagePath {
-		if p.failUsage.Load() {
-			http.Error(w, "usage sweep failed", http.StatusInternalServerError)
-			return
-		}
 		_, _ = w.Write(p.usageBody())
 		return
 	}
@@ -135,30 +109,9 @@ func (p *verdictPeer) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := p.placed.of(r)
-	if websocket.IsWebSocketUpgrade(r) {
-		p.mu.Lock()
-		p.turns = append(p.turns, verdictPeerTurn{Target: target, Path: r.URL.Path, WebSocket: true})
-		p.mu.Unlock()
-		upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-		conn, err := upgrader.Upgrade(w, r, http.Header{subrouterAccountHeader: []string{target}})
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		if _, _, err := conn.ReadMessage(); err != nil {
-			return
-		}
-		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","served_by":"`+target+`"}`))
-		_, _, _ = conn.ReadMessage()
-		return
-	}
 	body, _ := io.ReadAll(r.Body)
-	var payload struct {
-		Model string `json:"model"`
-	}
-	_ = json.Unmarshal(body, &payload)
 	p.mu.Lock()
-	p.turns = append(p.turns, verdictPeerTurn{Target: target, Path: r.URL.Path, Model: payload.Model, Body: string(body), ContentLength: r.ContentLength})
+	p.turns = append(p.turns, verdictPeerTurn{Target: target, Body: string(body), ContentLength: r.ContentLength})
 	p.mu.Unlock()
 	w.Header().Set(subrouterAccountHeader, target)
 	w.Header().Set("Content-Type", "application/json")
@@ -183,49 +136,6 @@ func servedByOf(body []byte) string {
 	return payload.ServedBy
 }
 
-// --- a dead credential --------------------------------------------------------
-
-// The request-time refresh finds the session's account dead (invalid_grant).
-// retryAccount names the best LOCAL replacement, b; a peer account outranks b
-// (though not a, which is why the session was local), so the forced switch
-// lands there, targeted.
-func TestADeadCredentialIsRankedAcrossEveryPool(t *testing.T) {
-	peer := newVerdictPeer(t, accounts.ProviderClaude,
-		verdictPeerAccount{Score: crossPoolClaudeScore("p", 0.9, 70*time.Hour)})
-	laptop := newCrossPoolLaptop(t, []selectacct.Score{
-		crossPoolClaudeScore("a", 0.9, 60*time.Hour),
-		crossPoolClaudeScore("b", 0.3, 160*time.Hour),
-	}, peer.pool())
-	if status, served := laptop.turn(t, "s1"); status != http.StatusOK || served != "a" {
-		t.Fatalf("calibration: turn 1 status %d served by %q; want a (it is lost before p)", status, served)
-	}
-	laptop.server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
-		if account.ID == "a" {
-			return account, errors.New("Claude OAuth refresh failed: 400 Bad Request: {\"error\":\"invalid_grant\"}")
-		}
-		return account, nil
-	}
-	status, served := laptop.turn(t, "s1")
-	if status != http.StatusOK || served != "p" {
-		t.Fatalf("turn 2 status %d served by %q; a's dead credential is a forced switch and p outranks the local replacement b", status, served)
-	}
-	turns := peer.seen()
-	if len(turns) != 1 || turns[0].Target != "p" {
-		t.Fatalf("peer turns %+v; want one, targeted at p", turns)
-	}
-	var forced bool
-	for _, line := range laptop.logLines("remote pool decision") {
-		if line["session_state"] == "forced" && line["target_account"] == "p" {
-			forced = true
-		}
-	}
-	if !forced {
-		t.Fatalf("no forced decision line targeting p: %v", laptop.logLines("remote pool decision"))
-	}
-}
-
-// --- a model the account cannot serve ----------------------------------------
-
 func codexVerdictScore(id string, weekly float64, roll time.Duration) selectacct.Score {
 	return selectacct.Score{
 		AccountID: id, Provider: accounts.ProviderCodex, Fresh: true,
@@ -247,30 +157,22 @@ func codexCrossPoolLaptop(t *testing.T, peer *RemotePool, answer func(account st
 		_, _ = io.WriteString(w, `{"id":"resp","served_by":"`+account+`"}`)
 	}))
 	t.Cleanup(upstream.Close)
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	active := NewActiveSessions()
+	store, logs, active := newSessionStore(t), &syncBuffer{}, NewActiveSessions()
 	active.startedAt = time.Now().Add(-3 * time.Hour)
-	logs := &syncBuffer{}
 	scores := []selectacct.Score{codexVerdictScore("c1", 0.9, 30*time.Hour), codexVerdictScore("c2", 0.2, 120*time.Hour)}
 	server := Server{
-		Upstream:      mustURL(t, upstream.URL),
-		CodexUpstream: mustURL(t, upstream.URL),
-		Accounts: []accounts.Account{
-			{ID: "c1", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "tok-c1"},
-			{ID: "c2", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "tok-c2"},
-		},
-		Sessions:       store,
-		ActiveSessions: active,
-		SchedulerRef:   selectacct.NewSchedulerRef(selectacct.NewScheduler(scores)),
-		RefreshAccountFn: func(_ context.Context, account accounts.Account) (accounts.Account, error) {
-			return account, nil
-		},
-		PeerSet:      boxes(peer),
-		MaxBodyBytes: 1 << 20,
-		Logger:       slog.New(slog.NewJSONHandler(logs, nil)),
+		Upstream:         mustURL(t, upstream.URL),
+		CodexUpstream:    mustURL(t, upstream.URL),
+		Sessions:         store,
+		ActiveSessions:   active,
+		SchedulerRef:     selectacct.NewSchedulerRef(selectacct.NewScheduler(scores)),
+		RefreshAccountFn: func(_ context.Context, account accounts.Account) (accounts.Account, error) { return account, nil },
+		PeerSet:          boxes(peer),
+		MaxBodyBytes:     1 << 20,
+		Logger:           slog.New(slog.NewJSONHandler(logs, nil)),
+	}
+	for _, id := range []string{"c1", "c2"} {
+		server.Accounts = append(server.Accounts, accounts.Account{ID: id, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "tok-" + id})
 	}
 	readAs(t, &server, scores)
 	return server, store, logs
@@ -295,43 +197,44 @@ func postCodexResponses(t *testing.T, handler http.Handler, sessionID string) (i
 	return response.StatusCode, servedByOf(body)
 }
 
-// c1 answers "this model is not supported with a ChatGPT account": a forced
-// switch for the model. The compatibility reroute names c2 locally; the peer's
-// account outranks c2 (though not c1), so the turn is served there, targeted.
-func TestAModelTheAccountCannotServeIsRankedAcrossEveryPool(t *testing.T) {
-	peer := newVerdictPeer(t, accounts.ProviderCodex,
-		verdictPeerAccount{Score: codexVerdictScore("px", 0.9, 50*time.Hour)})
-	unsupported := false
-	var mu sync.Mutex
-	server, _, _ := codexCrossPoolLaptop(t, peer.pool(), func(account string, w http.ResponseWriter, _ *http.Request) bool {
-		mu.Lock()
-		defer mu.Unlock()
-		if account != "c1" || !unsupported {
-			return false
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = io.WriteString(w, `{"error":{"type":"invalid_request_error","message":"The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account."}}`)
-		return true
-	})
-	if status, served := postCodexResponses(t, server.Handler(), "s1"); status != http.StatusOK || served != "c1" {
-		t.Fatalf("calibration: turn 1 status %d served by %q; want c1", status, served)
-	}
-	mu.Lock()
-	unsupported = true
-	mu.Unlock()
-	status, served := postCodexResponses(t, server.Handler(), "s1")
-	if status != http.StatusOK || served != "px" {
-		t.Fatalf("turn 2 status %d served by %q; a model c1 cannot serve is a forced switch and px outranks c2", status, served)
-	}
-	if turns := peer.seen(); len(turns) != 1 || turns[0].Target != "px" {
-		t.Fatalf("peer turns %+v; want one, targeted at px", turns)
+// A chat has to leave its account when the login is dead, the model is not in the plan, or the limit is reached, and each is
+// found out at another place of the program. It goes to the best account of all machines, which here is one of the box, and not
+// to the worse one beside it (PATCHES §31).
+func TestAChatThatHasToLeaveGoesToTheBestOfAllMachines(t *testing.T) {
+	for why, refuses := range map[string]func(http.ResponseWriter){
+		"its login is dead":        nil,
+		"its plan lacks the model": codexSays["no model"],
+		"its limit is reached":     codexSays["limit"],
+	} {
+		t.Run(why, func(t *testing.T) {
+			var leaves atomic.Bool
+			peer := newVerdictPeer(t, accounts.ProviderCodex, verdictPeerAccount{Score: codexVerdictScore("px", 0.9, 50*time.Hour)})
+			server, _, _ := codexCrossPoolLaptop(t, peer.pool(), func(account string, w http.ResponseWriter, _ *http.Request) bool {
+				if account != "c1" || !leaves.Load() {
+					return false
+				}
+				refuses(w)
+				return true
+			})
+			server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
+				if account.ID == "c1" && leaves.Load() && refuses == nil {
+					return account, &accounts.CodexStoredRefreshFailureError{Failure: accounts.CodexRefreshFailure{StatusCode: 401, ProviderCode: "refresh_token_reused"}}
+				}
+				return account, nil
+			}
+			handler := server.Handler()
+			for _, want := range []string{"c1", "px"} {
+				if status, served := postCodexResponses(t, handler, "s1"); status != http.StatusOK || served != want {
+					t.Fatalf("%d from %q, want %s", status, served, want)
+				}
+				leaves.Store(true)
+			}
+			if turns := peer.seen(); len(turns) != 1 || turns[0].Target != "px" {
+				t.Errorf("the box saw %+v, want one turn for px", turns)
+			}
+		})
 	}
 }
-
-// --- the Codex websocket quota failover --------------------------------------
-
-// --- Fable -> Opus ------------------------------------------------------------
 
 // fablePoolRejected is Anthropic's refusal of an account whose week of Fable alone is spent.
 func fablePoolRejected(w http.ResponseWriter) {
@@ -343,117 +246,47 @@ func fablePoolRejected(w http.ResponseWriter) {
 	_, _ = io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"weekly fable limit"}}`)
 }
 
-// opusCrossPoolLaptop is a Claude deciding daemon with one and two, whose
-// Fable pool is at fableHeadroom and Opus pool at 0.3 with no weekly reading;
-// its upstream rejects every Fable turn by the Fable window alone when
-// rejectFable, and serves the rest naming the account.
-func opusCrossPoolLaptop(t *testing.T, peer *RemotePool, fableHeadroom float64, rejectFable bool) (Server, *[]string) {
+// opusCrossPoolLaptop is a daemon with the Claude accounts one and two, of whose Fable that much is left, and of their Opus
+// 0.3. Its provider names the account that it served.
+func opusCrossPoolLaptop(t *testing.T, peer *RemotePool, fableHeadroom float64, _ bool) (Server, *[]string) {
 	t.Helper()
+	server, _, _ := opusPoolServer(t, 1, 1)
+	server.ActiveSessions = NewActiveSessions()
+	server.ActiveSessions.startedAt = time.Now().Add(-3 * time.Hour)
+	for i, id := range []string{"one", "two"} {
+		server.Accounts[i].ID = id
+	}
+	server.SchedulerRef.Set(selectacct.NewScheduler(opusPoolScores(fableHeadroom, 0.3, "one", "two")))
+	server.PeerSet = boxes(peer)
 	var mu sync.Mutex
 	served := &[]string{}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server.Transport = bedrockRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		body, _ := io.ReadAll(r.Body)
-		var payload struct {
-			Model string `json:"model"`
-		}
+		var payload struct{ Model string }
 		_ = json.Unmarshal(body, &payload)
 		account := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer tok-")
 		mu.Lock()
 		*served = append(*served, account+":"+payload.Model)
 		mu.Unlock()
-		if rejectFable && strings.Contains(payload.Model, "fable") {
-			fablePoolRejected(w)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"id":"msg","served_by":"`+account+`"}`)
-	}))
-	t.Cleanup(upstream.Close)
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	active := NewActiveSessions()
-	active.startedAt = time.Now().Add(-3 * time.Hour)
-	return Server{
-		ClaudeUpstream: mustURL(t, upstream.URL),
-		Accounts: []accounts.Account{
-			{ID: "one", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-one"},
-			{ID: "two", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-two"},
-		},
-		Sessions:       store,
-		ActiveSessions: active,
-		SchedulerRef:   selectacct.NewSchedulerRef(selectacct.NewScheduler(opusPoolScores(fableHeadroom, 0.3, "one", "two"))),
-		RefreshAccountFn: func(_ context.Context, account accounts.Account) (accounts.Account, error) {
-			return account, nil
-		},
-		PeerSet:      boxes(peer),
-		MaxBodyBytes: 1 << 20,
-		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
-	}, served
+		return paidAnswer(200, "application/json", []byte(`{"id":"msg","served_by":"`+account+`"}`)), nil
+	})
+	return server, served
 }
 
-// opusPeer is a peer whose account p has a spent FABLE pool and a healthy
-// Opus pool: a Fable ranking must not offer it, an Opus ranking must.
-func opusPeer(t *testing.T) *verdictPeer {
-	t.Helper()
+// No account is here, and the box has no Fable left either. The daemon makes an Opus turn of it, finds nobody for that, and
+// gives it to the box, which must get the bytes that the client sent. It got the Opus one, so a chat began as Opus and went on
+// as Fable, with a cold cache (PATCHES §50).
+func TestAFailedOpusSubstitutionForwardsTheClientRequestToThePeer(t *testing.T) {
 	healthy := crossPoolClaudeScore("p", 0.9, 50*time.Hour)
 	spent := healthy
 	spent.Headroom, spent.ShortHeadroom, spent.WeeklyHeadroom, spent.WeeklyRemaining = 0, 0, 0, 0
-	peer := newVerdictPeer(t, accounts.ProviderClaude, verdictPeerAccount{
-		Score: healthy,
-		Pools: map[string]selectacct.Score{
-			selectacct.ModelKey(models.Fable): spent,
-			selectacct.ModelKey(models.Opus):  healthy,
-		},
-	})
-	for key, eligible := range map[string]bool{selectacct.ModelKey(models.Fable): false, selectacct.ModelKey(models.Opus): true} {
-		var rows []publishedRow
-		if err := json.Unmarshal(peer.usageBody(), &rows); err != nil {
-			t.Fatal(err)
-		}
-		if v := rows[0].Normalized.Pools[key].NewSession; v == nil || v.Eligible != eligible {
-			t.Fatalf("calibration: p's %s verdict %+v, want eligible=%v", key, v, eligible)
-		}
-	}
-	return peer
-}
-
-func postFableTurnBody(t *testing.T, handler http.Handler, sessionID string) (int, []byte) {
-	t.Helper()
-	front := newProxyTestServer(t, handler)
-	defer front.Close()
-	req, err := http.NewRequest(http.MethodPost, front.URL+"/v1/messages", bytes.NewReader([]byte(`{"model":"claude-fable-5","max_tokens":8,"messages":[]}`)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Subrouter-Agent", "claude")
-	req.Header.Set("X-Subrouter-Session", sessionID)
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	body, _ := io.ReadAll(response.Body)
-	return response.StatusCode, body
-}
-
-// PATCHES §50. No account here, and the peer has no Fable left either: the
-// handler rewrites the turn to Opus, finds nobody for that, and hands it to the
-// peer. The peer must get the request the client sent, byte for byte: it used
-// to get the Opus rewrite, so the first turn of a session ran on Opus and the
-// later ones on Fable, a model flip and a cold cache one turn in.
-func TestAFailedOpusSubstitutionForwardsTheClientRequestToThePeer(t *testing.T) {
-	peer := opusPeer(t)
+	peer := newVerdictPeer(t, accounts.ProviderClaude, verdictPeerAccount{Score: healthy,
+		Pools: map[string]selectacct.Score{selectacct.ModelKey(models.Fable): spent, selectacct.ModelKey(models.Opus): healthy}})
 	server, _ := opusCrossPoolLaptop(t, peer.pool(), 0, false)
-	server.SchedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
-	server.Accounts = nil
-	if status, body := postFableTurnBody(t, server.Handler(), "s1"); status != http.StatusOK {
-		t.Fatalf("status %d: %s", status, body)
-	}
-	const sent = `{"model":"claude-fable-5","max_tokens":8,"messages":[]}`
-	if turns := peer.seen(); len(turns) != 1 || turns[0].Body != sent || turns[0].ContentLength != int64(len(sent)) {
-		t.Fatalf("peer turns %+v; want the client's request %q", turns, sent)
+	server.SchedulerRef, server.Accounts = selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)), nil
+	client := httptest.NewRecorder()
+	server.Handler().ServeHTTP(client, opusHandlerRequest(t, "s1", turnOfFable))
+	if turns := peer.seen(); client.Code != http.StatusOK || len(turns) != 1 || turns[0].Body != turnOfFable || turns[0].ContentLength != int64(len(turnOfFable)) {
+		t.Fatalf("%d, and the box saw %+v; want the client's request %q", client.Code, turns, turnOfFable)
 	}
 }

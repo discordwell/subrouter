@@ -31,43 +31,18 @@ func dialThroughSubrouterWithHeader(t *testing.T, s Server, path string, header 
 	return websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(front.URL, "http")+path, header)
 }
 
-// Websocket turns set and keep the peer hold (PATCHES §21). Codex opens every
-// model turn as a websocket, and the forward never set a hold: the next turn
-// re-ran local selection and a peer-served conversation could snap back to a
-// local account mid-thread. A dial error also cleared the hold before looking
-// at why, so one blip or a client cancel ended a warm session the HTTP path
-// (§20) keeps.
-
-// A peer's websocket 101 names the account that took it, as its HTTP responses
-// do, so the forwarding side's hold can say where the session lives.
+// Another machine keeps a chat where it was served, and of a socket it learns that from the answer to the upgrade.
 func TestALocalWebSocketUpgradeNamesItsAccount(t *testing.T) {
-	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		_ = conn.Close()
-	}))
-	t.Cleanup(upstream.Close)
-	server := Server{
-		Upstream: mustURL(t, upstream.URL),
-		Accounts: []accounts.Account{{
-			ID: "a@example.com", AuthMode: accounts.AuthModeOAuth, Token: "selected-token", AccountID: "acct-1",
-		}},
-		Sessions:     newSessionStore(t),
-		Scheduler:    selectacct.NewScheduler(nil),
-		MaxBodyBytes: 1024,
-	}
-
-	conn, response, err := dialThroughSubrouterWithHeader(t, server, "/v1/responses",
-		http.Header{"X-Codex-Window-Id": []string{"window-1"}})
+	provider := httptest.NewServer(onSockets(func(string) []string { return nil }))
+	defer provider.Close()
+	server := shutdownDrainTestServer(t, mustURL(t, provider.URL), NewLifecycle())
+	conn, response, err := dialThroughSubrouterWithHeader(t, server, "/v1/responses", http.Header{"X-Codex-Window-Id": {"window-1"}})
 	if err != nil {
-		t.Fatalf("dial: %v", err)
+		t.Fatal(err)
 	}
 	defer conn.Close()
-	if got := response.Header.Get(subrouterAccountHeader); got != "a@example.com" {
-		t.Fatalf("101 %s = %q, want the account that took the upgrade", subrouterAccountHeader, got)
+	if got := response.Header.Get(subrouterAccountHeader); got != server.Accounts[0].ID {
+		t.Errorf("the answer names %q, want %q", got, server.Accounts[0].ID)
 	}
 }
 

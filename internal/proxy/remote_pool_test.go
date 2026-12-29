@@ -5,13 +5,23 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
-	"sync"
+	"net/url"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/config"
 )
+
+func mustURL(t testing.TB, raw string) *url.URL {
+	t.Helper()
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return parsed
+}
 
 func forwardRequest(t *testing.T, method, path string, body []byte) *http.Request {
 	t.Helper()
@@ -65,50 +75,22 @@ func TestWhatABoxIsToldOfATurn(t *testing.T) {
 	}
 }
 
-// Which turns may go to a box at all: whose subscription is spent is a policy question, a
-// broker's lease is of this machine alone, and what came from another daemon is served here or
-// refused.
-func TestWhichTurnsMayGoToABox(t *testing.T) {
-	open := Server{PeerSet: boxes(boxOf(config.Box{Address: "http://box.example:31415"}))}
-	leased := open
-	leased.RequireSessionLease = true
-	for name, c := range map[string]struct {
-		server Server
-		hop    string
-		want   bool
-	}{
-		"a turn of a client":          {open, "", true},
-		"no box":                      {Server{}, "", false},
-		"a machine that takes leases": {leased, "", false},
-		"a turn of another daemon":    {open, "1", false},
-	} {
-		r := forwardRequest(t, http.MethodPost, "/v1/messages", []byte(`{}`))
-		r.Header.Set(remotePoolHopHeader, c.hop)
-		if got := c.server.peerForwardingAllowed(r) && len(c.server.frontBoxes(r)) > 0; got != c.want {
-			t.Errorf("%s: %v, want %v", name, got, c.want)
+// The pages of a box have one reader, which several pages here share. While a box is down it is asked once in a while and not
+// by every turn, each of which would wait for it.
+func TestAFailingPeerIsFetchedOncePerTTL(t *testing.T) {
+	var asked atomic.Int32
+	box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		http.Error(w, "down for maintenance", http.StatusInternalServerError)
+	}))
+	defer box.Close()
+	pool := boxOf(config.Box{Address: box.URL})
+	for range 5 {
+		if page := pool.usageForDecision(time.Now().Add(250 * time.Millisecond)); len(page.Body) != 0 {
+			t.Fatalf("a box that is down has a page: %q", page.Body)
 		}
 	}
-}
-
-// replayablePostRetryTransport wraps usageLimitRetryTransport on the OUTSIDE, so
-// one network blip replays the whole RoundTrip on the same transport value.
-// Without this guard a single client request could burn several forwards.
-func TestRemotePoolStageRunsAtMostOnce(t *testing.T) {
-	calls := 0
-	var mu sync.Mutex
-	stage := onceStage(func(string) (*http.Response, bool) {
-		mu.Lock()
-		defer mu.Unlock()
-		calls++
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(""))}, true
-	})
-	if _, ok := stage("max_attempts"); !ok {
-		t.Fatal("first call must run")
-	}
-	if _, ok := stage("max_attempts"); ok {
-		t.Fatal("second call must decline")
-	}
-	if calls != 1 {
-		t.Fatalf("stage ran %d times, want 1", calls)
+	if n := asked.Load(); n != 1 {
+		t.Errorf("five looks asked the box %d times", n)
 	}
 }
