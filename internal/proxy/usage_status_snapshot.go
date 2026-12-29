@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
 const usageStatusSnapshotSchemaVersion = 1
@@ -54,15 +55,10 @@ func usageStatusSnapshotPath(store accounts.CodexStore) string {
 	return filepath.Join(store.StoreDir(), usageStatusSnapshotFile)
 }
 
-func usageStatusCredentialKey(account accounts.Account) string {
-	sum := sha256.Sum256([]byte(account.CredentialIdentity()))
-	return hex.EncodeToString(sum[:])
-}
-
 func usageStatusAccountKey(all []accounts.Account) string {
 	keys := make([]string, 0, len(all))
 	for _, account := range all {
-		keys = append(keys, string(accountProviderOrCodex(account))+"\x00"+account.ID+"\x00"+usageStatusCredentialKey(account))
+		keys = append(keys, string(accountProviderOrCodex(account))+"\x00"+account.ID+"\x00"+usageWindowsCredentialKey(account))
 	}
 	sort.Strings(keys)
 	hash := sha256.New()
@@ -116,7 +112,7 @@ func (r *AccountRef) restoreUsageStatusSnapshot() {
 	activeClaude := r.claudeStore.ActiveProfile()
 	for _, saved := range snapshot.Rows {
 		account, ok := accountByKey[string(saved.Provider)+"\x00"+saved.ID]
-		if !ok || usageStatusCredentialKey(account) != saved.CredentialKey {
+		if !ok || usageWindowsCredentialKey(account) != saved.CredentialKey {
 			return
 		}
 		status := saved.Status
@@ -224,7 +220,7 @@ func (r *AccountRef) persistUsageStatusSnapshot(statuses []AccountUsageStatus) {
 		rows = append(rows, durableUsageStatusSnapshotRow{
 			ID:            status.ID,
 			Provider:      provider,
-			CredentialKey: usageStatusCredentialKey(account),
+			CredentialKey: usageWindowsCredentialKey(account),
 			Status:        status,
 		})
 	}
@@ -276,37 +272,7 @@ func (r *AccountRef) persistUsageStatusSnapshot(statuses []AccountUsageStatus) {
 	if err != nil {
 		return
 	}
-	storeDir := r.store.StoreDir()
-	if err := os.MkdirAll(storeDir, 0o700); err != nil {
-		return
+	if os.MkdirAll(r.store.StoreDir(), 0o700) == nil {
+		_ = fsutil.WriteFileAtomic(path, body, 0o600)
 	}
-	temp, err := os.CreateTemp(storeDir, ".usage-status-snapshot-*")
-	if err != nil {
-		return
-	}
-	tempPath := temp.Name()
-	ok := false
-	defer func() {
-		_ = temp.Close()
-		if !ok {
-			_ = os.Remove(tempPath)
-		}
-	}()
-	if err := temp.Chmod(0o600); err != nil {
-		return
-	}
-	if _, err := temp.Write(body); err != nil {
-		return
-	}
-	if err := temp.Sync(); err != nil {
-		return
-	}
-	if err := temp.Close(); err != nil {
-		return
-	}
-	if err := os.Rename(tempPath, path); err != nil {
-		return
-	}
-	_ = syncAccountStateDir(storeDir)
-	ok = true
 }

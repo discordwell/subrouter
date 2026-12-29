@@ -358,6 +358,7 @@ func readPeerBurn(name string, usage AdminSnapshot) usageBurnPeerRead {
 	}
 	var holders []resetHolder
 	for _, row := range usage.Rows {
+		// The peer's own verdict: pin_only is no part of its pool (§98).
 		if verdict := row.newSession(); verdict != nil && verdict.Reason == selectacct.VerdictPinOnly {
 			continue
 		}

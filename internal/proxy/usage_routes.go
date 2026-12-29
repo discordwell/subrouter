@@ -100,7 +100,7 @@ func (s Server) handleUsageStatus(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	out = s.withKeyedProviderHealth(r.Context(), out)
-	writeJSON(w, s.withCodexCapacityMarks(s.withClaudeCostTiers(withWeeklyCooked(s.withSessionActivity(s.withSessionCounts(s.withRequestTimeExhaustionWindows(out)))))))
+	writeJSON(w, s.withCodexCapacityMarks(s.withClaudeCostTiers(withResetsAsOfNow(s.withSessionCounts(s.withRequestTimeExhaustionWindows(out))))))
 }
 
 // readUsage reads what the providers say of this machine's accounts, and has the choices go
@@ -186,7 +186,7 @@ func (s Server) outdateReadings(now time.Time) {
 
 // usageRows are this machine's accounts as its page shows them, and as the needs read them.
 func (s Server) usageRows(rows []AccountUsageStatus) []AccountUsageStatus {
-	return s.withAutoResets(s.withHeldResets(s.withNewSessionVerdicts(s.withNormalizedUsage(s.withCodexCapacityMarks(s.withClaudeCostTiers(withWeeklyCooked(s.withSessionActivity(s.withSessionCounts(s.withRequestTimeExhaustionWindows(s.withLogins(rows)))))))))))
+	return s.withAutoResets(s.withHeldResets(s.withNewSessionVerdicts(s.withNormalizedUsage(s.withCodexCapacityMarks(s.withClaudeCostTiers(withResetsAsOfNow(s.withSessionCounts(s.withRequestTimeExhaustionWindows(s.withLogins(rows))))))))))
 }
 
 func (s Server) withSessionCounts(statuses []AccountUsageStatus) []AccountUsageStatus {
@@ -201,61 +201,6 @@ func (s Server) withSessionCounts(statuses []AccountUsageStatus) []AccountUsageS
 		if out[i].Provider == accounts.ProviderKimi ||
 			(out[i].Provider == accounts.ProviderGrok && out[i].AuthMode == accounts.AuthModeOAuth) {
 			out[i].Active = out[i].AssignedSessions > 0
-		}
-	}
-	return out
-}
-
-const recentSessionActivityWindow = 24 * time.Hour
-
-// withSessionActivity adds bounded, assignment-level metadata to the private
-// usage view. It deliberately reports timestamps for retained sticky
-// assignments rather than request bodies, user emails, or session IDs.
-func (s Server) withSessionActivity(statuses []AccountUsageStatus) []AccountUsageStatus {
-	if s.Sessions == nil {
-		return statuses
-	}
-	now := time.Now().UTC()
-	type aggregate struct {
-		active int
-		recent int
-		first  time.Time
-		last   time.Time
-	}
-	aggregates := map[string]aggregate{}
-	for _, assignment := range s.Sessions.All() {
-		provider := providerForStoredSession(assignment.AgentType)
-		key := selectacct.ScoreKey(provider, assignment.AccountID)
-		item := aggregates[key]
-		if s.activeSession(assignment.AgentType, assignment.SessionID) {
-			item.active++
-		}
-		if !assignment.UpdatedAt.IsZero() && now.Sub(assignment.UpdatedAt) <= recentSessionActivityWindow {
-			item.recent++
-		}
-		if item.first.IsZero() || (!assignment.CreatedAt.IsZero() && assignment.CreatedAt.Before(item.first)) {
-			item.first = assignment.CreatedAt
-		}
-		if assignment.UpdatedAt.After(item.last) {
-			item.last = assignment.UpdatedAt
-		}
-		aggregates[key] = item
-	}
-	out := append([]AccountUsageStatus(nil), statuses...)
-	for i := range out {
-		item, ok := aggregates[selectacct.ScoreKey(accountProviderFor(out[i].Provider), out[i].ID)]
-		if !ok {
-			continue
-		}
-		out[i].ActiveSessions = item.active
-		out[i].RecentSessions = item.recent
-		if !item.first.IsZero() {
-			first := item.first
-			out[i].FirstSessionAt = &first
-		}
-		if !item.last.IsZero() {
-			last := item.last
-			out[i].LastSessionAt = &last
 		}
 	}
 	return out
