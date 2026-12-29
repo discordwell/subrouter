@@ -354,7 +354,7 @@ An account that shed a request ranks below the others for that model and tier fo
 
 ## "Too many requests" and usage limits on a WebSocket
 
-- A short 429 (`rate_limit_exceeded`) says that the account pauses, not that it is spent. The turn waits the pause out behind the open socket, for up to a minute, and the conversation keeps its account and its prompt cache. If the pause is longer and another account of the machine is free, that one turn is lent to it: the socket closes with 1013, Codex reconnects, and the conversation is back on its own account with the next turn after the pause.
+- A short 429 (`rate_limit_exceeded`) says that the account pauses, not that it is spent. The turn waits the pause out behind the open socket, for up to a minute, and the conversation keeps its account and its prompt cache. If the pause is longer and another account of the machine is free, that one turn is lent to it: the socket closes with 1013, Codex reconnects, and the conversation is back on its own account with the next turn after the pause. A new conversation, or one at rest for an hour, has no cache to keep. It does not wait while another account is free, and stays where it is served.
 - A usage limit (`usage_limit_reached` and its kin) moves the conversation. The socket closes with 1013 and Codex reconnects on another account, of this machine or of another box. Codex hears of the limit only when no account anywhere can take the conversation, when you pinned the account, or when part of the answer is already on your screen.
 
 ## Moving a conversation by hand

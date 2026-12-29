@@ -721,9 +721,13 @@ func (f *codexClaimFake) counts() (int, []string) {
 	return f.consumes, append([]string(nil), f.served...)
 }
 
+// pinSession has the session live on account, with its cache there.
 func (f *codexClaimFake) pinSession(session, account string) {
 	f.t.Helper()
 	if _, err := f.server.Sessions.Put("codex", session, account, ""); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.server.Sessions.NoteAnswered("codex", session, time.Now()); err != nil {
 		f.t.Fatal(err)
 	}
 }

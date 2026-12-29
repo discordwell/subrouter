@@ -60,8 +60,9 @@ func (s Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, up socket
 	}
 	if up.tried != nil {
 		ends := s.admissionGate().pauses(schedulerAccountProvider(up.account.Provider), up.poolModel, time.Now())[up.account.ID]
-		if time.Until(ends) > socketWaits {
-			if next, err := s.freeForSocket(r, up); err == nil {
+		long := time.Until(ends) > socketWaits
+		if long || !ends.IsZero() && s.cacheAt(up.agent, up.session) != up.account.ID {
+			if next, err := s.freeForSocket(r, up, long); err == nil {
 				s.opensOn(r, &up, next, "")
 			}
 		}
@@ -81,15 +82,28 @@ func (s Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, up socket
 	}
 }
 
+// cacheAt is the account that keeps the chat's cache, and "" for a chat without one: nobody has answered it
+// within the hour. Only a chat with its cache waits for an account that pauses.
+func (s Server) cacheAt(agent, sessionID string) string {
+	if s.Sessions == nil {
+		return ""
+	}
+	chat, _ := s.Sessions.Get(agent, sessionID)
+	if time.Since(chat.AnsweredAt) >= warmSessionIdleTTL {
+		return ""
+	}
+	return chat.AccountID
+}
+
 // nextForSocket is another account that may open the socket.
 func (s Server) nextForSocket(r *http.Request, up socketUpgrade) (accounts.Account, error) {
 	up.tried[up.account.ID] = struct{}{}
 	return s.oauthRetryCandidate(r.Context(), up.account.Provider, up.agent, up.session, up.user, up.poolModel, up.tried, codexOAuthRequiredPath(r.URL.Path), false)
 }
 
-// freeForSocket is another account that may open the socket while its own one pauses for long. It is one that
-// does not pause, or one that at least pauses for less.
-func (s Server) freeForSocket(r *http.Request, up socketUpgrade) (next accounts.Account, err error) {
+// freeForSocket is another account that may open the socket while its own one pauses: one that does not pause.
+// long: the own one pauses for longer than a turn waits, so one that pauses for less will do too.
+func (s Server) freeForSocket(r *http.Request, up socketUpgrade, long bool) (next accounts.Account, err error) {
 	up.tried[up.account.ID] = struct{}{}
 	for _, wait := range []time.Duration{0, socketWaits} {
 		tried := maps.Clone(up.tried)
@@ -97,7 +111,7 @@ func (s Server) freeForSocket(r *http.Request, up socketUpgrade) (next accounts.
 			tried[id] = struct{}{}
 		}
 		next, err = s.oauthRetryCandidate(r.Context(), up.account.Provider, up.agent, up.session, up.user, up.poolModel, tried, true, true)
-		if err == nil {
+		if err == nil || !long {
 			break
 		}
 	}
@@ -105,14 +119,11 @@ func (s Server) freeForSocket(r *http.Request, up socketUpgrade) (next accounts.
 }
 
 // opensOn has the socket open on another account. why is the reason for which the chat leaves its own, and ""
-// where that one only pauses. Then the chat stays, but for one that nobody has answered yet: that one has
-// no cache there, and lives where it is served.
+// where that one only pauses. Then a chat with a cache stays, and one without lives where it is served.
 func (s Server) opensOn(r *http.Request, up *socketUpgrade, account accounts.Account, why accountMoveReason) {
 	markTrafficAccount(r.Context(), account.ID)
-	if s.Sessions != nil && why == "" && !up.moves {
-		if chat, known := s.Sessions.Get(up.agent, up.session); known && chat.AnsweredAt.IsZero() {
-			why = accountMovePlacement
-		}
+	if why == "" && !up.moves && s.cacheAt(up.agent, up.session) == "" {
+		why = accountMovePlacement
 	}
 	if up.lent = why == "" && !up.moves; why != "" {
 		if !up.moves {
