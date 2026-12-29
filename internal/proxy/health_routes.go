@@ -28,6 +28,10 @@ func (s Server) handleHealth(w http.ResponseWriter, request *http.Request) {
 		}
 	}
 	payload["codex_provider_selection"] = true
+	if s.tenantControlAuthorized {
+		writeJSON(w, payload) // what follows is about the operator's machine
+		return
+	}
 	// Automatic resets (PATCHES §93.3, §94.3): the mode, the owner's condition
 	// and whether §94.2's rule decides.
 	payload["auto_reset"] = autoResetHealth()

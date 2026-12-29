@@ -525,7 +525,7 @@ func TestBlockedTenantInitializationDoesNotBlockAnotherTenant(t *testing.T) {
 	blockedCtx := &lockReachedContext{Context: blockedBaseCtx, reached: make(chan struct{})}
 	blockedDone := make(chan error, 1)
 	go func() {
-		_, err := multi.handlerFor(blockedCtx, blockedTenant)
+		_, err := multi.siteOf(blockedCtx, blockedTenant)
 		blockedDone <- err
 	}()
 	// Start the healthy tenant only after the blocked tenant reaches the
@@ -538,7 +538,7 @@ func TestBlockedTenantInitializationDoesNotBlockAnotherTenant(t *testing.T) {
 	}
 	healthyDone := make(chan error, 1)
 	go func() {
-		_, err := multi.handlerFor(context.Background(), healthyTenant)
+		_, err := multi.siteOf(context.Background(), healthyTenant)
 		healthyDone <- err
 	}()
 	select {

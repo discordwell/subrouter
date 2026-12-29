@@ -587,89 +587,89 @@ here
     TOB 401:ALURIXCDHWYSNEF 404:K            the shared proxy token
     TALURIXCDYSOBN 401:EF 403:HW 404:K       the shared administrator's token
     IX 401:TALURCDHWYSBNEF 404:OK            the import token
-    AURIXYS 401:TBEF 404:LCDHWOKN            a tenant's key; a tenant's key as a key
-    URS 401:TBEF 403:ALIXCDHWYOKN            a key that may use alone
+    tAURIYSB 401:EF 404:LXCDHWOKN            a tenant's key; a tenant's key as a key
+    tURSB 401:EF 403:AIY 404:LXCDHWOKN       a key that may use alone
     401:TALURIXCDHWYSOKBNEF                  a key of no tenant; in the path, a key of no tenant
     EF 401:TALURIXCDHWYSBN 404:OK            a login at Stack with the operator's tokens
-    AURIXYS 401:TB 404:LCDHWOKNEF            a tenant's key in the path
-    URS 401:TB 403:ALIXCDHWYOKNEF            in the path, a key that may use alone
+    tAURIYSB 404:LXCDHWOKNEF                 a tenant's key in the path
+    tURSB 403:AIY 404:LXCDHWOKNEF            in the path, a key that may use alone
 here, by a relay that names its caller
     401:TALURIXCDHWYSBNEF 404:OK             nothing; a login at Stack
     TOB 401:ALURIXCDHWYSNEF 404:K            the shared proxy token
     TALURIXCDYSOBN 401:EF 403:HW 404:K       the shared administrator's token
     IX 401:TALURCDHWYSBNEF 404:OK            the import token
-    AURIXYS 401:TBEF 404:LCDHWOKN            a tenant's key; a tenant's key as a key
-    URS 401:TBEF 403:ALIXCDHWYOKN            a key that may use alone
+    tAURIYSB 401:EF 404:LXCDHWOKN            a tenant's key; a tenant's key as a key
+    tURSB 401:EF 403:AIY 404:LXCDHWOKN       a key that may use alone
     401:TALURIXCDHWYSOKBNEF                  a key of no tenant; in the path, a key of no tenant
     EF 401:TALURIXCDHWYSBN 404:OK            a login at Stack with the operator's tokens
-    AURIXYS 401:TB 404:LCDHWOKNEF            a tenant's key in the path
-    URS 401:TB 403:ALIXCDHWYOKNEF            in the path, a key that may use alone
+    tAURIYSB 404:LXCDHWOKNEF                 a tenant's key in the path
+    tURSB 403:AIY 404:LXCDHWOKNEF            in the path, a key that may use alone
 here, on a Unix socket
     401:TALURIXCDHWYSBNEF 404:OK             nothing; a login at Stack
     TOB 401:ALURIXCDHWYSNEF 404:K            the shared proxy token
     TALURIXCDYSOBN 401:EF 403:HW 404:K       the shared administrator's token
     IX 401:TALURCDHWYSBNEF 404:OK            the import token
-    AURIXYS 401:TBEF 404:LCDHWOKN            a tenant's key; a tenant's key as a key
-    URS 401:TBEF 403:ALIXCDHWYOKN            a key that may use alone
+    tAURIYSB 401:EF 404:LXCDHWOKN            a tenant's key; a tenant's key as a key
+    tURSB 401:EF 403:AIY 404:LXCDHWOKN       a key that may use alone
     401:TALURIXCDHWYSOKBNEF                  a key of no tenant; in the path, a key of no tenant
     EF 401:TALURIXCDHWYSBN 404:OK            a login at Stack with the operator's tokens
-    AURIXYS 401:TB 404:LCDHWOKNEF            a tenant's key in the path
-    URS 401:TB 403:ALIXCDHWYOKNEF            in the path, a key that may use alone
+    tAURIYSB 404:LXCDHWOKNEF                 a tenant's key in the path
+    tURSB 403:AIY 404:LXCDHWOKNEF            in the path, a key that may use alone
 here, a page of another site
     401:IXNEF 403:TALURCDHWYSB 404:OK        nothing; a login at Stack
     TOB 401:IXNEF 403:ALURCDHWYS 404:K       the shared proxy token
     TIXOB 401:NEF 403:ALURCDHWYS 404:K       the shared administrator's token
     IX 401:NEF 403:TALURCDHWYSB 404:OK       the import token
-    RIX 401:EF 403:TAUYSB 404:LCDHWOKN       a tenant's key; a tenant's key as a key
-    R 401:EF 403:TALUIXCDHWYSOKBN            a key that may use alone
+    tIB 401:EF 403:AURYS 404:LXCDHWOKN       a tenant's key; a tenant's key as a key
+    tB 401:EF 403:AURIYS 404:LXCDHWOKN       a key that may use alone
     401:TALURIXCDHWYSOKBNEF                  a key of no tenant; in the path, a key of no tenant
     EF 401:IXN 403:TALURCDHWYSB 404:OK       a login at Stack with the operator's tokens
-    RIX 403:TAUYSB 404:LCDHWOKNEF            a tenant's key in the path
-    R 403:TALUIXCDHWYSOKBNEF                 in the path, a key that may use alone
+    tIB 403:AURYS 404:LXCDHWOKNEF            a tenant's key in the path
+    tB 403:AURIYS 404:LXCDHWOKNEF            in the path, a key that may use alone
 here, a page that took our address for its own name
     401:ALURIXCDHWYSNEF 403:TB 404:OK        nothing; a login at Stack
     TOB 401:ALURIXCDHWYSNEF 404:K            the shared proxy token
     TALURIXCDYSOBN 401:EF 403:HW 404:K       the shared administrator's token
     IX 401:ALURCDHWYSNEF 403:TB 404:OK       the import token
-    AURIXYS 401:EF 403:TB 404:LCDHWOKN       a tenant's key; a tenant's key as a key
-    URS 401:EF 403:TALIXCDHWYOKBN            a key that may use alone
+    tAURIYSB 401:EF 404:LXCDHWOKN            a tenant's key; a tenant's key as a key
+    tURSB 401:EF 403:AIY 404:LXCDHWOKN       a key that may use alone
     401:TALURIXCDHWYSOKBNEF                  a key of no tenant; in the path, a key of no tenant
     EF 401:ALURIXCDHWYSN 403:TB 404:OK       a login at Stack with the operator's tokens
-    AURIXYS 403:TB 404:LCDHWOKNEF            a tenant's key in the path
-    URS 403:TALIXCDHWYOKBNEF                 in the path, a key that may use alone
+    tAURIYSB 404:LXCDHWOKNEF                 a tenant's key in the path
+    tURSB 403:AIY 404:LXCDHWOKNEF            in the path, a key that may use alone
 tailnet, private
     401:TALURIXCDHWYSBNEF 404:OK             nothing; a login at Stack
     TOB 401:ALURIXCDHWYSNEF 404:K            the shared proxy token
     TALURIXCDYSOBN 401:EF 403:HW 404:K       the shared administrator's token
     IX 401:TALURCDHWYSBNEF 404:OK            the import token
-    AURIXYS 401:TBEF 404:LCDHWOKN            a tenant's key; a tenant's key as a key
-    URS 401:TBEF 403:ALIXCDHWYOKN            a key that may use alone
+    tAURIYSB 401:EF 404:LXCDHWOKN            a tenant's key; a tenant's key as a key
+    tURSB 401:EF 403:AIY 404:LXCDHWOKN       a key that may use alone
     401:TALURIXCDHWYSOKBNEF                  a key of no tenant; in the path, a key of no tenant
     EF 401:TALURIXCDHWYSBN 404:OK            a login at Stack with the operator's tokens
-    AURIXYS 401:TB 404:LCDHWOKNEF            a tenant's key in the path
-    URS 401:TB 403:ALIXCDHWYOKNEF            in the path, a key that may use alone
+    tAURIYSB 404:LXCDHWOKNEF                 a tenant's key in the path
+    tURSB 403:AIY 404:LXCDHWOKNEF            in the path, a key that may use alone
 tailnet, private, a machine that tailscale_access does not name
     401:TALURIXCDHWYSBNEF 404:OK             nothing; a login at Stack
     TOB 401:ALURIXCDHWYSNEF 404:K            the shared proxy token
     TALURIXCDYSOBN 401:EF 403:HW 404:K       the shared administrator's token
     IX 401:TALURCDHWYSBNEF 404:OK            the import token
-    AURIXYS 401:TBEF 404:LCDHWOKN            a tenant's key; a tenant's key as a key
-    URS 401:TBEF 403:ALIXCDHWYOKN            a key that may use alone
+    tAURIYSB 401:EF 404:LXCDHWOKN            a tenant's key; a tenant's key as a key
+    tURSB 401:EF 403:AIY 404:LXCDHWOKN       a key that may use alone
     401:TALURIXCDHWYSOKBNEF                  a key of no tenant; in the path, a key of no tenant
     EF 401:TALURIXCDHWYSBN 404:OK            a login at Stack with the operator's tokens
-    AURIXYS 401:TB 404:LCDHWOKNEF            a tenant's key in the path
-    URS 401:TB 403:ALIXCDHWYOKNEF            in the path, a key that may use alone
+    tAURIYSB 404:LXCDHWOKNEF                 a tenant's key in the path
+    tURSB 403:AIY 404:LXCDHWOKNEF            in the path, a key that may use alone
 tailnet, private, a page of another site
     401:IXNEF 403:TALURCDHWYSB 404:OK        nothing; a login at Stack
     TOB 401:IXNEF 403:ALURCDHWYS 404:K       the shared proxy token
     TIXOB 401:NEF 403:ALURCDHWYS 404:K       the shared administrator's token
     IX 401:NEF 403:TALURCDHWYSB 404:OK       the import token
-    RIX 401:EF 403:TAUYSB 404:LCDHWOKN       a tenant's key; a tenant's key as a key
-    R 401:EF 403:TALUIXCDHWYSOKBN            a key that may use alone
+    tIB 401:EF 403:AURYS 404:LXCDHWOKN       a tenant's key; a tenant's key as a key
+    tB 401:EF 403:AURIYS 404:LXCDHWOKN       a key that may use alone
     401:TALURIXCDHWYSOKBNEF                  a key of no tenant; in the path, a key of no tenant
     EF 401:IXN 403:TALURCDHWYSB 404:OK       a login at Stack with the operator's tokens
-    RIX 403:TAUYSB 404:LCDHWOKNEF            a tenant's key in the path
-    R 403:TALUIXCDHWYSOKBNEF                 in the path, a key that may use alone
+    tIB 403:AURYS 404:LXCDHWOKNEF            a tenant's key in the path
+    tB 403:AURIYS 404:LXCDHWOKNEF            in the path, a key that may use alone
 tailnet, public
     401:TURXB 404:ALICDHWYSOKNEF             nothing; the shared administrator's token; the import token; a tenant's key; a tenant's key as a key; a key that may use alone; a key of no tenant; a login at Stack; a login at Stack with the operator's tokens
     TURXOB 404:ALICDHWYSKNEF                 the shared proxy token

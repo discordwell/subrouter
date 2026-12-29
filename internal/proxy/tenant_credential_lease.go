@@ -380,8 +380,8 @@ func (s *tenantCredentialLeaseStore) handleReport(
 	r *http.Request,
 ) {
 	const prefix = "/_subrouter/leases/"
-	leaseID := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, prefix), "/events")
-	if leaseID == "" || strings.Contains(leaseID, "/") {
+	leaseID, events := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, prefix), "/events")
+	if !events || leaseID == "" || strings.Contains(leaseID, "/") {
 		http.NotFound(w, r)
 		return
 	}

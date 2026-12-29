@@ -20,7 +20,7 @@ import (
 // handleAccountsPublic, which is read-only.
 //
 // Removal previously had no route at all on this code path -- handleTenantAccountDelete
-// exists but is reachable only through tenantScopedHandler, which is built per
+// exists but is reachable only through tenantRoutes, a table of the sites built per
 // resolved tenant, and a single-tenant box has none. So `DELETE /_subrouter/accounts/x`
 // 404'd with a valid admin token and the only way to drop an account was editing
 // claude.json over a root shell.

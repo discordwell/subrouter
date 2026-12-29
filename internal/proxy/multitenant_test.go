@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -245,6 +246,100 @@ func doProxyRequest(t *testing.T, handler http.Handler, path, sessionID string, 
 	resp := httptest.NewRecorder()
 	handler.ServeHTTP(resp, req)
 	return resp
+}
+
+// Until 2026-12-29 a tenant's server was a copy of the operator's with some fields cleared. So a shared proxy token refused every
+// turn of every tenant, a tenant's key spent the operator's AWS, Azure and Fable keys, and the health page named the operator's
+// account. And a tenant's turn ended at the first bad answer of the provider, where the operator's waits. The operator here has
+// everything that serve can give.
+func TestATenantHasNothingOfTheOperators(t *testing.T) {
+	var mu sync.Mutex
+	spent, stumble := map[string]int{}, true
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		defer mu.Unlock()
+		spent[r.Header.Get("X-Api-Key")+r.Header.Get("Authorization")]++
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case stumble:
+			stumble = false
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, `{"type":"error","error":{"type":"api_error","message":"upstream connect error"}}`)
+		case strings.Contains(string(body), "fable"):
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"no more"}}`)
+		default:
+			_, _ = io.WriteString(w, `{"input_tokens":1}`)
+		}
+	}))
+	t.Cleanup(provider.Close)
+	operators := func(name string) http.RoundTripper {
+		return proxyRoundTripFunc(func(*http.Request) (*http.Response, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			spent[name]++
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+		})
+	}
+	named, _ := namedTokenServer(t)
+	base := Server{
+		ClaudeUpstream: mustParseURL(t, provider.URL), CodexUpstream: mustParseURL(t, provider.URL), Sessions: newSessionStore(t),
+		Scheduler: selectacct.NewScheduler(nil), MaxBodyBytes: 1 << 20,
+		Accounts:        []accounts.Account{{ID: "operator@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeAPIKey, Token: "operators-key"}},
+		LocalProxyToken: "shared-proxy-token", AdminToken: "shared-admin-token", AccessTokens: named.AccessTokens,
+		IdentityAccountID: "operator@example.com", IdentityPinRequired: true,
+		ClaudeFableAPIKey: "operators-fable-key", FableBedrockPrimary: true,
+		Bedrock: &BedrockConfig{Regions: []string{"us-east-1"}, Credentials: staticBedrockCreds(), Transport: operators("aws")},
+		AzureCodex: &AzureCodexConfig{Transport: operators("azure"), Endpoints: []AzureCodexEndpoint{
+			{Name: "operators-azure", BaseURL: mustParseURL(t, "https://azure.example.com/openai/v1"), APIKey: "operators-azure-key"},
+		}},
+	}
+	waitsFor(5 * time.Second).on(&base)
+	registry := tenant.NewRegistry(t.TempDir())
+	created, key, err := registry.Create("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (accounts.CodexStore{Dir: filepath.Join(registry.Dir(created.ID), "codex", "accounts")}).SaveStored(accounts.StoredCodexAccount{
+		Email: "claude-key", Provider: accounts.ProviderClaude, Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-tenant"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	multi := &MultiTenant{Base: base, Registry: registry}
+	handler := multi.Handler(base.Handler())
+	ask := func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "/t/"+key+path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Claude-Code-Session-Id", "a-chat")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+
+	if got := ask(http.MethodPost, "/v1/messages/count_tokens", `{"model":"claude-sonnet-4-5","messages":[]}`); got.Code != http.StatusOK {
+		t.Errorf("a turn at a bad moment of the provider = %d %q", got.Code, got.Body)
+	}
+	if got := ask(http.MethodGet, "/_subrouter/health", ""); got.Code != http.StatusOK || strings.Contains(got.Body.String(), "operator") {
+		t.Errorf("the health page = %d %s", got.Code, got.Body)
+	}
+	ask(http.MethodPost, "/bedrock/model/anthropic.claude/invoke", `{}`)
+	ask(http.MethodPost, "/v1/messages", `{"model":"claude-fable-5-2","max_tokens":1,"messages":[]}`)
+	ask(http.MethodPost, "/v1/responses", `{"model":"gpt-5.4","input":[]}`)
+	mu.Lock()
+	if stumble || spent["sk-tenant"] < 2 {
+		t.Errorf("the provider was asked %d times on the tenant's key", spent["sk-tenant"])
+	}
+	for with := range spent {
+		if with != "sk-tenant" {
+			t.Errorf("a tenant's request went out on %q", with)
+		}
+	}
+	mu.Unlock()
+	// Whether an operator ever made an administrator's token says nothing about a tenant's passes.
+	if got := ask(http.MethodPost, "/internal/v1/session-leases", `{}`); got.Code != http.StatusBadRequest {
+		t.Errorf("an empty question for a pass = %d %q", got.Code, got.Body)
+	}
 }
 
 func TestMultiTenantIsolatesAccountPools(t *testing.T) {
@@ -534,7 +629,7 @@ func TestTenantSessionsRequireManageAccountsCapability(t *testing.T) {
 		if resp.Code != test.want {
 			t.Fatalf("use key %s %s status = %d, want %d", test.method, test.query, resp.Code, test.want)
 		}
-		// The use-key grant (#429, tenantCredentialAllowsRequest) trusts
+		// The use-key grant (#429, tenantRoutes) trusts
 		// handleSessions to filter by session_id; without that filter the
 		// lookup answers 200 with every session of the tenant (account IDs,
 		// session IDs, user emails), which the status check above misses.

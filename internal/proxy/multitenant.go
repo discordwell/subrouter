@@ -34,10 +34,7 @@ import (
 // Requests without a tenant key fall through to the legacy single-tenant
 // handler unchanged.
 type MultiTenant struct {
-	// Base is the template every tenant Server is copied from: upstreams,
-	// transport, logger, request limits, usage-score TTL, and the shared
-	// Lifecycle. Per-tenant state (accounts, sessions, scheduler, transcripts,
-	// caches) is replaced per tenant.
+	// Base is the operator's own server. A tenant's has of it what forTenant names.
 	Base     Server
 	Registry *tenant.Registry
 	// TranscriptDir, when set, scopes each tenant's transcripts under
@@ -61,9 +58,8 @@ type MultiTenant struct {
 	PublicURL              string
 	Now                    func() time.Time
 
-	mu       sync.Mutex
-	servers  map[string]*Server
-	handlers map[string]http.Handler
+	mu    sync.Mutex
+	sites map[string]*tenantSite
 
 	deletionMu   sync.Mutex
 	deletions    map[string]struct{}
@@ -209,12 +205,16 @@ func (m *MultiTenant) serveResolvedTenant(
 		http.Error(w, "unknown tenant key", http.StatusUnauthorized)
 		return
 	}
-	if freshCredential.Hash != credential.Hash ||
-		!tenantCredentialAllowsRequest(freshCredential, path, r) {
+	route, known := tenantRouteOf(path, r)
+	if !known {
+		http.NotFound(w, r)
+		return
+	}
+	if freshCredential.Hash != credential.Hash || !route.opensTo(freshCredential) {
 		http.Error(w, "tenant key lacks required capability", http.StatusForbidden)
 		return
 	}
-	handler, err := m.handlerFor(r.Context(), t)
+	site, err := m.siteOf(r.Context(), t)
 	if err != nil {
 		if m.Base.Logger != nil {
 			m.Base.Logger.Error("tenant handler init failed", "tenant", t.ID, "error", err)
@@ -229,7 +229,11 @@ func (m *MultiTenant) serveResolvedTenant(
 	// The tenant key has served its purpose; scrub it so no downstream path
 	// (Codex forwarding keeps X-Api-Key, logging, transcripts) can see it.
 	stripTenantCredentialHeaders(scoped.Header)
-	handler.ServeHTTP(w, scoped)
+	if route.serve != nil {
+		route.serve(site, w, scoped)
+		return
+	}
+	site.pages[route.path].ServeHTTP(w, scoped)
 }
 
 func (m *MultiTenant) legacyStackCredentialExpired(tenantID, key string) bool {
@@ -252,63 +256,81 @@ func (m *MultiTenant) legacyStackCredentialExpired(tenantID, key string) bool {
 		!now.Before(m.StackLegacyKeyCutoff)
 }
 
-// tenantCredentialAllowsRequest adds request-shaped grants to
-// tenantCredentialAllows. A use key may look up one session by its ID (a
-// client status line asking which account serves its own session); listing
-// every session stays an account-management capability.
-func tenantCredentialAllowsRequest(key tenant.Key, path string, r *http.Request) bool {
-	if key.Restricted && path == "/_subrouter/sessions" && r.Method == http.MethodGet &&
-		strings.TrimSpace(r.URL.Query().Get("session_id")) != "" &&
-		(key.Allows(tenant.CapabilityUse) || key.Allows(tenant.CapabilityManageAccounts)) {
-		return true
-	}
-	return tenantCredentialAllows(key, path, r.Method)
+// tenantRoute is one thing that a tenant's key can ask for.
+type tenantRoute struct {
+	method string // "" is each
+	path   string // one that ends in a slash holds what is below it
+	names  string // a query parameter that has to name something
+	right  tenant.Capability
+	serve  func(*tenantSite, http.ResponseWriter, *http.Request) // nil is the page that every server has at path
 }
 
-func tenantCredentialAllows(key tenant.Key, path, method string) bool {
-	if !key.Restricted {
-		return true
-	}
-	if path == "/_subrouter/health" || path == "/_subrouter/whoami" {
-		return key.Allows(tenant.CapabilityUse) ||
-			key.Allows(tenant.CapabilityManageAccounts)
-	}
-	if path == "/_subrouter/accounts" {
-		if method == http.MethodGet {
-			return key.Allows(tenant.CapabilityUse) ||
-				key.Allows(tenant.CapabilityManageAccounts)
+// eitherRight is a page for whoever holds a key of the tenant.
+const eitherRight tenant.Capability = ""
+
+// tenantRoutes is all that a tenant's key opens besides turns, and with which right. The first row that fits decides, and what
+// fits none is not there.
+var tenantRoutes = []tenantRoute{
+	{path: "/_subrouter/health", right: eitherRight},
+	{path: "/_subrouter/whoami", right: eitherRight, serve: (*tenantSite).whoami},
+	{method: http.MethodGet, path: "/_subrouter/accounts", right: eitherRight},
+	{method: http.MethodPost, path: "/_subrouter/accounts", right: tenant.CapabilityManageAccounts, serve: func(t *tenantSite, w http.ResponseWriter, r *http.Request) {
+		handleTenantAccountUpload(t.server, w, r)
+	}},
+	{method: http.MethodPost, path: "/_subrouter/accounts/migration/stage", right: tenant.CapabilityManageAccounts, serve: func(t *tenantSite, w http.ResponseWriter, r *http.Request) {
+		handleTenantMigrationStage(t.server, w, r)
+	}},
+	{method: http.MethodPost, path: "/_subrouter/accounts/migration/activate", right: tenant.CapabilityManageAccounts, serve: func(t *tenantSite, w http.ResponseWriter, r *http.Request) {
+		handleTenantMigrationActivate(t.server, w, r)
+	}},
+	{method: http.MethodPost, path: "/_subrouter/accounts/migration/rollback", right: tenant.CapabilityManageAccounts, serve: func(t *tenantSite, w http.ResponseWriter, r *http.Request) {
+		handleTenantMigrationRollback(t.server, w, r)
+	}},
+	{method: http.MethodDelete, path: "/_subrouter/accounts/", right: tenant.CapabilityManageAccounts, serve: func(t *tenantSite, w http.ResponseWriter, r *http.Request) {
+		handleTenantAccountDelete(t.server, w, r)
+	}},
+	{path: "/_subrouter/account-import", right: tenant.CapabilityManageAccounts},
+	{path: "/_subrouter/qwen-console", right: tenant.CapabilityManageAccounts},
+	{path: "/_subrouter/reload-accounts", right: tenant.CapabilityManageAccounts},
+	// To read them is part of using the pool. A POST to account-status renews the login of every account of the tenant
+	// (upstream #374, PATCHES §29).
+	{method: http.MethodGet, path: "/_subrouter/account-status", right: eitherRight},
+	{path: "/_subrouter/account-status", right: tenant.CapabilityManageAccounts},
+	{method: http.MethodGet, path: "/_subrouter/usage-status", right: eitherRight},
+	{path: "/_subrouter/usage-status", right: tenant.CapabilityManageAccounts},
+	// A status line may ask which account serves its own chat. The list of all chats holds email addresses.
+	{method: http.MethodGet, path: "/_subrouter/sessions", names: "session_id", right: eitherRight},
+	{path: "/_subrouter/sessions", right: tenant.CapabilityManageAccounts},
+	{method: http.MethodPost, path: "/_subrouter/leases", right: tenant.CapabilityUse, serve: func(t *tenantSite, w http.ResponseWriter, r *http.Request) {
+		t.loans.handleIssue(t.server, t.tenant, w, r)
+	}},
+	{method: http.MethodPost, path: "/_subrouter/leases/", right: tenant.CapabilityUse, serve: func(t *tenantSite, w http.ResponseWriter, r *http.Request) {
+		t.loans.handleReport(t.server, w, r)
+	}},
+	// A pass for a sandbox spends what the key itself may spend.
+	{path: "/internal/v1/session-leases", right: tenant.CapabilityUse},
+	{path: "/internal/v1/session-leases/", right: tenant.CapabilityUse},
+}
+
+// tenantTurn is every path that is a provider's.
+var tenantTurn = tenantRoute{path: "/", right: tenant.CapabilityUse}
+
+func tenantRouteOf(path string, r *http.Request) (tenantRoute, bool) {
+	for _, route := range tenantRoutes {
+		if (route.method == "" || route.method == r.Method) &&
+			(path == route.path || strings.HasSuffix(route.path, "/") && strings.HasPrefix(path, route.path)) &&
+			(route.names == "" || strings.TrimSpace(r.URL.Query().Get(route.names)) != "") {
+			return route, true
 		}
-		return key.Allows(tenant.CapabilityManageAccounts)
 	}
-	if strings.HasPrefix(path, "/_subrouter/accounts/") ||
-		path == "/_subrouter/account-import" ||
-		path == "/_subrouter/qwen-console" ||
-		path == "/_subrouter/reload-accounts" {
-		return key.Allows(tenant.CapabilityManageAccounts)
+	return tenantTurn, !strings.HasPrefix(path, "/_subrouter/") && !strings.HasPrefix(path, "/internal/")
+}
+
+func (t tenantRoute) opensTo(key tenant.Key) bool {
+	if t.right == eitherRight {
+		return key.Allows(tenant.CapabilityUse) || key.Allows(tenant.CapabilityManageAccounts)
 	}
-	if path == "/_subrouter/account-status" ||
-		path == "/_subrouter/usage-status" {
-		// Reading status is part of using the pool. A POST to account-status
-		// forces a credential refresh of every account in the tenant
-		// (AccountRef.Statuses with forceRefresh), which is account
-		// management, so it needs ManageAccounts (upstream #374, PATCHES §29).
-		if method == http.MethodGet {
-			return key.Allows(tenant.CapabilityUse) ||
-				key.Allows(tenant.CapabilityManageAccounts)
-		}
-		return key.Allows(tenant.CapabilityManageAccounts)
-	}
-	if path == "/_subrouter/sessions" {
-		return key.Allows(tenant.CapabilityManageAccounts)
-	}
-	if path == "/_subrouter/leases" ||
-		strings.HasPrefix(path, "/_subrouter/leases/") {
-		return key.Allows(tenant.CapabilityUse)
-	}
-	if strings.HasPrefix(path, "/_subrouter/") {
-		return false
-	}
-	return key.Allows(tenant.CapabilityUse)
+	return key.Allows(t.right)
 }
 
 // stripTenantCredentialHeaders removes key-shaped tenant credentials from the
@@ -325,37 +347,75 @@ func stripTenantCredentialHeaders(headers http.Header) {
 	}
 }
 
-func (m *MultiTenant) handlerFor(ctx context.Context, t tenant.Tenant) (http.Handler, error) {
-	m.mu.Lock()
-	if handler, ok := m.handlers[t.ID]; ok {
-		m.mu.Unlock()
-		return handler, nil
-	}
-	m.mu.Unlock()
+// tenantSite is what one tenant is served by.
+type tenantSite struct {
+	tenant tenant.Tenant
+	server *Server
+	pages  map[string]http.Handler // of server, by path
+	loans  *tenantCredentialLeaseStore
+}
 
+func (t *tenantSite) whoami(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, map[string]any{"tenant_id": t.tenant.ID, "name": t.tenant.Name})
+}
+
+func (m *MultiTenant) siteOf(ctx context.Context, t tenant.Tenant) (*tenantSite, error) {
+	m.mu.Lock()
+	site := m.sites[t.ID]
+	m.mu.Unlock()
+	if site != nil {
+		return site, nil
+	}
 	server, err := m.newTenantServer(ctx, t)
 	if err != nil {
 		return nil, err
 	}
-	handler := tenantScopedHandler(*server, t)
+	site = &tenantSite{tenant: t, server: server, pages: map[string]http.Handler{}, loans: newTenantCredentialLeaseStore()}
+	for _, route := range server.normalized().routeTable() {
+		site.pages[route.pattern] = server.Traffic.trafficCounted(route.handler)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if existing, ok := m.handlers[t.ID]; ok {
+	if existing := m.sites[t.ID]; existing != nil {
 		return existing, nil
 	}
-	if m.servers == nil {
-		m.servers = map[string]*Server{}
-		m.handlers = map[string]http.Handler{}
+	if m.sites == nil {
+		m.sites = map[string]*tenantSite{}
 	}
-	m.servers[t.ID] = server
-	m.handlers[t.ID] = handler
-	return handler, nil
+	m.sites[t.ID] = site
+	return site, nil
 }
 
-// newTenantServer instantiates the existing single-tenant Server machinery
-// against the tenant's own state dir, so account selection, sticky sessions,
-// usage scoring, and transcripts are all scoped per tenant without threading
-// tenant IDs through the proxy internals.
+// forTenant is a server with what a tenant may have of this one, kept in dir. That is the ways to the providers, the limits of the
+// process, and the operator's own view of it. What the operator pays for, signs in with, names or keeps is not among it, and
+// what this daemon learns to do next a tenant gets only once it is written here.
+func (s Server) forTenant(dir string) Server {
+	t := Server{
+		Upstream: s.Upstream, CodexUpstream: s.CodexUpstream, APIUpstream: s.APIUpstream, ClaudeUpstream: s.ClaudeUpstream,
+		ProviderUpstreams: s.ProviderUpstreams,
+		Transport:         s.Transport, ForwardSessionHeaders: s.ForwardSessionHeaders, CodexOverloadFailover: s.CodexOverloadFailover,
+
+		MaxBodyBytes: s.MaxBodyBytes, bodies: s.bodies, UsageScoreTTL: s.UsageScoreTTL, ClientRetryAfterMax: s.ClientRetryAfterMax,
+		RequireSessionLease: s.RequireSessionLease, Lifecycle: s.Lifecycle, MachinePolicy: s.MachinePolicy,
+
+		Logger: s.Logger, StreamDrops: s.StreamDrops, Traffic: s.Traffic, ErrorEvents: s.ErrorEvents,
+
+		ScoreAccounts: s.ScoreAccounts, startBackgroundScoreRefresh: s.startBackgroundScoreRefresh, RefreshAccountFn: s.RefreshAccountFn,
+
+		AutoResetStateDir: dir,
+		// The key in the path was the proof.
+		tenantAccountImportAuthorized: true, tenantControlAuthorized: true,
+	}
+	if s.CodexEgress != nil {
+		egress := *s.CodexEgress
+		egress.PinStorePath = filepath.Join(dir, "codex-egress-pins.json")
+		t.CodexEgress = &egress
+	}
+	return t
+}
+
+// newTenantServer opens a tenant's own folder and puts a server over it, so that accounts, chats, usage and transcripts are the
+// tenant's without a tenant's name in the rest of the proxy.
 func (m *MultiTenant) newTenantServer(ctx context.Context, t tenant.Tenant) (*Server, error) {
 	dir := m.Registry.Dir(t.ID)
 	if err := os.MkdirAll(filepath.Join(dir, "codex", "accounts"), 0o700); err != nil {
@@ -389,35 +449,18 @@ func (m *MultiTenant) newTenantServer(ctx context.Context, t tenant.Tenant) (*Se
 	}
 	initial, accountGeneration := ref.Snapshot()
 
-	server := m.Base
-	server.Accounts = nil
+	server := m.Base.forTenant(dir)
 	server.AccountRef = ref
-	// A hosted tenant is the credential authority. It must never inherit a
-	// local-egress broker from the process template and recursively lease from
-	// itself.
-	server.CredentialBroker = nil
 	server.Sessions = sessions
-	server.Scheduler = selectacct.Scheduler{}
 	server.SchedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler(tenantFallbackScores(initial)))
 	server.SchedulerRef.AdvanceAccountGenerationWithAccounts(accountGeneration, SchedulerAccounts(initial))
 	server.ActiveSessions = NewActiveSessions()
-	server.CacheFlight = newSingleFlight()
-	// Reaching a tenant handler already proves possession of the tenant key,
-	// so the tenant-visible _subrouter read endpoints need no admin token.
-	// tenantControlAuthorized carries that delegation into authorizeAdmin
-	// explicitly, rather than leaning on its tokenless fallback (which the
-	// blanked AdminToken below would otherwise trigger).
-	server.AdminToken = ""
-	server.AccountImportToken = ""
-	server.tenantAccountImportAuthorized = true
-	server.tenantControlAuthorized = true
-	server.Front = nil // its places are kept by session alone
-	// Token usage is an operator view of the global pool; tenants neither
-	// share nor persist into it.
-	server.TokenUsage = nil
-	server.Transcripts = nil
 	if m.TranscriptDir != "" {
 		server.Transcripts = transcript.NewRecorder(filepath.Join(m.TranscriptDir, "tenants", t.ID))
+	}
+	if m.Base.Front != nil { // it does the waiting. This one knows no other box, and its places are this tenant's
+		server.Front = server.NewFront(context.Background())
+		server.Front.Wait, server.Front.Room.Turns = m.Base.Front.Wait, m.Base.Front.Room.Turns
 	}
 	return &server, nil
 }
@@ -433,76 +476,6 @@ func tenantFallbackScores(available []accounts.Account) []selectacct.Score {
 		scores = append(scores, selectacct.Score{AccountID: account.ID, Provider: account.Provider, Headroom: headroom, ShortHeadroom: headroom})
 	}
 	return scores
-}
-
-// tenantControlPaths are the _subrouter endpoints reachable with a tenant key.
-// Everything else under _subrouter (drain, transcripts, dashboard,
-// rate-limit-reset, ...) stays admin-only on the global handler.
-var tenantControlPaths = map[string]bool{
-	"/_subrouter/health":          true,
-	"/_subrouter/accounts":        true,
-	"/_subrouter/account-status":  true,
-	"/_subrouter/usage-status":    true,
-	"/_subrouter/sessions":        true,
-	"/_subrouter/reload-accounts": true,
-	"/_subrouter/account-import":  true,
-	"/_subrouter/qwen-console":    true,
-}
-
-func tenantScopedHandler(server Server, t tenant.Tenant) http.Handler {
-	inner := server.Handler()
-	credentialLeases := newTenantCredentialLeaseStore()
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/_subrouter/whoami" {
-			writeJSON(w, map[string]any{"tenant_id": t.ID, "name": t.Name})
-			return
-		}
-		if r.URL.Path == "/_subrouter/accounts" {
-			switch r.Method {
-			case http.MethodGet:
-				server.handleAccounts(w, r)
-				return
-			case http.MethodPost:
-				handleTenantAccountUpload(&server, w, r)
-				return
-			}
-		}
-		if r.URL.Path == "/_subrouter/accounts/migration/stage" && r.Method == http.MethodPost {
-			handleTenantMigrationStage(&server, w, r)
-			return
-		}
-		if r.URL.Path == "/_subrouter/accounts/migration/activate" && r.Method == http.MethodPost {
-			handleTenantMigrationActivate(&server, w, r)
-			return
-		}
-		if r.URL.Path == "/_subrouter/accounts/migration/rollback" && r.Method == http.MethodPost {
-			handleTenantMigrationRollback(&server, w, r)
-			return
-		}
-		if r.URL.Path == "/_subrouter/qwen-console" && r.Method == http.MethodPost {
-			server.handleQwenConsoleImport(w, r)
-			return
-		}
-		if strings.HasPrefix(r.URL.Path, "/_subrouter/accounts/") && r.Method == http.MethodDelete {
-			handleTenantAccountDelete(&server, w, r)
-			return
-		}
-		if r.URL.Path == "/_subrouter/leases" && r.Method == http.MethodPost {
-			credentialLeases.handleIssue(&server, t, w, r)
-			return
-		}
-		if strings.HasPrefix(r.URL.Path, "/_subrouter/leases/") &&
-			strings.HasSuffix(r.URL.Path, "/events") &&
-			r.Method == http.MethodPost {
-			credentialLeases.handleReport(&server, w, r)
-			return
-		}
-		if strings.HasPrefix(r.URL.Path, "/_subrouter/") && !tenantControlPaths[r.URL.Path] {
-			http.NotFound(w, r)
-			return
-		}
-		inner.ServeHTTP(w, r)
-	})
 }
 
 func (m *MultiTenant) handleStackAuth(w http.ResponseWriter, r *http.Request) {
@@ -880,10 +853,10 @@ func (m *MultiTenant) deleteRetiredTenant(id string) (bool, error) {
 		// Write out the tenant's buffered transcript events first, so none
 		// land after the directory is removed.
 		m.mu.Lock()
-		server := m.servers[id]
+		site := m.sites[id]
 		m.mu.Unlock()
-		if server != nil {
-			_ = server.Transcripts.Close()
+		if site != nil {
+			_ = site.server.Transcripts.Close()
 		}
 		if err := os.RemoveAll(filepath.Join(m.TranscriptDir, "tenants", id)); err != nil {
 			return false, err
@@ -895,24 +868,27 @@ func (m *MultiTenant) deleteRetiredTenant(id string) (bool, error) {
 // CloseTranscripts flushes and closes every instantiated tenant's transcript
 // recorder. Shutdown calls it after the HTTP server has drained.
 func (m *MultiTenant) CloseTranscripts() error {
-	m.mu.Lock()
-	recorders := make([]*transcript.Recorder, 0, len(m.servers))
-	for _, server := range m.servers {
-		recorders = append(recorders, server.Transcripts)
-	}
-	m.mu.Unlock()
 	var errs []error
-	for _, recorder := range recorders {
-		errs = append(errs, recorder.Close())
+	for _, server := range m.servers() {
+		errs = append(errs, server.Transcripts.Close())
 	}
 	return errors.Join(errs...)
 }
 
 func (m *MultiTenant) forgetTenant(id string) {
 	m.mu.Lock()
-	delete(m.servers, id)
-	delete(m.handlers, id)
+	delete(m.sites, id)
 	m.mu.Unlock()
+}
+
+// servers are those of the tenants that have asked for something since the start.
+func (m *MultiTenant) servers() (all []*Server) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, site := range m.sites {
+		all = append(all, site.server)
+	}
+	return all
 }
 
 func validStackTeamName(name string) bool {
@@ -1598,13 +1574,7 @@ func removeTenantQwenAccountWithOps(
 }
 
 func (m *MultiTenant) reloadTenantAccounts(ctx context.Context) {
-	m.mu.Lock()
-	servers := make([]*Server, 0, len(m.servers))
-	for _, server := range m.servers {
-		servers = append(servers, server)
-	}
-	m.mu.Unlock()
-	for _, server := range servers {
+	for _, server := range m.servers() {
 		if _, _, err := server.reloadAccounts(ctx); err != nil && m.Base.Logger != nil {
 			m.Base.Logger.Warn("tenant account reload failed", "error", err)
 		} else if server.AccountRef != nil {

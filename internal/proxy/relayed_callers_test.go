@@ -13,9 +13,8 @@ import (
 	"github.com/discordwell/subrouter/selectacct"
 )
 
-// The README has tenants come by https://host/t/KEY, which needs a web server that speaks TLS on the machine. Until 2026-12-29
-// whoever came by it counted as a program of the machine itself: with no key at all they had the operator's accounts, and
-// administration.
+// The README has tenants come by https://host/t/KEY, through a web server on the machine that speaks TLS. Whoever comes by that
+// shows a key or a token (found 2026-12-28).
 func TestNobodyIsHereBehindARelay(t *testing.T) {
 	const machineToken = "the-machines-token"
 	daemon := func(t *testing.T, tenants bool) (url string, multi *MultiTenant, key string) {
