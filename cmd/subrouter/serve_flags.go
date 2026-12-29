@@ -1,9 +1,11 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"golang.org/x/term"
@@ -28,6 +30,8 @@ type serveFlags struct {
 	fetchUsage       *bool
 	srSwitchInterval time.Duration
 	usageScoreTTL    *time.Duration
+	autospend        *string
+	claims           bool // --reset-credit-autospend spend
 
 	// Where each provider is.
 	upstreamRaw, codexUpstreamRaw, apiUpstreamRaw, claudeUpstreamRaw *string
@@ -129,6 +133,7 @@ func (w *worker) parser() *flag.FlagSet {
 	w.cloudConfigPath = flags.String("cloud-config", "", "cmux.com team credential config; defaults to ~/.config/subrouter/cloud.json")
 	w.cloudBaseURL = flags.String("cloud-base-url", "", "override the cmux.com API origin loaded from the cloud config")
 	w.cloudCredentialSource = flags.String("cloud-credential-source", "", "override the credential source loaded from the cloud config: team, local, or legacy")
+	w.autospend = flags.String("reset-credit-autospend", "off", "upstream's name for claim_resets in config.json: spend uses saved resets by itself; warn and off do not")
 	return flags
 }
 
@@ -145,6 +150,12 @@ func (w *worker) readFlags(args []string) error {
 	}
 	if err := flags.Parse(args); err != nil {
 		return err
+	}
+	switch mode := strings.ToLower(strings.TrimSpace(*w.autospend)); mode {
+	case "off", "warn", "spend":
+		w.claims = mode == "spend"
+	default:
+		return errors.New("--reset-credit-autospend is off, warn or spend")
 	}
 	if flags.NArg() > 0 {
 		return fmt.Errorf("%q belongs to no flag. A switch takes its value with =, as in --fetch-usage=false", flags.Arg(0))

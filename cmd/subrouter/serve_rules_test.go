@@ -68,4 +68,11 @@ func TestServeClaimsAndStartsNothingUnasked(t *testing.T) {
 	if mode, nearEmpty := proxy.AutoReset(); mode != proxy.AutoResetShadow || !nearEmpty || proxy.SelfStartWeek() {
 		t.Errorf("mode %v, condition %v, weeks %v", mode, nearEmpty, proxy.SelfStartWeek())
 	}
+	// Upstream's flag asks for it too, and in its other two ways not.
+	for value, want := range map[string]proxy.AutoResetMode{"off": proxy.AutoResetShadow, "warn": proxy.AutoResetShadow, "spend": proxy.AutoResetReal} {
+		log := serveUntilTheCloudConfig(t, "--reset-credit-autospend", value)
+		if mode, _ := proxy.AutoReset(); mode != want || strings.Contains(log, "autospend") {
+			t.Errorf("--reset-credit-autospend %s: mode %v, want %v, and the start says\n%s", value, mode, want, log)
+		}
+	}
 }

@@ -912,7 +912,7 @@ Until December 2026 the settings stood in the environment and flags of the servi
 | `token` | none | What this machine's own programs send the daemon. It opens nothing for a caller from elsewhere. It is read from a file: `sr config set token --from <file>`. |
 | `tailscale_access` | nobody | `users` and `tags` whose Tailscale login is an administrator's credential. |
 | `claude_socket`, `identity` | none | The Unix socket for Claude Code (§30), and the account that answers its account calls there. |
-| `claim_resets` | `false` | Whether a saved reset is claimed, or only logged ([Automatic resets](#automatic-resets)). |
+| `claim_resets` | `false` | Whether a saved reset is claimed, or only logged ([Automatic resets](#automatic-resets)). Upstream's `--reset-credit-autospend spend` on `serve` turns it on too. |
 | `start_codex_weeks` | `false` | Whether the daemon starts a Codex week that has not begun (§90). |
 | `spare_scarce_models` | `auto` | Whether chats on other models leave alone the week that a model with a limit of its own (Fable) still needs: `auto`, as far as it runs short, `on`, always, `off`, never. Fable becomes Opus when no account has any left, whatever this says. |
 | `pay_when_plans_are_spent` | none | Whether a turn may cost money by use: Azure, Bedrock, the key for Fable, an API key of Anthropic or OpenAI. `on`, once no plan and no credit of any machine has room. `off`, never. Without a word a key serves only where no machine has a plan of its provider; beside a plan it is off, and `sr status` names what is set up and not used. Each machine decides about its own keys. |

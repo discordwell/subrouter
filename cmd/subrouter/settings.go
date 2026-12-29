@@ -106,7 +106,7 @@ func (w *worker) apply(settings config.Settings) {
 	level, _ := daemonLogLevel(settings.LogLevel)
 	daemonLevel.Set(level)
 	mode := proxy.AutoResetShadow
-	if settings.ClaimResets {
+	if settings.ClaimResets || w.claims {
 		mode = proxy.AutoResetReal
 	}
 	// Always under claim_under: the owner's ruling of 2026-11-23, at autoResetNearEmptyLeft.
