@@ -243,7 +243,7 @@ func (s Server) selectTargetedAccount(provider accounts.Provider, agentType, ses
 		// included, and placed in the same step (PATCHES §117): however many
 		// deciders target the account at once, it takes its allowance.
 		verdict = withLiveCounts(scheduler, live).NewSessionVerdict(scoreProvider, target.ID, time.Now())
-		if !verdict.Eligible && !(options.crowded && verdict.Reason == selectacct.VerdictAtCap) {
+		if !verdict.Eligible && !(options.crowded && lastPlace(verdict.Reason)) {
 			return placedAccount{}, errTargetIneligible
 		}
 		return localPlacement(target), nil

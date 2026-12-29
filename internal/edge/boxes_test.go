@@ -582,6 +582,33 @@ var boxes = []Scenario{
 			}
 		}
 	}},
+	{"codex-at-its-limit-while-the-other-account-runs-low", virtual, func(s *Stage) {
+		// 70% of the five hours of one account went in three of them. So it takes no new chat while another one can, and it takes
+		// the one that has no other place. Nobody but the client can send the turn of a socket again.
+		for n, at := range []string{"laptop", "box"} {
+			name := func(a string) string { return fmt.Sprintf("%s-%d", a, n) }
+			mac, box := s.lab.machine(name("mac")), s.lab.machine(name("box")).box()
+			mac.up()
+			box.up()
+			spent, low := &Account{Name: name("spent"), Codex: true, Week: 40, WeekRolls: hours(20)}, &Account{Name: name("low"), Codex: true, Week: 40, WeekRolls: hours(120)}
+			on := map[string][2]*Machine{"laptop": {mac, box}, "box": {box, mac}}[at]
+			on[0].hold(spent)
+			on[1].hold(low)
+			mac.knows(box)
+			c := mac.chat(name("s"), gpt)
+			c.SocketTurn()
+			s.set(low.Name, func(a *Account) { a.Five, a.FiveRolls = 70, time.Now().Add(2*time.Hour) })
+			on[1].settle()
+			time.Sleep(time.Minute)
+			s.set(spent.Name, func(a *Account) { a.Week = 100 })
+			s.say("the account on the %s meets its limit, and the other one runs low", at)
+			c.SocketTurn()
+			c.SocketTurn()
+			mac.chat(name("new"), gpt).SocketTurn()
+			mac.leaves()
+			box.leaves()
+		}
+	}},
 	{"a-chat-leaves-its-account-on-a-box-that-has-another", virtual, func(s *Stage) {
 		weeks := func(name string) []*Account {
 			return []*Account{{Name: name, Codex: true, Week: 30, WeekRolls: hours(20)}, {Name: name + "-late", Codex: true, Week: 60, WeekRolls: hours(140)}}

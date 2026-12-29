@@ -384,13 +384,12 @@ func (s Server) anotherTakes(r *http.Request, agent, sessionID, model string) bo
 	r = r.Clone(r.Context())
 	r.Header.Del("ChatGPT-Account-ID") // the spent account's, which is no box's business
 	question := s.questionFor(r, agent, sessionID, model, nil)
-	takes := func(offers []accountOffer) bool { return slices.ContainsFunc(offers, accountOffer.takes) }
 	asked := []string{"this machine"}
 	var here []accountOffer
 	if own, err := question.request(r.Context(), ""); err == nil {
 		here, _ = s.offersFor(own)
 	}
-	found := takes(here)
+	found := slices.ContainsFunc(here, accountOffer.serves)
 	if !found {
 		// The next socket is a new request of this daemon's own front, which reaches every box that is there
 		// by then, and not only those that were when this one opened. Another machine's front has said which
@@ -400,7 +399,7 @@ func (s Server) anotherTakes(r *http.Request, agent, sessionID, model string) bo
 			return turn != nil && !turn.here && !p.handsTo(r.Context())
 		})
 		for _, h := range s.askBoxes(r.Context(), 0, time.Now().Add(relay.AskFor), boxes, question, func() bool { return false }, heardBox.hasRoom) {
-			asked, found = append(asked, h.String()), found || takes(h.Offers)
+			asked, found = append(asked, h.String()), found || slices.ContainsFunc(h.Offers, accountOffer.serves)
 		}
 		progressOf(r.Context()).at(phaseWebSocketOpen, "") // askBoxes leaves a request that still chooses
 	}

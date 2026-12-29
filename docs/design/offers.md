@@ -11,7 +11,7 @@ Several machines hold accounts, and each runs a daemon that judges its own. When
 5. It tells the winner's box to take the chat on that account (`/_subrouter/place`). The box takes it on exactly that account or refuses. After a refusal the daemon asks that box again and chooses anew, twice at most. If the turn has waited long enough, it goes by what else the box had offered.
 6. It answers the turn's front with the name of that box, and the front takes the turn there. The body crosses once. The box counts the chat from the moment that it took it until its first turn is over.
 
-If no account has room, the chat goes to one that has its number of chats already, and its box is told that this is known.
+If no account has room, the chat goes to one that has its number of chats already, and then to one whose five hours run low. Its box is told that this is known.
 
 A daemon that asks chooses as one daemon with all the accounts would. `TestWhoAsksTheBoxesChoosesAsOneThatKnowsAll` compares the two.
 

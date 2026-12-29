@@ -201,6 +201,21 @@ func (s Server) offerOf(scheduler selectacct.Scheduler, account accounts.Account
 func (o accountOffer) takes() bool { return o.Refused == "" && o.Standing < budget.Spent }
 func (o accountOffer) room() bool  { return o.Refused == "" && o.Standing == budget.Open }
 
+// serves is whether a chat that has no other place goes on there. An account whose five hours only run low takes none while
+// another one can, and then it does.
+func (o accountOffer) serves() bool {
+	return o.takes() || lastPlace(o.Refused) && o.Standing < budget.Spent
+}
+
+// last is whether a chat goes there only since nobody has room.
+func (o accountOffer) last() bool { return !o.takes() || o.Standing == budget.Crowded }
+
+// lastPlace is whether an account that takes no new chat for that reason takes one that nobody else can: it has something
+// left. A daemon does so with its own accounts (selectacct.Pick), and here with those of the boxes.
+func lastPlace(refused string) bool {
+	return refused == selectacct.VerdictAtCap || refused == selectacct.VerdictShortFloor || refused == selectacct.VerdictBurnProjection
+}
+
 // seenFrom is the offer as whoever chooses sees it. For an agent on its own machine the
 // accounts of that machine go first of two that are as good.
 func (o accountOffer) seenFrom(agentHere, own bool) accountOffer {
@@ -211,7 +226,7 @@ func (o accountOffer) seenFrom(agentHere, own bool) accountOffer {
 }
 
 // compareOffers orders two offers, the better first, by one rule whoever makes them: what
-// takes the chat, then where the provider has capacity, then the budget that is lost first,
+// takes the chat or at least serves it, then where the provider has capacity, then the budget that is lost first,
 // then the agent's own machine, then fewer chats. So whoever asks every box chooses as one
 // daemon with all the accounts would.
 func compareOffers(x, y accountOffer, now time.Time) int {
@@ -221,6 +236,6 @@ func compareOffers(x, y accountOffer, now time.Time) int {
 		}
 		return 0
 	}
-	return cmp.Or(last(!x.takes())-last(!y.takes()), cmp.Compare(x.Sheds, y.Sheds), budget.Compare(x.Offer, y.Offer, now),
+	return cmp.Or(last(!x.takes())-last(!y.takes()), last(!x.serves())-last(!y.serves()), cmp.Compare(x.Sheds, y.Sheds), budget.Compare(x.Offer, y.Offer, now),
 		last(x.away)-last(y.away), cmp.Compare(x.Sessions, y.Sessions), cmp.Compare(x.ID, y.ID))
 }

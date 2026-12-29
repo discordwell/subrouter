@@ -61,7 +61,7 @@ type accountSelectionOptions struct {
 	// offers, when set, gets this daemon's accounts as places for the turn, and nothing
 	// is chosen or written (handleOffer).
 	offers *[]accountOffer
-	// crowded: a targeted turn may go to an account that has its number of chats.
+	// crowded: a targeted turn may go to an account that has its number of chats or runs low.
 	crowded bool
 }
 
