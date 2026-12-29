@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,12 +14,15 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/proxy"
+	"github.com/discordwell/subrouter/internal/tenant"
 )
 
 // fakeVault stands in for the hosted team vault. It records every upload so a
@@ -26,8 +31,7 @@ type fakeVault struct {
 	mu       sync.Mutex
 	uploads  []broker.AccountUpload
 	existing []broker.SharedAccount
-	// loses has the vault keep an upload and not answer it; refuses has it keep none.
-	loses, refuses bool
+	refuses  bool // every upload
 }
 
 func (v *fakeVault) start(t *testing.T) *broker.Client {
@@ -59,9 +63,6 @@ func (v *fakeVault) start(t *testing.T) *broker.Client {
 				Label: label,
 			}
 			v.existing = append(v.existing, shared)
-			if v.loses {
-				panic(http.ErrAbortHandler)
-			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"account": shared})
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -208,6 +209,7 @@ func TestImportAllUploadsAndHandsOverEveryCredential(t *testing.T) {
 // it took the person's own ~/.claude too, which signed plain `claude` out at the vault's first renewal.
 func TestImportMovesAClaudeLoginAndLeavesThePersonsOwn(t *testing.T) {
 	const own = `{"claudeAiOauth":{"accessToken":"home-access","refreshToken":"home-refresh"}}`
+	signedIn := time.Now().Add(25 * 24 * time.Hour).UnixMilli() // and so ends then
 	setup := func(t *testing.T) (srRunner, *bytes.Buffer, claude.Store, string) {
 		runner, out, _ := importRunner(t)
 		launchOnHosted(t, "https://sr.cmux.com")
@@ -218,7 +220,7 @@ func TestImportMovesAClaudeLoginAndLeavesThePersonsOwn(t *testing.T) {
 		putFile(t, filepath.Join(home, ".credentials.json"), own)
 		store := claude.DefaultStore()
 		for name, login := range map[string]string{
-			"work":  `{"claudeAiOauth":{"accessToken":"work-access","refreshToken":"work-refresh"}}`,
+			"work":  fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"work-access","refreshToken":"work-refresh","refreshTokenExpiresAt":%d}}`, signedIn),
 			"token": fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"a-setup-token","expiresAt":%d}}`, time.Now().Add(time.Hour).UnixMilli()),
 		} {
 			if _, err := store.CreateProfile(name); err != nil {
@@ -255,25 +257,81 @@ func TestImportMovesAClaudeLoginAndLeavesThePersonsOwn(t *testing.T) {
 			t.Errorf("the profile of the setup token is not routed: %s", routed)
 		}
 	})
-	// The vault has the login, and this machine never heard so. The next import finishes the move and sends nothing.
-	t.Run("an answer that is lost", func(t *testing.T) {
-		runner, out, store, _ := setup(t)
-		vault := &fakeVault{loses: true}
-		client := vault.start(t)
-		if err := runner.cloudAccountImport(t.Context(), client, []string{"--only", "claude:work"}); err == nil {
-			t.Fatalf("calibration: the import heard no answer and says it is done:\n%s", out)
-		}
-		if profile, _ := store.FindProfile("work"); profile.MovingTo == "" {
-			t.Error("this machine goes on renewing a login that the vault may have")
-		}
-		vault.loses = false
-		if err := runner.cloudAccountImport(t.Context(), client, []string{"--only", "claude:work"}); err != nil {
-			t.Fatalf("%v\n%s", err, out)
-		}
-		if labels := vault.uploadedLabels(); len(labels) != 1 || holds(store, "work") {
-			t.Errorf("uploaded %q, and here is still work: %v", labels, holds(store, "work"))
-		}
-	})
+	// An import that broke off, and is run again. By then the vault has a login of that name: this one, whose answer was lost, or a
+	// teammate's. Until 2026-12-29 the name was enough, so in the second case the login was deleted here and was nowhere.
+	for _, row := range []struct {
+		name       string
+		lands      bool   // the upload that broke off
+		teammate   int64  // when the login ends that a teammate adds under the name, 0 for none
+		older      bool   // the vault knows no end dates
+		goes, ends bool   // the login leaves here, and the move is over
+		there      string // the login in the vault
+	}{
+		{name: "an answer that is lost", lands: true, goes: true, there: "work-access"},
+		{name: "an upload that never arrived", goes: true, there: "work-access"},
+		{name: "a teammate's login of that name", teammate: signedIn + 1, ends: true, there: "teammates"},
+		{name: "one that ends earlier", teammate: signedIn - 1, ends: true, there: "teammates"},
+		{name: "a vault that cannot tell", lands: true, older: true, there: "work-access"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			runner, out, store, _ := setup(t)
+			registry := tenant.NewRegistry(t.TempDir())
+			team, key, err := registry.Create("team")
+			if err != nil {
+				t.Fatal(err)
+			}
+			multi := &proxy.MultiTenant{Registry: registry, Base: proxy.Server{Transport: srRoundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, errors.New("no provider here")
+			})}}
+			vault := multi.Handler(multi.Base.Handler())
+			var breaks, broken atomic.Bool
+			breaks.Store(true)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if broken.Load() { // the line is down since the upload
+					panic(http.ErrAbortHandler)
+				}
+				if r.Method == http.MethodPost && breaks.Load() {
+					body, _ := io.ReadAll(r.Body)
+					if row.older && strings.Contains(string(body), "refreshTokenExpiresAt") {
+						http.Error(w, "invalid JSON body", http.StatusBadRequest)
+						return
+					}
+					r.Body = io.NopCloser(bytes.NewReader(body))
+					if row.lands {
+						vault.ServeHTTP(httptest.NewRecorder(), r)
+					}
+					broken.Store(true)
+					panic(http.ErrAbortHandler)
+				}
+				vault.ServeHTTP(w, r)
+			}))
+			defer server.Close()
+			client := broker.NewClient(broker.Config{AccessToken: "a", RefreshToken: "r", TeamID: "team", CredentialSource: broker.CredentialSourceHosted, HostedURL: server.URL, TenantKey: key})
+			again := []string{"--only", "claude:work"}
+			if err := runner.cloudAccountImport(t.Context(), client, again); err == nil {
+				t.Fatalf("calibration: the import heard no answer and says it is done:\n%s", out)
+			}
+			breaks.Store(false)
+			broken.Store(false)
+			if row.teammate != 0 {
+				if _, err := client.UploadAccount(t.Context(), broker.AccountUpload{"provider": "claude", "label": "work", "claudeAiOauth": map[string]any{
+					"accessToken": "teammates", "refreshToken": "teammates", "refreshTokenExpiresAt": row.teammate}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err = runner.cloudAccountImport(t.Context(), client, again)
+			if (err == nil) != row.goes || holds(store, "work") == row.goes {
+				t.Errorf("the second import ends with %v, and the login is still here: %v; want it gone: %v\n%s", err, holds(store, "work"), row.goes, out)
+			}
+			if profile, _ := store.FindProfile("work"); !row.goes && (profile.MovingTo == "") != row.ends {
+				t.Errorf("the login that stays is marked as moving to %q; want the move to be over: %v", profile.MovingTo, row.ends)
+			}
+			at := claude.Store{Dir: filepath.Join(registry.Dir(team.ID), "codex")}
+			if login, err := at.ReadCredential(t.Context(), at.ClaudeConfigDir("work")); err != nil || login.AccessToken != row.there {
+				t.Errorf("the vault has %+v, %v; want the login %s", login, err, row.there)
+			}
+		})
+	}
 	t.Run("a vault that takes nothing", func(t *testing.T) {
 		runner, out, store, _ := setup(t)
 		if err := runner.cloudAccountImport(t.Context(), (&fakeVault{refuses: true}).start(t), []string{"--only", "claude:work"}); err == nil {
