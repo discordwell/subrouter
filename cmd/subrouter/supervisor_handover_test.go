@@ -112,7 +112,8 @@ func TestAHandoverServesThroughoutAndCutsOnlyWhatIsStuck(t *testing.T) {
 	}
 }
 
-// systemd holds a box's private address and passes it to the supervisor.
+// systemd holds a box's private address and passes it to the supervisor. No flag names that address, only config.json, and a supervisor
+// that looked for its worker where --addr says would find nobody there and replace a good one again and again.
 func TestTheSupervisorServesTheSocketSystemdPasses(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -128,7 +129,7 @@ func TestTheSupervisorServesTheSocketSystemdPasses(t *testing.T) {
 	putFile(t, config.PathIn(dir), fmt.Sprintf(`{"listen":%q}`, listener.Addr()))
 	// Through a shell, because LISTEN_PID is the pid of the process itself.
 	command := exec.Command("/bin/sh", "-c", `LISTEN_PID=$$ LISTEN_FDS=1 exec "$0" "$@"`, os.Args[0],
-		"supervise", "--control-socket", filepath.Join(dir, "control.sock"), "--worker-bin", os.Args[0])
+		"supervise", "--control-socket", filepath.Join(dir, "control.sock"), "--worker-bin", os.Args[0], "--worker-probe-interval", "50ms", "--worker-probe-misses", "1")
 	command.ExtraFiles = []*os.File{file}
 	command.Env = append(os.Environ(), "SUBROUTER_TEST_SUPERVISE=1", "SUBROUTER_STATE_DIR="+dir)
 	command.Stdout, command.Stderr = output, output
@@ -139,8 +140,13 @@ func TestTheSupervisorServesTheSocketSystemdPasses(t *testing.T) {
 		_ = command.Process.Signal(syscall.SIGTERM)
 		_ = command.Wait()
 	})
-	eventually(t, "a worker answers at systemd's socket", func() bool {
-		pid, err := answeringWorkerPID(listener.Addr().String())
-		return err == nil && pid > 0
+	first := 0
+	eventually(t, "a worker answers at systemd's socket", func() (so bool) {
+		first, err = answeringWorkerPID(listener.Addr().String())
+		return err == nil && first > 0
 	})
+	time.Sleep(500 * time.Millisecond)
+	if pid, err := answeringWorkerPID(listener.Addr().String()); err != nil || pid != first {
+		t.Errorf("a worker that answers was replaced: %d, %v; want %d\n%s", pid, err, first, output)
+	}
 }
