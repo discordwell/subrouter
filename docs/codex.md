@@ -75,12 +75,13 @@ A login that two programs hold ends for one of them ([why](logins.md#one-login-o
 
 ## Use saved resets of several accounts
 
-`sr codex reset <account>` uses the reset of one account. `sr reset` is for several, and uses none unless you name an account, `--all` or `--gto`:
+`sr codex reset <account>` uses the reset of one account. `sr reset` is for several, and uses none unless you name an account, `--best`, `--all` or `--gto`:
 
 | Command | What it does |
 |---|---|
 | `sr reset`, `sr reset --list` | Lists every saved reset, Claude's too, the first to end first |
 | `sr reset <email>` | Uses one of an account whose week is spent |
+| `sr reset --best` | Uses the one that helps most: one that is about to end, else that of the account with the longest wait. It does not ask |
 | `sr reset --all` | Shows each account whose week is spent and that has one, asks, and uses them. `--yes` answers the question in a script |
 | `sr reset --gto`, `-n 2` | Uses the one that saves the longest wait, or the first two of them. It does not ask |
 | `sr reset --candidates` | Shows what `--all` would use, and uses none |

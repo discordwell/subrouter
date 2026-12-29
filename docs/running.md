@@ -14,7 +14,7 @@ Subrouter is one program that runs in the background. The page begins with insta
 
 `sr daemon logs` follows the log on each of them.
 
-**The install line** checks the download against the release's `SHA256SUMS` and starts nothing. For a server write `| sudo sh` at its end, so that root finds the program. `SUBROUTER_VERSION=0.3.0` before the `sh` takes a certain release, and `SUBROUTER_INSTALL_DIR` another folder. An `sr` or `cx` of another program stays where it is.
+**The install line** checks the download against the release's `SHA256SUMS` and starts nothing. For a server write `| sudo sh` at its end, so that root finds the program. `SUBROUTER_VERSION=0.3.0` before the `sh` takes a certain release, and `SUBROUTER_INSTALL_DIR` another folder. With `SUBROUTER_VERSION_FILE=<file>` it writes the version into that file. An `sr` or `cx` of another program stays where it is.
 
 **`sr setup`** looks at the machine, lists what is missing, and does it after one Enter. It can be stopped anywhere and typed again.
 
@@ -101,7 +101,7 @@ With Claude Code, set `CLAUDE_CODE_RETRY_WATCHDOG=1` if your machine sleeps or l
 | Command | What it says |
 |---|---|
 | `sr status` | the accounts, and below them what only you can do |
-| `sr sessions` | the chats of the last day, each with the account that serves it |
+| `sr sessions` | the chats of the last day, each with the account that serves it, its folder, whether it runs, and its tokens with what they would cost. Folder and state are known for [the chats that `sr` remembers](clients.md#the-account-below-the-prompt) |
 | `sr errors` | what the providers refused lately, and what every account had left then |
 | `sr doctor` | whether requests can flow, and what stands in the way |
 | `sr daemon`, `sr daemon logs` | whether it runs, and its log |
@@ -125,7 +125,7 @@ All settings are in one file, `config.json` in the folder. `sr config` prints ea
 | `public_admin` | `false` | whether commands are taken there from the internet |
 | `token` | none | if it is set, programs on this machine have to send it too. `sr claude` and `sr codex` do. Plain `codex` cannot |
 | `tailscale_access.users`, `tailscale_access.tags` | nobody | people or tags of your tailnet who may give commands |
-| `claim_resets` | `false` | whether [saved resets](resets.md) are used by themselves |
+| `claim_resets` | `false` | whether [saved resets](resets.md) are used by themselves. While it is not set, upstream's `--reset-credit-autospend spend` on the service counts as `true` |
 | `start_codex_weeks` | `false` | whether the daemon begins a Codex week that has not begun |
 | `pay_when_plans_are_spent` | not set | `on` lets [what costs money by use](providers.md#a-paid-way-out) answer once no plan has room. Not set, that is so only where no machine has a plan of that provider. `off` is never |
 | `spare_scarce_models` | `auto` | whether other chats leave room for [Fable](accounts.md#fable-opus-and-haiku) |
@@ -139,6 +139,7 @@ All settings are in one file, `config.json` in the folder. `sr config` prints ea
 | `accounts.<name>.pinned_only` | `false` | the account serves only chats that name it |
 | `accounts.<name>.turns` | `turns_per_account` | the same number for one account |
 | `claude_socket`, `identity` | none | for [Claude Code over a socket](clients.md#claude-code-over-a-socket) |
+| `status_line` | `sr claude proxy` alone | which chats of Claude Code have [their account below the prompt](clients.md#the-account-below-the-prompt): `on`, each that `sr claude` starts, `off`, none |
 | `claude_code_version` | built in | the version that requests about saved resets name |
 | `log_level` | `info` | `debug`, `info`, `warn` or `error` |
 
@@ -166,6 +167,8 @@ All of it but what goes to AWS and to Qwen's console stands word for word, with 
 | `token-usage.jsonl` | tokens by hour, account and model, 30 days |
 | `account-ledger.jsonl` | what each account gave and what was used, for ever. `sr stats` reads it |
 | `error-events.jsonl` | what the providers refused, for `sr errors` |
+| `codex-capacity-events.jsonl` | when OpenAI had no room, and what became of the request, 16 MB at most |
+| `claude-credential-deaths.jsonl` | which Claude login ended, and when |
 
 No prompt and no answer is stored there, unless you turn on [saved chats](transcripts.md) or start agents with `sr agent`, which keeps their answers under `agents/`. A box keeps the last long requests in memory for up to an hour, in no file and no log, so that a chat that pauses need not be sent again.
 

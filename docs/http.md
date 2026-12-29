@@ -31,7 +31,7 @@ On this machine they need no token, until the server has [tenants](hosting.md#te
 | `/_subrouter/pool`, `/_subrouter/pool.json` | the accounts in their order, as a page and as data |
 | `/_subrouter/sessions` | which account each chat is on |
 | `/_subrouter/burn.json` | how fast the limits are being used |
-| `/_subrouter/token-usage?since=24h` | tokens by hour, account, model and client, 30 days back at most. With `by=client` the hours are added up |
+| `/_subrouter/token-usage?since=24h` | tokens by hour, account, model and client, 30 days back at most. With `by=client` the hours are added up, and `/_subrouter/device-usage` is another name for that |
 | `/_subrouter/account-ledger?weeks=12` | what each account gave and what was used |
 | `POST /_subrouter/reload-accounts` | reads the logins again |
 | `POST /_subrouter/drain`, `/_subrouter/resume` | takes no new chats, and takes them again |

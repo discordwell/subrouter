@@ -31,7 +31,7 @@ sr.example.com {
 
 **From the first tenant on, the server trusts nobody for the place that they come from,** since whoever comes through the web server looks like the machine itself. So without a tenant's key each chat needs a token (`subrouter token mint <name> --role membership`), and each command an administrator's (`--role admin`). There is nothing to set for this. On the server itself `sr` needs none, and neither does Claude Code on the [socket](clients.md#claude-code-over-a-socket). Other agents there that use the server's own accounts send the `token` of `config.json` (`sr config set token --from <file>`, then start them again). `--allow-unauthenticated-proxy` takes this protection away, so leave it off.
 
-`sr tenant key create` and `sr tenant key revoke` give a tenant another key and end one.
+`sr tenant key create` and `sr tenant key revoke` give a tenant another key and end one. With `--stack-legacy-key-grace 720h` a key that a Stack team got before such keys named their rights opens everything of that team, for 30 days from the first start with it.
 
 ### Members who bring their own machine
 

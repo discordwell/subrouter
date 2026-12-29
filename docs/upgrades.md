@@ -69,7 +69,7 @@ The log has one line about it at that start. `sr config` and `sr doctor` say for
 3. **Give each caller a token of its own within 90 days.** The shared ones end then, as every access token does. After that, take a shared one back: `subrouter token list`, `subrouter token revoke shared-admin`.
 4. **Name your people on Tailscale,** if you had `--tailscale-auth` without a list: `sr config set tailscale_access.users you@example.com`.
 5. **Look at your boxes** with `sr box`. Chats go to one only when it has given this machine a token of the role `peer` ([how](machines.md#add-a-box)). A server at plain `http` outside Tailscale, or a tenant's place on one, is named and not taken over.
-6. **Say again that saved resets may be used,** if you had `--reset-credit-autospend spend`: `sr config set claim_resets true`. It then also covers Claude's.
+6. **Look at `--reset-credit-autospend spend`,** if your service has it. It goes on using saved resets by itself, and here Claude's too. `sr config set claim_resets false` ends that, and `true` keeps it without the flag.
 7. **Say whether paid keys may be used,** if you have an API key of Claude or OpenAI, Azure or Bedrock beside a plan. Nothing of it is used until `sr config set pay_when_plans_are_spent on` ([A paid way out](providers.md#a-paid-way-out)).
 
 `subrouter supervise` does not start with `--expect-proxy-protocol`, `--takeover-listener-pid` or `--takeover-listener-fd`, and says what to do instead.
@@ -78,7 +78,8 @@ The log has one line about it at that start. `sr config` and `sr doctor` say for
 
 | You type or send | At upstream | Here |
 |---|---|---|
-| `sr reset` | uses a saved reset | lists them and uses none. `sr codex reset <account>` uses one |
+| `sr reset` | uses a saved reset | lists them and uses none. `sr reset --best` does what the bare word did |
+| `sr claude` | a line below the prompt, with the account | only with `sr claude proxy`. `sr config set status_line on` has it for each |
 | `sr claude`, on a machine that knows a server | asks which account | starts on the pool and asks nothing |
 | `sr claude <name>`, `sr claude run <name>` | runs on that login itself, or in its folder only | the chats begin on that account, and go on in the pool when it has run out. `sr claude proxy --account <name>` holds to it |
 | `sr naked claude` | goes through the pool where your shell or `settings.json` says so | runs on your own login |
@@ -100,7 +101,14 @@ The log has one line about it at that start. `sr config` and `sr doctor` say for
 | Paid extra usage of a Claude plan, once all plans are spent | Never used. What is left of it stands in `sr status` |
 | `sr host` | `subrouter relay` on the other machine |
 | `front`, `listener-transfer`, the weighted canary | `subrouter supervise` holds the sockets, and a new build is on trial with all chats |
-| `/_subrouter/metrics`, and some smaller pages | `sr errors`, `sr stats`, [routes](http.md) |
+| `/_subrouter/metrics` | `sr errors`, `sr stats`, [routes](http.md) |
+| `failures` on `/_subrouter/traffic` | `sr errors`, and `error-events.jsonl` in the state folder |
+| `/_subrouter/cutover-challenge`, `SUBROUTER_SHADOW_HEALTH_KEY_FILE` | `sr update` tries a new build on real requests, and takes it back by itself |
+| The build tag `subrouter_bakefault` | `EDGE_FAULT` in [the net](../internal/edge/README.md) |
+| `/etc/subrouter-version`, written without being asked | `subrouter version`, or the file that `SUBROUTER_VERSION_FILE` names for `install.sh` |
+| `claude-credential-last-ok.state` | `last_ok_at` in `claude-credential-deaths.jsonl` |
+| `reset_advice` on the usage page | `auto_reset` there |
+| 30 days for old keys of Stack teams, without being asked | `--stack-legacy-key-grace 720h`, off unless you name it |
 | The prepaid balance of a Claude account, read with a browser's cookies | nothing |
 | The deploy to Google Cloud, the Cloudflare worker, the recipe for Fly, the scripts for a Mac, the npm and PyPI packages | `install.sh`, `sr install-systemd`, `sr update` |
 
