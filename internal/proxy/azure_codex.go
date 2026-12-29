@@ -734,9 +734,6 @@ func (t azureCodexFallbackTransport) RoundTrip(req *http.Request) (*http.Respons
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	if t.attempt == nil {
-		t.attempt = standaloneUpstreamAttempt(req, t.server, accounts.Account{ID: t.accountID, Provider: accounts.ProviderCodex}, nil)
-	}
 	response, err := t.attempt.send(base, req, t.attempt.current())
 	if req.Context().Err() != nil {
 		return response, err
