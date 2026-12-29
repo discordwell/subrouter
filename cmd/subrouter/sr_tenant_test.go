@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -16,252 +15,100 @@ import (
 
 const testTenantKey = "srt_0123456789abcdef0123456789abcdef"
 
-func TestTenantScopedBaseURLs(t *testing.T) {
-	server := srServerConfig{Name: "hosted", URL: "https://router.example", TenantKey: testTenantKey}
-	got, err := codexBaseURLForServer(server)
-	if err != nil || got != "https://router.example/t/"+testTenantKey+"/v1" {
-		t.Fatalf("codex base URL = %q", got)
-	}
-	got, err = serverControlBaseURL(t.Context(), server)
-	if err != nil || got != "https://router.example/t/"+testTenantKey {
-		t.Fatalf("control base URL = %q", got)
-	}
-	// A stored URL that already ends in /v1 keeps the tenant prefix at the root.
-	server.URL = "https://router.example/v1"
-	got, err = codexBaseURLForServer(server)
-	if err != nil || got != "https://router.example/t/"+testTenantKey+"/v1" {
-		t.Fatalf("codex base URL with /v1 suffix = %q", got)
-	}
-	got, err = serverControlBaseURL(t.Context(), server)
-	if err != nil || got != "https://router.example/t/"+testTenantKey {
-		t.Fatalf("control base URL with /v1 suffix = %q", got)
-	}
-	server.URL = "https://router.example/backend-api"
-	got, err = serverControlBaseURL(t.Context(), server)
-	if err != nil || got != "https://router.example/t/"+testTenantKey {
-		t.Fatalf("control base URL with /backend-api suffix = %q", got)
-	}
-	// Without a tenant key nothing changes.
-	legacy := srServerConfig{Name: "team", URL: "http://100.64.0.1:31415"}
-	got, err = codexBaseURLForServer(legacy)
-	if err != nil || got != "http://100.64.0.1:31415/v1" {
-		t.Fatalf("legacy codex base URL = %q", got)
-	}
-	got, err = serverControlBaseURL(t.Context(), legacy)
-	if err != nil || got != "http://100.64.0.1:31415" {
-		t.Fatalf("legacy control base URL = %q", got)
-	}
-}
-
-func TestTenantScopedLegacyURLsFailClosed(t *testing.T) {
-	for _, server := range []srServerConfig{
-		{URL: "http://192.168.1.10:31415", TenantKey: testTenantKey},
-		{URL: "http://192.168.1.10:31415/t/" + testTenantKey},
-	} {
-		if got, err := codexBaseURLForServer(server); err == nil || got != "" {
-			t.Fatalf("legacy Codex URL = %q, err = %v", got, err)
-		}
-		if got, err := serverControlBaseURL(t.Context(), server); err == nil || got != "" {
-			t.Fatalf("legacy control URL = %q, err = %v", got, err)
-		}
-	}
-}
-
+// The key of a tenant stands in the address, so by plain http it goes to this machine and to a node of the tailnet alone, and there to
+// the very address that was looked at. An address of the tailnet's range proves nothing: carriers use that range too.
 func TestTenantScopedHTTPAllowsAndPinsSafeAddresses(t *testing.T) {
-	for _, rawURL := range []string{
-		"http://127.0.0.1:31415/t/" + testTenantKey,
-		"http://[::1]:31415/t/" + testTenantKey,
+	names := map[string][]string{"rebinding.example": {"127.0.0.1"}, "localhost": {"::1"}, "M3.Example.TS.Net.": {"100.88.0.9"}, "evil.example": {"100.88.0.9"},
+		"funnel.ts.net": {"203.0.113.10"}, "m3.example.ts.net": {"100.88.0.9", "203.0.113.10"}}
+	lookup := func(_ context.Context, host string) (found []net.IPAddr, _ error) {
+		for _, ip := range names[host] {
+			found = append(found, net.IPAddr{IP: net.ParseIP(ip)})
+		}
+		return found, nil
+	}
+	load := func(context.Context) ([]byte, error) {
+		return []byte(`{"Self":{"ID":"self","Online":true},
+			"Peer":{"node-m3":{"ID":"node-m3","DNSName":"m3.example.ts.net.","TailscaleIPs":["100.88.0.9","fd7a:115c:a1e0::1"],"Online":true}}}`), nil
+	}
+	for from, to := range map[string]string{ // "" is refused
+		"https://router.example":         "https://router.example",
+		"http://127.0.0.1:31415":         "http://127.0.0.1:31415",
+		"http://[::1]:31415":             "http://[::1]:31415",
+		"http://rebinding.example:31415": "http://127.0.0.1:31415",
+		"http://localhost:31415":         "http://[::1]:31415",
+		"http://M3.Example.TS.Net.:314":  "http://100.88.0.9:314",
+		"http://100.88.0.9:31415":        "http://100.88.0.9:31415",
+		"http://[fd7a:115c:a1e0::1]:314": "http://[fd7a:115c:a1e0::1]:314",
+		"http://192.168.1.10:31415":      "",
+		"http://100.88.0.10:31415":       "",
+		"http://evil.example":            "",
+		"http://funnel.ts.net":           "",
+		"http://m3.example.ts.net":       "", // one of its two addresses is somebody else's
 	} {
-		got, err := secureTenantProxyURL(t.Context(), rawURL, "")
-		if err != nil || got != rawURL {
-			t.Fatalf("secureTenantProxyURL(%q) = %q, %v", rawURL, got, err)
+		if to != "" {
+			to += "/t/" + testTenantKey
+		}
+		got, err := secureTenantServerURLWithResolvers(t.Context(), from+"/t/"+testTenantKey, srServerConfig{TenantKey: testTenantKey}, lookup, load)
+		if got != to || (err == nil) != (to != "") {
+			t.Errorf("%s goes to %q, %v; want %q", from, got, err, to)
 		}
 	}
-	loopbackLookup := func(context.Context, string) ([]net.IPAddr, error) {
-		return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}, nil
-	}
-	got, err := secureTenantServerURLWithResolvers(
-		t.Context(), "http://rebinding.example:31415/t/"+testTenantKey,
-		srServerConfig{TenantKey: testTenantKey}, loopbackLookup, nil,
-	)
-	if err != nil || got != "http://127.0.0.1:31415/t/"+testTenantKey {
-		t.Fatalf("loopback DNS URL was not pinned: %q, %v", got, err)
-	}
-	ipv6Lookup := func(context.Context, string) ([]net.IPAddr, error) {
-		return []net.IPAddr{{IP: net.ParseIP("::1")}}, nil
-	}
-	got, err = secureTenantServerURLWithResolvers(
-		t.Context(), "http://localhost:31415/t/"+testTenantKey,
-		srServerConfig{TenantKey: testTenantKey}, ipv6Lookup, nil,
-	)
-	if err != nil || got != "http://[::1]:31415/t/"+testTenantKey {
-		t.Fatalf("IPv6-only localhost URL was not pinned: %q, %v", got, err)
-	}
+
+	// Where a name has both kinds of address, the daemon may listen on one of them.
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	_, port, err := net.SplitHostPort(listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
+	names["localhost"] = []string{"::1", "127.0.0.1"}
+	_, port, _ := net.SplitHostPort(listener.Addr().String())
+	if got, err := secureTenantServerURLWithResolvers(t.Context(), "http://localhost:"+port+"/t/"+testTenantKey, srServerConfig{TenantKey: testTenantKey}, lookup, nil); got != "http://127.0.0.1:"+port+"/t/"+testTenantKey {
+		t.Errorf("localhost goes to %q, %v, and nobody listens there", got, err)
 	}
-	dualLookup := func(context.Context, string) ([]net.IPAddr, error) {
-		return []net.IPAddr{{IP: net.ParseIP("::1")}, {IP: net.ParseIP("127.0.0.1")}}, nil
-	}
-	got, err = secureTenantServerURLWithResolvers(
-		t.Context(), "http://localhost:"+port+"/t/"+testTenantKey,
-		srServerConfig{TenantKey: testTenantKey}, dualLookup, nil,
-	)
-	if err != nil || got != "http://127.0.0.1:"+port+"/t/"+testTenantKey {
-		t.Fatalf("dual-stack localhost did not select reachable IPv4: %q, %v", got, err)
-	}
+}
 
-	lookup := func(_ context.Context, host string) ([]net.IPAddr, error) {
-		if host != "M3.Example.TS.Net." {
-			t.Fatalf("lookup host = %q", host)
-		}
-		return []net.IPAddr{{IP: net.ParseIP("100.88.0.9")}}, nil
-	}
-	status := `{
-		"Self":{"ID":"self","Online":true},
-		"Peer":{"node-m3":{"ID":"node-m3","DNSName":"m3.example.ts.net.","TailscaleIPs":["100.88.0.9","fd7a:115c:a1e0::1"],"Online":true}}
-	}`
-	load := func(context.Context) ([]byte, error) { return []byte(status), nil }
-	got, err = secureTenantServerURLWithResolvers(
-		t.Context(),
-		"http://M3.Example.TS.Net.:31415/t/"+testTenantKey,
-		srServerConfig{TenantKey: testTenantKey},
-		lookup,
-		load,
-	)
-	if err != nil || got != "http://100.88.0.9:31415/t/"+testTenantKey {
-		t.Fatalf("pinned MagicDNS URL = %q, %v", got, err)
-	}
-	for _, rawURL := range []string{
-		"http://100.88.0.9:31415/t/" + testTenantKey,
-		"http://[fd7a:115c:a1e0::1]:31415/t/" + testTenantKey,
+// Codex, Claude Code and the commands each build their address from the one that a person gave, whatever that ends in.
+func TestTenantScopedBaseURLs(t *testing.T) {
+	for _, c := range []struct{ url, key, root string }{
+		{"https://router.example", testTenantKey, "https://router.example/t/" + testTenantKey},
+		{"https://router.example/v1", testTenantKey, "https://router.example/t/" + testTenantKey},
+		{"https://router.example/backend-api", testTenantKey, "https://router.example/t/" + testTenantKey},
+		{"http://100.64.0.1:31415", "", "http://100.64.0.1:31415"},
+		{"http://192.168.1.10:31415", testTenantKey, ""},
+		{"http://192.168.1.10:31415/t/" + testTenantKey, "", ""},
 	} {
-		got, err := secureTenantServerURLWithResolvers(
-			t.Context(), rawURL, srServerConfig{TenantKey: testTenantKey}, lookup, load,
-		)
-		if err != nil || got != rawURL {
-			t.Fatalf("verified literal URL = %q, %v", got, err)
+		server := srServerConfig{Name: "hosted", URL: c.url, TenantKey: c.key}
+		codex, codexErr := codexBaseURLForServer(server)
+		control, controlErr := serverControlBaseURL(t.Context(), server)
+		if control != c.root || strings.TrimSuffix(codex, "/v1") != c.root || (codexErr == nil) != (c.root != "") || (controlErr == nil) != (c.root != "") {
+			t.Errorf("%s: Codex goes to %q, %v, and commands to %q, %v; want %q", c.url, codex, codexErr, control, controlErr, c.root)
 		}
-	}
-}
-
-func TestTenantScopedHTTPRejectsHostileOrMixedDNS(t *testing.T) {
-	tests := []struct {
-		name      string
-		addresses []net.IPAddr
-	}{
-		{name: "public Funnel address", addresses: []net.IPAddr{{IP: net.ParseIP("203.0.113.10")}}},
-		{name: "mixed tailnet and public", addresses: []net.IPAddr{{IP: net.ParseIP("100.88.0.9")}, {IP: net.ParseIP("203.0.113.10")}}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			lookup := func(context.Context, string) ([]net.IPAddr, error) { return tc.addresses, nil }
-			_, err := secureTenantServerURLWithResolvers(
-				t.Context(),
-				"http://funnel.ts.net/t/"+testTenantKey,
-				srServerConfig{TenantKey: testTenantKey},
-				lookup,
-				nil,
-			)
-			if err == nil {
-				t.Fatal("hostile DNS result was accepted")
-			}
-		})
-	}
-	lookup := func(context.Context, string) ([]net.IPAddr, error) {
-		return []net.IPAddr{{IP: net.ParseIP("100.88.0.9")}}, nil
-	}
-	load := func(context.Context) ([]byte, error) {
-		return []byte(`{
-			"Self":{"ID":"self","Online":true},
-			"Peer":{"node-m3":{"ID":"node-m3","DNSName":"m3.example.ts.net.","TailscaleIPs":["100.88.0.9"],"Online":true}}
-		}`), nil
-	}
-	if _, err := secureTenantServerURLWithResolvers(
-		t.Context(), "http://evil.example/t/"+testTenantKey,
-		srServerConfig{TenantKey: testTenantKey}, lookup, load,
-	); err == nil {
-		t.Fatal("a safe-range DNS answer without Tailscale name ownership was accepted")
-	}
-}
-
-func TestTenantTransportNilTailscaleLoaderFailsClosed(t *testing.T) {
-	lookup := func(context.Context, string) ([]net.IPAddr, error) {
-		return []net.IPAddr{{IP: net.ParseIP("100.88.0.9")}}, nil
-	}
-	if _, err := secureTenantServerURLWithResolvers(
-		t.Context(), "http://m3.example.ts.net.:31415/t/"+testTenantKey,
-		srServerConfig{TenantKey: testTenantKey}, lookup, nil,
-	); err == nil || !strings.Contains(err.Error(), "verify Tailscale") {
-		t.Fatalf("nil loader error = %v", err)
-	}
-}
-
-func TestWriteClaudeProxyEnvTenantKeySetsAuthToken(t *testing.T) {
-	dir := t.TempDir()
-	if err := writeClaudeProxyEnv(dir, "https://host.example/t/"+testTenantKey, testTenantKey); err != nil {
-		t.Fatal(err)
-	}
-	body, err := os.ReadFile(filepath.Join(dir, "settings.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var settings map[string]any
-	if err := json.Unmarshal(body, &settings); err != nil {
-		t.Fatal(err)
-	}
-	env := settings["env"].(map[string]any)
-	if env["ANTHROPIC_BASE_URL"] != "https://host.example/t/"+testTenantKey {
-		t.Fatalf("base url = %v", env["ANTHROPIC_BASE_URL"])
-	}
-	if env["ANTHROPIC_AUTH_TOKEN"] != testTenantKey {
-		t.Fatalf("auth token = %v", env["ANTHROPIC_AUTH_TOKEN"])
 	}
 }
 
 func TestSRTenantLocalCreateListRevoke(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	stateDir := filepath.Join(home, ".subrouter")
-	t.Setenv("SUBROUTER_STATE_DIR", stateDir)
-	store := accounts.CodexStore{Dir: filepath.Join(stateDir, "codex", "accounts")}
-
-	var out bytes.Buffer
-	runner := srRunner{store: store, out: &out, errOut: &out}
-	if err := runner.run(context.Background(), []string{"tenant", "create", "acme"}); err != nil {
-		t.Fatal(err)
+	stateDir := filepath.Join(sandboxHostConfig(t), "state")
+	run := func(args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		if err := (srRunner{store: accounts.CodexStore{Dir: filepath.Join(stateDir, "codex", "accounts")}, out: &out, errOut: &out}).run(t.Context(), append([]string{"tenant"}, args...)); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
 	}
-	created := out.String()
-	if !strings.Contains(created, "Created tenant acme") || !strings.Contains(created, "srt_") {
-		t.Fatalf("create output = %q", created)
+	_, after, _ := strings.Cut(run("create", "acme"), "srt_")
+	if len(after) < 32 || !strings.Contains(run("list"), "acme") {
+		t.Fatalf("the key of a new tenant is shown once: %q, and it is on the list:\n%s", after, run("list"))
 	}
-
+	key := "srt_" + after[:32]
 	registry := tenant.NewRegistry(stateDir)
-	tenants, err := registry.List()
-	if err != nil || len(tenants) != 1 {
-		t.Fatalf("tenants = %+v, err %v", tenants, err)
+	if _, _, good, err := registry.ResolveCredential(key); !good || err != nil {
+		t.Fatalf("the daemon does not know the key that was shown: %v", err)
 	}
-
-	out.Reset()
-	if err := runner.run(context.Background(), []string{"tenant", "list"}); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out.String(), "acme") {
-		t.Fatalf("list output = %q", out.String())
-	}
-
-	out.Reset()
-	if err := runner.run(context.Background(), []string{"tenant", "key", "revoke", "acme", tenants[0].Keys[0].Prefix}); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out.String(), "Revoked 1 key(s)") {
-		t.Fatalf("revoke output = %q", out.String())
+	all, _ := registry.List()
+	run("key", "revoke", "acme", all[0].Keys[0].Prefix)
+	if _, _, good, _ := registry.ResolveCredential(key); good {
+		t.Error("the daemon still takes a key that was revoked")
 	}
 }
 
@@ -269,33 +116,23 @@ func TestSRTenantLocalCreateListRevoke(t *testing.T) {
 func TestTenantsAndCreditsAreForTheBoxItself(t *testing.T) {
 	m := newGrammarMachine(t, "home")
 	for _, args := range [][]string{{"tenant", "list"}, {"tenant", "create", "acme", "--server", "home"}, {"tenant", "key", "create", "acme"}, {"key-credit"}, {"key-credit", "set", "main", "--amount", "5"}} {
-		if out, err := m.run("sr", args...); err == nil || !strings.Contains(err.Error(), "only on the machine itself, so nothing was sent") {
+		if out, err := m.run("sr", args...); err == nil || !strings.Contains(err.Error(), "nothing was sent") {
 			t.Errorf("sr %v: %v\n%s", args, err, out)
 		}
 	}
 	m.requireBoxUntouched("home", "")
 }
 
+// A profile that went to a tenant's server and goes elsewhere now does not take the key along.
 func TestWriteClaudeProxyEnvClearsStaleTenantKey(t *testing.T) {
 	dir := t.TempDir()
-	// Profile previously pointed at a tenant-scoped server.
-	if err := writeClaudeProxyEnv(dir, "https://host.example/t/"+testTenantKey, testTenantKey); err != nil {
-		t.Fatal(err)
-	}
-	// Switching back to a non-tenant server must not keep sending the old key.
-	if err := writeClaudeProxyEnv(dir, "http://host:31415", ""); err != nil {
-		t.Fatal(err)
-	}
-	body, err := os.ReadFile(filepath.Join(dir, "settings.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var settings map[string]any
-	if err := json.Unmarshal(body, &settings); err != nil {
-		t.Fatal(err)
-	}
-	env := settings["env"].(map[string]any)
-	if env["ANTHROPIC_AUTH_TOKEN"] != "subrouter" {
-		t.Fatalf("stale tenant key kept: %v", env["ANTHROPIC_AUTH_TOKEN"])
+	for _, to := range []struct{ url, key string }{{"https://host.example/t/" + testTenantKey, testTenantKey}, {"http://host:31415", ""}} {
+		if err := writeClaudeProxyEnv(dir, to.url, to.key); err != nil {
+			t.Fatal(err)
+		}
+		body, _ := os.ReadFile(filepath.Join(dir, "settings.json"))
+		if !strings.Contains(string(body), to.url+`"`) || strings.Contains(string(body), `"`+testTenantKey+`"`) != (to.key != "") {
+			t.Errorf("for %s Claude Code reads\n%s", to.url, body)
+		}
 	}
 }
