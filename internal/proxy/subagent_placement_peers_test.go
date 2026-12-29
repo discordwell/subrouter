@@ -87,17 +87,17 @@ func TestASubagentOfAChatOnABoxHasAPlaceOfItsOwn(t *testing.T) {
 			}
 		}
 		if runs[spent] != 1 || runs["a-fable"] != 0 || !active[0] || active[1] {
-			t.Errorf("while the subagent runs %v run, itself %v and its chat %v", runs, active[0], active[1])
+			t.Errorf("subagent on %s: while it runs %v turns run on the accounts, its own %v and its chat's %v", at, runs, active[0], active[1])
 		}
 		if chat, subagent := pinOf(boxA.store, subagentParent), pinOf(its.store, derived); chat != "a-fable" || subagent != spent || pinOf(boxB.store, subagentParent) != "" {
-			t.Errorf("the boxes have the chat on %q and its subagent on %q", chat, subagent)
+			t.Errorf("subagent on %s: the boxes have the chat on %q and its subagent on %q", at, chat, subagent)
 		}
 		sub := e2eSessionRowsFor(e2eSessionRows(t, laptop.server), "claude", derived)
 		if len(sub) != 1 || sub[0]["served_peer"] != at || sub[0]["served_account"] != spent || sub[0]["parent_session_id"] != subagentParent || sub[0]["agent_id"] != subagentAgentA {
-			t.Errorf("the list has the subagent as %v", sub)
+			t.Errorf("subagent on %s: the list has it as %v", at, sub)
 		}
 		if chat := subagentSessionRows(t, laptop.server, subagentParent); len(chat) != 1 || chat[0]["served_account"] != "a-fable" {
-			t.Errorf("asked for the chat alone, the list has %v", chat)
+			t.Errorf("subagent on %s: asked for the chat alone, the list has %v", at, chat)
 		}
 	}
 }

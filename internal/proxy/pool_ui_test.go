@@ -115,8 +115,15 @@ func TestWhatTheBoardSaysOfAnAccount(t *testing.T) {
 				t.Errorf("%s board, %s: five hours that nobody read are at %v", whose, id, *row.ShortLeft)
 			}
 		}
-		if row, own := shown[unread.ID], whose == "its own"; own && (row.State != poolStateUnknown || row.Pinnable) || board.Local.Total != map[bool]int{true: len(cases) + 1}[own] || board.Local.Ready != map[bool]int{true: ready}[own] {
-			t.Errorf("%s board has %d of %d accounts here ready, and of one that is loaded and on no page it says %+v", whose, board.Local.Ready, board.Local.Total, row)
+		here, wantReady := 0, 0
+		if whose == "its own" {
+			here, wantReady = len(cases)+1, ready
+			if row := shown[unread.ID]; row.State != poolStateUnknown || row.Pinnable {
+				t.Errorf("of an account that is loaded and on no page the board says %+v", row)
+			}
+		}
+		if board.Local.Total != here || board.Local.Ready != wantReady {
+			t.Errorf("%s board counts %d of %d accounts here as ready, want %d of %d", whose, board.Local.Ready, board.Local.Total, wantReady, here)
 		}
 	}
 }
