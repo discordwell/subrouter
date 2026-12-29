@@ -251,7 +251,6 @@ func (s Server) clientLeft(w http.ResponseWriter, r *http.Request, agentType, se
 	if cut := progress != nil && progress.cut.Load(); s.Logger != nil && !cut { // cutNow says it
 		s.Logger.Info(clientLeftMessage, append([]any{"agent", agentType, "session", sessionID}, progress.waitsFor(time.Now())...)...)
 	}
-	markTrafficErrorClass(r.Context(), trafficErrorClass(err))
 	http.Error(w, "the client left before its turn was answered", http.StatusBadGateway)
 	return true
 }

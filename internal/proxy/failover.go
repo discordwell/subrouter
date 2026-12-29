@@ -564,7 +564,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			if response.Body != nil {
 				_ = response.Body.Close()
 			}
-			markTrafficRetryPath(attemptReq.Context(), "same_account_overload")
 			if sleepErr := t.sleepCtx(req.Context(), wait); sleepErr != nil {
 				return nil, sleepErr
 			}
@@ -630,13 +629,11 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 							if response.Body != nil {
 								_ = response.Body.Close()
 							}
-							markTrafficRetryPath(attemptReq.Context(), "claude_third_party_api_key")
 							// The subscription account cannot serve this client:
 							// forced for the session (P8).
 							noteLeave(accountID, accountSwitchEvidence{ModelUnsupported: true})
 							accountID = next.ID
 							accountCredential = next.CredentialIdentity()
-							markTrafficAccount(attemptReq.Context(), accountID)
 							tried[accountID] = struct{}{}
 							quotaFailedOver = true
 							failoverReason = accountMoveCredential
@@ -649,7 +646,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 					t.logger.Warn("claude refused a third-party client on a subscription account and no API key can take it",
 						"agent", t.agent, "session", t.session, "account", accountID, "status", response.StatusCode)
 				}
-				markTrafficErrorClass(attemptReq.Context(), "claude_third_party_extra_usage")
 				return claudeThirdPartyExtraUsageResponse(response, attemptReq), nil
 			}
 		}
@@ -685,7 +681,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 						t.logger.Info("the login was renewed under a turn; it goes out again on the new one",
 							"agent", t.agent, "session", t.session, "account", accountID, "status", response.StatusCode)
 					}
-					markTrafficRetryPath(attemptReq.Context(), "same_account_renewed_login")
 					if response.Body != nil {
 						_ = response.Body.Close()
 					}
@@ -729,7 +724,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 		if claudeTransient429 && !claudeTransient429Rerouted &&
 			transientWait <= admissionPauseWaitMax &&
 			claudeTransient429Retries < claudeTransient429MaxRetries && a.consume() {
-			markTrafficRetryPath(attemptReq.Context(), "same_account_transient_429")
 			claudeTransient429Retries++
 			if response.Body != nil {
 				_ = response.Body.Close()
@@ -989,7 +983,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			_ = response.Body.Close()
 		}
 		previousAccount := accountID
-		markTrafficRetryPath(attemptReq.Context(), "account_failover")
 		noteLeave(previousAccount, leaveEvidence)
 		if claudeTransient429 {
 			claudeTransient429Rerouted = true
@@ -1006,7 +999,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 		}
 		accountID = nextAccount.ID
 		accountCredential = nextAccount.CredentialIdentity()
-		markTrafficAccount(attemptReq.Context(), accountID)
 		claudeTransient429Retries = 0
 		tried[accountID] = struct{}{}
 		// replay rebuilt the upstream URL and auth for the replacement account.

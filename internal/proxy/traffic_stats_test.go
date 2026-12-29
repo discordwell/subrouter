@@ -3,8 +3,6 @@ package proxy
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net"
@@ -83,33 +81,6 @@ func TestTrafficCountedPreservesWebSocketUpgrade(t *testing.T) {
 	}
 }
 
-func TestTrafficResponseWriterHijackErrors(t *testing.T) {
-	hijackErr := errors.New("underlying hijack failed")
-	for _, test := range []struct {
-		name   string
-		writer http.ResponseWriter
-		want   error
-	}{
-		{"unsupported", httptest.NewRecorder(), http.ErrNotSupported},
-		{"underlying_error", failedTrafficHijacker{httptest.NewRecorder(), hijackErr}, hijackErr},
-		{"nested_underlying_error", unwrapOnlyTrafficWriter{failedTrafficHijacker{httptest.NewRecorder(), hijackErr}}, hijackErr},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			writer := &trafficResponseWriter{ResponseWriter: test.writer}
-			conn, rw, err := writer.Hijack()
-			if !errors.Is(err, test.want) {
-				t.Fatalf("Hijack error = %v, want %v", err, test.want)
-			}
-			if conn != nil || rw != nil {
-				t.Fatal("failed Hijack returned a connection or buffered reader/writer")
-			}
-			if writer.status != 0 {
-				t.Fatalf("failed Hijack recorded status %d before caller handled error", writer.status)
-			}
-		})
-	}
-}
-
 type failedTrafficFlusher struct {
 	http.ResponseWriter
 	err error
@@ -120,7 +91,25 @@ func (w failedTrafficFlusher) FlushError() error { return w.err }
 // A writer with neither Flush nor FlushError, as opposed to ResponseRecorder.
 type unsupportedTrafficFlusher struct{ http.ResponseWriter }
 
-func TestTrafficResponseWriterPreservesFlushErrors(t *testing.T) {
+// The relay has to see that a stream broke, and the upgrade that a connection cannot be taken
+// over, also behind a writer that only unwraps.
+func TestTrafficResponseWriterPreservesErrors(t *testing.T) {
+	hijackErr := errors.New("underlying hijack failed")
+	for name, test := range map[string]struct {
+		writer http.ResponseWriter
+		want   error
+	}{
+		"hijack_unsupported":             {httptest.NewRecorder(), http.ErrNotSupported},
+		"hijack_underlying_error":        {failedTrafficHijacker{httptest.NewRecorder(), hijackErr}, hijackErr},
+		"hijack_nested_underlying_error": {unwrapOnlyTrafficWriter{failedTrafficHijacker{httptest.NewRecorder(), hijackErr}}, hijackErr},
+	} {
+		t.Run(name, func(t *testing.T) {
+			writer := &trafficResponseWriter{ResponseWriter: test.writer}
+			if conn, _, err := writer.Hijack(); !errors.Is(err, test.want) || conn != nil || writer.status != 0 {
+				t.Fatalf("Hijack gives %v and %v and records status %d, want %v and no status", conn, err, writer.status, test.want)
+			}
+		})
+	}
 	flushErr := errors.New("stream connection reset")
 	for _, test := range []struct {
 		name   string
@@ -150,26 +139,6 @@ func TestTrafficResponseWriterPreservesFlushErrors(t *testing.T) {
 			t.Fatalf("legacy Flush: flushed=%v status=%d", recorder.Flushed, writer.status)
 		}
 	})
-}
-
-func TestTrafficWebSocketHandshakeSurvivesLaterPanic(t *testing.T) {
-	stats := NewTrafficStats(time.Now())
-	handler := stats.trafficCounted(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		markWebSocketUpgraded(r.Context())
-		panic(http.ErrAbortHandler)
-	}))
-	func() {
-		defer func() {
-			if got := recover(); got != http.ErrAbortHandler {
-				t.Errorf("panic = %v, want http.ErrAbortHandler", got)
-			}
-		}()
-		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/v1/responses", nil))
-	}()
-	got := stats.Snapshot(nil, time.Now())
-	if got.Responses.Other != 1 || got.Responses.Class2xx != 0 || got.Proxy5xx != 0 {
-		t.Fatalf("panic after completed handshake traffic = %+v", got)
-	}
 }
 
 func trafficSnapshotFrom(t *testing.T, handler http.Handler) TrafficSnapshot {
@@ -249,58 +218,45 @@ func TestTrafficCountsClassifyUpstreamAndProxyFailures(t *testing.T) {
 	}
 }
 
-func TestTrafficCountsHandlerGeneratedFailuresAsProxy(t *testing.T) {
-	stats := NewTrafficStats(time.Now())
-	handler := stats.trafficCounted(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/no-account":
-			http.Error(w, "no usable account", http.StatusServiceUnavailable)
-		case "/upstream":
-			markUpstreamResponse(r.Context(), true)
-			w.WriteHeader(http.StatusBadGateway)
-		case "/implicit":
-			_, _ = w.Write([]byte("ok"))
-		case "/stream":
-			w.(http.Flusher).Flush()
-		}
-	}))
-	for _, path := range []string{"/no-account", "/upstream", "/implicit", "/stream", "/_subrouter/health"} {
-		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
-	}
-	got := stats.Snapshot(nil, time.Now())
-	if got.Requests != 4 || got.Responses.Class2xx != 2 || got.Proxy5xx != 1 || got.Upstream5xx != 1 {
-		t.Fatalf("snapshot = %+v", got)
-	}
-}
-
-// TestTrafficFailureReportIncludesRouteAccountAndRetryPath verifies the
-// supervisor-facing failure sample at the HTTP traffic boundary.
-func TestTrafficFailureReportIncludesRouteAccountAndRetryPath(t *testing.T) {
-	stats := NewTrafficStats(time.Now())
-	handler := stats.trafficCounted(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		markTrafficAccount(r.Context(), "claude-account@example.com")
-		markTrafficRetryPath(r.Context(), "account_failover")
-		markTrafficUpstreamStatus(r.Context(), http.StatusBadGateway)
-		markTrafficErrorClass(r.Context(), "proxy_error")
-		http.Error(w, "upstream request failed", http.StatusBadGateway)
-	}))
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/messages", nil))
-	if recorder.Code != http.StatusBadGateway {
-		t.Fatalf("status = %d, want 502", recorder.Code)
-	}
-	snapshot := stats.Snapshot(nil, time.Now())
-	if len(snapshot.Failures) != 1 {
-		t.Fatalf("failures = %+v, want one sample", snapshot.Failures)
-	}
-	failure := snapshot.Failures[0]
-	digest := sha256.Sum256([]byte("claude-account@example.com"))
-	wantAccountHash := "sha256:" + hex.EncodeToString(digest[:8])
-	if failure.Status != http.StatusBadGateway || failure.UpstreamStatus != http.StatusBadGateway ||
-		failure.Method != http.MethodPost || failure.Path != "/v1/messages" ||
-		failure.AccountHash != wantAccountHash || failure.RetryPath != "account_failover" ||
-		failure.ErrorClass != "proxy_error" {
-		t.Fatalf("failure = %+v, want route/account/retry classification", failure)
+// A client that hangs up mid-request leaves the proxy writing a 502 to nobody. That is the
+// client's doing: counting it as proxy_5xx aborted canaries (v0.1.151, v0.1.173). What the
+// provider answered is the provider's, whoever has left.
+func TestTrafficCountsWhoseFailureItWas(t *testing.T) {
+	fails := func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "failed", http.StatusBadGateway) }
+	passesOn := func(w http.ResponseWriter, r *http.Request) { markUpstreamResponse(r.Context(), true); fails(w, r) }
+	for name, test := range map[string]struct {
+		handler http.HandlerFunc
+		left    bool // the client has hung up
+		want    TrafficSnapshot
+	}{
+		"its own":                          {fails, false, TrafficSnapshot{Proxy5xx: 1, Responses: TrafficByClass{Class5xx: 1}}},
+		"its own, to a client that left":   {fails, true, TrafficSnapshot{ClientAborts: 1}},
+		"the provider's":                   {passesOn, false, TrafficSnapshot{Upstream5xx: 1, Responses: TrafficByClass{Class5xx: 1}}},
+		"the provider's, to one that left": {passesOn, true, TrafficSnapshot{Upstream5xx: 1, Responses: TrafficByClass{Class5xx: 1}}},
+		"an answer without a status":       {func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) }, false, TrafficSnapshot{Responses: TrafficByClass{Class2xx: 1}}},
+		"a stream that only flushed":       {func(w http.ResponseWriter, _ *http.Request) { w.(http.Flusher).Flush() }, false, TrafficSnapshot{Responses: TrafficByClass{Class2xx: 1}}},
+		"a panic":                          {func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, false, TrafficSnapshot{Proxy5xx: 1, Responses: TrafficByClass{Class5xx: 1}}},
+		"a panic on a socket that was open": {func(_ http.ResponseWriter, r *http.Request) {
+			markWebSocketUpgraded(r.Context())
+			panic(http.ErrAbortHandler)
+		}, false, TrafficSnapshot{Responses: TrafficByClass{Other: 1}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stats := NewTrafficStats(time.Now())
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if test.left {
+				cancel()
+			}
+			func() {
+				defer func() { _ = recover() }()
+				stats.trafficCounted(test.handler).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(ctx))
+			}()
+			got := stats.Snapshot(nil, time.Now())
+			if got.Requests != 1 || got.Responses != test.want.Responses || got.Proxy5xx != test.want.Proxy5xx || got.Upstream5xx != test.want.Upstream5xx || got.ClientAborts != test.want.ClientAborts {
+				t.Fatalf("counted %+v, want %+v", got, test.want)
+			}
+		})
 	}
 }
 
@@ -312,65 +268,5 @@ func TestTrafficCountsNoCheckThatAStartingAgentMakes(t *testing.T) {
 	}
 	if got := stats.Snapshot(nil, time.Now()); got.Requests != 1 || got.Responses.Class4xx != 1 {
 		t.Errorf("a check and a refused turn count as %d requests and %d refusals, want one of each", got.Requests, got.Responses.Class4xx)
-	}
-}
-
-func TestTrafficCountsAPanickingHandlerAsProxy5xx(t *testing.T) {
-	stats := NewTrafficStats(time.Now())
-	handler := stats.trafficCounted(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		panic(http.ErrAbortHandler)
-	}))
-	func() {
-		defer func() { _ = recover() }()
-		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil))
-	}()
-	if got := stats.Snapshot(nil, time.Now()); got.Proxy5xx != 1 {
-		t.Fatalf("proxy_5xx = %d, want 1", got.Proxy5xx)
-	}
-}
-
-func TestTrafficNilStatsIsSafe(t *testing.T) {
-	var stats *TrafficStats
-	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
-	if handler := stats.trafficCounted(next); handler == nil {
-		t.Fatal("nil stats must pass the handler through")
-	}
-	if got := stats.Snapshot(nil, time.Now()); got.Requests != 0 {
-		t.Fatalf("nil snapshot = %+v", got)
-	}
-}
-
-// A client that hangs up mid-request leaves the proxy writing a 502 to
-// nobody. That is the client's doing, not a proxy failure: counting it as
-// proxy_5xx aborted canaries on cancellation noise (v0.1.151, v0.1.173). It
-// is counted as a client abort instead. A 5xx while the client is still
-// there, or one passed through from upstream, still counts.
-func TestTrafficCountsClientAbortsApartFromProxy5xx(t *testing.T) {
-	stats := NewTrafficStats(time.Now())
-	handler := stats.trafficCounted(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/upstream" {
-			markUpstreamResponse(r.Context(), true)
-		}
-		http.Error(w, "upstream request failed", http.StatusBadGateway)
-	}))
-	for _, c := range []struct {
-		path     string
-		canceled bool
-	}{{"/aborted", true}, {"/aborted", true}, {"/upstream", true}, {"/failed", false}} {
-		req := httptest.NewRequest(http.MethodPost, c.path, nil)
-		if c.canceled {
-			ctx, cancel := context.WithCancel(req.Context())
-			cancel()
-			req = req.WithContext(ctx)
-		}
-		handler.ServeHTTP(httptest.NewRecorder(), req)
-	}
-	got := stats.Snapshot(nil, time.Now())
-	if got.Requests != 4 || got.ClientAborts != 2 || got.Proxy5xx != 1 || got.Upstream5xx != 1 || got.Responses.Class5xx != 2 {
-		t.Fatalf("requests=%d client_aborts=%d proxy_5xx=%d upstream_5xx=%d 5xx=%d, want 4/2/1/1/2",
-			got.Requests, got.ClientAborts, got.Proxy5xx, got.Upstream5xx, got.Responses.Class5xx)
-	}
-	if len(got.Failures) != 2 {
-		t.Fatalf("failure samples = %+v, want only the two real 5xx", got.Failures)
 	}
 }

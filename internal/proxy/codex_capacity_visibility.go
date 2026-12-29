@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"context"
 	"math"
 	"net/http"
 	"sort"
@@ -12,8 +11,8 @@ import (
 	"github.com/discordwell/subrouter/selectacct"
 )
 
-// codexCapacityReasonModelCapacity is the X-Subrouter-Reason and traffic
-// error class of a capacity failure returned to the client.
+// codexCapacityReasonModelCapacity is the X-Subrouter-Reason of a capacity
+// failure returned to the client.
 const codexCapacityReasonModelCapacity = "model_capacity"
 
 // codexCapacityMarks is every live Codex capacity mark.
@@ -103,12 +102,11 @@ func codexCapacityRetryAfterSeconds(until, now time.Time) int {
 
 // labelCodexCapacityExhausted marks a capacity failure the retry ladder is
 // returning to the client: X-Subrouter-Reason, a Retry-After from the
-// pool's marks, and the traffic error class. Status and body are unchanged.
-func (s *Server) labelCodexCapacityExhausted(ctx context.Context, response *http.Response, model, tier string) {
+// pool's marks. Status and body are unchanged.
+func (s *Server) labelCodexCapacityExhausted(response *http.Response, model, tier string) {
 	if s == nil {
 		return
 	}
-	markTrafficErrorClass(ctx, codexCapacityReasonModelCapacity)
 	if response == nil {
 		return
 	}

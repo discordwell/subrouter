@@ -434,7 +434,7 @@ func (t codexOverloadFailoverTransport) RoundTrip(req *http.Request) (*http.Resp
 			// pool's marks, the traffic error class and the counters
 			// (upstream #490, #620). Status and body are unchanged.
 			t.server.recoveryCounters.add("exhausted", t.clock())
-			t.server.labelCodexCapacityExhausted(ctx, response, t.poolModel, t.serviceTier)
+			t.server.labelCodexCapacityExhausted(response, t.poolModel, t.serviceTier)
 			return response, nil
 		}
 		if plan.next == nil && accountID != addressed.ID {
