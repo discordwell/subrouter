@@ -58,6 +58,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
 // newcomer is a machine with both clients and no daemon, whose logins the browser gives as soon as somebody signs in.
 func (s *Stage) newcomer(accounts ...*Account) *Proc {
 	p := &Proc{w: s.World, name: "newcomer", port: freePort(), home: filepath.Join(s.dir, "newcomer")}
+	must(os.RemoveAll(p.home)) // of the round before, with -count
 	s.mu.Lock()
 	s.add(accounts...)
 	s.mu.Unlock()
