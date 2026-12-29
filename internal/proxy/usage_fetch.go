@@ -320,13 +320,17 @@ func (r *AccountRef) fetchClaudeOAuthUsageLive(ctx context.Context, client *http
 }
 
 // fetchCodexPage reads the usage page of account at OpenAI, as it was since then or is now. One that
-// still shows the week which a claim ended is no reading (pageBeforeClaim).
+// still shows the week which a claim ended is no reading (pageBeforeClaim). When OpenAI refuses it and says
+// when it answers again, no usage read of the account goes before that, whoever asked for this one.
 func (r *AccountRef) fetchCodexPage(ctx context.Context, client *http.Client, account accounts.Account, since time.Time) (accounts.CodexUsageDetails, time.Time, error) {
 	details, started, err := readPage(ctx, r, account, limitsPage, since, nil, func(ctx context.Context) (accounts.CodexUsageDetails, error) {
 		return accounts.FetchCodexUsageDetails(ctx, client, account)
 	})
+	var refused *accounts.CodexUsageThrottleError
 	if err == nil {
 		err = r.sharedAutoResets().pageBeforeClaim(account, details.Windows, started)
+	} else if errors.As(err, &refused) && refused.RetryAt.After(time.Now()) {
+		r.holdUsageReads(account, refused, refused.RetryAt)
 	}
 	return details, started, err
 }
@@ -383,10 +387,6 @@ func (r *AccountRef) fetchCodexUsageDetails(ctx context.Context, client *http.Cl
 	// is a reading of the account's credits (§102.1).
 	record := func(account accounts.Account, started time.Time, details accounts.CodexUsageDetails, err error) {
 		r.hearLogin(account, err, started)
-		var refused *accounts.CodexUsageThrottleError
-		if errors.As(err, &refused) && refused.RetryAt.After(time.Now()) {
-			r.holdUsageReads(account, refused, refused.RetryAt)
-		}
 		if err == nil {
 			r.history().observe(account, details.Windows, started)
 			r.keepUsageBeside(account, usageBeside{at: started, plan: details.PlanType, credits: details.Credits, reset: details.ComplimentaryReset})
