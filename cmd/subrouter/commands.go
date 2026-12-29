@@ -67,6 +67,9 @@ type section struct {
 }
 
 // table is every command. init fills it, since the commands themselves read it.
+//
+// A command or an option that came with upstream's sr is not taken away because nobody here uses it. The owner, 2026-12-29: "if
+// enroll-isolated and proxy-scope came with sr then I'm fine keeping them. other people have different setups".
 var table []section
 
 func init() {
