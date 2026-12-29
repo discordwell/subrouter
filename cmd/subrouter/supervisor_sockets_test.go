@@ -154,25 +154,34 @@ func TestAStopDoesNotWaitForAWorkerThatIsTried(t *testing.T) {
 	}
 }
 
-// PATCHES section 38: a stop lets nobody in, lets the answers under way end, and leaves no worker behind. A process that stands by for
-// the Claude socket has it at once, and not after the last answer (section 79).
+// PATCHES section 38: a stop lets nobody in, lets the answers under way end, also those of a worker that an update replaced a moment
+// before, and leaves no worker behind: whatever runs the supervisor kills what is left when it ends. A process that stands by for the
+// Claude socket has it at once, and not after the last answer (section 79).
 func TestAStopRefusesNewClientsAtOnce(t *testing.T) {
 	dir := claudeSocketTestDir(t)
 	socket := filepath.Join(dir, "claude.sock")
 	t.Setenv(claudeSocketEnv, socket)
-	ts := startTestSupervisor(t, testSupervisorConfig(t, dir))
+	config := testSupervisorConfig(t, dir)
+	config.WorkerStopGrace = 100 * time.Millisecond // which comes on top of --drain-timeout
+	ts := startTestSupervisor(t, config)
+	replaced, endReplaced := openStream(t, streamingUnixClient(socket), "http://api.anthropic.com")
+	if err := ts.upgradeWith(nil); err != nil {
+		t.Fatal(err)
+	}
 	pid, end := openStream(t, streamingUnixClient(socket), "http://api.anthropic.com")
 	ts.signals <- syscall.SIGTERM
 	waitForSupervisorListenerClosed(t, ts.config.Addr)
 	standByForClaudeSocketLock(t, socket).waitForLock(t, "at a stop, with an answer under way")
+	time.Sleep(3 * config.WorkerStopGrace)
+	end("at a stop")
 	select {
 	case <-ts.exited:
-		t.Fatal("the supervisor did not wait for the answer")
-	default:
+		t.Fatal("the supervisor did not wait for the answer of the worker before")
+	case <-time.After(300 * time.Millisecond):
 	}
-	end("at a stop")
-	if err := ts.waitExit(t, 10*time.Second, "after its last answer"); err != nil || !processIsGone(pid) {
-		t.Errorf("the supervisor ended with %v, its worker is gone: %v", err, processIsGone(pid))
+	endReplaced("in the worker before, at a stop")
+	if err := ts.waitExit(t, 10*time.Second, "after its last answer"); err != nil || !processIsGone(pid) || !processIsGone(replaced) {
+		t.Errorf("the supervisor ended with %v, its workers are gone: %v, %v", err, processIsGone(pid), processIsGone(replaced))
 	}
 }
 
