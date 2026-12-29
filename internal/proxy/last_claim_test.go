@@ -133,6 +133,29 @@ func TestTheNextWhoAsksHearsWhatBecameOfAClaim(t *testing.T) {
 			}
 		})
 	}
+	t.Run("Codex, whose list of credits tells it", func(t *testing.T) {
+		f, unread := expiringCodex(t, &codexClaimAccount{used: 100, credits: heldCodexCredits("credit-0", "credit-1")}), true
+		f.server.AccountRef.client = &http.Client{Transport: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if consumes, _ := f.counts(); unread && consumes > 0 && strings.HasSuffix(req.URL.Path, "/rate-limit-reset-credits") {
+				return nil, errors.New("nobody can read the list")
+			}
+			return f.chatgpt(req)
+		})}
+		f.lost = true
+		f.byHand(nil)
+		f.lost = false
+		if again := f.byHand(nil); again.Reset || !again.Unconfirmed || again.Lost == nil || !again.Lost.Before {
+			t.Errorf("with no list to read the answer is %+v, want that nobody knows", again)
+		}
+		unread = false
+		if told := f.byHand(nil); !told.FoundUsed || !told.Lost.Before {
+			t.Errorf("the next who asks is told %+v, want that the credit is used", told)
+		}
+		f.wantConsumes("before somebody asks for the next one", 1)
+		if next := f.byHand(nil); !next.Reset || next.Lost != nil {
+			t.Errorf("asked once more: %+v", next)
+		}
+	})
 }
 
 // A page without the reset of such a claim does not always say that it was used. It may have ended
