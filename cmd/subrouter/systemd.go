@@ -365,6 +365,14 @@ func (s *systemd) prepare() error {
 	if err := s.runner.Run("chown", append([]string{u.user + ":" + u.user}, folders...)...); err != nil {
 		return err
 	}
+	// The daemon could not read a config.json that root began before the folder had its owner. -h, since the service may have made a link of it.
+	for _, file := range config.Files(s.home) {
+		if _, err := os.Lstat(file); err == nil {
+			if err := s.runner.Run("chown", "-h", u.user+":"+u.user, file); err != nil {
+				return err
+			}
+		}
+	}
 	return s.listen(false)
 }
 
