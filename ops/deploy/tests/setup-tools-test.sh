@@ -307,6 +307,24 @@ if begin unbrick-leaves-a-settings-json-it-cannot-read; then
   finish
 fi
 
+if begin unbrick-leaves-a-gateway-that-is-not-subrouters; then
+  # It took out any address, a company's gateway too, and called that "back on its own login".
+  mkdir -p "$H/.claude" "$H/.codex" "$H/.subrouter"
+  printf '{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example.com", "ANTHROPIC_AUTH_TOKEN": "theirs"}}\n' > "$H/.claude/settings.json"
+  printf 'openai_base_url = "https://gateway.example.com/v1"\nchatgpt_base_url = "http://127.0.0.1:31415/backend-api"\n' > "$H/.codex/config.toml"
+  cp "$H/.claude/settings.json" "$C/settings-before"
+  run_unbrick
+  expect_rc 0; expect_out "goes to https://gateway.example.com, which is not subrouter's; left alone"; expect_out "disabled 1 line(s)"
+  cmp -s "$H/.claude/settings.json" "$C/settings-before" && ok || bad "the gateway was taken out of settings.json"
+  grep -qx 'openai_base_url = "https://gateway.example.com/v1"' "$H/.codex/config.toml" && ok || bad "the gateway was taken out of config.toml"
+  # A box is subrouter's, wherever it is.
+  printf '{"boxes": {"box": {"address": "https://203.0.113.10:31416"}}}\n' > "$H/.subrouter/config.json"
+  sed -i.old 's/gateway.example.com/203.0.113.10:31416/' "$H/.claude/settings.json"; rm "$H/.claude/settings.json.old"
+  run_unbrick
+  expect_rc 0; [ -z "$(claude_env "$H/.claude/settings.json")" ] && ok || bad "a box's address was left"
+  finish
+fi
+
 if begin unbrick-check-touches-nothing; then
   routed_settings "$H/.claude/settings.json"; routed_codex "$H/.codex/config.toml"
   cp "$H/.claude/settings.json" "$C/settings-before"; cp "$H/.codex/config.toml" "$C/codex-before"
