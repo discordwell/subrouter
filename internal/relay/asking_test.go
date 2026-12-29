@@ -21,6 +21,8 @@ import (
 	"github.com/discordwell/subrouter/session"
 )
 
+// "Only here", in this file and in question_test.go: no other test of this package turns red without that rule.
+
 // Another box says where the chat lives that has just lost its home. It goes
 // there, also when that box is away for a moment, and it is not sent back to the
 // one that is gone.
@@ -62,6 +64,7 @@ func TestALostChatGoesWhereAnotherBoxKnowsIt(t *testing.T) {
 // does not. Asked again, it knows the chat by that place. Nobody has answered the
 // chat there, so nothing is waited for: seen on 2026-12-27 on a Boat machine cut off
 // from one router, where a new chat waited until its client gave up.
+// Only here: a box to which the chat could not get is not offered again (turn.others).
 func TestAPlaceThatAChatCannotGetToIsNotItsHome(t *testing.T) {
 	inWorld(t, "a b", func(w *world) {
 		w.box("b").away(errSilent)
@@ -112,6 +115,7 @@ func TestBoxesThatDoNotAgreeAreAskedThreeTimes(t *testing.T) {
 
 // A box that does not know this machine's token. Its 401 never reaches a client:
 // Claude Code would change to the user's own login (PATCHES §79).
+// Only here: what a client reads where one box refuses the token and another one the turn (Front.shutOut).
 func TestABoxThatDoesNotKnowThisMachine(t *testing.T) {
 	inWorld(t, "here a b", func(w *world) {
 		w.livesOn("s", "a")
@@ -160,6 +164,7 @@ func TestABoxThatDoesNotKnowThisMachine(t *testing.T) {
 }
 
 // A client names an account. Its turn is served where that is, and nowhere else.
+// Only here: once that account is spent the turn ends, where any other goes on to the next box (turn.judge).
 func TestAPinIsServedWhereItsAccountIs(t *testing.T) {
 	inWorld(t, "here a b", func(w *world) {
 		pin := []string{"X-Subrouter-Account-ID", "x"}
@@ -199,6 +204,7 @@ func TestAPinIsServedWhereItsAccountIs(t *testing.T) {
 
 // A long body crosses packed. The box is told how long it was, and unpacks what
 // the client had sent.
+// Only here: the line of the log about a turn at a box, which status lines and the deploy scripts read, with how much crossed.
 func TestALongBodyCrossesPacked(t *testing.T) {
 	inWorld(t, "here a", func(w *world) {
 		w.likes.Store("s", "a")
@@ -262,6 +268,7 @@ func TestTheLaterUseSaysWhereAChatLives(t *testing.T) {
 
 // On a machine without a daemon a subagent begins at the box that has its chat, which knows
 // what they share.
+// Only here: which box is asked first for a chat without a place, where no daemon is that sees all accounts (Front.findHome).
 func TestASubagentBeginsAtTheBoxOfItsChat(t *testing.T) {
 	for _, home := range []string{"a", "b"} {
 		inWorld(t, "a b", func(w *world) {
@@ -274,6 +281,7 @@ func TestASubagentBeginsAtTheBoxOfItsChat(t *testing.T) {
 
 // A box whose account rests for a moment after too many requests says so to the
 // client. Only a request on a small model goes elsewhere for that.
+// Only here: the model that the head names says that a request is a small one, and what a small one does at such a box.
 func TestAPausedAccountKeepsItsChat(t *testing.T) {
 	inWorld(t, "here a", func(w *world) {
 		w.livesOn("s", "a")
@@ -288,6 +296,8 @@ func TestAPausedAccountKeepsItsChat(t *testing.T) {
 
 // What a box is told, and what it is not told: the client's own credentials stay
 // on its machine.
+// Only here: the box hears whether a daemon stands behind the front (FrontHeader). If it does, the box hands it a chat that
+// has to leave its account, and else places the chat itself (proxy.handsBack).
 func TestWhatABoxIsTold(t *testing.T) {
 	for boxes, front := range map[string]string{"here a": FrontDecides, "a": "1"} {
 		inWorld(t, boxes, func(w *world) {
@@ -313,6 +323,7 @@ func TestWhatABoxIsTold(t *testing.T) {
 
 // A turn that names no session has an ID that is made up. It goes to a box under the one
 // by which the daemon here has kept a place there for it, or the box ranks it anew.
+// Only here: such a turn gets no place, or all of them would share one (places.set).
 func TestAnUnnamedTurnKeepsItsMadeUpID(t *testing.T) {
 	inWorld(t, "here a", func(w *world) {
 		for _, headers := range [][]string{nil, {"Idempotency-Key", "k1"}} {
@@ -331,6 +342,7 @@ func TestAnUnnamedTurnKeepsItsMadeUpID(t *testing.T) {
 
 // A box that is asked for a chat may know it on another one. The front tells it
 // when that is over, or it would wait for a box that is gone.
+// Only here: when a front sends LeftHeader, and when it does not. The tests of proxy that read it write it by hand.
 func TestABoxIsToldThatAChatHasLeft(t *testing.T) {
 	for name, leaves := range map[string]func(a *fakeBox){
 		"its box has no room": func(a *fakeBox) { a.says(refuses(ReasonExhausted)) },
@@ -372,6 +384,7 @@ func TestABoxIsToldThatAChatHasLeft(t *testing.T) {
 
 // Token counts, analytics, titles and forks follow their chat and take it nowhere
 // (PATCHES §21, §115, §141).
+// Only here: a subagent has a place of its own, and a small request takes no chat from the box where its cache is.
 func TestOnlyATurnSetsAPlace(t *testing.T) {
 	inWorld(t, "here a b", func(w *world) {
 		w.livesOn("s", "a")
@@ -467,6 +480,7 @@ func TestALateEndCallsNoChatBack(t *testing.T) {
 
 // A socket goes where its chat is, and the chat stays warm for as long as it is
 // used.
+// Only here: the use of a socket whose bytes a relay passes on as they are (openSocket).
 func TestASocketGoesWhereItsChatIs(t *testing.T) {
 	inWorld(t, "here b", func(w *world) {
 		w.likes.Store("s", "b")
@@ -501,6 +515,8 @@ func TestASocketGoesWhereItsChatIs(t *testing.T) {
 }
 
 // The owner, 2026-11-19: "if I have Tailscale on, it should prefer Tailscale".
+// Only here: both ways to a box and which one is tried first (Box.dial). While the tunnel is silent the public way begins
+// beside it after two seconds, and comes first for a minute.
 func TestATurnGoesOverTheTailnetWhileThisMachineIsOnIt(t *testing.T) {
 	inWorld(t, "here a", func(w *world) {
 		a := w.box("a")
@@ -623,6 +639,7 @@ func (c goesTo) Write(p []byte) (int, error) {
 
 // A box that is known by plain http gets its token and its chats through Tailscale, which
 // encrypts them, or not at all (found 2026-12-28).
+// Only here: any use of a box without a pin at all (NewBox, Box.inTheClear).
 func TestNothingGoesInTheClear(t *testing.T) {
 	for at, want := range map[string]struct{ off, on bool }{
 		"127.0.0.1:31415":            {true, true},
