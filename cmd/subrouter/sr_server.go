@@ -274,7 +274,7 @@ func (r srRunner) statusOneRemote(ctx context.Context, server srServerConfig, se
 		return err
 	}
 	lower := strings.ToLower(selector)
-	matches := make([]remoteServerAccount, 0)
+	matches := make([]proxy.AccountStatus, 0)
 	for _, account := range remoteAccounts {
 		if remoteAccountMatches(account, lower) {
 			matches = append(matches, account)
@@ -291,127 +291,13 @@ func (r srRunner) statusOneRemote(ctx context.Context, server srServerConfig, se
 	return nil
 }
 
-func remoteAccountMatches(account remoteServerAccount, lowerSelector string) bool {
+func remoteAccountMatches(account proxy.AccountStatus, lowerSelector string) bool {
 	for _, value := range []string{account.ID, account.Email} {
 		if strings.Contains(strings.ToLower(value), lowerSelector) {
 			return true
 		}
 	}
 	return false
-}
-
-type remoteServerAccount struct {
-	ID       string            `json:"id"`
-	Provider accounts.Provider `json:"provider"`
-	AuthMode accounts.AuthMode `json:"auth_mode"`
-	Label    string            `json:"label,omitempty"`
-	Email    string            `json:"email,omitempty"`
-	Source   string            `json:"source"`
-}
-
-type remoteServerUsageStatus struct {
-	ID                 string                           `json:"id"`
-	Provider           accounts.Provider                `json:"provider"`
-	Label              string                           `json:"label,omitempty"`
-	AuthMode           accounts.AuthMode                `json:"auth_mode"`
-	Email              string                           `json:"email,omitempty"`
-	Source             string                           `json:"source"`
-	AuthChecked        bool                             `json:"auth_checked"`
-	AuthValid          bool                             `json:"auth_valid"`
-	Refreshed          bool                             `json:"refreshed,omitempty"`
-	Error              string                           `json:"error,omitempty"`
-	Active             bool                             `json:"active,omitempty"`
-	KeyFingerprint     string                           `json:"key_fingerprint,omitempty"`
-	AssignedSessions   int                              `json:"assigned_sessions,omitempty"`
-	SessionsKnown      bool                             `json:"sessions_known,omitempty"`
-	PlanType           string                           `json:"plan_type,omitempty"`
-	ProviderHealth     string                           `json:"provider_health,omitempty"`
-	ProviderModels     *int                             `json:"provider_models,omitempty"`
-	ProviderEndpoints  []string                         `json:"provider_endpoints,omitempty"`
-	QuotaStatus        string                           `json:"quota_status,omitempty"`
-	UsageThrottled     bool                             `json:"usage_throttled,omitempty"`
-	AccountIdentity    string                           `json:"account_identity,omitempty"`
-	QuotaUsageKnown    bool                             `json:"quota_usage_known,omitempty"`
-	Windows            []accounts.UsageWindow           `json:"windows,omitempty"`
-	Credits            *accounts.CreditsInfo            `json:"credits,omitempty"`
-	ComplimentaryReset *accounts.ComplimentaryResetInfo `json:"complimentary_reset,omitempty"`
-	ExtraUsage         *accounts.ExtraUsageInfo         `json:"extra_usage,omitempty"`
-	UsageFetchedAt     time.Time                        `json:"usage_fetched_at,omitzero"`
-	// Claude cost tier (see proxy.ClaudeCostOrder); absent on older servers.
-	CostTier              string                    `json:"cost_tier,omitempty"`
-	CostTierRank          int                       `json:"cost_tier_rank,omitempty"`
-	CreditsExhaustedUntil time.Time                 `json:"credits_exhausted_until,omitzero"`
-	Credit                *proxy.ClaudeCreditStatus `json:"credit,omitempty"`
-	RevokedSince          time.Time                 `json:"revoked_since,omitzero"`
-	RevokedKind           string                    `json:"revoked_kind,omitempty"`
-	LoginEndsAt           time.Time                 `json:"login_ends_at,omitzero"`
-	// SweepCut is the daemon's mark on a row its sweep ran out of time on
-	// before measuring it this pass (proxy.AccountUsageStatus.SweepCut): its
-	// numbers, if any, are the last good ones. It was missing here, so a
-	// strict decode of a full status failed on it and every reader took a cut
-	// row for a measured one (PATCHES §47; the wire test pins every field).
-	SweepCut bool `json:"sweep_cut,omitempty"`
-	// The daemon fields the 2026-11 upstream merge added to
-	// proxy.AccountUsageStatus (session activity, upstream's weekly-cooked
-	// verdict, the warn-mode reset advice and Codex capacity marks). Decoded so
-	// this type takes every field the daemon publishes (the §47 wire test);
-	// no table reads them yet.
-	ActiveSessions     int                         `json:"active_sessions,omitempty"`
-	RecentSessions     int                         `json:"recent_sessions,omitempty"`
-	FirstSessionAt     *time.Time                  `json:"first_session_at,omitempty"`
-	LastSessionAt      *time.Time                  `json:"last_session_at,omitempty"`
-	WeeklyCooked       bool                        `json:"weekly_cooked,omitempty"`
-	WeeklyCookedWindow string                      `json:"weekly_cooked_window,omitempty"`
-	ResetAdvice        *proxy.ResetCreditAdvice    `json:"reset_advice,omitempty"`
-	CapacityMarks      []proxy.AccountCapacityMark `json:"capacity_marks,omitempty"`
-	// AutoReset is the daemon's automatic resets for the account (PATCHES
-	// §93.3). The page of one account shows the last decision.
-	AutoReset *proxy.AutoResetStatus `json:"auto_reset,omitempty"`
-	// Normalized is the scheduler's own provider-independent view of this
-	// account. Raw Windows carry provider vocabulary that is easy to misread
-	// across providers, so consumers deciding capacity should prefer this.
-	// Absent from servers older than the patch that publishes it, and absent
-	// means unknown — never treat a missing normalized view as "no headroom".
-	Normalized *proxy.NormalizedUsage `json:"normalized,omitempty"`
-	// Resets is every saved reset the account holds (PATCHES §91.1). The
-	// Codex Resets cell shows its soonest read expiry (§91.2).
-	Resets []accounts.HeldReset `json:"resets,omitzero"`
-	// Burn is the account's burn per meter from its daemon's usage history
-	// (PATCHES §92.2). Decoded so this type takes every field the daemon
-	// publishes (the §47 wire test); `srq burn` shows it, no table here does.
-	Burn proxy.UsageBurn `json:"burn,omitempty"`
-	// ResetsFromClaim and NotReadSinceClaim say what the account's last
-	// landed claim left unread (PATCHES §102.1). Decoded so this type takes
-	// every field the daemon publishes (the §47 wire test).
-	ResetsFromClaim   bool     `json:"resets_from_claim,omitempty"`
-	NotReadSinceClaim []string `json:"not_read_since_claim,omitempty"`
-	// Tokenomics is the account's tokens by kind at API list prices beside
-	// its meters' rise (PATCHES §119), as the page of one account shows it.
-	Tokenomics proxy.AccountTokenomics `json:"tokenomics,omitempty"`
-	// SessionBurn is what a running session spends on the account an hour, and
-	// SessionCap the most it takes now (PATCHES §156). ResetNext is whether
-	// its next reset is used once its week is spent. Decoded so this
-	// type takes every field the daemon publishes (the §47 wire test).
-	SessionBurn  float64 `json:"session_burn,omitempty"`
-	SessionHours float64 `json:"session_hours,omitempty"`
-	Keeps        float64 `json:"keeps,omitempty"`
-	SessionCap   int     `json:"session_cap,omitempty"`
-	ResetNext    bool    `json:"reset_next,omitempty"`
-	// First is the wish of somebody who put the account first.
-	First *proxy.First `json:"first,omitempty"`
-	// Serving is whether the daemon serves its own Codex record, and
-	// NotServingReason why not. Both are absent on every other row and from a
-	// daemon that does not say.
-	Serving          *bool                        `json:"serving,omitempty"`
-	NotServingReason accounts.CodexServingRefusal `json:"not_serving_reason,omitempty"`
-	// LoginWorkedAt is read by the daemon alone (proxy.Need). Decoded so this type takes
-	// every field that the daemon publishes.
-	LoginWorkedAt time.Time `json:"login_worked_at,omitzero"`
-	// LoginUnusable is what keeps the login from working. MeasuredWindows is
-	// the meters as they were read, sent while a mark of the daemon stands
-	// among Windows as a spent one; the table shows these.
-	LoginUnusable   string                 `json:"login_unusable,omitempty"`
-	MeasuredWindows []accounts.UsageWindow `json:"measured_windows,omitzero"`
 }
 
 func (r srRunner) fetchServerAccountsResponse(ctx context.Context, server srServerConfig) (*http.Response, error) {
@@ -430,26 +316,29 @@ func remoteAccountDisplayName(id, label, email string, mode accounts.AuthMode) s
 	return id
 }
 
-func remoteAccountNameKey(account remoteServerAccount) string {
+func remoteAccountNameKey(account proxy.AccountStatus) string {
 	name := remoteAccountDisplayName(account.ID, account.Label, account.Email, account.AuthMode)
 	return string(account.Provider) + "\x00" + strings.ToLower(name)
 }
 
-func (r srRunner) fetchServerAccounts(ctx context.Context, server srServerConfig) ([]remoteServerAccount, error) {
-	res, err := r.fetchServerAccountsResponse(ctx, server)
+func (r srRunner) fetchServerAccounts(ctx context.Context, server srServerConfig) (out []proxy.AccountStatus, err error) {
+	return out, r.readServer(ctx, server, "/_subrouter/accounts", &out)
+}
+
+// readServer reads one page of a server into page.
+func (r srRunner) readServer(ctx context.Context, server srServerConfig, route string, page any) error {
+	res, err := r.doServerAdmin(ctx, server, serverAdminCall{method: http.MethodGet, path: route, timeout: 15 * time.Second})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return nil, fmt.Errorf("server accounts failed: %s", res.Status)
+		return fmt.Errorf("%s of %s failed: %s", route, cmp.Or(server.Name, redactedServerURL(server.URL)), res.Status)
 	}
-	var out []remoteServerAccount
-	err = json.NewDecoder(res.Body).Decode(&out)
-	return out, err
+	return json.NewDecoder(res.Body).Decode(page)
 }
 
-func (r srRunner) fetchServerUsageStatuses(ctx context.Context, server srServerConfig) ([]remoteServerUsageStatus, bool, error) {
+func (r srRunner) fetchServerUsageStatuses(ctx context.Context, server srServerConfig) ([]proxy.AccountUsageStatus, bool, error) {
 	return r.fetchServerUsageStatusesAt(ctx, server, usageStatusRoute)
 }
 
@@ -461,14 +350,14 @@ const (
 	usageStatusSnapshotRoute = usageStatusRoute + "?snapshot=1"
 )
 
-func (r srRunner) fetchServerUsageStatusesAt(ctx context.Context, server srServerConfig, route string) ([]remoteServerUsageStatus, bool, error) {
+func (r srRunner) fetchServerUsageStatusesAt(ctx context.Context, server srServerConfig, route string) ([]proxy.AccountUsageStatus, bool, error) {
 	res, err := r.doServerAdmin(ctx, server, serverAdminCall{method: http.MethodGet, path: route, timeout: 15 * time.Second})
 	if err != nil {
 		return nil, false, err
 	}
 	defer res.Body.Close()
 	if res.StatusCode >= 200 && res.StatusCode < 300 {
-		var out []remoteServerUsageStatus
+		var out []proxy.AccountUsageStatus
 		err := json.NewDecoder(res.Body).Decode(&out)
 		return out, true, err
 	}
@@ -487,7 +376,7 @@ var serverStatusSections = []func(srRunner, context.Context, srServerConfig){srR
 // the record label of an OAuth account, then the login email, so a usage row
 // reads "email [plan]" rather than a stable record ID or codex-owner-<hash>.
 // The stable ID stays the row's selector.
-func serverUsageDisplayAccount(status remoteServerUsageStatus) string {
+func serverUsageDisplayAccount(status proxy.AccountUsageStatus) string {
 	if identity := strings.TrimSpace(status.AccountIdentity); identity != "" {
 		return identity
 	}
@@ -512,7 +401,7 @@ const unnamedRow = "server"
 
 // usageRowsFromServerUsageStatuses are the rows of a server's accounts. box is its name,
 // where this machine's commands know it by one.
-func usageRowsFromServerUsageStatuses(statuses []remoteServerUsageStatus, box ...string) []srUsageRow {
+func usageRowsFromServerUsageStatuses(statuses []proxy.AccountUsageStatus, box ...string) []srUsageRow {
 	rows := make([]srUsageRow, 0, len(statuses))
 	now := time.Now()
 	for _, status := range statuses {
@@ -762,7 +651,7 @@ func (r srRunner) serverHoldsCodexLogin(ctx context.Context, server srServerConf
 
 // serverAccountList is server's account list, or ok false when it does not
 // answer within five seconds.
-func (r srRunner) serverAccountList(ctx context.Context, server srServerConfig) ([]remoteServerAccount, bool) {
+func (r srRunner) serverAccountList(ctx context.Context, server srServerConfig) ([]proxy.AccountStatus, bool) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	res, err := r.fetchServerAccountsResponse(ctx, server)
@@ -770,7 +659,7 @@ func (r srRunner) serverAccountList(ctx context.Context, server srServerConfig) 
 		return nil, false
 	}
 	defer res.Body.Close()
-	var held []remoteServerAccount
+	var held []proxy.AccountStatus
 	if res.StatusCode < 200 || res.StatusCode >= 300 || json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&held) != nil {
 		return nil, false
 	}

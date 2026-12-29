@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // The owner's names, one dropped letter apart.
@@ -432,7 +433,7 @@ func TestCodexAddPinOneCharacterFromAStoredLoginAsksFirst(t *testing.T) {
 // named by login email, and says which server holds it.
 func TestCodexAddPinOneCharacterFromAServerLoginAsksFirst(t *testing.T) {
 	login := testCodexAuthOnPlan("fresh@example.com", "acct_fresh", "plus")
-	held := []remoteServerAccount{{ID: "codex-owner-0123", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Email: "srv@example.com"}}
+	held := []proxy.AccountStatus{{ID: "codex-owner-0123", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Email: "srv@example.com"}}
 	question := "\"svr@example.com\" is one character from \"srv@example.com\", a Codex account on server home.\nDid you mean \"srv@example.com\"? [Y/n] "
 	for _, tc := range []struct {
 		answer string

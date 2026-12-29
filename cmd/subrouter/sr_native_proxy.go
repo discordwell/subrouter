@@ -27,6 +27,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 const (
@@ -528,7 +529,7 @@ func (r srRunner) launchNativeProxy(ctx context.Context, spec nativeProxySpec, a
 	if credentialSource == broker.CredentialSourceTeam && !nativeProxyBrokerLeaseSupported(spec) {
 		return fmt.Errorf("team credential storage cannot lease %s accounts; use local or legacy storage for 'sr %s'", spec.display, spec.command)
 	}
-	var inventory []remoteServerAccount
+	var inventory []proxy.AccountStatus
 	if nativeProxyNeedsAccountInventory(options) {
 		if credentialSource == broker.CredentialSourceTeam {
 			inventory, err = nativeProxyTeamAccounts(ctx, cloudConfig, spec)
@@ -787,12 +788,12 @@ func secureNativeProxyRoot(ctx context.Context, server srServerConfig) (string, 
 	return secureTenantServerURL(ctx, root, protected)
 }
 
-func (r srRunner) nativeProxyAccounts(ctx context.Context, server srServerConfig, spec nativeProxySpec) ([]remoteServerAccount, error) {
+func (r srRunner) nativeProxyAccounts(ctx context.Context, server srServerConfig, spec nativeProxySpec) ([]proxy.AccountStatus, error) {
 	inventory, err := r.fetchServerAccounts(ctx, server)
 	if err != nil {
 		return nil, fmt.Errorf("load %s accounts from server %s: %w", spec.display, server.Name, err)
 	}
-	eligible := make([]remoteServerAccount, 0, len(inventory))
+	eligible := make([]proxy.AccountStatus, 0, len(inventory))
 	for _, account := range inventory {
 		if nativeProxyAccountEligible(spec, account) && validNativeProxyAccountID(strings.TrimSpace(account.ID)) {
 			eligible = append(eligible, account)
@@ -808,17 +809,17 @@ func (r srRunner) nativeProxyAccounts(ctx context.Context, server srServerConfig
 	return nil, fmt.Errorf("no routed %s%s account is available on server %s", spec.display, mode, server.Name)
 }
 
-func nativeProxyTeamAccounts(ctx context.Context, config broker.Config, spec nativeProxySpec) ([]remoteServerAccount, error) {
+func nativeProxyTeamAccounts(ctx context.Context, config broker.Config, spec nativeProxySpec) ([]proxy.AccountStatus, error) {
 	shared, err := broker.NewClient(config).ListAccounts(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("load %s accounts from the selected team: %w", spec.display, err)
 	}
-	eligible := make([]remoteServerAccount, 0, len(shared))
+	eligible := make([]proxy.AccountStatus, 0, len(shared))
 	for _, item := range shared {
 		if item.Kind != string(spec.provider) {
 			continue
 		}
-		account := remoteServerAccount{
+		account := proxy.AccountStatus{
 			ID:       strings.TrimSpace(item.ID),
 			Provider: spec.provider,
 			AuthMode: spec.authMode,
@@ -840,7 +841,7 @@ func nativeProxyTeamAccounts(ctx context.Context, config broker.Config, spec nat
 	return nil, fmt.Errorf("no routed %s%s account is available in the selected team", spec.display, mode)
 }
 
-func nativeProxyAccountEligible(spec nativeProxySpec, account remoteServerAccount) bool {
+func nativeProxyAccountEligible(spec nativeProxySpec, account proxy.AccountStatus) bool {
 	if account.Provider != spec.provider {
 		return false
 	}
@@ -871,7 +872,7 @@ func nativeProxyTerminalControl(value string) bool {
 	return false
 }
 
-func nativeProxyAccountSelectorValues(spec nativeProxySpec, account remoteServerAccount) []string {
+func nativeProxyAccountSelectorValues(spec nativeProxySpec, account proxy.AccountStatus) []string {
 	id := strings.TrimSpace(account.ID)
 	values := []string{id, strings.TrimSpace(account.Label), strings.TrimSpace(account.Email)}
 	if prefix := string(spec.provider) + ":"; strings.HasPrefix(strings.ToLower(id), strings.ToLower(prefix)) {
@@ -886,7 +887,7 @@ func nativeProxyAccountSelectorValues(spec nativeProxySpec, account remoteServer
 	return values
 }
 
-func resolveNativeProxyAccountSelector(spec nativeProxySpec, inventory []remoteServerAccount, selector string) (string, error) {
+func resolveNativeProxyAccountSelector(spec nativeProxySpec, inventory []proxy.AccountStatus, selector string) (string, error) {
 	selector = strings.TrimSpace(selector)
 	if selector == "" {
 		return "", fmt.Errorf("%s account selector cannot be empty", spec.display)
@@ -895,7 +896,7 @@ func resolveNativeProxyAccountSelector(spec nativeProxySpec, inventory []remoteS
 		return "", fmt.Errorf("%s account selector contains a control character", spec.display)
 	}
 	type match struct {
-		account remoteServerAccount
+		account proxy.AccountStatus
 		rank    int
 	}
 	matches := make([]match, 0)
@@ -938,7 +939,7 @@ func resolveNativeProxyAccountSelector(spec nativeProxySpec, inventory []remoteS
 		}
 		matches = filtered
 	}
-	unique := make(map[string]remoteServerAccount, len(matches))
+	unique := make(map[string]proxy.AccountStatus, len(matches))
 	for _, candidate := range matches {
 		key := strings.ToLower(string(candidate.account.Provider)) + "\x00" +
 			strings.ToLower(string(candidate.account.AuthMode)) + "\x00" +
@@ -951,7 +952,7 @@ func resolveNativeProxyAccountSelector(spec nativeProxySpec, inventory []remoteS
 	if len(unique) != 1 {
 		return "", fmt.Errorf("%s account selector %q is ambiguous; use the exact account ID or label", spec.display, selector)
 	}
-	var account remoteServerAccount
+	var account proxy.AccountStatus
 	for _, candidate := range unique {
 		account = candidate
 	}
@@ -965,7 +966,7 @@ func resolveNativeProxyAccountSelector(spec nativeProxySpec, inventory []remoteS
 	return accountID, nil
 }
 
-func nativeProxyAccountDisplay(account remoteServerAccount) string {
+func nativeProxyAccountDisplay(account proxy.AccountStatus) string {
 	for _, value := range []string{account.Label, account.Email, account.ID} {
 		value = strings.TrimSpace(value)
 		if value == "" || len(value) > 256 || nativeProxyTerminalControl(value) {
@@ -976,7 +977,7 @@ func nativeProxyAccountDisplay(account remoteServerAccount) string {
 	return "account"
 }
 
-func nativeProxyAccountPickerRow(account remoteServerAccount) string {
+func nativeProxyAccountPickerRow(account proxy.AccountStatus) string {
 	id := strings.TrimSpace(account.ID)
 	display := nativeProxyAccountDisplay(account)
 	mode := strings.TrimSpace(string(account.AuthMode))
@@ -986,7 +987,7 @@ func nativeProxyAccountPickerRow(account remoteServerAccount) string {
 	return fmt.Sprintf("%s (%s)", id, mode)
 }
 
-func (r srRunner) pickNativeProxyAccount(spec nativeProxySpec, inventory []remoteServerAccount) (string, bool, error) {
+func (r srRunner) pickNativeProxyAccount(spec nativeProxySpec, inventory []proxy.AccountStatus) (string, bool, error) {
 	sort.Slice(inventory, func(i, j int) bool {
 		left := strings.ToLower(nativeProxyAccountPickerRow(inventory[i]))
 		right := strings.ToLower(nativeProxyAccountPickerRow(inventory[j]))

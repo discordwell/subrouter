@@ -18,19 +18,22 @@ import (
 // two, under a daemon that says this of them.
 func askStatus(t *testing.T, args ...string) (out, errOut string, exit int) {
 	t.Helper()
-	claude := func(id string, reset *accounts.ComplimentaryResetInfo) remoteServerUsageStatus {
-		return remoteServerUsageStatus{ID: id, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, PlanType: "max 20x",
-			Windows: claudeWindows(10, 25), Normalized: fresh(), ComplimentaryReset: reset}
+	claude := func(id string, reset *accounts.ComplimentaryResetInfo) proxy.AccountUsageStatus {
+		return proxy.AccountUsageStatus{AccountStatus: proxy.AccountStatus{ID: id, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
+			PlanType:           "max 20x",
+			Windows:            claudeWindows(10, 25),
+			Normalized:         fresh(),
+			ComplimentaryReset: reset}
 	}
 	yes, no, one := true, false, 1
 	held := func(usable *bool, why string) *accounts.ComplimentaryResetInfo {
 		return &accounts.ComplimentaryResetInfo{Known: true, Available: true, Remaining: &one, UsableNow: usable, NotUsableWhy: why}
 	}
-	serveLocalDaemonUsage(t, []remoteServerUsageStatus{claude("chip-1", held(&yes, ""))}, true, nil)
+	serveLocalDaemonUsage(t, []proxy.AccountUsageStatus{claude("chip-1", held(&yes, ""))}, true, nil)
 	wasPeers, wasBudget := fetchLocalPeerView, fetchBudget
 	t.Cleanup(func() { fetchLocalPeerView, fetchBudget = wasPeers, wasBudget })
 	fetchLocalPeerView = func(srRunner, context.Context) ([]proxy.PeerUsageView, bool, error) {
-		return []proxy.PeerUsageView{livePeer(t, "box", []remoteServerUsageStatus{claude("chip-4", held(&no, "only_at_usage_limit")), claude("chip-5", nil)})}, true, nil
+		return []proxy.PeerUsageView{livePeer(t, "box", []proxy.AccountUsageStatus{claude("chip-4", held(&no, "only_at_usage_limit")), claude("chip-5", nil)})}, true, nil
 	}
 	fetchBudget = func(srRunner, context.Context) (proxy.BudgetReport, bool, error) {
 		return proxy.BudgetReport{Routing: true, Judged: true, UnreadPeers: map[string]string{"box2": "timeout"}, Accounts: []proxy.BudgetedEntry{
@@ -111,12 +114,12 @@ func TestStatusUnderADaemonThatDoesNotJudge(t *testing.T) {
 	fetchBudget = func(srRunner, context.Context) (proxy.BudgetReport, bool, error) {
 		return proxy.BudgetReport{Routing: true, Accounts: []proxy.BudgetedEntry{{Pool: "local", Provider: accounts.ProviderClaude, ID: "chip-1", Why: "loses 9% of a week in 2h"}}}, true, nil
 	}
-	row := func(id string, verdict *selectacct.NewSessionVerdict) remoteServerUsageStatus {
+	row := func(id string, verdict *selectacct.NewSessionVerdict) proxy.AccountUsageStatus {
 		normalized := *fresh()
 		normalized.NewSession = verdict
-		return remoteServerUsageStatus{ID: id, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, PlanType: "max 20x", Windows: claudeWindows(10, 25), Normalized: &normalized}
+		return proxy.AccountUsageStatus{AccountStatus: proxy.AccountStatus{ID: id, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}, PlanType: "max 20x", Windows: claudeWindows(10, 25), Normalized: &normalized}
 	}
-	serveLocalDaemonUsage(t, []remoteServerUsageStatus{row("chip-1", &selectacct.NewSessionVerdict{Eligible: true, Reason: selectacct.VerdictEligible}),
+	serveLocalDaemonUsage(t, []proxy.AccountUsageStatus{row("chip-1", &selectacct.NewSessionVerdict{Eligible: true, Reason: selectacct.VerdictEligible}),
 		row("chip-2", &selectacct.NewSessionVerdict{Reason: selectacct.VerdictPinOnly})}, true, nil)
 	for args, want := range map[string]struct {
 		says string

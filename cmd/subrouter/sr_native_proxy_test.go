@@ -22,6 +22,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
 
@@ -311,7 +312,7 @@ func TestParseNativeProxyLaunchArgsOwnsOnlyLeadingAccountOption(t *testing.T) {
 }
 
 func TestNativeProxyAccountSelectionIsProviderScopedAndFailsClosed(t *testing.T) {
-	inventory := []remoteServerAccount{
+	inventory := []proxy.AccountStatus{
 		{ID: "kimi-subscription:work", Label: "Work", Email: "member@example.test", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeOAuth},
 		{ID: "kimi:metered", Label: "Metered", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeAPIKey},
 		{ID: "kimi-subscription:collision", Label: "kimi:metered", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeOAuth},
@@ -350,7 +351,7 @@ func TestNativeProxyAccountSelectionIsProviderScopedAndFailsClosed(t *testing.T)
 			t.Fatalf("resolve %s %q error = %v, want %q", test.spec.display, test.selector, err, test.wantErr)
 		}
 	}
-	injected := append([]remoteServerAccount(nil), inventory...)
+	injected := append([]proxy.AccountStatus(nil), inventory...)
 	injected[4].ID = "qwen-token:good\r\nX-Injected: yes"
 	if _, err := resolveNativeProxyAccountSelector(qwenNativeProxy, injected, "Large"); err == nil || !strings.Contains(err.Error(), "invalid server routing ID") {
 		t.Fatalf("header-injecting account ID error = %v", err)
@@ -645,7 +646,7 @@ func TestRemoteTenantNativeProxyQwenChild(t *testing.T) {
 }
 
 func TestNativeProxyPinnedPickerIsSortedAndBlankCancels(t *testing.T) {
-	inventory := []remoteServerAccount{
+	inventory := []proxy.AccountStatus{
 		{ID: "qwen-token:z", Label: "Shared", Provider: accounts.ProviderQwenToken, AuthMode: accounts.AuthModeAPIKey},
 		{ID: "qwen-token:a", Label: "Shared", Provider: accounts.ProviderQwenToken, AuthMode: accounts.AuthModeAPIKey},
 	}

@@ -24,7 +24,7 @@ const (
 )
 
 type claudePickerEntry struct {
-	account remoteServerAccount
+	account proxy.AccountStatus
 	row     srUsageRow
 	hasRow  bool
 	tier    claudePickerTier
@@ -163,13 +163,13 @@ func claudePickerDisplayName(name string) string {
 	return name
 }
 
-func newClaudeAccountPicker(eligible []remoteServerAccount, statuses []remoteServerUsageStatus) claudeAccountPicker {
+func newClaudeAccountPicker(eligible []proxy.AccountStatus, statuses []proxy.AccountUsageStatus) claudeAccountPicker {
 	return newAccountPicker(accounts.ProviderClaude, eligible, statuses)
 }
 
 // newAccountPicker builds the health-ordered launch picker for one
 // provider's accounts. Claude and Codex share it.
-func newAccountPicker(provider accounts.Provider, eligible []remoteServerAccount, statuses []remoteServerUsageStatus) claudeAccountPicker {
+func newAccountPicker(provider accounts.Provider, eligible []proxy.AccountStatus, statuses []proxy.AccountUsageStatus) claudeAccountPicker {
 	picker := claudeAccountPicker{provider: provider, withUsage: len(statuses) > 0, defaultIndex: -1}
 	rowsByID := map[string]srUsageRow{}
 	for _, row := range usageRowsFromServerUsageStatuses(statuses) {
@@ -268,7 +268,7 @@ func (p claudeAccountPicker) prompt(pinned bool) string {
 
 // choose resolves one picker answer. chosen=false means the user cancelled a
 // pinned launch; an empty ID with chosen=true is the automatic pooled pick.
-func (p claudeAccountPicker) choose(answer string, pinned bool, inventory []remoteServerAccount) (string, bool, error) {
+func (p claudeAccountPicker) choose(answer string, pinned bool, inventory []proxy.AccountStatus) (string, bool, error) {
 	if answer == "" {
 		if p.defaultIndex >= 0 {
 			return p.entries[p.defaultIndex].account.ID, true, nil

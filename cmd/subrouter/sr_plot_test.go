@@ -140,22 +140,18 @@ func plotScopes(t *testing.T, page string) string {
 	return strings.TrimSuffix(head, " Thu 07:01")
 }
 
-func plotRow(provider accounts.Provider, id string, used, resetHours float64) remoteServerUsageStatus {
+func plotRow(provider accounts.Provider, id string, used, resetHours float64) proxy.AccountUsageStatus {
 	window := accounts.UsageWindow{Name: "7d", UsedPercent: used, LimitWindowSeconds: 604800, ResetAfterSeconds: int64(math.Round(resetHours * 3600))}
 	if provider == accounts.ProviderCodex {
 		window.Name = "primary"
 	}
-	return remoteServerUsageStatus{
-		ID:          id,
-		Provider:    provider,
-		AuthMode:    accounts.AuthModeOAuth,
-		AuthChecked: true,
-		AuthValid:   true,
-		Windows:     []accounts.UsageWindow{window},
+	return proxy.AccountUsageStatus{
+		AccountStatus: proxy.AccountStatus{ID: id, Provider: provider, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true},
+		Windows:       []accounts.UsageWindow{window},
 	}
 }
 
-func plotRowsBody(t *testing.T, statuses ...remoteServerUsageStatus) http.HandlerFunc {
+func plotRowsBody(t *testing.T, statuses ...proxy.AccountUsageStatus) http.HandlerFunc {
 	t.Helper()
 	body, err := json.Marshal(statuses)
 	if err != nil {
@@ -190,7 +186,7 @@ func plotLocalRows(t *testing.T) http.HandlerFunc {
 
 // plotHome is the daemon's page of the boxes with one box, home, read just now.
 func plotHome(t *testing.T) http.HandlerFunc {
-	return plotPeersBody(t, wirePeer("home", []remoteServerUsageStatus{plotRow(accounts.ProviderClaude, "h-one", 40, 30)},
+	return plotPeersBody(t, wirePeer("home", []proxy.AccountUsageStatus{plotRow(accounts.ProviderClaude, "h-one", 40, 30)},
 		true, plotThursday.Add(-5*time.Second), ""))
 }
 
@@ -198,7 +194,7 @@ func plotNoPeers(t *testing.T) http.HandlerFunc { return plotPeersBody(t) }
 
 // wirePeer is one peer of the daemon's peer view. nil rows is a peer with no
 // body, which the wire sends as null; a zero asOf sends no stamp.
-func wirePeer(name string, rows []remoteServerUsageStatus, reachable bool, asOf time.Time, linkError string) proxy.PeerUsageView {
+func wirePeer(name string, rows []proxy.AccountUsageStatus, reachable bool, asOf time.Time, linkError string) proxy.PeerUsageView {
 	body := json.RawMessage("null")
 	if rows != nil {
 		var err error
@@ -377,9 +373,9 @@ func TestPlotWaitsAtLeastSixtySecondsForTheLocalDaemon(t *testing.T) {
 	var deadline time.Time
 	var bounded bool
 	previous := fetchLocalDaemonUsage
-	fetchLocalDaemonUsage = func(_ srRunner, ctx context.Context) ([]remoteServerUsageStatus, bool, error) {
+	fetchLocalDaemonUsage = func(_ srRunner, ctx context.Context) ([]proxy.AccountUsageStatus, bool, error) {
 		deadline, bounded = ctx.Deadline()
-		return []remoteServerUsageStatus{plotRow(accounts.ProviderClaude, "l-one", 50, 40)}, true, nil
+		return []proxy.AccountUsageStatus{plotRow(accounts.ProviderClaude, "l-one", 50, 40)}, true, nil
 	}
 	t.Cleanup(func() { fetchLocalDaemonUsage = previous })
 
@@ -413,7 +409,7 @@ func TestPlotReadsEachAnswerForWhatItIs(t *testing.T) {
 	status := func(code int) func(*testing.T) http.HandlerFunc {
 		return func(*testing.T) http.HandlerFunc { return plotStatus(code) }
 	}
-	rows := []remoteServerUsageStatus{plotRow(accounts.ProviderClaude, "h-one", 40, 30)}
+	rows := []proxy.AccountUsageStatus{plotRow(accounts.ProviderClaude, "h-one", 40, 30)}
 	box := func(reachable bool, age time.Duration, reason string) func(*testing.T) http.HandlerFunc {
 		return func(t *testing.T) http.HandlerFunc {
 			return plotPeersBody(t, wirePeer("home", rows, reachable, plotThursday.Add(-age), reason))
@@ -476,20 +472,20 @@ func TestPlotReadsEachAnswerForWhatItIs(t *testing.T) {
 func TestPlotNamesAnAccountByItsLabel(t *testing.T) {
 	plotMachine(t)
 	owner := func(c string) string { return "codex-owner-" + strings.Repeat(c, 64) }
-	labelled := func(c string, used, resetHours float64) remoteServerUsageStatus {
+	labelled := func(c string, used, resetHours float64) proxy.AccountUsageStatus {
 		row := plotRow(accounts.ProviderCodex, owner(c), used, resetHours)
 		row.Label, row.Email = "owner-"+c+"@example.com", row.ID
 		return row
 	}
-	unmeasured := func(c, label string) remoteServerUsageStatus {
-		return remoteServerUsageStatus{ID: owner(c), Provider: accounts.ProviderCodex, Label: label,
-			AuthMode: accounts.AuthModeOAuth, SweepCut: true}
+	unmeasured := func(c, label string) proxy.AccountUsageStatus {
+		return proxy.AccountUsageStatus{AccountStatus: proxy.AccountStatus{ID: owner(c), Provider: accounts.ProviderCodex, Label: label, AuthMode: accounts.AuthModeOAuth},
+			SweepCut: true}
 	}
 	// The two unmeasured rows' IDs sort the other way round from their labels.
 	serveLocalPlotDaemon(t,
 		plotRowsBody(t, plotRow(accounts.ProviderClaude, "alpha", 40, 60), labelled("a", 30, 20), labelled("c", 10, 40),
 			unmeasured("d", "owner-d@example.com")),
-		plotPeersBody(t, wirePeer("box", []remoteServerUsageStatus{labelled("b", 0, 18.6), labelled("c", 20, 40),
+		plotPeersBody(t, wirePeer("box", []proxy.AccountUsageStatus{labelled("b", 0, 18.6), labelled("c", 20, 40),
 			unmeasured("0", "owner-e@example.com")}, true, plotThursday.Add(-5*time.Second), "")))
 
 	out, errOut, err := runPlot(t)
@@ -517,7 +513,7 @@ func TestPlotNamesAnAccountByItsLabel(t *testing.T) {
 }
 
 func TestPlotExitsQuietlyWhenThePageSaysWhy(t *testing.T) {
-	unmeasured := remoteServerUsageStatus{ID: "l-cut", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, SweepCut: true}
+	unmeasured := proxy.AccountUsageStatus{AccountStatus: proxy.AccountStatus{ID: "l-cut", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}, SweepCut: true}
 	cases := []struct {
 		name  string
 		local func(*testing.T) http.HandlerFunc
@@ -645,7 +641,7 @@ func TestPlotReasonWords(t *testing.T) {
 	dial := func(errno syscall.Errno) error {
 		return &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", errno)}
 	}
-	var notAList []remoteServerUsageStatus
+	var notAList []proxy.AccountUsageStatus
 	mistyped := json.Unmarshal([]byte(`{"a":1}`), &notAList)
 	cut := func(err error) string {
 		text := []rune(strings.TrimSpace(err.Error()))
@@ -970,8 +966,8 @@ func TestPlotMatchesTheReferenceOnACapturedRead(t *testing.T) {
 // plotRows carries a window's model pool off the wire. Without it a model
 // pool's own week would read as the account's.
 func TestPlotTakesNoModelPoolsWeekAsTheAccounts(t *testing.T) {
-	rows := plotRows([]remoteServerUsageStatus{{
-		ID: "pool-week-only", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true,
+	rows := plotRows([]proxy.AccountUsageStatus{{
+		AccountStatus: proxy.AccountStatus{ID: "pool-week-only", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true},
 		Windows: []accounts.UsageWindow{
 			{Name: "spark/primary", Feature: "spark", UsedPercent: 90, LimitWindowSeconds: 604800, ResetAfterSeconds: 3600},
 		},

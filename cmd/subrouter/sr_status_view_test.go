@@ -8,6 +8,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // `sr` and `sr status` once showed a box, or the team's storage, and hid the accounts of the machine that they ran on. A box named
@@ -31,7 +32,7 @@ func TestUsageViewsShowThisMachine(t *testing.T) {
 				t.Fatal(err)
 			}
 			serveLocalPeerView(t, peerViewHandler(t, livePeer(t, "box", nil)))
-			serveLocalDaemonUsage(t, []remoteServerUsageStatus{codexRow("here@example.com", true, 0, 20)}, true, nil)
+			serveLocalDaemonUsage(t, []proxy.AccountUsageStatus{codexRow("here@example.com", true, 0, 20)}, true, nil)
 			var out strings.Builder
 			runner := srRunner{program: "sr", in: strings.NewReader(""), out: &out, errOut: &out, store: accounts.DefaultCodexStore()}
 			err := runner.run(t.Context(), strings.Fields(view))

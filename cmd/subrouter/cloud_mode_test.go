@@ -16,6 +16,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 func saveReadyCloudConfig(t *testing.T) {
@@ -33,45 +34,11 @@ func saveReadyCloudConfig(t *testing.T) {
 	}
 }
 
-func TestUsageRowsFromHostedStatusesPreservesQuotaWindows(t *testing.T) {
-	models := 12
-	limit, used := 30.0, 4.0
-	rows := usageRowsFromHostedStatuses([]broker.UsageStatus{{
-		ID:                "account-1",
-		Provider:          accounts.ProviderCodex,
-		AuthMode:          accounts.AuthModeOAuth,
-		Email:             "user@example.com",
-		AuthValid:         true,
-		ProviderHealth:    "unreachable",
-		ProviderModels:    &models,
-		ProviderEndpoints: []string{"/qwen-token", "/qwen-anthropic"},
-		Windows: []accounts.UsageWindow{{
-			Name:        "weekly",
-			UsedPercent: 25,
-		}},
-		ExtraUsage: &accounts.ExtraUsageInfo{IsEnabled: true, MonthlyLimit: &limit, UsedCredits: &used},
-	}})
-	if len(rows) != 1 || rows[0].email != "account-1" ||
-		len(rows[0].windows) != 1 || rows[0].windows[0].UsedPercent != 25 ||
-		rows[0].providerHealth != "unreachable" || rows[0].providerModels != 12 ||
-		len(rows[0].providerEndpoints) != 2 || rows[0].extraUsage == nil || !rows[0].extraUsage.IsEnabled {
-		t.Fatalf("usage rows = %#v", rows)
-	}
-	if got := displayUsageAccountName(rows[0]); got != "user@example.com" {
-		t.Fatalf("display account = %q, want hosted login email", got)
-	}
-}
-
 // A hosted API-key row is selected by its record ID but must display the
 // account email, not the ID.
 func TestUsageRowsFromHostedStatusesShowsAPIKeyEmail(t *testing.T) {
-	rows := usageRowsFromHostedStatuses([]broker.UsageStatus{{
-		ID:        "acct-1",
-		Provider:  accounts.ProviderCodex,
-		AuthMode:  accounts.AuthModeAPIKey,
-		Email:     "ops@x.com",
-		AuthValid: true,
-	}})
+	rows := usageRowsFromHostedStatuses([]proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{
+		ID: "acct-1", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeAPIKey, Email: "ops@x.com", AuthValid: true}}})
 	if len(rows) != 1 || rows[0].email != "acct-1" {
 		t.Fatalf("usage rows = %#v", rows)
 	}

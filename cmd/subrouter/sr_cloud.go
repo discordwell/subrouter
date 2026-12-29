@@ -21,6 +21,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/stackauth"
 )
 
@@ -893,11 +894,10 @@ func (r srRunner) cloudStatus(ctx context.Context) error {
 		return err
 	}
 	if config.HostedTenantReady() {
-		statuses, err := client.UsageStatuses(ctx)
+		rows, err := hostedUsageRows(ctx, client)
 		if err != nil {
 			return err
 		}
-		rows := usageRowsFromHostedStatuses(statuses)
 		if len(rows) == 0 {
 			fmt.Fprintln(r.out, "No shared accounts.")
 			fmt.Fprintf(r.out, "Run '%s add codex' to add one.\n", r.programOrSubrouter())
@@ -932,38 +932,16 @@ func (r srRunner) cloudStatus(ctx context.Context) error {
 	return nil
 }
 
-func usageRowsFromHostedStatuses(statuses []broker.UsageStatus) []srUsageRow {
-	wire := make([]remoteServerUsageStatus, 0, len(statuses))
-	for _, status := range statuses {
-		wire = append(wire, remoteServerUsageStatus{
-			ID:                 status.ID,
-			Provider:           status.Provider,
-			AuthMode:           status.AuthMode,
-			Email:              status.Email,
-			Source:             status.Source,
-			AuthChecked:        status.AuthChecked,
-			AuthValid:          status.AuthValid,
-			Refreshed:          status.Refreshed,
-			Error:              status.Error,
-			Active:             status.Active,
-			KeyFingerprint:     status.KeyFingerprint,
-			AssignedSessions:   status.AssignedSessions,
-			SessionsKnown:      status.SessionsKnown,
-			PlanType:           status.PlanType,
-			QuotaStatus:        status.QuotaStatus,
-			AccountIdentity:    status.AccountIdentity,
-			QuotaUsageKnown:    status.QuotaUsageKnown,
-			ProviderHealth:     status.ProviderHealth,
-			ProviderModels:     status.ProviderModels,
-			ProviderEndpoints:  append([]string(nil), status.ProviderEndpoints...),
-			Windows:            status.Windows,
-			Credits:            status.Credits,
-			ComplimentaryReset: status.ComplimentaryReset,
-			ExtraUsage:         status.ExtraUsage,
-			UsageFetchedAt:     status.UsageFetchedAt,
-		})
+func hostedUsageRows(ctx context.Context, client *broker.Client) ([]srUsageRow, error) {
+	var statuses []proxy.AccountUsageStatus
+	if err := client.UsageStatus(ctx, &statuses); err != nil {
+		return nil, err
 	}
-	rows := usageRowsFromServerUsageStatuses(wire)
+	return usageRowsFromHostedStatuses(statuses), nil
+}
+
+func usageRowsFromHostedStatuses(statuses []proxy.AccountUsageStatus) []srUsageRow {
+	rows := usageRowsFromServerUsageStatuses(statuses)
 	for i := range rows {
 		rows[i].hostedAccount = true
 	}

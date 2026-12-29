@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // tableRowNaming is the table row that names account, numbered (bare sr) or
@@ -33,11 +34,9 @@ func tableRowNaming(t *testing.T, text, account string) string {
 // place, a command that adds the key to this machine.
 func TestServerAPIKeyFootnoteSaysOnThatServer(t *testing.T) {
 	t.Setenv("COLUMNS", "200")
-	statuses := []remoteServerUsageStatus{
-		{ID: "apikey:team", Email: "apikey:team", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeAPIKey,
-			Error: "usage fetch failed: 401 Unauthorized"},
-		{ID: "kimi:team", Email: "kimi:team", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeAPIKey,
-			Error: "usage fetch failed: 401 Unauthorized"},
+	statuses := []proxy.AccountUsageStatus{
+		{AccountStatus: proxy.AccountStatus{ID: "apikey:team", Email: "apikey:team", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeAPIKey, Error: "usage fetch failed: 401 Unauthorized"}},
+		{AccountStatus: proxy.AccountStatus{ID: "kimi:team", Email: "kimi:team", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeAPIKey, Error: "usage fetch failed: 401 Unauthorized"}},
 	}
 	footnotes := func(t *testing.T) string {
 		t.Helper()

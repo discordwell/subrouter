@@ -12,6 +12,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // An account word under `sr codex` is the account command whatever its case
@@ -446,7 +447,7 @@ func (m *grammarMachine) plantProfileNamedBeforeItWasReserved(name string) {
 func TestGrammarCodexEmailAloneIsTheAccountsView(t *testing.T) {
 	m := newGrammarMachine(t)
 	m.plantCodexAccount("alice@example.com")
-	serveLocalDaemonUsage(t, []remoteServerUsageStatus{codexRow("alice@example.com", true, 0, 20)}, true, nil)
+	serveLocalDaemonUsage(t, []proxy.AccountUsageStatus{codexRow("alice@example.com", true, 0, 20)}, true, nil)
 	for _, program := range []string{"sr", "subrouter", "cx"} {
 		run := func(args ...string) (string, error) {
 			if program == "cx" {

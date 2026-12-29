@@ -64,7 +64,7 @@ func (m codexServingMachine) save(t *testing.T, email, accountID string, origin 
 func daemonOf(t *testing.T, store accounts.CodexStore, openAI srRoundTripFunc) {
 	t.Helper()
 	previous := fetchLocalDaemonUsage
-	fetchLocalDaemonUsage = func(_ srRunner, ctx context.Context) ([]remoteServerUsageStatus, bool, error) {
+	fetchLocalDaemonUsage = func(_ srRunner, ctx context.Context) ([]proxy.AccountUsageStatus, bool, error) {
 		serving := store
 		serving.DisableActiveAuthSync, serving.RequireIsolatedOAuth = true, true
 		sweep, _ := proxy.NewAccountRef(serving, nil, &http.Client{Transport: openAI}).UsageStatusesFreshAvailable(ctx)
@@ -72,7 +72,7 @@ func daemonOf(t *testing.T, store accounts.CodexStore, openAI srRoundTripFunc) {
 		if err != nil {
 			return nil, true, err
 		}
-		var statuses []remoteServerUsageStatus
+		var statuses []proxy.AccountUsageStatus
 		err = json.Unmarshal(body, &statuses)
 		return statuses, true, err
 	}
@@ -292,10 +292,7 @@ func TestCodexErrorFootnoteNamesTheAddThatRepairsTheRow(t *testing.T) {
 	t.Setenv("COLUMNS", "200")
 	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 	expired := errors.New("usage fetch failed: 401 Unauthorized")
-	server := usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{{
-		ID: "codex-owner-1a2b", Email: "codex-owner-1a2b", Label: "dana@example.com",
-		Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Error: expired.Error(),
-	}})
+	server := usageRowsFromServerUsageStatuses([]proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{ID: "codex-owner-1a2b", Email: "codex-owner-1a2b", Label: "dana@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Error: expired.Error()}}})
 	var out bytes.Buffer
 	displayUsageRows(&out, "cx", append([]srUsageRow{
 		{email: "erin@example.com", displayAccount: "erin@example.com", provider: accounts.ProviderCodex, authMode: accounts.AuthModeOAuth, err: expired},

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 func TestTakeCodexAccountFlag(t *testing.T) {
@@ -45,20 +46,20 @@ func TestTakeCodexAccountFlag(t *testing.T) {
 }
 
 func TestCodexAccountPickerUsesSharedHealth(t *testing.T) {
-	codex := func(id string) remoteServerAccount {
-		return remoteServerAccount{ID: id, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Label: id}
+	codex := func(id string) proxy.AccountStatus {
+		return proxy.AccountStatus{ID: id, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Label: id}
 	}
-	eligible := []remoteServerAccount{codex("dead@example.com"), codex("ok@example.com"), codex("okish@example.com")}
+	eligible := []proxy.AccountStatus{codex("dead@example.com"), codex("ok@example.com"), codex("okish@example.com")}
 	window := func(used float64) []accounts.UsageWindow {
 		return []accounts.UsageWindow{
 			{Name: "primary", UsedPercent: used, LimitWindowSeconds: 5 * 3600},
 			{Name: "secondary", UsedPercent: used, LimitWindowSeconds: 7 * 86400},
 		}
 	}
-	statuses := []remoteServerUsageStatus{
-		{ID: "dead@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Error: "codex refresh failed: invalid_grant"},
-		{ID: "ok@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Windows: window(10)},
-		{ID: "okish@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Windows: window(50)},
+	statuses := []proxy.AccountUsageStatus{
+		{AccountStatus: proxy.AccountStatus{ID: "dead@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Error: "codex refresh failed: invalid_grant"}},
+		{AccountStatus: proxy.AccountStatus{ID: "ok@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth}, Windows: window(10)},
+		{AccountStatus: proxy.AccountStatus{ID: "okish@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth}, Windows: window(50)},
 	}
 	picker := newAccountPicker(accounts.ProviderCodex, eligible, statuses)
 	if picker.entries[0].account.ID != "ok@example.com" || picker.entries[2].account.ID != "dead@example.com" {

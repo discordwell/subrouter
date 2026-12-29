@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
-	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -16,7 +15,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -53,8 +51,8 @@ func init() {
 // realFetchBudget and realFetchChat are what init replaced.
 var realFetchBudget, realFetchChat = fetchBudget, fetchChat
 
-func noLocalDaemonUsage(srRunner, context.Context) ([]remoteServerUsageStatus, bool, error) {
-	return []remoteServerUsageStatus{}, true, nil
+func noLocalDaemonUsage(srRunner, context.Context) ([]proxy.AccountUsageStatus, bool, error) {
+	return []proxy.AccountUsageStatus{}, true, nil
 }
 
 func noLocalPeerView(srRunner, context.Context) ([]proxy.PeerUsageView, bool, error) {
@@ -63,11 +61,11 @@ func noLocalPeerView(srRunner, context.Context) ([]proxy.PeerUsageView, bool, er
 
 // serveLocalDaemonUsage stands in for the daemon's page of its own accounts and
 // counts the reads.
-func serveLocalDaemonUsage(t *testing.T, statuses []remoteServerUsageStatus, available bool, err error) *int {
+func serveLocalDaemonUsage(t *testing.T, statuses []proxy.AccountUsageStatus, available bool, err error) *int {
 	t.Helper()
 	calls := new(int)
 	previous := fetchLocalDaemonUsage
-	fetchLocalDaemonUsage = func(srRunner, context.Context) ([]remoteServerUsageStatus, bool, error) {
+	fetchLocalDaemonUsage = func(srRunner, context.Context) ([]proxy.AccountUsageStatus, bool, error) {
 		*calls++
 		return statuses, available, err
 	}
@@ -111,12 +109,12 @@ func peerViewHandler(t *testing.T, peers ...proxy.PeerUsageView) http.HandlerFun
 }
 
 // livePeer is a box that the daemon read just now.
-func livePeer(t *testing.T, name string, statuses []remoteServerUsageStatus) proxy.PeerUsageView {
+func livePeer(t *testing.T, name string, statuses []proxy.AccountUsageStatus) proxy.PeerUsageView {
 	t.Helper()
 	return measuredPeer(t, name, statuses, true, time.Now())
 }
 
-func measuredPeer(t *testing.T, name string, statuses []remoteServerUsageStatus, reachable bool, at time.Time) proxy.PeerUsageView {
+func measuredPeer(t *testing.T, name string, statuses []proxy.AccountUsageStatus, reachable bool, at time.Time) proxy.PeerUsageView {
 	t.Helper()
 	body, err := json.Marshal(statuses)
 	if err != nil {
@@ -143,10 +141,10 @@ func codexWindows(weekUsed float64) []accounts.UsageWindow {
 }
 
 // codexRow is a Codex account as the daemon says it.
-func codexRow(email string, active bool, shortUsed, weekUsed float64) remoteServerUsageStatus {
+func codexRow(email string, active bool, shortUsed, weekUsed float64) proxy.AccountUsageStatus {
 	windows := codexWindows(weekUsed)
 	windows[0].UsedPercent = shortUsed
-	return remoteServerUsageStatus{ID: email, Email: email, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Active: active, Windows: windows}
+	return proxy.AccountUsageStatus{AccountStatus: proxy.AccountStatus{ID: email, Email: email, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth}, Active: active, Windows: windows}
 }
 
 func fresh() *proxy.NormalizedUsage {
@@ -228,19 +226,26 @@ func (r readerThatFails) Read([]byte) (int, error) {
 	return 0, errors.New("no stdin in this test")
 }
 
-func someAccounts() []remoteServerUsageStatus {
-	return []remoteServerUsageStatus{
-		{ID: "work", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Email: "w@example.com", Active: true,
-			PlanType: "max 20x", Windows: claudeWindows(30, 40), Normalized: fresh()},
+func someAccounts() []proxy.AccountUsageStatus {
+	return []proxy.AccountUsageStatus{
+		{AccountStatus: proxy.AccountStatus{ID: "work", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Email: "w@example.com"},
+			Active:     true,
+			PlanType:   "max 20x",
+			Windows:    claudeWindows(30, 40),
+			Normalized: fresh()},
 		// Stored under an opaque key. Its daemon knows it by its login.
-		{ID: "codex-owner-abc", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Email: "codex-owner-abc",
-			Label: "c@example.com", PlanType: "pro", Windows: codexWindows(20), Normalized: fresh()},
+		{AccountStatus: proxy.AccountStatus{ID: "codex-owner-abc", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Email: "codex-owner-abc", Label: "c@example.com"},
+			PlanType:   "pro",
+			Windows:    codexWindows(20),
+			Normalized: fresh()},
 	}
 }
 
-func boxAccounts() []remoteServerUsageStatus {
-	return []remoteServerUsageStatus{{ID: "boxed", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth,
-		PlanType: "max 20x", Windows: claudeWindows(10, 25), Normalized: fresh()}}
+func boxAccounts() []proxy.AccountUsageStatus {
+	return []proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{ID: "boxed", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
+		PlanType:   "max 20x",
+		Windows:    claudeWindows(10, 25),
+		Normalized: fresh()}}
 }
 
 // The table, the JSON and the page of one account are the daemon's two pages.
@@ -405,7 +410,7 @@ func TestDigitsInAPathDoNotAskForANewLogin(t *testing.T) {
 // A box holds two Codex logins that it does not serve. Whoever looks at it from here reads why, and the command that signs in
 // for the box: `sr codex migrate-isolation` signs in the accounts of the machine that runs it.
 func TestABoxsUnservedLoginsAreRepairedOnTheBox(t *testing.T) {
-	unserved := func() (rows []remoteServerUsageStatus) {
+	unserved := func() (rows []proxy.AccountUsageStatus) {
 		for _, email := range []string{"one@example.com", "two@example.com"} {
 			row := codexRow(email, false, 0, 0)
 			row.Windows, row.NotServingReason, row.Error = nil, accounts.CodexRefusalLegacy, (&accounts.CodexUnisolatedCredentialError{}).Error()
@@ -528,8 +533,8 @@ func TestStatusNamesTheRowsThatAreNotAFreshReading(t *testing.T) {
 	runner, out := statusMachine(t)
 	rows := someAccounts()
 	rows[0].Normalized = &proxy.NormalizedUsage{Fresh: false}
-	rows = append(rows, remoteServerUsageStatus{ID: "dead", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth,
-		Error: "Claude OAuth refresh failed: invalid_grant", Normalized: &proxy.NormalizedUsage{}})
+	rows = append(rows, proxy.AccountUsageStatus{AccountStatus: proxy.AccountStatus{ID: "dead", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Error: "Claude OAuth refresh failed: invalid_grant"},
+		Normalized: &proxy.NormalizedUsage{}})
 	boxed := boxAccounts()
 	boxed[0].SweepCut = true
 	(&daemonPages{own: plotRowsBody(t, rows...), boxes: plotPeersBody(t, livePeer(t, "box", boxed))}).serve(t)
@@ -552,13 +557,20 @@ func TestStatusShowsMetersAndNotMarks(t *testing.T) {
 		return accounts.UsageWindow{Name: name, UsedPercent: 100, LimitWindowSeconds: 7 * 24 * 3600, ResetAfterSeconds: 3600}
 	}
 	measured := []accounts.UsageWindow{{Name: "5h", UsedPercent: 100, LimitWindowSeconds: 5 * 3600}, {Name: "7d", UsedPercent: 30, LimitWindowSeconds: 7 * 24 * 3600}}
-	rows := []remoteServerUsageStatus{
-		{ID: "work", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Normalized: fresh(), LoginUnusable: "the provider answered 401 Unauthorized to a turn",
-			Windows: append(claudeWindows(10, 20), mark("oauth-apps-weekly")), MeasuredWindows: claudeWindows(10, 20)},
-		{ID: "codex-1", Email: "bob@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Normalized: fresh(),
-			Windows: append(measured, mark("request-limit")), MeasuredWindows: measured},
-		{ID: "codex-2", Email: "carol@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Normalized: fresh(),
-			Windows: []accounts.UsageWindow{mark("request-limit")}, MeasuredWindows: []accounts.UsageWindow{}},
+	rows := []proxy.AccountUsageStatus{
+		{AccountStatus: proxy.AccountStatus{ID: "work", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
+			Normalized:      fresh(),
+			LoginUnusable:   "the provider answered 401 Unauthorized to a turn",
+			Windows:         append(claudeWindows(10, 20), mark("oauth-apps-weekly")),
+			MeasuredWindows: claudeWindows(10, 20)},
+		{AccountStatus: proxy.AccountStatus{ID: "codex-1", Email: "bob@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
+			Normalized:      fresh(),
+			Windows:         append(measured, mark("request-limit")),
+			MeasuredWindows: measured},
+		{AccountStatus: proxy.AccountStatus{ID: "codex-2", Email: "carol@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
+			Normalized:      fresh(),
+			Windows:         []accounts.UsageWindow{mark("request-limit")},
+			MeasuredWindows: []accounts.UsageWindow{}},
 	}
 	(&daemonPages{own: plotRowsBody(t, rows...)}).serve(t)
 	if err := runner.run(t.Context(), []string{"status"}); err != nil {
@@ -614,7 +626,7 @@ func TestStatusNamesEachBoxThatTheDaemonDidNotGet(t *testing.T) {
 			"Server: box (" + at + ")\n  no answer yet, trying again\n", false},
 		{"a box never read for long", plotPeersBody(t, neverRead),
 			"no answer since " + neverRead.FailingSince.Format("15:04") + ", trying again: read tcp: reset on /t/[redacted]/usage\n", false},
-		{"a box with no accounts", plotPeersBody(t, livePeer(t, "box", []remoteServerUsageStatus{})),
+		{"a box with no accounts", plotPeersBody(t, livePeer(t, "box", []proxy.AccountUsageStatus{})),
 			"Server: box (" + at + ")\n  No accounts configured on server.\n", false},
 		{"a page of the boxes that failed", plotStatus(500), "The boxes are not shown: the daemon of this machine did not say how they stand (it answered 500 Internal Server Error)\n", false},
 	} {
@@ -707,14 +719,15 @@ func TestBareSRAsksOnlyWhereASwitchWorks(t *testing.T) {
 // sr pick takes the account that the daemon gives a new session, and of those
 // the one with the most left.
 func TestTheRecommendedAccountIsTheDaemons(t *testing.T) {
-	row := func(id string, headroom float64, verdict selectacct.NewSessionVerdict) remoteServerUsageStatus {
-		return remoteServerUsageStatus{ID: id, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Windows: codexWindows(20),
+	row := func(id string, headroom float64, verdict selectacct.NewSessionVerdict) proxy.AccountUsageStatus {
+		return proxy.AccountUsageStatus{AccountStatus: proxy.AccountStatus{ID: id, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
+			Windows:    codexWindows(20),
 			Normalized: &proxy.NormalizedUsage{Fresh: true, Headroom: headroom, NewSession: &verdict}}
 	}
 	refused := row("refused", 0.95, selectacct.NewSessionVerdict{Reason: selectacct.VerdictHoldout})
 	some := row("some", 0.4, selectacct.NewSessionVerdict{Eligible: true, Reason: "eligible"})
 	more := row("more", 0.7, selectacct.NewSessionVerdict{Eligible: true, Reason: "eligible"})
-	for want, statuses := range map[string][]remoteServerUsageStatus{
+	for want, statuses := range map[string][]proxy.AccountUsageStatus{
 		"more": {refused, some, more},
 		"":     {refused},
 	} {
@@ -818,74 +831,5 @@ func TestFiguresOnTheAccountPage(t *testing.T) {
 	never := heldResetWords(accounts.HeldReset{Kind: accounts.ResetKindCodexRateLimits, Count: 2, Expiry: accounts.ResetExpiryNotRead})
 	if never != "2 of the Codex limits, its expiry was not read" {
 		t.Errorf("a date that was not read: %s", never)
-	}
-}
-
-// The CLI's usage-status type must take every field the daemon publishes. It
-// lacked sweep_cut, so a strict decode of a full status failed and every
-// reader took a cut row for a measured one. Every exported field is filled by
-// reflection, so a field added to proxy.AccountUsageStatus later fails here
-// until the CLI learns it.
-func TestUsageStatusWireTypeHasEveryDaemonField(t *testing.T) {
-	var full proxy.AccountUsageStatus
-	fillEveryField(reflect.ValueOf(&full).Elem(), 0)
-	body, err := json.Marshal([]proxy.AccountUsageStatus{full})
-	if err != nil {
-		t.Fatalf("marshal a full status: %v", err)
-	}
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	var decoded []remoteServerUsageStatus
-	if err := decoder.Decode(&decoded); err != nil {
-		t.Fatalf("a full proxy.AccountUsageStatus does not strict-decode into remoteServerUsageStatus: %v\n%s", err, body)
-	}
-	if len(decoded) != 1 || !decoded[0].SweepCut {
-		t.Fatalf("sweep_cut did not come through: %+v", decoded)
-	}
-}
-
-// fillEveryField sets every exported field reachable from v to a non-zero
-// value, one level of self-nesting deep (NormalizedUsage.Pools).
-func fillEveryField(v reflect.Value, depth int) {
-	if depth > 3 {
-		return
-	}
-	switch v.Kind() {
-	case reflect.Struct:
-		if v.Type() == reflect.TypeOf(time.Time{}) {
-			v.Set(reflect.ValueOf(time.Date(2026, 9, 30, 19, 6, 27, 0, time.UTC)))
-			return
-		}
-		for i := 0; i < v.NumField(); i++ {
-			if v.Type().Field(i).IsExported() {
-				fillEveryField(v.Field(i), depth)
-			}
-		}
-	case reflect.Pointer:
-		elem := reflect.New(v.Type().Elem())
-		fillEveryField(elem.Elem(), depth+1)
-		v.Set(elem)
-	case reflect.Slice:
-		slice := reflect.MakeSlice(v.Type(), 1, 1)
-		fillEveryField(slice.Index(0), depth+1)
-		v.Set(slice)
-	case reflect.Map:
-		m := reflect.MakeMap(v.Type())
-		key := reflect.New(v.Type().Key()).Elem()
-		fillEveryField(key, depth+1)
-		value := reflect.New(v.Type().Elem()).Elem()
-		fillEveryField(value, depth+1)
-		m.SetMapIndex(key, value)
-		v.Set(m)
-	case reflect.String:
-		v.SetString(fmt.Sprintf("x%d", depth))
-	case reflect.Bool:
-		v.SetBool(true)
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		v.SetInt(1)
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		v.SetUint(1)
-	case reflect.Float32, reflect.Float64:
-		v.SetFloat(0.5)
 	}
 }

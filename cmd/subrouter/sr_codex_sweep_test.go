@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // The pin of a Codex add is the address itself (PATCHES §136). A display form
@@ -169,8 +170,8 @@ func TestCodexSwitchThatStopsAfterItsPreSyncStillSaysWhatItCost(t *testing.T) {
 				t.Fatal(err)
 			}
 			// bob's week is spent, so the switch is refused after the pre-sync.
-			serveLocalDaemonUsage(t, []remoteServerUsageStatus{{ID: "bob@example.com", Provider: accounts.ProviderCodex,
-				AuthMode: accounts.AuthModeOAuth, Windows: codexWindows(100)}}, true, nil)
+			serveLocalDaemonUsage(t, []proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{ID: "bob@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
+				Windows: codexWindows(100)}}, true, nil)
 			var out bytes.Buffer
 			runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out, client: &http.Client{}}
 			err := runner.run(context.Background(), []string{"switch", "bob@example.com"})

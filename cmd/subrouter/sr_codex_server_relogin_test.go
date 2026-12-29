@@ -13,6 +13,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // An add for a box of an account that the box already held says "Signed in
@@ -32,17 +33,17 @@ func TestCodexReloginOnAServerSaysSignedInAgain(t *testing.T) {
 		name string
 		args []string
 		// held is what the server lists before the login.
-		held []remoteServerAccount
+		held []proxy.AccountStatus
 		want string
 	}{
 		{"add, held under its key", []string{"codex", "add", "fresh@example.com"},
-			[]remoteServerAccount{{ID: key, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Email: "fresh@example.com"}}, again},
+			[]proxy.AccountStatus{{ID: key, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Email: "fresh@example.com"}}, again},
 		{"add, held under its email", []string{"codex", "add"},
-			[]remoteServerAccount{{ID: "fresh@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth}}, again},
+			[]proxy.AccountStatus{{ID: "fresh@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth}}, again},
 		{"add, not held", []string{"codex", "add", "fresh@example.com"},
-			[]remoteServerAccount{{ID: "other@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth}}, added},
+			[]proxy.AccountStatus{{ID: "other@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth}}, added},
 		{"add, held as an API key of that name", []string{"codex", "add"},
-			[]remoteServerAccount{{ID: "fresh@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeAPIKey}}, added},
+			[]proxy.AccountStatus{{ID: "fresh@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeAPIKey}}, added},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runner, out := newCodexHoldingServer(t, login, tc.held)
@@ -68,12 +69,12 @@ func TestCodexReloginOnAServerSaysSignedInAgain(t *testing.T) {
 
 // listForbidden makes newCodexHoldingServer refuse its account list, as a
 // server does to a token that may import but not list.
-var listForbidden = []remoteServerAccount{{ID: "list-forbidden"}}
+var listForbidden = []proxy.AccountStatus{{ID: "list-forbidden"}}
 
 // newCodexHoldingServer is a machine whose default server home lists
 // held as its accounts and takes any import, and whose `codex login` signs in
 // with login. This machine's pool holds login's account too.
-func newCodexHoldingServer(t *testing.T, login accounts.CodexAuthFile, held []remoteServerAccount) (srRunner, *bytes.Buffer) {
+func newCodexHoldingServer(t *testing.T, login accounts.CodexAuthFile, held []proxy.AccountStatus) (srRunner, *bytes.Buffer) {
 	t.Helper()
 	sandboxHostConfig(t)
 	t.Setenv("SUBROUTER_CODEX_SERVER", "")
@@ -85,7 +86,7 @@ func newCodexHoldingServer(t *testing.T, login accounts.CodexAuthFile, held []re
 		t.Fatal(err)
 	}
 	if held == nil {
-		held = []remoteServerAccount{}
+		held = []proxy.AccountStatus{}
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch {

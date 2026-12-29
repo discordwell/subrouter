@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // The box in servers.json that the tests of the commands about a server use.
@@ -44,7 +45,7 @@ func startBoxUsageServer(t *testing.T) *httptest.Server {
 }
 
 // startUsageServer is startBoxUsageServer answering with statuses.
-func startUsageServer(t *testing.T, statuses []remoteServerUsageStatus) *httptest.Server {
+func startUsageServer(t *testing.T, statuses []proxy.AccountUsageStatus) *httptest.Server {
 	t.Helper()
 	box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path != "/_subrouter/usage-status" {
@@ -66,23 +67,16 @@ func startUsageServer(t *testing.T, statuses []remoteServerUsageStatus) *httptes
 }
 
 // boxUsageStatuses is the box's usage-status body, whichever way it is read.
-func boxUsageStatuses() []remoteServerUsageStatus {
-	return []remoteServerUsageStatus{
+func boxUsageStatuses() []proxy.AccountUsageStatus {
+	return []proxy.AccountUsageStatus{
 		{
-			ID:        "boxcodex@example.com",
-			Email:     "boxcodex@example.com",
-			Provider:  accounts.ProviderCodex,
-			AuthMode:  accounts.AuthModeOAuth,
-			AuthValid: true,
-			PlanType:  "pro",
-			Windows:   []accounts.UsageWindow{{Name: "primary", UsedPercent: 20, LimitWindowSeconds: int64((5 * time.Hour) / time.Second)}},
+			AccountStatus: proxy.AccountStatus{ID: "boxcodex@example.com", Email: "boxcodex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthValid: true},
+			PlanType:      "pro",
+			Windows:       []accounts.UsageWindow{{Name: "primary", UsedPercent: 20, LimitWindowSeconds: int64((5 * time.Hour) / time.Second)}},
 		},
 		{
-			ID:        "boxclaude",
-			Provider:  accounts.ProviderClaude,
-			AuthMode:  accounts.AuthModeOAuth,
-			AuthValid: true,
-			Windows:   []accounts.UsageWindow{{Name: "7d", UsedPercent: 30, ResetAfterSeconds: int64((2 * 24 * time.Hour) / time.Second)}},
+			AccountStatus: proxy.AccountStatus{ID: "boxclaude", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, AuthValid: true},
+			Windows:       []accounts.UsageWindow{{Name: "7d", UsedPercent: 30, ResetAfterSeconds: int64((2 * 24 * time.Hour) / time.Second)}},
 		},
 	}
 }

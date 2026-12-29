@@ -155,7 +155,7 @@ func TestAzureCodexCostEndpointReportsServedRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer costResponse.Body.Close()
-	var summary azureCodexCostSummary
+	var summary AzureCodexCostSummary
 	if err := json.NewDecoder(costResponse.Body).Decode(&summary); err != nil {
 		t.Fatal(err)
 	}

@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 const srAzHelp = `sr az - Route Codex through the Azure OpenAI fallback
@@ -383,8 +385,8 @@ func (r srRunner) azCost(ctx context.Context) error {
 		return err
 	}
 	server := srServerConfig{URL: strings.TrimRight(baseURL, "/")}
-	summary, err := r.fetchAzureCodexSummary(ctx, server)
-	if err != nil {
+	var summary proxy.AzureCodexCostSummary
+	if err := r.readServer(ctx, server, azureCodexCostRoute, &summary); err != nil {
 		return err
 	}
 	if summary.Requests == 0 {
@@ -392,9 +394,9 @@ func (r srRunner) azCost(ctx context.Context) error {
 		return nil
 	}
 	fmt.Fprintf(r.out, "Azure Codex spend at %s\n", redactedServerURL(server.URL))
-	fmt.Fprintf(r.out, "  today $%s · 7d $%s · 30d $%s · all-time $%s (%d req)\n",
-		fmtUSD4(summary.TodayUSD), fmtUSD4(summary.Week7dUSD), fmtUSD4(summary.Month30dUSD),
-		fmtUSD4(summary.TotalUSD), summary.Requests)
+	fmt.Fprintf(r.out, "  today %s · 7d %s · 30d %s · all-time %s (%d req)\n",
+		fmtUSD(summary.TodayUSD), fmtUSD(summary.Week7dUSD), fmtUSD(summary.Month30dUSD),
+		fmtUSD(summary.TotalUSD), summary.Requests)
 	fmt.Fprintf(r.out, "  tokens in %d (cached %d) · out %d\n",
 		summary.InputTokens, summary.CachedTokens, summary.OutputTokens)
 	models := make([]string, 0, len(summary.ByModel))
@@ -404,7 +406,7 @@ func (r srRunner) azCost(ctx context.Context) error {
 	sort.Strings(models)
 	for _, model := range models {
 		agg := summary.ByModel[model]
-		fmt.Fprintf(r.out, "  %-24s $%s (%d req)\n", model, fmtUSD4(agg.TotalUSD), agg.Requests)
+		fmt.Fprintf(r.out, "  %-24s %s (%d req)\n", model, fmtUSD(agg.TotalUSD), agg.Requests)
 	}
 	return nil
 }

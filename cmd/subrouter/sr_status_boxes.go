@@ -24,7 +24,7 @@ type boxRead struct {
 	// held says that the daemon has a reading of the box. Without one, statuses
 	// says nothing, and is no empty box.
 	held     bool
-	statuses []remoteServerUsageStatus
+	statuses []proxy.AccountUsageStatus
 	// current says that the daemon's latest look at the box brought the
 	// reading. Otherwise it is the last one that did, and reason says why.
 	current bool

@@ -43,7 +43,7 @@ func heldResetInfo() *accounts.ComplimentaryResetInfo {
 
 // claudeResetStatuses is a box's usage-status: one account holding its reset,
 // one setup token, and one whose answer carried no block.
-func claudeResetStatuses() []remoteServerUsageStatus {
+func claudeResetStatuses() []proxy.AccountUsageStatus {
 	week := int64((3 * 24 * time.Hour) / time.Second)
 	// The week is nearly spent (5% left) and rolls in three days, so a claim
 	// of these rows just happens: no y/N (§46.11).
@@ -55,13 +55,21 @@ func claudeResetStatuses() []remoteServerUsageStatus {
 		}
 	}
 	extra := &accounts.ExtraUsageInfo{IsEnabled: true}
-	return []remoteServerUsageStatus{
-		{ID: "held", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true,
-			PlanType: "max", Windows: windows(), ExtraUsage: extra, ComplimentaryReset: heldResetInfo()},
-		{ID: "setup", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true,
-			PlanType: "max", Windows: windows(), ExtraUsage: extra, ComplimentaryReset: agentclaude.UnreadableResetInfo()},
-		{ID: "unread", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true,
-			PlanType: "max", Windows: windows(), ExtraUsage: extra},
+	return []proxy.AccountUsageStatus{
+		{AccountStatus: proxy.AccountStatus{ID: "held", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true},
+			PlanType:           "max",
+			Windows:            windows(),
+			ExtraUsage:         extra,
+			ComplimentaryReset: heldResetInfo()},
+		{AccountStatus: proxy.AccountStatus{ID: "setup", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true},
+			PlanType:           "max",
+			Windows:            windows(),
+			ExtraUsage:         extra,
+			ComplimentaryReset: agentclaude.UnreadableResetInfo()},
+		{AccountStatus: proxy.AccountStatus{ID: "unread", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true},
+			PlanType:   "max",
+			Windows:    windows(),
+			ExtraUsage: extra},
 	}
 }
 
@@ -116,7 +124,7 @@ func TestClaudeTablesPutTheResetColumnBetweenFableAndExtraUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var decoded []remoteServerUsageStatus
+	var decoded []proxy.AccountUsageStatus
 	if err := json.Unmarshal(body, &decoded); err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +300,7 @@ func TestClaudeResetSaysWhichKindItClaimedAndWhatItGaveBack(t *testing.T) {
 type resetDaemonFake struct {
 	t        *testing.T
 	token    string
-	statuses []remoteServerUsageStatus
+	statuses []proxy.AccountUsageStatus
 	peers    []proxy.PeerUsageView
 	// preview/claim answer the claude-reset route.
 	preview proxy.ClaudeResetResponse
@@ -642,8 +650,7 @@ func TestClaudeResetOldConfirmationFlagsAreAcceptedAndIgnored(t *testing.T) {
 			t.Fatalf("%v sent %+v; want one claim per run", args, requests)
 		}
 	}
-	codex := &resetDaemonFake{t: t, statuses: []remoteServerUsageStatus{{ID: "codex@example.com", Email: "codex@example.com",
-		Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true}},
+	codex := &resetDaemonFake{t: t, statuses: []proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{ID: "codex@example.com", Email: "codex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true}}},
 		codexRedeem: `{"reset":1,"results":[{"email":"codex@example.com","eligible":true,"reset":true}]}`}
 	store = resetMachine(t, codex)
 	if got, err := runReset(t, store, devNull, "codex", "reset", "codex@example.com", "--confirm", "codex@example.com", "--yes"); err != nil ||
@@ -739,11 +746,11 @@ func TestProviderResetSuggestsTheNearestAccountAndSendsNothing(t *testing.T) {
 // sent its id. Part of a name finds nothing, and a name that two accounts share is
 // refused with both ids.
 func TestProviderResetFindsAnAccountByTheNameAListShows(t *testing.T) {
-	row := func(id, email, label string) remoteServerUsageStatus {
-		return remoteServerUsageStatus{ID: id, Email: email, Label: label, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth,
-			AuthChecked: true, AuthValid: true, Windows: []accounts.UsageWindow{{Name: "primary", UsedPercent: 100, LimitWindowSeconds: 604800, ResetAfterSeconds: 400000}}}
+	row := func(id, email, label string) proxy.AccountUsageStatus {
+		return proxy.AccountUsageStatus{AccountStatus: proxy.AccountStatus{ID: id, Email: email, Label: label, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true},
+			Windows: []accounts.UsageWindow{{Name: "primary", UsedPercent: 100, LimitWindowSeconds: 604800, ResetAfterSeconds: 400000}}}
 	}
-	codex := &resetDaemonFake{t: t, statuses: []remoteServerUsageStatus{
+	codex := &resetDaemonFake{t: t, statuses: []proxy.AccountUsageStatus{
 		row("codex-owner-1", "codex-owner-1", "alice@example.com"),
 		row("codex-owner-2", "codex-owner-2", "bob@example.com [workspace 1a2b3c4d]"),
 		row("codex-owner-3", "codex-owner-3", "bob@example.com [workspace 5e6f7a8b]"),
@@ -812,8 +819,7 @@ func TestClaudeResetLostAnswerSaysMayHaveLanded(t *testing.T) {
 		t.Fatalf("%d requests; want the one claim", n)
 	}
 
-	codex := &resetDaemonFake{t: t, statuses: []remoteServerUsageStatus{{ID: "codex@example.com", Email: "codex@example.com",
-		Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true,
+	codex := &resetDaemonFake{t: t, statuses: []proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{ID: "codex@example.com", Email: "codex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true},
 		Windows: []accounts.UsageWindow{{Name: "secondary", UsedPercent: 100, LimitWindowSeconds: 604800, ResetAfterSeconds: 200000}}}}, dropClaim: true}
 	store = resetMachine(t, codex)
 	if got, err := runReset(t, store, strings.NewReader(""), "codex", "reset", "codex@example.com"); err == nil ||
@@ -902,8 +908,7 @@ func TestALostAnswerIsSaidInPlainWords(t *testing.T) {
 			t.Errorf("%s: %v\n got %s\nwant %s", c.name, claimed, line, c.claude)
 		}
 		lost, _ := json.Marshal(c.lost)
-		codex := &resetDaemonFake{t: t, statuses: []remoteServerUsageStatus{{ID: "codex@example.com", Email: "codex@example.com",
-			Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true,
+		codex := &resetDaemonFake{t: t, statuses: []proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{ID: "codex@example.com", Email: "codex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true},
 			Windows: []accounts.UsageWindow{{Name: "secondary", UsedPercent: 100, LimitWindowSeconds: 604800, ResetAfterSeconds: 200000}}}},
 			codexRedeem: fmt.Sprintf(`{"reset":%d,"results":[{"email":"codex@example.com","reset":%v,"found_used":%v,"error":%q,"lost":%s}]}`,
 				map[bool]int{true: 1}[c.found], c.found, c.found, c.err, lost)}
@@ -985,8 +990,7 @@ func TestClaudeResetOutcomeLines(t *testing.T) {
 // `sr codex reset --dry-run` previews; a dry run with nothing to redeem says
 // so and never offers --confirm.
 func TestCodexResetDryRun(t *testing.T) {
-	statuses := []remoteServerUsageStatus{{ID: "codex@example.com", Email: "codex@example.com", Provider: accounts.ProviderCodex,
-		AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true}}
+	statuses := []proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{ID: "codex@example.com", Email: "codex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true}}}
 	codex := &resetDaemonFake{t: t, statuses: statuses,
 		codexPreview: `{"dry_run":true,"reset":0,"results":[{"email":"codex@example.com","eligible":false,"dry_run":true,"error":"no reset credits"}]}`}
 	store := resetMachine(t, codex)
@@ -1146,10 +1150,10 @@ func TestProviderResetGoesToTheDaemonThatHoldsTheAccount(t *testing.T) {
 // route: ONE redeem of the named account, no preview first, no question.
 func TestCodexResetRedeemsInOneCall(t *testing.T) {
 	two := 2
-	statuses := []remoteServerUsageStatus{{
-		ID: "codex@example.com", Email: "codex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth,
-		AuthChecked: true, AuthValid: true, ComplimentaryReset: &accounts.ComplimentaryResetInfo{Known: true, Available: true, Remaining: &two},
-		Windows: []accounts.UsageWindow{{Name: "secondary", UsedPercent: 100, LimitWindowSeconds: 604800, ResetAfterSeconds: 200000}},
+	statuses := []proxy.AccountUsageStatus{{
+		AccountStatus:      proxy.AccountStatus{ID: "codex@example.com", Email: "codex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true},
+		ComplimentaryReset: &accounts.ComplimentaryResetInfo{Known: true, Available: true, Remaining: &two},
+		Windows:            []accounts.UsageWindow{{Name: "secondary", UsedPercent: 100, LimitWindowSeconds: 604800, ResetAfterSeconds: 200000}},
 	}}
 	daemon := &resetDaemonFake{t: t, statuses: statuses,
 		codexPreview: `{"dry_run":true,"reset":0,"results":[{"email":"codex@example.com","eligible":true,"dry_run":true}]}`,
@@ -1198,9 +1202,9 @@ func TestResetVerbsAreNeverLaunches(t *testing.T) {
 // is the route's smart pick, which would spend some other account's credit.
 func TestCodexResetNeverSendsARowWithoutAnID(t *testing.T) {
 	two := 2
-	statuses := []remoteServerUsageStatus{{
-		ID: "", Email: "codex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth,
-		AuthChecked: true, ComplimentaryReset: &accounts.ComplimentaryResetInfo{Known: true, Available: true, Remaining: &two},
+	statuses := []proxy.AccountUsageStatus{{
+		AccountStatus:      proxy.AccountStatus{ID: "", Email: "codex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true},
+		ComplimentaryReset: &accounts.ComplimentaryResetInfo{Known: true, Available: true, Remaining: &two},
 	}}
 	daemon := &resetDaemonFake{t: t, statuses: statuses,
 		codexPreview: `{"dry_run":true,"reset":0,"results":[{"email":"other@example.com","eligible":true,"dry_run":true}]}`,
@@ -1287,8 +1291,7 @@ func TestClaudeResetColumnNeverPushesOutPaidUsage(t *testing.T) {
 // A daemon from before §46.8 ignores anytime and refuses an account below its
 // weekly limit as before; the verb says the daemon needs this build.
 func TestCodexResetNamesAnOlderDaemon(t *testing.T) {
-	statuses := []remoteServerUsageStatus{{ID: "codex@example.com", Email: "codex@example.com", Provider: accounts.ProviderCodex,
-		AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true}}
+	statuses := []proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{ID: "codex@example.com", Email: "codex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true}}}
 	daemon := &resetDaemonFake{t: t, statuses: statuses,
 		codexRedeem: `{"reset":0,"results":[{"email":"codex@example.com","eligible":false,"error":"account is not cooked; skipping"}]}`}
 	store := resetMachine(t, daemon)
@@ -1355,10 +1358,10 @@ func TestVerbFirstClaudeResetIsNeverRoutedAsACodexReset(t *testing.T) {
 // `sr codex add` (§46.11): one anytime redeem of the named account.
 func TestVerbFirstCodexResetIsTheCodexVerb(t *testing.T) {
 	two := 2
-	statuses := []remoteServerUsageStatus{{
-		ID: "codex@example.com", Email: "codex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth,
-		AuthChecked: true, AuthValid: true, ComplimentaryReset: &accounts.ComplimentaryResetInfo{Known: true, Available: true, Remaining: &two},
-		Windows: []accounts.UsageWindow{{Name: "secondary", UsedPercent: 100, LimitWindowSeconds: 604800, ResetAfterSeconds: 200000}},
+	statuses := []proxy.AccountUsageStatus{{
+		AccountStatus:      proxy.AccountStatus{ID: "codex@example.com", Email: "codex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true},
+		ComplimentaryReset: &accounts.ComplimentaryResetInfo{Known: true, Available: true, Remaining: &two},
+		Windows:            []accounts.UsageWindow{{Name: "secondary", UsedPercent: 100, LimitWindowSeconds: 604800, ResetAfterSeconds: 200000}},
 	}}
 	daemon := &resetDaemonFake{t: t, statuses: statuses,
 		codexRedeem: `{"reset":1,"results":[{"email":"codex@example.com","eligible":true,"reset":true,` +
@@ -1387,10 +1390,10 @@ func TestVerbFirstCodexResetIsTheCodexVerb(t *testing.T) {
 func TestVerbFirstResetRunsInAnEndedLoginSession(t *testing.T) {
 	two := 2
 	daemon := &resetDaemonFake{t: t,
-		statuses: []remoteServerUsageStatus{{
-			ID: "codex@example.com", Email: "codex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth,
-			AuthChecked: true, AuthValid: true, ComplimentaryReset: &accounts.ComplimentaryResetInfo{Known: true, Available: true, Remaining: &two},
-			Windows: []accounts.UsageWindow{{Name: "secondary", UsedPercent: 100, LimitWindowSeconds: 604800, ResetAfterSeconds: 200000}},
+		statuses: []proxy.AccountUsageStatus{{
+			AccountStatus:      proxy.AccountStatus{ID: "codex@example.com", Email: "codex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true},
+			ComplimentaryReset: &accounts.ComplimentaryResetInfo{Known: true, Available: true, Remaining: &two},
+			Windows:            []accounts.UsageWindow{{Name: "secondary", UsedPercent: 100, LimitWindowSeconds: 604800, ResetAfterSeconds: 200000}},
 		}},
 		codexRedeem: `{"reset":1,"results":[{"email":"codex@example.com","eligible":true,"reset":true,` +
 			`"windows_before":[{"Name":"secondary","UsedPercent":100,"LimitWindowSeconds":604800,"ResetAfterSeconds":200000}],` +
@@ -1501,8 +1504,7 @@ func TestProviderResetAsksOnlyWhenPartlyWasted(t *testing.T) {
 		}
 	})
 	t.Run("codex", func(t *testing.T) {
-		statuses := []remoteServerUsageStatus{{ID: "codex@example.com", Email: "codex@example.com", Provider: accounts.ProviderCodex,
-			AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true,
+		statuses := []proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{ID: "codex@example.com", Email: "codex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true},
 			Windows: []accounts.UsageWindow{{Name: "secondary", UsedPercent: 40, LimitWindowSeconds: 604800, ResetAfterSeconds: 200000}}}}
 		daemon := &resetDaemonFake{t: t, statuses: statuses,
 			codexRedeem: `{"reset":1,"results":[{"email":"codex@example.com","eligible":true,"reset":true,"early_use":true}]}`}

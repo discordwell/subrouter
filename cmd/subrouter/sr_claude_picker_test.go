@@ -16,21 +16,21 @@ import (
 	"github.com/discordwell/subrouter/selectacct"
 )
 
-func pickerFixture() ([]remoteServerAccount, []remoteServerUsageStatus) {
-	oauth := func(id string) remoteServerAccount {
-		return remoteServerAccount{ID: id, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Label: id}
+func pickerFixture() ([]proxy.AccountStatus, []proxy.AccountUsageStatus) {
+	oauth := func(id string) proxy.AccountStatus {
+		return proxy.AccountStatus{ID: id, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Label: id}
 	}
-	eligible := []remoteServerAccount{oauth("default"), oauth("healthy-low"), oauth("healthy-high"), oauth("protected"), oauth("on-hold")}
+	eligible := []proxy.AccountStatus{oauth("default"), oauth("healthy-low"), oauth("healthy-high"), oauth("protected"), oauth("on-hold")}
 	window := func(used float64) []accounts.UsageWindow {
 		return []accounts.UsageWindow{
 			{Name: "five_hour", UsedPercent: used, LimitWindowSeconds: 5 * 3600, ResetAfterSeconds: 3600},
 			{Name: "seven_day", UsedPercent: used, LimitWindowSeconds: 7 * 86400, ResetAfterSeconds: 86400},
 		}
 	}
-	status := func(id string, used float64, errText string) remoteServerUsageStatus {
-		return remoteServerUsageStatus{ID: id, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Label: id, Windows: window(used), Error: errText, AuthChecked: true, AuthValid: errText == ""}
+	status := func(id string, used float64, errText string) proxy.AccountUsageStatus {
+		return proxy.AccountUsageStatus{AccountStatus: proxy.AccountStatus{ID: id, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Label: id, Error: errText, AuthChecked: true, AuthValid: errText == ""}, Windows: window(used)}
 	}
-	statuses := []remoteServerUsageStatus{
+	statuses := []proxy.AccountUsageStatus{
 		status("default", 0, `Claude OAuth refresh failed: 400 Bad Request: {"error": "invalid_grant"}`),
 		status("healthy-low", 50, ""),
 		status("healthy-high", 10, ""),
@@ -216,7 +216,7 @@ func TestResumePreferenceHealthGate(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	store := accounts.DefaultCodexStore()
 	_, statuses := pickerFixture()
-	statuses = append(statuses, remoteServerUsageStatus{ID: "unpolled", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth})
+	statuses = append(statuses, proxy.AccountUsageStatus{AccountStatus: proxy.AccountStatus{ID: "unpolled", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}})
 	serverHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path != "/_subrouter/usage-status" {
 			http.NotFound(w, req)

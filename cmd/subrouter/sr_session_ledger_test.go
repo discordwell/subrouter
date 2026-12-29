@@ -15,6 +15,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 type ledgerClock struct{ now time.Time }
@@ -491,11 +492,13 @@ func TestSessionStatusLineEndToEnd(t *testing.T) {
 				{AgentType: "claude", SessionID: "other", AccountID: "acct-z", UpdatedAt: time.Now()},
 			})
 		case "/_subrouter/usage-status":
-			_ = json.NewEncoder(w).Encode([]remoteServerUsageStatus{
-				{ID: "acct-a", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Label: "alice@example.com", PlanType: "max",
-					Windows: []accounts.UsageWindow{{Name: "five_hour", UsedPercent: 91, LimitWindowSeconds: 5 * 3600, ResetAfterSeconds: 600}}},
-				{ID: "acct-b", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Label: "bob@example.com", PlanType: "max",
-					Windows: []accounts.UsageWindow{{Name: "seven_day", UsedPercent: 12, LimitWindowSeconds: 7 * 86400}}},
+			_ = json.NewEncoder(w).Encode([]proxy.AccountUsageStatus{
+				{AccountStatus: proxy.AccountStatus{ID: "acct-a", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Label: "alice@example.com"},
+					PlanType: "max",
+					Windows:  []accounts.UsageWindow{{Name: "five_hour", UsedPercent: 91, LimitWindowSeconds: 5 * 3600, ResetAfterSeconds: 600}}},
+				{AccountStatus: proxy.AccountStatus{ID: "acct-b", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Label: "bob@example.com"},
+					PlanType: "max",
+					Windows:  []accounts.UsageWindow{{Name: "seven_day", UsedPercent: 12, LimitWindowSeconds: 7 * 86400}}},
 			})
 		default:
 			http.NotFound(w, req)
@@ -652,8 +655,9 @@ func TestLocalSessionViewReadsUsageCacheAndAges(t *testing.T) {
 	if _, _, err := ledger.observe(sessionObservation{Agent: "claude", SessionID: "s", LaunchID: launch.ID, AccountID: "a", Label: "ann@example.com", Checked: true}); err != nil {
 		t.Fatal(err)
 	}
-	cache := sessionUsageCache{FetchedAt: clock.now, Statuses: []remoteServerUsageStatus{{ID: "a", Provider: accounts.ProviderClaude, PlanType: "pro",
-		Windows: []accounts.UsageWindow{{Name: "five_hour", UsedPercent: 40, LimitWindowSeconds: 5 * 3600}}}}}
+	cache := sessionUsageCache{FetchedAt: clock.now, Statuses: []proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{ID: "a", Provider: accounts.ProviderClaude},
+		PlanType: "pro",
+		Windows:  []accounts.UsageWindow{{Name: "five_hour", UsedPercent: 40, LimitWindowSeconds: 5 * 3600}}}}}
 	if err := ledger.writeJSON(sessionUsageCachePath(ledger, "team"), cache); err != nil {
 		t.Fatal(err)
 	}
@@ -700,8 +704,9 @@ func TestLocalSessionViewPreservesProviderObservationAge(t *testing.T) {
 	if _, _, err := ledger.observe(sessionObservation{Agent: "claude", SessionID: "s", LaunchID: launch.ID, AccountID: "a", Label: "ann@example.com", Checked: true}); err != nil {
 		t.Fatal(err)
 	}
-	cache := sessionUsageCache{FetchedAt: clock.now, Statuses: []remoteServerUsageStatus{{
-		ID: "a", Provider: accounts.ProviderClaude, PlanType: "pro",
+	cache := sessionUsageCache{FetchedAt: clock.now, Statuses: []proxy.AccountUsageStatus{{
+		AccountStatus:  proxy.AccountStatus{ID: "a", Provider: accounts.ProviderClaude},
+		PlanType:       "pro",
 		UsageFetchedAt: clock.now.Add(-6 * time.Minute),
 		Windows:        []accounts.UsageWindow{{Name: "five_hour", UsedPercent: 40, LimitWindowSeconds: 5 * 3600}},
 	}}}
@@ -725,8 +730,9 @@ func TestLocalSessionViewFindsUsageForAnUnrecordedServer(t *testing.T) {
 	if _, _, err := ledger.observe(sessionObservation{Agent: "claude", SessionID: "s", Server: "team", AccountID: "a", Label: "ann@example.com", Checked: true}); err != nil {
 		t.Fatal(err)
 	}
-	cache := sessionUsageCache{FetchedAt: clock.now, Statuses: []remoteServerUsageStatus{{ID: "a", Provider: accounts.ProviderClaude, PlanType: "pro",
-		Windows: []accounts.UsageWindow{{Name: "five_hour", UsedPercent: 40, LimitWindowSeconds: 5 * 3600}}}}}
+	cache := sessionUsageCache{FetchedAt: clock.now, Statuses: []proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{ID: "a", Provider: accounts.ProviderClaude},
+		PlanType: "pro",
+		Windows:  []accounts.UsageWindow{{Name: "five_hour", UsedPercent: 40, LimitWindowSeconds: 5 * 3600}}}}}
 	if err := ledger.writeJSON(sessionUsageCachePath(ledger, "team"), cache); err != nil {
 		t.Fatal(err)
 	}
@@ -842,12 +848,9 @@ func TestFormatQuotaWindowPrefersAbsoluteReset(t *testing.T) {
 
 func TestUsageRowsReanchorResetsToNow(t *testing.T) {
 	reset := time.Now().Add(time.Hour)
-	rows := usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{{
-		ID:       "a@example.com",
-		Email:    "a@example.com",
-		Provider: accounts.ProviderClaude,
-		AuthMode: accounts.AuthModeOAuth,
-		Windows:  []accounts.UsageWindow{{Name: "5h", UsedPercent: 10, LimitWindowSeconds: 5 * 3600, ResetAfterSeconds: 3 * 3600, ResetAt: reset}},
+	rows := usageRowsFromServerUsageStatuses([]proxy.AccountUsageStatus{{
+		AccountStatus: proxy.AccountStatus{ID: "a@example.com", Email: "a@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
+		Windows:       []accounts.UsageWindow{{Name: "5h", UsedPercent: 10, LimitWindowSeconds: 5 * 3600, ResetAfterSeconds: 3 * 3600, ResetAt: reset}},
 	}})
 	if len(rows) != 1 || len(rows[0].windows) != 1 {
 		t.Fatalf("rows = %+v", rows)

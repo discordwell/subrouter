@@ -19,6 +19,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // A credential field that secrets leaves out passes through every redaction of
@@ -74,12 +75,12 @@ func TestServerControlRequestsNeverFollowRedirects(t *testing.T) {
 }
 
 func TestRemoteClaudeUsagePlanRoundTripAndFallback(t *testing.T) {
-	statuses := []remoteServerUsageStatus{
-		{ID: "max", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, PlanType: "max"},
-		{ID: "pro", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, PlanType: "pro"},
-		{ID: "free", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, PlanType: "free"},
-		{ID: "missing", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
-		{ID: "legacy", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, PlanType: "claude"},
+	statuses := []proxy.AccountUsageStatus{
+		{AccountStatus: proxy.AccountStatus{ID: "max", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}, PlanType: "max"},
+		{AccountStatus: proxy.AccountStatus{ID: "pro", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}, PlanType: "pro"},
+		{AccountStatus: proxy.AccountStatus{ID: "free", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}, PlanType: "free"},
+		{AccountStatus: proxy.AccountStatus{ID: "missing", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}},
+		{AccountStatus: proxy.AccountStatus{ID: "legacy", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}, PlanType: "claude"},
 	}
 	rows := usageRowsFromServerUsageStatuses(statuses)
 	got := map[string]string{}
@@ -132,9 +133,9 @@ func TestSrBoxStatusReadsTheSweepCache(t *testing.T) {
 		if req.URL.RawQuery != "" {
 			t.Errorf("usage status query = %q, want the plain cached read", req.URL.RawQuery)
 		}
-		_ = json.NewEncoder(w).Encode([]remoteServerUsageStatus{{
-			ID: "acct@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth,
-			Email: "acct@example.com", AuthValid: true, PlanType: "pro",
+		_ = json.NewEncoder(w).Encode([]proxy.AccountUsageStatus{{
+			AccountStatus:      proxy.AccountStatus{ID: "acct@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Email: "acct@example.com", AuthValid: true},
+			PlanType:           "pro",
 			Windows:            []accounts.UsageWindow{{UsedPercent: 20, LimitWindowSeconds: int64((5 * time.Hour) / time.Second)}},
 			ComplimentaryReset: &accounts.ComplimentaryResetInfo{Known: true, Available: true},
 		}})
@@ -168,11 +169,10 @@ func TestRemoteSingleAccountStatusReadsTheSweepCache(t *testing.T) {
 		if req.URL.Path != "/_subrouter/usage-status" || req.URL.RawQuery != "" {
 			t.Errorf("single-account status requested %s?%s instead of the cached read", req.URL.Path, req.URL.RawQuery)
 		}
-		_ = json.NewEncoder(w).Encode([]remoteServerUsageStatus{{
-			ID: "acct@example.com", Email: "acct@example.com",
-			Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth,
-			AuthValid: true, PlanType: "max",
-			Windows: []accounts.UsageWindow{{Name: "5h", UsedPercent: 20, LimitWindowSeconds: 18000}},
+		_ = json.NewEncoder(w).Encode([]proxy.AccountUsageStatus{{
+			AccountStatus: proxy.AccountStatus{ID: "acct@example.com", Email: "acct@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, AuthValid: true},
+			PlanType:      "max",
+			Windows:       []accounts.UsageWindow{{Name: "5h", UsedPercent: 20, LimitWindowSeconds: 18000}},
 		}})
 	}))
 	defer serverHTTP.Close()
@@ -299,7 +299,7 @@ func TestSRListUsesDefaultRemoteServer(t *testing.T) {
 		if got := req.Header.Get("Authorization"); got != "Bearer secret-token" {
 			t.Errorf("Authorization = %q", got)
 		}
-		_ = json.NewEncoder(w).Encode([]remoteServerAccount{{ID: "codex-owner-remote", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Email: "remote@example.com"}})
+		_ = json.NewEncoder(w).Encode([]proxy.AccountStatus{{ID: "codex-owner-remote", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Email: "remote@example.com"}})
 	}))
 	defer serverHTTP.Close()
 	if err := store.SaveStored(accounts.StoredCodexAccount{
@@ -449,12 +449,7 @@ func TestSRSwitchDoesNotMutateLocalWhenDefaultRemoteServerSelected(t *testing.T)
 }
 
 func TestUsageRowsFromServerUsageStatusesKeepsServerErrorWithoutEmail(t *testing.T) {
-	rows := usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{{
-		Provider:    accounts.ProviderCodex,
-		AuthChecked: true,
-		AuthValid:   false,
-		Error:       "read account store: permission denied",
-	}})
+	rows := usageRowsFromServerUsageStatuses([]proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{Provider: accounts.ProviderCodex, AuthChecked: true, AuthValid: false, Error: "read account store: permission denied"}}})
 	if len(rows) != 1 {
 		t.Fatalf("rows = %+v, want one server error row", rows)
 	}
@@ -464,14 +459,9 @@ func TestUsageRowsFromServerUsageStatusesKeepsServerErrorWithoutEmail(t *testing
 }
 
 func TestUsageRowsFromServerUsageStatusesKeepsStableIDForSelectionAndEmailForDisplay(t *testing.T) {
-	rows := usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{{
-		ID:          "codex-owner-stable-key",
-		Email:       "owner@example.com",
-		Provider:    accounts.ProviderCodex,
-		AuthMode:    accounts.AuthModeOAuth,
-		PlanType:    "team",
-		AuthValid:   true,
-		AuthChecked: true,
+	rows := usageRowsFromServerUsageStatuses([]proxy.AccountUsageStatus{{
+		AccountStatus: proxy.AccountStatus{ID: "codex-owner-stable-key", Email: "owner@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthValid: true, AuthChecked: true},
+		PlanType:      "team",
 	}})
 	if len(rows) != 1 {
 		t.Fatalf("rows = %+v, want one row", rows)
@@ -485,11 +475,8 @@ func TestUsageRowsFromServerUsageStatusesKeepsStableIDForSelectionAndEmailForDis
 }
 
 func TestUsageRowsFromServerUsageStatusesPreservesComplimentaryReset(t *testing.T) {
-	rows := usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{{
-		ID:                 "acct@example.com",
-		Email:              "acct@example.com",
-		Provider:           accounts.ProviderCodex,
-		AuthMode:           accounts.AuthModeOAuth,
+	rows := usageRowsFromServerUsageStatuses([]proxy.AccountUsageStatus{{
+		AccountStatus:      proxy.AccountStatus{ID: "acct@example.com", Email: "acct@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
 		PlanType:           "pro",
 		Windows:            []accounts.UsageWindow{{UsedPercent: 20, LimitWindowSeconds: int64((5 * time.Hour) / time.Second)}},
 		ComplimentaryReset: &accounts.ComplimentaryResetInfo{Known: true, Consumed: true},
@@ -508,13 +495,8 @@ func TestUsageRowsFromServerUsageStatusesKeepsStaleWindowsOnError(t *testing.T) 
 		"usage fetch failed: 429 Too Many Requests",
 	} {
 		t.Run(providerError, func(t *testing.T) {
-			rows := usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{{
-				ID:          "claude@example.com",
-				Provider:    accounts.ProviderClaude,
-				AuthMode:    accounts.AuthModeOAuth,
-				AuthChecked: true,
-				AuthValid:   true,
-				Error:       providerError,
+			rows := usageRowsFromServerUsageStatuses([]proxy.AccountUsageStatus{{
+				AccountStatus: proxy.AccountStatus{ID: "claude@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true, Error: providerError},
 				Windows: []accounts.UsageWindow{
 					{Name: "5h", UsedPercent: 25, LimitWindowSeconds: int64((5 * time.Hour) / time.Second), ResetAfterSeconds: 3600},
 					{Name: "7d", UsedPercent: 40, LimitWindowSeconds: int64((7 * 24 * time.Hour) / time.Second), ResetAfterSeconds: 3 * 24 * 3600},
@@ -539,10 +521,8 @@ func TestUsageRowsFromServerUsageStatusesKeepsStaleWindowsOnError(t *testing.T) 
 
 func TestUsageRowsFromServerUsageStatusesPreservesProviderProbe(t *testing.T) {
 	models := 12
-	rows := usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{{
-		ID:                "qwen-token:work",
-		Provider:          accounts.ProviderQwenToken,
-		AuthMode:          accounts.AuthModeAPIKey,
+	rows := usageRowsFromServerUsageStatuses([]proxy.AccountUsageStatus{{
+		AccountStatus:     proxy.AccountStatus{ID: "qwen-token:work", Provider: accounts.ProviderQwenToken, AuthMode: accounts.AuthModeAPIKey},
 		PlanType:          "qwen token plan key",
 		ProviderHealth:    "ok",
 		ProviderModels:    &models,

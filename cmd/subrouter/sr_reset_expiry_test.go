@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // The 1x reset cell of a row that a daemon sent. The soonest date that was read
@@ -31,7 +33,7 @@ func TestTheResetCellSaysWhatWasRead(t *testing.T) {
 		"1 Fable " + date + "^":             fable + `,"resets_from_claim":true`,
 		"1 Fable " + date + ", read 2h ago": strings.Replace(fable, `"known":true`, `"known":true,"read_at":"`+time.Now().Add(-150*time.Minute).Format(time.RFC3339)+`"`, 1),
 	} {
-		var statuses []remoteServerUsageStatus
+		var statuses []proxy.AccountUsageStatus
 		if err := json.Unmarshal([]byte(`[{"id":"a","auth_mode":"oauth","source":"peer","auth_checked":true,"auth_valid":true,`+row+`}]`), &statuses); err != nil {
 			t.Fatal(err)
 		}

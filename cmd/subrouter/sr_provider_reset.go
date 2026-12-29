@@ -170,7 +170,7 @@ type resetHolder struct {
 	server srServerConfig
 	where  string
 	label  string
-	row    remoteServerUsageStatus
+	row    proxy.AccountUsageStatus
 }
 
 // name is what the answer calls the account: its id, or for a Codex account with
@@ -335,7 +335,7 @@ func (r srRunner) findResetHolder(ctx context.Context, opts providerResetOptions
 }
 
 // resetRowNames are the names an account can be claimed by on these rows.
-func resetRowNames(statuses []remoteServerUsageStatus, provider accounts.Provider) []string {
+func resetRowNames(statuses []proxy.AccountUsageStatus, provider accounts.Provider) []string {
 	var names []string
 	for _, status := range statuses {
 		if resetRowClaimable(status, provider) {
@@ -347,7 +347,7 @@ func resetRowNames(statuses []remoteServerUsageStatus, provider accounts.Provide
 
 // otherRowNames are the names of a row's account but its id: the one that lists
 // show for it and those that a setting may use.
-func otherRowNames(status remoteServerUsageStatus) []string {
+func otherRowNames(status proxy.AccountUsageStatus) []string {
 	return append(selectacct.OtherNames(status.ID, status.Email, status.Label), serverUsageDisplayAccount(status))
 }
 
@@ -377,9 +377,9 @@ func resetNameHint(names []string, account string) string {
 // exactly one row answers to it. Always the WHOLE name: a fragment or prefix never
 // matches, so a typo cannot land on another account. Rows without an id are never
 // matched.
-func matchResetRow(statuses []remoteServerUsageStatus, provider accounts.Provider, account string) (remoteServerUsageStatus, bool, error) {
+func matchResetRow(statuses []proxy.AccountUsageStatus, provider accounts.Provider, account string) (proxy.AccountUsageStatus, bool, error) {
 	want := strings.TrimSpace(account)
-	var candidates []remoteServerUsageStatus
+	var candidates []proxy.AccountUsageStatus
 	for _, status := range statuses {
 		if !resetRowClaimable(status, provider) {
 			continue
@@ -389,7 +389,7 @@ func matchResetRow(statuses []remoteServerUsageStatus, provider accounts.Provide
 		}
 		candidates = append(candidates, status)
 	}
-	var matches []remoteServerUsageStatus
+	var matches []proxy.AccountUsageStatus
 	for _, status := range candidates {
 		if slices.ContainsFunc(append(otherRowNames(status), strings.TrimSpace(status.ID)), func(name string) bool { return name != "" && strings.EqualFold(name, want) }) {
 			matches = append(matches, status)
@@ -397,7 +397,7 @@ func matchResetRow(statuses []remoteServerUsageStatus, provider accounts.Provide
 	}
 	switch len(matches) {
 	case 0:
-		return remoteServerUsageStatus{}, false, nil
+		return proxy.AccountUsageStatus{}, false, nil
 	case 1:
 		return matches[0], true, nil
 	default:
@@ -406,14 +406,14 @@ func matchResetRow(statuses []remoteServerUsageStatus, provider accounts.Provide
 			ids = append(ids, status.ID)
 		}
 		sort.Strings(ids)
-		return remoteServerUsageStatus{}, false, fmt.Errorf("%q names %d accounts (%s); use the account id", account, len(matches), strings.Join(ids, ", "))
+		return proxy.AccountUsageStatus{}, false, fmt.Errorf("%q names %d accounts (%s); use the account id", account, len(matches), strings.Join(ids, ", "))
 	}
 }
 
 // resetRowClaimable reports a row a reset can be sent for: an OAuth account
 // of the provider, with an id. A row without an id cannot be named in a
 // claim: sent on, an empty id reads as "pick one for me" on the Codex route.
-func resetRowClaimable(status remoteServerUsageStatus, provider accounts.Provider) bool {
+func resetRowClaimable(status proxy.AccountUsageStatus, provider accounts.Provider) bool {
 	return status.AuthMode == accounts.AuthModeOAuth && resetRowProvider(status.Provider, provider) && strings.TrimSpace(status.ID) != ""
 }
 
