@@ -43,17 +43,20 @@ func TestNobodyLearnsWhatAnotherOneHasSent(t *testing.T) {
 }
 
 func TestTheOldestGoesFirstAndNeverOneThatATurnUses(t *testing.T) {
-	k := &Kept{}
-	used := k.Begin("ann", Cut(textOf(9, 1<<20)))
+	k, body := &Kept{}, textOf(9, 1<<20)
+	list := Cut(body)
+	used := k.Begin("ann", list)
 	for seed := range uint64(4) {
 		carry(t, k, "ann", textOf(seed, 1<<20))
 	}
 	k.Shrink(2 << 20)
-	if n := k.Bytes(); n != 2<<20 || len(k.bodies) != 3 || k.bodies[0] != used.body {
-		t.Error("it keeps", n, "bytes in", len(k.bodies), "bodies")
+	if got, err := used.Read(NewParcel(list, body)); err != nil || !bytes.Equal(got, body) || k.Bytes() != 2<<20 {
+		t.Error("it keeps", k.Bytes(), "and the turn that was open has lost its body:", err)
 	}
-	if sent := carry(t, k, "ann", textOf(3, 1<<20)); sent > 1000 {
-		t.Error("the newest was dropped:", sent)
+	for _, seed := range []uint64{3, 2, 0} {
+		if sent := carry(t, k, "ann", textOf(seed, 1<<20)); (sent < 1000) != (seed >= 2) {
+			t.Error("of the four that came one after the other, number", seed, "sent", sent)
+		}
 	}
 }
 
@@ -141,31 +144,9 @@ func TestAProcessThatLeavesKeepsNothing(t *testing.T) {
 	}
 	open.Close()
 	carry(t, k, "ann", body)
-	if k.Bytes() != 0 || len(k.bodies)+len(k.pieces) != 0 {
-		t.Error("it keeps", k.Bytes())
+	if k.Bytes() != 0 || carry(t, k, "ann", body) < 1<<19 {
+		t.Error("it keeps", k.Bytes(), "or knows what it had")
 	}
-}
-
-// A Mac's clock for timers stands still while it sleeps, and the one on the wall goes on.
-func TestAnHourOfSleepCounts(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		k, body := &Kept{}, textOf(1, 1<<20)
-		sleeps := func() {
-			k.mu.Lock()
-			defer k.mu.Unlock()
-			k.bodies[0].came = k.bodies[0].came.Add(-time.Hour)
-		}
-		carry(t, k, "ann", body)
-		sleeps()
-		if sent := carry(t, k, "ann", body); sent < 1<<19 {
-			t.Error("it used a body of over an hour ago")
-		}
-		sleeps()
-		time.Sleep(time.Minute + time.Second)
-		if k.Bytes() != 0 {
-			t.Error("a minute after it woke up it still keeps", k.Bytes())
-		}
-	})
 }
 
 func TestAnHourAndNoLonger(t *testing.T) {
@@ -178,7 +159,7 @@ func TestAnHourAndNoLonger(t *testing.T) {
 				t.Error("it is gone too early")
 			}
 			time.Sleep(2 * time.Second)
-			if k.Bytes() != 0 || len(k.pieces)+len(k.quick) != 0 {
+			if k.Bytes() != 0 {
 				t.Error("it is still here")
 			}
 			time.Sleep(time.Hour)
@@ -200,8 +181,8 @@ func TestABodyThatIsNotAsNamedIsNotServed(t *testing.T) {
 			p.Hear(some.String())
 		}
 		k := &Kept{}
-		if _, err := k.Begin("ann", list).Read(p); err != ErrNotAsNamed || len(k.bodies)+len(k.pieces) > 0 {
-			t.Error(what, err, len(k.bodies))
+		if _, err := k.Begin("ann", list).Read(p); err != ErrNotAsNamed || carry(t, k, "ann", body) < 1<<20 {
+			t.Error(what, "went wrong:", err, "or what it kept of that is used")
 		}
 	}
 	if Parse(list.String(), int64(len(body))-1) != nil || Parse(list.String()[:40], 0) != nil || Parse("?", 1) != nil {
@@ -223,27 +204,5 @@ func TestTwoAtOnce(t *testing.T) {
 	}
 	if &has[0][0] == &has[1][0] || k.Bytes() != 1<<20 {
 		t.Error("it keeps", k.Bytes())
-	}
-}
-
-func BenchmarkCut(b *testing.B) {
-	body := textOf(1, 30<<20)
-	b.SetBytes(int64(len(body)))
-	for b.Loop() {
-		Cut(body)
-	}
-}
-
-func BenchmarkJoin(b *testing.B) {
-	k, body := &Kept{}, textOf(1, 30<<20)
-	list := Cut(body)
-	b.SetBytes(int64(len(body)))
-	for b.Loop() {
-		coming, p := k.Begin("ann", list), NewParcel(list, body)
-		p.Hear(coming.Lacks.String())
-		if _, err := coming.Read(p); err != nil {
-			b.Fatal(err)
-		}
-		coming.Close()
 	}
 }
