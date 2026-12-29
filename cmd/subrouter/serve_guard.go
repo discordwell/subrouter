@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"path/filepath"
@@ -149,13 +150,9 @@ func (w *worker) readMachineSharing() error {
 	default:
 		return fmt.Errorf("invalid --public-rate-limit %q: want off, observe, or enforce", *w.publicRateLimit)
 	}
-	// Bindings live beside the session store; an unparseable file starts empty
-	// and permissive rather than refusing traffic.
-	//
-	// Gated on multi-tenant, because that is the only mode where a credential
-	// leaves this daemon. A forwarding daemon calls the provider itself, so
-	// every client shares one egress IP and per-client machine identity is
-	// invisible upstream -- see NewMachinePolicy for what that cost.
+	if sharingMode == proxy.MachinePolicyEnforce && !*w.multiTenant {
+		slog.Warn("--sharing-policy enforce does nothing on a server without --multi-tenant", "do", "add --multi-tenant to the start of the daemon, if it lends logins to teams")
+	}
 	w.machinePolicy = proxy.NewMachinePolicy(filepath.Dir(*w.sessionPath), sharingMode, *w.multiTenant)
 	return nil
 }

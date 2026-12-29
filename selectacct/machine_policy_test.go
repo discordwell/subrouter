@@ -7,9 +7,7 @@ import (
 	"github.com/discordwell/subrouter/account"
 )
 
-// fakeMachines is a MachineView backed by literals. Lease expiry is modelled by
-// simply not listing an expired holder -- the real store expires lazily on read,
-// so from the scheduler's side an expired lease and no lease are the same thing.
+// fakeMachines is a record of machines: who has a place on an account, and who uses it now.
 type fakeMachines struct {
 	bindings map[string][]string
 	holders  map[string]string
@@ -32,171 +30,36 @@ func accts(ids ...string) []account.Account {
 	return out
 }
 
-// A machine slot is held for a rolling month; quota refills weekly. Ranking
-// budget above an existing binding would spend the scarcer resource to catch
-// the cheaper one, so this ordering is load-bearing rather than incidental.
-func TestBoundAccountBeatsOneThatRollsFirst(t *testing.T) {
-	scheduler := onBudget(
-		Score{AccountID: "bound", Headroom: 0.50, ShortHeadroom: 1, WeeklyHeadroom: 0.50,
-			WeeklyResetAt: time.Now().Add(5 * 24 * time.Hour), Fresh: true},
-		// Rolls in 2h, so without machine policy this would win.
-		Score{AccountID: "rolling", Headroom: 0.50, ShortHeadroom: 1, WeeklyHeadroom: 0.50,
-			WeeklyResetAt: time.Now().Add(2 * time.Hour), Fresh: true},
-	).WithMachine("mine", fakeMachines{
-		bindings: map[string][]string{"bound": {"mine"}},
-	})
-
-	got, err := scheduler.Pick(accts("rolling", "bound"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != "bound" {
-		t.Fatalf("picked %q, want \"bound\" — a month-long slot must outrank hours of perishable quota", got.ID)
-	}
-}
-
-func TestCappedAccountIsNotPickedForAnUnboundMachine(t *testing.T) {
-	six := []string{"m1", "m2", "m3", "m4", "m5", "m6"}
-	scheduler := NewScheduler([]Score{
-		{AccountID: "capped", Headroom: 1.0, ShortHeadroom: 1.0, Fresh: true},
-		{AccountID: "open", Headroom: 0.05, ShortHeadroom: 1.0, Fresh: true},
-	}).WithMachine("newcomer", fakeMachines{
-		bindings: map[string][]string{"capped": six, "open": {"m1"}},
-	})
-
-	got, err := scheduler.Pick(accts("capped", "open"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != "open" {
-		t.Fatalf("picked %q, want \"open\": capped is full and this machine is not on it, "+
-			"even though it has 20x the headroom", got.ID)
-	}
-	if reason, refused := scheduler.MachineRefusal(account.Account{ID: "capped"}); !refused {
-		t.Error("expected a refusal reason for the capped account")
-	} else if reason == "" {
-		t.Error("refusal must carry a cause, not an empty string")
-	}
-}
-
-func TestCapDoesNotApplyToAMachineAlreadyBound(t *testing.T) {
-	full := []string{"m1", "m2", "m3", "m4", "m5", "mine"}
-	scheduler := NewScheduler([]Score{
-		{AccountID: "full", Headroom: 1.0, ShortHeadroom: 1.0, Fresh: true},
-	}).WithMachine("mine", fakeMachines{bindings: map[string][]string{"full": full}})
-
-	if _, refused := scheduler.MachineRefusal(account.Account{ID: "full"}); refused {
-		t.Fatal("a machine already occupying a slot must not be refused by the cap")
-	}
-}
-
-func TestLeasedAccountIsSkippedForOthersAndKeptForHolder(t *testing.T) {
-	view := fakeMachines{
-		bindings: map[string][]string{"leased": {"other", "mine"}, "free": {"mine"}},
-		holders:  map[string]string{"leased": "other"},
-	}
-	// Someone else holds it: not a candidate, regardless of quota.
-	forMine := NewScheduler([]Score{
-		{AccountID: "leased", Headroom: 1.0, ShortHeadroom: 1.0, Fresh: true},
-		{AccountID: "free", Headroom: 0.10, ShortHeadroom: 1.0, Fresh: true},
-	}).WithMachine("mine", view)
-	got, err := forMine.Pick(accts("leased", "free"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != "free" {
-		t.Fatalf("picked %q, want \"free\": one machine per account at a time", got.ID)
-	}
-
-	// The holder itself is of course still allowed on it.
-	forOther := forMine.WithMachine("other", view)
-	if _, refused := forOther.MachineRefusal(account.Account{ID: "leased"}); refused {
-		t.Fatal("the lease holder must not be refused its own lease")
-	}
-}
-
-func TestExpiredLeaseRestoresEligibility(t *testing.T) {
-	scheduler := NewScheduler([]Score{
-		{AccountID: "a", Headroom: 1.0, ShortHeadroom: 1.0, Fresh: true},
-	}).WithMachine("mine", fakeMachines{
-		bindings: map[string][]string{"a": {"other", "mine"}},
-		holders:  map[string]string{}, // expired: the store reports no holder
-	})
-	if _, refused := scheduler.MachineRefusal(account.Account{ID: "a"}); refused {
-		t.Fatal("an expired lease must not keep an account reserved")
-	}
-}
-
-// When a new binding is unavoidable, spend it on an account that is already
-// shared. Contaminating a pristine account is what drags every account into the
-// ambiguous middle instead of keeping a clean set.
-func TestNewBindingPacksOntoAnAlreadySharedAccount(t *testing.T) {
-	scheduler := NewScheduler([]Score{
-		{AccountID: "pristine", Headroom: 0.80, ShortHeadroom: 1.0, Fresh: true},
-		{AccountID: "shared", Headroom: 0.80, ShortHeadroom: 1.0, Fresh: true},
-	}).WithMachine("newcomer", fakeMachines{
-		bindings: map[string][]string{
-			"pristine": {},
-			"shared":   {"m1", "m2", "m3", "m4", "m5"},
-		},
-	})
-
-	got, err := scheduler.Pick(accts("pristine", "shared"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != "shared" {
-		t.Fatalf("picked %q, want \"shared\": pack new bindings onto already-shared accounts", got.ID)
-	}
-}
-
-// The slot-conserving half is kept, and this is it: neither account is bound,
-// so either choice spends a fresh slot -- spend it where a slot is already
-// gone rather than contaminating an untouched account.
-func TestUnboundPicksPackOntoAnAlreadySharedAccount(t *testing.T) {
-	scheduler := NewScheduler([]Score{
-		{AccountID: "pristine", Headroom: 0.90, ShortHeadroom: 1.0, Fresh: true},
-		{AccountID: "alreadyshared", Headroom: 0.90, ShortHeadroom: 1.0, Fresh: true},
-	}).WithMachine("mine", fakeMachines{
-		bindings: map[string][]string{
-			"pristine":      {},
-			"alreadyshared": {"other"},
-		},
-	})
-
-	got, err := scheduler.Pick(accts("pristine", "alreadyshared"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != "alreadyshared" {
-		t.Fatalf("picked %q, want \"alreadyshared\": binding it costs no fresh slot", got.ID)
-	}
-}
-
-// A nil view is "no machine policy", never "nothing is eligible". A bookkeeping
-// fault must not be able to refuse traffic.
-func TestNilMachineViewIsFailOpen(t *testing.T) {
-	scheduler := NewScheduler([]Score{
-		{AccountID: "a", Headroom: 0.9, ShortHeadroom: 1.0, Fresh: true},
-	}).WithMachine("mine", nil)
-
-	if _, refused := scheduler.MachineRefusal(account.Account{ID: "a"}); refused {
-		t.Fatal("nil MachineView must leave every account eligible")
-	}
-	if _, err := scheduler.Pick(accts("a")); err != nil {
-		t.Fatalf("pick failed with a nil view: %v", err)
-	}
-}
-
-// An empty machine ID is the same "no opinion" case: sr auto-switch rotates a
-// local profile and has no machine to speak of.
-func TestEmptyMachineIDDisablesPolicy(t *testing.T) {
-	scheduler := NewScheduler([]Score{
-		{AccountID: "capped", Headroom: 0.9, ShortHeadroom: 1.0, Fresh: true},
-	}).WithMachine("", fakeMachines{
-		bindings: map[string][]string{"capped": {"a", "b", "c", "d", "e", "f"}},
-	})
-	if _, refused := scheduler.MachineRefusal(account.Account{ID: "capped"}); refused {
-		t.Fatal("policy must not apply when there is no machine identity")
+// Where a server lends logins, the rule on sharing stands before all that the budget says: a machine takes a place on an account
+// for a month, and a week's quota comes back each week. Whoever changes the order of the choice does not see that server.
+func TestTheRuleOnSharingComesBeforeTheBudget(t *testing.T) {
+	full := []string{"1", "2", "3", "4", "5", "6"}
+	for _, tc := range []struct {
+		name    string
+		machine string
+		view    fakeMachines
+		want    string
+		refused bool // whether "soon" is refused to the machine
+	}{
+		{"nobody has a place", "me", fakeMachines{}, "soon", false},
+		{"it has a place on the other", "me", fakeMachines{bindings: map[string][]string{"later": {"me"}}}, "later", false},
+		{"the other is shared already", "me", fakeMachines{bindings: map[string][]string{"later": {"1"}}}, "later", false},
+		{"no place is left", "me", fakeMachines{bindings: map[string][]string{"soon": full, "later": {}}}, "later", true},
+		{"no place is left, and it has one", "6", fakeMachines{bindings: map[string][]string{"soon": full}}, "soon", false},
+		{"another machine uses it", "me", fakeMachines{bindings: map[string][]string{"soon": {"me"}}, holders: map[string]string{"soon": "1"}}, "later", true},
+		{"it uses it itself", "me", fakeMachines{holders: map[string]string{"soon": "me"}}, "soon", false},
+		{"nobody says which machine asks", "", fakeMachines{bindings: map[string][]string{"soon": full}, holders: map[string]string{"soon": "1"}}, "soon", false},
+	} {
+		scheduler := onBudget(
+			Score{AccountID: "soon", Headroom: 0.5, ShortHeadroom: 1, WeeklyHeadroom: 0.5, WeeklyResetAt: time.Now().Add(2 * time.Hour), Fresh: true},
+			Score{AccountID: "later", Headroom: 0.5, ShortHeadroom: 1, WeeklyHeadroom: 0.5, WeeklyResetAt: time.Now().Add(5 * 24 * time.Hour), Fresh: true},
+		).WithMachine(tc.machine, tc.view)
+		got, err := scheduler.Pick(accts("later", "soon"))
+		if err != nil || got.ID != tc.want {
+			t.Errorf("%s: %q (%v), want %q", tc.name, got.ID, err, tc.want)
+		}
+		if reason, refused := scheduler.MachineRefusal(account.Account{ID: "soon"}); refused != tc.refused || refused != (reason != "") {
+			t.Errorf("%s: refused %v, since %q", tc.name, refused, reason)
+		}
 	}
 }

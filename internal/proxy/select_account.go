@@ -20,7 +20,11 @@ type accountSelectionOptions struct {
 	ignoreForcedAccount  bool
 	oauthOnly, keysOnly  bool
 	without              map[string]struct{} // accounts that are not to be chosen, by ID
-	preferredAccountID   string
+	// loan is a choice for a borrower. It takes a place under the rule on
+	// sharing once the login works (accountToLend), and goes by that rule only
+	// where it is enforced.
+	loan               bool
+	preferredAccountID string
 	// pendingSessionCommit is set when an existing sticky assignment is
 	// provisionally rerouted. Request-serving callers commit it only after the
 	// replacement account succeeds; nil preserves eager assignment for direct
@@ -181,12 +185,9 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 	if poolModel != "" && s.Logger != nil && base.HasModelPool(poolModel) {
 		s.Logger.Debug("model quota pool matched", "agent", agentType, "model", model, "pool", selectacct.ModelKey(poolModel))
 	}
-	// Machine identity for the sharing policy. On a loopback daemon this is
-	// always 127.0.0.1 and the policy is inert; behind a tailnet it is the
-	// peer's stable per-node address, which is the only field that
-	// discriminates between clients.
+	// The address is what tells the machines apart, for the rule on sharing.
 	machineID := ""
-	if s.MachinePolicy.Active() && r != nil {
+	if r != nil && (!options.loan || s.MachinePolicy.Enforcing()) {
 		machineID = clientRemoteIP(r)
 	}
 	// ForModel, WithReserves, ScoreKey session counts, live counts and the
@@ -406,42 +407,10 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		}
 		account = placement.Account
 	}
-	// Machine-sharing policy. Selection sorts refused accounts last rather than
-	// dropping them, so a refusal here means every candidate was refused.
-	//
-	// Unlike the scheduler's usage view -- which is a hint and must never gate,
-	// because stale scores produced bogus "no usable accounts" 503s -- binding
-	// and lease state is local, authoritative, and cheap to read. It can gate.
-	// But only in enforce mode, and only after a week of observation.
-	if reason, refused := scheduler.MachineRefusal(account); refused {
-		if s.Logger != nil {
-			s.Logger.Info("machine sharing decision",
-				"mode", string(s.MachinePolicy.Mode),
-				"enforced", s.MachinePolicy.Enforcing(),
-				"machine", machineID,
-				"account", account.ID,
-				"provider", string(account.Provider),
-				"reason", reason,
-			)
-		}
-		if s.MachinePolicy.Enforcing() {
-			return accounts.Account{}, sessionID, userEmail,
-				fmt.Errorf("no account available to this machine: %s", reason)
-		}
-	}
-	// Record real usage, not considered options: this renews the lease and
-	// refreshes or creates the binding. A side request is served, not placed,
-	// so it binds nothing.
-	if s.MachinePolicy.Active() && machineID != "" && !options.sideChannel {
-		if isNew := s.MachinePolicy.Note(account.Provider, account.ID, machineID); isNew && s.Logger != nil {
-			s.Logger.Info("machine bound to account",
-				"machine", machineID,
-				"account", account.ID,
-				"provider", string(account.Provider),
-				"bindings", len(s.MachinePolicy.Bindings(account.Provider, account.ID)),
-				"cap", selectacct.MaxMachinesPerAccount,
-			)
-		}
+	// Unlike the scheduler's usage view, a hint that must never gate since stale
+	// scores made bogus 503s, the record of machines is this server's own.
+	if err := s.share(account, machineID, !options.sideChannel && !options.loan); err != nil {
+		return accounts.Account{}, sessionID, userEmail, err
 	}
 	// Pick only lands on an evicted account when nothing else is left. A spent
 	// Claude window is refused outright; so, for every provider, is an account
@@ -676,16 +645,6 @@ func (s Server) selectionSchedulerFrom(base selectacct.Scheduler, poolModel, mac
 		// activeSessionCountsByAccount stays for the pool board, which looks
 		// counts up by account ID.
 		scheduler = scheduler.WithLiveSessionCounts(SchedulerActiveSessionCounts(s.Sessions, s.ActiveSessions))
-	}
-	// The machine term is gated HERE rather than at each call site, because a
-	// caller that passes a machine ID the policy does not honour silently
-	// re-arms a ranking term the router will not apply. That is exactly what
-	// happened the first time: routing set the ID only when the policy was
-	// active, the board passed clientRemoteIP unconditionally, and the board
-	// went back to ranking on bindings that routing had stopped consulting --
-	// a fresh divergence inside the change meant to end divergences.
-	if !s.MachinePolicy.Active() {
-		machineID = ""
 	}
 	return scheduler.
 		WithBudgets(s.budgets(poolModel, time.Now())).

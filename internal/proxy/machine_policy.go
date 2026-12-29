@@ -2,63 +2,44 @@ package proxy
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"sync"
 	"time"
 
 	"github.com/discordwell/subrouter/account"
+	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
-// Machine-sharing policy: how many distinct machines may use one account, and
-// how many may use it at once.
+// The rule on how many machines may share an account (--sharing-policy), for a server that lends logins. A borrower calls the
+// provider itself, so the provider sees each of them at an address of its own, and one subscription at many addresses reads as an
+// account that is passed around:
 //
-// A pooled subscription reached by many machines simultaneously is the pattern
-// that reads as account sharing. Two rules address it:
+//   - selectacct.MaxMachinesPerAccount machines at most use an account within bindingWindow, and
+//   - one machine at a time, until leaseIdleTTL after its last request.
 //
-//   - a rolling-window cap on distinct machines per account
-//     (selectacct.MaxMachinesPerAccount)
-//   - one machine per account at a time
+// One machine may use many accounts. No request waits for the disk here, but for one that takes a new place.
 //
-// A machine may hold many accounts at once; that is ordinary parallelism and is
-// explicitly allowed. It is concurrent MULTI-MACHINE use of a single account
-// that this prevents.
-//
-// PERFORMANCE CONSTRAINT, learned the hard way in this codebase: nothing here
-// may touch the filesystem on the request path. `.WithLiveSessionCounts()`
-// added a flock plus a full re-parse of sessions.json to every proxied request,
-// and that store is never pruned, so it degrades as it grows. Bindings are held
-// in memory and written only when a genuinely new machine appears; leases are
-// in memory and never written at all.
+// 2026-12-29: it stays, and refuses nobody until somebody turns it on. A host of several teams is who will need it.
 
-// MachinePolicyMode selects how far the policy goes.
+// MachinePolicyMode is what --sharing-policy says.
 type MachinePolicyMode string
 
 const (
-	// MachinePolicyOff disables machine accounting entirely.
-	MachinePolicyOff MachinePolicyMode = "off"
-	// MachinePolicyObserve evaluates and logs decisions but routes as before.
-	// This is the default: arming enforcement without first reading a week of
-	// real decisions is how a too-short idle TTL becomes an outage.
-	MachinePolicyObserve MachinePolicyMode = "observe"
-	// MachinePolicyEnforce refuses routes the policy rejects.
+	MachinePolicyOff     MachinePolicyMode = "off"
+	MachinePolicyObserve MachinePolicyMode = "observe" // refuses nothing, and logs what it would have refused
 	MachinePolicyEnforce MachinePolicyMode = "enforce"
 )
 
 const (
-	// bindingWindow is the rolling period over which distinct machines count.
 	bindingWindow = 30 * 24 * time.Hour
-	// leaseIdleTTL is how long an account stays reserved to a machine after
-	// its last request. The only value here that can manufacture a refusal:
-	// too short loses an account mid-conversation, too long parks one behind a
-	// crashed client.
+	// leaseIdleTTL is the one figure that can make a refusal: too short, and a machine loses its account in the middle of a chat;
+	// too long, and a client that crashed keeps one.
 	leaseIdleTTL = 10 * time.Minute
-	// bindingFlushInterval bounds how often a last-seen refresh reaches disk.
-	// New bindings are written immediately; keeping an existing binding warm is
-	// not worth a write per request.
+	// bindingFlushInterval is how often a machine that is known already is written down as seen.
 	bindingFlushInterval = 5 * time.Minute
 )
 
@@ -68,205 +49,134 @@ type machineBinding struct {
 	LastSeen  time.Time `json:"lastSeen"`
 }
 
-// MachinePolicy implements selectacct.MachineView over a binding file and an
-// in-memory lease table.
-//
-// Every read path is best-effort: a fault yields "no constraint" rather than
-// "deny". A bookkeeping bug must never be able to refuse traffic — the router
-// refusing while every account has quota is already a known failure in this
-// project's history.
+// MachinePolicy is the record of one pool: which machines use its accounts. Nil is no rule. A record that cannot be read is an
+// empty one, since a fault in the bookkeeping must never refuse a turn.
 type MachinePolicy struct {
-	Mode MachinePolicyMode
-
-	// issuesCredentials records whether this daemon can hand a credential to
-	// another machine. It gates the whole policy, and that gate is the point:
-	// see NewMachinePolicy.
-	issuesCredentials bool
-
+	mode MachinePolicyMode
 	path string
 
-	mu        sync.Mutex
-	bindings  map[string][]machineBinding // selectacct.ScoreKey -> bindings
-	leases    map[string]machineBinding   // selectacct.ScoreKey -> current holder
-	dirty     bool
-	lastFlush time.Time
+	mu       sync.Mutex
+	bindings map[string][]machineBinding // by selectacct.ScoreKey, the oldest first
+	holders  map[string]machineBinding   // which machine uses an account now, in memory alone
+	saved    time.Time
 }
 
-// NewMachinePolicy loads (or starts) the binding store beside the other daemon
-// state. A load failure is not fatal: the policy starts empty and permissive,
-// which keeps a corrupt file from taking the pool down.
-//
-// issuesCredentials must be true only where a credential can actually LEAVE
-// this daemon -- today, multi-tenant lease issuance. The whole policy is inert
-// otherwise, and that is a correctness requirement rather than an optimisation.
-//
-// A forwarding daemon calls the provider itself: every client's traffic egresses
-// from ONE IP, so the provider sees one machine per account no matter how many
-// clients there are. The machine ID recorded here is then clientRemoteIP -- an
-// internal tailnet address the provider never observes -- and the binding table
-// counts something that does not exist upstream. Measured on the live box: 1728
-// consecutive Claude requests, all `upstream=api.anthropic.com`, all
-// `remote_addr=100.64.10.3`, zero leases issued.
-//
-// That mattered because bindings are not merely bookkeeping -- being bound is a
-// RANKING PREFERENCE. With one machine and a cap of six, no binding could ever
-// approach the limit it exists to protect, yet "this machine is already bound to
-// it" still outranked an account inside its weekly roll window: budget that
-// expires either way lost to inertia, and lost to it circularly, since an
-// account is bound precisely because it was picked before.
-//
-// Under leasing the premise holds again: the borrowing machine calls the
-// provider directly and IS a distinct source IP, which is why this is gated
-// rather than deleted.
-func NewMachinePolicy(stateDir string, mode MachinePolicyMode, issuesCredentials bool) *MachinePolicy {
-	policy := &MachinePolicy{
-		Mode:              mode,
-		issuesCredentials: issuesCredentials,
-		path:              filepath.Join(stateDir, "machine-bindings.json"),
-		bindings:          map[string][]machineBinding{},
-		leases:            map[string]machineBinding{},
+// NewMachinePolicy opens the record in stateDir. There is no rule where the server lends no login: it sends every turn itself then,
+// so the provider sees one machine however many clients there are, and a preference for the accounts that a client had before would
+// only leave a week that is about to end unspent.
+func NewMachinePolicy(stateDir string, mode MachinePolicyMode, lends bool) *MachinePolicy {
+	if !lends || mode == MachinePolicyOff {
+		return nil
 	}
-	policy.loadBestEffort()
-	return policy
+	p := &MachinePolicy{mode: mode, path: filepath.Join(stateDir, "machine-bindings.json"), holders: map[string]machineBinding{}}
+	if body, err := os.ReadFile(p.path); err != nil || json.Unmarshal(body, &p.bindings) != nil || p.bindings == nil {
+		p.bindings = map[string][]machineBinding{}
+	}
+	return p
 }
 
-func (p *MachinePolicy) loadBestEffort() {
-	body, err := os.ReadFile(p.path)
-	if err != nil {
-		return
+// forTenant is the same rule with a record of its own in dir: two teams may each have an account of one name.
+func (p *MachinePolicy) forTenant(dir string) *MachinePolicy {
+	if p == nil {
+		return nil
 	}
-	var stored map[string][]machineBinding
-	if err := json.Unmarshal(body, &stored); err != nil {
-		return
-	}
-	p.bindings = stored
-	p.pruneLocked(time.Now())
-}
-
-// pruneLocked drops bindings whose last use falls outside the window. Without
-// this the cap ratchets: slots consumed months ago would never come back and
-// the pool would slowly refuse everything.
-func (p *MachinePolicy) pruneLocked(now time.Time) {
-	cutoff := now.Add(-bindingWindow)
-	for key, list := range p.bindings {
-		kept := list[:0]
-		for _, binding := range list {
-			if binding.LastSeen.After(cutoff) {
-				kept = append(kept, binding)
-			}
-		}
-		if len(kept) == 0 {
-			delete(p.bindings, key)
-			continue
-		}
-		p.bindings[key] = kept
-	}
+	return NewMachinePolicy(dir, p.mode, true)
 }
 
 // Bindings implements selectacct.MachineView.
-func (p *MachinePolicy) Bindings(provider account.Provider, accountID string) []string {
-	if p == nil || p.Mode == MachinePolicyOff {
+func (p *MachinePolicy) Bindings(provider account.Provider, accountID string) (machines []string) {
+	if p == nil {
 		return nil
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	now := time.Now()
-	cutoff := now.Add(-bindingWindow)
-	var out []string
 	for _, binding := range p.bindings[selectacct.ScoreKey(provider, accountID)] {
-		if binding.LastSeen.After(cutoff) {
-			out = append(out, binding.MachineID)
+		if time.Since(binding.LastSeen) < bindingWindow {
+			machines = append(machines, binding.MachineID)
 		}
 	}
-	sort.Strings(out)
-	return out
+	return machines
 }
 
-// LeaseHolder implements selectacct.MachineView. Expiry is lazy: an expired
-// lease simply reports no holder, so a crashed machine releases its accounts
-// without anyone sweeping.
+// LeaseHolder implements selectacct.MachineView.
 func (p *MachinePolicy) LeaseHolder(provider account.Provider, accountID string) (string, bool) {
-	if p == nil || p.Mode == MachinePolicyOff {
+	if p == nil {
 		return "", false
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	lease, ok := p.leases[selectacct.ScoreKey(provider, accountID)]
-	if !ok || time.Since(lease.LastSeen) > leaseIdleTTL {
+	holder, held := p.holders[selectacct.ScoreKey(provider, accountID)]
+	if !held || time.Since(holder.LastSeen) > leaseIdleTTL {
 		return "", false
 	}
-	return lease.MachineID, true
+	return holder.MachineID, true
 }
 
-// Note records that machineID actually used this account: it renews the lease
-// and refreshes (or creates) the binding. Call it AFTER a route is chosen, so
-// the stores describe real usage rather than considered options.
-//
-// Returns true when this created a new binding — the caller logs those, because
-// each one spends a slot for a month and they should be rare enough to read.
-func (p *MachinePolicy) Note(provider account.Provider, accountID, machineID string) bool {
-	// Active(), not just the mode: a daemon that cannot hand out credentials
-	// must not accumulate bindings either. Writing them would leave a table
-	// that looks authoritative, silently re-arms the preference the moment
-	// anything consults it, and grows a file nothing prunes.
-	if !p.Active() || machineID == "" {
+// Note takes down that a machine uses an account, and says whether that took a new place, which is gone for a month.
+func (p *MachinePolicy) Note(provider account.Provider, accountID, machineID string) (taken bool) {
+	if p == nil || machineID == "" {
 		return false
 	}
-	key := selectacct.ScoreKey(provider, accountID)
-	now := time.Now()
-
 	p.mu.Lock()
 	defer p.mu.Unlock()
-
-	p.leases[key] = machineBinding{MachineID: machineID, LastSeen: now}
-
-	list := p.bindings[key]
-	for i := range list {
-		if list[i].MachineID == machineID {
-			list[i].LastSeen = now
-			p.bindings[key] = list
-			p.dirty = true
-			p.flushIfDueLocked(now)
-			return false
+	key, now := selectacct.ScoreKey(provider, accountID), time.Now()
+	p.holders[key] = machineBinding{MachineID: machineID, LastSeen: now}
+	taken = true
+	for i, binding := range p.bindings[key] {
+		if binding.MachineID == machineID {
+			p.bindings[key][i].LastSeen, taken = now, false
 		}
 	}
-	p.bindings[key] = append(list, machineBinding{MachineID: machineID, FirstSeen: now, LastSeen: now})
-	p.dirty = true
-	// A new binding is the expensive event; persist it immediately rather than
-	// waiting for the throttle, so a restart cannot silently free a slot.
-	p.saveLocked(now)
-	return true
-}
-
-func (p *MachinePolicy) flushIfDueLocked(now time.Time) {
-	if !p.dirty || now.Sub(p.lastFlush) < bindingFlushInterval {
-		return
+	if taken {
+		p.bindings[key] = append(p.bindings[key], machineBinding{MachineID: machineID, FirstSeen: now, LastSeen: now})
 	}
-	p.saveLocked(now)
+	if taken || now.Sub(p.saved) >= bindingFlushInterval {
+		p.saveLocked(now)
+	}
+	return taken
 }
 
-// saveLocked writes atomically. Only the daemon writes this file, so a mutex is
-// sufficient and no flock is needed — unlike sessions.json, which the CLI also
-// touches.
+// saveLocked writes the record, without the places whose month is over. No other process writes it.
 func (p *MachinePolicy) saveLocked(now time.Time) {
-	p.pruneLocked(now)
-	body, err := json.MarshalIndent(p.bindings, "", "  ")
-	if err != nil {
-		return
+	for key, all := range p.bindings {
+		kept := all[:0]
+		for _, binding := range all {
+			if now.Sub(binding.LastSeen) < bindingWindow {
+				kept = append(kept, binding)
+			}
+		}
+		if p.bindings[key] = kept; len(kept) == 0 {
+			delete(p.bindings, key)
+		}
 	}
-	if fsutil.WriteFileAtomic(p.path, body, 0o600) != nil {
-		return
+	if body, err := json.MarshalIndent(p.bindings, "", "  "); err == nil && fsutil.WriteFileAtomic(p.path, body, 0o600) == nil {
+		p.saved = now
 	}
-	p.dirty = false
-	p.lastFlush = now
 }
 
-// Enforcing reports whether refusals should actually take effect.
-func (p *MachinePolicy) Enforcing() bool {
-	return p != nil && p.Mode == MachinePolicyEnforce
-}
+// Enforcing is whether the rule refuses, and does not only watch.
+func (p *MachinePolicy) Enforcing() bool { return p != nil && p.mode == MachinePolicyEnforce }
 
-// Active reports whether the policy should be consulted at all.
-func (p *MachinePolicy) Active() bool {
-	return p != nil && p.Mode != MachinePolicyOff && p.issuesCredentials
+// share applies the rule to the account that was chosen for a machine. Its error is a refusal, which only an enforced rule gives.
+// The choice puts the accounts that are refused last, so where the one at the top is, all are. binds is false for a request that
+// is served and takes no place.
+func (s Server) share(account accounts.Account, machineID string, binds bool) error {
+	if s.MachinePolicy == nil || machineID == "" {
+		return nil
+	}
+	log := func(message string, more ...any) {
+		if s.Logger != nil {
+			s.Logger.Info(message, append([]any{"machine", machineID, "account", account.ID, "provider", string(account.Provider)}, more...)...)
+		}
+	}
+	if reason, refused := (selectacct.Scheduler{}).WithMachine(machineID, s.MachinePolicy).MachineRefusal(account); refused {
+		log("machine sharing decision", "mode", string(s.MachinePolicy.mode), "enforced", s.MachinePolicy.Enforcing(), "reason", reason)
+		if s.MachinePolicy.Enforcing() {
+			return fmt.Errorf("no account available to this machine: %s", reason)
+		}
+	}
+	if binds && s.MachinePolicy.Note(account.Provider, account.ID, machineID) {
+		log("machine bound to account", "bindings", len(s.MachinePolicy.Bindings(account.Provider, account.ID)), "cap", selectacct.MaxMachinesPerAccount)
+	}
+	return nil
 }

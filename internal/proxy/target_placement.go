@@ -250,37 +250,12 @@ func (s Server) selectTargetedAccount(provider accounts.Provider, agentType, ses
 	}); err != nil {
 		return refuse(verdict.Reason, false, &verdict)
 	}
-	// The machine-sharing policy, exactly as the selection tail applies it:
-	// logged always, refusing only when enforcing.
-	if reason, refused := scheduler.MachineRefusal(target); refused {
-		if s.Logger != nil {
-			s.Logger.Info("machine sharing decision",
-				"mode", string(s.MachinePolicy.Mode),
-				"enforced", s.MachinePolicy.Enforcing(),
-				"machine", machineID,
-				"account", target.ID,
-				"provider", string(target.Provider),
-				"reason", reason,
-			)
-		}
-		if s.MachinePolicy.Enforcing() {
-			return refuse(targetRefusedMachinePolicy, continuing, &verdict)
-		}
+	if s.share(target, machineID, !options.sideChannel) != nil {
+		return refuse(targetRefusedMachinePolicy, continuing, &verdict)
 	}
 	if options.sideChannel {
 		// Served on the target and placed nowhere: no pin, no binding.
 		return target, sessionID, userEmail, nil
-	}
-	if s.MachinePolicy.Active() && machineID != "" {
-		if isNew := s.MachinePolicy.Note(target.Provider, target.ID, machineID); isNew && s.Logger != nil {
-			s.Logger.Info("machine bound to account",
-				"machine", machineID,
-				"account", target.ID,
-				"provider", string(target.Provider),
-				"bindings", len(s.MachinePolicy.Bindings(target.Provider, target.ID)),
-				"cap", selectacct.MaxMachinesPerAccount,
-			)
-		}
 	}
 	if pinned {
 		// Already here: keep UpdatedAt tracking use, as sticky reuse does,

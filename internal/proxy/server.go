@@ -108,9 +108,8 @@ type Server struct {
 	// It is intentionally distinct from AdminToken, which can read operational
 	// state and transcripts.
 	AccountImportToken string
-	// MachinePolicy caps how many distinct machines may share one account and
-	// keeps one machine on an account at a time. Nil or off means no policy,
-	// which is the fail-open direction.
+	// MachinePolicy is the rule on how many machines may share an account. Nil
+	// is none.
 	MachinePolicy *MachinePolicy
 	// AccountReserves holds back a fraction of an account's WEEKLY budget from
 	// the pool, keyed by bare account ID. Meant for the one account a person
