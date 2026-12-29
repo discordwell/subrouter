@@ -9,6 +9,7 @@ $ sr config   [exit 0]
     listen DAEMON config.json
     claude_socket $HOME/claude.sock config.json
     identity a1 config.json
+    claim_resets false config.json
     accounts.a1 turns 30 config.json
     accounts.a2 keep 0.1 config.json
     accounts.a9 pinned_only config.json
