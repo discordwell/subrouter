@@ -129,7 +129,7 @@ func TestTranscodeBedrockToSSE(t *testing.T) {
 	stream := append(append(append([]byte{}, start...), delta...), stop...)
 
 	rec := httptest.NewRecorder()
-	result := transcodeBedrockToSSE(rec, bytes.NewReader(stream), nil, "", "")
+	result := transcodeBedrock(rec, bytes.NewReader(stream), nil, "", "")
 	out := rec.Body.String()
 	if !strings.Contains(out, "event: message_start\ndata: {") {
 		t.Fatalf("missing message_start SSE frame:\n%s", out)

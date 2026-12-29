@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -108,66 +107,6 @@ func (r *AccountRef) keyedAPIUsageStatus(ctx context.Context, stored accounts.St
 		}
 	}
 	return status
-}
-
-func (s Server) withKeyedProviderHealth(ctx context.Context, statuses []AccountUsageStatus) []AccountUsageStatus {
-	out := append([]AccountUsageStatus(nil), statuses...)
-	byID := make(map[string]accounts.Account)
-	for _, account := range s.accountListContext(ctx) {
-		byID[account.ID] = account
-	}
-	client := &http.Client{Timeout: 6 * time.Second}
-	if s.AccountRef != nil && s.AccountRef.client != nil {
-		client = s.AccountRef.client
-	} else if s.Transport != nil {
-		client.Transport = s.Transport
-	}
-
-	var wg sync.WaitGroup
-	for i := range out {
-		i := i
-		status := out[i]
-		if status.AuthMode != accounts.AuthModeAPIKey {
-			continue
-		}
-		requestedEntry, ok := keyedProviderForName(string(status.Provider))
-		if !ok {
-			continue
-		}
-		owner := accountProviderFor(requestedEntry.Provider)
-		healthEntry, ok := keyedProviderFor(owner)
-		if !ok {
-			continue
-		}
-		out[i].Provider = owner
-		if strings.TrimSpace(out[i].PlanType) == "" {
-			out[i].PlanType = healthEntry.PlanLabel
-		}
-		out[i].ProviderHealth = "not checked"
-		out[i].ProviderEndpoints = ProviderEndpoints(requestedEntry.Provider)
-		account, ok := byID[status.ID]
-		if !ok || strings.TrimSpace(account.Token) == "" || healthEntry.Upstream == nil {
-			continue
-		}
-		upstream := healthEntry.Upstream(s, account.AuthMode)
-		if upstream == nil || ProviderHealthURL(healthEntry.Provider, upstream.String()) == "" {
-			continue
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			probeCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
-			defer cancel()
-			state, models := ProbeProviderKey(probeCtx, client, healthEntry.Provider, upstream.String(), account.Token)
-			if state == "" {
-				return
-			}
-			out[i].ProviderHealth = state
-			out[i].ProviderModels = &models
-		}()
-	}
-	wg.Wait()
-	return out
 }
 
 // keyOutOfMoney is whether the vendor says with an error that a key has no money

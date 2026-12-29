@@ -397,9 +397,6 @@ func TestBedrockConfigConfiguredRequiresRegionsAndSources(t *testing.T) {
 	if (&BedrockConfig{Regions: []string{"us-east-1"}}).configured() {
 		t.Fatal("config without sources should not be configured")
 	}
-	if got := (&BedrockConfig{Regions: []string{"us-west-2"}, Credentials: staticBedrockCreds()}).primaryRegion(); got != "us-west-2" {
-		t.Fatalf("primaryRegion = %q, want us-west-2", got)
-	}
 }
 
 func TestBedrockHandlerLogsClientAttributionOnThrottle(t *testing.T) {

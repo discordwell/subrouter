@@ -843,10 +843,10 @@ func TestSRQwenLoginPreparesBrowserAuthAndStoresIdentity(t *testing.T) {
 	if command.name != "bl" || !slices.Equal(command.args, wantArgs) {
 		t.Fatalf("Bailian command = %q %v", command.name, command.args)
 	}
-	if got := agentqwen.ConsoleAccount("qwen-token:work"); got != "person@example.com" {
+	if got := agentqwen.ConsoleAccountIn(agentqwen.DefaultConsoleRoot(), "qwen-token:work"); got != "person@example.com" {
 		t.Fatalf("console account = %q", got)
 	}
-	body, err := os.ReadFile(agentqwen.ConsoleConfigPath("qwen-token:work"))
+	body, err := os.ReadFile(agentqwen.ConsoleConfigPathIn(agentqwen.DefaultConsoleRoot(), "qwen-token:work"))
 	if err != nil {
 		t.Fatal(err)
 	}

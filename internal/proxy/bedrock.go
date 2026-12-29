@@ -314,7 +314,7 @@ func (s Server) claudeFableBedrockResponse(ctx context.Context, body []byte) (*h
 				// fails now and the client gets an in-band retryable error
 				// instead of a dead connection.
 				watchdog := newBedrockIdleWatchdogReader(io.MultiReader(bytes.NewReader(peeked), body), body, claudeFableBedrockStreamIdleTimeout, claudeFableBedrockStreamIdleTimeout)
-				result := transcodeBedrockToSSESince(pw, watchdog, s.Logger, streamSource, streamRegion, streamStarted, commitReason, commitAt)
+				result := transcodeBedrockToSSE(pw, watchdog, s.Logger, streamSource, streamRegion, streamStarted, commitReason, commitAt)
 				watchdog.stop()
 				_ = body.Close()
 				_ = pw.Close()
@@ -592,13 +592,6 @@ func (s Server) signAndForwardBedrockWithSource(ctx context.Context, source Bedr
 
 func (cfg *BedrockConfig) configured() bool {
 	return len(cfg.regions()) > 0 && len(cfg.sources()) > 0
-}
-
-func (cfg *BedrockConfig) primaryRegion() string {
-	if len(cfg.Regions) == 0 {
-		return ""
-	}
-	return cfg.Regions[0]
 }
 
 func (cfg *BedrockConfig) regions() []string {
@@ -1108,15 +1101,9 @@ func bedrockRetryBackoff(ctx context.Context, attempt int) bool {
 // SSE, which is what a Claude client on the OAuth path expects. It also extracts
 // token usage for cost tracking and reports stream anomalies. w may be an
 // http.ResponseWriter (flushed per event) or a plain writer like an io.Pipe
-// (each Write hands the event to the reader directly).
-func transcodeBedrockToSSE(w io.Writer, src io.Reader, logger *slog.Logger, bedrockSource, region string) bedrockStreamResult {
-	return transcodeBedrockToSSESince(w, src, logger, bedrockSource, region, time.Now(), "", 0)
-}
-
-// transcodeBedrockToSSESince is transcodeBedrockToSSE with an explicit stream
-// start time, so elapsed_ms in the death logs is stream-relative (including
-// time spent in the pre-commit peek) rather than transcode-relative.
-func transcodeBedrockToSSESince(w io.Writer, src io.Reader, logger *slog.Logger, bedrockSource, region string, started time.Time, commitReason string, commitAt time.Duration) bedrockStreamResult {
+// (each Write hands the event to the reader directly). started is when the
+// stream began, so elapsed_ms in the death logs counts the pre-commit peek too.
+func transcodeBedrockToSSE(w io.Writer, src io.Reader, logger *slog.Logger, bedrockSource, region string, started time.Time, commitReason string, commitAt time.Duration) bedrockStreamResult {
 	flusher, _ := w.(http.Flusher)
 	var scanner bedrockFrameScanner
 	var used tokencount.Reader

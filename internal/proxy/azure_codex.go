@@ -201,10 +201,6 @@ type attemptBudget struct {
 	claudeThirdPartyKeyOnly atomic.Bool
 }
 
-func newAttemptBudget(retries int) *attemptBudget {
-	return newAttemptBudgetWithQuota(retries, retries)
-}
-
 func newAttemptBudgetWithQuota(retries, quotaRetries int) *attemptBudget {
 	budget := &attemptBudget{}
 	budget.remaining.Store(int64(retries))
@@ -477,15 +473,6 @@ func azureCodexPayload(body []byte, deployment, cacheKey string) (map[string]jso
 		delete(payload, field)
 	}
 	return payload, nil
-}
-
-// azureCodexBody is azureCodexPayload encoded.
-func azureCodexBody(body []byte, deployment, cacheKey string) ([]byte, error) {
-	payload, err := azureCodexPayload(body, deployment, cacheKey)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(payload)
 }
 
 // azureCodexRejectedField reads the field an Azure 400 names as the problem.
@@ -1284,17 +1271,6 @@ func sseEventData(event []byte) []byte {
 		data = append(data, bytes.TrimSpace(value)...)
 	}
 	return data
-}
-
-// sseEventHasType reports whether an SSE data payload is the named event.
-func sseEventHasType(payload []byte, eventType string) bool {
-	var event struct {
-		Type string `json:"type"`
-	}
-	if json.Unmarshal(payload, &event) != nil {
-		return false
-	}
-	return event.Type == eventType
 }
 
 // azureCodexPoolFailed reports whether a pool response is a failure worth

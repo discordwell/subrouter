@@ -44,7 +44,7 @@ func TestFetchUsageAndSubscription(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
 	})}
 
-	usage, err := FetchUsage(context.Background(), client, "qwen-token:work")
+	usage, err := FetchUsageIn(context.Background(), client, DefaultConsoleRoot(), "qwen-token:work")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestFetchUsageAndSubscription(t *testing.T) {
 	if usage.Weekly == nil || usage.Weekly.UsedPercent != 25 || usage.Weekly.ResetAfterSeconds <= 0 {
 		t.Fatalf("weekly usage = %+v", usage.Weekly)
 	}
-	subscription, err := FetchSubscription(context.Background(), client, "qwen-token:work")
+	subscription, err := FetchSubscriptionIn(context.Background(), client, DefaultConsoleRoot(), "qwen-token:work")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +311,7 @@ func TestConsoleAccountRejectsTerminalControl(t *testing.T) {
 func TestConsoleLoginConfigIsIsolatedAndStripsTemporaryKey(t *testing.T) {
 	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 	accountID := "qwen-token:work"
-	if err := PrepareConsoleLogin(accountID, "model-secret", "https://example.test/v1"); err != nil {
+	if err := PrepareConsoleLoginIn(DefaultConsoleRoot(), accountID, "model-secret", "https://example.test/v1"); err != nil {
 		t.Fatal(err)
 	}
 	config := readTestConsoleConfig(t, accountID)
@@ -320,7 +320,7 @@ func TestConsoleLoginConfigIsIsolatedAndStripsTemporaryKey(t *testing.T) {
 	}
 	config["access_token"] = "console-secret"
 	writeTestConsoleConfig(t, accountID, config)
-	if err := FinishConsoleLogin(accountID); err != nil {
+	if err := FinishConsoleLoginIn(DefaultConsoleRoot(), accountID); err != nil {
 		t.Fatal(err)
 	}
 	config = readTestConsoleConfig(t, accountID)
@@ -330,20 +330,20 @@ func TestConsoleLoginConfigIsIsolatedAndStripsTemporaryKey(t *testing.T) {
 	if config["access_token"] != "console-secret" {
 		t.Fatal("console token was not preserved")
 	}
-	if err := SetConsoleAccount(accountID, "person@example.com"); err != nil {
+	if err := SetConsoleAccountIn(DefaultConsoleRoot(), accountID, "person@example.com"); err != nil {
 		t.Fatal(err)
 	}
-	if got := ConsoleAccount(accountID); got != "person@example.com" {
+	if got := ConsoleAccountIn(DefaultConsoleRoot(), accountID); got != "person@example.com" {
 		t.Fatalf("console account = %q", got)
 	}
-	if err := SetConsoleAccount(accountID, ""); err != nil {
+	if err := SetConsoleAccountIn(DefaultConsoleRoot(), accountID, ""); err != nil {
 		t.Fatal(err)
 	}
-	if got := ConsoleAccount(accountID); got != "" {
+	if got := ConsoleAccountIn(DefaultConsoleRoot(), accountID); got != "" {
 		t.Fatalf("empty label should clear stale identity, got %q", got)
 	}
-	other := ConsoleConfigPath("qwen-token:other")
-	if other == ConsoleConfigPath(accountID) || filepath.Dir(other) == filepath.Dir(ConsoleConfigPath(accountID)) {
+	other := ConsoleConfigPathIn(DefaultConsoleRoot(), "qwen-token:other")
+	if other == ConsoleConfigPathIn(DefaultConsoleRoot(), accountID) || filepath.Dir(other) == filepath.Dir(ConsoleConfigPathIn(DefaultConsoleRoot(), accountID)) {
 		t.Fatal("different accounts must use different console profiles")
 	}
 }
@@ -363,14 +363,14 @@ func TestPrepareConsoleLoginCannotReuseStaleAccessToken(t *testing.T) {
 	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 	accountID := "qwen-token:work"
 	writeTestConsoleConfig(t, accountID, map[string]any{"access_token": "stale-console-token"})
-	if err := PrepareConsoleLogin(accountID, "model-secret", "https://example.test/v1"); err != nil {
+	if err := PrepareConsoleLoginIn(DefaultConsoleRoot(), accountID, "model-secret", "https://example.test/v1"); err != nil {
 		t.Fatal(err)
 	}
 	config := readTestConsoleConfig(t, accountID)
 	if _, ok := config["access_token"]; ok {
 		t.Fatal("prepare retained a stale console access token")
 	}
-	if err := FinishConsoleLogin(accountID); err == nil {
+	if err := FinishConsoleLoginIn(DefaultConsoleRoot(), accountID); err == nil {
 		t.Fatal("login without a newly issued console token was accepted")
 	}
 	config = readTestConsoleConfig(t, accountID)
@@ -433,21 +433,21 @@ func TestConsoleScopeRootsDoNotExposeOrCollideOnScope(t *testing.T) {
 
 func writeTestConsoleConfig(t *testing.T, accountID string, config map[string]any) {
 	t.Helper()
-	if err := os.MkdirAll(ConsoleConfigDir(accountID), 0o700); err != nil {
+	if err := os.MkdirAll(ConsoleConfigDirIn(DefaultConsoleRoot(), accountID), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	body, err := json.Marshal(config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(ConsoleConfigPath(accountID), body, 0o600); err != nil {
+	if err := os.WriteFile(ConsoleConfigPathIn(DefaultConsoleRoot(), accountID), body, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func readTestConsoleConfig(t *testing.T, accountID string) map[string]any {
 	t.Helper()
-	body, err := os.ReadFile(ConsoleConfigPath(accountID))
+	body, err := os.ReadFile(ConsoleConfigPathIn(DefaultConsoleRoot(), accountID))
 	if err != nil {
 		t.Fatal(err)
 	}

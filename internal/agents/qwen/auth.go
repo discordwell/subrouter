@@ -58,13 +58,6 @@ func (l *consoleCredentialLock) Close() error {
 	return err
 }
 
-// PrepareConsoleLogin temporarily gives Bailian CLI the selected account's
-// model key. Alibaba uses it to associate the browser login with the purchased
-// Token Plan; FinishConsoleLogin removes it again after OAuth completes.
-func PrepareConsoleLogin(accountID, apiKey, baseURL string) error {
-	return PrepareConsoleLoginIn(DefaultConsoleRoot(), accountID, apiKey, baseURL)
-}
-
 func PrepareConsoleLoginIn(root, accountID, apiKey, baseURL string) error {
 	lock, err := lockConsoleCredential(root, accountID)
 	if err != nil {
@@ -92,12 +85,6 @@ func PrepareConsoleLoginIn(root, accountID, apiKey, baseURL string) error {
 	return writeRawConsoleConfigIn(root, accountID, config)
 }
 
-// FinishConsoleLogin removes the temporary model credential and verifies that
-// the browser flow left a reusable console access token behind.
-func FinishConsoleLogin(accountID string) error {
-	return FinishConsoleLoginIn(DefaultConsoleRoot(), accountID)
-}
-
 func FinishConsoleLoginIn(root, accountID string) error {
 	lock, err := lockConsoleCredential(root, accountID)
 	if err != nil {
@@ -122,11 +109,6 @@ func FinishConsoleLoginIn(root, accountID string) error {
 		return err
 	}
 	return nil
-}
-
-// StripTemporaryLoginKey is safe to call after a failed or interrupted login.
-func StripTemporaryLoginKey(accountID string) error {
-	return StripTemporaryLoginKeyIn(DefaultConsoleRoot(), accountID)
 }
 
 func StripTemporaryLoginKeyIn(root, accountID string) error {
@@ -169,10 +151,6 @@ type ConsoleCredential struct {
 	Account            string `json:"account,omitempty"`
 }
 
-func ExportConsoleCredential(accountID string) (ConsoleCredential, error) {
-	return ExportConsoleCredentialIn(DefaultConsoleRoot(), accountID)
-}
-
 func ExportConsoleCredentialIn(root, accountID string) (ConsoleCredential, error) {
 	lock, err := lockConsoleCredential(root, accountID)
 	if err != nil {
@@ -197,10 +175,6 @@ func exportConsoleCredentialUnlockedIn(root, accountID string) (ConsoleCredentia
 		ConsoleSwitchAgent: config.ConsoleSwitchAgent,
 		Account:            ConsoleAccountIn(root, accountID),
 	}, nil
-}
-
-func SaveConsoleCredential(accountID string, credential ConsoleCredential) error {
-	return SaveConsoleCredentialIn(DefaultConsoleRoot(), accountID, credential)
 }
 
 func SaveConsoleCredentialIn(root, accountID string, credential ConsoleCredential) error {
@@ -237,12 +211,6 @@ func saveConsoleCredentialUnlockedIn(root, accountID string, credential ConsoleC
 	return syncConsoleCredentialDurably(root, accountID)
 }
 
-// SetConsoleAccount stores a user-facing sign-in label separately from the
-// Bailian-managed credential file, which does not expose the login email.
-func SetConsoleAccount(accountID, label string) error {
-	return SetConsoleAccountIn(DefaultConsoleRoot(), accountID, label)
-}
-
 func SetConsoleAccountIn(root, accountID, label string) error {
 	lock, err := lockConsoleCredential(root, accountID)
 	if err != nil {
@@ -277,10 +245,6 @@ func setConsoleAccountUnlockedIn(root, accountID, label string) error {
 	return fsutil.WriteFileAtomic(path, body, 0o600)
 }
 
-func ConsoleAccount(accountID string) string {
-	return ConsoleAccountIn(DefaultConsoleRoot(), accountID)
-}
-
 func ConsoleAccountIn(root, accountID string) string {
 	body, err := os.ReadFile(filepath.Join(ConsoleConfigDirIn(root, accountID), "metadata.json"))
 	if err != nil {
@@ -291,10 +255,6 @@ func ConsoleAccountIn(root, accountID string) string {
 		return ""
 	}
 	return strings.TrimSpace(metadata.Account)
-}
-
-func readRawConsoleConfig(accountID string) (map[string]any, error) {
-	return readRawConsoleConfigIn(DefaultConsoleRoot(), accountID)
 }
 
 func readRawConsoleConfigIn(root, accountID string) (map[string]any, error) {
@@ -315,10 +275,6 @@ func readExistingRawConsoleConfigIn(root, accountID string) (map[string]any, err
 		return nil, fmt.Errorf("parse Qwen console credential: %w", err)
 	}
 	return config, nil
-}
-
-func writeRawConsoleConfig(accountID string, config map[string]any) error {
-	return writeRawConsoleConfigIn(DefaultConsoleRoot(), accountID, config)
 }
 
 func writeRawConsoleConfigIn(root, accountID string, config map[string]any) error {
@@ -356,10 +312,6 @@ func writeRawConsoleConfigIn(root, accountID string, config map[string]any) erro
 		return err
 	}
 	return os.Rename(tmpPath, filepath.Join(dir, "config.json"))
-}
-
-func RemoveConsoleCredential(accountID string) error {
-	return RemoveConsoleCredentialIn(DefaultConsoleRoot(), accountID)
 }
 
 func RemoveConsoleCredentialIn(root, accountID string) error {

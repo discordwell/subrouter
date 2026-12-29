@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -94,11 +93,8 @@ func TestConfiguredProviderRoutesEndToEnd(t *testing.T) {
 	if got := filterAccountsForProvider(aliasAccounts, accounts.Provider("acme-relay")); len(got) != 1 || got[0].Provider != accounts.Provider("acme-relay") {
 		t.Fatalf("alias-stored accounts = %+v, want one canonical provider account", got)
 	}
-	statuses := server.withKeyedProviderHealth(context.Background(), []AccountUsageStatus{{
-		AccountStatus: AccountStatus{ID: "acme-relay:main", Provider: accounts.Provider("acme-relay"), AuthMode: accounts.AuthModeAPIKey},
-	}})
-	if len(statuses) != 1 || !slices.Equal(statuses[0].ProviderEndpoints, []string{"/acme-relay"}) {
-		t.Fatalf("declared-provider endpoints = %+v, want /acme-relay", statuses)
+	if got := ProviderEndpoints("acme-relay"); !slices.Equal(got, []string{"/acme-relay"}) {
+		t.Fatalf("declared-provider endpoints = %v, want /acme-relay", got)
 	}
 }
 
@@ -209,34 +205,6 @@ func TestUsageStatusProbesKeyThroughConfiguredUpstream(t *testing.T) {
 	}
 	if got := healthRequests.Load(); got != 1 {
 		t.Fatalf("configured upstream health requests = %d, want 1", got)
-	}
-}
-
-func TestKeyedProviderHealthPreservesSpecificPlan(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"data":[]}`))
-	}))
-	defer upstream.Close()
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := Server{
-		Accounts: []accounts.Account{{
-			ID: "qwen-token:main", Provider: accounts.ProviderQwenToken,
-			AuthMode: accounts.AuthModeAPIKey, Token: "test-provider-key",
-		}},
-		QwenTokenUpstream: upstreamURL,
-	}
-	statuses := server.withKeyedProviderHealth(t.Context(), []AccountUsageStatus{{
-		AccountStatus: AccountStatus{
-			ID: "qwen-token:main", Provider: accounts.ProviderQwenToken,
-			AuthMode: accounts.AuthModeAPIKey,
-		},
-		PlanType: "Pro",
-	}})
-	if len(statuses) != 1 || statuses[0].PlanType != "Pro" {
-		t.Fatalf("enriched plan = %+v, want Pro", statuses)
 	}
 }
 

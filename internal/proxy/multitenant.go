@@ -363,7 +363,6 @@ func (m *MultiTenant) newTenantServer(ctx context.Context, t tenant.Tenant) (*Se
 		// the singleton CLI slot at an unused tenant-local path so it can never
 		// inherit the host user's global Kimi login.
 		Path:       filepath.Join(kimiDir, "cli-disabled.json"),
-		KimiHome:   kimiDir,
 		ManagedDir: kimiDir,
 	}
 	ref, err := OpenAccountRefWithSources(ctx, codexStore, claudeStore, client, []OAuthAccountSource{kimiStore})

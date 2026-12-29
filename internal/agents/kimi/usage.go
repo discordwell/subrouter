@@ -161,10 +161,3 @@ func kimiWindowDuration(window quotaWindow) (int64, string, bool) {
 	}
 	return int64(duration / time.Second), label, true
 }
-
-func max(a, b int64) int64 {
-	if a > b {
-		return a
-	}
-	return b
-}

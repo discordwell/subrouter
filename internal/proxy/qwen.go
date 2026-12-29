@@ -97,12 +97,3 @@ func saveQwenConsoleCredentialMutation(
 	}
 	return restoreTenantQwenConsoleDurably(ref.qwenRoot(), accountID, credential, syncAccountStateDir)
 }
-
-func qwenPlanProvider(provider accounts.Provider) bool {
-	switch provider {
-	case accounts.ProviderQwen, accounts.ProviderQwenToken, accounts.ProviderQwenAnthropic:
-		return true
-	default:
-		return false
-	}
-}

@@ -27,9 +27,9 @@ func TestProbeProviderKeyDoesNotForwardCredentialsAcrossRedirects(t *testing.T) 
 	}))
 	defer provider.Close()
 
-	state, models := ProbeProviderKey(context.Background(), provider.Client(), accounts.ProviderKimi, provider.URL, "test-secret")
-	if state != "http 302" || models != -1 {
-		t.Fatalf("redirect response classified as state=%q models=%d", state, models)
+	probe := ProbeProviderKeyStatus(context.Background(), provider.Client(), accounts.ProviderKimi, provider.URL, "test-secret")
+	if probe.State != "http 302" || probe.Models != -1 {
+		t.Fatalf("redirect response classified as state=%q models=%d", probe.State, probe.Models)
 	}
 	if redirectTargetHit.Load() {
 		t.Fatal("provider credential probe followed a redirect")

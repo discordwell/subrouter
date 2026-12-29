@@ -99,7 +99,6 @@ func (s Server) handleUsageStatus(w http.ResponseWriter, r *http.Request) {
 			},
 		})
 	}
-	out = s.withKeyedProviderHealth(r.Context(), out)
 	writeJSON(w, s.withCodexCapacityMarks(s.withClaudeCostTiers(withResetsAsOfNow(s.withSessionCounts(s.withRequestTimeExhaustionWindows(out))))))
 }
 
