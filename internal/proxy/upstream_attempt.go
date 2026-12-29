@@ -42,8 +42,6 @@ type upstreamAttempt struct {
 	budget *attemptBudget
 	// getBody returns a fresh copy of the buffered client body.
 	getBody func() (io.ReadCloser, error)
-	// uploads spaces out this request's large uploads; nil does not.
-	uploads *uploadSlots
 	// forwarded is a turn that a peer daemon forwarded (nonzero X-Pool-Hop).
 	forwarded bool
 
@@ -176,9 +174,6 @@ func (t inflightAttemptTransport) RoundTrip(req *http.Request) (*http.Response, 
 		progress.at(phaseAdmission, account.ID)
 		base = progressTransport{base: base, progress: progress}
 	}
-	if t.attempt.uploads != nil {
-		base = uploadSlotTransport{base: base, slots: t.attempt.uploads}
-	}
 	if t.attempt.server.ErrorEvents != nil {
 		// Every physical attempt passes here once, so each failed attempt of
 		// a retried request is recorded against the account that answered.
@@ -243,7 +238,7 @@ func (t inflightAttemptTransport) RoundTrip(req *http.Request) (*http.Response, 
 // wholeBodyTransport waits until all of a turn that a front brings is here. Opened
 // earlier, the request to the provider has a head and no body for as long as the
 // client's line needs, and the provider closes such a connection after 15 seconds
-// (upstreamIdleCloseAfter). It would hold an upload slot for that time too.
+// (upstreamIdleCloseAfter).
 type wholeBodyTransport struct{ base http.RoundTripper }
 
 func (t wholeBodyTransport) RoundTrip(req *http.Request) (*http.Response, error) {

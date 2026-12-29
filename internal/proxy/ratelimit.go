@@ -14,11 +14,8 @@ import (
 
 // Rate limiting for the PUBLIC listener.
 //
-// The tailnet substituted for this and there is nothing in the tree: no
-// limiter, no per-IP or per-token counter, and subrouter never emits a 429 of
-// its own. The only global control is replayablePostUploadLimiter, a size-4
-// channel, which one caller can stall process-wide. On a public endpoint that
-// absence is a direct cost-amplification path against pooled subscriptions.
+// Whoever holds a token could else spend the pool's subscriptions as fast as it
+// can ask.
 //
 // KEYED ON THE TOKEN FIRST. The bearer is the actual principal; the source IP is
 // a fallback for callers that present none, and it is shared by everyone behind

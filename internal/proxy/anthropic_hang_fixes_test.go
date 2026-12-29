@@ -3,10 +3,8 @@ package proxy
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -17,49 +15,12 @@ import (
 
 // The outbound transport streams responses, so it must not have an overall
 // deadline — but the wait for response headers has to be bounded, or an
-// upstream that accepts a request and goes silent holds the client request,
-// its goroutine, and its upload slot forever.
+// upstream that accepts a request and goes silent holds the client request and
+// its goroutine forever.
 func TestOutboundTransportBoundsResponseHeaderWait(t *testing.T) {
 	transport := NewOutboundTransport()
 	if transport.ResponseHeaderTimeout <= 0 {
 		t.Fatal("outbound transport has no ResponseHeaderTimeout; a header blackhole hangs requests forever")
-	}
-}
-
-// While no upload slot is free, an ordinary turn passes and a large one waits
-// (#268).
-func TestSmallPostsNeedNoUploadSlot(t *testing.T) {
-	transport := uploadSlotTransport{
-		base: proxyRoundTripFunc(func(*http.Request) (*http.Response, error) {
-			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
-		}),
-		slots: newUploadSlots(0, time.Minute),
-	}
-	for size, want := range map[int]error{2: nil, largeUploadMinBytes: context.DeadlineExceeded} {
-		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-		defer cancel()
-		post := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(strings.Repeat("x", size)))
-		if _, err := transport.RoundTrip(post.WithContext(ctx)); !errors.Is(err, want) {
-			t.Errorf("a POST of %d bytes with no slot free ended with %v, want %v", size, err, want)
-		}
-	}
-}
-
-// A large POST gives its slot back once its body is uploaded, not when the
-// answer is over, so a slow turn cannot block another upload (#588).
-func TestLargePostGivesItsUploadSlotBackBeforeTheResponse(t *testing.T) {
-	slots := newUploadSlots(1, time.Minute)
-	transport := uploadSlotTransport{slots: slots, base: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		during := len(slots.slots)
-		_, err := io.Copy(io.Discard, req.Body)
-		if after := len(slots.slots); during != 1 || after != 0 {
-			t.Errorf("%d slots are held during the upload and %d after it, want 1 and 0", during, after)
-		}
-		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, err
-	})}
-	body := strings.NewReader(strings.Repeat("x", largeUploadMinBytes))
-	if _, err := transport.RoundTrip(httptest.NewRequest(http.MethodPost, "/v1/messages", body)); err != nil {
-		t.Fatal(err)
 	}
 }
 
