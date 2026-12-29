@@ -53,6 +53,7 @@ func TestOnlyAnotherSubrouterIsToldWhatSubrouterReads(t *testing.T) {
 		}
 		r, client := opusHandlerRequest(t, "s1", `{"model":"claude-opus-5-5","messages":[]}`), httptest.NewRecorder()
 		saysInternal(r.Header, "claude-opus-5-5")
+		r.Header.Set(remotePoolHopHeader, "1") // as if another daemon had sent it here
 		server.Handler().ServeHTTP(client, r)
 		told := internalHeaders(sent)
 		if client.Code != http.StatusOK || sent.Get("X-Claude-Code-Session-Id") != "said" || (len(told) > 0) != row.chain || row.chain && (sent.Get("X-Subrouter-Agent") != "claude" || sent.Get("X-Subrouter-Session") != "s1") {
