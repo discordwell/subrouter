@@ -2,369 +2,29 @@ package proxy
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/servicequotas"
+	sqtypes "github.com/aws/aws-sdk-go-v2/service/servicequotas/types"
+
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/models"
 )
-
-func TestServeClaudeFableFallbackViaAPIKey(t *testing.T) {
-	var captured *http.Request
-	var capturedBody string
-	rt := bedrockRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		captured = req
-		b, _ := io.ReadAll(req.Body)
-		capturedBody = string(b)
-		return &http.Response{
-			StatusCode: 200,
-			Body:       io.NopCloser(strings.NewReader(`{"type":"message","usage":{"output_tokens":3}}`)),
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-		}, nil
-	})
-	s := Server{ClaudeFableAPIKey: "sk-ant-fable-key", Transport: rt}
-
-	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"claude-fable-5","context_management":{"edits":[]},"max_tokens":8,"messages":[]}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer oauth-should-be-dropped")
-	rec := httptest.NewRecorder()
-
-	if !s.serveClaudeFableFallback(rec, req) {
-		t.Fatal("expected fable request to be handled")
-	}
-	if rec.Code != 200 {
-		t.Fatalf("status = %d", rec.Code)
-	}
-	if captured == nil {
-		t.Fatal("no upstream request captured")
-	}
-	if captured.URL.String() != "https://api.anthropic.com/v1/messages" {
-		t.Fatalf("upstream URL = %q", captured.URL.String())
-	}
-	if captured.Header.Get("X-Api-Key") != "sk-ant-fable-key" {
-		t.Fatalf("x-api-key = %q, want the fable key", captured.Header.Get("X-Api-Key"))
-	}
-	if captured.Header.Get("Authorization") != "" {
-		t.Fatalf("Authorization should be dropped, got %q", captured.Header.Get("Authorization"))
-	}
-	if strings.Contains(capturedBody, "context_management") {
-		t.Fatalf("context_management not stripped from forwarded body: %s", capturedBody)
-	}
-}
-
-// Bedrock comes before the paid key, which takes the turn whatever Bedrock fails
-// with. Without a key, Bedrock's refusal is the answer.
-func TestThePaidRoutesOfFableInTheirOrder(t *testing.T) {
-	answer := func(status int) *http.Response {
-		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{"type":"message"}`)), Header: http.Header{"Content-Type": {"application/json"}}}
-	}
-	for _, row := range []struct {
-		bedrock int // 0: no connection
-		key     string
-		want    int
-		keyUsed bool
-	}{
-		{200, "key", 200, false},
-		{429, "key", 200, true},
-		{503, "key", 200, true},
-		{500, "key", 200, true},
-		{403, "key", 200, true},
-		{0, "key", 200, true},
-		{429, "", 429, false},
-	} {
-		keyUsed := false
-		s := fableStreamTestServer(func(*http.Request) (*http.Response, error) {
-			if row.bedrock == 0 {
-				return nil, errors.New("connection reset by peer")
-			}
-			return answer(row.bedrock), nil
-		})
-		s.ClaudeFableAPIKey, s.Transport = row.key, bedrockRoundTripFunc(func(*http.Request) (*http.Response, error) {
-			keyUsed = true
-			return answer(200), nil
-		})
-		req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader("{}"))
-		resp, ok := s.claudeFableFallbackResponse(req, []byte(`{"model":"claude-fable-5","max_tokens":8,"messages":[]}`))
-		if !ok {
-			t.Errorf("Bedrock %d, key %q: no answer", row.bedrock, row.key)
-			continue
-		}
-		resp.Body.Close()
-		if resp.StatusCode != row.want || keyUsed != row.keyUsed {
-			t.Errorf("Bedrock %d, key %q: %d, the key was used: %v", row.bedrock, row.key, resp.StatusCode, keyUsed)
-		}
-	}
-}
-
-// The Bedrock fallback serves the Fable version that the client asked for, in one
-// piece or as a stream, and the cost log names that model at its own prices.
-func TestServeClaudeFableFallbackServesTheRequestedFableModel(t *testing.T) {
-	million := bedrockUsage{InputTokens: 1_000_000, OutputTokens: 1_000_000}
-	for _, row := range []struct {
-		asked, served string
-		stream        bool
-	}{
-		{"claude-fable-5-2[1m]", "us.anthropic.claude-fable-5-2", false},
-		{"claude-fable-5-1", "us.anthropic.claude-fable-5-1", false},
-		{"us.anthropic.claude-fable-5-2", "us.anthropic.claude-fable-5-2", false},
-		{"fable", bedrockFable, false},
-		{"claude-fable-5-2[1m]", "us.anthropic.claude-fable-5-2", true},
-	} {
-		var path string
-		s := fableStreamTestServer(func(req *http.Request) (*http.Response, error) {
-			path = req.URL.Path
-			body, kind := []byte(`{"type":"message","usage":{"input_tokens":1000000,"output_tokens":1000000}}`), "application/json"
-			if row.stream {
-				kind = "application/vnd.amazon.eventstream"
-				body = append(buildEventStreamFrame(t, `{"type":"message_start","message":{"usage":{"input_tokens":1000000}}}`),
-					buildEventStreamFrame(t, `{"type":"message_delta","usage":{"output_tokens":1000000}}`)...)
-			}
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Header: http.Header{"Content-Type": {kind}}}, nil
-		})
-		s.Bedrock.CostLogPath = filepath.Join(t.TempDir(), "bedrock-cost.jsonl")
-		req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(fmt.Sprintf(`{"model":%q,"stream":%v,"max_tokens":8,"messages":[]}`, row.asked, row.stream)))
-		rec := httptest.NewRecorder()
-		if !s.serveClaudeFableFallback(rec, req) || rec.Code != http.StatusOK || row.stream != strings.Contains(rec.Body.String(), "event: message_delta") {
-			t.Fatalf("%s: not served (status %d, body %q)", row.asked, rec.Code, rec.Body.String())
-		}
-		way := map[bool]string{false: "/invoke", true: "/invoke-with-response-stream"}[row.stream]
-		if want := "/model/" + row.served + way; path != want {
-			t.Errorf("%s: Bedrock was asked at %q, want %q", row.asked, path, want)
-		}
-		// A stream's record is written after its last byte.
-		var record bedrockCostRecord
-		for deadline := time.Now().Add(5 * time.Second); record.Model == "" && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-			raw, _ := os.ReadFile(s.Bedrock.CostLogPath)
-			_ = json.Unmarshal(bytes.TrimSpace(raw), &record)
-		}
-		if want := million.costUSD(row.served); record.Model != row.served || record.CostUSD != want || want == 0 {
-			t.Errorf("%s: the cost log says %q at $%v, want %q at $%v", row.asked, record.Model, record.CostUSD, row.served, want)
-		}
-	}
-}
-
-// AWS has a quota for each version of a model. Until 2026-12-29 a throttled
-// Fable 5.2 raised that of Fable 5, and stayed throttled.
-func TestABedrockThrottleOnFable52NamesItAndRaisesItsOwnQuota(t *testing.T) {
-	quotas := &mockServiceQuotas{current: 200_000}
-	var logs bytes.Buffer
-	s := Server{
-		Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})),
-		Bedrock: &BedrockConfig{
-			Regions: []string{"us-east-1"},
-			Sources: []BedrockCredentialSource{{Name: "aw0", Credentials: staticBedrockCreds(), Bumper: newTestBumper(quotas)}},
-			Transport: bedrockRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-				return &http.Response{
-					StatusCode: http.StatusTooManyRequests,
-					Body:       io.NopCloser(strings.NewReader(`{"message":"Too many tokens, please wait before trying again."}`)),
-					Header:     http.Header{"Content-Type": []string{"application/json"}},
-				}, nil
-			}),
-		},
-	}
-	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader("{}"))
-	resp, ok := s.claudeFableFallbackResponse(req, []byte(`{"model":"claude-fable-5-2[1m]","max_tokens":8,"messages":[]}`))
-	if !ok || resp.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("ok=%v resp=%v; want Bedrock's 429 as the chain's answer", ok, resp)
-	}
-	resp.Body.Close()
-	if !strings.Contains(logs.String(), "model=us.anthropic.claude-fable-5-2 ") {
-		t.Fatalf("logs:\n%s\nwant the throttle logged against us.anthropic.claude-fable-5-2", logs.String())
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		quotas.mu.Lock()
-		codes := append([]string(nil), quotas.codes...)
-		quotas.mu.Unlock()
-		if len(codes) > 0 {
-			for _, code := range codes {
-				if code != "L-7358FD01" {
-					t.Fatalf("quota codes = %v, want only Fable 5.2's L-7358FD01", codes)
-				}
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("no quota increase requested for the throttled Fable 5.2 request")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-func TestUsageLimitRetryTransportClaudeFableFallsBackAfterPoolExhausted(t *testing.T) {
-	server, store := claudeFailoverServer(t)
-	if _, err := store.Put("claude", "session-fable", "cooked@example.com", ""); err != nil {
-		t.Fatal(err)
-	}
-	// Every OAuth account is genuinely out of quota.
-	stub := &stubRoundTripper{responses: func(req *http.Request) *http.Response {
-		h := http.Header{}
-		h.Set("Anthropic-Ratelimit-Unified-Status", "rejected")
-		return &http.Response{
-			StatusCode: http.StatusTooManyRequests,
-			Body:       io.NopCloser(strings.NewReader(`{"type":"error","error":{"type":"rate_limit_error","message":"Error"}}`)),
-			Header:     h,
-		}
-	}}
-	bedrockRT := bedrockRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(strings.NewReader(`{"type":"message","usage":{"output_tokens":3}}`)),
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-		}, nil
-	})
-	server.Bedrock = &BedrockConfig{
-		Regions:   []string{"us-east-1"},
-		Sources:   []BedrockCredentialSource{{Name: "aw0", Credentials: staticBedrockCreds()}},
-		Transport: bedrockRT,
-	}
-	fableBody := []byte(`{"model":"claude-fable-5","max_tokens":8,"messages":[]}`)
-	req, err := http.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages", bytes.NewReader(fableBody))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(fableBody)), nil }
-	req.Header.Set("Authorization", "Bearer tok-cooked")
-	transport := usageLimitRetryTransport{
-		base:        stub,
-		server:      &server,
-		provider:    accounts.ProviderClaude,
-		agent:       "claude",
-		session:     "session-fable",
-		account:     "cooked@example.com",
-		method:      http.MethodPost,
-		path:        "/v1/messages",
-		maxAttempts: 4,
-		fableFallback: func() (*http.Response, bool) {
-			return server.claudeFableFallbackResponse(req, fableBody)
-		},
-	}
-	response, err := transport.RoundTrip(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200 from bedrock after pool exhausted", response.StatusCode)
-	}
-	if stub.calls != 2 {
-		t.Fatalf("pool attempts = %d, want 2 (both OAuth accounts tried before fallback)", stub.calls)
-	}
-	body, _ := io.ReadAll(response.Body)
-	if !strings.Contains(string(body), `"type":"message"`) {
-		t.Fatalf("fallback body = %q, want bedrock message", body)
-	}
-}
-
-func TestOauthRetryCandidateSkipsAPIKeyAccountsWhenOAuthOnly(t *testing.T) {
-	server, _ := claudeFailoverServer(t)
-	server.Accounts = append(server.Accounts, accounts.Account{
-		ID: "apikey-fallback", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeAPIKey, Token: "sk-ant-pool-key",
-	})
-	tried := map[string]struct{}{
-		"cooked@example.com": {},
-		"fresh@example.com":  {},
-	}
-	if _, err := server.oauthRetryCandidate(t.Context(), accounts.ProviderClaude, "claude", "s", "", "", tried, true, false); err == nil {
-		t.Fatal("oauthOnly must not hand out the API-key pool account")
-	}
-	account, err := server.oauthRetryCandidate(t.Context(), accounts.ProviderClaude, "claude", "s", "", "", tried, false, false)
-	if err != nil {
-		t.Fatalf("non-oauthOnly retry should use the API-key account: %v", err)
-	}
-	if account.AuthMode != accounts.AuthModeAPIKey {
-		t.Fatalf("account = %+v, want the API-key fallback", account)
-	}
-}
-
-// Bedrock refuses fields and tools that Claude Code sends to Anthropic (a 400,
-// "context_management: Extra inputs are not permitted", seen live), and each such
-// turn went past it to the paid key. Its cache is asked for an hour.
-func TestWhatBedrockIsAskedForAFableTurn(t *testing.T) {
-	const search = `{"type":"web_search_20250305","name":"web_search","max_uses":8}`
-	const bash, edit = `{"name":"Bash","input_schema":{"type":"object"}}`, `{"type":"text_editor_20250124","name":"str_replace_editor"}`
-	for _, row := range []struct {
-		fields     string
-		has, lacks []string
-	}{
-		{`"context_management":{"edits":[]}`, []string{"anthropic_version"}, []string{"context_management", "tools"}},
-		{`"tools":[` + search + `,` + bash + `,` + edit + `]`, []string{`"Bash"`, "text_editor_20250124"}, []string{"web_search"}},
-		{`"tools":[` + search + `]`, nil, []string{"tools"}},
-		{`"system":[{"type":"text","text":"s","cache_control":{"type":"ephemeral"}}]`, []string{`"ttl":"1h"`}, nil},
-	} {
-		var asked string
-		s := fableStreamTestServer(func(req *http.Request) (*http.Response, error) {
-			b, _ := io.ReadAll(req.Body)
-			asked = string(b)
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"type":"message"}`)), Header: http.Header{"Content-Type": {"application/json"}}}, nil
-		})
-		resp, err := s.claudeFableBedrockResponse(t.Context(), []byte(`{"model":"claude-fable-5","max_tokens":8,"messages":[],`+row.fields+`}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		for _, want := range row.has {
-			if !strings.Contains(asked, want) {
-				t.Errorf("%s: Bedrock is asked without %s: %s", row.fields, want, asked)
-			}
-		}
-		for _, unwanted := range row.lacks {
-			if strings.Contains(asked, unwanted) {
-				t.Errorf("%s: Bedrock is asked with %s: %s", row.fields, unwanted, asked)
-			}
-		}
-	}
-}
-
-// bedrockPrimaryServer builds a Server with the Bedrock gateway configured and
-// FableBedrockPrimary enabled, whose Bedrock upstream returns the given status
-// and body.
-func bedrockPrimaryServer(status int, body string) Server {
-	rt := bedrockRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		return &http.Response{
-			StatusCode: status,
-			Body:       io.NopCloser(strings.NewReader(body)),
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-		}, nil
-	})
-	return Server{
-		MaxBodyBytes:        1 << 20,
-		FableBedrockPrimary: true,
-		Bedrock:             &BedrockConfig{Regions: []string{"us-east-1"}, Credentials: staticBedrockCreds(), Transport: rt},
-	}
-}
-
-// With Bedrock first, its answer is the client's. When it refuses, nothing has been
-// written and the turn's body is whole for the pool.
-func TestServeClaudeFableBedrockPrimary(t *testing.T) {
-	const body = `{"model":"claude-fable-5","max_tokens":8,"messages":[]}`
-	for status, answer := range map[int]string{200: `{"model":"claude-fable-5"}`, 429: `{"message":"Too many requests"}`} {
-		s := bedrockPrimaryServer(status, answer)
-		req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
-		rec := httptest.NewRecorder()
-		if served := s.serveClaudeFableBedrockPrimary(rec, req); served != (status == 200) {
-			t.Fatalf("Bedrock %d: served = %v", status, served)
-		}
-		if status == 200 {
-			if rec.Code != 200 || rec.Body.String() != answer {
-				t.Errorf("the client got %d %q", rec.Code, rec.Body.String())
-			}
-			continue
-		}
-		if left, err := io.ReadAll(req.Body); err != nil || string(left) != body || rec.Body.Len() != 0 {
-			t.Errorf("after the refusal the body is %q (%v), and the client has %q", left, err, rec.Body.String())
-		}
-	}
-}
 
 func fableStreamTestServer(rt bedrockRoundTripFunc) Server {
 	return Server{Bedrock: &BedrockConfig{
@@ -376,15 +36,174 @@ func fableStreamTestServer(rt bedrockRoundTripFunc) Server {
 
 var fableStreamTestBody = []byte(`{"model":"claude-fable-5","stream":true,"max_tokens":8,"messages":[]}`)
 
-// A Bedrock stream that breaks off before the client has read anything that it
-// shows is sent again, unseen. Thinking and a tool's input are kept back for a
-// moment for that. After the first text, or once that moment is over, the client
-// gets the error, since a second try would double what it has shown.
+// handles is what a client gets from a server in a synctest bubble. The front that each server of a test has ends after two
+// minutes, and no bubble ends before.
+func handles(server Server, r *http.Request) *httptest.ResponseRecorder {
+	client := httptest.NewRecorder()
+	server.Handler().ServeHTTP(client, r)
+	time.Sleep(3 * time.Minute)
+	return client
+}
+
+func paidAnswer(status int, kind string, body []byte) *http.Response {
+	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {kind}}, Body: io.NopCloser(bytes.NewReader(body))}
+}
+
+// Who is asked for a Fable turn, in which order: the subscriptions, then Bedrock, then the key that is paid by use, which
+// takes the turn whatever Bedrock fails with. A key of the pool never comes before Bedrock: it costs money too. With
+// Bedrock first, what it refuses comes to the subscriptions as the client sent it. The key's request carries no login of
+// a subscription, and no field that Anthropic takes from subscriptions alone.
+func TestThePaidRoutesOfFableInTheirOrder(t *testing.T) {
+	const body = `{"model":"claude-fable-5", "context_management":{"edits":[]},"max_tokens":8,"messages":[]}`
+	const served = `{"type":"message"}`
+	burst := func() *http.Response { return transientThrottleResponse("allowed", "") }
+	for _, row := range []struct {
+		name    string
+		first   bool                  // Bedrock comes before the subscriptions
+		left    float64               // what the subscriptions have of Fable, as far as one knows
+		pool    func() *http.Response // what they answer; nil: they serve
+		bedrock int                   // what Bedrock answers. 0: no connection
+		key     string
+		status  int
+		asked   string
+	}{
+		{"nobody has Fable left", false, 0, nil, 200, "paid", 200, "bedrock"},
+		{"Bedrock is throttled", false, 0, nil, 429, "paid", 200, "bedrock paid"},
+		{"Bedrock does not like the turn", false, 0, nil, 400, "paid", 200, "bedrock paid"},
+		{"Bedrock cannot be reached", false, 0, nil, 0, "paid", 200, "bedrock paid"},
+		{"there is no key", false, 0, nil, 429, "", 429, "bedrock"},
+		{"every subscription refuses", false, 1, opusRejected429, 200, "paid", 200, "tok-one tok-two bedrock"},
+		{"a burst", false, 1, burst, 200, "paid", 200, "tok-one tok-one tok-one tok-two bedrock"},
+		{"Bedrock is first", true, 1, nil, 200, "paid", 200, "bedrock"},
+		{"Bedrock is first and throttled", true, 1, nil, 429, "paid", 200, "bedrock tok-one"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				server, store, _ := opusPoolServer(t, row.left, 0)
+				if _, err := store.Put("claude", "s", "one@example.com", ""); err != nil {
+					t.Fatal(err)
+				}
+				server.Accounts = append(server.Accounts, accounts.Account{ID: "key", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeAPIKey, Token: "of-the-pool"})
+				server.FableBedrockPrimary, server.ClaudeFableAPIKey = row.first, row.key
+				var asked []string
+				server.Bedrock = fableStreamTestServer(func(*http.Request) (*http.Response, error) {
+					asked = append(asked, "bedrock")
+					if row.bedrock == 0 {
+						return nil, errors.New("connection reset by peer")
+					}
+					return paidAnswer(row.bedrock, "application/json", []byte(served)), nil
+				}).Bedrock
+				server.Transport = bedrockRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+					key, login := r.Header.Get("X-Api-Key"), strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+					asked = append(asked, key+login)
+					sent, _ := io.ReadAll(r.Body)
+					if key != "" && strings.Contains(string(sent), "context_management") || key == "" && string(sent) != body || key != "" && login != "" || r.URL.Path != "/v1/messages" {
+						t.Errorf("%s is sent %s at %s, with %v", key+login, sent, r.URL, r.Header)
+					}
+					if key == "" && row.pool != nil {
+						return row.pool(), nil
+					}
+					return paidAnswer(200, "application/json", []byte(served)), nil
+				})
+				request := opusHandlerRequest(t, "s", body)
+				request.Header.Set("Authorization", "Bearer of-the-client")
+				client := handles(server, request)
+				if got := strings.Join(asked, " "); client.Code != row.status || got != row.asked || client.Body.String() != served {
+					t.Errorf("%d from %q, want %d from %q: %s", client.Code, got, row.status, row.asked, client.Body)
+				}
+			})
+		})
+	}
+}
+
+// Bedrock serves the Fable that the client asked for, in one piece or as a stream, also to a client that speaks Bedrock's
+// own way, and the cost log names that model at its prices: what is kept for an hour costs more than for five minutes.
+func TestBedrockServesTheFableThatWasAskedForAtItsPrice(t *testing.T) {
+	const usage = `{"input_tokens":1000000,"cache_creation_input_tokens":1000000,"cache_creation":{"ephemeral_5m_input_tokens":400000,"ephemeral_1h_input_tokens":600000}`
+	start, end := `{"type":"message_start","message":{"usage":`+usage+`}}}`, `{"type":"message_delta","usage":{"output_tokens":1000000}}`
+	newest, _ := models.Bedrock(models.Fable)
+	for _, row := range []struct {
+		path, asked, served string
+		stream              bool
+	}{
+		{"/v1/messages", "claude-fable-5-2[1m]", "us.anthropic.claude-fable-5-2", false},
+		{"/v1/messages", "claude-fable-5-1", "us.anthropic.claude-fable-5-1", false},
+		{"/v1/messages", "fable", newest, false},
+		{"/v1/messages", "claude-fable-5-2[1m]", "us.anthropic.claude-fable-5-2", true},
+		{"/bedrock/model/us.anthropic.claude-fable-5-1/invoke-with-response-stream", "", "us.anthropic.claude-fable-5-1", true},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			var asked string
+			server, _, _ := opusPoolServer(t, 0, 0)
+			server.Bedrock = fableStreamTestServer(func(r *http.Request) (*http.Response, error) {
+				if asked = r.URL.Path; row.stream {
+					return paidAnswer(200, "application/vnd.amazon.eventstream", append(buildEventStreamFrame(t, start), buildEventStreamFrame(t, end)...)), nil
+				}
+				return paidAnswer(200, "application/json", []byte(`{"type":"message","usage":`+usage+`,"output_tokens":1000000}}`)), nil
+			}).Bedrock
+			server.Bedrock.CostLogPath = filepath.Join(t.TempDir(), "bedrock-cost.jsonl")
+			request := opusHandlerRequest(t, "s", fmt.Sprintf(`{"model":%q,"stream":%v,"max_tokens":8,"messages":[]}`, row.asked, row.stream))
+			request.URL.Path = row.path
+			client := handles(server, request)
+			way := map[bool]string{false: "/invoke", true: "/invoke-with-response-stream"}[row.stream]
+			if want := "/model/" + row.served + way; client.Code != 200 || asked != want {
+				t.Errorf("%s of %q: %d, Bedrock was asked at %q, want %q", row.path, row.asked, client.Code, asked, want)
+			}
+			var record bedrockCostRecord
+			line, _ := os.ReadFile(server.Bedrock.CostLogPath)
+			_ = json.Unmarshal(bytes.TrimSpace(line), &record)
+			p, _, _ := models.PriceOn(record.Model, time.Now().UTC().Format(time.DateOnly))
+			if want := p.New + p.Output + 0.4*p.ShortWrite + 0.6*p.LongWrite; record.Model != row.served || want == 0 || math.Abs(record.CostUSD-want) > 1e-6 {
+				t.Errorf("%s of %q: the cost log says %s, want %s at $%v", row.path, row.asked, line, row.served, want)
+			}
+		})
+	}
+}
+
+// Bedrock refuses fields and tools that Claude Code sends to Anthropic (a 400, "context_management: Extra inputs are not
+// permitted", seen live), and each such turn went past it to the paid key. Its cache is asked for an hour, unless the
+// client named a time; what only looks like that field in the text of a chat stays as it is.
+func TestWhatBedrockIsAskedForAFableTurn(t *testing.T) {
+	const search = `{"type":"web_search_20250305","name":"web_search","max_uses":8}`
+	const bash, edit = `{"name":"Bash","input_schema":{"type":"object"}}`, `{"type":"text_editor_20250124","name":"str_replace_editor"}`
+	const quoted, short = `"text":"\"cache_control\":{\"type\":\"ephemeral\"}"`, `"cache_control":{"type":"ephemeral","ttl":"5m"}`
+	for _, row := range []struct {
+		fields     string
+		has, lacks []string
+	}{
+		{`"context_management":{"edits":[]}`, []string{"anthropic_version"}, []string{"context_management", "tools"}},
+		{`"tools":[` + search + `,` + bash + `,` + edit + `]`, []string{`"Bash"`, "text_editor_20250124"}, []string{"web_search"}},
+		{`"tools":[` + search + `]`, nil, []string{"tools"}},
+		{`"system":[{"type":"text",` + quoted + `,"cache_control":{"type":"ephemeral"}},{"type":"text","text":"s",` + short + `}]`, []string{`"ttl":"1h"`, quoted, short}, nil},
+	} {
+		var asked []byte
+		s := fableStreamTestServer(func(r *http.Request) (*http.Response, error) {
+			asked, _ = io.ReadAll(r.Body)
+			return paidAnswer(200, "application/json", []byte(`{"type":"message"}`)), nil
+		})
+		resp, err := s.claudeFableBedrockResponse(t.Context(), []byte(`{"model":"claude-fable-5","max_tokens":8,"messages":[],`+row.fields+`}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		lacks := func(field string) bool { return !bytes.Contains(asked, []byte(field)) }
+		if slices.ContainsFunc(row.has, lacks) || slices.ContainsFunc(row.lacks, func(field string) bool { return !lacks(field) }) {
+			t.Errorf("%s: Bedrock is asked %s, which should have %q and not %q", row.fields, asked, row.has, row.lacks)
+		}
+	}
+}
+
+// A Bedrock stream that breaks off before the client has read anything that it shows is sent again, unseen. Thinking and a
+// tool's input are kept back for a moment for that, and so is whatever a later model sends that nobody knows. After the
+// first text, or once that moment is over, the client gets the error, since a second try would double what it has shown.
+// A stream that says nothing is given up, but not the last try: a long prompt is silent for minutes, and until 2026-08-26
+// such a turn was never served.
 func TestABedrockStreamThatShedsBeforeContentIsSentAgain(t *testing.T) {
 	const (
 		start   = `{"type":"message_start","message":{"usage":{"input_tokens":4}}}`
 		thinks  = `{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`
 		thought = `{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hmm"}}`
+		unknown = `{"type":"content_block_delta","index":0,"delta":{"type":"redacted_thinking_delta"}}`
 		writes  = `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`
 		text    = `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}`
 		calls   = `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_y","name":"Bash","input":{}}}`
@@ -395,103 +214,148 @@ func TestABedrockStreamThatShedsBeforeContentIsSentAgain(t *testing.T) {
 		stop    = `{"type":"message_stop"}`
 		shed    = `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`
 		wrong   = `{"type":"error","error":{"type":"invalid_request_error","message":"bad"}}`
+		ping    = `{"type":"ping"}`
+		second  = `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"second"}}`
+		long    = 10 * time.Minute
 	)
-	stream := func(events ...string) (all []byte) {
-		for _, event := range events {
-			all = append(all, buildEventStreamFrame(t, event)...)
-		}
-		return all
+	type stream []any // events, and pauses between them
+	good := stream{start, writes, second, stop}
+	var pings, flood stream
+	for range 60 {
+		pings = append(pings, ping, long/60)
 	}
-	good := stream(start, writes, `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"second"}}`, stop)
+	for range 9 {
+		flood = append(flood, `{"type":"ping","x":"`+strings.Repeat("x", 1<<20)+`"}`)
+	}
+	kept := claudeFableBedrockCommitWindow + time.Second // for longer than thinking is kept back, and a tool's input is kept longer
 	for _, row := range []struct {
 		name   string
-		first  []byte
+		first  stream
 		always bool // Bedrock never gets better
-		late   bool // the moment for which it is kept back is over
 		tries  int
 		status int
 		has    []string
 	}{
-		{"late: the thinking that came is out", stream(start, thinks, thought, shed), false, true, 1, 200, []string{"hmm", "overloaded_error"}},
-		{"late, but nothing was thought yet", stream(start, thinks, shed), false, true, 2, 200, []string{"second"}},
-		{"at once", stream(shed), false, false, 2, 200, []string{"second"}},
-		{"at once, each time", stream(shed), true, false, claudeFableBedrockStreamAttempts, 503, []string{"overloaded_error"}},
-		{"a throttle of AWS", buildBedrockExceptionFrame(t, "throttlingException", `{"message":"Too many requests"}`), false, false, 2, 200, []string{"second"}},
-		{"after the start", stream(start, shed), false, false, 2, 200, []string{"second"}},
-		{"after a block began", stream(start, thinks, shed), false, false, 2, 200, []string{"second"}},
-		{"in early thinking", stream(start, thinks, thought, thought, shed), false, false, 2, 200, []string{"second"}},
-		{"after an empty first piece", stream(start, calls, primes, shed), false, false, 2, 200, []string{"second"}},
-		{"in a tool's input", stream(start, calls, input, shed), false, false, 2, 200, []string{"second"}},
-		{"after text", stream(start, writes, text, shed), false, false, 1, 200, []string{"hi", "overloaded_error"}},
-		{"the request is wrong", stream(wrong), false, false, 1, 503, []string{"invalid_request_error"}},
-		{"not at all: a tool is called", stream(start, calls, input, closes, ends, stop), false, false, 1, 200, []string{"toolu_y", `{\"command\":\"ls\"}`, "event: message_stop"}},
+		{"late: the thinking that came is out", stream{start, thinks, thought, kept, thought, shed}, false, 1, 200, []string{"hmm", "overloaded_error"}},
+		{"late: so is a piece that nobody knows", stream{start, thinks, unknown, kept, unknown, shed}, false, 1, 200, []string{"redacted_thinking_delta", "overloaded_error"}},
+		{"late, but nothing was thought yet", stream{start, thinks, kept, shed}, false, 2, 200, []string{"second"}},
+		{"at once", stream{shed}, false, 2, 200, []string{"second"}},
+		{"at once, each time", stream{shed}, true, claudeFableBedrockStreamAttempts, 503, []string{"overloaded_error"}},
+		{"a throttle of AWS", stream{buildBedrockExceptionFrame(t, "throttlingException", `{"message":"Too many requests"}`)}, false, 2, 200, []string{"second"}},
+		{"after the start", stream{start, shed}, false, 2, 200, []string{"second"}},
+		{"in early thinking", stream{start, thinks, thought, thought, shed}, false, 2, 200, []string{"second"}},
+		{"in something that nobody knows", stream{start, thinks, unknown, shed}, false, 2, 200, []string{"second"}},
+		{"after an empty first piece", stream{start, calls, primes, shed}, false, 2, 200, []string{"second"}},
+		{"in a tool's input", stream{start, calls, input, kept, input, shed}, false, 2, 200, []string{"second"}},
+		{"after text", stream{start, writes, text, shed}, false, 1, 200, []string{"hi", "overloaded_error"}},
+		{"the request is wrong", stream{wrong}, false, 1, 503, []string{"invalid_request_error"}},
+		{"not at all: a tool is called", stream{start, calls, input, closes, ends, stop}, false, 1, 200, []string{"toolu_y", `{\"command\":\"ls\"}`, "event: message_stop"}},
+		{"it stands still after the start", stream{start, long}, false, 2, 200, []string{"second"}},
+		{"each try is silent for ten minutes, and then all is well", append(stream{long}, good...), true, claudeFableBedrockStreamAttempts, 200, []string{"second"}},
+		{"it says for ten minutes only that it lives", append(pings, good...), false, 1, 200, []string{"second"}},
+		{"it says that it lives with nine megabytes, and nothing more", append(flood, long), false, 1, 200, []string{"overloaded_error"}},
+		{"a long prompt takes two minutes", append(stream{2 * time.Minute}, good...), false, 1, 200, []string{"second"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if row.late {
-				saved := claudeFableBedrockCommitWindow
-				claudeFableBedrockCommitWindow = 0
-				defer func() { claudeFableBedrockCommitWindow = saved }()
-			} else {
-				t.Parallel() // these wait for the pause between two tries
-			}
-			tries := 0
-			s := fableStreamTestServer(func(*http.Request) (*http.Response, error) {
-				body := good
-				if tries++; tries == 1 || row.always {
-					body = row.first
+			synctest.Test(t, func(t *testing.T) {
+				defer time.Sleep(4 * long) // until Bedrock has said all, to nobody
+				tries, began := 0, time.Now()
+				s := fableStreamTestServer(func(*http.Request) (*http.Response, error) {
+					events := good
+					if tries++; tries == 1 || row.always {
+						events = row.first
+					}
+					out, in := io.Pipe()
+					go func() {
+						defer in.Close()
+						for _, event := range events {
+							switch event := event.(type) {
+							case time.Duration:
+								time.Sleep(event)
+							case []byte:
+								_, _ = in.Write(event)
+							case string:
+								_, _ = in.Write(buildEventStreamFrame(t, event))
+							}
+						}
+					}()
+					return &http.Response{StatusCode: http.StatusOK, Body: out, Header: http.Header{"Content-Type": {"application/vnd.amazon.eventstream"}}}, nil
+				})
+				resp, err := s.claudeFableBedrockResponse(t.Context(), fableStreamTestBody)
+				if err != nil {
+					t.Fatal(err)
 				}
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Header: http.Header{"Content-Type": {"application/vnd.amazon.eventstream"}}}, nil
+				defer resp.Body.Close()
+				if took := time.Since(began); row.tries == 1 && took >= long/2 {
+					t.Errorf("the client had no word for %s", took)
+				}
+				got, err := io.ReadAll(resp.Body)
+				if err != nil || resp.StatusCode != row.status || tries != row.tries {
+					t.Errorf("%d after %d tries (%v), want %d after %d", resp.StatusCode, tries, err, row.status, row.tries)
+				}
+				for _, want := range row.has {
+					if !strings.Contains(string(got), want) {
+						t.Errorf("the client's answer lacks %s: %s", want, got)
+					}
+				}
+				if row.tries == 2 && (strings.Contains(string(got), "overloaded_error") || strings.Contains(string(got), "hmm") || strings.Contains(string(got), "toolu_y")) {
+					t.Errorf("the client sees the first try: %s", got)
+				}
 			})
-			resp, err := s.claudeFableBedrockResponse(t.Context(), fableStreamTestBody)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer resp.Body.Close()
-			got, err := io.ReadAll(resp.Body)
-			if err != nil || resp.StatusCode != row.status || tries != row.tries {
-				t.Errorf("%d after %d tries (%v), want %d after %d", resp.StatusCode, tries, err, row.status, row.tries)
-			}
-			for _, want := range row.has {
-				if !strings.Contains(string(got), want) {
-					t.Errorf("the client's answer lacks %s: %s", want, got)
-				}
-			}
-			if row.tries == 2 && (strings.Contains(string(got), "overloaded_error") || strings.Contains(string(got), "hmm") || strings.Contains(string(got), "toolu_y")) {
-				t.Errorf("the client sees the first try: %s", got)
-			}
 		})
 	}
 }
 
-func TestUpgradeEphemeralCacheTTL(t *testing.T) {
-	body := []byte(`{"system":[{"type":"text","text":"s","cache_control":{"type":"ephemeral"}}],` +
-		`"tools":[{"name":"Bash","input_schema":{},"cache_control":{"type":"ephemeral"}}],` +
-		`"messages":[{"role":"user","content":[{"type":"text","text":"escaped literal: \"cache_control\":{\"type\":\"ephemeral\"}","cache_control":{"type":"ephemeral","ttl":"5m"}}]}]}`)
-	got := string(upgradeEphemeralCacheTTL(body))
-	if n := strings.Count(got, `"cache_control":{"type":"ephemeral","ttl":"1h"}`); n != 2 {
-		t.Fatalf("upgraded blocks = %d, want 2 (system and tools): %s", n, got)
-	}
-	if !strings.Contains(got, `"ttl":"5m"`) {
-		t.Fatalf("explicit 5m ttl must be respected: %s", got)
-	}
-	if !strings.Contains(got, `escaped literal: \"cache_control\"`) {
-		t.Fatalf("string content must be untouched: %s", got)
-	}
+// awsQuotas is AWS, where a quota is looked up and more of it is asked for.
+type awsQuotas struct {
+	now   float64
+	asked func(code string, desired float64)
 }
 
-func TestBedrockCostSplitsCacheWriteTTL(t *testing.T) {
-	u := bedrockUsage{
-		CacheWriteTokens: 1_000_000,
-		CacheCreation:    bedrockCacheCreation{Ephemeral5m: 400_000, Ephemeral1h: 600_000},
-	}
-	got := u.costUSD("us.anthropic.claude-fable-5")
-	want := 0.4*12.5 + 0.6*20
-	if got < want-0.001 || got > want+0.001 {
-		t.Fatalf("split cost = %f, want %f", got, want)
-	}
-	// Without the split, everything prices at the 5m rate.
-	u2 := bedrockUsage{CacheWriteTokens: 1_000_000}
-	if got2 := u2.costUSD("us.anthropic.claude-fable-5"); got2 != 12.5 {
-		t.Fatalf("legacy cost = %f, want 12.5", got2)
-	}
+func (q awsQuotas) GetServiceQuota(context.Context, *servicequotas.GetServiceQuotaInput, ...func(*servicequotas.Options)) (*servicequotas.GetServiceQuotaOutput, error) {
+	return &servicequotas.GetServiceQuotaOutput{Quota: &sqtypes.ServiceQuota{Value: &q.now}}, nil
+}
+
+func (q awsQuotas) RequestServiceQuotaIncrease(_ context.Context, in *servicequotas.RequestServiceQuotaIncreaseInput, _ ...func(*servicequotas.Options)) (*servicequotas.RequestServiceQuotaIncreaseOutput, error) {
+	q.asked(*in.QuotaCode, *in.DesiredValue)
+	return &servicequotas.RequestServiceQuotaIncreaseOutput{}, nil
+}
+
+// With --bedrock-autobump a throttled turn asks AWS for twice the quota, in the region that throttled, up to a cap, and
+// once for as long as AWS may think about it. Each version of a model has a quota of its own: until 2026-12-29 a
+// throttled Fable 5.2 raised that of Fable 5, and stayed throttled.
+func TestAThrottledModelRaisesItsOwnQuotaOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		bumper, asked := NewBedrockQuotaBumper(aws.Config{}, nil), []string(nil)
+		for region, quota := range map[string]float64{"us-east-1": 200_000, "us-west-2": bumper.maxValue - 1} {
+			bumper.clients[region] = awsQuotas{quota, func(code string, desired float64) {
+				asked = append(asked, fmt.Sprint(region, " ", code, " ", int(desired)))
+			}}
+		}
+		throttled := func(region, model string, want ...string) {
+			t.Helper()
+			s := fableStreamTestServer(func(*http.Request) (*http.Response, error) {
+				return paidAnswer(429, "application/json", []byte(`{"message":"Too many tokens, please wait before trying again."}`)), nil
+			})
+			s.Bedrock.Regions, s.Bedrock.Sources[0].Bumper, asked = []string{region}, bumper, nil
+			resp, ok := s.claudeFableFallbackResponse(httptest.NewRequest("POST", "/v1/messages", nil), []byte(`{"model":"`+model+`","messages":[]}`))
+			if !ok || resp.StatusCode != 429 {
+				t.Fatalf("%v %v, want Bedrock's 429", resp, ok)
+			}
+			if synctest.Wait(); !slices.Equal(asked, want) {
+				t.Errorf("%s in %s: AWS is asked for %q, want %q", model, region, asked, want)
+			}
+		}
+		older, newer := models.BedrockQuota("us.anthropic.claude-fable-5"), models.BedrockQuota("us.anthropic.claude-fable-5-2")
+		if older == newer || newer == "" {
+			t.Fatalf("calibration: the quotas are %q and %q", older, newer)
+		}
+		throttled("us-east-1", "claude-fable-5-2[1m]", "us-east-1 "+newer+" 400000")
+		throttled("us-east-1", "claude-fable-5-2[1m]")
+		throttled("us-east-1", "claude-fable-5", "us-east-1 "+older+" 400000")
+		throttled("us-west-2", "claude-fable-5-2", fmt.Sprint("us-west-2 ", newer, " ", int(bumper.maxValue)))
+		throttled("us-east-1", "us.anthropic.claude-nobody-knows-1") // which has no quota in the table
+		time.Sleep(bumper.cooldown + time.Second)
+		throttled("us-east-1", "claude-fable-5-2", "us-east-1 "+newer+" 400000")
+	})
 }
