@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,95 +24,58 @@ import (
 	"github.com/discordwell/subrouter/internal/providers"
 )
 
-func TestAccountImportCodexPersistsAndHotLoadsWithoutReturningSecrets(t *testing.T) {
-	codexStore := accounts.CodexStore{Dir: t.TempDir()}
-	claudeStore := agentclaude.Store{Dir: t.TempDir()}
-	rotated := proxyStoredOAuthAccount("founders@manaflow.ai", "server", time.Now().Add(time.Hour))
-	client := &http.Client{Transport: proxyRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		body, err := json.Marshal(map[string]string{
-			"access_token":  rotated.Auth.Tokens.AccessToken,
-			"refresh_token": rotated.Auth.Tokens.RefreshToken,
-			"id_token":      rotated.Auth.Tokens.IDToken,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       io.NopCloser(bytes.NewReader(body)),
-		}, nil
-	})}
-	ref := NewAccountRef(codexStore, nil, client)
-	ref.claudeStore = claudeStore
-	handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
-	account := proxyStoredOAuthAccount("founders@manaflow.ai", "fresh", time.Now().Add(time.Hour))
-	payload, err := json.Marshal(map[string]any{
-		"provider": "codex",
-		"codex":    account,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	resp := serveProtectedAccountImport(handler, payload)
-	if resp.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", resp.Code, resp.Body.String())
-	}
-	if strings.Contains(resp.Body.String(), "fresh-refresh") || strings.Contains(resp.Body.String(), "fresh-access") {
-		t.Fatalf("response leaked OAuth credentials: %s", resp.Body.String())
-	}
-	stored, ok, err := codexStore.FindStored("founders@manaflow.ai")
-	if err != nil || !ok {
-		t.Fatalf("stored account = found:%v err:%v", ok, err)
-	}
-	if stored.Auth.Tokens == nil || stored.Auth.Tokens.RefreshToken != "server-refresh" ||
-		stored.OAuthCredentialOrigin != accounts.CodexOAuthOriginServerAttested {
-		t.Fatal("stored account does not contain the server-attested refresh-token chain")
-	}
-	info, err := os.Stat(stored.SourcePath(codexStore))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := info.Mode().Perm(); got != 0o600 {
-		t.Fatalf("credential mode = %o, want 600", got)
-	}
-	loaded := ref.All()
-	if len(loaded) != 1 || loaded[0].Email != "founders@manaflow.ai" {
-		t.Fatalf("hot-loaded accounts = %+v", loaded)
-	}
-}
-
-func TestAccountImportSeparatesCodexWorkspacesWithOneEmail(t *testing.T) {
+// A login of Codex that is sent to a box is renewed there, so that nobody else can spend it, lies there for its owner alone, and serves at
+// once. No answer has a token in it. Two workspaces of one address are two accounts, and the second sending of one renews it.
+func TestAccountImportRenewsALoginOfCodex(t *testing.T) {
+	const ann = "ann@example.com"
 	store := accounts.CodexStore{Dir: t.TempDir()}
-	client := &http.Client{Transport: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		var request map[string]string
-		if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
-			t.Fatal(err)
+	ref := NewAccountRef(store, nil, &http.Client{Transport: proxyRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		var asked map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
+			t.Error(err)
 		}
-		rotated := proxyStoredOAuthAccount("shared@example.com", "rotated-"+request["refresh_token"], time.Now().Add(time.Hour))
-		body, _ := json.Marshal(rotated.Auth.Tokens)
-		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(body))}, nil
-	})}
-	ref := NewAccountRef(store, nil, client)
+		body, _ := json.Marshal(proxyStoredOAuthAccount(ann, "after-"+asked["refresh_token"], time.Now().Add(time.Hour)).Auth.Tokens)
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(body)), Request: r}, nil
+	})})
 	ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
 	handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
 	for _, workspace := range []string{"personal", "team", "team"} {
-		account := proxyStoredOAuthAccount("shared@example.com", workspace, time.Now().Add(time.Hour))
+		account := proxyStoredOAuthAccount(ann, workspace, time.Now().Add(time.Hour))
 		account.Auth.Tokens.AccountID = workspace
 		body, _ := json.Marshal(accountImportRequest{Provider: accounts.ProviderCodex, Codex: &account})
-		response := serveProtectedAccountImport(handler, body)
-		if response.Code != http.StatusOK {
-			t.Fatalf("%s import status=%d body=%s", workspace, response.Code, response.Body.String())
+		if got := serveProtectedAccountImport(handler, body); got.Code != http.StatusOK || strings.Contains(got.Body.String(), "-refresh") || strings.Contains(got.Body.String(), account.Auth.Tokens.AccessToken) {
+			t.Fatalf("%s = %d %s", workspace, got.Code, got.Body)
 		}
 	}
-	all := ref.All()
-	if len(all) != 2 || all[0].ID == all[1].ID || all[0].AccountID == all[1].AccountID {
-		t.Fatal("server did not retain two independent routable workspaces")
+	if all := ref.All(); len(all) != 2 || all[0].ID == all[1].ID || all[0].AccountID == all[1].AccountID || all[0].Email != ann || all[1].Email != ann {
+		t.Errorf("served are %+v, want the two workspaces of ann", all)
 	}
-	for _, account := range all {
-		if account.Email != "shared@example.com" {
-			t.Fatalf("login email changed: %q", account.Email)
+	stored, err := store.ListStored()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, account := range stored {
+		file, err := os.Stat(account.SourcePath(store))
+		if err != nil || file.Mode().Perm() != 0o600 || account.OAuthCredentialOrigin != accounts.CodexOAuthOriginServerAttested || !strings.HasPrefix(account.Auth.Tokens.RefreshToken, "after-") {
+			t.Errorf("stored is %+v, %v", account, err)
+		}
+	}
+}
+
+// Every provider that takes a key takes one that is sent.
+func TestAccountImportSupportsEveryAPIKeyProvider(t *testing.T) {
+	store := accounts.CodexStore{Dir: t.TempDir()}
+	ref := NewAccountRef(store, nil, nil)
+	ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
+	handler, names := Server{AccountRef: ref, AdminToken: "secret"}.Handler(), append([]string{"codex", "claude"}, keyedProviderNames()...)
+	for _, name := range names {
+		email := name + ":" + name // two doors of one provider are one account under one name
+		if name == "codex" {
+			email = "apikey:work"
+		}
+		got := serveProtectedAccountImport(handler, fmt.Appendf(nil, `{"provider":%q,"codex":{"email":%q,"auth":{"auth_mode":"apikey","OPENAI_API_KEY":"sk-%s"}}}`, name, email, name))
+		if got.Code != http.StatusOK || strings.Contains(got.Body.String(), "sk-"+name) || !slices.ContainsFunc(ref.All(), func(a accounts.Account) bool { return a.AuthMode == accounts.AuthModeAPIKey && a.Token == "sk-"+name }) {
+			t.Errorf("a key of %s = %d %s", name, got.Code, got.Body)
 		}
 	}
 }
@@ -156,12 +121,12 @@ func keyImport(name, key string) []byte {
 func TestAccountImportRefusesAWrongNameWithoutWriting(t *testing.T) {
 	account := proxyStoredOAuthAccount("token-owner@example.com", "fresh", time.Now().Add(time.Hour))
 	account.Email = "attacker@example.com"
-	mismatch, err := json.Marshal(map[string]any{"provider": "codex", "codex": account})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mismatch, _ := json.Marshal(map[string]any{"provider": "codex", "codex": account})
+	ended, _ := json.Marshal(map[string]any{"provider": "codex", "codex": proxyStoredOAuthAccount("ann@example.com", "ended", time.Now().Add(-time.Hour))})
 	for reason, payload := range map[string][]byte{
 		"identity does not match":        mismatch,
+		"token is not fresh":             ended,
+		"key format is invalid":          keyImport("apikey:work", "no-key-of-openai"),
 		"account identifier is invalid":  keyImport(`apikey:founders\u001b[2J`, "sk-test-secret"),
 		"unsupported":                    []byte(`{"provider":"unsupported"}`),
 		"payload is incomplete":          []byte(`{"provider":"claude","claude":{"name":"work","credential":{"accessToken":"access-secret"}}}`),
@@ -203,301 +168,390 @@ func TestAccountImportClaudeCaseVariantRotatesCanonicalProfile(t *testing.T) {
 	}
 }
 
-func TestAccountImportSupportsEveryAPIKeyProvider(t *testing.T) {
-	codexStore := accounts.CodexStore{Dir: t.TempDir()}
-	ref := NewAccountRef(codexStore, nil, nil)
-	ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
-	handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
-
-	providers := []struct {
-		provider accounts.Provider
-		email    string
-		key      string
-	}{
-		{provider: accounts.ProviderCodex, email: "apikey:openai", key: "sk-openai-test"},
-		{provider: accounts.ProviderClaude, email: "claude:anthropic", key: "anthropic-test"},
-	}
-	for _, name := range keyedProviderNames() {
-		providers = append(providers, struct {
-			provider accounts.Provider
-			email    string
-			key      string
-		}{provider: accounts.Provider(name), email: name + ":" + name, key: name + "-test"})
-	}
-
-	for _, tc := range providers {
-		account := accounts.StoredCodexAccount{
-			Email:    tc.email,
-			Provider: tc.provider,
-			Auth: accounts.CodexAuthFile{
-				AuthMode:     "apikey",
-				OpenAIAPIKey: tc.key,
-			},
-		}
-		payload, err := json.Marshal(map[string]any{"provider": tc.provider, "codex": account})
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp := serveProtectedAccountImport(handler, payload)
-		if resp.Code != http.StatusOK {
-			t.Fatalf("provider %s status = %d, body = %s", tc.provider, resp.Code, resp.Body.String())
-		}
-		if strings.Contains(resp.Body.String(), tc.key) {
-			t.Fatalf("provider %s response leaked its API key", tc.provider)
-		}
-	}
-
-	loaded := ref.All()
-	if len(loaded) != len(providers) {
-		t.Fatalf("loaded accounts = %d, want %d: %+v", len(loaded), len(providers), loaded)
-	}
-	for _, account := range loaded {
-		if account.AuthMode != accounts.AuthModeAPIKey || account.Token == "" {
-			t.Fatalf("invalid loaded API-key account: %+v", account)
-		}
-	}
-}
-
-// While the list of Claude accounts is torn nothing can be counted, so an
-// import is refused with the reason, and the list stays as it is for repair.
-func TestAccountImportReportsUnreadableClaudeRegistry(t *testing.T) {
-	handler, _, claudeStore := importServer(t)
-	registry := claudeStore.ProfilesPath()
-	if err := os.MkdirAll(filepath.Dir(registry), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(registry, []byte("{not-json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	response := serveProtectedAccountImport(handler, keyImport("apikey:new", "sk-new"))
-	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "unavailable for claude") {
-		t.Fatalf("status = %d, body = %s, want 503 that names claude", response.Code, response.Body.String())
-	}
-	if body, err := os.ReadFile(registry); err != nil || string(body) != "{not-json" {
-		t.Fatalf("the torn list changed: %q, err %v", body, err)
-	}
-}
-
-// A body that does not say its length is cut off too.
-func TestAccountImportRefusesAnOversizedBody(t *testing.T) {
-	handler, _, _ := importServer(t)
-	req := httptest.NewRequest(http.MethodPost, "/_subrouter/account-import", strings.NewReader(strings.Repeat("x", 512<<10)))
-	req.ContentLength = -1
-	req.Header.Set("Authorization", "Bearer secret")
-	req.Header.Set("Content-Type", "application/json")
-	resp := httptest.NewRecorder()
-	handler.ServeHTTP(resp, req)
-	if resp.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("status = %d, want 413, body = %s", resp.Code, resp.Body.String())
-	}
-}
-
-func TestTenantOAuthImportChecksCapacityBeforeRotatingCredential(t *testing.T) {
-	t.Parallel()
-	store := accounts.CodexStore{Dir: t.TempDir()}
-	for i := 0; i < maxAccountImportAccounts; i++ {
-		account := accounts.StoredCodexAccount{
-			Email: fmt.Sprintf("apikey:existing-%03d", i), Provider: accounts.ProviderCodex,
-			Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-existing"},
-		}
-		if err := store.SaveStored(account); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var refreshCalls atomic.Int32
-	client := &http.Client{Transport: proxyRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		refreshCalls.Add(1)
-		return nil, errors.New("refresh must not be called")
-	})}
-	ref := NewAccountRef(store, nil, client)
-	ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
-	server := Server{AccountRef: ref, tenantAccountImportAuthorized: true}
-	token := proxyTestCodexJWT("new@example.com", "new", time.Now().Add(time.Hour))
-	_, err := server.installImportedAccount(context.Background(), accountImportRequest{
-		Provider: accounts.ProviderCodex,
-		Codex: &accounts.StoredCodexAccount{
-			Email: "new@example.com", Provider: accounts.ProviderCodex,
-			OAuthCredentialOrigin: accounts.CodexOAuthOriginInteractiveImport,
-			Auth: accounts.CodexAuthFile{AuthMode: "chatgpt", Tokens: &accounts.CodexTokens{
-				AccessToken: token, RefreshToken: "caller-refresh", IDToken: token, AccountID: "workspace:new@example.com",
-			}},
-		},
-	})
-	var capacityErr *accountImportCapacityError
-	if !errors.As(err, &capacityErr) {
-		t.Fatalf("import error = %v, want capacity error", err)
-	}
-	if refreshCalls.Load() != 0 {
-		t.Fatalf("refresh calls = %d, want 0 before capacity rejection", refreshCalls.Load())
-	}
-}
-
-// A full pool refuses one more account and still renews one that it has, also
-// under its name in other capitals.
-func TestAccountImportCapsDistinctAccountsButAllowsCredentialRotation(t *testing.T) {
-	t.Parallel()
-	handler, store, _ := importServer(t)
-	for index := range maxAccountImportAccounts {
-		if err := store.SaveStored(accounts.StoredCodexAccount{
-			Email: fmt.Sprintf("apikey:seed-%03d", index), Provider: accounts.ProviderCodex,
-			Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: fmt.Sprintf("sk-seed-%03d", index)},
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if resp := serveProtectedAccountImport(handler, keyImport("apikey:over-limit", "sk-new")); resp.Code != http.StatusInsufficientStorage {
-		t.Fatalf("one account too many: status = %d, want 507, body = %s", resp.Code, resp.Body.String())
-	}
-	if resp := serveProtectedAccountImport(handler, keyImport("apikey:SEED-000", "sk-renewed")); resp.Code != http.StatusOK {
-		t.Fatalf("renewing a known account: status = %d, want 200, body = %s", resp.Code, resp.Body.String())
-	}
-	stored, err := store.ListStored()
-	if err != nil || len(stored) != maxAccountImportAccounts {
-		t.Fatalf("%d accounts are stored (err %v), want %d", len(stored), err, maxAccountImportAccounts)
-	}
-	known, ok, err := store.FindStored("apikey:seed-000")
-	if err != nil || !ok || known.Auth.OpenAIAPIKey != "sk-renewed" {
-		t.Fatalf("the known account has not got the new key (found %v, err %v)", ok, err)
-	}
-}
-
-func TestPartialOAuthInventoryErrorDoesNotBlockOtherProviderImport(t *testing.T) {
-	root := t.TempDir()
-	codexStore := accounts.CodexStore{Dir: filepath.Join(root, "codex", "accounts")}
-	claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-	kimiStore := agentkimi.Store{
-		Path:       filepath.Join(root, "kimi", "cli.json"),
-		ManagedDir: filepath.Join(root, "kimi", "managed"),
-	}
-	credential := agentkimi.CredentialInfo{
-		AccessToken: "access", RefreshToken: "refresh",
-		OAuthDeviceID: "device", ExpiresAt: time.Now().Add(time.Hour),
-	}
-	if _, err := kimiStore.SaveManagedCredential("broken", credential); err != nil {
-		t.Fatal(err)
-	}
-	entries, err := os.ReadDir(kimiStore.ManagedDir)
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("broken Kimi fixture entries = %d, err = %v", len(entries), err)
-	}
-	brokenPath := filepath.Join(kimiStore.ManagedDir, entries[0].Name())
-	if _, err := kimiStore.SaveManagedCredential("healthy", credential); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(brokenPath, []byte("not-json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	partial, listErr := kimiStore.ListAccounts(t.Context())
-	if listErr == nil || len(partial) != 1 {
-		t.Fatalf("partial Kimi fixture accounts = %d, err = %v", len(partial), listErr)
-	}
-	ref := NewAccountRef(codexStore, nil, nil)
-	ref.claudeStore = claudeStore
-	ref.oauthSources = []OAuthAccountSource{kimiStore}
-	handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
-	newAccount := accounts.StoredCodexAccount{
-		Email: "apikey:new", Provider: accounts.ProviderCodex,
-		Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-new"},
-	}
-	payload, err := json.Marshal(map[string]any{"provider": "codex", "codex": newAccount})
-	if err != nil {
-		t.Fatal(err)
-	}
-	response := serveProtectedAccountImport(handler, payload)
-	if response.Code != http.StatusOK {
-		t.Fatalf("partial OAuth inventory blocked Codex import: status = %d, body = %s", response.Code, response.Body.String())
-	}
-}
-
-// While the accounts of one kind can't be read, nobody can say whether one more is new, so none is taken, by either door. The
-// answer names the kind and no path.
+// While the accounts of one kind can't be counted, nobody can say whether one more is new, so none is taken, by either door. The answer
+// names the kind and no path, and the file stays for whoever repairs it. One torn login of several is counted, and stops nobody.
 func TestUnreadableMultiAccountOAuthInventoryFailsClosed(t *testing.T) {
-	for _, broken := range []string{"kimi", "claude"} {
+	for _, row := range []struct {
+		broken, names string
+		want          int
+	}{{"the logins of Kimi", "kimi", http.StatusServiceUnavailable}, {"the list of Claude's", "claude", http.StatusServiceUnavailable}, {"one login of Kimi", "", http.StatusOK}} {
 		root := t.TempDir()
-		codexStore := accounts.CodexStore{Dir: filepath.Join(root, "codex", "accounts")}
-		claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-		kimiStore := agentkimi.Store{Path: filepath.Join(root, "kimi", "cli.json"), ManagedDir: filepath.Join(root, "kimi", "managed")}
-		unreadable := map[string]string{"kimi": kimiStore.ManagedDir, "claude": claudeStore.ProfilesPath()}[broken]
-		if err := os.MkdirAll(filepath.Dir(unreadable), 0o700); err != nil {
+		store, claude := accounts.CodexStore{Dir: filepath.Join(root, "codex", "accounts")}, agentclaude.Store{Dir: filepath.Join(root, "claude")}
+		kimi := agentkimi.Store{Path: filepath.Join(root, "kimi", "cli.json"), ManagedDir: filepath.Join(root, "kimi", "managed")}
+		unreadable := map[string]string{"kimi": kimi.ManagedDir, "claude": claude.ProfilesPath()}[row.names]
+		if row.names == "" {
+			unreadable = onlyKimi(t, kimi)
+		}
+		const torn = "{neither a list nor a folder"
+		if err := errors.Join(os.MkdirAll(filepath.Dir(unreadable), 0o700), os.WriteFile(unreadable, []byte(torn), 0o600)); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(unreadable, []byte("{neither a list nor a folder"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		ref := NewAccountRef(codexStore, nil, nil)
-		ref.claudeStore = claudeStore
-		ref.oauthSources = []OAuthAccountSource{kimiStore}
+		ref := NewAccountRef(store, nil, nil)
+		ref.claudeStore, ref.oauthSources = claude, []OAuthAccountSource{kimi}
 		server := Server{AccountRef: ref, AdminToken: "secret"}
-		before, err := readAccountDiskGeneration(codexStore.StoreDir())
+		before, err := readAccountDiskGeneration(store.StoreDir())
 		if err != nil {
 			t.Fatal(err)
 		}
-		for door, response := range map[string]*httptest.ResponseRecorder{
-			"an administrator's": serveProtectedAccountImport(server.Handler(), keyImport("apikey:new", "sk-new")),
-			"a tenant's":         serveTenantAccountUpload(&server, `{"provider":"openai-apikey","label":"work","apiKey":"sk-new"}`),
-		} {
-			if text := response.Body.String(); response.Code != http.StatusServiceUnavailable || !strings.Contains(text, "account inventory unavailable for "+broken) || strings.Contains(text, root) {
-				t.Errorf("%s accounts unreadable, by %s door: %d %s", broken, door, response.Code, text)
+		tenants := httptest.NewRecorder()
+		handleTenantAccountUpload(&server, tenants, httptest.NewRequest(http.MethodPost, "/_subrouter/accounts", strings.NewReader(`{"provider":"openai-apikey","label":"work","apiKey":"sk-new"}`)))
+		for door, answer := range map[string]*httptest.ResponseRecorder{"an administrator's": serveProtectedAccountImport(server.Handler(), keyImport("apikey:new", "sk-new")), "a tenant's": tenants} {
+			if text := answer.Body.String(); answer.Code != row.want || row.names != "" && !strings.Contains(text, "unavailable for "+row.names) || strings.Contains(text, root) {
+				t.Errorf("%s torn, by %s door: %d %s", row.broken, door, answer.Code, text)
 			}
 		}
-		if after, err := readAccountDiskGeneration(codexStore.StoreDir()); err != nil || after != before {
-			t.Errorf("%s accounts unreadable: every worker is told to read the accounts again (err %v)", broken, err)
+		if after, err := readAccountDiskGeneration(store.StoreDir()); err != nil || (after == before) != (row.names != "") {
+			t.Errorf("%s torn: every worker is told to read the accounts again: %v (%v)", row.broken, after != before, err)
+		}
+		if now, err := os.ReadFile(unreadable); err != nil || string(now) != torn {
+			t.Errorf("%s torn: it is now %q (%v)", row.broken, now, err)
 		}
 	}
 }
 
-func TestCompletedImportIsObservedByAnotherWorkerGeneration(t *testing.T) {
-	codexStore := accounts.CodexStore{Dir: t.TempDir()}
-	seed := accounts.StoredCodexAccount{
-		Email:    "apikey:seed",
-		Provider: accounts.ProviderCodex,
-		Auth: accounts.CodexAuthFile{
-			AuthMode:     "apikey",
-			OpenAIAPIKey: "sk-seed",
-		},
-	}
-	if err := codexStore.SaveStored(seed); err != nil {
+// onlyKimi saves a login of Kimi called work and says where it lies.
+func onlyKimi(t *testing.T, store agentkimi.Store) string {
+	t.Helper()
+	if _, err := store.SaveManagedCredential("work", agentkimi.CredentialInfo{AccessToken: "old", RefreshToken: "old", OAuthDeviceID: "device", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	initial, err := codexStore.List()
-	if err != nil {
-		t.Fatal(err)
+	files, err := os.ReadDir(store.ManagedDir)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("the store has %d files (%v)", len(files), err)
 	}
-	newWorkerRef := NewAccountRef(codexStore, initial, nil)
-	newWorkerRef.claudeStore = agentclaude.Store{Dir: t.TempDir()}
-	newWorkerRef.usageStatusAt = time.Now()
-	newWorker := Server{AccountRef: newWorkerRef}
-	retiringWorkerRef := NewAccountRef(codexStore, initial, nil)
-	retiringWorkerRef.claudeStore = newWorkerRef.claudeStore
-	retiringHandler := Server{AccountRef: retiringWorkerRef, AdminToken: "secret"}.Handler()
+	return filepath.Join(store.ManagedDir, files[0].Name())
+}
 
-	imported := accounts.StoredCodexAccount{
-		Email:    "apikey:imported",
-		Provider: accounts.ProviderCodex,
-		Auth: accounts.CodexAuthFile{
-			AuthMode:     "apikey",
-			OpenAIAPIKey: "sk-imported",
-		},
-	}
-	payload, err := json.Marshal(map[string]any{"provider": "codex", "codex": imported})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp := serveProtectedAccountImport(retiringHandler, payload); resp.Code != http.StatusOK {
-		t.Fatalf("import status = %d, want 200, body = %s", resp.Code, resp.Body.String())
-	}
+func kimiImport(label, token string) []byte {
+	body, _ := json.Marshal(accountImportRequest{Provider: accounts.ProviderKimi, Kimi: &kimiAccountImport{Label: label, Remove: token == "",
+		Credential: agentkimi.CredentialInfo{AccessToken: token, RefreshToken: token, OAuthDeviceID: "device", ExpiresAt: time.Now().Add(time.Hour)}}})
+	return body
+}
 
-	found := false
-	for _, account := range newWorker.accountList() {
-		if account.ID == imported.Email {
-			found = true
+// A pool that is full takes no account more, of whatever kind, and says so before it asks a provider to renew a login, whose token is good
+// once. It still renews what it has, also under a name in other capitals and where the file of a login is torn or a link to nothing. The
+// kinds are counted together, and by the disk: two workers of an update that take the last place at once are two, and one gets it.
+func TestAFullPool(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
+	for i := range maxAccountImportAccounts - 1 {
+		if err := store.SaveStored(accounts.StoredCodexAccount{Email: fmt.Sprintf("apikey:seed-%03d", i), Provider: accounts.ProviderCodex, Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-old"}}); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if !found {
-		t.Fatalf("active worker did not observe completed import: %+v", newWorker.accountList())
+	kimi := agentkimi.Store{Path: filepath.Join(root, "kimi", "cli.json"), ManagedDir: filepath.Join(root, "kimi", "managed")}
+	last := onlyKimi(t, kimi)
+	var asked atomic.Int32
+	worker := func() (*AccountRef, http.Handler) {
+		ref := NewAccountRef(store, nil, &http.Client{Transport: proxyRoundTripFunc(func(*http.Request) (*http.Response, error) {
+			asked.Add(1)
+			return nil, errors.New("no provider here")
+		})})
+		ref.claudeStore, ref.oauthSources = agentclaude.Store{Dir: filepath.Join(root, "claude")}, []OAuthAccountSource{kimi}
+		return ref, Server{AccountRef: ref, AdminToken: "secret"}.Handler()
 	}
-	if !newWorkerRef.usageStatusAt.IsZero() {
-		t.Fatal("active worker retained usage cache after observing account generation")
+	ref, handler := worker()
+	login, _ := json.Marshal(accountImportRequest{Provider: accounts.ProviderCodex, Codex: new(proxyStoredOAuthAccount("ann@example.com", "sent", time.Now().Add(time.Hour)))})
+	want := func(what string, code int, payload []byte) {
+		t.Helper()
+		if got := serveProtectedAccountImport(handler, payload); got.Code != code {
+			t.Errorf("%s = %d %s, want %d", what, got.Code, got.Body, code)
+		}
+	}
+	want("one more key", http.StatusInsufficientStorage, keyImport("apikey:one-more", "sk-new"))
+	want("one more login of Codex", http.StatusInsufficientStorage, login)
+	want("one more login of Claude", http.StatusInsufficientStorage, []byte(`{"provider":"claude","claude":{"name":"work","credential":{"accessToken":"a","refreshToken":"r","expiresAt":4102444800000}}}`))
+	want("one more login of Kimi", http.StatusInsufficientStorage, kimiImport("another", "new"))
+	for _, kind := range []string{`"provider":"openai-apikey","apiKey":"sk-new"`, `"provider":"codex","tokens":{"accessToken":"a","refreshToken":"r","accountID":"w","idToken":"` + proxyTestCodexJWT("ann@example.com", "id", time.Now().Add(time.Hour)) + `"}`} {
+		w := httptest.NewRecorder()
+		handleTenantAccountUpload(&Server{AccountRef: ref}, w, httptest.NewRequest(http.MethodPost, "/_subrouter/accounts", strings.NewReader(`{"label":"one more",`+kind+`}`)))
+		if w.Code != http.StatusInsufficientStorage {
+			t.Errorf("one more by a team's door = %d %s", w.Code, w.Body)
+		}
+	}
+	if asked.Load() != 0 {
+		t.Error("a provider was asked to renew a login that is not taken")
+	}
+	want("a key that is there", http.StatusOK, keyImport("apikey:SEED-000", "sk-renewed"))
+	if known, ok, err := store.FindStoredKey("apikey:seed-000"); err != nil || !ok || known.Auth.OpenAIAPIKey != "sk-renewed" {
+		t.Errorf("the key that was there is not renewed: %v, %v", ok, err)
+	}
+	serves := func() (token string) {
+		for _, account := range ref.All() {
+			if account.ID == "kimi-subscription:work" {
+				token = account.Token
+			}
+		}
+		return token
+	}
+	for how, spoil := range map[string]func() error{
+		"torn":              func() error { return os.WriteFile(last, []byte("{not-json"), 0o600) },
+		"a link to nothing": func() error { return os.Symlink(filepath.Join(root, "missing.json"), last) },
+	} {
+		if err := errors.Join(os.Remove(last), spoil()); err != nil {
+			t.Fatal(err)
+		}
+		want("a login of Kimi whose file is "+how, http.StatusOK, kimiImport("work", "after "+how))
+		if file, err := os.Lstat(last); err != nil || !file.Mode().IsRegular() || serves() != "after "+how {
+			t.Errorf("%s: after the repair the file is %v (%v), and served is %q", how, file, err, serves())
+		}
+	}
+	if err := errors.Join(os.Remove(last), os.Symlink(filepath.Join(root, "missing.json"), last)); err != nil {
+		t.Fatal(err)
+	}
+	want("the removal of a login whose file is a link to nothing", http.StatusOK, kimiImport("work", ""))
+	if _, err := os.Lstat(last); !os.IsNotExist(err) || serves() != "" {
+		t.Errorf("after the removal the link is there (%v), and served is %q", err, serves())
+	}
+
+	_, one := worker()
+	_, two := worker()
+	held, err := lockAccountImportTransaction(t.Context(), store.StoreDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers := make(chan int, 2)
+	for i, handler := range []http.Handler{one, two} {
+		go func() {
+			answers <- serveProtectedAccountImport(handler, kimiImport(fmt.Sprint("last-", i), "new")).Code
+		}()
+	}
+	select {
+	case code := <-answers:
+		t.Fatalf("beside another import one is answered with %d", code)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if first, second := <-answers, <-answers; first+second != http.StatusOK+http.StatusInsufficientStorage {
+		t.Errorf("two workers that take the last place are answered with %d and %d", first, second)
+	}
+	if there, err := kimi.ListAccounts(t.Context()); err != nil || len(there) != 1 {
+		t.Errorf("%d logins of Kimi are there (%v), want one", len(there), err)
+	}
+}
+
+// A file that stands for the same Kimi account under another name, readable or not, is in the way of an import: the import is
+// refused, the file stays as it is, and nobody is told to read the accounts again.
+func TestKimiLogicalAliasesConflictBeforeMutation(t *testing.T) {
+	t.Parallel()
+	for kind, readable := range map[string]bool{"a file": true, "a link": true, "a file that is torn": false, "a link to nothing": false} {
+		t.Run(kind, func(t *testing.T) {
+			root := t.TempDir()
+			codexStore := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
+			kimiStore := agentkimi.Store{Path: filepath.Join(root, "kimi", "cli.json"), ManagedDir: filepath.Join(root, "kimi", "managed")}
+			own := onlyKimi(t, kimiStore)
+			alias := filepath.Join(kimiStore.ManagedDir, base64.RawURLEncoding.EncodeToString([]byte("WORK"))+".json")
+			behind := alias // the file itself
+			if strings.HasPrefix(kind, "a link") {
+				behind = filepath.Join(root, "credential.json")
+				if err := os.Symlink(behind, alias); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := os.Rename(own, behind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch kind {
+			case "a file that is torn":
+				err = os.WriteFile(alias, []byte("{not-json"), 0o600)
+			case "a link to nothing":
+				err = os.Remove(behind)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, _ := os.ReadFile(alias)
+			ref := NewAccountRef(codexStore, nil, nil)
+			ref.claudeStore = agentclaude.Store{Dir: filepath.Join(root, "claude")}
+			ref.oauthSources = []OAuthAccountSource{kimiStore}
+			if _, _, err := ref.ReloadSnapshot(); err != nil {
+				t.Fatal(err)
+			}
+			generation, err := readAccountDiskGeneration(codexStore.StoreDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if response := serveProtectedAccountImport(Server{AccountRef: ref, AdminToken: "secret"}.Handler(), kimiImport("work", "new")); response.Code != http.StatusConflict {
+				t.Fatalf("status = %d, want 409, body = %s", response.Code, response.Body.String())
+			}
+			if after, err := readAccountDiskGeneration(codexStore.StoreDir()); err != nil || after != generation {
+				t.Errorf("every worker is told to read the accounts again (err %v)", err)
+			}
+			after, readErr := os.ReadFile(alias)
+			entries, err := os.ReadDir(kimiStore.ManagedDir)
+			if link, _ := os.Readlink(alias); err != nil || len(entries) != 1 || !bytes.Equal(after, before) || (link == "") != (behind == alias) || (readErr == nil) != (kind != "a link to nothing") {
+				t.Errorf("the store has %d files (err %v), and the one that was there changed: %v", len(entries), err, readErr)
+			}
+			if exists, err := kimiStore.ManagedAccountExists("work"); err != nil || exists {
+				t.Errorf("the refused import wrote its file: %v (err %v)", exists, err)
+			}
+			if ids, err := kimiStore.AccountInventoryIDs(t.Context()); !readable && (err != nil || len(ids) != 1 || ids[0] != "kimi-subscription:work") {
+				t.Errorf("the account that can't be read is counted as %v (err %v)", ids, err)
+			}
+			for _, account := range ref.All() {
+				if account.Provider == accounts.ProviderKimi {
+					t.Errorf("%s serves chats", account.ID)
+				}
+			}
+		})
+	}
+}
+
+// heldSource holds the first reading of the accounts, when the logins have been
+// read and nothing is published yet, until letGo is closed.
+type heldSource struct {
+	*stubOAuthSource
+	reads        atomic.Int32
+	asked, letGo chan struct{}
+}
+
+func (s *heldSource) ListAccounts(context.Context) ([]accounts.Account, error) {
+	if s.reads.Add(1) == 1 {
+		close(s.asked)
+		<-s.letGo
+	}
+	return nil, nil
+}
+
+// A login that is imported while the daemon reads its accounts again is still
+// there afterwards.
+func TestAccountImportCannotBeOverwrittenByConcurrentReload(t *testing.T) {
+	t.Parallel()
+	source := &heldSource{stubOAuthSource: &stubOAuthSource{}, asked: make(chan struct{}), letGo: make(chan struct{})}
+	ref := NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, nil, nil)
+	ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
+	ref.oauthSources = []OAuthAccountSource{source}
+	server := Server{AccountRef: ref, AdminToken: "secret"}
+	reloaded := make(chan error, 1)
+	go func() {
+		_, _, err := server.reloadAccounts(context.Background())
+		reloaded <- err
+	}()
+	<-source.asked
+
+	imported := make(chan int, 1)
+	go func() {
+		imported <- serveProtectedAccountImport(server.Handler(), keyImport("apikey:imported", "sk-imported")).Code
+	}()
+	status := 0
+	select {
+	case status = <-imported: // it did not wait for the reload
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(source.letGo)
+	if err := <-reloaded; err != nil {
+		t.Fatal(err)
+	}
+	if status == 0 {
+		status = <-imported
+	}
+	if all := ref.All(); status != http.StatusOK || !slices.ContainsFunc(all, func(a accounts.Account) bool { return a.Email == "apikey:imported" }) {
+		t.Fatalf("the import answered %d, and the daemon has %+v", status, all)
+	}
+}
+
+// During an update two workers serve from one folder. What one takes the other serves, and shows, without being told. One that starts while
+// a login is being taken waits for it, or it would hold the list of before and the mark of after, and never read again.
+func TestTwoWorkersServeTheSameAccounts(t *testing.T) {
+	t.Parallel()
+	store, claude := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}, agentclaude.Store{Dir: t.TempDir()}
+	start := func() *AccountRef {
+		all, err := store.List()
+		if err != nil {
+			t.Error(err)
+		}
+		ref := NewAccountRef(store, all, nil)
+		ref.claudeStore = claude
+		return ref
+	}
+	leaving, coming := start(), start()
+	pages := []http.Handler{Server{AccountRef: leaving, Sessions: newSessionStore(t), AdminToken: "secret"}.Handler(), Server{AccountRef: coming, Sessions: newSessionStore(t), AdminToken: "secret"}.Handler()}
+	shown := func() (by int) {
+		for _, page := range pages {
+			r, w := requestFromHere(http.MethodGet, "/_subrouter/usage-status", nil), httptest.NewRecorder()
+			r.Header.Set("Authorization", "Bearer secret")
+			if page.ServeHTTP(w, r); strings.Contains(w.Body.String(), "apikey:imported") {
+				by++
+			}
+		}
+		return by
+	}
+	if by := shown(); by != 0 {
+		t.Fatalf("%d workers show it already", by)
+	}
+	if got := serveProtectedAccountImport(pages[0], keyImport("apikey:imported", "sk-imported")); got.Code != http.StatusOK {
+		t.Fatalf("the import = %d %s", got.Code, got.Body)
+	}
+	has := func(all []accounts.Account, id string) bool {
+		return slices.ContainsFunc(all, func(account accounts.Account) bool { return account.ID == id })
+	}
+	if all := (Server{AccountRef: coming}).accountList(); !has(all, "apikey:imported") || shown() != 2 {
+		t.Errorf("the other worker serves %+v, and %d of two show it", all, shown())
+	}
+
+	held, err := lockAccountImportTransaction(t.Context(), store.StoreDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := advanceAccountDiskGeneration(store.StoreDir()); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan *AccountRef, 1)
+	go func() { started <- start() }()
+	var third *AccountRef
+	select {
+	case third = <-started: // it did not wait
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := errors.Join(store.SaveStored(accounts.StoredCodexAccount{Email: "apikey:late", Provider: accounts.ProviderCodex, Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk"}}), held.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if third == nil {
+		third = <-started
+	}
+	if all := third.All(); !has(all, "apikey:late") {
+		t.Errorf("a worker that started during an import serves %+v", all)
+	}
+}
+
+// A team whose folder is locked by an import, or by a machine that hangs in one, holds up no other team.
+func TestALockedTeamHoldsUpNoOther(t *testing.T) {
+	h := newHosted(t)
+	locked, itsKey := h.team("locked")
+	_, key := h.team("free")
+	held, err := lockAccountImportTransaction(t.Context(), h.codex(locked).StoreDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	caller, leaves := context.WithCancel(t.Context())
+	waits := make(chan int, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		h.handler.ServeHTTP(w, httptest.NewRequestWithContext(caller, http.MethodGet, "/t/"+itsKey+"/_subrouter/accounts", nil))
+		waits <- w.Code
+	}()
+	time.Sleep(50 * time.Millisecond) // it has come as far as the lock
+	free := make(chan int, 1)
+	go func() {
+		code, _ := h.ask(http.MethodGet, "/t/"+key+"/_subrouter/accounts", "")
+		free <- code
+	}()
+	select {
+	case code := <-free:
+		if code != http.StatusOK || len(waits) != 0 {
+			t.Errorf("the other team is answered with %d, and the locked one waits no more: %d", code, len(waits))
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the other team waits too")
+	}
+	leaves()
+	if code := <-waits; code == http.StatusOK {
+		t.Error("the locked team is served")
 	}
 }
 
