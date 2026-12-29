@@ -112,6 +112,7 @@ func (s Server) readUsage(ctx context.Context, read func(context.Context) ([]Acc
 	if s.SchedulerRef != nil {
 		scoreRevision = s.SchedulerRef.ScoreRevision()
 	}
+	s.outdateReadings(time.Now())
 	statuses, ok := read(ctx)
 	if ok {
 		// Scheduler first: normalization reads the scores this call refreshes.
@@ -156,6 +157,32 @@ func (s Server) readBehind(older time.Duration) (ago time.Duration, read <-chan 
 	}
 	ref.usageBehind = over
 	return ago, over
+}
+
+// outdateReadings has an account read at the next look although its reading is under
+// usageWindowsTTL old, once for each thing that the reading can't know: that a turn was
+// refused since, or that a limit rolled. Where the answers to turns say what is used, they
+// have said it.
+func (s Server) outdateReadings(now time.Time) {
+	r := s.AccountRef
+	loaded, _ := r.Snapshot()
+	r.usageWindowsMu.Lock()
+	defer r.usageWindowsMu.Unlock()
+	for _, account := range oauthAccounts(loaded) {
+		key := account.ID + "\x00" + string(account.Provider)
+		entry, asked := r.usageWindows[key], r.usageWindows[key].measuredAt()
+		if asked.IsZero() || !entry.orderAt.IsZero() {
+			continue
+		}
+		if s.SchedulerRef != nil && s.SchedulerRef.RefusedSince(schedulerAccountProvider(account.Provider), account.ID, asked) ||
+			slices.ContainsFunc(entry.windows, func(w accounts.UsageWindow) bool {
+				rolled := w.ResetTime(entry.at).Add(time.Second) // providers name the second
+				return rolled.After(asked) && !rolled.After(now)
+			}) {
+			entry.at = now.Add(-usageWindowsTTL)
+			r.usageWindows[key] = entry
+		}
+	}
 }
 
 // usageRows are this machine's accounts as its page shows them, and as the needs read them.

@@ -403,9 +403,6 @@ func (a *Account) jwt(now time.Time) string {
 }
 
 func (a *Account) roll(now time.Time) {
-	if a.waiting {
-		a.WeekRolls = now.Add(a.period())
-	}
 	if a.empty.IsZero() && a.Week >= 100 {
 		a.empty = now
 	}
@@ -416,6 +413,9 @@ func (a *Account) roll(now time.Time) {
 		}
 		a.Week, a.WeekRolls, a.waiting = 0, a.WeekRolls.Add(a.period()), a.Waits
 		a.lasts(a.rolled)
+	}
+	if a.waiting {
+		a.WeekRolls = now.Add(a.period())
 	}
 	for !a.FableRolls.IsZero() && !now.Before(a.FableRolls) {
 		if a.Fable > 90 {
