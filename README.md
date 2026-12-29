@@ -30,12 +30,13 @@ Subrouter is designed for individual power users and is not intended to circumve
 
 You need a Mac or a Linux machine, and Claude Code, Codex or both. The program's own part takes under a minute. The rest is three sign-ins in the browser.
 
-1. Install the program. The script checks the download against the release's checksums, says where it put the program, and starts nothing. The second line has your shell find it. Put it into `~/.zshrc` or `~/.bashrc` too.
+1. Install the program. The script checks the download against the release's checksums and starts nothing. Its last lines say where the program is, and what to type next.
 
    ```bash
    curl -fsSL https://github.com/discordwell/subrouter/releases/latest/download/install.sh | sh
-   export PATH="$HOME/bin:$HOME/.local/bin:$PATH"
    ```
+
+   If they say that the folder is not on your `PATH`, add it, so that your shell finds `sr`. Put `export PATH="<that folder>:$PATH"` at the end of `~/.zshrc` on a Mac or `~/.bashrc` on Linux, and open a new terminal.
 
 2. Set it up. `sr setup` lists what it will do and waits for Enter. Then it starts the program in the background, opens the browser for one Claude and one Codex sign-in, and has each of the two answer once through Subrouter. For Claude, paste the code that the browser shows. Only a program that has answered is sent to Subrouter from then on. The logins that Claude Code and Codex have now stay as they are.
 
@@ -86,7 +87,7 @@ A login goes to its own provider and nowhere else, unless you move it to another
 - **It shows saved resets, and can use them** before they are lost. That is off until you turn it on. [Saved resets](docs/resets.md)
 - **It joins several machines into one pool.** [Several machines](docs/machines.md)
 - **It keeps each login in one place** and says some days before one ends. [Logins](docs/logins.md)
-- **It costs nothing on top of your plans** until you say so. An API key of Claude or OpenAI, Azure and Bedrock wait for that beside a plan. [A paid way out](docs/providers.md#a-paid-way-out)
+- **It costs nothing on top of your plans** until you say so. Extra usage at Claude waits for that, and beside a plan so do API keys of Claude and OpenAI, Azure and Bedrock. [A paid way out](docs/providers.md#a-paid-way-out)
 
 [What we measured](docs/what-we-measured.md) has what we learned about the plans on the way.
 
