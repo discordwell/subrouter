@@ -198,21 +198,28 @@ func TestAnUploadThatBreaksOffGoesOnWhereItWas(t *testing.T) {
 	}
 }
 
-// The client is told of nothing while each try brings something.
+// The client is told of nothing while each try brings something, also when the box hears
+// later than the front that the line has broken. Asked in between, it says that the turn is
+// still coming. Until 2026-12-29 it said that it ran, and the client was told to retry.
 func TestALineThatBreaksAgainAndAgainStillBringsAll(t *testing.T) {
-	inKeepersWorld(t, func(w *world, a *keeper, send func(string) answer) {
-		w.livesOn("s", "a")
-		broke := map[int]bool{}
-		a.each = func(n int) {
-			if try := len(a.crossed); n > 700<<10 && !broke[try] {
-				broke[try] = true
-				w.box("a").cut(syscall.ECONNRESET)
-			}
-		}
-		if got := send(chatOf("m", noise[:5*mb], "1")); got.code != 200 || len(broke) < 4 {
-			t.Error(got, a.crossed)
-		}
-	})
+	for _, later := range []time.Duration{0, 2 * second} {
+		t.Run(later.String(), func(t *testing.T) {
+			inKeepersWorld(t, func(w *world, a *keeper, send func(string) answer) {
+				w.livesOn("s", "a")
+				broke := map[int]bool{}
+				a.each = func(n int) {
+					if try := len(a.crossed); n > 700<<10 && !broke[try] {
+						broke[try] = true
+						w.box("a").cut(syscall.ECONNRESET)
+						time.Sleep(later)
+					}
+				}
+				if got := send(chatOf("m", noise[:5*mb], "1")); got.code != 200 || len(broke) < 4 {
+					t.Error(got, a.crossed)
+				}
+			})
+		})
+	}
 }
 
 func TestALineThatBringsNothingIsNotTriedForEver(t *testing.T) {
