@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -140,13 +141,21 @@ func TestNoSignInForAServerThatCannotTakeIt(t *testing.T) {
 				t.Errorf("a server that %s, for Codex: %v, after %v", name, err, signIn.commands)
 			}
 		}
-		target.URL = "http://192.168.1.10:31415" // anybody on the way can read it
-		soon, end := context.WithTimeout(t.Context(), 5*time.Second)
-		if err := runner.serverLoginOne(soon, target, false, codexLoginPin{}); err == nil || dialed > 0 || signIn.hasCommandPrefix("codex", "login") {
-			t.Errorf("a server in the clear: %v, after %v, and it was asked %d times with the token", err, signIn.commands, dialed)
-		}
-		end()
 		server.Close()
+	}
+
+	// By plain http anybody on the way can read it. An address of the tailnet's range may be a carrier's, also where no token goes along.
+	t.Setenv(tailscaleBinaryEnv, filepath.Join(t.TempDir(), "none"))
+	for _, target := range []srServerConfig{{URL: "http://192.168.1.10:31415", AccountImportToken: "secret"}, {URL: "http://100.64.0.9:31415"}} {
+		dialed, signIn := 0, &recordingSRCommandRunner{loginAuth: testCodexAuth("ann@example.com", "fresh")}
+		runner := srRunner{store: accounts.CodexStore{Dir: t.TempDir()}, out: io.Discard, errOut: io.Discard, cmd: signIn,
+			client: &http.Client{Transport: &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+				dialed++
+				return nil, errors.New("no network in this test")
+			}}}}
+		if err := runner.serverLoginOne(t.Context(), target, false, codexLoginPin{}); err == nil || dialed > 0 || signIn.hasCommandPrefix("codex", "login") {
+			t.Errorf("%s: %v, after %v, and it was asked %d times", target.URL, err, signIn.commands, dialed)
+		}
 	}
 }
 
