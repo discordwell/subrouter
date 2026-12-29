@@ -15,7 +15,7 @@ import (
 )
 
 // What a daemon that keeps transcripts shows of them, from two people's turns on. It writes who asked as a hash, and for weeks its
-// pages read another field, so everybody was one "(unknown)" (from 684e1ea, 2026-08-27, on): a test that wrote the file by hand had
+// pages read another field, so everybody was one "(unknown)" (from 2026-08-27 on): a test that wrote the file by hand had
 // hidden it. No address stands among them, no page has a key that stands in the provider's URL, and what was said is only where it is asked for.
 func TestDashboardGroupsProxiedTrafficByTheRequesterTheProxyRecorded(t *testing.T) {
 	asked := make(chan string, 2)

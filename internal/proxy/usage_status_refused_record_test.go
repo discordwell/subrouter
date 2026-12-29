@@ -33,7 +33,7 @@ func isolatedCodexDaemon(t *testing.T, records ...accounts.StoredCodexAccount) (
 func TestUsageStatusesNeverBackfillARecordTheIsolationGateRefuses(t *testing.T) {
 	record := proxyStoredOAuthAccount("refused@example.com", "refused", time.Now().Add(8*24*time.Hour))
 	server, store, asked := isolatedCodexDaemon(t, record)
-	if row := statusRows(t, server)["refused@example.com"]; row.Error != "" || len(row.Windows) == 0 {
+	if row := server.usagePage(t, "")["refused@example.com"]; row.Error != "" || len(row.Windows) == 0 {
 		t.Fatalf("while it is served the page has %+v", row)
 	}
 	record.OAuthCredentialOrigin = accounts.CodexOAuthOriginInteractiveImport
@@ -43,7 +43,7 @@ func TestUsageStatusesNeverBackfillARecordTheIsolationGateRefuses(t *testing.T) 
 	before := asked.Load()
 	for _, reading := range []string{"the first reading", "the second"} {
 		server.AccountRef.InvalidateUsageStatusCache()
-		if row := statusRows(t, server)["refused@example.com"]; row.Error == "" || row.AuthValid || len(row.Windows) != 0 || asked.Load() != before {
+		if row := server.usagePage(t, "")["refused@example.com"]; row.Error == "" || row.AuthValid || len(row.Windows) != 0 || asked.Load() != before {
 			t.Errorf("%s after that has %+v, and OpenAI was asked %d times", reading, row, asked.Load()-before)
 		}
 	}
@@ -62,7 +62,7 @@ func TestUsageStatusSaysWhichCodexRecordsItServes(t *testing.T) {
 		record("alice#2", "alice@example.com", "2222bbbb-0000-4000-8000-000000000002", ""),
 		record("bob@example.com", "bob@example.com", "bob", accounts.CodexOAuthOriginInteractiveImport),
 		accounts.StoredCodexAccount{Email: "apikey:work", Auth: accounts.CodexAuthFile{OpenAIAPIKey: "sk-made-up"}})
-	rows := statusRows(t, server)
+	rows := server.usagePage(t, "")
 	for id, want := range map[string]struct {
 		label   string
 		serving bool

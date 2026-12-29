@@ -1,9 +1,7 @@
 package proxy
 
 import (
-	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"strconv"
 	"testing"
@@ -12,22 +10,6 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
 )
-
-// statusRows is what usage-status says of each account.
-func statusRows(t *testing.T, server Server) map[string]AccountUsageStatus {
-	t.Helper()
-	w := httptest.NewRecorder()
-	server.Handler().ServeHTTP(w, loopbackAdminRequest(http.MethodGet, "/_subrouter/usage-status", nil))
-	var rows []AccountUsageStatus
-	if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil {
-		t.Fatalf("usage-status = %d %s", w.Code, w.Body)
-	}
-	byID := map[string]AccountUsageStatus{}
-	for _, row := range rows {
-		byID[row.ID] = row
-	}
-	return byID
-}
 
 func saysItsLimits(w http.ResponseWriter, fiveHours string) {
 	h := w.Header()
@@ -59,7 +41,7 @@ func TestAnAnswerIsNoReadingOfAllAccounts(t *testing.T) {
 	}
 	server.AccountRef.InvalidateUsageStatusCache()
 	answers()
-	if rows := statusRows(t, server); len(rows) != 2 || !rows["ann"].AuthValid || !rows["bee"].AuthValid {
+	if rows := server.usagePage(t, ""); len(rows) != 2 || !rows["ann"].AuthValid || !rows["bee"].AuthValid {
 		t.Errorf("the page has %+v, want both accounts", rows)
 	}
 }
@@ -101,7 +83,7 @@ func TestAnAnswerOlderThanARefusalOpensNothing(t *testing.T) {
 	if got := <-slow; got.ServedBy != "ann" {
 		t.Errorf("the slow turn is served by %q (%d)", got.ServedBy, got.Status)
 	}
-	if ann := statusRows(t, server)["ann"].Normalized; ann == nil || ann.Usable || ann.NewSession.Reason != selectacct.VerdictExhausted {
+	if ann := server.usagePage(t, "")["ann"].Normalized; ann == nil || ann.Usable || ann.NewSession.Reason != selectacct.VerdictExhausted {
 		t.Errorf("after both the account that refused is published as %+v", ann)
 	}
 }
@@ -118,7 +100,7 @@ func TestTheActiveAccountIsOneThatCanServe(t *testing.T) {
 	if err := server.AccountRef.claudeStore.SetActiveProfile("dead"); err != nil {
 		t.Fatal(err)
 	}
-	for id, row := range statusRows(t, server) {
+	for id, row := range server.usagePage(t, "") {
 		if row.Active != (id == "usable") {
 			t.Errorf("%s: active %v, %s", id, row.Active, row.Error)
 		}

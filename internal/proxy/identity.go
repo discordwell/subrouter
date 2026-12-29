@@ -30,7 +30,6 @@ import (
 // THE CERT MUST PERSIST. Regenerating on each boot silently invalidates every
 // peer's pin, and the resulting failure looks like a peer outage rather than a
 // certificate problem -- exactly the kind of misattribution that costs hours.
-// That is what identityFilesArePersisted pins.
 const (
 	identityCertFile = "public-tls-cert.pem"
 	identityKeyFile  = "public-tls-key.pem"
