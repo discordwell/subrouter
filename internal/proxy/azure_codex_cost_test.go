@@ -1,137 +1,54 @@
 package proxy
 
 import (
+	"bufio"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
-func TestAzureCodexCostBodyRecordsOnceOnClose(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "azure-cost.jsonl")
-	moment := time.Date(2026, 8, 18, 4, 0, 0, 0, time.UTC)
-	body := newAzureCodexCostBody(
-		io.NopCloser(strings.NewReader(`{"object":"response","model":"gpt-5.3-codex","usage":{"input_tokens":100,"output_tokens":10,"input_tokens_details":{"cached_tokens":40}}}`)),
-		path,
-		azureCodexCostRecord{Endpoint: "eastus2", Model: "gpt-5.6-codex", Deployment: "gpt-5.3-codex", Reason: "forced", Status: 200},
-		func() time.Time { return moment },
-	)
-	if _, err := io.ReadAll(body); err != nil {
-		t.Fatal(err)
-	}
-	if err := body.Close(); err != nil {
-		t.Fatal(err)
-	}
-	contents, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Split(strings.TrimSpace(string(contents)), "\n")
-	if len(lines) != 1 {
-		t.Fatalf("records = %d, want 1; EOF and Close must not both record", len(lines))
-	}
-	var record azureCodexCostRecord
-	if err := json.Unmarshal([]byte(lines[0]), &record); err != nil {
-		t.Fatal(err)
-	}
-	if record.Usage.InputTokens != 100 || record.Usage.CachedTokens != 40 || record.Reason != "forced" {
-		t.Fatalf("record = %+v", record)
-	}
-	if record.CostUSD <= 0 {
-		t.Fatalf("cost = %v, want a priced request", record.CostUSD)
-	}
-
-	summary := summarizeAzureCodexCost(path)
-	if summary.Requests != 1 || summary.CachedTokens != 40 || summary.ByReason["forced"] != 1 {
-		t.Fatalf("summary = %+v", summary)
-	}
-	if summary.ByModel["gpt-5.3-codex"].Requests != 1 {
-		t.Fatalf("by model = %+v", summary.ByModel)
-	}
-}
-
-// A client that hangs up mid-stream still cost money on the provider side, so
-// the request has to be recorded.
-func TestAzureCodexCostBodyRecordsAnAbandonedStream(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "azure-cost.jsonl")
-	body := newAzureCodexCostBody(
-		io.NopCloser(strings.NewReader("event: x\ndata: {\"response\":{\"model\":\"gpt-5.3-codex\",\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}\n")),
-		path,
-		azureCodexCostRecord{Endpoint: "eastus2", Deployment: "gpt-5.3-codex", Status: 200},
-		nil,
-	)
-	buffer := make([]byte, 8)
-	if _, err := body.Read(buffer); err != nil {
-		t.Fatal(err)
-	}
-	if err := body.Close(); err != nil {
-		t.Fatal(err)
-	}
-	contents, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.TrimSpace(string(contents)) == "" {
-		t.Fatal("an abandoned stream recorded nothing")
-	}
-}
-
-// End to end: a served fallback request lands in the cost log and shows up on
-// the admin endpoint, the same way Bedrock spend does.
-func TestAzureCodexCostEndpointReportsServedRequests(t *testing.T) {
-	costPath := filepath.Join(t.TempDir(), "azure-cost.jsonl")
-	_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"object":"response","model":"gpt-5.3-codex","usage":{"input_tokens":2000,"output_tokens":20,"input_tokens_details":{"cached_tokens":1500}}}`)
+// Azure is paid by the token, and `sr spend` shows it. A turn is booked once, with why it went there, and also when its client
+// left in the middle.
+func TestEachTurnAtAzureIsBookedOnce(t *testing.T) {
+	const usage = `"model":"gpt-5.3-codex","usage":{"input_tokens":2000,"output_tokens":20,"input_tokens_details":{"cached_tokens":1500}}`
+	_, azure := azureCodexTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if turn, _ := io.ReadAll(r.Body); !strings.Contains(string(turn), "stream") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"object":"response",`+usage+`}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, `data: {"type":"response.in_progress","response":{`+usage+"}}\n\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
 	})
-	poolURL, err := url.Parse("https://chatgpt.com/backend-api/codex")
-	if err != nil {
-		t.Fatal(err)
+	server := azureCodexFallbackServer(t, azure, mustURL(t, "https://chatgpt.com/backend-api/codex"), 0)
+	server.AzureCodex.CostLogPath = filepath.Join(t.TempDir(), "azure-cost.jsonl")
+	daemon := httptest.NewServer(server.Handler())
+	defer daemon.Close()
+	for _, turn := range []string{`{"model":"gpt-5.6-codex","session_id":"a"}`, `{"model":"gpt-5.6-codex","session_id":"b","stream":true}`} {
+		response, err := http.Post(daemon.URL+"/responses", "application/json", strings.NewReader(turn))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := bufio.NewReader(response.Body).ReadString('}'); err != nil || response.StatusCode != http.StatusOK {
+			t.Fatalf("%s: %d, %v", turn, response.StatusCode, err)
+		}
+		response.Body.Close()
 	}
-	server := azureCodexFallbackServer(t, azureURL, poolURL, 0)
-	server.AzureCodex.CostLogPath = costPath
-	server.AdminToken = "admin-token"
-	proxy := httptest.NewServer(server.Handler())
-	defer proxy.Close()
-
-	response, err := http.Post(proxy.URL+"/responses", "application/json",
-		strings.NewReader(`{"model":"gpt-5.6-codex","session_id":"cost-session"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = io.Copy(io.Discard, response.Body)
-	_ = response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d", response.StatusCode)
-	}
-
-	request, err := http.NewRequest(http.MethodGet, proxy.URL+"/_subrouter/azure-codex-cost", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Authorization", "Bearer admin-token")
-	costResponse, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer costResponse.Body.Close()
-	var summary AzureCodexCostSummary
-	if err := json.NewDecoder(costResponse.Body).Decode(&summary); err != nil {
-		t.Fatal(err)
-	}
-	if summary.Requests != 1 || summary.CachedTokens != 1500 {
-		t.Fatalf("summary = %+v", summary)
-	}
-	if summary.ByReason["no_usable_account"] != 1 {
-		t.Fatalf("by reason = %+v, want the fallback reason recorded", summary.ByReason)
-	}
-	if summary.TotalUSD <= 0 {
-		t.Fatalf("total = %v, want priced spend", summary.TotalUSD)
+	var booked AzureCodexCostSummary
+	waitFor(t, "both turns on the page", func() bool {
+		page := httptest.NewRecorder()
+		server.Handler().ServeHTTP(page, loopbackAdminRequest(http.MethodGet, "/_subrouter/azure-codex-cost", nil))
+		_ = json.Unmarshal(page.Body.Bytes(), &booked)
+		return booked.Requests >= 2
+	})
+	one := azureCodexUsage{InputTokens: 2000, CachedTokens: 1500, OutputTokens: 20}.costUSD("gpt-5.3-codex")
+	if booked.Requests != 2 || booked.CachedTokens != 3000 || booked.ByReason["no_usable_account"] != 2 || booked.ByModel["gpt-5.3-codex"].Requests != 2 || one == 0 || booked.TotalUSD != 2*one {
+		t.Errorf("the page says %+v, want two turns at $%v each", booked, one)
 	}
 }

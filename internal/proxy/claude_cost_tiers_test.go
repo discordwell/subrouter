@@ -5,9 +5,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/models"
@@ -44,7 +46,7 @@ func TestARefusalForMoneyGoesToAKeyThatPays(t *testing.T) {
 	const slow = `{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}`
 	for _, row := range []struct {
 		name    string
-		has     string   // the accounts: s1 and s2 are subscriptions, k1 and k2 keys
+		has     string   // the accounts: s1 and s2 are subscriptions, k1 and k2 keys, and z is spent for two hours
 		answers []string // one after the other, and then all is well
 		code    int      // of the answers that are a refusal
 		status  int
@@ -63,12 +65,13 @@ func TestARefusalForMoneyGoesToAKeyThatPays(t *testing.T) {
 		{"it is spent, without words", "k1 k2", []string{`{"type":"billing_error","message":"request denied"}`}, 403, 200, "all is well", "k1 k2", "k2"},
 		{"it is spent, in a stream", "k1 k2", []string{"event: error\ndata: " + anthropicCreditBalanceBody + "\n\n"}, 200, 200, "all is well", "k1 k2", "k2"},
 		{"the next key is spent a turn later", "k1 k2", []string{anthropicCreditBalanceBody, "well", anthropicCreditBalanceBody}, 400, 200, "all is well", "k1 k2", "k2"},
+		{"all credit is spent, and the plan too", "k1 z", []string{anthropicCreditBalanceBody}, 400, 503, "no non-exhausted claude accounts", "k1", ""},
 		{"all credit is spent", "k1", []string{anthropicCreditBalanceBody}, 400, 503, "no non-exhausted claude accounts", "k1", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				server, store, logs := opusPoolServer(t, 1, 1)
-				server.Accounts = nil
+				server.Accounts, server.ClientRetryAfterMax = nil, time.Minute
 				for _, name := range strings.Fields(row.has) {
 					mode := accounts.AuthModeOAuth
 					if name[0] == 'k' {
@@ -76,7 +79,7 @@ func TestARefusalForMoneyGoesToAKeyThatPays(t *testing.T) {
 					}
 					server.Accounts = append(server.Accounts, accounts.Account{ID: name, Provider: accounts.ProviderClaude, AuthMode: mode, Token: name})
 				}
-				server.SchedulerRef.Set(selectacct.NewScheduler(nil))
+				server.SchedulerRef.Set(selectacct.NewScheduler([]selectacct.Score{scoreFromUsageWindows(accounts.ProviderClaude, "z", []accounts.UsageWindow{fiveHour(100, time.Now().Add(2*time.Hour))})}))
 				server.ActiveSessions = NewActiveSessions() // one for both turns, as in a daemon
 				if _, err := store.Put("claude", "s", server.Accounts[0].ID, ""); err != nil {
 					t.Fatal(err)
@@ -113,6 +116,9 @@ func TestARefusalForMoneyGoesToAKeyThatPays(t *testing.T) {
 				client, first := turn(models.Fable)
 				if client.Code != row.status || !strings.Contains(client.Body.String(), row.body) || first != row.asked {
 					t.Errorf("%d %s from %q, want %d %s from %q\n%s", client.Code, client.Body, first, row.status, row.body, row.asked, logs)
+				}
+				if wait, _ := strconv.Atoi(client.Header().Get("Retry-After")); strings.HasSuffix(row.has, "z") && (wait < 1 || wait > 60) { // though it is two hours (PATCHES §78)
+					t.Errorf("the client is to come back after %d seconds", wait)
 				}
 				if again := client.Header().Get("X-Should-Retry"); (again == "false") != (row.body == "isn't Claude Code") {
 					t.Errorf("X-Should-Retry: %q", again)

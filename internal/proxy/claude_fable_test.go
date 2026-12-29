@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -28,7 +29,7 @@ import (
 
 func fableStreamTestServer(rt bedrockRoundTripFunc) Server {
 	return Server{Bedrock: &BedrockConfig{
-		Regions:   []string{"us-east-1"},
+		Regions:   []string{"us-east-1", "us-west-2"},
 		Sources:   []BedrockCredentialSource{{Name: "aw0", Credentials: staticBedrockCreds()}},
 		Transport: rt,
 	}}
@@ -58,6 +59,7 @@ func paidAnswer(status int, kind string, body []byte) *http.Response {
 // no count of tokens, for which Bedrock would write an answer, and nothing more once the client has left.
 func TestThePaidRoutesOfFableInTheirOrder(t *testing.T) {
 	const served = `{"type":"message"}`
+	const streamFails = 1
 	burst := func() *http.Response { return transientThrottleResponse("allowed", "") }
 	for _, row := range []struct {
 		name    string
@@ -65,7 +67,7 @@ func TestThePaidRoutesOfFableInTheirOrder(t *testing.T) {
 		first   bool                  // Bedrock comes before the subscriptions
 		left    float64               // what the subscriptions have of Fable, as far as one knows
 		pool    func() *http.Response // what they answer; nil: they serve
-		bedrock int                   // what Bedrock answers. 0: no connection
+		bedrock int                   // what Bedrock answers. 0: no connection, streamFails: 200, and then an error
 		key     string
 		status  int
 		asked   string
@@ -79,6 +81,7 @@ func TestThePaidRoutesOfFableInTheirOrder(t *testing.T) {
 		{"a burst, which passes", "", false, 1, burst, 200, "paid", 429, "tok-one tok-one tok-one tok-two"},
 		{"Bedrock is first", "", true, 1, nil, 200, "paid", 200, "bedrock"},
 		{"Bedrock is first and throttled", "", true, 1, nil, 429, "paid", 200, "bedrock tok-one"},
+		{"Bedrock is first, and its stream fails", "", true, 1, nil, streamFails, "paid", 200, "bedrock tok-one"},
 		{"Bedrock is first, for Fable alone", "opus", true, 1, nil, 200, "paid", 200, "tok-one"},
 		{"Bedrock is first, and the chat is pinned", "pinned", true, 1, nil, 200, "paid", 200, "tok-one"},
 		{"Bedrock is first, and tokens are counted", "count", true, 1, nil, 200, "paid", 200, "tok-one"},
@@ -98,8 +101,12 @@ func TestThePaidRoutesOfFableInTheirOrder(t *testing.T) {
 				if row.asks == "opus" {
 					body = strings.Replace(body, "claude-fable-5", models.Opus, 1)
 				}
+				if row.bedrock == streamFails {
+					body = strings.Replace(body, `"messages"`, `"stream":true,"messages"`, 1)
+				}
 				request := opusHandlerRequest(t, "s", body).WithContext(there)
 				request.Header.Set("Authorization", "Bearer of-the-client")
+				saysInternal(request.Header, map[bool]string{false: models.Fable, true: models.Opus}[row.asks == "opus"])
 				switch row.asks {
 				case "pinned":
 					request.Header.Set("X-Subrouter-Account-ID", "one@example.com")
@@ -113,6 +120,9 @@ func TestThePaidRoutesOfFableInTheirOrder(t *testing.T) {
 				var asked []string
 				server.Bedrock = fableStreamTestServer(func(r *http.Request) (*http.Response, error) {
 					asked = append(asked, "bedrock")
+					if told := internalHeaders(r.Header); len(told) > 0 {
+						t.Errorf("Bedrock is told %v", told)
+					}
 					if row.asks == "leaves" {
 						if leave(); r.Context().Err() == nil {
 							t.Error("Bedrock goes on for a client that has left")
@@ -121,8 +131,12 @@ func TestThePaidRoutesOfFableInTheirOrder(t *testing.T) {
 					if row.bedrock == 0 {
 						return nil, errors.New("connection reset by peer")
 					}
+					if row.bedrock == streamFails {
+						return paidAnswer(200, "application/vnd.amazon.eventstream", buildBedrockExceptionFrame(t, "modelStreamErrorException", `{"message":"boom"}`)), nil
+					}
 					return paidAnswer(row.bedrock, "application/json", []byte(served)), nil
 				}).Bedrock
+				server.Bedrock.Regions = server.Bedrock.Regions[:1]
 				server.Transport = bedrockRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 					if r.Context().Err() != nil {
 						return nil, r.Context().Err() // as a real one: nobody is asked
@@ -130,6 +144,9 @@ func TestThePaidRoutesOfFableInTheirOrder(t *testing.T) {
 					key, login := r.Header.Get("X-Api-Key"), strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 					asked = append(asked, key+login)
 					sent, _ := io.ReadAll(r.Body)
+					if told := internalHeaders(r.Header); len(told) > 0 || r.Header.Get("X-Claude-Code-Session-Id") != "said" {
+						t.Errorf("%s is told %v in %v", key+login, told, r.Header)
+					}
 					if key == "paid" && strings.Contains(string(sent), "context_management") || key == "" && string(sent) != body && !strings.Contains(string(sent), standIn) || key != "" && login != "" || r.URL.Path != request.URL.Path {
 						t.Errorf("%s is sent %s at %s, with %v", key+login, sent, r.URL, r.Header)
 					}
@@ -168,7 +185,9 @@ func TestBedrockServesTheFableThatWasAskedForAtItsPrice(t *testing.T) {
 			server, _, _ := opusPoolServer(t, 0, 0)
 			server.Bedrock = fableStreamTestServer(func(r *http.Request) (*http.Response, error) {
 				if asked = r.URL.Path; row.stream {
-					return paidAnswer(200, "application/vnd.amazon.eventstream", append(buildEventStreamFrame(t, start), buildEventStreamFrame(t, end)...)), nil
+					answer := paidAnswer(200, "application/vnd.amazon.eventstream", append(buildEventStreamFrame(t, start), buildEventStreamFrame(t, end)...))
+					answer.Body = io.NopCloser(iotest.OneByteReader(answer.Body)) // a frame may come in pieces
+					return answer, nil
 				}
 				return paidAnswer(200, "application/json", []byte(`{"type":"message","usage":`+usage+`,"output_tokens":1000000}}`)), nil
 			}).Bedrock
@@ -184,8 +203,19 @@ func TestBedrockServesTheFableThatWasAskedForAtItsPrice(t *testing.T) {
 			line, _ := os.ReadFile(server.Bedrock.CostLogPath)
 			_ = json.Unmarshal(bytes.TrimSpace(line), &record)
 			p, _, _ := models.PriceOn(record.Model, time.Now().UTC().Format(time.DateOnly))
-			if want := p.New + p.Output + 0.4*p.ShortWrite + 0.6*p.LongWrite; record.Model != row.served || want == 0 || math.Abs(record.CostUSD-want) > 1e-6 {
+			want := p.New + p.Output + 0.4*p.ShortWrite + 0.6*p.LongWrite
+			if record.Model != row.served || want == 0 || math.Abs(record.CostUSD-want) > 1e-6 {
 				t.Errorf("%s of %q: the cost log says %s, want %s at $%v", row.path, row.asked, line, row.served, want)
+			}
+			// sr spend reads the page. An older turn counts for the month and not for the week.
+			appendBedrockCostRecord(server.Bedrock.CostLogPath, bedrockCostRecord{Timestamp: time.Now().AddDate(0, 0, -9).Format(time.RFC3339), Model: "of long ago", CostUSD: 1})
+			page := httptest.NewRecorder()
+			server.handleBedrockCost(page, loopbackAdminRequest(http.MethodGet, "/_subrouter/bedrock-cost", nil))
+			var spent BedrockCostSummary
+			_ = json.Unmarshal(page.Body.Bytes(), &spent)
+			if spent.Requests != 2 || math.Abs(spent.Week7dUSD-want) > 1e-6 || math.Abs(spent.Month30dUSD-want-1) > 1e-6 || spent.TotalUSD != spent.Month30dUSD ||
+				spent.InputTokens != 1_000_000 || spent.OutputTokens != 1_000_000 || spent.CacheWriteTokens != 1_000_000 || len(spent.ByModel) != 2 {
+				t.Errorf("the page says %s", page.Body)
 			}
 		})
 	}
@@ -228,7 +258,8 @@ func TestWhatBedrockIsAskedForAFableTurn(t *testing.T) {
 // tool's input are kept back for a moment for that, and so is whatever a later model sends that nobody knows. After the
 // first text, or once that moment is over, the client gets the error, since a second try would double what it has shown.
 // A stream that says nothing is given up, but not the last try: a long prompt is silent for minutes, and until 2026-08-26
-// such a turn was never served.
+// such a turn was never served. Each try goes to the next region. A stream that has begun and then stands still, breaks off or
+// is throttled ends with an error that Claude Code tries again after, and never looks whole.
 func TestABedrockStreamThatShedsBeforeContentIsSentAgain(t *testing.T) {
 	const (
 		start   = `{"type":"message_start","message":{"usage":{"input_tokens":4}}}`
@@ -258,6 +289,7 @@ func TestABedrockStreamThatShedsBeforeContentIsSentAgain(t *testing.T) {
 	for range 9 {
 		flood = append(flood, `{"type":"ping","x":"`+strings.Repeat("x", 1<<20)+`"}`)
 	}
+	slow := claudeFableBedrockStreamIdleTimeout - time.Second
 	kept := claudeFableBedrockCommitWindow + time.Second // for longer than thinking is kept back, and a tool's input is kept longer
 	for _, row := range []struct {
 		name   string
@@ -285,16 +317,24 @@ func TestABedrockStreamThatShedsBeforeContentIsSentAgain(t *testing.T) {
 		{"each try is silent for ten minutes, and then all is well", append(stream{long}, good...), true, claudeFableBedrockStreamAttempts, 200, []string{"second"}},
 		{"it says for ten minutes only that it lives", append(pings, good...), false, 1, 200, []string{"second"}},
 		{"it says that it lives with nine megabytes, and nothing more", append(flood, long), false, 1, 200, []string{"overloaded_error"}},
+		{"it stands still after text", stream{start, writes, text, long}, false, 1, 200, []string{"hi", "overloaded_error"}},
+		{"it breaks off after text", stream{start, writes, text}, false, 1, 200, []string{"hi", "api_error"}},
+		{"AWS throttles it after text", stream{start, writes, text, buildBedrockExceptionFrame(t, "throttlingException", `{"message":"Rate exceeded"}`)}, false, 1, 200, []string{"hi", "overloaded_error"}},
+		{"it pauses between two words", stream{start, writes, text, slow, text, slow, second, stop}, false, 1, 200, []string{
+			"event: content_block_delta\ndata: " + second + "\n\nevent: message_stop\ndata: " + stop + "\n\n"}},
 		{"a long prompt takes two minutes", append(stream{2 * time.Minute}, good...), false, 1, 200, []string{"second"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				defer time.Sleep(4 * long) // until Bedrock has said all, to nobody
 				tries, began := 0, time.Now()
-				s := fableStreamTestServer(func(*http.Request) (*http.Response, error) {
+				s := fableStreamTestServer(func(r *http.Request) (*http.Response, error) {
 					events := good
 					if tries++; tries == 1 || row.always {
 						events = row.first
+					}
+					if region := []string{"us-west-2", "us-east-1"}[tries%2]; !strings.Contains(r.Host, region) {
+						t.Errorf("try %d goes to %s, want %s", tries, r.Host, region)
 					}
 					out, in := io.Pipe()
 					go func() {
@@ -321,6 +361,9 @@ func TestABedrockStreamThatShedsBeforeContentIsSentAgain(t *testing.T) {
 					t.Errorf("the client had no word for %s", took)
 				}
 				got, err := io.ReadAll(resp.Body)
+				if row.status == 200 && strings.Contains(string(got), "event: message_stop") == strings.Contains(string(got), "event: error") {
+					t.Errorf("it looks whole and broken, or neither: %s", got)
+				}
 				if err != nil || resp.StatusCode != row.status || tries != row.tries {
 					t.Errorf("%d after %d tries (%v), want %d after %d", resp.StatusCode, tries, err, row.status, row.tries)
 				}
