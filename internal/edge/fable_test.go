@@ -139,6 +139,33 @@ var fables = []Scenario{
 		time.Sleep(8 * time.Hour)
 		opusGoes("o3", "nobody has used Fable for eight hours")
 	}},
+	{"somebody-says-whether-to-spare-fable", virtual, func(s *Stage) {
+		// The owner, 2026-12-28: "Then little flags for the thing that I described about Fable usage."
+		s.burn = 0.05
+		mac := s.lab.machine("mac")
+		says := func(word string) {
+			mac.writes(func(set map[string]any) { set["spare_scarce_models"] = word })
+		}
+		says("on")
+		mac.up()
+		mac.hold(&Account{Name: "has", Week: 40, WeekRolls: hours(60)}, &Account{Name: "out", Week: 40, Fable: 100, WeekRolls: hours(80)})
+		time.Sleep(time.Hour)
+		s.say("on: nobody uses Fable, and the account that has all of its own loses its week first. A new chat of Opus:")
+		mac.chat("o1", opus).turn()
+		s.quietly(func() {
+			for range 2 * 12 {
+				for i := range 4 {
+					mac.chat(fmt.Sprintf("f%d", i), fable).turn()
+				}
+				time.Sleep(5 * time.Minute)
+			}
+		})
+		says("off")
+		mac.deploy()
+		time.Sleep(time.Minute)
+		s.say("off: four chats have worked for two hours with Fable, and at that pace none of it would be left. A new chat of Opus:")
+		mac.chat("o2", opus).turn()
+	}},
 	{"a-family-that-nobody-knows-has-a-limit-of-its-own", virtual, func(s *Stage) {
 		// The owner, 2026-12-28: "We want to be able to update models easily". No line of the program names Nova. The provider's page
 		// shows its limit, and what was built for Fable holds for it.
