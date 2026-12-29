@@ -108,13 +108,6 @@ const (
 	outboundResponseHeaderTimeout = 10 * time.Minute
 )
 
-func websocketResponseHeader(response *http.Response, key string) string {
-	if response == nil {
-		return ""
-	}
-	return response.Header.Get(key)
-}
-
 // outboundWebSocketDialer matches the TLS and dial behavior of
 // NewOutboundTransport, which is the configuration our upstreams actually
 // accept.

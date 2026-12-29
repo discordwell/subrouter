@@ -792,7 +792,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			// "allowed"/"allowed_warning" 429 still fails over for this request.
 			exhausted = persistentAuthorizationDenial || claudeAccountExhaustedByResponseForPool(response.StatusCode, response.Header, t.poolModel)
 			stays = stays || !exhausted && (response.StatusCode == http.StatusForbidden ||
-				transientWait <= DefaultClientRetryAfterMax && relayTurnOf(req.Context()).waitsForItsAccount() &&
+				transientWait <= accountWaits && relayTurnOf(req.Context()).waitsForItsAccount() &&
 					!t.commitFirstSuccess && firstLeave.Kind != switchForced && !t.placement.ranked())
 			if !exhausted {
 				t.opusSubstitute = nil // it does not say that no Fable is left

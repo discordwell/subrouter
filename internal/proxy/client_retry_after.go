@@ -17,6 +17,10 @@ import (
 // on a Retry-After over 60 s. Told 60 s, either tries again a minute later.
 const DefaultClientRetryAfterMax = 60 * time.Second
 
+// accountWaits is how long a turn waits in all for its own account that pauses, where its cache is, before it goes
+// where there is room: over HTTP (relayTurn.waitsForItsAccount) and on a socket (socketRelay.pausing) alike.
+const accountWaits = DefaultClientRetryAfterMax
+
 // clientRetryAfter is the Retry-After, in seconds, that the caller of r is
 // sent for a wait of seconds in this daemon's own 503: at most
 // ClientRetryAfterMax for an end client, and the whole wait with the cap off
