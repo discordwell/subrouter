@@ -34,6 +34,38 @@ func writeBoxes(t testing.TB, dir string, boxes ...config.Box) {
 	}
 }
 
+// boxOf is the box of a record, which is called by its address where the test has no name for it.
+func boxOf(record config.Box) *RemotePool {
+	if record.Name == "" {
+		_, record.Name, _ = strings.Cut(record.Address, "://")
+	}
+	box, err := poolOf(record)
+	if err != nil {
+		panic(err)
+	}
+	return box
+}
+
+func named(name string, box *RemotePool) *RemotePool {
+	box.Name, box.link.Name = name, name
+	return box
+}
+
+// boxes is a list of boxes that no file changes.
+func boxes(of ...*RemotePool) *PeerSet {
+	of = slices.DeleteFunc(slices.Clone(of), func(p *RemotePool) bool { return p == nil })
+	return &PeerSet{peers: of, next: time.Now().Add(1000 * time.Hour)}
+}
+
+func (s Server) firstPeer() *RemotePool { return s.peers()[0] }
+
+// lookAgain is a second later.
+func (ps *PeerSet) lookAgain() {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	ps.next = time.Time{}
+}
+
 type peerFileFixture struct {
 	t    *testing.T
 	dir  string
@@ -53,8 +85,6 @@ func newPeerFileFixture(t *testing.T) *peerFileFixture {
 
 func (f *peerFileFixture) begin(cfg PeerSetConfig) {
 	f.set = NewPeerSet(cfg)
-	f.set.every = 0
-	f.set.next.Store(0)
 }
 
 // write has config.json name these boxes, name=address each.
@@ -66,6 +96,7 @@ func (f *peerFileFixture) write(boxes ...string) {
 		rows = append(rows, config.Box{Name: name, Address: address, Token: "t"})
 	}
 	writeBoxes(f.t, f.dir, rows...)
+	f.set.lookAgain()
 }
 
 func (f *peerFileFixture) writeRaw(body string) {
@@ -76,6 +107,7 @@ func (f *peerFileFixture) writeRaw(body string) {
 }
 
 func (f *peerFileFixture) peer(name string) *RemotePool {
+	f.set.lookAgain()
 	peers := f.set.Peers()
 	for _, p := range peers {
 		if p.Name == name {
@@ -87,6 +119,7 @@ func (f *peerFileFixture) peer(name string) *RemotePool {
 
 func (f *peerFileFixture) names() string {
 	var names []string
+	f.set.lookAgain()
 	for _, p := range f.set.Peers() {
 		names = append(names, p.Name)
 	}
@@ -173,6 +206,7 @@ func TestARunningDaemonPicksUpAddedAndRemovedPeers(t *testing.T) {
 	if err := os.Remove(config.PathIn(f.dir)); err != nil {
 		t.Fatal(err)
 	}
+	f.set.lookAgain()
 	if got := peerServing(t, rig, boxes); got != "b" {
 		t.Fatalf("with the file gone a turn went to %s", got)
 	}
@@ -202,8 +236,8 @@ func TestAChangedBoxIsDialedAnew(t *testing.T) {
 	before := f.peer("a")
 	f.write("a=https://new.example:31416")
 	after := f.peer("a")
-	if after == before || after.URL.Host != "new.example:31416" {
-		t.Fatalf("a is dialed at %s", after.URL)
+	if after == before || after.Address != "https://new.example:31416" {
+		t.Fatalf("a is dialed at %s", after.Address)
 	}
 	if !strings.Contains(f.logs.String(), `added="" removed="" changed=a`) {
 		t.Fatalf("the log does not name the changed box:\n%s", f.logs)
@@ -239,6 +273,7 @@ func TestABrokenConfigJSONLeavesTheBoxesAndTurnsThatRun(t *testing.T) {
 	runs := func(when string, turns int, want ...string) {
 		t.Helper()
 		var names []string
+		f.set.lookAgain()
 		peers := f.set.Peers()
 		for _, peer := range peers {
 			names = append(names, peer.Name)

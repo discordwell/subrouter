@@ -10,16 +10,14 @@ import (
 
 // End to end with SEVERAL peers (PATCHES §31, owner rule P7): the laptop ranks
 // its own accounts and every account of every configured peer, each a real
-// measured box-role Server (crosspool_e2e_test.go). These need Server.
-// RemotePeers, which origin/main does not have, so they were watched failing by
-// mutation instead: peers() narrowed to the first peer turns each one red.
+// measured box-role Server (crosspool_e2e_test.go).
 
 // e2eTwoPeers configures the laptop with both boxes, named, in that order, and
 // reads both usage bodies.
 func e2eTwoPeers(t *testing.T, laptop *e2eLaptop, a, b *e2eBox, prime bool) (*RemotePool, *RemotePool) {
 	t.Helper()
-	aPool, bPool := a.newPool().WithName("box-a"), b.newPool().WithName("box-b")
-	laptop.server.RemotePeers = []*RemotePool{aPool, bPool}
+	aPool, bPool := named("box-a", a.newPool()), named("box-b", b.newPool())
+	laptop.server.PeerSet = boxes(aPool, bPool)
 	if prime {
 		e2ePrime(t, aPool)
 		e2ePrime(t, bPool)

@@ -116,8 +116,8 @@ func lastBoxTurn(t *testing.T, box *e2eBox) e2eBoxTurn {
 // account, and the parent's pin there never moves.
 func TestAnOpusSubagentOfAFableSessionHeldOnABoxIsPlacedOnItsOwn(t *testing.T) {
 	box := subagentFableBox(t)
-	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
-	pool := laptop.server.RemotePool
+	laptop := newE2ELaptop(t, map[string]string{}, named("box", box.newPool()))
+	pool := laptop.server.firstPeer()
 	(&frontWait{}).on(&laptop.server)
 	e2ePrime(t, pool)
 	front := newProxyTestServer(t, laptop.server.Handler())
@@ -217,8 +217,8 @@ func TestAnOpusSubagentIsPlacedOnAnotherPeer(t *testing.T) {
 // to send it there as Opus. The main thread stays.
 func TestAFableSubagentOfAnOpusSessionHeldOnABoxGetsRealFable(t *testing.T) {
 	box := subagentFableBox(t)
-	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
-	pool := laptop.server.RemotePool
+	laptop := newE2ELaptop(t, map[string]string{}, named("box", box.newPool()))
+	pool := laptop.server.firstPeer()
 	e2ePrime(t, pool)
 	front := newProxyTestServer(t, laptop.server.Handler())
 	derived := subagentSessionID(subagentParent, subagentAgentA)
@@ -275,8 +275,8 @@ func TestASubagentInFlightIsLiveOnItsOwnAccount(t *testing.T) {
 	})
 	t.Run("box", func(t *testing.T) {
 		box := subagentFableBox(t)
-		laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
-		e2ePrime(t, laptop.server.RemotePool)
+		laptop := newE2ELaptop(t, map[string]string{}, named("box", box.newPool()))
+		e2ePrime(t, laptop.server.firstPeer())
 		front := newProxyTestServer(t, laptop.server.Handler())
 		derived := subagentSessionID(subagentParent, subagentAgentA)
 		if got := subagentE2ETurn(t, front.URL, subagentParent, subagentFableTurn, "", nil); got.ServedBy != "b-fable" {
@@ -379,8 +379,8 @@ func TestAFanOutOfSubagentsIsPlacedWithinTheBoxsNumbers(t *testing.T) {
 		"s2":   e2eUsage(now, 5, 3*time.Hour, 30, 140*time.Hour),
 		"s3":   e2eUsage(now, 5, 3*time.Hour, 40, 160*time.Hour),
 	})
-	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
-	e2ePrime(t, laptop.server.RemotePool)
+	laptop := newE2ELaptop(t, map[string]string{}, named("box", box.newPool()))
+	e2ePrime(t, laptop.server.firstPeer())
 	box.calibrate(t, map[string]string{"burn": selectacct.VerdictEligible, "s1": selectacct.VerdictEligible,
 		"s2": selectacct.VerdictEligible, "s3": selectacct.VerdictEligible})
 	allowed := box.verdict("burn").AllowedSessions

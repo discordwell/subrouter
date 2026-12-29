@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/transcript"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
@@ -116,7 +117,7 @@ func newExchangeRig(t *testing.T, opts exchangeRigOptions) *exchangeRig {
 			writeSSE(w, rig.responseBytes)
 		}))
 		t.Cleanup(peer.Close)
-		rig.pool = NewRemotePool(peer.URL, exchangePeerToken, "")
+		rig.pool = boxOf(config.Box{Address: peer.URL, Token: config.Secret(exchangePeerToken)})
 	}
 	var pooled []accounts.Account
 	var scores []selectacct.Score
@@ -143,7 +144,7 @@ func newExchangeRig(t *testing.T, opts exchangeRigOptions) *exchangeRig {
 		MaxBodyBytes:    1 << 20,
 		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
 		LocalProxyToken: exchangeClientToken,
-		RemotePool:      rig.pool,
+		PeerSet:         boxes(rig.pool),
 		Transcripts:     rig.recorder,
 	}
 	opts.hold.on(&server)

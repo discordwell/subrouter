@@ -91,15 +91,7 @@ type Server struct {
 	// ForwardSessionHeaders preserves the selected session identity across an
 	// explicitly configured Subrouter-to-Subrouter delegation hop.
 	ForwardSessionHeaders bool
-	// RemotePool is a peer Subrouter to fall through to when this daemon's own
-	// pool cannot serve. Nil disables it entirely. See remote_pool.go.
-	RemotePool *RemotePool
-	// RemotePeers is every configured peer, in configuration order (PATCHES
-	// §31, D0); when set it supersedes RemotePool. Read both only through
-	// s.peers() (remote_pool_peers.go).
-	RemotePeers []*RemotePool
-	// PeerSet is the boxes of config.json, re-read while serving (PATCHES
-	// §125). It supersedes both fields above, which are for tests.
+	// PeerSet is the boxes of config.json that turns may go to, nil for none.
 	PeerSet *PeerSet
 	// Front takes the turns of this daemon's clients to the boxes of their chats
 	// and does the waiting (front.go). FrontPin is this daemon's own certificate,

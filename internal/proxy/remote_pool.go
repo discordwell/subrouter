@@ -9,15 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
@@ -68,52 +67,27 @@ func remotePoolDelegationTTLFor(agentType string) time.Duration {
 // PeerHoldIdleTTL is how long a peer hold lasts with no turn.
 const PeerHoldIdleTTL = warmSessionIdleTTL
 
-// RemotePool is the configured peer daemon. A nil *RemotePool disables the
-// whole feature, which is what keeps it inert for everyone who has not opted in.
+// RemotePool is one box, by its record in config.json.
 type RemotePool struct {
-	URL   *url.URL
-	Token string
-	// SharesClients: config.json says that this box's client machines are this daemon's too.
-	SharesClients bool
-	// AllowFrom restricts which callers may spend the peer's accounts. Empty
-	// means open to every caller.
-	//
-	// This matters on a SHARED daemon. Falling through to a peer spends
-	// somebody's personal subscription, and on a box shared by several users an
-	// unrestricted peer quietly turns one person's accounts into everyone's
-	// overflow capacity. Scoping it to the owner's own addresses makes the
-	// donation deliberate rather than a side effect of being dry.
-	AllowFrom []*net.IPNet
-
-	// Fingerprint pins the peer's TLS certificate: lowercase hex SHA-256 over
-	// the DER leaf, the value CertificateFingerprint produces and the box logs
-	// at startup. Empty means "no pin", which is NOT "trust anything": the box then
-	// needs a certificate that an authority vouches for.
-	//
-	// Peers are self-signed by design (see internal/proxy/identity.go), so a pin
-	// is how a peer is identified at all. There is no CA to fall back on, which
-	// makes this the entire trust decision for a public peer.
-	Fingerprint string
-
-	// Name is how this peer is named in logs, holds and X-Subrouter-Peer: the
-	// box's in config.json. Empty, the peer is named by URL.Host.
-	Name string
-
-	// near is its Tailscale IP, "" without one.
-	near        string
+	config.Box
+	// link is the one way to it: for the front's turns, for questions and for its pages.
+	link        *relay.Box
+	refusal     relay.Refusal // what it says of this machine's token
 	delegations remotePoolDelegations
 	admin       remotePoolAdminCache
 	decoded     decodedUsage
-	front       frontBox
-	// refusal is what the peer says of this machine's token.
-	refusal relay.Refusal
 }
 
-// WithFingerprint pins the peer's certificate.
-func (p *RemotePool) WithFingerprint(fingerprint string) *RemotePool {
-	p.Fingerprint = strings.ToLower(strings.TrimSpace(fingerprint))
-	return p
+func poolOf(box config.Box) (p *RemotePool, err error) {
+	p = &RemotePool{Box: box}
+	p.link, err = relay.NewBox(relay.At{Name: box.Name, Address: box.Address, Pin: box.Pin, Token: string(box.Token), Near: box.Near,
+		OnTailnet: thisHost.onTailnet, Refusal: &p.refusal}, PinnedTLSConfig)
+	return p, err
 }
+
+func (p *RemotePool) name() string { return p.Name }
+
+func (p *RemotePool) forFront() *relay.Box { return p.link }
 
 // PinnedTLSConfig is the TLS policy for a box whose certificate is pinned: the
 // certificate must hash to fingerprint (lowercase hex SHA-256 of the DER
@@ -329,85 +303,6 @@ func (d *decodedUsage) rows(body []byte) ([]remotePoolAccountUsage, error) {
 		d.err = json.Unmarshal(body, &d.last)
 	}
 	return d.last, d.err
-}
-
-// parseAllowFrom accepts a comma-separated list of CIDRs and bare IPs.
-// "*" (or an empty string) means open. An entry that does not parse is dropped
-// rather than silently widening the filter.
-func parseAllowFrom(raw string) []*net.IPNet {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || raw == "*" {
-		return nil
-	}
-	var nets []*net.IPNet
-	for _, entry := range strings.Split(raw, ",") {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			continue
-		}
-		if _, block, err := net.ParseCIDR(entry); err == nil {
-			nets = append(nets, block)
-			continue
-		}
-		if ip := net.ParseIP(entry); ip != nil {
-			bits := 32
-			if ip.To4() == nil {
-				bits = 128
-			}
-			nets = append(nets, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
-		}
-	}
-	return nets
-}
-
-// allows reports whether a caller at this address may use the peer.
-func (p *RemotePool) allows(remoteIP string) bool {
-	if p == nil {
-		return false
-	}
-	if len(p.AllowFrom) == 0 {
-		return true // open
-	}
-	ip := net.ParseIP(strings.TrimSpace(remoteIP))
-	if ip == nil {
-		// An unparseable source cannot be shown to be permitted, and this gate
-		// guards someone's subscription. Fail closed.
-		return false
-	}
-	for _, block := range p.AllowFrom {
-		if block.Contains(ip) {
-			return true
-		}
-	}
-	return false
-}
-
-// NewRemotePool builds a peer from a base URL, or returns nil when unset.
-// allowFrom is a comma-separated list of CIDRs/IPs; "" or "*" leaves it open.
-func NewRemotePool(rawURL, token, allowFrom string) *RemotePool {
-	rawURL = strings.TrimSpace(rawURL)
-	if rawURL == "" {
-		return nil
-	}
-	parsed, err := url.Parse(rawURL)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return nil
-	}
-	parsed.Path = strings.TrimRight(parsed.Path, "/")
-	return &RemotePool{URL: parsed, Token: strings.TrimSpace(token), AllowFrom: parseAllowFrom(allowFrom)}
-}
-
-func (p *RemotePool) name() string {
-	if p == nil {
-		return ""
-	}
-	if p.Name != "" {
-		return p.Name
-	}
-	if p.URL == nil {
-		return ""
-	}
-	return p.URL.Host
 }
 
 // remotePoolDelegations remembers which sessions are currently being served by

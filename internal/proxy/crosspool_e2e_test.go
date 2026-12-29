@@ -20,6 +20,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -352,7 +353,7 @@ func (b *e2eBox) targets() []string {
 
 // newPool is how the laptop is configured today: one peer, URL only.
 func (b *e2eBox) newPool() *RemotePool {
-	return NewRemotePool(b.srv.URL, "", "")
+	return boxOf(config.Box{Address: b.srv.URL})
 }
 
 // live puts one more session in flight on account, on the box: pinned there and
@@ -449,7 +450,7 @@ type e2eLaptop struct {
 func newE2ELaptop(t *testing.T, usage map[string]string, peer *RemotePool) *e2eLaptop {
 	t.Helper()
 	server, store, up, logs := e2eMeasuredServer(t, usage)
-	server.RemotePool = peer
+	server.PeerSet = boxes(peer)
 	// Up for longer than the idle timer, so a session this process never saw
 	// is cold; tests that want a warm one take a turn or mark it.
 	server.ActiveSessions.startedAt = time.Now().Add(-3 * time.Hour)
@@ -586,7 +587,7 @@ func TestE2EIncidentReplay20260927(t *testing.T) {
 	box := e2eIncidentBox(t)
 	laptop := newE2ELaptop(t, e2eIncidentLocal(), box.newPool())
 	defer box.live(t, "chip-5")()
-	e2ePrime(t, laptop.server.RemotePool)
+	e2ePrime(t, laptop.server.firstPeer())
 	box.calibrate(t, map[string]string{
 		"chip-5": selectacct.VerdictAtCap, "chip-1": selectacct.VerdictExhausted,
 		"chip-2": selectacct.VerdictShortFloor, "chip-3": selectacct.VerdictBurnProjection,
@@ -638,7 +639,7 @@ func e2eLocalAccount(servedBy string) bool {
 func TestE2EBurndownPeerWinsUnderItsCapAndTheNextStaysLocal(t *testing.T) {
 	box := e2eIncidentBox(t)
 	laptop := newE2ELaptop(t, e2eIncidentLocal(), box.newPool())
-	e2ePrime(t, laptop.server.RemotePool)
+	e2ePrime(t, laptop.server.firstPeer())
 	box.calibrate(t, map[string]string{"chip-5": selectacct.VerdictEligible})
 
 	release := make(chan struct{})
@@ -715,7 +716,7 @@ func TestE2EARealBoxesAccountThatIsLostFirstGoesFirst(t *testing.T) {
 		t.Run(want, func(t *testing.T) {
 			box := newE2EBox(t, usage)
 			laptop := newE2ELaptop(t, e2eFiveDays(), box.newPool())
-			e2ePrime(t, laptop.server.RemotePool)
+			e2ePrime(t, laptop.server.firstPeer())
 			if want == "bburn" {
 				box.calibrate(t, map[string]string{"bburn": selectacct.VerdictEligible, "b2d": selectacct.VerdictEligible})
 			}
@@ -833,12 +834,12 @@ func TestE2EHeldSessionWhoseAccountRunsOutIsRerankedAcrossBothPools(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			box := newE2EBox(t, tc.usage)
 			laptop := newE2ELaptop(t, e2eFiveDays(), box.newPool())
-			e2ePrime(t, laptop.server.RemotePool)
+			e2ePrime(t, laptop.server.firstPeer())
 
 			if got := laptop.turn(t, "s1"); got.ServedBy != "chip-5" {
 				t.Fatalf("turn 1 served by %q; want chip-5 (burndown)", got.ServedBy)
 			}
-			if account, held := e2eHold(laptop.server.RemotePool, "s1"); !held || account != "chip-5" {
+			if account, held := e2eHold(laptop.server.firstPeer(), "s1"); !held || account != "chip-5" {
 				t.Fatalf("hold after turn 1 = %q/%v; want chip-5", account, held)
 			}
 			box.upstream.setAnswer(func(account string, w http.ResponseWriter) bool {
@@ -873,7 +874,7 @@ func TestE2EHeldSessionWhoseAccountRunsOutIsRerankedAcrossBothPools(t *testing.T
 				if len(after) != len(turns) {
 					t.Fatalf("box turns after landing local: %+v", after)
 				}
-				if _, held := e2eHold(laptop.server.RemotePool, "s1"); held {
+				if _, held := e2eHold(laptop.server.firstPeer(), "s1"); held {
 					t.Fatal("the hold outlived the forced switch")
 				}
 			} else if last := after[len(after)-1]; last.Target != tc.want {
@@ -891,12 +892,12 @@ func TestE2EHeldSessionWhoseAccountRunsOutIsRerankedAcrossBothPools(t *testing.T
 func TestE2EWarmHeldSessionIsNotMovedForTheNewSessionFloor(t *testing.T) {
 	box := e2eIncidentBox(t)
 	laptop := newE2ELaptop(t, e2eIncidentLocal(), box.newPool())
-	e2ePrime(t, laptop.server.RemotePool)
+	e2ePrime(t, laptop.server.firstPeer())
 	if got := laptop.turn(t, "warm"); got.ServedBy != "chip-5" {
 		t.Fatalf("turn 1 served by %q; want chip-5", got.ServedBy)
 	}
 	defer box.live(t, "chip-5")()
-	e2eRefetch(t, laptop.server.RemotePool)
+	e2eRefetch(t, laptop.server.firstPeer())
 	box.calibrate(t, map[string]string{"chip-5": selectacct.VerdictAtCap})
 
 	if got := laptop.turn(t, "new"); got.Status != http.StatusOK || !e2eLocalAccount(got.ServedBy) {
@@ -926,7 +927,7 @@ func TestE2EColdSessionIsRerankedAcrossEveryPoolAndAWarmOneIsNot(t *testing.T) {
 	t.Run("idle 71 minutes on the best local account moves to the box's burndown account", func(t *testing.T) {
 		box := e2eIncidentBox(t)
 		laptop := newE2ELaptop(t, e2eIncidentLocal(), box.newPool())
-		e2ePrime(t, laptop.server.RemotePool)
+		e2ePrime(t, laptop.server.firstPeer())
 		if _, err := laptop.store.Put("claude", "s1", "fifteen", ""); err != nil {
 			t.Fatal(err)
 		}
@@ -950,7 +951,7 @@ func TestE2EColdSessionIsRerankedAcrossEveryPoolAndAWarmOneIsNot(t *testing.T) {
 	t.Run("idle 50 minutes stays and says warm", func(t *testing.T) {
 		box := e2eIncidentBox(t)
 		laptop := newE2ELaptop(t, e2eIncidentLocal(), box.newPool())
-		e2ePrime(t, laptop.server.RemotePool)
+		e2ePrime(t, laptop.server.firstPeer())
 		if _, err := laptop.store.Put("claude", "s1", "fifteen", ""); err != nil {
 			t.Fatal(err)
 		}
@@ -972,7 +973,7 @@ func TestE2EColdSessionIsRerankedAcrossEveryPoolAndAWarmOneIsNot(t *testing.T) {
 		laptop := newE2ELaptop(t, e2eIncidentLocal(), box.newPool())
 		key := session.ScopedSessionKey("claude", "s1")
 		lapsed := time.Now().Add(-(warmSessionIdleTTL + 10*time.Minute))
-		laptop.server.RemotePool.delegations.set(key, lapsed, remotePoolDelegationTTLFor("claude"), "chip-5", laptop.server.RemotePool.name())
+		laptop.server.firstPeer().delegations.set(key, lapsed, remotePoolDelegationTTLFor("claude"), "chip-5", laptop.server.firstPeer().name())
 		if _, err := box.store.Put("claude", "s1", "chip-5", ""); err != nil {
 			t.Fatal(err)
 		}
@@ -982,8 +983,8 @@ func TestE2EColdSessionIsRerankedAcrossEveryPoolAndAWarmOneIsNot(t *testing.T) {
 		markIdle(laptop.active, "s1", warmSessionIdleTTL+10*time.Minute)
 		markIdle(box.active, "s1", warmSessionIdleTTL+10*time.Minute)
 		defer box.live(t, "chip-5")() // since then chip-5 took its one allowed session
-		e2ePrime(t, laptop.server.RemotePool)
-		if _, held := e2eHold(laptop.server.RemotePool, "s1"); held {
+		e2ePrime(t, laptop.server.firstPeer())
+		if _, held := e2eHold(laptop.server.firstPeer(), "s1"); held {
 			t.Fatal("calibration: the hold must have lapsed")
 		}
 		got := laptop.turn(t, "s1")
@@ -1017,10 +1018,10 @@ func TestE2EMutualPeersNeverLoop(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newE2EBox(t, map[string]string{"a1": spent})
 			b := newE2EBox(t, map[string]string{"b1": tc.bUsage})
-			a.server.RemotePool = b.newPool()
-			b.server.RemotePool = a.newPool()
-			e2ePrime(t, b.server.RemotePool) // A measures itself (its own scheduler)
-			e2ePrime(t, a.server.RemotePool) // and B, as A's peer
+			a.server.PeerSet = boxes(b.newPool())
+			b.server.PeerSet = boxes(a.newPool())
+			e2ePrime(t, b.server.firstPeer()) // A measures itself (its own scheduler)
+			e2ePrime(t, a.server.firstPeer()) // and B, as A's peer
 
 			got, err := e2eDo(a.srv.URL, "s1", nil)
 			if err != nil {
@@ -1040,31 +1041,6 @@ func TestE2EMutualPeersNeverLoop(t *testing.T) {
 				t.Fatalf("served by %q, B saw %+v; want b1, targeted", got.ServedBy, bTurns)
 			}
 		})
-	}
-}
-
-// D0: the single-peer configuration (SUBROUTER_REMOTE_POOL, one RemotePool) is
-// unchanged: the peer is named by its host:port everywhere it is named -- the
-// X-Subrouter-Peer header, the hold, and the decision line's new target_peer
-// (the one part origin/main cannot pass: it named no target).
-func TestE2ESinglePeerConfigurationIsUnchanged(t *testing.T) {
-	now := time.Now()
-	box := newE2EBox(t, map[string]string{"b2d": e2eUsage(now, 0, 4*time.Hour, 0, 48*time.Hour)})
-	pool := NewRemotePool(box.srv.URL, "", "")
-	laptop := newE2ELaptop(t, e2eFiveDays(), pool)
-	e2ePrime(t, pool)
-	host := mustURL(t, box.srv.URL).Host
-	got := laptop.turn(t, "s1")
-	if got.ServedBy != "b2d" || got.Pool != "remote" || got.Peer != host {
-		t.Fatalf("served by %q pool %q peer %q; want b2d from the peer named %s", got.ServedBy, got.Pool, got.Peer, host)
-	}
-	hold, ok := pool.delegations.lookup(session.ScopedSessionKey("claude", "s1"), time.Now())
-	if !ok || hold.Peer != host || hold.Account != "b2d" {
-		t.Fatalf("hold %+v/%v; want b2d on %s", hold, ok, host)
-	}
-	decisions := laptop.decisions()
-	if len(decisions) != 1 || decisions[0]["target_peer"] != host || decisions[0]["target_account"] != "b2d" {
-		t.Fatalf("decisions %v; want one naming %s / b2d", decisions, host)
 	}
 }
 

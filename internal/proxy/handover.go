@@ -143,8 +143,7 @@ func relayTurnOf(ctx context.Context) *relayTurn {
 // handsTo reports whether this turn's front can take it to the peer.
 func (p *RemotePool) handsTo(ctx context.Context) bool {
 	turn := relayTurnOf(ctx)
-	box := p.forFront()
-	return turn != nil && box != nil && turn.reaches[box.Pin]
+	return turn != nil && turn.reaches[p.forFront().Pin]
 }
 
 // lateBody is a front's request body, read and put together the first time the turn
@@ -443,7 +442,7 @@ func (s Server) serveHeldTurn(w http.ResponseWriter, r *http.Request, agentType,
 	key := session.ScopedSessionKey(agentType, sessionID)
 	p, hold, ok := s.peerHold(key)
 	switch {
-	case !ok || !s.peerForwardingAllowed(r) || !p.allows(clientRemoteIP(r)):
+	case !ok || !s.peerForwardingAllowed(r):
 		return false // not this caller's to spend: the hold is left as it is
 	case !p.handsTo(r.Context()):
 		return !side && s.strandedOnPeer(w, r, p, hold, agentType, sessionID, turn, "peer_silent")
@@ -708,7 +707,7 @@ func (s Server) sendToItsBox(w http.ResponseWriter, r *http.Request, provider ac
 	if ask == nil {
 		ask = s.peers()
 	}
-	ask = slices.DeleteFunc(slices.Clone(ask), func(p *RemotePool) bool { return !p.handsTo(r.Context()) || !s.peerOpenTo(p, r) })
+	ask = slices.DeleteFunc(slices.Clone(ask), func(p *RemotePool) bool { return !p.handsTo(r.Context()) })
 	itsBox := func(h heardBox) bool {
 		// A box that has the subagent itself comes before the one with its chat. At the same
 		// moment the chat was given its place here and was answered there. The box counted from

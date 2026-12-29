@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
@@ -48,11 +49,11 @@ func TestWhatABoxSaysWhenItIsToldToTakeAChat(t *testing.T) {
 		for _, lives := range []bool{true, false} {
 			box := httptest.NewServer(asDaemon(c.says)) // or the front's look may find it silent first
 			t.Cleanup(box.Close)
-			pool, other := NewRemotePool(box.URL, "", ""), NewRemotePool("http://127.0.0.1:1", "", "")
+			pool, other := boxOf(config.Box{Address: box.URL}), boxOf(config.Box{Address: "http://127.0.0.1:1"})
 			if c.silent {
 				box.Close()
 			}
-			s := Server{RemotePeers: []*RemotePool{pool, other}, Logger: slog.New(slog.DiscardHandler)}
+			s := Server{PeerSet: boxes(pool, other), Logger: slog.New(slog.DiscardHandler)}
 			waitsFor(time.Second).on(&s)
 			r := forwardRequest(t, http.MethodPost, "/v1/messages", []byte(`{}`))
 			brought := &relayTurn{here: true, front: true, reaches: map[string]bool{pool.forFront().Pin: true}, came: time.Now().Add(-relay.AskFor)}

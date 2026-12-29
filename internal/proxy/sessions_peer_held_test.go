@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/tenant"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
@@ -53,9 +54,9 @@ func e2eSessionRowsFor(rows []map[string]any, agent, sessionID string) []map[str
 func TestSessionsListsAPeerHeldSessionWithNoLocalAccount(t *testing.T) {
 	now := time.Now()
 	box := newE2EBox(t, map[string]string{"b1": e2eUsage(now, 5, 3*time.Hour, 10, 100*time.Hour)})
-	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
+	laptop := newE2ELaptop(t, map[string]string{}, named("box", box.newPool()))
 	(&frontWait{}).on(&laptop.server)
-	e2ePrime(t, laptop.server.RemotePool)
+	e2ePrime(t, laptop.server.firstPeer())
 
 	got := laptop.turn(t, "s1")
 	if got.Status != http.StatusOK || got.ServedBy != "b1" || got.Pool != "remote" || got.Peer != "box" {
@@ -93,9 +94,9 @@ func TestSessionsListsAPeerHeldSessionWithNoLocalAccount(t *testing.T) {
 // held session twice.
 func TestSessionsWithALocalAssignmentAreListedOnceAsBefore(t *testing.T) {
 	box := e2eIncidentBox(t)
-	laptop := newE2ELaptop(t, e2eIncidentLocal(), box.newPool().WithName("box"))
+	laptop := newE2ELaptop(t, e2eIncidentLocal(), named("box", box.newPool()))
 	(&frontWait{}).on(&laptop.server)
-	e2ePrime(t, laptop.server.RemotePool)
+	e2ePrime(t, laptop.server.firstPeer())
 	if got := laptop.turn(t, "held"); got.ServedBy != "chip-5" || got.Pool != "remote" {
 		t.Fatalf("calibration: held turn served by %q pool %q; want chip-5 on the peer", got.ServedBy, got.Pool)
 	}
@@ -127,8 +128,8 @@ func TestSessionsWithALocalAssignmentAreListedOnceAsBefore(t *testing.T) {
 // The live hold beside it calibrates that this peer's holds are read at all.
 func TestSessionsDoNotListALapsedPeerHold(t *testing.T) {
 	server, _, _, _ := e2eMeasuredServer(t, map[string]string{})
-	peer := NewRemotePool("http://127.0.0.1:1", "", "").WithName("box")
-	server.RemotePool = peer
+	peer := boxOf(config.Box{Name: "box", Address: "http://127.0.0.1:1"})
+	server.PeerSet = boxes(peer)
 	livesOnBox(t, &server, "live", "box", "b1", 0)
 	livesOnBox(t, &server, "lapsed", "box", "b1", 3*time.Hour)
 
@@ -151,14 +152,14 @@ func TestTenantSessionsDoNotListPeerHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	peer := NewRemotePool("http://127.0.0.1:1", "", "").WithName("box")
+	peer := boxOf(config.Box{Name: "box", Address: "http://127.0.0.1:1"})
 	base := Server{
 		Upstream:     mustURL(t, "http://127.0.0.1:1"),
 		Sessions:     sessions,
 		Scheduler:    selectacct.NewScheduler(nil),
 		MaxBodyBytes: 1024,
 		AdminToken:   "admin",
-		RemotePool:   peer,
+		PeerSet:      boxes(peer),
 	}
 	livesOnBox(t, &base, "operator-private-session", "box", "b1", 0)
 	registry := tenant.NewRegistry(t.TempDir())

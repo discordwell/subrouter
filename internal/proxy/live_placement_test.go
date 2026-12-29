@@ -178,8 +178,8 @@ func TestTwentyNewSessionsAtOnceTakeOnlyTheDrainingAccountsAllowance(t *testing.
 // no placement had joined yet, so all twenty went to burn.
 func TestTwentyNewSessionsAtOnceThroughABoxTakeOnlyTheAllowanceUnrefused(t *testing.T) {
 	box := newE2EBox(t, burstUsage(time.Now()))
-	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
-	e2ePrime(t, laptop.server.RemotePool)
+	laptop := newE2ELaptop(t, map[string]string{}, named("box", box.newPool()))
+	e2ePrime(t, laptop.server.firstPeer())
 	burstCalibrate(t, box.server)
 	release := holdUpstream(t, box.upstream)
 	front := newProxyTestServer(t, laptop.server.Handler())
@@ -213,8 +213,8 @@ func TestTwoDaemonsBurstingAtOneBoxGetOnlyItsAllowance(t *testing.T) {
 	box := newE2EBox(t, burstUsage(time.Now()))
 	var fronts []string
 	for range 2 {
-		laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
-		e2ePrime(t, laptop.server.RemotePool)
+		laptop := newE2ELaptop(t, map[string]string{}, named("box", box.newPool()))
+		e2ePrime(t, laptop.server.firstPeer())
 		fronts = append(fronts, newProxyTestServer(t, laptop.server.Handler()).URL)
 	}
 	burstCalibrate(t, box.server)
@@ -353,8 +353,8 @@ func TestAPlacementOnABoxCountsOnceAfterTheBoxCountsIt(t *testing.T) {
 	for _, onItsWay := range []bool{false, true} {
 		t.Run(map[bool]string{false: "its word is here", true: "its word is on the way"}[onItsWay], func(t *testing.T) {
 			box := newE2EBox(t, burstUsage(time.Now()))
-			laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
-			e2ePrime(t, laptop.server.RemotePool)
+			laptop := newE2ELaptop(t, map[string]string{}, named("box", box.newPool()))
+			e2ePrime(t, laptop.server.firstPeer())
 			burstCalibrate(t, box.server)
 			release := holdUpstream(t, box.upstream)
 			front := newProxyTestServer(t, laptop.server.Handler())
@@ -399,8 +399,8 @@ func TestAPlacementOnABoxCountsOnceAfterTheBoxCountsIt(t *testing.T) {
 // decider's next new session finds burn with room for it.
 func TestAPlacementEndsWithItsTurn(t *testing.T) {
 	box := newE2EBox(t, burstUsage(time.Now()))
-	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
-	e2ePrime(t, laptop.server.RemotePool)
+	laptop := newE2ELaptop(t, map[string]string{}, named("box", box.newPool()))
+	e2ePrime(t, laptop.server.firstPeer())
 	burstCalibrate(t, box.server)
 	release := holdUpstream(t, box.upstream)
 	daemon := &inFlightHandler{next: laptop.server.Handler()}
@@ -446,8 +446,8 @@ func TestAPlacementEndsWithItsTurn(t *testing.T) {
 // counts there, so the next session ranks s1 with it.
 func TestARefusedPlacementCountsWhereItsTurnGoes(t *testing.T) {
 	box := newE2EBox(t, burstUsage(time.Now()))
-	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
-	e2ePrime(t, laptop.server.RemotePool)
+	laptop := newE2ELaptop(t, map[string]string{}, named("box", box.newPool()))
+	e2ePrime(t, laptop.server.firstPeer())
 	burstCalibrate(t, box.server)
 	for range 3 {
 		t.Cleanup(box.live(t, "burn"))
@@ -489,8 +489,8 @@ func TestABurstLeavesNothingCountedWhenItEnds(t *testing.T) {
 	turns.served(t)
 
 	box := newE2EBox(t, burstUsage(time.Now()))
-	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
-	e2ePrime(t, laptop.server.RemotePool)
+	laptop := newE2ELaptop(t, map[string]string{}, named("box", box.newPool()))
+	e2ePrime(t, laptop.server.firstPeer())
 	release = holdUpstream(t, box.upstream)
 	front := newProxyTestServer(t, laptop.server.Handler())
 	turns = startBurst(front.URL, "peer-", burstSize)
@@ -561,8 +561,8 @@ func TestAPlacementServedHereAfterThePeersRefuseCountsHere(t *testing.T) {
 		"p2": e2eUsage(now, 5, 3*time.Hour, 95, 11*time.Hour),
 		"p3": e2eUsage(now, 5, 3*time.Hour, 95, 12*time.Hour),
 	})
-	laptop := newE2ELaptop(t, map[string]string{"own": e2eUsage(now, 5, 3*time.Hour, 20, 100*time.Hour)}, box.newPool().WithName("box"))
-	e2ePrime(t, laptop.server.RemotePool)
+	laptop := newE2ELaptop(t, map[string]string{"own": e2eUsage(now, 5, 3*time.Hour, 20, 100*time.Hour)}, named("box", box.newPool()))
+	e2ePrime(t, laptop.server.firstPeer())
 	for _, account := range []string{"p1", "p2", "p3"} {
 		if got := box.verdict(account); got.Reason != selectacct.VerdictEligible || got.AllowedSessions != 1 {
 			t.Fatalf("calibration: %s verdict %+v; want burndown allowing 1", account, got)

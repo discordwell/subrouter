@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // PATCHES §124: a client's pin to an account this daemon does not have is
@@ -87,7 +88,7 @@ func (p *pinPeer) turns() []http.Header {
 }
 
 func (p *pinPeer) pool(name string) *RemotePool {
-	return NewRemotePool(p.front.URL, holdTestProxyToken, "").WithName(name)
+	return boxOf(config.Box{Name: name, Address: p.front.URL, Token: config.Secret(holdTestProxyToken)})
 }
 
 // fakePeer answers every turn with one canned answer, as a daemon of another
@@ -109,7 +110,7 @@ func fakePeer(t *testing.T, status int, reason, body string, count *atomic.Int64
 		http.Error(w, body, status)
 	}))
 	t.Cleanup(srv.Close)
-	return NewRemotePool(srv.URL, "", "").WithName("fake")
+	return boxOf(config.Box{Name: "fake", Address: srv.URL})
 }
 
 func localAnswering(served *atomic.Int64) http.HandlerFunc {

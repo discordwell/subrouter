@@ -34,7 +34,7 @@ func TestCrossPoolForcedFailoverRefusalRecomputesOverLocalToo(t *testing.T) {
 		"fourteen": e2eUsage(now, 0, 4*time.Hour, 0, 120*time.Hour),
 		"fifteen":  e2eUsage(now, 0, 4*time.Hour, 50, 150*time.Hour),
 	}, box.newPool())
-	pool := laptop.server.RemotePool
+	pool := laptop.server.firstPeer()
 
 	// Turn 1 lands local: a-burn is at its cap when the laptop looks.
 	endBusy := box.live(t, "a-burn")
@@ -100,7 +100,7 @@ func TestCrossPoolForcedFailoverRefusalDoesNotPreferALowerPeerOverLocal(t *testi
 		"fourteen": e2eUsage(now, 0, 4*time.Hour, 0, 120*time.Hour),
 		"fifteen":  e2eUsage(now, 0, 4*time.Hour, 50, 150*time.Hour),
 	}, box.newPool())
-	pool := laptop.server.RemotePool
+	pool := laptop.server.firstPeer()
 
 	endBusy := box.live(t, "a-burn")
 	e2ePrime(t, pool)
@@ -139,7 +139,7 @@ func TestCrossPoolForcedSwitchStaysLocalWhenTheLocalFailoverOutranksEveryPeer(t 
 		"fourteen": e2eUsage(now, 0, 4*time.Hour, 0, 120*time.Hour),
 		"fifteen":  e2eUsage(now, 0, 4*time.Hour, 0, 125*time.Hour),
 	}, box.newPool())
-	e2ePrime(t, laptop.server.RemotePool)
+	e2ePrime(t, laptop.server.firstPeer())
 	first := laptop.turn(t, "s1").ServedBy
 	if first != "fourteen" && first != "fifteen" {
 		t.Fatalf("calibration: turn 1 served by %q; want a local account", first)
@@ -168,7 +168,7 @@ func TestCrossPoolForcedSwitchStaysLocalWhenTheLocalFailoverOutranksEveryPeer(t 
 func TestCrossPoolUpstream503OnHeldTurnKeepsTheHold(t *testing.T) {
 	box := e2eIncidentBox(t)
 	laptop := newE2ELaptop(t, e2eIncidentLocal(), box.newPool())
-	e2ePrime(t, laptop.server.RemotePool)
+	e2ePrime(t, laptop.server.firstPeer())
 	if got := laptop.turn(t, "s1"); got.ServedBy != "chip-5" {
 		t.Fatalf("turn 1 served by %q; want chip-5", got.ServedBy)
 	}
@@ -183,7 +183,7 @@ func TestCrossPoolUpstream503OnHeldTurnKeepsTheHold(t *testing.T) {
 		return answered
 	})
 	got := laptop.turn(t, "s1")
-	account, held := e2eHold(laptop.server.RemotePool, "s1")
+	account, held := e2eHold(laptop.server.firstPeer(), "s1")
 	if got.Status != http.StatusOK || got.ServedBy != "chip-5" {
 		t.Fatalf("turn 2: status %d served by %q, box turns %+v; the box retries a 503 on the target", got.Status, got.ServedBy, box.seen())
 	}
@@ -210,7 +210,7 @@ func TestCrossPoolPersistentUpstream503OnHeldTurnPassesThroughAndKeepsTheHold(t 
 	t.Parallel()
 	box := e2eIncidentBox(t)
 	laptop := newE2ELaptop(t, e2eIncidentLocal(), box.newPool())
-	e2ePrime(t, laptop.server.RemotePool)
+	e2ePrime(t, laptop.server.firstPeer())
 	if got := laptop.turn(t, "s1"); got.ServedBy != "chip-5" {
 		t.Fatalf("turn 1 served by %q; want chip-5", got.ServedBy)
 	}
@@ -236,7 +236,7 @@ func TestCrossPoolPersistentUpstream503OnHeldTurnPassesThroughAndKeepsTheHold(t 
 			t.Fatalf("box upstream hits %v; a targeted retry never leaves the target", hits)
 		}
 	}
-	if account, held := e2eHold(laptop.server.RemotePool, "s1"); !held || account != "chip-5" {
+	if account, held := e2eHold(laptop.server.firstPeer(), "s1"); !held || account != "chip-5" {
 		t.Fatalf("hold after a persistent 503 = %q/%v; want chip-5 kept", account, held)
 	}
 	box.upstream.setAnswer(nil)
@@ -260,7 +260,7 @@ func TestCrossPoolForcedSwitchBackToLocalLeavesTheGiveUpStageArmed(t *testing.T)
 		"fourteen": e2eUsage(now, 0, 4*time.Hour, 0, 120*time.Hour),
 		"fifteen":  e2eUsage(now, 0, 4*time.Hour, 50, 150*time.Hour),
 	}, box.newPool())
-	pool := laptop.server.RemotePool
+	pool := laptop.server.firstPeer()
 
 	endBusy := box.live(t, "a-burn")
 	e2ePrime(t, pool)
@@ -302,7 +302,7 @@ func TestCrossPoolForcedSwitchBackToLocalLeavesTheGiveUpStageArmed(t *testing.T)
 func TestCrossPoolRejected5xxOnATargetIsASpentWindowNotOverload(t *testing.T) {
 	box := e2eIncidentBox(t)
 	laptop := newE2ELaptop(t, e2eIncidentLocal(), box.newPool())
-	e2ePrime(t, laptop.server.RemotePool)
+	e2ePrime(t, laptop.server.firstPeer())
 	if got := laptop.turn(t, "s1"); got.ServedBy != "chip-5" {
 		t.Fatalf("turn 1 served by %q; want chip-5", got.ServedBy)
 	}
@@ -320,7 +320,7 @@ func TestCrossPoolRejected5xxOnATargetIsASpentWindowNotOverload(t *testing.T) {
 	if got.Status != http.StatusOK || !e2eLocalAccount(got.ServedBy) {
 		t.Fatalf("turn 2: status %d served by %q, box turns %+v; a rejected 5xx is a spent window: refuse, recompute, serve locally", got.Status, got.ServedBy, box.seen())
 	}
-	if account, held := e2eHold(laptop.server.RemotePool, "s1"); held {
+	if account, held := e2eHold(laptop.server.firstPeer(), "s1"); held {
 		t.Fatalf("s1 still held on the box's %q after its window was spent", account)
 	}
 	if hits := box.upstream.accounts(); len(hits) != 2 {

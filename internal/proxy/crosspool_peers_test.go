@@ -5,14 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"regexp"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -68,7 +65,7 @@ func TestClassifyAccountSwitchTable(t *testing.T) {
 func twoPeerLaptop(t *testing.T, local []selectacct.Score, a, b *contractBox) *crossPoolLaptop {
 	t.Helper()
 	laptop := newCrossPoolLaptop(t, local, nil)
-	laptop.server.RemotePeers = []*RemotePool{a.pool.WithName("boxa"), b.pool.WithName("boxb")}
+	laptop.server.PeerSet = boxes(named("boxa", a.pool), named("boxb", b.pool))
 	return laptop
 }
 
@@ -102,39 +99,6 @@ func TestTwoPeersOneRefusesRecomputesOverLocalAndTheOther(t *testing.T) {
 	}
 }
 
-// --- the one reader of Server.RemotePool --------------------------------------
-
-// Every production path reaches the peer set through s.peers(); a new direct
-// read of Server.RemotePool would silently serve the first peer only.
-func TestNoProductionCodeReadsServerRemotePoolDirectly(t *testing.T) {
-	files, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	direct := regexp.MustCompile(`\b(s|server|srv)\.RemotePool\b`)
-	var offenders []string
-	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") || file == "remote_pool_peers.go" {
-			continue
-		}
-		body, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for i, line := range strings.Split(string(body), "\n") {
-			if strings.HasPrefix(strings.TrimSpace(line), "//") {
-				continue
-			}
-			if direct.MatchString(line) {
-				offenders = append(offenders, fmt.Sprintf("%s:%d: %s", file, i+1, strings.TrimSpace(line)))
-			}
-		}
-	}
-	if len(offenders) > 0 {
-		t.Fatalf("read Server.RemotePool directly instead of through s.peers():\n%s", strings.Join(offenders, "\n"))
-	}
-}
-
 // A peer whose usage fetch fails is retried once per remotePoolAdminTTL, not
 // on every decision: otherwise a down peer charges every request the decision
 // budget.
@@ -148,7 +112,7 @@ func TestAFailingPeerIsFetchedOncePerTTL(t *testing.T) {
 		http.Error(w, "down for maintenance", http.StatusInternalServerError)
 	}))
 	defer peer.Close()
-	pool := NewRemotePool(peer.URL, "", "")
+	pool := boxOf(config.Box{Address: peer.URL})
 	for i := 0; i < 5; i++ {
 		if snapshot := pool.usageForDecision(time.Now().Add(250 * time.Millisecond)); len(snapshot.Body) != 0 {
 			t.Fatalf("a failing peer produced a body: %q", snapshot.Body)

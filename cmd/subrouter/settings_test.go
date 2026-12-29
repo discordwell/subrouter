@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -79,12 +78,12 @@ func ranWith(t *testing.T, args ...string) *worker {
 
 const testPin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-func onePeer(w *worker) proxy.RemotePool {
+func onePeer(w *worker) config.Box {
 	peers := w.server.PeerSet.Peers()
 	if len(peers) != 1 {
-		return proxy.RemotePool{Name: fmt.Sprintf("%d boxes", len(peers)), URL: &url.URL{}}
+		return config.Box{Name: fmt.Sprintf("%d boxes", len(peers))}
 	}
-	return proxy.RemotePool{Name: peers[0].Name, URL: peers[0].URL, Token: peers[0].Token, Fingerprint: peers[0].Fingerprint, SharesClients: peers[0].SharesClients}
+	return peers[0].Box
 }
 
 // Every setting has a row here: how the file says it, and what serve then runs with. A field of config.Settings, config.Account or
@@ -153,9 +152,9 @@ func TestServeRunsWithEachSettingOfTheFile(t *testing.T) {
 		{key: "accounts.*.turns", file: `{"accounts":{"work@example.com":{"turns":30}}}`,
 			want: 30, runs: func(w *worker) any { return account(w).Turns }},
 		{key: "boxes.*.name", file: box(""), want: "one", runs: func(w *worker) any { return onePeer(w).Name }},
-		{key: "boxes.*.address", file: box(""), want: "https://203.0.113.5:31416", runs: func(w *worker) any { return onePeer(w).URL.Redacted() }},
-		{key: "boxes.*.pin", file: box(""), want: testPin, runs: func(w *worker) any { return onePeer(w).Fingerprint }},
-		{key: "boxes.*.token", file: box(""), want: "srk_peer", runs: func(w *worker) any { return onePeer(w).Token }},
+		{key: "boxes.*.address", file: box(""), want: "https://203.0.113.5:31416", runs: func(w *worker) any { return onePeer(w).Address }},
+		{key: "boxes.*.pin", file: box(""), want: testPin, runs: func(w *worker) any { return onePeer(w).Pin }},
+		{key: "boxes.*.token", file: box(""), want: "srk_peer", runs: func(w *worker) any { return string(onePeer(w).Token) }},
 		{key: "boxes.*.near", file: box(`,"near":"100.64.0.7"`), want: "100.64.0.7",
 			runs: func(w *worker) any { return firstBox(w).Near }},
 		{key: "boxes.*.shares_clients", file: box(`,"shares_clients":true`), want: true,

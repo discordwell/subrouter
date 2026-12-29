@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -59,7 +60,7 @@ type holdRigOptions struct {
 	pin       string // session pinned to this account
 	lifecycle *Lifecycle
 	public    bool // serve PublicHandler, the box's internet-facing listener
-	// peer, when set, is a peer daemon (SUBROUTER_REMOTE_POOL) that answers
+	// peer, when set, is a box that answers
 	// every turn with this handler; its usage read is answered empty, so it
 	// is served untargeted.
 	peer http.HandlerFunc
@@ -68,7 +69,7 @@ type holdRigOptions struct {
 	exhausted bool
 	// peers, when set, are the configured peers in place of peer.
 	peers []*RemotePool
-	// peerSet, when set, is the daemon's peers file, re-read (PATCHES §125).
+	// peerSet, when set, is the boxes of a config.json, re-read.
 	peerSet *PeerSet
 	// admission, when set, is the daemon's admission gate, so a test can
 	// read its queue; nil is the default gate.
@@ -140,7 +141,7 @@ func newHoldRig(t *testing.T, opts holdRigOptions) *holdRig {
 			opts.peer(w, r)
 		}))
 		t.Cleanup(peer.Close)
-		rig.pool = NewRemotePool(peer.URL, "", "")
+		rig.pool = boxOf(config.Box{Address: peer.URL})
 	}
 	if len(opts.accounts) == 0 {
 		opts.accounts = []accounts.Account{{ID: "one@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-one"}}
@@ -189,6 +190,12 @@ func newHoldRig(t *testing.T, opts holdRigOptions) *holdRig {
 	if opts.onLog != nil {
 		logHandler = hookedHandler{logHandler, opts.onLog}
 	}
+	if rig.pool != nil {
+		opts.peers = []*RemotePool{rig.pool}
+	}
+	if opts.peerSet == nil {
+		opts.peerSet = boxes(opts.peers...)
+	}
 	server := Server{
 		ClaudeUpstream:   upstreamURL,
 		Accounts:         opts.accounts,
@@ -200,8 +207,6 @@ func newHoldRig(t *testing.T, opts holdRigOptions) *holdRig {
 		LocalProxyToken:  holdTestProxyToken,
 		RefreshAccountFn: opts.refresh,
 		Lifecycle:        opts.lifecycle,
-		RemotePool:       rig.pool,
-		RemotePeers:      opts.peers,
 		PeerSet:          opts.peerSet,
 		admission:        opts.admission,
 		ActiveSessions:   opts.active,

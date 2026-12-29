@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -36,9 +37,9 @@ func TestPeerHoldMatchesTheLocalIdleBound(t *testing.T) {
 
 func heldSessionServer(t *testing.T, peerURL string) (Server, string) {
 	t.Helper()
-	server := Server{RemotePool: NewRemotePool(peerURL, "", "")}
+	server := Server{PeerSet: boxes(boxOf(config.Box{Address: peerURL}))}
 	key := session.ScopedSessionKey("claude", "s1")
-	server.RemotePool.delegations.set(key, time.Now(), remotePoolDelegationTTLFor("claude"), "peer-acct", "box")
+	server.firstPeer().delegations.set(key, time.Now(), remotePoolDelegationTTLFor("claude"), "peer-acct", "box")
 	return server, key
 }
 
@@ -60,7 +61,7 @@ func TestATurnWhoseClientLeftEndsThere(t *testing.T) {
 	held, key := heldSessionServer(t, box.URL)
 	setAutoResetForTest(t, AutoResetOff, true)
 	server, logs := newClaudeClaimFake(t, heldWeek()).daemon(t, "").server, &logRecords{}
-	server.RemotePool, server.Logger, server.Lifecycle = held.RemotePool, slog.New(logs), NewLifecycle()
+	server.PeerSet, server.Logger, server.Lifecycle = held.PeerSet, slog.New(logs), NewLifecycle()
 
 	ctx, cancel := context.WithCancel(t.Context())
 	body := `{"model":"claude-opus-5-6","messages":[{"role":"user","content":"x"}]}`
@@ -78,10 +79,10 @@ func TestATurnWhoseClientLeftEndsThere(t *testing.T) {
 			t.Errorf("after the client left the log says %q", about)
 		}
 	}
-	if waited := logs.attrs(clientLeftMessage, "account"); !slices.Equal(waited, []string{server.RemotePool.name() + "/peer-acct"}) {
+	if waited := logs.attrs(clientLeftMessage, "account"); !slices.Equal(waited, []string{server.firstPeer().name() + "/peer-acct"}) {
 		t.Errorf("the line names %q, want the box and its account", waited)
 	}
-	if !server.RemotePool.delegations.active(key, time.Now()) {
+	if !server.firstPeer().delegations.active(key, time.Now()) {
 		t.Error("the chat is no longer held by its box")
 	}
 }

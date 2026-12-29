@@ -41,6 +41,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -671,7 +672,8 @@ func (s Server) poolBoard(ctx context.Context, boardModel, machineID string) poo
 			if usage.At.IsZero() && usage.Err == "" {
 				usage = box.usageForDecision(now.Add(peerViewReadWait))
 			}
-			panel := poolPanel{Name: box.name(), Label: box.URL.Host, Reachable: usage.Reachable, AsOf: usage.At, Error: usage.Err}
+			at, _ := url.Parse(box.Address)
+			panel := poolPanel{Name: box.name(), Label: at.Host, Reachable: usage.Reachable, AsOf: usage.At, Error: usage.Err}
 			if len(usage.Body) > 0 && json.Unmarshal(usage.Body, &boxStatuses[i]) != nil {
 				panel.Reachable, panel.Error = false, cmp.Or(panel.Error, "its accounts did not decode")
 				boxStatuses[i] = nil

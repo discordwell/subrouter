@@ -10,6 +10,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -57,7 +58,7 @@ func TestAChatStaysOnTheAPIKeyOfABox(t *testing.T) {
 				_, _ = io.WriteString(w, strings.Replace(page.Body.String(), "[", "["+beside, 1))
 			}))
 			t.Cleanup(door.Close)
-			pool := NewRemotePool(door.URL, "admin", "").WithName("box")
+			pool := boxOf(config.Box{Name: "box", Address: door.URL, Token: "admin"})
 			laptop, _, _ := codexCrossPoolLaptop(t, pool, nil)
 			empty := laptop
 			empty.AccountRef = nil

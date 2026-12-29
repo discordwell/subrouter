@@ -11,6 +11,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -80,7 +81,7 @@ func TestAPinnedChatHearsOfTheLimitOfItsAccountOnABox(t *testing.T) {
 	laptop := newProxyTestServer(t, Server{
 		CodexUpstream: mustURL(t, "http://127.0.0.1:1"), Accounts: []accounts.Account{login("mine")}, Sessions: newSessionStore(t),
 		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{scored("mine", 0.8)})),
-		RemotePool:   NewRemotePool(box.url, "", ""), MaxBodyBytes: 1 << 20,
+		PeerSet:      boxes(boxOf(config.Box{Address: box.url})), MaxBodyBytes: 1 << 20,
 	}.Handler())
 	for _, header := range []string{"X-Subrouter-Account-ID", "X-Subrouter-Account"} {
 		client := &pooled{t: t, url: laptop.URL}
@@ -113,7 +114,7 @@ func TestAChatLeavesTheSpentAccountOfAnOlderBox(t *testing.T) {
 	client := &pooled{t: t, url: newProxyTestServer(t, Server{
 		CodexUpstream: mustURL(t, provider.URL), Accounts: []accounts.Account{login("mine")}, Sessions: newSessionStore(t),
 		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{scored("mine", 0.8)})),
-		RemotePool:   NewRemotePool(box.URL, "", ""), MaxBodyBytes: 1 << 20,
+		PeerSet:      boxes(boxOf(config.Box{Address: box.URL})), MaxBodyBytes: 1 << 20,
 	}.Handler()).URL}
 	var got []string
 	for range 2 {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // pass runs one background pass of the daemon's automatic resets.
@@ -65,10 +66,10 @@ func TestTheBackgroundPassReadsAStalePeerAndNothingElseDoes(t *testing.T) {
 		_, _ = w.Write(peerBody(2.4))
 	}))
 	t.Cleanup(peer.Close)
-	pool := NewRemotePool(peer.URL, "", "")
+	pool := boxOf(config.Box{Address: peer.URL})
 	stale := time.Now().Add(-10 * time.Minute)
 	pool.admin.entries = map[string]remotePoolAdminEntry{remotePoolUsagePath: {body: peerBody(0.6), at: stale, tried: stale}}
-	d.server.RemotePool = pool
+	d.server.PeerSet = boxes(pool)
 	// Handler copies the Server it is built from, so the turns below see the
 	// peer only through a handler built after RemotePool is set.
 	d.proxy = httptest.NewServer(d.server.Handler())

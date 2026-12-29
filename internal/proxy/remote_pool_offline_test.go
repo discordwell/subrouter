@@ -5,6 +5,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -39,7 +40,7 @@ func sleptThrough(t *testing.T, at time.Time, d time.Duration) time.Time {
 // whose one-hour cache had gone cold. The idle bound must include sleep, as it
 // does across a restart (the file stores the wall clock).
 func TestAHoldLapsesAcrossALongSleep(t *testing.T) {
-	pool := NewRemotePool("http://box.example:31416", "", "")
+	pool := boxOf(config.Box{Address: "http://box.example:31416"})
 	key := session.ScopedSessionKey("claude", "s1")
 	ttl := remotePoolDelegationTTLFor("claude")
 	set := time.Now()

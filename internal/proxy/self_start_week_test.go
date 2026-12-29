@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 )
@@ -427,7 +428,7 @@ func TestTheDaemonSendsNothingForAnExcludedAccount(t *testing.T) {
 	t.Run("a peer's account", func(t *testing.T) {
 		box := codexBox(t, codexWeekScore("box-fresh", 0, 604800))
 		d := newUnstartedCodexDaemon(t, map[string][2]float64{midweekAccount: {20, 300000}})
-		d.server.RemotePool = box.pool
+		d.server.PeerSet = boxes(box.pool)
 		if body := box.pool.usageForDecision(time.Now().Add(5 * time.Second)).Body; !bytes.Contains(body, []byte(`"weekly_unstarted":true`)) {
 			t.Fatalf("the box's usage body does not say weekly_unstarted: %s", body)
 		}
@@ -517,7 +518,7 @@ func TestASelfStartNeverLeavesItsAccount(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d := newUnstartedCodexDaemon(t, map[string][2]float64{freshAccount: {0, 604800}, midweekAccount: {20, 300000}})
-			d.server.RemotePool = NewRemotePool(peer.URL, "", "")
+			d.server.PeerSet = boxes(boxOf(config.Box{Address: peer.URL}))
 			c.down(t, d)
 			starts := newSelfStarts()
 			starts.timeout = c.limit
@@ -855,7 +856,7 @@ func TestAPeersOwnStartIsShownAndRanksNothing(t *testing.T) {
 	// A new peer link for each look, so neither reads the other's cached body.
 	read := func(t *testing.T) poolBoard {
 		t.Helper()
-		laptop.server.RemotePool = NewRemotePool(box.proxy.URL, "", "")
+		laptop.server.PeerSet = boxes(boxOf(config.Box{Address: box.proxy.URL}))
 		return laptop.poolBoard(t)
 	}
 	rowOf := func(t *testing.T, board poolBoard) poolRow {

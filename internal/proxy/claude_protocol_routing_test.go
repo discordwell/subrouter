@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -143,7 +144,7 @@ func TestClaudeCodeHelloUsesThePinnedClaudeIdentity(t *testing.T) {
 	server.Accounts = append(server.Accounts, accounts.Account{
 		ID: "codex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "tok-codex",
 	})
-	server.RemotePool = NewRemotePool(peer.URL, "", "")
+	server.PeerSet = boxes(boxOf(config.Box{Address: peer.URL}))
 	subrouter := httptest.NewServer(server.Handler())
 	defer subrouter.Close()
 

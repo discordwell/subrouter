@@ -21,6 +21,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
@@ -424,7 +425,7 @@ func TestTargetedTurnNeverSubstitutesOnUpstream429(t *testing.T) {
 		_, _ = io.WriteString(w, `{"id":"peer"}`)
 	}))
 	defer peer.Close()
-	box.server.RemotePool = NewRemotePool(peer.URL, "", "")
+	box.server.PeerSet = boxes(boxOf(config.Box{Address: peer.URL}))
 
 	response := box.turn(t, "s", "roomy", nil)
 	if response.StatusCode != http.StatusTooManyRequests {
@@ -632,7 +633,7 @@ func TestTargetedRequestIsNeverForwardedToThisDaemonsPeer(t *testing.T) {
 	// UNTARGETED first-hop turn does go to the peer -- so the zero below is
 	// the target's doing, not an inert peer.
 	calibrate := newTargetBox(t)
-	calibrate.server.RemotePool = NewRemotePool(peer.URL, "", "")
+	calibrate.server.PeerSet = boxes(boxOf(config.Box{Address: peer.URL}))
 	calibrate.server.AccountRef.accounts = calibrate.accounts[6:7] // spent only
 	if response := calibrate.turn(t, "c", "", nil); response.StatusCode != http.StatusOK || peerHits != 1 {
 		t.Fatalf("calibration: status %d, peer hits %d; the peer should take an untargeted turn", response.StatusCode, peerHits)
@@ -642,7 +643,7 @@ func TestTargetedRequestIsNeverForwardedToThisDaemonsPeer(t *testing.T) {
 	for _, hop := range []string{"", "1"} {
 		t.Run("hop="+hop, func(t *testing.T) {
 			box := newTargetBox(t)
-			box.server.RemotePool = NewRemotePool(peer.URL, "", "")
+			box.server.PeerSet = boxes(boxOf(config.Box{Address: peer.URL}))
 			extra := http.Header{}
 			if hop != "" {
 				extra.Set(remotePoolHopHeader, hop)

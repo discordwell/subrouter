@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/pieces"
 	"github.com/discordwell/subrouter/internal/relay"
 )
@@ -119,7 +120,7 @@ func peerInFront(t *testing.T, box *contractBox, turns http.Handler) *RemotePool
 		box.serve(w, r)
 	}))
 	t.Cleanup(srv.Close)
-	return NewRemotePool(srv.URL, "", "")
+	return boxOf(config.Box{Address: srv.URL})
 }
 
 // A 2 GB box went to swap with 130 turns open, because each kept its request

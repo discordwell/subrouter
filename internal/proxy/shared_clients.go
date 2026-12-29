@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/netip"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -23,13 +23,10 @@ const (
 
 // SharedClients shares client machines' tokens with other boxes (PATCHES
 // §153): one that is added or withdrawn at any of them is good, or not, at all.
-// Nil shares nothing.
+// They are those that config.json marks (shares_clients). Nil shares nothing.
 type SharedClients struct {
 	// Store is this box's token file.
 	Store accesstoken.Store
-	// Boxes are the peers, by name, whose clients are this box's too, beside
-	// those that config.json marks (RemotePool.SharesClients).
-	Boxes []string
 
 	// asking is held while the others are asked about a token, so that every
 	// caller who presents it waits for the answer.
@@ -37,12 +34,8 @@ type SharedClients struct {
 	asked  time.Time
 }
 
-func (c *SharedClients) shares(p *RemotePool) bool {
-	return c != nil && (p.SharesClients || slices.ContainsFunc(c.Boxes, func(name string) bool { return strings.EqualFold(name, p.name()) }))
-}
-
 func (s Server) sharesClients() bool {
-	return s.SharedClients != nil && (len(s.SharedClients.Boxes) > 0 || slices.ContainsFunc(s.peers(), s.SharedClients.shares))
+	return s.SharedClients != nil && slices.ContainsFunc(s.peers(), func(p *RemotePool) bool { return p.SharesClients })
 }
 
 // handleClientTokens tells a box this one shares with its clients: names,
@@ -81,7 +74,7 @@ func (s Server) RunSharedClients(ctx context.Context) {
 func (s Server) adoptClients(ctx context.Context) {
 	var asking sync.WaitGroup
 	for _, p := range s.peers() {
-		if s.SharedClients.shares(p) && p.carriesCredentials() {
+		if p.SharesClients && p.carriesCredentials() {
 			asking.Go(func() { s.adoptClientsOf(ctx, p) })
 		}
 	}
@@ -114,14 +107,8 @@ func (s Server) adoptClientsOf(ctx context.Context, p *RemotePool) {
 // carriesCredentials: a credential may cross this link. The peer is known by
 // its pinned certificate, or the link never leaves the machine.
 func (p *RemotePool) carriesCredentials() bool {
-	if p == nil || p.URL == nil {
-		return false
-	}
-	if p.URL.Scheme == "https" && p.Fingerprint != "" {
-		return true
-	}
-	address, err := netip.ParseAddr(p.URL.Hostname())
-	return err == nil && address.IsLoopback()
+	at, _ := url.Parse(p.Address)
+	return p.Pin != "" || isLoopbackRemote(at.Hostname())
 }
 
 // clientOfAnotherBox asks the sharing boxes about a token this one does not

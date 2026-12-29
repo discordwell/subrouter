@@ -1,38 +1,26 @@
 package proxy
 
 import (
-	"io/fs"
 	"log/slog"
-	"maps"
-	"os"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/config"
 )
 
-// The boxes of config.json, re-read while serving (PATCHES §125). A daemon
-// serving a person's live sessions must never be restarted to add or remove a
-// box. At most once a second, a read of the peer list stats the file, and a
-// changed one (another file, size or modification time, the
-// access-tokens.json rule) is read again:
-//
-//   - A box whose record is unchanged keeps its RemotePool, and with it its
-//     breaker, holds and usage cache.
-//   - A new or changed record is a new RemotePool, whose holds are persisted
-//     from then on.
-//   - A box no longer listed is dropped: its holds are written once more and
-//     no longer, and no turn goes to it.
-//   - A file that cannot be read, or is gone, leaves the boxes as they were
-//     (config.Now), and the log says why.
-//
-// One line logs each reload, naming the boxes added, removed and changed.
-
-// peerSetCheckEvery is how often a read of the peer list may stat the file.
-const peerSetCheckEvery = time.Second
+// PeerSet is the boxes of config.json that turns may go to. A daemon that serves somebody's
+// chats takes up what changes there without a restart: it looks once a second at most. A box
+// whose record stays keeps its connections, its holds and its page. A file that cannot be read
+// leaves the boxes as they were (config.Now), and the log says why.
+type PeerSet struct {
+	cfg   PeerSetConfig
+	mu    sync.Mutex
+	next  time.Time // of the next look
+	peers []*RemotePool
+	said  string // what the last look found wrong with the file
+}
 
 // PeerSetConfig is what serve gives a PeerSet.
 type PeerSetConfig struct {
@@ -41,117 +29,85 @@ type PeerSetConfig struct {
 	Logger   *slog.Logger
 }
 
-// PeerSet is the boxes as serve keeps them.
-type PeerSet struct {
-	cfg   PeerSetConfig
-	every time.Duration
-	next  atomic.Int64 // unix nanoseconds of the next stat
-	mu    sync.Mutex   // one read at a time
-	state atomic.Pointer[peerSetState]
-}
+const peerSetCheckEvery = time.Second
 
-type peerSetState struct {
-	peers   []*RemotePool
-	members map[string]*peerMember // by lower-case name
-	// What was last read, so an unchanged file is not read again. One that
-	// could not be used is: a chmod mends it and changes neither its size nor
-	// its time. The same failure is not logged again.
-	info   fs.FileInfo
-	broken string
-}
-
-type peerMember struct {
-	box  config.Box
-	pool *RemotePool
-}
-
-// NewPeerSet reads the file once and returns the set.
+// NewPeerSet reads the file once. What is wrong with it then serve says itself.
 func NewPeerSet(cfg PeerSetConfig) *PeerSet {
-	if cfg.Logger == nil {
-		cfg.Logger = slog.Default()
-	}
-	ps := &PeerSet{cfg: cfg, every: peerSetCheckEvery}
-	ps.state.Store(&peerSetState{members: map[string]*peerMember{}})
-	ps.reload(true)
-	ps.next.Store(time.Now().Add(ps.every).UnixNano())
+	ps := &PeerSet{cfg: cfg, next: time.Now().Add(peerSetCheckEvery)}
+	var problems []string
+	var broken error
+	ps.peers, problems, broken = ps.read()
+	ps.said = wrongWith(problems, broken)
 	return ps
 }
 
-// Peers is the current peer set, re-reading the file first when it may have
-// changed.
+// Peers is the boxes as they stand.
 func (ps *PeerSet) Peers() []*RemotePool {
-	now := time.Now().UnixNano()
-	if next := ps.next.Load(); now >= next && ps.next.CompareAndSwap(next, now+int64(ps.every)) {
-		ps.reload(false)
-	}
-	return ps.state.Load().peers
-}
-
-// reload reads the file when it changed since the last read.
-func (ps *PeerSet) reload(startup bool) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
-	old := ps.state.Load()
-	info := statFile(config.PathIn(ps.cfg.StateDir))
-	if !startup && old.broken == "" && sameFile(old.info, info) {
-		return
+	now := time.Now()
+	if now.Before(ps.next) {
+		return ps.peers
 	}
-	next := &peerSetState{members: map[string]*peerMember{}, info: info}
-	settings, problems, broken, _ := config.Now(ps.cfg.StateDir) // serve does not start where nothing can be read
-	if broken != nil {
-		next.broken, problems = broken.Error(), nil
-	}
-	if !startup { // serve names what it found at the start itself
-		if next.broken != old.broken && broken != nil {
+	ps.next = now.Add(peerSetCheckEvery)
+	peers, problems, broken := ps.read()
+	if said := wrongWith(problems, broken); said != ps.said {
+		ps.said = said
+		if broken != nil {
 			ps.cfg.Logger.Warn("config.json cannot be used; the boxes stay as they were", "error", broken)
-		}
-		for _, problem := range problems {
-			ps.cfg.Logger.Warn("config.json: " + problem)
-		}
-	}
-	var added, removed, changed []string
-	for _, box := range BoxesForTurns(settings) {
-		key := strings.ToLower(box.Name)
-		member := old.members[key]
-		if member == nil || member.box != box {
-			if member == nil {
-				added = append(added, box.Name)
-			}
-			member = &peerMember{box: box, pool: poolOf(box)}
-		}
-		next.members[key] = member
-		next.peers = append(next.peers, member.pool)
-	}
-	for _, key := range slices.Sorted(maps.Keys(old.members)) {
-		member := old.members[key]
-		if next.members[key] == member {
-			continue
-		}
-		if next.members[key] != nil {
-			changed = append(changed, member.box.Name)
 		} else {
-			removed = append(removed, member.box.Name)
+			for _, problem := range problems {
+				ps.cfg.Logger.Warn("config.json: " + problem)
+			}
 		}
 	}
-	ps.state.Store(next)
-	if !startup && len(added)+len(removed)+len(changed) > 0 {
-		slices.Sort(added)
-		ps.cfg.Logger.Info("the boxes changed", "boxes", len(next.peers), "added", strings.Join(added, ","),
+	ps.take(peers)
+	return ps.peers
+}
+
+// read is the boxes of the file, those of an unchanged record as they are.
+func (ps *PeerSet) read() (peers []*RemotePool, problems []string, broken error) {
+	settings, problems, broken, _ := config.Now(ps.cfg.StateDir) // serve does not start where nothing can be read
+	for _, box := range BoxesForTurns(settings) {
+		if i := slices.IndexFunc(ps.peers, func(p *RemotePool) bool { return p.Box == box }); i >= 0 {
+			peers = append(peers, ps.peers[i])
+		} else if p, err := poolOf(box); err == nil {
+			peers = append(peers, p)
+		} else { // config.go takes no such address
+			problems = append(slices.Clone(problems), "boxes."+box.Name+": "+err.Error())
+		}
+	}
+	return peers, problems, broken
+}
+
+func wrongWith(problems []string, broken error) string {
+	if broken != nil {
+		return broken.Error()
+	}
+	return strings.Join(problems, "\n")
+}
+
+// take goes on with these boxes, and says which are new, gone or changed.
+func (ps *PeerSet) take(peers []*RemotePool) {
+	names := func(of, notIn []*RemotePool) (names []string) {
+		for _, p := range of {
+			if !slices.ContainsFunc(notIn, func(o *RemotePool) bool { return strings.EqualFold(o.Name, p.Name) }) {
+				names = append(names, p.Name)
+			}
+		}
+		return names
+	}
+	var changed []string
+	for _, p := range peers {
+		if !slices.Contains(ps.peers, p) {
+			changed = append(changed, p.Name)
+		}
+	}
+	added, removed := names(peers, ps.peers), names(ps.peers, peers)
+	changed = slices.DeleteFunc(changed, func(name string) bool { return slices.Contains(added, name) })
+	ps.peers = peers
+	if len(added)+len(removed)+len(changed) > 0 {
+		ps.cfg.Logger.Info("the boxes changed", "boxes", len(peers), "added", strings.Join(added, ","),
 			"removed", strings.Join(removed, ","), "changed", strings.Join(changed, ","))
 	}
-}
-
-// statFile is path's FileInfo, nil when it cannot be had.
-func statFile(path string) fs.FileInfo {
-	info, _ := os.Stat(path)
-	return info
-}
-
-// sameFile is the access-tokens.json rule: the same file, size and
-// modification time, or both absent.
-func sameFile(a, b fs.FileInfo) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
-	}
-	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }

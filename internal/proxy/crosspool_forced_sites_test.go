@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
@@ -171,7 +172,7 @@ func (p *verdictPeer) seen() []verdictPeerTurn {
 }
 
 func (p *verdictPeer) pool() *RemotePool {
-	return NewRemotePool(p.srv.URL, "", "")
+	return boxOf(config.Box{Address: p.srv.URL})
 }
 
 func servedByOf(body []byte) string {
@@ -267,7 +268,7 @@ func codexCrossPoolLaptop(t *testing.T, peer *RemotePool, answer func(account st
 		RefreshAccountFn: func(_ context.Context, account accounts.Account) (accounts.Account, error) {
 			return account, nil
 		},
-		RemotePool:   peer,
+		PeerSet:      boxes(peer),
 		MaxBodyBytes: 1 << 20,
 		Logger:       slog.New(slog.NewJSONHandler(logs, nil)),
 	}
@@ -465,7 +466,7 @@ func opusCrossPoolLaptop(t *testing.T, peer *RemotePool, fableHeadroom float64, 
 		RefreshAccountFn: func(_ context.Context, account accounts.Account) (accounts.Account, error) {
 			return account, nil
 		},
-		RemotePool:   peer,
+		PeerSet:      boxes(peer),
 		MaxBodyBytes: 1 << 20,
 		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}, served

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // PATCHES §94.1: pressure, need, the value of a claim, last chance and the
@@ -131,7 +132,7 @@ func TestTheBurnRoutePublishesNeedPerMeter(t *testing.T) {
 	}, fixedRoll(roll)))
 	seedSeries(h, codex("spent@example.com"), now, span, 0, codexRising(line(1, 0, span), fixedRoll(roll)))
 	claudePeer, _ := claudeBurnPeer(t, now, "opus@example.com", 0.5, 1.5)
-	laptop.server.RemotePeers = []*RemotePool{claudePeer}
+	laptop.server.PeerSet = boxes(claudePeer)
 
 	report := burnReport(t, laptop.server)
 	week := poolMeter(t, report, "codex", usageMeterWeek)
@@ -367,9 +368,9 @@ func TestUsageStatusCarriesEachResetsExpiryWindow(t *testing.T) {
 		})
 	seed(laptop, map[string]float64{creditAccount: 0.4, otherCreditAccount: 0.7, "none@example.com": 0.4})
 	laptop.pass(base)
-	boxPool := NewRemotePool(box.proxy.URL, "", "")
+	boxPool := boxOf(config.Box{Address: box.proxy.URL})
 	boxPool.Name = "box"
-	laptop.server.RemotePeers = []*RemotePool{boxPool}
+	laptop.server.PeerSet = boxes(boxPool)
 	// The laptop has read the box, as a routing decision does.
 	if body := boxPool.usageForDecision(time.Now().Add(5 * time.Second)).Body; len(body) == 0 {
 		t.Fatal("calibration: the laptop never read the box")

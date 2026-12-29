@@ -12,6 +12,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/tenant"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/gorilla/websocket"
@@ -473,7 +474,7 @@ func TestMembershipWebSocketNeverLearnsAnAccount(t *testing.T) {
 func TestMembershipCallerRelayedFromAPeerNeverLearnsTheAccount(t *testing.T) {
 	now := time.Now()
 	box := newE2EBox(t, map[string]string{"b2d": e2eUsage(now, 0, 4*time.Hour, 0, 48*time.Hour)})
-	pool := NewRemotePool(box.srv.URL, "", "")
+	pool := boxOf(config.Box{Address: box.srv.URL})
 	laptop := newE2ELaptop(t, e2eFiveDays(), pool)
 	e2ePrime(t, pool)
 	fixture, checker := newNamedTokenFixture(t)
@@ -514,7 +515,7 @@ func TestMembershipWebSocketRelayedFromAPeerNeverLearnsTheAccount(t *testing.T) 
 	defer peer.Close()
 	fixture, checker := newNamedTokenFixture(t)
 	server := Server{
-		RemotePool:      NewRemotePool(peer.URL, "peer-token", ""),
+		PeerSet:         boxes(boxOf(config.Box{Address: peer.URL, Token: "peer-token"})),
 		Sessions:        newSessionStore(t),
 		LocalProxyToken: "proxy-token",
 		AccessTokens:    checker,

@@ -14,6 +14,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/budget"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -188,7 +189,7 @@ func TestWhoAsksTheBoxesChoosesAsOneThatKnowsAll(t *testing.T) {
 			return selectacct.NewScheduler(its).WithBudgets(budgets).WithLiveSessionCounts(live), held
 		}
 		var server Server
-		boxes := []*RemotePool{NewRemotePool("http://b0.invalid", "", ""), NewRemotePool("http://b1.invalid", "", ""), NewRemotePool("http://b2.invalid", "", "")}
+		boxes := []*RemotePool{boxOf(config.Box{Address: "http://b0.invalid"}), boxOf(config.Box{Address: "http://b1.invalid"}), boxOf(config.Box{Address: "http://b2.invalid"})}
 		for range 150 {
 			chat := fmt.Sprint("s", draw.IntN(120))
 			if was := on[chat]; was != "" { // it ends, and begins anew somewhere
