@@ -31,7 +31,8 @@ func autoResetRows(t *testing.T, server Server) map[string]*AutoResetStatus {
 }
 
 // `sr status` reads there whether the daemon uses resets by itself, whether a claim runs now, and what it decided last and by
-// which rule. Nothing was decided for an account that met no limit, or where resets are not used.
+// which rule. Nothing was decided for an account that met no limit, or where resets are not used. The page also says from when a
+// saved reset goes at any limit (expiry_window in OPERATING.md).
 func TestUsageStatusCarriesTheAutoResetModeAndTheLastDecision(t *testing.T) {
 	for _, mode := range []AutoResetMode{AutoResetReal, AutoResetOff} {
 		setAutoResetForTest(t, mode)
@@ -57,6 +58,9 @@ func TestUsageStatusCarriesTheAutoResetModeAndTheLastDecision(t *testing.T) {
 		held, spare := rows["held"], rows["spare"]
 		if held == nil || spare == nil || held.Mode != mode.String() || !held.NearEmpty || !held.Worth || held.Claiming || spare.Mode != mode.String() || spare.Last != nil || (held.Last == nil) != (mode == AutoResetOff) {
 			t.Fatalf("resets are %s, and the rows say %+v and %+v", mode, held, spare)
+		}
+		if resets := claimRows(t, d.server)["held"].Resets; len(resets) == 0 || resets[0].ExpiryWindow == nil || resets[0].ExpiryWindow.Why == "" {
+			t.Errorf("resets are %s, and of the next one the page says %+v", mode, resets)
 		}
 		if held.Last == nil {
 			continue
