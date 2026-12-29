@@ -101,7 +101,7 @@ func TestSRTenantLocalCreateListRevoke(t *testing.T) {
 		}
 		return out.String()
 	}
-	_, after, _ := strings.Cut(run("create", "acme"), "srt_")
+	_, after, _ := strings.Cut(run("create", "acme", "--server", "local"), "srt_")
 	if len(after) < 32 || !strings.Contains(run("list"), "acme") {
 		t.Fatalf("the key of a new tenant is shown once: %q, and it is on the list:\n%s", after, run("list"))
 	}
