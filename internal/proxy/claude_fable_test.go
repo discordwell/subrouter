@@ -84,7 +84,7 @@ func TestThePaidRoutesOfFableInTheirOrder(t *testing.T) {
 		{"Bedrock is first, and tokens are counted", "count", true, 1, nil, 200, "paid", 200, "tok-one"},
 		{"the client leaves while Bedrock thinks", "leaves", false, 0, nil, 0, "paid", 502, "bedrock"},
 		{"a subagent goes on as Opus, which is refused", "subagent", false, 0, opusRejected429, 200, "paid", 200, "tok-one tok-two of-the-pool"},
-		{"so does a chat, as Bedrock cannot be reached", "", false, 0, opusRejected429, 0, "", 200, "bedrock tok-one tok-two of-the-pool"},
+		{"a chat goes on as Opus, which is refused", "", false, 0, opusRejected429, 0, "", 200, "bedrock tok-one tok-two of-the-pool"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -92,13 +92,13 @@ func TestThePaidRoutesOfFableInTheirOrder(t *testing.T) {
 				if _, err := store.Put("claude", "s", "one@example.com", ""); err != nil {
 					t.Fatal(err)
 				}
-				asks, leave := context.WithCancel(t.Context())
+				there, leave := context.WithCancel(t.Context())
 				defer leave()
 				body := `{"model":"claude-fable-5", "context_management":{"edits":[]},"max_tokens":8,"messages":[]}`
 				if row.asks == "opus" {
 					body = strings.Replace(body, "claude-fable-5", models.Opus, 1)
 				}
-				request := opusHandlerRequest(t, "s", body).WithContext(asks)
+				request := opusHandlerRequest(t, "s", body).WithContext(there)
 				request.Header.Set("Authorization", "Bearer of-the-client")
 				switch row.asks {
 				case "pinned":
