@@ -22,7 +22,8 @@ const (
 	needed    = "needed"    // it alone sees a fault
 	oneOf     = "one of"    // a fault is seen by few, and this is the cheapest of them
 	needless  = "needless"  // whatever it sees, the net or a test that stays sees too
-	undecided = "undecided" // it met too few faults for a word about it
+	undecided = "undecided" // faults are still to be played that could make it needed
+	blind     = "blind"     // what it guards is hardly planted: a text, a page, a script
 	notAsked  = "not asked" // it was red with nothing planted, or it plays nothing here
 	costOfOne = 10.0        // lines that one second of a test is worth
 )
@@ -35,12 +36,15 @@ type verdict struct {
 	met, sees int
 	left      int // faults that it meets and was not asked about
 	open      int // faults that nobody has played yet, and that hardly anybody else meets
+	all       int // faults that it meets, played or not
 	alone     int
 	word      string
 	coveredBy string
 	seen      map[string]bool
 	aloneOf   []string
 }
+
+func (v *verdict) price() float64 { return float64(v.lines) + costOfOne*v.seconds }
 
 type seenBy struct {
 	f     *fault
@@ -85,7 +89,6 @@ func weigh(tests map[string]*verdict, all []seenBy, least int) {
 			}
 		}
 	}
-	price := func(v *verdict) float64 { return float64(v.lines) + costOfOne*v.seconds }
 	stays := map[string]bool{}
 	covered := map[string]int{}
 	keep := func(name, word string) {
@@ -113,7 +116,7 @@ func weigh(tests map[string]*verdict, all []seenBy, least int) {
 					more++
 				}
 			}
-			if w := float64(more) / price(tests[name]); w > worth {
+			if w := float64(more) / tests[name].price(); w > worth {
 				best, worth = name, w
 			}
 		}
@@ -123,7 +126,7 @@ func weigh(tests map[string]*verdict, all []seenBy, least int) {
 		keep(best, oneOf)
 	}
 	// The first that were taken may be needless next to those that came later.
-	slices.SortStableFunc(names, func(a, b string) int { return cmp.Compare(price(tests[b]), price(tests[a])) })
+	slices.SortStableFunc(names, func(a, b string) int { return cmp.Compare(tests[b].price(), tests[a].price()) })
 	for _, name := range names {
 		if v := tests[name]; v.word == oneOf {
 			spare := true
@@ -144,7 +147,9 @@ func weigh(tests map[string]*verdict, all []seenBy, least int) {
 		case v.word != "":
 		case !v.trusted():
 			v.word = notAsked
-		case v.met < least:
+		case v.all < 5:
+			v.word = blind
+		case v.open > 0 || v.met < least && v.met < v.all:
 			v.word = undecided
 		default:
 			v.word = needless
@@ -193,6 +198,55 @@ func weigh(tests map[string]*verdict, all []seenBy, least int) {
 		}
 		v.coveredBy = strings.Join(who, ", ")
 	}
+}
+
+// curve is how much of what only tests see is still seen when fewer lines of them stay, the best value first.
+func curve(tests map[string]*verdict, all []seenBy, folder string) (rows [][]any) {
+	left, lines, kept, seen, total := map[string]*verdict{}, 0, 0, map[string]bool{}, 0
+	only := map[string]bool{}
+	for name, v := range tests {
+		if v.folder == folder && v.trusted() {
+			left[name] = v
+		}
+	}
+	for _, s := range all {
+		if len(s.net) == 0 && slices.ContainsFunc(s.tests, func(t string) bool { return left[t] != nil }) {
+			only[s.f.name] = true
+			total++
+		}
+	}
+	shares := []float64{0.5, 0.7, 0.8, 0.9, 0.95, 0.98, 1}
+	for len(shares) > 0 && total > 0 {
+		best, worth := "", 0.0
+		for name, v := range left {
+			more := 0
+			for f := range v.seen {
+				if only[f] && !seen[f] {
+					more++
+				}
+			}
+			if more == 0 {
+				delete(left, name) // nor will it ever see one more
+			} else if w := float64(more) / v.price(); w > worth || w == worth && name < best {
+				best, worth = name, w
+			}
+		}
+		if best == "" {
+			break
+		}
+		for f := range left[best].seen {
+			if only[f] {
+				seen[f] = true
+			}
+		}
+		kept, lines = kept+1, lines+left[best].lines
+		delete(left, best)
+		for len(shares) > 0 && float64(len(seen)) >= shares[0]*float64(total) {
+			rows = append(rows, []any{folder, fmt.Sprintf("%.0f%%", 100*shares[0]), kept, lines})
+			shares = shares[1:]
+		}
+	}
+	return rows
 }
 
 // answer reads what all parts wrote, and writes the tables.
@@ -251,31 +305,6 @@ func (l *lab) answer(least int) error {
 	if err != nil {
 		return err
 	}
-	if err := l.trust(tests, all, least); err != nil {
-		return err
-	}
-	weigh(tests, all, least)
-
-	table := func(name, head string, rows [][]any) error {
-		var out strings.Builder
-		out.WriteString(strings.ReplaceAll(head, ", ", "\t") + "\n")
-		for _, r := range rows {
-			for i, cell := range r {
-				if i > 0 {
-					out.WriteByte('\t')
-				}
-				text := fmt.Sprint(cell)
-				if f, ok := cell.(float64); ok {
-					text = fmt.Sprintf("%.2f", f)
-				}
-				out.WriteString(strings.Join(strings.Fields(text), " "))
-			}
-			out.WriteByte('\n')
-		}
-		return os.WriteFile(l.in(name), []byte(out.String()), 0o644)
-	}
-
-	// faults.tsv, seen.tsv and functions.tsv
 	met, stories, passed := make([]int, len(l.faults)), make([]int, len(l.faults)), make([]int, len(l.faults))
 	for _, t := range l.tests {
 		for _, f := range l.faults {
@@ -319,6 +348,38 @@ func (l *lab) answer(least int) error {
 			}
 		}
 	}
+	for _, v := range tests {
+		for _, f := range l.faults {
+			if f.kind != shift && !f.doesNotBuild && v.meets(f) {
+				v.all++
+			}
+		}
+	}
+	if err := l.trust(tests, all); err != nil {
+		return err
+	}
+	weigh(tests, all, least)
+
+	table := func(name, head string, rows [][]any) error {
+		var out strings.Builder
+		out.WriteString(strings.ReplaceAll(head, ", ", "\t") + "\n")
+		for _, r := range rows {
+			for i, cell := range r {
+				if i > 0 {
+					out.WriteByte('\t')
+				}
+				text := fmt.Sprint(cell)
+				if f, ok := cell.(float64); ok {
+					text = fmt.Sprintf("%.2f", f)
+				}
+				out.WriteString(strings.Join(strings.Fields(text), " "))
+			}
+			out.WriteByte('\n')
+		}
+		return os.WriteFile(l.in(name), []byte(out.String()), 0o644)
+	}
+
+	// faults.tsv, seen.tsv and functions.tsv
 	type fn struct{ net, small, nobody, unmet, unpassed, open int }
 	in := map[string]*fn{}
 	kinds := map[string]*fn{}
@@ -407,9 +468,9 @@ func (l *lab) answer(least int) error {
 		if wobbly[name] > 0 {
 			how = "wobbles"
 		}
-		testRows = append(testRows, []any{name, v.file, v.lines, v.seconds, v.sees, v.alone, v.coveredBy, v.mark, v.word, v.met, v.left, v.open, strings.Join(v.aloneOf[:min(3, len(v.aloneOf))], " "), how})
+		testRows = append(testRows, []any{name, v.file, v.lines, v.seconds, v.sees, v.alone, v.coveredBy, v.mark, v.word, v.met, v.all, v.left, v.open, strings.Join(v.aloneOf[:min(3, len(v.aloneOf))], " "), how})
 	}
-	if err := table("tests.tsv", "test, file, lines, seconds, faults seen, seen alone, covered by, marked, verdict, faults met, faults it was not asked about, faults still to play that few meet, what it alone sees, trouble", testRows); err != nil {
+	if err := table("tests.tsv", "test, file, lines, seconds, faults seen, seen alone, covered by, marked, verdict, faults met, of so many, faults it was not asked about, faults still to play that few meet, what it alone sees, trouble", testRows); err != nil {
 		return err
 	}
 	for file, n := range spare(func(name string) bool {
@@ -431,6 +492,14 @@ func (l *lab) answer(least int) error {
 		return err
 	}
 
+	var curves [][]any
+	for _, folder := range slices.Sorted(slices.Values(theirs)) {
+		curves = append(curves, curve(tests, all, folder)...)
+	}
+	if err := table("curve.tsv", "package, of the faults that only tests see, are seen by so many tests, with so many lines", curves); err != nil {
+		return err
+	}
+
 	say("%d faults were played, and %d shifts, which %d tests took for one", len(all), shifts, len(wobbly))
 	for _, kind := range slices.Sorted(maps.Keys(kinds)) {
 		n := kinds[kind]
@@ -444,7 +513,17 @@ func (l *lab) answer(least int) error {
 }
 
 // trust says how often a word was taken back: what the first part of the faults called needless, and all of them do not.
-func (l *lab) trust(tests map[string]*verdict, all []seenBy, least int) error {
+func (l *lab) trust(tests map[string]*verdict, all []seenBy) error {
+	said := map[string][2]int{}
+	for name, v := range tests { // here a test that met one fault gets a word
+		said[name] = [2]int{v.open, v.all}
+		v.open, v.all = 0, max(v.all, 5)
+	}
+	defer func() {
+		for name, v := range tests {
+			v.open, v.all = said[name][0], said[name][1]
+		}
+	}()
 	var out strings.Builder
 	out.WriteString("faults played\tfaults met by the test\ttests called needless\tof them alone with a fault in the end\tshare\n")
 	weigh(tests, all, 1)
