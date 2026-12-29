@@ -22,9 +22,8 @@ const (
 	needed    = "needed"    // it alone sees a fault
 	oneOf     = "one of"    // a fault is seen by few, and this is the cheapest of them
 	needless  = "needless"  // whatever it sees, the net or a test that stays sees too
-	tooFew    = "too few"   // it met too few faults for a word about it
+	undecided = "undecided" // it met too few faults for a word about it
 	notAsked  = "not asked" // it was red with nothing planted, or it plays nothing here
-	farAway   = "far away"  // it met no fault of the planted packages
 	costOfOne = 10.0        // lines that one second of a test is worth
 )
 
@@ -34,6 +33,8 @@ type verdict struct {
 	lines     int
 	mark      string
 	met, sees int
+	left      int // faults that it meets and was not asked about
+	open      int // faults that nobody has played yet, and that hardly anybody else meets
 	alone     int
 	word      string
 	coveredBy string
@@ -51,13 +52,18 @@ type seenBy struct {
 // weigh is the smallest set of tests that together with the net sees whatever anybody saw, and what is left of the others.
 func weigh(tests map[string]*verdict, all []seenBy, least int) {
 	for _, v := range tests {
-		v.met, v.sees, v.alone, v.word, v.coveredBy, v.seen, v.aloneOf = 0, 0, 0, "", "", map[string]bool{}, nil
+		v.met, v.left, v.sees, v.alone, v.word, v.coveredBy, v.seen, v.aloneOf = 0, 0, 0, 0, "", "", map[string]bool{}, nil
 	}
 	open := map[string][]string{} // fault -> the tests that see it, for one that the net doesn't
 	net := map[string]string{}
 	for _, s := range all {
 		for _, v := range tests {
-			if v.meets(s.f) {
+			if !v.meets(s.f) {
+				continue
+			}
+			if slices.Contains(s.r.Left, v.name) {
+				v.left++
+			} else {
 				v.met++
 			}
 		}
@@ -138,10 +144,8 @@ func weigh(tests map[string]*verdict, all []seenBy, least int) {
 		case v.word != "":
 		case !v.trusted():
 			v.word = notAsked
-		case v.met == 0:
-			v.word = farAway
 		case v.met < least:
-			v.word = tooFew
+			v.word = undecided
 		default:
 			v.word = needless
 		}
@@ -217,6 +221,7 @@ func (l *lab) answer(least int) error {
 		}
 	}
 	var all []seenBy
+	var theirs []string // the packages of which faults were played
 	rounds := map[string]round{}
 	for _, r := range played {
 		f := by[r.Fault]
@@ -224,6 +229,9 @@ func (l *lab) answer(least int) error {
 			continue
 		}
 		rounds[r.Fault] = r
+		if !slices.Contains(theirs, f.belongsTo) {
+			theirs = append(theirs, f.belongsTo)
+		}
 		s := seenBy{f: f, r: r}
 		for _, red := range r.Red {
 			switch t := l.named[red.Test]; {
@@ -237,7 +245,7 @@ func (l *lab) answer(least int) error {
 		all = append(all, s)
 	}
 	slices.SortFunc(all, func(a, b seenBy) int {
-		return cmp.Or(cmp.Compare(a.f.order, b.f.order), cmp.Compare(a.f.name, b.f.name))
+		return cmp.Compare(chance("trust "+a.f.name), chance("trust "+b.f.name))
 	})
 	tests, spare, err := l.read()
 	if err != nil {
@@ -268,14 +276,28 @@ func (l *lab) answer(least int) error {
 	}
 
 	// faults.tsv, seen.tsv and functions.tsv
-	met, passed := make([]int, len(l.faults)), make([]int, len(l.faults))
+	met, stories, passed := make([]int, len(l.faults)), make([]int, len(l.faults)), make([]int, len(l.faults))
 	for _, t := range l.tests {
 		for _, f := range l.faults {
 			if t.trusted() && t.meets(f) {
 				met[f.n]++
+				if t.ofTheNet() {
+					stories[f.n]++
+				}
 			}
 			if t.passes(f) {
 				passed[f.n]++
+			}
+		}
+	}
+	// What could still make a test needed: a fault that nobody has played, no story meets, and hardly another test.
+	for _, f := range l.faults {
+		if f.kind == shift || f.doesNotBuild || rounds[f.name].Fault != "" || stories[f.n] > 0 || met[f.n] == 0 || met[f.n] > 3 {
+			continue
+		}
+		for _, v := range tests {
+			if v.meets(f) {
+				v.open++
 			}
 		}
 	}
@@ -288,7 +310,7 @@ func (l *lab) answer(least int) error {
 		sees[s.f.name] = s
 	}
 	for _, f := range l.faults {
-		if f.kind == shift || f.doesNotBuild {
+		if f.kind == shift || f.doesNotBuild || !slices.Contains(theirs, f.belongsTo) {
 			continue
 		}
 		key := f.file + "\t" + f.fn
@@ -315,14 +337,14 @@ func (l *lab) answer(least int) error {
 		}
 		*count(in[key])++
 		*count(kinds[f.kind])++
-		faultRows = append(faultRows, []any{f.name, f.fn, f.kind, f.was, state, strings.Join(s.net, " "), len(s.tests), met[f.n], s.r.Tests, s.r.Waived, s.r.Net, len(s.r.NetLeft), s.r.Seconds})
+		faultRows = append(faultRows, []any{f.name, f.fn, f.kind, f.was, state, strings.Join(s.net, " "), len(s.tests), met[f.n], s.r.Tests, s.r.Waived, len(s.r.Left), s.r.Net, len(s.r.NetLeft), s.r.Seconds})
 		for _, red := range s.r.Red {
 			if slices.Contains(s.net, red.Test) || slices.Contains(s.tests, red.Test) {
 				seenRows = append(seenRows, []any{f.name, red.Test, red.How, strings.Join(red.Cases, " ")})
 			}
 		}
 	}
-	if err := table("faults.tsv", "fault, function, kind, line of the program, state, seen by the net, tests that see it, who meets it, tests that played it, tests spared, stories that played it, stories left, seconds", faultRows); err != nil {
+	if err := table("faults.tsv", "fault, function, kind, line of the program, state, seen by the net, tests that see it, who meets it, tests that played it, tests spared, tests left, stories that played it, stories left, seconds", faultRows); err != nil {
 		return err
 	}
 	if err := table("seen.tsv", "fault, test, how, cases", seenRows); err != nil {
@@ -347,6 +369,9 @@ func (l *lab) answer(least int) error {
 	var testRows [][]any
 	for _, name := range slices.Sorted(maps.Keys(tests)) {
 		v := tests[name]
+		if !slices.Contains(theirs, v.folder) {
+			continue // the faults of its own package were not played, so there is nothing to say of it
+		}
 		if files[v.file] == nil {
 			files[v.file] = &inFile{}
 		}
@@ -364,12 +389,14 @@ func (l *lab) answer(least int) error {
 		if wobbly[name] > 0 {
 			how = "wobbles"
 		}
-		testRows = append(testRows, []any{name, v.file, v.lines, v.seconds, v.sees, v.alone, v.coveredBy, v.mark, v.word, v.met, strings.Join(v.aloneOf[:min(3, len(v.aloneOf))], " "), how})
+		testRows = append(testRows, []any{name, v.file, v.lines, v.seconds, v.sees, v.alone, v.coveredBy, v.mark, v.word, v.met, v.left, v.open, strings.Join(v.aloneOf[:min(3, len(v.aloneOf))], " "), how})
 	}
-	if err := table("tests.tsv", "test, file, lines, seconds, faults seen, seen alone, covered by, marked, verdict, faults met, what it alone sees, trouble", testRows); err != nil {
+	if err := table("tests.tsv", "test, file, lines, seconds, faults seen, seen alone, covered by, marked, verdict, faults met, faults it was not asked about, faults still to play that few meet, what it alone sees, trouble", testRows); err != nil {
 		return err
 	}
-	for file, n := range spare(func(name string) bool { return tests[name] != nil && tests[name].word == needless }) {
+	for file, n := range spare(func(name string) bool {
+		return tests[name] != nil && tests[name].word == needless && slices.Contains(theirs, tests[name].folder)
+	}) {
 		if files[file] == nil {
 			files[file] = &inFile{}
 		}

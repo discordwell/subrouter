@@ -1,23 +1,24 @@
 # plant: which test is needed
 
-It plants thousands of small mistakes in a copy of the program and looks who notices each: every Go test by itself, every story of the net (`internal/edge`) and one world of each kind. A test that sees nothing which the net or another test does not see too is needless, as far as these mistakes tell.
+It puts some 76,000 small mistakes into a copy of the program, one switch for each, and looks who notices when one is on: every Go test by itself, every story of the net (`internal/edge`) and one world of each kind. A test that sees nothing which the net or another test does not see too is needless, as far as these mistakes tell.
 
-    cd ops && go run ./plant -package internal/relay -out ~/plant/relay                  # plays until every fault was played
-    cd ops && go run ./plant -package internal/proxy -out ~/plant/proxy -minutes 120     # stops earlier. The same command goes on
-    cd ops && go run ./plant -package internal/proxy -out ~/plant/proxy -part 3/8        # one of eight machines. Copy the controls-*.jsonl and
-    cd ops && go run ./plant -package internal/proxy -out ~/plant/proxy -answer          # rounds-*.jsonl of all into one folder, and weigh them
-    cd ops && go run ./plant -package internal/relay -out ~/plant/relay -show FAULT      # one fault as a patch, for EDGE_FAULT or patch -p1
+    cd ops
+    go run ./plant -out ~/plant -package internal/relay                              # plays until every fault there was played
+    go run ./plant -out ~/plant -package internal/proxy,cmd/subrouter -minutes 120   # stops earlier. The same command goes on
+    go run ./plant -out ~/plant -package internal/proxy -part 3/8                    # one of eight machines
+    go run ./plant -out ~/plant -answer                                              # weighs again what lies in the folder
+    go run ./plant -out ~/plant -show FAULT                                          # one fault as a patch, for EDGE_FAULT or patch -p1
 
-It needs Linux and `kernel.apparmor_restrict_unprivileged_userns=0`, as the net does. Each run sits in a box with a network of its own, a `/tmp` of its own and a disk that it can only read, so no fault reaches a login or a provider.
+For an answer from several machines, copy their `controls-*.jsonl` and `rounds-*.jsonl` into one folder and use `-answer` there. It needs Linux and `kernel.apparmor_restrict_unprivileged_userns=0`, as the net does. Each run sits in a box with a network and a `/tmp` of its own and a disk that it can only read, so no fault reaches a login or a provider.
 
 | File | One line for |
 |---|---|
 | `tests.tsv` | each test: its lines and seconds, the faults that it sees and sees alone, who covers it, its mark, the verdict |
-| `files.tsv` | each test file: the lines of its needless tests, and of helpers that go with them |
+| `files.tsv` | each test file: the lines of its needless tests, and of the helpers that go with them |
 | `faults.tsv`, `seen.tsv` | each fault and who sees it, and each pair of a fault and a test |
 | `functions.tsv` | each function, those with the most faults that nobody sees first: there a story is missing |
 | `trust.tsv` | how often a verdict was taken back when more faults were played |
 
-**The faults.** A condition that never or always holds, half a condition, `<` for `<=`, plus for minus, a call, an assignment, a header or a lock left out, an error lost, an answer turned round, a number that decides something doubled. Each function gets one before any gets a second. Left out is what no user would notice: the words of the log and of a message, what only tidies up (a deferred `Close`, the end of a context), buffer sizes, permissions, the number of a status, and functions that only make text. A fault at a place where it changed nothing in any run (`<` for `<=`, and the two were never equal) is not played, and `faults.tsv` says so.
+**The faults.** A condition that never or always holds, half a condition, `<` for `<=`, plus for minus, a call, an assignment, a header or a lock left out, an error lost, an answer turned round, a number that decides something doubled. Half of the time goes evenly over all functions, and half to the faults that decide most: those that few tests meet and no story. Left out is what no user would notice: the words of the log and of a message, what only tidies up (a deferred `Close`, the end of a context), buffer sizes, permissions, the number of a status, and functions that only make text. A fault that changed nothing in any run (`<` for `<=`, and the two were never equal) is not played, and `faults.tsv` says so.
 
-**Before you cut.** `needless` counts only for a test that met at least 20 faults (`-least`). A mark says that the comment, the commit or `docs/design/promises.md` names a bug or a promise: read it first. Scripts, pages, texts, races and the Mac's own files are planted nowhere, so a test of those looks needless, or `far away`, and is not.
+**Before you cut.** Read the mark: it says that the comment, the commit or `docs/design/promises.md` names a bug or a promise. Scripts, pages, texts, races and what only a Mac does are planted nowhere, so a test of those looks needless and is not.

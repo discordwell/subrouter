@@ -300,7 +300,7 @@ func (x *finder) skip(kind string, s ast.Stmt) *fault {
 	ends := false
 	ast.Inspect(s, func(n ast.Node) bool {
 		if i, ok := n.(*ast.Ident); ok && x.info.Uses[i] != nil {
-			ends = ends || types.TypeString(x.info.Uses[i].Type(), nil) == "context.CancelFunc"
+			ends = ends || strings.HasPrefix(types.TypeString(x.info.Uses[i].Type(), nil), "context.Cancel")
 		}
 		return true
 	})

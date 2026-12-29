@@ -22,8 +22,8 @@ type test struct {
 	name    string // internal/relay.TestX, net/a-closed-lid, world/calm
 	folder  string // of a package's test
 	short   string
-	seconds float64
-	notes   []byte // for each fault: 1 when it came by, 2 when the fault would have changed something there
+	seconds float64 // by the clock, and for the net the processor's
+	notes   []byte  // for each fault: 1 when it came by, 2 when the fault would have changed something there
 	runs    int
 	reds    int    // with nothing planted
 	how     string // the first of them
@@ -40,6 +40,9 @@ func (t *test) passes(f *fault) bool { return f.n < len(t.notes) && t.notes[f.n]
 func (t *test) limit() time.Duration {
 	if t.seconds == 0 { // nobody has measured it
 		return 2 * time.Minute
+	}
+	if t.ofTheNet() {
+		return 20*time.Second + time.Duration(5*t.seconds*float64(time.Second))
 	}
 	return 8*time.Second + time.Duration(5*t.seconds*float64(time.Second))
 }
@@ -89,7 +92,7 @@ func (l *lab) run(folder string, tests []*test, fault int, notes *os.File) (map[
 		}
 		b := box{Args: []string{l.binary(folder), "-test.v=test2json", "-test.parallel=" + strconv.Itoa(beside), "-test.timeout=0", "-test.run=^(" + strings.Join(names, "|") + ")$"},
 			Env: l.environment(), Dir: l.tree(folder), Fault: fault, Faults: len(l.faults), Put: map[string]string{"/tmp/home": ""}, Memory: 3 << 30}
-		how, err := play(b, notes, by, results)
+		how, _, err := play(b, notes, by, results)
 		if err != nil {
 			return results, err
 		}
@@ -110,21 +113,21 @@ func (l *lab) run(folder string, tests []*test, fault int, notes *os.File) (map[
 var line = regexp.MustCompile(`^\s*(=== RUN  |=== CONT |=== PAUSE|--- PASS:|--- FAIL:|--- SKIP:)\s+(\S+)`)
 
 // play runs one box and reads who was red. how says how it ended when it did not end by itself.
-func play(b box, notes *os.File, by map[string]*test, results map[*test]result) (how string, err error) {
+func play(b box, notes *os.File, by map[string]*test, results map[*test]result) (how string, worked time.Duration, err error) {
 	c, err := b.command(notes)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	out, in, err := os.Pipe()
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	defer out.Close()
 	c.Stdout, c.Stderr = in, in
 	err = c.Start()
 	in.Close()
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	hung := false
 	watch := time.AfterFunc(30*time.Second, func() { hung = true; _ = c.Process.Kill() })
@@ -187,22 +190,23 @@ func play(b box, notes *os.File, by map[string]*test, results map[*test]result) 
 	watch.Stop()
 	err = c.Wait()
 	code := c.ProcessState.ExitCode()
+	worked = c.ProcessState.UserTime() + c.ProcessState.SystemTime()
 	switch {
 	case hung:
 		how = "hung"
 	case code == tooMuch:
 		how = "memory"
 	case code == 96 || code < 0:
-		return "", fmt.Errorf("the box did not hold: %w\n%s", err, strings.Join(last, "\n"))
+		return "", worked, fmt.Errorf("the box did not hold: %w\n%s", err, strings.Join(last, "\n"))
 	case now != nil:
 		how = "crash"
 	default:
-		return "", nil
+		return "", worked, nil
 	}
 	if now != nil {
 		results[now] = result{how: how, first: cmp.Or(first, strings.Join(last, " | "))}
 	}
-	return how, nil
+	return how, worked, nil
 }
 
 var complains = regexp.MustCompile(`_test\.go:\d+: |^panic:|^fatal error:`)
@@ -212,8 +216,8 @@ func (l *lab) runNet(t *test, fault int, notes *os.File) (result, error) {
 	kind, name, _ := strings.Cut(t.name, "/")
 	args := []string{l.in("built", "edge"), "-test.v=test2json", "-test.timeout=0", "-test.run=^TestScenarios$/^" + name + "$"}
 	if kind == "world" {
-		l.world.Lock()
-		defer l.world.Unlock()
+		l.world <- true
+		defer func() { <-l.world }()
 		args = []string{l.in("built", "edge"), "-test.v=test2json", "-test.timeout=0", "-test.short", "-test.run=^TestWorlds$/^" + name + "$"}
 	}
 	b := box{Args: args, Dir: l.tree("internal/edge"), Fault: fault, Faults: len(l.faults),
@@ -223,9 +227,8 @@ func (l *lab) runNet(t *test, fault int, notes *os.File) (result, error) {
 		b.Env = append(b.Env, "GOMEMLIMIT=4GiB")
 	}
 	results := map[*test]result{}
-	began := time.Now()
 	top := &test{seconds: t.seconds}
-	how, err := play(b, notes, map[string]*test{"TestScenarios": top, "TestWorlds": top}, results)
+	how, worked, err := play(b, notes, map[string]*test{"TestScenarios": top, "TestWorlds": top}, results)
 	if err != nil {
 		return result{}, err
 	}
@@ -233,7 +236,7 @@ func (l *lab) runNet(t *test, fault int, notes *os.File) (result, error) {
 	if !ok {
 		r = result{how: cmp.Or(how, "crash")}
 	}
-	r.seconds = time.Since(began).Seconds()
+	r.seconds = worked.Seconds()
 	return r, nil
 }
 
