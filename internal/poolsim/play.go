@@ -45,6 +45,8 @@ type Tally struct {
 	// LostHome is the part of Lost on home's own accounts, EndHome the part of AtEnd,
 	// and RefusedHome the part of Refused that home's agents asked for.
 	LostHome, EndHome, RefusedHome float64
+	// LostThen is the part of Lost in the hours that the scenario watches.
+	LostThen float64
 	// Rolls counts those refills, and Dry the hours before each in which the
 	// account was already empty, under 1% of its week.
 	Rolls int

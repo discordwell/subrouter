@@ -13,23 +13,30 @@ import (
 	"time"
 )
 
-// rules are the orders compared.
+// rules are what is compared: the order for home's own accounts, and how many sessions an
+// account takes on its last day.
 var rules = []struct {
 	name string
 	rule Rule
 }{
-	{"double", Rule{Double: true}},
-	{"none", Rule{}},
-	{"15m", Rule{Ahead: 0.25}}, // too little to mean anything: what it changes is chance
-	{"2h", Rule{Ahead: 2}},
-	{"5h", Rule{Ahead: 5}},
-	{"12h", Rule{Ahead: 12}},
-	{"24h", Rule{Ahead: 24}},
-	{"measured 1 in 20", Rule{Quiet: 0.95, First: true}},
-	{"measured worst", Rule{Quiet: 1, First: true}},
-	{"double, no expiry", Rule{Double: true, NoExpiry: true}},
-	{"none, no expiry", Rule{NoExpiry: true}},
+	{"double", Rule{Double: true, Load: today}},
+	{"none", Rule{Load: today}},
+	{"2h", Rule{Ahead: 2, Load: today}},
+	{"5h", Rule{Ahead: 5, Load: today}},
+	{"12h", Rule{Ahead: 12, Load: today}},
+	{"24h", Rule{Ahead: 24, Load: today}},
+	{"measured 1 in 20", Rule{Quiet: 0.95, First: true, Load: today}},
+	{"measured worst", Rule{Quiet: 1, First: true, Load: today}},
+	{"double -expiry", Rule{Double: true, NoExpiry: true, Load: today}},
+	{"none -expiry", Rule{NoExpiry: true, Load: today}},
+	{"double +32", Rule{Double: true, Load: Load{Gated: true, LastDay: 32}}},
+	{"double +64", Rule{Double: true, Load: Load{Gated: true, LastDay: 64}}},
+	{"double +quiet", Rule{Double: true, Load: Load{Gated: true, LastDay: 64, Quiet: 0.95}}},
+	{"none +64", Rule{Load: Load{Gated: true, LastDay: 64}}},
+	{"none +quiet", Rule{Load: Load{Gated: true, LastDay: 64, Quiet: 0.95}}},
 }
+
+var today = Load{Gated: true}
 
 // The router itself and the rule that is said to be the router's play the same run.
 func TestTheDoubleRuleIsTheRouters(t *testing.T) {
@@ -50,12 +57,22 @@ func TestTheDoubleRuleIsTheRouters(t *testing.T) {
 // record; and the live one with a fifth of the accounts at home.
 func pools(t *testing.T, name string, load float64, share func(int) float64, off int) Scenario {
 	const run, week1, all = 504, 168, 682
+	name, kind, _ := strings.Cut(name, ", ")
+	burn, longer := 0.0075, 1.0 // what the owner's sessions spent an hour on 2026-12-22
+	switch kind {
+	case "small":
+		burn = 0.004
+	case "long":
+		longer = 5
+	}
 	if name == "recorded" {
 		sc := named(t, "recorded")
 		sc.Demand = sc.Demand.scaled(func(string, int) float64 { return load })
+		sc.Burns, sc.Longer = []float64{burn}, longer
 		return sc.shared(share, off, nil)
 	}
 	sc := named(t, "live 1x")
+	sc.Burns, sc.Longer = []float64{burn}, longer
 	last, whole := trace(-1-week1, week1), trace(-1-run, run)
 	sc.Length, sc.Demand = run*time.Hour, whole.scaled(func(model string, _ int) float64 {
 		return load * 3 * last.sum(model, week1) / whole.sum(model, run)
@@ -105,7 +122,7 @@ func TestQuietTable(t *testing.T) {
 	var lock sync.Mutex
 	var wait sync.WaitGroup
 	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
-	fmt.Fprintln(out, "pool,load,case,start,seed,rule,provider,asked,refused,refused_home,lost,lost_home,at_end,end_home,moves,claims,given_back,expired_worth,fable")
+	fmt.Fprintln(out, "pool,load,case,start,seed,rule,provider,asked,refused,refused_home,lost,lost_home,at_end,end_home,moves,claims,given_back,expired_worth,fable,rebuilt,lost_then")
 	for _, block := range strings.Split(plan, ";") {
 		f := strings.Split(block, "|")
 		pool, what := f[0], f[2]
@@ -117,6 +134,7 @@ func TestQuietTable(t *testing.T) {
 			base.Seed = seed + 1
 			for _, start := range starts(what, f[3]) {
 				sc := base.struck(what, start)
+				sc.Watch = Spell{start, start + 48} // a surprise and the day after it
 				for _, r := range rules {
 					if only != "" && !strings.Contains(","+only+",", ","+r.name+",") {
 						continue
@@ -133,8 +151,8 @@ func TestQuietTable(t *testing.T) {
 						lock.Lock()
 						defer lock.Unlock()
 						for provider, x := range tallies {
-							fmt.Fprintf(out, "%s,%g,%s,%d,%d,\"%s\",%s,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f,%.4f,%.4f\n", pool, load, what, start, seed, r.name, provider,
-								x.Asked, x.Refused, x.RefusedHome, x.Lost, x.LostHome, x.AtEnd, x.EndHome, x.Moves, x.Claims, x.GivenBack, x.ExpiredWorth, x.Fable)
+							fmt.Fprintf(out, "%q,%g,%s,%d,%d,\"%s\",%s,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f,%.4f,%.4f,%.4f,%.4f\n", pool, load, what, start, seed, r.name, provider,
+								x.Asked, x.Refused, x.RefusedHome, x.Lost, x.LostHome, x.AtEnd, x.EndHome, x.Moves, x.Claims, x.GivenBack, x.ExpiredWorth, x.Fable, x.Rebuilt, x.LostThen)
 						}
 					}()
 				}

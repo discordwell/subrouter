@@ -75,18 +75,21 @@ const fanOut = 20
 // sessions draws the work a curve asks for: as each hour's demand falls due,
 // sessions start until they cover it. The same curve and seed always draw the
 // same sessions. A share of the demand comes fanned out. A session spends rate an
-// hour on average.
-func (c Curve) sessions(start time.Time, ticks int, seed uint64, fanned, rate float64) []Session {
+// hour on average, and runs longer times as long as usual.
+func (c Curve) sessions(start time.Time, ticks int, seed uint64, fanned, rate, longer float64) []Session {
 	if fanned > 0 {
 		alone := c.scaled(func(string, int) float64 { return 1 - fanned })
 		wide := c.scaled(func(string, int) float64 { return fanned / fanOut })
-		out := alone.sessions(start, ticks, seed, 0, rate)
-		for _, s := range wide.sessions(start, ticks, seed+1, 0, rate) {
+		out := alone.sessions(start, ticks, seed, 0, rate, longer)
+		for _, s := range wide.sessions(start, ticks, seed+1, 0, rate, longer) {
 			s.Rate, s.Width = s.Rate*fanOut, fanOut
 			out = append(out, s)
 		}
 		slices.SortStableFunc(out, func(a, b Session) int { return a.Start.Compare(b.Start) })
 		return out
+	}
+	if longer == 0 {
+		longer = 1
 	}
 	var out []Session
 	for i, model := range []string{Fable, Opus, Codex} {
@@ -100,8 +103,8 @@ func (c Curve) sessions(start time.Time, ticks int, seed uint64, fanned, rate fl
 			for due > 0 {
 				s := Session{Model: model, Width: 1, Start: start.Add(time.Duration(tick) * step),
 					Rate:   rate * math.Exp(rateSpread*draw.NormFloat64()-rateSpread*rateSpread/2),
-					Length: time.Duration(float64(medianLength) * math.Exp(lengthSpread*draw.NormFloat64()))}
-				s.Length = max(step, min(s.Length, maxLength).Round(step))
+					Length: time.Duration(longer * float64(medianLength) * math.Exp(lengthSpread*draw.NormFloat64()))}
+				s.Length = max(step, min(s.Length, time.Duration(longer*float64(maxLength))).Round(step))
 				due -= s.Rate * s.Length.Hours()
 				out = append(out, s)
 			}

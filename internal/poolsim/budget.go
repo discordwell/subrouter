@@ -36,6 +36,11 @@ type Budget struct {
 	// with meters of its own ran short at the last sweep.
 	history *proxy.UsageHistory
 	scarce  map[string]float64
+	// burns is what the history said of each account when it was last asked, since burned.
+	burns  map[string]proxy.UsageBurn
+	burned time.Time
+	// load is how many sessions an account takes, nil for as many as the budget has it.
+	load *Load
 }
 
 // NewBudget returns the model with nothing learned.
@@ -61,6 +66,9 @@ func (b *Budget) Forget() {
 // anyway, the reading shows nothing.
 func (b *Budget) Observe(p *Pool) {
 	b.now = p.Now
+	if b.load == nil || !b.load.Gated || p.Now.Sub(b.burned) >= 30*time.Minute { // the long tables have no time for more
+		b.burned, b.burns = p.Now, map[string]proxy.UsageBurn{}
+	}
 	var scores []selectacct.Score
 	for _, a := range p.Accounts {
 		scores = append(scores, score(p, a))
@@ -99,9 +107,22 @@ func (b *Budget) scarcity(p *Pool) map[string]float64 {
 		for i := range holds.Resets {
 			holds.Resets[i].Model = selectacct.ModelKey(holds.Resets[i].Model)
 		}
-		pool = append(pool, proxy.MeteredAccount{Holds: holds, Burn: b.history.Burn(a.Provider, a.ID, p.Now)})
+		pool = append(pool, proxy.MeteredAccount{Holds: holds, Burn: b.spending(p, a)})
 	}
 	return proxy.Scarcity(pool, p.Now)
+}
+
+// spending is the account's burn by its history, which grows at a sweep only.
+func (b *Budget) spending(p *Pool, a *Reading) proxy.UsageBurn {
+	if !p.Now.Equal(b.now) {
+		return b.history.Burn(a.Provider, a.ID, p.Now)
+	}
+	burn, known := b.burns[a.ID]
+	if !known {
+		burn = b.history.Burn(a.Provider, a.ID, p.Now)
+		b.burns[a.ID] = burn
+	}
+	return burn
 }
 
 func (b *Budget) choose(p *Pool) {
@@ -212,5 +233,8 @@ func (b *Budget) account(p *Pool, a *Reading) *budget.Account {
 		out.Resets = append(out.Resets, reset)
 	}
 	out.ResetNext = b.next[a.ID] && len(out.Resets) > 0
+	if a.Provider == claude {
+		b.load.put(out, p)
+	}
 	return out
 }

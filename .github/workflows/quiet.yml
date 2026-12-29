@@ -8,8 +8,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: quiet
-  cancel-in-progress: true
+  group: quiet-${{ github.sha }}
 jobs:
   tests:
     runs-on: ubuntu-latest
@@ -22,19 +21,31 @@ jobs:
       - run: go vet ./internal/poolsim && go test ./internal/poolsim -timeout 30m
   play:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 300
     strategy:
       fail-fast: false
-      max-parallel: 12
+      max-parallel: 7
       matrix:
-        pool: ["live|1", "live|1.5", "live|2", "recorded|1", "live 5 at home|1", "live 5 at home|1.5"]
-        case: ["plain|1|24;nights 8|1|12;nights 16|1|12", "gone 24|12|8", "gone 48|8|8;back 24|6|8", "shut 24|12|8;expiry 24|1|8;lapse 24|1|8"]
-        exclude:
-          - {pool: "recorded|1", case: "shut 24|12|8;expiry 24|1|8;lapse 24|1|8"}
-        include:
-          - {pool: "recorded|1", case: "shut 24|12|8"}
-          - {pool: "live no resets|1", case: "plain|1|16;gone 24|10|4"}
-          - {pool: "live no resets|1.5", case: "plain|1|16;gone 24|10|4"}
+        plan:
+          - "live|1.5|gone 24|10|5"
+          - "live|1|gone 24|10|5"
+          - "live|2|gone 24|10|5"
+          - "recorded|1|gone 24|10|4"
+          - "live|1|plain|1|16;live|1|nights 8|1|10;live|1|nights 16|1|10;live|1|gone 48|6|3"
+          - "live|1.5|plain|1|16;live|1.5|nights 8|1|10;live|1.5|nights 16|1|10;live|1.5|gone 48|6|3"
+          - "live|2|plain|1|16;live|2|nights 8|1|10;live|2|nights 16|1|10;live|2|gone 48|6|3"
+          - "live|1|shut 24|8|5;live|1|expiry 24|1|4"
+          - "live|1.5|shut 24|8|5;live|1.5|expiry 24|1|4"
+          - "live|2|shut 24|8|5;live|2|expiry 24|1|4"
+          - "live|1|back 24|6|4;live|1.5|back 24|6|4;live|2|lapse 24|1|4"
+          - "live|1|lapse 24|1|4;live|1.5|lapse 24|1|4;live|2|back 24|6|4"
+          - "recorded|1|plain|1|12;recorded|1|nights 8|1|8;recorded|1|nights 16|1|8;recorded|1|gone 48|5|3"
+          - "live 5 at home|1|plain|1|10;live 5 at home|1|nights 8|1|8;live 5 at home|1|nights 16|1|8;live 5 at home|1|gone 24|6|4;live 5 at home|1|shut 24|6|3"
+          - "live 5 at home|1.5|plain|1|10;live 5 at home|1.5|nights 8|1|8;live 5 at home|1.5|nights 16|1|8;live 5 at home|1.5|gone 24|6|4;live 5 at home|1.5|shut 24|6|3"
+          - "live, small|1|plain|1|8;live, small|1|gone 24|10|4"
+          - "live, small|1.5|plain|1|8;live, small|1.5|gone 24|10|4"
+          - "live, long|1|plain|1|8;live, long|1|gone 24|10|4"
+          - "live, long|1.5|plain|1|8;live, long|1.5|gone 24|10|4"
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
@@ -42,14 +53,10 @@ jobs:
           go-version-file: go.mod
           cache: false
       - run: |
-          IFS=';' read -ra cases <<< "$CASES"
-          for c in "${cases[@]}"; do plan="$plan${plan:+;}$POOL|$c"; done
-          echo "$plan"
-          QUIET="$plan" QUIET_OUT="$PWD/out.csv" GOGC=400 go test ./internal/poolsim -run 'TestQuietTable|TestTheDoubleRule' -timeout 170m -v
-          echo "name=$(echo "$plan" | md5sum | cut -c1-8)" >> "$GITHUB_ENV"
+          QUIET="$PLAN" QUIET_OUT="$PWD/out.csv" GOGC=400 go test ./internal/poolsim -run 'TestQuietTable|TestTheDoubleRule' -timeout 290m -v
+          echo "name=$(echo "$PLAN" | md5sum | cut -c1-8)" >> "$GITHUB_ENV"
         env:
-          POOL: ${{ matrix.pool }}
-          CASES: ${{ matrix.case }}
+          PLAN: ${{ matrix.plan }}
       - uses: actions/upload-artifact@v4
         with:
           name: quiet-${{ env.name }}

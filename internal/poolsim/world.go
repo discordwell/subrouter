@@ -30,6 +30,8 @@ type world struct {
 	issued int
 	// dry is since when each empty account has been empty.
 	dry map[*Account]time.Time
+	// watch is the hours that Tally.LostThen is about.
+	watch Spell
 }
 
 func (w *world) noteDry() {
@@ -45,7 +47,7 @@ func (w *world) noteDry() {
 }
 
 func newWorld(sc Scenario) *world {
-	w := &world{start: sc.Start, now: sc.Start, down: map[string]time.Time{}, dry: map[*Account]time.Time{}, books: map[accounts.Provider]*Tally{}}
+	w := &world{watch: sc.Watch, start: sc.Start, now: sc.Start, down: map[string]time.Time{}, dry: map[*Account]time.Time{}, books: map[accounts.Provider]*Tally{}}
 	w.events = slices.Clone(sc.Events)
 	slices.SortStableFunc(w.events, func(a, b Event) int { return int(a.At - b.At) })
 	for _, a := range sc.Accounts {
@@ -105,6 +107,9 @@ func (w *world) refill(a *Account, m *Meter) {
 		book.Lost += m.Left()
 		if a.Daemon == home {
 			book.LostHome += m.Left()
+		}
+		if h := int(w.now.Sub(w.start) / time.Hour); h >= w.watch.From && h < w.watch.To {
+			book.LostThen += m.Left()
 		}
 		book.Rolled += m.Used
 		book.Rolls++

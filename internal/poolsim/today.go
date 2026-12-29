@@ -230,7 +230,7 @@ func (t *Today) deskAccounts(p *Pool) []proxy.DeskAccount {
 	out := make([]proxy.DeskAccount, len(p.Accounts))
 	for i, a := range p.Accounts {
 		out[i] = proxy.DeskAccount{Provider: a.Provider, ID: a.ID, Windows: windows(a), ReadAt: a.At, Reserve: a.Reserve,
-			Burn: t.budget.history.Burn(a.Provider, a.ID, p.Now), ResetNext: t.budget.next[a.ID]}
+			Burn: t.budget.spending(p, a), ResetNext: t.budget.next[a.ID]}
 		for _, r := range a.Resets {
 			spec, known := accounts.ResetKindNamed(a.Provider, r.Kind)
 			held := accounts.HeldReset{Kind: r.Kind, Count: 1, ExpiresAt: r.Expires.UTC().Format(time.RFC3339Nano), RestartsClock: spec.RestartsClock}

@@ -23,6 +23,8 @@ type Scenario struct {
 	// Shut is when the laptop is off, in order: its agents stop, and nobody reaches
 	// its accounts.
 	Shut []Spell
+	// Watch is the hours whose losses are counted apart (Tally.LostThen).
+	Watch Spell
 	// came is the work by the hour before the start.
 	came map[string][]float64
 	// Seed draws other sessions for the same demand.
@@ -34,6 +36,8 @@ type Scenario struct {
 	// Burns are what sessions spend an hour, on average, each kind taking an
 	// equal share of the demand. Empty is meanRate.
 	Burns []float64
+	// Longer is how many times as long as usual each session runs, once when it is zero.
+	Longer float64
 	// past is each account's hourly readings before the start, the last one at
 	// the start.
 	past []past
@@ -66,12 +70,12 @@ func (sc Scenario) sessions() []Session {
 		return out
 	}
 	if len(sc.Burns) == 0 {
-		return sc.Demand.sessions(sc.Start, sc.ticks(), sc.Seed, sc.Fanned, meanRate)
+		return sc.Demand.sessions(sc.Start, sc.ticks(), sc.Seed, sc.Fanned, meanRate, sc.Longer)
 	}
 	share := sc.Demand.scaled(func(string, int) float64 { return 1 / float64(len(sc.Burns)) })
 	var out []Session
 	for i, rate := range sc.Burns {
-		out = append(out, share.sessions(sc.Start, sc.ticks(), sc.Seed+uint64(i)<<32, sc.Fanned, rate)...)
+		out = append(out, share.sessions(sc.Start, sc.ticks(), sc.Seed+uint64(i)<<32, sc.Fanned, rate, sc.Longer)...)
 	}
 	slices.SortStableFunc(out, func(a, b Session) int { return a.Start.Compare(b.Start) })
 	return out
