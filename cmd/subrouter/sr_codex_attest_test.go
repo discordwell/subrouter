@@ -16,7 +16,7 @@ type attestRoundTripFunc func(*http.Request) (*http.Response, error)
 func (f attestRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 // `sr codex attest-legacy` makes logins of before isolated ones good for the pool: it renews each once, which proves that nobody else
-// has it, and asks nobody to sign in. A dry run changes nothing, --only changes that account alone, and a login that is good already is
+// has it, and asks nobody to sign in. The daemon hears of each, or it would renew the old token again, which ends the login. A dry run changes nothing, --only changes that account alone, and a login that is good already is
 // left as it is. One that ~/.codex has too is not renewed, which would sign its person out, and is named: "already isolated" was said of
 // it, though the daemon did not serve it.
 func TestCodexAttestLegacyRenewsEachOldLoginOnce(t *testing.T) {
@@ -56,12 +56,16 @@ func TestCodexAttestLegacyRenewsEachOldLoginOnce(t *testing.T) {
 			writeActiveCodex(t, login(own, "in-codex"))
 		}
 		var out bytes.Buffer
+		before := generationOf(store)
 		runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out, client: client, cmd: signIn}
 		if err := runner.run(t.Context(), append([]string{"codex", "attest-legacy", "--state-dir", stateRoot}, strings.Fields(step.options)...)); err != nil {
 			t.Fatalf("%q: %v\n%s", step.options, err, out.String())
 		}
 		if !strings.Contains(out.String(), step.says) || strings.Contains(out.String(), "already isolated") && strings.Contains(out.String(), own+": already") {
 			t.Errorf("%q does not say %q:\n%s", step.options, step.says, out.String())
+		}
+		if strings.HasPrefix(step.says, "Attested") && generationOf(store) == before {
+			t.Errorf("after %q the running daemon does not hear of the renewed login", step.options)
 		}
 		for email, has := range map[string]string{alpha: step.alpha + alpha, beta: step.beta + beta, gamma: "good", own: "in-codex"} {
 			record, _, err := store.FindStored(email)
