@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net"
+	"slices"
 	"testing"
 	"time"
 
@@ -30,18 +31,33 @@ type frontWait struct {
 
 func waitsFor(deadline time.Duration) *frontWait { return &frontWait{deadline, 8} }
 
-// on gives s a front that waits so. No test takes as long as its life, and a front that
-// outlives its test goes on looking for boxes that are no more, at ports that other
-// tests have by then.
+// on gives s a front that waits so. No test takes as long as its life. Nobody tells it
+// that its test has ended, so it ends by itself once a box of its has been silent and no
+// turn has waited for five seconds. Those that went on looked for their boxes at ports that other
+// tests had by then: 903 dials in one run of the package, and one test's provider got
+// sixteen requests that were not its own (2026-12-29).
 func (w *frontWait) on(s *Server) {
 	if w == nil {
 		return
 	}
-	life, end := context.WithCancel(context.Background())
-	time.AfterFunc(2*time.Minute, end)
-	s.Front = s.NewFront(life)
-	s.Front.Wait, s.Front.Room.Turns = w.Deadline, w.MaxRequests
-	go s.Front.Run()
+	life, end := context.WithTimeout(context.Background(), 2*time.Minute)
+	front, boxes := s.NewFront(life), s.frontBoxes
+	front.Wait, front.Room.Turns = w.Deadline, w.MaxRequests
+	s.Front = front
+	go front.Run()
+	go func() {
+		defer end()
+		for idle := 0; idle < 5; idle++ {
+			select {
+			case <-life.Done():
+				return
+			case <-time.After(time.Second):
+			}
+			if front.Room.Waiting() > 0 || !slices.ContainsFunc(boxes(nil), func(b *relay.Box) bool { return !b.Silence().Began.IsZero() }) {
+				idle = -1
+			}
+		}
+	}()
 }
 
 func newCarrier(t testing.TB, boxes []*relay.Box, token string) carrier {
