@@ -65,7 +65,7 @@ func TestRequestCodeParsesTheDeviceAuthorization(t *testing.T) {
 	}
 }
 
-func TestPostFormDoesNotReplayCredentialsAcrossRedirects(t *testing.T) {
+func TestARenewalDoesNotFollowARedirect(t *testing.T) {
 	var sinkCalls int
 	var parseErr error
 	var gotRefreshToken string
@@ -84,8 +84,7 @@ func TestPostFormDoesNotReplayCredentialsAcrossRedirects(t *testing.T) {
 	}))
 	defer redirector.Close()
 
-	_, err := postForm(t.Context(), redirector.Client(), redirector.URL,
-		map[string][]string{"refresh_token": {"refresh-secret"}}, nil)
+	_, err := Refresh(t.Context(), redirector.Client(), Config{TokenURL: redirector.URL}, "refresh-secret", time.Now())
 	if parseErr != nil {
 		t.Fatalf("source request form could not be parsed: %v", parseErr)
 	}
@@ -93,7 +92,7 @@ func TestPostFormDoesNotReplayCredentialsAcrossRedirects(t *testing.T) {
 		t.Fatal("source request omitted the refresh token")
 	}
 	if err == nil || !strings.Contains(err.Error(), "307") {
-		t.Fatalf("postForm error = %v, want rejected redirect", err)
+		t.Fatalf("error = %v, want rejected redirect", err)
 	}
 	if sinkCalls != 0 {
 		t.Fatalf("redirect sink received %d credential-bearing requests", sinkCalls)

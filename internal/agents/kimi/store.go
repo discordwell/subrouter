@@ -141,36 +141,15 @@ func (s Store) deviceID() (string, error) {
 	} else if !os.IsNotExist(err) {
 		return "", err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
 	random := make([]byte, 16)
 	if _, err := rand.Read(random); err != nil {
 		return "", err
 	}
 	value := hex.EncodeToString(random)
-	tmp, err := os.CreateTemp(dir, ".device-id-*")
-	if err != nil {
+	if err := fsutil.MakeDir(dir); err != nil {
 		return "", err
 	}
-	tmpPath := tmp.Name()
-	defer func() { _ = os.Remove(tmpPath) }()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return "", err
-	}
-	if _, err := tmp.WriteString(value); err != nil {
-		_ = tmp.Close()
-		return "", err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return "", err
-	}
-	if err := tmp.Close(); err != nil {
-		return "", err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := fsutil.WriteFileAtomic(path, []byte(value), 0o600); err != nil {
 		return "", err
 	}
 	return value, nil
@@ -561,7 +540,7 @@ func (s Store) RefreshAccountIfNeeded(ctx context.Context, client *http.Client, 
 			}
 			cfg = oauthConfigForDevicePlatform(deviceID, "kimi_code_cli")
 		} else {
-			return fmt.Errorf("Kimi managed credential for %s is missing its OAuth device identity; sign in again", acct.ID)
+			return fmt.Errorf("Kimi credential for %s is missing its OAuth device identity; sign in again", acct.ID)
 		}
 		refreshCtx := ctx
 		if cliLock != nil {
@@ -599,11 +578,11 @@ func (s Store) RefreshAccountIfNeeded(ctx context.Context, client *http.Client, 
 			}
 		}
 		refreshed = credentialAccount(acct.ID, label, source, credential)
-		room.Release()
-		if writeErr := writeCredential(path, credential); writeErr != nil {
-			if isPostRenameSyncError(writeErr) {
-				didRefresh = true
-			}
+		body, writeErr := credentialBody(credential)
+		if writeErr == nil {
+			writeErr = room.Save(body)
+		}
+		if writeErr != nil {
 			return fmt.Errorf("refreshed the Kimi credential but could not write it back: %w", writeErr)
 		}
 		didRefresh = true
@@ -668,6 +647,17 @@ func credentialAccount(id, label, source string, credential CredentialInfo) acco
 }
 
 func writeCredential(path string, credential CredentialInfo) error {
+	body, err := credentialBody(credential)
+	if err != nil {
+		return err
+	}
+	if err := fsutil.MakeDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	return fsutil.WriteFileAtomic(path, body, 0o600)
+}
+
+func credentialBody(credential CredentialInfo) ([]byte, error) {
 	payload := map[string]any{
 		"access_token":  credential.AccessToken,
 		"refresh_token": credential.RefreshToken,
@@ -684,67 +674,7 @@ func writeCredential(path string, credential CredentialInfo) error {
 		payload["expires_at"] = credential.ExpiresAt.Unix()
 		payload["expires_in"] = int64(time.Until(credential.ExpiresAt).Seconds())
 	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".kimi-code.json.*")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(body); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return err
-	}
-	if err := syncCredentialDirectory(filepath.Dir(path)); err != nil {
-		return postRenameSyncError{err: fmt.Errorf("sync Kimi credential directory after rename: %w", err)}
-	}
-	return nil
-}
-
-type postRenameSyncError struct{ err error }
-
-func (e postRenameSyncError) Error() string { return e.err.Error() }
-func (e postRenameSyncError) Unwrap() error { return e.err }
-
-func isPostRenameSyncError(err error) bool {
-	var target postRenameSyncError
-	return errors.As(err, &target)
-}
-
-var syncCredentialDirectory = func(path string) error {
-	// Windows does not support syncing an opened directory through os.File.
-	// Rename remains atomic there; Unix platforms persist the directory entry.
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	dir, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	if err := dir.Sync(); err != nil {
-		_ = dir.Close()
-		return err
-	}
-	return dir.Close()
+	return json.Marshal(payload)
 }
 
 // SaveManagedCredential persists one Subrouter-owned OAuth profile without

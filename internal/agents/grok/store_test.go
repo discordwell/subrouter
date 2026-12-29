@@ -415,42 +415,6 @@ func TestRefreshAccountReportsCommittedRotationWhenTransactionTeardownFails(t *t
 	}
 }
 
-func TestRefreshReportsCommittedCredentialWhenDirectorySyncFails(t *testing.T) {
-	store := writeCredentialFile(t, credentialFileJSON("stale", "old-refresh", time.Now().Add(-time.Hour)))
-	syncFailure := errors.New("injected directory sync failure")
-	originalSync := syncCredentialDirectory
-	syncCredentialDirectory = func(path string) error {
-		if want := filepath.Dir(store.credentialPath()); path != want {
-			t.Fatalf("synced directory = %q, want %q", path, want)
-		}
-		return syncFailure
-	}
-	t.Cleanup(func() { syncCredentialDirectory = originalSync })
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"access_token": "fresh", "refresh_token": "rotated", "expires_in": 3600,
-		})
-	}))
-	defer server.Close()
-	stubDiscovery(t, server.URL, server.URL)
-
-	refreshed, didRefresh, err := store.RefreshAccountIfNeeded(
-		t.Context(), server.Client(), account.Account{ID: accountID, Provider: account.ProviderGrok, Token: "stale"},
-	)
-	if !errors.Is(err, syncFailure) {
-		t.Fatalf("refresh error = %v, want directory sync failure", err)
-	}
-	if !didRefresh || refreshed.Token != "fresh" {
-		t.Fatalf("refresh result = account:%+v didRefresh:%v, want committed fresh token", refreshed, didRefresh)
-	}
-	// Rename precedes directory fsync. Surface the durability failure without
-	// pretending the old pathname contents remain live in this process.
-	credential, ok, readErr := store.ReadLocalCredential(time.Now())
-	if readErr != nil || !ok || credential.AccessToken != "fresh" || credential.RefreshToken != "rotated" {
-		t.Fatalf("renamed credential = %+v ok=%v err=%v", credential, ok, readErr)
-	}
-}
-
 // A rejected refresh token comes back as a 401/403, which the proxy classifies
 // as terminal for the account.
 func TestRefreshAccountSurfacesARejectedRefreshToken(t *testing.T) {

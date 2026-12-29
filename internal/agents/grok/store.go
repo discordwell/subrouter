@@ -3,13 +3,11 @@ package grok
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -182,11 +180,11 @@ func (s Store) RefreshAccountIfNeeded(ctx context.Context, client *http.Client, 
 		}
 		credential.ExpiresAt = refreshedExpiry(credential.ExpiresAt, token.ExpiresAt, refreshTime)
 		refreshed = credentialAccount(credential)
-		room.Release()
-		if writeErr := s.writeCredential(credential); writeErr != nil {
-			if isPostRenameSyncError(writeErr) {
-				didRefresh = true
-			}
+		body, writeErr := credentialBody(credential)
+		if writeErr == nil {
+			writeErr = room.Save(body)
+		}
+		if writeErr != nil {
 			return fmt.Errorf("refreshed the Grok credential but could not write it back: %w", writeErr)
 		}
 		didRefresh = true
@@ -281,13 +279,19 @@ func (s Store) RemoveCredential() (account.Account, bool, error) {
 	return removed, true, nil
 }
 
-// writeCredential persists the credential atomically and private, so a crash
-// mid-write cannot truncate the only copy of the refresh token.
 func (s Store) writeCredential(credential CredentialInfo) error {
-	path := s.credentialPath()
-	if path == "" {
-		return fmt.Errorf("no Grok credential path")
+	body, err := credentialBody(credential)
+	if err != nil {
+		return err
 	}
+	path := s.credentialPath()
+	if err := fsutil.MakeDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	return fsutil.WriteFileAtomic(path, body, 0o600)
+}
+
+func credentialBody(credential CredentialInfo) ([]byte, error) {
 	payload := map[string]any{
 		"access_token":  credential.AccessToken,
 		"refresh_token": credential.RefreshToken,
@@ -306,67 +310,7 @@ func (s Store) writeCredential(credential CredentialInfo) error {
 		payload["expires_at"] = credential.ExpiresAt.Unix()
 		payload["expires_in"] = int64(time.Until(credential.ExpiresAt).Seconds())
 	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".oauth.json.*")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(body); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return err
-	}
-	if err := syncCredentialDirectory(filepath.Dir(path)); err != nil {
-		return postRenameSyncError{err: fmt.Errorf("sync Grok credential directory after rename: %w", err)}
-	}
-	return nil
-}
-
-type postRenameSyncError struct{ err error }
-
-func (e postRenameSyncError) Error() string { return e.err.Error() }
-func (e postRenameSyncError) Unwrap() error { return e.err }
-
-func isPostRenameSyncError(err error) bool {
-	var target postRenameSyncError
-	return errors.As(err, &target)
-}
-
-var syncCredentialDirectory = func(path string) error {
-	// Windows does not support syncing an opened directory through os.File.
-	// Rename remains atomic there; Unix platforms persist the directory entry.
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	dir, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	if err := dir.Sync(); err != nil {
-		_ = dir.Close()
-		return err
-	}
-	return dir.Close()
+	return json.Marshal(payload)
 }
 
 // discovery holds the endpoints OIDC discovery returned, cached process-wide

@@ -72,6 +72,19 @@ func WriteFileAtomic(path string, body []byte, mode os.FileMode) error {
 	return SyncDir(filepath.Dir(path))
 }
 
+// MakeDir makes a folder for logins. One that root makes belongs to the owner
+// of the folder that it lies in, whose daemon has to read it.
+func MakeDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	folder, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(MatchDirOwner(folder, filepath.Dir(dir)), folder.Close())
+}
+
 // SetAside renames a file that cannot be read, so that another can take its
 // place and a person can still rescue it.
 func SetAside(path string) (aside string, err error) {
