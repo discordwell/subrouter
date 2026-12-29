@@ -23,9 +23,9 @@ import (
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
-// reset implements `sr reset`: it uses a saved Codex reset on an account whose week is spent. server is the daemon that holds the
-// accounts, and the daemon alone redeems: it knows which claim is under way, keeps a record of each, and serves the account again
-// at once.
+// reset implements `sr reset`. Alone it lists every saved reset and uses none. With an account, --all or --gto it uses a saved Codex
+// reset on an account whose week is spent. server is the daemon that holds the accounts, and the daemon alone redeems: it knows which
+// claim is under way, keeps a record of each, and serves the account again at once.
 func (r srRunner) reset(ctx context.Context, args []string, server srServerConfig) error {
 	flags := optionsOf("reset")
 	all := flags.Bool("all", false, "")
@@ -64,8 +64,8 @@ func (r srRunner) reset(ctx context.Context, args []string, server srServerConfi
 	if *listCandidates && (email != "" || *all || *gto || *list) {
 		return fmt.Errorf("--candidates lists accounts itself; do not combine it with an email, --all, --gto, or --list")
 	}
-	if minWait > 0 && (email != "" || *gto || *list) {
-		return fmt.Errorf("--min-wait applies to the default pick, --all, and --candidates")
+	if minWait > 0 && !*all && !*listCandidates {
+		return fmt.Errorf("--min-wait applies to --all and --candidates")
 	}
 	if !*gto && *count != 1 {
 		return fmt.Errorf("-n only applies with --gto")
@@ -84,16 +84,15 @@ func (r srRunner) reset(ctx context.Context, args []string, server srServerConfi
 		return r.resetGTO(ctx, server, *count, *dryRun)
 	case *listCandidates, *all:
 		return r.resetAll(ctx, server, minWait, *listCandidates || *dryRun, *yes)
+	case email == "":
+		if server.box == nil && server.TenantKey == "" { // this machine's daemon knows the accounts of the boxes too
+			return r.savedResets(ctx, nil)
+		}
+		return r.savedResets(ctx, &server)
 	}
-	answer, err := r.askReset(ctx, server, resetQuery{email: email, dryRun: *dryRun, minWait: minWait})
+	answer, err := r.askReset(ctx, server, resetQuery{email: email, dryRun: *dryRun})
 	if err != nil {
 		return err
-	}
-	if len(answer.Results) == 0 && !*dryRun {
-		if minWait > 0 {
-			return fmt.Errorf("no cooked account with a reset credit waits at least %s", formatDuration(minWait))
-		}
-		return errors.New("no cooked account has a rate-limit reset credit available")
 	}
 	printResetResults(r.out, answer.DryRun, answer.Reset, answer.Results)
 	return resetFailuresError(answer.Results)
@@ -231,8 +230,8 @@ type resetAnswer struct {
 	Results []proxy.RateLimitResetResult `json:"results"`
 }
 
-// resetQuery is one rate-limit-reset request: one account (email),
-// every cooked one (all), or with neither the daemon's own pick.
+// resetQuery is one rate-limit-reset request: one account (email) or
+// every cooked one (all).
 type resetQuery struct {
 	email   string
 	all     bool
@@ -240,7 +239,7 @@ type resetQuery struct {
 	minWait int64
 	// anytime redeems the named account whether or not it is at its weekly
 	// limit. Only `sr codex reset <name|email>` sets it; the
-	// daemon refuses it beside all or its own pick.
+	// daemon refuses it beside all.
 	anytime bool
 	// seen is the row that the command goes by.
 	seen *proxy.SeenReset
@@ -277,9 +276,6 @@ func (r srRunner) postReset(ctx context.Context, server srServerConfig, query re
 	}
 	if query.email != "" {
 		q.Set("email", query.email)
-	}
-	if query.email == "" && !query.all {
-		q.Set("best", "true")
 	}
 	if query.dryRun {
 		q.Set("dry_run", "true")

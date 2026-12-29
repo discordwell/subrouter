@@ -10,8 +10,8 @@ package main
 // through its daemon's link to a box is claimed there: the link takes turns and shows how accounts stand, and is no way for
 // commands.
 //
-// `sr reset` (verb first) is the older Codex command, which redeems only at the weekly limit. `sr reset claude|codex` is folded into
-// this one.
+// `sr reset` (verb first) lists the saved resets, and with an account, --all or --gto it is the older Codex command, which redeems only
+// at the weekly limit. `sr reset claude|codex` is folded into this one.
 
 import (
 	"bufio"
@@ -874,7 +874,7 @@ func (r srRunner) codexResetAt(ctx context.Context, opts providerResetOptions, h
 	}
 	// anytime: the explicit one-account verb redeems whether or not the
 	// account is at its weekly limit (the owner's decision, PATCHES §46.8).
-	// `sr reset`, the smart pick and the auto-reset never send it.
+	// `sr reset` and the auto-reset never send it.
 	payload, err := r.postReset(ctx, holder.server, resetQuery{email: account, dryRun: opts.dryRun, anytime: true, seen: holder.seen()})
 	who := holder.name() + " (" + holder.label + ")"
 	if err != nil {
