@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"maps"
 	"path/filepath"
 	"testing"
 
@@ -9,67 +10,35 @@ import (
 	"github.com/discordwell/subrouter/session"
 )
 
+// One email at two providers is two accounts: a Claude chat must not count on the Codex account
+// of the same name. Pi's chats are Codex's.
 func TestSchedulerSessionCountsScopesProvidersAndKeepsPiInCodex(t *testing.T) {
 	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, item := range []struct {
-		agent, sessionID, accountID string
-	}{
-		{"codex", "codex-1", "same@example.com"},
-		{"pi", "pi-1", "same@example.com"},
-		{"claude", "claude-1", "same@example.com"},
-		{"qwen-anthropic", "qwen-1", "team"},
-	} {
-		if _, err := store.Put(item.agent, item.sessionID, item.accountID, ""); err != nil {
-			t.Fatal(err)
-		}
-	}
-	counts := SchedulerSessionCounts(store)
-	if got := counts[selectacct.ScoreKey(account.ProviderCodex, "same@example.com")]; got != 2 {
-		t.Fatalf("Codex sessions = %d, want Codex plus Pi = 2", got)
-	}
-	if got := counts[selectacct.ScoreKey(account.ProviderClaude, "same@example.com")]; got != 1 {
-		t.Fatalf("Claude sessions = %d, want 1", got)
-	}
-	if got := counts[selectacct.ScoreKey(account.ProviderQwenToken, "team")]; got != 1 {
-		t.Fatalf("Qwen Token sessions = %d, want shared Anthropic endpoint = 1", got)
-	}
-}
-
-// Live counts carry the same provider scoping, and only sessions with work in
-// flight count. The idle Codex session proves the active filter is applied;
-// the running Claude session on the shared email proves it lands under the
-// Claude key and never under the Codex one.
-func TestSchedulerActiveSessionCountsScopesProvidersAndCountsOnlyRunning(t *testing.T) {
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, item := range []struct {
-		agent, sessionID, accountID string
-	}{
-		{"codex", "codex-running", "same@example.com"},
-		{"codex", "codex-idle", "same@example.com"},
-		{"claude", "claude-running", "same@example.com"},
-	} {
-		if _, err := store.Put(item.agent, item.sessionID, item.accountID, ""); err != nil {
-			t.Fatal(err)
-		}
-	}
 	active := NewActiveSessions()
-	defer active.Begin("codex", "codex-running")()
-	defer active.Begin("claude", "claude-running")()
-
-	counts := SchedulerActiveSessionCounts(store, active)
-	if got := counts[selectacct.ScoreKey(account.ProviderCodex, "same@example.com")]; got != 1 {
-		t.Fatalf("running Codex sessions = %d, want 1 (the idle one must not count)", got)
+	for _, item := range []struct {
+		agent, account string
+		runs           bool
+	}{
+		{"codex", "same@example.com", true},
+		{"pi", "same@example.com", false},
+		{"claude", "same@example.com", true},
+		{"qwen-anthropic", "team", false},
+	} {
+		if _, err := store.Put(item.agent, item.agent+"-1", item.account, ""); err != nil {
+			t.Fatal(err)
+		}
+		if item.runs {
+			defer active.Begin(item.agent, item.agent+"-1")()
+		}
 	}
-	if got := counts[selectacct.ScoreKey(account.ProviderClaude, "same@example.com")]; got != 1 {
-		t.Fatalf("running Claude sessions = %d, want 1", got)
+	codex, claude := selectacct.ScoreKey(account.ProviderCodex, "same@example.com"), selectacct.ScoreKey(account.ProviderClaude, "same@example.com")
+	if got, want := SchedulerSessionCounts(store), (map[string]int{codex: 2, claude: 1, selectacct.ScoreKey(account.ProviderQwenToken, "team"): 1}); !maps.Equal(got, want) {
+		t.Errorf("all sessions: %v, want %v", got, want)
 	}
-	if got, ok := counts["same@example.com"]; ok {
-		t.Fatalf("bare-ID key present (%d): a Claude session would damp the same-email Codex account", got)
+	if got, want := SchedulerActiveSessionCounts(store, active), (map[string]int{codex: 1, claude: 1}); !maps.Equal(got, want) {
+		t.Errorf("running sessions: %v, want %v", got, want)
 	}
 }

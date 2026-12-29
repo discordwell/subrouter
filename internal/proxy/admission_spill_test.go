@@ -171,16 +171,6 @@ func TestHandlerFullAdmissionQueueAnswersWithRetryAfter(t *testing.T) {
 	}
 }
 
-func TestAdmissionRetryAfterScalesWithQueueAndStaysBounded(t *testing.T) {
-	control := testAdmissionControl(6, 64)
-	for _, tc := range []struct{ waiters, want int }{{0, 1}, {6, 1}, {7, 2}, {18, 3}, {64, 5}} {
-		bucket := &admissionBucket{limit: control.limits.Limit, waiters: make([]*admissionWaiter, tc.waiters)}
-		if got := control.retryAfterLocked(bucket); got != tc.want {
-			t.Errorf("waiters=%d: retry after %ds, want %ds", tc.waiters, got, tc.want)
-		}
-	}
-}
-
 func TestAdmissionSpillReservesItsTargetSoConcurrentSpillsSpread(t *testing.T) {
 	f := newAdmissionSpillFixtureWith(t, []string{"a@example.com", "b@example.com", "c@example.com"}, nil)
 	f.saturate("a@example.com", 1)

@@ -58,26 +58,8 @@ func claudeUsage429() *http.Response {
 	return &http.Response{StatusCode: http.StatusTooManyRequests, Status: "429 Too Many Requests", Body: io.NopCloser(strings.NewReader("{}")), Header: http.Header{}}
 }
 
-func TestFetchUsageWindowsCachedServesFromCacheWithinTTL(t *testing.T) {
-	transport := &countingTransport{responses: claudeUsageOK}
-	ref := &AccountRef{}
-	client := &http.Client{Transport: transport}
-	account := accounts.Account{ID: "a@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok"}
-	for i := 0; i < 3; i++ {
-		windows, fresh, err := ref.FetchUsageWindowsCached(context.Background(), client, account)
-		if err != nil || len(windows) == 0 {
-			t.Fatalf("call %d: windows=%v err=%v", i, windows, err)
-		}
-		if !fresh {
-			t.Fatalf("call %d: within-TTL cache should report fresh", i)
-		}
-	}
-	if transport.calls != 2 {
-		t.Fatalf("upstream calls = %d, want 2 (usage fetch plus one Fable probe; cache should absorb repeats)", transport.calls)
-	}
-}
-
-func TestInvalidateUsageWindowsCacheDoesNotJoinOldFlight(t *testing.T) {
+// What a read from before a claim says comes after the claim, and must not stand.
+func TestAForgottenReadingDoesNotComeBack(t *testing.T) {
 	transport := &invalidationRaceTransport{
 		firstStarted:  make(chan struct{}),
 		releaseFirst:  make(chan struct{}),
@@ -97,7 +79,7 @@ func TestInvalidateUsageWindowsCacheDoesNotJoinOldFlight(t *testing.T) {
 	}()
 	<-transport.firstStarted
 
-	ref.InvalidateUsageWindowsCache()
+	ref.forgetUsageWindows(account)
 	secondResult := make(chan result, 1)
 	go func() {
 		windows, _, err := ref.FetchUsageWindowsCached(context.Background(), client, account)

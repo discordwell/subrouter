@@ -8,67 +8,31 @@ import (
 	"github.com/discordwell/subrouter/session"
 )
 
+// Nothing else says of a Kimi or a Grok login whether it is in use.
 func TestUsageStatusAddsAssignedSessionCounts(t *testing.T) {
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Put("qwen-token", "first", "qwen-token:large-plan", ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Put("qwen-token", "second", "qwen-token:large-plan", ""); err != nil {
-		t.Fatal(err)
-	}
-	server := Server{Sessions: store}
-	statuses := server.withSessionCounts([]AccountUsageStatus{{AccountStatus: AccountStatus{
-		ID:       "qwen-token:large-plan",
-		Provider: accounts.ProviderQwenToken,
-	}}})
-	if len(statuses) != 1 || !statuses[0].SessionsKnown || statuses[0].AssignedSessions != 2 {
-		t.Fatalf("session counts = %+v", statuses)
-	}
-}
-
-func TestKimiUsageStatusIsActiveOnlyWithAssignedSession(t *testing.T) {
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := Server{Sessions: store}
-	input := []AccountUsageStatus{{AccountStatus: AccountStatus{
-		ID: "kimi:work", Provider: accounts.ProviderKimi,
-	}, Active: true}}
-	statuses := server.withSessionCounts(input)
-	if statuses[0].Active {
-		t.Fatal("idle Kimi account remained active")
-	}
-	if _, err := store.Put("kimi", "session", "kimi:work", ""); err != nil {
-		t.Fatal(err)
-	}
-	statuses = server.withSessionCounts(input)
-	if !statuses[0].Active || statuses[0].AssignedSessions != 1 {
-		t.Fatalf("assigned Kimi status = %+v", statuses[0])
-	}
-}
-
-func TestGrokOAuthUsageStatusIsActiveOnlyWithAssignedSession(t *testing.T) {
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := Server{Sessions: store}
-	input := []AccountUsageStatus{{AccountStatus: AccountStatus{
-		ID: "grok-subscription", Provider: accounts.ProviderGrok, AuthMode: accounts.AuthModeOAuth,
-	}, Active: true}}
-	statuses := server.withSessionCounts(input)
-	if statuses[0].Active {
-		t.Fatal("idle Grok subscription account remained active")
-	}
-	if _, err := store.Put("grok", "session", "grok-subscription", ""); err != nil {
-		t.Fatal(err)
-	}
-	statuses = server.withSessionCounts(input)
-	if !statuses[0].Active || statuses[0].AssignedSessions != 1 {
-		t.Fatalf("assigned Grok status = %+v", statuses[0])
+	for _, test := range []struct {
+		agent  string
+		status AccountStatus
+		active [2]bool // without a session, and with one
+	}{
+		{"qwen-token", AccountStatus{ID: "qwen-token:large-plan", Provider: accounts.ProviderQwenToken}, [2]bool{true, true}},
+		{"kimi", AccountStatus{ID: "kimi:work", Provider: accounts.ProviderKimi}, [2]bool{false, true}},
+		{"grok", AccountStatus{ID: "grok-subscription", Provider: accounts.ProviderGrok, AuthMode: accounts.AuthModeOAuth}, [2]bool{false, true}},
+	} {
+		store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for sessions, active := range test.active {
+			if sessions == 1 {
+				if _, err := store.Put(test.agent, "session", test.status.ID, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			row := Server{Sessions: store}.withSessionCounts([]AccountUsageStatus{{AccountStatus: test.status, Active: true}})[0]
+			if !row.SessionsKnown || row.AssignedSessions != sessions || row.Active != active {
+				t.Errorf("%s with %d sessions: %d counted, active %v, want %v", test.agent, sessions, row.AssignedSessions, row.Active, active)
+			}
+		}
 	}
 }

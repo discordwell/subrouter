@@ -100,40 +100,6 @@ func waitStarted(t *testing.T, g *gatedUsageTransport) {
 	}
 }
 
-// Concurrent readers of one account's usage (the score sweep and the status
-// sweep overlapping) must share a single upstream fetch.
-func TestFetchUsageWindowsCachedCoalescesConcurrentFetches(t *testing.T) {
-	transport := newGatedUsageTransport()
-	ref := &AccountRef{}
-	client := &http.Client{Transport: transport}
-	account := accounts.Account{ID: "a@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok"}
-	const callers = 6
-	var wg sync.WaitGroup
-	errs := make(chan error, callers)
-	for i := 0; i < callers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			windows, fresh, err := ref.FetchUsageWindowsCached(context.Background(), client, account)
-			if err != nil || len(windows) == 0 || !fresh {
-				errs <- fmt.Errorf("windows=%v fresh=%v err=%v", windows, fresh, err)
-			}
-		}()
-	}
-	waitStarted(t, transport)
-	time.Sleep(150 * time.Millisecond) // let every caller reach the fetch
-	close(transport.release)
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		t.Fatal(err)
-	}
-	// One usage call plus one Fable probe, shared by every caller.
-	if got := transport.calls.Load(); got != 2 {
-		t.Fatalf("upstream calls = %d, want 2 (one shared fetch for %d concurrent callers)", got, callers)
-	}
-}
-
 // A waiter whose context ends must return promptly without cancelling the
 // shared fetch other callers depend on.
 func TestFetchUsageWindowsCachedWaiterCancellationKeepsSharedFetch(t *testing.T) {

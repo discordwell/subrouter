@@ -87,63 +87,47 @@ func tokenUsageSwitchTotals(t *testing.T, recorder *TokenUsageRecorder) (switche
 	return switches, coldInput, inRequest
 }
 
+// sr stats prices what a move of a Codex chat costs by these counts.
 func TestTokenUsageSwitchCountsSessionAccountMoves(t *testing.T) {
-	recorder, clock := newTestTokenUsageRecorder("")
-	turn := func(account, placed string, input, cached int64) {
-		recorder.recordTurn("claude", account, "claude-opus-4-5", "c", tokencount.Usage{InputTokens: input, CachedInputTokens: cached}, true,
-			tokenUsageTurn{sessionKey: tokenUsageSessionKey(accounts.ProviderClaude, "claude", "s1"), sessionModel: "opus", placedAccountID: placed})
+	type served struct {
+		account, placed, model string
+		input, cached          int64
+		after                  time.Duration
 	}
-	turn("acct-a", "acct-a", 100, 0)   // first turn: nothing to lose
-	turn("acct-a", "acct-a", 200, 150) // sticky
-	turn("acct-b", "acct-a", 300, 0)   // failover inside the request
-	turn("acct-c", "acct-c", 400, 100) // moved at placement; 300 of it cold
-	turn("acct-a", "acct-a", 450, 400) // acct-a's cache is still warm
-	clock.now = clock.now.Add(2 * time.Hour)
-	turn("acct-d", "acct-d", 500, 0) // every cache is past its lifetime
-	recorder.recordTurn("claude", "acct-a", "claude-opus-4-5", "c", tokencount.Usage{InputTokens: 7}, true,
-		tokenUsageTurn{sessionKey: tokenUsageSessionKey(accounts.ProviderClaude, "claude", "s2"), sessionModel: "opus"})
-	recorder.recordTurn("claude", "acct-a", "claude-opus-4-5", "c", tokencount.Usage{}, false, tokenUsageTurn{errorStatus: 429})
-	if switches, cold, inRequest := tokenUsageSwitchTotals(t, recorder); switches != 2 || cold != 600 || inRequest != 1 {
-		t.Fatalf("switches=%d cold=%d in_request=%d, want 2 600 1", switches, cold, inRequest)
-	}
-}
-
-// Concurrent requests of one session that finish out of order, on the
-// accounts a single failover moved between, count that failover once.
-func TestTokenUsageSwitchCountsOneFailoverAcrossConcurrentTurns(t *testing.T) {
-	recorder, clock := newTestTokenUsageRecorder("")
-	// The failover is from a to b. The second turn on a began before it.
-	for _, account := range []string{"acct-a", "acct-b", "acct-a", "acct-b", "acct-a"} {
-		clock.now = clock.now.Add(time.Second)
-		recorder.recordTurn("codex", account, "gpt-5", "c", tokencount.Usage{InputTokens: 10}, true,
-			tokenUsageTurn{sessionKey: tokenUsageSessionKey(accounts.ProviderCodex, "codex", "s1"), sessionModel: "gpt-5"})
-	}
-	if switches, _, _ := tokenUsageSwitchTotals(t, recorder); switches != 1 {
-		t.Fatalf("switches = %d, want 1", switches)
-	}
-}
-
-// Each model keeps its own prompt cache, so a session's side calls on
-// another model and account are not switches, and fallback turns are not
-// counted at all.
-func TestTokenUsageSwitchIsPerModelAndSkipsFallback(t *testing.T) {
-	recorder, _ := newTestTokenUsageRecorder("")
-	key := tokenUsageSessionKey(accounts.ProviderClaude, "claude", "s1")
-	turn := func(account, model string) {
-		recorder.recordTurn("claude", account, model, "c", tokencount.Usage{InputTokens: 10}, true,
-			tokenUsageTurn{sessionKey: key, sessionModel: model})
-	}
-	for range 3 {
-		turn("acct-a", "fable")
-		turn(tokenUsageFallbackAccount, "fable")
-		turn("acct-b", "haiku")
-	}
-	if switches, _, _ := tokenUsageSwitchTotals(t, recorder); switches != 0 {
-		t.Fatalf("switches = %d, want 0", switches)
-	}
-	turn("acct-c", "haiku")
-	if switches, _, _ := tokenUsageSwitchTotals(t, recorder); switches != 1 {
-		t.Fatalf("switches = %d after a haiku move, want 1", switches)
+	for _, test := range []struct {
+		name                      string
+		turns                     []served
+		switches, cold, inRequest int64
+	}{
+		{"one move inside a request, one at placement", []served{
+			{"a", "a", "opus", 100, 0, 0},              // first turn: nothing to lose
+			{"a", "a", "opus", 200, 150, 0},            // sticky
+			{"b", "a", "opus", 300, 0, 0},              // failover inside the request
+			{"c", "c", "opus", 400, 100, 0},            // moved at placement; 300 of it cold
+			{"a", "a", "opus", 450, 400, 0},            // a's cache is still warm
+			{"d", "d", "opus", 500, 0, 2 * time.Hour}}, // every cache is past its lifetime
+			2, 600, 1},
+		{"one failover from a to b, and turns on a that began before it end after it", []served{
+			{"a", "", "gpt", 10, 0, 0}, {"b", "", "gpt", 10, 0, time.Second}, {"a", "", "gpt", 10, 0, time.Second}, {"b", "", "gpt", 10, 0, time.Second}, {"a", "", "gpt", 10, 0, time.Second}},
+			1, 10, 0},
+		{"side calls on another model, whose cache is its own", []served{
+			{"a", "", "opus", 10, 0, 0}, {"b", "", "haiku", 10, 0, 0}, {"a", "", "opus", 10, 0, 0}, {"b", "", "haiku", 10, 0, 0}}, 0, 0, 0},
+		{"turns that the fallback answers", []served{
+			{"a", "", "opus", 10, 0, 0}, {tokenUsageFallbackAccount, "", "opus", 10, 0, 0}, {"a", "", "opus", 10, 0, 0}}, 0, 0, 0},
+	} {
+		recorder, clock := newTestTokenUsageRecorder("")
+		for _, turn := range test.turns {
+			clock.now = clock.now.Add(turn.after)
+			recorder.recordTurn("codex", turn.account, turn.model, "c", tokencount.Usage{InputTokens: turn.input, CachedInputTokens: turn.cached}, true,
+				tokenUsageTurn{sessionKey: tokenUsageSessionKey(accounts.ProviderCodex, "codex", "s1"), sessionModel: turn.model, placedAccountID: turn.placed})
+		}
+		// Neither another session nor a refusal is a move.
+		recorder.recordTurn("codex", "z", "opus", "c", tokencount.Usage{InputTokens: 7}, true,
+			tokenUsageTurn{sessionKey: tokenUsageSessionKey(accounts.ProviderCodex, "codex", "s2"), sessionModel: "opus"})
+		recorder.recordTurn("codex", "z", "opus", "c", tokencount.Usage{}, false, tokenUsageTurn{errorStatus: 429})
+		if switches, cold, inRequest := tokenUsageSwitchTotals(t, recorder); switches != test.switches || cold != test.cold || inRequest != test.inRequest {
+			t.Errorf("%s: switches=%d cold=%d in_request=%d, want %d %d %d", test.name, switches, cold, inRequest, test.switches, test.cold, test.inRequest)
+		}
 	}
 }
 
