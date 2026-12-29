@@ -175,16 +175,25 @@ func (s Server) accountToLend(r *http.Request, provider accounts.Provider, input
 		preferredAccountID:   input.PreferAccountID,
 		placement:            placement,
 	}
-	poolModel, tried := loanPoolModel(provider, input.Model), map[string]bool{}
+	poolModel, tried := loanPoolModel(provider, input.Model), map[string]struct{}{}
 	for {
 		account, _, _, err := s.accountForSessionProviderWithOptions(provider, input.AgentType, input.SessionID, turn, options)
+		if _, twice := tried[account.ID]; err == nil && twice {
+			err = errors.New("every account is out for now")
+		}
 		if err != nil {
-			return accounts.Account{}, err
+			if input.ForceAccountID != "" || options.keysOnly {
+				return accounts.Account{}, err
+			}
+			// One whose refusal is over may still read as spent, for as long as its usage can not be read.
+			again, ok := s.claimRecoveryProbeCandidate(r.Context(), provider, poolModel, tried)
+			if !ok {
+				return accounts.Account{}, err
+			}
+			_, err = s.Sessions.Put(input.AgentType, input.SessionID, again.ID, input.UserEmail)
+			return again, err
 		}
-		if tried[account.ID] {
-			return accounts.Account{}, errors.New("every account is out for now")
-		}
-		tried[account.ID] = true
+		tried[account.ID] = struct{}{}
 		renewed, err := s.refreshAccount(r.Context(), account)
 		switch {
 		case err != nil && (refreshFailureIsTransient(r.Context(), err) || !refreshFailureCannotServe(err)):
