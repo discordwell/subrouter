@@ -163,42 +163,40 @@ func newRegionRig(t *testing.T, local *regionPool, regions ...*regionPool) *regi
 func TestARegionWithoutRoomPassesATurnOn(t *testing.T) {
 	for _, row := range []struct {
 		name, path string
-		full       bool // the region here has no room
-		on         bool
+		full       bool   // the region here has no room
+		on         bool   // faults are switched on
+		from       string // another machine asks
 		fault      string
 		want       string // who serves. "": nobody
 		local, fra int32  // turns that each has had
 	}{
-		{"no room here", "/responses", true, false, "", "fra", 1, 1},
-		{"no room here, and the other address", "/backend-api/codex/responses", true, false, "", "fra", 1, 1},
-		{"a fault, switched off", "/responses", false, false, "capacity=local", "local", 1, 0},
-		{"a fault here", "/responses", false, true, "capacity=local", "fra", 0, 1},
-		{"a fault everywhere", "/responses", false, true, "capacity=local,FRA", "", 0, 0},
+		{"no room here", "/responses", true, false, "", "", "fra", 1, 1},
+		{"no room here, and the other address", "/backend-api/codex/responses", true, false, "", "", "fra", 1, 1},
+		{"a fault, switched off", "/responses", false, false, "", "capacity=local", "local", 1, 0},
+		{"a fault here", "/responses", false, true, "", "capacity=local", "fra", 0, 1},
+		{"a fault from another machine", "/responses", false, true, "100.64.0.9:5000", "capacity=local", "local", 1, 0},
+		{"a fault everywhere", "/responses", false, true, "", "capacity=local,FRA", "", 0, 0},
 	} {
 		local, fra := newRegionPool(t, "local", always(row.full)), newRegionPool(t, "fra", always(false))
 		rig := newRegionRig(t, local, fra)
 		rig.server.CodexOverloadFailover, rig.server.CodexFaultInjection = &CodexOverloadFailoverConfig{}, row.on
 		exit := rig.server.CodexEgress.Proxies[0].Host
-		r, err := http.NewRequest(http.MethodPost, newProxyTestServer(t, rig.server.Handler()).URL+row.path, strings.NewReader(`{"model":"gpt-6-astra","session_id":"s","input":[]}`))
-		if err != nil {
-			t.Fatal(err)
+		r, client := requestFromHere(http.MethodPost, row.path, strings.NewReader(`{"model":"gpt-6-astra","session_id":"s","input":[]}`)), httptest.NewRecorder()
+		if row.from != "" {
+			rig.server.LocalProxyToken, r.RemoteAddr = "token", row.from
+			r.Header.Set("Authorization", "Bearer token")
 		}
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("X-Subrouter-Retry-Policy", "autonomous") // as some clients still say
 		if row.fault != "" {
 			r.Header.Set(codexFaultHeader, strings.Replace(row.fault, "FRA", exit, 1))
 		}
-		response, err := http.DefaultClient.Do(r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, _ := io.ReadAll(response.Body)
-		response.Body.Close()
+		rig.server.Handler().ServeHTTP(client, r)
 		served := row.want != ""
-		if (response.StatusCode == http.StatusOK) != served || served && !strings.Contains(string(got), "served-from-"+row.want) || local.http.Load() != row.local || fra.http.Load() != row.fra {
-			t.Errorf("%s: %d %s after %d turns here and %d there, want %q after %d and %d", row.name, response.StatusCode, got, local.http.Load(), fra.http.Load(), row.want, row.local, row.fra)
+		if (client.Code == http.StatusOK) != served || served && !strings.Contains(client.Body.String(), "served-from-"+row.want) || local.http.Load() != row.local || fra.http.Load() != row.fra {
+			t.Errorf("%s: %d %s after %d turns here and %d there, want %q after %d and %d", row.name, client.Code, client.Body, local.http.Load(), fra.http.Load(), row.want, row.local, row.fra)
 		}
-		if region := response.Header.Get(codexRegionHeader); row.want == "fra" && region != exit {
+		if region := client.Header().Get(codexRegionHeader); row.want == "fra" && region != exit {
 			t.Errorf("%s: %s is %q, want %s", row.name, codexRegionHeader, region, exit)
 		}
 	}

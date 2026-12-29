@@ -236,8 +236,8 @@ func goSays(t *testing.T, what string) error {
 }
 
 // On 2026-10-20 the building's gateway refused connections and let others run out of time, for the turns and for the
-// renewal of a login, and Claude Code got a 502 for each. Such an outage is waited out. What Anthropic may be at already is not
-// sent again, and a certificate that is not Anthropic's is no outage: whoever sits there gets that at once.
+// renewal of a login, and Claude Code got a 502 for each. Such an outage is waited out, and so is a connection that breaks
+// before the answer. A turn that Anthropic has had for so long that the time for an answer is over is not sent again, and a certificate that is not Anthropic's is no outage: whoever sits there gets that at once.
 func TestAnOutageIsWaitedOut(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -250,6 +250,8 @@ func TestAnOutageIsWaitedOut(t *testing.T) {
 		{"a dial runs out of time", goSays(t, "dial tcp4 192.0.2.1:443: i/o timeout"), false, true},
 		{"a lookup runs out of time", goSays(t, "dial tcp4: lookup api.anthropic.com: i/o timeout"), false, true},
 		{"a handshake runs out of time", goSays(t, "net/http: TLS handshake timeout"), false, true},
+		{"the connection breaks", &net.OpError{Op: "read", Net: "tcp4", Err: syscall.ECONNRESET}, false, true},
+		{"the connection ends", io.ErrUnexpectedEOF, false, true},
 		{"the login cannot be renewed", &url.Error{Op: "Post", URL: "https://platform.claude.com/v1/oauth/token", Err: dnsFailure("platform.claude.com")}, true, true},
 		{"the answer does not come in time", goSays(t, "net/http: timeout awaiting response headers"), false, false},
 		{"the certificate is another one", &url.Error{Op: "Post", URL: "https://api.anthropic.com", Err: x509.UnknownAuthorityError{}}, false, false},
