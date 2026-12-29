@@ -6,12 +6,14 @@ import (
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -333,4 +335,28 @@ func TestSegmentTranscriptsCommitIdleSessionsUnderSteadyTraffic(t *testing.T) {
 	if calls := store.calls(t, ""); len(calls) != 1 || calls[0].Row.SessionID != "rests" {
 		t.Errorf("beside a chat that never pauses the container has %+v", calls)
 	}
+}
+
+// What lies in somebody's container is read by every later build. In testdata is one as the build of 2026-12-29 wrote it, and it is
+// never written anew: a chat of two turns, of which the second is kept as what it adds to the first.
+func TestAContainerOfAnOlderBuildIsReadToTheByte(t *testing.T) {
+	store := newContainer(t)
+	if old, err := os.ReadFile("testdata/container-2026-12-29.json"); err != nil || json.Unmarshal(old, &store.blobs) != nil {
+		t.Fatal(err)
+	}
+	got, want := map[string]string{}, map[string]string{}
+	for _, call := range store.calls(t, "") {
+		got[call.Request.SHA256] = fmt.Sprint(call.Row.SessionID, " ", call.Row.ServingAccount, " ", call.Row.OutputTokens, " ", call.Response.SHA256)
+	}
+	for _, turn := range olderTurns() {
+		want[fmt.Sprintf("%x", sha256.Sum256([]byte(turn)))] = fmt.Sprintf("chat operator@example.com 4 %x", sha256.Sum256([]byte(`{"model":"m","usage":{"input_tokens":3,"output_tokens":4}}`)))
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("its calls are\n%v, want\n%v", got, want)
+	}
+}
+
+func olderTurns() []string {
+	history := strings.Repeat(`{"role":"user","content":"a line of a long chat"},`, 40)
+	return []string{`{"input":[` + history + `"one"]}`, `{"input":[` + history + `"one","two"]}`}
 }
