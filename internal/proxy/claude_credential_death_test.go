@@ -3,12 +3,14 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -151,6 +154,37 @@ func TestAnEndedClaudeLoginLeavesAtItsFirstAnswer(t *testing.T) {
 		if refusal := server.claudeCosts.refusals()[id]; string(refusal.Kind) != kind || refusal.FirstSeen.IsZero() || refusal.RequestID == "" {
 			t.Errorf("%s: %+v is on disk, want %s", id, refusal, kind)
 		}
+	}
+
+	// Upstream's claude-credential-deaths.jsonl keeps each end, and that somebody signed in again.
+	server.Accounts = []accounts.Account{{ID: "revoked@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-new"}}
+	server.SchedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
+	signedIn := httptest.NewServer(server.Handler())
+	defer signedIn.Close()
+	subrouter.URL = signedIn.URL
+	for range 2 {
+		if status := send("s-new-4"); status != http.StatusOK {
+			t.Fatalf("after a new sign-in a turn gets %d", status)
+		}
+	}
+	want := []string{
+		"dead revoked@example.com revoked 401 req_revoked_1 proxy s-revoked /v1/messages",
+		"dead orgoff@example.com org_oauth_disallowed 403 req_org_1 proxy s-revoked /v1/messages", // the same turn asked it next
+		"recovered revoked@example.com revoked 0  proxy  ",
+	}
+	var got []string
+	waitFor(t, "the history of ended logins", func() bool {
+		got = nil
+		_ = fsutil.ReadLines(filepath.Join(dir, "claude-credential-deaths.jsonl"), func(e claudeLoginEvent) {
+			if e.At.IsZero() || e.FirstSeen.IsZero() {
+				t.Errorf("a line without a time: %+v", e)
+			}
+			got = append(got, fmt.Sprintf("%s %s %s %d %s %s %s %s", e.Event, e.Account, e.Kind, e.Status, e.RequestID, e.Source, e.Session, e.Path))
+		})
+		return len(got) >= len(want)
+	})
+	if !slices.Equal(got, want) {
+		t.Errorf("the history has\n%q, want\n%q", got, want)
 	}
 }
 

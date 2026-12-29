@@ -145,7 +145,7 @@ func (s Server) captureResponseBodyForRequest(response *http.Response, clientCtx
 				decoded = decodedUpstreamBody(body, response.Header)
 			}
 			if claudeUnusable && (response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden) {
-				s.noteClaudeCredentialResponse(account, response.StatusCode, response.Header, decoded)
+				s.noteClaudeCredentialResponse(account, response.StatusCode, response.Header, decoded, sessionID, path)
 			}
 			if claudeUnusable && !claudeControlPlane && response.StatusCode == http.StatusForbidden && persistentAuthorizationDenialJSON(decoded) {
 				s.markPersistentAuthorizationDenial(account)

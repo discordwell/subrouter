@@ -235,6 +235,8 @@ type Server struct {
 	recoveryCounters           *recoveryCounterStore
 	codexOverloadRerouteCounts *codexOverloadReroutes
 	codexCapacity              *codexCapacityRecord
+	// CodexCapacityEventsPath is where they go, "" for nowhere.
+	CodexCapacityEventsPath string
 	// codexWebSocketTurnRetryDelay overrides the websocket region retry's
 	// backoff (upstream #666); a test seam, nil in production.
 	codexWebSocketTurnRetryDelay func(attempt int) time.Duration
@@ -342,7 +344,7 @@ func (s Server) normalized() Server {
 		s.codexOverloadRerouteCounts = newCodexOverloadReroutes()
 	}
 	if s.codexCapacity == nil {
-		s.codexCapacity = &codexCapacityRecord{}
+		s.codexCapacity = &codexCapacityRecord{events: historyFile[CodexCapacityEvent]{path: s.CodexCapacityEventsPath, most: codexCapacityHistoryMost}}
 	}
 	if s.overloadHeld == nil {
 		s.overloadHeld = new(atomic.Int64)

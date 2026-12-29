@@ -1,14 +1,19 @@
 package proxy
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"github.com/discordwell/subrouter/internal/fsutil"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -299,5 +304,115 @@ func TestCodexRegionsSessionReturnsHomeAfterCooldown(t *testing.T) {
 		}
 		full.Store(false)
 		later.Store(int64(codexRegionCooldown + time.Second))
+	}
+}
+
+// Upstream's codex-capacity-events.jsonl tells an owner of several exits where a model is short of room: each try that failed, with its
+// region and tier, and once for each turn what the client got after how many of them. A machine without exits has it too.
+func TestTheHistoryOfTurnsWithoutRoom(t *testing.T) {
+	for name, c := range map[string]struct {
+		socket       bool
+		local, there bool // whether each region refuses
+		alone        bool // there is no other region
+		want         string
+	}{
+		"another region answers":              {local: true, want: "http local priority attempt_failed 0, http exit priority absorbed 1"},
+		"no region answers":                   {local: true, there: true, want: "http local priority attempt_failed 0, http exit priority attempt_failed 0, http exit priority attempt_failed 0, http exit priority client_visible 3"},
+		"without regions":                     {local: true, alone: true, want: "http _ priority attempt_failed 0, http _ priority attempt_failed 0, http _ priority client_visible 2"},
+		"another region answers on a socket":  {socket: true, local: true, want: "websocket local priority attempt_failed 0, websocket exit priority absorbed 1"},
+		"the socket is closed for a new try":  {socket: true, local: true, alone: true, want: "websocket _ priority attempt_failed 0, websocket _ priority client_visible 1"},
+		"a turn that is answered leaves none": {want: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := newRegionRig(t, newRegionPool(t, "local", always(c.local)), newRegionPool(t, "fra", always(c.there)))
+			if c.alone {
+				rig.server.CodexEgress = nil
+			}
+			rig.server.CodexOverloadFailover = &CodexOverloadFailoverConfig{Enabled: c.socket}
+			fastCapacityGaps(rig.server.CodexOverloadFailover, time.Millisecond)
+			rig.server.CodexOverloadFailover.stayRetryLimit = 1
+			rig.server.codexWebSocketTurnRetryDelay = noTurnRetryDelay
+			rig.server.CodexCapacityEventsPath = filepath.Join(t.TempDir(), CodexCapacityHistory)
+			at := newProxyTestServer(t, rig.server.Handler()).URL
+			const turn = `{"type":"response.create","model":"gpt-6-astra","service_tier":"priority","session_id":"chat","input":[]}`
+			if c.socket {
+				conn := dialRegionWebSocket(t, at, "chat")
+				if err := conn.WriteMessage(websocket.TextMessage, []byte(turn)); err != nil {
+					t.Fatal(err)
+				}
+				readWebSocketUntilCloseOrTurn(t, conn)
+			} else {
+				response, err := http.Post(at+"/responses", "application/json", strings.NewReader(turn))
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, _ = io.Copy(io.Discard, response.Body)
+				_ = response.Body.Close()
+			}
+			var said []string
+			read := func() bool {
+				said = nil
+				_ = fsutil.ReadLines(rig.server.CodexCapacityEventsPath, func(e CodexCapacityEvent) {
+					if e.Time.IsZero() || e.Account == "" || e.Model != "gpt-6-astra" || !strings.Contains(e.Session, "chat") || e.Outcome == capacityTryFailed && e.Reason == "" {
+						t.Errorf("a line lacks something: %+v", e)
+					}
+					if _, err := strconv.Atoi(e.Region[strings.LastIndex(e.Region, ":")+1:]); err == nil {
+						e.Region = "exit"
+					}
+					said = append(said, fmt.Sprintf("%s %s %s %s %d", e.Transport, cmp.Or(e.Region, "_"), e.Tier, e.Outcome, e.Attempts))
+				})
+				return len(said) >= len(strings.Split(c.want, ", "))
+			}
+			if c.want == "" {
+				read()
+			} else {
+				waitFor(t, "the history", read)
+			}
+			if got := strings.Join(said, ", "); got != c.want {
+				t.Errorf("the history has\n%s, want\n%s", got, c.want)
+			}
+		})
+	}
+}
+
+// It had grown to 160 MB on the owner's machines. A file that has its size gives way to a new one, and only one before it is kept.
+func TestTheHistoryOfTurnsWithoutRoomIsBounded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), CodexCapacityHistory)
+	for _, name := range []string{path, path + ".1"} {
+		if err := os.WriteFile(name, make([]byte, codexCapacityHistoryMost), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := Server{CodexCapacityEventsPath: path}.normalized().codexCapacity
+	record.happened(CodexCapacityEvent{Outcome: capacityTryFailed})
+	size := func(name string) int64 {
+		info, err := os.Stat(name)
+		if err != nil {
+			return 0
+		}
+		return info.Size()
+	}
+	waitFor(t, "the full file to give way", func() bool { return size(path+".1") > codexCapacityHistoryMost && size(path) == 0 })
+	record.happened(CodexCapacityEvent{Outcome: capacityTryFailed})
+	waitFor(t, "a new file", func() bool { return size(path) > 0 && size(path) < 1000 })
+}
+
+func readWebSocketUntilCloseOrTurn(t *testing.T, conn *websocket.Conn) (string, int) {
+	t.Helper()
+	var got []string
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	for {
+		_, body, err := conn.ReadMessage()
+		if err != nil {
+			var closeErr *websocket.CloseError
+			if errors.As(err, &closeErr) {
+				return strings.Join(got, "\n"), closeErr.Code
+			}
+			t.Fatalf("read after %q: %v", got, err)
+		}
+		got = append(got, string(body))
+		if strings.Contains(string(body), "response.completed") || strings.Contains(string(body), "response.failed") {
+			return strings.Join(got, "\n"), 0
+		}
 	}
 }

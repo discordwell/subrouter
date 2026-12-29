@@ -91,6 +91,8 @@ func (w *worker) buildServer(activeGenerationCtx context.Context) {
 		// Each account's last automatic claim (PATCHES §93.2), kept for the
 		// next worker generation.
 		AutoResetStateDir: filepath.Dir(*w.sessionPath),
+		// What became of turns for which OpenAI had no room.
+		CodexCapacityEventsPath: filepath.Join(filepath.Dir(*w.sessionPath), proxy.CodexCapacityHistory),
 	}
 	w.apply(w.settings)
 	if off := w.server.PaidWaysOff("", ""); len(off) > 0 && w.settings.PayWhenPlansAreSpent == "" {

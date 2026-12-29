@@ -44,8 +44,8 @@ func writeFileAtomic(path string, value any) error {
 
 // noteClaudeCredentialResponse takes in a Claude 401 or 403 whose words
 // (decodedBody, as peekResponseBodyPrefix has it) are final for the login, and returns
-// which kind of refusal it is, "" for none.
-func (s Server) noteClaudeCredentialResponse(account accounts.Account, status int, header http.Header, decodedBody []byte) string {
+// which kind of refusal it is, "" for none. The chat and the path are those of the turn.
+func (s Server) noteClaudeCredentialResponse(account accounts.Account, status int, header http.Header, decodedBody []byte, sessionID, path string) string {
 	if (status != http.StatusUnauthorized && status != http.StatusForbidden) || account.ID == "" ||
 		accountProviderOrCodex(account) != accounts.ProviderClaude || s.claudeAuthMode(account) == accounts.AuthModeAPIKey {
 		return ""
@@ -54,7 +54,7 @@ func (s Server) noteClaudeCredentialResponse(account accounts.Account, status in
 	kind := agentclaude.ClassifyCredentialDeath(status, envelope.Type, envelope.Message)
 	if kind != "" {
 		s.refuseLogin(account, loginRefusal{Kind: loginKind(kind), Status: status, ErrorType: envelope.Type, ErrorMessage: envelope.Message,
-			RequestID: cmp.Or(envelope.RequestID, agentclaude.BoundedToken(header.Get("request-id"))), Source: "proxy"})
+			RequestID: cmp.Or(envelope.RequestID, agentclaude.BoundedToken(header.Get("request-id"))), Source: "proxy", session: sessionID, path: path})
 	}
 	return kind
 }

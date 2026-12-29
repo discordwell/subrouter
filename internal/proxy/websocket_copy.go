@@ -34,6 +34,8 @@ type socketRelay struct {
 	// count among those that wait for room. Only toClient uses them.
 	tries  int
 	unhold func()
+	// shed is how many tries of the turn in flight failed for want of room.
+	shed int
 }
 
 // sendAgain holds back the message that refused a turn: the turn goes out once more after a while, and
@@ -142,6 +144,14 @@ func (c *socketRelay) toClient() {
 			}
 			inFlight = whose == turnInFlight
 			if answered = e.completes(); e.ends() && inFlight {
+				switch {
+				case answered:
+					c.capacityOver(capacityAbsorbed, "")
+				case e.refusal() == refusedNoRoom:
+					c.capacityOver(capacityVisible, "")
+				default:
+					c.capacityOver(capacityFailedOther, "")
+				}
 				over = c.turns.complete(e)
 				c.turnOver()
 			}
@@ -173,6 +183,7 @@ func (c *socketRelay) toClient() {
 			continue
 		}
 		c.turns.turns.endedBy(false, err)
+		c.capacityOver(capacityVisible, "reconnect_1012")
 		forwardWebSocketClose(c.client, err)
 		return
 	}
@@ -374,6 +385,7 @@ func (c *socketRelay) noRoom(e codexEvent) error {
 		}
 	}
 	c.codexRegions.note(model, c.link.currentRegion(), true)
+	c.lacksRoom(reason)
 	switch {
 	case c.turns.hasForwardedOutput():
 		mark()

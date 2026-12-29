@@ -209,9 +209,10 @@ func (t codexEgressFallbackTransport) tryEgress(req *http.Request, addressed acc
 	}
 	health := t.server.codexRegions
 	model := t.attempt.poolModel
-	failedAt := func(index int) {
+	failedAt := func(index int, why string) {
 		health.note(model, index+1, true)
 		t.attempt.noteCodexRegionResult(index+1, true)
+		t.attempt.lacksRoom(index+1, why)
 	}
 	used := 0
 	var lastResponse *http.Response
@@ -241,13 +242,13 @@ func (t codexEgressFallbackTransport) tryEgress(req *http.Request, addressed acc
 			// A client that went away is not the region's fault, and an
 			// account paused by admission is the account's.
 			if req.Context().Err() == nil && !errors.Is(err, errAdmissionPaused) {
-				failedAt(index)
+				failedAt(index, "egress_transport_error")
 			}
 			t.server.logCodexEgress("codex egress attempt failed", reason, egress, 0, err)
 			continue
 		}
 		if codexEgressPoolFailed(response.StatusCode) {
-			failedAt(index)
+			failedAt(index, fmt.Sprintf("status_%d", response.StatusCode))
 			t.server.logCodexEgress("codex egress attempt failed", reason, egress, response.StatusCode, nil)
 			continue
 		}
@@ -255,14 +256,14 @@ func (t codexEgressFallbackTransport) tryEgress(req *http.Request, addressed acc
 			class, replaced := azureCodexStreamFailure(response)
 			lastResponse = replaced
 			if class == codexFailureServer {
-				failedAt(index)
+				failedAt(index, reason)
 				t.server.logCodexEgress("codex egress attempt failed", reason, egress, response.StatusCode, nil)
 				continue
 			}
 		}
 		if capacity, replaced := codexCapacityBody(lastResponse); capacity {
 			lastResponse = replaced
-			failedAt(index)
+			failedAt(index, reason)
 			t.server.logCodexEgress("codex egress attempt failed", reason, egress, response.StatusCode, nil)
 			continue
 		}
@@ -273,6 +274,7 @@ func (t codexEgressFallbackTransport) tryEgress(req *http.Request, addressed acc
 		}
 		health.note(model, index+1, false)
 		t.attempt.noteCodexRegionResult(index+1, false)
+		t.attempt.hadRoom()
 		t.server.codexEgressSessions.pin(t.sessionKey, index)
 		t.server.logCodexEgress("serving codex via regional egress", reason, egress, lastResponse.StatusCode, nil)
 		return lastResponse, nil, true, used

@@ -274,13 +274,19 @@ func (t codexRegionalTransport) RoundTrip(req *http.Request) (*http.Response, er
 		rotate := slot != codexRegionLocalSlot && req.Context().Err() == nil && !errors.Is(err, errAdmissionPaused)
 		if rotate {
 			s.codexRegions.note(a.poolModel, slot, true)
+			a.lacksRoom(slot, "egress_unreachable")
 		}
 		a.noteCodexRegionResult(slot, rotate)
 		return response, err
 	}
-	failed, _, replaced := codexOverloadFailure(response)
+	failed, reason, replaced := codexOverloadFailure(response)
 	s.codexRegions.note(a.poolModel, slot, failed)
 	a.noteCodexRegionResult(slot, failed)
+	if failed {
+		a.lacksRoom(slot, reason)
+	} else {
+		a.hadRoom()
+	}
 	if replaced.Header == nil {
 		replaced.Header = make(http.Header)
 	}

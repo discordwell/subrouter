@@ -343,6 +343,13 @@ func (t codexOverloadFailoverTransport) RoundTrip(req *http.Request) (*http.Resp
 		// here, because the usage-limit layer below this one needs the
 		// label too).
 		failed, reason, response := codexOverloadFailure(response)
+		if t.server.codexRegions == nil { // else the layer that picks the region has noted it
+			if failed {
+				a.lacksRoom(codexRegionLocalSlot, reason)
+			} else {
+				a.hadRoom()
+			}
+		}
 		if !failed {
 			if codexSuccessStatus(response.StatusCode) {
 				// The account served the model: its capacity marks for the
