@@ -11,6 +11,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/budget"
+	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -31,6 +32,8 @@ func (s Server) logPlacement(turn *turnPlacement, placement crossPoolPlacement) 
 	s.Logger.Info(placementMessage, "session", turn.key, "account", account, "why", placement.Why)
 }
 
+// With ?snapshot=1 the page goes by what this daemon has read already: it asks no box and no
+// provider, and its unread_peers also names each box that does not answer now.
 const BudgetPath = "/_subrouter/budget.json"
 
 // BudgetReport is every account of the pool, this daemon's own and its peers',
@@ -266,7 +269,16 @@ func (s Server) handleBudget(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	report := BudgetReport{GeneratedAt: now.UTC(), Scarce: s.scarcity()}
-	report.Accounts, report.UnreadPeers = s.poolBudgets(now, now.Add(peerViewReadWait), callerIsHere(r))
+	if snapshot := parseBoolParam(r, "snapshot"); snapshot {
+		report.Accounts, report.UnreadPeers = s.budgetsOf(now, (*RemotePool).cachedUsage, callerIsHere(r))
+		for _, box := range s.knownBoxes() {
+			if box.State != relay.Answers {
+				report.UnreadPeers[box.Name] = cmp.Or(box.Words, "it does not answer")
+			}
+		}
+	} else {
+		report.Accounts, report.UnreadPeers = s.poolBudgets(now, now.Add(peerViewReadWait), callerIsHere(r))
+	}
 	report.Paces = paces(report.Accounts, s.Lends, now)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, report)
@@ -276,12 +288,17 @@ func (s Server) handleBudget(w http.ResponseWriter, r *http.Request) {
 // router's order for an agent here or elsewhere, and why a box has none. A box's older
 // figures are read anew, and waited for until then.
 func (s Server) poolBudgets(now, until time.Time, here bool) (entries []BudgetedEntry, unread map[string]string) {
+	return s.budgetsOf(now, func(p *RemotePool) AdminSnapshot { return p.usageForDecision(until) }, here)
+}
+
+// budgetsOf is poolBudgets by the pages of the boxes that read gives.
+func (s Server) budgetsOf(now time.Time, read func(*RemotePool) AdminSnapshot, here bool) (entries []BudgetedEntry, unread map[string]string) {
 	entries, unread = append([]BudgetedEntry{}, s.ownBudgets(now)...), map[string]string{}
 	peers := s.peers()
 	bodies := make([]AdminSnapshot, len(peers))
 	var wg sync.WaitGroup
 	for i, p := range peers {
-		wg.Go(func() { bodies[i] = p.usageForDecision(until) })
+		wg.Go(func() { bodies[i] = read(p) })
 	}
 	wg.Wait()
 	for i, p := range peers {

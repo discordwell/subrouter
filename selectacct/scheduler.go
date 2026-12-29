@@ -217,6 +217,8 @@ type Scheduler struct {
 	// pinOnly is this daemon's own accounts that take pinned sessions only,
 	// keyed by bare account ID (WithPinOnlyAccounts, PATCHES §98).
 	pinOnly map[string]bool
+	// wished is the ScoreKey of the account that comes first for this one chat (WithWish).
+	wished string
 	// now is the clock, nil for the wall clock (WithClock).
 	now func() time.Time
 }

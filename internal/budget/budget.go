@@ -512,6 +512,9 @@ type Offer struct {
 	// somebody put it first (Account.First).
 	Times float64 `json:"times,omitempty"`
 	First bool    `json:"first,omitempty"`
+	// Wished is whether the launch of this one chat names the account, which takes
+	// chats now. Whoever chooses for the chat says so, and tells no other daemon.
+	Wished bool `json:"-"`
 }
 
 // SeenHere is the offer to an agent on the machine that chooses. An account whose
@@ -580,6 +583,8 @@ func (o Offer) With(more int) Offer {
 func Compare(x, y Offer, now time.Time) int {
 	each := func(o Offer) float64 { return o.Room * cmp.Or(o.Times, 1) / float64(o.Sessions+1) }
 	switch {
+	case x.Wished != y.Wished:
+		return last(y.Wished) - last(x.Wished)
 	case x.Standing != y.Standing:
 		return cmp.Compare(x.Standing, y.Standing)
 	case x.Standing == Unread, x.Standing == Billed:
@@ -680,6 +685,8 @@ func Claim(pool []*Account, a *Account, models []string, now time.Time) (why str
 // Why says why a session goes to the account, or why it does not.
 func (o Offer) Why(now time.Time) string {
 	switch {
+	case o.Wished:
+		return "the launch of this chat names it"
 	case o.Standing == Spent:
 		return "it has nothing left"
 	case o.Standing == Unread:

@@ -23,7 +23,8 @@ type accountSelectionOptions struct {
 	// loan is a choice for a borrower. It takes a place under the rule on
 	// sharing once the login works (accountToLend), and goes by that rule only
 	// where it is enforced.
-	loan               bool
+	loan bool
+	// preferredAccountID comes first for the chat that begins, for as long as it takes chats.
 	preferredAccountID string
 	// pendingSessionCommit is set when an existing sticky assignment is
 	// provisionally rerouted. Request-serving callers commit it only after the
@@ -105,6 +106,17 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 	previousAccountID := ""
 	if hasAssignment {
 		previousAccountID = stored.AccountID
+	}
+	// 2026-12-29, the owner: "so sr claude [name] still prefers [name] but then, when [name]
+	// runs out, the pool? Having a specific account seems fine." So a chat begins on
+	// the account that its launch names, and stays there while that takes chats. Once it is on
+	// another one it goes by the pool's rule alone, and does not come back for having been named.
+	wish := options.preferredAccountID
+	if at := s.chosenFor(stored, 0).Account; at != "" && at != wish || options.forcedSwitch {
+		wish = ""
+	}
+	if options.crossPool != nil {
+		options.crossPool.turn.wished = wish
 	}
 	if forcedAccountID != "" {
 		account, ok := findAccount(availableAccounts, forcedAccountID)
@@ -193,6 +205,9 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 	// ForModel, WithReserves, ScoreKey session counts, live counts and the
 	// machine term: the one scheduler every routing view builds.
 	scheduler := s.selectionSchedulerFrom(base, poolModel, machineID)
+	if wish != "" {
+		scheduler = scheduler.WithWish(schedulerAccountProvider(provider), wish)
+	}
 	// stickyScheduler decides whether a sticky session leaves its account;
 	// scheduler ranks any account picked. They differ only for a Codex
 	// conversation too large for the overload failover to move (§27).
@@ -373,13 +388,11 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 			picked = &candidate
 		}
 	}
-	if picked == nil && options.preferredAccountID != "" {
+	if picked == nil && options.sideChannel && options.preferredAccountID != "" {
 		preferred, ok := findAccount(availableAccounts, options.preferredAccountID)
-		// A preference is intentionally softer than a pin. If the preferred
-		// account disappeared after the picker ran, or is evicted (spent, or
-		// inside its owner's holdout, where no session may start), start on the
-		// scheduler's current recommendation instead of failing the pooled
-		// launch before a request.
+		// A side request takes no place, so an account that has its number of
+		// chats answers it too. One that is evicted (spent, or inside its owner's
+		// holdout) does not, and the pool chooses.
 		if ok && !scheduler.Evicted(schedulerAccountProvider(preferred.Provider), preferred.ID) &&
 			!scheduler.QueueClosed(schedulerAccountProvider(preferred.Provider), preferred.ID) &&
 			!scheduler.PinOnly(schedulerAccountProvider(preferred.Provider), preferred.ID) && !credentialStoreNotAnswering(preferred) {
