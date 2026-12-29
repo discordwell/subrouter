@@ -55,9 +55,9 @@ type webSocketModelState struct {
 	// once per connection at the upgrade.
 	usageClient         func() string
 	usageClientBlocking bool
-	// usageSessionKey names the session for token usage switch accounting,
-	// "" when the session id is one-shot.
-	usageSessionKey string
+	// usageSession is the session that token usage goes to, "" when its id is
+	// one-shot.
+	usageSession string
 	// requestBytes is the longest response.create this connection sent and
 	// inputTokens the input tokens its last finished turn reported: together
 	// the conversation's size for the failover's size cap. A turn chained with

@@ -72,6 +72,8 @@ type Assignment struct {
 	// Chosen is the last choice of an account for the session that this daemon
 	// made, or was told of.
 	Chosen Chosen `json:"chosen,omitzero"`
+	// Spent is what its turns took of each account of this daemon (Spend).
+	Spent []Spent `json:"spent,omitempty"`
 }
 
 // Place is an account, and the peer that has it, "" for the daemon that says so.
@@ -211,7 +213,7 @@ func blank(agentType, sessionID string, now time.Time) (key string, assignment A
 func (a Assignment) placedOn(accountID, userEmail string, was Assignment) Assignment {
 	a.AccountID, a.UserEmail = accountID, NormalizeUserEmail(userEmail)
 	a.CreatedAt, a.AnsweredAt, a.Chosen = was.CreatedAt, was.AnsweredAt, was.Chosen
-	a.MainModel, a.Models = was.MainModel, was.Models
+	a.MainModel, a.Models, a.Spent = was.MainModel, was.Models, was.Spent
 	if a.UserEmail == "" {
 		a.UserEmail = was.UserEmail
 	}

@@ -602,6 +602,8 @@ type whoseQuestion struct {
 	Sessions []string `json:"sessions"`
 	// Person: somebody asks where the chat is whose id begins so, warm or not.
 	Person bool `json:"person,omitempty"`
+	// Spent asks what each of these chats took here, by scoped key and not by id.
+	Spent bool `json:"spent,omitempty"`
 }
 
 // whoseAnswer is the first of them that is, its account, and how long ago it
@@ -616,6 +618,8 @@ type whoseAnswer struct {
 	Placed bool `json:"placed,omitempty"`
 	// Chats is for a person who asks.
 	Chats []chatPlace `json:"chats,omitempty"`
+	// Spent is what each chat took here. A box of a build from before 2026-12-29 does not say.
+	Spent map[string][]session.Spent `json:"spent,omitzero"`
 }
 
 func (s Server) handleWhose(w http.ResponseWriter, r *http.Request) {
@@ -626,6 +630,10 @@ func (s Server) handleWhose(w http.ResponseWriter, r *http.Request) {
 	var question whoseQuestion
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, handoverMaxBytes)).Decode(&question) != nil {
 		http.Error(w, "invalid question", http.StatusBadRequest)
+		return
+	}
+	if question.Spent {
+		writeJSON(w, whoseAnswer{Spent: s.spentHere(question.Sessions)})
 		return
 	}
 	if question.Person && len(question.Sessions) == 1 && len(question.Sessions[0]) >= ChatIDMin {

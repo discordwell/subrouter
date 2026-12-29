@@ -3,11 +3,13 @@ package proxy
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -87,6 +89,64 @@ func TestEveryDaemonSaysWhereAChatIsAndWhy(t *testing.T) {
 	}
 	if views := p.a.askedOf(t, "00000000"); len(views.Chats) != 0 || len(views.Unread) != 0 {
 		t.Errorf("a chat that nobody knows: %+v", views)
+	}
+}
+
+// Upstream's `sr sessions` showed what each chat took of which account, as Claude Code counted it. The daemons count it now, and a chat
+// has lived on more than one: so whichever is asked adds up what all of them say, a subagent's turns too, and says of one that is
+// silent that it does not know.
+func TestEveryDaemonSaysWhatAChatTookOfEachAccount(t *testing.T) {
+	p := newPair(t, map[string]string{"ann": usageRolling(0, 150*time.Hour)}, map[string]string{"bee": usageRolling(0, 20*time.Hour)}, nil, nil)
+	const other = "7d3c1a20-0000-4000-8000-000000000002"
+	p.claude(t, p.address, askedChat, nil)
+	p.claude(t, p.address, askedChat, http.Header{"X-Claude-Code-Agent-Id": {"agenta"}, "X-Claude-Code-Agent-Type": {"general-purpose"}})
+	p.claude(t, p.a.front.URL, other, nil) // through the daemon of a, so that a knows of it
+	p.provider.setAnswer(func(r providerRequest, w http.ResponseWriter) bool {
+		if r.Token == "tok-bee" && strings.Contains(r.Header.Get("X-Claude-Code-Session-Id"), askedChat) {
+			e2eRejected(w)
+			return true
+		}
+		return false
+	})
+	p.claude(t, p.address, askedChat, nil)
+	price, _, _ := models.PriceOn("claude-opus-5-6", time.Now().UTC().Format(time.DateOnly))
+	turn := (990*price.Read + 10*price.New + 42*price.Output) / 1e6
+	took := func(box *pairBox) (said map[string]string) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/_subrouter/sessions?spent=1", nil)
+		r.RemoteAddr = "127.0.0.1:40000"
+		r.Header.Set("Authorization", "Bearer admin")
+		w := httptest.NewRecorder()
+		box.server.Handler().ServeHTTP(w, r)
+		var views []SessionView
+		if err := json.Unmarshal(w.Body.Bytes(), &views); err != nil {
+			t.Fatalf("%v: %s", err, w.Body)
+		}
+		said = map[string]string{}
+		for _, view := range views {
+			var each []string
+			for _, s := range view.Spent {
+				each = append(each, fmt.Sprintf("%s at %s: %d in, %d out, %.1f turns' price", s.Account, cmp.Or(s.On, box.name), s.InputTokens, s.OutputTokens, s.CostUSD/turn))
+			}
+			if view.SpentUnread {
+				each = append(each, "unread")
+			}
+			if view.ParentSessionID == "" {
+				said[view.SessionID] = strings.Join(each, "; ")
+			} else if len(each) > 0 {
+				t.Errorf("a subagent's row at %s counts its turns again: %s", box.name, each)
+			}
+		}
+		return said
+	}
+	for _, box := range []*pairBox{p.a, p.b} {
+		if got := took(box)[askedChat]; got != "bee at b: 2000 in, 84 out, 2.0 turns' price; ann at a: 1000 in, 42 out, 1.0 turns' price" {
+			t.Errorf("%s says that the chat took %s\n%s", box.name, got, p.logged())
+		}
+	}
+	p.b.back.Close()
+	if got := took(p.a); got[askedChat] != "ann at a: 1000 in, 42 out, 1.0 turns' price" || got[other] != "unread" {
+		t.Errorf("with the box gone: %q", got)
 	}
 }
 

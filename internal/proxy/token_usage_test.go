@@ -365,9 +365,10 @@ func TestLongTurnsOnASocketAreCountedHoweverManyThereWere(t *testing.T) {
 	upstream := httptest.NewServer(onSockets(func(string) []string { return answers }))
 	defer upstream.Close()
 	recorder, _ := newTestTokenUsageRecorder("")
+	chats := newSessionStore(t)
 	client := &pooled{t: t, url: newProxyTestServer(t, Server{CodexUpstream: mustParseURL(t, upstream.URL), Accounts: []accounts.Account{codexLogin("a")},
-		Sessions: newSessionStore(t), Scheduler: selectacct.NewScheduler(nil), MaxBodyBytes: 1 << 20, TokenUsage: recorder}.Handler()).URL}
-	conn := client.socket("/v1/responses")
+		Sessions: chats, Scheduler: selectacct.NewScheduler(nil), MaxBodyBytes: 1 << 20, TokenUsage: recorder}.Handler()).URL}
+	conn := client.socket("/v1/responses", "X-Subrouter-Session", "thread-1")
 	for n, answer := range answers {
 		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-5.6-sol"`+longer))
 		if _, body, err := conn.ReadMessage(); string(body) != answer {
@@ -376,6 +377,9 @@ func TestLongTurnsOnASocketAreCountedHoweverManyThereWere(t *testing.T) {
 	}
 	if row := singleTokenUsageRow(t, recorder, nil); row.Requests != 8 || row.InputTokens != 8*11 {
 		t.Errorf("%d turns were counted, with %d input tokens, want 8 with 88", row.Requests, row.InputTokens)
+	}
+	if chat := chats.All()[0]; len(chat.Spent) != 1 || chat.Spent[0].InputTokens != 8*11 || chat.Spent[0].OutputTokens != 8*3 {
+		t.Errorf("the chat's record says %+v, want 88 tokens in and 24 out", chat.Spent) // `sr sessions` reads it
 	}
 }
 

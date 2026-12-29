@@ -241,7 +241,7 @@ func (c *socketRelay) hear(e codexEvent) error {
 	c.turns.noteOutput(e)
 	c.turns.noteUpstreamMessage(time.Now())
 	if e.ends() {
-		c.recordWebSocketTokenUsage(c.account.Provider, c.account.ID, c.turns.usageSessionKey, c.turns, c.poolModel, e.body)
+		c.recordWebSocketTokenUsage(c.account.Provider, c.account.ID, c.agent, c.turns.usageSession, c.turns, c.poolModel, e.body)
 	}
 	if e.completes() {
 		c.served()

@@ -61,7 +61,7 @@ func (s *Store) read(look func()) {
 	s.mu.Lock()
 	s.refreshLocked()
 	look()
-	stale := !s.behind && s.staleLocked()
+	stale := !s.behind && s.saveAt.IsZero() && s.staleLocked()
 	s.mu.Unlock()
 	if stale {
 		// Best effort: the next read or change tries again.
@@ -132,6 +132,12 @@ func (s *Store) said(err error) error {
 }
 
 func (s *Store) saveOnTimer() {
+	s.mu.Lock()
+	due := !s.saveAt.IsZero()
+	s.mu.Unlock()
+	if !due { // something else has saved it all, as before a tenant's folder goes
+		return
+	}
 	if s.said(s.saveWith(nil)) == nil {
 		return
 	}

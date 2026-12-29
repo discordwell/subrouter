@@ -939,9 +939,10 @@ func (t *TokenUsageRecorder) recordWithClient(provider, accountID, model string,
 type tokenUsageRequest struct {
 	userEmail    string
 	requestModel string
-	// sessionKey is tokenUsageSessionKey for the request's session, or ""
-	// when the session id is one-shot (tokenUsageTrackedSession).
-	sessionKey string
+	// agent and session are the request's session, "" when its id is
+	// one-shot (tokenUsageTrackedSession), and sessionKey is
+	// tokenUsageSessionKey for it.
+	agent, session, sessionKey string
 	// sessionModel is the pool model the request's prompt cache belongs to.
 	sessionModel string
 	// placedAccountID is the account placement picked.
@@ -984,7 +985,7 @@ func (s Server) wrapTokenUsageBody(response *http.Response, r *http.Request, req
 	// A Claude API key is metered against its free credit grant whether or
 	// not token accounting is enabled.
 	meter := s.meterClaudeCredit(account)
-	if response.Body == nil || recorder == nil && meter == nil {
+	if response.Body == nil || recorder == nil && meter == nil && (s.Sessions == nil || request.session == "") {
 		return
 	}
 	response.Body = newTokenUsageBody(response.Body, response.Header.Get("Content-Type"), func(answer tokencount.Answer, firstByte, finished time.Time) {
@@ -995,6 +996,7 @@ func (s Server) wrapTokenUsageBody(response *http.Response, r *http.Request, req
 		if meter != nil && answer.Known {
 			meter(model, answer.Usage)
 		}
+		s.noteSpent(request.agent, request.session, accountID, model, answer.Usage, finished)
 		turn := tokenUsageTurn{
 			sessionKey:      request.sessionKey,
 			sessionModel:    request.sessionModel,
@@ -1087,7 +1089,7 @@ func parseTokenUsageSince(value string, now time.Time) (time.Time, error) {
 
 // recordWebSocketTokenUsage counts a Codex WebSocket turn by the event that ends it.
 // A turn is one response.create, so a connection that runs many turns counts each of them.
-func (s Server) recordWebSocketTokenUsage(provider accounts.Provider, accountID, sessionKey string, modelState *webSocketModelState, poolModel string, body []byte) {
+func (s Server) recordWebSocketTokenUsage(provider accounts.Provider, accountID, agent, sessionID string, modelState *webSocketModelState, poolModel string, body []byte) {
 	if modelState == nil || !tokencount.MayEnd(body) {
 		return
 	}
@@ -1100,14 +1102,15 @@ func (s Server) recordWebSocketTokenUsage(provider accounts.Provider, accountID,
 	if answer.Known {
 		modelState.noteInputTokens(answer.InputTokens) // for the failover's size cap
 	}
-	if s.TokenUsage == nil || modelState.usageClient == nil {
-		return
-	}
 	model := answer.Model
 	if model == "" {
 		model = webSocketTurnModel(modelState, poolModel)
 	}
-	turn := tokenUsageTurn{sessionKey: sessionKey, sessionModel: webSocketTurnModel(modelState, poolModel), placedAccountID: accountID, stopReason: answer.Stop}
+	s.noteSpent(agent, sessionID, accountID, model, answer.Usage, time.Now())
+	if s.TokenUsage == nil || modelState.usageClient == nil {
+		return
+	}
+	turn := tokenUsageTurn{sessionKey: tokenUsageSessionKey(provider, agent, sessionID), sessionModel: webSocketTurnModel(modelState, poolModel), placedAccountID: accountID, stopReason: answer.Stop}
 	turn.ttfb, turn.ttfbOK, turn.duration, turn.durationOK = modelState.turnTiming(time.Now())
 	resolve, blocking := modelState.usageClient, modelState.usageClientBlocking
 	s.TokenUsage.recordWithClient(string(provider), accountID, model, resolve, blocking, answer.Usage, answer.Known, turn)

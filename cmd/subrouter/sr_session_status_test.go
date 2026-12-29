@@ -68,6 +68,14 @@ func TestAChatThatHasEndedSaysWhoServedIt(t *testing.T) {
 	for _, agent := range []string{"claude", "codex"} {
 		sandboxHostConfig(t)
 		serveLocalPeerView(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/_subrouter/sessions" && r.URL.Query().Get("session_id") == "chat-1" {
+				_ = json.NewEncoder(w).Encode([]proxy.SessionView{{Assignment: session.Assignment{SessionID: "chat-1", Spent: []session.Spent{{InputTokens: 1300, OutputTokens: 50, CostUSD: 0.42}}}}})
+				return
+			}
+			if r.URL.Path == proxy.BudgetPath || strings.HasPrefix(r.URL.Path, "/_subrouter/usage-status") {
+				http.NotFound(w, r)
+				return
+			}
 			if r.URL.Path != proxy.ChatLinePath || r.URL.Query().Get("agent") != agent || r.URL.Query().Get("id") != "chat-1" {
 				t.Errorf("asked for %s", r.URL)
 			}
@@ -89,7 +97,7 @@ func TestAChatThatHasEndedSaysWhoServedIt(t *testing.T) {
 		t.Setenv("SUBROUTER_LOCAL_BASE_URL", daemon) // as the command that started the agent has it
 		var out bytes.Buffer
 		srRunner{program: "sr"}.sayChatEnded(&out, launch, nil, "sr "+agent+" resume")
-		if got := out.String(); !strings.Contains(got, "session chat-1 served by bob since ") || !strings.Contains(got, "before that by alice on box") || !strings.Contains(got, "resume with: sr "+agent+" resume chat-1") {
+		if got := out.String(); !strings.Contains(got, "session chat-1 served by bob since ") || !strings.Contains(got, "before that by alice on box") || !strings.Contains(got, "it took 1.30K tokens in / 50 out, $0.42\n") || !strings.Contains(got, "resume with: sr "+agent+" resume chat-1") {
 			t.Errorf("%s: %s", agent, got)
 		}
 		if left, _ := filepath.Glob(chatNoteFile(store, "*")); len(left) != 0 {
@@ -139,12 +147,15 @@ func TestSessionsAreTheDaemonsChats(t *testing.T) {
 	there, sub := chat("claude", "chat-there", "", 5*time.Minute), chat("claude", "chat-here:agent", "work", time.Minute)
 	there.ServedBy, there.ServedAccount, there.ServedPeer = "remote", "far", "box"
 	sub.ParentSessionID = "chat-here"
+	here := chat("claude", "chat-here", "work", time.Minute)
+	here.Spent = []session.Spent{{Place: session.Place{Account: "far", On: "box"}, InputTokens: 900_000, OutputTokens: 100_000, CostUSD: 1.5},
+		{Place: session.Place{Account: "work"}, InputTokens: 100_000, CostUSD: 0.25, Unpriced: 1000}}
 	was := fetchBudget
 	t.Cleanup(func() { fetchBudget = was })
 	fetchBudget = realFetchBudget
 	serveLocalPeerView(t, func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"/_subrouter/sessions": []proxy.SessionView{there, sub, chat("codex", "chat-old", "codex-owner-abc", 30*time.Hour), chat("claude", "chat-here", "work", time.Minute)},
+			"/_subrouter/sessions": []proxy.SessionView{there, sub, chat("codex", "chat-old", "codex-owner-abc", 30*time.Hour), here},
 			usageStatusRoute:       someAccounts(),
 			proxy.BudgetPath:       proxy.BudgetReport{Accounts: []proxy.BudgetedEntry{{Pool: "box", ID: "far", Label: "far@example.com"}}},
 		}[r.URL.Path])
@@ -152,8 +163,8 @@ func TestSessionsAreTheDaemonsChats(t *testing.T) {
 	if err := runner.run(t.Context(), []string{"sessions"}); err != nil {
 		t.Fatal(err)
 	}
-	here, far := strings.Index(out.String(), "w@example.com, with 1 subagent"), strings.Index(out.String(), "far@example.com on box")
-	if here < 0 || far < here || strings.Contains(out.String(), "chat-old") {
+	near, far := strings.Index(out.String(), "w@example.com, with 1 subagent\n        1.00M tokens in / 100K out, $1.75 and 1.00K tokens without a list price: far@example.com on box 1.00M, $1.50 · w@example.com 100K, $0.25 and"), strings.LastIndex(out.String(), "far@example.com on box")
+	if near < 0 || far < near || strings.Contains(out.String(), "chat-old") {
 		t.Errorf("sr sessions:\n%s", out)
 	}
 	out.Reset()

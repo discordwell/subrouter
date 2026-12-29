@@ -46,6 +46,8 @@ const (
 	chatLineKept = 3 * time.Minute
 	// chatLineBudget is the wait for its answer, which it has at hand.
 	chatLineBudget = time.Second
+	// chatSpentBudget is the wait, when an agent has ended, for what its chats took on every box.
+	chatSpentBudget = 4 * time.Second
 	// switchNoticeWindow is how long the line names the account that the chat was on before.
 	switchNoticeWindow = 10 * time.Minute
 	// sessionUserStatusLineTimeout bounds a chained user status line command.
@@ -355,19 +357,46 @@ func (r srRunner) sayChatEnded(out io.Writer, launch *runningLaunch, ran error, 
 		served := ""
 		if line.Account != "" {
 			launch.Served = map[string][]chatAccount{note.Chat: {accountOf(line)}}
-			launch.write(launch.storeDir)
 			served = " served by " + chatPlaceName(line.Row, line.Account, line.On)
 			if line.From.Account != "" {
 				served += " since " + clockWords(line.Chosen.At, time.Now()) + ", before that by " + chatPlaceName(line.Before, line.From.Account, line.From.On)
 			}
 		}
-		fmt.Fprintf(out, "%s: session %s%s\n%[1]s: resume with: %[4]s %[2]s\n", r.programOrSubrouter(), note.Chat, served, resume)
+		r.noteSpent(launch)
+		fmt.Fprintf(out, "%s: session %s%s\n", r.programOrSubrouter(), note.Chat, served)
+		if words := spentWords(launch.Served[note.Chat]); words != "" {
+			fmt.Fprintf(out, "%s: it took %s\n", r.programOrSubrouter(), words)
+		}
+		fmt.Fprintf(out, "%s: resume with: %s %s\n", r.programOrSubrouter(), resume, note.Chat)
 	}
 	if agent == "codex" {
 		for _, need := range line.Needs {
 			fmt.Fprintln(out, need.Line())
 		}
 	}
+}
+
+// noteSpent writes down what the daemon says that each chat of an ended launch took of whom.
+func (r srRunner) noteSpent(launch *runningLaunch) {
+	ctx, cancel := context.WithTimeout(context.Background(), chatSpentBudget)
+	defer cancel()
+	var names map[[2]string]string
+	for _, chat := range launch.Sessions {
+		known, _ := r.serverChats(ctx, localDaemon(), url.Values{"agent_type": {launch.Agent}, "session_id": {chat}, "spent": {"1"}})
+		for _, chat := range known {
+			if len(chat.Spent) == 0 {
+				continue
+			}
+			if names == nil {
+				names = r.accountNames(ctx, localDaemon())
+			}
+			if launch.Served == nil {
+				launch.Served = map[string][]chatAccount{}
+			}
+			launch.Served[chat.SessionID] = spentBy(chat.Spent, names)
+		}
+	}
+	launch.write(launch.storeDir)
 }
 
 // userClaudeStatusLineSettings lists the settings files that can define the
@@ -644,7 +673,7 @@ func (r srRunner) sessions(ctx context.Context, args []string) error {
 	if !elsewhere {
 		server, launches = localDaemon(), launchesByChat(r.store.StoreDir())
 	}
-	known, err := r.serverChats(ctx, server, nil)
+	known, err := r.serverChats(ctx, server, url.Values{"spent": {"1"}})
 	silent := err != nil && !elsewhere && nothingListens(err)
 	if err != nil && !silent {
 		return r.silentHere(server, err)
@@ -675,7 +704,7 @@ func (r srRunner) sessions(ctx context.Context, args []string) error {
 		}
 		account := cmp.Or(chat.ServedAccount, chat.AccountID)
 		row := chatRow{SessionView: chat, Account: cmp.Or(names[[2]string{chat.ServedPeer, account}], account, "no account yet"), Subagents: subagents[chat.SessionID]}
-		if account != "" {
+		if row.Session.Accounts = spentBy(chat.Spent, names); len(chat.Spent) == 0 && account != "" {
 			row.Session.Accounts = []chatAccount{{Account: account, Label: row.Account, From: chat.Chosen.At, To: chatLastSeen(chat)}}
 		}
 		add(row, at)
@@ -692,7 +721,7 @@ func (r srRunner) sessions(ctx context.Context, args []string) error {
 		return cmp.Or(b.Session.LastSeen.Compare(a.Session.LastSeen), cmp.Compare(a.SessionID, b.SessionID))
 	})
 	if silent {
-		fmt.Fprintf(r.errOut, "%s\nThese are only the chats of the launches of this machine, as each launch left them.\n", r.silentHere(server, err))
+		fmt.Fprintf(r.errOut, "no daemon answers on this machine, so these are only the chats of the launches here, as each launch left them. Start it with: %s daemon start\n", r.programOrSubrouter())
 	}
 	if *jsonOutput {
 		encoder := json.NewEncoder(r.out)
@@ -718,6 +747,12 @@ func (r srRunner) sessions(ctx context.Context, args []string) error {
 		fmt.Fprintf(r.out, "%-6s  %-36s  %-8s  %s%s\n", chat.AgentType, chat.SessionID, seen, chat.Account, on)
 		if words := chat.launchWords(now); words != "" {
 			fmt.Fprintf(r.out, "        %s\n", words)
+		}
+		if words := spentWords(chat.Session.Accounts); words != "" {
+			fmt.Fprintf(r.out, "        %s\n", words)
+		}
+		if chat.SpentUnread {
+			fmt.Fprintf(r.out, "        %s did not say what it took there\n", chat.ServedPeer)
 		}
 		unlaunched = unlaunched || chat.Launch == nil
 	}

@@ -678,7 +678,7 @@ func (m *MultiTenant) deleteTenant(id string) (existed, gone bool, err error) {
 	delete(m.sites, id)
 	m.mu.Unlock()
 	if site != nil {
-		_ = site.server.Transcripts.Close() // or what it still holds lands after the folder is gone
+		_ = site.server.close() // or what it still holds lands after the folder is gone
 	}
 	if err := os.RemoveAll(m.Registry.Dir(id)); err != nil {
 		return existed, false, err
@@ -747,14 +747,18 @@ func (m *MultiTenant) untilDeleted(try func() (done bool, err error), about ...a
 	}
 }
 
-// CloseTranscripts flushes and closes every instantiated tenant's transcript
-// recorder. Shutdown calls it after the HTTP server has drained.
-func (m *MultiTenant) CloseTranscripts() error {
+// Close writes down what the tenants that have asked for something still hold.
+// Shutdown calls it after the HTTP server has drained.
+func (m *MultiTenant) Close() error {
 	var errs []error
 	for _, site := range m.opened() {
-		errs = append(errs, site.server.Transcripts.Close())
+		errs = append(errs, site.server.close())
 	}
 	return errors.Join(errs...)
+}
+
+func (s Server) close() error {
+	return errors.Join(s.Sessions.SaveAtOnce(), s.Transcripts.Close())
 }
 
 // opened are the tenants that have asked for something since the start.
