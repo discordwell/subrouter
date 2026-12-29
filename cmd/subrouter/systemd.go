@@ -38,6 +38,7 @@ type systemd struct {
 type serverUnit struct {
 	user, addr, sessions, transcripts, interval, extra string
 	addrGiven                                          bool // on this command line, and so what config.json shall say
+	moves                                              bool // to another address than the one that systemd has open
 }
 
 // systemdEtcDir is /etc, and in a test a folder of its own.
@@ -49,6 +50,17 @@ func systemdDefaultPath() string {
 
 func serverUnitPath(kind string) string {
 	return filepath.Join(systemdEtcDir, "systemd", "system", defaultSystemdServiceName+"."+kind)
+}
+
+// socketOpens is the addresses that a server's socket has systemd open.
+func socketOpens() (addresses []string) {
+	body, _ := os.ReadFile(serverUnitPath("socket"))
+	for line := range strings.Lines(string(body)) {
+		if address, is := strings.CutPrefix(strings.TrimSpace(line), "ListenStream="); is {
+			addresses = append(addresses, address)
+		}
+	}
+	return addresses
 }
 
 func userSystemdUnitPath(home string) string {
@@ -232,6 +244,7 @@ func (s *systemd) prepare() error {
 		return os.MkdirAll(s.state, 0o700) // systemd starts no unit whose folder is not there
 	}
 	u := s.server
+	u.moves = !slices.Equal(socketOpens(), []string{u.addr})
 	if s.runner.Run("getent", "group", u.user) != nil {
 		if err := s.runner.Run("groupadd", "--system", u.user); err != nil {
 			return err
@@ -273,7 +286,7 @@ func (s *systemd) listen(check bool) error {
 }
 
 // load has systemd read the files and starts the daemon anew: enable --now would leave a service that runs on its old file.
-func (s *systemd) load(changed bool) error {
+func (s *systemd) load() error {
 	if err := s.systemctl("daemon-reload"); err != nil {
 		return err
 	}
@@ -293,8 +306,9 @@ func (s *systemd) load(changed bool) error {
 	if err := s.systemctl("enable", defaultSystemdServiceName+".socket", defaultSystemdServiceName); err != nil {
 		return err
 	}
-	if changed {
-		// systemd keeps the old address open until the socket's own unit starts anew, which it does only while nobody has the socket.
+	if s.server.moves {
+		// systemd keeps the old address open until the socket's own unit starts anew, which it does only while nobody has the socket. For
+		// nothing else: who comes while the old daemon ends its answers waits in an open socket, and is reset by a closed one.
 		if err := s.systemctl("stop", defaultSystemdServiceName); err != nil {
 			return err
 		}
