@@ -3,6 +3,7 @@ package budget
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -97,6 +98,61 @@ func TestAnAccountTakesTheSessionsThatFinishItsWeek(t *testing.T) {
 		}
 		if a.Meters[0].Left > 0.01 {
 			t.Errorf("at %.3f of a week an hour each, the week rolled with %.0f%% left", burn, 100*a.Meters[0].Left)
+		}
+	}
+}
+
+// The owner, 2026-12-28, with three accounts that ended within 15 hours: "there are multiple
+// accounts in the burn down and in that scenario I think it makes sense also to be more
+// aggressive about prioritizing those accounts".
+func TestChatsAreSharedOutOverAccountsThatEndTogether(t *testing.T) {
+	const chats = 40
+	ends := []*Account{account("a", 0.93, 9), account("b", 0.79, 9.3), account("c", 0.23, 11)}
+	pool, left := append(ends, account("later", 1, 30)), 0.0
+	for _, a := range pool {
+		a.Burn, a.Hours = 0.0055, 1.7 // as measured that evening
+	}
+	for _, a := range ends {
+		left += a.week().Left
+	}
+	for range chats {
+		to := place(t, "opus", pool...).ID
+		pool[slices.IndexFunc(pool, func(a *Account) bool { return a.ID == to })].Sessions++
+	}
+	for _, a := range ends {
+		if of := chats * a.week().Left / left; math.Abs(float64(a.Sessions)-of) > 1 {
+			t.Errorf("%s, with %.0f%% left, got %d of %d chats, and its share is %.1f", a.ID, 100*a.week().Left, a.Sessions, chats, of)
+		}
+	}
+	if later := pool[3]; later.Sessions > 0 {
+		t.Errorf("%d chats went where the week ends a day later, while the others had room", later.Sessions)
+	}
+	// Used up, an account with a reset goes on, so those are spent one after the other.
+	holder := func(id string, hours float64) *Account { return account(id, 0.9, 100).with(Reset{Expires: in(hours)}) }
+	if got := place(t, "opus", holder("first", 9).running(5), holder("second", 10)); got.ID != "first" {
+		t.Errorf("a chat went to the %s of two accounts whose resets end in 9 and 10 hours", got.ID)
+	}
+}
+
+// Whoever asks the boxes sorts their offers in one order. A cycle would have two machines
+// send chats back and forth.
+func TestOffersHaveOneOrder(t *testing.T) {
+	var offers []Offer
+	for _, hours := range []float64{-1, 0.2, 3, 11.9, 12, 12.1, 13, 23.9, 24.1, 30, 45} {
+		for _, a := range []*Account{account("a", 0.9, hours), account("b", 0.3, hours).running(3), account("c", 0.5, hours+9).with(Reset{Expires: in(hours)}), account("d", 0.9, hours).running(9)} {
+			offers = append(offers, a.Offer("opus", now), a.Offer("opus", now).SeenHere())
+		}
+	}
+	for _, x := range offers {
+		for _, y := range offers {
+			if Compare(x, y, now) != -Compare(y, x, now) {
+				t.Fatalf("%+v and %+v: each goes before the other", x, y)
+			}
+			for _, z := range offers {
+				if Compare(x, y, now) <= 0 && Compare(y, z, now) <= 0 && Compare(x, z, now) > 0 {
+					t.Fatalf("%+v goes before %+v, that before %+v, and that before the first", x, y, z)
+				}
+			}
 		}
 	}
 }

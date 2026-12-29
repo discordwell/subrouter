@@ -570,34 +570,46 @@ func (o Offer) With(more int) Offer {
 // whether an account that would waste budget should join when that shows, "not at 24
 // hours": "Yeah that's a good fix. Go ahead and do it."
 func Compare(x, y Offer, now time.Time) int {
+	each := func(o Offer) float64 { return o.Room * cmp.Or(o.Times, 1) / float64(o.Sessions+1) }
 	switch {
 	case x.Standing != y.Standing:
 		return cmp.Compare(x.Standing, y.Standing)
 	case x.Standing == Unread, x.Standing == Billed:
 		return cmp.Compare(x.Sessions, y.Sessions)
 	case x.Standing == Crowded:
-		each := func(o Offer) float64 {
-			return o.Room * cmp.Or(o.Times, 1) / float64(o.Sessions+1)
-		}
 		return -cmp.Compare(each(x), each(y))
 	}
 	hour := func(o Offer) time.Duration { return o.Loss.StartBy.Round(time.Hour).Sub(now) }
-	// To count twice is to lose the budget in half the time. What is lost
-	// within a day, which is what a week takes to spend, goes first wherever it
-	// is (the owner, 2026-09-28).
-	counted := func(o Offer) time.Duration {
-		in := hour(o)
-		if o.Times > 1 && in > lastDay {
+	// counted is when an offer's turn comes, and with that what is left for each of its
+	// chats and one more, if it shares its turn with others.
+	counted := func(o Offer) (in time.Duration, share float64) {
+		switch in = hour(o); {
+		case in > 0 && in <= lastDay && !o.Claim && !o.Loss.Expiry && o.Loss.Share <= 1:
+			// Weeks that end in the same half of the last day are one group, the first
+			// place in that half. The owner, 2026-12-28, of several that end together:
+			// "if we do have a lull and we do have a spike, there's more stuff that can
+			// eat the spike", and "every time I manage to burn an account into the ground,
+			// it's not great". The halves count from now, so weeks that end minutes apart
+			// are in two groups for minutes. An account with a reset to use is in none:
+			// its chats stay on it when it is spent, and only then does its reset give
+			// anything back.
+			return (in - 1).Truncate(lastDay / 2), each(o)
+		case in > lastDay && o.Times > 1:
+			// To count twice is to lose the budget in half the time. What is lost
+			// within a day, which is what a week takes to spend, goes first wherever it
+			// is (the owner, 2026-09-28).
 			in = max(time.Duration(float64(in)/o.Times), lastDay)
 		}
-		return in
+		return in, 0
 	}
+	xIn, xShare := counted(x)
+	yIn, yShare := counted(y)
 	// What somebody put first goes before all that (the owner, 2026-12-23: "I want
 	// a particular account to be prioritized"). Of two that lose budget in the same
 	// hour, the one that counts more goes first. Then what is there goes before
 	// what has to be claimed, and the one with less left goes first, so that it
 	// reaches its limit and the other keeps its room.
-	return cmp.Or(last(y.First)-last(x.First), cmp.Compare(counted(x), counted(y)), cmp.Compare(cmp.Or(y.Times, 1), cmp.Or(x.Times, 1)),
+	return cmp.Or(last(y.First)-last(x.First), cmp.Compare(xIn, yIn), cmp.Compare(yShare, xShare), cmp.Compare(cmp.Or(y.Times, 1), cmp.Or(x.Times, 1)),
 		cmp.Compare(hour(x), hour(y)), last(x.Claim)-last(y.Claim), cmp.Compare(x.Room, y.Room))
 }
 
