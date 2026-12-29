@@ -751,7 +751,7 @@ func settle(s *Settings) (problems []problem) {
 		back("spare_scarce_models", "is not auto, on or off")
 	}
 	for _, one := range [][2]string{{"pay_when_plans_are_spent", s.PayWhenPlansAreSpent}, {"status_line", s.StatusLine}, {"codex_shared_daemon", s.CodexSharedDaemon},
-		{"codex_chatgpt_auth", s.CodexChatGPTAuth}, {"codex_moves_at_capacity", s.CodexMovesAtCapacity}, {"bedrock_hour_cache", s.BedrockHourCache}} {
+		{"codex_chatgpt_auth", s.CodexChatGPTAuth}, {"codex_moves_at_capacity", s.CodexMovesAtCapacity}, {"bedrock_hour_cache", s.BedrockHourCache}, {"clients_choose_waits", s.ClientsChooseWaits}} {
 		if !slices.Contains([]string{"", "on", "off"}, one[1]) {
 			back(one[0], "is not on or off")
 		}

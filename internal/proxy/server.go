@@ -232,6 +232,7 @@ type Server struct {
 	// overloadHeld counts Codex requests currently waiting out an overload on
 	// their own account.
 	overloadHeld               *atomic.Int64
+	claudeHeld                 *atomic.Int64 // the same of Claude's
 	recoveryCounters           *recoveryCounterStore
 	codexOverloadRerouteCounts *codexOverloadReroutes
 	codexCapacity              *codexCapacityRecord
@@ -347,7 +348,7 @@ func (s Server) normalized() Server {
 		s.codexCapacity = &codexCapacityRecord{events: historyFile[CodexCapacityEvent]{path: s.CodexCapacityEventsPath, most: codexCapacityHistoryMost}}
 	}
 	if s.overloadHeld == nil {
-		s.overloadHeld = new(atomic.Int64)
+		s.overloadHeld, s.claudeHeld = new(atomic.Int64), new(atomic.Int64)
 	}
 	if s.recoveryCounters == nil {
 		s.recoveryCounters = &recoveryCounterStore{}

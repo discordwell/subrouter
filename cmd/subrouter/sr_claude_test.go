@@ -397,7 +397,7 @@ func TestProxyClaudeLaunchSettingsNeutralizeHostilePersistedRouting(t *testing.T
 		t.Fatal(err)
 	}
 
-	overrideBody, err := proxyClaudeLaunchSettings("https://subrouter.example/v1", "route-token", configDir, "", "")
+	overrideBody, err := proxyClaudeLaunchSettings("https://subrouter.example/v1", "route-token", configDir, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

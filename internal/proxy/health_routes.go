@@ -87,7 +87,7 @@ func (s Server) handleHealth(w http.ResponseWriter, request *http.Request) {
 	}
 	if s.overloadHeld != nil {
 		// Requests currently waiting out an overload on their own account.
-		payload["overload_retry_held"] = map[string]int64{"codex": s.overloadHeld.Load()}
+		payload["overload_retry_held"] = map[string]int64{"claude": s.claudeHeld.Load(), "codex": s.overloadHeld.Load()}
 	}
 	payload["recovery_counters"] = map[string]RecoveryCounters{"codex": s.recoveryCounters.snapshot(time.Now())}
 	writeJSON(w, payload)

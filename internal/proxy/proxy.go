@@ -904,7 +904,7 @@ func (s Server) proxyHandler() http.Handler {
 			usageRetryMaxAttempts = s.usageLimitRetryMaxAttempts(r.Context(), requestProvider)
 		}
 		usageFailoverInstalled := false
-		waits, waitLeads := roomWaitFor(requestProvider), false
+		waits, waitLeads := roomWaitOf(r, requestProvider), false
 		if retryPost && postReplayable {
 			requestMaxAttempts := replayablePostMaxAttempts
 			quotaRetryBudget := requestMaxAttempts - 1
@@ -1071,7 +1071,8 @@ func (s Server) proxyHandler() http.Handler {
 			// 503 to the decider, which read it as the box's pool being spent and
 			// ended the session's hold (P8). The Claude twin is
 			// targetedOverloadRetryTransport, below.
-			codexOverloadFailoverReady := !noRetry && (!forcedAccountSelection || targetAccountID != "") &&
+			// So does a pinned one that says for how long it waits.
+			codexOverloadFailoverReady := !noRetry && (!forcedAccountSelection || targetAccountID != "" || waits.asked) &&
 				requestProvider == accounts.ProviderCodex && azureCodexRequest(r.Method, r.URL.Path) &&
 				account.AuthMode == accounts.AuthModeOAuth && boundLease == nil && s.CredentialBroker == nil
 			if codexOverloadFailoverReady {
@@ -1111,11 +1112,16 @@ func (s Server) proxyHandler() http.Handler {
 			}
 			// A targeted turn (PATCHES §31) has no usage failover -- it would
 			// substitute an account -- but keeps the same-account overload retry
-			// that the failover carries for every other Claude turn. It wraps the
+			// that the failover carries for every other Claude turn, and so does one
+			// that its client pins and has wait for room. It wraps the
 			// built stack, so each of its retries is a physical attempt through
 			// the layers below (admission, in-flight accounting, error events).
-			if !installUsageFailover && targetAccountID != "" && requestProvider == accounts.ProviderClaude && !noRetry {
+			if installUsageFailover {
+				waitLeads = waitLeads || waits.leads && requestProvider == accounts.ProviderClaude
+			} else if (targetAccountID != "" || forcedAccountSelection && waits.asked) && requestProvider == accounts.ProviderClaude && !noRetry {
+				waitLeads = waits.asked
 				transport = targetedOverloadRetryTransport{
+					waits:   waits,
 					base:    transport,
 					logger:  s.Logger,
 					agent:   sessionAgentType,

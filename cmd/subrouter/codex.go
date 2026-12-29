@@ -19,6 +19,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -48,11 +49,13 @@ func codex(args []string) error {
 		own = len(args)
 	}
 	args = append(slices.DeleteFunc(slices.Clone(args[:own]), func(arg string) bool { return arg == "--no-goal-resume" }), args[own:]...)
-	// Upstream's --persist-capacity (#382) and --retry-interval /
-	// --retry-max-wait (#389) launcher flags, and the autonomous retry
-	// policy it sends by default (#505), are not part of this fork: the
-	// daemon does not port persist mode, the X-Subrouter-Retry header or
-	// autonomous retry (PATCHES §27).
+	args, waits, err := takeRetryFlags(args)
+	if err != nil {
+		return err
+	}
+	if own := slices.Index(args, persistCapacityFlag); own >= 0 && !slices.Contains(args[:own], "--") {
+		args, waits = slices.Delete(slices.Clone(args), own, own+1), append(waits, [2]string{proxy.CapacityRetryHeader, "persist"})
+	}
 	if !codexInvocationUsesSubrouter(args) {
 		if accountOptions.requested() {
 			fmt.Fprintf(os.Stderr, "%s: --account ignored; this Codex command does not route model traffic\n", programBase())
@@ -128,7 +131,7 @@ func codex(args []string) error {
 	}
 
 	sharedHome := ""
-	if settings.CodexSharedDaemon != "off" && codexSharedDaemonEligible(args, localTarget, userEmail, accountID) {
+	if settings.CodexSharedDaemon != "off" && len(waits) == 0 && codexSharedDaemonEligible(args, localTarget, userEmail, accountID) {
 		if sharedHome, err = prepareCodexSharedHomeForLaunch(baseURL); err != nil {
 			fmt.Fprintf(os.Stderr, "subrouter: cannot prepare the shared Codex home, starting Codex without its background server: %v\n", err)
 			sharedHome = ""
@@ -145,6 +148,9 @@ func codex(args []string) error {
 		// The provider lives in the shared home's config; any -c here would
 		// make Codex skip its background server again.
 		childArgs = sanitizeCodexRoutingArgs(args)
+	}
+	for _, header := range waits {
+		childArgs = appendCodexConfigBeforeTerminator(childArgs, []string{"-c", fmt.Sprintf("model_providers.subrouter.http_headers.%s=%q", header[0], header[1])})
 	}
 	// Only Codex's notify hook knows the id of the chat. A launch on the shared home has the hook from the home's config.
 	runsChat, storeDir, hooked := codexInvocationRunsChat(args), accounts.DefaultCodexStore().StoreDir(), false
@@ -174,6 +180,46 @@ func codex(args []string) error {
 	launcher := trustedCodexLauncher(programBase())
 	srRunner{program: launcher}.sayChatEnded(os.Stderr, running, runErr, launcher+" codex resume")
 	return runErr
+}
+
+const (
+	retryIntervalFlag   = "--retry-interval"
+	retryMaxWaitFlag    = "--retry-max-wait"
+	persistCapacityFlag = "--persist-capacity"
+)
+
+// takeRetryFlags takes the words out of a launch that say how its turns wait at their account while the provider has no room for them, but
+// none behind --, and returns the header that says so to the daemon, or none.
+func takeRetryFlags(args []string) (rest []string, header [][2]string, err error) {
+	var said []string
+	for i := 0; i < len(args); i++ {
+		name, value, joined := strings.Cut(args[i], "=")
+		if args[i] == "--" {
+			rest = append(rest, args[i:]...)
+			break
+		}
+		if name != retryIntervalFlag && name != retryMaxWaitFlag {
+			rest = append(rest, args[i])
+			continue
+		}
+		if !joined && i+1 < len(args) {
+			i++
+			value = args[i]
+		}
+		key, least := "interval", proxy.LeastRetryPause
+		if name == retryMaxWaitFlag {
+			key, least = "max-wait", time.Second
+		}
+		long, err := time.ParseDuration(strings.TrimSpace(value))
+		if err != nil || long < least || long > proxy.MostRetryWait {
+			return nil, nil, fmt.Errorf("%s takes a time from %s to %s, such as 2s or 20m, and not %q", name, least, config.Span{Duration: proxy.MostRetryWait}, value)
+		}
+		said = append(said, key+"="+long.String())
+	}
+	if len(said) > 0 {
+		header = append(header, [2]string{proxy.RetryHeader, strings.Join(said, ",")})
+	}
+	return rest, header, nil
 }
 
 // codexLaunchSettings is config.json as a launch goes by it. Upstream's sr read two of its settings in the shell of each launch, where no

@@ -30,7 +30,7 @@ The front runs inside the daemon on a machine with accounts, and alone on a mach
 
 The front tells a box for how long the account has put the turn off by now. For a minute the box says "later". Then it lets the chat go where there is room, and if nobody has any, the client gets the provider's refusal.
 
-Only the front waits, but for one thing: a turn for which a provider has no room is tried again by the daemon that has its account, since that costs nothing but time and keeps the cache. If somebody has set how long that may take (`capacity_wait`), the daemon leads: the front passes on what it ends with. Otherwise the front goes on after it, until its own 8 minutes are over. A box that placed the chat on another box names that box, even while it is away, and the front judges the silence itself.
+Only the front waits, but for one thing: a turn for which a provider has no room is tried again by the daemon that has its account, since that costs nothing but time and keeps the cache. If somebody has said how long that may take (`capacity_wait`, `overload_wait`, or the header that `sr codex --retry-max-wait` and `sr claude --retry-max-wait` send), the daemon leads: the front passes on what it ends with. Otherwise the front goes on after it, until its own 8 minutes are over. A box that placed the chat on another box names that box, even while it is away, and the front judges the silence itself.
 
 A box that has no account for a chat names another box only to a machine without a daemon. Otherwise the daemon on the front's machine places the chat.
 

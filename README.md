@@ -777,6 +777,21 @@ machines cannot be reached, on every listener. If the wait ends without an
 answer, the client gets a 502 or 503 that Claude Code and Codex try again, with
 at most a minute in `Retry-After`, and the next try waits too.
 
+To have a turn wait at its account instead, also through a 529, say for how
+long. It is tried again after 1, 2, 4 and 8 seconds and then every 15, and what
+that wait ends with is its answer:
+
+```bash
+sr claude --retry-interval 2s --retry-max-wait 20m   # this launch
+sr config set overload_wait 20m                      # each Claude turn of this machine's accounts
+```
+
+Any client of this machine can send the same as the header `X-Subrouter-Retry:
+interval=2s,max-wait=20m`, either key alone too, for an hour at most. The word of a
+client on another machine counts after `sr config set clients_choose_waits on`.
+Claude Code ends a request itself after some minutes and sends it again, which
+begins a new wait.
+
 A session whose prompt cache is warm waits for the machine that has its account
 and goes nowhere else, so a short outage costs no cache. Once the cache is gone,
 an hour after the session's last answer, there is nothing left to wait for: the
@@ -784,10 +799,7 @@ session goes on at another machine, and on this one only when every other has no
 room or has been silent for a quarter of an hour. A session that asks for the
 five-minute cache waits five minutes. It stays where it went. A new session does
 not wait while anybody has room. [The front](docs/design/front.md) is one page
-about all of this. Upstream's 8-minute same-account ladder, its
-`SUBROUTER_CLAUDE_OVERLOAD_*` settings, the `X-Subrouter-Retry` header,
-`sr claude --retry-interval/--retry-max-wait` and its opt-in reroute are not
-part of this fork. If you really want to move a conversation, start or fork a
+about all of this. If you really want to move a conversation, start or fork a
 new session (it is placed fresh), or launch with
 `sr claude proxy --account <profile>`. Codex capacity errors follow a
 different rule: such a turn may move to another Codex account

@@ -490,12 +490,14 @@ type targetedOverloadRetryTransport struct {
 	account string
 	pool    string // the quota that the turn spends (models.Pool)
 	budget  *attemptBudget
+	// waits is the wait that a client asks for whose turn is pinned.
+	waits roomWait
 	// sleep waits for the backoff; nil is a real timer (tests inject).
 	sleep func(context.Context, time.Duration) error
 }
 
 func (t targetedOverloadRetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	attemptReq := req
+	attemptReq, began := req, time.Now()
 	for retries := 0; ; retries++ {
 		response, err := t.base.RoundTrip(attemptReq)
 		if err != nil || req.GetBody == nil || req.Context().Err() != nil {
@@ -503,11 +505,14 @@ func (t targetedOverloadRetryTransport) RoundTrip(req *http.Request) (*http.Resp
 		}
 		// A 5xx that carries the rejected unified-status is the account out of
 		// quota, not overload: it passes through and is stamped refused.
+		wait, again := providerOverloadBackoff(response.Header, retries), retries < providerOverloadMaxRetries
+		if t.waits.asked {
+			wait, again = t.waits.claudePause(response.Header, retries, time.Since(began), time.Now())
+		}
 		if !claudeOverloadStatus(response.StatusCode) || claudeResponseRejectedForPool(response.Header, t.pool) ||
-			retries >= providerOverloadMaxRetries || !t.budget.consume() {
+			!again || !t.waits.asked && !t.budget.consume() {
 			return response, nil
 		}
-		wait := providerOverloadBackoff(response.Header, retries)
 		if t.logger != nil {
 			t.logger.Warn("retrying targeted turn after provider overload on the same account",
 				"agent", t.agent, "session", t.session, "account", t.account,

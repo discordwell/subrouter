@@ -99,9 +99,15 @@ const claudeProfileReconcileTimeout = 3 * time.Minute
 var verifyClaudeSetupToken = claude.VerifySetupToken
 
 func (r srRunner) claude(ctx context.Context, args []string) error {
-	// Upstream's --retry-interval/--retry-max-wait (#389) send an
-	// X-Subrouter-Retry header the daemon here does not honor: the Claude
-	// 8-minute ladder and the header are not ported (PATCHES §27, §58).
+	if claudeLaunchesAgent(args) {
+		rest, waits, err := takeRetryFlags(args)
+		if err != nil {
+			return err
+		}
+		for _, header := range waits {
+			args, r.waits = rest, "\n"+header[0]+": "+header[1]
+		}
+	}
 	if len(args) > 0 && args[0] == "proxy-scope" {
 		return r.printClaudeProxyScope()
 	}
@@ -560,7 +566,7 @@ func (r srRunner) runProxyClaude(
 }
 
 func (r srRunner) launchProxyClaude(ctx context.Context, args []string, baseURL, proxyToken, configDir, accountID string) error {
-	settingsBody, err := proxyClaudeLaunchSettings(baseURL, proxyToken, configDir, accountID, r.beginsOn)
+	settingsBody, err := proxyClaudeLaunchSettings(baseURL, proxyToken, configDir, accountID, r.beginsOn, r.waits)
 	if err != nil {
 		return err
 	}
@@ -2085,14 +2091,15 @@ func claudeProxySessionKey() string {
 	return key
 }
 
-// proxyClaudeLaunchSettings has accountID as a pin, which no turn leaves, and beginsOn as the account that each chat begins on.
-func proxyClaudeLaunchSettings(baseURL, proxyToken, configDir, accountID, beginsOn string) ([]byte, error) {
+// proxyClaudeLaunchSettings has accountID as a pin, which no turn leaves, beginsOn as the account that each chat begins on, and waits as
+// the header of takeRetryFlags.
+func proxyClaudeLaunchSettings(baseURL, proxyToken, configDir, accountID, beginsOn, waits string) ([]byte, error) {
 	accountID = strings.TrimSpace(accountID)
 	if accountID != "" && !validClaudeProxyAccountID(accountID) {
 		return nil, fmt.Errorf("encode Claude proxy launch settings: invalid forced account ID")
 	}
 	baseURL = strings.TrimSuffix(strings.TrimRight(baseURL, "/"), "/v1")
-	customHeaders := "X-Subrouter-Agent: claude"
+	customHeaders := "X-Subrouter-Agent: claude" + waits
 	if client := srClientName(); client != "" {
 		customHeaders += "\n" + clientNameHeader + ": " + client
 	}

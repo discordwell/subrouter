@@ -377,7 +377,8 @@ func (c *socketRelay) pausing(e codexEvent) error {
 func (c *socketRelay) noRoom(e codexEvent) error {
 	model, tier, config := c.model(), c.turns.currentTier(), c.CodexOverloadFailover
 	size, reason := c.turns.inputTokenEstimate(), codexCapacityReason(e.body, "websocket")
-	kept := config.failoverKeepsAccount(size) || config != nil && config.Enabled && !config.enabled() // by codex_moves_at_capacity
+	wait := roomWaitOf(c.r, c.account.Provider)
+	kept := wait.asked || config.failoverKeepsAccount(size) || config != nil && config.Enabled && !config.enabled() // by codex_moves_at_capacity
 	moves := config.enabled() && !kept
 	mark := func() {
 		if moves {
@@ -397,7 +398,7 @@ func (c *socketRelay) noRoom(e codexEvent) error {
 		c.warn("codex websocket turn hit a capacity error; retrying in another region behind the open client socket")
 		return errCodexWebSocketTurnRetry
 	case kept:
-		if after, ok := c.stays(e, reason, size); ok {
+		if after, ok := c.stays(e, reason, size, wait); ok {
 			c.codexCapacity.count(triedThereAgain)
 			return sendAgain{after: after}
 		}
@@ -413,17 +414,17 @@ func (c *socketRelay) noRoom(e codexEvent) error {
 
 // stays is when a chat that keeps its account asks it once more, for as long as over HTTP
 // (codexOverloadFailoverTransport.planStayRetry).
-func (c *socketRelay) stays(e codexEvent, reason string, size int64) (after time.Duration, ok bool) {
-	config, wait := c.CodexOverloadFailover, roomWaitFor(c.account.Provider)
+func (c *socketRelay) stays(e codexEvent, reason string, size int64, wait roomWait) (after time.Duration, ok bool) {
+	config := c.CodexOverloadFailover
 	after = config.stayDelay(c.tries, wait)
-	if c.tries == 0 && config.enabled() {
+	if c.tries == 0 && config.failoverKeepsAccount(size) {
 		c.logFailoverKeptAccount("websocket", c.agent, c.session, c.account.ID, size)
 	}
 	if !e.poolFailed() || time.Since(c.turns.turnSent())+after > c.codexCapacityBudget(true, wait) {
 		return 0, false
 	}
 	if c.unhold == nil {
-		c.unhold = c.enterOverloadHold()
+		c.unhold = c.enterOverloadHold(accounts.ProviderCodex)
 	}
 	c.warn("retrying codex request after capacity failure", "transport", "websocket", "reason", reason, "attempt", c.tries+2, "gap", after.String())
 	return after, true

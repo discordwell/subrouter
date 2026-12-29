@@ -121,6 +121,11 @@ func (s Server) fronted(next http.Handler) http.Handler {
 			dropAccountSelectors(r.Header)
 			r.Header.Set(relay.HideHeader, "1")
 		}
+		if !choosesWaits(caller) { // another box would take this machine's word for it
+			for _, name := range []string{RetryHeader, CapacityRetryHeader, CapacityRetryBudgetHeader} {
+				r.Header.Del(name)
+			}
+		}
 		if name := statedClient(r); name != "" { // another box sees this one's token (PATCHES §166)
 			r.Header.Set(ClientNameHeader, name)
 		}

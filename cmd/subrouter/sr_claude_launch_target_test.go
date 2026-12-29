@@ -40,7 +40,7 @@ const deadServerURL = "http://127.0.0.1:1"
 // a flag or a name past the daemon, and merges without a conflict (f39439a).
 func TestSRClaudeStartsOnTheLocalPool(t *testing.T) {
 	for _, boxed := range []bool{false, true} {
-		for _, args := range [][]string{nil, {"--model", "opus"}, {"work", "-p", "hi"}} {
+		for _, args := range [][]string{nil, {"--model", "opus"}, {"work", "-p", "hi"}, {"--retry-interval", "2s", "--retry-max-wait=20m"}} {
 			t.Run(fmt.Sprintf("a box %v %q", boxed, args), func(t *testing.T) {
 				sandboxHostConfig(t)
 				local := healthServer(t, http.StatusOK)
@@ -64,6 +64,9 @@ func TestSRClaudeStartsOnTheLocalPool(t *testing.T) {
 				headers := "X-Subrouter-Agent: claude"
 				if len(args) == 3 { // a name says where the chats begin, and pins nothing
 					headers += "\nX-Subrouter-Preferred-Account-ID: work"
+					if args[0] != "work" {
+						headers = "X-Subrouter-Agent: claude\nX-Subrouter-Retry: interval=2s,max-wait=20m0s"
+					}
 				}
 				if address, _ := env["ANTHROPIC_BASE_URL"].(string); !sameEndpoint(address, local.URL) || env["ANTHROPIC_CUSTOM_HEADERS"] != headers {
 					t.Fatalf("launched with %v, want the local daemon %s and %q", env, local.URL, headers)

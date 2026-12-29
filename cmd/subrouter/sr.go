@@ -80,6 +80,8 @@ type srRunner struct {
 	launch launchNote
 	// beginsOn is the account that this launch's chats begin on, "" for whichever the pool chooses (claudeWish).
 	beginsOn string
+	// waits is the header by which this launch says how its turns wait for room (takeRetryFlags), "" for none.
+	waits string
 	// cloudLoginPollInterval spaces cmux.com approval polls. Zero uses
 	// srCloudLoginPollInterval; tests shorten it.
 	cloudLoginPollInterval time.Duration

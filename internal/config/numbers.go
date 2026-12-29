@@ -40,6 +40,8 @@ var Numbers = []Number{
 	{"capacity_keeps_over", 32_000, 1, 1_000_000_000, "the tokens of input over which it keeps its account, since a move has all of them read again; a shorter one goes to another account"},
 	{"capacity_accounts", 3, 1, 1000, "how many other accounts such a shorter one tries"},
 	{"capacity_mark", Span{2 * time.Minute}, Span{time.Second}, Span{24 * time.Hour}, "how long an account comes last for a model that had no room there, where OpenAI names no time"},
+	{"overload_wait", Span{}, Span{time.Second}, Span{24 * time.Hour}, "how long a Claude turn waits at its account while Anthropic is overloaded (529 or 5xx); without it two quick tries, and after that Claude Code tries again by itself"},
+	{"overload_pause", Span{15 * time.Second}, Span{500 * time.Millisecond}, Span{time.Hour}, "the pause between its tries, after a few shorter ones, where a Claude turn waits so"},
 	{"memory", Size(0), Size(64 << 20), Size(1 << 40), "the daemon's memory; without it 60% of a Linux machine's, and no limit on a Mac"},
 	{"accounts.<name>.keep", 0.0, 0.001, 0.99, "the share of its week that an account keeps for you, until the last day"},
 	{"accounts.<name>.turns", 0, 1, 1000, "turns_per_account for this account alone"},
@@ -58,6 +60,9 @@ type Rules struct {
 	// CodexMovesAtCapacity is whether a short Codex turn goes to another account while OpenAI has no room for its model: "off" has every turn
 	// wait on its own (capacity_wait). The owner, 2026-09-28: "ship it on".
 	CodexMovesAtCapacity string `json:"codex_moves_at_capacity,omitempty"`
+	// ClientsChooseWaits is whose word on how long a turn waits for room counts, as `sr codex --retry-max-wait` sends it: "" that of this
+	// machine's programs and of other daemons, "on" everybody's, "off" nobody's. A turn that waits holds a place at its account for so long.
+	ClientsChooseWaits string `json:"clients_choose_waits,omitempty"`
 	// BedrockHourCache is whether what goes to Bedrock without a word on the time of its cache asks for an hour: "off" leaves it at five minutes.
 	BedrockHourCache string `json:"bedrock_hour_cache,omitempty"`
 	// The numbers.
@@ -74,6 +79,8 @@ type Rules struct {
 	CapacityKeepsOver   int     `json:"capacity_keeps_over,omitempty"`
 	CapacityAccounts    int     `json:"capacity_accounts,omitempty"`
 	CapacityMark        Span    `json:"capacity_mark,omitzero"`
+	OverloadWait        Span    `json:"overload_wait,omitzero"`
+	OverloadPause       Span    `json:"overload_pause,omitzero"`
 }
 
 // Pays is whether a turn may cost money by use once nothing else has room. hasPlan says whether any machine has a plan of its provider.
