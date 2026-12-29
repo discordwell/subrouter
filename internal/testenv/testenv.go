@@ -176,22 +176,27 @@ var reservedAddresses sync.Map
 // listener that a test opens later, or closes and opens again. The port is
 // below the ones that the kernel gives to a socket that asks for any port
 // (32768 and up on Linux, 49152 and up on macOS), so neither another listener
-// nor an outgoing connection can be given it in between.
+// nor an outgoing connection can be given it in between. Another run of tests
+// on this machine sees that it is taken by the UDP socket on the same number:
+// five at once met on one in 15 of 90 runs (2026-12-29).
 func ReserveAddress(t testing.TB) string {
 	t.Helper()
-	const lowest, ports = 20000, 10000
+	const lowest, ports = 10000, 10000 // cmd/subrouter and internal/edge begin at 20000
 	for range 100 {
 		address := net.JoinHostPort("127.0.0.1", strconv.Itoa(lowest+rand.IntN(ports)))
-		listener, err := net.Listen("tcp", address)
+		mark, err := net.ListenPacket("udp", address)
 		if err != nil {
 			continue
 		}
-		if err := listener.Close(); err != nil {
-			t.Fatal(err)
+		listener, err := net.Listen("tcp", address)
+		if err == nil {
+			err = listener.Close()
 		}
-		if _, taken := reservedAddresses.LoadOrStore(address, true); taken {
+		if _, taken := reservedAddresses.LoadOrStore(address, true); err != nil || taken {
+			_ = mark.Close()
 			continue
 		}
+		t.Cleanup(func() { _ = mark.Close() })
 		return address
 	}
 	t.Fatalf("found no free loopback port from %d to %d", lowest, lowest+ports-1)
