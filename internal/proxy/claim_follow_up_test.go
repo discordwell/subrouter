@@ -132,7 +132,8 @@ func TestAfterAClaimTheAccountIsReadAsSoonAsItMayBe(t *testing.T) {
 						postClaudeReset(t, http.HandlerFunc(server.handleClaudeReset), oneCallClaim)
 					}
 					if !codex {
-						if row, board := claimRows(t, server)[id], poolRowsOf(t, server)[id]; !row.ResetsFromClaim || !board.ResetsFromClaim || *row.ComplimentaryReset.Remaining != 1 {
+						board := poolRowsOf(t, server)[id] // which nobody has read since the claim
+						if row := claimRows(t, server)[id]; !row.ResetsFromClaim || !board.ResetsFromClaim || *row.ComplimentaryReset.Remaining != 1 {
 							t.Errorf("after the claim the row says %+v, and the pool page %v, want one reset left, by the claim", row, board.ResetsFromClaim)
 						}
 					}
@@ -199,7 +200,7 @@ func TestAfterARedeemTheRowGoesByTheNewestReading(t *testing.T) {
 	credits := heldCodexCredits("credit-0", "credit-1")
 	f := newCodexClaimFake(t, map[string]*codexClaimAccount{heldCodex: {used: 100, credits: credits}})
 	list := f.server.AccountRef.sharedHeldResets()
-	f.server.readCodexResetExpiries(t.Context(), list, time.Now())
+	f.server.readDueCodexCredits(t.Context(), time.Now())
 	list.reads.Wait()
 	if result := f.byHand(nil); !result.Reset {
 		t.Fatalf("the redeem came to %+v", result)
