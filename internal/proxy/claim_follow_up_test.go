@@ -98,11 +98,11 @@ func TestAfterAClaimTheAccountIsReadAsSoonAsItMayBe(t *testing.T) {
 		first, last time.Duration
 		most        int // reads
 	}{
-		"it is busy":                           {does: until(80*time.Second, "busy"), first: 90 * time.Second, last: 2 * time.Minute, most: 2},
-		"it is busy, and somebody looks later": {does: until(80*time.Second, "busy"), looks: 100 * time.Second, first: 90 * time.Second, last: 2 * time.Minute, most: 2},
-		"nobody answers for ten minutes":       {does: until(10*time.Minute, "gone"), first: 10 * time.Minute, last: 20 * time.Minute, most: 9},
-		"nobody answers any more":              {does: until(notYet, "gone"), first: notYet, last: notYet, most: 20},
-		"it cannot read them for ten minutes":  {does: until(10*time.Minute, "cannot read them"), first: 10 * time.Minute, last: 20 * time.Minute, most: 9},
+		"it is busy, and somebody looks at once":                               {does: until(80*time.Second, "busy"), looks: 5 * time.Second, first: 90 * time.Second, last: 2 * time.Minute, most: 2},
+		"it is busy, and somebody looks later":                                 {does: until(80*time.Second, "busy"), looks: 100 * time.Second, first: 90 * time.Second, last: 2 * time.Minute, most: 2},
+		"nobody answers for ten minutes":                                       {does: until(10*time.Minute, "gone"), first: 10 * time.Minute, last: 20 * time.Minute, most: 9},
+		"nobody answers any more":                                              {does: until(notYet, "gone"), first: notYet, last: notYet, most: 20},
+		"it cannot read them for ten minutes":                                  {does: until(10*time.Minute, "cannot read them"), first: 10 * time.Minute, last: 20 * time.Minute, most: 9},
 		"it names no resets, and is busy when it is asked as Claude Code asks": {does: ownBusy, refresh: 40 * time.Second, first: 90 * time.Second, last: 3 * time.Minute, most: 3},
 		"it names no resets, and is busy for somebody who looks": {refresh: 4 * time.Second, first: 90 * time.Second, last: 3 * time.Minute, most: 3, does: func(since time.Duration, _ bool) string {
 			if since < time.Second {
@@ -112,7 +112,7 @@ func TestAfterAClaimTheAccountIsReadAsSoonAsItMayBe(t *testing.T) {
 		}},
 	} {
 		for _, codex := range []bool{false, true} {
-			if codex && name != "it is busy" {
+			if codex && name != "it is busy, and somebody looks at once" {
 				continue // the same code reads again for both
 			}
 			t.Run(fmt.Sprintf("%s, Codex %v", name, codex), func(t *testing.T) {
