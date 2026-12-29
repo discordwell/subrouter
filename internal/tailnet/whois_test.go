@@ -2,124 +2,55 @@ package tailnet
 
 import (
 	"context"
-	"errors"
+	"os"
+	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 )
 
-type fakeRunner struct {
-	mu     sync.Mutex
-	calls  int
-	output string
-	err    error
-	args   []string
-}
-
-func (f *fakeRunner) Output(_ context.Context, _ string, args ...string) ([]byte, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.calls++
-	f.args = args
-	if f.err != nil {
-		return nil, f.err
-	}
-	return []byte(f.output), nil
-}
-
-const userWhois = `{
-  "Node": {"Name": "laptop-2.example.ts.net.", "Tags": null},
-  "UserProfile": {"LoginName": "lawrence@manaflow.ai", "DisplayName": "Lawrence Chen"}
-}`
-
-const taggedWhois = `{
-  "Node": {"Name": "mac-mini.example.ts.net.", "Tags": ["tag:dev-workstation"]},
-  "UserProfile": {"LoginName": "tagged-devices", "DisplayName": "Tagged Devices"}
-}`
-
-func newTestResolver(runner commandRunner) *Resolver {
-	return &Resolver{
-		CLIPath: "tailscale",
-		Timeout: time.Second,
-		TTL:     30 * time.Second,
-		runner:  runner,
-		now:     time.Now,
-		entries: map[string]cacheEntry{},
-	}
-}
-
-func TestLookupReturnsUserIdentity(t *testing.T) {
-	runner := &fakeRunner{output: userWhois}
-	identity, ok := newTestResolver(runner).Lookup(context.Background(), "100.82.214.112:52344")
-	if !ok {
-		t.Fatal("expected the peer to resolve")
-	}
-	if identity.LoginName != "lawrence@manaflow.ai" {
-		t.Fatalf("login = %q", identity.LoginName)
-	}
-	// The trailing dot in a MagicDNS name is noise in logs.
-	if identity.NodeName != "laptop-2.example.ts.net" {
-		t.Fatalf("node = %q", identity.NodeName)
-	}
-	// whois takes the bare address; the port must be stripped before the call.
-	if got := strings.Join(runner.args, " "); got != "whois --json 100.82.214.112" {
-		t.Fatalf("args = %q", got)
-	}
-}
-
-// A peer that is not on the tailnet is a normal answer, not an error, and must
-// never resolve to an identity.
-func TestLookupRejectsNonTailnetPeer(t *testing.T) {
-	for name, runner := range map[string]*fakeRunner{
-		"command fails": {err: errors.New("no peer")},
-		"empty profile": {output: `{"Node":{"Name":"x"},"UserProfile":{"LoginName":""}}`},
-		"garbage":       {output: "not json"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			if _, ok := newTestResolver(runner).Lookup(context.Background(), "203.0.113.7:9000"); ok {
-				t.Fatal("expected the peer to be rejected")
-			}
-		})
-	}
-}
-
-func TestAuthorizerEnforcesUserAndTagAllowlists(t *testing.T) {
-	for name, tc := range map[string]struct {
-		whois string
-		users []string
-		tags  []string
-		want  bool
+// Who may use a daemon that goes by the tailnet: whoever `tailscale whois` names, and with a list only who is on it. Nobody gets
+// in by an error of any kind, and nobody when the mode is off.
+func TestWhoIsLetInByTheTailnet(t *testing.T) {
+	const (
+		person = `{"Node":{"Name":"laptop.example.ts.net.","Tags":null},"UserProfile":{"LoginName":"alice@example.com"}}`
+		tagged = `{"Node":{"Name":"box.example.ts.net.","Tags":["tag:dev"]},"UserProfile":{"LoginName":"tagged-devices"}}`
+	)
+	alice, bob, dev, ci := []string{"alice@example.com"}, []string{"bob@example.com"}, []string{"dev"}, []string{"tag:ci"}
+	for _, c := range []struct {
+		says        string // what tailscale prints. It fails when that is empty
+		users, tags []string
+		as          string // who is let in, or ""
 	}{
-		"matching user":                 {whois: userWhois, users: []string{"lawrence@manaflow.ai"}, want: true},
-		"other user":                    {whois: userWhois, users: []string{"austin@manaflow.ai"}, want: false},
-		"matching tag":                  {whois: taggedWhois, tags: []string{"tag:dev-workstation"}, want: true},
-		"tag without prefix":            {whois: taggedWhois, tags: []string{"dev-workstation"}, want: true},
-		"other tag":                     {whois: taggedWhois, tags: []string{"tag:ci"}, want: false},
-		"user list rejects tagged node": {whois: taggedWhois, users: []string{"lawrence@manaflow.ai"}, want: false},
+		{person, nil, nil, "laptop.example.ts.net (alice@example.com)"},
+		{person, alice, nil, "laptop.example.ts.net (alice@example.com)"},
+		{person, bob, dev, ""},
+		{tagged, nil, dev, "box.example.ts.net (tag:dev)"},
+		{tagged, nil, []string{"tag:dev"}, "box.example.ts.net (tag:dev)"},
+		{tagged, alice, ci, ""},
+		{"", nil, nil, ""},
+		{"not json", nil, nil, ""},
+		{`{"Node":{"Name":"x"},"UserProfile":{"LoginName":""}}`, nil, nil, ""},
 	} {
-		t.Run(name, func(t *testing.T) {
-			authorizer := &Authorizer{
-				Resolver: newTestResolver(&fakeRunner{output: tc.whois}),
-				Users:    tc.users,
-				Tags:     tc.tags,
-			}
-			_, ok := authorizer.Authorize(context.Background(), "100.64.0.5:1")
-			if ok != tc.want {
-				t.Fatalf("authorized = %v, want %v", ok, tc.want)
-			}
-		})
+		cli, asked := filepath.Join(t.TempDir(), "tailscale"), filepath.Join(t.TempDir(), "asked")
+		script := "#!/bin/sh\necho \"$*\" > '" + asked + "'\n[ -n '" + c.says + "' ] && echo '" + c.says + "'\n"
+		if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		resolver, err := NewResolver(cli)
+		if err != nil {
+			t.Fatal(err)
+		}
+		who, ok := (&Authorizer{Resolver: resolver, Users: c.users, Tags: c.tags}).Authorize(context.Background(), "100.64.0.5:52344")
+		if ok != (c.as != "") || ok && who.String() != c.as {
+			t.Errorf("%s with the users %v and tags %v: let in %v as %s, want %q", c.says, c.users, c.tags, ok, who, c.as)
+		}
+		if got, _ := os.ReadFile(asked); strings.TrimSpace(string(got)) != "whois --json 100.64.0.5" {
+			t.Errorf("tailscale was asked %q", got)
+		}
 	}
-}
-
-// A nil authorizer must never authorize, so a disabled mode cannot become an
-// accidental bypass.
-func TestNilAuthorizerDeniesEverything(t *testing.T) {
-	var authorizer *Authorizer
-	if _, ok := authorizer.Authorize(context.Background(), "100.82.214.112:1"); ok {
-		t.Fatal("a nil authorizer must deny")
-	}
-	if _, ok := (&Authorizer{}).Authorize(context.Background(), "100.82.214.112:1"); ok {
-		t.Fatal("an authorizer without a resolver must deny")
+	for _, off := range []*Authorizer{nil, {}} {
+		if _, ok := off.Authorize(context.Background(), "100.64.0.5:1"); ok {
+			t.Errorf("%+v lets somebody in", off)
+		}
 	}
 }

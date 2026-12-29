@@ -4,6 +4,8 @@ import (
 	"math"
 	"testing"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/models"
 )
 
 const (
@@ -100,7 +102,9 @@ func TestAPageAddsUpTheDaysOfAWeekAtEachDaysPrice(t *testing.T) {
 	if len(page.Lines) != 2 || page.Lines[0].Turns != 2 || page.Lines[1].Turns != 2 {
 		t.Fatalf("the page has %d lines, want one for October 4 and 5 and one from the 7th on", len(page.Lines))
 	}
-	if last := ReportOf(page, nil).Pools[0].Last.USD.Total; !close(last, 2*0.20+2*0.10) {
-		t.Errorf("the week cost %v, want each day at its own price", last)
+	before, _, _ := models.PriceOn("claude-sonnet-5-5", "2026-10-05")
+	after, _, _ := models.PriceOn("claude-sonnet-5-5", "2026-10-07")
+	if last := ReportOf(page, nil).Pools[0].Last.USD.Total; before == after || !close(last, 2*before.Read+2*after.Read) {
+		t.Errorf("the week cost %v, want each day at its own price: %v, then %v", last, before.Read, after.Read)
 	}
 }
