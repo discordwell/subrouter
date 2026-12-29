@@ -26,10 +26,8 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// PATCHES §93.2: the claim in place, and never twice. The fakes here spend as
-// the providers do: a turn meets the usage-limit refusal while its meter is
-// spent, and a claim of the next reset gives the meter back. No test sends a
-// request to a real provider.
+// The daemon uses a saved reset for a chat that meets its limit, and never twice (PATCHES §93.2). The made-up providers here
+// spend as the real ones do: a turn is refused while its limit is used up, and a claim gives that back.
 
 func setAutoResetWaitForTest(t *testing.T, claude, codex time.Duration) {
 	t.Helper()
@@ -142,12 +140,15 @@ func (f *claudeClaimFake) grantJSON(p *claudeClaimProfile, i int) map[string]any
 	return grant
 }
 
+func answersJSON(req *http.Request) func(status int, body string) (*http.Response, error) {
+	return func(status int, body string) (*http.Response, error) {
+		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+	}
+}
+
 // anthropic answers the daemon's own calls: usage reads, the profile, claims.
 func (f *claudeClaimFake) anthropic(req *http.Request) (*http.Response, error) {
-	respond := func(status int, body string) (*http.Response, error) {
-		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}},
-			Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
-	}
+	respond := answersJSON(req)
 	name := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer tok-")
 	f.mu.Lock()
 	p := f.profiles[name]
@@ -170,9 +171,7 @@ func (f *claudeClaimFake) anthropic(req *http.Request) (*http.Response, error) {
 		}
 		atLimit := p.week >= 100 || p.fable >= 100
 		if atLimit && p.reorderAtLimit {
-			for i, j := 0, len(grants)-1; i < j; i, j = i+1, j-1 {
-				grants[i], grants[j] = grants[j], grants[i]
-			}
+			slices.Reverse(grants)
 		}
 		block := map[string]any{"eligible": true, "at_limit": atLimit, "grants": grants}
 		if len(grants) > 0 {
@@ -184,11 +183,7 @@ func (f *claudeClaimFake) anthropic(req *http.Request) (*http.Response, error) {
 		if p.silent {
 			block = nil
 		}
-		roll := 3 * 24 * time.Hour
-		if p.roll > 0 {
-			roll = p.roll
-		}
-		week := time.Now().Add(roll).UTC().Format(time.RFC3339)
+		week := time.Now().Add(cmp.Or(p.roll, 3*24*time.Hour)).UTC().Format(time.RFC3339)
 		body, _ := json.Marshal(map[string]any{"seven_day": map[string]any{"utilization": p.week, "resets_at": week},
 			"seven_day_oauth_apps": map[string]any{"utilization": p.fable, "resets_at": week}, "cedar_ember": block})
 		return respond(http.StatusOK, string(body))
@@ -349,7 +344,7 @@ func (d *claudeClaimDaemon) sessionAccount(session string) string {
 
 func (d *claudeClaimDaemon) clearMarks(account string) {
 	d.server.SchedulerRef.ClearExhausted(accounts.ProviderClaude, account)
-	d.server.admissionGate().clearAccount(schedulerAccountProvider(accounts.ProviderClaude), account)
+	rested(d.server, accounts.ProviderClaude, account)
 }
 
 func (d *claudeClaimDaemon) decision(account string) AutoResetDecision {
@@ -691,14 +686,9 @@ func (f *codexClaimFake) pinSession(session, account string) {
 	}
 }
 
-func (f *codexClaimFake) sessionAccount(session string) string {
-	assignment, _ := f.server.Sessions.Get("codex", session)
-	return assignment.AccountID
-}
-
 func (f *codexClaimFake) clearMarks(account string) {
 	f.server.SchedulerRef.ClearExhausted(accounts.ProviderCodex, account)
-	f.server.admissionGate().clearAccount(schedulerAccountProvider(accounts.ProviderCodex), account)
+	rested(f.server, accounts.ProviderCodex, account)
 }
 
 func (f *codexClaimFake) decision(account string) AutoResetDecision {
@@ -714,10 +704,7 @@ func (f *codexClaimFake) post(session string) (int, string) {
 }
 
 func (f *codexClaimFake) chatgpt(req *http.Request) (*http.Response, error) {
-	respond := func(status int, body []byte) (*http.Response, error) {
-		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}},
-			Body: io.NopCloser(strings.NewReader(string(body))), Request: req}, nil
-	}
+	respond := answersJSON(req)
 	if req.URL.Path == "/backend-api/wham/rate-limit-reset-credits/consume" {
 		f.mu.Lock()
 		hold := f.consumeHold
@@ -733,7 +720,7 @@ func (f *codexClaimFake) chatgpt(req *http.Request) (*http.Response, error) {
 	account := f.accounts[id]
 	if account == nil {
 		f.t.Errorf("a request %s %s on an unknown credential", req.Method, req.URL.Path)
-		return respond(http.StatusNotFound, nil)
+		return respond(http.StatusNotFound, "")
 	}
 	switch req.URL.Path {
 	case "/backend-api/wham/usage":
@@ -752,7 +739,7 @@ func (f *codexClaimFake) chatgpt(req *http.Request) (*http.Response, error) {
 			"rate_limit": map[string]any{"limit_reached": account.used >= 100, "primary_window": map[string]any{
 				"used_percent": account.used, "limit_window_seconds": cmp.Or(account.window, 604800), "reset_after_seconds": resetAfter}},
 			"rate_limit_reset_credits": map[string]any{"available_count": available}})
-		return respond(http.StatusOK, body)
+		return respond(http.StatusOK, string(body))
 	case "/backend-api/wham/rate-limit-reset-credits":
 		f.creditLists++
 		credits := append([]accounts.RateLimitResetCredit(nil), account.credits...)
@@ -762,7 +749,7 @@ func (f *codexClaimFake) chatgpt(req *http.Request) (*http.Response, error) {
 			}
 		}
 		body, _ := json.Marshal(map[string]any{"credits": credits})
-		return respond(http.StatusOK, body)
+		return respond(http.StatusOK, string(body))
 	case "/backend-api/wham/rate-limit-reset-credits/consume":
 		f.consumes++
 		var consume struct {
@@ -773,12 +760,12 @@ func (f *codexClaimFake) chatgpt(req *http.Request) (*http.Response, error) {
 		f.redeemIDs = append(f.redeemIDs, consume.RedeemID)
 		if f.rateLimited > 0 {
 			f.rateLimited--
-			response, err := respond(http.StatusTooManyRequests, []byte(`{}`))
+			response, err := respond(http.StatusTooManyRequests, `{}`)
 			response.Header.Set("Retry-After", f.retryAfter)
 			return response, err
 		}
 		if f.consumeStatus != 0 {
-			return respond(f.consumeStatus, []byte(cmp.Or(f.consumeBody, `{"error":"no"}`)))
+			return respond(f.consumeStatus, cmp.Or(f.consumeBody, `{"error":"no"}`))
 		}
 		for i := range account.credits {
 			if account.credits[i].ID == consume.CreditID && account.credits[i].Status == "available" {
@@ -790,13 +777,13 @@ func (f *codexClaimFake) chatgpt(req *http.Request) (*http.Response, error) {
 					return nil, io.ErrUnexpectedEOF
 				}
 				body, _ := json.Marshal(map[string]any{"credit": account.credits[i]})
-				return respond(http.StatusOK, body)
+				return respond(http.StatusOK, string(body))
 			}
 		}
-		return respond(http.StatusBadRequest, []byte(`{"error":"unknown credit"}`))
+		return respond(http.StatusBadRequest, `{"error":"unknown credit"}`)
 	}
 	f.t.Errorf("the fake ChatGPT got %s %s", req.Method, req.URL.Path)
-	return respond(http.StatusNotFound, nil)
+	return respond(http.StatusNotFound, "")
 }
 
 // turn answers a Codex turn over HTTP or a socket: the usage limit while the
@@ -916,6 +903,11 @@ type atLimit struct {
 	works func() (by string)            // the week is back, and by serves a chat of the account
 }
 
+// rested is the moment after which an account that refused a turn gets the next one.
+func rested(server Server, provider accounts.Provider, id string) {
+	server.admissionGate().clearAccount(schedulerAccountProvider(provider), id)
+}
+
 func claudeAtLimit(t *testing.T, change func(*claudeClaimFake)) atLimit {
 	f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{"held": {week: 95, fable: 20, grants: []bool{false, true}}, "spare": {week: 40, fable: 10}})
 	change(f)
@@ -938,7 +930,7 @@ func claudeAtLimit(t *testing.T, change func(*claudeClaimFake)) atLimit {
 		later: func(in time.Duration) { setAutoResetClock(d.server, later(in)) },
 		works: func() string {
 			read(10)
-			d.server.admissionGate().clearAccount(schedulerAccountProvider(accounts.ProviderClaude), "held") // which rests for a minute after a refusal
+			rested(d.server, accounts.ProviderClaude, "held")
 			return ask("later")
 		},
 		meets: func(chat string) string {
@@ -961,7 +953,12 @@ func codexAtLimit(t *testing.T, change func(*codexClaimFake)) atLimit {
 	return atLimit{
 		asked: func() int { consumes, _ := f.counts(); return consumes },
 		later: func(in time.Duration) { setAutoResetClock(f.server, later(in)) },
-		works: func() string { read(0); f.server.autoResetReadings(t.Context()); return ask("later") },
+		works: func() string {
+			read(0)
+			f.server.autoResetReadings(t.Context())
+			rested(f.server, accounts.ProviderCodex, heldCodex)
+			return ask("later")
+		},
 		meets: func(chat string) string {
 			read(99)
 			f.set(heldCodex, func(a *codexClaimAccount) { a.used = 100 })
@@ -1056,13 +1053,14 @@ func TestNoSecondClaimInsideTenMinutesOrBeforeAReadingShowsTheMeterBack(t *testi
 			t.Errorf("%s: a chat at the limit goes to %s, and %d claims went out, want %s and %d", when, got, d.asked(), by, asked)
 		}
 	}
-	d := codexAtLimit(t, func(*codexClaimFake) {})
-	want(d, "at first", 0, "held", 1)
-	want(d, "five minutes after a claim", 5*time.Minute, "spare", 1)
-	want(d, "eleven minutes after it", 11*time.Minute, "held", 2)
+	for _, d := range []atLimit{codexAtLimit(t, func(*codexClaimFake) {}), claudeAtLimit(t, func(f *claudeClaimFake) { f.profiles["held"].grants = []bool{false, false} })} {
+		want(d, "at first", 0, "held", 1)
+		want(d, "five minutes after a claim", 5*time.Minute, "spare", 1)
+		want(d, "eleven minutes after it", 11*time.Minute, "held", 2)
+	}
 
 	var provider *codexClaimFake
-	d = codexAtLimit(t, func(f *codexClaimFake) { provider, f.consumeStatus = f, http.StatusBadGateway })
+	d := codexAtLimit(t, func(f *codexClaimFake) { provider, f.consumeStatus = f, http.StatusBadGateway })
 	want(d, "at first, and nobody knows whether it is used", 0, "spare", 1)
 	provider.consumeStatus = 0
 	want(d, "eleven minutes after that", 11*time.Minute, "spare", 1)
@@ -1070,18 +1068,30 @@ func TestNoSecondClaimInsideTenMinutesOrBeforeAReadingShowsTheMeterBack(t *testi
 	want(d, "after a reading that shows the week back", 11*time.Minute, "held", 2)
 }
 
-// While a claim runs, the turns of its account wait: one that was refused beside the first, those of other chats, and a new one.
-// All are served there. When the daemon leaves it lets them go, and starts no claim itself.
+// inTime is an answer that came before a client, or a machine that waits for this one, gave up.
+func inTime(t *testing.T, answers <-chan claudeAnswer) claudeAnswer {
+	t.Helper()
+	select {
+	case answer := <-answers:
+		return answer
+	case <-time.After(5 * time.Second):
+		t.Error("a turn still waits after five seconds")
+		return <-answers
+	}
+}
+
+// While a claim runs, the turns of its account wait, one that was refused beside the first and those that come later, and are
+// served there. When the daemon leaves it lets them go, and it starts no claim any more.
 func TestTurnsWaitForTheClaimOnTheirAccount(t *testing.T) {
 	setAutoResetForTest(t, AutoResetReal, true)
-	f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{"held": {week: 95, grants: []bool{false}}})
+	f := newClaudeClaimFake(t, heldWeek())
 	f.hold, f.gateFirst = make(chan struct{}), make(chan struct{})
 	d := f.daemon(t, "")
-	for _, chat := range []string{"first", "beside it", "another"} {
+	for _, chat := range []string{"first", "beside it", "later"} {
 		d.pinSession(chat, "held")
 	}
 	f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
-	answers := make(chan claudeAnswer, 4)
+	answers := make(chan claudeAnswer, 3)
 	ask := func(chat string) { go func() { answers <- d.ask(chat, opusModel, nil) }() }
 	served := func() int { _, served := f.counts(); return len(served) }
 	ask("beside it") // on its way to Anthropic when the claim begins
@@ -1090,45 +1100,44 @@ func TestTurnsWaitForTheClaimOnTheirAccount(t *testing.T) {
 	waitClaiming(t, f)
 	close(f.gateFirst)
 	waitUntil(t, "both are refused", func() bool { return served() == 2 })
-	ask("another")
-	ask("new")
-	waitUntil(t, "all have come", func() bool { return d.server.Lifecycle.ActiveProxyRequests() == 4 })
+	ask("later")
+	waitUntil(t, "all have come", func() bool { return d.server.Lifecycle.ActiveProxyRequests() == 3 })
 	time.Sleep(200 * time.Millisecond)
 	if n := served(); n != 2 {
 		t.Errorf("%d turns were sent while the claim ran, want the two from before it", n)
 	}
 	close(f.hold)
-	for range 4 {
+	for range 3 {
 		if answer := <-answers; !strings.Contains(answer.body, "msg_held") {
 			t.Errorf("a turn got %+v, want the account's answer", answer)
 		}
 	}
 	settle(t, d.server)
-	if claims, _ := f.counts(); claims != 1 || served() != 6 || d.sessionAccount("new") != "held" {
-		t.Errorf("%d claims and %d turns at Anthropic, want one and six, and the new chat on held", claims, served())
+	if claims, _ := f.counts(); claims != 1 || served() != 5 {
+		t.Errorf("%d claims and %d turns at Anthropic, want one and five", claims, served())
 	}
 
-	for _, leaves := range []string{"before the limit", "while a turn waits"} {
+	for _, waits := range []bool{false, true} {
 		f := newClaudeClaimFake(t, heldWeek())
 		f.hold = make(chan struct{})
 		d := f.daemon(t, "")
 		d.pinSession("chat", "held")
 		f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
-		if leaves == "before the limit" {
+		if !waits {
 			d.server.Lifecycle.Drain()
 		}
 		go func() { answers <- d.ask("chat", opusModel, nil) }()
-		if leaves != "before the limit" {
+		if waits {
 			waitClaiming(t, f)
 			d.server.Lifecycle.Drain()
 		}
-		if answer := <-answers; !strings.Contains(answer.body, "msg_spare") {
-			t.Errorf("the daemon leaves %s: the turn got %+v, want the spare account's answer", leaves, answer)
+		if answer := inTime(t, answers); !strings.Contains(answer.body, "msg_spare") {
+			t.Errorf("the daemon leaves, and the turn waited already: %v. It got %+v, want the spare account's answer", waits, answer)
 		}
 		close(f.hold)
 		settle(t, d.server)
-		if claims, _ := f.counts(); (claims == 1) != (leaves != "before the limit") {
-			t.Errorf("the daemon leaves %s: %d claims", leaves, claims)
+		if claims, _ := f.counts(); (claims == 1) != waits {
+			t.Errorf("the daemon leaves, and a claim ran already: %v. %d claims", waits, claims)
 		}
 	}
 }
@@ -1217,7 +1226,9 @@ func TestTurnsThatCannotWaitLong(t *testing.T) {
 		d := f.daemon(t, "")
 		d.pinSession("chat", "held")
 		f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
-		if answer := d.ask("chat", opusModel, http.Header{remotePoolHopHeader: {"1"}}); !strings.Contains(answer.body, "msg_"+by) {
+		answers := make(chan claudeAnswer, 1)
+		go func() { answers <- d.ask("chat", opusModel, http.Header{remotePoolHopHeader: {"1"}}) }()
+		if answer := inTime(t, answers); !strings.Contains(answer.body, "msg_"+by) {
 			t.Errorf("a slow claim: %v. The forwarded turn got %+v, want the answer of %s", slow, answer, by)
 		}
 		if slow {

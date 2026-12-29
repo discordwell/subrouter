@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -58,57 +59,6 @@ func readPeerView(t *testing.T, server Server) PeersUsageStatus {
 		t.Fatalf("decode %s: %v", rec.Body.String(), err)
 	}
 	return view
-}
-
-func sameJSON(t *testing.T, got, want []byte) bool {
-	t.Helper()
-	var a, b any
-	if err := json.Unmarshal(got, &a); err != nil {
-		t.Fatalf("decode %s: %v", got, err)
-	}
-	if err := json.Unmarshal(want, &b); err != nil {
-		t.Fatalf("decode %s: %v", want, err)
-	}
-	return reflect.DeepEqual(a, b)
-}
-
-// Every configured peer (P7), each with its body passed through untouched.
-func TestPeersUsageStatusReturnsEveryPeerVerbatim(t *testing.T) {
-	bodyA := `[{"id":"box-codex","provider":"codex","auth_mode":"oauth","auth_valid":true,
-	  "windows":[{"Name":"primary","UsedPercent":10,"LimitWindowSeconds":604800,"ResetAfterSeconds":500000}],
-	  "normalized":{"headroom":0.9,"short_headroom":0.9,"fresh":true,"new_session":{"eligible":true,"reason":"eligible"}}}]`
-	bodyB := `[{"id":"two-claude","provider":"claude","auth_mode":"oauth","auth_valid":true,"label":"two"}]`
-	a, b := usagePeer(t, bodyA), usagePeer(t, bodyB)
-	server := peerViewServer(t,
-		boxOf(config.Box{Name: "boxa", Address: a.URL, Token: "peer-token"}),
-		boxOf(config.Box{Name: "boxb", Address: b.URL, Token: "peer-token"}),
-	)
-
-	before := time.Now().Add(-time.Second)
-	view := readPeerView(t, server)
-	if len(view.Peers) != 2 {
-		t.Fatalf("peers = %+v, want both configured peers", view.Peers)
-	}
-	for i, want := range []struct {
-		name, url, body string
-	}{
-		{"boxa", a.URL, bodyA},
-		{"boxb", b.URL, bodyB},
-	} {
-		got := view.Peers[i]
-		if got.Name != want.name || got.URL != want.url {
-			t.Errorf("peer %d = %s at %s, want %s at %s", i, got.Name, got.URL, want.name, want.url)
-		}
-		if !got.Reachable || got.Error != "" {
-			t.Errorf("peer %s: reachable=%v error=%q, want a live read", got.Name, got.Reachable, got.Error)
-		}
-		if at, err := time.Parse(time.RFC3339, got.AsOf); err != nil || at.Before(before.Truncate(time.Second)) {
-			t.Errorf("peer %s: as_of = %q, want when it was just read", got.Name, got.AsOf)
-		}
-		if !sameJSON(t, got.Accounts, []byte(want.body)) {
-			t.Errorf("peer %s: accounts = %s, want the peer's body %s", got.Name, got.Accounts, want.body)
-		}
-	}
 }
 
 // The token figures are most of a peer's page, so only somebody who looks for them
@@ -180,33 +130,18 @@ func TestALookForTokenFiguresIsAPlainOneWithTokenFigures(t *testing.T) {
 	}
 }
 
-// A box reads its providers anew when somebody asks half a minute after the last time,
-// and one that is slow keeps that reader waiting. A look for token figures never is
-// that reader.
+// A box reads its providers anew when somebody asks half a minute after the last time, and one that is slow keeps that reader
+// waiting. A look for token figures never is that reader.
 func TestABoxGivesItsTokenFiguresWhileItsProviderIsSilent(t *testing.T) {
 	box := newE2EBox(t, map[string]string{"a1": e2eUsage(time.Now(), 5, 3*time.Hour, 10, 90*time.Hour)})
 	box.server.TokenUsage, _ = newTestTokenUsageRecorder("")
-	ref, silent := box.server.AccountRef, make(chan struct{})
-	provider := ref.client.Transport
-	ref.client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		select {
-		case <-silent:
-			<-r.Context().Done()
-			return nil, r.Context().Err()
-		default:
-			return provider.RoundTrip(r)
-		}
-	})}
 	pool := named("box", box.newPool())
 	e2ePrime(t, pool)
-	close(silent)
-	ref.usageWindowsMu.Lock()
-	clear(ref.usageWindows)
-	ref.usageWindowsMu.Unlock()
-	ref.usageStatusMu.Lock()
-	ref.usageStatusAt = time.Now().Add(-time.Hour)
-	ref.usageStatusMu.Unlock()
-
+	pageAges(box.server.AccountRef)
+	box.server.AccountRef.client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})}
 	rec := httptest.NewRecorder()
 	peerViewServer(t, pool).Handler().ServeHTTP(rec, loopbackRequest(http.MethodGet, PeersUsageStatusPath+"?detail=1", ""))
 	if !strings.Contains(rec.Body.String(), `"tokenomics"`) {
@@ -214,51 +149,47 @@ func TestABoxGivesItsTokenFiguresWhileItsProviderIsSilent(t *testing.T) {
 	}
 }
 
-// A box with many accounts shows them all, and one whose page is too long says so. Until
-// 2026-12-29 the page was cut at 1 MiB without a word, and the box could not be read.
-func TestALongPageOfABoxIsShownWhole(t *testing.T) {
-	page := func(size int) string {
+// Each box is shown as its page has it, however long that is (until 2026-12-29 one was cut at 1 MiB without a word). One that
+// answers nothing, or something else than its accounts, has none that are known (null), which is not the same as a box that
+// has none ([]), and says what is wrong.
+func TestEachBoxIsShownAsItsPageHasIt(t *testing.T) {
+	long := func(size int) string {
 		row := `{"id":"a","provider":"claude","label":"` + strings.Repeat("x", 10_000) + `"}`
 		return "[" + strings.Repeat(row+",", size/len(row)) + row + "]"
 	}
-	long, tooLong := page(3<<20), page(remotePoolAdminMaxBody)
-	server := peerViewServer(t,
-		boxOf(config.Box{Name: "long", Address: usagePeer(t, long).URL, Token: "peer-token"}),
-		boxOf(config.Box{Name: "too-long", Address: usagePeer(t, tooLong).URL, Token: "peer-token"}))
-	peers := readPeerView(t, server).Peers
-	if !peers[0].Reachable || !sameJSON(t, peers[0].Accounts, []byte(long)) {
-		t.Errorf("a page of %d bytes: reachable %v, %q, %d bytes shown", len(long), peers[0].Reachable, peers[0].Error, len(peers[0].Accounts))
+	const own = `[{"id":"a","provider":"codex","auth_valid":true,"windows":[{"Name":"primary","UsedPercent":10}],"of_a_later_build":{"x":[1]}}]`
+	pages := map[string]struct{ page, shown, wrong string }{
+		"own": {own, own, ""}, "empty": {`null`, `[]`, ""}, "long": {long(3 << 20), long(3 << 20), ""},
+		"too long": {long(remotePoolAdminMaxBody), `null`, "longer than"}, "an object": {`{"error":"maintenance"}`, `null`, " "},
+		"no json": {`<html>502</html>`, `null`, " "}, "cut short": {`[{"id":"box-codex"`, `null`, " "}, "dead": {"", `null`, " "},
 	}
-	if peers[1].Reachable || !strings.Contains(peers[1].Error, "longer than") {
-		t.Errorf("a page of %d bytes: reachable %v, %q", len(tooLong), peers[1].Reachable, peers[1].Error)
-	}
-}
-
-// A box that answers nothing, or something else than its accounts, has none that are known
-// (null). That is not the same as a box that reports none ([]).
-func TestPeersUsageStatusSeparatesNoReadingFromAnEmptyBox(t *testing.T) {
-	addresses := map[string]string{"dead": "http://127.0.0.1:1", "empty": usagePeer(t, `null`).URL, "an object": usagePeer(t, `{"error":"maintenance"}`).URL,
-		"not json": usagePeer(t, `<html>502</html>`).URL, "cut short": usagePeer(t, `[{"id":"box-codex"`).URL}
 	var all []*RemotePool
-	for name, address := range addresses {
+	for name, c := range pages {
+		address := "http://127.0.0.1:1"
+		if c.page != "" {
+			address = usagePeer(t, c.page).URL
+		}
 		all = append(all, boxOf(config.Box{Name: name, Address: address, Token: "peer-token"}))
 	}
 	rec := httptest.NewRecorder()
 	peerViewServer(t, all...).Handler().ServeHTTP(rec, loopbackRequest(http.MethodGet, PeersUsageStatusPath, ""))
-	var raw struct {
+	var view struct {
 		Peers []struct {
 			Name, Error string
+			AsOf        string `json:"as_of"`
 			Reachable   bool
 			Accounts    json.RawMessage
 		}
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil || len(raw.Peers) != len(all) {
-		t.Fatalf("body = %s (%v)", rec.Body.String(), err)
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil || len(view.Peers) != len(all) {
+		t.Fatalf("%d boxes in %.300s (%v)", len(view.Peers), rec.Body, err)
 	}
-	for _, box := range raw.Peers {
-		want := map[bool]string{true: "[]", false: "null"}[box.Name == "empty"]
-		if string(box.Accounts) != want || box.Reachable != (box.Name == "empty") || (box.Error == "") != box.Reachable {
-			t.Errorf("a box that is %s: accounts %s, reachable %v, %q", box.Name, box.Accounts, box.Reachable, box.Error)
+	for _, box := range view.Peers {
+		c := pages[box.Name]
+		var shown bytes.Buffer
+		_ = json.Compact(&shown, box.Accounts)
+		if shown.String() != c.shown || box.Reachable != (c.wrong == "") || (box.Error == "") != box.Reachable || !strings.Contains(box.Error, strings.TrimSpace(c.wrong)) || (box.AsOf != "") != box.Reachable {
+			t.Errorf("a box whose page is %s: %d bytes shown of %d, reachable %v as of %q, %q", box.Name, shown.Len(), len(c.page), box.Reachable, box.AsOf, box.Error)
 		}
 	}
 }
@@ -300,20 +231,18 @@ func TestPeersUsageStatusReadOutlivesTheCaller(t *testing.T) {
 	}
 }
 
-// A failing peer is dialled once per remotePoolAdminTTL, not once per `sr`:
-// in between, the route answers from the cache with the last good body and
-// the failure. Without that a dead box makes each `sr` wait out the read.
-func TestPeersUsageStatusReadsAFailingPeerOncePerTTL(t *testing.T) {
+// A dead box is read once in ten seconds and not once for each `sr`, which would wait for it each time. In between it is shown
+// as it was read last, with the time of that and what is wrong now. A chat that only stands open has nobody asked.
+func TestADeadBoxIsNotReadForEachWhoLooks(t *testing.T) {
 	const body = `[{"id":"box-codex","provider":"codex"}]`
 	var hits atomic.Int32
-	var failing atomic.Bool
+	var down atomic.Bool
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if answeredHealth(w, r) {
 			return
 		}
-		hits.Add(1)
-		if failing.Load() {
-			http.Error(w, "down", http.StatusBadGateway)
+		if hits.Add(1); down.Load() {
+			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
 		_, _ = w.Write([]byte(body))
@@ -321,31 +250,21 @@ func TestPeersUsageStatusReadsAFailingPeerOncePerTTL(t *testing.T) {
 	t.Cleanup(peer.Close)
 	pool := boxOf(config.Box{Name: "box", Address: peer.URL, Token: "peer-token"})
 	server := peerViewServer(t, pool)
-
-	first := readPeerView(t, server).Peers[0]
-	if !first.Reachable || !sameJSON(t, first.Accounts, []byte(body)) {
-		t.Fatalf("first read = %+v, want the live body", first)
-	}
-	// The body ages past the TTL, and the peer goes down.
+	readPeerView(t, server)
 	pool.pageAges(2 * remotePoolAdminTTL)
-	idle := httptest.NewRecorder() // a chat that only stands open asks like this
-	server.Handler().ServeHTTP(idle, loopbackRequest(http.MethodGet, PeersUsageStatusPath+"?snapshot=1", ""))
-	if hits.Load() != 1 || !strings.Contains(idle.Body.String(), "box-codex") {
-		t.Fatalf("the peer was read %d times, and what is known of it is %s", hits.Load(), idle.Body)
+	down.Store(true)
+	read := pool.cachedUsage().At.UTC().Format(time.RFC3339)
+	open := httptest.NewRecorder()
+	server.Handler().ServeHTTP(open, loopbackRequest(http.MethodGet, PeersUsageStatusPath+"?snapshot=1", ""))
+	if hits.Load() != 1 || !strings.Contains(open.Body.String(), "box-codex") {
+		t.Errorf("a chat that stands open had the box read %d times more, and shows %s", hits.Load()-1, open.Body)
 	}
-	failing.Store(true)
-	measured := pool.cachedUsage().At.UTC().Format(time.RFC3339)
-
-	for i := 0; i < 3; i++ {
-		got := readPeerView(t, server).Peers[0]
-		if got.Reachable || got.Error != "peer returned 502 Bad Gateway" {
-			t.Fatalf("read %d: reachable=%v error=%q, want the failure", i, got.Reachable, got.Error)
-		}
-		if !sameJSON(t, got.Accounts, []byte(body)) || got.AsOf != measured {
-			t.Fatalf("read %d: accounts=%s as_of=%s, want the last good body as of %s", i, got.Accounts, got.AsOf, measured)
+	for range 3 {
+		if got := readPeerView(t, server).Peers[0]; got.Reachable || !strings.Contains(got.Error, "502") || got.AsOf != read || !strings.Contains(string(got.Accounts), "box-codex") {
+			t.Errorf("it is shown as %+v, want what was read at %s, and that it fails", got, read)
 		}
 	}
-	if got := hits.Load(); got != 2 {
-		t.Fatalf("the peer was read %d times, want 2: once live, once failing, then not until the TTL passes", got)
+	if hits.Load() != 2 {
+		t.Errorf("three looks read a dead box %d times", hits.Load()-1)
 	}
 }

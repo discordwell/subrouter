@@ -27,9 +27,6 @@ type claimRow struct {
 	Resets             []accounts.HeldReset             `json:"resets"`
 	ResetsFromClaim    bool                             `json:"resets_from_claim"`
 	NotReadSinceClaim  []string                         `json:"not_read_since_claim"`
-	Normalized         struct {
-		HeldWeek *float64 `json:"seconds_to_held_week_reset_expiry"`
-	} `json:"normalized"`
 }
 
 func (r claimRow) window(name string) (accounts.UsageWindow, bool) {
@@ -66,22 +63,6 @@ func claimRows(t *testing.T, server Server) map[string]claimRow {
 		out[row.ID] = row
 	}
 	return out
-}
-
-// wantBlockFromClaim checks a row that carries the block a week claim left:
-// one reset fewer, the Fable reset alone, no week hold, marked as from the
-// claim, and the resets list built from it with the same mark.
-func wantBlockFromClaim(t *testing.T, what string, row claimRow) {
-	t.Helper()
-	reset := row.ComplimentaryReset
-	if reset == nil || !reset.Known || reset.Remaining == nil || *reset.Remaining != 1 ||
-		!maps.Equal(reset.RemainingByKind, map[string]int{"fable": 1}) || reset.WeekHeldUntil != "" || !row.ResetsFromClaim {
-		t.Fatalf("%s: the row carries %+v (from the claim: %v); want one reset left, the Fable one, no week hold, marked as from the claim",
-			what, reset, row.ResetsFromClaim)
-	}
-	if len(row.Resets) != 1 || row.Resets[0].Kind != accounts.ResetKind("fable") || row.Resets[0].Count != 1 {
-		t.Fatalf("%s: the row lists %+v, want the Fable reset alone", what, row.Resets)
-	}
 }
 
 // replyHeaderDaemon is a daemon whose every answer to a turn carries header, as Anthropic's
