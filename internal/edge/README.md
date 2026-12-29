@@ -1,6 +1,8 @@
 # The net
 
-`go test ./internal/edge -timeout 30m` runs the whole program against made-up providers, and fails when a promise of [docs/design/promises.md](../../docs/design/promises.md) breaks. It reaches no real provider, login or daemon. A **story** is a fixed play with a tape. A **world** is a day made up from a number.
+`go test -short ./internal/edge` runs the whole program against made-up providers, and fails when a promise of [docs/design/promises.md](../../docs/design/promises.md) breaks. It reaches no real provider, login or daemon. A **story** is a fixed play with a tape. A **world** is a day made up from a number.
+
+With `-short` it plays in minutes what each push plays: every story but the long ones, and one world of each kind. Without it, and with `-timeout 60m`, it plays all of them, five worlds of each kind, and one of each kind twice. Each night `.github/workflows/big.yml` plays 25.
 
 On Linux the run needs a network of its own: `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
 
@@ -30,7 +32,9 @@ The judge looks at every turn and every login by itself. Call `s.judge.broke(pro
 | `s.lab.machine("mac")`, `.box()`, `s.lab.rented`, `.tunnelled` | a computer with a daemon; with a public door; one with a relay and no accounts; one with a plain tunnel |
 | `m.up()`, `restart`, `deploy`, `lid(d)`, `leaves()` | starts, starts anew, is updated under its turns, sleeps, has no more part in the story |
 | `m.hold(accounts...)`, `m.knows(boxes...)` | gives a machine accounts, and tells it of its boxes |
-| `liked`, `disliked` | an account that chats go to first, and one that they go to when they must |
+| `s.daemon(name)` | a machine alone that is up already, and the only one that a `real` or `both` story can have |
+| `liked`, `disliked` | an account that chats go to first, and one that they go to when they must. Give an `Account` of your own a `Week` (percent used, not left) and `WeekRolls`: a new chat goes where most of a week is lost soonest |
+| `m.settle()` | the daemon reads its accounts now. Else it learns of `s.set` by its next reading or a chat's answer |
 | `m.chat(name, model, headers...)`, `turn`, `SocketTurn`, `until(pause, tries)` | a conversation, its next turn, one on Codex's socket, one that its agent sends again. `c.pin` names an account; the other fields stand at `Chat` |
 | `s.set(name, change)`, `a.Next = []Answer{...}` | what the provider thinks of an account, and its next answers |
 | `s.lab.off`, `refuses`, `closed`, `lose` | a machine is silent, refuses, a way is shut for a while, connections break |
@@ -38,18 +42,18 @@ The judge looks at every turn and every login by itself. Call `s.judge.broke(pro
 | `s.say`, `s.quietly(play)` | writes on the tape, and plays without it |
 | `s.watch(m)` | somebody reads the usage page every minute, and the judge compares |
 
-`virtual` is the usual way to run: the clock jumps over `time.Sleep`, and a daemon costs about two seconds for each day that it lives through. `real` and `both` run the built program in real time, for what the lab leaves out. Keep a story under three seconds.
+`virtual` is the usual way to run: the clock jumps over `time.Sleep`, and a daemon costs about two seconds for each day that it lives through. `real` and `both` run the built program in real time, for what the lab leaves out. Keep a story under three seconds. One that has to take over ten says `long` in place of `virtual`, and no push plays it.
 
 ## Read a red one
 
 - `broken: warm-chat-stays: ...` is a promise, with the turn and the time in the lab, whose clock begins on 2000-01-01. If the program was right, the judge does not know your situation yet: `judged` in `client_test.go`.
 - `another tape than ...` shows lines that went (`-`) and came (`+`). If they are right, `-update`, and the pull request shows them.
-- `a story wrote into the source folder`: a path that was meant for a made-up machine is a relative one.
-- To look closer: `go test ./internal/edge -v -run TestScenarios -kind NAME -seed 1` keeps the folder that it prints. In there are `tape`, and `m1/log`, `m2/log` for the machines in the order in which they were made, each with its home.
+- `it wrote to a path that is not whole`: a path that was meant for a made-up machine is a relative one.
+- To look closer: `go test ./internal/edge -v -run TestScenarios -kind NAME -seed 1` keeps the folder that it prints. In there is one for the play, such as `v15`, with the `tape`, and with `m1/log`, `m2/log` for the machines in the order in which they were made, each with its home.
 
 ## Worlds
 
-A world draws accounts, chats and mishaps from its number, and the same number gives the same world. `-run TestWorlds -kind two-boxes -worlds 25` plays the numbers 1 to 25, with `-from 26` the next ones, and `-seed 7` that one again. The first 270 new numbers showed three breaks that the usual ones do not (2026-12-29). The kinds stand in `worlds_test.go`. A failure prints the command that plays it. `testdata/known-breaks` lists what breaks today: a line goes when it is mended, and none comes.
+A world draws accounts, chats and mishaps from its number, and the same number gives the same world. `-run TestWorlds -kind two-boxes -worlds 25` plays the numbers 1 to 25, with `-from 26` the next ones, and `-seed 7` that one again. New numbers also find what was broken before your change, as 9 of 292 did on 2026-12-29, so play a red one on main as well. With `-short` only the third number is played. The kinds stand in `worlds_test.go`. A failure prints the command that plays it. `testdata/known-breaks` lists what breaks today: a line goes when it is mended, and none comes.
 
 ## Plant a fault
 
