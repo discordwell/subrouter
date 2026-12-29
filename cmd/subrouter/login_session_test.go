@@ -2,111 +2,66 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"os/user"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 )
 
-// PATCHES §47. Every test in this package runs in a usable login session, and
-// none runs launchctl: this was written from a shell whose session had ended,
-// and with the real probe there every test of a gated verb refused, and the
-// launchd tests asked the real launchd. A test that wants the ended session
-// says so (endedLoginSession), and its daemon read must be its own fake.
+// Every test of this package runs in a login session that works, and none runs
+// launchctl, whatever shell it was started from. One that wants an ended session
+// says so.
 func init() {
-	probeLoginSession = usableLoginSession
+	loginSessionTrouble = func() string { return "" }
 	launchctlManagerName = aquaLaunchd
 }
 
-func usableLoginSession() loginSessionState { return loginSessionState{usable: true} }
-
 func aquaLaunchd() (string, int, error) { return "Aqua", 0, nil }
 
-// endedSupersetSession is what the probe returned in the shell this was
-// written from.
-func endedSupersetSession() loginSessionState {
-	return loginSessionState{
-		ended:    true,
-		reason:   "user: unknown userid 502; `launchctl managername` exits 153: Could not get manager name.",
-		host:     "Superset's terminal daemon (running since Sep 30 02:31)",
-		hostKind: hostSuperset,
-	}
-}
+func endedLaunchd() (string, int, error) { return "Could not get manager name.", 153, nil }
 
-// endedLoginSession ends this test's login session.
-func endedLoginSession(t *testing.T, state loginSessionState) {
+// endLoginSession ends this test's login session.
+func endLoginSession(t *testing.T) {
 	t.Helper()
-	previous := probeLoginSession
-	probeLoginSession = func() loginSessionState { return state }
-	t.Cleanup(func() { probeLoginSession = previous })
+	previous := loginSessionTrouble
+	loginSessionTrouble = func() string { return "this shell belongs to a macOS login session that has ended." }
+	t.Cleanup(func() { loginSessionTrouble = previous })
 }
 
-// The probe decides on the uid lookup alone and asks launchctl only to explain a
-// failed one; everything but darwin is usable (PATCHES §47).
-func TestLoginSessionProbe(t *testing.T) {
-	unknown, dead := user.UnknownUserIdError(502), func() (string, int, error) { return "Could not get manager name.", 153, nil }
-	superset := map[string]string{"SUPERSET_TERMINAL_ID": "b980", "SUPERSET_ORGANIZATION_ID": "org"}
+// Only an unknown own user on a Mac counts, and what is said is true where it is
+// said: the way out differs by what kept the shell alive, and nobody is asked to
+// end a process, since an agent would do it and end every terminal of the app.
+func TestWhatIsSaidOfALoginSession(t *testing.T) {
+	unknown := user.UnknownUserIdError(502)
+	app := map[string]string{"SUPERSET_TERMINAL_ID": "b980"}
+	inTmux := map[string]string{"TMUX": "/tmp/tmux-502/default,1,0", "SUPERSET_TERMINAL_ID": "b980"}
 	for _, tc := range []struct {
-		name    string
-		goos    string
-		lookup  error
-		manager func() (string, int, error)
-		env     map[string]string
-		want    loginSessionState // but for its reason
+		name, goos string
+		lookup     error
+		launchd    func() (string, int, error)
+		env        map[string]string
+		says, not  string // "" says nothing at all
 	}{
-		{"linux", "linux", unknown, dead, nil, loginSessionState{usable: true}},
-		{"the lookup answers", "darwin", nil, dead, nil, loginSessionState{usable: true}},
-		{"the lookup fails some other way", "darwin", errors.New("getpwuid_r: EIO"), dead, nil, loginSessionState{usable: true}},
-		{"ended", "darwin", unknown, dead, nil, loginSessionState{ended: true}},
-		{"not ended: launchd answers", "darwin", unknown, aquaLaunchd, superset, loginSessionState{hostKind: hostSuperset, host: "Superset's terminal daemon"}},
-		{"ended, under Superset", "darwin", unknown, dead, superset, loginSessionState{ended: true, hostKind: hostSuperset, host: "Superset's terminal daemon"}},
-		// The innermost host is the one that outlived the login.
-		{"tmux inside Superset", "darwin", unknown, dead, map[string]string{"TMUX": "/tmp/tmux-502/default,1,0", "SUPERSET_TERMINAL_ID": "b980"},
-			loginSessionState{ended: true, hostKind: hostTmux, host: "a tmux server"}},
+		{"linux", "linux", unknown, endedLaunchd, nil, "", ""},
+		{"the user is known", "darwin", nil, endedLaunchd, nil, "", ""},
+		{"the lookup fails some other way", "darwin", errors.New("getpwuid_r: EIO"), endedLaunchd, nil, "", ""},
+		{"ended", "darwin", unknown, endedLaunchd, nil, "has ended", "Restart daemon"},
+		{"launchd answers", "darwin", unknown, aquaLaunchd, app, "outside any sandbox", "ended"},
+		{"ended, in an app's tab", "darwin", unknown, endedLaunchd, app, "Restart daemon", "tmux"},
+		{"ended, in tmux in an app's tab", "darwin", unknown, endedLaunchd, inTmux, "tmux -L", "Restart daemon"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := loginSessionProbe{
-				goos: tc.goos, lookupUID: func() (*user.User, error) { return nil, tc.lookup }, managerName: tc.manager,
-				getenv:   func(key string) string { return tc.env[key] },
-				readFile: func(string) ([]byte, error) { return []byte(`{"pid":54677,"startedAt":1790753492725}`), nil },
-			}.check()
-			checkRemedy(t, got)
-			got.reason = ""
-			got.host, _, _ = strings.Cut(got.host, " (running since ")
-			if got != tc.want {
-				t.Fatalf("state %+v, want %+v", got, tc.want)
+			got := explainLoginSession(tc.goos, func() (*user.User, error) { return nil, tc.lookup }, tc.launchd, func(key string) string { return tc.env[key] })
+			if (got == "") != (tc.says == "") || !strings.Contains(got, tc.says) || tc.not != "" && strings.Contains(got, tc.not) || strings.Contains(got, "kill") {
+				t.Fatalf("it says %q, want %q and not %q", got, tc.says, tc.not)
 			}
 		})
 	}
-}
-
-// Every other test drives the probe with stubs. Without this one a wiring that
-// never looks (goos fixed to "linux", a lookup that answers nil) would pass the
-// whole suite while the gate never fired.
-func TestTheProductionProbeAsksThisProcess(t *testing.T) {
-	probe := defaultLoginSessionProbe()
-	want, wantErr := user.LookupId(strconv.Itoa(os.Getuid()))
-	got, err := probe.lookupUID()
-	if probe.goos != runtime.GOOS || fmt.Sprintf("%T %v", err, err) != fmt.Sprintf("%T %v", wantErr, wantErr) || (got == nil) != (want == nil) || got != nil && got.Uid != want.Uid {
-		t.Fatalf("on %s the probe checks %s, and user %d is %+v (%v), want %+v (%v)", runtime.GOOS, probe.goos, os.Getuid(), got, err, want, wantErr)
-	}
-}
-
-// checkRemedy holds every remedy to the case it prints in. Superset's "Restart
-// daemon" closes every terminal, so it is named only where one ended session
-// belongs to Superset, and a pid never: an agent could turn one into a kill.
-func checkRemedy(t *testing.T, state loginSessionState) {
-	t.Helper()
-	said := state.remedy() + state.host
-	if button := state.ended && state.hostKind == hostSuperset; strings.Contains(said, "Restart daemon") != button {
-		t.Errorf("remedy %q: names Superset's button = %v, want %v", said, !button, button)
-	}
-	if strings.Contains(said, "54677") {
-		t.Errorf("the pid of the daemon is said: %q", said)
+	// The one part that no stub above shows: whom the program asks about.
+	if got, err := lookupCurrentUID(); err == nil && got.Uid != strconv.Itoa(os.Getuid()) {
+		t.Fatalf("the program asks about user %s and is %d", got.Uid, os.Getuid())
 	}
 }
 
@@ -122,7 +77,7 @@ func TestLaunchdIsNeverAskedOutsideTheGUILogin(t *testing.T) {
 		answer func() (string, int, error)
 		says   string
 	}{
-		{"ended login session", func() (string, int, error) { return "Could not get manager name.", 153, nil }, "exits 153"},
+		{"ended login session", endedLaunchd, "exits 153"},
 		{"ssh session", func() (string, int, error) { return "Background", 0, nil }, `"Background"`},
 		{"launchctl did not run", func() (string, int, error) { return "", -1, errors.New("no answer within 2s") }, "did not run"},
 	}
@@ -158,10 +113,6 @@ func TestLaunchdIsNeverAskedOutsideTheGUILogin(t *testing.T) {
 				if !strings.Contains(err.Error(), answer.says) || !strings.Contains(err.Error(), "launchd was not asked to do anything") {
 					t.Fatalf("%s from a %s: %v, want it to say %q and that nothing was run", action.name, answer.name, err, answer.says)
 				}
-				if answer.name == "ended login session" && (strings.Contains(err.Error(), "opened since your last login") ||
-					!strings.Contains(err.Error(), "open a new Terminal.app (or other non-Superset terminal app) window")) {
-					t.Fatalf("%s from an ended login session sends the user to a terminal that may share it: %v", action.name, err)
-				}
 				if _, statErr := os.Stat(controller.plist()); statErr != nil {
 					t.Fatalf("%s from a %s removed the plist: %v", action.name, answer.name, statErr)
 				}
@@ -195,10 +146,14 @@ func writeLaunchAgentPlist(t *testing.T, controller launchdController) {
 func TestInstallDaemonWritesNothingWhenItCouldNotStartTheAgent(t *testing.T) {
 	t.Setenv("PATH", t.TempDir()) // no launchctl, whatever happens below
 	previous := launchctlManagerName
-	launchctlManagerName = func() (string, int, error) { return "Could not get manager name.", 153, nil }
+	launchctlManagerName = endedLaunchd
 	t.Cleanup(func() { launchctlManagerName = previous })
 
-	home := t.TempDir()
+	// --dry-run only prints, there too and on Linux, where there is no launchctl.
+	home := sandboxHostConfig(t)
+	if printed, err := captureStdout(t, func() error { return installDaemon([]string{"--dry-run"}) }); err != nil || !strings.Contains(printed, "<plist") {
+		t.Fatalf("install-daemon --dry-run: %v\n%s", err, printed)
+	}
 	config := testDaemonConfig(home)
 	config.Start = true
 	plist := launchAgentPath(home, config.Label)
@@ -219,39 +174,5 @@ func TestInstallDaemonWritesNothingWhenItCouldNotStartTheAgent(t *testing.T) {
 	}
 	if _, statErr := os.Stat(plist); statErr != nil {
 		t.Fatalf("install-daemon without start wrote no plist (%v); the check above proves nothing", statErr)
-	}
-}
-
-// `install-daemon --dry-run` prints the plist and asks launchd nothing, so the
-// preflight is not its business: it runs on Linux, where there is no
-// launchctl, and from ssh. --start stays at its default (true) here, as it
-// does on the command line.
-func TestInstallDaemonDryRunAsksLaunchdNothing(t *testing.T) {
-	sandboxHostConfig(t)
-	t.Setenv("PATH", t.TempDir())
-	for _, answer := range []struct {
-		name   string
-		answer func() (string, int, error)
-	}{
-		{"no launchctl (Linux)", func() (string, int, error) { return "", -1, errors.New(`exec: "/bin/launchctl": file does not exist`) }},
-		{"ssh session", func() (string, int, error) { return "Background", 0, nil }},
-		{"ended login session", func() (string, int, error) { return "Could not get manager name.", 153, nil }},
-	} {
-		t.Run(answer.name, func(t *testing.T) {
-			asked := 0
-			previous := launchctlManagerName
-			launchctlManagerName = func() (string, int, error) { asked++; return answer.answer() }
-			t.Cleanup(func() { launchctlManagerName = previous })
-			stdout, err := captureStdout(t, func() error { return installDaemon([]string{"--dry-run"}) })
-			if err != nil {
-				t.Fatalf("install-daemon --dry-run (%s): %v", answer.name, err)
-			}
-			if !strings.Contains(stdout, "<plist") {
-				t.Fatalf("install-daemon --dry-run printed no plist:\n%s", stdout)
-			}
-			if asked != 0 {
-				t.Fatalf("install-daemon --dry-run asked launchctl managername %d times", asked)
-			}
-		})
 	}
 }

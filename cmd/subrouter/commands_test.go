@@ -72,7 +72,7 @@ func TestTheTableOfCommands(t *testing.T) {
 						program, words = words[0], words[1:]
 					}
 					err := do(program, append(slices.Clone(words), given...)...)
-					var gone goneWordError
+					var gone refusedCommand
 					switch {
 					case c.gone != "":
 						if !errors.As(err, &gone) || !strings.HasPrefix(err.Error(), "`sr "+typed+"` is gone") || !strings.Contains(err.Error(), c.gone) || commandExit(io.Discard, "", err) != 2 {
@@ -168,7 +168,7 @@ func TestNoCommandActsAfterTheLoginHasEnded(t *testing.T) {
 		}
 		t.Run(c.words, func(t *testing.T) {
 			home := seedEndedSessionHome(t)
-			endedLoginSession(t, endedSupersetSession())
+			endLoginSession(t)
 			putFile(t, userSystemdUnitPath(home, defaultSystemdServiceName), "")
 			putFile(t, launchAgentPath(home, defaultDaemonLabel), "")
 			for _, program := range []string{"systemctl", "launchctl", "claude", "codex", "open", "xdg-open"} {

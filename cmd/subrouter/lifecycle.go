@@ -133,7 +133,7 @@ func requireAquaLaunchd() error {
 		}
 		return fmt.Errorf("launchd was not asked to do anything: `launchctl managername` exits %d%s -- this shell belongs to a macOS login "+
 			"session that has ended, where launchctl refuses, so a bootout could land and the bootstrap after it fail, leaving the daemon "+
-			"down. %s", code, detail, endedSessionRemedyHere())
+			"down. %s", code, detail, endedSessionRemedy(os.Getenv))
 	case name != "Aqua":
 		return fmt.Errorf("launchd was not asked to do anything: this shell's launchd session is %q, not the GUI login (\"Aqua\"). "+
 			"From an ssh or background session a bootout of gui/%d works and the bootstrap after it is refused, leaving the daemon down. "+
@@ -343,7 +343,7 @@ func runServerHealth(ctx context.Context, out io.Writer) error {
 // TLS request from it.
 func serverHealthLabel(ctx context.Context, client *http.Client, baseURL string) string {
 	if parsed, err := url.Parse(strings.TrimSpace(baseURL)); err == nil && strings.EqualFold(parsed.Scheme, "https") &&
-		!probeLoginSession().usable {
+		loginSessionTrouble() != "" {
 		return "not checked (no TLS from this shell)"
 	}
 	return healthLabel(serverHealthy(ctx, client, baseURL))

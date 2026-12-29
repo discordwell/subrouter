@@ -194,13 +194,8 @@ func namesBothProviders(program string, typed []string, c *command, args []strin
 	return fmt.Errorf("`%s %s` names two providers; name one: %s", program, strings.Join(typed, " "), strings.Join(offers, " or "))
 }
 
-// goneWordError is the refusal of a word that is no command any more. main exits 2 on it.
-type goneWordError string
-
-func (e goneWordError) Error() string { return string(e) }
-
 func goneError(typed string, c *command) error {
-	return goneWordError(fmt.Sprintf("`%s` is gone. Now: %s", typed, c.gone))
+	return refusedCommand(fmt.Sprintf("`%s` is gone. Now: %s", typed, c.gone))
 }
 
 // unknownCommand refuses a word that is no command, with the one that it was likely meant to be. below is the command that it

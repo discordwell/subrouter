@@ -262,7 +262,7 @@ func TestStatusShowsWhatTheDaemonKnows(t *testing.T) {
 			daemon := &daemonPages{own: plotRowsBody(t, someAccounts()...), boxes: plotPeersBody(t, livePeer(t, "box", boxAccounts()))}
 			daemon.serve(t)
 			if shell == "a login that has ended" {
-				endedLoginSession(t, endedSupersetSession())
+				endLoginSession(t)
 			}
 			before := snapshotTree(t, os.Getenv("HOME"))
 
@@ -701,13 +701,13 @@ func TestBareSRAsksOnlyWhereASwitchWorks(t *testing.T) {
 		t.Errorf("no numbered table with its question:\n%s", out)
 	}
 
-	endedLoginSession(t, endedSupersetSession())
+	endLoginSession(t)
 	runner.in = readerThatFails{t}
 	out.Reset()
 	if err := runner.run(t.Context(), nil); err != nil {
 		t.Fatalf("sr in an ended login: %v\n%s", err, out)
 	}
-	if !strings.Contains(out.String(), "1    c@example.com") || !strings.Contains(out.String(), "switch: refused: this shell belongs to a macOS login session that has ended") {
+	if !strings.Contains(out.String(), "1    c@example.com") || !strings.Contains(out.String(), "sr switch: refused") || !strings.Contains(out.String(), "login session that has ended") {
 		t.Errorf("want the table and why there is no question:\n%s", out)
 	}
 }

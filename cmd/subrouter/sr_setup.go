@@ -365,10 +365,9 @@ func runDoctorWith(ctx context.Context, controller serviceController, controller
 	// shell whose macOS login session has ended the daemon still answers, so
 	// nothing below would fail, while every Keychain, TLS and launchd step sr
 	// takes from this shell does.
-	if session := probeLoginSession(); !session.usable {
-		checks = append(checks, doctorCheck{"fail", "login session", joinSentences(capitalize(session.situation())+".",
-			session.hostClause(), "Here sr runs only help, status, doctor, a few read-only listings and `claude|codex reset`, "+
-				"and refuses every other verb (exit 2).", session.remedy())})
+	if trouble := loginSessionTrouble(); trouble != "" {
+		checks = append(checks, doctorCheck{"fail", "login session", trouble +
+			" Until then sr runs only help, status, doctor, a few listings and `claude|codex reset`, and refuses the rest (exit 2)."})
 	}
 	client := fallbackHTTPClient()
 	local := localBaseURL()
