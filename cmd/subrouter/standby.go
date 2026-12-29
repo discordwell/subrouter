@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -233,7 +234,7 @@ type standbyConfig struct {
 	// supervisor's control socket.
 	Socket        string
 	ControlSocket string
-	// DaemonAddr is the daemon's TCP address, asked for /_subrouter/ready.
+	// DaemonAddr is the daemon's TCP address, asked for /_subrouter/ready: "" for the one that config.json names.
 	DaemonAddr string
 	Hold       time.Duration
 	// PolicyEvery is how often the daemon is asked for its policy_limits
@@ -312,7 +313,7 @@ func parseStandbyConfig(args []string, getenv func(string) string) (standbyConfi
 	flags.StringVar(&config.StateDir, "state-dir", storepath.StateDir(), "the daemon's state folder: stand-in tokens and peer holds are read there, and the stand-in's state is written there")
 	flags.StringVar(&config.Socket, "socket", "", "the daemon's Claude socket path (default: env "+claudeSocketEnv+", else <state-dir>/claude.sock)")
 	flags.StringVar(&config.ControlSocket, "control-socket", "", "the supervisor's control socket (default <state-dir>/supervisor.sock)")
-	flags.StringVar(&config.DaemonAddr, "daemon-addr", "127.0.0.1:31415", "the daemon's TCP address, asked whether the daemon is ready before the path goes back to it")
+	flags.StringVar(&config.DaemonAddr, "daemon-addr", "", "the daemon's TCP address, asked whether the daemon is ready before the path goes back to it (default: listen in config.json)")
 	for _, name := range []string{"worker-config", "peers-file", "tailnet"} { // an installed job may still name them
 		flags.String(name, "", "no longer read: the boxes are in config.json")
 	}
@@ -649,8 +650,15 @@ func (s *standIn) askSupervisor(ctx context.Context) (supervisorReading, bool) {
 	return reading, true
 }
 
+// daemonReady asks the daemon where config.json says by now that it listens, since a stand-in that asks elsewhere never gives the path
+// back.
 func (s *standIn) daemonReady(ctx context.Context) bool {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+s.cfg.DaemonAddr+"/_subrouter/ready", nil)
+	address := s.cfg.DaemonAddr
+	if address == "" {
+		settings, _, _, _ := configfile.Load(s.cfg.StateDir)
+		address = cmp.Or(settings.Listen, configfile.DefaultListen)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/_subrouter/ready", nil)
 	if err != nil {
 		return false
 	}
