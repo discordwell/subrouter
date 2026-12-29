@@ -51,10 +51,10 @@ There are two tiers, and Go's own `-short` tells them apart:
 | | Quick | Big |
 |---|---|---|
 | What | Whatever takes three seconds or less, the net's stories up to ten seconds, one world of each kind | Everything: the slow tests, 25 worlds of each kind, updates from the build that the machines run now, the deploy scripts, `-race`, all builds of a release, real agents |
-| When | Each push, in about four minutes (`ci.yml`). "Build, vet, test" stands for all of it | Each night on `main`, before each release, and by hand (`big.yml`), in about twenty minutes. A red night opens an issue, once the repository has them |
+| When | Each push, in about four minutes (`ci.yml`). "Build, vet, test" stands for all of it. A change to what an update goes through (the supervisor, `sr update`, the front and what machines tell each other) plays the updates too | Each night on `main`, before each release, and by hand (`big.yml`), in about twenty minutes. A red night opens an issue, once the repository has them |
 | How | `go test -short ./...`, and the same in `ops/`. On a Mac: `./deploy/docker/test.sh -short ./...` | `gh workflow run big.yml --ref <branch>` |
 
-Start the big one yourself for a change to updates, the supervisor, what lies on the disk, a deploy script or saved resets.
+Start the big one yourself for a change to what lies on the disk, a deploy script or saved resets.
 
 A slow test belongs to the big tier only when it has to be slow. First try a shorter limit, a clock of its own (`testing/synctest`), or `t.Parallel()` for one that only waits. If none will do, it begins with
 

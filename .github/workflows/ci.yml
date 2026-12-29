@@ -55,8 +55,20 @@ jobs:
       # The net runs in a network of its own with nothing but a loopback, so no fault can reach a real provider.
       - name: Let a program make a network of its own
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # A change to what an update goes through plays the updates as well: from the build that the machines run now, which
+      # big.yml names, to this one and back, and what is slow about the supervisor. No other change waits for that, a number
+      # above all (the owner, 2026-12-28: "I want to change a number. Why [...] 40 minutes to change a damn number?").
+      - name: See whether an update goes through what has changed
+        if: ${{ github.ref != 'refs/heads/main' }}
+        run: |
+          git fetch --quiet --depth=1 origin main
+          git diff --name-only FETCH_HEAD HEAD | grep -E '^(cmd/subrouter/(supervisor|update|trial|serve|control_sock|self_start|install_service)|internal/proxy/(handover|front|offer|asking|at_box|pieces|turn_body)|internal/relay/|session/)' || exit 0
+          old="$(sed -nE 's/.* old: "([0-9a-f,]+)".*/\1/p' .github/workflows/big.yml)"
+          git fetch --quiet --depth=1 origin $(echo "${old}" | tr , ' ')
+          echo "EDGE_OLD=${old}" >> "$GITHUB_ENV"
+          [ "${{ matrix.part.test }}" != ./cmd/subrouter ] || echo "TIER=" >> "$GITHUB_ENV"
       - name: Test
-        run: go test -short -vet=off -parallel 8 ${{ matrix.part.test }}
+        run: go test ${TIER--short} -vet=off -parallel 8 ${{ matrix.part.test }}
 
   tools:
     name: Formatting, vet, tools, public check
