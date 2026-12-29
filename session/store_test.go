@@ -183,7 +183,9 @@ func TestATornFileCostsNoStartAndNoChat(t *testing.T) {
 			if body, _ := os.ReadFile(path); string(body) != torn || len(aside()) != 1 {
 				t.Errorf("a disk that takes nothing has %q, and %d copies", body, len(aside()))
 			}
+			store.mu.Lock() // its timer saves too
 			store.writeFile = write
+			store.mu.Unlock()
 			stays("once the disk has room", store)
 			stays("for the next process", unsyncedStore(t, path))
 			if all := aside(); len(all) != 2 || all[1] != torn {
