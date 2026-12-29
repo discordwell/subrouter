@@ -110,7 +110,9 @@ func (c *Copier) Forget(ctx context.Context, folder string) error {
 	defer cancel()
 	var errs []error
 	for _, cloud := range c.Clouds {
-		errs = append(errs, cloud.forget(ctx, strings.Trim(filepath.ToSlash(folder), "/")+"/"))
+		if err := cloud.forget(ctx, strings.Trim(filepath.ToSlash(folder), "/")+"/"); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", cloud.Destination(), err))
+		}
 	}
 	return errors.Join(errs...)
 }

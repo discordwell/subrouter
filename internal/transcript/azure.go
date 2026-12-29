@@ -357,6 +357,9 @@ func (c *AzureBlobClient) send(ctx context.Context, r azureRequest) (*http.Respo
 		if err == nil && response.StatusCode >= 200 && response.StatusCode < 300 {
 			return response, nil
 		}
+		if at := (*url.Error)(nil); errors.As(err, &at) {
+			err = at.Err // without the address, which holds the SAS
+		}
 		if last = err; err == nil {
 			said, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
 			_ = response.Body.Close()

@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -638,7 +639,7 @@ func (m *MultiTenant) handleStackTenantDelete(w http.ResponseWriter, r *http.Req
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	switch {
-	case err != nil:
+	case err != nil && !errors.Is(err, errCopiesLeft):
 		http.Error(w, "tenant deletion failed", http.StatusInternalServerError)
 	case !gone:
 		w.Header().Set("Content-Type", "application/json")
@@ -649,8 +650,11 @@ func (m *MultiTenant) handleStackTenantDelete(w http.ResponseWriter, r *http.Req
 	}
 }
 
-// deleteTenant takes a tenant's keys at once, and deletes what it had unless a turn of it still runs. What holds up one tenant
-// holds up no other.
+// errCopiesLeft is a deletion that has only the clouds left to do.
+var errCopiesLeft = errors.New("only the copies of its transcripts are left, for a cloud that does not answer or a credential that may not list and delete there")
+
+// deleteTenant takes a tenant's keys at once, and deletes what it had unless a turn of it still runs: the logins first, and last
+// what lies in a cloud, which may take long or say no. What holds up one tenant holds up no other.
 func (m *MultiTenant) deleteTenant(id string) (existed, gone bool, err error) {
 	existed, err = m.Registry.RetireExternal(id)
 	if err != nil {
@@ -661,15 +665,17 @@ func (m *MultiTenant) deleteTenant(id string) (existed, gone bool, err error) {
 		return existed, false, err
 	}
 	defer use.Close()
+	m.mu.Lock()
+	site := m.sites[id]
+	delete(m.sites, id)
+	m.mu.Unlock()
+	if site != nil {
+		_ = site.server.Transcripts.Close() // or what it still holds lands after the folder is gone
+	}
+	if err := os.RemoveAll(m.Registry.Dir(id)); err != nil {
+		return existed, false, err
+	}
 	if m.Base.Transcripts.Enabled() {
-		// Write out the tenant's buffered transcript events first, so none
-		// land after the directory is removed.
-		m.mu.Lock()
-		site := m.sites[id]
-		m.mu.Unlock()
-		if site != nil {
-			_ = site.server.Transcripts.Close()
-		}
 		if dir := m.Base.Transcripts.Dir(); dir != "" {
 			if err := os.RemoveAll(filepath.Join(dir, transcriptsOf(id))); err != nil {
 				return existed, false, err
@@ -677,18 +683,12 @@ func (m *MultiTenant) deleteTenant(id string) (existed, gone bool, err error) {
 		}
 		if m.ForgetTranscripts != nil {
 			if err := m.ForgetTranscripts(context.Background(), transcriptsOf(id)); err != nil {
-				return existed, false, err
+				return existed, false, fmt.Errorf("%w: %w", errCopiesLeft, err)
 			}
 		}
 	}
 	had, err := m.Registry.DeleteRetired(id)
-	if err != nil {
-		return existed, false, err
-	}
-	m.mu.Lock()
-	delete(m.sites, id)
-	m.mu.Unlock()
-	return existed || had, true, nil
+	return existed || had, err == nil, err
 }
 
 // deleteInTime sees to it that a tenant goes.
