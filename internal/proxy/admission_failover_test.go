@@ -5,8 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,283 +17,103 @@ import (
 	"github.com/discordwell/subrouter/session"
 )
 
-// TestAdmissionRejectionFailsOverToAnotherAccount drives Server.Handler()
-// with a session pinned to an account the admission limiter turns away: once
-// because the account is paused after a rate limit (a Claude 429 pauses it
-// until the quota reset), once because its queue is full. Before, the first
-// case held the request until the client gave up and the second answered 503
-// on every request while other accounts had room (2026-10-14). Both must now
-// be served by the free account, and the rejection must reach the error log.
-// Only the pause moves the session: a full queue means the account is busy,
-// not out of quota, so the session keeps the account holding its prompt cache.
+// The gate turns a chat's account away: because it is paused after a rate limit, or because its
+// queue is full. The turn is served elsewhere at once and the error log says why (on 2026-10-14
+// 1,393 were refused in 19 minutes while other accounts had room), and the chat stays with the
+// account that has its cache, however often this happens (PATCHES §20, §35.1 P8).
 func TestAdmissionRejectionFailsOverToAnotherAccount(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		prepare     func(*admissionControl)
-		wantClass   string
-		wantSession string
+	const pinned, busy, free = "pinned@example.com", "busy@example.com", "free@example.com"
+	paused := func(t *testing.T, control *admissionControl, account string) {
+		control.pause(admissionKeyFor(accounts.ProviderClaude, account, "claude-opus"), time.Now().Add(time.Hour))
+	}
+	full := func(t *testing.T, control *admissionControl, account string) {
+		if _, err := control.acquire(context.Background(), admissionKeyFor(accounts.ProviderClaude, account, "claude-opus")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, test := range []struct {
+		name  string
+		on    map[string]func(*testing.T, *admissionControl, string)
+		class string
 	}{
-		{
-			name: "paused after a rate limit",
-			prepare: func(control *admissionControl) {
-				for _, model := range []string{"", "default", "claude-opus", "claude-sonnet", "claude-fable"} {
-					control.pause(admissionKeyFor(accounts.ProviderClaude, "pinned@example.com", model), time.Now().Add(time.Hour))
-				}
-			},
-			wantClass: "admission_paused",
-			// A pause is transient trouble: the turn is served elsewhere and
-			// the pin stays (PATCHES §20, §35.1 P8). Upstream moves the
-			// session.
-			wantSession: "pinned@example.com",
-		},
-		{
-			name: "queue full",
-			prepare: func(control *admissionControl) {
-				control.limits.Limit, control.limits.Queue = 1, 0
-				for _, model := range []string{"", "default", "claude-opus", "claude-sonnet", "claude-fable"} {
-					// Names that normalize to one key find its only slot held.
-					if _, err := control.acquire(context.Background(), admissionKeyFor(accounts.ProviderClaude, "pinned@example.com", model)); err != nil && !admissionRejected(err) {
-						t.Fatal(err)
-					}
-				}
-			},
-			wantClass:   "admission_queue_full",
-			wantSession: "pinned@example.com",
-		},
+		{"paused after a rate limit", map[string]func(*testing.T, *admissionControl, string){pinned: paused}, "admission_paused"},
+		{"queue full", map[string]func(*testing.T, *admissionControl, string){pinned: full}, "admission_queue_full"},
+		// free sits under the new-session floor, so the failover tries busy first.
+		{"paused, and the queue of the next one is full", map[string]func(*testing.T, *admissionControl, string){pinned: paused, busy: full}, "admission_paused"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(test.name, func(t *testing.T) {
 			var mu sync.Mutex
-			hits := map[string]int{}
+			var served []string
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.Copy(io.Discard, r.Body)
 				mu.Lock()
-				hits[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer tok-")]++
+				served = append(served, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer tok-"))
 				mu.Unlock()
 				_, _ = w.Write([]byte(`{"id":"msg_ok","type":"message"}`))
 			}))
 			defer upstream.Close()
-			upstreamURL, err := url.Parse(upstream.URL)
-			if err != nil {
-				t.Fatal(err)
-			}
 			store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := store.Put("claude", "session-pinned", "pinned@example.com", ""); err != nil {
+			if _, err := store.Put("claude", "session-pinned", pinned, ""); err != nil {
 				t.Fatal(err)
 			}
-			control := newAdmissionControl()
-			tc.prepare(control)
+			control := testAdmissionControl(1, 0)
+			var list []accounts.Account
+			var scores []selectacct.Score
+			for id, headroom := range map[string]float64{pinned: 1, busy: 1, free: 0.2} {
+				if id == busy && test.on[busy] == nil {
+					continue
+				}
+				if stop := test.on[id]; stop != nil {
+					stop(t, control, id)
+				}
+				list = append(list, accounts.Account{ID: id, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-" + id})
+				scores = append(scores, selectacct.Score{AccountID: id, Provider: accounts.ProviderClaude, Headroom: headroom, ShortHeadroom: headroom})
+			}
 			events := NewErrorEventLog("", nil)
-			handler := Server{
-				ClaudeUpstream: upstreamURL,
-				Accounts: []accounts.Account{
-					{ID: "pinned@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-pinned"},
-					{ID: "free@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-free"},
-				},
-				Sessions: store,
-				SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-					{AccountID: "pinned@example.com", Provider: accounts.ProviderClaude, Headroom: 1, ShortHeadroom: 1},
-					{AccountID: "free@example.com", Provider: accounts.ProviderClaude, Headroom: 1, ShortHeadroom: 1},
-				})),
-				MaxBodyBytes: 1 << 20,
-				ErrorEvents:  events,
-				admission:    control,
-			}.Handler()
-			subrouter := httptest.NewServer(handler)
+			subrouter := httptest.NewServer(Server{
+				ClaudeUpstream: mustParseURL(t, upstream.URL),
+				Accounts:       list,
+				Sessions:       store,
+				SchedulerRef:   selectacct.NewSchedulerRef(selectacct.NewScheduler(scores)),
+				MaxBodyBytes:   1 << 20,
+				ErrorEvents:    events,
+				admission:      control,
+			}.Handler())
 			defer subrouter.Close()
 
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, subrouter.URL+"/v1/messages", strings.NewReader(`{"model":"claude-opus-5-5","messages":[]}`))
-			if err != nil {
-				t.Fatal(err)
+			for turn := 1; turn <= 3; turn++ {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, subrouter.URL+"/v1/messages", strings.NewReader(`{"model":"claude-opus-5-5","messages":[]}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("X-Subrouter-Agent", "claude")
+				req.Header.Set("X-Subrouter-Session", "session-pinned")
+				response, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatalf("turn %d did not complete: %v", turn, err)
+				}
+				body, _ := io.ReadAll(response.Body)
+				response.Body.Close()
+				if response.StatusCode != http.StatusOK {
+					t.Fatalf("turn %d: status = %d body=%.200s, want 200 from the free account", turn, response.StatusCode, body)
+				}
+				if assignment, ok := store.Get("claude", "session-pinned"); !ok || assignment.AccountID != pinned {
+					t.Fatalf("after turn %d the chat is on %+v (found %v), want it kept on %s", turn, assignment, ok, pinned)
+				}
 			}
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("X-Subrouter-Agent", "claude")
-			req.Header.Set("X-Subrouter-Session", "session-pinned")
-			response, err := http.DefaultClient.Do(req)
-			if err != nil {
-				t.Fatalf("request did not complete: %v", err)
+			if !slices.Equal(served, []string{free, free, free}) {
+				t.Fatalf("served by %v, want only the free account", served)
 			}
-			body, _ := io.ReadAll(response.Body)
-			response.Body.Close()
-			if response.StatusCode != http.StatusOK {
-				t.Fatalf("status = %d body=%.200s, want 200 from the free account", response.StatusCode, body)
-			}
-			mu.Lock()
-			if hits["pinned"] != 0 || hits["free"] != 1 {
-				t.Fatalf("upstream hits = %v, want only the free account", hits)
-			}
-			mu.Unlock()
 			report := events.Query(ErrorEventQuery{Provider: "claude"})
-			if len(report.Events) == 0 || report.Events[0].ErrorClass != tc.wantClass || report.Events[0].Account != "pinned@example.com" {
-				t.Fatalf("error log = %+v, want a %s event on pinned@example.com", report.Events, tc.wantClass)
-			}
-			if assignment, ok := store.Get("claude", "session-pinned"); !ok || assignment.AccountID != tc.wantSession {
-				t.Fatalf("session assignment = %+v (found %v), want it on %s", assignment, ok, tc.wantSession)
+			if !slices.ContainsFunc(report.Events, func(e ErrorEvent) bool { return e.ErrorClass == test.class && e.Account == pinned }) {
+				t.Fatalf("error log = %+v, want a %s event on %s", report.Events, test.class, pinned)
 			}
 		})
-	}
-}
-
-// TestQueueFullAfterPausedFailoverStillMovesSession drives Server.Handler()
-// with a session pinned to a paused account. The failover lands on an account
-// whose queue is full and then on a third account, which serves the request.
-// Upstream moves the session to the account that served (the pause justified
-// it). In this fork a pause and a full queue are both transient trouble, so
-// the turn is served by last@ and the pin stays (PATCHES §20, §35.1 P8).
-func TestQueueFullAfterPausedFailoverKeepsThePin(t *testing.T) {
-	var mu sync.Mutex
-	hits := map[string]int{}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		mu.Lock()
-		hits[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer tok-")]++
-		mu.Unlock()
-		_, _ = w.Write([]byte(`{"id":"msg_ok","type":"message"}`))
-	}))
-	defer upstream.Close()
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Put("claude", "session-pinned", "pinned@example.com", ""); err != nil {
-		t.Fatal(err)
-	}
-	control := testAdmissionControl(1, 0)
-	models := []string{"", "default", "claude-opus", "claude-sonnet", "claude-fable"}
-	for _, model := range models {
-		control.pause(admissionKeyFor(accounts.ProviderClaude, "pinned@example.com", model), time.Now().Add(time.Hour))
-		// Names that normalize to one key find its only slot held.
-		if _, err := control.acquire(context.Background(), admissionKeyFor(accounts.ProviderClaude, "busy@example.com", model)); err != nil && !admissionRejected(err) {
-			t.Fatal(err)
-		}
-	}
-	handler := Server{
-		ClaudeUpstream: upstreamURL,
-		Accounts: []accounts.Account{
-			{ID: "pinned@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-pinned"},
-			{ID: "busy@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-busy"},
-			{ID: "last@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-last"},
-		},
-		Sessions: store,
-		// last sits under the new-session floor, so failover tries busy
-		// first and reaches last only after busy's queue turns it away.
-		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-			{AccountID: "pinned@example.com", Provider: accounts.ProviderClaude, Headroom: 1, ShortHeadroom: 1},
-			{AccountID: "busy@example.com", Provider: accounts.ProviderClaude, Headroom: 1, ShortHeadroom: 1},
-			{AccountID: "last@example.com", Provider: accounts.ProviderClaude, Headroom: 0.2, ShortHeadroom: 0.2},
-		})),
-		MaxBodyBytes: 1 << 20,
-		admission:    control,
-	}.Handler()
-	subrouter := httptest.NewServer(handler)
-	defer subrouter.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, subrouter.URL+"/v1/messages", strings.NewReader(`{"model":"claude-opus-5-5","messages":[]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Subrouter-Agent", "claude")
-	req.Header.Set("X-Subrouter-Session", "session-pinned")
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("request did not complete: %v", err)
-	}
-	body, _ := io.ReadAll(response.Body)
-	response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d body=%.200s, want 200 from the last account", response.StatusCode, body)
-	}
-	mu.Lock()
-	if hits["last"] != 1 || hits["pinned"] != 0 || hits["busy"] != 0 {
-		t.Fatalf("upstream hits = %v, want only the last account", hits)
-	}
-	mu.Unlock()
-	if assignment, ok := store.Get("claude", "session-pinned"); !ok || assignment.AccountID != "pinned@example.com" {
-		t.Fatalf("session assignment = %+v (found %v), want it kept on pinned@example.com", assignment, ok)
-	}
-}
-
-// TestQueueFullOverflowKeepsTheSession drives Server.Handler(): while the
-// sticky account stays full, every overflow serves the turn elsewhere and
-// keeps the session (and its prompt cache) in place. Upstream moves it on the
-// third overflow; a busy account is never an eviction
-// in this fork (PATCHES §20).
-func TestQueueFullOverflowKeepsTheSession(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		_, _ = w.Write([]byte(`{"id":"msg_ok","type":"message"}`))
-	}))
-	defer upstream.Close()
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Put("claude", "session-pinned", "pinned@example.com", ""); err != nil {
-		t.Fatal(err)
-	}
-	control := newAdmissionControl()
-	control.limits.Limit, control.limits.Queue = 1, 0
-	for _, model := range []string{"", "default", "claude-opus", "claude-sonnet", "claude-fable"} {
-		if _, err := control.acquire(context.Background(), admissionKeyFor(accounts.ProviderClaude, "pinned@example.com", model)); err != nil && !admissionRejected(err) {
-			t.Fatal(err)
-		}
-	}
-	handler := Server{
-		ClaudeUpstream: upstreamURL,
-		Accounts: []accounts.Account{
-			{ID: "pinned@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-pinned"},
-			{ID: "free@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-free"},
-		},
-		Sessions: store,
-		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-			{AccountID: "pinned@example.com", Provider: accounts.ProviderClaude, Headroom: 1, ShortHeadroom: 1},
-			{AccountID: "free@example.com", Provider: accounts.ProviderClaude, Headroom: 1, ShortHeadroom: 1},
-		})),
-		MaxBodyBytes: 1 << 20,
-		admission:    control,
-	}.Handler()
-	subrouter := httptest.NewServer(handler)
-	defer subrouter.Close()
-
-	for turn := 1; turn <= 3; turn++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, subrouter.URL+"/v1/messages", strings.NewReader(`{"model":"claude-opus-5-5","messages":[]}`))
-		if err != nil {
-			cancel()
-			t.Fatal(err)
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Subrouter-Agent", "claude")
-		req.Header.Set("X-Subrouter-Session", "session-pinned")
-		response, err := http.DefaultClient.Do(req)
-		if err != nil {
-			cancel()
-			t.Fatalf("turn %d did not complete: %v", turn, err)
-		}
-		_, _ = io.Copy(io.Discard, response.Body)
-		response.Body.Close()
-		cancel()
-		if response.StatusCode != http.StatusOK {
-			t.Fatalf("turn %d status = %d, want 200 from the free account", turn, response.StatusCode)
-		}
-		want := "pinned@example.com"
-		if assignment, ok := store.Get("claude", "session-pinned"); !ok || assignment.AccountID != want {
-			t.Fatalf("after turn %d session assignment = %+v (found %v), want %s", turn, assignment, ok, want)
-		}
 	}
 }

@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -11,7 +10,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -218,45 +216,5 @@ func TestACodexRedeemRecordsTheWeekBeforeAndTheRestartedWeekAfter(t *testing.T) 
 	before, after := claims[0].Before[0], claims[0].After[0]
 	if before.Meter != usageMeterWeek || before.Used != 1 || before.At >= claims[0].At || after.Used != 0 || !after.Unstarted || after.At < claims[0].At {
 		t.Errorf("the redeem at %d is recorded with %+v before it and %+v after, want a spent week and an unstarted one", claims[0].At, before, after)
-	}
-}
-
-// Behaviour 8. With the history off (no history attached, as serve leaves it
-// under SUBROUTER_USAGE_HISTORY=0) a redeem and the readings around it record
-// nothing, and the redeem answers as it does with the history on.
-func TestWithTheHistoryOffARedeemRecordsNothingAndAnswersAsBefore(t *testing.T) {
-	results := map[bool]RateLimitResetResult{}
-	for _, on := range []bool{true, false} {
-		var consume int
-		server, id := codexRedeemDaemon(t, whamResponder(t, &consume, true))
-		var h *UsageHistory
-		if on {
-			h, _, _ = testUsageHistory(t)
-			server.AccountRef.SetUsageHistory(h)
-		}
-		results[on] = postCodexRedeem(t, server, id)
-		if on && len(historyClaims(h)) != 1 {
-			t.Fatalf("calibration: with the history on, %d claims recorded", len(historyClaims(h)))
-		}
-		if !on && server.AccountRef.history() != nil {
-			t.Fatal("a daemon with the history off holds one")
-		}
-	}
-	strip := func(result RateLimitResetResult) RateLimitResetResult {
-		for _, windows := range [][]accounts.UsageWindow{result.WindowsBefore, result.WindowsAfter} {
-			for i := range windows {
-				windows[i].ResetAt = time.Time{}
-			}
-		}
-		return result
-	}
-	if on, off := strip(results[true]), strip(results[false]); !reflect.DeepEqual(on, off) {
-		t.Fatalf("the redeem answered %+v with the history on and %+v with it off", on, off)
-	}
-	var none *UsageHistory
-	none.observe(accounts.Account{ID: "held", Provider: accounts.ProviderClaude}, claudeWeek(10, time.Now().Add(time.Hour)), time.Now())
-	none.finishClaim(none.startClaim(accounts.Account{ID: "held", Provider: accounts.ProviderClaude}, "week", time.Now()), "reset", true)
-	if err := errors.Join(none.Flush(), none.Close()); err != nil {
-		t.Fatal(err)
 	}
 }

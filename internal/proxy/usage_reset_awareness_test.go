@@ -83,6 +83,17 @@ func TestKnownExhaustedQuotaSuppressesBackgroundUsageFetch(t *testing.T) {
 	if got := transport.count(account.Token); got != 0 {
 		t.Fatalf("known-exhausted subscription triggered %d unnecessary upstream requests", got)
 	}
+	// Only a spent account whose reset is known and ahead is left alone.
+	spent := futureExhaustedQuota(account, reset)
+	unknown, passed := spent, futureExhaustedQuota(account, time.Now().Add(-time.Second))
+	unknown.ExhaustedResetUnknown = true
+	modelOnly := selectacct.Score{AccountID: account.ID, Provider: account.Provider, Headroom: 0.8, ShortHeadroom: 0.8,
+		ModelScores: map[string]selectacct.Score{selectacct.ModelKey("claude-fable"): spent}}
+	for name, score := range map[string]selectacct.Score{"a model's limit": modelOnly, "an unknown reset": unknown, "a reset that has passed": passed} {
+		if _, waits := knownAccountWideQuotaReset(score, time.Now()); waits {
+			t.Errorf("%s holds back the reading of the account", name)
+		}
+	}
 	// A re-login/account generation change invalidates measured scores.
 	// Old quota clocks must not suppress fresh credential verification.
 	server.SchedulerRef.SetUpdatedAt(time.Time{})
@@ -116,30 +127,6 @@ func TestKnownExhaustionDoesNotStarveOtherHealthyAccounts(t *testing.T) {
 	server.scoreAccounts(context.Background(), accountsList)
 	if got := transport.count(exhausted.Token); got != 1 {
 		t.Fatalf("exhausted account made %d upstream calls while other account was healthy, want one liveness probe", got)
-	}
-}
-
-func TestUnknownOrModelScopedQuotaDoesNotSuppressRefresh(t *testing.T) {
-	now := time.Now()
-	account := accounts.Account{ID: "a", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}
-	modelOnly := selectacct.Score{
-		AccountID: account.ID, Provider: account.Provider,
-		Headroom: 0.8, ShortHeadroom: 0.8,
-		ModelScores: map[string]selectacct.Score{
-			selectacct.ModelKey("claude-fable"): futureExhaustedQuota(account, now.Add(4*time.Hour)),
-		},
-	}
-	if _, ok := knownAccountWideQuotaReset(modelOnly, now); ok {
-		t.Fatal("model-specific exhaustion must not suppress all account usage checks")
-	}
-	unknown := futureExhaustedQuota(account, now.Add(4*time.Hour))
-	unknown.ExhaustedResetUnknown = true
-	if _, ok := knownAccountWideQuotaReset(unknown, now); ok {
-		t.Fatal("unknown reset must not be treated as a certain wake deadline")
-	}
-	expired := futureExhaustedQuota(account, now.Add(-time.Second))
-	if _, ok := knownAccountWideQuotaReset(expired, now); ok {
-		t.Fatal("passed reset must allow fresh provider observation")
 	}
 }
 

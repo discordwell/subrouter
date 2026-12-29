@@ -126,8 +126,6 @@ func (b *tokenUsageBody) finish() {
 // bound. A row's bucket slice drops trailing empty buckets.
 var TokenUsageLatencyBoundsMs = [...]int64{250, 500, 1000, 2000, 4000, 8000, 16000, 32000, 64000, 128000, 256000}
 
-const tokenUsageLatencyBuckets = len(TokenUsageLatencyBoundsMs) + 1
-
 // tokenUsageLatency is one elapsed time as a row's four latency fields have it.
 func tokenUsageLatency(elapsed time.Duration) (count, sumMs, maxMs int64, buckets []int64) {
 	ms := max(elapsed.Milliseconds(), 0)

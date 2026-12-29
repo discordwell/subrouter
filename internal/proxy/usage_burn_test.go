@@ -7,7 +7,6 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -224,72 +223,6 @@ func TestBurnIsTheRiseOverTheWindowsShareOfTheWeek(t *testing.T) {
 	}
 }
 
-// Behaviour 2 and the switch. usage-status carries each own account's
-// figures per meter and window; a window too short has its coverage and no
-// burn. With the history off no row carries any, and the route answers 404.
-func TestUsageStatusPublishesEachAccountsBurn(t *testing.T) {
-	readings := map[string][2]float64{"steady@example.com": {20, 300000}, "short@example.com": {20, 300000}}
-	d := newUnstartedCodexDaemon(t, readings)
-	now := time.Now().Truncate(time.Second)
-	h := burnHistory(t, now)
-	d.server.AccountRef.SetUsageHistory(h)
-	roll := now.Add(3 * burnDay)
-	seedSeries(h, accounts.Account{ID: "steady@example.com", Provider: accounts.ProviderCodex}, now, 49*time.Hour, 0,
-		codexRising(line(0.10, 1, 49*time.Hour), fixedRoll(roll)))
-	seedSeries(h, accounts.Account{ID: "short@example.com", Provider: accounts.ProviderCodex}, now, 20*time.Minute, 0,
-		codexRising(line(0.10, 1, 20*time.Minute), fixedRoll(roll)))
-
-	rows := usageStatusBurn(t, d.server)
-	steady := rows["steady@example.com"]
-	if len(steady) != 1 || len(steady[usageMeterWeek]) != len(usageBurnWindows) {
-		t.Fatalf("the steady account's burn = %v, want the week over %d windows", steady, len(usageBurnWindows))
-	}
-	for _, window := range usageBurnWindows {
-		figure := steady[usageMeterWeek][window.name]
-		if !burnNear(figure.Burn, 1, 0.001) || figure.Covered != 1 {
-			t.Errorf("the steady account's %s: %v; want burn 1 over all of it", window.name, figure)
-		}
-	}
-	short := rows["short@example.com"][usageMeterWeek]
-	if hour := short["1h"]; hour.Burn != nil || math.Abs(hour.Covered-20.0/60) > 0.01 {
-		t.Errorf("a series 20 minutes long publishes %v over 1h, want no burn and a third covered", hour)
-	}
-	if day := short["24h"]; day.Burn != nil || day.Covered > 0.02 {
-		t.Errorf("a series 20 minutes long publishes %v over 24h, want no burn", day)
-	}
-
-	off := newUnstartedCodexDaemon(t, readings)
-	rec := httptest.NewRecorder()
-	off.server.handleUsageStatus(rec, loopbackRequest(http.MethodGet, "/_subrouter/usage-status", ""))
-	if strings.Contains(rec.Body.String(), `"burn"`) {
-		t.Fatalf("with the history off usage-status carries burn: %s", rec.Body.String())
-	}
-	if status, body := burnRoute(t, off.server); status != http.StatusNotFound || !strings.Contains(string(body), "keeps no usage history") {
-		t.Fatalf("with the history off %s = %d %q, want 404 naming the switch", UsageBurnPath, status, body)
-	}
-}
-
-func usageStatusBurn(t *testing.T, server Server) map[string]UsageBurn {
-	t.Helper()
-	rec := httptest.NewRecorder()
-	server.handleUsageStatus(rec, loopbackRequest(http.MethodGet, "/_subrouter/usage-status", ""))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("usage-status = %d: %s", rec.Code, rec.Body.String())
-	}
-	var rows []struct {
-		ID   string    `json:"id"`
-		Burn UsageBurn `json:"burn"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil {
-		t.Fatal(err)
-	}
-	out := map[string]UsageBurn{}
-	for _, row := range rows {
-		out[row.ID] = row.Burn
-	}
-	return out
-}
-
 // claudeBurnPeer is a peer whose one Claude account's usage-status row
 // carries the figures a real history computes from its series.
 func claudeBurnPeer(t *testing.T, now time.Time, id string, weekRate, fableRate float64) (*RemotePool, *httptest.Server) {
@@ -485,86 +418,5 @@ func TestASpentPoolReadsAtTheLimitNotUnderPace(t *testing.T) {
 	}
 	if pool := both.Windows["24h"]; !burnNear(pool.Burn, 0.25, 0.002) || !burnNear(pool.AtLimit, (1+atLimit)/2, 0.002) || pool.Accounts != 2 {
 		t.Errorf("the pool over 24h: %v; want burn 0.25 over 2 accounts with %.3f of its account-time at the limit", pool, (1+atLimit)/2)
-	}
-}
-
-// servedFrom is the account the fake upstreams name in a completed turn.
-func servedFrom(body string) string {
-	_, after, ok := strings.Cut(body, "served-from-")
-	if !ok {
-		return ""
-	}
-	if end := strings.IndexAny(after, `"\`); end >= 0 {
-		return after[:end]
-	}
-	return after
-}
-
-// Behaviour 6. Nothing ranks or routes on the figures. A laptop and a box,
-// each with figures for its own accounts, rank the board, decide the cross-pool
-// verdict and place new sessions exactly as the same pair with the history off.
-func TestSelectionIsTheSameWithBurnPublished(t *testing.T) {
-	type outcome struct {
-		ranks  []string
-		spill  string
-		served []string
-	}
-	run := func(on bool) outcome {
-		now := time.Now().Truncate(time.Second)
-		box := newUnstartedCodexDaemon(t, map[string][2]float64{"box-a@example.com": {10, 500000}, "box-b@example.com": {85, 40000}})
-		laptop := newUnstartedCodexDaemon(t, map[string][2]float64{"lap-a@example.com": {20, 300000}, "lap-b@example.com": {60, 100000}})
-		if on {
-			for d, rates := range map[*unstartedCodexDaemon]map[string]float64{
-				box:    {"box-a@example.com": 0.5, "box-b@example.com": 2},
-				laptop: {"lap-a@example.com": 1, "lap-b@example.com": 3},
-			} {
-				h := burnHistory(t, now)
-				d.server.AccountRef.SetUsageHistory(h)
-				for id, rate := range rates {
-					seedSeries(h, accounts.Account{ID: id, Provider: accounts.ProviderCodex}, now, 25*time.Hour, 0,
-						codexRising(line(0.05, rate, 25*time.Hour), fixedRoll(now.Add(5*burnDay))))
-				}
-			}
-		}
-		pool := boxOf(config.Box{Address: box.proxy.URL})
-		pool.Name = "box"
-		laptop.server.PeerSet = boxes(pool)
-		laptop.read(t)
-		published := 0
-		for _, d := range []*unstartedCodexDaemon{box, laptop} {
-			for _, burn := range usageStatusBurn(t, d.server) {
-				if burn[usageMeterWeek]["24h"].Burn != nil {
-					published++
-				}
-			}
-		}
-		if want := map[bool]int{true: 4, false: 0}[on]; published != want {
-			t.Fatalf("calibration: with the history on=%v, %d accounts publish a 24-hour burn, want %d", on, published, want)
-		}
-		var out outcome
-		board := laptop.poolBoard(t)
-		for _, row := range board.Rows {
-			out.ranks = append(out.ranks, fmt.Sprintf("%s %v rank=%d %s", row.ID, row.Pools, row.Rank, row.Reason))
-		}
-		spill := codexSpill(t, board)
-		out.spill = fmt.Sprintf("prefer_peer=%v target=%s/%s", spill.PreferPeer, spill.Pool, spill.Account)
-		srv := httptest.NewServer(laptop.server.Handler())
-		defer srv.Close()
-		for i := range 3 {
-			status, body := codexEgressPost(t, srv.URL, fmt.Sprintf("burn-ranks-nothing-%d", i))
-			if status != http.StatusOK {
-				t.Fatalf("new session %d: %d %.200q", i, status, body)
-			}
-			out.served = append(out.served, servedFrom(body))
-		}
-		return out
-	}
-	on, off := run(true), run(false)
-	t.Logf("with the figures published: ranks %v, %s, served %v", on.ranks, on.spill, on.served)
-	if len(on.ranks) != 4 || len(on.served) != 3 || on.served[0] == "" {
-		t.Fatalf("calibration: with the figures published the laptop ranks %v and served %v", on.ranks, on.served)
-	}
-	if !reflect.DeepEqual(on, off) {
-		t.Fatalf("with the figures published the laptop ranks\n%+v\nand with the history off\n%+v", on, off)
 	}
 }

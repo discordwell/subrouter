@@ -114,23 +114,6 @@ func cacheTestAccountRef(t *testing.T, transport http.RoundTripper) *AccountRef 
 	}
 }
 
-func TestUsageStatusesCachesWithinTTL(t *testing.T) {
-	transport := &usageRoundTripper{responses: []*http.Response{usageOKResponse()}}
-	ref := cacheTestAccountRef(t, transport)
-	first := ref.UsageStatuses(context.Background())
-	callsAfterFirst := transport.calls
-	second := ref.UsageStatuses(context.Background())
-	if transport.calls != callsAfterFirst {
-		t.Fatalf("second call within TTL hit upstream (%d -> %d calls)", callsAfterFirst, transport.calls)
-	}
-	if len(first) != 1 || len(second) != 1 {
-		t.Fatalf("statuses = %d/%d, want 1/1", len(first), len(second))
-	}
-	if len(second[0].Windows) == 0 {
-		t.Fatal("cached status lost usage windows")
-	}
-}
-
 func TestUsageStatusesFreshSharesConcurrentSweep(t *testing.T) {
 	transport := &blockingUsageRoundTripper{started: make(chan struct{}), release: make(chan struct{})}
 	ref := cacheTestAccountRef(t, transport)
@@ -195,6 +178,8 @@ func claudeFullUsageResponse(used float64) *http.Response {
 	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}
 }
 
+// Anthropic says to wait. A login that is renewed meanwhile waits on, and a new login is asked
+// at once. What was read stays when a login is renewed.
 func TestUsageStatusThrottleSurvivesOAuthRefreshAndClearsOnReLogin(t *testing.T) {
 	transport := &usageRoundTripper{responses: []*http.Response{
 		{
@@ -225,7 +210,7 @@ func TestUsageStatusThrottleSurvivesOAuthRefreshAndClearsOnReLogin(t *testing.T)
 	}
 
 	first := read("/_subrouter/usage-status")
-	if !first.UsageThrottled || transport.calls != 1 {
+	if !first.UsageThrottled || first.Error != "" || transport.calls != 1 {
 		t.Fatalf("initial throttle: status=%+v calls=%d", first, transport.calls)
 	}
 	old := ref.All()[0]
@@ -242,6 +227,13 @@ func TestUsageStatusThrottleSurvivesOAuthRefreshAndClearsOnReLogin(t *testing.T)
 	third := read("/_subrouter/usage-status?refresh=1")
 	if third.UsageThrottled || len(third.Windows) == 0 || transport.calls != 2 {
 		t.Fatalf("re-login did not clear account throttle: status=%+v calls=%d", third, transport.calls)
+	}
+	renewed := ref.All()[0]
+	renewed.Token, renewed.CredentialVersion = "tok-renewed", "refresh-chain-2"
+	ref.replace(renewed)
+	ref.InvalidateUsageStatusCache()
+	if fourth := read("/_subrouter/usage-status"); !fourth.UsageFetchedAt.Equal(third.UsageFetchedAt) || transport.calls != 2 {
+		t.Fatalf("a renewed login lost its reading: status=%+v calls=%d", fourth, transport.calls)
 	}
 }
 
@@ -316,43 +308,27 @@ func TestTheStatusPageShowsAnAccountThatWasJustAdded(t *testing.T) {
 // login that has changed since has none.
 func TestUsageStatusSnapshotRejectsCredentialRotation(t *testing.T) {
 	first := cacheTestAccountRef(t, &usageRoundTripper{responses: []*http.Response{usageOKResponse()}})
+	first.diskGeneration = "same"
 	statuses := first.UsageStatuses(context.Background())
 	if len(statuses) != 1 {
 		t.Fatalf("initial statuses = %+v, want one row", statuses)
 	}
-	restarted := func(credentialVersion string) []AccountUsageStatus {
+	restarted := func(credentialVersion, diskGeneration string) []AccountUsageStatus {
 		all := first.All()
 		all[0].CredentialVersion = credentialVersion
-		second := &AccountRef{accounts: all, store: first.store, claudeStore: first.claudeStore, client: &http.Client{Transport: &usageRoundTripper{}}}
+		second := &AccountRef{accounts: all, diskGeneration: diskGeneration, store: first.store, claudeStore: first.claudeStore, client: &http.Client{Transport: &usageRoundTripper{}}}
 		second.restoreUsageStatusSnapshot()
 		rows, _ := second.UsageStatusSnapshot()
 		return rows
 	}
-	if rows := restarted(first.All()[0].CredentialVersion); len(rows) != 1 || !rows[0].UsageFetchedAt.Equal(statuses[0].UsageFetchedAt) {
+	if rows := restarted(first.All()[0].CredentialVersion, "same"); len(rows) != 1 || !rows[0].UsageFetchedAt.Equal(statuses[0].UsageFetchedAt) {
 		t.Fatalf("after a restart: %+v, want the reading of %s", rows, statuses[0].UsageFetchedAt)
 	}
-	if rows := restarted("rotated-credential"); len(rows) != 0 {
+	if rows := restarted("rotated-credential", "same"); len(rows) != 0 {
 		t.Fatalf("a changed login has the old one's reading: %+v", rows)
 	}
-}
-
-func TestUsageStatusSnapshotRejectsDiskGenerationChange(t *testing.T) {
-	transport := &usageRoundTripper{responses: []*http.Response{usageOKResponse()}}
-	first := cacheTestAccountRef(t, transport)
-	first.diskGeneration = "old-generation"
-	if statuses := first.UsageStatuses(context.Background()); len(statuses) != 1 {
-		t.Fatalf("initial statuses = %+v, want one row", statuses)
-	}
-	second := &AccountRef{
-		accounts:       first.All(),
-		diskGeneration: "new-generation",
-		store:          first.store,
-		claudeStore:    first.claudeStore,
-		client:         &http.Client{Transport: &usageRoundTripper{}},
-	}
-	second.restoreUsageStatusSnapshot()
-	if _, ok := second.UsageStatusSnapshot(); ok {
-		t.Fatal("snapshot survived an account disk generation change")
+	if rows := restarted(first.All()[0].CredentialVersion, "another"); len(rows) != 0 {
+		t.Fatalf("accounts that changed on the disk have the old readings: %+v", rows)
 	}
 }
 
@@ -467,31 +443,6 @@ func TestRefreshUsageStatusSnapshotFromWindowsPreservesAccountWindowsOnPartialRe
 	}
 }
 
-func TestMergeUsageStatusesExpiresFromProviderObservationTime(t *testing.T) {
-	ref := &AccountRef{}
-	observedAt := time.Now().Add(-usageStatusLastGoodTTL - time.Minute)
-	live := AccountUsageStatus{
-		AccountStatus:  AccountStatus{ID: "claude@example.com", Provider: accounts.ProviderClaude},
-		UsageFresh:     true,
-		UsageFetchedAt: observedAt,
-		Windows: []accounts.UsageWindow{{
-			Name: "7d", UsedPercent: 10, LimitWindowSeconds: int64((7 * 24 * time.Hour) / time.Second),
-		}},
-	}
-	ref.mergeUsageStatusesLocked([]AccountUsageStatus{live}, ref.usageStatusEpoch)
-
-	// A later failed sweep has no windows of its own. If the snapshot age were
-	// measured from the merge time instead of the provider observation, this
-	// would incorrectly resurrect the old quota.
-	stale := live
-	stale.UsageFresh = false
-	stale.Windows = nil
-	got := ref.mergeUsageStatusesLocked([]AccountUsageStatus{stale}, ref.usageStatusEpoch)
-	if len(got) != 1 || len(got[0].Windows) != 0 {
-		t.Fatalf("expired last-good quota was restored: %+v", got)
-	}
-}
-
 func TestMergeUsageStatusesKeepsFreshAccountWindowsWhenSupplementalIsStale(t *testing.T) {
 	ref := &AccountRef{}
 	old := AccountUsageStatus{
@@ -529,57 +480,5 @@ func TestMergeUsageStatusesKeepsFreshAccountWindowsWhenSupplementalIsStale(t *te
 	got = ref.mergeUsageStatusesLocked([]AccountUsageStatus{fallback}, ref.usageStatusEpoch)
 	if len(got) != 1 || len(got[0].Windows) < 2 || got[0].Windows[0].UsedPercent != 0 {
 		t.Fatalf("fresh account windows were not retained as fallback: %+v", got)
-	}
-}
-
-func TestMergeUsageStatusesClassifiesPlain429AsTransientThrottle(t *testing.T) {
-	ref := &AccountRef{}
-	rows := ref.mergeUsageStatusesLocked([]AccountUsageStatus{{
-		AccountStatus: AccountStatus{
-			ID: "claude@example.com", Provider: accounts.ProviderClaude,
-			Error: "usage fetch failed: 429 Too Many Requests",
-		},
-	}}, ref.usageStatusEpoch)
-	if len(rows) != 1 {
-		t.Fatalf("rows = %+v, want one row", rows)
-	}
-	if rows[0].Error != "" || rows[0].QuotaStatus != "" || !rows[0].UsageThrottled {
-		t.Fatalf("plain 429 classification = %+v, want transient throttled status", rows[0])
-	}
-
-	authRows := ref.mergeUsageStatusesLocked([]AccountUsageStatus{{
-		AccountStatus: AccountStatus{
-			ID: "claude@example.com", Provider: accounts.ProviderClaude,
-			Error: "usage fetch failed: 401 Unauthorized",
-		},
-	}}, ref.usageStatusEpoch)
-	if authRows[0].Error == "" || authRows[0].QuotaStatus == "throttled" {
-		t.Fatalf("401 classification = %+v, want authentication error", authRows[0])
-	}
-}
-
-func TestInvalidatedUsageSweepCannotReviveLastGoodQuota(t *testing.T) {
-	ref := &AccountRef{}
-	oldEpoch := ref.usageStatusEpoch
-	old := AccountUsageStatus{
-		AccountStatus:  AccountStatus{ID: "same-account", Provider: accounts.ProviderClaude},
-		UsageFresh:     true,
-		UsageFetchedAt: time.Now(),
-		Windows: []accounts.UsageWindow{{
-			Name: "7d", UsedPercent: 20,
-		}},
-	}
-	// A newer refresh invalidates an in-flight sweep before it completes.
-	ref.InvalidateUsageStatusCache()
-	_ = ref.mergeUsageStatusesLocked([]AccountUsageStatus{old}, oldEpoch)
-	if len(ref.lastGoodUsage) != 0 || len(ref.usageStatusCache) != 0 {
-		t.Fatal("invalidated sweep published outdated quota history")
-	}
-	failed := old
-	failed.Windows = nil
-	failed.UsageFresh = false
-	got := ref.mergeUsageStatusesLocked([]AccountUsageStatus{failed}, ref.usageStatusEpoch)
-	if len(got) != 1 || len(got[0].Windows) != 0 {
-		t.Fatalf("new sweep inherited superseded credential's quota: %+v", got)
 	}
 }

@@ -168,38 +168,6 @@ func TestUsageStatusesBackfillKeepsTheCutTell(t *testing.T) {
 	}
 }
 
-// The other place the clock can run out: the credential was checked and is
-// valid, but the usage fetch was cut. That row keeps its verdict -- the
-// credential WAS looked at -- and a peer reads the context error as unmeasured,
-// not as a dry or dead account.
-func TestUsageStatusesUsageCutKeepsTheVerdictAndReadsAsUnmeasured(t *testing.T) {
-	previous := usageSweepTimeout
-	usageSweepTimeout = 200 * time.Millisecond
-	t.Cleanup(func() { usageSweepTimeout = previous })
-
-	ref := cacheTestAccountRef(t, &blockingUsageTransport{}) // fresh credential: no exchange, straight to usage
-
-	got := ref.UsageStatuses(context.Background())
-	if len(got) != 1 {
-		t.Fatalf("statuses = %d, want 1: %+v", len(got), got)
-	}
-	row := got[0]
-	if !row.AuthChecked || !row.AuthValid {
-		t.Fatalf("a checked, valid credential lost its verdict to a cut usage fetch: %+v", row)
-	}
-	if len(row.Windows) != 0 || !strings.Contains(row.Error, context.DeadlineExceeded.Error()) {
-		t.Fatalf("expected no windows and the sweep's deadline, got windows=%d error=%q", len(row.Windows), row.Error)
-	}
-}
-
-// blockingUsageTransport holds every request until its context ends.
-type blockingUsageTransport struct{}
-
-func (blockingUsageTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	<-req.Context().Done()
-	return nil, req.Context().Err()
-}
-
 // gatedTransport answers usage GETs; while gated it parks each request until
 // released (or its context ends) and reports that one has arrived, so a test
 // can hold a sweep open and watch what other callers do meanwhile.
@@ -348,6 +316,14 @@ func TestUsageStatusesDoesNotCacheASweepThatWasInvalidatedMidFlight(t *testing.T
 
 	bustUsageWindows(ref)
 	before := transport.count()
+	previous := usageSweepTimeout
+	usageSweepTimeout = 0 // the next sweep reaches nobody, and has only what is remembered
+	t.Cleanup(func() { usageSweepTimeout = previous })
+	if rows := ref.UsageStatuses(context.Background()); len(rows) != 1 || len(rows[0].Windows) != 0 {
+		t.Fatalf("a sweep that started before the invalidation was remembered over it: %+v", rows)
+	}
+	usageSweepTimeout = previous
+	ageSnapshot(ref)
 	ref.UsageStatuses(context.Background())
 	if transport.count() == before {
 		t.Fatal("a sweep that started before the invalidation was cached over it; the next reader was served pre-invalidation rows")
@@ -403,6 +379,8 @@ func TestUsageStatusHandlerAnswers503NotEmptyWhenNoSnapshotIsReady(t *testing.T)
 // The per-account usage-window cache serves last-good windows over ANY
 // non-auth fetch error, one layer below the status backfill. A cut there
 // used to come out as fresh:false with no error and no tell at all.
+// Without older figures the row says that the clock ran out, and keeps the verdict on the
+// credential, which was looked at.
 func TestUsageStatusesUsageCutBehindTheWindowCacheStillPublishesTheCut(t *testing.T) {
 	transport := newGatedTransport()
 	ref := cacheTestAccountRef(t, transport)
@@ -439,5 +417,11 @@ func TestUsageStatusesUsageCutBehindTheWindowCacheStillPublishesTheCut(t *testin
 	}
 	if !row.SweepCut {
 		t.Fatalf("the cut behind the window cache did not reach the wire: %+v", row)
+	}
+
+	none := cacheTestAccountRef(t, transport).UsageStatuses(context.Background())
+	if len(none) != 1 || !none[0].AuthChecked || !none[0].AuthValid || !none[0].SweepCut || len(none[0].Windows) != 0 ||
+		!strings.Contains(none[0].Error, context.DeadlineExceeded.Error()) {
+		t.Fatalf("with no older figures: %+v, want a valid login, no windows and the sweep's deadline", none)
 	}
 }

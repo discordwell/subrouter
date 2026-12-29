@@ -24,8 +24,9 @@ type rebuildTurn struct {
 	after time.Duration
 	// took is how long the turn ran; it was sent that long before it
 	// finished.
-	took  time.Duration
-	usage tokencount.Usage
+	took   time.Duration
+	usage  tokencount.Usage
+	unread bool // nobody could read the usage
 }
 
 var (
@@ -128,6 +129,11 @@ func TestTokenUsageNamesEachRebuildCause(t *testing.T) {
 			turns: []rebuildTurn{warm(0), {account: "acct-a", served: opus, requested: opus, after: time.Minute,
 				usage: func() tokencount.Usage { u := rebuildHour; u.Fast = true; return u }()}},
 			want: "other"},
+		{name: "a turn whose usage could not be read", session: "s",
+			turns: []rebuildTurn{warm(0), {account: "acct-a", served: opus, requested: opus, after: time.Minute, usage: rebuildHour, unread: true}}},
+		{name: "a provider that names its cache otherwise", session: "s",
+			turns: []rebuildTurn{warm(0), {account: "acct-a", served: opus, requested: opus, after: time.Minute,
+				usage: func() tokencount.Usage { u := rebuildHour; u.AnthropicShaped = false; return u }()}}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -139,7 +145,7 @@ func TestTokenUsageNamesEachRebuildCause(t *testing.T) {
 					key = tokenUsageSessionKey(accounts.ProviderClaude, "claude", test.session)
 				}
 				before, _ := rebuildTotals(t, recorder)
-				recorder.recordTurn("claude", turn.account, turn.served, "c", turn.usage, true, tokenUsageTurn{
+				recorder.recordTurn("claude", turn.account, turn.served, "c", turn.usage, !turn.unread, tokenUsageTurn{
 					sessionKey: key, sessionModel: "opus", agentID: turn.agent, requestedModel: turn.requested,
 					duration: turn.took, durationOK: true,
 				})
@@ -151,7 +157,7 @@ func TestTokenUsageNamesEachRebuildCause(t *testing.T) {
 					}
 				}
 				want := map[string]int64{}
-				if i == len(test.turns)-1 {
+				if i == len(test.turns)-1 && test.want != "" {
 					want[test.want] = 1
 					if writes[test.want] != turn.usage.CacheWriteInputTokens {
 						t.Errorf("cache_rebuild_write_tokens[%s] = %d, want the turn's %d", test.want, writes[test.want], turn.usage.CacheWriteInputTokens)
@@ -162,19 +168,6 @@ func TestTokenUsageNamesEachRebuildCause(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// Writing more than reading is a rebuild only in Anthropic's usage shape: a
-// Codex turn never counts, and a turn whose usage was not read is not one.
-func TestTokenUsageCountsNoRebuildOutsideAnthropicUsage(t *testing.T) {
-	recorder, _ := newTestTokenUsageRecorder("")
-	turn := tokenUsageTurn{sessionKey: tokenUsageSessionKey(accounts.ProviderCodex, "codex", "s"), requestedModel: "gpt-6.2-sol"}
-	codex := tokencount.Usage{InputTokens: 900, CachedInputTokens: 100, CacheWriteInputTokens: 800, OutputTokens: 5}
-	recorder.recordTurn("codex", "acct-a", "gpt-6.2-sol", "c", codex, true, turn)
-	recorder.recordTurn("claude", "acct-b", "claude-opus-5-5", "c", rebuildHour, false, turn)
-	if causes, _ := rebuildTotals(t, recorder); len(causes) != 0 {
-		t.Fatalf("rebuilds = %v, want none", causes)
 	}
 }
 
