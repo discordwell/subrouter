@@ -390,20 +390,23 @@ func TestTheBoardLetsGoOfABoxThatIsOffTheList(t *testing.T) {
 // A move that would not hold is refused, and one that holds is made: the next turn is on the account that the board was asked for.
 func TestTheBoardMovesAChatOnlyWhereItStays(t *testing.T) {
 	setAutoResetForTest(t, AutoResetOff, true)
-	d := newAutoResetClaude(t, map[string]*autoResetProfile{pinOnlyID: {week: 5, fable: 5}, "spare": {week: 40, fable: 10}, "third": {week: 60, fable: 60}})
+	d := newAutoResetClaude(t, map[string]*autoResetProfile{pinOnlyID: {week: 5, fable: 5}, "spare": {week: 40, fable: 10}, "third": {week: 60, fable: 60}, "kept": {week: 97, fable: 10, roll: 160 * time.Hour}})
 	listPinOnly(d.server, pinOnlyID)
+	d.server.AccountReserves = map[string]float64{"kept": 0.2}
 	first := d.servedBy("chat")
 	other := map[string]string{"spare": "third", "third": "spare"}[first]
 	for _, row := range boardShows(t, d.server).Rows {
-		if row.Pinnable != (row.ID != pinOnlyID) {
+		if row.ID != "kept" && row.Pinnable != (row.ID != pinOnlyID) {
 			t.Errorf("%s is offered as a target: %v (%s)", row.ID, row.Pinnable, row.PinRefusal)
 		}
 	}
 	move := func(account, agent, chat string) (poolMutationResponse, int) {
 		return boardAsks(t, d.server, "/_subrouter/pool/pin", `{"account_id":"`+account+`","sessions":[{"agent_type":"`+agent+`","session_id":"`+chat+`"}]}`)
 	}
-	if out, status := move(pinOnlyID, "claude", "chat"); status != http.StatusConflict {
-		t.Errorf("a move to an account that takes named chats only answers %d %+v", status, out)
+	for _, id := range []string{pinOnlyID, "kept"} { // it takes named chats only, and its owner keeps the rest of its week
+		if out, status := move(id, "claude", "chat"); status != http.StatusConflict {
+			t.Errorf("a move to %s answers %d %+v", id, status, out)
+		}
 	}
 	if out, status := move(other, "claude", "chat"); status != http.StatusOK || out.OK != 1 {
 		t.Errorf("a move to %s answers %d %+v", other, status, out)
