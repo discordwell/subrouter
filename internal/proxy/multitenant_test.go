@@ -417,6 +417,60 @@ func TestMultiTenantRejectsUnknownKeys(t *testing.T) {
 	}
 }
 
+// A build that takes no team's key is no good, and that a person ends the keys, or that strangers guess some, says nothing about it. A
+// refused key was counted nowhere, so of a build that refused every team its supervisor heard that nobody had asked (2026-12-29).
+func TestABuildThatRefusesEveryTeam(t *testing.T) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{}`) }))
+	t.Cleanup(provider.Close)
+	registry, keys := tenant.NewRegistry(t.TempDir()), []string{}
+	for _, name := range []string{"alpha", "beta"} {
+		created, key, err := registry.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeTenantAPIKeyAccount(t, registry, created.ID, "apikey:"+name, "sk-"+name)
+		keys = append(keys, key)
+	}
+	// says is what a build that reads this registry says of itself, once two chats of each key have asked it three times.
+	says := func(registry *tenant.Registry, keys []string, meanwhile func()) SettingsReport {
+		base := Server{Upstream: mustParseURL(t, provider.URL), MaxBodyBytes: 1024, Traffic: NewTrafficStats(time.Now()), Lifecycle: NewLifecycle()}
+		handler := (&MultiTenant{Base: base, Registry: registry}).Handler(base.Handler())
+		time.Sleep(20 * time.Millisecond) // a file's time is that of the last tick
+		meanwhile()
+		for range 3 {
+			for _, key := range keys {
+				doProxyRequest(t, handler, "/t/"+key+"/v1/responses", "one")
+				doProxyRequest(t, handler, "/v1/responses", "two", func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+key) })
+			}
+		}
+		return SettingsReport{Callers: base.Traffic.Callers()}
+	}
+	nothing := func() {}
+	before := says(registry, keys, nothing)
+	judge := func(page SettingsReport) Verdict {
+		return Judge(before, ServedBy(before.Callers, nil), page, time.Minute)
+	}
+	if is := judge(says(registry, keys, nothing)); is.Fault != nil || !is.Serves {
+		t.Errorf("a good build: %v (it %s)", is.Fault, is.Says)
+	}
+	if is := judge(says(tenant.NewRegistry(t.TempDir()), keys, nothing)); is.Fault == nil {
+		t.Errorf("a build that finds no team stays: it %s", is.Says)
+	}
+	if is := judge(says(registry, []string{"srt_" + strings.Repeat("0", 32), "srt_" + strings.Repeat("1", 32)}, nothing)); is.Fault != nil {
+		t.Errorf("strangers with made-up keys: %v", is.Fault)
+	}
+	if is := judge(says(registry, keys, func() {
+		for _, key := range keys {
+			team, _, _, err := registry.ResolveCredential(key)
+			if _, gone := registry.RevokeKey(team.ID, key); err != nil || gone != nil {
+				t.Fatal(err, gone)
+			}
+		}
+	})); is.Fault != nil {
+		t.Errorf("a person has ended every key: %v", is.Fault)
+	}
+}
+
 func TestMultiTenantKeyRevocationAndRotation(t *testing.T) {
 	registry, handler, _ := newMultiTenantFixture(t)
 	created, key, err := registry.Create("gamma")

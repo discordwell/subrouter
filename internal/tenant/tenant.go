@@ -316,6 +316,12 @@ func (r *Registry) save(file registryFile) error {
 	return nil
 }
 
+// ChangedSince is whether somebody has written the list since then.
+func (r *Registry) ChangedSince(then time.Time) bool {
+	info, err := os.Stat(r.Path())
+	return err == nil && info.ModTime().After(then)
+}
+
 func (r *Registry) List() ([]Tenant, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -98,20 +98,11 @@ func (m *MultiTenant) Handler(fallback http.Handler) http.Handler {
 			m.serveTenant(w, r, key, rest)
 			return
 		}
+		// srt_ credentials belong exclusively to tenant routing. Always fail
+		// closed, including after the last tenant has been deleted, so a
+		// retired key can never fall through to the legacy global pool.
 		if key := tenantKeyFromHeaders(r); key != "" {
-			resolved, credential, ok, err := m.Registry.ResolveCredential(key)
-			if err != nil {
-				http.Error(w, "tenant registry error", http.StatusInternalServerError)
-				return
-			}
-			if ok {
-				m.serveResolvedTenant(w, r, resolved, credential, r.URL.Path, key)
-				return
-			}
-			// srt_ credentials belong exclusively to tenant routing. Always fail
-			// closed, including after the last tenant has been deleted, so a
-			// retired key can never fall through to the legacy global pool.
-			http.Error(w, "unknown tenant key", http.StatusUnauthorized)
+			m.serveTenant(w, r, key, r.URL.Path)
 			return
 		}
 		commands.ServeHTTP(w, r)
@@ -176,17 +167,38 @@ func tenantKeyFromHeaders(r *http.Request) string {
 	return ""
 }
 
-func (m *MultiTenant) serveTenant(w http.ResponseWriter, r *http.Request, key, rest string) {
-	resolved, credential, ok, err := m.Registry.ResolveCredential(key)
-	if err != nil {
-		http.Error(w, "tenant registry error", http.StatusInternalServerError)
-		return
+// teamOf is where a request says whose key it came with, as a hash (newTrafficRecord).
+type teamOf struct{}
+
+// serveTenant answers whoever shows a tenant's key, and counts that among the daemon's turns, also when it refuses the key.
+func (m *MultiTenant) serveTenant(w http.ResponseWriter, r *http.Request, key, path string) {
+	scoped := r.Clone(context.WithValue(r.Context(), teamOf{}, tenant.HashKey(key)))
+	scoped.URL = cloneURL(r.URL)
+	scoped.URL.Path = path
+	scoped.URL.RawPath = ""
+	// From here on key alone holds it; scrub the request so no downstream path
+	// (Codex forwarding keeps X-Api-Key, logging, transcripts) can see it.
+	stripTenantCredentialHeaders(scoped.Header)
+	m.Base.Traffic.trafficCounted(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		resolved, credential, ok, err := m.Registry.ResolveCredential(key)
+		if err != nil {
+			m.refuse(w, r, "tenant registry error", http.StatusInternalServerError)
+			return
+		}
+		if !ok {
+			m.refuse(w, r, "unknown tenant key", http.StatusUnauthorized)
+			return
+		}
+		m.serveResolvedTenant(w, r, resolved, credential, key)
+	})).ServeHTTP(w, scoped)
+}
+
+// refuse says no to a tenant. That is this build's own doing (trial.go), unless a person has changed the tenants since it began.
+func (m *MultiTenant) refuse(w http.ResponseWriter, r *http.Request, why string, status int) {
+	if began := m.Base.Lifecycle; began != nil && m.Registry.ChangedSince(began.startedAt) {
+		progressOf(r.Context()).isLetDown()
 	}
-	if !ok {
-		http.Error(w, "unknown tenant key", http.StatusUnauthorized)
-		return
-	}
-	m.serveResolvedTenant(w, r, resolved, credential, rest, key)
+	http.Error(w, why, status)
 }
 
 func (m *MultiTenant) serveResolvedTenant(
@@ -194,35 +206,30 @@ func (m *MultiTenant) serveResolvedTenant(
 	r *http.Request,
 	t tenant.Tenant,
 	credential tenant.Key,
-	path string,
 	key string,
 ) {
 	useLock, err := m.Registry.AcquireUse(r.Context(), t.ID)
 	if err != nil {
-		http.Error(w, "tenant unavailable", http.StatusServiceUnavailable)
+		m.refuse(w, r, "tenant unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	defer useLock.Close()
 	fresh, freshCredential, ok, err := m.Registry.ResolveFreshCredential(key)
 	if err != nil {
-		http.Error(w, "tenant registry error", http.StatusInternalServerError)
+		m.refuse(w, r, "tenant registry error", http.StatusInternalServerError)
 		return
 	}
-	if !ok || subtle.ConstantTimeCompare([]byte(fresh.ID), []byte(t.ID)) != 1 {
-		http.Error(w, "unknown tenant key", http.StatusUnauthorized)
+	if !ok || subtle.ConstantTimeCompare([]byte(fresh.ID), []byte(t.ID)) != 1 || m.stackKeyWithoutRights(fresh.ID, key) {
+		m.refuse(w, r, "unknown tenant key", http.StatusUnauthorized)
 		return
 	}
-	if m.stackKeyWithoutRights(fresh.ID, key) {
-		http.Error(w, "unknown tenant key", http.StatusUnauthorized)
-		return
-	}
-	route, known := tenantRouteOf(path, r)
+	route, known := tenantRouteOf(r.URL.Path, r)
 	if !known {
 		http.NotFound(w, r)
 		return
 	}
 	if freshCredential.Hash != credential.Hash || !route.opensTo(freshCredential) {
-		http.Error(w, "tenant key lacks required capability", http.StatusForbidden)
+		m.refuse(w, r, "tenant key lacks required capability", http.StatusForbidden)
 		return
 	}
 	site, err := m.siteOf(r.Context(), t)
@@ -230,21 +237,14 @@ func (m *MultiTenant) serveResolvedTenant(
 		if m.Base.Logger != nil {
 			m.Base.Logger.Error("tenant handler init failed", "tenant", t.ID, "error", err)
 		}
-		http.Error(w, "tenant unavailable", http.StatusInternalServerError)
+		m.refuse(w, r, "tenant unavailable", http.StatusInternalServerError)
 		return
 	}
-	scoped := r.Clone(r.Context())
-	scoped.URL = cloneURL(r.URL)
-	scoped.URL.Path = path
-	scoped.URL.RawPath = ""
-	// The tenant key has served its purpose; scrub it so no downstream path
-	// (Codex forwarding keeps X-Api-Key, logging, transcripts) can see it.
-	stripTenantCredentialHeaders(scoped.Header)
 	if route.serve != nil {
-		route.serve(site, w, scoped)
+		route.serve(site, w, r)
 		return
 	}
-	site.pages[route.path].ServeHTTP(w, scoped)
+	site.pages[route.path].ServeHTTP(w, r)
 }
 
 // stackKeyWithoutRights is whether key is one that a team got before such a key named its rights. Those may still stand in
@@ -365,7 +365,7 @@ func (m *MultiTenant) siteOf(ctx context.Context, t tenant.Tenant) (*tenantSite,
 	*server = server.normalized()
 	site = &tenantSite{tenant: t, server: server, pages: map[string]http.Handler{}}
 	for _, route := range server.routeTable() {
-		site.pages[route.pattern] = server.Traffic.trafficCounted(route.handler)
+		site.pages[route.pattern] = route.handler
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
