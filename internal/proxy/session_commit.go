@@ -3,7 +3,6 @@ package proxy
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -30,36 +29,34 @@ import (
 // more below, whatever the capacity layer's reason for leaving it.
 //
 // reason names the move for the log line (upstream #532); it decides nothing.
-func (t usageLimitRetryTransport) commitSuccessfulFailover(response *http.Response, attempt int, accountID string, firstLeave accountSwitch, outerMoved bool, reason accountMoveReason) error {
+func (t usageLimitRetryTransport) commitSuccessfulFailover(response *http.Response, attempt int, accountID string, firstLeave accountSwitch, outerMoved bool, reason accountMoveReason) {
 	if (!t.commitFirstSuccess && attempt <= 1) || response == nil || response.StatusCode < 200 || response.StatusCode >= 300 ||
 		t.server == nil || t.server.Sessions == nil {
-		return nil
+		return
 	}
 	if !t.commitFirstSuccess && outerMoved {
-		return nil
+		return
 	}
 	if transientFailoverKeepsPin(t.provider, t.commitFirstSuccess, firstLeave) {
 		logTransientFailoverKept(t.logger, t.agent, t.session, t.account, accountID, firstLeave)
-		return nil
+		return
 	}
 	expectedAccount := t.expectedAccount
 	if expectedAccount == "" {
 		expectedAccount = t.account
 	}
-	if err := t.server.commitSuccessfulHTTPResponseWithReason(response, t.agent, t.session, expectedAccount, accountID, t.userEmail, reason); err != nil {
-		return fmt.Errorf("persist successful session reassignment: %w", err)
-	}
-	return nil
+	t.server.commitSuccessfulHTTPResponseWithReason(response, t.agent, t.session, expectedAccount, accountID, t.userEmail, reason)
 }
 
-func (s Server) commitSuccessfulHTTPResponse(response *http.Response, agentType, sessionID, expectedAccountID, accountID, userEmail string) error {
-	return s.commitSuccessfulHTTPResponseWithReason(response, agentType, sessionID, expectedAccountID, accountID, userEmail, "")
+func (s Server) commitSuccessfulHTTPResponse(response *http.Response, agentType, sessionID, expectedAccountID, accountID, userEmail string) {
+	s.commitSuccessfulHTTPResponseWithReason(response, agentType, sessionID, expectedAccountID, accountID, userEmail, "")
 }
 
 // commitSuccessfulHTTPResponseWithReason defers durable reassignment until the
-// response body proves that the replacement request completed successfully.
-func (s Server) commitSuccessfulHTTPResponseWithReason(response *http.Response, agentType, sessionID, expectedAccountID, accountID, userEmail string, reason accountMoveReason) error {
-	commit := func() error {
+// response body proves that the replacement request completed successfully. A move
+// that cannot be written down costs the answer nothing: the store tells the log of it.
+func (s Server) commitSuccessfulHTTPResponseWithReason(response *http.Response, agentType, sessionID, expectedAccountID, accountID, userEmail string, reason accountMoveReason) {
+	commit := func() {
 		swapped, err := s.commitSessionReassignment(agentType, sessionID, expectedAccountID, accountID, userEmail)
 		if err == nil && swapped {
 			s.chose(agentType, sessionID, accountID, "", string(reason))
@@ -73,10 +70,10 @@ func (s Server) commitSuccessfulHTTPResponseWithReason(response *http.Response, 
 				)
 			}
 		}
-		return err
 	}
 	if response == nil || response.Body == nil || response.Body == http.NoBody {
-		return commit()
+		commit()
+		return
 	}
 	// A body that ends without the success its move was waiting for leaves the
 	// session where it was, which is correct -- but it used to leave no trace,
@@ -99,25 +96,24 @@ func (s Server) commitSuccessfulHTTPResponseWithReason(response *http.Response, 
 		// says the turn completed. HTTP 200 headers alone are not enough: Codex
 		// and Anthropic-shaped providers can end a 200 stream with a failure.
 		response.Body = newSessionCommitSSEReadCloser(response.Body, commit, missed)
-		return nil
+		return
 	}
 	// A non-streaming 2xx can still reset or truncate while its body is copied
 	// to the client. Commit only on clean EOF so such a response does not pin
 	// the session to the account that failed it.
 	response.Body = newSessionCommitEOFReadCloser(response.Body, commit, missed)
-	return nil
 }
 
 type sessionCommitEOFReadCloser struct {
 	reader   io.Reader
 	closer   io.Closer
-	commit   func() error
+	commit   func()
 	missed   func(reason string)
 	finished bool
 }
 
 // missed, when set, is told once why the body ended without committing.
-func newSessionCommitEOFReadCloser(body io.ReadCloser, commit func() error, missed func(reason string)) io.ReadCloser {
+func newSessionCommitEOFReadCloser(body io.ReadCloser, commit func(), missed func(reason string)) io.ReadCloser {
 	return &sessionCommitEOFReadCloser{reader: body, closer: body, commit: commit, missed: missed}
 }
 
@@ -129,9 +125,7 @@ func (r *sessionCommitEOFReadCloser) Read(p []byte) (int, error) {
 	if err == io.EOF {
 		r.finished = true
 		if r.commit != nil {
-			if commitErr := r.commit(); commitErr != nil {
-				return n, fmt.Errorf("persist successful response session reassignment: %w", commitErr)
-			}
+			r.commit()
 		}
 	}
 	return n, err
@@ -151,7 +145,7 @@ const sessionCommitSSEMaxLineBytes = 1 << 20
 
 type sessionCommitSSEReadCloser struct {
 	io.ReadCloser
-	commit       func() error
+	commit       func()
 	missed       func(reason string)
 	line         []byte
 	eventName    string
@@ -161,7 +155,7 @@ type sessionCommitSSEReadCloser struct {
 }
 
 // missed, when set, is told once why the stream ended without committing.
-func newSessionCommitSSEReadCloser(body io.ReadCloser, commit func() error, missed func(reason string)) io.ReadCloser {
+func newSessionCommitSSEReadCloser(body io.ReadCloser, commit func(), missed func(reason string)) io.ReadCloser {
 	return &sessionCommitSSEReadCloser{ReadCloser: body, commit: commit, missed: missed}
 }
 
@@ -185,13 +179,7 @@ func (r *sessionCommitSSEReadCloser) Read(p []byte) (int, error) {
 		} else if terminal {
 			r.terminal = true
 			if r.commit != nil {
-				if err := r.commit(); err != nil {
-					// Do not deliver the terminal-success bytes after failing to
-					// persist their routing consequence. Earlier streamed content
-					// may already be visible, but the client sees a broken stream,
-					// not a falsely completed turn.
-					return 0, fmt.Errorf("persist successful streamed session reassignment: %w", err)
-				}
+				r.commit()
 			}
 		}
 	}

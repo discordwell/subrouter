@@ -141,13 +141,7 @@ func (s Server) touchSessionBestEffort(agentType, sessionID string) {
 	if s.Sessions == nil {
 		return
 	}
-	if _, _, err := s.Sessions.Touch(agentType, sessionID); err != nil && s.Logger != nil {
-		s.Logger.Warn("session activity update failed; continuing with sticky assignment",
-			"agent", agentType,
-			"session", sessionID,
-			"error", err,
-		)
-	}
+	_, _, _ = s.Sessions.Touch(agentType, sessionID) // the store itself tells the log what it could not save
 }
 
 // A stay is what becomes of a chat that has an account, as far as that needs no ranking.

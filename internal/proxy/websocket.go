@@ -284,12 +284,7 @@ func (s Server) carryOpenSocket(w http.ResponseWriter, r *http.Request, up socke
 	markWebSocketUpgraded(r.Context())
 	defer clientConn.Close()
 	if up.moves {
-		if err := s.commitSuccessfulHTTPResponseWithReason(nil, up.agent, up.session, up.from, account.ID, up.user, up.why); err != nil {
-			if s.Logger != nil {
-				s.Logger.Warn("closing websocket after session reassignment persistence failed", "agent", up.agent, "session", up.session, "account", account.ID, "error", err)
-			}
-			return
-		}
+		s.commitSuccessfulHTTPResponseWithReason(nil, up.agent, up.session, up.from, account.ID, up.user, up.why)
 	}
 	clientConn.SetReadLimit(maxWebSocketMessageBytes)
 	opened.conn.SetReadLimit(maxWebSocketMessageBytes)

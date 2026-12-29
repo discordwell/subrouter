@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/config"
@@ -150,6 +151,8 @@ type Store struct {
 	timer  *time.Timer
 	// torn is set when the file does not parse, until a save replaces it.
 	torn bool
+	// failing: the last save failed, and the log says so.
+	failing atomic.Bool
 	// lines is the file as last written, under saving; its of is under mu too.
 	lines savedLines
 	// writeFile durably replaces s.path; nil means fsutil.WriteFileAtomic.

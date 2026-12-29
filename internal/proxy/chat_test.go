@@ -5,10 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -180,31 +176,5 @@ func TestAFailoverHasNoReasonForItsAccount(t *testing.T) {
 		if got, _ := store.Get("claude", askedChat); got.Chosen.Account != c.account || got.Chosen.Why != c.why || got.Chosen.Left != c.left {
 			t.Errorf("on %s: %+v", c.account, got.Chosen)
 		}
-	}
-}
-
-// The record decides nothing, so a store that cannot be written (a full disk) costs
-// a turn of a chat that is already here nothing but the note.
-func TestATurnIsServedWithoutTheRecordOfItsChoice(t *testing.T) {
-	box, dir := newTargetBox(t), filepath.Join(t.TempDir(), "store")
-	store, err := session.NewStore(filepath.Join(dir, "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	box.store, box.server.Sessions = store, store
-	box.pin(t, askedChat, "roomy")
-	markIdle(box.active, askedChat, warmSessionIdleTTL()+time.Minute)
-	if err := os.Chmod(dir, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-	if err := store.Choose("claude", askedChat, session.Chosen{Place: session.Place{Account: "steady"}}); err == nil {
-		t.Skip("this user writes into a read-only directory (root), so the store cannot be made to fail")
-	}
-	if got := box.turn(t, askedChat, "roomy", nil); got.StatusCode != http.StatusOK || !slices.Equal(box.upstream.accounts(), []string{"roomy"}) {
-		t.Errorf("status %d, sent to %v", got.StatusCode, box.upstream.accounts())
-	}
-	if !strings.Contains(box.logs.String(), "where a session went was not saved") {
-		t.Errorf("the log does not say so:\n%s", box.logs.String())
 	}
 }

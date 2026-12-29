@@ -7190,7 +7190,7 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Another process's write is still seen at once (§150). Changes this process has not saved are made to it, so the outcome is as if each had been written at once, and where both changed the same thing the later write stands.
 - Another process sees a daemon's placement up to a second late. While two daemons serve during a handoff, each can miss the other's refugees of that second, so an account can pass its number of them (§67).
 - A save encodes the sessions that changed and no others. The file's bytes are as before.
-- No turn waits for the disk or for another process's lock, and a write that fails no longer fails the turn. The daemon logs `sessions not saved; this process keeps them and tries again` and writes again after 5 seconds.
+- No turn waits for the disk or for another process's lock, and a write that fails no longer fails the turn. The daemon logs `sessions not saved; this process goes on and tries again`, once until a save works, and writes again after 5 seconds.
 - The CLI and tenant stores still save each change at once.
 - An idle session is kept for 71 minutes before the limit of 512 may drop it, a minute more, since its last use may be saved a minute late.
 - Knobs: none. The numbers are `placementSavedWithin`, `timesSavedWithin` and `saveRetriedAfter`.

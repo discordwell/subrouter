@@ -176,9 +176,7 @@ func (s Server) noteAnswered(agentType, sessionID string) {
 	if s.Sessions == nil {
 		return
 	}
-	if err := s.Sessions.NoteAnswered(agentType, sessionID, at); err != nil && s.Logger != nil {
-		s.Logger.Warn("session answered time not saved", "agent", agentType, "session", sessionID, "error", err)
-	}
+	_ = s.Sessions.NoteAnswered(agentType, sessionID, at) // the store itself tells the log what it could not save
 }
 
 // refreshHoldReason names a token refresh that reached no verdict

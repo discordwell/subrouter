@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -29,44 +30,60 @@ func coldActiveSessions() *ActiveSessions {
 	return active
 }
 
-func TestAccountForSessionContinuesWhenActivityTouchFails(t *testing.T) {
+// A full disk costs no turn. An answer that moved its chat broke off at its end when the move could not be written down, so its
+// agent sent the turn again, as often as it was answered (found by the review of 2026-12-29). The log says so once and not for
+// each turn, whatever of a chat could not be saved.
+func TestAFullDiskCostsNoAnswer(t *testing.T) {
+	var log syncBuffer
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
 	path := filepath.Join(t.TempDir(), "sessions.json")
 	store, err := session.NewStore(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Put("codex", "session-1", "healthy@example.com", ""); err != nil {
+	for chat, on := range map[string]string{"moves": "one@example.com", "stays": "two@example.com"} {
+		if _, err := store.Put("claude", chat, on, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(os.Remove(path+".lock"), os.MkdirAll(filepath.Join(path+".lock", "in the way"), 0o700)); err != nil { // nothing is written any more
 		t.Fatal(err)
 	}
-	if err := os.Remove(path + ".lock"); err != nil {
-		t.Fatal(err)
+	server, _, _ := opusPoolServer(t, 1, 1)
+	server.Sessions = store
+	stream, asked := claudeSSEMessageStart+claudeSSEContent+claudeSSETail, ""
+	server.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		by := strings.TrimSuffix(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer tok-"), "@example.com")
+		if asked += by + " "; by == "one" {
+			return opusRejected429(), nil
+		}
+		if turn, _ := io.ReadAll(r.Body); strings.Contains(string(turn), "stream") {
+			return claudeSSEResponse(stream), nil
+		}
+		return paidAnswer(200, "application/json", []byte(`{"type":"message"}`)), nil
+	})
+	daemon := newProxyTestServer(t, server.Handler())
+	for _, chat := range []string{"moves", "moves", "stays"} {
+		for body, want := range map[string]string{`{"model":"claude-opus-5-5","stream":true,"messages":[]}`: stream, `{"model":"claude-opus-5-5","messages":[]}`: `{"type":"message"}`} {
+			r, _ := http.NewRequest(http.MethodPost, daemon.URL+"/v1/messages", strings.NewReader(body))
+			r.Header = http.Header{"Content-Type": {"application/json"}, "X-Claude-Code-Session-Id": {chat}}
+			answer, err := http.DefaultClient.Do(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(answer.Body)
+			answer.Body.Close()
+			if err != nil || answer.StatusCode != http.StatusOK || string(got) != want {
+				t.Errorf("the chat that %s gets %d %q, %v", chat, answer.StatusCode, got, err)
+			}
+		}
 	}
-	if err := os.MkdirAll(filepath.Join(path+".lock", "in the way"), 0o700); err != nil {
-		t.Fatal(err)
+	if asked != "one two two two two two two " {
+		t.Errorf("asked %s", asked)
 	}
-
-	var logs bytes.Buffer
-	server := Server{
-		Accounts: []accounts.Account{{
-			ID: "healthy@example.com", Provider: accounts.ProviderCodex,
-			AuthMode: accounts.AuthModeOAuth, Token: "tok-healthy",
-		}},
-		Sessions: store,
-		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{{
-			AccountID: "healthy@example.com", Provider: accounts.ProviderCodex, Headroom: 1, ShortHeadroom: 1,
-		}})),
-		Logger: slog.New(slog.NewTextHandler(&logs, nil)),
-	}
-	req := httptest.NewRequest(http.MethodPost, "https://subrouter.test/v1/responses", strings.NewReader(`{}`))
-	account, _, _, err := server.accountForSessionProvider(accounts.ProviderCodex, "codex", "session-1", req)
-	if err != nil {
-		t.Fatalf("sticky routing failed because activity persistence failed: %v", err)
-	}
-	if account.ID != "healthy@example.com" {
-		t.Fatalf("account = %q, want sticky account", account.ID)
-	}
-	if !strings.Contains(logs.String(), "session activity update failed") {
-		t.Fatalf("activity persistence failure was not logged: %s", logs.String())
+	if said := log.String(); strings.Count(said, "not saved") != 1 || !strings.Contains(said, path) {
+		t.Errorf("the log says, of the file %s:\n%s", path, said)
 	}
 }
 
