@@ -7,8 +7,8 @@ import "github.com/discordwell/subrouter/account"
 // 2026-11-23 owner: an account listed here takes pinned sessions only (the meter test).
 //
 // A pin-only account is this daemon's own, and it is never a place for the
-// pool's work: it is not routable for a new session, ranks with the evicted
-// and closed accounts when nothing else is left (selectionTier), and its verdict says pin_only, so no other box is offered it
+// pool's work: it is not routable for a new session, ranks last when nothing
+// else is left (selectionTier), and its verdict says pin_only, so no other box is offered it
 // either. A reset choice cannot load it: routableForNewSession refuses
 // it before loadEligible is read. A pin by name never asks the
 // scheduler; the proxy serves it.

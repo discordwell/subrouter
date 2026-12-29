@@ -709,15 +709,19 @@ func selectionTier(acct account.Account, score Score, now time.Time) int {
 		return 1
 	}
 	if acct.AuthMode != account.AuthModeOAuth {
-		return 5
+		return 6
 	}
-	// Nobody has room. An account that only runs low goes before a spent one, and a
-	// spent one before those that take no chat at all, since Codex goes on there with
-	// its credits.
+	// Nobody has room. An account that only runs low goes first. One whose queue is
+	// closed goes before a spent one: a chat waits there or is told to come back, and
+	// a spent one refuses it for good. A spent one goes before those that take no chat
+	// at all, since Codex goes on there with its credits.
+	spent := score.evicted()
 	switch {
-	case score.inHoldout() || score.queueClosed || score.pinOnly:
+	case score.inHoldout() || score.pinOnly || spent && score.queueClosed:
+		return 5
+	case spent:
 		return 4
-	case score.evicted():
+	case score.queueClosed:
 		return 3
 	}
 	return 2
