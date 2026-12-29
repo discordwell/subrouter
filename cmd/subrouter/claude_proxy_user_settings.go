@@ -4,34 +4,26 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/discordwell/subrouter/internal/agents/claude"
 )
 
-// Pooled and managed Claude launches point CLAUDE_CONFIG_DIR at a profile or
-// proxy directory (sr claude with an active profile, sr claude proxy, sr claude
-// run), so Claude Code reads that directory's settings.json as the user
-// settings and never sees the user's own ~/.claude/settings.json. Hooks (the
-// PreToolUse guards, SessionStart integrations), permissions, auto-mode rules
-// and the status line silently stopped applying under `sr claude`; on the
-// laptop the active profile's settings.json holds only forceLoginMethod while
-// ~/.claude/settings.json carries 12 hook events (upstream #435).
+// A pooled launch points CLAUDE_CONFIG_DIR at a profile or proxy directory, so
+// Claude Code reads that directory's settings.json as the user settings and
+// never sees the user's own ~/.claude/settings.json: their hooks, permissions
+// and status line would not apply, without a word. sr already hands Claude one
+// private --settings file, so the user's settings ride in it.
 //
-// sr already hands Claude one private --settings file, so the user's settings
-// ride in that same file: no extra argument, no extra settings file. sr owns
-// routing and credentials, so every key in claude.RoutingEnvKeys is dropped
-// from the user's env (in any letter case: Windows environment names are
-// case-insensitive) whether or not the launch sets it. The user's
-// ~/.claude/settings.json is the file the cutover points at the local daemon,
-// so its env holds ANTHROPIC_BASE_URL and the daemon token, and it may hold
-// CLAUDE_CODE_USE_BEDROCK; carried over, those would re-route a pinned proxy
-// launch or turn a direct profile launch into a proxied one. sr's own launch
-// env is applied last, and settings that substitute a different credential
-// source are dropped.
+// sr owns routing and credentials. The user's file can name the daemon's address
+// and token, as sr setup writes them, or Bedrock, and those would send a pinned
+// launch elsewhere, so every key in claude.RoutingEnvKeys is dropped from it, and
+// so are these settings, which name another credential source.
 var claudeProxyUserSettingsDropped = []string{
 	"apiKeyHelper",
 	"awsAuthRefresh",
@@ -53,37 +45,26 @@ func claudeUserSettingsOptedOut() bool {
 	return value == "0" || strings.EqualFold(value, "false") || strings.EqualFold(value, "off")
 }
 
-// claudeProxyUserSettingsPath is the user settings file a launch through the
-// srRunner store should carry: the real default store's shared Claude home,
-// and "" for hermetic stores, which must never read the user's real Claude
-// home (the guard prepareClaudeProxySharedState uses).
-func claudeProxyUserSettingsPath(storeDir, configDir string) string {
-	store := claude.DefaultStore()
-	if filepath.Clean(storeDir) != filepath.Clean(store.Dir) {
-		return ""
-	}
-	return claudeUserSettingsPathFor(store.SharedStateDir, configDir)
-}
-
-// claudeUserSettingsPathFor returns sharedStateDir/settings.json when a Claude
-// launched with CLAUDE_CONFIG_DIR=configDir would not already read it, and ""
-// otherwise:
+// claudeProxyUserSettingsPath is the user settings file that a launch through
+// the srRunner store has to carry because its Claude Code would not read it, and
+// "" otherwise:
 //
 //   - the user opted out (claudeProxyUserSettingsEnv);
-//   - no shared Claude home (server-side and hermetic stores);
+//   - a hermetic store, which must never read the user's real Claude home (the
+//     guard prepareClaudeProxySharedState uses);
 //   - configDir "" (no profile selected): the child is launched without
 //     CLAUDE_CONFIG_DIR, so it reads ~/.claude/settings.json itself, and a
 //     second copy in --settings would double every hook;
 //   - configDir is that home, or its settings.json is the user's file (a
 //     hand-made symlink), for the same reason.
-func claudeUserSettingsPathFor(sharedStateDir, configDir string) string {
-	if claudeUserSettingsOptedOut() || strings.TrimSpace(sharedStateDir) == "" || strings.TrimSpace(configDir) == "" {
+func claudeProxyUserSettingsPath(storeDir, configDir string) string {
+	store := claude.DefaultStore()
+	if claudeUserSettingsOptedOut() || filepath.Clean(storeDir) != filepath.Clean(store.Dir) ||
+		strings.TrimSpace(store.SharedStateDir) == "" || strings.TrimSpace(configDir) == "" ||
+		sameClaudePath(store.SharedStateDir, configDir) {
 		return ""
 	}
-	if sameClaudePath(sharedStateDir, configDir) {
-		return ""
-	}
-	userSettings := filepath.Join(sharedStateDir, "settings.json")
+	userSettings := filepath.Join(store.SharedStateDir, "settings.json")
 	if sameClaudePath(userSettings, claudeOwnSettingsPath(configDir)) {
 		return ""
 	}
@@ -139,134 +120,64 @@ func claudeArgsSettingSources(args []string) (string, bool) {
 	return "", false
 }
 
-// withClaudeUserSettings layers sr's launch settings over the user's settings
-// file. A single-value key the launch directory's own settings.json sets (a
-// /config change made inside a pooled session) is left to that file, so the
-// user's value does not hide it; objects and lists (hooks, permissions,
-// enabledPlugins) are kept, because Claude combines those across files. A
-// missing or unreadable user file leaves the launch settings as they were: a
-// launch never depends on it.
-//
-// The launch body may carry the caller's --settings (withClaudeCLISettings,
-// upstream #502), so a launch object (hooks, permissions) is merged into the
-// user's rather than replacing it: hooks from every source reach Claude, with
-// the order user file, then --settings, then sr's routing values.
-func withClaudeUserSettings(settingsBody []byte, userSettingsPath, ownSettingsPath string) ([]byte, error) {
+// withClaudeUserSettings lays the launch settings, with the caller's --settings
+// in them, over the user's settings file. A single value that the launch
+// directory's own settings.json sets (a /config change made inside a pooled
+// session) is left to that file, so the user's value does not hide it; objects
+// and lists (hooks, permissions, enabledPlugins) are kept, because Claude
+// combines those across files. A missing or unreadable user file leaves the
+// launch settings as they were: a launch never depends on it.
+func withClaudeUserSettings(launchBody []byte, userSettingsPath, ownSettingsPath string) ([]byte, error) {
 	if strings.TrimSpace(userSettingsPath) == "" {
-		return settingsBody, nil
+		return launchBody, nil
 	}
-	merged, ok := readClaudeSettingsObject(userSettingsPath)
+	users, ok := readClaudeSettingsObject(userSettingsPath)
 	if !ok {
-		return settingsBody, nil
+		return launchBody, nil
 	}
+	if own, ok := readClaudeSettingsObject(ownSettingsPath); ok {
+		for key, value := range own {
+			switch value.(type) {
+			case map[string]any, []any:
+			default:
+				delete(users, key)
+			}
+		}
+	}
+	return layClaudeLaunchSettings(users, launchBody)
+}
+
+// layClaudeLaunchSettings lays the launch settings over settings of the person's.
+// Collections such as hooks keep both sides. A setting that names another
+// credential source is dropped, and of the person's env every routing key,
+// whether the launch sets it or not, and each key of the launch, in any letter
+// case, as environment names on Windows have none.
+func layClaudeLaunchSettings(under map[string]any, launchBody []byte) ([]byte, error) {
 	var launch map[string]any
-	if err := json.Unmarshal(settingsBody, &launch); err != nil {
+	if err := json.Unmarshal(launchBody, &launch); err != nil {
 		return nil, err
 	}
 	for _, key := range claudeProxyUserSettingsDropped {
-		delete(merged, key)
+		delete(under, key)
 	}
-	if strings.TrimSpace(ownSettingsPath) != "" {
-		if own, ok := readClaudeSettingsObject(ownSettingsPath); ok {
-			for key, value := range own {
-				switch value.(type) {
-				case map[string]any, []any:
-				default:
-					delete(merged, key)
-				}
-			}
-		}
+	env, _ := launch["env"].(map[string]any)
+	if env == nil {
+		env = map[string]any{}
 	}
-	launchEnv, _ := launch["env"].(map[string]any)
-	owned := make(map[string]bool, len(claudeRoutingEnvKeys)+len(launchEnv))
-	for _, key := range claudeRoutingEnvKeys {
+	owned := map[string]bool{}
+	for _, key := range append(slices.Collect(maps.Keys(env)), claudeRoutingEnvKeys...) {
 		owned[strings.ToUpper(key)] = true
 	}
-	for key := range launchEnv {
-		owned[strings.ToUpper(key)] = true
-	}
-	env := map[string]any{}
-	if userEnv, ok := merged["env"].(map[string]any); ok {
-		for key, value := range userEnv {
-			if !owned[strings.ToUpper(key)] {
-				env[key] = value
-			}
+	underEnv, _ := under["env"].(map[string]any)
+	for key, value := range underEnv {
+		if !owned[strings.ToUpper(key)] {
+			env[key] = value
 		}
 	}
-	// Upstream left the user's raw env in place whenever the combined env came
-	// out empty. For a launch with no env of its own (a direct profile run),
-	// that put the user's routing keys back; the env is rebuilt from the
-	// filtered copy or dropped.
-	delete(merged, "env")
-	for key, value := range launchEnv {
-		env[key] = value
-	}
-	for key, value := range launch {
-		if key == "env" {
-			continue
-		}
-		if launchMap, ok := value.(map[string]any); ok {
-			if existing, ok := merged[key].(map[string]any); ok {
-				mergeClaudeSettingsMap(existing, launchMap)
-				continue
-			}
-		}
-		merged[key] = value
-	}
-	if len(env) > 0 {
-		merged["env"] = env
-	}
-	return json.Marshal(merged)
-}
-
-// overlayClaudeLaunchSettings applies sr's launch settings over a lower
-// precedence settings object (upstream #502; withClaudeCLISettings uses it for
-// the caller's --settings). Credential-source settings are dropped from the
-// base, every launch env key wins (case-insensitively), and launch maps merge
-// into the base so collections such as hooks keep both sides. The base env
-// here is the caller's --settings env, whose routing keys
-// withClaudeCLISettings has already removed.
-func overlayClaudeLaunchSettings(base, launch map[string]any) ([]byte, error) {
-	for _, key := range claudeProxyUserSettingsDropped {
-		delete(base, key)
-	}
-	launchEnv, _ := launch["env"].(map[string]any)
-	owned := make(map[string]bool, len(launchEnv))
-	for key := range launchEnv {
-		owned[strings.ToUpper(key)] = true
-	}
-	env := map[string]any{}
-	if baseEnv, ok := base["env"].(map[string]any); ok {
-		for key, value := range baseEnv {
-			// Windows environment names are case-insensitive: a base entry
-			// that differs from a routing key only in case must not survive
-			// beside it.
-			if !owned[strings.ToUpper(key)] {
-				env[key] = value
-			}
-		}
-	}
-	for key, value := range launchEnv {
-		env[key] = value
-	}
-	for key, value := range launch {
-		if key == "env" {
-			continue
-		}
-		if launchMap, ok := value.(map[string]any); ok {
-			if existing, ok := base[key].(map[string]any); ok {
-				mergeClaudeSettingsMap(existing, launchMap)
-				continue
-			}
-		}
-		base[key] = value
-	}
-	// Rebuilt, never the base's raw env (the rule withClaudeUserSettings keeps).
-	delete(base, "env")
-	if len(env) > 0 {
-		base["env"] = env
-	}
-	return json.Marshal(base)
+	delete(under, "env")
+	launch["env"] = env
+	mergeClaudeSettingsMap(under, launch)
+	return json.Marshal(under)
 }
 
 // withClaudeProxyMemoryDirectory grants a launch whose config directory links

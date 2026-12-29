@@ -48,7 +48,7 @@ func TestTheCommandsOnADamagedProfileList(t *testing.T) {
 	if err := os.Remove(store.ProfilesPath() + ".last"); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{nil, {"list"}, {"env", "meadow"}, {"remove", "meadow"}, {"run", "meadow"}, {"addr", "harbor"}} {
+	for _, args := range [][]string{{"switch"}, {"list"}, {"env", "meadow"}, {"remove", "meadow"}, {"addr", "harbor"}} {
 		if err := run(args...); !named(err) || out.Len() > 0 {
 			t.Errorf("sr claude %v ends with %v and says %q", args, err, out.String())
 		}

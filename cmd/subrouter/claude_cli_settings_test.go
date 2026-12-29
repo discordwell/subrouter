@@ -3,10 +3,8 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/config"
 )
 
@@ -104,12 +101,6 @@ func TestEveryClaudeLaunchKeepsCLISettings(t *testing.T) {
 		return runner.launchProxyClaude(t.Context(), args, "http://127.0.0.1:31415", "subrouter", filepath.Join(home, "proxy"), "")
 	}
 	socket := filepath.Join(t.TempDir(), "claude.sock")
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	managed := "http://" + listener.Addr().String()
 	for name, tc := range map[string]struct {
 		args       []string
 		launch     func(home string, args []string) error
@@ -120,20 +111,6 @@ func TestEveryClaudeLaunchKeepsCLISettings(t *testing.T) {
 		"socket": {inline, func(home string, args []string) error {
 			return runner.launchSocketClaude(t.Context(), args, socket, filepath.Join(home, "proxy"))
 		}, "ANTHROPIC_UNIX_SOCKET", socket},
-		"managed": {inline, func(home string, args []string) error {
-			store := claude.Store{Dir: filepath.Join(home, ".subrouter", "codex")}
-			if _, err := store.CreateProfile("work"); err != nil {
-				return err
-			}
-			routed := `{"env":{"ANTHROPIC_BASE_URL":"` + strings.Replace(managed, "127.0.0.1", "localhost", 1) + `","ANTHROPIC_AUTH_TOKEN":"secret"}}`
-			if err := os.WriteFile(filepath.Join(store.ClaudeConfigDir("work"), "settings.json"), []byte(routed), 0o600); err != nil {
-				return err
-			}
-			loggedIn := func(context.Context, string, string) (*claude.AuthStatus, error) {
-				return &claude.AuthStatus{LoggedIn: true}, nil
-			}
-			return claudeRunner{store: store, in: strings.NewReader(""), out: io.Discard, errOut: io.Discard, authStatus: loggedIn}.runClaude(t.Context(), "work", args)
-		}, "ANTHROPIC_BASE_URL", managed},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home := t.TempDir()

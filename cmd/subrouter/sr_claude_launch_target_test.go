@@ -52,7 +52,13 @@ func TestSRClaudeStartsOnTheLocalPool(t *testing.T) {
 				if err := runner.claude(t.Context(), args); err != nil {
 					t.Fatal(err)
 				}
-				_, env := readRecordedLaunchSettings(t, filepath.Join(recorded, "settings.json"))
+				doc, env := readRecordedLaunchSettings(t, filepath.Join(recorded, "settings.json"))
+				// Claude Code and the provider's list decide which model runs, not sr.
+				for name, value := range env {
+					if value != "" && (name == "ANTHROPIC_MODEL" || strings.HasPrefix(name, "ANTHROPIC_DEFAULT_")) || doc["model"] != nil {
+						t.Errorf("the launch names a model: %s=%v, %v", name, value, doc["model"])
+					}
+				}
 				if address, _ := env["ANTHROPIC_BASE_URL"].(string); !sameEndpoint(address, local.URL) || env["ANTHROPIC_CUSTOM_HEADERS"] != "X-Subrouter-Agent: claude" {
 					t.Fatalf("launched with %v, want the local daemon %s and the agent's name", env, local.URL)
 				}

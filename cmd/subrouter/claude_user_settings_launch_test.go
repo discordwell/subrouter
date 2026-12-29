@@ -3,11 +3,9 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,18 +16,10 @@ import (
 	"github.com/discordwell/subrouter/internal/agents/claude"
 )
 
-// `sr claude`, `sr claude proxy` and `sr claude run` launch Claude Code with
-// CLAUDE_CONFIG_DIR at a profile or proxy directory, so ~/.claude/settings.json
-// -- hooks, permissions, the status line -- never loaded (upstream #435). These
-// drive the real launchers against a recording `claude` in a sandboxed HOME and
-// read the private --settings file it was given. They use only symbols that
-// exist before the port, so on the pre-port tree they fail on the missing
-// hooks.
-
 // userClaudeSettingsFixture is a ~/.claude/settings.json shaped like the
 // laptop's: hooks and permissions to carry, a credential helper and a forced
 // login to drop, and an env that routes through the local daemon (the cutover)
-// and selects Bedrock, none of which may reach a pooled or direct launch.
+// and selects Bedrock, none of which may reach a launch.
 const userClaudeSettingsFixture = `{
 	"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "guard.sh"}]}]},
 	"permissions": {"allow": ["Bash(ls:*)"]},
@@ -134,23 +124,6 @@ func TestClaudeLaunchesCarryTheUsersSettings(t *testing.T) {
 	}
 }
 
-func newUserSettingsClaudeRunner(t *testing.T, home string) claudeRunner {
-	t.Helper()
-	store := claude.Store{
-		Dir:            filepath.Join(home, ".subrouter", "codex"),
-		SharedStateDir: filepath.Join(home, ".claude"),
-	}
-	if _, err := store.CreateProfile("work"); err != nil {
-		t.Fatal(err)
-	}
-	return claudeRunner{
-		store: store, in: strings.NewReader(""), out: io.Discard, errOut: io.Discard,
-		authStatus: func(context.Context, string, string) (*claude.AuthStatus, error) {
-			return &claude.AuthStatus{LoggedIn: true}, nil
-		},
-	}
-}
-
 func readRecordedArgs(t *testing.T, recordDir string) []string {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join(recordDir, "args"))
@@ -181,64 +154,4 @@ if [ -n "$settings" ]; then cp "$settings" "$RECORD_DIR/settings.json"; fi
 		t.Fatal(err)
 	}
 	return recordDir
-}
-
-// A direct `sr claude run <profile>` (the profile logs in to Anthropic itself)
-// gets the user's settings in a file of its own, with nothing that could route
-// it, and the caller's arguments untouched.
-func TestClaudeRunDirectProfileCarriesTheUsersSettings(t *testing.T) {
-	clearClaudeCacheTTLEnv(t)
-	home := sandboxHostConfig(t)
-	writeUserClaudeSettings(t, home)
-	recordDir := writeRecordingClaudeCLIWithArgs(t)
-	runner := newUserSettingsClaudeRunner(t, home)
-
-	if err := runner.runClaude(t.Context(), "work", []string{"--resume", "session-a"}); err != nil {
-		t.Fatal(err)
-	}
-	args := readRecordedArgs(t, recordDir)
-	if len(args) != 4 || args[0] != "--settings" || args[2] != "--resume" || args[3] != "session-a" {
-		t.Fatalf("direct profile launch args = %q, want --settings <file> --resume session-a", args)
-	}
-	doc, env := readRecordedLaunchSettings(t, filepath.Join(recordDir, "settings.json"))
-	assertUserSettingsCarried(t, doc, env)
-	for key := range env {
-		for _, routing := range claude.RoutingEnvKeys() {
-			if strings.EqualFold(key, routing) {
-				t.Fatalf("a direct profile launch got routing key %s from the user's settings: %v", key, env)
-			}
-		}
-	}
-}
-
-// A routed profile (its settings.json points at the proxy) already launches
-// with the authoritative overlay; the user's settings join it.
-func TestClaudeRunRoutedProfileCarriesTheUsersSettings(t *testing.T) {
-	clearClaudeCacheTTLEnv(t)
-	home := sandboxHostConfig(t)
-	writeUserClaudeSettings(t, home)
-	recordDir := writeRecordingClaudeCLIWithArgs(t)
-	runner := newUserSettingsClaudeRunner(t, home)
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	_, port, _ := net.SplitHostPort(listener.Addr().String())
-	configDir := runner.store.ClaudeConfigDir("work")
-	routed := `{"env":{"ANTHROPIC_BASE_URL":"http://localhost:` + port + `"}}`
-	if err := os.WriteFile(filepath.Join(configDir, "settings.json"), []byte(routed), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := runner.runClaude(t.Context(), "work", nil); err != nil {
-		t.Fatal(err)
-	}
-	doc, env := readRecordedLaunchSettings(t, filepath.Join(recordDir, "settings.json"))
-	// The overlay pins a credential-bearing loopback route to its IP and keeps
-	// a credential-free one as written; either way it names this listener.
-	if base, _ := env["ANTHROPIC_BASE_URL"].(string); !strings.HasSuffix(base, ":"+port) || env["ANTHROPIC_AUTH_TOKEN"] != "" {
-		t.Fatalf("routing env is not the verified overlay's: %v", env)
-	}
-	assertUserSettingsCarried(t, doc, env)
 }

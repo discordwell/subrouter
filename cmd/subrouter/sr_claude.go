@@ -41,9 +41,6 @@ type claudeRunner struct {
 	out    io.Writer
 	errOut io.Writer
 	client *http.Client
-	// authStatus is a test seam for the read-only local-login preflight.
-	// Production uses claude.AuthStatusForPath.
-	authStatus func(context.Context, string, string) (*claude.AuthStatus, error)
 	// pushToServer uploads a profile to the server named, or to the one
 	// claudeUploadTarget picks when server is empty. nil when the claude
 	// runner is built without server support (tests). pushAfterAdd uploads to
@@ -1115,8 +1112,10 @@ func withClaudeToolSearch(env []string) []string {
 	return append(env[:len(env):len(env)], claudeToolSearchEnv+"="+claudeRoutedToolSearch)
 }
 
+// run is a command about the profiles. srRunner.claude has launched, or refused,
+// every other word before.
 func (r claudeRunner) run(ctx context.Context, args []string) error {
-	switch strings.Join(args[:min(1, len(args))], "") {
+	switch args[0] {
 	case "add", "addr", "login":
 		// Before the browser: a sign-in could not be written into the list.
 		if _, err := r.store.ProfileInventoryCount(); err != nil {
@@ -1126,9 +1125,6 @@ func (r claudeRunner) run(ctx context.Context, args []string) error {
 		if err := r.store.ProfilesUnknown(); err != nil {
 			return err
 		}
-	}
-	if len(args) == 0 {
-		return r.defaultInteractive(ctx)
 	}
 	switch args[0] {
 	case "add":
@@ -1304,25 +1300,7 @@ func (r claudeRunner) run(ctx context.Context, args []string) error {
 			name = profiles[0].Name
 		}
 		return r.pushToServer(ctx, name, server, copyOnly)
-	case "run":
-		name := ""
-		extra := []string{}
-		if len(args) > 1 {
-			if strings.HasPrefix(args[1], "-") {
-				extra = args[1:]
-			} else {
-				name = args[1]
-				extra = args[2:]
-			}
-		}
-		return r.runClaude(ctx, name, extra)
 	default:
-		if strings.HasPrefix(args[0], "-") {
-			return r.runClaude(ctx, "", args)
-		}
-		if _, ok := r.store.FindProfile(args[0]); ok {
-			return r.runClaude(ctx, args[0], args[1:])
-		}
 		return unknownCommand("sr", index["claude"], args[0])
 	}
 }
@@ -1828,8 +1806,8 @@ func (r claudeRunner) fetchInfos(ctx context.Context) []claude.ProfileInfo {
 		go func() {
 			defer wg.Done()
 			claudeConfigDir := r.store.ClaudeConfigDir(profile.Name)
-			if _, err := secureManagedClaudeProfileTransport(claudeConfigDir); err != nil {
-				infos[i].Error = err
+			if elsewhere, err := profilePointsElsewhere(claudeConfigDir); elsewhere || err != nil {
+				infos[i].Error = cmp.Or(err, fmt.Errorf("%s points Claude Code at another machine by plain http; take %s out of it", filepath.Join(claudeConfigDir, "settings.json"), elsewhereKeys))
 				return
 			}
 			var auth *claude.AuthStatus
@@ -2131,123 +2109,6 @@ func setActiveForLaunch(store claude.Store, name string) error {
 	return store.SetActiveProfile(name)
 }
 
-func (r claudeRunner) runClaude(ctx context.Context, name string, extra []string) error {
-	if name == "" {
-		name = r.store.ActiveProfile()
-	}
-	if name == "" {
-		return fmt.Errorf("no profile specified and no active profile set")
-	}
-	profile, ok, err := r.store.MatchProfile(name)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return fmt.Errorf("profile %q not found", name)
-	}
-	// Resolve the existing instance without ClaudeConfigDir: ClaudeConfigDir
-	// prepares shared-history links and therefore writes to disk. A rejected
-	// local login must leave the profile tree byte-for-byte untouched.
-	configDir := r.store.PreferredInstancePath(r.store.InstancePath(profile.Name))
-	claudePath, ok := claude.DetectCLI()
-	if !ok {
-		return fmt.Errorf("Claude CLI not found. Install from https://claude.ai/download")
-	}
-	authStatus := r.authStatus
-	if authStatus == nil {
-		authStatus = claude.AuthStatusForPath
-	}
-	auth, err := authStatus(ctx, claudePath, configDir)
-	if err != nil {
-		return fmt.Errorf("check local Claude profile %q login: %w", profile.Name, err)
-	}
-	if auth == nil || !auth.LoggedIn {
-		return fmt.Errorf("local managed Claude profile %q is not logged in; server-pool availability is separate. Resume through the pool with 'sr claude proxy --resume <session-id>', pin the server-pool account with 'sr claude proxy --account %s', or create a logged-in local profile with 'sr add claude <new-name>'", profile.Name, shellQuote(profile.Name))
-	}
-	// Login is accepted; profile preparation and the remaining launch mutations
-	// are now allowed.
-	configDir = r.store.ClaudeConfigDir(profile.Name)
-	secureBaseURL, err := secureManagedClaudeProfileTransport(configDir)
-	if err != nil {
-		return err
-	}
-	if err := setActiveForLaunch(r.store, profile.Name); err != nil {
-		return err
-	}
-	if sessionID := claude.ResumeSessionID(extra); sessionID != "" {
-		from, migrateErr := r.store.MigrateSession(profile.Name, sessionID)
-		if migrateErr != nil {
-			fmt.Fprintf(r.errOut, "warning: could not migrate session %s: %v\n", sessionID, migrateErr)
-		} else if from != "" {
-			fmt.Fprintf(r.errOut, "Copied session %s from profile %q.\n", sessionID, from)
-		}
-	}
-	launchArgs := extra
-	var launchSettingsBody []byte
-	// The profile directory hides ~/.claude/settings.json from this child as it
-	// does from a proxied one (withClaudeUserSettings, upstream #435). r.store
-	// is the real default store only in production; test stores carry no
-	// shared Claude home, or a temporary one.
-	userSettings := ""
-	if !claudeArgsChooseSettingSources(extra) {
-		userSettings = claudeUserSettingsPathFor(r.store.SharedStateDir, configDir)
-	}
-	directSettings := false
-	if secureBaseURL != "" {
-		settingsOverride, settingsErr := managedClaudeLaunchSettings(secureBaseURL, configDir)
-		if settingsErr != nil {
-			return settingsErr
-		}
-		// managedClaudeLaunchArgs drops the caller's --settings below; their
-		// content rides in the override instead, under its routing values
-		// (upstream #502).
-		settingsOverride, settingsErr = withClaudeCLISettings(settingsOverride, extra)
-		if settingsErr != nil {
-			return settingsErr
-		}
-		settingsOverride, settingsErr = withClaudeUserSettings(settingsOverride, userSettings, claudeOwnSettingsPath(configDir))
-		if settingsErr != nil {
-			return settingsErr
-		}
-		launchSettingsBody = settingsOverride
-	} else if !claudeArgsCarrySettings(extra) {
-		// A direct profile has no transport overlay to protect, so the caller's
-		// own --settings or --managed-settings passes through untouched and a
-		// caller who passed one gets no second file from sr. Otherwise the user's
-		// settings ride in a file of their own, with every routing key and
-		// credential source already removed, so the profile's own settings.json
-		// still decides where this launch goes.
-		settingsOverride, settingsErr := withClaudeUserSettings([]byte(`{}`), userSettings, claudeOwnSettingsPath(configDir))
-		if settingsErr != nil {
-			return settingsErr
-		}
-		launchSettingsBody = settingsOverride
-		directSettings = true
-	}
-	cmd := exec.CommandContext(ctx, claudePath)
-	if len(launchSettingsBody) > 0 {
-		settingsArg, cleanupSettings, settingsErr := attachClaudeLaunchSettings(cmd, keepClaudeTranscripts(launchSettingsBody, configDir))
-		if settingsErr != nil {
-			return settingsErr
-		}
-		defer cleanupSettings()
-		if directSettings {
-			launchArgs = append([]string{"--settings", settingsArg}, extra...)
-		} else {
-			launchArgs, err = managedClaudeLaunchArgs(extra, settingsArg)
-			if err != nil {
-				return err
-			}
-		}
-	}
-	cmd.Args = append([]string{claudePath}, launchArgs...)
-	cmd.Stdin = r.in
-	cmd.Stdout = r.out
-	cmd.Stderr = r.errOut
-	cmd.Env = claudeSettingsChildEnvironment(claude.EnvForConfigDir(configDir), secureBaseURL, configDir)
-	return cmd.Run()
-}
-
 func managedClaudeLaunchArgs(args []string, settingsPath string) ([]string, error) {
 	clean := make([]string, 0, len(args)+2)
 	for i := 0; i < len(args); i++ {
@@ -2278,21 +2139,6 @@ func managedClaudeLaunchArgs(args []string, settingsPath string) ([]string, erro
 	return append([]string{"--settings", settingsPath}, clean...), nil
 }
 
-// claudeArgsCarrySettings reports whether the caller passed its own
-// --settings or --managed-settings before the option terminator.
-func claudeArgsCarrySettings(args []string) bool {
-	for _, arg := range args {
-		if arg == "--" {
-			return false
-		}
-		if arg == "--settings" || arg == "--managed-settings" ||
-			strings.HasPrefix(arg, "--settings=") || strings.HasPrefix(arg, "--managed-settings=") {
-			return true
-		}
-	}
-	return false
-}
-
 func isolatedClaudeSettingSourcesArgs(args []string) ([]string, error) {
 	clean := make([]string, 0, len(args)+2)
 	for i := 0; i < len(args); i++ {
@@ -2315,28 +2161,6 @@ func isolatedClaudeSettingSourcesArgs(args []string) ([]string, error) {
 		}
 	}
 	return append([]string{"--setting-sources", ""}, clean...), nil
-}
-
-// secureManagedClaudeProfileTransport is where the settings.json of a profile has Claude Code go: this machine, with its name made
-// an address, or an https server. Another machine by plain http is refused, since nothing checks there who answers.
-func secureManagedClaudeProfileTransport(configDir string) (string, error) {
-	elsewhere, err := profilePointsElsewhere(configDir)
-	if err != nil {
-		return "", err
-	}
-	if elsewhere {
-		return "", fmt.Errorf("managed Claude profile has unsafe proxy transport: %s points Claude Code at another machine by plain http; take %s out of it", filepath.Join(configDir, "settings.json"), elsewhereKeys)
-	}
-	env, err := managedClaudeEnv(configDir)
-	baseURL := strings.TrimSpace(env["ANTHROPIC_BASE_URL"])
-	if err != nil || baseURL == "" {
-		return "", err
-	}
-	secureBaseURL, err := secureTenantProxyURL(context.Background(), baseURL, "protected-managed-credential")
-	if err != nil {
-		return "", fmt.Errorf("managed Claude profile has unsafe proxy transport: %w", err)
-	}
-	return secureBaseURL, nil
 }
 
 // elsewhereKeys are what sent a profile to another machine. Either one alone does.
@@ -2367,36 +2191,6 @@ func managedClaudeEnv(configDir string) (map[string]string, error) {
 		return nil, fmt.Errorf("parse managed Claude settings: %w", err)
 	}
 	return settings.Env, nil
-}
-
-// managedClaudeProfileCredentialEnvKeys are the profile settings values that
-// authenticate a managed launch. The launch override clears every routing key,
-// and Claude treats an explicitly empty --settings value as authoritative, so
-// each credential the profile declares must be restated in the override.
-var managedClaudeProfileCredentialEnvKeys = []string{
-	"ANTHROPIC_AUTH_TOKEN",
-	"ANTHROPIC_API_KEY",
-	"ANTHROPIC_CUSTOM_HEADERS",
-	"CLAUDE_CODE_OAUTH_TOKEN",
-	"CLAUDE_CODE_API_KEY",
-	"CLAUDE_CODE_AUTH_TOKEN",
-}
-
-func managedClaudeLaunchSettings(secureBaseURL, configDir string) ([]byte, error) {
-	env := map[string]string{}
-	if configDir != "" {
-		declared, err := managedClaudeEnv(configDir)
-		if err != nil {
-			return nil, err
-		}
-		for _, key := range managedClaudeProfileCredentialEnvKeys {
-			if value := declared[key]; value != "" {
-				env[key] = value
-			}
-		}
-	}
-	env["ANTHROPIC_BASE_URL"] = secureBaseURL
-	return claudeLaunchSettingsJSON(configDir, env)
 }
 
 // claudeProxySessionKeyEnv names one conversation that runs as many short

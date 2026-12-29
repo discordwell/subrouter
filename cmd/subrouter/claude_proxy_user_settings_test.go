@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,100 +15,46 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
 
-// Upstream #435's unit tests, adapted: every claude.RoutingEnvKeys entry is
-// owned whether or not the launch sets it, and a launch with no env of its own
-// must not get the user's raw env back. Upstream #483's tests that merge the
-// proxy home's own settings into the overlay with the user's scalars winning
-// (TestWithClaudeUserSettingsKeepsProxyConfigChoicesAndRoutingCase,
-// TestClaudeProxySettingsRefreshAndMergeHomeValues) are not here: this fork
-// keeps the directory's own single-value choices (PATCHES 29.9.2).
-
-// Upstream kept the user's raw env whenever the combined env came out empty.
-// A direct profile launch has no env of its own, so a user env holding only
-// the cutover's routing keys would have been carried whole.
-func TestWithClaudeUserSettingsNeverRestoresTheUsersRoutingEnv(t *testing.T) {
-	userSettings := filepath.Join(t.TempDir(), "settings.json")
-	if err := os.WriteFile(userSettings, []byte(`{"theme":"dark","env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:31415","ANTHROPIC_AUTH_TOKEN":"the-daemon-token"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	body, err := withClaudeUserSettings([]byte(`{}`), userSettings, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(body), "the-daemon-token") || strings.Contains(string(body), "ANTHROPIC_BASE_URL") {
-		t.Fatalf("a launch with no env of its own got the user's routing env back: %s", body)
-	}
-	if string(body) != `{"theme":"dark"}` {
-		t.Fatalf("body = %s, want only the theme", body)
-	}
-}
-
-func TestClaudeUserSettingsPathSkipsLaunchesThatAlreadyReadIt(t *testing.T) {
-	withoutEnvForTest(t, claudeProxyUserSettingsEnv)
-	shared := t.TempDir()
-	if err := os.WriteFile(filepath.Join(shared, "settings.json"), []byte(`{}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	profile := t.TempDir()
-	if got, want := claudeUserSettingsPathFor(shared, profile), filepath.Join(shared, "settings.json"); got != want {
-		t.Fatalf("profile launch path = %q, want %q", got, want)
-	}
-	for name, configDir := range map[string]string{
-		"no profile (the child reads ~/.claude itself)": "",
-		"the shared home itself":                        shared,
-	} {
-		if got := claudeUserSettingsPathFor(shared, configDir); got != "" {
-			t.Fatalf("%s: path = %q, want none (hooks would run twice)", name, got)
-		}
-	}
-	linked := t.TempDir()
-	if err := os.Symlink(filepath.Join(shared, "settings.json"), filepath.Join(linked, "settings.json")); err != nil {
-		t.Fatal(err)
-	}
-	if got := claudeUserSettingsPathFor(shared, linked); got != "" {
-		t.Fatalf("profile whose settings.json links to the user's: path = %q, want none", got)
-	}
-	if got := claudeUserSettingsPathFor("", profile); got != "" {
-		t.Fatalf("store with no shared home: path = %q, want none", got)
-	}
-	t.Setenv(claudeProxyUserSettingsEnv, "off")
-	if got := claudeUserSettingsPathFor(shared, profile); got != "" {
-		t.Fatalf("opted-out launch read user settings at %q", got)
-	}
-}
-
-// --setting-sources picks which of the user/project/local sources load, and
-// flag settings load regardless, so a caller who left "user" out must not get
-// it back through sr's --settings file.
-func TestClaudeProxyLaunchHonorsSettingSources(t *testing.T) {
-	clearClaudeCacheTTLEnv(t)
+// The user's settings ride in sr's --settings file only where Claude Code would
+// not read them by itself, or every hook would run twice, and never where the
+// caller chose the sources or the user opted out.
+func TestTheUsersSettingsRideOnlyWhereTheyWouldNotBeRead(t *testing.T) {
 	home := sandboxHostConfig(t)
 	writeUserClaudeSettings(t, home)
 	recordDir := writeRecordingClaudeCLI(t)
-	runner := srRunner{
-		program: "sr",
-		store:   accounts.CodexStore{Dir: filepath.Join(storepath.CodexDir(), "accounts")},
-		in:      strings.NewReader(""), out: io.Discard, errOut: io.Discard,
-	}
-	for _, args := range [][]string{{"--setting-sources", "project"}, {"--setting-sources=project,local"}} {
-		if err := runner.runProxyClaude(t.Context(), args, "http://127.0.0.1:31415/v1", "tok", t.TempDir(), ""); err != nil {
-			t.Fatal(err)
-		}
-		doc, _ := readRecordedLaunchSettings(t, filepath.Join(recordDir, "settings.json"))
-		if _, ok := doc["hooks"]; ok {
-			t.Fatalf("%q: the user's settings rode in although the caller chose the sources: %v", args, doc)
-		}
-	}
-	if err := runner.runProxyClaude(t.Context(), []string{"--", "--setting-sources", "project"}, "http://127.0.0.1:31415/v1", "tok", t.TempDir(), ""); err != nil {
+	runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
+	shared, profile, linked := filepath.Join(home, ".claude"), t.TempDir(), t.TempDir()
+	if err := os.Symlink(filepath.Join(shared, "settings.json"), filepath.Join(linked, "settings.json")); err != nil {
 		t.Fatal(err)
 	}
-	if doc, _ := readRecordedLaunchSettings(t, filepath.Join(recordDir, "settings.json")); doc["hooks"] == nil {
-		t.Fatalf("a --setting-sources after -- is a prompt, not a flag, yet the user's settings were dropped: %v", doc)
+	for name, tc := range map[string]struct {
+		folder  string
+		args    []string
+		setting string
+		ride    bool
+	}{
+		"a profile":                    {folder: profile, ride: true},
+		"no profile":                   {},
+		"the user's own folder":        {folder: shared},
+		"a link to the user's file":    {folder: linked},
+		"opted out":                    {folder: profile, setting: "off"},
+		"sources chosen":               {folder: profile, args: []string{"--setting-sources", "project"}},
+		"sources chosen in one word":   {folder: profile, args: []string{"--setting-sources=project,local"}},
+		"a prompt that looks like one": {folder: profile, args: []string{"--", "--setting-sources", "project"}, ride: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(claudeProxyUserSettingsEnv, tc.setting)
+			if err := runner.runProxyClaude(t.Context(), tc.args, "http://127.0.0.1:31415/v1", "tok", tc.folder, ""); err != nil {
+				t.Fatal(err)
+			}
+			if doc, _ := readRecordedLaunchSettings(t, filepath.Join(recordDir, "settings.json")); (doc["hooks"] != nil) != tc.ride {
+				t.Fatalf("hooks %v, want them there: %v", doc["hooks"], tc.ride)
+			}
+		})
 	}
 }
 
@@ -221,16 +166,6 @@ func TestEveryClaudeLaunchKeepsOldTranscripts(t *testing.T) {
 		},
 		"own login": func(home string, args ...string) error {
 			return srRunner{in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}.claudeDirect(t.Context(), args, true)
-		},
-		"profile": func(home string, args ...string) error {
-			store := claude.Store{Dir: filepath.Join(home, "store")}
-			if _, err := store.CreateProfile("work"); err != nil {
-				return err
-			}
-			loggedIn := func(context.Context, string, string) (*claude.AuthStatus, error) {
-				return &claude.AuthStatus{LoggedIn: true}, nil
-			}
-			return claudeRunner{store: store, in: strings.NewReader(""), out: io.Discard, errOut: io.Discard, authStatus: loggedIn}.run(t.Context(), append([]string{"--verbose"}, args...))
 		},
 	} {
 		for _, tc := range []struct {
