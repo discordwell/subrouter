@@ -213,7 +213,7 @@ func (s Server) routeTable() []serverRoute {
 	if s.Bedrock != nil && !s.RequireSessionLease {
 		// Private: /bedrock/ is reached by the local `sr claude-aws` launcher,
 		// never by a forwarding peer, so it stays off the public surface.
-		routes = append(routes, serverRoute{pattern: "/bedrock/", handler: s.bedrockHandler()})
+		routes = append(routes, serverRoute{pattern: "/bedrock/", handler: s.recordClientExchange(s.bedrockHandler())})
 	}
 	// The provider proxy: /v1/*, /backend-api/*, and everything else a client
 	// sends. This is the whole reason a public listener exists. It is token-

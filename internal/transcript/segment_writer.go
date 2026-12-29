@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"path"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -71,9 +72,6 @@ type SegmentConfig struct {
 	Logger        *slog.Logger
 	Now           func() time.Time
 	Version       string
-	// BodiesPrefix and IndexPrefix are the blob name prefixes.
-	BodiesPrefix string
-	IndexPrefix  string
 	// CloseTimeout bounds how long Close waits for the last uploads.
 	CloseTimeout time.Duration
 }
@@ -138,7 +136,9 @@ const (
 )
 
 type segmentItem struct {
-	kind      segmentItemKind
+	kind segmentItemKind
+	// folder holds the session's blobs and the index of its calls, "" for the container itself.
+	folder    string
 	at        time.Time
 	eventType string
 	payload   map[string]any
@@ -229,8 +229,9 @@ type frameInfo struct {
 // sessionSegment is the open segment of one session.
 type sessionSegment struct {
 	key, agent, session string
-	blob                string
-	started, lastWrite  time.Time
+	// blob is its name in folder, as the rows of that folder's index have it.
+	folder, blob       string
+	started, lastWrite time.Time
 
 	raw          []byte
 	frames       []frameInfo
@@ -247,13 +248,14 @@ type sessionSegment struct {
 	bodyBytes  int64
 	streams    map[string]*pendingStream
 	sources    map[string]bool
-	// checkpointed is when blocks were last made durable by an interim
-	// commit; final marks the last commit, which adds the seek table.
+	// checkpointed is when blocks were last made durable by an interim commit.
 	checkpointed time.Time
-	final        bool
 	commitMu     sync.Mutex
 	committedAll bool
 }
+
+// name is the segment's name for the uploader.
+func (s *sessionSegment) name() string { return path.Join(s.folder, s.blob) }
 
 func withSegmentDefaults(cfg SegmentConfig) SegmentConfig {
 	if cfg.FrameBytes <= 0 {
@@ -303,12 +305,6 @@ func withSegmentDefaults(cfg SegmentConfig) SegmentConfig {
 		cfg.Host = host
 	}
 	cfg.Host = safeFilename(strings.Split(cfg.Host, ".")[0])
-	if cfg.BodiesPrefix == "" {
-		cfg.BodiesPrefix = "bodies/v1"
-	}
-	if cfg.IndexPrefix == "" {
-		cfg.IndexPrefix = "index/v1"
-	}
 	return cfg
 }
 
@@ -617,6 +613,7 @@ func sessionKey(payload map[string]any) (key, agent, session string) {
 // segmentFor returns the session's open segment, starting one if needed.
 func (w *segmentWriter) segmentFor(item *segmentItem) *sessionSegment {
 	key, agent, session := sessionKey(item.payload)
+	key = item.folder + "\x00" + key
 	seg := w.sessions[key]
 	if seg != nil {
 		return seg
@@ -627,8 +624,8 @@ func (w *segmentWriter) segmentFor(item *segmentItem) *sessionSegment {
 	_, _ = rand.Read(random[:])
 	segID := fmt.Sprintf("%s-%s-%d-%d-%s", now.UTC().Format("20060102T150405Z"), w.cfg.Host, os.Getpid(), w.serial, hex.EncodeToString(random[:]))
 	seg = &sessionSegment{
-		key: key, agent: agent, session: session,
-		blob:    fmt.Sprintf("%s/%s/%s/%s/%s/%s.zst", w.cfg.BodiesPrefix, now.UTC().Format("2006/01/02/15"), w.cfg.Host, safeFilename(normalizeAgentType(agent)), safeFilename(session), segID),
+		key: key, agent: agent, session: session, folder: item.folder,
+		blob:    fmt.Sprintf("bodies/v1/%s/%s/%s/%s/%s.zst", now.UTC().Format("2006/01/02/15"), w.cfg.Host, safeFilename(normalizeAgentType(agent)), safeFilename(session), segID),
 		started: now, lastWrite: now, checkpointed: now,
 		deltas:  map[string]*deltaChain{},
 		streams: map[string]*pendingStream{},
@@ -964,7 +961,7 @@ func (w *segmentWriter) stageBlock(seg *sessionSegment) {
 	data := seg.pendingBlock
 	seg.pendingBlock = nil
 	w.liveBytes -= int64(len(data))
-	w.up.putBlock(seg.upload, seg.blob, id, data)
+	w.up.putBlock(seg.upload, seg.name(), id, data)
 }
 
 // sealSession ends a session's segment: it closes the last frame, appends
@@ -990,7 +987,6 @@ func (w *segmentWriter) sealSession(seg *sessionSegment, reason string) {
 	table := seekTable(seg.frames)
 	seg.pendingBlock = append(seg.pendingBlock, table...)
 	w.liveBytes += int64(len(table))
-	seg.final = true
 	w.stageBlock(seg)
 	w.liveBytes -= seg.deltaBytes
 	seg.deltas, seg.deltaBytes = nil, 0

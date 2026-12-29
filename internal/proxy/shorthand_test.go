@@ -99,7 +99,7 @@ func (s Server) captureResponseBody(response *http.Response, clientCtx context.C
 }
 
 func (s Server) captureResponseBodyForAccount(response *http.Response, clientCtx context.Context, agentType, sessionID string, account accounts.Account, poolModel, compatibilityModel, path string) {
-	s.captureResponseBodyForRequest(response, clientCtx, "", agentType, sessionID, account, poolModel, compatibilityModel, path)
+	s.captureResponseBodyForRequest(response, clientCtx, agentType, sessionID, account, poolModel, compatibilityModel, path)
 }
 
 func (s Server) accountForSessionProvider(provider accounts.Provider, agentType, sessionID string, r *http.Request) (accounts.Account, string, string, error) {

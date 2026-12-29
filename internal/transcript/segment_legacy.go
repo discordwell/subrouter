@@ -15,8 +15,7 @@ import (
 	"time"
 )
 
-// LegacyConverter rewrites raw per-session transcript JSONL (base64 body
-// chunks, as the old local spool and the append blobs hold) into segments:
+// LegacyConverter rewrites the plain files of --transcripts, and their copies in a cloud (base64 body chunks), into segments:
 // bodies reassembled, request bodies delta-encoded, text stored as text,
 // uploaded like live segments, with index rows for every call that can be
 // paired without guessing.
@@ -270,11 +269,13 @@ func (c *LegacyConverter) convertLine(source string, line []byte, streams map[st
 			c.assignRequestID(base)
 		}
 		c.w.process(&segmentItem{kind: itemBody, at: at, eventType: event.Type, payload: base, body: body, delta: str(payload["direction"]) == "client_to_upstream"})
-	case event.Type == "subrouter_meta" && str(payload["request_id"]) == "" && str(payload["transport"]) != "websocket":
-		key, _, _ := sessionKey(payload)
-		id := c.nextID()
-		payload["request_id"] = id
-		c.needBody[key] = append(c.needBody[key], id)
+	case event.Type == "subrouter_meta":
+		if str(payload["request_id"]) == "" && str(payload["transport"]) != "websocket" { // from before each request had a name
+			key, _, _ := sessionKey(payload)
+			id := c.nextID()
+			payload["request_id"] = id
+			c.needBody[key] = append(c.needBody[key], id)
+		}
 		c.w.process(&segmentItem{kind: itemMeta, at: at, eventType: event.Type, payload: payload})
 	default:
 		c.w.process(&segmentItem{kind: itemEvent, at: at, eventType: event.Type, payload: payload})

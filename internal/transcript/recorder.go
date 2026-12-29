@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -52,8 +53,9 @@ type Recorder struct {
 	directMu    sync.Mutex
 
 	// seg, when set, replaces the per-session JSONL files with one
-	// delta-encoded segment stream per process (see SegmentFormat).
-	seg *segmentWriter
+	// delta-encoded segment stream per process (see SegmentFormat). The recorders of folders share it.
+	seg    *segmentWriter
+	folder string
 }
 
 type recorderOptions struct {
@@ -174,6 +176,23 @@ func NewSegmentRecorder(cfg SegmentConfig) (*Recorder, error) {
 	return &Recorder{opts: defaultRecorderOptions, seg: writer}, nil
 }
 
+// Below is a recorder for a folder of this one's own, which holds nobody else's sessions.
+func (r *Recorder) Below(folder string) *Recorder {
+	switch {
+	case !r.Enabled():
+		return nil
+	case r.seg != nil:
+		return &Recorder{opts: r.opts, seg: r.seg, folder: path.Join(r.folder, folder)}
+	default:
+		return newRecorder(filepath.Join(r.dir, folder), r.opts)
+	}
+}
+
+func (r *Recorder) enqueue(item segmentItem) {
+	item.folder = r.folder
+	r.seg.enqueue(&item)
+}
+
 func (r *Recorder) Enabled() bool {
 	return r != nil && (r.dir != "" || r.seg != nil)
 }
@@ -206,7 +225,7 @@ func (r *Recorder) RecordRequestMeta(agentType, sessionID, remoteAddr string, pa
 	}
 	enriched := withSession(agentType, sessionID, payload)
 	if r.seg != nil {
-		r.seg.enqueue(&segmentItem{kind: itemMeta, eventType: "subrouter_meta", payload: enriched, remoteAddr: remoteAddr})
+		r.enqueue(segmentItem{kind: itemMeta, eventType: "subrouter_meta", payload: enriched, remoteAddr: remoteAddr})
 		return
 	}
 	if host := addressHost(remoteAddr); host != "" {
@@ -227,7 +246,7 @@ func (r *Recorder) RecordRequestBody(agentType, sessionID, eventType, direction,
 		enriched := withSession(agentType, sessionID, payload)
 		enriched["direction"] = direction
 		enriched["stream_id"] = streamID
-		r.seg.enqueue(&segmentItem{kind: itemBody, eventType: eventType, payload: enriched, body: body, delta: true, contentEncoding: contentEncoding})
+		r.enqueue(segmentItem{kind: itemBody, eventType: eventType, payload: enriched, body: body, delta: true, contentEncoding: contentEncoding})
 		return
 	}
 	hasher := sha256.New()
@@ -254,7 +273,7 @@ func (r *Recorder) RecordMeta(agentType, sessionID string, payload map[string]an
 		return
 	}
 	if r.seg != nil {
-		r.seg.enqueue(&segmentItem{kind: itemEvent, eventType: "subrouter_meta", payload: withSession(agentType, sessionID, payload)})
+		r.enqueue(segmentItem{kind: itemEvent, eventType: "subrouter_meta", payload: withSession(agentType, sessionID, payload)})
 		return
 	}
 	r.write(agentType, sessionID, Event{
@@ -273,7 +292,7 @@ func (r *Recorder) RecordPayload(agentType, sessionID, eventType, direction stri
 		enriched["direction"] = direction
 		// A client's websocket messages repeat its earlier ones the way HTTP
 		// request bodies do, so they are delta-encoded too.
-		r.seg.enqueue(&segmentItem{kind: itemBody, eventType: eventType, payload: enriched, body: append([]byte(nil), body...), delta: direction == "client_to_upstream"})
+		r.enqueue(segmentItem{kind: itemBody, eventType: eventType, payload: enriched, body: append([]byte(nil), body...), delta: direction == "client_to_upstream"})
 		return
 	}
 	sum := sha256.Sum256(body)
@@ -297,7 +316,7 @@ func (r *Recorder) RecordPayloadChunk(agentType, sessionID, eventType, direction
 		enriched := withSession(agentType, sessionID, payload)
 		enriched["direction"] = direction
 		enriched["stream_id"] = streamID
-		r.seg.enqueue(&segmentItem{kind: itemChunk, eventType: eventType, payload: enriched, body: append([]byte(nil), body...), streamID: streamID, offset: offset})
+		r.enqueue(segmentItem{kind: itemChunk, eventType: eventType, payload: enriched, body: append([]byte(nil), body...), streamID: streamID, offset: offset})
 		return
 	}
 	sum := sha256.Sum256(body)
@@ -328,7 +347,7 @@ func (r *Recorder) RecordPayloadSummary(agentType, sessionID, eventType, directi
 	enriched["bytes"] = bytesRead
 	enriched["sha256"] = sha256Hex
 	if r.seg != nil {
-		r.seg.enqueue(&segmentItem{kind: itemSummary, eventType: eventType, payload: enriched, streamID: streamID})
+		r.enqueue(segmentItem{kind: itemSummary, eventType: eventType, payload: enriched, streamID: streamID})
 		return
 	}
 	enriched["chunks"] = chunks
@@ -403,6 +422,9 @@ func (r *Recorder) Close() error {
 		return nil
 	}
 	if r.seg != nil {
+		if r.folder != "" { // the recorder above has the writer
+			return nil
+		}
 		return r.seg.close()
 	}
 	r.mu.Lock()

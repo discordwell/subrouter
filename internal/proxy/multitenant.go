@@ -21,7 +21,6 @@ import (
 	agentqwen "github.com/discordwell/subrouter/internal/agents/qwen"
 	"github.com/discordwell/subrouter/internal/stackauth"
 	"github.com/discordwell/subrouter/internal/tenant"
-	"github.com/discordwell/subrouter/internal/transcript"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -37,9 +36,8 @@ type MultiTenant struct {
 	// Base is the operator's own server. A tenant's has of it what forTenant names.
 	Base     Server
 	Registry *tenant.Registry
-	// TranscriptDir, when set, scopes each tenant's transcripts under
-	// <TranscriptDir>/tenants/<id>.
-	TranscriptDir string
+	// ForgetTranscripts deletes the copies of a deleted tenant's transcripts, which lie in tenants/<id> wherever Base's own go.
+	ForgetTranscripts func(ctx context.Context, folder string) error
 	// Enabled is --multi-tenant: a server of tenants before it has the first.
 	Enabled bool
 	// StackVerifier enables normal-user tenant exchange at
@@ -455,15 +453,15 @@ func (m *MultiTenant) newTenantServer(ctx context.Context, t tenant.Tenant) (*Se
 	server.SchedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler(tenantFallbackScores(initial)))
 	server.SchedulerRef.AdvanceAccountGenerationWithAccounts(accountGeneration, SchedulerAccounts(initial))
 	server.ActiveSessions = NewActiveSessions()
-	if m.TranscriptDir != "" {
-		server.Transcripts = transcript.NewRecorder(filepath.Join(m.TranscriptDir, "tenants", t.ID))
-	}
+	server.Transcripts = m.Base.Transcripts.Below(transcriptsOf(t.ID))
 	if m.Base.Front != nil { // it does the waiting. This one knows no other box, and its places are this tenant's
 		server.Front = server.NewFront(context.Background())
 		server.Front.Wait, server.Front.Room.Turns = m.Base.Front.Wait, m.Base.Front.Room.Turns
 	}
 	return &server, nil
 }
+
+func transcriptsOf(tenantID string) string { return "tenants/" + tenantID }
 
 func tenantFallbackScores(available []accounts.Account) []selectacct.Score {
 	available = SchedulerAccounts(available)
@@ -849,7 +847,7 @@ func (m *MultiTenant) scheduleTenantDeletion(id string) {
 }
 
 func (m *MultiTenant) deleteRetiredTenant(id string) (bool, error) {
-	if m.TranscriptDir != "" {
+	if m.Base.Transcripts.Enabled() {
 		// Write out the tenant's buffered transcript events first, so none
 		// land after the directory is removed.
 		m.mu.Lock()
@@ -858,8 +856,15 @@ func (m *MultiTenant) deleteRetiredTenant(id string) (bool, error) {
 		if site != nil {
 			_ = site.server.Transcripts.Close()
 		}
-		if err := os.RemoveAll(filepath.Join(m.TranscriptDir, "tenants", id)); err != nil {
-			return false, err
+		if dir := m.Base.Transcripts.Dir(); dir != "" {
+			if err := os.RemoveAll(filepath.Join(dir, transcriptsOf(id))); err != nil {
+				return false, err
+			}
+		}
+		if m.ForgetTranscripts != nil {
+			if err := m.ForgetTranscripts(context.Background(), transcriptsOf(id)); err != nil {
+				return false, err
+			}
 		}
 	}
 	return m.Registry.DeleteRetired(id)

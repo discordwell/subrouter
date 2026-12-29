@@ -2,11 +2,8 @@ package proxy
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"net/http"
 	"sync"
@@ -15,7 +12,6 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/providers"
-	"github.com/discordwell/subrouter/internal/transcript"
 )
 
 // streamCancelAttribution reports which side ended a response stream. A read
@@ -44,7 +40,7 @@ func endedByClient(clientCtx context.Context, err error) bool {
 	return canceledBy == "client"
 }
 
-func (s Server) captureResponseBodyForRequest(response *http.Response, clientCtx context.Context, requestID, agentType, sessionID string, account accounts.Account, poolModel, compatibilityModel, path string) {
+func (s Server) captureResponseBodyForRequest(response *http.Response, clientCtx context.Context, agentType, sessionID string, account accounts.Account, poolModel, compatibilityModel, path string) {
 	accountID := account.ID
 	provider := account.Provider
 	if provider == "" {
@@ -137,20 +133,8 @@ func (s Server) captureResponseBodyForRequest(response *http.Response, clientCtx
 	inspectUsageLimit := s.SchedulerRef != nil && !inTable && accountID != "" && responseStatusCanExhaust(response.StatusCode) && !claudeControlPlane
 	inspectModelCompatibility := s.SchedulerRef != nil && accountID != "" && compatibilityModel != "" &&
 		provider == accounts.ProviderCodex && response.StatusCode == http.StatusBadRequest
-	if response.Body == nil || (s.Transcripts == nil && s.Logger == nil && !inspectUsageLimit && !inspectModelCompatibility && !claudeUnusable && !inspectClaudeCredit) {
+	if response.Body == nil || (s.Logger == nil && !inspectUsageLimit && !inspectModelCompatibility && !claudeUnusable && !inspectClaudeCredit) {
 		return
-	}
-	payload := map[string]any{"status": response.StatusCode}
-	if s.Transcripts != nil && s.Transcripts.SegmentMode() {
-		// Which account and provider actually answered, after any failover
-		// or fallback, and the response headers (Bedrock and Azure fallbacks
-		// are visible there).
-		if requestID != "" {
-			payload["request_id"] = requestID
-		}
-		payload["account"] = accountID
-		payload["provider"] = string(provider)
-		payload["response_headers"] = transcript.RedactedHeaders(response.Header)
 	}
 	var inspect func([]byte)
 	if inspectUsageLimit || inspectModelCompatibility || claudeUnusable || inspectClaudeCredit {
@@ -219,25 +203,9 @@ func (s Server) captureResponseBodyForRequest(response *http.Response, clientCtx
 		}
 	}
 	streamStarted := time.Now()
-	// The catalog session still needs its body inspected for quota signals, so
-	// it reaches here; it just must not be written down. Nor is a response the
-	// client-boundary transcript records as the client reads it (PATCHES §71).
-	bodyRecorder := s.Transcripts
-	if !transcriptWorthRecording(sessionID) || clientExchangeFrom(clientCtx) != nil {
-		bodyRecorder = nil
-	}
-	response.Body = newStreamingTranscriptReadCloser(streamingTranscriptConfig{
+	response.Body = &inspectedBody{
 		ReadCloser: response.Body,
-		Recorder:   bodyRecorder,
-		AgentType:  agentType,
-		SessionID:  sessionID,
-		EventType:  "http_body",
-		Direction:  "upstream_to_client",
-		StreamID:   nextTranscriptStreamID(),
-		Payload:    payload,
-		Started:    streamStarted,
-		InspectMax: usageLimitInspectMaxBytes,
-		OnInspect:  inspect,
+		onInspect:  inspect,
 		onReadError: func(err error, bytesRead int) {
 			canceledBy, clientErr := streamCancelAttribution(clientCtx, err)
 			s.StreamDrops.Observe(canceledBy, time.Now())
@@ -254,128 +222,41 @@ func (s Server) captureResponseBodyForRequest(response *http.Response, clientCtx
 			}
 			s.Logger.Warn("proxy response stream read failed", "agent", agentType, "session", sessionID, "account", accountID, "path", path, "status", response.StatusCode, "bytes", bytesRead, "error", err, "canceled_by", canceledBy, "client_ctx_err", clientErr, "stream_age_ms", time.Since(streamStarted).Milliseconds())
 		},
-	})
+	}
 }
 
 const usageLimitInspectMaxBytes = 1 << 20
 
-type streamingTranscriptConfig struct {
-	ReadCloser  io.ReadCloser
-	Recorder    *transcript.Recorder
-	AgentType   string
-	SessionID   string
-	EventType   string
-	Direction   string
-	StreamID    string
-	Payload     map[string]any
-	Started     time.Time
-	InspectMax  int64
-	OnInspect   func([]byte)
-	onReadError func(error, int)
-}
-
-func newStreamingTranscriptReadCloser(config streamingTranscriptConfig) io.ReadCloser {
-	return &streamingTranscriptReadCloser{
-		ReadCloser:  config.ReadCloser,
-		recorder:    config.Recorder,
-		agentType:   config.AgentType,
-		sessionID:   config.SessionID,
-		eventType:   config.EventType,
-		direction:   config.Direction,
-		streamID:    config.StreamID,
-		payload:     config.Payload,
-		started:     config.Started,
-		inspectMax:  config.InspectMax,
-		onInspect:   config.OnInspect,
-		onReadError: config.onReadError,
-		hasher:      sha256.New(),
-	}
-}
-
-type streamingTranscriptReadCloser struct {
+// inspectedBody keeps the start of an answer while the client reads it, for onInspect at its end.
+type inspectedBody struct {
 	io.ReadCloser
-	recorder    *transcript.Recorder
-	agentType   string
-	sessionID   string
-	eventType   string
-	direction   string
-	streamID    string
-	payload     map[string]any
-	started     time.Time
-	inspect     []byte
-	inspectMax  int64
+	start       []byte
 	onInspect   func([]byte)
-	hasher      hash.Hash
-	bytesRead   int
-	chunks      int
 	onReadError func(error, int)
+	bytesRead   int
 	closeOnce   sync.Once
 	readErrOnce sync.Once
 }
 
-func (r *streamingTranscriptReadCloser) Read(p []byte) (int, error) {
-	n, err := r.ReadCloser.Read(p)
+func (b *inspectedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
 	if n > 0 {
-		r.bytesRead += n
+		b.bytesRead += n
+		if b.onInspect != nil {
+			b.start = append(b.start, p[:min(n, usageLimitInspectMaxBytes-len(b.start))]...)
+		}
 	}
-	if n > 0 {
-		r.recordChunk(p[:n])
-	}
-	if err != nil && err != io.EOF && r.onReadError != nil {
-		r.readErrOnce.Do(func() {
-			r.onReadError(err, r.bytesRead)
-		})
+	if err != nil && err != io.EOF && b.onReadError != nil {
+		b.readErrOnce.Do(func() { b.onReadError(err, b.bytesRead) })
 	}
 	return n, err
 }
 
-func (r *streamingTranscriptReadCloser) recordChunk(body []byte) {
-	_, _ = r.hasher.Write(body)
-	r.captureInspectBytes(body)
-	if r.recorder == nil || !r.recorder.Enabled() {
-		return
-	}
-	offset := int64(r.bytesRead - len(body))
-	for len(body) > 0 {
-		chunk := body
-		if len(chunk) > transcriptHTTPChunkBytes {
-			chunk = body[:transcriptHTTPChunkBytes]
-		}
-		r.recorder.RecordPayloadChunk(r.agentType, r.sessionID, r.eventType, r.direction, r.streamID, r.chunks, offset, chunk, r.payload)
-		r.chunks++
-		offset += int64(len(chunk))
-		body = body[len(chunk):]
-	}
-}
-
-func (r *streamingTranscriptReadCloser) captureInspectBytes(body []byte) {
-	if r.onInspect == nil || r.inspectMax <= 0 || int64(len(r.inspect)) >= r.inspectMax {
-		return
-	}
-	remaining := int(r.inspectMax) - len(r.inspect)
-	if remaining > len(body) {
-		remaining = len(body)
-	}
-	r.inspect = append(r.inspect, body[:remaining]...)
-}
-
-func (r *streamingTranscriptReadCloser) Close() error {
-	err := r.ReadCloser.Close()
-	r.closeOnce.Do(func() {
-		sum := hex.EncodeToString(r.hasher.Sum(nil))
-		if r.recorder != nil && r.recorder.Enabled() {
-			if !r.started.IsZero() && r.recorder.SegmentMode() {
-				summary := make(map[string]any, len(r.payload)+1)
-				for key, value := range r.payload {
-					summary[key] = value
-				}
-				summary["duration_ms"] = time.Since(r.started).Milliseconds()
-				r.payload = summary
-			}
-			r.recorder.RecordPayloadSummary(r.agentType, r.sessionID, r.eventType, r.direction, r.streamID, int64(r.bytesRead), sum, r.chunks, r.payload)
-		}
-		if r.onInspect != nil {
-			r.onInspect(r.inspect)
+func (b *inspectedBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.closeOnce.Do(func() {
+		if b.onInspect != nil {
+			b.onInspect(b.start)
 		}
 	})
 	return err

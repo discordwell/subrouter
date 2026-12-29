@@ -6,40 +6,33 @@ import (
 	"testing"
 )
 
-func TestAnalyzeAggregatesUsageByUserAccountModelAndTimeline(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "transcripts")
-	recorder := NewRecorder(dir)
-	recorder.RecordMeta("codex", "session-1:0", map[string]any{
-		"user":    "user@example.com",
-		"account": "dave@example.com",
-	})
-	recorder.RecordPayload("codex", "session-1:0", "websocket_message", "upstream_to_client", []byte(`{"type":"response.completed","response":{"model":"gpt-5.5","usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":30},"output_tokens":8,"output_tokens_details":{"reasoning_tokens":5},"total_tokens":108}}}`), nil)
-	recorder.RecordPayload("codex", "session-1:0", "http_response_body", "upstream_to_client", []byte(`data: {"type":"message_start","message":{"model":"gpt-5.5","usage":{"input_tokens":1,"cache_read_input_tokens":10,"cache_creation_input_tokens":0,"output_tokens":1}}}`+"\n\n"+
-		`data: {"type":"message_delta","delta":{},"usage":{"output_tokens":4}}`+"\n\n"), nil)
-	recorder.RecordPayload("codex", "session-1:0", "websocket_message", "upstream_to_client", []byte("data: {\"response\":{\"model\":\"gpt-5.5\",\"usage\":{\"input_tokens\":50,\"output_tokens\":2,\"total_tokens\":52}}}\n\ndata: [DONE]\n"), nil)
-
-	if err := recorder.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	analytics, err := Analyze(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The third is a stream in Claude's shape, whose input stands in its first event.
-	if analytics.Totals.Requests != 3 || analytics.Totals.TotalTokens != 160+15 || analytics.Totals.CachedInputTokens != 30+10 {
-		t.Fatalf("totals = %+v, want 3 requests, 175 tokens and 40 of them cached", analytics.Totals)
-	}
-	if len(analytics.ByUser) != 1 || analytics.ByUser[0].Key != "user@example.com" {
-		t.Fatalf("ByUser = %+v", analytics.ByUser)
-	}
-	if len(analytics.ByAccount) != 1 || analytics.ByAccount[0].Key != "dave@example.com" {
-		t.Fatalf("ByAccount = %+v", analytics.ByAccount)
-	}
-	if len(analytics.ByModel) != 1 || analytics.ByModel[0].Key != "gpt-5.5" {
-		t.Fatalf("ByModel = %+v", analytics.ByModel)
-	}
-	if len(analytics.Timeline) == 0 {
-		t.Fatal("expected timeline buckets")
+// Until 2026-12-29 the dashboard showed no input, no cached tokens and no model for Claude, whose answers name them elsewhere. The
+// input is the whole prompt for each of them.
+func TestAnalyzeReadsEachProvidersAnswer(t *testing.T) {
+	for name, answer := range map[string]string{
+		"claude, streamed": "event: message_start\n" +
+			`data: {"type":"message_start","message":{"model":"m","usage":{"input_tokens":20,"cache_read_input_tokens":900,"cache_creation_input_tokens":80,"output_tokens":1}}}` + "\n\n" +
+			"event: message_delta\n" + `data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":50}}` + "\n\n",
+		"claude, whole":    `{"type":"message","model":"m","usage":{"input_tokens":20,"cache_read_input_tokens":900,"cache_creation_input_tokens":80,"output_tokens":50}}`,
+		"responses":        `{"type":"response.completed","response":{"model":"m","usage":{"input_tokens":1000,"input_tokens_details":{"cached_tokens":900},"output_tokens":50,"total_tokens":1050}}}`,
+		"chat completions": "data: {\"model\":\"m\",\"usage\":{\"prompt_tokens\":1000,\"prompt_tokens_details\":{\"cached_tokens\":900},\"completion_tokens\":50}}\n\ndata: [DONE]\n",
+	} {
+		dir := t.TempDir()
+		recorder := NewRecorder(dir)
+		recorder.RecordMeta("agent", "chat", map[string]any{"account": "a@example.com"})
+		recorder.RecordPayload("agent", "chat", "http_body", "client_to_upstream", []byte(`{"model":"m","usage":{"input_tokens":7}}`), nil)
+		recorder.RecordPayload("agent", "chat", "http_body", "upstream_to_client", []byte(answer), nil)
+		if err := recorder.Close(); err != nil {
+			t.Fatal(err)
+		}
+		got, err := Analyze(dir)
+		if err != nil || len(got.ByModel) != 1 || got.ByModel[0].Key != "m" || len(got.ByAccount) != 1 || got.ByAccount[0].Key != "a@example.com" || len(got.Timeline) != 1 {
+			t.Errorf("%s: %+v (%v)", name, got, err)
+			continue
+		}
+		if got := got.Totals; got.Requests != 1 || got.InputTokens != 1000 || got.CachedInputTokens != 900 || got.OutputTokens != 50 || got.TotalTokens != 1050 {
+			t.Errorf("%s: %+v", name, got)
+		}
 	}
 }
 
@@ -82,32 +75,6 @@ func TestAnalyzeGroupsByUserHash(t *testing.T) {
 		if !strings.HasPrefix(summary.User, "user:") {
 			t.Fatalf("summary User = %q, want a user: hash", summary.User)
 		}
-	}
-}
-
-func TestReadRawSessionDecodesTextBodies(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "transcripts")
-	recorder := NewRecorder(dir)
-	recorder.RecordPayload("codex", "session-1:0", "http_body", "upstream_to_client", []byte("secret body"), nil)
-
-	if err := recorder.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	events, err := ReadRawSession(dir, "codex", "session-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(events) != 1 {
-		t.Fatalf("len(events) = %d, want 1", len(events))
-	}
-	if events[0].BodyText != "secret body" {
-		t.Fatalf("BodyText = %q", events[0].BodyText)
-	}
-	if _, ok := events[0].Payload["body_base64"]; ok {
-		t.Fatal("body_base64 should move out of payload")
-	}
-	if strings.TrimSpace(events[0].BodyBase64) != "" {
-		t.Fatalf("BodyBase64 = %q", events[0].BodyBase64)
 	}
 }
 

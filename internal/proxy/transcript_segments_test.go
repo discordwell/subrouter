@@ -10,6 +10,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/tenant"
 	"github.com/discordwell/subrouter/internal/transcript"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
@@ -277,6 +279,97 @@ func TestSegmentTranscriptsRebuildEveryBodyExactly(t *testing.T) {
 	exporter.Finish()
 	if exporter.Stats.Failed() || exporter.Stats.DeltaBodies < 3 || exporter.Stats.MissingFooters != 0 {
 		t.Fatalf("whole-segment stats = %+v", exporter.Stats)
+	}
+}
+
+// The README promises that a container gets every model call. Until 2026-12-29 it got none that another box answered, and none of a
+// tenant. A tenant's lie in a folder of their own, with an index of its own.
+func TestAContainerGetsEveryCall(t *testing.T) {
+	store := newFakeBlobStore(t)
+	t.Cleanup(store.server.Close)
+	containerAt := func(folder string) *transcript.AzureBlobClient {
+		client, err := transcript.NewAzureBlobClient(transcript.AzureBlobClientConfig{Destination: store.server.URL + "/calls" + folder, SASToken: "sv=test", MaxBytesPerSecond: -1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return client
+	}
+	recorder, err := transcript.NewSegmentRecorder(transcript.SegmentConfig{Uploader: containerAt(""), Host: "test-router"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = recorder.Close() })
+
+	rig := newExchangeRig(t, exchangeRigOptions{peer: true, recorder: recorder})
+	rig.turn(t, "/v1/messages", "at-another-box", claudeTurnBody())
+	if rig.peerHits.Load() != 1 {
+		t.Fatalf("calibration: the other box answered %d turns", rig.peerHits.Load())
+	}
+
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		_, _ = io.WriteString(w, `{"model":"m","usage":{"input_tokens":3,"output_tokens":4}}`)
+	}))
+	t.Cleanup(provider.Close)
+	base := Server{
+		Upstream: mustParseURL(t, provider.URL), Sessions: newSessionStore(t), Scheduler: selectacct.NewScheduler(nil), MaxBodyBytes: 1024,
+		Transcripts: recorder, LocalProxyToken: "proxy-token",
+		Accounts: []accounts.Account{{ID: "operator@example.com", AuthMode: accounts.AuthModeOAuth, Token: "operators-login"}},
+		Bedrock: &BedrockConfig{Regions: []string{"us-east-1"}, Credentials: staticBedrockCreds(), Transport: bedrockRoundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"usage":{"input_tokens":3,"output_tokens":4}}`))}, nil
+		})},
+	}
+	registry := tenant.NewRegistry(t.TempDir())
+	created, key, err := registry.Create("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTenantAPIKeyAccount(t, registry, created.ID, "apikey:a", "sk-tenant")
+	handler := (&MultiTenant{Base: base, Registry: registry}).Handler(base.Handler())
+	for chat, path := range map[string]string{
+		"the-operators": "/v1/responses", "the-tenants": "/t/" + key + "/v1/responses", "at-bedrock": "/bedrock/model/anthropic.claude/invoke",
+	} {
+		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"input":"`+chat+`"}`))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Subrouter-Session", chat)
+		r.Header.Set("Authorization", "Bearer proxy-token")
+		w := httptest.NewRecorder()
+		if handler.ServeHTTP(w, r); w.Code != http.StatusOK {
+			t.Fatalf("calibration: %s = %d %s", chat, w.Code, w.Body)
+		}
+	}
+
+	recorder.SealSegment()
+	for folder, want := range map[string]map[string]string{
+		"":                       {"at-another-box": "peer:", "the-operators": "operator@example.com", "at-bedrock": "bedrock-gateway"},
+		"/tenants/" + created.ID: {"the-tenants": "apikey:a"},
+	} {
+		got := map[string]string{}
+		for name, data := range store.blobs() {
+			if !strings.HasPrefix(name, "calls"+folder+"/index/v1/") {
+				continue
+			}
+			if err := transcript.ReadIndexRows(bytes.NewReader(data), func(row transcript.IndexRow) error {
+				call, err := transcript.ExportCall(row, func(blob string, offset, length int64) ([]byte, error) {
+					return containerAt(folder).ReadRange(t.Context(), blob, offset, length)
+				})
+				if err != nil || !call.Verified || row.Status != http.StatusOK || row.OutputTokens == 0 || row.Account != row.ServingAccount {
+					t.Errorf("%q: %s does not come back whole (%v): %+v", folder, row.SessionID, err, row)
+				}
+				got[row.SessionID] = row.ServingAccount
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for chat, account := range got {
+			if strings.HasPrefix(account, "peer:") {
+				got[chat] = "peer:"
+			}
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("folder %q holds the calls of %v, want %v", folder, got, want)
+		}
 	}
 }
 

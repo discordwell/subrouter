@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -29,6 +30,7 @@ import (
 	agentqwen "github.com/discordwell/subrouter/internal/agents/qwen"
 	"github.com/discordwell/subrouter/internal/stackauth"
 	"github.com/discordwell/subrouter/internal/tenant"
+	"github.com/discordwell/subrouter/internal/transcript"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -1112,9 +1114,11 @@ func TestStackTenantDeletionRemovesTenantTranscripts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	base := Server{MaxBodyBytes: 1024}
+	base := Server{MaxBodyBytes: 1024, Transcripts: transcript.NewRecorder(transcriptRoot)}
+	var forgotten []string
 	handler := (&MultiTenant{
-		Base: base, Registry: registry, TranscriptDir: transcriptRoot,
+		Base: base, Registry: registry,
+		ForgetTranscripts: func(_ context.Context, folder string) error { forgotten = append(forgotten, folder); return nil },
 		StackVerifier: fakeStackVerifier{claims: stackauth.Claims{
 			Subject: "user-1", ProjectID: "project", SelectedTeamID: "team-123",
 		}},
@@ -1135,6 +1139,9 @@ func TestStackTenantDeletionRemovesTenantTranscripts(t *testing.T) {
 	}
 	if _, err := os.Stat(tenantTranscriptDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("tenant transcripts remain after deletion: %v", err)
+	}
+	if !slices.Equal(forgotten, []string{"tenants/user-1"}) {
+		t.Fatalf("the copies of %q were deleted, want those of the tenant's folder", forgotten)
 	}
 }
 
@@ -1159,7 +1166,7 @@ func TestTenantTranscriptDeletionFailureStaysRecoverable(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(transcriptRoot, "tenants"), []byte("blocks tenant transcript cleanup"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	multi := &MultiTenant{Registry: registry, TranscriptDir: transcriptRoot}
+	multi := &MultiTenant{Registry: registry, Base: Server{Transcripts: transcript.NewRecorder(transcriptRoot)}}
 	useLock, err := registry.AcquireExclusiveUse(created.ID)
 	if err != nil {
 		t.Fatal(err)

@@ -74,7 +74,6 @@ type ExportRecord struct {
 	Body           *ExportBody         `json:"body,omitempty"`
 	Segment        string              `json:"segment,omitempty"`
 	Host           string              `json:"host,omitempty"`
-	Source         string              `json:"source,omitempty"`
 }
 
 // ExportStats summarizes a pass over segments.
@@ -113,7 +112,6 @@ type SegmentExporter struct {
 	order    []string
 	segment  string
 	host     string
-	source   string
 	footer   bool
 	err      error
 }
@@ -141,7 +139,7 @@ func NewSegmentExporter(emit func(ExportRecord) error) *SegmentExporter {
 // ReadSegment processes one decompressed segment stream.
 func (x *SegmentExporter) ReadSegment(name string, r io.Reader) error {
 	x.Stats.Segments++
-	x.segment, x.host, x.footer, x.source = name, "", false, ""
+	x.segment, x.host, x.footer = name, "", false
 	x.bases = map[string][]deltaBase{}
 	reader := bufio.NewReaderSize(r, 4<<20)
 	for {
@@ -190,9 +188,6 @@ func (x *SegmentExporter) handleLine(line []byte) error {
 	case "segment_footer":
 		x.footer = true
 		return nil
-	case "legacy_source":
-		x.source, _ = payload["source"].(string)
-		return nil
 	case "subrouter_meta":
 		x.meta(event, payload)
 		return nil
@@ -228,7 +223,6 @@ func (x *SegmentExporter) meta(event Event, payload map[string]any) {
 		RequestHeaders: headerMap(payload["headers"]),
 		Segment:        x.segment,
 		Host:           x.host,
-		Source:         x.source,
 	}
 	client := &ExportClient{Node: str(payload["client_node"]), User: str(payload["client_user"]), IP: str(payload["client_ip"]), Name: str(payload["client_name"])}
 	if client.Node == "" || client.Node == UnknownAttribution {
@@ -346,7 +340,7 @@ func (x *SegmentExporter) attach(event Event, payload map[string]any, body *Expo
 			Kind: "websocket_message", RequestID: requestID, StreamID: str(payload["stream_id"]),
 			AgentType: str(payload["agent_type"]), SessionID: str(payload["session_id"]), Timestamp: event.Timestamp,
 			Direction: direction, Opcode: str(payload["opcode"]), Message: body,
-			Segment: x.segment, Host: x.host, Source: x.source,
+			Segment: x.segment, Host: x.host,
 		})
 		return
 	}
@@ -356,7 +350,7 @@ func (x *SegmentExporter) attach(event Event, payload map[string]any, body *Expo
 			Kind: "body", RequestID: requestID, StreamID: str(payload["stream_id"]),
 			AgentType: str(payload["agent_type"]), SessionID: str(payload["session_id"]), Timestamp: event.Timestamp,
 			Direction: direction, Body: body, Model: modelOf(raw),
-			Segment: x.segment, Host: x.host, Source: x.source,
+			Segment: x.segment, Host: x.host,
 		})
 		return
 	}
@@ -589,49 +583,42 @@ type RangeReader func(blob string, offset, length int64) ([]byte, error)
 // from the first frame its request depends on to the end of its response.
 func ExportCall(row IndexRow, read RangeReader) (CallBodies, error) {
 	out := CallBodies{Row: row}
-	collect := func(blob string, offset, length int64) ([]ExportRecord, ExportStats, error) {
+	var records []ExportRecord
+	collect := func(blob string, offset, length int64) error {
 		if blob == "" || length <= 0 {
-			return nil, ExportStats{}, nil
+			return nil
 		}
 		data, err := read(blob, offset, length)
 		if err != nil {
-			return nil, ExportStats{}, err
+			return err
 		}
 		decoder, err := NewSegmentDecoder(bytes.NewReader(data))
 		if err != nil {
-			return nil, ExportStats{}, err
+			return err
 		}
 		defer decoder.Close()
-		var records []ExportRecord
 		exporter := NewSegmentExporter(func(record ExportRecord) error {
 			records = append(records, record)
 			return nil
 		})
 		if err := exporter.ReadSegment(blob, decoder); err != nil {
-			return nil, exporter.Stats, err
+			return err
 		}
 		exporter.Finish()
-		return records, exporter.Stats, nil
+		return nil
 	}
-	var records []ExportRecord
-	var failed bool
-	same := row.RequestBlob == row.ResponseBlob && row.ResponseBlob != ""
-	if same {
+	if row.RequestBlob == row.ResponseBlob && row.ResponseBlob != "" {
 		start := min(row.RequestOffset, row.ResponseOffset)
 		end := max(row.RequestOffset+row.RequestLength, row.ResponseOffset+row.ResponseLength)
-		got, stats, err := collect(row.RequestBlob, start, end-start)
-		if err != nil {
+		if err := collect(row.RequestBlob, start, end-start); err != nil {
 			return out, err
 		}
-		records, failed = got, stats.Failed()
 	} else {
-		for _, part := range [][3]any{{row.RequestBlob, row.RequestOffset, row.RequestLength}, {row.ResponseBlob, row.ResponseOffset, row.ResponseLength}} {
-			got, stats, err := collect(part[0].(string), part[1].(int64), part[2].(int64))
-			if err != nil {
-				return out, err
-			}
-			records = append(records, got...)
-			failed = failed || stats.Failed()
+		if err := collect(row.RequestBlob, row.RequestOffset, row.RequestLength); err != nil {
+			return out, err
+		}
+		if err := collect(row.ResponseBlob, row.ResponseOffset, row.ResponseLength); err != nil {
+			return out, err
 		}
 	}
 	connection, stream, websocket := row.RequestID, "", row.Kind == "websocket"
@@ -675,7 +662,6 @@ func ExportCall(row IndexRow, read RangeReader) (CallBodies, error) {
 	}
 	// Other calls in the range may cite bases before it; only this call's
 	// bodies decide.
-	_ = failed
 	out.Verified = out.Request != nil && out.Request.Verified && out.Request.SHA256 == row.RequestSHA256
 	if !websocket && row.ResponseSHA256 != "" && !row.ResponseSplit {
 		out.Verified = out.Verified && out.Response != nil && out.Response.Verified && out.Response.SHA256 == row.ResponseSHA256

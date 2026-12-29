@@ -42,24 +42,6 @@ func transcriptWorthRecording(sessionID string) bool {
 	return sessionID != codexModelCatalogSessionID && !strings.HasPrefix(sessionID, codexPinnedModelCatalogSessionPrefix)
 }
 
-func (s Server) recordHTTPMeta(r *http.Request, requestID, clientName, agentType, sessionID, userEmail string, account accounts.Account, upstream *url.URL) {
-	if s.Transcripts == nil || !transcriptWorthRecording(sessionID) {
-		return
-	}
-	metadata := map[string]any{
-		"transport":  "http",
-		"request_id": requestID,
-		"account":    account.ID,
-		"provider":   string(account.Provider),
-		"method":     r.Method,
-		"path":       r.URL.Path,
-		"upstream":   redactedTranscriptURL(upstream),
-		"headers":    transcript.RedactedHeaders(r.Header),
-	}
-	addTranscriptClient(metadata, clientName, userEmail)
-	s.Transcripts.RecordRequestMeta(agentType, sessionID, r.RemoteAddr, metadata)
-}
-
 func (s Server) recordWebSocketMeta(r *http.Request, requestID string, upstreamURL *url.URL, headers http.Header, agentType, sessionID, userEmail string, account accounts.Account, upstream *url.URL) {
 	if s.Transcripts == nil || !transcriptWorthRecording(sessionID) {
 		return
@@ -91,41 +73,6 @@ func redactedTranscriptURL(upstream *url.URL) string {
 	redacted.ForceQuery = false
 	redacted.Fragment = ""
 	return redacted.Redacted()
-}
-
-func (s Server) captureRequestBody(r *http.Request, requestID, agentType, sessionID string) {
-	if s.Transcripts == nil || r.Body == nil || !transcriptWorthRecording(sessionID) {
-		return
-	}
-	if s.Transcripts.SegmentMode() {
-		r.Body = newRequestBodyCapture(r.Body, s.Transcripts, requestID, agentType, sessionID, r.Header.Get("Content-Encoding"))
-		return
-	}
-	r.Body = newStreamingTranscriptReadCloser(streamingTranscriptConfig{
-		ReadCloser: r.Body,
-		Recorder:   s.Transcripts,
-		AgentType:  agentType,
-		SessionID:  sessionID,
-		EventType:  "http_body",
-		Direction:  "client_to_upstream",
-		StreamID:   nextTranscriptStreamID(),
-		Payload:    map[string]any{"request_id": requestID},
-	})
-}
-
-func (s Server) recordReplayableRequestBody(r *http.Request, requestID, agentType, sessionID string) {
-	if s.Transcripts == nil || r.GetBody == nil || !s.Transcripts.Enabled() || !transcriptWorthRecording(sessionID) {
-		return
-	}
-	body, ok := replayedBody(r.Context(), r.GetBody)
-	if !ok {
-		return
-	}
-	captured, err := body.Bytes()
-	if err != nil {
-		return
-	}
-	s.Transcripts.RecordRequestBody(agentType, sessionID, "http_body", "client_to_upstream", nextTranscriptStreamID(), captured, r.Header.Get("Content-Encoding"), map[string]any{"request_id": requestID})
 }
 
 const transcriptHTTPChunkBytes = 64 * 1024

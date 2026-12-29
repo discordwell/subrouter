@@ -40,7 +40,7 @@ sudo install -d -o subrouter -g subrouter -m 0750 /var/lib/subrouter/transcripts
 sudo systemctl restart subrouter
 ```
 
-Local cleanup runs only after a successful GCS sync. Before deleting a local transcript, Subrouter copies it to an immutable object under the destination `_archive/` prefix.
+That is for a machine of Google's own. For Azure give `--transcript-azure-url` instead, or both ([README](../README.md#server-deployment)). A local file is deleted only once every destination that is set has all of it.
 
 ## Draining
 
