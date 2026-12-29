@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 type accountSelectionOptions struct {
 	allowFableAPIKeyPool bool
 	ignoreForcedAccount  bool
-	oauthOnly            bool
+	oauthOnly, keysOnly  bool
 	preferredAccountID   string
 	// pendingSessionCommit is set when an existing sticky assignment is
 	// provisionally rerouted. Request-serving callers commit it only after the
@@ -83,6 +84,9 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 	availableAccounts := filterAccountsForProvider(s.accountListContext(r.Context()), provider)
 	if options.oauthOnly {
 		availableAccounts = oauthAccounts(availableAccounts)
+	}
+	if options.keysOnly {
+		availableAccounts = slices.DeleteFunc(availableAccounts, func(account accounts.Account) bool { return account.AuthMode != accounts.AuthModeAPIKey })
 	}
 	// The upstream prompt cache is per account, so moving a session to another
 	// account re-bills its whole conversation prefix as uncached input. Record

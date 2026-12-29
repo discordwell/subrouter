@@ -45,8 +45,8 @@ type pooled struct {
 	sent []string // the login of each request that the provider got, in order
 }
 
-// login is an account of Codex, and scored one with that much of its week left.
-func login(id string) accounts.Account {
+// codexLogin is an account of Codex, and scored one with that much of its week left.
+func codexLogin(id string) accounts.Account {
 	return accounts.Account{ID: id, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: id + "-token"}
 }
 
@@ -155,7 +155,7 @@ func onSockets(answers func(login string) []string) http.HandlerFunc {
 // Each address that a client uses, and what the provider gets for it. A paid key never stands in where a
 // login is needed.
 func TestEachPathReachesItsProvider(t *testing.T) {
-	codex, key := login("codex"), accounts.Account{ID: "key", AuthMode: accounts.AuthModeAPIKey, Token: "key-token"}
+	codex, key := codexLogin("codex"), accounts.Account{ID: "key", AuthMode: accounts.AuthModeAPIKey, Token: "key-token"}
 	codex.AccountID = "workspace"
 	claude := accounts.Account{ID: "claude", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "claude-token"}
 	logins, keys := []accounts.Account{codex, claude}, []accounts.Account{key}
@@ -201,7 +201,7 @@ func TestEachPathReachesItsProvider(t *testing.T) {
 // Codex numbers the turns of a chat behind its name, and Claude Code does not.
 func TestTheTurnsOfAChatStayOnOneAccount(t *testing.T) {
 	served := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
-	p := newPooled(t, served, []accounts.Account{login("a"), login("b")}, scored("a", 0.8), scored("b", 0.8))
+	p := newPooled(t, served, []accounts.Account{codexLogin("a"), codexLogin("b")}, scored("a", 0.8), scored("b", 0.8))
 	for _, turn := range []string{"talk:4", "talk:7"} {
 		p.ask("POST", "/v1/responses/compact", `{}`, "X-Subrouter-Session", turn)
 	}
@@ -232,7 +232,7 @@ func TestBodiesPassUnchanged(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusAccepted)
 		_, _ = io.WriteString(w, answer)
-	}, []accounts.Account{login("a")})
+	}, []accounts.Account{codexLogin("a")})
 	if status, got := p.ask("POST", "/v1/responses", request, "Content-Type", "application/json", "X-Client-Trace-ID", "kept"); status != http.StatusAccepted || got != answer {
 		t.Errorf("the client got %d %q", status, got)
 	}
@@ -256,7 +256,7 @@ func TestAUsageLimitMovesTheChat(t *testing.T) {
 		"a limit, and little is left elsewhere": {limit, false, 0.01},
 		"a spend cap, and nobody else":          {`{"message":"You hit your spend cap set by the owner of your workspace."}`, true, 0},
 	} {
-		pool := []accounts.Account{login("a"), login("b")}
+		pool := []accounts.Account{codexLogin("a"), codexLogin("b")}
 		if c.alone {
 			pool = pool[:1]
 		}
@@ -328,7 +328,7 @@ func TestAModelThatAnAccountLacksIsClosedThereAlone(t *testing.T) {
 		_ = conn.WriteMessage(websocket.TextMessage, []byte(done))
 		_ = conn.WriteMessage(websocket.TextMessage, []byte(lacks))
 		_, _, _ = conn.ReadMessage()
-	}, []accounts.Account{login("a"), login("b")}, scored("a", 0.8), scored("b", 0.8))
+	}, []accounts.Account{codexLogin("a"), codexLogin("b")}, scored("a", 0.8), scored("b", 0.8))
 	conn := p.socket("/v1/responses", "X-Subrouter-Session", "chat")
 	for _, model := range []string{"gpt-5.6-luna", "gpt-5.6-sol"} {
 		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"`+model+`"}`))
@@ -523,7 +523,7 @@ func TestASocketsMessagesPassUnchanged(t *testing.T) {
 			}
 			_ = conn.WriteMessage(kind, body)
 		}
-	}, []accounts.Account{login("a")})
+	}, []accounts.Account{codexLogin("a")})
 	conn := p.socket("/v1/responses", "X-Codex-Window-ID", "window")
 	for _, size := range []int{9, 12 << 20, 9} {
 		sent := make([]byte, size)
@@ -1647,7 +1647,7 @@ func TestReloadAccountsHotLoadsNewAccountWithoutRestart(t *testing.T) {
 // A voice call begins with a form that ChatGPT gets as JSON, and is joined by a socket to OpenAI's API,
 // which has to come from the same account.
 func TestAVoiceCallAndItsSocketUseOneAccount(t *testing.T) {
-	first, second := login("a"), login("b")
+	first, second := codexLogin("a"), codexLogin("b")
 	first.AccountID, second.AccountID = "workspace-a", "workspace-b"
 	var workspaces []string
 	p := newPooled(t, func(w http.ResponseWriter, r *http.Request) {

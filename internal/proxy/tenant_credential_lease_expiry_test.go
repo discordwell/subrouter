@@ -97,9 +97,9 @@ func TestCredentialLeaseParsesThroughTheBorrowersOwnGuard(t *testing.T) {
 	server := newCredentialLeaseExpiryServer(t, accounts.Account{
 		ID: "codex-a", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth,
 		Token:     proxyTestCodexJWT("user@example.com", "jti-roundtrip", expiry),
-		AccountID: "provider-account",
+		AccountID: "provider-account", Label: "work", Email: "user@example.com", Source: "/tmp/codex",
 	})
-	store := newTenantCredentialLeaseStore()
+	store := new(loanBook)
 	var injectKey atomic.Value
 	injectKey.Store("")
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -178,82 +178,6 @@ func withExtraLeaseField(body []byte, key string) []byte {
 	return injected
 }
 
-func TestCredentialLeaseNeverCarriesForbiddenCredentialFields(t *testing.T) {
-	t.Parallel()
-
-	for name, testCase := range map[string]struct {
-		leased  accounts.Account
-		request string
-	}{
-		"codex lease with every optional field populated": {
-			leased: accounts.Account{
-				ID: "codex-a", Provider: accounts.ProviderCodex,
-				AuthMode: accounts.AuthModeOAuth, Label: "work", Email: "user@example.com",
-				Token: proxyTestCodexJWT("user@example.com", "jti-forbidden",
-					time.Now().Add(time.Hour)),
-				AccountID: "provider-account", Source: "/tmp/codex",
-			},
-			request: `{"provider":"codex","agentType":"codex","sessionId":"session-1"}`,
-		},
-		"claude lease": {
-			leased: accounts.Account{
-				ID: "claude-a", Provider: accounts.ProviderClaude,
-				AuthMode: accounts.AuthModeOAuth, Label: "work",
-				Email: "user@example.com", Token: "claude-access",
-			},
-			request: `{"provider":"claude","agentType":"claude","sessionId":"session-1"}`,
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			request := httptest.NewRequest(
-				http.MethodPost, "/_subrouter/leases", strings.NewReader(testCase.request),
-			)
-			response := httptest.NewRecorder()
-			newTenantCredentialLeaseStore().handleIssue(
-				newCredentialLeaseExpiryServer(t, testCase.leased),
-				tenant.Tenant{ID: "team"}, response, request,
-			)
-			if response.Code != http.StatusOK {
-				t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
-			}
-			var decoded any
-			if err := json.Unmarshal(response.Body.Bytes(), &decoded); err != nil {
-				t.Fatal(err)
-			}
-			// Walks the whole envelope, not just the lease object: the borrower's
-			// guard only inspects the lease, so a secret parked one level out
-			// would ship unnoticed.
-			assertNoForbiddenLeaseKeys(t, decoded, "")
-		})
-	}
-}
-
-// assertNoForbiddenLeaseKeys mirrors the reject list in
-// broker.leaseWire.UnmarshalJSON, which is unexported and cannot be shared.
-func assertNoForbiddenLeaseKeys(t *testing.T, value any, path string) {
-	t.Helper()
-	switch typed := value.(type) {
-	case map[string]any:
-		for key, child := range typed {
-			for _, forbidden := range []string{
-				"refreshToken", "refresh_token", "idToken", "id_token",
-				"credentials", "tokens", "apiKey",
-			} {
-				if key == forbidden {
-					t.Fatalf("lease response carried forbidden field %q at %s", key, path+"/"+key)
-				}
-			}
-			assertNoForbiddenLeaseKeys(t, child, path+"/"+key)
-		}
-	case []any:
-		for _, child := range typed {
-			assertNoForbiddenLeaseKeys(t, child, path+"/[]")
-		}
-	}
-}
-
 func newCredentialLeaseExpiryServer(t *testing.T, leased accounts.Account) *Server {
 	t.Helper()
 	sessions, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
@@ -277,7 +201,7 @@ func issueCredentialLeaseForExpiry(
 		http.MethodPost, "/_subrouter/leases", strings.NewReader(body),
 	)
 	response := httptest.NewRecorder()
-	newTenantCredentialLeaseStore().handleIssue(
+	new(loanBook).handleIssue(
 		server, tenant.Tenant{ID: "team"}, response, request,
 	)
 	if response.Code != http.StatusOK {

@@ -270,7 +270,7 @@ func TestATeamsChatLeavesALoginThatEnded(t *testing.T) {
 			d := newLoginDoors(t)
 			leased := func() string {
 				t.Helper()
-				lease, err := tenantLeaseTestBrokerClient(t, &d.server, newTenantCredentialLeaseStore()).Lease(t.Context(),
+				lease, err := borrowerOf(t, &d.server).Lease(t.Context(), // a new client, which remembers no loan
 					broker.LeaseRequest{Provider: accounts.ProviderClaude, AgentType: "claude", SessionID: "chat", PreferAccountID: "a", Model: "claude-opus-5"})
 				if err != nil {
 					t.Fatal(err)

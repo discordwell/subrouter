@@ -406,7 +406,7 @@ func TestCodexModelCatalogBoundLeaseRequiresOAuth(t *testing.T) {
 				AccountID:  "selected-account",
 				AuthMode:   test.authMode,
 				Model:      "gpt-5.6-sol",
-			})
+			}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

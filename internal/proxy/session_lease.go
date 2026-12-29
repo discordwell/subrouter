@@ -160,22 +160,11 @@ func newSessionLeaseStore() *sessionLeaseStore {
 	}
 }
 
-func (s *sessionLeaseStore) put(template sessionLease) (sessionLease, error) {
-	lease, _, err := s.putWithDisposition(template)
-	return lease, err
-}
-
-func (s *sessionLeaseStore) putWithDisposition(template sessionLease) (sessionLease, bool, error) {
-	return s.putWithAccountReplacement(template, false, nil)
-}
-
-func (s *sessionLeaseStore) putReplacingAccountAfter(template sessionLease, beforeInstall func() error) (sessionLease, bool, error) {
-	return s.putWithAccountReplacement(template, true, beforeInstall)
-}
-
-func (s *sessionLeaseStore) putWithAccountReplacement(template sessionLease, replaceAccount bool, beforeInstall func() error) (sessionLease, bool, error) {
+// put is the lease of template's scope: the one that is there, or a new one. With move the scope's chat goes to another account:
+// move writes that down, and then a new lease takes the place of the old.
+func (s *sessionLeaseStore) put(template sessionLease, move func() error) (sessionLease, error) {
 	if s == nil {
-		return sessionLease{}, false, errors.New("session lease store is not configured")
+		return sessionLease{}, errors.New("session lease store is not configured")
 	}
 	unlockScope := s.lockScopeInstall(template.ScopeKey)
 	defer unlockScope()
@@ -186,13 +175,13 @@ func (s *sessionLeaseStore) putWithAccountReplacement(template sessionLease, rep
 	existingAtStart := s.byScope[template.ScopeKey]
 	if existingID := existingAtStart; existingID != "" {
 		if existing, ok := s.byID[existingID]; ok {
-			if !replaceAccount || existing.AccountID == template.AccountID {
+			if move == nil || existing.AccountID == template.AccountID {
 				s.mu.Unlock()
 				// Installation happens only after the matching sticky assignment
 				// commits, so an existing lease for the requested account is already
 				// durable. A concurrent identical request must be idempotent instead
 				// of replaying a stale compare-and-swap callback.
-				return existing, false, nil
+				return existing, nil
 			} else {
 				s.mu.Unlock()
 			}
@@ -204,23 +193,23 @@ func (s *sessionLeaseStore) putWithAccountReplacement(template sessionLease, rep
 	}
 	id, err := randomLeaseValue("lease_", 18)
 	if err != nil {
-		return sessionLease{}, false, err
+		return sessionLease{}, err
 	}
 	expiresAt := now.Add(s.ttl)
 	token, err := newSessionLeaseToken(now, expiresAt)
 	if err != nil {
-		return sessionLease{}, false, err
+		return sessionLease{}, err
 	}
 	template.ID = id
 	template.Token = token
 	template.CreatedAt = now
 	template.ExpiresAt = expiresAt
-	if beforeInstall != nil {
+	if move != nil {
 		// Persist the matching sticky assignment before changing the in-memory
 		// lease index. If persistence fails, the prior scoped lease and every
 		// one of its token bindings remain untouched.
-		if err := beforeInstall(); err != nil {
-			return sessionLease{}, false, err
+		if err := move(); err != nil {
+			return sessionLease{}, err
 		}
 	}
 	installNow := s.now().UTC()
@@ -231,7 +220,7 @@ func (s *sessionLeaseStore) putWithAccountReplacement(template sessionLease, rep
 		expiresAt = installNow.Add(s.ttl)
 		token, err = newSessionLeaseToken(installNow, expiresAt)
 		if err != nil {
-			return sessionLease{}, false, err
+			return sessionLease{}, err
 		}
 		template.Token = token
 		template.CreatedAt = installNow
@@ -245,7 +234,7 @@ func (s *sessionLeaseStore) putWithAccountReplacement(template sessionLease, rep
 	// serializes only this scope without blocking unrelated leases or resolves.
 	if existingID := s.byScope[template.ScopeKey]; existingID != "" {
 		if existingID != existingAtStart {
-			return sessionLease{}, false, errSessionAssignmentChanged
+			return sessionLease{}, errSessionAssignmentChanged
 		}
 		if replaced, ok := s.byID[existingID]; ok {
 			// Generate the replacement completely before invalidating the prior
@@ -256,7 +245,7 @@ func (s *sessionLeaseStore) putWithAccountReplacement(template sessionLease, rep
 	s.byID[id] = template
 	s.byScope[template.ScopeKey] = id
 	s.bindTokenLocked(id, token, expiresAt, expiresAt)
-	return template, true, nil
+	return template, nil
 }
 
 func (s *sessionLeaseStore) lockScopeInstall(scope string) func() {
@@ -514,10 +503,7 @@ func (s Server) handleSessionLeases(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	provider, model, err := sessionLeaseProvider(request.Provider, request.Model)
-	if err == nil && isBareQwenInference(request.Provider, request.Model, provider) {
-		provider = bareQwenProviderForAccounts(provider, s.accountListContext(r.Context()))
-	}
+	provider, model, err := sessionLeaseProviderForAccounts(request.Provider, request.Model, s.accountListContext(r.Context()))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -592,7 +578,7 @@ func (s Server) handleSessionLeases(w http.ResponseWriter, r *http.Request) {
 		// lease atomically with one bound to the proven candidate. The session
 		// write runs before the swap while the scope is locked, so failure leaves
 		// the old lease usable rather than revoking it as a side effect.
-		lease, _, err = s.sessionLeases.putReplacingAccountAfter(template, func() error {
+		lease, err = s.sessionLeases.put(template, func() error {
 			swapped, commitErr := s.commitSessionReassignment(agentTypeForProviderSession(request.Agent, provider), sessionKey, pendingSessionExpectedAccount, account.ID, "")
 			if commitErr != nil {
 				return commitErr
@@ -603,7 +589,7 @@ func (s Server) handleSessionLeases(w http.ResponseWriter, r *http.Request) {
 			return nil
 		})
 	} else {
-		lease, _, err = s.sessionLeases.putWithDisposition(template)
+		lease, err = s.sessionLeases.put(template, nil)
 	}
 	if err != nil {
 		if errors.Is(err, errSessionAssignmentChanged) {

@@ -5,1809 +5,386 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/tenant"
 	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 )
 
-func tenantLeaseTestAccount(id string, provider accounts.Provider) accounts.Account {
-	return accounts.Account{
-		ID: id, Provider: provider, AuthMode: accounts.AuthModeOAuth,
-		Token: "token-" + id,
-	}
+func login(id string, provider accounts.Provider) accounts.Account {
+	return accounts.Account{ID: id, Provider: provider, AuthMode: accounts.AuthModeOAuth, Token: "token-" + id}
 }
 
-func tenantLeaseTestServer(items ...accounts.Account) *Server {
-	scores := make([]selectacct.Score, 0, len(items))
-	for _, item := range items {
-		scores = append(scores, selectacct.Score{
-			AccountID: item.ID, Provider: item.Provider,
-			Headroom: 1, ShortHeadroom: 1,
-		})
-	}
-	return &Server{
-		Accounts: items,
-		SchedulerRef: selectacct.NewSchedulerRef(
-			selectacct.NewScheduler(scores),
-		),
-	}
+func apiKey(id string, provider accounts.Provider) accounts.Account {
+	return accounts.Account{ID: id, Provider: provider, AuthMode: accounts.AuthModeAPIKey, Token: "key-" + id}
 }
 
-func tenantLeaseTestBrokerClient(
-	t *testing.T,
-	server *Server,
-	store *tenantCredentialLeaseStore,
-) *broker.Client {
+// lender is a server that lends these accounts, and a client of another daemon that borrows from it.
+func lender(t *testing.T, items ...accounts.Account) (*Server, *broker.Client) {
 	t.Helper()
-	const tenantKey = "srt_0123456789abcdef0123456789abcdef"
-	hosted := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		prefix := "/t/" + tenantKey
-		if !strings.HasPrefix(r.URL.Path, prefix) {
-			http.NotFound(w, r)
-			return
+	var scores []selectacct.Score
+	for _, item := range items {
+		scores = append(scores, selectacct.Score{AccountID: item.ID, Provider: schedulerAccountProvider(item.Provider), Headroom: 1, ShortHeadroom: 1})
+	}
+	server := Server{
+		Accounts: items, Sessions: newSessionStore(t), SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(scores)),
+		RefreshAccountFn: func(_ context.Context, account accounts.Account) (accounts.Account, error) { return account, nil },
+	}.normalized()
+	return &server, borrowerOf(t, &server)
+}
+
+func borrowerOf(t *testing.T, server *Server) *broker.Client {
+	const key = "srt_0123456789abcdef0123456789abcdef"
+	var loans loanBook
+	return borrower(t, key, http.StripPrefix("/t/"+key, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/_subrouter/leases" {
+			loans.handleIssue(server, tenant.Tenant{ID: "team"}, w, r)
+		} else {
+			loans.handleReport(server, w, r)
 		}
-		r.URL.Path = strings.TrimPrefix(r.URL.Path, prefix)
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/_subrouter/leases":
-			store.handleIssue(server, tenant.Tenant{ID: "team"}, w, r)
-		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/_subrouter/leases/") && strings.HasSuffix(r.URL.Path, "/events"):
-			store.handleReport(server, w, r)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
+	})))
+}
+
+func borrower(t *testing.T, key string, lender http.Handler) *broker.Client {
+	hosted := httptest.NewServer(lender)
 	t.Cleanup(hosted.Close)
 	client := broker.NewClient(broker.Config{
-		Version: 1, BaseURL: broker.DefaultBaseURL,
-		AccessToken: "cmux-access", RefreshToken: "cmux-refresh",
-		TeamID: "team", CredentialSource: broker.CredentialSourceTeam,
-		HostedURL: hosted.URL, TenantKey: tenantKey,
+		Version: 1, BaseURL: broker.DefaultBaseURL, AccessToken: "cmux-access", RefreshToken: "cmux-refresh",
+		TeamID: "team", CredentialSource: broker.CredentialSourceTeam, HostedURL: hosted.URL, TenantKey: key,
 	})
 	client.HTTPClient = hosted.Client()
 	return client
 }
 
-func tenantLeaseTestLease(
-	account accounts.Account,
-	agentType string,
-	sessionID string,
-	model string,
-	now time.Time,
-) tenantCredentialLease {
-	return tenantCredentialLease{
-		accountID: account.ID, provider: account.Provider,
-		authMode: account.AuthMode, credentialIdentity: account.CredentialIdentity(),
-		agentType: agentType, sessionID: sessionID,
-		model:     tenantCredentialLeasePoolModel(account.Provider, model),
-		expiresAt: now.Add(time.Minute),
+// refusedLoan is when a borrower is told to come again, zero for not at all.
+func refusedLoan(t *testing.T, err error) time.Duration {
+	t.Helper()
+	var refused *broker.HTTPStatusError
+	if !errors.As(err, &refused) || refused.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("the loan ended with %v, want a 503", err)
 	}
+	seconds, _ := strconv.Atoi(refused.RetryAfter)
+	return time.Duration(seconds) * time.Second
 }
 
-func TestTenantCredentialLeaseReportStatusMatrix(t *testing.T) {
-	now := time.Now()
-	tests := map[string]struct {
-		lease     tenantCredentialLease
-		report    tenantCredentialLeaseReport
-		wantScope broker.LeaseCooldownScope
-		wantError bool
-	}{
-		"success": {
-			lease:  tenantCredentialLease{provider: accounts.ProviderCodex},
-			report: tenantCredentialLeaseReport{Outcome: broker.LeaseSuccess, StatusCode: http.StatusOK},
-		},
-		"unauthorized": {
-			lease:     tenantCredentialLease{provider: accounts.ProviderCodex},
-			report:    tenantCredentialLeaseReport{Outcome: broker.LeaseUnauthorized, StatusCode: http.StatusUnauthorized},
-			wantScope: broker.LeaseCooldownAccount,
-		},
-		"unauthorized wrong status": {
-			lease:     tenantCredentialLease{provider: accounts.ProviderCodex},
-			report:    tenantCredentialLeaseReport{Outcome: broker.LeaseUnauthorized, StatusCode: http.StatusForbidden},
-			wantError: true,
-		},
-		"Claude OAuth forbidden": {
-			lease:     tenantCredentialLease{provider: accounts.ProviderClaude, authMode: accounts.AuthModeOAuth},
-			report:    tenantCredentialLeaseReport{Outcome: broker.LeaseForbidden, StatusCode: http.StatusForbidden},
-			wantScope: broker.LeaseCooldownAccount,
-		},
-		"API key forbidden": {
-			lease:     tenantCredentialLease{provider: accounts.ProviderClaude, authMode: accounts.AuthModeAPIKey},
-			report:    tenantCredentialLeaseReport{Outcome: broker.LeaseForbidden, StatusCode: http.StatusForbidden, Scope: broker.LeaseCooldownAccount},
-			wantScope: broker.LeaseCooldownQuota,
-		},
-		"Claude unified rejected 403": {
-			lease:     tenantCredentialLease{provider: accounts.ProviderClaude, authMode: accounts.AuthModeOAuth},
-			report:    tenantCredentialLeaseReport{Outcome: broker.LeaseRateLimited, StatusCode: http.StatusForbidden, Scope: broker.LeaseCooldownAccount},
-			wantScope: broker.LeaseCooldownAccount,
-		},
-		"Claude rejected 500": {
-			lease:     tenantCredentialLease{provider: accounts.ProviderClaude, authMode: accounts.AuthModeOAuth},
-			report:    tenantCredentialLeaseReport{Outcome: broker.LeaseRateLimited, StatusCode: http.StatusInternalServerError},
-			wantScope: broker.LeaseCooldownQuota,
-		},
-		"Claude successful response cannot masquerade as rate limit": {
-			lease:     tenantCredentialLease{provider: accounts.ProviderClaude, authMode: accounts.AuthModeOAuth},
-			report:    tenantCredentialLeaseReport{Outcome: broker.LeaseRateLimited, StatusCode: http.StatusOK},
-			wantError: true,
-		},
-		"Claude redirect cannot masquerade as rate limit": {
-			lease:     tenantCredentialLease{provider: accounts.ProviderClaude, authMode: accounts.AuthModeOAuth},
-			report:    tenantCredentialLeaseReport{Outcome: broker.LeaseRateLimited, StatusCode: http.StatusTemporaryRedirect},
-			wantError: true,
-		},
-		"Claude rate limit without scope stays model local": {
-			lease:     tenantCredentialLease{provider: accounts.ProviderClaude, authMode: accounts.AuthModeOAuth},
-			report:    tenantCredentialLeaseReport{Outcome: broker.LeaseRateLimited, StatusCode: http.StatusForbidden},
-			wantScope: broker.LeaseCooldownQuota,
-		},
-		"Codex 429": {
-			lease:     tenantCredentialLease{provider: accounts.ProviderCodex},
-			report:    tenantCredentialLeaseReport{Outcome: broker.LeaseRateLimited, StatusCode: http.StatusTooManyRequests, Scope: broker.LeaseCooldownQuota},
-			wantScope: broker.LeaseCooldownAccount,
-		},
-		"Codex forbidden cannot masquerade as rate limit": {
-			lease:     tenantCredentialLease{provider: accounts.ProviderCodex},
-			report:    tenantCredentialLeaseReport{Outcome: broker.LeaseRateLimited, StatusCode: http.StatusForbidden},
-			wantError: true,
-		},
-		"provider error": {
-			lease:  tenantCredentialLease{provider: accounts.ProviderCodex},
-			report: tenantCredentialLeaseReport{Outcome: broker.LeaseProviderError, StatusCode: http.StatusBadGateway},
-		},
-		"unknown scope": {
-			lease:     tenantCredentialLease{provider: accounts.ProviderCodex},
-			report:    tenantCredentialLeaseReport{Outcome: broker.LeaseRateLimited, StatusCode: http.StatusTooManyRequests, Scope: "global"},
-			wantError: true,
-		},
-		"retry deadline on non-rate-limit": {
-			lease:     tenantCredentialLease{provider: accounts.ProviderCodex},
-			report:    tenantCredentialLeaseReport{Outcome: broker.LeaseUnauthorized, StatusCode: http.StatusUnauthorized, RetryAt: now.Add(time.Minute).UnixMilli()},
-			wantError: true,
-		},
+func TestALoanIsOfTheAccountThatATurnWouldGet(t *testing.T) {
+	const codex, claude, opus = accounts.ProviderCodex, accounts.ProviderClaude, "claude-opus-4-8"
+	out := func(provider accounts.Provider, id, model string, lasts time.Duration) func(*Server) {
+		return func(s *Server) {
+			s.SchedulerRef.MarkExhaustedUntil(provider, id, model, time.Now().Add(lasts))
+		}
 	}
-	for name, testCase := range tests {
-		t.Run(name, func(t *testing.T) {
-			got, err := normalizeTenantCredentialLeaseReport(testCase.lease, testCase.report, now)
-			if testCase.wantError {
-				if err == nil {
-					t.Fatalf("report accepted: %+v", got)
+	on := func(agent, id string) func(*Server) {
+		return func(s *Server) {
+			if _, err := s.Sessions.Put(agent, "chat", id, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// The week of the login is spent for Opus. A key has no meter for that, which is not an empty one.
+	opusSpent := func(s *Server) {
+		s.SchedulerRef.Set(selectacct.NewScheduler([]selectacct.Score{
+			{AccountID: "login", Provider: claude, Headroom: 1, ShortHeadroom: 1, ModelScores: map[string]selectacct.Score{
+				selectacct.ModelKey(models.Pool(opus)): {AccountID: "login", Provider: claude}}},
+			{AccountID: "key", Provider: claude, Headroom: 1, ShortHeadroom: 1},
+		}))
+	}
+	renews := func(id string, answer func(*Server, accounts.Account) (accounts.Account, error)) func(*Server) {
+		return func(s *Server) {
+			s.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
+				if account.ID == id {
+					return answer(s, account)
+				}
+				return account, nil
+			}
+		}
+	}
+	two := func(provider accounts.Provider) []accounts.Account {
+		return []accounts.Account{login("a", provider), login("b", provider)}
+	}
+	mixed := []accounts.Account{login("login", claude), apiKey("key", claude)}
+	plan := []accounts.Account{apiKey("a", accounts.ProviderQwenToken), apiKey("b", accounts.ProviderQwenToken)}
+
+	for _, row := range []struct {
+		name  string
+		has   []accounts.Account
+		given []func(*Server)
+		ask   broker.LeaseRequest
+		want  string        // the account, or none
+		again time.Duration // when to come again if there is none
+	}{
+		{name: "a wish", has: two(codex), ask: broker.LeaseRequest{Provider: codex, PreferAccountID: "b"}, want: "b"},
+		{name: "a wish for a spent account", has: two(codex), given: []func(*Server){out(codex, "a", "gpt-5", time.Hour)},
+			ask: broker.LeaseRequest{Provider: codex, PreferAccountID: "a", Model: "gpt-5"}, want: "b"},
+		{name: "a chat stays", has: two(claude), given: []func(*Server){on("claude", "b")},
+			ask: broker.LeaseRequest{Provider: claude, PreferAccountID: "a", Model: opus}, want: "b"},
+		{name: "a chat leaves a spent account", has: two(claude), given: []func(*Server){on("claude", "a"), out(claude, "a", "", time.Hour)},
+			ask: broker.LeaseRequest{Provider: claude, Model: opus}, want: "b"},
+		{name: "a pin", has: two(claude), given: []func(*Server){on("claude", "b")},
+			ask: broker.LeaseRequest{Provider: claude, ForceAccountID: "a", Model: opus}, want: "a"},
+		{name: "a pin on a spent account", has: two(claude), given: []func(*Server){out(claude, "a", "", time.Hour)},
+			ask: broker.LeaseRequest{Provider: claude, ForceAccountID: "a", Model: opus}, again: time.Hour},
+		{name: "all are out", has: two(codex), given: []func(*Server){out(codex, "a", "", time.Hour), out(codex, "b", "gpt-5", 20*time.Minute)},
+			ask: broker.LeaseRequest{Provider: codex, Model: "gpt-5"}, again: 20 * time.Minute},
+		{name: "the only one is out of service", has: two(claude)[:1], given: []func(*Server){func(s *Server) {
+			s.SchedulerRef.MarkAccountUnavailableUntil(claude, "a", time.Now().Add(2*time.Hour))
+		}}, ask: broker.LeaseRequest{Provider: claude, Model: opus}, again: 2 * time.Hour},
+		{name: "a key after the logins", has: mixed, given: []func(*Server){opusSpent}, ask: broker.LeaseRequest{Provider: claude, Model: opus}, want: "key"},
+		{name: "a key after the login that is wished for", has: mixed, given: []func(*Server){opusSpent},
+			ask: broker.LeaseRequest{Provider: claude, PreferAccountID: "login", Model: opus}, want: "key"},
+		{name: "a key after the login of the chat", has: mixed, given: []func(*Server){opusSpent, on("claude", "login")},
+			ask: broker.LeaseRequest{Provider: claude, Model: opus}, want: "key"},
+		{name: "the key is out too", has: mixed, given: []func(*Server){opusSpent, out(claude, "key", "", time.Minute)},
+			ask: broker.LeaseRequest{Provider: claude, Model: opus}, again: time.Minute},
+		{name: "a login and no key", has: mixed, given: []func(*Server){out(claude, "login", "", time.Hour)},
+			ask: broker.LeaseRequest{Provider: claude, Model: opus, RequiredAuthMode: accounts.AuthModeOAuth}, again: time.Hour},
+		{name: "a key and no login", has: mixed, ask: broker.LeaseRequest{Provider: claude, Model: opus, RequiredAuthMode: accounts.AuthModeAPIKey}, want: "key"},
+		{name: "one plan with two protocols", has: plan, given: []func(*Server){on("qwen-anthropic", "a"), out(accounts.ProviderQwenToken, "a", "qwen3.7-plus", time.Hour)},
+			ask: broker.LeaseRequest{Provider: accounts.ProviderQwenAnthropic, AgentType: "qwen-anthropic", PreferAccountID: "a", Model: "qwen3.7-plus"}, want: "b"},
+		{name: "a chat of Claude is none of Codex", has: []accounts.Account{apiKey("same@example.com", codex), apiKey("z", codex)},
+			given: []func(*Server){on("claude", "same@example.com")}, ask: broker.LeaseRequest{Provider: codex, Model: "gpt-5"}, want: "same@example.com"},
+		{name: "a login that no renewal brings back", has: two(codex), given: []func(*Server){renews("a", func(*Server, accounts.Account) (accounts.Account, error) {
+			return accounts.Account{}, errors.New("refresh_token_reused")
+		})}, ask: broker.LeaseRequest{Provider: codex, PreferAccountID: "a"}, want: "b"},
+		{name: "refused while the login was renewed", has: two(codex), given: []func(*Server){renews("a", func(s *Server, account accounts.Account) (accounts.Account, error) {
+			out(codex, "a", "gpt-5", time.Hour)(s)
+			return account, nil
+		})}, ask: broker.LeaseRequest{Provider: codex, PreferAccountID: "a", Model: "gpt-5"}, want: "b"},
+		{name: "a renewal that did not get through", has: two(codex), given: []func(*Server){renews("a", func(*Server, accounts.Account) (accounts.Account, error) {
+			return accounts.Account{}, context.DeadlineExceeded
+		})}, ask: broker.LeaseRequest{Provider: codex, PreferAccountID: "a"}, again: 2 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			server, client := lender(t, row.has...)
+			for _, given := range row.given {
+				given(server)
+			}
+			row.ask.SessionID = "chat"
+			got, err := client.Lease(t.Context(), row.ask)
+			if row.want != "" {
+				if err != nil || got.Account.ID != row.want {
+					t.Fatalf("got %q, %v; want %s", got.Account.ID, err, row.want)
 				}
 				return
 			}
+			if again := refusedLoan(t, err); again > row.again || again < row.again-10*time.Second {
+				t.Errorf("come again in %s, want %s", again, row.again)
+			}
+		})
+	}
+}
+
+// What the borrower was answered keeps the account out for its next chat too, and for all others: until 2026-12-29 each chat found
+// out for itself. It does so for minutes, since nothing proves it.
+func TestWhatABorrowerWasAnsweredKeepsTheAccountOut(t *testing.T) {
+	rejected := http.Header{"Anthropic-Ratelimit-Unified-Status": {"rejected"}, "Anthropic-Ratelimit-Unified-5h-Status": {"rejected"}}
+	const codex, claude = accounts.ProviderCodex, accounts.ProviderClaude
+	for _, row := range []struct {
+		name       string
+		account    accounts.Account
+		status     int
+		header     http.Header
+		same, next time.Duration // how long it is out for the model that asked, and for another
+	}{
+		{name: "an answer", account: login("a", codex), status: http.StatusOK},
+		{name: "an error of the provider", account: login("a", codex), status: http.StatusBadGateway},
+		{name: "a check for robots", account: login("a", codex), status: http.StatusForbidden, header: http.Header{"Cf-Mitigated": {"challenge"}}},
+		{name: "a dead login", account: login("a", codex), status: http.StatusUnauthorized, same: borrowerRefusalTTL, next: borrowerRefusalTTL},
+		{name: "spent", account: login("a", codex), status: http.StatusTooManyRequests, header: http.Header{"Retry-After": {"600"}}, same: 10 * time.Minute, next: 10 * time.Minute},
+		{name: "spent for days", account: login("a", codex), status: http.StatusTooManyRequests, header: http.Header{"Retry-After": {"200000"}}, same: borrowerRefusalMax, next: borrowerRefusalMax},
+		{name: "a model that is not allowed", account: login("a", codex), status: http.StatusForbidden, same: borrowerRefusalTTL},
+		{name: "a key of Claude is not allowed", account: apiKey("a", claude), status: http.StatusForbidden, same: borrowerRefusalTTL},
+		{name: "an organization of Claude is off", account: login("a", claude), status: http.StatusForbidden, same: borrowerRefusalTTL, next: borrowerRefusalTTL},
+		{name: "Claude, for a moment", account: login("a", claude), status: http.StatusTooManyRequests, same: selectacct.DefaultExhaustedTTL},
+		{name: "Claude, spent", account: login("a", claude), status: http.StatusBadRequest, header: rejected, same: selectacct.DefaultExhaustedTTL, next: selectacct.DefaultExhaustedTTL},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, client := lender(t, row.account)
+			models := [2]string{"gpt-5", "gpt-5-codex-spark"}
+			if row.account.Provider == claude {
+				models = [2]string{"claude-opus-4-8", "claude-sonnet-5"}
+			}
+			ask := func(chat, model string) (broker.Lease, error) {
+				return client.Lease(t.Context(), broker.LeaseRequest{Provider: row.account.Provider, SessionID: chat, Model: model})
+			}
+			lent, err := ask("one", models[0])
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.Scope != testCase.wantScope {
-				t.Fatalf("scope = %q, want %q", got.Scope, testCase.wantScope)
+			if err := client.Report(t.Context(), lent.ID, credentialLeaseReport(row.account.Provider, row.account.AuthMode, row.status, row.header)); err != nil {
+				t.Fatalf("the report is refused: %v", err)
+			}
+			for i, want := range []time.Duration{row.same, row.next} {
+				_, err := ask("two", models[i])
+				if want == 0 {
+					if err != nil {
+						t.Errorf("%s is out: %v", models[i], err)
+					}
+				} else if again := refusedLoan(t, err); again > want || again < want-10*time.Second {
+					t.Errorf("%s is out for %s, want %s", models[i], again, want)
+				}
+			}
+			err = client.Report(t.Context(), lent.ID, broker.LeaseReport{Outcome: broker.LeaseRateLimited, StatusCode: http.StatusTooManyRequests})
+			var twice *broker.HTTPStatusError
+			if row.same > 0 && (!errors.As(err, &twice) || twice.StatusCode != http.StatusNotFound) {
+				t.Errorf("a second report on the loan ended with %v, want a 404", err)
 			}
 		})
 	}
 }
 
-func TestTenantCredentialLeaseReportIsSessionLocal(t *testing.T) {
-	now := time.Now()
-	accountA := tenantLeaseTestAccount("account-a", accounts.ProviderCodex)
-	accountB := tenantLeaseTestAccount("account-b", accounts.ProviderCodex)
-	server := tenantLeaseTestServer(accountA, accountB)
-	store := newTenantCredentialLeaseStore()
-	store.put("lease-a", tenantLeaseTestLease(accountA, "codex", "session-a", "gpt-5", now), now)
-
-	request := httptest.NewRequest(
-		http.MethodPost,
-		"/_subrouter/leases/lease-a/events",
-		strings.NewReader(`{"outcome":"rate_limited","statusCode":429,"scope":"account","retryAt":9999999999999}`),
-	)
-	response := httptest.NewRecorder()
-	store.handleReport(server, response, request)
-	if response.Code != http.StatusNoContent {
-		t.Fatalf("report status = %d: %s", response.Code, response.Body.String())
-	}
-
-	shared := server.SchedulerRef.Get()
-	if shared.Exhausted(accounts.ProviderCodex, accountA.ID) ||
-		shared.ForModel("gpt-5").Exhausted(accounts.ProviderCodex, accountA.ID) {
-		t.Fatal("tenant report mutated the shared scheduler")
-	}
-
-	sameSession := tenantCredentialLeaseRequest{
-		Provider: string(accounts.ProviderCodex), AgentType: "codex",
-		SessionID: "session-a", PreferAccountID: accountA.ID, Model: "gpt-5",
-	}
-	picked, done, err := pickTenantCredentialLeaseAccount(store, server, []accounts.Account{accountA, accountB}, nil, sameSession)
-	done()
+// A borrower's word is short, and what this server was told itself is not made short by it.
+func TestABorrowersWordShortensNothing(t *testing.T) {
+	server, client := lender(t, login("a", accounts.ProviderCodex))
+	ask := broker.LeaseRequest{Provider: accounts.ProviderCodex, SessionID: "chat", Model: "gpt-5"}
+	lent, err := client.Lease(t.Context(), ask)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if picked.ID != accountB.ID {
-		t.Fatalf("same-session pick = %s, want %s", picked.ID, accountB.ID)
-	}
-
-	otherSession := sameSession
-	otherSession.SessionID = "session-b"
-	picked, done, err = pickTenantCredentialLeaseAccount(store, server, []accounts.Account{accountA, accountB}, nil, otherSession)
-	done()
-	if err != nil {
+	server.SchedulerRef.MarkExhaustedUntil(accounts.ProviderCodex, "a", "", time.Now().Add(48*time.Hour))
+	if err := client.Report(t.Context(), lent.ID, broker.LeaseReport{Outcome: broker.LeaseRateLimited, StatusCode: http.StatusTooManyRequests}); err != nil {
 		t.Fatal(err)
 	}
-	if picked.ID != accountA.ID {
-		t.Fatalf("other-session pick = %s, want preferred %s", picked.ID, accountA.ID)
+	if _, err = client.Lease(t.Context(), ask); refusedLoan(t, err) < 47*time.Hour {
+		t.Errorf("come again in %s; the account is out for two days", refusedLoan(t, err))
 	}
 }
 
-func TestTenantCredentialLeaseCallerChosenSessionCannotTargetAnotherCapability(t *testing.T) {
-	now := time.Now()
-	account := tenantLeaseTestAccount("account-a", accounts.ProviderCodex)
-	store := newTenantCredentialLeaseStore()
-	legitimate := tenantCredentialLeaseRequest{
-		Provider: string(accounts.ProviderCodex), AgentType: "codex",
-		SessionID: "shared-session", Model: "gpt-5",
+// Fifty chats at once spread over the accounts while no login is renewed yet, as do those that come later one by one, and count there
+// as long as their loans last. One that got no loan counts nowhere.
+func TestLoansAreCountedWhereTheyAreMade(t *testing.T) {
+	const chats = 50
+	var items []accounts.Account
+	var scores []selectacct.Score
+	for i := range 7 {
+		items = append(items, login(fmt.Sprint("a", i), accounts.ProviderClaude))
+		scores = append(scores, selectacct.Score{AccountID: items[i].ID, Provider: accounts.ProviderClaude, Headroom: 0.3, ShortHeadroom: 0.3})
 	}
-	legitimateToken, err := store.resolveSessionToken(legitimate, accounts.ProviderCodex, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	legitimate.SessionToken = legitimateToken
-	lease := tenantLeaseTestLease(account, "codex", legitimate.SessionID, legitimate.Model, now)
-	lease.sessionToken = legitimateToken
-	store.put("lease", lease, now)
-	if _, err := store.consumeReport("lease", tenantCredentialLeaseReport{
-		Outcome: broker.LeaseRateLimited, StatusCode: http.StatusTooManyRequests,
-	}, now); err != nil {
-		t.Fatal(err)
-	}
-
-	attacker := legitimate
-	attacker.SessionToken = ""
-	attackerToken, err := store.resolveSessionToken(attacker, accounts.ProviderCodex, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if attackerToken == legitimateToken {
-		t.Fatal("caller without capability inherited another session's token")
-	}
-	attacker.SessionToken = attackerToken
-	pool := tenantCredentialLeasePoolModel(accounts.ProviderCodex, attacker.Model)
-	if _, avoided := store.avoidanceUntil(attacker, account, pool, now); avoided {
-		t.Fatal("caller-chosen session id inherited another capability's avoidance")
-	}
-	if _, avoided := store.avoidanceUntil(legitimate, account, pool, now); !avoided {
-		t.Fatal("originating capability did not retain its avoidance")
-	}
-}
-
-func TestTenantCredentialLeaseIssueReportReissueUsesCanonicalPoolKey(t *testing.T) {
-	accountA := tenantLeaseTestAccount("account-a", accounts.ProviderClaude)
-	accountB := tenantLeaseTestAccount("account-b", accounts.ProviderClaude)
-	server := tenantLeaseTestServer(accountA, accountB)
+	server, client := lender(t, items...)
+	server.SchedulerRef.Set(selectacct.NewScheduler(scores))
+	var chosen sync.WaitGroup
+	chosen.Add(chats)
 	server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
+		chosen.Done()
+		chosen.Wait()
 		return account, nil
 	}
-	store := newTenantCredentialLeaseStore()
-	issue := func(sessionToken string) struct {
-		LeaseID      string `json:"leaseId"`
-		AccountID    string `json:"accountId"`
-		SessionToken string `json:"sessionToken"`
-	} {
-		body := `{"provider":"claude","agentType":"claude","sessionId":"session-a","preferAccountId":"account-a","model":"op-us"}`
-		if sessionToken != "" {
-			body = fmt.Sprintf(
-				`{"provider":"claude","agentType":"claude","sessionId":"session-a","preferAccountId":"account-a","model":"op-us","sessionToken":%q}`,
-				sessionToken,
-			)
-		}
-		response := httptest.NewRecorder()
-		store.handleIssue(
-			server, tenant.Tenant{ID: "team"}, response,
-			httptest.NewRequest(http.MethodPost, "/_subrouter/leases", strings.NewReader(body)),
-		)
-		if response.Code != http.StatusOK {
-			t.Fatalf("issue status = %d: %s", response.Code, response.Body.String())
-		}
-		var envelope struct {
-			Lease struct {
-				LeaseID      string `json:"leaseId"`
-				AccountID    string `json:"accountId"`
-				SessionToken string `json:"sessionToken"`
-			} `json:"lease"`
-		}
-		if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
-			t.Fatal(err)
-		}
-		return envelope.Lease
-	}
-	first := issue("")
-	if first.AccountID != accountA.ID || first.SessionToken == "" {
-		t.Fatalf("first lease = %#v", first)
-	}
-	report := httptest.NewRecorder()
-	store.handleReport(server, report, httptest.NewRequest(
-		http.MethodPost,
-		"/_subrouter/leases/"+first.LeaseID+"/events",
-		strings.NewReader(`{"outcome":"rate_limited","statusCode":403}`),
-	))
-	if report.Code != http.StatusNoContent {
-		t.Fatalf("report status = %d: %s", report.Code, report.Body.String())
-	}
-	second := issue(first.SessionToken)
-	if second.AccountID != accountB.ID {
-		t.Fatalf("reissued account = %s, want %s", second.AccountID, accountB.ID)
-	}
-	if second.SessionToken != first.SessionToken {
-		t.Fatalf("session capability changed: first=%q second=%q", first.SessionToken, second.SessionToken)
-	}
-}
-
-func TestTenantCredentialLeaseAvoidanceKeysRoundTripWithSessionCapability(t *testing.T) {
-	now := time.Now()
-	for _, test := range []struct {
-		name    string
-		outcome broker.LeaseOutcome
-		status  int
-	}{
-		{name: "credential", outcome: broker.LeaseUnauthorized, status: http.StatusUnauthorized},
-		{name: "quota", outcome: broker.LeaseRateLimited, status: http.StatusTooManyRequests},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			account := tenantLeaseTestAccount("account-a", accounts.ProviderClaude)
-			store := newTenantCredentialLeaseStore()
-			input := tenantCredentialLeaseRequest{
-				Provider: string(account.Provider), AgentType: "claude",
-				SessionID: "session-a", SessionToken: "server-issued", Model: "claude-opus-4",
-			}
-			lease := tenantLeaseTestLease(account, "claude", input.SessionID, input.Model, now)
-			lease.sessionToken = input.SessionToken
-			store.put("lease", lease, now)
-			if _, err := store.consumeReport("lease", tenantCredentialLeaseReport{
-				Outcome: test.outcome, StatusCode: test.status,
-			}, now); err != nil {
-				t.Fatal(err)
-			}
-			pool := tenantCredentialLeasePoolModel(account.Provider, input.Model)
-			if _, avoided := store.avoidanceUntil(input, account, pool, now); !avoided {
-				t.Fatal("inserted avoidance did not round-trip through lookup key")
+	var all sync.WaitGroup
+	for i := range chats {
+		all.Go(func() {
+			if _, err := client.Lease(t.Context(), broker.LeaseRequest{Provider: accounts.ProviderClaude, SessionID: fmt.Sprint("chat-", i)}); err != nil {
+				t.Error(err)
 			}
 		})
 	}
-}
-
-func TestTenantCredentialLeaseClaudeQuota403AndModelLessFailOver(t *testing.T) {
-	now := time.Now()
-	claudeA := tenantLeaseTestAccount("claude-a", accounts.ProviderClaude)
-	claudeB := tenantLeaseTestAccount("claude-b", accounts.ProviderClaude)
-	server := tenantLeaseTestServer(claudeA, claudeB)
-	store := newTenantCredentialLeaseStore()
-	store.put("claude-lease", tenantLeaseTestLease(claudeA, "claude", "claude-session", "claude-opus-4-8", now), now)
-	if _, err := store.consumeReport("claude-lease", tenantCredentialLeaseReport{
-		Outcome: broker.LeaseRateLimited, StatusCode: http.StatusForbidden,
-		Scope: broker.LeaseCooldownAccount,
-	}, now); err != nil {
-		t.Fatalf("Claude unified rejected 403 was not accepted: %v", err)
-	}
-	if _, avoided := store.avoidanceUntil(tenantCredentialLeaseRequest{
-		AgentType: "claude", SessionID: "claude-session",
-	}, claudeA, tenantCredentialLeasePoolModel(accounts.ProviderClaude, "claude-sonnet-4"), now); !avoided {
-		t.Fatal("account-scoped Claude report did not block the same account across model pools")
-	}
-	picked, done, err := pickTenantCredentialLeaseAccount(store, server, []accounts.Account{claudeA, claudeB}, nil, tenantCredentialLeaseRequest{
-		Provider: string(accounts.ProviderClaude), AgentType: "claude",
-		SessionID: "claude-session", PreferAccountID: claudeA.ID,
-		Model: "claude-opus-4-8",
-	})
-	done()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if picked.ID != claudeB.ID {
-		t.Fatalf("Claude quota failover pick = %s, want %s", picked.ID, claudeB.ID)
-	}
-
-	codexA := tenantLeaseTestAccount("codex-a", accounts.ProviderCodex)
-	codexB := tenantLeaseTestAccount("codex-b", accounts.ProviderCodex)
-	modelLessServer := tenantLeaseTestServer(codexA, codexB)
-	modelLessStore := newTenantCredentialLeaseStore()
-	modelLessStore.put("model-less", tenantLeaseTestLease(codexA, "codex", "catalog-session", "", now), now)
-	if lease, ok := modelLessStore.get("model-less", now); !ok || lease.model != tenantCredentialLeaseUnspecifiedModelPool {
-		t.Fatalf("model-less lease pool=%q exists=%v, want sentinel %q", lease.model, ok, tenantCredentialLeaseUnspecifiedModelPool)
-	}
-	if _, err := modelLessStore.consumeReport("model-less", tenantCredentialLeaseReport{
-		Outcome: broker.LeaseForbidden, StatusCode: http.StatusForbidden,
-	}, now); err != nil {
-		t.Fatalf("model-less report was not accepted: %v", err)
-	}
-	picked, done, err = pickTenantCredentialLeaseAccount(modelLessStore, modelLessServer, []accounts.Account{codexA, codexB}, nil, tenantCredentialLeaseRequest{
-		Provider: string(accounts.ProviderCodex), AgentType: "codex",
-		SessionID: "catalog-session", PreferAccountID: codexA.ID,
-	})
-	done()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if picked.ID != codexB.ID {
-		t.Fatalf("model-less failover pick = %s, want %s", picked.ID, codexB.ID)
-	}
-}
-
-func TestTenantCredentialLeaseFiltersBeforePreferredAndSticky(t *testing.T) {
-	now := time.Now()
-	accountA := tenantLeaseTestAccount("account-a", accounts.ProviderCodex)
-	accountB := tenantLeaseTestAccount("account-b", accounts.ProviderCodex)
-	server := tenantLeaseTestServer(accountA, accountB)
-	sessions, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	server.Sessions = sessions
-	if _, err := sessions.Put("codex", "session-a", accountA.ID, ""); err != nil {
-		t.Fatal(err)
-	}
-	store := newTenantCredentialLeaseStore()
-	store.put("lease-a", tenantLeaseTestLease(accountA, "codex", "session-a", "gpt-5", now), now)
-	if _, err := store.consumeReport("lease-a", tenantCredentialLeaseReport{
-		Outcome: broker.LeaseRateLimited, StatusCode: http.StatusTooManyRequests,
-	}, now); err != nil {
-		t.Fatal(err)
-	}
-	picked, done, err := pickTenantCredentialLeaseAccount(store, server, []accounts.Account{accountA, accountB}, nil, tenantCredentialLeaseRequest{
-		Provider: string(accounts.ProviderCodex), AgentType: "codex",
-		SessionID: "session-a", PreferAccountID: accountA.ID, Model: "gpt-5",
-	})
-	done()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if picked.ID != accountB.ID {
-		t.Fatalf("pick = %s, want %s after preferred+sticky filtering", picked.ID, accountB.ID)
-	}
-
-	otherStore := newTenantCredentialLeaseStore()
-	server.SchedulerRef.MarkExhaustedUntil(
-		accounts.ProviderCodex, accountA.ID, "gpt-5", now.Add(time.Minute),
-	)
-	picked, done, err = pickTenantCredentialLeaseAccount(otherStore, server, []accounts.Account{accountA, accountB}, nil, tenantCredentialLeaseRequest{
-		Provider: string(accounts.ProviderCodex), AgentType: "codex",
-		SessionID: "other-session", PreferAccountID: accountA.ID, Model: "gpt-5",
-	})
-	done()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if picked.ID != accountB.ID {
-		t.Fatalf("shared-cooldown pick = %s, want %s", picked.ID, accountB.ID)
-	}
-}
-
-func TestTenantCredentialBrokerPreferenceYieldsToReroutedStickySession(t *testing.T) {
-	accountA := tenantLeaseTestAccount("account-a", accounts.ProviderClaude)
-	accountB := tenantLeaseTestAccount("account-b", accounts.ProviderClaude)
-	server := tenantLeaseTestServer(accountA, accountB)
-	sessions, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	server.Sessions = sessions
-	server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
-		return account, nil
-	}
-	store := newTenantCredentialLeaseStore()
-	client := tenantLeaseTestBrokerClient(t, server, store)
-	request := broker.LeaseRequest{
-		Provider: accounts.ProviderClaude, AgentType: "claude",
-		SessionID: "preferred-session", PreferAccountID: accountA.ID, Model: "claude-opus-4",
-	}
-
-	first, err := client.Lease(context.Background(), request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first.Account.ID != accountA.ID {
-		t.Fatalf("initial preferred lease = %s, want %s", first.Account.ID, accountA.ID)
-	}
-	if err := client.Report(context.Background(), first.ID, broker.LeaseReport{
-		Outcome: broker.LeaseRateLimited, StatusCode: http.StatusTooManyRequests,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	second, err := client.Lease(context.Background(), request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if second.Account.ID != accountB.ID {
-		t.Fatalf("rerouted lease = %s, want %s while preferred account is avoided", second.Account.ID, accountB.ID)
-	}
-
-	// Make A eligible again without changing the durable session placement.
-	// The next lease still carries the original soft preference, but sticky B
-	// must now outrank it.
-	store.mu.Lock()
-	for key, avoidance := range store.avoidances {
-		avoidance.expiresAt = time.Now().Add(-time.Minute)
-		store.avoidances[key] = avoidance
-	}
-	store.mu.Unlock()
-	client.InvalidateLease(second.ID)
-	third, err := client.Lease(context.Background(), request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if third.Account.ID != accountB.ID {
-		t.Fatalf("post-recovery lease = %s, want sticky %s instead of preferred %s", third.Account.ID, accountB.ID, accountA.ID)
-	}
-}
-
-func TestTenantCredentialBrokerForcedAccountOverridesStickyAndFailsClosed(t *testing.T) {
-	accountA := tenantLeaseTestAccount("account-a", accounts.ProviderClaude)
-	accountB := tenantLeaseTestAccount("account-b", accounts.ProviderClaude)
-	server := tenantLeaseTestServer(accountA, accountB)
-	sessions, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := sessions.Put("claude", "forced-session", accountB.ID, ""); err != nil {
-		t.Fatal(err)
-	}
-	server.Sessions = sessions
-	server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
-		return account, nil
-	}
-	store := newTenantCredentialLeaseStore()
-	client := tenantLeaseTestBrokerClient(t, server, store)
-	request := broker.LeaseRequest{
-		Provider: accounts.ProviderClaude, AgentType: "claude",
-		SessionID: "forced-session", ForceAccountID: accountA.ID, Model: "claude-opus-4",
-	}
-
-	forced, err := client.Lease(context.Background(), request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if forced.Account.ID != accountA.ID {
-		t.Fatalf("forced lease = %s, want %s despite sticky %s", forced.Account.ID, accountA.ID, accountB.ID)
-	}
-	if err := client.Report(context.Background(), forced.ID, broker.LeaseReport{
-		Outcome: broker.LeaseRateLimited, StatusCode: http.StatusTooManyRequests,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := client.Lease(context.Background(), request); err == nil {
-		t.Fatalf("avoided forced account silently failed over to %s", accountB.ID)
-	} else {
-		var statusErr *broker.HTTPStatusError
-		if !errors.As(err, &statusErr) || statusErr.StatusCode != http.StatusServiceUnavailable {
-			t.Fatalf("forced unavailable error = %v, want broker 503", err)
+	all.Wait()
+	spread := func(fewest, most int) {
+		live := liveSessionCounts(server.Sessions, server.ActiveSessions, "")
+		for _, item := range items {
+			if n := live[selectacct.ScoreKey(item.Provider, item.ID)]; n < fewest || n > most {
+				t.Errorf("%d chats are on %s, want %d or %d: %v", n, item.ID, fewest, most, live)
+			}
 		}
 	}
-}
-
-func TestTenantCredentialLeaseRetriesMeasuredZeroAfterExplicitCooldownExpires(t *testing.T) {
-	now := time.Now()
-	account := tenantLeaseTestAccount("recovered-account", accounts.ProviderCodex)
-	server := tenantLeaseTestServer(account)
-	server.SchedulerRef.Set(selectacct.NewScheduler([]selectacct.Score{{
-		AccountID: account.ID, Provider: account.Provider,
-		Headroom: 0, ShortHeadroom: 0, Fresh: false,
-	}}))
-	server.SchedulerRef.MarkExhaustedUntil(
-		account.Provider, account.ID, "gpt-5", now.Add(-time.Second),
-	)
-
-	picked, done, err := pickTenantCredentialLeaseAccount(newTenantCredentialLeaseStore(), server, []accounts.Account{account}, nil,
-		tenantCredentialLeaseRequest{
-			Provider: string(account.Provider), AgentType: "codex",
-			SessionID: "session-a", PreferAccountID: account.ID, Model: "gpt-5",
-		},
-	)
-	done()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if picked.ID != account.ID {
-		t.Fatalf("picked = %s, want recovered %s", picked.ID, account.ID)
-	}
-	published := false
-	if _, ok := server.SchedulerRef.RunIfAccountNotBlocked(
-		account.Provider, account.ID, "gpt-5", now, func() { published = true },
-	); !ok || !published {
-		t.Fatal("expired cooldown did not allow the recovery probe to publish")
-	}
-	if _, ok := server.SchedulerRef.RunIfAccountNotBlocked(
-		account.Provider, account.ID, "gpt-5", now, func() { t.Fatal("second probe published") },
-	); ok {
-		t.Fatal("expired cooldown allowed more than one recovery probe")
-	}
-}
-
-func TestTenantCredentialLeaseAccountCooldownRecoversModelZeroSnapshot(t *testing.T) {
-	now := time.Now()
-	account := tenantLeaseTestAccount("recovered-model-account", accounts.ProviderClaude)
-	model := tenantCredentialLeasePoolModel(account.Provider, "claude-opus-4")
-	server := tenantLeaseTestServer(account)
-	server.SchedulerRef.Set(selectacct.NewScheduler([]selectacct.Score{{
-		AccountID: account.ID, Provider: account.Provider,
-		Headroom: 1, ShortHeadroom: 1,
-		ModelScores: map[string]selectacct.Score{
-			model: {AccountID: account.ID, Provider: account.Provider},
-		},
-	}}))
-	server.SchedulerRef.MarkExhaustedUntil(
-		account.Provider, account.ID, "", now.Add(-time.Second),
-	)
-	_ = server.SchedulerRef.Get() // exercise normal read-time expiry pruning
-
-	if until, blocked := tenantCredentialLeaseTrustedBlockedUntil(server, account, model, now); blocked {
-		t.Fatalf("recovered model remained blocked until %v", until)
-	}
-	published := false
-	if _, ok := server.SchedulerRef.RunIfAccountNotBlocked(
-		account.Provider, account.ID, model, now, func() { published = true },
-	); !ok || !published {
-		t.Fatal("account-wide expiry did not allow a model recovery probe")
-	}
-	if _, ok := server.SchedulerRef.RunIfAccountNotBlocked(
-		account.Provider, account.ID, model, now, func() { t.Fatal("second probe published") },
-	); ok {
-		t.Fatal("account-wide expiry allowed more than one model recovery probe")
-	}
-}
-
-func TestTenantCredentialLeaseFreshZeroRevokesExpiredRecoveryProbe(t *testing.T) {
-	now := time.Now()
-	account := tenantLeaseTestAccount("still-exhausted", accounts.ProviderCodex)
-	server := tenantLeaseTestServer(account)
-	zero := selectacct.Score{
-		AccountID: account.ID, Provider: account.Provider,
-		Headroom: 0, ShortHeadroom: 0,
-	}
-	server.SchedulerRef.Set(selectacct.NewScheduler([]selectacct.Score{zero}))
-	server.SchedulerRef.MarkExhaustedUntil(
-		account.Provider, account.ID, "", now.Add(-time.Second),
-	)
-	_ = server.SchedulerRef.Get()
-	zero.Fresh = true
-	zero.ShortResetAfterSeconds = int64(time.Hour / time.Second)
-	server.SchedulerRef.Set(selectacct.NewScheduler([]selectacct.Score{zero}))
-
-	if until, blocked := server.SchedulerRef.BlockedUntilFor(
-		account.Provider, account.ID, "gpt-5", now,
-	); !blocked || until.Before(now.Add(50*time.Minute)) {
-		t.Fatalf("fresh zero blocked=%v until=%v, want refreshed cooldown", blocked, until)
-	}
-	if _, ok := server.SchedulerRef.RunIfAccountNotBlocked(
-		account.Provider, account.ID, "gpt-5", now, func() { t.Fatal("fresh zero published") },
-	); ok {
-		t.Fatal("fresh zero retained an expired recovery probe")
-	}
-}
-
-func TestTenantCredentialLeaseAllAvoidedReturnsRetryAfter(t *testing.T) {
-	now := time.Now()
-	accountA := tenantLeaseTestAccount("account-a", accounts.ProviderCodex)
-	accountB := tenantLeaseTestAccount("account-b", accounts.ProviderCodex)
-	server := tenantLeaseTestServer(accountA, accountB)
-	server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
-		return account, nil
-	}
-	store := newTenantCredentialLeaseStore()
-	input := tenantCredentialLeaseRequest{
-		Provider: string(accounts.ProviderCodex), AgentType: "codex",
-		SessionID: "session-a", Model: "gpt-5",
-	}
-	sessionToken, err := store.resolveSessionToken(input, accounts.ProviderCodex, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for index, account := range []accounts.Account{accountA, accountB} {
-		leaseID := fmt.Sprintf("lease-%d", index)
-		lease := tenantLeaseTestLease(account, "codex", "session-a", "gpt-5", now)
-		lease.sessionToken = sessionToken
-		store.put(leaseID, lease, now)
-		if _, err := store.consumeReport(leaseID, tenantCredentialLeaseReport{
-			Outcome: broker.LeaseRateLimited, StatusCode: http.StatusTooManyRequests,
-			RetryAt: now.Add(time.Minute).UnixMilli(),
-		}, now); err != nil {
+	spread(7, 8)
+	// Those that come one after the other spread as well.
+	server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) { return account, nil }
+	for i := range 2 * len(items) {
+		if _, err := client.Lease(t.Context(), broker.LeaseRequest{Provider: accounts.ProviderClaude, SessionID: fmt.Sprint("later-", i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	request := httptest.NewRequest(
-		http.MethodPost,
-		"/_subrouter/leases",
-		strings.NewReader(fmt.Sprintf(
-			`{"provider":"codex","agentType":"codex","sessionId":"session-a","model":"gpt-5","sessionToken":%q}`,
-			sessionToken,
-		)),
-	)
-	response := httptest.NewRecorder()
-	store.handleIssue(server, tenant.Tenant{ID: "team"}, response, request)
-	if response.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503: %s", response.Code, response.Body.String())
-	}
-	if response.Header().Get("Retry-After") == "" {
-		t.Fatal("all-avoided response omitted Retry-After")
-	}
-}
+	spread(9, 10)
 
-func TestTenantCredentialLeaseRetryAfterIncludesAccountUnavailable(t *testing.T) {
-	account := tenantLeaseTestAccount("account-a", accounts.ProviderClaude)
-	server := tenantLeaseTestServer(account)
-	now := time.Now()
-	server.SchedulerRef.MarkAccountUnavailableUntil(
-		account.Provider, account.ID, now.Add(2*time.Hour),
-	)
-	response := httptest.NewRecorder()
-	newTenantCredentialLeaseStore().handleIssue(
-		server, tenant.Tenant{ID: "team"}, response,
-		httptest.NewRequest(http.MethodPost, "/_subrouter/leases", strings.NewReader(
-			`{"provider":"claude","agentType":"claude","sessionId":"session-a","model":"claude-opus-4"}`,
-		)),
-	)
-	seconds, err := strconv.Atoi(response.Header().Get("Retry-After"))
-	if err != nil {
-		t.Fatalf("Retry-After = %q: %v", response.Header().Get("Retry-After"), err)
-	}
-	if response.Code != http.StatusServiceUnavailable || seconds < 7100 {
-		t.Fatalf("status=%d Retry-After=%d body=%s", response.Code, seconds, response.Body.String())
-	}
-}
-
-func TestTenantCredentialLeaseClaudeAPIKeyFallbackIgnoresMissingOAuthPoolScore(t *testing.T) {
-	oauth := tenantLeaseTestAccount("oauth", accounts.ProviderClaude)
-	apiKey := tenantLeaseTestAccount("api-key", accounts.ProviderClaude)
-	apiKey.AuthMode = accounts.AuthModeAPIKey
-	model := tenantCredentialLeasePoolModel(accounts.ProviderClaude, "claude-opus-4")
-	server := tenantLeaseTestServer(oauth, apiKey)
-	server.SchedulerRef.Set(selectacct.NewScheduler([]selectacct.Score{
-		{
-			AccountID: oauth.ID, Provider: oauth.Provider, Headroom: 1, ShortHeadroom: 1,
-			ModelScores: map[string]selectacct.Score{
-				model: {AccountID: oauth.ID, Provider: oauth.Provider},
-			},
+	failures := map[string]func(cancel func()) (accounts.Account, error){
+		"did not get through": func(func()) (accounts.Account, error) { return accounts.Account{}, context.DeadlineExceeded },
+		"no token": func(func()) (accounts.Account, error) {
+			return accounts.Account{ID: "a0", Provider: accounts.ProviderClaude}, nil
 		},
-		{AccountID: apiKey.ID, Provider: apiKey.Provider, Headroom: 1, ShortHeadroom: 1},
-	}))
-
-	for _, testCase := range []struct {
-		name      string
-		configure func(*testing.T, *Server, *tenantCredentialLeaseRequest)
-	}{
-		{
-			name: "preferred oauth",
-			configure: func(_ *testing.T, _ *Server, input *tenantCredentialLeaseRequest) {
-				input.PreferAccountID = oauth.ID
-			},
+		"the caller left": func(cancel func()) (accounts.Account, error) {
+			cancel()
+			return accounts.Account{}, context.Canceled
 		},
-		{
-			name: "sticky oauth",
-			configure: func(t *testing.T, server *Server, input *tenantCredentialLeaseRequest) {
-				sessions, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := sessions.Put("claude", input.SessionID, oauth.ID, ""); err != nil {
-					t.Fatal(err)
-				}
-				server.Sessions = sessions
-			},
-		},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			copyServer := *server
-			input := tenantCredentialLeaseRequest{
-				Provider: string(accounts.ProviderClaude), AgentType: "claude",
-				SessionID: "session-a", Model: "claude-opus-4",
-			}
-			testCase.configure(t, &copyServer, &input)
-			body, err := json.Marshal(input)
-			if err != nil {
-				t.Fatal(err)
-			}
-			response := httptest.NewRecorder()
-			newTenantCredentialLeaseStore().handleIssue(
-				&copyServer, tenant.Tenant{ID: "team"}, response,
-				httptest.NewRequest(http.MethodPost, "/_subrouter/leases", strings.NewReader(string(body))),
-			)
-			if response.Code != http.StatusOK {
-				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
-			}
-			var output struct {
-				Lease struct {
-					AccountID string `json:"accountId"`
-				} `json:"lease"`
-			}
-			if err := json.Unmarshal(response.Body.Bytes(), &output); err != nil {
-				t.Fatal(err)
-			}
-			if output.Lease.AccountID != apiKey.ID {
-				t.Fatalf("picked=%s, want API-key fallback %s", output.Lease.AccountID, apiKey.ID)
-			}
-		})
 	}
-}
-
-func TestTenantCredentialLeaseClaudeAPIKeyFallbackHonorsExplicitUnavailability(t *testing.T) {
-	oauth := tenantLeaseTestAccount("oauth", accounts.ProviderClaude)
-	apiKey := tenantLeaseTestAccount("api-key", accounts.ProviderClaude)
-	apiKey.AuthMode = accounts.AuthModeAPIKey
-	model := tenantCredentialLeasePoolModel(accounts.ProviderClaude, "claude-opus-4")
-	server := tenantLeaseTestServer(oauth, apiKey)
-	server.SchedulerRef.Set(selectacct.NewScheduler([]selectacct.Score{
-		{
-			AccountID: oauth.ID, Provider: oauth.Provider, Headroom: 1, ShortHeadroom: 1,
-			ModelScores: map[string]selectacct.Score{
-				model: {AccountID: oauth.ID, Provider: oauth.Provider},
-			},
-		},
-		{AccountID: apiKey.ID, Provider: apiKey.Provider, Headroom: 1, ShortHeadroom: 1},
-	}))
-	server.SchedulerRef.MarkAccountUnavailableUntil(
-		apiKey.Provider, apiKey.ID, time.Now().Add(time.Hour),
-	)
-	response := httptest.NewRecorder()
-	newTenantCredentialLeaseStore().handleIssue(
-		server, tenant.Tenant{ID: "team"}, response,
-		httptest.NewRequest(http.MethodPost, "/_subrouter/leases", strings.NewReader(
-			`{"provider":"claude","agentType":"claude","sessionId":"session-a","model":"claude-opus-4"}`,
-		)),
-	)
-	if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") == "" {
-		t.Fatalf("status=%d retry-after=%q body=%s", response.Code, response.Header().Get("Retry-After"), response.Body.String())
-	}
-}
-
-func TestTenantCredentialLeaseRetryDeadlineAccumulatesAcrossRefreshAndScheduler(t *testing.T) {
-	now := time.Now()
-	accountA := tenantLeaseTestAccount("account-a", accounts.ProviderCodex)
-	accountB := tenantLeaseTestAccount("account-b", accounts.ProviderCodex)
-	server := tenantLeaseTestServer(accountA, accountB)
-	server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
-		return account, nil
-	}
-	server.SchedulerRef.MarkExhaustedUntil(
-		accountB.Provider, accountB.ID, "gpt-5", now.Add(20*time.Minute),
-	)
-	store := newTenantCredentialLeaseStore()
-	lease := tenantLeaseTestLease(accountA, "codex", "session-a", "gpt-5", now)
-	store.put("lease-a", lease, now)
-	if _, err := store.consumeReport("lease-a", tenantCredentialLeaseReport{
-		Outcome: broker.LeaseUnauthorized, StatusCode: http.StatusUnauthorized,
-	}, now); err != nil {
-		t.Fatal(err)
-	}
-	_, _, done, err := selectTenantCredentialLeaseAccount(
-		context.Background(), store, server, accounts.ProviderCodex, "",
-		tenantCredentialLeaseRequest{
-			Provider: string(accounts.ProviderCodex), AgentType: "codex",
-			SessionID: "session-a", PreferAccountID: accountA.ID, Model: "gpt-5",
-		},
-	)
-	done()
-	var allAvoided *tenantCredentialLeaseAllAvoidedError
-	if !errors.As(err, &allAvoided) {
-		t.Fatalf("error=%v, want all-avoided", err)
-	}
-	if allAvoided.retryAt.Before(now.Add(4*time.Minute)) ||
-		allAvoided.retryAt.After(now.Add(6*time.Minute)) {
-		t.Fatalf("retry=%v, want earliest candidate around 5m", allAvoided.retryAt)
-	}
-}
-
-func TestTenantCredentialLeaseRetryDeadlineIncludesNewRefreshFailureMark(t *testing.T) {
-	now := time.Now()
-	accountA := tenantLeaseTestAccount("account-a", accounts.ProviderCodex)
-	accountB := tenantLeaseTestAccount("account-b", accounts.ProviderCodex)
-	server := tenantLeaseTestServer(accountA, accountB)
-	server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
-		if account.ID == accountA.ID {
-			return accounts.Account{}, errors.New("temporary refresh failure")
+	for name, fails := range failures {
+		server, _ := lender(t, items[0])
+		ctx, cancel := context.WithCancel(t.Context())
+		server.RefreshAccountFn = func(context.Context, accounts.Account) (accounts.Account, error) { return fails(cancel) }
+		answer := httptest.NewRecorder()
+		new(loanBook).handleIssue(server, tenant.Tenant{}, answer, httptest.NewRequestWithContext(ctx, http.MethodPost, "/_subrouter/leases",
+			strings.NewReader(`{"provider":"claude","sessionId":"chat"}`)))
+		cancel()
+		if live := maps.Collect(maps.All(liveSessionCounts(server.Sessions, server.ActiveSessions, ""))); len(live) != 0 || strings.Contains(answer.Body.String(), "leaseId") {
+			t.Errorf("%s: %d %s, and the chat counts on %v", name, answer.Code, answer.Body.String(), live)
 		}
-		return account, nil
+		if spoiled := server.scheduler().Exhausted(accounts.ProviderClaude, "a0"); spoiled != (name == "no token") {
+			t.Errorf("%s: the account is out: %v", name, spoiled)
+		}
 	}
-	server.SchedulerRef.MarkExhaustedUntil(
-		accountB.Provider, accountB.ID, "gpt-5", now.Add(20*time.Minute),
-	)
-	_, _, done, err := selectTenantCredentialLeaseAccount(
-		context.Background(), newTenantCredentialLeaseStore(), server,
-		accounts.ProviderCodex, "", tenantCredentialLeaseRequest{
-			Provider: string(accounts.ProviderCodex), AgentType: "codex",
-			SessionID: "session-a", PreferAccountID: accountA.ID, Model: "gpt-5",
+}
+
+// A team that only borrows sends no turn through the server. Its loans read how much the accounts have left (found 2026-12-28),
+// and a login that a borrower was refused with is lent again as soon as a new one is there.
+func TestATeamThatOnlyBorrows(t *testing.T) {
+	var reads atomic.Int32
+	base := Server{
+		Sessions: newSessionStore(t), Scheduler: selectacct.NewScheduler(nil), MaxBodyBytes: 1024, UsageScoreTTL: time.Nanosecond,
+		ScoreAccounts: func(_ context.Context, all []accounts.Account) (scores []selectacct.Score, fresh int) {
+			reads.Add(1)
+			for _, account := range all {
+				scores = append(scores, selectacct.Score{AccountID: account.ID, Provider: account.Provider, Headroom: 1, ShortHeadroom: 1, Fresh: true})
+			}
+			return scores, len(scores)
 		},
-	)
-	done()
-	var allAvoided *tenantCredentialLeaseAllAvoidedError
-	if !errors.As(err, &allAvoided) {
-		t.Fatalf("error=%v, want all-avoided", err)
 	}
-	if allAvoided.retryAt.Before(now.Add(9*time.Minute)) ||
-		allAvoided.retryAt.After(now.Add(11*time.Minute)) {
-		t.Fatalf("retry=%v, want newly marked refresh candidate around 10m", allAvoided.retryAt)
-	}
-}
-
-func TestTenantCredentialLeaseRechecksSchedulerBeforePublication(t *testing.T) {
-	accountA := tenantLeaseTestAccount("account-a", accounts.ProviderCodex)
-	accountB := tenantLeaseTestAccount("account-b", accounts.ProviderCodex)
-	server := tenantLeaseTestServer(accountA, accountB)
-	server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
-		if account.ID == accountA.ID {
-			server.SchedulerRef.MarkExhaustedUntil(
-				account.Provider, account.ID, "gpt-5", time.Now().Add(time.Hour),
-			)
-		}
-		return account, nil
-	}
-	request := httptest.NewRequest(
-		http.MethodPost,
-		"/_subrouter/leases",
-		strings.NewReader(`{"provider":"codex","agentType":"codex","sessionId":"session-a","preferAccountId":"account-a","model":"gpt-5"}`),
-	)
-	response := httptest.NewRecorder()
-	newTenantCredentialLeaseStore().handleIssue(
-		server, tenant.Tenant{ID: "team"}, response, request,
-	)
-	if response.Code != http.StatusOK {
-		t.Fatalf("status = %d: %s", response.Code, response.Body.String())
-	}
-	var body struct {
-		Lease struct {
-			AccountID string `json:"accountId"`
-		} `json:"lease"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-		t.Fatal(err)
-	}
-	if body.Lease.AccountID != accountB.ID {
-		t.Fatalf("published account = %s, want %s after concurrent cooldown", body.Lease.AccountID, accountB.ID)
-	}
-}
-
-func TestTenantCredentialLeaseIssueRetriesAreBounded(t *testing.T) {
-	accountsList := []accounts.Account{
-		tenantLeaseTestAccount("account-a", accounts.ProviderCodex),
-		tenantLeaseTestAccount("account-b", accounts.ProviderCodex),
-		tenantLeaseTestAccount("account-c", accounts.ProviderCodex),
-	}
-	server := tenantLeaseTestServer(accountsList...)
-	refreshes := 0
-	server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
-		refreshes++
-		server.SchedulerRef.MarkExhaustedUntil(
-			account.Provider, account.ID, "gpt-5", time.Now().Add(time.Hour),
-		)
-		return account, nil
-	}
-	response := httptest.NewRecorder()
-	newTenantCredentialLeaseStore().handleIssue(
-		server, tenant.Tenant{ID: "team"}, response,
-		httptest.NewRequest(http.MethodPost, "/_subrouter/leases", strings.NewReader(
-			`{"provider":"codex","agentType":"codex","sessionId":"session-a","model":"gpt-5"}`,
-		)),
-	)
-	if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") == "" {
-		t.Fatalf("status=%d retry-after=%q body=%s", response.Code, response.Header().Get("Retry-After"), response.Body.String())
-	}
-	if refreshes != tenantCredentialLeaseIssueMaxAttempts {
-		t.Fatalf("refresh attempts = %d, want bounded %d", refreshes, tenantCredentialLeaseIssueMaxAttempts)
-	}
-}
-
-func TestTenantCredentialLeaseAvoidanceExpiresAndCredentialRepairRecovers(t *testing.T) {
-	now := time.Now()
-	old := tenantLeaseTestAccount("account-a", accounts.ProviderCodex)
-	repaired := old
-	repaired.Token = "repaired-token"
-	store := newTenantCredentialLeaseStore()
-	store.put("lease-a", tenantLeaseTestLease(old, "codex", "session-a", "gpt-5", now), now)
-	if _, err := store.consumeReport("lease-a", tenantCredentialLeaseReport{
-		Outcome: broker.LeaseUnauthorized, StatusCode: http.StatusUnauthorized,
-	}, now); err != nil {
-		t.Fatal(err)
-	}
-	input := tenantCredentialLeaseRequest{
-		Provider: string(accounts.ProviderCodex), AgentType: "codex",
-		SessionID: "session-a", Model: "gpt-5", PreferAccountID: old.ID,
-	}
-	poolModel := tenantCredentialLeasePoolModel(accounts.ProviderCodex, "gpt-5")
-	if _, avoided := store.avoidanceUntil(input, old, poolModel, now); !avoided {
-		t.Fatal("original credential was not avoided")
-	}
-	if _, avoided := store.avoidanceUntil(input, repaired, poolModel, now); avoided {
-		t.Fatal("credential repair inherited stale unauthorized avoidance")
-	}
-	server := tenantLeaseTestServer(old, tenantLeaseTestAccount("account-b", accounts.ProviderCodex))
-	server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
-		if account.ID == old.ID {
-			return repaired, nil
-		}
-		return account, nil
-	}
-	picked, _, done, err := selectTenantCredentialLeaseAccount(
-		context.Background(), store, server, accounts.ProviderCodex, "", input,
-	)
-	done()
+	registry := tenant.NewRegistry(t.TempDir())
+	team, key, err := registry.Create("team")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if picked.ID != repaired.ID || picked.Token != repaired.Token {
-		t.Fatalf("refresh-repaired pick = %#v, want repaired credential", picked)
-	}
-
-	expiredNow := now.Add(tenantCredentialLeaseReportDefaultCooldown + time.Second)
-	if _, avoided := store.avoidanceUntil(input, old, poolModel, expiredNow); avoided {
-		t.Fatal("expired avoidance remained active")
-	}
-	picked, done, err = pickTenantCredentialLeaseAccount(store, server, server.Accounts, nil, tenantCredentialLeaseRequest{
-		Provider: string(accounts.ProviderCodex), AgentType: "codex",
-		SessionID: "session-a", PreferAccountID: old.ID, Model: "gpt-5",
-	})
-	done()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if picked.ID != old.ID {
-		t.Fatalf("post-expiry pick = %s, want restored %s", picked.ID, old.ID)
-	}
-}
-
-func TestTenantCredentialLeaseTerminalReportIsAtomicAndBounded(t *testing.T) {
-	now := time.Now()
-	account := tenantLeaseTestAccount("account-a", accounts.ProviderCodex)
-	store := newTenantCredentialLeaseStore()
-	lease := tenantLeaseTestLease(account, "codex", "session-a", "gpt-5", now)
-	store.put("lease-a", lease, now)
-	store.put("lease-b", lease, now)
-
-	var wg sync.WaitGroup
-	results := make(chan error, 2)
-	for range 2 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, err := store.consumeReport("lease-a", tenantCredentialLeaseReport{
-				Outcome: broker.LeaseRateLimited, StatusCode: http.StatusTooManyRequests,
-				RetryAt: now.Add(30 * 24 * time.Hour).UnixMilli(),
-			}, now)
-			results <- err
-		}()
-	}
-	wg.Wait()
-	close(results)
-	succeeded, notFound := 0, 0
-	for err := range results {
-		switch {
-		case err == nil:
-			succeeded++
-		case errors.Is(err, errTenantCredentialLeaseNotFound):
-			notFound++
-		default:
-			t.Fatalf("unexpected report error: %v", err)
-		}
-	}
-	if succeeded != 1 || notFound != 1 {
-		t.Fatalf("report results: succeeded=%d not_found=%d", succeeded, notFound)
-	}
-	if _, ok := store.get("lease-b", now); ok {
-		t.Fatal("terminal report did not invalidate sibling lease")
-	}
-	store.mu.Lock()
-	if len(store.avoidances) != 1 {
-		t.Fatalf("avoidance count = %d, want 1", len(store.avoidances))
-	}
-	for _, avoidance := range store.avoidances {
-		if avoidance.expiresAt.After(now.Add(tenantCredentialLeaseReportMaxCooldown)) {
-			t.Fatalf("avoidance exceeded maximum: %v", avoidance.expiresAt)
-		}
-	}
-	store.mu.Unlock()
-
-	invalidStore := newTenantCredentialLeaseStore()
-	invalidStore.put("lease", lease, now)
-	if _, err := invalidStore.consumeReport("lease", tenantCredentialLeaseReport{
-		Outcome: broker.LeaseUnauthorized, StatusCode: http.StatusForbidden,
-	}, now); err == nil {
-		t.Fatal("invalid report was accepted")
-	}
-	if _, ok := invalidStore.get("lease", now); !ok {
-		t.Fatal("invalid report consumed its lease")
-	}
-	if len(invalidStore.avoidances) != 0 {
-		t.Fatal("invalid report inserted avoidance")
-	}
-
-	expiredStore := newTenantCredentialLeaseStore()
-	expiredLease := lease
-	expiredLease.expiresAt = now.Add(-time.Second)
-	expiredStore.put("expired", expiredLease, now.Add(-time.Minute))
-	if _, err := expiredStore.consumeReport("expired", tenantCredentialLeaseReport{
-		Outcome: broker.LeaseUnauthorized, StatusCode: http.StatusUnauthorized,
-	}, now); !errors.Is(err, errTenantCredentialLeaseNotFound) {
-		t.Fatalf("expired report error = %v", err)
-	}
-	if len(expiredStore.avoidances) != 0 {
-		t.Fatal("expired report inserted avoidance")
-	}
-}
-
-func TestTenantCredentialLeaseQuotaReportOnlyConsumesSamePoolSiblings(t *testing.T) {
-	now := time.Now()
-	account := tenantLeaseTestAccount("account-a", accounts.ProviderClaude)
-	store := newTenantCredentialLeaseStore()
-	opus := tenantLeaseTestLease(account, "claude", "session-a", "claude-opus-4", now)
-	opus.sessionToken = "session-token"
-	sonnet := tenantLeaseTestLease(account, "claude", "session-a", "claude-sonnet-4", now)
-	sonnet.sessionToken = opus.sessionToken
-	store.put("opus-a", opus, now)
-	store.put("opus-b", opus, now)
-	store.put("sonnet", sonnet, now)
-	if _, err := store.consumeReport("opus-a", tenantCredentialLeaseReport{
-		Outcome: broker.LeaseRateLimited, StatusCode: http.StatusTooManyRequests,
-	}, now); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := store.get("opus-b", now); ok {
-		t.Fatal("quota report retained same-pool sibling")
-	}
-	if _, ok := store.get("sonnet", now); !ok {
-		t.Fatal("quota report consumed a different model-pool sibling")
-	}
-	if _, avoided := store.avoidanceUntil(tenantCredentialLeaseRequest{
-		AgentType: "claude", SessionID: "session-a", SessionToken: opus.sessionToken,
-	}, account, tenantCredentialLeasePoolModel(accounts.ProviderClaude, "claude-sonnet-4"), now); avoided {
-		t.Fatal("model-scoped Claude report blocked a different model pool")
-	}
-}
-
-func TestTenantCredentialLeaseSessionCapacityEvictsEarliestWithoutRejecting(t *testing.T) {
-	now := time.Now()
-	store := newTenantCredentialLeaseStore()
-	store.mu.Lock()
-	for index := 0; index < tenantCredentialLeaseMax; index++ {
-		store.sessions[fmt.Sprintf("flood-%d", index)] = tenantCredentialLeaseSession{
-			agentType: "codex", sessionID: fmt.Sprintf("flood-%d", index),
-			provider:  accounts.ProviderCodex,
-			expiresAt: now.Add(time.Duration(index+1) * time.Minute),
-		}
-	}
-	store.mu.Unlock()
-	newToken, err := store.resolveSessionToken(tenantCredentialLeaseRequest{
-		Provider: string(accounts.ProviderCodex), AgentType: "codex", SessionID: "new",
-	}, accounts.ProviderCodex, now)
-	if err != nil || newToken == "" {
-		t.Fatalf("full table blocked a new capability: token=%q err=%v", newToken, err)
-	}
-	store.mu.Lock()
-	_, retainedOldest := store.sessions["flood-0"]
-	count := len(store.sessions)
-	store.mu.Unlock()
-	if retainedOldest || count != tenantCredentialLeaseMax {
-		t.Fatalf("earliest eviction: retained_oldest=%v count=%d", retainedOldest, count)
-	}
-}
-
-func TestTenantCredentialLeaseFirstTerminalReportPreservesCapability(t *testing.T) {
-	now := time.Now()
-	store := newTenantCredentialLeaseStore()
-	input := tenantCredentialLeaseRequest{
-		Provider: string(accounts.ProviderCodex), AgentType: "codex", SessionID: "session-a",
-	}
-	token, err := store.resolveSessionToken(input, accounts.ProviderCodex, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	input.SessionToken = token
-	account := tenantLeaseTestAccount("account-a", accounts.ProviderCodex)
-	lease := tenantLeaseTestLease(account, "codex", input.SessionID, "gpt-5", now)
-	lease.sessionToken = token
-	store.put("lease", lease, now)
-	reset := now.Add(time.Hour)
-	if _, err := store.consumeReport("lease", tenantCredentialLeaseReport{
-		Outcome: broker.LeaseRateLimited, StatusCode: http.StatusTooManyRequests,
-		RetryAt: reset.UnixMilli(),
-	}, now); err != nil {
-		t.Fatal(err)
-	}
-	afterLeaseExpiry := now.Add(tenantCredentialLeaseTTL + time.Second)
-	got, err := store.resolveSessionToken(input, accounts.ProviderCodex, afterLeaseExpiry)
-	if err != nil || got != token {
-		t.Fatalf("first terminal report lost capability: token=%q err=%v", got, err)
-	}
-}
-
-func TestTenantCredentialLeaseCapabilityCoversPublishedLeaseExpiry(t *testing.T) {
-	now := time.Now()
-	store := newTenantCredentialLeaseStore()
-	input := tenantCredentialLeaseRequest{
-		Provider: string(accounts.ProviderCodex), AgentType: "codex", SessionID: "session-a",
-	}
-	token, err := store.resolveSessionToken(input, accounts.ProviderCodex, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	account := tenantLeaseTestAccount("account-a", accounts.ProviderCodex)
-	lease := tenantLeaseTestLease(account, "codex", input.SessionID, "gpt-5", now)
-	lease.sessionToken = token
-	lease.expiresAt = now.Add(tenantCredentialLeaseTTL + time.Minute)
-	store.put("lease", lease, now)
-	store.mu.Lock()
-	store.pruneLocked(now.Add(tenantCredentialLeaseTTL + time.Second))
-	_, sessionExists := store.sessions[token]
-	_, leaseExists := store.leases["lease"]
-	store.mu.Unlock()
-	if !sessionExists || !leaseExists {
-		t.Fatalf("published lease outlived capability: session=%v lease=%v", sessionExists, leaseExists)
-	}
-}
-
-func TestTenantCredentialLeasePublicationRecreatesEvictedSession(t *testing.T) {
-	now := time.Now()
-	store := newTenantCredentialLeaseStore()
-	account := tenantLeaseTestAccount("account-a", accounts.ProviderCodex)
-	input := tenantCredentialLeaseRequest{
-		Provider: string(account.Provider), AgentType: "codex", SessionID: "session-a",
-	}
-	token, err := store.resolveSessionToken(input, account.Provider, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store.mu.Lock()
-	delete(store.sessions, token)
-	store.mu.Unlock()
-	lease := tenantLeaseTestLease(account, "codex", "session-a", "gpt-5", now)
-	lease.sessionToken = token
-	store.put("lease", lease, now)
-	store.mu.Lock()
-	session, exists := store.sessions[token]
-	store.mu.Unlock()
-	if !exists || session.expiresAt.Before(lease.expiresAt) {
-		t.Fatalf("published capability not recreated: exists=%v expiry=%v", exists, session.expiresAt)
-	}
-}
-
-func TestTenantCredentialLeaseCapacityNeverRejectsExistingOccupancy(t *testing.T) {
-	now := time.Now()
-	store := newTenantCredentialLeaseStore()
-	account := tenantLeaseTestAccount("account-a", accounts.ProviderCodex)
-	reserved := tenantCredentialLeaseSession{
-		agentType: "codex", sessionID: "reserved", provider: account.Provider,
-		expiresAt: now.Add(time.Minute),
-	}
-	active := tenantCredentialLeaseSession{
-		agentType: "codex", sessionID: "active", provider: account.Provider,
-		expiresAt: now.Add(time.Minute),
-	}
-	avoided := tenantCredentialLeaseSession{
-		agentType: "codex", sessionID: "avoided", provider: account.Provider,
-		expiresAt: now.Add(time.Minute),
-	}
-	store.mu.Lock()
-	store.sessions["reserved"] = reserved
-	store.sessions["active"] = active
-	store.sessions["avoided"] = avoided
-	store.avoidances[tenantCredentialLeaseAvoidanceKey{
-		agentType: "codex", sessionID: "avoided", sessionToken: "avoided",
-		provider: account.Provider, accountID: account.ID,
-	}] = tenantCredentialLeaseAvoidance{expiresAt: now.Add(time.Minute)}
-	activeLease := tenantLeaseTestLease(account, "codex", "active", "gpt-5", now)
-	activeLease.sessionToken = "active"
-	store.leases["active"] = activeLease
-	for len(store.sessions) < tenantCredentialLeaseMax {
-		index := len(store.sessions)
-		store.sessions[fmt.Sprintf("evictable-%d", index)] = tenantCredentialLeaseSession{
-			agentType: "codex", sessionID: fmt.Sprintf("evictable-%d", index),
-			provider: account.Provider, expiresAt: now.Add(time.Minute),
-		}
-	}
-	store.mu.Unlock()
-	if _, err := store.resolveSessionToken(tenantCredentialLeaseRequest{
-		Provider: string(account.Provider), AgentType: "codex", SessionID: "new",
-	}, account.Provider, now); err != nil {
-		t.Fatal(err)
-	}
-	store.mu.Lock()
-	count := len(store.sessions)
-	store.mu.Unlock()
-	if count != tenantCredentialLeaseMax {
-		t.Fatalf("session count=%d, want cap=%d", count, tenantCredentialLeaseMax)
-	}
-}
-
-func TestTenantCredentialLeaseReportAndPublicationAreAtomic(t *testing.T) {
-	now := time.Now()
-	account := tenantLeaseTestAccount("account-a", accounts.ProviderCodex)
-	for iteration := 0; iteration < 100; iteration++ {
-		store := newTenantCredentialLeaseStore()
-		lease := tenantLeaseTestLease(account, "codex", "session-a", "gpt-5", now)
-		store.put("reported", lease, now)
-
-		start := make(chan struct{})
-		var wg sync.WaitGroup
-		var reportErr error
-		var publicationAvoided bool
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			<-start
-			_, reportErr = store.consumeReport("reported", tenantCredentialLeaseReport{
-				Outcome: broker.LeaseRateLimited, StatusCode: http.StatusTooManyRequests,
-			}, now)
-		}()
-		go func() {
-			defer wg.Done()
-			<-start
-			_, publicationAvoided = store.putIfEligible("published", lease, now, nil)
-		}()
-		close(start)
-		wg.Wait()
-
-		if reportErr != nil {
-			t.Fatalf("iteration %d report error: %v", iteration, reportErr)
-		}
-		if _, ok := store.get("published", now); ok {
-			t.Fatalf("iteration %d left a sibling lease published after rejection", iteration)
-		}
-		if publicationAvoided {
-			if _, ok := store.get("reported", now); ok {
-				t.Fatalf("iteration %d retained reported lease after avoidance won", iteration)
-			}
-		}
-	}
-}
-
-func TestTenantCredentialLeasePublicationLockOrderDoesNotDeadlock(t *testing.T) {
-	account := tenantLeaseTestAccount("account-a", accounts.ProviderCodex)
-	server := tenantLeaseTestServer(account)
-	store := newTenantCredentialLeaseStore()
-	now := time.Now()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		var wg sync.WaitGroup
-		for iteration := 0; iteration < 100; iteration++ {
-			wg.Add(2)
-			go func(index int) {
-				defer wg.Done()
-				lease := tenantLeaseTestLease(account, "codex", fmt.Sprintf("session-%d", index), "gpt-5", now)
-				store.putIfEligible(fmt.Sprintf("lease-%d", index), lease, now, server.SchedulerRef)
-			}(iteration)
-			go func() {
-				defer wg.Done()
-				server.SchedulerRef.MarkExhaustedUntil(
-					account.Provider, account.ID, "gpt-5", now.Add(time.Millisecond),
-				)
-			}()
-		}
-		wg.Wait()
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("publication and scheduler updates deadlocked")
-	}
-}
-
-func TestTenantCredentialLeaseAvoidanceCapacityIsBounded(t *testing.T) {
-	store := newTenantCredentialLeaseStore()
-	now := time.Now()
-	store.mu.Lock()
-	for i := 0; i < tenantCredentialLeaseMax; i++ {
-		store.avoidances[tenantCredentialLeaseAvoidanceKey{
-			agentType: "codex", sessionID: fmt.Sprintf("session-%d", i),
-			provider: accounts.ProviderCodex, accountID: "account",
-		}] = tenantCredentialLeaseAvoidance{expiresAt: now.Add(time.Duration(i+1) * time.Minute)}
-	}
-	store.mu.Unlock()
-	account := tenantLeaseTestAccount("new-account", accounts.ProviderCodex)
-	lease := tenantLeaseTestLease(account, "codex", "new-session", "gpt-5", now)
-	lease.sessionToken = "session-new"
-	store.mu.Lock()
-	store.sessions[lease.sessionToken] = tenantCredentialLeaseSession{
-		agentType: "codex", sessionID: lease.sessionID, provider: account.Provider,
-		expiresAt: now.Add(time.Hour),
-	}
-	store.mu.Unlock()
-	store.put("lease", lease, now)
-	if _, err := store.consumeReport("lease", tenantCredentialLeaseReport{
-		Outcome: broker.LeaseUnauthorized, StatusCode: http.StatusUnauthorized,
-	}, now); err != nil {
-		t.Fatal(err)
-	}
-	if len(store.avoidances) != tenantCredentialLeaseMax {
-		t.Fatalf("avoidance count = %d, want cap %d", len(store.avoidances), tenantCredentialLeaseMax)
-	}
-	store.mu.Lock()
-	_, preserved := store.avoidances[tenantCredentialLeaseAvoidanceKey{
-		agentType: "codex", sessionID: "session-0",
-		provider: accounts.ProviderCodex, accountID: "account",
-	}]
-	newKey := tenantCredentialLeaseAvoidanceKey{
-		agentType: lease.agentType, sessionID: lease.sessionID,
-		sessionToken: lease.sessionToken, provider: lease.provider,
-		accountID:  lease.accountID,
-		credential: tenantCredentialLeaseCredentialKey(lease.credentialIdentity),
-	}
-	_, inserted := store.avoidances[newKey]
-	store.mu.Unlock()
-	if preserved || !inserted {
-		t.Fatalf("capacity eviction: oldest_preserved=%v inserted=%v", preserved, inserted)
-	}
-	input := tenantCredentialLeaseRequest{
-		Provider: string(account.Provider), AgentType: "codex",
-		SessionID: lease.sessionID, SessionToken: lease.sessionToken, Model: "gpt-5",
-	}
-	if _, avoided := store.avoidanceUntil(
-		input, account, tenantCredentialLeasePoolModel(account.Provider, input.Model), now,
-	); !avoided {
-		t.Fatal("capacity eviction lost the reporting capability's derived avoidance")
-	}
-}
-
-func TestTenantCredentialLeaseTenThousandDistinctSessionsRemainAvailableAndBounded(t *testing.T) {
-	if testing.Short() {
-		t.Skip("not with -short: ten thousand sessions")
-	}
-	t.Parallel()
-	now := time.Now()
-	store := newTenantCredentialLeaseStore()
-	account := tenantLeaseTestAccount("account-a", accounts.ProviderCodex)
-	for index := 0; index < 10_000; index++ {
-		input := tenantCredentialLeaseRequest{
-			Provider: string(account.Provider), AgentType: "codex",
-			SessionID: fmt.Sprintf("attacker-%d", index),
-		}
-		token, err := store.resolveSessionToken(input, account.Provider, now.Add(time.Duration(index)*time.Nanosecond))
-		if err != nil {
-			t.Fatalf("resolve %d: %v", index, err)
-		}
-		lease := tenantLeaseTestLease(account, "codex", input.SessionID, "gpt-5", now)
-		lease.sessionToken = token
-		store.put(fmt.Sprintf("lease-%d", index), lease, now)
-		if _, err := store.consumeReport(fmt.Sprintf("lease-%d", index), tenantCredentialLeaseReport{
-			Outcome: broker.LeaseRateLimited, StatusCode: http.StatusTooManyRequests,
-			RetryAt: now.Add(tenantCredentialLeaseReportMaxCooldown).UnixMilli(),
-		}, now.Add(time.Duration(index)*time.Nanosecond)); err != nil {
-			t.Fatalf("report %d: %v", index, err)
-		}
-	}
-
-	newToken, err := store.resolveSessionToken(tenantCredentialLeaseRequest{
-		Provider: string(account.Provider), AgentType: "codex", SessionID: "victim",
-	}, account.Provider, now.Add(time.Second))
-	if err != nil || newToken == "" {
-		t.Fatalf("avoidance flood denied new capability: token=%q err=%v", newToken, err)
-	}
-	accountB := tenantLeaseTestAccount("account-b", accounts.ProviderCodex)
-	server := tenantLeaseTestServer(account, accountB)
-	issue := func() (string, string) {
-		response := httptest.NewRecorder()
-		store.handleIssue(
-			server, tenant.Tenant{ID: "team"}, response,
-			httptest.NewRequest(http.MethodPost, "/_subrouter/leases", strings.NewReader(fmt.Sprintf(
-				`{"provider":"codex","agentType":"codex","sessionId":"victim","sessionToken":%q,"model":"gpt-5"}`,
-				newToken,
-			))),
-		)
-		if response.Code != http.StatusOK {
-			t.Fatalf("victim issue status=%d body=%s", response.Code, response.Body.String())
-		}
-		var body struct {
-			Lease struct {
-				LeaseID   string `json:"leaseId"`
-				AccountID string `json:"accountId"`
-			} `json:"lease"`
-		}
-		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+	store := func(token string) {
+		folder := filepath.Join(registry.Dir(team.ID), "codex", "accounts")
+		body, _ := json.Marshal(map[string]any{"email": "ann@example.com", "provider": "codex", "addedAt": "2026-01-01T00:00:00Z",
+			"auth": map[string]any{"auth_mode": "chatgpt", "tokens": map[string]string{"access_token": token, "refresh_token": "r-" + token}}})
+		if err := errors.Join(os.MkdirAll(folder, 0o700), os.WriteFile(filepath.Join(folder, "ann_at_example.com.json"), body, 0o600)); err != nil {
 			t.Fatal(err)
 		}
-		return body.Lease.LeaseID, body.Lease.AccountID
 	}
-	firstLease, firstAccount := issue()
-	reportResponse := httptest.NewRecorder()
-	store.handleReport(server, reportResponse, httptest.NewRequest(
-		http.MethodPost, "/_subrouter/leases/"+firstLease+"/events",
-		strings.NewReader(`{"outcome":"rate_limited","statusCode":429,"retryAt":9999999999999}`),
-	))
-	if reportResponse.Code != http.StatusNoContent {
-		t.Fatalf("victim report status=%d body=%s", reportResponse.Code, reportResponse.Body.String())
+	store("first")
+	handler := (&MultiTenant{Base: base, Registry: registry, Enabled: true}).Handler(base.Handler())
+	client := borrower(t, key, handler)
+	ask := broker.LeaseRequest{Provider: accounts.ProviderCodex, SessionID: "chat"}
+	lent, err := client.Lease(t.Context(), ask)
+	if err != nil {
+		t.Fatal(err)
 	}
-	_, secondAccount := issue()
-	if secondAccount == firstAccount {
-		t.Fatalf("victim did not fail over under full occupancy: account=%s", firstAccount)
-	}
-	store.mu.Lock()
-	sessionCount := len(store.sessions)
-	avoidanceCount := len(store.avoidances)
-	store.mu.Unlock()
-	if sessionCount != tenantCredentialLeaseMax || avoidanceCount != tenantCredentialLeaseMax {
-		t.Fatalf("bounded state: sessions=%d avoidances=%d", sessionCount, avoidanceCount)
-	}
-}
-
-func TestTenantCredentialLeaseCapacityWithOnlyActiveLeasesStillIssues(t *testing.T) {
-	now := time.Now()
-	store := newTenantCredentialLeaseStore()
-	store.mu.Lock()
-	for index := 0; index < tenantCredentialLeaseMax; index++ {
-		store.sessions[fmt.Sprintf("active-%d", index)] = tenantCredentialLeaseSession{
-			agentType: "codex", sessionID: fmt.Sprintf("active-%d", index),
-			provider: accounts.ProviderCodex, expiresAt: now.Add(time.Minute),
+	for until := time.Now().Add(5 * time.Second); reads.Load() == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatal("a loan was made, and nobody read the usage of its account")
 		}
 	}
-	store.mu.Unlock()
-	token, err := store.resolveSessionToken(tenantCredentialLeaseRequest{
-		Provider: string(accounts.ProviderCodex), AgentType: "codex", SessionID: "new",
-	}, accounts.ProviderCodex, now)
-	if err != nil || token == "" {
-		t.Fatalf("active occupancy blocked issue: token=%q err=%v", token, err)
-	}
-	store.mu.Lock()
-	count := len(store.sessions)
-	store.mu.Unlock()
-	if count != tenantCredentialLeaseMax {
-		t.Fatalf("session count=%d, want cap=%d", count, tenantCredentialLeaseMax)
-	}
-}
-
-func TestTenantCredentialLeaseConcurrentCapacityFloodDoesNotBlockVictimOrScheduler(t *testing.T) {
-	if testing.Short() {
-		t.Skip("not with -short: ten thousand sessions")
-	}
-	t.Parallel()
-	now := time.Now()
-	accountA := tenantLeaseTestAccount("account-a", accounts.ProviderCodex)
-	accountB := tenantLeaseTestAccount("account-b", accounts.ProviderCodex)
-	server := tenantLeaseTestServer(accountA, accountB)
-	store := newTenantCredentialLeaseStore()
-	start := make(chan struct{})
-	errs := make(chan error, 16)
-	var wg sync.WaitGroup
-	for worker := 0; worker < 4; worker++ {
-		wg.Add(1)
-		go func(worker int) {
-			defer wg.Done()
-			<-start
-			for index := 0; index < 1500; index++ {
-				sessionID := fmt.Sprintf("flood-%d-%d", worker, index)
-				token, err := store.resolveSessionToken(tenantCredentialLeaseRequest{
-					Provider: string(accountA.Provider), AgentType: "codex", SessionID: sessionID,
-				}, accountA.Provider, now)
-				if err != nil {
-					errs <- err
-					return
-				}
-				leaseID := fmt.Sprintf("flood-lease-%d-%d", worker, index)
-				lease := tenantLeaseTestLease(accountA, "codex", sessionID, "gpt-5", now)
-				lease.sessionToken = token
-				store.put(leaseID, lease, now)
-				if _, err := store.consumeReport(leaseID, tenantCredentialLeaseReport{
-					Outcome: broker.LeaseRateLimited, StatusCode: http.StatusTooManyRequests,
-				}, now); err != nil {
-					errs <- err
-					return
-				}
-			}
-		}(worker)
-	}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		<-start
-		for index := 0; index < 200; index++ {
-			server.SchedulerRef.MarkExhaustedUntil(
-				accountA.Provider, accountA.ID, "gpt-5", time.Now().Add(time.Minute),
-			)
-		}
-	}()
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		<-start
-		for index := 0; index < 100; index++ {
-			response := httptest.NewRecorder()
-			store.handleIssue(
-				server, tenant.Tenant{ID: "team"}, response,
-				httptest.NewRequest(http.MethodPost, "/_subrouter/leases", strings.NewReader(fmt.Sprintf(
-					`{"provider":"codex","agentType":"codex","sessionId":"victim-%d","model":"gpt-5"}`,
-					index,
-				))),
-			)
-			if response.Code != http.StatusOK {
-				errs <- fmt.Errorf("victim issue %d: status=%d body=%s", index, response.Code, response.Body.String())
-				return
-			}
-		}
-	}()
-	close(start)
-	wg.Wait()
-	close(errs)
-	for err := range errs {
+	if err := client.Report(t.Context(), lent.ID, broker.LeaseReport{Outcome: broker.LeaseUnauthorized, StatusCode: http.StatusUnauthorized}); err != nil {
 		t.Fatal(err)
 	}
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	if len(store.sessions) > tenantCredentialLeaseMax ||
-		len(store.leases) > tenantCredentialLeaseMax ||
-		len(store.avoidances) > tenantCredentialLeaseMax {
-		t.Fatalf("unbounded state: sessions=%d leases=%d avoidances=%d", len(store.sessions), len(store.leases), len(store.avoidances))
+	if _, err := client.Lease(t.Context(), ask); refusedLoan(t, err) == 0 {
+		t.Error("a refusal names no time to come again")
 	}
-}
-
-func TestQwenAnthropicLeaseSelectionUsesSharedTokenPlanScores(t *testing.T) {
-	const model = "qwen3.7-plus"
-	available := []accounts.Account{
-		{ID: "qwen-token:a-cooked", Provider: accounts.ProviderQwenAnthropic, AuthMode: accounts.AuthModeAPIKey, Token: "cooked"},
-		{ID: "qwen-token:z-healthy", Provider: accounts.ProviderQwenAnthropic, AuthMode: accounts.AuthModeAPIKey, Token: "healthy"},
-	}
-	scheduler := selectacct.NewScheduler([]selectacct.Score{
-		{AccountID: "qwen-token:a-cooked", Provider: accounts.ProviderQwenToken, Headroom: 1, ShortHeadroom: 1},
-		{AccountID: "qwen-token:z-healthy", Provider: accounts.ProviderQwenToken, Headroom: 1, ShortHeadroom: 1},
-	})
-	schedulerRef := selectacct.NewSchedulerRef(scheduler)
-	schedulerRef.MarkExhaustedUntil(accounts.ProviderQwenToken, "qwen-token:a-cooked", model, time.Now().Add(time.Hour))
-	server := &Server{SchedulerRef: schedulerRef}
-
-	for _, testCase := range []struct {
-		name      string
-		configure func(*testing.T, *Server, *tenantCredentialLeaseRequest)
-	}{
-		{name: "scheduler"},
-		{
-			name: "preferred cooked account",
-			configure: func(_ *testing.T, _ *Server, input *tenantCredentialLeaseRequest) {
-				input.PreferAccountID = "qwen-token:a-cooked"
-			},
-		},
-		{
-			name: "sticky cooked account",
-			configure: func(t *testing.T, server *Server, input *tenantCredentialLeaseRequest) {
-				sessions, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := sessions.Put(string(accounts.ProviderQwenAnthropic), input.SessionID, "qwen-token:a-cooked", ""); err != nil {
-					t.Fatal(err)
-				}
-				server.Sessions = sessions
-			},
-		},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			copyServer := *server
-			input := tenantCredentialLeaseRequest{
-				Provider:  string(accounts.ProviderQwenAnthropic),
-				SessionID: "session-a", Model: model,
-			}
-			if testCase.configure != nil {
-				testCase.configure(t, &copyServer, &input)
-			}
-			picked, done, err := pickTenantCredentialLeaseAccount(newTenantCredentialLeaseStore(), &copyServer, available, nil, input)
-			done()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if picked.ID != "qwen-token:z-healthy" {
-				t.Fatalf("picked %q, want healthy shared Token Plan account", picked.ID)
-			}
-		})
-	}
-}
-
-func TestQwenAnthropicLeasePublicationHonorsSharedTokenPlanCooldown(t *testing.T) {
-	const model = "qwen3.7-plus"
-	now := time.Now()
-	account := accounts.Account{
-		ID: "qwen-token:cooked", Provider: accounts.ProviderQwenAnthropic,
-		AuthMode: accounts.AuthModeAPIKey, Token: "key",
-	}
-	schedulerRef := selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{{
-		AccountID: account.ID, Provider: accounts.ProviderQwenToken,
-		Headroom: 1, ShortHeadroom: 1,
-	}}))
-	schedulerRef.MarkExhaustedUntil(accounts.ProviderQwenToken, account.ID, model, now.Add(time.Hour))
-	store := newTenantCredentialLeaseStore()
-	lease := tenantLeaseTestLease(account, string(accounts.ProviderQwenAnthropic), "session-a", model, now)
-	lease.authMode = accounts.AuthModeAPIKey
-	lease.model = model
-
-	until, avoided := store.putIfEligible("lease", lease, now, schedulerRef)
-	if !avoided || until.Before(now.Add(50*time.Minute)) {
-		t.Fatalf("publication guard: avoided=%v until=%v", avoided, until)
-	}
-	if _, ok := store.get("lease", now); ok {
-		t.Fatal("published a lease for a shared Token Plan account under cooldown")
-	}
-}
-
-func TestQwenLeaseAvoidanceUsesSharedTokenPlanIdentityAcrossProtocols(t *testing.T) {
-	now := time.Now()
-	store := newTenantCredentialLeaseStore()
-	input := tenantCredentialLeaseRequest{
-		Provider:  string(accounts.ProviderQwenAnthropic),
-		SessionID: "session-a",
-		Model:     "qwen3.7-plus",
-	}
-	token, err := store.resolveSessionToken(input, accounts.ProviderQwenAnthropic, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	input.SessionToken = token
-	account := accounts.Account{
-		ID: "qwen-token:shared", Provider: accounts.ProviderQwenToken,
-		AuthMode: accounts.AuthModeAPIKey, Token: "key",
-	}
-	lease := tenantLeaseTestLease(account, tenantCredentialLeaseAgentType(input, accounts.ProviderQwenAnthropic), input.SessionID, input.Model, now)
-	// Model the requested transport alias exactly as the issue path receives it;
-	// internal quota identity must canonicalize it before report and lookup.
-	lease.provider = accounts.ProviderQwenAnthropic
-	lease.sessionToken = token
-	store.put("lease", lease, now)
-	if _, err := store.consumeReport("lease", tenantCredentialLeaseReport{
-		Outcome: broker.LeaseRateLimited, StatusCode: http.StatusTooManyRequests,
-		Scope: broker.LeaseCooldownQuota,
-	}, now); err != nil {
-		t.Fatal(err)
-	}
-	pool := tenantCredentialLeasePoolModel(accounts.ProviderQwenToken, input.Model)
-	if _, avoided := store.avoidanceUntil(input, account, pool, now); !avoided {
-		t.Fatal("Qwen Anthropic report did not cool the shared Token Plan account")
-	}
-
-	canonical := input
-	canonical.Provider = string(accounts.ProviderQwenToken)
-	canonicalToken, err := store.resolveSessionToken(canonical, accounts.ProviderQwenToken, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if canonicalToken != token {
-		t.Fatal("Qwen protocol alias did not retain the session capability")
-	}
-	canonical.SessionToken = canonicalToken
-	if _, avoided := store.avoidanceUntil(canonical, account, pool, now); !avoided {
-		t.Fatal("Qwen Token report lookup did not share the alias cooldown")
-	}
-	other := account
-	other.ID = "qwen-token:other"
-	if _, avoided := store.avoidanceUntil(canonical, other, pool, now); avoided {
-		t.Fatal("shared-provider cooldown leaked to another account")
-	}
-}
-
-func TestTenantCredentialLeaseSessionCountsAreProviderScoped(t *testing.T) {
-	const sharedID = "shared@example.com"
-	shared := accounts.Account{
-		ID: sharedID, Provider: accounts.ProviderCodex,
-		AuthMode: accounts.AuthModeAPIKey, Token: "shared-key",
-	}
-	other := accounts.Account{
-		ID: "z-other@example.com", Provider: accounts.ProviderCodex,
-		AuthMode: accounts.AuthModeAPIKey, Token: "other-key",
-	}
-	server := tenantLeaseTestServer(shared, other)
-	sessions, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := sessions.Put("claude", "claude-session", sharedID, ""); err != nil {
-		t.Fatal(err)
-	}
-	server.Sessions = sessions
-
-	picked, done, err := pickTenantCredentialLeaseAccount(newTenantCredentialLeaseStore(), server, []accounts.Account{shared, other}, nil, tenantCredentialLeaseRequest{
-		Provider: string(accounts.ProviderCodex), AgentType: "codex",
-		SessionID: "new-codex-session", Model: "gpt-5",
-	})
-	done()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if picked.ID != sharedID {
-		t.Fatalf("Claude session count damped same-ID Codex account: picked %q, want %q", picked.ID, sharedID)
+	store("second")
+	reload := doProxyRequest(t, handler, "/t/"+key+"/_subrouter/reload-accounts", "")
+	if lent, err = client.Lease(t.Context(), ask); err != nil || lent.Account.Token != "second" {
+		t.Errorf("after a new sign-in (%d %s) the loan is of %q, %v", reload.Code, reload.Body.String(), lent.Account.Token, err)
 	}
 }

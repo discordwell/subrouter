@@ -341,7 +341,7 @@ func TestIdempotentSessionLeaseReplacesLeaseAfterTerminalAccountFailure(t *testi
 		AuthMode:       accounts.AuthModeOAuth,
 		Model:          model,
 		ProxyBaseURL:   "http://subrouter:31415",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -413,7 +413,7 @@ func TestSessionLeaseRollsBackWhenStickyAssignmentCannotPersist(t *testing.T) {
 		AuthMode:       accounts.AuthModeOAuth,
 		Model:          model,
 		ProxyBaseURL:   "http://subrouter:31415",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,7 +484,7 @@ func TestSessionLeaseDoesNotOverwriteConcurrentAssignmentMove(t *testing.T) {
 		AuthMode:       accounts.AuthModeOAuth,
 		Model:          model,
 		ProxyBaseURL:   "http://subrouter:31415",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1365,7 +1365,7 @@ func TestSessionLeaseDoesNotUseClaudeFallbackWhenAssignedAccountIsGone(t *testin
 		AuthMode:       accounts.AuthModeOAuth,
 		Model:          "claude-fable-5",
 		ProxyBaseURL:   "http://subrouter:31415",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1395,11 +1395,11 @@ func TestSessionLeaseExpiryRejectsBrokerToken(t *testing.T) {
 	store := newSessionLeaseStore()
 	store.now = func() time.Time { return now }
 	store.ttl = time.Minute
-	lease, err := store.put(sessionLease{ScopeKey: "scope", SessionKey: "session", Provider: accounts.ProviderCodex})
+	lease, err := store.put(sessionLease{ScopeKey: "scope", SessionKey: "session", Provider: accounts.ProviderCodex}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := store.put(sessionLease{ScopeKey: "other-scope", SessionKey: "other-session", Provider: accounts.ProviderCodex})
+	other, err := store.put(sessionLease{ScopeKey: "other-scope", SessionKey: "other-session", Provider: accounts.ProviderCodex}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1418,7 +1418,7 @@ func TestSessionLeaseReplacementCallbackDoesNotBlockStore(t *testing.T) {
 	store := newSessionLeaseStore()
 	original, err := store.put(sessionLease{
 		ScopeKey: "blocked-scope", SessionKey: "session", Provider: accounts.ProviderCodex, AccountID: "original",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1426,7 +1426,7 @@ func TestSessionLeaseReplacementCallbackDoesNotBlockStore(t *testing.T) {
 	release := make(chan struct{})
 	replaced := make(chan error, 1)
 	go func() {
-		_, _, replaceErr := store.putReplacingAccountAfter(sessionLease{
+		_, replaceErr := store.put(sessionLease{
 			ScopeKey: "blocked-scope", SessionKey: "session", Provider: accounts.ProviderCodex, AccountID: "replacement",
 		}, func() error {
 			close(entered)
@@ -1471,7 +1471,7 @@ func TestSessionLeaseReplacementCallbackDoesNotBlockStore(t *testing.T) {
 	go func() {
 		_, putErr := store.put(sessionLease{
 			ScopeKey: "unrelated-scope", SessionKey: "other", Provider: accounts.ProviderCodex, AccountID: "other",
-		})
+		}, nil)
 		unrelated <- putErr
 	}()
 	select {
@@ -1493,12 +1493,12 @@ func TestSessionLeaseReplacementCallbackFailurePreservesExistingLease(t *testing
 	store := newSessionLeaseStore()
 	original, err := store.put(sessionLease{
 		ScopeKey: "scope", SessionKey: "session", Provider: accounts.ProviderCodex, AccountID: "original",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantErr := errors.New("sticky persistence failed")
-	if _, _, err := store.putReplacingAccountAfter(sessionLease{
+	if _, err := store.put(sessionLease{
 		ScopeKey: "scope", SessionKey: "session", Provider: accounts.ProviderCodex, AccountID: "replacement",
 	}, func() error { return wantErr }); !errors.Is(err, wantErr) {
 		t.Fatalf("replacement error = %v, want %v", err, wantErr)
@@ -1513,19 +1513,19 @@ func TestSessionLeaseIdenticalReplacementIsIdempotent(t *testing.T) {
 	store := newSessionLeaseStore()
 	original, err := store.put(sessionLease{
 		ScopeKey: "scope", SessionKey: "session", Provider: accounts.ProviderCodex, AccountID: "account",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	callbackCalled := false
-	got, created, err := store.putReplacingAccountAfter(sessionLease{
+	got, err := store.put(sessionLease{
 		ScopeKey: "scope", SessionKey: "session", Provider: accounts.ProviderCodex, AccountID: "account",
 	}, func() error {
 		callbackCalled = true
 		return errors.New("stale compare-and-swap")
 	})
-	if err != nil || created || got.ID != original.ID {
-		t.Fatalf("identical replacement = lease %+v, created %v, error %v", got, created, err)
+	if err != nil || got.ID != original.ID {
+		t.Fatalf("identical replacement = lease %+v, error %v", got, err)
 	}
 	if callbackCalled {
 		t.Fatal("identical replacement replayed persistence after the lease was already installed")
@@ -1539,10 +1539,10 @@ func TestSessionLeaseReplacementRefreshesTokenAfterLongPersistence(t *testing.T)
 	store.ttl = time.Minute
 	if _, err := store.put(sessionLease{
 		ScopeKey: "scope", SessionKey: "session", Provider: accounts.ProviderCodex, AccountID: "original",
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
-	replacement, _, err := store.putReplacingAccountAfter(sessionLease{
+	replacement, err := store.put(sessionLease{
 		ScopeKey: "scope", SessionKey: "session", Provider: accounts.ProviderCodex, AccountID: "replacement",
 	}, func() error {
 		now = now.Add(2 * time.Minute)
@@ -1576,7 +1576,7 @@ func TestSessionLeaseRenewalRotatesSafelyAndPreservesScope(t *testing.T) {
 		AuthMode:       accounts.AuthModeOAuth,
 		Model:          "gpt-5.4",
 		ProxyBaseURL:   "http://subrouter:31415",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1669,7 +1669,7 @@ func TestConcurrentSessionLeaseRenewalsReturnOneCurrentToken(t *testing.T) {
 		SessionKey:   "session",
 		Provider:     accounts.ProviderCodex,
 		ProxyBaseURL: "http://subrouter:31415",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

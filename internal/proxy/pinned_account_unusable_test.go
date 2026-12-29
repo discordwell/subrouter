@@ -234,7 +234,7 @@ func TestLeasedRequestOnADeadCredentialIsNotAFinal403(t *testing.T) {
 		AccountID:  "cooked@example.com",
 		AuthMode:   accounts.AuthModeOAuth,
 		Model:      "claude-sonnet-4-5",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

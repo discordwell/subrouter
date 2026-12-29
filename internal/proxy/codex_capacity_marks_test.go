@@ -487,7 +487,7 @@ func TestCodexWebSocketSessionLeavesPersistentlySheddingAccountWithoutModelHeade
 					return []string{failed}
 				}
 				return []string{done}
-			}), []accounts.Account{login("a"), login("b")}, scored("a", 0.8), scored("b", 0.8))
+			}), []accounts.Account{codexLogin("a"), codexLogin("b")}, scored("a", 0.8), scored("b", 0.8))
 			var turns []string
 			for range strings.Fields(c.turns) {
 				// Codex names no model when it opens a socket.
