@@ -92,16 +92,6 @@ func TestEveryDaemonSaysWhereAChatIsAndWhy(t *testing.T) {
 	if views := p.a.askedOf(t, "00000000"); len(views.Chats) != 0 || len(views.Unread) != 0 {
 		t.Errorf("a chat that nobody knows: %+v", views)
 	}
-	// What the chat shows of that: where it is, how the account stands, and where it was. Nobody else is asked for it.
-	p.b.back.Close()
-	line := p.a.lineOf(t, "claude", askedChat)
-	if line.Account != "ann" || line.On != "" || line.Row == nil || line.Row.ID != "ann" || len(line.Row.Windows) == 0 ||
-		line.From.Account != "bee" || line.From.On != "b" || line.Before == nil || line.Before.ID != "bee" {
-		t.Errorf("the line of the chat: %+v\n%+v\n%+v", line.Chosen, line.Row, line.Before)
-	}
-	if line := p.a.lineOf(t, "codex", askedChat); line.Account != "" {
-		t.Errorf("a chat of another agent has the same id: %+v", line.Chosen)
-	}
 }
 
 // The daemon that chose knows why. One that was only told says where the chat is,
@@ -155,6 +145,17 @@ func TestWhoeverChoseKnowsMost(t *testing.T) {
 	p.b.back.Close()
 	if views := p.a.askedOf(t, askedChat); len(views.Chats) != 1 || views.Chats[0].Account != "bee" || views.Chats[0].On != "b" || views.Unread["b"] == "" {
 		t.Errorf("with the box silent: %+v", views)
+	}
+
+	// What the chat shows under its prompt: where it is, how that account stands, and where it was. Nobody else is asked for it.
+	choose(a, "ann", "", "ann is next", false)
+	line := p.a.lineOf(t, "claude", askedChat)
+	if line.Account != "ann" || line.On != "" || line.Row == nil || line.Row.ID != "ann" || len(line.Row.Windows) == 0 ||
+		line.From.Account != "bee" || line.From.On != "b" || line.Before == nil || line.Before.ID != "bee" {
+		t.Errorf("the line of the chat: %+v\n%+v\n%+v", line.Chosen, line.Row, line.Before)
+	}
+	if line := p.a.lineOf(t, "codex", askedChat); line.Account != "" {
+		t.Errorf("a chat of another agent has the same id: %+v", line.Chosen)
 	}
 }
 

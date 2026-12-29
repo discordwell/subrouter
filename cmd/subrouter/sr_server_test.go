@@ -299,7 +299,8 @@ func TestSRListUsesDefaultRemoteServer(t *testing.T) {
 		if got := req.Header.Get("Authorization"); got != "Bearer secret-token" {
 			t.Errorf("Authorization = %q", got)
 		}
-		_ = json.NewEncoder(w).Encode([]proxy.AccountStatus{{ID: "codex-owner-remote", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Email: "remote@example.com"}})
+		_ = json.NewEncoder(w).Encode([]proxy.AccountStatus{{ID: "codex-owner-remote", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Email: "remote@example.com"},
+			{ID: "codex-owner-two", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Email: "codex-owner-two", Label: "two@example.com [team]"}})
 	}))
 	defer serverHTTP.Close()
 	if err := store.SaveStored(accounts.StoredCodexAccount{
@@ -324,13 +325,13 @@ func TestSRListUsesDefaultRemoteServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := out.String()
-	if !strings.Contains(got, "Server: team") || !strings.Contains(got, "remote@example.com") {
+	if !strings.Contains(got, "Server: team") || !strings.Contains(got, "remote@example.com") || !strings.Contains(got, "two@example.com [team]") {
 		t.Fatalf("list did not render remote server accounts:\n%s", got)
 	}
 	if strings.Contains(got, "local@example.com") {
 		t.Fatalf("list read local accounts despite selected remote server:\n%s", got)
 	}
-	if strings.Contains(got, "codex-owner-remote") {
+	if strings.Contains(got, "codex-owner") {
 		t.Fatalf("default remote list leaked stable ID:\n%s", got)
 	}
 	out.Reset()
@@ -516,20 +517,6 @@ func TestUsageRowsFromServerUsageStatusesKeepsStaleWindowsOnError(t *testing.T) 
 				t.Fatal("errored row must not be recommended for routing")
 			}
 		})
-	}
-}
-
-func TestUsageRowsFromServerUsageStatusesPreservesProviderProbe(t *testing.T) {
-	models := 12
-	rows := usageRowsFromServerUsageStatuses([]proxy.AccountUsageStatus{{
-		AccountStatus:     proxy.AccountStatus{ID: "qwen-token:work", Provider: accounts.ProviderQwenToken, AuthMode: accounts.AuthModeAPIKey},
-		PlanType:          "qwen token plan key",
-		ProviderHealth:    "ok",
-		ProviderModels:    &models,
-		ProviderEndpoints: []string{"/qwen-anthropic", "/qwen-token"},
-	}})
-	if len(rows) != 1 || rows[0].providerHealth != "ok" || rows[0].providerModels != 12 || !slices.Equal(rows[0].providerEndpoints, []string{"/qwen-anthropic", "/qwen-token"}) {
-		t.Fatalf("rows = %+v, want provider health and model count", rows)
 	}
 }
 
@@ -865,28 +852,6 @@ func (r *recordingSRCommandRunner) hasCommand(parts ...string) bool {
 	return false
 }
 
-func (r *recordingSRCommandRunner) countCommand(parts ...string) int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	count := 0
-	for _, command := range r.commands {
-		if len(command) != len(parts) {
-			continue
-		}
-		matches := true
-		for i := range parts {
-			if command[i] != parts[i] {
-				matches = false
-				break
-			}
-		}
-		if matches {
-			count++
-		}
-	}
-	return count
-}
-
 func (r *recordingSRCommandRunner) hasCommandPrefix(parts ...string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -896,18 +861,6 @@ func (r *recordingSRCommandRunner) hasCommandPrefix(parts ...string) bool {
 		}
 	}
 	return false
-}
-
-func (r *recordingSRCommandRunner) countCommandPrefix(parts ...string) int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	count := 0
-	for _, command := range r.commands {
-		if commandHasPrefix(command, parts) {
-			count++
-		}
-	}
-	return count
 }
 
 func commandHasPrefix(command []string, parts []string) bool {

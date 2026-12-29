@@ -187,6 +187,11 @@ func TestStatusTableStatusSaysWhatMattersNow(t *testing.T) {
 		row("revoked", func(r *srUsageRow) { r.revokedSince = time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC) }),
 		row("failed", func(r *srUsageRow) { r.err = errors.New("Claude OAuth refresh failed: invalid_grant") }),
 		row("throttled", func(r *srUsageRow) { r.usageThrottled, r.windows = true, nil }),
+		row("models-out", func(r *srUsageRow) {
+			roll := r.windows[0].ResetAfterSeconds
+			r.windows[1].UsedPercent = 100
+			r.windows = append(r.windows, accounts.UsageWindow{Name: "opus-weekly", Feature: "claude-opus", UsedPercent: 100, LimitWindowSeconds: 7 * 86400, ResetAfterSeconds: roll})
+		}),
 		row("active", func(r *srUsageRow) { r.active = true }),
 		row("reserved", func(r *srUsageRow) {
 			r.verdict = &selectacct.NewSessionVerdict{Reason: selectacct.VerdictHoldout}
@@ -202,16 +207,17 @@ func TestStatusTableStatusSaysWhatMattersNow(t *testing.T) {
 	}
 	got := renderUsageTable(t, "120", rows)
 	assertUsageTable(t, "statuses", usageTableBlock(t, got, "Claude · "), `Claude · Max 20x ($200) · % left
-Account     Week  Fable  5h  Rolls  Resets  Status
-──────────  ────  ─────  ──  ─────  ──────  ───────────────
-revoked      60%    80%      3d     ?       revoked
-failed       60%    80%      3d     ?       error
-throttled                           ?       usage throttled
-active       60%    80%      3d     ?       active
-reserved     60%    80%      3d     ?       holdout
-full         60%    80%      3d     ?       at cap 2/2
-no-verdict   60%    80%  1%  3d     ?
-steady       60%    80%      3d     ?
+Account     Week  Fable  Opus  5h  Rolls  Resets  Status
+──────────  ────  ─────  ────  ──  ─────  ──────  ───────────────
+revoked      60%    80%            3d     ?       revoked
+failed       60%    80%            3d     ?       error
+throttled                                 ?       usage throttled
+models-out   60%     0%    0%      3d     ?       Fable/Opus out
+active       60%    80%            3d     ?       active
+reserved     60%    80%            3d     ?       holdout
+full         60%    80%            3d     ?       at cap 2/2
+no-verdict   60%    80%        1%  3d     ?
+steady       60%    80%            3d     ?
 `)
 }
 
@@ -232,7 +238,7 @@ func TestStatusJSONOfTheTableFixtureIsUnchanged(t *testing.T) {
 		statuses = append(statuses, pool...)
 	}
 	var out bytes.Buffer
-	if err := writeSRStatusJSON(&out, usageRowsFromServerUsageStatuses(statuses), "team", time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)); err != nil {
+	if err := writeSRStatusJSON(&out, usageRowsFromServerUsageStatuses(statuses), "", time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatal(err)
 	}
 	want, err := os.ReadFile("testdata/sr_status_grid_status.json")

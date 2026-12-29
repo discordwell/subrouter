@@ -2987,6 +2987,7 @@ func usageGridColumnsForRows(out io.Writer, numbered bool, rows []srUsageRow) []
 
 	extra := termWidth - usageGridWidth(columns)
 	if extra <= 0 {
+		shrinkUsageGridColumnsToFit(columns, termWidth, []string{"Pick", "Plan", "Account", "State"})
 		return columns
 	}
 	extra = widenUsageGridColumnForRows(columns, rows, "Plan", extra, 16)

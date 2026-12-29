@@ -40,6 +40,11 @@ func TestSRStatusAccountStateMapping(t *testing.T) {
 		{"active and cooked", srStatusCodexRow(0, 100), func(r *srUsageRow) { r.active = true }, srStatusStateCooked},
 		{"cooked, and a read that failed", srStatusCodexRow(0, 100), func(r *srUsageRow) { r.err = errors.New("x") }, srStatusStateError},
 		{"throttled", srStatusCodexRow(10, 20), func(r *srUsageRow) { r.usageThrottled, r.windows = true, nil }, srStatusStateThrottled},
+		{"spent, and a read that was throttled", srStatusCodexRow(0, 100), func(r *srUsageRow) { r.usageThrottled = true }, srStatusStateCooked},
+		{"only a model's 5h is out", srStatusCodexRow(0, 20), func(r *srUsageRow) {
+			r.windows = append(r.windows, accounts.UsageWindow{Name: "GPT-6/primary", Feature: "GPT-6", UsedPercent: 100, LimitWindowSeconds: 5 * 3600, ResetAfterSeconds: 3600})
+			r.tempCooked, _ = tempCookedFromWindows(r.windows)
+		}, srStatusStateReady},
 		{"a bad key", key, func(r *srUsageRow) { r.providerHealth = "bad key" }, srStatusStateError},
 		{"a spent key", key, func(r *srUsageRow) { r.quotaStatus = "exhausted" }, srStatusStateCooked},
 	} {

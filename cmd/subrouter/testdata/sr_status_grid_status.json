@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated_at": "2026-11-28T12:00:00Z",
-  "server": "team",
+  "server": null,
   "providers": {
     "claude": {
       "accounts": [

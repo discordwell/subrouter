@@ -12,9 +12,8 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 )
 
-// `sr reset` has the daemon redeem and never does so itself: only the daemon knows which claim is under way and keeps a record. (Until
-// 2026-12-28 it redeemed at OpenAI by itself where no box was named.) On this machine any dial but to the daemon fails the test. An
-// option holds wherever it stands: `sr reset <email> --dry-run` once spent a credit.
+// `sr reset` has the daemon redeem and never does so itself: only the daemon knows which claim is under way and keeps a record. On this
+// machine any dial but to the daemon fails the test. An option holds wherever it stands: one after the name must not spend a credit.
 func TestResetHasTheDaemonRedeem(t *testing.T) {
 	const alice, bob = "email=alice%40example.com", "email=bob%40example.com"
 	for _, test := range []struct {
