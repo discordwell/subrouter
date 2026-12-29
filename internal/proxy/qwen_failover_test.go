@@ -17,10 +17,11 @@ import (
 )
 
 // When an account cannot take a turn, the next one of its provider does, and it may be of another kind: a key and a login of
-// Codex or of Grok have addresses and headers of their own. The chat lives where its turn was answered whole, and stays where
-// it was when the next account fails too, or when somebody has given it another place meanwhile. A plan that is spent is so
-// for each model and at both doors of Qwen's plan. One that lacks a model serves the others, one with too many turns at once is
-// good for the next chat, and when a provider has no room for anybody the turn waits for its own account.
+// Codex or of Grok have addresses and headers of their own. The chat lives where its turn was answered whole. It stays where it
+// was when the next account fails too, or when somebody has given it another place meanwhile, and goes on elsewhere when its
+// account is here no more. A plan that is spent is so for each model and at both doors of Qwen's plan. One that lacks a model
+// serves the others, one with too many turns at once is good for the next chat, and when a provider has no room for anybody the
+// turn waits for its own account.
 //
 // What each provider's words mean has internal/providers, and what each vendor does to a key what-each-answer-does-to-a-turn-by-key.
 func TestTheNextAccountOfAProviderTakesTheTurn(t *testing.T) {
@@ -37,6 +38,7 @@ func TestTheNextAccountOfAProviderTakesTheTurn(t *testing.T) {
 		says    string // what the first account answers. The others serve
 		next    string // what the second one answers, if not that. "breaks off": half of an answer
 		asks    string // the account that the client names
+		gone    bool   // the account that the chat had is here no more
 		moved   bool   // while the answer comes, somebody gives the chat another place
 		asked   string // who was asked, and where
 		lives   string
@@ -53,6 +55,7 @@ func TestTheNextAccountOfAProviderTakesTheTurn(t *testing.T) {
 		{name: "a plan lacks the model", of: "kimi", has: "l1 l2", door: "/kimi/v1/messages", says: lacks, asked: "l1/key/v1/messages l2/key/v1/messages", lives: "l2", then: "/kimi/v1/messages", by: "l1"},
 		{name: "too many turns at once", of: "kimi", has: "l1 l2", door: "/kimi/v1/messages", says: many, asked: "l1/key/v1/messages l2/key/v1/messages", lives: "l2", then: "/kimi/v1/messages", by: "l1"},
 		{name: "Kimi has no room for anybody", of: "kimi", has: "l1 l2", door: "/kimi/v1/messages", says: full, asked: "l1/key/v1/messages l1/key/v1/messages l1/key/v1/messages", lives: "l1", refused: true},
+		{name: "its account is here no more", of: "kimi", has: "l1 l2", gone: true, door: "/kimi/v1/messages", asked: "l1/key/v1/messages", lives: "l1"},
 		{name: "the next one fails", of: "qwen-token", has: "k1 k2", door: "/qwen-token" + chat, says: spent, next: fails, asked: "k1/key/v1/chat/completions k2/key/v1/chat/completions", lives: "k1", refused: true},
 		{name: "the next one breaks off", of: "qwen-token", has: "k1 k2", door: "/qwen-token" + chat, says: spent, next: "breaks off", asked: "k1/key/v1/chat/completions k2/key/v1/chat/completions", lives: "k1"},
 		{name: "the client names its account", of: "qwen-token", has: "k1 k2", door: "/qwen-token" + chat, says: spent, asks: "k1", asked: "k1/key/v1/chat/completions", lives: "k1", refused: true},
@@ -111,7 +114,11 @@ func TestTheNextAccountOfAProviderTakesTheTurn(t *testing.T) {
 					server.Accounts = append(server.Accounts, accounts.Account{ID: id, Provider: row.of, Token: id,
 						AuthMode: map[byte]accounts.AuthMode{'l': accounts.AuthModeOAuth, 'k': accounts.AuthModeAPIKey}[id[0]]})
 				}
-				if _, err := store.Put(agent, "chat", has[0], ""); err != nil {
+				first := has[0]
+				if row.gone {
+					first = "gone"
+				}
+				if _, err := store.Put(agent, "chat", first, ""); err != nil {
 					t.Fatal(err)
 				}
 				ask := func(door, chat, body string) string {
