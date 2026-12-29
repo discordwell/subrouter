@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -145,6 +146,21 @@ func TestHandlerSpillsSaturatedStickyAccountToFreeAccount(t *testing.T) {
 	if left := f.control.admittedSessionCounts(); len(left) != 0 {
 		t.Fatalf("chats that count as running after both turns ended: %v", left)
 	}
+	// The traffic page tells which chat fills the gates, by the beginning of its id.
+	if got := f.gates(t); len(got) != 1 || got[0].SessionPrefix != "session-" || got[0].Active+got[0].Queued != 0 || got[0].Peak != 1 || got[0].Served != 2 || got[0].Spilled != 1 || got[0].AccountHash != admissionAccountHash(other) {
+		t.Errorf("the chats at the gates are %+v", got)
+	}
+}
+
+func (f *admissionSpillFixture) gates(t *testing.T) []admissionSessionSnapshot {
+	t.Helper()
+	w := httptest.NewRecorder()
+	f.handler.ServeHTTP(w, requestFromHere(http.MethodGet, "http://subrouter.local/_subrouter/traffic", nil))
+	var page TrafficSnapshot
+	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
+		t.Fatalf("%v: %s", err, w.Body)
+	}
+	return page.Admission.Sessions
 }
 
 func TestHandlerFullAdmissionQueueAnswersWithRetryAfter(t *testing.T) {
@@ -168,6 +184,9 @@ func TestHandlerFullAdmissionQueueAnswersWithRetryAfter(t *testing.T) {
 	}
 	if got := f.lastUpstreamToken(); got != "" {
 		t.Fatalf("saturated pool reached upstream with %q", got)
+	}
+	if got := f.gates(t); len(got) != 1 || got[0].Blocked == 0 || got[0].Served != 0 {
+		t.Errorf("the chats at the gates are %+v, want one that was turned away", got)
 	}
 }
 

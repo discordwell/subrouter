@@ -381,10 +381,12 @@ func (c *socketRelay) noRoom(e codexEvent) error {
 		return nil
 	case c.turns.turnRetryable():
 		mark()
+		c.codexCapacity.count(triedThereAgain)
 		c.warn("codex websocket turn hit a capacity error; retrying in another region behind the open client socket")
 		return errCodexWebSocketTurnRetry
 	case kept:
 		if after, ok := c.stays(e, reason, size); ok {
+			c.codexCapacity.count(triedThereAgain)
 			return sendAgain{after: after}
 		}
 	case moves && c.codexOverloadWebSocketReroute(c.agent, c.session, c.account.ID, model, tier, e.body):

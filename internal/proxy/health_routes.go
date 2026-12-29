@@ -3,6 +3,7 @@ package proxy
 import (
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -19,6 +20,8 @@ func (s Server) handleHealth(w http.ResponseWriter, request *http.Request) {
 		"auth":    s.AuthMode(request),
 		"version": buildversion.Version(),
 		"build":   buildversion.Get(),
+		// Whether `sr add` finds this door open, given the right token.
+		"account_import": s.accountImport(request),
 		// The status line reads this for when a session goes unlinked.
 		"warm_idle_seconds": int(warmSessionIdleTTL().Seconds()),
 	}
@@ -87,6 +90,20 @@ func (s Server) handleHealth(w http.ResponseWriter, request *http.Request) {
 	}
 	payload["recovery_counters"] = map[string]RecoveryCounters{"codex": s.recoveryCounters.snapshot(time.Now())}
 	writeJSON(w, payload)
+}
+
+// accountImport is what requireAccountImportAuth can say yes to at the door where r came. A host whose settings name no token takes
+// no login over the network, and nothing else would say so.
+func (s Server) accountImport(r *http.Request) string {
+	named := s.AccessTokens.HasAdmin()
+	takes := named || s.control || s.tenantAccountImportAuthorized || s.TailnetAuth != nil || strings.TrimSpace(s.AdminToken+s.AccountImportToken) != ""
+	if s.publicSurface {
+		takes = named && (s.PublicAdmin || overTailnet(r))
+	}
+	if takes {
+		return "enabled"
+	}
+	return "disabled"
 }
 
 // handleStreamStats reports dropped response streams grouped by which side

@@ -78,7 +78,7 @@ func (s Server) handleUsageStatus(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "usage sweep in progress", http.StatusServiceUnavailable)
 			return
 		}
-		statuses = s.withResetWindows(s.AccountRef.withUsageBurn(s.usageRows(statuses)))
+		statuses = s.withSessionTimes(s.withResetWindows(s.AccountRef.withUsageBurn(s.usageRows(statuses))))
 		if parseBoolParam(r, "detail") {
 			statuses = s.withTokenomics(statuses)
 		}
@@ -214,6 +214,41 @@ func (s Server) withSessionCounts(statuses []AccountUsageStatus) []AccountUsageS
 		}
 	}
 	return out
+}
+
+// recentSession is the age at which a session no longer counts as one of today.
+const recentSession = 24 * time.Hour
+
+// withSessionTimes is the rows, which are the caller's own, with when their sessions were, and whether the week is spent.
+func (s Server) withSessionTimes(rows []AccountUsageStatus) []AccountUsageStatus {
+	at, now := map[string]*AccountUsageStatus{}, time.Now()
+	for i := range rows {
+		window, spent := accounts.WeeklyCookedWindow(rows[i].Windows)
+		rows[i].WeeklyCooked, rows[i].WeeklyCookedWindow = spent, window.Name
+		at[selectacct.ScoreKey(accountProviderFor(rows[i].Provider), rows[i].ID)] = &rows[i]
+	}
+	if s.Sessions == nil {
+		return rows
+	}
+	for _, chat := range s.Sessions.All() {
+		row := at[selectacct.ScoreKey(providerForStoredSession(chat.AgentType), chat.AccountID)]
+		if row == nil {
+			continue
+		}
+		if s.activeSession(chat.AgentType, chat.SessionID) {
+			row.ActiveSessions++
+		}
+		if now.Sub(chat.UpdatedAt) <= recentSession {
+			row.RecentSessions++
+		}
+		if row.FirstSessionAt.IsZero() || !chat.CreatedAt.IsZero() && chat.CreatedAt.Before(row.FirstSessionAt) {
+			row.FirstSessionAt = chat.CreatedAt
+		}
+		if chat.UpdatedAt.After(row.LastSessionAt) {
+			row.LastSessionAt = chat.UpdatedAt
+		}
+	}
+	return rows
 }
 
 // withLogins has the rows say what was heard of their logins since they were read.

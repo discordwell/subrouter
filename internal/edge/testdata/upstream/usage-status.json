@@ -1,0 +1,65 @@
+[
+ {
+  "id": "work",
+  "provider": "claude",
+  "auth_mode": "oauth",
+  "label": "work",
+  "source": "/tmp/gl-live-up/.subrouter/codex/claude/work-00e13ed7af55b276",
+  "auth_checked": true,
+  "auth_valid": true,
+  "assigned_sessions": 2,
+  "recent_sessions": 2,
+  "first_session_at": "2026-12-29T16:59:03.212182179Z",
+  "last_session_at": "2026-12-29T16:59:03.228617895Z",
+  "sessions_known": true,
+  "quota_usage_known": true,
+  "windows": [
+   {
+    "Name": "5h",
+    "UsedPercent": 20,
+    "LimitWindowSeconds": 18000,
+    "ResetAfterSeconds": 7190,
+    "reset_at": "2026-12-29T18:59:00Z",
+    "Feature": ""
+   },
+   {
+    "Name": "7d",
+    "UsedPercent": 41,
+    "LimitWindowSeconds": 604800,
+    "ResetAfterSeconds": 259190,
+    "reset_at": "2027-01-01T16:59:00Z",
+    "Feature": ""
+   },
+   {
+    "Name": "opus-weekly",
+    "UsedPercent": 0,
+    "LimitWindowSeconds": 604800,
+    "ResetAfterSeconds": 0,
+    "Feature": "claude-opus"
+   },
+   {
+    "Name": "sonnet-weekly",
+    "UsedPercent": 0,
+    "LimitWindowSeconds": 604800,
+    "ResetAfterSeconds": 0,
+    "Feature": "claude-sonnet"
+   },
+   {
+    "Name": "extra",
+    "UsedPercent": 0,
+    "LimitWindowSeconds": 0,
+    "ResetAfterSeconds": 0,
+    "Feature": "",
+    "extra_usage": {
+     "is_enabled": false
+    }
+   }
+  ],
+  "extra_usage": {
+   "is_enabled": false
+  },
+  "cost_tier": "plan",
+  "cost_tier_rank": 1,
+  "usage_fetched_at": "2026-12-29T16:59:02.035444108Z"
+ }
+]

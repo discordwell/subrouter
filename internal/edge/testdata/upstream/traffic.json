@@ -1,0 +1,140 @@
+{
+ "started_at": "2026-12-29T16:59:01Z",
+ "uptime_seconds": 8,
+ "version": "devel",
+ "requests": 6,
+ "responses": {
+  "2xx": 3,
+  "4xx": 1,
+  "5xx": 2,
+  "other": 0
+ },
+ "proxy_5xx": 2,
+ "upstream_5xx": 0,
+ "client_aborts": 0,
+ "client_versions": {
+  "unknown": 6
+ },
+ "stream_drops": {
+  "proxy": 0,
+  "total": 0
+ },
+ "failures": [
+  {
+   "at": "2026-12-29T16:59:03Z",
+   "status": 503,
+   "method": "POST",
+   "path": "/kimi/v1/messages",
+   "retry_path": "none",
+   "error_class": "account_selection"
+  },
+  {
+   "at": "2026-12-29T16:59:03Z",
+   "status": 503,
+   "method": "POST",
+   "path": "/openrouter/v1/chat/completions",
+   "retry_path": "none",
+   "error_class": "account_selection"
+  }
+ ],
+ "admission": {
+  "limit": 6,
+  "accounts": [
+   {
+    "provider": "claude",
+    "account_hash": "sha256:00e13ed7af55b276",
+    "model": "claude-opus",
+    "limit": 6,
+    "effective_limit": 6,
+    "active": 0,
+    "queued": 0,
+    "served": 2,
+    "blocked": 0,
+    "throttled": 0
+   },
+   {
+    "provider": "codex",
+    "account_hash": "sha256:450526faac2e92bc",
+    "model": "gpt-6",
+    "limit": 6,
+    "effective_limit": 6,
+    "active": 0,
+    "queued": 0,
+    "served": 1,
+    "blocked": 0,
+    "throttled": 0
+   },
+   {
+    "provider": "codex",
+    "account_hash": "sha256:b74dce1e0cf68575",
+    "model": "default",
+    "limit": 6,
+    "effective_limit": 6,
+    "active": 0,
+    "queued": 0,
+    "served": 1,
+    "blocked": 0,
+    "throttled": 0
+   }
+  ],
+  "sessions": [
+   {
+    "agent": "claude",
+    "session_prefix": "chat-c1",
+    "active": 0,
+    "queued": 0,
+    "peak": 1,
+    "served": 1,
+    "blocked": 0,
+    "spilled": 0,
+    "account_hash": "sha256:00e13ed7af55b276",
+    "last_seen": "2026-12-29T16:59:03Z"
+   },
+   {
+    "agent": "claude",
+    "session_prefix": "chat-c2",
+    "active": 0,
+    "queued": 0,
+    "peak": 1,
+    "served": 1,
+    "blocked": 0,
+    "spilled": 0,
+    "account_hash": "sha256:00e13ed7af55b276",
+    "last_seen": "2026-12-29T16:59:03Z"
+   },
+   {
+    "agent": "codex",
+    "session_prefix": "chat-x1",
+    "active": 0,
+    "queued": 0,
+    "peak": 1,
+    "served": 1,
+    "blocked": 0,
+    "spilled": 0,
+    "account_hash": "sha256:450526faac2e92bc",
+    "last_seen": "2026-12-29T16:59:03Z"
+   },
+   {
+    "agent": "codex",
+    "session_prefix": "fallback",
+    "active": 0,
+    "queued": 0,
+    "peak": 1,
+    "served": 1,
+    "blocked": 0,
+    "spilled": 0,
+    "account_hash": "sha256:b74dce1e0cf68575",
+    "last_seen": "2026-12-29T16:59:03Z"
+   }
+  ]
+ },
+ "codex_capacity": {
+  "marks": [],
+  "counters": {
+   "same_account_retries": 0,
+   "account_switches": 0,
+   "exhausted": 0,
+   "marks": 0
+  }
+ }
+}
