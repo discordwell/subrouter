@@ -49,11 +49,12 @@ var full = fixture{
 		"Self":{"HostName":"quills-workstation","DNSName":"quills-workstation.tail0fixture.ts.net.",
 			"TailscaleIPs":["100.99.8.37","fd7a:115c:a1e0::9"]},
 		"Peer":{"nodekey:1":{"HostName":"fern-nas","DNSName":"fern-nas.tail0fixture.ts.net.","TailscaleIPs":["100.99.8.38"]},
-			"nodekey:2":{"HostName":"localhost","DNSName":"bramble-phone.tail0fixture.ts.net."}},
+			"nodekey:2":{"HostName":"localhost","DNSName":"bramble-phone.tail0fixture.ts.net."},
+			"nodekey:3":{"TailscaleIPs":["100.88.41.7","100.64.213.9","fd7a:115c:a1e0::10:3"]}},
 		"User":{"1":{"LoginName":"tailquill@plantedmail.net","DisplayName":"Quilla Fernhart"}}}`,
 	email:         "gitquill@plantedmail.net",
 	login:         "quillsmith",
-	privateValues: "# a former employer\nFernwood Analytics\n",
+	privateValues: "# a former employer\nFernwood Analytics\nÉmilie Zorbrecht\nŁukasz\nİlkay\n",
 	legacyMap:     "label\tHollowmere\tplaceholder-org\n",
 }
 
@@ -261,6 +262,9 @@ func TestEachSourceEachHook(t *testing.T) {
 		{"http%3a%2f%2f100%2e99%2e8%2e37%3a443", "http%3a%2f%2f100%2e64%2e0%2e1%3a443"},
 		{"[fd7a:115c:a1e0::9]:443", "[fd7a:115c:a1e0::10:1]:443"},
 		{"host=fd7a%3a115c%3aa1e0%3a%3a9&x", "host=fd7a%3a115c%3aa1e0%3a%3a10%3a1&x"},
+		{"100.88.41.7", "100.64.0.1"}, // which look like the repo's placeholders, and a machine has them
+		{"100.64.213.9", "100.64.0.1"},
+		{"[fd7a:115c:a1e0::10:3]:443", "[fd7a:115c:a1e0::10:1]:443"},
 		{"quills-workstation", "laptop"}, // its names
 		{"box.tail0fixture.ts.net", "box.tailnet.example"},
 		{"fern-nas", "box"},
@@ -272,9 +276,13 @@ func TestEachSourceEachHook(t *testing.T) {
 		{"gitquill wrote this", "someone wrote this"},
 		{"/Users/quillsmith/bin", "~/bin"},
 		{"Fernwood Analytics", "a former employer"}, // private-values
-		{"Hollowmere", "placeholder-org"},           // the map of public-scrub
+		{"by ÉMILIE ZORBRECHT", "by Emilie Zorbrecht"},
+		{"by łukasz", "by Lukasz"},
+		{"by İlkay", "by someone"},
+		{"Hollowmere", "placeholder-org"}, // the map of public-scrub
 	}
 	s := newSandbox(t, full)
+	s.env = append(s.env, "SUBROUTER_ADDR="+strings.TrimPrefix(s.addr, "http://")) // as the scripts of ops/deploy write it
 	var values, placeholders string
 	var lines []string
 	for i, source := range sources {
@@ -295,64 +303,39 @@ func TestEachSourceEachHook(t *testing.T) {
 	refused(t, out, err, s.head()+" notes.md:2", s.head()+" commit message")
 }
 
-// SUBROUTER_ADDR is host:port in the systemd environment file and in
-// ops/deploy/macos, and some set a URL. The hooks read the daemon at either.
-func TestDaemonAddrWithoutScheme(t *testing.T) {
-	s := newSandbox(t, fixture{accounts: full.accounts})
-	s.env = append(s.env, "SUBROUTER_ADDR="+strings.TrimPrefix(s.addr, "http://"))
-	out, err := s.commit("notes.md", "notes\nQuillfeather\n", "notes")
-	refused(t, out, err, "notes.md:2")
-}
-
-// The hooks find the tailscale CLI on PATH too, when $SUBROUTER_TAILSCALE_BIN
-// names none. A configured one is the only one.
-func TestTailscaleCLI(t *testing.T) {
-	for configured, found := range map[string]bool{"": true, "/no-tailscale": false} {
-		s := newSandbox(t, fixture{tailscale: full.tailscale})
-		s.env = append(s.env, "SUBROUTER_TAILSCALE_BIN="+configured, "PATH="+filepath.Join(s.root, "fakebin")+":"+filepath.Join(s.root, "tools"))
-		out, err := s.commit("notes.md", "notes\nssh 100.99.8.37\n", "notes")
-		if found {
-			refused(t, out, err, "notes.md:2")
-		} else {
-			passed(t, out, err)
+// $HOME names whoever lives there also when its last part is not the login. The tailscale CLI is found on PATH, and a configured one
+// is the only one.
+func TestWhereASourceIsFound(t *testing.T) {
+	for _, c := range []struct {
+		cli    string
+		values int // how many of the two are refused
+	}{{"", 2}, {"/no-tailscale", 1}} {
+		s := newSandbox(t, fixture{tailscale: full.tailscale, home: "srv/quillhouse"})
+		s.env = append(s.env, "SUBROUTER_TAILSCALE_BIN="+c.cli, "PATH="+filepath.Join(s.root, "fakebin")+":"+filepath.Join(s.root, "tools"))
+		out, err := s.commit("notes.md", "run "+s.home+"/bin/x\nssh 100.99.8.37\n", "notes")
+		refusedExactly(t, out, err, []string{"notes.md:1", "notes.md:2"}[:c.values]...)
+		if strings.Contains(out, s.home) {
+			t.Errorf("output holds the home path:\n%s", out)
 		}
+		out, err = s.commit("notes.md", "run ~/bin/x\n", "notes")
+		passed(t, out, err)
 	}
 }
 
-// The home's last part is not the login, so only $HOME names it.
-func TestHomePath(t *testing.T) {
-	s := newSandbox(t, fixture{home: "srv/quillhouse"})
-	out, err := s.commit("notes.md", "notes\nfirst\nsecond\nrun "+s.home+"/bin/x\n", "notes")
-	refused(t, out, err, "notes.md:4")
-	if strings.Contains(out, s.home) {
-		t.Errorf("output holds the home path:\n%s", out)
+// Each place is named by its own file and line: after a hunk that deletes lines, after git's "\ No newline at end of file", and in a
+// path. The lines of a binary file are none, as for public-scrub --check, which skips a file with a NUL byte.
+func TestAPlaceIsNamedByItsFileAndLine(t *testing.T) {
+	s := newSandbox(t, fixture{privateValues: "Fernwood Analytics\nQuillfeather\n", base: "notes\nold\nkeep\nlast"})
+	for file, content := range map[string]string{
+		"notes.md":            "notes\nkeep\nlast\nFernwood Analytics\n",
+		"quillfeather-new.md": "plain\nFernwood Analytics\n",
+		"quillfeather.bin":    "\x00\x01Fernwood Analytics\x00\n",
+	} {
+		write(t, filepath.Join(s.repo, file), content)
 	}
-	out, err = s.commit("notes.md", "notes\nrun ~/bin/x\n", "notes")
-	passed(t, out, err)
-}
-
-func TestNewFilePath(t *testing.T) {
-	s := newSandbox(t, full)
-	out, err := s.commit("Quillfeather-notes.md", "nothing private\n", "notes")
-	refused(t, out, err, "<private>-notes.md: in the path")
-}
-
-// A hunk that deletes lines ends, so the hunks and files after it are read
-// with their own paths and line numbers.
-func TestStagedDiffAfterADeletion(t *testing.T) {
-	s := newSandbox(t, fixture{privateValues: "Quillfeather\nFernwood Analytics\n", base: "notes\nold\nkeep\nlast\n"})
-	write(t, filepath.Join(s.repo, "notes.md"), "notes\nkeep\nlast\nFernwood Analytics\n")
-	write(t, filepath.Join(s.repo, "quillfeather-new.md"), "plain\nFernwood Analytics\n")
-	s.mustGit("add", "notes.md", "quillfeather-new.md")
+	s.mustGit("add", ".")
 	out, err := s.git("commit", "-q", "-m", "notes")
-	refused(t, out, err, "notes.md:4", "<private>-new.md: in the path", "<private>-new.md:2")
-}
-
-// The lines after git's "\ No newline at end of file" keep their numbers.
-func TestNoNewlineAtEndOfFile(t *testing.T) {
-	s := newSandbox(t, fixture{privateValues: "Fernwood Analytics\n", base: "1\n2"})
-	out, err := s.commit("notes.md", "1\n2\nFernwood Analytics\n", "notes")
-	refusedExactly(t, out, err, "notes.md:3")
+	refusedExactly(t, out, err, "<private>-new.md: in the path", "<private>.bin: in the path", "notes.md:4", "<private>-new.md:2")
 }
 
 // A user's git diff settings change nothing: each hook finds the same lines,
@@ -399,16 +382,6 @@ func TestUserDiffSettings(t *testing.T) {
 	}
 }
 
-// A binary file's lines are not checked, as public-scrub --check skips a file
-// that holds a NUL byte. Its path is.
-func TestBinaryFile(t *testing.T) {
-	s := newSandbox(t, fixture{privateValues: "Fernwood Analytics\n"})
-	out, err := s.commit("image.bin", "\x00\x01Fernwood Analytics\x00\n", "image")
-	passed(t, out, err)
-	out, err = s.commit("Fernwood Analytics.bin", "\x00\x01\n", "image")
-	refused(t, out, err, "<private>.bin: in the path")
-}
-
 // The repo's placeholders pass, and so do values that are never real, such as
 // a documentation address, even when a source reports them.
 func TestPlaceholdersPass(t *testing.T) {
@@ -431,34 +404,6 @@ func TestPlaceholdersPass(t *testing.T) {
 	passed(t, out, err)
 	out, err = s.commit("notes.md", "notes\nFernwood Analytics\n", "notes")
 	refused(t, out, err, "notes.md:2")
-}
-
-// A hook matches only what a source reports, so a reported tailnet address is
-// refused even where it equals a placeholder that the repo writes.
-func TestReportedAddressesAreRefused(t *testing.T) {
-	s := newSandbox(t, fixture{tailscale: `{"Self":{"HostName":"quills-workstation",
-		"TailscaleIPs":["100.88.41.7","100.64.213.9","fd7a:115c:a1e0::10:3"]}}`})
-	for _, ip := range []string{"100.88.41.7", "100.64.213.9", "[fd7a:115c:a1e0::10:3]:443"} {
-		out, err := s.commit("notes.md", "notes\nssh "+ip+"\n", "notes")
-		refused(t, out, err, "notes.md:2")
-	}
-	out, err := s.commit("notes.md", "notes\nssh 100.64.0.1 or [fd7a:115c:a1e0::10:1]:443\n", "notes")
-	passed(t, out, err)
-}
-
-// public-scrub --check, which the hooks share their matcher with, finds the
-// same forms in the files.
-func TestPublicScrubCheckNonASCIICase(t *testing.T) {
-	s := newSandbox(t, fixture{legacyMap: "label\tÉmilie Zorbrecht\tsomeone\nlabel\tŁukasz\tsomeone-else\nlabel\tİlkay\ta-third\n"})
-	write(t, filepath.Join(s.repo, "n.md"), "by Émilie Zorbrecht\nby ÉMILIE ZORBRECHT\nby émilie zorbrecht\n"+
-		"by Łukasz\nby ŁUKASZ\nby łukasz\nby Emilie Zorbrecht and Lukasz\nby İlkay\n")
-	s.mustGit("add", "n.md")
-	cmd := exec.Command(filepath.Join(s.root, "tools", "python3"), filepath.Join(hooksDir(t), "..", "bin", "public-scrub"), "--check")
-	cmd.Dir, cmd.Env = s.repo, s.env
-	out, err := cmd.CombinedOutput()
-	if want := "n.md:1\nn.md:2\nn.md:3\nn.md:4\nn.md:5\nn.md:6\nn.md:8\n"; err == nil || string(out) != want {
-		t.Errorf("public-scrub --check: %v, printed %q, want exit 1 and %q", err, out, want)
-	}
 }
 
 // Short values, generic words and words the base already holds name no one,
@@ -592,26 +537,6 @@ func TestOwnIdentityTrailer(t *testing.T) {
 	refused(t, out, err, "commit message")
 }
 
-// A rebased branch's force-push checks its own commits, not the commits of the
-// remote's main that it now sits on.
-func TestRebasedPushChecksItsOwnCommits(t *testing.T) {
-	s := newSandbox(t, full)
-	s.mustGit("checkout", "-q", "-b", "topic")
-	out, err := s.commit("topic.md", "plain\n", "topic")
-	passed(t, out, err)
-	s.mustGit("push", "-q", "origin", "topic")
-	s.mustGit("checkout", "-q", "main")
-	s.commit("leak.md", "Fernwood Analytics\n", "leak", "--no-verify")
-	s.mustGit("push", "-q", "--no-verify", "origin", "main")
-	s.mustGit("checkout", "-q", "topic")
-	s.mustGit("rebase", "-q", "main")
-	out, err = s.git("push", "-q", "--force", "origin", "topic")
-	passed(t, out, err)
-	s.commit("topic.md", "plain\nFernwood Analytics\n", "topic", "--no-verify")
-	out, err = s.git("push", "-q", "origin", "topic")
-	refused(t, out, err, s.head()+" topic.md:2")
-}
-
 // pre-push checks the commits the remote lacks, each one: a value the remote
 // already holds is not this push's, and a value a later commit removes is
 // still in the history.
@@ -641,6 +566,15 @@ func TestPushChecksTheCommitsTheRemoteLacks(t *testing.T) {
 	if strings.Contains(out, old) {
 		t.Errorf("a new branch's push checked a commit the remote already holds:\n%s", out)
 	}
+
+	// Somebody rebases his branch onto a main that has got such a value since.
+	out, err = s.commit("topic.md", "plain\n", "topic", "--amend")
+	passed(t, out, err)
+	s.mustGit("push", "-q", "origin", "topic")
+	s.mustGit("push", "-q", "--no-verify", "origin", "main")
+	s.mustGit("rebase", "-q", "main")
+	out, err = s.git("push", "-q", "--force", "origin", "topic")
+	passed(t, out, err)
 }
 
 // A merge adds the lines that none of its parents has, such as those of a
