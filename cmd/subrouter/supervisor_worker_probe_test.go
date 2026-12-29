@@ -184,6 +184,16 @@ func TestASilentWorkerIsReplaced(t *testing.T) {
 	})
 }
 
+// Somebody types kill, or a machine short of memory asks for it back: a worker that ends well leaves nobody serving, as a crash does.
+func TestAWorkerThatEndsWellIsReplaced(t *testing.T) {
+	config := testSupervisorConfig(t, claudeSocketTestDir(t))
+	startTestSupervisor(t, config)
+	next := endActiveWorker(t, unixHTTPClient(config.ControlSocket), syscall.SIGTERM)
+	if pid, err := answeringWorkerPID(config.Addr); err != nil || pid != next.Worker.PID {
+		t.Fatalf("%d answers, %v; want %d", pid, err, next.Worker.PID)
+	}
+}
+
 // A stopped process hears no signal that asks. The next one takes its place all the same, and it is ended.
 func TestAStoppedWorkerIsReplacedAndEnded(t *testing.T) {
 	was := hungLeaver
