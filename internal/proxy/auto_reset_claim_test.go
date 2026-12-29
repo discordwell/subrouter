@@ -20,6 +20,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/tenant"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/gorilla/websocket"
 )
@@ -559,6 +560,48 @@ func TestOneResetIsUsedForAPoolThatRanOut(t *testing.T) {
 	settle(t, d.server)
 	if claims, _ := f.counts(); claims-before != 1 {
 		t.Errorf("%d resets used, want 1", claims-before)
+	}
+}
+
+// The setting is of the whole process, and a saved reset is the tenant's own: a tenant's turn at the wall uses none up.
+func TestTheOperatorsSettingClaimsNoResetOfATenant(t *testing.T) {
+	setAutoResetForTest(t, AutoResetReal, true)
+	profiles := heldWeek()
+	delete(profiles, "spare")
+	f := newClaudeClaimFake(t, profiles)
+	d := f.daemon(t, "")
+	registry := tenant.NewRegistry(t.TempDir())
+	created, key, err := registry.Create("team")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (agentclaude.Store{Dir: filepath.Join(registry.Dir(created.ID), "codex")}).ImportProfileCredential("held", agentclaude.CredentialInfo{
+		AccessToken: "tok-held", RefreshToken: "refresh-held", SubscriptionType: "max", ExpiresAt: time.Now().Add(2 * time.Hour).UnixMilli(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	base := d.server
+	base.Transport = proxyRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/messages" {
+			return http.DefaultTransport.RoundTrip(r)
+		}
+		return f.anthropic(r)
+	})
+	hosted := (&MultiTenant{Base: base, Registry: registry}).Handler(base.Handler())
+	d.proxy = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.URL.Path = "/t/" + key + r.URL.Path
+		hosted.ServeHTTP(w, r)
+	}))
+	defer d.proxy.Close()
+	read, err := http.Get(d.proxy.URL + "/_subrouter/usage-status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = read.Body.Close()
+	f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
+	answer := d.turn("conversation", opusModel)
+	if claims, served := f.counts(); claims != 0 || !slices.Contains(served, "held 429") {
+		t.Fatalf("%d claims for the tenant, whose turn was served %v and got %+v", claims, served, answer)
 	}
 }
 
