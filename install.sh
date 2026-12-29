@@ -184,17 +184,38 @@ for name in $others; do
   echo "$install_dir/$name is another program, and stays as it is. Say subrouter where a guide says $name."
 done
 
+# On Linux the last release went to ~/bin. Left there, that one would answer to sr, and its setup would put it back in the daemon's place.
+older="$HOME/bin/subrouter"
+if [ "$goos" = "linux" ] && [ "$binary_path" = "$HOME/.local/bin/subrouter" ] && [ -f "$older" ] && [ ! -L "$older" ] && is_ours "$older"; then
+  ln -s "$binary_path" "$older.new"
+  mv -f "$older.new" "$older"
+  echo "$older was an older one, and leads to this one now."
+fi
+
 # The word that this person's shell finds the new program by.
 word="$binary_path"
 found="$(command -v subrouter 2>/dev/null || true)"
-if [ "$found" = "$binary_path" ]; then
+if [ "$found" = "$binary_path" ] || { [ -n "$found" ] && [ "$(readlink "$found" 2>/dev/null || true)" = "$binary_path" ]; }; then
   word=subrouter
 elif [ -n "$found" ]; then
   echo "On your PATH another one comes first: $found"
 else
   echo "$install_dir is not on your PATH, so type the whole name, or add it there."
 fi
-echo "Nothing runs yet, and nothing else was changed. Next:"
+runs() { # the daemon that this program is for
+  if [ "$goos" = "darwin" ]; then
+    launchctl print "gui/$(id -u)/ai.manaflow.subrouter"
+  elif [ "$(id -u)" = "0" ]; then
+    systemctl is-active --quiet subrouter
+  else
+    XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user is-active --quiet subrouter
+  fi
+}
+if runs >/dev/null 2>&1; then
+  echo "The daemon goes on in the build of before until it starts anew. To put this one in its place:"
+else
+  echo "Nothing runs yet, and nothing else was changed. Next:"
+fi
 if [ "$(id -u)" = "0" ]; then
   echo "  $word install-systemd    for a server of its own"
 else
