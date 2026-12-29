@@ -399,25 +399,10 @@ func (s Server) handlePoolPin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "account is not loaded on this daemon; a chat gets to a box's account by itself, not by a pin", http.StatusConflict)
 		return
 	}
-	// The next turn of a chat that does not name this account leaves it again.
-	if s.pinOnlyAccount(account.ID) {
-		http.Error(w, "account takes only chats that ask for it by name (pinned_only)", http.StatusConflict)
-		return
-	}
-	// Exhausted targets are refused because a pin to one is self-erasing:
-	// stayOf drops it on the exhaustion check and selection then
-	// overwrites the row with its own choice. The operator would see a switch
-	// that silently did not happen.
 	// Unscoped on purpose: a pin is not per-model, so the refusal must key on
 	// the account being spent outright rather than on one model's pool.
-	scheduler := s.poolScheduler("", clientRemoteIP(r))
-	if scheduler.Exhausted(account.Provider, account.ID) {
-		http.Error(w, "account is exhausted; a pin to it is dropped and overwritten on the next turn", http.StatusConflict)
-		return
-	}
-	// Same self-erasure for a holdout account: it is evicted on the next turn.
-	if scheduler.InHoldout(account.Provider, account.ID) {
-		http.Error(w, "account is inside its owner's holdout; no session may be pinned to it", http.StatusConflict)
+	if refusal := pinUndone(s.poolScheduler("", clientRemoteIP(r)), account.Provider, account.ID); refusal != "" {
+		http.Error(w, "no chat can be moved to "+account.ID+": "+refusal, http.StatusConflict)
 		return
 	}
 
@@ -790,7 +775,7 @@ func (s Server) poolBoard(ctx context.Context, boardModel, machineID string) poo
 			row.Rank = hint.rank
 			row.Reason = hint.reason
 		}
-		decidePinnable(row)
+		decidePinnable(row, localScheduler)
 		board.Rows = append(board.Rows, *row)
 	}
 	sort.SliceStable(board.Rows, func(i, j int) bool {
@@ -1177,19 +1162,31 @@ func (s Server) poolSessions(localAccounts []accounts.Account, rows map[string]*
 	return out
 }
 
-// decidePinnable is the single gate the switch palette reads, so the refusal
-// and its explanation cannot drift apart from each other.
-func decidePinnable(row *poolRow) {
+// pinUndone is why the next turn of a chat that is moved to this account here would leave it
+// again, so that the switch would silently not happen: "" when it stays.
+func pinUndone(scheduler selectacct.Scheduler, provider accounts.Provider, id string) string {
 	switch {
-	case !slices.Contains(row.Pools, poolNameLocal):
+	case scheduler.PinOnly(provider, id):
+		return "takes only chats that ask for it by name (pinned_only)."
+	case scheduler.Exhausted(provider, id):
+		return "exhausted."
+	case scheduler.InHoldout(provider, id):
+		return "down to the share of its week that its owner keeps."
+	}
+	return ""
+}
+
+// decidePinnable is the single gate the switch palette reads, so the refusal
+// and its explanation cannot drift apart from each other. here is the scheduler
+// of this machine's accounts, which the pin itself goes by.
+func decidePinnable(row *poolRow, here selectacct.Scheduler) {
+	if !slices.Contains(row.Pools, poolNameLocal) {
 		row.PinRefusal = "lives on a box. A chat gets there by itself, when this machine places it, and not by a pin."
-	case row.PinOnly:
-		row.PinRefusal = "takes only chats that ask for it by name (pinned_only). One that is moved there leaves it again at its next turn."
-	case !row.Measured || !row.Fresh:
+	} else if undone := pinUndone(here, accounts.Provider(row.Provider), row.ID); undone != "" {
+		row.PinRefusal = undone + " A chat that is moved there leaves it again at its next turn."
+	} else if !row.Measured || !row.Fresh {
 		row.PinRefusal = "unmeasured. Pinning to an account whose capacity nobody has read is a guess, and absence of a measurement is not evidence of headroom."
-	case row.State == poolStateWeek || row.State == poolStateShort:
-		row.PinRefusal = "exhausted. The sticky-reuse path drops a pin to an exhausted account and selection then overwrites the row with its own pick, so the switch would silently not happen."
-	default:
+	} else {
 		row.Pinnable = true
 	}
 }
