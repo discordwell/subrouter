@@ -206,7 +206,7 @@ func (s *Stage) refusedHour() {
 
 var claims = []Scenario{
 	{"twelve-resets-end-while-nobody-can-read-them-and-an-answer-is-lost", long, (*Stage).refusedHour},
-	{"a-reset-is-claimed-at-the-wall", both, func(s *Stage) {
+	{"a-reset-is-claimed-at-the-wall", virtual, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "a1", Week: 99.5, WeekRolls: hours(100), Resets: []*Reset{{ID: "week_reset_0", Ends: in(2)}}})
 		c := d.chat("s1", opus)

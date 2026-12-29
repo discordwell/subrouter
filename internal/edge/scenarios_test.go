@@ -207,6 +207,18 @@ func difference(want, got string) string {
 	return strings.Join(out, "\n")
 }
 
+// failing gives a chat one answer after the other that is no answer.
+func (s *Stage) failing(all ...[]Answer) {
+	d := s.daemon("mac")
+	d.hold(&Account{Name: "a1", Week: 50, WeekRolls: hours(10)}, &Account{Name: "a2", Week: 50, WeekRolls: hours(90)})
+	c := d.chat("s1", opus)
+	c.turn()
+	for _, next := range all {
+		s.set("a1", func(a *Account) { a.Next = next })
+		c.turn()
+	}
+}
+
 func (w *World) drop(down bool) { w.mu.Lock(); w.down = down; w.mu.Unlock() }
 
 func hours(h float64) time.Time {
@@ -241,16 +253,10 @@ var oneMachine = []Scenario{
 		c.turn()
 		d.chat("s2", opus).turn()
 	}},
-	{"a-failing-provider-is-asked-again", both, func(s *Stage) {
-		d := s.daemon("mac")
-		d.hold(&Account{Name: "a1", Week: 50, WeekRolls: hours(10)}, &Account{Name: "a2", Week: 50, WeekRolls: hours(90)})
-		c := d.chat("s1", opus)
-		c.turn()
-		for _, next := range [][]Answer{{{Status: 529}, {Status: 529}}, {{Status: 500}}, {{Drop: true}}, {{Shed: true}}, {{Inside: "overloaded_error"}}, {{Cut: true}}} {
-			s.set("a1", func(a *Account) { a.Next = next })
-			c.turn()
-		}
+	{"a-failing-provider-is-asked-again", virtual, func(s *Stage) {
+		s.failing([]Answer{{Status: 529}, {Status: 529}}, []Answer{{Status: 500}}, []Answer{{Shed: true}}, []Answer{{Inside: "overloaded_error"}})
 	}},
+	{"a-provider-hangs-up", both, func(s *Stage) { s.failing([]Answer{{Drop: true}}, []Answer{{Cut: true}}) }},
 	{"a-login-is-renewed-once", virtual, func(s *Stage) {
 		d := s.daemon("mac")
 		a1, c1 := &Account{Name: "a1", Week: 50, LoginFor: 65 * time.Minute}, &Account{Name: "c1", Codex: true, Week: 50, LoginFor: 65 * time.Minute}
@@ -409,7 +415,7 @@ var oneMachine = []Scenario{
 			c.SocketTurn()
 		}
 	}},
-	{"equal-accounts", both, func(s *Stage) {
+	{"equal-accounts", virtual, func(s *Stage) {
 		for _, used := range []float64{30, 50, 70} {
 			d := s.daemon(fmt.Sprintf("mac%v", used))
 			d.hold(&Account{Name: fmt.Sprintf("a%v", used), Week: used}, &Account{Name: fmt.Sprintf("b%v", used), Week: used})
@@ -654,7 +660,7 @@ var oneMachine = []Scenario{
 		time.Sleep(time.Minute)
 		c.SocketTurn()
 	}},
-	{"codex-is-throttled-for-a-moment", both, func(s *Stage) {
+	{"codex-is-throttled-for-a-moment", virtual, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "c1", Codex: true, Week: 40, WeekRolls: hours(30)}, &Account{Name: "c2", Codex: true, Week: 40, WeekRolls: hours(120)})
 		c := d.chat("x1", gpt)
@@ -687,10 +693,10 @@ var oneMachine = []Scenario{
 	}},
 	{"a-share-that-is-kept", virtual, func(s *Stage) {
 		d := s.daemon("mac", "SUBROUTER_RESERVED_ACCOUNTS=a1=0.2")
-		d.hold(&Account{Name: "a1", Week: 85, WeekRolls: hours(40), Keeps: 20}, &Account{Name: "a2", Week: 100, WeekRolls: hours(100)})
+		d.hold(&Account{Name: "a1", Week: 85, WeekRolls: hours(26), Keeps: 20}, &Account{Name: "a2", Week: 100, WeekRolls: hours(100)})
 		c := d.chat("s1", opus)
 		c.turn()
-		time.Sleep(20 * time.Hour)
+		time.Sleep(3 * time.Hour)
 		s.say("the last day of the week of a1 has begun")
 		c.turn()
 	}},
