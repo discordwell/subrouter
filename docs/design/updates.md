@@ -1,0 +1,176 @@
+# Inside an update
+
+[Updates](../upgrades.md) says what to type. This page is for whoever wants to know why an update went as it did, or how the supervisor holds the service together. The code is in `cmd/subrouter/supervisor.go` and `update.go`, and `internal/proxy/trial.go`.
+
+## What `sr update` does
+
+`sr update` puts the build beside the program, signs it on a Mac and asks the supervisor for a worker of it. The supervisor first asks the build whether it could be the supervisor itself, with the flags and the settings of this machine (`supervise --check`), and looks at the worker before it serves. Then `sr update` looks at what serves: the public address, if there is one, has to answer and to refuse the list of the accounts to somebody with no token. Then the clients judge it, as [the next section](#what-a-new-build-is-judged-by) says. Only after that, a minute later at most, does the build get the program's name. If anything of that fails, the old build serves and no file has changed. `<program>.previous` is the build that ran before, whether anybody had asked it for something yet or not, so `sr update previous` goes back by one build. Only one that was seen to fail is not kept for that, and then the command says what was wrong with it. Where the build before was still on trial, `<program>.proven` is the last one that was not. No command goes there: the supervisor starts it when both builds after it turn out to be no good. It goes on when its terminal closes or the ssh connection is lost, and one that was killed is brought to an end by the next. It asks neither launchd nor systemd for anything, so it works over ssh. The supervisor goes on in the new build by itself, once the old worker has gone.
+
+**`sr update --everywhere`** goes through the `boxes` of `config.json` in their order, over ssh, with this machine last: the first alone, then the rest, and with more than five machines three before the rest. It stops at the first that did not take the build, and says why and which build runs on each. Given again it goes on: a machine that has the build says so, and an update that still runs is waited for. `previous` is one build there, the one that the first machine had before, and every machine is given its name. Before the first one goes back all are asked whether they have it, and one that lacks it fetches it from GitHub by its commit. If one can't be asked or can't get it, no machine goes back, and the command says how to have one alone do it. So neither a line that breaks nor the same command after it was cut off (within an hour) sends a machine forward again. `sr update previous --name` says that name, and `sr update previous <name>` goes back to that build and to no other. `ssh` in a box's entry (`sr box add <name> --ssh <destination>`) is what ssh calls it, where that is not its name. The ssh user has to be root there or to have `sudo` without a password.
+
+**Where nobody has asked the new build for anything** in that minute, the command says so in its last line and ends well all the same. The supervisor goes on looking, and takes the build back if it turns out to be no good. Until somebody was served, `sr doctor` on that machine says that nothing shows yet. `sr status` speaks when the build was taken back, and says why. A supervisor from before judges nothing after the first minute, and then the line says that. `--everywhere` keeps these lines for its end, one for each such machine by its name. Where there is no such line, the build has served somebody on each machine, or is too old to say.
+
+## What a new build is judged by
+
+**A new build is on trial until it has served its clients for ten minutes.** The supervisor asks the new worker every second, and after its first minute every 15 seconds, what became of its callers. It judges the build by what the build did itself, and by nothing that somebody else did. A caller is a chat, or an address where a request names no chat, and counts once however often it asks. The measure is whom the last build that was judged had served with their last turn. The build before serves again by itself when
+
+- the new one fails more than half of those callers itself, at a path or at all paths together, with five turns in a row between them. To fail a turn is to refuse it (5xx of its own, a login that was good before, or an account that is there and that it does not find), to keep it for more than ten seconds that nobody else took, or to break its answer off. A turn of Codex on a socket counts as any other, once however often it goes out again, and the opening of a socket as none;
+- nobody at all gets an answer, and three callers or more are refused, or were served before and are now told by the provider that their request is wrong. New chats that are refused count here too;
+- it refuses more than half of the new chats itself, keeps them waiting or breaks them off, and five of them at least;
+- an account is gone or its login works no more, in the first minute;
+- the worker ends, or does not answer the supervisor three times in a row.
+
+| What goes wrong | Whose doing | What happens |
+|---|---|---|
+| The build refuses, keeps turns waiting, asks again and again for an answer that it had, breaks answers or sockets off, spoils requests, finds no account, loses one | its own | the build before serves again, within seconds, and `sr update` and `sr status` say why |
+| It refuses everybody from its fifth minute on | its own | the same, within 15 seconds |
+| It fails fewer than half of its callers | perhaps its own | it stays, and both say how many it fails |
+| A provider is slow, silent, says 401, 429 or 5xx, hangs up, breaks off, or takes its time over a login or a saved reset. A box is slow, stopped or away. Nobody has room. So many large requests come at once that the memory set aside for them is full | others | it stays |
+| A stranger asks with no login or a wrong one. One client loops on a wrong request, or many new chats begin with one. A chat is pinned to an account that is gone | the caller's | it stays |
+| Nobody asks, or only callers who say nothing about it, or another box answers each chat | nobody's | it stays on trial until somebody has been served, and `sr update` and `sr doctor` say that nothing shows yet |
+| The build before is too old to say whom it served | | only what befalls everybody counts, for the first minute, and wrong requests only once nobody has had an answer for ten seconds |
+
+A build is called good only when it has served somebody. `sr update` waits for a hundred turns and 15 seconds, or for a minute, and then says what it saw. The trial goes on after that, also when the same command is given again, when somebody applies a setting and when the service starts anew: `builds.json` keeps the callers by whom it is judged, as hashes. A build that turns its clients away lets go of the sockets as soon as the build before answers, so they wait for that one and are not refused any longer. Answers under way end whole. The supervisor goes on in the new build only after the trial. Under a supervisor from before, `sr update` itself judges the first minute.
+
+## Where the build comes from
+
+GitHub builds each commit of main for Linux and macOS (`.github/workflows/builds.yml`) and keeps the last thirty as pre-releases with the name `build-<commit>`, for anybody and with no login. `main` is the newest one whose "Build, vet, test" is green, since nobody watches what is put on every machine. CI says which one that is with the branch `main-tested`, and which one is red with `main-red`. The tests and the build of a commit that has just landed are waited for, and where they are red `sr update` says so and takes the one before. A commit that is named is taken whatever its tests say. Each machine downloads the file for itself. Which bytes are right says the machine where the command was typed: it reads `SHA256SUMS` from GitHub once and names the hash to every other machine, which runs nothing else. The same commit of main gives the same bytes in each clone that knows `origin/main`, since `scripts/build-release.sh devel linux/amd64` fixes the version of Go and leaves out what git's tags say. In one that does not, the program says `local-build` of itself, and its bytes are others. So what GitHub keeps can be checked.
+
+## How the sockets are held
+
+`subrouter supervise` opens the addresses that `config.json` names, keeps them open for as long as it runs, and gives each worker the open sockets. It accepts nobody and copies no byte. Its `--addr` is no longer read.
+
+- A worker accepts nobody until the supervisor says that it is the one. Before that the supervisor waits until it is ready and compares its accounts with those of the worker that serves. One that has fewer is refused, and has answered nobody.
+- The worker that is replaced lets go of the sockets at once, tells each client on its next answer to connect anew, and exits after its last answer. After an hour its own `--shutdown-timeout` begins. One that says nothing to the supervisor for 15 minutes is killed, or for `--worker-stop-grace` when it was silent already.
+- `sr` gives the daemon its commands over `control.sock` in the state folder. The worker that serves has that path.
+- An address that this machine does not have refuses an update, with the reason. Until `config.json` is corrected, what was open stays open. When the address comes, the workers get it by themselves.
+- A worker whose supervisor is gone leaves, so the next supervisor finds the addresses free.
+- The supervisor changes its own build too. Within a probe's interval after the old worker has gone and the new build's trial is over it has the new build take over copies of its sockets (`supervise --check`), and then goes on in it, in the same process and with the same worker. Nobody is refused meanwhile, and launchd and systemd see nothing. A build that can't take them over is not asked again: the supervisor stays as it is, and `sr status` says why.
+
+The control socket lives in the service's state directory (`/var/lib/subrouter/supervisor.sock` for a `_subrouter` service user) because a non-root service cannot bind inside root-owned `/var/run`. Its path is the supervisor's `--control-socket` argument.
+
+## When a build or a worker fails
+
+A build that keeps dying makes way for the one before, at its first exit while it is on trial ([What a build is judged by](#what-a-new-build-is-judged-by)) and later at the third. When its worker ended or fell silent three times in ten minutes, or the service was started three times in ten minutes, the supervisor starts `<program>.previous` in its place and says so in `sr status`. That holds until the next `sr update`. If that one's worker ends three times in ten minutes too, the two take turns, unless the refused one turned its clients away. A build that has been worker and supervisor for an hour is never sent away like that. `builds.json` in the state folder remembers this, and nobody else writes it.
+
+**The supervisor never ends for want of a worker.** Where the build that should serve does not start, because its file is broken, gone or cut short or the disk is full, the next best that is kept here serves in its place: the program, `.previous`, the one that the supervisor itself runs (on Linux also when its file is gone), what an update left halfway, and last of all one that was refused. The one that should serve is tried again after a second, then after twice as long each time, up to an hour, and `sr status` says why it does not serve. One that starts and never answers is waited for each time as long as `--ready-timeout` says: 60 seconds on a box, two minutes on a laptop. Where nothing starts at all the supervisor stays, keeps the addresses open and tries again after 30 seconds at the latest, and `sr status` gives its reason although no daemon answers. Only a service that is just being started ends when none of its builds starts, and the service manager starts it again.
+
+The supervisor also probes its active worker. Every 15 seconds it sends `GET /_subrouter/ready` to the worker's private socket and waits up to 10 seconds. Any HTTP answer counts, a 503 included. After 3 probes in a row with no answer, the supervisor starts a new generation and retires the silent worker the way an upgrade does, so the streams that worker still sends finish. When no new worker comes up twice in a row, the supervisor kills the silent one, which may hold a lock that each new worker waits for. `--worker-probe-interval`, `--worker-probe-timeout` and `--worker-probe-misses` set the three numbers, and an interval of `0` turns the probe off. The supervisor skips a probe while an upgrade is under way and while it shuts down. A tick that arrives more than 10 seconds late, as after the machine slept, sets the count of misses to 0. `supervisor-status` reports the probe as `worker_probe`, with the current `misses`, a `replace_error` while a replacement cannot be made, and the `last_replacement` with its time and reason.
+
+## A supervisor from before 27 December 2026
+
+A supervisor from before 2026-12-27, as a Mac runs until its next login, starts what has the program's name and nothing else, and copies each connection. There the build gets the name first and the old one has it back if need be, and `.previous` is always the one before. Such a supervisor never changes its own build: only a start anew does that. `sr status` says so, with its build and the way out. On a Mac that is to log out and in. `activate-laptop-supervisor.sh` gave the supervisor a file of its own, `~/bin/subrouter-supervisor`, which `sr update` leaves as it is, so there the new build has to be copied over it first, and `sr status` has the command. On Linux it is `sr daemon restart`, when nobody works.
+
+## The socket of Claude Code
+
+The supervisor holds the Claude Code socket too, when `claude_socket` in `config.json` or `SUBROUTER_CLAUDE_SOCKET` in its environment names one. It binds it once, as `.<name>.own` beside the path, and the path is a second name of that. A worker reports `claude_socket: owned_by_supervisor` in `/_subrouter/health`. The socket's own state is `claude_socket` in `supervisor-status`. That is a page on the supervisor's control socket and no command: `curl -s --unix-socket ~/.subrouter/supervisor.sock http://supervisor/_subrouter/supervisor-status` reads it, and on a server [the line further down](#ask-the-supervisor). As in `serve`, a socket that cannot open is logged and reported, and TCP keeps serving.
+
+The supervisor keeps that socket for as long as it runs, and `claude_socket` is one of six words.
+
+- `serving` means that the supervisor holds the socket's lock (`<path>.lock`) and its socket is at the path. If the path is deleted, or replaced by a dead socket, the supervisor puts it there again within about 2 seconds without releasing the lock. Connections keep working. If its own name is gone too, a new worker gets a new socket at the next probe.
+- `waiting` means that another process holds the lock or answers at the path, or that the bind failed. The supervisor tries again every 250 ms and serves the path once a try succeeds.
+- `displaced` means that the supervisor holds the lock and a socket it does not own answers at the path. The supervisor never removes a socket that answers. It binds the path again once nothing answers there.
+- `unavailable` means that the path cannot be served as configured (relative, too long, or in a folder that is not private), and nothing is tried again. The supervisor also reports `unavailable` while it holds the lock and cannot bind the path again, for example because a regular file is there, and then it tries again every 2 seconds.
+- `stopped` means that the accept loop ended. The supervisor has unlinked the socket and released the lock.
+- `yielded` means that the supervisor let go of the socket and its lock on purpose, so that another process can serve the path, and that it is not asking for them yet. `claude_socket_yield` gives the `reason` and `until`. When that time is up, the word becomes `waiting`.
+
+`supervisor-status` also reports `claude_socket_waits_for_lock: true` and `claude_socket_rebinds`, the number of times the supervisor bound the path after the first. A supervisor with no Claude socket reports none of these fields.
+
+The supervisor yields its Claude socket in two cases. An operator asks with `POST /_subrouter/claude-socket/yield?for=<time>` on the control socket, where the time is a Go duration of at most `60m`, and ends the yield early with `POST /_subrouter/claude-socket/reclaim`. The yield call answers after the lock is free. Both calls answer with the `claude_socket` fields of `supervisor-status`, and a supervisor that keeps no Claude socket answers 409. The supervisor also yields by itself, with the reason `worker_exits`, on the third failure of an active worker within 10 minutes. A failure is an exit, or a worker that the probe found silent. It then asks for the path only after 90 seconds in which the active worker stayed up and answered every probe. That time doubles, up to 15 minutes, when the supervisor yields again within 10 minutes of a return. Five seconds into a yield for worker exits the supervisor tries the path once. If the lock is free, nobody stands by, so the supervisor has the path back and does not yield for worker exits again until it has seen another process hold the lock. `--claude-socket-yield-exits` sets the number of failures, and `0` turns the yield for worker exits off. `supervisor-status` reports the guard as `claude_socket_exit_guard`, with `recent_exits`, `standing_by` (`unknown`, `seen` or `nobody`) and `return_after_seconds`. A yield is kept in memory only, and the time a machine sleeps counts toward every time above.
+
+## Ask the supervisor
+
+`supervisor-status` is a page on the supervisor's control socket, and no command. It names the build of the supervisor (`version`), the worker that serves, how many workers there are with those that still end their answers, the trial of a new build and the builds that were taken back. What a person should know of it stands in `sr status`. Only root and the daemon's own user can read it, and no browser page reaches this socket:
+
+```bash
+curl -s --unix-socket ~/.subrouter/supervisor.sock http://supervisor/_subrouter/supervisor-status | jq                   # a Mac
+sudo curl -s --unix-socket /var/lib/subrouter/supervisor.sock http://supervisor/_subrouter/supervisor-status | jq        # a server
+```
+
+## What a restart costs
+
+An update cuts nobody. A restart of the service does:
+
+`serve` drains on SIGTERM: it stops accepting, finishes in-flight requests, and
+exits, bounded by `--shutdown-timeout` (default 10 minutes). In this fork that
+covers the public listener and the websocket turns in flight too; an
+idle websocket is not waited for (`ops/PATCHES.md` §38). launchd is the
+shorter fuse. The plist of `install-daemon` gives it two minutes
+(`ExitTimeOut`), and one without that key five seconds;
+a stream still running when launchd escalates is cut, and
+`ThrottleInterval` delays the restart by its value. Sticky session assignments
+survive, because the session store is read back from its file at startup; the
+scheduler's exhaustion marks do not, since they are in-memory only.
+
+Measured on a Linux machine:
+
+| upgrade path | new connections | established connection | in-flight stream |
+| --- | --- | --- | --- |
+| `systemctl restart` (socket-activated) | accepted | closed by peer | cut |
+| supervised worker upgrade | accepted | preserved | continued to completion |
+
+Socket activation keeps the listener open, so clients are never refused. It does
+not keep established connections alive: those descriptors belong to the worker
+being replaced. For agent traffic, where one turn is one long streaming
+response, that difference is a cancelled turn.
+
+## Replace the program by hand on a Mac
+
+A LaunchAgent that runs `subrouter serve` directly, rather than behind
+`subrouter supervise`, is upgraded by replacing its executable. **Do not
+overwrite the live executable with `cp`.** Writing through the existing inode
+invalidates the binary's code-signing state, and macOS then kills every respawn
+with `OS_REASON_CODESIGNING` (SIGKILL, exit 137). The daemon appears to
+flap: launchd restarts it, the kernel kills it, and the log shows nothing
+useful.
+
+Restoring the previous binary to the same path does **not** recover it. The
+pathname stays poisoned even when `codesign --verify --strict` passes and the
+restored file is byte-identical to the original. Recovery requires deleting the
+file first, so the copy lands on a fresh inode:
+
+```bash
+set -euo pipefail
+cp ~/bin/subrouter.backup ~/bin/subrouter.restore
+chmod 755 ~/bin/subrouter.restore
+codesign --verify --strict --verbose=4 ~/bin/subrouter.restore
+~/bin/subrouter.restore --help >/dev/null
+launchctl bootout gui/$(id -u)/<label>
+mv -f ~/bin/subrouter.restore ~/bin/subrouter
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/<label>.plist
+```
+
+The upgrade procedure that avoids this staged the new binary under its own name,
+signs and proves it runs *before* the old one is taken out of service, and puts
+it in place with an atomic rename:
+
+```bash
+set -euo pipefail
+cp subrouter.new ~/bin/subrouter.new
+# Preserve release signatures. A failed release verification is fatal; only an
+# explicitly selected local build may replace its absent signature ad hoc.
+if ! codesign --verify --strict ~/bin/subrouter.new 2>/dev/null; then
+  [ "${SUBROUTER_LOCAL_BUILD:-0}" = 1 ] || {
+    echo "release artifact signature verification failed" >&2
+    exit 1
+  }
+  codesign --force --sign - ~/bin/subrouter.new
+fi
+codesign --verify --strict --verbose=4 ~/bin/subrouter.new
+~/bin/subrouter.new --help >/dev/null            # prove it executes first
+cp -p ~/bin/subrouter ~/bin/subrouter.rollback
+launchctl bootout gui/$(id -u)/<label>
+mv ~/bin/subrouter.new ~/bin/subrouter           # rename, never cp
+if ! launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/<label>.plist; then
+  mv -f ~/bin/subrouter.rollback ~/bin/subrouter
+  launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/<label>.plist
+  exit 1
+fi
+rm -f ~/bin/subrouter.rollback
+```
+
+On macOS versions whose launchd policy accepts ad-hoc signatures, the explicit
+local-build fallback makes an unsigned build runnable without replacing a valid
+release signature. A deployment using `SpawnConstraint` with a
+`team-identifier` must instead use a certificate-backed signature for that team;
+an ad-hoc signature has no Team ID and cannot satisfy the constraint.
