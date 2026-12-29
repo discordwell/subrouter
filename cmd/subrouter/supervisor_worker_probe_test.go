@@ -92,7 +92,12 @@ func probeTestConfig(t *testing.T) (supervisorConfig, string) {
 	hangFile := filepath.Join(dir, "silent-worker")
 	t.Setenv("SUBROUTER_TEST_FAKE_WORKER_HANG_FILE", hangFile)
 	config := testSupervisorConfig(t, dir)
-	config.WorkerProbeInterval, config.WorkerProbeTimeout, config.WorkerProbeMisses = 15*time.Second, probeTestTimeout, 3
+	usual, err := parseSupervisorConfig(nil) // what a supervisor has whose service file says nothing of a probe and of the Claude socket
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.WorkerProbeInterval, config.WorkerProbeMisses, config.ClaudeSocketYieldExits = usual.WorkerProbeInterval, usual.WorkerProbeMisses, usual.ClaudeSocketYieldExits
+	config.WorkerProbeTimeout = probeTestTimeout
 	return config, hangFile
 }
 
@@ -212,7 +217,7 @@ func TestAWorkerThatAnswersUnreadyStays(t *testing.T) {
 // late, since a Mac that sleeps stops every process on it. That a hung worker takes the whole time of each probe is no such sleep, or
 // none were ever replaced.
 func TestWhatCountsAsSilence(t *testing.T) {
-	p := startProbedSupervisor(t, nil)
+	p := startProbedSupervisor(t, func(config *supervisorConfig) { config.WorkerProbeMisses = 3 })
 	misses := func(want int, late time.Duration, when string) {
 		t.Helper()
 		p.wait.end <- p.clock.advance(p.wait.length + late)

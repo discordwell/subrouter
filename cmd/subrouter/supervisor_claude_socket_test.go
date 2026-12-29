@@ -32,7 +32,6 @@ type claudeSocketYieldView struct {
 }
 
 type exitGuardView struct {
-	ExitsToYield       int     `json:"exits_to_yield"`
 	WindowSeconds      float64 `json:"window_seconds"`
 	StandingBy         string  `json:"standing_by"`
 	ReturnAfterSeconds float64 `json:"return_after_seconds"`
@@ -40,12 +39,12 @@ type exitGuardView struct {
 
 func seconds(n float64) time.Duration { return time.Duration(n * float64(time.Second)) }
 
-// startSocketSupervisor runs a supervisor with a Claude socket and the exit guard as it is by default.
+// startSocketSupervisor runs a supervisor with a Claude socket.
 func startSocketSupervisor(t *testing.T) (*probedSupervisor, string) {
 	t.Helper()
 	socket := filepath.Join(claudeSocketTestDir(t), "claude.sock")
 	t.Setenv(claudeSocketEnv, socket)
-	p := startProbedSupervisor(t, func(config *supervisorConfig) { config.ClaudeSocketYieldExits = 3 })
+	p := startProbedSupervisor(t, nil)
 	waitForWorkerThroughClaudeSocket(t, socket, p.control)
 	return p, socket
 }
@@ -468,7 +467,7 @@ func TestAnOperatorHasTheClaudeSocketForAStatedTime(t *testing.T) {
 		t.Errorf("the path is left behind: %v", err)
 	}
 	end("beside a yield")
-	for range 3 { // which would have the supervisor let go by itself, for another time
+	for range p.config.ClaudeSocketYieldExits { // which would have the supervisor let go by itself, for another time
 		requireYielded(t, killActiveWorker(t, p.control), "operator", until, "after a worker's exit")
 	}
 	if pid, err := answeringWorkerPID(p.config.Addr); err != nil || pid == 0 {
@@ -488,7 +487,7 @@ func TestAnOperatorHasTheClaudeSocketForAStatedTime(t *testing.T) {
 
 // PATCHES section 77.3: a worker that comes up and fails again and again is replaced each time, so the supervisor never exits, its lock
 // is never free, a process standing by never serves, and each time every answer is cut. So the supervisor makes way at the third
-// failure in a row, an exit or a silence, until a worker has stayed up and answered for a while, and for longer if that did not last.
+// failure in ten minutes, an exit or a silence, until a worker has stayed up and answered for a while, and for longer if that did not last.
 func TestAWorkerThatKeepsFailingMakesWayForAStandIn(t *testing.T) {
 	p, socket := startSocketSupervisor(t)
 	standIn := standByForClaudeSocketLock(t, socket)
@@ -497,7 +496,7 @@ func TestAWorkerThatKeepsFailingMakesWayForAStandIn(t *testing.T) {
 
 	killActiveWorker(t, p.control)
 	p.clock.advance(seconds(rule.WindowSeconds) + time.Second) // which is too long ago to count
-	for range rule.ExitsToYield - 1 {
+	for range p.config.ClaudeSocketYieldExits - 1 {
 		requireServing(t, killActiveWorker(t, p.control), "after fewer exits than it takes")
 	}
 	silent, status := p.silenceActiveWorker(t), supervisorControlStatus{}
@@ -547,18 +546,18 @@ func TestTheClaudeSocketStaysWhereNobodyStandsBy(t *testing.T) {
 	looksOften(t)
 	p, socket := startSocketSupervisor(t)
 	fails := func() (status supervisorControlStatus) {
-		for range 3 {
+		for range p.config.ClaudeSocketYieldExits {
 			status = killActiveWorker(t, p.control)
 		}
 		return status
 	}
 	if status := fails(); status.ClaudeSocket != "yielded" {
-		t.Fatalf("claude_socket is %q after three exits", status.ClaudeSocket)
+		t.Fatalf("claude_socket is %q after that many exits", status.ClaudeSocket)
 	}
 	p.clock.advance(yieldStandbyGrace)
 	waitForStandingBy(t, p.control, "nobody")
 	waitForWorkerThroughClaudeSocket(t, socket, p.control)
-	requireServing(t, fails(), "after three more exits")
+	requireServing(t, fails(), "after as many again")
 
 	mustPostClaudeSocketRoute(t, p.control, "yield?for=1m")
 	release := holdClaudeSocketLock(t, socket, "in an operator's yield")
@@ -567,6 +566,6 @@ func TestTheClaudeSocketStaysWhereNobodyStandsBy(t *testing.T) {
 	release()
 	waitForWorkerThroughClaudeSocket(t, socket, p.control)
 	if status := fails(); status.ClaudeSocket != "yielded" {
-		t.Fatalf("claude_socket is %q after three exits with somebody standing by", status.ClaudeSocket)
+		t.Fatalf("claude_socket is %q after the exits, with somebody standing by", status.ClaudeSocket)
 	}
 }
