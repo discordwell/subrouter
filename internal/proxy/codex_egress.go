@@ -141,9 +141,6 @@ func (t codexEgressFallbackTransport) RoundTrip(req *http.Request) (*http.Respon
 	if len(transports) == 0 {
 		return base.RoundTrip(req)
 	}
-	if t.attempt == nil {
-		t.attempt = standaloneUpstreamAttempt(req, t.server, accounts.Account{}, nil)
-	}
 	// An egress replay is this layer's input through another region: the same
 	// account, whatever the layers below switched to for the pool attempt.
 	addressed := t.attempt.current()
