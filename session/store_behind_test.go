@@ -137,31 +137,40 @@ func TestAChangeNotSavedYetJoinsWhatAnotherProcessWrote(t *testing.T) {
 		return func(s *Store) { _, _ = s.Put("claude", session, account, "") }
 	}
 	answers := func(s *Store) { _ = s.NoteAnswered("claude", "chat", time.Now()) }
+	goesOnAs := func(model string) func(*Store) {
+		return func(s *Store) { _, _ = s.NoteMainModel("claude", "chat", model, Place{}) }
+	}
 	removes := func(s *Store) { _, _ = s.Delete("claude", "chat") }
 	for name, c := range map[string]struct {
 		ours, theirs func(store *Store)
 		on           string // "" for a chat that is gone
 		answered     bool
 	}{
-		"we answered, they moved it":          {answers, moves("chat", "b"), "b", true},
-		"we moved it, they answered":          {moves("chat", "b"), answers, "b", true},
-		"both moved it":                       {moves("chat", "b"), moves("chat", "c"), "c", false},
-		"we answered, they removed it":        {answers, removes, "", false},
-		"we removed it, they changed another": {removes, moves("other", "c"), "", false},
-		"we removed it, they placed it":       {removes, moves("chat", "c"), "c", false},
+		"we answered, they moved it":                   {answers, moves("chat", "b"), "b", true},
+		"we moved it, they answered":                   {moves("chat", "b"), answers, "b", true},
+		"we answered, they went on with another model": {answers, goesOnAs("fable"), "a", true},
+		"both moved it":                                {moves("chat", "b"), moves("chat", "c"), "c", false},
+		"we answered, they removed it":                 {answers, removes, "", false},
+		"we removed it, they changed another":          {removes, moves("other", "c"), "", false},
+		"we removed it, they placed it":                {removes, moves("chat", "c"), "c", false},
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "sessions.json")
 			ours, theirs := unsyncedStore(t, path), unsyncedStore(t, path)
 			moves("chat", "a")(ours)
+			goesOnAs("opus")(ours)
 			time.Sleep(time.Hour)
 			ours.SaveBehind()
 			c.ours(ours)
 			time.Sleep(time.Millisecond)
 			c.theirs(theirs)
 			check := func(where string, store *Store) {
-				if got, there := store.Get("claude", "chat"); there != (c.on != "") || got.AccountID != c.on || c.answered == got.AnsweredAt.IsZero() {
+				got, there := store.Get("claude", "chat")
+				if there != (c.on != "") || got.AccountID != c.on || c.answered == got.AnsweredAt.IsZero() {
 					t.Errorf("%s, %s: %+v (%v)", name, where, got, there)
+				}
+				if there && got.MainModel != "opus" && got.Warm(time.Now())["opus"].Account != "a" {
+					t.Errorf("%s, %s: when it comes back to opus nobody knows that its cache is on a: %+v", name, where, got)
 				}
 			}
 			check("in memory at once", ours)

@@ -1,6 +1,9 @@
 package session
 
-import "time"
+import (
+	"maps"
+	"time"
+)
 
 // table is the assignments by scoped key, with what a walk over all of them
 // would otherwise be needed for. Only put and drop change it, so neither can
@@ -101,6 +104,13 @@ func (a Assignment) changedTo(theirs, base Assignment) Assignment {
 	}
 	if theirs.Chosen.At.After(a.Chosen.At) {
 		a.Chosen = theirs.Chosen
+	}
+	if !maps.EqualFunc(theirs.Models, base.Models, func(t, b Served) bool { return t.Place == b.Place && t.At.Equal(b.At) }) {
+		a.Models = maps.Clone(theirs.Models)
+		if last, there := a.Models[a.MainModel]; there { // a's last answer was on that one
+			last.At = later(last.At, a.AnsweredAt)
+			a.Models[a.MainModel] = last
+		}
 	}
 	if theirs.MainModel != base.MainModel {
 		a.MainModel = theirs.MainModel
