@@ -293,7 +293,7 @@ does not come up, or has lost accounts, changes nothing.`, run: srRunner.update}
 		{words: "daemon start", also: "up", about: "Start the daemon", run: daemonDoes("start")},
 		{words: "daemon stop", also: "down", about: "Stop the daemon", run: daemonDoes("stop")},
 		{words: "daemon restart", about: "Stop the daemon and start it again", run: daemonDoes("restart")},
-		{words: "daemon logs", about: "Follow the daemon's log", marks: loggedOut,
+		{words: "daemon logs", also: "daemon logs -f|daemon logs --follow", about: "Follow the daemon's log", marks: loggedOut,
 			run: func(r srRunner, ctx context.Context, _ []string) error { return followDaemonLogs(ctx, r.out, r.errOut) }},
 		{words: "cleanup", about: "Take the daemon away. Without an option it only says what it would do",
 			more: `--yes     do it
