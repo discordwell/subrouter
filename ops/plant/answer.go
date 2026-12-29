@@ -368,9 +368,23 @@ func (l *lab) answer(least int, without string) error {
 			}
 		}
 	}
+	// What a package does as it starts is met by each of its tests, and says nothing of any.
+	starts, count := map[string][]int{}, map[string]int{}
+	for _, v := range tests {
+		if starts[v.folder] == nil {
+			starts[v.folder] = make([]int, len(l.faults))
+		}
+		count[v.folder]++
+		for n := range min(len(v.notes), len(l.faults)) {
+			starts[v.folder][n] += int(v.notes[n] >> 1)
+		}
+	}
+	itself := func(v *verdict, f *fault) bool {
+		return v.meets(f) && (count[v.folder] < 10 || starts[v.folder][f.n] < count[v.folder]*9/10)
+	}
 	for _, v := range tests {
 		for _, f := range l.faults {
-			if f.kind != shift && !f.doesNotBuild && v.meets(f) {
+			if f.kind != shift && !f.doesNotBuild && itself(v, f) {
 				v.all++
 			}
 		}
@@ -379,7 +393,7 @@ func (l *lab) answer(least int, without string) error {
 		s := &all[i]
 		for name, v := range tests {
 			switch {
-			case !v.meets(s.f):
+			case !itself(v, s.f):
 			case slices.Contains(s.r.Left, name):
 				s.left = append(s.left, name)
 			default:
