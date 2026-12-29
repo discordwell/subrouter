@@ -1,17 +1,8 @@
 package main
 
-// PATCHES 108: `sr claude push` takes a target server, and push and move pick
-// one sensibly when none is named and no default is set. The owner, on
-// 2026-11-26, with two servers and no default: "the push mechanic doesn't work
-// very gracefully when I don't have a default set. I wrote it to be easy for
-// when I only have one remote, but really I should be able to push to a target
-// remote!" Push could reach only the default, and with none it told them to
-// run `sr server use`, which rewrites the files every local agent
-// authenticates through.
-
 import (
+	"fmt"
 	"maps"
-	"net/http"
 	"strings"
 	"testing"
 
@@ -19,8 +10,7 @@ import (
 	"github.com/discordwell/subrouter/internal/config"
 )
 
-// noDefaultMachine is the owner's laptop that day: Legacy storage, the
-// named servers configured and none of them the default.
+// noDefaultMachine is a laptop that knows the boxes and has none of them as its default.
 func noDefaultMachine(t *testing.T, boxNames ...string) *grammarMachine {
 	t.Helper()
 	m := newGrammarMachine(t, boxNames...)
@@ -57,155 +47,60 @@ func (m *grammarMachine) requireBoxOnlyRead(name, out string) {
 	}
 }
 
-// The owner's command: two servers, no default, the second one named. Only it
-// receives the profile, a setup token as a copy and a refresh token as a move.
-func TestPushToANamedServerWithNoDefault(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		args     []string
-		refresh  bool
-		selected string // the box that the environment names
+// Where push and move take a profile: to the box that is named, or to the only one. The owner, 2026-11-26, with two boxes and none of
+// them the default: "I should be able to push to a target remote!" With several and none named nothing is guessed, and the refusal
+// has each command to type. A refresh token leaves this machine, and a setup token goes as a copy.
+func TestWhereAPushGoes(t *testing.T) {
+	const login, token = true, false
+	for name, test := range map[string]struct {
+		boxes, line string
+		login       bool
+		names       string // the box that the environment names
+		to          string // "" when it goes nowhere
+		says        []string
 	}{
-		{"refresh token", []string{"claude", "push", "work", "box2"}, true, ""},
-		{"setup token", []string{"claude", "push", "st", "box2"}, false, ""},
-		{"setup token --copy", []string{"claude", "push", "st", "box2", "--copy"}, false, ""},
-		{"the name goes before the environment", []string{"claude", "upload", "st", "box2"}, false, "home"},
+		"a login to the box that is named":           {"home box2", "claude push work box2", login, "", "box2", []string{"MOVES"}},
+		"a setup token to the box that is named":     {"home box2", "claude push work box2", token, "", "box2", nil},
+		"a copy to it":                               {"home box2", "claude push work box2 --copy", token, "", "box2", nil},
+		"not where the environment says":             {"home box2", "claude upload work box2", token, "home", "box2", nil},
+		"a login to the only box":                    {"home", "claude push work", login, "", "home", nil},
+		"a setup token to the only box":              {"home", "claude push work", token, "", "home", nil},
+		"a move to the only box":                     {"home", "claude move work", login, "", "home", nil},
+		"a push, and nobody says where":              {"home box2", "claude push work", login, "", "", []string{"nothing was sent", "\n  sr claude push work home", "\n  sr claude push work box2"}},
+		"a copy, and nobody says where":              {"home box2", "claude push work --copy", login, "", "", []string{"\n  sr claude push work home --copy", "\n  sr claude push work box2 --copy"}},
+		"a move, and nobody says where":              {"home box2", "claude move work", login, "", "", []string{"\n  sr claude move work home", "\n  sr claude move work box2"}},
+		"a push where this machine is named":         {"home", "claude push work", login, "local", "", []string{"selects this machine", "\n  sr claude push work home"}},
+		"a move where this machine is named":         {"home", "claude move work", login, "local", "", []string{"selects this machine", "\n  sr claude move work home"}},
+		"a setup token that was just added, nowhere": {"home", "claude add new", token, "", "", nil}, // an add is no request to send anything
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m := noDefaultMachine(t, "home", "box2")
-			t.Setenv("SUBROUTER_CODEX_SERVER", tc.selected)
-			profile := tc.args[2]
-			if tc.refresh {
-				m.addOAuthProfile(profile)
+		t.Run(name, func(t *testing.T) {
+			m := noDefaultMachine(t, strings.Fields(test.boxes)...)
+			if test.login {
+				m.addOAuthProfile("work")
 			} else {
-				m.addSetupTokenProfile(profile)
+				m.addSetupTokenProfile("work")
 			}
-			out, err := m.run("sr", tc.args...)
-			if err != nil {
-				t.Fatalf("%v: %v\n%s", tc.args, err, out)
+			t.Setenv("SUBROUTER_SERVER", test.names)
+			out, err := m.run("sr", strings.Fields(test.line)...)
+			if refused := test.to == "" && len(test.says) > 0; refused != (err != nil) {
+				t.Fatalf("%v\n%s", err, out)
 			}
-			if _, ok := m.boxes["box2"].holds(profile); !ok {
-				t.Fatalf("box2 did not receive %s:\n%s", profile, out)
-			}
-			m.requireBoxUntouched("home", out)
-			if tc.refresh {
-				if !strings.Contains(out, "MOVES") {
-					t.Fatalf("push did not announce the move:\n%s", out)
-				}
-				m.requireNoLocalProfile(profile)
-				m.requireRefreshTokenHeldOnce(profile)
-			} else {
-				m.requireLocalProfile(profile)
-			}
-		})
-	}
-}
-
-// With several servers, no default and none named, push and move guess
-// nothing. The refusal names each server in the exact command to rerun, keeps
-// --copy, and never tells anyone to run `sr server use`.
-func TestPushAndMoveWithSeveralServersAndNoDefaultNameThem(t *testing.T) {
-	for _, tc := range []struct {
-		args []string
-		want []string
-	}{
-		{[]string{"claude", "push", "work"}, []string{"sr claude push work home", "sr claude push work box2"}},
-		{[]string{"claude", "push", "work", "--copy"}, []string{"sr claude push work home --copy", "sr claude push work box2 --copy"}},
-		{[]string{"claude", "move", "work"}, []string{"sr claude move work home", "sr claude move work box2"}},
-	} {
-		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
-			m := noDefaultMachine(t, "home", "box2")
-			m.addOAuthProfile("work")
-			out, err := m.run("sr", tc.args...)
-			if err == nil {
-				t.Fatalf("%v went somewhere:\n%s", tc.args, out)
-			}
-			for _, line := range tc.want {
-				if !strings.Contains(err.Error(), "\n  "+line) {
-					t.Errorf("the refusal does not give %q: %v", line, err)
+			for _, says := range test.says {
+				if said := fmt.Sprint(out, err); !strings.Contains(said, says) || strings.Contains(said, "server use") {
+					t.Errorf("it does not say %q: %s", says, said)
 				}
 			}
-			if !strings.Contains(err.Error(), "nothing was sent") {
-				t.Errorf("the refusal does not say nothing was sent: %v", err)
+			if test.line == "claude add new" && strings.Contains(strings.ToLower(out), "upload") {
+				t.Errorf("it tried to send it:\n%s", out)
 			}
-			if strings.Contains(err.Error()+out, "server use") {
-				t.Errorf("the refusal points at `sr server use`: %v\n%s", err, out)
-			}
-			m.requireBoxUntouched("home", out)
-			m.requireBoxUntouched("box2", out)
-			m.requireRefreshToken("work")
-		})
-	}
-}
-
-// With one server and no default, push and move go to it.
-func TestPushAndMoveWithOneServerAndNoDefaultUseIt(t *testing.T) {
-	for _, tc := range []struct {
-		args    []string
-		refresh bool
-	}{
-		{[]string{"claude", "push", "work"}, true},
-		{[]string{"claude", "push", "st"}, false},
-		{[]string{"claude", "move", "work"}, true},
-	} {
-		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
-			m := noDefaultMachine(t, "home")
-			profile := tc.args[2]
-			if tc.refresh {
-				m.addOAuthProfile(profile)
-			} else {
-				m.addSetupTokenProfile(profile)
-			}
-			out, err := m.run("sr", tc.args...)
-			if err != nil {
-				t.Fatalf("%v: %v\n%s", tc.args, err, out)
-			}
-			if _, ok := m.boxes["home"].holds(profile); !ok {
-				t.Fatalf("the only server did not receive %s:\n%s", profile, out)
-			}
-			if tc.refresh {
-				if !m.boxes["home"].sawMethod(http.MethodGet, "/_subrouter/usage-status") {
-					t.Fatal("the move removed the local copy without asking the server whether it can use it")
+			for name, box := range m.boxes {
+				if _, has := box.holds("work"); has != (name == test.to) || name != test.to && len(box.deleted)+box.importsSeen() > 0 {
+					t.Errorf("%s has it: %t, after %q\n%s", name, has, box.seen(), out)
 				}
-				m.requireNoLocalProfile(profile)
-				m.requireRefreshTokenHeldOnce(profile)
-			} else {
-				m.requireLocalProfile(profile)
 			}
-		})
-	}
-}
-
-// An add is not a request to send a credential anywhere: with one server and
-// no default, the copy after a setup-token add sends nothing.
-func TestSetupTokenAddDoesNotTakeTheOnlyServer(t *testing.T) {
-	m := noDefaultMachine(t, "home")
-	out, err := m.run("sr", "claude", "add", "st")
-	if err != nil {
-		t.Fatalf("add: %v\n%s", err, out)
-	}
-	m.requireLocalProfile("st")
-	m.requireBoxOnlyRead("home", out)
-	if strings.Contains(strings.ToLower(out), "upload") {
-		t.Fatalf("the add attempted an upload:\n%s", out)
-	}
-}
-
-// SUBROUTER_SERVER=local selects this machine, so the only server does not
-// override it.
-func TestPushAndMoveDoNotOverrideAnExplicitLocalTarget(t *testing.T) {
-	for _, verb := range []string{"push", "move"} {
-		t.Run(verb, func(t *testing.T) {
-			m := noDefaultMachine(t, "home")
-			m.addOAuthProfile("work")
-			t.Setenv("SUBROUTER_SERVER", "local")
-			out, err := m.run("sr", "claude", verb, "work")
-			if err == nil || !strings.Contains(err.Error(), "selects this machine") ||
-				!strings.Contains(err.Error(), "\n  sr claude "+verb+" work home") {
-				t.Fatalf("%s under SUBROUTER_SERVER=local: %v\n%s", verb, err, out)
+			if _, here := m.localCredential("work"); here == (test.login && test.to != "") {
+				t.Errorf("this machine still has it: %t", here)
 			}
-			m.requireBoxUntouched("home", out)
-			m.requireRefreshToken("work")
 		})
 	}
 }

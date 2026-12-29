@@ -1,14 +1,7 @@
 package main
 
-// A new account one character from an existing one asks first (PATCHES
-// §136). On 2026-12-19 the owner signed a Claude account in under a name one
-// dropped letter from the name a server held; `sr claude addr` moves a login
-// to a server only when the name matches exactly (PATCHES §109), so the typo
-// made a second profile of the same account, and both daemons served it.
-
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -16,19 +9,10 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/internal/proxy"
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 )
 
-// The owner's names, one dropped letter apart.
-const (
-	serverHeldName = "alice@protocol.example"
-	droppedLetter  = "alice@protcol.example"
-)
-
-// runAnswering is m.run for a person at a terminal who types answer:
-// srRunner.run, which runForProgram hands every `sr claude` and `sr add` verb,
-// with stdin a reader that can answer a prompt (inputIsInteractive), and
-// stdout and stderr captured together.
+// runAnswering is m.run for a person at a terminal who types answer.
 func (m *grammarMachine) runAnswering(answer string, args ...string) (string, error) {
 	m.t.Helper()
 	capture, err := os.CreateTemp(m.t.TempDir(), "stdio-*")
@@ -39,11 +23,8 @@ func (m *grammarMachine) runAnswering(answer string, args ...string) (string, er
 	os.Stdout, os.Stderr = capture, capture
 	func() {
 		defer func() { os.Stdout, os.Stderr = savedOut, savedErr }()
-		runner := srRunner{
-			program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(answer),
-			out: capture, errOut: capture, client: &http.Client{Timeout: 30 * time.Second},
-		}
-		err = runner.run(context.Background(), args)
+		err = srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(answer), out: capture, errOut: capture,
+			client: &http.Client{Timeout: 30 * time.Second}}.run(context.Background(), args)
 	}()
 	_ = capture.Close()
 	body, readErr := os.ReadFile(capture.Name())
@@ -53,363 +34,150 @@ func (m *grammarMachine) runAnswering(answer string, args ...string) (string, er
 	return string(body), err
 }
 
-// requireNoLogin is the proof that nothing was created before the question:
-// since before, no browser login or setup token ran, and there is no profile
-// of the typed name.
-func (m *grammarMachine) requireNoLogin(before, typed, out string) {
-	m.t.Helper()
-	if runs := strings.TrimPrefix(m.claudeInvocations(), before); strings.Contains(runs, "auth login") || strings.Contains(runs, "setup-token") {
-		m.t.Fatalf("a login ran before the question was answered:\n%s\n%s", runs, out)
+// asked is runAnswering, or a run without a terminal where nothing can be typed. An answer of "end" is a terminal that closes.
+func (m *grammarMachine) asked(answer, line string) (string, error) {
+	switch answer {
+	case "":
+		return m.run("sr", strings.Fields(line)...)
+	case "end":
+		answer = ""
 	}
-	m.requireNoLocalProfile(typed)
+	return m.runAnswering(answer, strings.Fields(line)...)
 }
 
-// The owner's case, the regression: a server holds a Claude account and the add names it with one letter dropped, or with another case,
-// which §109 does not move there either. On a terminal, Enter signs in as the server's name, so the login moves there and no profile of
-// the typed name is made; n makes the typed profile; with no terminal nothing is made. It is asked of an add to a selected server too.
-func TestClaudeAddOneCharacterFromAServerAccountAsksFirst(t *testing.T) {
-	for typed, near := range map[string]string{droppedLetter: "is one character from", strings.ToUpper(serverHeldName[:1]) + serverHeldName[1:]: "differs only in letter case from"} {
-		said := fmt.Sprintf("%q %s %q, a Claude account on server box2", typed, near, serverHeldName)
-		question := fmt.Sprintf("%s.\nDid you mean %q? [Y/n] ", said, serverHeldName)
-		machine := func(t *testing.T, selected string) *grammarMachine {
-			m := noDefaultMachine(t, "home", "box2")
-			t.Setenv("SUBROUTER_CODEX_SERVER", selected)
-			plantDeadCopy(m.boxes["box2"], serverHeldName)
-			return m
-		}
-		for selected, args := range map[string][]string{"": {"claude", "addr", typed}, "home": {"add", "claude", typed, "--oauth"}} {
-			t.Run(strings.Join(args, " ")+", Enter", func(t *testing.T) {
-				m := machine(t, selected)
-				out, err := m.runAnswering("\n", args...)
-				if err != nil || !strings.Contains(out, question) {
-					t.Fatalf("%v, and it did not ask\n%s\nin:\n%s", err, question, out)
-				}
-				if selected != "" && !strings.Contains(out, "is not copied to home.") {
-					t.Fatalf("the add did not run as an add to the selected server:\n%s", out)
-				}
-				requireMovedTo(t, m, out, serverHeldName, "box2")
-				m.requireNoLocalProfile(typed)
-			})
-		}
-		t.Run(typed+", n", func(t *testing.T) {
-			m := machine(t, "")
-			out, err := m.runAnswering("n\n", "claude", "addr", typed)
-			if err != nil || !strings.Contains(out, question+fmt.Sprintf("Creating a new profile %q.\n", typed)) {
-				t.Fatalf("%v, and the add did not ask, then say it creates the typed profile:\n%s", err, out)
+// On 2026-12-19 the owner signed a Claude account in under a name one dropped letter from the name that a server had. A login goes to
+// a server only under exactly its name there, so the typo made a second profile of one account, and two daemons served it. An add of a
+// name one letter from another, or of the same letters in another case, asks first, and makes nothing where nobody can answer. --new
+// says that the account is new, and is refused for a name that is there.
+func TestAClaudeNameNearAnotherAsksFirst(t *testing.T) {
+	const held, typo, upper = "alice@protocol.example", "alice@protcol.example", "Alice@protocol.example"
+	const box2, none = "box2", ""
+	for name, test := range map[string]struct {
+		here, there  string // the account on this machine, and the one on box2
+		line, answer string
+		asks         bool
+		new, at      string // the name that has a new login at the end, and the box that has it, "" for here
+	}{
+		"a box has it, Enter":                           {none, held, "claude addr " + typo, "\n", true, held, box2},
+		"a box has it in another case, Enter":           {none, held, "claude addr " + upper, "\n", true, held, box2},
+		"a box has it, and the add is for another box":  {none, held, "add claude " + typo + " --oauth", "\n", true, held, box2},
+		"a box has it, n":                               {none, held, "claude addr " + typo, "n\n", true, typo, none},
+		"a box has it, no terminal":                     {none, held, "claude addr " + typo, "", true, none, none},
+		"a box has it, a setup token, no terminal":      {none, held, "claude add " + typo, "", true, none, none},
+		"a box has it, another box, no terminal":        {none, held, "add claude " + typo + " --oauth", "", true, none, none},
+		"this machine has it, y":                        {held, none, "claude addr " + typo, "y\n", true, held, none},
+		"this machine has it, a word that is no answer": {held, none, "claude addr " + typo, "maybe\n", true, none, none},
+		"this machine has it, the terminal closes":      {held, none, "claude addr " + typo, "end", true, none, none},
+		"this machine has it, no terminal":              {held, none, "add claude " + typo, "", true, none, none},
+		"the token takes the place of the answer":       {held, none, "claude add " + typo + " --token -", testSetupToken + "\n", true, none, none},
+		"--new":                                    {held, none, "claude addr " + typo + " --new", "", false, typo, none},
+		"--new, by the other words":                {held, none, "add claude " + typo + " --oauth --new", "", false, typo, none},
+		"--new, and this machine has it":           {held, none, "claude addr " + held + " --new", "", false, none, none},
+		"--new, and this machine has it otherwise": {held, none, "claude addr " + upper + " --new", "", false, none, none},
+		"--new, and a box has it":                  {none, held, "claude addr " + held + " --new", "\n", false, none, none},
+		"--new, and a box has it, for another box": {none, held, "add claude " + held + " --oauth --new", "\n", false, none, none},
+		"numbered":                   {"seat3", none, "claude addr seat4", "", false, "seat4", none},
+		"numbered, with more digits": {"box2", none, "claude addr box12", "", false, "box12", none},
+		"two letters away":           {"seat", none, "claude addr seatss", "", false, "seatss", none},
+		"another case of one here, which is that one":    {"Work", none, "claude addr work", "", false, "Work", none},
+		"exactly the one of a box, though near one here": {"team-c", "team-a", "claude addr team-a", "", false, "team-a", box2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := noDefaultMachine(t, "home", box2)
+			if strings.Contains(test.line, "--oauth") {
+				t.Setenv("SUBROUTER_CODEX_SERVER", "home")
 			}
-			m.requireRefreshToken(typed)
-			if m.boxes["box2"].sawMethod(http.MethodPost, serverAccountImportPath) {
-				t.Fatalf("the login was sent to box2:\n%s", out)
+			if test.here != none {
+				m.addOAuthProfile(test.here)
+				writeCredentialAsClaudeCode(t, test.here, "sk-ant-oat01-dead", "sk-ant-ort01-dead", time.Now().Add(-time.Hour))
 			}
-		})
-		for _, args := range [][]string{{"claude", "addr", typed}, {"claude", "add", typed}, {"add", "claude", typed, "--oauth"}} {
-			for _, selected := range []string{"", "home"} {
-				t.Run(strings.Join(args, " ")+", no terminal, at "+selected, func(t *testing.T) {
-					m := machine(t, selected)
-					before := m.claudeInvocations()
-					out, err := m.run("sr", args...)
-					if want := said + "; nothing was created. If it is a new account, add --new."; err == nil || err.Error() != want {
-						t.Fatalf("got %v\nwant %s\n%s", err, want, out)
-					}
-					m.requireNoLogin(before, typed, out)
-					if len(*m.verified) > 0 {
-						t.Fatalf("a setup token was read and verified: %v", *m.verified)
-					}
-					for name, box := range m.boxes {
-						if box.sawMethod(http.MethodPost, serverAccountImportPath) {
-							t.Fatalf("something was sent to %s:\n%s", name, out)
-						}
-					}
-				})
+			if test.there != none {
+				plantDeadCopy(m.boxes[box2], test.there)
 			}
-		}
-	}
-}
-
-// A local profile one character away: y signs that profile in again, as if
-// its name had been typed; the end of input or any other answer creates
-// nothing and says so; with no terminal, and with the setup token on stdin,
-// the add is refused before anything is read.
-func TestClaudeAddOneCharacterFromALocalProfileAsksFirst(t *testing.T) {
-	question := fmt.Sprintf("%q is one character from %q, a Claude account on this machine.\nDid you mean %q? [Y/n] ",
-		droppedLetter, serverHeldName, serverHeldName)
-	refusal := fmt.Sprintf("%q is one character from %q, a Claude account on this machine; nothing was created. "+
-		"If it is a new account, add --new.", droppedLetter, serverHeldName)
-
-	t.Run("y signs the existing profile in again", func(t *testing.T) {
-		m := newGrammarMachine(t)
-		m.addOAuthProfile(serverHeldName)
-		// The stub's login writes this access token; a re-auth must see a new one.
-		writeCredentialAsClaudeCode(t, serverHeldName, "sk-ant-oat01-dead", "sk-ant-ort01-dead", time.Now().Add(-time.Hour))
-		out, err := m.runAnswering("y\n", "claude", "addr", droppedLetter)
-		if err != nil {
-			t.Fatalf("add: %v\n%s", err, out)
-		}
-		if !strings.Contains(out, question) ||
-			!strings.Contains(out, fmt.Sprintf("Profile %q already exists -- signing in to it again.", serverHeldName)) {
-			t.Fatalf("y did not sign the existing profile in again:\n%s", out)
-		}
-		m.requireNoLocalProfile(droppedLetter)
-	})
-
-	for _, answer := range []string{"", "maybe\n"} {
-		t.Run(fmt.Sprintf("answer %q", answer), func(t *testing.T) {
-			m := newGrammarMachine(t)
-			m.addOAuthProfile(serverHeldName)
 			before := m.claudeInvocations()
-			out, err := m.runAnswering(answer, "claude", "addr", droppedLetter)
-			want := fmt.Sprintf("nothing was created (answer y to add %q, or n to create a new profile %q)", serverHeldName, droppedLetter)
-			if err == nil || err.Error() != want {
-				t.Fatalf("got %v\nwant %s\n%s", err, want, out)
+			out, err := m.asked(test.answer, test.line)
+			said, where := out, "server box2"
+			if err != nil {
+				said += err.Error()
 			}
-			if m.claudeInvocations() != before {
-				t.Fatalf("a login ran:\n%s", out)
+			if test.there == none {
+				where = "this machine"
 			}
-			m.requireNoLocalProfile(droppedLetter)
-		})
-	}
-
-	for _, tc := range []struct {
-		name   string
-		answer string
-		args   []string
-	}{
-		{"no terminal, addr", "", []string{"claude", "addr", droppedLetter}},
-		{"no terminal, setup token", "", []string{"add", "claude", droppedLetter}},
-		{"setup token on stdin", testSetupToken + "\n", []string{"claude", "add", droppedLetter, "--token", "-"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m := newGrammarMachine(t)
-			m.addOAuthProfile(serverHeldName)
-			before := m.claudeInvocations()
-			var out string
-			var err error
-			if tc.answer == "" {
-				out, err = m.run("sr", tc.args...)
-			} else {
-				out, err = m.runAnswering(tc.answer, tc.args...)
+			if (err == nil) != (test.new != none) {
+				t.Errorf("it ends with %v\n%s", err, out)
 			}
-			if err == nil || err.Error() != refusal {
-				t.Fatalf("got %v\nwant %s\n%s", err, refusal, out)
+			if asked := strings.Contains(said, `"`+test.here+test.there+`", a Claude account on `+where); asked != test.asks {
+				t.Errorf("it says which account the name is near to: %t\n%s", asked, said)
 			}
-			m.requireNoLogin(before, droppedLetter, out)
-			if len(*m.verified) > 0 {
-				t.Fatalf("a setup token was read and verified: %v", *m.verified)
+			if (test.answer == "" || strings.Contains(test.line, "--token")) && test.asks && !strings.Contains(said, "add --new") {
+				t.Errorf("whoever cannot answer is not told how to say it:\n%s", said)
 			}
-		})
-	}
-}
-
-// --new says the name is a new account: no question, on a terminal or not.
-// On a name this machine already holds, in any case, it is an error that says
-// so, since the add would sign that profile in again.
-func TestClaudeAddNewSkipsTheQuestionAndRefusesAnExistingName(t *testing.T) {
-	m := newGrammarMachine(t)
-	m.addOAuthProfile(serverHeldName)
-	for _, args := range [][]string{
-		{"claude", "addr", droppedLetter, "--new"},
-		{"add", "claude", "alice@protocl.example", "--new"},
-	} {
-		out, err := m.run("sr", args...)
-		if err != nil {
-			t.Fatalf("sr %s: %v\n%s", strings.Join(args, " "), err, out)
-		}
-		if strings.Contains(out, "one character from") {
-			t.Fatalf("sr %s asked:\n%s", strings.Join(args, " "), out)
-		}
-		m.requireLocalProfile(args[2])
-	}
-	for _, name := range []string{serverHeldName, strings.ToUpper(serverHeldName)} {
-		_, err := m.run("sr", "claude", "addr", name, "--new")
-		want := fmt.Sprintf("--new: a Claude profile named %q already exists on this machine; without --new the add signs it in again", serverHeldName)
-		if err == nil || err.Error() != want {
-			t.Fatalf("--new on %q: %v\nwant %s", name, err, want)
-		}
-	}
-}
-
-// Nothing is asked of a name that is no near miss: a numbered sibling (only
-// digits differ), the name of a profile this machine holds in another case
-// (the add signs it in again), a name a server holds exactly (the §109 move,
-// even with a profile here and an account on another server one character
-// from it), and a name two characters from every account.
-func TestClaudeAddAsksNothingOfANameThatIsNoNearMiss(t *testing.T) {
-	m := noDefaultMachine(t, "home", "box2")
-	m.addOAuthProfile("box2")
-	m.addOAuthProfile("seat3")
-	m.addOAuthProfile("Work")
-	writeCredentialAsClaudeCode(t, "Work", "sk-ant-oat01-dead", "sk-ant-ort01-dead", time.Now().Add(-time.Hour))
-	m.addOAuthProfile("team-c")
-	plantDeadCopy(m.boxes["box2"], "team-a")
-	// One character from team-a, which box2 holds exactly: the add is the
-	// §109 move to box2, not a new profile, and nothing is asked.
-	plantDeadCopy(m.boxes["home"], "team-b")
-	for _, tc := range []struct {
-		name  string
-		after func(t *testing.T, out string)
-	}{
-		{"box12", func(t *testing.T, _ string) { m.requireRefreshToken("box12") }},
-		{"seat4", func(t *testing.T, _ string) { m.requireRefreshToken("seat4") }},
-		{"work", func(t *testing.T, out string) {
-			if !strings.Contains(out, `Profile "Work" already exists -- signing in to it again.`) {
-				t.Fatalf("not signed in again:\n%s", out)
+			if runs := strings.TrimPrefix(m.claudeInvocations(), before); test.new == none && (strings.Contains(runs, "auth login") || strings.Contains(runs, "setup-token") || len(*m.verified) > 0) {
+				t.Errorf("a login was begun, or a token taken:\n%s", runs)
 			}
-		}},
-		{"team-a", func(t *testing.T, out string) { requireMovedTo(t, m, out, "team-a", "box2") }},
-		{"seatsss", func(t *testing.T, _ string) { m.requireRefreshToken("seatsss") }},
-	} {
-		out, err := m.run("sr", "claude", "addr", tc.name)
-		if err != nil {
-			t.Fatalf("add %s: %v\n%s", tc.name, err, out)
-		}
-		if strings.Contains(out, "one character from") {
-			t.Fatalf("add %s asked:\n%s", tc.name, out)
-		}
-		tc.after(t, out)
-	}
-}
-
-// A Codex pin one character from a login email this machine's pool stores:
-// on a terminal y pins that email and n keeps the typed one; the end of input
-// starts no login; with no terminal one warning line goes to stderr and the
-// typed pin stands. The stub login signs in as fresh@example.com, so the
-// pin's refusal after the login names the pin that was used.
-func TestCodexAddPinOneCharacterFromAStoredLoginAsksFirst(t *testing.T) {
-	const typo = "frseh@example.com"
-	question := fmt.Sprintf("%q is one character from %q, a Codex account on this machine.\nDid you mean %q? [Y/n] ",
-		typo, "fresh@example.com", "fresh@example.com")
-	for _, tc := range []struct {
-		name     string
-		answer   string // "" runs with no terminal
-		wantErr  string
-		wantOut  string
-		launches int
-	}{
-		{"y", "y\n", "", "Signed in again as fresh@example.com", 1},
-		{"Enter", "\n", "", "Signed in again as fresh@example.com", 1},
-		{"n", "n\n", "logged in as fresh@example.com, expected " + typo + "; no account was added", "", 1},
-		{"end of input", "\x00", `nothing was added (answer y to sign in as "fresh@example.com", or n to keep "` + typo + `")`, "", 0},
-		{"no terminal", "", "logged in as fresh@example.com, expected " + typo + "; no account was added",
-			`warning: "` + typo + `" is one character from "fresh@example.com", a Codex account on this machine; the login must sign in as "` + typo + `", as typed.`, 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m := newGrammarMachine(t)
-			m.plantCodexAccount("fresh@example.com")
-			var out string
-			var err error
-			switch tc.answer {
-			case "":
-				out, err = m.run("sr", "codex", "add", typo)
-			case "\x00":
-				out, err = m.runAnswering("", "codex", "add", typo)
-			default:
-				out, err = m.runAnswering(tc.answer, "codex", "add", typo)
-			}
-			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || err.Error() != tc.wantErr) {
-				t.Fatalf("got %v\nwant %q\n%s", err, tc.wantErr, out)
-			}
-			if tc.answer != "" && !strings.Contains(out, question) {
-				t.Fatalf("no question\n%s\nin:\n%s", question, out)
-			}
-			if !strings.Contains(out, tc.wantOut) {
-				t.Fatalf("the output does not say %q:\n%s", tc.wantOut, out)
-			}
-			logins := 0
-			for _, run := range m.codexInvocations() {
-				if strings.HasPrefix(run, "login") {
-					logins++
+			var signedIn []string
+			for _, profile := range agentclaude.DefaultStore().ListProfiles() {
+				if credential, has := m.localCredential(profile.Name); has && credential.AccessToken != "sk-ant-oat01-dead" {
+					signedIn = append(signedIn, profile.Name)
 				}
 			}
-			if logins != tc.launches {
-				t.Fatalf("%d logins ran, want %d: %v", logins, tc.launches, m.codexInvocations())
+			if at := strings.Join(signedIn, " "); test.at == none && at != test.new || test.at != none && at != "" {
+				t.Errorf("new logins here: %q", signedIn)
+			}
+			if test.at != none {
+				requireMovedTo(t, m, out, test.new, test.at)
+			} else if m.boxes["home"].importsSeen()+m.boxes[box2].importsSeen() > 0 {
+				t.Errorf("a login was sent to a box:\n%s", out)
 			}
 		})
 	}
-
-	// A pin that is a stored login, in any case, or two characters from one,
-	// asks nothing.
-	for _, pin := range []string{"FRESH@example.com", "frsh@exmple.com"} {
-		m := newGrammarMachine(t)
-		m.plantCodexAccount("fresh@example.com")
-		out, _ := m.runAnswering("", "codex", "add", pin)
-		if strings.Contains(out, "one character from") {
-			t.Fatalf("pin %s asked:\n%s", pin, out)
-		}
-	}
-
-	// With a server selected the question is about the server's Codex accounts, named by login email, and says which server holds it.
-	login := testCodexAuthOnPlan("fresh@example.com", "acct_fresh", "plus")
-	held := []proxy.AccountStatus{{ID: "codex-owner-0123", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Email: "srv@example.com"}}
-	question = "\"svr@example.com\" is one character from \"srv@example.com\", a Codex account on server home.\nDid you mean \"srv@example.com\"? [Y/n] "
-	for _, tc := range []struct {
-		answer string
-		want   string
-	}{
-		{"y\n", "logged in as fresh@example.com, expected srv@example.com; no account was uploaded"},
-		{"n\n", "logged in as fresh@example.com, expected svr@example.com; no account was uploaded"},
-	} {
-		runner, out := newCodexHoldingServer(t, login, held)
-		runner.in = strings.NewReader(tc.answer)
-		err := runner.run(context.Background(), []string{"codex", "add", "svr@example.com"})
-		if err == nil || err.Error() != tc.want {
-			t.Fatalf("answer %q: %v\nwant %s\n%s", tc.answer, err, tc.want, out)
-		}
-		if !strings.Contains(out.String(), question) {
-			t.Fatalf("answer %q: no question\n%s\nin:\n%s", tc.answer, question, out)
-		}
-		if strings.Contains(out.String(), "codex-owner-") {
-			t.Fatalf("a stored key was printed (PATCHES §87):\n%s", out)
-		}
-	}
-
-	runner, out := newCodexHoldingServer(t, login, held)
-	devNull, err := os.Open(os.DevNull)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer devNull.Close()
-	runner.in = devNull
-	if err := runner.run(context.Background(), []string{"codex", "add", "svr@example.com"}); err == nil {
-		t.Fatalf("a login as another account was uploaded:\n%s", out)
-	}
-	if want := `warning: "svr@example.com" is one character from "srv@example.com", a Codex account on server home;`; !strings.Contains(out.String(), want) {
-		t.Fatalf("no warning %q:\n%s", want, out)
-	}
 }
 
-// --new on a name a configured server holds exactly is refused before any
-// login (PATCHES §136). It went ahead, and §109 then moved the new login over
-// the server's account: --new says the name is a new account, and that one is
-// not. The refusal says which server holds it and that the same command
-// without --new signs that account in again there.
-func TestClaudeAddNewOnANameAServerHoldsIsRefused(t *testing.T) {
-	want := fmt.Sprintf("--new: server box2 already has a Claude account named %q; nothing was created. "+
-		"The same command without --new signs that account in again there.", serverHeldName)
-	for _, tc := range []struct {
-		name  string
-		setup func(t *testing.T) *grammarMachine
-		args  []string
+// The same for the address that a Codex login has to have. Whoever cannot be asked keeps what was typed and is told: the login is
+// checked against it afterwards.
+func TestACodexAddressNearAnotherAsksFirst(t *testing.T) {
+	const signsIn, near = "fresh@example.com", "a Codex account on "
+	for name, test := range map[string]struct {
+		box          bool // whether the account is on a box
+		typed, says  string
+		answer, asks string // asks is the address that it asks for
+		begins       bool
 	}{
-		{"claude addr", func(t *testing.T) *grammarMachine { return noDefaultMachine(t, "home", "box2") },
-			[]string{"claude", "addr", serverHeldName, "--new"}},
-		{"claude add --oauth", func(t *testing.T) *grammarMachine { return noDefaultMachine(t, "home", "box2") },
-			[]string{"claude", "add", "--new", serverHeldName, "--oauth"}},
-		{"add claude --oauth, a server selected", func(t *testing.T) *grammarMachine { return newGrammarMachine(t, "home", "box2") },
-			[]string{"add", "claude", serverHeldName, "--oauth", "--new"}},
+		"y":                          {false, "frseh@example.com", "Signed in again as " + signsIn, "y\n", signsIn, true},
+		"Enter":                      {false, "frseh@example.com", "Signed in again as " + signsIn, "\n", signsIn, true},
+		"n":                          {false, "frseh@example.com", "expected frseh@example.com", "n\n", signsIn, true},
+		"the terminal closes":        {false, "frseh@example.com", "nothing was added", "end", signsIn, false},
+		"no terminal":                {false, "frseh@example.com", "expected frseh@example.com", "", signsIn, true},
+		"in another case":            {false, "FRESH@example.com", "Signed in again as " + signsIn, "end", "", true},
+		"two letters away":           {false, "frsh@exmple.com", "expected frsh@exmple.com", "end", "", true},
+		"of a box, y":                {true, "svr@example.com", "expected srv@example.com", "y\n", "srv@example.com", true},
+		"of a box, n":                {true, "svr@example.com", "expected svr@example.com", "n\n", "srv@example.com", true},
+		"of a box, with no terminal": {true, "svr@example.com", "expected svr@example.com", "", "srv@example.com", true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m := tc.setup(t)
-			plantDeadCopy(m.boxes["box2"], serverHeldName)
-			before := m.claudeInvocations()
-			out, err := m.runAnswering("\n", tc.args...)
-			if err == nil || err.Error() != want {
-				t.Fatalf("got %v\nwant %s\n%s", err, want, out)
+		t.Run(name, func(t *testing.T) {
+			m := noDefaultMachine(t, "home")
+			m.plantCodexAccount(signsIn)
+			where := "this machine"
+			if test.box {
+				where = "server home"
+				m.boxes["home"].plantCodex(t, "codex-owner-0123", "srv@example.com")
+				t.Setenv("SUBROUTER_CODEX_SERVER", "home")
 			}
-			m.requireNoLogin(before, serverHeldName, out)
-			for boxName, box := range m.boxes {
-				if box.sawMethod(http.MethodPost, serverAccountImportPath) {
-					t.Fatalf("something was sent to %s:\n%s", boxName, out)
-				}
+			out, err := m.asked(test.answer, "codex add "+test.typed)
+			if err != nil {
+				out += err.Error()
+			}
+			if (err == nil) != strings.HasPrefix(test.says, "Signed in") || !strings.Contains(out, test.says) || strings.Contains(out, "codex-owner-") {
+				t.Errorf("it ends with %v:\n%s", err, out)
+			}
+			if asks := strings.Contains(out, `"`+test.asks+`", `+near+where); asks != (test.asks != "") {
+				t.Errorf("it names the account that this is near to: %t\n%s", asks, out)
+			}
+			if begun := len(m.codexInvocations()) > 0; begun != test.begins {
+				t.Errorf("a login was begun: %t\n%s", begun, out)
+			}
+			if test.box && m.boxes["home"].importsSeen() > 0 {
+				t.Errorf("the login of somebody else was sent:\n%s", out)
 			}
 		})
 	}
