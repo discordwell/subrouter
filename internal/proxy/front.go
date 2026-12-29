@@ -190,9 +190,10 @@ func (s Server) livesOn(agent, id string) (session.Place, bool) {
 
 // livesAt is the other box where a chat lives, zero for one that lives here or nowhere yet:
 // by this daemon's hold, or by what its front knows, since the front goes there by itself. A
-// restart forgets the holds. An answer here since then counts, as when the process before this
-// one moved the chat. The front only knows where a chat was answered last, on whichever model,
-// so for one that goes on with several what this daemon chose last for it counts.
+// restart forgets the holds, so until this process sees the chat the box counts that was chosen
+// last. An answer here since then counts, as when the process before this one moved the chat. The
+// front only knows where a chat was answered last, on whichever model, so for one that goes on
+// with several what this daemon chose last for it counts.
 func (s Server) livesAt(agent, id string) relay.Place {
 	chat, _ := s.Sessions.Get(agent, id)
 	return s.recordLivesAt(agent, id, chat)
@@ -206,11 +207,14 @@ func (s Server) recordLivesAt(agent, id string, chat session.Assignment) relay.P
 		last = s.Front.Place(key)
 	}
 	at := last
+	_, seen := s.ActiveSessions.IdleSince(agent, id)
 	switch p, hold, held := s.peerHold(key); {
 	case held:
 		at = relay.Place{Box: p.name(), Account: hold.Account, Used: hold.Until.Add(-PeerHoldIdleTTL)}
 	case len(chat.Warm(time.Now())) > 0 && chat.Chosen.Account != "":
 		at = relay.Place{Box: chat.Chosen.On, Account: chat.Chosen.Account, Used: chat.AnsweredAt}
+	case !seen && chat.Chosen.On != "" && chat.Chosen.At.After(chat.AnsweredAt) && chat.Chosen.At.After(last.Used):
+		at = relay.Place{Box: chat.Chosen.On, Account: chat.Chosen.Account, Used: chat.Chosen.At}
 	case chat.AnsweredAt.After(last.Used):
 		return relay.Place{}
 	}

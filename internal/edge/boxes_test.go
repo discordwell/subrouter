@@ -101,6 +101,18 @@ var boxes = []Scenario{
 		c.turn()
 		c.turn()
 	}},
+	{"both-boxes-start-anew-under-a-chat", virtual, func(s *Stage) {
+		// Found in world 35 of late-answers on 2026-12-29: the box that had given the chat away had forgotten that, and took it back
+		// from the one that had answered it.
+		one, two := s.lab.boxes([]*Account{disliked("b1")}, []*Account{liked("c1")})
+		c := s.lab.rented("rented", one, two).chat("s1", opus)
+		c.turn()
+		one.restart()
+		two.restart()
+		s.say("box one gave the chat to box two. Then both were started anew")
+		time.Sleep(5 * time.Minute)
+		c.turn()
+	}},
 	{"no-provider-for-a-rented-machine", virtual, func(s *Stage) {
 		one, two := s.lab.boxes([]*Account{{Name: "b1", Week: 50, WeekRolls: hours(90)}}, []*Account{{Name: "b2", Week: 50, WeekRolls: hours(30)}})
 		c := s.lab.rented("rented", one, two).chat("s1", opus)
