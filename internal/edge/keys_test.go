@@ -34,7 +34,8 @@ type vendor struct {
 	own   string   // the same for a request that is at fault itself, where that could be taken for it. "": a plain 400
 }
 
-// The words are from the vendors' pages on errors, read on 2026-12-29, but for those of Grok and OpenCode Zen, which are from memory.
+// The words are from the vendors' pages on errors, read on 2026-12-29, but for those of Grok and OpenCode Zen, which are
+// from memory, and those of Gemini, which people quote in Google's forum: its page has the status alone.
 var vendors = []vendor{
 	{"openrouter", "openrouter/v1/chat/completions", "openrouter.ai/api/v1/chat/completions", "anthropic/claude-opus-5",
 		[]string{`402 {"error":{"code":402,"message":"Your account or API key has insufficient credits. Add more credits and retry the request."}}`,
@@ -52,6 +53,8 @@ var vendors = []vendor{
 		[]string{`429 {"error":{"message":"You've reached your 5-hour usage limit. Your quota will reset when the current 5-hour window ends."}}`, `429 {"error":{"message":"Your organization's Extra Usage balance has run out."}}`}, ""},
 	{"grok", "grok/v1/chat/completions", "api.x.ai/v1/chat/completions", "grok-4", []string{`403 {"code":"permission-denied","error":"Your team has used all available credits or reached its monthly spending limit."}`},
 		`403 {"code":"permission-denied","error":"Your API key or team doesn't have permission to perform the action."}`},
+	{"gemini", "gemini/v1/chat/completions", "generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-helium",
+		[]string{`402 [{"error":{"code":402,"message":"Your prepayment credits are depleted."}}]`, `429 [{"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details. Please retry in 7h12m5.2s.","status":"RESOURCE_EXHAUSTED"}}]`}, ""},
 	{"qwen", "qwen/v1/chat/completions", "coding-intl.dashscope.aliyuncs.com/v1/chat/completions", "qwen3-coder", []string{`429 {"error":{"code":"insufficient_quota","message":"hour allocated quota exceeded"}}`}, ""},
 	{"qwen-token", "qwen-token/v1/chat/completions", "token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/chat/completions", "qwen3-coder", []string{`429 {"error":{"code":"insufficient_quota","message":"week allocated quota exceeded"}}`}, ""},
 	{"qwen-token", "qwen-anthropic/v1/messages", "token-plan.ap-southeast-1.maas.aliyuncs.com/apps/anthropic/v1/messages", "qwen3-coder", []string{`429 {"error":{"type":"rate_limit_error","message":"hour allocated quota exceeded"}}`}, ""},

@@ -82,6 +82,10 @@ func has(words string, any ...string) bool {
 // error is an object, a string, or the body itself.
 func errorOf(body []byte) (code, words string) {
 	var all []string
+	var list []json.RawMessage // Google puts the error into one
+	if json.Unmarshal(body, &list) == nil && len(list) > 0 {
+		body = list[0]
+	}
 	for raw := json.RawMessage(body); raw != nil; {
 		var said struct {
 			Type, Message string

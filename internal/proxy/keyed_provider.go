@@ -127,7 +127,7 @@ func effectiveURLPort(value *url.URL) string {
 func ProviderHealthURL(provider accounts.Provider, upstream string) string {
 	owner, _, ok := providers.Find(provider)
 	parsed, err := url.Parse(strings.TrimSpace(upstream))
-	if !ok || err != nil || parsed.Scheme == "" || parsed.Host == "" {
+	if !ok || err != nil || parsed.Scheme == "" || parsed.Host == "" || owner.KeyPage == providers.NotAsked {
 		return ""
 	}
 	parsed.Path = strings.TrimRight(parsed.Path, "/") + cmp.Or(owner.KeyPage, "/models")

@@ -992,7 +992,7 @@ func TestParseAPIKeyProviderCoversEveryProvider(t *testing.T) {
 			t.Fatalf("parseAPIKeyProvider(%q) = %q, want %q", value, got, want)
 		}
 	}
-	if _, err := parseAPIKeyProvider("gemini"); err == nil {
+	if _, err := parseAPIKeyProvider("bedrock"); err == nil {
 		t.Fatal("an unsupported provider must be rejected")
 	} else if !strings.Contains(err.Error(), "openrouter") {
 		t.Fatalf("the error should list openrouter as supported, got %v", err)

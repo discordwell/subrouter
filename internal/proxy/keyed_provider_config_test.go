@@ -366,6 +366,12 @@ func TestAProviderWithoutAnAddressIsAskedNothing(t *testing.T) {
 				}
 				m.turns = server.Handler()
 				act.do(m)
+				if p.KeyPage == providers.NotAsked && act.what == "a reading" {
+					if len(asked) != 0 {
+						t.Errorf("%s asks its provider nothing but turns, and %v went out", p.Name, asked)
+					}
+					continue
+				}
 				if addressed && len(asked) == 0 {
 					t.Errorf("%s of %s asked nobody although it has an address, so this test shows nothing for it", act.what, p.Name)
 				}

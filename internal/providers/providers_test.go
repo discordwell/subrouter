@@ -53,6 +53,10 @@ func TestWhatAnAnswerMeans(t *testing.T) {
 		{"kimi 403", WrongModel, `{"error":"Your current plan supports only k3 up to 256K context. 1M context is available on higher-tier Kimi Code plans."}`, ""},
 		{"kimi 403", Yours, `{"error":{"message":"We're unable to verify your membership benefits at this time. Please ensure your membership is active."}}`, ""},
 		{"kimi 401", LoginEnded, `{"error":{"message":"The API Key appears to be invalid or may have expired. Please verify your credentials and try again."}}`, ""},
+		{"gemini 400", LoginEnded, `[{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}]`, ""},
+		{"gemini 400", Yours, `[{"error":{"code":400,"message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT"}}]`, ""},
+		{"gemini 403", LoginEnded, `[{"error":{"code":403,"message":"Your API key was reported as leaked. Please use another API key.","status":"PERMISSION_DENIED"}}]`, ""},
+		{"gemini 429", Burst, `[{"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details. Please retry in 45.06576809s.","status":"RESOURCE_EXHAUSTED"}}]`, ""},
 		{"zai 429", Burst, `{"error":{"code":"1302","message":"Rate limit reached for requests"}}`, ""},
 		{"zai 429", Overloaded, `{"error":{"code":"1305","message":"The service may be temporarily overloaded, please try again later"}}`, ""},
 		{"zai 429", Spent, `{"error":{"code":"1310","message":"Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-12-31 00:00:00"}}`, ""},
@@ -70,7 +74,7 @@ func TestWhatAnAnswerMeans(t *testing.T) {
 		name, status, _ := strings.Cut(c.of, " ")
 		p, _, _ := Find(name)
 		a := Answer{Status: map[string]int{"400": 400, "401": 401, "402": 402, "403": 403, "404": 404, "429": 429}[status], Header: http.Header{"Retry-After": {c.after}}, Body: []byte(c.body), Now: now}
-		if got := p.What(a); got.Says != c.says || (c.after != "") != got.Until.After(now) || got.Until.After(now.Add(9*24*time.Hour)) {
+		if got := p.What(a); got.Says != c.says || (c.after != "" || strings.Contains(c.body, "retry in")) != got.Until.After(now) || got.Until.After(now.Add(9*24*time.Hour)) {
 			t.Errorf("%s %s: got %v until %v, want %v", c.of, c.body, got.Says, got.Until, c.says)
 		}
 	}

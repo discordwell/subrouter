@@ -3,6 +3,7 @@ package providers
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/discordwell/subrouter/account"
 )
@@ -20,6 +21,7 @@ var Table = []Provider{
 	{Name: account.ProviderOpenCodeZen, Also: []string{"zen"}, Pays: "credits, per request", Doors: door("opencode-zen", "https://opencode.ai/zen/v1")},
 	{Name: account.ProviderGrok, Also: []string{"xai", "x-ai"}, Models: "grok-", Pays: "api key, per token", Prepare: grokPrepare,
 		Doors: []Door{{Path: "grok", Key: "https://api.x.ai/v1", Login: "https://cli-chat-proxy.grok.com/v1"}}}, // a login is served by the proxy of Grok's own program
+	{Name: "gemini", Models: "gemini-", Pays: "api key, per token", KeyPage: NotAsked, Read: geminiRead, Doors: door("gemini", "https://generativelanguage.googleapis.com/v1beta/openai")},
 	{Name: account.ProviderQwen, Also: []string{"dashscope", "modelstudio"}, Models: "qwen", Pays: "coding plan, per invocation", Doors: door("qwen", "https://coding-intl.dashscope.aliyuncs.com/v1")},
 	// One plan with two doors.
 	{Name: account.ProviderQwenToken, Also: []string{"tokenplan", "qwen-tokenplan"}, Pays: "token plan", Prepare: withVersion, Doors: []Door{
@@ -69,6 +71,25 @@ func kimiRead(a Answer) Reading {
 		r.Says = Overloaded
 	case has(words, "extra usage"): // that of an organization is used up; the other sentences name it as what to buy
 		r.Says = Spent
+	}
+	return r
+}
+
+// geminiRead: Google calls a key that it refuses a bad request, and speaks of a quota for a minute's limit as for a day's,
+// with the time to wait in the sentence alone (discuss.ai.google.dev/t/82899, ai.google.dev/gemini-api/docs/troubleshooting).
+func geminiRead(a Answer) Reading {
+	r, _, words := common(a)
+	if has(words, "api key not valid", "api key expired", "reported as leaked", "project has been denied access") {
+		r.Says = LoginEnded
+	}
+	if _, in, ok := strings.Cut(words, "please retry in "); ok && a.Status == http.StatusTooManyRequests {
+		in, _, _ = strings.Cut(in, "s")
+		if wait, err := time.ParseDuration(in + "s"); err == nil {
+			r.Until = a.Now.Add(wait)
+			if wait < time.Minute {
+				r.Says = Burst
+			}
+		}
 	}
 	return r
 }
