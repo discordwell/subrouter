@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -57,6 +58,35 @@ func TestSRClaudeStartsOnTheLocalPool(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// `sr naked claude` is Claude Code without the pool, also where the shell, the
+// settings.json that sr setup wrote and the claude-route shim say the pool
+// (found 2026-12-29). Values in --settings go before those in settings.json,
+// and the shim leaves a launch alone whose --settings names a route.
+func TestNakedClaudeRunsWithoutThePool(t *testing.T) {
+	writeUserClaudeSettings(t, sandboxHostConfig(t)) // which names the pool, and a hook
+	recorded := writeRecordingClaudeCLIWithArgs(t)
+	pool := map[string]string{"ANTHROPIC_BASE_URL": "http://127.0.0.1:31415", "ANTHROPIC_AUTH_TOKEN": "subrouter", "ANTHROPIC_UNIX_SOCKET": "/made/up/claude.sock"}
+	for name, value := range pool {
+		t.Setenv(name, value)
+	}
+	if err := naked([]string{"claude", "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	_, env := readRecordedLaunchSettings(t, filepath.Join(recorded, "settings.json"))
+	inherited, err := os.ReadFile(filepath.Join(recorded, "env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name := range pool {
+		if value, overruled := env[name]; !overruled || value != "" || strings.Contains(string(inherited), name+"=") {
+			t.Errorf("%s: %q in --settings, or in the environment", name, value)
+		}
+	}
+	if args := readRecordedArgs(t, recorded); slices.Contains(args, "--setting-sources") || args[len(args)-1] != "hi" {
+		t.Errorf("claude %q: want the person's own settings read, and their words", args)
 	}
 }
 
