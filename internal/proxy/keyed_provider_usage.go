@@ -122,6 +122,20 @@ func rests(r providers.Reading) bool {
 	return r.Says == providers.Spent || r.Says == providers.LoginEnded || r.Says == providers.Burst && !r.Until.IsZero()
 }
 
+// tooManyAtOnce is whether a provider refused a turn because its account runs too many at once, and not because a limit is spent
+// or the provider itself has no room. Claude and Codex say so with a 429 that names neither.
+func tooManyAtOnce(provider accounts.Provider, response *http.Response, poolModel string) bool {
+	if r, inTheTable := readAnswer(provider, response); inTheTable {
+		return r.Says == providers.Burst
+	}
+	if response.StatusCode != http.StatusTooManyRequests || claudeResponseRejectedForPool(response.Header, poolModel) {
+		return false
+	}
+	body := peekResponseBodyPrefix(response)
+	_, overloaded := codexTurnFailure(body)
+	return !overloaded && !usageLimitJSON(body) && !codexAccountRefusalJSON(body)
+}
+
 func providerErrorMessage(payload map[string]any) string {
 	if message := strings.TrimSpace(stringField(payload, "message")); message != "" {
 		return message

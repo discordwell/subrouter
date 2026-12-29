@@ -915,10 +915,12 @@ Until December 2026 the settings stood in the environment and flags of the servi
 | `start_codex_weeks` | `false` | Whether the daemon starts a Codex week that has not begun (§90). |
 | `spare_scarce_models` | `auto` | Whether chats on other models leave alone the week that a model with a limit of its own (Fable) still needs: `auto`, as far as it runs short, `on`, always, `off`, never. Fable becomes Opus when no account has any left, whatever this says. |
 | `claude_code_version`, `log_level` | the built-in one, `info` | The version named in calls about resets. `debug` for more lines. |
-| `accounts.<name>` | | `keep`, a share of the week held back for you (§60). `pinned_only`, for pinned sessions only (§98). `turns`, its own number. |
+| `accounts.<name>` | | `keep`, a share of the week held back for you (§60). `pinned_only`, for pinned sessions only (§98). `turns`, its own `turns_per_account`. |
 | `boxes` | none | Each with `name`, `address`, `pin`, `token` for turns, `admin_token` for commands, and if wanted `near` (its Tailscale address), `shares_clients` (§153) and `ssh` (what ssh calls it, for `sr update --everywhere`, where that is not its name). One of the two tokens is enough for its half. |
 
 The numbers that the daemon goes by, such as `chats_per_account`, `last_day` or `memory`, stand in a second table of `sr config`, each with its default, its bounds and what it does. That is `Numbers` in `internal/config/numbers.go`, and no other list of them exists. For example `sr config set chats_per_account 24`, or `sr config set last_day 36h`.
+
+`most_chats_per_account` is how many chats live on an account at most, and `turns_per_account` how many answers it gives at once. All of those run right after a start, and the rest wait. After a refusal that names no limit, whoever the provider is, a quarter fewer run than ran then, and one more again each half minute. A Claude account whose week ends soon takes no more chats than `turns_per_account` either, though never fewer than `chats_per_account`: so for more than 64 raise both.
 
 Boxes and turns count within two seconds, the rest with the next worker: a deploy, or the command that `sr config set` prints. On a supervised machine do not run `sr daemon restart` for it: that cuts every agent.
 

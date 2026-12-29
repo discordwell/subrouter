@@ -170,11 +170,11 @@ func TestDockerStateBeginsWithAConfigJSONThatServeTakes(t *testing.T) {
 		}
 	}
 	// Again, it leaves what a person set, and it follows no link.
-	putFile(t, filepath.Join(state, "local", "config.json"), `{"turns":7}`)
+	putFile(t, filepath.Join(state, "local", "config.json"), `{"turns_per_account":7}`)
 	if said, err := initialize(); err != nil {
 		t.Fatalf("a second init-state.sh: %v\n%s", err, said)
 	}
-	if text, _ := os.ReadFile(filepath.Join(state, "local", "config.json")); string(text) != `{"turns":7}` {
+	if text, _ := os.ReadFile(filepath.Join(state, "local", "config.json")); string(text) != `{"turns_per_account":7}` {
 		t.Errorf("a second init-state.sh wrote %s", text)
 	}
 	if err := os.RemoveAll(secrets); err != nil {

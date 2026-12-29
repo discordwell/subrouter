@@ -138,7 +138,7 @@ func (w *worker) settingsReport() proxy.SettingsReport {
 	}
 	// The boxes and the turns count at once, and all else with the next worker.
 	runs := w.settings
-	runs.Boxes, runs.Turns = now.Boxes, now.Turns
+	runs.Boxes, runs.TurnsPerAccount = now.Boxes, now.TurnsPerAccount
 	if runs.Token != "" && now.Token == "" { // so does this: whoever is here is served without one
 		runs.Token, report.TokenGone = "", true
 	} else if _, good := w.machineTokens(); len(good) > 1 {

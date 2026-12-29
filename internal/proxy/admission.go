@@ -55,9 +55,8 @@ const admissionPauseWaitMax = 5 * time.Second
 // scheduler mark stands behind it.
 const admissionQuotaPauseMax = time.Minute
 
-// A Claude 429 without quota evidence or a Retry-After hint is a short burst
-// throttle, not a reason to apply the ten-minute quota fallback.
-const claudeTransientThrottleFallback = time.Second
+// refusalRest is how long an account rests after a refusal that names no time.
+const refusalRest = time.Second
 
 // Reopen a transiently throttled bucket gradually, rather than sending the
 // entire queued burst as soon as its cooldown expires: 1, 2, 4, then the
@@ -198,27 +197,26 @@ type admissionSession struct {
 }
 
 type admissionBucket struct {
-	// limit is how many requests the bucket admits at once outside a pause:
-	// its configured limit (admissionLimits.limitFor), moved by tuning.
+	// limit is how many requests the bucket admits at once outside a pause at
+	// most (admissionLimits.limitFor). found is how many it was found to take at
+	// refused, the last "too many at once", zero while none came, and lowered when
+	// that fell last (admission_tune.go).
 	limit     int
+	found     int
+	refused   time.Time
+	lowered   time.Time
 	active    int
 	waiters   []*admissionWaiter
 	pausedTil time.Time
 	// changed wakes waiters that queued before a pause was applied, so they
 	// arm an expiry timer even if every active stream closes during the pause.
 	changed chan struct{}
-	// recoverSlowly applies only to non-quota Claude 429s. The ramp starts
+	// recoverSlowly applies only after "too many at once" (tooManyAtOnce). The ramp starts
 	// at pausedTil, so another throttle restarts it without shortening a pause.
 	recoverSlowly bool
 	served        uint64
 	blocked       uint64
 	throttled     uint64
-	// Tuning state (admission_tune.go). bound: a request queued at the full
-	// limit since the last step. throttledAt and backedOffAt: the last
-	// transient 429, and the last one that lowered the limit.
-	bound       bool
-	throttledAt time.Time
-	backedOffAt time.Time
 }
 
 // admissionControl is the controller-wide physical-attempt gate. It is
@@ -271,17 +269,18 @@ func (a *admissionControl) admissionLimitLocked(bucket *admissionBucket, now tim
 	if bucket.pausedTil.After(now) {
 		return 0, bucket.pausedTil
 	}
+	most, rises := bucket.takes(now)
 	if !bucket.recoverSlowly {
-		return bucket.limit, time.Time{}
+		return most, rises
 	}
-	limit := min(1, bucket.limit)
+	limit := min(1, most)
 	elapsed := now.Sub(bucket.pausedTil)
-	for elapsed >= admissionRecoveryStep && limit < bucket.limit {
-		limit = min(bucket.limit, limit*2)
+	for elapsed >= admissionRecoveryStep && limit < most {
+		limit = min(most, limit*2)
 		elapsed -= admissionRecoveryStep
 	}
-	if limit >= bucket.limit {
-		return bucket.limit, time.Time{}
+	if limit >= most {
+		return most, rises
 	}
 	return limit, now.Add(admissionRecoveryStep - elapsed)
 }
@@ -294,17 +293,11 @@ type admissionSnapshot struct {
 	// PerAccount is keyed by account hash, like Accounts.
 	PerAccount map[string]int         `json:"per_account,omitempty"`
 	Accounts   []admissionKeySnapshot `json:"accounts,omitempty"`
-	Tune       admissionTune          `json:"tune"`
 }
 
 func newAdmissionControl() *admissionControl {
-	limits := defaultAdmissionLimits()
-	// Only runTuning's clock raises a tuned limit, so a gate without it
-	// (a tenant pool's) would only ever back off. StartAdmission turns
-	// tuning on with the clock.
-	limits.Tune.On = false
 	return &admissionControl{
-		limits:   limits,
+		limits:   defaultAdmissionLimits(),
 		buckets:  make(map[admissionKey]*admissionBucket),
 		sessions: make(map[admissionSessionKey]*admissionSession),
 	}
@@ -385,14 +378,12 @@ func (a *admissionControl) acquireFor(ctx context.Context, key admissionKey, who
 			}
 			if len(bucket.waiters) >= a.limits.Queue {
 				bucket.blocked++
-				bucket.bound = bucket.bound || limit >= bucket.limit
-				retryAfter := a.retryAfterLocked(bucket)
+				retryAfter := retryAfterFor(len(bucket.waiters), limit)
 				a.mu.Unlock()
 				return nil, admissionQueueFullError{retryAfterSeconds: retryAfter}
 			}
 			waiter = &admissionWaiter{ready: make(chan struct{}), queuedAt: now, who: who}
 			bucket.waiters = append(bucket.waiters, waiter)
-			bucket.bound = bucket.bound || limit >= bucket.limit
 		}
 		changed := bucket.changed
 		a.mu.Unlock()
@@ -440,21 +431,11 @@ func (a *admissionControl) acquireFor(ctx context.Context, key admissionKey, who
 	}
 }
 
-// retryAfterLocked estimates how long a full queue takes to drain: one
+// retryAfterFor estimates how long a full queue takes to drain: one
 // second per limit-sized batch ahead, clamped to a range clients honor.
-func (a *admissionControl) retryAfterLocked(bucket *admissionBucket) int {
-	limit := bucket.limit
-	if limit < 1 {
-		limit = 1
-	}
-	seconds := (len(bucket.waiters) + limit - 1) / limit
-	if seconds < minAdmissionRetryAfter {
-		seconds = minAdmissionRetryAfter
-	}
-	if seconds > maxAdmissionRetryAfter {
-		seconds = maxAdmissionRetryAfter
-	}
-	return seconds
+func retryAfterFor(waiting, limit int) int {
+	limit = max(limit, 1)
+	return min(max((waiting+limit-1)/limit, minAdmissionRetryAfter), maxAdmissionRetryAfter)
 }
 
 // warmGateWait is how long a turn waits for the account that has its chat cached. Waiting
@@ -600,43 +581,32 @@ func (a *admissionControl) pauseWithRecovery(key admissionKey, until time.Time, 
 	running := bucket.active
 	a.mu.Unlock()
 	if begins {
-		a.log().Info("an account rests after a 429", "provider", key.provider, "account", key.account, "model", key.model,
+		a.log().Info("an account rests after a refusal", "provider", key.provider, "account", key.account, "model", key.model,
 			"seconds", ceilSeconds(until.Sub(now)), "comes_back_slowly", recoverSlowly, "running", running)
 	}
 }
 
-// observe reads an upstream answer, and reports whether it is a throttle: a
-// Claude 429 that is no quota refusal.
-func (a *admissionControl) observe(key admissionKey, status int, header http.Header, now time.Time) (throttled bool) {
-	if a == nil || status != http.StatusTooManyRequests {
+// observe reads the answer to a turn on key, whoever the provider is. An account that refused it rests until the time that it named,
+// and one that runs too many at once starts slowly after that. It reports whether it said the latter.
+func (a *admissionControl) observe(key admissionKey, response *http.Response, now time.Time) (tooMany bool) {
+	if a == nil {
 		return false
 	}
-	until := retryAfterExpiry(header, now)
-	recoverSlowly := false
-	if key.provider == accounts.ProviderClaude {
-		if claudeResponseRejectedForPool(header, key.model) {
-			until = claudeExhaustionExpiryForPool(header, now, key.model)
-			if limit := now.Add(admissionQuotaPauseMax); until.After(limit) {
-				until = limit
-			}
-		} else {
-			recoverSlowly = true
-			// A bare/allowed 429 is a short request throttle, not quota
-			// exhaustion. Honor Retry-After when present, without inheriting
-			// an unrelated healthy quota window's reset or the quota default.
-			if until.IsZero() {
-				until = now.Add(claudeTransientThrottleFallback)
-			}
+	if tooMany = tooManyAtOnce(key.provider, response, key.model); !tooMany && response.StatusCode != http.StatusTooManyRequests {
+		return false
+	}
+	until := retryAfterExpiry(response.Header, now)
+	if claudeResponseRejectedForPool(response.Header, key.model) {
+		until = claudeExhaustionExpiryForPool(response.Header, now, key.model)
+		if limit := now.Add(admissionQuotaPauseMax); until.After(limit) {
+			until = limit
 		}
 	}
 	if until.IsZero() {
-		until = now.Add(time.Second)
+		until = now.Add(refusalRest)
 	}
-	a.pauseWithRecovery(key, until, recoverSlowly)
-	if recoverSlowly {
-		a.backoff(key, now)
-	}
-	return recoverSlowly
+	a.pauseWithRecovery(key, until, tooMany)
+	return tooMany
 }
 
 // admissionGate is the server's admission gate, or the one its account ref
@@ -688,15 +658,16 @@ func (a *admissionControl) paused(key admissionKey, now time.Time) bool {
 	return bucket != nil && bucket.pausedTil.After(now)
 }
 
-// observe reads the answer to the leased attempt. A throttle of a request that
+// observe reads the answer to the leased attempt. A throttle of a Claude request that
 // names no session is about that request and not the account: in the 60 hours to
 // 2026-12-22T05:33Z every one logged was such, refused by every account it tried
 // while those accounts served hundreds of others (PATCHES §156.1).
-func (l *admissionLease) observe(status int, header http.Header, now time.Time) {
-	if l.key.provider == accounts.ProviderClaude && session.Unnamed(l.who.session) && !claudeResponseRejectedForPool(header, l.key.model) {
+func (l *admissionLease) observe(response *http.Response, now time.Time) {
+	if l.key.provider == accounts.ProviderClaude && session.Unnamed(l.who.session) && !claudeResponseRejectedForPool(response.Header, l.key.model) {
 		return
 	}
-	if l.control.observe(l.key, status, header, now) {
+	if l.control.observe(l.key, response, now) {
+		l.control.refuse(l.key, now)
 		l.control.noteRefusal(l.key, l.who, now)
 	}
 }
@@ -719,7 +690,6 @@ func (a *admissionControl) snapshot() admissionSnapshot {
 		Queue:       a.limits.Queue,
 		SpillQueue:  a.limits.SpillQueue,
 		ClosedQueue: a.limits.ClosedQueue,
-		Tune:        a.limits.Tune,
 	}
 	for account, limit := range a.limits.PerAccount {
 		if out.PerAccount == nil {
@@ -730,11 +700,12 @@ func (a *admissionControl) snapshot() admissionSnapshot {
 	now := time.Now()
 	for key, bucket := range a.buckets {
 		limit, _ := a.admissionLimitLocked(bucket, now)
+		takes, _ := bucket.takes(now)
 		entry := admissionKeySnapshot{
 			Provider:       key.provider,
 			AccountHash:    admissionAccountHash(key.account),
 			Model:          key.model,
-			Limit:          bucket.limit,
+			Limit:          takes,
 			EffectiveLimit: limit,
 			Active:         bucket.active,
 			Queued:         len(bucket.waiters),

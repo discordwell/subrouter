@@ -1,15 +1,19 @@
 package proxy
 
 import (
-	"context"
-	"errors"
-	"log/slog"
+	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/providers"
+	"github.com/discordwell/subrouter/selectacct"
+	"github.com/discordwell/subrouter/session"
 )
 
 // fill starts n requests on key and returns them.
@@ -40,248 +44,146 @@ func bucketLimit(control *admissionControl, key admissionKey) int {
 	return control.limits.limitFor(key)
 }
 
-// throttle answers a transient Claude 429 on key at at: no quota headers.
-func throttle(control *admissionControl, key admissionKey, at time.Time) {
-	control.observe(key, http.StatusTooManyRequests, http.Header{}, at)
+// refusal is a provider's 429 with header and no word of a limit.
+func refusal(header http.Header) *http.Response {
+	return &http.Response{StatusCode: http.StatusTooManyRequests, Header: header}
 }
 
-func tunedControl(t *testing.T, content string) (*admissionControl, *syncBuffer) {
+// throttle has the provider refuse the last of so many turns that run on key at at. Then all of them end.
+func throttle(t *testing.T, control *admissionControl, key admissionKey, running int, at time.Time) {
 	t.Helper()
-	f := newLimitsFixture(t)
-	f.apply(content)
-	logs := &syncBuffer{}
-	f.control.setLogger(slog.New(slog.NewTextHandler(logs, nil)))
-	return f.control, logs
-}
-
-func TestAdmissionTuneRaisesABucketHeldAtItsLimit(t *testing.T) {
-	control, logs := tunedControl(t, `{}`)
-	key := admissionKeyFor(accounts.ProviderClaude, "owner", "claude-opus")
-	fill(t, control, key, 6)
-	results := queueAttempts(t, control, key, 1)
-	now := time.Now()
-
-	control.tune(now)
-	if got := bucketLimit(control, key); got != 7 {
-		t.Fatalf("a bucket with a request waiting at its limit tuned to %d, want 7", got)
-	}
-	expectGranted(t, results, 0).release()
-	if line := logs.String(); !strings.Contains(line, `msg="admission limit raised"`) ||
-		!strings.Contains(line, "account=owner") || !strings.Contains(line, "from=6") || !strings.Contains(line, "to=7") {
-		t.Fatalf("the raise was not logged with its account and values:\n%s", line)
-	}
-
-	control.tune(now.Add(admissionTuneStep))
-	if got := bucketLimit(control, key); got != 7 {
-		t.Fatalf("a step with nothing waiting raised the limit to %d, want it held at 7", got)
+	leases := fill(t, control, key, running)
+	leases[running-1].observe(refusal(http.Header{}), at)
+	for _, lease := range leases {
+		lease.release()
 	}
 }
 
-func TestAdmissionTuneStopsAtItsMax(t *testing.T) {
-	control, _ := tunedControl(t, `{"tune": {"max": 7}}`)
-	key := admissionKeyFor(accounts.ProviderClaude, "owner", "claude-opus")
-	fill(t, control, key, 6)
-	now := time.Now()
-	for step := range 3 {
-		results := queueAttempts(t, control, key, 1)
-		control.tune(now.Add(time.Duration(step) * admissionTuneStep))
-		if step == 0 {
-			expectGranted(t, results, 0)
-		}
-	}
-	if got := bucketLimit(control, key); got != 7 {
-		t.Fatalf("limit tuned to %d past max 7", got)
-	}
-}
-
-func TestAdmissionTuneBacksOffOnAThrottleAndWaitsBeforeRising(t *testing.T) {
-	control, logs := tunedControl(t, `{"limit": 12}`)
-	key := admissionKeyFor(accounts.ProviderClaude, "owner", "claude-opus")
-	// An hour ago, so the pauses these throttles set are long over.
-	t0 := time.Now().Add(-time.Hour)
-
-	for _, step := range []struct {
-		at   time.Duration
-		want int
-	}{
-		{0, 9},                // 12 less a quarter
-		{5 * time.Second, 9},  // inside the hold: one burst is one backoff
-		{11 * time.Second, 7}, // 9 less 2
-		{22 * time.Second, 6}, // less at least 1
-		{33 * time.Second, 5}, //
-		{44 * time.Second, 4}, // the floor
-		{55 * time.Second, 4}, // stays at the floor
-	} {
-		throttle(control, key, t0.Add(step.at))
-		if got := bucketLimit(control, key); got != step.want {
-			t.Fatalf("after a throttle at +%v the limit is %d, want %d", step.at, got, step.want)
-		}
-	}
-	if line := logs.String(); !strings.Contains(line, `msg="admission limit lowered"`) || !strings.Contains(line, "from=12") ||
-		!strings.Contains(line, "to=9") {
-		t.Fatalf("the backoff was not logged with its values:\n%s", line)
-	}
-
-	lastThrottle := t0.Add(55 * time.Second)
-	fill(t, control, key, 4)
-	results := queueAttempts(t, control, key, 1)
-	control.tune(lastThrottle.Add(admissionTuneQuiet - time.Second))
-	if got := bucketLimit(control, key); got != 4 {
-		t.Fatalf("raised to %d within the quiet time after a throttle, want 4", got)
-	}
-	control.tune(lastThrottle.Add(admissionTuneQuiet + admissionTuneStep))
-	if got := bucketLimit(control, key); got != 5 {
-		t.Fatalf("still %d after a quiet stretch with a request waiting, want 5", got)
-	}
-	expectGranted(t, results, 0).release()
-}
-
-func TestAdmissionTuneWaitsOutARecoveryRamp(t *testing.T) {
-	control, _ := tunedControl(t, `{}`)
-	key := admissionKeyFor(accounts.ProviderClaude, "owner", "claude-opus")
-	// A queue built while the bucket ramps back from a pause is the ramp's,
-	// not the limit's: it must not count as demand for a higher limit.
-	control.mu.Lock()
-	bucket := control.bucketLocked(key)
-	bucket.pausedTil, bucket.recoverSlowly = time.Now().Add(-500*time.Millisecond), true
-	control.mu.Unlock()
-	fill(t, control, key, 1)
-	results := queueAttempts(t, control, key, 1)
-	control.tune(time.Now())
-	if got := bucketLimit(control, key); got != 6 {
-		t.Fatalf("a queue behind the recovery ramp raised the limit to %d, want 6", got)
-	}
-	expectGranted(t, results, 0).release()
-}
-
-func TestAdmissionTuneLeavesOtherProvidersAlone(t *testing.T) {
-	control, _ := tunedControl(t, `{}`)
-	key := admissionKeyFor(accounts.ProviderCodex, "owner", "gpt-5.5")
-	fill(t, control, key, 6)
-	results := queueAttempts(t, control, key, 1)
-	control.tune(time.Now())
-	throttle(control, key, time.Now().Add(-time.Hour))
-	if got := bucketLimit(control, key); got != 6 {
-		t.Fatalf("a Codex bucket tuned to %d, want its configured 6", got)
-	}
-	expectNoGrant(t, results)
-}
-
-func TestAdmissionTuneOffKeepsTheConfiguredLimit(t *testing.T) {
-	control, _ := tunedControl(t, `{"tune": {"on": false}}`)
-	key := admissionKeyFor(accounts.ProviderClaude, "owner", "claude-opus")
-	fill(t, control, key, 6)
-	queueAttempts(t, control, key, 1)
-	control.tune(time.Now())
-	throttle(control, key, time.Now().Add(-time.Hour))
-	if got := bucketLimit(control, key); got != 6 {
-		t.Fatalf("tuning off still moved the limit to %d", got)
-	}
-}
-
-func TestAdmissionTuneAStartAboveMaxIsItsBucketsCeiling(t *testing.T) {
-	control, _ := tunedControl(t, `{"per_account": {"claw-1": 30}, "tune": {"max": 24}}`)
-	key := admissionKeyFor(accounts.ProviderClaude, "claw-1", "claude-opus")
-	if got := admitted(t, control, key); got != 30 {
-		t.Fatalf("claw-1 admits %d at once, want 30 though tune max is 24", got)
-	}
-	throttle(control, key, time.Now().Add(-time.Hour))
-	if got := bucketLimit(control, key); got != 23 {
-		t.Fatalf("a throttle took 30 to %d, want 23", got)
-	}
-	fill(t, control, key, 23)
-	for step := range 10 {
-		results := queueAttempts(t, control, key, 1)
-		control.tune(time.Now().Add(time.Duration(step) * admissionTuneStep))
-		if step < 7 {
-			expectGranted(t, results, 0)
-		}
-	}
-	if got := bucketLimit(control, key); got != 30 {
-		t.Fatalf("tuned back to %d, want its configured 30", got)
-	}
-}
-
-func TestAdmissionLimitsChangeRestartsTuningOnlyWhereTheStartChanged(t *testing.T) {
-	f := newLimitsFixture(t)
-	f.apply(`{}`)
-	opus := admissionKeyFor(accounts.ProviderClaude, "owner", "claude-opus")
-	sonnet := admissionKeyFor(accounts.ProviderClaude, "other", "claude-sonnet")
-	now := time.Now()
-	for _, key := range []admissionKey{opus, sonnet} {
-		fill(t, f.control, key, 6)
-		for step := range 2 {
-			results := queueAttempts(t, f.control, key, 1)
-			f.control.tune(now.Add(time.Duration(step) * admissionTuneStep))
-			expectGranted(t, results, 0)
-		}
-	}
-	if bucketLimit(f.control, opus) != 8 || bucketLimit(f.control, sonnet) != 8 {
-		t.Fatalf("setup: tuned to %d and %d, want 8 and 8", bucketLimit(f.control, opus), bucketLimit(f.control, sonnet))
-	}
-
-	f.apply(`{"per_account": {"owner": 10}}`)
-	if got := bucketLimit(f.control, opus); got != 10 {
-		t.Fatalf("a new start for the account left its bucket at %d, want 10", got)
-	}
-	if got := bucketLimit(f.control, sonnet); got != 8 {
-		t.Fatalf("an unrelated change reset sonnet's tuned limit to %d, want 8 kept", got)
-	}
-
-	f.apply(`{"per_account": {"owner": 10}, "tune": {"max": 7}}`)
-	if got := bucketLimit(f.control, sonnet); got != 7 {
-		t.Fatalf("a lower max left sonnet at %d, want 7", got)
-	}
-	f.apply(`{"per_account": {"owner": 10}, "tune": {"on": false}}`)
-	if got := bucketLimit(f.control, sonnet); got != 6 {
-		t.Fatalf("tuning off left sonnet at %d, want its configured 6", got)
-	}
-}
-
-// A gate StartAdmission never started (a tenant pool's) has no tuning clock
-// to raise it again, so throttles must not lower it either: before the fix
-// it fell to the floor and stayed there until a restart.
-func TestAdmissionTuneNeedsTheGatesClock(t *testing.T) {
+// A refusal that says nothing of a limit has the account run fewer turns at once, a burst of them counts once, and the account comes back
+// to its number by itself, also where nobody waits for it. The owner, 2026-11-19: "I want self-tuning".
+func TestAnAccountRunsFewerTurnsAfterARefusalAndMoreAgain(t *testing.T) {
 	control := newAdmissionControl()
-	key := admissionKeyFor(accounts.ProviderClaude, "owner", "claude-opus")
-	t0 := time.Now().Add(-time.Hour)
-	for step := range 4 {
-		throttle(control, key, t0.Add(time.Duration(step)*11*time.Second))
+	most := defaultAdmissionLimits().Limit
+	for _, provider := range []accounts.Provider{accounts.ProviderClaude, accounts.ProviderCodex} {
+		if got := admitted(t, control, admissionKeyFor(provider, "owner", "claude-opus")); got != most {
+			t.Fatalf("%s: %d turns run at once before any refusal, want %d", provider, got, most)
+		}
 	}
-	if got := admitted(t, control, key); got != 6 {
-		t.Fatalf("an unstarted gate admits %d after four throttles, want its configured 6", got)
+	key, began := admissionKeyFor(accounts.ProviderClaude, "owner", "claude-opus"), time.Now().Add(-time.Hour)
+	takes := func(at time.Duration) int {
+		control.mu.Lock()
+		defer control.mu.Unlock()
+		turns, _ := control.admissionLimitLocked(control.bucketLocked(key), began.Add(at))
+		return turns
+	}
+	const ran = 20
+	throttle(t, control, key, ran, began)
+	once := takes(time.Minute)
+	throttle(t, control, key, ran, began.Add(time.Second))
+	throttle(t, control, key, ran, began.Add(2*time.Second))
+	if burst := takes(time.Minute); once >= ran || once < ran/2 || burst != once {
+		t.Errorf("one refusal while %d ran leaves %d, and three within two seconds %d", ran, once, burst)
+	}
+	for i := range 40 {
+		throttle(t, control, key, ran, began.Add(time.Duration(i+1)*2*takesHold))
+	}
+	last := 40 * 2 * takesHold
+	low := takes(last + time.Minute)
+	if low < 1 || low >= once {
+		t.Errorf("after forty refusals %d turns run at once", low)
+	}
+	if later := takes(last + 5*time.Minute); later <= low || later >= most {
+		t.Errorf("five minutes after the last refusal %d turns run at once, after %d and before %d", later, low, most)
+	}
+	if day := takes(last + 24*time.Hour); day != most {
+		t.Errorf("a day after the last refusal %d turns run at once, want %d again", day, most)
+	}
+	// Whoever sets another number has it at once.
+	if control.setLimits(limitOf(most - 1)); takes(last+time.Minute) != most-1 {
+		t.Errorf("with a number that a person has just set %d turns run at once, want %d", takes(last+time.Minute), most-1)
 	}
 }
 
-func TestAdmissionTuneIgnoresARequestQueuedBehindTheRamp(t *testing.T) {
-	control, _ := tunedControl(t, `{}`)
+// Turns that wait for a place start as it rises, though none of those that run ends.
+func TestATurnThatWaitsStartsAsTheAccountTakesMoreAgain(t *testing.T) {
+	control := newAdmissionControl()
+	control.setLimits(limitOf(8))
 	key := admissionKeyFor(accounts.ProviderClaude, "owner", "claude-opus")
-	control.mu.Lock()
-	bucket := control.bucketLocked(key)
-	bucket.pausedTil, bucket.recoverSlowly = time.Now().Add(-200*time.Millisecond), true
-	control.mu.Unlock()
-	leases := fill(t, control, key, 1)
-	results := queueAttempts(t, control, key, 1)
-	leases[0].release()
-	expectGranted(t, results, 0).release()
-	control.mu.Lock()
-	bucket.pausedTil = time.Now().Add(-time.Hour)
-	control.mu.Unlock()
-	control.tune(time.Now())
-	if got := bucketLimit(control, key); got != 6 {
-		t.Fatalf("a request that queued behind the ramp raised the limit to %d, want 6", got)
-	}
-}
-
-func TestAdmissionTuneCountsAQueueFullRefusalAsWaiting(t *testing.T) {
-	control, _ := tunedControl(t, `{"queue": 0}`)
-	key := admissionKeyFor(accounts.ProviderClaude, "owner", "claude-opus")
+	throttle(t, control, key, 8, time.Now().Add(100*time.Millisecond-takesQuiet)) // the first more comes in a tenth of a second
 	fill(t, control, key, 6)
-	if _, err := control.acquire(context.Background(), key); !errors.Is(err, errAdmissionQueueFull) {
-		t.Fatalf("a seventh request with no queue got %v, want queue full", err)
-	}
-	control.tune(time.Now())
-	if got := bucketLimit(control, key); got != 7 {
-		t.Fatalf("with no queue a refusal at the limit left it at %d, want 7", got)
+	results := queueAttempts(t, control, key, 2)
+	expectGranted(t, results, 0).release()
+}
+
+// Whoever the provider is, an account that says "too many at once" runs fewer turns from then on, and one that is spent, or whose
+// provider is overloaded, does not. On 2026-12-29, when only Claude's did, 24 agents on a Kimi key that takes ten turns at once met
+// 405 refusals in 40 seconds, and 78 of their 492 turns ended in one.
+func TestAnAccountOfAnyProviderLearnsFromTooMany(t *testing.T) {
+	for _, c := range []struct {
+		name, path string
+		provider   accounts.Provider
+		status     int
+		says       string
+		fewer      bool
+	}{
+		{"Kimi", "/kimi/v1/messages", accounts.ProviderKimi, 429, `{"error":{"message":"max organization concurrency: 10, please try again","type":"rate_limit_reached_error"}}`, true},
+		{"a Kimi plan", "/kimi/v1/messages", accounts.ProviderKimi, 403, `{"error":{"message":"You've reached your concurrent request limit. Please wait for your ongoing requests to finish and try again."}}`, true},
+		{"a key", "/openrouter/v1/chat/completions", accounts.ProviderOpenRouter, 429, `{"error":{"code":429,"message":"Rate limit exceeded"}}`, true},
+		{"OpenAI", "/v1/responses", accounts.ProviderCodex, 429, `{"error":{"message":"Rate limit reached for requests","code":"rate_limit_exceeded"}}`, true},
+		{"Claude", "/v1/messages", accounts.ProviderClaude, 429, `{"type":"error","error":{"type":"rate_limit_error","message":"Too many requests"}}`, true},
+		{"a spent Kimi plan", "/kimi/v1/messages", accounts.ProviderKimi, 403, `{"error":{"message":"You've reached your 5-hour usage limit."}}`, false},
+		{"a spent OpenAI key", "/v1/responses", accounts.ProviderCodex, 429, `{"error":{"message":"You exceeded your current quota","code":"insufficient_quota"}}`, false},
+		{"Kimi is overloaded", "/kimi/v1/messages", accounts.ProviderKimi, 429, `{"error":{"message":"The engine is currently overloaded, please try again later"}}`, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			refuses := false
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.Header().Set("Content-Type", "application/json")
+				if refuses {
+					w.WriteHeader(c.status)
+					_, _ = io.WriteString(w, c.says)
+					return
+				}
+				_, _ = io.WriteString(w, `{}`)
+			}))
+			defer upstream.Close()
+			at, key := mustParseURL(t, upstream.URL), accounts.Account{ID: "key", Provider: c.provider, AuthMode: accounts.AuthModeAPIKey, Token: "k"}
+			store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler := Server{
+				Sessions: store, Traffic: NewTrafficStats(time.Now()), MaxBodyBytes: 1 << 20,
+				Accounts: []accounts.Account{key}, AccountRef: NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, []accounts.Account{key}, nil),
+				SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
+				APIUpstream:  at, ClaudeUpstream: at, ProviderUpstreams: providers.Set{"kimi": at, "openrouter": at},
+			}.Handler()
+			takesAfterATurn := func(want int) (limit int) {
+				r := requestFromHere(http.MethodPost, "http://127.0.0.1"+c.path, strings.NewReader(`{"model":"some-model","messages":[]}`))
+				r.Header.Set("Content-Type", "application/json")
+				r.Header.Set("X-Subrouter-Session", "s")
+				r.Header.Set("X-Subrouter-No-Retry", "1")
+				rec := httptest.NewRecorder()
+				if handler.ServeHTTP(rec, r); rec.Code != want {
+					t.Fatalf("the turn got %d %s, want %d", rec.Code, rec.Body, want)
+				}
+				rec = httptest.NewRecorder()
+				handler.ServeHTTP(rec, requestFromHere(http.MethodGet, "http://127.0.0.1/_subrouter/traffic", nil))
+				var page struct {
+					Admission struct{ Accounts []struct{ Limit int } }
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil || len(page.Admission.Accounts) != 1 {
+					t.Fatalf("the traffic page: %v, %s", err, rec.Body)
+				}
+				return page.Admission.Accounts[0].Limit
+			}
+			before := takesAfterATurn(http.StatusOK)
+			refuses = true
+			if after := takesAfterATurn(c.status); after < before != c.fewer {
+				t.Errorf("it runs %d turns at once after the refusal, and %d before", after, before)
+			}
+		})
 	}
 }

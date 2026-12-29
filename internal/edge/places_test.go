@@ -161,11 +161,10 @@ var places = []Scenario{
 	}},
 	{"many-subagents-begin-at-once", virtual, func(s *Stage) {
 		// The small tests leave a burst of subagents on one machine to this story.
-		// The owner, 2026-12-25: "honestly worth fixing this now". A daemon has just started, so few turns run side by side on an
-		// account, and dozens of subagents begin on one that is on its last day. Some of their turns went to other accounts and the
+		// The owner, 2026-12-25: "honestly worth fixing this now". A daemon has just started, and dozens of subagents begin on
+		// an account that is on its last day. Few turns ran side by side there then. Some of their turns went to other accounts and the
 		// next ones back, and wrote the whole cache each time.
 		m := s.lab.machine("mac")
-		m.writes(func(set map[string]any) { set["turns"] = 12 })
 		m.up()
 		accounts := []*Account{{Name: "lastday", Week: 13, WeekRolls: hours(13)}, {Name: "a2", Week: 20, WeekRolls: hours(100)}, {Name: "a3", Week: 30, WeekRolls: hours(140)}, {Name: "a4", Week: 40, WeekRolls: hours(160)}}
 		m.hold(accounts...)

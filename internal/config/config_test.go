@@ -40,7 +40,7 @@ func TestWhatIsWrongInTheFileIsNamedAndTheDefaultCounts(t *testing.T) {
 		broken     string // the file as a whole
 	}{
 		{name: "an empty object", file: `{}`, want: Default()},
-		{name: "a key that no setting has", file: `{"lisen":"127.0.0.1:1","turns":3}`, want: is(func(s *Settings) { s.Turns = 3 }), problem: "lisen is no setting"},
+		{name: "a key that no setting has", file: `{"lisen":"127.0.0.1:1","turns_per_account":3}`, want: is(func(s *Settings) { s.TurnsPerAccount = 3 }), problem: "lisen is no setting"},
 		{name: "a key of an account", file: `{"accounts":{"a":{"kep":1,"keep":0.2}}}`, want: is(func(s *Settings) { s.Accounts = map[string]Account{"a": {Keep: 0.2}} }), problem: "accounts.a.kep"},
 		{name: "a value of another kind", file: `{"public_admin":"yes"}`, want: Default(), problem: "public_admin is not true or false"},
 		{name: "null", file: `{"public_admin":null}`, want: Default(), problem: "public_admin"},
@@ -49,7 +49,7 @@ func TestWhatIsWrongInTheFileIsNamedAndTheDefaultCounts(t *testing.T) {
 		{name: "a time", file: `{"last_day":"36h"}`, want: is(func(s *Settings) { s.LastDay.Duration = 36 * time.Hour })},
 		{name: "a time without a unit", file: `{"last_day":36}`, want: Default(), problem: "last_day is not a time such as"},
 		{name: "a number past its bounds", file: `{"claim_under":1}`, want: Default(), problem: "claim_under is 1, and goes from"},
-		{name: "turns under one", file: `{"turns":-1}`, want: Default(), problem: "turns"},
+		{name: "turns under one", file: `{"turns_per_account":-1}`, want: Default(), problem: "turns_per_account"},
 		{name: "memory without a unit that exists", file: `{"memory":"8GB"}`, want: Default(), problem: "memory"},
 		{name: "memory that no daemon runs in", file: `{"memory":"8MiB"}`, want: Default(), problem: "memory"},
 		{name: "memory as a number", file: `{"memory":2621440000}`, want: is(func(s *Settings) { s.Memory = 2500 << 20 })},
@@ -106,14 +106,14 @@ func TestWhatIsWrongInTheFileIsNamedAndTheDefaultCounts(t *testing.T) {
 // A file that cannot be used costs nothing while there is a good copy of it, and without one there is no daemon.
 func TestTheLastGoodCopyCountsWhileTheFileCannotBeUsed(t *testing.T) {
 	dir := t.TempDir()
-	put(t, dir, `{"turns":12}`)
+	put(t, dir, `{"turns_per_account":12}`)
 	if err := KeepGood(dir); err != nil {
 		t.Fatal(err)
 	}
 	spoils := map[string]func() error{
-		"torn": func() error { return os.WriteFile(PathIn(dir), []byte(`{"turns":`), 0o600) },
+		"torn": func() error { return os.WriteFile(PathIn(dir), []byte(`{"turns_per_account":`), 0o600) },
 		"open to others": func() error {
-			return errorsOf(os.WriteFile(PathIn(dir), []byte(`{"turns":3}`), 0o600), os.Chmod(PathIn(dir), 0o644))
+			return errorsOf(os.WriteFile(PathIn(dir), []byte(`{"turns_per_account":3}`), 0o600), os.Chmod(PathIn(dir), 0o644))
 		},
 		"gone":              func() error { return nil },
 		"a folder":          func() error { return os.Mkdir(PathIn(dir), 0o700) },
@@ -127,8 +127,8 @@ func TestTheLastGoodCopyCountsWhileTheFileCannotBeUsed(t *testing.T) {
 			t.Fatal(err)
 		}
 		settings, _, broken, err := Load(dir)
-		if err != nil || broken == nil || settings.Turns != 12 {
-			t.Errorf("%s: turns %d, broken %v, error %v; want 12 of the copy, and why", name, settings.Turns, broken, err)
+		if err != nil || broken == nil || settings.TurnsPerAccount != 12 {
+			t.Errorf("%s: turns %d, broken %v, error %v; want 12 of the copy, and why", name, settings.TurnsPerAccount, broken, err)
 		}
 		if !Exists(dir) {
 			t.Errorf("%s: the machine counts as one without the file, and would go back to the places from before", name)
@@ -195,11 +195,11 @@ func TestWhatRunsStaysWhenTheFileBreaks(t *testing.T) {
 	runs("whole again", false, "one", "two")
 
 	// A slip in one box costs that box nothing while the process runs: it goes on as it was, and the slip is named.
-	put(t, dir, `{"turns":9,"boxes":[`+strings.Replace(one, pin, "abc", 1)+`,`+two+`]}`)
+	put(t, dir, `{"turns_per_account":9,"boxes":[`+strings.Replace(one, pin, "abc", 1)+`,`+two+`]}`)
 	if problems := runs("a slip in a pin", false, "two", "one"); len(problems) != 1 || !strings.Contains(problems[0], "boxes.one.pin") || !strings.Contains(problems[0], "as it was") {
 		t.Errorf("the slip is named as %q", problems)
 	}
-	if settings, _, _, _ := Now(dir); settings.Turns != 9 || settings.Boxes[1].Pin != pin {
+	if settings, _, _, _ := Now(dir); settings.TurnsPerAccount != 9 || settings.Boxes[1].Pin != pin {
 		t.Errorf("beside the slip %+v counts", settings)
 	}
 	put(t, dir, `{"boxes":[`+two+`]}`)
@@ -271,7 +271,7 @@ func TestTokensOfTheFileSinceTheStart(t *testing.T) {
 // Behind a writer that hangs nobody waits for ever, nor without a word.
 func TestAWriterThatHangsIsNamed(t *testing.T) {
 	dir := t.TempDir()
-	put(t, dir, `{"turns":7}`)
+	put(t, dir, `{"turns_per_account":7}`)
 	lock, err := accesstoken.Lock(PathIn(dir))
 	if err != nil {
 		t.Fatal(err)
@@ -279,12 +279,12 @@ func TestAWriterThatHangsIsNamed(t *testing.T) {
 	was := accesstoken.LockPatience
 	accesstoken.LockPatience = 200 * time.Millisecond
 	t.Cleanup(func() { accesstoken.LockPatience = was })
-	err = Change(dir, "", func(s *Settings) error { s.Turns = 8; return nil })
+	err = Change(dir, "", func(s *Settings) error { s.TurnsPerAccount = 8; return nil })
 	if err == nil || !strings.Contains(err.Error(), "another program") || !strings.Contains(err.Error(), "config.json.lock") {
 		t.Errorf("behind a writer that hangs: %v", err)
 	}
 	_ = lock.Close()
-	if err := Change(dir, "", func(s *Settings) error { s.Turns = 8; return nil }); err != nil {
+	if err := Change(dir, "", func(s *Settings) error { s.TurnsPerAccount = 8; return nil }); err != nil {
 		t.Error(err)
 	}
 }
@@ -298,7 +298,7 @@ func TestAChangeLosesNothing(t *testing.T) {
 		"a box with a slip in its pin":  {`{"boxes":[` + box + `]}`, "log_level", "boxes.two.pin"},
 		"a key of a newer build":        {`{"colour":"blue"}`, "log_level", "colour is no setting"},
 		"a key of an account":           {`{"accounts":{"a":{"kep":0.1}}}`, "accounts.a.keep", "accounts.a.kep"},
-		"a value of another kind":       {`{"turns":"many"}`, "log_level", "turns"},
+		"a value of another kind":       {`{"turns_per_account":"many"}`, "log_level", "turns"},
 		"a bad near address":            {`{"boxes":[{"name":"two","address":"https://203.0.113.6:31416","near":"192.168.1.2"}]}`, "", "boxes.two.near"},
 		"a value whose name only looks": {`{"log_levels":"warn"}`, "log_level", "log_levels"},
 	} {
@@ -312,11 +312,11 @@ func TestAChangeLosesNothing(t *testing.T) {
 		}
 	}
 	// What is wrong with the very key that is set goes with it.
-	put(t, dir, `{"log_level":"loud","turns":7}`)
+	put(t, dir, `{"log_level":"loud","turns_per_account":7}`)
 	if err := Change(dir, "log_level", func(s *Settings) error { s.LogLevel = "warn"; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if got, problems, err := Read(dir); err != nil || len(problems) > 0 || got.LogLevel != "warn" || got.Turns != 7 {
+	if got, problems, err := Read(dir); err != nil || len(problems) > 0 || got.LogLevel != "warn" || got.TurnsPerAccount != 7 {
 		t.Fatalf("after mending the file says %+v (%v, %v)", got, problems, err)
 	}
 
@@ -324,7 +324,7 @@ func TestAChangeLosesNothing(t *testing.T) {
 	if got, _, broken, err := Load(dir); err != nil || broken == nil || got.LogLevel != "warn" {
 		t.Fatalf("what sr wrote is no good copy for a daemon that never read it: %+v (%v, %v)", got, broken, err)
 	}
-	if err := Change(dir, "turns", func(s *Settings) error { s.Turns = 8; return nil }); err == nil {
+	if err := Change(dir, "turns", func(s *Settings) error { s.TurnsPerAccount = 8; return nil }); err == nil {
 		t.Error("a file that somebody has yet to correct was written over with its good copy")
 	}
 	// While the file is gone its good copy is changed, and it is not begun anew.
@@ -335,7 +335,7 @@ func TestAChangeLosesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{FileName, lastGoodName} {
-		if got, _, err := readFile(filepath.Join(dir, name)); err != nil || got.Turns != 7 || got.LogLevel != "error" {
+		if got, _, err := readFile(filepath.Join(dir, name)); err != nil || got.TurnsPerAccount != 7 || got.LogLevel != "error" {
 			t.Errorf("after a change without the file %s says %+v (%v)", name, got, err)
 		}
 	}
@@ -378,7 +378,7 @@ func errorsOf(all ...error) error {
 func TestWhatIsWrittenReadsBack(t *testing.T) {
 	dir := t.TempDir()
 	was := Default()
-	was.Token, was.Turns, was.Memory, was.WaitForBoxes.Duration = "own", 12, 2500<<20, 90*time.Second
+	was.Token, was.TurnsPerAccount, was.Memory, was.WaitForBoxes.Duration = "own", 12, 2500<<20, 90*time.Second
 	was.Accounts = map[string]Account{"me@example.com": {Keep: 0.05, PinnedOnly: true, Turns: 30}}
 	was.Boxes = []Box{{Name: "one", Address: "https://203.0.113.5:31416", Pin: pin, Near: "100.64.0.7", Token: "peer", AdminToken: "admin", SharesClients: true}}
 	if err := Write(dir, was); err != nil {
@@ -427,7 +427,7 @@ func TestSetChangesOneSettingAndRefusesWhatWouldNotCount(t *testing.T) {
 		}
 	}
 	before := settings
-	for key, bad := range map[string]string{"turns": "-1", "listen": "here", "claim_resets": "maybe", "spare_scarce_models": "yes", "colour": "blue", "accounts.me.keep": "2",
+	for key, bad := range map[string]string{"turns_per_account": "-1", "listen": "here", "claim_resets": "maybe", "spare_scarce_models": "yes", "colour": "blue", "accounts.me.keep": "2",
 		"accounts.me.colour": "blue", "accounts": "{}", "tailscale_access": "all", "boxes": "[]", "memory": "much", "listen.port": "1"} {
 		if err := Set(&settings, key, &bad); err == nil || !reflect.DeepEqual(settings, before) {
 			t.Errorf("%s %s: error %v, now %+v", key, bad, err, settings)

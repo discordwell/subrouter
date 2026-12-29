@@ -788,7 +788,8 @@ has left, so fewer sessions have to move when one is spent. A Claude or Codex
 account takes 16 live sessions as a rule, fewer on a smaller plan, and as many
 as finish its week by the roll once 16 would not, up to 64. Both are settings,
 `chats_per_account` and `most_chats_per_account` (`sr config`). They are for a
-Claude Max 20x and a Codex Plus, and other plans go by their size. A session is
+Claude Max 20x and a Codex Plus, and other plans go by their size. A Claude
+account never takes more than `turns_per_account`, also 64. A session is
 live while one of its requests is admitted and in flight; a request that waits
 in the admission queue does not count. An idle account with
 a full week is not kept for its last day: two days from its roll it takes its

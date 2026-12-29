@@ -2,7 +2,7 @@ package proxy
 
 import (
 	"context"
-	"encoding/json"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -13,39 +13,33 @@ import (
 // admissionControl.mu, so every path sees one consistent set.
 type admissionLimits struct {
 	// Limit is how many requests one (provider, account, model) bucket runs
-	// at once.
-	Limit int `json:"limit"`
-	// Queue is how many more may wait in a bucket before new ones are
-	// refused (admission_queue_full).
-	Queue int `json:"queue"`
-	// SpillQueue is how many may wait before a request of a chat that is not
-	// cached here spills to an account with a free slot; 0 never spills any.
-	SpillQueue int `json:"spill_queue"`
-	// ClosedQueue is how many waiting requests close a bucket (closed), for
-	// placement to refuse its account new sessions; 0 never closes one.
-	ClosedQueue int `json:"closed_queue"`
+	// at once at most (turns_per_account).
+	Limit int
 	// PerAccount overrides Limit for every bucket of an account, keyed by
 	// account id.
-	PerAccount map[string]int `json:"per_account,omitempty"`
-	// Tune moves each Claude bucket's limit from its configured value
-	// (admission_tune.go).
-	Tune admissionTune `json:"tune"`
+	PerAccount map[string]int
+	// Queue is how many more may wait in a bucket before new ones are
+	// refused (admission_queue_full).
+	Queue int
+	// SpillQueue is how many may wait before a request of a chat that is not
+	// cached here spills to an account with a free slot.
+	SpillQueue int
+	// ClosedQueue is how many waiting requests close a bucket (closed), for
+	// placement to refuse its account new sessions.
+	ClosedQueue int
 }
 
-// The limits with no config.json.
 const (
-	defaultAdmissionLimit      = 6
 	defaultAdmissionQueue      = 64
 	defaultAdmissionSpillQueue = 8
 )
 
 func defaultAdmissionLimits() admissionLimits {
 	return admissionLimits{
-		Limit:       defaultAdmissionLimit,
+		Limit:       config.InForce().TurnsPerAccount,
 		Queue:       defaultAdmissionQueue,
 		SpillQueue:  defaultAdmissionSpillQueue,
 		ClosedQueue: defaultAdmissionQueue / 4,
-		Tune:        admissionTune{On: true, Min: 4, Max: config.InForce().MostChats()},
 	}
 }
 
@@ -57,16 +51,11 @@ func (l admissionLimits) limitFor(key admissionKey) int {
 	return l.Limit
 }
 
-func (l admissionLimits) String() string {
-	raw, _ := json.Marshal(l)
-	return string(raw)
-}
-
 // configLimits is the limits with the turns of config.json.
 func configLimits(stateDir string) (admissionLimits, error) {
 	settings, _, _, err := config.Now(stateDir)
 	limits := defaultAdmissionLimits()
-	limits.Limit = settings.Turns
+	limits.Limit = settings.TurnsPerAccount
 	for name, account := range settings.Accounts {
 		if account.Turns > 0 {
 			if limits.PerAccount == nil {
@@ -78,21 +67,18 @@ func configLimits(stateDir string) (admissionLimits, error) {
 	return limits, err
 }
 
-// setLimits puts next in force and returns the limits it replaced. A bucket
-// whose configured limit changed starts again from it; one still tuning keeps
-// its tuned limit inside the new bounds. A raise
+// setLimits puts next in force. A bucket whose limit changed starts again from it. A raise
 // grants queued requests in FIFO order at once; a lower limit only stops new
 // grants until the bucket's active count falls under it. Nothing already
 // queued is dropped or reordered, even past a lowered queue.
-func (a *admissionControl) setLimits(next admissionLimits) admissionLimits {
+func (a *admissionControl) setLimits(next admissionLimits) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	previous := a.limits
 	a.limits = next
 	now := time.Now()
 	for key, bucket := range a.buckets {
-		if limit := next.retuned(previous, key, bucket.limit); limit != bucket.limit {
-			bucket.limit = limit
+		if limit := next.limitFor(key); limit != bucket.limit {
+			bucket.limit, bucket.found = limit, 0
 			// Waiters behind a recovery ramp that had reached the old limit
 			// armed no timer; wake them to arm one for the new limit.
 			close(bucket.changed)
@@ -100,11 +86,20 @@ func (a *admissionControl) setLimits(next admissionLimits) admissionLimits {
 		}
 		a.wakeLocked(key, bucket, now)
 	}
-	return previous
 }
 
 func (a *admissionControl) closedLocked(bucket *admissionBucket) bool {
 	return bucket != nil && a.limits.ClosedQueue > 0 && len(bucket.waiters) >= a.limits.ClosedQueue
+}
+
+// SetTurns puts the turns of config.json in force, for all accounts and those of single ones by their ID.
+func (r *AccountRef) SetTurns(most int, ofAccount map[string]int) {
+	if r == nil {
+		return
+	}
+	limits := defaultAdmissionLimits()
+	limits.Limit, limits.PerAccount = most, ofAccount
+	r.sharedAdmission().setLimits(limits)
 }
 
 // turnsPoll is how often the turns of config.json are read again.
@@ -120,13 +115,14 @@ type turnsFile struct {
 
 func (f *turnsFile) poll() {
 	next, err := configLimits(f.stateDir)
-	if err != nil || next.String() == f.inForce {
+	said := fmt.Sprint(next.Limit, " ", next.PerAccount)
+	if err != nil || said == f.inForce {
 		return
 	}
-	f.inForce = next.String()
-	if previous := f.control.setLimits(next); previous.String() != f.inForce {
-		f.logger.Info("the turns at once changed", "old", previous.String(), "new", f.inForce)
+	if f.control.setLimits(next); f.inForce != "" {
+		f.logger.Info("the turns at once changed", "old", f.inForce, "new", said)
 	}
+	f.inForce = said
 }
 
 func (f *turnsFile) watch(ctx context.Context) {
@@ -143,7 +139,7 @@ func (f *turnsFile) watch(ctx context.Context) {
 }
 
 // StartAdmission puts the turns of config.json in force, then, while ctx lives, re-reads them, so a change takes effect with no
-// restart, and tunes the Claude buckets.
+// restart.
 func (r *AccountRef) StartAdmission(ctx context.Context, stateDir string, logger *slog.Logger) {
 	if r == nil {
 		return
@@ -153,9 +149,7 @@ func (r *AccountRef) StartAdmission(ctx context.Context, stateDir string, logger
 	}
 	control := r.sharedAdmission()
 	control.setLogger(logger)
-	control.setLimits(defaultAdmissionLimits())
 	turns := &turnsFile{stateDir: stateDir, control: control, logger: logger}
 	turns.poll()
 	go turns.watch(ctx)
-	go control.runTuning(ctx)
 }

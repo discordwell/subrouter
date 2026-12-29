@@ -37,19 +37,22 @@ func newDrainedHoldRig(t *testing.T, opts holdRigOptions) *holdRig {
 	return rig
 }
 
+// fewTurns is how many run at once at the gate of these tests.
+const fewTurns = 6
+
 // fillGate has send ask for as many turns of one session as the gate's only
 // account runs and queues. The first is placed before the rest come: a turn
 // placed once 16 wait finds the account closed to new sessions, and gets a 503.
 func fillGate(t *testing.T, gate *admissionControl, send func()) {
 	t.Helper()
-	for sent := range defaultAdmissionLimit + defaultAdmissionQueue {
+	for sent := range fewTurns + defaultAdmissionQueue {
 		send()
 		if sent == 0 {
 			waitFor(t, "the first turn in flight", func() bool { return gateHolds(gate, 1, 0) })
 		}
 	}
 	waitFor(t, "six turns in flight and 64 queued", func() bool {
-		return gateHolds(gate, defaultAdmissionLimit, defaultAdmissionQueue)
+		return gateHolds(gate, fewTurns, defaultAdmissionQueue)
 	})
 }
 
@@ -58,11 +61,10 @@ func gateHolds(gate *admissionControl, active, queued int) bool {
 	return len(accounts) == 1 && accounts[0].Active == active && accounts[0].Queued == queued
 }
 
-// The only account has six turns in flight and 64 queued, the gate's
-// defaults. The 71st turn gets no answer while the queue is full, and is
+// The only account has six turns in flight and 64 queued. The 71st turn gets no answer while the queue is full, and is
 // served once the six finish and the queue drains. Every turn is a 200.
 func TestTheTurnAFullAdmissionQueueTurnsAwayIsHeldUntilASlotFrees(t *testing.T) {
-	gate := newAdmissionControl()
+	gate := testAdmissionControl(fewTurns, defaultAdmissionQueue)
 	release := make(chan struct{})
 	var served atomic.Int64
 	policy := waitsFor(time.Minute)
@@ -75,7 +77,7 @@ func TestTheTurnAFullAdmissionQueueTurnsAwayIsHeldUntilASlotFrees(t *testing.T) 
 	var freeOnce sync.Once
 	free := func() { freeOnce.Do(func() { close(release) }) }
 	t.Cleanup(free)
-	statuses := make(chan int, defaultAdmissionLimit+defaultAdmissionQueue+1)
+	statuses := make(chan int, fewTurns+defaultAdmissionQueue+1)
 	send := func() {
 		resp, _, err := rig.turn(t, context.Background(), nil)
 		if err != nil {
@@ -104,13 +106,13 @@ func TestTheTurnAFullAdmissionQueueTurnsAwayIsHeldUntilASlotFrees(t *testing.T) 
 	}
 
 	free()
-	for range defaultAdmissionLimit + defaultAdmissionQueue + 1 {
+	for range fewTurns + defaultAdmissionQueue + 1 {
 		if status := <-statuses; status != http.StatusOK {
 			t.Fatalf("a turn was answered %d, want every turn served; logs:\n%s", status, rig.logs.String())
 		}
 	}
-	if n := served.Load(); n != defaultAdmissionLimit+defaultAdmissionQueue+1 {
-		t.Fatalf("the upstream served %d turns, want %d", n, defaultAdmissionLimit+defaultAdmissionQueue+1)
+	if n := served.Load(); n != fewTurns+defaultAdmissionQueue+1 {
+		t.Fatalf("the upstream served %d turns, want %d", n, fewTurns+defaultAdmissionQueue+1)
 	}
 	logs := rig.logs.String()
 	if rig.countLog("proxy hold started") != 1 || !strings.Contains(logs, "reason="+admissionReasonQueueFull) {
@@ -126,7 +128,7 @@ func TestTheTurnAFullAdmissionQueueTurnsAwayIsHeldUntilASlotFrees(t *testing.T) 
 // so its sender recomputes (PATCHES §67.6). This one arrives with no hop,
 // the only way a targeted turn reaches the hold at all.
 func TestATargetedTurnAFullAdmissionQueueTurnsAwayIsNotHeld(t *testing.T) {
-	gate := newAdmissionControl()
+	gate := testAdmissionControl(fewTurns, defaultAdmissionQueue)
 	release := make(chan struct{})
 	policy := waitsFor(3 * time.Second)
 	policy.MaxRequests = relay.DefaultRoom
@@ -137,7 +139,7 @@ func TestATargetedTurnAFullAdmissionQueueTurnsAwayIsNotHeld(t *testing.T) {
 	var freeOnce sync.Once
 	free := func() { freeOnce.Do(func() { close(release) }) }
 	t.Cleanup(free)
-	done := make(chan struct{}, defaultAdmissionLimit+defaultAdmissionQueue)
+	done := make(chan struct{}, fewTurns+defaultAdmissionQueue)
 	fillGate(t, gate, func() {
 		go func() {
 			_, _, _ = rig.turn(t, context.Background(), nil)
@@ -150,7 +152,7 @@ func TestATargetedTurnAFullAdmissionQueueTurnsAwayIsNotHeld(t *testing.T) {
 	}
 	logs := rig.logs.String()
 	free()
-	for range defaultAdmissionLimit + defaultAdmissionQueue {
+	for range fewTurns + defaultAdmissionQueue {
 		<-done
 	}
 	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get(subrouterReasonHeader) != admissionReasonQueueFull {

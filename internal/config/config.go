@@ -81,7 +81,7 @@ type Account struct {
 	Keep float64 `json:"keep,omitempty"`
 	// PinnedOnly: 2026-11-23 owner: an account listed here takes pinned sessions only (the meter test).
 	PinnedOnly bool `json:"pinned_only,omitempty"`
-	// Turns takes the place of Rules.Turns for this account.
+	// Turns takes the place of turns_per_account for this account.
 	Turns int `json:"turns,omitempty"`
 }
 

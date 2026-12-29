@@ -181,7 +181,9 @@ func (t inflightAttemptTransport) RoundTrip(req *http.Request) (*http.Response, 
 		return base.RoundTrip(req)
 	}
 	admission := t.attempt.takeReserved(account.ID)
-	if admission == nil && t.attempt.server.admission != nil {
+	// A request that names no model and is no turn, as Claude Code's checks at its start, does not stand in the line for turns.
+	turn := t.attempt.poolModel != "" || poolModelTurnRequest(account.Provider, req)
+	if admission == nil && turn && t.attempt.server.admission != nil {
 		key := admissionKeyFor(schedulerAccountProvider(account.Provider), account.ID, t.attempt.poolModel)
 		waits, stop := req.Context(), context.CancelFunc(func() {})
 		if t.attempt.forwarded {
@@ -213,7 +215,7 @@ func (t inflightAttemptTransport) RoundTrip(req *http.Request) (*http.Response, 
 		return response, err
 	}
 	if admission != nil {
-		admission.observe(response.StatusCode, response.Header, time.Now())
+		admission.observe(response, time.Now())
 	}
 	if response.Body == nil || response.Body == http.NoBody {
 		release()

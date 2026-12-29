@@ -104,7 +104,7 @@ func TestSetupGivesANewMachineAToken(t *testing.T) {
 	if err := beginWithToken(); err != nil || len(first) < 20 || clientToken() != first {
 		t.Fatalf("the token is %d letters long, and other the second time: %v (%v)", len(first), clientToken() != first, err)
 	}
-	putFile(t, config.PathIn(stateDir), `{"turns":7}`)
+	putFile(t, config.PathIn(stateDir), `{"turns_per_account":7}`)
 	if err := beginWithToken(); err != nil || clientToken() != "" {
 		t.Fatalf("a machine without a token got one (%v)", err)
 	}

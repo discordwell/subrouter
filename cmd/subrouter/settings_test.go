@@ -149,7 +149,7 @@ func TestServeRunsWithEachSettingOfTheFile(t *testing.T) {
 		{key: "claim_before_expiry", file: `{"claim_before_expiry":"2h"}`, want: 2.0, runs: func(*worker) any { return config.InForce().ClaimBeforeExpiry.Hours() }},
 		{key: "memory", file: `{"memory":"2500MiB"}`, want: config.Size(2500 << 20),
 			runs: func(*worker) any { return config.Size(debug.SetMemoryLimit(-1)) }},
-		{key: "turns", file: `{"turns":12}`, want: 12, runs: func(w *worker) any { return w.settings.Turns }},
+		{key: "turns_per_account", file: `{"turns_per_account":12}`, want: 12, runs: func(w *worker) any { return w.settings.TurnsPerAccount }},
 		{key: "claude_code_version", file: `{"claude_code_version":"9.8.7"}`,
 			want: "claude-cli/9.8.7 (external, cli)", runs: func(*worker) any { return agentclaude.ResetClientUserAgent }},
 		{key: "log_level", file: `{"log_level":"debug"}`, want: "debug", runs: func(w *worker) any { return w.settings.LogLevel }},
@@ -546,7 +546,7 @@ func TestTheDaemonSaysWhatItsFileDoes(t *testing.T) {
 	restoreRules(t)
 	stateDir := settingsHome(t)
 	sessions := []string{"--sessions", filepath.Join(stateDir, "sessions.json")}
-	putFile(t, config.PathIn(stateDir), `{"identity":"me","turns":7,"colour":"blue"}`)
+	putFile(t, config.PathIn(stateDir), `{"identity":"me","turns_per_account":7,"colour":"blue"}`)
 	after := ranWith(t, sessions...)
 	report := after.settingsReport()
 	if !reflect.DeepEqual(report.Problems, []string{"colour is no setting"}) || len(report.Waiting) > 0 || report.Broken != "" {
@@ -554,20 +554,20 @@ func TestTheDaemonSaysWhatItsFileDoes(t *testing.T) {
 	}
 
 	// Changed under the running daemon: turns count at once, the rest waits, and a broken file is said while the copy counts.
-	putFile(t, config.PathIn(stateDir), `{"identity":"you","turns":8}`)
-	if report = after.settingsReport(); !reflect.DeepEqual(report.Waiting, []string{"identity"}) || report.Settings.Turns != 8 || report.Settings.Identity != "me" {
+	putFile(t, config.PathIn(stateDir), `{"identity":"you","turns_per_account":8}`)
+	if report = after.settingsReport(); !reflect.DeepEqual(report.Waiting, []string{"identity"}) || report.Settings.TurnsPerAccount != 8 || report.Settings.Identity != "me" {
 		t.Fatalf("after a change the daemon says %+v", report)
 	}
-	putFile(t, config.PathIn(stateDir), `{"identity":"me","turns":8,"accounts":{"a@example.com":{"turns":30}}}`)
+	putFile(t, config.PathIn(stateDir), `{"identity":"me","turns_per_account":8,"accounts":{"a@example.com":{"turns":30}}}`)
 	if report = after.settingsReport(); len(report.Waiting) > 0 || report.Settings.Accounts["a@example.com"].Turns != 30 {
 		t.Fatalf("an account's own turns count at once, and the daemon says %+v", report)
 	}
-	putFile(t, config.PathIn(stateDir), `{"identity":"me","turns":8,"accounts":{"a@example.com":{"turns":30,"keep":0.1}}}`)
+	putFile(t, config.PathIn(stateDir), `{"identity":"me","turns_per_account":8,"accounts":{"a@example.com":{"turns":30,"keep":0.1}}}`)
 	if report = after.settingsReport(); !reflect.DeepEqual(report.Waiting, []string{"accounts"}) || report.Settings.Accounts["a@example.com"].Keep != 0 {
 		t.Fatalf("what is kept of an account waits for the next worker, and the daemon says %+v", report)
 	}
 	putFile(t, config.PathIn(stateDir), `{"identity":`)
-	if report = after.settingsReport(); !strings.Contains(report.Broken, "no JSON") || report.Settings.Turns != 8 {
+	if report = after.settingsReport(); !strings.Contains(report.Broken, "no JSON") || report.Settings.TurnsPerAccount != 8 {
 		t.Fatalf("of a torn file the daemon says %+v", report)
 	}
 	again := ranWith(t, sessions...)
@@ -625,7 +625,7 @@ func TestAnAddressThatCannotBeToldIsSaid(t *testing.T) {
 	restoreRules(t)
 	stateDir := settingsHome(t)
 	t.Setenv(inheritedListenerFDEnv, "3") // and the parent of this test is no supervisor
-	for _, file := range []string{"", `{"turns":7}`} {
+	for _, file := range []string{"", `{"turns_per_account":7}`} {
 		if file != "" {
 			putFile(t, config.PathIn(stateDir), file)
 		}
