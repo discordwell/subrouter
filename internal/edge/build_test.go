@@ -340,6 +340,11 @@ func build() (int, error) {
 		return 0, err
 	}
 	delete(replace, filepath.Join(linked, "src/os/exec.go"))
+	if commit := os.Getenv("EDGE_UPSTREAM"); commit != "" && runtime.GOOS == "linux" {
+		if err := upstream(root, filepath.Join(work, "src/upstream"), commit, filepath.Join(work, "upstream")); err != nil {
+			return 0, err
+		}
+	}
 	// The same program as a package, which a test can call.
 	files, err := filepath.Glob(filepath.Join(root, "cmd/subrouter/*.go"))
 	if err != nil {
@@ -490,7 +495,7 @@ func versions(root string) string {
 	if fault := os.Getenv("EDGE_FAULT"); fault != "" {
 		said += ", with the fault " + filepath.Base(fault)
 	}
-	for _, commit := range strings.Split(os.Getenv("EDGE_OLD"), ",") {
+	for _, commit := range strings.Split(os.Getenv("EDGE_OLD")+","+os.Getenv("EDGE_UPSTREAM"), ",") {
 		if commit != "" {
 			said += ", beside " + name(commit)
 		}
@@ -569,6 +574,22 @@ func runs(under string) string {
 		"func Run(args ...string) error {\n\tif len(args) > 0 && args[0] == \"serve\" {\n\t\tclaude.EdgeForgets()\n\t\tgrok.EdgeForgets()\n\t}\n\treturn run(args)\n}\n"
 }
 
+// upstream builds the program that this one was forked from, as its own people have it: from its commit, with its own modules.
+func upstream(root, source, commit, program string) error {
+	if err := os.MkdirAll(source, 0o755); err != nil {
+		return err
+	}
+	for _, step := range [][]string{{root, "git", "archive", "--format=tar", "-o", program + ".tar", commit}, {source, "tar", "-xf", program + ".tar"},
+		{source, "go", "build", "-trimpath", "-o", program, "./cmd/subrouter"}} {
+		c := exec.Command(step[1], step[2:]...)
+		c.Dir, c.Env = step[0], append(os.Environ(), "CGO_ENABLED=0")
+		if out, err := c.CombinedOutput(); err != nil {
+			return fmt.Errorf("EDGE_UPSTREAM=%s: %s: %w\n%s", commit, strings.Join(step[1:], " "), err, out)
+		}
+	}
+	return nil
+}
+
 var packageMain = regexp.MustCompile(`(?m)^package main$`)
 
 // inTheLab is a file of the program in the package that a test can call. The lab makes Unix sockets up, so the kernel does not
@@ -591,7 +612,7 @@ func cleanUp(work string) {
 		os.RemoveAll(work)
 		return
 	}
-	for _, built := range []string{"src", "fault", "edge", "subrouter", "security", "security.go", "edge.json", "program.json", "go", "pid", "home", "tmp"} {
+	for _, built := range []string{"src", "fault", "edge", "subrouter", "upstream", "upstream.tar", "security", "security.go", "edge.json", "program.json", "go", "pid", "home", "tmp"} {
 		os.RemoveAll(filepath.Join(work, built))
 	}
 	fmt.Println("The tape, and what each machine logged, are in", work)

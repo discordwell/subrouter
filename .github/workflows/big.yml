@@ -68,8 +68,9 @@ jobs:
         part:
           # old is the build that the machines run now: the stories of updates go from it to this one, and back. This is the
           # only place that names it: change it in the commit after each deploy. While the laptop and the boxes run two
-          # builds, name both with a comma, the boxes' first.
-          - { name: "Every story of the net", test: "-skip TestWorlds", old: "4f199f0f8e2e72ee60db4efcf8bcca9b44afb2e5" }
+          # builds, name both with a comma, the boxes' first. upstream is the last commit that was merged from there: somebody comes
+          # from it to this build, and goes back.
+          - { name: "Every story of the net", test: "-skip TestWorlds", old: "4f199f0f8e2e72ee60db4efcf8bcca9b44afb2e5", upstream: "ec86e8cb70df0007d83a477bec1c9d38f476f060" }
           - { name: "Worlds of boxes", test: "-run 'TestWorlds/(a-box|two-boxes|tunnels)$'" }
           - { name: "Worlds of rented machines, late answers, shared resets", test: "-run 'TestWorlds/(rented|late-answers|shared-resets)$'" }
           # Every kind that the two before do not name, so a new one is played as well.
@@ -83,8 +84,9 @@ jobs:
       - name: Fetch the builds that the machines run now
         if: ${{ matrix.part.old }}
         run: |
-          git fetch --quiet --depth=1 origin $(echo "${{ matrix.part.old }}" | tr , ' ')
+          git fetch --quiet --depth=1 origin $(echo "${{ matrix.part.old }}" | tr , ' ') ${{ matrix.part.upstream }}
           echo "EDGE_OLD=${{ matrix.part.old }}" >> "$GITHUB_ENV"
+          echo "EDGE_UPSTREAM=${{ matrix.part.upstream }}" >> "$GITHUB_ENV"
       - name: Let a program make a network of its own
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Play
@@ -130,7 +132,13 @@ jobs:
         run: deploy/docker/smoke-test.sh
       - name: Set up a new machine from nothing, for a person and for others
         if: ${{ !cancelled() }}
-        run: go build -o "$RUNNER_TEMP/subrouter" ./cmd/subrouter && deploy/docker/new-linux.sh "$RUNNER_TEMP/subrouter"
+        run: |
+          upstream="$(sed -nE 's/.* upstream: "([0-9a-f]+)".*/\1/p' .github/workflows/big.yml)"
+          git fetch --quiet --depth=1 origin "${upstream}"
+          git worktree add --quiet --detach "$RUNNER_TEMP/from" "${upstream}"
+          (cd "$RUNNER_TEMP/from" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/upstream" ./cmd/subrouter)
+          go build -o "$RUNNER_TEMP/subrouter" ./cmd/subrouter
+          deploy/docker/new-linux.sh "$RUNNER_TEMP/subrouter" "$RUNNER_TEMP/upstream"
       - name: Build as a release does
         if: ${{ !cancelled() }}
         run: scripts/build-release.sh 0.0.0

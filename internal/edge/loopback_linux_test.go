@@ -2,9 +2,13 @@
 
 package edge
 
-import "golang.org/x/sys/unix"
+import (
+	"net"
 
-// loopback brings up the loopback of a network that was made for this run alone.
+	"golang.org/x/sys/unix"
+)
+
+// loopback brings up the loopback of a network that was made for this run alone, and gives it the address lan.
 func loopback() error {
 	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM, 0)
 	if err != nil {
@@ -22,5 +26,15 @@ func loopback() error {
 		return nil
 	}
 	lo.SetUint16(lo.Uint16() | unix.IFF_UP)
-	return unix.IoctlIfreq(fd, unix.SIOCSIFFLAGS, lo)
+	if err := unix.IoctlIfreq(fd, unix.SIOCSIFFLAGS, lo); err != nil {
+		return err
+	}
+	second, err := unix.NewIfreq("lo:1")
+	if err != nil {
+		return err
+	}
+	if err := second.SetInet4Addr(net.ParseIP(lan).To4()); err != nil {
+		return err
+	}
+	return unix.IoctlIfreq(fd, unix.SIOCSIFADDR, second)
 }

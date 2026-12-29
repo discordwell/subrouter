@@ -124,6 +124,8 @@ var scrubs = []struct {
 	{regexp.MustCompile(`\x1b\[[0-9;?]*[a-zA-Z]`), ""},
 	{regexp.MustCompile(`/[^\s":]*/e-[0-9]+/[^\s":]*/m[0-9]+`), "$$HOME"},
 	{regexp.MustCompile(`127\.0\.0\.1:[234]\d{4}`), "DAEMON"},
+	{regexp.MustCompile(`0\.0\.0\.0:[234]\d{4}`), "0.0.0.0:PORT"},
+	{regexp.MustCompile(`begun on [A-Z][a-z]{2} \d+`), "begun on DATE"},
 	{regexp.MustCompile(`srk_[0-9a-f]+`), "KEY"},
 	{regexp.MustCompile(`\b[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\b`), "ID"},
 	{regexp.MustCompile(`sr[a-z]?_[A-Za-z0-9_-]{16,}`), "TOKEN"},
