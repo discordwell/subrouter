@@ -264,11 +264,16 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 	}
 	// Claude and Kimi overload is retried on the same account a few times
 	// (providerOverloadMaxRetries, 1 s then 2 s), then passed through: the
-	// fork's hold (PATCHES §58) runs a 5xx turn again, and a 529 goes to the
-	// client's own retry. Upstream #389's eight-minute Claude ladder and its
-	// opt-in reroute are not wired in here (PATCHES §27 left them undecided,
-	// and §58 is built on the short ladder).
-	overloadRetries := 0
+	// front brings a 5xx turn again, and a 529 goes to the client's own retry.
+	// A Claude turn that has a wait of its own (roomWait) is tried there for as
+	// long as that says, and then what is left goes to the client.
+	overloadRetries, began := 0, a.capacityRetryStart(t.clock())
+	var unhold func()
+	defer func() {
+		if unhold != nil {
+			unhold()
+		}
+	}()
 	// quotaFailedOver: a usage-limit/model/credential failover moved the
 	// request (upstream #532), so an admission spill afterwards does not keep
 	// the session where the failover left it. failoverReason names the move
@@ -541,20 +546,27 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			(claudeOverloadStatus(response.StatusCode) || streamRefusal == claudeStreamOverloaded)
 		reading, inTable := readAnswer(t.provider, response)
 		if claudeOverload || reading.Says == providers.Overloaded {
-			if overloadRetries >= providerOverloadMaxRetries {
+			waits := claudeOverload && a.waits.most > 0
+			wait, again := providerOverloadBackoff(response.Header, overloadRetries), overloadRetries < providerOverloadMaxRetries
+			if waits {
+				wait, again = a.waits.claudePause(response.Header, overloadRetries, t.clock().Sub(began), t.clock())
+			}
+			if !again {
 				if fallback, ok := t.fableFallbackResponse(response, accountID, "overload", true); ok {
 					return fallback, nil
 				}
 				return response, nil
 			}
-			if !a.consume() {
+			if !waits && !a.consume() {
 				return response, nil
 			}
+			if waits && unhold == nil && t.server != nil {
+				unhold = t.server.enterOverloadHold(t.provider)
+			}
 			progressOf(req.Context()).isLetDown() // also by an answer that began with 200
-			wait := providerOverloadBackoff(response.Header, overloadRetries)
 			overloadRetries++
 			if t.logger != nil {
-				t.logger.Warn("retrying after provider overload", "provider", t.provider, "agent", t.agent, "session", t.session, "account", accountID, "method", t.method, "path", t.path, "upstream", t.upstream, "status", response.StatusCode, "wait", wait.String(), "overload_retry", overloadRetries, "max_overload_retries", providerOverloadMaxRetries)
+				t.logger.Warn("retrying after provider overload", "provider", t.provider, "agent", t.agent, "session", t.session, "account", accountID, "method", t.method, "path", t.path, "upstream", t.upstream, "status", response.StatusCode, "wait", wait.String(), "overload_retry", overloadRetries)
 			}
 			if response.Body != nil {
 				_ = response.Body.Close()

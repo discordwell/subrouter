@@ -172,6 +172,9 @@ func TestServeRunsWithEachSettingOfTheFile(t *testing.T) {
 		{key: "capacity_keeps_over", file: `{"capacity_keeps_over":100}`, want: 100, runs: func(*worker) any { return config.InForce().CapacityKeepsOver }},
 		{key: "capacity_accounts", file: `{"capacity_accounts":1}`, want: 1, runs: func(*worker) any { return config.InForce().CapacityAccounts }},
 		{key: "capacity_mark", file: `{"capacity_mark":"5m"}`, want: 5.0, runs: func(*worker) any { return config.InForce().CapacityMark.Minutes() }},
+		{key: "overload_wait", file: `{"overload_wait":"8m"}`, want: 8.0, runs: func(*worker) any { return config.InForce().OverloadWait.Minutes() }},
+		{key: "overload_pause", file: `{"overload_pause":"2s"}`, want: 2.0, runs: func(*worker) any { return config.InForce().OverloadPause.Seconds() }},
+		{key: "clients_choose_waits", file: `{"clients_choose_waits":"on"}`, want: "on", runs: func(*worker) any { return config.InForce().ClientsChooseWaits }},
 		{key: "codex_moves_at_capacity", file: `{"codex_moves_at_capacity":"off"}`, want: "off", runs: func(*worker) any { return config.InForce().CodexMovesAtCapacity }},
 		{key: "bedrock_hour_cache", file: `{"bedrock_hour_cache":"off"}`, want: "off", runs: func(*worker) any { return config.InForce().BedrockHourCache }},
 		{key: "codex_shared_daemon", file: `{"codex_shared_daemon":"off"}`, want: "off", runs: func(w *worker) any { return w.inForce.Load().CodexSharedDaemon }}, // sr itself goes by these two
@@ -347,6 +350,8 @@ func TestAMachineFromBeforeGoesOnWithWhatItHad(t *testing.T) {
 		"a new machine":       {},
 		"variables for Codex": {env: "SUBROUTER_CODEX_OVERLOAD_FAILOVER=0 SUBROUTER_CODEX_OVERLOAD_FAILOVER_MAX_INPUT=0 SUBROUTER_CODEX_OVERLOAD_MAX_ACCOUNTS=5 SUBROUTER_CODEX_OVERLOAD_MARK_TTL=5m SUBROUTER_CODEX_CAPACITY_RETRY_MAX_WAIT=0 SUBROUTER_CODEX_CAPACITY_RETRY_INTERVAL=2s SUBROUTER_FABLE_CACHE_1H_OFF=1",
 			file: `{"codex_moves_at_capacity":"off","bedrock_hour_cache":"off","capacity_wait":"24h","capacity_pause":"2s","capacity_keeps_over":1000000000,"capacity_accounts":5,"capacity_mark":"5m"}`},
+		"variables for waiting": {env: "SUBROUTER_CODEX_CAPACITY_RETRY=persist SUBROUTER_CODEX_CAPACITY_RETRY_BUDGET=10m SUBROUTER_CLAUDE_OVERLOAD_MAX_WAIT=20m SUBROUTER_CLAUDE_OVERLOAD_RETRY_INTERVAL=2s SUBROUTER_CLAUDE_OVERLOAD_RETRY_HEADER=1",
+			file: `{"clients_choose_waits":"on","capacity_wait":"10m","capacity_pause":"1s","overload_wait":"20m","overload_pause":"2s"}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			restoreRules(t)

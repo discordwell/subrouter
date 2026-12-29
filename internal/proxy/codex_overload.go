@@ -251,7 +251,7 @@ func (t codexOverloadFailoverTransport) RoundTrip(req *http.Request) (*http.Resp
 	// never hands a kept conversation on after one or two sheds, and never
 	// draws on the attempt budget, which is sized for account failover.
 	sizeKept := config.failoverKeepsAccount(t.inputTokens)
-	keepAccount := sizeKept || t.targeted
+	keepAccount := sizeKept || t.targeted || a.waits.asked
 	failover := config.enabled() && !keepAccount
 	ctx := req.Context()
 	// The replacement pick ranks capacity marks of this request's tier only.
@@ -424,7 +424,7 @@ func (t codexOverloadFailoverTransport) RoundTrip(req *http.Request) (*http.Resp
 		} else {
 			plan, planned = t.planStayRetry(accountID, reason, &stayRetries, deadline)
 			if planned && releaseHeld == nil {
-				releaseHeld = t.server.enterOverloadHold()
+				releaseHeld = t.server.enterOverloadHold(accounts.ProviderCodex)
 			}
 		}
 		if !planned {

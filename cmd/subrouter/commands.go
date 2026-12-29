@@ -126,12 +126,15 @@ for as long as it takes chats. Once it has run out they go on in the pool like a
 be one of a box: then the folder is that of sr claude. To have one account and no other: sr claude proxy --account <name>
 
 --unix-socket[=PATH]   go through the daemon's own socket (~/.subrouter/claude.sock) as Claude Code does without a proxy. It must come first
+--retry-max-wait D     while Anthropic is overloaded a turn waits at its account for so long, 20m for example, and is tried again
+--retry-interval D     the pause between its tries, 15s without it
 
 Claude's status line shows the account that serves the chat and its limits. SUBROUTER_CLAUDE_STATUSLINE=0 turns that off.`,
 			run: srRunner.claude},
 		{words: "claude proxy", args: "[<claude's own words>...]", about: "Start Claude Code on the pool, in a folder of its own and no login's", marks: launch,
 			more: `--account [ACCOUNT]       only this account, with no other when it is spent. Without a name it asks which
 --resume ID               go on with a chat, on the account that served it last while its cache is warm
+--retry-max-wait D        with --retry-interval D, how a turn waits while Anthropic is overloaded, as for sr claude
 --sr-expect-scope SCOPE   only when the pool is still the one that sr claude proxy-scope printed. It must come last, before --
 
 These stand before Claude's own words. What follows -- is Claude's as it is.`,
@@ -140,6 +143,9 @@ These stand before Claude's own words. What follows -- is Claude's as it is.`,
 		{words: "claude proxy-scope", about: "Print which pool sr claude proxy would use, as one opaque word", run: says("proxy-scope", srRunner.claude)},
 		{words: "codex", args: "[<codex's own words>...]", about: "Start Codex on the pool", marks: daily | launch,
 			more: `--account [ACCOUNT]   only this account, with no other when it is spent. Without a name it asks which
+--retry-max-wait D    while OpenAI has no room for the model a turn waits at its account for so long, 10m for example, and is tried again
+--retry-interval D    the pause between its tries, 9s without it
+--persist-capacity    the same with a try each second, for 4m
 
 sr codex login and sr codex logout are Codex's own, on your ~/.codex, and never touch the pool. sr codex -- TEXT sends
 as a prompt what would be read as a command.`,

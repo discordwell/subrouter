@@ -218,6 +218,32 @@ func TestTheServerThatRemoteControlLeavesReachesThePool(t *testing.T) {
 	}
 }
 
+// How long its turns wait for room is the launch's to say, by upstream's options: they go to the daemon in a header and not to Codex,
+// and what stands behind -- is the prompt.
+func TestCodexSaysHowLongItsTurnsWait(t *testing.T) {
+	home := sandboxHostConfig(t)
+	t.Setenv("SUBROUTER_LOCAL_BASE_URL", healthServer(t, http.StatusOK).URL+"/v1")
+	bin, record := filepath.Join(home, "codex-fake"), filepath.Join(home, "record")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > "+shellQuote(record)+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SUBROUTER_CODEX_BIN", bin)
+	for line, want := range map[string]string{
+		"exec --retry-interval 2s --retry-max-wait=10m hi": `X-Subrouter-Retry="interval=2s,max-wait=10m0s"`,
+		"--persist-capacity exec hi":                       `X-Subrouter-Capacity-Retry="persist"`,
+		"exec -- --retry-interval 2s --persist-capacity":   "",
+		"exec --retry-max-wait 2h hi":                      "refused",
+	} {
+		_ = os.Remove(record)
+		err := codex(strings.Fields(line))
+		started, _ := os.ReadFile(record)
+		sent, prompt := strings.Contains(string(started), "-Retry"), strings.Contains(string(started), "--\n--retry-interval\n2s\n--persist-capacity\n")
+		if (err != nil || len(started) == 0) != (want == "refused") || want != "refused" && (!strings.Contains(string(started), want) || sent != (want != "") || prompt != (want == "") || !prompt && strings.Contains(string(started), "\n--")) {
+			t.Errorf("sr codex %s ends with %v and starts codex with\n%s", line, err, started)
+		}
+	}
+}
+
 func TestCodexArgsDropsStaleSubrouterOverridesFromResume(t *testing.T) {
 	parentOverride := `model_providers={subrouter={name="Parent",base_url="http://parent-table.example/v1",env_key="STALE",query_params={stale="1"},wire_api="responses"}}`
 	got := codexArgs([]string{

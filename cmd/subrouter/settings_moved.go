@@ -46,6 +46,9 @@ var movedTo = map[string]string{
 	"SUBROUTER_CODEX_OVERLOAD_FAILOVER": "codex_moves_at_capacity", "SUBROUTER_CODEX_OVERLOAD_FAILOVER_MAX_INPUT": "capacity_keeps_over",
 	"SUBROUTER_CODEX_OVERLOAD_MAX_ACCOUNTS": "capacity_accounts", "SUBROUTER_CODEX_OVERLOAD_MARK_TTL": "capacity_mark",
 	"SUBROUTER_CODEX_CAPACITY_RETRY_MAX_WAIT": "capacity_wait", "SUBROUTER_CODEX_CAPACITY_RETRY_INTERVAL": "capacity_pause",
+	"SUBROUTER_CODEX_CAPACITY_RETRY": "capacity_pause", "SUBROUTER_CODEX_CAPACITY_RETRY_BUDGET": "capacity_wait",
+	"SUBROUTER_CLAUDE_OVERLOAD_MAX_WAIT": "overload_wait", "SUBROUTER_CLAUDE_OVERLOAD_RETRY_INTERVAL": "overload_pause",
+	"SUBROUTER_CODEX_CAPACITY_RETRY_HEADER": "clients_choose_waits", "SUBROUTER_CLAUDE_OVERLOAD_RETRY_HEADER": "clients_choose_waits",
 	"SUBROUTER_FABLE_CACHE_1H_OFF": "bedrock_hour_cache", "SUBROUTER_CODEX_SHARED_DAEMON": "codex_shared_daemon", "SUBROUTER_CODEX_CHATGPT_AUTH": "codex_chatgpt_auth",
 }
 
@@ -62,7 +65,6 @@ const (
 	asABox    = "another machine is a box now: sr box add"
 	noGoogle  = "Google allows this login in its own program alone: sr naked agy"
 	fixedNow  = "it goes as it did by default, and nothing sets it any more"
-	theirWait = "how long a turn waits for a busy provider, and when it goes to another account, is no setting any more"
 	noAnswer  = "how long a turn waits for a provider or a box that does not answer is no setting any more"
 	useResets = "sr config set claim_resets true has the daemon use saved resets by itself, Claude's too"
 	itsTrial  = "a new build is on trial with all turns, and the one before comes back by itself"
@@ -96,7 +98,7 @@ var goneSince = map[string]string{
 	"--upgrade-inhibit-file":            "no update comes by itself, so no file holds one back",
 	"SUBROUTER_SHADOW_HEALTH_KEY_FILE":  itsTrial,
 	"SUBROUTER_HOST_ID":                 "a login lies on one machine alone, and no name claims it",
-	"SUBROUTER_CLAUDE_OVERLOAD_REROUTE": theirWait, "SUBROUTER_CLAUDE_OVERLOAD_MAX_WAIT": theirWait, "SUBROUTER_CLAUDE_OVERLOAD_RETRY_INTERVAL": theirWait,
+	"SUBROUTER_CLAUDE_OVERLOAD_REROUTE": "a turn stays at its account while Anthropic is overloaded, since every other one meets the same",
 }
 
 // isMoved reports a flag or a variable of a service that a build of now does not read, since config.json has its setting or nothing has.
@@ -459,12 +461,18 @@ func (o oldPlaces) take(settings *config.Settings, b *begun, name, key, value st
 			b.Left = append(b.Left, name+": "+strings.Join(wrong, "; ")+". sr config set "+key+" <value>")
 		}
 		return keys, nil
-	case "codex_moves_at_capacity", "codex_shared_daemon", "codex_chatgpt_auth", "bedrock_hour_cache":
+	case "codex_moves_at_capacity", "codex_shared_daemon", "codex_chatgpt_auth", "bedrock_hour_cache", "clients_choose_waits":
 		value = map[bool]string{true: "on", false: "off"}[truthy(value) != strings.HasSuffix(name, "_OFF")]
-	case "capacity_wait", "capacity_keeps_over": // 0 was for no limit
+	case "capacity_wait", "capacity_keeps_over", "overload_wait": // 0 was for no limit
 		if at := slices.IndexFunc(config.Numbers, func(number config.Number) bool { return number.Key == key }); value == "0" || value == "0s" {
 			value = fmt.Sprint(config.Numbers[at].High)
 		}
+	}
+	if name == "SUBROUTER_CODEX_CAPACITY_RETRY" { // persist was a try each second, and any other word changed nothing
+		if !strings.EqualFold(value, "persist") {
+			return nil, nil
+		}
+		value = "1s"
 	}
 	if err := set(key, value); err != nil {
 		return nil, err

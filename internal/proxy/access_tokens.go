@@ -36,14 +36,19 @@ func requestCallerLabel(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
+	return callerIn(r).label
+}
+
+// callerIn is the caller whom withRequestCaller recorded.
+func callerIn(r *http.Request) requestCaller {
 	caller, _ := r.Context().Value(requestCallerKey{}).(requestCaller)
-	return caller.label
+	return caller
 }
 
 // namedCaller is the name of the access token that let r in, or "" when it was
 // something else.
 func namedCaller(r *http.Request) string {
-	caller, _ := r.Context().Value(requestCallerKey{}).(requestCaller)
+	caller := callerIn(r)
 	if caller.role == "" {
 		return ""
 	}
@@ -213,8 +218,7 @@ func servingAccountHidden(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
-	caller, _ := r.Context().Value(requestCallerKey{}).(requestCaller)
-	turn := relayTurnOf(r.Context())
+	caller, turn := callerIn(r), relayTurnOf(r.Context())
 	return caller.role == accesstoken.RoleMembership || turn != nil && turn.hide
 }
 

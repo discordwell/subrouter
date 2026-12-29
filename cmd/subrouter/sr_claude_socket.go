@@ -168,7 +168,7 @@ func claudeSocketHealthy(ctx context.Context, socket string) bool {
 // launchSocketClaude is launchProxyClaude for socket mode, whose route has to
 // stand in the child's environment too.
 func (r srRunner) launchSocketClaude(ctx context.Context, args []string, socket, configDir string) error {
-	settingsBody, err := claudeSocketLaunchSettings(socket, configDir, r.beginsOn)
+	settingsBody, err := claudeSocketLaunchSettings(socket, configDir, r.beginsOn, r.waits)
 	if err != nil {
 		return err
 	}
@@ -186,8 +186,8 @@ func claudeSocketRouting(socket string) map[string]string {
 	}
 }
 
-func claudeSocketLaunchSettings(socket, configDir, beginsOn string) ([]byte, error) {
+func claudeSocketLaunchSettings(socket, configDir, beginsOn, waits string) ([]byte, error) {
 	env := claudeSocketRouting(socket)
-	env["ANTHROPIC_CUSTOM_HEADERS"] = "X-Subrouter-Agent: claude" + claudeWishHeader(beginsOn)
+	env["ANTHROPIC_CUSTOM_HEADERS"] = "X-Subrouter-Agent: claude" + waits + claudeWishHeader(beginsOn)
 	return claudeLaunchSettingsJSON(configDir, env)
 }
