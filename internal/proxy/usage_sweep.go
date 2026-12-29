@@ -918,6 +918,7 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 					var usageErr error
 					measuredAt := time.Now()
 					planType, windows, usageErr = usageSource.FetchUsage(sweepCtx, r.client, refreshed)
+					r.hearLogin(refreshed, usageErr, measuredAt)
 					status.PlanType = planType
 					status.Windows = windows
 					status.QuotaUsageKnown = len(windows) > 0

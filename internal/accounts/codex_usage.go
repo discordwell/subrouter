@@ -457,15 +457,15 @@ func FetchCodexUsage(ctx context.Context, client *http.Client, account Account) 
 	return details.Windows, nil
 }
 
-// CodexUsageStatusError is a non-2xx answer from the Codex usage endpoint.
-// Code is OpenAI's error code, read only from a 401.
-type CodexUsageStatusError struct {
+// UsageStatusError is a non-2xx answer from a provider's usage page. Code is
+// OpenAI's error code, read only from a 401.
+type UsageStatusError struct {
 	StatusCode int
 	Status     string
 	Code       string
 }
 
-func (e *CodexUsageStatusError) Error() string {
+func (e *UsageStatusError) Error() string {
 	return "usage fetch failed: " + e.Status
 }
 
@@ -474,7 +474,7 @@ func (e *CodexUsageStatusError) Error() string {
 // does this days before the token's JWT exp, while the refresh token still
 // works.
 func CodexAccessTokenRejectedAsExpired(err error) bool {
-	var statusErr *CodexUsageStatusError
+	var statusErr *UsageStatusError
 	return errors.As(err, &statusErr) &&
 		statusErr.StatusCode == http.StatusUnauthorized &&
 		statusErr.Code == "token_expired"
@@ -540,7 +540,7 @@ func FetchCodexUsageDetails(ctx context.Context, client *http.Client, account Ac
 			}
 			return CodexUsageDetails{}, refused
 		}
-		statusErr := &CodexUsageStatusError{StatusCode: res.StatusCode, Status: status}
+		statusErr := &UsageStatusError{StatusCode: res.StatusCode, Status: status}
 		if res.StatusCode == http.StatusUnauthorized {
 			statusErr.Code = codexUsageErrorCode(io.LimitReader(res.Body, 16<<10))
 		}

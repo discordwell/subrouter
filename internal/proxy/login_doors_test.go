@@ -14,12 +14,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	agentgrok "github.com/discordwell/subrouter/internal/agents/grok"
+	"github.com/discordwell/subrouter/internal/agents/kimi"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -259,6 +262,123 @@ func TestARefusalStandsWhenTheAccountIsTriedAgain(t *testing.T) {
 			t.Error("a usage page ended the refusal of turns")
 		}
 	})
+}
+
+// The logins of the other providers go through the same record. One that its provider refused is named to each turn, with the
+// command that repairs it, and on the page and in the line that calls a person. Its refresh token is sent once, however many turns
+// and looks at the page there are, and not again after a restart. Kimi's went out with each of them, and nobody was called.
+func TestEveryProvidersLoginIsRefusedOnce(t *testing.T) {
+	const words = `{"error":{"code":"refresh_token_reused","message":"Your refresh token has already been used"}}`
+	soon, later := time.Now().Add(time.Minute), time.Now().Add(time.Hour)
+	stored := accounts.CodexStore{Dir: t.TempDir(), DisableActiveAuthSync: true}
+	kimis, grok := kimi.Store{ManagedDir: t.TempDir()}.ForServing(), agentgrok.Store{Path: filepath.Join(t.TempDir(), "oauth.json")}
+	key := func(value string) accounts.StoredCodexAccount {
+		return accounts.StoredCodexAccount{Email: "qwen-token:work", Provider: accounts.ProviderQwenToken, Auth: accounts.CodexAuthFile{OpenAIAPIKey: value}}
+	}
+	for _, provider := range []struct {
+		name, path, command string
+		signIn              func(login string, expires time.Time) error
+		renewal             string // what the refused renewal is answered, "" for a key, whose turn hears the provider itself
+	}{
+		{"kimi", "/kimi/v1/chat/completions", "sr add kimi work", func(login string, expires time.Time) error {
+			_, err := kimis.SaveManagedCredential("work", kimi.CredentialInfo{AccessToken: login, RefreshToken: login + "-refresh", OAuthDeviceID: "device", ExpiresAt: expires})
+			return err
+		}, `{"error":"invalid_grant"}`},
+		{"grok", "/grok/v1/chat/completions", "sr add grok", func(login string, expires time.Time) error {
+			_, err := grok.SaveCredential(agentgrok.CredentialInfo{AccessToken: login, RefreshToken: login + "-refresh", ExpiresAt: expires})
+			return err
+		}, `{"error":"invalid_grant"}`},
+		{"codex", "/v1/responses", "sr add codex", func(login string, expires time.Time) error {
+			return stored.SaveStored(proxyStoredOAuthAccount("work@example.com", login, expires.Add(-time.Minute)))
+		}, words},
+		{"qwen", "/qwen-token/v1/chat/completions", "sr add-key --provider qwen-token", func(login string, _ time.Time) error { return stored.SaveStored(key(login)) }, ""},
+	} {
+		t.Run(provider.name, func(t *testing.T) {
+			t.Setenv("CODEX_HOME", t.TempDir())
+			var renewals atomic.Int32
+			var ended atomic.Bool
+			ended.Store(true)
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				status, body := http.StatusOK, `{"data":[]}`
+				switch {
+				case strings.Contains(r.URL.Path, "openid-configuration"):
+					body = `{"device_authorization_endpoint":"https://auth.x.ai/device","token_endpoint":"https://auth.x.ai/token"}`
+				case strings.HasSuffix(r.URL.Path, "/token"):
+					renewals.Add(1)
+					status, body = http.StatusBadRequest, provider.renewal
+				}
+				return &http.Response{StatusCode: status, Status: fmt.Sprint(status, " ", http.StatusText(status)), Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+			})}
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if ended.Load() {
+					w.WriteHeader(http.StatusUnauthorized)
+				}
+				_, _ = io.WriteString(w, `{}`)
+			}))
+			defer upstream.Close()
+			at := mustURL(t, upstream.URL)
+			var daemon *httptest.Server
+			start := func() {
+				if daemon != nil {
+					daemon.Close()
+				}
+				ref, err := OpenAccountRefWithSources(t.Context(), stored, agentclaude.Store{Dir: t.TempDir()}, client, []OAuthAccountSource{kimis, grok})
+				if err != nil {
+					t.Fatal(err)
+				}
+				sessions, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				daemon = httptest.NewServer(Server{AccountRef: ref, Sessions: sessions, MaxBodyBytes: 1 << 20, SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
+					Upstream: at, KimiUpstream: at, GrokUpstream: at, GrokSubscriptionUpstream: at, QwenTokenUpstream: at}.Handler())
+			}
+			asks := func(method, path string) (*http.Response, string) {
+				t.Helper()
+				request, _ := http.NewRequest(method, daemon.URL+path, strings.NewReader(`{"model":"m","messages":[]}`))
+				request.Header.Set("X-Subrouter-Agent", provider.name)
+				request.Header.Set("X-Subrouter-Session", "chat")
+				response, err := http.DefaultClient.Do(request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer response.Body.Close()
+				body, _ := io.ReadAll(response.Body)
+				return response, string(body)
+			}
+			if err := provider.signIn("first", soon); err != nil {
+				t.Fatal(err)
+			}
+			for _, when := range []string{"at first", "after a restart"} {
+				start()
+				for turn := range 2 {
+					response, told := asks(http.MethodPost, provider.path)
+					if named := response.StatusCode == http.StatusServiceUnavailable && response.Header.Get(subrouterReasonHeader) == loginRefusedReason && strings.Contains(told, provider.command); !named && provider.renewal != "" {
+						t.Errorf("%s, turn %d got %d for %q: %s", when, turn, response.StatusCode, response.Header.Get(subrouterReasonHeader), told)
+					}
+					asks(http.MethodGet, "/_subrouter/usage-status?refresh=1")
+				}
+				if _, page := asks(http.MethodGet, PeersUsageStatusPath); !strings.Contains(page, `"kind": "login"`) || provider.name != "codex" && !strings.Contains(page, provider.command) {
+					t.Errorf("%s nobody is called to %s: %s", when, provider.command, page)
+				}
+			}
+			if sent := renewals.Load(); provider.renewal != "" && sent != 1 {
+				t.Errorf("the refresh token was sent %d times, want once", sent)
+			}
+			ended.Store(false)
+			if err := provider.signIn("second", later); err != nil {
+				t.Fatal(err)
+			}
+			start()
+			if response, told := asks(http.MethodPost, provider.path); response.StatusCode != http.StatusOK {
+				t.Errorf("after a new sign-in a turn got %d: %s", response.StatusCode, told)
+			}
+			if _, page := asks(http.MethodGet, PeersUsageStatusPath); strings.Contains(page, `"kind": "login"`) {
+				t.Errorf("after a new sign-in a person is still called: %s", page)
+			}
+		})
+	}
 }
 
 // A renewal that somebody forces is refused, and the access token is good for days more. The account is left alone for an hour,
