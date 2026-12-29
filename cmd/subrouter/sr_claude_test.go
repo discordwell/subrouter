@@ -132,6 +132,22 @@ func TestALoginThatCannotBeStoredIsKept(t *testing.T) {
 			t.Errorf("known %v: listed %v, and it holds %+v", known, listed, earlier)
 		}
 	}
+
+	// Stored, and then an error: it stays in the pool.
+	root := t.TempDir()
+	store := claude.Store{Dir: root}
+	installSuccessfulClaudeLoginCLI(t, root, "work@example.com")
+	late := errors.New("the lock could not be let go")
+	runner := claudeRunner{store: store, in: strings.NewReader(""), out: io.Discard, errOut: io.Discard,
+		mutateProfileInventoryForTest: func(ctx context.Context, mutate func() (bool, error)) error {
+			return errors.Join(proxy.PublishAccountDiskMutation(ctx, store.Dir, mutate), late)
+		}}
+	if err := runner.run(t.Context(), []string{"login"}); !errors.Is(err, late) {
+		t.Fatalf("%v, want the late error", err)
+	}
+	if held, err := store.ReadCredential(t.Context(), store.ClaudeConfigDir("work@example.com")); err != nil || held == nil || held.AccessToken != "claude-access" {
+		t.Errorf("after a late error it holds %+v (%v)", held, err)
+	}
 }
 
 // A sign-in repairs a login that cannot be read, and one under a name in another
@@ -227,44 +243,6 @@ func TestClaudeNamedAddReconcilesCanceledCompletionPublication(t *testing.T) {
 	credential, err := store.ReadCredential(t.Context(), store.ClaudeConfigDir("work"))
 	if err != nil || credential == nil || credential.AccessToken != "claude-access" {
 		t.Fatalf("reconciled credential = %+v, err = %v", credential, err)
-	}
-}
-
-func TestClaudeUnnamedAddPreservesRegisteredCredentialAfterPublicationTeardownError(t *testing.T) {
-	root := t.TempDir()
-	store := claude.Store{Dir: root}
-	accountStore := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-	ref, err := proxy.OpenAccountRef(accountStore, store, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	installSuccessfulClaudeLoginCLI(t, root, "work@example.com")
-	wantErr := errors.New("account transaction teardown failed")
-
-	runner := claudeRunner{
-		store: store, in: strings.NewReader(""), out: io.Discard, errOut: io.Discard,
-		mutateProfileInventoryForTest: func(ctx context.Context, mutate func() (bool, error)) error {
-			if err := proxy.PublishAccountDiskMutation(ctx, store.Dir, mutate); err != nil {
-				return err
-			}
-			return wantErr
-		},
-	}
-	err = runner.run(t.Context(), []string{"login"})
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("error = %v, want post-commit teardown error", err)
-	}
-	profile, ok := store.FindProfile("work@example.com")
-	if !ok {
-		t.Fatal("post-commit teardown error removed registered profile")
-	}
-	credential, readErr := store.ReadCredential(t.Context(), store.PreferredInstancePath(filepath.Join(store.InstancesDir(), profile.Dir)))
-	if readErr != nil || credential == nil || credential.AccessToken != "claude-access" {
-		t.Fatalf("registered credential = %+v, err = %v", credential, readErr)
-	}
-	triggerClaudeAccountReload(t, ref)
-	if !containsClaudeAccount(ref.All(), "work@example.com") {
-		t.Fatalf("published account snapshot omitted committed Claude profile: %+v", ref.All())
 	}
 }
 
@@ -492,67 +470,31 @@ func TestClaudeEnvRefusesAProfileThatPointsAtAnotherMachine(t *testing.T) {
 	}
 }
 
-func TestProxyClaudeRunKeepsNamedProfileSemantics(t *testing.T) {
-	store := claude.Store{Dir: t.TempDir()}
-	if _, err := store.CreateProfile("work"); err != nil {
-		t.Fatal(err)
-	}
-
-	configDir, args, err := proxyClaudeInvocation(
-		store,
-		[]string{"run", "work", "--resume", "session-a"},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if configDir != store.ClaudeConfigDir("work") {
-		t.Fatalf("config dir = %q, want work profile", configDir)
-	}
-	if got := strings.Join(args, " "); got != "--resume session-a" {
-		t.Fatalf("Claude args = %q", got)
-	}
-}
-
-func TestProxyClaudeProfileShorthandKeepsNamedProfileSemantics(t *testing.T) {
-	store := claude.Store{Dir: t.TempDir()}
-	if _, err := store.CreateProfile("personal"); err != nil {
-		t.Fatal(err)
-	}
-
-	configDir, args, err := proxyClaudeInvocation(
-		store,
-		[]string{"personal", "--verbose"},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if configDir != store.ClaudeConfigDir("personal") {
-		t.Fatalf("config dir = %q, want personal profile", configDir)
-	}
-	if got := strings.Join(args, " "); got != "--verbose" {
-		t.Fatalf("Claude args = %q", got)
-	}
-}
-
-func TestProxyClaudeAllowsProfilelessFlagAndRunInvocations(t *testing.T) {
-	store := claude.Store{Dir: t.TempDir()}
-	for _, input := range [][]string{
-		{"--print", "hello"},
-		{"run", "--print", "hello"},
+// `run` and a profile's name choose the folder and are taken out; all else is
+// Claude's own.
+func TestProxyClaudeInvocation(t *testing.T) {
+	for line, want := range map[string]struct {
+		named bool
+		args  string
+	}{
+		"--print hello":               {false, "--print hello"},
+		"run --print hello":           {false, "--print hello"},
+		"run work --resume session-a": {true, "--resume session-a"},
+		"work --verbose":              {true, "--verbose"},
 	} {
-		configDir, args, err := proxyClaudeInvocation(store, input)
-		if err != nil {
-			t.Fatalf("proxyClaudeInvocation(%v): %v", input, err)
+		store := claude.Store{Dir: t.TempDir()}
+		folder, args, err := proxyClaudeInvocation(store, strings.Fields(line))
+		if want.named {
+			if err == nil {
+				t.Errorf("%s: a profile that is not there was started", line)
+			}
+			if _, err := store.CreateProfile("work"); err != nil {
+				t.Fatal(err)
+			}
+			folder, args, err = proxyClaudeInvocation(store, strings.Fields(line))
 		}
-		if configDir != "" {
-			t.Fatalf("config dir for %v = %q, want default", input, configDir)
-		}
-		want := input
-		if input[0] == "run" {
-			want = input[1:]
-		}
-		if strings.Join(args, "\x00") != strings.Join(want, "\x00") {
-			t.Fatalf("args for %v = %v, want %v", input, args, want)
+		if err != nil || strings.Join(args, " ") != want.args || (folder == store.ClaudeConfigDir("work")) != want.named || (folder == "") == want.named {
+			t.Errorf("%s: folder %q, claude %q (%v), want %q", line, folder, args, err, want.args)
 		}
 	}
 }
@@ -997,6 +939,13 @@ curl -s -X POST -H "Authorization: Bearer $(value ANTHROPIC_AUTH_TOKEN)" -H 'X-S
 		}
 	default:
 		t.Fatal("no turn reached the daemon")
+	}
+	// One that could end a header line, or add one, names no session.
+	for _, bad := range []string{"two\nlines", "has space", strings.Repeat("k", 129)} {
+		t.Setenv(claudeProxySessionKeyEnv, bad)
+		if key := claudeProxySessionKey(); key != "" {
+			t.Errorf("%q names the session %q", bad, key)
+		}
 	}
 }
 
@@ -1603,44 +1552,5 @@ func TestClaudeOAuthAddNeverUploads(t *testing.T) {
 	if len(pushed) != 0 {
 		t.Fatalf("an OAuth add uploaded to the server: %v -- this creates the "+
 			"credential-refresh race that permanently kills one copy", pushed)
-	}
-}
-
-// A caller that runs many short `claude -p` processes for one conversation
-// (the cmux Home Chief: one fresh process per turn) names the conversation
-// with SUBROUTER_SESSION_KEY. The proxy sends it as X-Subrouter-Session, so
-// the server keeps those processes on one sticky account and the prompt
-// cache they share stays readable. Without the variable nothing changes.
-func TestProxyClaudeLaunchSettingsSendsTheCallersSessionKey(t *testing.T) {
-	headers := func(t *testing.T) string {
-		t.Helper()
-		body, err := proxyClaudeLaunchSettings("https://subrouter.example/v1", "route-token", t.TempDir(), "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var settings struct {
-			Env map[string]string `json:"env"`
-		}
-		if err := json.Unmarshal(body, &settings); err != nil {
-			t.Fatal(err)
-		}
-		return settings.Env["ANTHROPIC_CUSTOM_HEADERS"]
-	}
-	previous := srClientName
-	srClientName = func() string { return "" }
-	t.Cleanup(func() { srClientName = previous })
-	t.Setenv(claudeProxySessionKeyEnv, "")
-	if got := headers(t); strings.Contains(got, "X-Subrouter-Session") {
-		t.Fatalf("no key set, headers %q", got)
-	}
-	t.Setenv(claudeProxySessionKeyEnv, "optchat-c0eb90ed-turn")
-	if got := headers(t); !strings.Contains(got, "\nX-Subrouter-Session: optchat-c0eb90ed-turn") {
-		t.Fatalf("headers %q lack the session key", got)
-	}
-	for _, bad := range []string{"two\nlines", "has space", strings.Repeat("k", 129)} {
-		t.Setenv(claudeProxySessionKeyEnv, bad)
-		if got := headers(t); strings.Contains(got, "X-Subrouter-Session") {
-			t.Fatalf("invalid key %q was sent: %q", bad, got)
-		}
 	}
 }

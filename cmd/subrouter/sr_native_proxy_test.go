@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,7 +15,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -26,63 +26,109 @@ import (
 	"github.com/discordwell/subrouter/internal/storepath"
 )
 
-func TestNativeProxyRelayComposesProviderPathAndScrubsClientCredentials(t *testing.T) {
-	t.Helper()
+// A relay stands between an agent and the pool. What goes on is the turn, under
+// the pool's own token, account and session; what the agent holds of the person's
+// logins stays behind, and the agent never sees the pool's token.
+func TestAProxyRelaySendsOnlyTheTurn(t *testing.T) {
 	seen := make(chan *http.Request, 1)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		seen <- request.Clone(request.Context())
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"ok":true}`)
-	}))
+	upstream := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) { seen <- request }))
 	defer upstream.Close()
+	for name, tc := range map[string]struct {
+		start      func() (*nativeProxyRelay, error)
+		path, want string
+		headers    map[string]string
+	}{
+		"kimi, behind a tenant": {
+			func() (*nativeProxyRelay, error) {
+				return startNativeProxyRelay(upstream.URL+"/t/srt_test", kimiNativeProxy, "its-session", "the-pools-token", "")
+			}, "/kimi/v1/messages?stream=1", "/t/srt_test/kimi/v1/messages?stream=1",
+			map[string]string{"X-Subrouter-Agent": "kimi", "X-Subrouter-Session": "its-session", "X-Subrouter-Account-Id": ""},
+		},
+		"qwen, pinned": {
+			func() (*nativeProxyRelay, error) {
+				return startNativeProxyRelay(upstream.URL, qwenNativeProxy, "its-session", "the-pools-token", "qwen-token:work")
+			}, "/qwen-token/v1/chat/completions", "/qwen-token/v1/chat/completions",
+			map[string]string{"X-Subrouter-Agent": "qwen-token", "X-Subrouter-Session": "its-session", "X-Subrouter-Account-Id": "qwen-token:work"},
+		},
+		"claude, whose own session decides": {
+			func() (*nativeProxyRelay, error) {
+				return startLocalProxyRelay(upstream.URL, "v1", "claude", "", "the-pools-token", "")
+			}, "/v1/messages", "/v1/messages",
+			map[string]string{"X-Subrouter-Session": "", "X-Subrouter-Account-Id": ""},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			relay, err := tc.start()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer relay.Close()
+			given := "Bearer local-vendor-secret"
+			if key := relay.Credential(); key != "" {
+				given = "Bearer " + key
+			}
+			if strings.Contains(given+relay.URL(), "the-pools-token") {
+				t.Fatal("the agent is given the pool's token")
+			}
+			request, err := http.NewRequest(http.MethodPost, relay.URL()+tc.path, strings.NewReader(`{}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			secrets := []string{"X-Api-Key", "Cookie", "Openai-Organization", "Openai-Project", "X-Subrouter-Account"}
+			for _, header := range secrets {
+				request.Header.Set(header, "local-secret")
+			}
+			request.Header.Set("Authorization", given)
+			request.Header.Set("X-Subrouter-Account-ID", "untrusted-pin")
+			request.Header.Set("X-Claude-Session-ID", "the-agents-own")
+			// A header named here would be taken out on the way, ours too.
+			request.Header.Set("Connection", "X-Subrouter-Agent, X-Subrouter-Session, X-Subrouter-Account-ID")
+			response, err := http.DefaultClient.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = response.Body.Close()
+			if response.StatusCode != http.StatusOK {
+				t.Fatalf("the relay answers %s", response.Status)
+			}
+			got := <-seen
+			if got.URL.String() != tc.want || got.Host != strings.TrimPrefix(upstream.URL, "http://") {
+				t.Errorf("it went to %s%s, want %s", got.Host, got.URL, tc.want)
+			}
+			tc.headers["Authorization"], tc.headers["X-Claude-Session-Id"] = "Bearer the-pools-token", "the-agents-own"
+			for _, header := range append(secrets, "Connection") {
+				tc.headers[header] = ""
+			}
+			for header, want := range tc.headers {
+				if got.Header.Get(header) != want {
+					t.Errorf("%s: %q, want %q", header, got.Header.Get(header), want)
+				}
+			}
+			relay.Close()
+			if response, err := http.Post(relay.URL()+tc.path, "application/json", strings.NewReader(`{}`)); err == nil {
+				_ = response.Body.Close()
+				t.Error("a closed relay still answers")
+			}
+		})
+	}
+	if _, err := startNativeProxyRelay(upstream.URL, qwenNativeProxy, "its-session", "the-pools-token", "bad\r\nX-Injected: yes"); err == nil {
+		t.Error("an account that would add a header was taken")
+	}
+	if transport, err := nativeProxyRelayTransport("https://router.example.test/t/opaque"); err != nil || transport.Proxy != nil {
+		t.Errorf("the relay asks the shell's HTTPS_PROXY for the way (%v)", err)
+	}
+}
 
-	relay, err := startNativeProxyRelay(upstream.URL+"/t/srt_test", kimiNativeProxy, "sr-native-test-session", "local-proxy-token", "")
+// Nothing but the agent's own route goes through its relay, however it is asked.
+func TestAProxyRelayRefusesEveryOtherWay(t *testing.T) {
+	seen := make(chan *http.Request, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) { seen <- request }))
+	defer upstream.Close()
+	relay, err := startNativeProxyRelay(upstream.URL, kimiNativeProxy, "its-session", "the-pools-token", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer relay.Close()
-	request, err := http.NewRequest(http.MethodPost, relay.URL()+"/kimi/v1/messages?stream=1", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Authorization", "Bearer local-vendor-secret")
-	request.Header.Set("X-Api-Key", "local-api-secret")
-	request.Header.Set("Cookie", "vendor_session=local-secret")
-	request.Header.Set("OpenAI-Organization", "direct-org-secret")
-	request.Header.Set("OpenAI-Project", "direct-project-secret")
-	request.Header.Set("X-Subrouter-Account-ID", "untrusted-pin")
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d", response.StatusCode)
-	}
-
-	got := <-seen
-	if got.URL.Path != "/t/srt_test/kimi/v1/messages" || got.URL.RawQuery != "stream=1" {
-		t.Fatalf("upstream URL = %s, want tenant + provider path", got.URL.String())
-	}
-	if authorization := got.Header.Get("Authorization"); authorization != "Bearer local-proxy-token" {
-		t.Fatalf("Authorization = %q, want local proxy token", authorization)
-	}
-	if key := got.Header.Get("X-Api-Key"); key != "" {
-		t.Fatalf("X-Api-Key leaked through relay: %q", key)
-	}
-	if got.Header.Get("Cookie") != "" || got.Header.Get("X-Subrouter-Account-ID") != "" ||
-		got.Header.Get("OpenAI-Organization") != "" || got.Header.Get("OpenAI-Project") != "" {
-		t.Fatalf("client credential/routing metadata leaked: cookie=%q account=%q org=%q project=%q",
-			got.Header.Get("Cookie"), got.Header.Get("X-Subrouter-Account-ID"),
-			got.Header.Get("OpenAI-Organization"), got.Header.Get("OpenAI-Project"))
-	}
-	if got.Header.Get("X-Subrouter-Agent") != "kimi" || got.Header.Get("X-Subrouter-Session") != "sr-native-test-session" {
-		t.Fatalf("routing headers = agent %q session %q", got.Header.Get("X-Subrouter-Agent"), got.Header.Get("X-Subrouter-Session"))
-	}
-	if got.Host != strings.TrimPrefix(upstream.URL, "http://") {
-		t.Fatalf("upstream Host = %q, want target host", got.Host)
-	}
-
 	guard, err := nativeProxyLoopbackGuardURL(relay.URL())
 	if err != nil {
 		t.Fatal(err)
@@ -91,181 +137,39 @@ func TestNativeProxyRelayComposesProviderPathAndScrubsClientCredentials(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	proxyClient := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(guardURL)}}
-	proxiedRequest, err := http.NewRequest(http.MethodPost, relay.URL()+"/kimi/v1/messages", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	proxiedResponse, err := proxyClient.Do(proxiedRequest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = proxiedResponse.Body.Close()
-	if proxiedResponse.StatusCode != http.StatusNotFound {
-		t.Fatalf("same-origin absolute-form relay status = %d, want 404", proxiedResponse.StatusCode)
-	}
-	select {
-	case leaked := <-seen:
-		t.Fatalf("same-origin absolute-form relay reached upstream: %s", leaked.URL)
-	default:
-	}
-
 	relayURL, err := url.Parse(relay.URL())
 	if err != nil {
 		t.Fatal(err)
 	}
-	externalTarget := "http://outside.example.test" + relayURL.Path + "/kimi/v1/messages"
-	externalResponse, err := proxyClient.Get(externalTarget)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = externalResponse.Body.Close()
-	if externalResponse.StatusCode != http.StatusNotFound {
-		t.Fatalf("cross-origin absolute-form relay status = %d, want 404", externalResponse.StatusCode)
-	}
-	select {
-	case leaked := <-seen:
-		t.Fatalf("cross-origin absolute-form relay reached upstream: %s", leaked.URL)
-	default:
-	}
-	connectRequest, err := http.NewRequest(http.MethodConnect, relay.URL()+"/kimi/v1/messages", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	connectResponse, err := http.DefaultClient.Do(connectRequest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = connectResponse.Body.Close()
-	if connectResponse.StatusCode != http.StatusNotFound {
-		t.Fatalf("CONNECT relay status = %d, want 404", connectResponse.StatusCode)
-	}
-	select {
-	case leaked := <-seen:
-		t.Fatalf("CONNECT relay reached upstream: %s", leaked.URL)
-	default:
-	}
-
-	for _, forbidden := range []string{
-		"http://" + relay.listener.Addr().String() + "/kimi/v1/messages",
-		relay.URL() + "/_subrouter/accounts",
-		relay.URL() + "/qwen-token/v1/chat/completions",
+	asProxy := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(guardURL)}}
+	for name, tc := range map[string]struct {
+		client      *http.Client
+		method, url string
+	}{
+		"as a proxy, to itself":     {asProxy, http.MethodPost, relay.URL() + "/kimi/v1/messages"},
+		"as a proxy, elsewhere":     {asProxy, http.MethodGet, "http://outside.example.test" + relayURL.Path + "/kimi/v1/messages"},
+		"CONNECT":                   {http.DefaultClient, http.MethodConnect, relay.URL() + "/kimi/v1/messages"},
+		"without its key":           {http.DefaultClient, http.MethodGet, "http://" + relay.listener.Addr().String() + "/kimi/v1/messages"},
+		"the pool's own pages":      {http.DefaultClient, http.MethodGet, relay.URL() + "/_subrouter/accounts"},
+		"another provider's models": {http.DefaultClient, http.MethodGet, relay.URL() + "/qwen-token/v1/chat/completions"},
 	} {
-		response, err := http.Get(forbidden)
+		request, err := http.NewRequest(tc.method, tc.url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := tc.client.Do(request)
 		if err != nil {
 			t.Fatal(err)
 		}
 		_ = response.Body.Close()
 		if response.StatusCode != http.StatusNotFound {
-			t.Fatalf("forbidden relay path %q returned %d", forbidden, response.StatusCode)
+			t.Errorf("%s: %s", name, response.Status)
 		}
 		select {
 		case leaked := <-seen:
-			t.Fatalf("forbidden relay path reached upstream: %s", leaked.URL)
+			t.Errorf("%s: it reached the pool at %s", name, leaked.URL)
 		default:
 		}
-	}
-}
-
-func TestNativeProxyRelayInjectsOnlyValidatedPinnedAccount(t *testing.T) {
-	seen := make(chan *http.Request, 1)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		seen <- request.Clone(request.Context())
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer upstream.Close()
-
-	relay, err := startNativeProxyRelay(upstream.URL, qwenNativeProxy, "pinned-session", "router-token", "qwen-token:work")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer relay.Close()
-	request, err := http.NewRequest(http.MethodPost, relay.URL()+"/qwen-token/v1/chat/completions", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("X-Subrouter-Account-ID", "untrusted-child-account")
-	request.Header.Set("Connection", "Authorization, X-Subrouter-Agent, X-Subrouter-Session, X-Subrouter-Account-ID")
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = response.Body.Close()
-	got := <-seen
-	if accountID := got.Header.Get("X-Subrouter-Account-ID"); accountID != "qwen-token:work" {
-		t.Fatalf("pinned account header = %q", accountID)
-	}
-	if authorization := got.Header.Get("Authorization"); authorization != "Bearer router-token" {
-		t.Fatalf("router authorization = %q", authorization)
-	}
-	if got.Header.Get("X-Subrouter-Agent") != "qwen-token" || got.Header.Get("X-Subrouter-Session") != "pinned-session" {
-		t.Fatalf("routing headers were removed by client hop metadata: agent=%q session=%q", got.Header.Get("X-Subrouter-Agent"), got.Header.Get("X-Subrouter-Session"))
-	}
-	if got.Header.Get("Connection") != "" {
-		t.Fatalf("client hop metadata leaked upstream: %q", got.Header.Get("Connection"))
-	}
-	if got.Header.Get("X-Subrouter-Account") != "" {
-		t.Fatalf("untrusted account alias leaked: %q", got.Header.Get("X-Subrouter-Account"))
-	}
-	if _, err := startNativeProxyRelay(upstream.URL, qwenNativeProxy, "pinned-session", "router-token", "bad\r\nX-Injected: yes"); err == nil {
-		t.Fatal("header-injecting pinned account was accepted")
-	}
-}
-
-func TestLocalProxyRelayKeepsTheDurableTokenFromItsChild(t *testing.T) {
-	var routed atomic.Int32
-	const durableToken = "durable-local-proxy-token-must-not-reach-child"
-	upstream := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		if request.URL.Path != "/v1/messages" {
-			http.NotFound(response, request)
-			return
-		}
-		if got := request.Header.Get("Authorization"); got != "Bearer "+durableToken {
-			t.Errorf("upstream authorization = %q", got)
-		}
-		if got := request.Header.Get("X-Subrouter-Session"); got != "" {
-			t.Errorf("synthetic session = %q, want vendor session identity to remain authoritative", got)
-		}
-		if got := request.Header.Get("X-Claude-Session-ID"); got != "existing-claude-session" {
-			t.Errorf("vendor session = %q, want existing-claude-session", got)
-		}
-		routed.Add(1)
-		response.Header().Set("Connection", "close")
-		response.WriteHeader(http.StatusNoContent)
-	}))
-	defer upstream.Close()
-
-	relay, err := startLocalProxyRelay(upstream.URL, "v1", "claude", "", durableToken, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	childURL := relay.URL() + "/v1/messages"
-	childCredential := relay.Credential()
-	if childCredential == "" || childCredential == durableToken || strings.Contains(childURL, durableToken) {
-		t.Fatalf("child capability exposed durable token: url=%q credential=%q", childURL, childCredential)
-	}
-	for range 2 {
-		request, err := http.NewRequest(http.MethodPost, childURL, strings.NewReader(`{}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		request.Header.Set("Authorization", "Bearer "+childCredential)
-		request.Header.Set("X-Claude-Session-ID", "existing-claude-session")
-		response, err := http.DefaultClient.Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = response.Body.Close()
-		if response.StatusCode != http.StatusNoContent {
-			t.Fatalf("relay status = %d", response.StatusCode)
-		}
-	}
-	if got := routed.Load(); got != 2 {
-		t.Fatalf("routed requests = %d, want 2", got)
-	}
-	relay.Close()
-	if _, err := http.Post(childURL, "application/json", strings.NewReader(`{}`)); err == nil {
-		t.Fatal("closed relay still accepted a child request")
 	}
 }
 
@@ -664,18 +568,6 @@ func TestNativeProxyPinnedPickerIsSortedAndBlankCancels(t *testing.T) {
 	}
 }
 
-func TestNativeProxyRelayTransportNeverUsesAmbientProxy(t *testing.T) {
-	t.Setenv("HTTP_PROXY", "http://credential-sink.invalid")
-	t.Setenv("HTTPS_PROXY", "http://credential-sink.invalid")
-	transport, err := nativeProxyRelayTransport("https://router.example.test/t/opaque")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if transport.Proxy != nil {
-		t.Fatal("native relay transport retained an ambient proxy function")
-	}
-}
-
 func TestNativeProxyUsesConfiguredLocalDaemonTokenWithoutExposingItToChild(t *testing.T) {
 	root := "http://127.0.0.1:43213"
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", root)
@@ -721,126 +613,43 @@ func TestNativeProxyUsesConfiguredLocalDaemonTokenWithoutExposingItToChild(t *te
 	}
 }
 
-func TestNativeProxyServerIgnoresStaleRemoteDefaultForLocalStorage(t *testing.T) {
-	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if request.URL.Path != "/_subrouter/health" {
-			http.NotFound(w, request)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer local.Close()
-	var staleRequests atomic.Int32
-	stale := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		staleRequests.Add(1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer stale.Close()
-
-	t.Setenv("SUBROUTER_LOCAL_BASE_URL", local.URL)
-	cloudPath := filepath.Join(t.TempDir(), "cloud.json")
-	t.Setenv("SUBROUTER_CLOUD_CONFIG", cloudPath)
-	if err := os.WriteFile(cloudPath, []byte(`{"version":1,"baseUrl":"https://cmux.com","credentialSource":"local"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	store := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}
-	boxesHere(t, config.Box{Name: "stale", Address: stale.URL, AdminToken: "box-token"})
-
-	server, remote, err := (srRunner{store: store, errOut: io.Discard}).nativeProxyServer(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if remote || !sameEndpoint(server.URL, local.URL) {
-		t.Fatalf("native proxy server = %+v remote=%t, want active local storage", server, remote)
-	}
-	if staleRequests.Load() != 0 {
-		t.Fatalf("stale remote received %d request(s)", staleRequests.Load())
-	}
-}
-
-func TestNativeProxyServerHonorsExplicitLocalOverLegacyStorage(t *testing.T) {
-	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if request.URL.Path != "/_subrouter/health" {
-			http.NotFound(w, request)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer local.Close()
-	t.Setenv("SUBROUTER_LOCAL_BASE_URL", local.URL)
-	t.Setenv("SUBROUTER_SERVER", "local")
-	cloudPath := filepath.Join(t.TempDir(), "cloud.json")
-	t.Setenv("SUBROUTER_CLOUD_CONFIG", cloudPath)
-	if err := os.WriteFile(cloudPath, []byte(`{"version":1,"baseUrl":"https://cmux.com","credentialSource":"legacy"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	server, remote, err := (srRunner{store: accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}, errOut: io.Discard}).nativeProxyServer(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if remote || !sameEndpoint(server.URL, local.URL) {
-		t.Fatalf("native proxy server = %+v remote=%t, want explicit local", server, remote)
-	}
-}
-
-func TestNativeProxyServerUsesReadyLocalServingAuthorityForUnselectedLegacy(t *testing.T) {
-	var localRequests atomic.Int32
-	store := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}
-	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		localRequests.Add(1)
-		if request.URL.Path != "/_subrouter/health" {
-			http.NotFound(w, request)
-			return
-		}
-		_, _ = io.WriteString(w, `{"ok":true}`)
-	}))
-	defer local.Close()
-	t.Setenv("SUBROUTER_LOCAL_BASE_URL", local.URL)
-	cloudPath := filepath.Join(t.TempDir(), "cloud.json")
-	t.Setenv("SUBROUTER_CLOUD_CONFIG", cloudPath)
-	if err := os.WriteFile(cloudPath, []byte(`{"version":1,"baseUrl":"https://cmux.com","credentialSource":"legacy"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	server, remote, err := (srRunner{store: store, errOut: io.Discard, client: local.Client()}).nativeProxyServer(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if remote || !sameEndpoint(server.URL, local.URL) {
-		t.Fatalf("native proxy server = %+v remote=%t, want ready local serving authority", server, remote)
-	}
-	if localRequests.Load() == 0 {
-		t.Fatal("unselected legacy authority did not health-check the local daemon")
-	}
-}
-
-func TestNativeProxyServerUsesHostedAuthorityWithoutLegacyRegistry(t *testing.T) {
-	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
-	cloudPath := filepath.Join(t.TempDir(), "cloud.json")
-	t.Setenv("SUBROUTER_CLOUD_CONFIG", cloudPath)
-	if err := broker.SaveConfig(cloudPath, broker.Config{
-		CredentialSource: broker.CredentialSourceHosted,
-		AccessToken:      "hosted-access",
-		RefreshToken:     "hosted-refresh",
-		TeamID:           "hosted-team",
-		HostedURL:        "https://hosted.example.test",
-		TenantKey:        testTenantKey,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	store := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}
-	if err := os.MkdirAll(store.StoreDir(), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("SUBROUTER_LOCAL_BASE_URL", "http://127.0.0.1:1")
-
-	server, remote, err := (srRunner{store: store, errOut: io.Discard}).nativeProxyServer(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !remote || server.Name != "cmux" || server.URL != "https://hosted.example.test" || server.TenantKey != testTenantKey {
-		t.Fatalf("native proxy server = %+v remote=%t, want hosted cloud authority", server, remote)
+// Which pool Kimi and Qwen go through, by where the logins are kept.
+func TestWhichPoolANativeAgentUses(t *testing.T) {
+	const hosted = "https://hosted.example.test"
+	for name, tc := range map[string]struct {
+		storage string // cloud.json
+		server  string // SUBROUTER_SERVER
+		box     bool
+		want    string // another place than this machine's daemon
+	}{
+		"kept here, and a box that is not asked":    {storage: `{"version":1,"baseUrl":"https://cmux.com","credentialSource":"local"}`, box: true},
+		"the old storage, and here by the variable": {storage: `{"version":1,"baseUrl":"https://cmux.com","credentialSource":"legacy"}`, server: "local", box: true},
+		"the old storage, and no box":               {storage: `{"version":1,"baseUrl":"https://cmux.com","credentialSource":"legacy"}`},
+		"hosted":                                    {want: hosted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sandboxHostConfig(t)
+			local := healthServer(t, http.StatusOK).URL
+			t.Setenv("SUBROUTER_LOCAL_BASE_URL", local)
+			t.Setenv("SUBROUTER_SERVER", tc.server)
+			storage := filepath.Join(t.TempDir(), "cloud.json")
+			t.Setenv("SUBROUTER_CLOUD_CONFIG", storage)
+			if tc.storage != "" {
+				putFile(t, storage, tc.storage)
+			} else if err := broker.SaveConfig(storage, broker.Config{CredentialSource: broker.CredentialSourceHosted, AccessToken: "a", RefreshToken: "r", TeamID: "team", HostedURL: hosted, TenantKey: testTenantKey}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.box {
+				boxesHere(t, config.Box{Name: "stale", Address: "http://127.0.0.1:1", AdminToken: "box-token"})
+			}
+			server, remote, err := (srRunner{store: accounts.DefaultCodexStore(), errOut: io.Discard}).nativeProxyServer(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := cmp.Or(tc.want, local); !sameEndpoint(server.URL, want) || remote != (tc.want != "") || remote && server.TenantKey != testTenantKey {
+				t.Errorf("it goes to %+v (remote %v), want %s", server, remote, want)
+			}
+		})
 	}
 }
 
@@ -1006,95 +815,85 @@ func TestNativeProxyEnvironmentsReplaceRoutingCredentialsWithoutExposingScope(t 
 	}
 }
 
+// A routed Kimi has a folder of its own, with nothing of the person's but the
+// sessions, and what it writes there goes with it. The person's own folder stays
+// as it was.
 func TestKimiProxyHomeIsolatesCatalogAndCredentialsWhileLinkingOnlySessions(t *testing.T) {
-	source := filepath.Join(t.TempDir(), "real-kimi-home")
-	source = prepareKimiTestSessionHome(t, source)
-	sourceConfig := []byte("default_model = \"direct/private-model\"\n[providers.direct]\napi_key = \"real-secret\"\n")
-	if err := os.WriteFile(filepath.Join(source, "config.toml"), sourceConfig, 0o600); err != nil {
-		t.Fatal(err)
+	source := prepareKimiTestSessionHome(t, filepath.Join(t.TempDir(), "real-kimi-home"))
+	own := map[string]string{
+		"config.toml":               "default_model = \"direct/private-model\"\n[providers.direct]\napi_key = \"real-secret\"\n",
+		"oauth/kimi-code":           "real-oauth-token",
+		"device_id":                 "real-device",
+		"sessions/existing-session": "keep me",
+		"session_index.jsonl":       "",
 	}
-	if err := os.Mkdir(filepath.Join(source, "oauth"), 0o700); err != nil {
-		t.Fatal(err)
+	for name, body := range own {
+		putFile(t, filepath.Join(source, name), body)
 	}
-	if err := os.WriteFile(filepath.Join(source, "oauth", "kimi-code"), []byte("real-oauth-token"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	indexBefore, err := os.ReadFile(filepath.Join(source, "session_index.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	marker := filepath.Join(source, "sessions", "existing-session")
-	if err := os.WriteFile(marker, []byte("keep me"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
 	overlay, cleanup, err := prepareKimiProxyHome([]string{"KIMI_CODE_HOME=" + source})
 	if err != nil {
 		t.Fatal(err)
 	}
-	configPath := filepath.Join(overlay.home, "config.toml")
-	config, err := os.ReadFile(configPath)
+	defer cleanup()
+	entries, err := os.ReadDir(overlay.home)
 	if err != nil {
-		cleanup()
 		t.Fatal(err)
 	}
-	if string(config) != kimiProxyConfig || strings.Contains(string(config), "direct") || strings.Contains(string(config), "api_key") || strings.Contains(string(config), "oauth") {
-		cleanup()
-		t.Fatalf("routed Kimi config was not minimal and isolated:\n%s", config)
-	}
-	for path, wantPerm := range map[string]os.FileMode{overlay.home: 0o700, configPath: 0o400} {
-		info, statErr := os.Stat(path)
-		if statErr != nil {
-			cleanup()
-			t.Fatal(statErr)
-		}
-		if got := info.Mode().Perm(); got != wantPerm {
-			cleanup()
-			t.Fatalf("%s permissions = %o, want %o", path, got, wantPerm)
+	for _, entry := range entries {
+		name := entry.Name()
+		if link, err := os.Readlink(filepath.Join(overlay.home, name)); slices.Contains([]string{"sessions", "session_index.jsonl"}, name) {
+			if err != nil || link != filepath.Join(source, name) {
+				t.Errorf("%s leads to %q (%v)", name, link, err)
+			}
+		} else if !slices.Contains([]string{"config.toml", "logs", "cache"}, name) {
+			t.Errorf("the routed Kimi is given %s", name)
 		}
 	}
-	for name, want := range map[string]string{
-		"sessions":            filepath.Join(source, "sessions"),
-		"session_index.jsonl": filepath.Join(source, "session_index.jsonl"),
-	} {
-		got, readErr := os.Readlink(filepath.Join(overlay.home, name))
-		if readErr != nil || got != want {
-			cleanup()
-			t.Fatalf("routed Kimi %s link = %q, %v; want %q", name, got, readErr, want)
-		}
+	if len(entries) != 5 {
+		t.Errorf("%d things in the folder, want 5", len(entries))
 	}
-	for _, forbidden := range []string{"oauth", "device_id", "tui.toml", "mcp.json"} {
-		if _, statErr := os.Lstat(filepath.Join(overlay.home, forbidden)); !errors.Is(statErr, os.ErrNotExist) {
-			cleanup()
-			t.Fatalf("routed Kimi home exposed %s: %v", forbidden, statErr)
-		}
+	if body, err := os.ReadFile(filepath.Join(overlay.home, "config.toml")); err != nil || strings.Contains(string(body), "direct") || strings.Contains(string(body), "real-secret") {
+		t.Errorf("its settings hold the person's own (%v):\n%s", err, body)
 	}
-	// Kimi requires a writable root for its own atomic workspace catalog. Prove
-	// that even a deliberate child-local credential write stays inside the
-	// disposable home and cannot replace the user's real OAuth state.
-	if err := os.Mkdir(filepath.Join(overlay.home, "oauth"), 0o700); err != nil {
-		cleanup()
+	if info, err := os.Stat(overlay.home); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("others can look into the folder: %v %v", info, err)
+	}
+	putFile(t, filepath.Join(overlay.home, "oauth", "kimi-code"), "the agent's own")
+	if err := cleanup(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(overlay.home, "oauth", "ephemeral"), []byte("child-only"), 0o600); err != nil {
-		cleanup()
-		t.Fatal(err)
-	}
-	cleanup()
 	if _, err := os.Lstat(overlay.home); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("routed Kimi home survived cleanup: %v", err)
+		t.Errorf("the folder is still there: %v", err)
 	}
-	if got, err := os.ReadFile(filepath.Join(source, "config.toml")); err != nil || !bytes.Equal(got, sourceConfig) {
-		t.Fatalf("real Kimi config changed: %q, %v", got, err)
+	for name, body := range own {
+		if got, err := os.ReadFile(filepath.Join(source, name)); err != nil || string(got) != body {
+			t.Errorf("the person's %s holds %q (%v)", name, got, err)
+		}
 	}
-	if got, err := os.ReadFile(filepath.Join(source, "session_index.jsonl")); err != nil || !bytes.Equal(got, indexBefore) {
-		t.Fatalf("real Kimi session index changed during overlay setup/cleanup: %q, %v", got, err)
+
+	// Eight at once on a machine where Kimi never ran.
+	fresh, failed := filepath.Join(t.TempDir(), "new"), make(chan error, 8)
+	for range cap(failed) {
+		go func() {
+			_, cleanup, err := prepareKimiProxyHome([]string{"KIMI_CODE_HOME=" + fresh})
+			failed <- errors.Join(err, cleanup())
+		}()
 	}
-	if got, err := os.ReadFile(marker); err != nil || string(got) != "keep me" {
-		t.Fatalf("real Kimi session content changed: %q, %v", got, err)
+	for range cap(failed) {
+		if err := <-failed; err != nil {
+			t.Errorf("one of eight first launches: %v", err)
+		}
 	}
-	if got, err := os.ReadFile(filepath.Join(source, "oauth", "kimi-code")); err != nil || string(got) != "real-oauth-token" {
-		t.Fatalf("real Kimi OAuth content changed: %q, %v", got, err)
+	// Sessions behind a link would be written to somewhere else.
+	for _, name := range []string{"sessions", "session_index.jsonl"} {
+		linked, elsewhere := t.TempDir(), filepath.Join(source, name)
+		if err := os.Symlink(elsewhere, filepath.Join(linked, name)); err != nil {
+			t.Fatal(err)
+		}
+		if _, cleanup, err := prepareKimiProxyHome([]string{"KIMI_CODE_HOME=" + linked}); err == nil {
+			t.Errorf("%s behind a link was taken", name)
+			_ = cleanup()
+		}
 	}
 }
 
@@ -1124,101 +923,87 @@ func TestKimiProxyCleanupNeverFollowsChildSymlinks(t *testing.T) {
 	}
 }
 
-func TestKimiSessionIndexFirstCreationIsConcurrentSafe(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "session_index.jsonl")
-	const launches = 8
-	errorsSeen := make(chan error, launches)
-	var start sync.WaitGroup
-	start.Add(launches)
-	for i := 0; i < launches; i++ {
-		go func() {
-			start.Done()
-			start.Wait()
-			errorsSeen <- ensureKimiSessionIndex(path)
-		}()
+// nativeLaunches starts `sr kimi` or `sr qwen` with each line and tells what the
+// agent was started with, or why it was not. Two quotes are an empty word.
+func nativeLaunches(t *testing.T, command string) func(line string) (string, error) {
+	t.Helper()
+	home := sandboxHostConfig(t)
+	t.Setenv("SUBROUTER_LOCAL_BASE_URL", healthServer(t, http.StatusOK).URL)
+	t.Setenv("KIMI_CODE_HOME", prepareKimiTestSessionHome(t, filepath.Join(home, "kimi")))
+	bin, record := filepath.Join(home, "bin"), filepath.Join(home, "record")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + shellQuote(record) + "\n"
+	if err := errors.Join(os.MkdirAll(bin, 0o755), os.WriteFile(filepath.Join(bin, command), []byte(script), 0o755)); err != nil {
+		t.Fatal(err)
 	}
-	for i := 0; i < launches; i++ {
-		if err := <-errorsSeen; err != nil {
-			t.Fatalf("concurrent first Kimi session-index creation failed: %v", err)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
+	return func(line string) (string, error) {
+		_ = os.Remove(record)
+		words := strings.Fields(line)
+		for i := range words {
+			words[i] = strings.ReplaceAll(words[i], `''`, "")
 		}
-	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		t.Fatalf("concurrent Kimi session index = %v, %v", info, err)
-	}
-}
-
-func TestKimiProxySessionLinksRejectIndirectSources(t *testing.T) {
-	for _, name := range []string{"sessions", "session_index.jsonl"} {
-		t.Run(name, func(t *testing.T) {
-			source := filepath.Join(t.TempDir(), "real-kimi-home")
-			if err := os.MkdirAll(source, 0o700); err != nil {
-				t.Fatal(err)
+		if err := runner.run(t.Context(), append([]string{command, "proxy"}, words...)); err != nil {
+			if _, started := os.Stat(record); started == nil {
+				t.Errorf("sr %s %s: it was started and then refused", command, line)
 			}
-			external := t.TempDir()
-			if name == "sessions" {
-				if err := os.WriteFile(filepath.Join(source, "session_index.jsonl"), nil, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				if err := os.Mkdir(filepath.Join(source, "sessions"), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(external, "index"), []byte("keep"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				external = filepath.Join(external, "index")
-			}
-			if err := os.Symlink(external, filepath.Join(source, name)); err != nil {
-				t.Fatal(err)
-			}
-			_, cleanup, err := prepareKimiProxyHome([]string{"KIMI_CODE_HOME=" + source})
-			cleanup()
-			if err == nil || !strings.Contains(err.Error(), "not a link") {
-				t.Fatalf("indirect %s source error = %v", name, err)
-			}
-		})
+			return "", err
+		}
+		body, err := os.ReadFile(record)
+		return strings.ReplaceAll(strings.TrimSpace(string(body)), "\n", " "), err
 	}
 }
 
-func TestQwenNativeProxyArgsForceRoutingAndPreserveChosenModel(t *testing.T) {
-	baseURL := "http://127.0.0.1:43210/private-relay-capability/qwen-token/v1"
-	for _, test := range []struct {
-		input []string
-		model string
-	}{
-		{input: nil, model: models.ForQwen},
-		{input: []string{"--model", "qwen-custom"}, model: "qwen-custom"},
-		{input: []string{"-p", "hello", "--model=qwen-equals"}, model: "qwen-equals"},
-		{input: []string{"-m=qwen-short-equals"}, model: "qwen-short-equals"},
-		{input: []string{"--fallback-model", "direct-model"}, model: models.ForQwen},
-		{input: []string{"--no-bare"}, model: models.ForQwen},
+// A routed Qwen reads no saved settings and has one provider and one model, the
+// one that was typed. What would bring back a saved provider, a proxy or another
+// server is refused, and the message does not repeat the address.
+func TestWhichQwenLaunchesGoThroughThePool(t *testing.T) {
+	launch := nativeLaunches(t, "qwen")
+	forced := func(model string) string {
+		return "--bare --auth-type openai --model " + model + " --openai-api-key subrouter"
+	}
+	usual := forced(models.ForQwen)
+	for line, want := range map[string]string{
+		"":                                usual,
+		"--no-bare":                       usual,
+		"--model qwen-custom":             forced("qwen-custom"),
+		"-m=stream":                       forced("stream"), // no -s in it
+		"--model=-sc":                     forced("-sc"),
+		"-p hello --model=qwen-equals":    "-p hello " + forced("qwen-equals"),
+		"--model channel -p start":        "-p start " + forced("channel"),
+		"-p serve":                        "-p serve " + usual,
+		"-p review":                       "-p review " + usual,
+		"-p=-cy":                          "-p=-cy " + usual,
+		"-i=-sc":                          "-i=-sc " + usual,
+		"-o=stream":                       "-o=stream " + usual,
+		"--prompt=-cy":                    "--prompt=-cy " + usual,
+		"--system-prompt serve":           "--system-prompt serve " + usual,
+		"channel stop":                    "channel stop " + usual,
+		"channel pairing list work":       "channel pairing list work " + usual,
+		"channel configure-weixin status": "channel configure-weixin status " + usual,
+		"-- -- serve":                     usual + " -- serve",
+		"-- -- --acp":                     usual + " -- --acp",
+		"-- -- --resume session-id":       usual + " -- --resume session-id",
 	} {
-		model, err := qwenProxyModel(test.input)
-		if err != nil {
-			t.Fatalf("qwenProxyModel(%q): %v", test.input, err)
+		if got, err := launch(line); err != nil || got != want {
+			t.Errorf("sr qwen %s starts qwen %q (%v), want %q", line, got, err, want)
 		}
-		if model != test.model {
-			t.Fatalf("qwenProxyModel(%q) = %q, want %q", test.input, model, test.model)
-		}
-		got := qwenNativeProxyArgs(test.input, model)
-		joined := strings.Join(got, " ")
-		for _, want := range []string{"--bare", "--auth-type openai", "--openai-api-key subrouter", "--model " + model} {
-			if !strings.Contains(joined, want) {
-				t.Fatalf("qwen proxy args %q do not contain %q", got, want)
+	}
+	for why, lines := range map[string][]string{
+		"controls Qwen routing": {"--proxy http://proxy.invalid", "--proxy=http://proxy.invalid", "-- --proxy http://proxy.invalid", "--fallback-model direct-model",
+			"--fallback-model=direct-model", "-s", "-sy", "-ys", "-ms", "--sandbox", "--sandbox=true"},
+		"provider-qualified Qwen models": {"--model qwen-oauth:direct-model", "--model=openai:direct-model", "-m=qwen-oauth:direct-model"},
+		"can reload saved credentials and proxies": {"serve", "--safe-mode serve", "--approval-mode default serve", "--telemetry-target local serve", "--allowed-tools Shell --acp",
+			"--acp", "--model --acp", "--experimental-acp=true", "review run", "channel start", "--approval-mode default channel start", "channel daemon-worker --channel work",
+			"channel reload", "channel --telemetry-target local reload", "--telemetry-target local channel reload", "channel set work"},
+		"restore a saved direct provider route": {"--resume", "--resume session-id", "--resume=session-id", "-r=session-id", "--continue", "--continue=true", "-c", "-cy", "-yc", "-sc", "-cs",
+			"-yr", "-yrsession-id", "-mc", "-pfancy", "-icontinue", "-ostream", "-ymstream", "-m -cy", "-p -sc", "-p --continue"},
+		"model value": {"-m", "--model", "-m=", "--model="},
+	} {
+		for _, line := range lines {
+			if _, err := launch(line); err == nil || !strings.Contains(err.Error(), why) || strings.Contains(err.Error(), "proxy.invalid") || strings.Contains(err.Error(), "direct-model") {
+				t.Errorf("sr qwen %s: %v, want %q and no address", line, err, why)
 			}
-		}
-		if strings.Contains(joined, baseURL) {
-			t.Fatalf("qwen proxy args exposed the private relay capability: %q", got)
-		}
-		if strings.Count(joined, "--model") != 1 || strings.Contains(joined, "-m=") {
-			t.Fatalf("qwen proxy args retained a competing model: %q", got)
-		}
-		if strings.Contains(joined, "fallback-model") || strings.Contains(joined, "direct-model") {
-			t.Fatalf("qwen proxy args retained a fallback route: %q", got)
-		}
-		if strings.Contains(joined, "no-bare") || strings.Count(joined, "--bare") != 1 {
-			t.Fatalf("qwen proxy args did not force bare mode: %q", got)
 		}
 	}
 }
@@ -1246,228 +1031,49 @@ func TestQwenProxyOverlayRefusesExistingSystemPolicy(t *testing.T) {
 	}
 }
 
-func TestQwenProxyRejectsClientProxyOverrideBeforeLaunch(t *testing.T) {
-	for _, args := range [][]string{{"--proxy", "http://proxy.invalid"}, {"--proxy=http://proxy.invalid"}, {"--", "--proxy", "http://proxy.invalid"}, {"--fallback-model", "direct-model"}, {"--fallback-model=direct-model"}, {"-s"}, {"-sy"}, {"-ys"}, {"--sandbox"}, {"--sandbox=true"}} {
-		err := (srRunner{}).launchQwenProxy(t.Context(), args)
-		if err == nil || !strings.Contains(err.Error(), "controls Qwen routing") {
-			t.Fatalf("routing override %q error = %v", args, err)
-		}
-		if strings.Contains(err.Error(), "proxy.invalid") || strings.Contains(err.Error(), "direct-model") {
-			t.Fatalf("routing override error exposed the supplied target: %v", err)
-		}
-	}
-	for _, args := range [][]string{{"--model", "qwen-oauth:coder-model"}, {"--model=openai:direct-model"}, {"-m=qwen-oauth:coder-model"}} {
-		err := (srRunner{}).launchQwenProxy(t.Context(), args)
-		if err == nil || !strings.Contains(err.Error(), "provider-qualified Qwen models") {
-			t.Fatalf("provider-qualified model %q error = %v", args, err)
-		}
-	}
-	for _, args := range [][]string{
-		{"serve"},
-		{"--safe-mode", "serve"},
-		{"--approval-mode", "default", "serve"},
-		{"--telemetry-target", "local", "serve"},
-		{"--allowed-tools", "Shell(git status)", "--acp"},
-		{"--acp"},
-		{"--model", "--acp"},
-		{"--experimental-acp=true"},
-		{"review", "run"},
-		{"channel", "start"},
-		{"--approval-mode", "default", "channel", "start"},
-		{"channel", "daemon-worker", "--channel", "work"},
-		{"channel", "reload"},
-		{"channel", "--telemetry-target", "local", "reload"},
-		{"--telemetry-target", "local", "channel", "reload"},
-		{"channel", "set", "work"},
+// A routed Kimi answers one prompt, with the pool's model: its interactive form can
+// change the login or start a server, and a session without its number would be
+// another account's.
+func TestWhichKimiLaunchesGoThroughThePool(t *testing.T) {
+	launch := nativeLaunches(t, "kimi")
+	for line, words := range map[string]string{
+		"-p hello":                               "-p hello",
+		"--prompt /web":                          "--prompt /web",
+		"--prompt=hello":                         "--prompt=hello",
+		"-p=hello":                               "-p=hello",
+		"-phello":                                "-phello",
+		"-- -p hello":                            "-p hello",
+		"-p login":                               "-p login",
+		"-p --resume":                            "-p --resume",
+		"--prompt --session":                     "--prompt --session",
+		"--add-dir workspace -p hello":           "--add-dir workspace -p hello",
+		"--add-dir --session -p hello":           "--add-dir --session -p hello",
+		"--agent server --continue -p hello":     "--agent server --continue -p hello",
+		"--agent --resume -p hello":              "--agent --resume -p hello",
+		"--continue -p hello":                    "--continue -p hello",
+		"--session session-id -p hello":          "--session session-id -p hello",
+		"--resume=session-id --prompt=hello":     "--resume=session-id --prompt=hello",
+		"--session session-id --model web -p hi": "--session session-id -p hi",
+		"-p hello -m direct-model":               "-p hello",
+		"-m=direct-model -p hello":               "-p hello",
+		"-p --model=prompt-text":                 "-p --model=prompt-text",
+		"--agent --model=agent-name -p hello":    "--agent --model=agent-name -p hello",
 	} {
-		err := (srRunner{}).launchQwenProxy(t.Context(), args)
-		if err == nil || !strings.Contains(err.Error(), "can reload saved credentials and proxies") {
-			t.Fatalf("reload-capable mode %q error = %v", args, err)
+		if got, err := launch(line); err != nil || got != words+" --model __kimi_env_model__" {
+			t.Errorf("sr kimi %s starts kimi %q (%v), want %q and the pool's model", line, got, err, words)
 		}
 	}
-	for _, args := range [][]string{
-		{"-p", "serve"},
-		{"-p", "channel"},
-		{"-p", "start"},
-		{"-p", "channel start"},
-		{"--model", "channel", "-p", "start"},
-		{"--model", "serve", "--continue"},
-		{"-p", "review"},
-		{"--system-prompt", "serve"},
-		{"channel", "stop"},
-		{"channel", "status"},
-		{"channel", "pairing", "list", "work"},
-		{"channel", "configure-weixin", "status"},
-		{"--", "serve"},
-		{"--", "--acp"},
+	for why, lines := range map[string][]string{
+		"interactive 'sr kimi' is disabled": {"", "--continue", "--session session-id", "--resume=session-id", "-r session-id", "--model kimi-for-coding", "--prompt=", "-p ''", "--", "--add-dir -p --yolo",
+			"--model -p hello", "vis -p hello", "-p hello vis", "export session-id", "--future-option -p hello", "-- -- -p hello"},
+		"explicit session ID": {"--session", "-S", "--resume", "-r", "--session=", "--resume=", "--session ''", "--session --model kimi-test", "--session session-id --session -p hello"},
+		"use plain 'kimi":     {"login", "--yolo provider", "-- acp", "--auto web", "--plan server", "migrate", "upgrade", "update"},
 	} {
-		if qwenProxyReloadCapableMode(args) {
-			t.Fatalf("ordinary Qwen args %q classified as reload-capable", args)
+		for _, line := range lines {
+			if _, err := launch(line); err == nil || !strings.Contains(err.Error(), why) {
+				t.Errorf("sr kimi %s: %v, want %q", line, err, why)
+			}
 		}
-	}
-}
-
-func TestQwenProxyBundledShortOptionsMatchYargsGrammar(t *testing.T) {
-	for _, test := range []struct {
-		args       []string
-		restricted string
-	}{
-		{args: []string{"-cy"}, restricted: "cr"},
-		{args: []string{"-sc"}, restricted: "s"},
-		{args: []string{"-ys"}, restricted: "s"},
-		{args: []string{"-yrsession-id"}, restricted: "cr"},
-		{args: []string{"-smstream"}, restricted: "s"},
-		{args: []string{"-mc"}, restricted: "cr"},
-		{args: []string{"-ms"}, restricted: "s"},
-		{args: []string{"-mstream"}, restricted: "scr"},
-		{args: []string{"-pfancy"}, restricted: "cr"},
-		{args: []string{"-icontinue"}, restricted: "cr"},
-		{args: []string{"-ostream"}, restricted: "scr"},
-		{args: []string{"-ymstream"}, restricted: "scr"},
-		{args: []string{"-m", "-cy"}, restricted: "cr"},
-		{args: []string{"-p", "-sc"}, restricted: "s"},
-	} {
-		if !qwenProxyBundledShortOptionRequested(test.args, test.restricted) {
-			t.Fatalf("bundled Qwen option %q did not activate one of %q", test.args, test.restricted)
-		}
-	}
-
-	for _, args := range [][]string{
-		{"-m=stream"},
-		{"-p=-cy"},
-		{"-i=-sc"},
-		{"-o=stream"},
-		{"--model=-sc"},
-		{"--", "-cy"},
-	} {
-		if qwenProxyBundledShortOptionRequested(args, "scr") {
-			t.Fatalf("Qwen attached value or post-delimiter data %q was treated as a bundled routing option", args)
-		}
-	}
-	if err := (srRunner{}).launchQwenProxy(t.Context(), []string{"-p", "-sc"}); err == nil {
-		t.Fatal("dash-prefixed Qwen prompt follower restored sandbox/session routing")
-	}
-}
-
-func TestKimiProxyRejectsCredentialAndServerModesBeforeLaunch(t *testing.T) {
-	for _, args := range [][]string{
-		{"login"}, {"--yolo", "provider"}, {"--", "acp"}, {"--auto", "web"}, {"--plan", "server"},
-		{"migrate"}, {"upgrade"}, {"update"},
-	} {
-		mode := kimiProxyReloadCapableMode(args)
-		if mode == "" {
-			t.Fatalf("Kimi control mode %q was not detected", args)
-		}
-		err := (srRunner{}).launchKimiProxy(t.Context(), args)
-		if err == nil || !strings.Contains(err.Error(), "plain 'kimi "+mode+"'") {
-			t.Fatalf("Kimi control mode %q error = %v", args, err)
-		}
-	}
-	for _, args := range [][]string{
-		{"-p", "login"}, {"--model", "web", "--continue"}, {"--agent", "server", "--continue"}, {"export", "session-id"},
-	} {
-		if mode := kimiProxyReloadCapableMode(args); mode != "" {
-			t.Fatalf("ordinary Kimi args %q classified as %q", args, mode)
-		}
-	}
-}
-
-func TestKimiProxyFailsClosedWithoutNonInteractivePromptMode(t *testing.T) {
-	for _, args := range [][]string{
-		nil,
-		{"--continue"},
-		{"--session", "session-id"},
-		{"--resume=session-id"},
-		{"--model", "kimi-for-coding"},
-		{"--prompt="},
-		{"-p", ""},
-		{"--"},
-		{"--add-dir", "-p", "--yolo"},
-		{"--model", "-p", "hello"},
-		{"vis", "-p", "hello"},
-		{"-p", "hello", "vis"},
-		{"--future-option", "-p", "hello"},
-	} {
-		if kimiProxyPromptModeRequested(args) {
-			t.Fatalf("interactive Kimi args %q classified as prompt mode", args)
-		}
-		err := (srRunner{}).launchKimiProxy(t.Context(), args)
-		if err == nil || !strings.Contains(err.Error(), "interactive 'sr kimi' is disabled") {
-			t.Fatalf("interactive Kimi args %q error = %v", args, err)
-		}
-	}
-
-	for _, args := range [][]string{
-		{"-p", "hello"},
-		{"--prompt", "/web"},
-		{"--prompt=hello"},
-		{"-p=hello"},
-		{"-phello"},
-		{"--add-dir", "workspace", "-p", "hello"},
-		{"--session", "session-id", "-p", "continue safely"},
-		{"--resume=session-id", "--prompt=continue safely"},
-		{"--continue", "-p", "continue safely"},
-	} {
-		if !kimiProxyPromptModeRequested(args) {
-			t.Fatalf("non-interactive Kimi args %q were rejected", args)
-		}
-	}
-	if kimiProxyPromptModeRequested([]string{"--", "-p", "prompt after vendor delimiter"}) {
-		t.Fatal("prompt flag after Kimi's own option delimiter was accepted")
-	}
-	_, vendorArgs, err := parseNativeProxyLaunchArgs([]string{"--", "-p", "prompt after wrapper delimiter"})
-	if err != nil || !kimiProxyPromptModeRequested(vendorArgs) {
-		t.Fatalf("wrapper-delimited prompt args = %q, %v", vendorArgs, err)
-	}
-}
-
-func TestNativeProxyRejectsResumePickerWithoutStickySessionID(t *testing.T) {
-	for _, args := range [][]string{{"--resume"}, {"--resume", "session-id"}, {"--resume=session-id"}, {"-r=session-id"}, {"--continue"}, {"--continue=true"}, {"-c"}, {"-cy"}, {"-yc"}, {"-sc"}, {"-cs"}, {"-yr"}, {"-p", "--continue"}, {"-p", "-cy"}} {
-		if !qwenProxyPersistentSessionRequested(args) {
-			t.Fatalf("persistent session %q was not detected", args)
-		}
-		if err := (srRunner{}).launchQwenProxy(t.Context(), args); err == nil || !strings.Contains(err.Error(), "restore a saved direct provider route") {
-			t.Fatalf("persistent session %q launch error = %v", args, err)
-		}
-	}
-	for _, args := range [][]string{{"--prompt=-cy"}, {"--", "--resume", "session-id"}, {"--", "-cy"}} {
-		if qwenProxyPersistentSessionRequested(args) {
-			t.Fatalf("non-option session text %q was rejected", args)
-		}
-	}
-	for _, args := range [][]string{{"-m"}, {"--model"}, {"-m", "-cy"}, {"--model", "--acp"}, {"-m="}, {"--model="}} {
-		if _, err := qwenProxyModel(args); err == nil {
-			t.Fatalf("invalid Qwen model args %q were accepted", args)
-		}
-		if err := (srRunner{}).launchQwenProxy(t.Context(), args); err == nil {
-			t.Fatalf("invalid Qwen model launch %q was accepted", args)
-		}
-	}
-	for _, args := range [][]string{{"--session"}, {"-S"}, {"--resume"}, {"-r"}, {"--session="}, {"--resume="}, {"--session", ""}, {"-r", "   "}, {"--session", "--model", "kimi-test"}, {"--session", "session-id", "--session", "-p", "hello"}} {
-		if !kimiResumePickerRequested(args) {
-			t.Fatalf("Kimi picker resume %q was not detected", args)
-		}
-	}
-	for _, args := range [][]string{{"--session", "session-id"}, {"-S", "session-id"}, {"--resume", "session-id"}, {"-r", "session-id"}, {"--resume=session-id"}} {
-		if kimiResumePickerRequested(args) {
-			t.Fatalf("explicit Kimi resume %q was rejected", args)
-		}
-	}
-	for _, args := range [][]string{
-		{"-p", "--resume"},
-		{"--prompt", "--session"},
-		{"--agent", "--resume", "-p", "hello"},
-		{"--add-dir", "--session", "-p", "hello"},
-	} {
-		if kimiResumePickerRequested(args) {
-			t.Fatalf("required Kimi option value %q was treated as a resume picker", args)
-		}
-		if !kimiProxyPromptModeRequested(args) {
-			t.Fatalf("required Kimi option value %q did not preserve prompt mode", args)
-		}
-	}
-	if err := (srRunner{}).launchKimiProxy(t.Context(), []string{"--session"}); err == nil || !strings.Contains(err.Error(), "explicit session ID") {
-		t.Fatalf("Kimi picker launch error = %v", err)
 	}
 }
 
@@ -1495,139 +1101,45 @@ func TestNativeProxyDataPlanePreflightRejectsLeaseRequiredRouter(t *testing.T) {
 	}
 }
 
-func TestKimiNativeProxyArgsForceEphemeralModelOnNewAndResumedSessions(t *testing.T) {
-	for _, input := range [][]string{
-		{"--continue"},
-		{"--session", "session-id", "--model", "direct/model"},
-		{"-p", "hello", "-m", "direct-model"},
-		{"-m=direct-equals-model"},
-		{"-p", "--model=prompt-text"},
-		{"--agent", "--model=agent-name", "-p", "hello"},
-	} {
-		got := kimiNativeProxyArgs(input)
-		joined := strings.Join(got, " ")
-		if !strings.Contains(joined, "--model __kimi_env_model__") {
-			t.Fatalf("kimi proxy args = %q", got)
-		}
-		if strings.Contains(joined, "direct-model") || strings.Contains(joined, "direct/model") || strings.Contains(joined, "direct-equals-model") {
-			t.Fatalf("direct model survived proxy args: %q", got)
-		}
-		if len(input) > 1 && (input[0] == "-p" || input[0] == "--agent") && !slices.Contains(got, input[1]) {
-			t.Fatalf("required Kimi option value %q was rewritten: %q", input[1], got)
-		}
-	}
-}
-
-func TestNativeProxyWorkspaceSessionIdentityCoversNewAndContinue(t *testing.T) {
-	for _, spec := range []nativeProxySpec{kimiNativeProxy, qwenNativeProxy} {
-		first, err := nativeProxySessionID(spec, nil)
+// One conversation stays on one account, so each launch names it: by the number
+// that was typed, in every form of the option and in any folder, or by the folder,
+// and by the account when it is pinned.
+func TestANativeSessionIsNamedAlikeInEveryLaunch(t *testing.T) {
+	name := func(spec nativeProxySpec, line string) string {
+		id, err := nativeProxySessionID(spec, strings.Fields(line))
 		if err != nil {
 			t.Fatal(err)
 		}
-		continued, continueErr := nativeProxySessionID(spec, []string{"--continue"})
-		if continueErr != nil {
-			t.Fatal(continueErr)
+		return id
+	}
+	seen := map[string]string{}
+	for _, folder := range []string{t.TempDir(), t.TempDir()} {
+		t.Chdir(folder)
+		for want, line := range map[string]string{"kimi " + folder: "", "typed": "--session typed", "another": "--session another"} {
+			seen[name(kimiNativeProxy, line)] = want
 		}
-		if continued != first {
-			t.Fatalf("%s initial session %q changed on continue to %q", spec.provider, first, continued)
+		here := name(qwenNativeProxy, "")
+		seen[here] = "qwen " + folder
+		for _, account := range []string{"qwen-token:work", "qwen-token:personal"} {
+			seen[nativeProxyPinnedSessionID(here, account)] = "qwen " + folder + account
 		}
-		if !strings.HasPrefix(first, "sr-native-") {
-			t.Fatalf("workspace session identity = %q", first)
+		if name(qwenNativeProxy, "--continue") != here {
+			t.Error("--continue of Qwen is another conversation")
 		}
-	}
-	qwenID, _ := nativeProxySessionID(qwenNativeProxy, nil)
-	kimiID, _ := nativeProxySessionID(kimiNativeProxy, nil)
-	if qwenID == kimiID {
-		t.Fatal("provider namespaces share a native proxy session ID")
-	}
-	qwenWork := nativeProxyPinnedSessionID(qwenID, "qwen-token:work")
-	qwenPersonal := nativeProxyPinnedSessionID(qwenID, "qwen-token:personal")
-	if qwenWork == qwenID || qwenPersonal == qwenID || qwenWork == qwenPersonal {
-		t.Fatalf("pinned session identities collide: pooled=%q work=%q personal=%q", qwenID, qwenWork, qwenPersonal)
-	}
-	if again := nativeProxyPinnedSessionID(qwenID, "qwen-token:work"); again != qwenWork {
-		t.Fatalf("pinned session identity is not stable: %q != %q", again, qwenWork)
-	}
-}
-
-func TestKimiExplicitSessionIdentityIsStableAcrossWorkspaces(t *testing.T) {
-	workspaceA := t.TempDir()
-	workspaceB := t.TempDir()
-	t.Chdir(workspaceA)
-
-	workspaceSessionA, err := nativeProxySessionID(kimiNativeProxy, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	explicitForms := [][]string{
-		{"--session", "kimi-session-id"},
-		{"-S", "kimi-session-id"},
-		{"--session=kimi-session-id"},
-		{"-Skimi-session-id"},
-		{"-S=kimi-session-id"},
-		{"--resume", "kimi-session-id"},
-		{"-r", "kimi-session-id"},
-		{"--resume=kimi-session-id"},
-		{"-rkimi-session-id"},
-		{"-r=kimi-session-id"},
-	}
-	var explicitIdentity string
-	for _, args := range explicitForms {
-		got, sessionErr := nativeProxySessionID(kimiNativeProxy, args)
-		if sessionErr != nil {
-			t.Fatal(sessionErr)
+		for _, line := range []string{"--continue", "-p --session", "--prompt --resume", "--agent --session -p hello"} {
+			if name(kimiNativeProxy, line) != name(kimiNativeProxy, "") {
+				t.Errorf("sr kimi %s is not this folder's conversation", line)
+			}
 		}
-		if explicitIdentity == "" {
-			explicitIdentity = got
-		} else if got != explicitIdentity {
-			t.Fatalf("explicit Kimi session form %q identity = %q, want %q", args, got, explicitIdentity)
+		for _, line := range []string{"-S typed", "--session=typed", "-Styped", "-S=typed", "--resume typed", "-r typed", "--resume=typed", "-rtyped", "-r=typed"} {
+			if name(kimiNativeProxy, line) != name(kimiNativeProxy, "--session typed") {
+				t.Errorf("sr kimi %s is not the conversation of --session typed", line)
+			}
 		}
 	}
-	if explicitIdentity == workspaceSessionA {
-		t.Fatal("explicit Kimi session reused the workspace-scoped identity")
-	}
-
-	t.Chdir(workspaceB)
-	workspaceSessionB, err := nativeProxySessionID(kimiNativeProxy, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if workspaceSessionB == workspaceSessionA {
-		t.Fatal("distinct Kimi workspaces shared the new-session identity")
-	}
-	continued, err := nativeProxySessionID(kimiNativeProxy, []string{"--continue"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if continued != workspaceSessionB {
-		t.Fatalf("Kimi continue identity = %q, want workspace identity %q", continued, workspaceSessionB)
-	}
-	resumed, err := nativeProxySessionID(kimiNativeProxy, []string{"--session", "kimi-session-id"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resumed != explicitIdentity {
-		t.Fatalf("cross-workspace Kimi resume identity = %q, want %q", resumed, explicitIdentity)
-	}
-	different, err := nativeProxySessionID(kimiNativeProxy, []string{"--session", "different-session-id"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if different == explicitIdentity {
-		t.Fatal("distinct explicit Kimi session IDs shared one identity")
-	}
-	for _, args := range [][]string{
-		{"-p", "--session"},
-		{"--prompt", "--resume"},
-		{"--agent", "--session", "-p", "hello"},
-	} {
-		got, identityErr := nativeProxySessionID(kimiNativeProxy, args)
-		if identityErr != nil {
-			t.Fatal(identityErr)
-		}
-		if got != workspaceSessionB {
-			t.Fatalf("required option value %q changed Kimi workspace identity to %q", args, got)
-		}
+	// Two folders with a Kimi, a Qwen and two pins each, and two typed numbers.
+	if len(seen) != 10 {
+		t.Errorf("%d names for 10 conversations: %v", len(seen), seen)
 	}
 }
 

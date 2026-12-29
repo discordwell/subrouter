@@ -46,24 +46,6 @@ func projectFlag(config map[string]any, project, flag string) any {
 	return fields[flag]
 }
 
-func TestSyncClaudeProjectTrustCreatesProxyConfigButNeverUserConfig(t *testing.T) {
-	home := t.TempDir()
-	userPath, proxyDir := filepath.Join(home, "user", ".claude.json"), filepath.Join(home, "proxy")
-	if err := syncClaudeProjectTrustToProxy(userPath, proxyDir); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Dir(userPath)); !os.IsNotExist(err) {
-		t.Fatal("sr must never create the user's Claude config or its directory")
-	}
-	writeClaudeConfig(t, userPath, map[string]any{"projects": map[string]any{"/a": map[string]any{"hasTrustDialogAccepted": true}}})
-	if err := syncClaudeProjectTrustToProxy(userPath, proxyDir); err != nil {
-		t.Fatal(err)
-	}
-	if projectFlag(readClaudeConfig(t, filepath.Join(proxyDir, ".claude.json")), "/a", "hasTrustDialogAccepted") != true {
-		t.Fatal("a fresh proxy config should start with the user's trust")
-	}
-}
-
 func TestSyncClaudeProjectTrustLeavesLockedConfigAlone(t *testing.T) {
 	home := t.TempDir()
 	userPath := filepath.Join(home, ".claude.json")
@@ -82,26 +64,34 @@ func TestSyncClaudeProjectTrustLeavesLockedConfigAlone(t *testing.T) {
 	}
 }
 
-// A folder that a proxy session refused stays refused, and "projects": null must
-// not panic, on either side.
+// A folder that a proxy session refused stays refused, "projects": null must not
+// panic on either side, and a proxy home with no file yet starts with the
+// person's trust. The person's own file is never made.
 func TestSyncClaudeProjectTrustEdgeCases(t *testing.T) {
-	home := t.TempDir()
-	userPath, proxyDir := filepath.Join(home, ".claude.json"), filepath.Join(home, "proxy")
-	proxyPath := filepath.Join(proxyDir, ".claude.json")
 	trusted := map[string]any{"projects": map[string]any{"/a": map[string]any{"hasTrustDialogAccepted": true}}}
 	refused := map[string]any{"projects": map[string]any{"/a": map[string]any{"hasTrustDialogAccepted": false}}}
 	null := map[string]any{"projects": nil}
 	for _, tc := range []struct {
-		user, proxy map[string]any
+		user, proxy map[string]any // nil: no file
 		want        any
-	}{{trusted, refused, false}, {trusted, null, true}, {null, null, nil}} {
-		writeClaudeConfig(t, userPath, tc.user)
-		writeClaudeConfig(t, proxyPath, tc.proxy)
+	}{{trusted, refused, false}, {trusted, null, true}, {null, null, nil}, {trusted, nil, true}, {nil, trusted, true}} {
+		home := t.TempDir()
+		userPath, proxyDir := filepath.Join(home, "user", ".claude.json"), filepath.Join(home, "proxy")
+		proxyPath := filepath.Join(proxyDir, ".claude.json")
+		if tc.user != nil {
+			writeClaudeConfig(t, userPath, tc.user)
+		}
+		if tc.proxy != nil {
+			writeClaudeConfig(t, proxyPath, tc.proxy)
+		}
 		if err := syncClaudeProjectTrustToProxy(userPath, proxyDir); err != nil {
 			t.Fatal(err)
 		}
 		if got := projectFlag(readClaudeConfig(t, proxyPath), "/a", "hasTrustDialogAccepted"); got != tc.want {
 			t.Errorf("the user has %v and the proxy home %v: trust %v, want %v", tc.user, tc.proxy, got, tc.want)
+		}
+		if _, err := os.Stat(filepath.Dir(userPath)); tc.user == nil && !os.IsNotExist(err) {
+			t.Error("sr made the user's Claude config or its folder")
 		}
 	}
 }

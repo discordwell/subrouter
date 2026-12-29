@@ -149,6 +149,7 @@ func TestPooledClaudeRejectsBadSettingsBeforeItAsks(t *testing.T) {
 		"missing file": {"--settings", filepath.Join(home, "missing.json"), "-p", "hi"},
 		"bad json":     {"--settings", "{not json", "-p", "hi"},
 		"no value":     {"-p", "hi", "--settings"},
+		"empty value":  {"-p", "hi", "--settings="},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := runner.claude(t.Context(), append([]string{"proxy"}, args...))

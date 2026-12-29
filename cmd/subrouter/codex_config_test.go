@@ -36,15 +36,9 @@ func TestUpdateTopLevelTomlStringsPreservesTables(t *testing.T) {
 	if strings.Index(got, `experimental_realtime_ws_base_url`) > strings.Index(got, `[profiles.work]`) {
 		t.Fatalf("routing keys were inserted inside a table:\n%s", got)
 	}
-}
-
-func TestUpdateTopLevelTomlStringsSeparatesMissingKeysAfterUnterminatedLine(t *testing.T) {
-	got := updateTopLevelTomlStrings(`model = "gpt-5"`, map[string]string{
-		"openai_base_url": "http://team.example/v1",
-	})
-	want := "model = \"gpt-5\"\nopenai_base_url = \"http://team.example/v1\"\n"
-	if got != want {
-		t.Fatalf("config = %q, want %q", got, want)
+	// A last line without its end is ended first.
+	if got := updateTopLevelTomlStrings(`model = "gpt-5"`, map[string]string{"openai_base_url": "http://a/v1"}); got != "model = \"gpt-5\"\nopenai_base_url = \"http://a/v1\"\n" {
+		t.Fatalf("config = %q", got)
 	}
 }
 

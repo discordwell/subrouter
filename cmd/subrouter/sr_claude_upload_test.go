@@ -91,7 +91,7 @@ func TestUploadServerClaudeProfileUsesProtectedHTTPOnly(t *testing.T) {
 func TestWriteClaudeProxyEnvMergesSettings(t *testing.T) {
 	dir := t.TempDir()
 	settingsPath := filepath.Join(dir, "settings.json")
-	if err := os.WriteFile(settingsPath, []byte(`{"theme":"dark","env":{"FOO":"bar","ANTHROPIC_CUSTOM_HEADERS":"Authorization: stale-secret"}}`), 0o600); err != nil {
+	if err := os.WriteFile(settingsPath, []byte(`{"theme":"dark","env":{"FOO":"bar","ENABLE_TOOL_SEARCH":"false","ANTHROPIC_CUSTOM_HEADERS":"Authorization: stale-secret"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := writeClaudeProxyEnv(dir, "http://subrouter-team:31415/", ""); err != nil {
@@ -109,8 +109,8 @@ func TestWriteClaudeProxyEnvMergesSettings(t *testing.T) {
 		t.Fatalf("theme clobbered: %v", settings["theme"])
 	}
 	env := settings["env"].(map[string]any)
-	if env["FOO"] != "bar" {
-		t.Fatalf("unrelated env clobbered: %v", env["FOO"])
+	if env["FOO"] != "bar" || env[claudeToolSearchEnv] != "false" {
+		t.Fatalf("the user's own env clobbered: %v", env)
 	}
 	if env["ANTHROPIC_BASE_URL"] != "http://subrouter-team:31415" {
 		t.Fatalf("base url = %v (trailing slash should be trimmed)", env["ANTHROPIC_BASE_URL"])
@@ -137,30 +137,6 @@ func TestWriteClaudeProxyEnvMergesSettings(t *testing.T) {
 	}
 	if got := settings["env"].(map[string]any)["ANTHROPIC_AUTH_TOKEN"]; got != "custom" {
 		t.Fatalf("custom token clobbered: %v", got)
-	}
-}
-
-func TestWriteClaudeProxyEnvKeepsUserToolSearchChoice(t *testing.T) {
-	dir := t.TempDir()
-	settingsPath := filepath.Join(dir, "settings.json")
-	if err := os.WriteFile(settingsPath, []byte(`{"env":{"ENABLE_TOOL_SEARCH":"false"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeClaudeProxyEnv(dir, "http://subrouter-team:31415", ""); err != nil {
-		t.Fatal(err)
-	}
-	body, err := os.ReadFile(settingsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var settings struct {
-		Env map[string]string `json:"env"`
-	}
-	if err := json.Unmarshal(body, &settings); err != nil {
-		t.Fatal(err)
-	}
-	if got := settings.Env[claudeToolSearchEnv]; got != "false" {
-		t.Fatalf("%s = %q, want the user's false", claudeToolSearchEnv, got)
 	}
 }
 

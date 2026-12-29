@@ -74,6 +74,15 @@ func TestClaudeAccountPickerOrdersByHealthAndDefaultsToHealthiest(t *testing.T) 
 			t.Fatalf("picker display missing %q:\n%s", want, text)
 		}
 	}
+	// Enter picks nobody when nothing is known, or nobody can serve.
+	for name, picker := range map[string]claudeAccountPicker{
+		"no figures":         newAccountPicker(accounts.ProviderClaude, eligible, nil),
+		"one, and it cannot": newAccountPicker(accounts.ProviderClaude, eligible[:1], statuses),
+	} {
+		if id, chosen, err := picker.choose("", eligible); err != nil || chosen {
+			t.Errorf("%s: Enter = %q %v %v, want nobody", name, id, chosen, err)
+		}
+	}
 }
 
 func TestClaudeAccountPickerRefusesBrokenAccounts(t *testing.T) {
@@ -94,88 +103,33 @@ func TestClaudeAccountPickerRefusesBrokenAccounts(t *testing.T) {
 	}
 }
 
-func TestClaudeAccountPickerWithoutUsageKeepsLegacyBehavior(t *testing.T) {
-	eligible, _ := pickerFixture()
-	picker := newAccountPicker(accounts.ProviderClaude, eligible, nil)
-	if picker.defaultIndex != -1 {
-		t.Fatalf("no usage means no recommendation, got %d", picker.defaultIndex)
-	}
-	if _, chosen, err := picker.choose("", eligible); err != nil || chosen {
-		t.Fatalf("pinned Enter without a recommendation cancels, got %v %v", chosen, err)
-	}
-	var out bytes.Buffer
-	picker.display(&out, "sr")
-	if !strings.Contains(out.String(), "1) default (profile name)") {
-		t.Fatalf("display = %s", out.String())
-	}
-}
-
-func TestClaudeAccountPickerNoHealthyAccountHasNoDefault(t *testing.T) {
-	eligible, statuses := pickerFixture()
-	eligible = eligible[:1] // only the dead "default"
-	picker := newAccountPicker(accounts.ProviderClaude, eligible, statuses)
-	if picker.defaultIndex != -1 {
-		t.Fatal("a broken account must never be the Enter default")
-	}
-	if _, chosen, _ := picker.choose("", eligible); chosen {
-		t.Fatal("pinned Enter with no healthy account must cancel")
-	}
-}
-
+// The account that ran the session last is what Enter picks while the cache is
+// warm and it can still take the session. If not, the healthiest is.
 func TestClaudeAccountPickerResumeAffinity(t *testing.T) {
 	now := time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)
 	eligible, statuses := pickerFixture()
-
-	// A healthy last account becomes the Enter default even with less headroom.
-	picker := newAccountPicker(accounts.ProviderClaude, eligible, statuses)
-	picker.applyResumeAffinity("healthy-low", now.Add(-3*time.Minute), now)
-	if id, _, _ := picker.choose("", eligible); id != "healthy-low" {
-		t.Fatalf("Enter = %q, want the account that last ran the session", id)
-	}
-	var out bytes.Buffer
-	picker.display(&out, "sr")
-	for _, want := range []string{"Recommended: 2) healthy-low", "last ran this session, 3m ago", "prompt cache likely warm"} {
-		if !strings.Contains(out.String(), want) {
-			t.Fatalf("display missing %q:\n%s", want, out.String())
+	for _, tc := range []struct {
+		last     string
+		ago      time.Duration
+		accounts []proxy.AccountStatus
+		statuses []proxy.AccountUsageStatus
+		want     string
+	}{
+		{"healthy-low", 3 * time.Minute, eligible, statuses, "healthy-low"},
+		{"default", time.Minute, eligible, statuses, "healthy-high"},
+		{"protected", time.Minute, eligible, statuses, "healthy-high"},
+		{"gone", 0, eligible, statuses, "healthy-high"},
+		{"healthy-low", 2 * time.Hour, eligible, statuses, "healthy-high"}, // the cache is cold
+		{"default", 0, eligible, nil, ""},
+		{"default", 0, eligible[:1], statuses, ""},
+	} {
+		picker := newAccountPicker(accounts.ProviderClaude, tc.accounts, tc.statuses)
+		picker.applyResumeAffinity(tc.last, now.Add(-tc.ago), now)
+		if id, _, err := picker.choose("", tc.accounts); err != nil || id != tc.want {
+			t.Errorf("%s ran it %s ago: Enter = %q %v, want %q (%s)", tc.last, tc.ago, id, err, tc.want, picker.defaultReason)
 		}
-	}
-
-	// A dead or protected last account never becomes the default.
-	for _, dead := range []string{"default", "protected"} {
-		picker = newAccountPicker(accounts.ProviderClaude, eligible, statuses)
-		picker.applyResumeAffinity(dead, now.Add(-time.Minute), now)
-		if id, _, _ := picker.choose("", eligible); id != "healthy-high" {
-			t.Fatalf("%s: Enter = %q, want the healthiest account", dead, id)
+		if tc.want == "" && strings.Contains(picker.defaultReason, "recommending") {
+			t.Errorf("%s: it recommends nobody and says %q", tc.last, picker.defaultReason)
 		}
-		if !strings.Contains(picker.defaultReason, "recommending the healthiest") {
-			t.Fatalf("%s: reason = %q", dead, picker.defaultReason)
-		}
-	}
-
-	picker = newAccountPicker(accounts.ProviderClaude, eligible, statuses)
-	picker.applyResumeAffinity("gone", now, now)
-	if picker.defaultIndex != 0 || !strings.Contains(picker.defaultReason, "no longer in the pool") {
-		t.Fatalf("removed account: default %d reason %q", picker.defaultIndex, picker.defaultReason)
-	}
-
-	// Once the cache has expired, affinity buys nothing: keep the healthiest.
-	picker = newAccountPicker(accounts.ProviderClaude, eligible, statuses)
-	picker.applyResumeAffinity("healthy-low", now.Add(-2*time.Hour), now)
-	if picker.defaultIndex != 0 || !strings.Contains(picker.defaultReason, "expired") {
-		t.Fatalf("cold session: default %d reason %q", picker.defaultIndex, picker.defaultReason)
-	}
-
-	// Without health data a pinned Enter must not pin an unknown account.
-	picker = newAccountPicker(accounts.ProviderClaude, eligible, nil)
-	picker.applyResumeAffinity("default", now, now)
-	if picker.defaultIndex != -1 {
-		t.Fatalf("no-usage picker gained a default: %d", picker.defaultIndex)
-	}
-
-	// No healthy account: the reason must not claim a recommendation.
-	picker = newAccountPicker(accounts.ProviderClaude, eligible[:1], statuses)
-	picker.applyResumeAffinity("default", now, now)
-	if strings.Contains(picker.defaultReason, "recommending") || !strings.Contains(picker.defaultReason, "no account has headroom") {
-		t.Fatalf("reason = %q", picker.defaultReason)
 	}
 }

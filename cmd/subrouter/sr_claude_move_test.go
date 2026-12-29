@@ -30,12 +30,14 @@ import (
 func TestVerifyServerHoldsAccountFailsClosed(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
+		status  int // 200 when it is 0
 		body    string
 		wantErr bool
 	}{
 		{name: "present and usable", body: `[{"id":"seven-alpha","provider":"claude","auth_valid":true}]`},
 		{name: "absent from usage-status", body: `[{"id":"other","provider":"claude","auth_valid":true}]`, wantErr: true},
 		{name: "present but unusable", body: `[{"id":"seven-alpha","provider":"claude","auth_valid":false}]`, wantErr: true},
+		{name: "a server that fails", status: http.StatusInternalServerError, body: `[{"id":"seven-alpha","provider":"claude","auth_valid":true}]`, wantErr: true},
 		{name: "empty pool", body: `[]`, wantErr: true},
 		{name: "null pool", body: `null`, wantErr: true},
 		// The move is Claude-only. A legacy Codex record is keyed by email, as
@@ -56,6 +58,9 @@ func TestVerifyServerHoldsAccountFailsClosed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
+				if tc.status != 0 {
+					w.WriteHeader(tc.status)
+				}
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer srv.Close()
@@ -71,21 +76,6 @@ func TestVerifyServerHoldsAccountFailsClosed(t *testing.T) {
 				t.Fatalf("verification failed on a usable account: %v", err)
 			}
 		})
-	}
-}
-
-// An unreachable server must not read as "the server has it".
-func TestVerifyServerHoldsAccountFailsOnUnreachableServer(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "nope", http.StatusInternalServerError)
-	}))
-	defer srv.Close()
-
-	var out strings.Builder
-	runner := srRunner{out: &out, errOut: &out, client: srv.Client()}
-	if err := runner.verifyServerHoldsAccount(context.Background(),
-		srServerConfig{Name: "box", URL: srv.URL}, "seven-alpha"); err == nil {
-		t.Fatal("a 500 from the server read as successful verification")
 	}
 }
 

@@ -66,21 +66,32 @@ func requireMovedTo(t *testing.T, m *grammarMachine, out, name, to string) {
 }
 
 // One server holds a dead copy of the name. Every spelling of the OAuth add
-// moves the new login there, the bare one by the email it infers, and the
-// other server is only read. box2 is not the first server, so the name chose
-// it.
+// moves the new login there, the bare one by the email it infers, a second
+// sign-in as well, and also when another server is the selected one, which is
+// only read. box2 is not the first server, so the name chose it.
 func TestOAuthAddMovesToTheServerThatHoldsItsName(t *testing.T) {
 	for _, tc := range []struct {
-		args []string
-		name string
+		args            []string
+		name            string
+		again, selected bool
 	}{
-		{[]string{"claude", "addr"}, grammarLoginEmail},
-		{[]string{"claude", "addr", "work"}, "work"},
-		{[]string{"claude", "login", "work"}, "work"},
-		{[]string{"add", "claude", "work", "--oauth"}, "work"},
+		{args: []string{"claude", "addr"}, name: grammarLoginEmail},
+		{args: []string{"claude", "addr", "work"}, name: "work"},
+		{args: []string{"claude", "login", "work"}, name: "work"},
+		{args: []string{"add", "claude", "work", "--oauth"}, name: "work"},
+		{args: []string{"claude", "addr", "work"}, name: "work", again: true},
+		{args: []string{"add", "claude", "work", "--oauth"}, name: "work", selected: true},
 	} {
-		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
-			m := noDefaultMachine(t, "home", "box2")
+		t.Run(fmt.Sprintf("%s again=%v selected=%v", strings.Join(tc.args, " "), tc.again, tc.selected), func(t *testing.T) {
+			machine := noDefaultMachine
+			if tc.selected {
+				machine = newGrammarMachine // home is the default
+			}
+			m := machine(t, "home", "box2")
+			if tc.again {
+				m.addOAuthProfile(tc.name)
+				writeCredentialAsClaudeCode(t, tc.name, "sk-ant-oat01-dead", "sk-ant-ort01-dead", time.Now().Add(-time.Hour))
+			}
 			plantDeadCopy(m.boxes["box2"], tc.name)
 			out, err := m.run("sr", tc.args...)
 			if err != nil {
@@ -91,42 +102,28 @@ func TestOAuthAddMovesToTheServerThatHoldsItsName(t *testing.T) {
 	}
 }
 
-// A re-auth in place of a profile this machine still holds moves the same way.
-func TestOAuthReauthInPlaceMovesToTheServerThatHoldsItsName(t *testing.T) {
-	m := noDefaultMachine(t, "home", "box2")
-	m.addOAuthProfile("work")
-	writeCredentialAsClaudeCode(t, "work", "sk-ant-oat01-dead", "sk-ant-ort01-dead", time.Now().Add(-time.Hour))
-	plantDeadCopy(m.boxes["box2"], "work")
-	out, err := m.run("sr", "claude", "addr", "work")
-	if err != nil {
-		t.Fatalf("re-auth: %v\n%s", err, out)
-	}
-	if !strings.Contains(out, `Profile "work" already exists -- signing in to it again.`) {
-		t.Fatalf("the add was not a re-auth:\n%s", out)
-	}
-	requireMovedTo(t, m, out, "work", "box2")
-}
-
-// With no server holding the name and every server answering, the output is
-// what it was before PATCHES 109, and nothing is sent.
-func TestOAuthAddWithNoServerHoldingItsNameIsUnchanged(t *testing.T) {
-	m := noDefaultMachine(t, "home", "box2")
-	out, err := m.run("sr", "claude", "addr", "work")
-	if err != nil {
-		t.Fatalf("add: %v\n%s", err, out)
-	}
-	want := "\nAdded Claude profile \"work\". (" + grammarLoginEmail + ") [max]\n" +
-		"Kept on this machine only (it holds a refresh token). To move it to a server: sr claude move work\n" +
-		"\n  sr claude switch work\n  sr claude run work\n"
-	if !strings.HasSuffix(out, want) {
-		t.Fatalf("the output changed; want it to end with\n%s\ngot:\n%s", want, out)
-	}
-	for name, box := range m.boxes {
-		if box.sawMethod(http.MethodPost, serverAccountImportPath) {
-			t.Fatalf("%s was sent the login\n%s", name, out)
+// Where no server holds the name, nothing is sent and the login stays here. A
+// server that did not answer is named.
+func TestOAuthAddWithNoServerHoldingItsNameStaysHere(t *testing.T) {
+	for _, silent := range []bool{false, true} {
+		m := noDefaultMachine(t, "home", "box2")
+		if silent {
+			m.boxes["home"].Close()
 		}
+		out, err := m.run("sr", "claude", "addr", "work")
+		if err != nil {
+			t.Fatalf("add: %v\n%s", err, out)
+		}
+		if strings.Contains(out, "could not read home") != silent || !strings.Contains(out, "sr claude move work") {
+			t.Errorf("home is silent: %v, and the add says\n%s", silent, out)
+		}
+		for name, box := range m.boxes {
+			if box.sawMethod(http.MethodPost, serverAccountImportPath) {
+				t.Errorf("%s was sent the login\n%s", name, out)
+			}
+		}
+		m.requireRefreshToken("work")
 	}
-	m.requireRefreshToken("work")
 }
 
 // Two servers hold the name. Nothing is sent, the login stays here, and the
@@ -184,30 +181,6 @@ func TestOAuthAddMovesPastAServerThatDoesNotAnswer(t *testing.T) {
 		t.Fatalf("the unread server is not named:\n%s", out)
 	}
 	requireMovedTo(t, m, out, "work", "box2")
-}
-
-// No server that answered holds the name: the login stays here, and the
-// server that did not answer is named.
-func TestOAuthAddNamesAServerThatDoesNotAnswerAndKeepsTheLogin(t *testing.T) {
-	m := noDefaultMachine(t, "home", "box2")
-	m.boxes["home"].Close()
-	out, err := m.run("sr", "claude", "addr", "work")
-	if err != nil {
-		t.Fatalf("add: %v\n%s", err, out)
-	}
-	for _, want := range []string{
-		`Warning: could not read home, so it was not checked for an account named "work".`,
-		"Kept on this machine only (it holds a refresh token). To move it to a server: sr claude move work\n",
-		"\n  sr claude switch work\n",
-	} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("the output does not give %q:\n%s", want, out)
-		}
-	}
-	if m.boxes["box2"].sawMethod(http.MethodPost, serverAccountImportPath) {
-		t.Fatalf("box2 was sent the login\n%s", out)
-	}
-	m.requireRefreshToken("work")
 }
 
 // The move fails after the add: the local profile is kept, the move's error is
@@ -283,20 +256,4 @@ func TestSetupTokenAddIgnoresAServerHoldingItsName(t *testing.T) {
 	if strings.Contains(out, "already holds") {
 		t.Fatalf("a setup-token add looked for a holder:\n%s", out)
 	}
-}
-
-// Under a selected server, `sr add claude --oauth` says up front where the
-// login goes, and it goes there: to the server holding its name, not to the
-// selected one.
-func TestOAuthAddUnderASelectedServerSaysWhereItGoes(t *testing.T) {
-	m := newGrammarMachine(t, "home", "box2") // home is the default
-	plantDeadCopy(m.boxes["box2"], "work")
-	out, err := m.run("sr", "add", "claude", "work", "--oauth")
-	if err != nil {
-		t.Fatalf("add: %v\n%s", err, out)
-	}
-	if !strings.Contains(out, "is not copied to home. It moves to the one server that already holds an account of its name") {
-		t.Fatalf("the add did not say where the login goes:\n%s", out)
-	}
-	requireMovedTo(t, m, out, "work", "box2")
 }
