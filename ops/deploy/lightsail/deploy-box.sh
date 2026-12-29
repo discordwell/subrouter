@@ -100,10 +100,9 @@
 #    binary serves the store exactly as it did, so a broken first
 #    post-isolation build still rolls back on its own.
 #  * /_subrouter/ready answers 503 {"startup_ready": false} until the first
-#    Codex usage sweep lands (5 s budget, retried every 5 s), and forever while
-#    no Codex record can be scored. Step 8 accepts exactly that 503 publicly
-#    (it still rolls back on draining or not-served); step 9 waits for the
-#    private /ready to flip and only WARNS if it does not.
+#    Codex usage sweep has ended (5 s budget). Step 8 accepts exactly that
+#    503 publicly (it still rolls back on draining or not-served); step 9
+#    waits for the private /ready to flip and only WARNS if it does not.
 #
 # ATTEST_FIRST=1 -- the first post-isolation deploy on a box whose Codex
 # records predate it. Attestation must finish before the new `serve` starts,
@@ -1222,10 +1221,9 @@ else
   [ "$CODE" = "200" ] || rollback "/_subrouter/health is not served publicly (got $CODE); peers cannot distinguish a down box from a refusing one"
 
   # /ready is liveness too, but a post-isolation build answers 503 with
-  # {"startup_ready": false} until its first Codex usage sweep lands -- and
-  # forever while no Codex record can be scored. That 503 proves the route is
-  # mounted and the process is not draining, which is all this step asks; step
-  # 9 waits for the flip. Any other 503 (a DRAINING body carries no
+  # {"startup_ready": false} until its first Codex usage sweep has ended.
+  # That 503 proves the route is mounted and the process is not draining,
+  # which is all this step asks; step 9 waits for the flip. Any other 503 (a DRAINING body carries no
   # startup_ready key) and any other code still roll back. The body is
   # indented JSON, so the match tolerates whitespace around the colon.
   READY=$(curl -sk -m 10 -w '\n%{http_code}' "https://$PUBLIC/_subrouter/ready")
@@ -1346,9 +1344,8 @@ done
 if [ "$READY_OK" = 1 ]; then
   echo "   /_subrouter/ready: ok"
 else
-  echo "   WARNING: /_subrouter/ready is still not ok after ${READY_WAIT}s. No Codex usage sweep has"
-  echo "   scored yet; while every Codex record fails the isolation gate it never will. Step 10 says"
-  echo "   whether that is why. Check: $AS_SVC_TEXT $DEST codex isolation-check"
+  echo "   WARNING: /_subrouter/ready is still not ok after ${READY_WAIT}s. The first Codex usage"
+  echo "   sweep has five seconds, so look at the daemon's log"
 fi
 
 echo "== 10. Codex credential isolation (the new binary, as $SVC_USER) =="

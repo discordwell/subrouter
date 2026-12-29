@@ -20,12 +20,6 @@ Without PATCHES §7 (keychain payload compaction): the old binary writes indente
 
 Older than the 2026-09 upstream merge (Codex credential isolation, §23): once Codex records are attested or re-logged, a pre-merge binary writes a pool chain back into `~/.codex/auth.json` at start or within one interval. Each refresh it makes also erases `oauthCredentialOrigin`, so the next upgrade refuses those accounts again. The box's deploy script, `deploy-laptop.sh` and `rollback-laptop-peer.sh` refuse that restore unless `ALLOW_PRE_ISOLATION_ROLLBACK=1`.
 
-## `/ready` stays 503 and stores reload every 5 s while no Codex record can be scored
-
-Upstream wiring from the 2026-09 merge. With auto-switch on (`--sr-switch-interval` > 0, as we deploy) and Codex OAuth records present, `/_subrouter/ready` answers 503 `{"startup_ready":false}` until one Codex sweep produces a fresh score. A failed sweep retries every 5 s (`sr_startup_scores.go`), unbounded. Each retry calls `RefreshAccounts`, which re-reads every store (each Claude profile's keychain on macOS) and bumps the account generation, discarding any score publication that spans the bump, the Claude startup fetch included.
-
-It lasts until the Codex records are attested or re-logged after the upgrade, or recurs when the machine's only Codex account dies. Fix: finish the migration or remove the dead record; with no Codex OAuth record `/ready` is 200 at once. `/_subrouter/health` stays 200 throughout, so poll health to tell "up" from "scored".
-
 ## From the provider-first fold to §19, re-auth Claude only with `sr add local claude`
 
 On those builds, the provider-first fold turned `sr claude login main` into `sr login claude main`, the cmux.com sign-in, which ignores the name and rewrites `cloud.json`. On the same builds, a machine with a default server answers `sr add claude <name>` and `sr claude add <name>` with a refusal pointing at `sr add <server> claude <name>`, which moves the account off the machine. Fixed by PATCHES §19. Until a machine carries that build, use `sr add local claude <name>`. On a build with the §22 grammar pass, OAuth re-auth is `sr claude addr <name>`, and `sr claude add <name>` mints a one-year setup token. Delete this entry once no machine runs those builds.
