@@ -358,7 +358,7 @@ func TestForgetDeletesAFolderAndNothingElse(t *testing.T) {
 // that somebody set, since the turns use the same line.
 func TestAzureGetsEachByteOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		const pace = 1 << 20 // bytes in a second
+		const pace = 8 << 20 // bytes in a second, and not what it is when nobody sets it
 		fake := &fakeCloud{objects: map[string]string{}, kinds: map[string]string{}}
 		files := spool{t, t.TempDir()}
 		cloud := cloudAt(t, "Azure", fake).(*AzureBlobClient)
