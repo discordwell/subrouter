@@ -46,7 +46,7 @@ func TestWhatABoxSaysWhenItIsToldToTakeAChat(t *testing.T) {
 		"it is not there":                         {silent: true, kind: switchTransient, why: "peer_unreachable"},
 	} {
 		for _, lives := range []bool{true, false} {
-			box := httptest.NewServer(c.says)
+			box := httptest.NewServer(asDaemon(c.says)) // or the front's look may find it silent first
 			t.Cleanup(box.Close)
 			pool, other := NewRemotePool(box.URL, "", ""), NewRemotePool("http://127.0.0.1:1", "", "")
 			if c.silent {
