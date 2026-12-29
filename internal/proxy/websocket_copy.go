@@ -377,7 +377,7 @@ func (c *socketRelay) pausing(e codexEvent) error {
 func (c *socketRelay) noRoom(e codexEvent) error {
 	model, tier, config := c.model(), c.turns.currentTier(), c.CodexOverloadFailover
 	size, reason := c.turns.inputTokenEstimate(), codexCapacityReason(e.body, "websocket")
-	kept := config.failoverKeepsAccount(size)
+	kept := config.failoverKeepsAccount(size) || config != nil && config.Enabled && !config.enabled() // by codex_moves_at_capacity
 	moves := config.enabled() && !kept
 	mark := func() {
 		if moves {
@@ -411,15 +411,15 @@ func (c *socketRelay) noRoom(e codexEvent) error {
 	return nil
 }
 
-// stays is when a chat that is too long to move asks its account once more, for as long as over HTTP
+// stays is when a chat that keeps its account asks it once more, for as long as over HTTP
 // (codexOverloadFailoverTransport.planStayRetry).
 func (c *socketRelay) stays(e codexEvent, reason string, size int64) (after time.Duration, ok bool) {
-	config := c.CodexOverloadFailover
-	after = config.stayDelay(c.tries)
-	if c.tries == 0 {
+	config, wait := c.CodexOverloadFailover, roomWaitFor(c.account.Provider)
+	after = config.stayDelay(c.tries, wait)
+	if c.tries == 0 && config.enabled() {
 		c.logFailoverKeptAccount("websocket", c.agent, c.session, c.account.ID, size)
 	}
-	if !e.poolFailed() || time.Since(c.turns.turnSent())+after > c.codexCapacityBudget(true) {
+	if !e.poolFailed() || time.Since(c.turns.turnSent())+after > c.codexCapacityBudget(true, wait) {
 		return 0, false
 	}
 	if c.unhold == nil {

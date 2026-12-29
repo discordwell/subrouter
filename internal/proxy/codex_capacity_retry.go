@@ -6,6 +6,9 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // How Codex turns are tried again when the model is at capacity (PATCHES section 27).
@@ -19,7 +22,9 @@ import (
 //
 //   - A conversation above the failover's size cap waits on its own account, over HTTP
 //     and on a socket alike: jittered gaps of about 0.5, 1, 2, 4 and 8 seconds, then
-//     about 9. The account is not marked, and only time and the client end the wait.
+//     capacity_pause. The account is not marked, and only capacity_wait and the client
+//     end the wait. Its 4 minutes are inside Codex CLI's 5-minute stream idle timeout,
+//     so that the client gets a clean refusal.
 //   - A shorter one is tried once more on its account, and then on others. Accounts
 //     that failed are marked at capacity for the model. So it leaves only after its
 //     account refused it twice in a row, as every other session there does
@@ -28,9 +33,6 @@ const (
 	// codexCapacityQuickBudget bounds the second ladder, and the first one where a
 	// regional egress or Azure takes over after it.
 	codexCapacityQuickBudget = 10 * time.Second
-	// codexCapacityStayMaxWait bounds the first one otherwise: inside Codex CLI's
-	// 5-minute stream idle timeout, so that the client gets a clean refusal.
-	codexCapacityStayMaxWait = 4 * time.Minute
 	// codexCapacitySameAccountRetries is how many times the failover ladder
 	// retries on the account that just shed the request before moving on.
 	codexCapacitySameAccountRetries = 1
@@ -38,17 +40,32 @@ const (
 	// wait on the same account: the gap doubles from the first to the max.
 	codexCapacityStayFirstGap = 500 * time.Millisecond
 	codexCapacityStayMaxGap   = 8 * time.Second
-	codexCapacityStayInterval = 9 * time.Second
 )
+
+// A roomWait is how a turn waits at its account while the provider has no room for it: for how long, and with which pause between its
+// tries once the first few, which come sooner, are over.
+type roomWait struct {
+	most, pause time.Duration
+	// leads: somebody has said how long. Then that is all of the wait, and the front passes on what it ends with. Else the front, which
+	// waits too, brings the turn again until its own eight minutes are over.
+	leads bool
+}
+
+func roomWaitFor(provider accounts.Provider) roomWait {
+	if rules := config.InForce(); accountProviderFor(provider) == accounts.ProviderCodex {
+		return roomWait{rules.CapacityWait.Duration, rules.CapacityPause.Duration, rules.CapacityWait != config.Default().CapacityWait}
+	}
+	return roomWait{}
+}
 
 // codexCapacityBudget is how long a turn may take from its first try to its last one.
 // stays is for one that keeps its account.
-func (s *Server) codexCapacityBudget(stays bool) time.Duration {
+func (s *Server) codexCapacityBudget(stays bool, wait roomWait) time.Duration {
 	if c := s.CodexOverloadFailover; c != nil && c.budget > 0 {
 		return c.budget
 	}
-	if stays && !s.CodexEgress.configured() && !s.azurePays() {
-		return codexCapacityStayMaxWait
+	if stays && (wait.most < codexCapacityQuickBudget || !s.CodexEgress.configured() && !s.azurePays()) {
+		return wait.most
 	}
 	return codexCapacityQuickBudget
 }
@@ -56,14 +73,14 @@ func (s *Server) codexCapacityBudget(stays bool) time.Duration {
 // stayDelay is the gap before retry number retry (0-based) of a conversation that
 // keeps its account. The jitter keeps a burst of shed requests from coming back in
 // lockstep.
-func (c *CodexOverloadFailoverConfig) stayDelay(retry int) time.Duration {
+func (c *CodexOverloadFailoverConfig) stayDelay(retry int, wait roomWait) time.Duration {
 	if c != nil && c.sameAccountGap != nil {
 		return c.sameAccountGap()
 	}
 	if retry < 5 {
-		return codexJitter(min(codexCapacityStayFirstGap<<retry, codexCapacityStayMaxGap), 0.2)
+		return codexJitter(min(codexCapacityStayFirstGap<<retry, codexCapacityStayMaxGap, wait.pause), 0.2)
 	}
-	return codexJitter(codexCapacityStayInterval, 0.1)
+	return codexJitter(wait.pause, 0.1)
 }
 
 func (c *CodexOverloadFailoverConfig) sameAccountDelay() time.Duration {

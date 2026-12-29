@@ -12,6 +12,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -32,8 +33,7 @@ import (
 // reroute and a websocket failure after visible output. That is upstream's
 // gate too -- a mark steers placement and, repeated, evicts sticky sessions,
 // which is an account switch, and switching is the failover's. Upstream makes
-// it opt-in; the fork ships it on (Enabled off turns
-// it off, cmd/subrouter codexOverloadFailoverEnabled). With the failover off
+// it opt-in; the fork ships it on (codex_moves_at_capacity turns it off). With the failover off
 // no capacity mark is written.
 
 const (
@@ -111,11 +111,13 @@ func codexRetryHintMap(event map[string]any, depth int) time.Duration {
 }
 
 // codexCapacityMarkTTL is how long a capacity-failed account stays marked: the
-// upstream's hint clamped to [30s, 5m], else codexOverloadMarkTTL, either way
-// jittered by +-20%.
+// upstream's hint clamped to [30s, 5m], else capacity_mark, either way jittered
+// by +-20%. The mark ranks the account last for the (model, tier) pool that
+// failed and, repeated, releases its sticky sessions (selectacct/capacity.go).
+// Short by default: overload is a probability and not a state.
 func codexCapacityMarkTTL(hint time.Duration) time.Duration {
 	if hint <= 0 {
-		return codexJitter(codexOverloadMarkTTL, codexCapacityMarkJitter)
+		return codexJitter(config.InForce().CapacityMark.Duration, codexCapacityMarkJitter)
 	}
 	ttl := codexJitter(hint, codexCapacityMarkJitter)
 	return min(max(ttl, codexCapacityMarkMinTTL), codexCapacityMarkMaxTTL)

@@ -35,6 +35,11 @@ var Numbers = []Number{
 	{"wait_for_boxes", Span{time.Minute}, Span{time.Second}, Span{10 * time.Minute}, "how long a chat without a place waits for boxes that do not answer"},
 	{"claim_under", 0.01, 0.001, 0.2, "the share of a limit that is left when a saved reset may be used for it"},
 	{"claim_before_expiry", Span{time.Hour}, Span{30 * time.Minute}, Span{24 * time.Hour}, "how long before its end a saved reset is used, whatever is left"},
+	{"capacity_wait", Span{4 * time.Minute}, Span{time.Second}, Span{24 * time.Hour}, "how long a Codex turn that keeps its account waits there while OpenAI has no room for its model; 10s at most where an exit or Azure can take it"},
+	{"capacity_pause", Span{9 * time.Second}, Span{500 * time.Millisecond}, Span{time.Hour}, "the pause between its tries, after a few shorter ones"},
+	{"capacity_keeps_over", 32_000, 1, 1_000_000_000, "the tokens of input over which it keeps its account, since a move has all of them read again; a shorter one goes to another account"},
+	{"capacity_accounts", 3, 1, 1000, "how many other accounts such a shorter one tries"},
+	{"capacity_mark", Span{2 * time.Minute}, Span{time.Second}, Span{24 * time.Hour}, "how long an account comes last for a model that had no room there, where OpenAI names no time"},
 	{"memory", Size(0), Size(64 << 20), Size(1 << 40), "the daemon's memory; without it 60% of a Linux machine's, and no limit on a Mac"},
 	{"accounts.<name>.keep", 0.0, 0.001, 0.99, "the share of its week that an account keeps for you, until the last day"},
 	{"accounts.<name>.turns", 0, 1, 1000, "turns_per_account for this account alone"},
@@ -50,6 +55,11 @@ type Rules struct {
 	// up and not used. A way is Azure, Bedrock, the key for Fable, or an API key of Anthropic or OpenAI. The owner, 2026-12-29: off by
 	// default, for everybody, also where a key is set up already. That a key alone goes on was the review's reading, and is asked.
 	PayWhenPlansAreSpent string `json:"pay_when_plans_are_spent,omitempty"`
+	// CodexMovesAtCapacity is whether a short Codex turn goes to another account while OpenAI has no room for its model: "off" has every turn
+	// wait on its own (capacity_wait). The owner, 2026-09-28: "ship it on".
+	CodexMovesAtCapacity string `json:"codex_moves_at_capacity,omitempty"`
+	// BedrockHourCache is whether what goes to Bedrock without a word on the time of its cache asks for an hour: "off" leaves it at five minutes.
+	BedrockHourCache string `json:"bedrock_hour_cache,omitempty"`
 	// The numbers.
 	ChatsPerAccount     int     `json:"chats_per_account,omitempty"`
 	MostChatsPerAccount int     `json:"most_chats_per_account,omitempty"`
@@ -59,6 +69,11 @@ type Rules struct {
 	WaitForBoxes        Span    `json:"wait_for_boxes,omitzero"`
 	ClaimUnder          float64 `json:"claim_under,omitempty"`
 	ClaimBeforeExpiry   Span    `json:"claim_before_expiry,omitzero"`
+	CapacityWait        Span    `json:"capacity_wait,omitzero"`
+	CapacityPause       Span    `json:"capacity_pause,omitzero"`
+	CapacityKeepsOver   int     `json:"capacity_keeps_over,omitempty"`
+	CapacityAccounts    int     `json:"capacity_accounts,omitempty"`
+	CapacityMark        Span    `json:"capacity_mark,omitzero"`
 }
 
 // Pays is whether a turn may cost money by use once nothing else has room. hasPlan says whether any machine has a plan of its provider.
