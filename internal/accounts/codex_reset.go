@@ -177,16 +177,11 @@ func (e *RateLimitResetConsumeError) UsedNothing() bool {
 	return e.StatusCode >= 400 && e.StatusCode < 500 || e.Code == "nothing_to_reset" || e.Code == "no_credit"
 }
 
-// FirstAvailableRateLimitResetCredit lists the account's credits and returns
-// the available one that expires soonest (credits without a parseable expiry
-// go last, already-expired ones are skipped), so a redeem never burns a long-lived credit while a short-lived
-// one lapses. Returns ok=false (no error) when the account has credits but
-// none are redeemable right now.
-func FirstAvailableRateLimitResetCredit(ctx context.Context, client *http.Client, account Account) (RateLimitResetCredit, bool, error) {
-	credits, err := ListRateLimitResetCredits(ctx, client, account)
-	if err != nil {
-		return RateLimitResetCredit{}, false, err
-	}
+// FirstAvailableRateLimitResetCredit returns the available one of credits that
+// expires soonest (credits without a parseable expiry go last, already-expired
+// ones are skipped), so a redeem never burns a long-lived credit while a
+// short-lived one lapses. Returns ok=false when none is redeemable right now.
+func FirstAvailableRateLimitResetCredit(credits []RateLimitResetCredit) (RateLimitResetCredit, bool) {
 	best, found := RateLimitResetCredit{}, false
 	var bestExpiry time.Time
 	for _, credit := range credits {
@@ -212,7 +207,7 @@ func FirstAvailableRateLimitResetCredit(ctx context.Context, client *http.Client
 		}
 		best, bestExpiry, found = credit, expiry, true
 	}
-	return best, found, nil
+	return best, found
 }
 
 // NoRateLimitResetCredit says that account has no credit to redeem now.

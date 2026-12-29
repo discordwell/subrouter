@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 )
@@ -58,7 +59,8 @@ func claudeUsage429() *http.Response {
 	return &http.Response{StatusCode: http.StatusTooManyRequests, Status: "429 Too Many Requests", Body: io.NopCloser(strings.NewReader("{}")), Header: http.Header{}}
 }
 
-// What a read from before a claim says comes after the claim, and must not stand.
+// What a read from before a claim says comes after the claim, and must not stand. The next one
+// waits until it is over, since a provider is asked for a page once at a time.
 func TestAForgottenReadingDoesNotComeBack(t *testing.T) {
 	transport := &invalidationRaceTransport{
 		firstStarted:  make(chan struct{}),
@@ -85,10 +87,13 @@ func TestAForgottenReadingDoesNotComeBack(t *testing.T) {
 		windows, _, err := ref.FetchUsageWindowsCached(context.Background(), client, account)
 		secondResult <- result{windows: windows, err: err}
 	}()
-	<-transport.secondStarted
-	second := <-secondResult
+	select {
+	case <-transport.secondStarted:
+		t.Error("the page is asked for while it is under way")
+	case <-time.After(50 * time.Millisecond):
+	}
 	close(transport.releaseFirst)
-	first := <-firstResult
+	first, second := <-firstResult, <-secondResult
 	if first.err != nil || second.err != nil {
 		t.Fatalf("fetch errors: first=%v second=%v", first.err, second.err)
 	}

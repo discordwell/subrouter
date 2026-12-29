@@ -135,6 +135,7 @@ type Account struct {
 	refused              time.Time    // when it last refused to
 	wrong                [6]time.Time // when its week, its Fable, its five hours, its refusal, its resets and whether it takes chats last stood wrongly on the page
 	asked                int          // how often its usage page was asked
+	asking               []asking     // the requests for its pages that a daemon waits for
 	claims               []Ask
 	heard                []Told        // in order, for the last minutes
 	fresh                time.Time     // since when it has its whole week, unless something was spent since
@@ -190,6 +191,36 @@ func (a *Account) tells(now time.Time, resets bool) {
 		a.heard = a.heard[1:]
 	}
 	a.heard = append(a.heard, said)
+}
+
+// asking is one request for a page about an account's limits or its resets.
+type asking struct {
+	page  string
+	began time.Time
+	r     *http.Request
+	over  *bool
+}
+
+// waitsFor writes down that a daemon asks for such a page, and holds that it does not wait for the same one already: a
+// provider that is slow because it is in trouble is asked once. A new worker does not know what the last one asked for.
+// w.mu is held, and is not when over is called.
+func (w *World) waitsFor(a *Account, path string, r *http.Request, now time.Time) (over func()) {
+	if r.Method != "GET" || !strings.HasSuffix(path, "/usage") && !strings.HasSuffix(path, "/rate-limit-reset-credits") {
+		return func() {}
+	}
+	a.asking = slices.DeleteFunc(a.asking, func(o asking) bool { return *o.over || o.r.Context().Err() != nil })
+	for _, o := range a.asking {
+		if o.page == path && !o.began.Before(w.started(a.machine)) {
+			w.judge.broke(nothingSpentUnasked, "the daemon asks for %s of %s at %s, and has waited for it since %s", path, a.Name, now.UTC().Format("15:04:05"), o.began.UTC().Format("15:04:05"))
+		}
+	}
+	done := false
+	a.asking = append(a.asking, asking{path, now, r, &done})
+	return func() {
+		w.mu.Lock()
+		done = true
+		w.mu.Unlock()
+	}
 }
 
 // Ask is one request for a reset, as it reached the provider.
@@ -594,6 +625,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	if strings.Contains(path, "/messages") {
 		a.shutOut = false
 	}
+	defer w.waitsFor(a, path, r, now)()
 	a.roll(now)
 	if usage := path == "api.anthropic.com/api/oauth/usage" || path == "chatgpt.com/backend-api/wham/usage"; usage && a.refusesUsage(now) {
 		for _, s := range a.Refused {

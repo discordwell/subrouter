@@ -178,7 +178,8 @@ func TestACodexCreditIsUsedAsCodexDoes(t *testing.T) {
 	codexRateLimitResetCreditsURL = server.URL + "/credits"
 	defer func() { codexRateLimitResetCreditsURL = previous }()
 	account := Account{Provider: ProviderCodex, AuthMode: AuthModeOAuth, Email: "user@example.com", Token: "tok-123", AccountID: "acct-1"}
-	credit, found, err := FirstAvailableRateLimitResetCredit(context.Background(), server.Client(), account)
+	listed, err := ListRateLimitResetCredits(context.Background(), server.Client(), account)
+	credit, found := FirstAvailableRateLimitResetCredit(listed)
 	if err != nil || !found || credit.ID != "soon" {
 		t.Fatalf("the credit to use is %+v (%v, %v), want the one that ends first", credit, found, err)
 	}

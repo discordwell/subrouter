@@ -237,6 +237,7 @@ type claimRequest struct {
 // claimGoesOut puts request on the account's record, in memory and on disk, before
 // it is sent: whoever comes next, here or in another worker, finds it there.
 func (s Server) claimGoesOut(account accounts.Account, auto *autoResetClaim, request claimRequest) {
+	s.AccountRef.outdatePages(account)
 	key, memory := autoResetKey(account), s.AccountRef.sharedAutoResets()
 	memory.mu.Lock()
 	latch := autoResetLatch{Provider: accountProviderOrCodex(account), Account: account.ID, Kind: string(request.kind), Reset: request.reset,

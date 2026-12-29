@@ -49,7 +49,7 @@ func (r *AccountRef) FetchUsageWindowsCachedWithObservation(ctx context.Context,
 const fableWindow = "oauth-apps-weekly"
 
 func (r *AccountRef) fetchAccountUsageWindowsLive(ctx context.Context, client *http.Client, account accounts.Account) ([]accounts.UsageWindow, error) {
-	windows, _, _, err := r.fetchAccountUsageLive(ctx, client, account)
+	windows, _, _, _, err := r.fetchAccountUsageLive(ctx, client, account)
 	return windows, err
 }
 

@@ -452,6 +452,50 @@ var resets = []Scenario{
 			ends,
 		})
 	}},
+	{"a-usage-page-takes-long-or-never-comes", virtual, func(s *Stage) {
+		// Four chats meet the limit of an account with a reset, and somebody asks for the newest figures every ten seconds.
+		// The judge holds that each page is asked for once at a time.
+		for n, takes := range []time.Duration{25 * time.Second, time.Hour, 25 * time.Second, time.Hour} {
+			m, a := s.lab.machine(fmt.Sprintf("m%d", n)), one(100, reset("week_reset", 500))
+			m.up()
+			a.Name, a.Codex = fmt.Sprintf("a%d", n), n >= 2
+			m.hold(a)
+			model, whose, words := opus, "Anthropic", "takes 25 seconds"
+			if a.Codex {
+				model, whose = gpt, "OpenAI"
+			}
+			if takes == time.Hour {
+				words = "never comes"
+			}
+			s.quietly(func() {
+				var chats []*Chat
+				for i := range 4 {
+					chats = append(chats, m.chat(fmt.Sprintf("m%d-s%d", n, i), model))
+					chats[i].turn()
+				}
+				time.Sleep(31 * time.Minute) // a claim goes by no older reading of the resets
+				s.set(a.Name, func(a *Account) { a.SlowUsage, a.Week, a.asked = takes, 100, 0 })
+				end := time.Now().Add(30 * time.Minute)
+				var all sync.WaitGroup
+				for _, c := range chats {
+					all.Go(func() {
+						for ; time.Now().Before(end); time.Sleep(30 * time.Second) {
+							c.turn()
+						}
+					})
+				}
+				for ; time.Now().Before(end); time.Sleep(10 * time.Second) {
+					all.Go(func() { m.call("GET", "/_subrouter/usage-status?refresh=1", nil) })
+				}
+				all.Wait()
+			})
+			if takes == time.Hour && a.asked > 17 { // a page that comes at once is read every two minutes
+				s.judge.broke(nothingSpentUnasked, "the usage page of %s never comes, and it is asked for %d times in half an hour", whose, a.asked)
+			}
+			s.say("the usage page of %s %s, and the reset is used %s times", whose, words, a.used())
+			m.leaves()
+		}
+	}},
 	{"he-uses-a-saved-reset-himself", virtual, func(s *Stage) {
 		s.byHand([]hand{
 			{words: "the week is used up", commands: "a", hold: &Account{Week: 100}},

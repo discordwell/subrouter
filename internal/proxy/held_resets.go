@@ -180,13 +180,12 @@ func codexResetExpiryDue(entry *codexResetExpiry, count int, now time.Time) bool
 // only logged: it marks nothing and moves no session.
 func (s Server) startCodexResetExpiryRead(ctx context.Context, memory *heldResets, entry *codexResetExpiry, account accounts.Account) {
 	sentAt, timeout := entry.triedAt, memory.timeout
-	client := s.AccountRef.client
 	memory.reads.Add(1)
 	started := s.AccountRef.startBackground(s.Lifecycle, func() {
 		defer memory.reads.Done()
 		readCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		credits, err := accounts.ListRateLimitResetCredits(readCtx, client, account)
+		credits, _, err := s.AccountRef.readCodexCredits(readCtx, account)
 		memory.mu.Lock()
 		entry.inflight = false
 		entry.failed = err != nil

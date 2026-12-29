@@ -111,6 +111,7 @@ func newLab(dir string, ca authority) *Lab {
 			return machine > 0 && t.To == l.machines[machine-1].name && !t.At.After(since) && now.Sub(t.Ends).Abs() < 2*time.Second
 		})
 	}
+	l.startedAt = func(machine int32) time.Time { return l.machines[machine-1].since }
 	l.versions = func() string { return strings.TrimRight(" "+l.whoRuns(), " ") }
 	for i, name := range providers {
 		l.net.names[name] = fmt.Sprintf("192.0.2.%d", i+1)
