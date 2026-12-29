@@ -174,7 +174,7 @@ func livesOnBox(t *testing.T, s *Server, sessionID, box, account string, ago tim
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Front.Save(path); err != nil {
+	if _, err := s.Front.Save(path, true); err != nil {
 		t.Fatal(err)
 	}
 }

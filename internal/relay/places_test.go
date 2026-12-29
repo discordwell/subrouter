@@ -57,7 +57,7 @@ func TestPlacesAreKeptWhereTheBuildBeforeLooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := named(t, "a", "b")
-	if _, err := f.Save(path); err != nil || f.lives("s") != "b" || f.Places()["claude:s"].Account != "x" || f.lives("cold") != "" {
+	if _, err := f.Save(path, true); err != nil || f.lives("s") != "b" || f.Places()["claude:s"].Account != "x" || f.lives("cold") != "" {
 		t.Fatal("what the build before kept is not found:", f.Places(), err)
 	}
 	f.places.set(chat("s"), place{box: "a", account: "y"})
@@ -65,7 +65,7 @@ func TestPlacesAreKeptWhereTheBuildBeforeLooks(t *testing.T) {
 	f.places.set(placeKey{agent: "claude", session: "s", pin: "p"}, place{box: "b", account: "p"})
 	f.places.set(chat("own"), place{box: ThisMachine, account: "m"})
 	f.places.set(chat("haiku"), place{box: "b", account: "z", small: true})
-	_, _ = f.Save(path)
+	_, _ = f.Save(path, true)
 	for file, want := range map[string]map[string]string{
 		path:        {"claude:s": "y"},
 		beside("b"): {"claude:s:agent-7": "z", "claude:haiku": "z"},
@@ -82,7 +82,7 @@ func TestPlacesAreKeptWhereTheBuildBeforeLooks(t *testing.T) {
 	}
 	// A chat that only ever used a small model still goes where such a turn takes it.
 	after := named(t, "a", "b")
-	_, _ = after.Save(path)
+	_, _ = after.Save(path, true)
 	after.places.set(chat("haiku"), place{box: "a", small: true})
 	if after.lives("haiku") != "a" {
 		t.Error("after a restart a chat on a small model stays on b, with each turn answered by a")
@@ -90,7 +90,7 @@ func TestPlacesAreKeptWhereTheBuildBeforeLooks(t *testing.T) {
 	// A torn file costs what stood in it and nothing else.
 	_ = os.WriteFile(beside("b"), []byte(`{"claude:`), 0o600)
 	next := named(t, "a", "b")
-	if _, err := next.Save(path); err == nil || next.lives("s") != "a" {
+	if _, err := next.Save(path, true); err == nil || next.lives("s") != "a" {
 		t.Error("a torn file beside it:", next.Places(), err)
 	}
 	if len(onFile(t, beside("b"))) != 0 {
@@ -119,7 +119,7 @@ func TestTwoFrontsAgreeInEveryOrder(t *testing.T) {
 			note := func(f *Front, session, box string) func() {
 				return func() { f.places.set(chat(session), place{box: box}); later[session] = box }
 			}
-			save := func(f *Front) func() { return func() { _, _ = f.Save(path) } }
+			save := func(f *Front) func() { return func() { _, _ = f.Save(path, true) } }
 			for _, step := range order {
 				[steps]func(){note(older, "s", "a"), note(next, "s", "b"), note(older, "s", "c"), save(older), save(next)}[step]()
 				time.Sleep(time.Second)
@@ -134,7 +134,7 @@ func TestTwoFrontsAgreeInEveryOrder(t *testing.T) {
 				}
 			}
 			save(older)()
-			if wrote, err := next.Save(path); wrote || err != nil || fmt.Sprint(older.places.warm()) != fmt.Sprint(next.places.warm()) {
+			if wrote, err := next.Save(path, true); wrote || err != nil || fmt.Sprint(older.places.warm()) != fmt.Sprint(next.places.warm()) {
 				t.Errorf("in the order %v they do not agree: %v and %v (%v)", order, older.Places(), next.Places(), err)
 			}
 		})
@@ -153,10 +153,10 @@ func TestAPlaceBelongsToABoxAndNotToARank(t *testing.T) {
 	for _, box := range []string{"a", "b", "c"} {
 		was.places.set(chat("on-"+box), place{box: box})
 	}
-	_, _ = was.Save(path)
+	_, _ = was.Save(path, true)
 	for _, list := range [][]string{{"b", "c"}, {"c", "b", "a"}, {"a"}} {
 		f := named(t, list...)
-		_, _ = f.Save(path)
+		_, _ = f.Save(path, true)
 		for _, box := range []string{"a", "b", "c"} {
 			if got := f.lives("on-" + box); got != box {
 				t.Errorf("list %v: the chat on %s is on %q", list, box, got)
@@ -202,6 +202,41 @@ func TestAnUpdateForgetsNothing(t *testing.T) {
 			}
 		}
 	})
+}
+
+// On 2026-12-28 these files were written 235 times in ten minutes, and each time a Mac's disk
+// wrote out all that it held, twice. Whoever starts after a crash still finds each chat on its
+// box, and knows nearly to the minute how old its cache is.
+func TestTheFilesAreLeftAloneWhileChatsOnlyGoOn(t *testing.T) {
+	inWorld(t, "here a b", func(w *world) {
+		path := filepath.Join(w.TempDir(), "peer-holds.json")
+		w.f.Keep(path)
+		w.livesOn("s", "a")
+		time.Sleep(saveEvery + second)
+		last, writes := onDisk(path), 0
+		for range 10 * 60 {
+			time.Sleep(second)
+			w.f.places.touch(chat("s"), "a")
+			if now := onDisk(path); !os.SameFile(last, now) {
+				last, writes = now, writes+1
+			}
+		}
+		if writes == 0 || writes > 10 {
+			t.Errorf("a chat that goes on for ten minutes has its file written %d times", writes)
+		}
+		w.livesOn("new", "a")
+		time.Sleep(saveEvery + second)
+		crashed := named(t, "a", "b")
+		_, _ = crashed.Save(path, false)
+		if ago := time.Since(crashed.Places()["claude:s"].Used); crashed.lives("s") != "a" || crashed.lives("new") != "a" || ago > timesEvery+2*saveEvery {
+			t.Errorf("after a crash one chat is on %q, answered %v ago, and the one that had just begun on %q", crashed.lives("s"), ago, crashed.lives("new"))
+		}
+	})
+}
+
+func onDisk(path string) os.FileInfo {
+	file, _ := os.Stat(path)
+	return file
 }
 
 // A restart of this machine, or an outage of its own, never counts against a box. An
