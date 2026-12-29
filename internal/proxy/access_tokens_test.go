@@ -137,8 +137,8 @@ func comeIn(t *testing.T, daemon string, socket bool, headers map[string]string)
 	return response.StatusCode, response.Header
 }
 
-// The log says by name who paid for a turn, who gave a command, by whichever of four gates, and who was refused, also after their token
-// has ended. It says of nobody that they were refused who was served, and it has no token in it.
+// The log says by name who paid for a turn, who gave a command, by whichever of four gates, and who was refused, once and also after their
+// token has ended. It says of nobody that they were refused who was served, and it has no token in it.
 func TestTheLogNamesWhoCame(t *testing.T) {
 	const near, far = "100.64.0.9:5555", "203.0.113.9:5555"
 	server, tokens := membershipPoolServer(t, mustParseURL(t, "https://provider.test"))

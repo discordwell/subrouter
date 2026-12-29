@@ -191,7 +191,7 @@ func TestWhatThePageSaysOfTheOtherProviders(t *testing.T) {
 // A renewal waits for whoever adds or removes an account at that moment, or it would write the login of one that is gone. And the login
 // of the person's own Kimi is neither served nor renewed, though it lies where a store looks. A key and a login of one name are two.
 func TestTheLoginsOfKimiAndGrok(t *testing.T) {
-	for _, pointer := range []bool{false, true} {
+	for _, pointer := range []bool{false, true} { // a store may be handed over as itself or as a pointer
 		root := t.TempDir()
 		own := filepath.Join(root, "credentials", "kimi-code.json")
 		const its = `{"access_token":"own","refresh_token":"own","expires_at":1}`
