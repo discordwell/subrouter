@@ -590,6 +590,9 @@ type codexClaimFake struct {
 	byAuth   map[string]string
 	consumes int
 	served   []string
+	// requests are the turns that came, and answer, when set, answers them.
+	requests []upstreamRequest
+	answer   http.HandlerFunc
 	// consumeStatus, when set, answers a consume with that status and consumeBody
 	// instead.
 	consumeStatus int
@@ -615,6 +618,13 @@ type codexClaimFake struct {
 	server      Server
 	proxy       *httptest.Server
 	logs        *syncBuffer
+}
+
+// upstreamRequest is a turn as the provider got it.
+type upstreamRequest struct {
+	account, path string
+	header        http.Header
+	body          []byte
 }
 
 func newCodexClaimFake(t *testing.T, held map[string]*codexClaimAccount) *codexClaimFake {
@@ -817,18 +827,24 @@ func (f *codexClaimFake) turn(w http.ResponseWriter, r *http.Request) {
 				[]byte(`{"type":"error","error":{"type":"usage_limit_reached","message":"The usage limit has been reached","resets_in_seconds":518400}}`))
 		}
 	}
+	body, _ := io.ReadAll(r.Body)
 	status := "200"
 	if spent() {
 		status = "429"
 	}
 	f.mu.Lock()
 	f.served = append(f.served, id+" "+status)
+	f.requests = append(f.requests, upstreamRequest{id, r.URL.Path, r.Header.Clone(), body})
+	answer := f.answer
 	f.mu.Unlock()
+	if answer != nil {
+		answer(w, r)
+		return
+	}
 	if status == "429" {
 		codexWall(w, r)
 		return
 	}
-	_, _ = io.Copy(io.Discard, r.Body)
 	codexEgressWriteCompleted(w, id)
 }
 
