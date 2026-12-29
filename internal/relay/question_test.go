@@ -67,6 +67,22 @@ func TestAQuestionWaitsForASlowBoxAndNotForASilentOne(t *testing.T) {
 	}
 }
 
+// A turn asks a silent box again as soon as that is Back, and a process that ends ends each wait. So the turns that waited then asked a
+// box that is off without a pause, until they had all memory (internal/proxy askBoxes, met in the worlds two-boxes on 2026-12-29).
+func TestNoSilentBoxIsBackBecauseThisProcessEnds(t *testing.T) {
+	inOneWorld(t, "here a", nil, func(w *world) {
+		b := w.box("a")
+		b.away(errSilent)
+		if _, err := w.f.Ask(w.Context(), b.Box, "/a-question", []byte("{}")); err == nil || b.Back() == nil {
+			t.Fatalf("a box that is off: %v, and nobody waits for it", err)
+		}
+		w.exit()
+		if b.Back() != nil {
+			t.Error("it is back, though it is off")
+		}
+	})
+}
+
 // draining is a process that leaves for whoever asks on a connection that was open before, and
 // the one after it for a new connection.
 func draining(rw http.ResponseWriter, r *http.Request) {
