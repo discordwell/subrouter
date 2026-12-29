@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/tokencount"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -280,13 +281,13 @@ func (r *AccountRef) claudeCostStore() *claudeCostStore {
 
 // meterClaudeCredit returns the spend recorder for a Claude API key response,
 // or nil when the account is not metered.
-func (s Server) meterClaudeCredit(account accounts.Account) func(model string, usage tokenUsage) {
+func (s Server) meterClaudeCredit(account accounts.Account) func(model string, usage tokencount.Usage) {
 	if s.claudeCosts == nil || accountProviderOrCodex(account) != accounts.ProviderClaude ||
 		account.ID == "" || s.claudeAuthMode(account) != accounts.AuthModeAPIKey {
 		return nil
 	}
 	store, id := s.claudeCosts, account.ID
-	return func(model string, usage tokenUsage) {
+	return func(model string, usage tokencount.Usage) {
 		store.recordSpend(id, claudeAPIListCostUSD(model, usage))
 	}
 }

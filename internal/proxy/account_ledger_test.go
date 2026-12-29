@@ -17,6 +17,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/internal/ledger"
+	"github.com/discordwell/subrouter/internal/tokencount"
 )
 
 // ledgerWorld is a daemon's folder of records, with one account.
@@ -59,7 +60,7 @@ func (w *ledgerWorld) claim(at float64, kind accounts.ResetKind) {
 // work is turns with a million tokens of new input in an hour.
 func (w *ledgerWorld) work(hour, millions int) {
 	w.turns = append(w.turns, TokenUsageRow{Hour: w.hours(float64(hour)).Format(time.RFC3339), Provider: w.of.Provider, AccountID: w.of.Account,
-		Model: "gpt-6.3-astra", Client: "laptop", Requests: 1, InputTokens: int64(millions) * 1e6})
+		Model: "gpt-6.3-astra", Client: "laptop", Requests: 1, Usage: tokencount.Usage{InputTokens: int64(millions) * 1e6}})
 }
 
 // daemon starts a daemon on the folder at an hour, on what was read and done by then.

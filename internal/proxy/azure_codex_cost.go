@@ -1,8 +1,6 @@
 package proxy
 
 import (
-	"bufio"
-	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,6 +10,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/ledger"
+	"github.com/discordwell/subrouter/internal/tokencount"
 )
 
 // azureCodexUsage holds the token counts an Azure Responses reply reports.
@@ -23,10 +22,6 @@ type azureCodexUsage struct {
 	CacheWriteTokens int `json:"cache_write_tokens"`
 	OutputTokens     int `json:"output_tokens"`
 	ReasoningTokens  int `json:"reasoning_tokens"`
-}
-
-func (u azureCodexUsage) empty() bool {
-	return u.InputTokens == 0 && u.OutputTokens == 0 && u.CachedTokens == 0
 }
 
 // costUSD prices one request. Tokens read from the cache and written to it are
@@ -70,117 +65,8 @@ func appendAzureCodexCostRecord(path string, record azureCodexCostRecord) {
 	_, _ = file.Write(append(line, '\n'))
 }
 
-// azureCodexUsageFromBody reads usage out of a Responses reply in either shape:
-// a plain JSON response, or the final response object of an SSE stream.
-func azureCodexUsageFromBody(body []byte) (azureCodexUsage, string, bool) {
-	if usage, model, ok := azureCodexUsageFromJSON(body); ok {
-		return usage, model, true
-	}
-	var usage azureCodexUsage
-	var model string
-	found := false
-	scanner := bufio.NewScanner(bytes.NewReader(body))
-	scanner.Buffer(make([]byte, 0, 64<<10), azureCodexUsageMaxLineBytes)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if payload == "" || payload == "[DONE]" {
-			continue
-		}
-		if lineUsage, lineModel, ok := azureCodexUsageFromJSON([]byte(payload)); ok {
-			usage, model, found = lineUsage, lineModel, true
-		}
-	}
-	return usage, model, found
-}
-
-// azureCodexUsageMaxLineBytes bounds one SSE line. A Responses stream carries
-// whole assistant messages in single events, so the default scanner limit is
-// too small, but an unbounded one would let a broken stream grow without end.
-const azureCodexUsageMaxLineBytes = 8 << 20
-
-func azureCodexUsageFromJSON(body []byte) (azureCodexUsage, string, bool) {
-	var payload struct {
-		Object   string `json:"object"`
-		Model    string `json:"model"`
-		Response *struct {
-			Model string `json:"model"`
-			Usage *struct {
-				InputTokens        int `json:"input_tokens"`
-				OutputTokens       int `json:"output_tokens"`
-				InputTokensDetails struct {
-					CachedTokens     int `json:"cached_tokens"`
-					CacheWriteTokens int `json:"cache_write_tokens"`
-				} `json:"input_tokens_details"`
-				OutputTokensDetails struct {
-					ReasoningTokens int `json:"reasoning_tokens"`
-				} `json:"output_tokens_details"`
-			} `json:"usage"`
-		} `json:"response"`
-		Usage *struct {
-			InputTokens        int `json:"input_tokens"`
-			OutputTokens       int `json:"output_tokens"`
-			InputTokensDetails struct {
-				CachedTokens     int `json:"cached_tokens"`
-				CacheWriteTokens int `json:"cache_write_tokens"`
-			} `json:"input_tokens_details"`
-			OutputTokensDetails struct {
-				ReasoningTokens int `json:"reasoning_tokens"`
-			} `json:"output_tokens_details"`
-		} `json:"usage"`
-	}
-	if json.Unmarshal(body, &payload) != nil {
-		return azureCodexUsage{}, "", false
-	}
-	model := payload.Model
-	usage := payload.Usage
-	if payload.Response != nil {
-		if payload.Response.Model != "" {
-			model = payload.Response.Model
-		}
-		if payload.Response.Usage != nil {
-			usage = payload.Response.Usage
-		}
-	}
-	if usage == nil {
-		return azureCodexUsage{}, "", false
-	}
-	result := azureCodexUsage{
-		InputTokens:      usage.InputTokens,
-		CachedTokens:     usage.InputTokensDetails.CachedTokens,
-		CacheWriteTokens: usage.InputTokensDetails.CacheWriteTokens,
-		OutputTokens:     usage.OutputTokens,
-		ReasoningTokens:  usage.OutputTokensDetails.ReasoningTokens,
-	}
-	if result.empty() {
-		return azureCodexUsage{}, "", false
-	}
-	return result, model, true
-}
-
-// azureCodexCostBody wraps an Azure response body so usage is recorded when the
-// response finishes, whichever path streams it. It buffers only the tail
-// because the usage block arrives in the final event, so a long stream costs a
-// bounded amount of memory rather than a copy of the whole conversation.
-type azureCodexCostBody struct {
-	inner    io.ReadCloser
-	tail     []byte
-	record   azureCodexCostRecord
-	path     string
-	started  time.Time
-	now      func() time.Time
-	once     sync.Once
-	maxBytes int
-}
-
-// azureCodexCostTailBytes is how much of the end of a response is kept for
-// usage parsing. The final SSE event of a Responses stream carries the whole
-// response object, including the input it echoes back, so this is generous.
-const azureCodexCostTailBytes = 512 << 10
-
+// newAzureCodexCostBody records an Azure answer in the cost log at path once it is over, whichever
+// path streams it, also when the client hung up early: a dropped stream still cost money.
 func newAzureCodexCostBody(inner io.ReadCloser, path string, record azureCodexCostRecord, now func() time.Time) io.ReadCloser {
 	if strings.TrimSpace(path) == "" {
 		return inner
@@ -188,58 +74,27 @@ func newAzureCodexCostBody(inner io.ReadCloser, path string, record azureCodexCo
 	if now == nil {
 		now = time.Now
 	}
-	return &azureCodexCostBody{
-		inner:    inner,
-		record:   record,
-		path:     path,
-		started:  now(),
-		now:      now,
-		maxBytes: azureCodexCostTailBytes,
-	}
-}
-
-func (b *azureCodexCostBody) Read(p []byte) (int, error) {
-	n, err := b.inner.Read(p)
-	if n > 0 {
-		b.appendTail(p[:n])
-	}
-	if err == io.EOF {
-		b.finish()
-	}
-	return n, err
-}
-
-func (b *azureCodexCostBody) appendTail(chunk []byte) {
-	b.tail = append(b.tail, chunk...)
-	if len(b.tail) > b.maxBytes {
-		b.tail = b.tail[len(b.tail)-b.maxBytes:]
-	}
-}
-
-func (b *azureCodexCostBody) Close() error {
-	err := b.inner.Close()
-	b.finish()
-	return err
-}
-
-// finish records the request once, whether the reader hit EOF or the client
-// hung up early. A dropped stream still cost money on the provider side.
-func (b *azureCodexCostBody) finish() {
-	b.once.Do(func() {
-		record := b.record
-		record.Timestamp = b.now().UTC().Format(time.RFC3339)
-		record.DurationMs = b.now().Sub(b.started).Milliseconds()
-		if usage, model, ok := azureCodexUsageFromBody(b.tail); ok {
-			record.Usage = usage
-			if model != "" {
-				record.Deployment = model
+	started := now()
+	return newTokenUsageBody(inner, "", func(answer tokencount.Answer, _, _ time.Time) {
+		record.Timestamp = now().UTC().Format(time.RFC3339)
+		record.DurationMs = now().Sub(started).Milliseconds()
+		if answer.Known {
+			record.Usage = azureCodexUsage{
+				InputTokens:      int(answer.InputTokens),
+				CachedTokens:     int(answer.CachedInputTokens),
+				CacheWriteTokens: int(answer.CacheWriteInputTokens),
+				OutputTokens:     int(answer.OutputTokens),
+				ReasoningTokens:  int(answer.ReasoningOutputTokens),
+			}
+			if answer.Model != "" {
+				record.Deployment = answer.Model
 			}
 		}
 		// A deployment has any name that its owner gave it. Then the price is that of the model that was asked for.
 		if record.CostUSD = record.Usage.costUSD(record.Deployment); record.CostUSD == 0 {
 			record.CostUSD = record.Usage.costUSD(record.Model)
 		}
-		appendAzureCodexCostRecord(b.path, record)
+		appendAzureCodexCostRecord(path, record)
 	})
 }
 

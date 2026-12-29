@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/tokencount"
 )
 
 // PATCHES §119: the recorder splits cache writes by lifetime, labels fast
@@ -24,18 +25,18 @@ type rebuildTurn struct {
 	// took is how long the turn ran; it was sent that long before it
 	// finished.
 	took  time.Duration
-	usage tokenUsage
+	usage tokencount.Usage
 }
 
 var (
 	// warmTurn read the cache it found.
-	warmTurn = tokenUsage{InputTokens: 5110, CachedInputTokens: 5000, CacheWriteInputTokens: 100,
+	warmTurn = tokencount.Usage{InputTokens: 5110, CachedInputTokens: 5000, CacheWriteInputTokens: 100,
 		CacheWrite1hInputTokens: 100, OutputTokens: 50, AnthropicShaped: true}
 	// rebuildHour wrote most of its prompt again, as 1-hour entries.
-	rebuildHour = tokenUsage{InputTokens: 5110, CachedInputTokens: 100, CacheWriteInputTokens: 5000,
+	rebuildHour = tokencount.Usage{InputTokens: 5110, CachedInputTokens: 100, CacheWriteInputTokens: 5000,
 		CacheWrite1hInputTokens: 5000, OutputTokens: 50, AnthropicShaped: true}
 	// rebuildFive wrote it again as 5-minute entries only.
-	rebuildFive = tokenUsage{InputTokens: 5110, CachedInputTokens: 100, CacheWriteInputTokens: 5000,
+	rebuildFive = tokencount.Usage{InputTokens: 5110, CachedInputTokens: 100, CacheWriteInputTokens: 5000,
 		CacheWrite5mInputTokens: 5000, OutputTokens: 50, AnthropicShaped: true}
 )
 
@@ -125,7 +126,7 @@ func TestTokenUsageNamesEachRebuildCause(t *testing.T) {
 			want:  "model"},
 		{name: "a fast-mode turn of a standard thread", session: "s",
 			turns: []rebuildTurn{warm(0), {account: "acct-a", served: opus, requested: opus, after: time.Minute,
-				usage: func() tokenUsage { u := rebuildHour; u.Fast = true; return u }()}},
+				usage: func() tokencount.Usage { u := rebuildHour; u.Fast = true; return u }()}},
 			want: "other"},
 	}
 	for _, test := range tests {
@@ -169,7 +170,7 @@ func TestTokenUsageNamesEachRebuildCause(t *testing.T) {
 func TestTokenUsageCountsNoRebuildOutsideAnthropicUsage(t *testing.T) {
 	recorder, _ := newTestTokenUsageRecorder("")
 	turn := tokenUsageTurn{sessionKey: tokenUsageSessionKey(accounts.ProviderCodex, "codex", "s"), requestedModel: "gpt-6.2-sol"}
-	codex := tokenUsage{InputTokens: 900, CachedInputTokens: 100, CacheWriteInputTokens: 800, OutputTokens: 5}
+	codex := tokencount.Usage{InputTokens: 900, CachedInputTokens: 100, CacheWriteInputTokens: 800, OutputTokens: 5}
 	recorder.recordTurn("codex", "acct-a", "gpt-6.2-sol", "c", codex, true, turn)
 	recorder.recordTurn("claude", "acct-b", "claude-opus-5-5", "c", rebuildHour, false, turn)
 	if causes, _ := rebuildTotals(t, recorder); len(causes) != 0 {

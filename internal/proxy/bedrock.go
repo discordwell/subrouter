@@ -23,6 +23,7 @@ import (
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 
 	"github.com/discordwell/subrouter/internal/models"
+	"github.com/discordwell/subrouter/internal/tokencount"
 )
 
 // BedrockConfig configures the Bedrock signing gateway. When enabled, requests
@@ -1118,17 +1119,14 @@ func transcodeBedrockToSSE(w io.Writer, src io.Reader, logger *slog.Logger, bedr
 func transcodeBedrockToSSESince(w io.Writer, src io.Reader, logger *slog.Logger, bedrockSource, region string, started time.Time, commitReason string, commitAt time.Duration) bedrockStreamResult {
 	flusher, _ := w.(http.Flusher)
 	var scanner bedrockFrameScanner
+	var used tokencount.Reader
 	var result bedrockStreamResult
 	eventsForwarded := 0
-	// output_tokens_so_far is always 0 mid-stream (usage arrives in the final
-	// message_delta), so the death logs also count visible progress directly.
+	// output_tokens_so_far says nothing mid-stream (the output is counted in the
+	// final message_delta), so the death logs also count visible progress directly.
 	contentDeltasForwarded := 0
 	sawTextBlock := false
 	exceptionHandled := false
-	finalize := func() bedrockStreamResult {
-		result.HaveUsage = result.HaveUsage && !result.Usage.empty()
-		return result
-	}
 	writeErrorEvent := func(errorType, message string) {
 		payload, _ := json.Marshal(map[string]any{
 			"type": "error",
@@ -1167,27 +1165,13 @@ func transcodeBedrockToSSESince(w io.Writer, src io.Reader, logger *slog.Logger,
 		}
 		inner := frame.payload
 		var ev struct {
-			Type    string `json:"type"`
-			Message struct {
-				Usage bedrockUsage `json:"usage"`
-			} `json:"message"`
-			Usage bedrockUsage `json:"usage"`
+			Type string `json:"type"`
 		}
 		_ = json.Unmarshal(inner, &ev)
 		switch ev.Type {
-		case "message_start":
-			result.Usage.InputTokens = ev.Message.Usage.InputTokens
-			result.Usage.CacheReadTokens = ev.Message.Usage.CacheReadTokens
-			result.Usage.CacheWriteTokens = ev.Message.Usage.CacheWriteTokens
-			// Without the per-TTL split the cost log prices every write at
-			// the 5m rate, understating 1h writes by 1.6x.
-			result.Usage.CacheCreation = ev.Message.Usage.CacheCreation
-			result.HaveUsage = true
-		case "message_delta":
-			if ev.Usage.OutputTokens > 0 {
-				result.Usage.OutputTokens = ev.Usage.OutputTokens
-				result.HaveUsage = true
-			}
+		case "message_start", "message_delta":
+			used.Event(inner)
+			result.Usage, result.HaveUsage = bedrockUsageOf(used.Answer())
 		case "message_stop":
 			result.SawMessageStop = true
 		case "content_block_delta":
@@ -1228,7 +1212,7 @@ func transcodeBedrockToSSESince(w io.Writer, src io.Reader, logger *slog.Logger,
 		if n > 0 {
 			scanner.feed(buf[:n], emit)
 			if exceptionHandled {
-				return finalize()
+				return result
 			}
 		}
 		if readErr != nil {
@@ -1254,7 +1238,7 @@ func transcodeBedrockToSSESince(w io.Writer, src io.Reader, logger *slog.Logger,
 			break
 		}
 	}
-	return finalize()
+	return result
 }
 
 // bedrockFrameScanner parses AWS event-stream frames incrementally and yields

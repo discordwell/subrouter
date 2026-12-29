@@ -10,6 +10,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/ledger"
 	"github.com/discordwell/subrouter/internal/models"
+	"github.com/discordwell/subrouter/internal/tokencount"
 )
 
 // Tokenomics (PATCHES §119): on each of this daemon's own usage-status rows,
@@ -89,14 +90,13 @@ func (t TokenomicsTokens) ledger() ledger.Tokens {
 func (t TokenomicsTokens) zero() bool { return t == TokenomicsTokens{} }
 
 // tokenomicsTokensOf splits one model's summed counts by kind.
-func tokenomicsTokensOf(counts tokenUsageCounts) TokenomicsTokens {
-	write := counts.CacheWriteInputTokens
+func tokenomicsTokensOf(counts tokencount.Usage) TokenomicsTokens {
 	return TokenomicsTokens{
-		UncachedInput:     max(counts.InputTokens-counts.CachedInputTokens-write, 0),
+		UncachedInput:     counts.NewInputTokens(),
 		CacheRead:         counts.CachedInputTokens,
 		CacheWrite5m:      counts.CacheWrite5mInputTokens,
 		CacheWrite1h:      counts.CacheWrite1hInputTokens,
-		CacheWriteUnsplit: max(write-counts.CacheWrite5mInputTokens-counts.CacheWrite1hInputTokens, 0),
+		CacheWriteUnsplit: max(counts.CacheWriteInputTokens-counts.CacheWrite5mInputTokens-counts.CacheWrite1hInputTokens, 0),
 		Output:            counts.OutputTokens,
 		ReasoningOutput:   counts.ReasoningOutputTokens,
 	}
@@ -194,23 +194,23 @@ func tokenomicsOf(rows []TokenUsageRow, keys []tokenomicsAccount, history *Usage
 		froms[i] = now.Add(-window.length).Truncate(time.Hour)
 	}
 	// Per account, per window, the counts of each model label.
-	sums := make(map[tokenomicsAccount][]map[string]tokenUsageCounts, len(keys))
+	sums := make(map[tokenomicsAccount][]map[string]TokenUsageRow, len(keys))
 	for _, key := range keys {
-		sums[key] = make([]map[string]tokenUsageCounts, len(tokenomicsWindows))
+		sums[key] = make([]map[string]TokenUsageRow, len(tokenomicsWindows))
 		for i := range tokenomicsWindows {
-			sums[key][i] = map[string]tokenUsageCounts{}
+			sums[key][i] = map[string]TokenUsageRow{}
 		}
 	}
 	for _, row := range rows {
 		windows, own := sums[tokenomicsAccount{row.Provider, row.AccountID}]
-		rowKey, counts, ok := tokenUsageKeyForRow(row)
+		rowKey, ok := row.key()
 		if !own || !ok {
 			continue
 		}
 		for i, from := range froms {
 			if rowKey.Hour >= from.Unix() {
 				total := windows[i][row.Model]
-				total.add(counts)
+				total.add(row)
 				windows[i][row.Model] = total
 			}
 		}
@@ -229,7 +229,7 @@ func tokenomicsOf(rows []TokenUsageRow, keys []tokenomicsAccount, history *Usage
 
 // tokenomicsWindowOf is one window from its models' counts and the account's
 // meter series, none with the history off.
-func tokenomicsWindowOf(byModel map[string]tokenUsageCounts, series []usageAccountSeries, from, to time.Time) TokenomicsWindow {
+func tokenomicsWindowOf(byModel map[string]TokenUsageRow, series []usageAccountSeries, from, to time.Time) TokenomicsWindow {
 	window := TokenomicsWindow{
 		From: from, To: to,
 		Rebuilds:       map[string]TokenomicsRebuild{},
@@ -241,7 +241,7 @@ func tokenomicsWindowOf(byModel map[string]tokenUsageCounts, series []usageAccou
 	for model, counts := range byModel {
 		window.Requests += counts.Requests
 		window.RequestsWithoutUsage += counts.RequestsWithoutUsage
-		entry := TokenomicsModel{Model: model, Requests: counts.Requests, Tokens: tokenomicsTokensOf(counts)}
+		entry := TokenomicsModel{Model: model, Requests: counts.Requests, Tokens: tokenomicsTokensOf(counts.Usage)}
 		window.Tokens.add(entry.Tokens)
 		for cause, requests := range counts.CacheRebuilds {
 			total := window.Rebuilds[cause]

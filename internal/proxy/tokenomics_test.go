@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/tokencount"
 )
 
 // PATCHES §119: the tokenomics block on each own usage-status row.
@@ -69,7 +70,7 @@ func specUSD(uncached, read, write, output, total float64) map[string]float64 {
 func TestTokenomicsSumsAnAccountsTokensAtListPrices(t *testing.T) {
 	now := time.Date(2026, 11, 30, 5, 34, 42, 0, time.UTC)
 	recorder, clock := newTestTokenUsageRecorder("")
-	record := func(ago time.Duration, account, model, session string, usage tokenUsage, ok bool) {
+	record := func(ago time.Duration, account, model, session string, usage tokencount.Usage, ok bool) {
 		clock.now = now.Add(-ago)
 		key := ""
 		if session != "" {
@@ -79,16 +80,16 @@ func TestTokenomicsSumsAnAccountsTokensAtListPrices(t *testing.T) {
 			tokenUsageTurn{sessionKey: key, sessionModel: "fable", requestedModel: model})
 	}
 	// Input is normalized: uncached + read + write.
-	record(2*time.Hour, "acct-a", "claude-fable-5-2", "s1", tokenUsage{InputTokens: 1000 + 2_000_000 + 600_000, CachedInputTokens: 2_000_000,
+	record(2*time.Hour, "acct-a", "claude-fable-5-2", "s1", tokencount.Usage{InputTokens: 1000 + 2_000_000 + 600_000, CachedInputTokens: 2_000_000,
 		CacheWriteInputTokens: 600_000, CacheWrite5mInputTokens: 100_000, CacheWrite1hInputTokens: 400_000, OutputTokens: 50_000, AnthropicShaped: true}, true)
-	record(2*time.Hour, "acct-a", "claude-fable-5-2", "s2", tokenUsage{InputTokens: 10 + 1_000_000, CacheWriteInputTokens: 1_000_000,
+	record(2*time.Hour, "acct-a", "claude-fable-5-2", "s2", tokencount.Usage{InputTokens: 10 + 1_000_000, CacheWriteInputTokens: 1_000_000,
 		CacheWrite1hInputTokens: 1_000_000, OutputTokens: 1000, AnthropicShaped: true}, true)
-	record(time.Hour, "acct-a", "claude-fable-5-2", "", tokenUsage{}, false)
-	record(3*time.Hour, "acct-a", "claude-opus-5-5", "", tokenUsage{InputTokens: 100, OutputTokens: 10_000, AnthropicShaped: true, Fast: true}, true)
-	record(time.Hour, "acct-a", "claude-fable-99", "", tokenUsage{OutputTokens: 7, AnthropicShaped: true}, true)
-	record(30*time.Hour, "acct-a", "claude-opus-5-5", "", tokenUsage{InputTokens: 1_000_000, AnthropicShaped: true}, true)
-	record(8*24*time.Hour, "acct-a", "claude-haiku-4-5", "", tokenUsage{InputTokens: 1_000_000, AnthropicShaped: true}, true)
-	record(time.Hour, "acct-b", "claude-opus-5-5", "", tokenUsage{InputTokens: 5_000_000, AnthropicShaped: true}, true)
+	record(time.Hour, "acct-a", "claude-fable-5-2", "", tokencount.Usage{}, false)
+	record(3*time.Hour, "acct-a", "claude-opus-5-5", "", tokencount.Usage{InputTokens: 100, OutputTokens: 10_000, AnthropicShaped: true, Fast: true}, true)
+	record(time.Hour, "acct-a", "claude-fable-99", "", tokencount.Usage{OutputTokens: 7, AnthropicShaped: true}, true)
+	record(30*time.Hour, "acct-a", "claude-opus-5-5", "", tokencount.Usage{InputTokens: 1_000_000, AnthropicShaped: true}, true)
+	record(8*24*time.Hour, "acct-a", "claude-haiku-4-5", "", tokencount.Usage{InputTokens: 1_000_000, AnthropicShaped: true}, true)
+	record(time.Hour, "acct-b", "claude-opus-5-5", "", tokencount.Usage{InputTokens: 5_000_000, AnthropicShaped: true}, true)
 	clock.now = now
 
 	h := burnHistory(t, now)
@@ -225,7 +226,7 @@ func TestUsageStatusCarriesEachOwnAccountsTokenomics(t *testing.T) {
 		}))
 
 	recorder, clock := newTestTokenUsageRecorder("")
-	codexTurn := tokenUsage{InputTokens: 1000, CachedInputTokens: 600, OutputTokens: 50, ReasoningOutputTokens: 20}
+	codexTurn := tokencount.Usage{InputTokens: 1000, CachedInputTokens: 600, OutputTokens: 50, ReasoningOutputTokens: 20}
 	record := func(at time.Time) {
 		clock.now = at
 		recorder.recordTurn("codex", "acct-a@example.com", "gpt-next", "c", codexTurn, true, tokenUsageTurn{})

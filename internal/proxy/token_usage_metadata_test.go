@@ -1,18 +1,21 @@
 package proxy
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/tokencount"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/gorilla/websocket"
 )
@@ -87,7 +90,7 @@ func tokenUsageSwitchTotals(t *testing.T, recorder *TokenUsageRecorder) (switche
 func TestTokenUsageSwitchCountsSessionAccountMoves(t *testing.T) {
 	recorder, clock := newTestTokenUsageRecorder("")
 	turn := func(account, placed string, input, cached int64) {
-		recorder.recordTurn("claude", account, "claude-opus-4-5", "c", tokenUsage{InputTokens: input, CachedInputTokens: cached}, true,
+		recorder.recordTurn("claude", account, "claude-opus-4-5", "c", tokencount.Usage{InputTokens: input, CachedInputTokens: cached}, true,
 			tokenUsageTurn{sessionKey: tokenUsageSessionKey(accounts.ProviderClaude, "claude", "s1"), sessionModel: "opus", placedAccountID: placed})
 	}
 	turn("acct-a", "acct-a", 100, 0)   // first turn: nothing to lose
@@ -97,9 +100,9 @@ func TestTokenUsageSwitchCountsSessionAccountMoves(t *testing.T) {
 	turn("acct-a", "acct-a", 450, 400) // acct-a's cache is still warm
 	clock.now = clock.now.Add(2 * time.Hour)
 	turn("acct-d", "acct-d", 500, 0) // every cache is past its lifetime
-	recorder.recordTurn("claude", "acct-a", "claude-opus-4-5", "c", tokenUsage{InputTokens: 7}, true,
+	recorder.recordTurn("claude", "acct-a", "claude-opus-4-5", "c", tokencount.Usage{InputTokens: 7}, true,
 		tokenUsageTurn{sessionKey: tokenUsageSessionKey(accounts.ProviderClaude, "claude", "s2"), sessionModel: "opus"})
-	recorder.recordTurn("claude", "acct-a", "claude-opus-4-5", "c", tokenUsage{}, false, tokenUsageTurn{errorStatus: 429})
+	recorder.recordTurn("claude", "acct-a", "claude-opus-4-5", "c", tokencount.Usage{}, false, tokenUsageTurn{errorStatus: 429})
 	if switches, cold, inRequest := tokenUsageSwitchTotals(t, recorder); switches != 2 || cold != 600 || inRequest != 1 {
 		t.Fatalf("switches=%d cold=%d in_request=%d, want 2 600 1", switches, cold, inRequest)
 	}
@@ -112,7 +115,7 @@ func TestTokenUsageSwitchCountsOneFailoverAcrossConcurrentTurns(t *testing.T) {
 	// The failover is from a to b. The second turn on a began before it.
 	for _, account := range []string{"acct-a", "acct-b", "acct-a", "acct-b", "acct-a"} {
 		clock.now = clock.now.Add(time.Second)
-		recorder.recordTurn("codex", account, "gpt-5", "c", tokenUsage{InputTokens: 10}, true,
+		recorder.recordTurn("codex", account, "gpt-5", "c", tokencount.Usage{InputTokens: 10}, true,
 			tokenUsageTurn{sessionKey: tokenUsageSessionKey(accounts.ProviderCodex, "codex", "s1"), sessionModel: "gpt-5"})
 	}
 	if switches, _, _ := tokenUsageSwitchTotals(t, recorder); switches != 1 {
@@ -127,7 +130,7 @@ func TestTokenUsageSwitchIsPerModelAndSkipsFallback(t *testing.T) {
 	recorder, _ := newTestTokenUsageRecorder("")
 	key := tokenUsageSessionKey(accounts.ProviderClaude, "claude", "s1")
 	turn := func(account, model string) {
-		recorder.recordTurn("claude", account, model, "c", tokenUsage{InputTokens: 10}, true,
+		recorder.recordTurn("claude", account, model, "c", tokencount.Usage{InputTokens: 10}, true,
 			tokenUsageTurn{sessionKey: key, sessionModel: model})
 	}
 	for range 3 {
@@ -144,27 +147,34 @@ func TestTokenUsageSwitchIsPerModelAndSkipsFallback(t *testing.T) {
 	}
 }
 
-// sr status shows how long the slowest turns wait for their first token (p95),
-// over what every worker wrote.
-func TestTokenUsageLatencyAggregatesAndEstimatesQuantiles(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "token-usage.jsonl")
-	work := func(turns int, ttfb time.Duration) {
-		worker, _ := newTestTokenUsageRecorder(path)
+// box.py measures a box by the time to the first byte of its turns, which it reads out of this
+// file with bounds of its own.
+func TestABoxIsMeasuredByTheTimesInTheUsageFile(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("no python3 here")
+	}
+	folder := t.TempDir()
+	for ttfb, turns := range map[time.Duration]int{300 * time.Millisecond: 80, 9 * time.Second: 20} {
+		worker := NewTokenUsageRecorder(filepath.Join(folder, "token-usage.jsonl"), nil)
 		for range turns {
-			worker.recordTurn("codex", "acct-a", "gpt-5", "c", tokenUsage{InputTokens: 1}, true, tokenUsageTurn{ttfb: ttfb, ttfbOK: true})
+			worker.recordTurn("codex", "acct-a", "gpt-5", "c", tokencount.Usage{InputTokens: 1}, true, tokenUsageTurn{ttfb: ttfb, ttfbOK: true})
 		}
 		if err := worker.Flush(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	work(90, 300*time.Millisecond)
-	work(10, 9*time.Second)
-	reader, _ := newTestTokenUsageRecorder(path)
-	row := singleTokenUsageRow(t, reader, nil)
-	usual, _ := TokenUsageLatencyQuantileMs(row.TTFBMsBuckets, row.TTFBMsMax, 0.5)
-	slow, _ := TokenUsageLatencyQuantileMs(row.TTFBMsBuckets, row.TTFBMsMax, 0.95)
-	if usual < 300 || usual > 1000 || slow < 5000 || slow > 9000 {
-		t.Fatalf("p50 %d ms and p95 %d ms of 90 turns at 300 ms and 10 at 9 s", usual, slow)
+	measure := exec.Command("python3", "-c", "import json, sys\nsys.path.insert(0, '../../ops/deploy/lightsail')\nimport on_box\non_box.STATE = sys.argv[1]\nprint(json.dumps(on_box.first_byte()))", folder)
+	measure.Env = append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1")
+	out, err := measure.CombinedOutput()
+	if err != nil {
+		t.Fatalf("on_box.py: %v\n%s", err, out)
+	}
+	var box struct {
+		Half, Ninety float64
+		Turns        int
+	}
+	if err := json.Unmarshal(out, &box); err != nil || box.Turns != 100 || box.Half < 0.25 || box.Half > 0.5 || box.Ninety < 8 || box.Ninety > 16 {
+		t.Fatalf("%+v (%v), want half of 100 turns within half a second and nine in ten within 16", box, err)
 	}
 }
 

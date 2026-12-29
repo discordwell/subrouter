@@ -12,6 +12,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/ledger"
 	"github.com/discordwell/subrouter/internal/models"
+	"github.com/discordwell/subrouter/internal/tokencount"
 )
 
 // bedrockUsage holds the token counts reported by a Bedrock/Anthropic response.
@@ -78,18 +79,23 @@ func appendBedrockCostRecord(path string, record bedrockCostRecord) {
 	_, _ = f.Write(append(line, '\n'))
 }
 
+// bedrockUsageOf is what an answer used as the cost log has it, whose input leaves out the cache.
+func bedrockUsageOf(answer tokencount.Answer) (bedrockUsage, bool) {
+	usage := bedrockUsage{
+		InputTokens:      int(answer.NewInputTokens()),
+		OutputTokens:     int(answer.OutputTokens),
+		CacheReadTokens:  int(answer.CachedInputTokens),
+		CacheWriteTokens: int(answer.CacheWriteInputTokens),
+		CacheCreation:    bedrockCacheCreation{Ephemeral5m: int(answer.CacheWrite5mInputTokens), Ephemeral1h: int(answer.CacheWrite1hInputTokens)},
+	}
+	return usage, answer.Known && !usage.empty()
+}
+
 // parseBedrockInvokeUsage extracts usage from a non-streaming /invoke JSON body.
 func parseBedrockInvokeUsage(body []byte) (bedrockUsage, bool) {
-	var payload struct {
-		Usage bedrockUsage `json:"usage"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return bedrockUsage{}, false
-	}
-	if payload.Usage.empty() {
-		return bedrockUsage{}, false
-	}
-	return payload.Usage, true
+	var reader tokencount.Reader
+	reader.Event(body)
+	return bedrockUsageOf(reader.Answer())
 }
 
 // bedrockStreamUsageWriter is an io.Writer that parses the AWS event-stream
@@ -97,9 +103,8 @@ func parseBedrockInvokeUsage(body []byte) (bedrockUsage, bool) {
 // altering the bytes forwarded to the client. All errors are swallowed so a
 // malformed frame never disrupts the proxied stream.
 type bedrockStreamUsageWriter struct {
-	buf   []byte
-	usage bedrockUsage
-	got   bool
+	buf    []byte
+	reader tokencount.Reader
 }
 
 func newBedrockStreamUsageWriter() *bedrockStreamUsageWriter {
@@ -143,39 +148,13 @@ func (p *bedrockStreamUsageWriter) parsePayload(payload []byte) {
 	if err := json.Unmarshal(payload, &wrapper); err != nil || wrapper.Bytes == "" {
 		return
 	}
-	decoded, err := base64.StdEncoding.DecodeString(wrapper.Bytes)
-	if err != nil {
-		return
-	}
-	var event struct {
-		Type    string `json:"type"`
-		Message struct {
-			Usage bedrockUsage `json:"usage"`
-		} `json:"message"`
-		Usage bedrockUsage `json:"usage"`
-	}
-	if err := json.Unmarshal(decoded, &event); err != nil {
-		return
-	}
-	switch event.Type {
-	case "message_start":
-		p.usage.InputTokens = event.Message.Usage.InputTokens
-		p.usage.CacheReadTokens = event.Message.Usage.CacheReadTokens
-		p.usage.CacheWriteTokens = event.Message.Usage.CacheWriteTokens
-		// Without the TTL split, costUSD falls back to pricing every cache
-		// write at the 5m rate and understates 1h writes by ~1.6x.
-		p.usage.CacheCreation = event.Message.Usage.CacheCreation
-		p.got = true
-	case "message_delta":
-		if event.Usage.OutputTokens > 0 {
-			p.usage.OutputTokens = event.Usage.OutputTokens
-			p.got = true
-		}
+	if decoded, err := base64.StdEncoding.DecodeString(wrapper.Bytes); err == nil {
+		p.reader.Event(decoded)
 	}
 }
 
 func (p *bedrockStreamUsageWriter) Usage() (bedrockUsage, bool) {
-	return p.usage, p.got && !p.usage.empty()
+	return bedrockUsageOf(p.reader.Answer())
 }
 
 // BedrockCostSummary aggregates the cost log for reporting.

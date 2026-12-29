@@ -14,6 +14,8 @@ func TestAnalyzeAggregatesUsageByUserAccountModelAndTimeline(t *testing.T) {
 		"account": "dave@example.com",
 	})
 	recorder.RecordPayload("codex", "session-1:0", "websocket_message", "upstream_to_client", []byte(`{"type":"response.completed","response":{"model":"gpt-5.5","usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":30},"output_tokens":8,"output_tokens_details":{"reasoning_tokens":5},"total_tokens":108}}}`), nil)
+	recorder.RecordPayload("codex", "session-1:0", "http_response_body", "upstream_to_client", []byte(`data: {"type":"message_start","message":{"model":"gpt-5.5","usage":{"input_tokens":1,"cache_read_input_tokens":10,"cache_creation_input_tokens":0,"output_tokens":1}}}`+"\n\n"+
+		`data: {"type":"message_delta","delta":{},"usage":{"output_tokens":4}}`+"\n\n"), nil)
 	recorder.RecordPayload("codex", "session-1:0", "websocket_message", "upstream_to_client", []byte("data: {\"response\":{\"model\":\"gpt-5.5\",\"usage\":{\"input_tokens\":50,\"output_tokens\":2,\"total_tokens\":52}}}\n\ndata: [DONE]\n"), nil)
 
 	if err := recorder.Flush(); err != nil {
@@ -23,14 +25,9 @@ func TestAnalyzeAggregatesUsageByUserAccountModelAndTimeline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if analytics.Totals.Requests != 2 {
-		t.Fatalf("Requests = %d, want 2", analytics.Totals.Requests)
-	}
-	if analytics.Totals.TotalTokens != 160 {
-		t.Fatalf("TotalTokens = %d, want 160", analytics.Totals.TotalTokens)
-	}
-	if analytics.Totals.CachedInputTokens != 30 {
-		t.Fatalf("CachedInputTokens = %d, want 30", analytics.Totals.CachedInputTokens)
+	// The third is a stream in Claude's shape, whose input stands in its first event.
+	if analytics.Totals.Requests != 3 || analytics.Totals.TotalTokens != 160+15 || analytics.Totals.CachedInputTokens != 30+10 {
+		t.Fatalf("totals = %+v, want 3 requests, 175 tokens and 40 of them cached", analytics.Totals)
 	}
 	if len(analytics.ByUser) != 1 || analytics.ByUser[0].Key != "user@example.com" {
 		t.Fatalf("ByUser = %+v", analytics.ByUser)

@@ -1,9 +1,7 @@
 package proxy
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -11,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,6 +21,7 @@ import (
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/internal/tailnet"
+	"github.com/discordwell/subrouter/internal/tokencount"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -43,22 +43,9 @@ const (
 	tokenUsageUnknownClient   = "unknown"
 	tokenUsageFallbackAccount = "fallback"
 	tokenUsageMaxClientLength = 64
-	tokenUsageLineTailBytes   = 32 << 10
-	// tokenUsageLineKeepBytes is how much of an ordinary SSE line is kept;
-	// a longer one keeps only this head and its tail. It is also the buffer
-	// a scanner keeps between lines.
-	tokenUsageLineKeepBytes = 64 << 10
-	// tokenUsageWholeLineBytes bounds how much of a terminal SSE event (or a
-	// JSON body) is kept whole and decoded as JSON. A Codex
-	// response.completed event echoes the whole response object (output
-	// items with encrypted reasoning, tool calls, instructions, tools), so on
-	// long agentic turns it runs to hundreds of KiB, and nothing fixes where
-	// its usage sits relative to the end. Past this bound the event falls
-	// back to its head and tail.
-	tokenUsageWholeLineBytes = 4 << 20
-	tokenUsageClientTTL      = 10 * time.Minute
-	tokenUsageClientCacheN   = 1024
-	tokenUsageWhoIsTimeout   = 3 * time.Second
+	tokenUsageClientTTL       = 10 * time.Minute
+	tokenUsageClientCacheN    = 1024
+	tokenUsageWhoIsTimeout    = 3 * time.Second
 	// tokenUsageMaxLabelKeys bounds the distinct stop reasons and error
 	// statuses one row keeps.
 	tokenUsageMaxLabelKeys = 16
@@ -78,645 +65,6 @@ const (
 	tokenUsageMaxLabelLength = 48
 )
 
-// tokenUsage is the usage one response reported, normalized to OpenAI
-// semantics: InputTokens is every prompt token, and cached reads and cache
-// writes are subsets of it. ReasoningOutputTokens is a subset of OutputTokens.
-// The 5-minute and 1-hour writes are subsets of CacheWriteInputTokens, set
-// only from an Anthropic cache_creation breakdown; what neither covers is
-// unsplit.
-type tokenUsage struct {
-	InputTokens             int64
-	CachedInputTokens       int64
-	CacheWriteInputTokens   int64
-	CacheWrite5mInputTokens int64
-	CacheWrite1hInputTokens int64
-	OutputTokens            int64
-	ReasoningOutputTokens   int64
-	// AnthropicShaped is usage in Anthropic's shape, which names cache reads
-	// or writes: the only kind of turn that can be a cache rebuild.
-	AnthropicShaped bool
-	// Fast is a turn the usage block says ran in fast mode, which is priced
-	// apart and keeps its own prompt cache.
-	Fast bool
-}
-
-// tokenUsageWire accepts the three usage shapes the proxy sees: OpenAI
-// Responses, OpenAI chat completions, and Anthropic messages.
-type tokenUsageWire struct {
-	InputTokens              *int64 `json:"input_tokens"`
-	OutputTokens             *int64 `json:"output_tokens"`
-	CacheReadInputTokens     *int64 `json:"cache_read_input_tokens"`
-	CacheCreationInputTokens *int64 `json:"cache_creation_input_tokens"`
-	// CacheCreation splits Anthropic's cache writes by lifetime.
-	CacheCreation *struct {
-		Ephemeral5mInputTokens *int64 `json:"ephemeral_5m_input_tokens"`
-		Ephemeral1hInputTokens *int64 `json:"ephemeral_1h_input_tokens"`
-	} `json:"cache_creation"`
-	// Speed is "fast" on an Anthropic fast-mode turn.
-	Speed              string `json:"speed"`
-	InputTokensDetails *struct {
-		CachedTokens     int64 `json:"cached_tokens"`
-		CacheWriteTokens int64 `json:"cache_write_tokens"`
-	} `json:"input_tokens_details"`
-	OutputTokensDetails *struct {
-		ReasoningTokens int64 `json:"reasoning_tokens"`
-	} `json:"output_tokens_details"`
-	PromptTokens        *int64 `json:"prompt_tokens"`
-	CompletionTokens    *int64 `json:"completion_tokens"`
-	PromptTokensDetails *struct {
-		CachedTokens int64 `json:"cached_tokens"`
-	} `json:"prompt_tokens_details"`
-	CompletionTokensDetails *struct {
-		ReasoningTokens int64 `json:"reasoning_tokens"`
-	} `json:"completion_tokens_details"`
-}
-
-func (w *tokenUsageWire) anthropic() bool {
-	return w.CacheReadInputTokens != nil || w.CacheCreationInputTokens != nil
-}
-
-func (w *tokenUsageWire) any() bool {
-	return w != nil && (w.InputTokens != nil || w.OutputTokens != nil || w.PromptTokens != nil ||
-		w.CompletionTokens != nil || w.anthropic())
-}
-
-func (w *tokenUsageWire) fast() bool {
-	return strings.EqualFold(strings.TrimSpace(w.Speed), "fast")
-}
-
-func int64Value(value *int64) int64 {
-	if value == nil || *value < 0 {
-		return 0
-	}
-	return *value
-}
-
-// normalize converts one wire usage block. Anthropic reports input_tokens
-// without cache reads and writes, so they are added back to make the input
-// total comparable with OpenAI's.
-func (w *tokenUsageWire) normalize() tokenUsage {
-	if w.PromptTokens != nil || w.CompletionTokens != nil {
-		usage := tokenUsage{InputTokens: int64Value(w.PromptTokens), OutputTokens: int64Value(w.CompletionTokens)}
-		if w.PromptTokensDetails != nil {
-			usage.CachedInputTokens = w.PromptTokensDetails.CachedTokens
-		}
-		if w.CompletionTokensDetails != nil {
-			usage.ReasoningOutputTokens = w.CompletionTokensDetails.ReasoningTokens
-		}
-		return usage
-	}
-	if w.anthropic() {
-		read := int64Value(w.CacheReadInputTokens)
-		write := int64Value(w.CacheCreationInputTokens)
-		usage := tokenUsage{
-			InputTokens:           int64Value(w.InputTokens) + read + write,
-			CachedInputTokens:     read,
-			CacheWriteInputTokens: write,
-			OutputTokens:          int64Value(w.OutputTokens),
-			AnthropicShaped:       true,
-			Fast:                  w.fast(),
-		}
-		if w.CacheCreation != nil {
-			usage.CacheWrite5mInputTokens = int64Value(w.CacheCreation.Ephemeral5mInputTokens)
-			usage.CacheWrite1hInputTokens = int64Value(w.CacheCreation.Ephemeral1hInputTokens)
-		}
-		return usage
-	}
-	usage := tokenUsage{InputTokens: int64Value(w.InputTokens), OutputTokens: int64Value(w.OutputTokens)}
-	if w.InputTokensDetails != nil {
-		usage.CachedInputTokens = w.InputTokensDetails.CachedTokens
-		usage.CacheWriteInputTokens = w.InputTokensDetails.CacheWriteTokens
-	}
-	if w.OutputTokensDetails != nil {
-		usage.ReasoningOutputTokens = w.OutputTokensDetails.ReasoningTokens
-	}
-	return usage
-}
-
-// tokenUsageEvent is the subset of an SSE event, WebSocket message, or JSON
-// body that carries usage. Everything else in the payload is ignored.
-type tokenUsageEvent struct {
-	Type  string          `json:"type"`
-	Model string          `json:"model"`
-	Usage *tokenUsageWire `json:"usage"`
-	// Object, Status and IncompleteDetails describe a non-streamed Responses
-	// body; StopReason a non-streamed Anthropic one.
-	Object            string                     `json:"object"`
-	Status            string                     `json:"status"`
-	IncompleteDetails *tokenUsageIncomplete      `json:"incomplete_details"`
-	StopReason        string                     `json:"stop_reason"`
-	Delta             json.RawMessage            `json:"delta"`
-	Choices           []tokenUsageFinishedChoice `json:"choices"`
-	Response          *struct {
-		Model             string                `json:"model"`
-		Status            string                `json:"status"`
-		IncompleteDetails *tokenUsageIncomplete `json:"incomplete_details"`
-		Usage             *tokenUsageWire       `json:"usage"`
-	} `json:"response"`
-	Message *struct {
-		Model      string          `json:"model"`
-		StopReason string          `json:"stop_reason"`
-		Usage      *tokenUsageWire `json:"usage"`
-	} `json:"message"`
-}
-
-type tokenUsageIncomplete struct {
-	Reason string `json:"reason"`
-}
-
-type tokenUsageFinishedChoice struct {
-	FinishReason string `json:"finish_reason"`
-}
-
-// stopReason is why the response ended, as the provider names it: an
-// Anthropic stop_reason, a chat completion finish_reason, or a Responses
-// status ("incomplete:<reason>" when the status is incomplete). It is "" for
-// an event that does not end a response.
-func (e tokenUsageEvent) stopReason() string {
-	switch strings.ToLower(e.Type) {
-	case "response.completed", "response.done", "response.incomplete", "response.failed":
-		status := strings.TrimPrefix(strings.ToLower(e.Type), "response.")
-		var details *tokenUsageIncomplete
-		if e.Response != nil {
-			if e.Response.Status != "" {
-				status = e.Response.Status
-			}
-			details = e.Response.IncompleteDetails
-		}
-		return responsesStopReason(status, details)
-	case "message_delta":
-		if len(e.Delta) > 0 && e.Delta[0] == '{' {
-			var delta struct {
-				StopReason string `json:"stop_reason"`
-			}
-			if json.Unmarshal(e.Delta, &delta) == nil {
-				return delta.StopReason
-			}
-		}
-		return ""
-	}
-	if e.StopReason != "" {
-		return e.StopReason
-	}
-	if e.Message != nil && e.Message.StopReason != "" {
-		return e.Message.StopReason
-	}
-	for _, choice := range e.Choices {
-		if choice.FinishReason != "" {
-			return choice.FinishReason
-		}
-	}
-	if e.Object == "response" && e.Status != "" {
-		return responsesStopReason(e.Status, e.IncompleteDetails)
-	}
-	return ""
-}
-
-func responsesStopReason(status string, details *tokenUsageIncomplete) string {
-	status = strings.ToLower(strings.TrimSpace(status))
-	if status == "incomplete" && details != nil && strings.TrimSpace(details.Reason) != "" {
-		return status + ":" + strings.TrimSpace(details.Reason)
-	}
-	return status
-}
-
-// tokenUsageMayCarryStop is a byte scan for a non-null stop_reason or
-// finish_reason key. A chat completion stream names its finish reason in a
-// chunk that carries no usage.
-func tokenUsageMayCarryStop(payload []byte) bool {
-	return bytes.Contains(payload, []byte(`_reason":"`)) || bytes.Contains(payload, []byte(`_reason": "`))
-}
-
-func (e tokenUsageEvent) usageAndModel() (*tokenUsageWire, string) {
-	switch {
-	case e.Response != nil && e.Response.Usage.any():
-		return e.Response.Usage, e.Response.Model
-	case e.Message != nil && e.Message.Usage.any():
-		return e.Message.Usage, e.Message.Model
-	case e.Usage.any():
-		return e.Usage, e.Model
-	}
-	model := e.Model
-	if e.Response != nil && e.Response.Model != "" {
-		model = e.Response.Model
-	}
-	if e.Message != nil && e.Message.Model != "" {
-		model = e.Message.Model
-	}
-	return nil, model
-}
-
-// tokenUsageAccumulator folds the events of one response into its usage.
-// Anthropic streams split usage: message_start carries the input side and
-// message_delta the cumulative output. Every other shape reports one final
-// block, and the last one wins.
-type tokenUsageAccumulator struct {
-	usage tokenUsage
-	model string
-	got   bool
-	// modelHint is the first model named by an event that was skipped
-	// without decoding; it labels a response whose usage never arrives.
-	modelHint string
-	// stop is the last stop or finish reason seen.
-	stop string
-}
-
-func (a *tokenUsageAccumulator) noteStop(reason string) {
-	if reason = strings.TrimSpace(reason); reason != "" {
-		a.stop = reason
-	}
-}
-
-func (a *tokenUsageAccumulator) observe(eventType string, wire *tokenUsageWire, model string) {
-	if model != "" && a.model == "" {
-		a.model = model
-	}
-	if !wire.any() {
-		return
-	}
-	next := wire.normalize()
-	switch eventType {
-	case "message_delta":
-		// Output is cumulative; input fields appear here only on newer API
-		// versions and, when present, are the final totals.
-		if wire.OutputTokens != nil {
-			a.usage.OutputTokens = next.OutputTokens
-		}
-		if wire.InputTokens != nil || wire.anthropic() {
-			a.usage.InputTokens = next.InputTokens
-			a.usage.CachedInputTokens = next.CachedInputTokens
-			a.usage.CacheWriteInputTokens = next.CacheWriteInputTokens
-			a.usage.AnthropicShaped = a.usage.AnthropicShaped || next.AnthropicShaped
-		}
-		// The write split and the speed, when repeated, are final totals
-		// too; a delta that leaves them out keeps message_start's.
-		if wire.CacheCreation != nil {
-			a.usage.CacheWrite5mInputTokens = next.CacheWrite5mInputTokens
-			a.usage.CacheWrite1hInputTokens = next.CacheWrite1hInputTokens
-		}
-		if wire.Speed != "" {
-			a.usage.Fast = wire.fast()
-		}
-	default:
-		a.usage = next
-	}
-	a.got = true
-}
-
-// observeJSON decodes one complete JSON payload. A payload that never names
-// usage is skipped without decoding: most SSE events are deltas, and the
-// events that echo the request (instructions, tools) are the largest.
-func (a *tokenUsageAccumulator) observeJSON(payload []byte) {
-	if !bytes.Contains(payload, []byte(`"usage"`)) && !tokenUsageMayCarryStop(payload) {
-		if a.modelHint == "" {
-			a.modelHint = firstJSONStringField(payload, "model")
-		}
-		return
-	}
-	var event tokenUsageEvent
-	if json.Unmarshal(payload, &event) != nil {
-		return
-	}
-	a.noteStop(event.stopReason())
-	wire, model := event.usageAndModel()
-	a.observe(event.Type, wire, model)
-}
-
-// observeTruncated handles a payload too large to keep whole: the event type
-// and model come from its head, the usage object from its tail. Inside JSON a
-// quote in string content is always escaped, so an unescaped `"usage":{` can
-// only be a key, and the last one is the response's own usage because the
-// usage block follows the output in every provider's layout.
-func (a *tokenUsageAccumulator) observeTruncated(head, tail []byte) {
-	eventType := firstJSONStringField(head, "type")
-	model := firstJSONStringField(head, "model")
-	a.noteStop(truncatedStopReason(eventType, head))
-	marker := []byte(`"usage":`)
-	index := bytes.LastIndex(tail, marker)
-	if index < 0 {
-		a.observe(eventType, nil, model)
-		return
-	}
-	rest := bytes.TrimLeft(tail[index+len(marker):], " \t\r\n")
-	if len(rest) == 0 || rest[0] != '{' {
-		a.observe(eventType, nil, model)
-		return
-	}
-	var wire tokenUsageWire
-	if json.NewDecoder(bytes.NewReader(rest)).Decode(&wire) != nil {
-		a.observe(eventType, nil, model)
-		return
-	}
-	a.observe(eventType, &wire, model)
-}
-
-// truncatedStopReason reads a Responses terminal event's status from its
-// head, where the response object names it before any output.
-func truncatedStopReason(eventType string, head []byte) string {
-	switch strings.ToLower(eventType) {
-	case "response.completed", "response.done", "response.incomplete", "response.failed":
-	default:
-		return ""
-	}
-	status := strings.TrimPrefix(strings.ToLower(eventType), "response.")
-	if index := bytes.Index(head, []byte(`"response":`)); index >= 0 {
-		if found := firstJSONStringField(head[index:], "status"); found != "" {
-			status = found
-		}
-	}
-	var details *tokenUsageIncomplete
-	if index := bytes.Index(head, []byte(`"incomplete_details":{`)); index >= 0 {
-		details = &tokenUsageIncomplete{Reason: firstJSONStringField(head[index:], "reason")}
-	}
-	return responsesStopReason(status, details)
-}
-
-// firstJSONStringField returns the value of the first `"name":"value"` pair in
-// a JSON fragment, or "" when it is absent or not a short plain string.
-func firstJSONStringField(fragment []byte, name string) string {
-	for _, marker := range [][]byte{[]byte(`"` + name + `":"`), []byte(`"` + name + `": "`)} {
-		index := bytes.Index(fragment, marker)
-		if index < 0 {
-			continue
-		}
-		rest := fragment[index+len(marker):]
-		end := bytes.IndexByte(rest, '"')
-		if end <= 0 || end > 256 || bytes.IndexByte(rest[:end], '\\') >= 0 {
-			return ""
-		}
-		return string(rest[:end])
-	}
-	return ""
-}
-
-func (a *tokenUsageAccumulator) result() (tokenUsage, string, bool) {
-	model := a.model
-	if model == "" {
-		model = a.modelHint
-	}
-	return a.usage, model, a.got
-}
-
-// tokenUsageScanner watches a response body as it streams past. An SSE line
-// keeps at most its first tokenUsageLineKeepBytes and a tail, except a
-// terminal event, which is kept whole up to wholeMax because that is where
-// the usage is; a JSON body is kept whole up to wholeMax. A long stream costs
-// a bounded amount of memory.
-//
-// Write runs before the bytes reach the client, so it only decodes lines
-// that fit the keep size. A terminal event larger than that is decoded in
-// Finish, at the end of the body.
-type tokenUsageScanner struct {
-	sse bool
-	// sniff is set while the body kind is still open: the Content-Type was
-	// absent or neither JSON nor an event stream (chatgpt.com sends Codex
-	// streams with no Content-Type), so the first non-whitespace byte
-	// decides.
-	sniff    bool
-	wholeMax int
-	head     []byte
-	tail     []byte
-	lineLen  int
-	// decided and whole record, once a line outgrows the keep size, whether
-	// it is a terminal event to keep whole. Past the head, a whole line's
-	// bytes are copied into pieces, so it costs its own size rather than a
-	// growing buffer's.
-	decided   bool
-	whole     bool
-	pieces    [][]byte
-	piecesLen int
-	// pending is a large terminal event waiting for Finish.
-	pending []byte
-	acc     tokenUsageAccumulator
-}
-
-func newTokenUsageScanner(contentType string) *tokenUsageScanner {
-	return newTokenUsageScannerWithLimit(contentType, tokenUsageWholeLineBytes)
-}
-
-func newTokenUsageScannerWithLimit(contentType string, wholeMax int) *tokenUsageScanner {
-	if wholeMax < tokenUsageLineKeepBytes {
-		wholeMax = tokenUsageLineKeepBytes
-	}
-	return &tokenUsageScanner{
-		sse:      strings.Contains(strings.ToLower(contentType), "text/event-stream"),
-		sniff:    contentTypeNeedsSniff(contentType),
-		wholeMax: wholeMax,
-	}
-}
-
-// tokenUsageTerminalEvent reports whether an SSE event type carries a
-// response's final usage.
-func tokenUsageTerminalEvent(eventType string) bool {
-	switch eventType {
-	case "response.completed", "response.incomplete", "response.failed", "response.done", "message_delta":
-		return true
-	}
-	return false
-}
-
-func (s *tokenUsageScanner) Write(chunk []byte) {
-	if s.sniff {
-		// Leading whitespace means nothing to either kind.
-		chunk = bytes.TrimLeft(chunk, " \t\r\n")
-		if len(chunk) == 0 {
-			return
-		}
-		s.sniff = false
-		s.sse = chunk[0] != '{' && chunk[0] != '['
-	}
-	if !s.sse {
-		s.appendBytes(chunk)
-		return
-	}
-	for len(chunk) > 0 {
-		newline := bytes.IndexByte(chunk, '\n')
-		if newline < 0 {
-			s.appendBytes(chunk)
-			return
-		}
-		s.appendBytes(chunk[:newline])
-		s.finishLine()
-		chunk = chunk[newline+1:]
-	}
-}
-
-func (s *tokenUsageScanner) appendBytes(chunk []byte) {
-	if len(chunk) == 0 {
-		return
-	}
-	s.lineLen += len(chunk)
-	limit := tokenUsageLineKeepBytes
-	if !s.sse {
-		limit = s.wholeMax
-	}
-	if room := limit - len(s.head); room > 0 {
-		take := min(room, len(chunk))
-		if s.sse && len(s.head)+take > cap(s.head) && len(s.head)+take > 4<<10 {
-			// A long line: size the head once instead of doubling up to it.
-			s.head = append(make([]byte, 0, limit), s.head...)
-		}
-		s.head = append(s.head, chunk[:take]...)
-		chunk = chunk[take:]
-	}
-	if len(chunk) == 0 {
-		return
-	}
-	if s.sse && !s.decided {
-		// The line outgrew the keep size: its head names the event type.
-		s.decided = true
-		s.whole = bytes.HasPrefix(s.head, []byte("data:")) &&
-			tokenUsageTerminalEvent(firstJSONStringField(s.head, "type"))
-	}
-	if s.whole {
-		if len(s.head)+s.piecesLen+len(chunk) <= s.wholeMax {
-			s.pieces = append(s.pieces, bytes.Clone(chunk))
-			s.piecesLen += len(chunk)
-			return
-		}
-		// Too large to keep whole: fall back to the head and a tail seeded
-		// from the pieces' end.
-		s.whole = false
-		for _, piece := range s.pieces {
-			s.appendTail(piece)
-		}
-		s.pieces, s.piecesLen = nil, 0
-	}
-	s.appendTail(chunk)
-}
-
-// appendTail keeps a rolling tail of the line's last bytes, seeded from the
-// end of the head so it is contiguous. It may grow to twice its size before
-// being cut back, so trimming is amortized rather than a copy per chunk.
-func (s *tokenUsageScanner) appendTail(chunk []byte) {
-	if s.tail == nil {
-		s.tail = make([]byte, 0, 2*tokenUsageLineTailBytes)
-	}
-	if len(s.tail) == 0 {
-		seed := s.head
-		if len(seed) > tokenUsageLineTailBytes {
-			seed = seed[len(seed)-tokenUsageLineTailBytes:]
-		}
-		s.tail = append(s.tail, seed...)
-	}
-	if len(chunk) > tokenUsageLineTailBytes {
-		chunk = chunk[len(chunk)-tokenUsageLineTailBytes:]
-		s.tail = s.tail[:0]
-	}
-	s.tail = append(s.tail, chunk...)
-	if len(s.tail) > 2*tokenUsageLineTailBytes {
-		s.tail = append(s.tail[:0], s.tail[len(s.tail)-tokenUsageLineTailBytes:]...)
-	}
-}
-
-func (s *tokenUsageScanner) tailBytes() []byte {
-	if len(s.tail) > tokenUsageLineTailBytes {
-		return s.tail[len(s.tail)-tokenUsageLineTailBytes:]
-	}
-	return s.tail
-}
-
-func (s *tokenUsageScanner) finishLine() {
-	defer s.resetLine()
-	if !bytes.HasPrefix(s.head, []byte("data:")) {
-		return
-	}
-	if s.whole {
-		// A large terminal event, complete: decode it at the end of the
-		// body, off the client's path. One copy joins it, since the head
-		// buffer is reused for the next line.
-		line := make([]byte, 0, len(s.head)+s.piecesLen)
-		line = append(line, s.head...)
-		for _, piece := range s.pieces {
-			line = append(line, piece...)
-		}
-		payload := bytes.TrimSpace(bytes.TrimRight(line, "\r")[len("data:"):])
-		s.flushPending()
-		s.pending = payload
-		return
-	}
-	line := bytes.TrimRight(s.head, "\r")
-	if s.lineLen > len(s.head) {
-		s.acc.observeTruncated(line, bytes.TrimRight(s.tailBytes(), "\r"))
-		return
-	}
-	payload := bytes.TrimSpace(line[len("data:"):])
-	if len(payload) == 0 || payload[0] != '{' {
-		return
-	}
-	s.acc.observeJSON(payload)
-}
-
-func (s *tokenUsageScanner) flushPending() {
-	if s.pending != nil {
-		s.acc.observeJSON(s.pending)
-		s.pending = nil
-	}
-}
-
-func (s *tokenUsageScanner) resetLine() {
-	if cap(s.head) > 2*tokenUsageLineKeepBytes {
-		// Do not pin a large JSON body's buffer.
-		s.head = nil
-	}
-	s.head = s.head[:0]
-	s.tail = s.tail[:0]
-	s.lineLen = 0
-	s.decided, s.whole = false, false
-	s.pieces, s.piecesLen = nil, 0
-}
-
-// Finish returns the usage seen, draining any unterminated SSE line, a
-// pending terminal event, or the buffered JSON body.
-func (s *tokenUsageScanner) Finish() (tokenUsage, string, bool) {
-	if s.sse {
-		if s.lineLen > 0 {
-			s.finishLine()
-		}
-		s.flushPending()
-		return s.acc.result()
-	}
-	if s.lineLen <= len(s.head) {
-		payload := bytes.TrimSpace(s.head)
-		if len(payload) > 0 && payload[0] == '{' {
-			s.acc.observeJSON(payload)
-		}
-	} else {
-		s.acc.observeTruncated(s.head, s.tailBytes())
-	}
-	s.resetLine()
-	return s.acc.result()
-}
-
-// StopReason is the last stop or finish reason the body named. Call it after
-// Finish.
-func (s *tokenUsageScanner) StopReason() string {
-	return s.acc.stop
-}
-
-// tokenUsageTurnFromWebSocketMessage reads a Codex WebSocket event, with the
-// turn's stop reason. It reports whether the event ends a turn, since that is
-// when a turn is counted.
-func tokenUsageTurnFromWebSocketMessage(body []byte) (usage tokenUsage, model, stop string, ok bool, terminal bool) {
-	if len(body) == 0 || !bytes.Contains(body, []byte(`"response.`)) {
-		return tokenUsage{}, "", "", false, false
-	}
-	var event tokenUsageEvent
-	if json.Unmarshal(body, &event) != nil {
-		return tokenUsage{}, "", "", false, false
-	}
-	switch strings.ToLower(event.Type) {
-	case "response.completed", "response.incomplete", "response.failed", "response.done":
-	default:
-		return tokenUsage{}, "", "", false, false
-	}
-	var acc tokenUsageAccumulator
-	wire, eventModel := event.usageAndModel()
-	acc.observe(event.Type, wire, eventModel)
-	usage, model, ok = acc.result()
-	return usage, model, event.stopReason(), ok, true
-}
-
 // tokenUsageCountedRequest reports whether a request is a model turn worth
 // counting. Catalog polls, token counting, and other side endpoints would
 // otherwise swamp the request counts.
@@ -733,29 +81,19 @@ func tokenUsageCountedRequest(method, path string) bool {
 	return false
 }
 
-// tokenUsageBody wraps a response body and records its usage once, when the
+// tokenUsageBody wraps a response body and hands on what it used, once, when the
 // body ends or is closed. Reads pass through untouched; the body notes when
 // its first byte arrived and when it ended.
 type tokenUsageBody struct {
 	io.ReadCloser
-	scanner   *tokenUsageScanner
-	record    func(tokenUsageBodyResult)
+	reader    *tokencount.Body
+	record    func(answer tokencount.Answer, firstByte, finished time.Time)
 	firstByte time.Time
 	once      sync.Once
 }
 
-// tokenUsageBodyResult is what a finished body reports.
-type tokenUsageBodyResult struct {
-	usage     tokenUsage
-	model     string
-	ok        bool
-	stop      string
-	firstByte time.Time
-	finished  time.Time
-}
-
-func newTokenUsageBody(inner io.ReadCloser, contentType string, record func(tokenUsageBodyResult)) io.ReadCloser {
-	return &tokenUsageBody{ReadCloser: inner, scanner: newTokenUsageScanner(contentType), record: record}
+func newTokenUsageBody(inner io.ReadCloser, contentType string, record func(answer tokencount.Answer, firstByte, finished time.Time)) io.ReadCloser {
+	return &tokenUsageBody{ReadCloser: inner, reader: tokencount.NewBody(contentType), record: record}
 }
 
 func (b *tokenUsageBody) Read(p []byte) (int, error) {
@@ -764,7 +102,7 @@ func (b *tokenUsageBody) Read(p []byte) (int, error) {
 		if b.firstByte.IsZero() {
 			b.firstByte = time.Now()
 		}
-		b.scanner.Write(p[:n])
+		b.reader.Write(p[:n])
 	}
 	if err == io.EOF {
 		b.finish()
@@ -779,13 +117,7 @@ func (b *tokenUsageBody) Close() error {
 }
 
 func (b *tokenUsageBody) finish() {
-	b.once.Do(func() {
-		usage, model, ok := b.scanner.Finish()
-		b.record(tokenUsageBodyResult{
-			usage: usage, model: model, ok: ok, stop: b.scanner.StopReason(),
-			firstByte: b.firstByte, finished: time.Now(),
-		})
-	})
+	b.once.Do(func() { b.record(b.reader.Finish(), b.firstByte, time.Now()) })
 }
 
 // TokenUsageLatencyBoundsMs are the upper bounds, in milliseconds, of the
@@ -796,113 +128,39 @@ var TokenUsageLatencyBoundsMs = [...]int64{250, 500, 1000, 2000, 4000, 8000, 160
 
 const tokenUsageLatencyBuckets = len(TokenUsageLatencyBoundsMs) + 1
 
-// tokenUsageLatency aggregates one latency: a count, a sum and a max, and
-// coarse buckets from which a percentile can be estimated. Every part sums
-// (or, for the max, maxes) across delta rows, so it aggregates safely.
-type tokenUsageLatency struct {
-	Count   int64
-	SumMs   int64
-	MaxMs   int64
-	Buckets [tokenUsageLatencyBuckets]int64
+// tokenUsageLatency is one elapsed time as a row's four latency fields have it.
+func tokenUsageLatency(elapsed time.Duration) (count, sumMs, maxMs int64, buckets []int64) {
+	ms := max(elapsed.Milliseconds(), 0)
+	bucket := sort.Search(len(TokenUsageLatencyBoundsMs), func(i int) bool { return ms <= TokenUsageLatencyBoundsMs[i] })
+	buckets = make([]int64, bucket+1)
+	buckets[bucket] = 1
+	return 1, ms, ms, buckets
 }
 
-func (l *tokenUsageLatency) observe(elapsed time.Duration) {
-	if elapsed < 0 {
-		elapsed = 0
+// addTokenUsageBuckets adds src into dst, which it never shares with src.
+func addTokenUsageBuckets(dst, src []int64) []int64 {
+	if len(dst) < len(src) {
+		dst = append(slices.Clone(dst), make([]int64, len(src)-len(dst))...)
 	}
-	ms := elapsed.Milliseconds()
-	l.Count++
-	l.SumMs += ms
-	l.MaxMs = max(l.MaxMs, ms)
-	bucket := len(TokenUsageLatencyBoundsMs)
-	for index, bound := range TokenUsageLatencyBoundsMs {
-		if ms <= bound {
-			bucket = index
-			break
-		}
+	for i, count := range src {
+		dst[i] += count
 	}
-	l.Buckets[bucket]++
-}
-
-func (l *tokenUsageLatency) add(other tokenUsageLatency) {
-	l.Count += other.Count
-	l.SumMs += other.SumMs
-	l.MaxMs = max(l.MaxMs, other.MaxMs)
-	for index := range l.Buckets {
-		l.Buckets[index] += other.Buckets[index]
-	}
-}
-
-// bucketSlice is the row form: nil when empty, trailing empty buckets cut.
-func (l tokenUsageLatency) bucketSlice() []int64 {
-	end := len(l.Buckets)
-	for end > 0 && l.Buckets[end-1] == 0 {
-		end--
-	}
-	if end == 0 {
-		return nil
-	}
-	return append([]int64(nil), l.Buckets[:end]...)
-}
-
-func tokenUsageLatencyFromRow(count, sumMs, maxMs int64, buckets []int64) tokenUsageLatency {
-	latency := tokenUsageLatency{Count: count, SumMs: sumMs, MaxMs: maxMs}
-	for index, value := range buckets {
-		// A longer slice, from a build with more buckets, folds into the
-		// open-ended last one.
-		latency.Buckets[min(index, tokenUsageLatencyBuckets-1)] += value
-	}
-	return latency
-}
-
-// TokenUsageLatencyQuantileMs estimates a latency percentile (q in (0, 1])
-// from a row's buckets: the upper bound of the bucket that holds it, capped
-// at the observed max. It reports false when the buckets are empty.
-func TokenUsageLatencyQuantileMs(buckets []int64, maxMs int64, q float64) (int64, bool) {
-	var total int64
-	for _, value := range buckets {
-		total += value
-	}
-	if total <= 0 {
-		return 0, false
-	}
-	rank := int64(q*float64(total) + 0.999999)
-	rank = min(max(rank, 1), total)
-	var seen int64
-	for index, value := range buckets {
-		seen += value
-		if seen < rank {
-			continue
-		}
-		if index < len(TokenUsageLatencyBoundsMs) && (maxMs <= 0 || TokenUsageLatencyBoundsMs[index] < maxMs) {
-			return TokenUsageLatencyBoundsMs[index], true
-		}
-		return maxMs, true
-	}
-	return maxMs, true
+	return dst
 }
 
 // TokenUsageRow is one aggregated row, both on disk and in the endpoint.
 // Fields after reasoning_output_tokens are omitted when zero, so rows from
 // before they existed and rows that never saw them read the same.
 type TokenUsageRow struct {
-	Hour                  string `json:"hour"`
-	Provider              string `json:"provider"`
-	AccountID             string `json:"account_id"`
-	Model                 string `json:"model"`
-	Client                string `json:"client"`
-	Requests              int64  `json:"requests"`
-	RequestsWithoutUsage  int64  `json:"requests_without_usage"`
-	InputTokens           int64  `json:"input_tokens"`
-	CachedInputTokens     int64  `json:"cached_input_tokens"`
-	CacheWriteInputTokens int64  `json:"cache_write_input_tokens"`
-	OutputTokens          int64  `json:"output_tokens"`
-	ReasoningOutputTokens int64  `json:"reasoning_output_tokens"`
-	// The part of cache_write_input_tokens Anthropic split out as 5-minute
-	// and 1-hour writes (PATCHES §119). A turn with no breakdown adds to
-	// neither; the rest of the total is unsplit.
-	CacheWrite5mInputTokens int64 `json:"cache_write_5m_input_tokens,omitempty"`
-	CacheWrite1hInputTokens int64 `json:"cache_write_1h_input_tokens,omitempty"`
+	// Hour is empty in a row that adds up several (?by=client).
+	Hour                 string `json:"hour,omitempty"`
+	Provider             string `json:"provider"`
+	AccountID            string `json:"account_id"`
+	Model                string `json:"model"`
+	Client               string `json:"client"`
+	Requests             int64  `json:"requests"`
+	RequestsWithoutUsage int64  `json:"requests_without_usage"`
+	tokencount.Usage
 	// CacheRebuilds counts, by cause, the turns that wrote more of the
 	// prompt cache than they read (tokenUsageRebuildCauses), and
 	// CacheRebuildWriteTokens those turns' cache writes.
@@ -944,46 +202,40 @@ type tokenUsageKey struct {
 	Client    string
 }
 
-type tokenUsageCounts struct {
-	Requests                 int64
-	RequestsWithoutUsage     int64
-	InputTokens              int64
-	CachedInputTokens        int64
-	CacheWriteInputTokens    int64
-	CacheWrite5mInputTokens  int64
-	CacheWrite1hInputTokens  int64
-	OutputTokens             int64
-	ReasoningOutputTokens    int64
-	CacheRebuilds            map[string]int64
-	CacheRebuildWriteTokens  map[string]int64
-	AccountSwitches          int64
-	AccountSwitchInputTokens int64
-	AccountSwitchesInRequest int64
-	TTFB                     tokenUsageLatency
-	Duration                 tokenUsageLatency
-	StopReasons              map[string]int64
-	UpstreamErrors           map[string]int64
+// add adds other's counts, and leaves whose they are.
+func (r *TokenUsageRow) add(other TokenUsageRow) {
+	r.Requests += other.Requests
+	r.RequestsWithoutUsage += other.RequestsWithoutUsage
+	r.Usage.Add(other.Usage)
+	r.CacheRebuilds = addTokenUsageLabelCounts(r.CacheRebuilds, other.CacheRebuilds)
+	r.CacheRebuildWriteTokens = addTokenUsageLabelCounts(r.CacheRebuildWriteTokens, other.CacheRebuildWriteTokens)
+	r.AccountSwitches += other.AccountSwitches
+	r.AccountSwitchInputTokens += other.AccountSwitchInputTokens
+	r.AccountSwitchesInRequest += other.AccountSwitchesInRequest
+	r.TTFBCount += other.TTFBCount
+	r.TTFBMsSum += other.TTFBMsSum
+	r.TTFBMsMax = max(r.TTFBMsMax, other.TTFBMsMax)
+	r.TTFBMsBuckets = addTokenUsageBuckets(r.TTFBMsBuckets, other.TTFBMsBuckets)
+	r.DurationCount += other.DurationCount
+	r.DurationMsSum += other.DurationMsSum
+	r.DurationMsMax = max(r.DurationMsMax, other.DurationMsMax)
+	r.DurationMsBuckets = addTokenUsageBuckets(r.DurationMsBuckets, other.DurationMsBuckets)
+	r.StopReasons = addTokenUsageLabelCounts(r.StopReasons, other.StopReasons)
+	r.UpstreamErrors = addTokenUsageLabelCounts(r.UpstreamErrors, other.UpstreamErrors)
 }
 
-func (c *tokenUsageCounts) add(other tokenUsageCounts) {
-	c.Requests += other.Requests
-	c.RequestsWithoutUsage += other.RequestsWithoutUsage
-	c.InputTokens += other.InputTokens
-	c.CachedInputTokens += other.CachedInputTokens
-	c.CacheWriteInputTokens += other.CacheWriteInputTokens
-	c.CacheWrite5mInputTokens += other.CacheWrite5mInputTokens
-	c.CacheWrite1hInputTokens += other.CacheWrite1hInputTokens
-	c.OutputTokens += other.OutputTokens
-	c.ReasoningOutputTokens += other.ReasoningOutputTokens
-	c.CacheRebuilds = addTokenUsageLabelCounts(c.CacheRebuilds, other.CacheRebuilds)
-	c.CacheRebuildWriteTokens = addTokenUsageLabelCounts(c.CacheRebuildWriteTokens, other.CacheRebuildWriteTokens)
-	c.AccountSwitches += other.AccountSwitches
-	c.AccountSwitchInputTokens += other.AccountSwitchInputTokens
-	c.AccountSwitchesInRequest += other.AccountSwitchesInRequest
-	c.TTFB.add(other.TTFB)
-	c.Duration.add(other.Duration)
-	c.StopReasons = addTokenUsageLabelCounts(c.StopReasons, other.StopReasons)
-	c.UpstreamErrors = addTokenUsageLabelCounts(c.UpstreamErrors, other.UpstreamErrors)
+// of names whose counts r is.
+func (r TokenUsageRow) of(key tokenUsageKey) TokenUsageRow {
+	if r.Hour = ""; key.Hour != 0 {
+		r.Hour = time.Unix(key.Hour, 0).UTC().Format(time.RFC3339)
+	}
+	r.Provider, r.AccountID, r.Model, r.Client = key.Provider, key.AccountID, key.Model, key.Client
+	return r
+}
+
+func (r TokenUsageRow) key() (tokenUsageKey, bool) {
+	hour, err := time.Parse(time.RFC3339, r.Hour)
+	return tokenUsageKey{Hour: hour.UTC().Truncate(time.Hour).Unix(), Provider: r.Provider, AccountID: r.AccountID, Model: r.Model, Client: r.Client}, err == nil
 }
 
 // addTokenUsageLabelCounts adds src into dst, which it allocates when needed
@@ -1017,83 +269,6 @@ func addTokenUsageLabelCounts(dst, src map[string]int64) map[string]int64 {
 		dst[label] += count
 	}
 	return dst
-}
-
-func (c tokenUsageCounts) zero() bool {
-	return c.Requests == 0 && c.RequestsWithoutUsage == 0 && c.InputTokens == 0 && c.CachedInputTokens == 0 &&
-		c.CacheWriteInputTokens == 0 && c.CacheWrite5mInputTokens == 0 && c.CacheWrite1hInputTokens == 0 &&
-		c.OutputTokens == 0 && c.ReasoningOutputTokens == 0 &&
-		len(c.CacheRebuilds) == 0 && len(c.CacheRebuildWriteTokens) == 0 &&
-		c.AccountSwitches == 0 && c.AccountSwitchInputTokens == 0 && c.AccountSwitchesInRequest == 0 &&
-		c.TTFB == (tokenUsageLatency{}) && c.Duration == (tokenUsageLatency{}) &&
-		len(c.StopReasons) == 0 && len(c.UpstreamErrors) == 0
-}
-
-func tokenUsageRowFor(key tokenUsageKey, counts tokenUsageCounts) TokenUsageRow {
-	return TokenUsageRow{
-		Hour:                     time.Unix(key.Hour, 0).UTC().Format(time.RFC3339),
-		Provider:                 key.Provider,
-		AccountID:                key.AccountID,
-		Model:                    key.Model,
-		Client:                   key.Client,
-		Requests:                 counts.Requests,
-		RequestsWithoutUsage:     counts.RequestsWithoutUsage,
-		InputTokens:              counts.InputTokens,
-		CachedInputTokens:        counts.CachedInputTokens,
-		CacheWriteInputTokens:    counts.CacheWriteInputTokens,
-		OutputTokens:             counts.OutputTokens,
-		ReasoningOutputTokens:    counts.ReasoningOutputTokens,
-		CacheWrite5mInputTokens:  counts.CacheWrite5mInputTokens,
-		CacheWrite1hInputTokens:  counts.CacheWrite1hInputTokens,
-		CacheRebuilds:            addTokenUsageLabelCounts(nil, counts.CacheRebuilds),
-		CacheRebuildWriteTokens:  addTokenUsageLabelCounts(nil, counts.CacheRebuildWriteTokens),
-		AccountSwitches:          counts.AccountSwitches,
-		AccountSwitchInputTokens: counts.AccountSwitchInputTokens,
-		AccountSwitchesInRequest: counts.AccountSwitchesInRequest,
-		TTFBCount:                counts.TTFB.Count,
-		TTFBMsSum:                counts.TTFB.SumMs,
-		TTFBMsMax:                counts.TTFB.MaxMs,
-		TTFBMsBuckets:            counts.TTFB.bucketSlice(),
-		DurationCount:            counts.Duration.Count,
-		DurationMsSum:            counts.Duration.SumMs,
-		DurationMsMax:            counts.Duration.MaxMs,
-		DurationMsBuckets:        counts.Duration.bucketSlice(),
-		StopReasons:              addTokenUsageLabelCounts(nil, counts.StopReasons),
-		UpstreamErrors:           addTokenUsageLabelCounts(nil, counts.UpstreamErrors),
-	}
-}
-
-func tokenUsageKeyForRow(row TokenUsageRow) (tokenUsageKey, tokenUsageCounts, bool) {
-	hour, err := time.Parse(time.RFC3339, row.Hour)
-	if err != nil {
-		return tokenUsageKey{}, tokenUsageCounts{}, false
-	}
-	return tokenUsageKey{
-			Hour:      hour.UTC().Truncate(time.Hour).Unix(),
-			Provider:  row.Provider,
-			AccountID: row.AccountID,
-			Model:     row.Model,
-			Client:    row.Client,
-		}, tokenUsageCounts{
-			Requests:                 row.Requests,
-			RequestsWithoutUsage:     row.RequestsWithoutUsage,
-			InputTokens:              row.InputTokens,
-			CachedInputTokens:        row.CachedInputTokens,
-			CacheWriteInputTokens:    row.CacheWriteInputTokens,
-			CacheWrite5mInputTokens:  row.CacheWrite5mInputTokens,
-			CacheWrite1hInputTokens:  row.CacheWrite1hInputTokens,
-			OutputTokens:             row.OutputTokens,
-			ReasoningOutputTokens:    row.ReasoningOutputTokens,
-			CacheRebuilds:            addTokenUsageLabelCounts(nil, row.CacheRebuilds),
-			CacheRebuildWriteTokens:  addTokenUsageLabelCounts(nil, row.CacheRebuildWriteTokens),
-			AccountSwitches:          row.AccountSwitches,
-			AccountSwitchInputTokens: row.AccountSwitchInputTokens,
-			AccountSwitchesInRequest: row.AccountSwitchesInRequest,
-			TTFB:                     tokenUsageLatencyFromRow(row.TTFBCount, row.TTFBMsSum, row.TTFBMsMax, row.TTFBMsBuckets),
-			Duration:                 tokenUsageLatencyFromRow(row.DurationCount, row.DurationMsSum, row.DurationMsMax, row.DurationMsBuckets),
-			StopReasons:              addTokenUsageLabelCounts(nil, row.StopReasons),
-			UpstreamErrors:           addTokenUsageLabelCounts(nil, row.UpstreamErrors),
-		}, true
 }
 
 // TokenUsageWhoIs resolves a tailnet peer; *tailnet.Resolver satisfies it.
@@ -1192,8 +367,8 @@ func tokenUsageSessionKey(provider accounts.Provider, agentType, sessionID strin
 type tokenUsageHour struct {
 	// total is everything this process counted in the hour; its size is
 	// what the per-hour key cap bounds. pending is the part not yet written.
-	total   map[tokenUsageKey]tokenUsageCounts
-	pending map[tokenUsageKey]tokenUsageCounts
+	total   map[tokenUsageKey]TokenUsageRow
+	pending map[tokenUsageKey]TokenUsageRow
 }
 
 type tokenUsageClientEntry struct {
@@ -1236,35 +411,29 @@ func (t *TokenUsageRecorder) clock() time.Time {
 // Record counts one finished request. A request whose usage could not be read
 // still counts, in requests and in requests_without_usage, so missing data is
 // visible instead of looking like a zero-token request.
-func (t *TokenUsageRecorder) Record(provider, accountID, model, client string, usage tokenUsage, ok bool) {
+func (t *TokenUsageRecorder) Record(provider, accountID, model, client string, usage tokencount.Usage, ok bool) {
 	t.recordTurn(provider, accountID, model, client, usage, ok, tokenUsageTurn{})
 }
 
-func (t *TokenUsageRecorder) recordTurn(provider, accountID, model, client string, usage tokenUsage, ok bool, turn tokenUsageTurn) {
+func (t *TokenUsageRecorder) recordTurn(provider, accountID, model, client string, usage tokencount.Usage, ok bool, turn tokenUsageTurn) {
 	if t == nil {
 		return
 	}
-	var counts tokenUsageCounts
+	var counts TokenUsageRow
 	if turn.errorStatus != 0 {
 		counts.UpstreamErrors = map[string]int64{strconv.Itoa(turn.errorStatus): 1}
 	} else {
 		counts.Requests = 1
 		if ok {
-			counts.InputTokens = usage.InputTokens
-			counts.CachedInputTokens = usage.CachedInputTokens
-			counts.CacheWriteInputTokens = usage.CacheWriteInputTokens
-			counts.CacheWrite5mInputTokens = usage.CacheWrite5mInputTokens
-			counts.CacheWrite1hInputTokens = usage.CacheWrite1hInputTokens
-			counts.OutputTokens = usage.OutputTokens
-			counts.ReasoningOutputTokens = usage.ReasoningOutputTokens
+			counts.Usage = usage
 		} else {
 			counts.RequestsWithoutUsage = 1
 		}
 		if turn.ttfbOK {
-			counts.TTFB.observe(turn.ttfb)
+			counts.TTFBCount, counts.TTFBMsSum, counts.TTFBMsMax, counts.TTFBMsBuckets = tokenUsageLatency(turn.ttfb)
 		}
 		if turn.durationOK {
-			counts.Duration.observe(turn.duration)
+			counts.DurationCount, counts.DurationMsSum, counts.DurationMsMax, counts.DurationMsBuckets = tokenUsageLatency(turn.duration)
 		}
 		if reason := tokenUsageReasonLabel(turn.stopReason); reason != "" {
 			counts.StopReasons = map[string]int64{reason: 1}
@@ -1309,7 +478,7 @@ func (t *TokenUsageRecorder) recordTurn(provider, accountID, model, client strin
 	}
 	hour := t.hours[key.Hour]
 	if hour == nil {
-		hour = &tokenUsageHour{total: map[tokenUsageKey]tokenUsageCounts{}, pending: map[tokenUsageKey]tokenUsageCounts{}}
+		hour = &tokenUsageHour{total: map[tokenUsageKey]TokenUsageRow{}, pending: map[tokenUsageKey]TokenUsageRow{}}
 		t.hours[key.Hour] = hour
 		if t.path == "" {
 			// Without a log, memory is the only store: keep it to the
@@ -1450,11 +619,9 @@ func (t *TokenUsageRecorder) Flush() error {
 	var rows []TokenUsageRow
 	for hourStart, hour := range t.hours {
 		for key, counts := range hour.pending {
-			if !counts.zero() {
-				rows = append(rows, tokenUsageRowFor(key, counts))
-			}
+			rows = append(rows, counts.of(key))
 		}
-		hour.pending = map[tokenUsageKey]tokenUsageCounts{}
+		hour.pending = map[tokenUsageKey]TokenUsageRow{}
 		// Keep the previous hour's key set so the cap still applies to
 		// requests that finish just after the rollover.
 		if hourStart < currentHour-int64(time.Hour/time.Second) {
@@ -1481,17 +648,17 @@ func (t *TokenUsageRecorder) restorePending(rows []TokenUsageRow) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, row := range rows {
-		key, counts, ok := tokenUsageKeyForRow(row)
+		key, ok := row.key()
 		if !ok {
 			continue
 		}
 		hour := t.hours[key.Hour]
 		if hour == nil {
-			hour = &tokenUsageHour{total: map[tokenUsageKey]tokenUsageCounts{}, pending: map[tokenUsageKey]tokenUsageCounts{}}
+			hour = &tokenUsageHour{total: map[tokenUsageKey]TokenUsageRow{}, pending: map[tokenUsageKey]TokenUsageRow{}}
 			t.hours[key.Hour] = hour
 		}
 		pending := hour.pending[key]
-		pending.add(counts)
+		pending.add(row)
 		hour.pending[key] = pending
 	}
 }
@@ -1505,12 +672,12 @@ func (t *TokenUsageRecorder) appendRows(rows []TokenUsageRow) error {
 
 // readFileLocked sums the log into one count per key, dropping rows older
 // than the cutoff. The caller holds fileMu.
-func (t *TokenUsageRecorder) readFileLocked(cutoff int64) (map[tokenUsageKey]tokenUsageCounts, error) {
-	merged := map[tokenUsageKey]tokenUsageCounts{}
+func (t *TokenUsageRecorder) readFileLocked(cutoff int64) (map[tokenUsageKey]TokenUsageRow, error) {
+	merged := map[tokenUsageKey]TokenUsageRow{}
 	err := fsutil.ReadLines(t.path, func(row TokenUsageRow) {
-		if key, counts, ok := tokenUsageKeyForRow(row); ok && key.Hour >= cutoff {
+		if key, ok := row.key(); ok && key.Hour >= cutoff {
 			existing := merged[key]
-			existing.add(counts)
+			existing.add(row)
 			merged[key] = existing
 		}
 	})
@@ -1567,7 +734,7 @@ func (t *TokenUsageRecorder) Rows(since time.Time) ([]TokenUsageRow, error) {
 		return []TokenUsageRow{}, nil
 	}
 	cutoff := since.UTC().Truncate(time.Hour).Unix()
-	merged := map[tokenUsageKey]tokenUsageCounts{}
+	merged := map[tokenUsageKey]TokenUsageRow{}
 	if t.path != "" {
 		t.fileMu.Lock()
 		fromFile, err := t.readFileLocked(cutoff)
@@ -1596,10 +763,10 @@ func (t *TokenUsageRecorder) Rows(since time.Time) ([]TokenUsageRow, error) {
 	return sortedTokenUsageRows(merged, cutoff), nil
 }
 
-func sortedTokenUsageRows(merged map[tokenUsageKey]tokenUsageCounts, cutoff int64) []TokenUsageRow {
+func sortedTokenUsageRows(merged map[tokenUsageKey]TokenUsageRow, cutoff int64) []TokenUsageRow {
 	keys := make([]tokenUsageKey, 0, len(merged))
-	for key, counts := range merged {
-		if key.Hour >= cutoff && !counts.zero() {
+	for key := range merged {
+		if key.Hour >= cutoff {
 			keys = append(keys, key)
 		}
 	}
@@ -1621,7 +788,7 @@ func sortedTokenUsageRows(merged map[tokenUsageKey]tokenUsageCounts, cutoff int6
 	})
 	rows := make([]TokenUsageRow, 0, len(keys))
 	for _, key := range keys {
-		rows = append(rows, tokenUsageRowFor(key, merged[key]))
+		rows = append(rows, merged[key].of(key))
 	}
 	return rows
 }
@@ -1759,7 +926,7 @@ func (t *TokenUsageRecorder) storeClient(host, name string) {
 
 // recordWithClient records once the client is known, off the caller's
 // goroutine when that needs a tailnet lookup.
-func (t *TokenUsageRecorder) recordWithClient(provider, accountID, model string, resolve func() string, blocking bool, usage tokenUsage, ok bool, turn tokenUsageTurn) {
+func (t *TokenUsageRecorder) recordWithClient(provider, accountID, model string, resolve func() string, blocking bool, usage tokencount.Usage, ok bool, turn tokenUsageTurn) {
 	if t == nil {
 		return
 	}
@@ -1795,49 +962,41 @@ func (s Server) wrapTokenUsageBody(response *http.Response, r *http.Request, req
 	if response == nil || r == nil || !tokenUsageCountedRequest(r.Method, r.URL.Path) || response.StatusCode == http.StatusMisdirectedRequest && response.Header.Get(relay.GoToHeader) != "" {
 		return
 	}
-	// A Claude API key is metered against its free credit grant whether or
-	// not token accounting is enabled.
-	meter := s.meterClaudeCredit(account)
-	if meter != nil && response.StatusCode >= 200 && response.StatusCode < 300 && response.Body != nil {
-		model := request.requestModel
-		response.Body = newTokenUsageBody(response.Body, response.Header.Get("Content-Type"), func(result tokenUsageBodyResult) {
-			if !result.ok {
-				return
-			}
-			resultModel := result.model
-			if resultModel == "" {
-				resultModel = model
-			}
-			meter(resultModel, result.usage)
-		})
-	}
-	if s.TokenUsage == nil {
-		return
+	served := response.StatusCode >= 200 && response.StatusCode < 300
+	recorder := s.TokenUsage
+	var resolve func() string
+	var blocking bool
+	if recorder != nil {
+		resolve, blocking = recorder.tokenUsageClient(r, request.userEmail)
 	}
 	provider := account.Provider
 	if provider == "" {
 		provider = accounts.ProviderCodex
 	}
-	resolve, blocking := s.TokenUsage.tokenUsageClient(r, request.userEmail)
-	recorder := s.TokenUsage
 	accountID := account.ID
 	if accountID == "" {
 		// A retry layer answered from outside the pool (the Azure or Fable
 		// fallback) and tagged the response with no account.
 		accountID = tokenUsageFallbackAccount
 	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		recorder.recordWithClient(string(provider), accountID, request.requestModel, resolve, blocking, tokenUsage{}, false,
+	if !served {
+		recorder.recordWithClient(string(provider), accountID, request.requestModel, resolve, blocking, tokencount.Usage{}, false,
 			tokenUsageTurn{errorStatus: response.StatusCode})
 		return
 	}
-	if response.Body == nil {
+	// A Claude API key is metered against its free credit grant whether or
+	// not token accounting is enabled.
+	meter := s.meterClaudeCredit(account)
+	if response.Body == nil || recorder == nil && meter == nil {
 		return
 	}
-	response.Body = newTokenUsageBody(response.Body, response.Header.Get("Content-Type"), func(result tokenUsageBodyResult) {
-		model := result.model
+	response.Body = newTokenUsageBody(response.Body, response.Header.Get("Content-Type"), func(answer tokencount.Answer, firstByte, finished time.Time) {
+		model := answer.Model
 		if model == "" {
 			model = request.requestModel
+		}
+		if meter != nil && answer.Known {
+			meter(model, answer.Usage)
 		}
 		turn := tokenUsageTurn{
 			sessionKey:      request.sessionKey,
@@ -1845,19 +1004,20 @@ func (s Server) wrapTokenUsageBody(response *http.Response, r *http.Request, req
 			placedAccountID: request.placedAccountID,
 			agentID:         request.agentID,
 			requestedModel:  clientModel(r),
-			stopReason:      result.stop,
+			stopReason:      answer.Stop,
 		}
 		if !request.started.IsZero() {
-			if !result.firstByte.IsZero() {
-				turn.ttfb, turn.ttfbOK = result.firstByte.Sub(request.started), true
+			if !firstByte.IsZero() {
+				turn.ttfb, turn.ttfbOK = firstByte.Sub(request.started), true
 			}
-			turn.duration, turn.durationOK = result.finished.Sub(request.started), true
+			turn.duration, turn.durationOK = finished.Sub(request.started), true
 		}
-		recorder.recordWithClient(string(provider), accountID, model, resolve, blocking, result.usage, result.ok, turn)
+		recorder.recordWithClient(string(provider), accountID, model, resolve, blocking, answer.Usage, answer.Known, turn)
 	})
 }
 
-// handleTokenUsage serves GET /_subrouter/token-usage?since=24h|RFC3339.
+// handleTokenUsage serves GET /_subrouter/token-usage?since=24h|RFC3339, one row for each hour, or
+// with ?by=client one for each client on each account and model.
 func (s Server) handleTokenUsage(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
@@ -1869,6 +1029,10 @@ func (s Server) handleTokenUsage(w http.ResponseWriter, r *http.Request) {
 		now = s.TokenUsage.clock().UTC()
 	}
 	since, err := parseTokenUsageSince(r.URL.Query().Get("since"), now)
+	by := r.URL.Query().Get("by")
+	if err == nil && by != "" && by != "client" {
+		err = errors.New("by can only be client")
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -1877,6 +1041,17 @@ func (s Server) handleTokenUsage(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, "read token usage: "+err.Error(), http.StatusInternalServerError)
 		return
+	}
+	if by != "" {
+		summed := map[tokenUsageKey]TokenUsageRow{}
+		for _, row := range rows {
+			key, _ := row.key()
+			key.Hour = 0
+			sum := summed[key]
+			sum.add(row)
+			summed[key] = sum
+		}
+		rows = sortedTokenUsageRows(summed, 0)
 	}
 	writeJSON(w, struct {
 		Since       string          `json:"since"`
@@ -1886,129 +1061,6 @@ func (s Server) handleTokenUsage(w http.ResponseWriter, r *http.Request) {
 		Since:       since.Format(time.RFC3339),
 		GeneratedAt: now.Format(time.RFC3339),
 		Rows:        rows,
-	})
-}
-
-// DeviceUsageRow rolls the hourly token ledger up by provider, serving
-// account, model, and client label. It is intended for the private team
-// diagnostics surface; it contains counters only, never prompts or bodies.
-type DeviceUsageRow struct {
-	Provider                 string           `json:"provider"`
-	AccountID                string           `json:"account_id"`
-	Model                    string           `json:"model"`
-	Client                   string           `json:"client"`
-	FirstHour                string           `json:"first_hour"`
-	LastHour                 string           `json:"last_hour"`
-	Requests                 int64            `json:"requests"`
-	RequestsWithoutUsage     int64            `json:"requests_without_usage"`
-	InputTokens              int64            `json:"input_tokens"`
-	CachedInputTokens        int64            `json:"cached_input_tokens"`
-	CacheWriteInputTokens    int64            `json:"cache_write_input_tokens"`
-	OutputTokens             int64            `json:"output_tokens"`
-	ReasoningOutputTokens    int64            `json:"reasoning_output_tokens"`
-	AccountSwitches          int64            `json:"account_switches,omitempty"`
-	AccountSwitchInputTokens int64            `json:"account_switch_input_tokens,omitempty"`
-	AccountSwitchesInRequest int64            `json:"account_switches_in_request,omitempty"`
-	UpstreamErrors           map[string]int64 `json:"upstream_errors,omitempty"`
-}
-
-type deviceUsageKey struct {
-	Provider  string
-	AccountID string
-	Model     string
-	Client    string
-}
-
-func aggregateDeviceUsage(rows []TokenUsageRow) []DeviceUsageRow {
-	aggregates := make(map[deviceUsageKey]DeviceUsageRow, len(rows))
-	for _, row := range rows {
-		key := deviceUsageKey{Provider: row.Provider, AccountID: row.AccountID, Model: row.Model, Client: row.Client}
-		item := aggregates[key]
-		item.Provider, item.AccountID, item.Model, item.Client = key.Provider, key.AccountID, key.Model, key.Client
-		if item.FirstHour == "" || row.Hour < item.FirstHour {
-			item.FirstHour = row.Hour
-		}
-		if row.Hour > item.LastHour {
-			item.LastHour = row.Hour
-		}
-		item.Requests += row.Requests
-		item.RequestsWithoutUsage += row.RequestsWithoutUsage
-		item.InputTokens += row.InputTokens
-		item.CachedInputTokens += row.CachedInputTokens
-		item.CacheWriteInputTokens += row.CacheWriteInputTokens
-		item.OutputTokens += row.OutputTokens
-		item.ReasoningOutputTokens += row.ReasoningOutputTokens
-		item.AccountSwitches += row.AccountSwitches
-		item.AccountSwitchInputTokens += row.AccountSwitchInputTokens
-		item.AccountSwitchesInRequest += row.AccountSwitchesInRequest
-		for label, count := range row.UpstreamErrors {
-			if item.UpstreamErrors == nil {
-				item.UpstreamErrors = map[string]int64{}
-			}
-			item.UpstreamErrors[label] += count
-		}
-		aggregates[key] = item
-	}
-	keys := make([]deviceUsageKey, 0, len(aggregates))
-	for key := range aggregates {
-		keys = append(keys, key)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		if keys[i].Client != keys[j].Client {
-			return keys[i].Client < keys[j].Client
-		}
-		if keys[i].Provider != keys[j].Provider {
-			return keys[i].Provider < keys[j].Provider
-		}
-		if keys[i].AccountID != keys[j].AccountID {
-			return keys[i].AccountID < keys[j].AccountID
-		}
-		return keys[i].Model < keys[j].Model
-	})
-	out := make([]DeviceUsageRow, 0, len(keys))
-	for _, key := range keys {
-		out = append(out, aggregates[key])
-	}
-	return out
-}
-
-// handleDeviceUsage serves the private client-to-account usage rollup.
-func (s Server) handleDeviceUsage(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", http.MethodGet)
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	now := time.Now().UTC()
-	if s.TokenUsage != nil {
-		now = s.TokenUsage.clock().UTC()
-	}
-	since, err := parseTokenUsageSince(r.URL.Query().Get("since"), now)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	if s.TokenUsage == nil {
-		writeJSON(w, struct {
-			Since       string           `json:"since"`
-			GeneratedAt string           `json:"generated_at"`
-			Rows        []DeviceUsageRow `json:"rows"`
-		}{Since: since.Format(time.RFC3339), GeneratedAt: now.Format(time.RFC3339), Rows: []DeviceUsageRow{}})
-		return
-	}
-	rows, err := s.TokenUsage.Rows(since)
-	if err != nil {
-		http.Error(w, "read token usage: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	writeJSON(w, struct {
-		Since       string           `json:"since"`
-		GeneratedAt string           `json:"generated_at"`
-		Rows        []DeviceUsageRow `json:"rows"`
-	}{
-		Since:       since.Format(time.RFC3339),
-		GeneratedAt: now.Format(time.RFC3339),
-		Rows:        aggregateDeviceUsage(rows),
 	})
 }
 
@@ -2039,25 +1091,27 @@ func parseTokenUsageSince(value string, now time.Time) (time.Time, error) {
 // recordWebSocketTokenUsage counts a Codex WebSocket turn by the event that ends it.
 // A turn is one response.create, so a connection that runs many turns counts each of them.
 func (s Server) recordWebSocketTokenUsage(provider accounts.Provider, accountID, sessionKey string, modelState *webSocketModelState, poolModel string, body []byte) {
-	if modelState == nil {
+	if modelState == nil || !tokencount.MayEnd(body) {
 		return
 	}
-	usage, responseModel, stop, ok, terminal := tokenUsageTurnFromWebSocketMessage(body)
-	if !terminal {
+	var reader tokencount.Reader
+	reader.Event(body)
+	answer := reader.Answer()
+	if !answer.Ended {
 		return
 	}
-	if ok {
-		modelState.noteInputTokens(usage.InputTokens) // for the failover's size cap
+	if answer.Known {
+		modelState.noteInputTokens(answer.InputTokens) // for the failover's size cap
 	}
 	if s.TokenUsage == nil || modelState.usageClient == nil {
 		return
 	}
-	model := responseModel
+	model := answer.Model
 	if model == "" {
 		model = webSocketTurnModel(modelState, poolModel)
 	}
-	turn := tokenUsageTurn{sessionKey: sessionKey, sessionModel: webSocketTurnModel(modelState, poolModel), placedAccountID: accountID, stopReason: stop}
+	turn := tokenUsageTurn{sessionKey: sessionKey, sessionModel: webSocketTurnModel(modelState, poolModel), placedAccountID: accountID, stopReason: answer.Stop}
 	turn.ttfb, turn.ttfbOK, turn.duration, turn.durationOK = modelState.turnTiming(time.Now())
 	resolve, blocking := modelState.usageClient, modelState.usageClientBlocking
-	s.TokenUsage.recordWithClient(string(provider), accountID, model, resolve, blocking, usage, ok, turn)
+	s.TokenUsage.recordWithClient(string(provider), accountID, model, resolve, blocking, answer.Usage, answer.Known, turn)
 }
