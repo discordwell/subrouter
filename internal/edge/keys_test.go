@@ -561,6 +561,7 @@ var keys = []Scenario{
 		m.restart()
 		s.say("after a restart the first chat is answered by %s, and the second by %s", m.asksByKey(v, "x1"), m.asksByKey(v, "x2"))
 		s.set("c1", func(a *Account) { a.Week = 10 })
+		time.Sleep(time.Second) // or the page is as old as the refusal after the restart, and says nothing against that
 		m.settle()
 		s.say("the account has room again: the first chat is answered by %s, the second by %s, and a new one by %s", m.asksByKey(v, "x1"), m.asksByKey(v, "x2"), m.asksByKey(v, "x3"))
 		s.lab.lose(m, "chatgpt.com", false)

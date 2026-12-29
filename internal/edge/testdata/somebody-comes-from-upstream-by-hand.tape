@@ -9,9 +9,9 @@ $ sr status   [exit 0]
     From before config.json, codex/servers.json: office (http://192.168.1.9:31415) is no box yet: boxes.office.address is plain http, and a token goes in the clear to this machine or a Tailscale address alone; use https. On Tailscale by its number: sr box add office --address http://<100.x.y.z:port>
     From before config.json, codex/servers.json: guests (https://router.example.com) is a tenant's place on somebody's server, and no box. Codex and Claude Code are pointed at it themselves: README, Multi-tenant mode
 $ sr config   [exit 0]
-    listen               0.0.0.0:PORT                                           config.json
-    token                [secret]                                                config.json
-    boxes.team           http://100.64.0.9:31415, admin token, no pin, no token  config.json
+    listen                    0.0.0.0:PORT                                           config.json
+    token                     [secret]                                                config.json
+    boxes.team                http://100.64.0.9:31415, admin token, no pin, no token  config.json
     config.json was begun on DATE with the settings from before: shared-import from --account-import-token, memory from GOMEMLIMIT, shared-admin from SUBROUTER_ADMIN_TOKEN_FILE, token from SUBROUTER_PROXY_TOKEN, boxes from codex/servers.json, sessions.json from ~/.subrouter/sessions.json, listen from --addr. The tokens among them open what they did, until DATE. These set nothing any more: --min-new-session-headroom (each new chat goes where most of a week would be lost), SUBROUTER_CODEX_OVERLOAD_FAILOVER (how long a turn waits for a busy provider, and when it goes to another account, is no setting any more). All of it stands where it stood, for the build before.
     From before config.json, codex/servers.json: team (http://100.64.0.9:31415) served sr codex and sr claude here, and this machine's own daemon does now. It uses that one's accounts too once it has a token there: subrouter token mint <this machine> --role peer, there, and then sr box add team --token-file <file|->
     From before config.json, codex/servers.json: office (http://192.168.1.9:31415) is no box yet: boxes.office.address is plain http, and a token goes in the clear to this machine or a Tailscale address alone; use https. On Tailscale by its number: sr box add office --address http://<100.x.y.z:port>
