@@ -185,11 +185,11 @@ func (r srRunner) resetAll(ctx context.Context, server srServerConfig, minWait i
 			return errors.New("aborted; no credits redeemed")
 		}
 	}
-	names := make([]string, len(targets))
+	ids, names := make([]string, len(targets)), make([]string, len(targets))
 	for i, target := range targets {
-		names[i] = target.Email
+		ids[i], names[i] = target.Email, resetName(target)
 	}
-	return r.resetEach(ctx, server, names, names)
+	return r.resetEach(ctx, server, ids, names)
 }
 
 // resetEach redeems the accounts one after the other and prints them by their names.
@@ -202,7 +202,7 @@ func (r srRunner) resetEach(ctx context.Context, server srServerConfig, ids, nam
 			answer.Results = []proxy.RateLimitResetResult{{Error: err.Error()}}
 		}
 		for _, result := range answer.Results {
-			result.Email = names[i]
+			result.Name = names[i]
 			results = append(results, result)
 		}
 		reset += answer.Reset
@@ -235,13 +235,16 @@ func printResetCandidates(out io.Writer, now time.Time, results []proxy.RateLimi
 			if t, err := time.Parse(time.RFC3339, res.CreditExpiresAt); err == nil {
 				expiry = "credit " + formatExpiryFromNow(t, now)
 			}
-			fmt.Fprintf(out, "  %-32s %-14s %s\n", res.Email, wait, expiry)
+			fmt.Fprintf(out, "  %-32s %-14s %s\n", resetName(res), wait, expiry)
 		}
 	}
 	for _, res := range failed {
-		fmt.Fprintf(out, "  %-32s error: %s\n", res.Email, res.Error)
+		fmt.Fprintf(out, "  %-32s error: %s\n", resetName(res), res.Error)
 	}
 }
+
+// resetName is whose result it is, for a person. An account that the daemon did not find has only what was asked for.
+func resetName(res proxy.RateLimitResetResult) string { return cmp.Or(res.Name, res.Email) }
 
 // resetAnswer is a daemon's answer to a resetQuery.
 type resetAnswer struct {
@@ -382,7 +385,7 @@ func printResetResults(out io.Writer, dryRun bool, resetCount int, results []pro
 
 func resetResultLine(res proxy.RateLimitResetResult) string {
 	var b strings.Builder
-	b.WriteString("  " + res.Email)
+	b.WriteString("  " + resetName(res))
 	switch {
 	case res.Lost != nil && !res.FoundUsed:
 		b.WriteString(": " + lostClaimLine(*res.Lost, false, "reset credit", "", orPlaceholder(res.Lost.Why, res.Error)))
