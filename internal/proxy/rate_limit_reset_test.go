@@ -216,8 +216,8 @@ func TestAResetWithoutANameGoesWhereItGivesMost(t *testing.T) {
 	}
 }
 
-// A redeem by name finds a record whose key is a codex-owner hash by its login
-// address, which is the name that lists show (§170.3).
+// The daemon finds an account whose key is a hash by its address too, which is the name that lists
+// show (2026-12-23, §170.3). Our own command sends the key, so no story comes by here.
 func TestARedeemByNameFindsAnOwnerKeyedRecord(t *testing.T) {
 	stored := proxyStoredOAuthAccount("alice@example.com", "alice", time.Now().Add(time.Hour))
 	stored.Email = "codex-owner-aaaa"

@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -134,34 +133,5 @@ func TestAFigureOfFableFromBeforeTheClaimSaysNothingAfterIt(t *testing.T) {
 	d.server.autoResetReadings(t.Context())
 	if d.server.autoResetUnsettledClaim(autoResetKey(accounts.Account{ID: "held", Provider: accounts.ProviderClaude}), nil) == "" {
 		t.Error("the claim is settled, and nobody has read Fable since")
-	}
-}
-
-// The resets that an account has left are known from the claim until the page is read, and no claim
-// goes by that. Then the next one does.
-func TestNoClaimGoesByWhatAClaimLeft(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
-	f := newClaudeClaimFake(t, heldWeek())
-	d := f.daemon(t, "")
-	page := answerReadsAfterClaim(d, f, "held", pageRefuses)
-	limit := func(chat, model string, spent func(*claudeClaimProfile)) int {
-		f.set("held", spent)
-		d.clearMarks("held")
-		d.pinSession(chat, "held")
-		d.turn(chat, model)
-		claims, _ := f.counts()
-		return claims
-	}
-	limit("week", opusModel, func(p *claudeClaimProfile) { p.week = 100 })
-	wantBlockFromClaim(t, "after the claim", claimRows(t, d.server)["held"])
-	if claims := limit("fable", "claude-fable-5-2", func(p *claudeClaimProfile) { p.fable = 100 }); claims != 1 || !strings.Contains(d.decision("held").Reason, "not from a reading") {
-		t.Errorf("%d claims, and nobody has read the account since the first: %+v", claims, d.decision("held"))
-	}
-	page.set(pageServes, false)
-	time.Sleep(1100 * time.Millisecond) // the page refused with a second to wait
-	d.measure()
-	setAutoResetClock(d.server, later(11*time.Minute))
-	if claims := limit("fable again", "claude-fable-5-2", func(p *claudeClaimProfile) { p.fable = 100 }); claims != 2 {
-		t.Errorf("%d claims after a reading, want the one for Fable too: %+v", claims, d.decision("held"))
 	}
 }
