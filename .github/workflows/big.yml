@@ -70,7 +70,7 @@ jobs:
           # only place that names it: change it in the commit after each deploy. While the laptop and the boxes run two
           # builds, name both with a comma, the boxes' first. upstream is the last commit that was merged from there: somebody comes
           # from it to this build, and goes back. release is the commit of the last release before 0.3.0, for the same.
-          - { name: "Every story of the net", test: "-skip TestWorlds", old: "9bae4c3f0e1939bf21efe5ead3d8b58ef32da31d", upstream: "ec86e8cb70df0007d83a477bec1c9d38f476f060", release: "0e9722d170d062580e808c0f75e0b115917c1e91" }
+          - { name: "Every story of the net", test: "-skip TestWorlds", old: "f121eb18002ba4e3ae879f7683b3b863b7a5ffd8", upstream: "ec86e8cb70df0007d83a477bec1c9d38f476f060", release: "0e9722d170d062580e808c0f75e0b115917c1e91" }
           - { name: "Worlds of boxes", test: "-run 'TestWorlds/(a-box|two-boxes|tunnels)$'" }
           - { name: "Worlds of rented machines, late answers, shared resets", test: "-run 'TestWorlds/(rented|late-answers|shared-resets)$'" }
           # Every kind that the two before do not name, so a new one is played as well.
