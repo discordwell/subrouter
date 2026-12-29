@@ -16,9 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -683,42 +681,31 @@ func launchOnHosted(t *testing.T, url string) {
 	}
 }
 
-func TestResolveClaudeProxyAccountSelectorFailsClosed(t *testing.T) {
+// A pin lands on the one account that it names, never on another agent's or on
+// one that a launch cannot use, and its ID breaks no header.
+func TestResolveAccountSelectorFailsClosed(t *testing.T) {
 	inventory := []proxy.AccountStatus{
 		{ID: "claude-profile-1", Label: "account-one", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
 		{ID: "claude-profile-2", Label: "account-two", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
 		{ID: "claude-profile-1", Label: "same-id-codex", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
 		{ID: "codex-profile", Label: "codex-only", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
 		{ID: "claude-api", Label: "metered", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeAPIKey},
+		{ID: "bad\r\nX-Injected: yes", Label: "injecting", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
 	}
 	for selector, want := range map[string]string{
 		"claude-profile-1": "claude-profile-1",
 		"ACCOUNT-TWO":      "claude-profile-2",
 		"profile-2":        "claude-profile-2",
+		"":                 "",
+		"missing":          "",
+		"profile":          "", // of two
+		"codex-only":       "",
+		"metered":          "",
+		"injecting":        "",
 	} {
-		got, err := resolveClaudeProxyAccountSelector(inventory, selector)
-		if err != nil || got != want {
-			t.Fatalf("resolve %q = %q, %v; want %q", selector, got, err, want)
+		if got, err := resolveAccountSelector("Claude", claudeSubscriptions(inventory), inventory, selector); got != want || (err == nil) != (want != "") {
+			t.Errorf("%q names %q, %v; want %q", selector, got, err, want)
 		}
-	}
-	for _, tc := range []struct {
-		selector string
-		wantErr  string
-	}{
-		{selector: "", wantErr: "cannot be empty"},
-		{selector: "missing", wantErr: "was not found"},
-		{selector: "profile", wantErr: "ambiguous"},
-		{selector: "codex-only", wantErr: "not Claude"},
-		{selector: "metered", wantErr: "subscription profile"},
-	} {
-		if _, err := resolveClaudeProxyAccountSelector(inventory, tc.selector); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-			t.Fatalf("resolve %q error = %v, want %q", tc.selector, err, tc.wantErr)
-		}
-	}
-	injected := slices.Clone(inventory)
-	injected[0].ID = "good\r\nX-Injected: yes"
-	if _, err := resolveClaudeProxyAccountSelector(injected, "account-one"); err == nil || !strings.Contains(err.Error(), "invalid server routing ID") {
-		t.Fatalf("header-injecting account ID error = %v", err)
 	}
 }
 
@@ -857,102 +844,6 @@ printf '%s\n' "$CLAUDE_CONFIG_DIR" > "$RECORD_DIR/$marker.config"
 	}
 }
 
-func TestSRClaudeProxyPinnedAccountValidationFailsBeforeLaunch(t *testing.T) {
-	home := t.TempDir()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		_ = json.NewEncoder(w).Encode([]proxy.AccountStatus{
-			{ID: "claude-profile-1", Label: "account-one", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
-		})
-	}))
-	defer server.Close()
-	store := accounts.CodexStore{Dir: filepath.Join(home, "state", "codex", "accounts")}
-	marker := filepath.Join(home, "launched")
-	binDir := filepath.Join(home, "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(binDir, "claude"), []byte("#!/bin/sh\ntouch "+shellQuote(marker)+"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	launchOnHosted(t, server.URL)
-	runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
-	err := runner.claude(t.Context(), []string{"proxy", "--account", "missing", "-p", "hello"})
-	if err == nil || !strings.Contains(err.Error(), "was not found") {
-		t.Fatalf("missing pinned account error = %v", err)
-	}
-	if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("Claude launched before pinned-account validation: %v", statErr)
-	}
-}
-
-func TestPrivateClaudeLaunchSettingsLeaveNothingAfterKilledProcess(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test helper uses a Unix shell; Windows coverage is platform-specific")
-	}
-	tempRoot := t.TempDir()
-	t.Setenv("TMPDIR", tempRoot)
-	copyPath := filepath.Join(tempRoot, "observed-settings.json")
-	readyPath := filepath.Join(tempRoot, "ready")
-	secret := "srt_must_not_survive_kill"
-	body, err := proxyClaudeLaunchSettings("https://proxy.example", secret, t.TempDir(), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "sh")
-	settingsArg, cleanup, err := attachClaudeLaunchSettings(cmd, body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cmd.Args = []string{"sh", "-c", `cat "$1" > "$2" && : > "$3" && exec sleep 60`, "sh", settingsArg, copyPath, readyPath}
-	cmd.Env = claudeSettingsChildEnvironment([]string{
-		"PATH=" + os.Getenv("PATH"),
-		"ANTHROPIC_BASE_URL=https://proxy.example",
-		"ANTHROPIC_AUTH_TOKEN=" + secret,
-		"ANTHROPIC_CUSTOM_HEADERS=Authorization: Bearer " + secret,
-	}, "https://proxy.example", filepath.Join(tempRoot, "config"))
-	if strings.Contains(strings.Join(cmd.Args, "\x00"), secret) {
-		t.Fatal("tenant key was exposed in the child argument vector")
-	}
-	if strings.Contains(strings.Join(cmd.Env, "\x00"), secret) || strings.Contains(strings.Join(cmd.Env, "\x00"), "proxy.example") {
-		t.Fatal("tenant routing secret was exposed in the child environment")
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if _, err := os.Stat(readyPath); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-			t.Fatal("child did not read private settings")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	cancel() // exec.CommandContext uses Process.Kill, matching an ungraceful exit.
-	if err := cmd.Wait(); err == nil {
-		t.Fatal("killed settings consumer exited successfully")
-	}
-	cleanup()
-	observed, err := os.ReadFile(copyPath)
-	if err != nil || !bytes.Contains(observed, []byte(secret)) {
-		t.Fatalf("child did not receive private settings: body=%q err=%v", observed, err)
-	}
-	leftovers, err := filepath.Glob(filepath.Join(tempRoot, claudeSettingsDirPrefix+"*"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(leftovers) != 0 {
-		t.Fatalf("killed child left named settings artifacts: %v", leftovers)
-	}
-}
-
 func TestTenantProxyTransportRequiresHTTPSOffLoopback(t *testing.T) {
 	// Keep this transport-policy test independent of whatever else is listening
 	// on the conventional local Subrouter port. DNS and liveness selection for
@@ -1068,56 +959,47 @@ func TestSRClaudeProxyUsesHealthySelectedLocalRoute(t *testing.T) {
 	}
 }
 
-// On the fork's default local route `sr claude proxy` talks through a relay
-// that strips every client X-Subrouter-Session and sets only its own, so the
-// caller's SUBROUTER_SESSION_KEY (upstream #511) must be the relay's, or it
-// never reaches the daemon and each `claude -p` turn is its own session.
-func TestSRClaudeProxyLocalRelayCarriesTheCallersSessionKey(t *testing.T) {
-	home := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(home, "state", "codex", "accounts")}
-	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if request.URL.Path == "/_subrouter/health" {
-			_, _ = io.WriteString(w, `{"ok":true}`)
-			return
+// The relay of `sr claude proxy` drops every session that a client names and sets
+// its own, so the caller's SUBROUTER_SESSION_KEY, with which many short
+// `claude -p` runs are one conversation on one account, has to be the relay's.
+func TestSRClaudeProxyCarriesTheCallersSessionKeyToTheDaemon(t *testing.T) {
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("the made-up Claude Code sends its turn with curl")
+	}
+	home, sessions := sandboxHostConfig(t), make(chan string, 1)
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/v1/messages" {
+			sessions <- request.Header.Get("X-Subrouter-Session")
 		}
-		http.NotFound(w, request)
+		_, _ = io.WriteString(w, `{"ok":true}`)
 	}))
-	defer local.Close()
-	t.Setenv("HOME", home)
-	t.Setenv("SUBROUTER_CLOUD_CONFIG", filepath.Join(home, "missing-cloud.json"))
-	t.Setenv("SUBROUTER_LOCAL_BASE_URL", local.URL+"/v1")
+	defer daemon.Close()
+	t.Setenv("SUBROUTER_LOCAL_BASE_URL", daemon.URL+"/v1")
 	t.Setenv(claudeProxySessionKeyEnv, "optchat-c0eb90ed-turn")
-
-	binDir := filepath.Join(home, "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
+	bin := filepath.Join(home, "bin")
+	turn := `#!/bin/sh
+value() { sed -n 's/.*"'"$1"'":"\([^"]*\)".*/\1/p' "$settings"; }
+settings=$2
+curl -s -X POST -H "Authorization: Bearer $(value ANTHROPIC_AUTH_TOKEN)" -H 'X-Subrouter-Session: its-own' -d '{}' "$(value ANTHROPIC_BASE_URL)/v1/messages"
+`
+	if err := errors.Join(os.MkdirAll(bin, 0o755), os.WriteFile(filepath.Join(bin, "claude"), []byte(turn), 0o755)); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(binDir, "claude"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
+	if err := runner.claude(t.Context(), []string{"proxy", "-p", "hello"}); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	var relaySessions []string
-	previous := startClaudeLocalRelay
-	startClaudeLocalRelay = func(targetRoot, route, agent, sessionID, proxyToken, forcedAccountID string) (*nativeProxyRelay, error) {
-		relaySessions = append(relaySessions, sessionID)
-		return previous(targetRoot, route, agent, sessionID, proxyToken, forcedAccountID)
-	}
-	t.Cleanup(func() { startClaudeLocalRelay = previous })
-
-	runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
-	if err := runner.claude(context.Background(), []string{"proxy", "-p", "hello"}); err != nil {
-		t.Fatal(err)
-	}
-	if len(relaySessions) != 1 || relaySessions[0] != "optchat-c0eb90ed-turn" {
-		t.Fatalf("local relay session ids = %q, want the caller's SUBROUTER_SESSION_KEY", relaySessions)
+	select {
+	case got := <-sessions:
+		if got != "optchat-c0eb90ed-turn" {
+			t.Fatalf("the daemon heard of session %q", got)
+		}
+	default:
+		t.Fatal("no turn reached the daemon")
 	}
 }
 
-// Upstream also ran this picker, unpinned, for a bare `sr claude` and launched
-// on the selected remote. This fork keeps bare `sr claude` as the PATCHES 15
-// local-first launch (TestSRClaudeFlagAndProfileLaunchesGoThroughTheLocalPool),
-// so the picker is reached only through `sr claude proxy --account`.
 func TestSRClaudeProxyAccountPickerPinsTheChosenAccount(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -1171,7 +1053,7 @@ func TestSRClaudeProxyAccountPickerPinsTheChosenAccount(t *testing.T) {
 
 func TestClaudeProxyScopeMatchesSessionConfigIdentityWithoutExposingCredential(t *testing.T) {
 	server := srServerConfig{Name: "team", TenantKey: testTenantKey}
-	scope := claudeProxyScope(server, true)
+	scope := claudeProxyScope(server)
 	if scope != "tenant:"+testTenantKey+"|endpoint:/t/"+testTenantKey {
 		t.Fatalf("scope = %q", scope)
 	}
@@ -1184,14 +1066,11 @@ func TestClaudeProxyScopeMatchesSessionConfigIdentityWithoutExposingCredential(t
 	if strings.Contains(opaque, testTenantKey) || strings.Contains(opaque, server.Name) {
 		t.Fatalf("opaque scope exposed identity: %q", opaque)
 	}
-	if got := claudeProxyScope(srServerConfig{Name: "m3", URL: "https://M3.EXAMPLE:31415/"}, true); got != "server:m3|endpoint:https://m3.example:31415" {
+	if got := claudeProxyScope(srServerConfig{Name: "m3", URL: "https://M3.EXAMPLE:31415/"}); got != "server:m3|endpoint:https://m3.example:31415" {
 		t.Fatalf("Tailscale scope = %q", got)
 	}
-	if got := claudeProxyScope(srServerConfig{Name: "m3", URL: "https://M3.EXAMPLE/"}, true); got != "server:m3|endpoint:https://m3.example" {
+	if got := claudeProxyScope(srServerConfig{Name: "m3", URL: "https://M3.EXAMPLE/"}); got != "server:m3|endpoint:https://m3.example" {
 		t.Fatalf("named scope = %q", got)
-	}
-	if got := claudeProxyScope(srServerConfig{}, false); got != "local" {
-		t.Fatalf("local scope = %q", got)
 	}
 }
 
@@ -1201,81 +1080,15 @@ func TestClaudeProxyScopeRejectsSameNameAndCredentialEndpointReplacement(t *test
 		{Name: "team", URL: "https://new.example", TenantKey: testTenantKey},
 		{Name: "team", URL: "https://new.example"},
 	}
-	oldScope := opaqueClaudeProxyScope(claudeProxyScope(old, true))
+	oldScope := opaqueClaudeProxyScope(claudeProxyScope(old))
 	for _, replacement := range replacements {
-		if got := opaqueClaudeProxyScope(claudeProxyScope(replacement, true)); got == oldScope {
+		if got := opaqueClaudeProxyScope(claudeProxyScope(replacement)); got == oldScope {
 			t.Fatalf("endpoint replacement retained scope: old=%+v replacement=%+v", old, replacement)
 		}
 	}
 	canonicalEquivalent := srServerConfig{Name: "team", URL: "https://OLD.EXAMPLE/", TenantKey: testTenantKey}
-	if got := opaqueClaudeProxyScope(claudeProxyScope(canonicalEquivalent, true)); got != oldScope {
+	if got := opaqueClaudeProxyScope(claudeProxyScope(canonicalEquivalent)); got != oldScope {
 		t.Fatalf("canonical equivalent endpoint changed scope: got %s want %s", got, oldScope)
-	}
-}
-
-func TestParseClaudeProxyLaunchArgsBindsReservedScopeBeforeDelimiter(t *testing.T) {
-	scope := opaqueClaudeProxyScope("tenant:" + testTenantKey)
-	options, gotArgs, err := parseClaudeProxyLaunchArgs([]string{
-		"--account", "work", "--sr-expect-scope", scope, "--", "-p", "--resume", "session-a",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if options.expectedScope != scope || options.accountSelector != "work" || !reflect.DeepEqual(gotArgs, []string{"-p", "--resume", "session-a"}) {
-		t.Fatalf("parsed options/args = %+v, %#v", options, gotArgs)
-	}
-	for _, args := range [][]string{
-		{"--sr-expect-scope"},
-		{"--sr-expect-scope", scope, "-p"},
-		{"--sr-expect-scope", "not-a-scope", "--"},
-		{"--account", "--model", "opus"},
-		{"--account=", "-p"},
-		{"--account", "one", "--account", "two"},
-	} {
-		if _, _, err := parseClaudeProxyLaunchArgs(args); err == nil {
-			t.Fatalf("malformed reserved args accepted: %#v", args)
-		}
-	}
-	pickerOptions, pickerArgs, err := parseClaudeProxyLaunchArgs([]string{"--account"})
-	if err != nil || !pickerOptions.pickPinnedAccount || pickerArgs != nil {
-		t.Fatalf("bare --account picker parse = %+v, %#v, %v", pickerOptions, pickerArgs, err)
-	}
-	pickerOptions, pickerArgs, err = parseClaudeProxyLaunchArgs([]string{"--account", "--", "-p", "hello"})
-	if err != nil || !pickerOptions.pickPinnedAccount || !reflect.DeepEqual(pickerArgs, []string{"-p", "hello"}) {
-		t.Fatalf("delimited --account picker parse = %+v, %#v, %v", pickerOptions, pickerArgs, err)
-	}
-	literalOptions, literalArgs, err := parseClaudeProxyLaunchArgs([]string{"--account=work", "-p", "--", "--account", "literal", "--sr-expect-scope", scope})
-	if err != nil || literalOptions.expectedScope != "" || literalOptions.accountSelector != "work" || !reflect.DeepEqual(literalArgs, []string{"-p", "--", "--account", "literal", "--sr-expect-scope", scope}) {
-		t.Fatalf("literal Claude args changed: options %+v args %#v err %v", literalOptions, literalArgs, err)
-	}
-	delimiterOptions, delimiterArgs, err := parseClaudeProxyLaunchArgs([]string{"--", "--account", "literal"})
-	if err != nil || delimiterOptions != (claudeProxyLaunchOptions{}) || !reflect.DeepEqual(delimiterArgs, []string{"--", "--account", "literal"}) {
-		t.Fatalf("literal delimiter changed: options %+v args %#v err %v", delimiterOptions, delimiterArgs, err)
-	}
-}
-
-// `--account SEL -- claude args` must end wrapper options like the picker
-// form does. Passing `--` through made Claude read `--resume ID` as a prompt
-// and start a fresh session.
-func TestParseClaudeProxyLaunchArgsConsumesDelimiterAfterAccountSelector(t *testing.T) {
-	for _, args := range [][]string{
-		{"--account", "work", "--", "--resume", "session-a", "msg"},
-		{"--account=work", "--", "--resume", "session-a", "msg"},
-	} {
-		options, gotArgs, err := parseClaudeProxyLaunchArgs(args)
-		if err != nil {
-			t.Fatalf("%#v: %v", args, err)
-		}
-		if options.accountSelector != "work" || !reflect.DeepEqual(gotArgs, []string{"--resume", "session-a", "msg"}) {
-			t.Fatalf("%#v parsed to %+v, %#v", args, options, gotArgs)
-		}
-		if got := claudeResumeSessionID(gotArgs); got != "session-a" {
-			t.Fatalf("%#v: resume id = %q", args, got)
-		}
-	}
-	options, gotArgs, err := parseClaudeProxyLaunchArgs([]string{"--account", "--", "--resume", "session-a"})
-	if err != nil || !options.pickPinnedAccount || !reflect.DeepEqual(gotArgs, []string{"--resume", "session-a"}) {
-		t.Fatalf("picker form = %+v, %#v, %v", options, gotArgs, err)
 	}
 }
 
@@ -1301,6 +1114,37 @@ func TestClaudeProxyExpectedScopeFailsBeforeLaunch(t *testing.T) {
 	}
 	if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("Claude launched after scope mismatch: %v", statErr)
+	}
+}
+
+// sr's own option stands before Claude Code's words, and a `--` ends it: words
+// passed on with the `--` made Claude Code read `--resume ID` as a prompt and
+// begin a new chat. Whatever comes later is Claude Code's, byte for byte.
+func TestParseClaudeProxyLaunchArgs(t *testing.T) {
+	scope := opaqueClaudeProxyScope("tenant:" + testTenantKey)
+	for _, tc := range []struct {
+		args, rest []string
+		options    claudeProxyLaunchOptions
+	}{
+		{args: []string{"--account"}, options: claudeProxyLaunchOptions{pickPinnedAccount: true}},
+		{args: []string{"--account", "--", "-p", "hi"}, rest: []string{"-p", "hi"}, options: claudeProxyLaunchOptions{pickPinnedAccount: true}},
+		{args: []string{"--account", "work", "--", "--resume", "a"}, rest: []string{"--resume", "a"}, options: claudeProxyLaunchOptions{accountSelector: "work"}},
+		{args: []string{"--account=work", "--", "--resume", "a"}, rest: []string{"--resume", "a"}, options: claudeProxyLaunchOptions{accountSelector: "work"}},
+		{args: []string{"--account=work", "-p", "--", "--account", "x"}, rest: []string{"-p", "--", "--account", "x"}, options: claudeProxyLaunchOptions{accountSelector: "work"}},
+		{args: []string{"--account", "work", "--sr-expect-scope", scope, "--", "-p"}, rest: []string{"-p"}, options: claudeProxyLaunchOptions{accountSelector: "work", expectedScope: scope}},
+		{args: []string{"--account=work", "-p", "--sr-expect-scope", scope}, rest: []string{"-p", "--sr-expect-scope", scope}, options: claudeProxyLaunchOptions{accountSelector: "work"}},
+		{args: []string{"--", "--account", "x"}, rest: []string{"--", "--account", "x"}},
+	} {
+		options, rest, err := parseClaudeProxyLaunchArgs(tc.args)
+		if err != nil || options != tc.options || !slices.Equal(rest, tc.rest) {
+			t.Errorf("%q: %+v, %q, %v; want %+v, %q", tc.args, options, rest, err, tc.options, tc.rest)
+		}
+	}
+	for _, args := range [][]string{{"--account", "--model", "opus"}, {"--account=", "-p"}, {"--account", "one", "--account", "two"},
+		{"--sr-expect-scope"}, {"--sr-expect-scope", scope, "-p"}, {"--sr-expect-scope", "not-a-scope", "--"}} {
+		if _, _, err := parseClaudeProxyLaunchArgs(args); err == nil {
+			t.Errorf("%q was taken", args)
+		}
 	}
 }
 

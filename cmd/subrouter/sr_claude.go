@@ -12,7 +12,6 @@ import (
 	"io"
 	"log/slog"
 	"math"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -102,7 +102,7 @@ func (r srRunner) claude(ctx context.Context, args []string) error {
 	// X-Subrouter-Retry header the daemon here does not honor: the Claude
 	// 8-minute ladder and the header are not ported (PATCHES §27, §58).
 	if len(args) > 0 && args[0] == "proxy-scope" {
-		return r.printClaudeProxyScope(ctx)
+		return r.printClaudeProxyScope()
 	}
 	if err := r.claudeVerbTypo(args); err != nil {
 		return err
@@ -186,36 +186,82 @@ func (r srRunner) newClaudeRunner(store claude.Store) claudeRunner {
 	}
 }
 
-// claudeProxyLaunch is upstream's profileless `sr claude proxy` launcher
-// (f39439a, 730ade8, 72e235d). The route is decided once, by
-// resolveClaudeProxyRoute, and the picker and the launch share it.
+// claudeProxyLaunch is `sr claude proxy`: Claude Code on the pool in a folder of
+// its own, without reading or changing a local profile. The pool chooses the
+// account, unless --account pins one.
 func (r srRunner) claudeProxyLaunch(ctx context.Context, args []string) error {
-	options, launchArgs, err := parseClaudeProxyLaunchArgs(args)
+	options, args, err := parseClaudeProxyLaunchArgs(args)
 	if err != nil {
 		return err
 	}
-	// A bad --settings value fails first (upstream #503;
-	// proxyClaudeSelectedRemote checks again).
-	if err := validateClaudeCLISettings(launchArgs); err != nil {
+	// Before the pool is asked, so that a refused launch leaves nothing behind.
+	if err := validateClaudeCLISettings(args); err != nil {
 		return err
 	}
-	route, err := r.resolveClaudeProxyRoute()
+	stored, err := cloudModeConfig()
+	if err != nil {
+		return fmt.Errorf("load cmux.com login: %w", err)
+	}
+	if stored.EffectiveCredentialSource() == broker.CredentialSourceTeam && !stored.Ready() {
+		return fmt.Errorf("team credential storage requires login and a selected team; run '%s login'", programBase())
+	}
+	server, hosted, err := r.launchServer()
 	if err != nil {
 		return err
 	}
-	options.route = &route
+	scope := "local"
+	if hosted {
+		scope = claudeProxyScope(server)
+	}
+	if actual := opaqueClaudeProxyScope(scope); options.expectedScope != "" && options.expectedScope != actual {
+		return fmt.Errorf("Claude proxy scope changed (expected %s, current %s); no request was sent", options.expectedScope, actual)
+	}
+	if !hosted {
+		if server, err = r.readyLocalDaemon(ctx, defaultDaemonStarter()); err != nil {
+			return err
+		}
+	}
+	accountID, chosen := "", true
 	if options.pickPinnedAccount {
-		selector, scope, chosen, pickErr := r.pickClaudeProxyAccount(ctx, route, true, claudeResumeSessionID(launchArgs))
-		if pickErr != nil {
-			return pickErr
-		}
-		if !chosen {
-			return nil
-		}
-		options.accountSelector = selector
-		options.expectedScope = scope
+		accountID, chosen, err = r.pickClaudeProxyAccount(ctx, server, claudeResumeSessionID(args))
+	} else if options.accountSelector != "" {
+		accountID, err = r.resolveClaudeProxyAccount(ctx, server, options.accountSelector)
 	}
-	return r.proxyClaudeSelectedRemote(ctx, launchArgs, options)
+	if err != nil || !chosen {
+		return err
+	}
+
+	address := localBaseURL()
+	proxyToken := clientTokenFor(address)
+	if hosted {
+		proxyToken = server.TenantKey
+		// A prompt goes there also when there is no key to protect, so the
+		// transport is checked as if there were one.
+		protected := server
+		protected.TenantKey = cmp.Or(strings.TrimSpace(server.TenantKey), "protected-profileless-claude")
+		if address, err = secureTenantServerURL(ctx, canonicalServerProxyRootURL(server), protected); err != nil {
+			return err
+		}
+	}
+	proxyToken = cmp.Or(strings.TrimSpace(proxyToken), claudeProxyPlaceholderToken)
+	configDir := claudeProxyConfigDir(r.store.StoreDir(), scope, accountID)
+	if err := errors.Join(os.MkdirAll(configDir, 0o700), os.Chmod(configDir, 0o700)); err != nil {
+		return fmt.Errorf("create isolated Claude proxy config: %w", err)
+	}
+	r.sayNotShared(prepareClaudeProxySharedState(configDir, r.store.StoreDir()))
+	if hosted {
+		return r.launchProxyClaude(ctx, args, address, proxyToken, configDir, accountID)
+	}
+	r.launchID = newLaunchID(r.store.StoreDir())
+	// The relay keeps the durable token and the choice of the account, and Claude
+	// gets only its short-lived word. It drops every X-Subrouter-Session that the
+	// client sends and sets its own, so the caller's session key has to be its.
+	relay, err := startLocalProxyRelay(codexProxyRootURL(address), "v1", "claude", claudeProxySessionKey(), proxyToken, accountID)
+	if err != nil {
+		return fmt.Errorf("start local Claude proxy relay: %w", err)
+	}
+	defer relay.Close()
+	return r.launchProxyClaude(ctx, args, relay.URL(), relay.Credential(), configDir, "")
 }
 
 // claudeProxyPlaceholderToken satisfies Claude Code's requirement that
@@ -228,32 +274,11 @@ type claudeProxyLaunchOptions struct {
 	expectedScope     string
 	accountSelector   string
 	pickPinnedAccount bool
-	// route is the pool claudeProxyLaunch already chose, so a picker and its
-	// launch share one decision. nil resolves it at launch.
-	route *claudeProxyRoute
 }
 
-// claudeProxyRoute is where a profileless `sr claude proxy` launch goes: this
-// machine's daemon (remote=false), or the hosted cmux.
-type claudeProxyRoute struct {
-	server srServerConfig
-	remote bool
-}
-
-// resolveClaudeProxyRoute decides the pool for a profileless launch: the hosted cmux while credentials are stored there, else this
-// machine's daemon.
-func (r srRunner) resolveClaudeProxyRoute() (claudeProxyRoute, error) {
-	server, hosted, err := r.launchServer()
-	if err != nil || !hosted {
-		return claudeProxyRoute{}, err
-	}
-	return claudeProxyRoute{server: server, remote: true}, nil
-}
-
-func claudeProxyScope(server srServerConfig, remote bool) string {
-	if !remote {
-		return "local"
-	}
+// claudeProxyScope names the hosted pool of server, so that a resumed session
+// finds the folder it had there. It holds the key: only its hash is a name.
+func claudeProxyScope(server srServerConfig) string {
 	endpoint := canonicalServerProxyRootURL(server)
 	if parsed, err := url.Parse(endpoint); err == nil && parsed.Scheme != "" && parsed.Host != "" {
 		parsed.Scheme = strings.ToLower(parsed.Scheme)
@@ -261,15 +286,10 @@ func claudeProxyScope(server srServerConfig, remote bool) string {
 		parsed.Fragment = ""
 		endpoint = parsed.String()
 	}
-	identity := make([]string, 0, 3)
 	if key := strings.TrimSpace(server.TenantKey); key != "" {
-		identity = append(identity, "tenant:"+key)
+		return "tenant:" + key + "|endpoint:" + endpoint
 	}
-	if len(identity) == 0 {
-		identity = append(identity, "server:"+strings.TrimSpace(server.Name))
-	}
-	identity = append(identity, "endpoint:"+endpoint)
-	return strings.Join(identity, "|")
+	return "server:" + strings.TrimSpace(server.Name) + "|endpoint:" + endpoint
 }
 
 func opaqueClaudeProxyScope(scope string) string {
@@ -287,6 +307,22 @@ func validOpaqueClaudeProxyScope(scope string) bool {
 		}
 	}
 	return true
+}
+
+// printClaudeProxyScope prints the scope a `sr claude proxy` launch would bind
+// to right now. A launch bound with --sr-expect-scope to another one refuses with
+// "scope changed" before sending anything, which is the flag's contract.
+func (r srRunner) printClaudeProxyScope() error {
+	server, hosted, err := r.launchServer()
+	if err != nil {
+		return err
+	}
+	scope := "local"
+	if hosted {
+		scope = claudeProxyScope(server)
+	}
+	fmt.Fprintf(r.out, "scope=%s\n", opaqueClaudeProxyScope(scope))
+	return nil
 }
 
 func parseClaudeProxyLaunchArgs(args []string) (options claudeProxyLaunchOptions, launchArgs []string, err error) {
@@ -346,21 +382,11 @@ func parseClaudeProxyLaunchArgs(args []string) (options claudeProxyLaunchOptions
 	return options, nil, nil
 }
 
-// pickClaudeProxyAccount lists the route's Claude accounts, with the health and
-// usage table plain `sr` prints, and asks for one (upstream #429/#432). Only the
-// pinned form (`sr claude proxy --account` with no ACCOUNT) reaches it: upstream
-// also ran the unpinned form for a bare `sr claude`, which this fork keeps as the
-// PATCHES 15 launch (see srRunner.claude), so the pinned=false branch is
-// upstream's, kept for merge parity. A resumed session's last account is the
-// default while its prompt cache may still be warm.
-func (r srRunner) pickClaudeProxyAccount(ctx context.Context, route claudeProxyRoute, pinned bool, resumeSessionID string) (selector, expectedScope string, chosen bool, err error) {
-	server, remote := route.server, route.remote
-	if !remote {
-		if !ensureLocalHealthy(ctx, fallbackHTTPClient(), localBaseURL(), defaultDaemonStarter(), r.errOut) {
-			return "", "", false, fmt.Errorf("local proxy is unavailable; run '%s doctor'", r.programOrSubrouter())
-		}
-		server = localDaemon()
-	}
+// pickClaudeProxyAccount shows the Claude accounts of server with the health and
+// usage table of `sr status` and asks for one, for `sr claude proxy --account`
+// without a name. A resumed session's last account is the default while its
+// prompt cache may still be warm. chosen is false when the person cancels.
+func (r srRunner) pickClaudeProxyAccount(ctx context.Context, server srServerConfig, resumeSessionID string) (accountID string, chosen bool, err error) {
 	// Usage is display-only and can be slow; fetch it alongside the inventory
 	// so its bounded wait overlaps the account listing.
 	type pickerUsage struct {
@@ -374,27 +400,19 @@ func (r srRunner) pickClaudeProxyAccount(ctx context.Context, route claudeProxyR
 	}()
 	inventory, err := r.fetchServerAccounts(ctx, server)
 	if err != nil {
-		return "", "", false, fmt.Errorf("load Claude accounts from server %s: %w", server.Name, err)
+		return "", false, fmt.Errorf("load Claude accounts from server %s: %w", server.Name, err)
 	}
-	eligible := make([]proxy.AccountStatus, 0, len(inventory))
-	for _, account := range inventory {
-		if account.Provider == accounts.ProviderClaude && account.AuthMode == accounts.AuthModeOAuth && validClaudeProxyAccountID(strings.TrimSpace(account.ID)) {
-			eligible = append(eligible, account)
-		}
-	}
+	eligible := slices.DeleteFunc(claudeSubscriptions(inventory), func(account proxy.AccountStatus) bool {
+		return !validClaudeProxyAccountID(strings.TrimSpace(account.ID))
+	})
 	if len(eligible) == 0 {
-		return "", "", false, fmt.Errorf("no Claude subscription profiles are available on server %s", server.Name)
+		return "", false, fmt.Errorf("no Claude subscription profiles are available on server %s", server.Name)
 	}
-	scope := opaqueClaudeProxyScope(claudeProxyScope(server, remote))
-	// Show health and usage up front (the same table plain `sr` prints) so a
-	// dead or protected account is visible before it is chosen. Without usage
-	// the picker still works, ordered by name.
 	loaded := <-usage
 	if loaded.notice != "" {
 		fmt.Fprintln(r.errOut, loaded.notice)
 	}
-	statuses := loaded.statuses
-	picker := newClaudeAccountPicker(eligible, statuses)
+	picker := newAccountPicker(accounts.ProviderClaude, eligible, loaded.statuses)
 	if resumeSessionID != "" {
 		chats, _ := r.serverChats(ctx, server, url.Values{"agent_type": {"claude"}, "session_id": {resumeSessionID}})
 		for _, chat := range chats {
@@ -403,31 +421,18 @@ func (r srRunner) pickClaudeProxyAccount(ctx context.Context, route claudeProxyR
 			}
 		}
 	}
-	if pinned {
-		fmt.Fprintln(r.out, "Choose one Claude account for this PINNED process. No account failover will occur.")
-	} else {
-		fmt.Fprintln(r.out, "Choose the initial account for this POOLED Claude process. The choice is only an initial preference; failover remains enabled.")
+	return picker.ask(r.in, r.out, r.programOrSubrouter(), inventory)
+}
+
+// claudeSubscriptions are the accounts that a launch of Claude Code can be
+// pinned to.
+func claudeSubscriptions(inventory []proxy.AccountStatus) (eligible []proxy.AccountStatus) {
+	for _, account := range inventory {
+		if account.Provider == accounts.ProviderClaude && account.AuthMode == accounts.AuthModeOAuth {
+			eligible = append(eligible, account)
+		}
 	}
-	picker.display(r.out, r.programOrSubrouter(), pinned)
-	reader := bufio.NewReader(r.in)
-	for attempt := 0; ; attempt++ {
-		answer, err := promptLine(r.out, reader, picker.prompt(pinned))
-		if err != nil {
-			return "", "", false, err
-		}
-		accountID, chosen, pickErr := picker.choose(strings.TrimSpace(answer), pinned, inventory)
-		if pickErr == nil {
-			return accountID, scope, chosen, nil
-		}
-		var unusable *claudePickerUnusableError
-		if !errors.As(pickErr, &unusable) || attempt >= 2 {
-			if !errors.As(pickErr, &unusable) {
-				pickErr = fmt.Errorf("server %s: %w", server.Name, pickErr)
-			}
-			return "", "", false, pickErr
-		}
-		fmt.Fprintln(r.out, pickErr.Error())
-	}
+	return eligible
 }
 
 // accountPickerUsageWait bounds how long the account picker waits for a new reading. A server whose last one is over 30 s old
@@ -453,172 +458,14 @@ func (r srRunner) accountPickerUsage(ctx context.Context, server srServerConfig)
 	return last, lastFiguresNotice(last, time.Now())
 }
 
-// printClaudeProxyScope prints the scope a `sr claude proxy` launch would bind
-// to right now. A launch bound with --sr-expect-scope to another one refuses with
-// "scope changed" before sending anything, which is the flag's contract.
-func (r srRunner) printClaudeProxyScope(ctx context.Context) error {
-	route, err := r.resolveClaudeProxyRoute()
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(r.out, "scope=%s\n", opaqueClaudeProxyScope(claudeProxyScope(route.server, route.remote)))
-	return nil
-}
-
-// proxyClaudeSelectedRemote launches Claude without consulting or mutating any
-// local Claude profile. Pooled launches leave account selection to the server;
-// pinned launches resolve one current server-side Claude profile and carry its
-// routing ID only in the authoritative private settings for that child.
-//
-// The pool is options.route, or resolveClaudeProxyRoute's answer when the caller
-// did not decide it.
-func (r srRunner) proxyClaudeSelectedRemote(ctx context.Context, args []string, options claudeProxyLaunchOptions) error {
-	// Reject a bad --settings value before anybody is asked for anything.
-	if err := validateClaudeCLISettings(args); err != nil {
-		return err
-	}
-	route := claudeProxyRoute{}
-	if options.route != nil {
-		route = *options.route
-	} else {
-		resolved, err := r.resolveClaudeProxyRoute()
-		if err != nil {
-			return err
-		}
-		route = resolved
-	}
-	server, ok := route.server, route.remote
-	scope := claudeProxyScope(server, ok)
-	actualScope := opaqueClaudeProxyScope(scope)
-	if options.expectedScope != "" && options.expectedScope != actualScope {
-		return fmt.Errorf("Claude proxy scope changed (expected %s, current %s); no request was sent", options.expectedScope, actualScope)
-	}
-	if !ok {
-		localServer, servingErr := r.readyLocalDaemon(ctx, defaultDaemonStarter())
-		if servingErr != nil {
-			return servingErr
-		}
-		accountID, resolveErr := r.resolveClaudeProxyAccount(ctx, localServer, options.accountSelector)
-		if resolveErr != nil {
-			return resolveErr
-		}
-		config, configErr := cloudModeConfig()
-		if configErr != nil {
-			return fmt.Errorf("load cmux.com login: %w", configErr)
-		}
-		if config.EffectiveCredentialSource() == broker.CredentialSourceTeam && !config.Ready() {
-			return fmt.Errorf("team credential storage requires login and a selected team; run '%s login'", programBase())
-		}
-		proxyToken := clientTokenFor(localBaseURL())
-		if proxyToken == "" {
-			proxyToken = "subrouter"
-		}
-		r.launchID = newLaunchID(r.store.StoreDir())
-		return r.proxyClaudeArgsTo(ctx, args, localBaseURL(), proxyToken, "local", accountID)
-	}
-	accountID, err := r.resolveClaudeProxyAccount(ctx, server, options.accountSelector)
-	if err != nil {
-		return err
-	}
-	proxyToken := strings.TrimSpace(server.TenantKey)
-	if proxyToken == "" {
-		proxyToken = "subrouter"
-	}
-	return r.proxyClaudeArgsToServer(ctx, args, server, proxyToken, scope, accountID)
-}
-
 func (r srRunner) resolveClaudeProxyAccount(ctx context.Context, server srServerConfig, selector string) (string, error) {
-	if strings.TrimSpace(selector) == "" {
-		return "", nil
-	}
 	inventory, err := r.fetchServerAccounts(ctx, server)
 	if err != nil {
 		return "", fmt.Errorf("validate pinned Claude account on server %s: %w", server.Name, err)
 	}
-	accountID, err := resolveClaudeProxyAccountSelector(inventory, selector)
+	accountID, err := resolveAccountSelector("Claude", claudeSubscriptions(inventory), inventory, selector)
 	if err != nil {
 		return "", fmt.Errorf("server %s: %w", server.Name, err)
-	}
-	return accountID, nil
-}
-
-func resolveClaudeProxyAccountSelector(inventory []proxy.AccountStatus, selector string) (string, error) {
-	selector = strings.TrimSpace(selector)
-	if selector == "" {
-		return "", fmt.Errorf("Claude account/profile selector cannot be empty")
-	}
-	type match struct {
-		account proxy.AccountStatus
-		exact   bool
-	}
-	findMatches := func(candidates []proxy.AccountStatus) []match {
-		matches := make([]match, 0)
-		for _, account := range candidates {
-			id := strings.TrimSpace(account.ID)
-			label := strings.TrimSpace(account.Label)
-			exact := strings.EqualFold(id, selector) || (label != "" && strings.EqualFold(label, selector))
-			partial := strings.Contains(strings.ToLower(id), strings.ToLower(selector)) ||
-				(label != "" && strings.Contains(strings.ToLower(label), strings.ToLower(selector)))
-			if exact || partial {
-				matches = append(matches, match{account: account, exact: exact})
-			}
-		}
-		return matches
-	}
-	eligible := make([]proxy.AccountStatus, 0, len(inventory))
-	for _, account := range inventory {
-		if account.Provider == accounts.ProviderClaude && account.AuthMode == accounts.AuthModeOAuth {
-			eligible = append(eligible, account)
-		}
-	}
-	// Provider inventories routinely contain Codex and Claude profiles with
-	// the same email-derived ID. Resolve within the launch-eligible Claude
-	// OAuth set first so an unrelated provider cannot make a valid pin
-	// ambiguous. Fall back to the full inventory only to retain actionable
-	// wrong-provider and wrong-auth-mode diagnostics.
-	matches := findMatches(eligible)
-	if len(matches) == 0 {
-		matches = findMatches(inventory)
-	}
-	hasExact := false
-	for _, candidate := range matches {
-		hasExact = hasExact || candidate.exact
-	}
-	if hasExact {
-		filtered := matches[:0]
-		for _, candidate := range matches {
-			if candidate.exact {
-				filtered = append(filtered, candidate)
-			}
-		}
-		matches = filtered
-	}
-	if len(matches) == 0 {
-		return "", fmt.Errorf("Claude account/profile %q was not found in the current account inventory", selector)
-	}
-	unique := make(map[string]proxy.AccountStatus, len(matches))
-	for _, candidate := range matches {
-		key := strings.ToLower(string(candidate.account.Provider)) + "\x00" +
-			strings.ToLower(string(candidate.account.AuthMode)) + "\x00" +
-			strings.ToLower(strings.TrimSpace(candidate.account.ID))
-		unique[key] = candidate.account
-	}
-	if len(unique) != 1 {
-		return "", fmt.Errorf("account/profile selector %q is ambiguous; use the exact Claude account ID or profile label", selector)
-	}
-	var account proxy.AccountStatus
-	for _, candidate := range unique {
-		account = candidate
-	}
-	if account.Provider != accounts.ProviderClaude {
-		return "", fmt.Errorf("account/profile selector %q resolves to provider %s, not Claude", selector, account.Provider)
-	}
-	if account.AuthMode != accounts.AuthModeOAuth {
-		return "", fmt.Errorf("Claude account/profile %q uses auth mode %s; --account requires a Claude subscription profile", selector, account.AuthMode)
-	}
-	accountID := strings.TrimSpace(account.ID)
-	if !validClaudeProxyAccountID(accountID) {
-		return "", fmt.Errorf("Claude account/profile %q has an invalid server routing ID", selector)
 	}
 	return accountID, nil
 }
@@ -635,14 +482,6 @@ func validClaudeProxyAccountID(accountID string) bool {
 	return true
 }
 
-func (r srRunner) proxyClaude(
-	ctx context.Context,
-	args []string,
-	localProxyToken string,
-) error {
-	return r.proxyClaudeTo(ctx, args, localBaseURL(), localProxyToken)
-}
-
 func (r srRunner) proxyClaudeTo(
 	ctx context.Context,
 	args []string,
@@ -653,71 +492,7 @@ func (r srRunner) proxyClaudeTo(
 	if err != nil {
 		return err
 	}
-	return r.runProxyClaude(ctx, launchArgs, baseURL, proxyToken, configDir, "")
-}
-
-func (r srRunner) proxyClaudeArgsTo(
-	ctx context.Context,
-	args []string,
-	baseURL string,
-	proxyToken string,
-	scope string,
-	accountID string,
-) error {
-	configDir := claudeProxyConfigDir(r.store.StoreDir(), scope, accountID)
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		return fmt.Errorf("create isolated Claude proxy config: %w", err)
-	}
-	if err := os.Chmod(configDir, 0o700); err != nil {
-		return fmt.Errorf("secure isolated Claude proxy config: %w", err)
-	}
-	r.sayNotShared(prepareClaudeProxySharedState(configDir, r.store.StoreDir()))
-	if sameLocalProxyEndpoint(baseURL, localBaseURL()) {
-		upstreamToken := strings.TrimSpace(proxyToken)
-		if upstreamToken == "" {
-			upstreamToken = "subrouter"
-		}
-		// The relay strips every X-Subrouter-Session the client sends and
-		// sets only its own, so the caller's SUBROUTER_SESSION_KEY (upstream
-		// #511, which Claude sends in ANTHROPIC_CUSTOM_HEADERS) has to be the
-		// relay's: on this default local route the key never reached the
-		// daemon, and each `claude -p` process got its own sticky session.
-		relay, relayErr := startClaudeLocalRelay(
-			codexProxyRootURL(baseURL), "v1", "claude", claudeProxySessionKey(), upstreamToken,
-			accountID,
-		)
-		if relayErr != nil {
-			return fmt.Errorf("start local Claude proxy relay: %w", relayErr)
-		}
-		defer relay.Close()
-		// The durable local token and authoritative account choice stay in the
-		// relay. Claude receives only its short-lived process capability.
-		return r.runProxyClaude(ctx, args, relay.URL(), relay.Credential(), configDir, "")
-	}
-	return r.runProxyClaude(ctx, args, baseURL, proxyToken, configDir, accountID)
-}
-
-// startClaudeLocalRelay starts the relay a local pooled Claude launch talks
-// through. A variable so a test can see what the relay is asked to stamp.
-var startClaudeLocalRelay = startLocalProxyRelay
-
-func (r srRunner) proxyClaudeArgsToServer(
-	ctx context.Context,
-	args []string,
-	server srServerConfig,
-	proxyToken string,
-	scope string,
-	accountID string,
-) error {
-	configDir := claudeProxyConfigDir(r.store.StoreDir(), scope, accountID)
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		return fmt.Errorf("create isolated Claude proxy config: %w", err)
-	}
-	if err := os.Chmod(configDir, 0o700); err != nil {
-		return fmt.Errorf("secure isolated Claude proxy config: %w", err)
-	}
-	r.sayNotShared(prepareClaudeProxySharedState(configDir, r.store.StoreDir()))
-	return r.runProxyClaudeForServerAccount(ctx, args, server, proxyToken, configDir, accountID)
+	return r.runProxyClaude(ctx, launchArgs, baseURL, proxyToken, configDir)
 }
 
 func claudeProxyConfigDir(storeDir, scope, accountID string) string {
@@ -764,56 +539,22 @@ func (r srRunner) sayNotShared(err error) {
 	fmt.Fprintf(r.errOut, "%s: not all chats of this profile are beside your others in ~/.claude; the next launch tries again: %s\n", r.programOrSubrouter(), first)
 }
 
-func (r srRunner) runProxyClaudeForServerAccount(ctx context.Context, args []string, server srServerConfig, proxyToken, configDir, accountID string) error {
-	return r.runProxyClaudeForServerWithResolvers(
-		ctx, args, server, proxyToken, configDir, accountID,
-		net.DefaultResolver.LookupIPAddr, defaultTailscaleStatusLoader,
-	)
-}
-
-func (r srRunner) runProxyClaudeForServerWithResolvers(
-	ctx context.Context,
-	args []string,
-	server srServerConfig,
-	proxyToken string,
-	configDir string,
-	accountID string,
-	lookup serverIPLookup,
-	load tailscaleStatusLoader,
-) error {
-	proxyRoot := canonicalServerProxyRootURL(server)
-	protectedServer := server
-	parsedProxyRoot, _ := url.Parse(proxyRoot)
-	if strings.TrimSpace(protectedServer.TenantKey) == "" && tenantKeyFromURL(parsedProxyRoot) == "" {
-		// Profileless traffic still contains prompts and responses even when
-		// the legacy compatibility token is non-secret. Force exact transport
-		// verification without manufacturing a tenant route segment.
-		protectedServer.TenantKey = "protected-profileless-claude"
-	}
-	secureBaseURL, err := secureTenantServerURLWithResolvers(ctx, proxyRoot, protectedServer, lookup, load)
-	if err != nil {
-		return err
-	}
-	return r.launchProxyClaude(ctx, args, secureBaseURL, proxyToken, configDir, accountID)
-}
-
 func (r srRunner) runProxyClaude(
 	ctx context.Context,
 	args []string,
 	baseURL string,
 	proxyToken string,
 	configDir string,
-	accountID string,
 ) error {
 	credential := strings.TrimSpace(proxyToken)
-	if credential == "subrouter" {
+	if credential == claudeProxyPlaceholderToken {
 		credential = ""
 	}
 	secureBaseURL, err := secureTenantProxyURL(ctx, baseURL, credential)
 	if err != nil {
 		return err
 	}
-	return r.launchProxyClaude(ctx, args, secureBaseURL, proxyToken, configDir, accountID)
+	return r.launchProxyClaude(ctx, args, secureBaseURL, proxyToken, configDir, "")
 }
 
 func (r srRunner) launchProxyClaude(ctx context.Context, args []string, baseURL, proxyToken, configDir, accountID string) error {

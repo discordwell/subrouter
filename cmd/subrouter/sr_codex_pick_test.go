@@ -65,28 +65,19 @@ func TestCodexAccountPickerUsesSharedHealth(t *testing.T) {
 	if picker.entries[0].account.ID != "ok@example.com" || picker.entries[2].account.ID != "dead@example.com" {
 		t.Fatalf("order = %v, %v, %v", picker.entries[0].account.ID, picker.entries[1].account.ID, picker.entries[2].account.ID)
 	}
-	if id, chosen, err := picker.choose("", true, nil); err != nil || !chosen || id != "ok@example.com" {
+	if id, chosen, err := picker.choose("", nil); err != nil || !chosen || id != "ok@example.com" {
 		t.Fatalf("Enter = %q %v %v", id, chosen, err)
 	}
-	_, _, err := picker.choose("3", true, nil)
+	_, _, err := picker.choose("3", nil)
 	var unusable *claudePickerUnusableError
 	if !errors.As(err, &unusable) || !strings.Contains(err.Error(), "sr codex add dead@example.com") {
 		t.Fatalf("broken Codex account refusal = %v", err)
-	}
-	if id, err := picker.resolveSelector("okish"); err != nil || id != "okish@example.com" {
-		t.Fatalf("resolve okish = %q %v", id, err)
-	}
-	if _, err := picker.resolveSelector("ok"); err == nil {
-		t.Fatal("ambiguous selector accepted")
-	}
-	if id, err := picker.resolveSelector("OK@example.com"); err != nil || id != "ok@example.com" {
-		t.Fatalf("exact match = %q %v", id, err)
 	}
 	if err := picker.refuseBroken("dead@example.com"); err == nil {
 		t.Fatal("--account with a dead account must be refused")
 	}
 	var out bytes.Buffer
-	picker.display(&out, "sr", true)
+	picker.display(&out, "sr")
 	if !strings.Contains(out.String(), "Unusable, cannot be picked: 3") {
 		t.Fatalf("display:\n%s", out.String())
 	}

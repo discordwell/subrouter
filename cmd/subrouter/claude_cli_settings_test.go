@@ -151,7 +151,7 @@ func TestPooledClaudeRejectsBadSettingsBeforeItAsks(t *testing.T) {
 		"no value":     {"-p", "hi", "--settings"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := runner.proxyClaudeSelectedRemote(t.Context(), args, claudeProxyLaunchOptions{})
+			err := runner.claude(t.Context(), append([]string{"proxy"}, args...))
 			if err == nil || !strings.Contains(err.Error(), "--settings") {
 				t.Fatalf("launch error = %v, want a --settings error", err)
 			}

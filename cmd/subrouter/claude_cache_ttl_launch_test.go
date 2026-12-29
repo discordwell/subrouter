@@ -51,7 +51,7 @@ cp "$settings" "$RECORD_DIR/settings.json"
 func launchRecordedProxyClaude(t *testing.T, recordDir, configDir string) (env []string, overlay map[string]string) {
 	t.Helper()
 	runner := srRunner{program: "sr", in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
-	if err := runner.runProxyClaude(t.Context(), nil, "http://127.0.0.1:31415/v1", "tok", configDir, ""); err != nil {
+	if err := runner.runProxyClaude(t.Context(), nil, "http://127.0.0.1:31415/v1", "tok", configDir); err != nil {
 		t.Fatal(err)
 	}
 	body, err := os.ReadFile(filepath.Join(recordDir, "env"))

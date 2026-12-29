@@ -4,6 +4,8 @@ package main
 
 import (
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,27 +20,28 @@ import (
 // (upstream #430, #441). It does not get their settings.json, whose apiKeyHelper would lead it past the pool, nor what they allowed in
 // a folder. And nothing that plain claude reads is written: not ~/.claude.json, and no login comes there.
 func TestClaudeProxyHomeSharesTheUsersSkillsAndMemory(t *testing.T) {
-	for pool, start := range map[string]func(srRunner, *testing.T) error{
-		"this machine's": func(r srRunner, t *testing.T) error {
-			return r.proxyClaudeArgsTo(t.Context(), nil, localBaseURL(), "t", "local", "")
-		},
-		"a server's": func(r srRunner, t *testing.T) error {
-			return r.proxyClaudeArgsToServer(t.Context(), nil, srServerConfig{Name: "home", URL: "http://127.0.0.1:31415"}, "t", "local", "")
-		},
-	} {
-		t.Run(pool, func(t *testing.T) { requireSharedHome(t, start) })
+	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{"ok":true}`) }))
+	defer pool.Close()
+	hosted := srServerConfig{URL: pool.URL, TenantKey: testTenantKey}
+	for name, scope := range map[string]string{"this machine's": "local", "a server's": claudeProxyScope(hosted)} {
+		t.Run(name, func(t *testing.T) {
+			home := sandboxHostConfig(t)
+			if t.Setenv("SUBROUTER_LOCAL_BASE_URL", pool.URL+"/v1"); scope != "local" {
+				launchOnHosted(t, pool.URL)
+			}
+			requireSharedHome(t, home, scope)
+		})
 	}
 }
 
-func requireSharedHome(t *testing.T, start func(srRunner, *testing.T) error) {
-	home := sandboxHostConfig(t)
+func requireSharedHome(t *testing.T, home, scope string) {
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	theirs, storeDir := filepath.Join(home, ".claude"), claude.DefaultStore().Dir
-	pooled := claudeProxyConfigDir(storeDir, "local", "")
+	pooled := claudeProxyConfigDir(storeDir, scope, "")
 	files := map[string]string{
 		filepath.Join(home, ".claude.json"):               `{"projects":{"/work/trusted":{"hasTrustDialogAccepted":true,"allowedTools":["Bash"]},"/work/untrusted":{"hasTrustDialogAccepted":false}}}`,
 		filepath.Join(theirs, "skills/ci-wait/SKILL.md"):  "a skill\n",
@@ -52,7 +55,8 @@ func requireSharedHome(t *testing.T, start func(srRunner, *testing.T) error) {
 	for path, body := range files {
 		putFile(t, path, body)
 	}
-	if err := start(srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}, t); err != nil {
+	runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
+	if err := runner.claude(t.Context(), []string{"proxy"}); err != nil {
 		t.Fatal(err)
 	}
 	for path, body := range files {
