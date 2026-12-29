@@ -10,7 +10,7 @@ $ sr setup --no-background
     
     Enter to start, q to leave everything as it is:
     
-    Subrouter runs at http://127.0.0.1:PORT/v1.
+    Subrouter runs at http://127.0.0.1:PORT.
     Opening Claude OAuth login...
     Authorize in the browser, then paste the code back here.
     
@@ -41,7 +41,7 @@ $ sr setup --no-background
     
     Enter to start, q to leave everything as it is:
     
-    Subrouter runs at http://127.0.0.1:PORT/v1.
+    Subrouter runs at http://127.0.0.1:PORT.
     Asking Claude Code for one short answer ...
     Claude Code answered, on a1@example.com. While this stays open: /subrouter claude
     Asking Codex for one short answer ...
@@ -56,7 +56,7 @@ $ sr setup claude --no-background
     
     Enter to start, q to leave everything as it is:
     
-    Subrouter runs at http://127.0.0.1:PORT/v1.
+    Subrouter runs at http://127.0.0.1:PORT.
     Asking Claude Code for one short answer ...
     Claude Code got no answer through Subrouter: each account is at its limit. /subrouter status says until when.
     ~/.claude/settings.json was not changed, so it works as before. When that is mended: /subrouter setup claude
