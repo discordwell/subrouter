@@ -116,7 +116,7 @@ sr <email> is the same as sr status <email>.`,
 			run: func(r srRunner, _ context.Context, args []string) error { return runRecoveryCommand(args, r.out) }},
 	}}, {"Agents on the pool", []command{
 		{words: "claude", args: "[<name>] [<claude's own words>...]", about: "Start Claude Code on the pool", marks: daily | launch,
-			more: `With no word after it, it asks which account to prefer first. A name starts that login of this machine.
+			more: `A name gives the chat the folder and the settings of that login, and pins no account.
 
 --unix-socket[=PATH]   go through the daemon's own socket (~/.subrouter/claude.sock) as Claude Code does without a proxy. It must come first
 
@@ -129,7 +129,7 @@ Claude's status line shows the account that serves the chat and its limits. SUBR
 
 These stand before Claude's own words. What follows -- is Claude's as it is.`,
 			run: says("proxy", srRunner.claude)},
-		{words: "claude run", args: "[<name>] [<claude's own words>...]", about: "Start Claude Code on one login of this machine", marks: launch, run: says("run", srRunner.claude)},
+		{words: "claude run", args: "[<name>] [<claude's own words>...]", about: "Start Claude Code on the pool, with one login's folder and settings (the active one's)", marks: launch, run: says("run", srRunner.claude)},
 		{words: "claude proxy-scope", about: "Print which pool sr claude proxy would use, as one opaque word", run: says("proxy-scope", srRunner.claude)},
 		{words: "codex", args: "[<codex's own words>...]", about: "Start Codex on the pool", marks: daily | launch,
 			more: `--account [ACCOUNT]   only this account, with no other when it is spent. Without a name it asks which
@@ -251,7 +251,7 @@ It asks first when more than 10% of the week is left, or the week rolls within a
 			}, team: teamChooses},
 		{words: "claude first", args: "[<account>]", about: "Send new Claude chats to this account before all others", marks: daily | loggedOut, more: firstHelp, run: says("first", srRunner.claude)},
 		{words: "codex first", args: "[<account>]", about: "Send new Codex chats to this account before all others", marks: daily | loggedOut, more: firstHelp, run: srRunner.codexFirst},
-		{words: "claude switch", also: "use", args: "[<account>]", about: "Choose the Claude login that sr claude run starts", marks: either, run: says("switch", srRunner.claude)},
+		{words: "claude switch", also: "use", args: "[<account>]", about: "Choose the active Claude login, whose folder sr claude run takes", marks: either, run: says("switch", srRunner.claude)},
 		{words: "claude pick", about: "Choose the Claude login with the most left", marks: either, run: says("pick", srRunner.claude)},
 		{words: "claude env", args: "[<account>]", about: "Print the CLAUDE_CONFIG_DIR of a Claude login", run: says("env", srRunner.claude)},
 		{words: "switch", also: "use", args: "[<email>]", about: "Make a pool account your own Codex login (~/.codex)", marks: either,

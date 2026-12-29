@@ -1,8 +1,7 @@
 package main
 
 import (
-	"context"
-	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -13,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // launchTargetEnv points localBaseURL at a test daemon.
@@ -28,64 +28,35 @@ func noopStarter() daemonStarter { return func() error { return nil } }
 // system may give it to the next listener.
 const deadServerURL = "http://127.0.0.1:1"
 
-// Upstream narrowed claudeLaunchesAgent to bare and `proxy` (f39439a). That
-// merges without a conflict and sends `sr claude --flag` and `sr claude <name>`
-// straight to a local profile, past the local daemon -- no PATCHES 15 spill,
-// no PATCHES 16 peer fall-through. This drives srRunner.claude itself, because
-// claudeLaunchTargetTo's own tests stay green through that revert.
-func TestSRClaudeFlagAndProfileLaunchesGoThroughTheLocalPool(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		args []string
-	}{
-		{name: "flag", args: []string{"--model", "opus"}},
-		{name: "profile", args: []string{"work", "-p", "hi"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
-			t.Setenv("HOME", home)
-			t.Setenv("SUBROUTER_STATE_DIR", filepath.Join(home, "state"))
-			t.Setenv("SUBROUTER_CLOUD_CONFIG", filepath.Join(home, "missing-cloud.json"))
-			local := healthServer(t, http.StatusOK)
-			launchTargetEnv(t, local.URL)
-			if _, err := claude.DefaultStore().CreateProfile("work"); err != nil {
-				t.Fatal(err)
-			}
-
-			binDir := filepath.Join(home, "bin")
-			if err := os.MkdirAll(binDir, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			settingsCopy := filepath.Join(home, "launch-settings.json")
-			script := "#!/bin/sh\nprevious=\nfor arg in \"$@\"; do\n  if [ \"$previous\" = --settings ]; then cat \"$arg\" > " +
-				shellQuote(settingsCopy) + "; fi\n  previous=$arg\ndone\n"
-			if err := os.WriteFile(filepath.Join(binDir, "claude"), []byte(script), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-			runner := srRunner{program: "sr", in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
-			if err := runner.claude(context.Background(), tc.args); err != nil {
-				t.Fatalf("sr claude %v: %v", tc.args, err)
-			}
-			body, err := os.ReadFile(settingsCopy)
-			if err != nil {
-				t.Fatalf("Claude was not launched with pool settings: %v", err)
-			}
-			var settings struct {
-				Env map[string]string `json:"env"`
-			}
-			if err := json.Unmarshal(body, &settings); err != nil {
-				t.Fatal(err)
-			}
-			if !sameEndpoint(settings.Env["ANTHROPIC_BASE_URL"], local.URL) {
-				t.Fatalf("sr claude %v launched against %q, want the local daemon %q",
-					tc.args, settings.Env["ANTHROPIC_BASE_URL"], local.URL)
-			}
-			if settings.Env["ANTHROPIC_CUSTOM_HEADERS"] != "X-Subrouter-Agent: claude" {
-				t.Fatalf("pool launch lost the agent marker: %+v", settings.Env)
-			}
-		})
+// `sr claude` starts Claude Code on this machine's pool in every form that names
+// no other way, with a box in config.json as without one (found 2026-12-29: with
+// one, the bare form asked "Switch to (#)" and the others started on the
+// profile's own login). Upstream's claudeLaunchesAgent also sends the forms with
+// a flag or a name past the daemon, and merges without a conflict (f39439a).
+func TestSRClaudeStartsOnTheLocalPool(t *testing.T) {
+	for _, boxed := range []bool{false, true} {
+		for _, args := range [][]string{nil, {"--model", "opus"}, {"work", "-p", "hi"}} {
+			t.Run(fmt.Sprintf("a box %v %q", boxed, args), func(t *testing.T) {
+				sandboxHostConfig(t)
+				local := healthServer(t, http.StatusOK)
+				launchTargetEnv(t, local.URL)
+				if boxed {
+					boxesHere(t, config.Box{Name: "home", Address: "https://box.example.com", AdminToken: "made-up"})
+				}
+				if _, err := claude.DefaultStore().CreateProfile("work"); err != nil {
+					t.Fatal(err)
+				}
+				recorded := writeRecordingClaudeCLI(t)
+				runner := srRunner{program: "sr", in: strings.NewReader("\n"), out: io.Discard, errOut: io.Discard}
+				if err := runner.claude(t.Context(), args); err != nil {
+					t.Fatal(err)
+				}
+				_, env := readRecordedLaunchSettings(t, filepath.Join(recorded, "settings.json"))
+				if address, _ := env["ANTHROPIC_BASE_URL"].(string); !sameEndpoint(address, local.URL) || env["ANTHROPIC_CUSTOM_HEADERS"] != "X-Subrouter-Agent: claude" {
+					t.Fatalf("launched with %v, want the local daemon %s and the agent's name", env, local.URL)
+				}
+			})
+		}
 	}
 }
 

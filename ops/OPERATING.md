@@ -442,7 +442,7 @@ On a machine without a `config.json`, `sr setup` begins one with a `token`, and 
 
 ### Run Claude Code on a profile the daemon serves
 
-`sr claude run <name>` launches Claude Code in the profile's own config directory. `claude remote-control` on a server with `CLAUDE_CONFIG_DIR` set to that directory does the same. Claude Code then uses the profile's login directly, and both it and the daemon can refresh that login. They take turns: subrouter refreshes only under Claude Code's own refresh lock and reads the login again under it, so whichever comes second uses what the first wrote. A turn in flight when Claude Code refreshes can get one 401, and the turn after it uses the new login. When the provider refuses a refresh Claude Code sends, Claude Code clears the login, and `sr status` then says the profile has no access token and needs a new login (§129).
+`sr claude run <name>` launches Claude Code on the pool, with the profile's folder and settings. To run it on the profile's own login, as `claude remote-control` on a server needs, set `CLAUDE_CONFIG_DIR` to the profile's directory (`sr claude env <name>` prints it). Claude Code then uses the profile's login directly, and both it and the daemon can refresh that login. They take turns: subrouter refreshes only under Claude Code's own refresh lock and reads the login again under it, so whichever comes second uses what the first wrote. A turn in flight when Claude Code refreshes can get one 401, and the turn after it uses the new login. When the provider refuses a refresh Claude Code sends, Claude Code clears the login, and `sr status` then says the profile has no access token and needs a new login (§129).
 
 Stop that Claude Code before you move the profile ([Move accounts to the box](#move-accounts-to-the-box)).
 
@@ -618,7 +618,7 @@ Move Claude accounts one at a time. `sr claude move` uploads the login, waits fo
 sr claude move <name> box
 ```
 
-Stop every Claude Code running on the profile before you move it: `sr claude run <name>`, or `claude remote-control` with `CLAUDE_CONFIG_DIR` set to the profile's directory. Claude Code does not know the moving mark below. After a move cut short, one left running refreshes the login here while the box refreshes it there, and after a finished move it loses its login (§129).
+Stop every Claude Code running on the profile's own login before you move it, such as `claude remote-control` with `CLAUDE_CONFIG_DIR` set to the profile's directory. Claude Code does not know the moving mark below. After a move cut short, one left running refreshes the login here while the box refreshes it there, and after a finished move it loses its login (§129).
 
 When the box's login is the newer one, nothing is sent. The message has both end dates and the two ways on: `sr claude remove <name>` drops the copy here, and `sr claude addr <name>` signs in anew. When the box's login has ended, the move goes on. A login that the provider has refused is sent nowhere, by a move or by a push. When the two cannot be compared, mostly because one has no end date, nothing is sent and the message says why. If you know that the login here is the better one, run `sr claude remove <name> --server box` and then the move again. `sr claude addr <name>` needs none of this.
 

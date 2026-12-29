@@ -8,6 +8,7 @@ package main
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -69,6 +70,8 @@ func TestMistypedCommandNamesTheCommandItWasLikelyMeantToBe(t *testing.T) {
 // it is one edit from a verb: the typo help never takes a launch away.
 func TestClaudeProfileNamedLikeAVerbStillLaunches(t *testing.T) {
 	m := newGrammarMachine(t, "home")
+	t.Setenv("SUBROUTER_CODEX_SERVER", "") // which names a box, and no launch goes to one
+	t.Setenv("SUBROUTER_LOCAL_BASE_URL", healthServer(t, http.StatusOK).URL)
 	m.addOAuthProfile("lits")
 	before := m.claudeInvocations()
 	_, err := m.run("sr", "claude", "lits")

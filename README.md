@@ -711,18 +711,16 @@ With two or more such servers the line names them all and ends at
 `nothing was created.` A setup-token `sr claude add <name> --new` is not
 refused there. See `ops/PATCHES.md` §136.
 
-`sr claude list` reports only isolated local managed profiles and their local
-login state. `sr claude run <profile>` launches one of those profiles directly
-and refuses to start Claude when its local login is unavailable. Bare
-`sr claude` chooses an initial account preference and launches through the
-selected Subrouter server's pooled Claude accounts; `sr claude proxy` does the
-same without the picker, and `sr claude proxy --account <profile>` pins one
-server-pool account with no failover. Server-pool availability is separate from
-local managed-profile login state, so the same label can be usable in
-`sr status` while `sr claude list` says its local profile is not logged in.
-Remote server-pool launches need neither local Claude profiles nor a local
-Subrouter daemon; Claude arguments such as `--resume <session-id>` pass through
-unchanged.
+`sr claude list` reports the profiles on this machine and their login state.
+`sr claude` starts Claude Code on this machine's daemon, which picks an account
+for each chat from all it can reach, those on your boxes included.
+`sr claude <profile>` and `sr claude run <profile>` do the same with that
+profile's folder and settings; they do not pin its account.
+`sr claude proxy` uses a folder of its own instead of a profile's, and
+`sr claude proxy --account <profile>` pins one account with no failover. An
+account can be usable in `sr status` while `sr claude list` does not have it,
+because it is on a box. Claude arguments such as `--resume <session-id>` pass
+through unchanged.
 
 Every one of those launches runs Claude Code with `CLAUDE_CONFIG_DIR` at a
 profile or proxy directory, which hides `~/.claude/settings.json`. Its hooks,

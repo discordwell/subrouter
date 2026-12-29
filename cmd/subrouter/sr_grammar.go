@@ -275,32 +275,30 @@ func nextWords(before ...string) (next []string) {
 	return next
 }
 
-// claudeVerbTypo refuses `sr claude <word>` before any launch starts the daemon, and Claude with the word as its task: a verb in
-// another case, whatever login has that name, and a word that is gone, or a letter or two from a verb, when no login has it.
+// claudeVerbTypo refuses `sr claude <word>` when no login has that name, before any launch starts the daemon, and Claude with the
+// word as its task: with the verb that it was likely meant to be, with what there is now for a word that is gone, or with the verbs
+// that there are. A verb in another case is refused whatever login has that name.
 func (r srRunner) claudeVerbTypo(args []string) error {
 	if len(args) == 0 || index["claude "+args[0]] != nil || strings.HasPrefix(args[0], "-") || strings.ContainsAny(args[0], " \t\r\n") {
 		return nil
 	}
 	program, word, lower := r.programOrSubrouter(), args[0], strings.ToLower(args[0])
-	unknown := fmt.Sprintf("unknown command: %s claude %s", program, word)
 	if c := index["claude "+lower]; c != nil {
+		unknown := fmt.Sprintf("unknown command: %s claude %s", program, word)
 		if c.shown() {
 			unknown += didYouMean(program + " " + c.words)
 		}
 		return errors.New(unknown)
 	}
-	meant, near := commandNearMiss(word, nextWords("claude"))
-	old := index[lower]
-	if gone := old != nil && old.gone != ""; !near && !gone {
-		return nil
-	}
 	if _, found, err := claude.DefaultStore().MatchProfile(word); found || err != nil {
 		return nil
 	}
-	if near {
-		return errors.New(unknown + didYouMean(program+" claude "+meant))
+	if _, near := commandNearMiss(word, nextWords("claude")); !near {
+		if old := index[lower]; old != nil && old.gone != "" {
+			return goneError(program+" claude "+word, old)
+		}
 	}
-	return goneError(program+" claude "+word, old)
+	return unknownCommand(program, index["claude"], word)
 }
 
 // codexLauncher starts Codex, except for a word that is no prompt: a command that stands behind Codex's options, a verb that
