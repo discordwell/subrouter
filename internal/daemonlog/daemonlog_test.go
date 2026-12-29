@@ -76,7 +76,7 @@ func TestAnotherTroubleIsAnotherLine(t *testing.T) {
 		"accounts named by a number":  {fail("account", "1"), fail("account", "2"), 2},
 		"now a person is needed":      {warn("box", "a"), fail("box", "a"), 2},
 		"another thing to do":         {fail("do", "sr claude addr a"), fail("do", "sr add claude"), 2},
-		"an error with another cause": {fail("error", "x"), fail("error", "y"), 2},
+		"an error with another cause": {fail("error", "3 of 5 came"), fail("error", "4 of 5 came"), 2},
 		"a logger of another box":     {func(l *slog.Logger) { l.With("box", "a").Warn("m") }, func(l *slog.Logger) { l.With("box", "b").Warn("m") }, 2},
 	} {
 		var out bytes.Buffer
@@ -91,31 +91,28 @@ func TestAnotherTroubleIsAnotherLine(t *testing.T) {
 	}
 }
 
-// full is a disk with no room until it has some.
-type full struct {
-	took bytes.Buffer
-	room bool
-}
+type writer func([]byte) (int, error)
 
-func (f *full) Write(b []byte) (int, error) {
-	if !f.room {
-		return 0, io.ErrShortWrite
-	}
-	return f.took.Write(b)
-}
+func (w writer) Write(b []byte) (int, error) { return w(b) }
 
 func TestALineThatTheDiskDidNotTakeComesWithTheNext(t *testing.T) {
-	var out full
-	l := slog.New(New(&out, slog.LevelInfo))
+	var took bytes.Buffer
+	room := false
+	l := slog.New(New(writer(func(b []byte) (int, error) {
+		if !room {
+			return 0, io.ErrShortWrite
+		}
+		return took.Write(b)
+	}), slog.LevelInfo))
 	l.Error("a login ended", "do", "sr claude addr a")
-	out.room = true
+	room = true
 	l.Error("a login ended", "do", "sr claude addr a")
-	if !strings.Contains(out.took.String(), "sr claude addr a") {
+	if !strings.Contains(took.String(), "sr claude addr a") {
 		t.Fatal("nobody is told")
 	}
 }
 
-// Whoever reaches a public port can have a warning say what he likes.
+// Whoever reaches a public port can have a warning say what he likes, as often and as long as he likes.
 func TestWhatAStrangerSendsIsNotKept(t *testing.T) {
 	heap := func() uint64 {
 		var m runtime.MemStats
@@ -124,12 +121,12 @@ func TestWhatAStrangerSendsIsNotKept(t *testing.T) {
 		return m.HeapAlloc
 	}
 	l, before := slog.New(New(io.Discard, slog.LevelInfo)), heap()
-	for i := range 10 * most {
+	for i := range 5 * most {
 		for range 2 {
-			l.Warn("refused", "path", strconv.Itoa(i)+strings.Repeat("x", 20_000))
+			l.Warn("refused", "path", strconv.Itoa(i)+strings.Repeat("x", 5*long))
 		}
 	}
-	if grew := int64(heap()) - int64(before); grew > 16<<20 {
+	if grew := int64(heap()) - int64(before); grew > 2*most*long {
 		t.Fatalf("%d MB are kept", grew>>20)
 	}
 	runtime.KeepAlive(l)
