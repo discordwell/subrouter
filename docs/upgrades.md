@@ -94,9 +94,16 @@ The log has one line about it at that start. `sr config` and `sr doctor` say for
 | `sr cleanup --purge` | deletes accounts and settings | gives Claude Code and Codex their settings back, and deletes the whole folder |
 | `sr server`, `sr remote` | servers | the same as `sr box` and `sr daemon`. `add` takes the pin of the box's certificate, and tokens from a file. `use`, `sync`, `install` and `rename` say what there is now: no machine is chosen for good any more, each chat finds its own |
 | `sr rollback`, `--list`, `--to` | one of the last three releases | the build before, since one is kept. An older release comes by `sr update v0.3.0` |
-| `sr update` | asks before it goes on, unless `--yes` | asks nothing. `--check` and `--version` are the same. There is no `--auto` yet: nothing updates by itself |
+| `sr update` | asks before it goes on, unless `--yes` | asks nothing. `--check` and `--version` are the same. `--auto` is [not there yet](#what-is-not-there-yet) |
 | `sr switch` to a login | gives it to Codex, OpenCode and pi | gives it to Codex alone, since the first of them to renew it would sign the others out. An API key goes to all three |
 | `sr help` | every command | those of every day. `sr help all` has each one |
+
+### What is not there yet
+
+| What | Until then |
+|---|---|
+| `sr host attach` and the rest of `sr host`, which have a machine that you reach by ssh use the pool | `subrouter relay` on that machine ([how](machines.md#a-machine-without-accounts)) |
+| `sr update --auto`, which brings each release by itself | type `sr update` |
 
 ### What stays out, and where its code is
 
@@ -105,7 +112,6 @@ The log has one line about it at that start. `sr config` and `sr doctor` say for
 | Google's logins: `sr agy`, `sr antigravity`, `sr gemini` | Google allows them in its own programs alone. `sr naked agy` starts that program on your own login. A key for Gemini works: `sr add-key --provider gemini` |
 | `sr codex --persist-capacity`, `--retry-interval`, `--retry-max-wait`, `X-Subrouter-*Retry*` | The waits are fixed ([When something is away](running.md#when-something-is-away)). The words go on to Codex and Claude Code as if they were theirs |
 | Paid extra usage of a Claude plan, once all plans are spent | Never used. What is left of it stands in `sr status` |
-| `sr host` | `subrouter relay` on the other machine |
 | `front`, `listener-transfer`, the weighted canary | `subrouter supervise` holds the sockets, and a new build is on trial with all chats |
 | `/_subrouter/metrics` | `sr errors`, `sr stats`, [routes](http.md) |
 | `failures` on `/_subrouter/traffic` | `sr errors`, and `error-events.jsonl` in the state folder |
