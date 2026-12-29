@@ -55,7 +55,7 @@ When no key is left, the client gets the provider's own answer.
 | Fireworks | `/fireworks/v1` | yes | its page on errors: 402, and 412 for a suspended account |
 | OpenCode Zen | `/opencode-zen/v1` | yes | memory: 401 with `CreditsError` |
 | Z.AI | `/zai/v1` | yes | its page on error codes: 429 with 1113, 1308, 1309 or 1310 |
-| Kimi, by key | `/kimi/v1/messages` | yes | the sentences that this program has always looked for: 403 |
+| Kimi, by key | `/kimi/v1/messages` | yes | its page on errors: 429, where the words say if it is the plan, too many turns or no room |
 | Kimi, by login (`sr kimi login NAME`) | the same | sign-in, a slow renewal, a full disk, a login that ended | the same |
 | Grok, by key | `/grok/v1` | yes | memory: 403 |
 | Grok, by login (`sr add grok`) | the same | as Kimi's. One login at a time, and on this machine only | not shown |

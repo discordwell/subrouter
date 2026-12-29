@@ -1,17 +1,18 @@
 a turn
   its key, asked 1 times, and then its key: openrouter, deepseek, together, fireworks, opencode-zen, zai, kimi, grok, qwen, qwen-token, qwen-anthropic, mine
 no money or plan is left
-  the other key, asked 2 times, and then the other key: openrouter 402, openrouter 403, deepseek 402, together 402, fireworks 402, fireworks 412, opencode-zen 401, zai 429, zai 429, kimi 403, grok 403, qwen 429, qwen-token 429, qwen-anthropic 429, mine 402
+  the other key, asked 2 times, and then the other key: openrouter 402, openrouter 403, deepseek 402, together 402, fireworks 402, fireworks 412, opencode-zen 401, zai 429, zai 429, kimi 429, kimi 429, grok 403, qwen 429, qwen-token 429, qwen-anthropic 429, mine 402
 neither key has money or a plan left
   the client gets the 402, asked 2 times, and then its key: openrouter 402, deepseek 402, together 402, fireworks 402, mine 402
   the client gets the 401, asked 2 times, and then its key: opencode-zen 401
-  the client gets the 429, asked 2 times, and then its key: zai 429, qwen 429, qwen-token 429, qwen-anthropic 429
-  the client gets the 403, asked 2 times, and then its key: kimi 403, grok 403
+  the client gets the 429, asked 2 times, and then its key: zai 429, kimi 429, qwen 429, qwen-token 429, qwen-anthropic 429
+  the client gets the 403, asked 2 times, and then its key: grok 403
+the plan lacks the model
+  the other key, asked 2 times, and then the other key: zai 429, kimi 403
 the key is refused
   the other key, asked 2 times, and then the other key: openrouter 401, deepseek 401, together 401, fireworks 401, opencode-zen 401, zai 401, kimi 401, grok 401, qwen 401, qwen-token 401, qwen-anthropic 401, mine 401
 too many turns at once
-  the other key, asked 2 times, and then the other key: openrouter 429, deepseek 429, together 429, fireworks 429, opencode-zen 429, zai 429, grok 429, qwen 429, qwen-token 429, qwen-anthropic 429, mine 429
-  its key, asked 2 times, and then its key: kimi 429
+  the other key, asked 2 times, and then the other key: openrouter 429, deepseek 429, together 429, fireworks 429, opencode-zen 429, zai 429, kimi 429, grok 429, qwen 429, qwen-token 429, qwen-anthropic 429, mine 429
 the vendor fails
   its key, asked 2 times, and then its key: openrouter 500, deepseek 500, together 500, fireworks 500, opencode-zen 500, zai 500, kimi 500, grok 500, qwen 500, qwen-token 500, qwen-anthropic 500, mine 500
 the connection closes

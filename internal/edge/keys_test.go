@@ -28,8 +28,7 @@ type vendor struct {
 	own   string   // the same for a request that is at fault itself, where that could be taken for it. "": a plain 400
 }
 
-// The words are from the vendors' pages on errors, read on 2026-12-29, but for those of Kimi, whose page says none (they are what
-// the program has always looked for), and of Grok and OpenCode Zen, which are from memory.
+// The words are from the vendors' pages on errors, read on 2026-12-29, but for those of Grok and OpenCode Zen, which are from memory.
 var vendors = []vendor{
 	{"openrouter", "openrouter/v1/chat/completions", "openrouter.ai/api/v1/chat/completions", "anthropic/claude-opus-5",
 		[]string{`402 {"error":{"code":402,"message":"Your account or API key has insufficient credits. Add more credits and retry the request."}}`,
@@ -43,7 +42,8 @@ var vendors = []vendor{
 	{"opencode-zen", "opencode-zen/v1/chat/completions", "opencode.ai/zen/v1/chat/completions", "big-pickle", []string{`401 {"error":{"type":"CreditsError","message":"Insufficient balance"}}`}, ""},
 	{"zai", "zai/v1/chat/completions", "api.z.ai/api/coding/paas/v4/chat/completions", "glm-5.2",
 		[]string{`429 {"error":{"code":"1308","message":"Usage limit reached for 5 hours."}}`, `429 {"error":{"code":"1113","message":"Insufficient balance or no resource package. Please recharge."}}`}, ""},
-	{"kimi", "kimi/v1/messages", "api.kimi.com/coding/v1/messages", "kimi-k3", []string{`403 {"error":{"type":"access_terminated_error","message":"You've reached your weekly (7-day) usage limit."}}`}, ""},
+	{"kimi", "kimi/v1/messages", "api.kimi.com/coding/v1/messages", "kimi-k3",
+		[]string{`429 {"error":{"message":"You've reached your 5-hour usage limit. Your quota will reset when the current 5-hour window ends."}}`, `429 {"error":{"message":"Your organization's Extra Usage balance has run out."}}`}, ""},
 	{"grok", "grok/v1/chat/completions", "api.x.ai/v1/chat/completions", "grok-4", []string{`403 {"code":"permission-denied","error":"Your team has used all available credits or reached its monthly spending limit."}`},
 		`403 {"code":"permission-denied","error":"Your API key or team doesn't have permission to perform the action."}`},
 	{"qwen", "qwen/v1/chat/completions", "coding-intl.dashscope.aliyuncs.com/v1/chat/completions", "qwen3-coder", []string{`429 {"error":{"code":"insufficient_quota","message":"hour allocated quota exceeded"}}`}, ""},
@@ -281,6 +281,15 @@ var keys = []Scenario{
 			{"a turn", func(vendor) []string { return []string{""} }},
 			{"no money or plan is left", func(v vendor) []string { return v.spent }},
 			{noMoney, func(v vendor) []string { return v.spent[:1] }},
+			{"the plan lacks the model", func(v vendor) []string {
+				switch v.name {
+				case "kimi":
+					return []string{`403 {"error":{"message":"Your current subscription does not have access to k3.1-pro. Upgrade to higher-tier Kimi Code plans."}}`}
+				case "zai":
+					return []string{`429 {"error":{"code":"1311","message":"Your current subscription plan does not yet include access to glm-5.2"}}`}
+				}
+				return nil
+			}},
 			{"the key is refused", func(vendor) []string {
 				return []string{`401 {"error":{"type":"authentication_error","message":"invalid api key"}}`}
 			}},
