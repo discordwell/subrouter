@@ -155,10 +155,15 @@ func TestFiveHoursThatHaveRolledAreEmpty(t *testing.T) {
 	}{{100, 40, false}, {100, 40, true}, {97, 40, false}, {100, 100, false}} {
 		synctest.Test(t, func(t *testing.T) {
 			now := time.Now()
-			score := ScoreFromLimitWindowsAt("a", 0, []LimitWindow{
+			windows := []LimitWindow{
 				{Name: "five", UsedPercent: c.five, LimitWindowSeconds: fiveHours, ResetAfterSeconds: int64(roll / time.Second), ResetAt: now.Add(roll)},
 				{Name: "week", UsedPercent: c.week, LimitWindowSeconds: weekSeconds, ResetAfterSeconds: 300000, ResetAt: now.Add(300000 * time.Second)},
-			}, now)
+			}
+			for _, w := range windows { // both count for Fable too
+				w.Feature = "claude-fable"
+				windows = append(windows, w)
+			}
+			score := ScoreFromLimitWindowsAt("a", 0, windows, now)
 			score.Provider, score.Fresh = account.ProviderClaude, true
 			ref := NewSchedulerRef(NewScheduler(nil))
 			if c.refused {
@@ -166,8 +171,10 @@ func TestFiveHoursThatHaveRolledAreEmpty(t *testing.T) {
 			}
 			ref.Set(NewScheduler([]Score{score}))
 			for _, rolled := range []bool{false, true} {
-				if got := ref.Get().ForModel("claude-opus-5-6").UsableForNewSession(account.ProviderClaude, "a"); got != (rolled && c.week < 100) {
-					t.Errorf("%+v, rolled %v: it takes a new chat: %v", c, rolled, got)
+				for _, model := range []string{"claude-opus", "claude-fable"} {
+					if got := ref.Get().ForModel(model).UsableForNewSession(account.ProviderClaude, "a"); got != (rolled && c.week < 100) {
+						t.Errorf("%+v, rolled %v: it takes a new chat of %s: %v", c, rolled, model, got)
+					}
 				}
 				time.Sleep(roll + time.Second)
 			}
