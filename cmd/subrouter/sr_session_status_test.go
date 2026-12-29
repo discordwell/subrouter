@@ -325,7 +325,6 @@ func TestEveryLaunchOfClaudeCodeHasItsLineAndIsRemembered(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("%q hosted %v", row.args, row.hosted), func(t *testing.T) {
 			sandboxHostConfig(t)
-			putFile(t, config.PathIn(daemonFolder()), `{"status_line":"on"}`)
 			chosen := session.Chosen{Place: session.Place{Account: "b"}, At: time.Now()}
 			bob := proxy.AccountUsageStatus{AccountStatus: proxy.AccountStatus{ID: "b", Label: "bob@example.com", Provider: accounts.ProviderClaude}}
 			answer := func(w http.ResponseWriter, r *http.Request) {
@@ -347,6 +346,7 @@ func TestEveryLaunchOfClaudeCodeHasItsLineAndIsRemembered(t *testing.T) {
 				launchOnHosted(t, cmux.URL)
 				t.Setenv("SUBROUTER_LOCAL_BASE_URL", "http://127.0.0.1:1") // no daemon, and none is needed
 			}
+			putFile(t, config.PathIn(daemonFolder()), `{"status_line":"on"}`)
 			emptyClaudeProfile(t, claude.DefaultStore(), "work")
 			recorded := writeRecordingClaudeCLI(t)
 			bin := strings.Split(os.Getenv("PATH"), string(os.PathListSeparator))[0]

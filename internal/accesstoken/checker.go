@@ -130,6 +130,11 @@ func (c *Checker) EverHadAdmin() bool {
 
 // HasAdmin reports whether a named administrator's token is good now.
 func (c *Checker) HasAdmin() bool {
+	return c.HasOne(func(t Token) bool { return t.Role == RoleAdmin })
+}
+
+// HasOne reports whether a token of that kind is good now.
+func (c *Checker) HasOne(is func(Token) bool) bool {
 	if c == nil {
 		return false
 	}
@@ -137,7 +142,7 @@ func (c *Checker) HasAdmin() bool {
 	defer c.mu.Unlock()
 	tokens, _ := c.loadLocked()
 	now := c.now()
-	return slices.ContainsFunc(tokens, func(t Token) bool { return t.Role == RoleAdmin && t.StateAt(now) == StateActive })
+	return slices.ContainsFunc(tokens, func(t Token) bool { return is(t) && t.StateAt(now) == StateActive })
 }
 
 // ShouldLog reports whether a line keyed by key should be logged now, at most
