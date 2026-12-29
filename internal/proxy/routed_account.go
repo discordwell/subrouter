@@ -12,29 +12,28 @@ type routedResponseAccountKey struct{}
 
 type routedAttemptError struct {
 	err     error
-	request *http.Request
 	account accounts.Account
 }
 
 func (e *routedAttemptError) Error() string { return e.err.Error() }
 func (e *routedAttemptError) Unwrap() error { return e.err }
 
-func routedErrorAttempt(err error) (*http.Request, accounts.Account, bool) {
+func routedErrorAttempt(err error) (accounts.Account, bool) {
 	var routed *routedAttemptError
-	if !errors.As(err, &routed) || routed == nil || routed.request == nil || routed.account.ID == "" {
-		return nil, accounts.Account{}, false
+	if !errors.As(err, &routed) || routed.account.ID == "" {
+		return accounts.Account{}, false
 	}
-	return routed.request, routed.account, true
+	return routed.account, true
 }
 
-func tagRoutedAttemptError(err error, request *http.Request, account accounts.Account) error {
+func tagRoutedAttemptError(err error, account accounts.Account) error {
 	if err == nil {
 		return nil
 	}
-	if _, _, ok := routedErrorAttempt(err); ok {
+	if _, ok := routedErrorAttempt(err); ok {
 		return err
 	}
-	return &routedAttemptError{err: err, request: request, account: account}
+	return &routedAttemptError{err: err, account: account}
 }
 
 func tagRoutedResponseAccount(response *http.Response, routed accounts.Account) *http.Response {

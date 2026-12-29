@@ -455,7 +455,7 @@ func TestAWarmSessionOnAClosedQueueQueuesThereBesideAnOpenAccount(t *testing.T) 
 	if got := box.pinnedTo(t, "warm"); got != "roomy" {
 		t.Fatalf("warm pinned to %q, want roomy", got)
 	}
-	if logs := box.logs.String(); strings.Contains(logs, "session moved") || strings.Contains(logs, "re-ranking idle session") {
+	if logs := box.logs.String(); strings.Contains(logs, "session moved") || strings.Contains(logs, "rerouting cold sticky session") {
 		t.Fatalf("the warm session was moved off its closed account; logs:\n%s", logs)
 	}
 }

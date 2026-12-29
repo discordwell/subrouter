@@ -179,7 +179,7 @@ func (r *sessionCommitSSEReadCloser) miss(reason string) {
 func (r *sessionCommitSSEReadCloser) Read(p []byte) (int, error) {
 	n, readErr := r.ReadCloser.Read(p)
 	if n > 0 && !r.terminal {
-		terminal, success := r.observe(p[:n], false)
+		terminal, success := r.observe(p[:n])
 		if terminal && !success {
 			r.miss("stream reported failure")
 		} else if terminal {
@@ -196,19 +196,7 @@ func (r *sessionCommitSSEReadCloser) Read(p []byte) (int, error) {
 		}
 	}
 	if readErr == io.EOF && !r.terminal {
-		terminal, success := r.observe(nil, true)
-		if terminal && !success {
-			r.miss("stream reported failure")
-		} else if terminal {
-			r.terminal = true
-			if r.commit != nil {
-				if err := r.commit(); err != nil {
-					return n, fmt.Errorf("persist successful streamed session reassignment: %w", err)
-				}
-			}
-		} else {
-			r.miss("stream ended without a terminal event")
-		}
+		r.miss("stream ended without a terminal event")
 	}
 	return n, readErr
 }
@@ -218,7 +206,7 @@ func (r *sessionCommitSSEReadCloser) Close() error {
 	return r.ReadCloser.Close()
 }
 
-func (r *sessionCommitSSEReadCloser) observe(chunk []byte, _ bool) (bool, bool) {
+func (r *sessionCommitSSEReadCloser) observe(chunk []byte) (bool, bool) {
 	for _, b := range chunk {
 		if b != '\n' {
 			if len(r.line) < sessionCommitSSEMaxLineBytes {

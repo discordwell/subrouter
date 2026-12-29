@@ -250,11 +250,11 @@ func TestUpstreamStackPinnedEgressDropsPinOnAccountFailure(t *testing.T) {
 	if _, pinned := server.codexEgressSessions.lookup(pinKey); pinned {
 		t.Fatal("pin should be dropped after an account-level failure")
 	}
-	if _, _, marked := server.SchedulerRef.CapacityMarkFor(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", ""); marked {
+	if server.SchedulerRef.CapacityMarks(accounts.ProviderCodex, "gpt-6-astra", "")[selectacct.ScoreKey(accounts.ProviderCodex, "codex-account-0")] > 0 {
 		t.Fatalf("account 0 answered a usage limit but was capacity-marked (pool saw %v)", seen)
 	}
 	if strings.Contains(strings.Join(seen, ","), "oauth-token-1@") {
-		if _, _, marked := server.SchedulerRef.CapacityMarkFor(accounts.ProviderCodex, "codex-account-1", "gpt-6-astra", ""); !marked {
+		if server.SchedulerRef.CapacityMarks(accounts.ProviderCodex, "gpt-6-astra", "")[selectacct.ScoreKey(accounts.ProviderCodex, "codex-account-1")] == 0 {
 			t.Fatalf("account 1 answered a capacity failure but was not capacity-marked (pool saw %v)", seen)
 		}
 	}

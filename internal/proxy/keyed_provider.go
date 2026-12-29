@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -539,33 +538,14 @@ func SchedulerAccounts(accountsIn []accounts.Account) []accounts.Account {
 }
 
 // pickRoutingAccount is this daemon's own pick over candidates. It is the ONE
-// placement ranking with no peers (placeAcrossPools, PATCHES
-// §31 D7): this daemon's own pick and a deciding daemon's cross-pool pick are
-// the same function.
+// placement ranking with no peers (PATCHES §31 D7): this daemon's own pick and a
+// deciding daemon's cross-pool pick are the same function.
 func pickRoutingAccount(scheduler selectacct.Scheduler, candidates []accounts.Account) (accounts.Account, error) {
 	placement, err := placeHere(scheduler, candidates)
 	if err != nil {
 		return accounts.Account{}, err
 	}
 	return placement.Account, nil
-}
-
-// pickAndReserveRoutingAccount keeps the original provider identity while the
-// scheduler atomically chooses from the complete, already-filtered candidate
-// pool and records the pending placement. Reserving only the winner after a
-// separate pick would leave concurrent callers choosing from stale live load.
-func pickAndReserveRoutingAccount(ctx context.Context, scheduler selectacct.Scheduler, ref *selectacct.SchedulerRef, candidates []accounts.Account) (accounts.Account, *selectacct.PlacementReservation, error) {
-	picked, reservation, err := ref.PickAndReserveContext(ctx, scheduler, SchedulerAccounts(candidates))
-	if err != nil {
-		return accounts.Account{}, nil, err
-	}
-	for _, candidate := range candidates {
-		if candidate.ID == picked.ID && accountProviderFor(candidate.Provider) == picked.Provider {
-			return candidate, reservation, nil
-		}
-	}
-	reservation.Release()
-	return accounts.Account{}, nil, fmt.Errorf("scheduler returned unknown account %q", picked.ID)
 }
 
 func schedulerAccountProvider(provider accounts.Provider) accounts.Provider {

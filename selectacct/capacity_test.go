@@ -28,7 +28,7 @@ func capacityTestAccounts(n int) []account.Account {
 func TestCapacityMarksAreScopedByModelAndTier(t *testing.T) {
 	ref := NewSchedulerRef(NewScheduler(nil))
 	until := time.Now().Add(time.Minute)
-	ref.MarkCapacityUntil(account.ProviderCodex, "acct-0", "gpt-6-astra", "priority", until)
+	ref.MarkCapacityReasonUntil(account.ProviderCodex, "acct-0", "gpt-6-astra", "priority", "", until)
 	if got := ref.CapacityMarks(account.ProviderCodex, "gpt-6-astra", "priority"); got[ScoreKey(account.ProviderCodex, "acct-0")] != 1 {
 		t.Fatalf("priority marks = %v, want acct-0 once", got)
 	}
@@ -46,7 +46,7 @@ func TestCapacityMarksAreScopedByModelAndTier(t *testing.T) {
 	}
 	// Fork addition: another provider's marks never leak into a Codex read
 	// (ScoreKey is provider-scoped; a Claude profile can share the ID).
-	ref.MarkCapacityUntil(account.ProviderClaude, "acct-0", "gpt-6-astra", "", until)
+	ref.MarkCapacityReasonUntil(account.ProviderClaude, "acct-0", "gpt-6-astra", "", "", until)
 	if got := ref.CapacityMarks(account.ProviderCodex, "gpt-6-astra", ""); len(got) != 0 {
 		t.Fatalf("codex default-tier marks = %v after a claude mark, want none", got)
 	}
@@ -58,27 +58,27 @@ func TestCapacityMarksAreScopedByModelAndTier(t *testing.T) {
 func TestCapacityMarkCountsFailuresAndClearsOnSuccess(t *testing.T) {
 	ref := NewSchedulerRef(NewScheduler(nil))
 	until := time.Now().Add(time.Minute)
-	if n := ref.MarkCapacityUntil(account.ProviderCodex, "acct-0", "m", "", until); n != 1 {
+	if n := ref.MarkCapacityReasonUntil(account.ProviderCodex, "acct-0", "m", "", "", until); n != 1 {
 		t.Fatalf("first failure count = %d", n)
 	}
-	if n := ref.MarkCapacityUntil(account.ProviderCodex, "acct-0", "m", "", until); n != 2 {
+	if n := ref.MarkCapacityReasonUntil(account.ProviderCodex, "acct-0", "m", "", "", until); n != 2 {
 		t.Fatalf("second failure count = %d", n)
 	}
-	ref.MarkCapacityUntil(account.ProviderCodex, "acct-0", "m", "priority", until)
-	ref.MarkCapacityUntil(account.ProviderCodex, "acct-0", "other", "", until)
+	ref.MarkCapacityReasonUntil(account.ProviderCodex, "acct-0", "m", "priority", "", until)
+	ref.MarkCapacityReasonUntil(account.ProviderCodex, "acct-0", "other", "", "", until)
 	if !ref.ClearCapacity(account.ProviderCodex, "acct-0", "m") {
 		t.Fatal("clear reported nothing cleared")
 	}
 	for _, tier := range []string{"", "priority"} {
-		if _, _, ok := ref.CapacityMarkFor(account.ProviderCodex, "acct-0", "m", tier); ok {
+		if ref.CapacityMarks(account.ProviderCodex, "m", tier)[ScoreKey(account.ProviderCodex, "acct-0")] > 0 {
 			t.Fatalf("tier %q mark survived a success", tier)
 		}
 	}
-	if _, _, ok := ref.CapacityMarkFor(account.ProviderCodex, "acct-0", "other", ""); !ok {
+	if ref.CapacityMarks(account.ProviderCodex, "other", "")[ScoreKey(account.ProviderCodex, "acct-0")] == 0 {
 		t.Fatal("success on one model cleared another model's mark")
 	}
-	ref.MarkCapacityUntil(account.ProviderCodex, "acct-1", "m", "", time.Now().Add(-time.Second))
-	if n := ref.MarkCapacityUntil(account.ProviderCodex, "acct-1", "m", "", until); n != 1 {
+	ref.MarkCapacityReasonUntil(account.ProviderCodex, "acct-1", "m", "", "", time.Now().Add(-time.Second))
+	if n := ref.MarkCapacityReasonUntil(account.ProviderCodex, "acct-1", "m", "", "", until); n != 1 {
 		t.Fatalf("failure after an expired mark counted %d, want a fresh 1", n)
 	}
 }

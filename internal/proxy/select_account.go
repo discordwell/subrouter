@@ -26,12 +26,6 @@ type accountSelectionOptions struct {
 	// pendingSessionMoveReason, when set, receives why a provisional move
 	// leaves its account (upstream #532), for the commit's log line.
 	pendingSessionMoveReason *accountMoveReason
-	// placementReservation is upstream's atomic pick-and-debit hand-off
-	// (#651/#656). Selection here does not reserve: placement is the fork's
-	// ranking (placeForSession, PATCHES §31) and the handler debits the
-	// served account with NoteRouted, as before. Left nil, so the handler's
-	// reservation stays nil.
-	placementReservation **selectacct.PlacementReservation
 	// sideChannel: the request is a side request (sideChannelRequest). It is
 	// served on the conversation's pin unless that account is evicted, and
 	// otherwise on a fresh pick -- but nothing is written: no pin, no sticky
@@ -65,12 +59,9 @@ type accountSelectionOptions struct {
 	crowded bool
 }
 
-// The trailing bool reports whether the SELECTED account is below
-// the router's own eligibility predicate -- i.e. local is being drained rather than
-// spent. Callers use it to give a peer pool first refusal. It is computed here
-// because this is where the scheduler is narrowed by ForModel, and because a
-// post-hoc Scheduler lookup defaults unknown accounts to fully healthy.
-func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider, agentType, sessionID string, r *http.Request, options accountSelectionOptions) (accounts.Account, string, string, routingCapacity, error) {
+// accountForSessionProviderWithOptions is the account that serves a request, with the
+// session and the user email that go on record for it.
+func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider, agentType, sessionID string, r *http.Request, options accountSelectionOptions) (accounts.Account, string, string, error) {
 	userEmail := session.ExtractUserEmail(r)
 	forcedAccountID := ""
 	if !options.ignoreForcedAccount {
@@ -79,7 +70,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		var err error
 		forcedAccountID, _, err = session.ExtractAccountIDWithPresence(r)
 		if err != nil {
-			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, fmt.Errorf("invalid forced account selector: %w", err)
+			return accounts.Account{}, sessionID, userEmail, fmt.Errorf("invalid forced account selector: %w", err)
 		}
 	}
 	// A peer's target (PATCHES §31), read like the forced selector and losing
@@ -108,29 +99,29 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 	if forcedAccountID != "" {
 		account, ok := findAccount(availableAccounts, forcedAccountID)
 		if !ok {
-			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, s.noAccount(provider, pinnedAccountNotFoundError{accountID: forcedAccountID})
+			return accounts.Account{}, sessionID, userEmail, s.noAccount(provider, pinnedAccountNotFoundError{accountID: forcedAccountID})
 		}
 		if provider == accounts.ProviderCodex && codexOAuthRequiredPath(r.URL.Path) && account.AuthMode != accounts.AuthModeOAuth {
-			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, fmt.Errorf("requested account %q cannot be used for ChatGPT backend paths", forcedAccountID)
+			return accounts.Account{}, sessionID, userEmail, fmt.Errorf("requested account %q cannot be used for ChatGPT backend paths", forcedAccountID)
 		}
 		// A forced account is still bound by its owner's holdout: no session
 		// starts or continues inside it, however it was asked for. Upstream's
 		// strict selector has no such check; this one is the fork's (PATCHES
 		// section 20).
 		if s.scheduler().WithReserves(s.AccountReserves).InHoldout(schedulerAccountProvider(account.Provider), account.ID) {
-			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, pinnedAccountHeldOutError{accountID: forcedAccountID}
+			return accounts.Account{}, sessionID, userEmail, pinnedAccountHeldOutError{accountID: forcedAccountID}
 		}
 		if options.sideChannel {
-			return account, sessionID, userEmail, routingCapacity{}, nil
+			return account, sessionID, userEmail, nil
 		}
 		s.logAccountMove(agentType, sessionID, model, previousAccountID, account.ID, provider, accountMoveForced, nil, false)
 		assignment, err := s.Sessions.Put(agentType, sessionID, account.ID, userEmail)
 		if err != nil {
-			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, err
+			return accounts.Account{}, sessionID, userEmail, err
 		}
 		s.chose(agentType, sessionID, account.ID, "", string(accountMoveForced))
 		// Unmeasured on purpose -- see the sticky-reuse note below.
-		return account, sessionID, assignment.UserEmail, routingCapacity{}, nil
+		return account, sessionID, assignment.UserEmail, nil
 	}
 	if provider == accounts.ProviderClaude && controlPlanePath(r.URL.Path) {
 		// One account answers every control-plane call, so the identity the
@@ -144,21 +135,21 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		identity := s.claudeControlPlaneIdentity(availableAccounts)
 		switch {
 		case identity.Account.ID != "":
-			return identity.Account, sessionID, userEmail, routingCapacity{}, nil
+			return identity.Account, sessionID, userEmail, nil
 		case s.IdentityPinRequired && identity.State == identityDead:
 			// Dead as this daemon holds it. Its refresh reads the store first,
 			// where a new sign-in shows up, and refreshSelectedAccount answers
 			// 503 unless it comes back with a different, live credential:
 			// nothing is sent upstream on the dead one.
-			return identity.Pinned, sessionID, userEmail, routingCapacity{}, nil
+			return identity.Pinned, sessionID, userEmail, nil
 		case s.IdentityPinRequired:
-			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, &controlPlaneIdentityError{
+			return accounts.Account{}, sessionID, userEmail, &controlPlaneIdentityError{
 				State: identity.State, Account: strings.TrimSpace(s.IdentityAccountID),
 			}
 		}
 	} else if controlPlanePath(r.URL.Path) {
 		if account, ok := s.identityAccount(availableAccounts); ok {
-			return account, sessionID, userEmail, routingCapacity{}, nil
+			return account, sessionID, userEmail, nil
 		}
 	}
 	if provider == accounts.ProviderCodex && codexOAuthRequiredPath(r.URL.Path) {
@@ -221,7 +212,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		*options.offers = s.offers(scheduler, placeableAccounts(availableAccounts, func(candidate accounts.Account) bool {
 			return selectionRefusesAccount(provider, scheduler, candidate)
 		}), session.ScopedSessionKey(agentType, sessionID))
-		return accounts.Account{}, sessionID, userEmail, routingCapacity{}, nil
+		return accounts.Account{}, sessionID, userEmail, nil
 	}
 	if targetAccountID != "" {
 		// Served on exactly the target or refused; never substituted, never
@@ -234,7 +225,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		if userEmail != "" && userEmail != assignment.UserEmail && !options.sideChannel {
 			updated, err := s.Sessions.Put(agentType, sessionID, assignment.AccountID, userEmail)
 			if err != nil {
-				return accounts.Account{}, sessionID, userEmail, routingCapacity{}, err
+				return accounts.Account{}, sessionID, userEmail, err
 			}
 			assignment = updated
 		}
@@ -252,125 +243,96 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 			// A session on a pin-only account without its pin leaves it at its
 			// next model turn (§98): the pool's work never stays there.
 			pinOnly := scheduler.PinOnly(schedulerAccountProvider(account.Provider), account.ID)
-			if options.sideChannel {
-				if !scheduler.Evicted(schedulerAccountProvider(account.Provider), account.ID) {
-					return account, sessionID, userEmail, routingCapacity{}, nil
-				}
-			} else if !options.forcedSwitch && !options.mainModelChanged && !pinOnly && (s.reuseStickyAssignmentAcross(agentType, sessionID, account, stickyScheduler, availableAccounts, options.crossPool) ||
+			if options.sideChannel && !scheduler.Evicted(schedulerAccountProvider(account.Provider), account.ID) {
+				return account, sessionID, userEmail, nil
+			}
+			now := chatLeaves
+			if !options.forcedSwitch && !options.mainModelChanged && !pinOnly {
 				// Released by capacity eviction alone, but the pool has no
 				// account that is not shedding and can hold it: stay (§27).
 				// A forced switch (P8: the account refused or cannot serve)
 				// skips both -- capacity keeping is about a shedding model, not
-				// an account that is out. The check reads LOCAL accounts only,
-				// as on origin/main: a peer's capacity marks are not published,
-				// so "a peer account would not shed" is not something this
-				// daemon can know, and staying keeps the cache.
-				s.keepCapacityEvictedSession(agentType, sessionID, account, stickyScheduler, availableAccounts)) {
+				// an account that is out. The check reads LOCAL accounts only:
+				// a peer's capacity marks are not published, and staying keeps
+				// the cache.
+				now = s.stayOf(agentType, sessionID, account, stickyScheduler)
+				if now == chatLeaves && s.keepCapacityEvictedSession(agentType, sessionID, account, stickyScheduler, availableAccounts) {
+					now = chatStays
+				}
+			}
+			var placement crossPoolPlacement
+			var pickErr error
+			ranked := now != chatStays
+			if ranked {
+				// The ONE ranking (D7): every local account and, on a turn that may
+				// go to a peer, every eligible peer account. placement.Account is the
+				// best LOCAL account either way -- what serves the turn if no peer
+				// does. The local half is placeableAccounts' set (PATCHES section
+				// 28): a Claude account whose credential store is in a silent streak
+				// is not a destination while an answering one can take the session.
+				// The ranking remembers this filtered set, so a recompute after a
+				// refusal (P6) never re-offers a silent account either.
+				// Why it leaves, read off the one forced/transient table
+				// (account_switch.go): evicted, or released by two consecutive
+				// "model at capacity" answers with somewhere better to go
+				// (PATCHES section 27) -- both forced, both a re-rank across
+				// every pool (P8) -- or merely cold.
+				state := "cold"
+				leave := classifyAccountSwitch(accountSwitchEvidence{
+					Evicted:         evictionCause(scheduler, account),
+					CapacityEvicted: stickyScheduler.CapacityEvicting(schedulerAccountProvider(account.Provider), account.ID),
+				})
+				switch {
+				case options.forcedSwitch:
+					state = "forced"
+				case leave.Kind == switchForced && leave.Reason == "capacity_evicted":
+					state = "capacity_evicted"
+				case leave.Kind == switchForced:
+					state = "evicted"
+				case options.mainModelChanged:
+					state = "main_model_changed"
+				}
+				refused := func(candidate accounts.Account) bool {
+					return selectionRefusesAccount(provider, scheduler, candidate)
+				}
+				candidates := placeableAccounts(availableAccounts, refused)
+				if _, in := findAccount(candidates, account.ID); now == chatIsCold && !in {
+					candidates = append(candidates, account) // no chat leaves its account over a silent store
+				}
+				placement, pickErr = s.placeForSession(scheduler, candidates, options.crossPool, options.placement, state)
+				if now == chatIsCold && (pickErr != nil || placement.Peer == nil && (placement.Account.ID == account.ID || refused(placement.Account))) {
+					now, ranked = chatStays, pickErr == nil // nothing is better
+				}
+			}
+			if now == chatStays {
 				s.logStickyReuse(agentType, sessionID, account, scheduler)
 				// Keeps UpdatedAt tracking use (the store coalesces the writes), so
 				// the session store's retention prune sees a session in use as
 				// recent. A side request never gets here: it writes nothing.
 				s.touchSessionBestEffort(agentType, sessionID)
-				// Warmth is worth protecting only while the account can still
-				// answer. Prompt-cache warmth is per ACCOUNT, so moving a live
-				// conversation re-pays the cold-cache cost on every turn it
-				// was supposed to save -- but an account that cannot serve has
-				// no warmth left to protect, only a queue for a 429.
-				//
-				// A WARM session (either provider) gets exactly the stickiness a
-				// delegated one gets on the peer: it stays until its account is exhausted
-				// (reuseStickyAssignmentAcross returns false above) or a turn actually
-				// fails, and a below-floor verdict does not move it. That verdict
-				// is mostly the 5h burn projection, which trips on accounts with
-				// most of their week left; handing it to the peer comparator
-				// moved live conversations off local accounts at 76% headroom and
-				// cold-cached them, while the peer side had no equivalent exit.
-				// Measured 2026-09-10..24: 437 warm local->remote moves, 126k
-				// requests served remote afterwards.
-				//
-				// A cold session has no cache to protect, so it still offers a
-				// below-floor account to the peer comparator. That path is what
-				// keeps a session from sitting on a spent account while the peer
-				// holds capacity: measured on the live pool, 647 of 1184
-				// decisions in ten minutes stayed local when this returned a
-				// zero value unconditionally.
-				//
-				// The shared keyless Codex bucket is never warm here (see
-				// sharedCodexFallbackBucket): a below-floor account under it is
-				// always offered, as before the merge.
-				stickyCapacity := routingCapacity{}
 				warm := account.AuthMode == accounts.AuthModeOAuth &&
 					!sharedCodexFallbackBucket(agentType, sessionID) &&
 					s.sessionWarm(agentType, sessionID)
 				switch {
 				case warm:
+					// A chat with its cache here is offered to no box: a box's chats
+					// stay there by the same rule.
 					options.crossPool.keep(crossPoolKeptWarm, "warm")
-				case options.crossPool.rankedAlready():
-					// A cold session its provider re-ranks (Claude,
-					// migrateIdleSessionAcross): it was just ranked against every
-					// local AND peer account and its own account won, so the
-					// cross-pool decision is already made (P9). The capacity is
-					// reported for the decision line only.
-					stickyCapacity = s.routingCapacityFor(base, scheduler, account)
+				case ranked:
 					s.chose(agentType, sessionID, account.ID, "", "")
-				case s.routingCapacityFor(base, scheduler, account).BelowFloor:
-					// A cold session its provider retains (Codex, the shared
-					// keyless bucket) on an account below the floor is still
-					// offered to the peers, as it always was -- now through
-					// the one ranking: this account against every eligible
-					// peer account.
-					stickyCapacity = s.routingCapacityFor(base, scheduler, account)
+				case account.AuthMode == accounts.AuthModeAPIKey || !scheduler.UsableForNewSession(schedulerAccountProvider(account.Provider), account.ID):
+					// On a paid key, or on an account that takes no chat (the keyless
+					// Codex bucket), it asks the boxes for a plan at each turn.
 					if _, err := s.placeForSession(scheduler, []accounts.Account{account}, options.crossPool, options.placement, "cold"); err != nil {
 						options.crossPool.invalidate()
 					}
 				default:
 					options.crossPool.keep(crossPoolKeptColdRetained, "cold")
 				}
-				return account, sessionID, userEmail, stickyCapacity, nil
+				return account, sessionID, userEmail, nil
 			}
-			// The session leaves its account. There is no "keep it on a
-			// constrained account" branch here beyond the capacity half,
-			// keepCapacityEvictedSession above (upstream's constrainedMoveGated
-			// is the one knob of providerSelectionPolicy, selection_policy.go,
-			// not taken): reuseStickyAssignmentAcross already
-			// returned true for everything short of an eviction, a capacity
-			// eviction with somewhere better to go, or a cold session the
-			// ranking wants elsewhere. A side request lands
-			// here only when its pin is evicted: it is served on this pick, and
-			// the tail returns before anything is written.
-			// The ONE ranking (D7): every local account and, on a turn that may
-			// go to a peer, every eligible peer account. candidate is the best
-			// LOCAL account either way -- what serves the turn if no peer does.
-			// The local half is placeableAccounts' set (PATCHES section 28): a
-			// Claude account whose credential store is in a silent streak is not
-			// a destination while an answering one can take the session. The
-			// ranking remembers this filtered set, so a recompute after a
-			// refusal (P6) never re-offers a silent account either.
-			// Why it leaves, read off the one forced/transient table
-			// (account_switch.go): evicted, or released by two consecutive
-			// "model at capacity" answers with somewhere better to go
-			// (PATCHES section 27) -- both forced, both a re-rank across
-			// every pool (P8) -- or merely cold.
-			state := "cold"
-			leave := classifyAccountSwitch(accountSwitchEvidence{
-				Evicted:         evictionCause(scheduler, account),
-				CapacityEvicted: stickyScheduler.CapacityEvicting(schedulerAccountProvider(account.Provider), account.ID),
-			})
-			switch {
-			case options.forcedSwitch:
-				state = "forced"
-			case leave.Kind == switchForced && leave.Reason == "capacity_evicted":
-				state = "capacity_evicted"
-			case leave.Kind == switchForced:
-				state = "evicted"
-			case options.mainModelChanged:
-				state = "main_model_changed"
-			}
-			placement, pickErr := s.placeForSession(scheduler, placeableAccounts(availableAccounts, func(candidate accounts.Account) bool {
-				return selectionRefusesAccount(provider, scheduler, candidate)
-			}), options.crossPool, options.placement, state)
 			if pickErr != nil {
-				return accounts.Account{}, sessionID, userEmail, routingCapacity{}, pickErr
+				return accounts.Account{}, sessionID, userEmail, pickErr
 			}
 			candidate := placement.Account
 			at := schedulerAccountProvider(candidate.Provider)
@@ -382,7 +344,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 				// still returns one, and the tail would refuse it. Refuse here
 				// instead, before logging a "rerouting" to an account that is
 				// never used, so the handler goes straight to its fallbacks.
-				return accounts.Account{}, sessionID, userEmail, routingCapacity{}, s.poolExhaustedError(provider, availableAccounts, poolModel)
+				return accounts.Account{}, sessionID, userEmail, s.poolExhaustedError(provider, availableAccounts, poolModel)
 			}
 			// A peer account can win the ranking while the session's own
 			// account stays the best LOCAL one (P9): then nothing local moves
@@ -434,7 +396,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 			err = s.noAccount(provider, err)
 		}
 		if err != nil {
-			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, err
+			return accounts.Account{}, sessionID, userEmail, err
 		}
 		account = placement.Account
 	}
@@ -457,7 +419,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 			)
 		}
 		if s.MachinePolicy.Enforcing() {
-			return accounts.Account{}, sessionID, userEmail, routingCapacity{},
+			return accounts.Account{}, sessionID, userEmail,
 				fmt.Errorf("no account available to this machine: %s", reason)
 		}
 	}
@@ -481,7 +443,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 	// paid-overage substitute here: upstream's Claude extra-usage fallback
 	// (2269757) is deliberately not wired into selection.
 	if selectionRefusesAccount(provider, scheduler, account) {
-		return accounts.Account{}, sessionID, userEmail, routingCapacity{}, s.poolExhaustedError(provider, availableAccounts, poolModel)
+		return accounts.Account{}, sessionID, userEmail, s.poolExhaustedError(provider, availableAccounts, poolModel)
 	}
 	if account.AuthMode == accounts.AuthModeAPIKey && provider == accounts.ProviderClaude &&
 		scheduler.Exhausted(schedulerAccountProvider(account.Provider), account.ID) {
@@ -489,15 +451,14 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		// every Claude account is spent. Answer the pool-exhausted 503 now
 		// rather than forwarding a request Anthropic will reject with a
 		// billing 400 the client cannot fall back on (upstream #569/#598).
-		return accounts.Account{}, sessionID, userEmail, routingCapacity{}, s.poolExhaustedError(provider, availableAccounts, poolModel)
+		return accounts.Account{}, sessionID, userEmail, s.poolExhaustedError(provider, availableAccounts, poolModel)
 	}
 	if options.sideChannel {
 		// Served on this pick and placed nowhere: the conversation's first
 		// model turn makes its own pick. A zero capacity keeps the comparator
 		// from moving the conversation on a side request's behalf.
-		return account, sessionID, userEmail, routingCapacity{}, nil
+		return account, sessionID, userEmail, nil
 	}
-	capacity := s.routingCapacityFor(base, scheduler, account)
 	if options.crossPool != nil && !options.crossPool.rankedAlready() {
 		// Placed without the pool-wide ranking -- a caller's preferred
 		// account -- it still competes with every eligible peer account, as
@@ -546,12 +507,12 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		}
 		s.logAccountMove(agentType, sessionID, model, previousAccountID, account.ID, provider, moveReason, &scheduler, true)
 		s.noteNewLocalSession(options.crossPool, scheduler, account, agentType, sessionID)
-		return account, sessionID, userEmail, capacity, nil
+		return account, sessionID, userEmail, nil
 	}
 	s.logAccountMove(agentType, sessionID, model, previousAccountID, account.ID, provider, moveReason, &scheduler, false)
 	assignment, err := s.Sessions.Put(agentType, sessionID, account.ID, userEmail)
 	if err != nil {
-		return accounts.Account{}, sessionID, userEmail, routingCapacity{}, err
+		return accounts.Account{}, sessionID, userEmail, err
 	}
 	if here {
 		s.chose(agentType, sessionID, account.ID, "", "")
@@ -561,7 +522,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		// started.
 		s.noteNewLocalSession(options.crossPool, scheduler, account, agentType, sessionID)
 	}
-	return account, sessionID, assignment.UserEmail, capacity, nil
+	return account, sessionID, assignment.UserEmail, nil
 }
 
 func selectionRefusesAccount(provider accounts.Provider, scheduler selectacct.Scheduler, account accounts.Account) bool {
@@ -667,18 +628,6 @@ func evictionCause(scheduler selectacct.Scheduler, account accounts.Account) str
 func credentialStoreNotAnswering(account accounts.Account) bool {
 	return account.Provider == accounts.ProviderClaude && account.AuthMode == accounts.AuthModeOAuth &&
 		account.Source != "" && agentclaude.CredentialStoreNotAnswering(account.Source)
-}
-
-// routingCapacityFor is what the decision line says of a local account: the
-// numbers from the ForModel-narrowed scheduler, freshness from the base one, each
-// from the only place that holds it.
-func (s Server) routingCapacityFor(base, scheduler selectacct.Scheduler, account accounts.Account) routingCapacity {
-	score := scheduler.ScoreFor(account.Provider, account.ID)
-	return routingCapacity{
-		BelowFloor: !scheduler.UsableForNewSession(account.Provider, account.ID),
-		Headroom:   min(score.Headroom, score.ShortHeadroom),
-		Known:      base.ScoreFor(account.Provider, account.ID).Fresh,
-	}
 }
 
 func (s Server) scheduler() selectacct.Scheduler {

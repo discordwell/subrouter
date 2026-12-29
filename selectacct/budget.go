@@ -19,9 +19,6 @@ func (s Scheduler) WithBudgets(budgets map[string]*budget.Account) Scheduler {
 	return s
 }
 
-// QuotaPool is the ModelKey s was narrowed to by ForModel, "" for none.
-func (s Scheduler) QuotaPool() string { return s.quotaPool }
-
 // Offer is the account as a place for one more session of the scheduler's
 // model, as the agent sees it that asks.
 func (s Scheduler) Offer(acct account.Account, now time.Time) budget.Offer {

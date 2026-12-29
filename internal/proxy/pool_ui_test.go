@@ -516,7 +516,7 @@ func TestPoolPinRefusesCrossPoolTarget(t *testing.T) {
 	}
 }
 
-// A pin to an exhausted account is self-erasing: reuseStickyAssignment drops it
+// A pin to an exhausted account is self-erasing: stayOf drops it
 // and selection overwrites the row. Accepting it would show a switch that
 // silently did not happen.
 func TestPoolPinRefusesExhaustedTarget(t *testing.T) {

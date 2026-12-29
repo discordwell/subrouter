@@ -561,7 +561,7 @@ func (s Server) handlePlace(w http.ResponseWriter, r *http.Request) {
 		choice = s.openPlacement(agent, sessionID)
 		defer choice.end()
 	}
-	account, _, userEmail, _, err := s.accountForSessionProviderWithOptions(provider, agent, sessionID, turn,
+	account, _, userEmail, err := s.accountForSessionProviderWithOptions(provider, agent, sessionID, turn,
 		accountSelectionOptions{sideChannel: side, placement: choice, crowded: described.Crowded})
 	if err == nil {
 		// The turn will need it, and a login that cannot serve is refused now.

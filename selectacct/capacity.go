@@ -85,15 +85,10 @@ type CapacityMarkInfo struct {
 	Reason string
 }
 
-// MarkCapacityUntil records a capacity failure for the account in the
-// (model, tier) pool until the given time and returns the consecutive
-// failure count, which restarts at 1 once a previous mark expired.
-func (r *SchedulerRef) MarkCapacityUntil(provider account.Provider, accountID, model, tier string, until time.Time) int {
-	return r.MarkCapacityReasonUntil(provider, accountID, model, tier, "", until)
-}
-
-// MarkCapacityReasonUntil is MarkCapacityUntil that also labels the mark with
-// the failure's reason; the latest non-empty reason wins.
+// MarkCapacityReasonUntil records a capacity failure for the account in the
+// (model, tier) pool until the given time, labelled with its reason (the latest
+// non-empty one wins), and returns the consecutive failure count, which restarts
+// at 1 once a previous mark expired.
 func (r *SchedulerRef) MarkCapacityReasonUntil(provider account.Provider, accountID, model, tier, reason string, until time.Time) int {
 	if r == nil || accountID == "" {
 		return 0
@@ -208,21 +203,6 @@ func (r *SchedulerRef) HasCapacityMarks() bool {
 		}
 	}
 	return false
-}
-
-// CapacityMarkFor reports one live mark's expiry and failure count.
-func (r *SchedulerRef) CapacityMarkFor(provider account.Provider, accountID, model, tier string) (time.Time, int, bool) {
-	if r == nil {
-		return time.Time{}, 0, false
-	}
-	key := capacityMarkKey{scoreKey: ScoreKey(provider, accountID), model: ModelKey(model), tier: NormalizeServiceTier(tier)}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	mark, ok := r.capacityUntil[key]
-	if !ok || !mark.until.After(time.Now()) {
-		return time.Time{}, 0, false
-	}
-	return mark.until, mark.failures, true
 }
 
 // CapacityMarkList returns every live capacity mark.

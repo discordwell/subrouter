@@ -65,14 +65,3 @@ func (r *SchedulerRef) ClaimStartMark(provider account.Provider, accountID strin
 	r.startSentUntil[key] = until
 	return until, true
 }
-
-// StartSentUntil reports when the account's start mark expires, while it stands.
-func (r *SchedulerRef) StartSentUntil(provider account.Provider, accountID string) (time.Time, bool) {
-	if r == nil {
-		return time.Time{}, false
-	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	until, ok := r.startSentUntil[ScoreKey(provider, accountID)]
-	return until, ok && until.After(time.Now())
-}

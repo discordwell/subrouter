@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -42,9 +41,6 @@ func TestClassifyAccountSwitchTable(t *testing.T) {
 		{5, "502 + transient: refresh reached no verdict", accountSwitchEvidence{PeerStatus: http.StatusBadGateway, PeerHeader: transient}, switchTransient, "refresh_no_verdict"},
 		{7, "429: the pool is spent", accountSwitchEvidence{PeerStatus: http.StatusTooManyRequests, PeerHeader: http.Header{}}, switchForced, "peer_declined"},
 		{7, "503: the same, or it is leaving", accountSwitchEvidence{PeerStatus: http.StatusServiceUnavailable, PeerHeader: http.Header{}}, switchForced, "peer_declined"},
-		{8, "a refresh with no verdict", accountSwitchEvidence{RefreshErr: fmt.Errorf("%w: blip", errRefreshTransient)}, switchTransient, "refresh_no_verdict"},
-		{9, "a terminal refresh failure", accountSwitchEvidence{RefreshErr: errors.New("invalid_grant")}, switchForced, "auth_invalid"},
-		{10, "the account is gone", accountSwitchEvidence{AccountGone: true}, switchForced, "unknown_account"},
 		{11, "evicted: a spent window", accountSwitchEvidence{Evicted: "exhausted"}, switchForced, "exhausted"},
 		{11, "evicted: the holdout", accountSwitchEvidence{Evicted: "holdout"}, switchForced, "holdout"},
 		{12, "a credential failure", accountSwitchEvidence{CredentialFailure: true, UsageLimited: true}, switchForced, "auth_invalid"},
@@ -55,10 +51,6 @@ func TestClassifyAccountSwitchTable(t *testing.T) {
 		// R3 (D4b): the rows the table was missing.
 		{17, "capacity eviction: shed the model twice running (§27)", accountSwitchEvidence{CapacityEvicted: true}, switchForced, "capacity_evicted"},
 		{17, "an eviction outranks a capacity release", accountSwitchEvidence{Evicted: "exhausted", CapacityEvicted: true}, switchForced, "exhausted"},
-		{18, "a credential read that got no answer (§28)", accountSwitchEvidence{RefreshErr: fmt.Errorf("read: %w", agentclaude.ErrCredentialUnchecked)}, switchTransient, "credential_unchecked"},
-		{18, "the same, wrapped by the request path", accountSwitchEvidence{RefreshErr: fmt.Errorf("%w: %w", errRefreshTransient, agentclaude.ErrCredentialUnchecked)}, switchTransient, "credential_unchecked"},
-		{18, "a silent credential store", accountSwitchEvidence{StoreSilent: true}, switchTransient, "credential_unchecked"},
-		{18, "a store that refuses is a verdict", accountSwitchEvidence{RefreshErr: fmt.Errorf("read: %w", agentclaude.ErrCredentialUnavailable)}, switchForced, "auth_invalid"},
 	} {
 		t.Run(fmt.Sprintf("row %d %s", tc.row, tc.name), func(t *testing.T) {
 			got := classifyAccountSwitch(tc.e)

@@ -49,9 +49,7 @@ func (r srRunner) startBudgetRead(ctx context.Context) *budgetRead {
 		defer close(read.done)
 		report, _, _ := fetchBudget(r, ctx)
 		for _, entry := range report.Accounts {
-			if report.Judged {
-				read.entries[budgetKey{entry.Pool, entry.Provider, entry.ID}] = entry
-			}
+			read.entries[budgetKey{entry.Pool, entry.Provider, entry.ID}] = entry
 		}
 	}()
 	return read
@@ -79,7 +77,7 @@ func (read *budgetRead) tell(pool string, rows []srUsageRow) {
 
 func (r srRunner) statusWhy(ctx context.Context, asJSON bool) error {
 	report, available, err := fetchBudget(r, ctx)
-	if err != nil || !available || !report.Judged {
+	if err != nil || !available {
 		return r.noDaemonPage(err)
 	}
 	if asJSON {

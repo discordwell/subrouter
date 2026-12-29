@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"log/slog"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -147,184 +148,81 @@ func (s Server) touchSessionBestEffort(agentType, sessionID string) {
 	}
 }
 
-// reuseStickyAssignmentAcross is the warm-session rule (PATCHES sections 20 and 21):
-// a WARM session, of either provider, keeps its account unless that account is
-// EVICTED -- a spent window or the owner's holdout (Scheduler.Evicted) -- or,
-// for Codex, CAPACITY-EVICTING (PATCHES section 27). The warm check runs before
-// anything provider-specific, so no retention gate below ever sees a warm
-// session. What happens to a COLD one is the provider's row of
-// providerSelectionPolicies (selection_policy.go).
-//
-// Capacity eviction is upstream's rule, taken as written on the owner's
-// 2026-09-28 decision: an account that answered "model at capacity" for the
-// request's (model, service tier) pool CapacityStickyEvictFailures (2) times in
-// a row, with the mark still live, releases even an active or warm session.
-// One failure never does -- the mark only ranks -- and the account's first
-// success resets the count. A released session still moves only when
-// keepCapacityEvictedSession finds an account that is not shedding the pool
-// and can hold the session; otherwise it stays, cache intact. Marks exist only
-// for Codex and only with the overload failover on, so Claude, and Codex with
-// the failover off, see exactly the warm rule above.
-//
-// Only a COLD session reaches the softer checks. A cold OAuth session of
-// either provider -- idle past warmSessionIdleTTL, or a delegated one whose
-// peer hold lapsed on that same bound -- re-ranks across every pool
-// (migrateIdleSessionAcross, owner rule P9). The shared keyless
-// codex:fallback bucket, which is never warm but rarely stale, reads
-// UsableForStickySession between turns: the same eligibility predicate as a
-// new session, on the MEASURED score, so live debits between refreshes cannot
-// push a 30%-headroom account under the floor and move it (upstream 1a1fcee).
-//
-// ranking is the turn's cross-pool ranking, so a cold session its provider
-// re-ranks is ranked against every peer account too (P9). It decides only
-// WHETHER the session leaves; the per-provider cold rules are the
-// providerSelectionPolicy table (selection_policy.go).
-func (s Server) reuseStickyAssignmentAcross(agentType, sessionID string, account accounts.Account, scheduler selectacct.Scheduler, availableAccounts []accounts.Account, ranking *crossPoolRanking) bool {
-	// What evicts a warm session: its account spent a window or reached the
-	// owner's holdout. Nothing softer -- a burn projection, a ranking, a
-	// single transient error -- moves it. A chat that lives on a box is only lent
-	// here for a turn, and uses up no reset for that.
-	at := schedulerAccountProvider(account.Provider)
-	if scheduler.Evicted(at, account.ID) || scheduler.Exhausted(at, account.ID) && s.remotePoolDelegated(agentType, sessionID) {
-		return false
-	}
-	// The one owner-approved exception (PATCHES section 27): the account keeps
-	// shedding this model's requests -- two consecutive capacity failures in
-	// the request's pool, mark still live. Release the session so selection
-	// can move it if the pool has an account that is not shedding
-	// (keepCapacityEvictedSession keeps it otherwise). Upstream's position:
-	// after the hard gate, before activity, so it applies to warm and active
-	// sessions alike. Inert without marks (no failover, no failures, Claude).
-	if scheduler.CapacityEvicting(schedulerAccountProvider(account.Provider), account.ID) {
-		return false
-	}
-	// Warm keeps its account, for both providers. Codex used to skip this and
-	// re-pick on the 5h burn projection between turns: measured 2026-09-17..24,
-	// 3,700 moves in 39,404 calls for one user, a median 15 s after the
-	// previous call and 1,806 of them straight back.
-	if sharedCodexFallbackBucket(agentType, sessionID) {
-		// Not a conversation, so never warm: the pre-merge cold Codex rule, where
-		// only a turn in flight keeps the account.
-		if s.activeSession(agentType, sessionID) {
-			return true
-		}
-	} else if s.sessionWarm(agentType, sessionID) {
-		return true
-	}
-	if account.AuthMode != accounts.AuthModeOAuth {
-		return true
-	}
-	policy := selectionPolicyFor(account)
-	// A STALE session -- idle a full warmSessionIdleTTL, so its upstream cache
-	// is gone -- re-ranks across every pool (owner rule P9), for every provider
-	// whose row says coldRerank. The ranking alone decides: a stale session on
-	// an account that still passes the retention floor moves when another local
-	// account or a peer account outranks it, and one below the floor stays when
-	// nothing does (placeAcrossPools already demotes it). Past the warm check a
-	// conversation key is always stale (sessionWarm reads unknown as warm); the
-	// one key that reaches here WITHOUT being stale is Codex's shared keyless
-	// bucket, which is never warm and so falls through to the retention floor.
-	if policy.coldRerank {
-		if idle, known := s.sessionIdle(agentType, sessionID); known && idle >= warmSessionIdleTTL {
-			return !s.migrateIdleSessionAcross(agentType, sessionID, account, scheduler, availableAccounts, ranking)
-		}
-	}
-	if policy.retentionFloorGated {
-		// Not stale (the keyless bucket between turns): the account must still
-		// take a new session, judged on the measured score (T1) rather than the
-		// live-debited one, so live debits between refreshes cannot push a
-		// healthy account under the floor and move the bucket off it. Never
-		// reached by a warm session: the owner's rule above wins.
-		return scheduler.UsableForStickySession(schedulerAccountProvider(account.Provider), account.ID)
-	}
-	return true
-}
+// A stay is what becomes of a chat that has an account, as far as that needs no ranking.
+type stay int
 
-// migrateIdleSessionAcross decides whether a dormant session should be re-picked
-// (reuseStickyAssignmentAcross calls it for stale OAuth sessions of both providers). Pick already ranks by weekly pace, local preference, the weekly
-// reserve and session spread, but it only runs for sessions with no assignment:
-// a bound session keeps its account until that account is fully exhausted, so a
-// long-lived session sits wherever it happened to land on its first turn and
-// ignores every signal the ranking exists to express.
+const (
+	chatStays stay = iota
+	// chatLeaves: its account cannot serve it, or keeps shedding its model.
+	chatLeaves
+	// chatIsCold: nothing of it is cached, so it goes where a new chat would.
+	chatIsCold
+)
+
+// cachesChats is the providers whose accounts are known to keep a chat's prompt cache for
+// an hour. Trouble that passes moves none of their chats for good (owner rule P8, which the
+// owner extended to Codex on 2026-09-28), and a chat whose cache is gone goes where a new
+// one would (P9). Any other provider's stay where they are until the account cannot serve,
+// and move with a failover.
+var cachesChats = map[accounts.Provider]bool{accounts.ProviderCodex: true, accounts.ProviderClaude: true}
+
+// stayOf is the warm-session rule (PATCHES sections 20 and 21): a WARM session keeps its
+// account unless that is EVICTED -- a spent window or the owner's holdout
+// (Scheduler.Evicted) -- or, for Codex, CAPACITY-EVICTING (PATCHES section 27). Nothing
+// softer -- a burn projection, a ranking, a single transient error -- moves it. A chat that
+// lives on a box is only lent here for a turn, and uses up no reset for that.
 //
-// Past the idle TTL the binding protects nothing, so the session simply
-// re-ranks: whatever Pick names now is where it goes.
+// Capacity eviction is upstream's rule, taken as written on the owner's 2026-09-28
+// decision: an account that answered "model at capacity" for the request's (model, service
+// tier) pool CapacityStickyEvictFailures (2) times in a row, with the mark still live,
+// releases even an active or warm session. It still moves only when
+// keepCapacityEvictedSession finds an account that is not shedding the pool.
 //
-// This used to be one-directional -- movement only ever toward an account
-// inside its weekly roll window -- on the theory that moving between two steady
-// accounts was churn worth avoiding. Both halves of that were wrong. The cache
-// is already gone by this point, so a move costs nothing to be wrong about; and
-// the two rules stranded sessions on an account that had its number of them, or
-// that rolled in a day while another rolled in an hour.
-//
-// Oscillation is bounded by construction rather than by the direction rule: a
-// session re-ranks only after another full idle TTL.
-//
-// It is the ONE cross-pool ranking (PATCHES §31 D7, owner rule P9): with the
-// turn's ranking it weighs every eligible peer account alongside the local
-// ones, so a cold session whose own account is still the best LOCAL one moves
-// to a peer account that outranks it -- the gap where the sticky path returned
-// a zero capacity and the peer comparison read the cold session as warm.
-func (s Server) migrateIdleSessionAcross(agentType, sessionID string, account accounts.Account, scheduler selectacct.Scheduler, availableAccounts []accounts.Account, ranking *crossPoolRanking) bool {
-	idle, known := s.sessionIdle(agentType, sessionID)
-	if !known || idle < warmSessionIdleTTL {
-		return false
+// The shared keyless codex:fallback bucket is no conversation, so it is never warm: only a
+// turn in flight keeps it, and between turns its account must be able to take a chat.
+func (s Server) stayOf(agentType, sessionID string, account accounts.Account, scheduler selectacct.Scheduler) stay {
+	at, keyless := schedulerAccountProvider(account.Provider), sharedCodexFallbackBucket(agentType, sessionID)
+	switch {
+	case scheduler.Evicted(at, account.ID),
+		scheduler.Exhausted(at, account.ID) && s.remotePoolDelegated(agentType, sessionID),
+		scheduler.CapacityEvicting(at, account.ID):
+		return chatLeaves
+	case keyless && s.activeSession(agentType, sessionID), !keyless && s.sessionWarm(agentType, sessionID),
+		account.AuthMode != accounts.AuthModeOAuth, !cachesChats[accountProviderOrCodex(account)]:
+		return chatStays
 	}
-	placement, err := s.placeForSession(scheduler, availableAccounts, ranking, nil, "cold")
-	if err != nil {
-		return false
+	if idle, known := s.sessionIdle(agentType, sessionID); known && idle >= warmSessionIdleTTL {
+		return chatIsCold
 	}
-	if !placement.Local && placement.Peer != nil {
-		if s.Logger != nil {
-			s.Logger.Info("re-ranking idle session",
-				"agent", agentType,
-				"provider", accountProviderOrCodex(account),
-				"session", sessionID,
-				"from_account", account.ID,
-				"to_peer", placement.Peer.Peer.name(),
-				"to_account", placement.Peer.Account,
-				"idle_seconds", int64(idle.Seconds()),
-				"idle_threshold_seconds", int64(warmSessionIdleTTL.Seconds()),
-			)
-		}
-		return true
+	if scheduler.UsableForStickySession(at, account.ID) {
+		return chatStays
 	}
-	best := placement.Account
-	if best.ID == account.ID {
-		return false
-	}
-	// A re-rank is a placement: it never moves a session INTO an account whose
-	// credential store is not answering (placeableAccounts). It never moves one
-	// OFF such an account either -- the session keeps it, as through any other
-	// trouble that has not reached a verdict.
-	if destination, ok := findAccount(availableAccounts, best.ID); ok && credentialStoreNotAnswering(destination) {
-		return false
-	}
-	// Pick ranks routable accounts above unusable ones and the account this
-	// session already holds is one of the candidates, so the winner is never
-	// worse-tiered than where it sits today. That leaves one case worth
-	// refusing: a pool where everything is spent, where the move buys nothing.
-	// A closed winner is refused the same way: the session would arrive there
-	// as a new one, and a closed queue takes none.
-	if scheduler.Evicted(schedulerAccountProvider(best.Provider), best.ID) ||
-		scheduler.QueueClosed(schedulerAccountProvider(best.Provider), best.ID) ||
-		scheduler.PinOnly(schedulerAccountProvider(best.Provider), best.ID) {
-		return false
-	}
-	if s.Logger != nil {
-		s.Logger.Info("re-ranking idle session",
-			"agent", agentType,
-			"provider", accountProviderOrCodex(account),
-			"session", sessionID,
-			"from_account", account.ID,
-			"to_account", best.ID,
-			"idle_seconds", int64(idle.Seconds()),
-			"idle_threshold_seconds", int64(warmSessionIdleTTL.Seconds()),
-		)
-	}
-	return true
+	return chatLeaves
 }
 
 func (s Server) activeSession(agentType, sessionID string) bool {
 	return s.ActiveSessions != nil && s.ActiveSessions.Active(agentType, sessionID)
+}
+
+// transientFailoverKeepsPin is the pin decision after a failover served the
+// turn, for both layers that commit one (usageLimitRetryTransport.
+// commitSuccessfulFailover and codexOverloadFailoverTransport): the session
+// keeps its account when it left it for a TRANSIENT reason and has its cache there
+// (cachesChats). A move already under way (pendingCommit: selection or the
+// refresh left a spent pin) commits whatever the reason: that session was
+// leaving its old account anyway (PATCHES §31, §35).
+func transientFailoverKeepsPin(provider accounts.Provider, pendingCommit bool, leave accountSwitch) bool {
+	return !pendingCommit && leave.Kind == switchTransient &&
+		cachesChats[accountProviderOrCodex(accounts.Account{Provider: provider})]
+}
+
+// logTransientFailoverKept is the one line a kept pin logs, whichever layer
+// kept it, so counting it per session counts every kept pin.
+func logTransientFailoverKept(logger *slog.Logger, agent, session, account, servedAccount string, leave accountSwitch) {
+	if logger == nil {
+		return
+	}
+	logger.Info("transient failover served this turn; the session keeps its account",
+		"agent", agent, "session", session, "account", account,
+		"served_account", servedAccount, "reason", leave.Reason)
 }

@@ -315,7 +315,7 @@ func TestAccountForSessionProviderClaudeRefusesExhaustedOAuthWithoutFallback(t *
 	}
 	req.Header.Set("X-Subrouter-Agent", "claude")
 	req.Header.Set("X-Subrouter-Session", "session-1")
-	if _, _, _, _, err := server.accountForSessionProvider(accounts.ProviderClaude, "claude", "session-1", req); err == nil {
+	if _, _, _, err := server.accountForSessionProvider(accounts.ProviderClaude, "claude", "session-1", req); err == nil {
 		t.Fatal("expected exhausted Claude OAuth selection to be refused")
 	}
 	if _, ok := store.Get("claude", "session-1"); ok {
@@ -344,11 +344,10 @@ func TestReuseStickyAssignmentClaudeExhausted(t *testing.T) {
 		{AccountID: "fresh@example.com", Provider: accounts.ProviderClaude, Headroom: 1, ShortHeadroom: 1},
 	})
 	fresh := accounts.Account{ID: "fresh@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}
-	available := []accounts.Account{cooked, fresh}
-	if server.reuseStickyAssignment("claude", "session-1", cooked, scheduler, available) {
+	if server.stayOf("claude", "session-1", cooked, scheduler) == chatStays {
 		t.Fatal("exhausted claude account should not keep its sticky session")
 	}
-	if !server.reuseStickyAssignment("claude", "session-1", fresh, scheduler, available) {
+	if server.stayOf("claude", "session-1", fresh, scheduler) != chatStays {
 		t.Fatal("healthy claude account should keep its sticky session")
 	}
 }
@@ -359,7 +358,7 @@ func TestReuseStickyAssignmentClaudeKeepsSubFloorSession(t *testing.T) {
 	scheduler := selectacct.NewScheduler([]selectacct.Score{
 		{AccountID: account.ID, Provider: accounts.ProviderClaude, Headroom: 0.30, ShortHeadroom: 0.30},
 	})
-	if !server.reuseStickyAssignment("claude", "session-1", account, scheduler, []accounts.Account{account}) {
+	if server.stayOf("claude", "session-1", account, scheduler) != chatStays {
 		t.Fatal("Claude session below the 40% new-session floor should stay sticky while headroom remains")
 	}
 }

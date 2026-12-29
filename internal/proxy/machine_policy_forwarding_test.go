@@ -1,11 +1,13 @@
 package proxy
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/discordwell/subrouter/account"
+	"github.com/discordwell/subrouter/selectacct"
 )
 
 // A FORWARDING daemon calls the provider itself, so every client's traffic
@@ -96,15 +98,24 @@ func TestLeasingDaemonStillRecordsBindings(t *testing.T) {
 // deploy and put "this machine is already bound to it" back at rank 2 on a
 // forwarding daemon.
 func TestForwardingDaemonDropsMachineIDInEverySchedulerItBuilds(t *testing.T) {
-	server := Server{MachinePolicy: NewMachinePolicy(t.TempDir(), MachinePolicyEnforce, false)}
-	if server.selectionScheduler("", "100.64.10.3").MachineActive() {
+	if machineRefused(t, false) {
 		t.Fatal("a machine ID passed by a caller survived onto a forwarding daemon's scheduler")
 	}
 }
 
 func TestLeasingDaemonKeepsMachineIDInTheScheduler(t *testing.T) {
-	server := Server{MachinePolicy: NewMachinePolicy(t.TempDir(), MachinePolicyEnforce, true)}
-	if !server.selectionScheduler("", "100.64.10.3").MachineActive() {
+	if !machineRefused(t, true) {
 		t.Fatal("machine term dropped while issuing credentials; the cap no longer applies")
 	}
+}
+
+// machineRefused is whether a daemon that hands out credentials, or only passes turns on, refuses one machine more an account
+// that has as many as it may.
+func machineRefused(t *testing.T, issues bool) bool {
+	dir := t.TempDir()
+	for i := range selectacct.MaxMachinesPerAccount {
+		NewMachinePolicy(dir, MachinePolicyEnforce, true).Note(account.ProviderClaude, "acct-p", fmt.Sprintf("100.64.10.%d", 100+i))
+	}
+	_, refused := Server{MachinePolicy: NewMachinePolicy(dir, MachinePolicyEnforce, issues)}.selectionScheduler("", "100.64.10.3").MachineRefusal(account.Account{ID: "acct-p", Provider: account.ProviderClaude})
+	return refused
 }

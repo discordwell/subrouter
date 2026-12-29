@@ -23,7 +23,7 @@ func codexWindows(usedPercent float64, resetAfterSeconds int64) []LimitWindow {
 // 2026-11-03), and the floor of five percent is about a five-hour window alone.
 func TestAWeekIsSpentToItsLastPercent(t *testing.T) {
 	for used, want := range map[float64]bool{0: true, 61: true, 99: true, 100: false} {
-		scheduler := onBudget(ScoreFromLimitWindows("codex", 0, codexWindows(used, 300000)))
+		scheduler := onBudget(ScoreFromLimitWindowsAt("codex", 0, codexWindows(used, 300000), time.Now()))
 		if verdict := scheduler.NewSessionVerdict("", "codex", time.Now()); verdict.Eligible != want {
 			t.Errorf("with %.0f%% of its week used: %+v, want eligible %v", used, verdict, want)
 		}

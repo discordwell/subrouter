@@ -2,6 +2,7 @@ package selectacct
 
 import (
 	"testing"
+	"time"
 
 	"github.com/discordwell/subrouter/account"
 	"github.com/discordwell/subrouter/internal/budget"
@@ -42,7 +43,7 @@ func claudePoolWindows(generalUsedPct, fableUsedPct, shortUsedPct float64, weekl
 }
 
 func claudeScore(id string, windows []LimitWindow) Score {
-	score := ScoreFromLimitWindows(id, 0, windows)
+	score := ScoreFromLimitWindowsAt(id, 0, windows, time.Now())
 	score.Provider = account.ProviderClaude
 	return score
 }

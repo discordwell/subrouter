@@ -3470,18 +3470,18 @@ func TestHandlerRoutesSparkModelUsingSparkQuota(t *testing.T) {
 		},
 		Sessions: store,
 		Scheduler: selectacct.NewScheduler([]selectacct.Score{
-			selectacct.ScoreFromLimitWindows("normal-healthy@example.com", 0, []selectacct.LimitWindow{
+			selectacct.ScoreFromLimitWindowsAt("normal-healthy@example.com", 0, []selectacct.LimitWindow{
 				{Name: "primary", UsedPercent: 1, LimitWindowSeconds: 5 * 60 * 60},
 				{Name: "secondary", UsedPercent: 2, LimitWindowSeconds: 7 * 24 * 60 * 60},
 				{Name: "GPT-5.3-Codex-Spark/primary", Feature: "GPT-5.3-Codex-Spark", UsedPercent: 100, LimitWindowSeconds: 5 * 60 * 60},
 				{Name: "GPT-5.3-Codex-Spark/secondary", Feature: "GPT-5.3-Codex-Spark", UsedPercent: 100, LimitWindowSeconds: 7 * 24 * 60 * 60},
-			}),
-			selectacct.ScoreFromLimitWindows("spark-healthy@example.com", 0, []selectacct.LimitWindow{
+			}, time.Now()),
+			selectacct.ScoreFromLimitWindowsAt("spark-healthy@example.com", 0, []selectacct.LimitWindow{
 				{Name: "primary", UsedPercent: 100, LimitWindowSeconds: 5 * 60 * 60},
 				{Name: "secondary", UsedPercent: 100, LimitWindowSeconds: 7 * 24 * 60 * 60},
 				{Name: "GPT-5.3-Codex-Spark/primary", Feature: "GPT-5.3-Codex-Spark", UsedPercent: 1, LimitWindowSeconds: 5 * 60 * 60},
 				{Name: "GPT-5.3-Codex-Spark/secondary", Feature: "GPT-5.3-Codex-Spark", UsedPercent: 2, LimitWindowSeconds: 7 * 24 * 60 * 60},
-			}),
+			}, time.Now()),
 		}),
 		MaxBodyBytes: 1024,
 	}.Handler()
@@ -3997,7 +3997,7 @@ func testWebSocketQuotaReconnect(t *testing.T, payload string, expectReconnect b
 	if _, accountMarked := schedulerRef.ExhaustedUntilFor(accounts.ProviderCodex, "empty@example.com", ""); !accountMarked {
 		t.Fatal("Codex usage limit must mark the whole account exhausted")
 	}
-	if _, modelMarked := schedulerRef.ModelIncompatibleUntilFor(accounts.ProviderCodex, "empty@example.com", "gpt-5.6-sol"); modelMarked {
+	if _, modelMarked := schedulerRef.ExhaustedUntilFor(accounts.ProviderCodex, "empty@example.com", "gpt-5.6-sol"); modelMarked {
 		t.Fatal("Codex usage limit must not be scoped to the request model")
 	}
 
@@ -4181,7 +4181,7 @@ func TestHandlerRetriesCodexModelCompatibilityErrorOnAlternateOAuthAccount(t *te
 	if assignment.AccountID != "compatible@example.com" {
 		t.Fatalf("AccountID = %q, want compatible@example.com", assignment.AccountID)
 	}
-	_, modelMarked := schedulerRef.ModelIncompatibleUntilFor(accounts.ProviderCodex, "incompatible@example.com", "gpt-5.6-sol")
+	_, modelMarked := schedulerRef.ExplicitBlockedUntilFor(accounts.ProviderCodex, "incompatible@example.com", "gpt-5.6-sol", time.Now())
 	_, accountMarked := schedulerRef.ExhaustedUntilFor(accounts.ProviderCodex, "incompatible@example.com", "")
 	if !modelMarked {
 		t.Fatalf("missing model-scoped incompatibility mark (account_marked=%t)", accountMarked)
@@ -4406,7 +4406,7 @@ func TestCaptureResponseBodyMarksCodexModelCompatibility(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, modelMarked := schedulerRef.ModelIncompatibleUntilFor(accounts.ProviderCodex, "incompatible@example.com", "gpt-5.6-sol"); !modelMarked {
+	if _, modelMarked := schedulerRef.ExplicitBlockedUntilFor(accounts.ProviderCodex, "incompatible@example.com", "gpt-5.6-sol", time.Now()); !modelMarked {
 		t.Fatal("passive compatibility inspection must mark the rejected model")
 	}
 	if _, accountMarked := schedulerRef.ExhaustedUntilFor(accounts.ProviderCodex, "incompatible@example.com", ""); accountMarked {
@@ -4501,7 +4501,7 @@ func TestHandlerMarksWebSocketModelCompatibilityAndReroutesReconnect(t *testing.
 	if strings.Join(auths, "\x00") != strings.Join(want, "\x00") {
 		t.Fatalf("auths = %#v, want %#v", auths, want)
 	}
-	if _, modelMarked := schedulerRef.ModelIncompatibleUntilFor(accounts.ProviderCodex, "incompatible@example.com", "gpt-5.6-sol"); !modelMarked {
+	if _, modelMarked := schedulerRef.ExplicitBlockedUntilFor(accounts.ProviderCodex, "incompatible@example.com", "gpt-5.6-sol", time.Now()); !modelMarked {
 		t.Fatal("WebSocket compatibility error must mark the rejected model")
 	}
 	if _, accountMarked := schedulerRef.ExhaustedUntilFor(accounts.ProviderCodex, "incompatible@example.com", ""); accountMarked {

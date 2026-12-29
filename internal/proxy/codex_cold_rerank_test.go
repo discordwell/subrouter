@@ -10,8 +10,8 @@ import (
 
 // Owner rule P9 for Codex: a session idle past warmSessionIdleTTL has no cache
 // left to protect, so its next turn is a FULL re-rank across every pool --
-// the one ranking (placeAcrossPools), exactly as for Claude. Codex's old cold
-// row (retentionFloorGated alone) kept such a session on ANY account that
+// the one ranking, exactly as for Claude. Codex's old cold rule kept such a
+// session on ANY account that
 // still passed the new-session floor, so a cold Codex conversation never met
 // a better local account, nor a peer account, unless its own had gone below
 // the floor. A delegated Codex session whose peer hold lapsed lands on the
@@ -41,7 +41,7 @@ func TestColdCodexSessionOnTheBestLocalAccountIsRankedAgainstThePeers(t *testing
 	server, active, _ := hotCodexFixture(t, healthyButOutrankedCodexScore())
 	server.AccountRef.accounts = server.AccountRef.accounts[:1]
 	markCodexIdle(active, "s1", 2*time.Hour)
-	account, _, offered := offeredToHealthyPeer(t, server, accounts.ProviderCodex, "codex", "s1", codexResponsesRequest())
+	account, offered := offeredToHealthyPeer(t, server, accounts.ProviderCodex, "codex", "s1", codexResponsesRequest())
 	if !offered {
 		t.Fatalf("a cold Codex session stayed on %q without being ranked against the peer's better account", account.ID)
 	}

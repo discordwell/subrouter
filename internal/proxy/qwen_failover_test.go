@@ -523,7 +523,7 @@ func TestKimiSelectionRefreshesOAuthUsageScoresBeforePicking(t *testing.T) {
 		},
 	}
 	request := httptest.NewRequest(http.MethodPost, "/kimi/v1/messages", strings.NewReader(`{"model":"kimi-for-coding","messages":[]}`))
-	account, _, _, _, err := server.accountForSessionProvider(accounts.ProviderKimi, "kimi", "kimi-score-refresh", request)
+	account, _, _, err := server.accountForSessionProvider(accounts.ProviderKimi, "kimi", "kimi-score-refresh", request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1296,7 +1296,7 @@ func TestKimiPlanCapability401IsModelScoped(t *testing.T) {
 			if response.Code != http.StatusOK || calls != 2 {
 				t.Fatalf("status=%d calls=%d body=%s, want model-capable second account", response.Code, calls, response.Body.String())
 			}
-			if _, ok := schedulerRef.ModelIncompatibleUntilFor(accounts.ProviderKimi, "kimi:a-primary", "kimi-k3"); !ok {
+			if _, ok := schedulerRef.ExplicitBlockedUntilFor(accounts.ProviderKimi, "kimi:a-primary", "kimi-k3", time.Now()); !ok {
 				t.Fatal("Kimi plan rejection was not recorded for the rejected model")
 			}
 			if _, ok := schedulerRef.ExhaustedUntilFor(accounts.ProviderKimi, "kimi:a-primary", ""); ok {

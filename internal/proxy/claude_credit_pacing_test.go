@@ -98,7 +98,7 @@ func pickClaudeForSession(t *testing.T, server Server, sessionID string) (accoun
 	}
 	req.Header.Set("X-Subrouter-Agent", "claude")
 	req.Header.Set("X-Subrouter-Session", sessionID)
-	account, _, _, _, err := server.accountForSessionProvider(accounts.ProviderClaude, "claude", sessionID, req)
+	account, _, _, err := server.accountForSessionProvider(accounts.ProviderClaude, "claude", sessionID, req)
 	return account, err
 }
 

@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 	"github.com/klauspost/compress/zstd"
 )
@@ -533,8 +532,7 @@ func (s Server) handleSessionLeases(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set("X-Subrouter-Model", model)
 	}
 	var pendingSessionCommit bool
-	var placementReservation *selectacct.PlacementReservation
-	account, sessionKey, _, _, err := s.accountForSessionProviderWithOptions(
+	account, sessionKey, _, err := s.accountForSessionProviderWithOptions(
 		provider,
 		agentTypeForProviderSession(request.Agent, provider),
 		routingKey,
@@ -544,14 +542,12 @@ func (s Server) handleSessionLeases(w http.ResponseWriter, r *http.Request) {
 			ignoreForcedAccount:  true,
 			oauthOnly:            provider == accounts.ProviderCodex,
 			pendingSessionCommit: &pendingSessionCommit,
-			placementReservation: &placementReservation,
 		},
 	)
 	if err != nil {
 		http.Error(w, "no account is available for the requested lease", http.StatusServiceUnavailable)
 		return
 	}
-	selectedAccountID := account.ID
 	pendingSessionExpectedAccount := account.ID
 	if s.Sessions != nil {
 		if assignment, ok := s.Sessions.Get(agentTypeForProviderSession(request.Agent, provider), sessionKey); ok {
@@ -570,28 +566,8 @@ func (s Server) handleSessionLeases(w http.ResponseWriter, r *http.Request) {
 	)
 	pendingSessionCommit = pendingSessionCommit || refreshPendingSessionCommit
 	if err != nil {
-		if placementReservation != nil {
-			placementReservation.Release()
-			placementReservation = nil
-		}
 		http.Error(w, "no account is available for the requested lease", http.StatusServiceUnavailable)
 		return
-	}
-	if account.ID != selectedAccountID && s.SchedulerRef != nil && placementReservation != nil {
-		// Terminal credential refresh can replace the chosen account. Move
-		// the pending debit to the account the lease will actually persist.
-		// Selection fills placementReservation only where it reserves
-		// (upstream #651/#655); this fork's selection keeps its live debits
-		// on NoteRouted and leaves it nil, so a lease debits nothing at
-		// creation, as before the merge -- the same guard the request
-		// handler applies.
-		placementReservation.Release()
-		placementReservation = nil
-		_, placementReservation, err = pickAndReserveRoutingAccount(r.Context(), s.scheduler(), s.SchedulerRef, []accounts.Account{account})
-		if err != nil {
-			http.Error(w, "no account is available for the requested lease", http.StatusServiceUnavailable)
-			return
-		}
 	}
 	template := sessionLease{
 		ScopeKey:       sessionLeaseScopeKey(request, provider, model),
@@ -628,19 +604,12 @@ func (s Server) handleSessionLeases(w http.ResponseWriter, r *http.Request) {
 		lease, _, err = s.sessionLeases.putWithDisposition(template)
 	}
 	if err != nil {
-		if placementReservation != nil {
-			placementReservation.Release()
-			placementReservation = nil
-		}
 		if errors.Is(err, errSessionAssignmentChanged) {
 			http.Error(w, "session assignment changed; retry", http.StatusConflict)
 			return
 		}
 		http.Error(w, "create session lease", http.StatusInternalServerError)
 		return
-	}
-	if placementReservation != nil {
-		placementReservation.Commit()
 	}
 	writeSessionLeaseResponse(w, lease)
 }

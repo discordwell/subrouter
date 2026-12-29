@@ -44,7 +44,7 @@ func init() {
 		return proxy.ChatViews{}, true, nil
 	}
 	fetchBudget = func(srRunner, context.Context) (proxy.BudgetReport, bool, error) {
-		return proxy.BudgetReport{Routing: true, Judged: true}, true, nil
+		return proxy.BudgetReport{}, true, nil
 	}
 	fetchSettings = func(srRunner, context.Context, bool) (proxy.SettingsReport, bool, error) {
 		return proxy.SettingsReport{}, false, nil
@@ -444,8 +444,8 @@ func TestABoxsUnservedLoginsAreRepairedOnTheBox(t *testing.T) {
 	reads("sr status", out.String(), "box")
 }
 
-// An update puts the command in place seconds before its daemon. Until then the build before it answers: it has no word on
-// what an account takes, and no page of a chat. `sr daemon restart` ends the supervisor in the middle of the update, so
+// An update puts the command in place seconds before its daemon. Until then the build before it answers, and it may have no
+// page of a chat. `sr daemon restart` ends the supervisor in the middle of the update, so
 // nothing tells anybody to run it.
 func TestAnOlderDaemonIsNoReasonToRestartIt(t *testing.T) {
 	runner, out := statusMachine(t)
@@ -456,7 +456,7 @@ func TestAnOlderDaemonIsNoReasonToRestartIt(t *testing.T) {
 		return proxy.BudgetReport{}, true, nil
 	}
 	fetchChat = realFetchChat
-	for _, args := range [][]string{{"status"}, {"status", "--why"}, {"status", "0b1c2d3e"}, {"codex", "first"}, {"claude", "first"}} {
+	for _, args := range [][]string{{"status"}, {"status", "0b1c2d3e"}} {
 		if err := runner.run(t.Context(), args); err == nil || strings.Contains(err.Error(), "restart") {
 			t.Errorf("sr %s: %v\n%s", strings.Join(args, " "), err, out)
 		}

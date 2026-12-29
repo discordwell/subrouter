@@ -107,8 +107,8 @@ func TestSetupTokenAccountTakesOpusAndSonnetBesideOAuthAccounts(t *testing.T) {
 				scoreFromUsageWindows(accounts.ProviderClaude, setupAccount.ID, setupWindows),
 			})
 			for _, model := range []string{"claude-opus-5-5", "claude-sonnet-5"} {
-				if got := scheduler.HasModelPoolFor(accounts.ProviderClaude, claudePoolModel(model)); got != tc.reported {
-					t.Fatalf("%s: HasModelPoolFor = %v, want %v", model, got, tc.reported)
+				if got := scheduler.HasModelPool(claudePoolModel(model)); got != tc.reported {
+					t.Fatalf("%s: HasModelPool = %v, want %v", model, got, tc.reported)
 				}
 				pool := scheduler.ForModel(claudePoolModel(model))
 				if pool.Exhausted(accounts.ProviderClaude, setupAccount.ID) {

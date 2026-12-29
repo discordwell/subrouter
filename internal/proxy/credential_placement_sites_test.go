@@ -169,16 +169,21 @@ func TestAPreferenceForASilentStoreIsNotHonoured(t *testing.T) {
 }
 
 // Site: the idle re-rank destination. An idle session on c would re-rank to
-// a, the best account, whose store is silent. It must stay on c -- not be
-// moved to a, and not be moved to b either: the re-rank is not taken at all.
+// a, the best account, whose store is silent, so it goes to b, as a new session
+// would. One on b, whose own store is silent, keeps its account: c is worse.
 func TestAnIdleReRankNeverMovesIntoASilentStore(t *testing.T) {
 	rig := newPlacementRig(t, []string{"a", "b", "c"},
 		claudeScore("a", 0.95, 0.95), claudeScore("b", 0.9, 0.9), claudeScore("c", 0.1, 0.9))
 	rig.silence(t, "a", false)
 	rig.pin(t, "s1", "c")
 	markIdle(rig.active, "s1", warmSessionIdleTTL+time.Minute)
-	rig.wantServed(t, rig.turn(t, "s1"), "s1", "c")
-	// Control: with a answering, the same idle session does re-rank off c.
+	rig.wantServed(t, rig.turn(t, "s1"), "s1", "b")
+	quiet := newPlacementRig(t, []string{"b", "c"}, claudeScore("b", 0.9, 0.9), claudeScore("c", 0.1, 0.9))
+	quiet.silence(t, "b", true)
+	quiet.pin(t, "s2", "b")
+	markIdle(quiet.active, "s2", warmSessionIdleTTL+time.Minute)
+	quiet.wantServed(t, quiet.turn(t, "s2"), "s2", "b")
+	// Control: with a answering, the same idle session re-ranks onto it.
 	control := newPlacementRig(t, []string{"a", "b", "c"},
 		claudeScore("a", 0.95, 0.95), claudeScore("b", 0.9, 0.9), claudeScore("c", 0.1, 0.9))
 	control.pin(t, "s1", "c")

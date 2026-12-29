@@ -149,7 +149,7 @@ func firstWords(name string, provider accounts.Provider, wish *proxy.First, now 
 // printFirsts is what is on, on any machine of the pool.
 func (r srRunner) printFirsts(ctx context.Context, provider accounts.Provider, asJSON bool) error {
 	report, available, err := fetchBudget(r, ctx)
-	if err != nil || !available || !report.Judged {
+	if err != nil || !available {
 		return r.noDaemonPage(err)
 	}
 	on := []proxy.BudgetedEntry{}

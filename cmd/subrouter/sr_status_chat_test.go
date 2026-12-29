@@ -25,7 +25,7 @@ func askChat(t *testing.T, views proxy.ChatViews, args ...string) (out, errOut s
 		return views, true, nil
 	}
 	fetchBudget = func(srRunner, context.Context) (proxy.BudgetReport, bool, error) {
-		return proxy.BudgetReport{Judged: true, Accounts: []proxy.BudgetedEntry{{Provider: accounts.ProviderCodex, ID: "codex-owner-1", Label: "code-3 [plus]"}}}, true, nil
+		return proxy.BudgetReport{Accounts: []proxy.BudgetedEntry{{Provider: accounts.ProviderCodex, ID: "codex-owner-1", Label: "code-3 [plus]"}}}, true, nil
 	}
 	var stdout, stderr bytes.Buffer
 	runner := srRunner{program: "sr", in: strings.NewReader(""), out: &stdout, errOut: &stderr}

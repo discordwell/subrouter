@@ -19,7 +19,6 @@ import (
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/relay"
-	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 	"github.com/gorilla/websocket"
 )
@@ -345,7 +344,6 @@ func (s Server) proxyHandler() http.Handler {
 		var account accounts.Account
 		// Set by selection: how much the chosen local account actually has
 		// left, which is what the peer gets compared against.
-		localCapacity := routingCapacity{}
 		// One client request's cross-pool state (PATCHES §31): what failed on
 		// which peer this turn, and the refusal bound, shared by every entry
 		// point below that can forward. crossPool is the turn's ranking, set
@@ -416,18 +414,10 @@ func (s Server) proxyHandler() http.Handler {
 		var selectedAccountID string
 		sessionPinned := false
 		var pendingSessionMoveReason accountMoveReason
-		var placementReservation *selectacct.PlacementReservation
-		defer func() { placementReservation.Release() }()
 		selectionOptions := accountSelectionOptions{
 			oauthOnly: modelCatalogRequest, preferredAccountID: preferredAccountID,
 			pendingSessionCommit: &pendingSessionCommit, pendingSessionMoveReason: &pendingSessionMoveReason,
 			sideChannel: sideChannel, placement: turn.placement,
-		}
-		// HTTP placements hand the pending debit to the existing routed-request
-		// boundary below. WebSocket connection/turn accounting has a separate
-		// lifetime and retains its current behavior.
-		if !websocket.IsWebSocketUpgrade(r) {
-			selectionOptions.placementReservation = &placementReservation
 		}
 		var err error
 		if s.CredentialBroker != nil {
@@ -476,7 +466,7 @@ func (s Server) proxyHandler() http.Handler {
 			selectionOptions.forcedSwitch = turn.forcedSwitch
 			selectionOptions.mainModelChanged = mainModelRelease != nil
 			selectionOptions.crossPool = crossPool
-			account, sessionID, userEmail, localCapacity, err = s.accountForSessionProviderWithOptions(
+			account, sessionID, userEmail, err = s.accountForSessionProviderWithOptions(
 				requestProvider,
 				sessionAgentType,
 				sessionID,
@@ -513,10 +503,6 @@ func (s Server) proxyHandler() http.Handler {
 				}
 				if err != nil {
 					err = fmt.Errorf("refresh selected account: %w", err)
-				} else if account.ID != selectedAccountID && placementReservation != nil {
-					placementReservation.Release()
-					placementReservation = nil
-					_, placementReservation, err = pickAndReserveRoutingAccount(r.Context(), s.scheduler(), s.SchedulerRef, []accounts.Account{account})
 				}
 				if err == nil && refreshPendingSessionCommit && crossPool != nil {
 					// The selected account's credential is dead
@@ -529,7 +515,6 @@ func (s Server) proxyHandler() http.Handler {
 					// dead account's placement is what is replaced.
 					if !crossPool.rankedAlready() || crossPool.placement.Peer == nil {
 						forcedScheduler := s.selectionSchedulerFrom(s.scheduler(), retryPoolModel, "")
-						localCapacity = s.routingCapacityFor(s.scheduler(), forcedScheduler, account)
 						if _, rankErr := crossPool.forcedRerank(forcedScheduler, account); rankErr != nil {
 							crossPool.invalidate()
 						}
@@ -640,7 +625,7 @@ func (s Server) proxyHandler() http.Handler {
 					// so a turn the Opus account refused -- or a peer served --
 					// left the session on an account that never answered.
 					var opusSelectionPending bool
-					opusAccount, opusSession, opusEmail, opusCapacity, opusErr :=
+					opusAccount, opusSession, opusEmail, opusErr :=
 						s.accountForSessionProviderWithOptions(requestProvider, sessionAgentType, sessionID, r,
 							accountSelectionOptions{crossPool: opusRanking, pendingSessionCommit: &opusSelectionPending, placement: turn.placement})
 					opusPending := false
@@ -660,7 +645,7 @@ func (s Server) proxyHandler() http.Handler {
 								"fable_error", err)
 						}
 						account, sessionID, userEmail, err = opusAccount, opusSession, opusEmail, nil
-						localCapacity, crossPool = opusCapacity, opusRanking
+						crossPool = opusRanking
 						if opusPending || opusSelectionPending {
 							// Selection moved the session, or the refresh failed over
 							// to another Opus account. As on the main path, that
@@ -784,9 +769,7 @@ func (s Server) proxyHandler() http.Handler {
 		//
 		// This sits OUTSIDE the `if err != nil` handler above, and that
 		// placement is the whole feature: it acts on a selection that
-		// SUCCEEDED. Local numbers come from selection's own ForModel-narrowed
-		// scheduler, never a post-hoc s.scheduler() lookup, which defaults an
-		// unknown account to fully healthy (selectacct/scheduler.go:524).
+		// SUCCEEDED.
 		//
 		// A side request never asks: it would move the conversation on a
 		// request that is not one of its turns. A turn whose selection was
@@ -796,7 +779,7 @@ func (s Server) proxyHandler() http.Handler {
 			s.logMainModelRelease(turn, account.ID, "")
 		}
 		if crossPool != nil && s.serveCrossPoolDecision(w, r, sessionAgentType, sessionID,
-			crossPoolLocal{Account: account.ID, Capacity: localCapacity}, crossPool) {
+			crossPoolLocal{Account: account.ID}, crossPool) {
 			return
 		}
 		// A broker lease already carries its own short-lived credential and the
@@ -1383,7 +1366,7 @@ func (s Server) proxyHandler() http.Handler {
 				// it off the one placed here): that account gives its debit
 				// back, as every attempt that never left does (PATCHES §58).
 				rejected := account
-				if _, routed, ok := routedErrorAttempt(err); ok {
+				if routed, ok := routedErrorAttempt(err); ok {
 					rejected = routed
 				}
 				s.refundUnservedDebit(requestProvider, rejected.ID)
@@ -1435,12 +1418,7 @@ func (s Server) proxyHandler() http.Handler {
 			// Live debit: the scheduler sees its own routed traffic draining
 			// the usage snapshot between refreshes (sticky and fresh picks
 			// both consume quota).
-			if placementReservation != nil {
-				placementReservation.Commit()
-				placementReservation = nil
-			} else {
-				s.SchedulerRef.NoteRouted(schedulerAccountProvider(requestProvider), account.ID)
-			}
+			s.SchedulerRef.NoteRouted(schedulerAccountProvider(requestProvider), account.ID)
 		}
 		if s.Logger != nil {
 			// remote_addr + user_agent attribute each request to a source (tailnet

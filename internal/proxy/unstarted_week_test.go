@@ -488,6 +488,13 @@ func codexBox(t *testing.T, scores ...selectacct.Score) *contractBox {
 	return box
 }
 
+// weekStarted is whether the daemon takes the week of its Codex account for started, and so would send it no turn of its own.
+// It asks as of long ago, which leaves no mark that counts.
+func weekStarted(server Server, id string) bool {
+	_, free := server.SchedulerRef.ClaimStartMark(accounts.ProviderCodex, id, time.Now().Add(-24*time.Hour))
+	return !free
+}
+
 // Selection's pick only holds the pin while a peer's account is tried: a
 // session the box serves leaves the pick unmarked, and one that comes back to
 // the pick after a refusal is a new session there after all, so it marks it.
@@ -496,10 +503,9 @@ func TestOnlyATurnBackFromAPeerMarksTheLocalUnstartedWeek(t *testing.T) {
 	laptop := newCodexLaptop(t, []selectacct.Score{codexWeekScore("lap-fresh", 0, 604800)}, box.pool)
 	// A capacity mark ranks the local account behind the box's above the
 	// unstarted week, so the box's account wins first.
-	laptop.server.SchedulerRef.MarkCapacityUntil(accounts.ProviderCodex, "lap-fresh", "gpt-6-astra", "", time.Now().Add(time.Hour))
+	laptop.server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, "lap-fresh", "gpt-6-astra", "", "", time.Now().Add(time.Hour))
 	localMarked := func() bool {
-		_, marked := laptop.server.SchedulerRef.StartSentUntil(accounts.ProviderCodex, "lap-fresh")
-		return marked
+		return weekStarted(laptop.server, "lap-fresh")
 	}
 
 	if got := laptop.newSession(t, "session-one"); got != "" {
@@ -585,13 +591,13 @@ func TestOnlyAColdSessionMovesToAnUnstartedWeek(t *testing.T) {
 	if status, body := codexEgressPost(t, proxy.URL, "warm"); status != http.StatusOK || !strings.Contains(body, "served-from-oauth-token-1") {
 		t.Fatalf("warm session: status %d body %.200q, want it kept on codex-account-1", status, body)
 	}
-	if _, marked := server.SchedulerRef.StartSentUntil(accounts.ProviderCodex, "codex-account-0"); marked {
+	if weekStarted(server, "codex-account-0") {
 		t.Fatal("a warm turn marked the unstarted week")
 	}
 	if status, body := codexEgressPost(t, proxy.URL, "cold"); status != http.StatusOK || !strings.Contains(body, "served-from-oauth-token-0") {
 		t.Fatalf("cold session: status %d body %.200q, want it ranked onto the unstarted week", status, body)
 	}
-	if _, marked := server.SchedulerRef.StartSentUntil(accounts.ProviderCodex, "codex-account-0"); !marked {
+	if !weekStarted(server, "codex-account-0") {
 		t.Fatal("the cold session's move onto the unstarted week set no start mark")
 	}
 }
