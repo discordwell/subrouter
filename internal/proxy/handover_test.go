@@ -892,18 +892,12 @@ func TestAClientsTokenIsGoodAtEveryBoxAndForTurnsOnly(t *testing.T) {
 		}
 	}
 	// Another box is told hashes, never a token.
-	response, err := p.a.peer().client.Do(func() *http.Request {
-		request, _ := http.NewRequest(http.MethodGet, p.b.back.URL+clientTokensPath, nil)
-		request.Header.Set("Authorization", "Bearer "+p.a.peer().Token)
-		return request
-	}())
+	response, err := p.a.peer().forFront().Page(t.Context(), clientTokensPath, clientTokensMax)
 	if err != nil {
 		t.Fatal(err)
 	}
-	told, _ := io.ReadAll(response.Body)
-	response.Body.Close()
-	if response.StatusCode != http.StatusOK || !bytes.Contains(told, []byte(`"client"`)) || bytes.Contains(told, []byte(p.token)) || bytes.Contains(told, []byte("box-a")) {
-		t.Errorf("B told A of its clients: %d %s", response.StatusCode, told)
+	if told := response.Body; response.Status != http.StatusOK || !bytes.Contains(told, []byte(`"client"`)) || bytes.Contains(told, []byte(p.token)) || bytes.Contains(told, []byte("box-a")) {
+		t.Errorf("B told A of its clients: %d %s", response.Status, told)
 	}
 
 	// Withdrawn at B, where it was never minted.

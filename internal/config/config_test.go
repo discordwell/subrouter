@@ -58,6 +58,7 @@ func TestWhatIsWrongInTheFileIsNamedAndTheDefaultCounts(t *testing.T) {
 		{name: "access by a word", file: `{"tailscale_access":"everybody"}`, want: Default(), problem: "tailscale_access"},
 		{name: "one bad box beside a good one", file: `{"boxes":[{"name":"two","address":"203.0.113.6"},` + good + `]}`, want: is(func(s *Settings) { s.Boxes = []Box{box} }), problem: "boxes.two.address"},
 		{name: "a pin that is none", file: `{"boxes":[{"name":"one","address":"https://203.0.113.5:31416","pin":"abc"}]}`, want: Default(), problem: "boxes.one.pin"},
+		{name: "a pin behind the address", file: `{"boxes":[{"name":"one","address":"https://203.0.113.5:31416#` + pin + `"}]}`, want: Default(), problem: "boxes.one.address has more in it"},
 		{name: "a box twice", file: `{"boxes":[` + good + `,` + strings.Replace(good, "one", "ONE", 1) + `]}`, want: is(func(s *Settings) { s.Boxes = []Box{box} }), problem: "boxes.ONE.name"},
 		{name: "a box near at no Tailscale address", file: `{"boxes":[` + strings.Replace(good, `"pin"`, `"near":"192.168.1.2","pin"`, 1) + `]}`, want: is(func(s *Settings) { s.Boxes = []Box{box} }), problem: "boxes.one.near"},
 		{name: "a token in the clear", file: `{"boxes":[{"name":"one","address":"http://203.0.113.5:31415","token":"t"}]}`, want: Default(), problem: "boxes.one.address is plain http"},

@@ -376,7 +376,7 @@ func (s Server) handleAccountLedger(w http.ResponseWriter, r *http.Request) {
 					err = json.Unmarshal(body, box)
 				}
 				if err != nil {
-					*box = ledger.Page{Unread: peerViewError(err.Error())}
+					*box = ledger.Page{Unread: err.Error()}
 				}
 				box.Box = p.name()
 			})

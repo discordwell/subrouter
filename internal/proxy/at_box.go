@@ -1,17 +1,14 @@
 package proxy
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
-	"net"
 	"net/http"
 	"net/http/httptrace"
-	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -20,6 +17,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/relay"
 )
 
 // AtPath gives another box a command through this daemon: AtPath, the box's name, and the path that the box serves. Only
@@ -85,20 +83,21 @@ func (s Server) handleAtBox(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusForbidden, false, "a Claude login goes over https alone, and "+box.Name+" is known by plain http")
 		return
 	}
-	target, _ := url.Parse(box.Address) // checked when the settings were read
-	target.Path, target.RawQuery = strings.TrimSuffix(target.Path, "/")+"/"+path, r.URL.RawQuery
-	var sent atomic.Bool
-	ctx := httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { sent.Store(true) }})
-	request, err := http.NewRequestWithContext(ctx, r.Method, target.String(), bytes.NewReader(body))
+	link, err := commandLink(box, token, nearThenAddress)
 	if err != nil {
-		fail(http.StatusBadRequest, false, "the request cannot be passed on")
+		fail(http.StatusBadGateway, false, box.Name+" has no address that a command can go to: "+err.Error())
 		return
 	}
-	if kind := r.Header.Get("Content-Type"); kind != "" {
-		request.Header.Set("Content-Type", kind)
+	var sent atomic.Bool
+	ctx := httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { sent.Store(true) }})
+	header := http.Header{}
+	for _, name := range []string{"Content-Type", "Accept-Encoding"} { // the box packs a long page for who takes it so
+		if value := r.Header.Get(name); value != "" {
+			header.Set(name, value)
+		}
 	}
-	request.Header.Set("Authorization", "Bearer "+string(token))
-	response, err := commandLink(box, nearThenAddress).client.Do(request)
+	target := url.URL{Path: "/" + path, RawQuery: r.URL.RawQuery}
+	response, err := link.Command(ctx, r.Method, target.String(), header, body)
 	if err != nil {
 		fail(http.StatusBadGateway, sent.Load(), box.Name+" "+whyNoAnswer(err))
 		return
@@ -127,10 +126,6 @@ func holdsClaudeLogin(path string, body []byte) bool {
 
 // whyNoAnswer says it without the address, which the reader knows, and what a wrong certificate means.
 func whyNoAnswer(err error) string {
-	var transport *url.Error
-	if errors.As(err, &transport) {
-		err = transport.Err
-	}
 	if errors.Is(err, errPeerPinMismatch) {
 		return "shows another certificate than its pin, and got nothing. Somebody may stand in its place. Take a new pin only on the box itself (subrouter fingerprint)"
 	}
@@ -146,41 +141,13 @@ const (
 	nearAlone
 )
 
-// commandLink is a link to a box for one request, by that way. It has no limit for the answer, since a claim takes minutes and
-// whoever asks has a limit of its own.
-func commandLink(box config.Box, way boxWay) *RemotePool {
-	p := NewRemotePool(box.Address, string(box.AdminToken), "").WithFingerprint(box.Pin).WithName(box.Name)
-	transport := p.client.Transport.(*http.Transport)
-	transport.DisableKeepAlives, transport.ResponseHeaderTimeout = true, 0
-	dial := transport.DialContext
-	near, err := netip.ParseAddrPort(net.JoinHostPort(box.Near, peerPort(p.URL)))
-	switch {
-	case way == byAddress || box.Near == "" || err != nil:
-	case way == nearAlone:
-		transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return dial(ctx, network, near.String())
-		}
-	default:
-		p.dialTailnetFirst(near, thisHost.onTailnet)
+// commandLink is the box by that way, for a request with this token.
+func commandLink(box config.Box, token config.Secret, way boxWay) (*relay.Box, error) {
+	at := relay.At{Name: box.Name, Address: box.Address, Pin: box.Pin, Token: string(token), Near: box.Near, NearAlone: way == nearAlone, OnTailnet: thisHost.onTailnet}
+	if way == byAddress {
+		at.Near = ""
 	}
-	return p
-}
-
-// inTheClear lets plain http go to this machine and over Tailscale, which encrypts it, and nowhere else (2026-09-29). While
-// Tailscale is up, this machine takes an answer from one of its addresses through its interface alone. The connection says where it
-// went, whatever name was dialed, and nothing has been sent by then.
-func inTheClear(dial dialFunc) dialFunc {
-	return func(ctx context.Context, network, address string) (net.Conn, error) {
-		conn, err := dial(ctx, network, address)
-		if err != nil {
-			return nil, err
-		}
-		if at := conn.RemoteAddr().String(); isLoopbackRemote(at) || tailscaleAddress(at).IsValid() && thisHost.onTailnet() {
-			return conn, nil
-		}
-		_ = conn.Close()
-		return nil, errors.New("plain http goes only to this machine or over Tailscale")
-	}
+	return relay.NewBox(at, PinnedTLSConfig)
 }
 
 // BoxWays is what each way to a box says to a command: "" when it takes one, else why not. Near is NoNear without a Tailscale
@@ -250,13 +217,11 @@ func sameBoxes(a, b []config.Box) bool {
 func askWay(ctx context.Context, box config.Box, way boxWay) string {
 	ctx, cancel := context.WithTimeout(ctx, remotePoolAdminTimeout)
 	defer cancel()
-	link := commandLink(box, way)
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, link.URL.String()+"/_subrouter/drain-status", nil)
+	link, err := commandLink(box, box.AdminToken, way)
 	if err != nil {
 		return err.Error()
 	}
-	request.Header.Set("Authorization", "Bearer "+string(box.AdminToken))
-	response, err := link.client.Do(request)
+	response, err := link.Command(ctx, http.MethodGet, "/_subrouter/drain-status", nil, nil)
 	if err != nil {
 		return "it " + whyNoAnswer(err)
 	}
