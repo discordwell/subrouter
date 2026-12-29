@@ -107,7 +107,7 @@ func (s *setup) lookAtClients(ctx context.Context, cloud broker.Config, source b
 			s.ends = append(s.ends, fmt.Sprintf("What you have of %s answers at %s/%s.", provider, codexProxyRootURL(localBaseURL()), door.Path))
 		}
 	}
-	if installed == 0 && len(others) == 0 && s.o.only == "" {
+	if installed == 0 && len(others) == 0 && s.o.only == "" && !s.runs {
 		return errors.New("neither Claude Code nor Codex is installed here, and nothing of another provider is stored, so there is nothing that Subrouter could answer. Install one of them, and then run this again. Nothing was changed")
 	}
 	return nil

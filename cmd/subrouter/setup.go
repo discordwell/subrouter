@@ -83,6 +83,7 @@ type setup struct {
 
 	steps   []setupStep
 	changes bool     // one of the steps does
+	runs    bool     // this machine has a service already, whoever asks it
 	server  *systemd // whose daemon answers here, where it is not this person's (serverHere)
 	notes   []string // what stays as it is, and why
 	here    *exec.Cmd
@@ -229,6 +230,7 @@ func (s *setup) lookAtDaemon(ctx context.Context) error {
 	answers, ours := serverHealthy(ctx, fallbackHTTPClient(), local), says && report.Version == buildversion.Version()
 	service, noService := thisService()
 	installed := noService == nil && service.installed()
+	s.runs = installed
 	switch {
 	case answers && (s.o.noBackground || s.o.noInstall || installed && asServer(service) != nil):
 		return nil // whoever keeps it running
