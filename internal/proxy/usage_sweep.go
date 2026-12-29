@@ -514,8 +514,7 @@ func (r *AccountRef) InvalidateUsageStatusCache() {
 }
 
 func usageStatusThrottleError(message string) bool {
-	lower := strings.ToLower(message)
-	return strings.Contains(lower, "429") || strings.Contains(lower, "too many requests")
+	return saysThrottled.MatchString(message)
 }
 
 // accountFetchConcurrencyFor sizes a sweep's semaphore so a pool of n

@@ -3,12 +3,14 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -249,23 +251,26 @@ func TestUncheckedCredentialReadPublishesACutNotADeadAccount(t *testing.T) {
 // ("unreadable credential", "reauth required"). An unchecked read is never a
 // verdict, whatever its message carries -- an instance path or a `security`
 // diagnostic can hold either as easily as anything else, and this zero is
-// carried forward as the next sweep's seed.
-func TestScoreAccountsKeepsTheSeedOnAnUncheckedReadWhateverItsText(t *testing.T) {
-	for _, detail := range []string{
-		"read Claude credentials file: open /Users/x/401/.credentials.json: too many open files",
-		"security: unreadable credential: the store timed out",
+// carried forward as the next sweep's seed. Nor is a connection that broke,
+// whose text names a port (found 2026-12-29: one from 54031 took an account's
+// room away).
+func TestScoreAccountsKeepsTheSeedOnAReadWithoutAnAnswerWhateverItsText(t *testing.T) {
+	for _, noAnswer := range []error{
+		fmt.Errorf("%w: read Claude credentials file: open /Users/x/401/.credentials.json: too many open files", agentclaude.ErrCredentialUnchecked),
+		fmt.Errorf("%w: security: unreadable credential: the store timed out", agentclaude.ErrCredentialUnchecked),
+		&url.Error{Op: "Post", URL: "https://login.example/token", Err: errors.New("read tcp 192.0.2.5:54031->192.0.2.7:443: read: connection reset by peer")},
 	} {
 		account := accounts.Account{ID: "a", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-a"}
 		server := Server{
 			AccountRef:   &AccountRef{},
 			SchedulerRef: healthyClaudeScheduler("a"),
 			RefreshAccountFn: func(context.Context, accounts.Account) (accounts.Account, error) {
-				return account, fmt.Errorf("%w: %s", agentclaude.ErrCredentialUnchecked, detail)
+				return account, noAnswer
 			},
 		}
 		scores, _ := server.scoreAccounts(context.Background(), []accounts.Account{account})
 		if len(scores) != 1 || scores[0].Headroom != 0.6 || scores[0].ShortHeadroom != 0.9 {
-			t.Fatalf("unchecked read %q: scores = %+v, want a's seed kept (headroom 0.6, short 0.9)", detail, scores)
+			t.Fatalf("%v: scores = %+v, want a's seed kept (headroom 0.6, short 0.9)", noAnswer, scores)
 		}
 	}
 }

@@ -399,15 +399,17 @@ func refreshReachedNoVerdict(err error) bool {
 	return sweepCut(err) || refreshFailureIsTransient(nil, err)
 }
 
+// authLikeUsageError reports an error text that says a login was refused. A
+// status counts as a word of its own: a broken connection names its port, and
+// 54031 is no 403.
 func authLikeUsageError(message string) bool {
-	lower := strings.ToLower(message)
-	for _, marker := range []string{"401", "403", "unauthorized", "forbidden", "invalid_grant", "no access token", "no usable credential"} {
-		if strings.Contains(lower, marker) {
-			return true
-		}
-	}
-	return false
+	return saysRefused.MatchString(message)
 }
+
+var (
+	saysRefused   = regexp.MustCompile(`(?i)(^|[\s(:"'])40[13]\b|unauthorized|forbidden|invalid_grant|no access token|no usable credential`)
+	saysThrottled = regexp.MustCompile(`(?i)(^|[\s(:"'])429\b|too many requests`)
+)
 
 // isTerminalCredentialError reports whether an account refresh failed because
 // its credential is dead and re-auth is required (so the account should be
