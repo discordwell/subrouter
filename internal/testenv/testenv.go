@@ -61,8 +61,9 @@ func IsolateHome() (remove func()) {
 
 // StayHere has this process find nobody outside the machine. No name but those of the
 // machine itself leads anywhere, whoever dials it: the daemon has dialers of its own,
-// and its front looked for Anthropic and OpenAI in thirty tests of internal/proxy (2026-12-29). A TestMain
-// that is also a daemon which its tests start calls this first.
+// and its front looked for Anthropic and OpenAI in thirty tests of internal/proxy
+// (2026-12-29). A TestMain that is also a daemon which its tests start calls this first.
+// An address by number is still dialed by such a dialer, so a test names none outside.
 //
 // The default transport, and each copy of it, reaches no address by number either, nor
 // the one where the machine's own daemon listens. `sr claude list` in a test asked
