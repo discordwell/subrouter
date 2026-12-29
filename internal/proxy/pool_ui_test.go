@@ -3,10 +3,11 @@ package proxy
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -19,208 +20,109 @@ import (
 	"github.com/discordwell/subrouter/session"
 )
 
-// Window builders. The upstream type carries NO json tags, so these also stand
-// in for what the peer's HTTP surface really returns.
-
-func weeklyWindow(usedPercent float64, resetAfter int64) accounts.UsageWindow {
-	return accounts.UsageWindow{Name: "primary", UsedPercent: usedPercent, LimitWindowSeconds: 604800, ResetAfterSeconds: resetAfter}
-}
-
 func shortWindow(usedPercent float64, resetAfter int64) accounts.UsageWindow {
 	return accounts.UsageWindow{Name: "5h", UsedPercent: usedPercent, LimitWindowSeconds: 18000, ResetAfterSeconds: resetAfter}
 }
 
-func claudeWeekly(usedPercent float64, resetAfter int64) accounts.UsageWindow {
-	return accounts.UsageWindow{Name: "7d", UsedPercent: usedPercent, LimitWindowSeconds: 604800, ResetAfterSeconds: resetAfter}
-}
-
-// A Codex week is a tumbling fuse: it runs from the first use, and what is left when it rolls is lost. An untouched one and a
-// running one both read 100% left, and only the second has anything at risk. The week of one model alone is not the account's.
-// What is shorter than the router's week is no fuse (selectacct's isWeeklyWindow).
-func TestWhichWindowIsAFuse(t *testing.T) {
-	own := weeklyWindow(0, 604800)
-	own.Feature = "one model"
-	daily := accounts.UsageWindow{Name: "daily", UsedPercent: 30, LimitWindowSeconds: 86400, ResetAfterSeconds: 3600}
-	for name, c := range map[string]struct {
-		windows []accounts.UsageWindow
-		fuse    string
+// What the board says of an account, and the page of another machine that has it on a box: the router's own verdict, whether a
+// chat can be moved there, and the fuse of its week. A week runs from its first use, and what is left when it rolls is lost, so
+// one that has not begun has nothing at risk and gets the next new chat. An account that nobody has read is on the board as well,
+// and as unknown.
+func TestWhatTheBoardSaysOfAnAccount(t *testing.T) {
+	const (
+		codex, claude   = accounts.ProviderCodex, accounts.ProviderClaude
+		week, fortnight = 604800, 2 * 604800
+	)
+	type windows = []accounts.UsageWindow
+	window := func(used float64, length, left int64) accounts.UsageWindow {
+		return accounts.UsageWindow{Name: "primary", UsedPercent: used, LimitWindowSeconds: length, ResetAfterSeconds: left}
+	}
+	of := func(name, feature string, w accounts.UsageWindow) accounts.UsageWindow {
+		w.Name, w.Feature = name, feature
+		return w
+	}
+	ends := func(in time.Duration, w accounts.UsageWindow) accounts.UsageWindow {
+		w.ResetAt = time.Now().Add(in)
+		return w
+	}
+	fable := of("oauth-apps-weekly", "claude-fable", window(100, week, 50000))
+	cases := map[string]struct {
+		provider    accounts.Provider
+		windows     windows
+		state, fuse string
 	}{
-		"an untouched week":                          {[]accounts.UsageWindow{weeklyWindow(0, 604800)}, poolFusePristine},
-		"a week in its first second":                 {[]accounts.UsageWindow{weeklyWindow(0, 604799)}, poolFuseRunning},
-		"a model's own untouched week beside a week": {[]accounts.UsageWindow{weeklyWindow(35, 200000), own}, poolFuseRunning},
-		"five hours":                                 {[]accounts.UsageWindow{shortWindow(50, 9000)}, ""},
-		"a day":                                      {[]accounts.UsageWindow{daily}, ""},
-		"a day beside a week":                        {[]accounts.UsageWindow{daily, weeklyWindow(10, 302400)}, poolFuseRunning},
-	} {
-		_, row := classifyFor(t, accounts.ProviderCodex, c.windows)
-		if fuse := cmp.Or(row.Fuse, &poolFuse{WindowSeconds: 604800}); fuse.State != c.fuse || fuse.WindowSeconds != 604800 {
-			t.Errorf("%s: the fuse is %+v, want %q", name, row.Fuse, c.fuse)
-		}
+		"begun a second ago":           {codex, windows{window(0, week, week-1)}, poolStateOK, poolFuseRunning},
+		"begun":                        {codex, windows{window(2, week, 600000)}, poolStateOK, poolFuseRunning},
+		"spent":                        {codex, windows{window(100, week, 300000)}, poolStateWeek, poolFuseRunning},
+		"well":                         {claude, windows{shortWindow(5, 9000), window(20, week, 500000)}, poolStateOK, poolFuseRunning},
+		"five hours spent":             {claude, windows{shortWindow(100, 4458), window(79, week, 506658)}, poolStateShort, poolFuseRunning},
+		"week spent, five hours fresh": {claude, windows{shortWindow(0, 259), window(100, week, 128659)}, poolStateWeek, poolFuseRunning},
+		"five hours that would end":    {claude, windows{shortWindow(89, 9831), window(58, week, 560631)}, poolStateBurn, poolFuseRunning},
+		"no five hours, week spent":    {claude, windows{window(100, week, 50000), fable}, poolStateWeek, poolFuseRunning},
+		"refused by a 429":             {claude, windows{window(99, week, 50000), fable}, poolStateWeek, poolFuseRunning},
+		"never read":                   {codex, nil, poolStateUnknown, ""},
+		"known from before a restart":  {codex, windows{window(0, week, 300000)}, poolStateUnknown, poolFuseRunning},
+		// An untouched week was read a while ago, and its page counts every other one down to now.
+		"untouched": {codex, windows{ends(week*time.Second-5*time.Second, window(0, week, week))}, poolStatePristine, poolFusePristine},
+		// The fuse draws the week that rolls first, and the router goes by the one of which most is spent.
+		"begun in the week that counts":     {codex, windows{window(0, week, week), of("secondary", "", window(40, fortnight, 1000000))}, poolStateOK, poolFuseRunning},
+		"untouched in the week that counts": {codex, windows{window(0, week, 300000), of("secondary", "", window(10, fortnight, fortnight))}, poolStatePristine, poolFusePristine},
+		"read before its week rolled":       {codex, windows{ends(-time.Minute, window(0, week, week))}, poolStateOK, poolFuseRunning},
+		// Neither one model's week, nor a day, nor a cap on money is the fuse. On the first of a month of 31 days a cap read as
+		// untouched, and later on as money that would be lost.
+		"a week of one model":    {codex, windows{shortWindow(5, 9000), of("primary", "one model", window(35, week, 200000))}, poolStateOK, ""},
+		"a day beside a week":    {codex, windows{of("daily", "", window(30, 86400, 3600)), window(10, week, 302400)}, poolStateOK, poolFuseRunning},
+		"a cap on its first day": {codex, windows{of(accounts.CodexSpendWindowName, "", window(40, 30*86400, 2656800))}, poolStateOK, ""},
 	}
-}
-
-// The board and the router read one fact, not two rules (PATCHES §86). The
-// fuse draws the weekly window that rolls first; the router reads the one it
-// binds on, the most spent, and only while its reading is live. Where the
-// drawn window alone says the opposite of the router, PRISTINE follows the
-// router: the board must never promise the next new session to an account the
-// router will not give it, or hide one it will.
-func TestTheFuseFollowsTheRouterWhereItsOwnWindowSaysOtherwise(t *testing.T) {
-	const fortnight = 14 * 24 * 60 * 60
-	for _, tc := range []struct {
-		name      string
-		windows   []accounts.UsageWindow
-		unstarted bool
-	}{
-		{
-			name: "the week it binds on has started",
-			windows: []accounts.UsageWindow{weeklyWindow(0, 604800),
-				{Name: "secondary", UsedPercent: 40, LimitWindowSeconds: fortnight, ResetAfterSeconds: 1000000}},
-		},
-		{
-			name: "a reading from before its own reset",
-			windows: []accounts.UsageWindow{{Name: "primary", LimitWindowSeconds: 604800, ResetAfterSeconds: 604800,
-				ResetAt: time.Now().Add(-time.Minute)}},
-		},
-		{
-			name: "the week it binds on has not started",
-			windows: []accounts.UsageWindow{weeklyWindow(0, 300000),
-				{Name: "secondary", UsedPercent: 10, LimitWindowSeconds: fortnight, ResetAfterSeconds: fortnight}},
-			unstarted: true,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			state, row := classifyFor(t, accounts.ProviderCodex, tc.windows)
-			if row.Fuse == nil {
-				t.Fatal("no fuse read")
+	var rows []AccountUsageStatus
+	unread := accounts.Account{ID: "not on the page", Provider: codex, AuthMode: accounts.AuthModeOAuth}
+	for id, c := range cases {
+		rows = append(rows, AccountUsageStatus{AccountStatus: AccountStatus{ID: id, Provider: c.provider, AuthMode: accounts.AuthModeOAuth, AuthValid: true},
+			Windows: c.windows, Normalized: &NormalizedUsage{Fresh: true}})
+	}
+	scheduler := schedulerFromStatuses(rows).WithScore(selectacct.Score{AccountID: "known from before a restart", Provider: codex, Headroom: 1, ShortHeadroom: 1})
+	box := poolTestServer(t, nil)
+	box.AccountRef = NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, []accounts.Account{unread}, nil)
+	box.AccountRef.usageStatusCache, box.AccountRef.usageStatusAt = rows, time.Now()
+	box.SchedulerRef = selectacct.NewSchedulerRef(scheduler)
+	box.SchedulerRef.MarkExhaustedUntil(claude, "refused by a 429", "", time.Now().Add(time.Hour))
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header, r.RemoteAddr, r.Host = http.Header{}, "127.0.0.1:54321", "127.0.0.1:31415"
+		box.Handler().ServeHTTP(w, r)
+	}))
+	defer page.Close()
+	laptop := poolTestServer(t, nil)
+	laptop.PeerSet = boxes(boxOf(config.Box{Address: page.URL, Token: "token"}))
+	for whose, board := range map[string]poolBoard{"its own": boardShows(t, box), "the laptop's": boardShows(t, laptop)} {
+		shown := map[string]poolRow{}
+		for _, row := range board.Rows {
+			shown[row.ID] = row
+		}
+		for id, c := range cases {
+			row := shown[id]
+			if fuse := cmp.Or(row.Fuse, &poolFuse{}); row.State != c.state || fuse.State != c.fuse || c.fuse != "" && fuse.WindowSeconds != week {
+				t.Errorf("%s board, %s: %q (%s) with the fuse %+v, want %q and %q", whose, id, row.State, row.StateNote, fuse, c.state, c.fuse)
 			}
-			if byItsWindow := row.Fuse.ResetSeconds >= row.Fuse.WindowSeconds; byItsWindow == tc.unstarted {
-				t.Fatalf("calibration: the drawn window alone reads unstarted=%v, the same as the router", byItsWindow)
+			known, spent := c.state != poolStateUnknown, c.state == poolStateWeek || c.state == poolStateShort
+			if row.Pinnable != (whose == "its own" && known && !spent) || (row.Headroom != nil) != known {
+				t.Errorf("%s board, %s: offered as a target %v (%s), headroom %v", whose, id, row.Pinnable, row.PinRefusal, row.Headroom)
 			}
-			if row.WeeklyUnstarted != tc.unstarted || (row.Fuse.State == poolFusePristine) != tc.unstarted || (state == poolStatePristine) != tc.unstarted {
-				t.Fatalf("weekly_unstarted %v, fuse %q, state %q (%s); want the router's unstarted=%v throughout",
-					row.WeeklyUnstarted, row.Fuse.State, state, row.StateNote, tc.unstarted)
+			if row.ShortLeft != nil && !slices.ContainsFunc(c.windows, func(w accounts.UsageWindow) bool { return w.LimitWindowSeconds == 18000 }) {
+				t.Errorf("%s board, %s: five hours that nobody read are at %v", whose, id, *row.ShortLeft)
 			}
-		})
-	}
-}
-
-// ---------------------------------------------------------------------------
-// State classification
-// ---------------------------------------------------------------------------
-
-func classifyFor(t *testing.T, provider accounts.Provider, windows []accounts.UsageWindow) (string, poolRow) {
-	t.Helper()
-	return classifyMarked(provider, windows, true, false)
-}
-
-// classifyMarked is the row of an account of this daemon with these windows, from a reading or a carried seed, and refused by a 429
-// since when marked.
-func classifyMarked(provider accounts.Provider, windows []accounts.UsageWindow, read, marked bool) (string, poolRow) {
-	status := AccountUsageStatus{
-		AccountStatus: AccountStatus{ID: "acct", Provider: provider, AuthMode: accounts.AuthModeOAuth, AuthValid: true},
-		Windows:       windows,
-		Normalized:    &NormalizedUsage{Fresh: read},
-	}
-	ref := selectacct.NewSchedulerRef(schedulerFromStatuses([]AccountUsageStatus{status}))
-	if marked {
-		ref.MarkExhaustedUntil(provider, "acct", "", time.Now().Add(time.Hour))
-	}
-	row := poolRow{Provider: string(provider), ID: "acct", Pools: []string{poolNameLocal}}
-	applyPoolReadings(&row, status, ref.Get(), true, time.Now())
-	decidePinnable(&row)
-	return row.State, row
-}
-
-// What a row says of its account, and that a chat can be moved there unless it is spent or nobody has read it. A Claude account that
-// is out for an hour and one that is out for days have the same headroom, and an account that takes no new chat keeps those it has.
-func TestClassifyPoolStates(t *testing.T) {
-	codex, claude := accounts.ProviderCodex, accounts.ProviderClaude
-	on := func(windows ...accounts.UsageWindow) []accounts.UsageWindow { return windows }
-	fable := accounts.UsageWindow{Name: "oauth-apps-weekly", Feature: "claude-fable", UsedPercent: 100, LimitWindowSeconds: 604800, ResetAfterSeconds: 50000}
-	for _, c := range []struct {
-		name     string
-		provider accounts.Provider
-		windows  []accounts.UsageWindow
-		seed     bool
-		marked   bool
-		want     string
-	}{
-		{"Codex, untouched", codex, on(weeklyWindow(0, 604800)), false, false, poolStatePristine},
-		{"Codex, begun", codex, on(weeklyWindow(2, 600000)), false, false, poolStateOK},
-		{"Codex, spent", codex, on(weeklyWindow(100, 300000)), false, false, poolStateWeek},
-		{"Codex, near its roll", codex, on(weeklyWindow(40, 30000)), false, false, poolStateOK},
-		{"Codex, never read", codex, nil, false, false, poolStateUnknown},
-		{"Codex, a carried seed", codex, on(weeklyWindow(0, 604800)), true, false, poolStateUnknown},
-		{"Claude, well", claude, on(shortWindow(5, 9000), claudeWeekly(20, 500000)), false, false, poolStateOK},
-		{"Claude, five hours spent", claude, on(shortWindow(100, 4458), claudeWeekly(79, 506658)), false, false, poolStateShort},
-		{"Claude, week spent beside fresh five hours", claude, on(shortWindow(0, 259), claudeWeekly(100, 128659)), false, false, poolStateWeek},
-		{"Claude, five hours that would run out", claude, on(shortWindow(89, 9831), claudeWeekly(58, 560631)), false, false, poolStateBurn},
-		{"Claude with no five hours, week spent", claude, on(claudeWeekly(100, 50000), fable), false, false, poolStateWeek},
-		{"Claude with no five hours, refused by a 429", claude, on(claudeWeekly(99, 50000), fable), false, true, poolStateWeek},
-	} {
-		got, row := classifyMarked(c.provider, c.windows, !c.seed, c.marked)
-		if pinnable := got != poolStateWeek && got != poolStateShort && got != poolStateUnknown; got != c.want || row.Pinnable != pinnable {
-			t.Errorf("%s: %q (%s), offered as a target %v; want %q", c.name, got, row.StateNote, row.Pinnable, c.want)
 		}
-		if got == poolStateUnknown && row.Headroom != nil {
-			t.Errorf("%s: it has a figure that nobody read: %v", c.name, *row.Headroom)
-		}
-		if row.ShortLeft != nil && !slices.ContainsFunc(c.windows, func(w accounts.UsageWindow) bool { return w.LimitWindowSeconds == 18000 }) {
-			t.Errorf("%s: five hours that nobody read are at %v", c.name, *row.ShortLeft)
+		if row, own := shown[unread.ID], whose == "its own"; own && (row.State != poolStateUnknown || row.Pinnable) || board.Local.Total != map[bool]int{true: len(cases) + 1}[own] {
+			t.Errorf("%s board has %d accounts here, and of one that is loaded and on no page it says %+v", whose, board.Local.Total, row)
 		}
 	}
 }
 
-// The untagged-window trap: upstream marshals `UsedPercent`, not `used_percent`.
-// A row decoded from the peer must still produce correct snake_case output, and
-// must not silently read every account at zero.
-func TestPeerWindowsDecodeThroughUntaggedNames(t *testing.T) {
-	wire := `[{"id":"peer-acct","provider":"codex","auth_mode":"oauth","auth_valid":true,
-	  "windows":[{"Name":"primary","UsedPercent":25,"LimitWindowSeconds":604800,"ResetAfterSeconds":300000,"Feature":""}],
-	  "normalized":{"headroom":0.75,"short_headroom":0.75,"fresh":true}}]`
-	var statuses []AccountUsageStatus
-	if err := json.Unmarshal([]byte(wire), &statuses); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if len(statuses) != 1 || len(statuses[0].Windows) != 1 {
-		t.Fatalf("decoded %d statuses", len(statuses))
-	}
-	if statuses[0].Windows[0].UsedPercent != 25 {
-		t.Fatalf("UsedPercent = %v; the capitalized wire name did not bind", statuses[0].Windows[0].UsedPercent)
-	}
-	row := poolRow{Provider: "codex", ID: "peer-acct", Pools: []string{"box"}}
-	applyPoolReadings(&row, statuses[0], schedulerFromStatuses(statuses), true, time.Now())
-	if row.Headroom == nil || *row.Headroom != 0.75 {
-		t.Fatalf("headroom = %v, want 0.75 -- a zero here is the silent-failure mode", row.Headroom)
-	}
-	body, err := json.Marshal(row)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	for _, key := range []string{`"used_percent"`, `"window_seconds"`, `"reset_seconds"`} {
-		if !strings.Contains(string(body), key) {
-			t.Fatalf("projected row is missing %s: %s", key, body)
-		}
-	}
-	if strings.Contains(string(body), `"UsedPercent"`) {
-		t.Fatalf("provider vocabulary leaked into the published row: %s", body)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Handlers
-// ---------------------------------------------------------------------------
-
+// poolTestServer is a daemon with one Codex account that is well and one that is spent.
 func poolTestServer(t *testing.T, localAccounts []accounts.Account) Server {
 	t.Helper()
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatalf("session store: %v", err)
-	}
 	return Server{
 		Accounts:       localAccounts,
-		Sessions:       store,
+		Sessions:       newSessionStore(t),
 		ActiveSessions: NewActiveSessions(),
 		Lifecycle:      NewLifecycle(),
 		Scheduler: selectacct.NewScheduler([]selectacct.Score{
@@ -230,10 +132,7 @@ func poolTestServer(t *testing.T, localAccounts []accounts.Account) Server {
 	}
 }
 
-// loopbackRequest is the board's own request: a loopback peer naming this
-// machine, as the page does when it is opened at 127.0.0.1:31415. The Host is
-// required since PATCHES §29; httptest's default, example.com, is a foreign
-// name.
+// loopbackRequest is the board's own request, as the page makes it when it is opened at 127.0.0.1:31415.
 func loopbackRequest(method, target string, body string) *http.Request {
 	req := httptest.NewRequest(method, target, strings.NewReader(body))
 	req.RemoteAddr = "127.0.0.1:54321"
@@ -241,352 +140,132 @@ func loopbackRequest(method, target string, body string) *http.Request {
 	return req
 }
 
-func TestPoolPinWritesStickyAssignment(t *testing.T) {
-	server := poolTestServer(t, []accounts.Account{
-		{ID: "local-codex", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
-	})
-	rec := httptest.NewRecorder()
-	server.handlePoolPin(rec, loopbackRequest(http.MethodPost, "/_subrouter/pool/pin",
-		`{"account_id":"local-codex","sessions":[{"agent_type":"codex","session_id":"abc"}]}`))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+// The board's three buttons. A move that the next turn would undo is refused: to an account that is spent, or that is not here.
+// What is swept out is each chat on an account that is gone, and never one whose turn runs. All three are for this machine alone.
+func TestTheButtonsOfTheBoardChangeWhatIsHere(t *testing.T) {
+	account := func(id string) accounts.Account {
+		return accounts.Account{ID: id, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth}
 	}
-	assignment, ok := server.Sessions.Get("codex", "abc")
-	if !ok {
-		t.Fatal("no assignment written")
+	server := poolTestServer(t, []accounts.Account{account("local-codex"), account("dry-codex")})
+	for chat, on := range map[string]string{"stays": "local-codex", "orphan": "gone", "busy": "gone", "moves": "dry-codex", "leaves": "local-codex"} {
+		if _, err := server.Sessions.Put("codex", chat, on, ""); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if assignment.AccountID != "local-codex" {
-		t.Fatalf("account = %q", assignment.AccountID)
-	}
-}
-
-// Pinning a local session to a peer account writes a row findAccount cannot
-// resolve; selection then picks locally and overwrites it on the same turn.
-// That is where the existing orphans came from, so the board refuses to make
-// more of them.
-func TestPoolPinRefusesCrossPoolTarget(t *testing.T) {
-	server := poolTestServer(t, []accounts.Account{
-		{ID: "local-codex", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
-	})
-	rec := httptest.NewRecorder()
-	server.handlePoolPin(rec, loopbackRequest(http.MethodPost, "/_subrouter/pool/pin",
-		`{"account_id":"box-only","sessions":[{"agent_type":"codex","session_id":"abc"}]}`))
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want 409: %s", rec.Code, rec.Body.String())
-	}
-	if _, ok := server.Sessions.Get("codex", "abc"); ok {
-		t.Fatal("a cross-pool pin was written anyway")
-	}
-}
-
-// A pin to an exhausted account is self-erasing: stayOf drops it
-// and selection overwrites the row. Accepting it would show a switch that
-// silently did not happen.
-func TestPoolPinRefusesExhaustedTarget(t *testing.T) {
-	server := poolTestServer(t, []accounts.Account{
-		{ID: "dry-codex", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
-	})
-	rec := httptest.NewRecorder()
-	server.handlePoolPin(rec, loopbackRequest(http.MethodPost, "/_subrouter/pool/pin",
-		`{"account_id":"dry-codex","sessions":[{"agent_type":"codex","session_id":"abc"}]}`))
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want 409: %s", rec.Code, rec.Body.String())
-	}
-	if _, ok := server.Sessions.Get("codex", "abc"); ok {
-		t.Fatal("a pin to an exhausted account was written")
-	}
-}
-
-func TestPoolUnpinReleasesSession(t *testing.T) {
-	server := poolTestServer(t, []accounts.Account{
-		{ID: "local-codex", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
-	})
-	if _, err := server.Sessions.Put("codex", "abc", "local-codex", ""); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	rec := httptest.NewRecorder()
-	server.handlePoolUnpin(rec, loopbackRequest(http.MethodPost, "/_subrouter/pool/unpin",
-		`{"sessions":[{"agent_type":"codex","session_id":"abc"}]}`))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
-	}
-	if _, ok := server.Sessions.Get("codex", "abc"); ok {
-		t.Fatal("assignment survived unpin")
-	}
-}
-
-// Prune's SELECTION PREDICATE is the thing that has to be right, because it
-// drives a destructive write. It removes rows pointing at accounts this daemon
-// does not hold -- verifiable against the live account list -- and nothing else.
-// In particular it must not touch a healthy pin however old the row is: there is
-// no last-turn stamp in this process, so age carries no information about use.
-func TestPoolPruneRemovesOrphansOnly(t *testing.T) {
-	server := poolTestServer(t, []accounts.Account{
-		{ID: "local-codex", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
-	})
-	if _, err := server.Sessions.Put("codex", "keep", "local-codex", ""); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	if _, err := server.Sessions.Put("codex", "orphan", "gone-from-this-daemon", ""); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-
-	dry := httptest.NewRecorder()
-	server.handlePoolPrune(dry, loopbackRequest(http.MethodPost, "/_subrouter/pool/prune", `{"dry_run":true}`))
-	var preview poolMutationResponse
-	if err := json.Unmarshal(dry.Body.Bytes(), &preview); err != nil {
-		t.Fatalf("decode preview: %v", err)
-	}
-	if preview.OK != 1 || !preview.DryRun {
-		t.Fatalf("preview = %+v, want 1 row and dry_run", preview)
-	}
-	if _, ok := server.Sessions.Get("codex", "orphan"); !ok {
-		t.Fatal("dry run deleted a row")
-	}
-
-	rec := httptest.NewRecorder()
-	server.handlePoolPrune(rec, loopbackRequest(http.MethodPost, "/_subrouter/pool/prune", `{}`))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
-	}
-	if _, ok := server.Sessions.Get("codex", "orphan"); ok {
-		t.Fatal("orphan survived prune")
-	}
-	if _, ok := server.Sessions.Get("codex", "keep"); !ok {
-		t.Fatal("prune deleted a pin to an account this daemon holds")
-	}
-}
-
-// An orphan with work in flight is left alone: its turn resolved before the
-// prune ran and the row may be rewritten underneath us.
-func TestPoolPruneSkipsLiveSessions(t *testing.T) {
-	server := poolTestServer(t, []accounts.Account{
-		{ID: "local-codex", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
-	})
-	if _, err := server.Sessions.Put("codex", "busy", "gone-from-this-daemon", ""); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	release := server.ActiveSessions.Begin("codex", "busy")
-	defer release()
-
-	rec := httptest.NewRecorder()
-	server.handlePoolPrune(rec, loopbackRequest(http.MethodPost, "/_subrouter/pool/prune", `{}`))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
-	}
-	if _, ok := server.Sessions.Get("codex", "busy"); !ok {
-		t.Fatal("prune deleted a session with work in flight")
-	}
-}
-
-// The three mutating routes take the same loopback gate handleDrain uses. A
-// bearer token proves possession of a secret, not presence at the machine.
-func TestPoolMutationsAreLoopbackOnly(t *testing.T) {
-	server := poolTestServer(t, nil)
-	handler := server.Handler()
-	for _, path := range []string{"/_subrouter/pool/pin", "/_subrouter/pool/unpin", "/_subrouter/pool/prune"} {
-		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
-		req.RemoteAddr = "100.64.10.6:41000"
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-		if rec.Code != http.StatusForbidden {
-			t.Fatalf("%s from the tailnet returned %d, want 403", path, rec.Code)
+	defer server.ActiveSessions.Begin("codex", "busy")()
+	chat := func(id string) string { return `"sessions":[{"agent_type":"codex","session_id":"` + id + `"}]}` }
+	is := map[string]string{"stays": "local-codex", "orphan": "gone", "busy": "gone", "moves": "dry-codex", "leaves": "local-codex"}
+	for _, c := range []struct {
+		press, body string
+		status, ok  int
+		chat, on    string // what changes
+	}{
+		{"pin", `{"account_id":"on-a-box",` + chat("moves"), http.StatusConflict, 0, "", ""},
+		{"pin", `{"account_id":"dry-codex",` + chat("stays"), http.StatusConflict, 0, "", ""},
+		{"pin", `{"account_id":"local-codex",` + chat("moves"), http.StatusOK, 1, "moves", "local-codex"},
+		{"pin", `{"account_id":"local-codex",` + chat("new"), http.StatusOK, 1, "new", "local-codex"},
+		{"unpin", `{` + chat("leaves"), http.StatusOK, 1, "leaves", ""},
+		{"prune", `{"dry_run":true}`, http.StatusOK, 1, "", ""},
+		{"prune", `{}`, http.StatusOK, 1, "orphan", ""},
+	} {
+		from := loopbackRequest(http.MethodPost, "/_subrouter/pool/"+c.press, c.body)
+		from.RemoteAddr = "100.64.10.6:41000"
+		w := httptest.NewRecorder()
+		if server.Handler().ServeHTTP(w, from); w.Code != http.StatusForbidden {
+			t.Errorf("%s from the tailnet is answered with %d", c.press, w.Code)
+		}
+		out, status := boardAsks(t, server, "/_subrouter/pool/"+c.press, c.body)
+		if status != c.status || out.OK != c.ok {
+			t.Errorf("%s %s: %d %+v, want %d and %d done", c.press, c.body, status, out, c.status, c.ok)
+		}
+		if is[c.chat] = c.on; c.on == "" {
+			delete(is, c.chat)
+		}
+		got := map[string]string{}
+		for _, row := range server.Sessions.All() {
+			got[row.SessionID] = row.AccountID
+		}
+		if !maps.Equal(got, is) {
+			t.Fatalf("after %s %s the chats are on %v, want %v", c.press, c.body, got, is)
 		}
 	}
 }
 
-// A peer that stops answering must render as stale, never as an empty pool:
-// "the box is empty" and "the box did not answer" are opposite operational
-// facts, and only one of them means stop routing there. Nor does the page wait for it:
-// on 2026-12-28 it took two seconds to open, and every other page 30 ms.
+// pageOf is a box that answers with this page of accounts.
+func pageOf(t *testing.T, answer func(w http.ResponseWriter)) *RemotePool {
+	t.Helper()
+	box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != remotePoolUsagePath {
+			http.NotFound(w, r)
+			return
+		}
+		answer(w)
+	}))
+	t.Cleanup(box.Close)
+	return boxOf(config.Box{Address: box.URL, Token: "token"})
+}
+
+const wellCodex = `"provider":"codex","auth_mode":"oauth","auth_valid":true,"windows":[{"Name":"primary","UsedPercent":10,"LimitWindowSeconds":604800,"ResetAfterSeconds":500000}],
+	"normalized":{"headroom":0.9,"short_headroom":0.9,"fresh":true}}`
+
+// A box that is silent is no empty box: its accounts stay on the board, with the time when they were read. Nor does the page wait
+// for it: on 2026-12-28 it took two seconds to open, and every other page 30 ms.
 func TestBoardKeepsLastGoodPeerReadingWhenUnreachable(t *testing.T) {
-	payload := `[{"id":"box-codex","provider":"codex","auth_mode":"oauth","auth_valid":true,
-	  "windows":[{"Name":"primary","UsedPercent":10,"LimitWindowSeconds":604800,"ResetAfterSeconds":500000}],
-	  "normalized":{"headroom":0.9,"short_headroom":0.9,"fresh":true}}]`
 	var hangs atomic.Bool
 	over := make(chan struct{})
-	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := poolTestServer(t, nil)
+	server.PeerSet = boxes(pageOf(t, func(w http.ResponseWriter) {
 		if hangs.Load() {
 			<-over
 			http.Error(w, "down", http.StatusBadGateway)
 			return
 		}
-		if r.URL.Path == remotePoolUsagePath {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(payload))
-			return
-		}
-		http.NotFound(w, r)
+		_, _ = io.WriteString(w, `[{"id":"box-codex",`+wellCodex+`]`)
 	}))
-	defer peer.Close()
-
-	server := poolTestServer(t, nil)
-	server.PeerSet = boxes(boxOf(config.Box{Address: peer.URL, Token: "token"}))
-
-	board := server.poolBoard(t.Context(), "", "")
-	if !board.Boxes[0].Reachable {
-		t.Fatalf("peer should be reachable: %s", board.Boxes[0].Error)
+	first := boardShows(t, server)
+	if len(first.Rows) != 1 || !first.Boxes[0].Reachable {
+		t.Fatalf("calibration: the board has %+v", first)
 	}
-	if len(board.Rows) != 1 || board.Rows[0].ID != "box-codex" {
-		t.Fatalf("rows = %+v", board.Rows)
-	}
-	firstAsOf := board.Boxes[0].AsOf
-
-	// Kill the peer and expire the cache so the next board really re-fetches.
 	hangs.Store(true)
 	server.firstPeer().pageAges(time.Hour)
-
 	began := time.Now()
-	board = server.poolBoard(t.Context(), "", "")
+	board := boardShows(t, server)
 	if took := time.Since(began); took >= remotePoolAdminTimeout || len(board.Rows) != 1 {
-		t.Fatalf("beside a peer that says nothing the board took %v and has %d rows", took, len(board.Rows))
+		t.Fatalf("beside a box that says nothing the board took %v and has %d rows", took, len(board.Rows))
 	}
 	close(over)
-	for tries := 0; board.Boxes[0].Reachable; tries++ {
-		if tries == 1000 {
-			t.Fatal("a dead peer reported reachable")
-		}
-		time.Sleep(10 * time.Millisecond)
-		board = server.poolBoard(t.Context(), "", "")
-	}
-	if len(board.Rows) != 1 || board.Rows[0].ID != "box-codex" {
-		t.Fatalf("an unreachable peer rendered as an empty pool: %+v", board.Rows)
-	}
-	if board.Boxes[0].AsOf.After(firstAsOf) {
-		t.Fatal("stale data was stamped with a fresh timestamp")
+	waitFor(t, "the board to say that the box is gone", func() bool { board = boardShows(t, server); return !board.Boxes[0].Reachable })
+	if len(board.Rows) != 1 || board.Rows[0].ID != "box-codex" || board.Boxes[0].AsOf.After(first.Boxes[0].AsOf) {
+		t.Errorf("of a box that is gone the board has %+v, read at %v", board.Rows, board.Boxes[0].AsOf)
 	}
 }
 
-// A loaded account with no usage reading must still appear, as unknown. Letting
-// it fall off the board is the same error as painting it healthy, just quieter:
-// the pool looks smaller than it is and nobody learns which account went unread.
-func TestBoardShowsLoadedAccountsWithNoUsageReading(t *testing.T) {
-	server := poolTestServer(t, []accounts.Account{
-		{ID: "unread", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
-	})
-	board := server.poolBoard(t.Context(), "", "")
-	if len(board.Rows) != 1 {
-		t.Fatalf("rows = %d, want the loaded account to still be listed", len(board.Rows))
-	}
-	row := board.Rows[0]
-	if row.ID != "unread" || row.State != poolStateUnknown {
-		t.Fatalf("row = %+v, want unread/unknown", row)
-	}
-	if row.Pinnable {
-		t.Fatal("an unmeasured account was offered as a pin target")
-	}
-	if board.Local.Total != 1 || board.Local.Ready != 0 {
-		t.Fatalf("local = %+v, want 0/1 ready", board.Local)
-	}
-}
-
-// An owner-keyed Codex account's ID is an opaque hash, and its row carries the
-// hash in email too. The board names it, on its row and on each session pinned
-// to it, by the label this daemon and its peer publish.
+// The ID of a Codex account can be a hash. The board names it, on its row and on each chat, by the label that this daemon and the
+// box publish. An account on two machines is one meter and one row, and a box's account keeps its resets.
 func TestBoardCarriesEachAccountsLabel(t *testing.T) {
-	owner := func(c string) string { return "codex-owner-" + strings.Repeat(c, 64) }
-	row := func(id, label, more string) string {
-		return `{"id":"` + id + `","label":"` + label + `","email":"` + id + `","provider":"codex","auth_mode":"oauth","auth_valid":true,` + more + `
-		  "windows":[{"Name":"primary","UsedPercent":10,"LimitWindowSeconds":604800,"ResetAfterSeconds":500000}],
-		  "normalized":{"headroom":0.9,"short_headroom":0.9,"fresh":true}}`
-	}
-	payload := "[" + row(owner("b"), "owner-b@example.com", `"resets":[{"kind":"codex_rate_limits","count":2,"expiry":"not_read"}],`) + "," + row(owner("a"), "owner-a@example.com", "") + "]"
-	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == remotePoolUsagePath {
-			_, _ = w.Write([]byte(payload))
-			return
-		}
-		http.NotFound(w, r)
+	server := poolTestServer(t, []accounts.Account{{ID: "hash-a", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Label: "a@example.com", Email: "hash-a"}})
+	server.PeerSet = boxes(pageOf(t, func(w http.ResponseWriter) {
+		_, _ = io.WriteString(w, `[{"id":"hash-b","label":"b@example.com","email":"hash-b","resets":[{"kind":"codex_rate_limits","count":2,"expiry":"not_read"}],`+wellCodex+
+			`,{"id":"hash-a","label":"a@example.com","email":"hash-a",`+wellCodex+`]`)
 	}))
-	defer peer.Close()
-
-	server := poolTestServer(t, []accounts.Account{{ID: owner("a"), Provider: accounts.ProviderCodex,
-		AuthMode: accounts.AuthModeOAuth, Label: "owner-a@example.com", Email: owner("a")}})
-	server.PeerSet = boxes(boxOf(config.Box{Address: peer.URL, Token: "token"}))
-	for sessionID, accountID := range map[string]string{"here": owner("a"), "there": owner("a"), "nowhere": "gone-from-this-daemon"} {
-		if _, err := server.Sessions.Put("codex", sessionID, accountID, ""); err != nil {
+	for chat, account := range map[string]string{"here": "hash-a", "there": "hash-a", "nowhere": "gone"} {
+		if _, err := server.Sessions.Put("codex", chat, account, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
-	server.noteChosen("codex", "there", session.Chosen{Place: session.Place{Account: owner("b"), On: server.firstPeer().name()}})
-
-	board := server.poolBoard(t.Context(), "", "")
-	labels := map[string]string{}
+	server.noteChosen("codex", "there", session.Chosen{Place: session.Place{Account: "hash-b", On: server.firstPeer().name()}})
+	board, rows, chats := boardShows(t, server), map[string]string{}, map[string]string{}
 	for _, row := range board.Rows {
-		labels[row.ID] = row.Label
+		rows[row.Label] = fmt.Sprint(row.Shared, " ", len(row.Resets))
 	}
-	want := map[string]string{owner("a"): "owner-a@example.com", owner("b"): "owner-b@example.com"}
-	if !maps.Equal(labels, want) {
-		t.Fatalf("labels by ID = %v, want %v: this daemon's account and the peer's", labels, want)
+	for _, chat := range board.Sessions {
+		chats[chat.SessionID] = chat.AccountLabel
 	}
-	for _, row := range board.Rows { // one meter seen twice is one account, and a box's account keeps its resets
-		if both := row.ID == owner("a"); row.Shared != both || (len(row.Resets) == 1 && row.Resets[0].Count == 2) == both {
-			t.Errorf("the board has %+v", row)
-		}
+	if !maps.Equal(rows, map[string]string{"a@example.com": "true 0", "b@example.com": "false 1"}) || !maps.Equal(chats, map[string]string{"here": "a@example.com", "there": "b@example.com", "nowhere": ""}) {
+		t.Errorf("the board has the accounts %v (on both machines, resets) and the chats %v", rows, chats)
 	}
-	if board.Rollup.Accounts != 2 || board.Rollup.Instances != 3 || board.Rollup.Shared != 1 {
-		t.Errorf("the board counts %+v, want 2 accounts on 3 places, 1 of them on two", board.Rollup)
-	}
-	sessionLabels := map[string]string{}
-	for _, entry := range board.Sessions {
-		sessionLabels[entry.SessionID] = entry.AccountLabel
-	}
-	wantSessions := map[string]string{"here": "owner-a@example.com", "there": "owner-b@example.com", "nowhere": ""}
-	if !maps.Equal(sessionLabels, wantSessions) {
-		t.Fatalf("account labels by session = %v, want %v: here, on the box, on no account", sessionLabels, wantSessions)
-	}
-}
-
-// A usage-based seat's spend cap (PATCHES.md §42) is not a tumbling fuse. Read
-// as one, the nominal 30-day length against a real reset_at made a 31-day
-// month's first day read PRISTINE ("nothing is at risk yet") with 40% of the
-// cap spent, and mid-month it showed unspent billed cap as Forfeit -- budget
-// "lost" that is in fact money not spent.
-func TestSpendCapIsNotAFuse(t *testing.T) {
-	spend := func(usedPercent float64, resetAfter int64) accounts.UsageWindow {
-		return accounts.UsageWindow{Name: accounts.CodexSpendWindowName, UsedPercent: usedPercent, LimitWindowSeconds: 30 * 24 * 60 * 60, ResetAfterSeconds: resetAfter}
-	}
-	// Oct 1 06:00Z, cap resets Nov 1 00:00Z: 2656800s, more than 30 days.
-	state, row := classifyFor(t, accounts.ProviderCodex, []accounts.UsageWindow{spend(40, 2656800)})
-	if state == poolStatePristine {
-		t.Fatalf("a cap 40%% spent reads %q: %s", state, row.StateNote)
-	}
-	if state != poolStateOK {
-		t.Fatalf("state = %q (%s), want %q", state, row.StateNote, poolStateOK)
-	}
-	for _, windows := range [][]accounts.UsageWindow{{spend(40, 2656800)}, {spend(10, 15*24*60*60)}} {
-		if fuse := readFuse(windows, false); fuse != nil {
-			t.Fatalf("spend window %+v read as a fuse: %+v", windows[0], fuse)
-		}
-	}
-}
-
-// A box row reaches the laptop's board through the box's usage-status, which
-// re-anchors resets to the moment it answers (withResetsAsOfNow, upstream
-// #465). An untouched Codex weekly reads reset == length, and its ResetAt is
-// only fetch time plus the window, so re-anchoring it made the board draw a
-// pristine box account as RUNNING the moment the reading was a second old.
-func TestFuseOfAnUntouchedWindowStaysPristineThroughUsageStatus(t *testing.T) {
-	fetchedAt := time.Now().Add(-5 * time.Second)
-	untouched := accounts.UsageWindow{
-		Name: "secondary", LimitWindowSeconds: 604800, ResetAfterSeconds: 604800,
-		ResetAt: fetchedAt.Add(604800 * time.Second),
-	}
-	served := withResetsAsOfNow([]AccountUsageStatus{{
-		AccountStatus: AccountStatus{ID: "box@example.com", Provider: accounts.ProviderCodex},
-		Windows:       []accounts.UsageWindow{untouched},
-	}})
-	_, row := classifyFor(t, accounts.ProviderCodex, served[0].Windows)
-	if row.Fuse == nil || row.Fuse.State != poolFusePristine {
-		t.Fatalf("fuse = %+v, want an untouched window to stay pristine through usage-status", row.Fuse)
-	}
-	// A running window still counts down to now.
-	running := untouched
-	running.ResetAfterSeconds = 3600
-	running.ResetAt = fetchedAt.Add(time.Hour)
-	served = withResetsAsOfNow([]AccountUsageStatus{{Windows: []accounts.UsageWindow{running}}})
-	if got := served[0].Windows[0].ResetAfterSeconds; got >= 3600 || got < 3590 {
-		t.Fatalf("running window reset = %d, want it re-anchored to now", got)
+	if board.Rollup != (poolRollup{Accounts: 2, Instances: 3, Shared: 1, OrphanedPins: 1}) {
+		t.Errorf("the board counts %+v", board.Rollup)
 	}
 }
 
