@@ -1,213 +1,126 @@
 package stackauth
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"math/big"
+	"io"
+	"maps"
 	"net/http"
-	"net/http/httptest"
-	"sync/atomic"
+	"strings"
 	"testing"
 	"time"
 )
 
-func TestVerifierAcceptsAuthenticatedSelectedTeam(t *testing.T) {
-	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	projectID := "project-1"
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{
-			"kid": "key-1", "kty": "EC", "crv": "P-256", "alg": "ES256",
-			"x": encodeBigInt(privateKey.X), "y": encodeBigInt(privateKey.Y),
-		}}})
-	}))
-	defer server.Close()
-	now := time.Unix(2_000_000_000, 0)
-	token := signedToken(t, privateKey, map[string]any{
-		"sub":              "user-1",
-		"project_id":       projectID,
-		"selected_team_id": "team-1",
-		"email":            "user@example.com",
-		"role":             "authenticated",
-		"iss":              server.URL + "/projects/" + projectID,
-		"aud":              []string{projectID},
-		"exp":              now.Add(time.Hour).Unix(),
-		"is_anonymous":     false,
-		"is_restricted":    false,
-	})
-	verifier := &Verifier{
-		APIURL: server.URL, ProjectID: projectID, HTTPClient: server.Client(),
-		Now: func() time.Time { return now },
-	}
-	claims, err := verifier.Verify(context.Background(), token)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if claims.SelectedTeamID != "team-1" || claims.Email != "user@example.com" {
-		t.Fatalf("claims = %#v", claims)
-	}
+// stack is the service that signs the tokens, with the keys that it shows at the moment.
+type stack struct {
+	keys  map[string]*ecdsa.PrivateKey
+	asked int
 }
 
-func TestVerifierRejectsAnonymousAndWrongProject(t *testing.T) {
-	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+func (s *stack) RoundTrip(r *http.Request) (*http.Response, error) {
+	s.asked++
+	var keys []map[string]string
+	for id, key := range s.keys {
+		public, _ := key.PublicKey.Bytes()
+		keys = append(keys, map[string]string{"kid": id, "kty": "EC", "crv": "P-256", "alg": "ES256",
+			"x": base64.RawURLEncoding.EncodeToString(public[1:33]), "y": base64.RawURLEncoding.EncodeToString(public[33:])})
+	}
+	body, _ := json.Marshal(map[string]any{"keys": keys})
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(body))), Request: r}, nil
+}
+
+func newKey(t *testing.T) *ecdsa.PrivateKey {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{
-			"kid": "key-1", "kty": "EC", "crv": "P-256", "alg": "ES256",
-			"x": encodeBigInt(privateKey.X), "y": encodeBigInt(privateKey.Y),
-		}}})
-	}))
-	defer server.Close()
-	now := time.Unix(2_000_000_000, 0)
-	verifier := &Verifier{
-		APIURL: server.URL, ProjectID: "project-1", HTTPClient: server.Client(),
-		Now: func() time.Time { return now },
+	return key
+}
+
+func signed(t *testing.T, key *ecdsa.PrivateKey, header, claims map[string]any) string {
+	t.Helper()
+	head, _ := json.Marshal(header)
+	body, _ := json.Marshal(claims)
+	text := base64.RawURLEncoding.EncodeToString(head) + "." + base64.RawURLEncoding.EncodeToString(body)
+	sum := sha256.Sum256([]byte(text))
+	r, s, err := ecdsa.Sign(rand.Reader, key, sum[:])
+	if err != nil {
+		t.Fatal(err)
 	}
-	for name, overrides := range map[string]map[string]any{
-		"anonymous":      {"is_anonymous": true},
-		"wrong project":  {"project_id": "project-2"},
-		"missing team":   {"selected_team_id": ""},
-		"expired":        {"exp": now.Add(-time.Hour).Unix()},
-		"wrong issuer":   {"iss": "https://issuer.invalid"},
-		"wrong audience": {"aud": []string{"project-2"}},
-		"restricted":     {"is_restricted": true},
+	return text + "." + base64.RawURLEncoding.EncodeToString(append(r.FillBytes(make([]byte, 32)), s.FillBytes(make([]byte, 32))...))
+}
+
+// Who gets into a hosted server: a person who has signed in to this project and chosen a team, by a token
+// that Stack signed and that still counts. Anybody can write everything else into one.
+func TestWhoGetsIntoAHostedServer(t *testing.T) {
+	now := time.Now()
+	key := newKey(t)
+	service := &stack{keys: map[string]*ecdsa.PrivateKey{"key-1": key}}
+	verifier := &Verifier{APIURL: "https://stack.example", ProjectID: "ours", HTTPClient: &http.Client{Transport: service}, Now: func() time.Time { return now }}
+	type fields map[string]any
+	for _, c := range []struct {
+		name           string
+		header, claims fields // what differs from a good one
+		by             *ecdsa.PrivateKey
+		in             bool
+	}{
+		{"a good one", nil, nil, key, true},
+		{"one without a type", fields{"typ": ""}, nil, key, true},
+		{"for one audience", nil, fields{"aud": "ours"}, key, true},
+		{"a clock that is a little off", nil, fields{"exp": now.Add(-10 * time.Second).Unix()}, key, true},
+		{"over", nil, fields{"exp": now.Add(-time.Hour).Unix()}, key, false},
+		{"without an end", nil, fields{"exp": 0}, key, false},
+		{"not yet", nil, fields{"nbf": now.Add(time.Hour).Unix()}, key, false},
+		{"another project", nil, fields{"project_id": "theirs"}, key, false},
+		{"another issuer", nil, fields{"iss": "https://stack.example/projects/theirs"}, key, false},
+		{"another audience", nil, fields{"aud": []string{"theirs"}}, key, false},
+		{"no audience", nil, fields{"aud": nil}, key, false},
+		{"nobody", nil, fields{"sub": ""}, key, false},
+		{"no team", nil, fields{"selected_team_id": " "}, key, false},
+		{"anonymous", nil, fields{"is_anonymous": true}, key, false},
+		{"restricted", nil, fields{"is_restricted": true}, key, false},
+		{"another role", nil, fields{"role": "anon"}, key, false},
+		{"signed by somebody else", nil, nil, newKey(t), false},
+		{"no signature wanted", fields{"alg": "none"}, nil, key, false},
+		{"another algorithm", fields{"alg": "HS256"}, nil, key, false},
+		{"another type", fields{"typ": "JWE"}, nil, key, false},
+		{"something that has to be understood", fields{"crit": []string{"exp"}}, nil, key, false},
 	} {
-		t.Run(name, func(t *testing.T) {
-			claims := map[string]any{
-				"sub": "user-1", "project_id": "project-1", "selected_team_id": "team-1",
-				"role": "authenticated", "iss": server.URL + "/projects/project-1",
-				"aud": []string{"project-1"}, "exp": now.Add(time.Hour).Unix(),
-				"is_anonymous": false, "is_restricted": false,
-			}
-			for key, value := range overrides {
-				claims[key] = value
-			}
-			token := signedToken(t, privateKey, claims)
-			if _, err := verifier.Verify(context.Background(), token); err == nil {
-				t.Fatal("expected rejection")
-			}
-		})
-	}
-}
-
-func TestVerifierThrottlesForcedRefreshForRepeatedInvalidSignatures(t *testing.T) {
-	trusted, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	attacker, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fetches atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fetches.Add(1)
-		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{
-			"kid": "key-1", "kty": "EC", "crv": "P-256", "alg": "ES256",
-			"x": encodeBigInt(trusted.X), "y": encodeBigInt(trusted.Y),
-		}}})
-	}))
-	defer server.Close()
-	now := time.Unix(2_000_000_000, 0)
-	claims := map[string]any{
-		"sub": "user-1", "project_id": "project-1", "selected_team_id": "team-1",
-		"role": "authenticated", "iss": server.URL + "/projects/project-1",
-		"aud": []string{"project-1"}, "exp": now.Add(time.Hour).Unix(),
-	}
-	verifier := &Verifier{
-		APIURL: server.URL, ProjectID: "project-1", HTTPClient: server.Client(),
-		Now: func() time.Time { return now },
-	}
-	if _, err := verifier.Verify(context.Background(), signedToken(t, trusted, claims)); err != nil {
-		t.Fatal(err)
-	}
-	badToken := signedToken(t, attacker, claims)
-	for range 2 {
-		if _, err := verifier.Verify(context.Background(), badToken); err == nil {
-			t.Fatal("invalid signature accepted")
+		header := fields{"alg": "ES256", "kid": "key-1", "typ": "JWT"}
+		claims := fields{"sub": "user", "project_id": "ours", "selected_team_id": "team", "email": "me@example.com", "role": "authenticated",
+			"iss": "https://stack.example/projects/ours", "aud": []string{"ours", "other"}, "exp": now.Add(time.Hour).Unix()}
+		maps.Copy(header, c.header)
+		maps.Copy(claims, c.claims)
+		who, err := verifier.Verify(t.Context(), signed(t, c.by, header, claims))
+		if (err == nil) != c.in || c.in && (who.SelectedTeamID != "team" || who.Subject != "user" || who.Email != "me@example.com") {
+			t.Errorf("%s: %+v (%v), want in: %t", c.name, who, err, c.in)
 		}
 	}
-	if got := fetches.Load(); got != 2 {
-		t.Fatalf("JWKS fetches = %d, want initial fetch plus one forced refresh", got)
-	}
-}
 
-func TestVerifierRejectsUnexpectedTypeAndCriticalHeaders(t *testing.T) {
-	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{
-			"kid": "key-1", "kty": "EC", "crv": "P-256", "alg": "ES256",
-			"x": encodeBigInt(privateKey.X), "y": encodeBigInt(privateKey.Y),
-		}}})
-	}))
-	defer server.Close()
-	now := time.Unix(2_000_000_000, 0)
-	claims := map[string]any{
-		"sub": "user-1", "project_id": "project-1", "selected_team_id": "team-1",
-		"role": "authenticated", "iss": server.URL + "/projects/project-1",
-		"aud": []string{"project-1"}, "exp": now.Add(time.Hour).Unix(),
-	}
-	verifier := &Verifier{
-		APIURL: server.URL, ProjectID: "project-1", HTTPClient: server.Client(),
-		Now: func() time.Time { return now },
-	}
-	for name, header := range map[string]map[string]any{
-		"unexpected type": {"alg": "ES256", "kid": "key-1", "typ": "JWE"},
-		"critical header": {"alg": "ES256", "kid": "key-1", "crit": []string{"exp"}},
-		"other algorithm": {"alg": "HS256", "kid": "key-1"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			if _, err := verifier.Verify(context.Background(), signedTokenWithHeader(t, privateKey, header, claims)); err == nil {
-				t.Fatal("unsupported JOSE header accepted")
+	// Stack changes its keys, and nobody is locked out over it. Tokens that somebody makes up do not have
+	// it asked for its keys each time.
+	claims := fields{"sub": "user", "project_id": "ours", "selected_team_id": "team", "role": "authenticated",
+		"iss": "https://stack.example/projects/ours", "aud": "ours", "exp": now.Add(24 * time.Hour).Unix()}
+	service.asked = 0
+	now = now.Add(5 * time.Minute)
+	for _, id := range []string{"key-1", "made-up", "another"} {
+		for range 10 {
+			if _, err := verifier.Verify(t.Context(), signed(t, newKey(t), fields{"alg": "ES256", "kid": id}, claims)); err == nil {
+				t.Fatal("somebody else's signature counts")
 			}
-		})
+		}
 	}
-	if _, err := verifier.Verify(context.Background(), signedTokenWithHeader(t, privateKey,
-		map[string]any{"alg": "ES256", "kid": "key-1"}, claims)); err != nil {
-		t.Fatalf("Stack-compatible token without typ rejected: %v", err)
+	if service.asked != 1 {
+		t.Errorf("Stack was asked for its keys %d times over 30 tokens that somebody made up, want once", service.asked)
 	}
-}
-
-func signedToken(t *testing.T, privateKey *ecdsa.PrivateKey, claims map[string]any) string {
-	t.Helper()
-	return signedTokenWithHeader(t, privateKey, map[string]any{
-		"alg": "ES256", "kid": "key-1", "typ": "JWT",
-	}, claims)
-}
-
-func signedTokenWithHeader(t *testing.T, privateKey *ecdsa.PrivateKey, headerFields, claims map[string]any) string {
-	t.Helper()
-	header, _ := json.Marshal(headerFields)
-	payload, _ := json.Marshal(claims)
-	first := base64.RawURLEncoding.EncodeToString(header)
-	second := base64.RawURLEncoding.EncodeToString(payload)
-	signingInput := first + "." + second
-	sum := sha256.Sum256([]byte(signingInput))
-	r, s, err := ecdsa.Sign(rand.Reader, privateKey, sum[:])
-	if err != nil {
-		t.Fatal(err)
+	now = now.Add(time.Minute)
+	service.keys = map[string]*ecdsa.PrivateKey{"key-2": newKey(t)}
+	if _, err := verifier.Verify(t.Context(), signed(t, service.keys["key-2"], fields{"alg": "ES256", "kid": "key-2"}, claims)); err != nil {
+		t.Errorf("after a change of keys: %v", err)
 	}
-	raw := make([]byte, 64)
-	r.FillBytes(raw[:32])
-	s.FillBytes(raw[32:])
-	return signingInput + "." + base64.RawURLEncoding.EncodeToString(raw)
-}
-
-func encodeBigInt(value *big.Int) string {
-	raw := make([]byte, 32)
-	value.FillBytes(raw)
-	return base64.RawURLEncoding.EncodeToString(raw)
 }
