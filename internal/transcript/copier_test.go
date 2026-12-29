@@ -252,7 +252,7 @@ func TestAChatsLifeIsWholeInTheCloud(t *testing.T) {
 		}
 		fake.refuse = nil
 		pass(t, copier)
-		if got := fake.holds("host/"); got != whole || isThere(path) {
+		if got := fake.holds("host/"); got != whole || isThere(filepath.Dir(path)) {
 			t.Fatalf("the cloud holds %q, the file is here: %v", got, isThere(path))
 		}
 

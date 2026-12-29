@@ -24,45 +24,66 @@ var testRecorderOptions = recorderOptions{
 }
 
 // More chats than files that may be open, some of them too long to wait in memory, and a dashboard that reads meanwhile: each
-// chat's lines are whole and in their order, also those that come after the end.
+// chat's lines are whole and in their order, also those that come after the end, and whether the recorder writes them out by itself
+// or only when somebody reads.
 func TestTheLinesOfAChatKeepTheirOrder(t *testing.T) {
-	recorder := newRecorder(t.TempDir(), recorderOptions{maxOpenFiles: 2, flushBytes: 1 << 10, flushInterval: time.Millisecond, idleTicks: 1, maxBufferedBytes: 64 << 20})
-	chats := []string{"a", "b", "c", "d"}
-	var writers, reader sync.WaitGroup
-	done := make(chan struct{})
-	reader.Go(func() {
-		for {
-			select {
-			case <-done:
-				return
-			default:
-				_ = recorder.Flush()
-			}
-		}
-	})
-	const lines = 200
-	for _, chat := range chats {
-		writers.Go(func() {
-			for n := range lines {
-				recorder.RecordMeta("codex", chat, map[string]any{"n": n, "text": strings.Repeat(chat, n)})
+	const chats, beside, lines = 12, 4, 60 // some turns of a chat run beside each other, and each has its order
+	alone := testRecorderOptions
+	alone.maxOpenFiles = 2
+	for _, opts := range []recorderOptions{alone, {maxOpenFiles: 6, flushBytes: 8 << 10, flushInterval: 5 * time.Millisecond, idleTicks: 3, maxBufferedBytes: 64 << 20}} {
+		recorder := newRecorder(t.TempDir(), opts)
+		var writers, reader sync.WaitGroup
+		done := make(chan struct{})
+		reader.Go(func() {
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					_ = recorder.Flush()
+				}
 			}
 		})
-	}
-	writers.Wait()
-	close(done)
-	reader.Wait()
-	if err := recorder.Close(); err != nil {
-		t.Fatal(err)
-	}
-	for _, chat := range chats {
-		recorder.RecordMeta("codex", chat, map[string]any{"n": lines})
-		events := readEvents(t, recorder.PathForSession("codex", chat))
-		if len(events) != lines+1 {
-			t.Errorf("chat %s has %d lines, want %d", chat, len(events), lines+1)
+		name := func(chat int) string { return string(rune('a' + chat)) }
+		write := func(turn, n int) {
+			recorder.RecordMeta("codex", name(turn%chats), map[string]any{"turn": turn / chats, "n": n, "text": strings.Repeat("x", 10*n)})
 		}
-		for n, event := range events {
-			if event.Payload["n"].(float64) != float64(n) {
-				t.Fatalf("line %d of chat %s is %v", n, chat, event.Payload["n"])
+		if opts.manualFlush { // the chats take turns, and each line opens a file anew
+			writers.Go(func() {
+				for n := range lines {
+					for turn := range chats * beside {
+						write(turn, n)
+					}
+				}
+			})
+		}
+		for turn := range chats * beside {
+			if !opts.manualFlush {
+				writers.Go(func() {
+					for n := range lines {
+						write(turn, n)
+					}
+				})
+			}
+		}
+		writers.Wait()
+		close(done)
+		reader.Wait()
+		if err := recorder.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for chat := range chats {
+			recorder.RecordMeta("codex", name(chat), map[string]any{"turn": 0, "n": lines})
+			var next [beside]int
+			for _, event := range readEvents(t, recorder.PathForSession("codex", name(chat))) {
+				turn, n := int(event.Payload["turn"].(float64)), int(event.Payload["n"].(float64))
+				if n != next[turn] {
+					t.Fatalf("chat %s goes on with line %d of a turn after line %d", name(chat), n, next[turn]-1)
+				}
+				next[turn]++
+			}
+			if next != [beside]int{lines + 1, lines, lines, lines} {
+				t.Errorf("chat %s has %v lines of its turns, want %d of each and one more of the first", name(chat), next, lines)
 			}
 		}
 	}
