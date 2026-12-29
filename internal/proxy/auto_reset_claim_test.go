@@ -227,7 +227,7 @@ func (f *claudeClaimFake) anthropic(req *http.Request) (*http.Response, error) {
 		}
 		fable := p.grants[0]
 		p.grants, p.used = p.grants[1:], p.used+1
-		cleared := `["seven_day","seven_day_overage_included"]`
+		cleared := `["five_hour","seven_day","seven_day_overage_included"]` // the page may have no five hours
 		if fable {
 			p.fable, cleared = 0, `["seven_day_overage_included"]`
 		} else {
@@ -1260,8 +1260,8 @@ func TestTurnsThatCannotWaitLong(t *testing.T) {
 		}
 		ends()
 		settle(t, d.server)
-		if claims, _ := f.counts(); claims != 1 {
-			t.Errorf("forwarded: %v, and a slow claim: %v. %d claims", c.forwarded, c.slow, claims)
+		if claims, served := f.counts(); claims != 1 || len(served) != 2 {
+			t.Errorf("forwarded: %v, and a slow claim: %v. %d claims, and Anthropic got the turn %d times, want one and two", c.forwarded, c.slow, claims, len(served))
 		}
 		forwardedClaimWait = was
 	}
