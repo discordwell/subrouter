@@ -647,16 +647,12 @@ func clearAccountRollbackActive(storeDir string) error {
 }
 
 func syncAccountStateDir(storeDir string) error {
-	return syncAccountStateDirForOS(runtime.GOOS, storeDir, os.Open)
-}
-
-func syncAccountStateDirForOS(goos, storeDir string, openDir func(string) (*os.File, error)) error {
 	// Windows does not support syncing an opened directory through os.File.
 	// Atomic rename/remove remains the established durability boundary there.
-	if goos == "windows" {
+	if runtime.GOOS == "windows" {
 		return nil
 	}
-	dir, err := openDir(storeDir)
+	dir, err := os.Open(storeDir)
 	if err != nil {
 		return err
 	}
@@ -680,10 +676,6 @@ func readAccountDiskGeneration(storeDir string) (string, error) {
 // overlapping supervisor worker. Callers hold the cross-process import lock,
 // so truncation cannot expose a partial generation to another reload.
 func advanceAccountDiskGeneration(storeDir string) error {
-	return advanceAccountDiskGenerationWithSync(storeDir, syncAccountStateDir)
-}
-
-func advanceAccountDiskGenerationWithSync(storeDir string, syncDir func(string) error) (err error) {
 	value := make([]byte, 16)
 	if _, err := rand.Read(value); err != nil {
 		return fmt.Errorf("generate account state generation: %w", err)
@@ -694,7 +686,7 @@ func advanceAccountDiskGenerationWithSync(storeDir string, syncDir func(string) 
 	if err := fsutil.ReplaceFile(accountDiskGenerationPath(storeDir), []byte(hex.EncodeToString(value)), 0o600); err != nil {
 		return err
 	}
-	return syncDir(storeDir)
+	return syncAccountStateDir(storeDir)
 }
 
 func (r *AccountRef) advanceDiskGeneration() error {

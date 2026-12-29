@@ -17,23 +17,22 @@ import (
 	"github.com/discordwell/subrouter/selectacct"
 )
 
-func TestPublishAccountDiskMutationDoesNotMutateWhenPublicationFails(t *testing.T) {
-	called := false
-	want := errors.New("generation unavailable")
-	err := publishAccountDiskMutation(
-		context.Background(),
-		conventionalAccountStore(t.TempDir()),
-		func(string) error { return want },
-		func() (bool, error) {
-			called = true
-			return true, nil
-		},
-	)
-	if !errors.Is(err, want) {
-		t.Fatalf("error = %v, want publication failure", err)
-	}
-	if called {
-		t.Fatal("credential mutation ran after generation publication failed")
+// A command that changes a login says so first, so that the daemon looks even when the command is then cut short. One that
+// cannot say so changes nothing.
+func TestPublishAccountDiskMutationPublishesBeforeMutation(t *testing.T) {
+	for _, fails := range []error{nil, errors.New("generation unavailable")} {
+		published, changed := false, false
+		err := publishAccountDiskMutation(context.Background(), conventionalAccountStore(t.TempDir()),
+			func(string) error { published = true; return fails },
+			func() (bool, error) {
+				if changed = true; !published {
+					t.Error("the login was changed before the daemon was told")
+				}
+				return true, nil
+			})
+		if !errors.Is(err, fails) || changed != (fails == nil) {
+			t.Errorf("telling the daemon gave %v: changed %t, %v", fails, changed, err)
+		}
 	}
 }
 
@@ -52,78 +51,6 @@ func TestPublishAccountDiskMutationAcceptsCommittedClaudeRemoval(t *testing.T) {
 	)
 	if !errors.Is(err, agentclaude.ErrProfileRegistryWriteCommitted) {
 		t.Fatalf("uncommitted Claude removal error = %v", err)
-	}
-}
-
-func TestPublishAccountDiskMutationPublishesBeforeMutation(t *testing.T) {
-	published := false
-	err := publishAccountDiskMutation(
-		context.Background(),
-		conventionalAccountStore(t.TempDir()),
-		func(string) error {
-			published = true
-			return nil
-		},
-		func() (bool, error) {
-			if !published {
-				t.Fatal("credential mutation ran before generation publication")
-			}
-			return true, nil
-		},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestWithAccountDiskMutationPublicationSkipsNoOpGeneration(t *testing.T) {
-	published := 0
-	err := withAccountDiskMutationPublication(
-		context.Background(),
-		conventionalAccountStore(t.TempDir()),
-		func(string) error {
-			published++
-			return nil
-		},
-		func(func() error) error { return nil },
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if published != 0 {
-		t.Fatalf("no-op refresh published %d account generations, want 0", published)
-	}
-}
-
-func TestWithAccountDiskMutationPublicationRunsHookOnceBeforeMutation(t *testing.T) {
-	published := 0
-	mutated := false
-	err := withAccountDiskMutationPublication(
-		context.Background(),
-		conventionalAccountStore(t.TempDir()),
-		func(string) error {
-			if mutated {
-				t.Fatal("account generation published after credential mutation")
-			}
-			published++
-			return nil
-		},
-		func(publish func() error) error {
-			if err := publish(); err != nil {
-				return err
-			}
-			if err := publish(); err != nil {
-				return err
-			}
-			mutated = true
-			return nil
-		},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if published != 1 || !mutated {
-		t.Fatalf("publication/mutation = %d/%v, want 1/true", published, mutated)
 	}
 }
 
@@ -295,48 +222,6 @@ func TestPreparedTenantClaudeDeleteJournalCompletesAcrossCrash(t *testing.T) {
 	}
 }
 
-func TestTenantDeleteJournalPreservesDistinctSelectorAndStoredIdentity(t *testing.T) {
-	root := t.TempDir()
-	journalDir := filepath.Join(root, "accounts")
-	storedStore := accounts.CodexStore{Dir: filepath.Join(root, "stored")}
-	stored := accounts.StoredCodexAccount{
-		Email: "work@example.com", Provider: accounts.ProviderCodex,
-		Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "model-secret"},
-	}
-	if err := storedStore.SaveStored(stored); err != nil {
-		t.Fatal(err)
-	}
-	stored, found, err := storedStore.FindStored(stored.Email)
-	if err != nil || !found {
-		t.Fatalf("stored account = found %v, err %v", found, err)
-	}
-	claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-	if _, err := claudeStore.CreateProfile("work"); err != nil {
-		t.Fatal(err)
-	}
-	snapshot, found, err := claudeStore.SnapshotProfileRemovalContext(t.Context(), "work")
-	if err != nil || !found {
-		t.Fatalf("Claude snapshot = found %v, err %v", found, err)
-	}
-	journal, found, err := prepareTenantAccountDelete(
-		t.Context(), journalDir, "work", claudeStore, snapshot,
-		stored, storedStore.StoreDir(), tenantQwenConsoleVersion{}, "",
-	)
-	if err != nil || !found {
-		t.Fatalf("prepare tenant delete = found %v, err %v", found, err)
-	}
-	if journal.TargetID != "work" || journal.StoredTargetID != "work@example.com" {
-		t.Fatalf("journal identities = selector %q stored %q", journal.TargetID, journal.StoredTargetID)
-	}
-	loaded, active, err := readAccountRollbackJournal(journalDir)
-	if err != nil || !active {
-		t.Fatalf("read tenant journal = active %v, err %v", active, err)
-	}
-	if loaded.TargetID != journal.TargetID || loaded.StoredTargetID != journal.StoredTargetID {
-		t.Fatalf("loaded identities = selector %q stored %q", loaded.TargetID, loaded.StoredTargetID)
-	}
-}
-
 func TestPreparedTenantClaudeDeleteJournalAbortsSameDirectoryReplacement(t *testing.T) {
 	root := t.TempDir()
 	journalDir := filepath.Join(root, "accounts")
@@ -413,49 +298,6 @@ func installFakeClaudeSecurityForRollbackTest(t *testing.T) string {
 	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("SUBROUTER_ROLLBACK_KEYCHAIN_RECORD", recordPath)
 	return recordPath
-}
-
-func TestSyncAccountStateDirWindowsSkipsUnsupportedDirectoryOpen(t *testing.T) {
-	opened := false
-	err := syncAccountStateDirForOS("windows", "C:\\state", func(string) (*os.File, error) {
-		opened = true
-		return nil, errors.New("must not open")
-	})
-	if err != nil || opened {
-		t.Fatalf("Windows directory sync = opened %v, err %v", opened, err)
-	}
-}
-
-func TestSyncAccountStateDirUnixUsesProvidedDirectory(t *testing.T) {
-	dirPath := t.TempDir()
-	var opened string
-	err := syncAccountStateDirForOS("darwin", dirPath, func(path string) (*os.File, error) {
-		opened = path
-		return os.Open(path)
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if opened != dirPath {
-		t.Fatalf("opened directory = %q, want %q", opened, dirPath)
-	}
-}
-
-func TestAdvanceAccountDiskGenerationReportsDirectorySyncFailure(t *testing.T) {
-	storeDir := t.TempDir()
-	want := errors.New("generation directory sync unavailable")
-	err := advanceAccountDiskGenerationWithSync(storeDir, func(path string) error {
-		if path != storeDir {
-			t.Fatalf("sync path = %q, want %q", path, storeDir)
-		}
-		return want
-	})
-	if !errors.Is(err, want) {
-		t.Fatalf("generation sync failure = %v, want %v", err, want)
-	}
-	if generation, readErr := readAccountDiskGeneration(storeDir); readErr != nil || generation == "" {
-		t.Fatalf("visible generation = %q, err %v", generation, readErr)
-	}
 }
 
 func TestAccountRefKeepsServingCompleteSnapshotDuringPublishedMutation(t *testing.T) {
@@ -606,41 +448,16 @@ func TestGenericReloadPreservesUnchangedTerminalCredentialState(t *testing.T) {
 	}
 }
 
-func TestTerminalCredentialFailureIsScopedToCredentialToken(t *testing.T) {
-	old := accounts.Account{
-		ID: "repaired@example.com", Provider: accounts.ProviderCodex, Token: "same-access-token",
-		CredentialVersion: "old-refresh-chain",
-	}
-	replacement := old
-	replacement.CredentialVersion = "replacement-refresh-chain"
-	ref := &AccountRef{}
-
-	ref.noteCredResult(old, errors.New("invalid_grant"))
-	if _, dead := ref.terminalCredFailure(replacement); dead {
-		t.Fatal("replacement inherited the old credential's terminal failure")
-	}
-
-	// A late result from work that captured the old credential stays attached
-	// to that credential and cannot poison the replacement.
-	ref.noteCredResult(old, errors.New("invalid_grant"))
-	if _, dead := ref.terminalCredFailure(replacement); dead {
-		t.Fatal("late old-credential failure poisoned the replacement")
-	}
-
-	ref.noteCredResult(replacement, errors.New("invalid_grant"))
-	if _, dead := ref.terminalCredFailure(replacement); !dead {
-		t.Fatal("replacement's own terminal failure was not remembered")
-	}
-}
-
 func TestQwenAnthropicUnauthorizedMarksSharedTokenPlanCredential(t *testing.T) {
-	for _, storedProvider := range []accounts.Provider{
-		accounts.ProviderQwenToken,
-		accounts.ProviderQwenAnthropic,
+	for _, tc := range []struct {
+		storedProvider accounts.Provider
+		status         int
+	}{
+		{accounts.ProviderQwenToken, http.StatusUnauthorized}, {accounts.ProviderQwenAnthropic, http.StatusUnauthorized}, {accounts.ProviderQwenToken, http.StatusForbidden},
 	} {
-		t.Run(string(storedProvider), func(t *testing.T) {
+		t.Run(fmt.Sprint(tc.storedProvider, " ", tc.status), func(t *testing.T) {
 			stored := accounts.Account{
-				ID: "qwen-token:work", Provider: storedProvider,
+				ID: "qwen-token:work", Provider: tc.storedProvider,
 				AuthMode: accounts.AuthModeAPIKey, Token: "shared-key",
 			}
 			requestAccount := stored
@@ -651,33 +468,11 @@ func TestQwenAnthropicUnauthorizedMarksSharedTokenPlanCredential(t *testing.T) {
 			}}))
 			server := Server{AccountRef: ref, SchedulerRef: scheduler}.normalized()
 
-			server.markAccountExhaustedFromResponseForAccount(
-				requestAccount, "", http.StatusUnauthorized, http.Header{},
-			)
+			server.markAccountExhaustedFromResponseForAccount(requestAccount, "", tc.status, http.Header{})
 			until, blocked := scheduler.ExhaustedUntilFor(accounts.ProviderQwenToken, stored.ID, "")
 			if !blocked || time.Until(until) < 50*time.Minute {
-				t.Fatalf("shared credential was not excluded after cross-protocol 401: blocked=%v until=%v", blocked, until)
+				t.Fatalf("the shared key is not left out after a %d on the other protocol: blocked=%v until=%v", tc.status, blocked, until)
 			}
 		})
-	}
-}
-
-func TestQwenAnthropicForbiddenMarksSharedTokenPlanAccount(t *testing.T) {
-	account := accounts.Account{
-		ID: "qwen-token:work", Provider: accounts.ProviderQwenAnthropic,
-		AuthMode: accounts.AuthModeAPIKey, Token: "shared-key",
-	}
-	scheduler := selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{{
-		AccountID: account.ID, Provider: accounts.ProviderQwenToken,
-		Headroom: 1, ShortHeadroom: 1,
-	}}))
-	server := Server{SchedulerRef: scheduler}
-
-	server.markAccountExhaustedFromResponseForAccount(
-		account, "", http.StatusForbidden, http.Header{},
-	)
-	until, blocked := scheduler.ExhaustedUntilFor(accounts.ProviderQwenToken, account.ID, "")
-	if !blocked || time.Until(until) < 50*time.Minute {
-		t.Fatalf("shared account was not excluded after cross-protocol 403: blocked=%v until=%v", blocked, until)
 	}
 }

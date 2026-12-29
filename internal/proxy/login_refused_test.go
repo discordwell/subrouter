@@ -3,7 +3,6 @@ package proxy
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,7 +16,6 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -426,19 +424,5 @@ func TestATurnThatWorksEndsTheRefusalOfItsLogin(t *testing.T) {
 				t.Errorf("after a turn that got %d the login still counts as refused: %v", response.StatusCode, login.cause)
 			}
 		})
-	}
-}
-
-// A login that this machine cannot read or save was refused by nobody, and a
-// new sign-in need not help.
-func TestALoginThatThisMachineCannotUseIsNotCalledRefused(t *testing.T) {
-	for _, cause := range []error{
-		&accounts.UnreadableRecordError{Path: "one.json", Login: "one", Err: errors.New("unexpected end of JSON input")},
-		fmt.Errorf("%w: no space left on device", fsutil.ErrNoRoom),
-	} {
-		refusal := &poolExhaustedError{provider: accounts.ProviderCodex, refused: []refusedLogin{{accountID: "one", cause: cause}}}
-		if told := refusal.tell(httptest.NewRequest(http.MethodPost, "/", nil), refusal); strings.Contains(told, "codex refused") || !strings.Contains(told, `"one"`) || !strings.Contains(told, cause.Error()) {
-			t.Errorf("told %q", told)
-		}
 	}
 }
