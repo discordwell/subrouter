@@ -1,0 +1,112 @@
+//go:build !windows
+
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/discordwell/subrouter/internal/accounts"
+)
+
+// An update is through once the next worker says that it is ready. From ten
+// minutes after the last reading of the Codex pages none said so until the
+// running one read them again, so an update waited up to ten minutes for that
+// (2026-12-24, and the owner on 2026-12-28: "why is it waiting for a routine
+// check of the Codex accounts"). It is ready within seconds and has read them,
+// and while they are refused it knows what the last worker knew.
+func TestTheNextWorkerIsReadyWithinSeconds(t *testing.T) {
+	t.Parallel()
+	var spent atomic.Value
+	var refused atomic.Bool
+	openai := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if refused.Load() || r.URL.Path != "/backend-api/wham/usage" {
+			http.Error(w, "not now", http.StatusServiceUnavailable)
+			return
+		}
+		used := 20
+		if r.Header.Get("ChatGPT-Account-ID") == "acct_"+spent.Load().(string) {
+			used = 100
+		}
+		_, _ = fmt.Fprintf(w, `{"plan_type":"pro","rate_limit":{"limit_reached":%v,"secondary_window":{"used_percent":%d,"limit_window_seconds":604800,"reset_at":%d}}}`,
+			used == 100, used, time.Now().Add(72*time.Hour).Unix())
+	}))
+	t.Cleanup(openai.Close)
+	provider, program, home := friendlyProvider(t), serveProgram(t), startFilesHome(t)
+	withoutBoxes(t, home)
+
+	chats := 0
+	start := func(when, room string) {
+		t.Helper()
+		want, err := accounts.CodexOAuthIdentifier(codexAuthValidFor(room+"@example.com", "acct_"+room, time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		child, stopped := serveIn(t, program, home, provider.URL, func(c *serveChild) {
+			c.cmd.Env = append(c.cmd.Env, serveChildChatGPTEnv+"="+openai.Listener.Addr().String())
+		})
+		if stopped {
+			t.Fatalf("%s: serve does not start:\n%s", when, child.output.String())
+		}
+		get := func(path string) int {
+			resp, err := http.Get(child.base + path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			_, _ = io.Copy(io.Discard, resp.Body)
+			return resp.StatusCode
+		}
+		for began := time.Now(); get("/_subrouter/ready") != http.StatusOK; time.Sleep(50 * time.Millisecond) {
+			if time.Since(began) > 15*time.Second {
+				t.Errorf("%s: the next worker is not ready; serve's output:\n%s", when, child.output.String())
+				break
+			}
+		}
+		for range 4 {
+			chats++
+			if _, _, account := child.turn(t, codexTurns, fmt.Sprintf("11111111-2222-3333-4444-%012d", chats)); account != want {
+				t.Errorf("%s: a new chat goes to %s, want %s: the other one's week is used up", when, account, want)
+			}
+		}
+		get("/_subrouter/usage-status?refresh=1") // as whoever looks at the machine does all the time
+		child.stop(t, syscall.SIGTERM, time.Minute)
+	}
+	tenMinutesLater := func() {
+		t.Helper()
+		file := filepath.Join(home, "state/codex-usage-scores.json")
+		var scores map[string]any
+		body, err := os.ReadFile(file)
+		if err == nil {
+			err = json.Unmarshal(body, &scores)
+		}
+		if err == nil {
+			scores["fetched_at"] = time.Now().Add(-defaultSRSwitchInterval)
+			body, err = json.Marshal(scores)
+		}
+		if err == nil {
+			err = os.WriteFile(file, body, 0o600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	spent.Store("copper")
+	start("the first", "tin")
+	tenMinutesLater()
+	refused.Store(true)
+	start("ten minutes after the last reading, while the pages are refused", "tin")
+	tenMinutesLater()
+	refused.Store(false)
+	spent.Store("tin")
+	start("ten minutes after the last reading", "copper")
+}
