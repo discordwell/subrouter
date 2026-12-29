@@ -178,9 +178,10 @@ func TestARetiredWorkerClosesNoConnectionUnderARequest(t *testing.T) {
 }
 
 // How long a worker that leaves stays for whom. On sockets that it was handed it ends by itself: a while after its last answer, an
-// hour and its ten minutes after the start for one that never ends, and not at all for a request that hangs for good. A stop waits for
-// the answers, the Codex turns and the renewals of logins beside such a request as long as for any other. What it does by itself, as
-// claims, ends at once. On 2026-09-28 a box ended 9 ms after its stop and cut every answer that went out over its public address.
+// hour and its ten minutes after the start for one that never ends, and not at all for a request that hangs for good. A stop takes no
+// new callers, and waits for the answers, the Codex turns and the renewals of logins beside such a request as long as for any other.
+// Once it answers nobody else, an open socket gets no further turn: it would be cut. What it does by itself, as claims, ends at once.
+// On 2026-09-28 a box ended 9 ms after its stop and cut every answer that went out over its public address.
 func TestHowLongAWorkerStaysForItsAnswers(t *testing.T) {
 	if retireSignal == nil {
 		t.Skip("worker retirement signal is unavailable")
@@ -203,7 +204,8 @@ func TestHowLongAWorkerStaysForItsAnswers(t *testing.T) {
 		"a stop beside a Codex turn":            {false, syscall.SIGTERM, []time.Duration{forGood}, leaving{turn: 8 * time.Minute}, 8 * time.Minute, 9 * time.Minute},
 		"a stop, and a turn that never ends":    {false, syscall.SIGTERM, []time.Duration{forGood}, leaving{turn: 24 * time.Hour}, patience, patience + time.Minute},
 		"a stop, and a Codex turn begins later": {false, syscall.SIGTERM, []time.Duration{3 * time.Minute}, leaving{turn: 4 * time.Minute, begins: time.Minute}, 5 * time.Minute, 6 * time.Minute},
-		"a stop while a login is renewed":       {false, syscall.SIGTERM, nil, leaving{renewal: 8 * time.Minute}, 8 * time.Minute, 9 * time.Minute},
+		"a stop, and a Codex that never rests":  {false, syscall.SIGTERM, []time.Duration{3 * time.Minute}, leaving{turn: 2 * time.Minute, again: true}, 4 * time.Minute, 5 * time.Minute},
+		"a stop while a login is renewed":       {false, syscall.SIGTERM, []time.Duration{forGood}, leaving{renewal: 8 * time.Minute}, 8 * time.Minute, 9 * time.Minute},
 		"a stop, and a renewal that never ends": {false, syscall.SIGTERM, nil, leaving{renewal: 24 * time.Hour}, patience, patience + time.Minute},
 		"a renewal, on an address of its own":   {false, syscall.SIGTERM, nil, leaving{renewal: 8 * time.Minute, own: true}, 8 * time.Minute, 9 * time.Minute},
 	} {
@@ -252,12 +254,18 @@ func TestHowLongAWorkerStaysForItsAnswers(t *testing.T) {
 					go func() { _, _ = io.Copy(io.Discard, mine) }()
 				}
 				if c.more.turn > 0 {
-					begin := func() {
+					var begin func()
+					begin = func() {
 						end, begun := lifecycle.TryBeginWebSocketTurn()
-						if !begun {
+						if !begun && !lifecycle.Finished() {
 							t.Error("a socket that is open gets no turn while the worker still answers others, and nobody else listens")
 						}
-						time.AfterFunc(c.more.turn, end)
+						time.AfterFunc(c.more.turn, func() {
+							end()
+							if c.more.again && begun {
+								begin()
+							}
+						})
 					}
 					if c.more.begins == 0 {
 						begin()
@@ -286,6 +294,15 @@ func TestHowLongAWorkerStaysForItsAnswers(t *testing.T) {
 				if claims.Load() {
 					t.Error("what the worker does by itself goes on, beside that of the next worker")
 				}
+				if c.signal == syscall.SIGTERM {
+					for address, callers := range map[string]pipes{"private": toPrivate, "public": toPublic} {
+						select {
+						case <-callers: // it is closed
+						default:
+							t.Errorf("a worker that was told to stop still takes callers at its %s address", address)
+						}
+					}
+				}
 				select {
 				case <-served:
 				case <-time.After(48 * time.Hour):
@@ -306,6 +323,7 @@ func TestHowLongAWorkerStaysForItsAnswers(t *testing.T) {
 type leaving struct {
 	public       bool          // its answers go out over the address beside, as those of a box to its laptops
 	turn, begins time.Duration // so long does a turn on a websocket run, and so long after the signal does it begin
+	again        bool          // the next turn begins as one ends
 	renewal      time.Duration // so long does a login's renewal run
 	own          bool          // it opened its address itself, so its shutdown closes that for a second time
 }
