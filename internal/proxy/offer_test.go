@@ -102,8 +102,9 @@ func TestABoxTakesAChatJustWhereItOffersTo(t *testing.T) {
 		t.Fatalf("calibration: %d", got.status)
 	}
 	answer = offerAnswer{}
+	defer p.b.server.ActiveSessions.Begin("claude", "answered")()
 	if p.asked(t, offerPath, offerQuestion{placement: describedChat("answered", ""), Sessions: []string{"answered"}}, &answer); answer.Session != "answered" || answer.Placed {
-		t.Errorf("asked for a chat that was answered there: %+v", answer)
+		t.Errorf("asked for a chat that was answered there, and whose next turn runs: %+v", answer)
 	}
 }
 
