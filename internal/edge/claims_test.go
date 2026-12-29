@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -640,6 +641,66 @@ var claims = []Scenario{
 					s.judge.broke(resetOnceNeverLapses, "%s is spent: its reset is used %s times, and its chat is on %s", a.Name, a.used(), chats[i].was)
 				}
 			}
+		}
+	}},
+	{"accounts-that-run-out-in-the-same-second", virtual, func(s *Stage) { // one week is enough for their chats, so one reset is used
+		for n, c := range []struct {
+			words, model string
+			refused      int
+		}{
+			{"four of Claude", opus, 0},
+			{"four of Codex", gpt, 0},
+			{"four of Claude whose first claim is turned down", opus, 1},
+		} {
+			m := s.lab.machine(fmt.Sprintf("m%d", n))
+			m.up()
+			var all []*Account
+			for i := range 4 {
+				all = append(all, &Account{Name: fmt.Sprintf("a%d-%d", n, i), Codex: c.model == gpt, Week: 95, WeekRolls: hours(100 + float64(i)), Resets: []*Reset{reset(fmt.Sprintf("week_reset_%d", i), 500)}})
+			}
+			m.hold(all...)
+			s.mu.Lock()
+			s.burn, s.five, s.refusedClaims = 0.01, 5, c.refused
+			s.mu.Unlock()
+			var refused atomic.Int32
+			s.quietly(func() {
+				var chats []*Chat
+				for i, a := range all {
+					chats = append(chats, m.chat(fmt.Sprintf("m%d-s%d", n, i), c.model))
+					chats[i].pin = a.Name
+				}
+				for range 6 {
+					for _, chat := range chats {
+						chat.turn()
+					}
+					time.Sleep(4 * time.Minute)
+				}
+				for i, a := range all {
+					s.set(a.Name, func(a *Account) { a.Week = 100 })
+					chats[i].pin = ""
+				}
+				for range 6 {
+					var busy sync.WaitGroup
+					for _, chat := range chats {
+						busy.Go(func() {
+							if chat.turn().Code != 200 {
+								refused.Add(1)
+							}
+						})
+					}
+					busy.Wait()
+					time.Sleep(4 * time.Minute)
+				}
+			})
+			used := 0
+			for _, a := range all {
+				used += len(a.Resets[0].Claimed)
+			}
+			if used != 1 {
+				s.judge.broke(resetOnceNeverLapses, "%s run out in the same second: %d resets are used, and one week is enough", c.words, used)
+			}
+			s.say("%s run out in the same second: resets used %d, %d of 24 turns refused", c.words, used, refused.Load())
+			m.leaves()
 		}
 	}},
 	{"empty-accounts-hold-resets", virtual, func(s *Stage) {

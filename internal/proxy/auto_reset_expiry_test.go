@@ -375,6 +375,19 @@ func TestARefusedConsumeIsTriedAgainInTheLastHour(t *testing.T) {
 	}
 }
 
+// The credit that is about to end may be used by somebody else since the list was read.
+// OpenAI would then take the next one, which lasts for weeks, for an account with room.
+func TestTheLastHourUsesNoOtherCreditThanTheOneThatEnds(t *testing.T) {
+	f := expiringCodex(t, &codexClaimAccount{used: 60, resetAfter: 5 * 24 * 3600, credits: []accounts.RateLimitResetCredit{
+		autoResetTestCredit("credit-soon", 59*time.Minute), autoResetTestCredit("credit-late", 20*24*time.Hour)}})
+	f.set(heldCodex, func(a *codexClaimAccount) { a.credits[0].Status = "redeemed" })
+	f.passAt(0)
+	f.wantConsumes("after somebody else used the credit that ends", 0)
+	if reason := f.decision(heldCodex).Reason; !strings.Contains(reason, "not in the next") {
+		t.Errorf("the claim was not held back by the credit's end: %s", reason)
+	}
+}
+
 // autoResetUnsettledClaim says why key's last automatic claim is not settled,
 // read as a decision reads its latch, or "" when it is.
 func (s Server) autoResetUnsettledClaim(key string, readings map[autoResetMeter]autoResetReading) string {
