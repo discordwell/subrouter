@@ -129,4 +129,11 @@ func TestWhoGetsIntoAHostedServer(t *testing.T) {
 			now = now.Add(time.Minute)
 		}
 	}
+	// A key that Stack has taken back lets nobody in for long, though no token comes with the new one.
+	back := service.keys["key-2"]
+	service.keys = map[string]*ecdsa.PrivateKey{"key-3": newKey(t)}
+	now = now.Add(time.Hour)
+	if _, err := verifier.Verify(t.Context(), signed(t, back, fields{"alg": "ES256", "kid": "key-2"}, claims)); err == nil {
+		t.Error("a key that Stack took back an hour ago lets in")
+	}
 }
