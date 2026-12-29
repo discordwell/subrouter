@@ -17,7 +17,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/transcript"
@@ -181,7 +180,8 @@ func keys(calls []azureCall) (all []string) {
 const azureTurn = `{"model":"gpt-5.6-codex","session_id":"s","conversation_id":"c","thread_id":"t","store":false,"input":[]}`
 
 // A chat that no account can serve goes on at Azure and stays there, where its cache is now: over a restart too, which
-// once sent it back to OpenAI with reasoning that OpenAI cannot read. It leaves when it has been quiet for half an hour.
+// once sent it back to OpenAI with reasoning that OpenAI cannot read. When it leaves again is in the story
+// azure-goes-on-when-no-codex-account-can.
 func TestAChatOfASpentPoolGoesOnAtAzure(t *testing.T) {
 	t.Parallel()
 	pins := filepath.Join(t.TempDir(), "pins.json")
@@ -215,28 +215,23 @@ func TestAChatOfASpentPoolGoesOnAtAzure(t *testing.T) {
 	stage.turn(t, "/responses", strings.Replace(azureTurn, `"s"`, `"another"`, 1)) // which goes there beside it
 	stays("the next turn", stage)
 	stays("after a restart", newAzureStage(t, 2, fromPool, fromAzure, keepsPins))
+}
 
-	ends := func(at time.Time) {
-		t.Helper()
-		body, _ := json.Marshal(map[string]any{"codex\x00s": map[string]any{"endpoint": 0, "expires_at": at.UTC().Format(time.RFC3339)}})
-		if err := os.WriteFile(pins, body, 0o600); err != nil {
-			t.Fatal(err)
+// Each Azure resource has a cache of its own. So a chat stays with the one that answered it, also when its first one, which
+// had failed then, answers again.
+func TestAChatStaysAtTheAzureThatHasItsCache(t *testing.T) {
+	for n := range 6 { // the chats begin at either one
+		stage := newAzureStage(t, 1, poolSpent, once(saying(http.StatusInternalServerError, "text/plain", ""), fromAzure), func(s *Server) {
+			other := s.AzureCodex.Endpoints[0]
+			other.Name, other.APIKey = "other-azure", "other-azure-key"
+			s.AzureCodex.Endpoints = append(s.AzureCodex.Endpoints, other)
+		})
+		turn := strings.Replace(azureTurn, `"s"`, fmt.Sprintf(`"%d"`, n), 1)
+		_, _, _, first := stage.turn(t, "/responses", turn)
+		_, _, _, next := stage.turn(t, "/responses", turn)
+		if len(first) != 3 || len(next) != 1 || next[0].key != first[2].key {
+			t.Errorf("chat %d: asked %v, and then %v, want the one that answered", n, keys(first), keys(next))
 		}
-	}
-	ends(time.Now().Add(time.Minute))
-	stays("a minute before its time there is over", newAzureStage(t, 2, fromPool, fromAzure, keepsPins))
-	var pin map[string]struct {
-		Ends time.Time `json:"expires_at"`
-	}
-	if body, err := os.ReadFile(pins); err != nil || json.Unmarshal(body, &pin) != nil || time.Until(pin["codex\x00s"].Ends) < 10*time.Minute {
-		t.Errorf("a turn does not keep the chat there for longer: %s", body)
-	}
-	soon := time.Now().Add(2 * time.Second)
-	ends(soon)
-	stage = newAzureStage(t, 2, fromPool, fromAzure, keepsPins)
-	time.Sleep(time.Until(soon))
-	if _, got, _, _ := stage.turn(t, "/responses", azureTurn); !strings.Contains(got, "from the pool") {
-		t.Errorf("a chat that was quiet for long got %s", got)
 	}
 }
 
@@ -278,6 +273,9 @@ func TestWhoAnswersWhenThePoolFails(t *testing.T) {
 		{name: "a model that it is not to serve", accounts: 1, pool: poolSpent, body: model("gpt-5"), change: some, asked: 1},
 		{name: "a wrong key for Azure", accounts: 2, pool: poolSpent, azure: saying(http.StatusUnauthorized, "application/json", `{}`), asked: 2},
 		{name: "one try alone, as asked for", accounts: 2, pool: saying(http.StatusRequestTimeout, "text/plain", "too slow"), headers: []string{subrouterNoRetryHeader, "1"}, asked: 1},
+		// Azure would refuse it too, and be paid for that.
+		{name: "a 400 in the shape of a stream", accounts: 1, pool: saying(http.StatusBadRequest, "text/event-stream", "data: "+failed("quantum_flux_disruption")+"\n\n"), asked: 1},
+		{name: "the account that the caller names is spent", accounts: 2, pool: poolSpent, headers: []string{"X-Subrouter-Account-ID", "codex-account-0"}, asked: 1},
 		{name: "a compaction, which Azure does not know", accounts: 1, pool: poolSpent, path: "/responses/compact", asked: 1},
 		// One broken connection is no reason to pay and to leave the chat's cache (2026-12-28).
 		{name: "a connection breaks", accounts: 1, pool: once(breaksOff, fromPool), asked: 2},

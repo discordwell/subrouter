@@ -385,8 +385,11 @@ var keys = []Scenario{
 			m.leaves()
 		}
 	}},
+	// Azure costs money and the pool does not. So a chat goes there when no account can take it, a box's neither, and it comes
+	// back once its cache there has gone cold.
 	{"azure-goes-on-when-no-codex-account-can", virtual, func(s *Stage) {
-		m := s.lab.machine("mac", "SUBROUTER_AZURE_CODEX_ENDPOINT=https://"+azureAt+"/openai/v1", "SUBROUTER_AZURE_CODEX_API_KEY=azure-key")
+		azure := []string{"SUBROUTER_AZURE_CODEX_ENDPOINT=https://" + azureAt + "/openai/v1", "SUBROUTER_AZURE_CODEX_API_KEY=azure-key"}
+		m := s.lab.machine("mac", azure...)
 		m.up()
 		m.hold(&Account{Name: "c1", Codex: true, Week: 40})
 		v := vendor{door: "v1/responses", model: gpt}
@@ -396,5 +399,40 @@ var keys = []Scenario{
 		s.say("the next turn: %s", m.asksByKey(v, "x1"))
 		s.say("a new chat: %s", m.asksByKey(v, "x2"))
 		s.say("Azure was asked: %s", strings.Join(s.keys.asked, ", "))
+		s.set("c1", func(a *Account) { a.Week = 10 })
+		m.settle()
+		s.say("the account has room again, and Azure has the cache of the first chat: %s", m.asksByKey(v, "x1"))
+		s.say("a new chat: %s", m.asksByKey(v, "x3"))
+		s.mu.Lock()
+		s.keys.next = map[string]string{"azure-key": `500 {"error":{"message":"internal"}}`}
+		s.mu.Unlock()
+		s.say("Azure fails at a turn of the second chat: %s", m.asksByKey(v, "x2"))
+		s.say("and at the next one it is asked no more: %s", m.asksByKey(v, "x2"))
+		m.restart()
+		s.say("after a restart the first chat is answered by %s, and the second by %s", m.asksByKey(v, "x1"), m.asksByKey(v, "x2"))
+		for range 2 {
+			time.Sleep(25 * time.Minute)
+			s.say("25 minutes later the first chat goes on, and is answered by %s", m.asksByKey(v, "x1"))
+		}
+		time.Sleep(time.Hour)
+		s.say("after an hour without a turn it is answered by %s", m.asksByKey(v, "x1"))
+		var booked struct{ Requests int }
+		_, out := m.call("GET", "/_subrouter/azure-codex-cost", nil)
+		_ = json.Unmarshal(out, &booked)
+		s.say("of the %d times that Azure was asked, all but the one that failed are booked: %d", len(s.keys.asked), booked.Requests)
+
+		air, box := s.lab.machine("air", azure...), s.lab.machine("box").box()
+		air.up()
+		box.up()
+		c2 := &Account{Name: "c2", Codex: true, Week: 40}
+		box.hold(c2)
+		air.knows(box)
+		s.say("a laptop without a Codex account, and its box has one: %s", air.asksByKey(v, "y1"))
+		s.set("c2", func(a *Account) { a.Week = 100 })
+		box.settle()
+		time.Sleep(time.Minute)
+		s.say("the box's has nothing left either. Codex opens a socket, which Azure does not have, and by a 426 it asks again without one:")
+		air.chat("y2", gpt).socketTry("")
+		s.say("it is answered by %s", air.asksByKey(v, "y2"))
 	}},
 }
