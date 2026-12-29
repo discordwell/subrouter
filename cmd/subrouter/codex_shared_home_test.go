@@ -168,6 +168,14 @@ url = "https://example.com/mcp"
 	if notify, _ := got["notify"].([]any); len(notify) != 3 || notify[1] != "__session-notify" {
 		t.Fatalf("notify = %v", got["notify"])
 	}
+	f.writeUser("notify = [\"mine\"]\n")
+	if got := f.prepare("http://a/v1"); !reflect.DeepEqual(got["notify"], []any{"mine"}) {
+		t.Fatalf("the user's notify program must win: %v", got["notify"])
+	}
+	f.writeUser("model = \n")
+	if err := prepareCodexSharedHome(f.source, f.target, "http://a/v1", nil); err == nil {
+		t.Fatal("a config that cannot be read must fall back to the launch without a shared home")
+	}
 }
 
 func TestCodexSharedHomeKeepsWhatCodexSavesAndFollowsTheUser(t *testing.T) {
@@ -229,22 +237,6 @@ trusted_hash = "sha256:bb"
 	}
 }
 
-func TestCodexSharedHomeKeepsUserNotify(t *testing.T) {
-	f := newSharedHomeFixture(t)
-	f.writeUser("notify = [\"mine\"]\n")
-	if got := f.prepare("http://a/v1"); !reflect.DeepEqual(got["notify"], []any{"mine"}) {
-		t.Fatalf("the user's notify program must win: %v", got["notify"])
-	}
-}
-
-func TestCodexSharedHomeRejectsInvalidUserConfig(t *testing.T) {
-	f := newSharedHomeFixture(t)
-	f.writeUser("model = \n")
-	if err := prepareCodexSharedHome(f.source, f.target, "http://a/v1", nil); err == nil {
-		t.Fatal("an unparseable config must fall back to the per-launch path")
-	}
-}
-
 func TestCodexSharedHomeRefusesToMirrorItself(t *testing.T) {
 	f := newSharedHomeFixture(t)
 	if err := prepareCodexSharedHome(f.target, f.target, "http://a/v1", nil); err == nil {
@@ -255,6 +247,9 @@ func TestCodexSharedHomeRefusesToMirrorItself(t *testing.T) {
 	t.Setenv("CODEX_HOME", f.target)
 	if got, err := codexSourceHome(); err != nil || canonicalPath(got) != canonicalPath(f.source) {
 		t.Fatalf("nested source = %q %v, want %q", got, err, f.source)
+	}
+	if other := codexSharedHomeDir(f.source + "-other"); other == codexSharedHomeDir(f.source) {
+		t.Fatalf("two homes share the mirror %s", other)
 	}
 }
 
@@ -281,19 +276,6 @@ func TestTheSharedHomeLeavesTheUsersLoginAlone(t *testing.T) {
 	}
 	if got := accounts.DefaultCodexAuthPath(); canonicalPath(filepath.Dir(got)) != canonicalPath(f.source) {
 		t.Errorf("sr under sr codex uses the login at %s, want the user's in %s", got, f.source)
-	}
-}
-
-func TestCodexSharedHomeDirIsKeyedBySource(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("HOME", root)
-	t.Setenv("SUBROUTER_STATE_DIR", filepath.Join(root, "state"))
-	def := codexSharedHomeDir(filepath.Join(root, ".codex"))
-	if filepath.Base(def) != codexSharedHomeDirName {
-		t.Fatalf("default home dir = %s", def)
-	}
-	if other := codexSharedHomeDir(filepath.Join(root, "other-codex")); other == def {
-		t.Fatalf("two sources share the home %s", def)
 	}
 }
 

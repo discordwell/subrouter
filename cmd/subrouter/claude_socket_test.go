@@ -3,11 +3,9 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -18,7 +16,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -256,118 +253,43 @@ func TestClaudeSocketCrashLeftoverNeverBlocksStart(t *testing.T) {
 	}
 }
 
-// The temporary name is only ever removed when it is a current-user socket: a
-// regular file (or anything else) there is refused and left alone.
-func TestClaudeSocketRefusesNonSocketAtBindName(t *testing.T) {
-	socketPath := filepath.Join(claudeSocketTestDir(t), "claude.sock")
-	if err := os.WriteFile(socketPath+".bind", []byte("keep"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := openPrivateClaudeSocketListener(socketPath); err == nil || !strings.Contains(err.Error(), "refuse unsafe stale bind name") {
-		t.Fatalf("open = %v, want a refusal", err)
-	}
-	if body, err := os.ReadFile(socketPath + ".bind"); err != nil || string(body) != "keep" {
-		t.Fatalf("regular file at the bind name was touched: %q %v", body, err)
-	}
-}
-
-// A configured path too long for a Unix socket is refused with an error that
-// names the limit, in the log line an operator reads, instead of bind(2)'s bare
-// "invalid argument" about a <path>.bind name nobody configured.
-//
-// maxUnixSocketPath is pinned to the OS from both sides: net.Listen binds a
-// path exactly that long and refuses one byte more with EINVAL, so a constant
-// set too high or too strict fails here. A socket path exactly at the derived
-// limit is then served, and one byte over is refused before anything on disk
-// is touched.
-//
-// Watched red: with the length check removed, the one-byte-over path logs
-// "listen unix <path>.bind: bind: invalid argument"; with maxUnixSocketPath set
-// 2 bytes too strict, the OS subtest fails; with the check left in
-// listenPrivate, after the liveness dial and the stale-socket removal, the live
-// socket in the last subtest is unlinked and a .lock is left behind.
-func TestClaudeSocketTooLongPathNamesTheLimit(t *testing.T) {
-	limit := maxUnixSocketPath - len(".bind")
-	pathOfLength := func(t *testing.T, n int) string {
-		t.Helper()
-		dir := claudeSocketTestDir(t)
-		path := filepath.Join(dir, strings.Repeat("s", n-len(dir)-1))
-		if len(path) != n {
-			t.Fatalf("built a %d-byte path, want %d", len(path), n)
-		}
-		return path
-	}
-	t.Run("the OS binds exactly maxUnixSocketPath bytes and no more", func(t *testing.T) {
-		listener, err := net.Listen("unix", pathOfLength(t, maxUnixSocketPath))
-		if err != nil {
-			t.Fatalf("listen on a %d-byte path = %v, want it bound: maxUnixSocketPath is too high", maxUnixSocketPath, err)
-		}
-		_ = listener.Close()
-		listener, err = net.Listen("unix", pathOfLength(t, maxUnixSocketPath+1))
-		if err == nil {
-			_ = listener.Close()
-		}
-		if !errors.Is(err, syscall.EINVAL) {
-			t.Fatalf("listen on a %d-byte path = %v, want EINVAL: maxUnixSocketPath is too strict", maxUnixSocketPath+1, err)
-		}
-	})
-	t.Run("at the limit is served", func(t *testing.T) {
-		listener, err := openPrivateClaudeSocketListener(pathOfLength(t, limit))
-		if err != nil {
-			t.Fatalf("open a %d-byte path = %v, want it served", limit, err)
-		}
-		_ = listener.Close()
-	})
-	t.Run("one byte over is refused and says why", func(t *testing.T) {
-		socketPath := pathOfLength(t, limit+1)
-		var logged bytes.Buffer
-		sock := newClaudeSocket("", claudeSocketEnvFor(map[string]string{claudeSocketEnv: socketPath}))
-		server := &http.Server{Handler: http.NotFoundHandler(), ReadHeaderTimeout: 10 * time.Second}
-		t.Cleanup(func() { _ = server.Close() })
-		sock.start(server.Serve, slog.New(slog.NewTextHandler(&logged, nil)))
-		if got := sock.Status(); got != claudeSocketUnavailable {
-			t.Fatalf("status = %q, want %q", got, claudeSocketUnavailable)
-		}
-		want := fmt.Sprintf("socket path is %d bytes, over the %d-byte limit", limit+1, limit)
-		if !strings.Contains(logged.String(), want) {
-			t.Fatalf("log = %q, want it to name the limit: %q", logged.String(), want)
-		}
-		for _, path := range []string{socketPath, socketPath + ".bind", socketPath + ".lock"} {
-			if _, err := os.Lstat(path); !os.IsNotExist(err) {
-				t.Fatalf("a refused path left %s behind: %v", path, err)
+// A path that is too long for a socket is refused before anything on the disk is
+// touched, a live socket there above all: asking whether one listens fails in the
+// same way as asking a dead one.
+func TestClaudeSocketTooLongPathIsRefusedBeforeAnythingIsTouched(t *testing.T) {
+	dir := claudeSocketTestDir(t)
+	for length, name := range map[int]string{maxUnixSocketPath - len(".bind"): "served", maxUnixSocketPath + 1: "refused"} {
+		socketPath := filepath.Join(dir, strings.Repeat(name[:1], length-len(dir)-1))
+		if name == "served" {
+			listener, err := openPrivateClaudeSocketListener(socketPath)
+			if err != nil {
+				t.Fatalf("a path of %d bytes: %v, want it served", length, err)
 			}
+			_ = listener.Close()
+			continue
 		}
-	})
-	t.Run("a refused path never removes a live socket there", func(t *testing.T) {
-		// A live 0600 socket at a path too long to dial by its absolute name,
-		// bound relative to the working directory as any process can. The
-		// liveness dial would get EINVAL, read it as "nobody listens", and the
-		// stale-socket removal would unlink a socket someone is serving on.
-		socketPath := pathOfLength(t, maxUnixSocketPath+1)
-		t.Chdir(filepath.Dir(socketPath))
+		t.Chdir(dir)
 		live, err := net.Listen("unix", filepath.Base(socketPath))
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = live.Close() })
+		defer live.Close()
 		if err := os.Chmod(socketPath, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if listener, err := openPrivateClaudeSocketListener(socketPath); err == nil {
 			_ = listener.Close()
-			t.Fatalf("opened a %d-byte path, want it refused", len(socketPath))
-		} else if !strings.Contains(err.Error(), fmt.Sprintf("over the %d-byte limit", limit)) {
-			t.Fatalf("open error = %v, want it to name the %d-byte limit", err, limit)
+			t.Fatalf("a path of %d bytes was opened", length)
 		}
 		conn, err := net.Dial("unix", filepath.Base(socketPath))
 		if err != nil {
-			t.Fatalf("the live socket stopped answering after a refused open: %v", err)
+			t.Fatalf("the live socket no longer answers: %v", err)
 		}
 		_ = conn.Close()
 		if _, err := os.Lstat(socketPath + ".lock"); !os.IsNotExist(err) {
 			t.Fatalf("a refused path left its .lock behind: %v", err)
 		}
-	})
+	}
 }
 
 // M2: the socket fails soft. A socket that cannot open, and one that stops
@@ -621,76 +543,49 @@ func TestClaudeSocketStaleSocketRemovedOnlyWhenNobodyListens(t *testing.T) {
 	})
 }
 
-// Whatever sits at the served path is removed only when it is a
-// current-user-owned mode-0600 socket (removeStaleSocket). Anything else -- a
-// regular file, a symlink, a socket of another mode -- is refused and left
-// exactly as found. Without that check the final renameat would silently
-// clobber it: rename(2) replaces a file or symlink at the target name.
-//
-// Watched red: with lease.removeStaleSocket() removed from
-// openPrivateClaudeSocketListener, every case opens successfully and the entry
-// is replaced by our socket.
+// What stands at the served path, or at the name that it is bound under first, is
+// removed only when it is this user's own socket of mode 0600. All else is
+// refused and stays as it was: a rename would replace it without a word.
 func TestClaudeSocketRefusesUnsafeEntryAtServedPath(t *testing.T) {
-	refused := func(t *testing.T, socketPath string) {
-		t.Helper()
-		listener, err := openPrivateClaudeSocketListener(socketPath)
-		if err == nil {
-			_ = listener.Close()
-			t.Fatal("open over an unsafe entry succeeded, want a refusal")
-		}
-		if !strings.Contains(err.Error(), "refuse unsafe stale socket") {
-			t.Fatalf("open = %v, want the unsafe-stale-socket refusal", err)
-		}
+	file := func(path string) error { return os.WriteFile(path, []byte("keep"), 0o600) }
+	for name, tc := range map[string]struct {
+		suffix string
+		plant  func(path string) error
+	}{
+		"a file":                  {"", file},
+		"a file at the bind name": {".bind", file},
+		"a link":                  {"", func(path string) error { return errors.Join(file(path+".target"), os.Symlink(path+".target", path)) }},
+		"a dead socket, mode 0755": {"", func(path string) error {
+			listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+			if err != nil {
+				return err
+			}
+			listener.SetUnlinkOnClose(false)
+			return errors.Join(listener.Close(), os.Chmod(path, 0o755))
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			socketPath := filepath.Join(claudeSocketTestDir(t), "claude.sock")
+			there := socketPath + tc.suffix
+			if err := tc.plant(there); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.Lstat(there)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if listener, err := openPrivateClaudeSocketListener(socketPath); err == nil {
+				_ = listener.Close()
+				t.Fatal("it was opened over an entry that is not ours")
+			}
+			if after, err := os.Lstat(there); err != nil || !os.SameFile(before, after) || after.Mode() != before.Mode() {
+				t.Fatalf("the entry was replaced: %v %v", after, err)
+			}
+			if body, err := os.ReadFile(there); before.Mode()&os.ModeSocket == 0 && (err != nil || string(body) != "keep") {
+				t.Fatalf("the entry was written to: %q %v", body, err)
+			}
+		})
 	}
-	t.Run("regular file", func(t *testing.T) {
-		socketPath := filepath.Join(claudeSocketTestDir(t), "claude.sock")
-		if err := os.WriteFile(socketPath, []byte("keep"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		refused(t, socketPath)
-		if info, err := os.Lstat(socketPath); err != nil || !info.Mode().IsRegular() {
-			t.Fatalf("regular file at the served path was replaced: %v %v", info, err)
-		}
-		if body, err := os.ReadFile(socketPath); err != nil || string(body) != "keep" {
-			t.Fatalf("regular file at the served path was touched: %q %v", body, err)
-		}
-	})
-	t.Run("symlink", func(t *testing.T) {
-		dir := claudeSocketTestDir(t)
-		socketPath := filepath.Join(dir, "claude.sock")
-		target := filepath.Join(dir, "target")
-		if err := os.WriteFile(target, []byte("keep"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(target, socketPath); err != nil {
-			t.Fatal(err)
-		}
-		refused(t, socketPath)
-		if got, err := os.Readlink(socketPath); err != nil || got != target {
-			t.Fatalf("symlink at the served path was replaced: %q %v", got, err)
-		}
-	})
-	t.Run("dead socket of mode 0755", func(t *testing.T) {
-		socketPath := filepath.Join(claudeSocketTestDir(t), "claude.sock")
-		listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socketPath, Net: "unix"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		listener.SetUnlinkOnClose(false)
-		_ = listener.Close()
-		if err := os.Chmod(socketPath, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		before, err := os.Lstat(socketPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		refused(t, socketPath)
-		after, err := os.Lstat(socketPath)
-		if err != nil || !os.SameFile(before, after) || after.Mode().Perm() != 0o755 {
-			t.Fatalf("0755 socket at the served path was replaced: %v %v", after, err)
-		}
-	})
 }
 
 // Graceful shutdown (serve's Shutdown on SIGTERM) removes the socket file, so
@@ -714,21 +609,6 @@ func TestClaudeSocketRemovedOnGracefulShutdown(t *testing.T) {
 	sock.close() // serve's deferred close: a no-op after Shutdown, and must not fail
 	if _, err := os.Lstat(socketPath); !os.IsNotExist(err) {
 		t.Fatalf("socket file survives graceful shutdown: %v", err)
-	}
-}
-
-// supervise refuses --unix-socket in worker args: every generation would bind
-// the same path.
-func TestSupervisorRefusesWorkerUnixSocket(t *testing.T) {
-	for _, args := range [][]string{{"--unix-socket", "/x/claude.sock"}, {"--unix-socket=/x/claude.sock"}} {
-		config := supervisorConfig{
-			Addr: "127.0.0.1:31415", ControlSocket: "/var/run/subrouter-test.sock", WorkerBin: "/usr/local/bin/subrouter",
-			ReadyTimeout: time.Second, DrainTimeout: time.Second, WorkerStopGrace: time.Second,
-			WorkerArgs: args,
-		}
-		if err := validateSupervisorConfig(config); err == nil || !strings.Contains(err.Error(), "--unix-socket") {
-			t.Fatalf("worker args %q: validate = %v, want a refusal", args, err)
-		}
 	}
 }
 

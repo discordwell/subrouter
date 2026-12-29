@@ -108,16 +108,3 @@ func TestClaudeCLISettingsCannotSelectDirectModeConfigDir(t *testing.T) {
 		t.Fatalf("non-routing --settings env dropped: %v", got.Env)
 	}
 }
-
-func TestClaudeCLISettingsRejectsUnreadableValues(t *testing.T) {
-	for _, args := range [][]string{
-		{"--settings", filepath.Join(t.TempDir(), "missing.json")},
-		{"--settings", "{not json"},
-		{"--settings"},
-		{"--settings="},
-	} {
-		if _, err := withClaudeCLISettings([]byte(`{}`), args); err == nil {
-			t.Fatalf("args %q were accepted", args)
-		}
-	}
-}

@@ -112,13 +112,11 @@ func TestSrClaudeUnixSocketLaunchesFirstPartyOverTheSocket(t *testing.T) {
 	}
 }
 
-// A socket that does not answer (the daemon runs without it, an old binary, a
-// stale file) must never be launched against: Claude Code would hang silently.
-// The launch is today's TCP launch to the same daemon, with a warning.
-//
-// Watched red: with claudeSocketUsable returning "" unconditionally, the child
-// is launched with ANTHROPIC_UNIX_SOCKET naming the dead path.
-func TestSrClaudeUnixSocketFallsBackToTCPWhenTheSocketDoesNotAnswer(t *testing.T) {
+// A socket that cannot be used is never launched against, or Claude Code would
+// hang without a word: one that nobody answers, and one of a daemon that asks for
+// a token, which cannot be sent there. The launch goes to that daemon over TCP,
+// and says so.
+func TestSrClaudeUnixSocketFallsBackToTCPWhenItCannotBeUsed(t *testing.T) {
 	dead := filepath.Join(claudeSocketTestDir(t), "claude.sock")
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: dead, Net: "unix"})
 	if err != nil {
@@ -126,38 +124,22 @@ func TestSrClaudeUnixSocketFallsBackToTCPWhenTheSocketDoesNotAnswer(t *testing.T
 	}
 	listener.SetUnlinkOnClose(false)
 	_ = listener.Close() // the file stays; nothing listens
-	for name, socket := range map[string]string{"dead socket": dead, "missing path": dead + ".missing"} {
+	for name, tc := range map[string]struct{ socket, token, why string }{
+		"dead socket":  {dead, "", "does not answer"},
+		"missing path": {dead + ".missing", "", "does not answer"},
+		"a token":      {servedClaudeSocket(t), "real-local-proxy-token", "enforces a proxy token"},
+	} {
 		t.Run(name, func(t *testing.T) {
-			env, overlay, warning := recordedSocketLaunch(t, socket, "")
-			if !strings.Contains(warning, "does not answer") || !strings.Contains(warning, "over TCP") {
-				t.Fatalf("fallback warning = %q", warning)
+			env, overlay, warning := recordedSocketLaunch(t, tc.socket, tc.token)
+			if !strings.Contains(warning, tc.why) || !strings.Contains(warning, "over TCP") {
+				t.Errorf("fallback warning = %q", warning)
 			}
-			if _, ok := socketEnvValue(t, env, "ANTHROPIC_UNIX_SOCKET"); ok {
-				t.Fatalf("fallback child still names a socket")
+			if _, ok := socketEnvValue(t, env, "ANTHROPIC_UNIX_SOCKET"); ok || overlay["CLAUDE_CODE_OAUTH_TOKEN"] != "" {
+				t.Error("fallback child still names a socket")
 			}
-			if got := overlay["ANTHROPIC_BASE_URL"]; !strings.HasPrefix(got, "http://127.0.0.1:31415") {
-				t.Fatalf("fallback base URL = %q, want the local TCP daemon", got)
-			}
-			if overlay["CLAUDE_CODE_OAUTH_TOKEN"] != "" {
-				t.Fatalf("fallback is not today's TCP route: %v", overlay)
+			if got := overlay["ANTHROPIC_BASE_URL"]; !strings.HasPrefix(got, "http://127.0.0.1:31415") || tc.token != "" && overlay["ANTHROPIC_AUTH_TOKEN"] != tc.token {
+				t.Errorf("fallback base URL = %q, token %q", got, overlay["ANTHROPIC_AUTH_TOKEN"])
 			}
 		})
-	}
-}
-
-// A daemon that enforces a proxy token may or may not exempt loopback peers,
-// and sr cannot see which, so socket mode (which can only send the
-// placeholder) is not attempted even though the socket is healthy.
-func TestSrClaudeUnixSocketFallsBackWhenTheDaemonEnforcesAToken(t *testing.T) {
-	socket := servedClaudeSocket(t)
-	env, overlay, warning := recordedSocketLaunch(t, socket, "real-local-proxy-token")
-	if !strings.Contains(warning, "enforces a proxy token") {
-		t.Fatalf("warning = %q", warning)
-	}
-	if _, ok := socketEnvValue(t, env, "ANTHROPIC_UNIX_SOCKET"); ok {
-		t.Fatal("token-enforcing launch used the socket")
-	}
-	if overlay["ANTHROPIC_AUTH_TOKEN"] != "real-local-proxy-token" {
-		t.Fatalf("fallback lost the proxy token: %v", overlay)
 	}
 }

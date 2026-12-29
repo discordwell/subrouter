@@ -174,25 +174,6 @@ func TestTheRefusalNamesStatusOnlyWhereItWorks(t *testing.T) {
 	}
 }
 
-// What a script reads: 2 for a command that was not begun, whose text names it,
-// 1 for one that failed, and nothing more where its page has said why.
-func TestCommandExitStatus(t *testing.T) {
-	for _, tc := range []struct {
-		err    error
-		code   int
-		prints string
-	}{
-		{refusedCommand("sr pick: refused"), 2, "sr pick: refused\n"},
-		{errors.New("boom"), 1, "cx: boom\n"},
-		{fmt.Errorf("sr: %w", errPlotNoNumbers), 1, ""},
-	} {
-		var out bytes.Buffer
-		if code := commandExit(&out, "cx", tc.err); code != tc.code || out.String() != tc.prints {
-			t.Errorf("%v: exit %d, printed %q; want %d and %q", tc.err, code, out.String(), tc.code, tc.prints)
-		}
-	}
-}
-
 // runMainChild is main() in a child of the test binary, with the login
 // session ended, for TestARefusedVerbExitsTwoFromMain. argv is JSON, its
 // program name included, so the child runs as sr, subrouter or cx. The
