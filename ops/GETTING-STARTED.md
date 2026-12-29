@@ -51,7 +51,7 @@ curl -fsS http://127.0.0.1:31415/_subrouter/health
 
 The JSON answer includes `"ok": true`.
 
-We use `install-daemon` and not `sr setup`. `sr setup` also gives the daemon a token, which the `claude-route` launches we set up below do not carry, so their requests get `401 unauthorized`. It can also write the daemon's address into the clients' own config files, which override `claude-route`. [OPERATING.md](OPERATING.md) has the fix if you already ran it.
+We use `install-daemon` and not `sr setup`. `sr setup` is for whoever does without `claude-route`: it writes the daemon's address into the clients' own config files, which override the `claude-route` that we set up below. [OPERATING.md](OPERATING.md) has the fix if you already ran it.
 
 ## Put the tools on your PATH
 

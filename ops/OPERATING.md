@@ -292,11 +292,11 @@ These commands change state that every running client depends on, or spend somet
 |---|---|---|
 | bare `sr` | Ends at a `Switch to (#):` prompt. A digit and Enter switch your active account. | `sr status`. |
 | `sr switch`, `sr g`, `sr gui`, `sr pick`, or the prompt's digit, on a Codex pool account | Exports that pool login into `~/.codex/auth.json`, which takes the record out of serving (§23). When `~/.codex` held another pool account's login, the switch first copies it into that account's record, unless that record's own login is newer, which takes that one out too. The switch prints a line for each record that stopped serving, the copied-over one even when the switch is then refused, unless this machine's daemon serves another account store or the CLI cannot tell (§136). | Leave pool accounts in the pool. Give a demoted one its own login with the `sr codex add <email>` its line names, or run `sr codex migrate-isolation` for several. |
-| `sr setup` | Installs the daemon, mints a proxy token, and can point Claude Code and Codex at the daemon in their config files. Those files override `claude-route`, and the `claude-route` launches they do not override get 401. | `install-daemon` and `claude-route`. See [Fix 401s after `sr setup`](#fix-401s-after-sr-setup). |
+| `sr setup` | Lists what the machine lacks and asks once. Then it installs the daemon, and writes its address into the config files of Claude Code and Codex when each has answered through it. Those files override `claude-route`. A client that is a `claude-route` shim on your `PATH` stays as it is. | `install-daemon` and `claude-route`. See [Fix 401s after `sr setup`](#fix-401s-after-sr-setup). |
 | `sr storage`, `sr login`, `sr logout` | Rewrite `cloud.json` or the Codex config that clients read. | Run them in an isolated home first (below). |
 | `subrouter serve` by hand | Starts a second daemon against the same store. | `deploy-laptop.sh`. |
 | `sr daemon restart`, `sr daemon stop` | Restart or boot out the LaunchAgent outside `deploy-laptop.sh`'s lock, route checks, and rollback. On a supervised job, a restart also closes the port and the Claude socket. | `deploy-laptop.sh`, with `--restart-supervisor` when the supervisor itself must restart. |
-| `sr cleanup --purge --yes` | Removes the daemon and deletes every local credential. Each account then needs a new browser login. | `sr cleanup --yes` keeps the credentials. |
+| `sr cleanup --purge --yes` | Gives Claude Code and Codex their own way back, removes the daemon and deletes the whole state folder: every login, the settings and the records. Each account then needs a new browser login. | `sr cleanup --yes` keeps the folder. |
 | `sr claude add <name>` | Stores a one-year setup token with no refresh token. A new name one character from an existing Claude account, the laptop's or a server's, asks `Did you mean "<existing>"? [Y/n]` first, and refuses without a terminal. A name that differs from a server's account only in letter case asks the same, after the line `"<name>" differs only in letter case from "<existing>", a Claude account on server <server>.` `--new` says the name is new and skips the question. | `sr claude addr <name>` for a browser login. |
 | `sr claude reset`, `sr codex reset`, `sr reset <email>` | Spend a saved reset. | See [Saved resets](#saved-resets). |
 | `codex login` or `codex logout` with `CODEX_HOME` set to a pool store | Replaces or ends that account's login chain. | `sr codex login` and `sr codex logout` run on your own `~/.codex`. |
@@ -434,7 +434,7 @@ To set it, run `sr config set accounts.<account>.pinned_only true`, and it count
 
 ### Fix 401s after `sr setup`
 
-On a machine without a `config.json`, `sr setup` begins one with a `token`, and the daemon then refuses any request without it. The `claude-route` launches send a placeholder, so each one gets `401 unauthorized`. Setup can also write the daemon's address into each client's config file, which takes the route away from `claude-route`. To give it back, quit every Claude Code and Codex session, then:
+Until 2026-12-29 `sr setup` gave a new machine a `token`, and the daemon then refuses any request without it. The `claude-route` launches send a placeholder, so each one gets `401 unauthorized`. Setup also writes the daemon's address into each client's config file, which takes the route away from `claude-route`. `sr cleanup --yes` puts both files back as they were and removes the daemon, which `install-daemon` installs again. To keep the daemon, quit every Claude Code and Codex session, then:
 
 1. Run `claude-route status`. If its `settings:` line reads `route keys in` and names `~/.claude/settings.json`, setup wrote the daemon's TCP address and the token into that file's `env`. Claude Code applies that `env` over the environment `claude-route` sets. Every launch then follows the file, and a route word such as `claude local` refuses with `can't be honoured` and exits 2. Remove `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, and `ANTHROPIC_CUSTOM_HEADERS` from that `env`. Remove all three, because `claude-route` counts each one as a route.
 2. If `~/.codex/config.toml` sets `openai_base_url` or `chatgpt_base_url`, setup pointed Codex at the daemon, and `codex local` still goes there. Remove those two keys and the two `experimental_realtime_*_base_url` keys.
@@ -448,7 +448,7 @@ Stop that Claude Code before you move the profile ([Move accounts to the box](#m
 
 ### Point clients with sr setup instead
 
-If you do not want the shims, `sr setup --storage local` writes the daemon's TCP address and proxy token into `~/.claude/settings.json`, and writes the four Codex base-URL keys into `~/.codex/config.toml`. Claude Code over TCP does not get the first-party features of the socket. A running client can read the changed files mid-session, so run it with no client open. `sr setup --plan` previews the change, and `sr doctor` checks the result.
+If you do not want the shims, run `sr setup`. Each client has to answer once through the daemon. Then setup writes the daemon's TCP address into `~/.claude/settings.json`, and the four Codex base-URL keys into `~/.codex/config.toml`. Claude Code over TCP does not get the first-party features of the socket. An open Claude Code goes over with its next message, and an open Codex when you start it again. `sr setup --plan` prints the list and changes nothing, `sr doctor` checks the result, and `sr cleanup` puts both files back.
 
 ## Deploy and roll back the laptop
 
@@ -865,7 +865,7 @@ When a claim's record has a reading before and after it, the daemon compares it 
 | `~/.subrouter/agents/` | The runs of `sr agent`: each one's settings, briefs, event streams and results (§144). |
 | `~/.subrouter/transitions/` | Logs of deploy, activation, and rollback runs. |
 | `~/.claude-route/` | The shims, the mode files, and `claude-route`'s launch log. |
-| `~/.config/subrouter/cloud.json` | Written by `sr setup`. It holds the proxy token. |
+| `~/.config/subrouter/cloud.json` | Written by `sr login` and `sr storage`: the login to cmux.com, and where logins are kept. Most machines have none. |
 | `~/Library/Logs/subrouter.err.log` | The daemon log, with rotated copies `.1` to `.3`. |
 | `~/.subrouter/codex-credits.json` | The saved credits of each Codex account as last listed, with their dates (§91.1). Without it each list is read once more. |
 | `~/.subrouter/usage-history.jsonl` | The daemon's own meter readings and reset claims, 35 days, at most 32 MiB (§92). |
@@ -900,7 +900,7 @@ All are on `127.0.0.1:31415`, where they answer loopback with no token, and on `
 
 A machine has its settings in one file, `config.json` in the state folder (mode 0600). A machine without one runs with the default of each.
 
-Until December 2026 the settings stood in the environment and flags of the service, `worker-config.json`, `cloud.json`, `admission.json`, a peers file and `servers.json`. Nothing there is read any more. The daemon names in its log what still says something, and on a machine without `config.json` it does not start then, nor does `sr` begin the file: `sr config import --write` of the build before this one moves the settings. It leaves the old places as they are, so going back needs nothing but that build.
+Until December 2026 the settings stood in the environment and flags of the service, `worker-config.json`, `cloud.json`, `admission.json`, a peers file and `servers.json`. A machine without `config.json` gets one from them, once, from whoever comes first: the daemon at its start, an install, or a command that changes a setting. After that nothing there is read. What has no place in the file, such as a box or a shared token, is named in the daemon's log or by the command, and `install-daemon --dry-run` names it beforehand. An address that other machines reach serves this machine alone until there is an administrator's token. The old places stay as they are, so going back needs nothing but the build of before.
 
 `sr config` shows every setting, its value, and where it comes from. `sr config set <key> <value>` and `sr config unset <key>` change the file, and `sr box` its boxes. A setting whose key has an account in it is written `accounts.<name>.keep`.
 

@@ -81,9 +81,9 @@ an ad-hoc signature has no Team ID and cannot satisfy the constraint.
 exits, bounded by `--shutdown-timeout` (default 10 minutes). In this fork that
 covers the public listener and the websocket turns in flight too; an
 idle websocket is not waited for (`ops/PATCHES.md` §38). launchd is the
-shorter fuse. Without an explicit `ExitTimeOut` in the direct `install-daemon`
-plist, the escalation timeout is system-defined and may be shorter than
-`--shutdown-timeout`; a stream still running when launchd escalates is cut, and
+shorter fuse. The plist of `install-daemon` gives it two minutes
+(`ExitTimeOut`), and one without that key five seconds;
+a stream still running when launchd escalates is cut, and
 `ThrottleInterval` delays the restart by its value. Sticky session assignments
 survive, because the session store is read back from its file at startup; the
 scheduler's exhaustion marks do not, since they are in-memory only.
