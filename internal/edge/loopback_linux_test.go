@@ -36,5 +36,12 @@ func loopback() error {
 	if err := second.SetInet4Addr(net.ParseIP(lan).To4()); err != nil {
 		return err
 	}
-	return unix.IoctlIfreq(fd, unix.SIOCSIFADDR, second)
+	if err := unix.IoctlIfreq(fd, unix.SIOCSIFADDR, second); err != nil {
+		return err
+	}
+	// That one address and no other: a whole network of them would answer for hosts that have to be out of reach.
+	if err := second.SetInet4Addr([]byte{255, 255, 255, 255}); err != nil {
+		return err
+	}
+	return unix.IoctlIfreq(fd, unix.SIOCSIFNETMASK, second)
 }
