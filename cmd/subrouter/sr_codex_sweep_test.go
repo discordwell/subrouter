@@ -11,41 +11,6 @@ import (
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
-// The pin of a Codex add is the address itself (PATCHES §136). A display form
-// such as `Alice <a@example.com>` passed the shape check, the browser login
-// ran, and only then was the login refused as "expected Alice
-// <a@example.com>". It is refused before any login, naming the address.
-func TestCodexAddPinIsABareAddress(t *testing.T) {
-	for _, args := range [][]string{
-		{"codex", "add", "<a@example.com>"},
-		{"codex", "add", "Alice <a@example.com>"},
-		{"add", "codex", "--email", "<a@example.com>"},
-		{"codex", "add", "--email=Alice <a@example.com>"},
-	} {
-		m := newGrammarMachine(t)
-		_, err := m.run("sr", args...)
-		typed := args[len(args)-1]
-		typed = strings.TrimPrefix(typed, "--email=")
-		want := "\"" + typed + "\" is not a bare email; give the address alone: a@example.com"
-		if err == nil || !strings.HasSuffix(err.Error(), want) {
-			t.Errorf("sr %q: %v\nwant %s", args, err, want)
-		}
-		if runs := m.codexInvocations(); len(runs) > 0 {
-			t.Errorf("sr %q started a login: %v", args, runs)
-		}
-	}
-
-	// A server add parses with the same function.
-	runner, fake, box := newCodexBoxMachine(t, "a@example.com")
-	err := runner.run(context.Background(), []string{"codex", "add", "Alice <a@example.com>"})
-	if err == nil || !strings.Contains(err.Error(), "is not a bare email") {
-		t.Errorf("server add of a display form: %v", err)
-	}
-	if fake.hasCommand("codex", "login") || box.imported() {
-		t.Error("the server add started a login or uploaded")
-	}
-}
-
 // `sr add <email>` names no provider. With a server selected it answers as it
 // does on this machine's pool, naming the Codex add that takes the email, and
 // a word that is no provider gets the usage error it got before PATCHES §136,
@@ -56,7 +21,8 @@ func TestAddWithoutAProviderWordAnswersAlikeEverywhere(t *testing.T) {
 	m := newGrammarMachine(t)
 	// An option before the email does not change the answer: the pool read
 	// the option as the provider word and named the bare `sr add codex`.
-	for _, args := range [][]string{{"add", "fresh@example.com"}, {"add", "--device-auth", "fresh@example.com"}} {
+	for _, args := range [][]string{{"add", "fresh@example.com"}, {"add", "--device-auth", "fresh@example.com"}, {"add", "--email", "fresh@example.com"},
+		{"add", "--email=fresh@example.com"}, {"add", "--device-auth", "--email", "fresh@example.com"}} {
 		if _, err := m.run("sr", args...); err == nil || err.Error() != want {
 			t.Errorf("sr %s on this machine's pool: %v\nwant %s", strings.Join(args, " "), err, want)
 		}
@@ -93,50 +59,12 @@ func TestAddWithoutAProviderWordAnswersAlikeEverywhere(t *testing.T) {
 	}
 }
 
-// `sr add --email <email>` with no provider word, on this machine's pool,
-// answers as `sr add <email>` does (PATCHES §136). It answered `unknown
-// provider "--email"` and named no Codex add.
-func TestAddWithOnlyAnEmailOptionNamesTheCodexAdd(t *testing.T) {
-	const want = "unknown provider \"fresh@example.com\"; a Codex account is added with 'sr codex add fresh@example.com'"
-	m := newGrammarMachine(t)
-	for _, args := range [][]string{
-		{"add", "--email", "fresh@example.com"},
-		{"add", "--email=fresh@example.com"},
-		{"add", "--device-auth", "--email", "fresh@example.com"},
-	} {
-		if _, err := m.run("sr", args...); err == nil || err.Error() != want {
-			t.Errorf("sr %s on this machine's pool: %v\nwant %s", strings.Join(args, " "), err, want)
-		}
-	}
-	if runs := m.codexInvocations(); len(runs) > 0 {
-		t.Errorf("sr add --email <email> started a login: %v", runs)
-	}
-}
-
-// An add prints only a plan tier it read (PATCHES §136). Its plan is the
-// login token's chatgpt_plan_type claim, and the one recorded reading of that
-// claim on a Pro account is "pro" on an account billed $200 (§113.2), so
-// "pro" cannot tell Pro 100 from Pro 200 from Pro 500: the add says "Pro".
-// It said "Pro 200", the status table's label for the usage answer's "pro". A
-// claim that reads "unknown" is left out, as an absent one is.
+// An add prints only a tier that the login names: "pro" is on every Pro account,
+// at any price, so it is "Pro" and not the table's "Pro 200".
 func TestCodexAddPrintsOnlyThePlanTierItRead(t *testing.T) {
-	for _, tc := range []struct{ claim, want string }{
-		{"pro", "Added Codex account fresh@example.com (Pro) to this machine's pool.\n"},
-		{"PRO", "Added Codex account fresh@example.com (Pro) to this machine's pool.\n"},
-		{"prolite", "Added Codex account fresh@example.com (Pro 100) to this machine's pool.\n"},
-		{"promax", "Added Codex account fresh@example.com (Pro 500) to this machine's pool.\n"},
-		{"plus", "Added Codex account fresh@example.com (Plus ($20)) to this machine's pool.\n"},
-		{"unknown", "Added Codex account fresh@example.com to this machine's pool.\n"},
-		{"Unknown", "Added Codex account fresh@example.com to this machine's pool.\n"},
-	} {
-		m := newGrammarMachine(t)
-		m.cannedCodexLogin(testCodexAuthOnPlan("fresh@example.com", "acct_fresh", tc.claim))
-		out, err := m.run("sr", "codex", "add", "fresh@example.com")
-		if err != nil {
-			t.Fatalf("sr codex add on %q: %v\n%s", tc.claim, err, out)
-		}
-		if !strings.Contains(out, "\n"+tc.want) {
-			t.Errorf("an add whose claim reads %q:\n%s\nwant the line %q", tc.claim, out, tc.want)
+	for claim, want := range map[string]string{"pro": "Pro", "PRO": "Pro", "prolite": "Pro 100", "promax": "Pro 500", "plus": "Plus ($20)", "unknown": "", "Unknown": "", "": ""} {
+		if got := codexClaimPlanLabel(claim); got != want {
+			t.Errorf("a login that says %q is printed as %q, want %q", claim, got, want)
 		}
 	}
 }

@@ -17,87 +17,73 @@ import (
 	"github.com/discordwell/subrouter/internal/config"
 )
 
-// `sr add codex` on a machine with a default server died at `unexpected
-// arguments: codex` -- the box path's argument check did not know the provider
-// word -- while bare `sr add`, which means the same thing there, worked.
-func TestSRAddCodexReachesTheDefaultServer(t *testing.T) {
-	for _, tc := range []struct {
-		args       []string
-		wantDevice bool
+// Every spelling of a Codex add, for this machine's pool and for the selected
+// server alike: whether a login is begun, and whether the account that signs in,
+// fresh@example.com, lands. The address that was typed is asked for whole, and
+// what could never fit is refused before a browser opens. A _ is a space.
+func TestCodexAdds(t *testing.T) {
+	const browser, device, none = "a browser", "a code", "none"
+	for line, want := range map[string]struct {
+		login   string
+		refusal string // "" when the account lands
 	}{
-		{args: []string{"add", "codex"}},
-		{args: []string{"add", "openai"}},
-		{args: []string{"add", "codex", "--device-auth"}, wantDevice: true},
-		{args: []string{"codex", "add"}},
+		"add codex":                                             {browser, ""},
+		"add openai":                                            {browser, ""},
+		"codex add":                                             {browser, ""},
+		"add codex --device-auth":                               {device, ""},
+		"codex add --device-auth":                               {device, ""},
+		"codex add fresh@example.com":                           {browser, ""},
+		"add codex fresh@example.com":                           {browser, ""},
+		"codex add --email fresh@example.com":                   {browser, ""},
+		"codex add --email=fresh@example.com":                   {browser, ""},
+		"add codex --device-auth --email fresh@example.com":     {device, ""},
+		"add codex other@example.com":                           {browser, "logged in as fresh@example.com, expected other@example.com"},
+		"add codex --email other@example.com":                   {browser, "logged in as fresh@example.com, expected other@example.com"},
+		"add codex --email other@example.com --device-auth":     {device, "logged in as fresh@example.com, expected other@example.com"},
+		"codex add --email sh@example.com":                      {browser, "logged in as fresh@example.com, expected sh@example.com"}, // a part of it
+		"add codex --email status":                              {none, "is not an email"},
+		"add codex --email=work":                                {none, "is not an email"},
+		"add codex --device-auth --email true":                  {none, "is not an email"},
+		"add codex someone":                                     {none, "is not an email"},
+		"codex add <a@example.com>":                             {none, "give the address alone: a@example.com"},
+		"codex add Alice_<a@example.com>":                       {none, "give the address alone: a@example.com"},
+		"codex add --email=Alice_<a@example.com>":               {none, "give the address alone: a@example.com"},
+		"add codex --email a@example.com --email b@example.com": {none, "usage: sr codex add"},
+		"add codex fresh@example.com other@example.com":         {none, "usage: sr codex add"},
+		"add codex --email fresh@example.com stray":             {none, "usage: sr codex add"},
+		"add codex --bogus":                                     {none, "usage: sr codex add"},
 	} {
-		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+		for _, server := range []bool{false, true} {
 			runner, fake, box := newCodexBoxMachine(t, "fresh@example.com")
-			if err := runner.run(context.Background(), tc.args); err != nil {
-				t.Fatalf("%v: %v", tc.args, err)
+			if !server {
+				t.Setenv("SUBROUTER_CODEX_SERVER", "local")
 			}
-			login := []string{"codex", "login"}
-			if tc.wantDevice {
-				login = append(login, "--device-auth")
+			// A record of before isolated logins, which a landed one replaces.
+			saveCodexRecord(t, runner.store, "fresh@example.com", "", testCodexAuth("fresh@example.com", "acct_fresh"))
+			args := strings.Fields(line)
+			for i := range args {
+				args[i] = strings.ReplaceAll(args[i], "_", " ")
 			}
-			if !fake.hasCommand(login...) {
-				t.Fatalf("missing %v: %#v", login, fake.commands)
+			err := runner.run(context.Background(), args)
+			if (err == nil) != (want.refusal == "") || err != nil && !strings.Contains(err.Error(), want.refusal) {
+				t.Errorf("sr %s, on a server %v: %v, want %q", line, server, err, want.refusal)
 			}
-			if !box.imported() {
-				t.Fatal("the new account never reached the server")
+			login := map[bool]string{true: device, false: browser}[fake.hasCommand("codex", "login", "--device-auth")]
+			if !fake.hasCommandPrefix("codex", "login") {
+				login = none
 			}
-		})
-	}
-}
-
-// The email pins the identity on the server path too, positionally or as
-// --email: a browser signed in as someone else cannot enrol itself on the
-// server.
-func TestSRAddCodexEmailPinsTheIdentity(t *testing.T) {
-	for _, args := range [][]string{
-		{"codex", "add", "--email", "fresh@example.com"},
-		{"codex", "add", "fresh@example.com"},
-	} {
-		runner, _, box := newCodexBoxMachine(t, "fresh@example.com")
-		if err := runner.run(context.Background(), args); err != nil {
-			t.Fatalf("%v, matching email: %v", args, err)
+			if login != want.login {
+				t.Errorf("sr %s, on a server %v, asks for %s to sign in, want %s", line, server, login, want.login)
+			}
+			record, _, err := runner.store.FindStored("fresh@example.com")
+			if err != nil {
+				t.Fatal(err)
+			}
+			here := record.OAuthCredentialOrigin == accounts.CodexOAuthOriginIsolatedServerLogin
+			if landed := want.refusal == ""; box.imported() != (landed && server) || here != (landed && !server) {
+				t.Errorf("sr %s, on a server %v: it landed here %v, there %v", line, server, here, box.imported())
+			}
 		}
-		if !box.imported() {
-			t.Fatalf("%v: a matching login was not uploaded", args)
-		}
-	}
-
-	for _, args := range [][]string{
-		{"add", "codex", "--email", "other@example.com"},
-		{"add", "codex", "other@example.com"},
-	} {
-		runner, _, box := newCodexBoxMachine(t, "fresh@example.com")
-		err := runner.run(context.Background(), args)
-		if err == nil || !strings.Contains(err.Error(), "logged in as fresh@example.com, expected other@example.com; no account was uploaded") {
-			t.Fatalf("%v: a mismatched login was not refused: %v", args, err)
-		}
-		if box.imported() {
-			t.Fatalf("%v: a mismatched login was uploaded", args)
-		}
-	}
-}
-
-// The server path's pin is exact too (PATCHES §136): a local record of the
-// signed-in account, fresh@example.com, no longer lets the fragment
-// sh@example.com through, and nothing reaches the server.
-func TestSRAddCodexPinIsExactOnTheServer(t *testing.T) {
-	runner, _, box := newCodexBoxMachine(t, "fresh@example.com")
-	if err := runner.store.SaveStored(accounts.StoredCodexAccount{
-		Email: "fresh@example.com", AddedAt: time.Now().UTC().Format(time.RFC3339),
-		Auth: testCodexAuth("fresh@example.com", "acct_fresh"),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	err := runner.run(context.Background(), []string{"codex", "add", "--email", "sh@example.com"})
-	if err == nil || !strings.Contains(err.Error(), "logged in as fresh@example.com, expected sh@example.com") {
-		t.Fatalf("a pin that is a fragment of the signed-in account was not refused: %v", err)
-	}
-	if box.imported() {
-		t.Fatal("the refused login was uploaded to the server")
 	}
 }
 
@@ -116,126 +102,6 @@ func TestSRAddCodexToTheServerNeedsACompleteLogin(t *testing.T) {
 	}
 	if out := runner.out.(*bytes.Buffer).String(); !strings.Contains(out, "Opening isolated Codex OAuth login for server home...") {
 		t.Fatalf("the login does not say which server it is for:\n%s", out)
-	}
-}
-
-// The pin is checked before the login, not after it: a word that is not an
-// email used to walk a whole browser sign-in just to be refused.
-func TestSRAddCodexChecksThePinBeforeSigningIn(t *testing.T) {
-	for _, args := range [][]string{
-		{"add", "codex", "--email", "status"},
-		{"add", "codex", "--email=work"},
-		{"add", "codex", "--device-auth", "--email", "true"},
-	} {
-		runner, fake, box := newCodexBoxMachine(t, "fresh@example.com")
-		err := runner.run(context.Background(), args)
-		if err == nil || !strings.Contains(err.Error(), "is not an email") {
-			t.Errorf("%v: not refused as a non-email: %v", args, err)
-		}
-		if fake.hasCommand("codex", "login") || fake.hasCommand("codex", "login", "--device-auth") || box.imported() {
-			t.Errorf("%v: a login ran before the pin was checked", args)
-		}
-	}
-
-	// Either order of flag and pin works; a stray word never logs in.
-	runner, fake, box := newCodexBoxMachine(t, "fresh@example.com")
-	if err := runner.run(context.Background(), []string{"add", "codex", "--device-auth", "--email", "fresh@example.com"}); err != nil {
-		t.Fatalf("flag then matching email: %v", err)
-	}
-	if !fake.hasCommand("codex", "login", "--device-auth") || !box.imported() {
-		t.Fatal("flag then matching email did not sign in with --device-auth and upload")
-	}
-	runner, _, box = newCodexBoxMachine(t, "fresh@example.com")
-	if err := runner.run(context.Background(), []string{"add", "codex", "--email", "other@example.com", "--device-auth"}); err == nil || box.imported() {
-		t.Fatalf("an email before --device-auth was not enforced: err=%v uploaded=%v", err, box.imported())
-	}
-	runner, fake, _ = newCodexBoxMachine(t, "fresh@example.com")
-	if err := runner.run(context.Background(), []string{"add", "codex", "--email", "fresh@example.com", "stray"}); err == nil {
-		t.Fatal("a stray word was accepted")
-	}
-	if fake.hasCommand("codex", "login") {
-		t.Fatal("a stray word still ran the login")
-	}
-}
-
-// --device-auth reached `codex login` only on the box path; on this machine's
-// own pool it was dropped and a browser login ran instead.
-func TestLocalSRAddCodexHonoursDeviceAuth(t *testing.T) {
-	for _, args := range [][]string{{"add", "codex", "--device-auth"}, {"codex", "add", "--device-auth"}} {
-		sandboxHostConfig(t)
-		fake := &recordingSRCommandRunner{loginAuth: testCodexAuth("fresh@example.com", "acct_fresh")}
-		var out bytes.Buffer
-		runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
-		if err := runner.run(context.Background(), args); err != nil {
-			t.Fatalf("%v: %v", args, err)
-		}
-		if !fake.hasCommand("codex", "login", "--device-auth") {
-			t.Errorf("%v: --device-auth was dropped: %#v", args, fake.commands)
-		}
-	}
-
-	sandboxHostConfig(t)
-	fake := &recordingSRCommandRunner{loginAuth: testCodexAuth("fresh@example.com", "acct_fresh")}
-	runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &bytes.Buffer{}, errOut: &bytes.Buffer{}, cmd: fake}
-	if err := runner.run(context.Background(), []string{"add", "codex", "--bogus"}); err == nil || fake.hasCommand("codex", "login") {
-		t.Fatalf("an unknown flag was ignored and the login ran: %v", err)
-	}
-}
-
-// On this machine's own pool the pin layers on upstream's isolated login, as
-// a positional email or --email: checked for shape before the browser opens,
-// and against the signed-in identity before anything is stored.
-func TestLocalSRAddCodexEmailPinsTheIdentity(t *testing.T) {
-	newLocalMachine := func(t *testing.T) (srRunner, *recordingSRCommandRunner) {
-		t.Helper()
-		sandboxHostConfig(t)
-		fake := &recordingSRCommandRunner{loginAuth: testCodexAuth("fresh@example.com", "acct_fresh")}
-		var out bytes.Buffer
-		return srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}, fake
-	}
-
-	for _, args := range [][]string{
-		{"add", "codex", "--email", "fresh@example.com"},
-		{"codex", "add", "--email=fresh@example.com"},
-		{"add", "codex", "fresh@example.com"},
-	} {
-		runner, _ := newLocalMachine(t)
-		if err := runner.run(context.Background(), args); err != nil {
-			t.Fatalf("%v: matching login refused: %v", args, err)
-		}
-		stored, found, err := runner.store.FindStored("fresh@example.com")
-		if err != nil || !found {
-			t.Fatalf("%v: matching login was not stored: found=%v err=%v", args, found, err)
-		}
-		if stored.OAuthCredentialOrigin != accounts.CodexOAuthOriginIsolatedServerLogin {
-			t.Fatalf("%v: stored without isolated-login provenance: %q", args, stored.OAuthCredentialOrigin)
-		}
-	}
-
-	runner, fake := newLocalMachine(t)
-	err := runner.run(context.Background(), []string{"add", "codex", "--email", "other@example.com"})
-	if err == nil || !strings.Contains(err.Error(), "expected other@example.com") {
-		t.Fatalf("a mismatched login was not refused: %v", err)
-	}
-	if !fake.hasCommand("codex", "login") {
-		t.Fatal("the pin must be checked against a real sign-in")
-	}
-	if _, found, _ := runner.store.FindStored("fresh@example.com"); found {
-		t.Fatal("a mismatched login was stored anyway")
-	}
-
-	for _, args := range [][]string{
-		{"add", "codex", "someone"},
-		{"add", "codex", "--email", "a@example.com", "--email", "b@example.com"},
-		{"add", "codex", "fresh@example.com", "other@example.com"},
-	} {
-		runner, fake := newLocalMachine(t)
-		if err := runner.run(context.Background(), args); err == nil {
-			t.Fatalf("%v: accepted", args)
-		}
-		if fake.hasCommand("codex", "login") || fake.hasCommand("codex", "login", "--device-auth") {
-			t.Fatalf("%v: the login started before the argument was refused", args)
-		}
 	}
 }
 

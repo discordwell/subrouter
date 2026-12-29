@@ -45,14 +45,18 @@ func TestAMarkedProfileRefusesARefreshBeforeAskingTheProvider(t *testing.T) {
 	profile, _ := store.FindProfile("work")
 	endpoint := &rotatingEndpoint{}
 	client := &http.Client{Transport: endpoint}
+	// Nor does it wait for a Claude Code that holds the login's lock.
+	claudeCode := startFakeClaudeCode(t, store.ClaudeConfigDir("work"))
+	started := time.Now()
 	if _, _, err := store.ForceRefreshCredential(context.Background(), client, profile); !errors.Is(err, ErrProfileMoving) {
 		t.Fatalf("forced refresh of a marked profile: %v, want ErrProfileMoving", err)
 	}
 	if _, _, err := store.RefreshCredentialIfExpired(context.Background(), client, profile); !errors.Is(err, ErrProfileMoving) {
 		t.Fatalf("refresh of a marked, expired profile: %v, want ErrProfileMoving", err)
 	}
-	if endpoint.issued != 0 {
-		t.Fatalf("a marked profile reached the token endpoint %d times", endpoint.issued)
+	claudeCode.release()
+	if took := time.Since(started); endpoint.issued != 0 || took > time.Second {
+		t.Fatalf("a marked profile reached the token endpoint %d times, and took %s", endpoint.issued, took)
 	}
 	listed, err := store.ListAccounts(context.Background())
 	if err != nil || len(listed) != 0 {

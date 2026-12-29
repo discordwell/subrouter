@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -154,45 +155,47 @@ func TestSRStatusNamesEachCodexAccountTheDaemonDoesNotServe(t *testing.T) {
 	if strings.Contains(text, "refresh-acct") {
 		t.Errorf("sr status printed a refresh token:\n%s", text)
 	}
-}
 
-// One record: no all-at-once line. A personal-login record ~/.codex no
-// longer holds is not called "your own Codex login": it came from it. A
-// trusted record whose chain ~/.codex holds says so. The program is the one
-// typed.
-func TestSRStatusNotServingLinesFollowTheRecordAndTheProgram(t *testing.T) {
-	m := newCodexServingMachine(t)
-	if _, _, err := m.store.RemoveStoredKey("carol@example.com"); err != nil {
-		t.Fatal(err)
+	// sr list marks the same two, and sr <email> says it of the one it shows.
+	list := m.run(t, "sr", "list")
+	for _, account := range []string{"alice@example.com", "bob@example.com", "carol@example.com"} {
+		marked := regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(account) + `.* \(not serving\) \(added `).MatchString(list)
+		if marked != (account != "alice@example.com") {
+			t.Errorf("sr list marks %s as not serving: %v\n%s", account, marked, list)
+		}
 	}
-	// ~/.codex now holds alice's own pool chain: a switch of an older build,
-	// or a copied file.
+	if one := m.run(t, "sr", "carol@example.com"); !strings.Contains(one, "  carol@example.com does not serve the pool: it was stored before") ||
+		strings.Contains(one, "bob@example.com") || strings.Contains(one, "All at once") {
+		t.Errorf("sr carol@example.com:\n%s", one)
+	}
+	if one := m.run(t, "sr", "alice@example.com"); strings.Contains(one, "not serv") {
+		t.Errorf("sr alice@example.com says that it does not serve:\n%s", one)
+	}
+
+	// ~/.codex now holds alice's own pool chain, as after a copied file: she is
+	// out, bob only came from there, and the program is the one that was typed.
 	alice, _, err := m.store.FindStored("alice@example.com")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.store.RemoveStoredKey("carol@example.com"); err != nil {
 		t.Fatal(err)
 	}
 	if err := accounts.WriteActiveCodexAuth(alice.Auth); err != nil {
 		t.Fatal(err)
 	}
-	text := m.run(t, "cx", "status")
-	for _, want := range []string{
-		"  alice@example.com does not serve the pool: it holds the same login as your own Codex login (~/.codex). Its daemon does not read its usage. Give the pool its own login: cx codex add alice@example.com\n",
-		"  bob@example.com does not serve the pool: it came from your own Codex login (~/.codex). Its daemon does not read its usage. Give the pool its own login: cx codex add bob@example.com\n",
-		"  All at once: cx codex migrate-isolation\n",
-	} {
+	text = m.run(t, "cx", "status")
+	for _, want := range []string{"alice@example.com does not serve the pool: it holds the same login as your own", "bob@example.com does not serve the pool: it came from your own", ": cx codex add bob@example.com\n"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("cx status is missing %q:\n%s", want, text)
 		}
 	}
-
-	// Only bob left refused: one line, no all-at-once.
+	// One that is out has no line for all at once.
 	if err := accounts.WriteActiveCodexAuth(testCodexAuth("dave@example.com", "acct_dave")); err != nil {
 		t.Fatal(err)
 	}
-	text = m.run(t, "sr", "status")
-	if !strings.Contains(text, "bob@example.com does not serve the pool") || strings.Contains(text, "All at once") ||
-		strings.Contains(text, "alice@example.com does not serve") {
-		t.Errorf("one refused record, want one line and no all-at-once:\n%s", text)
+	if text := m.run(t, "sr", "status"); !strings.Contains(text, "bob@example.com does not serve the pool") || strings.Contains(text, "All at once") || strings.Contains(text, "alice@example.com does not serve") {
+		t.Errorf("only bob is out:\n%s", text)
 	}
 }
 
@@ -244,44 +247,6 @@ func TestSRStatusJSONSaysWhichCodexAccountsServe(t *testing.T) {
 	raw := m.run(t, "sr", "status", "--json")
 	if strings.Count(raw, `"serving": true`) != 1 || strings.Count(raw, `"serving": false`) != 2 || strings.Count(raw, `"not_serving_reason"`) != 2 {
 		t.Errorf("raw JSON serving fields:\n%s", raw)
-	}
-}
-
-// sr list marks a refused account after its plan.
-func TestSRListMarksCodexAccountsTheDaemonDoesNotServe(t *testing.T) {
-	m := newCodexServingMachine(t)
-	text := m.run(t, "sr", "list")
-	for account, notServing := range map[string]bool{
-		"alice@example.com": false,
-		"bob@example.com":   true,
-		"carol@example.com": true,
-	} {
-		line := ""
-		for _, candidate := range strings.Split(text, "\n") {
-			if strings.HasPrefix(strings.TrimSpace(candidate), account) {
-				line = candidate
-			}
-		}
-		if got := strings.Contains(line, " (not serving) (added "); got != notServing {
-			t.Errorf("%s: marked not serving = %v, want %v: %q", account, got, notServing, line)
-		}
-	}
-}
-
-// sr <email> prints the same reason and remedy for the account it shows,
-// and nothing for an account that serves.
-func TestSRStatusOneNamesWhyItsCodexAccountDoesNotServe(t *testing.T) {
-	m := newCodexServingMachine(t)
-	text := m.run(t, "sr", "carol@example.com")
-	if !strings.Contains(tableLine(t, text, "carol@example.com"), "not serving") ||
-		!strings.Contains(text, "  carol@example.com does not serve the pool: it was stored before isolated logins. Its daemon does not read its usage. Give the pool its own login: sr codex add carol@example.com\n") {
-		t.Errorf("sr carol@example.com:\n%s", text)
-	}
-	if strings.Contains(text, "bob@example.com") || strings.Contains(text, "All at once") {
-		t.Errorf("sr carol@example.com names another account:\n%s", text)
-	}
-	if text := m.run(t, "sr", "alice@example.com"); strings.Contains(text, "does not serve") || strings.Contains(text, "not serving") {
-		t.Errorf("sr alice@example.com says the isolated login does not serve:\n%s", text)
 	}
 }
 

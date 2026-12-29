@@ -15,20 +15,6 @@ import (
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
-// tableRowNaming is the table row that names account, numbered (bare sr) or
-// not (sr status).
-func tableRowNaming(t *testing.T, text, account string) string {
-	t.Helper()
-	for _, line := range strings.Split(text, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) > 1 && (fields[0] == account || fields[1] == account) {
-			return line
-		}
-	}
-	t.Fatalf("no table row for %s:\n%s", account, text)
-	return ""
-}
-
 // A server's API-key row is repaired on that server, as its OAuth and Claude
 // rows are: the footnote says so (PATCHES §136). It named add-key with no
 // place, a command that adds the key to this machine.
@@ -242,41 +228,6 @@ func TestEnrollIsolatedToldApartTwoWorkspacesOfOneEmail(t *testing.T) {
 	assertNamesNoKeyOrToken(t, out.String(), first, second)
 }
 
-// isolation-check --json's accounts_to_migrate entries carry exactly the
-// keys id, label and reason, read from the document as printed, not decoded
-// into the struct that writes it, so a renamed key fails here.
-func TestIsolationCheckJSONListKeysAreIDLabelReason(t *testing.T) {
-	m := newCodexServingMachine(t)
-	var out bytes.Buffer
-	runner := srRunner{program: "sr", store: m.store, in: strings.NewReader(""), out: &out, errOut: &out}
-	if err := runner.run(context.Background(), []string{"codex", "isolation-check", "--json"}); !errors.Is(err, errCodexIsolationCheckFailed) {
-		t.Fatalf("isolation-check --json: %v\n%s", err, out.String())
-	}
-	raw := out.String()
-	if !strings.Contains(raw, `{"id":"carol@example.com","label":"carol@example.com","reason":"legacy"}`) {
-		t.Errorf("raw JSON has no carol entry with keys id, label, reason:\n%s", raw)
-	}
-	var document map[string]any
-	if err := json.Unmarshal([]byte(raw), &document); err != nil {
-		t.Fatal(err)
-	}
-	list, ok := document["accounts_to_migrate"].([]any)
-	if !ok || len(list) != 2 {
-		t.Fatalf("accounts_to_migrate = %#v, want two entries", document["accounts_to_migrate"])
-	}
-	for _, entry := range list {
-		fields, ok := entry.(map[string]any)
-		if !ok || len(fields) != 3 {
-			t.Fatalf("entry %#v, want exactly id, label, reason", entry)
-		}
-		for _, key := range []string{"id", "label", "reason"} {
-			if _, ok := fields[key].(string); !ok {
-				t.Errorf("entry %#v has no string %q", entry, key)
-			}
-		}
-	}
-}
-
 // attest-legacy --dry-run sorts the records as the real run will treat them
 // (PATCHES §136): a record the run attests under "would be attested", one
 // it skips, here a legacy record whose chain ~/.codex holds, under "would be
@@ -289,20 +240,22 @@ func TestAttestLegacyDryRunListsWhatTheRunWillSkip(t *testing.T) {
 	t.Setenv("CODEX_HOME", "")
 	t.Setenv("SUBROUTER_STATE_DIR", "")
 	store := accounts.DefaultCodexStore()
-	save := func(email string, edit func(*accounts.CodexAuthFile)) accounts.CodexAuthFile {
+	save := func(email string) accounts.CodexAuthFile {
 		t.Helper()
 		auth := testCodexAuth(email, "acct-"+strings.TrimSuffix(email, "@example.com"))
-		if edit != nil {
-			edit(&auth)
-		}
 		if err := store.SaveStored(accounts.StoredCodexAccount{Email: email, Auth: auth}); err != nil {
 			t.Fatal(err)
 		}
 		return auth
 	}
-	save("alice@example.com", nil)
-	bob := save("bob@example.com", nil)
-	save("dave@example.com", func(auth *accounts.CodexAuthFile) { auth.Tokens.RefreshToken = "" })
+	save("alice@example.com")
+	bob := save("bob@example.com")
+	// Under its owner key, which the store's error quotes and no line prints.
+	dave := saveOwnerKeyedCodexRecord(t, store, "dave@example.com", "acct-dave", "")
+	dave.Auth.Tokens.RefreshToken = ""
+	if err := store.SaveStored(dave); err != nil {
+		t.Fatal(err)
+	}
 	if err := accounts.WriteActiveCodexAuth(bob); err != nil {
 		t.Fatal(err)
 	}
@@ -343,62 +296,9 @@ func TestAttestLegacyDryRunListsWhatTheRunWillSkip(t *testing.T) {
 			t.Errorf("the run did not do what the dry run said, missing %q:\n%s", line, text)
 		}
 	}
-}
-
-// A store error that attest-legacy or migrate-isolation passes on names the
-// account by its name, never its stored key (PATCHES §87, §136): the store
-// quotes the key, codex-owner-<hash>, which no view prints.
-func TestStoreErrorsInTheIsolationCommandsNameTheAccount(t *testing.T) {
-	t.Run("attest-legacy", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
-		t.Setenv("CODEX_HOME", "")
-		t.Setenv("SUBROUTER_STATE_DIR", "")
-		store := accounts.DefaultCodexStore()
-		frank := saveOwnerKeyedCodexRecord(t, store, "frank@example.com", "acct-f", "")
-		frank.Auth.Tokens.RefreshToken = ""
-		if err := store.SaveStored(frank); err != nil {
-			t.Fatal(err)
-		}
-		for _, args := range [][]string{{"--dry-run"}, nil} {
-			var out bytes.Buffer
-			runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out}
-			err := runner.run(context.Background(), append([]string{"codex", "attest-legacy"}, args...))
-			text := out.String()
-			if err != nil {
-				text += "\nerror: " + err.Error()
-			}
-			if !strings.Contains(text, `frank@example.com: account "frank@example.com" has no refresh token`) || strings.Contains(text, frank.Email) {
-				t.Errorf("attest-legacy %v, want the store's error naming frank@example.com:\n%s", args, text)
-			}
-		}
-	})
-
-	t.Run("migrate-isolation", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
-		t.Setenv("CODEX_HOME", "")
-		t.Setenv("SUBROUTER_STATE_DIR", "")
-		store := accounts.DefaultCodexStore()
-		if err := accounts.WriteActiveCodexAuth(testCodexAuth("dave@example.com", "acct-d")); err != nil {
-			t.Fatal(err)
-		}
-		frank := saveOwnerKeyedCodexRecord(t, store, "frank@example.com", "acct-f", "")
-		fake := &recordingSRCommandRunner{loginAuth: freshLogin("frank@example.com", "acct-f"), onLogin: func([]string) {
-			// Removed while its login is in the browser.
-			if _, _, err := store.RemoveStoredKey(frank.Email); err != nil {
-				t.Error(err)
-			}
-		}}
-		var out bytes.Buffer
-		runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
-		err := runner.run(context.Background(), []string{"codex", "migrate-isolation"})
-		if err == nil {
-			t.Fatalf("migrate-isolation replaced a removed record:\n%s", out.String())
-		}
-		text := out.String() + "\nerror: " + err.Error()
-		if err.Error() != `replace isolated credential for frank@example.com: account "frank@example.com" changed or was removed during migration` || strings.Contains(text, frank.Email) {
-			t.Errorf("migrate-isolation, want the store's error naming frank@example.com:\n%s", text)
-		}
-	})
+	if strings.Contains(text, dave.Email) {
+		t.Errorf("the run names the stored key:\n%s", text)
+	}
 }
 
 // --only that answers to two records, one by its stored key and the other

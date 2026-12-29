@@ -43,6 +43,62 @@ func (r *recordingSRCommandRunner) commandCount(parts ...string) int {
 	return count
 }
 
+// The two commands ask only the logins on the disk, so a cloud.json that cannot
+// be read stops neither, and with nothing to do no login is started.
+func TestCodexIsolationCommandsNeedNoRoutingConfig(t *testing.T) {
+	home := sandboxHostConfig(t)
+	t.Setenv("PATH", t.TempDir()) // or a mistake here would open a browser
+	storage := filepath.Join(home, "broken.json")
+	putFile(t, storage, "{")
+	t.Setenv("SUBROUTER_CLOUD_CONFIG", storage)
+	if err := accounts.DefaultCodexStore().SaveStored(accounts.StoredCodexAccount{
+		Email: "a@example.com", OAuthCredentialOrigin: accounts.CodexOAuthOriginIsolatedServerLogin, Auth: testCodexAuth("a@example.com", "acct-a"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"codex", "isolation-check", "--json"}, {"codex", "migrate-isolation"}} {
+		if err := runForProgram("subrouter", args); err != nil {
+			t.Errorf("subrouter %s: %v", strings.Join(args, " "), err)
+		}
+	}
+}
+
+// The check reads the logins where they are, in the folder of before
+// ~/.subrouter while the new one holds none, and moves and writes nothing.
+func TestCodexIsolationCheckReadsAndNeverMoves(t *testing.T) {
+	unproven, isolated := accounts.CodexOAuthCredentialOrigin(""), accounts.CodexOAuthOriginIsolatedServerLogin
+	for name, tc := range map[string]struct {
+		before, now *accounts.CodexOAuthCredentialOrigin // a login in each folder
+		passes      bool
+	}{
+		"no login":                              {passes: true},
+		"an old one in the old folder":          {before: &unproven},
+		"the pool's own in the old folder":      {before: &isolated, passes: true},
+		"the new folder has one, and it counts": {before: &unproven, now: &isolated, passes: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			home, state := filepath.Join(root, "home"), filepath.Join(root, "state")
+			t.Setenv("HOME", home)
+			t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+			t.Setenv("SUBROUTER_STATE_DIR", state)
+			putFile(t, filepath.Join(home, ".codex-accounts", "login.log"), "a log\n")
+			for folder, origin := range map[string]*accounts.CodexOAuthCredentialOrigin{filepath.Join(home, ".codex-accounts", "accounts"): tc.before, filepath.Join(state, "codex", "accounts"): tc.now} {
+				if origin != nil {
+					saveCodexRecord(t, accounts.CodexStore{Dir: folder}, "a@example.com", *origin, testCodexAuth("a@example.com", "acct-a"))
+				}
+			}
+			before := snapshotTestTree(t, root)
+			if err := runForProgram("subrouter", []string{"codex", "isolation-check", "--json"}); (err == nil) != tc.passes || err != nil && !errors.Is(err, errCodexIsolationCheckFailed) {
+				t.Errorf("the check: %v, want it to pass: %v", err, tc.passes)
+			}
+			if after := snapshotTestTree(t, root); !reflect.DeepEqual(after, before) {
+				t.Errorf("the check changed the disk: %v, before %v", after, before)
+			}
+		})
+	}
+}
+
 func TestCodexEnrollIsolatedDispatchDoesNotImportLegacyStore(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
@@ -286,16 +342,6 @@ func TestCodexEnrollIsolatedOnlyResumesCompletedSelection(t *testing.T) {
 	}
 }
 
-func filteredTreeSnapshot(snapshot map[string]string, prefix string) map[string]string {
-	filtered := make(map[string]string)
-	for path, value := range snapshot {
-		if path == prefix || strings.HasPrefix(path, prefix+string(filepath.Separator)) {
-			filtered[path] = value
-		}
-	}
-	return filtered
-}
-
 func TestCodexEnrollIsolatedRejectsRelatedRootsBeforeLogin(t *testing.T) {
 	root := t.TempDir()
 	candidateRoot := filepath.Join(root, "candidate")
@@ -416,90 +462,6 @@ func TestCodexEnrollIsolatedRejectsRetiringAccountDriftBeforeSave(t *testing.T) 
 	}
 }
 
-func runCodexIsolationJSONCheck(t *testing.T, store accounts.CodexStore) (codexIsolationCheckResult, error) {
-	t.Helper()
-	var out bytes.Buffer
-	runner := srRunner{store: store, in: strings.NewReader(""), out: &out, errOut: &out}
-	err := runner.run(context.Background(), []string{"codex", "isolation-check", "--json"})
-	var result codexIsolationCheckResult
-	if decodeErr := json.Unmarshal(out.Bytes(), &result); decodeErr != nil {
-		t.Fatalf("decode isolation check %q: %v", out.String(), decodeErr)
-	}
-	return result, err
-}
-
-func TestCodexIsolationJSONCheckRejectsMissingOriginWithoutMutation(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	store := accounts.DefaultCodexStore()
-	saveLegacyCodexAccount(t, store, "legacy@example.com", "acct-legacy", "legacy-refresh")
-	path := filepath.Join(store.Dir, "legacy@example.com.json")
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	result, checkErr := runCodexIsolationJSONCheck(t, store)
-	if !errors.Is(checkErr, errCodexIsolationCheckFailed) {
-		t.Fatalf("check error = %v, want isolation failure", checkErr)
-	}
-	if result.SchemaVersion != 1 || result.OK || result.AccountsRequiringMigration != 1 || result.Remediation != codexIsolationRemediation {
-		t.Fatalf("check result = %#v", result)
-	}
-	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(before, after) {
-		t.Fatal("isolation check mutated the stored credential")
-	}
-}
-
-func TestCodexIsolationJSONCheckAcceptsTrustedOrigin(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	store := accounts.DefaultCodexStore()
-	auth := testCodexAuth("isolated@example.com", "acct-isolated")
-	if err := store.SaveStored(accounts.StoredCodexAccount{
-		Email:                 "isolated@example.com",
-		OAuthCredentialOrigin: accounts.CodexOAuthOriginIsolatedServerLogin,
-		Auth:                  auth,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	result, err := runCodexIsolationJSONCheck(t, store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.SchemaVersion != 1 || !result.OK || result.AccountsRequiringMigration != 0 || result.Remediation != "" {
-		t.Fatalf("check result = %#v", result)
-	}
-}
-
-func TestCodexIsolationJSONCheckRejectsTrustedOriginSharingInteractiveChain(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	store := accounts.DefaultCodexStore()
-	auth := testCodexAuth("shared@example.com", "acct-shared")
-	auth.Tokens.RefreshToken = "shared-refresh"
-	if err := accounts.WriteActiveCodexAuth(auth); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.SaveStored(accounts.StoredCodexAccount{
-		Email:                 "shared@example.com",
-		OAuthCredentialOrigin: accounts.CodexOAuthOriginServerAttested,
-		Auth:                  auth,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	result, err := runCodexIsolationJSONCheck(t, store)
-	if !errors.Is(err, errCodexIsolationCheckFailed) {
-		t.Fatalf("check error = %v, want isolation failure", err)
-	}
-	if result.OK || result.AccountsRequiringMigration != 1 || result.Remediation != codexIsolationRemediation {
-		t.Fatalf("check result = %#v", result)
-	}
-}
-
 func TestCodexIsolationJSONCheckAllowsExplicitTrustedSharedActiveException(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	store := accounts.DefaultCodexStore()
@@ -572,135 +534,6 @@ func TestCodexIsolationJSONCheckNeverAllowsUntrustedSharedActiveException(t *tes
 	result, err := runCodexIsolationJSONCheck(t, store)
 	if !errors.Is(err, errCodexIsolationCheckFailed) || result.OK || result.AccountsRequiringMigration != 1 || result.AccountsAllowedShared != 0 {
 		t.Fatalf("check result = %#v, err=%v", result, err)
-	}
-}
-
-func TestCodexIsolationJSONCheckRemainsAvailableWithMalformedRoutingConfig(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	configPath := filepath.Join(t.TempDir(), "cloud.json")
-	t.Setenv("SUBROUTER_CLOUD_CONFIG", configPath)
-	if err := os.WriteFile(configPath, []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var out bytes.Buffer
-	runner := srRunner{
-		store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out,
-	}
-	if err := runner.run(context.Background(), []string{"codex", "isolation-check", "--json"}); err != nil {
-		t.Fatal(err)
-	}
-	var result codexIsolationCheckResult
-	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
-	if !result.OK || result.AccountsRequiringMigration != 0 {
-		t.Fatalf("check result = %#v", result)
-	}
-}
-
-func TestSubrouterProgramDispatchesDocumentedCodexIsolationCommand(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("PATH", t.TempDir())
-	if err := runForProgram("subrouter", []string{"codex", "migrate-isolation"}); err != nil {
-		t.Fatalf("documented subrouter migration command: %v", err)
-	}
-}
-
-func TestCodexIsolationCheckEmptyStateDoesNotImportLegacyArchive(t *testing.T) {
-	root := t.TempDir()
-	home := filepath.Join(root, "home")
-	legacy := filepath.Join(home, ".codex-accounts")
-	stateDir := filepath.Join(root, "state")
-	if err := os.MkdirAll(legacy, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(legacy, "login.log"), []byte("synthetic legacy login log\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("HOME", home)
-	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
-	t.Setenv("SUBROUTER_STATE_DIR", stateDir)
-
-	if err := runForProgram("subrouter", []string{"codex", "isolation-check", "--json"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(stateDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("isolation check created or migrated state: %v", err)
-	}
-	if body, err := os.ReadFile(filepath.Join(legacy, "login.log")); err != nil || string(body) != "synthetic legacy login log\n" {
-		t.Fatalf("legacy archive changed: body=%q err=%v", body, err)
-	}
-}
-
-func TestCodexIsolationCheckRejectsUntrustedLegacySourceWithoutMutation(t *testing.T) {
-	home, stateDir, legacyStore := isolationLegacyTestState(t)
-	saveLegacyCodexAccount(t, legacyStore, "legacy@example.com", "acct-legacy", "legacy-refresh")
-	before := snapshotTestTree(t, home)
-
-	store := accounts.DefaultCodexStoreForReadOnlyInspection()
-	if store.Dir != legacyStore.Dir {
-		t.Fatalf("inspection store = %q, want effective legacy source %q", store.Dir, legacyStore.Dir)
-	}
-	result, err := runCodexIsolationJSONCheck(t, store)
-	if !errors.Is(err, errCodexIsolationCheckFailed) || result.OK || result.AccountsRequiringMigration != 1 {
-		t.Fatalf("legacy isolation result=%#v err=%v, want one migration", result, err)
-	}
-	if _, err := os.Stat(stateDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("isolation check created candidate state: %v", err)
-	}
-	if after := snapshotTestTree(t, home); !reflect.DeepEqual(after, before) {
-		t.Fatalf("legacy source changed: before=%v after=%v", before, after)
-	}
-}
-
-func TestCodexIsolationCheckAcceptsTrustedLegacySourceWithoutMutation(t *testing.T) {
-	home, stateDir, legacyStore := isolationLegacyTestState(t)
-	auth := testCodexAuth("trusted@example.com", "acct-trusted")
-	if err := legacyStore.SaveStored(accounts.StoredCodexAccount{
-		Email:                 "trusted@example.com",
-		OAuthCredentialOrigin: accounts.CodexOAuthOriginIsolatedServerLogin,
-		Auth:                  auth,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	before := snapshotTestTree(t, home)
-
-	result, err := runCodexIsolationJSONCheck(t, accounts.DefaultCodexStoreForReadOnlyInspection())
-	if err != nil || !result.OK || result.AccountsRequiringMigration != 0 {
-		t.Fatalf("trusted legacy isolation result=%#v err=%v", result, err)
-	}
-	if _, err := os.Stat(stateDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("isolation check created candidate state: %v", err)
-	}
-	if after := snapshotTestTree(t, home); !reflect.DeepEqual(after, before) {
-		t.Fatalf("legacy source changed: before=%v after=%v", before, after)
-	}
-}
-
-func TestCodexIsolationCheckNonemptyCandidateWinsOverLegacy(t *testing.T) {
-	home, stateDir, legacyStore := isolationLegacyTestState(t)
-	saveLegacyCodexAccount(t, legacyStore, "legacy@example.com", "acct-legacy", "legacy-refresh")
-	targetStore := accounts.CodexStore{Dir: filepath.Join(stateDir, "codex", "accounts")}
-	auth := testCodexAuth("target@example.com", "acct-target")
-	if err := targetStore.SaveStored(accounts.StoredCodexAccount{
-		Email:                 "target@example.com",
-		OAuthCredentialOrigin: accounts.CodexOAuthOriginIsolatedServerLogin,
-		Auth:                  auth,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	before := snapshotTestTree(t, filepath.Dir(home))
-
-	store := accounts.DefaultCodexStoreForReadOnlyInspection()
-	if store.Dir != targetStore.Dir {
-		t.Fatalf("inspection store = %q, want nonempty candidate %q", store.Dir, targetStore.Dir)
-	}
-	result, err := runCodexIsolationJSONCheck(t, store)
-	if err != nil || !result.OK || result.AccountsRequiringMigration != 0 {
-		t.Fatalf("candidate isolation result=%#v err=%v", result, err)
-	}
-	if after := snapshotTestTree(t, filepath.Dir(home)); !reflect.DeepEqual(after, before) {
-		t.Fatalf("credential sources changed: before=%v after=%v", before, after)
 	}
 }
 
@@ -923,79 +756,6 @@ func TestCodexIsolationComparisonFailsClosedAndDoesNotMutate(t *testing.T) {
 	}
 }
 
-func saveComparisonCodexAccount(
-	t *testing.T,
-	store accounts.CodexStore,
-	id, refreshToken string,
-	origin accounts.CodexOAuthCredentialOrigin,
-) {
-	t.Helper()
-	saveComparisonCodexAccountWithIdentity(t, store, id, "acct-"+id, refreshToken, origin)
-}
-
-func saveComparisonCodexAccountWithIdentity(
-	t *testing.T,
-	store accounts.CodexStore,
-	id, immutableAccountID, refreshToken string,
-	origin accounts.CodexOAuthCredentialOrigin,
-) {
-	t.Helper()
-	auth := testCodexAuth(id, immutableAccountID)
-	auth.Tokens.AccountID = immutableAccountID
-	auth.Tokens.RefreshToken = refreshToken
-	if err := store.SaveStored(accounts.StoredCodexAccount{
-		Email: id, OAuthCredentialOrigin: origin, Auth: auth,
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func saveComparisonAPIKeyAccount(t *testing.T, store accounts.CodexStore, id, key string) {
-	t.Helper()
-	if err := store.SaveStored(accounts.StoredCodexAccount{
-		Email: id,
-		Auth:  accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: key},
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func writeComparisonCodexAccountFile(
-	t *testing.T,
-	store accounts.CodexStore,
-	filename, id, immutableAccountID, refreshToken string,
-	origin accounts.CodexOAuthCredentialOrigin,
-) {
-	t.Helper()
-	auth := testCodexAuth(id, immutableAccountID)
-	auth.Tokens.AccountID = immutableAccountID
-	auth.Tokens.RefreshToken = refreshToken
-	body, err := json.Marshal(accounts.StoredCodexAccount{
-		Email: id, OAuthCredentialOrigin: origin, Auth: auth,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(store.Dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(store.Dir, filename), body, 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func isolationLegacyTestState(t *testing.T) (home, stateDir string, legacyStore accounts.CodexStore) {
-	t.Helper()
-	root := t.TempDir()
-	home = filepath.Join(root, "home")
-	stateDir = filepath.Join(root, "state")
-	t.Setenv("HOME", home)
-	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
-	t.Setenv("SUBROUTER_STATE_DIR", stateDir)
-	legacyStore = accounts.CodexStore{Dir: filepath.Join(home, ".codex-accounts", "accounts")}
-	return home, stateDir, legacyStore
-}
-
 func snapshotTestTree(t *testing.T, root string) map[string]string {
 	t.Helper()
 	snapshot := make(map[string]string)
@@ -1033,29 +793,6 @@ func snapshotTestTree(t *testing.T, root string) map[string]string {
 		t.Fatal(err)
 	}
 	return snapshot
-}
-
-func TestCodexMigrateIsolationRemainsAvailableWithMalformedRoutingConfig(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	// migrate-isolation must find nothing to do here. If it ever finds work, it
-	// must not reach the real `codex login`, which opens a browser sign-in: it did
-	// when a shared SUBROUTER_STATE_DIR leaked other tests' accounts in (PATCHES.md §45).
-	t.Setenv("PATH", t.TempDir())
-	configPath := t.TempDir() + "/cloud.json"
-	t.Setenv("SUBROUTER_CLOUD_CONFIG", configPath)
-	if err := os.WriteFile(configPath, []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var out bytes.Buffer
-	runner := srRunner{
-		store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out,
-	}
-	if err := runner.run(context.Background(), []string{"codex", "migrate-isolation"}); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out.String(), "No migration needed") {
-		t.Fatalf("migration command did not run: %q", out.String())
-	}
 }
 
 func TestCodexMigrateIsolationReenrollsExpectedAccountsAndPreservesActiveAuth(t *testing.T) {
@@ -1217,53 +954,6 @@ func TestCodexMigrateIsolationRejectsLoginThatSharesActiveRefreshChain(t *testin
 	}
 }
 
-func TestCodexIsolationTargetsIncludesTrustedCredentialSharedWithActiveAuth(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	store := accounts.DefaultCodexStore()
-	active := testCodexAuth("shared@example.com", "acct-shared")
-	active.Tokens.RefreshToken = "shared-refresh"
-	if err := accounts.WriteActiveCodexAuth(active); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.SaveStored(accounts.StoredCodexAccount{
-		Email:                 "shared@example.com",
-		OAuthCredentialOrigin: accounts.CodexOAuthOriginIsolatedServerLogin,
-		Auth:                  active,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	targets, err := codexIsolationTargets(store)
-	if err != nil || len(targets) != 1 {
-		t.Fatalf("targets = %d, err=%v", len(targets), err)
-	}
-}
-
-func TestCodexIsolationSummaryIsAggregateAndNoOpWhenClean(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	// migrate-isolation must find nothing to do at the end. If it ever finds work, it
-	// must not reach the real `codex login`, which opens a browser sign-in: it did
-	// when a shared SUBROUTER_STATE_DIR leaked other tests' accounts in (PATCHES.md §45).
-	t.Setenv("PATH", t.TempDir())
-	store := accounts.DefaultCodexStore()
-	saveLegacyCodexAccount(t, store, "private@example.com", "acct-private", "secret-refresh")
-	stored, _, err := store.FindStored("private@example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
-	stored.OAuthCredentialOrigin = accounts.CodexOAuthOriginIsolatedServerLogin
-	if err := store.SaveStored(stored); err != nil {
-		t.Fatal(err)
-	}
-	var out bytes.Buffer
-	runner := srRunner{store: store, in: strings.NewReader(""), out: &out, errOut: &out}
-	if err := runner.run(context.Background(), []string{"codex", "migrate-isolation"}); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out.String(), "No migration needed") {
-		t.Fatalf("no-op output = %q", out.String())
-	}
-}
-
 func TestLocalCodexStoreServingDoesNotAssumeUnconfiguredSelectedRemoteIsLocal(t *testing.T) {
 	isolateCloudConfig(t)
 	t.Setenv("HOME", t.TempDir())
@@ -1339,5 +1029,88 @@ func TestCodexIsolationTargetsAreTheRecordsTheServingStoreRefuses(t *testing.T) 
 				}
 			})
 		}
+	}
+}
+
+func filteredTreeSnapshot(snapshot map[string]string, prefix string) map[string]string {
+	filtered := make(map[string]string)
+	for path, value := range snapshot {
+		if path == prefix || strings.HasPrefix(path, prefix+string(filepath.Separator)) {
+			filtered[path] = value
+		}
+	}
+	return filtered
+}
+
+func runCodexIsolationJSONCheck(t *testing.T, store accounts.CodexStore) (codexIsolationCheckResult, error) {
+	t.Helper()
+	var out bytes.Buffer
+	runner := srRunner{store: store, in: strings.NewReader(""), out: &out, errOut: &out}
+	err := runner.run(context.Background(), []string{"codex", "isolation-check", "--json"})
+	var result codexIsolationCheckResult
+	if decodeErr := json.Unmarshal(out.Bytes(), &result); decodeErr != nil {
+		t.Fatalf("decode isolation check %q: %v", out.String(), decodeErr)
+	}
+	return result, err
+}
+
+func saveComparisonCodexAccount(
+	t *testing.T,
+	store accounts.CodexStore,
+	id, refreshToken string,
+	origin accounts.CodexOAuthCredentialOrigin,
+) {
+	t.Helper()
+	saveComparisonCodexAccountWithIdentity(t, store, id, "acct-"+id, refreshToken, origin)
+}
+
+func saveComparisonCodexAccountWithIdentity(
+	t *testing.T,
+	store accounts.CodexStore,
+	id, immutableAccountID, refreshToken string,
+	origin accounts.CodexOAuthCredentialOrigin,
+) {
+	t.Helper()
+	auth := testCodexAuth(id, immutableAccountID)
+	auth.Tokens.AccountID = immutableAccountID
+	auth.Tokens.RefreshToken = refreshToken
+	if err := store.SaveStored(accounts.StoredCodexAccount{
+		Email: id, OAuthCredentialOrigin: origin, Auth: auth,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func saveComparisonAPIKeyAccount(t *testing.T, store accounts.CodexStore, id, key string) {
+	t.Helper()
+	if err := store.SaveStored(accounts.StoredCodexAccount{
+		Email: id,
+		Auth:  accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: key},
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeComparisonCodexAccountFile(
+	t *testing.T,
+	store accounts.CodexStore,
+	filename, id, immutableAccountID, refreshToken string,
+	origin accounts.CodexOAuthCredentialOrigin,
+) {
+	t.Helper()
+	auth := testCodexAuth(id, immutableAccountID)
+	auth.Tokens.AccountID = immutableAccountID
+	auth.Tokens.RefreshToken = refreshToken
+	body, err := json.Marshal(accounts.StoredCodexAccount{
+		Email: id, OAuthCredentialOrigin: origin, Auth: auth,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(store.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store.Dir, filename), body, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }

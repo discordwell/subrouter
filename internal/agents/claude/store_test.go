@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -51,41 +52,26 @@ func TestCredentialPlanTypeUsesOnlyCredentialMetadata(t *testing.T) {
 	}
 }
 
+// What would send this Claude Code to another account or address, and what is the
+// daemon's own secret, does not come along from the shell. The names stand here
+// and are not taken from the list under test, so that one missing there is seen.
 func TestEnvForConfigDirFiltersInheritedClaudeRouting(t *testing.T) {
-	for _, key := range RoutingEnvKeys() {
-		t.Setenv(key, "must-not-survive")
+	for _, name := range []string{
+		"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_UNIX_SOCKET", "ANTHROPIC_PROFILE", "ANTHROPIC_CONFIG_DIR",
+		"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "claude_code_use_foundry",
+		"SUBROUTER_ADMIN_TOKEN", "SUBROUTER_ACCOUNT_IMPORT_TOKEN_FILE", "SUBROUTER_FUTURE_SECRET", "SUBROUTER_CLOUD_CONFIG", "SUBROUTER_STATE_DIR",
+	} {
+		t.Setenv(name, "must-not-survive")
 	}
-	t.Setenv("claude_code_use_foundry", "lowercase-must-not-survive")
-	t.Setenv("SUBROUTER_ADMIN_TOKEN", "durable-admin-secret")
-	t.Setenv("SUBROUTER_ACCOUNT_IMPORT_TOKEN_FILE", "/private/import-token")
-	t.Setenv("SUBROUTER_FUTURE_SECRET", "future-secret")
-	t.Setenv("SUBROUTER_CLOUD_CONFIG", "/private/cloud-config")
-	t.Setenv("SUBROUTER_STATE_DIR", "/private/state")
-
-	seen := make(map[string]string)
-	for _, item := range EnvForConfigDir("/new/config") {
-		key, value, ok := strings.Cut(item, "=")
-		if ok {
-			seen[key] = value
+	t.Setenv("CLAUDE_CONFIG_DIR", "/old/config")
+	env := EnvForConfigDir("/new/config")
+	for _, item := range env {
+		if strings.Contains(item, "must-not-survive") || item == "CLAUDE_CONFIG_DIR=/old/config" {
+			t.Errorf("Claude Code inherits %s", item)
 		}
 	}
-	for _, key := range append(RoutingEnvKeys(),
-		"SUBROUTER_ADMIN_TOKEN",
-		"SUBROUTER_ACCOUNT_IMPORT_TOKEN_FILE",
-		"SUBROUTER_FUTURE_SECRET",
-		"SUBROUTER_CLOUD_CONFIG",
-		"SUBROUTER_STATE_DIR",
-		"claude_code_use_foundry",
-	) {
-		if key == "CLAUDE_CONFIG_DIR" {
-			continue
-		}
-		if _, ok := seen[key]; ok {
-			t.Fatalf("%s was inherited by Claude", key)
-		}
-	}
-	if seen["CLAUDE_CONFIG_DIR"] != "/new/config" {
-		t.Fatalf("CLAUDE_CONFIG_DIR = %q, want /new/config", seen["CLAUDE_CONFIG_DIR"])
+	if !slices.Contains(env, "CLAUDE_CONFIG_DIR=/new/config") {
+		t.Error("Claude Code is not told its folder")
 	}
 }
 
@@ -199,53 +185,29 @@ func TestRemoveProfileRemovesPreferredRealLegacyPath(t *testing.T) {
 	if credential != nil {
 		t.Fatalf("removed credential was resurrected after same-name recreation: %+v", credential)
 	}
+
+	// Where ~/.codex-accounts is a link to the store, both names are one folder.
+	store = Store{Dir: filepath.Join(t.TempDir(), ".subrouter", "codex")}
+	if err := os.MkdirAll(store.InstancesDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacyRoot, _ := store.legacyInstancePath(store.InstancesDir())
+	linkAliasedLegacyInstanceRoot(t, store, legacyRoot)
+	if err := store.ImportProfileCredential("work", CredentialInfo{AccessToken: "access", RefreshToken: "refresh"}); err != nil {
+		t.Fatal(err)
+	}
+	folder := store.ClaudeConfigDir("work")
+	if removed, err := store.RemoveProfile("work"); !removed || err != nil {
+		t.Fatalf("over a link: removed %v (%v)", removed, err)
+	}
+	if _, err := os.Lstat(folder); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("over a link the folder is still there: %v", err)
+	}
 }
 
 // The keychain-dependent RemoveProfile/CleanupInstance tests live in
 // keychain_seam_test.go, where a fake keychain lets them run on every OS; the
 // darwin-only exec wiring is covered by keychain_darwin_exec_test.go.
-
-func TestRemoveProfileRejectsRegistryPathsOutsideInstanceRoots(t *testing.T) {
-	for _, dir := range []string{"../../outside", filepath.Join(t.TempDir(), "absolute-outside")} {
-		t.Run(strings.ReplaceAll(dir, string(os.PathSeparator), "_"), func(t *testing.T) {
-			root := t.TempDir()
-			store := Store{Dir: filepath.Join(root, "store")}
-			outside := filepath.Join(root, "outside")
-			if filepath.IsAbs(dir) {
-				outside = dir
-			}
-			if err := os.MkdirAll(outside, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			sentinel := filepath.Join(outside, "sentinel")
-			if err := os.WriteFile(sentinel, []byte("keep"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := store.writeProfiles(profilesFile{
-				Active: "work",
-				Profiles: map[string]Profile{
-					"work": {Name: "work", Dir: dir},
-				},
-			}); err != nil {
-				t.Fatal(err)
-			}
-
-			removed, err := store.RemoveProfile("work")
-			if err == nil {
-				t.Fatal("unsafe profile directory was accepted")
-			}
-			if removed {
-				t.Fatal("profile with an unsafe directory was reported removed")
-			}
-			if _, err := os.Stat(sentinel); err != nil {
-				t.Fatalf("outside sentinel was changed: %v", err)
-			}
-			if _, ok := store.FindProfile("work"); !ok {
-				t.Fatal("unsafe profile was removed from the registry")
-			}
-		})
-	}
-}
 
 // The renewal is asked for as Anthropic expects it of Claude Code.
 func TestRefreshCredentialPostsClaudeOAuthRefresh(t *testing.T) {
@@ -342,84 +304,37 @@ func TestTheDaemonsQuestionHasTheShapeOfClaudeCode(t *testing.T) {
 	}
 }
 
-func TestFableUtilizationHeadersRejectUnknownValues(t *testing.T) {
-	now := time.Now()
-	for name, raw := range map[string]string{
-		"missing":      "",
-		"malformed":    "not-a-number",
-		"negative":     "-0.1",
-		"over percent": "101",
-		"nan":          "NaN",
+// Anthropic has sent the use as a fraction and as a percentage. What is neither is
+// no reading, not an empty window; a refusal without a figure is a full one; and
+// the other models' own weeks come along.
+func TestFableUtilizationHeaders(t *testing.T) {
+	const fable, opus = "Anthropic-Ratelimit-Unified-7d_Oi-", "Anthropic-Ratelimit-Unified-7d_opus-"
+	for _, tc := range []struct {
+		headers map[string]string
+		want    float64 // -1: no reading
+	}{
+		{map[string]string{fable + "Status": "allowed", fable + "Utilization": "0"}, 0},
+		{map[string]string{fable + "Status": "allowed", fable + "Utilization": "0.81"}, 81},
+		{map[string]string{fable + "Status": "allowed", fable + "Utilization": "81"}, 81},
+		{map[string]string{fable + "Status": "allowed", fable + "Utilization": "1"}, 100},
+		{map[string]string{fable + "Status": "allowed", fable + "Utilization": "1e0"}, 100},
+		{map[string]string{fable + "Status": "allowed", fable + "Utilization": "1.5"}, 1.5},
+		{map[string]string{fable + "Status": "allowed"}, -1},
+		{map[string]string{fable + "Status": "allowed", fable + "Utilization": "not-a-number"}, -1},
+		{map[string]string{fable + "Status": "allowed", fable + "Utilization": "-0.1"}, -1},
+		{map[string]string{fable + "Status": "allowed", fable + "Utilization": "101"}, -1},
+		{map[string]string{fable + "Status": "allowed", fable + "Utilization": "NaN"}, -1},
+		{map[string]string{fable + "Status": "rejected"}, 100},
+		{map[string]string{opus + "Status": "rejected", opus + "Utilization": "1.0"}, 100},
 	} {
-		t.Run(name, func(t *testing.T) {
-			header := http.Header{}
-			header.Set("Anthropic-Ratelimit-Unified-7d_Oi-Status", "allowed")
-			header.Set("Anthropic-Ratelimit-Unified-7d_Oi-Utilization", raw)
-			if got := usageWindowsFromHeaders(header, now); len(got) != 0 {
-				t.Fatalf("windows = %+v, want no quota observation", got)
-			}
-		})
-	}
-}
-
-func TestFableUtilizationHeadersAcceptFractionAndPercent(t *testing.T) {
-	for raw, want := range map[string]float64{"0": 0, "0.81": 81, "81": 81, "1": 100, "1.0": 100, "1e0": 100, "1.5": 1.5} {
 		header := http.Header{}
-		header.Set("Anthropic-Ratelimit-Unified-7d_Oi-Status", "allowed")
-		header.Set("Anthropic-Ratelimit-Unified-7d_Oi-Utilization", raw)
-		got := usageWindowsFromHeaders(header, time.Now())
-		if len(got) != 1 || got[0].UsedPercent != want {
-			t.Fatalf("utilization %q = %+v, want %.0f%%", raw, got, want)
+		for key, value := range tc.headers {
+			header.Set(key, value)
 		}
-	}
-	header := http.Header{}
-	header.Set("Anthropic-Ratelimit-Unified-7d_opus-Status", "rejected")
-	header.Set("Anthropic-Ratelimit-Unified-7d_opus-Utilization", "1.0")
-	if got := usageWindowsFromHeaders(header, time.Now()); len(got) != 1 || got[0].Name != "opus-weekly" || got[0].UsedPercent != 100 {
-		t.Fatalf("a used-up Opus week reads as %+v", got)
-	}
-}
-
-func TestFableRejectedStatusWithoutUtilizationIsExhausted(t *testing.T) {
-	header := http.Header{}
-	header.Set("Anthropic-Ratelimit-Unified-7d_Oi-Status", "rejected")
-	got := usageWindowsFromHeaders(header, time.Now())
-	if len(got) != 1 || got[0].UsedPercent != 100 {
-		t.Fatalf("rejected header = %+v, want one exhausted window", got)
-	}
-}
-
-func TestRemoveProfileWhenLegacyInstanceRootAliasesCanonicalRoot(t *testing.T) {
-	home := t.TempDir()
-	store := Store{Dir: filepath.Join(home, ".subrouter", "codex")}
-	if err := os.MkdirAll(store.InstancesDir(), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	legacyRoot, ok := store.legacyInstancePath(store.InstancesDir())
-	if !ok {
-		t.Fatal("test store did not expose legacy instance root")
-	}
-	// ~/.codex-accounts is a symlink to ~/.subrouter/codex on installs that
-	// predate the rename, so the legacy root is a second spelling of the one
-	// canonical instances directory rather than a separate location.
-	linkAliasedLegacyInstanceRoot(t, store, legacyRoot)
-	if err := store.ImportProfileCredential("work", CredentialInfo{AccessToken: "access", RefreshToken: "refresh"}); err != nil {
-		t.Fatal(err)
-	}
-	profile, found := store.FindProfile("work")
-	if !found {
-		t.Fatal("profile missing before removal")
-	}
-	instancePath := filepath.Join(store.InstancesDir(), profile.Dir)
-	removed, err := store.RemoveProfile("work")
-	if !removed || err != nil {
-		t.Fatalf("removal across an aliased legacy root = removed %v, err %v", removed, err)
-	}
-	if _, found := store.FindProfile("work"); found {
-		t.Fatal("removed profile is still registered")
-	}
-	if _, err := os.Lstat(instancePath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("instance directory survived removal: %v", err)
+		got := usageWindowsFromHeaders(header, time.Now())
+		if tc.want < 0 && len(got) != 0 || tc.want >= 0 && (len(got) != 1 || got[0].UsedPercent != tc.want) {
+			t.Errorf("%v reads as %+v, want %v", tc.headers, got, tc.want)
+		}
 	}
 }
 

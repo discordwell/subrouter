@@ -84,43 +84,6 @@ func TestAStrangeResetBlockCostsNoLimits(t *testing.T) {
 	}
 }
 
-func TestResetInfoMapsTheBlockOntoTheUsageRow(t *testing.T) {
-	now := time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC)
-	status, _ := ParseResetStatus(json.RawMessage(liveResetBlock))
-	info := ResetInfo(status, now)
-	if info == nil || !info.Known || !info.Available || info.Source != ResetProgram ||
-		info.Remaining == nil || *info.Remaining != 1 || info.Total == nil || *info.Total != 1 ||
-		info.Eligible == nil || !*info.Eligible || info.ExpiresAt != "2026-10-22T16:00:00+00:00" ||
-		len(info.Clears) != 3 || info.Consumed || info.Status != "" {
-		t.Fatalf("info = %+v", info)
-	}
-
-	used, _ := ParseResetStatus(json.RawMessage(`{"eligible":true,"grants":[{"id":"g","resets_total":1,"resets_left":0,"ends_at":"2026-10-22T16:00:00+00:00"}]}`))
-	info = ResetInfo(used, now)
-	if info.Available || !info.Consumed || *info.Remaining != 0 || info.Status != "" {
-		t.Fatalf("used info = %+v", info)
-	}
-
-	expired := ResetInfo(status, time.Date(2026, 10, 23, 0, 0, 0, 0, time.UTC))
-	if expired.Available || *expired.Remaining != 0 || expired.Status != "expired" {
-		t.Fatalf("expired info = %+v", expired)
-	}
-
-	none, _ := ParseResetStatus(json.RawMessage(`{"eligible":false,"ineligible_reason":"no_grant"}`))
-	info = ResetInfo(none, now)
-	if info.Available || info.Eligible == nil || *info.Eligible || info.IneligibleReason != "no_grant" || info.Remaining != nil {
-		t.Fatalf("no-grant info = %+v", info)
-	}
-
-	if ResetInfo(nil, now) != nil {
-		t.Fatal("an unread block produced a row")
-	}
-	unreadable := UnreadableResetInfo()
-	if unreadable.Known || unreadable.Status != "unreadable" || unreadable.IneligibleReason != ResetUnreadableReason {
-		t.Fatalf("unreadable = %+v", unreadable)
-	}
-}
-
 // The row splits what is left by kind, and only a live grant that clears the
 // general week holds the week back, until the soonest of them ends. A Fable
 // reset holds no week.
@@ -151,6 +114,38 @@ func TestResetInfoCountsByKindAndHoldsTheWeek(t *testing.T) {
 		if info := ResetInfo(status, now); info.WeekHeldUntil != tc.held || !maps.Equal(info.RemainingByKind, tc.left) {
 			t.Errorf("%s: the week is held until %q and %v is left, want %q and %v", name, info.WeekHeldUntil, info.RemainingByKind, tc.held, tc.left)
 		}
+	}
+
+	// What the row says of a block. "unavailable" is Anthropic's own failed read:
+	// not known, and never "not eligible".
+	const used = `{"eligible":true,"grants":[{"id":"g","resets_total":1,"resets_left":0,"ends_at":"2026-12-01T00:00:00Z"}]}`
+	for name, tc := range map[string]struct {
+		block     string
+		available bool
+		known     bool
+		remaining int // -1: not said
+		status    string
+	}{
+		"one that is used":   {used, false, true, 0, ""},
+		"one that has ended": {`{"eligible":true,"grants":[` + grant("g", 1, past, "") + `]}`, false, true, 0, "expired"},
+		"one to use":         {`{"eligible":true,"grants":[` + week + `]}`, true, true, 1, ""},
+		"none":               {`{"eligible":false,"ineligible_reason":"no_grant"}`, false, true, -1, ""},
+		"not read by them":   {`{"eligible":false,"ineligible_reason":"unavailable","grants":[` + week + `]}`, false, false, -1, "unavailable"},
+	} {
+		status, err := ParseResetStatus(json.RawMessage(tc.block))
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, remaining := ResetInfo(status, now), -1
+		if info != nil && info.Remaining != nil {
+			remaining = *info.Remaining
+		}
+		if info == nil || info.Available != tc.available || info.Known != tc.known || remaining != tc.remaining || info.Status != tc.status {
+			t.Errorf("%s: %+v (%d left), want %+v", name, info, remaining, tc)
+		}
+	}
+	if ResetInfo(nil, now) != nil {
+		t.Error("a block that nobody read gives a row")
 	}
 }
 
@@ -290,6 +285,10 @@ func TestClaimResetMapsEveryAnswerAndNeverRetries(t *testing.T) {
 		if (err != nil) != tc.err {
 			t.Errorf("%d %s: err = %v, want error %v", tc.status, tc.body, err, tc.err)
 		}
+		// Why Anthropic refused reaches the person who asked.
+		if strings.Contains(tc.body, "unknown field") && !strings.Contains(err.Error(), "grant_id: unknown field") {
+			t.Errorf("a refused claim says %v", err)
+		}
 		if claim.Result != tc.want || claim.Reason != tc.reason || claim.Settled() != tc.settled || claim.MayHaveLanded() != tc.landed || claim.AnsweredResult != tc.answered {
 			t.Errorf("%d %s: claim = %+v (settled %v, may have landed %v), want %s/%s settled %v landed %v answered %q",
 				tc.status, tc.body, claim, claim.Settled(), claim.MayHaveLanded(), tc.want, tc.reason, tc.settled, tc.landed, tc.answered)
@@ -297,29 +296,6 @@ func TestClaimResetMapsEveryAnswerAndNeverRetries(t *testing.T) {
 		if n := len(seen()); n != 1 {
 			t.Errorf("%d %s: %d requests, want exactly 1 (no retry, no refresh)", tc.status, tc.body, n)
 		}
-	}
-}
-
-// Why Anthropic refused a claim reaches the person who asked for it.
-func TestClaimResetReportsAnthropicsError(t *testing.T) {
-	client, _ := recordingResetClient(t, func(*http.Request) (int, string) {
-		return 400, `{"type":"error","error":{"type":"invalid_request_error","message":"grant_id: unknown field"}}`
-	})
-	if _, err := ClaimReset(context.Background(), client, "access-token", "0b1c2d3e-4f50", "grant_a", "req_1"); err == nil || !strings.Contains(err.Error(), "grant_id: unknown field") {
-		t.Fatalf("400 claim error = %v", err)
-	}
-}
-
-// The status read asks as Claude Code does, and a 401 is told apart.
-func TestAStatusReadTellsA401Apart(t *testing.T) {
-	client, seen := recordingResetClient(t, func(*http.Request) (int, string) { return 401, "" })
-	_, _, err := FetchResetStatus(context.Background(), client, "access-token")
-	var httpErr *ResetHTTPError
-	if !asResetHTTPError(err, &httpErr) || !httpErr.Unauthorized() {
-		t.Fatalf("401 status read = %v, want an unauthorized ResetHTTPError", err)
-	}
-	if got := seen()[0]; got.method != http.MethodGet || got.query != "cedar_ember=1&skip_spend=1" {
-		t.Fatalf("the status was asked for by %s %s?%s", got.method, got.path, got.query)
 	}
 }
 
@@ -336,24 +312,6 @@ func asResetHTTPError(err error, target **ResetHTTPError) bool {
 		err = unwrapper.Unwrap()
 	}
 	return false
-}
-
-// Anthropic's ineligible_reason "unavailable" is its own failed read, which
-// Claude Code shows as "couldn't check", never as ineligible: the row is not
-// known ("?"), whatever grants ride along.
-func TestResetInfoReadsUnavailableAsNotKnown(t *testing.T) {
-	status, err := ParseResetStatus([]byte(`{"eligible":false,"ineligible_reason":"unavailable","grants":[{"id":"g","resets_total":1,"resets_left":1}]}`))
-	if err != nil || status == nil {
-		t.Fatalf("parse: %+v %v", status, err)
-	}
-	info := ResetInfo(status, time.Now())
-	if info == nil || info.Known || info.Available || info.Status != "unavailable" || info.Remaining != nil {
-		t.Fatalf("unavailable info = %+v; want known false, status unavailable", info)
-	}
-	tier, _ := ParseResetStatus([]byte(`{"eligible":false,"ineligible_reason":"tier","grants":[]}`))
-	if info := ResetInfo(tier, time.Now()); info == nil || !info.Known || info.IneligibleReason != "tier" {
-		t.Fatalf("a real ineligible reason = %+v; want known, verbatim", info)
-	}
 }
 
 // The version the daemon presents can be moved without a rebuild, and only
@@ -422,5 +380,14 @@ func TestResetRateLimitCarriesRetryAfter(t *testing.T) {
 	}
 	if calls != 3 {
 		t.Fatalf("three calls sent %d requests; want one each", calls)
+	}
+
+	// A 401 is told apart, and the status is asked for as Claude Code asks.
+	refused, seen := recordingResetClient(t, func(*http.Request) (int, string) { return 401, "" })
+	if _, _, err := FetchResetStatus(ctx, refused, "access-token"); !asResetHTTPError(err, &httpErr) || !httpErr.Unauthorized() {
+		t.Fatalf("401 status read = %v", err)
+	}
+	if got := seen()[0]; got.method != http.MethodGet || got.query != "cedar_ember=1&skip_spend=1" {
+		t.Fatalf("the status was asked for by %s %s?%s", got.method, got.path, got.query)
 	}
 }

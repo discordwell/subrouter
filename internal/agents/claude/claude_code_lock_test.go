@@ -395,24 +395,6 @@ func TestAMoveHoldsClaudeCodesLock(t *testing.T) {
 	assertNoLockLeft(t, configDir)
 }
 
-// A marked profile (§123) is refused at once, before Claude Code's lock, so a
-// Claude Code holding it does not delay the refusal.
-func TestAMarkedProfileIsRefusedWithoutWaitingForClaudeCode(t *testing.T) {
-	store, profile, configDir := dueProfile(t)
-	if err := store.MarkProfileMoving("work", "box", ""); err != nil {
-		t.Fatal(err)
-	}
-	startFakeClaudeCode(t, configDir)
-	endpoint := &countingEndpoint{}
-	started := time.Now()
-	if _, _, err := store.ForceRefreshCredential(context.Background(), endpoint.client(), profile); !errors.Is(err, ErrProfileMoving) {
-		t.Fatalf("forced refresh of a marked profile: %v, want ErrProfileMoving", err)
-	}
-	if took := time.Since(started); took > time.Second || endpoint.posts.Load() != 0 {
-		t.Fatalf("took %s and posted %d refreshes", took, endpoint.posts.Load())
-	}
-}
-
 // Claude Code is in the middle of a write to its store (recording the plan,
 // say: read, compare the refresh token, write) when subrouter's rotation comes
 // back. The rotation lands after Claude Code's write, never between its read

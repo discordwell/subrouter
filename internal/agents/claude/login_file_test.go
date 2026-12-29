@@ -206,19 +206,30 @@ func TestATurnOnAMacAsksItsFileAndNotTheKeychain(t *testing.T) {
 }
 
 // A renewal wrote for the name that the account had when it began (found on
-// 2026-12-24): the new login was dropped, and the old one is spent.
+// 2026-12-24): the new login was dropped, and the old one is spent. It is kept too
+// where the list of names is torn while the provider answers.
 func TestALoginThatIsRenamedDuringItsRenewalIsKept(t *testing.T) {
-	w := newLoginWorld(t)
-	w.imports(w.login(due))
-	w.during = func() {
-		if err := w.store.RenameProfile("work", "home"); err != nil {
-			t.Error(err)
+	for _, torn := range []bool{false, true} {
+		w := newLoginWorld(t)
+		w.imports(w.login(due))
+		list, err := os.ReadFile(w.store.ProfilesPath())
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	dir := w.dir()
-	_, _ = w.turn()
-	if stored, err := w.store.ReadCredential(context.Background(), dir); err != nil || stored == nil || !w.live[stored.RefreshToken] {
-		t.Fatalf("%q holds %+v (%v), and the provider has spent that one", "home", stored, err)
+		w.during = func() {
+			err := w.store.RenameProfile("work", "home")
+			if torn {
+				err = os.WriteFile(w.store.ProfilesPath(), list[:len(list)/2], 0o600)
+			}
+			if err != nil {
+				t.Error(err)
+			}
+		}
+		dir := w.dir()
+		_, _ = w.turn()
+		if stored, err := w.store.ReadCredential(context.Background(), dir); err != nil || stored == nil || !w.live[stored.RefreshToken] {
+			t.Errorf("torn %v: the folder holds %+v (%v), and the provider has spent that one", torn, stored, err)
+		}
 	}
 }
 
@@ -651,6 +662,26 @@ func TestNoLoginIsWrittenOrDeletedOutsideItsFolder(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(w.store.InstancesDir(), "..", "outside")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("there is a folder outside the logins (%v)", err)
+	}
+	absolute := filepath.Join(t.TempDir(), "absolute")
+	for _, dir := range []string{"../outside", absolute} {
+		outside := absolute
+		if dir != absolute {
+			outside = filepath.Join(w.store.InstancesDir(), dir)
+		}
+		kept := filepath.Join(outside, "kept")
+		if err := errors.Join(os.MkdirAll(outside, 0o700), os.WriteFile(kept, nil, 0o600), w.store.changeProfiles(t.Context(), func(data *profilesFile) error {
+			data.Profiles["lost"] = Profile{Name: "lost", Dir: dir}
+			return nil
+		})); err != nil {
+			t.Fatal(err)
+		}
+		if removed, err := w.store.RemoveProfile("lost"); removed || err == nil {
+			t.Errorf("%s: an account with a folder outside the logins was removed", dir)
+		}
+		if _, err := os.Stat(kept); err != nil {
+			t.Errorf("%s: removing an account reached outside the logins: %v", dir, err)
+		}
 	}
 }
 
