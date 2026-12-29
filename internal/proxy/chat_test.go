@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/models"
+	"github.com/discordwell/subrouter/internal/tokencount"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -138,6 +139,18 @@ func TestEveryDaemonSaysWhatAChatTookOfEachAccount(t *testing.T) {
 			}
 		}
 		return said
+	}
+	// A box may have a subagent and know nothing of its chat.
+	const lent, model = "9f3c1a20-0000-4000-8000-000000000003", "claude-opus-5-6"
+	alone := subagentSessionID(lent, "agentb")
+	for box, id := range map[*pairBox]string{p.a: lent, p.b: alone} {
+		if _, err := box.server.Sessions.Put("claude", id, "it", ""); err != nil {
+			t.Fatal(err)
+		}
+		box.server.noteSpent("claude", alone, "it", model, tokencount.Usage{InputTokens: 1000, CachedInputTokens: 990, OutputTokens: 42}, time.Now().Add(time.Duration(len(id))*time.Second))
+	}
+	if got := took(p.a)[lent]; got != "it at a: 1000 in, 42 out, 1.0 turns' price; it at b: 1000 in, 42 out, 1.0 turns' price" {
+		t.Errorf("of a chat whose subagent also ran on a box: %s", got)
 	}
 	for _, box := range []*pairBox{p.a, p.b} {
 		if got := took(box)[askedChat]; got != "bee at b: 2000 in, 84 out, 2.0 turns' price; ann at a: 1000 in, 42 out, 1.0 turns' price" {
