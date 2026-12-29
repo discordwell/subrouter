@@ -59,7 +59,7 @@ type Settings struct {
 	// Identity is the account that answers Claude Code's account calls.
 	Identity string `json:"identity,omitempty"`
 	// ClaimResets has the daemon use saved resets by itself. Off, it only says what it would claim. While it is not set, serve's
-	// --reset-credit-autospend counts.
+	// --reset-credit-autospend counts, for Codex's alone.
 	ClaimResets *bool `json:"claim_resets,omitempty"`
 	// StartCodexWeeks has the daemon send one tiny request to start a Codex week.
 	StartCodexWeeks bool `json:"start_codex_weeks,omitempty"`

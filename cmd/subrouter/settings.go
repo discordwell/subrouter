@@ -105,11 +105,7 @@ func (w *worker) apply(settings config.Settings) {
 	config.Enforce(settings.Rules)
 	level, _ := daemonLogLevel(settings.LogLevel)
 	daemonLevel.Set(level)
-	mode := proxy.AutoResetShadow
-	if w.claimsResets(settings) {
-		mode = proxy.AutoResetReal
-	}
-	proxy.SetAutoReset(mode)
+	proxy.SetAutoReset(w.claimsResets(settings))
 	proxy.SetSelfStartWeek(settings.StartCodexWeeks)
 	w.server.Lifecycle.LimitMemory(memoryLimit(settings.Memory))
 	w.server.PeerSet.Take(settings)
@@ -127,12 +123,16 @@ func (w *worker) apply(settings config.Settings) {
 	w.inForce.Store(&settings)
 }
 
-// claimsResets is what config.json says, and where it says nothing, upstream's flag.
-func (w *worker) claimsResets(settings config.Settings) bool {
-	if settings.ClaimResets != nil {
-		return *settings.ClaimResets
+// claimsResets is whose saved resets this worker uses by itself: by what config.json says, and where it says nothing, by upstream's
+// flag, which was about Codex's alone.
+func (w *worker) claimsResets(settings config.Settings) proxy.AutoResetMode {
+	switch {
+	case settings.ClaimResets != nil && *settings.ClaimResets:
+		return proxy.AutoResetReal
+	case settings.ClaimResets == nil && w.claims:
+		return proxy.AutoResetCodex
 	}
-	return w.claims
+	return proxy.AutoResetShadow
 }
 
 // settingsEvery is how soon a change of config.json counts when nobody asks this worker for its settings before.
@@ -184,8 +184,12 @@ func (w *worker) takeSettings() (now config.Settings, problems []string, broken,
 	w.apply(taken)
 	values := map[string][2]string{}
 	for i, settings := range []config.Settings{was, taken} {
-		settings.ClaimResets = new(w.claimsResets(settings))
+		mode := w.claimsResets(settings)
+		settings.ClaimResets = new(mode != proxy.AutoResetShadow)
 		for _, line := range configLines(settings.Masked()) {
+			if line[0] == "claim_resets" && mode == proxy.AutoResetCodex {
+				line[1] = codexAlone
+			}
 			value := values[line[0]]
 			value[i] = line[1]
 			values[line[0]] = value

@@ -58,7 +58,7 @@ func (w *worker) setRules() error {
 	}
 	if w.claims && w.settings.ClaimResets == nil {
 		slog.Warn(claimsByFlag("sr"))
-	} else if w.claimsResets(w.settings) {
+	} else if w.claimsResets(w.settings) == proxy.AutoResetReal {
 		slog.Warn("this daemon claims its accounts' saved resets by itself, when an account runs out or a reset is about to expire")
 	}
 	agentclaude.NameClaudeCodeVersion(w.settings.ClaudeCodeVersion)

@@ -112,7 +112,7 @@ func (r srRunner) printSettings(report proxy.SettingsReport) error {
 		if slices.Contains(set, group) {
 			from = config.FileName
 		} else if group == "claim_resets" && report.ClaimsByFlag {
-			line[1], from = "true", "--reset-credit-autospend"
+			line[1], from = codexAlone, "--reset-credit-autospend"
 		}
 		fmt.Fprintf(table, "%s\t%s\t%s\n", line[0], cmp.Or(line[1], "-"), from)
 	}
@@ -316,9 +316,12 @@ func untilActed(report proxy.SettingsReport) proxy.SettingsReport {
 	return report
 }
 
+// codexAlone is what the flag means, in the place of a value of claim_resets.
+const codexAlone = "Codex's alone"
+
 // claimsByFlag is said until config.json decides: a reset that is used is gone, and who once wrote the flag may not know that it counts.
 func claimsByFlag(program string) string {
-	return fmt.Sprintf("This daemon uses saved resets by itself, since its service starts with --reset-credit-autospend spend and config.json does not say claim_resets. To keep it so: `%[1]s config set claim_resets true`. To turn it off: `%[1]s config set claim_resets false`.", program)
+	return fmt.Sprintf("This daemon uses Codex's saved resets by itself, since its service starts with --reset-credit-autospend spend and config.json does not say claim_resets. For Claude's as well: `%[1]s config set claim_resets true`. To turn it off: `%[1]s config set claim_resets false`.", program)
 }
 
 const tokenGone = "config.json has no token any more, and that counts at once: every program on this machine gets turns without a token."

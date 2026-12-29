@@ -289,7 +289,7 @@ func heldAndSpare(heldTurn http.HandlerFunc) map[string]*autoResetProfile {
 // claims: auto_reset_claim_test.go.)
 func TestShadowLogsAWouldClaimAtTheClaudeWeekWallAndTheTurnIsUnchanged(t *testing.T) {
 	answers := map[AutoResetMode]claudeAnswer{}
-	for _, mode := range []AutoResetMode{AutoResetOff, AutoResetShadow} {
+	for _, mode := range []AutoResetMode{AutoResetOff, AutoResetShadow, AutoResetCodex} { // the last is about Codex's alone
 		setAutoResetForTest(t, mode)
 		d := newAutoResetClaude(t, heldAndSpare(claudeWall("7d")))
 		d.pinSession("conversation", "held")
@@ -312,7 +312,7 @@ func TestShadowLogsAWouldClaimAtTheClaudeWeekWallAndTheTurnIsUnchanged(t *testin
 			t.Fatalf("mode %s: %d would-claim lines, want 1:\n%s", mode, len(lines), d.logs.String())
 		}
 		line := lines[0]
-		for key, want := range map[string]any{"level": "INFO", "account": "held", "provider": "claude", "mode": mode.String(),
+		for key, want := range map[string]any{"level": "INFO", "account": "held", "provider": "claude", "mode": "shadow",
 			"moment": "wall", "kind": "week", "reset": "week_reset", "left": "0.0%",
 			"turn": "moved to another account (spare)"} {
 			if line[key] != want {
@@ -328,7 +328,7 @@ func TestShadowLogsAWouldClaimAtTheClaudeWeekWallAndTheTurnIsUnchanged(t *testin
 			t.Fatalf("mode %s: last decision %+v, want the line's would-claim", mode, decision)
 		}
 	}
-	for _, mode := range []AutoResetMode{AutoResetShadow} {
+	for _, mode := range []AutoResetMode{AutoResetShadow, AutoResetCodex} {
 		if !reflect.DeepEqual(answers[mode], answers[AutoResetOff]) {
 			t.Fatalf("mode %s answered the turn %+v; with automatic resets off it is %+v", mode, answers[mode], answers[AutoResetOff])
 		}

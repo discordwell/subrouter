@@ -49,7 +49,7 @@ func (s Server) withAutoResets(statuses []AccountUsageStatus) []AccountUsageStat
 			own[autoResetKey(account)] = true
 		}
 	}
-	mode, worth := AutoReset(), AutoResetWorth()
+	worth := AutoResetWorth()
 	memory := s.AccountRef.sharedAutoResets()
 	memory.mu.Lock()
 	defer memory.mu.Unlock()
@@ -59,7 +59,7 @@ func (s Server) withAutoResets(statuses []AccountUsageStatus) []AccountUsageStat
 		if out[i].AuthMode != accounts.AuthModeOAuth || !own[key] {
 			continue
 		}
-		status := &AutoResetStatus{Mode: mode.String(), NearEmpty: true, Worth: worth, Claiming: memory.running[key] != nil}
+		status := &AutoResetStatus{Mode: autoResetOf(accountProviderFor(out[i].Provider)).String(), NearEmpty: true, Worth: worth, Claiming: memory.running[key] != nil}
 		if last, ok := memory.last[key]; ok {
 			if wait := memory.waits[key]; wait != nil {
 				last.Reason += "; a claim waits for a page of its provider since " + rfc3339(wait.since)

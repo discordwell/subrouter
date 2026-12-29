@@ -43,6 +43,8 @@ const (
 	AutoResetShadow
 	// AutoResetReal claims (§93.2).
 	AutoResetReal
+	// AutoResetCodex claims Codex's resets alone, and with Claude's does as AutoResetShadow.
+	AutoResetCodex
 )
 
 func (m AutoResetMode) String() string {
@@ -51,6 +53,8 @@ func (m AutoResetMode) String() string {
 		return "shadow"
 	case AutoResetReal:
 		return "real"
+	case AutoResetCodex:
+		return "codex"
 	}
 	return "off"
 }
@@ -91,6 +95,18 @@ func SetAutoReset(mode AutoResetMode) { autoResetMode.Store(int64(mode)) }
 
 // AutoReset is the mode, off when it was never set.
 func AutoReset() AutoResetMode { return AutoResetMode(autoResetMode.Load()) }
+
+// autoResetOf is the mode for the accounts of one provider.
+func autoResetOf(provider accounts.Provider) AutoResetMode {
+	mode := AutoReset()
+	switch {
+	case mode == AutoResetCodex && provider == accounts.ProviderCodex:
+		return AutoResetReal
+	case mode == AutoResetCodex:
+		return AutoResetShadow
+	}
+	return mode
+}
 
 // autoResetOn reports a mode other than off: only then is a wall looked for.
 func autoResetOn() bool { return AutoReset() != AutoResetOff }
@@ -1022,7 +1038,7 @@ func (s Server) considerAutoReset(ctx context.Context, account accounts.Account,
 		f.worth = s.autoResetWorthFor(account, f)
 		d = decideAutoReset(f)
 	}
-	d.At, d.Account, d.Provider, d.Mode, d.Turn = f.now, account.ID, provider, AutoReset().String(), turn
+	d.At, d.Account, d.Provider, d.Mode, d.Turn = f.now, account.ID, provider, autoResetOf(provider).String(), turn
 	d.Label = autoResetLabel(row, cmp.Or(account.Label, account.ID))
 	return d, f
 }
@@ -1074,7 +1090,7 @@ func (p resetPool) worth(provider string, spec accounts.ResetKindSpec, f autoRes
 // the account's last automatic claim is not settled. It returns the claim
 // that runs, or nil.
 func (s Server) actOnAutoReset(account accounts.Account, f autoResetFacts, d AutoResetDecision) *autoResetClaim {
-	if AutoReset() == AutoResetReal && d.Verdict == AutoResetWouldClaim {
+	if autoResetOf(d.Provider) == AutoResetReal && d.Verdict == AutoResetWouldClaim {
 		claim, why := s.startAutoResetClaim(account, f, d)
 		if claim != nil {
 			return claim
@@ -1323,7 +1339,7 @@ func (s Server) autoResetCodexCredit(ctx context.Context, account accounts.Accou
 	if !asks {
 		return next
 	}
-	over := s.claimWaits(AutoReset() != AutoResetReal, account, "")
+	over := s.claimWaits(autoResetOf(accounts.ProviderCodex) != AutoResetReal, account, "")
 	if _, _, err := s.listCodexCredits(ctx, account); err != nil {
 		over(err.Error())
 		return autoResetNext{none: "the account's reset credits could not be listed: " + err.Error()}

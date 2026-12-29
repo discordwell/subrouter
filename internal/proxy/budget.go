@@ -223,10 +223,10 @@ func (s Server) withSessionFigures(rows []AccountUsageStatus, now time.Time) []A
 			}
 		}
 	}
-	if AutoReset() == AutoResetReal && s.CredentialBroker == nil {
+	if mode := AutoReset(); (mode == AutoResetReal || mode == AutoResetCodex) && s.CredentialBroker == nil {
 		next := s.resetsNext(s.withHeldResets(out), "", now)
 		for i, row := range out {
-			out[i].ResetNext = next[selectacct.ScoreKey(schedulerAccountProvider(row.Provider), row.ID)]
+			out[i].ResetNext = autoResetOf(accountProviderFor(row.Provider)) == AutoResetReal && next[selectacct.ScoreKey(schedulerAccountProvider(row.Provider), row.ID)]
 		}
 	}
 	return out
