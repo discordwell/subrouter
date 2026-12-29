@@ -1317,7 +1317,7 @@ func (w *World) socket(rw http.ResponseWriter, r *http.Request) {
 	}
 	defer c.Close()
 	_ = c.SetReadDeadline(time.Now().Add(socketLasts))
-	for {
+	for n := 1; ; n++ {
 		_, m, err := c.ReadMessage()
 		if late, _ := err.(net.Error); late != nil && late.Timeout() {
 			_ = c.WriteMessage(websocket.TextMessage, []byte(`{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"websocket_connection_limit_reached","message":"Responses websocket connection limit reached (60 minutes). Create a new websocket connection to continue."}}`))
@@ -1368,7 +1368,7 @@ func (w *World) socket(rw http.ResponseWriter, r *http.Request) {
 			if w.plans && i > 0 {
 				time.Sleep(5 * answer.Drips / time.Duration(len(said)-1))
 			}
-			if c.WriteMessage(websocket.TextMessage, []byte(e)) != nil {
+			if c.WriteMessage(websocket.TextMessage, []byte(strings.Replace(e, "resp_1", fmt.Sprint("resp_", n), 1))) != nil { // each answer has its name
 				return
 			}
 			if answer.Late && i == 2 {

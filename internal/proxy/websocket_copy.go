@@ -43,6 +43,9 @@ type sendAgain struct{ after time.Duration }
 
 func (sendAgain) Error() string { return "the turn is sent again behind the open socket" }
 
+// errRefusedTry holds back what is left of an answer whose turn has gone out again.
+var errRefusedTry = errors.New("the answer was refused, and its turn sent again")
+
 // reopen closes the client's socket so that Codex opens another one and sends the whole turn there.
 func reopen(code int, why string) error { return &websocket.CloseError{Code: code, Text: why} }
 
@@ -83,6 +86,7 @@ func (c *socketRelay) toClient() {
 	client := func(write func(*websocket.Conn) error) error { return write(c.client) }
 	for {
 		var over func()
+		var e codexEvent
 		answered := false
 		err := side.carry(c.link.current(), func(m *webSocketMessage) error {
 			c.turns.turns.noteUpstream()
@@ -93,12 +97,21 @@ func (c *socketRelay) toClient() {
 				c.hearOther(m.body)
 				return nil
 			}
-			e := readCodexEvent(m)
+			e = readCodexEvent(m)
+			whose := c.turns.whose(e)
+			switch {
+			case whose == refusedTry:
+				return errRefusedTry
+			case whose == unknownTurn:
+				return reopen(websocket.CloseServiceRestart, "nobody can tell which try this answers; reconnect")
+			case whose == turnBefore && !e.completes():
+				return nil
+			}
 			if err := c.hear(e); err != nil {
 				return err
 			}
-			if answered = e.completes(); e.ends() {
-				over = c.turns.complete()
+			if answered = e.completes(); e.ends() && whose == turnInFlight {
+				over = c.turns.complete(e)
 				c.turnOver()
 			}
 			return nil
@@ -114,10 +127,10 @@ func (c *socketRelay) toClient() {
 		}
 		var again sendAgain
 		switch {
-		case err == nil:
+		case err == nil, errors.Is(err, errRefusedTry):
 			continue
 		case errors.As(err, &again):
-			err = c.sendAgain(again.after)
+			err = c.sendAgain(e, again.after)
 		case errors.Is(err, errCodexWebSocketTurnRetry):
 			if err = nil; !c.retryCodexWebSocketTurn(c.r.Context(), c.link, c.turns, c.agent, c.session, c.account.ID, true) {
 				err = reopen(websocket.CloseServiceRestart, "codex capacity retry; reconnect")
@@ -138,17 +151,24 @@ func (c *socketRelay) turnOver() {
 	c.tries, c.unhold = 0, nil
 }
 
-// sendAgain sends the turn in flight once more. OpenAI forgets the answer that a refused turn went on from,
-// so such a turn is only whole at its client, which opens another socket for it.
-func (c *socketRelay) sendAgain(after time.Duration) error {
+// sendAgain sends the turn in flight once more, which refused has ended. OpenAI forgets the answer that a
+// refused turn went on from, so such a turn is only whole at its client, which opens another socket for it.
+func (c *socketRelay) sendAgain(refused codexEvent, after time.Duration) error {
 	if !c.link.wait(c.r.Context(), after) {
 		return c.r.Context().Err()
 	}
 	c.tries++
-	if turn := c.turns.again(); turn.create != nil && !turn.chained && c.link.send(turn.create) == nil {
-		return nil
+	err := c.link.write(func(provider *websocket.Conn) error { // so that no turn of the client comes in between
+		turn, only := c.turns.again(refused)
+		if !only || turn.create == nil || turn.chained {
+			return errors.New("the turn cannot go out again here")
+		}
+		return provider.WriteMessage(websocket.TextMessage, turn.create)
+	})
+	if err != nil {
+		return reopen(websocket.CloseServiceRestart, "the turn has to be sent again; reconnect")
 	}
-	return reopen(websocket.CloseServiceRestart, "the turn has to be sent again; reconnect")
+	return nil
 }
 
 // hearOther is hear for a provider that is not OpenAI.

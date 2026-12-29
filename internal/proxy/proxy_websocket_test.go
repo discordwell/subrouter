@@ -395,6 +395,114 @@ func TestASocketsEndReachesTheClient(t *testing.T) {
 	}
 }
 
+// An answer goes to the turn that it was given for. OpenAI can end a refused turn twice, with an "error" and with
+// what its answer still had to say. The second end was taken for a refusal of the turn that had gone out again: it went
+// out once more, and from then on each turn got the answer to the one before (found by the review of 2026-12-29).
+func TestAnAnswerReachesItsOwnTurn(t *testing.T) {
+	const burst = `{"type":"error","status":429,"error":{"code":"rate_limit_exceeded","message":"Please try again in 1s."}}`
+	const full = `{"type":"error","error":{"code":"server_is_overloaded","message":"Selected model is at capacity."}}`
+	const created, piece = `{"type":"response.created","response":{"id":"ID"}}`, `{"type":"response.output_text.delta","delta":"to nobody"}`
+	const failed = `{"type":"response.failed","response":{"id":"ID","error":{"code":"server_is_overloaded","message":"Selected model is at capacity."}}}`
+	const completed = `{"type":"response.completed","response":{"id":"ID","usage":{"input_tokens":200000,"output_tokens":5}}}`
+	served := []string{"to one", "to two", "to three", "to four"}
+	for name, c := range map[string]struct {
+		first, late []string // the answer to the second turn, and what of it comes only after the next message
+		client      []string // what it gets for each turn
+		provider    string   // the turns that it gets
+		asksOn      bool     // the client sends the third turn while the second one waits
+	}{
+		"a pause, and its answer fails":              {[]string{created, burst, failed}, nil, served, "one two two three four", false},
+		"no room, and its answer fails":              {[]string{created, full, failed}, nil, served, "one two two three four", false},
+		"no room, and its answer goes on":            {[]string{created, full, piece, completed}, nil, served, "one two two three four", false},
+		"no room, and the end comes with the next":   {[]string{created, full}, []string{failed}, served, "one two two three four", false},
+		"no room, and nobody knows whose the end is": {[]string{full, failed}, nil, []string{"to one", "close 1012", "to three", "to four"}, "one two two three four", false},
+		"a pause, and its client asks on":            {[]string{burst}, nil, []string{"to one", "close 1012", "to three", "to four"}, "one two three three four", true},
+		"its client has a part, and asks the next": {[]string{created, piece, full}, []string{failed},
+			[]string{"to one", "to nobody error", "response.failed to three", "to four"}, "one two three four", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var got []string
+			upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := upgrader.Upgrade(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				var late []string
+				for {
+					_, turn, err := conn.ReadMessage()
+					if err != nil {
+						return
+					}
+					var asked struct{ Input []string }
+					_ = json.Unmarshal(turn, &asked)
+					mu.Lock()
+					got = append(got, asked.Input[0])
+					n := len(got)
+					mu.Unlock()
+					say := func(id int, events ...string) {
+						for _, event := range events {
+							_ = conn.WriteMessage(websocket.TextMessage, []byte(strings.Replace(event, "ID", fmt.Sprint("resp_", id), 1)))
+						}
+					}
+					say(n-1, late...)
+					if late = nil; n == 2 {
+						say(n, c.first...)
+						late = c.late
+						continue
+					}
+					say(n, created, `{"type":"response.output_text.delta","delta":"to `+asked.Input[0]+`"}`, completed)
+				}
+			}))
+			defer upstream.Close()
+			server := codexEgressServer(t, mustParseURL(t, upstream.URL), nil, 1)
+			server.CodexOverloadFailover = &CodexOverloadFailoverConfig{Enabled: true}
+			fastCapacityGaps(server.CodexOverloadFailover, time.Millisecond)
+			server.SchedulerRef = selectacct.NewSchedulerRef(server.Scheduler)
+			at := newProxyTestServer(t, server.Handler()).URL
+			var conn *websocket.Conn
+			var client []string
+			for _, turn := range []string{"one", "two", "three", "four"} {
+				if conn == nil {
+					conn = dialRegionWebSocket(t, at, "chat")
+				}
+				_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+				_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-6-astra","input":["`+turn+`"]}`))
+				if c.asksOn && turn == "two" {
+					_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-6-astra","input":["three"]}`))
+				}
+				var saw []string
+				for ends := false; !ends; {
+					_, body, err := conn.ReadMessage()
+					var event struct{ Type, Delta string }
+					_ = json.Unmarshal(body, &event)
+					switch end := (*websocket.CloseError)(nil); {
+					case errors.As(err, &end):
+						saw, ends, conn = append(saw, fmt.Sprint("close ", end.Code)), true, nil
+					case err != nil:
+						t.Fatalf("turn %s: %v after %q", turn, err, saw)
+					case event.Delta != "":
+						saw = append(saw, event.Delta)
+					case event.Type == "error", event.Type == "response.failed":
+						saw, ends = append(saw, event.Type), event.Type == "error"
+					case event.Type == "response.completed":
+						ends = true
+					}
+				}
+				client = append(client, strings.Join(saw, " "))
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if sent := strings.Join(got, " "); !slices.Equal(client, c.client) || sent != c.provider {
+				t.Errorf("the client got %q, want %q\nthe provider got %q, want %q", client, c.client, sent, c.provider)
+			}
+		})
+	}
+}
+
 // A message goes through as it is, a short one and one with pictures (a real limit of 8 MB cut those).
 func TestASocketsMessagesPassUnchanged(t *testing.T) {
 	t.Parallel()

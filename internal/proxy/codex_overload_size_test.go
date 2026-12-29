@@ -196,15 +196,15 @@ func TestCodexOverloadFailoverLargeConversationRetriesBeforeAzure(t *testing.T) 
 // from the input tokens that the turn before reported. OpenAI forgets what a refused turn was chained to, so
 // that one has to come whole on another socket.
 func TestALongCodexChatOnASocketWaitsForRoom(t *testing.T) {
-	const full = `{"type":"response.failed","response":{"error":{"code":"server_is_overloaded","message":"Selected model is at capacity."}}}`
-	const long = `{"type":"response.completed","response":{"id":"r","usage":{"input_tokens":200000,"output_tokens":5}}}`
+	const full = `{"type":"response.failed","response":{"id":"r%d","error":{"code":"server_is_overloaded","message":"Selected model is at capacity."}}}`
+	const long = `{"type":"response.completed","response":{"id":"r%d","usage":{"input_tokens":200000,"output_tokens":5}}}`
 	for name, c := range map[string]struct {
 		turn string // the second one
 		want string
 		sent int
 	}{
 		"whole":   {`{"type":"response.create","model":"gpt-6-astra","input":[]}`, "response.completed", 4},
-		"chained": {`{"type":"response.create","model":"gpt-6-astra","previous_response_id":"r","input":[]}`, "close 1012", 2},
+		"chained": {`{"type":"response.create","model":"gpt-6-astra","previous_response_id":"r1","input":[]}`, "close 1012", 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
@@ -219,8 +219,7 @@ func TestALongCodexChatOnASocketWaitsForRoom(t *testing.T) {
 					if _, _, err := conn.ReadMessage(); err != nil {
 						return
 					}
-					sent.Add(1)
-					_ = conn.WriteMessage(websocket.TextMessage, []byte(answer))
+					_ = conn.WriteMessage(websocket.TextMessage, fmt.Appendf(nil, answer, sent.Add(1)))
 				}
 				_, _, _ = conn.ReadMessage()
 			}))
