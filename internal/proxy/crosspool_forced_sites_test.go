@@ -235,7 +235,7 @@ func TestAChatThatHasToLeaveGoesToTheBestOfAllMachines(t *testing.T) {
 
 // opusCrossPoolLaptop is a daemon with the Claude accounts one and two, of whose Fable that much is left, and of their Opus
 // 0.3. Its provider names the account that it served.
-func opusCrossPoolLaptop(t *testing.T, peer *RemotePool, fableHeadroom float64, _ bool) (Server, *[]string) {
+func opusCrossPoolLaptop(t *testing.T, peer *RemotePool, fableHeadroom float64) (Server, *[]string) {
 	t.Helper()
 	server, _, _ := opusPoolServer(t, 1, 1)
 	server.ActiveSessions = NewActiveSessions()
@@ -269,7 +269,7 @@ func TestAFailedOpusSubstitutionForwardsTheClientRequestToThePeer(t *testing.T) 
 	spent.Headroom, spent.ShortHeadroom, spent.WeeklyHeadroom, spent.WeeklyRemaining = 0, 0, 0, 0
 	peer := newVerdictPeer(t, accounts.ProviderClaude, verdictPeerAccount{Score: healthy,
 		Pools: map[string]selectacct.Score{selectacct.ModelKey(models.Fable): spent, selectacct.ModelKey(models.Opus): healthy}})
-	server, _ := opusCrossPoolLaptop(t, peer.pool(), 0, false)
+	server, _ := opusCrossPoolLaptop(t, peer.pool(), 0)
 	server.SchedulerRef, server.Accounts = selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)), nil
 	client := httptest.NewRecorder()
 	server.Handler().ServeHTTP(client, opusHandlerRequest(t, "s1", turnOfFable))

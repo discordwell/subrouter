@@ -117,7 +117,7 @@ func requireFablePinLog(t *testing.T, logs, path, remote, account string) {
 // account one: Fable spent, Opus healthy. two, when present, has Fable left.
 func fablePinLocalLaptop(t *testing.T, peer *RemotePool, withTwo bool) (Server, *[]string, *syncBuffer) {
 	t.Helper()
-	server, served := opusCrossPoolLaptop(t, peer, 0, false)
+	server, served := opusCrossPoolLaptop(t, peer, 0)
 	scores := opusPoolScores(0, 0.9, "one")
 	if withTwo {
 		scores = append(scores, opusPoolScores(0.9, 0.9, "two")...)

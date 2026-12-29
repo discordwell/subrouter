@@ -265,8 +265,8 @@ func TestWhatBedrockIsAskedForAFableTurn(t *testing.T) {
 // tool's input are kept back for a moment for that, and so is whatever a later model sends that nobody knows. After the
 // first text, or once that moment is over, the client gets the error, since a second try would double what it has shown.
 // A stream that says nothing is given up, sooner once it has begun, but not the last try: a long prompt is silent for minutes,
-// and until 2026-08-26 such a turn was never served. Each try goes to the next region. A stream that has begun and then stands still, breaks off or
-// is throttled ends with an error that Claude Code tries again after, and never looks whole.
+// and until 2026-08-26 such a turn was never served. Each try goes to the next region. A stream that has begun and then stands
+// still, breaks off or is throttled ends with an error that Claude Code tries again after, and never looks whole.
 func TestABedrockStreamThatShedsBeforeContentIsSentAgain(t *testing.T) {
 	const (
 		start   = `{"type":"message_start","message":{"usage":{"input_tokens":4}}}`
