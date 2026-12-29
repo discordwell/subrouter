@@ -51,12 +51,6 @@ func (s Server) proxyHandler() http.Handler {
 		// must not make the proxy stale. Keep the two methods that can turn this
 		// service into a generic tunnel out of the forwarding surface. CONNECT
 		// would permit arbitrary TCP tunnelling; TRACE can reflect credentials.
-		if injectedProxyFault != nil && injectedProxyFault(r) {
-			// Only builds with the subrouter_bakefault tag set this; see
-			// bake_fault_injection.go.
-			http.Error(w, "injected proxy fault", http.StatusBadGateway)
-			return
-		}
 		if !proxyMethodAllowed(r.Method) {
 			w.Header().Set("Allow", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -213,9 +207,9 @@ func (s Server) proxyHandler() http.Handler {
 		}
 		// The peer pool (remote_pool.go) is one more failover stage, so it obeys
 		// the same two switches the local stages do: a strict account pin must
-		// be served by that account or fail, and X-Subrouter-No-Retry (the
-		// cutover canary) gets exactly one observable attempt. Every hook that
-		// can hand this request to the peer checks it.
+		// be served by that account or fail, and X-Subrouter-No-Retry gets exactly
+		// one observable attempt. Every hook that can hand this request to the peer
+		// checks it.
 		peerAllowed := !noRetry && !forcedAccountSelection
 		// A chat that this daemon has no account for is for the daemon behind its
 		// front to place, if one is there: it sees more accounts than this one.
@@ -1416,14 +1410,7 @@ func (s Server) proxyHandler() http.Handler {
 			// transport discriminates this from the websocket turn logged under
 			// the same message in proxyWebSocket. One grep for "proxy request"
 			// must find every routed turn regardless of how it was carried.
-			if markerHash, armed := cutoverCanaryRequestEvidence(proxyRequest, sessionAgentType, sessionID, s.activeSession(sessionAgentType, sessionID), s.cutoverChallenges, time.Now().UTC()); armed {
-				// Gate-5 evidence must bind the exact challenged request without
-				// publishing the selected account identity. The normal non-canary log
-				// shape below remains unchanged for operational compatibility.
-				s.Logger.Info("proxy request", privacySafeCutoverRequestLogAttrs(sessionAgentType, sessionID, userEmailHash(userEmail), r.Method, r.URL.Path, upstream.Host, clientRemoteIP(r), r.UserAgent(), markerHash, requestCallerLabel(r))...)
-			} else {
-				s.Logger.Info("proxy request", "agent", sessionAgentType, "session", sessionID, "user_hash", userEmailHash(userEmail), "account", account.ID, "method", r.Method, "path", r.URL.Path, "upstream", upstream.Host, "transport", "http", "remote_addr", clientRemoteIP(r), "user_agent", r.UserAgent(), "caller", requestCallerLabel(r))
-			}
+			s.Logger.Info("proxy request", "agent", sessionAgentType, "session", sessionID, "user_hash", userEmailHash(userEmail), "account", account.ID, "method", r.Method, "path", r.URL.Path, "upstream", upstream.Host, "transport", "http", "remote_addr", clientRemoteIP(r), "user_agent", r.UserAgent(), "caller", requestCallerLabel(r))
 		}
 
 		// Read-heavy polling endpoints: identical concurrent requests share
@@ -1506,23 +1493,6 @@ func (s Server) proxyHandler() http.Handler {
 
 		rp.ServeHTTP(w, proxyRequest)
 	})
-}
-
-func privacySafeCutoverRequestLogAttrs(agent, sessionID, userHash, method, path, upstream, remoteAddr, userAgent, markerHash, caller string) []any {
-	return []any{
-		"agent", agent,
-		"session", sessionID,
-		"user_hash", userHash,
-		"method", method,
-		"path", path,
-		"upstream", upstream,
-		"remote_addr", remoteAddr,
-		"user_agent", userAgent,
-		"cutover_marker_hash", markerHash,
-		// A token name or a fixed label: it names a credential, never an
-		// account, so it is as safe here as on the ordinary line (PATCHES §43).
-		"caller", caller,
-	}
 }
 
 // azureCodexUpgradeShouldFallBack reports whether a Codex websocket upgrade

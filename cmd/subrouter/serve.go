@@ -26,7 +26,6 @@ type worker struct {
 	serveTranscripts
 	serveRecords
 
-	shadowHealthKey    []byte
 	cloudConfig        broker.Config
 	localProxyToken    string
 	credentialBroker   proxy.CredentialBroker

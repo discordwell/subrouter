@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -119,13 +118,10 @@ func TestPublicHandlerHealthServesTheFullBody(t *testing.T) {
 		Sessions:        newSessionStore(t),
 		AdminToken:      "admin-token",
 		LocalProxyToken: "proxy-token",
-		ShadowHealthKey: []byte("0123456789abcdef0123456789abcdef"),
 	}
-	challenge := hex.EncodeToString([]byte("fedcba9876543210fedcba9876543210"))
 	health := func(surface string, handler http.Handler) map[string]any {
 		req := httptest.NewRequest(http.MethodGet, "/_subrouter/health", nil)
 		req.RemoteAddr = "203.0.113.9:5555"
-		req.Header.Set(ShadowHealthChallengeHeader, challenge)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -144,9 +140,6 @@ func TestPublicHandlerHealthServesTheFullBody(t *testing.T) {
 		t.Fatalf("public health auth=%v account_import=%v, want token/%s: the public body "+
 			"describes the credential-stripped copy, not the configured daemon",
 			public["auth"], public["account_import"], AccountImportEnabled)
-	}
-	if _, ok := public[ShadowHealthProofField]; !ok {
-		t.Fatalf("public health = %v, want upstream's full body including the shadow proof", public)
 	}
 	if public["codex_provider_selection"] != true {
 		t.Fatalf("public health = %v, want upstream's full body (codex_provider_selection)", public)

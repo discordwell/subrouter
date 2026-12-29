@@ -10,8 +10,8 @@ import (
 // "Whenever you are forced to switch accounts (it's out, so not just a
 // temporary thrashing) you recompute which one is the best across everything
 // you can see." A FORCED switch is the account the session is on no longer
-// being able to serve it: a spent window, the holdout, a dead credential, the
-// account gone, or its owner refusing a targeted turn, or a peer that is down.
+// being able to serve it: a spent window, the holdout, a dead credential, its owner
+// refusing a targeted turn, or a peer that is down.
 // Everything else -- overload, a 429 that is not a spent window, a network
 // blip, a token refresh with no verdict, a breaker blip, a breaker that opened
 // on an outage not attributed to the peer (PATCHES §54) -- is TRANSIENT: the
@@ -19,8 +19,9 @@ import (
 // that one turn is served elsewhere.
 //
 // This is the ONE place that decides which is which. Every consumer -- the
-// handover to a box (handTo), the usage failover, the refresh -- builds evidence
-// and acts on Kind; none re-derives it. Only Forced ends a hold, moves a pin, sets
+// handover to a box (handTo), the usage failover, the overload -- builds evidence
+// and acts on Kind; none re-derives it. A refresh of its own login decides for
+// itself (refreshSelectedAccount). Only Forced ends a hold, moves a pin, sets
 // remotePoolTurn.forcedSwitch and triggers the cross-pool recompute.
 
 type accountSwitchKind int

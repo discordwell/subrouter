@@ -104,10 +104,9 @@ type Server struct {
 	// Front takes the turns of this daemon's clients to the boxes of their chats
 	// and does the waiting (front.go). FrontPin is this daemon's own certificate,
 	// by which a box can send a turn here, "" when none can.
-	Front             *relay.Front
-	FrontPin          string
-	sessionLeases     *sessionLeaseStore
-	cutoverChallenges *cutoverChallengeRegistry
+	Front         *relay.Front
+	FrontPin      string
+	sessionLeases *sessionLeaseStore
 	// StreamDrops counts dropped response streams by which side ended them,
 	// so the expected client-hangup case is countable without a log line each.
 	StreamDrops *StreamDropStats
@@ -123,9 +122,6 @@ type Server struct {
 	// (DefaultClientRetryAfterMax).
 	ClientRetryAfterMax time.Duration
 	AdminToken          string
-	// ShadowHealthKey is an ephemeral, per-process attestation key used only by
-	// the optional shadow rehearsal. Nil keeps the normal health response.
-	ShadowHealthKey []byte
 	// AccountImportToken authorizes only the protected account-import endpoint.
 	// It is intentionally distinct from AdminToken, which can read operational
 	// state and transcripts.
@@ -347,9 +343,6 @@ func (s Server) normalized() Server {
 	}
 	if s.sessionLeases == nil {
 		s.sessionLeases = newSessionLeaseStore()
-	}
-	if s.cutoverChallenges == nil {
-		s.cutoverChallenges = newCutoverChallengeRegistry()
 	}
 	if s.CacheFlight == nil {
 		s.CacheFlight = newSingleFlight()

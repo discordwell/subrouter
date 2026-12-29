@@ -7313,7 +7313,7 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Same program: built with the same flags and version stamp, it has the same SHA-256 before and after, for macOS, Linux and Windows. Same answers: 509 runs of every command word, bare, with `--help` and with a word it does not know, print the same in a container with no network.
 - What stays, because it is in use since §151.3: the part of `front.go` that takes the socket systemd passes, now in `public_listener.go`. A supervised box gets `:31415` through it. `internal/front` is the supervisor's router and stays. So does `deploy/macos/mutation-lease-lib.sh`, which the laptop's deploy loads.
 - Changed for a user: `front` and `listener-transfer` are unknown commands. `SUBROUTER_CLAUDE_WEB_BALANCE` does nothing, and `/_subrouter/claude-web-balance` answers 404. `install-launchd` without a LaunchDaemon says to create one, and no longer names a script. A release no longer carries `install-front-slots.sh` and `deployment-contract.py`, which only the Google Cloud deploy read.
-- Left without a user, and kept: the route `/_subrouter/cutover-challenge`, and `proxyToken` in `servers.json`, which only `claudemode` read.
+- Left without a user, and kept: `proxyToken` in `servers.json`, which only `claudemode` read.
 - A merge of upstream stops at each deleted file that upstream changed. `git rm` settles it.
 - Knobs: none.
 - Amends: §23 (the unwired code is gone), §43 (`claudemode`, `srdash`), §107 (the files in a release)

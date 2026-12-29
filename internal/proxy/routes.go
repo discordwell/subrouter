@@ -61,8 +61,7 @@ type serverRoute struct {
 // drift into disagreeing about which surface a path belongs to.
 //
 // Every route added here is PRIVATE unless it says public:true. That includes
-// the routes merged from upstream (cutover-challenge,
-// qwen-console, azure-codex-cost):
+// the routes merged from upstream (qwen-console, azure-codex-cost):
 // upstream mounts them on a flat mux, and pasting that mux in place of this
 // table would silently drop the fail-closed default for the whole surface.
 func (s Server) routeTable() []serverRoute {
@@ -81,10 +80,9 @@ func (s Server) routeTable() []serverRoute {
 		// Liveness is public: a peer must be able to tell "unreachable" from
 		// "up but refusing me" without holding a credential. Both listeners
 		// serve upstream's full body -- auth mode, account-import state,
-		// fallback endpoint names and (on request) store and shadow
-		// attestation proofs. Owner decision 6 (2026-09 merge, round 2): what
-		// this tells the internet about the box is acceptable, and a client
-		// reaching the box by its public URL reads account_import from here.
+		// fallback endpoint names and (on request) the proof of the store. Owner
+		// decision 6 (2026-09 merge, round 2): what this tells the internet about
+		// the box is acceptable.
 		{
 			pattern:         "/_subrouter/health",
 			handler:         http.HandlerFunc(s.handleHealth),
@@ -160,7 +158,6 @@ func (s Server) routeTable() []serverRoute {
 		fn("/_subrouter/reload-accounts", s.requireAdmin(s.handleReloadAccounts), false),
 		admin("/_subrouter/account-import", s.requireAccountImportAuth(s.handleAccountImport)),
 		admin("/_subrouter/sessions", s.requireAdmin(s.handleSessions)),
-		fn("/_subrouter/cutover-challenge", s.requireAdmin(s.handleCutoverChallenge), false),
 		fn("/_subrouter/dashboard", s.requireAdmin(s.handleDashboard), false),
 		// Switchboard. The two reads are admin-gated like every other read, which
 		// on this daemon means loopback authorizes a browser for free. The three
