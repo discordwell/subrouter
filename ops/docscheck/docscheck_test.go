@@ -1,7 +1,6 @@
-// Package docscheck fails when a page for people names a repo path, a link, a
-// SUBROUTER_* setting or a /_subrouter/ route that this tree does not have.
-// The pages are read by people setting up their own machines, so a renamed
-// script or variable must break the build, not their setup.
+// Package docscheck fails when a page for people, the skill for agents or a script names a repo path, a link, a SUBROUTER_* setting or
+// a /_subrouter/ route that this tree does not have. People set up their own machines by them, so a renamed script or variable must
+// break the build, not their setup.
 package docscheck
 
 import (
@@ -16,18 +15,29 @@ import (
 	"testing"
 )
 
-// isPage says which documents people go by. The history of what was is none, a skill has a check of its own beside it, and
-// docs/ still has upstream's pages, which name what this fork does not have.
+const skill = "ops/skills/subrouter/SKILL.md"
+
+// isPage says which documents people go by. The history of what was is none, the other skills name Claude Code's things, and docs/
+// still has upstream's pages, which name what this fork does not have.
 func isPage(rel string) bool {
-	return strings.HasSuffix(rel, ".md") && rel != "ops/PATCHES.md" && rel != "CHANGELOG.md" &&
+	return rel == skill || strings.HasSuffix(rel, ".md") && rel != "ops/PATCHES.md" && rel != "CHANGELOG.md" &&
 		path.Base(rel) != "SKILL.md" && !strings.HasPrefix(rel, "docs/")
 }
+
+// isTool says which scripts send people to a page.
+func isTool(rel string) bool {
+	return !strings.HasSuffix(rel, ".md") && !strings.HasPrefix(rel, "ops/deploy/tests/") && (strings.HasPrefix(rel, "ops/bin/") || strings.HasPrefix(rel, "ops/deploy/"))
+}
+
+// guesses are the routes that the skill calls wrong.
+var guesses = map[string]bool{"/_subrouter/status": true, "/_subrouter/usage": true}
 
 var (
 	repoPathRE = regexp.MustCompile(`(?:^|[\s` + "`" + `\[])((?:ops|cmd|internal|selectacct|docs|deploy)/[A-Za-z0-9._/-]*[A-Za-z0-9_/-])`)
 	settingRE  = regexp.MustCompile(`\b(?:SUBROUTER|CLAUDE_ROUTE|SR)_[A-Z0-9_]*[A-Z0-9]\b`)
 	routeRE    = regexp.MustCompile(`/_subrouter/[a-z0-9._/-]*[a-z0-9]`)
 	linkRE     = regexp.MustCompile(`\]\(([^)#\s]+)`)
+	pageRE     = regexp.MustCompile(`[\w./-]*\w\.(?:md|ya?ml)\b`)
 )
 
 type ref struct {
@@ -39,6 +49,7 @@ type ref struct {
 // refKind is one class of name a doc can use, with how the tree proves it.
 type refKind struct {
 	name     string
+	in       func(rel string) bool
 	find     func(line string) []string
 	resolves func(doc, name string) bool
 }
@@ -54,28 +65,31 @@ func TestDocReferencesExist(t *testing.T) {
 
 	kinds := []refKind{
 		// A path goes from the root or from its page's folder, and may be one that git ignores, for a person to make.
-		{"path", submatches(repoPathRE), func(doc, p string) bool {
+		{"path", isPage, submatches(repoPathRE), func(doc, p string) bool {
 			return pathExists(clone, p) || pathExists(clone, path.Join(path.Dir(doc), p)) ||
 				exec.Command("git", "-C", root, "check-ignore", "-q", p).Run() == nil
 		}},
-		{"link", submatches(linkRE), func(doc, p string) bool {
+		{"link", isPage, submatches(linkRE), func(doc, p string) bool {
 			return strings.Contains(p, ":") || pathExists(clone, path.Join(path.Dir(doc), p))
 		}},
-		{"setting", matches(settingRE), func(_, s string) bool { return settings[s] }},
-		{"route", matches(routeRE), func(_, r string) bool { return routes[r] }},
+		{"setting", isPage, matches(settingRE), func(_, s string) bool { return settings[s] }},
+		{"route", isPage, matches(routeRE), func(doc, r string) bool { return routes[r] != (doc == skill && guesses[r]) }},
+		// A script names a page from the root, from ops/ or from its own folder.
+		{"page", isTool, matches(pageRE), func(doc, p string) bool {
+			return pathExists(clone, p) || pathExists(clone, path.Join("ops", p)) || pathExists(clone, path.Join(path.Dir(doc), p))
+		}},
 	}
 
 	for _, kind := range kinds {
 		var refs []ref
 		for _, doc := range files {
-			if isPage(doc) && clone[doc] {
+			if kind.in(doc) && clone[doc] {
 				refs = append(refs, findRefs(t, filepath.Join(root, doc), doc, kind.find)...)
 			}
 		}
 		if len(refs) == 0 {
 			t.Errorf("no %s references found; the pattern matches nothing", kind.name)
 		}
-		t.Logf("%d %s references", len(refs), kind.name)
 		for _, r := range refs {
 			if !kind.resolves(r.doc, r.name) {
 				t.Errorf("%s:%d names %s %q, which this tree does not have", r.doc, r.line, kind.name, r.name)
