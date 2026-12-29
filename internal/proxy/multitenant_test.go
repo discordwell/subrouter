@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -14,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -25,7 +23,6 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
-	agentkimi "github.com/discordwell/subrouter/internal/agents/kimi"
 	agentqwen "github.com/discordwell/subrouter/internal/agents/qwen"
 	"github.com/discordwell/subrouter/internal/stackauth"
 	"github.com/discordwell/subrouter/internal/tenant"
@@ -34,197 +31,90 @@ import (
 	"github.com/discordwell/subrouter/session"
 )
 
-type fakeStackVerifier struct {
-	claims stackauth.Claims
-	err    error
+// hosted is a server of teams. The made-up provider answers a turn with the credential that it came with, and renews the logins of Codex.
+type hosted struct {
+	t        *testing.T
+	registry *tenant.Registry
+	handler  http.Handler
+	renewsAs func(refresh string) (whose string) // as whom OpenAI gives a login back
+
+	mu     sync.Mutex
+	turns  []http.Header // that reached the provider
+	tokens []string      // with which it was asked for a new login
 }
 
-// Until a tenant's usage is read for the first time, its logins come before its keys, and both protocols of the Qwen plan are one
-// account to the scheduler.
-func TestANewTenantsLoginsComeBeforeItsKeys(t *testing.T) {
-	available := []accounts.Account{
-		{ID: "a-key", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeAPIKey},
-		{ID: "login", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
-		{ID: "qwen-token:direct", Provider: accounts.ProviderQwenToken, AuthMode: accounts.AuthModeAPIKey},
-		{ID: "qwen-token:anthropic", Provider: accounts.ProviderQwenAnthropic, AuthMode: accounts.AuthModeAPIKey},
-	}
-	scheduler := selectacct.NewScheduler(tenantFallbackScores(available))
-	if picked, err := scheduler.Pick(SchedulerAccounts(available[:2])); err != nil || picked.ID != "login" {
-		t.Errorf("a new chat goes to %q, %v; want the login", picked.ID, err)
-	}
-	for _, account := range available[2:] {
-		if _, known := scheduler.LookupScore(accounts.ProviderQwenToken, account.ID); !known {
-			t.Errorf("the scheduler does not know %s", account.ID)
-		}
-	}
-}
-
-func (f fakeStackVerifier) Verify(context.Context, string) (stackauth.Claims, error) {
-	return f.claims, f.err
-}
-
-type fakeStackTeams struct {
-	teams []stackauth.Team
-	err   error
-}
-
-type signalLogWriter struct {
-	match string
-	seen  chan struct{}
-}
-
-func (w signalLogWriter) Write(body []byte) (int, error) {
-	if strings.Contains(string(body), w.match) {
-		select {
-		case w.seen <- struct{}{}:
-		default:
-		}
-	}
-	return len(body), nil
-}
-
-const testStackTenantDeleteToken = "0123456789abcdef0123456789abcdef-delete"
-
-func (f fakeStackTeams) ListTeams(context.Context, string) ([]stackauth.Team, error) {
-	return f.teams, f.err
-}
-
-// newMultiTenantFixture builds an upstream that echoes the Authorization
-// header it received, a legacy single-tenant base Server with one account, and
-// a MultiTenant wrapper over a fresh registry.
-func newMultiTenantFixture(t *testing.T) (*tenant.Registry, http.Handler, func() string) {
-	return newMultiTenantFixtureWithAccountImportToken(t, "")
-}
-
-func newMultiTenantFixtureWithAccountImportToken(
-	t *testing.T,
-	accountImportToken string,
-) (*tenant.Registry, http.Handler, func() string) {
-	return newMultiTenantFixtureWithTransport(t, accountImportToken, nil)
-}
-
-func newMultiTenantFixtureWithTransport(
-	t *testing.T,
-	accountImportToken string,
-	transport http.RoundTripper,
-) (*tenant.Registry, http.Handler, func() string) {
-	t.Helper()
-	var lastAuth string
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		lastAuth = r.Header.Get("Authorization")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(lastAuth))
-	}))
-	t.Cleanup(upstream.Close)
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacySessions, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+func newHosted(t *testing.T) *hosted {
+	h := &hosted{t: t, registry: tenant.NewRegistry(t.TempDir())}
 	base := Server{
-		Upstream: upstreamURL,
-		Accounts: []accounts.Account{{
-			ID:       "legacy@example.com",
-			AuthMode: accounts.AuthModeOAuth,
-			Token:    "legacy-token",
-		}},
-		Sessions:           legacySessions,
-		Scheduler:          selectacct.NewScheduler(nil),
-		MaxBodyBytes:       1024,
-		AdminToken:         "operators-admin-token",
-		AccountImportToken: accountImportToken,
-		Transport:          transport,
+		Upstream: mustParseURL(t, "https://provider.test"), Sessions: newSessionStore(t), Scheduler: selectacct.NewScheduler(nil), MaxBodyBytes: 4096,
+		Accounts:   []accounts.Account{{ID: "operator@example.com", AuthMode: accounts.AuthModeOAuth, Token: "operators-login"}},
+		AdminToken: "operators-admin-token", AccountImportToken: "operators-import-token", Transport: proxyRoundTripFunc(h.provider),
 	}
-	registry := tenant.NewRegistry(t.TempDir())
-	multi := &MultiTenant{Base: base, Registry: registry}
-	return registry, multi.Handler(base.Handler()), func() string { return lastAuth }
+	h.handler = (&MultiTenant{Base: base, Registry: h.registry}).Handler(base.Handler())
+	return h
 }
 
-func TestTenantServerScopesKimiProfilesToTenantState(t *testing.T) {
-	registry := tenant.NewRegistry(t.TempDir())
-	created, _, err := registry.Create("kimi-isolated")
-	if err != nil {
-		t.Fatal(err)
+func (h *hosted) provider(r *http.Request) (*http.Response, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	answer := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Request: r}
+	switch body := r.Header.Get("Authorization"); {
+	case strings.HasSuffix(r.URL.Path, "/oauth/token"):
+		var asked struct {
+			Token string `json:"refresh_token"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&asked)
+		h.tokens = append(h.tokens, asked.Token)
+		jwt := h.renewsAs(asked.Token)
+		if strings.Contains(jwt, "@") {
+			jwt = proxyTestCodexJWT(jwt, "renewed", time.Now().Add(time.Hour))
+		}
+		body = fmt.Sprintf(`{"access_token":%q,"refresh_token":%q,"id_token":%q}`, jwt, "after-"+asked.Token, jwt)
+		answer.Body = io.NopCloser(strings.NewReader(body))
+	case strings.HasSuffix(r.URL.Path, "/usage"):
+		return usageOKResponse(), nil
+	default:
+		h.turns = append(h.turns, r.Header.Clone())
+		answer.Body = io.NopCloser(strings.NewReader(body))
 	}
-	multi := &MultiTenant{Base: Server{}, Registry: registry}
-	server, err := multi.newTenantServer(t.Context(), created)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store := server.AccountRef.kimiStore()
-	wantDir := filepath.Join(registry.Dir(created.ID), "kimi")
-	if store.ManagedDir != wantDir || filepath.Dir(store.Path) != wantDir {
-		t.Fatalf("tenant Kimi store = path %q managed %q, want root %q", store.Path, store.ManagedDir, wantDir)
-	}
-	if _, err := store.RefreshAccount(t.Context(), http.DefaultClient, accounts.Account{
-		ID: "kimi-code", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeOAuth,
-	}); err == nil {
-		t.Fatalf("tenant singleton Kimi refresh error = %v", err)
-	}
-	installed, err := store.SaveManagedCredential("work", agentkimi.CredentialInfo{
-		AccessToken: "access", RefreshToken: "refresh", ExpiresAt: time.Now().Add(time.Hour),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if installed.ID != "kimi-subscription:work" {
-		t.Fatalf("installed account = %+v", installed)
-	}
-	entries, err := os.ReadDir(wantDir)
-	if err != nil || len(entries) == 0 {
-		t.Fatalf("tenant Kimi credential was not stored under tenant state: entries=%v err=%v", entries, err)
-	}
+	return answer, nil
 }
 
-// A tenant's login may be of the person that runs the daemon. Its renewal is the tenant's: the login of their own Codex stays.
-func TestATenantsRenewalLeavesTheLoginOfTheDaemonsUser(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("CODEX_HOME", "")
-	token := func(name string, lasts time.Duration) string {
-		return proxyTestCodexJWT("ann@example.com", name, time.Now().Add(lasts))
-	}
-	own := fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"refresh_token":"own","id_token":%q,"account_id":"workspace"}}`, token("own", time.Hour), token("id", time.Hour))
-	if err := errors.Join(os.MkdirAll(filepath.Join(home, ".codex"), 0o700), os.WriteFile(filepath.Join(home, ".codex", "auth.json"), []byte(own), 0o600)); err != nil {
-		t.Fatal(err)
-	}
-	renewed := fmt.Sprintf(`{"access_token":%q,"refresh_token":"renewed","id_token":%q}`, token("renewed", time.Hour), token("id", time.Hour))
-	registry, handler, _ := newMultiTenantFixtureWithTransport(t, "", proxyRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(renewed))}, nil
-	}))
-	created, key, err := registry.Create("team")
+// team makes one with a key that may do everything.
+func (h *hosted) team(name string) (id, key string) {
+	h.t.Helper()
+	created, key, err := h.registry.Create(name)
 	if err != nil {
-		t.Fatal(err)
+		h.t.Fatal(err)
 	}
-	store := accounts.CodexStore{Dir: filepath.Join(registry.Dir(created.ID), "codex", "accounts")}
-	if err := store.SaveStored(accounts.StoredCodexAccount{
-		Email: "ann@example.com", Provider: accounts.ProviderCodex, OAuthCredentialOrigin: accounts.CodexOAuthOriginServerAttested,
-		Auth: accounts.CodexAuthFile{AuthMode: "chatgpt", Tokens: &accounts.CodexTokens{
-			AccessToken: token("old", -time.Hour), RefreshToken: "old", IDToken: token("id", time.Hour), AccountID: "workspace"}},
-	}); err != nil {
-		t.Fatal(err)
+	return created.ID, key
+}
+
+func (h *hosted) codex(team string) accounts.CodexStore {
+	return accounts.CodexStore{Dir: filepath.Join(h.registry.Dir(team), "codex", "accounts")}
+}
+
+// ask is a request from elsewhere.
+func (h *hosted) ask(method, path, body string, header ...string) (int, string) {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	for i := 0; i < len(header); i += 2 {
+		r.Header.Set(header[i], header[i+1])
 	}
-	doProxyRequest(t, handler, "/t/"+key+"/v1/responses", "chat")
-	if stored, _, err := store.FindStoredKey("ann@example.com"); err != nil || stored.Auth.Tokens == nil || stored.Auth.Tokens.RefreshToken != "renewed" {
-		t.Fatalf("calibration: the tenant's login was not renewed: %+v, %v", stored.Auth.Tokens, err)
-	}
-	if now, err := os.ReadFile(filepath.Join(home, ".codex", "auth.json")); err != nil || string(now) != own {
-		t.Errorf("the login of the daemon's user is now %s, %v", now, err)
-	}
+	w := httptest.NewRecorder()
+	h.handler.ServeHTTP(w, r)
+	return w.Code, w.Body.String()
+}
+
+func newMultiTenantFixture(t *testing.T) (*tenant.Registry, http.Handler, func() string) {
+	h := newHosted(t)
+	return h.registry, h.handler, func() string { return h.turns[len(h.turns)-1].Get("Authorization") }
 }
 
 func writeTenantAPIKeyAccount(t *testing.T, registry *tenant.Registry, tenantID, email, apiKey string) {
 	t.Helper()
-	dir := filepath.Join(registry.Dir(tenantID), "codex", "accounts")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	body := fmt.Sprintf(`{"email":%q,"addedAt":"2026-01-01T00:00:00Z","auth":{"auth_mode":"apikey","OPENAI_API_KEY":%q}}`, email, apiKey)
-	name := strings.NewReplacer("@", "_at_", ":", "_").Replace(email)
-	if err := os.WriteFile(filepath.Join(dir, name+".json"), []byte(body), 0o600); err != nil {
+	if err := (accounts.CodexStore{Dir: filepath.Join(registry.Dir(tenantID), "codex", "accounts")}).SaveStored(accounts.StoredCodexAccount{
+		Email: email, Provider: accounts.ProviderCodex, Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: apiKey}}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -241,6 +131,392 @@ func doProxyRequest(t *testing.T, handler http.Handler, path, sessionID string, 
 	resp := httptest.NewRecorder()
 	handler.ServeHTTP(resp, req)
 	return resp
+}
+
+// Two teams whose chats have one name share nothing. The operator makes them, each brings its own keys, and its turns go out on those
+// alone, however it shows the team's key, which goes to no provider. A key that is given up ends at once, and another goes on.
+func TestEachTeamHasItsOwnPool(t *testing.T) {
+	h := newHosted(t)
+	operator := []string{"Authorization", "Bearer operators-admin-token"}
+	if code, body := h.ask("POST", "/_subrouter/tenants", `{"name":"stranger"}`); code != http.StatusUnauthorized {
+		t.Fatalf("a stranger makes a team: %d %s", code, body)
+	}
+	made := func(path, name string) (id, key string) {
+		t.Helper()
+		code, body := h.ask("POST", path, `{"name":"`+name+`"}`, operator...)
+		var answer struct {
+			Tenant struct{ ID string }
+			Key    string
+		}
+		if err := json.Unmarshal([]byte(body), &answer); code != http.StatusOK || err != nil || !tenant.ValidKeyFormat(answer.Key) {
+			t.Fatalf("%s = %d %s", path, code, body)
+		}
+		return answer.Tenant.ID, answer.Key
+	}
+	ann, annsKey := made("/_subrouter/tenants", "ann")
+	bob, bobsKey := made("/_subrouter/tenants", "bob")
+	if code, list := h.ask("GET", "/_subrouter/tenants", "", operator...); code != http.StatusOK || !strings.Contains(list, ann) || !strings.Contains(list, bob) || strings.Contains(list, annsKey) {
+		t.Errorf("the list of teams = %d %s, want both and no key", code, list)
+	}
+	for _, sent := range [][3]string{
+		{annsKey, "/_subrouter/accounts", `{"provider":"openai-apikey","label":"one","apiKey":"sk-ann"}`},
+		{annsKey, "/_subrouter/accounts", `{"provider":"openai-apikey","label":"two","apiKey":"sk-ann-2"}`},
+		{bobsKey, "/_subrouter/account-import", `{"provider":"codex","codex":{"email":"apikey:bob","provider":"codex","auth":{"auth_mode":"apikey","OPENAI_API_KEY":"sk-bob"}}}`},
+	} {
+		if code, body := h.ask("POST", "/t/"+sent[0]+sent[1], sent[2]); code != http.StatusOK {
+			t.Fatalf("a key is sent to %s: %d %s", sent[1], code, body)
+		}
+	}
+	_, first := h.ask("POST", "/t/"+annsKey+"/v1/responses", `{}`, "X-Subrouter-Session", "a-chat")
+	for range 3 {
+		for _, turn := range []struct{ name, path, want, header, value string }{
+			{"ann, by her address", "/t/" + annsKey, first, "X-Nothing", ""},
+			{"bob, by his address", "/t/" + bobsKey, "Bearer sk-bob", "X-Nothing", ""},
+			{"ann, as Claude Code shows it", "", first, "Authorization", "Bearer " + annsKey},
+			{"bob, as a key", "", "Bearer sk-bob", "X-Api-Key", bobsKey},
+			{"ann, twice", "/t/" + annsKey, first, "X-Api-Key", annsKey},
+		} {
+			if code, got := h.ask("POST", turn.path+"/v1/responses", `{}`, "X-Subrouter-Session", "a-chat", turn.header, turn.value); code != http.StatusOK || got != turn.want || !strings.HasPrefix(first, "Bearer sk-ann") {
+				t.Errorf("%s = %d on %q, want %q", turn.name, code, got, turn.want)
+			}
+		}
+	}
+	for _, header := range h.turns {
+		if all := fmt.Sprint(header); strings.Contains(all, annsKey) || strings.Contains(all, bobsKey) {
+			t.Fatalf("the provider sees a team's key: %s", all)
+		}
+	}
+	if code, body := h.ask("GET", "/t/"+bobsKey+"/_subrouter/accounts", ""); code != http.StatusOK || !strings.Contains(body, "apikey:bob") || strings.Contains(body, "openai-apikey") {
+		t.Errorf("bob's accounts = %d %s", code, body)
+	}
+	if code, body := h.ask("GET", "/t/"+bobsKey+"/_subrouter/whoami", ""); code != http.StatusOK || !strings.Contains(body, bob) {
+		t.Errorf("bob asks who he is = %d %s", code, body)
+	}
+
+	for _, there := range []bool{true, false} { // a page that was read a moment ago
+		if code, body := h.ask("GET", "/t/"+bobsKey+"/_subrouter/usage-status", ""); code != http.StatusOK || strings.Contains(body, "apikey:bob") != there {
+			t.Errorf("bob's page = %d %s, want his key on it: %v", code, body, there)
+		}
+		if code, body := h.ask("DELETE", "/t/"+bobsKey+"/_subrouter/accounts/apikey:bob", ""); (code == http.StatusOK) != there {
+			t.Errorf("bob removes his key = %d %s", code, body)
+		}
+	}
+
+	_, next := made("/_subrouter/tenants/"+ann+"/keys", "")
+	teams, err := h.registry.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := teams[slices.IndexFunc(teams, func(team tenant.Tenant) bool { return team.ID == ann })].Keys[0].Prefix
+	if code, body := h.ask("DELETE", "/_subrouter/tenants/"+ann+"/keys/"+prefix, "", operator...); code != http.StatusOK {
+		t.Fatalf("ann's first key is given up: %d %s", code, body)
+	}
+	if code, body := h.ask("POST", "/t/"+annsKey+"/v1/responses", `{}`); code != http.StatusUnauthorized {
+		t.Errorf("the key that was given up = %d %s", code, body)
+	}
+	if code, got := h.ask("POST", "/t/"+next+"/v1/responses", `{}`, "X-Subrouter-Session", "a-chat"); code != http.StatusOK || got != first {
+		t.Errorf("the next key = %d on %q", code, got)
+	}
+}
+
+// A key that opens nothing is refused, and its turn does not go to the operator's pool, also where there is no team yet and none any more.
+func TestMultiTenantRejectsUnknownKeys(t *testing.T) {
+	for _, teams := range []string{"none yet", "one", "the last one is deleted"} {
+		h := newHosted(t)
+		keys := []string{"srt_00000000000000000000000000000000"}
+		if teams != "none yet" {
+			id, key := h.team("alpha")
+			if teams != "one" {
+				_, retired := h.registry.RetireExternal(id)
+				if _, err := h.registry.DeleteRetired(id); errors.Join(retired, err) != nil {
+					t.Fatal(retired, err)
+				}
+				keys = append(keys, key)
+			}
+		}
+		for _, key := range keys {
+			inPath, _ := h.ask("POST", "/t/"+key+"/v1/responses", `{}`)
+			inHeader := doProxyRequest(t, h.handler, "/v1/responses", "s", func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+key) }).Code
+			if inPath != http.StatusUnauthorized || inHeader != http.StatusUnauthorized {
+				t.Errorf("teams: %s. A key that opens nothing is answered with %d in the path and %d in the header, want 401", teams, inPath, inHeader)
+			}
+		}
+		if code, _ := h.ask("POST", "/t/not-a-key/v1/responses", `{}`); code != http.StatusUnauthorized {
+			t.Errorf("teams: %s. What is no key is answered with %d, want 401", teams, code)
+		}
+	}
+}
+
+// A build that takes no team's key is no good, and that a person ends the keys, or that strangers guess some, says nothing about it. A
+// refused key was counted nowhere, so of a build that refused every team its supervisor heard that nobody had asked (2026-12-29).
+func TestABuildThatRefusesEveryTeam(t *testing.T) {
+	h := newHosted(t)
+	keys, strangers := []string{}, []string{"srt_" + strings.Repeat("0", 32), "srt_" + strings.Repeat("1", 32)}
+	for _, name := range []string{"alpha", "beta"} {
+		id, key := h.team(name)
+		writeTenantAPIKeyAccount(t, h.registry, id, "apikey:"+name, "sk-"+name)
+		keys = append(keys, key)
+	}
+	// says is what a build that reads this list of teams says of itself, once two chats of each key have asked it three times.
+	says := func(registry *tenant.Registry, keys []string, meanwhile func()) SettingsReport {
+		base := Server{Upstream: mustParseURL(t, "https://provider.test"), Transport: proxyRoundTripFunc(h.provider), MaxBodyBytes: 1024, Traffic: NewTrafficStats(time.Now()), Lifecycle: NewLifecycle()}
+		h.handler = (&MultiTenant{Base: base, Registry: registry}).Handler(base.Handler())
+		time.Sleep(20 * time.Millisecond) // a file's time is that of the last tick
+		meanwhile()
+		for range 3 {
+			for _, key := range keys {
+				h.ask("POST", "/t/"+key+"/v1/responses", `{}`, "X-Subrouter-Session", "one")
+				h.ask("POST", "/v1/responses", `{}`, "X-Subrouter-Session", "two", "Authorization", "Bearer "+key)
+			}
+		}
+		return SettingsReport{Callers: base.Traffic.Callers()}
+	}
+	nothing := func() {}
+	before := says(h.registry, keys, nothing)
+	for _, row := range []struct {
+		name      string
+		registry  *tenant.Registry
+		keys      []string
+		meanwhile func()
+		bad       bool
+	}{
+		{"a good build", h.registry, keys, nothing, false},
+		{"a build that finds no team", tenant.NewRegistry(t.TempDir()), keys, nothing, true},
+		{"strangers with made-up keys", h.registry, strangers, nothing, false},
+		{"a person has ended every key", h.registry, keys, func() {
+			for _, key := range keys {
+				team, _, _, err := h.registry.ResolveCredential(key)
+				if _, gone := h.registry.RevokeKey(team.ID, key); err != nil || gone != nil {
+					t.Fatal(err, gone)
+				}
+			}
+		}, false},
+	} {
+		is := Judge(before, ServedBy(before.Callers, nil), says(row.registry, row.keys, row.meanwhile), time.Minute)
+		if (is.Fault != nil) != row.bad || row.name == "a good build" && !is.Serves {
+			t.Errorf("%s: %v (it %s)", row.name, is.Fault, is.Says)
+		}
+	}
+}
+
+// A team hands out keys that may only use its pool, and one that may only manage it. A status line asks with the first which account
+// serves its own chat, and gets no other chat of the team, since those hold email addresses. A POST for the states of the accounts renews
+// every login (PATCHES §29).
+func TestWhatATeamsKeyMay(t *testing.T) {
+	const use, manage = "srt_11111111111111111111111111111111", "srt_22222222222222222222222222222222"
+	const team = "6f0c2b1e-7d5a-4c1b-9e57-0a1b2c3d4e5f" // as Stack names one
+	h := newHosted(t)
+	for key, right := range map[string]tenant.Capability{use: tenant.CapabilityUse, manage: tenant.CapabilityManageAccounts} {
+		if _, err := h.registry.EnsureExternal(team, "Team", key, []tenant.Capability{right}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeTenantAPIKeyAccount(t, h.registry, team, "apikey:a", "sk-team")
+	chats, err := session.NewStore(filepath.Join(h.registry.Dir(team), "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"chat-1", "chat-2"} {
+		if _, err := chats.Put("claude", id, "account-of-"+id, id+"@example.com"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const refused = http.StatusForbidden
+	for _, row := range []struct {
+		method, path, body string
+		use, manage        int
+	}{
+		{"POST", "/v1/responses", `{}`, 200, refused},
+		{"POST", "/_subrouter/leases", `{"provider":"codex","sessionId":"s"}`, 200, refused},
+		{"POST", "/_subrouter/leases/lease_missing/events", `{"outcome":"success"}`, 404, refused},
+		{"POST", "/internal/v1/session-leases", `{}`, 400, refused},
+		{"GET", "/_subrouter/accounts", "", 200, 200},
+		{"GET", "/_subrouter/usage-status", "", 200, 200},
+		{"GET", "/_subrouter/account-status", "", 200, 200},
+		{"POST", "/_subrouter/account-status", "", refused, 200},
+		{"POST", "/_subrouter/usage-status", "", refused, 405},
+		{"POST", "/_subrouter/reload-accounts", "", refused, 200},
+		{"POST", "/_subrouter/accounts", `{"provider":"openai-apikey","label":"work","apiKey":"sk-test"}`, refused, 200},
+		{"DELETE", "/_subrouter/accounts/missing", "", refused, 404},
+		{"POST", "/_subrouter/account-import", `{}`, refused, 400},
+		{"GET", "/_subrouter/sessions?agent_type=claude&session_id=chat-1", "", 200, 200},
+		{"GET", "/_subrouter/sessions?agent_type=claude&session_id=", "", refused, 200},
+		{"GET", "/_subrouter/sessions", "", refused, 200},
+		{"DELETE", "/_subrouter/sessions?agent_type=claude&session_id=chat-1", "", refused, 204},
+		{"GET", "/_subrouter/transcripts", "", 404, 404},
+		{"GET", "/_subrouter/dashboard", "", 404, 404},
+	} {
+		for key, want := range map[string]int{use: row.use, manage: row.manage} {
+			code, body := h.ask(row.method, "/t/"+key+row.path, row.body)
+			if code != want {
+				t.Errorf("%s %s with the key %.6s = %d %s, want %d", row.method, row.path, key, code, body, want)
+			}
+			if strings.HasSuffix(row.path, "session_id=chat-1") && row.method == "GET" && (!strings.Contains(body, "chat-1") || strings.Contains(body, "chat-2")) {
+				t.Errorf("who asks for one chat gets %s", body)
+			}
+		}
+	}
+}
+
+// What a team sends of its logins. Its server renews one of Codex as it takes it, so it alone has it from then on and knows whose it is.
+// It asks for that only when it will take the login, since the token is good once. A name that is part of another account's name is not
+// that account: "team" can be added beside "team-2", and a repair of ann@example.com does not touch joann@example.com (found 2026-12-28).
+func TestATeamSendsALoginOfCodex(t *testing.T) {
+	const ann, bob, joann = "ann@example.com", "bob@example.com", "joann@example.com"
+	jwt := func(whose string) string {
+		if !strings.Contains(whose, "@") {
+			return whose
+		}
+		return proxyTestCodexJWT(whose, "sent", time.Now().Add(time.Hour))
+	}
+	stored := func(id, whose string) accounts.StoredCodexAccount {
+		return accounts.StoredCodexAccount{Email: id, Provider: accounts.ProviderCodex, OAuthCredentialOrigin: accounts.CodexOAuthOriginServerAttested, Auth: accounts.CodexAuthFile{AuthMode: "chatgpt",
+			Tokens: &accounts.CodexTokens{AccessToken: jwt(whose), RefreshToken: "old", IDToken: jwt(whose), AccountID: "workspace"}}}
+	}
+	for _, row := range []struct {
+		name             string
+		there, whose     string // the account that is there, and whose it is
+		id, who, repairs string // what is sent
+		back             string // as whom OpenAI renews it, if not as who it was
+		want             int
+		asked            bool   // whether OpenAI was
+		has              string // the login that is there then: under which name, whose, and whether it is the new one
+	}{
+		{name: "a new one", id: "hosted#blue", who: ann, want: 200, asked: true, has: "hosted#blue " + ann + " after-sent"},
+		{name: "one that is there", there: "blue", whose: ann, id: "blue", who: ann, want: 409, has: "blue " + ann + " old"},
+		{name: "one that is there under another name", there: "blue", whose: ann, who: ann, want: 409, has: "blue " + ann + " old"},
+		{name: "a repair", there: "blue", whose: ann, id: "blue", repairs: "blue", who: ann, want: 200, asked: true, has: "blue " + ann + " after-sent"},
+		{name: "a repair with somebody else's", there: "blue", whose: ann, id: "blue", repairs: "blue", who: bob, want: 409, has: "blue " + ann + " old"},
+		{name: "another name that is longer", there: "team-2", whose: bob, id: "team", who: ann, want: 200, asked: true, has: "team " + ann + " after-sent"},
+		{name: "another login under the same name", there: "team", whose: bob, id: "team", who: ann, want: 409, has: "team " + bob + " old"},
+		{name: "a repair of a part of a name", there: joann, whose: joann, id: ann, repairs: ann, who: joann, want: 409, has: joann + " " + joann + " old"},
+		{name: "a repair in other capitals", there: joann, whose: joann, id: "JoAnn@example.com", repairs: "JoAnn@example.com", who: joann, want: 200, asked: true, has: joann + " " + joann + " after-sent"},
+		{name: "a repair of another than it names", there: "blue", whose: ann, id: "blue", repairs: "green", who: ann, want: 409, has: "blue " + ann + " old"},
+		{name: "one that does not say whose it is", id: "blue", who: "nobody", want: 400},
+		{name: "one that comes back so", id: "blue", who: ann, back: "nobody", want: 400, asked: true},
+		{name: "one that comes back as somebody else's", id: "blue", who: ann, back: bob, want: 400, asked: true},
+	} {
+		h := newHosted(t)
+		h.renewsAs = func(string) string { return cmp.Or(row.back, row.who) }
+		team, key := h.team("team")
+		if row.there != "" {
+			if err := h.codex(team).SaveStored(stored(row.there, row.whose)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		body, _ := json.Marshal(map[string]any{"provider": "codex", "accountId": row.id, "targetAccountID": row.repairs, "label": "Ours", "oauthCredentialOrigin": "interactive-import",
+			"tokens": map[string]string{"accessToken": "a", "refreshToken": "sent", "idToken": jwt(row.who), "accountID": "workspace"}})
+		code, answer := h.ask("POST", "/t/"+key+"/_subrouter/accounts", string(body))
+		all, err := h.codex(team).ListStored()
+		has := []string{}
+		for _, account := range all {
+			has = append(has, account.Email+" "+account.LoginEmail()+" "+account.Auth.Tokens.RefreshToken)
+			if account.OAuthCredentialOrigin != accounts.CodexOAuthOriginServerAttested {
+				t.Errorf("%s: the server believes a login to be %s", row.name, account.OAuthCredentialOrigin)
+			}
+		}
+		if code != row.want || err != nil || row.has != "" && !slices.Contains(has, row.has) || row.has == "" && len(has) != 0 || (len(h.tokens) > 0) != row.asked {
+			t.Errorf("%s: %d %s; the team has %q (%v) and OpenAI was asked with %q, want %d and %q", row.name, code, answer, has, err, h.tokens, row.want, row.has)
+		}
+		if row.name == "a new one" {
+			if code, list := h.ask("GET", "/t/"+key+"/_subrouter/accounts", ""); code != 200 || !strings.Contains(list, `"hosted#blue"`) || !strings.Contains(list, `"Ours"`) || !strings.Contains(list, ann) {
+				t.Errorf("the list of accounts = %d %s, want its id, its label and its address", code, list)
+			}
+			if code, got := h.ask("POST", "/t/"+key+"/v1/responses", `{}`); code != 200 || got == "Bearer a" {
+				t.Errorf("a turn on it = %d with %q, want the renewed login", code, got)
+			}
+		}
+	}
+	// By the other door, from somebody who signed in on their own machine.
+	h := newHosted(t)
+	h.renewsAs = func(string) string { return ann }
+	team, key := h.team("team")
+	sent := stored(ann, ann)
+	sent.OAuthCredentialOrigin, sent.Auth.Tokens.RefreshToken = accounts.CodexOAuthOriginInteractiveImport, "sent"
+	body, _ := json.Marshal(map[string]any{"provider": "codex", "codex": sent})
+	code, answer := h.ask("POST", "/t/"+key+"/_subrouter/account-import", string(body))
+	if all, err := h.codex(team).ListStored(); code != 200 || err != nil || len(all) != 1 || all[0].Auth.Tokens.RefreshToken != "after-sent" || all[0].OAuthCredentialOrigin != accounts.CodexOAuthOriginServerAttested {
+		t.Errorf("an import = %d %s, and %+v is there (%v)", code, answer, all, err)
+	}
+}
+
+// What a team calls an account is printed in terminals and stands in the names of files, and a field that this server does not know may
+// hold a secret that nobody expects here.
+func TestWhatATeamMaySendOfAKey(t *testing.T) {
+	h := newHosted(t)
+	team, key := h.team("team")
+	for _, row := range []struct {
+		name, id, label, more string
+		want                  int
+	}{
+		{"a label with an escape code", "safe", "unsafe\\u001b[31m", "}", 400},
+		{"a name with a line break", "unsafe\\nname", "work", "}", 400},
+		{"a label of too many bytes", "safe", strings.Repeat("é", 161), "}", 400},
+		{"an unknown field", "safe", "work", `,"refreshToken":"secret"}`, 400},
+		{"two at once", "safe", "work", "}{}", 400},
+		{"a repair of another", "safe", "work", `,"targetAccountID":"other"}`, 409},
+		{"as many bytes as there may be", "safe", strings.Repeat("é", 160), "}", 200},
+		{"a repair", "safe", "work", `,"targetAccountID":"safe"}`, 200},
+	} {
+		before, _ := h.codex(team).ListStored()
+		code, body := h.ask("POST", "/t/"+key+"/_subrouter/accounts", `{"provider":"openai-apikey","accountId":"`+row.id+`","label":"`+row.label+`","apiKey":"sk-test"`+row.more)
+		if after, err := h.codex(team).ListStored(); code != row.want || err != nil || code != 200 && len(after) != len(before) {
+			t.Errorf("%s = %d %s, want %d, and %d accounts are there (%v)", row.name, code, body, row.want, len(after), err)
+		}
+	}
+}
+
+// A team's logins lie in its own folder, those of Kimi too. One may be of the person that runs the daemon: its renewal is the team's, the
+// login of their own Codex stays, and the one of their own Kimi serves nobody. A team's logins come before its keys from the first chat on.
+func TestATeamsLoginsAreNotThoseOfTheDaemonsUser(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", "")
+	const ann = "ann@example.com"
+	token := func(name string, lasts time.Duration) string {
+		return proxyTestCodexJWT(ann, name, time.Now().Add(lasts))
+	}
+	own := map[string]string{
+		".codex/auth.json":                 fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"refresh_token":"own","id_token":%q,"account_id":"workspace"}}`, token("own", time.Hour), token("id", time.Hour)),
+		".kimi/credentials/kimi-code.json": `{"access_token":"own","refresh_token":"own","expires_at":4102444800}`,
+	}
+	for file, body := range own {
+		path := filepath.Join(home, file)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte(body), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := newHosted(t)
+	h.renewsAs = func(string) string { return ann }
+	team, key := h.team("team")
+	writeTenantAPIKeyAccount(t, h.registry, team, "apikey:a", "sk-team")
+	if err := h.codex(team).SaveStored(accounts.StoredCodexAccount{Email: ann, Provider: accounts.ProviderCodex, OAuthCredentialOrigin: accounts.CodexOAuthOriginServerAttested, Auth: accounts.CodexAuthFile{AuthMode: "chatgpt",
+		Tokens: &accounts.CodexTokens{AccessToken: token("old", -time.Hour), RefreshToken: "old", IDToken: token("id", time.Hour), AccountID: "workspace"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := h.ask("GET", "/t/"+key+"/_subrouter/accounts", ""); code != 200 || len(h.tokens) != 0 {
+		t.Errorf("a look at the accounts = %d, and it renews %v", code, h.tokens)
+	}
+	if code, got := h.ask("POST", "/t/"+key+"/v1/responses", `{}`); code != 200 || got == "Bearer sk-team" {
+		t.Errorf("the first chat = %d on %q, want the login", code, got)
+	}
+	if now, _, err := h.codex(team).FindStoredKey(ann); err != nil || now.Auth.Tokens == nil || now.Auth.Tokens.RefreshToken != "after-old" {
+		t.Fatalf("the team's login was not renewed: %+v, %v", now.Auth.Tokens, err)
+	}
+	if code, body := h.ask("POST", "/t/"+key+"/_subrouter/account-import", `{"provider":"kimi","kimi":{"label":"work","credential":{"access_token":"a","refresh_token":"r","expires_at":"2100-01-01T00:00:00Z","oauth_device_id":"d"}}}`); code != 200 {
+		t.Fatalf("a login of Kimi = %d %s", code, body)
+	}
+	if files, err := os.ReadDir(filepath.Join(h.registry.Dir(team), "kimi")); err != nil || len(files) == 0 {
+		t.Errorf("the team's login of Kimi is not in its folder: %v", err)
+	}
+	if _, list := h.ask("GET", "/t/"+key+"/_subrouter/accounts", ""); !strings.Contains(list, "kimi-subscription:work") || strings.Contains(list, `"kimi-code"`) {
+		t.Errorf("the team's accounts are %s", list)
+	}
+	for file, body := range own {
+		if now, err := os.ReadFile(filepath.Join(home, file)); err != nil || string(now) != body {
+			t.Errorf("%s of the daemon's user is now %s, %v", file, now, err)
+		}
+	}
 }
 
 // Until 2026-12-29 a tenant's server was a copy of the operator's with some fields cleared. So a shared proxy token refused every
@@ -290,7 +566,7 @@ func TestATenantHasNothingOfTheOperators(t *testing.T) {
 			{Name: "operators-azure", BaseURL: mustParseURL(t, "https://azure.example.com/openai/v1"), APIKey: "operators-azure-key"},
 		}},
 	}
-	waitsFor(5 * time.Second).on(&base)
+	waitsFor(time.Second).on(&base)
 	registry := tenant.NewRegistry(t.TempDir())
 	created, key, err := registry.Create("alpha")
 	if err != nil {
@@ -306,7 +582,9 @@ func TestATenantHasNothingOfTheOperators(t *testing.T) {
 	ask := func(method, path, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "/t/"+key+path, strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set("X-Claude-Code-Session-Id", "a-chat")
+		if path != "/v1/responses" {
+			r.Header.Set("X-Claude-Code-Session-Id", "a-chat")
+		}
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
 		return w
@@ -337,631 +615,50 @@ func TestATenantHasNothingOfTheOperators(t *testing.T) {
 	}
 }
 
-func TestMultiTenantIsolatesAccountPools(t *testing.T) {
-	registry, handler, _ := newMultiTenantFixture(t)
-	alpha, keyA, err := registry.Create("alpha")
-	if err != nil {
-		t.Fatal(err)
-	}
-	beta, keyB, err := registry.Create("beta")
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeTenantAPIKeyAccount(t, registry, alpha.ID, "apikey:a", "sk-tenant-a")
-	writeTenantAPIKeyAccount(t, registry, beta.ID, "apikey:b", "sk-tenant-b")
+const (
+	testStackKeySecret         = "0123456789abcdef0123456789abcdef"
+	testStackTenantDeleteToken = "0123456789abcdef0123456789abcdef-delete"
+)
 
-	for i := 0; i < 3; i++ {
-		resp := doProxyRequest(t, handler, "/t/"+keyA+"/v1/responses", fmt.Sprintf("sess-a-%d", i))
-		if resp.Code != http.StatusOK {
-			t.Fatalf("tenant A status = %d, body = %s", resp.Code, resp.Body.String())
-		}
-		if got := resp.Body.String(); got != "Bearer sk-tenant-a" {
-			t.Fatalf("tenant A routed with %q", got)
-		}
-	}
-	resp := doProxyRequest(t, handler, "/t/"+keyB+"/v1/responses", "sess-b")
-	if got := resp.Body.String(); got != "Bearer sk-tenant-b" {
-		t.Fatalf("tenant B routed with %q", got)
-	}
-
-	// Header-borne key (how Claude Code sends ANTHROPIC_AUTH_TOKEN) routes to
-	// the same tenant pool without a path prefix.
-	resp = doProxyRequest(t, handler, "/v1/responses", "sess-a-header", func(r *http.Request) {
-		r.Header.Set("Authorization", "Bearer "+keyA)
-	})
-	if got := resp.Body.String(); got != "Bearer sk-tenant-a" {
-		t.Fatalf("header-key routing used %q", got)
-	}
-	resp = doProxyRequest(t, handler, "/v1/responses", "sess-b-header", func(r *http.Request) {
-		r.Header.Set("X-Api-Key", keyB)
-	})
-	if got := resp.Body.String(); got != "Bearer sk-tenant-b" {
-		t.Fatalf("x-api-key routing used %q", got)
-	}
-
-	// Without a tenant's key nobody has the operator's pool.
-	resp = doProxyRequest(t, handler, "/v1/responses", "sess-operator")
-	if resp.Code != http.StatusForbidden {
-		t.Fatalf("a turn with no key = %d %q", resp.Code, resp.Body.String())
-	}
+type fakeStackVerifier struct {
+	claims stackauth.Claims
+	err    error
 }
 
-func TestMultiTenantRejectsUnknownKeys(t *testing.T) {
-	const unknown = "srt_00000000000000000000000000000000"
-	for _, tenants := range []string{"none yet", "one", "the last one is deleted"} {
-		registry, handler, _ := newMultiTenantFixture(t)
-		keys := []string{unknown}
-		if tenants != "none yet" {
-			created, key, err := registry.Create("alpha")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if tenants != "one" {
-				_, retired := registry.RetireExternal(created.ID)
-				if _, err := registry.DeleteRetired(created.ID); errors.Join(retired, err) != nil {
-					t.Fatal(retired, err)
-				}
-				keys = append(keys, key)
-			}
-		}
-		for _, key := range keys {
-			inPath := doProxyRequest(t, handler, "/t/"+key+"/v1/responses", "s")
-			inHeader := doProxyRequest(t, handler, "/v1/responses", "s", func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+key) })
-			if inPath.Code != http.StatusUnauthorized || inHeader.Code != http.StatusUnauthorized {
-				t.Errorf("tenants: %s. A key that opens nothing is answered with %d in the path and %d in the header, want 401", tenants, inPath.Code, inHeader.Code)
-			}
-		}
-		if got := doProxyRequest(t, handler, "/t/not-a-key/v1/responses", "s"); got.Code != http.StatusUnauthorized {
-			t.Errorf("tenants: %s. What is no key is answered with %d, want 401", tenants, got.Code)
-		}
-	}
+func (f fakeStackVerifier) Verify(context.Context, string) (stackauth.Claims, error) {
+	return f.claims, f.err
 }
 
-// A build that takes no team's key is no good, and that a person ends the keys, or that strangers guess some, says nothing about it. A
-// refused key was counted nowhere, so of a build that refused every team its supervisor heard that nobody had asked (2026-12-29).
-func TestABuildThatRefusesEveryTeam(t *testing.T) {
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{}`) }))
-	t.Cleanup(provider.Close)
-	registry, keys := tenant.NewRegistry(t.TempDir()), []string{}
-	for _, name := range []string{"alpha", "beta"} {
-		created, key, err := registry.Create(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		writeTenantAPIKeyAccount(t, registry, created.ID, "apikey:"+name, "sk-"+name)
-		keys = append(keys, key)
-	}
-	// says is what a build that reads this registry says of itself, once two chats of each key have asked it three times.
-	says := func(registry *tenant.Registry, keys []string, meanwhile func()) SettingsReport {
-		base := Server{Upstream: mustParseURL(t, provider.URL), MaxBodyBytes: 1024, Traffic: NewTrafficStats(time.Now()), Lifecycle: NewLifecycle()}
-		handler := (&MultiTenant{Base: base, Registry: registry}).Handler(base.Handler())
-		time.Sleep(20 * time.Millisecond) // a file's time is that of the last tick
-		meanwhile()
-		for range 3 {
-			for _, key := range keys {
-				doProxyRequest(t, handler, "/t/"+key+"/v1/responses", "one")
-				doProxyRequest(t, handler, "/v1/responses", "two", func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+key) })
-			}
-		}
-		return SettingsReport{Callers: base.Traffic.Callers()}
-	}
-	nothing := func() {}
-	before := says(registry, keys, nothing)
-	judge := func(page SettingsReport) Verdict {
-		return Judge(before, ServedBy(before.Callers, nil), page, time.Minute)
-	}
-	if is := judge(says(registry, keys, nothing)); is.Fault != nil || !is.Serves {
-		t.Errorf("a good build: %v (it %s)", is.Fault, is.Says)
-	}
-	if is := judge(says(tenant.NewRegistry(t.TempDir()), keys, nothing)); is.Fault == nil {
-		t.Errorf("a build that finds no team stays: it %s", is.Says)
-	}
-	if is := judge(says(registry, []string{"srt_" + strings.Repeat("0", 32), "srt_" + strings.Repeat("1", 32)}, nothing)); is.Fault != nil {
-		t.Errorf("strangers with made-up keys: %v", is.Fault)
-	}
-	if is := judge(says(registry, keys, func() {
-		for _, key := range keys {
-			team, _, _, err := registry.ResolveCredential(key)
-			if _, gone := registry.RevokeKey(team.ID, key); err != nil || gone != nil {
-				t.Fatal(err, gone)
-			}
-		}
-	})); is.Fault != nil {
-		t.Errorf("a person has ended every key: %v", is.Fault)
-	}
+type fakeStackTeams struct {
+	teams []stackauth.Team
+	err   error
 }
 
-func TestMultiTenantKeyRevocationAndRotation(t *testing.T) {
-	registry, handler, _ := newMultiTenantFixture(t)
-	created, key, err := registry.Create("gamma")
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeTenantAPIKeyAccount(t, registry, created.ID, "apikey:g", "sk-tenant-g")
-
-	if resp := doProxyRequest(t, handler, "/t/"+key+"/v1/responses", "s1"); resp.Code != http.StatusOK {
-		t.Fatalf("initial key status = %d", resp.Code)
-	}
-
-	// Mint a second key through the admin API, then revoke the first.
-	keysReq := loopbackAdminRequest(http.MethodPost, "/_subrouter/tenants/"+created.ID+"/keys", nil)
-	keysReq.Header.Set("Authorization", "Bearer operators-admin-token")
-	keysResp := httptest.NewRecorder()
-	handler.ServeHTTP(keysResp, keysReq)
-	if keysResp.Code != http.StatusOK {
-		t.Fatalf("key create status = %d, body = %s", keysResp.Code, keysResp.Body.String())
-	}
-	var minted struct {
-		Key string `json:"key"`
-	}
-	if err := json.Unmarshal(keysResp.Body.Bytes(), &minted); err != nil {
-		t.Fatal(err)
-	}
-
-	revokeReq := loopbackAdminRequest(http.MethodDelete, "/_subrouter/tenants/"+created.ID+"/keys/"+created.Keys[0].Prefix, nil)
-	revokeReq.Header.Set("Authorization", "Bearer operators-admin-token")
-	revokeResp := httptest.NewRecorder()
-	handler.ServeHTTP(revokeResp, revokeReq)
-	if revokeResp.Code != http.StatusOK {
-		t.Fatalf("revoke status = %d, body = %s", revokeResp.Code, revokeResp.Body.String())
-	}
-
-	if resp := doProxyRequest(t, handler, "/t/"+key+"/v1/responses", "s2"); resp.Code != http.StatusUnauthorized {
-		t.Fatalf("revoked key status = %d", resp.Code)
-	}
-	resp := doProxyRequest(t, handler, "/t/"+minted.Key+"/v1/responses", "s3")
-	if resp.Code != http.StatusOK || resp.Body.String() != "Bearer sk-tenant-g" {
-		t.Fatalf("rotated key = %d %q", resp.Code, resp.Body.String())
-	}
+func (f fakeStackTeams) ListTeams(context.Context, string) ([]stackauth.Team, error) {
+	return f.teams, f.err
 }
 
-func TestMultiTenantStickySessionsScopedPerTenant(t *testing.T) {
-	registry, handler, _ := newMultiTenantFixture(t)
-	alpha, keyA, err := registry.Create("alpha")
-	if err != nil {
-		t.Fatal(err)
-	}
-	beta, keyB, err := registry.Create("beta")
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeTenantAPIKeyAccount(t, registry, alpha.ID, "apikey:a1", "sk-a1")
-	writeTenantAPIKeyAccount(t, registry, alpha.ID, "apikey:a2", "sk-a2")
-	writeTenantAPIKeyAccount(t, registry, beta.ID, "apikey:b1", "sk-b1")
-
-	const sharedSession = "shared-session-id"
-	first := doProxyRequest(t, handler, "/t/"+keyA+"/v1/responses", sharedSession)
-	if first.Code != http.StatusOK {
-		t.Fatalf("tenant A status = %d", first.Code)
-	}
-	assigned := first.Body.String()
-	if assigned != "Bearer sk-a1" && assigned != "Bearer sk-a2" {
-		t.Fatalf("tenant A assigned %q", assigned)
-	}
-	for i := 0; i < 3; i++ {
-		resp := doProxyRequest(t, handler, "/t/"+keyA+"/v1/responses", sharedSession)
-		if resp.Body.String() != assigned {
-			t.Fatalf("sticky assignment moved from %q to %q", assigned, resp.Body.String())
-		}
-	}
-	// The same session ID on tenant B must not see or reuse tenant A's
-	// assignment; it gets tenant B's own account.
-	resp := doProxyRequest(t, handler, "/t/"+keyB+"/v1/responses", sharedSession)
-	if resp.Body.String() != "Bearer sk-b1" {
-		t.Fatalf("tenant B session got %q", resp.Body.String())
-	}
-	// And tenant A keeps its assignment afterwards.
-	resp = doProxyRequest(t, handler, "/t/"+keyA+"/v1/responses", sharedSession)
-	if resp.Body.String() != assigned {
-		t.Fatalf("tenant A assignment clobbered by tenant B: %q", resp.Body.String())
-	}
+type signalLogWriter struct {
+	match string
+	seen  chan struct{}
 }
 
-func TestMultiTenantScopedControlEndpoints(t *testing.T) {
-	registry, handler, _ := newMultiTenantFixtureWithAccountImportToken(t, "the-operators-import-token")
-	created, key, err := registry.Create("alpha")
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeTenantAPIKeyAccount(t, registry, created.ID, "apikey:a", "sk-tenant-a")
-
-	get := func(path string) *httptest.ResponseRecorder {
-		resp := httptest.NewRecorder()
-		handler.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, path, nil))
-		return resp
-	}
-
-	accountsResp := get("/t/" + key + "/_subrouter/accounts")
-	if accountsResp.Code != http.StatusOK {
-		t.Fatalf("tenant accounts status = %d", accountsResp.Code)
-	}
-	var listed []struct {
-		ID string `json:"id"`
-	}
-	if err := json.Unmarshal(accountsResp.Body.Bytes(), &listed); err != nil {
-		t.Fatal(err)
-	}
-	if len(listed) != 1 || listed[0].ID != "apikey:a" {
-		t.Fatalf("tenant accounts = %+v", listed)
-	}
-
-	whoami := get("/t/" + key + "/_subrouter/whoami")
-	if whoami.Code != http.StatusOK || !strings.Contains(whoami.Body.String(), created.ID) {
-		t.Fatalf("whoami = %d %s", whoami.Code, whoami.Body.String())
-	}
-
-	for _, path := range []string{"/_subrouter/sessions", "/_subrouter/usage-status"} {
-		if resp := get("/t/" + key + path); resp.Code != http.StatusOK {
-			t.Fatalf("%s status = %d", path, resp.Code)
+func (w signalLogWriter) Write(body []byte) (int, error) {
+	if strings.Contains(string(body), w.match) {
+		select {
+		case w.seen <- struct{}{}:
+		default:
 		}
 	}
-	// Endpoints outside the tenant-visible allowlist stay hidden.
-	for _, path := range []string{"/_subrouter/transcripts", "/_subrouter/dashboard", "/_subrouter/drain-status"} {
-		if resp := get("/t/" + key + path); resp.Code != http.StatusNotFound {
-			t.Fatalf("%s status = %d, want 404", path, resp.Code)
-		}
-	}
+	return len(body), nil
 }
 
-func TestTenantSessionsRequireManageAccountsCapability(t *testing.T) {
-	registry, handler, _ := newMultiTenantFixture(t)
-	const tenantID = "privacy-test"
-	const useKey = "srt_11111111111111111111111111111111"
-	const manageKey = "srt_22222222222222222222222222222222"
-	if _, err := registry.EnsureExternal(tenantID, "privacy", useKey, []tenant.Capability{tenant.CapabilityUse}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := registry.EnsureExternal(tenantID, "privacy", manageKey, []tenant.Capability{tenant.CapabilityManageAccounts}); err != nil {
-		t.Fatal(err)
-	}
-	// Two sessions in the tenant's own store, written before the tenant's
-	// handler (and its store) is first built.
-	seeded, err := session.NewStore(filepath.Join(registry.Dir(tenantID), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []string{"sess-1", "sess-2"} {
-		if _, err := seeded.Put("claude", id, "acct-"+id, id+"@example.com"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, test := range []struct {
-		key  string
-		want int
-	}{{useKey, http.StatusForbidden}, {manageKey, http.StatusOK}} {
-		resp := httptest.NewRecorder()
-		handler.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/t/"+test.key+"/_subrouter/sessions", nil))
-		if resp.Code != test.want {
-			t.Fatalf("sessions with scoped key status = %d, want %d", resp.Code, test.want)
-		}
-	}
-	// A use key may look up one session by ID (a client status line asking
-	// which account serves it), but never list sessions or delete one.
-	for _, test := range []struct {
-		method, query string
-		want          int
-	}{
-		{http.MethodGet, "?agent_type=claude&session_id=sess-1", http.StatusOK},
-		{http.MethodGet, "?agent_type=claude", http.StatusForbidden},
-		{http.MethodDelete, "?agent_type=claude&session_id=sess-1", http.StatusForbidden},
-	} {
-		resp := httptest.NewRecorder()
-		handler.ServeHTTP(resp, httptest.NewRequest(test.method, "/t/"+useKey+"/_subrouter/sessions"+test.query, nil))
-		if resp.Code != test.want {
-			t.Fatalf("use key %s %s status = %d, want %d", test.method, test.query, resp.Code, test.want)
-		}
-		// The use-key grant (#429, tenantRoutes) trusts
-		// handleSessions to filter by session_id; without that filter the
-		// lookup answers 200 with every session of the tenant (account IDs,
-		// session IDs, user emails), which the status check above misses.
-		if test.method == http.MethodGet && resp.Code == http.StatusOK {
-			var views []struct {
-				SessionID string `json:"session_id"`
-			}
-			if err := json.Unmarshal(resp.Body.Bytes(), &views); err != nil {
-				t.Fatalf("use key lookup body: %v\n%s", err, resp.Body.String())
-			}
-			if len(views) != 1 || views[0].SessionID != "sess-1" {
-				t.Fatalf("use key lookup for sess-1 answered %s", resp.Body.String())
-			}
-		}
-	}
-}
-
-func TestMultiTenantAccountImportUsesTenantKeyAndStaysInTenantPool(t *testing.T) {
-	registry, handler, _ := newMultiTenantFixture(t)
-	created, key, err := registry.Create("alpha")
-	if err != nil {
-		t.Fatal(err)
-	}
-	payload := `{
-		"provider":"codex",
-		"codex":{
-			"email":"apikey:tenant-import",
-			"provider":"codex",
-			"auth":{"auth_mode":"apikey","OPENAI_API_KEY":"sk-tenant-import"}
-		}
-	}`
-	request := httptest.NewRequest(http.MethodPost, "/t/"+key+"/_subrouter/account-import", strings.NewReader(payload))
-	request.RemoteAddr = "100.64.0.20:4321"
-	request.Header.Set("Content-Type", "application/json")
-	response := httptest.NewRecorder()
-
-	handler.ServeHTTP(response, request)
-
-	if response.Code != http.StatusOK {
-		t.Fatalf("tenant import status = %d, body = %s", response.Code, response.Body.String())
-	}
-	stored, err := (accounts.CodexStore{Dir: filepath.Join(registry.Dir(created.ID), "codex", "accounts")}).ListStored()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(stored) != 1 || stored[0].Email != "apikey:tenant-import" {
-		t.Fatalf("tenant stored accounts = %+v", stored)
-	}
-	proxied := doProxyRequest(t, handler, "/t/"+key+"/v1/responses", "tenant-import-session")
-	if proxied.Code != http.StatusOK || proxied.Body.String() != "Bearer sk-tenant-import" {
-		t.Fatalf("tenant imported account was not hot-loaded: %d %q", proxied.Code, proxied.Body.String())
-	}
-
-	global := httptest.NewRequest(http.MethodPost, "/_subrouter/account-import", strings.NewReader(payload))
-	global.RemoteAddr = "100.64.0.20:4321"
-	global.Header.Set("Content-Type", "application/json")
-	globalResponse := httptest.NewRecorder()
-	handler.ServeHTTP(globalResponse, global)
-	if globalResponse.Code != http.StatusUnauthorized {
-		t.Fatalf("unscoped import status = %d, want 401", globalResponse.Code)
-	}
-}
-
-func TestMultiTenantOAuthAccountImportRotatesUntrustedCredential(t *testing.T) {
-	idToken := proxyTestCodexJWT("owner@example.com", "id-token", time.Now().Add(time.Hour))
-	transport := proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.Method != http.MethodPost {
-			return usageOKResponse(), nil
-		}
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body: io.NopCloser(strings.NewReader(fmt.Sprintf(
-				`{"access_token":%q,"refresh_token":"server-refresh","id_token":%q}`,
-				proxyTestCodexJWT("owner@example.com", "access-token", time.Now().Add(time.Hour)), idToken,
-			))),
-		}, nil
-	})
-	registry, handler, _ := newMultiTenantFixtureWithTransport(t, "", transport)
-	created, key, err := registry.Create("alpha")
-	if err != nil {
-		t.Fatal(err)
-	}
-	payload := fmt.Sprintf(`{
-		"provider":"codex",
-		"codex":{
-			"email":"owner@example.com",
-			"provider":"codex",
-			"oauthCredentialOrigin":"interactive-import",
-			"auth":{"auth_mode":"chatgpt","tokens":{
-				"access_token":%q,"refresh_token":"caller-refresh","id_token":%q,"account_id":"workspace:owner@example.com"
-			}}
-		}
-	}`, proxyTestCodexJWT("owner@example.com", "caller-access", time.Now().Add(time.Hour)), idToken)
-	request := httptest.NewRequest(http.MethodPost, "/t/"+key+"/_subrouter/account-import", strings.NewReader(payload))
-	request.Header.Set("Content-Type", "application/json")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK {
-		t.Fatalf("tenant OAuth import status = %d, body = %s", response.Code, response.Body.String())
-	}
-	stored, err := (accounts.CodexStore{Dir: filepath.Join(registry.Dir(created.ID), "codex", "accounts")}).ListStored()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(stored) != 1 || stored[0].OAuthCredentialOrigin != accounts.CodexOAuthOriginServerAttested ||
-		stored[0].Auth.Tokens == nil || stored[0].Auth.Tokens.RefreshToken != "server-refresh" {
-		t.Fatalf("tenant import stored caller-declared provenance: %#v", stored)
-	}
-}
-
-func TestMultiTenantAdminCRUDRequiresAdminToken(t *testing.T) {
-	registry, _, _ := newMultiTenantFixture(t)
-	base := Server{AdminToken: "secret", MaxBodyBytes: 1024}
-	multi := &MultiTenant{Base: base, Registry: registry}
-	handler := multi.Handler(base.Handler())
-
-	unauth := httptest.NewRequest(http.MethodPost, "/_subrouter/tenants", strings.NewReader(`{"name":"acme"}`))
-	unauthResp := httptest.NewRecorder()
-	handler.ServeHTTP(unauthResp, unauth)
-	if unauthResp.Code != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated create status = %d", unauthResp.Code)
-	}
-
-	create := httptest.NewRequest(http.MethodPost, "/_subrouter/tenants", strings.NewReader(`{"name":"acme"}`))
-	create.Header.Set("Authorization", "Bearer secret")
-	createResp := httptest.NewRecorder()
-	handler.ServeHTTP(createResp, create)
-	if createResp.Code != http.StatusOK {
-		t.Fatalf("create status = %d, body = %s", createResp.Code, createResp.Body.String())
-	}
-	var created struct {
-		Tenant struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"tenant"`
-		Key string `json:"key"`
-	}
-	if err := json.Unmarshal(createResp.Body.Bytes(), &created); err != nil {
-		t.Fatal(err)
-	}
-	if created.Tenant.Name != "acme" || !tenant.ValidKeyFormat(created.Key) {
-		t.Fatalf("create payload = %+v", created)
-	}
-
-	list := httptest.NewRequest(http.MethodGet, "/_subrouter/tenants", nil)
-	list.Header.Set("Authorization", "Bearer secret")
-	listResp := httptest.NewRecorder()
-	handler.ServeHTTP(listResp, list)
-	if listResp.Code != http.StatusOK {
-		t.Fatalf("list status = %d", listResp.Code)
-	}
-	if body := listResp.Body.String(); !strings.Contains(body, created.Tenant.ID) || strings.Contains(body, created.Key) {
-		t.Fatalf("list body leaks key or misses tenant: %s", body)
-	}
-}
-
-func TestMultiTenantStripsKeyBeforeUpstream(t *testing.T) {
-	var lastXAPIKey, lastAuth string
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		lastXAPIKey = r.Header.Get("X-Api-Key")
-		lastAuth = r.Header.Get("Authorization")
-		w.WriteHeader(http.StatusOK)
-	}))
-	t.Cleanup(upstream.Close)
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry := tenant.NewRegistry(t.TempDir())
-	created, key, err := registry.Create("alpha")
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeTenantAPIKeyAccount(t, registry, created.ID, "apikey:a", "sk-tenant-a")
-	base := Server{Upstream: upstreamURL, MaxBodyBytes: 1024}
-	multi := &MultiTenant{Base: base, Registry: registry}
-	handler := multi.Handler(base.Handler())
-
-	// Key in X-Api-Key: Codex-routed forwarding leaves X-Api-Key alone, so the
-	// wrapper must have scrubbed it before dispatch.
-	resp := doProxyRequest(t, handler, "/v1/responses", "s1", func(r *http.Request) {
-		r.Header.Set("X-Api-Key", key)
-	})
-	if resp.Code != http.StatusOK {
-		t.Fatalf("status = %d", resp.Code)
-	}
-	if lastXAPIKey != "" {
-		t.Fatalf("tenant key leaked upstream in X-Api-Key: %q", lastXAPIKey)
-	}
-	// Key in the path plus a stray copy in X-Api-Key is scrubbed too.
-	resp = doProxyRequest(t, handler, "/t/"+key+"/v1/responses", "s2", func(r *http.Request) {
-		r.Header.Set("X-Api-Key", key)
-	})
-	if resp.Code != http.StatusOK {
-		t.Fatalf("status = %d", resp.Code)
-	}
-	if lastXAPIKey != "" || strings.Contains(lastAuth, key) {
-		t.Fatalf("tenant key leaked upstream: x-api-key=%q auth=%q", lastXAPIKey, lastAuth)
-	}
-}
-
-func TestStackLoginCreatesStableTenantAndAcceptsDirectAccountUpload(t *testing.T) {
-	registry := tenant.NewRegistry(t.TempDir())
-	// A hosted server always has operator tokens. Tenant account reads must
-	// still authorize with the tenant path key rather than falling through to
-	// the unrelated server-admin gate.
-	base := Server{
-		MaxBodyBytes:       1024,
-		AdminToken:         "operator-secret",
-		AccountImportToken: "import-secret",
-	}
-	multi := &MultiTenant{
-		Base: base, Registry: registry, PublicURL: "https://sr.example",
-		StackTenantKeySecret:   []byte("0123456789abcdef0123456789abcdef"),
-		StackTenantDeleteToken: []byte(testStackTenantDeleteToken),
-		StackVerifier: fakeStackVerifier{claims: stackauth.Claims{
-			ProjectID: "project", SelectedTeamID: "team-123",
-			Email: "user@example.com",
-		}},
-	}
-	handler := multi.Handler(base.Handler())
-	exchange := func() map[string]any {
-		t.Helper()
-		req := httptest.NewRequest(
-			http.MethodPost,
-			"/_subrouter/auth/stack",
-			strings.NewReader(`{"teamId":"team-123","teamName":"Acme"}`),
-		)
-		req.Header.Set("Authorization", "Bearer stack-access")
-		req.Header.Set("X-Subrouter-Stack-Control-Token", testStackTenantDeleteToken)
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, req)
-		if response.Code != http.StatusOK {
-			t.Fatalf("exchange status = %d: %s", response.Code, response.Body.String())
-		}
-		if got := response.Header().Get("Cache-Control"); got != "no-store" {
-			t.Fatalf("cache-control = %q", got)
-		}
-		var body map[string]any
-		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-			t.Fatal(err)
-		}
-		return body
-	}
-	first := exchange()
-	second := exchange()
-	if first["tenantKey"] != second["tenantKey"] {
-		t.Fatalf("tenant key changed: %v != %v", first["tenantKey"], second["tenantKey"])
-	}
-	key, _ := first["tenantKey"].(string)
-	if !tenant.ValidKeyFormat(key) {
-		t.Fatalf("bad tenant key %q", key)
-	}
-	if first["proxyUrl"] != "https://sr.example/t/"+key {
-		t.Fatalf("proxy URL = %v", first["proxyUrl"])
-	}
-	if got := first["capabilities"]; !reflect.DeepEqual(
-		got,
-		[]any{"manage_accounts", "use"},
-	) {
-		t.Fatalf("capabilities = %#v", got)
-	}
-
-	upload := httptest.NewRequest(
-		http.MethodPost,
-		"/t/"+key+"/_subrouter/accounts",
-		strings.NewReader(`{"provider":"openai-apikey","label":"work","apiKey":"sk-test"}`),
-	)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, upload)
-	if response.Code != http.StatusOK {
-		t.Fatalf("upload status = %d: %s", response.Code, response.Body.String())
-	}
-	list := httptest.NewRecorder()
-	handler.ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/t/"+key+"/_subrouter/accounts", nil))
-	if list.Code != http.StatusOK || !strings.Contains(list.Body.String(), "openai-apikey:work") {
-		t.Fatalf("accounts = %d: %s", list.Code, list.Body.String())
-	}
-	remove := httptest.NewRecorder()
-	handler.ServeHTTP(
-		remove,
-		httptest.NewRequest(
-			http.MethodDelete,
-			"/t/"+key+"/_subrouter/accounts/apikey:openai-apikey:work",
-			nil,
-		),
-	)
-	if remove.Code != http.StatusOK {
-		t.Fatalf("delete = %d: %s", remove.Code, remove.Body.String())
-	}
-	missing := httptest.NewRecorder()
-	handler.ServeHTTP(
-		missing,
-		httptest.NewRequest(
-			http.MethodDelete,
-			"/t/"+key+"/_subrouter/accounts/missing",
-			nil,
-		),
-	)
-	if missing.Code != http.StatusNotFound {
-		t.Fatalf("missing delete = %d: %s", missing.Code, missing.Body.String())
-	}
-}
-
-const testStackKeySecret = "0123456789abcdef0123456789abcdef"
-
-// Sign-in and deletion let the same people in: the service with the control token, for somebody who is in the team.
+// Sign-in and deletion let the same people in: the service with the control token, for somebody who is in the team. A sign-in gives the
+// same key each time, which may do what was asked for and no more.
 func TestWhoMaySignInOrDeleteATeam(t *testing.T) {
 	member := fakeStackVerifier{claims: stackauth.Claims{Subject: "ann", ProjectID: "project", SelectedTeamID: "team"}}
 	elsewhere := fakeStackVerifier{claims: stackauth.Claims{Subject: "ann", ProjectID: "project", SelectedTeamID: "other"}}
+	both := fakeStackTeams{teams: []stackauth.Team{{ID: "other"}, {ID: "team", DisplayName: "The Team"}}}
 	for _, row := range []struct {
 		name            string
 		person          fakeStackVerifier
@@ -970,46 +667,75 @@ func TestWhoMaySignInOrDeleteATeam(t *testing.T) {
 		control         string
 		bearer          string
 		signIn, deletes int
+		called          string
 	}{
-		{name: "a member", person: member, signIn: http.StatusOK, deletes: http.StatusOK},
+		{name: "a member", person: member, body: `{"teamId":"team","teamName":"Acme"}`, signIn: http.StatusOK, deletes: http.StatusOK, called: "Acme"},
+		{name: "a member who may use it alone", person: member, body: `{"teamId":"team","capabilities":["use"]}`, signIn: http.StatusOK, deletes: http.StatusOK, called: "team"},
+		{name: "a right that nobody knows", person: member, body: `{"teamId":"team","capabilities":["use","root"]}`, signIn: http.StatusBadRequest, deletes: http.StatusOK},
 		{name: "without the service", person: member, control: "somebody", signIn: http.StatusUnauthorized, deletes: http.StatusUnauthorized},
 		{name: "without a person", person: member, bearer: "Bearer ", signIn: http.StatusUnauthorized, deletes: http.StatusUnauthorized},
 		{name: "a token that Stack does not know", person: fakeStackVerifier{err: errors.New("bad token")}, signIn: http.StatusUnauthorized, deletes: http.StatusUnauthorized},
-		{name: "of another team", person: elsewhere, teams: fakeStackTeams{teams: []stackauth.Team{{ID: "other"}}}, signIn: http.StatusForbidden, deletes: http.StatusForbidden},
-		{name: "of both teams", person: elsewhere, teams: fakeStackTeams{teams: []stackauth.Team{{ID: "other"}, {ID: "team"}}}, signIn: http.StatusOK, deletes: http.StatusOK},
+		{name: "of another team", person: elsewhere, teams: fakeStackTeams{teams: both.teams[:1]}, signIn: http.StatusForbidden, deletes: http.StatusForbidden},
+		{name: "of both teams", person: elsewhere, teams: both, signIn: http.StatusOK, deletes: http.StatusOK, called: "The Team"},
 		{name: "Stack does not answer", person: elsewhere, teams: fakeStackTeams{err: errors.New("no answer")}, signIn: http.StatusServiceUnavailable, deletes: http.StatusServiceUnavailable},
 		{name: "a team's id that is a path", person: member, body: `{"teamId":"../other"}`, signIn: http.StatusBadRequest, deletes: http.StatusBadRequest},
 		{name: "a name with a line break", person: member, body: `{"teamId":"team","teamName":"Acme\nroot"}`, signIn: http.StatusBadRequest, deletes: http.StatusOK},
 		{name: "a name without an end", person: member, body: `{"teamId":"team","teamName":"` + strings.Repeat("x", 321) + `"}`, signIn: http.StatusBadRequest, deletes: http.StatusOK},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			ask := func(method, path, header string, team bool) (int, bool) {
-				registry := tenant.NewRegistry(t.TempDir())
+			server := func(team bool) (*tenant.Registry, func(method, path, header string) *httptest.ResponseRecorder) {
+				registry, base := tenant.NewRegistry(t.TempDir()), Server{MaxBodyBytes: 1024, AdminToken: "the-operators"}
 				if team {
 					if _, err := registry.EnsureExternal("team", "Acme", "srt_"+testStackKeySecret, []tenant.Capability{tenant.CapabilityUse}); err != nil {
 						t.Fatal(err)
 					}
 				}
-				base := Server{MaxBodyBytes: 1024}
-				request := httptest.NewRequest(method, path, strings.NewReader(cmp.Or(row.body, `{"teamId":"team"}`)))
-				request.Header.Set("Authorization", cmp.Or(row.bearer, "Bearer stack-access"))
-				request.Header.Set(header, cmp.Or(row.control, testStackTenantDeleteToken))
-				answer := httptest.NewRecorder()
-				(&MultiTenant{
+				handler := (&MultiTenant{
 					Base: base, Registry: registry, PublicURL: "https://sr.example.com", StackVerifier: row.person, StackTeams: row.teams,
 					StackTenantKeySecret: []byte(testStackKeySecret), StackTenantDeleteToken: []byte(testStackTenantDeleteToken),
-				}).Handler(base.Handler()).ServeHTTP(answer, request)
+				}).Handler(base.Handler())
+				return registry, func(method, path, header string) *httptest.ResponseRecorder {
+					request := httptest.NewRequest(method, path, strings.NewReader(cmp.Or(row.body, `{"teamId":"team"}`)))
+					request.Header.Set("Authorization", cmp.Or(row.bearer, "Bearer stack-access"))
+					request.Header.Set(header, cmp.Or(row.control, testStackTenantDeleteToken))
+					answer := httptest.NewRecorder()
+					handler.ServeHTTP(answer, request)
+					return answer
+				}
+			}
+			there := func(registry *tenant.Registry) bool {
 				_, there, err := registry.Find("team")
 				if err != nil {
 					t.Fatal(err)
 				}
-				return answer.Code, there
+				return there
 			}
-			if code, there := ask(http.MethodPost, "/_subrouter/auth/stack", "X-Subrouter-Stack-Control-Token", false); code != row.signIn || there != (code == http.StatusOK) {
-				t.Errorf("a sign-in is answered with %d, want %d; the team is there: %v", code, row.signIn, there)
+			registry, ask := server(false)
+			signIn := func() (key string) {
+				answer := ask(http.MethodPost, "/_subrouter/auth/stack", "X-Subrouter-Stack-Control-Token")
+				if answer.Code != row.signIn || there(registry) != (answer.Code == http.StatusOK) {
+					t.Errorf("a sign-in is answered with %d, want %d; the team is there: %v", answer.Code, row.signIn, there(registry))
+				}
+				var got struct{ TenantName, TenantKey, ProxyURL string }
+				if answer.Code == http.StatusOK && (json.Unmarshal(answer.Body.Bytes(), &got) != nil || got.TenantName != row.called || got.ProxyURL != "https://sr.example.com/t/"+got.TenantKey || answer.Header().Get("Cache-Control") != "no-store") {
+					t.Errorf("a sign-in gives %s (%v)", answer.Body, answer.Header())
+				}
+				return got.TenantKey
 			}
-			if code, there := ask(http.MethodDelete, "/_subrouter/auth/stack/tenant", "X-Subrouter-Tenant-Delete-Token", true); code != row.deletes || there != (code != http.StatusOK) {
-				t.Errorf("a deletion is answered with %d, want %d; the team is there: %v", code, row.deletes, there)
+			if key := signIn(); key != signIn() || strings.Contains(row.body, `["use"]`) && key != "srt_d9de14c54208581d05a635bc4cfafec1" { // another build gives it too
+				t.Errorf("the next sign-in gives another key than %s", key)
+			} else if key != "" {
+				manages := map[bool]int{false: http.StatusOK, true: http.StatusForbidden}[strings.Contains(row.body, "capabilities")]
+				if got := ask(http.MethodPost, "/t/"+key+"/_subrouter/reload-accounts", "X-Nothing").Code; got != manages {
+					t.Errorf("a command of its key is answered with %d, want %d", got, manages)
+				}
+				if got := ask(http.MethodGet, "/t/"+key+"/_subrouter/accounts", "X-Nothing").Code; got != http.StatusOK {
+					t.Errorf("its key reads the accounts: %d", got)
+				}
+			}
+			registry, ask = server(true)
+			if answer := ask(http.MethodDelete, "/_subrouter/auth/stack/tenant", "X-Subrouter-Tenant-Delete-Token"); answer.Code != row.deletes || there(registry) != (answer.Code != http.StatusOK) {
+				t.Errorf("a deletion is answered with %d, want %d; the team is there: %v", answer.Code, row.deletes, there(registry))
 			}
 		})
 	}
@@ -1021,33 +747,34 @@ func TestAStackKeyThatNamesNoRightsOpensNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	registry := tenant.NewRegistry(t.TempDir())
+	registry, base := tenant.NewRegistry(t.TempDir()), Server{MaxBodyBytes: 1024}
 	if _, err := registry.EnsureExternal("team", "Acme", key, []tenant.Capability{tenant.CapabilityUse}); err != nil {
 		t.Fatal(err)
 	}
-	base := Server{MaxBodyBytes: 1024}
 	handler := (&MultiTenant{Base: base, Registry: registry, StackProjectID: "project", StackTenantKeySecret: []byte(testStackKeySecret)}).Handler(base.Handler())
-	answer := httptest.NewRecorder()
-	handler.ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/t/"+key+"/_subrouter/whoami", nil))
-	if answer.Code != http.StatusUnauthorized {
-		t.Errorf("the key opens the server: %d %s", answer.Code, answer.Body.String())
+	if code := serveCode(handler, http.MethodGet, "/t/"+key+"/_subrouter/whoami", "198.51.100.7:5555", nil); code != http.StatusUnauthorized {
+		t.Errorf("the key opens the server: %d", code)
 	}
 }
 
 // Whatever is in the way, a tenant that is to be deleted goes as soon as it is out of the way, also after a new start.
 func TestATenantGoesOnceNothingIsInTheWay(t *testing.T) {
-	inTheWay := func(t *testing.T, path string) (clear func()) {
+	inTheWay := func(t *testing.T, path string, unreadable bool) (clear func()) {
 		aside := path + ".aside"
 		there := os.Rename(path, aside) == nil
-		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte("in the way"), 0o600)); err != nil {
+		put := func() error { return os.WriteFile(path, []byte("in the way"), 0o600) }
+		if unreadable {
+			put = func() error { return os.Symlink(t.TempDir(), path) }
+		}
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), put()); err != nil {
 			t.Fatal(err)
 		}
 		return func() {
-			err := os.Remove(path)
-			if there {
-				err = errors.Join(err, os.Rename(aside, path))
+			back := func() error { return os.Remove(path) }
+			if there { // in one step, or the daemon may look while there is no list, and finds no tenant to delete (2026-12-29)
+				back = func() error { return os.Rename(aside, path) }
 			}
-			if err != nil {
+			if err := back(); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -1058,6 +785,7 @@ func TestATenantGoesOnceNothingIsInTheWay(t *testing.T) {
 		restart bool
 	}{
 		{name: "the list of tenants", way: "tenants.json"},
+		{name: "the list of tenants, which cannot be read", way: "tenants.json"},
 		{name: "the mark of the deletion", way: "retiring-tenants"},
 		{name: "the lock", way: "tenant-use-locks"},
 		{name: "the transcripts", way: "transcripts/tenants"},
@@ -1077,7 +805,7 @@ func TestATenantGoesOnceNothingIsInTheWay(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			clear := inTheWay(t, filepath.Join(state, row.way))
+			clear := inTheWay(t, filepath.Join(state, row.way), strings.HasSuffix(row.name, "cannot be read"))
 			failed := make(chan struct{}, 1)
 			base := Server{MaxBodyBytes: 1024, Transcripts: transcript.NewRecorder(filepath.Join(state, "transcripts")),
 				Logger: slog.New(slog.NewTextHandler(signalLogWriter{match: "a tenant is not deleted yet", seen: failed}, nil))}
@@ -1146,7 +874,7 @@ func teamsToDelete(t *testing.T, base Server, forget func(context.Context, strin
 	}
 	base.MaxBodyBytes = 1024
 	multi := &MultiTenant{
-		Base: base, Registry: registry, ForgetTranscripts: forget,
+		Base: base, Registry: registry, ForgetTranscripts: forget, PublicURL: "https://sr.example.com",
 		StackVerifier: fakeStackVerifier{claims: stackauth.Claims{Subject: "cid", ProjectID: "project"}}, StackTeams: fakeStackTeams{teams: teams},
 		StackTenantKeySecret: []byte(testStackKeySecret), StackTenantDeleteToken: []byte(testStackTenantDeleteToken),
 	}
@@ -1179,9 +907,9 @@ func eventually(t *testing.T, what string, is func() bool) {
 
 // Until 2026-12-29 one team was deleted at a time, keys and all, and a cloud can take half an hour over the copies of one.
 func TestADeletedTeamsKeyEndsWhileAnotherDeletionWaits(t *testing.T) {
-	waiting, cloud := make(chan struct{}, 2), make(chan struct{})
-	registry, _, whoami, remove := teamsToDelete(t, Server{Transcripts: transcript.NewRecorder(t.TempDir())}, func(context.Context, string) error {
-		waiting <- struct{}{}
+	waiting, cloud := make(chan string, 2), make(chan struct{})
+	registry, _, whoami, remove := teamsToDelete(t, Server{Transcripts: transcript.NewRecorder(t.TempDir())}, func(_ context.Context, folder string) error {
+		waiting <- folder
 		<-cloud
 		return nil
 	})
@@ -1189,7 +917,9 @@ func TestADeletedTeamsKeyEndsWhileAnotherDeletionWaits(t *testing.T) {
 	defer deletions.Wait()
 	defer close(cloud)
 	deletions.Go(func() { remove("ann") })
-	<-waiting
+	if folder := <-waiting; folder != "tenants/ann" {
+		t.Errorf("the copies of %q are deleted for ann", folder)
+	}
 	if code := whoami("bob"); code != http.StatusOK {
 		t.Fatalf("before the deletion bob's key is answered with %d", code)
 	}
@@ -1218,6 +948,10 @@ func TestATeamsLoginsGoThoughTheCloudRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	folder, named := t.TempDir(), make(chan struct{}, 1)
+	here := filepath.Join(folder, "tenants", "ann", "chat.jsonl")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(here), 0o700), os.WriteFile(here, []byte("what ann wrote"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
 	registry, _, whoami, remove := teamsToDelete(t, Server{
 		Transcripts: transcript.NewRecorder(folder),
 		Logger:      slog.New(slog.NewTextHandler(signalLogWriter{match: cloud.URL + "/box", seen: named}, nil)),
@@ -1225,8 +959,10 @@ func TestATeamsLoginsGoThoughTheCloudRefuses(t *testing.T) {
 	if answer := remove("ann"); answer.Code != http.StatusAccepted {
 		t.Errorf("the deletion is answered with %d %s, want a 202, for what the cloud still has", answer.Code, answer.Body.String())
 	}
-	if _, err := os.Stat(registry.Dir("ann")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the logins are still there: %v", err)
+	for what, path := range map[string]string{"logins": registry.Dir("ann"), "transcripts on this machine": here} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the %s are still there: %v", what, err)
+		}
 	}
 	if code := whoami("ann"); code != http.StatusUnauthorized {
 		t.Errorf("the key is answered with %d", code)
@@ -1315,766 +1051,50 @@ func TestNothingOfADeletedTeamComesBack(t *testing.T) {
 	}
 }
 
-func TestStackUseCredentialCannotManageTenantAccounts(t *testing.T) {
-	registry := tenant.NewRegistry(t.TempDir())
-	base := Server{MaxBodyBytes: 1024}
-	handler := (&MultiTenant{
-		Base: base, Registry: registry, PublicURL: "https://sr.example",
-		StackTenantKeySecret:   []byte("0123456789abcdef0123456789abcdef"),
-		StackTenantDeleteToken: []byte(testStackTenantDeleteToken),
-		StackVerifier: fakeStackVerifier{claims: stackauth.Claims{
-			ProjectID: "project", SelectedTeamID: "team-123",
-		}},
-	}).Handler(base.Handler())
-	exchange := httptest.NewRequest(
-		http.MethodPost,
-		"/_subrouter/auth/stack",
-		strings.NewReader(`{"teamId":"team-123","teamName":"Acme","capabilities":["use"]}`),
-	)
-	exchange.Header.Set("Authorization", "Bearer stack-access")
-	exchange.Header.Set("X-Subrouter-Stack-Control-Token", testStackTenantDeleteToken)
-	exchangeResponse := httptest.NewRecorder()
-	handler.ServeHTTP(exchangeResponse, exchange)
-	if exchangeResponse.Code != http.StatusOK {
-		t.Fatalf("exchange status = %d: %s", exchangeResponse.Code, exchangeResponse.Body.String())
-	}
-	var body struct {
-		TenantKey string `json:"tenantKey"`
-	}
-	if err := json.Unmarshal(exchangeResponse.Body.Bytes(), &body); err != nil {
-		t.Fatal(err)
-	}
-	upload := httptest.NewRequest(
-		http.MethodPost,
-		"/t/"+body.TenantKey+"/_subrouter/accounts",
-		strings.NewReader(`{"provider":"openai-apikey","label":"work","apiKey":"sk-test"}`),
-	)
-	uploadResponse := httptest.NewRecorder()
-	handler.ServeHTTP(uploadResponse, upload)
-	if uploadResponse.Code != http.StatusForbidden {
-		t.Fatalf("upload status = %d, want 403: %s", uploadResponse.Code, uploadResponse.Body.String())
-	}
-	listResponse := httptest.NewRecorder()
-	handler.ServeHTTP(
-		listResponse,
-		httptest.NewRequest(
-			http.MethodGet,
-			"/t/"+body.TenantKey+"/_subrouter/accounts",
-			nil,
-		),
-	)
-	if listResponse.Code != http.StatusOK {
-		t.Fatalf("list status = %d, want 200: %s", listResponse.Code, listResponse.Body.String())
-	}
-}
-
-func TestStackTenantDeletionRemovesTenantTranscripts(t *testing.T) {
-	registry := tenant.NewRegistry(t.TempDir())
-	key, err := tenant.DeriveKey(
-		[]byte("0123456789abcdef0123456789abcdef"),
-		"project",
-		"user-1",
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := registry.EnsureExternal("user-1", "User One", key, []tenant.Capability{tenant.CapabilityUse, tenant.CapabilityManageAccounts}); err != nil {
-		t.Fatal(err)
-	}
-	transcriptRoot := t.TempDir()
-	tenantTranscriptDir := filepath.Join(transcriptRoot, "tenants", "user-1")
-	if err := os.MkdirAll(tenantTranscriptDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(tenantTranscriptDir, "session.jsonl"), []byte("secret transcript"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	base := Server{MaxBodyBytes: 1024, Transcripts: transcript.NewRecorder(transcriptRoot)}
-	var forgotten []string
-	handler := (&MultiTenant{
-		Base: base, Registry: registry,
-		ForgetTranscripts: func(_ context.Context, folder string) error { forgotten = append(forgotten, folder); return nil },
-		StackVerifier: fakeStackVerifier{claims: stackauth.Claims{
-			Subject: "user-1", ProjectID: "project", SelectedTeamID: "team-123",
-		}},
-		StackTenantKeySecret:   []byte("0123456789abcdef0123456789abcdef"),
-		StackTenantDeleteToken: []byte(testStackTenantDeleteToken),
-	}).Handler(base.Handler())
-	req := httptest.NewRequest(
-		http.MethodDelete,
-		"/_subrouter/auth/stack/tenant",
-		strings.NewReader(`{"teamId":"user-1"}`),
-	)
-	req.Header.Set("Authorization", "Bearer stack-access")
-	req.Header.Set("X-Subrouter-Tenant-Delete-Token", testStackTenantDeleteToken)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, req)
-	if response.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
-	}
-	if _, err := os.Stat(tenantTranscriptDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("tenant transcripts remain after deletion: %v", err)
-	}
-	if !slices.Equal(forgotten, []string{"tenants/user-1"}) {
-		t.Fatalf("the copies of %q were deleted, want those of the tenant's folder", forgotten)
-	}
-}
-
-func TestStackTenantDeletionRevokesNewRequestsThenDrainsInFlightTraffic(t *testing.T) {
-	t.Parallel()
-	releaseUpstream := make(chan struct{})
-	upstreamReleased := false
-	backgroundFailure := make(chan struct{}, 1)
-	defer func() {
-		if !upstreamReleased {
-			close(releaseUpstream)
+// A deletion takes the key at once, and the rest once the turn that runs has its whole answer. Nobody gets the team back by signing in.
+func TestADeletionWaitsForTheTurnThatRuns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		arrived, answer := make(chan struct{}), make(chan struct{})
+		registry, handler, whoami, remove := teamsToDelete(t, Server{Upstream: mustParseURL(t, "https://provider.test"), Transport: proxyRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			close(arrived)
+			<-answer
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("whole")), Request: r}, nil
+		})}, nil)
+		turn := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			turn <- doProxyRequest(t, handler, "/t/srt_"+strings.Repeat("a", 32)+"/v1/responses", "chat")
+		}()
+		<-arrived
+		if got := remove("ann"); got.Code != http.StatusAccepted || !strings.Contains(got.Body.String(), `"deletionPending": true`) {
+			t.Errorf("the deletion is answered with %d %s", got.Code, got.Body)
 		}
-	}()
-	upstreamStarted := make(chan struct{})
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		select {
-		case <-upstreamStarted:
-		default:
-			close(upstreamStarted)
+		if code := whoami("ann"); code != http.StatusUnauthorized {
+			t.Errorf("the key still opens the server: %d", code)
 		}
-		<-releaseUpstream
-		w.WriteHeader(http.StatusOK)
-	}))
-	t.Cleanup(upstream.Close)
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sessions, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	base := Server{
-		Upstream:     upstreamURL,
-		Sessions:     sessions,
-		Scheduler:    selectacct.NewScheduler(nil),
-		MaxBodyBytes: 1024,
-		Logger: slog.New(slog.NewTextHandler(signalLogWriter{
-			match: "a tenant is not deleted yet",
-			seen:  backgroundFailure,
-		}, nil)),
-	}
-	registry := tenant.NewRegistry(t.TempDir())
-	key, err := tenant.DeriveKey(
-		[]byte("0123456789abcdef0123456789abcdef"),
-		"project",
-		"user-1",
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	created, err := registry.EnsureExternal("user-1", "User One", key, []tenant.Capability{tenant.CapabilityUse, tenant.CapabilityManageAccounts})
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeTenantAPIKeyAccount(t, registry, created.ID, "apikey:openai-apikey:work", "sk-test")
-	multi := &MultiTenant{
-		Base: base, Registry: registry, PublicURL: "https://sr.example",
-		StackTenantKeySecret:   []byte("0123456789abcdef0123456789abcdef"),
-		StackTenantDeleteToken: []byte(testStackTenantDeleteToken),
-		StackVerifier: fakeStackVerifier{claims: stackauth.Claims{
-			Subject: "user-1", ProjectID: "project", SelectedTeamID: "team-123",
-		}},
-	}
-	deletionsEnd(t, multi)
-	handler := multi.Handler(base.Handler())
-
-	inFlightDone := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		inFlightDone <- doProxyRequest(t, handler, "/v1/responses", "held-session", func(req *http.Request) {
-			req.Header.Set("Authorization", "Bearer "+key)
-		})
-	}()
-	select {
-	case <-upstreamStarted:
-	case <-time.After(time.Second):
-		t.Fatal("tenant request did not reach upstream")
-	}
-
-	deleteTenant := func() *httptest.ResponseRecorder {
-		t.Helper()
-		req := httptest.NewRequest(
-			http.MethodDelete,
-			"/_subrouter/auth/stack/tenant",
-			strings.NewReader(`{"teamId":"user-1"}`),
-		)
-		req.Header.Set("Authorization", "Bearer stack-access")
-		req.Header.Set("X-Subrouter-Tenant-Delete-Token", testStackTenantDeleteToken)
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, req)
-		return response
-	}
-
-	firstDelete := deleteTenant()
-	if firstDelete.Code != http.StatusAccepted {
-		t.Fatalf("first deletion status = %d, body = %s", firstDelete.Code, firstDelete.Body.String())
-	}
-	var pending map[string]any
-	if err := json.Unmarshal(firstDelete.Body.Bytes(), &pending); err != nil {
-		t.Fatal(err)
-	}
-	if pending["deletionPending"] != true {
-		t.Fatalf("pending deletion response = %#v", pending)
-	}
-	if _, _, ok, err := registry.ResolveCredential(key); err != nil || ok {
-		t.Fatalf("retired key still resolves: ok=%v err=%v", ok, err)
-	}
-	rejected := doProxyRequest(t, handler, "/v1/responses", "new-session", func(req *http.Request) {
-		req.Header.Set("Authorization", "Bearer "+key)
+		time.Sleep(time.Minute)
+		if _, err := os.Stat(registry.Dir("ann")); err != nil {
+			t.Errorf("the login goes while a turn runs on it: %v", err)
+		}
+		close(answer)
+		if got := <-turn; got.Code != http.StatusOK || got.Body.String() != "whole" {
+			t.Errorf("the turn that ran = %d %s", got.Code, got.Body)
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if _, err := os.Stat(registry.Dir("ann")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("a minute after the turn the login is still there: %v", err)
+		}
+		signIn := httptest.NewRequest(http.MethodPost, "/_subrouter/auth/stack", strings.NewReader(`{"teamId":"ann"}`))
+		signIn.Header.Set("Authorization", "Bearer stack-access")
+		signIn.Header.Set("X-Subrouter-Stack-Control-Token", testStackTenantDeleteToken)
+		back := httptest.NewRecorder()
+		if handler.ServeHTTP(back, signIn); back.Code != http.StatusGone {
+			t.Errorf("a sign-in to the deleted team = %d %s", back.Code, back.Body)
+		}
+		if got := remove("ann"); got.Code != http.StatusOK {
+			t.Errorf("the same deletion again = %d %s", got.Code, got.Body)
+		}
 	})
-	if rejected.Code != http.StatusUnauthorized {
-		t.Fatalf("new request after retirement status = %d", rejected.Code)
-	}
-	registryBackup := registry.Path() + ".test-backup"
-	if err := os.Rename(registry.Path(), registryBackup); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(registry.Path(), 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	close(releaseUpstream)
-	upstreamReleased = true
-	select {
-	case response := <-inFlightDone:
-		if response.Code != http.StatusOK {
-			t.Fatalf("in-flight request status = %d, body = %s", response.Code, response.Body.String())
-		}
-	case <-time.After(time.Second):
-		t.Fatal("in-flight request did not drain")
-	}
-	select {
-	case <-backgroundFailure:
-	case <-time.After(time.Second):
-		t.Fatal("background tenant deletion did not report the injected transient failure")
-	}
-	if err := os.Remove(registry.Path()); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(registryBackup, registry.Path()); err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(time.Second)
-	for {
-		_, err := os.Stat(registry.Dir("user-1"))
-		if errors.Is(err, os.ErrNotExist) {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("retired tenant was not deleted after in-flight requests drained")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	eventually(t, "the deletion is answered as done", func() bool { return deleteTenant().Code == http.StatusOK })
-	if _, err := os.Stat(registry.Dir("user-1")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("tenant state remains after deletion: %v", err)
-	}
-	if _, found, err := registry.Find("user-1"); err != nil || found {
-		t.Fatalf("tenant registry entry remains: found=%v err=%v", found, err)
-	}
-	reactivate := httptest.NewRequest(
-		http.MethodPost,
-		"/_subrouter/auth/stack",
-		strings.NewReader(`{"teamId":"user-1","teamName":"User One","capabilities":["use"]}`),
-	)
-	reactivate.Header.Set("Authorization", "Bearer stack-access")
-	reactivate.Header.Set("X-Subrouter-Stack-Control-Token", testStackTenantDeleteToken)
-	reactivateResponse := httptest.NewRecorder()
-	handler.ServeHTTP(reactivateResponse, reactivate)
-	if reactivateResponse.Code != http.StatusGone {
-		t.Fatalf("retired tenant reactivation status = %d, body = %s", reactivateResponse.Code, reactivateResponse.Body.String())
-	}
-	if repeated := deleteTenant(); repeated.Code != http.StatusOK {
-		t.Fatalf("idempotent deletion status = %d, body = %s", repeated.Code, repeated.Body.String())
-	}
-}
-
-func TestTenantAccountUploadValidatesRepairTargetAndBodyShape(t *testing.T) {
-	registry, handler, _ := newMultiTenantFixture(t)
-	_, key, err := registry.Create("team")
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := "/t/" + key + "/_subrouter/accounts"
-	request := func(body string) *httptest.ResponseRecorder {
-		t.Helper()
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(
-			response,
-			httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)),
-		)
-		return response
-	}
-
-	mismatch := request(`{
-		"provider":"openai-apikey",
-		"label":"work",
-		"apiKey":"sk-test",
-		"targetAccountID":"apikey:openai-apikey:other"
-	}`)
-	if mismatch.Code != http.StatusConflict {
-		t.Fatalf("mismatched repair status = %d, body = %s", mismatch.Code, mismatch.Body.String())
-	}
-	list := httptest.NewRecorder()
-	handler.ServeHTTP(list, httptest.NewRequest(http.MethodGet, path, nil))
-	if list.Code != http.StatusOK || strings.TrimSpace(list.Body.String()) != "[]" {
-		t.Fatalf("mismatched repair mutated accounts: %d %s", list.Code, list.Body.String())
-	}
-
-	for name, body := range map[string]string{
-		"unknown field":  `{"provider":"openai-apikey","label":"work","apiKey":"sk-test","refreshToken":"secret"}`,
-		"trailing value": `{"provider":"openai-apikey","label":"work","apiKey":"sk-test"}{}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			response := request(body)
-			if response.Code != http.StatusBadRequest {
-				t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
-			}
-		})
-	}
-
-	matching := request(`{
-		"provider":"openai-apikey",
-		"label":"work",
-		"apiKey":"sk-test",
-		"targetAccountID":"apikey:openai-apikey:work"
-	}`)
-	if matching.Code != http.StatusOK {
-		t.Fatalf("matching repair status = %d, body = %s", matching.Code, matching.Body.String())
-	}
-}
-
-func TestTenantCodexAccountListSeparatesRoutingIDFromOAuthIdentity(t *testing.T) {
-	idToken := proxyTestCodexJWT("owner@example.com", "id-token", time.Now().Add(time.Hour))
-	var submittedRefresh string
-	transport := proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.Method != http.MethodPost {
-			return usageOKResponse(), nil
-		}
-		var payload struct {
-			RefreshToken string `json:"refresh_token"`
-		}
-		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
-			t.Fatal(err)
-		}
-		submittedRefresh = payload.RefreshToken
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body: io.NopCloser(strings.NewReader(fmt.Sprintf(
-				`{"access_token":%q,"refresh_token":"server-refresh","id_token":%q}`,
-				proxyTestCodexJWT("owner@example.com", "access-token", time.Now().Add(time.Hour)), idToken,
-			))),
-		}, nil
-	})
-	registry, handler, _ := newMultiTenantFixtureWithTransport(t, "", transport)
-	_, key, err := registry.Create("team")
-	if err != nil {
-		t.Fatal(err)
-	}
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(
-		http.MethodPost,
-		"/t/"+key+"/_subrouter/accounts",
-		strings.NewReader(fmt.Sprintf(`{
-			"provider":"codex",
-			"accountId":"hosted#blue",
-			"label":"Production Codex",
-			"oauthCredentialOrigin":"interactive-import",
-			"tokens":{
-				"accessToken":"access",
-				"refreshToken":"refresh",
-				"idToken":%q,
-				"accountID":"provider-account"
-			}
-		}`, idToken)),
-	))
-	if response.Code != http.StatusOK {
-		t.Fatalf("upload status = %d, body = %s", response.Code, response.Body.String())
-	}
-
-	sameLabel := httptest.NewRecorder()
-	handler.ServeHTTP(sameLabel, httptest.NewRequest(http.MethodPost, "/t/"+key+"/_subrouter/accounts",
-		strings.NewReader(`{"provider":"openai-apikey","accountId":"a-key","label":"Production Codex","apiKey":"sk-test"}`)))
-	if sameLabel.Code != http.StatusOK {
-		t.Fatalf("a key with the same label = %d, body = %s", sameLabel.Code, sameLabel.Body.String())
-	}
-
-	response = httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(
-		http.MethodGet,
-		"/t/"+key+"/_subrouter/accounts",
-		nil,
-	))
-	if response.Code != http.StatusOK {
-		t.Fatalf("list status = %d, body = %s", response.Code, response.Body.String())
-	}
-	type row struct {
-		ID    string `json:"id"`
-		Label string `json:"label"`
-		Email string `json:"email"`
-	}
-	var listed []row
-	if err := json.Unmarshal(response.Body.Bytes(), &listed); err != nil {
-		t.Fatal(err)
-	}
-	slices.SortFunc(listed, func(a, b row) int { return strings.Compare(b.ID, a.ID) })
-	if len(listed) != 2 || listed[0].ID != "hosted#blue" || listed[0].Label != "Production Codex" || listed[0].Email != "owner@example.com" ||
-		listed[1].ID != "a-key" || listed[1].Label != "Production Codex" {
-		t.Fatalf("listed accounts = %#v", listed)
-	}
-	if submittedRefresh != "refresh" {
-		t.Fatalf("server attestation used refresh token %q, want submitted chain", submittedRefresh)
-	}
-	tenants, err := registry.List()
-	if err != nil {
-		t.Fatal(err)
-	}
-	tenantRecord := tenants[0]
-	store := accounts.CodexStore{Dir: filepath.Join(registry.Dir(tenantRecord.ID), "codex", "accounts")}
-	storedAccounts, err := store.ListStored()
-	if err != nil {
-		t.Fatal(err)
-	}
-	storedAccounts = slices.DeleteFunc(storedAccounts, func(account accounts.StoredCodexAccount) bool { return account.IsAPIKey() })
-	if len(storedAccounts) != 1 ||
-		storedAccounts[0].OAuthCredentialOrigin != accounts.CodexOAuthOriginServerAttested ||
-		storedAccounts[0].Auth.Tokens == nil || storedAccounts[0].Auth.Tokens.RefreshToken != "server-refresh" {
-		t.Fatalf("stored credential was not server-attested: %#v", storedAccounts)
-	}
-}
-
-func TestTenantCodexRepairPreservesOAuthIdentity(t *testing.T) {
-	var refreshedIdentity = "owner@example.com"
-	var refreshCalls atomic.Int32
-	transport := proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.Method == http.MethodPost {
-			refreshCalls.Add(1)
-		}
-		idToken := proxyTestCodexJWT(refreshedIdentity, "id-token", time.Now().Add(time.Hour))
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body: io.NopCloser(strings.NewReader(fmt.Sprintf(
-				`{"access_token":%q,"refresh_token":"server-refresh","id_token":%q}`,
-				proxyTestCodexJWT(refreshedIdentity, "access-token", time.Now().Add(time.Hour)), idToken,
-			))),
-		}, nil
-	})
-	registry, handler, _ := newMultiTenantFixtureWithTransport(t, "", transport)
-	created, key, err := registry.Create("team")
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := "/t/" + key + "/_subrouter/accounts"
-	upload := func(identity, refreshToken, target string) *httptest.ResponseRecorder {
-		t.Helper()
-		idToken := proxyTestCodexJWT(identity, "submitted-id", time.Now().Add(time.Hour))
-		body := fmt.Sprintf(`{
-			"provider":"codex","accountId":"stable-routing-id","label":"Production Codex",
-			"targetAccountID":%q,
-			"tokens":{"accessToken":%q,"refreshToken":%q,"idToken":%q,"accountID":"workspace:owner@example.com"}
-		}`,
-			target,
-			proxyTestCodexJWT(identity, "submitted-access", time.Now().Add(time.Hour)),
-			refreshToken,
-			idToken,
-		)
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
-		return response
-	}
-
-	if response := upload("owner@example.com", "owner-refresh", ""); response.Code != http.StatusOK {
-		t.Fatalf("initial upload status = %d, body = %s", response.Code, response.Body.String())
-	}
-	if refreshCalls.Load() != 1 {
-		t.Fatalf("initial refresh calls = %d, want 1", refreshCalls.Load())
-	}
-	if response := upload("owner@example.com", "duplicate-refresh", ""); response.Code != http.StatusConflict {
-		t.Fatalf("duplicate add status = %d, want 409, body = %s", response.Code, response.Body.String())
-	}
-	if refreshCalls.Load() != 1 {
-		t.Fatalf("duplicate add consumed refresh token: calls = %d, want 1", refreshCalls.Load())
-	}
-	refreshedIdentity = "other@example.com"
-	response := upload("other@example.com", "other-refresh", "stable-routing-id")
-	if response.Code != http.StatusConflict {
-		t.Fatalf("cross-identity repair status = %d, want 409, body = %s", response.Code, response.Body.String())
-	}
-	if refreshCalls.Load() != 1 {
-		t.Fatalf("cross-identity repair consumed refresh token: calls = %d, want 1", refreshCalls.Load())
-	}
-	store := accounts.CodexStore{Dir: filepath.Join(registry.Dir(created.ID), "codex", "accounts")}
-	stored, found, err := store.FindStored("stable-routing-id")
-	if err != nil || !found {
-		t.Fatalf("find original account: found=%v err=%v", found, err)
-	}
-	identity, err := accounts.ExtractEmailFromJWT(stored.Auth.Tokens.IDToken)
-	if err != nil || identity != "owner@example.com" {
-		t.Fatalf("cross-identity repair changed stored identity: identity=%q err=%v", identity, err)
-	}
-}
-
-// A name that is part of another account's name is not that account: "team" can be added beside "team-2", and a repair of
-// ann@example.com does not touch joann@example.com (found 2026-12-28).
-func TestATenantsAccountIsMeantByItsWholeName(t *testing.T) {
-	jwt := func(email, name string) string { return proxyTestCodexJWT(email, name, time.Now().Add(time.Hour)) }
-	for _, row := range []struct {
-		there, login    string // the account that is there, and whose it is
-		id, who, target string // what is sent
-		want            int
-	}{
-		{there: "team-2", login: "bob@example.com", id: "team", who: "ann@example.com", want: http.StatusOK},
-		{there: "team", login: "bob@example.com", id: "team", who: "ann@example.com", want: http.StatusConflict},
-		{there: "joann@example.com", login: "joann@example.com", id: "ann@example.com", target: "ann@example.com", who: "joann@example.com", want: http.StatusConflict},
-		{there: "joann@example.com", login: "joann@example.com", id: "JoAnn@example.com", target: "JoAnn@example.com", who: "joann@example.com", want: http.StatusOK},
-	} {
-		registry, handler, _ := newMultiTenantFixtureWithTransport(t, "", proxyRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-			if r.Method != http.MethodPost {
-				return usageOKResponse(), nil
-			}
-			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(
-				fmt.Sprintf(`{"access_token":%q,"refresh_token":"new","id_token":%q}`, jwt(row.who, "access"), jwt(row.who, "id"))))}, nil
-		}))
-		created, key, err := registry.Create("team")
-		if err != nil {
-			t.Fatal(err)
-		}
-		store := accounts.CodexStore{Dir: filepath.Join(registry.Dir(created.ID), "codex", "accounts")}
-		if err := store.SaveStored(accounts.StoredCodexAccount{
-			Email: row.there, Provider: accounts.ProviderCodex, OAuthCredentialOrigin: accounts.CodexOAuthOriginServerAttested,
-			Auth: accounts.CodexAuthFile{AuthMode: "chatgpt", Tokens: &accounts.CodexTokens{
-				AccessToken: jwt(row.login, "old"), RefreshToken: "old", IDToken: jwt(row.login, "id"), AccountID: "workspace"}},
-		}); err != nil {
-			t.Fatal(err)
-		}
-		body, _ := json.Marshal(map[string]any{"provider": "codex", "accountId": row.id, "targetAccountID": row.target, "label": "Ann",
-			"tokens": map[string]string{"accessToken": "a", "refreshToken": "r", "idToken": jwt(row.who, "id"), "accountID": "workspace"}})
-		answer := httptest.NewRecorder()
-		handler.ServeHTTP(answer, httptest.NewRequest(http.MethodPost, "/t/"+key+"/_subrouter/accounts", bytes.NewReader(body)))
-		stored, err := store.ListStored()
-		if err != nil {
-			t.Fatal(err)
-		}
-		changed := ""
-		for _, account := range stored {
-			if account.Auth.Tokens.RefreshToken == "new" {
-				changed += account.LoginEmail()
-			}
-		}
-		renewed := ""
-		if row.want == http.StatusOK {
-			renewed = row.who
-		}
-		if answer.Code != row.want || changed != renewed {
-			t.Errorf("%s sent as %q for %q beside %s: %d %s, and the new login is of %q; want %d and %q",
-				row.who, row.id, row.target, row.there, answer.Code, answer.Body.String(), changed, row.want, renewed)
-		}
-	}
-}
-
-// The server renews a Codex login as it takes it, so it knows whose it is. One that it can not tell, or that turns into
-// somebody else's, is not stored.
-func TestATenantsCodexLoginIsProvenBeforeItIsStored(t *testing.T) {
-	jwt := func(email string) string { return proxyTestCodexJWT(email, "id", time.Now().Add(time.Hour)) }
-	for name, row := range map[string]struct {
-		sent, renewed string
-		asked         int32
-	}{
-		"sent without an identity":         {sent: "id", renewed: jwt("ann@example.com")},
-		"renewed without an identity":      {sent: jwt("ann@example.com"), renewed: "not-a-jwt", asked: 1},
-		"renewed to an identity of others": {sent: jwt("ann@example.com"), renewed: jwt("bob@example.com"), asked: 1},
-	} {
-		var asked atomic.Int32
-		registry, handler, _ := newMultiTenantFixtureWithTransport(t, "", proxyRoundTripFunc(func(*http.Request) (*http.Response, error) {
-			asked.Add(1)
-			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
-				Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"access_token":%q,"refresh_token":"renewed","id_token":%q}`, row.renewed, row.renewed)))}, nil
-		}))
-		created, key, err := registry.Create("team")
-		if err != nil {
-			t.Fatal(err)
-		}
-		answer := httptest.NewRecorder()
-		handler.ServeHTTP(answer, httptest.NewRequest(http.MethodPost, "/t/"+key+"/_subrouter/accounts", strings.NewReader(fmt.Sprintf(
-			`{"provider":"codex","accountId":"ours","label":"Ours","oauthCredentialOrigin":"interactive-import","tokens":{"accessToken":"a","refreshToken":"r","idToken":%q,"accountID":"workspace"}}`, row.sent))))
-		stored, err := (accounts.CodexStore{Dir: filepath.Join(registry.Dir(created.ID), "codex", "accounts")}).ListStored()
-		if answer.Code != http.StatusBadRequest || err != nil || len(stored) != 0 || asked.Load() != row.asked {
-			t.Errorf("%s: %d %s, %d stored (%v), the provider asked %d times; want a 400, none, and %d", name, answer.Code, answer.Body.String(), len(stored), err, asked.Load(), row.asked)
-		}
-	}
-}
-
-// What a tenant calls an account is printed in terminals and stored in file names.
-func TestTenantAccountTextRejectsControlsAndUsesUTF8ByteLimits(t *testing.T) {
-	registry, handler, _ := newMultiTenantFixture(t)
-	_, key, err := registry.Create("team")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range []struct {
-		id, label string
-		want      int
-	}{
-		{"safe-account", "unsafe\x1b[31m", http.StatusBadRequest},
-		{"unsafe\naccount", "Shared account", http.StatusBadRequest},
-		{"safe-account", strings.Repeat("é", 161), http.StatusBadRequest},
-		{"safe-account", strings.Repeat("é", 160), http.StatusOK},
-	} {
-		body, err := json.Marshal(map[string]string{"provider": "openai-apikey", "accountId": c.id, "label": c.label, "apiKey": "sk-test"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/t/"+key+"/_subrouter/accounts", strings.NewReader(string(body))))
-		if response.Code != c.want {
-			t.Errorf("id %.20q, label %.20q (%d bytes) = %d %s, want %d", c.id, c.label, len(c.label), response.Code, response.Body, c.want)
-		}
-	}
-}
-
-func TestStackLoginAcceptsAnotherTeamAfterMembershipCheck(t *testing.T) {
-	registry := tenant.NewRegistry(t.TempDir())
-	base := Server{MaxBodyBytes: 1024}
-	handler := (&MultiTenant{
-		Base: base, Registry: registry, PublicURL: "https://sr.example",
-		StackVerifier: fakeStackVerifier{claims: stackauth.Claims{
-			ProjectID: "project", SelectedTeamID: "selected-team",
-		}},
-		StackTeams: fakeStackTeams{teams: []stackauth.Team{{
-			ID: "requested-team", DisplayName: "Requested Team",
-		}}},
-		StackTenantKeySecret:   []byte("0123456789abcdef0123456789abcdef"),
-		StackTenantDeleteToken: []byte(testStackTenantDeleteToken),
-	}).Handler(base.Handler())
-	req := httptest.NewRequest(
-		http.MethodPost,
-		"/_subrouter/auth/stack",
-		strings.NewReader(`{"teamId":"requested-team","capabilities":["use"]}`),
-	)
-	req.Header.Set("Authorization", "Bearer access")
-	req.Header.Set("X-Subrouter-Stack-Control-Token", testStackTenantDeleteToken)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, req)
-	if response.Code != http.StatusOK {
-		t.Fatalf("status = %d: %s", response.Code, response.Body.String())
-	}
-	var body map[string]any
-	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-		t.Fatal(err)
-	}
-	if body["tenantName"] != "Requested Team" {
-		t.Fatalf("tenant name = %v", body["tenantName"])
-	}
-	expectedKey, err := tenant.DeriveKey(
-		[]byte("0123456789abcdef0123456789abcdef"),
-		stackTenantKeyNamespace("project", []tenant.Capability{tenant.CapabilityUse}),
-		"requested-team",
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if body["tenantKey"] != expectedKey {
-		t.Fatalf("tenant key = %v, want %s", body["tenantKey"], expectedKey)
-	}
-}
-
-func TestTenantQwenDeleteKeepsAccountWhenCredentialCleanupFails(t *testing.T) {
-	store := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}
-	stored := accounts.StoredCodexAccount{
-		Email:    "qwen-token:work",
-		Provider: accounts.ProviderQwenToken,
-		Auth: accounts.CodexAuthFile{
-			AuthMode:     "apikey",
-			OpenAIAPIKey: "model-secret",
-		},
-	}
-	if err := store.SaveStored(stored); err != nil {
-		t.Fatal(err)
-	}
-	stored, _, err := store.FindStored(stored.Email)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ref := NewAccountRef(store, nil, nil)
-	if err := os.MkdirAll(ref.qwenRoot(), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(t.TempDir(), agentqwen.ConsoleConfigDirIn(ref.qwenRoot(), stored.Email)); err != nil {
-		t.Fatal(err)
-	}
-
-	response := httptest.NewRecorder()
-	handleTenantAccountDelete(
-		&Server{AccountRef: ref},
-		response,
-		httptest.NewRequest(http.MethodDelete, "/_subrouter/accounts/"+stored.Email, nil),
-	)
-	if response.Code != http.StatusInternalServerError {
-		t.Fatalf("response = %d: %s", response.Code, response.Body.String())
-	}
-	if _, ok, err := store.FindStored(stored.Email); err != nil || !ok {
-		t.Fatalf("Qwen account changed before failed cleanup: ok=%v err=%v", ok, err)
-	}
-}
-
-func TestAccountListDoesNotRefreshOrRewriteOAuthCredentials(t *testing.T) {
-	store := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}
-	stored := proxyStoredOAuthAccount(
-		"broken@example.com",
-		"broken",
-		time.Now().Add(-time.Hour),
-	)
-	if err := store.SaveStored(stored); err != nil {
-		t.Fatal(err)
-	}
-	account, ok := stored.Account(stored.SourcePath(store))
-	if !ok {
-		t.Fatal("stored account was not loadable")
-	}
-	var upstreamRequests atomic.Int32
-	client := &http.Client{Transport: proxyRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		upstreamRequests.Add(1)
-		return &http.Response{
-			StatusCode: http.StatusUnauthorized,
-			Header:     make(http.Header),
-			Body:       io.NopCloser(strings.NewReader(`{"error":"invalid_grant"}`)),
-		}, nil
-	})}
-	accountRef := NewAccountRef(store, []accounts.Account{account}, client)
-	accountRef.claudeStore = agentclaude.Store{Dir: filepath.Join(t.TempDir(), "claude")}
-	server := Server{AccountRef: accountRef}
-	response := httptest.NewRecorder()
-	server.Handler().ServeHTTP(
-		response,
-		loopbackAdminRequest(http.MethodGet, "/_subrouter/accounts", nil),
-	)
-	if response.Code != http.StatusOK {
-		t.Fatalf("response = %d: %s", response.Code, response.Body.String())
-	}
-	var items []map[string]any
-	if err := json.Unmarshal(response.Body.Bytes(), &items); err != nil {
-		t.Fatal(err)
-	}
-	if len(items) != 1 {
-		t.Fatalf("items = %#v", items)
-	}
-	if upstreamRequests.Load() != 0 {
-		t.Fatalf("account list made %d provider request(s)", upstreamRequests.Load())
-	}
-	if _, ok := items[0]["health"]; ok {
-		t.Fatalf("account list presented uncached health: %#v", items[0])
-	}
 }
 
 // One way takes an account out of a pool, the operator's and a tenant's. The account goes in all its parts, and the worker of a
@@ -2194,6 +1214,23 @@ func savedAccounts(t *testing.T, root string) []accounts.Account {
 		t.Fatal(err)
 	}
 	return loaded
+}
+
+// An account whose sign-in at Alibaba cannot be deleted stays whole, so that somebody can try it again.
+func TestARemovalThatCannotGoThroughRemovesNothing(t *testing.T) {
+	store := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}
+	if err := store.SaveStored(accounts.StoredCodexAccount{Email: "qwen-token:work", Provider: accounts.ProviderQwenToken, Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "key"}}); err != nil {
+		t.Fatal(err)
+	}
+	ref := NewAccountRef(store, nil, nil)
+	if err := errors.Join(os.MkdirAll(ref.qwenRoot(), 0o700), os.Symlink(t.TempDir(), agentqwen.ConsoleConfigDirIn(ref.qwenRoot(), "qwen-token:work"))); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	handleTenantAccountDelete(&Server{AccountRef: ref}, w, httptest.NewRequest(http.MethodDelete, "/_subrouter/accounts/qwen-token:work", nil))
+	if _, there, err := store.FindStored("qwen-token:work"); w.Code != http.StatusInternalServerError || err != nil || !there {
+		t.Errorf("%d %s, and the account is there: %v (%v)", w.Code, w.Body, there, err)
+	}
 }
 
 // A removal by a build from before 2026-12-29 that was cut short left the login set aside, and a journal that stopped every account
