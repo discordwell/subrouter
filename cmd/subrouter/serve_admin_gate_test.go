@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -9,29 +10,56 @@ import (
 	"github.com/discordwell/subrouter/internal/config"
 )
 
-func TestBindAddrRequiresAdminToken(t *testing.T) {
-	cases := []struct {
-		addr string
-		want bool
+// On 2026-08-13 a box served every subscription to a whole tailnet for a day, since it had no token for turns and nothing said so. So a
+// daemon does not start on an address of other machines until there is a token for them, or somebody says that it needs none, and it
+// says what helps. This machine's own address needs none. That there is no administrator's token is no reason to refuse (owner
+// decision 8, 2026-09-24). A setting that is none ends each start that gets past the gate, before it opens a door.
+func TestAnAddressOfOtherMachinesNeedsAToken(t *testing.T) {
+	const token, optOut = "a token", "--allow-unauthenticated-proxy"
+	for _, c := range []struct {
+		listen, with string
+		starts       bool
 	}{
-		{"127.0.0.1:31415", false},
-		{"127.0.0.99:31415", false},
-		{"localhost:31415", false},
-		{"[::1]:31415", false},
-		{"0.0.0.0:31415", true},
-		{"[::]:31415", true},
-		{":31415", true},
-		{"100.64.1.2:31415", true},
-		{"192.168.1.10:31415", true},
-		{"my-machine.tail1234.ts.net:31415", true},
-		// Unparseable addresses never bind; net.Listen reports them with a
-		// better error than the admin gate could.
-		{"invalid:::", false},
-	}
-	for _, tc := range cases {
-		if got := bindAddrRequiresAdminToken(tc.addr); got != tc.want {
-			t.Errorf("bindAddrRequiresAdminToken(%q) = %v, want %v", tc.addr, got, tc.want)
-		}
+		{"100.64.0.5:0", "", false},
+		{"192.168.1.10:0", "", false},
+		{"0.0.0.0:0", "", false},
+		{"[::]:0", "", false},
+		{":0", "", false},
+		{"my-machine.tail1234.ts.net:0", "", false},
+		{"127.0.0.1:0", "", true},
+		{"127.0.0.99:0", "", true},
+		{"localhost:0", "", true},
+		{"[::1]:0", "", true},
+		{"100.64.0.5:0", token, true},
+		{"0.0.0.0:0", token, true},
+		{"100.64.0.5:0", optOut, true},
+	} {
+		t.Run(c.listen+" "+c.with, func(t *testing.T) {
+			clearControlSecretEnv(t)
+			dir := t.TempDir()
+			args := []string{"--fetch-usage=false", "--sr-switch-interval=0", "--sharing-policy=none-such"}
+			t.Setenv("SUBROUTER_STATE_DIR", dir)
+			t.Setenv("SUBROUTER_CLOUD_CONFIG", filepath.Join(dir, "cloud.json"))
+			putFile(t, config.PathIn(dir), `{"listen":"`+c.listen+`"}`)
+			switch c.with {
+			case token:
+				if _, _, err := (accesstoken.Store{Path: accesstoken.PathIn(dir)}).Mint("laptop", accesstoken.RolePeer, time.Now().Add(time.Hour)); err != nil {
+					t.Fatal(err)
+				}
+			case optOut:
+				args = append(args, optOut)
+			}
+			err := serveMustReturn(t, args)
+			if err == nil {
+				t.Fatal("serve ended without a word")
+			}
+			if refused := strings.Contains(err.Error(), "refusing to bind") && containsAll(err.Error(), "subrouter token mint", optOut); refused == c.starts {
+				t.Fatalf("serve ended with %v", err)
+			}
+			if c.starts && !strings.Contains(err.Error(), "invalid --sharing-policy") {
+				t.Fatalf("serve ended before it had passed the gate: %v", err)
+			}
+		})
 	}
 }
 
@@ -51,13 +79,9 @@ var controlSecretEnvNames = []string{
 	"SUBROUTER_PROXY_TOKEN", "SUBROUTER_PROXY_TOKEN_FILE",
 }
 
-// serveMustReturn runs serve and requires it to return: every caller expects
-// a startup refusal or the deliberate cloud-config failure, never a running
-// daemon. If a gate regresses, serve would bind and block (for a drain of up to
-// --shutdown-timeout after any signal); this turns that into a prompt red
-// instead of a hung package. Callers use port 0, so a regressed run never binds
-// the real daemon's 31415 -- a wildcard bind there sits beside a live
-// 127.0.0.1:31415 listener and takes every non-loopback connection to it.
+// serveMustReturn runs serve and requires it to return: every caller expects a refusal or the deliberate cloud-config failure. A
+// broken gate would else hang the package. Callers use port 0, since one that got past a gate once sat beside the live daemon on
+// 31415 and took its connections (2026-09-24).
 func serveMustReturn(t *testing.T, args []string) error {
 	t.Helper()
 	done := make(chan error, 1)
@@ -68,39 +92,5 @@ func serveMustReturn(t *testing.T, args []string) error {
 	case <-time.After(90 * time.Second):
 		t.Fatalf("serve %v did not return: it passed every startup gate and is serving", args)
 		return nil
-	}
-}
-
-// Owner decision 8 (2026-09 merge, round 2) took upstream's tokenless admin
-// fallback in authorizeAdmin, and upstream starts a tokenless non-loopback bind.
-// This fork used to refuse one at startup (PATCHES 12); kept, that refusal
-// would leave the adopted fallback unreachable. So serve must get past the
-// point where it refused. The fixture points SUBROUTER_CLOUD_CONFIG at a directory so
-// serve fails deterministically at the cloud-config load, a step after that
-// point, without ever binding a socket.
-//
-// What still refuses: a wide bind with no PROXY token
-// (TestServeRefusesNonLoopbackBindWithoutProxyToken) and the public listener
-// with no proxy token (TestPublicListenerRefusesWithoutAProxyToken).
-func TestServeStartsTokenlessAdminOnAWideBind(t *testing.T) {
-	for _, addr := range []string{"100.64.0.5:0", "0.0.0.0:0", ":0"} {
-		t.Run(addr, func(t *testing.T) {
-			clearControlSecretEnv(t)
-			tempDir := t.TempDir()
-			t.Setenv("SUBROUTER_STATE_DIR", tempDir)
-			t.Setenv("SUBROUTER_CLOUD_CONFIG", tempDir) // a directory: read fails past the old gate
-			putFile(t, config.PathIn(tempDir), `{"listen":"`+addr+`"}`)
-			// The configuration decision 8 is about: a token for turns, no administrator's.
-			if _, _, err := (accesstoken.Store{Path: accesstoken.PathIn(tempDir)}).Mint("laptop", accesstoken.RolePeer, time.Now().Add(time.Hour)); err != nil {
-				t.Fatal(err)
-			}
-			err := serveMustReturn(t, []string{"--fetch-usage=false", "--sr-switch-interval=0"})
-			if err == nil {
-				t.Fatal("expected the deliberate cloud-config failure")
-			}
-			if strings.Contains(err.Error(), "refusing to bind") || strings.Contains(err.Error(), "admin token") {
-				t.Fatalf("serve refused a tokenless admin surface at startup: %v", err)
-			}
-		})
 	}
 }
