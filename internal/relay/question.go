@@ -18,7 +18,13 @@ import (
 // the minute after which a connection is given up on which a box confirms nothing.
 var AskFor = silentAfter
 
-const answerMax = 256 << 10
+const (
+	answerMax = 256 << 10
+	// askBeside is after how long without an answer a question goes out a second time, over a
+	// new connection. Nine in ten answers have come by then (the laptop's log of 2026-12-28),
+	// and a chat that has a place still gets the second one before it stops waiting.
+	askBeside = 700 * time.Millisecond
+)
 
 // Answer is what a box said to a question.
 type Answer struct {
@@ -55,7 +61,7 @@ func (f *Front) Ask(ctx context.Context, b *Box, path string, question []byte) (
 
 // askTwice asks over a connection that is open, if there is one, since a gateway can refuse
 // new ones for minutes and let open ones pass (2026-11-19). Once that has failed or has said
-// nothing for askAnew, it asks over a new one too. Of a box that is still quiet then it finds
+// nothing for askBeside, it asks over a new one too. Of a box that is still quiet then it finds
 // out whether it is there.
 func (f *Front) askTwice(ctx context.Context, b *Box, path string, question []byte) (*Answer, error) {
 	type said struct {
@@ -80,7 +86,7 @@ func (f *Front) askTwice(ctx context.Context, b *Box, path string, question []by
 	}
 	// One timer at a time: which of two a select begins with depends on where they lie in the
 	// memory, and then a made-up world of internal/edge does not come out the same twice.
-	step := time.After(askAnew)
+	step := time.After(askBeside)
 	for early := true; ; {
 		select {
 		case <-ctx.Done():
@@ -95,7 +101,7 @@ func (f *Front) askTwice(ctx context.Context, b *Box, path string, question []by
 			anew()
 		case <-step:
 			if anew(); early {
-				early, step = false, time.After(quietAfter-askAnew)
+				early, step = false, time.After(quietAfter-askBeside)
 				continue
 			}
 			step = nil

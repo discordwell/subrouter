@@ -232,6 +232,26 @@ var boxes = []Scenario{
 			mac.settle()
 		}
 	}},
+	{"a-box-refuses-while-another-is-slow", virtual, func(s *Stage) {
+		// docs/design/offers.md: a turn with a place waits two seconds. On 2026-12-28 one new chat in nine waited longer, since the
+		// slow box was asked twice, and two of them six seconds, since it was asked again after each refusal of another one.
+		one, two := s.lab.boxes([]*Account{liked("b1"), {Name: "b2", Week: 40, WeekRolls: hours(25)}}, []*Account{disliked("c1")})
+		mac := s.lab.machine("mac")
+		mac.up()
+		mac.hold(disliked("m1"))
+		mac.knows(one, two)
+		s.lab.lose(mac, "two", true)
+		s.lab.closed(Trouble{From: mac.id, To: "two", Err: errTakes}, 20*time.Second)
+		own := one.chat("own", opus)
+		own.pin = "b1"
+		time.AfterFunc(time.Second, func() {
+			s.set("b1", func(a *Account) { a.Week = 100 })
+			own.turn()
+		})
+		s.say("a box says nothing. While a new chat waits for it, the account that another box has offered is used up")
+		a := mac.chat("s1", opus).turn()
+		s.say("answered by %s after %d tenths of a second", a.By, a.Took.Round(100*time.Millisecond)/(100*time.Millisecond))
+	}},
 	{"a-box-that-takes-and-never-answers", virtual, func(s *Stage) {
 		mac, _ := s.macAndBox([]*Account{disliked("m1")}, []*Account{liked("b1")})
 		c := mac.chat("s1", opus)
@@ -381,6 +401,8 @@ var boxes = []Scenario{
 		for _, away := range []time.Duration{20 * time.Second, 10 * time.Minute} {
 			for _, model := range []string{opus, gpt} {
 				s.lab.net.crawls(mac.id, "box", 4*time.Second)
+				s.lab.closed(Trouble{From: mac.id, To: "box", Slow: 4 * time.Second}, 2*time.Second) // new connections crawl too
+
 				time.AfterFunc(time.Second, func() { // its offer is on the way, and the question to take the chat gets no answer
 					s.lab.lose(mac, "box", true)
 					s.lab.closed(Trouble{To: "box", Err: errSilent}, away)

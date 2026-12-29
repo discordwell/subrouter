@@ -30,7 +30,8 @@ import (
 // with a full week. So a box that is only slow is waited for:
 //
 //   - A turn with a place that has room, here or on a box that has answered, waits lateBox
-//     for the others. Nine in ten of the 157 were through by then.
+//     for the others in all, however often it has to choose. Nine in ten of the 157 were
+//     through by then.
 //     The box that is chosen has twice as long to take the chat.
 //   - A turn without one waits until each box has answered or is silent. The front says
 //     which is silent: a look has not found it (relay.Front.Ask). Most silences last
@@ -54,6 +55,9 @@ type heardBox struct {
 	took time.Duration   // until it answered
 	back <-chan struct{} // closed once a silent box can be asked again
 	why  error           // there is no answer
+	// old: it has refused the chat on one of its offers since. The others stand if there is
+	// no time to ask it again.
+	old bool
 }
 
 type hearing int
@@ -66,6 +70,9 @@ const (
 )
 
 func (h heardBox) String() string {
+	if h.is == noWord {
+		h.took = time.Since(h.at)
+	}
 	words := h.peer.name() + " " + [...]string{"has not answered", "is silent", "answered", "is not waited for"}[h.is] + " after " + h.took.Round(time.Millisecond).String()
 	if h.why != nil {
 		words += " (" + h.why.Error() + ")"
@@ -138,9 +145,18 @@ func (s Server) askBox(ctx context.Context, p *RemotePool, question offerQuestio
 	return said
 }
 
-// askBoxes asks the peers at once what they offer the turn. room is whether this daemon has
-// a place with room itself, and enough, if given, ends the wait at an answer.
-func (s Server) askBoxes(ctx context.Context, until time.Time, peers []*RemotePool, question offerQuestion, room func() bool, enough func(heardBox) bool) []heardBox {
+// askBoxes asks the peers at once what they offer the turn. waited is how long the turn has
+// waited for boxes before, room whether this daemon has a place with room itself, and enough,
+// if given, ends the wait at an answer.
+func (s Server) askBoxes(ctx context.Context, waited time.Duration, until time.Time, peers []*RemotePool, question offerQuestion, room func() bool, enough func(heardBox) bool) []heardBox {
+	heard := make([]heardBox, len(peers))
+	for i, p := range peers {
+		heard[i] = heardBox{peer: p, at: time.Now()}
+	}
+	room = sync.OnceValue(room)
+	if waited >= lateBox && room() {
+		return heard
+	}
 	ctx, stop := context.WithDeadline(ctx, until)
 	defer stop()
 	progressOf(ctx).at(phaseAsking, "")
@@ -149,9 +165,8 @@ func (s Server) askBoxes(ctx context.Context, until time.Time, peers []*RemotePo
 		heardBox
 		of int
 	}
-	words, heard := make(chan word), make([]heardBox, len(peers))
+	words := make(chan word)
 	for i, p := range peers {
-		heard[i] = heardBox{peer: p, at: time.Now()}
 		go func() {
 			for {
 				said := s.askBox(ctx, p, question)
@@ -169,8 +184,7 @@ func (s Server) askBoxes(ctx context.Context, until time.Time, peers []*RemotePo
 		}()
 	}
 	are := func(is hearing) bool { return slices.ContainsFunc(heard, func(h heardBox) bool { return h.is == is }) }
-	room = sync.OnceValue(room)
-	late, overdue := time.After(lateBox), false
+	late, overdue := time.After(lateBox-waited), false
 	for are(noWord) || are(silent) {
 		if (overdue || !are(noWord)) && (slices.ContainsFunc(heard, heardBox.hasRoom) || room()) {
 			break
@@ -197,14 +211,12 @@ func (s Server) askBoxes(ctx context.Context, until time.Time, peers []*RemotePo
 // whether one of the accounts that it ranks here has room.
 func (c *crossPoolRanking) hear(room func() bool) {
 	model := c.model()
-	known, r := c.turn.heard[model], c.request
+	known, r := slices.Clone(c.turn.heard[model]), c.request
+	of := func(p *RemotePool) int { return slices.IndexFunc(known, func(h heardBox) bool { return h.peer == p }) }
 	var ask []*RemotePool
 	for _, p := range c.server.peers() {
-		if i := slices.IndexFunc(known, func(h heardBox) bool { return h.peer == p }); i >= 0 {
-			if known[i].is != noWord && known[i].is != silent {
-				continue
-			}
-			known = slices.Delete(slices.Clone(known), i, i+1)
+		if i := of(p); i >= 0 && !known[i].old && known[i].is != noWord && known[i].is != silent {
+			continue
 		}
 		if !c.turn.peerDown(p.name()) && c.server.peerOpenTo(p, r) {
 			ask = append(ask, p)
@@ -220,9 +232,17 @@ func (c *crossPoolRanking) hear(room func() bool) {
 		if c.turn.released && !c.turn.failedBefore() {
 			question.Served = sessionID
 		}
-		known = append(known, c.server.askBoxes(r.Context(), waitsUntil(r), ask, question, func() bool {
-			return slices.ContainsFunc(c.offered(known), func(place crossPoolCandidate) bool { return place.Offer.room() }) || room()
-		}, nil)...)
+		current := slices.DeleteFunc(slices.Clone(known), func(h heardBox) bool { return h.old })
+		for _, h := range c.server.askBoxes(r.Context(), c.turn.waited, waitsUntil(r), ask, question, func() bool {
+			return slices.ContainsFunc(c.offered(current), func(place crossPoolCandidate) bool { return place.Offer.room() }) || room()
+		}, nil) {
+			switch i := of(h.peer); {
+			case i < 0:
+				known = append(known, h)
+			case h.is != noWord: // else what it said before stands
+				known[i] = h
+			}
+		}
 	}
 	c.turn.heard[model] = known
 	c.considered, c.measured = len(known), slices.ContainsFunc(known, func(h heardBox) bool { return h.is == answered })
