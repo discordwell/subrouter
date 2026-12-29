@@ -142,7 +142,8 @@ rolling back to a binary that predates the provenance field.
 ### Automatic quota failover
 
 When an account reaches its usage limit or workspace spend cap, Subrouter marks
-that account exhausted and fails the request over. The stages run in this
+that account exhausted and fails the request over. An account that has credits
+goes on with them instead ([Credits](#credits)). The stages run in this
 order, and each runs only when the one before it found nothing:
 
 1. **Another pool account.** For HTTP requests Subrouter retries the rejected
@@ -166,12 +167,43 @@ order, and each runs only when the one before it found nothing:
    same rule. While this machine has no address in
    `fd7a:115c:a1e0::/48`, Subrouter dials only `address`, and a box whose
    `address` is plain http on another machine gets nothing.
-3. **The Azure fallback** (opt-in; see [Azure fallback](#azure-fallback)).
+3. **Credits** of an account here or on a box, whose plan is spent.
+4. **What costs money by use**, only with `sr config set
+   pay_when_plans_are_spent on`: an API key of OpenAI, and then the Azure
+   fallback (see [Azure fallback](#azure-fallback)).
    Azure has no WebSocket Responses surface, so a WebSocket session reaches it
    only after Codex moves to HTTPS.
 
 If no stage is armed or every armed stage declines, the original quota error
 remains visible.
+
+#### Credits
+
+A Codex account can hold credits beside its plan. OpenAI's usage page says so
+(`has_credits`, `unlimited`, `balance`), and Subrouter reads them with the
+account's limits. Once a limit of such an account is spent, five hours or the
+week, it serves again:
+
+- A chat gets there after every plan of this machine and of every box, one that
+  only runs low included, and before anything that costs money. Nothing switches
+  that off.
+- `sr status` says `on credits`. The usage page gives `on_credits` as the
+  reason in `new_session`.
+- Several such accounts share new chats by how many run on each. A chat stays on
+  its own, where its prompt cache is, and looks every five minutes whether a
+  plan has room for it again. On a socket it then gets a 1013, and Codex
+  reconnects there.
+- When the balance is used up in the middle of a chat, OpenAI refuses the turn,
+  and the chat moves as at any limit. The account counts as spent until its
+  usage page shows credits again.
+- A saved reset is used by its own rules, whether there are credits or not.
+- A model with a quota of its own (Spark) takes none.
+
+Nobody has yet seen what OpenAI answers there. What is assumed stands in one
+comment, at `CreditsInfo.Left` in `internal/accounts/codex_usage.go`. The daemon
+sends nothing to find out. It logs the first answer of each kind, without its
+body: `the first answer of this kind from an account that goes on with its
+credits`.
 
 #### When the whole pool is cooked
 
@@ -353,7 +385,7 @@ If you really want to move one conversation, the recommended way is to start or 
 
 ## Azure fallback
 
-`SUBROUTER_AZURE_CODEX_ENDPOINT` plus `SUBROUTER_AZURE_CODEX_API_KEY` (or `SUBROUTER_AZURE_CODEX_CONFIG_FILE` for several Azure resources) lets Subrouter finish a Codex `/responses` request on Azure OpenAI after the pool has spent five retries or has no usable account. It is the last stage of [quota failover](#automatic-quota-failover): it sees a request only after pool rotation and the optional peer pool have both failed to serve it. It also absorbs the ChatGPT backend's in-stream `server_is_overloaded` failure ("Selected model is at capacity") on both the SSE and WebSocket transports, and `SUBROUTER_AZURE_CODEX_MODELS` limits which requested models it serves. The session then stays on that Azure endpoint for 30 minutes of activity so its prompt cache keeps hitting.
+`SUBROUTER_AZURE_CODEX_ENDPOINT` plus `SUBROUTER_AZURE_CODEX_API_KEY` (or `SUBROUTER_AZURE_CODEX_CONFIG_FILE` for several Azure resources) lets Subrouter finish a Codex `/responses` request on Azure OpenAI after the pool has spent five retries or has no usable account. That costs money, so it needs `sr config set pay_when_plans_are_spent on` beside it. It is the last stage of [quota failover](#automatic-quota-failover): it sees a request only after pool rotation and the optional peer pool have both failed to serve it. It also absorbs the ChatGPT backend's in-stream `server_is_overloaded` failure ("Selected model is at capacity") on both the SSE and WebSocket transports, and `SUBROUTER_AZURE_CODEX_MODELS` limits which requested models it serves. The session's next turn goes there again, to the same endpoint and its prompt cache, for as long as no account here or on a box has room for it.
 
 Force the route to test it:
 

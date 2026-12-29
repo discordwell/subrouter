@@ -17,7 +17,7 @@ import (
 // HOME and build an AccountRef, which lists the Claude store under it.
 func TestMain(m *testing.M) {
 	// Many tests take API keys for accounts, since a key needs no login. Whether a turn may cost money at all is a question of its
-	// own (TestNoTurnCostsMoneyUntilSomebodySaysSo).
+	// own, and the net plays it (nothing-costs-money-until-somebody-says-so).
 	mayPay("on")
 	removeHome := testenv.IsolateHome()
 	code := m.Run()

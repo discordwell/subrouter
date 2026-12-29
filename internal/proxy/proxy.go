@@ -314,8 +314,7 @@ func (s Server) proxyHandler() http.Handler {
 		// that box decides the rest (PATCHES §153). One that asks for another main model is
 		// placed here, and so is one that its box sends back (handsBack), or whose socket had to close at its
 		// account's limit (markForcedRerank).
-		forcedRerank := !sideChannel && peerAllowed && (s.ActiveSessions.takeForcedRerank(sessionAgentType, sessionID) ||
-			boundLease == nil && s.CredentialBroker == nil && s.chatLeavesForLess(r, requestProvider, sessionAgentType, sessionID, requestModel))
+		forcedRerank := !sideChannel && peerAllowed && s.ActiveSessions.takeForcedRerank(sessionAgentType, sessionID)
 		freed := forcedRerank || countedByItsFront(r) && relayTurnOf(r.Context()).mustLeave() || s.changesMainModel(r, requestProvider, sessionAgentType, sessionID, requestModel)
 		if peerAllowed && boundLease == nil && !freed && s.sendToItsBox(w, r, requestProvider, sessionAgentType, sessionID) {
 			return
@@ -348,6 +347,8 @@ func (s Server) proxyHandler() http.Handler {
 			sessionID = subagent.session
 			defer s.noteSubagentPlaced(subagent)
 		}
+		forcedRerank = forcedRerank || !sideChannel && peerAllowed && boundLease == nil && s.CredentialBroker == nil &&
+			s.chatLeavesForLess(r, requestProvider, sessionAgentType, sessionID, requestModel)
 		// The turn's placement in flight (PATCHES §117), on a turn that counts
 		// as live once under way; a side request places nothing.
 		if !sideChannel && activeSessionRequest(sessionAgentType, r) {

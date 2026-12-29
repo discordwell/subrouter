@@ -630,6 +630,7 @@ var keys = []Scenario{
 			s.say("  one of OpenRouter, for which a key is the only way: %s", m.asksByKey(vendors[0], "z1"))
 		}
 		turns()
+		helper := m.chat("y3", opus, "X-Claude-Code-Agent-Id", "helper")
 		s.mu.Lock()
 		s.keys.may = map[string]bool{"sk-own": true}
 		s.mu.Unlock()
@@ -640,12 +641,14 @@ var keys = []Scenario{
 		m.says("config", "set", "pay_when_plans_are_spent", "on")
 		m.pays("on", "azure-key", "fable-key", "sk-ant-own", "sk-own")
 		turns()
+		helper.turn()
 		s.say("both plans have room again")
 		for _, name := range []string{"a1", "c1"} {
 			s.set(name, func(a *Account) { a.Week = 10 })
 		}
 		m.settle()
 		turns()
+		helper.turn()
 		m.pays("off", "azure-key", "fable-key", "sk-ant-own", "sk-own")
 		s.say("off, and sr status says nothing of it: %v", !strings.Contains(m.says("status"), "Set up here"))
 	}},

@@ -7,11 +7,23 @@ Several machines hold accounts, and each runs a daemon that judges its own. When
 1. The daemon describes the turn without its body and asks every other box at once (`/_subrouter/offer`).
 2. A box answers "that chat is mine" if the chat lives on it. A chat that has just changed its main model is free of its account, so then only a box says so that has served it on the new model within the hour. Then the chat goes there. If the box has only given the chat a place and nobody has answered it yet, the box says that too, and nobody waits for a cache that does not exist.
 3. Otherwise the box lists its accounts for this turn. Each is a `budget.Offer`: what is left, when it is lost, how many chats share it. A reason stands beside an account that takes no new chat. The list comes from the same choice that places a chat on that box, so the two cannot disagree.
-4. The daemon orders all places by one rule (`compareOffers`): an account that takes the chat, then one where the provider has capacity, then the budget that is lost first (weeks that end in the same half of their last day share the chats by what is left), then this machine's own account for an agent on this machine, then fewer chats. An account counts no more for being on the agent's own machine (the owner, 2026-12-28: "yes, agreed with the double rule"). The daemon counts the chats that it has sent to an account since it asked. Before all that comes the account that the launch of the chat names (`sr claude <name>`, the header `X-Subrouter-Preferred-Account-ID`), wherever it is, as long as it takes chats and the chat is on no other account yet.
+4. The daemon orders all places by one rule (`compareOffers`): first by what a turn there is paid with (the table below), then an account that takes the chat, then one where the provider has capacity, then the budget that is lost first (weeks that end in the same half of their last day share the chats by what is left), then this machine's own account for an agent on this machine, then fewer chats. An account counts no more for being on the agent's own machine (the owner, 2026-12-28: "yes, agreed with the double rule"). The daemon counts the chats that it has sent to an account since it asked. Before all that comes the account that the launch of the chat names (`sr claude <name>`, the header `X-Subrouter-Preferred-Account-ID`), wherever it is, as long as it takes chats and the chat is on no other account yet.
 5. It tells the winner's box to take the chat on that account (`/_subrouter/place`). The box takes it on exactly that account or refuses. After a refusal the daemon asks that box again and chooses anew, twice at most. If the turn has waited long enough, it goes by what else the box had offered.
 6. It answers the turn's front with the name of that box, and the front takes the turn there. The body crosses once. The box counts the chat from the moment that it took it until its first turn is over.
 
 If no account has room, the chat goes to one that has its number of chats already, and then to one whose five hours run low. Its box is told that this is known.
+
+The order of what pays is the order of `budget.Standing`, whichever machine holds the account:
+
+| What pays | Which accounts | |
+|---|---|---|
+| 1. the week of a plan | each subscription with some of its week left, one that runs low too | |
+| 2. credits | a Codex account that is past a limit and has credits | never switched off. The owner, 2026-12-29: "codex credits came free and eventually expire" |
+| 3. a seat that is billed by use | a Codex seat of a workspace that has no plan | |
+| 4. an API key of Anthropic or OpenAI | those that lie on that machine | only where `pay_when_plans_are_spent` is on there |
+| 5. Azure for Codex; Bedrock and then the key of its own for Fable | no accounts, so no box offers them: they serve the chats that their own daemon decides on | the same |
+
+A chat in rows 2 to 4 stays where its cache is until a row above has room. One on credits looks every five minutes and leaves for a plan with room for all of it. One that costs money looks at each turn. Where the account lies on a box and another daemon decides, the box sends the chat back to it for each look, for money every minute.
 
 A daemon that asks chooses as one daemon with all the accounts would. `TestWhoAsksTheBoxesChoosesAsOneThatKnowsAll` compares the two.
 
@@ -25,7 +37,7 @@ A daemon that asks chooses as one daemon with all the accounts would. `TestWhoAs
 - The front says whether a box is there (`docs/design/front.md`). A box that a look does not find is silent. Most silences last seconds, so a turn without a place waits for a silent box as well, until the front has known it as down for two minutes.
 - The minute is the front's own: after a minute without a sign of life it gives a connection up. It is the same for every kind of turn. The owner agreed on 2026-12-27 that a Codex socket waits up to a minute.
 - The box that was chosen gets 4 seconds to take the chat if another place has room, and otherwise the rest of the minute.
-- After that the chat goes to what there is, an account with nothing left included. Codex goes on there with its credits. The owner, 2026-12-27: "those are my promotional credits! I'm fine spending those!"
+- After that the chat goes to what there is, in the order above, and at last to an account of Codex that reads as spent: only a refusal says that for sure. The owner, 2026-12-27, of credits: "those are my promotional credits! I'm fine spending those!"
 - Only an answer may say that a box has no Fable left. While a box is silent and not yet down, a Fable turn is brought again and does not become Opus. A chat that did become Opus is placed as one and stays on its account. Before each of its turns the daemon asks for Fable again, and the chat goes back to it once an account has some.
 
 A question goes over a connection that is open already, and over a new one beside it after 0.7 seconds. A gateway can refuse new connections for minutes and let open ones pass. A question that nobody waits for any more runs to its end, because giving it up would close its connection.

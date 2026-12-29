@@ -102,6 +102,12 @@ By itself the daemon reads the usage page and the saved resets of each account, 
 
 Held by `no-reset-is-used-unasked`, for a machine whose setting says no, or says nothing. The look at each request to Anthropic holds the second, in every story and world, and the look at each request for a page the third, except that a new worker doesn't know what the last one still waits for. `a-usage-page-takes-long-or-never-comes` has a page that never comes. The last is held by `what-the-daemon-asks-by-itself`, and by `ops/askcheck` for what the lab does not play: each place in the source that makes a request stands there with its reason.
 
+### Paid last
+
+No turn costs money while a plan or a credit of any machine that can be reached could serve it, and none at all until somebody has said on the machine with the key that it may: `sr config set pay_when_plans_are_spent on`. A Codex account's own credits come after every plan and before anything that costs money, and are never switched off. A turn that names a key, or that is for a provider whose only way is a key, has said so itself. A refusal that passes within a minute costs nothing either, nor does a turn that could not leave this machine: both wait.
+
+Held by every turn of every story and world: the made-up providers book what a key costs, and which turns took credits. By `nothing-costs-money-until-somebody-says-so`, `azure-goes-on-when-no-codex-account-can`, `fable-costs-money-only-when-no-box-has-any`, `codex-goes-on-with-its-credits` and `codex-goes-on-with-its-credits-on-its-socket`, by the worlds `codex` and `hearsay`, in which plans run dry and some accounts have credits, and by `TestWhoAsksTheBoxesChoosesAsOneThatKnowsAll` for the order across machines. What OpenAI answers an account on credits is assumed: the assumptions stand at `CreditsInfo.Left` in `internal/accounts/codex_usage.go`, and the daemon logs the first answers of that kind.
+
 ### Begins where it was named
 
 A chat of `sr claude <name>`, and each of its subagents, begins on that account wherever it lives, for as long as it takes chats, and stays there while it does. Once the account has run out they go on like any chat, and do not come back for having been named. Nothing is refused or waits because the account is full, and whoever starts such a chat is told why it begins elsewhere.
