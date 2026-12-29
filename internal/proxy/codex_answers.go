@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -291,12 +292,12 @@ func codexChatGPTModelUnsupportedJSON(body []byte) bool {
 }
 
 func codexChatGPTModelUnsupportedMap(event map[string]any) bool {
-	message := strings.ToLower(stringField(event, "message"))
-	if strings.Contains(message, "model is not supported when using codex with a chatgpt account") ||
-		(strings.Contains(message, "model") &&
-			strings.Contains(message, "not supported") &&
-			strings.Contains(message, "codex") &&
-			strings.Contains(message, "chatgpt account")) {
+	// OpenAI says it as {"error":{"message":...}} and as {"detail":...}.
+	message := strings.ToLower(cmp.Or(stringField(event, "message"), stringField(event, "detail")))
+	if strings.Contains(message, "model") &&
+		strings.Contains(message, "not supported") &&
+		strings.Contains(message, "codex") &&
+		strings.Contains(message, "chatgpt account") {
 		return true
 	}
 	if nested, ok := event["error"].(map[string]any); ok {
