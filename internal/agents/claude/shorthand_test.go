@@ -15,11 +15,6 @@ import (
 
 // What tests call by a shorter name than the program does.
 
-func VerifyAccessToken(ctx context.Context, client *http.Client, accessToken string) error {
-	_, err := VerifyAccessTokenIdentity(ctx, client, accessToken)
-	return err
-}
-
 // ObservedFeatureUsageWindows reads model-scoped quota from a real Claude
 // response. Account-wide windows are available from ObservedUsageWindows so
 // the controller can schedule the next check from the provider reset.

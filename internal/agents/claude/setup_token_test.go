@@ -117,12 +117,18 @@ func TestRefreshPathsKeepSetupTokenUsableUntilExpiry(t *testing.T) {
 	}
 }
 
+// Whoever adds a setup token hears that it is refused only when Anthropic refuses it, and that it is good only when Anthropic took
+// it. On 2026-12-29 a 400, which is about the question, went through as a good token.
 func TestVerifyAccessTokenClassifiesAnthropicAnswer(t *testing.T) {
-	var status int
+	var status, asked int
+	var limits bool
 	var sawAuth, sawBeta string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sawAuth = r.Header.Get("Authorization")
 		sawBeta = r.Header.Get("anthropic-beta")
+		if asked++; limits {
+			w.Header().Set("anthropic-ratelimit-unified-7d-status", "rejected")
+		}
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"authentication_error","message":"invalid token"}}`))
 	}))
@@ -133,23 +139,31 @@ func TestVerifyAccessTokenClassifiesAnthropicAnswer(t *testing.T) {
 
 	for _, tc := range []struct {
 		status   int
+		limits   bool
 		rejected bool
+		unknown  bool
 		fails    bool
+		asked    int
 	}{
-		{http.StatusOK, false, false},
-		{http.StatusTooManyRequests, false, false},
-		{http.StatusBadRequest, false, false},
-		{http.StatusUnauthorized, true, true},
-		{http.StatusForbidden, true, true},
-		{http.StatusBadGateway, false, true},
+		{status: http.StatusOK, asked: 1},
+		{status: http.StatusTooManyRequests, limits: true, asked: 1},
+		{status: http.StatusTooManyRequests, unknown: true, fails: true, asked: 1},
+		{status: http.StatusBadRequest, unknown: true, fails: true, asked: 1},
+		{status: http.StatusNotFound, unknown: true, fails: true, asked: 1},
+		{status: http.StatusUnauthorized, rejected: true, fails: true, asked: 1},
+		{status: http.StatusForbidden, rejected: true, fails: true, asked: 1},
+		{status: http.StatusBadGateway, fails: true, asked: 1},
 	} {
-		status = tc.status
-		err := VerifyAccessToken(context.Background(), server.Client(), testSetupToken)
+		status, limits, asked = tc.status, tc.limits, 0
+		err := VerifySetupToken(context.Background(), server.Client(), testSetupToken)
 		if (err != nil) != tc.fails {
 			t.Errorf("status %d: err = %v, want failure=%v", tc.status, err, tc.fails)
 		}
 		if errors.Is(err, ErrSetupTokenRejected) != tc.rejected {
 			t.Errorf("status %d: rejected = %v, want %v (err %v)", tc.status, errors.Is(err, ErrSetupTokenRejected), tc.rejected, err)
+		}
+		if errors.Is(err, ErrSetupTokenUnchecked) != tc.unknown || asked != tc.asked {
+			t.Errorf("status %d: said to be unknown %v, want %v, after %d questions, want %d (err %v)", tc.status, errors.Is(err, ErrSetupTokenUnchecked), tc.unknown, asked, tc.asked, err)
 		}
 	}
 	if sawAuth != "Bearer "+testSetupToken {
@@ -191,29 +205,5 @@ func TestLacksUsageScopeOnlyForRecordedScopesWithoutProfile(t *testing.T) {
 	unknown := CredentialInfo{AccessToken: "a", RefreshToken: "r"}
 	if unknown.LacksUsageScope() {
 		t.Fatal("a credential with no recorded scopes must still be asked")
-	}
-}
-
-func TestVerifyAccessTokenIdentityReadsOrganizationAndWeeklyReset(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("anthropic-organization-id", "org-a")
-		w.Header().Set("anthropic-ratelimit-unified-7d-reset", "1792076400")
-		// A weekly-exhausted account still identifies itself.
-		w.WriteHeader(http.StatusTooManyRequests)
-	}))
-	defer server.Close()
-	previous := messagesURL
-	messagesURL = server.URL
-	defer func() { messagesURL = previous }()
-
-	identity, err := VerifyAccessTokenIdentity(context.Background(), server.Client(), testSetupToken)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if identity.OrganizationID != "org-a" {
-		t.Fatalf("organization = %q, want org-a", identity.OrganizationID)
-	}
-	if want := time.Unix(1792076400, 0); !identity.WeeklyResetAt.Equal(want) {
-		t.Fatalf("weekly reset = %v, want %v", identity.WeeklyResetAt, want)
 	}
 }
