@@ -260,7 +260,7 @@ func (s Server) startSelfStart(ctx context.Context, starts *selfStarts, run *sel
 	sends, timeout := run.sends, starts.timeout
 	nextSendAfter := run.lastSendAt.Add(selfStartWait(sends))
 	starts.sends.Add(1)
-	started := s.Lifecycle.StartBackground(func() {
+	started := s.AccountRef.startBackground(s.Lifecycle, func() {
 		defer starts.sends.Done()
 		began := time.Now()
 		var model string

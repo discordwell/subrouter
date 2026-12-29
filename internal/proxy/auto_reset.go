@@ -805,7 +805,7 @@ func (s Server) autoResetAtTheWall(wall autoResetWall, turn string) {
 	if s.AccountRef == nil || s.CredentialBroker != nil {
 		return
 	}
-	s.Lifecycle.StartBackground(func() {
+	s.AccountRef.startBackground(s.Lifecycle, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), autoResetConsiderTimeout)
 		defer cancel()
 		s.autoResetDecideAtTheWall(ctx, wall, turn)

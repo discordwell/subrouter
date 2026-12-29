@@ -281,7 +281,7 @@ func (s Server) claimFollowUpPass(ctx context.Context) {
 	for _, claim := range due {
 		account, own := s.autoResetOwnAccount(claim.provider, claim.id)
 		hold := ref.usageHoldUntil(account)
-		started := own && !hold.After(now) && s.Lifecycle.StartBackground(func() { s.followUpClaim(ctx, account, claim) })
+		started := own && !hold.After(now) && s.AccountRef.startBackground(s.Lifecycle, func() { s.followUpClaim(ctx, account, claim) })
 		if started {
 			continue
 		}

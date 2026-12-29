@@ -135,7 +135,7 @@ func (s Server) readBehind(older time.Duration) (ago time.Duration, read <-chan 
 		return ago, nil
 	}
 	over, running := make(chan struct{}), ref.usageStatusSweep
-	if !s.Lifecycle.StartBackground(func() {
+	if !s.AccountRef.startBackground(s.Lifecycle, func() {
 		defer func() {
 			if failed := recover(); failed != nil && s.Logger != nil {
 				s.Logger.Error("reading the accounts of this machine panicked", "panic", fmt.Sprint(failed))

@@ -501,7 +501,7 @@ func (s Server) startAutoResetClaim(account accounts.Account, f autoResetFacts, 
 	// On disk before anything is sent: a worker that takes over in the middle
 	// of the claim reads it as sent.
 	s.saveAutoResetLatch(key, latch)
-	if !s.Lifecycle.StartBackground(func() { s.runAutoResetClaim(account, key, claim, f, d) }) {
+	if !s.AccountRef.startBackground(s.Lifecycle, func() { s.runAutoResetClaim(account, key, claim, f, d) }) {
 		s.finishAutoResetClaim(key, claim, d, autoResetClaimResult{reason: "nothing was sent: the daemon began draining"})
 		return nil, "the daemon is draining or shutting down, and starts no claim"
 	}

@@ -184,7 +184,7 @@ func (s Server) startCodexResetExpiryRead(ctx context.Context, memory *heldReset
 	sentAt, timeout := entry.triedAt, memory.timeout
 	client := s.AccountRef.client
 	memory.reads.Add(1)
-	started := s.Lifecycle.StartBackground(func() {
+	started := s.AccountRef.startBackground(s.Lifecycle, func() {
 		defer memory.reads.Done()
 		readCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()

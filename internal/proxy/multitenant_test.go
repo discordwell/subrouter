@@ -20,6 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -1026,10 +1027,11 @@ func TestATenantGoesOnceNothingIsInTheWay(t *testing.T) {
 			failed := make(chan struct{}, 1)
 			base := Server{MaxBodyBytes: 1024, Transcripts: transcript.NewRecorder(filepath.Join(state, "transcripts")),
 				Logger: slog.New(slog.NewTextHandler(signalLogWriter{match: "a tenant is not deleted yet", seen: failed}, nil))}
-			handler := (&MultiTenant{
+			multi := &MultiTenant{
 				Base: base, Registry: registry, StackVerifier: fakeStackVerifier{claims: stackauth.Claims{Subject: "ann", ProjectID: "project"}},
 				StackTenantKeySecret: []byte(testStackKeySecret), StackTenantDeleteToken: []byte(testStackTenantDeleteToken),
-			}).Handler(base.Handler())
+			}
+			handler := multi.Handler(base.Handler())
 			if !row.restart {
 				request := httptest.NewRequest(http.MethodDelete, "/_subrouter/auth/stack/tenant", strings.NewReader(`{"teamId":"ann"}`))
 				request.Header.Set("Authorization", "Bearer stack-access")
@@ -1063,24 +1065,25 @@ func TestATenantGoesOnceNothingIsInTheWay(t *testing.T) {
 }
 
 // teamsToDelete is a server with two teams, ann and bob, that each have a login and a key, and the request that deletes one.
-func teamsToDelete(t *testing.T, base Server, forget func(context.Context, string) error) (registry *tenant.Registry, whoami func(team string) int, remove func(team string) *httptest.ResponseRecorder) {
+func teamsToDelete(t *testing.T, base Server, forget func(context.Context, string) error) (registry *tenant.Registry, handler http.Handler, whoami func(team string) int, remove func(team string) *httptest.ResponseRecorder) {
 	t.Helper()
 	registry = tenant.NewRegistry(t.TempDir())
 	keys, teams := map[string]string{}, []stackauth.Team{}
 	for _, team := range []string{"ann", "bob"} {
 		keys[team] = "srt_" + strings.Repeat(team[:1], 32)
-		if _, err := registry.EnsureExternal(team, team, keys[team], []tenant.Capability{tenant.CapabilityUse}); err != nil {
+		if _, err := registry.EnsureExternal(team, team, keys[team], []tenant.Capability{tenant.CapabilityUse, tenant.CapabilityManageAccounts}); err != nil {
 			t.Fatal(err)
 		}
 		writeTenantAPIKeyAccount(t, registry, team, "apikey:openai-apikey:work", "sk-test")
 		teams = append(teams, stackauth.Team{ID: team})
 	}
 	base.MaxBodyBytes = 1024
-	handler := (&MultiTenant{
+	multi := &MultiTenant{
 		Base: base, Registry: registry, ForgetTranscripts: forget,
 		StackVerifier: fakeStackVerifier{claims: stackauth.Claims{Subject: "cid", ProjectID: "project"}}, StackTeams: fakeStackTeams{teams: teams},
 		StackTenantKeySecret: []byte(testStackKeySecret), StackTenantDeleteToken: []byte(testStackTenantDeleteToken),
-	}).Handler(base.Handler())
+	}
+	handler = multi.Handler(base.Handler())
 	ask := func(method, path, body string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(method, path, strings.NewReader(body))
 		request.Header.Set("Authorization", "Bearer stack-access")
@@ -1089,7 +1092,7 @@ func teamsToDelete(t *testing.T, base Server, forget func(context.Context, strin
 		handler.ServeHTTP(answer, request)
 		return answer
 	}
-	return registry, func(team string) int {
+	return registry, handler, func(team string) int {
 			return ask(http.MethodGet, "/t/"+keys[team]+"/_subrouter/whoami", "").Code
 		}, func(team string) *httptest.ResponseRecorder {
 			return ask(http.MethodDelete, "/_subrouter/auth/stack/tenant", `{"teamId":"`+team+`"}`)
@@ -1109,7 +1112,7 @@ func eventually(t *testing.T, what string, is func() bool) {
 // Until 2026-12-29 one team was deleted at a time, keys and all, and a cloud can take half an hour over the copies of one.
 func TestADeletedTeamsKeyEndsWhileAnotherDeletionWaits(t *testing.T) {
 	waiting, cloud := make(chan struct{}, 2), make(chan struct{})
-	registry, whoami, remove := teamsToDelete(t, Server{Transcripts: transcript.NewRecorder(t.TempDir())}, func(context.Context, string) error {
+	registry, _, whoami, remove := teamsToDelete(t, Server{Transcripts: transcript.NewRecorder(t.TempDir())}, func(context.Context, string) error {
 		waiting <- struct{}{}
 		<-cloud
 		return nil
@@ -1147,7 +1150,7 @@ func TestATeamsLoginsGoThoughTheCloudRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	folder, named := t.TempDir(), make(chan struct{}, 1)
-	registry, whoami, remove := teamsToDelete(t, Server{
+	registry, _, whoami, remove := teamsToDelete(t, Server{
 		Transcripts: transcript.NewRecorder(folder),
 		Logger:      slog.New(slog.NewTextHandler(signalLogWriter{match: cloud.URL + "/box", seen: named}, nil)),
 	}, transcript.NewCopier(transcript.CopierConfig{Dir: folder, Clouds: []transcript.Cloud{container}}).Forget)
@@ -1167,6 +1170,81 @@ func TestATeamsLoginsGoThoughTheCloudRefuses(t *testing.T) {
 	}
 	allowed.Store(true)
 	eventually(t, "the team is gone once the cloud allows it", func() bool { return remove("ann").Code == http.StatusOK })
+}
+
+// Found on 2026-12-29: what goes on without its request was not waited for when a team was deleted, and made the team's folder anew
+// once the provider had answered. A login whose renewal was refused lay there for good, or the names and limits of the accounts.
+func TestNothingOfADeletedTeamComesBack(t *testing.T) {
+	const ann = "/t/srt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	for _, row := range []struct {
+		name, path string
+		lasts      time.Duration // the login
+		stale      time.Duration // after which a turn has the limits read again, beside itself
+		stays      bool          // the caller, until it has its answer
+	}{
+		{name: "a turn has the limits read", path: ann + "/v1/responses", lasts: time.Hour, stale: time.Nanosecond},
+		{name: "an agent leaves during a renewal", path: ann + "/v1/responses", lasts: -time.Hour, stale: time.Hour},
+		{name: "somebody of the team leaves during a reload", path: ann + "/_subrouter/reload-accounts", lasts: time.Hour, stale: time.Hour},
+		{name: "the operator reloads every team", path: "/_subrouter/reload-accounts", lasts: time.Hour, stale: time.Hour, stays: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				asked, answer := false, make(chan struct{})
+				registry, handler, whoami, remove := teamsToDelete(t, Server{UsageScoreTTL: row.stale, AdminToken: "operator", Transport: proxyRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+					status, body := http.StatusOK, `{}`
+					switch r.URL.Path {
+					case "/backend-api/wham/usage":
+						status, body = http.StatusTooManyRequests, `{"error":{"code":"rate_limit_exceeded","message":"slow down"}}`
+					case "/oauth/token":
+						status, body = http.StatusUnauthorized, `{"error":{"code":"refresh_token_reused","message":"already used"}}`
+					}
+					if status != http.StatusOK {
+						asked = true
+						<-answer
+					}
+					return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+				})}, nil)
+				login := proxyStoredOAuthAccount("ann@example.com", "ann", time.Now().Add(row.lasts))
+				if err := (accounts.CodexStore{Dir: filepath.Join(registry.Dir("ann"), "codex", "accounts")}).SaveStored(login); err != nil {
+					t.Fatal(err)
+				}
+				if whoami("ann") != http.StatusOK || whoami("bob") != http.StatusOK {
+					t.Error("the teams' keys open nothing")
+				}
+				time.Sleep(time.Second) // the limits are stale
+				caller, leaves := context.WithCancel(t.Context())
+				defer leaves()
+				go doProxyRequest(t, handler, row.path, "chat", func(r *http.Request) {
+					*r = *r.WithContext(caller)
+					if row.path[0:3] != "/t/" {
+						r.Header.Set(adminTokenHeader, "operator")
+					}
+				})
+				synctest.Wait()
+				if !asked {
+					t.Error("the provider is not asked for anything that it takes long over")
+				}
+				if !row.stays {
+					leaves()
+					synctest.Wait()
+				}
+				remove("ann")
+				remove("bob")
+				close(answer)
+				time.Sleep(3 * time.Minute) // longer than the front of a test lives
+				synctest.Wait()
+				if left, err := registry.PendingDeletionIDs(); err != nil || len(left) > 0 {
+					t.Errorf("not deleted: %v %v", left, err)
+				}
+				_ = filepath.WalkDir(registry.TenantsDir(), func(path string, entry os.DirEntry, err error) error {
+					if err == nil && !entry.IsDir() {
+						t.Errorf("the teams are deleted, and %s is there", strings.TrimPrefix(path, registry.TenantsDir()))
+					}
+					return nil
+				})
+			})
+		})
+	}
 }
 
 func TestStackUseCredentialCannotManageTenantAccounts(t *testing.T) {
