@@ -47,7 +47,7 @@ func TestFinishedCodexWebSocketTurnKeepsSessionThroughWarmPrune(t *testing.T) {
 	if _, err := store.Put("codex", id, "a@example.com", ""); err != nil {
 		t.Fatal(err)
 	}
-	subrouter := httptest.NewServer(Server{
+	subrouter := newProxyTestServer(t, Server{ // its end waits for that of the socket, which writes to the folder
 		Upstream:     mustParseURL(t, upstream.URL),
 		Accounts:     []accounts.Account{{ID: "a@example.com", AuthMode: accounts.AuthModeOAuth, Token: "a-token"}},
 		Sessions:     store,
