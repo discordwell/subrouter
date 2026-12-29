@@ -100,13 +100,11 @@ func (t *Tape) call(path, account string, r *http.Request, body []byte) {
 	t.line("  provider %s as %s%s", path, account, joined(notes))
 }
 
-// chosen is a model that no agent named. The program takes the one in use of a family, and a tape is not written anew when that
-// changes.
+// chosen is a model that no agent named. Each build takes the version that its own table puts first, so a tape says the family alone:
+// it is not written anew for a new model, and an update shows none where the older build asks an older one.
 func chosen(model string) string {
-	for _, family := range models.Families() {
-		if versions := models.Versions(family.Name); len(versions) > 0 && versions[0].ID == model {
-			return "the newest " + family.Title
-		}
+	if family, _ := models.Of(model); family.Name != "" {
+		return "any " + family.Title
 	}
 	return model
 }

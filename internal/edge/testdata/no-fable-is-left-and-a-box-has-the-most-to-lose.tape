@@ -1,14 +1,14 @@
-  provider messages as b1 (model the newest Opus; changed model)
+  provider messages as b1 (model any Opus; changed model)
 turn s1 claude-fable-5-2 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
-  provider messages as b1 (model the newest Opus; changed model)
+  provider messages as b1 (model any Opus; changed model)
 turn s1 claude-fable-5-2 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
-  provider messages as b1 (model the newest Opus; changed model)
+  provider messages as b1 (model any Opus; changed model)
 turn s1 claude-fable-5-2 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
 a new chat would go to c1 now
-  provider messages as b1 (model the newest Opus; changed model)
+  provider messages as b1 (model any Opus; changed model)
 turn s1 claude-fable-5-2 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
 and the laptop's daemon has restarted
-  provider messages as b1 (model the newest Opus; changed model)
+  provider messages as b1 (model any Opus; changed model)
 turn s1 claude-fable-5-2 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
 c1 has Fable again
   provider messages as c1 (model claude-fable-5-2)
