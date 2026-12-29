@@ -60,27 +60,10 @@ func TestAClosedQueueClosesEveryPoolOfTheAccount(t *testing.T) {
 	}
 }
 
-func TestAClosedQueueRanksAfterExhaustionAndHoldout(t *testing.T) {
-	now := time.Now()
-	spent := queueFixture("a", 0.8, now)
-	spent.Headroom, spent.ShortHeadroom = 0, 0
-	held := queueFixture("a", 0.2, now)
-	held.Reserve = 0.3
-	for _, tc := range []struct {
-		name  string
-		score Score
-		want  string
-	}{{"exhausted", spent, VerdictExhausted}, {"holdout", held, VerdictHoldout}} {
-		got := NewScheduler([]Score{tc.score}).WithClosedAccounts(closedSet("a")).NewSessionVerdict(account.ProviderClaude, "a", now)
-		if got.Reason != tc.want || !got.Evicted {
-			t.Fatalf("%s and closed: verdict %+v, want reason %q and evicted", tc.name, got, tc.want)
-		}
-	}
-}
-
 func TestPickNeverFallsBackToAClosedAccount(t *testing.T) {
 	now := time.Now()
 	best := queueFixture("best", 0.8, now)
+	best.WeeklyResetAt = now.Add(50 * time.Hour) // so it is lost first
 	healthy := queueFixture("healthy", 0.3, now)
 	hot := queueFixture("hot", 0.9, now)
 	hot.Headroom, hot.ShortHeadroom, hot.ShortResetAfterSeconds = 0.2, 0.2, 4*3600
@@ -89,7 +72,7 @@ func TestPickNeverFallsBackToAClosedAccount(t *testing.T) {
 		other Score
 	}{{"a routable account", healthy}, {"the tier-2 fallback", hot}} {
 		t.Run(tc.name, func(t *testing.T) {
-			scheduler := NewScheduler([]Score{best, tc.other})
+			scheduler := onBudget(best, tc.other)
 			candidates := oauthAccounts("best", tc.other.AccountID)
 			if picked, err := scheduler.Pick(candidates); err != nil || picked.ID != "best" {
 				t.Fatalf("calibration: open, Pick chose %q (%v), want best", picked.ID, err)

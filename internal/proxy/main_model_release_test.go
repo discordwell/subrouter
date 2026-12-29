@@ -97,9 +97,9 @@ func requireSessionRow(t *testing.T, server Server, sessionID, wantAccount, want
 // sameLeader, when fab leads both.
 func localModelChangeLaptop(t *testing.T, path string, sameLeader bool) (*crossPoolLaptop, string) {
 	t.Helper()
-	scores := []selectacct.Score{modelChangeScore("fab", 0.9, 0.3), modelChangeScore("opu", 0.3, 0.9)}
+	scores := []selectacct.Score{subagentScore("fab", 0.9, 100), subagentScore("opu", 0, 30)}
 	if sameLeader {
-		scores = []selectacct.Score{modelChangeScore("fab", 0.9, 0.9), modelChangeScore("opu", 0.3, 0.3)}
+		scores = []selectacct.Score{subagentScore("fab", 0.9, 30), subagentScore("opu", 0.3, 100)}
 	}
 	laptop := newCrossPoolLaptop(t, scores, nil)
 	store, err := session.NewStore(path)

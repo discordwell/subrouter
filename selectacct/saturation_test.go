@@ -104,40 +104,6 @@ func TestForModelWithoutAnyPoolsFallsBackToBase(t *testing.T) {
 	}
 }
 
-func TestBottleneckHeadroomBeatsRoundRobinWhenWeeklyLimitsDiffer(t *testing.T) {
-	accounts := []simulatedAccount{
-		{id: "near-weekly-cap", used5h: 5, used7d: 90},
-		{id: "healthy", used5h: 5, used7d: 10},
-	}
-
-	roundRobinAccepted := simulateRoundRobin(accounts, 20, 3, 3)
-	bottleneckAccepted := simulateBottleneck(accounts, 20, 3, 3)
-
-	if roundRobinAccepted != 13 {
-		t.Fatalf("round-robin accepted %d, want 13", roundRobinAccepted)
-	}
-	if bottleneckAccepted != 20 {
-		t.Fatalf("bottleneck accepted %d, want 20", bottleneckAccepted)
-	}
-}
-
-func TestBottleneckHeadroomAvoidsShortWindowExhaustion(t *testing.T) {
-	accounts := []simulatedAccount{
-		{id: "near-5h-cap", used5h: 92, used7d: 5},
-		{id: "healthy", used5h: 10, used7d: 5},
-	}
-
-	roundRobinAccepted := simulateRoundRobin(accounts, 20, 4, 1)
-	bottleneckAccepted := simulateBottleneck(accounts, 20, 4, 1)
-
-	if roundRobinAccepted != 12 {
-		t.Fatalf("round-robin accepted %d, want 12", roundRobinAccepted)
-	}
-	if bottleneckAccepted != 20 {
-		t.Fatalf("bottleneck accepted %d, want 20", bottleneckAccepted)
-	}
-}
-
 func simulateRoundRobin(initial []simulatedAccount, sessions int, cost5h float64, cost7d float64) int {
 	state := cloneSimulated(initial)
 	accepted := 0

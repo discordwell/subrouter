@@ -31,6 +31,10 @@ func windowsOf(score selectacct.Score, now time.Time) []accounts.UsageWindow {
 		windows = append(windows, accounts.UsageWindow{Name: "5h", UsedPercent: 100 * (1 - score.ShortHeadroom), LimitWindowSeconds: score.ShortWindowSeconds,
 			ResetAfterSeconds: score.ShortResetAfterSeconds, ResetAt: now.Add(time.Duration(score.ShortResetAfterSeconds) * time.Second)})
 	}
+	if fable, ok := score.ModelScores[selectacct.ModelKey(agentclaude.FableFeature)]; ok && score.Provider == accounts.ProviderClaude {
+		windows = append(windows, accounts.UsageWindow{Name: agentclaude.FableWindowName, Feature: agentclaude.FableFeature, UsedPercent: 100 * (1 - fable.Headroom),
+			LimitWindowSeconds: 7 * 24 * 3600, ResetAfterSeconds: int64(score.WeeklyResetAt.Sub(now) / time.Second), ResetAt: score.WeeklyResetAt})
+	}
 	return windows
 }
 
@@ -52,17 +56,22 @@ func budgetsOf(scores []selectacct.Score, now time.Time) map[string]*budget.Acco
 	return out
 }
 
+// readingsOf is what a daemon has read last when scores are what its accounts have.
+func readingsOf(scores []selectacct.Score) map[string]usageStatusSnapshot {
+	now, out := time.Now(), map[string]usageStatusSnapshot{}
+	for _, score := range scores {
+		row := rowOf(score, score.Provider, now)
+		out[row.ID+"\x00"+string(row.Provider)] = usageStatusSnapshot{status: row, at: now}
+	}
+	return out
+}
+
 // readAs has server hold its accounts as a daemon does, and have read of each what
 // its score says.
 func readAs(t *testing.T, server *Server, scores []selectacct.Score) {
 	t.Helper()
-	now := time.Now()
 	ref := &AccountRef{accounts: server.Accounts, store: accounts.CodexStore{Dir: t.TempDir()}, claudeStore: agentclaude.Store{Dir: t.TempDir()},
-		lastGoodUsage: map[string]usageStatusSnapshot{}}
-	for _, score := range scores {
-		row := rowOf(score, score.Provider, now)
-		ref.lastGoodUsage[row.ID+"\x00"+string(row.Provider)] = usageStatusSnapshot{status: row, at: now}
-	}
+		lastGoodUsage: readingsOf(scores)}
 	server.AccountRef, server.Accounts = ref, nil
 	if server.RefreshAccountFn == nil {
 		server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) { return account, nil }
