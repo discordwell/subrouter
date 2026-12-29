@@ -507,8 +507,6 @@ func must2(said string, err error) string {
 	return said
 }
 
-// fields is the names of all that a JSON answer carries, without what depends on the hour.
-//
 //go:embed testdata/upstream
 var upstreams embed.FS
 
@@ -523,6 +521,7 @@ func (s *Stage) lacks(name string, ours []byte) {
 	s.say("%s lacks %s", name, cmp.Or(strings.Join(gone, " "), "nothing"))
 }
 
+// fields is the names of all that a JSON answer carries, without what depends on the hour.
 func fields(body []byte) string {
 	var v any
 	if json.Unmarshal(body, &v) != nil {
