@@ -162,13 +162,13 @@ func TestARenewalWritesNothingOverASwitch(t *testing.T) {
 	}
 }
 
-// The renewal of a login that Codex does not have leaves ~/.codex alone: a lock there that `sudo sr` left, which nobody else can
-// open, does not stop it, and where there is no such folder it makes none.
-func TestARenewalOfAnotherLoginLeavesCodexAlone(t *testing.T) {
+// Codex gets the new login when `sr` renews the one that it has. The renewal of another leaves ~/.codex alone: a lock there that
+// `sudo sr` left, which nobody else can open, does not stop it, and where there is no such folder it makes none.
+func TestARenewalLeavesCodexALogin(t *testing.T) {
 	client := &http.Client{Transport: codexRoundTripFunc(func(*http.Request) (*http.Response, error) {
 		return refreshResponse("new", "alice@example.com", time.Now().Add(time.Hour)), nil
 	})}
-	for _, personal := range []personalLogin{otherLogin, noLogin} {
+	for personal, has := range map[personalLogin]string{sameLogin: "new-refresh", otherLogin: "personal-refresh", noLogin: ""} {
 		store, record := besideACodex(t, CodexStore{}, "", personal, -time.Hour)
 		if personal == otherLogin {
 			if err := errors.Join(os.Remove(activeCodexAuthWriteLockPath()), os.Mkdir(activeCodexAuthWriteLockPath(), 0o700)); err != nil {
@@ -178,10 +178,10 @@ func TestARenewalOfAnotherLoginLeavesCodexAlone(t *testing.T) {
 		if _, renewed, err := store.RefreshStoredIfExpired(context.Background(), client, record); err != nil || !renewed {
 			t.Errorf("%s: renewed %v (%v)", personal, renewed, err)
 		}
-		if personal == otherLogin && activeRefreshToken(t) != "personal-refresh" {
-			t.Errorf("Codex has %s now", activeRefreshToken(t))
+		if has != "" && activeRefreshToken(t) != has {
+			t.Errorf("%s: Codex has %s now, want %s", personal, activeRefreshToken(t), has)
 		}
-		if _, err := os.Stat(os.Getenv("CODEX_HOME")); (err == nil) != (personal == otherLogin) {
+		if _, err := os.Stat(os.Getenv("CODEX_HOME")); (err == nil) != (has != "") {
 			t.Errorf("%s: the folder of Codex: %v", personal, err)
 		}
 	}

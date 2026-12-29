@@ -114,28 +114,33 @@ func TestALoginThatWentToTheVaultIsNoAccountHere(t *testing.T) {
 }
 
 // An account is one user in one workspace, whatever address it has: it keeps its key, and with it its chats, when the address
-// changes, and two users of one address are two. No renewal and no repair puts another user's login into its place.
+// changes, also an old key, which was the address itself. Two users of one address are two, and so are the workspaces of
+// one user. No renewal and no repair puts another user's login into its place. What comes from Codex is Codex's: the daemon does not
+// serve it.
 func TestAnAccountIsItsUserAndNotItsAddress(t *testing.T) {
 	t.Setenv("CODEX_HOME", t.TempDir())
 	first := ownerAuth("before@example.com", "user-1", "team", "first")
 	moved, other := ownerAuth("after@example.com", "user-1", "team", "second"), ownerAuth("before@example.com", "user-2", "team", "third")
-	store := CodexStore{Dir: t.TempDir()}
-	var keys []string
-	for i, auth := range []CodexAuthFile{first, moved, other} {
+	store := storeWith(t, StoredCodexAccount{Email: "before@example.com", OAuthCredentialOrigin: CodexOAuthOriginIsolatedServerLogin, Auth: first})
+	keys := map[string]bool{}
+	for i, auth := range []CodexAuthFile{first, moved, other, ownerAuth("before@example.com", "user-1", "home", "fourth"), ownerAuth("before@example.com", "user-1", "club", "fifth")} {
 		if err := WriteActiveCodexAuth(auth); err != nil {
 			t.Fatal(err)
 		}
-		account, _, err := store.ImportActive()
-		if err != nil {
-			t.Fatal(err)
+		account, existed, err := store.ImportActive()
+		active, activeErr := store.DetectActiveAccount()
+		if keys[account.Email] = true; errors.Join(err, activeErr) != nil || existed != (i < 2) || (account.Email == "before@example.com") != (i < 2) || active != account.Email {
+			t.Errorf("import %d: %q, was there %v, and Codex is said to have %q (%v)", i, account.Email, existed, active, errors.Join(err, activeErr))
 		}
-		keys = append(keys, account.Email)
+		if account.OAuthCredentialOrigin != CodexOAuthOriginInteractiveImport {
+			t.Errorf("import %d is of %q", i, account.OAuthCredentialOrigin)
+		}
 		if all, _ := store.List(); i == 1 && (len(all) != 1 || all[0].Email != "after@example.com" || all[0].Token != moved.Tokens.AccessToken) {
 			t.Errorf("after the change of its address the store has %+v", all)
 		}
 	}
-	if all, err := store.List(); err != nil || len(all) != 2 || keys[0] != keys[1] || keys[1] == keys[2] {
-		t.Errorf("three imports made %v, and the store has %+v (%v)", keys, all, err)
+	if all, err := store.List(); err != nil || len(all) != 4 || len(keys) != 4 {
+		t.Errorf("five imports made %v, and the store has %+v (%v)", keys, all, err)
 	}
 	for _, c := range []struct {
 		next CodexAuthFile

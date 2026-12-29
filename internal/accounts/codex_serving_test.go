@@ -89,6 +89,16 @@ func TestWhichCodexLoginsTheDaemonServes(t *testing.T) {
 			t.Errorf("sr renews a login of origin %q with %s", origin, personal)
 		}
 	}
+	// The daemon read the record before `sr switch` gave its login to Codex.
+	store, before := besideACodex(t, daemonStore, CodexOAuthOriginIsolatedServerLogin, noLogin, -time.Hour)
+	exported := before
+	exported.OAuthCredentialOrigin = CodexOAuthOriginInteractiveImport
+	if err := store.SaveStored(exported); err != nil {
+		t.Fatal(err)
+	}
+	if !gate(store, before) {
+		t.Error("the daemon renews a login that Codex has by now")
+	}
 	kimi := storedOAuthAccount("carol@example.com", "kimi", time.Now().Add(time.Hour))
 	kimi.Provider = ProviderKimi
 	for _, record := range []StoredCodexAccount{kimi, {Email: "apikey:work", Auth: CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-test"}}, {Email: "nobody@example.com"}} {

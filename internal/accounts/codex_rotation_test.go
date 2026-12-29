@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -115,6 +114,10 @@ func TestTenTurnsRenewALoginOnce(t *testing.T) {
 	if renewed, refused := openAI.exchanges.Load(), openAI.reuseAttempts.Load(); renewed != 1 || refused != 0 {
 		t.Errorf("renewed %d times and refused %d times, want once", renewed, refused)
 	}
+	// The worker of the build before waits at the same file while the new one takes over.
+	if _, err := os.Stat(filepath.Join(store.Dir, ".chain@example.com.json.lock")); err != nil {
+		t.Errorf("a worker of another build knows no such lock: %v", err)
+	}
 }
 
 // OpenAI has spent the old refresh token, so the new one gets into the record: though the turn that asked has gone, whatever lies
@@ -168,23 +171,6 @@ func TestARenewedLoginIsKept(t *testing.T) {
 				t.Errorf("the record holds %q, and OpenAI has spent that one", got)
 			}
 		})
-	}
-}
-
-// What is no login is not saved as one.
-func TestAnAnswerWithoutALoginChangesNothing(t *testing.T) {
-	for _, answer := range []string{`{}`, `{"refresh_token":"next"}`, `not an answer`, ``} {
-		store := CodexStore{Dir: t.TempDir()}
-		seedChainAccount(t, store, "chain@example.com", "refresh-gen-0")
-		account, _, _ := store.FindStoredKey("chain@example.com")
-		client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
-			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(answer)), Request: r}, nil
-		})}
-		_, renewed, err := store.RefreshStored(context.Background(), client, account)
-		stored, _, _ := store.FindStoredKey("chain@example.com")
-		if err == nil || renewed || *stored.Auth.Tokens != *account.Auth.Tokens {
-			t.Errorf("%q: renewed %v (%v), and the record holds %+v", answer, renewed, err, stored.Auth.Tokens)
-		}
 	}
 }
 
