@@ -2,13 +2,11 @@ package proxy
 
 import (
 	"bytes"
-	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,172 +18,77 @@ import (
 	"github.com/discordwell/subrouter/selectacct"
 )
 
-// The overload failover's size cap (PATCHES section 27). Upstream
-// manaflow-ai/subrouter's codex_overload_size_test.go (c9303d3, #454/#457),
-// as written since the 389/373 port: a kept conversation takes the
-// failover-off same-account ladder (#389). Fix-up 2's interim -- one budgeted
-// quick retry, then the failure handed up -- and its attempt-budget test are
-// gone with it. Plus the fork's Azure regression test from fix-up 2.
-
-// codexSizedBody is a Codex turn whose conversation is about tokens input
-// tokens long by the proxy's 4-bytes-per-token estimate.
-func codexSizedBody(sessionID string, tokens int) string {
-	return `{"model":"gpt-6-astra","session_id":"` + sessionID + `","input":[{"type":"message","role":"user","content":"` +
-		strings.Repeat("abcd", tokens) + `"}]}`
-}
-
-func codexSizedPost(t *testing.T, proxyURL, body, encoding string) (int, string) {
-	t.Helper()
-	var reader io.Reader = strings.NewReader(body)
-	if encoding == "zstd" {
-		var buf bytes.Buffer
-		encoder, err := zstd.NewWriter(&buf)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, _ = encoder.Write([]byte(body))
-		_ = encoder.Close()
-		reader = &buf
-	}
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, proxyURL+"/responses", reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if encoding != "" {
-		req.Header.Set("Content-Encoding", encoding)
-	}
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	out, _ := io.ReadAll(response.Body)
-	return response.StatusCode, string(out)
-}
-
-// codexSizeServer is a failover-enabled server whose account 0 sheds the
-// first failures requests and whose account 1 always serves.
-func codexSizeServer(t *testing.T, failures int, configure func(*CodexOverloadFailoverConfig)) (Server, *httptest.Server, func() []codexCapacityAttempt) {
-	t.Helper()
-	poolURL, seen := codexCapacityPool(t, func(token, _ string, index int) bool {
-		return token == "oauth-token-0" && index < failures
-	})
-	server := codexOverloadServer(t, poolURL, 2, true)
-	server.SchedulerRef = selectacct.NewSchedulerRef(server.Scheduler)
-	fastCapacityGaps(server.CodexOverloadFailover, 5*time.Millisecond)
-	if configure != nil {
-		configure(server.CodexOverloadFailover)
-	}
-	if _, err := server.Sessions.Put("codex", "session-size", "codex-account-0", ""); err != nil {
-		t.Fatal(err)
-	}
-	proxy := httptest.NewServer(server.Handler())
-	t.Cleanup(proxy.Close)
-	return server, proxy, seen
-}
-
-// A long conversation stays on its account through capacity failures even
-// with the failover on: the same-account ladder waits the shedding out, and
-// the account is not marked, so the next turn does not evict it either.
-func TestCodexOverloadFailoverLargeConversationStaysOnAccount(t *testing.T) {
-	for _, encoding := range []string{"", "zstd"} {
-		t.Run("encoding="+encoding, func(t *testing.T) {
-			server, proxy, seen := codexSizeServer(t, 4, nil)
-			status, body := codexSizedPost(t, proxy.URL, codexSizedBody("session-size", 50_000), encoding)
-			if status != http.StatusOK || !strings.Contains(body, "served-from-oauth-token-0") {
-				t.Fatalf("status=%d body=%s, want the session's own account to serve after the wait", status, body)
+// When Codex has no room for the model, a chat goes to another account after its second refusal, but not a long one
+// (docs/codex.md): its cache is worth the wait, so it is tried on its own account, for some time. That account is not held back for
+// it, and no Azure, which costs money and has no cache of it either, comes before. A long chat also stays where others met no
+// room, and a short one that comes back moves away from there. Whoever gets no room in the end reads why, and is to come back
+// within a minute.
+func TestALongCodexChatWaitsForRoomWhereItsCacheIs(t *testing.T) {
+	const never = 1000
+	for _, row := range []struct {
+		name        string
+		tokens      int
+		packed      bool // by zstd, as Codex sends
+		full        int  // so often its account has no room
+		othersMet   bool // no room there
+		azure, stay bool // there is an Azure; no chat may change its account for this
+		asked       string
+		room        bool
+	}{
+		{name: "a long one", tokens: 50_000, full: 4, asked: "00000", room: true},
+		{name: "a long one, packed", tokens: 50_000, packed: true, full: 4, asked: "00000", room: true},
+		{name: "a long one, for ever", tokens: 50_000, full: never, asked: strings.Repeat("0", 1+codexTestStayRetries)},
+		{name: "a long one, and there is an Azure", tokens: 50_000, full: 1, azure: true, asked: "00", room: true},
+		{name: "a long one, where others met none", tokens: 50_000, othersMet: true, asked: "0", room: true},
+		{name: "a short one", tokens: 2_000, full: 4, asked: "001", room: true},
+		{name: "a short one, and there is an Azure", tokens: 2_000, full: 1, azure: true, asked: "00", room: true},
+		{name: "a short one, where others met none", tokens: 2_000, othersMet: true, asked: "1", room: true},
+		{name: "a short one that may not move", tokens: 2_000, full: never, stay: true, asked: strings.Repeat("0", 1+codexTestStayRetries)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pool, seen := codexCapacityPool(t, func(token, _ string, index int) bool { return token == "oauth-token-0" && index < row.full })
+			server := codexOverloadServer(t, pool, 2, !row.stay)
+			if row.azure {
+				_, azure := azureCodexTestServer(t, func(http.ResponseWriter, *http.Request) { t.Error("Azure is asked") })
+				server = azureCodexFallbackServer(t, azure, pool, 2)
+				server.AzureCodex.Endpoints[0].Deployments["gpt-6-astra"] = "here too"
 			}
-			if got := strings.Join(tokens(seen()), ","); got != "oauth-token-0,oauth-token-0,oauth-token-0,oauth-token-0,oauth-token-0" {
-				t.Fatalf("pool saw %s, want every attempt on account 0", got)
-			}
-			if assignment, ok := server.Sessions.Get("codex", "session-size"); !ok || assignment.AccountID != "codex-account-0" {
-				t.Fatalf("session = %+v, want it kept on account 0", assignment)
-			}
-			if server.SchedulerRef.CapacityMarks(accounts.ProviderCodex, "gpt-6-astra", "")[selectacct.ScoreKey(accounts.ProviderCodex, "codex-account-0")] > 0 {
-				t.Fatal("a kept conversation marked its account at capacity")
-			}
-		})
-	}
-}
-
-// The ladder a kept conversation takes is the failover-off one, bounded by
-// its own limits rather than the failover's two-attempt shape.
-func TestCodexOverloadFailoverLargeConversationExhaustsSameAccountLadder(t *testing.T) {
-	_, proxy, seen := codexSizeServer(t, 1000, nil)
-	status, body := codexSizedPost(t, proxy.URL, codexSizedBody("session-size", 50_000), "")
-	if status != http.StatusOK || !strings.Contains(body, "server_is_overloaded") {
-		t.Fatalf("status=%d body=%s, want the capacity failure once the ladder is spent", status, body)
-	}
-	got := tokens(seen())
-	if len(got) != codexTestStayRetries+1 {
-		t.Fatalf("pool saw %d attempts, want %d (the same-account ladder)", len(got), codexTestStayRetries+1)
-	}
-	for _, token := range got {
-		if token != "oauth-token-0" {
-			t.Fatalf("pool saw %v, want only account 0", got)
-		}
-	}
-}
-
-// Fix-up 2's finding, end to end with an Azure fallback configured: a >32k
-// conversation whose account sheds ONE request must be served by that
-// account's next attempt, not handed to Azure -- which is paid, re-bills the
-// whole prefix, and pins the session for azureCodexStickyTTL, so the NEXT
-// turn went to Azure too. The small conversation is the control: it takes
-// the failover's quick retry. The large one now takes the stay ladder, which
-// a configured fallback caps at ~10s (codexCapacityBudget) -- still ahead of
-// Azure. The fork has no Azure configured; this pins the order for the day
-// it does.
-func TestCodexOverloadFailoverLargeConversationRetriesBeforeAzure(t *testing.T) {
-	for _, size := range []struct {
-		name   string
-		tokens int
-	}{{"small", 2_000}, {"large", 50_000}} {
-		t.Run(size.name, func(t *testing.T) {
-			poolURL, seen := codexCapacityPool(t, func(_, _ string, index int) bool { return index == 0 })
-			azureHits := 0
-			var azureMu sync.Mutex
-			_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-				azureMu.Lock()
-				azureHits++
-				azureMu.Unlock()
-				_, _ = io.ReadAll(r.Body)
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, `{"id":"resp_azure"}`)
-			})
-			server := azureCodexFallbackServer(t, azureURL, poolURL, 2)
-			server.CodexOverloadFailover = &CodexOverloadFailoverConfig{Enabled: true}
+			server.CodexOverloadFailover = &CodexOverloadFailoverConfig{Enabled: !row.stay}
 			fastCapacityGaps(server.CodexOverloadFailover, 5*time.Millisecond)
 			server.SchedulerRef = selectacct.NewSchedulerRef(server.Scheduler)
-			if _, err := server.Sessions.Put("codex", "session-azure", "codex-account-0", ""); err != nil {
+			if _, err := server.Sessions.Put("codex", "chat", "codex-account-0", ""); err != nil {
 				t.Fatal(err)
 			}
-			proxy := httptest.NewServer(server.Handler())
-			defer proxy.Close()
-			body := `{"model":"gpt-5.6-codex","session_id":"session-azure","input":[{"type":"message","role":"user","content":"` +
-				strings.Repeat("abcd", size.tokens) + `"}]}`
-			for turn := 1; turn <= 2; turn++ {
-				before := len(seen())
-				status, out := codexSizedPost(t, proxy.URL, body, "")
-				if status != http.StatusOK || !strings.Contains(out, "served-from-oauth-token-0") {
-					azureMu.Lock()
-					hits := azureHits
-					azureMu.Unlock()
-					t.Fatalf("turn %d: status=%d azure=%d pool saw %v body=%.200s, want account 0 to serve",
-						turn, status, hits, tokens(seen()[before:]), out)
-				}
+			marks := func() int {
+				return server.SchedulerRef.CapacityMarks(accounts.ProviderCodex, "gpt-6-astra", "")[selectacct.ScoreKey(accounts.ProviderCodex, "codex-account-0")]
 			}
-			if got := strings.Join(tokens(seen()), ","); got != "oauth-token-0,oauth-token-0,oauth-token-0" {
-				t.Fatalf("pool saw %s, want turn 1 shed once and retried on account 0, turn 2 on account 0", got)
+			for range map[bool]int{true: selectacct.CapacityStickyEvictFailures}[row.othersMet] {
+				server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", "", time.Now().Add(time.Minute))
 			}
-			azureMu.Lock()
-			defer azureMu.Unlock()
-			if azureHits != 0 {
-				t.Fatalf("azure served %d requests, want none", azureHits)
+			body := []byte(`{"model":"gpt-6-astra","session_id":"chat","input":[{"type":"message","role":"user","content":"` + strings.Repeat("abcd", row.tokens) + `"}]}`)
+			if row.packed {
+				encoder, _ := zstd.NewWriter(nil)
+				body = encoder.EncodeAll(body, nil)
 			}
-			if assignment, ok := server.Sessions.Get("codex", "session-azure"); !ok || assignment.AccountID != "codex-account-0" {
-				t.Fatalf("session = %+v, want it kept on account 0", assignment)
+			r, client := requestFromHere(http.MethodPost, "/responses", bytes.NewReader(body)), httptest.NewRecorder()
+			r.Header.Set("Content-Type", "application/json")
+			if row.packed {
+				r.Header.Set("Content-Encoding", "zstd")
+			}
+			server.Handler().ServeHTTP(client, r)
+			asked := strings.ReplaceAll(strings.Join(tokens(seen()), ""), "oauth-token-", "")
+			served := strings.Contains(client.Body.String(), "served-from-oauth-token-"+row.asked[len(row.asked)-1:])
+			if asked != row.asked || served != row.room {
+				t.Fatalf("asked the accounts %s, want %s; the client gets %d %.200s", asked, row.asked, client.Code, client.Body)
+			}
+			if home := codexPinnedTo(t, server, "chat"); home != "codex-account-"+row.asked[len(row.asked)-1:] {
+				t.Errorf("the chat lives on %s", home)
+			}
+			if row.tokens > 32_000 && marks() > 0 {
+				t.Error("its account is held back for it")
+			}
+			if wait, _ := strconv.Atoi(client.Header().Get("Retry-After")); !row.room && (client.Header().Get(subrouterReasonHeader) != "model_capacity" || wait < 1 || wait > 60) {
+				t.Errorf("the client reads %v", client.Header())
 			}
 		})
 	}
@@ -247,41 +150,5 @@ func TestALongCodexChatOnASocketWaitsForRoom(t *testing.T) {
 				t.Fatalf("sent %d times, want %d. The chat is on %s, marked %v", sent.Load(), c.sent, chat.AccountID, marked)
 			}
 		})
-	}
-}
-
-// Capacity marks left on an account by other sessions evict its sticky
-// sessions at placement, but not one too large for the failover to move: it
-// keeps its account (and its prompt cache) while a small session moves.
-// Upstream's test.
-func TestCodexCapacityEvictionSkipsLargeStickyConversation(t *testing.T) {
-	server, proxy, seen := codexSizeServer(t, 0, nil)
-	if _, err := server.Sessions.Put("codex", "session-small", "codex-account-0", ""); err != nil {
-		t.Fatal(err)
-	}
-	until := time.Now().Add(time.Minute)
-	for range selectacct.CapacityStickyEvictFailures {
-		server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", "", until)
-	}
-
-	status, body := codexSizedPost(t, proxy.URL, codexSizedBody("session-size", 50_000), "")
-	if status != http.StatusOK || !strings.Contains(body, "served-from-oauth-token-0") {
-		t.Fatalf("large: status=%d body=%s, want it kept on account 0", status, body)
-	}
-	if assignment, ok := server.Sessions.Get("codex", "session-size"); !ok || assignment.AccountID != "codex-account-0" {
-		t.Fatalf("large session = %+v, want it kept on account 0", assignment)
-	}
-
-	// The large session's success cleared the marks; mark again so the
-	// small session meets the same evicting account.
-	for range selectacct.CapacityStickyEvictFailures {
-		server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", "", until)
-	}
-	status, body = codexSizedPost(t, proxy.URL, codexSizedBody("session-small", 2_000), "")
-	if status != http.StatusOK || !strings.Contains(body, "served-from-oauth-token-1") {
-		t.Fatalf("small: status=%d body=%s, want it moved off the evicting account", status, body)
-	}
-	if got := strings.Join(tokens(seen()), ","); got != "oauth-token-0,oauth-token-1" {
-		t.Fatalf("pool saw %s, want the large turn on account 0 and the small one on account 1", got)
 	}
 }
