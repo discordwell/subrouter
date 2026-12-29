@@ -32,7 +32,7 @@ func main() {
 
 func run() error {
 	var (
-		packages = flag.String("package", "", "where to plant: folders of packages with commas between, such as internal/relay")
+		packages = flag.String("package", "", "whose faults to play: folders of packages with commas between, such as internal/relay")
 		out      = flag.String("out", "", "the folder for the planted program, the journals and the answer")
 		part     = flag.String("part", "1/1", "which part of the faults to play here, such as 3/8")
 		minutes  = flag.Float64("minutes", 0, "stop planting after this long. The same command goes on later")
@@ -48,14 +48,14 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if *out == "" || *packages == "" {
+	if *out == "" || *packages == "" && !*answer && *show == "" {
 		return errors.New("name the packages and a folder: -package internal/relay -out ~/plant/relay")
 	}
 	var k, of int
 	if n, err := fmt.Sscanf(*part, "%d/%d", &k, &of); n != 2 || err != nil || k < 1 || k > of {
 		return fmt.Errorf("-part %s: say which of how many, such as 3/8", *part)
 	}
-	l := &lab{root: strings.TrimSpace(root), workers: *workers}
+	l := &lab{root: strings.TrimSpace(root), workers: *workers, world: make(chan bool, 2)}
 	if l.out, err = filepath.Abs(*out); err != nil {
 		return err
 	}
@@ -63,7 +63,9 @@ func run() error {
 		return errors.New("-out: each box has a /tmp of its own and would not see yours, so name a folder elsewhere")
 	}
 	for f := range strings.SplitSeq(*packages, ",") {
-		l.folders = append(l.folders, strings.Trim(strings.TrimPrefix(f, "./"), "/"))
+		if f = strings.Trim(strings.TrimPrefix(f, "./"), "/"); f != "" {
+			l.play = append(l.play, f)
+		}
 	}
 	if err := l.prepare(); err != nil {
 		return err

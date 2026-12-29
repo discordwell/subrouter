@@ -25,12 +25,13 @@ var plantedText []byte
 // A lab is the program with every fault in it, built once, and whoever may see one.
 type lab struct {
 	root, out string
-	folders   []string // where faults are planted
+	folders   []string // where faults are planted: the packages of the program
+	play      []string // of them, those whose faults are played now
 	faults    []*fault
 	tests     []*test
 	named     map[string]*test
 	workers   int
-	world     sync.Mutex // one at a time: it never collects its garbage, and one takes gigabytes
+	world     chan bool // two at a time: each may take gigabytes
 }
 
 func (l *lab) in(name ...string) string {
@@ -48,6 +49,22 @@ func git(root string, args ...string) (string, error) {
 	c.Dir, c.Stderr = root, os.Stderr
 	out, err := c.Output()
 	return string(out), err
+}
+
+// program is the folders of the packages that the program is built from.
+func program(root string) ([]string, error) {
+	all, err := list(root, "-deps", "./cmd/subrouter")
+	if err != nil {
+		return nil, err
+	}
+	var folders []string
+	for _, p := range all {
+		if folder, ok := strings.CutPrefix(p.ImportPath, module+"/"); ok {
+			folders = append(folders, folder)
+		}
+	}
+	slices.Sort(folders)
+	return folders, nil
 }
 
 // whose is the folders of the packages whose tests can come by a fault: those that use a planted package, however far off.
@@ -84,7 +101,6 @@ func (l *lab) prepare() error {
 		return err
 	}
 	sum := sha256.New()
-	fmt.Fprintln(sum, l.folders)
 	sum.Write(plantedText)
 	var names []string
 	for name := range strings.SplitSeq(files, "\x00") {
@@ -97,9 +113,19 @@ func (l *lab) prepare() error {
 		} else if err != nil {
 			return err
 		}
-		fmt.Fprintln(sum, name, len(text))
-		sum.Write(text)
+		if !strings.HasPrefix(name, "ops/") {
+			fmt.Fprintln(sum, name, len(text))
+			sum.Write(text)
+		}
 		names = append(names, name)
+	}
+	if l.folders, err = program(l.root); err != nil {
+		return err
+	}
+	for _, folder := range l.play {
+		if !slices.Contains(l.folders, folder) {
+			return fmt.Errorf("%s is no package that the program is built from", folder)
+		}
 	}
 	if l.faults, err = find(l.root, l.folders); err != nil {
 		return err
@@ -107,10 +133,10 @@ func (l *lab) prepare() error {
 	for _, f := range l.faults {
 		fmt.Fprintln(sum, f.name)
 	}
-	is := fmt.Sprintf("%x %s\n", sum.Sum(nil)[:8], strings.Join(l.folders, ","))
+	is := fmt.Sprintf("%x\n", sum.Sum(nil)[:8])
 	was, err := os.ReadFile(l.in("program"))
 	if err == nil && string(was) != is {
-		return fmt.Errorf("%s holds the answers for another program or other packages: name a new folder", l.out)
+		return fmt.Errorf("%s holds the answers for another program: name a new folder", l.out)
 	}
 	refused, err := os.ReadFile(l.in("refused"))
 	for line := range strings.Lines(string(refused)) {

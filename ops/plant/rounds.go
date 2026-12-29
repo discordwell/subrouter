@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -36,11 +38,13 @@ type round struct {
 	Red     []sight  `json:",omitempty"`
 	Unsure  []sight  `json:",omitempty"` // red once, and not when it was asked again
 	Tests   int      // of packages, that played it
-	Waived  int      // of packages, that meet it and did not play it, since the net sees it or it breaks too much
+	Waived  int      // of packages, that meet it and did not play it, since the net sees it
+	Left    []string `json:",omitempty"` // of packages, that meet it and were not asked, for lack of time or since it breaks too much
 	Net     int      // stories and worlds that played it
 	NetLeft []string `json:",omitempty"` // that meet it and did not, for lack of time
 	Seconds float64
 	Broke   string `json:",omitempty"`
+	Keen    bool   `json:",omitempty"` // it was played early because it decides much
 }
 
 // journal is a file of lines, each written whole, so that a stopped run goes on behind the last.
@@ -227,10 +231,18 @@ func (l *lab) controls(part string) error {
 			work = append(work, t)
 		}
 	}
-	// The long ones first, or the last of them is waited for.
-	slices.SortStableFunc(work, func(a, b *test) int {
-		return cmp.Compare(strings.Index(a.name, "world/"), strings.Index(b.name, "world/")) * -1
+	// Two worlds at most play at a time, so they are dealt out between the others, the first at once.
+	var worlds []*test
+	work = slices.DeleteFunc(work, func(t *test) bool {
+		if strings.HasPrefix(t.name, "world/") {
+			worlds = append(worlds, t)
+			return true
+		}
+		return false
 	})
+	for i, w := range worlds {
+		work = slices.Insert(work, min(i*max(1, len(work)/(len(worlds)+4)), len(work)), w)
+	}
 	if err := each(l.workers, time.Time{}, work, func(t *test) error { return run(t, nil) }); err != nil {
 		return err
 	}
@@ -295,11 +307,13 @@ func (l *lab) shifts() (few []*fault) {
 func (t *test) trusted() bool { return t.reds == 0 && !t.idle && t.runs > 0 }
 
 const (
-	dear   = 15.0 // seconds of the package's own tests for one fault, above which the net goes first
+	dear   = 15.0 // seconds of the package's own tests for one fault, above which the net goes first, and of all others
 	enough = 5    // small tests that see a fault: with more, no one of them decides
 )
 
-// plant plays the faults of this part, in their order, until the time is over or the number is reached.
+// plant plays the faults of this part until the time is over or the number is reached. Two rows of them take turns, so
+// that each gets half of the time. The even one has a fault of each function before it has a second one of any. The keen
+// one begins with those that decide the most for the least time: few tests meet them, and no story.
 func (l *lab) plant(part string, k, of int, until time.Time, most int, netSeconds float64) error {
 	file := l.in("rounds-" + part + ".jsonl")
 	j, err := open(file)
@@ -312,54 +326,95 @@ func (l *lab) plant(part string, k, of int, until time.Time, most int, netSecond
 	}
 	done := map[string]bool{}
 	s := &seers{l: l, saw: map[string]map[string]int{}}
-	real := 0
 	for _, r := range had {
 		done[r.Fault] = true
 		s.learn(r)
-		if !strings.HasSuffix(r.Fault, ":"+shift) {
-			real++
-		}
 	}
-	// A shift after every twentieth fault is the control that goes along: whoever sees it sees what is not there.
-	var order, controls []*fault
+	var even, shifts []*fault
+	keen := map[*fault]float64{}
+	of64 := float64(of)
 	for _, f := range l.faults {
-		if f.doesNotBuild || !slices.ContainsFunc(l.tests, func(t *test) bool { return t.trusted() && t.meets(f) }) {
+		if f.doesNotBuild || !slices.Contains(l.play, f.belongsTo) || done[f.name] || int(chance("part "+f.name)*of64) != k-1 {
+			continue
+		}
+		small, stories, price := 0, 0, 0.3
+		for _, t := range l.tests {
+			switch {
+			case !t.trusted() || !t.meets(f):
+			case t.ofTheNet():
+				stories++
+			default:
+				small++
+				price += t.seconds
+			}
+		}
+		if small+stories == 0 {
 			continue
 		}
 		if f.kind == shift {
-			controls = append(controls, f)
-		} else {
-			order = append(order, f)
+			shifts = append(shifts, f)
+			continue
+		}
+		even = append(even, f)
+		if small > 0 {
+			keen[f] = 1 / float64(small)
+			if stories > 0 {
+				keen[f] /= 4
+				price += netSeconds / 4
+			}
+			keen[f] *= math.Pow(0.8, math.Floor(f.order*4)) / price
 		}
 	}
-	by := func(a, b *fault) int { return cmp.Or(cmp.Compare(a.order, b.order), cmp.Compare(a.name, b.name)) }
-	slices.SortFunc(order, by)
-	slices.SortFunc(controls, by)
-	var mine []*fault
-	for i, f := range order {
-		if i%of == k-1 && !done[f.name] && (most == 0 || real < most) {
-			mine = append(mine, f)
-			real++
-		}
-		if c := i / 20; i%20 == 19 && c < len(controls) && c%of == k-1 && !done[controls[c].name] {
-			mine = append(mine, controls[c])
-		}
-	}
-	say("%d faults can be met by somebody, and %d are to be played here", len(order), len(mine))
-	var played atomic.Int64
-	last := time.Now()
+	slices.SortFunc(even, func(a, b *fault) int { return cmp.Or(cmp.Compare(a.order, b.order), cmp.Compare(a.name, b.name)) })
+	slices.SortFunc(shifts, func(a, b *fault) int { return cmp.Compare(chance(a.name), chance(b.name)) })
+	keenest := slices.SortedFunc(maps.Keys(keen), func(a, b *fault) int { return cmp.Or(cmp.Compare(keen[b], keen[a]), cmp.Compare(a.name, b.name)) })
+	say("%d faults to play here that somebody meets", len(even))
 	var mu sync.Mutex
-	return each(l.workers, until, mine, func(f *fault) error {
+	spent, given := [2]float64{}, 0
+	next := func() (f *fault, row int) {
+		mu.Lock()
+		defer mu.Unlock()
+		if most > 0 && given >= most {
+			return nil, 0
+		}
+		given++
+		if given%25 == 0 && len(shifts) > 0 { // a control that goes along: whoever sees it sees what is not there
+			f, shifts = shifts[0], shifts[1:]
+			return f, 0
+		}
+		if spent[1] < spent[0] {
+			row = 1
+		}
+		rows := [2]*[]*fault{&even, &keenest}
+		for _, row := range []int{row, 1 - row} {
+			for len(*rows[row]) > 0 {
+				f, *rows[row] = (*rows[row])[0], (*rows[row])[1:]
+				if !done[f.name] {
+					done[f.name] = true
+					return f, row
+				}
+			}
+		}
+		return nil, 0
+	}
+	played, last := 0, time.Now()
+	return each(l.workers, until, make([]bool, len(even)+len(shifts)), func(bool) error {
+		f, row := next()
+		if f == nil {
+			return nil
+		}
 		r, err := l.round(f, s, netSeconds)
 		if err != nil {
 			return fmt.Errorf("%s: %w", f.name, err)
 		}
+		r.Keen = row == 1
 		s.learn(r)
-		n := played.Add(1)
 		mu.Lock()
+		played++
+		spent[row] += r.Seconds
 		if time.Since(last) > time.Minute {
 			last = time.Now()
-			say("%d of %d", n, len(mine))
+			say("%d played, %d evenly spread and %d keen ones to go", played, len(even), len(keenest))
 		}
 		mu.Unlock()
 		return j.write(r)
@@ -459,7 +514,7 @@ func (l *lab) round(f *fault, s *seers, netSeconds float64) (round, error) {
 			for _, t := range tests {
 				got, ok := results[t]
 				if !ok {
-					r.Waived++
+					r.Left = append(r.Left, t.name)
 					r.Broke = "too many tests ended the program"
 					continue
 				}
@@ -492,9 +547,20 @@ func (l *lab) round(f *fault, s *seers, netSeconds float64) (round, error) {
 		}
 	} else {
 		if !quick {
-			far = append(far, near...)
+			if err := ask(near); err != nil {
+				return r, err
+			}
 		}
-		if err := ask(far); err != nil {
+		slices.SortStableFunc(far, func(a, b *test) int { return cmp.Compare(a.seconds, b.seconds) })
+		in, price := 0, 0.0
+		for in < len(far) && price+far[in].seconds < dear {
+			price += far[in].seconds
+			in++
+		}
+		for _, t := range far[in:] {
+			r.Left = append(r.Left, t.name)
+		}
+		if err := ask(far[:in]); err != nil {
 			return r, err
 		}
 		if n := len(r.Red); n > 0 && n <= enough { // each of them may decide, so each is asked again, alone
