@@ -170,7 +170,7 @@ func writeLoginFile(dir string, credential *CredentialInfo) error {
 	if err != nil {
 		return err
 	}
-	return writePrivateFileAtomic(loginPath(dir), body)
+	return WritePrivateFileAtomic(loginPath(dir), body)
 }
 
 // deleteItems deletes the Keychain item under each spelling of the folder.
@@ -475,7 +475,7 @@ func (s Store) importInto(ctx context.Context, folder, name string, credential C
 			maps.Copy(beside, credential.beside)
 			credential.beside = beside
 		}
-		return s.changeProfiles(ctx, "import profile", func(data *profilesFile) error {
+		return s.changeProfiles(ctx, func(data *profilesFile) error {
 			if importedFolder(*data, name) != folder {
 				return errors.New("the list of Claude logins changed")
 			}
@@ -516,12 +516,10 @@ func (s Store) importInto(ctx context.Context, folder, name string, credential C
 // UpsertCredentialProfile stores a tenant's uploaded login.
 func (s Store) UpsertCredentialProfile(name string, credential CredentialInfo) (Profile, error) {
 	name = strings.TrimSpace(name)
-	importErr := s.ImportProfileCredential(name, credential)
-	if importErr != nil && !profileRegistryWriteCommitted(importErr) {
-		return Profile{}, importErr
+	if err := s.ImportProfileCredential(name, credential); err != nil {
+		return Profile{}, err
 	}
-	profile, err := s.Profile(name)
-	return profile, errors.Join(importErr, err)
+	return s.Profile(name)
 }
 
 func importedFolder(data profilesFile, name string) string {
@@ -594,7 +592,7 @@ func (s Store) removeHeldProfile(ctx context.Context, name string) (removed bool
 			return false, fsutil.WithoutPath(err)
 		}
 	}
-	err = s.changeProfiles(ctx, "remove profile", func(data *profilesFile) error {
+	err = s.changeProfiles(ctx, func(data *profilesFile) error {
 		delete(data.Profiles, name)
 		if data.Active == name {
 			data.Active = ""
@@ -605,7 +603,7 @@ func (s Store) removeHeldProfile(ctx context.Context, name string) (removed bool
 		}
 		return nil
 	})
-	if err != nil && !profileRegistryWriteCommitted(err) {
+	if err != nil {
 		return false, err
 	}
 	for _, folder := range folders {
@@ -636,7 +634,7 @@ var errListUnchanged = errors.New("the list of Claude logins stays as it is")
 
 // changeProfiles is the one place that changes the list. It reads it under the
 // same lock, so a change that another process has just made stays.
-func (s Store) changeProfiles(ctx context.Context, operation string, change func(*profilesFile) error) error {
+func (s Store) changeProfiles(ctx context.Context, change func(*profilesFile) error) error {
 	lock, err := s.lockList(ctx)
 	if err != nil {
 		return err
@@ -651,7 +649,7 @@ func (s Store) changeProfiles(ctx context.Context, operation string, change func
 	} else if err != nil {
 		return err
 	}
-	return reportCommittedProfileRegistryWrite(operation, s.writeProfiles(data))
+	return s.writeProfiles(data)
 }
 
 // SettleProfiles brings the list and its copy in line at the daemon's start.

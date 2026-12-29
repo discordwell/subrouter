@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -381,15 +380,6 @@ func (s Server) installAccountMutation(
 	}
 	mutationErr := mutate()
 	loaded, accountGeneration, reloadErr := s.AccountRef.ReloadSnapshot()
-	if reloadErr == nil && errors.Is(mutationErr, agentclaude.ErrProfileRegistryWriteCommitted) {
-		for _, account := range loaded {
-			if account.ID == accountID {
-				slog.Warn("accepting committed Claude account mutation after exact snapshot verification", "account", accountID, "error", mutationErr)
-				mutationErr = nil
-				break
-			}
-		}
-	}
 	if reloadErr == nil {
 		if s.SchedulerRef != nil {
 			s.SchedulerRef.AdvanceAccountGenerationWithAccounts(accountGeneration, SchedulerAccounts(loaded))

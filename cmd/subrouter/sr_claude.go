@@ -1808,7 +1808,7 @@ func (r claudeRunner) addOAuth(ctx context.Context, name string) error {
 			store = func() error { return r.store.ImportProfileCredential(profileName, *credential) }
 		}
 		err := store()
-		return err == nil || errors.Is(err, claude.ErrProfileRegistryWriteCommitted), err
+		return err == nil, err
 	})
 	switch {
 	case err != nil && stored:

@@ -600,7 +600,7 @@ func (r srRunner) failedMarkedMove(ctx context.Context, store agentclaude.Store,
 	if err == nil {
 		err = store.ClearProfileMoving(name)
 	}
-	if err != nil && !errors.Is(err, agentclaude.ErrProfileRegistryWriteCommitted) {
+	if err != nil {
 		return fmt.Errorf("%s -- local copy KEPT: %w; its mark could not be cleared (%v), so %s", what, cause, err, r.stillMarked(name, server))
 	}
 	return fmt.Errorf("%s -- local copy KEPT: %w; %s, so it serves here again", what, cause, why)
@@ -651,11 +651,6 @@ func (r srRunner) removeMovedProfile(ctx context.Context, store agentclaude.Stor
 	err := publish()
 	if err == nil {
 		removed, err = store.RemoveProfileIfCredentialContext(removeCtx, name, uploaded)
-		// As publishAccountDiskMutation reads it: a registry rename that is
-		// visible but not yet durable is a removal.
-		if removed && errors.Is(err, agentclaude.ErrProfileRegistryWriteCommitted) {
-			err = nil
-		}
 	}
 	if errors.Is(err, agentclaude.ErrProfileCredentialReplaced) {
 		return err

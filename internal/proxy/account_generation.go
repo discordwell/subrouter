@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
@@ -153,10 +152,7 @@ func publishAccountDiskMutation(
 		if err := publish(storeDir); err != nil {
 			return err
 		}
-		committed, err := mutate()
-		if committed && errors.Is(err, agentclaude.ErrProfileRegistryWriteCommitted) {
-			return nil
-		}
+		_, err := mutate()
 		return err
 	})
 }

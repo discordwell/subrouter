@@ -77,9 +77,6 @@ type Store struct {
 	// Subrouter does not duplicate trajectories once per profile. Server-side
 	// stores leave it empty because they never launch Claude Code.
 	SharedStateDir string
-	// syncDirectoryForTest injects registry directory-sync failures. Production
-	// stores leave it nil (fsutil.SyncDir).
-	syncDirectoryForTest func(string) error
 }
 
 type Profile struct {
@@ -125,7 +122,7 @@ func (s Store) ClearProfileMoving(name string) error {
 }
 
 func (s Store) setProfileMoving(name, server, place string) error {
-	return s.updateProfile("mark profile moving", name, func(profile *Profile) bool {
+	return s.updateProfile(name, func(profile *Profile) bool {
 		if profile.MovingTo == server {
 			return false
 		}
@@ -139,7 +136,7 @@ func (s Store) setProfileMoving(name, server, place string) error {
 
 // MarkProfileSupersedes records servers in the profile's Supersedes.
 func (s Store) MarkProfileSupersedes(name string, servers ...string) error {
-	return s.updateProfile("mark profile superseding", name, func(profile *Profile) bool {
+	return s.updateProfile(name, func(profile *Profile) bool {
 		known := len(profile.Supersedes)
 		for _, server := range servers {
 			if !slices.Contains(profile.Supersedes, server) {
@@ -152,8 +149,8 @@ func (s Store) MarkProfileSupersedes(name string, servers ...string) error {
 
 // updateProfile writes the registry when change reports that it changed the
 // profile.
-func (s Store) updateProfile(operation, name string, change func(*Profile) bool) error {
-	return s.changeProfiles(context.Background(), operation, func(data *profilesFile) error {
+func (s Store) updateProfile(name string, change func(*Profile) bool) error {
+	return s.changeProfiles(context.Background(), func(data *profilesFile) error {
 		profile, ok := data.Profiles[name]
 		if !ok {
 			return fmt.Errorf("no Claude profile named %q", name)
@@ -198,33 +195,6 @@ type CredentialInfo struct {
 	// What else the file holds: Claude Code's other fields of the login, and
 	// what it keeps beside it, such as its sign-ins to MCP servers.
 	more, beside map[string]json.RawMessage
-}
-
-// ErrProfileRegistryWriteCommitted means the registry rename is already
-// visible but syncing its containing directory failed, so callers must not
-// roll the visible mutation back as though the write never happened.
-var ErrProfileRegistryWriteCommitted = errors.New("Claude profile registry write committed with uncertain durability")
-
-type profileRegistryWriteCommittedError struct{ cause error }
-
-func (e *profileRegistryWriteCommittedError) Error() string {
-	return fmt.Sprintf("%v: %v", ErrProfileRegistryWriteCommitted, e.cause)
-}
-
-func (e *profileRegistryWriteCommittedError) Unwrap() []error {
-	return []error{ErrProfileRegistryWriteCommitted, e.cause}
-}
-
-func profileRegistryWriteCommitted(err error) bool {
-	return errors.Is(err, ErrProfileRegistryWriteCommitted)
-}
-
-func reportCommittedProfileRegistryWrite(operation string, err error) error {
-	if !profileRegistryWriteCommitted(err) {
-		return err
-	}
-	slog.Warn("Claude profile registry mutation is visible but directory durability is uncertain", "operation", operation, "error", err)
-	return err
 }
 
 // PlanType returns the subscription label explicitly carried by a Claude
@@ -736,7 +706,7 @@ func (s Store) ActiveProfile() string {
 }
 
 func (s Store) SetActiveProfile(name string) error {
-	return s.changeProfiles(context.Background(), "set active profile", func(data *profilesFile) error {
+	return s.changeProfiles(context.Background(), func(data *profilesFile) error {
 		profile, ok := data.Profiles[name]
 		if !ok {
 			return fmt.Errorf("profile %q not found", name)
@@ -752,7 +722,7 @@ func (s Store) CreateProfile(name string) (instancePath string, err error) {
 	if err := ValidateProfileNameAllowEmail(name); err != nil {
 		return "", err
 	}
-	err = s.changeProfiles(context.Background(), "create profile", func(data *profilesFile) error {
+	err = s.changeProfiles(context.Background(), func(data *profilesFile) error {
 		if _, ok := data.Profiles[name]; ok {
 			return fmt.Errorf("profile %q already exists", name)
 		}
@@ -801,7 +771,7 @@ func (s Store) RegisterProfile(name, dir string) error {
 	if !safeProfileDir(dir) {
 		return errors.New("Claude profile directory is invalid")
 	}
-	return s.changeProfiles(context.Background(), "register profile", func(data *profilesFile) error {
+	return s.changeProfiles(context.Background(), func(data *profilesFile) error {
 		if err := s.ensureClaudeProfileInstanceDirAvailable(*data, name, dir); err != nil {
 			return err
 		}
@@ -843,7 +813,7 @@ func (s Store) RenameProfile(oldName, newName string) error {
 	if err := ValidateProfileNameAllowEmail(newName); err != nil {
 		return err
 	}
-	return s.changeProfiles(context.Background(), "rename profile", func(data *profilesFile) error {
+	return s.changeProfiles(context.Background(), func(data *profilesFile) error {
 		profile, ok := data.Profiles[oldName]
 		if !ok {
 			return fmt.Errorf("no Claude profile named %q", oldName)
@@ -1017,14 +987,18 @@ func (s Store) writeProfiles(data profilesFile) error {
 		return err
 	}
 	body = append(body, '\n')
-	if err := writePrivateFileAtomic(s.lastProfilesPath(), body); err != nil {
+	if err := WritePrivateFileAtomic(s.lastProfilesPath(), body); err != nil {
 		return err
 	}
-	committed, err := writePrivateFileAtomicWithDirectorySync(s.ProfilesPath(), body, s.syncDirectoryForTest)
-	if committed && err != nil {
-		return &profileRegistryWriteCommittedError{cause: err}
+	if err := fsutil.ReplaceFile(s.ProfilesPath(), body, 0o600); err != nil {
+		return err
 	}
-	return err
+	// The list is written. A folder that cannot be flushed is no reason to tell a
+	// caller that it is not, who would then report a stored login as lost.
+	if err := fsutil.SyncDir(s.Dir); err != nil {
+		slog.Warn("the list of Claude logins is written, and might not outlive a power cut", "error", err)
+	}
+	return nil
 }
 
 func safeProfileDir(dir string) bool {
@@ -1129,25 +1103,10 @@ func profileInstancePhysicalIdentity(path string) (string, error) {
 // config writers in cmd/subrouter (Claude Code's settings.json and
 // .claude.json) need the same crash-safety as the credential files here.
 func WritePrivateFileAtomic(path string, body []byte) error {
-	return writePrivateFileAtomic(path, body)
-}
-
-func writePrivateFileAtomic(path string, body []byte) error {
-	_, err := writePrivateFileAtomicWithDirectorySync(path, body, nil)
-	return err
-}
-
-func writePrivateFileAtomicWithDirectorySync(path string, body []byte, syncDirectory func(string) error) (committed bool, err error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return false, err
+		return err
 	}
-	if err := fsutil.ReplaceFile(path, body, 0o600); err != nil {
-		return false, err
-	}
-	if syncDirectory == nil {
-		syncDirectory = fsutil.SyncDir
-	}
-	return true, syncDirectory(filepath.Dir(path))
+	return fsutil.WriteFileAtomic(path, body, 0o600)
 }
 
 func (s Store) initInstanceDir(instancePath string) error {
@@ -1404,7 +1363,7 @@ func (s Store) syncMCPServers(instancePath string) error {
 		return nil
 	}
 	out = append(out, '\n')
-	return writePrivateFileAtomic(instanceJSON, out)
+	return WritePrivateFileAtomic(instanceJSON, out)
 }
 
 func ValidateProfileName(name string) error {
