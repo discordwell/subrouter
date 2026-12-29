@@ -36,7 +36,7 @@ func (p *openAIPages) RoundTrip(req *http.Request) (*http.Response, error) {
 	used, slow := p.used[email], p.slow[email]
 	p.mu.Unlock()
 	answer := &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: http.Header{"Content-Type": {"application/json"}}, Request: req,
-		Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"plan_type":"plus","rate_limit":{"allowed":true,"limit_reached":%v,"primary_window":{"used_percent":%v,"limit_window_seconds":604800,"reset_after_seconds":300000,"reset_at":%d}}}`,
+		Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"plan_type":"plus","rate_limit_reset_credits":{"available_count":3},"rate_limit":{"allowed":true,"limit_reached":%v,"primary_window":{"used_percent":%v,"limit_window_seconds":604800,"reset_after_seconds":300000,"reset_at":%d}}}`,
 			used >= 100, used, time.Now().Add(300000*time.Second).Unix())))}
 	time.Sleep(slow)
 	if used < 0 {
@@ -71,6 +71,29 @@ func (s Server) usagePage(t *testing.T, question string) map[string]AccountUsage
 		out[row.ID] = row
 	}
 	return out
+}
+
+// An update a minute after a reading asks nobody anew, and the page still has the plan and the
+// saved resets, which came with that reading.
+func TestTheNextWorkerShowsAllThatTheLastReadingSaid(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const a = "a@example.com"
+		pages := &openAIPages{used: map[string]float64{a: 40}}
+		s := codexDaemon(t, pages)
+		before := s.usagePage(t, "")[a]
+		time.Sleep(time.Minute)
+		next := s
+		next.AccountRef = NewAccountRef(s.AccountRef.store, storedPoolAccounts(t, s.AccountRef.store), &http.Client{Transport: pages})
+		next.AccountRef.claudeStore = s.AccountRef.claudeStore
+		pages.set(a, -1)
+		for range 2 { // what the worker before it saved, and the first round of its own
+			row := next.usagePage(t, "")[a]
+			if row.PlanType != "plus" || row.ComplimentaryReset == nil || *row.ComplimentaryReset.Remaining != 3 || !row.UsageFetchedAt.Equal(before.UsageFetchedAt) {
+				t.Fatalf("after the update: plan %q, resets %+v, read at %s; before it plus, 3 and %s", row.PlanType, row.ComplimentaryReset, row.UsageFetchedAt, before.UsageFetchedAt)
+			}
+			time.Sleep(usageStatusCacheTTL + time.Second)
+		}
+	})
 }
 
 // Whoever presses refresh while a provider's page fails sees when the figures are from, and

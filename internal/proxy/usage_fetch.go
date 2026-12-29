@@ -190,7 +190,6 @@ func (r *AccountRef) fetchCodexPage(ctx context.Context, client *http.Client, ac
 // window cache does not keep. at is when that answer was asked for.
 type usageBeside struct {
 	at      time.Time
-	of      string // the provider's own id of the account: a login to another one shares nothing
 	plan    string
 	credits *accounts.CreditsInfo
 	reset   *accounts.ComplimentaryResetInfo
@@ -198,10 +197,9 @@ type usageBeside struct {
 
 func (r *AccountRef) keepUsageBeside(account accounts.Account, said usageBeside) {
 	key := account.ID + "\x00" + string(accountProviderOrCodex(account))
-	said.of = account.AccountID
 	r.usageWindowsMu.Lock()
 	defer r.usageWindowsMu.Unlock()
-	if known := r.usageBesides[key]; known.of == said.of && known.at.After(said.at) {
+	if r.usageBesides[key].at.After(said.at) {
 		return
 	}
 	if r.usageBesides == nil {
@@ -214,7 +212,7 @@ func (r *AccountRef) keepUsageBeside(account accounts.Account, said usageBeside)
 func (r *AccountRef) showUsageBeside(row *AccountUsageStatus, account accounts.Account) {
 	r.usageWindowsMu.Lock()
 	defer r.usageWindowsMu.Unlock()
-	if said, ok := r.usageBesides[account.ID+"\x00"+string(accountProviderOrCodex(account))]; ok && said.of == account.AccountID {
+	if said, ok := r.usageBesides[account.ID+"\x00"+string(accountProviderOrCodex(account))]; ok {
 		row.PlanType, row.Credits, row.ComplimentaryReset = said.plan, said.credits, said.reset
 	}
 }
