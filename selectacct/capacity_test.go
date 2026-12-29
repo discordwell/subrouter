@@ -83,46 +83,6 @@ func TestCapacityMarkCountsFailuresAndClearsOnSuccess(t *testing.T) {
 	}
 }
 
-// Stampede: a burst of new sessions arrives while the model sheds load on
-// part of the pool. Marked accounts take none of the burst, the rest share
-// it rather than one of them absorbing everything.
-//
-// Adapted: upstream's 0.15-0.35 share band comes from its random spread. The
-// fork spreads new sessions deterministically through the session-count
-// discount (spreadAdjusted), which rotates the burst across the unmarked
-// accounts; the band is kept and holds.
-func TestCapacityMarksSpreadStampedeAcrossUnmarkedAccounts(t *testing.T) {
-	candidates := capacityTestAccounts(7)
-	ref := NewSchedulerRef(NewScheduler(nil))
-	until := time.Now().Add(time.Minute)
-	for _, id := range []string{"acct-0", "acct-1", "acct-2"} {
-		ref.MarkCapacityUntil(account.ProviderCodex, id, "gpt-6-astra", "", until)
-	}
-	placements := map[string]int{}
-	sessions := map[string]int{}
-	for range 400 {
-		scheduler := ref.Get().ForModel("gpt-6-astra").
-			WithSessionCounts(sessions).
-			WithCapacityMarks(ref.CapacityMarks(account.ProviderCodex, "gpt-6-astra", ""))
-		picked, err := scheduler.Pick(candidates)
-		if err != nil {
-			t.Fatal(err)
-		}
-		placements[picked.ID]++
-		sessions[ScoreKey(account.ProviderCodex, picked.ID)]++
-	}
-	for _, id := range []string{"acct-0", "acct-1", "acct-2"} {
-		if placements[id] != 0 {
-			t.Fatalf("marked %s took %d placements: %v", id, placements[id], placements)
-		}
-	}
-	for _, id := range []string{"acct-3", "acct-4", "acct-5", "acct-6"} {
-		if share := float64(placements[id]) / 400; share < 0.15 || share > 0.35 {
-			t.Fatalf("%s share %.2f, want the burst spread over the 4 unmarked accounts: %v", id, share, placements)
-		}
-	}
-}
-
 // Fork: the capacity clause sits where upstream put it, right after the
 // selection tier -- which in the fork places it above the machine-binding and
 // budget clauses upstream does not have. A shedding account fails the

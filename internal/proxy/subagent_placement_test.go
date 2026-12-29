@@ -35,19 +35,16 @@ const (
 	subagentMessage = "claude subagent placed on its own"
 )
 
-// subagentScore is one local Claude account: its Fable and Opus pools and its
-// account-wide windows (which Haiku and Sonnet rank on) at the given headroom.
-func subagentScore(id string, fable, opus, wide float64) selectacct.Score {
-	pool := func(headroom float64) selectacct.Score {
-		return selectacct.Score{AccountID: id, Provider: accounts.ProviderClaude, Headroom: headroom, ShortHeadroom: headroom}
-	}
-	return selectacct.Score{
-		AccountID: id, Provider: accounts.ProviderClaude, Fresh: true, Headroom: wide, ShortHeadroom: wide,
-		ModelScores: map[string]selectacct.Score{
-			selectacct.ModelKey(agentclaude.FableFeature): pool(fable),
-			selectacct.ModelKey(agentclaude.OpusFeature):  pool(opus),
-		},
-	}
+// subagentScore is one local Claude account with most of its week, which rolls in so many
+// hours, and fable of its Fable meter: Opus and Haiku go where the week is lost first, and
+// Fable where that is so among those that have some.
+func subagentScore(id string, fable float64, rolls int) selectacct.Score {
+	score := claudeScore(id, 0.9, 0.9)
+	score.Fresh, score.WeeklyResetAt = true, time.Now().Add(time.Duration(rolls)*time.Hour)
+	pool := score
+	pool.Headroom, pool.WeeklyHeadroom = fable, fable
+	score.ModelScores = map[string]selectacct.Score{selectacct.ModelKey(agentclaude.FableFeature): pool}
+	return score
 }
 
 // subagentLaptop is a daemon with local Claude accounts and no peer. Its
@@ -103,7 +100,14 @@ func newSubagentLaptop(t *testing.T, scores ...selectacct.Score) *subagentLaptop
 		MaxBodyBytes: 1 << 20,
 		Logger:       slog.New(slog.NewJSONHandler(laptop.logs, nil)),
 	}
+	readAs(t, &laptop.server, scores)
 	return laptop
+}
+
+// reads has the daemon read its accounts anew.
+func (l *subagentLaptop) reads(scores ...selectacct.Score) {
+	l.server.SchedulerRef.Set(selectacct.NewScheduler(scores))
+	l.server.AccountRef.lastGoodUsage = readingsOf(scores)
 }
 
 func (l *subagentLaptop) upstreamTurns() []string {
@@ -168,10 +172,10 @@ func requireNoSubagentPlacedLine(t *testing.T, logs string) {
 	}
 }
 
-// fableOpusLaptop: one has Fable left and little Opus, two the reverse. A
-// Fable ranking prefers one, an Opus ranking two.
+// fableOpusLaptop: two loses its week first, so Opus goes there, and has no Fable left, so
+// that goes to one.
 func fableOpusLaptop(t *testing.T) *subagentLaptop {
-	return newSubagentLaptop(t, subagentScore("one", 0.9, 0.2, 1), subagentScore("two", 0.2, 0.9, 1))
+	return newSubagentLaptop(t, subagentScore("one", 0.9, 100), subagentScore("two", 0, 30))
 }
 
 // A Fable session pinned locally: its Opus subagent is served on the account
@@ -247,7 +251,7 @@ func subagentSessionRows(t *testing.T, server Server, sessionID string) []map[st
 // it starts, and each keeps its own account on its next turn. When the first
 // one's pin goes cold, its next turn is ranked again like any cold session.
 func TestTwoSubagentsOfOneSessionArePlacedIndependently(t *testing.T) {
-	laptop := newSubagentLaptop(t, subagentScore("one", 0.9, 0.2, 1), subagentScore("two", 0.2, 0.9, 1), subagentScore("three", 0.2, 0.1, 1))
+	laptop := newSubagentLaptop(t, subagentScore("one", 0.9, 100), subagentScore("two", 0, 30), subagentScore("three", 0, 110))
 	front := newProxyTestServer(t, laptop.server.Handler())
 	if got := subagentTurn(t, front.URL, subagentParent, subagentFable, ""); got != "one" {
 		t.Fatalf("calibration: main thread served by %q, want one", got)
@@ -255,10 +259,8 @@ func TestTwoSubagentsOfOneSessionArePlacedIndependently(t *testing.T) {
 	if got := subagentTurn(t, front.URL, subagentParent, subagentOpus, subagentAgentA); got != "two" {
 		t.Fatalf("subagent A served by %q, want two", got)
 	}
-	// Three now has the most Opus left.
-	laptop.server.SchedulerRef.Set(selectacct.NewScheduler([]selectacct.Score{
-		subagentScore("one", 0.9, 0.2, 1), subagentScore("two", 0.2, 0.3, 1), subagentScore("three", 0.2, 0.9, 1),
-	}))
+	// Three now loses its week first.
+	laptop.reads(subagentScore("one", 0.9, 100), subagentScore("two", 0, 90), subagentScore("three", 0, 30))
 	for _, step := range []struct{ agent, want string }{
 		{subagentAgentB, "three"}, {subagentAgentA, "two"}, {subagentAgentB, "three"},
 	} {
@@ -291,10 +293,8 @@ func TestASameModelSubagentIsPlacedOnItsOwn(t *testing.T) {
 	if got := subagentTurn(t, front.URL, subagentParent, subagentFable, ""); got != "one" {
 		t.Fatalf("calibration: main thread served by %q, want one", got)
 	}
-	// Two has the most Fable now, so that is where a new session goes.
-	laptop.server.SchedulerRef.Set(selectacct.NewScheduler([]selectacct.Score{
-		subagentScore("one", 0.3, 0.2, 1), subagentScore("two", 0.9, 0.9, 1),
-	}))
+	// Two has Fable again and loses its week first, so that is where a new session goes.
+	laptop.reads(subagentScore("one", 0.3, 100), subagentScore("two", 0.9, 30))
 	if got := subagentTurn(t, front.URL, subagentParent, subagentFable, subagentAgentA); got != "two" {
 		t.Fatalf("a Fable subagent of a Fable session was served by %q, want two", got)
 	}
@@ -312,9 +312,7 @@ func TestAForkRidesOnItsSession(t *testing.T) {
 	if got := subagentTurn(t, front.URL, subagentParent, subagentFable, ""); got != "one" {
 		t.Fatalf("calibration: main thread served by %q, want one", got)
 	}
-	laptop.server.SchedulerRef.Set(selectacct.NewScheduler([]selectacct.Score{
-		subagentScore("one", 0.3, 0.2, 1), subagentScore("two", 0.9, 0.9, 1),
-	}))
+	laptop.reads(subagentScore("one", 0.3, 100), subagentScore("two", 0.9, 30))
 	got := subagentKindTurnAt(front.URL, subagentParent, subagentFable, subagentAgentA, "fork")
 	if got.err != nil || got.status != http.StatusOK || got.servedBy != "one" {
 		t.Fatalf("a fork was answered %d by %q (%v), want one", got.status, got.servedBy, got.err)
@@ -389,7 +387,7 @@ func TestAFableSubagentOfAnOpusSessionGetsRealFableLocally(t *testing.T) {
 // session's would; §71's rewrite, which keeps a session on its account as
 // Opus, is for a subagent riding on its session.
 func TestAPlacedFableSubagentWhoseFableIsSpentMovesAsFable(t *testing.T) {
-	laptop := newSubagentLaptop(t, subagentScore("one", 0, 0.9, 1), subagentScore("two", 0.9, 0.9, 1), subagentScore("three", 0.5, 0.9, 1))
+	laptop := newSubagentLaptop(t, subagentScore("one", 0, 30), subagentScore("two", 0.9, 30), subagentScore("three", 0.5, 50))
 	if _, err := laptop.store.Put("claude", subagentParent, "one", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -401,9 +399,7 @@ func TestAPlacedFableSubagentWhoseFableIsSpentMovesAsFable(t *testing.T) {
 	if got := subagentTurn(t, front.URL, subagentParent, subagentFable, subagentAgentA); got != "two" {
 		t.Fatalf("calibration: the Fable subagent was served by %q, want two", got)
 	}
-	laptop.server.SchedulerRef.Set(selectacct.NewScheduler([]selectacct.Score{
-		subagentScore("one", 0, 0.9, 1), subagentScore("two", 0, 0.9, 1), subagentScore("three", 0.5, 0.9, 1),
-	}))
+	laptop.reads(subagentScore("one", 0, 30), subagentScore("two", 0, 30), subagentScore("three", 0.5, 50))
 	if got := subagentTurn(t, front.URL, subagentParent, subagentFable, subagentAgentA); got != "three" {
 		t.Fatalf("the placed subagent, its Fable spent, was served by %q (upstream saw %v), want three as Fable", got, laptop.upstreamTurns())
 	}
@@ -419,7 +415,7 @@ func TestAPlacedFableSubagentWhoseFableIsSpentMovesAsFable(t *testing.T) {
 // own, ranked on the other pool: the account-wide windows (PATCHES §130). The
 // placement line names the pool.
 func TestAHaikuSubagentIsPlacedOnTheAccountWideWindows(t *testing.T) {
-	laptop := newSubagentLaptop(t, subagentScore("one", 0.9, 0.9, 0.3), subagentScore("two", 0.2, 0.2, 0.9))
+	laptop := fableOpusLaptop(t)
 	front := newProxyTestServer(t, laptop.server.Handler())
 	if got := subagentTurn(t, front.URL, subagentParent, subagentFable, ""); got != "one" {
 		t.Fatalf("calibration: main thread served by %q, want one", got)

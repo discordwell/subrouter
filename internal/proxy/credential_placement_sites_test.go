@@ -59,6 +59,10 @@ func newPlacementRig(t *testing.T, names []string, scores ...selectacct.Score) p
 	if err != nil {
 		t.Fatal(err)
 	}
+	for i := range scores { // the first is lost first
+		scores[i].WeeklyResetAt = time.Now().Add(time.Duration(30+20*i) * time.Hour)
+	}
+	ref.lastGoodUsage = readingsOf(scores)
 	active := NewActiveSessions()
 	server := Server{
 		ClaudeUpstream: mustURL(t, upstream.URL),

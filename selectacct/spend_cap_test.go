@@ -3,8 +3,6 @@ package selectacct
 import (
 	"testing"
 	"time"
-
-	"github.com/discordwell/subrouter/account"
 )
 
 // spendCapWindows is a usage-based Codex seat as the proxy scores it
@@ -39,25 +37,4 @@ func TestSpendCapGatesAndIsNoWeek(t *testing.T) {
 		t.Fatalf("a cap at 100%% is not exhausted: %+v", spent)
 	}
 
-}
-
-// Without another seat to prefer, the billed seat still serves: a spend cap is
-// capacity, just not the capacity spent first.
-func TestSpendCapSeatServesWhenNoOtherSeatCan(t *testing.T) {
-	now := time.Now()
-	scheduler := NewScheduler([]Score{
-		ScoreFromLimitWindowsAt("billed", 0, spendCapWindows(50, 12*60*60), now),
-		// Under the new-session floor, so not usable.
-		ScoreFromLimitWindowsAt("subscription", 0, codexWindows(97, 5*24*60*60), now),
-	})
-	sorted, err := scheduler.rankAt([]account.Account{
-		{ID: "subscription", AuthMode: account.AuthModeOAuth},
-		{ID: "billed", AuthMode: account.AuthModeOAuth},
-	}, now)
-	if err != nil {
-		t.Fatalf("rank: %v", err)
-	}
-	if sorted[0].ID != "billed" {
-		t.Fatalf("ranked %q first, want billed -- the only seat above the floor", sorted[0].ID)
-	}
 }

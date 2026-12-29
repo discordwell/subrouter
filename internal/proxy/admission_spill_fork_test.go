@@ -50,6 +50,7 @@ func newAdmissionSpillFixtureScored(t *testing.T, ids []string, windows map[stri
 		MaxBodyBytes:    1 << 20,
 		admission:       f.control,
 	}
+	readAs(t, &f.server, scores)
 	f.handler = f.server.Handler()
 	return f
 }
@@ -102,7 +103,7 @@ func TestAdmissionSpillDuringAPendingMoveCommitsToTheServingAccount(t *testing.T
 	now := time.Now()
 	windows := map[string][]accounts.UsageWindow{
 		"spent@example.com": {fiveHour(100, now.Add(2*time.Hour)), sevenDay(40, now.Add(72*time.Hour))},
-		"best@example.com":  {fiveHour(10, now.Add(2*time.Hour)), sevenDay(10, now.Add(72*time.Hour))},
+		"best@example.com":  {fiveHour(10, now.Add(2*time.Hour)), sevenDay(10, now.Add(50*time.Hour))},
 		"c@example.com":     {fiveHour(10, now.Add(2*time.Hour)), sevenDay(60, now.Add(72*time.Hour))},
 		"d@example.com":     {fiveHour(10, now.Add(2*time.Hour)), sevenDay(60, now.Add(72*time.Hour))},
 	}

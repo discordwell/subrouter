@@ -35,6 +35,11 @@ func hotCodexFixture(t *testing.T, hot selectacct.Score) (Server, *ActiveSession
 	}
 	active := NewActiveSessions()
 	hot.AccountID, hot.Provider, hot.Fresh = "hot", accounts.ProviderCodex, true
+	scores := []selectacct.Score{hot, {
+		AccountID: "cool", Provider: accounts.ProviderCodex, Fresh: true,
+		Headroom: 0.9, ShortHeadroom: 0.9, WeeklyHeadroom: 0.9, WeeklyRemaining: 0.9,
+		WeeklyResetAt: time.Now().Add(100 * time.Hour),
+	}}
 	server := Server{
 		Accounts: []accounts.Account{
 			{ID: "hot", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "hot-token"},
@@ -42,13 +47,10 @@ func hotCodexFixture(t *testing.T, hot selectacct.Score) (Server, *ActiveSession
 		},
 		Sessions:       store,
 		ActiveSessions: active,
-		Scheduler: selectacct.NewScheduler([]selectacct.Score{hot, {
-			AccountID: "cool", Provider: accounts.ProviderCodex, Fresh: true,
-			Headroom: 0.9, ShortHeadroom: 0.9, WeeklyHeadroom: 0.9, WeeklyRemaining: 0.9,
-			WeeklyResetAt: time.Now().Add(100 * time.Hour),
-		}}),
-		MaxBodyBytes: 1024,
+		Scheduler:      selectacct.NewScheduler(scores),
+		MaxBodyBytes:   1024,
 	}
+	readAs(t, &server, scores)
 	return server, active, store
 }
 

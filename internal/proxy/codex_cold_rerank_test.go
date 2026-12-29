@@ -39,7 +39,7 @@ func TestColdCodexSessionOnTheBestLocalAccountIsRankedAgainstThePeers(t *testing
 	// Only "hot" locally (cool dropped), so the local ranking alone keeps the
 	// session; the peer's healthier account must still win the cold turn.
 	server, active, _ := hotCodexFixture(t, healthyButOutrankedCodexScore())
-	server.Accounts = server.Accounts[:1]
+	server.AccountRef.accounts = server.AccountRef.accounts[:1]
 	markCodexIdle(active, "s1", 2*time.Hour)
 	account, _, offered := offeredToHealthyPeer(t, server, accounts.ProviderCodex, "codex", "s1", codexResponsesRequest())
 	if !offered {

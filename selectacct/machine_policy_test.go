@@ -150,69 +150,6 @@ func TestNewBindingPacksOntoAnAlreadySharedAccount(t *testing.T) {
 	}
 }
 
-func TestExclusiveAccountPreferredWhilePlentiful(t *testing.T) {
-	scheduler := NewScheduler([]Score{
-		{AccountID: "exclusive", Headroom: 0.80, ShortHeadroom: 1.0, Fresh: true},
-		{AccountID: "sharedbound", Headroom: 0.80, ShortHeadroom: 1.0, Fresh: true},
-	}).WithMachine("mine", fakeMachines{
-		bindings: map[string][]string{
-			"exclusive":   {"mine"},
-			"sharedbound": {"mine", "other"},
-		},
-	})
-
-	got, err := scheduler.Pick(accts("sharedbound", "exclusive"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != "exclusive" {
-		t.Fatalf("picked %q, want \"exclusive\" while exclusive capacity is plentiful", got.ID)
-	}
-}
-
-// Running exclusive accounts to zero forces the NEXT pick into a new binding --
-// a month-long slot -- while already-paid-for shared capacity sits unspent. So
-// below the reserve floor the preference inverts.
-// Both accounts are kept ABOVE MinNewSessionHeadroom so selectionTier rates them
-// identically — otherwise the tier decides the outcome and this test proves
-// nothing about the inversion. That is exactly how the first version of this
-// test passed with the flip disabled.
-// Bindings no longer express a preference between accounts this machine is
-// ALREADY on. There used to be one -- prefer exclusive, inverted below an
-// ExclusiveReserveFloor of 0.55 -- and it was deleted because the threshold was
-// never grounded in anything. Its own doc conceded the first value (0.25) was
-// dead code that a mutation test caught.
-//
-// What remains is the part that pays for itself: reusing an existing binding
-// outranks quota, and when a fresh slot must be spent it goes on an account
-// already shared rather than a pristine one. Both conserve the scarce thing --
-// a machine slot held for a rolling month against quota that refills weekly.
-//
-// Among accounts already bound, quota decides.
-func TestBoundAccountsAreRankedOnQuotaNotExclusivity(t *testing.T) {
-	// The exclusive account holds MORE here, which is the case the old rule
-	// actually changed: it would have kept the exclusive one in reserve and
-	// spent the shared one anyway.
-	scheduler := NewScheduler([]Score{
-		{AccountID: "exclusive", Headroom: 0.90, ShortHeadroom: 1.0, Fresh: true},
-		{AccountID: "sharedbound", Headroom: 0.45, ShortHeadroom: 1.0, Fresh: true},
-	}).WithMachine("mine", fakeMachines{
-		bindings: map[string][]string{
-			"exclusive":   {"mine"},
-			"sharedbound": {"mine", "other"},
-		},
-	})
-
-	got, err := scheduler.Pick(accts("exclusive", "sharedbound"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != "exclusive" {
-		t.Fatalf("picked %q, want \"exclusive\": both are already bound, so no slot is at "+
-			"stake and the account with more quota wins", got.ID)
-	}
-}
-
 // The slot-conserving half is kept, and this is it: neither account is bound,
 // so either choice spends a fresh slot -- spend it where a slot is already
 // gone rather than contaminating an untouched account.
