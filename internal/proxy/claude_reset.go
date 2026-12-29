@@ -718,6 +718,10 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 			s.claudeResetFoundUsed(account, after, &response)
 		}
 	}
+	if response.Result == agentclaude.ResetResultReset {
+		// While this claim has the lock: whoever waits for that would else ask what became of it.
+		ref.sharedAutoResets().claimLanded(key)
+	}
 	if !response.Unconfirmed && !response.FoundUsed {
 		response.Lost = nil
 	}
