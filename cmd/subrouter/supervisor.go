@@ -847,7 +847,9 @@ func (s *supervisor) upgradeWith(launch *workerLaunch) error {
 	switch {
 	case launch != nil && launch.Start != "":
 		start = launch.Start
-		if said, err := s.check(start, nil); err != nil {
+		if said, err := s.check(start, nil); strings.Contains(said, "not defined: -check") {
+			return errors.New("it is from before a build could take over while another one serves. " + backByHand())
+		} else if err != nil {
 			return fmt.Errorf("it could not be the supervisor of this machine: %w: %s", err, said)
 		}
 	case launch != nil && !launch.Back:
@@ -890,6 +892,15 @@ func (s *supervisor) check(program string, files []*os.File, environment ...stri
 	command.WaitDelay = time.Second
 	out, err := command.CombinedOutput()
 	return string(bytes.TrimSpace(out)), err
+}
+
+// backByHand is how a person goes back to a release that sr update cannot start.
+func backByHand() string {
+	starts := "sr daemon restart"
+	if service, err := thisService(); err == nil && asServer(service) != nil { // its supervisor opens no other address than its own unit says
+		starts = "sudo subrouter install-systemd"
+	}
+	return "To go back to it: install.sh with SUBROUTER_VERSION=<its version>, which puts it in the place of this one, and then " + starts
 }
 
 // changeWorker puts a worker of the build at start in the place of the one that serves. asked is somebody who waits for the answer. An
