@@ -4,43 +4,62 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
-func codexOverloadedResponse() *http.Response {
-	recorder := httptest.NewRecorder()
-	codexEgressWriteOverloaded(recorder)
-	return recorder.Result()
-}
-
-// The Codex same-account budget is wall clock from the first attempt, so slow
-// attempts count against it, not only the waits between them.
-func TestCodexCapacityStayBudgetIsWallClock(t *testing.T) {
-	clock := newFakeOverloadClock()
-	transport, _, calls := codexStayTransport(&CodexOverloadFailoverConfig{budget: time.Minute}, clock, nil)
-	ask := transport.base
-	transport.base = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		clock.now = clock.now.Add(25 * time.Second)
-		return ask.RoundTrip(r)
-	})
-	if _, err := transport.RoundTrip(codexStayRequest(t.Context())); err != nil || *calls < 2 || *calls > 3 {
-		t.Fatalf("%d attempts of 25 seconds in a budget of one minute: %v", *calls, err)
-	}
-}
-
-// A client that leaves while its turn waits for room ends the wait, and is
-// no longer counted among those that wait.
-func TestAClientThatLeavesEndsTheWaitForRoom(t *testing.T) {
-	ctx, leaves := context.WithCancel(t.Context())
-	transport, server, tries := codexStayTransport(&CodexOverloadFailoverConfig{}, newFakeOverloadClock(), func(ctx context.Context, _ time.Duration) bool {
-		leaves()
-		return ctx.Err() == nil
-	})
-	if response, _ := transport.RoundTrip(codexStayRequest(ctx)); response != nil {
-		response.Body.Close()
-	}
-	if held := server.overloadHeld.Load(); *tries != 1 || held != 0 {
-		t.Fatalf("%d tries and %d turns that wait after the client left, want 1 and 0", *tries, held)
+// A Codex turn that keeps its account at capacity is sent again there for minutes, with seconds between the tries, and then its
+// client gets the refusal. The minutes count from the first try, however long each takes. Where Azure or an exit can take the turn
+// that comes after seconds. A client that leaves ends the wait, and is not counted among those who wait any more.
+func TestATurnWaitsForRoomAtCapacityAndNotForEver(t *testing.T) {
+	azure := &AzureCodexConfig{Endpoints: []AzureCodexEndpoint{{BaseURL: mustParseURL(t, "https://azure.example/openai/v1"), APIKey: "key"}}}
+	exit := &CodexEgressConfig{Proxies: []*url.URL{mustParseURL(t, "http://egress.example:3128")}}
+	for name, c := range map[string]struct {
+		server      Server
+		takes       time.Duration // each try
+		leaves      time.Duration // after so long, if it does
+		least, most time.Duration
+	}{
+		"nobody else":                 {Server{}, 0, 0, time.Minute, codexCapacityStayMaxWait},
+		"each try takes long":         {Server{}, codexCapacityStayMaxWait / 3, 0, codexCapacityStayMaxWait / 2, codexCapacityStayMaxWait * 3 / 2},
+		"Azure":                       {Server{AzureCodex: azure}, 0, 0, time.Second, codexCapacityQuickBudget},
+		"an exit":                     {Server{CodexEgress: exit}, 0, 0, time.Second, codexCapacityQuickBudget},
+		"its client leaves meanwhile": {Server{}, 0, 20 * time.Second, 20 * time.Second, 20 * time.Second},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			began, tries, held := time.Now(), 0, new(atomic.Int64)
+			c.server.CodexOverloadFailover, c.server.overloadHeld = &CodexOverloadFailoverConfig{}, held
+			waits := codexOverloadFailoverTransport{server: &c.server, account: "a", poolModel: "gpt-6-astra", base: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				tries++
+				time.Sleep(c.takes)
+				refusal := httptest.NewRecorder()
+				codexEgressWriteOverloaded(refusal)
+				return refusal.Result(), nil
+			})}
+			ctx, leave := context.WithCancel(t.Context())
+			defer leave()
+			if c.leaves > 0 {
+				time.AfterFunc(c.leaves, func() {
+					if held.Load() != 1 {
+						t.Errorf("%s: %d turns count as waiting, want the one", name, held.Load())
+					}
+					leave()
+				})
+			}
+			turn, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://chatgpt.example/responses", strings.NewReader("{}"))
+			response, err := waits.RoundTrip(turn)
+			if err != nil {
+				t.Fatal(name, err)
+			}
+			response.Body.Close()
+			waited := time.Since(began)
+			if waited < c.least || waited > c.most || tries < 2 || tries > 6+int(waited/(5*time.Second)) || held.Load() != 0 {
+				t.Errorf("%s: %d tries in %v, want a few each minute until %v; %d turns still count as waiting", name, tries, waited, c.most, held.Load())
+			}
+		})
 	}
 }

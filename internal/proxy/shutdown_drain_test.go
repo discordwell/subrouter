@@ -18,184 +18,56 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// PATCHES §38. A shutdown waits for the websocket TURNS in flight and for
-// nothing else: a Codex socket stays open, idle, between turns, so waiting for
-// open sockets would hold every restart to its full deadline. Once stopping, a
-// turn that has not started is refused 1012 and never reaches upstream, so the
-// client replays it on the next process instead of extending this one.
-func TestStoppingWaitsForAWebSocketTurnInFlightAndNotForAnIdleSocket(t *testing.T) {
-	var creates atomic.Int64
-	release := make(chan struct{})
-	upstreamURL := startTurnHoldingCodexUpstream(t, &creates, release)
-	lifecycle := NewLifecycle()
-	subrouter := newProxyTestServer(t, shutdownDrainTestServer(t, upstreamURL, lifecycle).Handler())
-	defer subrouter.Close()
+// Whoever stops the daemon waits for the turns on Codex's sockets, and not for the sockets, which stay open between turns: else
+// each restart would take until its deadline. A turn that comes after that is refused with the close by which Codex sends it to the
+// next worker, and the provider never sees it. A socket that dies in mid-turn holds nobody. All that holds as well when many long
+// messages, such as pictures, have used up what the daemon reads of them.
+func TestStoppingWaitsForTheTurnsOnSocketsAndNotForTheSockets(t *testing.T) {
+	for name, more := range map[string]string{"short messages": "}", "messages too long to be read whole": longer} {
+		t.Run(name, func(t *testing.T) {
+			if more == longer {
+				leaveOfWebSocketBudget(t, 0)
+			}
+			var turns atomic.Int64
+			release, lifecycle := make(chan struct{}), NewLifecycle()
+			daemon := newProxyTestServer(t, shutdownDrainTestServer(t, startTurnHoldingCodexUpstream(t, &turns, release), lifecycle).Handler())
+			opens := func(name string) (*websocket.Conn, <-chan socketEvent) {
+				conn := dialShutdownDrainSocket(t, daemon.URL, name)
+				t.Cleanup(func() { conn.Close() })
+				return conn, readSocket(conn)
+			}
+			create := `{"type":"response.create","model":"gpt-5.6-sol"` + more
+			busy, busyGets := opens("busy")
+			idle, idleGets := opens("idle")
+			dies, diesGets := opens("dies")
+			for conn, gets := range map[*websocket.Conn]<-chan socketEvent{busy: busyGets, dies: diesGets} {
+				send(t, conn, create)
+				expectEvents(t, gets, "response.created")
+			}
+			waitForWebSocketTurns(t, lifecycle, 2, "with two under way")
+			_ = dies.UnderlyingConn().Close()
+			waitForWebSocketTurns(t, lifecycle, 1, "after a socket died")
 
-	busy := dialShutdownDrainSocket(t, subrouter.URL, "busy-session")
-	defer busy.Close()
-	idle := dialShutdownDrainSocket(t, subrouter.URL, "idle-session")
-	defer idle.Close()
-
-	if err := busy.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-5.6-sol"}`)); err != nil {
-		t.Fatal(err)
-	}
-	_ = busy.SetReadDeadline(time.Now().Add(10 * time.Second))
-	if _, body, err := busy.ReadMessage(); err != nil || !strings.Contains(string(body), "response.created") {
-		t.Fatalf("turn did not start: body=%q err=%v", body, err)
-	}
-	if got := lifecycle.ActiveWebSocketTurns(); got != 1 {
-		t.Fatalf("turns in flight = %d, want 1 (the busy socket's; the idle socket has none)", got)
-	}
-
-	lifecycle.Stop()
-	waited := make(chan error, 1)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		waited <- lifecycle.WaitForWebSocketTurns(ctx)
-	}()
-	select {
-	case err := <-waited:
-		t.Fatalf("shutdown stopped waiting (err=%v) with a turn still streaming; the process would exit and cut it", err)
-	case <-time.After(300 * time.Millisecond):
-	}
-
-	// The idle socket's next turn is refused, never forwarded.
-	if err := idle.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-5.6-sol"}`)); err != nil {
-		t.Fatal(err)
-	}
-	_ = idle.SetReadDeadline(time.Now().Add(10 * time.Second))
-	_, body, err := idle.ReadMessage()
-	if !websocket.IsCloseError(err, websocket.CloseServiceRestart) {
-		t.Fatalf("turn started after Stop: body=%q err=%v; want a 1012 close so the client replays it on the next process", body, err)
-	}
-
-	close(release)
-	if _, body, err := busy.ReadMessage(); err != nil || !strings.Contains(string(body), "response.completed") {
-		t.Fatalf("the turn in flight at Stop did not finish: body=%q err=%v", body, err)
-	}
-	select {
-	case err := <-waited:
-		if err != nil {
-			t.Fatalf("wait ended with %v after the last turn finished", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatalf("shutdown still waiting with %d turns counted after the last one finished", lifecycle.ActiveWebSocketTurns())
-	}
-	if got := creates.Load(); got != 1 {
-		t.Fatalf("upstream saw %d response.create, want 1: the refused turn reached it", got)
-	}
-}
-
-// A socket that dies mid-turn releases its turn. Otherwise one dropped client
-// holds every later shutdown open until its deadline.
-func TestAWebSocketThatDiesMidTurnReleasesItsTurn(t *testing.T) {
-	var creates atomic.Int64
-	release := make(chan struct{})
-	defer close(release)
-	upstreamURL := startTurnHoldingCodexUpstream(t, &creates, release)
-	lifecycle := NewLifecycle()
-	subrouter := newProxyTestServer(t, shutdownDrainTestServer(t, upstreamURL, lifecycle).Handler())
-	defer subrouter.Close()
-
-	conn := dialShutdownDrainSocket(t, subrouter.URL, "dropped-session")
-	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-5.6-sol"}`)); err != nil {
-		t.Fatal(err)
-	}
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-	if _, _, err := conn.ReadMessage(); err != nil {
-		t.Fatal(err)
-	}
-	if got := lifecycle.ActiveWebSocketTurns(); got != 1 {
-		t.Fatalf("turns in flight = %d, want 1", got)
-	}
-	_ = conn.UnderlyingConn().Close() // the client vanishes mid-turn
-
-	deadline := time.Now().Add(10 * time.Second)
-	for lifecycle.ActiveWebSocketTurns() != 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("turns in flight = %d after the socket died, want 0", lifecycle.ActiveWebSocketTurns())
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-// A message too large for the global inspect budget reaches the relay with no
-// body, so its finishing event used to go unrecognised: the turn stayed
-// counted while the socket idled, and every later shutdown waited out its
-// deadline. The event is now told from the message's head.
-func TestAFinishingEventTooLargeToInspectStillEndsItsTurn(t *testing.T) {
-	var creates atomic.Int64
-	release := make(chan struct{})
-	upstreamURL := startTurnHoldingCodexUpstream(t, &creates, release)
-	lifecycle := NewLifecycle()
-	subrouter := newProxyTestServer(t, shutdownDrainTestServer(t, upstreamURL, lifecycle).Handler())
-	defer subrouter.Close()
-
-	conn := dialShutdownDrainSocket(t, subrouter.URL, "budget-session")
-	defer conn.Close()
-	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-5.6-sol"}`)); err != nil {
-		t.Fatal(err)
-	}
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-	if _, _, err := conn.ReadMessage(); err != nil {
-		t.Fatal(err)
-	}
-	if got := lifecycle.ActiveWebSocketTurns(); got != 1 {
-		t.Fatalf("turns in flight = %d, want 1", got)
-	}
-
-	leaveOfWebSocketBudget(t, 0)
-	close(release)
-	if _, body, err := conn.ReadMessage(); err != nil || !strings.Contains(string(body), "response.completed") {
-		t.Fatalf("the finishing event was not delivered: body=%q err=%v", body, err)
-	}
-	waitForWebSocketTurns(t, lifecycle, 0, "after an uninspected response.completed was delivered; the idle socket would hold a shutdown to its deadline")
-}
-
-// The other half: a response.create too large to inspect -- the image-heavy
-// kind that spends the budget -- is still a turn. It is counted, and once the
-// process is stopping it is refused like any other.
-func TestAResponseCreateTooLargeToInspectIsStillCountedOrRefused(t *testing.T) {
-	var creates atomic.Int64
-	release := make(chan struct{})
-	upstreamURL := startTurnHoldingCodexUpstream(t, &creates, release)
-	lifecycle := NewLifecycle()
-	subrouter := newProxyTestServer(t, shutdownDrainTestServer(t, upstreamURL, lifecycle).Handler())
-	defer subrouter.Close()
-	busy := dialShutdownDrainSocket(t, subrouter.URL, "busy-session")
-	defer busy.Close()
-	idle := dialShutdownDrainSocket(t, subrouter.URL, "idle-session")
-	defer idle.Close()
-
-	leaveOfWebSocketBudget(t, 0)
-	if err := busy.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-5.6-sol"`+longer)); err != nil {
-		t.Fatal(err)
-	}
-	_ = busy.SetReadDeadline(time.Now().Add(10 * time.Second))
-	if _, body, err := busy.ReadMessage(); err != nil || !strings.Contains(string(body), "response.created") {
-		t.Fatalf("turn did not start: body=%q err=%v", body, err)
-	}
-	if got := lifecycle.ActiveWebSocketTurns(); got != 1 {
-		t.Fatalf("turns in flight = %d, want 1: an uninspected response.create went uncounted, so a shutdown would not wait for it", got)
-	}
-
-	lifecycle.Stop()
-	if err := idle.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-5.6-sol"`+longer)); err != nil {
-		t.Fatal(err)
-	}
-	_ = idle.SetReadDeadline(time.Now().Add(10 * time.Second))
-	if _, body, err := idle.ReadMessage(); !websocket.IsCloseError(err, websocket.CloseServiceRestart) {
-		t.Fatalf("an uninspected turn started after Stop: body=%q err=%v; want a 1012 close", body, err)
-	}
-
-	close(release)
-	if _, body, err := busy.ReadMessage(); err != nil || !strings.Contains(string(body), "response.completed") {
-		t.Fatalf("the turn in flight at Stop did not finish: body=%q err=%v", body, err)
-	}
-	waitForWebSocketTurns(t, lifecycle, 0, "after the last turn finished")
-	if got := creates.Load(); got != 1 {
-		t.Fatalf("upstream saw %d response.create, want 1: the refused turn reached it", got)
+			lifecycle.Stop()
+			waited := make(chan error, 1)
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				waited <- lifecycle.WaitForWebSocketTurns(ctx)
+			}()
+			send(t, idle, create)
+			expectServiceRestart(t, idleGets, "a turn that came after the stop")
+			select {
+			case err := <-waited:
+				t.Fatalf("the daemon stops in the middle of a turn: %v", err)
+			case <-time.After(300 * time.Millisecond):
+			}
+			close(release)
+			expectEvents(t, busyGets, "response.completed")
+			if err := <-waited; err != nil || turns.Load() != 2 {
+				t.Errorf("waited until %v, and the provider saw %d turns, want the two from before", err, turns.Load())
+			}
+		})
 	}
 }
 
@@ -292,49 +164,33 @@ func dialShutdownDrainSocket(t *testing.T, serverURL, sessionID string) *websock
 	return conn
 }
 
-// The tailnet identity --tailscale-auth admits is the other configured admin
-// credential. The tokenless daemon is not: authorizeAdmin's legacy fallback
-// lets every caller past requireAdmin there, and drain stays loopback-only.
-func TestDrainTakesAnAdmittedTailnetIdentityButNotTheTokenlessFallback(t *testing.T) {
-	post := func(server Server) (*httptest.ResponseRecorder, bool) {
-		req := httptest.NewRequest(http.MethodPost, "/_subrouter/drain", nil)
-		req.RemoteAddr = "100.82.214.112:52344"
-		req.Host = "100.64.10.1:31415"
-		resp := httptest.NewRecorder()
-		server.Handler().ServeHTTP(resp, req)
-		return resp, server.Lifecycle.Draining()
+// A box has only its tailnet address, so whoever drains it before a restart comes from there: with the admin token, or as somebody
+// whom the tailnet vouches for, and may take it back from there. A daemon with no token at all takes anybody as its administrator,
+// but not for this.
+func TestABoxIsDrainedAndResumedFromTheTailnet(t *testing.T) {
+	known := func(allow bool) *stubTailnetAuth {
+		return &stubTailnetAuth{identity: tailnet.Identity{LoginName: "a@example.com"}, allow: allow}
 	}
-
-	admitted := Server{Lifecycle: NewLifecycle(), TailnetAuth: &stubTailnetAuth{identity: tailnet.Identity{LoginName: "robert@example.com"}, allow: true}}
-	if resp, draining := post(admitted); resp.Code != http.StatusOK || !draining {
-		t.Fatalf("drain by an admitted tailnet identity = %d %s (draining=%v), want 200", resp.Code, resp.Body.String(), draining)
-	}
-	notAdmitted := Server{Lifecycle: NewLifecycle(), TailnetAuth: &stubTailnetAuth{allow: false}}
-	if resp, draining := post(notAdmitted); resp.Code == http.StatusOK || draining {
-		t.Fatalf("drain by a tailnet peer the authorizer refused = %d (draining=%v), want a refusal", resp.Code, draining)
-	}
-	tokenless := Server{Lifecycle: NewLifecycle()}
-	if resp, draining := post(tokenless); resp.Code != http.StatusForbidden || draining {
-		t.Fatalf("drain from the tailnet on a tokenless daemon = %d (draining=%v), want 403", resp.Code, draining)
-	}
-}
-
-// Resume takes the admin credential from the tailnet so a remote drain can be
-// undone remotely.
-func TestResumeFromTheTailnetUndoesADrain(t *testing.T) {
-	lifecycle := NewLifecycle()
-	handler := Server{Lifecycle: lifecycle, AdminToken: "admin-secret"}.Handler()
-	for _, step := range []struct {
-		path     string
-		draining bool
-	}{{"/_subrouter/drain", true}, {"/_subrouter/resume", false}} {
-		req := httptest.NewRequest(http.MethodPost, step.path, nil)
-		req.RemoteAddr, req.Host = "100.64.10.3:51234", "100.64.10.1:31415"
-		req.Header.Set("Authorization", "Bearer admin-secret")
-		resp := httptest.NewRecorder()
-		handler.ServeHTTP(resp, req)
-		if resp.Code != http.StatusOK || lifecycle.Draining() != step.draining {
-			t.Fatalf("%s from the tailnet = %d (draining=%v), want 200 and draining=%v", step.path, resp.Code, lifecycle.Draining(), step.draining)
+	for name, c := range map[string]struct {
+		server Server
+		may    bool
+	}{
+		"the admin token": {Server{AdminToken: "admin-secret"}, true}, "somebody whom the tailnet knows": {Server{TailnetAuth: known(true)}, true},
+		"somebody else": {Server{TailnetAuth: known(false)}, false}, "a daemon without a token": {Server{}, false},
+	} {
+		c.server.Lifecycle = NewLifecycle()
+		for _, path := range []string{"drain", "resume"} {
+			if path == "resume" {
+				c.server.Lifecycle.Drain()
+			}
+			r := httptest.NewRequest(http.MethodPost, "/_subrouter/"+path, nil)
+			r.RemoteAddr, r.Host = "100.64.10.3:51234", "100.64.10.1:31415"
+			r.Header.Set("Authorization", "Bearer admin-secret")
+			w := httptest.NewRecorder()
+			c.server.Handler().ServeHTTP(w, r)
+			if drained := c.server.Lifecycle.Draining(); (w.Code == http.StatusOK) != c.may || drained != (c.may == (path == "drain")) {
+				t.Errorf("%s: %s is answered with %d, and the daemon is drained: %v", name, path, w.Code, drained)
+			}
 		}
 	}
 }
