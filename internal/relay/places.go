@@ -45,7 +45,25 @@ func (p place) warm() bool { return p.box != "" && time.Since(p.used) < cacheLas
 type places struct {
 	mu      sync.Mutex
 	at      map[placeKey]place
-	changes int // so far
+	changes int            // so far
+	turns   map[string]int // how many of a chat's turns are here now, by its key in the daemon's tables
+}
+
+// begin counts a turn of the chat until the function that it returns is called.
+func (p *places) begin(chat string) (end func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.turns == nil {
+		p.turns = map[string]int{}
+	}
+	p.turns[chat]++
+	return func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.turns[chat]--; p.turns[chat] == 0 {
+			delete(p.turns, chat)
+		}
+	}
 }
 
 func (p *places) find(key placeKey) (place, bool) {
@@ -372,6 +390,17 @@ func (f *Front) Places() map[string]Place {
 		for key, h := range chats {
 			out[key] = Place{box, h.Account, h.AnsweredAt, h.As}
 		}
+	}
+	return out
+}
+
+// Running is each chat with a turn here now, by its key in the daemon's tables, on whichever box it is.
+func (f *Front) Running() map[string]bool {
+	f.places.mu.Lock()
+	defer f.places.mu.Unlock()
+	out := make(map[string]bool, len(f.places.turns))
+	for chat := range f.places.turns {
+		out[chat] = true
 	}
 	return out
 }

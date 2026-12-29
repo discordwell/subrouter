@@ -41,9 +41,10 @@ class Element {
 }
 
 // render loads the page with pool.json answering board, and returns the board's HTML and the
-// flash line, which is where the page reports a failed read.
-async function render(board) {
+// flash line, which is where the page reports a failed read, once keys were pressed.
+async function render(board, ...keys) {
   const elements = new Map()
+  let press
   const byId = (id) => {
     if (!elements.has(id)) elements.set(id, new Element())
     return elements.get(id)
@@ -53,7 +54,7 @@ async function render(board) {
     getElementById: byId,
     createElement: () => new Element(),
     querySelectorAll: () => [],
-    addEventListener() {},
+    addEventListener(event, handler) { if (event === 'keydown') press = handler },
   }
   const fetch = async (path) => {
     assert.equal(path, '/_subrouter/pool.json')
@@ -64,7 +65,8 @@ async function render(board) {
   context.window = context
   vm.runInContext(pageScript(), context)
   await new Promise((resolve) => setImmediate(resolve))
-  return { board: byId('board').innerHTML, flash: byId('flash').text }
+  for (const key of keys) press({ key, target: null, preventDefault() {} })
+  return { board: byId('board').innerHTML, flash: byId('flash').text, boxes: byId('boxes').innerHTML, dialog: byId('modal').innerHTML }
 }
 
 function claudeRow(id, fields) {
@@ -82,12 +84,11 @@ function claudeRow(id, fields) {
 function boardOf(rows) {
   return {
     generated_at: '2026-11-22T20:00:00Z',
-    local: { name: 'local', label: 'laptop', present: true, reachable: true, draining: false, active_proxy_requests: 0, pins: 0 },
-    box: { name: 'box', present: false, reachable: false },
+    local: { name: 'local', label: 'laptop', reachable: true, active_proxy_requests: 0, ready: rows.length, total: rows.length, pins: 0 },
+    boxes: [],
     rows,
     spill: [],
-    rollup: { accounts: rows.length, instances: rows.length, shared: 0, claude: rows.length, codex: 0,
-      ready_local: rows.length, total_local: rows.length, ready_box: 0, total_box: 0, orphaned_pins: 0 },
+    rollup: { accounts: rows.length, instances: rows.length, shared: 0, orphaned_pins: 0 },
     sessions: [],
   }
 }
@@ -180,4 +181,19 @@ test('the legend explains every reset mark (PATCHES §91.2)', () => {
   assert.match(entry('creset') || '', /Codex reset credits.*not read.*last good read/, 'R, ? and *')
   assert.match(entry('ureset') || '', /never claimed automatically/, 'U')
   assert.match(entry('rpart') || '', /no full list/, '~')
+})
+
+// Found in the review of 2026-12-29: accounts of the other providers and of the second box were in no row, and the page offered to
+// move and to release a chat that a box serves. The fetch above refuses every request but the read, so a release would be seen.
+test('the page draws every provider and box, and offers nothing for a chat that is on a box', async () => {
+  const board = boardOf([claudeRow('ann', {}), claudeRow('kim', { provider: 'kimi' }), claudeRow('cat', { pools: ['second'], pinnable: false })])
+  board.boxes = ['first', 'second'].map((name) => ({ name, label: name, reachable: true, as_of: board.generated_at, ready: 1, total: 1, pins: 0 }))
+  board.sessions = [{ agent_type: 'claude', session_id: 'away', provider: 'claude', account_id: 'cat', on: 'second', live: true, orphaned: false, state: 'ok' }]
+  const pool = await render(board, 'Enter')
+  for (const id of ['ann', 'kim', 'cat']) rowHTML(pool.board, id)
+  assert.match(pool.boxes, /first[\s\S]*second/)
+  assert.match(pool.dialog, />0 live claude sessions on other accounts</, 'the running chat is on a box, so there is nothing to move')
+  const chats = await render(board, 'g', 'u')
+  assert.match(rowHTML(chats.board, 'cat'), />second</, 'the chat is listed on its box')
+  assert.match(chats.flash, /is on second/, 'and is not released')
 })

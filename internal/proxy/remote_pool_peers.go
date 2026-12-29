@@ -38,14 +38,6 @@ func (s Server) peers() []*RemotePool {
 	return nil
 }
 
-// firstPeer is the peer the single-peer entry points (and their tests) address.
-func (s Server) firstPeer() *RemotePool {
-	if peers := s.peers(); len(peers) > 0 {
-		return peers[0]
-	}
-	return nil
-}
-
 // peerForwardingAllowed is about the REQUEST, not about any one peer: no broker or lease mode, not
 // already forwarded by another daemon, not a control-plane call.
 func (s Server) peerForwardingAllowed(r *http.Request) bool {
