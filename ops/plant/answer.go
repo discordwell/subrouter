@@ -290,6 +290,24 @@ func (l *lab) answer(least int) error {
 			}
 		}
 	}
+	places, byNobody, byAStory, byTests, byFew := 0, 0, 0, 0, 0
+	for _, f := range l.faults {
+		if f.kind == shift || f.doesNotBuild {
+			continue
+		}
+		places++
+		switch {
+		case met[f.n] == 0:
+			byNobody++
+		case stories[f.n] > 0:
+			byAStory++
+		default:
+			if byTests++; met[f.n] <= 3 {
+				byFew++
+			}
+		}
+	}
+	say("of %d faults a story meets %d, only tests meet %d (%d of them three tests or fewer), and nobody meets %d", places, byAStory, byTests, byFew, byNobody)
 	// What could still make a test needed: a fault that nobody has played, no story meets, and hardly another test.
 	for _, f := range l.faults {
 		if f.kind == shift || f.doesNotBuild || rounds[f.name].Fault != "" || stories[f.n] > 0 || met[f.n] == 0 || met[f.n] > 3 {
@@ -467,6 +485,8 @@ var (
 	aTest  = regexp.MustCompile(`^\+func (Test\w+)\(`)
 )
 
+func short(text string) string { return strings.ToValidUTF8(text[:min(len(text), 160)], "") }
+
 // read finds each test in the source, and what only a person can weigh: the bug or the promise that it is there for.
 // spare counts, for each file, the lines of helpers that only tests use of which go is true.
 func (l *lab) read() (map[string]*verdict, func(goes func(string) bool) map[string]int, error) {
@@ -558,12 +578,12 @@ func (l *lab) read() (map[string]*verdict, func(goes func(string) bool) map[stri
 						}
 						for sentence := range strings.SplitSeq(strings.Join(strings.Fields(words), " "), ". ") {
 							if aDate.MatchString(sentence) || aBug.MatchString(sentence) {
-								marks = append(marks, "comment: "+sentence[:min(len(sentence), 160)])
+								marks = append(marks, "comment: "+short(sentence))
 								break
 							}
 						}
 						if aFixed.MatchString(came[d.Name.Name]) {
-							marks = append(marks, "commit: "+came[d.Name.Name][:min(len(came[d.Name.Name]), 160)])
+							marks = append(marks, "commit: "+short(came[d.Name.Name]))
 						}
 						v.mark = strings.Join(marks, "; ")
 					default:
