@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"github.com/discordwell/subrouter/internal/agents/claude"
 	agentkimi "github.com/discordwell/subrouter/internal/agents/kimi"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/buildversion"
 	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
@@ -300,6 +302,11 @@ func runDoctorWith(ctx context.Context, controller service, controllerErr error,
 		for _, note := range settingsNotes(untilActed(report), programBase()) {
 			checks = append(checks, doctorCheck{"warn", "settings", note})
 		}
+		if own := buildversion.Version(); report.Version != "" && report.Version != own {
+			file, _ := os.Executable()
+			checks = append(checks, doctorCheck{"warn", "version", fmt.Sprintf("this command is %s (%s), and the daemon runs %s (%s). Use one build for both, or a command may ask for what the other does not have",
+				own, file, report.Version, cmp.Or(report.Program, "started by hand"))})
+		}
 		now := supervisorNow(ctx, report)
 		if old := now.old(report); old != nil {
 			checks = append(checks, doctorCheck{map[bool]string{true: "warn", false: "ok"}[old.NeedsRenewal], "supervisor", old.Note})
@@ -316,10 +323,6 @@ func runDoctorWith(ctx context.Context, controller service, controllerErr error,
 	if clientToken() == "" && localTenantRegistry().HasTenants() {
 		checks = append(checks, doctorCheck{"warn", "tenants", tenantsAskForToken(programBase())})
 	}
-	// Upstream's doctorVersionChecks (sr_doctor_version.go) are not wired
-	// (PATCHES §23): an unstamped fork build would always read as a
-	// provenance warning.
-
 	if teamReady {
 		if localOK {
 			checks = append(checks, doctorCheck{"ok", "provider egress", "this machine via the local daemon"})
