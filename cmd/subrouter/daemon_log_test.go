@@ -58,21 +58,31 @@ func TestDaemonLogCapConfig(t *testing.T) {
 // launchd (TestMain, SUBROUTER_TEST_DAEMON_LOG_CHILD): main's
 // configureDaemonLog on the stderr its parent opened, then one line at each
 // level, a warning that comes three times and a handler that panics. It waits until the file is under the cap and not empty: a file that
-// started over the cap has then been truncated AND carries the cap's own
+// started over the cap, or that this process filled, has then been truncated AND carries the cap's own
 // "daemon log rotated" line, so this process cannot exit before writing it.
 func runDaemonLogChild() {
+	daemonLogCapInterval = 50 * time.Millisecond
 	leave := configureDaemonLog([]string{"serve"})
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		info, err := os.Stderr.Stat()
-		if err == nil && info.Size() > 0 && info.Size() < 1<<20 {
-			break
+	short := func() {
+		deadline := time.Now().Add(20 * time.Second)
+		for {
+			info, err := os.Stderr.Stat()
+			if err == nil && info.Size() > 0 && info.Size() < 1<<20 {
+				return
+			}
+			if time.Now().After(deadline) {
+				fmt.Fprintln(os.Stdout, "child: stderr never came under the cap")
+				os.Exit(2)
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
-		if time.Now().After(deadline) {
-			fmt.Fprintln(os.Stdout, "child: stderr never came under the cap")
-			os.Exit(2)
+	}
+	short()
+	if os.Getenv("SUBROUTER_TEST_DAEMON_LOG_GROWS") != "" {
+		for range 2 { // the look at the start may come after the first time
+			_, _ = os.Stderr.WriteString(strings.Repeat("a line of a busy day\n", 60000))
+			short()
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 	slog.Debug("child debug line")
 	slog.Info("child info line")
