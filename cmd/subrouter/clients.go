@@ -122,7 +122,7 @@ func (s *setup) lookAtClient(c *client) {
 	if s.server != nil {
 		where = "there"
 	}
-	if c.accounts == 0 && (s.o.yes || s.server != nil) {
+	if c.accounts == 0 && (s.o.yes || s.o.noLogin || s.server != nil) {
 		s.notes = append(s.notes, fmt.Sprintf("%s stays as it is: no account of it is %s yet. First: %s. Then: %s setup %s", c.name, where, how, s.word(), c.cli))
 		return
 	}

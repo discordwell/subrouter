@@ -100,6 +100,30 @@ func TestSystemdStartsWhatSetupInstalls(t *testing.T) {
 	}
 }
 
+// --no-install puts nothing in place: it starts the daemon that is there, and where there is none it says so and changes nothing.
+func TestSetupWithNoInstallStartsWhatIsThere(t *testing.T) {
+	n := newNewcomer(t)
+	if said, err := n.run(n.program, "setup", "--yes", "--no-config", "--no-install"); err == nil || !strings.Contains(said, "Nothing was changed") {
+		t.Errorf("with nothing installed: %v\n%s", err, said)
+	}
+	if _, err := os.Stat(userSystemdUnitPath(n.home)); err == nil {
+		t.Error("a service was installed")
+	}
+	if said, err := n.run(n.program, "setup", "--yes", "--no-config"); err != nil {
+		t.Fatalf("%v\n%s", err, said)
+	}
+	installed := filepath.Join(n.home, ".local", "bin", "subrouter")
+	before, _ := os.Stat(installed)
+	if said, err := n.run("systemctl", "--user", "stop", defaultSystemdServiceName); err != nil {
+		t.Fatalf("%v\n%s", err, said)
+	}
+	newer := buildOf(t, n.program+"-newer", "v9.9.2", "", "")
+	said, err := n.run(newer, "setup", "--yes", "--no-config", "--no-install")
+	if after, _ := os.Stat(installed); err != nil || !serverHealthy(t.Context(), http.DefaultClient, "http://"+n.listen) || !os.SameFile(before, after) {
+		t.Errorf("the daemon that is installed does not run, or another one was put in its place: %v\n%s", err, said)
+	}
+}
+
 // serverMachine is a Linux machine on which somebody is root: its /etc, /var and /usr/local are the test's own, and what would change
 // more than files is written down.
 type serverMachine struct {
@@ -391,5 +415,42 @@ func TestAServersFirstConfigBelongsToItsService(t *testing.T) {
 	said, asked, err := server.root("install-systemd")
 	if err != nil || !slices.Contains(asked, "chown -h subrouter:subrouter /var/lib/subrouter/config.json") {
 		t.Errorf("%v\n%s\nthe machine was asked for\n%s", err, said, strings.Join(asked, "\n"))
+	}
+}
+
+// A server that has run Subrouter since before it had its name goes on with its accounts and its words, as upstream promises. A service of
+// somebody else that is called gateway is left alone, unless the option names it: an install ended each one of that name.
+func TestAServersInstallTakesOverTheServiceFromBefore(t *testing.T) {
+	for _, tc := range []struct {
+		option       string
+		ours, theirs bool // whether the service makes way: Subrouter's old one, and a stranger's
+	}{{"--force-shims", true, false}, {"--replace-legacy", true, true}, {"--replace-legacy=false", false, false}} {
+		t.Run(tc.option, func(t *testing.T) {
+			t.Parallel()
+			s := newServerMachine(t)
+			if err := os.Symlink("/usr/bin/cp", filepath.Join(s.folder, "bin", "cp")); err != nil {
+				t.Fatal(err)
+			}
+			putFile(t, filepath.Join(s.folder, "etc/default/switchboard"), "SWITCHBOARD_EXTRA_ARGS=\"--fetch-usage=false\"\n")
+			putFile(t, filepath.Join(s.folder, "var/lib/switchboard/sessions.json"), "its chats")
+			putFile(t, filepath.Join(s.folder, "etc/default/gateway"), "GATEWAY_PORT=80\n")
+			said, asked, err := s.root("install-systemd", tc.option, "--install-aliases=false", "--cx-switch-interval", "7m")
+			if err != nil {
+				t.Fatalf("%v\n%s", err, said)
+			}
+			for name, ends := range map[string]bool{"switchboard": tc.ours, "gateway": tc.theirs} {
+				if slices.Contains(asked, "systemctl disable --now "+name) != ends {
+					t.Errorf("%s ends: %v, want %v. systemd was asked %q", name, !ends, ends, asked)
+				}
+			}
+			chats, _ := os.ReadFile(filepath.Join(s.folder, "var/lib/subrouter/sessions.json"))
+			settings, _ := os.ReadFile(filepath.Join(s.folder, "etc/default/subrouter"))
+			if (string(chats) == "its chats") != tc.ours || strings.Contains(string(settings), "--fetch-usage=false") != tc.ours || !strings.Contains(string(settings), "INTERVAL=7m\n") {
+				t.Errorf("it goes on with the chats %q and\n%s", chats, settings)
+			}
+			if names, _ := filepath.Glob(filepath.Join(s.folder, "usr/bin/*")); len(names) != 1 {
+				t.Errorf("sr and cx were not wanted, and there is %v", names)
+			}
+		})
 	}
 }

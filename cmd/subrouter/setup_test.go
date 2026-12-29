@@ -221,6 +221,25 @@ func (s *stranger) tree(t *testing.T) string {
 	return all.String()
 }
 
+// --no-login signs in nowhere, neither at cmux.com nor for a client that has no account yet: it says how somebody does.
+func TestSetupWithNoLoginOpensNoBrowser(t *testing.T) {
+	s := newStranger(t, "claude")
+	s.daemon(t, "")
+	if said := s.atATerminal(t, "q\n", "setup"); !strings.Contains(said, "open your browser") {
+		t.Fatalf("without the option nobody is asked to sign in, so this shows nothing:\n%s", said)
+	}
+	before := s.tree(t)
+	if said := s.atATerminal(t, "q\n", "setup", "--no-login"); strings.Contains(said, "browser") || !strings.Contains(said, "claude addr") {
+		t.Errorf("setup --no-login:\n%s", said)
+	}
+	if said, err := s.sr("setup", "--no-login", "--storage", "hosted", "--yes"); err == nil || !strings.Contains(said, "sr login") && !strings.Contains(said, " login. Nothing was changed") {
+		t.Errorf("setup --no-login --storage hosted: %v\n%s", err, said)
+	}
+	if after := s.tree(t); after != before {
+		t.Errorf("something was changed:\n%s\nbefore:\n%s", after, before)
+	}
+}
+
 // 2026-12-29, found in the review: setup wrote a token before it asked, and "nothing was changed" was not true. Now not one file of
 // the home folder is other than before until somebody at a terminal agrees.
 func TestSetupWritesNothingBeforeAYes(t *testing.T) {

@@ -287,6 +287,24 @@ func TestAWordThatIsGoneIsRefusedByName(t *testing.T) {
 	}
 }
 
+// The options of setup and the installers all came with upstream's sr, and each is still one.
+func TestTheOptionsOfTheInstallersStay(t *testing.T) {
+	m := newGrammarMachine(t)
+	for line, options := range map[string]string{
+		"setup":           "plan yes storage no-login no-install no-background no-config",
+		"install-daemon":  "label install-path transcripts log-dir working-directory sr-switch-interval cx-switch-interval path install-sr-shim sr-shim-path install-cx-shim cx-shim-path force-shims start dry-run",
+		"install-systemd": "service user group home addr install-path sessions transcripts sr-switch-interval cx-switch-interval extra-args start dry-run install-aliases force-shims replace-legacy",
+	} {
+		for _, option := range strings.Fields(options) {
+			_, err := m.run("sr", line, "--"+option+"=1", "--nobody-knows-this") // so that no line of this test installs anything
+			if err == nil || strings.Contains(err.Error(), "not defined: -"+option) || strings.Contains(err.Error(), "is gone") {
+				t.Errorf("sr %s --%s is no option any more, and says %v", line, option, err)
+			}
+		}
+	}
+	m.requireDaemonUntouched()
+}
+
 // `sr errors yesterday` asked the daemon for the refusals of a provider of that name and said 0 errors, which reads as all is well.
 func TestErrorsOfNoProviderAreNotNone(t *testing.T) {
 	sandboxHostConfig(t)

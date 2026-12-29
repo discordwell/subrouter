@@ -296,6 +296,8 @@ any time.
 --yes             agree to the list without a question; no browser is opened
 --no-config       the daemon alone
 --no-background   the daemon in this terminal, while it is open; the settings of Claude Code and Codex stay as they are
+--no-install      put nothing in place: the daemon that is installed is started, if it does not answer
+--no-login        sign in nowhere, and say with which command you do
 --storage WHERE   where logins are kept: local or hosted`,
 			run: srRunner.setup},
 		{words: "doctor", about: "Say what is wrong with logins, daemon and connections", marks: daily | loggedOut,

@@ -146,6 +146,8 @@ On a Linux server, `sr install-systemd` installs the binary and service. [`ops/d
 
 Transcript recording is off by default. Enable it explicitly with `sudo sr install-systemd --transcripts /var/lib/subrouter/transcripts`.
 
+A service called `switchboard` or `gateway` is Subrouter from before it had its name, where `/etc/default/<name>` sets its extra args (`GATEWAY_EXTRA_ARGS`). `sr install-systemd` stops and disables it, merges its `/var/lib/...` state into `/var/lib/subrouter` and keeps those args. `--replace-legacy` does that to any service of these names, and `--replace-legacy=false` to none.
+
 A second Subrouter on the same server gets a name with `--service` ([docs/production.md](docs/production.md#a-second-service-on-the-same-machine)).
 
 Useful endpoints:
