@@ -12,6 +12,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/tokencount"
+	"github.com/discordwell/subrouter/selectacct"
 )
 
 // PATCHES §119: the recorder splits cache writes by lifetime, labels fast
@@ -190,7 +191,11 @@ func TestProxyRecordsClaudeCacheSplitFastModeAndRebuildCauses(t *testing.T) {
 	}))
 	defer upstream.Close()
 	recorder := NewTokenUsageRecorder("", nil)
-	subrouter := claudeAcceptEncodingServer(t, upstream, recorder)
+	subrouter := newProxyTestServer(t, Server{
+		ClaudeUpstream: mustParseURL(t, upstream.URL), Sessions: newSessionStore(t), MaxBodyBytes: 1 << 20, TokenUsage: recorder,
+		Accounts:  []accounts.Account{{ID: "claude-a@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-a"}},
+		Scheduler: selectacct.NewScheduler([]selectacct.Score{{AccountID: "claude-a@example.com", Provider: accounts.ProviderClaude, Headroom: 1, ShortHeadroom: 1}}),
+	}.Handler())
 	for i, turn := range []struct{ model, agent, usage string }{
 		{"claude-opus-5-5", "", `{"input_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":5000,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":5000},"output_tokens":20}`},
 		{"claude-opus-5-5", "agent-1", `{"input_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":3000,"cache_creation":{"ephemeral_5m_input_tokens":3000,"ephemeral_1h_input_tokens":0},"output_tokens":20,"speed":"fast"}`},

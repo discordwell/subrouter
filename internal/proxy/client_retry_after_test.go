@@ -13,28 +13,6 @@ import (
 	"github.com/discordwell/subrouter/internal/models"
 )
 
-// retryAfterBodySeconds is the N of the body's "(retry after Ns)".
-func retryAfterBodySeconds(t *testing.T, body string) int64 {
-	t.Helper()
-	match := retryAfterToken.FindStringSubmatch(body)
-	if match == nil {
-		t.Fatalf("body has no %q token: %q", retryAfterToken, body)
-	}
-	seconds, err := strconv.ParseInt(match[1], 10, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return seconds
-}
-
-// near fails unless got is within two seconds of want.
-func near(t *testing.T, what string, got int64, want time.Duration) {
-	t.Helper()
-	if diff := got - int64(want.Seconds()); diff < -2 || diff > 2 {
-		t.Fatalf("%s = %ds, want about %ds", what, got, int64(want.Seconds()))
-	}
-}
-
 // Claude Code with CLAUDE_CODE_RETRY_WATCHDOG sleeps for the whole Retry-After before it asks again, and another account may be free
 // long before (PATCHES §78). On 2026-12-22 the last account's own refusal told it to wait for the roll of the week, days away. A client
 // is told a minute at most, the message has the real wait, which cmux reads, and the account rests for all of it.
