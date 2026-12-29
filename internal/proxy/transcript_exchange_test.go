@@ -174,6 +174,9 @@ func TestATurnIsSavedOnceAsItsClientSawIt(t *testing.T) {
 				}
 				events = append(events, map[string]any{"type": event.Type, "payload": event.Payload})
 				ids[event.Payload["exchange_id"]], ids[event.Payload["request_id"]] = true, true
+				if event.Payload["partial"] != nil || event.Payload["truncated"] != nil {
+					t.Errorf("a part of the turn counts as cut: %v", event.Payload)
+				}
 				part := fmt.Sprint(event.Type, " ", event.Payload["direction"])
 				switch parts[part]++; part {
 				case "subrouter_meta <nil>":
@@ -183,7 +186,7 @@ func TestATurnIsSavedOnceAsItsClientSawIt(t *testing.T) {
 				}
 			}
 			if parts["subrouter_meta <nil>"] != 1 || parts["http_body client_to_upstream"] != 1 || parts["http_body upstream_to_client"] != 1 || len(ids) != 1 || ids[nil] ||
-				parts["http_body_chunk client_to_upstream"] < 2 || parts["http_body_chunk upstream_to_client"] < 2 {
+				parts["http_body_chunk client_to_upstream"] < 2 || parts["http_body_chunk upstream_to_client"] < 2 || fmt.Sprint(end["chunks"]) != fmt.Sprint(parts["http_body_chunk upstream_to_client"]) {
 				t.Fatalf("the file has %v under the names %v, want one turn", parts, ids)
 			}
 			assertTranscriptPayload(t, events, "http_body", "client_to_upstream", sent)

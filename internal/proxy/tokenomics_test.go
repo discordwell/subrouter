@@ -36,6 +36,7 @@ func TestTheUsagePageSaysWhatEachAccountDid(t *testing.T) {
 	turn(30*time.Hour, opus, "", tokencount.Usage{InputTokens: 1_000_000, OutputTokens: 1})
 	turn(8*24*time.Hour, opus, "", tokencount.Usage{InputTokens: 1_000_000, OutputTokens: 1})
 	clock.now = now
+	recorder.recordTurn("claude", "has left", opus, "c", tokencount.Usage{InputTokens: 1, AnthropicShaped: true}, true, tokenUsageTurn{})
 
 	// Its week rises by a week's worth in a week, and rolled twelve hours ago. The limit for Fable stands still, and nobody read it for six hours.
 	works, h := accounts.Account{ID: "works", Provider: accounts.ProviderClaude}, burnHistory(t, now)
@@ -51,9 +52,6 @@ func TestTheUsagePageSaysWhatEachAccountDid(t *testing.T) {
 			return []accounts.UsageWindow{{Name: fableWindow, UsedPercent: 50, LimitWindowSeconds: 7 * 24 * 3600, ResetAt: rolled.Add(8 * burnDay)}}
 		})
 	}
-	d.server.AccountRef.SetUsageHistory(h)
-	d.server.TokenUsage = recorder
-
 	page := func(query string) map[string]AccountTokenomics {
 		t.Helper()
 		w := httptest.NewRecorder()
@@ -64,6 +62,11 @@ func TestTheUsagePageSaysWhatEachAccountDid(t *testing.T) {
 		}
 		return map[string]AccountTokenomics{rows[0].ID: rows[0].Tokenomics, rows[1].ID: rows[1].Tokenomics}
 	}
+	if uncounted := page("?detail=1"); uncounted["works"] != nil {
+		t.Errorf("a daemon that counts no turns has %v", uncounted)
+	}
+	d.server.TokenUsage = recorder
+	d.server.AccountRef.SetUsageHistory(h)
 	if unasked := page(""); unasked["works"] != nil {
 		t.Errorf("the page has %v for somebody who did not ask", unasked)
 	}

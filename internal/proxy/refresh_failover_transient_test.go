@@ -94,6 +94,7 @@ func TestWhatAFailedRenewalDoesToATurn(t *testing.T) {
 	}{
 		"the network is unreachable":   {claude, &url.Error{Op: "Post", URL: "https://platform.claude.com/v1/oauth/token", Err: &net.OpError{Op: "dial", Net: "tcp4", Err: errors.New("connect: network is unreachable")}}, 502, nil},
 		"no name can be looked up":     {claude, &net.DNSError{Err: "no such host", Name: "platform.claude.com"}, 502, nil},
+		"the line breaks":              {codex, &net.OpError{Op: "read", Net: "tcp4", Err: errors.New("connection reset by peer")}, 502, nil},
 		"it takes too long":            {claude, context.DeadlineExceeded, 502, nil},
 		"too many ask":                 {claude, said(`429 Too Many Requests: {"error":{"type":"rate_limit_error"}}`), 502, nil},
 		"it fails":                     {claude, said("503 Service Unavailable: upstream connect error"), 502, nil},
@@ -160,10 +161,10 @@ func (d *renewing) lease(t *testing.T, id string) http.Header {
 }
 
 // Somebody presses Esc while the login is renewed. The turn ends there, with one line that says so, and the log calls no login into
-// question. One Esc once marked all accounts as spent, one after the other.
+// question, whatever became of what was reading it. One Esc once marked all accounts as spent, one after the other.
 func TestATurnWhoseClientLeavesDuringRefreshEndsThere(t *testing.T) {
 	ctx, leaves := context.WithCancel(t.Context())
-	d, logs := newRenewing(t, accounts.ProviderClaude, func(ctx context.Context) error { leaves(); return ctx.Err() }), &logRecords{}
+	d, logs := newRenewing(t, accounts.ProviderClaude, func(context.Context) error { leaves(); return errors.New("signal: killed") }), &logRecords{}
 	d.Logger = slog.New(logs)
 	d.turn(ctx, nil)
 	if left := logs.attrs(clientLeftMessage, "session"); !slices.Equal(left, []string{"s1"}) {
