@@ -95,7 +95,7 @@ func TestBoxesThatDoNotAgreeAreAskedThreeTimes(t *testing.T) {
 				w.box(name).says(func(rw http.ResponseWriter, r *http.Request) {
 					asked++
 					other := w.boxes[1-i].Pin
-					if obeys && !slices.Contains(reaches(r), other) {
+					if obeys && !slices.Contains(reaches(r), other) || asked > 3*movesPerTurn {
 						fmt.Fprint(rw, "well then")
 						return
 					}
