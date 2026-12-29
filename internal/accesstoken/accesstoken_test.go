@@ -193,6 +193,7 @@ func TestTokensMadeAtOnceAreAllKept(t *testing.T) {
 	store, checker, _ := testStore(t)
 	secrets := make([]string, 16)
 	var all sync.WaitGroup
+	// They all wait for one that writes, and go on together.
 	first, err := Lock(store.Path)
 	if err != nil {
 		t.Fatal(err)
