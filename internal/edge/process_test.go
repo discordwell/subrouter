@@ -4,6 +4,7 @@ package edge
 
 import (
 	"bufio"
+	"cmp"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -31,6 +32,8 @@ type Proc struct {
 	cmd     *exec.Cmd
 	log     *os.File
 	doorURL string
+	program string   // the file that it runs, this build's if none is named
+	held    *os.File // the socket of its address, where systemd opened it
 }
 
 // portsLeft are those that the fence lets this run use. A play gives its own back when it has ended.
@@ -91,11 +94,16 @@ func (p *Proc) call(method, path string, body any) (int, []byte) {
 }
 
 func (p *Proc) up() {
-	p.cmd = exec.Command(filepath.Join(workFolder, "subrouter"), p.args...)
+	p.cmd = exec.Command(cmp.Or(p.program, filepath.Join(workFolder, "subrouter")), p.args...)
+	if p.held != nil { // systemd names the process that the sockets are for, which it knows once that runs
+		p.cmd = exec.Command("/bin/sh", append([]string{"-c", `LISTEN_FDS=1 LISTEN_PID=$$ exec "$0" "$@"`, cmp.Or(p.program, filepath.Join(workFolder, "subrouter"))}, p.args...)...)
+		p.cmd.ExtraFiles = []*os.File{p.held}
+	}
 	p.cmd.Env, p.cmd.Stdout, p.cmd.Stderr = p.env, p.log, p.log
 	must(p.cmd.Start())
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		if code, _ := p.call("GET", "/_subrouter/health", nil); code == 200 {
+		// A socket that systemd holds takes a connection while nobody is there to answer it.
+		if code, _ := ask(&http.Client{Transport: &http.Transport{}, Timeout: 2 * time.Second}, "GET", p.doorURL+"/_subrouter/health", nil); code == 200 {
 			return
 		}
 	}

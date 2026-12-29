@@ -92,6 +92,7 @@ const (
 	onAMac  = "on a Mac" // virtual, and needs its Keychain
 	onLinux = "on Linux" // real, and runs a script with python3, which the fence of a Mac lets nobody do
 	updates = "updates"  // virtual, and needs an older version of the program: EDGE_OLD=<commit>
+	forked  = "forked"   // real, on Linux, and needs the program that this one was forked from: EDGE_UPSTREAM=<commit>
 )
 
 // Scenario is a fixed story. Its tape is what people and providers saw, in testdata/<name>.tape. A tape that changes
@@ -109,6 +110,8 @@ func (s Scenario) playedAs() string {
 	switch {
 	case s.runs == long || s.runs == onAMac && runtime.GOOS == "darwin" || s.runs == updates && older.Commit != "":
 		return virtual
+	case s.runs == forked && exists(filepath.Join(workFolder, "upstream")):
+		return real
 	case s.runs == onLinux && runtime.GOOS != "darwin" && exists("/usr/bin/python3"):
 		return real
 	}
