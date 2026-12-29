@@ -129,7 +129,7 @@ func TestEveryClaudeLaunchKeepsOldTranscripts(t *testing.T) {
 				launchSocketClaude(t.Context(), args, filepath.Join(home, "claude.sock"), filepath.Join(home, "proxy"))
 		},
 		"own login": func(home string, args ...string) error {
-			return srRunner{in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}.claudeDirect(t.Context(), args, true)
+			return srRunner{in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}.claudeDirect(t.Context(), args)
 		},
 	} {
 		for _, tc := range []struct {
