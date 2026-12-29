@@ -286,6 +286,8 @@ func TestWhatAClientAsksItsServerFor(t *testing.T) {
 			_, _ = io.WriteString(w, `{"account":{"id":"the-account","kind":"claude-oauth"}}`)
 		case r.URL.Host == "elsewhere.example":
 			_, _ = io.WriteString(w, `{"accounts":[]}`)
+		case strings.HasSuffix(r.URL.Path, "/_subrouter/accounts"):
+			_, _ = io.WriteString(w, `[{"id":"apikey:work","provider":"claude","auth_mode":"apikey"}]`)
 		case strings.HasSuffix(r.URL.Path, "/usage-status"):
 			_, _ = io.WriteString(w, `[{"id":"ann@example.com"}]`)
 		default:
@@ -308,12 +310,15 @@ func TestWhatAClientAsksItsServerFor(t *testing.T) {
 	if err := errors.Join(sent, repaired, atTheTeams, read); err != nil || len(rows) != 1 || rows[0].ID != "ann@example.com" {
 		t.Errorf("%v, and the state of the pool is %+v", err, rows)
 	}
+	if all, err := hosted.ListAccounts(t.Context()); err != nil || len(all) != 1 || all[0].Kind != "anthropic-apikey" { // by which sr asks for a key or for a login
+		t.Errorf("the team's accounts are %+v, %v", all, err)
+	}
 	if _, err := cloud.ListAccounts(t.Context()); err == nil {
 		t.Error("an answer that leads elsewhere is taken")
 	}
 	if want := []string{"POST cmux.example/api/subrouter/accounts?adopt=1", "POST cmux.example/api/subrouter/accounts/the-account/repair?adopt=1",
 		"POST sr.example.com/t/" + testTenantKey + "/_subrouter/accounts", "for the-account",
-		"GET sr.example.com/t/" + testTenantKey + "/_subrouter/usage-status", "GET cmux.example/api/subrouter/accounts"}; !slices.Equal(asked, want) {
+		"GET sr.example.com/t/" + testTenantKey + "/_subrouter/usage-status", "GET sr.example.com/t/" + testTenantKey + "/_subrouter/accounts", "GET cmux.example/api/subrouter/accounts"}; !slices.Equal(asked, want) {
 		t.Errorf("asked for %q, want %q", asked, want)
 	}
 }

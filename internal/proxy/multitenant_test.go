@@ -193,7 +193,7 @@ func TestEachTeamHasItsOwnPool(t *testing.T) {
 	if code, body := h.ask("POST", "/t/"+annsKey+"/v1/messages", `{"model":"claude-opus-4-8","messages":[]}`); code != http.StatusOK || h.turns[len(h.turns)-1].Get("X-Api-Key") != "sk-ant-ann" {
 		t.Errorf("ann's turn of Claude = %d %s, by %v", code, body, h.turns[len(h.turns)-1])
 	}
-	if code, body := h.ask("GET", "/t/"+bobsKey+"/_subrouter/accounts", ""); code != http.StatusOK || !strings.Contains(body, "apikey:bob") || strings.Contains(body, "openai-apikey") {
+	if code, body := h.ask("GET", "/t/"+bobsKey+"/_subrouter/accounts", ""); code != http.StatusOK || !strings.Contains(body, "apikey:bob") || !strings.Contains(body, `"auth_mode": "apikey"`) || strings.Contains(body, "openai-apikey") {
 		t.Errorf("bob's accounts = %d %s", code, body)
 	}
 	if code, body := h.ask("GET", "/t/"+bobsKey+"/_subrouter/whoami", ""); code != http.StatusOK || !strings.Contains(body, bob) {
@@ -780,8 +780,9 @@ func TestWhoMaySignInOrDeleteATeam(t *testing.T) {
 				}
 				return got.TenantKey
 			}
-			if key := signIn(); key != signIn() || strings.Contains(row.body, `["use"]`) && key != "srt_d9de14c54208581d05a635bc4cfafec1" { // another build gives it too
-				t.Errorf("the next sign-in gives another key than %s", key)
+			// A team has its key in its settings, so each build has to make the same of the secret, the project, the rights and the team.
+			if key := signIn(); key != signIn() || strings.Contains(row.body, `["use"]`) && key != "srt_d9de14c54208581d05a635bc4cfafec1" {
+				t.Errorf("the next sign-in gives another key than %s, or this build another one than those before", key)
 			} else if key != "" {
 				manages := map[bool]int{false: http.StatusOK, true: http.StatusForbidden}[strings.Contains(row.body, "capabilities")]
 				if got := ask(http.MethodPost, "/t/"+key+"/_subrouter/reload-accounts", "X-Nothing").Code; got != manages {

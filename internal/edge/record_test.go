@@ -470,7 +470,7 @@ var record = []Scenario{
 			}
 		}
 	}},
-	// Nothing else holds that a warm chat of one machine moves with its main model (releaseOnMainModelChange).
+	// That a warm chat moves with its main model while the daemon runs on is asked here alone: internal/proxy asks it after a restart, and of a chat that a box has.
 	{"a-chat-changes-its-main-model", virtual, func(s *Stage) {
 		m := s.lab.machine("mac")
 		m.up()
@@ -511,7 +511,7 @@ var record = []Scenario{
 			chat.turn()
 		}
 	}},
-	// Nothing else holds that such a chat finds each of its models where it was, on the accounts of one machine.
+	// That a chat of one machine finds each of its models where it was is asked here alone: internal/proxy asks it of a chat that a box has.
 	{"a-chat-asks-another-model-in-between", long, func(s *Stage) {
 		// Claude Code sends one turn of an Opus chat to Sonnet now and then. On 2026-12-24 a chat came back from that to another
 		// account 95 times in a day, and was written anew there. Each model has a Chat of its own here, so the judge holds both.

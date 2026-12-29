@@ -264,7 +264,7 @@ func TestEveryDoorSaysTheSameOfALogin(t *testing.T) {
 
 // A chat of a team has an account whose login ends for good. Its next lease is of the account that is free: it was offered the
 // dead one on every try and got a 503 each time, since no time at which a login works again was taken for no refusal.
-// Nothing else lends from a server that counts no chats, where a loan has no placement (openPlacement).
+// Nothing else of this package lends from a server that counts no chats, where a loan has no placement (openPlacement).
 func TestATeamsChatLeavesALoginThatEnded(t *testing.T) {
 	for _, ended := range []struct {
 		how    string
