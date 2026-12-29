@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
@@ -87,6 +88,10 @@ func install(s service, how installation) error {
 		return err
 	}
 	if how.dryRun {
+		if old := s.places(); !old.silent() {
+			_, left := old.into(&config.Settings{})
+			tellLeft(how.errOut, left)
+		}
 		for _, file := range files {
 			for _, part := range slices.Sorted(maps.Keys(file.kept)) {
 				file.body = strings.ReplaceAll(file.body, "\n"+part, "\n")

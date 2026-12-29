@@ -49,15 +49,16 @@ is_post_isolation() { LC_ALL=C grep -aq attest-legacy "$1" 2>/dev/null; }
 
 knows_supervised_socket() { LC_ALL=C grep -aq owned_by_supervisor "$1" 2>/dev/null; }
 
-# not_moved <build>: prints why the build would not start on this machine, and
-# returns 0 then: there is no config.json, and the plist, worker-config.json or
-# a file says something that the build does not read. The build says it itself,
-# and one from before config.json is not asked.
+# not_moved <build>: prints what the build would leave behind on this machine,
+# such as its boxes, and returns 0 then: there is no config.json, and the plist,
+# worker-config.json or a file says something that has no place there. The build
+# says it itself, in a dry run, and one from before that is not asked.
 not_moved() {
-    local said
-    LC_ALL=C grep -aq 'with the build before this one' "$1" 2>/dev/null || return 1
-    said=$("$1" install-daemon --dry-run --label "${LABEL##*/}" 2>&1 >/dev/null)
-    case "$said" in *"sr config import --write"*) printf '%s' "$said" ;; *) return 1 ;; esac
+    local left
+    LC_ALL=C grep -aq 'Not taken over: ' "$1" 2>/dev/null || return 1
+    left=$("$1" install-daemon --dry-run --label "${LABEL##*/}" 2>&1 >/dev/null | sed -n 's/^Not taken over: //p')
+    [ -n "$left" ] || return 1
+    printf 'this machine has no config.json, and %s would leave behind:\n%s\nDo what each line says with %s in the place of sr, which begins config.json with all the rest, and deploy again' "$1" "$left" "$1"
 }
 
 # The code-directory hash the kernel reports for a process running <binary>;
