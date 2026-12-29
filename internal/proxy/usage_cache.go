@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -87,11 +86,7 @@ func usageWindowsThrottleUntil(err error, now time.Time) time.Time {
 // usageWindowsIsThrottle reports whether an error represents a telemetry
 // throttle that should honor the provider's retry deadline.
 func usageWindowsIsThrottle(err error) bool {
-	if err == nil {
-		return false
-	}
-	message := strings.ToLower(err.Error())
-	return strings.Contains(message, "429") || strings.Contains(message, "too many requests")
+	return err != nil && saysThrottled.MatchString(err.Error())
 }
 
 const usageWindowsTTL = 2 * time.Minute
