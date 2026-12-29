@@ -52,6 +52,8 @@ type World struct {
 	// claiming, when set, hears of each reading of an account and of each claim that has just been carried out or refused, and says
 	// how long the provider's answer takes.
 	claiming func(what string) time.Duration
+	// slowPages, when set, says how long the pages about an account's limits and credits take now.
+	slowPages func(a *Account, now time.Time) time.Duration
 	// judgesChoice, when set, says why a chat should not have gone to an account that it was not on before. w.mu is held.
 	judgesChoice func(c *Chat, got *Account, able []string, at time.Time) (promise, what string)
 	startedAt    func(machine int32) time.Time // when the program of a machine started last
@@ -1019,6 +1021,8 @@ func (w *World) lingers(over string, a *Account) {
 	hears, takes := w.claiming, a.SlowUsage
 	if over == "a claim" {
 		takes = 0
+	} else if w.slowPages != nil {
+		takes = max(takes, w.slowPages(a, time.Now()))
 	}
 	if hears == nil && takes == 0 {
 		return

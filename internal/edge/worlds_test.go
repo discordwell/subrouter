@@ -428,6 +428,13 @@ func (l *Lab) busyDay(draw *rand.Rand, with Mix, doors ...*Machine) {
 		}
 		return Answer{}
 	}
+	// In every seventh hour or so a provider takes 8 to 29 seconds over each of its usage pages.
+	l.slowPages = func(a *Account, now time.Time) time.Duration {
+		if x := drawn(salt, fmt.Sprintf("the pages of codex=%v", a.Codex), int(now.Sub(l.began)/time.Hour)); x < 0.15 {
+			return time.Duration(8+140*x) * time.Second
+		}
+		return 0
+	}
 	var chats sync.WaitGroup
 	for i := range 6 + draw.IntN(7) {
 		models := []string{opus, opus, opus, fable, haiku}
