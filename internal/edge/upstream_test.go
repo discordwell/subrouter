@@ -72,7 +72,7 @@ var fromUpstream = []Scenario{
 }
 
 // lan is an address of the made-up machine that is not its loopback: whoever asks there comes from elsewhere.
-const lan = "192.0.2.77"
+const lan = "198.51.100.77"
 
 const (
 	sharedProxy  = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c"
