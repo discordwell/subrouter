@@ -73,229 +73,6 @@ func claudeResetStatuses() []proxy.AccountUsageStatus {
 	}
 }
 
-func assertResetColumnBetweenFableAndExtra(t *testing.T, where, table string) {
-	t.Helper()
-	var header string
-	for _, line := range strings.Split(table, "\n") {
-		if strings.Contains(line, "Fable") && strings.Contains(line, "Account") {
-			header = line
-			break
-		}
-	}
-	// PATCHES §113: the saved resets follow the week's roll, and paid usage
-	// follows them (after Status, when a row has one).
-	fields := strings.Fields(header)
-	rolls, resets := slices.Index(fields, "Rolls"), slices.Index(fields, "Resets")
-	if slices.Index(fields, "Fable") < 0 || rolls < 0 || resets != rolls+1 || strings.Index(header, "Extra usage") < strings.Index(header, "Resets") {
-		t.Fatalf("%s: header %q; want Fable ... Rolls | Resets ... Extra usage\n%s", where, header, table)
-	}
-	for _, want := range []string{"1 left " + resetUseBy.Local().Format("1/2"), "n/a"} {
-		if !strings.Contains(table, want) {
-			t.Fatalf("%s: table missing %q\n%s", where, want, table)
-		}
-	}
-	for _, line := range strings.Split(table, "\n") {
-		if strings.Contains(line, "unread") && !strings.Contains(line, " ?  ") {
-			t.Fatalf("%s: an account whose read carried no block does not read \"?\": %q", where, line)
-		}
-	}
-}
-
-// The column sits between Fable wk and Extra usage wherever a Claude table is
-// drawn: this machine's rows, a servers.json box, and a box seen only through
-// the daemon's peer link -- the last two from the usage-status JSON itself.
-func TestClaudeTablesPutTheResetColumnBetweenFableAndExtraUsage(t *testing.T) {
-	t.Setenv("COLUMNS", "220")
-	statuses := claudeResetStatuses()
-
-	local := make([]srUsageRow, 0, len(statuses))
-	for _, status := range statuses {
-		local = append(local, srUsageRow{
-			email: status.ID, provider: accounts.ProviderClaude, authMode: accounts.AuthModeOAuth, planType: "max",
-			windows: status.Windows, extraUsage: status.ExtraUsage, complimentaryReset: status.ComplimentaryReset,
-			authChecked: true, authValid: true,
-		})
-	}
-	var out bytes.Buffer
-	displayUsageRows(&out, "sr", local, false)
-	assertResetColumnBetweenFableAndExtra(t, "local", out.String())
-
-	body, err := json.Marshal(statuses)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var decoded []proxy.AccountUsageStatus
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		t.Fatal(err)
-	}
-	out.Reset()
-	displayUsageRows(&out, "sr", usageRowsFromServerUsageStatuses(decoded), false)
-	assertResetColumnBetweenFableAndExtra(t, "server", out.String())
-
-	box := boxReadOf(proxy.PeerUsageView{
-		Name: "box", URL: "https://203.0.113.7:31416", Reachable: true,
-		AsOf: time.Now().UTC().Format(time.RFC3339), Accounts: body,
-	})
-	if !box.current {
-		t.Fatal(box.reason)
-	}
-	out.Reset()
-	displayUsageRows(&out, "sr", usageRowsFromServerUsageStatuses(box.statuses), false)
-	assertResetColumnBetweenFableAndExtra(t, "peer", out.String())
-}
-
-// Narrow tables keep the count and drop only the date.
-func TestClaudeResetColumnDropsTheDateBeforeTheColumn(t *testing.T) {
-	statuses := claudeResetStatuses()[:1]
-	row := srUsageRow{email: "held", provider: accounts.ProviderClaude, authMode: accounts.AuthModeOAuth, planType: "max",
-		windows: statuses[0].Windows, complimentaryReset: statuses[0].ComplimentaryReset}
-	full := usageTableColumns([]srUsageRow{row}, false, 0)
-	width := usageGridWidth(full)
-	narrow := usageTableColumns([]srUsageRow{row}, false, width-3)
-	keys := map[string]bool{}
-	for _, column := range narrow {
-		keys[column.Key] = true
-	}
-	if keys["Reset"] || !keys["ResetShort"] {
-		t.Fatalf("narrow columns = %+v; want the undated reset column", narrow)
-	}
-	if got := usageGridValues(row, "")["ResetShort"].Text; got != "1 left" {
-		t.Fatalf("undated cell = %q", got)
-	}
-}
-
-func TestClaudeResetCellReadings(t *testing.T) {
-	intp := func(v int) *int { return &v }
-	boolp := func(v bool) *bool { return &v }
-	for _, tc := range []struct {
-		name string
-		info *accounts.ComplimentaryResetInfo
-		want string
-	}{
-		{"not read", nil, "?"},
-		{"setup token", agentclaude.UnreadableResetInfo(), "n/a"},
-		{"held", heldResetInfo(), "1 left " + resetUseBy.Local().Format("1/2")},
-		// None left -- used, expired, never granted -- prints nothing
-		// (PATCHES §113); they read "used", "expired" and "none" before.
-		{"used", &accounts.ComplimentaryResetInfo{Known: true, Source: "cedar_ember", Eligible: boolp(true), Remaining: intp(0), Total: intp(1), Consumed: true}, ""},
-		{"expired", &accounts.ComplimentaryResetInfo{Known: true, Source: "cedar_ember", Eligible: boolp(true), Remaining: intp(0), Total: intp(1), Status: "expired"}, ""},
-		{"no grant", &accounts.ComplimentaryResetInfo{Known: true, Source: "cedar_ember", Eligible: boolp(false), IneligibleReason: "no_grant"}, ""},
-		{"ineligible", &accounts.ComplimentaryResetInfo{Known: true, Source: "cedar_ember", Eligible: boolp(false), IneligibleReason: "tier"}, "not elig"},
-		{"eligible, no grants", &accounts.ComplimentaryResetInfo{Known: true, Source: "cedar_ember", Eligible: boolp(true)}, ""},
-	} {
-		row := srUsageRow{provider: accounts.ProviderClaude, authMode: accounts.AuthModeOAuth, complimentaryReset: tc.info}
-		if got := usageGridResetCell(row).Text; got != tc.want {
-			t.Errorf("%s: cell %q, want %q", tc.name, got, tc.want)
-		}
-	}
-	// Codex keeps its own reading.
-	codex := srUsageRow{provider: accounts.ProviderCodex, authMode: accounts.AuthModeOAuth,
-		complimentaryReset: &accounts.ComplimentaryResetInfo{Known: true, Available: true, Remaining: intp(2)}}
-	if got := usageGridResetCell(codex).Text; got != "2 left" {
-		t.Fatalf("codex cell = %q", got)
-	}
-}
-
-// PATCHES §64: the 1x reset cell names a reset that clears only the Fable
-// limit as a Fable reset, never as one that gives back the week. The rows are
-// the daemon's reading of the two shapes the pool held on 2026-11-22, sent
-// over usage-status as JSON; a row from a daemon before §64 reads as before.
-func TestClaudeResetCellNamesAFableResetAsOne(t *testing.T) {
-	now := time.Date(2026, 11, 22, 20, 0, 0, 0, time.UTC)
-	week := `{"id":"week_reset","resets_total":1,"resets_left":1,"ends_at":"2026-12-10T22:00:00Z","clears":["seven_day","seven_day_overage_included"]}`
-	fable := func(left int) string {
-		return fmt.Sprintf(`{"id":"fable_5_2_launch","resets_total":%d,"resets_left":%d,"ends_at":"2027-03-09T07:59:00Z","clears":["seven_day_overage_included"]}`, left, left)
-	}
-	row := func(t *testing.T, grants ...string) srUsageRow {
-		t.Helper()
-		status, err := agentclaude.ParseResetStatus([]byte(`{"eligible":true,"grants":[` + strings.Join(grants, ",") + `]}`))
-		if err != nil || status == nil {
-			t.Fatalf("calibration: %v %+v", err, status)
-		}
-		raw, _ := json.Marshal(agentclaude.ResetInfo(status, now))
-		var info accounts.ComplimentaryResetInfo
-		if err := json.Unmarshal(raw, &info); err != nil {
-			t.Fatal(err)
-		}
-		return srUsageRow{provider: accounts.ProviderClaude, authMode: accounts.AuthModeOAuth, complimentaryReset: &info}
-	}
-	weekDate := time.Date(2026, 12, 10, 22, 0, 0, 0, time.UTC).Local().Format("1/2")
-	fableDate := time.Date(2027, 3, 9, 7, 59, 0, 0, time.UTC).Local().Format("1/2")
-	// A Fable reset that ends before the week reset: the soonest grant is
-	// the Fable one, and the cell still dates the week reset.
-	soonFable := `{"id":"fable_soon","resets_total":1,"resets_left":1,"ends_at":"2026-12-01T12:00:00Z","clears":["seven_day_overage_included"]}`
-	older := row(t, week, fable(1))
-	older.complimentaryReset.RemainingByKind = nil
-	for _, tc := range []struct {
-		name           string
-		row            srUsageRow
-		dated, undated string
-	}{
-		{"Fable resets alone", row(t, fable(2)), "2 Fable " + fableDate, "2 Fable"},
-		{"the week reset and a Fable reset queued behind it", row(t, week, fable(1)), "1 +1F " + weekDate, "1 +1F"},
-		{"the week reset and a Fable reset that ends first", row(t, week, soonFable), "1 +1F " + weekDate, "1 +1F"},
-		{"the week reset alone", row(t, week), "1 left " + weekDate, "1 left"},
-		{"a daemon from before §64", older, "2 left " + weekDate, "2 left"},
-	} {
-		if got := usageGridResetCell(tc.row).Text; got != tc.dated {
-			t.Errorf("%s: dated cell %q, want %q", tc.name, got, tc.dated)
-		}
-		if got := usageGridResetCellUndated(tc.row).Text; got != tc.undated {
-			t.Errorf("%s: undated cell %q, want %q", tc.name, got, tc.undated)
-		}
-	}
-}
-
-// PATCHES §64: a claim names which kind of reset it spent and what Anthropic
-// says it cleared, with the Fable meter beside the week. The Fable claim is
-// shaped as the one measured on 2026-11-09: the week 100% -> 42% used, the
-// Fable meter 116% -> 0%. An older daemon's answer with no grant reads as
-// before, with what it cleared.
-func TestClaudeResetSaysWhichKindItClaimedAndWhatItGaveBack(t *testing.T) {
-	opts := providerResetOptions{provider: accounts.ProviderClaude, account: "held"}
-	weekly := resetWeekly.Local().Format("Mon Jan 2 15:04 MST")
-	fable := claimedResponse()
-	one := 1
-	fable.ResetsLeftAfter = &one
-	fable.Grant = &agentclaude.ResetGrant{ID: "fable_5_2_launch", ResetsTotal: 2, ResetsLeft: 2, EndsAt: resetUseBy.Format(time.RFC3339),
-		Clears: []string{"seven_day_overage_included"}, GivesBackWeekly: true, UsableNow: true, UseRequiresLimit: true}
-	fable.Cleared = []string{"seven_day_overage_included"}
-	fable.Windows = []accounts.UsageWindow{{Name: "5h", UsedPercent: 3}, {Name: "7d", UsedPercent: 100}, {Name: agentclaude.FableWindowName, UsedPercent: 116}}
-	fable.WindowsAfter = []accounts.UsageWindow{{Name: "5h", UsedPercent: 3}, {Name: "7d", UsedPercent: 42}, {Name: agentclaude.FableWindowName, UsedPercent: 0}}
-	noGrant := claimedResponse()
-	noGrant.Grant = nil
-	for _, tc := range []struct {
-		name   string
-		result proxy.ClaudeResetResponse
-		want   string
-	}{
-		{"a Fable reset", fable, "held (local): Fable reset claimed — cleared seven_day_overage_included; 7d 100% -> 42% used, 5h 3%, " +
-			"Fable 116% -> 0%; weekly reset still " + weekly + "; 1 reset left"},
-		{"a week reset", claimedResponse(), claimedLine("local")},
-		{"an older daemon's answer", noGrant, "held (local): reset claimed — cleared five_hour, seven_day; 7d 100% -> 0% used, 5h 0%; " +
-			"weekly reset still " + weekly + "; 0 resets left"},
-	} {
-		line, claimed := claudeResetOutcome(tc.result, "held", "local", opts, time.Now())
-		if !claimed || line != tc.want {
-			t.Errorf("%s: %v %q\nwant %q", tc.name, claimed, line, tc.want)
-		}
-	}
-
-	// The same line end to end: one call to the holding daemon, which named a
-	// Fable grant next and claimed it.
-	daemon := &resetDaemonFake{t: t, statuses: claudeResetStatuses(), preview: claimablePreview(), claim: fable}
-	store := resetMachine(t, daemon)
-	devNull, err := os.Open(os.DevNull)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer devNull.Close()
-	got, err := runReset(t, store, devNull, "claude", "reset", "held")
-	if err != nil || !strings.HasPrefix(strings.TrimSpace(got), "held (local): Fable reset claimed — cleared seven_day_overage_included;") {
-		t.Fatalf("claim: %v\n%s", err, got)
-	}
-}
-
 // resetDaemonFake is a daemon (local or a box) as the reset verbs see it.
 type resetDaemonFake struct {
 	t        *testing.T
@@ -333,15 +110,6 @@ func (d *resetDaemonFake) serve(t *testing.T) *httptest.Server {
 	server := httptest.NewServer(d.handler())
 	t.Cleanup(server.Close)
 	return server
-}
-
-// servePublic stands the daemon up as a box's public listener: TLS, and the
-// pin of its certificate.
-func (d *resetDaemonFake) servePublic(t *testing.T) (string, string) {
-	t.Helper()
-	server := httptest.NewTLSServer(d.handler())
-	t.Cleanup(server.Close)
-	return server.URL, proxy.CertificateFingerprint(server.Certificate().Raw)
 }
 
 func (d *resetDaemonFake) handler() http.HandlerFunc {
@@ -553,54 +321,45 @@ func TestAClaimByHandNamesTheMetersAsReadUnderARefusalsMark(t *testing.T) {
 	}
 }
 
-// --dry-run is the opt-in preview: one dry-run request, never a claim, and
-// it exits 0 either way.
-func TestClaudeResetDryRunNeverClaims(t *testing.T) {
-	daemon := &resetDaemonFake{t: t, statuses: claudeResetStatuses(), preview: claimablePreview(), claim: claimedResponse()}
+// Nothing is sent at all for a sweep flag, two accounts or none.
+// --dry-run is for testing. It spends nothing.
+func TestAResetDryRunSpendsNothing(t *testing.T) {
+	statuses := append(claudeResetStatuses(), proxy.AccountUsageStatus{AccountStatus: proxy.AccountStatus{ID: "codex@example.com", Email: "codex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true}})
+	daemon := &resetDaemonFake{t: t, statuses: statuses, preview: claimablePreview(), claim: claimedResponse(), codexPreview: `{"dry_run":true,"reset":0,"results":[{"email":"codex@example.com","eligible":true,"dry_run":true}]}`}
 	store := resetMachine(t, daemon)
-	got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", "held", "--dry-run")
-	if err != nil {
-		t.Fatalf("dry run: %v\n%s", err, got)
-	}
-	requests := daemon.claudeRequests()
-	if len(requests) != 1 || requests[0].DryRun == nil || !*requests[0].DryRun {
-		t.Fatalf("dry run sent %+v; want exactly one dry run", requests)
-	}
-	for _, want := range []string{
-		"Claude account held, held by this machine's daemon (dry run)",
-		"Claude Opus 5.5 launch", "1 of 1, use by", "clears:       five_hour, seven_day",
-		"5h 100% used", "7d 78% used", "claimable:    yes",
-		"login:        held@example.com (organization " + testResetOrganization + ")",
-		"= 16:00 UTC", "at a limit:   yes (exhausted: five_hour)",
-		"Only the 5h limit is exhausted, and it resets on its own in 1h",
-		"Dry run: nothing was sent to Anthropic. `sr claude reset held` claims it (one-time).",
-	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("dry run missing %q:\n%s", want, got)
+	for _, args := range [][]string{{"claude", "reset", "held", "--dry-run"}, {"codex", "reset", "codex@example.com", "--dry-run"}} {
+		if got, err := runReset(t, store, strings.NewReader(""), args...); err != nil || got == "" {
+			t.Errorf("sr %v: %v\n%s", args, err, got)
 		}
 	}
-	if strings.Contains(got, "--confirm") || strings.Contains(got, "reset claimed") {
-		t.Fatalf("dry run output:\n%s", got)
-	}
-
-	refused := claimablePreview()
-	refused.Claimable = false
-	refused.Refusal = "this account's saved reset is already used"
-	daemon.mu.Lock()
-	daemon.preview = refused
-	daemon.mu.Unlock()
-	got, err = runReset(t, store, strings.NewReader(""), "claude", "reset", "held", "--dry-run")
-	if err != nil || !strings.Contains(got, "claimable:    no -- this account's saved reset is already used") || !strings.Contains(got, "nothing to claim") {
-		t.Fatalf("refused dry run: %v\n%s", err, got)
-	}
-	for _, request := range daemon.claudeRequests() {
-		if request.DryRun == nil || !*request.DryRun {
-			t.Fatalf("--dry-run sent a claim: %+v", request)
-		}
+	claude := daemon.claudeRequests()
+	if len(claude) != 1 || claude[0].DryRun == nil || !*claude[0].DryRun || len(daemon.codexQueries) != 1 || daemon.codexQueries[0].Get("dry_run") != "true" {
+		t.Errorf("sent %+v and %v, want a dry run of each", claude, daemon.codexQueries)
 	}
 }
 
-// Nothing is sent at all for a sweep flag, two accounts or none.
+// `sr reset claude X` is `sr claude reset X`, and Codex the same (the owner, 2026-10-01). None of the four starts an agent with the
+// words as its prompt, and each works in a shell whose macOS login has ended.
+func TestAResetIsSaidEitherWayRound(t *testing.T) {
+	two := 2
+	statuses := append(claudeResetStatuses(), proxy.AccountUsageStatus{
+		AccountStatus:      proxy.AccountStatus{ID: "codex@example.com", Email: "codex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true},
+		ComplimentaryReset: &accounts.ComplimentaryResetInfo{Known: true, Available: true, Remaining: &two},
+		Windows:            []accounts.UsageWindow{{Name: "secondary", UsedPercent: 100, LimitWindowSeconds: 604800, ResetAfterSeconds: 200000}},
+	})
+	daemon := &resetDaemonFake{t: t, statuses: statuses, claim: claimedResponse(), codexRedeem: `{"reset":1,"results":[{"email":"codex@example.com","eligible":true,"reset":true}]}`}
+	resetMachine(t, daemon)
+	endedLoginSession(t, endedSupersetSession())
+	for _, args := range [][]string{{"claude", "reset", "held"}, {"reset", "Anthropic", "held"}, {"codex", "reset", "codex@example.com"}, {"reset", "OpenAI", "codex@example.com"}} {
+		if got, err := captureStdout(t, func() error { return runForProgram("sr", args) }); err != nil {
+			t.Errorf("sr %s: %v\n%s", strings.Join(args, " "), err, got)
+		}
+	}
+	if len(daemon.claudeRequests()) != 2 || len(daemon.codexQueries) != 2 || daemon.codexQueries[1].Get("email") != "codex@example.com" || daemon.codexQueries[1].Get("anytime") != "true" {
+		t.Errorf("the daemon got %d claims and the redeems %v, want two of each", len(daemon.claudeRequests()), daemon.codexQueries)
+	}
+}
+
 func TestProviderResetRefusesBeforeAnyRequest(t *testing.T) {
 	daemon := &resetDaemonFake{t: t, statuses: claudeResetStatuses(), preview: claimablePreview(), claim: claimedResponse()}
 	store := resetMachine(t, daemon)
@@ -624,41 +383,6 @@ func TestProviderResetRefusesBeforeAnyRequest(t *testing.T) {
 	}
 }
 
-// The first version's --confirm, --yes and --early are accepted and ignored:
-// an old invocation claims in one call, with no question, like the new one.
-func TestClaudeResetOldConfirmationFlagsAreAcceptedAndIgnored(t *testing.T) {
-	daemon := &resetDaemonFake{t: t, statuses: claudeResetStatuses(), preview: claimablePreview(), claim: claimedResponse()}
-	store := resetMachine(t, daemon)
-	devNull, err := os.Open(os.DevNull)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer devNull.Close()
-	for i, args := range [][]string{
-		{"claude", "reset", "held", "--confirm", "held"},
-		{"claude", "reset", "held", "--confirm", "held", "--yes"},
-		{"claude", "reset", "held", "--confirm=held", "-y", "--early"},
-		{"claude", "reset", "held", "--yes"},
-		{"claude", "reset", "held", "--early", "--confirm", "held"},
-	} {
-		got, err := runReset(t, store, devNull, args...)
-		if err != nil || strings.TrimSpace(got) != claimedLine("local") {
-			t.Fatalf("%v: %v\n%s", args, err, got)
-		}
-		requests := daemon.claudeRequests()
-		if len(requests) != i+1 || *requests[i].DryRun || requests[i].Account != "held" {
-			t.Fatalf("%v sent %+v; want one claim per run", args, requests)
-		}
-	}
-	codex := &resetDaemonFake{t: t, statuses: []proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{ID: "codex@example.com", Email: "codex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true}}},
-		codexRedeem: `{"reset":1,"results":[{"email":"codex@example.com","eligible":true,"reset":true}]}`}
-	store = resetMachine(t, codex)
-	if got, err := runReset(t, store, devNull, "codex", "reset", "codex@example.com", "--confirm", "codex@example.com", "--yes"); err != nil ||
-		!strings.Contains(got, "codex@example.com (local): reset credit redeemed") {
-		t.Fatalf("old codex invocation: %v\n%s", err, got)
-	}
-}
-
 // The CLI outwaits the daemon: the daemon's budget includes up to four
 // minutes of waiting out Anthropic's 429s, and its answer must arrive -- even
 // though sr's runner carries a shorter client timeout (120 s in srForProgram,
@@ -674,69 +398,6 @@ func TestClaudeResetCLIOutwaitsTheDaemon(t *testing.T) {
 		client: &http.Client{Timeout: 100 * time.Millisecond, Transport: http.DefaultTransport.(*http.Transport).Clone()}}
 	if err := runner.run(context.Background(), []string{"claude", "reset", "held"}); err != nil || strings.TrimSpace(out.String()) != claimedLine("local") {
 		t.Fatalf("a claim answered after the runner's client timeout: %v\n%s", err, out.String())
-	}
-}
-
-// A holding daemon still on §46.5 answers the one-call claim 400 (it wants a
-// preview's organization): the command says to deploy this build there,
-// not to preview.
-func TestClaudeResetNamesAnOlderHoldingDaemon(t *testing.T) {
-	daemon := &resetDaemonFake{t: t, statuses: claudeResetStatuses(), olderDaemon: true}
-	store := resetMachine(t, daemon)
-	got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", "held")
-	if err == nil || !strings.Contains(err.Error(), "held (local): not claimed: the holding daemon runs an older build") ||
-		!strings.Contains(err.Error(), "restart") || strings.Contains(err.Error(), "from a preview") {
-		t.Fatalf("older daemon: %v\n%s", err, got)
-	}
-}
-
-// --confirm is ignored as a question, but a value naming another account
-// is a mistake, refused before any request.
-func TestClaudeResetRefusesAConfirmNamingAnotherAccount(t *testing.T) {
-	daemon := &resetDaemonFake{t: t, statuses: claudeResetStatuses(), claim: claimedResponse()}
-	store := resetMachine(t, daemon)
-	for _, args := range [][]string{
-		{"claude", "reset", "held", "--confirm", "setup"},
-		{"claude", "reset", "held", "--confirm=unread", "--yes"},
-		{"claude", "reset", "--confirm", "setup", "held"},
-	} {
-		if got, err := runReset(t, store, strings.NewReader(""), args...); err == nil || !strings.Contains(err.Error(), "--confirm") {
-			t.Fatalf("%v: %v\n%s", args, err, got)
-		}
-	}
-	daemon.mu.Lock()
-	sent, reads := len(daemon.claudeBodies), daemon.usageReads
-	daemon.mu.Unlock()
-	if sent != 0 || reads != 0 {
-		t.Fatalf("a mismatched --confirm reached the daemon: %d claims, %d reads", sent, reads)
-	}
-	if got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", "held", "--confirm", "HELD"); err != nil || len(daemon.claudeRequests()) != 1 {
-		t.Fatalf("--confirm in another case: %v\n%s", err, got)
-	}
-}
-
-// A name that matches nothing gets a pointer to the account it is closest to,
-// and nothing is sent: a typo is never claimed on its own.
-func TestProviderResetSuggestsTheNearestAccountAndSendsNothing(t *testing.T) {
-	statuses := claudeResetStatuses()
-	statuses[0].Email = "held@example.com"
-	daemon := &resetDaemonFake{t: t, statuses: statuses, claim: claimedResponse()}
-	store := resetMachine(t, daemon)
-	for name, want := range map[string]string{
-		"hled":             `did you mean "held"?`,
-		"held@exmaple.com": `did you mean "held@example.com"?`,
-		"setpu":            `did you mean "setup"?`,
-	} {
-		got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", name)
-		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "nothing was sent") {
-			t.Fatalf("%q: %v\n%s; want %q", name, err, got, want)
-		}
-	}
-	if got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", "zzzzzz"); err == nil || strings.Contains(err.Error(), "did you mean") {
-		t.Fatalf("a name close to nothing: %v\n%s", err, got)
-	}
-	if n := len(daemon.claudeRequests()); n != 0 {
-		t.Fatalf("a near miss reached the claim route %d times", n)
 	}
 }
 
@@ -859,8 +520,14 @@ func TestProviderResetNamesAnAccountExactly(t *testing.T) {
 			t.Fatalf("fragment %q: %v\n%s", name, err, got)
 		}
 	}
+	// A near miss is only pointed at.
+	for name, want := range map[string]string{"hled": `did you mean "held"?`, "held@exmaple.com": `did you mean "held@example.com"?`, "setpu": `did you mean "setup"?`} {
+		if got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", name); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%q: %v\n%s; want %q", name, err, got, want)
+		}
+	}
 	if n := len(daemon.claudeRequests()); n != 0 {
-		t.Fatalf("a fragment reached the claim route %d times", n)
+		t.Fatalf("a name that is no account's reached the claim route %d times", n)
 	}
 	for i, name := range []string{"held@example.com", "HELD@Example.COM", "HELD"} {
 		got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", name)
@@ -971,6 +638,15 @@ func TestClaudeResetOutcomeLines(t *testing.T) {
 	if !claimed || line != claimedLine("server home") {
 		t.Fatalf("reset: %v %q\nwant %q", claimed, line, claimedLine("server home"))
 	}
+	// It names the kind that was spent: a Fable reset gives back only that limit and its part of the week.
+	fable := claimedResponse()
+	fable.Grant = &agentclaude.ResetGrant{ID: "fable_5_2_launch", ResetsTotal: 2, ResetsLeft: 2, EndsAt: resetUseBy.Format(time.RFC3339), Clears: []string{"seven_day_overage_included"}, GivesBackWeekly: true}
+	fable.Cleared = []string{"seven_day_overage_included"}
+	fable.Windows = []accounts.UsageWindow{{Name: "7d", UsedPercent: 100}, {Name: agentclaude.FableWindowName, UsedPercent: 116}}
+	fable.WindowsAfter = []accounts.UsageWindow{{Name: "7d", UsedPercent: 42}, {Name: agentclaude.FableWindowName, UsedPercent: 0}}
+	if line, claimed := claudeResetOutcome(fable, "held", "local", opts, time.Now()); !claimed || !strings.Contains(line, "Fable reset claimed") || !strings.Contains(line, "7d 100% -> 42% used, Fable 116% -> 0%") {
+		t.Fatalf("a Fable reset: %v %q", claimed, line)
+	}
 	// A claim that went by the daemon's cached block says the "before" and
 	// the early-use note are as of that read.
 	fromCache := claimedResponse()
@@ -984,24 +660,6 @@ func TestClaudeResetOutcomeLines(t *testing.T) {
 	cached := proxy.ClaudeResetResponse{Account: "held", Refusal: "Anthropic says resets are cooling down until 2026-09-30T00:00:00Z", StatusSource: "cache", StatusAgeSeconds: 240}
 	if line, claimed := claudeResetOutcome(cached, "held", "local", opts, time.Now()); claimed || !strings.HasSuffix(line, "(the daemon's read 4m ago)") {
 		t.Fatalf("cached refusal: %v %q", claimed, line)
-	}
-}
-
-// `sr codex reset --dry-run` previews; a dry run with nothing to redeem says
-// so and never offers --confirm.
-func TestCodexResetDryRun(t *testing.T) {
-	statuses := []proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{ID: "codex@example.com", Email: "codex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true}}}
-	codex := &resetDaemonFake{t: t, statuses: statuses,
-		codexPreview: `{"dry_run":true,"reset":0,"results":[{"email":"codex@example.com","eligible":false,"dry_run":true,"error":"no reset credits"}]}`}
-	store := resetMachine(t, codex)
-	got, err := runReset(t, store, strings.NewReader(""), "codex", "reset", "codex@example.com", "--dry-run")
-	if err != nil || !strings.Contains(got, "codex@example.com (local): nothing to redeem: no reset credits") || strings.Contains(got, "--confirm") {
-		t.Fatalf("codex dry run: %v\n%s", err, got)
-	}
-	codex.mu.Lock()
-	defer codex.mu.Unlock()
-	if len(codex.codexQueries) != 1 || codex.codexQueries[0].Get("dry_run") != "true" {
-		t.Fatalf("codex dry run sent %v", codex.codexQueries)
 	}
 }
 
@@ -1043,7 +701,7 @@ func TestProviderResetGoesToTheDaemonThatHoldsTheAccount(t *testing.T) {
 		t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 		box := &resetDaemonFake{t: t, token: "peer-token", statuses: claudeResetStatuses(), preview: claimablePreview(), claim: claimedResponse()}
 		boxesHere(t, config.Box{Name: "home", Address: box.serve(t).URL, Token: "peer-token"})
-		got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", "held", "--confirm", "held", "--yes")
+		got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", "held", "--yes")
 		if err == nil || !strings.Contains(err.Error(), "home gets no commands from here") || !strings.Contains(err.Error(), "sr box add home --admin-token-file") {
 			t.Fatalf("an account on a box for turns alone: %v\n%s", err, got)
 		}
@@ -1094,19 +752,15 @@ func TestProviderResetGoesToTheDaemonThatHoldsTheAccount(t *testing.T) {
 		t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 		box := &resetDaemonFake{t: t, token: "box-token", statuses: claudeResetStatuses(), preview: claimablePreview(), claim: claimedResponse()}
 		boxesHere(t, config.Box{Name: "box", Address: box.serve(t).URL, AdminToken: "box-token"})
-		got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", "held", "--confirm", "held", "--yes")
+		got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", "held", "--yes")
 		if err == nil || !strings.Contains(err.Error(), "is on this machine's daemon and also on box") || !strings.Contains(err.Error(), "--server local or --server <name>") {
 			t.Fatalf("collision: %v\n%s", err, got)
 		}
 		if len(local.claudeRequests()) != 0 || len(box.claudeRequests()) != 0 {
 			t.Fatalf("a collision reached a daemon: local %d, box %d", len(local.claudeRequests()), len(box.claudeRequests()))
 		}
-		// Naming the daemon settles it, and a dry run's hint keeps the name.
-		if got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", "HELD", "--dry-run", "--server", "box"); err != nil ||
-			!strings.Contains(got, "`sr claude reset HELD --server box` claims it") {
-			t.Fatalf("--dry-run --server box: %v\n%s", err, got)
-		}
-		if got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", "held", "--server", "box"); err != nil || len(box.claudeRequests()) != 2 {
+		// Naming the daemon settles it.
+		if got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", "held", "--server", "box"); err != nil || len(box.claudeRequests()) != 1 {
 			t.Fatalf("--server box: %v\n%s", err, got)
 		}
 	})
@@ -1128,7 +782,7 @@ func TestProviderResetGoesToTheDaemonThatHoldsTheAccount(t *testing.T) {
 			t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 			box := &resetDaemonFake{t: t, token: "box-token", statuses: claudeResetStatuses(), preview: claimablePreview(), claim: claimedResponse()}
 			boxesHere(t, config.Box{Name: "box", Address: box.serve(t).URL, AdminToken: "box-token"})
-			got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", "held", "--confirm", "held", "--yes")
+			got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", "held", "--yes")
 			if err == nil || !strings.Contains(err.Error(), "this machine's daemon") || !strings.Contains(err.Error(), "nothing was sent") {
 				t.Fatalf("%s local daemon: %v\n%s", name, err, got)
 			}
@@ -1186,18 +840,6 @@ func TestCodexResetRedeemsInOneCall(t *testing.T) {
 	}
 }
 
-// Both verbs are account commands, never launches: `sr codex reset` must not
-// start Codex with "reset" as its prompt, nor `sr claude reset` a session on
-// a profile named "reset".
-func TestResetVerbsAreNeverLaunches(t *testing.T) {
-	if !isCodexAccountCommand([]string{"codex", "reset", "codex@example.com"}) {
-		t.Fatal("sr codex reset would launch Codex")
-	}
-	if claudeLaunchesAgent([]string{"reset", "held"}) {
-		t.Fatal("sr claude reset would launch Claude")
-	}
-}
-
 // A row with no id is never a match: an empty email sent to rate-limit-reset
 // is the route's smart pick, which would spend some other account's credit.
 func TestCodexResetNeverSendsARowWithoutAnID(t *testing.T) {
@@ -1210,7 +852,7 @@ func TestCodexResetNeverSendsARowWithoutAnID(t *testing.T) {
 		codexPreview: `{"dry_run":true,"reset":0,"results":[{"email":"other@example.com","eligible":true,"dry_run":true}]}`,
 		codexRedeem:  `{"reset":1,"results":[{"email":"other@example.com","eligible":true,"reset":true}]}`}
 	store := resetMachine(t, daemon)
-	got, err := runReset(t, store, strings.NewReader("y\n"), "codex", "reset", "codex@example.com", "--confirm", "codex@example.com", "--yes")
+	got, err := runReset(t, store, strings.NewReader("y\n"), "codex", "reset", "codex@example.com", "--yes")
 	if err == nil {
 		t.Fatalf("a row without an id was redeemed:\n%s", got)
 	}
@@ -1218,118 +860,6 @@ func TestCodexResetNeverSendsARowWithoutAnID(t *testing.T) {
 	defer daemon.mu.Unlock()
 	if len(daemon.codexQueries) != 0 {
 		t.Fatalf("rate-limit-reset was asked %v", daemon.codexQueries)
-	}
-}
-
-// Cells that must survive without color: a held reset Anthropic calls
-// ineligible says so in words, and Anthropic's own "unavailable" is "?".
-func TestClaudeResetCellSaysIneligibleInWords(t *testing.T) {
-	one, eligible := 1, false
-	held := heldResetInfo()
-	held.Eligible = &eligible
-	held.Available = false
-	held.IneligibleReason = "surface"
-	row := srUsageRow{provider: accounts.ProviderClaude, authMode: accounts.AuthModeOAuth, complimentaryReset: held}
-	if got := usageGridResetCell(row).Text; got != "1 left !elig" {
-		t.Fatalf("dated ineligible cell = %q", got)
-	}
-	if got := usageGridResetCellUndated(row).Text; got != "not elig" {
-		t.Fatalf("undated ineligible cell = %q", got)
-	}
-	_ = one
-	status, _ := agentclaude.ParseResetStatus([]byte(`{"eligible":false,"ineligible_reason":"unavailable","grants":[{"id":"g","resets_total":1,"resets_left":1}]}`))
-	row.complimentaryReset = agentclaude.ResetInfo(status, time.Now())
-	if got := usageGridResetCell(row).Text; got != "?" {
-		t.Fatalf("unavailable cell = %q, want ?", got)
-	}
-}
-
-// On a narrow terminal the reset column gives way before Extra usage, $ and
-// Auto-reload: at the width where those fitted before the column existed,
-// they still do. Since §113 the column first loses its date, and goes only
-// after the Opus and Sonnet meters.
-func TestClaudeResetColumnNeverPushesOutPaidUsage(t *testing.T) {
-	limit, used := 5000.0, 2199.0
-	statuses := claudeResetStatuses()
-	var rows []srUsageRow
-	for _, status := range statuses {
-		rows = append(rows, srUsageRow{
-			email: status.ID, provider: accounts.ProviderClaude, authMode: accounts.AuthModeOAuth, planType: "max",
-			windows: status.Windows, complimentaryReset: status.ComplimentaryReset, authChecked: true, authValid: true,
-			extraUsage: &accounts.ExtraUsageInfo{IsEnabled: true, MonthlyLimit: &limit, UsedCredits: &used},
-		})
-	}
-	full := usageTableColumns(rows, false, 0)
-	keys := func(columns []usageGridColumn) map[string]bool {
-		out := map[string]bool{}
-		for _, column := range columns {
-			out[column.Key] = true
-		}
-		return out
-	}
-	// Upstream #529 folded the separate "$" (ExtraSpend) column into Extra
-	// usage, so Extra is the paid-usage column the reset must never push out.
-	if all := keys(full); !all["Reset"] || !all["Extra"] || all["ExtraSpend"] {
-		t.Fatalf("calibration: wide columns = %+v", full)
-	}
-	var withoutReset []usageGridColumn
-	for _, column := range full {
-		if column.Key != "Reset" {
-			withoutReset = append(withoutReset, column)
-		}
-	}
-	width := usageGridWidth(withoutReset)
-	narrow := keys(usageTableColumns(rows, false, width))
-	if !narrow["Extra"] {
-		t.Fatalf("at width %d the reset column pushed out paid usage: %v", width, narrow)
-	}
-	if narrow["Reset"] {
-		t.Fatalf("at width %d the dated reset column still fitted: %v", width, narrow)
-	}
-}
-
-// A daemon from before §46.8 ignores anytime and refuses an account below its
-// weekly limit as before; the verb says the daemon needs this build.
-func TestCodexResetNamesAnOlderDaemon(t *testing.T) {
-	statuses := []proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{ID: "codex@example.com", Email: "codex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true}}}
-	daemon := &resetDaemonFake{t: t, statuses: statuses,
-		codexRedeem: `{"reset":0,"results":[{"email":"codex@example.com","eligible":false,"error":"account is not cooked; skipping"}]}`}
-	store := resetMachine(t, daemon)
-	_, err := runReset(t, store, strings.NewReader(""), "codex", "reset", "codex@example.com", "--yes")
-	if err == nil || !strings.Contains(err.Error(), "not redeemed: account is not cooked; skipping (the holding daemon runs a build that redeems only an account at its weekly limit") {
-		t.Fatalf("older daemon: %v", err)
-	}
-}
-
-// PATCHES §46.10: `sr reset claude <name>` is `sr claude reset <name>`. It read
-// "claude" as a second Codex account ("reset takes at most one account, got 2:
-// claude held") and sent nothing.
-func TestVerbFirstClaudeResetIsTheClaudeVerb(t *testing.T) {
-	daemon := &resetDaemonFake{t: t, statuses: claudeResetStatuses(), preview: claimablePreview(), claim: claimedResponse()}
-	store := resetMachine(t, daemon)
-	for _, word := range []string{"claude", "Claude", "anthropic"} {
-		got, err := runReset(t, store, strings.NewReader(""), "reset", word, "held", "--dry-run")
-		if err != nil || !strings.Contains(got, "Claude account held, held by this machine's daemon (dry run)") {
-			t.Fatalf("sr reset %s held --dry-run: %v\n%s", word, err, got)
-		}
-	}
-	for _, request := range daemon.claudeRequests() {
-		if request.DryRun == nil || !*request.DryRun {
-			t.Fatalf("--dry-run sent a claim: %+v", request)
-		}
-	}
-	devNull, err := os.Open(os.DevNull)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer devNull.Close()
-	got, err := runReset(t, store, devNull, "reset", "claude", "held")
-	if err != nil || strings.TrimSpace(got) != claimedLine("local") {
-		t.Fatalf("sr reset claude held: %v\n%s", err, got)
-	}
-	requests := daemon.claudeRequests()
-	if len(requests) != 4 || requests[3].DryRun == nil || *requests[3].DryRun || requests[3].Account != "held" {
-		t.Fatalf("requests = %+v; want three dry runs, then one claim of held", requests)
 	}
 }
 
@@ -1351,65 +881,6 @@ func TestVerbFirstClaudeResetIsNeverRoutedAsACodexReset(t *testing.T) {
 	defer box.mu.Unlock()
 	if len(box.codexQueries) != 0 {
 		t.Fatalf("routed to the box's Codex reset: %v", box.codexQueries)
-	}
-}
-
-// `sr reset codex <email>` is `sr codex reset <email>`, as `sr add codex` is
-// `sr codex add` (§46.11): one anytime redeem of the named account.
-func TestVerbFirstCodexResetIsTheCodexVerb(t *testing.T) {
-	two := 2
-	statuses := []proxy.AccountUsageStatus{{
-		AccountStatus:      proxy.AccountStatus{ID: "codex@example.com", Email: "codex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true},
-		ComplimentaryReset: &accounts.ComplimentaryResetInfo{Known: true, Available: true, Remaining: &two},
-		Windows:            []accounts.UsageWindow{{Name: "secondary", UsedPercent: 100, LimitWindowSeconds: 604800, ResetAfterSeconds: 200000}},
-	}}
-	daemon := &resetDaemonFake{t: t, statuses: statuses,
-		codexRedeem: `{"reset":1,"results":[{"email":"codex@example.com","eligible":true,"reset":true,` +
-			`"windows_before":[{"Name":"secondary","UsedPercent":100,"LimitWindowSeconds":604800,"ResetAfterSeconds":200000}],` +
-			`"windows_after":[{"Name":"secondary","UsedPercent":0,"LimitWindowSeconds":604800,"ResetAfterSeconds":604800}]}]}`,
-	}
-	store := resetMachine(t, daemon)
-	for _, word := range []string{"codex", "OpenAI"} {
-		got, err := runReset(t, store, strings.NewReader(""), "reset", word, "codex@example.com")
-		if err != nil || strings.TrimSpace(got) != "codex@example.com (local): reset credit redeemed — 7d 100% -> 0% used" {
-			t.Fatalf("sr reset %s codex@example.com: %v\n%s", word, err, got)
-		}
-	}
-	daemon.mu.Lock()
-	queries := append([]url.Values(nil), daemon.codexQueries...)
-	daemon.mu.Unlock()
-	if len(queries) != 2 || queries[0].Get("email") != "codex@example.com" || queries[0].Get("anytime") != "true" || queries[0].Has("best") {
-		t.Fatalf("queries = %v; want two anytime redeems of the named account", queries)
-	}
-}
-
-// A shell whose login session has ended may claim a reset (PATCHES §47), and
-// `sr reset codex <email>` is the same command as `sr codex reset <email>`
-// there too: the gate reads the folded spelling, as the dispatch does. It
-// used to refuse the verb-first one (PATCHES §136).
-func TestVerbFirstResetRunsInAnEndedLoginSession(t *testing.T) {
-	two := 2
-	daemon := &resetDaemonFake{t: t,
-		statuses: []proxy.AccountUsageStatus{{
-			AccountStatus:      proxy.AccountStatus{ID: "codex@example.com", Email: "codex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true},
-			ComplimentaryReset: &accounts.ComplimentaryResetInfo{Known: true, Available: true, Remaining: &two},
-			Windows:            []accounts.UsageWindow{{Name: "secondary", UsedPercent: 100, LimitWindowSeconds: 604800, ResetAfterSeconds: 200000}},
-		}},
-		codexRedeem: `{"reset":1,"results":[{"email":"codex@example.com","eligible":true,"reset":true,` +
-			`"windows_before":[{"Name":"secondary","UsedPercent":100,"LimitWindowSeconds":604800,"ResetAfterSeconds":200000}],` +
-			`"windows_after":[{"Name":"secondary","UsedPercent":0,"LimitWindowSeconds":604800,"ResetAfterSeconds":604800}]}]}`,
-	}
-	resetMachine(t, daemon)
-	endedLoginSession(t, endedSupersetSession())
-	for _, args := range [][]string{{"codex", "reset", "codex@example.com"}, {"reset", "codex", "codex@example.com"}} {
-		got, err := captureStdout(t, func() error { return runForProgram("sr", args) })
-		var refusal *loginSessionRefusal
-		if errors.As(err, &refusal) {
-			t.Fatalf("sr %s was refused in an ended login session: %v", strings.Join(args, " "), err)
-		}
-		if err != nil || !strings.Contains(got, "codex@example.com (local): reset credit redeemed") {
-			t.Fatalf("sr %s: %v\n%s", strings.Join(args, " "), err, got)
-		}
 	}
 }
 

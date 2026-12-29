@@ -245,6 +245,15 @@ func formatQuotaWindow(name string, window *accounts.UsageWindow, read, now time
 	return text
 }
 
+// ageWords is how long ago an RFC 3339 time was.
+func ageWords(at string) string {
+	t, err := time.Parse(time.RFC3339, at)
+	if err != nil {
+		return at
+	}
+	return formatAgo(time.Since(t))
+}
+
 func formatAgo(d time.Duration) string {
 	switch {
 	case d < time.Minute:
@@ -397,8 +406,8 @@ func (r srRunner) sayChatEnded(out io.Writer, path, agent string, began time.Tim
 // launch that chose its sources gets a status line only from those -- local
 // (settings.local.json), project (settings.json), user (the config
 // directory's) -- and never from ~/.claude/settings.json, which sr carries
-// into no such launch (PATCHES 29.9.2: "a caller who left 'user' out gets
-// nothing from sr").
+// into no such launch: a caller who left "user" out gets
+// nothing from sr.
 func userClaudeStatusLineSettings(input []byte, settingSources *string) []string {
 	allowed := func(string) bool { return true }
 	if settingSources != nil {
