@@ -22,6 +22,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
+	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -527,18 +528,17 @@ func readToken(path string) (string, State) {
 	return token, ""
 }
 
-// readHolds reads the daemon's peer-holds files, named as the daemon's PeerSet names
-// them: peer-holds.json for the first peer, peer-holds-<name>.json for each
-// other. An entry naming another peer is dropped, and a session two files hold
-// goes to the first, as the daemon reads them (loadFor, peerHold). A hold's
+// readHolds reads the files in which the daemon's front keeps where each chat
+// lives (relay.PlacesFile). An entry naming another peer is dropped, and a
+// session two files hold goes to the first, as the front reads them. A hold's
 // deadline is not read: while the daemon is down nothing renews a hold, and
 // the box that last served a session still has its account.
 func readHolds(stateDir string, peers []peer) map[string]string {
 	holds := map[string]string{}
 	for i, p := range peers {
-		name := "peer-holds.json"
-		if i > 0 {
-			name = "peer-holds-" + p.name + ".json"
+		name := relay.PlacesFile
+		if ext := filepath.Ext(name); i > 0 {
+			name = strings.TrimSuffix(name, ext) + "-" + p.name + ext
 		}
 		body, err := os.ReadFile(filepath.Join(stateDir, name))
 		if err != nil {

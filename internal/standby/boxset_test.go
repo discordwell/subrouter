@@ -50,6 +50,11 @@ func TestATokenFileCountsAsSoonAsItIsWritten(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	m.file(t, file, box.token, 0o600)
+	eventually(t, "a good file serves once more", func() bool { return m.turn(t, "chat").body == "a" })
+	box.revoke("srk_standin_of_today")
+	m.file(t, file, "srk_standin_of_today", 0o600)
+	eventually(t, "a new token in the place of one that the box takes no more serves", func() bool { return m.turn(t, "chat").body == "a" })
 }
 
 // sr box add and sr box rm change config.json under a stand-in that runs. A box that stays keeps what is
