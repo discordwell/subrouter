@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -1001,6 +1002,46 @@ var boxes = []Scenario{
 		s.say("somebody with a client's token asks box one, for no account by name: %s", ask(""))
 		for _, name := range []string{"b1", "c1", "nobody"} {
 			s.say("for %s: %s", name, ask(name))
+		}
+	}},
+	{"who-may-call-a-box", virtual, func(s *Stage) {
+		// A stranger comes to the public door of a box, and to the port at which its own programs ask.
+		one, _ := s.lab.boxes([]*Account{liked("b1")}, []*Account{disliked("c1")})
+		stranger := s.lab.machine("stranger")
+		public := &http.Client{Transport: &http.Transport{DialContext: stranger.dial, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+		ask := func(c *http.Client, method, url, token string) (int, string) {
+			req := must1(http.NewRequest(method, url, strings.NewReader(map[string]string{"GET": "", "POST": body(opus, "", "hello")}[method])))
+			if token != "" {
+				req.Header.Set("Authorization", "Bearer "+token)
+			}
+			r, err := c.Do(req)
+			if err != nil {
+				return 0, ""
+			}
+			defer r.Body.Close()
+			return r.StatusCode, string(must1(io.ReadAll(r.Body)))
+		}
+		everybody, turns, accounts := []string{"/_subrouter/health", "/_subrouter/ready"}, []string{"/v1/messages", "/"}, []string{"/_subrouter/usage-status"} // the root is the health page once more
+		for _, who := range []struct {
+			words, token string
+			may          []string
+		}{{"no token", "", everybody}, {"a token that nobody gave out", "srk_" + strings.Repeat("0f", 32), everybody},
+			{"a client's token", one.token("a-guest", "membership"), slices.Concat(everybody, turns)}, {"another machine's token", one.token("a-peer", "peer"), slices.Concat(everybody, turns, accounts)}} {
+			var said []string
+			for _, what := range []string{"GET /_subrouter/health", "GET /_subrouter/ready", "POST /v1/messages", "GET /_subrouter/usage-status", "GET /_subrouter/accounts", "GET /_subrouter/sessions", "GET /_subrouter/pool",
+				"GET /_subrouter/pool.json", "GET /", "POST /_subrouter/account-import", "POST /_subrouter/first", "POST /_subrouter/drain", "GET /_subrouter/nothing"} {
+				method, path, _ := strings.Cut(what, " ")
+				code, got := ask(public, method, one.address()+path, who.token)
+				said = append(said, fmt.Sprintf("%s %d", path, code))
+				if code < 400 && !slices.Contains(who.may, path) || strings.Contains(got, `"b1"`) && !slices.Contains(who.may, accounts[0]) {
+					s.judge.broke(noTokenNoService, "with %s %s gets %d and %.100q at the public door of a box", who.words, what, code, got)
+				}
+			}
+			s.say("with %s: %s", who.words, strings.Join(said, ", "))
+		}
+		code, _ := ask(&http.Client{Transport: &http.Transport{DialContext: stranger.dial}}, "GET", "http://"+one.ip+strings.TrimPrefix(door, "127.0.0.1")+"/_subrouter/accounts", adminToken)
+		if s.say("at the port for its own programs somebody from elsewhere gets no connection: %v", code == 0); code != 0 {
+			s.judge.broke(noTokenNoService, "the port for a box's own programs answers another machine with %d", code)
 		}
 	}},
 	{"a-token-count-while-the-box-is-away", virtual, func(s *Stage) {

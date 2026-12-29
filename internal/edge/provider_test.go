@@ -117,6 +117,7 @@ type Account struct {
 	NoUsage              bool // its usage is refused with a 429
 	running              int
 	machine              int32
+	places               []int32 // the machines that a login of it may lie on, since somebody put it there or named them
 	access, refresh      string
 	spent                map[string]bool // refresh tokens that were presented
 	revoked              map[string]bool // access tokens that the provider ended early

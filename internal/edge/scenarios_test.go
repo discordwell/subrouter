@@ -89,8 +89,9 @@ const (
 	real    = "real"     // needs the command line, or what the lab leaves out
 	virtual = "virtual"  // takes minutes of time
 	long    = "long"     // the same, and over ten seconds to play. Not with -short
-	onAMac  = "on a Mac" // the same, and needs its Keychain
-	updates = "updates"  // the same, and needs an older version of the program: EDGE_OLD=<commit>
+	onAMac  = "on a Mac" // virtual, and needs its Keychain
+	onLinux = "on Linux" // real, and runs a script with python3, which the fence of a Mac lets nobody do
+	updates = "updates"  // virtual, and needs an older version of the program: EDGE_OLD=<commit>
 )
 
 // Scenario is a fixed story. Its tape is what people and providers saw, in testdata/<name>.tape. A tape that changes
@@ -105,8 +106,11 @@ type Scenario struct {
 }
 
 func (s Scenario) playedAs() string {
-	if s.runs == long || s.runs == onAMac && runtime.GOOS == "darwin" || s.runs == updates && older.Commit != "" {
+	switch {
+	case s.runs == long || s.runs == onAMac && runtime.GOOS == "darwin" || s.runs == updates && older.Commit != "":
 		return virtual
+	case s.runs == onLinux && runtime.GOOS != "darwin" && exists("/usr/bin/python3"):
+		return real
 	}
 	return s.runs
 }
@@ -353,8 +357,11 @@ var oneMachine = []Scenario{
 		d.hold(&Account{Name: "a1", Week: 100, WeekRolls: hours(10)}, &Account{Name: "a2", Week: 100, WeekRolls: hours(90)})
 		d.chat("s1", opus).turn()
 		c := d.chat("s2", haiku)
-		c.turn()
-		c.turn()
+		for range 2 {
+			if a := c.turn(); a.Code != 200 {
+				s.judge.broke(haikuOnSpentWeek, "both weeks are spent for the big models, and Haiku gets %s", a.said())
+			}
+		}
 	}},
 	{"codex-over-http", both, func(s *Stage) {
 		d := s.daemon("mac")
@@ -551,9 +558,12 @@ var oneMachine = []Scenario{
 		d.hold(&Account{Name: "a1", Week: 50}, &Account{Name: "a2", Week: 50})
 		c := d.chat("s1", opus)
 		c.turn()
+		was := c.was
 		d.(*Machine).lid(40 * time.Minute)
 		s.say("the lid was closed for 40 minutes, and the network comes back 5 seconds after it opened")
-		c.turn()
+		if a := c.turn(); a.By != was {
+			s.judge.broke(ownOutageMovesNothing, "the lid was closed for 40 minutes, and the chat goes from %s to %q", was, a.By)
+		}
 	}},
 	{"a-deploy-under-a-turn", virtual, func(s *Stage) {
 		d := s.daemon("mac").(*Machine)

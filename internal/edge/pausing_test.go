@@ -4,6 +4,7 @@ package edge
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 )
@@ -135,6 +136,55 @@ var pausing = []Scenario{
 		time.AfterFunc(5*time.Second, mac.deploy)
 		a := c.turn()
 		s.say("the laptop is updated while the chat goes to its box, which takes more than five minutes. Its agent has the answer: %v", a.Code == 200 && a.Took > 5*time.Minute)
+	}},
+	{"a-plain-claude-code-and-one-on-the-pool", virtual, func(s *Stage) {
+		// The same turns from a Claude Code on its own login, which asks Anthropic itself, and from one on the pool. That one was given a
+		// token and no login, so it does not name the feature that goes with a login. The plain one's headers are those of 2.1.354.
+		mac := s.lab.machine("mac")
+		mac.up()
+		pooled, own := liked("a1"), &Account{Name: "yours", Week: 10}
+		mac.hold(pooled)
+		s.mu.Lock()
+		s.add(own)
+		own.machine = mac.id
+		s.mu.Unlock()
+		lines := func(head string) (all []string) {
+			for line := range strings.Lines(head) {
+				line = strings.TrimSpace(line)
+				if features, ok := strings.CutPrefix(line, "Anthropic-Beta: "); ok { // in no order
+					for _, one := range strings.Split(features, ",") {
+						all = append(all, "Anthropic-Beta: "+strings.TrimSpace(one))
+					}
+					continue
+				}
+				all = append(all, line)
+			}
+			slices.Sort(all)
+			return all
+		}
+		var seen [2][]string
+		for i, on := range []string{"plain", "pooled"} {
+			c := mac.chat(on, opus, slices.Clone(claudeCode)...)
+			if i == 0 {
+				c.url, c.plain = "https://api.anthropic.com", true
+				c.headers = append(c.headers, "Authorization", "Bearer "+own.access, "Anthropic-Beta", claudeCode[3]+",oauth-2025-04-20")
+			}
+			if a := c.turn(); a.Code != 200 {
+				mac.stuck("%s: %s %v", on, a.said(), a.Err)
+			}
+			s.mu.Lock()
+			seen[i] = lines(s.heads[len(s.heads)-1].home)
+			s.mu.Unlock()
+		}
+		for i, only := range []string{"a plain one sends", "the pool sends"} {
+			for _, line := range seen[i] {
+				if !slices.Contains(seen[1-i], line) {
+					s.say("only %s %q", only, line)
+					s.judge.broke(pooledLikePlain, "only %s %q", only, line)
+				}
+			}
+		}
+		s.say("Anthropic sees %d lines of each, but for the token itself", len(seen[1]))
 	}},
 	{"what-a-provider-sees-behind-a-box", virtual, func(s *Stage) {
 		// The same turns on a machine alone, on a laptop whose box serves them, and on a rented machine.

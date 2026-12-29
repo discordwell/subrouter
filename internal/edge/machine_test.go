@@ -552,7 +552,7 @@ func (m *Machine) hold(accounts ...*Account) {
 	m.lab.add(accounts...)
 	m.lab.mu.Unlock()
 	for _, a := range accounts {
-		a.machine = m.id
+		a.machine, a.places = m.id, append(a.places, m.id)
 		if code, out := m.call("POST", "/_subrouter/account-import", a.imported()); code >= 300 {
 			m.stuck("does not take %s: %d %s", a.Name, code, out)
 		}
@@ -748,7 +748,10 @@ func (m *Machine) writes(change func(set map[string]any)) {
 
 // inTheFile is config.json for the settings that a machine was given as an environment.
 func inTheFile(env map[string]string, public string) map[string]any {
-	set := map[string]any{"start_codex_weeks": env["SUBROUTER_SELF_START_WEEK"] != "0", "claim_resets": env["SUBROUTER_AUTO_RESET"] == "1", "public_admin": env["SUBROUTER_PUBLIC_ADMIN"] == "1"}
+	set := map[string]any{"start_codex_weeks": env["SUBROUTER_SELF_START_WEEK"] != "0", "public_admin": env["SUBROUTER_PUBLIC_ADMIN"] == "1"}
+	if claims := env["SUBROUTER_AUTO_RESET"]; claims != "" { // else nobody has said it
+		set["claim_resets"] = claims == "1"
+	}
 	if token := env["SUBROUTER_PROXY_TOKEN"]; token != "" {
 		set["token"] = token
 	}
@@ -793,6 +796,7 @@ func (m *Machine) says(args ...string) string {
 }
 
 func (m *Machine) tries(args ...string) (string, error) {
+	m.names(args)
 	was, errors, id := os.Stdout, os.Stderr, runtime.EdgeMachine()
 	out := must1(os.CreateTemp(m.home, "said"))
 	defer os.Remove(out.Name())

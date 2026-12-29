@@ -54,19 +54,19 @@ Held by `a-sign-in-for-a-box-is-cut-short`, which breaks the way to the box at e
 
 Subrouter never writes, renews or spends the login that you use yourself, and a session on the pool never changes to it.
 
-Held by `your-own-codex-login`, `two-logins-of-one-codex-account` and `a-login-of-the-pool-is-copied-by-hand`, for the login of Codex. Not tested yet: a session on the pool that would change to it.
+Held by `your-own-codex-login`, `two-logins-of-one-codex-account` and `a-login-of-the-pool-is-copied-by-hand`, for the login of Codex, and by `your-own-claude-login`, also while the pool has no room.
 
 ### Logins stay here
 
 No login leaves a machine until you name the place it goes to.
 
-No test holds this yet.
+Held by a look at every file of every machine after each story and each world, and by `logins-stay-where-somebody-put-them`, whose tape says where each login lies.
 
 ### Fable last
 
 Fable becomes Opus only when every reachable box has said that it has no Fable left. A chat that became Opus stays on its account, and goes back to Fable once an account has some. A fork gets Opus where its session is.
 
-Held by `fable-is-opus-only-at-the-end`, `no-fable-is-left-and-a-box-has-the-most-to-lose`, `the-only-fable-is-at-its-number-of-chats`, `a-fork-sends-fable-while-its-account-awaits-its-reset` and the worlds. Not tested yet: a box that says nothing, and a fork whose account has no Fable left.
+Held by `fable-is-opus-only-at-the-end`, `no-fable-is-left-and-a-box-has-the-most-to-lose`, `the-only-fable-is-at-its-number-of-chats`, `the-box-with-the-only-fable-is-silent-for-a-while`, `a-fork-sends-fable-while-its-account-awaits-its-reset` and the worlds. Not tested yet: a fork whose account has no Fable left.
 
 A Claude model that came out today works by its family. So does a family that nobody knows, once Anthropic's usage page shows its limit: `a-family-that-nobody-knows-has-a-limit-of-its-own`.
 
@@ -80,7 +80,7 @@ Held by every request that a scenario or a world sends to a provider. Each turn 
 
 A Claude Code session on the pool sends what a plain one on the same plan sends.
 
-Held by `a-box-forgets-the-tokens-for-a-moment` for one thing: a box's refusal of the laptop never reaches an agent as its own. Not tested yet: the rest.
+Held by `a-plain-claude-code-and-one-on-the-pool` for the headers, and by [Bytes as sent](#bytes-as-sent) for the body. A box's refusal of the laptop never reaches an agent as its own: `a-box-forgets-the-tokens-for-a-moment`. Not tested yet: what a plain one says of its account in the body, and the pool can't.
 
 ### Silent box
 
@@ -98,7 +98,7 @@ Held by `a-reset-is-claimed-at-the-wall`, `the-answer-to-a-claim-is-lost`, `no-r
 
 Subrouter spends a saved reset only for somebody who asked for that.
 
-Held by `what-uses-up-a-saved-reset` and `the-last-hour-of-a-saved-reset`, for a machine whose setting says no, or says nothing.
+Held by `no-reset-is-used-unasked`, for a machine whose setting says no, or says nothing.
 
 ### Haiku on spent week
 
@@ -140,7 +140,7 @@ Held by `a-share-that-is-kept` and `a-share-is-kept-and-fable-runs-low`: the sha
 
 Beyond this machine nothing answers without a token but health and readiness. On this machine a program needs none, and a web page needs one for a turn. A client's token opens turns, and tells it neither which accounts there are nor which one served it.
 
-Held by `who-may-call`, for one private address with a proxy token, and by `TestAWebPageNeedsATokenForATurn`. Not tested yet: a public address.
+Held by `who-may-call`, for the programs of this machine, by `who-may-call-a-box`, for a stranger at a box's public address and at its private port, and by `TestAWebPageNeedsATokenForATurn`.
 
 The owner decides about a gap: a daemon with neither an admin token nor an import token takes any caller of its private address as its administrator (his ruling of 2026-09-24), and the one shared proxy token also reads addresses and spend.
 
@@ -160,7 +160,7 @@ Held by `what-the-page-says`, `what-the-daemon-says-of-its-chats`, `what-each-ac
 
 An update, a changed setting or a refused build cuts no answer and closes no address.
 
-Held by `a-deploy-under-a-turn`, `an-update-while-a-long-chat-goes-out`, `a-chat-moves-while-the-daemon-is-replaced` and `a-rented-machine-is-updated-while-a-turn-waits`, without the supervisor. When a box moves to another computer, each chat finds its account again: `a-box-moves-and-its-first-readings-are-refused`, `a-box-moves-within-seven-minutes` and `a-box-moves-and-lacks-its-tokens-for-ten-seconds`. When the system of a box restarts its daemon, the answer under way ends whole and the others wait, but for Codex behind a tunnel, which gives up before that: `the-system-restarts-the-daemon-of-a-box`.
+Held by `a-supervisor-exchanges-its-worker-under-turns`, for the program as it is installed, and by `a-deploy-under-a-turn`, `an-update-while-a-long-chat-goes-out`, `a-chat-moves-while-the-daemon-is-replaced` and `a-rented-machine-is-updated-while-a-turn-waits`, without the supervisor. When a box moves to another computer, each chat finds its account again: `a-box-moves-and-its-first-readings-are-refused`, `a-box-moves-within-seven-minutes` and `a-box-moves-and-lacks-its-tokens-for-ten-seconds`. When the system of a box restarts its daemon, the answer under way ends whole and the others wait, but for Codex behind a tunnel, which gives up before that: `the-system-restarts-the-daemon-of-a-box`.
 
 ### Bytes as sent
 
@@ -172,4 +172,4 @@ Held by every story and world in which an agent has its answer by HTTP. A chat w
 
 No client is pointed at a new daemon before a real turn has gone through it.
 
-No test holds this yet.
+Held by `a-new-daemon-serves-before-anybody-is-pointed-at-it`: `ops/bin/subrouter-quickstart` against a daemon without an account, with a login that has ended, and with one that serves. Its other steps have tests of their own in `ops/deploy/tests`.

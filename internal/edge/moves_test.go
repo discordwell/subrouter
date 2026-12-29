@@ -257,6 +257,9 @@ func (s *Stage) moved(how move) {
 		next.args[i] = strings.ReplaceAll(a, one.home, next.home)
 	}
 	copyOver(one.home, next.home)
+	for _, a := range all[one] {
+		a.places = append(a.places, next.id)
+	}
 	time.Sleep(3 * time.Minute)
 
 	// One turn is on its way when the old daemon stops, and each chat sends one while nobody is there.

@@ -26,6 +26,20 @@ func TestThePageAndTheTestsAgree(t *testing.T) {
 	if !slices.Equal(headings, promises) || len(headings) == 0 {
 		t.Errorf("the page has the headings\n%v\nand judge_test.go the promises\n%v", headings, promises)
 	}
+	var all strings.Builder
+	for _, file := range must1(filepath.Glob("*_test.go")) {
+		all.Write(must1(os.ReadFile(file)))
+	}
+	for i, section := range regexp.MustCompile(`(?m)^### .*$`).Split(page, -1)[1:] {
+		if !strings.Contains(section, "\nHeld by ") {
+			t.Errorf("the page names nothing that holds %s", headings[i])
+		}
+	}
+	for _, p := range regexp.MustCompile(`(?m)^\t(\w+) += "[a-z-]+"$`).FindAllStringSubmatch(source, -1) {
+		if len(regexp.MustCompile(`\b`+p[1]+`\b`).FindAllString(all.String(), 2)) < 2 {
+			t.Errorf("no judge ever says that %s broke", p[1])
+		}
+	}
 	names := map[string]bool{}
 	for _, s := range scenarios {
 		names[s.name] = true

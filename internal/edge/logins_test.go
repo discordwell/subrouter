@@ -402,6 +402,54 @@ func (m *Machine) holds(a *Account) (found bool) {
 	return found
 }
 
+// names writes down where a command lets a login go: to the machine that it runs on, and to those that it names.
+func (m *Machine) names(args []string) {
+	if !slices.ContainsFunc(args, func(arg string) bool { return slices.Contains([]string{"add", "addr", "move", "push"}, arg) }) {
+		return
+	}
+	places := []int32{m.id}
+	for _, to := range m.lab.machines {
+		if slices.Contains(args, to.name) || m.env["SUBROUTER_CODEX_SERVER"] == to.name {
+			places = append(places, to.id)
+		}
+	}
+	m.lab.mu.Lock()
+	defer m.lab.mu.Unlock()
+	meant := func(a *Account) bool {
+		return slices.Contains(args, a.Name) || slices.Contains(args, a.Name+"@example.com")
+	}
+	if !slices.ContainsFunc(m.lab.accounts, meant) { // he has given it another name
+		meant = func(a *Account) bool { return slices.Contains(a.places, m.id) }
+	}
+	for _, a := range m.lab.accounts {
+		if meant(a) {
+			a.places = append(a.places, places...)
+		}
+	}
+}
+
+// loginsStay holds each machine to it, once a story or a world is over: no file there has a login that nobody put there.
+func (l *Lab) loginsStay() {
+	for _, m := range l.machines {
+		_ = filepath.WalkDir(m.home, func(path string, e os.DirEntry, err error) error {
+			if err != nil || !e.Type().IsRegular() {
+				return nil
+			}
+			text, _ := os.ReadFile(path)
+			for _, login := range aLogin.FindAllSubmatch(text, -1) {
+				if a := l.account(string(login[1])); a != nil && a.machine != m.id && !slices.Contains(a.places, m.id) {
+					l.judge.broke(loginsStayHere, "a login of %s lies on %s, in %s, and nobody has named that machine for it", a.Name, m.name, strings.TrimPrefix(path, m.home))
+					return nil
+				}
+			}
+			return nil
+		})
+	}
+}
+
+// aLogin is what Account.issue makes up.
+var aLogin = regexp.MustCompile(`\b(?:refresh|tok)-([A-Za-z0-9-]+)-[0-9]+\b`)
+
 // notes writes a line into what this machine logged, for whoever looks into a failure.
 func (m *Machine) notes(format string, args ...any) {
 	fmt.Fprintf(m.log, "time="+time.Now().UTC().Format("2006-01-02T15:04:05.000Z")+" "+format+"\n", args...)
@@ -1084,6 +1132,60 @@ var logins = []Scenario{
 			time.Sleep(7 * time.Minute)
 		}
 	}},
+	{"logins-stay-where-somebody-put-them", virtual, func(s *Stage) {
+		// Chats go to every machine's accounts, pages are read, daemons start anew, and one login moves to one of two boxes. The judge
+		// looks after every story and world whether a login lies where nobody has named a place for it. Here the tape says where each is.
+		mac, one, two := s.lab.machine("mac"), s.lab.machine("one", "SUBROUTER_PUBLIC_ADMIN=1", "SUBROUTER_SHARED_CLIENTS=two").box(), s.lab.machine("two", "SUBROUTER_PUBLIC_ADMIN=1", "SUBROUTER_SHARED_CLIENTS=one").box()
+		all := []*Account{liked("harbor"), disliked("meadow"), {Name: "copper", Codex: true, Week: 40}, liked("birch"), disliked("cedar"), {Name: "tin", Codex: true, Week: 40}}
+		for i, m := range []*Machine{mac, mac, mac, one, two, two} {
+			if m.worker == nil {
+				m.up()
+			}
+			all[i].LoginFor = 65 * time.Minute
+			m.hold(all[i])
+		}
+		mac.servedBy(true, false, one, two)
+		mac.knows(one, two)
+		one.knows(two)
+		two.knows(one)
+		tunnel := s.lab.tunnelled("tunnel", one)
+		lie := func(when string) {
+			s.say("%s", when)
+			for _, a := range all {
+				var on []string
+				for _, m := range s.lab.machines {
+					if m.holds(a) {
+						on = append(on, m.name)
+					}
+				}
+				s.say("  the login of %s lies on %s", a.Name, strings.Join(on, " and "))
+			}
+		}
+		busy := func() {
+			s.quietly(func() {
+				for i, m := range []*Machine{mac, one, two, tunnel} {
+					for _, a := range all { // each is named once from everywhere, as far as that machine knows it
+						m.goesBy(a)
+					}
+					m.chat(fmt.Sprintf("%s-%d", m.name, i), opus).turn()
+				}
+				mac.states()
+				for _, m := range []*Machine{mac, one, two} {
+					m.restart()
+				}
+				time.Sleep(70 * time.Minute)
+				mac.states()
+			})
+		}
+		busy()
+		lie("a day like any other")
+		said, err := mac.tries("claude", "move", "meadow")
+		s.say("he moves meadow and names no place: %s %v", said, err)
+		said, err = mac.tries("claude", "move", "harbor", "two")
+		s.say("he moves harbor to box two: %s %v", said, err)
+		busy()
+		lie("an hour later")
+	}},
 	{"claude-code-renews-first", virtual, func(s *Stage) {
 		mac := s.lab.machine("mac")
 		mac.up()
@@ -1190,6 +1292,48 @@ var logins = []Scenario{
 			time.Sleep(time.Duration(minutes) * time.Minute)
 			s.say("%d minutes later", minutes)
 			c.turn()
+		}
+	}},
+	{"your-own-claude-login", virtual, func(s *Stage) {
+		// It lies where a bare Claude Code keeps it, which renews it every hour. The pool runs beside it, and in the end has no room.
+		mac := s.lab.machine("mac")
+		mac.up()
+		yours, harbor := &Account{Name: "yours", Week: 10, LoginFor: 65 * time.Minute}, liked("harbor")
+		mac.hold(harbor, disliked("meadow"))
+		s.mu.Lock()
+		s.add(yours)
+		yours.Own, yours.InUse, yours.machine = true, true, mac.id
+		s.mu.Unlock()
+		file := filepath.Join(mac.home, ".claude/.credentials.json")
+		must(os.MkdirAll(filepath.Dir(file), 0o700))
+		untouched := true
+		c := mac.chat("s1", opus)
+		for hour := range 5 {
+			s.mu.Lock()
+			if hour > 0 {
+				yours.spent[yours.refresh] = true
+				yours.issue(time.Now())
+			}
+			wrote := yours.file("max")
+			s.mu.Unlock()
+			must(os.WriteFile(file, wrote, 0o600))
+			switch hour {
+			case 1:
+				mac.restart()
+			case 2:
+				mac.says("claude", "list")
+			case 3: // whichever account a bare Claude Code starts on moves
+				s.set("harbor", func(a *Account) { a.Week = 100 })
+			case 4:
+				s.set("meadow", func(a *Account) { a.Week = 100 })
+			}
+			c.turn()
+			time.Sleep(70 * time.Minute)
+			c.turn()
+			untouched = untouched && string(must1(os.ReadFile(file))) == string(wrote)
+		}
+		if s.say("five hours later your own login is as your Claude Code wrote it: %v, and it works: %v", untouched, !yours.Dead); !untouched || yours.Dead {
+			s.judge.broke(ownLoginUntouched, "your own login is as your Claude Code wrote it: %v, and it works: %v", untouched, !yours.Dead)
 		}
 	}},
 	{"your-own-codex-login", virtual, func(s *Stage) {
