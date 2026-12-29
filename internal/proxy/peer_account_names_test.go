@@ -14,15 +14,15 @@ import (
 // read, and starts no read of a peer.
 
 // countingPeer is a peer daemon that answers usage-status with body and
-// counts every request it gets.
+// counts every request it gets but a front's looks (asDaemon).
 func countingPeer(t *testing.T, body string) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	var hits atomic.Int32
-	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	peer := httptest.NewServer(asDaemon(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(body))
-	}))
+	})))
 	t.Cleanup(peer.Close)
 	return peer, &hits
 }
