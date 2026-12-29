@@ -238,6 +238,9 @@ func TestTheListNamesEachAccountSoThatItCanBeChosen(t *testing.T) {
 		saveCodexRecord(t, store, key, accounts.CodexOAuthOriginIsolatedServerLogin, testCodexAuth(email, workspace))
 	}
 	saveCodexRecord(t, store, "codex-owner-5", accounts.CodexOAuthOriginIsolatedServerLogin, testCodexAuth("alone@example.com", "workspace-five"))
+	for key, workspace := range map[string]string{"codex-owner-6": "workspace-six", "codex-owner-7": "workspace-seven"} { // that begin alike
+		saveCodexRecord(t, store, key, accounts.CodexOAuthOriginIsolatedServerLogin, testCodexAuth("twin@example.com", workspace))
+	}
 	list := func(args ...string) string {
 		var out bytes.Buffer
 		if err := (srRunner{program: "sr", store: store, out: &out, errOut: &out}).run(t.Context(), append([]string{"list"}, args...)); err != nil {
@@ -251,7 +254,7 @@ func TestTheListNamesEachAccountSoThatItCanBeChosen(t *testing.T) {
 			t.Errorf("the list has no %q:\n%s", name, text)
 		}
 	}
-	if strings.Contains(text, "codex-owner") || strings.Count(withIDs, "[codex-owner-") != 5 {
+	if strings.Contains(text, "codex-owner") || strings.Count(withIDs, "[codex-owner-") != 7 {
 		t.Errorf("without --ids:\n%s\nwith it:\n%s", text, withIDs)
 	}
 	if found, ok, err := store.FindStoredByName("owner@example.com (workspace two)"); err != nil || !ok || found.Email != "codex-owner-2" {
@@ -260,8 +263,10 @@ func TestTheListNamesEachAccountSoThatItCanBeChosen(t *testing.T) {
 	if found, ok, err := store.FindStored("alone@example.com [workspace workspac]"); err != nil || !ok || found.Email != "codex-owner-5" {
 		t.Errorf("the name from the list selects %q (%t, %v)", found.Email, ok, err)
 	}
-	if _, ok, err := store.FindStored("same@example.com"); ok || err == nil || !strings.Contains(err.Error(), "multiple accounts match") {
-		t.Errorf("a name that two have: %t, %v", ok, err)
+	for _, name := range []string{"same@example.com", "twin@example.com [workspace workspac]"} {
+		if _, ok, err := store.FindStored(name); ok || err == nil || !strings.Contains(err.Error(), "multiple accounts match") {
+			t.Errorf("%s, a name that two have: %t, %v", name, ok, err)
+		}
 	}
 }
 
@@ -477,6 +482,7 @@ func TestTheTraceOfALoginShowsNoToken(t *testing.T) {
 	sandboxHostConfig(t)
 	store := accounts.DefaultCodexStore()
 	auth := testCodexAuth("a@example.com", "acct_123")
+	auth.Tokens.IDToken = "torn" // so nothing but the name in the pool says whose it is
 	if err := store.SaveStored(accounts.StoredCodexAccount{Email: "a@example.com", AddedAt: "2026-04-28T00:00:00Z", Auth: auth, Breadcrumbs: []accounts.CodexAuthBreadcrumb{
 		{At: "2026-05-19T08:00:00Z", Event: "refresh_terminal_failure", Reason: "proxy.score-accounts", Host: "box", PID: 123, RefreshFP: "refreshfp", OldRefreshFP: "oldrefreshfp", ProviderCode: "refresh_token_reused"},
 	}}); err != nil {
@@ -486,7 +492,7 @@ func TestTheTraceOfALoginShowsNoToken(t *testing.T) {
 	if err := (srRunner{program: "sr", store: store, out: &out, errOut: &out}).run(t.Context(), []string{"trace", "a@example.com"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"refresh_terminal_failure", "proxy.score-accounts", "box", "123", "refreshfp", "oldrefreshfp", "refresh_token_reused"} {
+	for _, want := range []string{"a@example.com", "refresh_terminal_failure", "proxy.score-accounts", "box", "123", "refreshfp", "oldrefreshfp", "refresh_token_reused"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("no %q:\n%s", want, out.String())
 		}
