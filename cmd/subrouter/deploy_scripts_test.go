@@ -170,3 +170,27 @@ func requireChecksumTool(t *testing.T) {
 	}
 	t.Skip("sha256sum or shasum is required for this installer test")
 }
+
+// What fly-egress.sh proxies prints is pasted into the daemon's environment as it is. A machine that is off, or that is no exit, is not
+// in it, or each turn would lose a try there.
+func TestTheExitsOnFlyAreReadByTheDaemon(t *testing.T) {
+	requireDeployScriptTools(t, "bash", "jq")
+	bin := t.TempDir()
+	writeExecutableTestFile(t, filepath.Join(bin, "tailscale"), `#!/bin/sh
+cat <<'JSON'
+{"Peer":{"a":{"DNSName":"fly-egress-nrt.tail1.ts.net.","Tags":["tag:egress"],"Online":true},"b":{"DNSName":"fly-egress-fra.tail1.ts.net.","Tags":["tag:egress"],"Online":true},
+"c":{"DNSName":"fly-egress-gru.tail1.ts.net.","Tags":["tag:egress"],"Online":false},"d":{"DNSName":"laptop.tail1.ts.net.","Online":true}}}
+JSON
+`)
+	command := exec.Command(mustLookPath(t, "bash"), filepath.Join("..", "..", "deploy", "fly-egress", "fly-egress.sh"), "proxies")
+	command.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+	said, err := command.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SUBROUTER_CODEX_EGRESS_PROXIES", string(said))
+	config, err := codexEgressConfigFromEnvironment(filepath.Join(t.TempDir(), "sessions.json"))
+	if err != nil || config == nil || fmt.Sprint(config.Proxies) != "[http://fly-egress-fra:3128 http://fly-egress-nrt:3128]" {
+		t.Fatalf("the daemon reads %q as %+v, %v", said, config, err)
+	}
+}
