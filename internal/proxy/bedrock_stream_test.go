@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -502,9 +504,12 @@ func TestBedrockToolJSONWindowOutlivesThinkingWindow(t *testing.T) {
 
 // A provider that is paid by use breaks off in the middle of an answer. Half an
 // answer looked like a whole one to the client, which went on with it (known since
-// 2026-09-28). Now it sees a failure, and sends the turn again.
+// 2026-09-28). Now it sees a failure, and sends the turn again. The half was paid for,
+// so the cost log has it.
 func TestAPaidAnswerThatBreaksOffLooksBroken(t *testing.T) {
-	const half = "half an answer"
+	const model = "us.anthropic.claude-fable-5-2"
+	half := string(buildEventStreamFrame(t, `{"type":"message_start","message":{"usage":{"input_tokens":1000000}}}`))
+	costs := filepath.Join(t.TempDir(), "bedrock-cost.jsonl")
 	breaksOff := func(contentType string) http.RoundTripper {
 		return bedrockRoundTripFunc(func(*http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {contentType}},
@@ -512,7 +517,7 @@ func TestAPaidAnswerThatBreaksOffLooksBroken(t *testing.T) {
 		})
 	}
 	bedrock := func(contentType string) *BedrockConfig {
-		return &BedrockConfig{Regions: []string{"us-east-1"}, Credentials: staticBedrockCreds(), Transport: breaksOff(contentType)}
+		return &BedrockConfig{Regions: []string{"us-east-1"}, Credentials: staticBedrockCreds(), Transport: breaksOff(contentType), CostLogPath: costs}
 	}
 	azure := azureCodexFallbackServer(t, mustURL(t, "https://azure.example.com/openai/v1"), mustURL(t, "https://chatgpt.example.com"), 0)
 	azure.Transport = breaksOff("text/event-stream")
@@ -522,7 +527,7 @@ func TestAPaidAnswerThatBreaksOffLooksBroken(t *testing.T) {
 		status            int
 	}{
 		{"Azure", "/responses", `{"model":"gpt-5.6-codex","session_id":"x","input":[]}`, azure, http.StatusOK},
-		{"Bedrock, a stream", "/bedrock/model/m/invoke-with-response-stream", `{}`, Server{Bedrock: bedrock("application/vnd.amazon.eventstream")}, http.StatusOK},
+		{"Bedrock, a stream", "/bedrock/model/" + model + "/invoke-with-response-stream", `{}`, Server{Bedrock: bedrock("application/vnd.amazon.eventstream")}, http.StatusOK},
 		{"Bedrock, in one piece", "/bedrock/model/m/invoke", `{}`, Server{Bedrock: bedrock("application/json")}, http.StatusOK},
 		{"the Fable key", "/v1/messages", `{"model":"claude-fable-5-2","stream":true,"messages":[]}`,
 			Server{ClaudeFableAPIKey: "key", Transport: breaksOff("text/event-stream")}, http.StatusOK},
@@ -544,6 +549,13 @@ func TestAPaidAnswerThatBreaksOffLooksBroken(t *testing.T) {
 			got, err := io.ReadAll(response.Body)
 			if response.StatusCode != row.status || row.status == http.StatusOK && (err == nil || string(got) != half) {
 				t.Errorf("%d %q, %v: want %d, and after half an answer a broken connection", response.StatusCode, got, err, row.status)
+			}
+			if row.route == "Bedrock, a stream" {
+				var record bedrockCostRecord
+				line, _ := os.ReadFile(costs)
+				if _ = json.Unmarshal(line, &record); record.CostUSD == 0 || record.CostUSD != (bedrockUsage{InputTokens: 1_000_000}).costUSD(model) {
+					t.Errorf("the cost log says %q", line)
+				}
 			}
 		})
 	}
