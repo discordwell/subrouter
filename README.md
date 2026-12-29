@@ -13,6 +13,10 @@ Subrouter is a local AI coding-agent proxy. It routes traffic across Codex accou
 - Pick a fresh account for a new conversation based on available rate-limit headroom.
 - Provide the Codex account manager and daemon in one Go binary.
 
+## What it sends by itself
+
+By itself the daemon reads the usage page and the saved resets of each account, or what a provider says of a key, and renews each login; where you have switched it on, it also claims a saved reset (`claim_resets`), starts a Codex week with a tiny turn (`start_codex_weeks`) or asks AWS for a higher Bedrock quota (`--bedrock-autobump`). It also asks a model a question of one token about a Claude account: every 15 minutes at most while the account waits for a limit, and with each reading, so every two to ten minutes, where the usage page fails, names no limit for Fable or may not be read, as with a setup token. At Anthropic its readings, its claims and that question carry Claude Code's User-Agent, and at OpenAI its lists and claims of resets carry Codex's and a week that it starts says `codex_exec`; a renewal carries the ID of the program that the login was made for, and every other reading names no program. All of it but what goes to AWS and to Qwen's console stands, word for word and how often, in [this record](internal/edge/testdata/what-the-daemon-asks-by-itself.tape), and a test fails when anything is added.
+
 ## Install
 
 ### Install the release
