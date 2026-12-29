@@ -2,7 +2,10 @@ package proxy
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,7 +35,10 @@ import (
 //     (selectTargetedAccount), so it holds its accounts to their number
 //     whatever its deciders believe.
 //   - On a peer's account, a decider counts its own placements that the peer had not taken
-//     yet when it was asked, on top of what it offered (placedSince).
+//     yet when it was asked, on top of what it offered (placedSince). The peer names those
+//     that it has counted already (arrivals): its word that it has them takes as long as the
+//     line does, and until 2026-12-28 each counted twice meanwhile, so that of twenty
+//     subagents too few went to the account that loses its week first.
 //
 // A warm session's turn ranks nothing and holds no placement. It counts once
 // its request is under way, as before.
@@ -277,10 +283,37 @@ func (p *turnPlacement) takenOver() {
 	}
 }
 
+// arrivals is the sessions that this daemon counts although their first turn may not have
+// come, as arrivalSum has them. Whoever sent one may still wait to hear that it is here, and
+// must not count it on top (placedSince).
+func (a *ActiveSessions) arrivals() (sums []string) {
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for key := range a.awaited {
+		sums = append(sums, arrivalSum(key))
+	}
+	for p := range a.placed {
+		if p.on.peer == "" {
+			sums = append(sums, arrivalSum(p.key))
+		}
+	}
+	return sums
+}
+
+// arrivalSum stands for a session's key: who has sent the session knows it by that, and
+// nobody else learns its name.
+func arrivalSum(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:8])
+}
+
 // placedSince is how many sessions this daemon has placed on on, in flight, that
 // a peer asked at bodyAt may not have counted: it had not said yet that it has
-// them. A zero bodyAt counts none.
-func (a *ActiveSessions) placedSince(on placedAccount, bodyAt time.Time) int {
+// them, and does not name them among its arrivals. A zero bodyAt counts none.
+func (a *ActiveSessions) placedSince(on placedAccount, bodyAt time.Time, arrivals []string) int {
 	if a == nil || bodyAt.IsZero() {
 		return 0
 	}
@@ -288,7 +321,7 @@ func (a *ActiveSessions) placedSince(on placedAccount, bodyAt time.Time) int {
 	defer a.mu.Unlock()
 	sessions := map[string]bool{}
 	for p := range a.placed {
-		if p.on == on && (p.at.After(bodyAt) || p.taken.IsZero() || p.taken.After(bodyAt)) {
+		if p.on == on && (p.at.After(bodyAt) || p.taken.IsZero() || p.taken.After(bodyAt)) && !slices.Contains(arrivals, arrivalSum(p.key)) {
 			sessions[p.key] = true
 		}
 	}
@@ -297,11 +330,11 @@ func (a *ActiveSessions) placedSince(on placedAccount, bodyAt time.Time) int {
 
 // placedSince is ActiveSessions.placedSince on a peer's account, read through
 // the turn: zero for a turn that holds no placement (§117 off, a side request).
-func (t *remotePoolTurn) placedSince(peer, provider, account string, bodyAt time.Time) int {
+func (t *remotePoolTurn) placedSince(peer, provider, account string, bodyAt time.Time, arrivals []string) int {
 	if t == nil || t.placement == nil {
 		return 0
 	}
-	return t.placement.active.placedSince(peerPlacement(peer, provider, account), bodyAt)
+	return t.placement.active.placedSince(peerPlacement(peer, provider, account), bodyAt, arrivals)
 }
 
 // turnPlacement is the turn's placement; nil for a nil turn.

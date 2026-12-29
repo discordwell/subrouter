@@ -344,37 +344,53 @@ func TestAPlacementUnderWayCountsOnceOnItsAccount(t *testing.T) {
 	}
 }
 
-// A decider's placement on a box account counts on top of the box's body only
-// until a body is read after it was chosen: three sessions in flight on burn,
-// then a fresh body that counts them, leave room for a fourth on burn.
+// A decider's placement on a box account counts on top of what the box offers
+// only until the box counts it itself: three sessions in flight on burn leave
+// room for a fourth there. So they do while the box's word that it has taken
+// the third is still on its way. That one counted twice until 2026-12-28, and
+// a fan-out over a slow line went past burn while it had room.
 func TestAPlacementOnABoxCountsOnceAfterTheBoxCountsIt(t *testing.T) {
-	box := newE2EBox(t, burstUsage(time.Now()))
-	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
-	pool := laptop.server.RemotePool
-	e2ePrime(t, pool)
-	burstCalibrate(t, box.server)
-	release := holdUpstream(t, box.upstream)
-	front := newProxyTestServer(t, laptop.server.Handler())
+	for _, onItsWay := range []bool{false, true} {
+		t.Run(map[bool]string{false: "its word is here", true: "its word is on the way"}[onItsWay], func(t *testing.T) {
+			box := newE2EBox(t, burstUsage(time.Now()))
+			laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
+			e2ePrime(t, laptop.server.RemotePool)
+			burstCalibrate(t, box.server)
+			release := holdUpstream(t, box.upstream)
+			front := newProxyTestServer(t, laptop.server.Handler())
+			line := make(chan struct{})
+			through := sync.OnceFunc(func() { close(line) })
+			t.Cleanup(through)
 
-	var held []<-chan e2eResult
-	for i := range 3 {
-		held = append(held, sendHeld(context.Background(), front.URL, "once-"+strconv.Itoa(i)))
-		// At the box's upstream: under way on the box.
-		awaitUpstreamHits(t, box.upstream, i+1, release)
-	}
-	e2eRefetch(t, pool)
-	held = append(held, sendHeld(context.Background(), front.URL, "once-3"))
-	live := awaitLive(t, box.server, 4, release)
-	release()
-	for i, turn := range held {
-		if got := <-turn; got.Status != http.StatusOK || got.ServedBy != "burn" {
-			t.Fatalf("session %d: %+v; want served on burn", i, got)
-		}
-	}
-	decision := lastDecisionFor(t, laptop, "once-3")
-	if live["burn"] != 4 || decision["target_account"] != "burn" ||
-		decision["target_live_sessions"] != float64(3) || decision["target_placed"] != float64(0) {
-		t.Fatalf("live on the box %v, the fourth session's decision %v; want it on burn, ranked on the body's 3 and none of its own", live, decision)
+			var held []<-chan e2eResult
+			for i := range 3 {
+				if onItsWay && i == 2 {
+					box.mu.Lock()
+					box.line = line
+					box.mu.Unlock()
+				}
+				held = append(held, sendHeld(context.Background(), front.URL, "once-"+strconv.Itoa(i)))
+				if onItsWay && i == 2 {
+					awaitLive(t, box.server, 3, release)
+				} else {
+					awaitUpstreamHits(t, box.upstream, i+1, release) // under way on the box
+				}
+			}
+			held = append(held, sendHeld(context.Background(), front.URL, "once-3"))
+			live := awaitLive(t, box.server, 4, release)
+			through()
+			release()
+			for i, turn := range held {
+				if got := <-turn; got.Status != http.StatusOK || got.ServedBy != "burn" {
+					t.Fatalf("session %d: %+v; want served on burn", i, got)
+				}
+			}
+			decision := lastDecisionFor(t, laptop, "once-3")
+			if live["burn"] != 4 || decision["target_account"] != "burn" ||
+				decision["target_live_sessions"] != float64(3) || decision["target_placed"] != float64(0) {
+				t.Fatalf("live on the box %v, the fourth session's decision %v; want it on burn, ranked on the box's 3 and none of its own", live, decision)
+			}
+		})
 	}
 }
 

@@ -127,7 +127,9 @@ type e2eBox struct {
 	fills []func()
 	// usageDelay stalls the usage endpoint: a slow or blackholed peer.
 	usageDelay time.Duration
-	busy       int
+	// line, if there is one, is open once the box's word that it takes a chat gets through.
+	line <-chan struct{}
+	busy int
 }
 
 // e2eMeasuredServer is one daemon whose accounts are Claude profiles measured
@@ -288,6 +290,12 @@ func (b *e2eBox) place(w http.ResponseWriter, r *http.Request, handler http.Hand
 		again.Body = io.NopCloser(bytes.NewReader(question))
 		recorder := &e2eStatusRecorder{ResponseWriter: said}
 		handler.ServeHTTP(recorder, again)
+		b.mu.Lock()
+		line := b.line
+		b.mu.Unlock()
+		if line != nil {
+			<-line
+		}
 		if recorder.status != http.StatusNoContent {
 			b.mu.Lock()
 			defer b.mu.Unlock()
