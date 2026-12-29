@@ -376,7 +376,11 @@ func (f *Front) attempt(w http.ResponseWriter, in *http.Request, t *turn, box *B
 	lacked := int64(math.MaxInt64)
 	for tries := 0; tries < 2; tries++ {
 		if t.doubt != nil {
-			switch said := t.doubt.has(in.Context()); said {
+			said := t.doubt.has(in.Context())
+			for until := time.Now().Add(2 * askAfter); said == hasComes && time.Now().Before(until) && pause(in.Context(), time.Second); {
+				said = t.doubt.has(in.Context()) // the connection has broken, and the box has yet to notice
+			}
+			switch said {
 			case hasNot:
 				t.doubt = nil
 			case hasNobody:
