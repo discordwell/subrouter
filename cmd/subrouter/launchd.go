@@ -122,21 +122,19 @@ func (s *launchd) files() ([]serviceFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	kept := was.env
-	maps.DeleteFunc(kept, func(name, _ string) bool {
-		return name == "HOME" || name == "PATH" || movedTo[name] != "" || movedAway[name] != "" || name == "SUBROUTER_TAILSCALE_AUTH"
-	})
-	if kept["SUBROUTER_TRANSCRIPT_AZURE_URL"] != "" && !slices.ContainsFunc(words, func(word string) bool { return strings.HasPrefix(word, "--transcripts") }) {
+	added, kept := was.env, map[string]string{}
+	maps.DeleteFunc(added, func(name, _ string) bool { return name == "HOME" || name == "PATH" || isMoved(name) })
+	if added["SUBROUTER_TRANSCRIPT_AZURE_URL"] != "" && !slices.ContainsFunc(words, func(word string) bool { return strings.HasPrefix(word, "--transcripts") }) {
 		return nil, fmt.Errorf("SUBROUTER_TRANSCRIPT_AZURE_URL in %s sends transcripts to Azure, and serve ends at its start without a folder for them. Pass --transcripts, or take that name out", s.plist())
 	}
-	state, logs := cmp.Or(kept["SUBROUTER_STATE_DIR"], filepath.Join(s.home, ".subrouter")), filepath.Join(s.home, "Library", "Logs")
+	state, logs := cmp.Or(added["SUBROUTER_STATE_DIR"], filepath.Join(s.home, ".subrouter")), filepath.Join(s.home, "Library", "Logs")
 	entry := func(name, value string) string {
 		return "\t\t<key>" + xmlEscape(name) + "</key>\n\t\t<string>" + xmlEscape(value) + "</string>\n"
 	}
 	env := entry("HOME", s.home) + entry("PATH", strings.Join([]string{filepath.Dir(s.program()), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"}, ":"))
-	for _, name := range slices.Sorted(maps.Keys(kept)) {
-		kept[name] = entry(name, kept[name])
-		env += kept[name]
+	for _, name := range slices.Sorted(maps.Keys(added)) {
+		one := entry(name, added[name])
+		env, kept[one] = env+one, name
 	}
 	line := ""
 	for _, word := range append([]string{s.program(), "supervise", "--control-socket", filepath.Join(state, "supervisor.sock"), "--worker-bin", s.program(), "--"}, words...) {

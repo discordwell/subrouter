@@ -135,8 +135,8 @@ func (s *systemd) places() oldPlaces {
 		was.unread = s.unit()
 	}
 	var words []string
-	for line := range strings.Lines(string(body)) {
-		switch key, value, _ := strings.Cut(strings.TrimSpace(line), "="); key {
+	for _, line := range unitLines(string(body)) {
+		switch key, value, _ := strings.Cut(line.text, "="); key {
 		case "Environment":
 			for _, one := range systemdWords(value) {
 				name, value, _ := strings.Cut(one, "=")
@@ -186,7 +186,93 @@ func (s *systemd) files() ([]serviceFile, error) {
 		}
 	}
 	unit, err := s.render(strings.Join(words, " "))
-	return []serviceFile{{path: s.unit(), body: unit, mode: 0o600, hides: hides}}, err
+	if err != nil {
+		return nil, err
+	}
+	previous, _ := os.ReadFile(s.unit())
+	unit, kept := keepUnitLines(unit, string(previous), "StartLimitIntervalSec=60", "StartLimitBurst=5", "BindReadOnlyPaths="+systemdQuote(was.cloudConfig),
+		"ReadWritePaths="+systemdQuote(s.state)+" "+systemdQuote(filepath.Join(s.home, ".config", "subrouter"))+" "+systemdQuote("-"+filepath.Join(s.home, ".codex-accounts")))
+	return []serviceFile{{path: s.unit(), body: unit, mode: 0o600, kept: kept, hides: hides}}, nil
+}
+
+// unitLine is a line of a unit, with the section that it stands in.
+type unitLine struct{ section, text string }
+
+// unitLines is what a unit says. A line that goes on behind a backslash is one.
+func unitLines(body string) (lines []unitLine) {
+	section := "[Unit]"
+	for line := range strings.Lines(strings.ReplaceAll(body, "\\\n", " ")) {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, "[") {
+			section = line
+		} else if line != "" {
+			lines = append(lines, unitLine{section, line})
+		}
+	}
+	return lines
+}
+
+// keepUnitLines is the unit with what somebody added to the one before by hand: a proxy, a limit, another folder. Each such line goes to
+// the end of its section, where it counts beside ours or in place of it. gone are the lines that a build before this one wrote: one that
+// render writes no more has to stand there, or it is taken for a person's and stays for ever. A unit that has all of ours already stays as
+// it is, to the byte.
+func keepUnitLines(rendered, previous string, gone ...string) (whole string, kept map[string]string) {
+	ours, found, asItIs := unitLines(rendered), 0, true
+	kept = map[string]string{}
+	added := map[string]string{}
+	var sections []string
+	for _, line := range unitLines(previous) {
+		if slices.Contains(ours, line) {
+			found++
+			continue
+		}
+		key, value, sets := strings.Cut(line.text, "=")
+		if key == "ExecStart" || slices.Contains(gone, line.text) {
+			asItIs = false
+			continue
+		}
+		if key == "Environment" {
+			words := systemdWords(value)
+			stay := slices.DeleteFunc(slices.Clone(words), func(word string) bool { name, _, _ := strings.Cut(word, "="); return name == "HOME" || isMoved(name) })
+			if len(stay) < len(words) {
+				if asItIs = false; len(stay) == 0 {
+					continue
+				}
+				line.text = "Environment="
+				for _, word := range stay {
+					line.text += systemdQuote(word) + " "
+				}
+				line.text = strings.TrimSpace(line.text)
+			}
+			for i, word := range stay {
+				stay[i], _, _ = strings.Cut(word, "=")
+			}
+			key = strings.Join(stay, ", ")
+		}
+		asItIs = asItIs && strings.Contains(previous, "\n"+line.text+"\n")
+		if added[line.section] == "" {
+			sections = append(sections, line.section)
+		}
+		added[line.section] += line.text + "\n"
+		if sets && !strings.HasPrefix(key, "#") && !strings.HasPrefix(key, ";") {
+			kept[line.text+"\n"] = key
+		}
+	}
+	if asItIs && found == len(ours) {
+		return previous, kept
+	}
+	for _, section := range sections {
+		if !strings.Contains(rendered, section+"\n") {
+			rendered += "\n" + section + "\n"
+		}
+		end := strings.Index(rendered, section+"\n")
+		if next := strings.Index(rendered[end:], "\n\n"); next >= 0 {
+			end += next + 1
+		} else {
+			end = len(rendered)
+		}
+		rendered = rendered[:end] + added[section] + rendered[end:]
+	}
+	return rendered, kept
 }
 
 func (s *systemd) serverFiles() ([]serviceFile, error) {
@@ -219,7 +305,7 @@ SUBROUTER_SR_SWITCH_INTERVAL=%s
 SUBROUTER_EXTRA_ARGS=%s
 `, u.addr, s.home, u.sessions, u.transcripts, quoteSystemdEnvironmentValue(transcripts), u.interval, quoteSystemdEnvironmentValue(u.extra)), string(before))
 	mode := os.FileMode(0o644)
-	if slices.ContainsFunc(slices.Collect(maps.Keys(kept)), func(name string) bool { return strings.HasSuffix(name, "_TOKEN") }) {
+	if slices.ContainsFunc(slices.Collect(maps.Values(kept)), func(name string) bool { return strings.HasSuffix(name, "_TOKEN") }) {
 		mode = 0o600
 	}
 	unit, err := s.render("--sessions ${SUBROUTER_SESSIONS} $SUBROUTER_TRANSCRIPT_ARGS --sr-switch-interval ${SUBROUTER_SR_SWITCH_INTERVAL} $SUBROUTER_EXTRA_ARGS")
@@ -428,7 +514,7 @@ func keepSystemdEnvironment(rendered, previous string) (whole string, kept map[s
 		if name := systemdEnvironmentKey(line); strings.TrimSpace(line) != "" && (name == "" || !ours[name]) {
 			line = strings.TrimRight(line, "\n") + "\n"
 			if rendered += line; name != "" {
-				kept[name] = line
+				kept[line] = name
 			}
 		}
 	}
@@ -506,7 +592,8 @@ func (s *systemd) render(words string) (string, error) {
 }
 
 // A start that fails is tried again for ever: after a reboot the address may come later than the daemon. What a unit binds or may write
-// has to be there, or systemd does not start it at all.
+// has to be there, or systemd does not start it at all. A line of a person's unit that is changed or goes here has to be named in files,
+// among those that are gone.
 var systemdUnit = template.Must(template.New("unit").Parse(`[Unit]
 Description={{if .Server}}Subrouter AI agent router{{else}}Subrouter local credential proxy{{end}}
 Wants=network-online.target
