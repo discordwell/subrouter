@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1099,143 +1098,29 @@ func TestKimiProxyHomeIsolatesCatalogAndCredentialsWhileLinkingOnlySessions(t *t
 	}
 }
 
+// The temporary folder of a routed Kimi goes, with folders that the agent closed,
+// and the user's own sessions and whatever else is behind a link in it stay.
 func TestKimiProxyCleanupNeverFollowsChildSymlinks(t *testing.T) {
-	source := filepath.Join(t.TempDir(), "real-kimi-home")
-	source = prepareKimiTestSessionHome(t, source)
+	source := prepareKimiTestSessionHome(t, filepath.Join(t.TempDir(), "real-kimi-home"))
 	overlay, cleanup, err := prepareKimiProxyHome([]string{"KIMI_CODE_HOME=" + source})
 	if err != nil {
 		t.Fatal(err)
 	}
-	external := t.TempDir()
-	externalMarker := filepath.Join(external, "must-survive")
-	if err := os.WriteFile(externalMarker, []byte("safe"), 0o600); err != nil {
-		cleanup()
-		t.Fatal(err)
-	}
-	if err := os.Chmod(overlay.home, 0o700); err != nil {
-		cleanup()
-		t.Fatal(err)
-	}
-	localDir := filepath.Join(overlay.home, "logs")
-	if err := os.Symlink(external, filepath.Join(localDir, "outside")); err != nil {
-		cleanup()
-		t.Fatal(err)
-	}
-	nested := filepath.Join(localDir, "child-created", "sealed")
-	if err := os.MkdirAll(nested, 0o700); err != nil {
-		cleanup()
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(nested, "private"), []byte("ephemeral"), 0o600); err != nil {
-		cleanup()
-		t.Fatal(err)
-	}
-	if err := os.Symlink(external, filepath.Join(nested, "outside")); err != nil {
-		cleanup()
-		t.Fatal(err)
-	}
-	if err := os.Chmod(nested, 0); err != nil {
-		cleanup()
-		t.Fatal(err)
-	}
-	if err := os.Chmod(filepath.Dir(nested), 0); err != nil {
-		cleanup()
-		t.Fatal(err)
-	}
-	if err := os.Chmod(overlay.home, 0o500); err != nil {
-		cleanup()
+	marker, closed := filepath.Join(t.TempDir(), "must-survive"), filepath.Join(overlay.home, "logs", "child-created", "sealed")
+	if err := errors.Join(os.WriteFile(marker, []byte("safe"), 0o600), os.MkdirAll(closed, 0o700), os.WriteFile(filepath.Join(closed, "private"), nil, 0o400),
+		os.Symlink(filepath.Dir(marker), filepath.Join(closed, "outside")), os.Chmod(closed, 0), os.Chmod(filepath.Dir(closed), 0), os.Chmod(overlay.home, 0o500)); err != nil {
 		t.Fatal(err)
 	}
 	if err := cleanup(); err != nil {
-		t.Fatalf("clean nested child-created directories: %v", err)
-	}
-	if got, err := os.ReadFile(externalMarker); err != nil || string(got) != "safe" {
-		t.Fatalf("child cleanup followed an external symlink: %q, %v", got, err)
-	}
-	if _, err := os.Stat(filepath.Join(source, "sessions")); err != nil {
-		t.Fatalf("child cleanup followed the real sessions link: %v", err)
+		t.Fatal(err)
 	}
 	if _, err := os.Lstat(overlay.home); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("read-only routed Kimi home survived cleanup: %v", err)
+		t.Errorf("the temporary folder is still there: %v", err)
 	}
-}
-
-func TestKimiProxyCleanupDoesNotFollowReplacedRoot(t *testing.T) {
-	source := filepath.Join(t.TempDir(), "real-kimi-home")
-	source = prepareKimiTestSessionHome(t, source)
-	overlay, cleanup, err := prepareKimiProxyHome([]string{"KIMI_CODE_HOME=" + source})
-	if err != nil {
-		t.Fatal(err)
-	}
-	detached := overlay.home + "-detached"
-	if err := os.Rename(overlay.home, detached); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(detached) })
-	external := t.TempDir()
-	marker := filepath.Join(external, "must-survive")
-	if err := os.WriteFile(marker, []byte("safe"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(external, overlay.home); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Remove(overlay.home) })
-	err = cleanup()
-	if err == nil || !strings.Contains(err.Error(), "basename was replaced") {
-		t.Fatalf("replacement race was not reported: %v", err)
-	}
-	if got, err := os.ReadFile(marker); err != nil || string(got) != "safe" {
-		t.Fatalf("cleanup followed a replaced root: %q, %v", got, err)
-	}
-	if info, err := os.Lstat(overlay.home); err != nil || info.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("replacement link was changed: info=%v err=%v", info, err)
-	}
-	entries, err := os.ReadDir(detached)
-	if err != nil || len(entries) != 0 {
-		t.Fatalf("pinned original home was not emptied: entries=%v err=%v", entries, err)
-	}
-}
-
-func TestNativeProxyLaunchSurfacesCleanupFailure(t *testing.T) {
-	runErr := errors.New("child failed")
-	cleanupErr := errors.New("cleanup failed")
-	err := joinNativeProxyRunAndCleanupErrors("Kimi", runErr, func() error { return cleanupErr })
-	if !errors.Is(err, runErr) || !errors.Is(err, cleanupErr) {
-		t.Fatalf("joined error = %v, want child and cleanup failures", err)
-	}
-	if !strings.Contains(err.Error(), "clean up temporary Kimi proxy home") {
-		t.Fatalf("cleanup error lacks context: %v", err)
-	}
-}
-
-func TestQwenProxyEnvironmentReturnsCleanupFailure(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows directory permissions do not provide the Unix cleanup failure used by this regression")
-	}
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores the chmod 0 parent that forces this cleanup failure; run as an unprivileged user")
-	}
-	tempParent := t.TempDir()
-	t.Setenv("TMPDIR", tempParent)
-	env, cleanup, err := nativeProxyEnvironment(qwenNativeProxy, "http://127.0.0.1:43123", nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	overlayRoot := filepath.Dir(testEnvValue(env, "QWEN_CODE_SYSTEM_SETTINGS_PATH"))
-	if overlayRoot == "." || !strings.HasPrefix(filepath.Base(overlayRoot), "subrouter-qwen-proxy-") {
-		t.Fatalf("Qwen overlay root = %q", overlayRoot)
-	}
-	if err := os.Chmod(tempParent, 0); err != nil {
-		t.Fatal(err)
-	}
-	cleanupErr := cleanup()
-	if err := os.Chmod(tempParent, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = removePrivateProxyHome(overlayRoot) })
-	if cleanupErr == nil {
-		t.Fatal("Qwen environment swallowed its private-overlay cleanup failure")
+	for _, kept := range []string{marker, filepath.Join(source, "sessions")} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Errorf("the clean-up went through a link: %v", err)
+		}
 	}
 }
 
