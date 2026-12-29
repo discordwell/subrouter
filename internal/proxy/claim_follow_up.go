@@ -167,6 +167,7 @@ func (s Server) armClaimFollowUp(account accounts.Account, read resetReadAfter) 
 	if ref == nil {
 		return
 	}
+	ref.persistUsageStatusSnapshot(nil) // what was read after the claim, for a worker that starts now
 	provider := accountProviderOrCodex(account)
 	hold := ref.usageHoldUntil(account)
 	// A Claude read that was taken and still left the block unread carried

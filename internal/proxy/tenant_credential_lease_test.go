@@ -426,8 +426,10 @@ func TestALoanStopsCounting(t *testing.T) {
 // and a login that a borrower was refused with is lent again as soon as a new one is there.
 func TestATeamThatOnlyBorrows(t *testing.T) {
 	var reads atomic.Int32
+	var sweeps sync.WaitGroup // they write into the team's folder
 	base := Server{
-		Sessions: newSessionStore(t), Scheduler: selectacct.NewScheduler(nil), MaxBodyBytes: 1024, UsageScoreTTL: time.Nanosecond,
+		startBackgroundScoreRefresh: func(run func()) { sweeps.Go(run) },
+		Sessions:                    newSessionStore(t), Scheduler: selectacct.NewScheduler(nil), MaxBodyBytes: 1024, UsageScoreTTL: time.Nanosecond,
 		ScoreAccounts: func(_ context.Context, all []accounts.Account) (scores []selectacct.Score, fresh int) {
 			reads.Add(1)
 			for _, account := range all {
@@ -437,6 +439,7 @@ func TestATeamThatOnlyBorrows(t *testing.T) {
 		},
 	}
 	registry := tenant.NewRegistry(t.TempDir())
+	t.Cleanup(sweeps.Wait)
 	team, key, err := registry.Create("team")
 	if err != nil {
 		t.Fatal(err)

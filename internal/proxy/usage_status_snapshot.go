@@ -173,8 +173,10 @@ func (r *AccountRef) restoreUsageStatusSnapshot() {
 		}
 		key := status.ID + "\x00" + string(status.Provider)
 		account, ok := accountByKey[string(status.Provider)+"\x00"+status.ID]
-		if !ok || !status.UsageFetchedAt.After(r.usageWindows[key].at) {
-			continue // restoreAsked knows more of such a reading than its row does
+		// Of a reading as old as its own restoreAsked knows more, and one from before a
+		// claim says that the week is spent which the claim gave back.
+		if !ok || !status.UsageFetchedAt.After(r.usageWindows[key].at) || status.UsageFetchedAt.Before(r.pagesOutdated[pageKey(account, "")]) {
+			continue
 		}
 		r.usageWindows[key] = usageWindowsEntry{
 			windows:       append([]accounts.UsageWindow(nil), status.Windows...),
@@ -184,7 +186,7 @@ func (r *AccountRef) restoreUsageStatusSnapshot() {
 	}
 	r.usageWindowsMu.Unlock()
 	for _, status := range rows {
-		if account, ok := accountByKey[string(status.Provider)+"\x00"+status.ID]; ok && !status.UsageFetchedAt.IsZero() {
+		if account, ok := accountByKey[string(status.Provider)+"\x00"+status.ID]; ok && !status.UsageFetchedAt.IsZero() && !r.outdated(account, status.UsageFetchedAt) {
 			r.keepUsageBeside(account, usageBeside{at: status.UsageFetchedAt, plan: status.PlanType, credits: status.Credits, reset: status.ComplimentaryReset})
 		}
 	}
