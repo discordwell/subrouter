@@ -126,9 +126,10 @@ func TestWhatHoldsAnAccountBack(t *testing.T) {
 			ask := func(when string, forFable, forOther bool) {
 				t.Helper()
 				for model, want := range map[string]bool{fable: forFable, other: forOther} {
-					_, plan := ref.RunIfAccountNotBlocked(claude, "plan", model, time.Now(), func() {})
-					_, key := ref.RunIfAccountNotExplicitlyBlocked(claude, "key", model, time.Now(), func() {})
-					if plan == want || key == want {
+					given := 0
+					_, plan := ref.RunIfAccountNotBlocked(claude, "plan", model, time.Now(), func() { given++ })
+					_, key := ref.RunIfAccountNotExplicitlyBlocked(claude, "key", model, time.Now(), func() { given++ })
+					if plan == want || key == want || given != map[bool]int{false: 2, true: 0}[want] {
 						t.Errorf("%s, %s: %s is served by the plan %v and by the key %v, want %v", name, when, model, plan, key, !want)
 					}
 				}
@@ -240,6 +241,34 @@ func TestTheLaterReadingStays(t *testing.T) {
 			if ref.SetForAccountGenerationAtScoreRevision(left(0.1), 0, revision) {
 				t.Errorf("%s: an older reading of all is published", c.name)
 			}
+		}
+	}
+}
+
+// A page is read while a command reads one account, and published after it. Of each account the later reading counts. A page from
+// before an account came counts for none.
+func TestOfTwoPagesTheLaterReadingOfEachAccountCounts(t *testing.T) {
+	now := time.Now()
+	at := func(minute int) time.Time { return now.Add(time.Duration(minute) * time.Minute) }
+	ref := NewSchedulerRef(NewScheduler([]Score{seen("a", 0.5, 0, at(0)), seen("b", 0.5, 0, at(0))}))
+	revision := ref.ScoreRevision()
+	if _, published := ref.MergeScoresForAccountGeneration([]Score{seen("b", 0.9, 0, at(2))}, 0); !published {
+		t.Fatal("the command's reading is not published")
+	}
+	page := func(minute int) Scheduler {
+		return NewScheduler([]Score{seen("a", 0.3, 0, at(minute)), seen("b", 0.1, 0, at(minute))})
+	}
+	for _, c := range []struct {
+		minute     int
+		generation uint64
+		published  bool
+	}{{1, 1, false}, {-1, 0, false}, {1, 0, true}} {
+		if got := ref.PublishWithoutRefreshForAccountGenerationAtScoreRevision(page(c.minute), c.generation, revision); got != c.published {
+			t.Errorf("a page of minute %d for the accounts of %d is published: %v", c.minute, c.generation, got)
+		}
+		a, b := ref.Get().ScoreFor(account.ProviderClaude, "a").Headroom, ref.Get().ScoreFor(account.ProviderClaude, "b").Headroom
+		if want := map[bool]float64{false: 0.5, true: 0.3}[c.published]; a != want || b != 0.9 {
+			t.Errorf("after it %v of a and %v of b are left, want %v and 0.9", a, b, want)
 		}
 	}
 }
