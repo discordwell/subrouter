@@ -222,9 +222,10 @@ func (l *lab) runNet(t *test, fault int, notes *os.File) (result, error) {
 	}
 	b := box{Args: args, Dir: l.tree("internal/edge"), Fault: fault, Faults: len(l.faults),
 		Env: []string{"PATH=/usr/bin:/bin", "TZ=UTC", "LANG=C", "GOMAXPROCS=2", "GODEBUG=x509usefallbackroots=1", "HOME=/tmp/e-1/home", "TMPDIR=/tmp/e-1/tmp", "EDGE_WORK=/tmp/e-1", "EDGE_PORTS=20000"},
-		Put: map[string]string{"/tmp/e-1/home": "", "/tmp/e-1/tmp": "", "/tmp/e-1/subrouter": l.in("built", "subrouter")}, Memory: 7 << 30}
-	if kind == "world" { // it switches the collector off, and the largest would take all the memory of a small machine
-		b.Env = append(b.Env, "GOMEMLIMIT=4GiB")
+		Put: map[string]string{"/tmp/e-1/home": "", "/tmp/e-1/tmp": "", "/tmp/e-1/subrouter": l.in("built", "subrouter")}}
+	// The net switches the collector off, and a fault can make a story swell until the machine is full.
+	if b.Env, b.Memory = append(b.Env, "GOMEMLIMIT=1GiB"), 5<<29; kind == "world" {
+		b.Env, b.Memory = append(b.Env, "GOMEMLIMIT=4GiB"), 7<<30
 	}
 	results := map[*test]result{}
 	top := &test{seconds: t.seconds}
