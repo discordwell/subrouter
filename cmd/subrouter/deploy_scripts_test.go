@@ -98,6 +98,8 @@ func TestInstallScriptLeavesAnotherToolsNameAlone(t *testing.T) {
 	sr, cx := filepath.Join(filepath.Dir(program), "sr"), filepath.Join(filepath.Dir(program), "cx")
 	const theirs = "#!/bin/sh\necho theirs\n"
 	putFile(t, sr, theirs)
+	older := filepath.Join(home, "bin", "subrouter") // where that of 0.2.0 put it on Linux too
+	putFile(t, older, "#!/bin/sh\n# github.com/discordwell/subrouter/cmd/subrouter\necho the old one\n")
 	if err := os.Symlink("/gone/subrouter", cx); err != nil {
 		t.Fatal(err)
 	}
@@ -115,6 +117,9 @@ func TestInstallScriptLeavesAnotherToolsNameAlone(t *testing.T) {
 	}
 	if target, _ := os.Readlink(cx); target != program {
 		t.Errorf("cx leads to %q", target)
+	}
+	if !sameFile(older, program) { // or its setup, which sr still calls, puts it back in the daemon's place
+		t.Errorf("the release before stays at %s\n%s", older, said)
 	}
 	for _, word := range []string{program, sr + " is another program", program + " setup"} {
 		if !strings.Contains(string(said), word) {
