@@ -437,7 +437,11 @@ func (l *Lab) loginsStay() {
 			}
 			text, _ := os.ReadFile(path)
 			for _, login := range aLogin.FindAllSubmatch(text, -1) {
-				if a := l.account(string(login[1])); a != nil && a.machine != m.id && !slices.Contains(a.places, m.id) {
+				of := func(a *Account) bool {
+					return a.Name == string(login[1]) || strings.HasPrefix(a.Setup, string(login[0])) // a newer setup token begins with the older one
+				}
+				if i := slices.IndexFunc(l.accounts, of); i >= 0 && l.accounts[i].machine != m.id && !slices.Contains(l.accounts[i].places, m.id) {
+					a := l.accounts[i]
 					l.judge.broke(loginsStayHere, "a login of %s lies on %s, in %s, and nobody has named that machine for it", a.Name, m.name, strings.TrimPrefix(path, m.home))
 					return nil
 				}
@@ -447,8 +451,8 @@ func (l *Lab) loginsStay() {
 	}
 }
 
-// aLogin is what Account.issue makes up.
-var aLogin = regexp.MustCompile(`\b(?:refresh|tok)-([A-Za-z0-9-]+)-[0-9]+\b`)
+// aLogin is what Account.issue makes up, or a setup token.
+var aLogin = regexp.MustCompile(`\b(?:(?:refresh|tok)-([A-Za-z0-9-]+)-[0-9]+|sk-ant-oat01-[A-Za-z0-9]+)\b`)
 
 // notes writes a line into what this machine logged, for whoever looks into a failure.
 func (m *Machine) notes(format string, args ...any) {
@@ -874,6 +878,7 @@ var logins = []Scenario{
 		s.say("sr claude add harbor: %s %v", said, err)
 		c := mac.chat("s1", opus)
 		c.turn()
+		s.lab.loginsStay() // nobody has sent it to the box yet
 		said, err = mac.tries("claude", "push", "harbor", "box", "--copy")
 		s.say("sr claude push harbor box --copy: %s %v", said, err)
 		time.Sleep(9 * time.Hour) // a usual login has to be renewed by then

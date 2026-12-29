@@ -60,7 +60,7 @@ Held by `your-own-codex-login`, `two-logins-of-one-codex-account` and `a-login-o
 
 No login leaves a machine until you name the place it goes to.
 
-Held by a look at every file of every machine after each story and each world, and by `logins-stay-where-somebody-put-them`, whose tape says where each login lies.
+Held by a look for refresh tokens, setup tokens and Claude's access tokens in every file of every machine, after each world and each story that plays in virtual time (those that play in real time alone have one machine each), and by `logins-stay-where-somebody-put-them`, whose tape says where each login lies.
 
 ### Fable last
 
