@@ -178,6 +178,9 @@ var EdgeNet interface {
 
 // A Dialer contains options for connecting to an address.
 `},
+	// A page goes out whole. Go cuts the first ones of a connection into pieces of 1,208 bytes, so one that is a byte longer than
+	// another would move every packet after it.
+	{"crypto/tls/conn.go", "\ttcpMSSEstimate = 1208\n", "\ttcpMSSEstimate = 16 << 10\n"},
 	{"net/interface.go", "func InterfaceAddrs() ([]Addr, error) {\n", "func InterfaceAddrs() ([]Addr, error) {\n\tif EdgeNet != nil {\n\t\treturn EdgeNet.Addrs(), nil\n\t}\n"},
 	// A server closes its connections in the order in which they came: a map of pointers has another order in each process.
 	{"net/http/server.go", "type conn struct {\n", "type conn struct {\n\tedgeNumber int64\n"},

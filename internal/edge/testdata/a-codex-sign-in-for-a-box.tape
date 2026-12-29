@@ -82,13 +82,10 @@ turn x1 gpt-5.6-codex -> 200 hello from copper (x-subrouter-account codex-owner-
 27: he runs codex add copper@example.com; then codex add copper@example.com
   provider responses as copper (model gpt-5.6-codex)
 turn x1 gpt-5.6-codex -> 200 hello from copper (x-subrouter-account codex-owner-HASH; x-subrouter-pool local)
-28: he runs codex add copper@example.com; then codex add copper@example.com
+28: he runs codex add copper@example.com
   provider responses as copper (model gpt-5.6-codex)
 turn x1 gpt-5.6-codex -> 200 hello from copper (x-subrouter-account codex-owner-HASH; x-subrouter-pool local)
 29: he runs codex add copper@example.com
-  provider responses as copper (model gpt-5.6-codex)
-turn x1 gpt-5.6-codex -> 200 hello from copper (x-subrouter-account codex-owner-HASH; x-subrouter-pool local)
-30: he runs codex add copper@example.com
   provider responses as copper (model gpt-5.6-codex)
 turn x1 gpt-5.6-codex -> 200 hello from copper (x-subrouter-account codex-owner-HASH; x-subrouter-pool local)
 read usage: copper
