@@ -68,6 +68,8 @@ type World struct {
 	pictures atomic.Int64             // that its chats have seen
 	bodies   []sentTurn               // what agents sent, as they sent it
 	heads    []head                   // how turns came to the providers
+	unbidden []unbidden               // what the daemons sent by themselves
+	unserved []string                 // the models that Anthropic does not serve, though a table has them: a 400
 	held     int                      // turns through a box that were held against the same without one
 	turns    map[string]int           // of each chat
 	blamed   map[string]int           // the status with which a provider blamed the agent itself for a turn
@@ -143,7 +145,7 @@ type Account struct {
 	fresh                time.Time     // since when it has its whole week, unless something was spent since
 	turned               time.Time     // when a chat last asked for it
 	empty                time.Time     // since when its week is used up
-	Silent               string        // what its usage page says instead of its resets: "nothing", or "unavailable". Or "the week", whose figure it leaves out, "an error" or "a web page" instead of all
+	Silent               string        // what its usage page says instead of its resets: "nothing", or "unavailable". Or "the week", whose figure it leaves out, "Fable's limit", which it does not name, "an error" or "a web page" instead of all
 	Cools                time.Time     // until then Anthropic lets nobody use a reset of it, and says so
 	Behind               time.Duration // for so long after a claim its usage page shows what it showed before
 	before               *Account
@@ -578,6 +580,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		host = r.Host
 	}
 	path := host + r.URL.Path
+	w.byItself(r, path, came, body)
 	if path == "platform.claude.com/v1/oauth/token" || path == "auth.openai.com/oauth/token" {
 		if w.busyRenewals != 0 {
 			w.tape.line("  provider is too busy to renew a login: %d", w.busyRenewals)
@@ -888,11 +891,15 @@ func (a *Account) claudeUsage(now time.Time) any {
 	if a.Silent == "the week" {
 		whole.(map[string]any)["utilization"] = nil
 	}
+	fables := meter(a.Fable, a.fableRolls())
+	if a.Silent == "Fable's limit" {
+		fables = nil
+	}
 	limits := []any{}
 	if a.Nova > 0 {
 		limits = append(limits, map[string]any{"kind": "weekly_scoped", "percent": min(100, int(a.Nova)), "resets_at": at(a.WeekRolls), "scope": map[string]any{"model": map[string]any{"display_name": "Nova"}}})
 	}
-	return map[string]any{"limits": limits, "five_hour": meter(a.Five, a.FiveRolls), "seven_day": whole, "seven_day_oauth_apps": meter(a.Fable, a.fableRolls()), "cedar_ember": block,
+	return map[string]any{"limits": limits, "five_hour": meter(a.Five, a.FiveRolls), "seven_day": whole, "seven_day_oauth_apps": fables, "cedar_ember": block,
 		"extra_usage": map[string]any{"is_enabled": false, "monthly_limit": 5000, "used_credits": 120.5, "utilization": nil, "disabled_reason": "out_of_credits"}}
 }
 
@@ -1091,7 +1098,7 @@ func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 		answer, a.Next = a.Next[0], a.Next[1:]
 	case now.Before(a.Pauses):
 		answer.Shed, answer.Wait = true, max(time.Second, a.Pauses.Sub(now).Round(time.Second))
-	case a.Lacks == model:
+	case a.Lacks == model || slices.Contains(w.unserved, model):
 		answer.Status = 400
 	case wall != "":
 		answer.Wall = wall
@@ -1382,6 +1389,9 @@ func (w *World) socket(rw http.ResponseWriter, r *http.Request) {
 		w.mu.Lock()
 		now := time.Now()
 		a.roll(now)
+		if id == "" {
+			w.unbidden = append(w.unbidden, unbidden{at: now, account: a.Name, what: "a question on a socket of chatgpt.com", words: string(m)})
+		}
 		w.tape.line("  provider socket turn as %s", a.Name)
 		answer := w.next(a, id, ask.Model, now)
 		left := int(a.WeekRolls.Sub(now).Seconds())

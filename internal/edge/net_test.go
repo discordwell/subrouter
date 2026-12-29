@@ -36,7 +36,8 @@ type memNet struct {
 	// lag is how long a thin line takes for a kilobyte.
 	lag func(from int32, name string) time.Duration
 	// heard is when a machine last got something from another one, on whichever connection.
-	heard map[string]time.Time
+	heard   map[string]time.Time
+	unknown func(name string) // hears of each name that somebody looks for and nobody has
 	// passes is asked about each packet between two machines, and one that it does not let through breaks its connection.
 	passes func(from int32, name string) bool
 }
@@ -248,6 +249,9 @@ func (n *memNet) Dial(ctx context.Context, d *net.Dialer, network, address strin
 			}
 		}
 		if net.ParseIP(ip) == nil {
+			if n.unknown != nil {
+				n.unknown(host)
+			}
 			return fail(&net.DNSError{Err: "no such host", Name: host, IsNotFound: true})
 		}
 	}

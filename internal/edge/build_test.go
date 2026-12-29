@@ -11,6 +11,7 @@ package edge
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -360,8 +361,17 @@ func build() (int, error) {
 			return 0, err
 		}
 	}
-	if err := put(filepath.Join(here, "program/edge_run.go"), "program/edge_run.go", "package program\n\nfunc Run(args ...string) error { return run(args) }\n"); err != nil {
+	if err := put(filepath.Join(here, "program/edge_run.go"), "program/edge_run.go", "package program\n\n"+runs(module)); err != nil {
 		return 0, err
+	}
+	for file := range remembers {
+		text, err := os.ReadFile(cmp.Or(product[file], filepath.Join(root, file)))
+		if err != nil {
+			return 0, err
+		}
+		if err := put(filepath.Join(root, file), "remembers/"+file, forgetting(file, string(text))); err != nil {
+			return 0, err
+		}
 	}
 	commits := append(strings.Split(os.Getenv("EDGE_OLD"), ","), "", "")
 	for i, folder := range []string{"older", "third"} {
@@ -494,9 +504,9 @@ func older(root, here, folder, commit string, put func(name, file, text string) 
 	place := func(file, text string) error {
 		return put(filepath.Join(here, folder, file), folder+"/"+file, text)
 	}
-	run := "package program\n\nconst Commit = " + strconv.Quote(commit[:min(8, len(commit))]) + "\n\nfunc Run(args ...string) error { "
+	named := "\nconst Commit = " + strconv.Quote(commit[:min(8, len(commit))]) + "\n"
 	if commit == "" {
-		return place("program/edge_run.go", run+"panic(\"no EDGE_OLD\") }\n")
+		return place("program/edge_run.go", "package program\n"+named+"\nfunc Run(...string) error { panic(\"no EDGE_OLD\") }\n")
 	}
 	git := exec.Command("git", "archive", "--format=tar", commit, "account", "cmd/subrouter", "internal", "selectacct", "session")
 	git.Dir, git.Stderr = root, os.Stderr
@@ -523,6 +533,7 @@ func older(root, here, folder, commit string, put func(name, file, text string) 
 		if strings.HasSuffix(name, ".go") {
 			text = strings.ReplaceAll(text, `"`+module+`/`, `"`+module+`/internal/edge/`+folder+`/`)
 		}
+		text = forgetting(name, text)
 		if in, ok := strings.CutPrefix(name, "cmd/subrouter/"); ok {
 			name, text = "program/"+in, inTheLab(in, text)
 		}
@@ -530,7 +541,32 @@ func older(root, here, folder, commit string, put func(name, file, text string) 
 			return err
 		}
 	}
-	return place("program/edge_run.go", run+"return run(args) }\n")
+	return place("program/edge_run.go", "package program\n\n"+runs(module+"/internal/edge/"+folder)+named)
+}
+
+// remembers are the files that keep what a provider said for as long as their process lives, and how each forgets it. In the lab a
+// daemon starts anew in the same process.
+var remembers = map[string]string{
+	"internal/agents/claude/setup_token.go": "notServed.Clear()",
+	"internal/agents/grok/store.go":         "discoveryCache = nil",
+}
+
+// forgetting is the text of a file with its EdgeForgets. A build that does not remember that, not yet or no longer, forgets nothing.
+func forgetting(file, text string) string {
+	forgets, ok := remembers[file]
+	if !ok {
+		return text
+	}
+	if !strings.Contains(text, forgets[:strings.IndexAny(forgets, ". ")]) {
+		forgets = ""
+	}
+	return text + "\nfunc EdgeForgets() { " + forgets + " }\n"
+}
+
+// runs is how the lab calls the program whose packages lie under a path.
+func runs(under string) string {
+	return "import (\n\t\"" + under + "/internal/agents/claude\"\n\t\"" + under + "/internal/agents/grok\"\n)\n\n" +
+		"func Run(args ...string) error {\n\tif len(args) > 0 && args[0] == \"serve\" {\n\t\tclaude.EdgeForgets()\n\t\tgrok.EdgeForgets()\n\t}\n\treturn run(args)\n}\n"
 }
 
 var packageMain = regexp.MustCompile(`(?m)^package main$`)

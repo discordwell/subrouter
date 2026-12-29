@@ -96,9 +96,9 @@ Held by `a-reset-is-claimed-at-the-wall`, `the-answer-to-a-claim-is-lost`, `no-r
 
 ### Nothing spent unasked
 
-Subrouter spends a saved reset only for somebody who asked for that. It asks nothing of an account whose organization is barred. A page about an account's limits or resets is asked for once at a time, however many wait for it, and one that never comes no more often than one that comes at once.
+Subrouter spends a saved reset only for somebody who asked for that. It asks nothing of an account whose organization is barred. A page about an account's limits or resets is asked for once at a time, however many wait for it, and one that never comes no more often than one that comes at once. With somebody's accounts only Claude Code and Codex call a provider, but for what stands on the tape of `what-the-daemon-asks-by-itself`: the daemon never sends one anything else by itself, nor more often, nor in another name.
 
-Held by `no-reset-is-used-unasked`, for a machine whose setting says no, or says nothing. The look at each request to Anthropic holds the second, in every story and world, and the look at each request for a page the third, except that a new worker doesn't know what the last one still waits for. `a-usage-page-takes-long-or-never-comes` has a page that never comes.
+Held by `no-reset-is-used-unasked`, for a machine whose setting says no, or says nothing. The look at each request to Anthropic holds the second, in every story and world, and the look at each request for a page the third, except that a new worker doesn't know what the last one still waits for. `a-usage-page-takes-long-or-never-comes` has a page that never comes. The last is held by `what-the-daemon-asks-by-itself`, and by `ops/askcheck` for what the lab does not play: each place in the source that makes a request stands there with its reason.
 
 ### Haiku on spent week
 

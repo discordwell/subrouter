@@ -58,7 +58,7 @@ func (w *World) serveAsProxy(ca authority) (address string, stop func()) {
 	l := must1(net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)))
 	tunnels := &memListener{n: newMemNet(), conns: make(chan net.Conn), done: make(chan struct{})}
 	s := &http.Server{Handler: w, ConnContext: withWire, ErrorLog: slog.NewLogLogger(slog.DiscardHandler, 0)}
-	go s.Serve(wires{tunnels, &tls.Config{Certificates: []tls.Certificate{ca.cert}}})
+	go s.Serve(wires{tunnels, &tls.Config{Certificates: []tls.Certificate{ca.cert}}, w})
 	go func() {
 		for {
 			c, err := l.Accept()

@@ -48,6 +48,7 @@ The judge looks at every turn and every login by itself. Call `s.judge.broke(pro
 
 - `broken: warm-chat-stays: ...` is a promise, with the turn and the time in the lab, whose clock begins on 2000-01-01. If the program was right, the judge does not know your situation yet: `judged` in `client_test.go`.
 - `another tape than ...` shows lines that went (`-`) and came (`+`). If they are right, `-update`, and the pull request shows them.
+- `what-the-daemon-asks-by-itself` has another tape when the daemon sends a provider something new, more often or in other words. That is for the owner to allow, so ask before `-update`.
 - `it wrote to a path that is not whole`: a path that was meant for a made-up machine is a relative one.
 - To look closer: `go test ./internal/edge -v -run TestScenarios -kind NAME -seed 1` keeps the folder that it prints. In there is one for the play, such as `v15`, with the `tape`, and with `m1/log`, `m2/log` for the machines in the order in which they were made, each with its home.
 
