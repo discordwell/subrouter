@@ -601,6 +601,28 @@ func acquireOrderedFetchSlot(ctx context.Context, turn <-chan struct{}) bool {
 	}
 }
 
+// showRead puts what a read of the account's usage through the shared cache gave on row, and
+// reports whether it gave meters: none is what the read met in place of them.
+func (row *AccountUsageStatus) showRead(read usageWindowsRead) bool {
+	if read.err != nil {
+		row.SweepCut = sweepCut(read.err)
+		row.Error = read.err.Error()
+		return false
+	}
+	// Last-good windows served over a cut fetch: still a cut.
+	row.SweepCut = sweepCut(read.servedOver)
+	row.Windows = read.windows
+	row.ExtraUsage = extraUsageFromWindows(read.windows)
+	row.UsageFresh, row.UsageThrottled = read.fresh, read.throttled
+	// A reading is as old as its request (PATCHES §29).
+	row.UsageMeasuredAt, row.UsageFetchedAt = read.measuredAt, read.measuredAt.UTC()
+	row.AccountWideUsageFresh = !read.throttled && !read.fresh && !read.measuredAt.IsZero() && time.Since(read.measuredAt) < usageWindowsTTL
+	if row.UsageFetchedAt.IsZero() && read.fresh {
+		row.UsageFetchedAt = time.Now().UTC()
+	}
+	return true
+}
+
 func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus {
 	storedAccounts, _ := r.store.ListStored()
 	active, _ := r.store.DetectActiveAccount()
@@ -716,23 +738,11 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 				return
 			}
 			r.replace(account)
-			measuredAt := time.Now()
-			details, renewed, err := r.fetchCodexUsageDetails(sweepCtx, r.client, account)
-			next.Refreshed = next.Refreshed || renewed
-			if err != nil {
-				next.SweepCut = sweepCut(err)
-				next.Error = err.Error()
-				out[i] = next
-				return
+			if next.showRead(r.readUsageWindowsCached(sweepCtx, r.client, account)) {
+				r.showUsageBeside(&next, account)
 			}
-			next.PlanType = details.PlanType
-			next.Windows = details.Windows
-			next.Credits = details.Credits
-			next.ComplimentaryReset = details.ComplimentaryReset
-			next.UsageFresh = true
-			next.UsageMeasuredAt = measuredAt
-			// The reading's time is when its fetch started (PATCHES §29).
-			next.UsageFetchedAt = measuredAt.UTC()
+			// The read renews a login that OpenAI calls expired.
+			next.Refreshed = next.Refreshed || r.credentialSnapshot(provider, account.ID).Token != account.Token
 			out[i] = next
 		}()
 	}
@@ -800,31 +810,12 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 			}
 			r.replace(account)
 			read := r.readUsageWindowsCached(sweepCtx, r.client, account)
-			windows, fresh, measuredAt, servedOver, err := read.windows, read.fresh, read.measuredAt, read.servedOver, read.err
 			// The saved resets stand until an answer says otherwise, whatever became
 			// of this read (PATCHES §171.1).
 			if next.ComplimentaryReset == nil {
-				next.ComplimentaryReset = r.usageReadReset(account, err == nil && fresh)
+				next.ComplimentaryReset = r.usageReadReset(account, read.err == nil && read.fresh)
 			}
-			fetchedAt, throttled := read.measuredAt, read.throttled
-			if err != nil {
-				next.SweepCut = sweepCut(err)
-				next.Error = err.Error()
-				out[i] = next
-				return
-			}
-			// Last-good windows served over a cut fetch: still a cut.
-			next.SweepCut = sweepCut(servedOver)
-			next.Windows = windows
-			next.ExtraUsage = extraUsageFromWindows(windows)
-			next.UsageFresh = fresh
-			next.UsageMeasuredAt = measuredAt
-			next.UsageFetchedAt = fetchedAt
-			next.UsageThrottled = throttled
-			next.AccountWideUsageFresh = !throttled && !fresh && !fetchedAt.IsZero() && time.Since(fetchedAt) < usageWindowsTTL
-			if next.UsageFetchedAt.IsZero() && fresh {
-				next.UsageFetchedAt = time.Now().UTC()
-			}
+			next.showRead(read)
 			out[i] = next
 		}()
 	}
@@ -866,7 +857,7 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 					Error:       listErr.Error(),
 				}}
 			}
-			usageSource, hasUsage := source.(OAuthUsageSource)
+			_, hasUsage := source.(OAuthUsageSource)
 			var accountWG sync.WaitGroup
 			for accountIndex, sourceAccount := range sourceAccounts {
 				accountIndex, sourceAccount := errorRows+accountIndex, sourceAccount
@@ -913,23 +904,10 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 						batch[accountIndex] = status
 						return
 					}
-					var planType string
-					var windows []accounts.UsageWindow
-					var usageErr error
-					measuredAt := time.Now()
-					planType, windows, usageErr = usageSource.FetchUsage(sweepCtx, r.client, refreshed)
-					r.hearLogin(refreshed, usageErr, measuredAt)
-					status.PlanType = planType
-					status.Windows = windows
-					status.QuotaUsageKnown = len(windows) > 0
-					status.UsageFresh = usageErr == nil
-					status.UsageMeasuredAt = measuredAt
-					if status.UsageFresh {
-						status.UsageFetchedAt = measuredAt.UTC()
+					if status.showRead(r.readUsageWindowsCached(sweepCtx, r.client, refreshed)) {
+						r.showUsageBeside(&status, refreshed)
 					}
-					if usageErr != nil && status.QuotaStatus == "" {
-						status.Error = usageErr.Error()
-					}
+					status.QuotaUsageKnown = len(status.Windows) > 0
 					batch[accountIndex] = status
 				}()
 			}
