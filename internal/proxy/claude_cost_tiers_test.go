@@ -116,8 +116,9 @@ func TestARefusalForMoneyGoesToAKeyThatPays(t *testing.T) {
 				if again := client.Header().Get("X-Should-Retry"); (again == "false") != (row.body == "isn't Claude Code") {
 					t.Errorf("X-Should-Retry: %q", again)
 				}
-				spent := strings.Contains(row.name, "spent")
-				if client, then := turn(map[bool]string{false: models.Fable, true: models.Opus}[spent]); then != row.then || strings.Contains(client.Body.String(), "credit balance") { // no model is served on spent credit
+				// Each chat that begins on a key finds its credit spent, and then no model is served there.
+				spent := row.has[0] == 'k'
+				if client, then := turn(map[bool]string{false: models.Fable, true: models.Opus}[spent]); then != row.then || strings.Contains(client.Body.String(), "credit balance") {
 					t.Errorf("the next turn goes to %q, want %q, and the client reads %s\n%s", then, row.then, client.Body, logs)
 				}
 				page := server.withClaudeCostTiers([]AccountUsageStatus{{AccountStatus: AccountStatus{ID: "k1", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeAPIKey}}})

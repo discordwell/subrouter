@@ -142,12 +142,19 @@ func TestAFableTurnGoesOnAsOpusOnceNoFableIsLeft(t *testing.T) {
 					if !reflect.DeepEqual(got, want) || r.ContentLength != int64(len(raw)) {
 						t.Errorf("the provider is sent %s, and a length of %d", raw, r.ContentLength)
 					}
-					if r.URL.Path != "/v1/messages" || !strings.Contains(r.Header.Get("Anthropic-Beta"), claudeOAuthBetaHeader) || r.Header.Get("X-Subrouter-Model") != "" || (r.Header.Get("X-Subrouter-Agent")+r.Header.Get("X-Subrouter-Session") == "claudes") != row.chain {
+					chat, wantChat := r.Header.Get("X-Subrouter-Agent")+"/"+r.Header.Get("X-Subrouter-Session"), "/"
+					if row.chain {
+						wantChat = "claude/s"
+					}
+					if r.URL.Path != "/v1/messages" || !strings.Contains(r.Header.Get("Anthropic-Beta"), claudeOAuthBetaHeader) || r.Header.Get("X-Subrouter-Model") != "" || chat != wantChat {
 						t.Errorf("the provider reads %s %v", r.URL, r.Header)
 					}
 					asked = append(asked, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer tok-")+":"+model)
-					answers := strings.Fields(row.answers)
-					switch append(answers, make([]string, 3)...)[len(asked)-1] {
+					said := "" // all is well
+					if answers := strings.Fields(row.answers); len(asked) <= len(answers) {
+						said = answers[len(asked)-1]
+					}
+					switch said {
 					case "overload":
 						return says(529, "overloaded_error"), nil
 					case "gone":
