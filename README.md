@@ -96,7 +96,7 @@ A login goes to its own provider and nowhere else, unless you move it to another
 |---|---|
 | Claude and Codex plans | Real work, every day, on the owner's three machines: two of them Linux, one a Mac |
 | Kimi, API keys of OpenAI and Claude, Azure, Amazon Bedrock | The authors of the original project wrote that they used them. Here they have answered in tests with made-up providers only |
-| Qwen, Grok, OpenRouter, DeepSeek, Together, Fireworks, OpenCode Zen, Z.AI, any other that speaks as OpenAI does | Tests with made-up providers, written from the providers' own pages. Nobody has written down a real answer |
+| Qwen, Grok, a key for Gemini, OpenRouter, DeepSeek, Together, Fireworks, OpenCode Zen, Z.AI, any other that speaks as OpenAI does | Tests with made-up providers, written from the providers' own pages. Nobody has written down a real answer |
 
 [Providers](docs/providers.md) has a line for each.
 

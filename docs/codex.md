@@ -34,7 +34,7 @@ It never changes the model that you ask for. The daemon takes `/v1/responses` an
 | `sr codex remove <account>` | Removes one, by its whole name |
 | `sr codex reset <account>` | Uses its saved reset ([Saved resets](resets.md)) |
 | `sr codex first [<account>]` | Puts it before all others for a time ([How an account is chosen](accounts.md#say-it-yourself)) |
-| `sr switch [<email>]`, `sr g`, `sr pick` | Make a pool account your own login in `~/.codex`. The pool no longer serves it, and the command says so. An API key goes on serving |
+| `sr switch [<email>]`, `sr g`, `sr pick` | Make a pool account your own login in `~/.codex`. The pool no longer serves it, and the command says so. An API key goes on serving, and OpenCode and pi get it too, where they have a folder here and no OpenAI login of their own |
 | `sr import` | Stores your own `~/.codex` login as a record. The pool does not serve it |
 | `sr trace <email>` | Shows when and why its login was renewed |
 | `sr codex login`, `sr codex logout` | Run Codex itself, on your own login |
@@ -65,6 +65,7 @@ A login that two programs hold ends for one of them ([why](logins.md#one-login-o
 - It asks the same account once more after a quarter to three quarters of a second. Then it tries up to three others, for about 10 seconds in all.
 - A chat of more than about 32,000 tokens stays on its account, for its cache. It is asked again after growing pauses, up to every 9 seconds, for up to 4 minutes, or for about 10 seconds where an exit in another region or Azure is set up.
 - On a WebSocket the turn is sent again behind the open socket, for as long. A turn that names an earlier response is closed for a new start (code 1012), because OpenAI forgets that response when the turn fails.
+- With `SUBROUTER_CODEX_EGRESS_PROXIES` in the daemon's environment, a list of HTTP CONNECT proxies in other regions with commas between them, the turn then goes out again through one of those, on the same account. [deploy/fly-egress](../deploy/fly-egress/README.md) sets such exits up.
 - An account that had no room comes after the others for a few minutes. Its chats stay, unless it fails twice in a row. This never counts as a spent limit. `overload_retry_held` in `/_subrouter/health` says how many requests wait for room.
 
 ## "Too many requests" and limits on a WebSocket

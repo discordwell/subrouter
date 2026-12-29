@@ -17,6 +17,7 @@ Claude and Codex plans are what Subrouter is made for and used with. It can do m
 | Qwen Coding Plan | `/qwen/v1` | Made-up only | the same |
 | Grok, a key | `/grok/v1` | Made-up only | 403, from memory |
 | Grok, a subscription | `/grok/v1` | Made-up only. One login, and on its own machine alone | nobody has seen it |
+| Gemini, a key | `/gemini/v1` | Made-up only. Its words for a refused key are from Google's forum | 402 |
 | OpenRouter | `/openrouter/v1` | Made-up only | 402, and 403 for the key's own limit |
 | DeepSeek | `/deepseek/v1` | Made-up only | 402 |
 | Together | `/together/v1` | Made-up only | 402 |
@@ -27,7 +28,7 @@ Claude and Codex plans are what Subrouter is made for and used with. It can do m
 | Azure OpenAI, when no Codex account can answer | none | Upstream reports | |
 | Amazon Bedrock | `/bedrock` | Upstream reports | |
 
-Google logins are not supported: Google allows them in its own programs alone. Subscriptions of Cursor and GitHub Copilot are not supported either.
+Google logins are not supported: Google allows them in its own programs alone. A key for Gemini is (`sr add-key --provider gemini`). Subscriptions of Cursor and GitHub Copilot are not supported either.
 
 ## A provider with a key
 
@@ -39,7 +40,7 @@ It asks for a name and the key. Then point your program at `http://127.0.0.1:314
 
 Add a second key, and a chat goes on with that one when the first has no money left, is refused, or is asked too fast. When no key is left, the program gets the provider's own answer. A key on a box serves the chats of your other machines too.
 
-What a key has left is shown only where the provider tells it. For most of them `sr status` says whether the key works, and no more.
+What a key has left is shown only where the provider tells it. For most of them `sr status` says whether the key works, and no more. A key for Gemini says `unchecked` until its first answer, since the daemon does not ask Google about it.
 
 Each provider's address can be changed with a word for `serve`, such as `--qwen-upstream`, for another region or a gateway. For Beijing, Qwen's are `https://coding.dashscope.aliyuncs.com/v1` (`--qwen-upstream`), `https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1` (`--qwen-token-upstream`) and `https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic` (`--qwen-anthropic-upstream`).
 

@@ -72,7 +72,7 @@ The log has one line about it at that start. `sr config` and `sr doctor` say for
 6. **Look at `--reset-credit-autospend spend`,** if your service has it. It goes on using saved resets by itself, and here Claude's too. `sr config set claim_resets false` ends that, and `true` keeps it without the flag.
 7. **Say whether paid keys may be used,** if you have an API key of Claude or OpenAI, Azure or Bedrock beside a plan. Nothing of it is used until `sr config set pay_when_plans_are_spent on` ([A paid way out](providers.md#a-paid-way-out)).
 
-`subrouter supervise` does not start with `--expect-proxy-protocol`, `--takeover-listener-pid` or `--takeover-listener-fd`, and says what to do instead.
+`subrouter supervise` does not start with `--expect-proxy-protocol`, `--takeover-listener-pid` or `--takeover-listener-fd`, and says what to do instead. In the same way `install-systemd` refuses its old options for tokens, and `install-daemon` its `--addr`. Any other word of upstream's that nothing reads any more stops nothing: the log says once what there is in its place.
 
 ### What answers differently
 
@@ -87,16 +87,17 @@ The log has one line about it at that start. `sr config` and `sr doctor` say for
 | `sr setup` | a plan with questions, and a token for the programs of this machine | a list and one Enter. It makes no token, and takes the old one away, since plain `codex` cannot show it. With no terminal it needs `--yes`, or ends with 1 |
 | a first setup | keeps logins at cmux.com | keeps them on this machine. `sr setup --storage hosted` is the other way |
 | `sr cleanup --purge` | deletes accounts and settings | gives Claude Code and Codex their settings back, and deletes the whole folder |
-| `sr server`, `sr remote` | servers | gone. `sr box` for other machines, `sr daemon` for this one. No machine is chosen for good any more: each chat finds its own |
-| `sr rollback` | the release before | gone. `sr update previous` |
-| `sr update --check`, `--version`, `--auto` | | gone. `sr update` takes the newest release, `sr update v0.3.0` a certain one, and nothing updates by itself |
+| `sr server`, `sr remote` | servers | the same as `sr box` and `sr daemon`. `add` needs the pin of the box's certificate, and takes tokens from a file. `use`, `sync`, `install` and `rename` say what there is now: no machine is chosen for good any more, each chat finds its own |
+| `sr rollback`, `--list`, `--to` | one of the last three releases | the build before, since one is kept. An older release comes by `sr update v0.3.0` |
+| `sr update` | asks before it goes on, unless `--yes` | asks nothing. `--check` and `--version` are the same. There is no `--auto` yet: nothing updates by itself |
+| `sr switch` to a login | gives it to Codex, OpenCode and pi | gives it to Codex alone, since the first of them to renew it would sign the others out. An API key goes to all three |
 | `sr help` | every command | those of every day. `sr help all` has each one |
 
 ### What stays out, and where its code is
 
 | What | Why, and what there is now |
 |---|---|
-| Google's logins: `sr agy`, `sr antigravity`, `sr gemini` | Google allows them in its own programs alone. `sr naked agy` starts that program on your own login |
+| Google's logins: `sr agy`, `sr antigravity`, `sr gemini` | Google allows them in its own programs alone. `sr naked agy` starts that program on your own login. A key for Gemini works: `sr add-key --provider gemini` |
 | `sr codex --persist-capacity`, `--retry-interval`, `--retry-max-wait`, `X-Subrouter-*Retry*` | The waits are fixed ([When something is away](running.md#when-something-is-away)). The words go on to Codex and Claude Code as if they were theirs |
 | Paid extra usage of a Claude plan, once all plans are spent | Never used. What is left of it stands in `sr status` |
 | `sr host` | `subrouter relay` on the other machine |
@@ -110,7 +111,7 @@ The log has one line about it at that start. `sr config` and `sr doctor` say for
 | `reset_advice` on the usage page | `auto_reset` there |
 | 30 days for old keys of Stack teams, without being asked | `--stack-legacy-key-grace 720h`, off unless you name it |
 | The prepaid balance of a Claude account, read with a browser's cookies | nothing |
-| The deploy to Google Cloud, the Cloudflare worker, the recipe for Fly, the scripts for a Mac, the npm and PyPI packages | `install.sh`, `sr install-systemd`, `sr update` |
+| The deploy to Google Cloud, the Cloudflare worker, the scripts for a Mac, the npm and PyPI packages, and of the [recipe for Fly](../deploy/fly-egress/README.md) the steps for upstream's own Mac server | `install.sh`, `sr install-systemd`, `sr update` |
 
 All of that code is in the history of this repository, at commit `ec86e8cb`: `git show ec86e8cb:README.md` shows a file of then, and `git checkout ec86e8cb -- <folder>` brings a folder back.
 
@@ -165,7 +166,7 @@ Every other `SUBROUTER_` variable of 0.2.0 about the choice of an account, saved
 - **A Codex account that says `not serving`** was stored before each had a login of its own: `sr codex migrate-isolation` signs them in again.
 - **API keys of Claude and OpenAI, Azure and Bedrock** are not used beside a plan any more until you have typed `sr config set pay_when_plans_are_spent on` ([A paid way out](providers.md#a-paid-way-out)).
 - `sr reset` alone lists the saved resets. It used one in 0.2.0.
-- `sr server`, `sr remote` and `sr peer` are `sr box`. `srq` is gone: `sr status --why` and `sr reset` have what it said.
+- `sr server` and `sr remote` do what `sr box` and `sr daemon` do, and `sr peer` is `sr box`. `srq` is gone: `sr status --why` and `sr reset` have what it said.
 
 ## How an update goes
 
