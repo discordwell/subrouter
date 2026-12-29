@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"sort"
@@ -105,9 +106,10 @@ func (s Server) handleRateLimitReset(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var results []RateLimitResetResult
+	var err error
 	switch {
 	case all:
-		results = s.rateLimitResetAllAccounts(ctx, dryRun, minWait)
+		results, err = s.rateLimitResetAllAccounts(ctx, dryRun, minWait)
 	case email != "":
 		var asked struct {
 			Seen *SeenReset `json:"seen"`
@@ -118,9 +120,13 @@ func (s Server) handleRateLimitReset(w http.ResponseWriter, r *http.Request) {
 		}
 		results = []RateLimitResetResult{s.rateLimitResetOne(ctx, email, redeemAsk{dryRun: dryRun, anytime: anytime, patient: true, byHand: true, seen: asked.Seen})}
 	case parseBoolParam(r, "best"):
-		results = s.rateLimitResetBest(ctx, dryRun, minWait)
+		results, err = s.rateLimitResetBest(ctx, dryRun, minWait)
 	default:
 		http.Error(w, "email, all=true, or best=true is required", http.StatusBadRequest)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
 
@@ -267,27 +273,30 @@ const resetCreditExpiringSoon = 48 * time.Hour
 // its own soon enough that the credit is better spent on a longer wait.
 const resetCreditExpiringMinWait = int64(6 * 60 * 60)
 
-// rateLimitResetCandidates fetches usage for every stored OAuth account and
-// returns the ones cooked on their weekly window with a credit available and
-// a natural weekly wait of at least minWait.
-//
-// Upstream's version of this (#366) also refreshes expired tokens and reports
-// unreadable accounts as failures; that change was not taken here (PATCHES
-// §29.5), so an account whose usage cannot be read is still skipped, as before.
-func (s Server) rateLimitResetCandidates(ctx context.Context, minWait int64) ([]rateLimitResetCandidate, error) {
+// rateLimitResetCandidates is a scan for somebody who asks, its candidates in
+// the order of sortResetCandidates: a sweep that is interrupted has then used
+// the credits that would be lost first. It fails when no account's usage could
+// be read, since nobody knows then whether a reset would help one.
+func (s Server) rateLimitResetCandidates(ctx context.Context, minWait int64) (rateLimitResetScan, error) {
 	scan, err := s.scanRateLimitReset(ctx, minWait)
-	return scan.candidates, err
+	if unread := len(scan.failures); unread > 0 && unread == scan.total {
+		why := ""
+		for _, failure := range scan.failures {
+			why += "\n  " + failure.Name + ": " + failure.Error
+		}
+		err = fmt.Errorf("no account's usage could be read (%d tried), so nothing could be checked for a reset and none was used:%s", unread, why)
+	}
+	sortResetCandidates(scan.candidates, time.Now())
+	return scan, err
 }
 
-// rateLimitResetScan is one pass over the stored OAuth accounts: the reset
-// candidates, and how many accounts were looked at (total) and could take a
-// request right now (serving), which upstream's background spender
-// (reset_autospend.go, #392) reads. An account whose usage could not be read
-// counts toward both, so an unreadable pool never looks blocked.
-//
-// failures stays empty: upstream's #366 reports unreadable accounts there,
-// and that change was not taken (PATCHES §29.5). It is kept so the spender
-// reads one shape.
+// rateLimitResetScan is one pass over the stored OAuth accounts: the ones
+// cooked on their weekly window with a credit available and a natural weekly
+// wait of at least minWait (candidates), the ones whose usage could not be read
+// (failures), and how many were looked at (total) and could take a request
+// right now (serving), which the background spender (reset_autospend.go) reads.
+// An account whose usage could not be read counts toward both, so an
+// unreadable pool never looks blocked.
 type rateLimitResetScan struct {
 	candidates []rateLimitResetCandidate
 	failures   []RateLimitResetResult
@@ -307,6 +316,7 @@ func (s Server) scanRateLimitReset(ctx context.Context, minWait int64) (rateLimi
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
 	candidates := make([]rateLimitResetCandidate, 0, len(storedAccounts))
+	var failures []RateLimitResetResult
 	names := accounts.CodexRecordNames(storedAccounts, accounts.StoredCodexAccount.DisplayName)
 	var mu sync.Mutex
 	for i := range storedAccounts {
@@ -326,11 +336,10 @@ func (s Server) scanRateLimitReset(ctx context.Context, minWait int64) (rateLimi
 			account.Label = names[stored.Email]
 			details, err := accounts.FetchCodexUsageDetails(ctx, s.AccountRef.client, account)
 			if err != nil {
-				// Skipped, as before #366 (not taken); counted as serving so
-				// the spender never reads an unreadable pool as blocked.
 				mu.Lock()
 				total++
 				serving++
+				failures = append(failures, RateLimitResetResult{Email: account.ID, Name: account.Label, Error: err.Error()})
 				mu.Unlock()
 				return
 			}
@@ -362,23 +371,20 @@ func (s Server) scanRateLimitReset(ctx context.Context, minWait int64) (rateLimi
 		}()
 	}
 	wg.Wait()
-	return rateLimitResetScan{candidates: candidates, total: total, serving: serving}, nil
+	sort.Slice(failures, func(i, j int) bool { return failures[i].Name < failures[j].Name })
+	return rateLimitResetScan{candidates: candidates, failures: failures, total: total, serving: serving}, nil
 }
 
 // rateLimitResetAllAccounts redeems a credit for every stored OAuth account
 // that is cooked on its weekly window and still has a credit available.
-// Accounts that are healthy or out of credits are skipped silently.
-func (s Server) rateLimitResetAllAccounts(ctx context.Context, dryRun bool, minWait int64) []RateLimitResetResult {
-	candidates, err := s.rateLimitResetCandidates(ctx, minWait)
+// Accounts that are healthy or out of credits are skipped silently, and the
+// ones whose usage could not be read come last, with why.
+func (s Server) rateLimitResetAllAccounts(ctx context.Context, dryRun bool, minWait int64) ([]RateLimitResetResult, error) {
+	scan, err := s.rateLimitResetCandidates(ctx, minWait)
 	if err != nil {
-		return []RateLimitResetResult{{Error: err.Error()}}
+		return nil, err
 	}
-	// The fetch goroutines finish in any order, and the sweep used to redeem
-	// in that order. Sorting gives --all a stable preview and redeems the
-	// expiring credits first, so a sweep interrupted part-way has already
-	// spent the ones that would otherwise be lost.
-	sortResetCandidates(candidates, time.Now())
-	return s.redeemRateLimitResetCandidates(ctx, candidates, dryRun)
+	return append(s.redeemRateLimitResetCandidates(ctx, scan.candidates, dryRun), scan.failures...), nil
 }
 
 // rateLimitResetBest redeems a credit for the single best candidate, ordered
@@ -386,16 +392,12 @@ func (s Server) rateLimitResetAllAccounts(ctx context.Context, dryRun bool, minW
 // the longest natural weekly wait.
 // Selection happens here rather than in the CLI so the account picked is
 // always one this server's eligibility rule accepts.
-func (s Server) rateLimitResetBest(ctx context.Context, dryRun bool, minWait int64) []RateLimitResetResult {
-	candidates, err := s.rateLimitResetCandidates(ctx, minWait)
+func (s Server) rateLimitResetBest(ctx context.Context, dryRun bool, minWait int64) ([]RateLimitResetResult, error) {
+	scan, err := s.rateLimitResetCandidates(ctx, minWait)
 	if err != nil {
-		return []RateLimitResetResult{{Error: err.Error()}}
+		return nil, err
 	}
-	if len(candidates) == 0 {
-		return []RateLimitResetResult{}
-	}
-	sortResetCandidates(candidates, time.Now())
-	return s.redeemRateLimitResetCandidates(ctx, candidates[:1], dryRun)
+	return s.redeemRateLimitResetCandidates(ctx, scan.candidates[:min(1, len(scan.candidates))], dryRun), nil
 }
 
 // sortResetCandidates orders candidates by how much a credit is worth on
