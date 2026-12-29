@@ -32,7 +32,7 @@ func TestAUsagePageThatPutsUsOff(t *testing.T) {
 		if !errors.As(err, &off) || len(off.Windows) != 1 || off.Windows[0].UsedPercent != 42 || off.Windows[0].ResetAt.Unix() != 1790812800 {
 			t.Fatalf("Retry-After %q: %#v, want the limit of five hours", after, err)
 		}
-		if waits := off.RetryAt.Sub(now); waits <= 0 || want > 0 && (waits < want || waits > want+time.Minute) {
+		if waits := off.RetryAt.Sub(now); waits < 10*time.Second || want > 0 && (waits < want || waits > want+time.Minute) {
 			t.Errorf("Retry-After %q: asked again after %s, want %s", after, waits, want)
 		}
 	}
