@@ -232,13 +232,13 @@ func TestATurnThatIsStillComing(t *testing.T) {
 		has := func() string { return n.Has(n.Worker() + " a 60000") }
 		n.Come("a")
 		time.Sleep(20 * second)
-		if got := has(); got != hasRuns {
+		if got := has(); got != hasComes {
 			t.Error("the box decides before it reads the body, and says", got)
 		}
 		for range 20 {
 			n.Part("a")
 			time.Sleep(3 * second)
-			if got := has(); got != hasRuns {
+			if got := has(); got != hasComes {
 				t.Fatal("its body is coming, and the box says", got)
 			}
 		}
@@ -355,7 +355,7 @@ func TestABoxThatForgetsANumberSaysSo(t *testing.T) {
 		}
 		time.Sleep(numberKept + minute) // the "no" and what has ended are old enough, and what runs is not
 		for i := range 2 {
-			if id := fmt.Sprint("later-", i); !n.Come(id) || has(id, 0) != hasRuns {
+			if id := fmt.Sprint("later-", i); !n.Come(id) || has(id, 0) != hasComes {
 				t.Error("there is no room for", id, "though two are old enough to go")
 			}
 		}

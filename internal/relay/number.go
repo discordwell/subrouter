@@ -30,7 +30,8 @@ const (
 	HasHeader = "X-Subrouter-Has"
 
 	hasNot   = "no"      // it did not come whole, and will not run if it still does
-	hasRuns  = "running" // the box has it, or is still getting it
+	hasComes = "coming"  // the box is still getting it, for all it knows. A build from before 2026-12-29 says that it runs
+	hasRuns  = "running" // the box has it
 	hasEnded = "ended"   // the box has run it and written the answer
 	hasDoubt = "unknown"
 
@@ -137,7 +138,10 @@ func (n *Numbers) Has(question string) string {
 	defer n.mu.Unlock()
 	now := time.Now()
 	if known := n.at[id]; known != nil {
-		if known.state == hasRuns && !known.whole && !known.part.IsZero() && now.Sub(known.part) >= askAfter {
+		if known.state == hasRuns && !known.whole {
+			if known.part.IsZero() || now.Sub(known.part) < askAfter {
+				return hasComes
+			}
 			known.state, known.ended = hasNot, now // the rest of it is lost
 		}
 		return known.state
@@ -214,7 +218,7 @@ func (s *sending) has(ctx context.Context) string {
 		return hasNobody
 	}
 	switch answer := header.Get(HasHeader); answer {
-	case hasNot, hasRuns, hasEnded:
+	case hasNot, hasComes, hasRuns, hasEnded:
 		return answer
 	}
 	return hasDoubt

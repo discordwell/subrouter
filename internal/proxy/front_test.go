@@ -426,7 +426,7 @@ func TestATurnThatComesLateOrSlowly(t *testing.T) {
 	for from := 0; from < len(body); from += len(body)/4 + 1 {
 		pause := readerFunc(func([]byte) (int, error) {
 			time.Sleep(2 * time.Second)
-			if said := has("slow"); said != "running" {
+			if said := has("slow"); said != "coming" {
 				t.Errorf("of a turn that is still coming the box says %q", said)
 			}
 			return 0, io.EOF
