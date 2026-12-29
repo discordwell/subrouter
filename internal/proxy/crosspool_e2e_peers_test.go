@@ -27,7 +27,8 @@ func e2eTwoPeers(t *testing.T, laptop *e2eLaptop, a, b *e2eBox, prime bool) (*Re
 // PATCHES §31), and stays there. Often it is told no on the way: an account has just got another chat, or its box is gone.
 // Then what comes next of all of them has it, also of the same box, and a no does not use up the last look at the boxes
 // when this machine has nobody left. A 529 that says that the limit is reached moves the chat too. Any other means trouble at
-// the provider, which says nothing of the account: the chat stays, and its client hears of it.
+// the provider, which says nothing of the account: the chat stays, and its agent tries again. A 503 is trouble too, which this
+// machine's front waits out.
 func TestWhereAChatGoesAmongAllMachines(t *testing.T) {
 	now := time.Now()
 	fresh := func(rolls time.Duration) string { return e2eUsage(now, 0, 4*time.Hour, 0, rolls) }
@@ -57,6 +58,7 @@ func TestWhereAChatGoesAmongAllMachines(t *testing.T) {
 		{name: "the same, and nobody here is left", own: own, a: pool{"burns": burns, "a": fresh(7 * day)}, busy: "burns", fills: true, spent: "fourteen fifteen", begins: "fourteen", goes: "a", asks: 1},
 		{name: "its limit on a box, and this machine is next", own: own, a: pool{"burns": burns}, spent: "burns", status: 529, begins: "burns", goes: "fourteen", asks: 2},
 		{name: "trouble at the provider of its box", own: own, a: pool{"burns": burns}, spent: "burns", status: 529, trouble: true, begins: "burns", goes: "burns", asks: 4},
+		{name: "trouble there that is waited out", own: own, a: pool{"burns": burns}, spent: "burns", status: 503, trouble: true, begins: "burns", goes: "burns", asks: 4},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -89,11 +91,14 @@ func TestWhereAChatGoesAmongAllMachines(t *testing.T) {
 			if row.busy == "" {
 				fills()
 			}
+			if row.status == http.StatusServiceUnavailable {
+				waitsFor(time.Minute).on(&laptop.server)
+			}
 			handler := laptop.server.Handler()
 			turn := func(want string) {
 				t.Helper()
 				began, got := time.Now(), e2eTurn(t, handler, "s", nil)
-				if row.trouble && got.Status == row.status { // which its agent tries again
+				if row.trouble && got.Status == 529 {
 					got = e2eTurn(t, handler, "s", nil)
 				}
 				if got.Status != http.StatusOK || got.ServedBy != want || time.Since(began) > 5*time.Second {
