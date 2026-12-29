@@ -75,6 +75,8 @@ Each sending has a random number. When its connection says nothing for 5 seconds
 - "Ended" means that the answer is written. If it does not come within 10 more seconds, the client gets a 502.
 - "Unknown" is the answer in every doubt: another process took over, the box was restarted, or it had to forget a number. An older box gives no answer. Both count as "running".
 
+If the provider breaks off without an answer, the box says so, and the front sends the turn there again after each pause, as the agent would. Each time may be paid for, so the log warns, "a turn is sent again that a provider may be running", and counts the tries.
+
 A box that can't be asked is waited for, and asked when it is back. It keeps a number for 10 minutes and at most 16384 of them. When it has no room it forgets the oldest turns that have ended, and says "unknown" of all that is as old. It never forgets a "no" early.
 
 ## What crosses of a long chat

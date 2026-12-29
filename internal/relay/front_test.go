@@ -792,6 +792,11 @@ func TestATurnThatMayRunStaysWithItsBoxUntilThatHasDecided(t *testing.T) {
 				again("the answer broke off")(rw, r)
 			})
 			w.wants(name, w.ask(name), "a", 30*second, 62*second)
+			for try := 2; try < 5; try++ { // each may be paid for, so the log counts them
+				if line := fmt.Sprintf(`"a turn is sent again that a provider may be running" box="(this machine)" session=%q try=%d`, name, try); strings.Count(w.logged(), line) != 1 {
+					t.Errorf("%s: the log does not say once: %s", name, line)
+				}
+			}
 		}
 	})
 }
