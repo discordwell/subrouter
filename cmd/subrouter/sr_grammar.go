@@ -36,7 +36,8 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if !c.is(hidden) {
+	passesOn := c.is(hidden) && c.is(launch) // to run again, for cx, or to what a shell, a hook or an agent of ours calls
+	if !passesOn {
 		if err := leaveCodexSharedHome(); err != nil {
 			return err
 		}
@@ -53,7 +54,7 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 	if r.store.Dir == "" {
 		if c.store != nil {
 			r.store = c.store()
-		} else if !c.is(hidden | quiet) {
+		} else if !passesOn && !c.is(quiet) {
 			r.store = accounts.DefaultCodexStore()
 		}
 	}

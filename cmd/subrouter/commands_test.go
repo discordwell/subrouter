@@ -136,6 +136,28 @@ func TestTheTableOfCommands(t *testing.T) {
 	})
 }
 
+// Every command that starts nothing, the hidden ones too, on a machine with an account. A row that gets no store looks for its accounts
+// in the folder where it is typed: it finds none, and leaves a file there. `sr why <email>` did (2026-12-29).
+func TestEveryCommandKnowsTheAccountsOfThisMachine(t *testing.T) {
+	for _, c := range rows() {
+		if c.run == nil || c.is(launch|ownFlags) || slices.Contains([]string{"agent", "login", "setup", "update"}, c.words) {
+			continue // starts an agent, a service or a browser
+		}
+		t.Run(c.words, func(t *testing.T) {
+			seedEndedSessionHome(t)
+			t.Chdir(t.TempDir())
+			args := strings.Fields(strings.TrimPrefix(c.words, "@"))
+			if strings.HasPrefix(strings.TrimPrefix(c.args, "["), "<") {
+				args = append(args, "a@example.com")
+			}
+			err := (srRunner{program: "sr", in: strings.NewReader(""), out: io.Discard, errOut: io.Discard, client: http.DefaultClient}).run(t.Context(), args)
+			if left, _ := filepath.Glob("*"); len(left) > 0 {
+				t.Errorf("sr %s leaves %q in the current folder: %v", strings.Join(args, " "), left, err)
+			}
+		})
+	}
+}
+
 // Each option that a page names is one that the command takes. The options stand in the table and are read by some forty parsers.
 func TestEveryOptionOnAPageIsTaken(t *testing.T) {
 	newGrammarMachine(t, "home")
