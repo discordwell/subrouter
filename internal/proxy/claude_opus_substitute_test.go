@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -94,7 +95,7 @@ func opusHandlerRequest(t *testing.T, sessionID, body string) *http.Request {
 
 // A Fable turn goes on as Opus once the accounts have no Fable left, whether that is known before it or each of them says
 // so, and as nothing else changed: the same fields, and nothing that only subrouter reads. An overload says nothing of
-// Fable. The chat moves only to an account that has answered. When Opus helps no more, the client reads the refusal of
+// Fable. The chat moves only to an account that has answered to the end. When Opus helps no more, the client reads the refusal of
 // what it asked for. A lease is for one model, so its turn stays with that.
 func TestAFableTurnGoesOnAsOpusOnceNoFableIsLeft(t *testing.T) {
 	says := func(status int, kind string) *http.Response {
@@ -118,6 +119,7 @@ func TestAFableTurnGoesOnAsOpusOnceNoFableIsLeft(t *testing.T) {
 		{name: "each says so, and Opus is spent too", fable: 1, opus: 1, noOpus: true, answers: "spent spent spent", status: 429, asked: "one:fable two:fable two:opus", pin: "one"},
 		{name: "each says so, and that Opus is no more", fable: 1, opus: 1, noOpus: true, answers: "spent spent gone", status: 429, asked: "one:fable two:fable two:opus", pin: "one"},
 		{name: "each says so, and Opus is spent in a 200", fable: 1, opus: 1, noOpus: true, answers: "spent spent rejected", status: 429, asked: "one:fable two:fable two:opus", pin: "one"},
+		{name: "each says so, and the answer of Opus breaks off", fable: 1, opus: 1, noOpus: true, answers: "spent spent half", status: 200, asked: "one:fable two:fable two:opus", pin: "one"},
 		{name: "an overload", fable: 1, opus: 1, answers: "overload overload overload", status: 529, asked: "one:fable one:fable one:fable", pin: "one"},
 		{name: "none is left, and it is leased", opus: 1, answers: "spent", leased: true, status: 429, asked: "one:fable", pin: "one"},
 	} {
@@ -163,6 +165,10 @@ func TestAFableTurnGoesOnAsOpusOnceNoFableIsLeft(t *testing.T) {
 						return opusRejected429(), nil
 					case "rejected":
 						return &http.Response{StatusCode: 200, Header: opusRejected429().Header, Body: http.NoBody}, nil
+					case "half":
+						half := paidAnswer(200, "application/json", nil)
+						half.Body = io.NopCloser(io.MultiReader(strings.NewReader(`{"id":`), iotest.ErrReader(io.ErrUnexpectedEOF)))
+						return half, nil
 					}
 					return paidAnswer(200, "application/json", []byte(`{"id":"msg_1","type":"message"}`)), nil
 				})
