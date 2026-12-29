@@ -172,8 +172,8 @@ func (m *Machine) showsResets(a *Account, row *Row, heard []Told, now time.Time)
 				return true
 			}
 			e, _ := time.Parse(time.RFC3339, ends)
-			return !now.Before(e) || slices.ContainsFunc(a.Resets, func(r *Reset) bool {
-				return at(r.Ends) == ends && len(r.Claimed) > 0 && !r.Claimed[len(r.Claimed)-1].Before(t.resetsAt)
+			return !now.Before(e) || slices.ContainsFunc(a.Resets, func(r *Reset) bool { // used, which its provider's page may show later
+				return at(r.Ends) == ends && len(r.Claimed) > 0 && (now.Before(a.catchesUp) || !r.Claimed[len(r.Claimed)-1].Before(t.resetsAt))
 			})
 		}); len(missing)+len(left) == 0 {
 			return
