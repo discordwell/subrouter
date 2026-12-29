@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,7 +11,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -451,7 +449,6 @@ func TestPrepareCodexSharedHomeLinksAndRefreshes(t *testing.T) {
 }
 
 func TestCodexBareLaunchUsesSharedHomeWithRecoveryOverrides(t *testing.T) {
-	launchesEndAtOnce(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("SUBROUTER_STATE_DIR", filepath.Join(home, ".subrouter"))
@@ -516,56 +513,5 @@ func TestCodexBareLaunchUsesSharedHomeWithRecoveryOverrides(t *testing.T) {
 	body, _ = os.ReadFile(record)
 	if got := string(body); !strings.Contains(got, `model_provider="subrouter"`) || !strings.Contains(got, "home:"+filepath.Join(home, "user-codex")+"\n") {
 		t.Fatalf("a -m launch must keep the per-launch provider block in the user's home: %q", got)
-	}
-}
-
-func TestFindSharedLaunchMatchesRunningLaunchByDirectory(t *testing.T) {
-	ledger := newSessionLedger(t.TempDir())
-	dir := t.TempDir()
-	other := t.TempDir()
-	base := time.Now()
-	start := func(cwd string, shared bool, pid int, at time.Duration) sessionLaunchRecord {
-		launch, err := ledger.startLaunch(sessionLaunchRecord{
-			Agent: "codex", WorkingDir: cwd, Shared: shared, PID: pid, StartedAt: base.Add(at),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return launch
-	}
-	older := start(dir, true, os.Getpid(), 0)
-	newer := start(dir, true, os.Getpid(), time.Second)
-	start(dir, false, os.Getpid(), 2*time.Second)  // not shared
-	start(other, true, os.Getpid(), 3*time.Second) // other directory
-	start(dir, true, 999999, 4*time.Second)        // not running
-	got, ok := ledger.findSharedLaunch("codex", "thread-new", dir)
-	if !ok || got.ID != newer.ID {
-		t.Fatalf("found %v %v, want newest running shared launch %s (not %s)", got.ID, ok, newer.ID, older.ID)
-	}
-	// A thread already linked to the older window stays with it.
-	if err := ledger.linkLaunchSession(older.ID, "thread-old"); err != nil {
-		t.Fatal(err)
-	}
-	if got, ok := ledger.findSharedLaunch("codex", "thread-old", dir); !ok || got.ID != older.ID {
-		t.Fatalf("linked thread went to %v, want %s", got.ID, older.ID)
-	}
-	if _, ok := ledger.findSharedLaunch("codex", "thread-x", t.TempDir()); ok {
-		t.Fatal("matched a launch from another directory")
-	}
-	if _, ok := ledger.findSharedLaunch("codex", "thread-x", ""); ok {
-		t.Fatal("matched without a directory")
-	}
-}
-
-func TestSessionNotifySharedFlagParses(t *testing.T) {
-	hook, err := parseSessionHookArgs([]string{"--shared", "--store-dir", "/s", `{"type":"agent-turn-complete"}`}, sessionNotifyCommand)
-	if err != nil || !hook.shared || hook.launchID != "" || hook.storeDir != "/s" || len(hook.rest) != 1 {
-		t.Fatalf("hook = %+v, %v", hook, err)
-	}
-	var payload struct {
-		Cwd string `json:"cwd"`
-	}
-	if json.Unmarshal([]byte(`{"cwd":"/w"}`), &payload) != nil || payload.Cwd != "/w" {
-		t.Fatal("notify payload cwd")
 	}
 }

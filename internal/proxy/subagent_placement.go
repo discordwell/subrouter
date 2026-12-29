@@ -148,7 +148,7 @@ func (s Server) noteSubagentPlaced(p subagentPlacement) {
 }
 
 // withSubagentParents names each Claude subagent row's session and agent id.
-func withSubagentParents(views []sessionView) []sessionView {
+func withSubagentParents(views []SessionView) []SessionView {
 	for i := range views {
 		if session.NormalizeAgentType(views[i].AgentType) != string(accounts.ProviderClaude) {
 			continue

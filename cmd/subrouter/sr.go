@@ -109,9 +109,8 @@ Usage:
   sr recover show --session ID [--json]
   sr recover prompt --session ID [--task ID]
   sr sessions [--all] [--json]
-                        List pooled Claude/Codex sessions, the account serving each
-                        one now with its 5h/weekly limits, and past account switches
-                        (alias: sr whoami)
+                        List the chats that the daemon knows, each with the account
+                        that serves it (alias: sr whoami)
   sr qwen login [--console-account <email-or-label>] <account>
                         Authorize live Lite/Pro and quota status for one Token Plan
   sr qwen [args]        Run Qwen Code through the selected Token Plan pool
@@ -310,12 +309,8 @@ type srRunner struct {
 	// detail asks the daemon for the token figures of each account too, which
 	// only the page of one shows (statusOne).
 	detail bool
-	// idle is a look for a chat in which nobody works. Claude Code draws its line anew
-	// all day, and no such look has the accounts read at their providers.
-	idle bool
-	// sessionLaunchID names this pooled launch in the local session ledger
-	// (see sr_session_ledger.go). Empty when the launch is not recorded.
-	sessionLaunchID string
+	// launchID names a launch whose chat gets sr's status line (chatNote).
+	launchID string
 	// cloudLoginPollInterval spaces cmux.com approval polls. Zero uses
 	// srCloudLoginPollInterval; tests shorten it.
 	cloudLoginPollInterval time.Duration
@@ -767,9 +762,7 @@ func shouldRouteSRCommand(command string) bool {
 	// Setup, cleanup and doctor act on this machine, and box on its settings.
 	case "setup", "cleanup", "config", "daemon", "doctor", "login", "logout", "team", "account", "accounts", "storage", "box", "boxes", "update":
 		return false
-	// Upstream's session and error views read this machine's session ledger
-	// and choose their own server. Routed, a Legacy machine handed them to
-	// runRemoteAccountCommand, which has no case for them.
+	// These two choose their server themselves.
 	case "sessions", "whoami", "errors", "error":
 		return false
 	// addr is the Claude OAuth login, always on this machine; run() folds

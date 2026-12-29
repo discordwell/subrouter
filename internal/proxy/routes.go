@@ -211,6 +211,7 @@ func (s Server) routeTable() []serverRoute {
 		fn(BudgetPath, s.requireAdmin(s.handleBudget), false),
 		// Loopback, as PeersUsageStatusPath: it tells what other daemons know.
 		fn(ChatPath, s.requireAdmin(s.requireLoopback(s.handleChat)), false),
+		fn(ChatLinePath, s.requireAdmin(s.requireLoopback(s.handleChatLine)), false),
 		// Unlisted /_subrouter/* must 404 rather than fall through to the
 		// catch-all proxy handler below.
 		fn("/_subrouter/", http.NotFound, false),

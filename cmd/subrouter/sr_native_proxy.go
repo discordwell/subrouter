@@ -574,7 +574,7 @@ func (r srRunner) launchNativeProxy(ctx context.Context, spec nativeProxySpec, a
 	if err := r.requireNativeProxyDataPlaneWithClient(ctx, root, proxyToken, &http.Client{Timeout: 15 * time.Second, Transport: relayTransport}); err != nil {
 		return err
 	}
-	relay, err := startProxyRelay(root, spec.route, spec.agent, sessionID, proxyToken, forcedAccountID, "", "", "", relayTransport)
+	relay, err := startProxyRelay(root, spec.route, spec.agent, sessionID, proxyToken, forcedAccountID, "", "", relayTransport)
 	if err != nil {
 		return fmt.Errorf("start local %s proxy relay: %w", spec.display, err)
 	}
@@ -1040,12 +1040,12 @@ func nativeProxyRelayTransport(targetRoot string) (*http.Transport, error) {
 	return transport, nil
 }
 
-func startLocalProxyRelay(targetRoot, route, agent, sessionID, proxyToken, forcedAccountID, preferredAccountID string) (*nativeProxyRelay, error) {
+func startLocalProxyRelay(targetRoot, route, agent, sessionID, proxyToken, forcedAccountID string) (*nativeProxyRelay, error) {
 	transport, err := nativeProxyRelayTransport(targetRoot)
 	if err != nil {
 		return nil, fmt.Errorf("secure local proxy target transport: %w", err)
 	}
-	return startProxyRelay(targetRoot, route, agent, sessionID, proxyToken, forcedAccountID, preferredAccountID, "", "", transport)
+	return startProxyRelay(targetRoot, route, agent, sessionID, proxyToken, forcedAccountID, "", "", transport)
 }
 
 func startProxyRelay(
@@ -1055,7 +1055,6 @@ func startProxyRelay(
 	sessionID string,
 	proxyToken string,
 	forcedAccountID string,
-	preferredAccountID string,
 	userEmail string,
 	model string,
 	transport *http.Transport,
@@ -1070,13 +1069,6 @@ func startProxyRelay(
 	forcedAccountID = strings.TrimSpace(forcedAccountID)
 	if forcedAccountID != "" && !validNativeProxyAccountID(forcedAccountID) {
 		return nil, errors.New("pinned account has an invalid server routing ID")
-	}
-	preferredAccountID = strings.TrimSpace(preferredAccountID)
-	if preferredAccountID != "" && !validNativeProxyAccountID(preferredAccountID) {
-		return nil, errors.New("preferred account has an invalid server routing ID")
-	}
-	if forcedAccountID != "" && preferredAccountID != "" {
-		return nil, errors.New("pinned and preferred accounts are mutually exclusive")
 	}
 	userEmail = strings.TrimSpace(userEmail)
 	model = strings.TrimSpace(model)
@@ -1148,8 +1140,6 @@ func startProxyRelay(
 		}
 		if forcedAccountID != "" {
 			request.Header.Set("X-Subrouter-Account-ID", forcedAccountID)
-		} else if preferredAccountID != "" {
-			request.Header.Set("X-Subrouter-Preferred-Account-ID", preferredAccountID)
 		}
 		if userEmail != "" {
 			request.Header.Set("X-Subrouter-User-Email", userEmail)

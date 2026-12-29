@@ -106,42 +106,27 @@ func TestSRAgentSaysWhyNothingWasStarted(t *testing.T) {
 
 // The result names an account as sr status does, wherever it is served.
 func TestSRAgentNamesTheServingAccount(t *testing.T) {
-	session := map[string]any{"session_id": "s1", "updated_at": "2026-01-01T00:00:00Z"}
-	codexRow := []map[string]any{{"id": "codex-owner-0123", "provider": "codex", "auth_mode": "oauth", "label": "work@example.com"}}
-	peerRows, err := json.Marshal(codexRow)
-	if err != nil {
-		t.Fatal(err)
-	}
+	codex := `"row":{"id":"codex-owner-0123","provider":"codex","auth_mode":"oauth","label":"work@example.com"}`
+	claude := `"row":{"id":"work","provider":"claude","auth_mode":"oauth","email":"somebody@example.com"}`
 	for _, test := range []struct {
-		name    string
-		cli     agentrun.CLI
-		serving map[string]any
-		want    string
+		name string
+		cli  agentrun.CLI
+		line string
+		want string
 	}{
-		{"a Claude profile here", agentrun.Claude, map[string]any{"account_id": "work", "served_by": "local"}, "work"},
-		{"a Claude profile on a peer", agentrun.Claude, map[string]any{"account_id": "here", "served_by": "remote", "served_account": "work", "served_peer": "box"}, "work on box"},
-		{"a Codex login here", agentrun.Codex, map[string]any{"account_id": "codex-owner-0123", "served_by": "local"}, "work@example.com"},
-		{"a Codex login on a peer", agentrun.Codex, map[string]any{"served_by": "remote", "served_account": "codex-owner-0123", "served_peer": "box"}, "work@example.com on box"},
-		{"a session the daemon does not know", agentrun.Codex, map[string]any{"session_id": "other"}, ""},
+		{"a Claude profile here", agentrun.Claude, `{"account":"work",` + claude + `}`, "work"},
+		{"a Claude profile on a box", agentrun.Claude, `{"account":"work","on":"box",` + claude + `}`, "work on box"},
+		{"a Codex login here", agentrun.Codex, `{"account":"codex-owner-0123",` + codex + `}`, "work@example.com"},
+		{"a Codex login on a box", agentrun.Codex, `{"account":"codex-owner-0123","on":"box",` + codex + `}`, "work@example.com on box"},
+		{"a session the daemon does not know", agentrun.Codex, `{"account":""}`, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			sandboxHostConfig(t)
-			row := map[string]any{"agent_type": string(test.cli)}
-			for _, fields := range []map[string]any{session, test.serving} {
-				for name, value := range fields {
-					row[name] = value
-				}
-			}
 			serveLocalPeerView(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet {
-					t.Errorf("%s %s: sr agent only reads the daemon", r.Method, r.URL.Path)
+				if r.Method != http.MethodGet || r.URL.Path != proxy.ChatLinePath || r.URL.Query().Get("agent") != string(test.cli) || r.URL.Query().Get("id") != "s1" {
+					t.Errorf("sr agent asked for %s %s", r.Method, r.URL)
 				}
-				answers := map[string]any{
-					"/_subrouter/sessions":     []any{row},
-					"/_subrouter/usage-status": codexRow,
-					proxy.PeersUsageStatusPath: proxy.PeersUsageStatus{Peers: []proxy.PeerUsageView{{Name: "box", Accounts: peerRows}}},
-				}
-				_ = json.NewEncoder(w).Encode(answers[r.URL.Path])
+				_, _ = io.WriteString(w, test.line)
 			})
 			runs := srRunner{client: &http.Client{}, errOut: io.Discard}.agentRunner()
 			if got := runs.Serving(test.cli, "s1"); got != test.want {

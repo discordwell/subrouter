@@ -17,7 +17,6 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agentrun"
-	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
 
@@ -227,7 +226,6 @@ func (r srRunner) agentRunner() agentrun.Runner {
 		home, _ := os.UserHomeDir()
 		routeHome = filepath.Join(home, ".claude-route")
 	}
-	names := map[string]string{}
 	return agentrun.Runner{
 		Dir:   filepath.Join(storepath.StateDir(), "agents"),
 		Shims: filepath.Join(routeHome, "bin"),
@@ -238,46 +236,21 @@ func (r srRunner) agentRunner() agentrun.Runner {
 			return daemonGet(ctx, "/_subrouter/health", &health) && health.OK
 		},
 		Serving: func(cli agentrun.CLI, conversation string) string {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			return r.agentAccount(ctx, cli, conversation, names)
+			return r.agentAccount(context.Background(), cli, conversation)
 		},
 	}
 }
 
-// agentAccount is the account that serves a conversation now, by the name
-// sr status shows, or "" when the daemon does not say. A Claude account's id is
-// that name. A Codex one's is a hash, so its login is looked up, once: names
-// keeps it.
-func (r srRunner) agentAccount(ctx context.Context, cli agentrun.CLI, conversation string, names map[string]string) string {
-	local := localDaemon()
-	rows, _ := r.fetchServerSessionAssignments(ctx, local, string(cli), conversation)
-	row, _ := assignmentForSession(rows, string(cli), conversation)
-	id, on := row.AccountID, ""
-	if row.ServedBy == "remote" {
-		id, on = row.ServedAccount, " on "+row.ServedPeer
-	}
-	switch {
-	case id == "":
+// agentAccount is the account that serves a conversation now, by the name sr status shows, or "" when the daemon does not say.
+func (r srRunner) agentAccount(ctx context.Context, cli agentrun.CLI, conversation string) string {
+	line, err := fetchChatLine(r, ctx, string(cli), conversation)
+	if err != nil || line.Account == "" {
 		return ""
-	case cli == agentrun.Claude:
-		return id + on
-	case names[id] != "":
-		return names[id]
 	}
-	var statuses []proxy.AccountUsageStatus
-	if on == "" {
-		statuses, _, _ = r.fetchServerUsageStatusesAt(ctx, local, usageStatusSnapshotRoute)
-	} else if peers, _, err := fetchLocalPeerView(r, ctx); err == nil {
-		for _, peer := range peers {
-			if peer.Name == row.ServedPeer {
-				_ = json.Unmarshal(peer.Accounts, &statuses)
-			}
-		}
+	if cli == agentrun.Claude {
+		line.Row = nil // its id is the name of its profile, which sr status shows
 	}
-	status, _ := usageStatusForAccount(statuses, accounts.ProviderCodex, id)
-	names[id] = accountDisplayLabel(status, id) + on
-	return names[id]
+	return chatPlaceName(line.Row, line.Account, line.On)
 }
 
 // runAgentStep is the hidden command that keeps an agent running after the

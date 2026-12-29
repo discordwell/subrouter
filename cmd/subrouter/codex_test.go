@@ -155,15 +155,7 @@ func TestCodexUtilityRunsWithoutResolvingProxyOrPublishingResumeMetadata(t *test
 	}
 }
 
-// launchesEndAtOnce is for a Codex that runs no notify hook.
-func launchesEndAtOnce(t *testing.T) {
-	was := notifyWait
-	notifyWait = 0
-	t.Cleanup(func() { notifyWait = was })
-}
-
 func TestCodexLocalLaunchKeepsDurableProxyTokenInShortLivedRelay(t *testing.T) {
-	launchesEndAtOnce(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	upstream := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {

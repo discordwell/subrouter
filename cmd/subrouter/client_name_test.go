@@ -39,7 +39,7 @@ func TestCodexSubrouterHeadersIncludeClientVersion(t *testing.T) {
 func TestClaudeLaunchSettingsIncludeClientVersion(t *testing.T) {
 	withSRClientName(t, "leos-mbp")
 	withSRClientVersion(t, "v0.1.174")
-	body, err := proxyClaudeLaunchSettings("http://127.0.0.1:1/v1", "token", t.TempDir())
+	body, err := proxyClaudeLaunchSettings("http://127.0.0.1:1/v1", "token", t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestCodexSubrouterHeadersIncludeClientName(t *testing.T) {
 
 func TestClaudeLaunchSettingsIncludeClientName(t *testing.T) {
 	withSRClientName(t, "leos-mbp")
-	body, err := proxyClaudeLaunchSettings("http://127.0.0.1:1/v1", "token", t.TempDir())
+	body, err := proxyClaudeLaunchSettings("http://127.0.0.1:1/v1", "token", t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

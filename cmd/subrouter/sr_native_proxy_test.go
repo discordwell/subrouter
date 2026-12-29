@@ -223,9 +223,6 @@ func TestLocalProxyRelayKeepsTheDurableTokenFromItsChild(t *testing.T) {
 		if got := request.Header.Get("Authorization"); got != "Bearer "+durableToken {
 			t.Errorf("upstream authorization = %q", got)
 		}
-		if got := request.Header.Get("X-Subrouter-Preferred-Account-ID"); got != "claude-preferred" {
-			t.Errorf("preferred account = %q", got)
-		}
 		if got := request.Header.Get("X-Subrouter-Session"); got != "" {
 			t.Errorf("synthetic session = %q, want vendor session identity to remain authoritative", got)
 		}
@@ -238,7 +235,7 @@ func TestLocalProxyRelayKeepsTheDurableTokenFromItsChild(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	relay, err := startLocalProxyRelay(upstream.URL, "v1", "claude", "", durableToken, "", "claude-preferred")
+	relay, err := startLocalProxyRelay(upstream.URL, "v1", "claude", "", durableToken, "")
 	if err != nil {
 		t.Fatal(err)
 	}

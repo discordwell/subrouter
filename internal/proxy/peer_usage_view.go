@@ -76,21 +76,20 @@ func (s Server) handlePeersUsageStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	peers := s.peers()
-	deadline := time.Now().Add(peerViewReadWait)
-	views := make([]PeerUsageView, len(peers))
-	var wg sync.WaitGroup
-	for i, p := range peers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			usage := p.cachedUsage()
-			if !parseBoolParam(r, "snapshot") {
+	var views []PeerUsageView
+	if parseBoolParam(r, "snapshot") {
+		views = s.knownBoxes()
+	} else {
+		peers, deadline := s.peers(), time.Now().Add(peerViewReadWait)
+		views = make([]PeerUsageView, len(peers))
+		var wg sync.WaitGroup
+		for i, p := range peers {
+			wg.Go(func() {
 				wait := deadline
 				if box := s.carried(p); box != nil && !box.Silence().Began.IsZero() {
 					wait = time.Time{} // the front looks for it, and nobody need wait
 				}
-				usage = p.usageForDecision(wait)
+				usage := p.usageForDecision(wait)
 				if usage.Reachable && parseBoolParam(r, "detail") {
 					// The box answers from its last sweep, without a new one, so with figures no
 					// older than the reading above. They are kept nowhere: a later look asks again.
@@ -100,18 +99,37 @@ func (s Server) handlePeersUsageStatus(w http.ResponseWriter, r *http.Request) {
 						usage.Body = body
 					}
 				}
-			}
-			views[i] = peerUsageViewOf(p, usage)
-			views[i].State, views[i].Words = s.stands(p, views[i])
-		}()
+				views[i] = s.boxView(p, usage)
+			})
+		}
+		wg.Wait()
 	}
-	wg.Wait()
 	w.Header().Set("Cache-Control", "no-store")
-	page := PeersUsageStatus{Peers: views}
-	if s.loopbackPeer(r) && !(s.control && s.Lends) { // else somebody on a box asks over its socket, and no command that he types there reaches these accounts
-		page.Needs = s.needs(views)
+	writeJSON(w, PeersUsageStatus{Peers: views, Needs: s.needsHere(r, views)})
+}
+
+// knownBoxes is every box as it was last read. Nobody is asked.
+func (s Server) knownBoxes() []PeerUsageView {
+	views := []PeerUsageView{}
+	for _, p := range s.peers() {
+		views = append(views, s.boxView(p, p.cachedUsage()))
 	}
-	writeJSON(w, page)
+	return views
+}
+
+func (s Server) boxView(p *RemotePool, usage AdminSnapshot) PeerUsageView {
+	view := peerUsageViewOf(p, usage)
+	view.State, view.Words = s.stands(p, view)
+	return view
+}
+
+// needsHere is what only the person who asks can do. Somebody who asks over a box's socket gets none, since no command that
+// he types there reaches these accounts.
+func (s Server) needsHere(r *http.Request, boxes []PeerUsageView) []Need {
+	if !s.loopbackPeer(r) || s.control && s.Lends {
+		return nil
+	}
+	return s.needs(boxes)
 }
 
 // carried is the box of p, where the front carries its turns.

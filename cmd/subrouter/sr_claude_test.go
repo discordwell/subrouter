@@ -943,7 +943,7 @@ func TestProxyClaudeLaunchSettingsNeutralizeHostilePersistedRouting(t *testing.T
 		t.Fatal(err)
 	}
 
-	overrideBody, err := proxyClaudeLaunchSettings("https://subrouter.example/v1", "route-token", configDir)
+	overrideBody, err := proxyClaudeLaunchSettings("https://subrouter.example/v1", "route-token", configDir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1423,7 +1423,7 @@ func TestPrivateClaudeLaunchSettingsLeaveNothingAfterKilledProcess(t *testing.T)
 	copyPath := filepath.Join(tempRoot, "observed-settings.json")
 	readyPath := filepath.Join(tempRoot, "ready")
 	secret := "srt_must_not_survive_kill"
-	body, err := proxyClaudeLaunchSettings("https://proxy.example", secret, t.TempDir())
+	body, err := proxyClaudeLaunchSettings("https://proxy.example", secret, t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1627,9 +1627,9 @@ func TestSRClaudeProxyLocalRelayCarriesTheCallersSessionKey(t *testing.T) {
 
 	var relaySessions []string
 	previous := startClaudeLocalRelay
-	startClaudeLocalRelay = func(targetRoot, route, agent, sessionID, proxyToken, forcedAccountID, preferredAccountID string) (*nativeProxyRelay, error) {
+	startClaudeLocalRelay = func(targetRoot, route, agent, sessionID, proxyToken, forcedAccountID string) (*nativeProxyRelay, error) {
 		relaySessions = append(relaySessions, sessionID)
-		return previous(targetRoot, route, agent, sessionID, proxyToken, forcedAccountID, preferredAccountID)
+		return previous(targetRoot, route, agent, sessionID, proxyToken, forcedAccountID)
 	}
 	t.Cleanup(func() { startClaudeLocalRelay = previous })
 
@@ -2432,7 +2432,7 @@ func TestClaudeOAuthAddNeverUploads(t *testing.T) {
 }
 
 func TestProxyClaudeEnablesUpstreamModelDiscovery(t *testing.T) {
-	body, err := proxyClaudeLaunchSettings("https://router.example", "test-token", "")
+	body, err := proxyClaudeLaunchSettings("https://router.example", "test-token", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2517,7 +2517,7 @@ func TestManagedClaudeLaunchSettingsCarriesProfileCredential(t *testing.T) {
 func TestProxyClaudeLaunchSettingsSendsTheCallersSessionKey(t *testing.T) {
 	headers := func(t *testing.T) string {
 		t.Helper()
-		body, err := proxyClaudeLaunchSettings("https://subrouter.example/v1", "route-token", t.TempDir())
+		body, err := proxyClaudeLaunchSettings("https://subrouter.example/v1", "route-token", t.TempDir(), "")
 		if err != nil {
 			t.Fatal(err)
 		}

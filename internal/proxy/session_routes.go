@@ -8,7 +8,7 @@ import (
 	"github.com/discordwell/subrouter/session"
 )
 
-// sessionView is an assignment plus where it is ACTUALLY being served.
+// SessionView is a row of /_subrouter/sessions: an assignment plus where it is ACTUALLY being served.
 //
 // Assignment alone is misleading for a delegated session: it names the account
 // local selection chose before the request left, which is not the account that
@@ -17,7 +17,7 @@ import (
 //
 // A session a peer serves with no local assignment is listed from its hold
 // alone: served_by "remote", account_id empty (PATCHES §49).
-type sessionView struct {
+type SessionView struct {
 	session.Assignment
 	// Active reports a turn in flight on this daemon right now (the same
 	// field upstream's sessionAdminView carries, so its readers keep working).
@@ -82,9 +82,9 @@ func (s Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s Server) sessionViews() []sessionView {
+func (s Server) sessionViews() []SessionView {
 	assignments := s.Sessions.All()
-	out := make([]sessionView, 0, len(assignments))
+	out := make([]SessionView, 0, len(assignments))
 	// Accounts is the static list; AccountRef is the live one when configured.
 	// A nil/empty view leaves the map empty, which reports "unknown" rather
 	// than mislabelling every session -- absence of knowledge, not of accounts.
@@ -100,7 +100,7 @@ func (s Server) sessionViews() []sessionView {
 	holds := s.peerHolds()
 	assigned := make(map[string]bool, len(assignments))
 	for _, assignment := range assignments {
-		view := sessionView{
+		view := SessionView{
 			Assignment: assignment,
 			Active:     s.activeSession(assignment.AgentType, assignment.SessionID),
 		}
@@ -153,7 +153,7 @@ func (s Server) sessionViews() []sessionView {
 	for _, key := range keys {
 		hold := holds[key]
 		agentType, sessionID, _ := strings.Cut(key, ":")
-		out = append(out, sessionView{
+		out = append(out, SessionView{
 			Assignment: session.Assignment{
 				AgentType: agentType,
 				SessionID: sessionID,

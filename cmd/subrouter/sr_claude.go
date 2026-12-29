@@ -82,7 +82,7 @@ Usage:
                                 Launch Claude profilelessly through this machine's pool
                                 (the configured server is spill capacity, as for 'sr claude')
     sr claude proxy --resume ID Resume a direct or pooled session through the pool;
-                                prefers the account that last served ID (from sr sessions)
+                                it stays on the account that last served ID while its cache is warm
     --account [ACCOUNT]         Pin to one profile with no account failover; omit ACCOUNT for a picker
     --sr-expect-scope SCOPE --  Atomically bind launch to an opaque proxy scope (must be last option)
                                 Wrapper options must precede Claude args; args at/after -- are literal
@@ -99,7 +99,8 @@ Usage:
 'sr claude proxy' launches show the serving account, its 5h/weekly limits, and
 any account switch in Claude's status line (your own statusLine command still
 runs first). Set SUBROUTER_CLAUDE_STATUSLINE=0 to turn it off. 'sr sessions'
-lists every recorded session and the accounts that served it.
+lists the chats that the daemon knows, and 'sr status <chat>' says why one is
+where it is.
 `
 
 var claudeSetupTokenPattern = regexp.MustCompile(`sk-ant-oat[[:alnum:]_-]{20,510}`)
@@ -317,10 +318,9 @@ func (r srRunner) claudeProxyLaunch(ctx context.Context, args []string) error {
 const claudeProxyPlaceholderToken = "subrouter"
 
 type claudeProxyLaunchOptions struct {
-	expectedScope      string
-	accountSelector    string
-	preferredAccountID string
-	pickPinnedAccount  bool
+	expectedScope     string
+	accountSelector   string
+	pickPinnedAccount bool
 	// route is the pool claudeProxyLaunch already chose, so a picker and its
 	// launch share one decision. nil resolves it at launch.
 	route *claudeProxyRoute
@@ -488,8 +488,13 @@ func (r srRunner) pickClaudeProxyAccount(ctx context.Context, route claudeProxyR
 	}
 	statuses := loaded.statuses
 	picker := newClaudeAccountPicker(eligible, statuses)
-	if span, ok := preferredAccountForResume(newSessionLedger(r.store.StoreDir()), "claude", resumeSessionID); ok {
-		picker.applyResumeAffinity(span, time.Now())
+	if resumeSessionID != "" {
+		chats, _ := r.serverChats(ctx, server, url.Values{"agent_type": {"claude"}, "session_id": {resumeSessionID}})
+		for _, chat := range chats {
+			if chat.SessionID == resumeSessionID && chat.AccountID != "" && chat.ServedPeer == "" {
+				picker.applyResumeAffinity(chat.AccountID, chatLastSeen(chat), time.Now())
+			}
+		}
 	}
 	if pinned {
 		fmt.Fprintln(r.out, "Choose one Claude account for this PINNED process. No account failover will occur.")
@@ -518,36 +523,27 @@ func (r srRunner) pickClaudeProxyAccount(ctx context.Context, route claudeProxyR
 	}
 }
 
-// accountPickerUsageWait bounds how long the account picker waits for the
-// server's usage table. A server whose usage cache has expired answers only
-// after a live sweep of every account (provider usage calls and OAuth
-// refreshes, up to 30s), which left the picker blank for 8-17s with no CPU
-// in use. Normal answers take well under a second.
+// accountPickerUsageWait bounds how long the account picker waits for a new reading. A server whose last one is over 30 s old
+// answers only after it has read every account, which can take 30 s.
 var accountPickerUsageWait = 2 * time.Second
 
-// accountPickerUsageMaxAge is the oldest cached usage the picker still shows
-// when the server does not answer in time. Older data would mislabel which
-// accounts are usable, so the picker falls back to no usage instead.
-const accountPickerUsageMaxAge = 15 * time.Minute
-
-// accountPickerUsage returns usage rows for an interactive account picker
-// without letting a slow server hold the prompt: it shares the session status
-// line's short-lived cache, waits at most accountPickerUsageWait for a fresh
-// copy, and otherwise returns a recent cached copy (with a notice for the
-// caller to print) or none (the picker then orders by name).
+// accountPickerUsage is how the accounts stand, for an interactive picker, which a slow server must not hold: the server's last
+// reading, with a line that says so, when a new one takes too long.
 func (r srRunner) accountPickerUsage(ctx context.Context, server srServerConfig) ([]proxy.AccountUsageStatus, string) {
-	ledger := newSessionLedger(r.store.StoreDir())
-	fetchCtx, cancel := context.WithTimeout(ctx, accountPickerUsageWait)
-	defer cancel()
-	statuses, fetchedAt, fresh := r.cachedServerUsage(fetchCtx, ledger, server)
-	if fresh || len(statuses) == 0 {
+	ask := func(route string) ([]proxy.AccountUsageStatus, error) {
+		ctx, cancel := context.WithTimeout(ctx, accountPickerUsageWait)
+		defer cancel()
+		statuses, _, err := r.fetchServerUsageStatusesAt(ctx, server, route)
+		return statuses, err
+	}
+	if statuses, err := ask(usageStatusRoute); err == nil {
 		return statuses, ""
 	}
-	age := ledger.clock().Sub(fetchedAt)
-	if age < 0 || age > accountPickerUsageMaxAge {
+	last, err := ask(usageStatusSnapshotRoute)
+	if err != nil || len(last) == 0 {
 		return nil, ""
 	}
-	return statuses, fmt.Sprintf("Live server usage is not available yet; showing usage from %s ago.", age.Round(time.Second))
+	return last, lastFiguresNotice(last, time.Now())
 }
 
 // printClaudeProxyScope prints the scope a `sr claude proxy` launch would bind
@@ -570,9 +566,7 @@ func (r srRunner) printClaudeProxyScope(ctx context.Context) error {
 // The pool is options.route, or resolveClaudeProxyRoute's answer when the caller
 // did not decide it.
 func (r srRunner) proxyClaudeSelectedRemote(ctx context.Context, args []string, options claudeProxyLaunchOptions) error {
-	// Reject a bad --settings value before the route is resolved (which can ask
-	// the server) or the launch is recorded in the session ledger, so a failed
-	// launch leaves nothing behind (upstream #503).
+	// Reject a bad --settings value before anybody is asked for anything.
 	if err := validateClaudeCLISettings(args); err != nil {
 		return err
 	}
@@ -601,10 +595,6 @@ func (r srRunner) proxyClaudeSelectedRemote(ctx context.Context, args []string, 
 		if resolveErr != nil {
 			return resolveErr
 		}
-		preferredAccountID := strings.TrimSpace(options.preferredAccountID)
-		if preferredAccountID != "" && !validClaudeProxyAccountID(preferredAccountID) {
-			return fmt.Errorf("selected Claude preference has an invalid server routing ID")
-		}
 		config, configErr := cloudModeConfig()
 		if configErr != nil {
 			return fmt.Errorf("load cmux.com login: %w", configErr)
@@ -616,112 +606,18 @@ func (r srRunner) proxyClaudeSelectedRemote(ctx context.Context, args []string, 
 		if proxyToken == "" {
 			proxyToken = "subrouter"
 		}
-		preferredAccountID = r.resumePreferredClaudeAccount(ctx, localServer, args, accountID, preferredAccountID)
-		r = r.beginClaudeSessionLaunch("local", args, accountID, preferredAccountID)
-		return r.proxyClaudeArgsTo(ctx, args, localBaseURL(), proxyToken, "local", accountID, preferredAccountID)
+		r.launchID = newLaunchID(r.store.StoreDir())
+		return r.proxyClaudeArgsTo(ctx, args, localBaseURL(), proxyToken, "local", accountID)
 	}
 	accountID, err := r.resolveClaudeProxyAccount(ctx, server, options.accountSelector)
 	if err != nil {
 		return err
 	}
-	preferredAccountID := strings.TrimSpace(options.preferredAccountID)
-	if preferredAccountID != "" && !validClaudeProxyAccountID(preferredAccountID) {
-		return fmt.Errorf("selected Claude preference has an invalid server routing ID")
-	}
 	proxyToken := strings.TrimSpace(server.TenantKey)
 	if proxyToken == "" {
 		proxyToken = "subrouter"
 	}
-	preferredAccountID = r.resumePreferredClaudeAccount(ctx, server, args, accountID, preferredAccountID)
-	r = r.beginClaudeSessionLaunch(server.Name, args, accountID, preferredAccountID)
-	return r.proxyClaudeArgsToServer(ctx, args, server, proxyToken, scope, accountID, preferredAccountID)
-}
-
-// resumePreferredClaudeAccount returns the account to prefer for a pooled
-// launch. An explicit pin or picker choice wins; otherwise a --resume of a
-// session the ledger knows prefers the account that last served it, so the
-// session goes back to that account's prompt cache (and survives a lost
-// server-side assignment). The preference is dropped when that account can
-// no longer take a new session, so affinity never costs a failed request.
-func (r srRunner) resumePreferredClaudeAccount(ctx context.Context, server srServerConfig, args []string, pinnedAccountID, preferredAccountID string) string {
-	if pinnedAccountID != "" || preferredAccountID != "" {
-		return preferredAccountID
-	}
-	sessionID := claudeResumeSessionID(args)
-	span, ok := preferredAccountForResume(newSessionLedger(r.store.StoreDir()), "claude", sessionID)
-	if !ok || !validClaudeProxyAccountID(span.AccountID) {
-		return preferredAccountID
-	}
-	label := span.Label
-	if label == "" {
-		label = span.AccountID
-	}
-	now := time.Now()
-	ago := formatAgo(now.Sub(span.To))
-	if now.Sub(span.To) >= claudePromptCacheExtendedTTL {
-		// Affinity only saves the cache; once it has expired, let the pool
-		// choose freely instead of steering to a possibly worse account.
-		fmt.Fprintf(r.errOut, "%s: resuming %s; %s last ran it %s and its prompt cache has expired, so the pool will pick\n",
-			r.programOrSubrouter(), sessionID, label, ago)
-		return preferredAccountID
-	}
-	if r.claudeAccountUnusableForResume(ctx, server, span.AccountID) {
-		fmt.Fprintf(r.errOut, "%s: resuming %s; %s last ran it (%s) but cannot take a new session now, so the pool will pick\n",
-			r.programOrSubrouter(), sessionID, label, ago)
-		return preferredAccountID
-	}
-	fmt.Fprintf(r.errOut, "%s: resuming %s on %s, which last ran it %s (%s)\n",
-		r.programOrSubrouter(), sessionID, label, ago, claudePromptCacheHint(span.To, now))
-	return span.AccountID
-}
-
-// claudeResumeHealthTimeout keeps the resume health check from delaying a
-// launch noticeably; without an answer the preference simply stands.
-const claudeResumeHealthTimeout = 2 * time.Second
-
-// claudeAccountUnusableForResume reports whether the server's usage status
-// shows the account cannot serve: a dead credential or exhausted quota. An
-// unknown status (no usage endpoint, an error, a missing or unpolled row) or
-// a protected account keeps the preference; resuming existing work is what
-// the new-session reserve protects, and the server still routes around an
-// exhausted account on its own.
-func (r srRunner) claudeAccountUnusableForResume(ctx context.Context, server srServerConfig, accountID string) bool {
-	fetchCtx, cancel := context.WithTimeout(ctx, claudeResumeHealthTimeout)
-	defer cancel()
-	statuses, available, err := r.fetchServerUsageStatuses(fetchCtx, server)
-	if err != nil || !available {
-		return false
-	}
-	picker := newClaudeAccountPicker([]proxy.AccountStatus{{ID: accountID, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}}, statuses)
-	if len(picker.entries) != 1 || !picker.entries[0].hasRow {
-		return false
-	}
-	switch picker.entries[0].tier {
-	case claudePickerBroken, claudePickerExhausted:
-		return true
-	default:
-		return false
-	}
-}
-
-// beginClaudeSessionLaunch records a pooled launch in the session ledger and
-// returns a runner that carries its ID into the launched settings. A ledger
-// failure never blocks the launch; it only loses the record.
-func (r srRunner) beginClaudeSessionLaunch(serverName string, args []string, pinnedAccountID, preferredAccountID string) srRunner {
-	launch, err := newSessionLedger(r.store.StoreDir()).startLaunch(sessionLaunchRecord{
-		Agent:            "claude",
-		Server:           serverName,
-		Pinned:           pinnedAccountID != "",
-		AccountID:        pinnedAccountID,
-		PreferredAccount: preferredAccountID,
-		ResumeSession:    claudeResumeSessionID(args),
-	})
-	if err != nil {
-		fmt.Fprintf(r.errOut, "%s: warning: could not record session launch: %v\n", r.programOrSubrouter(), err)
-		return r
-	}
-	r.sessionLaunchID = launch.ID
-	return r
+	return r.proxyClaudeArgsToServer(ctx, args, server, proxyToken, scope, accountID)
 }
 
 func (r srRunner) resolveClaudeProxyAccount(ctx context.Context, server srServerConfig, selector string) (string, error) {
@@ -853,7 +749,7 @@ func (r srRunner) proxyClaudeTo(
 	if err != nil {
 		return err
 	}
-	return r.runProxyClaude(ctx, launchArgs, baseURL, proxyToken, configDir, "", "")
+	return r.runProxyClaude(ctx, launchArgs, baseURL, proxyToken, configDir, "")
 }
 
 func (r srRunner) proxyClaudeArgsTo(
@@ -863,7 +759,6 @@ func (r srRunner) proxyClaudeArgsTo(
 	proxyToken string,
 	scope string,
 	accountID string,
-	preferredAccountID string,
 ) error {
 	configDir := claudeProxyConfigDir(r.store.StoreDir(), scope, accountID)
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
@@ -887,7 +782,7 @@ func (r srRunner) proxyClaudeArgsTo(
 		// daemon, and each `claude -p` process got its own sticky session.
 		relay, relayErr := startClaudeLocalRelay(
 			codexProxyRootURL(baseURL), "v1", "claude", claudeProxySessionKey(), upstreamToken,
-			accountID, preferredAccountID,
+			accountID,
 		)
 		if relayErr != nil {
 			return fmt.Errorf("start local Claude proxy relay: %w", relayErr)
@@ -895,9 +790,9 @@ func (r srRunner) proxyClaudeArgsTo(
 		defer relay.Close()
 		// The durable local token and authoritative account choice stay in the
 		// relay. Claude receives only its short-lived process capability.
-		return r.runProxyClaude(ctx, args, relay.URL(), relay.Credential(), configDir, "", "")
+		return r.runProxyClaude(ctx, args, relay.URL(), relay.Credential(), configDir, "")
 	}
-	return r.runProxyClaude(ctx, args, baseURL, proxyToken, configDir, accountID, preferredAccountID)
+	return r.runProxyClaude(ctx, args, baseURL, proxyToken, configDir, accountID)
 }
 
 // startClaudeLocalRelay starts the relay a local pooled Claude launch talks
@@ -911,7 +806,6 @@ func (r srRunner) proxyClaudeArgsToServer(
 	proxyToken string,
 	scope string,
 	accountID string,
-	preferredAccountID string,
 ) error {
 	configDir := claudeProxyConfigDir(r.store.StoreDir(), scope, accountID)
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
@@ -923,7 +817,7 @@ func (r srRunner) proxyClaudeArgsToServer(
 	if err := prepareClaudeProxySharedState(configDir, r.store.StoreDir()); err != nil {
 		return fmt.Errorf("prepare shared Claude proxy history: %w", err)
 	}
-	return r.runProxyClaudeForServerAccount(ctx, args, server, proxyToken, configDir, accountID, preferredAccountID)
+	return r.runProxyClaudeForServerAccount(ctx, args, server, proxyToken, configDir, accountID)
 }
 
 func claudeProxyConfigDir(storeDir, scope, accountID string) string {
@@ -959,9 +853,9 @@ func prepareClaudeProxySharedState(configDir, storeDir string) error {
 	return nil
 }
 
-func (r srRunner) runProxyClaudeForServerAccount(ctx context.Context, args []string, server srServerConfig, proxyToken, configDir, accountID, preferredAccountID string) error {
+func (r srRunner) runProxyClaudeForServerAccount(ctx context.Context, args []string, server srServerConfig, proxyToken, configDir, accountID string) error {
 	return r.runProxyClaudeForServerWithResolvers(
-		ctx, args, server, proxyToken, configDir, accountID, preferredAccountID,
+		ctx, args, server, proxyToken, configDir, accountID,
 		net.DefaultResolver.LookupIPAddr, defaultTailscaleStatusLoader,
 	)
 }
@@ -973,7 +867,6 @@ func (r srRunner) runProxyClaudeForServerWithResolvers(
 	proxyToken string,
 	configDir string,
 	accountID string,
-	preferredAccountID string,
 	lookup serverIPLookup,
 	load tailscaleStatusLoader,
 ) error {
@@ -990,7 +883,7 @@ func (r srRunner) runProxyClaudeForServerWithResolvers(
 	if err != nil {
 		return err
 	}
-	return r.launchProxyClaude(ctx, args, secureBaseURL, proxyToken, configDir, accountID, preferredAccountID)
+	return r.launchProxyClaude(ctx, args, secureBaseURL, proxyToken, configDir, accountID)
 }
 
 func (r srRunner) runProxyClaude(
@@ -1000,7 +893,6 @@ func (r srRunner) runProxyClaude(
 	proxyToken string,
 	configDir string,
 	accountID string,
-	preferredAccountID string,
 ) error {
 	credential := strings.TrimSpace(proxyToken)
 	if credential == "subrouter" {
@@ -1010,19 +902,11 @@ func (r srRunner) runProxyClaude(
 	if err != nil {
 		return err
 	}
-	return r.launchProxyClaude(ctx, args, secureBaseURL, proxyToken, configDir, accountID, preferredAccountID)
+	return r.launchProxyClaude(ctx, args, secureBaseURL, proxyToken, configDir, accountID)
 }
 
-func (r srRunner) launchProxyClaude(ctx context.Context, args []string, baseURL, proxyToken, configDir, accountID, preferredAccountID string) (err error) {
-	// A recorded launch that fails before Claude starts is closed with the
-	// error; after Claude starts, the run path below closes it.
-	claudeStarted := false
-	defer func() {
-		if err != nil && !claudeStarted && r.sessionLaunchID != "" {
-			_, _ = newSessionLedger(r.store.StoreDir()).finishLaunch(r.sessionLaunchID, err)
-		}
-	}()
-	settingsBody, err := proxyClaudeLaunchSettings(baseURL, proxyToken, configDir, accountID, preferredAccountID)
+func (r srRunner) launchProxyClaude(ctx context.Context, args []string, baseURL, proxyToken, configDir, accountID string) error {
+	settingsBody, err := proxyClaudeLaunchSettings(baseURL, proxyToken, configDir, accountID)
 	if err != nil {
 		return err
 	}
@@ -1059,7 +943,7 @@ func (r srRunner) launchProxyClaude(ctx context.Context, args []string, baseURL,
 	if sources, chosen := claudeArgsSettingSources(args); chosen {
 		chainSources = &sources
 	}
-	settingsBody, err = withClaudeSessionStatusLine(settingsBody, r.sessionLaunchID, r.store.StoreDir(), chainSources)
+	settingsBody, err = withClaudeSessionStatusLine(settingsBody, r.launchID, r.store.StoreDir(), chainSources)
 	if err != nil {
 		return err
 	}
@@ -1093,12 +977,10 @@ func (r srRunner) launchProxyClaude(ctx context.Context, args []string, baseURL,
 		// (upstream #485).
 		cmd.Env = upsertEnv(cmd.Env, "CLAUDE_CODE_REMOTE_MEMORY_DIR", memoryRoot)
 	}
-	claudeStarted = true
+	began := time.Now()
 	runErr := cmd.Run()
-	if r.sessionLaunchID != "" {
-		ledger := newSessionLedger(r.store.StoreDir())
-		_, _ = ledger.finishLaunch(r.sessionLaunchID, runErr)
-		printLaunchSessionSummary(r.errOut, ledger, r.sessionLaunchID, r.programOrSubrouter(), r.programOrSubrouter()+" claude proxy --resume")
+	if r.launchID != "" {
+		r.sayChatEnded(r.errOut, chatNoteFile(r.store.StoreDir(), r.launchID), "claude", began, r.programOrSubrouter()+" claude proxy --resume")
 	}
 	return runErr
 }
@@ -2745,26 +2627,10 @@ func claudeProxySessionKey() string {
 	return key
 }
 
-func proxyClaudeLaunchSettings(baseURL, proxyToken, configDir string, accountIDs ...string) ([]byte, error) {
-	accountID := ""
-	preferredAccountID := ""
-	if len(accountIDs) > 2 {
-		return nil, fmt.Errorf("encode Claude proxy launch settings: too many account routes")
-	}
-	if len(accountIDs) >= 1 {
-		accountID = strings.TrimSpace(accountIDs[0])
-		if accountID != "" && !validClaudeProxyAccountID(accountID) {
-			return nil, fmt.Errorf("encode Claude proxy launch settings: invalid forced account ID")
-		}
-	}
-	if len(accountIDs) == 2 {
-		preferredAccountID = strings.TrimSpace(accountIDs[1])
-		if preferredAccountID != "" && !validClaudeProxyAccountID(preferredAccountID) {
-			return nil, fmt.Errorf("encode Claude proxy launch settings: invalid preferred account ID")
-		}
-	}
-	if accountID != "" && preferredAccountID != "" {
-		return nil, fmt.Errorf("encode Claude proxy launch settings: forced and preferred accounts are mutually exclusive")
+func proxyClaudeLaunchSettings(baseURL, proxyToken, configDir, accountID string) ([]byte, error) {
+	accountID = strings.TrimSpace(accountID)
+	if accountID != "" && !validClaudeProxyAccountID(accountID) {
+		return nil, fmt.Errorf("encode Claude proxy launch settings: invalid forced account ID")
 	}
 	baseURL = strings.TrimSuffix(strings.TrimRight(baseURL, "/"), "/v1")
 	customHeaders := "X-Subrouter-Agent: claude"
@@ -2776,8 +2642,6 @@ func proxyClaudeLaunchSettings(baseURL, proxyToken, configDir string, accountIDs
 	}
 	if accountID != "" {
 		customHeaders += "\nX-Subrouter-Account-ID: " + accountID
-	} else if preferredAccountID != "" {
-		customHeaders += "\nX-Subrouter-Preferred-Account-ID: " + preferredAccountID
 	}
 	if key := claudeProxySessionKey(); key != "" {
 		customHeaders += "\nX-Subrouter-Session: " + key
