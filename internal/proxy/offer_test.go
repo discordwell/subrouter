@@ -49,10 +49,11 @@ func (p *pair) asked(t *testing.T, path string, question, answer any) int {
 // it, and an offer alone changes nothing there.
 func TestABoxTakesAChatJustWhereItOffersTo(t *testing.T) {
 	p := newPair(t, map[string]string{"ann": boxUsage(100)}, map[string]string{
-		"roomy": boxUsage(10), "spent": boxUsage(100), "pinned": boxUsage(10),
+		"roomy": boxUsage(10), "spent": boxUsage(100), "pinned": boxUsage(10), "ended": boxUsage(10),
 		"small": e2eUsage(time.Now(), 5, 4*time.Hour, 98, 30*time.Hour), // it takes a chat or a few
 	}, nil, nil)
 	p.b.server.AccountRef.pinOnly.Store(&map[string]bool{"pinned": true})
+	p.b.server.refuseLogin(accounts.Account{ID: "ended", Provider: accounts.ProviderClaude}, loginRefusal{Kind: loginRevoked})
 
 	take := func(sessionID, target string, crowded bool) int {
 		chat := describedChat(sessionID, target)
@@ -77,7 +78,7 @@ func TestABoxTakesAChatJustWhereItOffersTo(t *testing.T) {
 	}
 	before := p.b.server.Sessions.All()
 	got := offers("asks")
-	if len(got) != 4 || got["small"].Standing != budget.Crowded || got["roomy"].Standing != budget.Open {
+	if len(got) != 5 || got["small"].Standing != budget.Crowded || got["roomy"].Standing != budget.Open {
 		t.Fatalf("offers: %+v", got)
 	}
 	if after := p.b.server.Sessions.All(); len(after) != len(before) {
