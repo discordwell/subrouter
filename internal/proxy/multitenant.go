@@ -60,7 +60,7 @@ type MultiTenant struct {
 
 	resumeDelete sync.Once
 	deletionMu   sync.Mutex
-	deletions    map[string]bool // the tenants that deleteInTime is after
+	deletions    map[string]bool // what untilDeleted is after: a tenant, or "" for the list of those that are left
 }
 
 // Handler wraps the legacy single-tenant handler with tenant routing and the
@@ -78,7 +78,7 @@ func (m *MultiTenant) Handler(fallback http.Handler) http.Handler {
 			return err == nil, err
 		}
 		if done, _ := goOn(); !done {
-			go m.untilDeleted(goOn)
+			m.inTime("", goOn)
 		}
 	})
 	commands := m.commands(m.Base, fallback)
@@ -701,23 +701,28 @@ func (m *MultiTenant) deleteTenant(id string) (existed, gone bool, err error) {
 
 // deleteInTime sees to it that a tenant goes.
 func (m *MultiTenant) deleteInTime(id string) {
+	m.inTime(id, func() (bool, error) {
+		_, gone, err := m.deleteTenant(id)
+		return gone, err
+	}, "tenant", id)
+}
+
+// inTime runs untilDeleted beside the caller, once at a time for each of what it is after.
+func (m *MultiTenant) inTime(what string, try func() (done bool, err error), about ...any) {
 	m.deletionMu.Lock()
 	defer m.deletionMu.Unlock()
-	if m.deletions[id] {
+	if m.deletions[what] {
 		return
 	}
 	if m.deletions == nil {
 		m.deletions = map[string]bool{}
 	}
-	m.deletions[id] = true
+	m.deletions[what] = true
 	go func() {
-		m.untilDeleted(func() (bool, error) {
-			_, gone, err := m.deleteTenant(id)
-			return gone, err
-		}, "tenant", id)
+		m.untilDeleted(try, about...)
 		m.deletionMu.Lock()
 		defer m.deletionMu.Unlock()
-		delete(m.deletions, id)
+		delete(m.deletions, what)
 	}()
 }
 

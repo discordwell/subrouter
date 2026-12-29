@@ -1031,6 +1031,7 @@ func TestATenantGoesOnceNothingIsInTheWay(t *testing.T) {
 				Base: base, Registry: registry, StackVerifier: fakeStackVerifier{claims: stackauth.Claims{Subject: "ann", ProjectID: "project"}},
 				StackTenantKeySecret: []byte(testStackKeySecret), StackTenantDeleteToken: []byte(testStackTenantDeleteToken),
 			}
+			deletionsEnd(t, multi)
 			handler := multi.Handler(base.Handler())
 			if !row.restart {
 				request := httptest.NewRequest(http.MethodDelete, "/_subrouter/auth/stack/tenant", strings.NewReader(`{"teamId":"ann"}`))
@@ -1064,6 +1065,18 @@ func TestATenantGoesOnceNothingIsInTheWay(t *testing.T) {
 	}
 }
 
+// deletionsEnd has the test wait at its end for each deletion that m goes on with after its answer: it writes the list of teams last,
+// into a folder that goes with the test.
+func deletionsEnd(t *testing.T, m *MultiTenant) {
+	t.Cleanup(func() {
+		eventually(t, "every deletion is over", func() bool {
+			m.deletionMu.Lock()
+			defer m.deletionMu.Unlock()
+			return len(m.deletions) == 0
+		})
+	})
+}
+
 // teamsToDelete is a server with two teams, ann and bob, that each have a login and a key, and the request that deletes one.
 func teamsToDelete(t *testing.T, base Server, forget func(context.Context, string) error) (registry *tenant.Registry, handler http.Handler, whoami func(team string) int, remove func(team string) *httptest.ResponseRecorder) {
 	t.Helper()
@@ -1084,6 +1097,7 @@ func teamsToDelete(t *testing.T, base Server, forget func(context.Context, strin
 		StackTenantKeySecret: []byte(testStackKeySecret), StackTenantDeleteToken: []byte(testStackTenantDeleteToken),
 	}
 	handler = multi.Handler(base.Handler())
+	deletionsEnd(t, multi)
 	ask := func(method, path, body string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(method, path, strings.NewReader(body))
 		request.Header.Set("Authorization", "Bearer stack-access")
@@ -1144,7 +1158,7 @@ func TestATeamsLoginsGoThoughTheCloudRefuses(t *testing.T) {
 		}
 		_, _ = io.WriteString(w, "<EnumerationResults></EnumerationResults>")
 	}))
-	defer cloud.Close()
+	t.Cleanup(cloud.Close) // after the deletions, which go on asking it
 	container, err := transcript.NewAzureBlobClient(transcript.AzureBlobClientConfig{Destination: cloud.URL + "/box", SASToken: "sp=racw&sig=secret"})
 	if err != nil {
 		t.Fatal(err)
@@ -1414,6 +1428,7 @@ func TestStackTenantDeletionRevokesNewRequestsThenDrainsInFlightTraffic(t *testi
 			Subject: "user-1", ProjectID: "project", SelectedTeamID: "team-123",
 		}},
 	}
+	deletionsEnd(t, multi)
 	handler := multi.Handler(base.Handler())
 
 	inFlightDone := make(chan *httptest.ResponseRecorder, 1)
