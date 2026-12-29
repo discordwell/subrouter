@@ -512,6 +512,7 @@ type targetedOverloadRetryTransport struct {
 	agent   string
 	session string
 	account string
+	pool    string // the quota that the turn spends (models.Pool)
 	budget  *attemptBudget
 	// sleep waits for the backoff; nil is a real timer (tests inject).
 	sleep func(context.Context, time.Duration) error
@@ -526,7 +527,7 @@ func (t targetedOverloadRetryTransport) RoundTrip(req *http.Request) (*http.Resp
 		}
 		// A 5xx that carries the rejected unified-status is the account out of
 		// quota, not overload: it passes through and is stamped refused.
-		if !claudeOverloadStatus(response.StatusCode) || claudeResponseRejectedForPool(response.Header, models.Fable) ||
+		if !claudeOverloadStatus(response.StatusCode) || claudeResponseRejectedForPool(response.Header, t.pool) ||
 			retries >= providerOverloadMaxRetries || !t.budget.consume() {
 			return response, nil
 		}

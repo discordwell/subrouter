@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -461,6 +462,23 @@ func TestTargetedTransient429IsStampedTransient(t *testing.T) {
 	}
 	if got := box.upstream.accounts(); len(got) != 1 {
 		t.Fatalf("upstream hits %v, want one (no failover)", got)
+	}
+}
+
+// An overload that says beside it that Fable is spent is no less an overload for a turn of Opus, which is tried again on its
+// account. The box took the word on Fable for one on the turn, and handed the overload on at once.
+func TestATargetedOverloadIsNotJudgedByAnotherModelsLimit(t *testing.T) {
+	box := newTargetBox(t)
+	var tries atomic.Int32
+	box.upstream.respond = func(_ string, w http.ResponseWriter) {
+		if tries.Add(1) == 1 {
+			w.Header().Set("anthropic-ratelimit-unified-7d_oi-status", "rejected")
+			w.WriteHeader(529)
+		}
+		_, _ = io.WriteString(w, `{"id":"msg"}`)
+	}
+	if response := box.turn(t, "s", "roomy", nil); response.StatusCode != http.StatusOK || tries.Load() != 2 {
+		t.Errorf("status %d after %d tries, want 200 after the second", response.StatusCode, tries.Load())
 	}
 }
 
