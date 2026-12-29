@@ -205,7 +205,7 @@ func TestSetupKeepsWhatAPersonAddedToTheirService(t *testing.T) {
 	}
 	s.daemon(t, "")
 	const path = ".config/systemd/user/subrouter.service"
-	theirs := []string{"After=vpn.service", "Environment=HTTPS_PROXY=http://proxy.example:3128", `Environment="NOTE=a b"`, "# a slow disk", "RestartSec=30", "ReadWritePaths=/srv/said", "LimitNOFILE=9999"}
+	theirs := []string{"After=vpn.service", "Environment=HTTPS_PROXY=http://proxy.example:3128", `Environment="SUBROUTER_IDENTITY_ACCOUNT=me" "NOTE=a b"`, "# a slow disk", "RestartSec=30", "ReadWritePaths=/srv/said", "LimitNOFILE=9999"}
 	s.put(t, path, strings.ReplaceAll(`[Unit]
 Description=Subrouter local credential proxy
 After=network-online.target
@@ -243,7 +243,7 @@ WantedBy=default.target
 			t.Errorf("setup drops %s", line)
 		}
 	}
-	for _, old := range []string{"StartLimitBurst", "BindReadOnlyPaths", "IDENTITY", ".config/subrouter\""} {
+	for _, old := range []string{"StartLimitBurst", "BindReadOnlyPaths", "--addr", ".config/subrouter\""} {
 		if strings.Contains(unit, old) {
 			t.Errorf("setup leaves %s of the build before", old)
 		}

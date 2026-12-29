@@ -136,7 +136,7 @@ func (s *launchd) places() oldPlaces {
 }
 
 // files is the plist. What somebody added to its environment by hand stays (2026-09-28: a second install dropped seven settings, and the
-// daemon came back healthy without them), but for the settings that config.json has now.
+// daemon came back healthy without them). So do the settings that config.json has now, and the address, for the build before.
 func (s *launchd) files() ([]serviceFile, error) {
 	if _, _, err := readPlist(s.plist()); err != nil {
 		return nil, err
@@ -147,7 +147,7 @@ func (s *launchd) files() ([]serviceFile, error) {
 		return nil, err
 	}
 	added, kept := was.env, map[string]string{}
-	maps.DeleteFunc(added, func(name, _ string) bool { return name == "HOME" || name == "PATH" || was.isMoved(name) })
+	maps.DeleteFunc(added, func(name, _ string) bool { return name == "HOME" || name == "PATH" })
 	if added["SUBROUTER_TRANSCRIPT_AZURE_URL"] != "" && !slices.ContainsFunc(words, func(word string) bool { return strings.HasPrefix(word, "--transcripts") }) {
 		return nil, fmt.Errorf("SUBROUTER_TRANSCRIPT_AZURE_URL in %s sends transcripts to Azure, and serve ends at its start without a folder for them. Pass --transcripts, or take that name out", s.plist())
 	}
@@ -161,8 +161,13 @@ func (s *launchd) files() ([]serviceFile, error) {
 		one := entry(name, added[name])
 		env, kept[one] = env+one, name
 	}
+	command := []string{program, "supervise"}
+	if address := was.otherAddress(); address != "" { // which this build's supervisor does not read
+		command = append(command, "--addr", address)
+	}
+	command = append(command, "--control-socket", filepath.Join(state, "supervisor.sock"), "--worker-bin", program, "--")
 	line := ""
-	for _, word := range append([]string{program, "supervise", "--control-socket", filepath.Join(state, "supervisor.sock"), "--worker-bin", program, "--"}, words...) {
+	for _, word := range append(command, words...) {
 		line += "\t\t<string>" + xmlEscape(word) + "</string>\n"
 	}
 	// launchd cuts whatever a job still does ExitTimeOut seconds after it told it to end, and after five where nobody says.

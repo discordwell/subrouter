@@ -63,12 +63,12 @@ func aMac(t *testing.T) *launchd {
 	return &launchd{label: "test.subrouter.install", home: t.TempDir(), runner: &recordingRunner{}}
 }
 
-// Boxes, accounts to hold back and shared tokens of before December 2026 have no place in config.json, and an install says so when it is
-// done. A deploy to a laptop has to know it first: it asks a dry run and reads these words (laptop-deploy-lib.sh, not_moved).
+// Some settings of before December 2026 have no place in config.json, such as a box at plain http, and an install says so when it is done.
+// A deploy to a laptop has to know it first: it asks a dry run and reads these words (laptop-deploy-lib.sh, not_moved).
 func TestADryRunSaysWhatAnInstallWouldLeave(t *testing.T) {
 	mac := aMac(t)
 	state := filepath.Join(mac.home, ".subrouter")
-	putFile(t, filepath.Join(state, "peers.json"), "[]")
+	putFile(t, filepath.Join(state, serversFile), `{"servers":[{"name":"office","url":"http://192.168.1.9:31415"}]}`)
 	dry := func() string {
 		var said strings.Builder
 		if err := install(mac, installation{start: true, dryRun: true, out: io.Discard, errOut: &said}); err != nil {
@@ -76,7 +76,7 @@ func TestADryRunSaysWhatAnInstallWouldLeave(t *testing.T) {
 		}
 		return said.String()
 	}
-	if said := dry(); !strings.HasPrefix(said, "To do: peers.json: ") || !strings.Contains(said, "sr box add") || config.Exists(state) {
+	if said := dry(); !strings.HasPrefix(said, "To do: codex/servers.json: ") || !strings.Contains(said, "sr box add") || config.Exists(state) {
 		t.Errorf("a dry run says %q, and config.json is there: %v", said, config.Exists(state))
 	}
 	putFile(t, config.PathIn(state), "{}")
@@ -104,7 +104,8 @@ func bodyOf(t *testing.T, s service) string {
 }
 
 // A second install goes on with what somebody added to the service by hand: on 2026-09-28 one dropped seven settings, and the daemon came
-// back healthy without them. What config.json has now is in the file no more, and what serve does not know any more neither.
+// back healthy without them. A setting that config.json has now stays too, and the address, or the build before runs without them when
+// somebody goes back. What serve does not know any more goes.
 func TestAnInstallKeepsWhatWasAddedByHand(t *testing.T) {
 	useTempSystemdEtc(t)
 	const words = "--openai-compatible one=https://a.example --openai-compatible two=https://b.example --fetch-usage=false --bedrock-gateway-token s3cret-word --transcripts /srv/said --addr 127.0.0.1:4000 --hold-max-bytes 64MiB"
@@ -116,12 +117,12 @@ func TestAnInstallKeepsWhatWasAddedByHand(t *testing.T) {
 	putFile(t, person.unit(), "[Service]\nEnvironment=\"SUBROUTER_IDENTITY_ACCOUNT=me\"\nExecStart=\"/x y/subrouter\" serve "+words+" --sr-switch-interval 0\n")
 	for name, s := range map[string]service{"a Mac": mac, "a person's Linux": person} {
 		body := bodyOf(t, s)
-		for _, want := range []string{"one=https://a.example", "two=https://b.example", "--fetch-usage=false", "/srv/said"} {
+		for _, want := range []string{"one=https://a.example", "two=https://b.example", "--fetch-usage=false", "/srv/said", "SUBROUTER_IDENTITY_ACCOUNT", "--addr", "127.0.0.1:4000"} {
 			if !strings.Contains(body, want) {
 				t.Errorf("%s loses %s:\n%s", name, want, body)
 			}
 		}
-		for _, gone := range []string{"127.0.0.1:4000", "--addr", "64MiB", "IDENTITY", "--sr-switch-interval"} {
+		for _, gone := range []string{"64MiB", "--sr-switch-interval"} {
 			if strings.Contains(body, gone) {
 				t.Errorf("%s goes on with %s:\n%s", name, gone, body)
 			}

@@ -220,35 +220,47 @@ func (s *systemd) refusal() error {
 	return nil
 }
 
-// places are what the unit says, and on a server the environment file that it reads.
+// places are what the unit says with what `systemctl edit` put beside it, and the files that it has its environment from.
 func (s *systemd) places() oldPlaces {
 	was := oldPlaces{env: map[string]string{}, stateDir: s.state}
-	body, err := os.ReadFile(s.unit())
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		was.unread = s.unit()
+	read := func(path string) string {
+		body, err := os.ReadFile(path)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			was.unread = path
+		}
+		return string(body)
 	}
-	var words []string
-	for _, line := range unitLines(string(body)) {
-		switch key, value, _ := strings.Cut(line.text, "="); key {
-		case "Environment":
-			for _, one := range systemdWords(value) {
-				name, value, _ := strings.Cut(one, "=")
-				was.env[name] = value
+	specifiers := strings.NewReplacer("%%", "%%", "%h", s.home) // the one that a person has a use for
+	added, _ := filepath.Glob(s.unit() + ".d/*.conf")
+	var words, files []string
+	for i, path := range append([]string{s.unit()}, added...) {
+		for _, line := range unitLines(read(path)) {
+			switch key, value, _ := strings.Cut(specifiers.Replace(line.text), "="); key {
+			case "Environment":
+				for _, one := range systemdWords(value) {
+					name, value, _ := strings.Cut(one, "=")
+					was.env[name] = value
+				}
+			case "EnvironmentFile":
+				files = append(files, strings.TrimPrefix(value, "-"))
+			case "ExecStart":
+				if words = systemdWords(value); i == 0 { // what stands beside the unit goes on counting there
+					was.words = servesWith(words)
+				}
 			}
-		case "ExecStart":
-			words = systemdWords(value)
+		}
+	}
+	if s.server != nil && !slices.Contains(files, systemdDefaultPath(s.name)) { // an environment file stands without its unit while a server is set up
+		files = append(files, systemdDefaultPath(s.name))
+	}
+	for _, path := range files { // which count more than the unit's own lines
+		for line := range strings.Lines(read(path)) {
+			if name := systemdEnvironmentKey(line); name != "" {
+				was.env[name] = readDefaultValue(path, name)
+			}
 		}
 	}
 	if s.server != nil {
-		defaults, err := os.ReadFile(systemdDefaultPath(s.name))
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			was.unread = systemdDefaultPath(s.name)
-		}
-		for line := range strings.Lines(string(defaults)) {
-			if name := systemdEnvironmentKey(line); name != "" {
-				was.env[name] = readDefaultValue(systemdDefaultPath(s.name), name)
-			}
-		}
 		words = append([]string{"--"}, strings.Fields(was.env["SUBROUTER_EXTRA_ARGS"])...)
 		if addr := was.env["SUBROUTER_ADDR"]; addr != "" {
 			words = append(words, "--addr", addr)
@@ -256,8 +268,9 @@ func (s *systemd) places() oldPlaces {
 		if sessions := was.env["SUBROUTER_SESSIONS"]; sessions != "" {
 			words = append(words, "--sessions", sessions)
 		}
+		was.words = servesWith(words)
 	}
-	was.flags, was.words = flagsIn(words), servesWith(words)
+	was.flags = flagsIn(words)
 	was.stateDir = cmp.Or(was.env["SUBROUTER_STATE_DIR"], was.stateDir)
 	was.cloudConfig = cmp.Or(was.flags["cloud-config"], filepath.Join(s.home, ".config", "subrouter", "cloud.json"))
 	return was
@@ -284,12 +297,12 @@ func (s *systemd) files() ([]serviceFile, error) {
 			words[i] = systemdQuote(word)
 		}
 	}
-	unit, err := s.render(strings.Join(words, " "))
+	unit, err := s.render(strings.Join(words, " "), was.otherAddress())
 	if err != nil {
 		return nil, err
 	}
 	previous, _ := os.ReadFile(s.unit())
-	unit, kept := keepUnitLines(unit, string(previous), was.isMoved, "StartLimitIntervalSec=60", "StartLimitBurst=5", "BindReadOnlyPaths="+systemdQuote(was.cloudConfig),
+	unit, kept := keepUnitLines(unit, string(previous), "StartLimitIntervalSec=60", "StartLimitBurst=5", "BindReadOnlyPaths="+systemdQuote(was.cloudConfig),
 		"ReadWritePaths="+systemdQuote(s.state)+" "+systemdQuote(filepath.Join(s.home, ".config", "subrouter"))+" "+systemdQuote("-"+filepath.Join(s.home, ".codex-accounts")))
 	return []serviceFile{{path: s.unit(), body: unit, mode: 0o600, kept: kept, hides: hides}}, nil
 }
@@ -312,9 +325,9 @@ func unitLines(body string) (lines []unitLine) {
 
 // keepUnitLines is the unit with what somebody added to the one before by hand: a proxy, a limit, another folder. Each such line goes to
 // the end of its section, where it counts beside ours or in place of it. gone are the lines that a build before this one wrote: one that
-// render writes no more has to stand there, or it is taken for a person's and stays for ever. A unit that has all of ours already stays as
-// it is, to the byte.
-func keepUnitLines(rendered, previous string, moved func(name string) bool, gone ...string) (whole string, kept map[string]string) {
+// render writes no more has to stand there, or it is taken for a person's and stays for ever. A setting that config.json has now stays as
+// well: the build before finds it here when somebody goes back. A unit that has all of ours already stays as it is, to the byte.
+func keepUnitLines(rendered, previous string, gone ...string) (whole string, kept map[string]string) {
 	ours, found, asItIs := unitLines(rendered), 0, true
 	kept = map[string]string{}
 	added := map[string]string{}
@@ -331,7 +344,7 @@ func keepUnitLines(rendered, previous string, moved func(name string) bool, gone
 		}
 		if key == "Environment" {
 			words := systemdWords(value)
-			stay := slices.DeleteFunc(slices.Clone(words), func(word string) bool { name, _, _ := strings.Cut(word, "="); return name == "HOME" || moved(name) })
+			stay := slices.DeleteFunc(slices.Clone(words), func(word string) bool { name, _, _ := strings.Cut(word, "="); return name == "HOME" })
 			if len(stay) < len(words) {
 				if asItIs = false; len(stay) == 0 {
 					continue
@@ -407,7 +420,7 @@ SUBROUTER_EXTRA_ARGS=%s
 	if slices.ContainsFunc(slices.Collect(maps.Values(kept)), func(name string) bool { return strings.HasSuffix(name, "_TOKEN") }) {
 		mode = 0o600
 	}
-	unit, err := s.render("--sessions ${SUBROUTER_SESSIONS} $SUBROUTER_TRANSCRIPT_ARGS --sr-switch-interval ${SUBROUTER_SR_SWITCH_INTERVAL} $SUBROUTER_EXTRA_ARGS")
+	unit, err := s.render("--sessions ${SUBROUTER_SESSIONS} $SUBROUTER_TRANSCRIPT_ARGS --sr-switch-interval ${SUBROUTER_SR_SWITCH_INTERVAL} $SUBROUTER_EXTRA_ARGS", "")
 	return []serviceFile{
 		{path: systemdDefaultPath(s.name), body: defaults, mode: noWiderThanExisting(mode, systemdDefaultPath(s.name)), kept: kept, hides: secretsIn(strings.Fields(u.extra))},
 		{path: s.unit(), body: unit, mode: 0o644},
@@ -796,14 +809,16 @@ func systemdWords(line string) (words []string) {
 	return words
 }
 
-func (s *systemd) render(words string) (string, error) {
+// render is the unit. address is what an older one had serve open: this build's supervisor does not read it, and that of a build before
+// opens it when somebody goes back.
+func (s *systemd) render(words, address string) (string, error) {
 	quote := func(value string) string { return value }
 	if s.server == nil {
 		quote = systemdQuote
 	}
 	var out bytes.Buffer
 	err := systemdUnit.Execute(&out, map[string]any{"Name": s.name, "Server": s.server, "Home": quote(s.home), "HomeIs": quote("HOME=" + s.home), "State": quote(s.state), "Program": quote(s.program()),
-		"Control": quote(filepath.Join(s.state, "supervisor.sock")), "Defaults": systemdDefaultPath(s.name), "OldLogins": quote("-" + filepath.Join(s.home, ".codex-accounts")), "Words": words})
+		"Control": quote(filepath.Join(s.state, "supervisor.sock")), "Defaults": systemdDefaultPath(s.name), "Address": address, "OldLogins": quote("-" + filepath.Join(s.home, ".codex-accounts")), "Words": words})
 	return out.String(), err
 }
 
@@ -833,7 +848,7 @@ Environment={{.HomeIs}}
 {{- if .Server}}
 EnvironmentFile=-{{.Defaults}}
 {{- end}}
-ExecStart={{.Program}} supervise --control-socket {{.Control}} --worker-bin {{.Program}} --drain-timeout 7m -- {{.Words}}
+ExecStart={{.Program}} supervise{{with .Address}} --addr {{.}}{{end}} --control-socket {{.Control}} --worker-bin {{.Program}} --drain-timeout 7m -- {{.Words}}
 {{- if .Server}}
 ExecReload={{.Program}} supervise --reload --control-socket {{.Control}} --worker-bin {{.Program}} -- {{.Words}}
 {{- end}}

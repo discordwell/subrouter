@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -39,16 +40,18 @@ var movedTo = map[string]string{
 	"--admin-token": sharedAdmin, "SUBROUTER_ADMIN_TOKEN": sharedAdmin, "SUBROUTER_ADMIN_TOKEN_FILE": sharedAdmin,
 	"--account-import-token": sharedImport, "SUBROUTER_ACCOUNT_IMPORT_TOKEN": sharedImport, "SUBROUTER_ACCOUNT_IMPORT_TOKEN_FILE": sharedImport,
 	"SUBROUTER_IDENTITY_ACCOUNT": "identity", "SUBROUTER_CLAUDE_CODE_VERSION": "claude_code_version", "SUBROUTER_LOG_LEVEL": "log_level",
-	"SUBROUTER_AUTO_RESET": "claim_resets", "SUBROUTER_SELF_START_WEEK": "start_codex_weeks", "GOMEMLIMIT": "memory",
-	serversFile: "boxes", oldSessions: "sessions.json",
+	"SUBROUTER_AUTO_RESET": "claim_resets", "SUBROUTER_SELF_START_WEEK": "start_codex_weeks", "SUBROUTER_FABLE_RESERVATION": "spare_scarce_models", "GOMEMLIMIT": "memory",
+	"SUBROUTER_RESERVED_ACCOUNTS": "accounts.<name>.keep", "SUBROUTER_PIN_ONLY_ACCOUNTS": "accounts.<name>.pinned_only", "SUBROUTER_IDENTITY_ONLY": "accounts.<name>.pinned_only",
+	admissionFile: "turns_per_account", "SUBROUTER_REMOTE_POOLS_FILE": "boxes", "SUBROUTER_REMOTE_POOL": "boxes", serversFile: "boxes", oldSessions: "sessions.json",
 }
 
 // A secret that several callers had becomes an access token with a name, an end and the right that it had.
 const (
 	sharedProxy, sharedAdmin, sharedImport = "shared-proxy", "shared-admin", "shared-import"
 
-	serversFile = "codex/servers.json"
-	oldSessions = "~/.subrouter/sessions.json"
+	admissionFile = "admission.json"
+	serversFile   = "codex/servers.json"
+	oldSessions   = "~/.subrouter/sessions.json"
 )
 
 const (
@@ -56,19 +59,30 @@ const (
 	noGoogle  = "Google allows this login in its own program alone: sr naked agy"
 	fixedNow  = "it goes as it did by default, and nothing sets it any more"
 	theirWait = "how long a turn waits for a busy provider, and when it goes to another account, is no setting any more"
+	noAnswer  = "how long a turn waits for a provider or a box that does not answer is no setting any more"
+	useResets = "sr config set claim_resets true has the daemon use saved resets by itself, Claude's too"
 	itsTrial  = "a new build is on trial with all turns, and the one before comes back by itself"
 )
 
 // movedAway is what a person does about the others.
 var movedAway = map[string]string{
-	"--tailscale-auth":      "it let every machine of the tailnet command this one, and has to name somebody now: sr config set tailscale_access.users <login>",
-	"SUBROUTER_REMOTE_POOL": asABox, "SUBROUTER_REMOTE_POOLS_FILE": asABox, "SUBROUTER_PEER_TAILNET": asABox, "SUBROUTER_SHARED_CLIENTS": asABox, "peers.json": asABox,
-	"SUBROUTER_RESERVED_ACCOUNTS": "sr config set accounts.<name>.keep <share>", "SUBROUTER_PIN_ONLY_ACCOUNTS": "sr config set accounts.<name>.pinned_only true",
+	"--tailscale-auth":                      "it let every machine of the tailnet command this one, and has to name somebody now: sr config set tailscale_access.users <login>",
+	"SUBROUTER_SHARED_CLIENTS":              asABox,
+	"SUBROUTER_CODEX_AUTO_RATE_LIMIT_RESET": useResets,
+	"SUBROUTER_AUTO_RESET_NEAR_EMPTY":       "sr config set claim_under <share> says how much of a limit may be left when a saved reset is used, 0.2 at most",
+	"SUBROUTER_PACED_ALLOWANCE":             "sr config set most_chats_per_account <number>", "SUBROUTER_PACED_SESSION_CEILING": "sr config set most_chats_per_account <number>",
 }
 
 // goneSince is what holds in the place of those that nothing sets any more. Nobody has to do anything about them.
 var goneSince = map[string]string{
-	"admission.json": "sr config shows how many turns run at once on an account",
+	"SUBROUTER_ALLOW_LOOPBACK_PROXY": "no program on this machine is asked for a token",
+	"SUBROUTER_HOLD_DEADLINE":        noAnswer, "--hold-deadline": noAnswer, "SUBROUTER_HOLD_MAX_REQUESTS": noAnswer, "--hold-max-requests": noAnswer, "SUBROUTER_HOLD_MAX_BYTES": noAnswer, "--hold-max-bytes": noAnswer,
+	"SUBROUTER_PEER_DOWN_GRACE": noAnswer, "SUBROUTER_OUTAGE_SPILL_RATE": noAnswer, "SUBROUTER_OUTAGE_SPILL_BURST": noAnswer, "SUBROUTER_STICKY_DNS_MAX_AGE": noAnswer, "SUBROUTER_CLIENT_RETRY_AFTER_MAX": noAnswer,
+	"SUBROUTER_STRANDED_GIVE_UP": "chat_stays_warm says how long a chat waits for its account",
+	"SUBROUTER_RESET_LOADING":    fixedNow, "SUBROUTER_AUTO_RESET_WORTH": fixedNow, "SUBROUTER_RESET_HOLD_PRIORITY": fixedNow, "SUBROUTER_READ_CODEX_RESET_EXPIRY": fixedNow, "SUBROUTER_USAGE_HISTORY": fixedNow,
+	"SUBROUTER_FABLE_SPENT_PREFERENCE": fixedNow, "SUBROUTER_START_UNSTARTED_WEEK": fixedNow, "SUBROUTER_SELF_START_MODEL": fixedNow, "SUBROUTER_PACE_WASTE_THRESHOLD": fixedNow,
+	"SUBROUTER_RELEASE_RESERVE_FINAL_DAY": fixedNow, "SUBROUTER_ENDGAME_MEASURED_INPUTS": fixedNow,
+	"--allow-unauthenticated-admin": "whoever commands this daemon from another machine shows a token",
 	// Upstream's.
 	"--reset-credit-interval": fixedNow, "SUBROUTER_FABLE_CACHE_1H_OFF": fixedNow,
 	"--min-new-session-headroom": "each new chat goes where most of a week would be lost",
@@ -140,7 +154,27 @@ func (o oldPlaces) say() map[string]string {
 			delete(says, "cloud.json")
 		}
 	}
-	for _, name := range []string{"admission.json", "peers.json", serversFile} {
+	if says["SUBROUTER_REMOTE_POOLS_FILE"] != "" {
+		delete(says, "SUBROUTER_REMOTE_POOL")
+	}
+	if says["SUBROUTER_IDENTITY_ACCOUNT"] == "" || !truthy(says["SUBROUTER_IDENTITY_ONLY"]) {
+		delete(says, "SUBROUTER_IDENTITY_ONLY")
+	}
+	if !truthy(says["SUBROUTER_ALLOW_LOOPBACK_PROXY"]) {
+		delete(says, "SUBROUTER_ALLOW_LOOPBACK_PROXY")
+	}
+	const atFailover, nearEmpty = "SUBROUTER_CODEX_AUTO_RATE_LIMIT_RESET", "SUBROUTER_AUTO_RESET_NEAR_EMPTY"
+	claims := truthy(says["SUBROUTER_AUTO_RESET"]) // which turned the other off
+	if claims || !truthy(says[atFailover]) {
+		delete(says, atFailover)
+	}
+	if !claims || says[nearEmpty] != "0" {
+		delete(says, nearEmpty)
+	}
+	if truthy(says["SUBROUTER_PACED_ALLOWANCE"]) {
+		delete(says, "SUBROUTER_PACED_ALLOWANCE")
+	}
+	for _, name := range []string{admissionFile, serversFile} {
 		if exists(filepath.Join(o.stateDir, name)) {
 			says[name] = filepath.Join(o.stateDir, name)
 		}
@@ -211,16 +245,18 @@ func (o oldPlaces) into(settings *config.Settings) (b begun) {
 				b.Gone = append(b.Gone, name+" ("+gone+")")
 			} else if movedTo[name] == "" {
 				b.Left = append(b.Left, name+": "+movedAway[name])
-			} else if err := o.take(settings, &b, name, movedTo[name], says[name]); err != nil {
+			} else if keys, err := o.take(settings, &b, name, movedTo[name], says[name]); err != nil {
 				b.Left = append(b.Left, fmt.Sprintf("%s: %v", name, err))
 			} else {
-				b.Taken = append(b.Taken, movedTo[name]+" from "+name)
+				for _, key := range keys {
+					b.Taken = append(b.Taken, key+" from "+name)
+				}
 			}
 		}
 	}
 	// Who used one secret for several of them has all its rights in an administrator's. Of two rows with one secret the first stays (Keep).
 	slices.SortStableFunc(b.rows, func(one, other accesstoken.Token) int {
-		rank := []accesstoken.Role{accesstoken.RoleAdmin, accesstoken.RoleMembership, accesstoken.RoleImport}
+		rank := []accesstoken.Role{accesstoken.RoleAdmin, accesstoken.RolePeer, accesstoken.RoleImport}
 		return cmp.Compare(slices.Index(rank, one.Role), slices.Index(rank, other.Role))
 	})
 	return b
@@ -284,56 +320,159 @@ func upstreamsUpdaters() (said []string) {
 	return said
 }
 
-// take puts one of them into settings, or into the rows. An error says no value, since that may be a token.
-func (o oldPlaces) take(settings *config.Settings, b *begun, name, key, value string) error {
-	role := map[string]accesstoken.Role{"token": accesstoken.RoleMembership, sharedAdmin: accesstoken.RoleAdmin, sharedImport: accesstoken.RoleImport}[key]
-	if strings.HasSuffix(name, "_FILE") {
+// otherAddress is what serve was told to open, "" for the usual one.
+func (o oldPlaces) otherAddress() string {
+	if o.flags["addr"] == config.DefaultListen {
+		return ""
+	}
+	return o.flags["addr"]
+}
+
+// othersCome reports a daemon that other machines reach.
+func (o oldPlaces) othersCome() bool {
+	return bindAddrRequiresAdminToken(o.flags["addr"]) || o.flags["public-addr"] != ""
+}
+
+// take puts one of them into settings, or into the rows, and says what it is there. An error says no value, since that may be a token.
+func (o oldPlaces) take(settings *config.Settings, b *begun, name, key, value string) (keys []string, err error) {
+	// Who showed the shared token for turns named accounts with it and read the pool's meters, as a box's laptop does.
+	role := map[string]accesstoken.Role{"token": accesstoken.RolePeer, sharedAdmin: accesstoken.RoleAdmin, sharedImport: accesstoken.RoleImport}[key]
+	if strings.HasSuffix(name, "_FILE") && role != "" {
 		secret, err := readSecretFile(value, name)
 		if err != nil { // what it closed stays closed
 			b.rows = append(b.rows, o.nobody(b.At, role))
 			if key != "token" {
-				return fmt.Errorf("%w. In its place: subrouter token mint <name> --role %s", err, role)
+				return nil, fmt.Errorf("%w. In its place: subrouter token mint <name> --role %s", err, role)
 			}
 			settings.Token = config.Secret(rand.Text())
-			return fmt.Errorf("%w. Until it is here, whoever shows it is refused: sr config set token --from <file>", err)
+			return nil, fmt.Errorf("%w. Until it is here, whoever shows it is refused: sr config set token --from <file>", err)
 		}
 		value = secret
 	}
-	if role != "" { // config.json's token is asked of this machine's programs alone, and others showed it too
+	if role != "" && (key != "token" || o.othersCome()) { // config.json's token is asked of this machine's programs alone, and has no end
 		name := key
 		if key == "token" {
 			name = sharedProxy
 		}
 		row := o.tokens().Shared(name, role, value, b.At.Add(defaultTokenExpiry))
 		b.rows, b.Until = append(b.rows, row), row.ExpiresAt.Local().Format("Jan 2")
+		keys = append(keys, name)
+	}
+	next := *settings
+	next.Accounts = maps.Clone(settings.Accounts)
+	set := func(key, value string) error {
+		err := config.Set(&next, key, &value)
+		if err == nil {
+			keys = append(keys, key)
+		}
+		return err
 	}
 	switch key {
 	case sharedAdmin, sharedImport:
-		return nil
+		return keys, nil
+	case "token":
+		if truthy(o.env["SUBROUTER_ALLOW_LOOPBACK_PROXY"]) {
+			return keys, nil
+		}
+		keys = nil
 	case "boxes":
-		var left []string
-		settings.Boxes, left = boxesFrom(value)
+		boxes, left := o.boxesFrom(name, value, settings.Boxes)
 		b.Left = append(b.Left, left...)
-		return nil
+		if !slices.Equal(boxes, settings.Boxes) {
+			keys = []string{key}
+		}
+		settings.Boxes = boxes
+		return keys, nil
 	case "sessions.json": // begin copies it
-		return nil
+		return []string{key}, nil
 	case "public_admin", "claim_resets", "start_codex_weeks": // a word such as shadow was no yes
 		value = fmt.Sprint(truthy(value))
+	case "spare_scarce_models":
+		value = map[bool]string{true: "on", false: "off"}[truthy(value)]
+	case "turns_per_account":
+		left, err := turnsFrom(value, set)
+		if err != nil {
+			return nil, err
+		}
+		if *settings = next; left != "" {
+			b.Left = append(b.Left, name+": "+left)
+		}
+		return keys, nil
+	case "accounts.<name>.keep", "accounts.<name>.pinned_only":
+		var wrong []string
+		if name == "SUBROUTER_IDENTITY_ONLY" {
+			value = o.env["SUBROUTER_IDENTITY_ACCOUNT"]
+		}
+		for account := range strings.SplitSeq(value, ",") {
+			account, share, given := strings.Cut(account, "=")
+			if account = strings.TrimSpace(account); account == "" {
+				continue
+			}
+			to := "true"
+			if strings.HasSuffix(key, ".keep") {
+				if to = "0.05"; given { // what was kept where nobody said how much
+					to = strings.TrimSpace(share)
+				}
+			}
+			if err := set(strings.Replace(key, "<name>", account, 1), to); err != nil {
+				wrong = append(wrong, err.Error())
+			}
+		}
+		*settings = next
+		if len(wrong) > 0 {
+			b.Left = append(b.Left, name+": "+strings.Join(wrong, "; ")+". sr config set "+key+" <value>")
+		}
+		return keys, nil
 	}
-	next := *settings
-	if err := config.Set(&next, key, &value); err != nil {
-		return err
+	if err := set(key, value); err != nil {
+		return nil, err
 	}
 	switch key {
 	case "listen":
 		o.forOthers(b, name, value)
 	case "public_listen":
-		if err := reachable(filepath.Dir(o.sessions()), *settings, next); err != nil && !b.has(accesstoken.RoleMembership) {
-			return fmt.Errorf("%s stays closed. %w. Then: sr config set %s %[1]s", value, err, key)
+		if err := reachable(filepath.Dir(o.sessions()), *settings, next); err != nil && !b.has(accesstoken.RolePeer) {
+			return nil, fmt.Errorf("%s stays closed. %w. Then: sr config set %s %[1]s", value, err, key)
 		}
 	}
 	*settings = next
-	return nil
+	return keys, nil
+}
+
+// turnsFrom sets how many turns run at once by the file that said so until December 2026. A limit there rose by itself up to tune.max,
+// 24 where nobody said another, unless tune.on was false.
+func turnsFrom(path string, set func(key, value string) error) (left string, err error) {
+	var file struct {
+		Limit      int            `json:"limit"`
+		PerModel   map[string]int `json:"per_model"`
+		PerAccount map[string]int `json:"per_account"`
+		Tune       struct {
+			On  *bool `json:"on"`
+			Max int   `json:"max"`
+		} `json:"tune"`
+	}
+	body, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(body, &file) != nil {
+		return "", errors.New("it cannot be read, so the usual number of turns runs at once on an account: sr config set turns_per_account <number>")
+	}
+	most := file.Limit
+	if on := file.Tune.On; (on == nil || *on) && (file.Limit > 0 || file.Tune.Max > 0) {
+		most = max(file.Limit, cmp.Or(file.Tune.Max, 24))
+	}
+	if most > 0 {
+		if err := set("turns_per_account", fmt.Sprint(most)); err != nil {
+			return "", err
+		}
+	}
+	for _, account := range slices.Sorted(maps.Keys(file.PerAccount)) {
+		if err := set("accounts."+strings.TrimSpace(account)+".turns", fmt.Sprint(file.PerAccount[account])); err != nil {
+			return "", err
+		}
+	}
+	if len(file.PerModel) > 0 {
+		left = "no model has a number of its own any more: sr config set turns_per_account <number>, or accounts.<name>.turns"
+	}
+	return left, nil
 }
 
 // nobody is a row that was never good. It says that there was a token of that role, so that nobody gets in for the lack of one.
@@ -356,21 +495,71 @@ func (o oldPlaces) forOthers(b *begun, name, address string) {
 			b.Left = append(b.Left, name+": whoever reached "+address+" could command this daemon, and nobody can now. For an administrator on another machine: subrouter token mint <name> --role admin")
 		}
 	}
-	if counts, _ := known.Summary(); !b.has(accesstoken.RoleMembership) && counts.Active == 0 && !truthy(o.flags["allow-unauthenticated-proxy"]) {
+	if counts, _ := known.Summary(); !b.has(accesstoken.RolePeer) && counts.Active == 0 && !truthy(o.flags["allow-unauthenticated-proxy"]) {
 		b.Left = append(b.Left, name+": whoever reached "+address+" was served, and a caller from another machine shows a token now. For each: subrouter token mint <name> --role membership. To serve everybody there as before: --allow-unauthenticated-proxy")
 	}
 }
 
-// boxesFrom are the servers that sr had on a list of its own. A command goes to one as to a box. For its turns a box needs a token of
-// this machine, which nobody had to have before.
-func boxesFrom(path string) (boxes []config.Box, left []string) {
+// boxesFrom adds to boxes those of one of the old places: a file of peers, a single one, or the servers that sr had on a list of its own.
+func (o oldPlaces) boxesFrom(name, value string, boxes []config.Box) (all []config.Box, left []string) {
+	if name == serversFile {
+		return withServers(value, boxes)
+	}
+	const again = ": sr box add <name> --address <https://host:port> --pin <sha256> --token-file <file|->"
+	key, _ := os.ReadFile(filepath.Join(o.stateDir, "codex", "remote.key"))
+	if len(strings.TrimSpace(string(key))) < 16 {
+		return boxes, []string{name + " was not used, for want of codex/remote.key, and is not now. To use such a box" + again}
+	}
+	type peer struct{ Name, URL, Token, Fingerprint, Allow string }
+	peers := []peer{{"", value, o.env["SUBROUTER_REMOTE_POOL_TOKEN"], o.env["SUBROUTER_REMOTE_POOL_FINGERPRINT"], o.env["SUBROUTER_REMOTE_POOL_ALLOW"]}}
+	if name == "SUBROUTER_REMOTE_POOLS_FILE" {
+		var file struct{ Peers []peer }
+		body, err := os.ReadFile(value)
+		if err != nil || json.Unmarshal(body, &file) != nil { // the decoder's words can quote a token
+			return boxes, []string{name + " names a file that cannot be read, so no turn goes to its boxes" + again}
+		}
+		peers = file.Peers
+	}
+	all = boxes
+	for _, one := range peers {
+		box := config.Box{Name: one.Name, Address: codexProxyRootURL(one.URL), Pin: strings.ToLower(strings.TrimSpace(one.Fingerprint)), Token: config.Secret(strings.TrimSpace(one.Token))}
+		near := box.Name
+		if at, err := url.Parse(box.Address); box.Name == "" && err == nil {
+			box.Name, near = at.Hostname(), at.Host
+		}
+		for entry := range strings.SplitSeq(o.env["SUBROUTER_PEER_TAILNET"], ",") {
+			if to, ip, _ := strings.Cut(entry, "="); strings.EqualFold(strings.TrimSpace(to), near) {
+				box.Near = strings.TrimSpace(ip)
+			}
+		}
+		with := config.Default()
+		with.Boxes = append(slices.Clone(all), box)
+		problems := config.Check(with)
+		switch allow := strings.TrimSpace(one.Allow); {
+		case allow != "" && allow != "*":
+			left = append(left, fmt.Sprintf("%s: %s was for callers from %s alone, and every caller of this daemon would use it now. If that is right%s", name, box.Name, allow, again))
+		case box.Token == "":
+			left = append(left, fmt.Sprintf("%s: %s has no token there, and gets no turn without one. There: subrouter token mint <this machine> --role peer. Then here%s", name, box.Name, again))
+		case len(problems) > 0:
+			left = append(left, fmt.Sprintf("%s: %s is no box yet: %s%s", name, box.Name, strings.Join(problems, "; "), again))
+		default:
+			all = with.Boxes
+		}
+	}
+	return all, left
+}
+
+// withServers adds the servers of sr's own list. A command goes to one as to a box. For its turns a box needs a token of this machine,
+// which nobody had to have before.
+func withServers(path string, boxes []config.Box) (all []config.Box, left []string) {
 	var list struct {
 		Servers []struct{ Name, URL, AdminToken, AccountImportToken, TenantKey, SSHHost string }
 		Default string
 	}
+	all = slices.Clone(boxes)
 	body, err := os.ReadFile(path)
 	if err != nil || json.Unmarshal(body, &list) != nil { // the decoder's words can quote a token
-		return nil, []string{serversFile + " cannot be read, so no box was made of what stands there: sr box add"}
+		return all, []string{serversFile + " cannot be read, so no box was made of what stands there: sr box add"}
 	}
 	for _, server := range list.Servers {
 		address := codexProxyRootURL(server.URL)
@@ -383,17 +572,26 @@ func boxesFrom(path string) (boxes []config.Box, left []string) {
 			continue
 		}
 		box := config.Box{Name: server.Name, Address: address, AdminToken: config.Secret(cmp.Or(strings.TrimSpace(server.AdminToken), strings.TrimSpace(server.AccountImportToken))), SSH: server.SSHHost}
+		if i := slices.IndexFunc(all, func(b config.Box) bool { return strings.EqualFold(b.Name, box.Name) }); i >= 0 {
+			all[i].SSH = box.SSH
+			if all[i].Address != box.Address { // turns go there, and that address takes no shared token for a command
+				left = append(left, fmt.Sprintf("%s is the box that turns go to at %s, which takes commands from a named administrator alone. There: subrouter token mint <this machine> --role admin. Then here: sr box add %s --admin-token-file <file|->", is, redactedURL(all[i].Address), box.Name))
+				continue
+			}
+			all[i].AdminToken = box.AdminToken
+			continue
+		}
 		with := config.Default()
-		if with.Boxes = append(slices.Clone(boxes), box); len(config.Check(with)) > 0 {
+		if with.Boxes = append(slices.Clone(all), box); len(config.Check(with)) > 0 {
 			left = append(left, is+" is no box yet: "+strings.Join(config.Check(with), "; ")+". On Tailscale by its number: sr box add "+server.Name+" --address http://<100.x.y.z:port>")
 			continue
 		}
-		boxes = append(boxes, box)
+		all = with.Boxes
 		if strings.EqualFold(server.Name, list.Default) {
 			left = append(left, is+" served sr codex and sr claude here, and this machine's own daemon does now. It uses that one's accounts too once it has a token there: subrouter token mint <this machine> --role peer, there, and then sr box add "+server.Name+" --token-file <file|->")
 		}
 	}
-	return boxes, left
+	return all, left
 }
 
 // beginSaying is begin for a daemon, which has its log to say it in, and whether it began the file.

@@ -300,17 +300,33 @@ func TestAMachineFromBeforeGoesOnWithWhatItHad(t *testing.T) {
 		names string // what the log says of it
 		lacks string // and what not
 	}{
-		"the last release":             {args: "--addr 127.0.0.1:31415", put: inFile("cloud.json", `{"version":1,"localProxyToken":"s3cret","credentialSource":"local"}`), file: `{"token":"s3cret"}`, rows: "shared-proxy:membership", names: `its\ tokens\ end`},
+		"the last release":             {args: "--addr 127.0.0.1:31415", put: inFile("cloud.json", `{"version":1,"localProxyToken":"s3cret","credentialSource":"local"}`), file: `{"token":"s3cret"}`, lacks: "tokens end"},
+		"its programs without a token": {env: "SUBROUTER_ALLOW_LOOPBACK_PROXY=1 SUBROUTER_PROXY_TOKEN=s3cret", file: `{}`, names: "SUBROUTER_ALLOW_LOOPBACK_PROXY"},
+		"its accounts": {env: "SUBROUTER_RESERVED_ACCOUNTS=a@example.com=0.2,b SUBROUTER_PIN_ONLY_ACCOUNTS=c SUBROUTER_IDENTITY_ONLY=1 SUBROUTER_IDENTITY_ACCOUNT=d",
+			file: `{"identity":"d","accounts":{"a@example.com":{"keep":0.2},"b":{"keep":0.05},"c":{"pinned_only":true},"d":{"pinned_only":true}}}`, lacks: "to do"},
+		"a share that is none": {env: "SUBROUTER_RESERVED_ACCOUNTS=a=7,b=0.2", file: `{"accounts":{"b":{"keep":0.2}}}`, names: "accounts.a.keep"},
+		"its limits":           {put: inFile("admission.json", `{"limit":12,"per_account":{"a":30},"per_model":{"opus":9}}`), file: `{"turns_per_account":24,"accounts":{"a":{"turns":30}}}`, names: `no\ model\ has`},
+		"a limit that stood":   {put: inFile("admission.json", `{"limit":12,"tune":{"on":false}}`), file: `{"turns_per_account":12}`},
+		"resets at a failover": {env: "SUBROUTER_CODEX_AUTO_RATE_LIMIT_RESET=1", file: `{}`, names: `claim_resets\ true`},
+		"resets by themselves": {env: "SUBROUTER_CODEX_AUTO_RATE_LIMIT_RESET=1 SUBROUTER_AUTO_RESET=1", file: `{"claim_resets":true}`, lacks: "to do"},
+		"its boxes": {env: "SUBROUTER_PEER_TAILNET=box=100.64.0.9", put: func(t *testing.T, stateDir string) {
+			putFile(t, filepath.Join(stateDir, "codex", "remote.key"), "sixteen characters")
+			putFile(t, filepath.Join(stateDir, "peers.json"), `{"peers":[{"name":"box","url":"https://203.0.113.5:31416","token":"s3cret","fingerprint":"`+strings.Repeat("0A", 32)+`"},{"name":"few","url":"https://203.0.113.6:31416","token":"s3cret","allow":"127.0.0.1"}]}`)
+			putFile(t, filepath.Join(stateDir, "codex", "servers.json"), `{"servers":[{"name":"box","url":"http://100.64.0.9:31415","adminToken":"s3cret"}]}`)
+			t.Setenv("SUBROUTER_REMOTE_POOLS_FILE", filepath.Join(stateDir, "peers.json"))
+		}, file: `{"boxes":[{"name":"box","address":"https://203.0.113.5:31416","pin":"` + strings.Repeat("0a", 32) + `","near":"100.64.0.9","token":"s3cret"}]}`, names: `few\ was\ for --admin-token-file`},
+		"one box":                      {env: "SUBROUTER_REMOTE_POOL=http://100.64.0.9:31415 SUBROUTER_REMOTE_POOL_TOKEN=s3cret", put: inFile("codex/remote.key", "sixteen characters"), file: `{"boxes":[{"name":"100.64.0.9","address":"http://100.64.0.9:31415","token":"s3cret"}]}`, lacks: "to do"},
+		"a box that was not used":      {env: "SUBROUTER_REMOTE_POOL=http://100.64.0.9:31415 SUBROUTER_REMOTE_POOL_TOKEN=s3cret", file: `{}`, names: "remote.key"},
 		"a token that nobody asks for": {put: inFile("cloud.json", `{"version":1,"localProxyToken":"s3cret"}`)},
 		"another port":                 {args: "--addr 127.0.0.1:4444", file: `{"listen":"127.0.0.1:4444"}`},
 		"others, and an administrator": {args: "--addr 0.0.0.0:4444", env: "SUBROUTER_ADMIN_TOKEN=s3cret", file: `{"listen":"0.0.0.0:4444"}`, rows: "shared-admin:admin", names: `mint\ <name>\ --role\ membership`},
 		"others, and no token at all":  {args: "--addr 0.0.0.0:4444", file: `{"listen":"0.0.0.0:4444"}`, rows: "nobody:admin:revoked", names: `mint\ <name>\ --role\ membership mint\ <name>\ --role\ admin`},
-		"others, and every token":      {args: "--addr 0.0.0.0:4444 --admin-token s3cret-a --account-import-token s3cret-i", env: "SUBROUTER_PROXY_TOKEN=s3cret", file: `{"listen":"0.0.0.0:4444","token":"s3cret"}`, rows: "shared-admin:admin shared-import:import shared-proxy:membership"},
+		"others, and every token":      {args: "--addr 0.0.0.0:4444 --admin-token s3cret-a --account-import-token s3cret-i", env: "SUBROUTER_PROXY_TOKEN=s3cret", file: `{"listen":"0.0.0.0:4444","token":"s3cret"}`, rows: "shared-admin:admin shared-import:import shared-proxy:peer"},
 		"one secret for everything":    {args: "--admin-token s3cret --account-import-token s3cret", env: "SUBROUTER_PROXY_TOKEN=s3cret", file: `{"token":"s3cret"}`, rows: "shared-admin:admin"},
 		"others over Tailscale":        {args: "--addr 0.0.0.0:4444 --tailscale-auth --tailscale-auth-tags tag:ops --tailscale-cli /bin/false", file: `{"listen":"0.0.0.0:4444","tailscale_access":{"tags":["tag:ops"]}}`, rows: "nobody:admin:revoked", lacks: "nobody can now"},
 		"a server of tenants":          {args: "--multi-tenant --addr 0.0.0.0:4444 --admin-token s3cret", env: "SUBROUTER_PROXY_TOKEN=s3cret-p", file: `{"listen":"0.0.0.0:4444"}`},
 		"a public address":             {args: "--public-addr 0.0.0.0:31416", file: `{}`, names: "0.0.0.0:31416 public_listen"},
-		"a token's file":               {env: "SUBROUTER_PROXY_TOKEN_FILE=/nowhere", file: `{"token":"RANDOM"}`, rows: "nobody:membership:revoked", names: `SUBROUTER_PROXY_TOKEN_FILE sr\ config\ set\ token`},
+		"a token's file":               {env: "SUBROUTER_PROXY_TOKEN_FILE=/nowhere", file: `{"token":"RANDOM"}`, rows: "nobody:peer:revoked", names: `SUBROUTER_PROXY_TOKEN_FILE sr\ config\ set\ token`},
 		"who comes over Tailscale":     {args: "--tailscale-auth --tailscale-auth-users me@example.com --tailscale-cli /bin/false", file: `{"tailscale_access":{"users":["me@example.com"]}}`},
 		"everybody over Tailscale":     {env: "SUBROUTER_TAILSCALE_AUTH=1", file: `{}`, names: "tailscale_access.users"},
 		"Tailscale switched off":       {args: "--tailscale-auth=false --tailscale-auth-users me@example.com", file: ``},
@@ -318,7 +334,7 @@ func TestAMachineFromBeforeGoesOnWithWhatItHad(t *testing.T) {
 		"a value that is none":         {env: "GOMEMLIMIT=off", file: `{}`, names: "GOMEMLIMIT"},
 		"servers of before": {put: inFile("codex/servers.json", `{"servers":[{"name":"team","url":"http://100.64.0.9:31415/v1","adminToken":"s3cret"},{"name":"office","url":"http://192.168.1.9:31415"},{"name":"guests","url":"https://router.example.com","tenantKey":"s3cret"}],"default":"team"}`),
 			file: `{"boxes":[{"name":"team","address":"http://100.64.0.9:31415","admin_token":"s3cret"}]}`, names: `team office guests --role\ peer`},
-		"flags of upstream's": {args: "--antigravity-local-credential --unix-socket /tmp/x.sock --min-new-session-headroom 0.2", file: `{"claude_socket":"/tmp/x.sock"}`, names: "--min-new-session-headroom"},
+		"flags of upstream's": {args: "--antigravity-local-credential --unix-socket /tmp/x.sock --min-new-session-headroom 0.2 --hold-max-bytes 64MiB", file: `{"claude_socket":"/tmp/x.sock"}`, names: "--min-new-session-headroom --hold-max-bytes"},
 		"a new machine":       {},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -398,8 +414,8 @@ func TestAFirstFileHasWhatTheServiceSays(t *testing.T) {
 	}
 	const me = "<key>SUBROUTER_IDENTITY_ACCOUNT</key><string>me</string>"
 	for name, c := range map[string]struct {
-		plist, workerConfig, defaults string
-		want                          config.Settings
+		plist, workerConfig, defaults, beside string
+		want                                  config.Settings
 	}{
 		"a variable of a plist":             {plist: plist("", me), want: config.Settings{Identity: "me"}},
 		"an address in a plist":             {plist: plist("<string>--addr</string><string>127.0.0.1:4000</string>", ""), want: config.Settings{Listen: "127.0.0.1:4000"}},
@@ -408,6 +424,7 @@ func TestAFirstFileHasWhatTheServiceSays(t *testing.T) {
 		"a variable of a unit":              {defaults: "SUBROUTER_IDENTITY_ACCOUNT=me\n", want: config.Settings{Identity: "me"}},
 		"a variable that a line below sets": {defaults: "SUBROUTER_IDENTITY_ACCOUNT=\nSUBROUTER_IDENTITY_ACCOUNT=me\n", want: config.Settings{Identity: "me"}},
 		"an address of others in a unit":    {defaults: "SUBROUTER_ADDR=0.0.0.0:31415\nSUBROUTER_ADMIN_TOKEN=\"s3cret\"\n", want: config.Settings{Listen: "0.0.0.0:31415"}},
+		"what systemctl edit has written":   {defaults: "SUBROUTER_ADDR=127.0.0.1:31415\n", beside: "[Service]\nEnvironment=\"SUBROUTER_IDENTITY_ACCOUNT=me\"\n", want: config.Settings{Identity: "me"}},
 		"a flag of a unit":                  {defaults: "SUBROUTER_EXTRA_ARGS=\"--fetch-usage=false --unix-socket /tmp/x.sock\"\n", want: config.Settings{ClaudeSocket: "/tmp/x.sock"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -443,6 +460,7 @@ func TestAFirstFileHasWhatTheServiceSays(t *testing.T) {
 				if c.defaults != "" {
 					stateDir = systemdServiceHome
 					putFile(t, filepath.Join(systemdEtcDir, "default", "subrouter"), c.defaults)
+					putFile(t, serverUnitPath("subrouter", "service")+".d/override.conf", c.beside)
 				} else {
 					putFile(t, filepath.Join(home, "worker-config.json"), c.workerConfig)
 					putFile(t, launchAgentPath(home, defaultDaemonLabel), strings.ReplaceAll(c.plist, "WORKER", filepath.Join(home, "worker-config.json")))

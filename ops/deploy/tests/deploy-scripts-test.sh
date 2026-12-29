@@ -2971,7 +2971,7 @@ fi
 unmoved() { # path: the fake build answers as the real one does (TestADryRunSaysWhatAnInstallWouldLeave)
   { head -3 "$1"; cat <<'EOF'
 if [ "${1:-}" = install-daemon ] && [ ! -e "$HOME/.subrouter/config.json" ]; then
-  echo 'To do: peers.json: another machine is a box now: sr box add' >&2; exit 0
+  echo 'To do: codex/servers.json: office is no box yet: sr box add' >&2; exit 0
 fi
 EOF
     tail -n +4 "$1"; } > "$1.asked"
@@ -2979,10 +2979,10 @@ EOF
 }
 if begin laptop-that-was-not-moved-refused; then
   laptop_setup post post; unmoved "$NEWBIN"; run_laptop
-  expect_rc 1; expect_out "peers.json: another machine is a box now: sr box add"; expect_out "Nothing was changed"
+  expect_rc 1; expect_out "codex/servers.json: office is no box yet: sr box add"; expect_out "Nothing was changed"
   expect_build "$CUR" old; expect_no_log "launchctl (kickstart|bootout|bootstrap)"
   run_laptop -- "$NEWBIN" --check
-  expect_rc 3; expect_out "peers.json: another machine is a box now: sr box add"; expect_no_out "CHECK OK"
+  expect_rc 3; expect_out "codex/servers.json: office is no box yet: sr box add"; expect_no_out "CHECK OK"
   echo '{}' > "$H/.subrouter/config.json"; run_laptop
   expect_rc 0; expect_out "DEPLOY OK"; expect_build "$CUR" new
   finish
@@ -4439,7 +4439,7 @@ fi
 
 if begin act-of-a-machine-that-was-not-moved-refused; then
   act_setup post post; unmoved "$NEWBIN"; run_act
-  expect_rc 1; expect_out "peers.json: another machine is a box now: sr box add"; expect_out "Nothing was changed"; expect_untouched
+  expect_rc 1; expect_out "codex/servers.json: office is no box yet: sr box add"; expect_out "Nothing was changed"; expect_untouched
   finish
 fi
 
