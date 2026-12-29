@@ -296,22 +296,29 @@ func TestAFailedSelfStartCountsAndMovesNothing(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		status int
+		hits   int // what the upstream sees of one send
 		fail   func(d *unstartedCodexDaemon)
 	}{
-		{"500", http.StatusInternalServerError, func(d *unstartedCodexDaemon) {
+		{"500", http.StatusInternalServerError, 1, func(d *unstartedCodexDaemon) {
 			d.answer = func(w http.ResponseWriter, _ *http.Request) {
 				http.Error(w, "upstream broke", http.StatusInternalServerError)
 			}
 		}},
-		{"400", http.StatusBadRequest, func(d *unstartedCodexDaemon) {
+		{"400", http.StatusBadRequest, 1, func(d *unstartedCodexDaemon) {
 			d.answer = func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "bad request", http.StatusBadRequest) }
 		}},
-		{"no model is served any more", http.StatusBadRequest, func(d *unstartedCodexDaemon) {
+		// OpenAI says it in both ways.
+		{"no model is served any more, by the error", http.StatusBadRequest, len(models.Versions(models.ForWeek)), func(d *unstartedCodexDaemon) {
 			d.answer = func(w http.ResponseWriter, _ *http.Request) {
-				http.Error(w, `{"message":"The model is not supported when using Codex with a ChatGPT account."}`, http.StatusBadRequest)
+				http.Error(w, `{"error":{"message":"The model is not supported when using Codex with a ChatGPT account."}}`, http.StatusBadRequest)
 			}
 		}},
-		{"connection refused", 0, func(d *unstartedCodexDaemon) { d.upstream.Close() }},
+		{"no model is served any more, by the detail", http.StatusBadRequest, len(models.Versions(models.ForWeek)), func(d *unstartedCodexDaemon) {
+			d.answer = func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, `{"detail":"The model is not supported when using Codex with a ChatGPT account."}`, http.StatusBadRequest)
+			}
+		}},
+		{"connection refused", 0, 0, func(d *unstartedCodexDaemon) { d.upstream.Close() }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d := newUnstartedCodexDaemon(t, map[string][2]float64{freshAccount: {0, 604800}, midweekAccount: {20, 300000}})
@@ -334,15 +341,8 @@ func TestAFailedSelfStartCountsAndMovesNothing(t *testing.T) {
 			if c.status == 0 && failed[0]["error"] == nil {
 				t.Fatalf("a refused connection logged no error: %v", failed[0])
 			}
-			wantHits := 1
-			switch c.name {
-			case "connection refused":
-				wantHits = 0
-			case "no model is served any more":
-				wantHits = len(models.Versions(models.ForWeek))
-			}
-			if got := len(d.upstreamRequests()) - hitsBefore; got != wantHits {
-				t.Fatalf("the upstream received %d requests for one send, want %d: no retry", got, wantHits)
+			if got := len(d.upstreamRequests()) - hitsBefore; got != c.hits {
+				t.Fatalf("the upstream received %d requests for one send, want %d: no retry", got, c.hits)
 			}
 			if got := d.server.Sessions.All(); !reflect.DeepEqual(got, sessionsBefore) {
 				t.Fatalf("sessions after the failed send %+v, want %+v", got, sessionsBefore)
