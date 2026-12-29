@@ -105,7 +105,7 @@ func TestTheRecordTakesWhatCodexHasRenewed(t *testing.T) {
 	}{
 		"renewed by Codex":      {codex: storedOAuthAccount(name, "codex", time.Now().Add(2*time.Hour)).Auth, taken: true},
 		"nobody can be told":    {codex: storedOAuthAccount(name, "codex", time.Now().Add(2*time.Hour)).Auth, told: untold},
-		"older than the record": {codex: storedOAuthAccount(name, "codex", time.Now().Add(time.Minute)).Auth},
+		"older than the record": {codex: storedOAuthAccount(name, "codex", time.Now().Add(30*time.Minute)).Auth},
 		"of another workspace":  {codex: ownerAuth(name, "user:"+name, "another", "codex-refresh")},
 	} {
 		t.Setenv("CODEX_HOME", t.TempDir())

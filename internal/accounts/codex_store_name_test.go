@@ -126,7 +126,7 @@ func TestAnAccountIsItsUserAndNotItsAddress(t *testing.T) {
 	moved, other := ownerAuth("after@example.com", "user-1", "team", "second"), ownerAuth("before@example.com", "user-2", "team", "third")
 	store := storeWith(t, StoredCodexAccount{Email: "before@example.com", OAuthCredentialOrigin: CodexOAuthOriginIsolatedServerLogin, Auth: first})
 	keys := map[string]bool{}
-	for i, auth := range []CodexAuthFile{first, moved, other, ownerAuth("before@example.com", "user-1", "home", "fourth"), ownerAuth("before@example.com", "user-1", "club", "fifth")} {
+	for i, auth := range []CodexAuthFile{first, moved, other, ownerAuth("before@example.com", "user-1", "home", "fourth"), ownerAuth("before@example.com", "user-1", "club", "fifth"), ownerAuth("before@example.com", "user-3", "home", "sixth")} {
 		if err := WriteActiveCodexAuth(auth); err != nil {
 			t.Fatal(err)
 		}
@@ -142,8 +142,14 @@ func TestAnAccountIsItsUserAndNotItsAddress(t *testing.T) {
 			t.Errorf("after the change of its address the store has %+v", all)
 		}
 	}
-	if all, err := store.List(); err != nil || len(all) != 4 || len(keys) != 4 {
-		t.Errorf("five imports made %v, and the store has %+v (%v)", keys, all, err)
+	all, err := store.List()
+	if err != nil || len(all) != 5 || len(keys) != 5 {
+		t.Errorf("six imports made %v, and the store has %+v (%v)", keys, all, err)
+	}
+	for _, one := range all {
+		if one.AccountID == "" {
+			t.Errorf("OpenAI is not told which workspace a turn of %s is for", one.ID)
+		}
 	}
 	for _, c := range []struct {
 		next CodexAuthFile
