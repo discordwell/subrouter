@@ -752,16 +752,17 @@ func TestWebSocketTracksInflightUntilConnectionCloses(t *testing.T) {
 	}
 }
 
+// A chat that opens its socket on another account moves there once both ends are open. The socket serves it also when the disk
+// is full and the move cannot be written down (TestAFullDiskCostsNoAnswer has the same over HTTP).
 func TestWebSocketCommitsSchedulerRerouteOnlyAfterBothUpgradesSucceed(t *testing.T) {
 	for _, test := range []struct {
-		name         string
-		upgrades     bool
-		breakStore   bool
-		wantCommit   bool
-		wantReadOkay bool
+		name       string
+		upgrades   bool
+		breakStore bool
+		wantCommit bool
 	}{
 		{name: "upstream rejects", upgrades: false},
-		{name: "both upgrades succeed", upgrades: true, wantCommit: true, wantReadOkay: true},
+		{name: "both upgrades succeed", upgrades: true, wantCommit: true},
 		{name: "assignment persistence fails", upgrades: true, breakStore: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -830,12 +831,8 @@ func TestWebSocketCommitsSchedulerRerouteOnlyAfterBothUpgradesSucceed(t *testing
 					t.Fatalf("dial: %v", dialErr)
 				}
 				defer conn.Close()
-				_, _, readErr := conn.ReadMessage()
-				if test.wantReadOkay && readErr != nil {
-					t.Fatalf("read: %v", readErr)
-				}
-				if !test.wantReadOkay && readErr == nil {
-					t.Fatal("websocket remained usable after sticky assignment persistence failed")
+				if _, _, err := conn.ReadMessage(); err != nil {
+					t.Fatalf("read: %v", err)
 				}
 			} else if dialErr == nil {
 				conn.Close()
