@@ -123,49 +123,6 @@ func countEnvKey(env []string, key string) (int, string) {
 	return n, last
 }
 
-// Env slices here are built by hand, never from os.Environ(): the shell that
-// runs these tests may export CLAUDE_CODE_PROMPT_CACHE_TTL itself, and a test
-// that inherits it passes without exercising the helper.
-func TestClaudeCacheTTLLauncherHelper(t *testing.T) {
-	base := []string{"PATH=/usr/bin", "HOME=/nonexistent"}
-	cases := []struct {
-		name     string
-		env      []string
-		settings map[string]any
-		want     int
-		wantVal  string
-	}{
-		{name: "adds exactly one", env: base, want: 1, wantVal: "1h"},
-		{name: "inherited 5m kept", env: append(append([]string(nil), base...), "CLAUDE_CODE_PROMPT_CACHE_TTL=5m"), want: 1, wantVal: "5m"},
-		{name: "inherited empty kept", env: append(append([]string(nil), base...), "CLAUDE_CODE_PROMPT_CACHE_TTL="), want: 1, wantVal: ""},
-		{name: "FORCE env respected", env: append(append([]string(nil), base...), "FORCE_PROMPT_CACHING_5M=1"), want: 0},
-		{name: "promptCacheTtl setting respected", env: base, settings: map[string]any{"promptCacheTtl": "5m"}, want: 0},
-		{name: "settings env TTL respected", env: base, settings: map[string]any{"env": map[string]any{"CLAUDE_CODE_PROMPT_CACHE_TTL": "5m"}}, want: 0},
-		{name: "settings env FORCE respected", env: base, settings: map[string]any{"env": map[string]any{"FORCE_PROMPT_CACHING_5M": "1"}}, want: 0},
-		{name: "subagent key is not a main-thread decision", env: append(append([]string(nil), base...), "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL=5m"), want: 1, wantVal: "1h"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			in := append([]string(nil), tc.env...)
-			got := withClaudeCacheTTL(in, tc.settings)
-			n, val := countEnvKey(got, claudePromptCacheTTLEnv)
-			if n != tc.want || (n > 0 && val != tc.wantVal) {
-				t.Fatalf("%s appears %d time(s) with %q, want %d with %q:\n%s",
-					claudePromptCacheTTLEnv, n, val, tc.want, tc.wantVal, strings.Join(got, "\n"))
-			}
-			if !strings.Contains(strings.Join(tc.env, "\n"), "SUBAGENT") {
-				if n, _ := countEnvKey(got, "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL"); n != 0 {
-					t.Fatalf("the helper set the subagent TTL:\n%s", strings.Join(got, "\n"))
-				}
-			}
-			// Applying it again must not add a second copy.
-			if n2, _ := countEnvKey(withClaudeCacheTTL(got, tc.settings), claudePromptCacheTTLEnv); n2 != n {
-				t.Fatalf("second application changed the count from %d to %d", n, n2)
-			}
-		})
-	}
-}
-
 // claudeTTLEnvCase is one state that a writer or `sr setup` meets. Claude Code
 // applies settings.json "env" over the environment a terminal launch starts
 // with, so a TTL the user exported loses to any value a writer puts in

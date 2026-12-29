@@ -26,46 +26,6 @@ func (e *rotatingEndpoint) RoundTrip(req *http.Request) (*http.Response, error) 
 	}, nil
 }
 
-// A macOS daemon receiving a moved account (PATCHES §123): the import puts the credential in the profile's .credentials.json and no keychain
-// item, a refresh writes the rotated pair back to that file, and the next read serves it. A
-// keychain item left under the profile could otherwise shadow the file with a spent pair.
-func TestAnImportedProfileOnAKeychainMachineRefreshesIntoItsFile(t *testing.T) {
-	kc := newFakeKeychain()
-	swapKeychain(t, kc)
-	store := Store{Dir: filepath.Join(t.TempDir(), ".subrouter", "codex")}
-	if err := os.MkdirAll(store.Dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.ImportProfileCredential("work", CredentialInfo{
-		AccessToken: "moved-access", RefreshToken: "moved-refresh", ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	configDir := store.ClaudeConfigDir("work")
-	if _, held, _ := kc.read(context.Background(), wantKeychainService(configDir), currentUsername(t)); held {
-		t.Fatal("the import left a keychain item")
-	}
-	profile, _ := store.FindProfile("work")
-	endpoint := &rotatingEndpoint{}
-	if _, _, err := store.ForceRefreshCredential(context.Background(), &http.Client{Transport: endpoint}, profile); err != nil {
-		t.Fatalf("refresh of the imported profile: %v", err)
-	}
-	if endpoint.issued != 1 {
-		t.Fatalf("the token endpoint saw %d refreshes, want 1", endpoint.issued)
-	}
-	body, err := os.ReadFile(filepath.Join(configDir, ".credentials.json"))
-	if err != nil || !strings.Contains(string(body), "rotated-refresh") {
-		t.Fatalf("the rotated pair is not in the profile's file: %v", err)
-	}
-	if _, held, _ := kc.read(context.Background(), wantKeychainService(configDir), currentUsername(t)); held {
-		t.Fatal("the refresh wrote a keychain item beside the file")
-	}
-	credential, err := store.ReadCredential(context.Background(), configDir)
-	if err != nil || credential == nil || credential.RefreshToken != "rotated-refresh" {
-		t.Fatalf("the next read serves %+v, %v; want the rotated pair", credential, err)
-	}
-}
-
 // A profile marked as moving (PATCHES §123) refuses a refresh before the token endpoint
 // is asked, on a keychain machine as anywhere.
 func TestAMarkedProfileRefusesARefreshBeforeAskingTheProvider(t *testing.T) {

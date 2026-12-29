@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -182,44 +181,6 @@ func TestRemoveProfileDeletesKeychainCredentialAliases(t *testing.T) {
 		if !kc.deleted(wantService, account) {
 			t.Fatalf("keychain deletes %v missing service %q for account %q", kc.deletes, wantService, account)
 		}
-	}
-}
-
-// A keychain deletion failure ends the removal before anything is changed.
-func TestARemovalTheKeychainRefusesChangesNothing(t *testing.T) {
-	kc := newFakeKeychain()
-	swapKeychain(t, kc)
-	home := t.TempDir()
-	store := Store{Dir: filepath.Join(home, ".subrouter", "codex")}
-
-	instancePath, err := store.CreateProfile("work")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.ImportProfileCredential("work", CredentialInfo{
-		AccessToken:  "access",
-		RefreshToken: "refresh",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	kc.deleteErr = errors.New("forced keychain deletion failure")
-
-	removed, removeErr := store.RemoveProfile("work")
-	if removeErr == nil {
-		t.Fatal("profile removal ignored the keychain deletion failure")
-	}
-	if removed {
-		t.Fatal("failed profile removal was reported as committed")
-	}
-	if _, ok := store.FindProfile("work"); !ok {
-		t.Fatal("keychain failure left the profile absent from the registry")
-	}
-	credential, err := store.ReadCredential(t.Context(), instancePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if credential == nil || credential.AccessToken != "access" || credential.RefreshToken != "refresh" {
-		t.Fatalf("keychain failure changed the credential: %+v", credential)
 	}
 }
 

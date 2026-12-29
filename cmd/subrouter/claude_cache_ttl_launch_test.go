@@ -2,12 +2,16 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/discordwell/subrouter/internal/accounts"
 )
 
 // The 2026-09 upstream merge moved `sr claude`'s routing values out of the
@@ -50,7 +54,7 @@ cp "$settings" "$RECORD_DIR/settings.json"
 
 func launchRecordedProxyClaude(t *testing.T, recordDir, configDir string) (env []string, overlay map[string]string) {
 	t.Helper()
-	runner := srRunner{program: "sr", in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
+	runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
 	if err := runner.runProxyClaude(t.Context(), nil, "http://127.0.0.1:31415/v1", "tok", configDir); err != nil {
 		t.Fatal(err)
 	}
@@ -71,71 +75,58 @@ func launchRecordedProxyClaude(t *testing.T, recordDir, configDir string) (env [
 	return strings.Split(strings.TrimSpace(string(body)), "\n"), doc.Env
 }
 
+// A pooled chat asks for the 1-hour cache, in the environment, which loses to
+// any settings file, and not at all where the person has decided: in the shell,
+// or in the settings.json that this Claude Code reads. Without a profile that is
+// ~/.claude, whatever CLAUDE_CONFIG_DIR says here. The proxy token is not there.
 func TestClaudeCacheTTLReachesTheLaunchedClaude(t *testing.T) {
-	clearClaudeCacheTTLEnv(t)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	recordDir := writeRecordingClaudeCLI(t)
-
-	env, overlay := launchRecordedProxyClaude(t, recordDir, t.TempDir())
-	if overlay["ANTHROPIC_AUTH_TOKEN"] != "tok" {
-		t.Fatalf("calibration: the private settings file does not carry the proxy token: %v", overlay)
-	}
-	if n, val := countEnvKey(env, claudePromptCacheTTLEnv); n != 1 || val != claudeRoutedPromptCacheTTL {
-		t.Fatalf("launched Claude Code saw %s %d time(s) with %q, want once with 1h:\n%s",
-			claudePromptCacheTTLEnv, n, val, strings.Join(env, "\n"))
-	}
-	if n, _ := countEnvKey(env, "ANTHROPIC_AUTH_TOKEN"); n != 0 {
-		t.Fatalf("the proxy token leaked into the child environment:\n%s", strings.Join(env, "\n"))
-	}
-	if _, ok := overlay[claudePromptCacheTTLEnv]; ok {
-		t.Fatalf("the private --settings file carries %s, which outranks the user's settings.json: %v",
-			claudePromptCacheTTLEnv, overlay)
-	}
-
-	decided := t.TempDir()
-	if err := os.WriteFile(filepath.Join(decided, "settings.json"), []byte(`{"promptCacheTtl":"5m"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	env, _ = launchRecordedProxyClaude(t, recordDir, decided)
-	if n, _ := countEnvKey(env, claudePromptCacheTTLEnv); n != 0 {
-		t.Fatalf("profile with promptCacheTtl got the env key, which would override it:\n%s", strings.Join(env, "\n"))
-	}
-}
-
-// Without a profile the child is launched with CLAUDE_CONFIG_DIR stripped (a
-// routing key), so it reads ~/.claude/settings.json, whatever this process's
-// CLAUDE_CONFIG_DIR says. The TTL decision must be read from that same file.
-func TestClaudeCacheTTLProfilelessLaunchReadsTheHomeSettings(t *testing.T) {
-	clearClaudeCacheTTLEnv(t)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	elsewhere := t.TempDir()
-	if err := os.WriteFile(filepath.Join(elsewhere, "settings.json"), []byte(`{"promptCacheTtl":"5m"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("CLAUDE_CONFIG_DIR", elsewhere)
-	environ := []string{"PATH=/usr/bin", "HOME=" + home, "CLAUDE_CONFIG_DIR=" + elsewhere}
-
-	env := proxyClaudeEnvironment(environ, "http://127.0.0.1:31415/v1", "", nil)
-	if n, _ := countEnvKey(env, "CLAUDE_CONFIG_DIR"); n != 0 {
-		t.Fatalf("calibration: the profileless child kept CLAUDE_CONFIG_DIR, so it does not read ~/.claude:\n%s",
-			strings.Join(env, "\n"))
-	}
-	if n, val := countEnvKey(env, claudePromptCacheTTLEnv); n != 1 || val != claudeRoutedPromptCacheTTL {
-		t.Fatalf("~/.claude records no TTL, yet %s appears %d time(s) with %q (the launcher read %s instead):\n%s",
-			claudePromptCacheTTLEnv, n, val, elsewhere, strings.Join(env, "\n"))
-	}
-
-	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, ".claude", "settings.json"), []byte(`{"env":{"FORCE_PROMPT_CACHING_5M":"1"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	env = proxyClaudeEnvironment(environ, "http://127.0.0.1:31415/v1", "", nil)
-	if n, _ := countEnvKey(env, claudePromptCacheTTLEnv); n != 0 {
-		t.Fatalf("~/.claude records a decision, yet the launcher injected the key:\n%s", strings.Join(env, "\n"))
+	const decided = `{"promptCacheTtl":"5m"}`
+	for name, tc := range map[string]struct {
+		profile, elsewhere, home string    // each folder's settings.json; without the first there is no profile
+		shell                    [2]string // a variable
+		want                     []string
+	}{
+		"a profile that says nothing":                  {profile: `{}`, want: []string{claudeRoutedPromptCacheTTL}},
+		"a profile that has decided":                   {profile: decided},
+		"no profile":                                   {elsewhere: decided, want: []string{claudeRoutedPromptCacheTTL}},
+		"no profile, and ~/.claude has decided":        {home: `{"env":{"FORCE_PROMPT_CACHING_5M":"1"}}`},
+		"no profile, and ~/.claude has the variable":   {home: `{"env":{"CLAUDE_CODE_PROMPT_CACHE_TTL":"5m"}}`},
+		"a profile, and ~/.claude has decided":         {profile: `{}`, home: decided},
+		"the shell has decided":                        {profile: `{}`, shell: [2]string{claudePromptCacheTTLEnv, "5m"}, want: []string{"5m"}},
+		"the shell has it empty":                       {profile: `{}`, shell: [2]string{claudePromptCacheTTLEnv, ""}, want: []string{""}},
+		"the shell forces five minutes":                {profile: `{}`, shell: [2]string{claudeForcePromptCaching5mEnv, "1"}},
+		"the shell has decided for subagents, no more": {profile: `{}`, shell: [2]string{"CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL", "5m"}, want: []string{claudeRoutedPromptCacheTTL}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clearClaudeCacheTTLEnv(t)
+			home, elsewhere, profile := sandboxHostConfig(t), t.TempDir(), ""
+			t.Setenv("CLAUDE_CONFIG_DIR", elsewhere)
+			if tc.profile != "" {
+				profile = t.TempDir()
+			}
+			for folder, settings := range map[string]string{profile: tc.profile, elsewhere: tc.elsewhere, filepath.Join(home, ".claude"): tc.home} {
+				if settings != "" {
+					if err := errors.Join(os.MkdirAll(folder, 0o700), os.WriteFile(filepath.Join(folder, "settings.json"), []byte(settings), 0o600)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if tc.shell[0] != "" {
+				t.Setenv(tc.shell[0], tc.shell[1])
+			}
+			env, overlay := launchRecordedProxyClaude(t, writeRecordingClaudeCLI(t), profile)
+			var got []string
+			for _, item := range env {
+				if value, ok := strings.CutPrefix(item, claudePromptCacheTTLEnv+"="); ok {
+					got = append(got, value)
+				}
+			}
+			if _, outranks := overlay[claudePromptCacheTTLEnv]; outranks || !slices.Equal(got, tc.want) {
+				t.Errorf("the environment has %q, --settings has it: %v; want %q and no", got, outranks, tc.want)
+			}
+			if n, _ := countEnvKey(env, "ANTHROPIC_AUTH_TOKEN"); n != 0 || overlay["ANTHROPIC_AUTH_TOKEN"] != "tok" {
+				t.Errorf("the proxy token is in the environment %d times, and %q in --settings", n, overlay["ANTHROPIC_AUTH_TOKEN"])
+			}
+		})
 	}
 }

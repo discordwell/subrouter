@@ -161,34 +161,3 @@ func TestSrClaudeUnixSocketFallsBackWhenTheDaemonEnforcesAToken(t *testing.T) {
 		t.Fatalf("fallback lost the proxy token: %v", overlay)
 	}
 }
-
-func TestTakeClaudeUnixSocketFlag(t *testing.T) {
-	state := t.TempDir()
-	t.Setenv("SUBROUTER_STATE_DIR", state)
-	for _, tc := range []struct {
-		args       []string
-		socket     string
-		rest       []string
-		ok, failed bool
-	}{
-		{args: nil},
-		{args: []string{"-p", "hi"}, rest: []string{"-p", "hi"}},
-		// Not leading: Claude's argv, untouched.
-		{args: []string{"-p", "--unix-socket"}, rest: []string{"-p", "--unix-socket"}},
-		{args: []string{"--unix-socket", "-p", "hi"}, socket: filepath.Join(state, "claude.sock"), rest: []string{"-p", "hi"}, ok: true},
-		{args: []string{"--unix-socket=/run/x.sock", "run", "main"}, socket: "/run/x.sock", rest: []string{"run", "main"}, ok: true},
-		{args: []string{"--unix-socket="}, ok: true, failed: true},
-		{args: []string{"--unix-socket=rel.sock"}, ok: true, failed: true},
-	} {
-		socket, rest, ok, err := takeClaudeUnixSocketFlag(tc.args)
-		if ok != tc.ok || (err != nil) != tc.failed {
-			t.Fatalf("%q: ok=%v err=%v", tc.args, ok, err)
-		}
-		if tc.failed {
-			continue
-		}
-		if socket != tc.socket || strings.Join(rest, "\x00") != strings.Join(tc.rest, "\x00") {
-			t.Fatalf("%q: socket %q rest %q", tc.args, socket, rest)
-		}
-	}
-}

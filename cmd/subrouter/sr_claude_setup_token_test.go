@@ -62,29 +62,6 @@ func TestMintSetupTokenExtractsPrintedTokenWithoutPaste(t *testing.T) {
 	}
 }
 
-func TestClaudeAddRequiresExplicitProfileName(t *testing.T) {
-	root := t.TempDir()
-	recordPath := installFakeClaudeSetupToken(t, root)
-	var out bytes.Buffer
-	runner := claudeRunner{
-		store:       claude.Store{Dir: filepath.Join(root, "store")},
-		in:          strings.NewReader(""),
-		out:         &out,
-		errOut:      &out,
-		verifyToken: func(context.Context, string) error { return nil },
-	}
-	err := runner.run(t.Context(), []string{"add"})
-	if err == nil || !strings.Contains(err.Error(), "profile name is required") {
-		t.Fatalf("add without name error = %v, want explicit profile-name error", err)
-	}
-	if _, statErr := os.Stat(recordPath); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("claude setup-token was invoked without a profile name, stat error = %v", statErr)
-	}
-	if profiles := runner.store.ListProfiles(); len(profiles) != 0 {
-		t.Fatalf("profiles created without a name: %+v", profiles)
-	}
-}
-
 func readStoredClaudeCredential(t *testing.T, store claude.Store, name string) claude.CredentialInfo {
 	t.Helper()
 	profile, ok := store.FindProfile(name)

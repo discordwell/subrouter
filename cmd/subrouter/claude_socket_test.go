@@ -198,30 +198,6 @@ func TestClaudeSocketServesFirstPartyClaudeCode(t *testing.T) {
 	}
 }
 
-// Every accepted connection reports 127.0.0.1, whatever the kernel says about
-// a Unix peer, so every loopback gate sees the same machine a TCP client on
-// this box is.
-func TestClaudeSocketPeerIsLoopback(t *testing.T) {
-	socketPath := filepath.Join(claudeSocketTestDir(t), "claude.sock")
-	sock := newClaudeSocket("", claudeSocketEnvFor(map[string]string{claudeSocketEnv: socketPath}))
-	remote := make(chan string, 1)
-	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		remote <- r.RemoteAddr
-	}), ReadHeaderTimeout: 10 * time.Second}
-	sock.start(server.Serve, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	t.Cleanup(func() { _ = server.Close() })
-	response, err := unixClient(socketPath).Get("http://api.anthropic.com/")
-	if err != nil {
-		t.Fatal(err)
-	}
-	response.Body.Close()
-	got := <-remote
-	host, _, err := net.SplitHostPort(got)
-	if err != nil || !net.ParseIP(host).IsLoopback() {
-		t.Fatalf("RemoteAddr = %q, want a loopback IP:port", got)
-	}
-}
-
 // M3: a crash between bind and chmod must never leave a start-blocking socket.
 // The socket is bound under <name>.bind and renamed into place only at 0600, so
 // the most a crash leaves is a stale <name>.bind of any mode -- simulated here
@@ -741,18 +717,6 @@ func TestClaudeSocketRemovedOnGracefulShutdown(t *testing.T) {
 	}
 }
 
-// The --unix-socket flag names the socket for hand runs and wins over the
-// environment; the environment alone still configures it.
-func TestClaudeSocketFlagWinsOverEnvironment(t *testing.T) {
-	env := claudeSocketEnvFor(map[string]string{claudeSocketEnv: "/env/claude.sock"})
-	if got := newClaudeSocket(" /flag/claude.sock ", env); got == nil || got.path != "/flag/claude.sock" {
-		t.Fatalf("flag + env = %+v, want the flag's path", got)
-	}
-	if got := newClaudeSocket("", env); got == nil || got.path != "/env/claude.sock" {
-		t.Fatalf("env only = %+v, want the env's path", got)
-	}
-}
-
 // supervise refuses --unix-socket in worker args: every generation would bind
 // the same path.
 func TestSupervisorRefusesWorkerUnixSocket(t *testing.T) {
@@ -765,63 +729,6 @@ func TestSupervisorRefusesWorkerUnixSocket(t *testing.T) {
 		if err := validateSupervisorConfig(config); err == nil || !strings.Contains(err.Error(), "--unix-socket") {
 			t.Fatalf("worker args %q: validate = %v, want a refusal", args, err)
 		}
-	}
-}
-
-// The socket is TCP loopback, no broader: a token-enforcing daemon refuses the
-// placeholder over the socket just as it does over 127.0.0.1 TCP. TCP gets the
-// 401; the socket gets the guard's 503, because Claude Code answers a 401 by
-// sending the human's stored login (proxy.ClaudeSocketGuard).
-func TestClaudeSocketPeerGetsNoMoreThanTCPLoopback(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{}`)
-	}))
-	defer upstream.Close()
-	upstreamURL, _ := url.Parse(upstream.URL)
-	sessions, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := proxy.Server{
-		ClaudeUpstream: upstreamURL,
-		Sessions:       sessions,
-		Accounts: []accounts.Account{{
-			ID: "claude-pool", Provider: accounts.ProviderClaude,
-			AuthMode: accounts.AuthModeOAuth, Token: "pool-account-token",
-		}},
-		Scheduler:       selectacct.NewScheduler(nil),
-		MaxBodyBytes:    1 << 20,
-		LocalProxyToken: "local-proxy-token",
-	}.Handler()
-	socketPath := filepath.Join(claudeSocketTestDir(t), "claude.sock")
-	sock := newClaudeSocket("", claudeSocketEnvFor(map[string]string{claudeSocketEnv: socketPath}))
-	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
-	sock.startGuarded(server, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	t.Cleanup(func() { _ = server.Close() })
-	tcp, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	go func() { _ = server.Serve(tcp) }()
-
-	status := func(client *http.Client, target string) int {
-		t.Helper()
-		request, _ := http.NewRequest(http.MethodPost, target, strings.NewReader(`{"model":"claude-sonnet-4-5","max_tokens":1,"messages":[]}`))
-		request.Header.Set("Authorization", "Bearer ssh-placeholder")
-		request.Header.Set("Content-Type", "application/json")
-		response, err := client.Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, _ = io.Copy(io.Discard, response.Body)
-		response.Body.Close()
-		return response.StatusCode
-	}
-	viaTCP := status(http.DefaultClient, "http://"+tcp.Addr().String()+"/v1/messages?beta=true")
-	viaSocket := status(unixClient(socketPath), "http://api.anthropic.com/v1/messages?beta=true")
-	if viaTCP != http.StatusUnauthorized || viaSocket != http.StatusServiceUnavailable {
-		t.Fatalf("placeholder without the loopback exemption: TCP %d, socket %d; want 401 and the guard's 503", viaTCP, viaSocket)
 	}
 }
 

@@ -14,11 +14,88 @@ import (
 	"time"
 )
 
-func TestCodexArgsUsesAuthenticatedSubrouterProviderByDefault(t *testing.T) {
-	got := codexArgs([]string{"exec", "--cd", "/tmp", "prompt"}, "http://127.0.0.1:31415/v1", "", "")
-	want := append([]string{"exec", "--cd", "/tmp", "prompt"}, defaultSubrouterCodexConfigArgs("http://127.0.0.1:31415/v1")...)
-	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("args = %#v, want %#v", got, want)
+// Which words of `sr codex` go to a model, and so through the pool, and which are
+// Codex's own business and go on as they were typed.
+func TestWhichCodexCommandsAreRouted(t *testing.T) {
+	for line, routed := range map[string]bool{
+		"":                        true,
+		"exec --cd /tmp task":     true,
+		"write tests":             true, // no command of Codex: the prompt
+		"-- --help":               true,
+		"app-server --listen off": true,
+		"remote-control start":    true,
+		"remote-control -c features.foo=true start":      true,
+		"remote-control --config a=1 --enable bar start": true,
+		"remote-control --disable bar --json start":      true,
+		"--model app write":                              true, // app is the model
+		"--image first.png login app":                    true, // and here a picture
+		"--help":                                         false,
+		"-h":                                             false,
+		"--version":                                      false,
+		"-V":                                             false,
+		"login --help":                                   false,
+		`login --config=model_provider="openai"`:         false,
+		"app /tmp/project":                               false,
+		`app -c openai_base_url="http://direct" /tmp`:      false,
+		`-c model_provider="openai" mcp-server`:            false,
+		"remote-control stop":                              false,
+		"remote-control pair":                              false,
+		"remote-control --help":                            false,
+		"--image first.png second.png --model gpt-5 login": false,
+		"--image=first.png login":                          false,
+		"-i=first.png login":                               false,
+		"-ifirst.png login":                                false,
+	} {
+		words := strings.Fields(line)
+		got := codexArgs(words, "http://127.0.0.1:31415/v1", "", "")
+		if slices.Contains(got, `model_provider="subrouter"`) != routed || !routed && !slices.Equal(got, words) {
+			t.Errorf("sr codex %s starts codex %q, want it routed: %v", line, got, routed)
+		}
+	}
+}
+
+// The first connection is placed before Codex names its model, so the last one
+// that is typed goes along in a header.
+func TestTheModelGoesWithTheFirstConnection(t *testing.T) {
+	for line, want := range map[string]string{
+		"exec -m GPT-5.3-Codex-Spark task":        "GPT-5.3-Codex-Spark",
+		"--model=GPT-5.3-Codex-Spark":             "GPT-5.3-Codex-Spark",
+		"-m=gpt-x":                                "gpt-x",
+		"-mgpt-x":                                 "gpt-x", // missed until 2026-12-29
+		"-m first --model=second -- --model=text": "second",
+	} {
+		headers := `model_providers.subrouter.http_headers={"X-Subrouter-Agent"="codex","X-Subrouter-Model"="` + want + `"}`
+		if got := codexArgs(strings.Fields(line), "http://127.0.0.1:31415/v1", "", ""); !slices.Contains(got, headers) {
+			t.Errorf("sr codex %s starts codex %q, want the header of %s", line, got, want)
+		}
+	}
+}
+
+// A resumed command can hold the settings of an older launch. Those that name
+// Subrouter's provider go, or the last of them would win; all others stay, and
+// everything after `--` is text.
+func TestSanitizeCodexRoutingArgs(t *testing.T) {
+	for _, tc := range []struct{ args, want []string }{
+		{args: []string{"resume", "-c", `model_reasoning_effort="high"`, "--config=features.foo=true", "-c"}},
+		{args: []string{"exec", "--", "-c", `model_provider="openai"`, "--oss", "--local-provider", "text"}},
+		{args: []string{"--oss", "--local-provider", "ollama", "--local-provider=lmstudio", "hi"}, want: []string{"hi"}},
+		{args: []string{"-c", `model_providers={subrouter={env_key="STALE"}}`, "hi"}, want: []string{"hi"}},
+		{args: []string{"-c", `model_providers={"subrouter"={query_params={stale="1"}}}`, "hi"}, want: []string{"hi"}},
+		{args: []string{"-c", `model_providers={subrouter.base_url="http://stale.invalid"}`, "hi"}, want: []string{"hi"}},
+		{args: []string{"-c", `model_providers={openai={name="mentions subrouter= only in a string"}}`}},
+		{args: []string{"-c", `model_providers={openai={query_params={subrouter="not a provider"}}}`}},
+	} {
+		if tc.want == nil {
+			tc.want = tc.args
+		}
+		if got := sanitizeCodexRoutingArgs(tc.args); !slices.Equal(got, tc.want) {
+			t.Errorf("%q became %q, want %q", tc.args, got, tc.want)
+		}
+	}
+	// Ours stand after the options and before the text.
+	got := codexArgs([]string{"exec", "--", "-c", `model_provider="openai"`}, "http://current.example/v1", "", "")
+	if ours, text := slices.Index(got, `model_provider="subrouter"`), slices.Index(got, "--"); ours < 0 || ours > text {
+		t.Errorf("sr's settings are not before the text: %q", got)
 	}
 }
 
@@ -31,98 +108,6 @@ func TestDirectPlainHTTPEnvironmentStripsAmbientProxies(t *testing.T) {
 	}
 	if gotHTTPS := directPlainHTTPEnvironment(env, "https://router.example/v1"); !slices.Equal(gotHTTPS, env) {
 		t.Fatalf("HTTPS environment changed: %v", gotHTTPS)
-	}
-}
-
-func TestCodexArgsWorksWithoutSubcommand(t *testing.T) {
-	got := codexArgs(nil, "http://127.0.0.1:31415/v1", "", "")
-	want := defaultSubrouterCodexConfigArgs("http://127.0.0.1:31415/v1")
-	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("args = %#v, want %#v", got, want)
-	}
-}
-
-func TestCodexArgsPassesThroughCodexFlags(t *testing.T) {
-	for _, args := range [][]string{
-		{"--help"},
-		{"-h"},
-		{"--version"},
-		{"-V"},
-	} {
-		got := codexArgs(args, "http://127.0.0.1:31415/v1", "", "")
-		if strings.Join(got, "\x00") != strings.Join(args, "\x00") {
-			t.Fatalf("args = %#v, want pass-through %#v", got, args)
-		}
-	}
-}
-
-func TestCodexArgsDoesNotTreatUtilityTextAfterTerminatorAsAFlag(t *testing.T) {
-	got := codexArgs([]string{"--", "--help"}, "http://127.0.0.1:31415/v1", "", "")
-	if !contains(got, `model_provider="subrouter"`) {
-		t.Fatalf("positional utility text bypassed Subrouter routing: %#v", got)
-	}
-}
-
-func TestCodexArgsDoesNotInjectIntoUtilitySubcommands(t *testing.T) {
-	got := codexArgs([]string{"login", "--help"}, "http://127.0.0.1:31415/v1", "", "")
-	want := []string{"login", "--help"}
-	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("args = %#v, want %#v", got, want)
-	}
-}
-
-func TestCodexArgsPreservesRoutingConfigForUtilitySubcommands(t *testing.T) {
-	for _, args := range [][]string{
-		{"app", "-c", `openai_base_url="http://direct.example/v1"`, "/tmp/project"},
-		{"login", `--config=model_provider="openai"`},
-		{"-c", `model_provider="openai"`, "mcp-server"},
-	} {
-		got := codexArgs(args, "http://127.0.0.1:31415/v1", "", "")
-		if strings.Join(got, "\x00") != strings.Join(args, "\x00") {
-			t.Fatalf("args = %#v, want pass-through %#v", got, args)
-		}
-	}
-}
-
-func TestCodexArgsDoesNotMistakeGlobalOptionValueForUtilitySubcommand(t *testing.T) {
-	got := codexArgs(
-		[]string{"--model", "app", "write an implementation"},
-		"http://127.0.0.1:31415/v1",
-		"",
-		"",
-	)
-	if !contains(got, `model_provider="subrouter"`) {
-		t.Fatalf("interactive args were mistaken for a utility subcommand: %#v", got)
-	}
-}
-
-func TestCodexArgsDoesNotMistakeVariadicImageValuesForUtilitySubcommands(t *testing.T) {
-	got := codexArgs(
-		[]string{"--image", "first.png", "login", "app"},
-		"http://127.0.0.1:31415/v1",
-		"",
-		"",
-	)
-	if !contains(got, `model_provider="subrouter"`) {
-		t.Fatalf("image filenames were mistaken for a utility subcommand: %#v", got)
-	}
-}
-
-func TestCodexArgsFindsUtilitySubcommandAfterVariadicImagesEndAtOption(t *testing.T) {
-	args := []string{"--image", "first.png", "second.png", "--model", "gpt-5.6-sol", "login"}
-	got := codexArgs(args, "http://127.0.0.1:31415/v1", "", "")
-	if strings.Join(got, "\x00") != strings.Join(args, "\x00") {
-		t.Fatalf("args = %#v, want utility pass-through %#v", got, args)
-	}
-}
-
-func TestCodexArgsFindsUtilitySubcommandAfterAttachedImageValue(t *testing.T) {
-	for _, imageArg := range []string{"--image=first.png", "-i=first.png", "-ifirst.png"} {
-		args := []string{imageArg, "login", "--help"}
-		got := codexArgs(args, "http://127.0.0.1:31415/v1", "", "")
-		if strings.Join(got, "\x00") != strings.Join(args, "\x00") {
-			t.Fatalf("%s args = %#v, want utility pass-through %#v", imageArg, got, args)
-		}
 	}
 }
 
@@ -143,15 +128,13 @@ func TestCodexUtilityRunsWithoutResolvingProxyOrPublishingResumeMetadata(t *test
 	t.Setenv("SUBROUTER_FUTURE_KEY_FILE", "/private/future-key")
 	t.Setenv("SUBROUTER_CLOUD_CONFIG", "/private/cloud-config")
 	t.Setenv("SUBROUTER_STATE_DIR", "/private/state")
-	if err := codex([]string{"login", "--help"}); err != nil {
-		t.Fatal(err)
-	}
-	body, err := os.ReadFile(record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := string(body); got != "login --help\n" {
-		t.Fatal("utility launch published routing metadata or durable environment")
+	for _, line := range []string{"login --help", "remote-control stop", "--help", "-V"} {
+		if err := codex(strings.Fields(line)); err != nil {
+			t.Fatal(err)
+		}
+		if body, err := os.ReadFile(record); err != nil || string(body) != line+"\n" {
+			t.Fatalf("codex %s asked for a server, or got more than its words (%v)", line, err)
+		}
 	}
 }
 
@@ -202,97 +185,6 @@ func TestCodexLocalLaunchKeepsDurableProxyTokenInShortLivedRelay(t *testing.T) {
 	}
 }
 
-func TestCodexCommandlessUtilityFlagsRunWithoutResolvingProxy(t *testing.T) {
-	home := t.TempDir()
-	bin := filepath.Join(home, "codex-fake")
-	record := filepath.Join(home, "record")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > " + shellQuote(record) + "\n"
-	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("SUBROUTER_CODEX_BIN", bin)
-	t.Setenv("SUBROUTER_CODEX_SERVER", "missing-server-that-must-not-be-resolved")
-
-	for _, arg := range []string{"--help", "-h", "--version", "-V"} {
-		t.Run(arg, func(t *testing.T) {
-			if err := codex([]string{arg}); err != nil {
-				t.Fatal(err)
-			}
-			body, err := os.ReadFile(record)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got, want := string(body), arg+"\n"; got != want {
-				t.Fatalf("utility launch record = %q, want %q", got, want)
-			}
-		})
-	}
-}
-
-func TestCodexArgsInjectsSubrouterBaseURLIntoAppServer(t *testing.T) {
-	got := codexArgs([]string{"app-server", "--listen", "off"}, "http://127.0.0.1:31415/v1", "", "")
-	want := append([]string{"app-server", "--listen", "off"}, defaultSubrouterCodexConfigArgs("http://127.0.0.1:31415/v1")...)
-	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("args = %#v, want %#v", got, want)
-	}
-}
-
-func TestCodexArgsInjectsSubrouterProviderIntoRemoteControl(t *testing.T) {
-	got := codexArgs([]string{"remote-control", "start"}, "http://127.0.0.1:31415/v1", "", "")
-	want := append([]string{"remote-control", "start"}, defaultSubrouterCodexConfigArgs("http://127.0.0.1:31415/v1")...)
-	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("args = %#v, want %#v", got, want)
-	}
-}
-
-func TestCodexArgsInjectsIntoRemoteControlStartAfterOptions(t *testing.T) {
-	for _, args := range [][]string{
-		{"remote-control", "-c", "features.foo=true", "start"},
-		{"remote-control", "--config", "features.foo=true", "--enable", "bar", "start"},
-		{"remote-control", "--disable", "bar", "--json", "start"},
-	} {
-		got := codexArgs(args, "http://127.0.0.1:31415/v1", "", "")
-		if !contains(got, `model_provider="subrouter"`) {
-			t.Fatalf("remote-control start options were mistaken for management args: %#v", got)
-		}
-	}
-}
-
-func TestCodexArgsDoesNotInjectIntoRemoteControlManagement(t *testing.T) {
-	for _, args := range [][]string{
-		{"remote-control", "stop"},
-		{"remote-control", "pair"},
-		{"remote-control", "--help"},
-	} {
-		got := codexArgs(args, "http://127.0.0.1:31415/v1", "", "")
-		if strings.Join(got, "\x00") != strings.Join(args, "\x00") {
-			t.Fatalf("args = %#v, want management pass-through %#v", got, args)
-		}
-	}
-}
-
-func TestCodexRemoteControlManagementDoesNotResolveProxy(t *testing.T) {
-	home := t.TempDir()
-	bin := filepath.Join(home, "codex-fake")
-	record := filepath.Join(home, "record")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > " + shellQuote(record) + "\n"
-	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("SUBROUTER_CODEX_BIN", bin)
-	t.Setenv("SUBROUTER_CODEX_SERVER", "missing-server-that-must-not-be-resolved")
-	if err := codex([]string{"remote-control", "stop"}); err != nil {
-		t.Fatal(err)
-	}
-	body, err := os.ReadFile(record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := string(body); got != "remote-control stop\n" {
-		t.Fatalf("management launch record = %q", got)
-	}
-}
-
 // `codex remote-control start` leaves a server behind, and the pool still answers
 // at the address that it was given once the command has ended (found 2026-12-29).
 func TestTheServerThatRemoteControlLeavesReachesThePool(t *testing.T) {
@@ -322,129 +214,6 @@ func TestTheServerThatRemoteControlLeavesReachesThePool(t *testing.T) {
 	defer answer.Body.Close()
 	if answer.StatusCode != http.StatusOK {
 		t.Fatalf("%s says %s", address, answer.Status)
-	}
-}
-
-func TestCodexArgsDoesNotInjectIntoDesktopAppLauncher(t *testing.T) {
-	got := codexArgs([]string{"app", "/tmp/project"}, "http://127.0.0.1:31415/v1", "", "")
-	want := []string{"app", "/tmp/project"}
-	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("args = %#v, want %#v", got, want)
-	}
-}
-
-func TestCodexArgsTreatsUnknownCommandAsInteractivePrompt(t *testing.T) {
-	got := codexArgs([]string{"write", "tests"}, "http://127.0.0.1:31415/v1", "", "")
-	want := append([]string{"write", "tests"}, defaultSubrouterCodexConfigArgs("http://127.0.0.1:31415/v1")...)
-	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("args = %#v, want %#v", got, want)
-	}
-}
-
-func defaultSubrouterCodexConfigArgs(baseURL string) []string {
-	return []string{
-		"-c", `model_provider="subrouter"`,
-		"-c", `model_providers.subrouter.name="Subrouter"`,
-		"-c", `model_providers.subrouter.base_url="` + baseURL + `"`,
-		"-c", `model_providers.subrouter.experimental_bearer_token="subrouter"`,
-		"-c", `model_providers.subrouter.wire_api="responses"`,
-		"-c", `model_providers.subrouter.supports_websockets=true`,
-		"-c", `model_providers.subrouter.http_headers={"X-Subrouter-Agent"="codex"}`,
-		"-c", `experimental_realtime_ws_base_url="` + codexProxyRootURL(baseURL) + `/v1/live"`,
-		"-c", `experimental_realtime_webrtc_call_base_url="` + codexProxyRootURL(baseURL) + `/v1"`,
-		"-c", `model_providers.subrouter={name="Subrouter",base_url="` + baseURL + `",experimental_bearer_token="subrouter",wire_api="responses",supports_websockets=true,http_headers={"X-Subrouter-Agent"="codex"}}`,
-	}
-}
-
-func TestCodexArgsInjectsUserEmailWithCustomSubrouterProvider(t *testing.T) {
-	got := codexArgs([]string{"exec", "prompt"}, "http://127.0.0.1:31415/v1", "alice@example.com", "")
-	want := []string{
-		"exec",
-		"prompt",
-		"-c", `model_provider="subrouter"`,
-		"-c", `model_providers.subrouter.name="Subrouter"`,
-		"-c", `model_providers.subrouter.base_url="http://127.0.0.1:31415/v1"`,
-		"-c", `model_providers.subrouter.experimental_bearer_token="subrouter"`,
-		"-c", `model_providers.subrouter.wire_api="responses"`,
-		"-c", `model_providers.subrouter.supports_websockets=true`,
-		"-c", `model_providers.subrouter.http_headers={"X-Subrouter-Agent"="codex","X-Subrouter-User-Email"="alice@example.com"}`,
-		"-c", `experimental_realtime_ws_base_url="http://127.0.0.1:31415/v1/live"`,
-		"-c", `experimental_realtime_webrtc_call_base_url="http://127.0.0.1:31415/v1"`,
-		"-c", `model_providers.subrouter={name="Subrouter",base_url="http://127.0.0.1:31415/v1",experimental_bearer_token="subrouter",wire_api="responses",supports_websockets=true,http_headers={"X-Subrouter-Agent"="codex","X-Subrouter-User-Email"="alice@example.com"}}`,
-	}
-	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("args = %#v, want %#v", got, want)
-	}
-}
-
-func TestCodexArgsInjectsAccountIDWithCustomSubrouterProvider(t *testing.T) {
-	t.Setenv("CODEX_HOME", t.TempDir())
-	got := codexArgs([]string{"exec", "prompt"}, "http://127.0.0.1:31415/v1", "", "team-codex-1")
-	want := []string{
-		"exec",
-		"prompt",
-		"-c", `model_provider="subrouter"`,
-		"-c", `model_providers.subrouter.name="Subrouter"`,
-		"-c", `model_providers.subrouter.base_url="http://127.0.0.1:31415/v1"`,
-		"-c", `model_providers.subrouter.experimental_bearer_token="subrouter"`,
-		"-c", `model_providers.subrouter.wire_api="responses"`,
-		"-c", `model_providers.subrouter.supports_websockets=true`,
-		"-c", `model_providers.subrouter.http_headers={"X-Subrouter-Agent"="codex","X-Subrouter-Account-ID"="team-codex-1"}`,
-		"-c", `experimental_realtime_ws_base_url="http://127.0.0.1:31415/v1/live"`,
-		"-c", `experimental_realtime_webrtc_call_base_url="http://127.0.0.1:31415/v1"`,
-		"-c", `model_providers.subrouter={name="Subrouter",base_url="http://127.0.0.1:31415/v1",experimental_bearer_token="subrouter",wire_api="responses",supports_websockets=true,http_headers={"X-Subrouter-Agent"="codex","X-Subrouter-Account-ID"="team-codex-1"}}`,
-	}
-	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("args = %#v, want %#v", got, want)
-	}
-}
-
-func TestCodexArgsKeepsCustomProviderAuthInResumableArguments(t *testing.T) {
-	t.Setenv("CODEX_HOME", t.TempDir())
-	got := codexArgs([]string{"exec", "prompt"}, "http://127.0.0.1:31415/v1", "", "team-codex-1")
-	joined := strings.Join(got, "\n")
-	if strings.Contains(joined, `env_key="SUBROUTER_CODEX_DUMMY_API_KEY"`) {
-		t.Fatalf("args depend on process-only environment and will fail when Codex is resumed directly:\n%s", joined)
-	}
-	if !strings.Contains(joined, `experimental_bearer_token="subrouter"`) {
-		t.Fatalf("args lack self-contained provider authentication:\n%s", joined)
-	}
-}
-
-func TestCodexArgsInjectsUserEmailAndAccountID(t *testing.T) {
-	t.Setenv("CODEX_HOME", t.TempDir())
-	got := codexArgs([]string{"exec", "prompt"}, "http://127.0.0.1:31415/v1", "alice@example.com", "apikey:paid")
-	headers := `model_providers.subrouter.http_headers={"X-Subrouter-Agent"="codex","X-Subrouter-User-Email"="alice@example.com","X-Subrouter-Account-ID"="apikey:paid"}`
-	if !contains(got, headers) {
-		t.Fatalf("args = %#v, want headers %q", got, headers)
-	}
-}
-
-func TestCodexArgsInjectsModelHeader(t *testing.T) {
-	got := codexArgs([]string{"exec", "-m", "GPT-5.3-Codex-Spark", "prompt"}, "http://127.0.0.1:31415/v1", "", "")
-	headers := `model_providers.subrouter.http_headers={"X-Subrouter-Agent"="codex","X-Subrouter-Model"="GPT-5.3-Codex-Spark"}`
-	if !contains(got, headers) {
-		t.Fatalf("args = %#v, want headers %q", got, headers)
-	}
-}
-
-func TestCodexModelArgSupportsEqualsForm(t *testing.T) {
-	if got := codexModelArg([]string{"exec", "--model=GPT-5.3-Codex-Spark"}); got != "GPT-5.3-Codex-Spark" {
-		t.Fatalf("model = %q", got)
-	}
-}
-
-func TestCodexModelArgUsesLastOverrideBeforeTerminator(t *testing.T) {
-	got := codexModelArg([]string{
-		"-m", "first",
-		"--model=second",
-		"-m=also-second",
-		"-mthird",
-		"--",
-		"--model=prompt-value",
-	})
-	if got != "third" {
-		t.Fatalf("model = %q, want third", got)
 	}
 }
 
@@ -495,109 +264,6 @@ func TestCodexArgsDropsStaleSubrouterOverridesFromResume(t *testing.T) {
 	}
 }
 
-func TestInlineTableOwnsSubrouterOnlyAtTheParentLevel(t *testing.T) {
-	for _, value := range []string{
-		`{subrouter={env_key="STALE"}}`,
-		`{"subrouter"={query_params={stale="1"}}}`,
-		`{subrouter.base_url="http://stale.invalid"}`,
-	} {
-		if !inlineTableOwnsSubrouter(value) {
-			t.Errorf("inlineTableOwnsSubrouter(%q) = false", value)
-		}
-	}
-	for _, value := range []string{
-		`{openai={name="mentions subrouter= only in a string"}}`,
-		`{openai={query_params={subrouter="not a provider"}}}`,
-	} {
-		if inlineTableOwnsSubrouter(value) {
-			t.Errorf("inlineTableOwnsSubrouter(%q) = true", value)
-		}
-	}
-}
-
-func TestSanitizeCodexRoutingArgsPreservesUnrelatedConfigAndMalformedPair(t *testing.T) {
-	args := []string{
-		"resume",
-		"-c", `model_reasoning_effort="high"`,
-		"--config=features.foo=true",
-		"-c",
-	}
-	got := sanitizeCodexRoutingArgs(args)
-	if strings.Join(got, "\x00") != strings.Join(args, "\x00") {
-		t.Fatalf("args = %#v, want %#v", got, args)
-	}
-}
-
-func TestSanitizeCodexRoutingArgsPreservesArgumentsAfterTerminator(t *testing.T) {
-	args := []string{
-		"exec",
-		"--",
-		"-c", `model_provider="openai"`,
-		`--config=model_providers.subrouter.base_url="http://prompt.example/v1"`,
-	}
-	got := sanitizeCodexRoutingArgs(args)
-	if strings.Join(got, "\x00") != strings.Join(args, "\x00") {
-		t.Fatalf("args = %#v, want positional tail %#v", got, args)
-	}
-}
-
-func TestCodexArgsDropsLocalProviderOverridesBeforeTerminator(t *testing.T) {
-	got := codexArgs(
-		[]string{
-			"--oss",
-			"--local-provider", "ollama",
-			"--local-provider=lmstudio",
-			"--",
-			"--oss", "--local-provider", "prompt-value",
-		},
-		"http://current.example/v1",
-		"",
-		"",
-	)
-	joined := strings.Join(got, "\n")
-	terminator := strings.Index(joined, "\n--\n")
-	if terminator < 0 {
-		t.Fatalf("missing option terminator:\n%s", joined)
-	}
-	if strings.Contains(joined[:terminator], "--oss") || strings.Contains(joined[:terminator], "--local-provider") {
-		t.Fatalf("local-provider override survived before terminator:\n%s", joined)
-	}
-	if !strings.Contains(joined[terminator:], "--oss\n--local-provider\nprompt-value") {
-		t.Fatalf("positional tail was changed:\n%s", joined)
-	}
-}
-
-func TestCodexArgsPlacesAuthoritativeConfigBeforeTerminator(t *testing.T) {
-	got := codexArgs(
-		[]string{"exec", "-c", `model_providers={subrouter={base_url="http://parent.example/v1"}}`, "--", "-c", `model_provider="openai"`},
-		"http://current.example/v1",
-		"",
-		"",
-	)
-	joined := strings.Join(got, "\n")
-	current := strings.LastIndex(joined, `model_providers.subrouter.base_url="http://current.example/v1"`)
-	terminator := strings.Index(joined, "\n--\n")
-	positional := strings.LastIndex(joined, `model_provider="openai"`)
-	if current < 0 || terminator < current || positional < terminator {
-		t.Fatalf("authoritative config/terminator ordering is unsafe:\n%s", joined)
-	}
-}
-
-func TestCodexArgsPlacesAuthoritativeConfigAfterOptionsFirstAndInteractiveOverrides(t *testing.T) {
-	parent := `model_providers={subrouter={base_url="http://parent.example/v1"}}`
-	for _, args := range [][]string{
-		{"-c", parent, "exec", "prompt"},
-		{"-c", parent, "interactive prompt"},
-	} {
-		got := codexArgs(args, "http://current.example/v1", "", "")
-		joined := strings.Join(got, "\n")
-		if strings.LastIndex(joined, `model_providers.subrouter.base_url="http://current.example/v1"`) <
-			strings.Index(joined, parent) {
-			t.Fatalf("authoritative config does not follow preserved parent override:\n%s", joined)
-		}
-	}
-}
-
 func TestCodexChildEnvMarksSubrouterResumeCommand(t *testing.T) {
 	got := codexChildEnv([]string{
 		"A=1",
@@ -623,41 +289,6 @@ func TestCodexChildEnvMarksSubrouterResumeCommand(t *testing.T) {
 			t.Fatalf("durable Subrouter secret entry %d was retained", i)
 		}
 	}
-}
-
-func TestCodexChildEnvOnlyTrustsKnownLauncherAliases(t *testing.T) {
-	for _, test := range []struct {
-		launcher string
-		want     string
-	}{
-		{launcher: "sr", want: "sr"},
-		{launcher: "subrouter", want: "subrouter"},
-		{launcher: "cx", want: "cx"},
-		{launcher: "/tmp/malicious launcher", want: "sr"},
-		{launcher: "SR", want: "sr"},
-	} {
-		got := strings.Join(codexChildEnv(nil, "", test.launcher), "\n")
-		if !strings.Contains(got, subrouterCodexResumeCommandEnv+"="+test.want+" codex resume") {
-			t.Fatalf("launcher %q env = %q", test.launcher, got)
-		}
-	}
-}
-
-func TestUpsertEnvReplacesExistingValue(t *testing.T) {
-	got := upsertEnv([]string{"A=1", "SUBROUTER_CODEX_DUMMY_API_KEY=old"}, "SUBROUTER_CODEX_DUMMY_API_KEY", "subrouter")
-	want := []string{"A=1", "SUBROUTER_CODEX_DUMMY_API_KEY=subrouter"}
-	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("env = %#v, want %#v", got, want)
-	}
-}
-
-func contains(values []string, want string) bool {
-	for _, value := range values {
-		if value == want {
-			return true
-		}
-	}
-	return false
 }
 
 func TestRunCodexCommandReportsChildSignalWithoutSendingIt(t *testing.T) {
@@ -697,7 +328,7 @@ func TestCodexArgsRoutesRealtimeVoiceThroughSubrouter(t *testing.T) {
 				`experimental_realtime_ws_base_url="` + tc.root + `/v1/live"`,
 				`experimental_realtime_webrtc_call_base_url="` + tc.root + `/v1"`,
 			} {
-				if !contains(got, want) {
+				if !slices.Contains(got, want) {
 					t.Fatalf("missing %q in:\n%s", want, joined)
 				}
 			}

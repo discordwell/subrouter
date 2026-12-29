@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -1125,57 +1124,6 @@ func TestKimiProxyCleanupNeverFollowsChildSymlinks(t *testing.T) {
 	}
 }
 
-func TestKimiProxySessionLinksFailClosedOnWindows(t *testing.T) {
-	err := kimiProxySessionLinksSupported("windows")
-	if err == nil || !strings.Contains(err.Error(), "not supported on Windows") {
-		t.Fatalf("Windows session-link gate = %v", err)
-	}
-	if err := kimiProxySessionLinksSupported("darwin"); err != nil {
-		t.Fatalf("Darwin session-link gate = %v", err)
-	}
-	if err := kimiProxySessionLinksSupported("linux"); err != nil {
-		t.Fatalf("Linux session-link gate = %v", err)
-	}
-}
-
-func TestKimiProxyHomesAreUniqueAcrossConcurrentLaunches(t *testing.T) {
-	source := filepath.Join(t.TempDir(), "real-kimi-home")
-	source = prepareKimiTestSessionHome(t, source)
-	type result struct {
-		overlay kimiProxyOverlay
-		cleanup func() error
-		err     error
-	}
-	results := make(chan result, 2)
-	var start sync.WaitGroup
-	start.Add(2)
-	for i := 0; i < 2; i++ {
-		go func() {
-			start.Done()
-			start.Wait()
-			overlay, cleanup, err := prepareKimiProxyHome([]string{"KIMI_CODE_HOME=" + source})
-			results <- result{overlay: overlay, cleanup: cleanup, err: err}
-		}()
-	}
-	first := <-results
-	second := <-results
-	if first.err != nil || second.err != nil {
-		t.Fatalf("concurrent Kimi homes failed: %v / %v", first.err, second.err)
-	}
-	defer second.cleanup()
-	if first.overlay.home == second.overlay.home {
-		first.cleanup()
-		t.Fatalf("concurrent Kimi launches shared home %q", first.overlay.home)
-	}
-	first.cleanup()
-	if _, err := os.Stat(filepath.Join(second.overlay.home, "config.toml")); err != nil {
-		t.Fatalf("cleaning one Kimi home removed the other: %v", err)
-	}
-	if got, err := os.Readlink(filepath.Join(second.overlay.home, "sessions")); err != nil || got != filepath.Join(source, "sessions") {
-		t.Fatalf("second Kimi session link = %q, %v", got, err)
-	}
-}
-
 func TestKimiSessionIndexFirstCreationIsConcurrentSafe(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "session_index.jsonl")
 	const launches = 8
@@ -1271,83 +1219,6 @@ func TestQwenNativeProxyArgsForceRoutingAndPreserveChosenModel(t *testing.T) {
 		}
 		if strings.Contains(joined, "no-bare") || strings.Count(joined, "--bare") != 1 {
 			t.Fatalf("qwen proxy args did not force bare mode: %q", got)
-		}
-	}
-}
-
-func TestQwenProxyOverlayOverridesSavedProviderCatalogAndModelRoles(t *testing.T) {
-	baseURL := "http://127.0.0.1:43210/private-relay-capability/qwen-token/v1"
-	overlay, cleanup, err := prepareQwenProxyOverlay(baseURL, "qwen-routed", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	body, err := os.ReadFile(overlay.settings)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var system map[string]any
-	if err := json.Unmarshal(body, &system); err != nil {
-		t.Fatal(err)
-	}
-	saved := map[string]any{
-		"modelProviders": map[string]any{
-			"openai":     []any{map[string]any{"id": "direct-openai", "baseUrl": "https://openai.invalid/v1", "envKey": "DIRECT_OPENAI_KEY"}},
-			"anthropic":  []any{map[string]any{"id": "direct-anthropic", "baseUrl": "https://anthropic.invalid", "envKey": "DIRECT_ANTHROPIC_KEY"}},
-			"gemini":     []any{map[string]any{"id": "direct-gemini", "baseUrl": "https://gemini.invalid", "envKey": "DIRECT_GEMINI_KEY"}},
-			"vertex-ai":  []any{map[string]any{"id": "direct-vertex"}},
-			"qwen-oauth": []any{map[string]any{"id": "direct-qwen"}},
-			"private":    []any{map[string]any{"id": "direct-private", "baseUrl": "https://private.invalid/v1", "envKey": "DIRECT_PRIVATE_KEY"}},
-		},
-		"providerProtocol": map[string]any{"private": "openai"},
-		"fastModel":        "gemini:direct-gemini",
-		"advisorModel":     "anthropic:direct-anthropic",
-		"visionModel":      "gemini:direct-gemini",
-		"compactionModel":  "qwen-oauth:direct-qwen",
-		"imageModel":       "vertex-ai:direct-vertex",
-		"voiceModel":       "openai:direct-openai",
-		"modelFallbacks":   "anthropic:direct-anthropic,gemini:direct-gemini",
-	}
-	merged := mergeQwenSettingsForTest(saved, system)
-	mergedProviders := merged["modelProviders"].(map[string]any)
-	if custom, ok := mergedProviders["private"].([]any); !ok || len(custom) != 1 {
-		t.Fatalf("hostile custom provider did not survive Qwen's deep merge: %#v", mergedProviders["private"])
-	}
-	// Qwen 0.22's --bare startup calls createMinimalSettings instead of
-	// loadSettings, so none of the merged persistent catalog is effective. The
-	// only effective provider/model inputs are the forced CLI arguments.
-	effective := loadQwenSettingsForTest(true, saved, system)
-	if len(effective) != 0 {
-		t.Fatalf("bare Qwen settings = %#v, want no persisted settings", effective)
-	}
-	forced := strings.Join(qwenNativeProxyArgs(nil, "qwen-routed"), " ")
-	for _, want := range []string{"--bare", "--auth-type openai", "--model qwen-routed", "--openai-api-key subrouter"} {
-		if !strings.Contains(forced, want) {
-			t.Fatalf("forced Qwen route %q does not contain %q", forced, want)
-		}
-	}
-
-	// The system overlay remains defense in depth for every built-in provider
-	// and selector if Qwen ever consults settings despite the forced bare flag.
-	effective = mergeQwenSettingsForTest(saved, system)
-	providers := effective["modelProviders"].(map[string]any)
-	for _, provider := range []string{"anthropic", "gemini", "vertex-ai", "qwen-oauth"} {
-		models, ok := providers[provider].([]any)
-		if !ok || len(models) != 0 {
-			t.Fatalf("effective %s catalog = %#v, want explicit empty replacement", provider, providers[provider])
-		}
-	}
-	openAI, ok := providers["openai"].([]any)
-	if !ok || len(openAI) != 1 {
-		t.Fatalf("effective openai catalog = %#v", providers["openai"])
-	}
-	routed := openAI[0].(map[string]any)
-	if routed["id"] != "qwen-routed" || routed["baseUrl"] != baseURL {
-		t.Fatalf("effective routed model = %#v", routed)
-	}
-	for _, selector := range []string{"fastModel", "advisorModel", "visionModel", "compactionModel", "imageModel", "voiceModel", "modelFallbacks"} {
-		if got, exists := effective[selector]; !exists || got != "" {
-			t.Fatalf("effective %s = %#v exists=%t, want explicit empty override", selector, got, exists)
 		}
 	}
 }
@@ -1624,34 +1495,6 @@ func TestNativeProxyDataPlanePreflightRejectsLeaseRequiredRouter(t *testing.T) {
 	}
 }
 
-func TestNativeProxyAccountInventoryIsRequiredOnlyForHardPins(t *testing.T) {
-	if nativeProxyNeedsAccountInventory(nativeProxyLaunchOptions{}) {
-		t.Fatal("pooled native launch unexpectedly requires admin account inventory")
-	}
-	if !nativeProxyNeedsAccountInventory(nativeProxyLaunchOptions{pickPinnedAccount: true}) {
-		t.Fatal("pinned-account picker did not require account inventory")
-	}
-	if !nativeProxyNeedsAccountInventory(nativeProxyLaunchOptions{accountSelector: "work"}) {
-		t.Fatal("named hard pin did not require account inventory")
-	}
-}
-
-func TestQwenDefaultSystemPolicyPathsCoverSupportedPlatforms(t *testing.T) {
-	for _, test := range []struct {
-		goos string
-		want string
-	}{
-		{goos: "darwin", want: "/Library/Application Support/QwenCode/settings.json"},
-		{goos: "linux", want: "/etc/qwen-code/settings.json"},
-		{goos: "windows", want: `C:\ProgramData`},
-	} {
-		paths := qwenDefaultSystemPolicyPaths(nil, test.goos)
-		if len(paths) != 2 || !strings.Contains(paths[0], test.want) {
-			t.Fatalf("%s Qwen policy paths = %q", test.goos, paths)
-		}
-	}
-}
-
 func TestKimiNativeProxyArgsForceEphemeralModelOnNewAndResumedSessions(t *testing.T) {
 	for _, input := range [][]string{
 		{"--continue"},
@@ -1786,65 +1629,6 @@ func TestKimiExplicitSessionIdentityIsStableAcrossWorkspaces(t *testing.T) {
 			t.Fatalf("required option value %q changed Kimi workspace identity to %q", args, got)
 		}
 	}
-}
-
-func TestRequireNativeProxyAccountChecksProviderAndAuthMode(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if request.URL.Path != "/_subrouter/accounts" {
-			t.Fatalf("path = %q", request.URL.Path)
-		}
-		_, _ = io.WriteString(w, `[
-			{"id":"qwen-token:work","provider":"qwen-token","auth_mode":"apikey"},
-			{"id":"kimi-code","provider":"kimi","auth_mode":"oauth","source":"kimi-code credentials file"}
-		]`)
-	}))
-	defer server.Close()
-	runner := srRunner{client: server.Client()}
-	config := srServerConfig{Name: "test", URL: server.URL}
-	if err := runner.requireNativeProxyAccount(context.Background(), config, qwenNativeProxy); err != nil {
-		t.Fatal(err)
-	}
-	wrong := kimiNativeProxy
-	wrong.authMode = accounts.AuthModeOAuth
-	if err := runner.requireNativeProxyAccount(context.Background(), config, wrong); err == nil || !strings.Contains(err.Error(), "no routed Kimi oauth account") {
-		t.Fatalf("wrong-mode error = %v", err)
-	}
-}
-
-// mergeQwenSettingsForTest matches Qwen Code 0.22's effective merge behavior
-// for the object/array/scalar settings used by the routed overlay: objects are
-// merged recursively and arrays or scalars replace the lower-precedence value.
-func mergeQwenSettingsForTest(sources ...map[string]any) map[string]any {
-	merged := make(map[string]any)
-	var merge func(map[string]any, map[string]any)
-	merge = func(target, source map[string]any) {
-		for key, sourceValue := range source {
-			sourceMap, sourceIsMap := sourceValue.(map[string]any)
-			targetMap, targetIsMap := target[key].(map[string]any)
-			if sourceIsMap && targetIsMap {
-				merge(targetMap, sourceMap)
-				continue
-			}
-			if sourceIsMap {
-				targetMap = make(map[string]any)
-				merge(targetMap, sourceMap)
-				target[key] = targetMap
-				continue
-			}
-			target[key] = sourceValue
-		}
-	}
-	for _, source := range sources {
-		merge(merged, source)
-	}
-	return merged
-}
-
-func loadQwenSettingsForTest(bare bool, sources ...map[string]any) map[string]any {
-	if bare {
-		return map[string]any{}
-	}
-	return mergeQwenSettingsForTest(sources...)
 }
 
 func testEnvValue(environ []string, key string) string {

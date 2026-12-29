@@ -33,11 +33,6 @@ func (r srRunner) requireNativeProxyDataPlane(ctx context.Context, root, proxyTo
 	return r.requireNativeProxyDataPlaneWithClient(ctx, root, proxyToken, client)
 }
 
-func (r srRunner) requireNativeProxyAccount(ctx context.Context, server srServerConfig, spec nativeProxySpec) error {
-	_, err := r.nativeProxyAccounts(ctx, server, spec)
-	return err
-}
-
 func startNativeProxyRelay(targetRoot string, spec nativeProxySpec, sessionID, proxyToken, forcedAccountID string) (*nativeProxyRelay, error) {
 	transport, err := nativeProxyRelayTransport(targetRoot)
 	if err != nil {

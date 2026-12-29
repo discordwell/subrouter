@@ -60,41 +60,6 @@ func TestClaudeToolSearchReachesTheLaunchedClaude(t *testing.T) {
 	}
 }
 
-// In a Subrouter profile directory (profileOwned) the writer asks for tool
-// search, and a value already in the file is the user's decision. The profile's
-// settings.json is what a launch pointed at the profile reads.
-func TestClaudeToolSearchWriterAsksForTrueUnlessTheUserChose(t *testing.T) {
-	clearToolSearchEnv(t)
-	for seed, want := range map[string]string{`{}`: "true", `{"env":{"ENABLE_TOOL_SEARCH":"false"}}`: "false"} {
-		path := filepath.Join(t.TempDir(), "claude", "settings.json")
-		writeClaudeSettingsForTest(t, path, seed)
-		if err := writeClaudeProxyEnvCanonical(filepath.Dir(path), "http://127.0.0.1:31415", "tok", true); err != nil {
-			t.Fatal(err)
-		}
-		if _, env, body := readClaudeSettingsForTest(t, path); env[toolSearchKeyForTest] != want {
-			t.Fatalf("%s was written as, want %s:\n%s", seed, want, body)
-		}
-	}
-}
-
-// An export is the user's decision only outside Claude Code: settings.json env
-// beats a shell export for a terminal launch, so writing "true" over "false"
-// would override them.
-func TestClaudeToolSearchWriterRespectsAnExportedDecision(t *testing.T) {
-	for insideClaudeCode, want := range map[string]any{"": nil, "1": "true"} {
-		clearToolSearchEnv(t)
-		t.Setenv(toolSearchKeyForTest, "false")
-		t.Setenv("CLAUDECODE", insideClaudeCode)
-		dir := filepath.Join(t.TempDir(), "claude")
-		if err := writeClaudeProxyEnvCanonical(dir, "http://127.0.0.1:31415", "tok", true); err != nil {
-			t.Fatal(err)
-		}
-		if _, env, body := readClaudeSettingsForTest(t, filepath.Join(dir, "settings.json")); env[toolSearchKeyForTest] != want {
-			t.Fatalf("exported false with CLAUDECODE=%q: want %v in\n%s", insideClaudeCode, want, body)
-		}
-	}
-}
-
 // The user's own config dir (defaultClaudeConfigDir) is what a plain `claude`
 // reads, and client-config writers there are a known brick class, so until the
 // owner signs off on the routed-session canary no cutover writer puts

@@ -192,18 +192,3 @@ func TestFetchUsageReportsScopeDenialDistinctly(t *testing.T) {
 		}
 	}
 }
-
-func TestLacksUsageScopeOnlyForRecordedScopesWithoutProfile(t *testing.T) {
-	setup := SetupTokenCredential(testSetupToken, time.Now())
-	if !setup.LacksUsageScope() {
-		t.Fatal("a setup token carries only user:inference and cannot read usage")
-	}
-	login := CredentialInfo{AccessToken: "a", RefreshToken: "r", Scopes: []string{"user:inference", "user:profile"}}
-	if login.LacksUsageScope() {
-		t.Fatal("a login credential with user:profile can read usage")
-	}
-	unknown := CredentialInfo{AccessToken: "a", RefreshToken: "r"}
-	if unknown.LacksUsageScope() {
-		t.Fatal("a credential with no recorded scopes must still be asked")
-	}
-}

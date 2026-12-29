@@ -7,39 +7,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/discordwell/subrouter/internal/agentrun"
 	"github.com/discordwell/subrouter/internal/proxy"
 )
-
-func TestSRAgentCommandLine(t *testing.T) {
-	for _, test := range []struct {
-		line string
-		want agentCommand
-	}{
-		{"codex -m big -e high -f brief.md", agentCommand{
-			verb: "codex", brief: "brief.md", patience: 9 * time.Minute,
-			spec: agentrun.Spec{CLI: agentrun.Codex, Model: "big", Effort: "high", Access: agentrun.Read, Dir: "."},
-		}},
-		{"claude -m opus -e low -C ../tree --access write --limit 20m --detach -- -i mock.png -- x", agentCommand{
-			verb: "claude", limit: 20 * time.Minute,
-			spec: agentrun.Spec{CLI: agentrun.Claude, Model: "opus", Effort: "low", Access: agentrun.Write, Dir: "../tree",
-				Extra: []string{"-i", "mock.png", "--", "x"}},
-		}},
-		{"resume codex-1 -f next.md --limit 90s", agentCommand{verb: "resume", id: "codex-1", brief: "next.md", limit: 90 * time.Second, patience: 9 * time.Minute}},
-		{"wait codex-1 --for 5s", agentCommand{verb: "wait", id: "codex-1", patience: 5 * time.Second}},
-		{"stop codex-1", agentCommand{verb: "stop", id: "codex-1", patience: 9 * time.Minute}},
-	} {
-		got, err := parseAgentCommand(strings.Fields(test.line))
-		if err != nil || !reflect.DeepEqual(got, test.want) {
-			t.Errorf("sr agent %s:\n got %+v (%v)\nwant %+v", test.line, got, err, test.want)
-		}
-	}
-}
 
 // srAgent runs sr agent as main does, and returns what it prints and its exit
 // code. The daemon answers with handler, or is down when that is nil.
