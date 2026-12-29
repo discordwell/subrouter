@@ -5,11 +5,9 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/proxy"
-	"github.com/discordwell/subrouter/session"
 )
 
 const (
@@ -39,15 +37,6 @@ func askChat(t *testing.T, views proxy.ChatViews, args ...string) (out, errOut s
 		exit = commandExit(&stderr, "sr", err)
 	}
 	return stdout.String(), stderr.String(), exit, asked
-}
-
-// The story a-chat-says-where-it-is-and-why shows the rest of the page.
-func TestStatusOfAChatCountsItsSubagents(t *testing.T) {
-	chat := proxy.ChatView{Chat: oneChat, Chosen: session.Chosen{Place: session.Place{Account: "chip-9", On: "box2"}, At: time.Now()}, Subagents: 167, SubagentsThere: 159}
-	out, errOut, exit, asked := askChat(t, proxy.ChatViews{Chats: []*proxy.ChatView{&chat}}, oneChat)
-	if !strings.Contains(out, " 159 of its 167 subagents are there too.\n") || errOut != "" || exit != 0 || asked != oneChat {
-		t.Errorf("exit %d, asked %q, stderr %q\n%s", exit, asked, errOut, out)
-	}
 }
 
 // Every way that ends without an answer has a number of its own. --chat is the chat

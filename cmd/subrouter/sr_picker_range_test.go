@@ -44,14 +44,15 @@ func TestSRInteractiveRejectsOutOfRangeNumber(t *testing.T) {
 	var out bytes.Buffer
 	runner := srRunner{
 		store:  store,
-		in:     strings.NewReader("12\n"),
 		out:    &out,
 		errOut: &out,
 	}
 
-	err := runner.run(context.Background(), nil)
-	if err == nil || !strings.Contains(err.Error(), "out of range") {
-		t.Fatalf("err = %v, want an out-of-range selection error", err)
+	for _, answer := range []string{"12\n", "3\n", "0\n", "-1\n"} {
+		runner.in = strings.NewReader(answer)
+		if err := runner.run(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "out of range") {
+			t.Fatalf("%q: err = %v, want an out-of-range selection error", answer, err)
+		}
 	}
 	active, ok, err := accounts.ReadActiveCodexAuth()
 	if err != nil || !ok {
@@ -63,28 +64,5 @@ func TestSRInteractiveRejectsOutOfRangeNumber(t *testing.T) {
 	}
 	if email != "active@example.com" {
 		t.Fatalf("active email = %q, want active@example.com", email)
-	}
-}
-
-func TestParsePickerNumber(t *testing.T) {
-	for _, tc := range []struct {
-		answer    string
-		n         int
-		wantIndex int
-		wantNum   bool
-		wantErr   bool
-	}{
-		{"1", 2, 0, true, false},
-		{"2", 2, 1, true, false},
-		{"3", 2, 0, true, true},
-		{"0", 2, 0, true, true},
-		{"-1", 2, 0, true, true},
-		{"alice", 2, 0, false, false},
-		{"a1", 2, 0, false, false},
-	} {
-		index, isNumber, err := parsePickerNumber(tc.answer, tc.n)
-		if index != tc.wantIndex || isNumber != tc.wantNum || (err != nil) != tc.wantErr {
-			t.Fatalf("%q/%d: index=%d number=%v err=%v", tc.answer, tc.n, index, isNumber, err)
-		}
 	}
 }

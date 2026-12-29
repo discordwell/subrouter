@@ -354,7 +354,11 @@ func TestStatusWithoutTheDaemonsPageSaysWhatToDo(t *testing.T) {
 		{"a daemon from before the page", says(404, "404 page not found\n"), []string{"older build"}},
 		{"an answer that is no page", says(200, `{"a":1}`), []string{"its answer did not decode"}},
 	} {
-		for _, args := range [][]string{{"status"}, {"status", "--json"}, {"status", "work"}, {}} {
+		commands := [][]string{{"status"}, {"status", "--json"}, {"status", "work"}, {}}
+		if tc.own == nil {
+			commands = append(commands, []string{"plot"}, []string{"sessions"}, []string{"reset"}, []string{"reset", "--gto"})
+		}
+		for _, args := range commands {
 			t.Run(tc.name+": sr "+strings.Join(args, " "), func(t *testing.T) {
 				runner, out := statusMachine(t)
 				t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())

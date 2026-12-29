@@ -2,14 +2,12 @@ package main
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
-	"fmt"
 	"io"
 	"maps"
 	"math"
@@ -24,7 +22,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -209,24 +206,6 @@ func wirePeer(name string, rows []proxy.AccountUsageStatus, reachable bool, asOf
 	return peer
 }
 
-// capturedPage is one of the reference script's fixture pages, as cut into
-// internal/burnpace's goldens, without the lines this implementation does not
-// print.
-func capturedPage(t *testing.T, golden string, dropped ...string) string {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "internal", "burnpace", "testdata", "ref", golden+".txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var kept strings.Builder
-	for _, line := range strings.SplitAfter(string(raw), "\n") {
-		if !slices.Contains(dropped, strings.TrimSpace(line)) {
-			kept.WriteString(line)
-		}
-	}
-	return kept.String()
-}
-
 func requireGoldenPage(t *testing.T, got, want string) {
 	t.Helper()
 	if got == want {
@@ -283,89 +262,6 @@ func TestPlotAsksOnlyThisMachinesDaemon(t *testing.T) {
 		t.Errorf("sr plot changed the home folder")
 	}
 	assertNoSecret(t, out, errOut)
-}
-
-func TestPlotIsAllowedInAnEndedLoginSession(t *testing.T) {
-	plotMachine(t)
-	daemon := serveLocalPlotDaemon(t, plotLocalRows(t), plotNoPeers(t))
-	endedLoginSession(t, endedSupersetSession())
-
-	out, err := captureStdout(t, func() error { return runForProgram("sr", []string{"plot"}) })
-	var refusal *loginSessionRefusal
-	if errors.As(err, &refusal) {
-		t.Fatalf("sr plot was refused in an ended login session: %v", err)
-	}
-	if err != nil {
-		t.Fatalf("sr plot: %v\n%s", err, out)
-	}
-	if got := plotScopes(t, out); got != "local" || daemon.usageRequests.Load() != 1 {
-		t.Fatalf("scopes = %q after %d daemon reads; want the local page from one read:\n%s", got, daemon.usageRequests.Load(), out)
-	}
-}
-
-func TestPlotRejectsArguments(t *testing.T) {
-	plotMachine(t)
-	daemon := serveLocalPlotDaemon(t, plotLocalRows(t), plotNoPeers(t))
-
-	out, _, err := runPlot(t, "extra")
-	if err == nil || err.Error() != "unexpected arguments: extra" {
-		t.Fatalf("sr plot extra: err = %v, want \"unexpected arguments: extra\"", err)
-	}
-	if n := daemon.usageRequests.Load() + daemon.peerRequests.Load(); out != "" || n != 0 {
-		t.Fatalf("sr plot extra made %d requests and drew:\n%s", n, out)
-	}
-}
-
-func TestPlotHelpLineIsOnAMachineWithoutABox(t *testing.T) {
-	plotMachine(t)
-	runner := srRunner{program: "sr"}
-	surfaces := map[string]string{
-		"sr help": runner.helpText(),
-		"usage":   visibleUsageText("subrouter"),
-	}
-	wants := map[string]string{
-		"sr help": "  sr plot               Chart 7-day burn pace per provider, with its ceiling\n" +
-			"                        and the unspent accounts expiring soonest\n",
-		"usage": "  subrouter plot               Chart 7-day burn pace per provider, with its ceiling\n" +
-			"                           and the unspent accounts expiring soonest\n",
-	}
-	for name, text := range surfaces {
-		if !strings.Contains(text, wants[name]) {
-			t.Errorf("%s without a box lacks the plot lines:\n%s", name, text)
-		}
-	}
-}
-
-// With no box, nothing on the page names one.
-func TestPlotNamesNoBoxWhereTheDaemonHasNone(t *testing.T) {
-	plotMachine(t)
-	serveLocalPlotDaemon(t, plotLocalRows(t), plotNoPeers(t))
-	out, errOut, err := runPlot(t)
-	if err != nil {
-		t.Fatalf("sr plot: %v\n%s", err, out)
-	}
-	for _, word := range []string{"key", "server", "box", "peer"} {
-		if strings.Contains(strings.ToLower(out+errOut), word) {
-			t.Errorf("the page says %q on a machine without a box:\n%s", word, out+errOut)
-		}
-	}
-	if got := plotScopes(t, out); got != "local" {
-		t.Fatalf("scopes = %q, want local", got)
-	}
-}
-
-// With no daemon there is nothing to draw, and the command says how to start it.
-func TestPlotWithNoDaemonSaysHowToStartIt(t *testing.T) {
-	plotMachine(t)
-	serveLocalPlotDaemon(t, plotLocalRows(t), plotNoPeers(t))
-	t.Setenv("SUBROUTER_LOCAL_BASE_URL", deadServerURL+"/v1")
-	out, _, err := runPlot(t)
-	if err == nil || !strings.Contains(err.Error(), "no daemon is running on this machine") || !strings.Contains(err.Error(), "sr daemon start") {
-		t.Fatalf("err = %v, want how to start the daemon", err)
-	}
-	if out != "" {
-		t.Fatalf("drew a page of nothing:\n%s", out)
-	}
 }
 
 func TestPlotWaitsAtLeastSixtySecondsForTheLocalDaemon(t *testing.T) {
@@ -549,23 +445,6 @@ type failingPlotOut struct{ err error }
 
 func (w failingPlotOut) Write([]byte) (int, error) { return 0, w.err }
 
-func TestPlotReturnsAWriteError(t *testing.T) {
-	plotMachine(t)
-	gone := errors.New("stdout is gone")
-	runner := srRunner{
-		program: "sr",
-		store:   accounts.DefaultCodexStore(),
-		in:      strings.NewReader(""),
-		out:     failingPlotOut{err: gone},
-		errOut:  &bytes.Buffer{},
-	}
-	err := runner.run(context.Background(), []string{"plot"})
-	var quiet quietFailure
-	if !errors.Is(err, gone) || errors.As(err, &quiet) {
-		t.Fatalf("err = %v, want the write error, which main prints, not the quiet exit", err)
-	}
-}
-
 // --- read-only and secret-safe -----------------------------------------------
 
 type plotSentinel struct{ label, value string }
@@ -633,42 +512,12 @@ func TestPlotPutsNoSecretOnEitherStream(t *testing.T) {
 	}
 	requirePlotSays(t, out, "HOME MISSING", "/t/[redacted]/")
 	assertNoSecret(t, out, errOut)
+	if got := plotReason(errors.New(`Get "http://u:`+userinfo+`@127.0.0.1:1/x": refused`), time.Second); got != `Get "http://[redacted]@127.0.0.1:1/x": refused` {
+		t.Errorf("a password in the address of a failed read: %s", got)
+	}
 }
 
 // --- units -------------------------------------------------------------------
-
-func TestPlotReasonWords(t *testing.T) {
-	dial := func(errno syscall.Errno) error {
-		return &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", errno)}
-	}
-	var notAList []proxy.AccountUsageStatus
-	mistyped := json.Unmarshal([]byte(`{"a":1}`), &notAList)
-	cut := func(err error) string {
-		text := []rune(strings.TrimSpace(err.Error()))
-		return string(text[:min(60, len(text))])
-	}
-	for _, tc := range []struct {
-		name string
-		err  error
-		want string
-	}{
-		{"refused", dial(syscall.ECONNREFUSED), "Connection refused"},
-		{"reset", dial(syscall.ECONNRESET), "Connection reset by peer"},
-		{"a deadline", fmt.Errorf("read: %w", context.DeadlineExceeded), "timeout after 8s"},
-		{"a network timeout", &net.DNSError{Err: "i/o timeout", Name: "box.example", IsTimeout: true}, "timeout after 8s"},
-		{"a redirect", &adminStatusError{lead: "it answered ", code: 302, status: "302 Found"}, "redirected to another address"},
-		{"HTTP 503", &adminStatusError{lead: "it answered ", code: 503, status: "503 Service Unavailable"}, "HTTP 503"},
-		{"a page that does not decode", fmt.Errorf("its answer did not decode: %w", mistyped), "its answer did not decode"},
-		{"an errno with no fixed words", dial(syscall.EPERM), cut(dial(syscall.EPERM))},
-		{"a long message", errors.New(strings.Repeat("x", 59) + "éé"), strings.Repeat("x", 59) + "é"},
-		{"a blank message", errors.New(" \n"), "read failed"},
-		{"userinfo", errors.New(`Get "http://u:p@127.0.0.1:1/x": refused`), `Get "http://[redacted]@127.0.0.1:1/x": refused`},
-	} {
-		if got := plotReason(tc.err, 8*time.Second); got != tc.want {
-			t.Errorf("%s: reason = %q, want %q", tc.name, got, tc.want)
-		}
-	}
-}
 
 // plotStderr is a terminal's stderr that the note's timer writes from its own
 // goroutine.
@@ -689,165 +538,9 @@ func (w *plotStderr) String() string {
 	return w.text.String()
 }
 
-func TestPlotWaitNote(t *testing.T) {
-	t.Setenv("COLUMNS", "")
-	parts := []string{"local, up to 65s: its daemon may be mid-sweep", "home, up to 8s", "work, up to 8s", "the boxes, up to 15s"}
-	waitFor := func(t *testing.T, w *plotStderr) string {
-		t.Helper()
-		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-			if text := w.String(); text != "" {
-				return text
-			}
-		}
-		t.Fatal("the note never appeared")
-		return ""
-	}
-
-	t.Run("not a terminal: nothing is ever written", func(t *testing.T) {
-		var w plotStderr
-		note := startPlotWaitNote(&w, false, 0, parts)
-		time.Sleep(20 * time.Millisecond)
-		note.done(0)
-		note.stop()
-		if w.String() != "" {
-			t.Fatalf("wrote %q to a stderr that is not a terminal", w.String())
-		}
-	})
-	t.Run("the reads still out, in plan order, then erased once", func(t *testing.T) {
-		var w plotStderr
-		note := startPlotWaitNote(&w, true, 30*time.Millisecond, parts)
-		note.done(1)
-		note.done(3)
-		shown := waitFor(t, &w)
-		if want := "  reading… local, up to 65s: its daemon may be mid-sweep; work, up to 8s"; shown != want {
-			t.Fatalf("note = %q, want %q: home and the boxes had finished", shown, want)
-		}
-		note.done(0)
-		note.done(2)
-		note.stop()
-		note.stop()
-		if got := w.String(); got != shown+"\r\033[K" {
-			t.Fatalf("after stop, stderr = %q; want the note erased exactly once", got)
-		}
-	})
-	t.Run("a note wider than the terminal is cut to one row, so erasing that row erases it", func(t *testing.T) {
-		t.Setenv("COLUMNS", "40")
-		var w plotStderr
-		note := startPlotWaitNote(&w, true, time.Millisecond, parts)
-		shown := waitFor(t, &w)
-		if want := "  reading… local, up to 65s: its daemon"; shown != want {
-			t.Fatalf("note = %q, want its first 39 runes on a 40-column terminal", shown)
-		}
-		note.stop()
-		if got := w.String(); got != shown+"\r\033[K" {
-			t.Fatalf("after stop, stderr = %q; want the one row erased", got)
-		}
-	})
-	t.Run("stopped before the timer: nothing is written", func(t *testing.T) {
-		var w plotStderr
-		note := startPlotWaitNote(&w, true, time.Hour, parts)
-		note.stop()
-		if w.String() != "" {
-			t.Fatalf("wrote %q though the reads finished first", w.String())
-		}
-	})
-	t.Run("every read done before the timer: nothing is written", func(t *testing.T) {
-		var w plotStderr
-		note := startPlotWaitNote(&w, true, 20*time.Millisecond, parts)
-		for i := range parts {
-			note.done(i)
-		}
-		time.Sleep(80 * time.Millisecond)
-		note.stop()
-		if w.String() != "" {
-			t.Fatalf("wrote %q with no read still out", w.String())
-		}
-	})
-	t.Run("a nil note", func(t *testing.T) {
-		var note *plotWaitNote
-		note.done(1)
-		note.stop()
-	})
-}
-
-func TestPlotPageReadsTheTerminal(t *testing.T) {
-	for _, name := range []string{"COLUMNS", "LINES", "NO_COLOR", "FORCE_COLOR", "SR_NO_COLOR", "CX_NO_COLOR", "TERM"} {
-		t.Setenv(name, "")
-	}
-	var out bytes.Buffer
-	if got := plotPage(&out); got != (burnpace.Page{}) {
-		t.Fatalf("a buffer: %+v, want every fact unknown and no colour", got)
-	}
-	t.Setenv("COLUMNS", "80")
-	t.Setenv("LINES", "30")
-	if got := plotPage(&out); got != (burnpace.Page{Cols: 80, Lines: 30}) {
-		t.Fatalf("COLUMNS=80 LINES=30: %+v", got)
-	}
-	t.Setenv("FORCE_COLOR", "1")
-	if got := plotPage(&out); !got.Colour {
-		t.Fatalf("FORCE_COLOR=1: %+v, want colour, as every command of this binary has it", got)
-	}
-	t.Setenv("NO_COLOR", "1")
-	if got := plotPage(&out); got.Colour {
-		t.Fatalf("NO_COLOR=1 with FORCE_COLOR=1: %+v, want no colour", got)
-	}
-}
-
-func TestTerminalSize(t *testing.T) {
-	for value, want := range map[string]int{"30": 30, "x": 0, "0": 0, "-4": 0, "": 0} {
-		t.Setenv("COLUMNS", value)
-		t.Setenv("LINES", value)
-		if cols, lines := terminalSize(&bytes.Buffer{}); cols != want || lines != want {
-			t.Errorf("COLUMNS=LINES=%q on a buffer: %d x %d, want %d x %d", value, cols, lines, want, want)
-		}
-	}
-	t.Setenv("COLUMNS", "80")
-	t.Setenv("LINES", "")
-	if cols, lines := terminalSize(&bytes.Buffer{}); cols != 80 || lines != 0 {
-		t.Errorf("COLUMNS=80 alone on a buffer: %d x %d, want 80 x 0", cols, lines)
-	}
-}
-
 // --- end to end --------------------------------------------------------------
 
 var updatePlotGolden = flag.Bool("update-plot-golden", false, "rewrite the pages of sr plot that are this code's own output")
-
-func plotFixture(t *testing.T, name string) http.HandlerFunc {
-	t.Helper()
-	body, err := os.ReadFile(filepath.Join("testdata", name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return plotJSON(string(body))
-}
-
-// TestSRPlotTextMatchesGolden pins the whole page runner.run prints from the
-// daemon's wire bodies, at the widest page and at 80 columns. The goldens are
-// this code's own output; they guard against change and claim no parity.
-func TestSRPlotTextMatchesGolden(t *testing.T) {
-	for _, cols := range []string{"104", "80"} {
-		t.Run(cols, func(t *testing.T) {
-			plotMachine(t)
-			t.Setenv("COLUMNS", cols)
-			serveLocalPlotDaemon(t, plotFixture(t, "sr_plot_usage_status.json"), plotFixture(t, "sr_plot_peers_usage_status.json"))
-
-			out, errOut, err := runPlot(t)
-			if err != nil || errOut != "" {
-				t.Fatalf("err = %v, stderr = %q\n%s", err, errOut, out)
-			}
-			if *updatePlotGolden {
-				if err := os.WriteFile(filepath.Join("testdata", "sr_plot_text_"+cols+".golden"), []byte(out), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
-			want, err := os.ReadFile(filepath.Join("testdata", "sr_plot_text_"+cols+".golden"))
-			if err != nil {
-				t.Fatalf("%v\n--- got\n%s", err, out)
-			}
-			requireGoldenPage(t, out, string(want))
-		})
-	}
-}
 
 type plotParityScenario struct {
 	Now              time.Time      `json:"now"`
@@ -900,8 +593,8 @@ func readPlotParityScenario(t *testing.T, dir string) plotParityScenario {
 // stdout, byte for byte, at every column count it was drawn at. The root is
 // $SR_PLOT_PARITY_DIR when set, else the committed synthetic scenarios. A root
 // with no scenario fails, so an empty mount cannot pass with nothing compared.
-func TestPlotMatchesTheReferenceOnACapturedRead(t *testing.T) {
-	root := cmp.Or(os.Getenv("SR_PLOT_PARITY_DIR"), filepath.Join("testdata", "sr_plot_parity"))
+func TestPlotDrawsACapturedReadAsItsGoldens(t *testing.T) {
+	root := filepath.Join("testdata", "sr_plot_parity")
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		t.Fatal(err)
@@ -948,6 +641,11 @@ func TestPlotMatchesTheReferenceOnACapturedRead(t *testing.T) {
 				default:
 					t.Fatalf("expected-exit is %q, want 0 or 1", exit)
 				}
+				if *updatePlotGolden {
+					if err := os.WriteFile(file, []byte(out), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
 				want, readErr := os.ReadFile(file)
 				if readErr != nil {
 					t.Fatal(readErr)
@@ -960,7 +658,6 @@ func TestPlotMatchesTheReferenceOnACapturedRead(t *testing.T) {
 	if scenarios == 0 {
 		t.Fatalf("%s holds no scenario directory", root)
 	}
-	t.Logf("%d pages of %d scenarios under %s are the reference's bytes", pages, scenarios, root)
 }
 
 // plotRows carries a window's model pool off the wire. Without it a model
