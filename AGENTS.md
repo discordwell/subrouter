@@ -13,11 +13,14 @@ Where things live:
 | `cmd/`, `internal/` and the other Go packages | subrouter itself: upstream's code with the fork's patches. |
 | `internal/models/table.go` | Every model that the program names, with its price. A new one is one row there. |
 | `internal/providers/` | The providers beside Claude and Codex, a row for each. `docs/provider-adapters.md` says how to add one. |
+| `docs/` | The documents for users, one page for each question. `docs/README.md` is the index, and `docs/upgrades.md` the page for whoever comes from upstream or an older build. |
+| `docs/releases/` | The text of each release. |
 | `docs/design/promises.md` | What the program promises its users, each promise with the test that holds it. |
 | `docs/design/front.md` | One page about the front (`internal/relay`), which takes each turn to the box of its chat and does the waiting. |
 | `docs/design/offers.md` | One page about how several machines choose one account: each is asked what it would give a chat. |
+| `docs/design/updates.md` | What a new build is judged by, and how the supervisor holds the sockets. |
 | `internal/edge/` | The net: the whole program against made-up providers, in scenarios and in made-up worlds. |
-| `ops/GETTING-STARTED.md` | The tutorial: from a fresh Mac to a working pool, and adding a box. |
+| `ops/GETTING-STARTED.md` | Each `claude` and `codex` on a Mac on the pool or your own login, from a clone. |
 | `ops/OPERATING.md` | Day-to-day operation: status and meters, dangerous commands, deploys, peers, troubleshooting. |
 | `ops/LAPTOP.md`, `ops/deploy/macos/` | The laptop's LaunchAgent and supervisor, and its deploy and rollback scripts. |
 | `ops/deploy/lightsail/` | Make, bootstrap, measure, resize and deploy a box on AWS Lightsail. An agent that sets one up follows `GUIDE.md` there. |
@@ -25,7 +28,7 @@ Where things live:
 | `ops/bin/` | Operator tools: `claude-route`, `sr-local-ci`, `subrouter-quickstart` and the rest (`ops/README.md` lists them). |
 | `ops/skills/` | Claude Code skills for agents that operate subrouter. |
 | `ops/hooks/` | Privacy hooks. Install them with `git config core.hooksPath ops/hooks`. |
-| `ops/PATCHES.md`, `ops/KNOWN-ISSUES.md` | Every change against upstream and why; known problems and misleading meters. |
+| `ops/PATCHES.md`, `ops/KNOWN-ISSUES.md` | Every change against upstream and why; what misleads whoever looks inside. What a user meets today is in `docs/known-issues.md`. |
 
 The repository is public. Never commit a real account name or email, tailnet or public address, hostname, token, or a path under your own home. Use placeholders: `100.64.x.x` for tailnet addresses, `203.0.113.x` for public ones, `example.com`, and names like `box` and `laptop`. The hooks in `ops/hooks/` refuse a commit or push that adds a value they can find on your machine.
 

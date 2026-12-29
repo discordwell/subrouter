@@ -217,10 +217,11 @@ Remove an account only when the operator asks. `sr codex remove <account>`, the 
 
 ## Where the docs live
 
-- `ops/GETTING-STARTED.md` sets up a laptop daemon and an optional Linux box.
+- The folder docs in the checkout has the documents for users, and its README is the index: accounts, resets, logins, machines, running, updates, clients.
+- `ops/GETTING-STARTED.md` has each `claude` and `codex` on a Mac choose the pool or the own login.
 - `ops/OPERATING.md` covers daily operation in long form.
 - `ops/LAPTOP.md` covers the laptop supervisor, deploys, and rollback.
 - `ops/PATCHES.md` records every change against upstream and why. Cite it by § number.
-- `ops/KNOWN-ISSUES.md` lists meters that mislead and the gaps that each change leaves open.
+- `ops/KNOWN-ISSUES.md` lists meters that mislead and the gaps that each change leaves open, and the page known-issues.md in the folder docs what a user meets.
 - `ops/README.md` lists the tools in `ops/bin` and how to test them.
 - `AGENTS.md` has the development rules for this repository.

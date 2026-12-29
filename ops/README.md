@@ -1,10 +1,10 @@
 # ops
 
-Tools and docs for running this fork on your own Mac and, optionally, your own Linux box. Start with [`GETTING-STARTED.md`](GETTING-STARTED.md).
+Tools for whoever runs subrouter from a clone of this repository, on a Mac and, optionally, a Linux box. The documents for users are in [`docs/`](../docs/README.md).
 
 | Path | What it does |
 |---|---|
-| `GETTING-STARTED.md` | The tutorial: from a fresh Mac to a working pool, and adding a box. |
+| `GETTING-STARTED.md` | Has each `claude` and `codex` on a Mac choose the pool or your own login, from a clone. |
 | `OPERATING.md` | Day-to-day operation: status and meters, dangerous commands, deploys, peers, held turns, saved resets, troubleshooting. |
 | `bin/sr-times` | Says from the log where the time to the first byte of a turn goes: to subrouter, the line or the provider. |
 | `bin/sr-triage` | Explains, read-only, why `sr` does nothing. |
@@ -31,7 +31,7 @@ Tools and docs for running this fork on your own Mac and, optionally, your own L
 | `deploy/tests/` | Tests for the laptop and box scripts, stand-ins to rehearse the Lightsail guide on (`lightsail_world.py`), the watchdog, the stand-in's installer, the setup tools, `claude-route` and `sr-triage`, and rehearsals against scratch LaunchAgents. |
 | `LAPTOP.md` | How to move the laptop under the supervisor, deploy, roll back, and recover. |
 | `PATCHES.md` | Every change against upstream and why, by § number, condensed. |
-| `KNOWN-ISSUES.md` | Problems and misleading meters, with their status, condensed. |
+| `KNOWN-ISSUES.md` | What misleads whoever looks inside, what older builds did, and the gaps that each change left. |
 
 ## Run the tools
 

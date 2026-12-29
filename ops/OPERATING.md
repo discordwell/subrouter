@@ -1,6 +1,6 @@
 # Operate subrouter
 
-This guide is for a Mac that runs the daemon as [GETTING-STARTED.md](GETTING-STARTED.md) sets it up, with an optional Linux box as a second daemon. The how-to sections come first, and the reference tables are at the end. A § number points to the section of [PATCHES.md](PATCHES.md) that records why the behavior exists.
+This guide is for whoever runs subrouter from a clone of this repository and has to look inside. [The documents for users](../docs/README.md) come first, and say the same in fewer words. The guide is for a Mac that runs the daemon as [GETTING-STARTED.md](GETTING-STARTED.md) sets it up, with an optional Linux box as a second daemon. The how-to sections come first, and the reference tables are at the end. A § number points to the section of [PATCHES.md](PATCHES.md) that records why the behavior exists.
 
 ## Read the pool correctly
 
@@ -462,7 +462,7 @@ make build
 ops/deploy/macos/deploy-laptop.sh bin/subrouter
 ```
 
-On a supervised job, `sr update bin/subrouter` does it as well, on a box too, and `sr update previous` goes back ([docs/upgrades.md](../docs/upgrades.md#worker-upgrade)).
+On a supervised job, `sr update bin/subrouter` does it as well, on a box too, and `sr update previous` goes back ([Updates](../docs/upgrades.md#how-an-update-goes)).
 
 The script installs the build where the job runs it, restarts the job or upgrades the supervised worker, and checks the routes. It ends with `DEPLOY OK`, or it restores this run's backup and exits 1. Exit 3 (`INCOMPLETE`) keeps the new build. It names Codex accounts that fail its credential-isolation check, with the fix. It also exits 3, with `claude socket not served`, when the plist names a Claude socket that neither build serves. It exits 3, with `claude socket not owned by the daemon`, when something other than the daemon holds that socket: a stand-in, or another process, or the supervisor let go of it on purpose (PATCHES §84). Its message says which, and what to do. `ops/deploy/macos/deploy-laptop.sh bin/subrouter --check` verifies the running daemon and changes nothing, and ends with `CHECK OK`, `CHECK FAILED` or `CHECK INCOMPLETE`.
 
@@ -503,7 +503,7 @@ Prefer a fix forward. An older binary can undo a one-way migration, and the scri
 
 ### Use supervised mode
 
-Under `subrouter supervise`, a deploy starts a new worker while the supervisor keeps the port and the Claude socket open. A streaming reply finishes on the old worker, and new turns go to the new one (§69). A build that keeps dying makes way for the one before, and `sr status` says so ([docs/upgrades.md](../docs/upgrades.md#supervised-handoff)). The supervisor reads its plist, its flags, and `SUBROUTER_CLAUDE_SOCKET` only when it starts.
+Under `subrouter supervise`, a deploy starts a new worker while the supervisor keeps the port and the Claude socket open. A streaming reply finishes on the old worker, and new turns go to the new one (§69). A build that keeps dying makes way for the one before, and `sr status` says so ([docs/upgrades.md](../docs/design/updates.md#when-a-build-or-a-worker-fails)). The supervisor reads its plist, its flags, and `SUBROUTER_CLAUDE_SOCKET` only when it starts.
 
 ```bash
 ops/deploy/macos/activate-laptop-supervisor.sh bin/subrouter --dry-run       # preview
@@ -905,7 +905,7 @@ All are on `127.0.0.1:31415`, where they answer loopback with no token, and on `
 
 A machine has its settings in one file, `config.json` in the state folder (mode 0600). A machine without one runs with the default of each.
 
-Until December 2026 the settings stood in the environment and flags of the service, `worker-config.json`, `cloud.json`, `admission.json`, a peers file and `servers.json`. A machine without `config.json` gets one from them, once, from whoever comes first: the daemon at its start, an install, or a command that changes a setting. After that nothing there is read. The shared tokens become access tokens with a name and an end, and the servers of `servers.json` become boxes. What is left for you to do is named in the daemon's log, by the command, and for a week in `sr doctor`; `install-daemon --dry-run` names it beforehand. The old places stay as they are, so going back needs nothing but the build of before. [Each place and what becomes of it](../docs/upgrades.md#from-upstreams-subrouter).
+Until December 2026 the settings stood in the environment and flags of the service, `worker-config.json`, `cloud.json`, `admission.json`, a peers file and `servers.json`. A machine without `config.json` gets one from them, once, from whoever comes first: the daemon at its start, an install, or a command that changes a setting. After that nothing there is read. The shared tokens become access tokens with a name and an end, and the servers of `servers.json` become boxes. What is left for you to do is named in the daemon's log, by the command, and for a week in `sr doctor`; `install-daemon --dry-run` names it beforehand. The old places stay as they are, so going back needs nothing but the build of before. [Each place and what becomes of it](../docs/upgrades.md#what-is-taken-over-by-itself).
 
 `sr config` shows every setting, its value, and where it comes from. `sr config set <key> <value>` and `sr config unset <key>` change the file, and `sr box` its boxes. A setting whose key has an account in it is written `accounts.<name>.keep`.
 
