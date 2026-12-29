@@ -265,6 +265,26 @@ func TestPeersUsageStatusRefusesABodyThatIsNotAnArray(t *testing.T) {
 	}
 }
 
+// A box with many accounts shows them all, and one whose page is too long says so. Until
+// 2026-12-29 the page was cut at 1 MiB without a word, and the box could not be read.
+func TestALongPageOfABoxIsShownWhole(t *testing.T) {
+	page := func(size int) string {
+		row := `{"id":"a","provider":"claude","label":"` + strings.Repeat("x", 10_000) + `"}`
+		return "[" + strings.Repeat(row+",", size/len(row)) + row + "]"
+	}
+	long, tooLong := page(3<<20), page(remotePoolAdminMaxBody)
+	server := peerViewServer(t,
+		NewRemotePool(usagePeer(t, long).URL, "peer-token", "").WithName("long"),
+		NewRemotePool(usagePeer(t, tooLong).URL, "peer-token", "").WithName("too-long"))
+	peers := readPeerView(t, server).Peers
+	if !peers[0].Reachable || !sameJSON(t, peers[0].Accounts, []byte(long)) {
+		t.Errorf("a page of %d bytes: reachable %v, %q, %d bytes shown", len(long), peers[0].Reachable, peers[0].Error, len(peers[0].Accounts))
+	}
+	if peers[1].Reachable || !strings.Contains(peers[1].Error, "longer than") {
+		t.Errorf("a page of %d bytes: reachable %v, %q", len(tooLong), peers[1].Reachable, peers[1].Error)
+	}
+}
+
 // A peer that has never answered has no accounts at all (null), which is not
 // the same thing as a box reporting none ([]).
 func TestPeersUsageStatusSeparatesNoReadingFromAnEmptyBox(t *testing.T) {

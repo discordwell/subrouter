@@ -206,8 +206,8 @@ const (
 	// daemon. Shared across page loads, so N tabs cost the same as one.
 	remotePoolAdminTTL = 10 * time.Second
 	// remotePoolAdminMaxBody is so that a peer cannot make this daemon allocate
-	// without bound.
-	remotePoolAdminMaxBody = 1 << 20
+	// without bound. An account takes up to 17 kB of its page, unpacked.
+	remotePoolAdminMaxBody = 16 << 20
 )
 
 // remotePoolAdminCache holds the last GOOD response per path.
@@ -296,7 +296,11 @@ func (p *RemotePool) adminFetch(ctx context.Context, path string) ([]byte, error
 		// something to splice into this daemon's own output.
 		return nil, fmt.Errorf("peer returned %s", resp.Status)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, remotePoolAdminMaxBody))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, remotePoolAdminMaxBody+1))
+	if len(body) > remotePoolAdminMaxBody {
+		return nil, fmt.Errorf("its answer is longer than %d MB", remotePoolAdminMaxBody>>20)
+	}
+	return body, err
 }
 
 // remotePoolUsagePath is the peer's account snapshot. It is admin-gated, so a
