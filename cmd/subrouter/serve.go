@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/proxy"
@@ -26,6 +28,7 @@ type worker struct {
 	serveTranscripts
 	serveRecords
 
+	onlyHere           atomic.Bool // other machines are refused (serveOnlyHere)
 	cloudConfig        broker.Config
 	localProxyToken    string
 	credentialBroker   proxy.CredentialBroker
@@ -57,7 +60,9 @@ func serve(args []string) error {
 	if err := w.readFlags(args); err != nil {
 		return err
 	}
-	warnRetiredSettings(w.retiredFlags, os.Getenv, slog.Default())
+	if words := w.notKnown(); len(words) > 0 {
+		slog.Warn("this build does not know these words of its command line, and runs without them", "words", strings.Join(words, " "), "do", "take them out of the service, or have sr setup write it anew")
+	}
 	// Said first, before anything else can fail: a daemon that exposes admin on
 	// its internet-facing listener says so at the top of every start.
 	if err := w.readSettings(); err != nil {
@@ -174,7 +179,7 @@ func serve(args []string) error {
 	defer drainSock.close()
 	controlSock := w.openControlSock()
 	defer controlSock.close()
-	serveErr := listenAndServeWithSignals(httpServer, w.beside(controlSock), w.server.Lifecycle, *w.shutdownTimeout, slog.Default(), guard, signals, stopActiveGenerationTasks)
+	serveErr := listenAndServeWithSignals(httpServer, w.beside(controlSock), w.server.Lifecycle, *w.shutdownTimeout, slog.Default(), w.orOnlyHere(guard), signals, stopActiveGenerationTasks)
 	if err := w.tokenUsage.Flush(); err != nil {
 		slog.Warn("token usage flush at shutdown failed", "error", err)
 	}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -175,4 +176,32 @@ func (w *worker) inheritedListenerGuard() listenerGuard {
 		}
 		return nil
 	}
+}
+
+// orOnlyHere is a guard for an address that the service opened. A daemon that ends over it is started again for ever, and then
+// nobody is served, so it serves this machine there and nobody else.
+func (w *worker) orOnlyHere(guard listenerGuard) listenerGuard {
+	return func(addr net.Addr) error {
+		if err := guard(addr); err != nil {
+			w.serveOnlyHere(err)
+		}
+		return nil
+	}
+}
+
+// serveOnlyHere has the private address refuse other machines for as long as this worker runs.
+func (w *worker) serveOnlyHere(why error) {
+	w.onlyHere.Store(true)
+	slog.Error("other machines are refused, and only this one is served", "do", "subrouter token mint <name> --role admin, then restart the daemon", "error", why)
+}
+
+// refusingOthers stands before the private address, where serveOnlyHere decides before the first request.
+func (w *worker) refusingOthers(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if host, _, err := net.SplitHostPort(r.RemoteAddr); w.onlyHere.Load() && err == nil && !isLoopbackServerHost(host) { // a Unix socket has none
+			http.Error(rw, "this subrouter serves its own machine alone: no other has a token here", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(rw, r)
+	})
 }

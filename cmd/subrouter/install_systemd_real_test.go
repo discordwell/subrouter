@@ -23,11 +23,7 @@ type newcomer struct {
 // newNewcomer skips the test where this user may start no systemd.
 func newNewcomer(t *testing.T) newcomer {
 	t.Helper()
-	// Not in /tmp, where the service has a folder of its own, and with a short name, since the path of a socket has to be short.
-	folder, err := os.MkdirTemp(".", "sd")
-	if err == nil {
-		folder, err = filepath.Abs(folder)
-	}
+	folder, err := os.MkdirTemp("", "sd") // the path of a socket has to be short
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,6 +41,8 @@ func newNewcomer(t *testing.T) newcomer {
 		}
 	}
 	putFile(t, config.PathIn(filepath.Join(n.home, ".subrouter")), `{"listen":"`+n.listen+`"}`)
+	// The one thing that differs from a person's machine: this home is in /tmp, of which the service would have a folder of its own.
+	putFile(t, userSystemdUnitPath(n.home, defaultSystemdServiceName)+".d/test.conf", "[Service]\nPrivateTmp=false\nReadWritePaths=/tmp\n")
 	n.program = buildOf(t, filepath.Join(folder, "subrouter"), "v9.9.1", "", "")
 	n.env = []string{"HOME=" + n.home, "XDG_RUNTIME_DIR=" + run, "PATH=" + os.Getenv("PATH"),
 		"HTTPS_PROXY=http://127.0.0.1:1", "HTTP_PROXY=http://127.0.0.1:1"} // no provider is asked

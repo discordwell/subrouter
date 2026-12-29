@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -117,14 +116,6 @@ func TestSrConfigSetWritesTheFileAndNothingElse(t *testing.T) {
 		}
 		if now, _ := os.ReadFile(config.PathIn(m.stateDir)); string(now) != string(was) {
 			t.Errorf("sr %v is refused and changes the file to:\n%s", args, now)
-		}
-	}
-	// A first file would switch off what stands elsewhere, so a machine with settings from before gets none this way.
-	for name, text := range map[string]string{"peers.json": `{"peers":[]}`, "admission.json": `{"limit":12}`, "codex/servers.json": `{}`} {
-		putFile(t, filepath.Join(m.stateDir, name), text)
-		refused(name, "config", "set", "turns_per_account", "12")
-		if err := os.Remove(filepath.Join(m.stateDir, name)); err != nil {
-			t.Fatal(err)
 		}
 	}
 	const now = "goes by it now"

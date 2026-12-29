@@ -3,7 +3,9 @@
 package main
 
 import (
+	"cmp"
 	"encoding/xml"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -100,6 +102,88 @@ func TestTheServiceThatAnInstallWrites(t *testing.T) {
 				if said, err := run(reload).CombinedOutput(); err != nil {
 					t.Fatalf("a reload: %v %s", err, said)
 				}
+			}
+		})
+	}
+}
+
+// 2026-12-29, found in the review: the services that the last release and upstream's program wrote kept a newer build from its start.
+// Each of them is started here as its file says it. The daemon answers, goes on with the token that the clients have, and an address
+// that a server's service opened for everybody serves the server alone, since no other machine has a token of its own yet.
+func TestAServiceFromBeforeStarts(t *testing.T) {
+	outside := ""
+	addresses, _ := net.InterfaceAddrs()
+	for _, address := range addresses {
+		if ip, ok := address.(*net.IPNet); ok && ip.IP.To4() != nil && !ip.IP.IsLoopback() {
+			outside = ip.IP.String()
+		}
+	}
+	for name, c := range map[string]struct {
+		opens string // the host that a socket of the service's opens
+		words string
+		env   string
+	}{
+		"a person's": {words: "--addr 127.0.0.1:PORT --cloud-config HOME/cloud.json --sr-switch-interval 0 --antigravity-upstream http://127.0.0.1:1 --antigravity-local-credential"},
+		"a server's": {opens: "0.0.0.0", words: "--addr 0.0.0.0:PORT --sessions HOME/state/sessions.json --sr-switch-interval 10m --reset-credit-autospend=off", env: "SUBROUTER_ADMIN_TOKEN=shared"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			folder := t.TempDir()
+			opened, err := net.Listen("tcp4", cmp.Or(c.opens, "127.0.0.1")+":0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, port, _ := net.SplitHostPort(opened.Addr().String())
+			putFile(t, filepath.Join(folder, "cloud.json"), `{"version":1,"baseUrl":"https://cmux.com","localProxyToken":"own-token","credentialSource":"local"}`)
+			program := buildOf(t, filepath.Join(folder, "subrouter"), "v9.9.1", "", "")
+			line := "exec " + program + " serve " + strings.NewReplacer("PORT", port, "HOME", folder).Replace(c.words)
+			if c.opens != "" {
+				line = "LISTEN_FDS=1 LISTEN_PID=$$ " + line
+			}
+			output, daemon := &lockedBuffer{}, exec.Command("/bin/sh", "-c", line)
+			daemon.Env = append([]string{"PATH=/usr/bin:/bin", "HTTPS_PROXY=http://127.0.0.1:1", c.env}, serveChildSandbox(folder)...)
+			daemon.Stdout, daemon.Stderr = output, output
+			if c.opens != "" {
+				socket, err := opened.(*net.TCPListener).File()
+				if err != nil {
+					t.Fatal(err)
+				}
+				daemon.ExtraFiles = []*os.File{socket}
+			}
+			opened.Close()
+			if err := daemon.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_ = daemon.Process.Signal(syscall.SIGTERM)
+				_ = daemon.Wait()
+			})
+			for began := time.Now(); !serverHealthy(t.Context(), http.DefaultClient, "http://127.0.0.1:"+port); time.Sleep(20 * time.Millisecond) {
+				if time.Since(began) > setupWaitTimeout {
+					t.Fatalf("it does not answer:\n%s", output)
+				}
+			}
+			turn := func(host, token string) int {
+				request, _ := http.NewRequest(http.MethodPost, "http://"+host+":"+port+"/v1/messages", strings.NewReader(`{"model":"claude-opus-5-6","messages":[]}`))
+				request.Header.Set("Authorization", "Bearer "+token)
+				// The default transport reaches no address but the loopback one in a test (testenv.StayHere), and outside is this machine's own.
+				answer, err := (&http.Client{Transport: &http.Transport{DisableKeepAlives: true}}).Do(request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				answer.Body.Close()
+				return answer.StatusCode
+			}
+			if with, without := turn("127.0.0.1", "own-token"), turn("127.0.0.1", "another"); with == http.StatusUnauthorized || without != http.StatusUnauthorized {
+				t.Errorf("a turn with the clients' token is answered %d, and one without it %d\n%s", with, without, output)
+			}
+			if c.opens != "" && outside != "" {
+				if code := turn(outside, "own-token"); code != http.StatusForbidden {
+					t.Errorf("another machine is answered %d\n%s", code, output)
+				}
+			}
+			if said := output.String(); strings.Contains(said, "own-token") || strings.Contains(said, "shared\"") || !strings.Contains(said, "taken over") {
+				t.Errorf("it says a token, or not what became of the settings:\n%s", said)
 			}
 		})
 	}

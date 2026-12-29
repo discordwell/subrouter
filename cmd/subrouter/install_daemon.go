@@ -176,6 +176,9 @@ func installDaemonWithConfig(config daemonConfig, home string, runner commandRun
 	if err := os.MkdirAll(filepath.Join(home, "Library", "LaunchAgents"), 0o755); err != nil {
 		return err
 	}
+	if err := launchAgentPlaces(home, plistPath).beginTelling(os.Stderr); err != nil {
+		return err
+	}
 	if err := installCurrentExecutable(config.InstallPath); err != nil {
 		return err
 	}
@@ -279,8 +282,7 @@ func launchAgentKeptEnvironment(existing []launchAgentEnvEntry) (kept []launchAg
 
 // launchAgentKeptEnvironmentRefusal refuses an install that would leave serve
 // without a start: under KeepAlive that is not one failure but a restart loop,
-// and `sr setup` reports only a health timeout. The kept entries may hold
-// settings of a machine that has no config.json yet, and
+// and `sr setup` reports only a health timeout.
 // SUBROUTER_TRANSCRIPT_AZURE_URL needs --transcripts.
 //
 // The refusal leaves the old plist, and the daemon it runs, untouched.
@@ -288,9 +290,6 @@ func launchAgentKeptEnvironmentRefusal(kept []launchAgentEnvEntry, config daemon
 	env := map[string]string{}
 	for _, entry := range kept {
 		env[entry.Key], _ = launchAgentEnvString(entry)
-	}
-	if err := launchAgentPlaces(home, plistPath).notWithLess(); err != nil {
-		return err
 	}
 	if strings.TrimSpace(env["SUBROUTER_TRANSCRIPT_AZURE_URL"]) != "" && strings.TrimSpace(config.TranscriptsDir) == "" {
 		return fmt.Errorf(

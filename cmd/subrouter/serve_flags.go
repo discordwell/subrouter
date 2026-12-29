@@ -2,7 +2,11 @@ package main
 
 import (
 	"flag"
+	"fmt"
+	"os"
 	"time"
+
+	"golang.org/x/term"
 
 	"github.com/discordwell/subrouter/session"
 )
@@ -11,7 +15,7 @@ import (
 // lane has read it.
 type serveFlags struct {
 	addr, publicAddr                                               *string
-	given                                                          map[string]string
+	given, unknown                                                 map[string]string
 	shutdownTimeout                                                *time.Duration
 	adminToken, accountImportToken, publicRateLimit, sharingPolicy *string
 	allowUnauthenticatedProxy, requireSessionLeases                *bool
@@ -19,7 +23,6 @@ type serveFlags struct {
 	cloudConfigPath, cloudBaseURL, cloudCredentialSource           *string
 	sessionPath                                                    *string
 	maxBodyBytes                                                   *int64
-	retiredFlags                                                   []string
 
 	// Readings, scores and claims.
 	fetchUsage       *bool
@@ -125,10 +128,18 @@ func (w *worker) readFlags(args []string) error {
 	w.cloudConfigPath = flags.String("cloud-config", "", "cmux.com team credential config; defaults to ~/.config/subrouter/cloud.json")
 	w.cloudBaseURL = flags.String("cloud-base-url", "", "override the cmux.com API origin loaded from the cloud config")
 	w.cloudCredentialSource = flags.String("cloud-credential-source", "", "override the credential source loaded from the cloud config: team, local, or legacy")
-	acceptRetiredFlags(flags, &w.retiredFlags)
-	acceptMovedFlags(flags)
-	if err := flags.Parse(args); err != nil {
+	// A service manager starts a daemon that ends over its command line again for ever, so there it runs without what it does not
+	// know. A person at a terminal is told of the slip.
+	known, unknown := splitWords(args, flags)
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		known, unknown = args, nil
+	}
+	w.unknown = unknown
+	if err := flags.Parse(known); err != nil {
 		return err
+	}
+	if flags.NArg() > 0 {
+		return fmt.Errorf("%q belongs to no flag. A switch takes its value with =, as in --fetch-usage=false", flags.Arg(0))
 	}
 	w.given = map[string]string{}
 	flags.Visit(func(f *flag.Flag) { w.given[f.Name] = f.Value.String() })

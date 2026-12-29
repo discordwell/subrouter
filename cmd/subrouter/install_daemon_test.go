@@ -457,24 +457,6 @@ func TestInstallDaemonRefusesKeptEnvironmentServeWouldRefuse(t *testing.T) {
 	}
 }
 
-// Settings that stand in the plist of a machine without config.json are read by nobody any more: the install says so and changes
-// nothing, or the daemon would end at each start.
-func TestInstallDaemonRefusesAMachineThatHasNotMovedItsSettings(t *testing.T) {
-	home := t.TempDir()
-	config := testDaemonConfig(home)
-	path := writeExistingLaunchAgent(t, home, laptopPlist, 0o600)
-	if err := os.Remove(filepath.Join(home, ".subrouter", "config.json")); err != nil {
-		t.Fatal(err)
-	}
-	err := installDaemonWithConfig(config, home, commandRunner{})
-	if err == nil || !strings.Contains(err.Error(), "SUBROUTER_REMOTE_POOL") || !strings.Contains(err.Error(), "sr config import") || strings.Contains(err.Error(), "token<") {
-		t.Fatalf("err = %v, want a refusal that names the places and no value", err)
-	}
-	if body, readErr := os.ReadFile(path); readErr != nil || string(body) != laptopPlist {
-		t.Fatalf("the refused install changed the plist: %v", readErr)
-	}
-}
-
 // A plist symlink whose target does not exist yet is written through, as the
 // in-place write did, not replaced by a regular file.
 func TestInstallDaemonWritesThroughADanglingPlistSymlink(t *testing.T) {

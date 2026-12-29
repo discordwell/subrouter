@@ -231,13 +231,6 @@ func TestSrBoxAddRefusesWhatWouldNotCount(t *testing.T) {
 	if text, _ := os.ReadFile(config.PathIn(m.stateDir)); string(text) != `{"turns_per_account":12}` {
 		t.Errorf("refused, and the file is now %s", text)
 	}
-
-	// Where the settings stand in the places from before, a first file would switch them off.
-	before := configMachine(t, "")
-	putFile(t, filepath.Join(before.stateDir, "peers.json"), `{"peers":[]}`)
-	if _, err := before.run("", "box", "add", "one", "--address", "https://203.0.113.5:31416", "--token-file", before.file("token", boxTestToken, 0o600)); err == nil || !strings.Contains(err.Error(), "sr config import") || config.Exists(before.stateDir) {
-		t.Errorf("on a machine from before the file: %v", err)
-	}
 }
 
 // What a box answers instead of doing the command, as a daemon of this build answers at its public address.

@@ -32,7 +32,7 @@ const (
 func (w *worker) privateServer() *http.Server {
 	return &http.Server{
 		Addr:              *w.addr,
-		Handler:           answerHeld(w.server.Lifecycle.TrackRequests(w.multiTenantHandler.Handler(w.server.Handler()))),
+		Handler:           answerHeld(w.refusingOthers(w.server.Lifecycle.TrackRequests(w.multiTenantHandler.Handler(w.server.Handler())))),
 		ConnContext:       proxy.ConnContext,
 		ConnState:         w.server.Lifecycle.TrackConnection,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -157,7 +157,7 @@ func openShared(address string) (net.Listener, error) {
 func (w *worker) startNewAddress(server *http.Server, guard listenerGuard) {
 	inherited := w.supervised || strings.TrimSpace(os.Getenv("LISTEN_FDS")) != ""
 	before, listen := w.opened.listen, w.settings.Listen
-	if !inherited || listen == before {
+	if !inherited || listen == before || opensToo(before, listen) {
 		return
 	}
 	cannot := func(why error) {
@@ -189,6 +189,13 @@ func (w *worker) startNewAddress(server *http.Server, guard listenerGuard) {
 		}
 		w.serveUntilLeaving(server.Serve, listener, "private")
 	}()
+}
+
+// opensToo reports an address on every interface, as 0.0.0.0:31415, that opens the other one too.
+func opensToo(wide, address string) bool {
+	host, port, err := net.SplitHostPort(wide)
+	_, its, other := net.SplitHostPort(address)
+	return err == nil && other == nil && port == its && (host == "" || net.ParseIP(host).IsUnspecified())
 }
 
 func tcpAnswers(address string) bool {

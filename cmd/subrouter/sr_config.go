@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -289,7 +290,7 @@ func nextWorker(report proxy.SettingsReport, program string) string {
 // changeSettings has change work on config.json, and begins one on a new machine. mends is what config.Change takes.
 func changeSettings(mends string, change func(*config.Settings) error) error {
 	stateDir := daemonFolder()
-	if err := placesIn(stateDir).notWithLess(); err != nil {
+	if err := placesIn(stateDir).beginTelling(os.Stderr); err != nil {
 		return err
 	}
 	return config.Change(stateDir, mends, change)
@@ -301,7 +302,9 @@ func beginWithToken() error {
 		return nil
 	}
 	return changeSettings("", func(settings *config.Settings) error {
-		settings.Token = config.Secret(rand.Text())
+		if settings.Token == "" { // it may have the one from before
+			settings.Token = config.Secret(rand.Text())
+		}
 		return nil
 	})
 }

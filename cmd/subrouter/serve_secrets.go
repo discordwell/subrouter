@@ -65,8 +65,8 @@ func secretValue(explicit, valueName, fileName string) (string, error) {
 func (w *worker) readSecrets() (err error) {
 	if !*w.multiTenant {
 		if *w.adminToken+*w.accountImportToken != "" && !accesstoken.NewChecker(accesstoken.PathIn(filepath.Dir(*w.sessionPath)), nil).EverHadAdmin() {
-			// Without a word it would take each caller of its private address as its administrator (administrationIsOpen).
-			return errors.New("--admin-token and --account-import-token open nothing any more, and no administrator has a token here. First: subrouter token mint <name> --role admin")
+			// Else each caller of the private address would be its administrator (administrationIsOpen).
+			w.serveOnlyHere(errors.New("--admin-token and --account-import-token open nothing any more, and no administrator has a token here"))
 		}
 		*w.adminToken, *w.accountImportToken = "", ""
 		return nil
