@@ -130,7 +130,7 @@ func configLines(settings config.Settings) (lines [][2]string) {
 		case []config.Box:
 			for _, box := range field {
 				said := []string{redactedURL(box.Address)}
-				for word, has := range map[string]bool{"near " + box.Near: box.Near != "", "no pin": box.Pin == "", "no token": box.Token == "",
+				for word, has := range map[string]bool{"near " + box.Near: box.Near != "", "ssh " + box.SSH: box.SSH != "", "no pin": box.Pin == "", "no token": box.Token == "",
 					"admin token": box.AdminToken != "", "shares clients": box.SharesClients} {
 					if has {
 						said = append(said, word)

@@ -916,7 +916,7 @@ Until December 2026 the settings stood in the environment and flags of the servi
 | `turns` | 6 | Turns at once on one account, before the daemon tunes it. |
 | `claude_code_version`, `log_level` | the built-in one, `info` | The version named in calls about resets. `debug` for more lines. |
 | `accounts.<name>` | | `keep`, a share of the week held back for you (§60). `pinned_only`, for pinned sessions only (§98). `turns`, its own number. |
-| `boxes` | none | Each with `name`, `address`, `pin`, `token` for turns, `admin_token` for commands, and if wanted `near` (its Tailscale address) and `shares_clients` (§153). One of the two tokens is enough for its half. |
+| `boxes` | none | Each with `name`, `address`, `pin`, `token` for turns, `admin_token` for commands, and if wanted `near` (its Tailscale address), `shares_clients` (§153) and `ssh` (what ssh calls it, for `sr update --everywhere`, where that is not its name). One of the two tokens is enough for its half. |
 
 Boxes and turns count within two seconds, the rest with the next worker: a deploy, or the command that `sr config set` prints. On a supervised machine do not run `sr daemon restart` for it: that cuts every agent.
 

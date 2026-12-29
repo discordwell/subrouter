@@ -31,59 +31,119 @@ import (
 // the one that serves, and that one ends its answers. A build that does not come up, that lost what the one before had, or that does
 // not serve its clients is taken back at once. No service manager is asked for anything, so it works from ssh too.
 func (r srRunner) update(ctx context.Context, args []string) error {
-	from := "latest"
+	to, words := "", args
 	switch {
-	case len(args) == 3 && args[0] == "--on":
-		return updateOn(ctx, args[1], args[2], r.out, r.errOut)
-	case len(args) == 1 && !strings.HasPrefix(args[0], "-"):
-		from = args[0]
-	case len(args) > 0:
+	case len(args) > 2 && args[0] == "--on" && args[2] != "latest":
+		to, words = args[1], args[2:]
+	case len(args) > 0 && args[0] == everywhere:
+		to, words = everywhere, args[1:]
+	}
+	from, name := "latest", ""
+	switch {
+	case len(words) == 1 && !strings.HasPrefix(words[0], "-"):
+		from = words[0]
+	case len(words) == 2 && words[0] == "previous" && (previousName.MatchString(words[1]) || words[1] == askName && to == ""):
+		from, name = words[0], words[1]
+	case len(words) > 0:
 		return r.usageError("update")
 	}
-	if from == "latest" || releaseName.MatchString(from) { // a download needs TLS, and all else is a file and the supervisor
-		if err := refuseInUnusableLoginSession(r.programOrSubrouter(), "update "+from); err != nil {
+	if to == everywhere && from != "latest" && from != "previous" && !isKept(from) {
+		return fmt.Errorf("%s is no build that each machine can fetch: a release, main, a commit, or previous", from)
+	}
+	if from == "latest" || isKept(from) { // a download needs TLS, and all else is a file, ssh and the supervisor
+		if err := refuseInUnusableLoginSession(r.programOrSubrouter(), strings.Join(append([]string{"update"}, args...), " ")); err != nil {
 			return err
 		}
 	}
-	err := r.updateFrom(ctx, from)
+	if from == "latest" {
+		before, err := r.updatable(ctx)
+		if err == nil {
+			from, err = newestRelease(ctx)
+		}
+		if err != nil {
+			return r.asRoot(err, args)
+		}
+		if !newer(from, before.Version) { // for a build from source each release may be a step back
+			fmt.Fprintf(r.out, "Nothing newer: %s serves, and the newest release is %s. To run that one all the same: %s update %s\n",
+				before.Version, from, r.programOrSubrouter(), strings.TrimSpace(to+" "+from))
+			return nil
+		}
+	}
+	wanted, err := wantedBuild{from: from, name: name}, error(nil)
+	if isKept(from) {
+		if wanted.kept, err = findBuild(ctx, from, r.out); err != nil {
+			return err
+		}
+	}
+	switch to {
+	case "":
+		return r.asRoot(r.updateHere(ctx, wanted), args)
+	case everywhere:
+		return r.updateEverywhere(ctx, wanted)
+	}
+	return updateOn(ctx, to, wanted, r.out, r.errOut)
+}
+
+const everywhere = "--everywhere"
+
+// wantedBuild is a word, a file, or a build that GitHub keeps.
+type wantedBuild struct {
+	from string
+	kept *keptBuild
+	name string // which build previous is (nameOf), or askName
+}
+
+// askName has previous say its name and change nothing.
+const askName = "--name"
+
+var previousName = regexp.MustCompile(`^[\w.+-]+@[0-9a-f]{12}$`)
+
+// nameOf names a build on every machine and for good, where previous is another one after each update: what it calls itself, and the
+// first digits of what tells its file from others. A machine of another kind knows it by the first half alone.
+func nameOf(ctx context.Context, path string) string {
+	version, build := versionOf(ctx, path), identityOfFile(path)
+	if version == "" || len(build) < 12 {
+		return ""
+	}
+	return version + "@" + build[:12]
+}
+
+// isNamed is whether the build at path has that name, on a machine that has these two.
+func isNamed(ctx context.Context, name, path, other string) bool {
+	its := nameOf(ctx, path)
+	version, _, _ := strings.Cut(name, "@")
+	return its == name || its != "" && strings.HasPrefix(its, version+"@") && nameOf(ctx, other) != name
+}
+
+func (r srRunner) asRoot(err error, args []string) error {
 	if errors.Is(err, fs.ErrPermission) {
 		return fmt.Errorf("only root and the daemon's own user may do this: sudo %s update %s (%w)", r.programOrSubrouter(), strings.Join(args, " "), err)
 	}
 	return err
 }
 
-func (r srRunner) updateFrom(ctx context.Context, from string) error {
+// updatable is what this machine's daemon says of itself, if it can be updated.
+func (r srRunner) updatable(ctx context.Context) (before proxy.SettingsReport, err error) {
 	before, answers, err := fetchSettings(r, ctx, false)
 	switch {
 	case errors.Is(err, fs.ErrPermission):
-		return err
+		return before, err
 	case err != nil:
-		return r.noDaemonPage(err)
+		return before, r.noDaemonPage(err)
 	case !answers || before.Accounts == nil:
-		return errors.New("this machine's daemon is of a build from before sr update. Update it once more in the way that you did until now")
+		return before, errors.New("this machine's daemon is of a build from before sr update. Update it once more in the way that you did until now")
 	case before.Untold != "":
-		return errors.New("the supervisor of this daemon cannot be asked for anything: " + before.Untold)
+		return before, errors.New("the supervisor of this daemon cannot be asked for anything: " + before.Untold)
 	case before.Supervisor == "":
-		return errors.New("this daemon runs without a supervisor, so an update would cut the agents that are at work. Install the new build in the way that you installed this one")
+		return before, errors.New("this daemon runs without a supervisor, so an update would cut the agents that are at work. Install the new build in the way that you installed this one")
 	}
-	if from == "latest" {
-		if from, err = newestRelease(ctx); err != nil {
-			return err
-		}
-		if !newer(from, before.Version) { // for a build from source each release may be a step back
-			fmt.Fprintf(r.out, "Nothing newer: %s serves, and the newest release is %s. To run that one all the same: %s update %[2]s\n", before.Version, from, r.programOrSubrouter())
-			return nil
-		}
-	}
-	if releaseName.MatchString(from) { // before the lock, since it can take long
-		dir, err := os.MkdirTemp("", "subrouter-release-")
-		if err != nil {
-			return err
-		}
-		defer os.RemoveAll(dir)
-		if from, err = download(ctx, from, dir); err != nil {
-			return err
-		}
+	return before, nil
+}
+
+func (r srRunner) updateHere(ctx context.Context, wanted wantedBuild) error {
+	before, err := r.updatable(ctx)
+	if err != nil {
+		return err
 	}
 	u := update{r: r, before: before}
 	now, err := u.supervisorSays(ctx)
@@ -91,7 +151,32 @@ func (r srRunner) updateFrom(ctx context.Context, from string) error {
 		return fmt.Errorf("the supervisor does not say what it runs: %w", err)
 	}
 	u.program = cmp.Or(now.Starts, before.Program)
-	return u.run(ctx, from)
+	if wanted.name == askName {
+		name := nameOf(ctx, u.previous())
+		if name == "" {
+			return errNoPrevious
+		}
+		fmt.Fprintln(r.out, name)
+		return nil
+	}
+	if u.named = wanted.name; wanted.kept == nil {
+		return u.run(ctx, wanted.from)
+	}
+	if wanted.kept.is(before.Version) && now.build == identityOfFile(u.program) {
+		u.now = now
+		u.nothingChanged(before.Version)
+		return nil
+	}
+	dir, err := os.MkdirTemp("", "subrouter-build-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	file, err := wanted.kept.download(ctx, dir) // before the lock, since it can take long
+	if err != nil {
+		return err
+	}
+	return u.run(ctx, file)
 }
 
 // update is one run of sr update. Beside the program are .previous, a build to go back to, and for the seconds of a change .new, the
@@ -102,6 +187,7 @@ type update struct {
 	before  proxy.SettingsReport // what the daemon said of itself
 	now     supervisorStatus     // and what its supervisor says
 	running string               // the build that serves (identityOfFile)
+	named   string               // the only build that previous may be, or ""
 }
 
 var (
@@ -126,6 +212,15 @@ func (u update) run(ctx context.Context, from string) error {
 	u.now, u.running = now, now.build
 	if err := u.endAnother(); err != nil {
 		return err
+	}
+	if u.named != "" {
+		switch {
+		case u.running == identityOfFile(u.program) && isNamed(ctx, u.named, u.program, u.previous()):
+			u.nothingChanged(versionOf(ctx, u.program))
+			return nil
+		case !isNamed(ctx, u.named, u.previous(), u.program):
+			return fmt.Errorf("the build before is %s here, and not %s. Nothing changed", cmp.Or(nameOf(ctx, u.previous()), "gone"), u.named)
+		}
 	}
 	defer u.unstage(ctx)
 	if err := u.stage(ctx, from); err != nil {
@@ -531,26 +626,6 @@ func askSupervisor(ctx context.Context, socket, method, page string, what, into 
 		err = json.Unmarshal(said, into)
 	}
 	return err
-}
-
-// updateOn brings a build to another machine and runs its own sr update there. One that arrives cut short is not run.
-func updateOn(ctx context.Context, host, file string, out, errOut io.Writer) error {
-	if strings.HasPrefix(host, "-") || strings.ContainsAny(host, " \t") {
-		return fmt.Errorf("%q is no ssh destination", host)
-	}
-	build, err := os.ReadFile(file)
-	if err != nil {
-		return err
-	}
-	// On a Mac the daemon is the person's own, elsewhere a service whose program belongs to root.
-	there := fmt.Sprintf(`set -e; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; cat > "$d/subrouter"; [ $(wc -c < "$d/subrouter") -eq %d ] || { echo "the build arrived cut short" >&2; exit 1; }; chmod 755 "$d/subrouter"
-case $(uname) in Darwin) ;; *) [ $(id -u) = 0 ] || sudo=sudo;; esac; $sudo "$d/subrouter" update "$d/subrouter"`, len(build))
-	command := exec.CommandContext(ctx, "ssh", "--", host, there)
-	command.Stdin, command.Stdout, command.Stderr = bytes.NewReader(build), out, errOut
-	if err := command.Run(); err != nil {
-		return fmt.Errorf("on %s: %w", host, err)
-	}
-	return nil
 }
 
 func writeProgram(path string, from io.Reader) error {

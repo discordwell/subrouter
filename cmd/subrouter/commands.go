@@ -283,11 +283,16 @@ It asks first when more than 10% of the week is left, or the week rolls within a
 		{words: "config set", args: "<key> <value>", about: "Change a setting, in config.json", marks: loggedOut,
 			more: `sr config set token --from <file|-> takes the token from a file or standard input.`, run: says("set", srRunner.config)},
 		{words: "config unset", args: "<key>", about: "Take a change back", marks: loggedOut, run: says("unset", srRunner.config)},
-		{words: "update", args: "[latest|previous|<version>|<file>]", about: "Put another build in the place of the one that serves, with no answer cut", marks: daily | loggedOut,
-			more: `--on <ssh destination>   do it on that machine, with a file from here
+		{words: "update", args: "[latest|main|previous|<version>|<commit>|<file>]", about: "Put another build in the place of the one that serves, with no answer cut", marks: daily | loggedOut,
+			more: `--everywhere             do it on the boxes and here: on the first box, then on a few, then on the rest. It stops where one fails
+--on <ssh destination>   do it on that machine alone
 
-Without a word it is the newest release: v0.4.0 names one, ./subrouter is a file, and previous is the build before. A build that
-does not come up, or has lost accounts, changes nothing.`, run: srRunner.update},
+Without a word it is the newest release: v0.4.0 names one. main is the newest commit whose tests are green, as GitHub built it, and
+a commit that is named is taken whatever its tests say. ./subrouter is a file from here, for one machine.
+previous is the build before. sr update previous --name says which one that is, and sr update previous <name> goes back to that one
+and to no other, however often it is typed.
+A build that does not come up, has lost an account or does not serve its clients in its first minutes changes nothing: the one before
+serves again, and sr status says why. A command that was cut off can be given again, and goes on.`, run: srRunner.update},
 		{words: "daemon", about: "Say whether the daemon answers", marks: loggedOut, run: daemonStatus},
 		{words: "daemon status", about: "The same as sr daemon", marks: loggedOut, run: daemonStatus},
 		{words: "daemon start", also: "up", about: "Start the daemon", run: daemonDoes("start")},
@@ -318,6 +323,7 @@ does not come up, or has lost accounts, changes nothing.`, run: srRunner.update}
 --near ADDRESS              its address on Tailscale, which goes first while this machine is on the tailnet
 --token-file FILE|-         its token for turns: subrouter token mint <this machine> --role peer, there. - is standard input
 --admin-token-file FILE|-   its token for commands: the same with --role admin
+--ssh DESTINATION           what ssh calls it, where that is not its name: sr update --everywhere goes there
 --shares-clients            the tokens of its clients are good here too
 --keep-tokens               with another address or pin: it is the same box, so the tokens stay
 

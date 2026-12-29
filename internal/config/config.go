@@ -102,6 +102,8 @@ type Box struct {
 	AdminToken Secret `json:"admin_token,omitempty"`
 	// SharesClients: its client machines' tokens are good here too.
 	SharesClients bool `json:"shares_clients,omitempty"`
+	// SSH is what ssh calls it, for sr update --everywhere, where that is not its name.
+	SSH string `json:"ssh,omitempty"`
 }
 
 // Access is users and tags of a tailnet.
@@ -662,6 +664,10 @@ func settle(s *Settings) (problems []string) {
 		if box.Near != "" && !TailscaleAddress(box.Near) {
 			say("boxes.%s.near is no Tailscale address; its address alone counts", box.Name)
 			box.Near = ""
+		}
+		if strings.HasPrefix(box.SSH, "-") || strings.ContainsAny(box.SSH, " \t\n") {
+			say("boxes.%s.ssh is no ssh destination; its name counts", box.Name)
+			box.SSH = ""
 		}
 		boxes = append(boxes, box)
 	}

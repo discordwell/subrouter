@@ -266,6 +266,11 @@ func TestAChangedBoxIsDialedAnew(t *testing.T) {
 			t.Errorf("a box goes on as it was after a change of its %s", field)
 		}
 	}
+	same := f.peer("a")
+	box.SSH = "root@a"
+	if writeBoxes(t, f.dir, box); f.peer("a") != same {
+		t.Error("a box loses its connections and what is known of its chats over the word that ssh has for it, which only sr update reads")
+	}
 }
 
 // config.json as serve reads it while it runs, for the boxes and the turns. A box that was removed does not come back when the

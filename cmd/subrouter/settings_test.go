@@ -157,6 +157,8 @@ func TestServeRunsWithEachSettingOfTheFile(t *testing.T) {
 		{key: "boxes.*.token", file: box(""), want: "srk_peer", runs: func(w *worker) any { return string(onePeer(w).Token) }},
 		{key: "boxes.*.near", file: box(`,"near":"100.64.0.7"`), want: "100.64.0.7",
 			runs: func(w *worker) any { return firstBox(w).Near }},
+		{key: "boxes.*.ssh", file: box(`,"ssh":"admin@one"`), want: "admin@one",
+			runs: func(w *worker) any { return firstBox(w).SSH }},
 		{key: "boxes.*.shares_clients", file: box(`,"shares_clients":true`), want: true,
 			runs: func(w *worker) any { return onePeer(w).SharesClients }},
 		{key: "boxes.*.admin_token",

@@ -43,11 +43,12 @@ Where the daemon runs under `subrouter supervise`, one command puts another buil
 
 ```bash
 sr update                    # the newest release
-sr update ./bin/subrouter    # a build of your own; also v0.4.0
+sr update ./bin/subrouter    # a build of your own; also v0.4.0, a commit, and main for the newest one whose tests are green
 sr update previous           # back to the build before
+sr update --everywhere       # your boxes and this machine: one, then a few, then the rest
 ```
 
-A build that does not come up, or that has lost accounts, is taken back at once. On a Linux box it needs `sudo`, and `sr update --on <ssh destination> <file>` does it from here. Without a supervisor, run the install command again. A `make build` binary reports its mainline as `local-build`. See [docs/upgrades.md](docs/upgrades.md).
+A build that does not come up, that has lost an account, or that does not serve its clients in its first minutes is taken back by itself, and `sr status` says why. On a Linux box it needs `sudo`, and `sr update --on <ssh destination> <build>` does it from here. Without a supervisor, run the install command again. A `make build` binary reports its mainline as `local-build`. See [docs/upgrades.md](docs/upgrades.md).
 
 ### Tab completion
 
