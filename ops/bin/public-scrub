@@ -1,27 +1,24 @@
 #!/usr/bin/env python3
-"""public-scrub -- replace private values in this repo's tracked files with fixed placeholders.
+"""public-scrub -- find private values in this repo's tracked files, by a map of your own.
 
 The map lives outside the repo so the repo never holds the real values:
 $SUBROUTER_PUBLIC_SCRUB_MAP, else ~/.config/subrouter-public-scrub/map.tsv. Each line is
-<kind> TAB <real> TAB <placeholder>. Every branch uses the same map, so the same real value
-always becomes the same placeholder and a rebased branch merges cleanly.
+<kind> TAB <real> TAB <the placeholder to write in its place>.
 
 Kinds: ip, ip6, email, dns (a domain suffix, matched after a dot), label, and label-cs (a
-label that --check matches only in the case the map gives).
+label that is matched only in the case the map gives).
 
-  public-scrub                 rewrite the tracked files in place; print a count per file
-  public-scrub --check         change nothing; print each file:line that still holds a real value; exit 1 if any
+  public-scrub --check         print each file:line that holds a real value; exit 1 if any
   public-scrub --check --rev R the same for the tree of commit R, read through git, so no checkout is needed
 
-The rewrite replaces each value exactly as the map writes it. --check also finds what the
-rewrite leaves: another case, a label at a camelCase boundary (fooBar), an email's local part
-on its own, and an IP address written with hyphens or URL-encoded separators. Fix those by hand.
+It finds a value in any case, a label at a camelCase boundary (fooBar), an email's local part
+on its own, and an IP address written with hyphens or URL-encoded separators.
 
 The git hooks in ops/hooks import map_path, read_map, compile_needles and hit_lines from this
 file, so they match exactly as --check does. Keep this file free of imports from its own directory:
 a pre-push hook may run it as python3 -I -c "$(git show <rev>:ops/bin/public-scrub)".
 """
-import os, re, shutil, subprocess, sys
+import os, re, subprocess, sys
 
 KINDS = {"ip", "ip6", "email", "dns", "label", "label-cs"}
 
@@ -45,18 +42,6 @@ def load_map():
     if bad:
         sys.exit(f"public-scrub: {bad} malformed map line(s) in {path}")
     return rows
-
-def pattern(kind, real):
-    v = re.escape(real)
-    if kind == "ip":
-        return re.compile(r"(?<![\d.])" + v + r"(?!\.?\d)")
-    if kind == "ip6":
-        return re.compile(r"(?<![0-9A-Fa-f:])" + v + r"(?![0-9A-Fa-f:])")
-    if kind == "email":
-        return re.compile(r"(?<![\w.+-])" + v + r"(?![\w-])")
-    if kind == "dns":
-        return re.compile(r"(?<![A-Za-z0-9-])" + v + r"(?![A-Za-z0-9-])")
-    return re.compile(r"(?<![A-Za-z0-9@.])" + v + r"(?![A-Za-z0-9@])")
 
 # --check finds each value with a plain substring search of the folded bytes, then tests the
 # bytes on either side: each kind's edges(t, i, j) says whether t[i:j] stands on its own.
@@ -103,7 +88,7 @@ def dns_edges(t, i, j):
     return not (at(t, i - 1).isalnum() or at(t, i - 1) == b"-") and not (at(t, j).isalnum() or at(t, j) == b"-")
 
 def needles(kind, real, case_sensitive):
-    """(bytes to find, match case exactly, edges): a superset of what the rewrite replaces."""
+    """(bytes to find, match case exactly, edges) for each spelling of a value."""
     if kind == "ip":
         parts = real.split(".")
         return [(sep.join(parts).encode(), False, ip_edges) for sep in (".", "-", "%2e")]
@@ -192,40 +177,11 @@ def check(rows, files):
 
 def main():
     args = sys.argv[1:]
-    rows = load_map()
-    if args[:1] == ["--check"]:
-        args = args[1:]
-        if not args:
-            return check(rows, worktree_files(git_root()))
-    if len(args) == 2 and args[0] == "--rev":
-        return check(rows, commit_files(args[1]))
-    if args:
-        sys.exit(__doc__)
-    root = git_root()
-    pats = [(pattern(k, real), ph) for k, real, ph in rows]
-    found = 0
-    rewritten_go = []
-    for rel, data in worktree_files(root):
-        text = text_of(data)
-        if text is None:
-            continue
-        new, n = text, 0
-        for rx, ph in pats:
-            new, k = rx.subn(ph, new)
-            n += k
-        if not n:
-            continue
-        found += n
-        p = os.path.join(root, rel)
-        open(p, "w", encoding="utf-8").write(new)
-        print(f"{n:5}  {rel}")
-        if rel.endswith(".go"):
-            rewritten_go.append(p)
-    if rewritten_go and shutil.which("gofmt"):
-        # A placeholder of another length shifts gofmt's column alignment.
-        subprocess.run(["gofmt", "-w", *rewritten_go], check=True)
-    print(f"replaced {found} value(s)", file=sys.stderr)
-    return 0
+    if args == ["--check"]:
+        return check(load_map(), worktree_files(git_root()))
+    if len(args) == 3 and args[:2] == ["--check", "--rev"]:
+        return check(load_map(), commit_files(args[2]))
+    sys.exit(__doc__)
 
 def git_root():
     return subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=True).stdout.strip()
