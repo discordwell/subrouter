@@ -31,17 +31,17 @@ type flightCall struct {
 
 type singleFlight struct {
 	mu    sync.Mutex
-	calls map[string]*flightCall
+	calls map[flightKey]*flightCall
 }
 
 func newSingleFlight() *singleFlight {
-	return &singleFlight{calls: make(map[string]*flightCall)}
+	return &singleFlight{calls: make(map[flightKey]*flightCall)}
 }
 
 // do runs fetch for key, or waits for an in-flight fetch of the same key. The
 // bool reports whether this caller waited on someone else's fetch rather than
 // running its own.
-func (s *singleFlight) do(key string, fetch func() flightResult) (flightResult, bool) {
+func (s *singleFlight) do(key flightKey, fetch func() flightResult) (flightResult, bool) {
 	if s == nil {
 		return fetch(), false
 	}

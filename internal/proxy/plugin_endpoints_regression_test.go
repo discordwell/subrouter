@@ -38,7 +38,8 @@ func pluginTestServerSharing(t *testing.T, upstream *httptest.Server, flight *si
 		Accounts: []accounts.Account{
 			{ID: "codex-account", AuthMode: accounts.AuthModeOAuth, Token: "oauth-token", AccountID: "acct-a"},
 			{ID: "another", AuthMode: accounts.AuthModeOAuth, Token: "another-token", AccountID: "acct-b"},
-			{ID: "old", AuthMode: accounts.AuthModeOAuth, Token: "old-token"}, // without the id of its workspace
+			{ID: "seat", AuthMode: accounts.AuthModeOAuth, Token: "seat-token", AccountID: "acct-a"}, // another person in the first one's workspace
+			{ID: "old", AuthMode: accounts.AuthModeOAuth, Token: "old-token"},                        // without the id of its workspace
 			{ID: "older", AuthMode: accounts.AuthModeOAuth, Token: "older-token"},
 		},
 		Sessions:     newSessionStore(t),
@@ -159,8 +160,11 @@ func TestWhoAsksSomethingElseSharesNoAnswer(t *testing.T) {
 		{installedPath, by("codex-account", "bob")},
 		{installedPath, by("another", "alice")},
 		{installedPath, by("another", "")},
+		{installedPath, by("seat", "alice")},
 		{installedPath, by("old", "")},
 		{installedPath, by("older", "")},
+		{installedPath, by("old", "alice")},
+		{installedPath, by("older", "alice")},
 		{installedPath, by("codex-account", "")},
 	}
 	var asked atomic.Int32

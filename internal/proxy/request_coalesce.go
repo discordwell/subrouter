@@ -2,21 +2,16 @@ package proxy
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"net/http"
 	"strings"
+
+	"github.com/discordwell/subrouter/internal/accounts"
 )
 
-// Subrouter holds no response bodies between requests. Read-heavy polling
-// endpoints get exactly one mitigation: identical concurrent requests share a
-// single upstream fetch (see singleFlight). A stored-response cache used to
-// live here; its key once omitted the query string, which replayed page 1 of
-// the plugin catalog to a page-2 request and fed codex an infinite pagination
-// loop (3,598 requests, 15 GB client RSS, kernel panics). Coalescing cannot
-// serve a stale body because it stores nothing: a wrong-body bug now requires
-// two different requests to collide on flightKey at the same instant, which
-// the key-completeness test below makes structurally hard to reintroduce.
+// Subrouter keeps no answer between requests. Those who ask the same at the same moment share one
+// fetch (singleFlight), and nothing else. A cache used to live here: its key left the query out, so
+// page 1 of the plugin catalog went to whoever asked for page 2, and Codex asked for ever (3,598
+// requests, 15 GB in the client, kernel panics).
 
 // coalescablePath reports whether a GET endpoint's responses should be
 // buffered and shared across identical concurrent requests. These are the
@@ -37,52 +32,18 @@ func coalescablePath(path string) bool {
 	return false
 }
 
-// flightKey identifies everything a shared response depends on: the method,
-// the path, every query parameter, the calling identity, and the response
-// encoding the caller can accept. Anything left out here is a request that
-// gets served somebody else's body.
-func flightKey(r *http.Request) string {
-	var b strings.Builder
-	b.WriteString(r.Method)
-	b.WriteByte('\n')
-	b.WriteString(r.URL.Path)
-	b.WriteByte('\n')
-	// Encode() sorts by key, so parameter order does not fragment the key space.
-	b.WriteString(r.URL.Query().Encode())
-	b.WriteByte('\n')
-	// The proxy no longer forwards Accept-Encoding (stripClientAcceptEncoding),
-	// so the buffered body is always decoded. The client's value stays in the
-	// key anyway: it costs nothing on these few polling paths, and a wrong
-	// encoding handed to a waiter would be garbage bytes if forwarding ever
-	// came back.
-	b.WriteString(r.Header.Get("Accept-Encoding"))
-	b.WriteByte('\n')
-	b.WriteString(callerIdentity(r))
-	return b.String()
+// flightKey is everything that a shared answer depends on. What is left out here gives somebody the
+// answer of somebody else. The account goes by its name in this pool: two of them may have the same
+// workspace, or no word of theirs, and a token is another one in each session.
+type flightKey struct {
+	path, query string
+	provider    accounts.Provider
+	account     string
+	user        string // whom the client names, which goes on to the provider
 }
 
-// callerIdentity fingerprints whose data this response is. Hashed so that
-// bearer tokens never sit in a map key, and truncated because collision
-// resistance beyond 128 bits buys nothing here.
-func callerIdentity(r *http.Request) string {
-	h := sha256.New()
-	// Identity is the account, not the credential. Access tokens rotate per
-	// session, so hashing the bearer would give every session its own key and
-	// make concurrent sessions each pay for the same upstream work.
-	account := r.Header.Get("chatgpt-account-id")
-	user := r.Header.Get("chatgpt-user-id")
-	if account != "" || user != "" {
-		h.Write([]byte("account\x00"))
-		h.Write([]byte(account))
-		h.Write([]byte{0})
-		h.Write([]byte(user))
-		return hex.EncodeToString(h.Sum(nil)[:16])
-	}
-	// With no account headers the credential is all we have to separate
-	// callers by, and separating them is what matters.
-	h.Write([]byte("bearer\x00"))
-	h.Write([]byte(r.Header.Get("Authorization")))
-	return hex.EncodeToString(h.Sum(nil)[:16])
+func flightKeyOf(r *http.Request, account accounts.Account) flightKey {
+	return flightKey{r.URL.Path, r.URL.RawQuery, account.Provider, account.ID, r.Header.Get("ChatGPT-User-Id")}
 }
 
 // responseRecorder buffers a full HTTP response so it can be shared across a
