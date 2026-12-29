@@ -212,6 +212,10 @@ check "this build by the line that a person types, which names the next one" roo
 check "and that one" root 'subrouter install-systemd | tee /dev/stderr | grep "has these settings of before now" && ! subrouter install-systemd | grep "To do"'
 goes "this build by its installer"
 check "kept and pinned accounts, turns, resets and addresses are taken over again" root "$TAKEN"
+check "what sr server install of a laptop on release 0.2.0 sends, here with another administrator's token" root 'cp tokens/admin old; head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n" > tokens/admin; sed -i "s/$(cat old)/$(cat tokens/admin)/" environment
+  printf "%s\n%s\n" "$(cat tokens/admin)" "$(cat tokens/import)" | sr install-systemd --admin-token-stdin --account-import-token-stdin && diff environment <(sort /etc/default/subrouter)'
+goes "with that token"
+check "and the one before it opens nothing" root 'mkdir -p gone && mv old gone/old && bash /tmp/ask.sh opens /root/gone | tee /dev/stderr | grep old: | grep -v ": nothing" | wc -l | grep -qx 0'
 check "sr update to release 0.2.0 changes nothing, and says how to go back" root '! sr update /srv/0.2.0/subrouter_0.2.0_linux_amd64 > /root/said 2>&1; cat /root/said; [ "$(wc -l < /root/said)" = 1 ] && grep "and then sudo subrouter install-systemd" /root/said'
 check "release 0.2.0 by the same line, and its installer" root "$(typed latest 0.2.0) && subrouter install-systemd && subrouter version | grep ' 0.2.0 '"
 goes "release 0.2.0 by its installer"
