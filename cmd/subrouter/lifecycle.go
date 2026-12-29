@@ -1,7 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +14,8 @@ import (
 	"strings"
 
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/storepath"
 )
 
 // serviceController starts, stops and inspects the installed local daemon. The
@@ -229,6 +233,80 @@ func (c systemdController) remove() error {
 		}
 	}
 	return run("daemon-reload")
+}
+
+// serviceRefusal says why nothing can run a daemon of this person in the background here, nil where something can.
+func serviceRefusal() error {
+	switch runtime.GOOS {
+	case "darwin":
+		return requireAquaLaunchd()
+	case "linux":
+		system := systemdConfig{ServiceName: defaultSystemdServiceName}
+		if err := refuseSystemSystemdConflict(systemdUnitPath(system), systemdSocketPath(system)); err != nil {
+			return err
+		}
+		if err := (commandRunner{}).Run("systemctl", "--user", "show-environment"); err != nil {
+			return errors.New("this machine has no systemd for " + cmp.Or(os.Getenv("USER"), "you"))
+		}
+		return nil
+	case "windows":
+		return nil
+	}
+	return errors.New("no service manager is known on " + runtime.GOOS)
+}
+
+// serviceFile is what makes a person's service, as they find it.
+func serviceFile() string {
+	home, _ := os.UserHomeDir()
+	switch runtime.GOOS {
+	case "darwin":
+		return launchAgentPath(home, defaultDaemonLabel)
+	case "linux":
+		return userSystemdUnitPath(home, defaultSystemdServiceName)
+	}
+	return "the scheduled task " + defaultWindowsTaskName
+}
+
+// serviceIsOurs reports a service whose file this program would write the same. One of a server is not a person's to change.
+func serviceIsOurs(controller serviceController) bool {
+	switch c := controller.(type) {
+	case launchdController:
+		want, err := defaultLaunchAgent(c.home)
+		body, readErr := os.ReadFile(c.plist())
+		return err == nil && readErr == nil && string(body) == want
+	case systemdController:
+		return !c.userInstalled() || userUnitIsOurs(c.home)
+	}
+	return true
+}
+
+// installService puts the program and a person's service in their places.
+func installService(out io.Writer) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		return installDaemonForSetup(out)
+	case "linux":
+		return installUserSystemd(home, commandRunner{}, out)
+	case "windows":
+		localAppData := os.Getenv("LOCALAPPDATA")
+		if strings.TrimSpace(localAppData) == "" {
+			return errors.New("LOCALAPPDATA is not set")
+		}
+		settings, _, _, _ := config.Load(storepath.StateDir())
+		if err := installWindowsTask(newWindowsPaths(localAppData), windowsTaskConfig{TaskName: defaultWindowsTaskName, Addr: settings.Listen, SRSwitchInterval: "10m"}, commandRunner{}); err != nil {
+			return err
+		}
+		// The logins lie there, and a folder inherits whatever the one above it allows.
+		if err := os.MkdirAll(storepath.StateDir(), 0o700); err != nil {
+			return err
+		}
+		return secureWindowsCredentialDir(storepath.StateDir(), os.Getenv("USERNAME"), commandRunner{})
+	}
+	return errors.New("no service manager is known on " + runtime.GOOS)
 }
 
 // newServiceController picks the supervisor for the running OS.

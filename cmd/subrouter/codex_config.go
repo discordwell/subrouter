@@ -45,7 +45,7 @@ func isLoopbackServerHost(host string) bool {
 }
 
 func writeCodexConfigForLocal() (string, error) {
-	return writeCodexConfigForBaseURL(defaultCodexBaseURL)
+	return writeCodexConfigForBaseURL(localBaseURL())
 }
 
 func writeCodexConfigForBaseURL(baseURL string) (string, error) {
@@ -58,17 +58,20 @@ func writeCodexConfigForBaseURL(baseURL string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	root := codexProxyRootURL(baseURL)
-	values := map[string]string{
+	if err := writeCodexConfigValues(path, codexRoutes(codexProxyRootURL(baseURL))); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// codexRoutes is what Codex's settings say to send all of it to the daemon at root.
+func codexRoutes(root string) map[string]string {
+	return map[string]string{
 		"openai_base_url":                            root + "/v1",
 		"chatgpt_base_url":                           root + "/backend-api",
 		"experimental_realtime_ws_base_url":          codexRealtimeWSBaseURL(root),
 		"experimental_realtime_webrtc_call_base_url": codexRealtimeCallBaseURL(root),
 	}
-	if err := writeCodexConfigValues(path, values); err != nil {
-		return "", err
-	}
-	return path, nil
 }
 
 func codexProxyRootURL(baseURL string) string {
@@ -91,6 +94,9 @@ func writeCodexConfigValues(path string, values map[string]string) error {
 	if string(body) == next {
 		return nil
 	}
+	if ownCodexRoutes(topLevelTomlStrings(string(body))) {
+		body = nil // the copy is of the person's own file, which cleanup puts back
+	}
 	return replaceUserConfig(path, body, []byte(next))
 }
 
@@ -107,6 +113,26 @@ func replaceUserConfig(path string, before, after []byte) error {
 		path = behind
 	}
 	return claude.WritePrivateFileAtomic(path, after)
+}
+
+// topLevelTomlStrings is the text values that stand before the first table.
+func topLevelTomlStrings(text string) map[string]string {
+	values := map[string]string{}
+	for _, line := range splitLinesKeepingEndings(text) {
+		trimmed := strings.TrimSpace(line)
+		if isTomlTableHeader(trimmed) {
+			break
+		}
+		if key, ok := tomlBareAssignmentKey(line); ok {
+			_, value, _ := strings.Cut(trimmed, "=")
+			if value = strings.TrimSpace(value); len(value) > 1 && (value[0] == '"' || value[0] == '\'') {
+				if end := strings.IndexByte(value[1:], value[0]); end >= 0 {
+					values[key] = value[1 : end+1]
+				}
+			}
+		}
+	}
+	return values
 }
 
 func updateTopLevelTomlStrings(text string, values map[string]string) string {

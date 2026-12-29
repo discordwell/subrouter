@@ -156,25 +156,21 @@ func TestClaudeSettingsDoctorCheck(t *testing.T) {
 	}
 }
 
-// Setup must not mark a settings.json that names a socket "done", and its
-// writer must leave a file the doctor passes -- one that setup then does mark
-// done, so the item is not offered forever (PATCHES §36.3).
+// Setup takes a settings.json with the socket recipe for its own, and its writer leaves one that the doctor passes (PATCHES §36.3).
 func TestSetupTakesTheSocketKeyOutOfClaudeSettings(t *testing.T) {
 	clearToolSearchEnv(t)
 	path := filepath.Join(sandboxHostConfig(t), ".claude", "settings.json")
-	root := codexProxyRootURL(localBaseURL())
-	for _, base := range []string{root, "http://api.anthropic.com"} {
+	for _, base := range []string{codexProxyRootURL(localBaseURL()), "http://api.anthropic.com"} {
 		writeClaudeSettingsForTest(t, path, `{"env":{"ANTHROPIC_BASE_URL":"`+base+`","ANTHROPIC_AUTH_TOKEN":"subrouter","CLAUDE_CODE_PROMPT_CACHE_TTL":"1h","ANTHROPIC_UNIX_SOCKET":"`+testClaudeSocketPath+`"}}`)
-		if _, configured := claudeSettingsForLocal(path, root); configured {
-			t.Fatalf("%s: a settings.json naming a socket was marked done", base)
+		if got, why := claudeRoute(path); got != throughUs {
+			t.Fatalf("%s: setup leaves it alone: %s", base, why)
 		}
 		if _, err := writeClaudeProxyEnvForLocal(); err != nil {
 			t.Fatal(err)
 		}
-		_, configured := claudeSettingsForLocal(path, root)
-		if check := claudeSettingsDoctorCheck(t.Context(), path, root); check.status != "ok" || !configured {
+		if check := claudeSettingsDoctorCheck(t.Context(), path, codexProxyRootURL(localBaseURL())); check.status != "ok" {
 			_, _, body := readClaudeSettingsForTest(t, path)
-			t.Fatalf("%s: after setup's own write done=%v, and the doctor says %+v:\n%s", base, configured, check, body)
+			t.Fatalf("%s: after setup's own write the doctor says %+v:\n%s", base, check, body)
 		}
 	}
 }

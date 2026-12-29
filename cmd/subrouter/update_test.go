@@ -51,7 +51,7 @@ func runBuild() bool {
 		return false
 	}
 	version, fault := words[1], words[2]
-	releases, fetchSettings, fetchLocalDaemonUsage = words[3], srRunner.daemonSettings, srRunner.localDaemonUsageStatuses
+	releases, fetchSettings, fetchLocalDaemonUsage, fetchChatLine = words[3], srRunner.daemonSettings, srRunner.localDaemonUsageStatuses, srRunner.chatLine
 	quietDownload, buildAsked, retiredIdle = 3*time.Second, 100*time.Millisecond, time.Second
 	sshPatience, sshPause = 8*time.Second, 200*time.Millisecond
 	trialEnough, trialLeast, trialMost, trialEvery, trialSilence = 20, 0, 2*time.Second, 100*time.Millisecond, time.Second

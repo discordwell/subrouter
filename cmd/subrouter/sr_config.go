@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"maps"
@@ -294,19 +293,6 @@ func changeSettings(mends string, change func(*config.Settings) error) error {
 		return err
 	}
 	return config.Change(stateDir, mends, change)
-}
-
-// beginWithToken gives a new machine a token, which its daemon asks this machine's own programs for and sr gives them.
-func beginWithToken() error {
-	if config.Exists(daemonFolder()) {
-		return nil
-	}
-	return changeSettings("", func(settings *config.Settings) error {
-		if settings.Token == "" { // it may have the one from before
-			settings.Token = config.Secret(rand.Text())
-		}
-		return nil
-	})
 }
 
 // changeConfig sets key, or with no value puts it back to its default.

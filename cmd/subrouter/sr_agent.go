@@ -17,6 +17,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agentrun"
+	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
 
@@ -247,6 +248,13 @@ func (r srRunner) agentAccount(ctx context.Context, cli agentrun.CLI, conversati
 	}
 	if cli == agentrun.Claude {
 		line.Row = nil // its id is the name of its profile, which sr status shows
+	} else if line.Row == nil && line.On == "" { // nobody has asked this daemon for its page yet, as on a new machine
+		rows, _, _ := r.fetchServerUsageStatusesAt(ctx, localDaemon(), usageStatusSnapshotRoute)
+		if i := slices.IndexFunc(rows, func(row proxy.AccountUsageStatus) bool {
+			return row.Provider == accounts.ProviderCodex && row.ID == line.Account
+		}); i >= 0 {
+			line.Row = &rows[i]
+		}
 	}
 	return chatPlaceName(line.Row, line.Account, line.On)
 }
