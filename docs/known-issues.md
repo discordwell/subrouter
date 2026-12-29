@@ -1,53 +1,57 @@
 # Known issues
 
-What is wrong or surprising today, and what to do about it. The list was held against the program of 29 December 2026.
+What does not work, surprises, or has not been shown, and what to do about it. The list was held against the program of 29 December 2026. In brackets stands where somebody who mends it begins.
 
 ## Setting it up
 
-**Nobody has shown it on Windows or a BSD.** There are builds, and they compile.
+**Nobody has shown it on Windows or a BSD.** There are builds, and they compile. (`cmd/subrouter/windows_task.go`)
 
-**The first account that `sr setup` adds is called by its email address.** `sr claude rename you@example.com home` gives a Claude account another name.
+**The first account that `sr setup` adds is called by its email address.** `sr claude rename you@example.com home` gives a Claude account another name. (`cmd/subrouter/sr_setup.go`)
 
-**Plain `claude` on the pool loads the description of every tool at its start.** It does that at any address but Anthropic's own. Add `"ENABLE_TOOL_SEARCH": "true"` to `env` in `~/.claude/settings.json` ([why](clients.md#by-hand)). `sr claude` does it by itself.
+**Plain `claude` on the pool loads the description of every tool at its start.** It does that at any address but Anthropic's own. Add `"ENABLE_TOOL_SEARCH": "true"` to `env` in `~/.claude/settings.json` ([why](clients.md#by-hand)). `sr claude` does it by itself. (`cmd/subrouter/clients.go`)
+
+**`sr gemini` tells you to type `sr naked gemini`, and that starts Codex.** Start the program on your own login as `gemini`, without `sr`. (`cmd/subrouter/naked.go`)
 
 ## Chats
 
-**Claude Code over a socket waits as long as the daemon is away.** It has no other way. Over the ordinary address it gives up after some tries, or never with `CLAUDE_CODE_RETRY_WATCHDOG=1`.
+**Claude Code over a socket waits as long as the daemon is away.** It has no other way. Over the ordinary address it gives up after some tries, or never with `CLAUDE_CODE_RETRY_WATCHDOG=1`. That is Claude Code's own doing.
 
-**A folder that you trust inside `sr claude proxy` is asked for again elsewhere.** Trust it once in plain `claude`, and every pooled start knows it.
+**A folder that you trust inside `sr claude proxy` is asked for again elsewhere.** Trust it once in plain `claude`, and every pooled start knows it. (`cmd/subrouter/claude_proxy_trust.go`)
 
-**A Codex chat can hear once of its limit though another machine has room.** That is rare. Send the message again.
+**A Codex chat can hear once of its limit though another account has room.** That is rare. Send the message again. (`served-while-anyone-can` in `internal/edge/testdata/known-breaks`)
 
-**`sr codex stats` asks whether you meant `sr codex status`.** A first word that is one letter from a command for accounts is not sent to Codex. Put `--` before it: `sr codex -- stats`.
+**`sr codex stats` asks whether you meant `sr codex status`.** A first word that is one letter from a command for accounts is not sent to Codex. Put `--` before it: `sr codex -- stats`. (`cmd/subrouter/sr_near_miss.go`)
 
-**A wrong answer from the name server is believed.** In a hotel network that sends every name to its own login page, requests wait or fail until you have signed in there.
+**A wrong answer from the name server is believed.** In a hotel network that sends every name to its own login page, requests wait or fail until you have signed in there. (`internal/proxy/upstream_last_good.go`)
 
 ## Several machines
 
 **Some seconds pass after a move** until `sr status` shows the account on its new machine.
 
-**A new chat can wait for a box that has just gone silent, up to a minute.** That happens only while every account on this machine runs low, since the box may have more. After about two minutes the box counts as away, if this machine itself is online, and nobody waits for it. Somebody who does not want to wait: `sr config set wait_for_boxes 5s`.
+**A new chat can wait for a box that has just gone silent, up to a minute.** That happens only while every account on this machine runs low, since the box may have more. After about two minutes the box counts as away, if this machine itself is online, and nobody waits for it. Somebody who does not want to wait: `sr config set wait_for_boxes 5s`. (`internal/proxy/asking.go`)
 
 ## Saved resets
 
-**A machine that sleeps through the last hour of a reset loses it.** Use the reset by hand before that.
+**A machine that sleeps through the last hour of a reset loses it.** Use the reset by hand before that. (`internal/proxy/auto_reset_expiry.go`)
 
 **A Fable reset can be stuck behind a reset of the week.** Anthropic lets you use only the next one. An account that has no Fable left, but still has some of its week, waits until the week is spent.
 
-**The way in which resets are used is not public.** Both providers can change it on any day. If Anthropic refuses, use the reset on claude.ai.
+**The way in which resets are used is not public.** Both providers can change it on any day. If Anthropic refuses, use the reset on claude.ai. (`internal/proxy/claude_reset.go`, `codex_redeem.go`)
 
 ## Figures
 
-**After a restart or an update `sr status` can show figures that are up to ten minutes old,** until somebody looks again. The new process goes on from what the last one read, so that the providers are asked no more often.
+**After a restart or an update `sr status` can show figures that are up to ten minutes old,** until somebody looks again. The new process goes on from what the last one read, so that the providers are asked no more often. (`cmd/subrouter/serve_scores.go`)
 
-**Prices and names of plans are a table in the program,** as they were in December 2026. A plan that it does not know is shown under the provider's name for it. The names of the three larger Codex plans rest on reports and one account. Higher prices for very long prompts are not counted.
+**Prices and names of plans are a table in the program,** as they were in December 2026. A plan that it does not know is shown under the provider's name for it. The names of the three larger Codex plans rest on reports and one account. Higher prices for very long prompts are not counted. (`internal/models/table.go`, `cmd/subrouter/sr_status_table.go`)
 
 **`sr spend` and `sr az cost` are sums of list prices.** The bill of the provider is what counts.
 
 ## Providers other than Claude and Codex plans
 
-Nobody here has had a real answer from any of them. [Providers](providers.md) says what has been shown for each.
+Nobody here has had a real answer from any of them. [Providers](providers.md) says what has been shown for each, and [Add a provider](provider-adapters.md) where one begins.
+
+**What OpenAI answers a Codex account that goes on with its credits** has not been seen either. The daemon logs the first answer of that kind. (`CreditsInfo.Left` in `internal/accounts/codex_usage.go`)
 
 ## Is it none of these?
 
-`sr doctor` looks for the usual causes. Whoever runs the tools in `ops/` finds more in [ops/KNOWN-ISSUES.md](../ops/KNOWN-ISSUES.md).
+`sr doctor` looks for the usual causes. Whoever changes the program finds more in [ops/KNOWN-ISSUES.md](../ops/KNOWN-ISSUES.md#not-mended-today-for-the-one-who-builds).

@@ -2,6 +2,18 @@
 
 [Known issues](../docs/known-issues.md) has what a user meets today. This page is for whoever runs the tools in `ops/` or an older build: problems, gotchas, and meters that mislead, each with its status. A heading that starts with "Before §N" describes a build older than that `PATCHES.md` section. This copy is condensed.
 
+## Not mended today, for the one who builds
+
+Looked up in the code and played on 2026-12-29. Whoever mends one takes its row out.
+
+| What | How it shows | Where |
+|---|---|---|
+| A turn can run twice when a box is removed while a provider may be running the turn for it. Another box is then free to take it. Found by reading, not played | One answer, and twice the use. Somebody has to type `sr box remove` in that second | `turn.know` in `internal/relay/turn.go`: `t.only` becomes nil when the box is off the list |
+| World 77 of `hearsay` is red | `the page says that it takes new chats, and it is used up: 95% of its week, 100% of its five hours`, nine times | `go test ./internal/edge -run TestWorlds -kind hearsay -seed 77`, 20 seconds. The nightly plays the numbers 1 to 25 |
+| Tests that have been red under load and green alone | `TestARefusalOutlivesAKill`, `TestAnAnswerReachesItsOwnTurn` and `TestEveryKindOfAccountIsOffered`. In 125 rounds, 24 at once on 8 processors, none was red | `login_doors_test.go`, `proxy_websocket_test.go` and `offer_test.go` in `internal/proxy` |
+| World 1 of `tunnels` can run out of time under load | It ends without a broken promise, and passes alone | `go test ./internal/edge -run TestWorlds -kind tunnels -seed 1` |
+| Promises that the program is known to break in made-up worlds, above all in `hearsay`, where the providers' words are old | The net prints them as `known`, and is red when one comes up more often than its limit | `internal/edge/testdata/known-breaks`, a line for each promise, and `known-breaks-in-worlds`, the limits. The net reads both, so they stay there. `known_test.go` says how they are counted |
+
 ## Fixed here, still open upstream: the router refuses traffic while every account has quota
 
 Symptom: `no non-exhausted claude accounts available` while `sr claude list` shows accounts at 100% headroom. Fixed by §9. Upstream still has it, so a rebase onto newer `manaflow-ai/subrouter` reintroduces it unless §9 is ported. It presents as a quota problem but is not one.
@@ -85,10 +97,6 @@ Fixed by PATCHES §29. Affects only daemons run with `--transcripts`, on builds 
 ## Before §29: `sr up` or a reinstall restarts a serving daemon; GCP install drops the public listener
 
 Fixed by PATCHES §29 (29.7, upstream #370). Affects builds before it. On the laptop, `sr up` (anything calling the launchd `start()`) on a running daemon logs `5: Input/output error` from `launchctl bootstrap` and the pid changes, cutting in-flight streams and forcing a cold reconnect for every session. On a Linux box, a reinstall without `--addr`, `--sr-switch-interval` or `--sessions` silently reverts them to defaults, and a moved bind keeps listening on the old address because only the service, not the `.socket`, restarted. On GCP, every `sr server install` forwarded `--extra-args ''`, which this fork reads as "clear the extra args", so the public TLS listener's flags vanished on the next restart.
-
-## Before §29: any web page open in the owner's browser can drive the loopback admin surface
-
-Fixed by PATCHES §29 (29.4, upstream #374). Affects builds before it on loopback with loopback trust (the laptop). A page on another origin could POST blind (spend Codex reset credits with `rate-limit-reset?all=true`, mint tenant keys, unpin sessions) and read admin JSON through DNS rebinding. Spent credits do not come back; the only trace is a drop in reset credits with no `sr reset` in shell history. After §29, a loopback admin request 403s if its `Host` is not `localhost`, `127.0.0.0/8` or `::1` (`admin request host must be a loopback address`), and any admin request 403s if the browser marks it cross-site or its `Origin` differs from `Host` (`cross-site admin request rejected`). `curl http://127.0.0.1:31415/...`, the status wrappers and the pool board are unaffected, and a `Use`-only tenant key can no longer POST `account-status`.
 
 ## Before §35: Codex moves on a burst 429, lapsed Codex accounts go unmarked, on-hold accounts 503 or go to the peer
 
