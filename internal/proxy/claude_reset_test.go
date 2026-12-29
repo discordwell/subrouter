@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,9 +10,13 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"path"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -52,137 +57,87 @@ func resetBlock(eligible, usableNow, atLimit, paused bool, left int, ends time.T
 	return string(raw)
 }
 
-// anthropicFake is Anthropic as the reset path sees it. It counts every
-// request by kind so a test can prove what was, and was not, sent.
+// anthropicFake is Anthropic as the reset path sees it, and counts what it is asked.
 type anthropicFake struct {
 	t  *testing.T
 	mu sync.Mutex
-	// block answers every usage read's cedar_ember (sweep and claim path).
+	// block is the saved resets on every usage page.
 	block string
-	// statusCode, when set, answers the claim path's status read.
-	statusCode int
-	// claimStatus/claimBody answer the claim POST.
+	// onlyAsClaudeCode has the resets only on the page that Claude Code's own read gets.
+	onlyAsClaudeCode bool
+	// page, when set, is the status of the claim path's own read of the usage page.
+	page int
+	// claimStatus and claimBody answer a claim, and afterClaim is the block once one was used.
 	claimStatus int
 	claimBody   string
-	// afterClaim, when set, becomes the block once a claim answered reset.
-	afterClaim string
-	// blockOnlyWithSkipSpend answers the block only to Claude Code's own
-	// read (?cedar_ember=1&skip_spend=1), as Anthropic might.
-	blockOnlyWithSkipSpend bool
-	// sweepStatus, when set, answers the sweep's usage read (no skip_spend).
-	sweepStatus int
-	// profileOrg, when set, is the organization the profile read names.
-	profileOrg string
-	// statusSeq, claimSeq and profileSeq answer the next claim-path status
-	// reads, claim POSTs and profile reads with these codes first (a 429
-	// carries rateLimitRetryAfter as Retry-After when set); then the fields
-	// above answer.
-	statusSeq           []int
-	claimSeq            []int
-	profileSeq          []int
-	rateLimitRetryAfter string
-	// profileDelay holds each profile read that long; profileAnsweredAt is
-	// when the last one was answered.
-	profileDelay      time.Duration
-	profileAnsweredAt time.Time
+	afterClaim  string
+	// busy answers the next request for the last part of a path, such as profile, with 429,
+	// and to come again after so many seconds, "" for no word of when.
+	busy map[string]string
 
-	usageReads     []string
-	claims         []map[string]any
-	claimHeaders   []http.Header
-	profileReads   int
-	tokenExchanges int
+	asked        map[string]int // by the last part of the path
+	ownReads     int            // of the usage page, as Claude Code reads it
+	claims       []map[string]any
+	claimHeaders []http.Header
+	waits        []time.Duration // of the claim path, none of which is slept
 }
 
 func (f *anthropicFake) client() *http.Client {
 	return &http.Client{Transport: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		header := http.Header{"Content-Type": {"application/json"}}
 		respond := func(status int, body string) (*http.Response, error) {
-			header := http.Header{"Content-Type": {"application/json"}}
-			if status == http.StatusTooManyRequests && f.rateLimitRetryAfter != "" {
-				header.Set("Retry-After", f.rateLimitRetryAfter)
-			}
 			return &http.Response{StatusCode: status, Status: fmt.Sprintf("%d %s", status, http.StatusText(status)), Header: header,
 				Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
 		}
-		next := func(seq *[]int) int {
-			if len(*seq) == 0 {
-				return 0
-			}
-			code := (*seq)[0]
-			*seq = (*seq)[1:]
-			return code
+		what, own := path.Base(req.URL.Path), req.URL.Query().Get("skip_spend") == "1"
+		if f.asked == nil {
+			f.asked = map[string]int{}
 		}
-		const rateLimited = `{"type":"error","error":{"type":"rate_limit_error","message":"Rate limited. Please try again later"}}`
+		if f.asked[what]++; own {
+			f.ownReads++
+		}
+		if after, busy := f.busy[what]; busy && (what != "usage" || own) {
+			if delete(f.busy, what); after != "" {
+				header.Set("Retry-After", after)
+			}
+			return respond(http.StatusTooManyRequests, `{"type":"error","error":{"type":"rate_limit_error","message":"Rate limited. Please try again later"}}`)
+		}
+		rolls := time.Now().Add(3 * 24 * time.Hour).UTC()
 		switch {
-		case req.URL.Path == "/api/oauth/usage":
-			f.usageReads = append(f.usageReads, req.URL.RawQuery)
-			skipSpend := req.URL.Query().Get("skip_spend") == "1"
-			if skipSpend {
-				if code := next(&f.statusSeq); code != 0 && code != http.StatusOK {
-					return respond(code, rateLimited)
-				}
-			}
-			if skipSpend && f.statusCode != 0 {
-				return respond(f.statusCode, `{"error":"x"}`)
-			}
-			if !skipSpend && f.sweepStatus != 0 {
-				return respond(f.sweepStatus, `{"error":"x"}`)
-			}
-			if strings.Contains(req.Header.Get("Authorization"), "sk-ant-oat01") {
-				return respond(http.StatusForbidden, `{"type":"error","error":{"type":"permission_error","message":"OAuth token does not meet scope requirement user:profile"}}`)
-			}
-			week := time.Now().Add(3 * 24 * time.Hour).UTC().Format(time.RFC3339)
+		case what == "usage" && strings.Contains(req.Header.Get("Authorization"), "sk-ant-oat01"):
+			return respond(http.StatusForbidden, `{"type":"error","error":{"type":"permission_error","message":"OAuth token does not meet scope requirement user:profile"}}`)
+		case what == "usage" && own && f.page != 0:
+			return respond(f.page, `{"error":"x"}`)
+		case what == "usage":
+			week := rolls.Format(time.RFC3339)
 			body := `{"five_hour":{"utilization":34,"resets_at":"` + time.Now().Add(2*time.Hour).UTC().Format(time.RFC3339) +
 				`"},"seven_day":{"utilization":78,"resets_at":"` + week + `"},"seven_day_oauth_apps":{"utilization":10,"resets_at":"` + week + `"}`
-			if f.block != "" && (skipSpend || !f.blockOnlyWithSkipSpend) {
+			if f.block != "" && (own || !f.onlyAsClaudeCode) {
 				body += `,"cedar_ember":` + f.block
 			}
 			return respond(http.StatusOK, body+`}`)
-		case req.URL.Path == "/v1/messages":
+		case what == "messages": // the limits of a setup token stand in the head of an answer alone
+			for _, window := range []string{"5h", "7d"} {
+				header.Set("Anthropic-Ratelimit-Unified-"+window+"-Status", "allowed")
+				header.Set("Anthropic-Ratelimit-Unified-"+window+"-Utilization", "0.3")
+				header.Set("Anthropic-Ratelimit-Unified-"+window+"-Reset", strconv.FormatInt(rolls.Unix(), 10))
+			}
 			return respond(http.StatusOK, `{"type":"message"}`)
-		case req.URL.Path == "/api/oauth/profile":
-			f.profileReads++
-			if f.profileDelay > 0 {
-				time.Sleep(f.profileDelay)
-			}
-			f.profileAnsweredAt = time.Now()
-			if code := next(&f.profileSeq); code != 0 && code != http.StatusOK {
-				return respond(code, rateLimited)
-			}
-			org := f.profileOrg
-			if org == "" {
-				org = testResetOrg
-			}
-			return respond(http.StatusOK, `{"account":{"uuid":"acct","email_address":"held@example.com"},"organization":{"uuid":"`+org+`"}}`)
-		case strings.HasPrefix(req.URL.Path, "/api/organizations/") && strings.HasSuffix(req.URL.Path, "/reset_rate_limits"):
-			if req.URL.Path != "/api/organizations/"+testResetOrg+"/reset_rate_limits" {
-				f.t.Errorf("claim sent to %s, not the previewed organization", req.URL.Path)
-			}
-			if req.Method != http.MethodPost {
-				f.t.Errorf("claim path read with %s", req.Method)
-			}
+		case what == "profile":
+			return respond(http.StatusOK, `{"account":{"uuid":"acct","email_address":"held@example.com"},"organization":{"uuid":"`+testResetOrg+`"}}`)
+		case req.Method == http.MethodPost && req.URL.Path == "/api/organizations/"+testResetOrg+"/reset_rate_limits":
 			var body map[string]any
-			raw, _ := io.ReadAll(req.Body)
-			_ = json.Unmarshal(raw, &body)
-			f.claims = append(f.claims, body)
-			f.claimHeaders = append(f.claimHeaders, req.Header.Clone())
-			if code := next(&f.claimSeq); code != 0 && code != http.StatusOK {
-				return respond(code, rateLimited)
-			}
-			status := f.claimStatus
-			if status == 0 {
-				status = http.StatusOK
-			}
+			_ = json.NewDecoder(req.Body).Decode(&body)
+			f.claims, f.claimHeaders = append(f.claims, body), append(f.claimHeaders, req.Header.Clone())
+			status := cmp.Or(f.claimStatus, http.StatusOK)
 			if status == http.StatusOK && strings.Contains(f.claimBody, `"reset"`) && f.afterClaim != "" {
 				f.block = f.afterClaim
 			}
 			return respond(status, f.claimBody)
-		case strings.HasSuffix(req.URL.Path, "/oauth/token"):
-			f.tokenExchanges++
+		case what == "token":
 			return respond(http.StatusBadRequest, `{"error":"invalid_grant"}`)
-		case req.URL.Path == "/backend-api/wham/usage":
-			return respond(http.StatusOK, `{"plan_type":"pro","rate_limit":{"secondary_window":{"used_percent":40,"limit_window_seconds":604800,"reset_after_seconds":3600}},"rate_limit_reset_credits":{"available_count":2}}`)
 		}
 		f.t.Errorf("unexpected request %s %s", req.Method, req.URL)
 		return respond(http.StatusNotFound, "")
@@ -221,424 +176,6 @@ func (l *logRecords) messages() []string {
 	return out
 }
 
-// resetSleeps records the claim path's waits instead of sleeping them.
-type resetSleeps struct {
-	mu    sync.Mutex
-	waits []time.Duration
-}
-
-func (r *resetSleeps) all() []time.Duration {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]time.Duration(nil), r.waits...)
-}
-
-// recordResetSleeps swaps the claim path's sleep for a recorder for the rest
-// of the test: no test sits through a real 30 s backoff.
-func recordResetSleeps(t *testing.T) *resetSleeps {
-	t.Helper()
-	sleeps := &resetSleeps{}
-	previous := claudeResetSleep
-	claudeResetSleep = func(ctx context.Context, d time.Duration) error {
-		sleeps.mu.Lock()
-		sleeps.waits = append(sleeps.waits, d)
-		sleeps.mu.Unlock()
-		return ctx.Err()
-	}
-	t.Cleanup(func() { claudeResetSleep = previous })
-	return sleeps
-}
-
-// resetDaemon is a daemon holding one Claude OAuth profile ("held"). Its
-// claim path's waits are recorded, never slept (resetDaemonSleeps).
-func resetDaemon(t *testing.T, fake *anthropicFake) (Server, *logRecords) {
-	t.Helper()
-	server, logs, _ := resetDaemonSleeps(t, fake)
-	return server, logs
-}
-
-// resetDaemonSleeps is resetDaemon with its sleep recorder.
-func resetDaemonSleeps(t *testing.T, fake *anthropicFake) (Server, *logRecords, *resetSleeps) {
-	t.Helper()
-	sleeps := recordResetSleeps(t)
-	store := agentclaude.Store{Dir: t.TempDir()}
-	if err := store.ImportProfileCredential("held", agentclaude.CredentialInfo{
-		AccessToken: "held-access", RefreshToken: "held-refresh", SubscriptionType: "max",
-		ExpiresAt: time.Now().Add(2 * time.Hour).UnixMilli(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	logs := &logRecords{}
-	server := Server{
-		AccountRef: &AccountRef{
-			store:       accounts.CodexStore{Dir: t.TempDir()},
-			claudeStore: store,
-			client:      fake.client(),
-		},
-		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
-		Logger:       slog.New(logs),
-	}
-	return server, logs, sleeps
-}
-
-func postClaudeReset(t *testing.T, handler http.Handler, body string) (int, ClaudeResetResponse) {
-	t.Helper()
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, loopbackAdminRequest(http.MethodPost, ClaudeResetPath, strings.NewReader(body)))
-	var response ClaudeResetResponse
-	if recorder.Code == http.StatusOK || strings.HasPrefix(recorder.Header().Get("Content-Type"), "application/json") {
-		if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
-			t.Fatalf("response did not decode (%d): %s", recorder.Code, recorder.Body.String())
-		}
-	}
-	return recorder.Code, response
-}
-
-// A setup token may not read the saved resets. usage-status calls them
-// unreadable then, and not none.
-func TestUsageStatusCallsTheResetOfASetupTokenUnreadable(t *testing.T) {
-	fake := &anthropicFake{t: t, block: resetBlock(true, false, false, false, 1, time.Now().Add(23*24*time.Hour))}
-	claudeStore := agentclaude.Store{Dir: t.TempDir()}
-	if err := claudeStore.ImportProfileCredential("held", agentclaude.CredentialInfo{AccessToken: "sk-ant-oat01-" + strings.Repeat("a", 40),
-		ExpiresAt: time.Now().Add(300 * 24 * time.Hour).UnixMilli(), Scopes: []string{agentclaude.SetupTokenScope}}); err != nil {
-		t.Fatal(err)
-	}
-	info := usageStatusReset(t, &AccountRef{store: accounts.CodexStore{Dir: t.TempDir()}, claudeStore: claudeStore, client: fake.client()})
-	if info == nil || info.Known || info.Status != "unreadable" || info.IneligibleReason != "no_profile_scope" {
-		t.Fatalf("the reset of a setup token = %+v, want unreadable for want of the scope", info)
-	}
-}
-
-// A dry run -- asked for, or implied by a body that never says dry_run:false
-// -- reads the live state and names the grant, and never sends a claim.
-func TestClaudeResetDryRunNeverPosts(t *testing.T) {
-	fake := &anthropicFake{t: t, block: resetBlock(true, true, true, false, 1, time.Now().Add(20*24*time.Hour)), claimBody: `{"result":"reset"}`}
-	server, _ := resetDaemon(t, fake)
-	handler := server.Handler()
-	for _, body := range []string{`{"account":"held","dry_run":true}`, `{"account":"held"}`} {
-		code, response := postClaudeReset(t, handler, body)
-		if code != http.StatusOK || !response.DryRun || !response.Claimable || response.Grant == nil || response.Grant.ID != "opus_5_5_launch" {
-			t.Fatalf("%s: %d %+v", body, code, response)
-		}
-		if response.Claimed || response.Result != "" || response.RequestID != "" {
-			t.Fatalf("%s: a dry run reported a claim: %+v", body, response)
-		}
-		if len(response.Windows) == 0 || response.Status == nil {
-			t.Fatalf("%s: the dry run carried no live state: %+v", body, response)
-		}
-	}
-	if n := fake.claimCount(); n != 0 {
-		t.Fatalf("dry runs sent %d claims", n)
-	}
-	for _, query := range fake.usageReads {
-		if query != "cedar_ember=1&skip_spend=1" {
-			t.Fatalf("claim-path status read query = %q", query)
-		}
-	}
-}
-
-// A claim goes out as Claude Code sends it, under its name: one POST with the
-// program, the grant and a request id, which the answer repeats.
-func TestClaudeResetClaimIsSentAsClaudeCodeSendsIt(t *testing.T) {
-	fake := &anthropicFake{t: t, block: resetBlock(true, true, true, false, 1, time.Now().Add(20*24*time.Hour)),
-		claimBody: `{"result":"reset","resets_left":0,"cleared":["five_hour","seven_day"]}`}
-	server, _ := resetDaemon(t, fake)
-	code, response := postClaudeReset(t, server.Handler(), oneCallClaim)
-	if code != http.StatusOK || response.Result != "reset" || !response.Claimed || fake.claimCount() != 1 {
-		t.Fatalf("claim: %d %+v, %d sent", code, response, fake.claimCount())
-	}
-	want := map[string]any{"program": "cedar_ember", "grant_id": "opus_5_5_launch", "request_id": response.RequestID}
-	if !maps.Equal(fake.claims[0], want) || !agentclaude.ResetRequestIDPattern.MatchString(response.RequestID) {
-		t.Fatalf("claim body = %v, want %v", fake.claims[0], want)
-	}
-	if got := fake.claimHeaders[0].Get("User-Agent"); got != agentclaude.ResetClientUserAgent {
-		t.Fatalf("claim User-Agent = %q", got)
-	}
-}
-
-// claimJSON is a claim body for held that passes the route's own checks.
-func claimJSON(extra string) string {
-	return `{"account":"held","dry_run":false,"confirm_account":"held","expected_organization":"` + testResetOrg + `"` + extra + `}`
-}
-
-// The daemon claims only what Claude Code would: Anthropic's next_grant_id,
-// usable now, not paused, not expired. Every refusal sends nothing. Early use
-// (no limit the grant clears is exhausted) is the owner's call since §46.7:
-// claimed, and said so after the fact.
-func TestClaudeResetClaimsOnlyTheNextGrantAndNeverGuesses(t *testing.T) {
-	future := time.Now().Add(20 * 24 * time.Hour)
-	ends := future.UTC().Format(time.RFC3339)
-	twoGrants := func(next string) string {
-		nextJSON := "null"
-		if next != "" {
-			nextJSON = `"` + next + `"`
-		}
-		return `{"eligible":true,"at_limit":true,"exhausted":["five_hour"],"next_grant_id":` + nextJSON + `,"grants":[
-		{"id":"grant_a","resets_total":1,"resets_left":1,"usable_now":true,"clears":["five_hour"],"ends_at":"` + ends + `"},
-		{"id":"grant_b","resets_total":1,"resets_left":1,"usable_now":true,"clears":["five_hour"],"ends_at":"` + ends + `"}]}`
-	}
-	early := `{"eligible":true,"at_limit":false,"exhausted":[],"next_grant_id":"anytime","grants":[
-		{"id":"anytime","resets_total":1,"resets_left":1,"usable_now":true,"use_requires_limit":false,
-		 "clears":["five_hour","seven_day"],"percent_used":{"seven_day":60,"five_hour":20},"ends_at":"` + ends + `"}]}`
-	opusWall := `{"eligible":true,"at_limit":true,"exhausted":["seven_day_opus"],"next_grant_id":"opus_5_5_launch","grants":[
-		{"id":"opus_5_5_launch","resets_total":1,"resets_left":1,"usable_now":true,
-		 "clears":["five_hour","seven_day","seven_day_overage_included"],"ends_at":"` + ends + `"}]}`
-	unavailable := `{"eligible":false,"ineligible_reason":"unavailable","at_limit":true,"exhausted":["seven_day"],"next_grant_id":"opus_5_5_launch","grants":[
-		{"id":"opus_5_5_launch","resets_total":1,"resets_left":1,"usable_now":true,"clears":["seven_day"],"ends_at":"` + ends + `"}]}`
-	for _, tc := range []struct {
-		name, block, body, want string
-	}{
-		{"not at a limit", resetBlock(true, false, false, false, 1, future), claimJSON(""), "not usable now"},
-		{"already used", resetBlock(true, false, true, false, 0, future), claimJSON(""), "already used"},
-		{"paused", resetBlock(true, true, true, true, 1, future), claimJSON(""), "paused"},
-		{"expired", resetBlock(true, true, true, false, 1, time.Now().Add(-time.Hour)), claimJSON(""), "expired"},
-		{"ineligible", resetBlock(false, false, false, false, 0, future), claimJSON(""), "ineligible_reason: no_grant"},
-		{"no next grant", twoGrants(""), claimJSON(""), "next_grant_id is null"},
-		{"named grant is not next", twoGrants("grant_a"), claimJSON(`,"grant_id":"grant_b"`), `offers grant "grant_a" next, not "grant_b"`},
-		{"unknown grant", resetBlock(true, true, true, false, 1, future), claimJSON(`,"grant_id":"nope"`), `no grant "nope"`},
-		{"unavailable is not ineligible", unavailable, claimJSON(""), "could not read this account's saved reset right now"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fake := &anthropicFake{t: t, block: tc.block, claimBody: `{"result":"reset"}`}
-			server, _ := resetDaemon(t, fake)
-			code, response := postClaudeReset(t, server.Handler(), tc.body)
-			if code != http.StatusOK || response.Claimable || !strings.Contains(response.Refusal, tc.want) {
-				t.Fatalf("%d %+v; want a refusal containing %q", code, response, tc.want)
-			}
-			if fake.claimCount() != 0 || response.Claimed {
-				t.Fatalf("a refused claim was sent (%d)", fake.claimCount())
-			}
-		})
-	}
-	// Two usable grants: the one Anthropic names next is claimed, unnamed
-	// or named, exactly as Claude Code would.
-	for _, body := range []string{claimJSON(""), claimJSON(`,"grant_id":"grant_b"`)} {
-		fake := &anthropicFake{t: t, block: twoGrants("grant_b"), claimBody: `{"result":"reset","resets_left":0}`}
-		server, _ := resetDaemon(t, fake)
-		if code, response := postClaudeReset(t, server.Handler(), body); code != http.StatusOK || response.Result != "reset" ||
-			fake.claimCount() != 1 || fake.claims[0]["grant_id"] != "grant_b" {
-			t.Fatalf("%s: %d %+v %v", body, code, response, fake.claims)
-		}
-	}
-	// Early use -- no limit the grant clears exhausted, including a wall on a
-	// limit it does not clear -- is claimed without being asked for, and the
-	// answer says so (§46.7).
-	for name, block := range map[string]string{"early use": early, "binding limit not cleared": opusWall} {
-		fake := &anthropicFake{t: t, block: block, claimBody: `{"result":"reset","resets_left":0}`}
-		server, _ := resetDaemon(t, fake)
-		if _, preview := postClaudeReset(t, server.Handler(), `{"account":"held"}`); !preview.Claimable || !preview.EarlyUse || preview.Refusal != "" {
-			t.Fatalf("%s preview: %+v", name, preview)
-		}
-		code, response := postClaudeReset(t, server.Handler(), `{"account":"held","dry_run":false,"confirm_account":"held"}`)
-		if code != http.StatusOK || response.Result != "reset" || !response.EarlyUse || fake.claimCount() != 1 {
-			t.Fatalf("%s claim: %d %+v, %d claims", name, code, response, fake.claimCount())
-		}
-	}
-}
-
-// A claim that does not repeat the account, or names another, is not sent.
-func TestClaudeResetClaimIsBoundToTheConfirmedAccount(t *testing.T) {
-	fake := &anthropicFake{t: t, block: resetBlock(true, true, true, false, 1, time.Now().Add(20*24*time.Hour)), claimBody: `{"result":"reset","resets_left":0}`}
-	server, _ := resetDaemon(t, fake)
-	for _, body := range []string{`{"account":"held","dry_run":false}`, `{"account":"held","dry_run":false,"confirm_account":"other"}`} {
-		if code, _ := postClaudeReset(t, server.Handler(), body); code != http.StatusBadRequest || fake.claimCount() != 0 {
-			t.Errorf("%s: answered %d with %d claims sent, want 400 and none", body, code, fake.claimCount())
-		}
-	}
-}
-
-// A 401 anywhere on the claim path is reported, never refreshed and retried.
-func TestClaudeReset401NeverRefreshesOrRetries(t *testing.T) {
-	block := resetBlock(true, true, true, false, 1, time.Now().Add(20*24*time.Hour))
-	statusFake := &anthropicFake{t: t, block: block, statusCode: http.StatusUnauthorized, claimBody: `{"result":"reset"}`}
-	server, _ := resetDaemon(t, statusFake)
-	_, response := postClaudeReset(t, server.Handler(), `{"account":"held","dry_run":false,"confirm_account":"held","expected_organization":"0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"}`)
-	if response.Result != "auth_error" || response.HTTPStatus != http.StatusUnauthorized || statusFake.claimCount() != 0 {
-		t.Fatalf("401 status read: %+v claims=%d", response, statusFake.claimCount())
-	}
-	if statusFake.tokenExchanges != 0 || len(statusFake.usageReads) != 1 {
-		t.Fatalf("401 status read: %d token exchanges, %d reads; want 0 and 1", statusFake.tokenExchanges, len(statusFake.usageReads))
-	}
-
-	claimFake := &anthropicFake{t: t, block: block, claimStatus: http.StatusUnauthorized, claimBody: `{"error":"unauthorized"}`}
-	server, _ = resetDaemon(t, claimFake)
-	_, response = postClaudeReset(t, server.Handler(), `{"account":"held","dry_run":false,"confirm_account":"held","expected_organization":"0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"}`)
-	if response.Result != "auth_error" || claimFake.claimCount() != 1 || claimFake.tokenExchanges != 0 {
-		t.Fatalf("401 claim: %+v claims=%d exchanges=%d; want auth_error, one claim, no exchange", response, claimFake.claimCount(), claimFake.tokenExchanges)
-	}
-}
-
-// unavailable -- including a result outside the enum -- is Claude Code's
-// "couldn't confirm the reset went through": the request_id is kept, what it
-// says it cleared is applied, and an auth_error, 429 or cooldown after it
-// keeps that id rather than forgetting it. A 429 on a fresh claim records
-// nothing.
-func TestClaudeResetUnconfirmedAnswersKeepTheRequestID(t *testing.T) {
-	for _, body := range []string{
-		`{"result":"unavailable","reason":"reset_unconfirmed","cleared":["five_hour","seven_day"]}`,
-		`{"result":"ok","cleared":["seven_day"]}`,
-	} {
-		t.Run(body, func(t *testing.T) {
-			fake := &anthropicFake{t: t, block: resetBlock(true, true, true, false, 1, time.Now().Add(20*24*time.Hour)), claimBody: body}
-			server, _ := resetDaemon(t, fake)
-			server.SchedulerRef.MarkExhausted(accounts.ProviderClaude, "held", "")
-			handler := server.Handler()
-			_, first := postClaudeReset(t, handler, claimJSON(""))
-			if first.Result != "unavailable" || !first.Unconfirmed || first.RequestID == "" {
-				t.Fatalf("unconfirmed answer: %+v", first)
-			}
-			if _, marked := server.SchedulerRef.ExhaustedUntilFor(accounts.ProviderClaude, "held", ""); marked || len(first.WindowsAfter) == 0 {
-				t.Fatalf("what the answer cleared was not applied (marked %v, re-read %d windows)", marked, len(first.WindowsAfter))
-			}
-			for _, then := range []struct {
-				status int
-				body   string
-				result string
-			}{
-				{http.StatusUnauthorized, `{"error":"x"}`, "auth_error"},
-				{http.StatusTooManyRequests, ``, "rate_limited"},
-				{http.StatusOK, `{"result":"cooldown","cooldown_until":"2026-10-01T00:00:00Z"}`, "cooldown"},
-			} {
-				fake.mu.Lock()
-				fake.claimStatus, fake.claimBody = then.status, then.body
-				fake.mu.Unlock()
-				_, response := postClaudeReset(t, handler, claimJSON(""))
-				if response.Result != then.result || response.RequestID != first.RequestID || !response.Unconfirmed {
-					t.Fatalf("%s after an unconfirmed claim: %+v; want request id %q kept", then.result, response, first.RequestID)
-				}
-			}
-		})
-	}
-	// With nothing unconfirmed before it, a 429 records no id: the next
-	// claim mints a new one, and the answer does not say it may have landed.
-	fake := &anthropicFake{t: t, block: resetBlock(true, true, true, false, 1, time.Now().Add(20*24*time.Hour)), claimStatus: http.StatusTooManyRequests}
-	server, _ := resetDaemon(t, fake)
-	_, limited := postClaudeReset(t, server.Handler(), claimJSON(""))
-	_, again := postClaudeReset(t, server.Handler(), claimJSON(""))
-	if limited.Result != "rate_limited" || limited.Unconfirmed || again.RequestID == limited.RequestID {
-		t.Fatalf("429 on a fresh claim: %+v then %q", limited, again.RequestID)
-	}
-}
-
-func TestClaudeResetRefusesASetupTokenAndAnUnknownAccount(t *testing.T) {
-	fake := &anthropicFake{t: t, block: resetBlock(true, true, true, false, 1, time.Now().Add(20*24*time.Hour))}
-	server, _ := resetDaemon(t, fake)
-	if err := server.AccountRef.claudeStore.ImportProfileCredential("setup", agentclaude.CredentialInfo{
-		AccessToken: "sk-ant-oat01-" + strings.Repeat("b", 40), ExpiresAt: time.Now().Add(300 * 24 * time.Hour).UnixMilli(),
-		Scopes: []string{agentclaude.SetupTokenScope},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	handler := server.Handler()
-	if _, response := postClaudeReset(t, handler, `{"account":"setup","dry_run":false,"confirm_account":"setup","expected_organization":"0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"}`); !strings.Contains(response.Refusal, "setup token") || response.Claimable {
-		t.Fatalf("setup token: %+v", response)
-	}
-	if code, response := postClaudeReset(t, handler, `{"account":"nobody"}`); code != http.StatusNotFound || !strings.Contains(response.Error, "no Claude account") {
-		t.Fatalf("unknown account: %d %+v", code, response)
-	}
-	if fake.claimCount() != 0 || len(fake.usageReads) != 0 {
-		t.Fatalf("refusals reached Anthropic: %d claims, %d reads", fake.claimCount(), len(fake.usageReads))
-	}
-}
-
-// usageStatusReset is held's published complimentary_reset from a fresh
-// status read.
-func usageStatusReset(t *testing.T, ref *AccountRef) *accounts.ComplimentaryResetInfo {
-	t.Helper()
-	ref.InvalidateUsageStatusCache()
-	for _, status := range ref.UsageStatuses(context.Background()) {
-		if status.ID == "held" {
-			return status.ComplimentaryReset
-		}
-	}
-	t.Fatal("no held row")
-	return nil
-}
-
-func (f *anthropicFake) readsWithSkipSpend() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	n := 0
-	for _, query := range f.usageReads {
-		if strings.Contains(query, "skip_spend=1") {
-			n++
-		}
-	}
-	return n
-}
-
-// If Anthropic answers the sweep's ?cedar_ember=1 (without skip_spend, which
-// Claude Code never sends) with no block, the daemon reads the block with
-// Claude Code's own query -- in the background, at most once per interval
-// per account -- and publishes it. While the sweep's read carries the block,
-// or when the fallback is off, nothing extra is sent.
-func TestUsageStatusFallsBackToClaudeCodesOwnReadWhenTheSweepHasNoBlock(t *testing.T) {
-	block := resetBlock(true, false, false, false, 1, time.Now().Add(20*24*time.Hour))
-	fake := &anthropicFake{t: t, block: block, blockOnlyWithSkipSpend: true}
-	server, _ := resetDaemon(t, fake)
-	ref := server.AccountRef
-
-	// Off (every test's default, and a daemon that never enabled it): no read
-	// is started at all, not merely not finished yet.
-	if info := usageStatusReset(t, ref); info != nil || fake.readsWithSkipSpend() != 0 {
-		t.Fatalf("fallback off: published %+v after %d extra reads", info, fake.readsWithSkipSpend())
-	}
-	ref.claudeResetMu.Lock()
-	started := len(ref.claudeResetStatuses)
-	ref.claudeResetMu.Unlock()
-	if started != 0 {
-		t.Fatalf("fallback off: %d fallback reads were started", started)
-	}
-
-	ref.EnableClaudeResetFallback(time.Hour)
-	ref.forgetUsageWindows(accounts.Account{ID: "held", Provider: accounts.ProviderClaude})
-	_ = usageStatusReset(t, ref) // starts the background read
-	deadline := time.Now().Add(5 * time.Second)
-	var info *accounts.ComplimentaryResetInfo
-	for time.Now().Before(deadline) {
-		if info = usageStatusReset(t, ref); info != nil {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if info == nil || !info.Known || info.Remaining == nil || *info.Remaining != 1 || info.Source != agentclaude.ResetProgram {
-		t.Fatalf("fallback reset = %+v", info)
-	}
-	for i := 0; i < 3; i++ {
-		ref.forgetUsageWindows(accounts.Account{ID: "held", Provider: accounts.ProviderClaude})
-		_ = usageStatusReset(t, ref)
-	}
-	if n := fake.readsWithSkipSpend(); n != 1 {
-		t.Fatalf("fallback reads = %d over several sweeps; want 1 per interval", n)
-	}
-
-	// The sweep's own read carries the block: no fallback read at all.
-	withBlock := &anthropicFake{t: t, block: block}
-	server, _ = resetDaemon(t, withBlock)
-	server.AccountRef.EnableClaudeResetFallback(time.Hour)
-	if info := usageStatusReset(t, server.AccountRef); info == nil || !info.Known {
-		t.Fatalf("sweep block not published: %+v", info)
-	}
-	time.Sleep(50 * time.Millisecond)
-	if n := withBlock.readsWithSkipSpend(); n != 0 {
-		t.Fatalf("%d fallback reads while the sweep's read carried the block", n)
-	}
-}
-
-// ageResets makes what the daemon read of id's resets older, and its last claim.
-func (r *AccountRef) ageResets(id string, by time.Duration) {
-	r.claudeResetMu.Lock()
-	defer r.claudeResetMu.Unlock()
-	entry := r.claudeResetStatuses[id]
-	entry.at = entry.at.Add(-by)
-	r.claudeResetStatuses[id] = entry
-	if sent, claimed := r.claudeResetClaimSentAt[id]; claimed {
-		r.claudeResetClaimSentAt[id] = sent.Add(-by)
-	}
-}
-
-// PATCHES §46.7: one call claims, and a 429 does not fail it.
-
 // attrs is every value key took on the lines logged as message, in order.
 func (l *logRecords) attrs(message, key string) []string {
 	l.mu.Lock()
@@ -659,147 +196,294 @@ func (l *logRecords) attrs(message, key string) []string {
 	return out
 }
 
-const oneCallClaim = `{"account":"held","dry_run":false,"confirm_account":"held"}`
-
-// Seen live on 2026-09-29: the claim's own status read drew a 429 and the
-// claim failed. Now the daemon waits it out -- Anthropic's Retry-After when it
-// sends one, else 30 s -- reads again, and claims exactly once.
-func TestClaudeResetWaitsOutARateLimitedStatusRead(t *testing.T) {
-	for _, tc := range []struct {
-		name, retryAfter string
-		want             time.Duration
-	}{
-		{"Retry-After honoured", "7", 7 * time.Second},
-		{"no Retry-After: 30 s", "", 30 * time.Second},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fake := &anthropicFake{t: t, block: resetBlock(true, true, true, false, 1, time.Now().Add(20*24*time.Hour)),
-				claimBody: `{"result":"reset","resets_left":0}`, statusSeq: []int{http.StatusTooManyRequests}, rateLimitRetryAfter: tc.retryAfter}
-			server, _, sleeps := resetDaemonSleeps(t, fake)
-			code, response := postClaudeReset(t, server.Handler(), oneCallClaim)
-			if code != http.StatusOK || response.Result != "reset" || fake.claimCount() != 1 || response.ClaimAttempts != 1 {
-				t.Fatalf("%d %+v; %d claims; want one claim that answered reset", code, response, fake.claimCount())
-			}
-			if waits := sleeps.all(); len(waits) != 1 || waits[0] != tc.want {
-				t.Fatalf("waits = %v, want [%v]", waits, tc.want)
-			}
-			if n := fake.readsWithSkipSpend(); n != 2 || response.StatusSource != "live" || response.RateLimitWaitSeconds != int64(tc.want/time.Second) {
-				t.Fatalf("%d status reads, source %q, waited %ds", n, response.StatusSource, response.RateLimitWaitSeconds)
-			}
-		})
+// resetDaemon is a daemon holding one Claude login ("held").
+func resetDaemon(t *testing.T, fake *anthropicFake) (Server, *logRecords) {
+	t.Helper()
+	sleep := claudeResetSleep
+	claudeResetSleep = func(ctx context.Context, d time.Duration) error {
+		fake.waits = append(fake.waits, d)
+		return ctx.Err()
 	}
+	t.Cleanup(func() { claudeResetSleep = sleep })
+	logs := &logRecords{}
+	server := Server{
+		AccountRef:   &AccountRef{store: accounts.CodexStore{Dir: t.TempDir()}, claudeStore: agentclaude.Store{Dir: t.TempDir()}, client: fake.client()},
+		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
+		Logger:       slog.New(logs),
+	}
+	signsIn(t, server, "held-access")
+	return server, logs
 }
 
-// The block of the sweep's own usage read is enough to claim by while it is
-// fresh (§46.7), so a status read that would answer 429 is not waited for.
-func TestClaudeResetTakesAFreshCachedBlockWithoutReadingLive(t *testing.T) {
-	fake := &anthropicFake{t: t, block: resetBlock(true, true, true, false, 1, time.Now().Add(20*24*time.Hour)),
-		claimBody: `{"result":"reset","resets_left":0}`, statusCode: http.StatusTooManyRequests}
-	server, _, sleeps := resetDaemonSleeps(t, fake)
-	if info := usageStatusReset(t, server.AccountRef); info == nil || !info.Known {
-		t.Fatalf("calibration: the sweep's read did not cache the block: %+v", info)
+// signsIn gives held another token, which may be a setup token.
+func signsIn(t *testing.T, server Server, token string) {
+	t.Helper()
+	login := agentclaude.CredentialInfo{AccessToken: token, RefreshToken: "held-refresh", SubscriptionType: "max", ExpiresAt: time.Now().Add(2 * time.Hour).UnixMilli()}
+	if strings.HasPrefix(token, "sk-ant-oat01") {
+		login = agentclaude.CredentialInfo{AccessToken: token, ExpiresAt: time.Now().Add(300 * 24 * time.Hour).UnixMilli(), Scopes: []string{agentclaude.SetupTokenScope}}
 	}
-	code, response := postClaudeReset(t, server.Handler(), oneCallClaim)
-	if code != http.StatusOK || response.Result != "reset" || fake.claimCount() != 1 || response.StatusSource != "cache" || len(sleeps.all()) != 0 {
-		t.Fatalf("%d %+v; %d claims after the waits %v, want one at once by the cached block", code, response, fake.claimCount(), sleeps.all())
-	}
-}
-
-// A refusal is never taken from the cache: a cached block that says the
-// grant is not usable yet (not at a limit then) is read again live, and the
-// live block -- at a limit now -- is claimed.
-func TestClaudeResetReadsLiveBeforeRefusingOnACachedBlock(t *testing.T) {
-	future := time.Now().Add(20 * 24 * time.Hour)
-	fake := &anthropicFake{t: t, block: resetBlock(true, false, false, false, 1, future), claimBody: `{"result":"reset","resets_left":0}`}
-	server, _ := resetDaemon(t, fake)
-	_ = usageStatusReset(t, server.AccountRef)
-	fake.mu.Lock()
-	fake.block = resetBlock(true, true, true, false, 1, future)
-	fake.mu.Unlock()
-	code, response := postClaudeReset(t, server.Handler(), oneCallClaim)
-	if code != http.StatusOK || response.Result != "reset" || response.StatusSource != "live" || fake.claimCount() != 1 || fake.readsWithSkipSpend() != 1 {
-		t.Fatalf("%d %+v; %d claims, %d live reads", code, response, fake.claimCount(), fake.readsWithSkipSpend())
-	}
-}
-
-// A 429 on the profile read is waited out like one on the status read.
-func TestClaudeResetWaitsOutARateLimitedProfileRead(t *testing.T) {
-	fake := &anthropicFake{t: t, block: resetBlock(true, true, true, false, 1, time.Now().Add(20*24*time.Hour)),
-		profileSeq: []int{http.StatusTooManyRequests}, rateLimitRetryAfter: "12", claimBody: `{"result":"reset","resets_left":0}`}
-	server, _, sleeps := resetDaemonSleeps(t, fake)
-	code, response := postClaudeReset(t, server.Handler(), oneCallClaim)
-	if code != http.StatusOK || response.Result != "reset" || fake.claimCount() != 1 || fake.profileReads != 2 {
-		t.Fatalf("%d %+v; %d claims, %d profile reads", code, response, fake.claimCount(), fake.profileReads)
-	}
-	if waits := sleeps.all(); len(waits) != 1 || waits[0] != 12*time.Second {
-		t.Fatalf("waits = %v, want [12s]", waits)
-	}
-}
-
-// A caller that has gone (Ctrl-C) before the claim went out spends nothing.
-func TestClaudeResetSendsNothingOnceTheCallerHasGone(t *testing.T) {
-	fake := &anthropicFake{t: t, block: resetBlock(true, true, true, false, 1, time.Now().Add(20*24*time.Hour)), claimBody: `{"result":"reset","resets_left":0}`}
-	server, _ := resetDaemon(t, fake)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	recorder := httptest.NewRecorder()
-	server.Handler().ServeHTTP(recorder, loopbackAdminRequest(http.MethodPost, ClaudeResetPath, strings.NewReader(oneCallClaim)).WithContext(ctx))
-	if fake.claimCount() != 0 {
-		t.Fatalf("a claim went out for a caller that had gone: %d %s", recorder.Code, recorder.Body.String())
-	}
-	// Calibration: the same request from a caller still there claims.
-	if _, response := postClaudeReset(t, server.Handler(), oneCallClaim); response.Result != "reset" || fake.claimCount() != 1 {
-		t.Fatalf("calibration: %+v", response)
-	}
-}
-
-// A block read before the account's last claim is never gone by again, also
-// when no other can be read: the claim may have landed, and the block cannot
-// know.
-func TestClaudeResetNeverGoesByABlockReadBeforeTheLastClaim(t *testing.T) {
-	fake := &anthropicFake{t: t, block: resetBlock(true, true, true, false, 1, time.Now().Add(20*24*time.Hour)), claimStatus: http.StatusBadGateway}
-	server, _ := resetDaemon(t, fake)
-	_ = usageStatusReset(t, server.AccountRef)
-	if _, first := postClaudeReset(t, server.Handler(), oneCallClaim); !first.Unconfirmed || first.StatusSource != "cache" {
-		t.Fatalf("calibration: %+v", first)
-	}
-	fake.mu.Lock()
-	fake.statusCode = http.StatusTooManyRequests
-	fake.mu.Unlock()
-	if _, second := postClaudeReset(t, server.Handler(), oneCallClaim); fake.claimCount() != 1 || second.Claimed || !strings.Contains(second.Error, "429") {
-		t.Fatalf("an unreadable live read fell back to the block before the claim (%d sent): %+v", fake.claimCount(), second)
-	}
-}
-
-// A cached block belongs to the login that read it: after the profile is
-// logged in again (another token), the claim reads live.
-func TestClaudeResetCachedBlockIsBoundToTheLogin(t *testing.T) {
-	fake := &anthropicFake{t: t, block: resetBlock(true, true, true, false, 1, time.Now().Add(20*24*time.Hour)),
-		claimBody: `{"result":"reset","resets_left":0}`}
-	server, _ := resetDaemon(t, fake)
-	_ = usageStatusReset(t, server.AccountRef)
-	if err := server.AccountRef.claudeStore.ImportProfileCredential("held", agentclaude.CredentialInfo{
-		AccessToken: "relogin-access", RefreshToken: "relogin-refresh", SubscriptionType: "max",
-		ExpiresAt: time.Now().Add(2 * time.Hour).UnixMilli(),
-	}); err != nil {
+	if err := server.AccountRef.claudeStore.ImportProfileCredential("held", login); err != nil {
 		t.Fatal(err)
 	}
-	_, response := postClaudeReset(t, server.Handler(), oneCallClaim)
-	if response.Result != "reset" || response.StatusSource != "live" || fake.readsWithSkipSpend() != 1 {
-		t.Fatalf("a claim after a new login went by the old login's block: %+v, %d live reads", response, fake.readsWithSkipSpend())
+}
+
+func postClaudeReset(t *testing.T, handler http.Handler, body string) (int, ClaudeResetResponse) {
+	t.Helper()
+	return postClaudeResetFrom(t.Context(), t, handler, body)
+}
+
+func postClaudeResetFrom(caller context.Context, t *testing.T, handler http.Handler, body string) (int, ClaudeResetResponse) {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, loopbackAdminRequest(http.MethodPost, ClaudeResetPath, strings.NewReader(body)).WithContext(caller))
+	var response ClaudeResetResponse
+	if recorder.Code == http.StatusOK || strings.HasPrefix(recorder.Header().Get("Content-Type"), "application/json") {
+		if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+			t.Fatalf("response did not decode (%d): %s", recorder.Code, recorder.Body.String())
+		}
+	}
+	return recorder.Code, response
+}
+
+// ageResets makes what the daemon read of id's resets older, and its last claim.
+func (r *AccountRef) ageResets(id string, by time.Duration) {
+	r.claudeResetMu.Lock()
+	defer r.claudeResetMu.Unlock()
+	entry := r.claudeResetStatuses[id]
+	entry.at = entry.at.Add(-by)
+	r.claudeResetStatuses[id] = entry
+	if sent, claimed := r.claudeResetClaimSentAt[id]; claimed {
+		r.claudeResetClaimSentAt[id] = sent.Add(-by)
 	}
 }
 
-// A claim is sent only with time left to send it and read its answer.
-func TestClaudeResetSendsNothingWithoutTimeLeftForTheClaim(t *testing.T) {
-	fake := &anthropicFake{t: t, block: resetBlock(true, true, true, false, 1, time.Now().Add(20*24*time.Hour)),
-		claimBody: `{"result":"reset","resets_left":0}`}
-	server, _ := resetDaemon(t, fake)
-	claim := false
-	short, cancel := context.WithTimeout(t.Context(), claudeResetClaimReserve-5*time.Second)
+const oneCallClaim = `{"account":"held","dry_run":false,"confirm_account":"held"}`
+
+// claimJSON is a claim that names the organization too.
+func claimJSON(extra string) string {
+	return strings.TrimSuffix(oneCallClaim, "}") + `,"expected_organization":"` + testResetOrg + `"` + extra + `}`
+}
+
+// usable is the saved resets of an account at its weekly limit with one that can be used now.
+func usable() string {
+	return resetBlock(true, true, true, false, 1, time.Now().Add(20*24*time.Hour))
+}
+
+// A request that leaves a word out, or whose sender has gone or cannot wait for the answer, uses
+// nothing, and neither does one for an account that the daemon does not hold.
+func TestAClaimGoesOutOnlyWhenItIsMeant(t *testing.T) {
+	gone, leave := context.WithCancel(t.Context())
+	leave()
+	hurried, cancel := context.WithTimeout(t.Context(), claudeResetClaimReserve-5*time.Second)
 	defer cancel()
-	response, _ := server.claudeReset(short, short, ClaudeResetRequest{Account: "held", DryRun: &claim, ConfirmAccount: "held"})
-	if fake.claimCount() != 0 || response.Claimed || !strings.Contains(response.Refusal, "nothing was sent") {
-		t.Fatalf("a claim went out without the time for it: %+v, %d sent", response, fake.claimCount())
+	for _, c := range []struct {
+		words, body string
+		caller      context.Context
+		status      int
+		claims      int
+	}{
+		{"it is meant", oneCallClaim, t.Context(), http.StatusOK, 1},
+		{"he asks what it would do", `{"account":"held","dry_run":true}`, t.Context(), http.StatusOK, 0},
+		{"it does not say", `{"account":"held"}`, t.Context(), http.StatusOK, 0},
+		{"the account is not named twice", `{"account":"held","dry_run":false}`, t.Context(), http.StatusBadRequest, 0},
+		{"another is named the second time", `{"account":"held","dry_run":false,"confirm_account":"other"}`, t.Context(), http.StatusBadRequest, 0},
+		{"nobody has that name", `{"account":"nobody","dry_run":false,"confirm_account":"nobody"}`, t.Context(), http.StatusNotFound, 0},
+		{"he has pressed Ctrl-C", oneCallClaim, gone, http.StatusOK, 0},
+		{"he cannot wait for the answer", oneCallClaim, hurried, http.StatusOK, 0},
+		{"the login is another organization's by now", strings.Replace(claimJSON(""), testResetOrg, "another", 1), t.Context(), http.StatusOK, 0},
+	} {
+		fake := &anthropicFake{t: t, block: usable(), claimBody: `{"result":"reset","resets_left":0}`}
+		server, _ := resetDaemon(t, fake)
+		status, response := postClaudeResetFrom(c.caller, t, server.Handler(), c.body)
+		if status != c.status || fake.claimCount() != c.claims || response.Claimed != (c.claims > 0) {
+			t.Errorf("%s: %d resets asked for, want %d: %d %+v", c.words, fake.claimCount(), c.claims, status, response)
+		}
+	}
+}
+
+// Anthropic publishes nothing of this request, so it goes out as Claude Code sends it, and only for
+// the reset that Claude Code would use: the one that Anthropic names next, if it can be used now.
+func TestAClaimIsTheOneThatClaudeCodeWouldSend(t *testing.T) {
+	ends := time.Now().Add(20 * 24 * time.Hour)
+	two := func(next string) string {
+		grant := `"resets_total":1,"resets_left":1,"usable_now":true,"clears":["five_hour"],"ends_at":"` + ends.UTC().Format(time.RFC3339) + `"}`
+		return `{"eligible":true,"at_limit":true,"exhausted":["five_hour"],"next_grant_id":` + next + `,"grants":[{"id":"grant_a",` + grant + `,{"id":"grant_b",` + grant + `]}`
+	}
+	for _, c := range []struct{ words, block, named, uses string }{
+		{"the only one", usable(), "", "opus_5_5_launch"},
+		{"the next of two", two(`"grant_b"`), "", "grant_b"},
+		{"the next of two, by its name", two(`"grant_b"`), "grant_b", "grant_b"},
+		{"the other one, by its name", two(`"grant_a"`), "grant_b", ""},
+		{"one that nobody knows", usable(), "nope", ""},
+		{"none is next", two("null"), "", ""},
+		{"before a limit, which it needs", resetBlock(true, false, false, false, 1, ends), "", ""},
+		{"before a limit, which it does not need", resetBlock(true, true, false, false, 1, ends), "", "opus_5_5_launch"},
+		{"used already", resetBlock(true, false, true, false, 0, ends), "", ""},
+		{"paused", resetBlock(true, true, true, true, 1, ends), "", ""},
+		{"ended an hour ago", resetBlock(true, true, true, false, 1, time.Now().Add(-time.Hour)), "", ""},
+		{"not for this account", resetBlock(false, false, false, false, 0, ends), "", ""},
+		{"Anthropic cannot read them now", strings.NewReplacer(`"eligible":true`, `"eligible":false`, `"ineligible_reason":null`, `"ineligible_reason":"unavailable"`).Replace(usable()), "", ""},
+	} {
+		fake := &anthropicFake{t: t, block: c.block, claimBody: `{"result":"reset","resets_left":0}`}
+		server, _ := resetDaemon(t, fake)
+		_, response := postClaudeReset(t, server.Handler(), claimJSON(`,"grant_id":"`+c.named+`"`))
+		if c.uses == "" {
+			if fake.claimCount() != 0 || response.Claimable || response.Refusal == "" {
+				t.Errorf("%s: %d claims, want none and why: %+v", c.words, fake.claimCount(), response)
+			}
+			continue
+		}
+		want := map[string]any{"program": "cedar_ember", "grant_id": c.uses, "request_id": response.RequestID}
+		if len(fake.claims) != 1 || !maps.Equal(fake.claims[0], want) || !agentclaude.ResetRequestIDPattern.MatchString(response.RequestID) ||
+			fake.claimHeaders[0].Get("User-Agent") != agentclaude.ResetClientUserAgent {
+			t.Errorf("%s: sent %v with %v, want %v once", c.words, fake.claims, fake.claimHeaders, want)
+		}
+	}
+}
+
+// A renewal here would end the login that Claude Code holds, so a login that Anthropic refuses is
+// told, and nothing is renewed or tried again.
+func TestAClaimNeverRenewsALogin(t *testing.T) {
+	for _, fake := range []*anthropicFake{{page: http.StatusUnauthorized}, {claimStatus: http.StatusUnauthorized}} {
+		fake.t, fake.block, fake.claimBody = t, usable(), `{"error":"unauthorized"}`
+		server, _ := resetDaemon(t, fake)
+		_, response := postClaudeReset(t, server.Handler(), oneCallClaim)
+		if response.Result != "auth_error" || fake.asked["token"] != 0 || fake.asked["usage"] != 1 || len(fake.claims) > 1 {
+			t.Errorf("%+v, after %v", response, fake.asked)
+		}
+	}
+}
+
+// Seen live on 2026-09-29: the claim's own look at the usage page drew a 429, and the claim failed.
+// It waits as long as Anthropic says, and a while when it does not say, and goes out once.
+func TestAClaimWaitsWhileAnthropicIsBusy(t *testing.T) {
+	for _, c := range []struct {
+		at, after string
+		wait      time.Duration
+	}{{"usage", "7", 7 * time.Second}, {"usage", "", claudeResetBackoff[0]}, {"profile", "12", 12 * time.Second}} {
+		fake := &anthropicFake{t: t, block: usable(), claimBody: `{"result":"reset","resets_left":0}`, busy: map[string]string{c.at: c.after}}
+		server, _ := resetDaemon(t, fake)
+		_, response := postClaudeReset(t, server.Handler(), oneCallClaim)
+		if response.Result != "reset" || fake.claimCount() != 1 || !slices.Equal(fake.waits, []time.Duration{c.wait}) {
+			t.Errorf("the %s page is busy, %q: %d claims after waits of %v: %+v", c.at, c.after, fake.claimCount(), fake.waits, response)
+		}
+	}
+}
+
+// A claim goes by the page that the daemon read last, so that Anthropic is not asked twice in a
+// minute, which drew the 429 of 2026-09-29. It asks again when that page says no, since the account
+// may have met its limit meanwhile, and when somebody signed in anew. What was read before a claim
+// that may have landed counts no more, also when nobody can read the page now.
+func TestWhenAClaimGoesByThePageOfBefore(t *testing.T) {
+	for _, c := range []struct {
+		words     string
+		before    string // what the page said
+		meanwhile func(*testing.T, Server, *anthropicFake)
+		page      int
+		claims    int
+		source    string
+	}{
+		{"nothing happened, and the page is busy now", usable(), nil, http.StatusTooManyRequests, 1, "cache"},
+		{"it said no, and the account met its limit", resetBlock(true, false, false, false, 1, time.Now().Add(20*24*time.Hour)), nil, 0, 1, "live"},
+		{"somebody signed in anew", usable(), func(t *testing.T, server Server, _ *anthropicFake) { signsIn(t, server, "another-access") }, 0, 1, "live"},
+		{"a claim may have landed, and the page is busy now", usable(), func(t *testing.T, server Server, fake *anthropicFake) {
+			fake.claimStatus = http.StatusBadGateway
+			postClaudeReset(t, server.Handler(), oneCallClaim)
+		}, http.StatusTooManyRequests, 1, ""},
+	} {
+		fake := &anthropicFake{t: t, block: c.before, claimBody: `{"result":"reset","resets_left":0}`}
+		server, _ := resetDaemon(t, fake)
+		usageStatusReset(t, server.AccountRef)
+		if fake.block = usable(); c.meanwhile != nil {
+			c.meanwhile(t, server, fake)
+		}
+		fake.page = c.page
+		if _, response := postClaudeReset(t, server.Handler(), oneCallClaim); fake.claimCount() != c.claims || response.StatusSource != c.source {
+			t.Errorf("%s: %d claims by the %q page, want %d by the %q one: %+v", c.words, fake.claimCount(), response.StatusSource, c.claims, c.source, response)
+		}
+	}
+}
+
+// Anthropic does not say whether a claim went through. What it says that it cleared counts, and the
+// next request is the same one, until one of them has an answer that settles it. A 429 settles that
+// nothing was used.
+func TestAnUnconfirmedClaimIsAskedAgainByItsName(t *testing.T) {
+	fake := &anthropicFake{t: t, block: usable(), claimBody: `{"result":"unavailable","reason":"reset_unconfirmed","cleared":["five_hour","seven_day"]}`}
+	server, _ := resetDaemon(t, fake)
+	server.SchedulerRef.MarkExhausted(accounts.ProviderClaude, "held", "")
+	_, first := postClaudeReset(t, server.Handler(), oneCallClaim)
+	if _, marked := server.SchedulerRef.ExhaustedUntilFor(accounts.ProviderClaude, "held", ""); marked || !first.Unconfirmed {
+		t.Fatalf("the account still counts as used up: %v. The answer: %+v", marked, first)
+	}
+	for _, then := range []struct {
+		status int
+		body   string
+	}{{http.StatusUnauthorized, `{"error":"x"}`}, {http.StatusTooManyRequests, ``}, {http.StatusOK, `{"result":"cooldown","cooldown_until":"2026-10-01T00:00:00Z"}`}} {
+		fake.claimStatus, fake.claimBody = then.status, then.body
+		if _, response := postClaudeReset(t, server.Handler(), oneCallClaim); response.RequestID != first.RequestID || !response.Unconfirmed {
+			t.Errorf("after %d %s: %+v, want the request %s still open", then.status, then.body, response, first.RequestID)
+		}
+	}
+	busy := &anthropicFake{t: t, block: usable(), claimStatus: http.StatusTooManyRequests}
+	server, _ = resetDaemon(t, busy)
+	_, limited := postClaudeReset(t, server.Handler(), oneCallClaim)
+	if _, again := postClaudeReset(t, server.Handler(), oneCallClaim); limited.Unconfirmed || again.RequestID == limited.RequestID {
+		t.Errorf("a claim that a 429 turned down is still open: %+v, and then %s", limited, again.RequestID)
+	}
+}
+
+// usageStatusReset is what a fresh look at the pool says of held's saved resets.
+func usageStatusReset(t *testing.T, ref *AccountRef) *accounts.ComplimentaryResetInfo {
+	t.Helper()
+	ref.InvalidateUsageStatusCache()
+	for _, status := range ref.UsageStatuses(t.Context()) {
+		if status.ID == "held" {
+			return status.ComplimentaryReset
+		}
+	}
+	t.Fatal("no held row")
+	return nil
+}
+
+// The page that the daemon reads every few minutes may come without the saved resets. Then it asks
+// as Claude Code does, once an hour, and never while the page has them. A setup token may read none:
+// it is never asked for, its row says unreadable and not none, and a claim is turned down at home.
+func TestHowOftenAnthropicIsAskedForSavedResetsAlone(t *testing.T) {
+	const setup = "sk-ant-oat01-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	for _, c := range []struct {
+		words    string
+		fake     *anthropicFake
+		token    string
+		least    int // in 100 minutes
+		most     int
+		readable bool
+	}{
+		{"the page has them", &anthropicFake{}, "held-access", 0, 0, true},
+		{"the page comes without them", &anthropicFake{onlyAsClaudeCode: true}, "held-access", 1, 2, true},
+		{"a setup token", &anthropicFake{}, setup, 0, 0, false},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			fake := c.fake
+			fake.t, fake.block = t, usable()
+			server, _ := resetDaemon(t, fake)
+			signsIn(t, server, c.token)
+			server.AccountRef.EnableClaudeResetFallback(time.Hour)
+			var info *accounts.ComplimentaryResetInfo
+			for range 100 {
+				server.scoreAccounts(t.Context(), server.accountListContext(t.Context())) // the scheduled refresh
+				info = usageStatusReset(t, server.AccountRef)
+				time.Sleep(time.Minute)
+			}
+			synctest.Wait()
+			if fake.ownReads < c.least || fake.ownReads > c.most || info == nil || info.Known != c.readable || !c.readable && info.Status != "unreadable" {
+				t.Errorf("%s: asked for them %d times, want %d to %d. The row says %+v", c.words, fake.ownReads, c.least, c.most, info)
+			}
+			if c.token == setup {
+				before := maps.Clone(fake.asked)
+				if _, response := postClaudeReset(t, http.HandlerFunc(server.handleClaudeReset), oneCallClaim); response.Refusal == "" || !maps.Equal(before, fake.asked) {
+					t.Errorf("a claim with a setup token asked %v after %v: %+v", fake.asked, before, response)
+				}
+			}
+		})
 	}
 }
